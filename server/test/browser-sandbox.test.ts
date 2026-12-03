@@ -245,6 +245,14 @@ test('domText drops every element with a hidden attribute and all it contains', 
   assert.deepEqual(domText(dom, 1_000), { text: 'visible montré', truncated: false });
 });
 
+test('domText drops nested template and noscript elements with all they contain', () => {
+  const drop = (dom: string) => domText(dom, 1_000).text;
+  assert.equal(drop('<template hidden><template>inner</template>Hidden draft</template><p>Hello</p>'), 'Hello');
+  assert.equal(drop('<template><template>a</template>b</template><p>ok</p>'), 'ok');
+  assert.equal(drop('<noscript><noscript>a</noscript>b</noscript><p>ok</p>'), 'ok');
+  assert.equal(drop('<TEMPLATE><div>x</div></TEMPLATE>avant<template><p>ouvert'), 'avant');
+});
+
 /** A Podman client whose `run` prints `stdout` in 64 KiB chunks, through the real output capture of `podmanClient`. */
 const printing = (stdout: string) => podmanClient(args => {
   const child = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr: new EventEmitter(), pid: 4242, kill: () => true });

@@ -128,7 +128,13 @@ const CHROMIUM_FLAGS = [
 const VOID_ELEMENTS = new Set(['area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'source', 'track', 'wbr']);
 const TAG = /<(\/?)([a-z][^\s/>]*)([^>]*)>/gi;
 
-/** Removes each element that carries a `hidden` attribute, with all it contains. An element left open hides the rest. */
+/** Elements whose content is never shown, removed like `hidden` ones even when nested. */
+const INERT_ELEMENTS = new Set(['noscript', 'template']);
+
+/**
+ * Removes each `template` and `noscript` element and each element that carries a `hidden` attribute, with all it contains,
+ * nested copies included. An element left open hides the rest.
+ */
 function dropHidden(html: string): string {
   let kept = '';
   let from = 0;
@@ -141,7 +147,8 @@ function dropHidden(html: string): string {
       if (skip.depth === 0) { skip = null; from = match.index + tag.length; }
       continue;
     }
-    if (close || VOID_ELEMENTS.has(name) || !/(?:^|\s)hidden(?:[\s=/]|$)/i.test(attributes.replace(/"[^"]*"|'[^']*'/g, '""'))) continue;
+    if (close || VOID_ELEMENTS.has(name)) continue;
+    if (!INERT_ELEMENTS.has(name) && !/(?:^|\s)hidden(?:[\s=/]|$)/i.test(attributes.replace(/"[^"]*"|'[^']*'/g, '""'))) continue;
     kept += `${html.slice(from, match.index)} `;
     skip = { name, depth: 1 };
   }
@@ -149,13 +156,13 @@ function dropHidden(html: string): string {
 }
 
 /**
- * The page's visible text: scripts, styles, `hidden` elements and markup removed, entities decoded, spaces collapsed, cut at
- * `maxBytes` of UTF-8.
+ * The page's visible text: scripts, styles, templates, `noscript`, `hidden` elements and markup removed, entities decoded,
+ * spaces collapsed, cut at `maxBytes` of UTF-8.
  */
 export function domText(html: string, maxBytes: number): { text: string; truncated: boolean } {
   const text = dropHidden(html
-    .replace(/<(script|style|noscript|template)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, ' ')
-    .replace(/<(script|style|noscript|template)\b[\s\S]*$/i, ' ')
+    .replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, ' ')
+    .replace(/<(script|style)\b[\s\S]*$/i, ' ')
     .replace(/<!--[\s\S]*?(-->|$)/g, ' '))
     .replace(/<[^>]*>?/g, ' ')
     .replace(/&(#x[0-9a-f]+|#[0-9]+|amp|lt|gt|quot|apos|nbsp);/gi, (_, entity: string) => decodeEntity(entity.toLowerCase()))
