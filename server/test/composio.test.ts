@@ -205,11 +205,11 @@ test('an SDK failure leaves the adapter as a category, without its message, stat
   });
 });
 
-test('the raw catalogue keeps the version and the schema, and an action without them stays without them', async () => {
-  const { provider, calls } = fakeSdk({ rawTools: [...rawSend({}), { slug: 'GMAIL_LIST_LABELS', name: 'Libellés' }] });
+test('the raw catalogue keeps the version, the schema and the tags, and an action without them stays without them', async () => {
+  const { provider, calls } = fakeSdk({ rawTools: [...rawSend({ tags: ['important'] }), { slug: 'GMAIL_LIST_LABELS', name: 'Libellés' }] });
   assert.deepEqual(await provider.toolsFor('gmail', 'ca_synthetique_a', ['GMAIL_SEND_EMAIL', 'GMAIL_LIST_LABELS']), [
-    { slug: 'GMAIL_SEND_EMAIL', toolkit: 'gmail', name: SEND_EMAIL.name, description: '', version: '20260101_00', inputSchema: SEND_EMAIL.inputSchema },
-    { slug: 'GMAIL_LIST_LABELS', toolkit: '', name: 'Libellés', description: '', version: null, inputSchema: null },
+    { slug: 'GMAIL_SEND_EMAIL', toolkit: 'gmail', name: SEND_EMAIL.name, description: '', tags: ['important'], version: '20260101_00', inputSchema: SEND_EMAIL.inputSchema },
+    { slug: 'GMAIL_LIST_LABELS', toolkit: '', name: 'Libellés', description: '', tags: [], version: null, inputSchema: null },
   ]);
   assert.deepEqual(calls.create[0]?.[1]?.tools, { gmail: { enable: ['GMAIL_SEND_EMAIL', 'GMAIL_LIST_LABELS'] } });
 });

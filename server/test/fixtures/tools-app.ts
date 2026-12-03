@@ -31,13 +31,13 @@ async function freePort(): Promise<number> {
   return typeof address === 'object' && address ? address.port : 0;
 }
 
-type Options = { path?: string; scenario?: string; provider?: FakeProvider | null; policy?: AdmissionPolicy };
+type Options = { path?: string; scenario?: string; provider?: FakeProvider | null; policy?: AdmissionPolicy; now?: () => string };
 
 export async function start(options: Options = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'mino-tools-flow-'));
   const path = options.path ?? join(dir, 'mino.sqlite');
   const provider = options.provider === undefined ? createFakeProvider() : options.provider;
-  const store = openStore({ path, mascots, serviceTools: provider !== null, ...(options.policy ? { policy: options.policy } : {}) });
+  const store = openStore({ path, mascots, serviceTools: provider !== null, ...(options.policy ? { policy: options.policy } : {}), ...(options.now ? { now: options.now } : {}) });
   const engineOptions = { command: process.execPath, args: [fixture, options.scenario ?? 'tool-call'], workDir: dir, clientVersion: 'test', turnTimeoutMs: 5000, requestTimeoutMs: 2000, interruptGraceMs: 300 };
   const chat = createCodexEngine({ ...engineOptions, ...(provider ? { dynamicTools: true as const } : {}) });
   const doc = createCodexEngine({ ...engineOptions, args: [fixture, 'deliverable'] });
