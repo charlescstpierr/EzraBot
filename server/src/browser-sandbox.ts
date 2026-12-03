@@ -1,0 +1,366 @@
+import { randomUUID } from 'node:crypto';
+import { lookup as dnsLookup } from 'node:dns/promises';
+import { mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { BlockList, isIP } from 'node:net';
+import { tmpdir } from 'node:os';
+import { isAbsolute, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { runPodman, sandboxInstanceId, type Podman, type PodmanResult } from './sandbox.js';
+
+export const BROWSER_LABEL = 'mino.browser';
+const ADMIN_TIMEOUT_MS = 30_000;
+const PAGE_TIMEOUT_MS = 30_000;
+const SNAPSHOT_BYTES = 64 * 1024;
+const SNAPSHOT_MAX_BYTES = 1024 * 1024;
+const SCREENSHOT_MAX_BYTES = 8 * 1024 * 1024;
+const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+const WINDOW = { width: { min: 320, max: 3840, initial: 1280 }, height: { min: 240, max: 2160, initial: 800 } } as const;
+
+const BLOCKED = new BlockList();
+for (const [network, prefix] of [
+  ['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10], ['127.0.0.0', 8], ['169.254.0.0', 16], ['172.16.0.0', 12], ['192.0.0.0', 24],
+  ['192.0.2.0', 24], ['192.88.99.0', 24], ['192.168.0.0', 16], ['198.18.0.0', 15], ['198.51.100.0', 24], ['203.0.113.0', 24],
+  ['224.0.0.0', 4], ['240.0.0.0', 4],
+] as const) BLOCKED.addSubnet(network, prefix, 'ipv4');
+// `::/96` holds `::` and `::1`. BlockList already checks an IPv4-mapped address against the IPv4 rules.
+for (const [network, prefix] of [
+  ['::', 96], ['64:ff9b::', 96], ['64:ff9b:1::', 48], ['100::', 64], ['2001::', 32], ['2001:db8::', 32],
+  ['2002::', 16], ['fc00::', 7], ['fe80::', 10], ['fec0::', 10], ['ff00::', 8],
+] as const) BLOCKED.addSubnet(network, prefix, 'ipv6');
+
+/** True for anything but a public unicast address, including text that is not an address. */
+export function blockedAddress(address: string): boolean {
+  const family = isIP(address);
+  return family === 0 || BLOCKED.check(address, family === 4 ? 'ipv4' : 'ipv6');
+}
+
+const blockedName = (host: string) =>
+  !host.includes('.') || host.endsWith('.') || host === 'localhost' || host.endsWith('.localhost') || host === 'host.containers.internal' || host === 'host.docker.internal';
+
+/** `host` has no brackets; `literal` is set when the URL names an IP address. */
+export type BrowserUrl = { href: string; host: string; literal: string | null };
+export type UrlCheck = { ok: true; url: BrowserUrl } | { ok: false; reason: string };
+
+/** Only an http or https URL with no credentials whose host is a public name or a public unicast address. */
+export function validateBrowserUrl(raw: string): UrlCheck {
+  let url: URL;
+  try { url = new URL(raw); } catch { return { ok: false, reason: 'Cette adresse n’est pas une URL valide.' }; }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') return { ok: false, reason: `Le navigateur ouvre seulement les adresses http et https, pas « ${url.protocol} ».` };
+  if (url.username || url.password) return { ok: false, reason: 'Le navigateur refuse une adresse qui contient un identifiant ou un mot de passe.' };
+  const host = url.hostname.replace(/^\[(.*)\]$/, '$1').toLowerCase();
+  if (!host) return { ok: false, reason: 'Cette adresse n’a pas d’hôte.' };
+  const literal = isIP(host) ? host : null;
+  if (literal ? blockedAddress(literal) : blockedName(host)) return { ok: false, reason: `L’hôte « ${host} » est local, privé ou réservé. Le navigateur ouvre seulement des adresses publiques.` };
+  return { ok: true, url: { href: url.href, host, literal } };
+}
+
+export type Lookup = (host: string) => Promise<readonly { address: string; family: number }[]>;
+const systemLookup: Lookup = host => dnsLookup(host, { all: true, verbatim: true });
+
+declare const pinned: unique symbol;
+/** A checked URL and the public address Chromium must use for its host. Only `resolveSafeBrowserTarget` builds one. */
+export type BrowserTarget = Readonly<BrowserUrl & { address: string }> & { readonly [pinned]: true };
+export type TargetCheck = { ok: true; target: BrowserTarget } | { ok: false; reason: string };
+
+/** Fails closed when the name does not resolve or when any of its addresses is not public. */
+export async function resolveSafeBrowserTarget(raw: string, lookup: Lookup = systemLookup): Promise<TargetCheck> {
+  const check = validateBrowserUrl(raw);
+  if (!check.ok) return check;
+  const { url } = check;
+  const pin = (address: string): TargetCheck => ({ ok: true, target: { ...url, address } as BrowserTarget });
+  if (url.literal) return pin(url.literal);
+  let answers: readonly { address: string }[];
+  try { answers = await lookup(url.host); } catch { return { ok: false, reason: `Le nom « ${url.host} » ne se résout pas.` }; }
+  const first = answers[0];
+  if (!first) return { ok: false, reason: `Le nom « ${url.host} » ne se résout vers aucune adresse.` };
+  const blocked = answers.find(answer => blockedAddress(answer.address));
+  if (blocked) return { ok: false, reason: `Le nom « ${url.host} » se résout vers ${blocked.address}, une adresse locale, privée ou réservée.` };
+  return pin(first.address);
+}
+
+/**
+ * Chromium resolves the target's host to the checked address and nothing else: a redirect, a frame or a subresource
+ * toward any other host, IP literals included, fails to resolve. Measured with Chromium 1254.
+ */
+export function resolverRules(target: Pick<BrowserTarget, 'host' | 'address'>): string {
+  return `MAP ${target.host} ${isIP(target.address) === 6 ? `[${target.address}]` : target.address},MAP * ~NOTFOUND`;
+}
+
+export type BrowserSpec = {
+  name: string;
+  instanceId: string;
+  image: string;
+  /** The executable and its first arguments, set as the entrypoint so the image's own entrypoint never runs. */
+  command: readonly string[];
+  args: readonly string[];
+  /** `public`: user-mode network with no route to the host's loopback. */
+  network: 'none' | 'public';
+  /** A private host folder, mounted alone at /out. */
+  out?: string;
+  relabel?: boolean;
+};
+
+const BROWSER_ENV = ['HOME=/tmp', 'XDG_CONFIG_HOME=/tmp/.config', 'XDG_CACHE_HOME=/tmp/.cache'];
+
+/** No host variable, proxy, image volume or capability, a read-only root with a noexec /tmp, and no mount but /out. */
+export function browserPodmanArgs(spec: BrowserSpec): string[] {
+  return [
+    'run', '--rm', '--pull=never', '--name', spec.name, '--label', `${BROWSER_LABEL}=${spec.instanceId}`,
+    spec.network === 'none' ? '--network=none' : '--network=slirp4netns:allow_host_loopback=false',
+    '--read-only', '--read-only-tmpfs=false', '--tmpfs', '/tmp:rw,noexec,nosuid,nodev,size=64m', '--shm-size=256m',
+    '--cap-drop=ALL', '--security-opt=no-new-privileges', '--pids-limit=256', '--memory=1024m', '--userns=keep-id',
+    '--http-proxy=false', '--image-volume=ignore',
+    ...(spec.out ? ['-v', `${spec.out}:/out:rw${spec.relabel ? ',Z' : ''}`] : []),
+    ...BROWSER_ENV.flatMap(pair => ['-e', pair]),
+    '--entrypoint', JSON.stringify(spec.command), '--', spec.image, ...spec.args,
+  ];
+}
+
+const CHROMIUM_FLAGS = [
+  '--headless', '--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage', '--disable-background-networking', '--no-first-run',
+  '--no-default-browser-check', '--disable-extensions', '--disable-sync', '--disable-breakpad', '--no-proxy-server', '--user-data-dir=/tmp/chromium',
+];
+
+/** The page's visible text: scripts, styles and markup removed, entities decoded, spaces collapsed, cut at `maxBytes` of UTF-8. */
+export function domText(html: string, maxBytes: number): { text: string; truncated: boolean } {
+  const text = html
+    .replace(/<(script|style|noscript|template)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, ' ')
+    .replace(/<(script|style|noscript|template)\b[\s\S]*$/i, ' ')
+    .replace(/<!--[\s\S]*?(-->|$)/g, ' ')
+    .replace(/<[^>]*>?/g, ' ')
+    .replace(/&(#x[0-9a-f]+|#[0-9]+|amp|lt|gt|quot|apos|nbsp);/gi, (_, entity: string) => decodeEntity(entity.toLowerCase()))
+    .replace(/\s+/g, ' ')
+    .trim();
+  const bytes = Buffer.from(text, 'utf8');
+  if (bytes.length <= maxBytes) return { text, truncated: false };
+  let end = maxBytes;
+  while (end > 0 && ((bytes[end] ?? 0) & 0xc0) === 0x80) end -= 1;
+  return { text: bytes.subarray(0, end).toString('utf8'), truncated: true };
+}
+
+const NAMED: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: '\'', nbsp: ' ' };
+function decodeEntity(entity: string): string {
+  if (!entity.startsWith('#')) return NAMED[entity] ?? '';
+  const code = entity.startsWith('#x') ? Number.parseInt(entity.slice(2), 16) : Number(entity.slice(1));
+  return code > 0 && code <= 0x10ffff && (code < 0xd800 || code > 0xdfff) ? String.fromCodePoint(code) : '�';
+}
+
+export type BrowserStatus = { state: 'ready'; image: string } | { state: 'unavailable'; reason: string };
+/** `dead`: Podman listed zero containers of this instance after the removal. */
+export type BrowserLiveness = 'dead' | 'unknown';
+/**
+ * `refused`: nothing ran. `failed`: Chromium ran and gave no usable result. `timeout` and `cancelled` only once Podman
+ * confirms the container is gone; otherwise `unknown`.
+ */
+export type BrowserOutcome<T> =
+  | { kind: 'done'; value: T }
+  | { kind: 'refused'; message: string }
+  | { kind: 'failed'; message: string }
+  | { kind: 'timeout' }
+  | { kind: 'cancelled' }
+  | { kind: 'unknown'; message: string };
+
+type PageInput = { url: string; timeoutMs?: number; signal?: AbortSignal; offline?: boolean };
+export type SnapshotInput = PageInput & { maxBytes?: number };
+export type ScreenshotInput = PageInput & { outPath: string; width?: number; height?: number };
+export type Snapshot = { url: string; text: string; truncated: boolean };
+export type Screenshot = { path: string; bytes: number; width: number; height: number };
+
+export type BrowserRuntime = {
+  /** Never pulls: an absent image or a Podman that is not rootless leaves the browser unavailable. */
+  status(): Promise<BrowserStatus>;
+  snapshot(input: SnapshotInput): Promise<BrowserOutcome<Snapshot>>;
+  screenshot(input: ScreenshotInput): Promise<BrowserOutcome<Screenshot>>;
+  /** Removes every container that carries this instance's browser label, including orphans of an earlier run. */
+  sweep(): Promise<BrowserLiveness>;
+  /** Stops the calls in flight, then sweeps. */
+  close(): Promise<void>;
+};
+
+export type BrowserSandboxOptions = {
+  image: string;
+  /** Stable across restarts and distinct per installation, like the sandbox's. */
+  instanceId: string;
+  /** The Chromium executable inside the image. */
+  command?: readonly string[];
+  relabel?: boolean;
+  podman?: Podman;
+  lookup?: Lookup;
+  stopGraceMs?: number;
+  adminTimeoutMs?: number;
+};
+
+/** An offline call checks the URL but resolves nothing, so it has no address to pin. */
+type Destination = BrowserUrl | BrowserTarget;
+type Launch = { args: string[]; network: BrowserSpec['network']; out?: string; signal: AbortSignal; timeoutMs: number };
+type Ran = { kind: 'exited'; result: PodmanResult } | Exclude<BrowserOutcome<never>, { kind: 'done' }>;
+
+export function createBrowserSandbox(options: BrowserSandboxOptions): BrowserRuntime {
+  const { image, instanceId, command = ['chromium'], relabel = false, podman = runPodman, lookup = systemLookup, stopGraceMs = 5_000, adminTimeoutMs = ADMIN_TIMEOUT_MS } = options;
+  if (!/^[A-Za-z0-9_.-]+$/.test(instanceId)) throw new Error('L’identifiant du navigateur ne peut contenir que des lettres, chiffres, « _ », « . » ou « - ».');
+  const admin = (args: string[]) => podman(args, { timeoutMs: adminTimeoutMs });
+  const inFlight = new Set<{ stop: AbortController; done: Promise<unknown> }>();
+  let ready: BrowserStatus | null = null;
+  let closed = false;
+
+  async function rootlessProblem(): Promise<string | null> {
+    const info = await admin(['info', '--format', '{{.Host.Security.Rootless}}']);
+    if (info.exitCode !== 0) return 'Podman est introuvable ou ne répond pas.';
+    return info.stdout.trim() === 'true' ? null : 'Podman ne tourne pas en mode rootless.';
+  }
+
+  async function status(): Promise<BrowserStatus> {
+    if (ready) return ready;
+    const problem = await rootlessProblem();
+    if (problem) return { state: 'unavailable', reason: problem };
+    if ((await admin(['image', 'exists', image])).exitCode !== 0) {
+      return { state: 'unavailable', reason: `L’image ${image} est absente. Mino ne la télécharge pas : lancez « podman pull ${image} ».` };
+    }
+    ready = { state: 'ready', image };
+    return ready;
+  }
+
+  /** True only when Podman says the container does not exist, after the client that started it has ended. */
+  async function remove(name: string, running: Promise<PodmanResult>, kill: AbortController): Promise<boolean> {
+    await admin(['rm', '-f', '-t', '0', name]);
+    if (!(await settles(running, stopGraceMs))) {
+      kill.abort();
+      if (!(await settles(running, stopGraceMs))) return false;
+    }
+    await admin(['rm', '-f', '-t', '0', name]);
+    return (await admin(['container', 'exists', name])).exitCode === 1;
+  }
+
+  async function sweep(): Promise<BrowserLiveness> {
+    if (await rootlessProblem()) return 'unknown';
+    const list = () => admin(['ps', '-a', '-q', '--filter', `label=${BROWSER_LABEL}=${instanceId}`]);
+    const before = await list();
+    if (before.exitCode !== 0) return 'unknown';
+    const ids = before.stdout.split('\n').map(id => id.trim()).filter(Boolean);
+    if (ids.length > 0) await admin(['rm', '-f', '-t', '0', ...ids]);
+    const after = await list();
+    return after.exitCode === 0 && after.stdout.trim() === '' ? 'dead' : 'unknown';
+  }
+
+  async function launch({ args, network, out, signal, timeoutMs }: Launch): Promise<Ran> {
+    const name = `mino-brw-${randomUUID()}`;
+    const kill = new AbortController();
+    const running = podman(browserPodmanArgs({ name, instanceId, image, command, args, network, ...(out ? { out } : {}), relabel }), { kill: kill.signal });
+    let timer: NodeJS.Timeout | undefined;
+    let onAbort = () => {};
+    const ending = await Promise.race([
+      running.then(() => 'done' as const),
+      new Promise<'stop'>(resolve => { onAbort = () => resolve('stop'); signal.addEventListener('abort', onAbort, { once: true }); if (signal.aborted) onAbort(); }),
+      new Promise<'timeout'>(resolve => { timer = setTimeout(() => resolve('timeout'), timeoutMs); }),
+    ]);
+    clearTimeout(timer);
+    signal.removeEventListener('abort', onAbort);
+    if (ending === 'done') {
+      const result = await running;
+      if (result.exitCode === 125) return { kind: 'refused', message: `Podman n’a pas lancé le navigateur. ${result.stderr.trim()}`.trim() };
+      if (result.exitCode !== null) return { kind: 'exited', result };
+    }
+    if (!(await remove(name, running, kill))) {
+      return { kind: 'unknown', message: `Podman n’a pas confirmé la suppression du conteneur ${name}, ou le client Podman qui le lance ne s’est pas arrêté. Le navigateur a pu continuer.` };
+    }
+    if (ending === 'stop') return { kind: 'cancelled' };
+    if (ending === 'timeout') return { kind: 'timeout' };
+    return { kind: 'failed', message: `Le client Podman s’est arrêté sans code de sortie. ${(await running).stderr.trim()}`.trim() };
+  }
+
+  /** Checks the URL, then the runtime, then runs one Chromium in its own container. Each call is tracked so `close` can stop it. */
+  async function page<T>(input: PageInput, args: (target: Destination) => string[], finish: (result: PodmanResult, target: Destination) => BrowserOutcome<T>, out?: string): Promise<BrowserOutcome<T>> {
+    if (closed) return { kind: 'refused', message: 'Le navigateur isolé est fermé.' };
+    const stop = new AbortController();
+    const forward = () => stop.abort();
+    input.signal?.addEventListener('abort', forward, { once: true });
+    if (input.signal?.aborted) stop.abort();
+    const done = (async (): Promise<BrowserOutcome<T>> => {
+      const checked = input.offline ? validateBrowserUrl(input.url) : await resolveSafeBrowserTarget(input.url, lookup);
+      if (!checked.ok) return { kind: 'refused', message: checked.reason };
+      if (stop.signal.aborted) return { kind: 'cancelled' };
+      const state = await status();
+      if (state.state !== 'ready') return { kind: 'refused', message: state.reason };
+      const target: Destination = 'target' in checked ? checked.target : checked.url;
+      const ran = await launch({
+        args: args(target), network: input.offline ? 'none' : 'public', signal: stop.signal, timeoutMs: input.timeoutMs ?? PAGE_TIMEOUT_MS, ...(out ? { out } : {}),
+      });
+      if (ran.kind !== 'exited') return ran;
+      if (ran.result.exitCode !== 0) return { kind: 'failed', message: `Chromium s’est arrêté avec le code ${ran.result.exitCode}. ${ran.result.stderr.trim().slice(-2000)}`.trim() };
+      return finish(ran.result, target);
+    })();
+    const entry = { stop, done };
+    inFlight.add(entry);
+    try {
+      return await done;
+    } finally {
+      inFlight.delete(entry);
+      input.signal?.removeEventListener('abort', forward);
+    }
+  }
+
+  const chromium = (target: Destination, action: string[]) =>
+    [...CHROMIUM_FLAGS, `--host-resolver-rules=${'address' in target ? resolverRules(target) : 'MAP * ~NOTFOUND'}`, ...action, target.href];
+
+  return {
+    status,
+    sweep,
+    async snapshot(input) {
+      const maxBytes = input.maxBytes ?? SNAPSHOT_BYTES;
+      if (!Number.isInteger(maxBytes) || maxBytes < 1 || maxBytes > SNAPSHOT_MAX_BYTES) {
+        return { kind: 'refused', message: `La taille d’un instantané va de 1 à ${SNAPSHOT_MAX_BYTES} octets.` };
+      }
+      return page(input, target => chromium(target, ['--dump-dom']), (result, target) => {
+        const { text, truncated } = domText(result.stdout, maxBytes);
+        return { kind: 'done', value: { url: target.href, text, truncated } };
+      });
+    },
+    async screenshot(input) {
+      const width = input.width ?? WINDOW.width.initial;
+      const height = input.height ?? WINDOW.height.initial;
+      if (!Number.isInteger(width) || width < WINDOW.width.min || width > WINDOW.width.max || !Number.isInteger(height) || height < WINDOW.height.min || height > WINDOW.height.max) {
+        return { kind: 'refused', message: `La fenêtre va de ${WINDOW.width.min}×${WINDOW.height.min} à ${WINDOW.width.max}×${WINDOW.height.max} pixels.` };
+      }
+      if (!isAbsolute(input.outPath)) return { kind: 'refused', message: 'Le chemin de la capture doit être absolu.' };
+      const dir = mkdtempSync(join(tmpdir(), 'mino-brw-'));
+      try {
+        const out = realpathSync(dir);
+        if (/[:,\n]/.test(out)) return { kind: 'refused', message: 'Podman ne peut pas monter un dossier dont le chemin contient « : », « , » ou un saut de ligne.' };
+        const shot = join(out, 'shot.png');
+        return await page(input, target => chromium(target, ['--hide-scrollbars', `--window-size=${width},${height}`, '--screenshot=/out/shot.png']), (): BrowserOutcome<Screenshot> => {
+          let bytes: number;
+          try { bytes = statSync(shot).size; } catch { return { kind: 'failed', message: 'Chromium n’a écrit aucune capture.' }; }
+          if (bytes > SCREENSHOT_MAX_BYTES) return { kind: 'failed', message: `La capture dépasse ${SCREENSHOT_MAX_BYTES} octets.` };
+          const png = readFileSync(shot);
+          if (png.length < PNG_MAGIC.length || !png.subarray(0, PNG_MAGIC.length).equals(PNG_MAGIC)) return { kind: 'failed', message: 'Le fichier écrit par Chromium n’est pas une image PNG.' };
+          try { writeFileSync(input.outPath, png, { flag: 'wx', mode: 0o600 }); } catch (error) { return { kind: 'failed', message: `La capture n’a pas pu être enregistrée : ${(error as Error).message}` }; }
+          return { kind: 'done', value: { path: input.outPath, bytes: png.length, width, height } };
+        }, out);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+    async close() {
+      closed = true;
+      for (const { stop } of inFlight) stop.abort();
+      await Promise.allSettled([...inFlight].map(entry => entry.done));
+      await sweep();
+    },
+  };
+}
+
+/** The browser when `MINO_BROWSER_IMAGE` names an image, labelled per data folder like the sandbox; null otherwise. */
+export function browserFromEnv(env: NodeJS.ProcessEnv): BrowserRuntime | null {
+  const image = env.MINO_BROWSER_IMAGE?.trim();
+  if (!image) return null;
+  const dataDir = env.MINO_DATA_DIR ?? fileURLToPath(new URL('../../data', import.meta.url));
+  return createBrowserSandbox({ image, instanceId: sandboxInstanceId(dataDir) });
+}
+
+function settles(promise: Promise<unknown>, ms: number): Promise<boolean> {
+  let timer: NodeJS.Timeout | undefined;
+  return Promise.race([
+    promise.then(() => true),
+    new Promise<boolean>(resolve => { timer = setTimeout(() => resolve(false), ms); }),
+  ]).finally(() => clearTimeout(timer));
+}
