@@ -4,6 +4,8 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadMascots } from './domain.js';
 import { createCodexEngine } from './engine.js';
+import { ConcurrencyConfigError, chatConcurrency, codexSlots, createEnginePool } from './engine-pool.js';
+import { createLiveHub } from './live.js';
 import { createHttpServer } from './http.js';
 import { openStore, StoreLockedError, type Store } from './store.js';
 import { createWorker } from './worker.js';
@@ -58,6 +60,14 @@ const eventConfig = (() => {
 const port = Number(process.env.MINO_PORT ?? 4317);
 if (!Number.isInteger(port) || port < 1024 || port > 65535) fail('MINO_PORT doit être un numéro de port entre 1024 et 65535.');
 if (eventConfig && eventConfig.port === port) fail('Utilisez pour MINO_EVENTS_PORT un port distinct de MINO_PORT.');
+const chatCapacity = (() => {
+  try {
+    return chatConcurrency(process.env.MINO_CHAT_CONCURRENCY);
+  } catch (error) {
+    if (error instanceof ConcurrencyConfigError) fail(error.message);
+    throw error;
+  }
+})();
 const dataDir = resolve(process.env.MINO_DATA_DIR ?? join(root, 'data'));
 const workDir = join(dataDir, 'codex-cwd');
 mkdirSync(workDir, { recursive: true });
@@ -76,7 +86,7 @@ function open(): Store {
   try {
     return openStore({ path: join(dataDir, 'mino.sqlite'), mascots: loadMascots(join(root, 'assets/mascots.json')), missionContext: () => buildMissionChatContext(missions),
       missions: () => missionOrigins(missions),
-      serviceTools: providerKey !== null, policy, ...(honcho ? { memory: { workspacePrefix: honcho.workspacePrefix } } : {}),
+      serviceTools: providerKey !== null, policy, chatCapacity, ...(honcho ? { memory: { workspacePrefix: honcho.workspacePrefix } } : {}),
       ...(eventConfig ? { events: { transport: eventConfig.transport } } : {}) });
   } catch (error) {
     if (error instanceof StoreLockedError) fail(error.message);
@@ -104,7 +114,9 @@ const agentEngine = createAgentEngine({ command: engineOptions.command, tmpDir: 
 const agentWorker = createAgentWorker({ missions, engine: agentEngine, log, onFatal: () => fail('Le registre des missions a échoué. Mino est arrêté; redémarrez-le pour reprendre depuis les données enregistrées.') });
 const agents = createAgentRoutes({ missions, worker: agentWorker, engine: agentEngine,
   coordination: { bot: botId => store.leadCandidate(botId), origin: messageId => store.missionOrigin(messageId) } });
-const engine = createCodexEngine({ ...engineOptions, ...(providerKey ? { dynamicTools: true as const } : {}) });
+const engine = createEnginePool(codexSlots({ ...engineOptions, ...(providerKey ? { dynamicTools: true as const } : {}) }, chatCapacity));
+const live = createLiveHub({ rev: store.rev });
+store.onChange(() => live.publishRev(store.rev));
 const docEngine = createCodexEngine(engineOptions);
 const desk = createActionDesk({
   store, port, log,
@@ -119,7 +131,7 @@ const memoryDesk = (() => {
     fail(new HonchoConfigError().message);
   }
 })();
-const worker = createWorker({ store, engines: { chat: engine, doc: docEngine }, tools: desk, ...(memoryDesk ? { memory: memoryDesk } : {}), log, onFatal: () => fail('Le stockage du travail a échoué. Mino est arrêté; redémarrez-le pour reprendre depuis les données enregistrées.') });
+const worker = createWorker({ store, engines: { chat: engine, doc: docEngine }, tools: desk, live, ...(memoryDesk ? { memory: memoryDesk } : {}), log, onFatal: () => fail('Le stockage du travail a échoué. Mino est arrêté; redémarrez-le pour reprendre depuis les données enregistrées.') });
 let devices: Devices | undefined;
 let browserAdmission: BrowserAdmission | undefined;
 let deviceServer: ReturnType<typeof createDeviceServer> | undefined;
@@ -149,6 +161,7 @@ const server = createHttpServer({
   ...(browserAdmission ? { browserAdmission } : {}),
   agents,
   actions: desk,
+  live,
   csrfToken: randomBytes(32).toString('hex'),
 });
 
@@ -167,7 +180,7 @@ let routineClock: NodeJS.Timeout | undefined;
 
 server.on('error', error => fail(`Le serveur n’a pas pu démarrer sur 127.0.0.1:${port} (${'code' in error ? String(error.code) : 'erreur'}).`));
 server.listen(port, '127.0.0.1', () => {
-  log({ event: 'ready', url: `http://127.0.0.1:${port}`, dataDir });
+  log({ event: 'ready', url: `http://127.0.0.1:${port}`, dataDir, chatCapacity });
   void engine.catalog().then(status => log({ event: 'engine', state: status.state }));
   worker.kick();
   agentWorker.kick();
@@ -188,6 +201,7 @@ async function shutdown(): Promise<void> {
   clearInterval(routineClock);
   ingress?.closeAllConnections();
   ingress?.close();
+  live.close();
   server.closeAllConnections();
   server.close();
   deviceServer?.closeAllConnections();
