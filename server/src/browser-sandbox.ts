@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { lookup as dnsLookup } from 'node:dns/promises';
-import { mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { closeSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { BlockList, isIP } from 'node:net';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
@@ -12,6 +12,8 @@ const ADMIN_TIMEOUT_MS = 30_000;
 const PAGE_TIMEOUT_MS = 30_000;
 const SNAPSHOT_BYTES = 64 * 1024;
 const SNAPSHOT_MAX_BYTES = 1024 * 1024;
+/** The raw DOM Chromium prints, kept whole up to this many UTF-16 units so a large script never pushes the visible text out. */
+const DOM_CAPTURE_UNITS = 2 * 1024 * 1024;
 const SCREENSHOT_MAX_BYTES = 8 * 1024 * 1024;
 const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 const WINDOW = { width: { min: 320, max: 3840, initial: 1280 }, height: { min: 240, max: 2160, initial: 800 } } as const;
@@ -119,14 +121,42 @@ export function browserPodmanArgs(spec: BrowserSpec): string[] {
 const CHROMIUM_FLAGS = [
   '--headless', '--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage', '--disable-background-networking', '--no-first-run',
   '--no-default-browser-check', '--disable-extensions', '--disable-sync', '--disable-breakpad', '--no-proxy-server', '--user-data-dir=/tmp/chromium',
+  // WebRTC opens UDP sockets outside the host resolver rules; with no proxy, this leaves it no UDP at all.
+  '--force-webrtc-ip-handling-policy=disable_non_proxied_udp',
 ];
 
-/** The page's visible text: scripts, styles and markup removed, entities decoded, spaces collapsed, cut at `maxBytes` of UTF-8. */
+const VOID_ELEMENTS = new Set(['area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'source', 'track', 'wbr']);
+const TAG = /<(\/?)([a-z][^\s/>]*)([^>]*)>/gi;
+
+/** Removes each element that carries a `hidden` attribute, with all it contains. An element left open hides the rest. */
+function dropHidden(html: string): string {
+  let kept = '';
+  let from = 0;
+  let skip: { name: string; depth: number } | null = null;
+  for (const match of html.matchAll(TAG)) {
+    const [tag, close, rawName = '', attributes = ''] = match;
+    const name = rawName.toLowerCase();
+    if (skip) {
+      if (name === skip.name) skip.depth += close ? -1 : 1;
+      if (skip.depth === 0) { skip = null; from = match.index + tag.length; }
+      continue;
+    }
+    if (close || VOID_ELEMENTS.has(name) || !/(?:^|\s)hidden(?:[\s=/]|$)/i.test(attributes.replace(/"[^"]*"|'[^']*'/g, '""'))) continue;
+    kept += `${html.slice(from, match.index)} `;
+    skip = { name, depth: 1 };
+  }
+  return skip ? kept : kept + html.slice(from);
+}
+
+/**
+ * The page's visible text: scripts, styles, `hidden` elements and markup removed, entities decoded, spaces collapsed, cut at
+ * `maxBytes` of UTF-8.
+ */
 export function domText(html: string, maxBytes: number): { text: string; truncated: boolean } {
-  const text = html
+  const text = dropHidden(html
     .replace(/<(script|style|noscript|template)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, ' ')
     .replace(/<(script|style|noscript|template)\b[\s\S]*$/i, ' ')
-    .replace(/<!--[\s\S]*?(-->|$)/g, ' ')
+    .replace(/<!--[\s\S]*?(-->|$)/g, ' '))
     .replace(/<[^>]*>?/g, ' ')
     .replace(/&(#x[0-9a-f]+|#[0-9]+|amp|lt|gt|quot|apos|nbsp);/gi, (_, entity: string) => decodeEntity(entity.toLowerCase()))
     .replace(/\s+/g, ' ')
@@ -188,15 +218,20 @@ export type BrowserSandboxOptions = {
   lookup?: Lookup;
   stopGraceMs?: number;
   adminTimeoutMs?: number;
+  maxScreenshotBytes?: number;
 };
 
 /** An offline call checks the URL but resolves nothing, so it has no address to pin. */
 type Destination = BrowserUrl | BrowserTarget;
-type Launch = { args: string[]; network: BrowserSpec['network']; out?: string; signal: AbortSignal; timeoutMs: number };
+type Launch = { args: string[]; network: BrowserSpec['network']; out?: string; outputCap?: number; signal: AbortSignal; deadline: number };
 type Ran = { kind: 'exited'; result: PodmanResult } | Exclude<BrowserOutcome<never>, { kind: 'done' }>;
+type Stopped = { kind: 'cancelled' } | { kind: 'timeout' };
 
 export function createBrowserSandbox(options: BrowserSandboxOptions): BrowserRuntime {
-  const { image, instanceId, command = ['chromium'], relabel = false, podman = runPodman, lookup = systemLookup, stopGraceMs = 5_000, adminTimeoutMs = ADMIN_TIMEOUT_MS } = options;
+  const {
+    image, instanceId, command = ['chromium'], relabel = false, podman = runPodman, lookup = systemLookup, stopGraceMs = 5_000, adminTimeoutMs = ADMIN_TIMEOUT_MS,
+    maxScreenshotBytes = SCREENSHOT_MAX_BYTES,
+  } = options;
   if (!/^[A-Za-z0-9_.-]+$/.test(instanceId)) throw new Error('L’identifiant du navigateur ne peut contenir que des lettres, chiffres, « _ », « . » ou « - ».');
   const admin = (args: string[]) => podman(args, { timeoutMs: adminTimeoutMs });
   const inFlight = new Set<{ stop: AbortController; done: Promise<unknown> }>();
@@ -242,49 +277,50 @@ export function createBrowserSandbox(options: BrowserSandboxOptions): BrowserRun
     return after.exitCode === 0 && after.stdout.trim() === '' ? 'dead' : 'unknown';
   }
 
-  async function launch({ args, network, out, signal, timeoutMs }: Launch): Promise<Ran> {
+  async function launch({ args, network, out, outputCap, signal, deadline }: Launch): Promise<Ran> {
     const name = `mino-brw-${randomUUID()}`;
     const kill = new AbortController();
-    const running = podman(browserPodmanArgs({ name, instanceId, image, command, args, network, ...(out ? { out } : {}), relabel }), { kill: kill.signal });
-    let timer: NodeJS.Timeout | undefined;
-    let onAbort = () => {};
-    const ending = await Promise.race([
-      running.then(() => 'done' as const),
-      new Promise<'stop'>(resolve => { onAbort = () => resolve('stop'); signal.addEventListener('abort', onAbort, { once: true }); if (signal.aborted) onAbort(); }),
-      new Promise<'timeout'>(resolve => { timer = setTimeout(() => resolve('timeout'), timeoutMs); }),
-    ]);
-    clearTimeout(timer);
-    signal.removeEventListener('abort', onAbort);
-    if (ending === 'done') {
-      const result = await running;
+    const running = podman(browserPodmanArgs({ name, instanceId, image, command, args, network, ...(out ? { out } : {}), relabel }), {
+      kill: kill.signal, ...(outputCap ? { outputCap } : {}),
+    });
+    const ending = await bounded(running, signal, deadline);
+    if ('value' in ending) {
+      const result = ending.value;
       if (result.exitCode === 125) return { kind: 'refused', message: `Podman n’a pas lancé le navigateur. ${result.stderr.trim()}`.trim() };
       if (result.exitCode !== null) return { kind: 'exited', result };
     }
     if (!(await remove(name, running, kill))) {
       return { kind: 'unknown', message: `Podman n’a pas confirmé la suppression du conteneur ${name}, ou le client Podman qui le lance ne s’est pas arrêté. Le navigateur a pu continuer.` };
     }
-    if (ending === 'stop') return { kind: 'cancelled' };
-    if (ending === 'timeout') return { kind: 'timeout' };
-    return { kind: 'failed', message: `Le client Podman s’est arrêté sans code de sortie. ${(await running).stderr.trim()}`.trim() };
+    if (!('value' in ending)) return ending;
+    return { kind: 'failed', message: `Le client Podman s’est arrêté sans code de sortie. ${ending.value.stderr.trim()}`.trim() };
   }
 
-  /** Checks the URL, then the runtime, then runs one Chromium in its own container. Each call is tracked so `close` can stop it. */
-  async function page<T>(input: PageInput, args: (target: Destination) => string[], finish: (result: PodmanResult, target: Destination) => BrowserOutcome<T>, out?: string): Promise<BrowserOutcome<T>> {
+  /**
+   * Checks the URL, then the runtime, then runs one Chromium in its own container. Each call is tracked so `close` can stop it,
+   * and its time limit counts from the start, DNS lookup included.
+   */
+  async function page<T>(
+    input: PageInput, args: (target: Destination) => string[], finish: (result: PodmanResult, target: Destination) => BrowserOutcome<T>,
+    extra: Pick<Launch, 'out' | 'outputCap'> = {},
+  ): Promise<BrowserOutcome<T>> {
     if (closed) return { kind: 'refused', message: 'Le navigateur isolé est fermé.' };
     const stop = new AbortController();
     const forward = () => stop.abort();
     input.signal?.addEventListener('abort', forward, { once: true });
     if (input.signal?.aborted) stop.abort();
+    const deadline = Date.now() + (input.timeoutMs ?? PAGE_TIMEOUT_MS);
     const done = (async (): Promise<BrowserOutcome<T>> => {
-      const checked = input.offline ? validateBrowserUrl(input.url) : await resolveSafeBrowserTarget(input.url, lookup);
+      const checking: Promise<UrlCheck | TargetCheck> = input.offline ? Promise.resolve(validateBrowserUrl(input.url)) : resolveSafeBrowserTarget(input.url, lookup);
+      const resolved = await bounded(checking, stop.signal, deadline);
+      if (!('value' in resolved)) return resolved;
+      const checked = resolved.value;
       if (!checked.ok) return { kind: 'refused', message: checked.reason };
-      if (stop.signal.aborted) return { kind: 'cancelled' };
-      const state = await status();
-      if (state.state !== 'ready') return { kind: 'refused', message: state.reason };
+      const state = await bounded(status(), stop.signal, deadline);
+      if (!('value' in state)) return state;
+      if (state.value.state !== 'ready') return { kind: 'refused', message: state.value.reason };
       const target: Destination = 'target' in checked ? checked.target : checked.url;
-      const ran = await launch({
-        args: args(target), network: input.offline ? 'none' : 'public', signal: stop.signal, timeoutMs: input.timeoutMs ?? PAGE_TIMEOUT_MS, ...(out ? { out } : {}),
-      });
+      const ran = await launch({ args: args(target), network: input.offline ? 'none' : 'public', signal: stop.signal, deadline, ...extra });
       if (ran.kind !== 'exited') return ran;
       if (ran.result.exitCode !== 0) return { kind: 'failed', message: `Chromium s’est arrêté avec le code ${ran.result.exitCode}. ${ran.result.stderr.trim().slice(-2000)}`.trim() };
       return finish(ran.result, target);
@@ -312,8 +348,8 @@ export function createBrowserSandbox(options: BrowserSandboxOptions): BrowserRun
       }
       return page(input, target => chromium(target, ['--dump-dom']), (result, target) => {
         const { text, truncated } = domText(result.stdout, maxBytes);
-        return { kind: 'done', value: { url: target.href, text, truncated } };
-      });
+        return { kind: 'done', value: { url: target.href, text, truncated: truncated || result.truncated === true } };
+      }, { outputCap: DOM_CAPTURE_UNITS });
     },
     async screenshot(input) {
       const width = input.width ?? WINDOW.width.initial;
@@ -330,12 +366,11 @@ export function createBrowserSandbox(options: BrowserSandboxOptions): BrowserRun
         return await page(input, target => chromium(target, ['--hide-scrollbars', `--window-size=${width},${height}`, '--screenshot=/out/shot.png']), (): BrowserOutcome<Screenshot> => {
           let bytes: number;
           try { bytes = statSync(shot).size; } catch { return { kind: 'failed', message: 'Chromium n’a écrit aucune capture.' }; }
-          if (bytes > SCREENSHOT_MAX_BYTES) return { kind: 'failed', message: `La capture dépasse ${SCREENSHOT_MAX_BYTES} octets.` };
+          if (bytes > maxScreenshotBytes) return { kind: 'failed', message: `La capture dépasse ${maxScreenshotBytes} octets.` };
           const png = readFileSync(shot);
           if (png.length < PNG_MAGIC.length || !png.subarray(0, PNG_MAGIC.length).equals(PNG_MAGIC)) return { kind: 'failed', message: 'Le fichier écrit par Chromium n’est pas une image PNG.' };
-          try { writeFileSync(input.outPath, png, { flag: 'wx', mode: 0o600 }); } catch (error) { return { kind: 'failed', message: `La capture n’a pas pu être enregistrée : ${(error as Error).message}` }; }
-          return { kind: 'done', value: { path: input.outPath, bytes: png.length, width, height } };
-        }, out);
+          return save(input.outPath, png) ?? { kind: 'done', value: { path: input.outPath, bytes: png.length, width, height } };
+        }, { out });
       } finally {
         rmSync(dir, { recursive: true, force: true });
       }
@@ -355,6 +390,40 @@ export function browserFromEnv(env: NodeJS.ProcessEnv): BrowserRuntime | null {
   if (!image) return null;
   const dataDir = env.MINO_DATA_DIR ?? fileURLToPath(new URL('../../data', import.meta.url));
   return createBrowserSandbox({ image, instanceId: sandboxInstanceId(dataDir) });
+}
+
+/** Creates `path` and writes `png` into it, never over an existing file; a failed write removes the file it created. */
+function save(path: string, png: Buffer): BrowserOutcome<never> | null {
+  const failed = (error: unknown): BrowserOutcome<never> => ({ kind: 'failed', message: `La capture n’a pas pu être enregistrée : ${(error as Error).message}` });
+  let fd: number;
+  try { fd = openSync(path, 'wx', 0o600); } catch (error) { return failed(error); }
+  try {
+    writeFileSync(fd, png);
+    return null;
+  } catch (error) {
+    rmSync(path, { force: true });
+    return failed(error);
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/** Settles with the promise, or first with `cancelled` or `timeout`. The promise itself runs on: a DNS lookup cannot be stopped. */
+function bounded<T>(promise: Promise<T>, signal: AbortSignal, deadline: number): Promise<{ value: T } | Stopped> {
+  let timer: NodeJS.Timeout | undefined;
+  let onAbort = () => {};
+  return Promise.race([
+    promise.then(value => ({ value })),
+    new Promise<Stopped>(resolve => {
+      onAbort = () => resolve({ kind: 'cancelled' });
+      if (signal.aborted) onAbort();
+      else signal.addEventListener('abort', onAbort, { once: true });
+      timer = setTimeout(() => resolve({ kind: 'timeout' }), Math.max(0, deadline - Date.now()));
+    }),
+  ]).finally(() => {
+    clearTimeout(timer);
+    signal.removeEventListener('abort', onAbort);
+  });
 }
 
 function settles(promise: Promise<unknown>, ms: number): Promise<boolean> {

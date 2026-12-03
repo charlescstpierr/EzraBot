@@ -363,7 +363,7 @@ test('a full registry evicts the oldest settled receipt past the keep period, ne
   const inside = new Date(Date.now() - (RECEIPT_KEEP_DAYS - 1) * 86_400_000).toISOString();
   for (let i = 3; i < 10_000; i += 1) insert.run(TRANSPORT, `msg_recent_${i}`, subscriptionId, inside);
   db.exec('COMMIT');
-  assert.throws(() => db.exec(`DELETE FROM event_receipts WHERE webhook_id = '${open.webhookId}'`), /kept while its work is open/);
+  assert.throws(() => db.exec(`DELETE FROM event_receipts WHERE webhook_id = '${open.webhookId}'`), /can still run or be retried/);
   db.close();
   const kept = (id: string) => rows(s.path, `SELECT COUNT(*) AS n FROM event_receipts WHERE webhook_id = '${id}'`)[0]?.n;
   const opened = <T>(body: (store: Store) => T): T => {
@@ -379,6 +379,41 @@ test('a full registry evicts the oldest settled receipt past the keep period, ne
     assert.equal(store.receiveEvent(delivered(store, { id: open.webhookId })).status, 'duplicate', 'the open work still deduplicates');
     const events = store.view().events;
     assert.deepEqual([events.receipts, events.unavailable.n, eventWorks(store).length], [10_000, 1, 3]);
+  });
+});
+
+test('a full registry keeps the receipt of a cancelled event work past the keep period, so a manual retry still runs', () => {
+  const s = space();
+  account(s.store);
+  const subscriptionId = subscribe(s.store, { perDay: 50 });
+  const cancelled = delivered(s.store);
+  const workId = admitted(s.store, { id: cancelled.webhookId });
+  assert.equal(ok(s.store.dispatch({ type: 'work.cancel', requestId: rid(), workId })).kind, 'work');
+  s.store.close();
+  const db = new DatabaseSync(s.path);
+  db.exec('BEGIN');
+  const frozen = db.prepare(`SELECT sql FROM sqlite_master WHERE name = 'event_receipts_frozen'`).get()?.sql;
+  db.exec('DROP TRIGGER event_receipts_frozen');
+  db.prepare(`UPDATE event_receipts SET received_at = '2025-01-01T00:00:00.000Z' WHERE webhook_id = ?`).run(cancelled.webhookId);
+  db.exec(String(frozen));
+  const insert = db.prepare(`INSERT INTO event_receipts(transport, webhook_id, subscription_id, revision, body_sha256, received_at, outcome, reason)
+    VALUES (?, ?, ?, 2, 'aa', ?, 'refused', 'per_day')`);
+  insert.run(TRANSPORT, 'msg_ancien', subscriptionId, '2026-01-01T00:00:00.000Z');
+  const inside = new Date(Date.now() - (RECEIPT_KEEP_DAYS - 1) * 86_400_000).toISOString();
+  for (let i = 2; i < 10_000; i += 1) insert.run(TRANSPORT, `msg_recent_${i}`, subscriptionId, inside);
+  db.exec('COMMIT');
+  assert.throws(() => db.exec(`DELETE FROM event_receipts WHERE webhook_id = '${cancelled.webhookId}'`), /can still run or be retried/);
+  db.close();
+  const kept = (id: string) => rows(s.path, `SELECT COUNT(*) AS n FROM event_receipts WHERE webhook_id = '${id}'`)[0]?.n;
+  const opened = <T>(body: (store: Store) => T): T => {
+    const store = space({ path: s.path }).store;
+    try { return body(store); } finally { store.close(); }
+  };
+  opened(store => admitted(store));
+  assert.deepEqual([kept('msg_ancien'), kept(cancelled.webhookId)], [0, 1], 'the refused receipt went, the cancelled work kept its receipt');
+  opened(store => {
+    assert.equal(store.receiveEvent(delivered(store)).status, 'unavailable');
+    assert.deepEqual(ok(store.dispatch({ type: 'work.retry', requestId: rid(), workId })), { kind: 'work', workId, state: 'pending' });
   });
 });
 

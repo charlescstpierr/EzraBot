@@ -47,8 +47,10 @@ function fakePodman(overrides: { info?: PodmanResult; image?: PodmanResult; run?
   return { podman, calls, alive, runs: () => calls.filter(call => call[0] === 'run') };
 }
 
-const browser = (fake: ReturnType<typeof fakePodman>, extra: { lookup?: Lookup; stopGraceMs?: number } = {}) =>
-  createBrowserSandbox({ image: 'localhost/chromium:test', instanceId: 'unit', podman: fake.podman, lookup: extra.lookup ?? PUBLIC, stopGraceMs: extra.stopGraceMs ?? 50 });
+const browser = (fake: ReturnType<typeof fakePodman>, extra: { lookup?: Lookup; stopGraceMs?: number; maxScreenshotBytes?: number } = {}) =>
+  createBrowserSandbox({ image: 'localhost/chromium:test', instanceId: 'unit', podman: fake.podman, ...extra, lookup: extra.lookup ?? PUBLIC, stopGraceMs: extra.stopGraceMs ?? 50 });
+/** The promise's value, or `hung` when it has not settled after `ms`. */
+const within = <T>(promise: Promise<T>, ms = 200) => Promise.race([promise, new Promise<'hung'>(resolve => setTimeout(() => resolve('hung'), ms).unref())]);
 const kind = <T>(outcome: BrowserOutcome<T>) => outcome.kind;
 
 test('only public http and https URLs without credentials pass, whatever the encoding of a local or private address', () => {
@@ -184,6 +186,23 @@ test('timeout and cancelled come only after Podman confirms the container is gon
   assert.equal(kept.kind, 'unknown', 'a container Podman did not remove is never reported gone');
 });
 
+test('a DNS lookup that never answers ends at the time limit, on cancellation and on close, and never reaches Podman', async () => {
+  const never: Lookup = () => new Promise(() => {});
+  const fake = fakePodman();
+  const url = 'https://example.com/';
+  assert.equal(await within(browser(fake, { lookup: never }).snapshot({ url, timeoutMs: 20 }).then(kind)), 'timeout');
+  const stop = new AbortController();
+  const cancelled = browser(fake, { lookup: never }).snapshot({ url, signal: stop.signal });
+  setTimeout(() => stop.abort(), 20);
+  assert.equal(await within(cancelled.then(kind)), 'cancelled');
+  const sandbox = browser(fake, { lookup: never });
+  const open = sandbox.screenshot({ url, outPath: join(mkdtempSync(join(tmpdir(), 'mino-brw-unit-')), 'capture.png') });
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.equal(await within(sandbox.close()), undefined, 'close settles');
+  assert.equal(await within(open.then(kind)), 'cancelled');
+  assert.equal(fake.runs().length, 0);
+});
+
 test('a refused URL or name never reaches Podman', async () => {
   const fake = fakePodman();
   const internal: Lookup = async () => [{ address: '192.168.1.10', family: 4 }];
@@ -206,6 +225,7 @@ test('a snapshot returns the visible text of the DOM, without scripts or styles,
   const args = fake.runs()[0] ?? [];
   assert.ok(args.includes('--headless') && args.includes('--no-sandbox') && args.includes('--disable-gpu') && args.includes('--disable-dev-shm-usage') && args.includes('--disable-background-networking'));
   assert.ok(args.includes('--host-resolver-rules=MAP example.com 93.184.215.14,MAP * ~NOTFOUND'));
+  assert.ok(args.includes('--force-webrtc-ip-handling-policy=disable_non_proxied_udp'), 'WebRTC gets no UDP outside a proxy');
   assert.deepEqual(args.slice(-2), ['--dump-dom', 'https://example.com/']);
   const cut = await browser(fakePodman({ run: () => ok(`<p>${'é'.repeat(100)}</p>`) })).snapshot({ url: 'https://example.com/', maxBytes: 11 });
   assert.deepEqual(cut.kind === 'done' ? cut.value : cut, { url: 'https://example.com/', text: 'ééééé', truncated: true });
@@ -217,6 +237,31 @@ test('a snapshot returns the visible text of the DOM, without scripts or styles,
 test('domText drops an unclosed script and markup at the end of a cut DOM', () => {
   assert.deepEqual(domText('<p>texte</p><script>var secret = 1;', 100), { text: 'texte', truncated: false });
   assert.deepEqual(domText('<p>a&lt;b&gt;c&quot;&#0;</p><div', 100), { text: 'a<b>c"\uFFFD', truncated: false });
+});
+
+test('domText drops every element with a hidden attribute and all it contains', () => {
+  const dom = '<div hidden>secret<div>dedans</div>encore</div><span hidden="hidden">caché</span><section HIDDEN=""><p>aussi</p></section>'
+    + '<p>visible</p><input hidden value="v"><p data-hidden="1" title="pas hidden ici">montré</p><div hidden><p>ouvert';
+  assert.deepEqual(domText(dom, 1_000), { text: 'visible montré', truncated: false });
+});
+
+/** A Podman client whose `run` prints `stdout` in 64 KiB chunks, through the real output capture of `podmanClient`. */
+const printing = (stdout: string) => podmanClient(args => {
+  const child = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr: new EventEmitter(), pid: 4242, kill: () => true });
+  const [verb] = args;
+  queueMicrotask(() => {
+    if (verb === 'info') child.stdout.emit('data', Buffer.from('true\n'));
+    if (verb === 'run') for (let at = 0; at < stdout.length; at += 65_536) child.stdout.emit('data', Buffer.from(stdout.slice(at, at + 65_536)));
+    child.emit('close', verb === 'container' ? 1 : 0);
+  });
+  return child as unknown as ChildProcessByStdio<null, Readable, Readable>;
+});
+
+test('a snapshot reads the visible text after a large script, and says truncated when the raw DOM passed its capture cap', async () => {
+  const snap = (dom: string) => createBrowserSandbox({ image: 'img', instanceId: 'unit', podman: printing(dom), lookup: PUBLIC }).snapshot({ url: 'https://example.com/' });
+  const script = (units: number) => `<html><body><script>${'x'.repeat(units)}</script><p>Hello</p></body></html>`;
+  assert.deepEqual(await snap(script(225 * 1024)), { kind: 'done', value: { url: 'https://example.com/', text: 'Hello', truncated: false } });
+  assert.deepEqual(await snap(script(3 * 1024 * 1024)), { kind: 'done', value: { url: 'https://example.com/', text: '', truncated: true } });
 });
 
 /** A Podman whose Chromium writes `bytes` into the mounted output folder. */
@@ -247,6 +292,16 @@ test('a screenshot is kept only when Chromium wrote a real PNG, into a private f
   assert.equal(kind(await browser(writes(PNG)).screenshot({ url: 'https://example.com/', outPath })), 'failed', 'an existing file is never overwritten');
   assert.equal(kind(await browser(fakePodman()).screenshot({ url: 'https://example.com/', outPath: 'relatif.png' })), 'refused');
   assert.equal(kind(await browser(fakePodman()).screenshot({ url: 'https://example.com/', outPath: join(dir, 'x.png'), width: 10 })), 'refused');
+});
+
+test('a screenshot over the size cap fails and leaves no file at its path, so a retry there succeeds', async () => {
+  const outPath = join(mkdtempSync(join(tmpdir(), 'mino-brw-unit-')), 'capture.png');
+  const large = Buffer.concat([PNG, Buffer.alloc(4096 - PNG.length)]);
+  const url = 'https://example.com/';
+  assert.equal(kind(await browser(writes(large), { maxScreenshotBytes: 1024 }).screenshot({ url, outPath })), 'failed');
+  assert.equal(existsSync(outPath), false);
+  assert.deepEqual(await browser(writes(large), { maxScreenshotBytes: 8192 }).screenshot({ url, outPath }), { kind: 'done', value: { path: outPath, bytes: 4096, width: 1280, height: 800 } });
+  assert.deepEqual(readFileSync(outPath), large);
 });
 
 test('sweep removes only the containers of this installation’s browser label and confirms none is left', async () => {

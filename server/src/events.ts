@@ -87,12 +87,15 @@ CREATE TABLE event_counters(
 ) STRICT;
 `;
 
-/** Lets `receive` evict settled receipts; a receipt whose work is still open stays. */
+/**
+ * Lets `receive` evict settled receipts. A receipt stays while one of its works is not done: `work.retry` of a failed or
+ * cancelled event work needs the receipt to prove its subscription did not move.
+ */
 export const EVENT_ROTATION_MIGRATION = `
 DROP TRIGGER event_receipts_kept;
 CREATE TRIGGER event_receipts_kept BEFORE DELETE ON event_receipts
-  WHEN EXISTS(SELECT 1 FROM works WHERE request_message_id = OLD.message_id AND state IN ('pending','running','review'))
-  BEGIN SELECT RAISE(ABORT, 'a receipt is kept while its work is open'); END;
+  WHEN EXISTS(SELECT 1 FROM works WHERE request_message_id = OLD.message_id AND state <> 'done')
+  BEGIN SELECT RAISE(ABORT, 'a receipt is kept while its work can still run or be retried'); END;
 `;
 
 type SubscriptionCommand = CommandOf<'subscription.create' | 'subscription.update' | 'subscription.activate' | 'subscription.pause' | 'subscription.resume' | 'subscription.revoke'>;
@@ -292,13 +295,13 @@ export function createEvents(kit: Pick<LedgerKit, 'get' | 'all' | 'run' | 'trans
     return null;
   }
 
-  /** Evicts the oldest receipts whose work is closed and whose keep period ended, until one more fits. False when none can go. */
+  /** Evicts the oldest receipts whose works are all done and whose keep period ended, until one more fits. False when none can go. */
   function makeRoom(transport: string, at: string): boolean {
     const excess = int(get('SELECT COUNT(*) AS n FROM event_receipts WHERE transport = ?', transport) ?? {}, 'n') - EVENT_LIMITS.receipts + 1;
     if (excess <= 0) return true;
     const keptSince = new Date(Date.parse(at) - RECEIPT_KEEP_DAYS * 86_400_000).toISOString();
     return run(`DELETE FROM event_receipts WHERE rowid IN (SELECT r.rowid FROM event_receipts r WHERE r.transport = ? AND r.received_at < ?
-      AND NOT EXISTS(SELECT 1 FROM works w WHERE w.request_message_id = r.message_id AND w.state IN (${OPEN_WORK_STATES}))
+      AND NOT EXISTS(SELECT 1 FROM works w WHERE w.request_message_id = r.message_id AND w.state <> 'done')
       ORDER BY r.received_at, r.rowid LIMIT ?)`, transport, keptSince, excess) === excess;
   }
 
