@@ -11,6 +11,7 @@ import type { AdmissionPolicy } from '../../src/admission-protocol.js';
 import { loadMascots } from '../../src/domain.js';
 import { createCodexEngine } from '../../src/engine.js';
 import { createHttpServer } from '../../src/http.js';
+import type { McpHub } from '../../src/mcp-client.js';
 import { openStore } from '../../src/store.js';
 import { createActionDesk, type DeskEvent } from '../../src/tool-desk.js';
 import { ToolsReplySchema, type PcView, type ToolProposalView, type ToolsReply, type ToolsReplyOf } from '../../src/tools-protocol.js';
@@ -31,7 +32,7 @@ async function freePort(): Promise<number> {
   return typeof address === 'object' && address ? address.port : 0;
 }
 
-type Options = { path?: string; scenario?: string; provider?: FakeProvider | null; policy?: AdmissionPolicy; now?: () => string };
+type Options = { path?: string; scenario?: string; provider?: FakeProvider | null; mcp?: McpHub; policy?: AdmissionPolicy; now?: () => string };
 
 export async function start(options: Options = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'mino-tools-flow-'));
@@ -39,11 +40,11 @@ export async function start(options: Options = {}) {
   const provider = options.provider === undefined ? createFakeProvider() : options.provider;
   const store = openStore({ path, mascots, serviceTools: provider !== null, ...(options.policy ? { policy: options.policy } : {}), ...(options.now ? { now: options.now } : {}) });
   const engineOptions = { command: process.execPath, args: [fixture, options.scenario ?? 'tool-call'], workDir: dir, clientVersion: 'test', turnTimeoutMs: 5000, requestTimeoutMs: 2000, interruptGraceMs: 300 };
-  const chat = createCodexEngine({ ...engineOptions, ...(provider ? { dynamicTools: true as const } : {}) });
+  const chat = createCodexEngine({ ...engineOptions, ...(provider || options.mcp ? { dynamicTools: true as const } : {}) });
   const doc = createCodexEngine({ ...engineOptions, args: [fixture, 'deliverable'] });
   const port = await freePort();
   const logs: DeskEvent[] = [];
-  const desk = createActionDesk({ store, provider, port, wake: () => worker.kick(), log: entry => logs.push(entry), closeGraceMs: 50 });
+  const desk = createActionDesk({ store, provider, port, wake: () => worker.kick(), log: entry => logs.push(entry), closeGraceMs: 50, ...(options.mcp ? { mcp: options.mcp } : {}) });
   const worker = createWorker({ store, engines: { chat, doc }, tools: desk });
   const server: Server = createHttpServer({ store, worker, engine: chat, port, root, csrfToken: CSRF, actions: desk, longPollMs: 50 });
   await new Promise<void>(r => server.listen(port, '127.0.0.1', r));
