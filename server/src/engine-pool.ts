@@ -1,7 +1,8 @@
 import { createCodexEngine, type Engine, type EngineOptions, type RunInput } from './engine.js';
+import { createClaudeEngine, type ClaudeEngineOptions } from './claude-engine.js';
 import type { EngineOutcome } from './domain.js';
 
-/** One engine that runs one turn at a time. A later adapter (Claude CLI) fills the same slot shape. */
+/** One engine that runs one turn at a time. */
 export type EngineAdapter = Engine & { readonly id: 'codex' | 'claude' };
 
 /** Runs up to `capacity` turns at once, each on its own adapter: stopping one turn never touches another. */
@@ -25,6 +26,30 @@ export function chatConcurrency(raw: string | undefined): number {
 
 export function codexSlots(options: EngineOptions, capacity: number): EngineAdapter[] {
   return Array.from({ length: capacity }, () => ({ ...createCodexEngine(options), id: 'codex' as const }));
+}
+
+export function claudeSlots(options: ClaudeEngineOptions, capacity: number): EngineAdapter[] {
+  return Array.from({ length: capacity }, () => ({ ...createClaudeEngine(options), id: 'claude' as const }));
+}
+
+export type ChatEngineKind = EngineAdapter['id'];
+
+export class ChatEngineConfigError extends Error {
+  constructor() {
+    super('MINO_CHAT_ENGINE doit valoir codex ou claude.');
+  }
+}
+
+export function chatEngineKind(raw: string | undefined): ChatEngineKind {
+  if (raw === undefined || raw === '' || raw === 'codex') return 'codex';
+  if (raw === 'claude') return 'claude';
+  throw new ChatEngineConfigError();
+}
+
+export type ChatEngineOptions = { codex: EngineOptions; claude: ClaudeEngineOptions };
+
+export function chatEngineSlots(kind: ChatEngineKind, options: ChatEngineOptions, capacity: number): EngineAdapter[] {
+  return kind === 'claude' ? claudeSlots(options.claude, capacity) : codexSlots(options.codex, capacity);
 }
 
 export function createEnginePool(slots: readonly EngineAdapter[]): EnginePool {

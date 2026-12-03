@@ -8,9 +8,10 @@ import { fileURLToPath } from 'node:url';
 import { composeContext } from '../src/context.js';
 import type { EngineOutcome, UsageObservation } from '../src/domain.js';
 import { createCodexEngine, type RunInput } from '../src/engine.js';
-import { ConcurrencyConfigError, chatConcurrency, createEnginePool, type EngineAdapter } from '../src/engine-pool.js';
+import { ChatEngineConfigError, ConcurrencyConfigError, chatConcurrency, chatEngineKind, chatEngineSlots, claudeSlots, createEnginePool, type EngineAdapter } from '../src/engine-pool.js';
 
 const fixture = fileURLToPath(new URL('./fixtures/fake-app-server.js', import.meta.url));
+const claudeFixture = fileURLToPath(new URL('./fixtures/fake-claude.js', import.meta.url));
 const workDir = mkdtempSync(join(tmpdir(), 'mino-pool-'));
 const { turn } = composeContext({
   bot: { name: 'Mino', title: 'test', instructions: '', replyStyle: 'concise', contextSize: 'short' },
@@ -62,6 +63,33 @@ test('MINO_CHAT_CONCURRENCY defaults to 2 and accepts only an integer from 1 to 
   assert.equal(chatConcurrency('1'), 1);
   assert.equal(chatConcurrency('4'), 4);
   for (const bad of ['0', '5', '1.5', 'deux', '-1']) assert.throws(() => chatConcurrency(bad), ConcurrencyConfigError, bad);
+});
+
+test('MINO_CHAT_ENGINE defaults to codex and accepts only codex or claude', () => {
+  assert.equal(chatEngineKind(undefined), 'codex');
+  assert.equal(chatEngineKind(''), 'codex');
+  assert.equal(chatEngineKind('codex'), 'codex');
+  assert.equal(chatEngineKind('claude'), 'claude');
+  for (const bad of ['Claude', 'gpt', ' claude', 'claude-cli']) assert.throws(() => chatEngineKind(bad), ChatEngineConfigError, bad);
+});
+
+test('the chosen engine kind fills every slot with its own adapter', async () => {
+  const options = {
+    codex: { command: process.execPath, args: [fixture, 'reply'], workDir, clientVersion: 'test', requestTimeoutMs: 2000 },
+    claude: { command: process.execPath, args: [claudeFixture, 'reply'], workDir },
+  };
+  const claude = chatEngineSlots('claude', options, 3);
+  assert.deepEqual(claude.map(slot => slot.id), ['claude', 'claude', 'claude']);
+  assert.equal(new Set(claude).size, 3);
+  assert.deepEqual(chatEngineSlots('codex', options, 2).map(slot => slot.id), ['codex', 'codex']);
+  const pool = createEnginePool(claudeSlots(options.claude, 2));
+  try {
+    const outcome = await pool.run(input());
+    assert.equal(outcome.kind, 'succeeded');
+    if (outcome.kind === 'succeeded') assert.equal(outcome.used.model, 'claude-sonnet-5-5');
+  } finally {
+    await pool.close();
+  }
 });
 
 test('the pool runs one call per free slot, refuses a call when every slot is busy, and frees a slot when its call ends', async () => {
