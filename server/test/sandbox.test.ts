@@ -164,8 +164,8 @@ test('a stop is unknown, never cancelled, while the Podman client that starts th
   assert.ok(calls.some(call => call[0] === 'killed'), 'the client was sent SIGKILL');
 });
 
-/** A child process stand-in: `run` stays alive and its SIGKILL fails with EPERM; every other verb closes with its code. */
-function fakeClient(args: string[], kills: string[]): ChildProcessByStdio<null, Readable, Readable> {
+/** A child process stand-in: a `hanging` verb stays alive and its SIGKILL fails with EPERM; every other verb closes with its code. */
+function fakeClient(args: string[], kills: string[], hanging: readonly string[] = ['run']): ChildProcessByStdio<null, Readable, Readable> {
   const child = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr: new EventEmitter(), pid: 4242 as number | undefined, kill: (signal: string) => {
     kills.push(signal);
     queueMicrotask(() => child.emit('error', Object.assign(new Error('kill EPERM'), { code: 'EPERM', syscall: 'kill' })));
@@ -173,7 +173,7 @@ function fakeClient(args: string[], kills: string[]): ChildProcessByStdio<null, 
   } });
   const [verb] = args;
   if (verb === 'missing') { child.pid = undefined; queueMicrotask(() => child.emit('error', Object.assign(new Error('spawn podman ENOENT'), { code: 'ENOENT' }))); }
-  else if (verb !== 'run') {
+  else if (!hanging.includes(verb ?? '')) {
     queueMicrotask(() => {
       if (verb === 'info') child.stdout.emit('data', Buffer.from('true\n'));
       child.emit('close', verb === 'container' ? 1 : 0);
@@ -197,6 +197,18 @@ test('a stop is unknown, never cancelled, when SIGKILL of the Podman client fail
   const spawnFailure = await podman(['missing']);
   assert.equal(spawnFailure.exitCode, null, 'a client that never started still settles');
   assert.match(spawnFailure.stderr, /ENOENT/);
+});
+
+test('a helper command past its time limit settles even when SIGKILL fails (EPERM) and the client never closes', async () => {
+  const kills: string[] = [];
+  const podman = podmanClient(args => fakeClient(args, kills, ['info']), 20);
+  const sandbox = createPodmanSandbox({ image: 'alpine:3', instanceId: 'unit', podman, adminTimeoutMs: 50 });
+  const started = Date.now();
+  const status = await Promise.race([sandbox.status(), new Promise(resolve => setTimeout(() => resolve('hung'), 2_000))]);
+  assert.deepEqual(status, { state: 'unavailable', reason: 'Podman est introuvable ou ne répond pas.' });
+  assert.ok(Date.now() - started < 1_000, `status took ${Date.now() - started} ms`);
+  assert.deepEqual(kills, ['SIGKILL']);
+  assert.equal(await sandbox.sweep(), 'unknown');
 });
 
 test('a command past its time limit exits 124 once its container is removed', async () => {

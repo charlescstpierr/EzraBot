@@ -75,8 +75,12 @@ export type Podman = (args: string[], options?: { kill?: AbortSignal; timeoutMs?
 /** Starts the Podman client; a seam for tests. */
 export type StartPodman = (args: string[]) => ChildProcessByStdio<null, Readable, Readable>;
 
-/** Settles only once the client has closed, or failed to start: a failed SIGKILL (EPERM) leaves it unsettled, so the caller never takes a live client for an ended one. */
-export function podmanClient(start: StartPodman): Podman {
+/**
+ * Settles once the client has closed, or failed to start. After a `kill` abort, a failed SIGKILL (EPERM) leaves it unsettled,
+ * so the caller never takes a live client for an ended one. After `timeoutMs`, it settles with a null exit code at most
+ * `killGraceMs` after the SIGKILL, closed or not: a helper command must never hang its caller.
+ */
+export function podmanClient(start: StartPodman, killGraceMs = 500): Podman {
   return (args, options = {}) => new Promise(resolve => {
     const child = start(args);
     const out = { stdout: '', stderr: '' };
@@ -85,7 +89,9 @@ export function podmanClient(start: StartPodman): Podman {
     child.stderr.on('data', take('stderr'));
     const errors: string[] = [];
     const kill = () => { try { child.kill('SIGKILL'); } catch (error) { errors.push(String(error)); } };
-    const timer = options.timeoutMs === undefined ? null : setTimeout(kill, options.timeoutMs);
+    let grace: NodeJS.Timeout | undefined;
+    const expire = () => { kill(); grace = setTimeout(() => settle(null), killGraceMs); grace.unref(); };
+    const timer = options.timeoutMs === undefined ? null : setTimeout(expire, options.timeoutMs);
     options.kill?.addEventListener('abort', kill, { once: true });
     if (options.kill?.aborted) kill();
     let settled = false;
@@ -93,6 +99,7 @@ export function podmanClient(start: StartPodman): Podman {
       if (settled) return;
       settled = true;
       if (timer) clearTimeout(timer);
+      clearTimeout(grace);
       options.kill?.removeEventListener('abort', kill);
       resolve({ exitCode, stdout: out.stdout, stderr: `${out.stderr}${errors.join('\n')}` });
     };
@@ -114,14 +121,16 @@ export type PodmanSandboxOptions = {
   relabel?: boolean;
   podman?: Podman;
   stopGraceMs?: number;
+  /** Time limit of each helper command (`info`, `rm`, `ps`…). */
+  adminTimeoutMs?: number;
   procRoot?: string;
   cgroupRoot?: string;
 };
 
 export function createPodmanSandbox(options: PodmanSandboxOptions): SandboxRuntime {
-  const { image, instanceId, relabel = false, podman = runPodman, stopGraceMs = 5_000, procRoot = '/proc', cgroupRoot = '/sys/fs/cgroup' } = options;
+  const { image, instanceId, relabel = false, podman = runPodman, stopGraceMs = 5_000, adminTimeoutMs = ADMIN_TIMEOUT_MS, procRoot = '/proc', cgroupRoot = '/sys/fs/cgroup' } = options;
   if (!/^[A-Za-z0-9_.-]+$/.test(instanceId)) throw new Error('L’identifiant du bac à sable ne peut contenir que des lettres, chiffres, « _ », « . » ou « - ».');
-  const admin = (args: string[]) => podman(args, { timeoutMs: ADMIN_TIMEOUT_MS });
+  const admin = (args: string[]) => podman(args, { timeoutMs: adminTimeoutMs });
   let ready: SandboxStatus | null = null;
   let closed = false;
 
