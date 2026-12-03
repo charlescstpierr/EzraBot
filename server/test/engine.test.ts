@@ -1,6 +1,6 @@
 import { mkdtempSync } from './fixtures/temp.js';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { chmodSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -105,7 +105,7 @@ test('startup refuses an API-key account, unconfirmed tool settings and a missin
   assert.equal(failureCode(await runOnce('reply', { command: join(workDir, 'no-such-codex') })), 'codex_missing');
 });
 
-async function rpcLines(scenario: string, check: (engine: Engine) => Promise<void>, extra: { procRoot?: string } = {}): Promise<string[]> {
+async function rpcLines(scenario: string, check: (engine: Engine) => Promise<void>, extra: { procRoot?: string; command?: string } = {}): Promise<string[]> {
   const probe = join(mkdtempSync(join(tmpdir(), 'mino-mcp-')), 'rpc.log');
   process.env.MINO_TEST_RPC_PROBE = probe;
   const engine = engineFor(scenario, extra);
@@ -118,7 +118,7 @@ async function rpcLines(scenario: string, check: (engine: Engine) => Promise<voi
   return readFileSync(probe, 'utf8').split('\n');
 }
 
-async function startsOf(scenario: string, check: (engine: Engine) => Promise<void>, extra: { procRoot?: string } = {}): Promise<number> {
+async function startsOf(scenario: string, check: (engine: Engine) => Promise<void>, extra: { procRoot?: string; command?: string } = {}): Promise<number> {
   return (await rpcLines(scenario, check, extra)).filter(line => line === 'initialize').length;
 }
 
@@ -173,6 +173,27 @@ test('a process of the first start that Mino cannot confirm ended keeps Codex cl
   } finally {
     delete process.env.MINO_TEST_PROC_DIR;
   }
+});
+
+test('a helper that holds the stdio of the first Codex cannot stall the refusal when /proc is unreadable', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'mino-mcp-stdio-'));
+  const helperFile = join(dir, 'helper.pid');
+  const wrapper = join(dir, 'codex.sh');
+  const keep = 'process.on("SIGTERM", () => {}); setInterval(() => {}, 1000)';
+  writeFileSync(wrapper, `#!/bin/sh\n"${process.execPath}" -e '${keep}' &\necho $! > "${helperFile}"\nexec "${process.execPath}" "${fixture}" mcp-user "$@"\n`);
+  chmodSync(wrapper, 0o755);
+  const started = Date.now();
+  let starts: number;
+  try {
+    starts = await startsOf('mcp-user', async engine => {
+      assert.deepEqual(await engine.catalog(), { state: 'unavailable', message: ENGINE_ERRORS.unsafe_config });
+    }, { command: wrapper, procRoot: join(dir, 'no-proc') });
+  } finally {
+    const pid = Number(readFileSync(helperFile, 'utf8'));
+    if (pid > 0) try { process.kill(pid, 'SIGKILL'); } catch { /* already gone */ }
+  }
+  assert.ok(Date.now() - started < 3000, 'the refusal does not wait for the helper');
+  assert.equal(starts, 1, 'no restart while Mino cannot see the processes of the first start');
 });
 
 test('the executor engine refuses the masked restart while a process of the first start may still run', async () => {

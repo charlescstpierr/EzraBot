@@ -193,6 +193,8 @@ class Connection {
   listener: Listener | null = null;
   readonly spawned: Promise<void>;
   readonly exited: Promise<void>;
+  /** Codex itself ended. Its stdio can stay open longer: a process it started may still hold them. */
+  private readonly stopped: Promise<void>;
   private readonly procRoot: string;
   private ending: Promise<Liveness> | null = null;
 
@@ -217,6 +219,10 @@ class Connection {
       });
     });
     this.spawned.catch(() => {});
+    this.stopped = new Promise(resolve => {
+      this.child.once('exit', () => resolve());
+      this.child.once('close', () => resolve());
+    });
     this.exited = new Promise(resolve => {
       this.child.once('close', () => {
         this.alive = false;
@@ -309,6 +315,11 @@ class Connection {
     this.child.kill('SIGTERM');
     const timer = setTimeout(() => this.child.kill('SIGKILL'), 2000);
     const { verdict } = await reap([seen], this.procRoot);
+    await this.stopped;
+    // A process Codex started can hold its stdio open; closing our ends lets `close` fire now.
+    this.child.stdin.destroy();
+    this.child.stdout.destroy();
+    this.child.stderr.destroy();
     await this.exited;
     clearTimeout(timer);
     return verdict;
