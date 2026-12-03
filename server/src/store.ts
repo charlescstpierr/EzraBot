@@ -72,7 +72,7 @@ import type { AgentText } from './engine.js';
 import { decodeReplyProgress } from './partial-json.js';
 import { canContinue, maxCalls, nextStep, stepActor, taskStatus, type TaskFacts } from './task.js';
 import { int, oneOf, oneOfOrNull, str, strOrNull, type Row } from './sql-rows.js';
-import { TOOL_MIGRATION, TOOL_PURGE_ORDER, TOOL_SOURCE_MIGRATION, createToolLedger, type GrantSnapshot, type ReportClaim, type ToolLedger } from './tool-ledger.js';
+import { APPROVAL_POLICY_MIGRATION, TOOL_MIGRATION, TOOL_PURGE_ORDER, TOOL_SOURCE_MIGRATION, createToolLedger, type GrantSnapshot, type ReportClaim, type ToolLedger } from './tool-ledger.js';
 import { SOURCE_MIGRATION, createSources } from './source.js';
 import { CONNECTION_MIGRATION, createConnections } from './connection.js';
 import { ADMISSION_MIGRATION, DEFAULT_POLICY, createAdmission, type Admission, type Departure, type Target } from './admission.js';
@@ -666,6 +666,7 @@ CREATE TRIGGER works_admitted BEFORE INSERT ON works
   { sql: ROUTINE_MIGRATION },
   { sql: EVENT_MIGRATION },
   { sql: CHAT_CONCURRENCY_MIGRATION },
+  { sql: APPROVAL_POLICY_MIGRATION },
 ];
 const SQLITE_COMPANIONS = ['', '-wal', '-shm', '-journal'] as const;
 export const managedBackupPaths = (path: string): string[] =>

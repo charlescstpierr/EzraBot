@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto';
+import { AUDIT_PAGE, RuleCreateSchema, RuleRevokeSchema, type PolicyReply } from './approval-policy.js';
 import { ProviderError, type Provider, type ProviderErrorCategory } from './composio.js';
 import type { TurnTools } from './engine.js';
 import type { Claim, Store } from './store.js';
-import { assessTool, type AccountReading, type LiveFacts, type SendResult } from './tool-ledger.js';
+import { assessTool, type AccountReading, type LiveFacts, type RuleOutcome, type SendResult } from './tool-ledger.js';
 import {
   AvailableQuerySchema,
   ConnectionLinkSchema,
@@ -21,7 +22,7 @@ export type DeskRequest = { method: 'GET' | 'POST'; route: string; query: URLSea
 
 export type DeskFailure = { ok: false; code: ToolRefusalCode; message: string };
 export type DeskResponse =
-  | { status: number; body: ({ ok: true } & ToolsReply) | DeskFailure }
+  | { status: number; body: ({ ok: true } & ToolsReply) | PolicyReply | DeskFailure }
   | { status: number; outcome: ToolOutcome }
   | { status: number; page: string };
 
@@ -53,6 +54,11 @@ const CALLBACK_PAGE = `<!doctype html><html lang="fr"><head><meta charset="utf-8
 
 const failure = (code: ToolRefusalCode, message: string): DeskResponse => ({ status: STATUS[code] ?? 409, body: { ok: false, code, message } });
 
+const RULE_STATUS: Record<Extract<RuleOutcome, { ok: false }>['code'], number> = { invalid_command: 400, not_found: 404, invalid_transition: 409 };
+const ruleReply = (outcome: RuleOutcome): DeskResponse => outcome.ok
+  ? { status: 200, body: { ok: true, kind: 'rule', rule: outcome.rule } }
+  : { status: RULE_STATUS[outcome.code], body: outcome };
+
 export function createActionDesk(options: {
   store: Store;
   /** Null when the server has no provider key. */
@@ -69,6 +75,8 @@ export function createActionDesk(options: {
   let closed = false;
   let draining: Promise<void> | null = null;
   let again = false;
+  let judging: Promise<void> | null = null;
+  let judgeAgain = false;
   const starting = new Set<string>();
 
   const view = (): ToolsView => ledger.view(provider ? { state: 'ready' } : { state: 'missing_key' });
@@ -106,6 +114,7 @@ export function createActionDesk(options: {
 
   function kick(): void {
     if (stopping) return;
+    judge();
     if (draining) {
       again = true;
       return;
@@ -124,18 +133,80 @@ export function createActionDesk(options: {
     }
   }
 
+  /** Each open proposal an active rule may cover is judged once, with the same live re-reading as a PC click. True when one was approved. */
+  async function applyRules(port: Provider): Promise<boolean> {
+    let approved = false;
+    for (const pin of ledger.ruleCandidates()) {
+      if (stopping) break;
+      const live = await readLive(port, pin.accountId, pin.toolkit, [pin.toolSlug]);
+      if (closed) break;
+      const entry = ledger.approveByRule(pin.proposalId, live);
+      if (!entry) continue;
+      approved ||= entry.decision === 'approved_rule';
+      log({ event: 'tools', action: 'policy', ok: entry.decision === 'approved_rule', code: entry.decision });
+    }
+    return approved;
+  }
+
+  function judge(): void {
+    if (stopping || !provider) return;
+    if (judging) {
+      judgeAgain = true;
+      return;
+    }
+    const port = provider;
+    judging = (async () => {
+      do {
+        judgeAgain = false;
+        if (await applyRules(port)) kick();
+      } while (judgeAgain && !stopping);
+    })().catch(() => log({ event: 'tools', action: 'policy', ok: false, code: 'error' })).finally(() => {
+      judging = null;
+    });
+  }
+
+  async function readLive(port: Provider, accountId: string, toolkit: string, only: readonly string[]): Promise<LiveFacts | null> {
+    try {
+      const account = await port.account(accountId, toolkit);
+      return { account, tools: account ? await port.toolsFor(toolkit, accountId, only) : [] };
+    } catch {
+      return null;
+    }
+  }
+
   async function liveFacts(command: ToolCommand, port: Provider): Promise<LiveFacts | null> {
     const target = command.type === 'tools.approve' ? ledger.peek(command.proposalId)
       : command.type === 'tools.grant' ? ledger.account(command.accountId) : null;
     if (!target) return null;
     const accountId = 'accountId' in target ? target.accountId : target.id;
     const only = command.type === 'tools.grant' ? command.toolSlugs : 'toolSlug' in target ? [target.toolSlug] : [];
-    try {
-      const account = await port.account(accountId, target.toolkit);
-      return { account, tools: account ? await port.toolsFor(target.toolkit, accountId, only) : [] };
-    } catch {
-      return null;
+    return readLive(port, accountId, target.toolkit, only);
+  }
+
+  /** Rules and the audit log: PC routes that never call the provider. */
+  function policy(request: DeskRequest): DeskResponse | null {
+    const { method, route: path } = request;
+    if (method === 'GET' && path === 'rules') return { status: 200, body: { ok: true, kind: 'rules', rules: ledger.listRules() } };
+    if (method === 'GET' && path === 'audit') {
+      const limit = Number(request.query.get('limit') ?? AUDIT_PAGE.default);
+      if (!Number.isInteger(limit) || limit < 1 || limit > AUDIT_PAGE.max) return { status: 400, body: { ok: false, code: 'invalid_command', message: `La limite va de 1 à ${AUDIT_PAGE.max}.` } };
+      return { status: 200, body: { ok: true, kind: 'audit', entries: ledger.listAudit(limit) } };
     }
+    if (method === 'POST' && path === 'rules') {
+      const parsed = RuleCreateSchema.safeParse(request.body);
+      const outcome: RuleOutcome = parsed.success ? ledger.createRule(parsed.data)
+        : { ok: false, code: 'invalid_command', message: 'Cette règle est incomplète ou invalide. Choisissez un service, une lecture et une portée.' };
+      log({ event: 'tools', action: 'rule.create', ok: outcome.ok, ...(outcome.ok ? {} : { code: outcome.code }) });
+      return ruleReply(outcome);
+    }
+    if (method === 'POST' && path === 'rules/revoke') {
+      const parsed = RuleRevokeSchema.safeParse(request.body);
+      const outcome: RuleOutcome = parsed.success ? ledger.revokeRule(parsed.data.ruleId)
+        : { ok: false, code: 'invalid_command', message: 'Cette demande de retrait est invalide.' };
+      log({ event: 'tools', action: 'rule.revoke', ok: outcome.ok, ...(outcome.ok ? {} : { code: outcome.code }) });
+      return ruleReply(outcome);
+    }
+    return null;
   }
 
   async function command(body: unknown): Promise<DeskResponse> {
@@ -205,6 +276,8 @@ export function createActionDesk(options: {
   async function route(request: DeskRequest): Promise<DeskResponse | null> {
     const { method, route: path } = request;
     if (method === 'POST' && path === 'commands') return command(request.body);
+    const policyReply = policy(request);
+    if (policyReply) return policyReply;
     const linkCheck = /^links\/([A-Za-z0-9_-]{1,80})\/check$/.exec(path);
     const connectionLink = /^connections\/([A-Za-z0-9_-]{1,80})\/link$/.exec(path);
     const known = (method === 'GET' && (path === 'catalog' || path === 'available' || path === 'callback'))
@@ -243,6 +316,9 @@ export function createActionDesk(options: {
     return { status: 200, body: { ok: true, kind: 'available', tools } };
   }
 
+  // A proposal opens when its turn ends, inside the store. Each change is a chance that one is now covered by a rule.
+  const unsubscribe = provider ? store.onChange(() => queueMicrotask(judge)) : () => {};
+
   return {
     view,
     forClaim(claim) {
@@ -255,11 +331,12 @@ export function createActionDesk(options: {
     route,
     kick,
     async idle() {
-      while (draining) await draining;
+      while (draining || judging) await (judging ?? draining);
     },
     async close() {
       stopping = true;
-      const pending = draining;
+      unsubscribe();
+      const pending = draining || judging ? Promise.all([draining, judging]) : null;
       if (pending) {
         let timer: NodeJS.Timeout | undefined;
         await Promise.race([pending, new Promise<void>(resolve => { timer = setTimeout(resolve, options.closeGraceMs ?? 5_000); })]);

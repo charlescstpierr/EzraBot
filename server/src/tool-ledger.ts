@@ -1,6 +1,21 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { Ajv } from 'ajv';
 import type { Admission } from './admission.js';
+import {
+  ACTION_CLASSES,
+  AUDIT_ACTORS,
+  AUDIT_DECISIONS,
+  RULE_SCOPES,
+  classifyToolAction,
+  evaluateApprovalPolicy,
+  ruleCovers,
+  type ActionClass,
+  type ApprovalRule,
+  type AuditActor,
+  type AuditDecision,
+  type AuditEntry,
+  type RuleCreate,
+} from './approval-policy.js';
 import type { Connections } from './connection.js';
 import type { ReceiptContext } from './context.js';
 import type { ToolCall, ToolReply } from './engine.js';
@@ -92,6 +107,10 @@ export type LedgerKit = {
   sign(payload: unknown): string;
 };
 
+export type RuleOutcome =
+  | { ok: true; rule: ApprovalRule }
+  | { ok: false; code: 'invalid_command' | 'not_found' | 'invalid_transition'; message: string };
+
 export type ToolLedger = {
   readonly ownerId: string;
   view(status: ToolsStatus): ToolsView;
@@ -124,6 +143,17 @@ export type ToolLedger = {
   recover(): number;
   blocksPurge(botId: string, erasedWorks: string): boolean;
   markPurge(botId: string, erasedWorks: string): void;
+
+  listRules(): ApprovalRule[];
+  /** Only a read is ever accepted. The same active rule asked twice returns the first one. */
+  createRule(input: RuleCreate): RuleOutcome;
+  revokeRule(ruleId: string): RuleOutcome;
+  /** Newest first. */
+  listAudit(limit: number): AuditEntry[];
+  /** Open proposals that an active rule may cover and that the policy has not judged yet. */
+  ruleCandidates(): Pin[];
+  /** Judges one proposal once: approves it by rule with the same checks as a PC click, or records why it waits for the PC. */
+  approveByRule(proposalId: string, live: LiveFacts | null): AuditEntry | null;
 };
 
 export const TOOL_MIGRATION = `
@@ -315,10 +345,73 @@ CREATE TRIGGER attempts_report_source BEFORE INSERT ON attempts
   BEGIN SELECT RAISE(ABORT, 'a report turn belongs to a queued receipt of its work'); END;
 `;
 
+const sqlList = (values: readonly string[]) => values.map(value => `'${value}'`).join(',');
+
+/**
+ * A rule can only approve a read, and only change once, to revoked. The audit log only grows: a row leaves only with its proposal, when a bot is erased.
+ */
+export const APPROVAL_POLICY_MIGRATION = `
+CREATE TABLE tool_approval_rules(
+  id TEXT PRIMARY KEY,
+  toolkit TEXT NOT NULL CHECK(length(toolkit) > 0),
+  tool_slug TEXT NOT NULL CHECK(length(tool_slug) > 0 AND substr(upper(tool_slug), 1, 9) <> 'COMPOSIO_'),
+  bot_id TEXT REFERENCES bots(id),
+  scope TEXT NOT NULL CHECK(scope IN (${sqlList(RULE_SCOPES)})),
+  allowed_class TEXT NOT NULL CHECK(allowed_class = 'read'),
+  created_at TEXT NOT NULL,
+  revoked_at TEXT,
+  CHECK((scope = 'conversation') = (bot_id IS NOT NULL))
+) STRICT;
+CREATE UNIQUE INDEX tool_approval_rules_active ON tool_approval_rules(toolkit, tool_slug, ifnull(bot_id, '')) WHERE revoked_at IS NULL;
+CREATE TRIGGER tool_approval_rules_start BEFORE INSERT ON tool_approval_rules
+  WHEN NEW.revoked_at IS NOT NULL OR EXISTS(SELECT 1 FROM bots WHERE id = NEW.bot_id AND deleted_at IS NOT NULL)
+  BEGIN SELECT RAISE(ABORT, 'a rule starts active, for a live bot'); END;
+CREATE TRIGGER tool_approval_rules_frozen BEFORE UPDATE ON tool_approval_rules
+  WHEN OLD.revoked_at IS NOT NULL OR NEW.revoked_at IS NULL OR NEW.id IS NOT OLD.id OR NEW.toolkit IS NOT OLD.toolkit OR NEW.tool_slug IS NOT OLD.tool_slug
+    OR NEW.bot_id IS NOT OLD.bot_id OR NEW.scope IS NOT OLD.scope OR NEW.allowed_class IS NOT OLD.allowed_class OR NEW.created_at IS NOT OLD.created_at
+  BEGIN SELECT RAISE(ABORT, 'a rule can only be revoked, once'); END;
+CREATE TRIGGER tool_approval_rules_kept BEFORE DELETE ON tool_approval_rules
+  WHEN NOT EXISTS(SELECT 1 FROM purge_target t WHERE t.tbl = 'tool_approval_rules' AND t.id = OLD.id)
+  BEGIN SELECT RAISE(ABORT, 'rules are kept'); END;
+
+CREATE TABLE tool_audit_log(
+  id TEXT PRIMARY KEY,
+  proposal_id TEXT NOT NULL REFERENCES tool_proposals(id),
+  execution_id TEXT REFERENCES tool_executions(id),
+  toolkit TEXT NOT NULL,
+  tool_slug TEXT NOT NULL,
+  action_class TEXT NOT NULL CHECK(action_class IN (${sqlList(ACTION_CLASSES)})),
+  decision TEXT NOT NULL CHECK(decision IN (${sqlList(AUDIT_DECISIONS)})),
+  actor TEXT NOT NULL CHECK(actor IN (${sqlList(AUDIT_ACTORS)})),
+  rule_id TEXT REFERENCES tool_approval_rules(id),
+  reason TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  UNIQUE(proposal_id, decision),
+  CHECK((decision IN ('approved_manual','approved_rule')) = (execution_id IS NOT NULL)),
+  CHECK((actor = 'policy') = (decision IN ('approved_rule','blocked_policy'))),
+  CHECK(decision IS NOT 'approved_rule' OR (rule_id IS NOT NULL AND action_class = 'read'))
+) STRICT;
+CREATE TRIGGER tool_audit_log_source BEFORE INSERT ON tool_audit_log
+  WHEN NOT EXISTS(SELECT 1 FROM tool_proposals p WHERE p.id = NEW.proposal_id AND p.toolkit = NEW.toolkit AND p.tool_slug = NEW.tool_slug
+      AND (NEW.decision = 'blocked_policy' OR p.state = CASE NEW.decision WHEN 'refused_manual' THEN 'refused' ELSE 'approved' END))
+    OR (NEW.execution_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM tool_executions e WHERE e.id = NEW.execution_id AND e.proposal_id = NEW.proposal_id))
+    OR (NEW.rule_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM tool_approval_rules r JOIN tool_proposals p ON p.id = NEW.proposal_id
+      WHERE r.id = NEW.rule_id AND r.toolkit = p.toolkit AND r.tool_slug = p.tool_slug AND (r.bot_id IS NULL OR r.bot_id = p.bot_id)))
+    OR (NEW.decision = 'approved_rule' AND NOT EXISTS(SELECT 1 FROM tool_approval_rules r WHERE r.id = NEW.rule_id AND r.revoked_at IS NULL))
+  BEGIN SELECT RAISE(ABORT, 'an audit entry records a real decision on its proposal'); END;
+CREATE TRIGGER tool_audit_log_immutable BEFORE UPDATE ON tool_audit_log
+  BEGIN SELECT RAISE(ABORT, 'the audit log is append-only'); END;
+CREATE TRIGGER tool_audit_log_kept BEFORE DELETE ON tool_audit_log
+  WHEN NOT EXISTS(SELECT 1 FROM purge_target t WHERE t.tbl = 'tool_audit_log' AND t.id = OLD.id)
+  BEGIN SELECT RAISE(ABORT, 'the audit log is append-only'); END;
+`;
+
 export const TOOL_PURGE_ORDER = [
+  ['tool_audit_log', 'id'],
   ['tool_executions', 'id'],
   ['tool_proposals', 'id'],
   ['tool_grants', 'id'],
+  ['tool_approval_rules', 'id'],
 ] as const;
 
 class ToolRefusal extends Error {
@@ -516,43 +609,135 @@ export function createToolLedger(kit: LedgerKit, receipts: {
     return proposal;
   }
 
+  /** The checks a PC click and a rule both pass before an action is approved. Null when the action may go. */
+  function staleReason(proposal: Row, live: LiveFacts): StaleReason | null {
+    const pin = pinOf(proposal);
+    if (live.account) observe(live.account);
+    const tool = live.tools.find(candidate => candidate.slug === pin.toolSlug);
+    const assessment = tool ? assessTool(tool, pin.toolkit) : null;
+    return !grantMatches(proposal) || !liveBot(str(proposal, 'bot_id')) ? 'grant_changed'
+      : sourceChanged(proposal) || memoryChanged(proposal) ? 'source_changed'
+        : !live.account || live.account.id !== pin.accountId || live.account.toolkit !== pin.toolkit || live.account.status !== 'ACTIVE' ? 'account_inactive'
+          : !assessment?.ok || assessment.version !== pin.version || assessment.schemaSha256 !== pin.schemaSha256
+            || fingerprintOf(pin, parseArguments(proposal), sourceOf(proposal)) !== str(proposal, 'fingerprint') ? 'schema_changed'
+            : null;
+  }
+
+  const workAfterTurn = (proposal: Row): boolean => {
+    const work = get('SELECT state FROM works WHERE id = ?', str(proposal, 'work_id'));
+    return work !== undefined && WORK_STATES_AFTER_TURN.some(state => state === str(work, 'state'));
+  };
+
+  function openExecution(proposalId: string): string {
+    const at = now();
+    run(`UPDATE tool_proposals SET state = 'approved', closed_at = ? WHERE id = ?`, at, proposalId);
+    const executionId = newId('tx');
+    run(`INSERT INTO tool_executions(id, proposal_id, state, created_at, updated_at) VALUES (?, ?, 'approved', ?, ?)`, executionId, proposalId, at, at);
+    return executionId;
+  }
+
+  const actionClassOf = (proposal: Row): ActionClass => {
+    const grantRow = get('SELECT description FROM tool_grants WHERE id = ?', str(proposal, 'grant_id'));
+    return classifyToolAction(str(proposal, 'tool_slug'), grantRow ? str(grantRow, 'description') : '');
+  };
+
+  const auditOf = (row: Row): AuditEntry => ({
+    id: str(row, 'id'), proposalId: str(row, 'proposal_id'), executionId: strOrNull(row, 'execution_id'), toolkit: str(row, 'toolkit'),
+    toolSlug: str(row, 'tool_slug'), actionClass: oneOf(row, 'action_class', ACTION_CLASSES), decision: oneOf(row, 'decision', AUDIT_DECISIONS),
+    actor: oneOf(row, 'actor', AUDIT_ACTORS), ruleId: strOrNull(row, 'rule_id'), reason: str(row, 'reason'), createdAt: str(row, 'created_at'),
+  });
+
+  function recordAudit(proposal: Row, entry: { decision: AuditDecision; actor: AuditActor; actionClass: ActionClass; executionId: string | null; ruleId: string | null; reason: string }): AuditEntry {
+    const auditId = newId('ta');
+    run(`INSERT INTO tool_audit_log(id, proposal_id, execution_id, toolkit, tool_slug, action_class, decision, actor, rule_id, reason, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    auditId, str(proposal, 'id'), entry.executionId, str(proposal, 'toolkit'), str(proposal, 'tool_slug'), entry.actionClass, entry.decision, entry.actor,
+    entry.ruleId, entry.reason.slice(0, 300), now());
+    return auditOf(get('SELECT * FROM tool_audit_log WHERE id = ?', auditId) ?? {});
+  }
+
   function approve(command: ToolCommandOf<'tools.approve'>, live: LiveFacts | null): ToolResult {
     const proposal = requireProposal(command.proposalId);
-    const pin = pinOf(proposal);
     if (command.fingerprint !== str(proposal, 'fingerprint')) {
       throw new ToolRefusal('approval_mismatch', 'Cette approbation ne correspond pas exactement à la proposition affichée. Rien n’a été envoyé.');
     }
     if (!live) throw new ToolRefusal('provider_unavailable', 'Le fournisseur ne répond pas : le compte et l’outil n’ont pas pu être revérifiés. Rien n’a été envoyé.');
-    if (live.account) observe(live.account);
-    const tool = live.tools.find(candidate => candidate.slug === pin.toolSlug);
-    const assessment = tool ? assessTool(tool, pin.toolkit) : null;
-    const reason: StaleReason | null =
-      !grantMatches(proposal) || !liveBot(str(proposal, 'bot_id')) ? 'grant_changed'
-        : sourceChanged(proposal) || memoryChanged(proposal) ? 'source_changed'
-          : !live.account || live.account.id !== pin.accountId || live.account.toolkit !== pin.toolkit || live.account.status !== 'ACTIVE' ? 'account_inactive'
-            : !assessment?.ok || assessment.version !== pin.version || assessment.schemaSha256 !== pin.schemaSha256
-              || fingerprintOf(pin, parseArguments(proposal), sourceOf(proposal)) !== str(proposal, 'fingerprint') ? 'schema_changed'
-              : null;
+    const reason = staleReason(proposal, live);
     if (reason) {
       closeProposals(`id = ? AND state = 'open'`, reason, command.proposalId);
       const closed = oneOf(get('SELECT stale_reason FROM tool_proposals WHERE id = ?', command.proposalId) ?? {}, 'stale_reason', STALE_REASONS);
       return { kind: 'decision', proposalId: command.proposalId, decision: 'stale', executionId: null, staleReason: closed };
     }
-    const work = get('SELECT state FROM works WHERE id = ?', str(proposal, 'work_id'));
-    if (!work || !WORK_STATES_AFTER_TURN.some(state => state === str(work, 'state'))) {
+    if (!workAfterTurn(proposal)) {
       throw new ToolRefusal('invalid_transition', 'Le travail de cette proposition est en cours ou arrêté. Attendez sa fin avant d’approuver.');
     }
-    const at = now();
-    run(`UPDATE tool_proposals SET state = 'approved', closed_at = ? WHERE id = ?`, at, command.proposalId);
-    const executionId = newId('tx');
-    run(`INSERT INTO tool_executions(id, proposal_id, state, created_at, updated_at) VALUES (?, ?, 'approved', ?, ?)`, executionId, command.proposalId, at, at);
+    const executionId = openExecution(command.proposalId);
+    recordAudit(proposal, { decision: 'approved_manual', actor: 'pc', actionClass: actionClassOf(proposal), executionId, ruleId: null, reason: 'Approuvée sur le PC.' });
     return { kind: 'decision', proposalId: command.proposalId, decision: 'approved', executionId, staleReason: null };
   }
 
-  const reportEligible = (proposal: Row): boolean => {
-    const work = get('SELECT state FROM works WHERE id = ?', str(proposal, 'work_id'));
-    return liveBot(str(proposal, 'bot_id')) && work !== undefined && WORK_STATES_AFTER_TURN.some(state => state === str(work, 'state'));
-  };
+  const ruleOf = (row: Row): ApprovalRule => ({
+    id: str(row, 'id'), toolkit: str(row, 'toolkit'), toolSlug: str(row, 'tool_slug'), botId: strOrNull(row, 'bot_id'),
+    scope: oneOf(row, 'scope', RULE_SCOPES), allowedClass: oneOf(row, 'allowed_class', ['read'] as const), createdAt: str(row, 'created_at'), revokedAt: strOrNull(row, 'revoked_at'),
+  });
+
+  /** Rules older than the proposal: a rule covers what is proposed after it, never an action already waiting on the PC. */
+  const RULES_FOR = `SELECT * FROM tool_approval_rules r WHERE r.revoked_at IS NULL AND r.toolkit = ? AND r.tool_slug = ?
+    AND (r.bot_id IS NULL OR r.bot_id = ?) AND r.created_at <= ? ORDER BY r.rowid`;
+
+  function approveByRule(proposalId: string, live: LiveFacts | null): AuditEntry | null {
+    const entry = kit.transaction((): AuditEntry | null => {
+      const proposal = get(`SELECT * FROM tool_proposals WHERE id = ? AND state = 'open'`, proposalId);
+      if (!proposal || !workAfterTurn(proposal) || get('SELECT 1 AS x FROM tool_audit_log WHERE proposal_id = ?', proposalId)) return null;
+      const target = { toolkit: str(proposal, 'toolkit'), toolSlug: str(proposal, 'tool_slug'), botId: str(proposal, 'bot_id') };
+      const rules = all(RULES_FOR, target.toolkit, target.toolSlug, target.botId, str(proposal, 'created_at')).map(ruleOf);
+      const actionClass = actionClassOf(proposal);
+      const policy = evaluateApprovalPolicy({ ...target, actionClass, rules });
+      const ruleId = rules.find(rule => ruleCovers(rule, target))?.id ?? null;
+      const blocked = (reason: string) => recordAudit(proposal, { decision: 'blocked_policy', actor: 'policy', actionClass, executionId: null, ruleId, reason });
+      if (policy.decision === 'require_pc_approval') return blocked(policy.reason);
+      if (!live) return blocked('Le fournisseur ne répond pas : la règle ne s’applique pas. L’action attend le PC.');
+      const reason = staleReason(proposal, live);
+      if (reason) return blocked(`Revérification refusée (${reason}). L’action attend le PC.`);
+      const executionId = openExecution(proposalId);
+      return recordAudit(proposal, { decision: 'approved_rule', actor: 'policy', actionClass: policy.actionClass, executionId, ruleId: policy.ruleId, reason: 'Lecture approuvée par une règle active.' });
+    });
+    if (entry) kit.changed();
+    return entry;
+  }
+
+  function createRule(input: RuleCreate): RuleOutcome {
+    const actionClass = classifyToolAction(input.toolSlug);
+    if (actionClass !== 'read') {
+      return { ok: false, code: 'invalid_command', message: `${input.toolSlug} est classée ${actionClass} : une règle ne peut approuver qu’une lecture.` };
+    }
+    const botId = input.scope === 'conversation' ? input.botId : null;
+    if (botId !== null && !liveBot(botId)) return { ok: false, code: 'not_found', message: 'Ce personnage n’existe pas ou a été supprimé.' };
+    const rule = kit.transaction(() => {
+      const existing = get(`SELECT * FROM tool_approval_rules WHERE revoked_at IS NULL AND toolkit = ? AND tool_slug = ? AND bot_id IS ?`, input.toolkit, input.toolSlug, botId);
+      if (existing) return ruleOf(existing);
+      const ruleId = newId('tr');
+      run(`INSERT INTO tool_approval_rules(id, toolkit, tool_slug, bot_id, scope, allowed_class, created_at) VALUES (?, ?, ?, ?, ?, 'read', ?)`,
+        ruleId, input.toolkit, input.toolSlug, botId, input.scope, now());
+      return ruleOf(get('SELECT * FROM tool_approval_rules WHERE id = ?', ruleId) ?? {});
+    });
+    kit.changed();
+    return { ok: true, rule };
+  }
+
+  function revokeRule(ruleId: string): RuleOutcome {
+    const outcome = kit.transaction((): RuleOutcome => {
+      const row = get('SELECT * FROM tool_approval_rules WHERE id = ?', ruleId);
+      if (!row) return { ok: false, code: 'not_found', message: 'Cette règle n’existe pas.' };
+      if (row.revoked_at !== null) return { ok: false, code: 'invalid_transition', message: 'Cette règle est déjà retirée.' };
+      run('UPDATE tool_approval_rules SET revoked_at = ? WHERE id = ?', now(), ruleId);
+      return { ok: true, rule: ruleOf(get('SELECT * FROM tool_approval_rules WHERE id = ?', ruleId) ?? {}) };
+    });
+    if (outcome.ok) kit.changed();
+    return outcome;
+  }
+
+  const reportEligible = (proposal: Row): boolean => liveBot(str(proposal, 'bot_id')) && workAfterTurn(proposal);
 
   function execute(command: ToolCommand, live: LiveFacts | null): ToolResult {
     switch (command.type) {
@@ -566,8 +751,9 @@ export function createToolLedger(kit: LedgerKit, receipts: {
       }
       case 'tools.approve': return approve(command, live);
       case 'tools.refuse': {
-        requireProposal(command.proposalId);
+        const proposal = requireProposal(command.proposalId);
         run(`UPDATE tool_proposals SET state = 'refused', closed_at = ? WHERE id = ?`, now(), command.proposalId);
+        recordAudit(proposal, { decision: 'refused_manual', actor: 'pc', actionClass: actionClassOf(proposal), executionId: null, ruleId: null, reason: 'Refusée sur le PC.' });
         return { kind: 'decision', proposalId: command.proposalId, decision: 'refused', executionId: null, staleReason: null };
       }
       case 'tools.report.retry': {
@@ -908,11 +1094,30 @@ export function createToolLedger(kit: LedgerKit, receipts: {
       run(`INSERT OR IGNORE INTO purge_target(tbl, id) SELECT 'tool_executions', id FROM tool_executions
         WHERE proposal_id IN (SELECT id FROM purge_target WHERE tbl = 'tool_proposals')`);
       run(`INSERT OR IGNORE INTO purge_target(tbl, id) SELECT 'tool_grants', id FROM tool_grants WHERE bot_id = ?`, botId);
+      run(`INSERT OR IGNORE INTO purge_target(tbl, id) SELECT 'tool_audit_log', id FROM tool_audit_log
+        WHERE proposal_id IN (SELECT id FROM purge_target WHERE tbl = 'tool_proposals')`);
+      run(`INSERT OR IGNORE INTO purge_target(tbl, id) SELECT 'tool_approval_rules', id FROM tool_approval_rules WHERE bot_id = ?`, botId);
       run(`UPDATE attempts SET tool_execution_id = NULL WHERE tool_execution_id IN (SELECT id FROM purge_target WHERE tbl = 'tool_executions')`);
       run(`UPDATE commands SET fingerprint = '' WHERE type LIKE 'tools.%' AND (
         json_extract(result, '$.botId') = ?
         OR json_extract(result, '$.proposalId') IN (SELECT id FROM purge_target WHERE tbl = 'tool_proposals')
         OR json_extract(result, '$.executionId') IN (SELECT id FROM purge_target WHERE tbl = 'tool_executions'))`, botId);
     },
+    listRules() {
+      return all('SELECT * FROM tool_approval_rules ORDER BY rowid').map(ruleOf);
+    },
+    createRule,
+    revokeRule,
+    listAudit(limit) {
+      return all('SELECT * FROM tool_audit_log ORDER BY rowid DESC LIMIT ?', limit).map(auditOf);
+    },
+    ruleCandidates() {
+      return all(`SELECT p.* FROM tool_proposals p JOIN works w ON w.id = p.work_id
+        WHERE p.state = 'open' AND w.state IN ('review','done') AND NOT EXISTS(SELECT 1 FROM tool_audit_log a WHERE a.proposal_id = p.id)
+          AND EXISTS(SELECT 1 FROM tool_approval_rules r WHERE r.revoked_at IS NULL AND r.toolkit = p.toolkit AND r.tool_slug = p.tool_slug
+            AND (r.bot_id IS NULL OR r.bot_id = p.bot_id) AND r.created_at <= p.created_at)
+        ORDER BY p.rowid`).map(pinOf);
+    },
+    approveByRule,
   };
 }
