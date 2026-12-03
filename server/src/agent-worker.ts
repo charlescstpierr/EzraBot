@@ -1,7 +1,8 @@
 import { AGENT_LIMITS, type CheckView, type ObservedView } from './agent-protocol.js';
-import { clip, type AgentEngine, type ExecOutcome } from './agent-engine.js';
+import { clip, type AgentEngine, type ExecInput, type ExecOutcome } from './agent-engine.js';
 import type { AttemptClaim, Missions } from './missions.js';
 import { observeProject } from './project-guard.js';
+import { sandboxFromEnv, type SandboxRuntime } from './sandbox.js';
 
 export type AgentWorker = {
   kick(): void;
@@ -18,11 +19,14 @@ type Observation = { observed: ObservedView } & ({ kind: 'complete' | 'cancelled
 export function createAgentWorker(options: {
   missions: Missions;
   engine: AgentEngine;
+  /** Runs the observation and the project check. Undefined reads `MINO_SANDBOX_IMAGE`; null keeps the Codex sandbox. */
+  sandbox?: SandboxRuntime | null;
   log?: (entry: Record<string, unknown>) => void;
   onFatal?: () => void;
   now?: () => string;
 }): AgentWorker {
   const { missions, engine } = options;
+  const sandbox = options.sandbox === undefined ? sandboxFromEnv(process.env) : options.sandbox;
   const log = options.log ?? (() => {});
   const now = options.now ?? (() => new Date().toISOString());
   let closed = false;
@@ -31,6 +35,27 @@ export function createAgentWorker(options: {
   let draining: Promise<void> | null = null;
   let again = false;
   let active: { claim: AttemptClaim; controller: AbortController } | null = null;
+  let runner: Promise<'podman' | 'codex-fallback'> | null = null;
+
+  /** Chosen once, at the first command, and logged: a missing Podman never hides behind a silent fallback. */
+  async function pickRunner(): Promise<'podman' | 'codex-fallback'> {
+    if (!sandbox) {
+      log({ event: 'agents.exec_runner', runner: 'codex-fallback', reason: 'MINO_SANDBOX_IMAGE n’est pas défini.' });
+      return 'codex-fallback';
+    }
+    const status = await sandbox.status();
+    if (status.state !== 'ready') {
+      log({ event: 'agents.exec_runner', runner: 'codex-fallback', reason: status.reason });
+      return 'codex-fallback';
+    }
+    log({ event: 'agents.exec_runner', runner: 'podman', image: status.image, sweep: await sandbox.sweep() });
+    return 'podman';
+  }
+
+  async function exec(input: ExecInput): Promise<ExecOutcome> {
+    const chosen = await (runner ??= pickRunner());
+    return chosen === 'podman' && sandbox ? sandbox.exec(input) : engine.exec(input);
+  }
 
   const guarded = (write: () => void) => {
     if (closed) return;
@@ -45,7 +70,7 @@ export function createAgentWorker(options: {
   async function observe(path: string, baseline: string[] | null, signal: AbortSignal): Promise<Observation> {
     const outcomes: ExecOutcome[] = [];
     const observed = await observeProject(path, baseline, now, async (argv, env) => {
-      const result = await engine.exec({ cwd: path, argv, env, sandbox: 'read-only', signal, timeoutMs: OBSERVE_TIMEOUT_MS });
+      const result = await exec({ cwd: path, argv, env, sandbox: 'read-only', signal, timeoutMs: OBSERVE_TIMEOUT_MS });
       outcomes.push(result);
       return result;
     });
@@ -61,7 +86,7 @@ export function createAgentWorker(options: {
     let message: string | undefined;
     if (claim.checkCommand) {
       missions.setLive(claim.attemptId, `Contrôle de Mino : ${clip(claim.checkCommand.join(' '), 160)}`, '');
-      const result = await engine.exec({ cwd: claim.cwd, argv: claim.checkCommand, sandbox: 'workspace-write', signal, timeoutMs: AGENT_LIMITS.checkTimeoutMs });
+      const result = await exec({ cwd: claim.cwd, argv: claim.checkCommand, sandbox: 'workspace-write', signal, timeoutMs: AGENT_LIMITS.checkTimeoutMs });
       const at = now();
       const command = claim.checkCommand;
       if (result.kind === 'exited') {
@@ -181,6 +206,7 @@ export function createAgentWorker(options: {
       closing.abort();
       active?.controller.abort();
       await draining;
+      if (sandbox && await runner === 'podman') log({ event: 'agents.sandbox_closed', sweep: await sandbox.sweep() });
     },
   };
 }

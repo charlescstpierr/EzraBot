@@ -1,0 +1,204 @@
+import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { readFileSync, realpathSync } from 'node:fs';
+import { join } from 'node:path';
+import { AGENT_LIMITS } from './agent-protocol.js';
+import type { AgentSandbox, ExecInput, ExecOutcome } from './agent-engine.js';
+import { childEnv } from './child-env.js';
+
+export type SandboxStatus = { state: 'ready'; image: string } | { state: 'unavailable'; reason: string };
+/** `dead`: Podman listed zero containers of this instance after the removal. */
+export type SandboxLiveness = 'dead' | 'unknown';
+export type FreezeState = 'frozen' | 'thawed' | 'unknown';
+
+export type SandboxRuntime = {
+  /** Never pulls: an absent image or a Podman that is not rootless leaves the sandbox unavailable. */
+  status(): Promise<SandboxStatus>;
+  /** `cancelled` and the timeout's exit 124 only once Podman confirms the container is gone; otherwise `unknown`. */
+  exec(input: ExecInput): Promise<ExecOutcome>;
+  /** Removes every container that carries this instance's label, including orphans of an earlier run. */
+  sweep(): Promise<SandboxLiveness>;
+  freezeState?(containerName: string): Promise<FreezeState>;
+  close(): Promise<void>;
+};
+
+export type SandboxSpec = {
+  name: string;
+  instanceId: string;
+  image: string;
+  workspace: string;
+  mode: AgentSandbox;
+  argv: readonly string[];
+  env?: Record<string, string | null>;
+  /** SELinux hosts only: a private label on the workspace. */
+  relabel?: boolean;
+};
+
+export const SANDBOX_LABEL = 'mino.sandbox';
+const TIMEOUT_EXIT = 124;
+const OUTPUT_CAP = 200_000;
+const ADMIN_TIMEOUT_MS = 30_000;
+
+/** The container sees only the workspace, no network, no host variable, and no writable path outside the workspace but a noexec /tmp. */
+export function podmanArgs(spec: SandboxSpec): string[] {
+  const mount = `${spec.workspace}:/workspace:${spec.mode === 'read-only' ? 'ro' : 'rw'}${spec.relabel ? ',Z' : ''}`;
+  const env = Object.entries(spec.env ?? {}).flatMap(([name, value]) => value === null ? [] : ['-e', `${name}=${value}`]);
+  return [
+    'run', '--rm', '--pull=never', '--name', spec.name, '--label', `${SANDBOX_LABEL}=${spec.instanceId}`,
+    '--network=none', '--read-only', '--read-only-tmpfs=false', '--tmpfs', '/tmp:rw,noexec,nosuid,nodev,size=64m',
+    '--cap-drop=ALL', '--security-opt=no-new-privileges', '--pids-limit=128', '--memory=512m', '--userns=keep-id',
+    '-v', mount, '--workdir', '/workspace', ...env, '--', spec.image, ...spec.argv,
+  ];
+}
+
+/** The `cgroup.freeze` of the cgroup the process sits in (crun's `container` child, not the outer libpod scope), from `/proc/<pid>/cgroup`. */
+export function freezeFile(procCgroup: string, cgroupRoot = '/sys/fs/cgroup'): string | null {
+  const path = procCgroup.split('\n').find(line => line.startsWith('0::'))?.slice(3).trim();
+  return path?.startsWith('/') ? join(cgroupRoot, path, 'cgroup.freeze') : null;
+}
+
+export type PodmanResult = { exitCode: number | null; stdout: string; stderr: string };
+/** `kill` and `timeoutMs` end the Podman client with SIGKILL; the exit code is then null. */
+export type Podman = (args: string[], options?: { kill?: AbortSignal; timeoutMs?: number }) => Promise<PodmanResult>;
+
+export const runPodman: Podman = (args, options = {}) => new Promise(resolve => {
+  const child = spawn('podman', args, { stdio: ['ignore', 'pipe', 'pipe'], env: childEnv(process.env) });
+  const out = { stdout: '', stderr: '' };
+  const take = (key: keyof typeof out) => (chunk: Buffer) => { if (out[key].length < OUTPUT_CAP) out[key] += chunk.toString('utf8').slice(0, OUTPUT_CAP - out[key].length); };
+  child.stdout.on('data', take('stdout'));
+  child.stderr.on('data', take('stderr'));
+  const kill = () => child.kill('SIGKILL');
+  const timer = options.timeoutMs === undefined ? null : setTimeout(kill, options.timeoutMs);
+  options.kill?.addEventListener('abort', kill, { once: true });
+  if (options.kill?.aborted) kill();
+  let settled = false;
+  const settle = (exitCode: number | null, error?: Error) => {
+    if (settled) return;
+    settled = true;
+    if (timer) clearTimeout(timer);
+    options.kill?.removeEventListener('abort', kill);
+    resolve({ exitCode, stdout: out.stdout, stderr: error ? `${out.stderr}${error.message}` : out.stderr });
+  };
+  child.on('error', error => settle(null, error));
+  child.on('close', code => settle(code));
+});
+
+export type PodmanSandboxOptions = {
+  image: string;
+  /** Stable across restarts, so the startup sweep finds the containers a crashed run left. */
+  instanceId?: string;
+  relabel?: boolean;
+  podman?: Podman;
+  stopGraceMs?: number;
+  procRoot?: string;
+  cgroupRoot?: string;
+};
+
+export function createPodmanSandbox(options: PodmanSandboxOptions): SandboxRuntime {
+  const { image, relabel = false, podman = runPodman, stopGraceMs = 5_000, procRoot = '/proc', cgroupRoot = '/sys/fs/cgroup' } = options;
+  const instanceId = options.instanceId ?? 'mino';
+  if (!/^[A-Za-z0-9_.-]+$/.test(instanceId)) throw new Error('L’identifiant du bac à sable ne peut contenir que des lettres, chiffres, « _ », « . » ou « - ».');
+  const admin = (args: string[]) => podman(args, { timeoutMs: ADMIN_TIMEOUT_MS });
+  let ready: SandboxStatus | null = null;
+  let closed = false;
+
+  async function status(): Promise<SandboxStatus> {
+    if (ready) return ready;
+    const info = await admin(['info', '--format', '{{.Host.Security.Rootless}}']);
+    if (info.exitCode !== 0) return { state: 'unavailable', reason: 'Podman est introuvable ou ne répond pas.' };
+    if (info.stdout.trim() !== 'true') return { state: 'unavailable', reason: 'Podman ne tourne pas en mode rootless.' };
+    const present = await admin(['image', 'exists', image]);
+    if (present.exitCode !== 0) return { state: 'unavailable', reason: `L’image ${image} est absente. Mino ne la télécharge pas : lancez « podman pull ${image} ».` };
+    ready = { state: 'ready', image };
+    return ready;
+  }
+
+  /** True only when Podman says the container does not exist, after the client that started it has ended. */
+  async function remove(name: string, running: Promise<PodmanResult>, kill: AbortController): Promise<boolean> {
+    await admin(['rm', '-f', '-t', '0', name]);
+    if (!(await settles(running, stopGraceMs))) {
+      kill.abort();
+      await settles(running, stopGraceMs);
+    }
+    // A client stopped mid-start may have created the container after the first removal.
+    await admin(['rm', '-f', '-t', '0', name]);
+    return (await admin(['container', 'exists', name])).exitCode === 1;
+  }
+
+  async function sweep(): Promise<SandboxLiveness> {
+    const list = () => admin(['ps', '-a', '-q', '--filter', `label=${SANDBOX_LABEL}=${instanceId}`]);
+    const before = await list();
+    if (before.exitCode !== 0) return 'unknown';
+    const ids = before.stdout.split('\n').map(id => id.trim()).filter(Boolean);
+    if (ids.length > 0) await admin(['rm', '-f', '-t', '0', ...ids]);
+    const after = await list();
+    return after.exitCode === 0 && after.stdout.trim() === '' ? 'dead' : 'unknown';
+  }
+
+  return {
+    status,
+    sweep,
+    async exec({ cwd, argv, sandbox: mode, signal, env, timeoutMs = AGENT_LIMITS.checkTimeoutMs }) {
+      if (closed) return { kind: 'refused', message: 'Le bac à sable Podman est fermé.' };
+      if (signal.aborted) return { kind: 'cancelled' };
+      const state = await status();
+      if (state.state !== 'ready') return { kind: 'refused', message: state.reason };
+      let workspace: string;
+      try { workspace = realpathSync(cwd); } catch { return { kind: 'refused', message: `Le dossier ${cwd} est introuvable.` }; }
+      if (/[:,\n]/.test(workspace)) return { kind: 'refused', message: 'Podman ne peut pas monter un dossier dont le chemin contient « : », « , » ou un saut de ligne.' };
+      const name = `mino-sbx-${randomUUID()}`;
+      const kill = new AbortController();
+      const running = podman(podmanArgs({ name, instanceId, image, workspace, mode, argv, ...(env ? { env } : {}), relabel }), { kill: kill.signal });
+      let timer: NodeJS.Timeout | undefined;
+      let onAbort = () => {};
+      const ending = await Promise.race([
+        running.then(() => 'done' as const),
+        new Promise<'stop'>(resolve => { onAbort = () => resolve('stop'); signal.addEventListener('abort', onAbort, { once: true }); if (signal.aborted) onAbort(); }),
+        new Promise<'timeout'>(resolve => { timer = setTimeout(() => resolve('timeout'), timeoutMs); }),
+      ]);
+      clearTimeout(timer);
+      signal.removeEventListener('abort', onAbort);
+      if (ending === 'done') {
+        const result = await running;
+        if (result.exitCode === 125) return { kind: 'refused', message: `Podman n’a pas lancé la commande. ${result.stderr.trim()}`.trim() };
+        if (result.exitCode !== null) return { kind: 'exited', exitCode: result.exitCode, stdout: result.stdout, stderr: result.stderr };
+      }
+      const gone = await remove(name, running, kill);
+      if (!gone) return { kind: 'unknown', message: `Podman n’a pas confirmé la suppression du conteneur ${name}. La commande a pu continuer.` };
+      if (ending === 'stop') return { kind: 'cancelled' };
+      const result = await running;
+      if (ending === 'done') return { kind: 'refused', message: `Le client Podman s’est arrêté sans code de sortie. ${result.stderr.trim()}`.trim() };
+      return { kind: 'exited', exitCode: TIMEOUT_EXIT, stdout: result.stdout, stderr: `${result.stderr}${result.stderr ? '\n' : ''}La commande a dépassé ${timeoutMs} ms. Mino a supprimé son conteneur.` };
+    },
+    async freezeState(containerName) {
+      const inspected = await admin(['inspect', '--format', '{{.State.Pid}}', containerName]);
+      const pid = Number(inspected.stdout.trim());
+      if (inspected.exitCode !== 0 || !Number.isInteger(pid) || pid <= 0) return 'unknown';
+      try {
+        const file = freezeFile(readFileSync(join(procRoot, String(pid), 'cgroup'), 'utf8'), cgroupRoot);
+        const value = file ? readFileSync(file, 'utf8').trim() : '';
+        return value === '1' ? 'frozen' : value === '0' ? 'thawed' : 'unknown';
+      } catch {
+        return 'unknown';
+      }
+    },
+    async close() {
+      closed = true;
+      await sweep();
+    },
+  };
+}
+
+/** The Podman sandbox when `MINO_SANDBOX_IMAGE` names an image; null keeps the Codex sandbox. */
+export function sandboxFromEnv(env: NodeJS.ProcessEnv): SandboxRuntime | null {
+  const image = env.MINO_SANDBOX_IMAGE?.trim();
+  return image ? createPodmanSandbox({ image }) : null;
+}
+
+function settles(promise: Promise<unknown>, ms: number): Promise<boolean> {
+  let timer: NodeJS.Timeout | undefined;
+  return Promise.race([
+    promise.then(() => true),
+    new Promise<boolean>(resolve => { timer = setTimeout(() => resolve(false), ms); }),
+  ]).finally(() => clearTimeout(timer));
+}
