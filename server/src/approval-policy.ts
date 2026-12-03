@@ -48,12 +48,13 @@ const CONJUNCTIONS = new Set(['AND', 'THEN', 'OR', 'PLUS', 'ALSO', 'WITH']);
 /** In order of precedence: the first class with a matching word wins. */
 const SENSITIVE_TERMS: readonly (readonly [Exclude<ActionClass, 'read' | 'unknown'>, readonly string[]])[] = [
   ['credentials', ['TOKEN', 'TOKENS', 'SECRET', 'SECRETS', 'PASSWORD', 'PASSWORDS', 'AUTH', 'OAUTH', 'AUTHORIZE', 'CREDENTIAL', 'CREDENTIALS', 'GRANT', 'REVOKE', 'PERMISSION', 'PERMISSIONS', 'APIKEY', 'KEY', 'KEYS', 'LOGIN', 'SESSION']],
-  ['pay', ['PAY', 'PAYMENT', 'PAYOUT', 'CHARGE', 'TRANSFER', 'REFUND', 'PURCHASE', 'BUY', 'CHECKOUT', 'SUBSCRIBE', 'INVOICE']],
-  ['delete', ['DELETE', 'REMOVE', 'TRASH', 'PURGE', 'ERASE', 'DESTROY', 'DROP', 'CLEAR', 'ARCHIVE', 'TRUNCATE', 'UNSUBSCRIBE', 'BAN', 'KICK']],
+  ['pay', ['PAY', 'PAYMENT', 'PAYOUT', 'CHARGE', 'TRANSFER', 'REFUND', 'PURCHASE', 'BUY', 'CHECKOUT', 'SUBSCRIBE', 'INVOICE', 'WITHDRAW']],
+  ['delete', ['DELETE', 'REMOVE', 'TRASH', 'PURGE', 'ERASE', 'DESTROY', 'DROP', 'CLEAR', 'ARCHIVE', 'TRUNCATE', 'UNSUBSCRIBE', 'BAN', 'KICK', 'UNLINK']],
   ['send', ['SEND', 'POST', 'PUBLISH', 'SHARE', 'REPLY', 'FORWARD', 'INVITE', 'NOTIFY', 'BROADCAST', 'TWEET', 'DM']],
   ['write', ['CREATE', 'UPDATE', 'PATCH', 'PUT', 'SET', 'WRITE', 'OVERWRITE', 'EXEC', 'EXECUTE', 'RUN', 'ADD', 'INSERT', 'EDIT', 'MODIFY', 'MOVE', 'COPY', 'UPLOAD',
     'MERGE', 'APPROVE', 'ASSIGN', 'START', 'STOP', 'ENABLE', 'DISABLE', 'MARK', 'STAR', 'LOCK', 'UNLOCK', 'RENAME', 'REPLACE', 'RESET', 'SYNC', 'IMPORT',
-    'TRIGGER', 'INSTALL', 'ACCEPT', 'DECLINE', 'CANCEL', 'CLOSE', 'RESTORE', 'APPLY', 'SAVE', 'SCHEDULE', 'MUTE', 'PIN', 'FOLLOW', 'VOTE']],
+    'TRIGGER', 'INSTALL', 'ACCEPT', 'DECLINE', 'CANCEL', 'CLOSE', 'RESTORE', 'APPLY', 'SAVE', 'SCHEDULE', 'MUTE', 'PIN', 'FOLLOW', 'VOTE',
+    'UNDO', 'FORBID', 'OVERRIDE', 'REBUILD', 'ACTIVATE']],
 ];
 
 const words = (text: string): string[] => text.toUpperCase().split(/[^A-Z0-9]+/).filter(Boolean);
@@ -63,11 +64,19 @@ const INFLECTIONS: readonly (readonly [string, ...string[]])[] = [
   ['IES', 'Y'], ['IED', 'Y'], ['ES', ''], ['S', ''], ['ED', '', 'E'], ['ING', '', 'E'], ['ION', '', 'E'], ['MENT', ''],
 ];
 const IRREGULAR: Readonly<Record<string, string>> = {
-  SENT: 'SEND', WROTE: 'WRITE', WRITTEN: 'WRITE', PAID: 'PAY', RAN: 'RUN', BOUGHT: 'BUY', MODIFICATION: 'MODIFY',
+  SENT: 'SEND', WROTE: 'WRITE', WRITTEN: 'WRITE', PAID: 'PAY', RAN: 'RUN', BOUGHT: 'BUY', MODIFICATION: 'MODIFY', WITHDRAWN: 'WITHDRAW', WITHDREW: 'WITHDRAW',
+  UNDONE: 'UNDO', FORBIDDEN: 'FORBID', OVERRIDDEN: 'OVERRIDE', OVERRODE: 'OVERRIDE', REBUILT: 'REBUILD', PREPAID: 'PAY',
 };
+/** A prefix that leaves the operation as it was: OVERWRITTEN still writes, RESENT still sends, UNDELETED still deletes. */
+const PREFIXES = ['OVER', 'RE', 'UN', 'DE'] as const;
 
-/** The word and every base it may inflect. Over-matching only makes an action sensitive, never a read. */
+/** The word and every base it may inflect, with or without a prefix. Over-matching only makes an action sensitive, never a read. */
 function bases(word: string): string[] {
+  const unprefixed = PREFIXES.filter(prefix => word.length >= prefix.length + 3 && word.startsWith(prefix)).map(prefix => word.slice(prefix.length));
+  return [word, ...unprefixed].flatMap(inflections);
+}
+
+function inflections(word: string): string[] {
   const forms = [word];
   for (const [suffix, ...endings] of INFLECTIONS) {
     if (word.length <= suffix.length + 1 || !word.endsWith(suffix)) continue;

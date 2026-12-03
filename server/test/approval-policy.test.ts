@@ -90,7 +90,7 @@ test('SQLite refuses a rule for anything but a read, a scope that does not match
   const db = new DatabaseSync(path);
   try {
     const insert = (id: string, botId: string | null, scope: string, allowed = 'read', slug = 'GMAIL_FETCH_EMAILS') => db.prepare(
-      `INSERT INTO tool_approval_rules(id, toolkit, tool_slug, bot_id, scope, allowed_class, after_proposal_rowid, created_at) VALUES (?, 'gmail', ?, ?, ?, ?, 0, '2026-01-01T00:00:00.000Z')`,
+      `INSERT INTO tool_approval_rules(id, toolkit, tool_slug, bot_id, scope, allowed_class, after_proposal_seq, created_at) VALUES (?, 'gmail', ?, ?, ?, ?, 0, '2026-01-01T00:00:00.000Z')`,
     ).run(id, slug, botId, scope, allowed);
     assert.throws(() => insert('tr_write', null, 'always', 'write'), /CHECK constraint/);
     assert.throws(() => insert('tr_scope', null, 'conversation'), /CHECK constraint/);
@@ -116,7 +116,7 @@ test('a database at version 14 migrates to 15 and keeps its rights; a reopen cha
   assert.equal(seeded.tools.apply({ type: 'tools.grant', requestId: rid(), botId: 'nova', accountId: ACCOUNT_A.id, toolSlugs: ['GMAIL_FETCH_EMAILS'] }, { account: ACCOUNT_A, tools: [FETCH_EMAILS] }).ok, true);
   seeded.close();
   const raw = new DatabaseSync(path);
-  raw.exec('DROP TABLE tool_audit_log; DROP TABLE tool_approval_rules; PRAGMA user_version = 14;');
+  raw.exec('DROP TABLE tool_audit_log; DROP TABLE tool_approval_rules; DROP TRIGGER tool_proposals_ordered; DROP TRIGGER tool_proposals_unordered; DROP TABLE tool_proposal_order; PRAGMA user_version = 14;');
   raw.close();
   for (let reopen = 0; reopen < 2; reopen += 1) {
     const store = openStore({ path, mascots, serviceTools: true });
@@ -226,10 +226,10 @@ test('a write in a toolkit with a read rule still waits for the PC, and a rule s
     await first.stop();
   }
   const raw = new DatabaseSync(path);
-  assert.throws(() => raw.prepare(`INSERT INTO tool_approval_rules(id, toolkit, tool_slug, bot_id, scope, allowed_class, after_proposal_rowid, created_at)
+  assert.throws(() => raw.prepare(`INSERT INTO tool_approval_rules(id, toolkit, tool_slug, bot_id, scope, allowed_class, after_proposal_seq, created_at)
     VALUES ('tr_backdated', 'gmail', 'GMAIL_SEND_EMAIL', NULL, 'always', 'read', 0, '2000-01-01T00:00:00.000Z')`).run(), /later proposals/, 'a rule cannot reach back to a waiting action');
-  raw.prepare(`INSERT INTO tool_approval_rules(id, toolkit, tool_slug, bot_id, scope, allowed_class, after_proposal_rowid, created_at)
-    VALUES ('tr_smuggled', 'gmail', 'GMAIL_SEND_EMAIL', NULL, 'always', 'read', (SELECT max(rowid) FROM tool_proposals), '2000-01-01T00:00:00.000Z')`).run();
+  raw.prepare(`INSERT INTO tool_approval_rules(id, toolkit, tool_slug, bot_id, scope, allowed_class, after_proposal_seq, created_at)
+    VALUES ('tr_smuggled', 'gmail', 'GMAIL_SEND_EMAIL', NULL, 'always', 'read', (SELECT seq FROM sqlite_sequence WHERE name = 'tool_proposal_order'), '2000-01-01T00:00:00.000Z')`).run();
   raw.close();
   const app = await start({ path, provider });
   try {
@@ -409,6 +409,72 @@ test('rule and audit routes are PC-only and refuse what is not a read, a bad sco
     for (const limit of ['0', '501', 'abc']) assert.equal((await app.read(`audit?limit=${limit}`)).status, 400, limit);
     assert.deepEqual(await json(await app.read('rules')), [200, { ok: true, kind: 'rules', rules: [] }]);
     assert.deepEqual(await json(await app.read('audit?limit=5')), [200, { ok: true, kind: 'audit', entries: [] }]);
+  } finally {
+    await app.stop();
+  }
+});
+
+test('a prefixed or irregular participle of a sensitive verb is never a read', () => {
+  const sensitive: [string, ActionClass][] = [
+    ['Overwritten before return.', 'write'], ['Overwrote the file.', 'write'], ['Rewritten on read.', 'write'], ['Rewrote the record.', 'write'],
+    ['Resent to every contact.', 'send'], ['Unsent drafts.', 'send'], ['Withdrawn funds.', 'pay'], ['Withdrew the money.', 'pay'],
+    ['Undone changes.', 'write'], ['Forbidden items.', 'write'], ['Repaid loans.', 'pay'], ['Prepaid balance.', 'pay'],
+    ['Overridden settings.', 'write'], ['Overrode the flag.', 'write'], ['Rebuilt the index.', 'write'], ['Unlinked accounts.', 'delete'],
+    ['Deactivated users.', 'write'], ['Reposted the message.', 'send'], ['Undeleted rows.', 'delete'],
+  ];
+  for (const [description, expected] of sensitive) assert.equal(classifyToolAction('GET_ITEM', description), expected, description);
+  for (const description of ['Gets the link to a file', 'Returns the build status', 'Reads the record if present', 'Lists recent reports']) {
+    assert.equal(classifyToolAction('GET_ITEM', description), 'read', description);
+  }
+});
+
+test('INSERT OR REPLACE on a taken rowid cannot delete a rule or an audit entry, even with recursive triggers off', async () => {
+  const app = await start();
+  try {
+    await app.connect('nova', ['GMAIL_FETCH_EMAILS']);
+    assert.equal((await app.post('/api/tools/rules', { scope: 'always', toolkit: 'gmail', toolSlug: 'GMAIL_FETCH_EMAILS' })).status, 200);
+    const covered = await app.proposal('Cherche les factures');
+    await app.until(v => find(v, covered.id).execution?.report === 'done', 'the read is approved by the rule');
+  } finally {
+    await app.stop();
+  }
+  const db = new DatabaseSync(app.path);
+  try {
+    assert.equal(db.prepare('PRAGMA recursive_triggers').get()?.recursive_triggers, 0);
+    const snapshot = () => [db.prepare('SELECT rowid, * FROM tool_approval_rules').all(), db.prepare('SELECT rowid, * FROM tool_audit_log').all()];
+    const before = snapshot();
+    const audit = db.prepare('SELECT rowid, * FROM tool_audit_log').get();
+    assert(audit);
+    assert.throws(() => db.prepare(`INSERT OR REPLACE INTO tool_audit_log(rowid, id, proposal_id, execution_id, toolkit, tool_slug, action_class, decision, actor, rule_id, reason, created_at)
+      VALUES (?, 'ta_usurper', ?, NULL, 'gmail', 'GMAIL_FETCH_EMAILS', 'read', 'blocked_policy', 'policy', NULL, 'réécrite', 'now')`).run(audit.rowid as number, audit.proposal_id as string), /append-only/);
+    const rule = db.prepare('SELECT rowid, * FROM tool_approval_rules').get();
+    assert(rule);
+    assert.throws(() => db.prepare(`INSERT OR REPLACE INTO tool_approval_rules(rowid, id, toolkit, tool_slug, bot_id, scope, allowed_class, after_proposal_seq, created_at)
+      VALUES (?, 'tr_usurper', 'gmail', 'GMAIL_LIST_LABELS', NULL, 'always', 'read', ?, 'now')`).run(rule.rowid as number, rule.after_proposal_seq as number), /starts active, new/);
+    assert.deepEqual(snapshot(), before);
+  } finally {
+    db.close();
+  }
+});
+
+test('a rule still covers the next proposal after a bot erasure frees the newest proposal', async () => {
+  const app = await start();
+  assert(app.provider);
+  try {
+    await app.connect('nova', ['GMAIL_FETCH_EMAILS']);
+    await app.connect('pixel', ['GMAIL_FETCH_EMAILS']);
+    await app.proposal('Cherche les factures');
+    assert.equal((await app.post('/api/tools/rules', { scope: 'always', toolkit: 'gmail', toolSlug: 'GMAIL_FETCH_EMAILS' })).status, 200);
+    const bot = (await app.view()).bots.find(b => b.id === 'nova');
+    assert(bot);
+    const removed = await app.post('/api/commands', { type: 'bot.delete', requestId: rid(), botId: 'nova', confirmName: bot.name, expected: bot.deletion });
+    assert.equal(removed.status, 200, await removed.clone().text());
+    assert.equal((await app.view()).tools.proposals.length, 0);
+    await app.say('Cherche les relevés', 'pixel');
+    const later = (await app.until(v => v.tools.proposals.length > 0, 'a proposal for pixel')).tools.proposals.at(-1);
+    assert.equal(later?.botId, 'pixel');
+    await app.until(v => find(v, later?.id ?? '').execution?.report === 'done', 'the rule approves the proposal made after it');
+    assert.equal(app.provider.sent.length, 1);
   } finally {
     await app.stop();
   }
