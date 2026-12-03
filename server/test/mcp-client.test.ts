@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -84,17 +84,17 @@ test('discovery pins every tool by schema; only verified reads are offered, and 
     assert.deepEqual(lines(probe.log), ['initialize', 'notifications/initialized', 'tools/list']);
 
     for (const name of ['delete_note', 'send_note', 'frobnicate', 'fetch_page', 'show_status', 'list.dotted', 'list_loose', 'absent']) {
-      const refused = await client.call(name, {});
+      const refused = (await client.call(name, {})).reply;
       assert.equal(refused.success, false, name);
     }
-    assert.equal((await client.call('read_note', {})).success, false, 'arguments are checked against the pinned schema');
-    assert.equal((await client.call('list_notes', { limit: 50 })).success, false);
+    assert.equal((await client.call('read_note', {})).reply.success, false, 'arguments are checked against the pinned schema');
+    assert.equal((await client.call('list_notes', { limit: 50 })).reply.success, false);
     assert.equal(lines(probe.log).filter(line => line.startsWith('tools/call')).length, 0, 'nothing refused reached the server');
 
-    const reply = await client.call('read_note', { id: 'n7' });
+    const reply = (await client.call('read_note', { id: 'n7' })).reply;
     assert.equal(reply.success, true);
     assert.deepEqual(JSON.parse(reply.text), { externalData: true, source: 'mcp:fake/read_note', content: 'Note n7 : acheter du pain synthétique.' });
-    const listed = JSON.parse((await client.call('list_notes', {})).text) as { content: string };
+    const listed = JSON.parse((await client.call('list_notes', {})).reply.text) as { content: string };
     assert.equal(listed.content, 'Notes synthétiques : n1, n2.\n[contenu image omis]');
     assert.deepEqual(lines(probe.log).slice(3), ['tools/list', 'tools/call read_note', 'tools/list', 'tools/call list_notes'], 'each call re-reads the live listing first');
   } finally {
@@ -109,7 +109,7 @@ for (const scenario of ['drift-schema', 'drift-class']) {
     try {
       await client.start();
       assert.deepEqual(client.readTools().map(tool => tool.toolName), ['list_notes', 'read_note']);
-      const reply = await client.call('list_notes', {});
+      const reply = (await client.call('list_notes', {})).reply;
       assert.deepEqual([reply.success, /autrement/.test(reply.text)], [false, true]);
       assert.equal(lines(probe.log).some(line => line.startsWith('tools/call')), false);
     } finally {
@@ -122,7 +122,7 @@ test('a result is framed as external data and cut at 16 KiB on a character bound
   const client = createMcpClient(server('huge'), { clientVersion: 'test' });
   try {
     await client.start();
-    const reply = await client.call('list_notes', {});
+    const reply = (await client.call('list_notes', {})).reply;
     assert.equal(reply.success, true);
     assert(Buffer.byteLength(reply.text, 'utf8') <= MCP_LIMITS.resultBytes, String(Buffer.byteLength(reply.text, 'utf8')));
     assert(Buffer.byteLength(reply.text, 'utf8') > MCP_LIMITS.resultBytes - 64, 'the budget is used, not wasted');
@@ -145,7 +145,7 @@ test('a line longer than the cap ends the session; nothing of it is parsed and t
   const client = createMcpClient(server('long-line', { MINO_TEST_MCP_LOG: probe.log }), { clientVersion: 'test', lineBytes: 16 * 1024 });
   try {
     await client.start();
-    const reply = await client.call('list_notes', {});
+    const reply = (await client.call('list_notes', {})).reply;
     assert.equal(reply.success, false);
     assert.doesNotMatch(reply.text, /xxxx/);
   } finally {
@@ -186,15 +186,46 @@ for (const way of ['timeout', 'abort', 'close'] as const) {
       assert(alive(helper), 'the helper runs while the call hangs');
       if (way === 'abort') controller.abort();
       if (way === 'close') await client.close();
-      const reply = await pending;
+      const reply = (await pending).reply;
       assert.equal(reply.success, false);
       assert(await gone(helper), 'SIGKILL reached the group after the leader left');
       if (way !== 'close') {
-        const again = await client.call('read_note', { id: 'n1' }, AbortSignal.timeout(300));
+        const again = (await client.call('read_note', { id: 'n1' }, AbortSignal.timeout(300))).reply;
         assert.equal(lines(probe.log).filter(line => line === 'initialize').length, 2, 'the next call starts the server again');
         assert.equal(again.success, false, 'this server hangs on every call');
         assert(await gone(Number(lines(probe.pids)[1])));
       }
+    } finally {
+      await client.close();
+    }
+  });
+}
+
+for (const way of ['abort', 'timeout'] as const) {
+  test(`stopping one call ends only its own session: a concurrent call on the same server still answers (${way})`, async () => {
+    const probe = probes();
+    const release = probe.log + '.release';
+    const client = createMcpClient(server('hang-read', { MINO_TEST_MCP_PIDS: probe.pids, MINO_TEST_MCP_LOG: probe.log, MINO_TEST_MCP_RELEASE: release }), {
+      clientVersion: 'test', callTimeoutMs: way === 'timeout' ? 800 : 30_000, killGraceMs: 200,
+    });
+    const controller = new AbortController();
+    try {
+      await client.start();
+      const stopped = client.call('read_note', { id: 'n1' }, controller.signal);
+      for (let i = 0; i < 200 && !lines(probe.pids).length; i += 1) await new Promise(r => setTimeout(r, 10));
+      const helper = Number(lines(probe.pids)[0]);
+      assert(alive(helper), 'call A hangs on its server');
+      const other = client.call('list_notes', {});
+      for (let i = 0; i < 200 && !lines(probe.log).includes('tools/call list_notes'); i += 1) await new Promise(r => setTimeout(r, 10));
+      assert(lines(probe.log).includes('tools/call list_notes'), 'call B is in flight while A is stopped');
+      if (way === 'abort') controller.abort();
+      const first = await stopped;
+      assert.deepEqual([first.kind, first.reply.success], ['unknown', false]);
+      assert(await gone(helper), 'the process group of call A is gone');
+      writeFileSync(release, '');
+      const second = await other;
+      assert.deepEqual([second.kind, second.reply.success], ['answered', true], 'call B ran on its own session and still answered');
+      assert.equal(lines(probe.log).filter(line => line === 'initialize').length, 2, 'each concurrent call had its own server process');
     } finally {
       await client.close();
     }
@@ -207,7 +238,7 @@ test('after close() no call starts a server or reaches one', async () => {
   await client.start();
   await client.close();
   const before = lines(probe.log).length;
-  const reply = await client.call('list_notes', {});
+  const reply = (await client.call('list_notes', {})).reply;
   assert.deepEqual([reply.success, lines(probe.log).length], [false, before]);
   const unstarted = createMcpClient(server('basic', { MINO_TEST_MCP_LOG: probe.log }), { clientVersion: 'test' });
   await unstarted.close();
@@ -224,9 +255,9 @@ test('the hub names each read tool once; a server that cannot start gives no too
     const started = await hub.start();
     assert.deepEqual(started.map(s => [s.serverId, s.ok, s.reads]), [['fake', true, 2], ['absent', false, 0]]);
     assert.deepEqual(hub.tools().map(tool => tool.name), ['mcp__fake__list_notes', 'mcp__fake__read_note']);
-    assert.equal((await hub.call('mcp__fake__read_note', { id: 'n1' })).success, true);
-    assert.equal((await hub.call('mcp__fake__delete_note', { id: 'n1' })).success, false);
-    assert.equal((await hub.call('mcp__absent__list_notes', {})).success, false);
+    assert.equal((await hub.call('mcp__fake__read_note', { id: 'n1' })).reply.success, true);
+    assert.equal((await hub.call('mcp__fake__delete_note', { id: 'n1' })).reply.success, false);
+    assert.equal((await hub.call('mcp__absent__list_notes', {})).reply.success, false);
   } finally {
     await hub.close();
   }
@@ -235,7 +266,7 @@ test('the hub names each read tool once; a server that cannot start gives no too
   try {
     await twin.start();
     assert.deepEqual(twin.tools().map(tool => tool.name), ['mcp__a__b__read_note', 'mcp__a__list_notes', 'mcp__a__read_note']);
-    assert.equal((await twin.call('mcp__a__b__list_notes', {})).success, false);
+    assert.equal((await twin.call('mcp__a__b__list_notes', {})).reply.success, false);
   } finally {
     await twin.close();
   }

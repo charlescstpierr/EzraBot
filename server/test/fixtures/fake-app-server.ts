@@ -132,7 +132,10 @@ const TOOL_SCENARIOS = new Set(['tool-call', 'tool-call-number-id', 'tool-call-e
   'tool-call-owned-namespace', 'tool-call-no-namespace', 'tool-item-foreign-namespace', 'tool-item-no-namespace', 'tool-call-wrong-turn', 'tool-call-wrong-thread', 'tool-call-namespace', 'tool-call-unknown-tool', 'tool-item-foreign', 'tool-then-approval',
   /** Calls a service tool even though Mino registered none on this thread. */
   'tool-call-unoffered',
-  /** Calls, one after the other in the same turn, the tools the request names after « appels : », then quotes every answer. */
+  /**
+   * Calls, one after the other in the same turn, the tools the request names after « appels : », then quotes every answer.
+   * « puis échoue » before them ends the turn failed instead, and « puis attends » leaves it running.
+   */
   'tool-loop']);
 
 /**
@@ -170,7 +173,7 @@ async function toolTurn(threadId: string, turnId: string, input: string, early: 
     return;
   }
   if (scenario === 'tool-call-hang') return;
-  if (scenario === 'tool-call-then-fail') {
+  if (scenario === 'tool-call-then-fail' || request.includes('puis échoue')) {
     notify('error', { threadId, turnId, willRetry: false, error: { message: 'raw upstream text', codexErrorInfo: 'serverOverloaded' } });
     return complete(threadId, turnId, 'failed', { message: 'raw upstream text', codexErrorInfo: 'serverOverloaded' });
   }
@@ -197,6 +200,8 @@ async function loopTurn(threadId: string, turnId: string, input: string) {
     notify('item/completed', { threadId, turnId, item: { ...item, status: 'completed', contentItems: items, success: result.success === true } });
     results.push(`${tool}=${String(result.success)}:${text}`);
   }
+  if (request.includes('puis attends')) return;
+  if (request.includes('puis échoue')) return complete(threadId, turnId, 'failed', { message: 'raw upstream text', codexErrorInfo: 'serverOverloaded' });
   agentMessage(threadId, turnId, JSON.stringify({ reply: `Résultats du tour : ${results.join(' | ')}`, deliverable: null }));
   complete(threadId, turnId, 'completed');
 }

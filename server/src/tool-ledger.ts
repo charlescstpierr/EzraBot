@@ -70,8 +70,11 @@ export type GrantSnapshot = {
 
 export type Pin = { proposalId: string; toolkit: string; accountId: string; toolSlug: string; version: string; schemaSha256: string };
 
-/** The single right to send one approved action. Its row is already `dispatching`. */
-export type DispatchPermit = { executionId: string; pin: Pin; arguments: Record<string, unknown> };
+/** The single right to send one approved action. Its row is already `dispatching`. `readOnly`: a rule approved it as a read. */
+export type DispatchPermit = { executionId: string; pin: Pin; arguments: Record<string, unknown>; readOnly: boolean };
+
+/** One MCP read decision, written to the audit log without a proposal. */
+export type McpAudit = { serverId: string; toolName: string; decision: 'approved_rule' | 'blocked_policy'; actionClass: ActionClass; reason: string };
 
 export type SendResult =
   /** Certain: the provider never received the action. */
@@ -139,8 +142,11 @@ export type ToolLedger = {
   nextApproved(): { executionId: string; pin: Pin } | null;
   /** Consumes the approval durably before any network call, or voids it when a check fails. */
   claimDispatch(executionId: string, reading: AccountReading): DispatchPermit | null;
-  /** `inTurn`: the result went back to the model in the turn that asked for it, so that reply is its report. */
+  /** `inTurn`: the result went back to the model in the turn that asked for it. Its report waits for that turn's end. */
   settle(permit: DispatchPermit, result: SendResult, inTurn?: boolean): void;
+  /** The turn saved its reply: that reply is the report of the reads it ran inline. A turn without a reply leaves them unreported and visible. */
+  reportInlineReads(attemptId: string): void;
+  recordMcpAudit(entry: McpAudit): AuditEntry;
 
   nextReport(): ReportClaim | null;
   beginReport(executionId: string): void;
@@ -426,7 +432,7 @@ CREATE TABLE tool_audit_log(
   tool_slug TEXT NOT NULL,
   action_class TEXT NOT NULL CHECK(action_class IN (${sqlList(ACTION_CLASSES)})),
   decision TEXT NOT NULL CHECK(decision IN (${sqlList(AUDIT_DECISIONS)})),
-  actor TEXT NOT NULL CHECK(actor IN (${sqlList(AUDIT_ACTORS)})),
+  actor TEXT NOT NULL CHECK(actor IN ('pc','policy')),
   rule_id TEXT REFERENCES tool_approval_rules(id),
   reason TEXT NOT NULL,
   created_at TEXT NOT NULL,
@@ -442,6 +448,54 @@ CREATE TRIGGER tool_audit_log_source BEFORE INSERT ON tool_audit_log
     OR (NEW.rule_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM tool_approval_rules r JOIN tool_proposals p ON p.id = NEW.proposal_id
       WHERE r.id = NEW.rule_id AND r.toolkit = p.toolkit AND r.tool_slug = p.tool_slug AND (r.bot_id IS NULL OR r.bot_id = p.bot_id) AND ${P_SEQ} > r.after_proposal_seq))
     OR (NEW.decision = 'approved_rule' AND NOT EXISTS(SELECT 1 FROM tool_approval_rules r WHERE r.id = NEW.rule_id AND r.revoked_at IS NULL))
+  BEGIN SELECT RAISE(ABORT, 'an audit entry records a real decision on its proposal'); END;
+CREATE TRIGGER tool_audit_log_new BEFORE INSERT ON tool_audit_log
+  WHEN EXISTS(SELECT 1 FROM tool_audit_log a WHERE a.id = NEW.id OR a.rowid = NEW.rowid OR (a.proposal_id = NEW.proposal_id AND a.decision = NEW.decision))
+  BEGIN SELECT RAISE(ABORT, 'the audit log is append-only'); END;
+CREATE TRIGGER tool_audit_log_immutable BEFORE UPDATE ON tool_audit_log
+  BEGIN SELECT RAISE(ABORT, 'the audit log is append-only'); END;
+CREATE TRIGGER tool_audit_log_kept BEFORE DELETE ON tool_audit_log
+  WHEN NOT EXISTS(SELECT 1 FROM purge_target t WHERE t.tbl = 'tool_audit_log' AND t.id = OLD.id)
+  BEGIN SELECT RAISE(ABORT, 'the audit log is append-only'); END;
+`;
+
+/**
+ * The audit log also records MCP reads. Such a row has no proposal, execution or rule, and its toolkit is `mcp:<server>`;
+ * every proposal row keeps the checks it had. Rows, rowids and append-only triggers are carried over unchanged.
+ */
+export const MCP_AUDIT_MIGRATION = `
+CREATE TABLE tool_audit_log_next(
+  id TEXT PRIMARY KEY,
+  proposal_id TEXT REFERENCES tool_proposals(id),
+  execution_id TEXT REFERENCES tool_executions(id),
+  toolkit TEXT NOT NULL,
+  tool_slug TEXT NOT NULL,
+  action_class TEXT NOT NULL CHECK(action_class IN (${sqlList(ACTION_CLASSES)})),
+  decision TEXT NOT NULL CHECK(decision IN (${sqlList(AUDIT_DECISIONS)})),
+  actor TEXT NOT NULL CHECK(actor IN (${sqlList(AUDIT_ACTORS)})),
+  rule_id TEXT REFERENCES tool_approval_rules(id),
+  reason TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  UNIQUE(proposal_id, decision),
+  CHECK((proposal_id IS NULL) = (actor = 'mcp-policy')),
+  CHECK((actor = 'pc') = (decision IN ('approved_manual','refused_manual'))),
+  CHECK(decision IS NOT 'approved_rule' OR action_class = 'read'),
+  CHECK(proposal_id IS NULL OR ((decision IN ('approved_manual','approved_rule')) = (execution_id IS NOT NULL)
+    AND (decision IS NOT 'approved_rule' OR rule_id IS NOT NULL))),
+  CHECK(proposal_id IS NOT NULL OR (execution_id IS NULL AND rule_id IS NULL AND substr(toolkit, 1, 4) = 'mcp:'))
+) STRICT;
+INSERT INTO tool_audit_log_next(rowid, id, proposal_id, execution_id, toolkit, tool_slug, action_class, decision, actor, rule_id, reason, created_at)
+  SELECT rowid, id, proposal_id, execution_id, toolkit, tool_slug, action_class, decision, actor, rule_id, reason, created_at FROM tool_audit_log ORDER BY rowid;
+DROP TABLE tool_audit_log;
+ALTER TABLE tool_audit_log_next RENAME TO tool_audit_log;
+CREATE TRIGGER tool_audit_log_source BEFORE INSERT ON tool_audit_log
+  WHEN NEW.proposal_id IS NOT NULL AND (
+    NOT EXISTS(SELECT 1 FROM tool_proposals p WHERE p.id = NEW.proposal_id AND p.toolkit = NEW.toolkit AND p.tool_slug = NEW.tool_slug
+      AND (NEW.decision = 'blocked_policy' OR p.state = CASE NEW.decision WHEN 'refused_manual' THEN 'refused' ELSE 'approved' END))
+    OR (NEW.execution_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM tool_executions e WHERE e.id = NEW.execution_id AND e.proposal_id = NEW.proposal_id))
+    OR (NEW.rule_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM tool_approval_rules r JOIN tool_proposals p ON p.id = NEW.proposal_id
+      WHERE r.id = NEW.rule_id AND r.toolkit = p.toolkit AND r.tool_slug = p.tool_slug AND (r.bot_id IS NULL OR r.bot_id = p.bot_id) AND ${P_SEQ} > r.after_proposal_seq))
+    OR (NEW.decision = 'approved_rule' AND NOT EXISTS(SELECT 1 FROM tool_approval_rules r WHERE r.id = NEW.rule_id AND r.revoked_at IS NULL)))
   BEGIN SELECT RAISE(ABORT, 'an audit entry records a real decision on its proposal'); END;
 CREATE TRIGGER tool_audit_log_new BEFORE INSERT ON tool_audit_log
   WHEN EXISTS(SELECT 1 FROM tool_audit_log a WHERE a.id = NEW.id OR a.rowid = NEW.rowid OR (a.proposal_id = NEW.proposal_id AND a.decision = NEW.decision))
@@ -689,7 +743,7 @@ export function createToolLedger(kit: LedgerKit, receipts: {
   };
 
   const auditOf = (row: Row): AuditEntry => ({
-    id: str(row, 'id'), proposalId: str(row, 'proposal_id'), executionId: strOrNull(row, 'execution_id'), toolkit: str(row, 'toolkit'),
+    id: str(row, 'id'), proposalId: strOrNull(row, 'proposal_id'), executionId: strOrNull(row, 'execution_id'), toolkit: str(row, 'toolkit'),
     toolSlug: str(row, 'tool_slug'), actionClass: oneOf(row, 'action_class', ACTION_CLASSES), decision: oneOf(row, 'decision', AUDIT_DECISIONS),
     actor: oneOf(row, 'actor', AUDIT_ACTORS), ruleId: strOrNull(row, 'rule_id'), reason: str(row, 'reason'), createdAt: str(row, 'created_at'),
   });
@@ -803,7 +857,7 @@ export function createToolLedger(kit: LedgerKit, receipts: {
         return { kind: 'reply', reply: { success: false, text: 'Action refusée : le budget des actions de service est atteint. Rien n’a été envoyé.' } };
       }
       run(`UPDATE tool_executions SET state = 'dispatching', updated_at = ? WHERE id = ? AND state = 'approved'`, now(), executionId);
-      return { kind: 'dispatch', permit: { executionId, pin: pinOf(proposal), arguments: parseArguments(proposal) } };
+      return { kind: 'dispatch', permit: { executionId, pin: pinOf(proposal), arguments: parseArguments(proposal), readOnly: true } };
     });
     if (changed) kit.changed();
     return step;
@@ -978,7 +1032,8 @@ export function createToolLedger(kit: LedgerKit, receipts: {
         return null;
       }
       run(`UPDATE tool_executions SET state = 'dispatching', updated_at = ? WHERE id = ? AND state = 'approved'`, now(), executionId);
-      return { executionId, pin, arguments: args };
+      const readOnly = get(`SELECT 1 AS x FROM tool_audit_log WHERE execution_id = ? AND decision = 'approved_rule'`, executionId) !== undefined;
+      return { executionId, pin, arguments: args, readOnly };
     });
     if (found) kit.changed();
     return permit;
@@ -994,7 +1049,7 @@ export function createToolLedger(kit: LedgerKit, receipts: {
         run(`UPDATE tool_executions SET state = 'voided', category = ?, updated_at = ? WHERE id = ?`, result.reason, at, permit.executionId);
         return;
       }
-      const report = inTurn ? 'done' : reportEligible(row) ? 'queued' : 'suppressed';
+      const report = inTurn ? 'none' : reportEligible(row) ? 'queued' : 'suppressed';
       if (result.kind === 'unknown') {
         run(`UPDATE tool_executions SET state = 'unknown', category = ?, report = ?, updated_at = ? WHERE id = ?`, result.category, report, at, permit.executionId);
       } else if (result.kind === 'input_required') {
@@ -1073,12 +1128,13 @@ export function createToolLedger(kit: LedgerKit, receipts: {
       contentSha256: source.contentSha256, headN: source.headN, state: sources.holds(source) ? 'holds' : 'changed',
     });
     const frozen = new Map(sources.list().map(source => [source.messageId, sourceView(source)]));
-    const proposals: ToolProposalView[] = all(`SELECT p.*, reply.id AS message_id, request.bot_id AS thread_bot_id, a.alias,
+    // A read run inside a turn that ended without a reply stays visible, on the request it answered.
+    const proposals: ToolProposalView[] = all(`SELECT p.*, COALESCE(reply.id, request.id) AS message_id, request.bot_id AS thread_bot_id, a.alias,
         e.id AS execution_id, e.state AS execution_state, e.category, e.log_id, e.summary, e.report, e.updated_at AS execution_updated_at
-      FROM tool_proposals p JOIN messages reply ON reply.attempt_id = p.attempt_id JOIN works w ON w.id = p.work_id
+      FROM tool_proposals p LEFT JOIN messages reply ON reply.attempt_id = p.attempt_id JOIN works w ON w.id = p.work_id
         JOIN messages request ON request.id = w.request_message_id LEFT JOIN tool_accounts a ON a.id = p.account_id
         LEFT JOIN tool_executions e ON e.proposal_id = p.id
-      WHERE p.state IS NOT 'drafted' ORDER BY p.rowid`).map(row => {
+      WHERE p.state IS NOT 'drafted' AND (reply.id IS NOT NULL OR e.id IS NOT NULL) ORDER BY p.rowid`).map(row => {
       const execution: ExecutionView | null = row.execution_id === null ? null : {
         id: str(row, 'execution_id'), state: oneOf(row, 'execution_state', EXECUTION_STATES), category: strOrNull(row, 'category'),
         logId: strOrNull(row, 'log_id'), summary: strOrNull(row, 'summary'), report: oneOf(row, 'report', REPORT_STATES), updatedAt: str(row, 'execution_updated_at'),
@@ -1159,6 +1215,18 @@ export function createToolLedger(kit: LedgerKit, receipts: {
     },
     claimDispatch,
     settle,
+    reportInlineReads(attemptId) {
+      run(`UPDATE tool_executions SET report = 'done', updated_at = ? WHERE report = 'none' AND state IN (${sqlList(REPORTABLE)})
+        AND proposal_id IN (SELECT id FROM tool_proposals WHERE attempt_id = ?)`, now(), attemptId);
+    },
+    recordMcpAudit(entry) {
+      const auditId = newId('ta');
+      run(`INSERT INTO tool_audit_log(id, proposal_id, execution_id, toolkit, tool_slug, action_class, decision, actor, rule_id, reason, created_at)
+        VALUES (?, NULL, NULL, ?, ?, ?, ?, 'mcp-policy', NULL, ?, ?)`,
+      auditId, `mcp:${entry.serverId}`, entry.toolName, entry.actionClass, entry.decision, entry.reason.slice(0, 300), now());
+      kit.changed();
+      return auditOf(get('SELECT * FROM tool_audit_log WHERE id = ?', auditId) ?? {});
+    },
     nextReport,
     beginReport,
     endReport,

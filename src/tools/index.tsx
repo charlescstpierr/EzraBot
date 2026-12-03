@@ -698,19 +698,27 @@ export function ToolCards({
   port: Port;
   message: MessageView;
 }) {
+  // A read that ran in a turn ended without a reply is shown on the request it answered.
+  const proposals = port.view.tools.proposals.filter(
+    (proposal) => proposal.messageId === message.id,
+  );
   if (message.role !== "assistant") {
     const source = port.view.tools.sources.find(
       (candidate) => candidate.messageId === message.id,
     );
-    return source ? (
-      <p className="ez-source-note">
-        Version source : <SourceLine port={port} source={source} />
-      </p>
-    ) : null;
+    return (
+      <>
+        {source && (
+          <p className="ez-source-note">
+            Version source : <SourceLine port={port} source={source} />
+          </p>
+        )}
+        {proposals.map((proposal) => (
+          <ToolCard key={proposal.id} port={port} proposal={proposal} />
+        ))}
+      </>
+    );
   }
-  const proposals = port.view.tools.proposals.filter(
-    (proposal) => proposal.messageId === message.id,
-  );
   return (
     <>
       {proposals.map((proposal) => (

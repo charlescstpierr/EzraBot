@@ -1,5 +1,6 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { z } from 'zod';
+import type { Departure } from './admission.js';
 import { classifyToolAction, type ActionClass } from './approval-policy.js';
 import { childEnv } from './child-env.js';
 import type { ToolReply } from './engine.js';
@@ -17,6 +18,8 @@ export const MCP_LIMITS = {
   callTimeoutMs: 30_000,
   startTimeoutMs: 15_000,
   killGraceMs: 2_000,
+  /** Started sessions kept for later calls. A call never shares its session: with none idle, it starts one. */
+  idleSessions: 2,
 } as const;
 
 const SERVER_ID = /^[a-z0-9][a-z0-9_-]{0,31}$/;
@@ -174,13 +177,25 @@ export type McpClientOptions = {
   resultBytes?: number;
 };
 
+/**
+ * How one call ended. `refused`: a check stopped it before anything was sent. `unsent`: nothing was sent, for another reason.
+ * `answered`: the server received it and answered. `unknown`: it was sent and no trustworthy answer came back.
+ */
+export type McpOutcome =
+  | { kind: 'refused'; reply: ToolReply; actionClass: ActionClass }
+  | { kind: 'unsent' | 'answered' | 'unknown'; reply: ToolReply };
+
+/** Asked right before `tools/call` is written: a refusal sends nothing. */
+export type McpDepart = () => Departure;
+
 export type McpClient = {
   readonly serverId: string;
   /** Starts the server once and pins every tool it lists. */
   start(signal?: AbortSignal): Promise<readonly McpTool[]>;
   /** Tools pinned as reads at the first discovery. */
   readTools(): readonly McpTool[];
-  call(toolName: string, args: unknown, signal?: AbortSignal): Promise<ToolReply>;
+  /** Runs on a session no other call uses: stopping this call never touches another one. */
+  call(toolName: string, args: unknown, signal?: AbortSignal, depart?: McpDepart): Promise<McpOutcome>;
   close(): Promise<void>;
 };
 
@@ -199,9 +214,9 @@ export function createMcpClient(config: McpServerConfig, options: McpClientOptio
   const lineBytes = options.lineBytes ?? MCP_LIMITS.lineBytes;
   const resultBytes = options.resultBytes ?? MCP_LIMITS.resultBytes;
   const sessions = new Set<Session>();
+  /** Started sessions no call holds. A call takes one, or starts its own. */
+  const idle: Session[] = [];
   let closed = false;
-  let current: Session | null = null;
-  let starting: Promise<Session> | null = null;
   let pins: Map<string, Pinned> | null = null;
 
   function failPending(session: Session, code: FailureCode): void {
@@ -229,7 +244,8 @@ export function createMcpClient(config: McpServerConfig, options: McpClientOptio
       session.child.stdin?.destroy();
       session.child.stdout?.destroy();
       sessions.delete(session);
-      if (current === session) current = null;
+      const at = idle.indexOf(session);
+      if (at !== -1) idle.splice(at, 1);
     })();
     return session.stopping;
   }
@@ -354,37 +370,34 @@ export function createMcpClient(config: McpServerConfig, options: McpClientOptio
     return tools;
   }
 
-  /** A running, initialized session and what it lists now. Each `await` is followed by a check that the client is still open. */
-  async function ensure(signal?: AbortSignal): Promise<{ session: Session; tools: Map<string, Pinned> } | null> {
+  /** A started session that only this caller holds until `release`. Null once the client is closed. */
+  async function acquire(signal?: AbortSignal): Promise<Session | null> {
     if (closed) return null;
-    const session = current && !current.ended ? current : await (starting ??= (async () => {
-      const fresh = spawnSession();
-      try {
-        await request(fresh, 'initialize', {
-          protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'ezrabot', version: options.clientVersion },
-        }, startTimeoutMs, signal);
-        if (closed) throw new McpError('closed');
-        write(fresh, { method: 'notifications/initialized' });
-        current = fresh;
-        return fresh;
-      } catch (error) {
-        await terminate(fresh);
-        throw error;
-      }
-    })().finally(() => {
-      starting = null;
-    }));
-    if (closed) return null;
+    const kept = idle.pop();
+    if (kept) return kept;
+    const fresh = spawnSession();
     try {
-      const tools = await list(session, signal);
-      return closed ? null : { session, tools };
+      await request(fresh, 'initialize', {
+        protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'ezrabot', version: options.clientVersion },
+      }, startTimeoutMs, signal);
+      if (closed) throw new McpError('closed');
+      write(fresh, { method: 'notifications/initialized' });
+      return fresh;
     } catch (error) {
-      await terminate(session);
+      await terminate(fresh);
       throw error;
     }
   }
 
+  function release(session: Session): void {
+    if (session.ended) return;
+    if (closed || idle.length >= MCP_LIMITS.idleSessions) void terminate(session);
+    else idle.push(session);
+  }
+
   const refused = (text: string): ToolReply => ({ success: false, text });
+  const blocked = (actionClass: ActionClass, text: string): McpOutcome => ({ kind: 'refused', reply: refused(text), actionClass });
+  const closing: McpOutcome = { kind: 'unsent', reply: refused('Lecture refusée : Mino s’arrête.') };
   const failure = (error: unknown): ToolReply => {
     const code = error instanceof McpError ? error.code : 'exited';
     return refused(code === 'timeout' ? 'Lecture interrompue : le serveur MCP n’a pas répondu à temps. Il a été arrêté.'
@@ -394,32 +407,39 @@ export function createMcpClient(config: McpServerConfig, options: McpClientOptio
             : 'Lecture impossible : le serveur MCP est indisponible.');
   };
 
-  async function call(toolName: string, args: unknown, signal?: AbortSignal): Promise<ToolReply> {
-    if (closed) return refused('Lecture refusée : Mino s’arrête.');
+  async function call(toolName: string, args: unknown, signal?: AbortSignal, depart?: McpDepart): Promise<McpOutcome> {
+    if (closed) return closing;
     const pin = pins?.get(toolName);
-    if (!pin || pin.actionClass !== 'read' || !pin.validate) return refused('Lecture refusée : cet outil MCP n’est pas une lecture vérifiée.');
+    if (!pin || pin.actionClass !== 'read' || !pin.validate) return blocked(pin?.actionClass ?? 'unknown', 'Lecture refusée : cet outil MCP n’est pas une lecture vérifiée.');
     const invalid = pin.validate(args);
-    if (invalid !== null) return refused(`Lecture refusée : arguments invalides (${invalid}). Rien n’a été envoyé.`);
+    if (invalid !== null) return blocked(pin.actionClass, `Lecture refusée : arguments invalides (${invalid}). Rien n’a été envoyé.`);
     let session: Session | null = null;
+    let sent = false;
     try {
-      const live = await ensure(signal);
-      if (!live) return refused('Lecture refusée : Mino s’arrête.');
-      session = live.session;
-      const now = live.tools.get(toolName);
+      session = await acquire(signal);
+      if (!session) return closing;
+      const now = (await list(session, signal)).get(toolName);
+      if (closed) return closing;
       if (!now || now.actionClass !== 'read' || now.schemaSha256 !== pin.schemaSha256) {
-        return refused('Lecture refusée : le serveur MCP décrit maintenant cet outil autrement. Rien n’a été envoyé.');
+        return blocked(now?.actionClass ?? 'unknown', 'Lecture refusée : le serveur MCP décrit maintenant cet outil autrement. Rien n’a été envoyé.');
       }
+      const departure = depart?.() ?? { ok: true };
+      if (!departure.ok) return blocked('read', `Lecture refusée : ${departure.reason}`);
+      sent = true;
       const raw = await request(session, 'tools/call', { name: toolName, arguments: args }, callTimeoutMs, signal);
-      if (closed) return refused('Lecture refusée : Mino s’arrête.');
+      if (closed) return { kind: 'answered', reply: closing.reply };
       const result = CallResultSchema.safeParse(raw);
-      if (!result.success) return refused('Lecture impossible : le serveur MCP a donné une réponse illisible.');
+      if (!result.success) return { kind: 'answered', reply: refused('Lecture impossible : le serveur MCP a donné une réponse illisible.') };
       const parts = (result.data.content ?? []).map(item => (item.type === 'text' && item.text !== undefined ? item.text : `[contenu ${item.type} omis]`));
       const text = parts.length ? parts.join('\n') : result.data.structuredContent === undefined ? '' : canonicalJson(result.data.structuredContent);
-      return { success: result.data.isError !== true, text: externalData(`mcp:${config.id}/${toolName}`, text, resultBytes) };
+      return { kind: 'answered', reply: { success: result.data.isError !== true, text: externalData(`mcp:${config.id}/${toolName}`, text, resultBytes) } };
     } catch (error) {
-      // A call that may still run is never left behind: the whole server goes, and the next call starts it again.
-      if (session && error instanceof McpError && (error.code === 'timeout' || error.code === 'cancelled')) await terminate(session);
-      return failure(error);
+      const remote = error instanceof McpError && error.code === 'remote';
+      // A session that may still run something is never reused: it goes with its whole group, and only it.
+      if (session && !remote) await terminate(session);
+      return { kind: !sent ? 'unsent' : remote ? 'answered' : 'unknown', reply: failure(error) };
+    } finally {
+      if (session) release(session);
     }
   }
 
@@ -427,10 +447,19 @@ export function createMcpClient(config: McpServerConfig, options: McpClientOptio
     serverId: config.id,
     async start(signal) {
       if (pins) return [...pins.values()];
-      const live = await ensure(signal);
-      if (!live) throw new McpError('closed');
-      pins ??= live.tools;
-      return [...pins.values()];
+      const session = await acquire(signal);
+      if (!session) throw new McpError('closed');
+      try {
+        const tools = await list(session, signal);
+        if (closed) throw new McpError('closed');
+        pins ??= tools;
+        return [...pins.values()];
+      } catch (error) {
+        await terminate(session);
+        throw error;
+      } finally {
+        release(session);
+      }
     },
     readTools() {
       return pins ? [...pins.values()].filter(pin => pin.actionClass === 'read' && pin.validate !== null) : [];
@@ -439,7 +468,6 @@ export function createMcpClient(config: McpServerConfig, options: McpClientOptio
     async close() {
       closed = true;
       await Promise.all([...sessions].map(terminate));
-      await starting?.catch(() => {});
     },
   };
 }
@@ -449,7 +477,7 @@ export type McpHub = {
   start(): Promise<{ serverId: string; tools: number; reads: number; ok: boolean }[]>;
   /** Read tools a chat turn may call, each under a unique function name. */
   tools(): readonly McpTool[];
-  call(name: string, args: unknown, signal?: AbortSignal): Promise<ToolReply>;
+  call(name: string, args: unknown, signal?: AbortSignal, depart?: McpDepart): Promise<McpOutcome>;
   close(): Promise<void>;
 };
 
@@ -480,10 +508,10 @@ export function createMcpHub(configs: readonly McpServerConfig[], options: McpCl
     tools() {
       return [...exposed().values()].map(({ tool }) => tool);
     },
-    async call(name, args, signal) {
+    async call(name, args, signal, depart) {
       const found = exposed().get(name);
-      if (!found) return { success: false, text: 'Lecture refusée : cet outil MCP n’est pas proposé.' };
-      return found.client.call(found.tool.toolName, args, signal);
+      if (!found) return { kind: 'refused', reply: { success: false, text: 'Lecture refusée : cet outil MCP n’est pas proposé.' }, actionClass: 'unknown' };
+      return found.client.call(found.tool.toolName, args, signal, depart);
     },
     async close() {
       await Promise.all(clients.map(client => client.close()));

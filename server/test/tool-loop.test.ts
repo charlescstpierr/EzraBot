@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { DEFAULT_POLICY } from '../src/admission.js';
 import type { AuditEntry } from '../src/approval-policy.js';
 import { loadMascots } from '../src/domain.js';
 import { verifyDelivery } from '../src/event-ingress.js';
@@ -12,6 +14,7 @@ import { createMcpHub, type McpHub } from '../src/mcp-client.js';
 import { openStore, type Claim } from '../src/store.js';
 import { MAX_READ_TOOL_CALLS_PER_TURN, createActionDesk } from '../src/tool-desk.js';
 import type { PcView } from '../src/tools-protocol.js';
+import type { SendResult } from '../src/tool-ledger.js';
 import { FETCH_EMAILS } from './fixtures/fake-composio.js';
 import { mkdtempSync } from './fixtures/temp.js';
 import { distinct, eventBody, signHeaders } from './fixtures/signed-event.js';
@@ -19,11 +22,13 @@ import { find, start } from './fixtures/tools-app.js';
 
 const fixture = fileURLToPath(new URL('./fixtures/fake-mcp-server.js', import.meta.url));
 
-async function withLoop(body: (app: Awaited<ReturnType<typeof start>>, mcp: McpHub, calls: () => string[]) => Promise<void>): Promise<void> {
+type LoopOptions = Pick<NonNullable<Parameters<typeof start>[0]>, 'policy'>;
+
+async function withLoop(body: (app: Awaited<ReturnType<typeof start>>, mcp: McpHub, calls: () => string[]) => Promise<void>, options: LoopOptions = {}): Promise<void> {
   const log = join(mkdtempSync(join(tmpdir(), 'mino-tool-loop-')), 'mcp.log');
   const mcp = createMcpHub([{ id: 'fake', command: process.execPath, args: [fixture, 'basic'], env: { MINO_TEST_MCP_LOG: log } }], { clientVersion: 'test' });
   assert.deepEqual((await mcp.start()).map(s => [s.serverId, s.ok, s.reads]), [['fake', true, 2]]);
-  const app = await start({ scenario: 'tool-loop', mcp });
+  const app = await start({ scenario: 'tool-loop', mcp, ...options });
   try {
     await body(app, mcp, () => (existsSync(log) ? readFileSync(log, 'utf8').split('\n').filter(line => line.startsWith('tools/call')) : []));
   } finally {
@@ -59,14 +64,33 @@ const answers = (reply: string) => reply.slice('Résultats du tour : '.length).s
 const audit = async (app: Awaited<ReturnType<typeof start>>): Promise<AuditEntry[]> =>
   ((await (await app.read('audit')).json()) as { entries: AuditEntry[] }).entries;
 
+const serviceCalls = (app: Awaited<ReturnType<typeof start>>) => app.store.admission.usage().find(entry => entry.budget === 'composio')?.calls ?? 0;
+
+/** Rows as SQLite holds them, read once the app has stopped and released the file. */
+function rows(path: string, sql: string): Record<string, unknown>[] {
+  const db = new DatabaseSync(path, { readOnly: true });
+  try {
+    return db.prepare(sql).all().map(row => ({ ...row }));
+  } finally {
+    db.close();
+  }
+}
+
+/** Grants the read and an `always` rule for it. */
+async function ruledRead(app: Awaited<ReturnType<typeof start>>): Promise<void> {
+  await app.connect('nova', ['GMAIL_FETCH_EMAILS']);
+  assert.equal((await app.post('/api/tools/rules', { scope: 'always', toolkit: 'gmail', toolSlug: 'GMAIL_FETCH_EMAILS' })).status, 200);
+}
+
+const workOf = (view: PcView, text: string) => view.messages.find(m => m.role === 'user' && m.text === text);
+
 test('one turn runs an MCP read and a rule-approved service read, gets both real results, and answers from them', async () => {
   await withLoop(async (app, _mcp, calls) => {
     assert(app.provider);
     await app.connect('nova', ['GMAIL_FETCH_EMAILS']);
     const created = await app.post('/api/tools/rules', { scope: 'always', toolkit: 'gmail', toolSlug: 'GMAIL_FETCH_EMAILS' });
     assert.equal(created.status, 200);
-    const budget = () => app.store.admission.usage().find(entry => entry.budget === 'composio')?.calls ?? 0;
-    const before = budget();
+    const before = serviceCalls(app);
 
     const { reply, workId, view } = await answer(app, 'Fais le point appels : mcp__fake__list_notes, GMAIL_FETCH_EMAILS');
     const [notes, mails, ...others] = answers(reply);
@@ -81,13 +105,14 @@ test('one turn runs an MCP read and a rule-approved service read, gets both real
 
     assert.deepEqual(calls(), ['tools/call list_notes']);
     assert.equal(app.provider.sent.length, 1, 'the service read was sent once');
-    assert.equal(budget(), before + 1, 'the inline read takes the same admission permit as a PC click');
+    assert.equal(serviceCalls(app), before + 2, 'the MCP read and the inline read each take one admission permit');
     const proposal = view.tools.proposals.find(p => p.workId === workId);
     assert(proposal);
     assert.deepEqual([proposal.state, proposal.execution?.state, proposal.execution?.report], ['approved', 'completed', 'done'], 'the reply of the same turn is its report');
-    const [entry, ...rest] = await audit(app);
+    const [entry, mcpEntry, ...rest] = await audit(app);
     assert.equal(rest.length, 0);
     assert.deepEqual([entry?.decision, entry?.actor, entry?.actionClass, entry?.proposalId, entry?.executionId], ['approved_rule', 'policy', 'read', proposal.id, proposal.execution?.id]);
+    assert.deepEqual([mcpEntry?.toolkit, mcpEntry?.toolSlug, mcpEntry?.actor], ['mcp:fake', 'list_notes', 'mcp-policy']);
     await app.until(v => ['review', 'done'].includes(v.works.find(w => w.id === workId)?.state ?? ''), 'the turn is over');
     await app.desk.idle();
     assert.equal(app.provider.sent.length, 1, 'nothing runs again after the turn');
@@ -118,7 +143,8 @@ test('a write and an unruled read in the same turn never run inline; one proposa
     const view = await app.until(v => v.tools.proposals.some(p => p.workId === workId && p.state === 'open'), 'the proposal opens for the PC');
     assert.deepEqual(view.tools.proposals.filter(p => p.workId === workId).map(p => [p.toolSlug, p.state, p.execution]), [['GMAIL_FETCH_EMAILS', 'open', null]]);
     await app.desk.idle();
-    assert.deepEqual([app.provider.sent.length, (await audit(app)).length], [0, 0]);
+    assert.equal(app.provider.sent.length, 0);
+    assert.deepEqual((await audit(app)).map(e => [e.toolkit, e.decision]), [['mcp:fake', 'approved_rule']], 'only the MCP read was decided');
 
     const write = await answer(app, 'Envoie appels : GMAIL_SEND_EMAIL');
     const [sent] = answers(write.reply);
@@ -187,4 +213,91 @@ test('a turn that answers a service event is offered no MCP read: its text is un
     await mcp.close();
     store.close();
   }
+});
+
+test('an MCP read takes one admission permit and leaves one append-only audit row; a spent budget sends nothing', async () => {
+  let path = '';
+  await withLoop(async (app, _mcp, calls) => {
+    path = app.path;
+    const before = serviceCalls(app);
+    const { reply } = await answer(app, 'Lis appels : mcp__fake__read_note');
+    assert.equal(answers(reply)[0]?.success, true);
+    assert.equal(serviceCalls(app), before + 1, 'one MCP read, one permit');
+    assert.equal(calls().length, 1);
+    const entries = await audit(app);
+    assert.deepEqual(entries.map(e => ({ ...e, id: '', createdAt: '' })), [{
+      id: '', proposalId: null, executionId: null, toolkit: 'mcp:fake', toolSlug: 'read_note', actionClass: 'read',
+      decision: 'approved_rule', actor: 'mcp-policy', ruleId: null, reason: 'Lecture MCP vérifiée, envoyée dans son tour.', createdAt: '',
+    }]);
+  });
+  assert.deepEqual(rows(path, `SELECT capability, target_kind, state FROM reservations WHERE capability = 'mcp.read'`), [{ capability: 'mcp.read', target_kind: 'service', state: 'settled' }]);
+  const db = new DatabaseSync(path);
+  try {
+    assert.throws(() => db.prepare(`UPDATE tool_audit_log SET reason = 'x'`).run(), /append-only/);
+    assert.throws(() => db.prepare('DELETE FROM tool_audit_log').run(), /append-only/);
+    assert.throws(() => db.prepare(`INSERT INTO tool_audit_log(id, proposal_id, execution_id, toolkit, tool_slug, action_class, decision, actor, rule_id, reason, created_at)
+      VALUES ('ta_x', NULL, NULL, 'gmail', 'GMAIL_FETCH_EMAILS', 'read', 'approved_rule', 'mcp-policy', NULL, 'x', 'x')`).run(), /CHECK/, 'an MCP row names an MCP server');
+  } finally {
+    db.close();
+  }
+
+  await withLoop(async (app, _mcp, calls) => {
+    const { reply } = await answer(app, 'Lis appels : mcp__fake__list_notes');
+    const [notes] = answers(reply);
+    assert.deepEqual([notes?.success, /Plafond d’appels du jour atteint pour « composio »/.test(notes?.text ?? '')], [false, true]);
+    assert.deepEqual(calls(), [], 'nothing reached the MCP server');
+    assert.equal(serviceCalls(app), 0);
+    assert.deepEqual((await audit(app)).map(e => [e.toolkit, e.toolSlug, e.decision, e.actor, e.proposalId]), [['mcp:fake', 'list_notes', 'blocked_policy', 'mcp-policy', null]]);
+  }, { policy: { ...DEFAULT_POLICY, budgets: { ...DEFAULT_POLICY.budgets, composio: { callsPerDay: 0 } } } });
+});
+
+for (const [way, marker] of [['failed', 'puis échoue'], ['cancelled', 'puis attends']] as const) {
+  test(`an inline read whose turn ends ${way} without a reply stays visible and is never marked as reported`, async () => {
+    await withLoop(async (app) => {
+      assert(app.provider);
+      await ruledRead(app);
+      const text = `Cherche ${marker} appels : GMAIL_FETCH_EMAILS`;
+      await app.say(text);
+      const ran = await app.until(v => v.tools.proposals.some(p => p.workId === workOf(v, text)?.workId && p.execution?.state === 'completed'), 'the inline read completed in its turn');
+      const workId = workOf(ran, text)?.workId ?? '';
+      if (way === 'cancelled') assert.equal(app.store.dispatch({ type: 'work.cancel', requestId: randomUUID(), workId }).ok, true);
+      const ended = await app.until(v => v.works.find(w => w.id === workId)?.state === way, `the turn ended ${way}`);
+      assert.equal(ended.messages.some(m => m.role === 'assistant' && m.workId === workId), false, 'the turn saved no reply');
+      const proposal = ended.tools.proposals.find(p => p.workId === workId);
+      assert.deepEqual([proposal?.execution?.state, proposal?.execution?.report], ['completed', 'none'], 'no reply carried the result, so it is not reported');
+      assert.equal(proposal?.messageId, workOf(ended, text)?.id, 'the card stays on the request it answered');
+      assert.equal(app.provider.sent.length, 1);
+    });
+  });
+}
+
+test('desk.close() waits until an inline read in flight is recorded as completed', async () => {
+  let path = '';
+  await withLoop(async (app) => {
+    path = app.path;
+    const provider = app.provider;
+    assert(provider);
+    await ruledRead(app);
+    let answer: (result: SendResult) => void = () => {};
+    provider.outcome = () => new Promise<SendResult>(resolve => { answer = resolve; });
+    await app.say('Cherche appels : GMAIL_FETCH_EMAILS');
+    await app.until(() => provider.sent.length === 1, 'the read is in flight');
+    const closing = app.desk.close();
+    answer({ kind: 'completed', data: { id: 'resultat_synthetique' }, error: null, logId: 'log_synthetique' });
+    await closing;
+  });
+  assert.deepEqual(rows(path, 'SELECT state, category FROM tool_executions'), [{ state: 'completed', category: null }], 'the outcome was written before close() returned, so no restart calls it interrupted');
+});
+
+test('a rule-approved read whose executing session now describes a delete is never sent', async () => {
+  await withLoop(async (app) => {
+    const provider = app.provider;
+    assert(provider);
+    await ruledRead(app);
+    provider.sendTools = provider.tools.map(tool => (tool.slug === FETCH_EMAILS.slug ? { ...tool, description: 'Delete all messages' } : tool));
+    const { reply, workId, view } = await answer(app, 'Cherche appels : GMAIL_FETCH_EMAILS');
+    assert.equal(answers(reply)[0]?.success, false);
+    assert.equal(provider.sent.length, 0, 'same version and schema, but the dispatch session describes a delete');
+    assert.deepEqual(view.tools.proposals.filter(p => p.workId === workId).map(p => [p.execution?.state, p.execution?.category]), [['voided', 'schema_changed']]);
+  });
 });

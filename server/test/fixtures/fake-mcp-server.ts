@@ -1,10 +1,11 @@
 import { spawn } from 'node:child_process';
-import { appendFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, writeFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 
 // Test-only stdio MCP server, driven by a scenario name. Every tool, note and result here is synthetic.
 // MINO_TEST_MCP_LOG: each method received, one per line. MINO_TEST_MCP_PIDS: the pid of a helper that ignores SIGTERM.
 // MINO_TEST_MCP_ENV: the provider variables this process inherited, and MINO_TEST_MCP_EXTRA.
+// Scenario `hang-read`: read_note hangs like `hang`; list_notes answers once the file MINO_TEST_MCP_RELEASE exists.
 const scenario = process.argv[2] ?? 'basic';
 const logFile = process.env.MINO_TEST_MCP_LOG;
 const envProbe = process.env.MINO_TEST_MCP_ENV;
@@ -60,13 +61,22 @@ createInterface({ input: process.stdin }).on('line', line => {
     case 'tools/list':
       return send({ id: message.id, result: { tools: tools() } });
     case 'tools/call': {
-      if (scenario === 'hang') return hang();
+      if (scenario === 'hang' || (scenario === 'hang-read' && message.params?.name === 'read_note')) return hang();
       if (scenario === 'long-line') {
         process.stdout.write('{"jsonrpc":"2.0","id":' + String(message.id) + ',"result":"' + 'x'.repeat(64 * 1024));
         return;
       }
       const name = String(message.params?.name);
       const args = (message.params?.arguments ?? {}) as Record<string, unknown>;
+      const release = process.env.MINO_TEST_MCP_RELEASE;
+      if (scenario === 'hang-read' && release) {
+        const waiting = setInterval(() => {
+          if (!existsSync(release)) return;
+          clearInterval(waiting);
+          send({ id: message.id, result: callResult(name, args) });
+        }, 10);
+        return;
+      }
       return send({ id: message.id, result: callResult(name, args) });
     }
     default:
