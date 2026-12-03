@@ -134,7 +134,7 @@ input.on('line', line => {
   switch (message.method) {
     case 'initialize': return reply({ userAgent: 'fake' });
     case 'initialized': return;
-    case 'config/read': return reply({ config: { features: Object.fromEntries([...disabled].map(f => [f, false])), mcp_servers: {}, web_search: 'disabled' } });
+    case 'config/read': return reply({ config: { features: Object.fromEntries([...disabled].map(f => [f, false])), mcp_servers: scenario === 'mcp-config' ? { paper: { enabled: !process.argv.includes('mcp_servers.paper.enabled=false') } } : {}, web_search: 'disabled' } });
     case 'account/read': return reply({ account: { type: 'chatgpt' } });
     case 'model/list': return reply({ data: MODELS, nextCursor: null });
     case 'thread/start': {

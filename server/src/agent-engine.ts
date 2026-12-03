@@ -7,6 +7,7 @@ import type { CatalogModel } from './protocol.js';
 import { AGENT_LIMITS, type AgentEngineStatus, type Usage } from './agent-protocol.js';
 import { census, reap, type Census, type Liveness, type Proc } from './process-tree.js';
 import { childEnv } from './child-env.js';
+import { McpServersEnabled, mcpMaskArgs, requireMasked } from './codex-mcp.js';
 import type { Departure } from './admission.js';
 
 /**
@@ -222,13 +223,14 @@ class Connection {
 
   private readonly procRoot: string;
 
-  constructor(options: AgentEngineOptions) {
+  constructor(options: AgentEngineOptions, masked: readonly string[]) {
     this.procRoot = options.procRoot ?? '/proc';
     const args = [
       ...(options.args ?? []),
       'app-server', '--listen', 'stdio://',
       ...AGENT_DISABLED_FEATURES.flatMap(feature => ['--disable', feature]),
       ...AGENT_CONFIG_ARGS,
+      ...mcpMaskArgs(masked),
     ];
     mkdirSync(options.tmpDir, { recursive: true, mode: 0o700 });
     this.child = spawn(options.command, args, {
@@ -401,6 +403,7 @@ export function createAgentEngine(options: AgentEngineOptions): AgentEngine {
   let busy = false;
   /** Processes Mino killed but could not confirm ended. While any is left, Codex is not started again. */
   let lingering: Proc[] = [];
+  let masked: readonly string[] = [];
 
   async function sweep(censuses: Census[]): Promise<Liveness> {
     const result = await reap(censuses, options.procRoot);
@@ -410,7 +413,21 @@ export function createAgentEngine(options: AgentEngineOptions): AgentEngine {
   }
 
   async function start(): Promise<{ connection: Connection; models: CatalogModel[] }> {
-    const conn = new Connection(options);
+    try {
+      return await open();
+    } catch (error) {
+      if (!(error instanceof McpServersEnabled)) throw error;
+      masked = error.names;
+    }
+    try {
+      return await open();
+    } catch (error) {
+      throw error instanceof McpServersEnabled ? new StartFailure('unsafe_config') : error;
+    }
+  }
+
+  async function open(): Promise<{ connection: Connection; models: CatalogModel[] }> {
+    const conn = new Connection(options, masked);
     try {
       try { await conn.spawned; } catch (error) {
         const code = error !== null && typeof error === 'object' && 'code' in error ? error.code : undefined;
@@ -418,7 +435,9 @@ export function createAgentEngine(options: AgentEngineOptions): AgentEngine {
       }
       await conn.request('initialize', { clientInfo: { name: 'mino-agents', title: 'Mino exécutants', version: options.clientVersion }, capabilities: { experimentalApi: false } }, requestTimeout);
       conn.notify('initialized', {});
-      if (!configSafe(await conn.request('config/read', { includeLayers: false }, requestTimeout))) throw new StartFailure('unsafe_config');
+      const config = await conn.request('config/read', { includeLayers: false }, requestTimeout);
+      requireMasked(config, masked);
+      if (!configSafe(config)) throw new StartFailure('unsafe_config');
       const account = AccountSchema.safeParse(await conn.request('account/read', { refreshToken: false }, requestTimeout));
       if (!account.success || account.data.account?.type !== 'chatgpt') throw new StartFailure('not_chatgpt');
       const listed: CatalogModel[] = [];
@@ -436,7 +455,7 @@ export function createAgentEngine(options: AgentEngineOptions): AgentEngine {
       return { connection: conn, models: listed };
     } catch (error) {
       await sweep([await conn.end()]);
-      if (error instanceof StartFailure) throw error;
+      if (error instanceof StartFailure || error instanceof McpServersEnabled) throw error;
       throw new StartFailure('codex_start_failed');
     }
   }

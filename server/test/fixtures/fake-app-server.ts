@@ -290,6 +290,15 @@ function startTurn(params: Record<string, unknown>) {
 
 let threadParams: Record<string, unknown> = {};
 
+/** MCP servers of the user's config.toml, as `config/read` merges them with the `-c` overrides it was given. */
+function userMcpServers(): Record<string, { enabled: boolean }> {
+  const off = (name: string) => args.includes(`mcp_servers.${name}.enabled=false`);
+  if (scenario === 'mcp-user') return { paper: { enabled: !off('paper') }, figma: { enabled: !off('figma') }, idle: { enabled: false } };
+  if (scenario === 'mcp-stuck') return { paper: { enabled: true } };
+  if (scenario === 'mcp-unmaskable') return { 'paper.app': { enabled: !off('paper.app') } };
+  return {};
+}
+
 function handle(method: string, params: Record<string, unknown>): unknown {
   switch (method) {
     case 'initialize':
@@ -298,7 +307,7 @@ function handle(method: string, params: Record<string, unknown>): unknown {
       return { userAgent: 'fake', codexHome: '/nonexistent', platformFamily: 'unix', platformOs: 'linux' };
     case 'config/read': {
       const features = Object.fromEntries([...disabled].map(name => [name, scenario === 'unsafe-config' ? true : false]));
-      return { config: { features, skills: { max_context_tokens: scenario !== 'unsafe-skill-budget' && args.includes('skills.max_context_tokens=1') ? 1 : 10000, include_instructions: scenario === 'unsafe-context' || !args.includes('skills.include_instructions=false'), bundled: { enabled: scenario === 'unsafe-bundled-skills' || !args.includes('skills.bundled.enabled=false') } }, project_doc_max_bytes: scenario !== 'unsafe-project-docs' && args.includes('project_doc_max_bytes=0') ? 0 : 32768, mcp_servers: {}, web_search: args.includes('web_search="disabled"') ? 'disabled' : 'live' }, origins: {}, layers: null };
+      return { config: { features, skills: { max_context_tokens: scenario !== 'unsafe-skill-budget' && args.includes('skills.max_context_tokens=1') ? 1 : 10000, include_instructions: scenario === 'unsafe-context' || !args.includes('skills.include_instructions=false'), bundled: { enabled: scenario === 'unsafe-bundled-skills' || !args.includes('skills.bundled.enabled=false') } }, project_doc_max_bytes: scenario !== 'unsafe-project-docs' && args.includes('project_doc_max_bytes=0') ? 0 : 32768, mcp_servers: userMcpServers(), web_search: args.includes('web_search="disabled"') ? 'disabled' : 'live' }, origins: {}, layers: null };
     }
     case 'account/read':
       return { account: { type: scenario === 'api-key' ? 'apiKey' : 'chatgpt' }, requiresOpenaiAuth: true };

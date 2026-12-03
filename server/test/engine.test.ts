@@ -5,12 +5,14 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { createAgentEngine } from '../src/agent-engine.js';
 import { createCodexEngine, type AgentText, type Engine, type ToolCall, type ToolReply, type TurnTools } from '../src/engine.js';
 import { composeContext } from '../src/context.js';
-import type { EngineOutcome } from '../src/domain.js';
+import { ENGINE_ERRORS, type EngineOutcome } from '../src/domain.js';
 import type { BotChoice } from '../src/protocol.js';
 
 const fixture = fileURLToPath(new URL('./fixtures/fake-app-server.js', import.meta.url));
+const agentFixture = fileURLToPath(new URL('./fixtures/fake-agent-server.js', import.meta.url));
 const workDir = mkdtempSync(join(tmpdir(), 'mino-engine-'));
 const { turn } = composeContext({
   bot: { name: 'Mino', title: 'test', instructions: '', replyStyle: 'concise', contextSize: 'short' },
@@ -100,6 +102,48 @@ test('startup refuses an API-key account, unconfirmed tool settings and a missin
     assert.equal(failureCode(await runOnce(scenario)), 'unsafe_config', scenario);
   }
   assert.equal(failureCode(await runOnce('reply', { command: join(workDir, 'no-such-codex') })), 'codex_missing');
+});
+
+async function startsOf(scenario: string, check: (engine: Engine) => Promise<void>): Promise<number> {
+  const probe = join(mkdtempSync(join(tmpdir(), 'mino-mcp-')), 'rpc.log');
+  process.env.MINO_TEST_RPC_PROBE = probe;
+  const engine = engineFor(scenario);
+  try {
+    await check(engine);
+  } finally {
+    delete process.env.MINO_TEST_RPC_PROBE;
+    await engine.close();
+  }
+  return readFileSync(probe, 'utf8').split('\n').filter(line => line === 'initialize').length;
+}
+
+test('MCP servers of the user config are turned off by name, confirmed off, and stay masked on the next start', async () => {
+  const starts = await startsOf('mcp-user', async engine => {
+    assert.equal((await engine.catalog()).state, 'ready');
+    await engine.close();
+    assert.equal((await engine.catalog()).state, 'ready');
+  });
+  assert.equal(starts, 3, 'one start finds the servers, one confirms them off, the restart masks them at once');
+});
+
+test('an MCP server still on after masking, or one whose name cannot be masked, keeps Codex closed', async () => {
+  for (const [scenario, expected] of [['mcp-stuck', 2], ['mcp-unmaskable', 1]] as const) {
+    const starts = await startsOf(scenario, async engine => {
+      const status = await engine.catalog();
+      assert.deepEqual(status, { state: 'unavailable', message: ENGINE_ERRORS.unsafe_config }, scenario);
+    });
+    assert.equal(starts, expected, scenario);
+  }
+});
+
+test('the executor engine masks MCP servers of the user config the same way', async () => {
+  const engine = createAgentEngine({ command: process.execPath, args: [agentFixture, 'mcp-config'], tmpDir: join(workDir, 'agent-tmp'), clientVersion: 'test', requestTimeoutMs: 2000 });
+  try {
+    const catalog = await engine.catalog();
+    assert.equal(catalog.ok, true);
+  } finally {
+    await engine.close();
+  }
 });
 
 test('aborting a running turn interrupts it and reports a cancellation', async () => {
