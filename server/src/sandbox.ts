@@ -1,7 +1,8 @@
 import { spawn } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { readFileSync, realpathSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { AGENT_LIMITS } from './agent-protocol.js';
 import type { AgentSandbox, ExecInput, ExecOutcome } from './agent-engine.js';
 import { childEnv } from './child-env.js';
@@ -39,7 +40,7 @@ const TIMEOUT_EXIT = 124;
 const OUTPUT_CAP = 200_000;
 const ADMIN_TIMEOUT_MS = 30_000;
 
-/** The container sees only the workspace, no network, no host variable, and no writable path outside the workspace but a noexec /tmp. */
+/** The container sees only the workspace, no network, no host variable or proxy, no image volume, and no writable path outside the workspace but a noexec /tmp. */
 export function podmanArgs(spec: SandboxSpec): string[] {
   const mount = `${spec.workspace}:/workspace:${spec.mode === 'read-only' ? 'ro' : 'rw'}${spec.relabel ? ',Z' : ''}`;
   const env = Object.entries(spec.env ?? {}).flatMap(([name, value]) => value === null ? [] : ['-e', `${name}=${value}`]);
@@ -47,6 +48,7 @@ export function podmanArgs(spec: SandboxSpec): string[] {
     'run', '--rm', '--pull=never', '--name', spec.name, '--label', `${SANDBOX_LABEL}=${spec.instanceId}`,
     '--network=none', '--read-only', '--read-only-tmpfs=false', '--tmpfs', '/tmp:rw,noexec,nosuid,nodev,size=64m',
     '--cap-drop=ALL', '--security-opt=no-new-privileges', '--pids-limit=128', '--memory=512m', '--userns=keep-id',
+    '--http-proxy=false', '--image-volume=ignore',
     '-v', mount, '--workdir', '/workspace', ...env, '--', spec.image, ...spec.argv,
   ];
 }
@@ -54,7 +56,15 @@ export function podmanArgs(spec: SandboxSpec): string[] {
 /** The `cgroup.freeze` of the cgroup the process sits in (crun's `container` child, not the outer libpod scope), from `/proc/<pid>/cgroup`. */
 export function freezeFile(procCgroup: string, cgroupRoot = '/sys/fs/cgroup'): string | null {
   const path = procCgroup.split('\n').find(line => line.startsWith('0::'))?.slice(3).trim();
-  return path?.startsWith('/') ? join(cgroupRoot, path, 'cgroup.freeze') : null;
+  if (!path?.startsWith('/')) return null;
+  const root = resolve(cgroupRoot);
+  const file = join(root, path, 'cgroup.freeze');
+  return file.startsWith(root + sep) ? file : null;
+}
+
+/** One per data folder: restarts of an installation share it, two installations on one host never do. */
+export function sandboxInstanceId(dataDir: string): string {
+  return `mino-${createHash('sha256').update(resolve(dataDir)).digest('hex').slice(0, 16)}`;
 }
 
 export type PodmanResult = { exitCode: number | null; stdout: string; stderr: string };
@@ -85,8 +95,8 @@ export const runPodman: Podman = (args, options = {}) => new Promise(resolve => 
 
 export type PodmanSandboxOptions = {
   image: string;
-  /** Stable across restarts, so the startup sweep finds the containers a crashed run left. */
-  instanceId?: string;
+  /** Stable across restarts, so the startup sweep finds the containers a crashed run left; distinct per installation. */
+  instanceId: string;
   relabel?: boolean;
   podman?: Podman;
   stopGraceMs?: number;
@@ -95,18 +105,22 @@ export type PodmanSandboxOptions = {
 };
 
 export function createPodmanSandbox(options: PodmanSandboxOptions): SandboxRuntime {
-  const { image, relabel = false, podman = runPodman, stopGraceMs = 5_000, procRoot = '/proc', cgroupRoot = '/sys/fs/cgroup' } = options;
-  const instanceId = options.instanceId ?? 'mino';
+  const { image, instanceId, relabel = false, podman = runPodman, stopGraceMs = 5_000, procRoot = '/proc', cgroupRoot = '/sys/fs/cgroup' } = options;
   if (!/^[A-Za-z0-9_.-]+$/.test(instanceId)) throw new Error('L’identifiant du bac à sable ne peut contenir que des lettres, chiffres, « _ », « . » ou « - ».');
   const admin = (args: string[]) => podman(args, { timeoutMs: ADMIN_TIMEOUT_MS });
   let ready: SandboxStatus | null = null;
   let closed = false;
 
+  async function rootlessProblem(): Promise<string | null> {
+    const info = await admin(['info', '--format', '{{.Host.Security.Rootless}}']);
+    if (info.exitCode !== 0) return 'Podman est introuvable ou ne répond pas.';
+    return info.stdout.trim() === 'true' ? null : 'Podman ne tourne pas en mode rootless.';
+  }
+
   async function status(): Promise<SandboxStatus> {
     if (ready) return ready;
-    const info = await admin(['info', '--format', '{{.Host.Security.Rootless}}']);
-    if (info.exitCode !== 0) return { state: 'unavailable', reason: 'Podman est introuvable ou ne répond pas.' };
-    if (info.stdout.trim() !== 'true') return { state: 'unavailable', reason: 'Podman ne tourne pas en mode rootless.' };
+    const problem = await rootlessProblem();
+    if (problem) return { state: 'unavailable', reason: problem };
     const present = await admin(['image', 'exists', image]);
     if (present.exitCode !== 0) return { state: 'unavailable', reason: `L’image ${image} est absente. Mino ne la télécharge pas : lancez « podman pull ${image} ».` };
     ready = { state: 'ready', image };
@@ -118,7 +132,8 @@ export function createPodmanSandbox(options: PodmanSandboxOptions): SandboxRunti
     await admin(['rm', '-f', '-t', '0', name]);
     if (!(await settles(running, stopGraceMs))) {
       kill.abort();
-      await settles(running, stopGraceMs);
+      // A live client may still create the container after any check below.
+      if (!(await settles(running, stopGraceMs))) return false;
     }
     // A client stopped mid-start may have created the container after the first removal.
     await admin(['rm', '-f', '-t', '0', name]);
@@ -126,6 +141,7 @@ export function createPodmanSandbox(options: PodmanSandboxOptions): SandboxRunti
   }
 
   async function sweep(): Promise<SandboxLiveness> {
+    if (await rootlessProblem()) return 'unknown';
     const list = () => admin(['ps', '-a', '-q', '--filter', `label=${SANDBOX_LABEL}=${instanceId}`]);
     const before = await list();
     if (before.exitCode !== 0) return 'unknown';
@@ -164,16 +180,17 @@ export function createPodmanSandbox(options: PodmanSandboxOptions): SandboxRunti
         if (result.exitCode !== null) return { kind: 'exited', exitCode: result.exitCode, stdout: result.stdout, stderr: result.stderr };
       }
       const gone = await remove(name, running, kill);
-      if (!gone) return { kind: 'unknown', message: `Podman n’a pas confirmé la suppression du conteneur ${name}. La commande a pu continuer.` };
+      if (!gone) return { kind: 'unknown', message: `Podman n’a pas confirmé la suppression du conteneur ${name}, ou le client Podman qui le lance ne s’est pas arrêté. La commande a pu continuer.` };
       if (ending === 'stop') return { kind: 'cancelled' };
       const result = await running;
       if (ending === 'done') return { kind: 'refused', message: `Le client Podman s’est arrêté sans code de sortie. ${result.stderr.trim()}`.trim() };
       return { kind: 'exited', exitCode: TIMEOUT_EXIT, stdout: result.stdout, stderr: `${result.stderr}${result.stderr ? '\n' : ''}La commande a dépassé ${timeoutMs} ms. Mino a supprimé son conteneur.` };
     },
     async freezeState(containerName) {
-      const inspected = await admin(['inspect', '--format', '{{.State.Pid}}', containerName]);
-      const pid = Number(inspected.stdout.trim());
-      if (inspected.exitCode !== 0 || !Number.isInteger(pid) || pid <= 0) return 'unknown';
+      const inspected = await admin(['inspect', '--format', `{{.State.Pid}} {{index .Config.Labels "${SANDBOX_LABEL}"}}`, containerName]);
+      const [pidText, label] = inspected.stdout.trim().split(/\s+/);
+      const pid = Number(pidText);
+      if (inspected.exitCode !== 0 || label !== instanceId || !Number.isInteger(pid) || pid <= 0) return 'unknown';
       try {
         const file = freezeFile(readFileSync(join(procRoot, String(pid), 'cgroup'), 'utf8'), cgroupRoot);
         const value = file ? readFileSync(file, 'utf8').trim() : '';
@@ -189,10 +206,12 @@ export function createPodmanSandbox(options: PodmanSandboxOptions): SandboxRunti
   };
 }
 
-/** The Podman sandbox when `MINO_SANDBOX_IMAGE` names an image; null keeps the Codex sandbox. */
+/** The Podman sandbox when `MINO_SANDBOX_IMAGE` names an image; null keeps the Codex sandbox. The data folder defaults like `main.ts`. */
 export function sandboxFromEnv(env: NodeJS.ProcessEnv): SandboxRuntime | null {
   const image = env.MINO_SANDBOX_IMAGE?.trim();
-  return image ? createPodmanSandbox({ image }) : null;
+  if (!image) return null;
+  const dataDir = env.MINO_DATA_DIR ?? fileURLToPath(new URL('../../data', import.meta.url));
+  return createPodmanSandbox({ image, instanceId: sandboxInstanceId(dataDir) });
 }
 
 function settles(promise: Promise<unknown>, ms: number): Promise<boolean> {

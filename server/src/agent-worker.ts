@@ -1,3 +1,5 @@
+import { lstatSync } from 'node:fs';
+import { join } from 'node:path';
 import { AGENT_LIMITS, type CheckView, type ObservedView } from './agent-protocol.js';
 import { clip, type AgentEngine, type ExecInput, type ExecOutcome } from './agent-engine.js';
 import type { AttemptClaim, Missions } from './missions.js';
@@ -36,9 +38,13 @@ export function createAgentWorker(options: {
   let again = false;
   let active: { claim: AttemptClaim; controller: AbortController } | null = null;
   let runner: Promise<'podman' | 'codex-fallback'> | null = null;
+  const linkedWorktrees = new Set<string>();
+  /** Removes the containers a crashed run of this installation left, before any command can start one. */
+  const swept = sandbox?.sweep().catch(() => 'unknown' as const).then(sweep => log({ event: 'agents.sandbox_swept', sweep }));
 
   /** Chosen once, at the first command, and logged: a missing Podman never hides behind a silent fallback. */
   async function pickRunner(): Promise<'podman' | 'codex-fallback'> {
+    await swept;
     if (!sandbox) {
       log({ event: 'agents.exec_runner', runner: 'codex-fallback', reason: 'MINO_SANDBOX_IMAGE n’est pas défini.' });
       return 'codex-fallback';
@@ -48,13 +54,23 @@ export function createAgentWorker(options: {
       log({ event: 'agents.exec_runner', runner: 'codex-fallback', reason: status.reason });
       return 'codex-fallback';
     }
-    log({ event: 'agents.exec_runner', runner: 'podman', image: status.image, sweep: await sandbox.sweep() });
+    log({ event: 'agents.exec_runner', runner: 'podman', image: status.image });
     return 'podman';
   }
 
   async function exec(input: ExecInput): Promise<ExecOutcome> {
     const chosen = await (runner ??= pickRunner());
     return chosen === 'podman' && sandbox ? sandbox.exec(input) : engine.exec(input);
+  }
+
+  /** A linked worktree keeps its git metadata outside the folder Podman mounts, so git runs in Codex there; the parent repository is never mounted. */
+  async function gitExec(input: ExecInput): Promise<ExecOutcome> {
+    if (!isLinkedWorktree(input.cwd) || await (runner ??= pickRunner()) !== 'podman') return exec(input);
+    if (!linkedWorktrees.has(input.cwd)) {
+      linkedWorktrees.add(input.cwd);
+      log({ event: 'agents.exec_runner', runner: 'codex-fallback', reason: 'linked-git-worktree', cwd: input.cwd });
+    }
+    return engine.exec(input);
   }
 
   const guarded = (write: () => void) => {
@@ -70,7 +86,7 @@ export function createAgentWorker(options: {
   async function observe(path: string, baseline: string[] | null, signal: AbortSignal): Promise<Observation> {
     const outcomes: ExecOutcome[] = [];
     const observed = await observeProject(path, baseline, now, async (argv, env) => {
-      const result = await exec({ cwd: path, argv, env, sandbox: 'read-only', signal, timeoutMs: OBSERVE_TIMEOUT_MS });
+      const result = await gitExec({ cwd: path, argv, env, sandbox: 'read-only', signal, timeoutMs: OBSERVE_TIMEOUT_MS });
       outcomes.push(result);
       return result;
     });
@@ -206,7 +222,13 @@ export function createAgentWorker(options: {
       closing.abort();
       active?.controller.abort();
       await draining;
-      if (sandbox && await runner === 'podman') log({ event: 'agents.sandbox_closed', sweep: await sandbox.sweep() });
+      if (!sandbox) return;
+      await swept;
+      log({ event: 'agents.sandbox_closed', sweep: await sandbox.sweep() });
     },
   };
+}
+
+function isLinkedWorktree(path: string): boolean {
+  try { return lstatSync(join(path, '.git')).isFile(); } catch { return false; }
 }

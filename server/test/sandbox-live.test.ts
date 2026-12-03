@@ -7,8 +7,13 @@ import { createServer } from 'node:http';
 import { networkInterfaces, tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { after, test } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import type { AgentSandbox, ExecOutcome } from '../src/agent-engine.js';
-import { createPodmanSandbox, podmanArgs, SANDBOX_LABEL } from '../src/sandbox.js';
+import { createAgentEngine } from '../src/agent-engine.js';
+import { createAgentWorker } from '../src/agent-worker.js';
+import { openMissions } from '../src/missions.js';
+import { createPodmanSandbox, podmanArgs, SANDBOX_LABEL, sandboxFromEnv, sandboxInstanceId } from '../src/sandbox.js';
+import { admissionIn } from './fixtures/admission.js';
 
 const IMAGE = process.env.MINO_SANDBOX_IMAGE?.trim() || 'alpine:3';
 const podman = (...args: string[]) => spawnSync('podman', args, { encoding: 'utf8' });
@@ -21,10 +26,12 @@ const skip = rootless.status !== 0 ? 'Podman est absent ou ne répond pas.'
 const instanceId = `live-${randomUUID()}`;
 const sandbox = createPodmanSandbox({ image: IMAGE, instanceId });
 const labeled = () => podman('ps', '-a', '-q', '--filter', `label=${SANDBOX_LABEL}=${instanceId}`).stdout.trim().split('\n').filter(Boolean);
+const volumeImage = `localhost/mino-volume-${randomUUID()}:test`;
 after(async () => {
   if (skip) return;
   await sandbox.close();
   assert.deepEqual(labeled(), [], 'no container of this run is left');
+  podman('rmi', '-f', volumeImage);
 });
 
 const secret = `canari-${randomUUID()}`;
@@ -120,6 +127,95 @@ test('host variables never reach the container; explicit ones do', { skip }, asy
     assert.doesNotMatch(env, /MINO_UNSET|HOME=\/home/);
   } finally {
     delete process.env.MINO_LIVE_HOST_SECRET;
+  }
+});
+
+test('host proxy variables never reach the container', { skip }, async () => {
+  const names = ['HTTPS_PROXY', 'HTTP_PROXY', 'NO_PROXY', 'https_proxy', 'http_proxy', 'ftp_proxy'];
+  const saved = names.map(name => [name, process.env[name]] as const);
+  for (const name of names) process.env[name] = `http://${secret}.invalid:3128`;
+  try {
+    const env = exited(await run('env')).stdout;
+    assert.ok(!env.includes(secret), env);
+    assert.doesNotMatch(env, /_proxy=/i);
+  } finally {
+    for (const [name, value] of saved) if (value === undefined) delete process.env[name]; else process.env[name] = value;
+  }
+});
+
+test('a VOLUME declared by the image is not mounted: the read-only root holds in both modes', { skip }, async () => {
+  const context = join(base, 'volume-image');
+  mkdirSync(context);
+  writeFileSync(join(context, 'Containerfile'), `FROM ${IMAGE}\nVOLUME /data\n`);
+  const built = podman('build', '--pull=never', '-q', '-t', volumeImage, context);
+  assert.equal(built.status, 0, built.stderr);
+  const withVolume = createPodmanSandbox({ image: volumeImage, instanceId });
+  for (const mode of ['read-only', 'workspace-write'] as const) {
+    const probe = await withVolume.exec({ cwd: wsA, argv: ['sh', '-c', 'touch /data/x && echo WROTE'], sandbox: mode, signal: new AbortController().signal, timeoutMs: 60_000 });
+    const result = exited(probe);
+    assert.notEqual(result.exitCode, 0, mode);
+    assert.doesNotMatch(result.stdout, /WROTE/, mode);
+  }
+});
+
+test('the sweep of one installation never removes the running container of another on the same host', { skip }, async () => {
+  const [dataA, dataB] = [join(base, 'data-a'), join(base, 'data-b')];
+  const installA = sandboxFromEnv({ MINO_SANDBOX_IMAGE: IMAGE, MINO_DATA_DIR: dataA });
+  const installB = sandboxFromEnv({ MINO_SANDBOX_IMAGE: IMAGE, MINO_DATA_DIR: dataB });
+  assert.ok(installA && installB);
+  const labelB = `label=${SANDBOX_LABEL}=${sandboxInstanceId(dataB)}`;
+  const stop = new AbortController();
+  const pending = installB.exec({ cwd: wsA, argv: ['sleep', '60'], sandbox: 'read-only', signal: stop.signal, timeoutMs: 60_000 });
+  let name = '';
+  await until(() => { name = podman('ps', '--filter', labelB, '--filter', 'status=running', '--format', '{{.Names}}').stdout.trim(); return name !== ''; }, 'B runs');
+  try {
+    assert.equal(await installA.sweep(), 'dead');
+    assert.equal(podman('container', 'exists', name).status, 0, 'the container of B survives the sweep of A');
+  } finally {
+    stop.abort();
+    assert.deepEqual(await pending, { kind: 'cancelled' });
+    await installA.close();
+    await installB.close();
+  }
+});
+
+test('in a linked git worktree git fails inside Podman, and the worker still observes the folder', { skip }, async () => {
+  const home = join(base, 'home');
+  const main = join(home, 'projets', 'site');
+  const linked = join(home, 'projets', 'site-travail');
+  const dataDir = join(base, 'mino', 'data');
+  mkdirSync(main, { recursive: true });
+  mkdirSync(dataDir, { recursive: true });
+  const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', ...args], { cwd });
+  git(main, 'init', '-q');
+  writeFileSync(join(main, 'README.md'), 'site\n');
+  git(main, 'add', '.');
+  git(main, 'commit', '-qm', 'init');
+  git(main, 'worktree', 'add', '-q', linked);
+  assert.notEqual(exited(await sandbox.exec({ cwd: linked, argv: ['git', 'status'], sandbox: 'read-only', signal: new AbortController().signal })).exitCode, 0, 'the git metadata is outside the mount');
+
+  const missions = openMissions({ path: join(dataDir, 'missions.sqlite'), minoRoot: join(base, 'mino'), dataDir, home, admission: admissionIn(dataDir) });
+  const engine = createAgentEngine({ command: process.execPath, args: [fileURLToPath(new URL('./fixtures/fake-agent-server.js', import.meta.url)), 'edit'], tmpDir: join(dataDir, 'agent-tmp'), clientVersion: 'test' });
+  const logs: Record<string, unknown>[] = [];
+  const worker = createAgentWorker({ missions, engine, sandbox: createPodmanSandbox({ image: IMAGE, instanceId }), log: entry => logs.push(entry) });
+  try {
+    const project = missions.dispatch({ type: 'project.add', requestId: 'req-live-project', path: linked, checkCommand: 'true' });
+    assert.ok(project.ok, JSON.stringify(project));
+    const mission = missions.dispatch({ type: 'mission.create', requestId: 'req-live-mission', projectId: project.ok ? project.id : '', goal: 'Ajoute une page contact.', model: null, effort: null });
+    assert.ok(mission.ok, JSON.stringify(mission));
+    const attempt = () => missions.detail(mission.ok ? mission.id : '')?.attempts.at(-1);
+    worker.kick();
+    await until(() => !['queued', 'running', 'verifying', 'stopping'].includes(attempt()?.state ?? 'queued'), 'the attempt ends');
+    await worker.idle();
+    assert.equal(attempt()?.state, 'completed', JSON.stringify(attempt()));
+    assert.equal(attempt()?.observed?.error, null);
+    assert.ok(attempt()?.observed?.status.includes('?? result.txt'), JSON.stringify(attempt()?.observed));
+    assert.equal(attempt()?.check?.exitCode, 0, 'the check ran in Podman');
+    assert.ok(logs.some(entry => entry.event === 'agents.exec_runner' && entry.reason === 'linked-git-worktree'));
+  } finally {
+    await worker.close();
+    await engine.close();
+    missions.close();
   }
 });
 
