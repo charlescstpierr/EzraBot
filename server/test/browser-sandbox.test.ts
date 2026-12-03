@@ -253,6 +253,17 @@ test('domText drops nested template and noscript elements with all they contain'
   assert.equal(drop('<TEMPLATE><div>x</div></TEMPLATE>avant<template><p>ouvert'), 'avant');
 });
 
+test('domText reads a quoted attribute value as part of its tag, even with chevrons inside', () => {
+  const drop = (dom: string) => domText(dom, 1_000).text;
+  assert.equal(drop('<p>Example</p><noscript><p title="Compare > and <noscript>">Enable JavaScript</p></noscript><p>Hello</p>'), 'Example Hello');
+  assert.equal(drop('<div title="a > <div hidden>">Shown</div>'), 'Shown');
+  assert.equal(drop('<p title=\'x > <template>\'>un</p><p data-x="<!--">deux</p><p>-->trois</p>'), 'un deux -->trois');
+  assert.equal(drop('<p title="<script>">texte</p>'), 'texte');
+  assert.equal(drop('<template hidden><template>inner</template>Hidden draft</template><p>Hello</p>'), 'Hello');
+  assert.equal(drop('<noscript><noscript>inner</noscript>fallback</noscript><p>ok</p>'), 'ok');
+  assert.equal(drop('<div title="ouvert>caché'), '');
+});
+
 /** A Podman client whose `run` prints `stdout` in 64 KiB chunks, through the real output capture of `podmanClient`. */
 const printing = (stdout: string) => podmanClient(args => {
   const child = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr: new EventEmitter(), pid: 4242, kill: () => true });

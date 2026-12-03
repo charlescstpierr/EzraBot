@@ -126,45 +126,105 @@ const CHROMIUM_FLAGS = [
 ];
 
 const VOID_ELEMENTS = new Set(['area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'source', 'track', 'wbr']);
-const TAG = /<(\/?)([a-z][^\s/>]*)([^>]*)>/gi;
-
 /** Elements whose content is never shown, removed like `hidden` ones even when nested. */
 const INERT_ELEMENTS = new Set(['noscript', 'template']);
+/** Elements whose content is raw text, dropped up to their closing tag. */
+const RAW_TEXT_ELEMENTS = new Set(['script', 'style']);
+
+type Token = { kind: 'text'; text: string } | { kind: 'tag'; close: boolean; name: string; hidden: boolean };
+
+const isSpace = (char: string | undefined) => char === ' ' || char === '\t' || char === '\n' || char === '\r' || char === '\f';
+const isLetter = (char: string | undefined) => char !== undefined && /[a-z]/i.test(char);
 
 /**
- * Removes each `template` and `noscript` element and each element that carries a `hidden` attribute, with all it contains,
- * nested copies included. An element left open hides the rest.
+ * Splits HTML into text and tags as the HTML tokenizer does: a `>` or `<` inside a quoted attribute value stays in its tag,
+ * comments and `<!...>` or `<?...>` markup give no text, and `script` and `style` content is skipped to its closing tag.
+ * A tag, comment or quoted value left open hides the rest.
  */
-function dropHidden(html: string): string {
-  let kept = '';
-  let from = 0;
-  let skip: { name: string; depth: number } | null = null;
-  for (const match of html.matchAll(TAG)) {
-    const [tag, close, rawName = '', attributes = ''] = match;
-    const name = rawName.toLowerCase();
-    if (skip) {
-      if (name === skip.name) skip.depth += close ? -1 : 1;
-      if (skip.depth === 0) { skip = null; from = match.index + tag.length; }
+function* htmlTokens(html: string): Generator<Token> {
+  let at = 0;
+  while (at < html.length) {
+    const open = html.indexOf('<', at);
+    if (open < 0) { yield { kind: 'text', text: html.slice(at) }; return; }
+    if (open > at) yield { kind: 'text', text: html.slice(at, open) };
+    const next = html[open + 1];
+    if (html.startsWith('<!--', open)) {
+      const end = html.indexOf('-->', open + 2);
+      if (end < 0) return;
+      at = end + 3;
+    } else if (next === '!' || next === '?' || (next === '/' && !isLetter(html[open + 2]))) {
+      const end = html.indexOf('>', open + 1);
+      if (end < 0) return;
+      at = end + 1;
+    } else if (isLetter(next) || (next === '/' && isLetter(html[open + 2]))) {
+      const close = next === '/';
+      let i = open + (close ? 2 : 1);
+      const nameStart = i;
+      while (i < html.length && !isSpace(html[i]) && html[i] !== '/' && html[i] !== '>') i += 1;
+      const name = html.slice(nameStart, i).toLowerCase();
+      let hidden = false;
+      for (;;) {
+        while (isSpace(html[i]) || html[i] === '/') i += 1;
+        if (i >= html.length) return;
+        if (html[i] === '>') break;
+        const attrStart = i;
+        i += 1;
+        while (i < html.length && !isSpace(html[i]) && html[i] !== '/' && html[i] !== '>' && html[i] !== '=') i += 1;
+        if (html.slice(attrStart, i).toLowerCase() === 'hidden') hidden = true;
+        while (isSpace(html[i])) i += 1;
+        if (html[i] !== '=') continue;
+        i += 1;
+        while (isSpace(html[i])) i += 1;
+        const quote = html[i];
+        if (quote === '"' || quote === '\'') {
+          const end = html.indexOf(quote, i + 1);
+          if (end < 0) return;
+          i = end + 1;
+        } else {
+          while (i < html.length && !isSpace(html[i]) && html[i] !== '>') i += 1;
+        }
+      }
+      at = i + 1;
+      if (!close && RAW_TEXT_ELEMENTS.has(name)) {
+        const end = new RegExp(`</${name}[\\s/>]`, 'gi');
+        end.lastIndex = at;
+        const found = end.exec(html);
+        if (!found) return;
+        const tagEnd = html.indexOf('>', found.index);
+        if (tagEnd < 0) return;
+        at = tagEnd + 1;
+        continue;
+      }
+      yield { kind: 'tag', close, name, hidden };
+    } else {
+      yield { kind: 'text', text: '<' };
+      at = open + 1;
       continue;
     }
-    if (close || VOID_ELEMENTS.has(name)) continue;
-    if (!INERT_ELEMENTS.has(name) && !/(?:^|\s)hidden(?:[\s=/]|$)/i.test(attributes.replace(/"[^"]*"|'[^']*'/g, '""'))) continue;
-    kept += `${html.slice(from, match.index)} `;
-    skip = { name, depth: 1 };
+    yield { kind: 'text', text: ' ' };
   }
-  return skip ? kept : kept + html.slice(from);
 }
 
 /**
- * The page's visible text: scripts, styles, templates, `noscript`, `hidden` elements and markup removed, entities decoded,
- * spaces collapsed, cut at `maxBytes` of UTF-8.
+ * The page's visible text: scripts, styles, comments and markup removed, each `template` and `noscript` element and each
+ * element that carries a `hidden` attribute removed with all it contains, nested copies included, entities decoded,
+ * spaces collapsed, cut at `maxBytes` of UTF-8. An element left open hides the rest.
  */
 export function domText(html: string, maxBytes: number): { text: string; truncated: boolean } {
-  const text = dropHidden(html
-    .replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, ' ')
-    .replace(/<(script|style)\b[\s\S]*$/i, ' ')
-    .replace(/<!--[\s\S]*?(-->|$)/g, ' '))
-    .replace(/<[^>]*>?/g, ' ')
+  let kept = '';
+  let skip: { name: string; depth: number } | null = null;
+  for (const token of htmlTokens(html)) {
+    if (token.kind === 'text') { if (!skip) kept += token.text; continue; }
+    const { close, name, hidden } = token;
+    if (skip) {
+      if (name === skip.name) skip.depth += close ? -1 : 1;
+      if (skip.depth === 0) skip = null;
+      continue;
+    }
+    if (close || VOID_ELEMENTS.has(name)) continue;
+    if (INERT_ELEMENTS.has(name) || hidden) skip = { name, depth: 1 };
+  }
+  const text = kept
     .replace(/&(#x[0-9a-f]+|#[0-9]+|amp|lt|gt|quot|apos|nbsp);/gi, (_, entity: string) => decodeEntity(entity.toLowerCase()))
     .replace(/\s+/g, ' ')
     .trim();
