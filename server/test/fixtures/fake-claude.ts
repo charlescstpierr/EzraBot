@@ -22,15 +22,24 @@ async function readStdin(): Promise<string> {
   return text;
 }
 
+/**
+ * Starts a helper that writes its PID once ready. `orphan`: the CLI exits on SIGTERM but its helper ignores it.
+ * `auth-held`: the helper also holds the CLI output open.
+ */
 function hold(): void {
   if (scenario === 'stubborn') process.on('SIGTERM', () => {});
-  const helper = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
-  if (process.env.MINO_TEST_CLAUDE_HELPER) writeFileSync(process.env.MINO_TEST_CLAUDE_HELPER, String(helper.pid));
+  const deaf = scenario === 'orphan' || scenario === 'auth-held' ? 'process.on("SIGTERM", () => {});' : '';
+  const ready = 'if (process.env.MINO_TEST_CLAUDE_HELPER) require("node:fs").writeFileSync(process.env.MINO_TEST_CLAUDE_HELPER, String(process.pid));';
+  spawn(process.execPath, ['-e', `${deaf} ${ready} setInterval(() => {}, 1000)`], {
+    stdio: ['ignore', scenario === 'auth-held' ? 'inherit' : 'ignore', 'ignore'],
+  });
   setInterval(() => {}, 1000);
 }
 
 async function main(): Promise<void> {
   if (args[0] === 'auth') {
+    if (scenario === 'auth-held') return hold();
+    if (scenario === 'slow-auth') await pause(1000);
     emit({ loggedIn: scenario !== 'logged-out', email: 'never-read@example.invalid' });
     return;
   }
@@ -40,13 +49,14 @@ async function main(): Promise<void> {
     writeFileSync(probe, JSON.stringify({ args, stdin, env }));
   }
   const model = after('--model');
-  emit({
+  if (scenario === 'bad-init') emit({ type: 'system', subtype: 'init', session_id: after('--session-id'), model });
+  else if (scenario !== 'no-init') emit({
     type: 'system', subtype: 'init', session_id: after('--session-id'),
     tools: scenario === 'unsafe-tools' ? ['StructuredOutput', 'Bash'] : ['StructuredOutput'],
     mcp_servers: scenario === 'unsafe-mcp' ? [{ name: 'paper', status: 'connected' }] : [],
     model: scenario === 'other-model' ? 'claude-other' : model,
   });
-  if (scenario === 'unsafe-tools' || scenario === 'unsafe-mcp' || scenario === 'other-model' || scenario === 'hang' || scenario === 'stubborn') return hold();
+  if (['unsafe-tools', 'unsafe-mcp', 'other-model', 'hang', 'stubborn', 'orphan'].includes(scenario)) return hold();
   if (scenario === 'exit') return;
   if (scenario === 'auth-error') {
     emit({ type: 'assistant', error: 'authentication_failed', message: { content: [{ type: 'text', text: 'Not logged in · Please run /login' }] } });

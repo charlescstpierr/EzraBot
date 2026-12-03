@@ -7,6 +7,7 @@ import type { ComposedTurn } from './context.js';
 import type { Departure } from './admission.js';
 import { childEnv } from './child-env.js';
 import { McpServersEnabled, mcpMaskArgs, requireMasked } from './codex-mcp.js';
+import { census, reap, type Census, type Liveness } from './process-tree.js';
 import {
   ENGINE_ERRORS,
   engineFailure,
@@ -44,6 +45,7 @@ export type EngineOptions = {
   interruptGraceMs?: number;
   /** Lets this instance register server-owned tools on a thread. Codex needs its experimental API for that, so only this instance turns it on. */
   dynamicTools?: true;
+  procRoot?: string;
 };
 
 export type ToolSpec = { name: string; description: string; inputSchema: Record<string, unknown> };
@@ -191,8 +193,11 @@ class Connection {
   listener: Listener | null = null;
   readonly spawned: Promise<void>;
   readonly exited: Promise<void>;
+  private readonly procRoot: string;
+  private ending: Promise<Liveness> | null = null;
 
   constructor(options: EngineOptions, private readonly observe: (method: string, params: unknown) => void, masked: readonly string[]) {
+    this.procRoot = options.procRoot ?? '/proc';
     const args = [
       ...(options.args ?? []),
       'app-server', '--listen', 'stdio://',
@@ -291,13 +296,22 @@ class Connection {
     this.send({ method, params });
   }
 
-  async kill(): Promise<void> {
-    if (!this.alive) return;
+  /** Ends Codex and every process it started. `gone` only when each process seen under it is confirmed ended. */
+  kill(): Promise<Liveness> {
+    this.ending ??= this.end();
+    return this.ending;
+  }
+
+  private async end(): Promise<Liveness> {
+    if (!this.alive) return 'unknown';
+    const seen: Census = this.child.pid === undefined ? { kind: 'seen', procs: [] } : census(this.child.pid, this.procRoot);
     this.child.stdin.end();
     this.child.kill('SIGTERM');
     const timer = setTimeout(() => this.child.kill('SIGKILL'), 2000);
+    const { verdict } = await reap([seen], this.procRoot);
     await this.exited;
     clearTimeout(timer);
+    return verdict;
   }
 }
 
@@ -426,7 +440,8 @@ export function createCodexEngine(options: EngineOptions): Engine {
       }
       return { connection: conn, models: listed };
     } catch (error) {
-      await conn.kill();
+      const left = await conn.kill();
+      if (error instanceof McpServersEnabled && left !== 'gone') throw new StartFailure('unsafe_config');
       if (error instanceof StartFailure || error instanceof McpServersEnabled) throw error;
       throw new StartFailure('codex_start_failed');
     }

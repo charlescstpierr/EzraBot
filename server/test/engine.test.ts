@@ -22,9 +22,10 @@ const { turn } = composeContext({
 });
 const defaultChoice: BotChoice = { model: null, effort: null, speed: 'standard' };
 
-function engineFor(scenario: string, overrides: { command?: string; turnTimeoutMs?: number; dynamicTools?: true } = {}): Engine {
+function engineFor(scenario: string, overrides: { command?: string; turnTimeoutMs?: number; dynamicTools?: true; procRoot?: string } = {}): Engine {
   return createCodexEngine({
     ...(overrides.dynamicTools ? { dynamicTools: true as const } : {}),
+    ...(overrides.procRoot ? { procRoot: overrides.procRoot } : {}),
     command: overrides.command ?? process.execPath,
     args: overrides.command ? [] : [fixture, scenario],
     workDir,
@@ -104,17 +105,25 @@ test('startup refuses an API-key account, unconfirmed tool settings and a missin
   assert.equal(failureCode(await runOnce('reply', { command: join(workDir, 'no-such-codex') })), 'codex_missing');
 });
 
-async function startsOf(scenario: string, check: (engine: Engine) => Promise<void>): Promise<number> {
+async function rpcLines(scenario: string, check: (engine: Engine) => Promise<void>, extra: { procRoot?: string } = {}): Promise<string[]> {
   const probe = join(mkdtempSync(join(tmpdir(), 'mino-mcp-')), 'rpc.log');
   process.env.MINO_TEST_RPC_PROBE = probe;
-  const engine = engineFor(scenario);
+  const engine = engineFor(scenario, extra);
   try {
     await check(engine);
   } finally {
     delete process.env.MINO_TEST_RPC_PROBE;
     await engine.close();
   }
-  return readFileSync(probe, 'utf8').split('\n').filter(line => line === 'initialize').length;
+  return readFileSync(probe, 'utf8').split('\n');
+}
+
+async function startsOf(scenario: string, check: (engine: Engine) => Promise<void>, extra: { procRoot?: string } = {}): Promise<number> {
+  return (await rpcLines(scenario, check, extra)).filter(line => line === 'initialize').length;
+}
+
+function processState(pid: number): string {
+  try { return readFileSync(`/proc/${pid}/stat`, 'utf8').split(') ')[1]?.[0] ?? 'gone'; } catch { return 'gone'; }
 }
 
 test('MCP servers of the user config are turned off by name, confirmed off, and stay masked on the next start', async () => {
@@ -134,6 +143,52 @@ test('an MCP server still on after masking, or one whose name cannot be masked, 
     });
     assert.equal(starts, expected, scenario);
   }
+});
+
+test('before the masked restart, every process the first Codex started is dead', async () => {
+  const helperFile = join(mkdtempSync(join(tmpdir(), 'mino-mcp-helper-')), 'helper.pid');
+  process.env.MINO_TEST_HELPER_PID = helperFile;
+  let lines: string[];
+  try {
+    lines = await rpcLines('mcp-helper', async engine => assert.equal((await engine.catalog()).state, 'ready'));
+  } finally {
+    delete process.env.MINO_TEST_HELPER_PID;
+  }
+  const pid = Number(readFileSync(helperFile, 'utf8'));
+  const state = processState(pid);
+  if (state !== 'gone' && state !== 'Z') process.kill(pid, 'SIGKILL');
+  assert.ok(state === 'gone' || state === 'Z', 'the helper of the first start is dead');
+  assert.equal(lines.filter(line => line === 'initialize').length, 2);
+  assert.equal(lines.includes('helper-alive'), false, 'the helper was dead before the masked restart began');
+});
+
+test('a process of the first start that Mino cannot confirm ended keeps Codex closed', async () => {
+  const procDir = mkdtempSync(join(tmpdir(), 'mino-fake-proc-'));
+  process.env.MINO_TEST_PROC_DIR = procDir;
+  try {
+    const starts = await startsOf('mcp-immortal', async engine => {
+      assert.deepEqual(await engine.catalog(), { state: 'unavailable', message: ENGINE_ERRORS.unsafe_config });
+    }, { procRoot: procDir });
+    assert.equal(starts, 1, 'no restart while a process of the first start may still run');
+  } finally {
+    delete process.env.MINO_TEST_PROC_DIR;
+  }
+});
+
+test('the executor engine refuses the masked restart while a process of the first start may still run', async () => {
+  const procDir = mkdtempSync(join(tmpdir(), 'mino-fake-proc-'));
+  const probe = join(procDir, 'rpc.log');
+  process.env.MINO_TEST_RPC_PROBE = probe;
+  const engine = createAgentEngine({ command: process.execPath, args: [agentFixture, `mcp-immortal@${procDir}`], tmpDir: join(workDir, 'agent-tmp'), clientVersion: 'test', requestTimeoutMs: 2000, procRoot: procDir });
+  try {
+    const catalog = await engine.catalog();
+    assert.equal(catalog.ok, false);
+    assert.match(catalog.ok ? '' : catalog.message, /ne relance pas Codex/);
+  } finally {
+    delete process.env.MINO_TEST_RPC_PROBE;
+    await engine.close();
+  }
+  assert.equal(readFileSync(probe, 'utf8').split('\n').filter(line => line === 'initialize').length, 1);
 });
 
 test('the executor engine masks MCP servers of the user config the same way', async () => {

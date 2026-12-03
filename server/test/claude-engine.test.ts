@@ -22,13 +22,14 @@ const { turn } = composeContext({
 });
 const REPLY = { reply: 'Bonjour, voici la réponse.', deliverable: null };
 
-function engineFor(scenario: string, overrides: { command?: string; turnTimeoutMs?: number } = {}): Engine {
+function engineFor(scenario: string, overrides: { command?: string; turnTimeoutMs?: number; statusTimeoutMs?: number } = {}): Engine {
   return createClaudeEngine({
     command: overrides.command ?? process.execPath,
     args: overrides.command ? [] : [fixture, scenario],
     workDir: dir,
     turnTimeoutMs: overrides.turnTimeoutMs ?? 5000,
     interruptGraceMs: 300,
+    ...(overrides.statusTimeoutMs ? { statusTimeoutMs: overrides.statusTimeoutMs } : {}),
   });
 }
 
@@ -143,14 +144,88 @@ for (const scenario of ['hang', 'stubborn']) {
   test(`aborting a ${scenario} call ends the CLI and every process it started`, async () => {
     const helper = join(dir, `${scenario}.pid`);
     const controller = new AbortController();
+    let pid = 0;
     const { outcome } = await withProbe('MINO_TEST_CLAUDE_HELPER', helper, () => runOnce(scenario, {
       signal: controller.signal,
-      input: { onTurn: () => { const wait = setInterval(() => { if (existsSync(helper)) { clearInterval(wait); controller.abort(); } }, 10); } },
+      input: { onTurn: () => { void helperPid(helper).then(found => { pid = found; controller.abort(); }); } },
     }));
     assert.equal(outcome.kind, 'cancelled');
-    assert.ok(await waitGone(Number(readFileSync(helper, 'utf8'))), 'no orphan left behind');
+    assert.ok(await waitGone(pid), 'no orphan left behind');
   });
 }
+
+async function helperPid(file: string): Promise<number> {
+  for (let i = 0; i < 200; i += 1, await new Promise(resolve => setTimeout(resolve, 10))) {
+    const pid = existsSync(file) ? Number(readFileSync(file, 'utf8')) : 0;
+    if (pid > 0) return pid;
+  }
+  throw new Error('the fake CLI started no helper');
+}
+
+function killLeftover(pid: number): void {
+  try { process.kill(pid, 'SIGKILL'); } catch { /* already gone */ }
+}
+
+for (const how of ['cancel', 'timeout', 'close'] as const) {
+  test(`a helper that ignores SIGTERM is dead once a ${how} returns, even though the CLI exited on SIGTERM`, async () => {
+    const file = join(dir, `orphan-${how}.pid`);
+    const engine = engineFor('orphan', { turnTimeoutMs: how === 'timeout' ? 300 : 5000 });
+    const controller = new AbortController();
+    let pid = 0;
+    try {
+      const outcome = await withProbe('MINO_TEST_CLAUDE_HELPER', file, async () => {
+        const running = engine.run({ turn, choice: { model: null, effort: null, speed: 'standard' }, signal: controller.signal, depart: () => ({ ok: true }), onStage: () => {}, onThread: () => {}, onTurn: () => {} });
+        pid = await helperPid(file);
+        if (how === 'cancel') controller.abort();
+        if (how === 'close') {
+          await engine.close();
+          assert.ok(gone(pid), 'the helper is dead when close() returns');
+        }
+        return running;
+      });
+      assert.ok(gone(pid), 'the helper is dead when run() returns');
+      assert.deepEqual(outcome.kind === 'failed' ? outcome.code : outcome.kind, how === 'timeout' ? 'timeout' : 'cancelled');
+    } finally {
+      killLeftover(pid);
+      await engine.close();
+    }
+  });
+}
+
+test('a sign-in check whose helper holds the output open settles within its time limit and grace, and the helper dies', { timeout: 5000 }, async () => {
+  const file = join(dir, 'auth-held.pid');
+  const engine = engineFor('auth-held', { statusTimeoutMs: 200 });
+  let pid = 0;
+  try {
+    const started = Date.now();
+    const status = await withProbe('MINO_TEST_CLAUDE_HELPER', file, () => engine.catalog());
+    const took = Date.now() - started;
+    pid = await helperPid(file);
+    assert.equal(status.state, 'unavailable');
+    assert.ok(took < 200 + 300 + 500, `the check took ${took} ms`);
+    assert.ok(gone(pid), 'the helper is dead when the check settles');
+  } finally {
+    killLeftover(pid);
+    await engine.close();
+  }
+});
+
+test('close() during the sign-in check stops the call before it takes a permit or starts the CLI', async () => {
+  const probe = join(dir, 'closed-mid-auth.json');
+  const engine = engineFor('slow-auth');
+  let departed = false;
+  const turns: string[] = [];
+  const outcome = await withProbe('MINO_TEST_CLAUDE_PROBE', probe, async () => {
+    const running = engine.run({ turn, choice: { model: null, effort: null, speed: 'standard' }, signal: new AbortController().signal, depart: () => { departed = true; return { ok: true }; }, onStage: () => {}, onThread: () => {}, onTurn: id => turns.push(id) });
+    await new Promise(resolve => setTimeout(resolve, 100));
+    await engine.close();
+    return running;
+  });
+  assert.equal(outcome.kind, 'cancelled');
+  assert.equal(departed, false, 'no permit taken after close()');
+  assert.deepEqual(turns, []);
+  assert.equal(existsSync(probe), false, 'no CLI turn started after close()');
+});
 
 test('a call past its time limit is stopped as a timeout', async () => {
   const { outcome } = await runOnce('hang', { turnTimeoutMs: 200 });
@@ -192,6 +267,14 @@ test('tools, MCP servers or another model announced by the CLI stop the call bef
   for (const [scenario, code] of [['unsafe-tools', 'unsafe_config'], ['unsafe-mcp', 'unsafe_config'], ['other-model', 'rpc_refused'], ['tool', 'tool_blocked']] as const) {
     const { outcome, seen } = await runOnce(scenario);
     assert.equal(failureCode(outcome), code, scenario);
+    assert.equal(seen.texts.length, 0, scenario);
+  }
+});
+
+test('a stream without a valid system:init never streams nor succeeds', async () => {
+  for (const scenario of ['no-init', 'bad-init']) {
+    const { outcome, seen } = await runOnce(scenario);
+    assert.equal(failureCode(outcome), 'unsafe_config', scenario);
     assert.equal(seen.texts.length, 0, scenario);
   }
 });

@@ -454,7 +454,8 @@ export function createAgentEngine(options: AgentEngineOptions): AgentEngine {
       }
       return { connection: conn, models: listed };
     } catch (error) {
-      await sweep([await conn.end()]);
+      const left = await sweep([await conn.end()]);
+      if (error instanceof McpServersEnabled && left !== 'gone') throw new StartFailure('tools_alive');
       if (error instanceof StartFailure || error instanceof McpServersEnabled) throw error;
       throw new StartFailure('codex_start_failed');
     }

@@ -1,4 +1,6 @@
-import { appendFileSync, existsSync, writeFileSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 
 // Test-only stand-in for `codex app-server`, driven by a scenario name.
@@ -12,6 +14,25 @@ args.forEach((arg, i) => {
   const next = args[i + 1];
   if (arg === '--disable' && next) disabled.add(next);
 });
+
+// `mcp-helper`: the unmasked start leaves a process that ignores SIGTERM; the masked start notes in the RPC probe if it still runs.
+// `mcp-immortal`: the unmasked start lists, under MINO_TEST_PROC_DIR, a child that never ends.
+const helperFile = process.env.MINO_TEST_HELPER_PID;
+const unmasked = !args.includes('mcp_servers.paper.enabled=false');
+if (scenario === 'mcp-helper' && helperFile && unmasked) {
+  const helper = spawn(process.execPath, ['-e', 'process.on("SIGTERM", () => {}); setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+  writeFileSync(helperFile, String(helper.pid));
+}
+if (scenario === 'mcp-helper' && helperFile && !unmasked && process.env.MINO_TEST_RPC_PROBE) {
+  let state = 'gone';
+  try { state = readFileSync(`/proc/${readFileSync(helperFile, 'utf8')}/stat`, 'utf8').split(') ')[1]?.[0] ?? 'gone'; } catch { /* gone */ }
+  if (state !== 'Z' && state !== 'gone') appendFileSync(process.env.MINO_TEST_RPC_PROBE, 'helper-alive\n');
+}
+const procDir = process.env.MINO_TEST_PROC_DIR;
+if (scenario === 'mcp-immortal' && procDir && unmasked) {
+  mkdirSync(join(procDir, '4194999'), { recursive: true });
+  writeFileSync(join(procDir, '4194999', 'stat'), `4194999 (mcp) S ${process.pid} ${Array<string>(17).fill('0').join(' ')} 12345 0 0\n`);
+}
 
 const envProbe = process.env.MINO_TEST_ENV_PROBE;
 if (envProbe) writeFileSync(envProbe, JSON.stringify(Object.keys(process.env).filter(name => /composio|honcho/i.test(name))));
@@ -295,6 +316,7 @@ function userMcpServers(): Record<string, { enabled: boolean }> {
   const off = (name: string) => args.includes(`mcp_servers.${name}.enabled=false`);
   if (scenario === 'mcp-user') return { paper: { enabled: !off('paper') }, figma: { enabled: !off('figma') }, idle: { enabled: false } };
   if (scenario === 'mcp-stuck') return { paper: { enabled: true } };
+  if (scenario === 'mcp-helper' || scenario === 'mcp-immortal') return { paper: { enabled: !off('paper') } };
   if (scenario === 'mcp-unmaskable') return { 'paper.app': { enabled: !off('paper.app') } };
   return {};
 }

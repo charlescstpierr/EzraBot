@@ -21,7 +21,9 @@ function leadAnswer(text: string): string {
   return typeof script[index] === 'string' ? String(script[index]) : raw.replace(/\$child(\d)/g, (_, i) => children[Number(i) - 1] ?? 'absent').replace(/\$cite(\d)/g, (_, i) => cites[Number(i) - 1] ?? 'absent');
 }
 // `immortal@<dir>`: a process listing in <dir> shows a child of this server that never ends, even after SIGKILL.
-if (scenario === 'immortal' && procDir) {
+// `mcp-immortal@<dir>`: the same, on the start that finds an MCP server still on.
+const masking = process.argv.includes('mcp_servers.paper.enabled=false');
+if ((scenario === 'immortal' || (scenario === 'mcp-immortal' && !masking)) && procDir) {
   const fields = ['S', String(process.pid), ...Array<string>(17).fill('0'), '12345'];
   mkdirSync(join(procDir, '4194999'), { recursive: true });
   writeFileSync(join(procDir, '4194999', 'stat'), `4194999 (tool) ${fields.join(' ')} 0 0\n`);
@@ -134,7 +136,7 @@ input.on('line', line => {
   switch (message.method) {
     case 'initialize': return reply({ userAgent: 'fake' });
     case 'initialized': return;
-    case 'config/read': return reply({ config: { features: Object.fromEntries([...disabled].map(f => [f, false])), mcp_servers: scenario === 'mcp-config' ? { paper: { enabled: !process.argv.includes('mcp_servers.paper.enabled=false') } } : {}, web_search: 'disabled' } });
+    case 'config/read': return reply({ config: { features: Object.fromEntries([...disabled].map(f => [f, false])), mcp_servers: scenario === 'mcp-config' || scenario === 'mcp-immortal' ? { paper: { enabled: !masking } } : {}, web_search: 'disabled' } });
     case 'account/read': return reply({ account: { type: 'chatgpt' } });
     case 'model/list': return reply({ data: MODELS, nextCursor: null });
     case 'thread/start': {
