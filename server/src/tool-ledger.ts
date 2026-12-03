@@ -81,6 +81,8 @@ export type SendResult =
   /** The request left, or may have left, and no trustworthy answer came back. Never resent. */
   | { kind: 'unknown'; category: 'timeout' | 'transport' | 'response' };
 
+export type InlineStep = { kind: 'reply'; reply: ToolReply } | { kind: 'dispatch'; permit: DispatchPermit };
+
 export type TurnIdentity = { workId: string; attemptId: string; botId: string; toolGrants: readonly GrantSnapshot[] };
 
 export type ReportClaim = {
@@ -124,11 +126,21 @@ export type ToolLedger = {
   account(accountId: string): AccountFacts | null;
   grantsFor(botId: string): GrantSnapshot[];
   propose(turn: TurnIdentity, call: ToolCall): ToolReply;
+  /** True when an active rule may let this read run inside its own turn. False sends the call the ordinary way, to `propose`. */
+  inlineRule(turn: TurnIdentity, call: ToolCall): boolean;
+  /**
+   * Records the call and judges it at once, inside its running turn, with the same checks as `approveByRule`.
+   * Approved, it comes back already `dispatching`; blocked, it stays a draft that waits for the PC like any proposal.
+   */
+  proposeByRule(turn: TurnIdentity, call: ToolCall, live: LiveFacts | null): InlineStep;
+  /** True when this work answers a service event, or when its origin cannot be read. */
+  fromEvent(workId: string): boolean;
   peek(proposalId: string): Pin | null;
   nextApproved(): { executionId: string; pin: Pin } | null;
   /** Consumes the approval durably before any network call, or voids it when a check fails. */
   claimDispatch(executionId: string, reading: AccountReading): DispatchPermit | null;
-  settle(permit: DispatchPermit, result: SendResult): void;
+  /** `inTurn`: the result went back to the model in the turn that asked for it, so that reply is its report. */
+  settle(permit: DispatchPermit, result: SendResult, inTurn?: boolean): void;
 
   nextReport(): ReportClaim | null;
   beginReport(executionId: string): void;
@@ -471,13 +483,13 @@ export const schemaSha256 = (schema: unknown): string => sha256(canonicalJson(sc
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === 'object' && !Array.isArray(value);
 
-type Validator = (value: unknown) => string | null;
+export type Validator = (value: unknown) => string | null;
 
 /**
  * Real JSON Schema validation that never changes the value: no coercion, no defaults, no removal.
  * A schema that needs anything outside itself does not compile, so nothing is ever fetched.
  */
-function compileValidator(schema: Record<string, unknown>): Validator | null {
+export function compileValidator(schema: Record<string, unknown>): Validator | null {
   try {
     const validate = new Ajv({ strict: false, validateFormats: false, coerceTypes: false, useDefaults: false, removeAdditional: false }).compile(schema);
     return value => {
@@ -720,29 +732,81 @@ export function createToolLedger(kit: LedgerKit, receipts: {
   const RULES_FOR = `SELECT r.* FROM tool_approval_rules r JOIN tool_proposals p ON p.id = ? WHERE r.revoked_at IS NULL AND r.toolkit = p.toolkit
     AND r.tool_slug = p.tool_slug AND (r.bot_id IS NULL OR r.bot_id = p.bot_id) AND ${P_SEQ} > r.after_proposal_seq ORDER BY r.rowid`;
 
+  type Verdict = { approved: true; ruleId: string } | { approved: false; actionClass: ActionClass; ruleId: string | null; reason: string };
+
+  /** What a rule decides for this proposal, written nowhere: the same checks as a PC click, plus the live class of the action. */
+  function ruleVerdict(proposal: Row, live: LiveFacts | null): Verdict {
+    const target = { toolkit: str(proposal, 'toolkit'), toolSlug: str(proposal, 'tool_slug'), botId: str(proposal, 'bot_id') };
+    const rules = all(RULES_FOR, str(proposal, 'id')).map(ruleOf);
+    const actionClass = actionClassOf(proposal);
+    const policy = evaluateApprovalPolicy({ ...target, actionClass, rules });
+    const ruleId = rules.find(rule => ruleCovers(rule, target))?.id ?? null;
+    const blocked = (reason: string, judged = actionClass): Verdict => ({ approved: false, actionClass: judged, ruleId, reason });
+    if (policy.decision === 'require_pc_approval') return blocked(policy.reason);
+    if (!live) return blocked('Le fournisseur ne répond pas : la règle ne s’applique pas. L’action attend le PC.');
+    const reason = staleReason(proposal, live);
+    if (reason) return blocked(`Revérification refusée (${reason}). L’action attend le PC.`);
+    // Same version and schema do not mean the same action: the provider can describe or tag it anew.
+    const tool = live.tools.find(candidate => candidate.slug === target.toolSlug);
+    const liveClass = tool ? classifyToolAction(tool.slug, tool.description, tool.tags) : 'unknown';
+    if (liveClass !== 'read') return blocked(`Le fournisseur décrit maintenant cette action comme ${liveClass}. L’action attend le PC.`, liveClass);
+    return { approved: true, ruleId: policy.ruleId };
+  }
+
+  const blockedEntry = (proposal: Row, verdict: Extract<Verdict, { approved: false }>) =>
+    recordAudit(proposal, { decision: 'blocked_policy', actor: 'policy', actionClass: verdict.actionClass, executionId: null, ruleId: verdict.ruleId, reason: verdict.reason });
+
   function approveByRule(proposalId: string, live: LiveFacts | null): AuditEntry | null {
     const entry = kit.transaction((): AuditEntry | null => {
       const proposal = get(`SELECT * FROM tool_proposals WHERE id = ? AND state = 'open'`, proposalId);
       if (!proposal || !workAfterTurn(proposal) || get('SELECT 1 AS x FROM tool_audit_log WHERE proposal_id = ?', proposalId)) return null;
-      const target = { toolkit: str(proposal, 'toolkit'), toolSlug: str(proposal, 'tool_slug'), botId: str(proposal, 'bot_id') };
-      const rules = all(RULES_FOR, proposalId).map(ruleOf);
-      const actionClass = actionClassOf(proposal);
-      const policy = evaluateApprovalPolicy({ ...target, actionClass, rules });
-      const ruleId = rules.find(rule => ruleCovers(rule, target))?.id ?? null;
-      const blocked = (reason: string, judged = actionClass) => recordAudit(proposal, { decision: 'blocked_policy', actor: 'policy', actionClass: judged, executionId: null, ruleId, reason });
-      if (policy.decision === 'require_pc_approval') return blocked(policy.reason);
-      if (!live) return blocked('Le fournisseur ne répond pas : la règle ne s’applique pas. L’action attend le PC.');
-      const reason = staleReason(proposal, live);
-      if (reason) return blocked(`Revérification refusée (${reason}). L’action attend le PC.`);
-      // Same version and schema do not mean the same action: the provider can describe or tag it anew.
-      const tool = live.tools.find(candidate => candidate.slug === target.toolSlug);
-      const liveClass = tool ? classifyToolAction(tool.slug, tool.description, tool.tags) : 'unknown';
-      if (liveClass !== 'read') return blocked(`Le fournisseur décrit maintenant cette action comme ${liveClass}. L’action attend le PC.`, liveClass);
+      const verdict = ruleVerdict(proposal, live);
+      if (!verdict.approved) return blockedEntry(proposal, verdict);
       const executionId = openExecution(proposalId);
-      return recordAudit(proposal, { decision: 'approved_rule', actor: 'policy', actionClass: policy.actionClass, executionId, ruleId: policy.ruleId, reason: 'Lecture approuvée par une règle active.' });
+      return recordAudit(proposal, { decision: 'approved_rule', actor: 'policy', actionClass: 'read', executionId, ruleId: verdict.ruleId, reason: 'Lecture approuvée par une règle active.' });
     });
     if (entry) kit.changed();
     return entry;
+  }
+
+  function inlineRule(turn: TurnIdentity, call: ToolCall): boolean {
+    const snapshot = turn.toolGrants.find(candidate => candidate.toolSlug === call.tool);
+    if (!snapshot || classifyToolAction(snapshot.toolSlug, snapshot.description) !== 'read') return false;
+    if (get('SELECT 1 AS x FROM tool_proposals WHERE attempt_id = ?', turn.attemptId)) return false;
+    const target = { toolkit: snapshot.toolkit, toolSlug: snapshot.toolSlug, botId: turn.botId };
+    return all('SELECT * FROM tool_approval_rules WHERE revoked_at IS NULL AND toolkit = ? AND tool_slug = ?', target.toolkit, target.toolSlug)
+      .map(ruleOf).some(rule => ruleCovers(rule, target));
+  }
+
+  function proposeByRule(turn: TurnIdentity, call: ToolCall, live: LiveFacts | null): InlineStep {
+    let changed = false;
+    const step = kit.transaction((): InlineStep => {
+      const drafted = draft(turn, call);
+      if (!drafted.ok) return { kind: 'reply', reply: drafted.reply };
+      changed = true;
+      const proposal = drafted.proposal;
+      const proposalId = str(proposal, 'id');
+      const verdict = ruleVerdict(proposal, live);
+      if (!verdict.approved) {
+        blockedEntry(proposal, verdict);
+        const waits = get(`SELECT 1 AS x FROM tool_proposals WHERE id = ? AND state = 'drafted'`, proposalId) !== undefined;
+        return { kind: 'reply', reply: waits ? recorded(proposalId) : { success: false, text: `Action refusée : ${verdict.reason} Rien n’a été exécuté.` } };
+      }
+      // A read the rule approves never waits for the PC: it opens and is approved in this same transaction.
+      run(`UPDATE tool_proposals SET state = 'open' WHERE id = ?`, proposalId);
+      const executionId = openExecution(proposalId);
+      recordAudit(proposal, { decision: 'approved_rule', actor: 'policy', actionClass: 'read', executionId, ruleId: verdict.ruleId, reason: 'Lecture approuvée par une règle active, dans son tour.' });
+      const target = { kind: 'service', id: executionId, revision: str(proposal, 'fingerprint') } as const;
+      const reserved = admission.reserve({ capability: CAPABILITY, source: { kind: 'human', id: proposalId }, target });
+      if (!reserved.ok || !admission.depart(CAPABILITY, target).ok) {
+        voidApproved('id = ?', 'budget', executionId);
+        return { kind: 'reply', reply: { success: false, text: 'Action refusée : le budget des actions de service est atteint. Rien n’a été envoyé.' } };
+      }
+      run(`UPDATE tool_executions SET state = 'dispatching', updated_at = ? WHERE id = ? AND state = 'approved'`, now(), executionId);
+      return { kind: 'dispatch', permit: { executionId, pin: pinOf(proposal), arguments: parseArguments(proposal) } };
+    });
+    if (changed) kit.changed();
+    return step;
   }
 
   function createRule(input: RuleCreate): RuleOutcome {
@@ -839,41 +903,47 @@ export function createToolLedger(kit: LedgerKit, receipts: {
     text: `Proposition ${proposalId} enregistrée. Rien n’est exécuté : la personne doit l’approuver sur son PC. Termine ta réponse en décrivant l’action proposée et en disant qu’elle attend son approbation ; n’affirme pas qu’elle est faite.`,
   });
 
+  /** Runs inside a transaction. A refusal, or the replay of this turn's draft, comes back as the reply. */
+  function draft(turn: TurnIdentity, call: ToolCall): { ok: true; proposal: Row } | { ok: false; reply: ToolReply } {
+    const refused = (text: string) => ({ ok: false as const, reply: { success: false, text } });
+    const snapshot = turn.toolGrants.find(candidate => candidate.toolSlug === call.tool);
+    if (!snapshot) return refused('Action refusée : cet outil ne fait pas partie des droits de ce personnage.');
+    if (!get(`SELECT 1 AS x FROM attempts WHERE id = ? AND work_id = ? AND state = 'running'`, turn.attemptId, turn.workId)) {
+      return refused('Action refusée : ce tour n’est plus en cours.');
+    }
+    if (!isRecord(call.arguments)) return refused('Action refusée : les arguments doivent être un objet JSON.');
+    const canonical = canonicalJson(call.arguments);
+    const existing = get('SELECT * FROM tool_proposals WHERE attempt_id = ?', turn.attemptId);
+    if (existing) {
+      const same = str(existing, 'call_id') === call.callId && str(existing, 'tool_slug') === call.tool && str(existing, 'arguments') === canonical
+        && str(existing, 'state') === 'drafted';
+      return same ? { ok: false, reply: recorded(str(existing, 'id')) } : refused('Action refusée : une seule proposition est possible par tour. La première reste enregistrée telle quelle.');
+    }
+    if (Buffer.byteLength(canonical, 'utf8') > TOOL_LIMITS.argumentsBytes) return refused('Action refusée : les arguments sont trop volumineux.');
+    const invalid = compileValidator(snapshot.inputSchema)?.(call.arguments);
+    if (invalid === undefined) return refused('Action refusée : le schéma de cet outil est illisible.');
+    if (invalid !== null) return refused(`Action refusée : arguments invalides (${invalid}). Rien n’a été enregistré.`);
+    const current = get('SELECT * FROM tool_grants WHERE id = ? AND revoked_at IS NULL', snapshot.grantId);
+    const account = get('SELECT status FROM tool_accounts WHERE id = ?', snapshot.accountId);
+    if (!current || !account || str(account, 'status') !== 'ACTIVE') return refused('Action refusée : ce droit ou ce compte n’est plus actif.');
+    const request = get('SELECT request_message_id FROM works WHERE id = ?', turn.workId);
+    const source = request ? sources.of(str(request, 'request_message_id')) : null;
+    if (source && !sources.holds(source)) {
+      return refused('Action refusée : le document source a changé depuis la demande. Rien n’a été enregistré. Dis à la personne de préparer de nouveau l’action depuis le lecteur du document.');
+    }
+    const pin = { toolkit: snapshot.toolkit, accountId: snapshot.accountId, toolSlug: snapshot.toolSlug, version: snapshot.version, schemaSha256: snapshot.schemaSha256 };
+    const proposalId = newId('tp');
+    run(`INSERT INTO tool_proposals(id, bot_id, work_id, attempt_id, call_id, grant_id, toolkit, account_id, tool_slug, version, schema_sha256, arguments, fingerprint, state, created_at, source_message_id)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'drafted', ?, ?)`,
+    proposalId, turn.botId, turn.workId, turn.attemptId, call.callId, snapshot.grantId, pin.toolkit, pin.accountId, pin.toolSlug, pin.version, pin.schemaSha256,
+    canonical, fingerprintOf(pin, call.arguments, source), now(), source?.messageId ?? null);
+    return { ok: true, proposal: get('SELECT * FROM tool_proposals WHERE id = ?', proposalId) ?? {} };
+  }
+
   function propose(turn: TurnIdentity, call: ToolCall): ToolReply {
-    const refused = (text: string): ToolReply => ({ success: false, text });
     return kit.transaction((): ToolReply => {
-      const snapshot = turn.toolGrants.find(candidate => candidate.toolSlug === call.tool);
-      if (!snapshot) return refused('Action refusée : cet outil ne fait pas partie des droits de ce personnage.');
-      if (!get(`SELECT 1 AS x FROM attempts WHERE id = ? AND work_id = ? AND state = 'running'`, turn.attemptId, turn.workId)) {
-        return refused('Action refusée : ce tour n’est plus en cours.');
-      }
-      if (!isRecord(call.arguments)) return refused('Action refusée : les arguments doivent être un objet JSON.');
-      const canonical = canonicalJson(call.arguments);
-      const existing = get('SELECT * FROM tool_proposals WHERE attempt_id = ?', turn.attemptId);
-      if (existing) {
-        const same = str(existing, 'call_id') === call.callId && str(existing, 'tool_slug') === call.tool && str(existing, 'arguments') === canonical
-          && str(existing, 'state') === 'drafted';
-        return same ? recorded(str(existing, 'id')) : refused('Action refusée : une seule proposition est possible par tour. La première reste enregistrée telle quelle.');
-      }
-      if (Buffer.byteLength(canonical, 'utf8') > TOOL_LIMITS.argumentsBytes) return refused('Action refusée : les arguments sont trop volumineux.');
-      const invalid = compileValidator(snapshot.inputSchema)?.(call.arguments);
-      if (invalid === undefined) return refused('Action refusée : le schéma de cet outil est illisible.');
-      if (invalid !== null) return refused(`Action refusée : arguments invalides (${invalid}). Rien n’a été enregistré.`);
-      const current = get('SELECT * FROM tool_grants WHERE id = ? AND revoked_at IS NULL', snapshot.grantId);
-      const account = get('SELECT status FROM tool_accounts WHERE id = ?', snapshot.accountId);
-      if (!current || !account || str(account, 'status') !== 'ACTIVE') return refused('Action refusée : ce droit ou ce compte n’est plus actif.');
-      const request = get('SELECT request_message_id FROM works WHERE id = ?', turn.workId);
-      const source = request ? sources.of(str(request, 'request_message_id')) : null;
-      if (source && !sources.holds(source)) {
-        return refused('Action refusée : le document source a changé depuis la demande. Rien n’a été enregistré. Dis à la personne de préparer de nouveau l’action depuis le lecteur du document.');
-      }
-      const pin = { toolkit: snapshot.toolkit, accountId: snapshot.accountId, toolSlug: snapshot.toolSlug, version: snapshot.version, schemaSha256: snapshot.schemaSha256 };
-      const proposalId = newId('tp');
-      run(`INSERT INTO tool_proposals(id, bot_id, work_id, attempt_id, call_id, grant_id, toolkit, account_id, tool_slug, version, schema_sha256, arguments, fingerprint, state, created_at, source_message_id)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'drafted', ?, ?)`,
-      proposalId, turn.botId, turn.workId, turn.attemptId, call.callId, snapshot.grantId, pin.toolkit, pin.accountId, pin.toolSlug, pin.version, pin.schemaSha256,
-      canonical, fingerprintOf(pin, call.arguments, source), now(), source?.messageId ?? null);
-      return recorded(proposalId);
+      const drafted = draft(turn, call);
+      return drafted.ok ? recorded(str(drafted.proposal, 'id')) : drafted.reply;
     });
   }
 
@@ -914,7 +984,7 @@ export function createToolLedger(kit: LedgerKit, receipts: {
     return permit;
   }
 
-  function settle(permit: DispatchPermit, result: SendResult): void {
+  function settle(permit: DispatchPermit, result: SendResult, inTurn = false): void {
     kit.transaction(() => {
       const row = get(`SELECT p.work_id, p.bot_id FROM tool_executions e JOIN tool_proposals p ON p.id = e.proposal_id WHERE e.id = ? AND e.state = 'dispatching'`, permit.executionId);
       if (!row) return;
@@ -924,7 +994,7 @@ export function createToolLedger(kit: LedgerKit, receipts: {
         run(`UPDATE tool_executions SET state = 'voided', category = ?, updated_at = ? WHERE id = ?`, result.reason, at, permit.executionId);
         return;
       }
-      const report = reportEligible(row) ? 'queued' : 'suppressed';
+      const report = inTurn ? 'done' : reportEligible(row) ? 'queued' : 'suppressed';
       if (result.kind === 'unknown') {
         run(`UPDATE tool_executions SET state = 'unknown', category = ?, report = ?, updated_at = ? WHERE id = ?`, result.category, report, at, permit.executionId);
       } else if (result.kind === 'input_required') {
@@ -1073,6 +1143,12 @@ export function createToolLedger(kit: LedgerKit, receipts: {
       });
     },
     propose,
+    inlineRule,
+    proposeByRule,
+    fromEvent(workId) {
+      const origin = get('SELECT o.kind FROM works w JOIN origins o ON o.message_id = w.request_message_id WHERE w.id = ?', workId);
+      return !origin || str(origin, 'kind') === 'event';
+    },
     peek(proposalId) {
       const row = get(`SELECT * FROM tool_proposals WHERE id = ? AND state IS NOT 'drafted'`, proposalId);
       return row ? pinOf(row) : null;

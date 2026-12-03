@@ -52,8 +52,11 @@ export type ToolSpec = { name: string; description: string; inputSchema: Record<
 export type ToolCall = { callId: string; tool: string; arguments: unknown };
 export type ToolReply = { success: boolean; text: string };
 
-/** The only tools a turn may call. A call comes back to the server, which answers at once; nothing runs inside Codex. */
-export type TurnTools = { specs: readonly ToolSpec[]; call(call: ToolCall): Promise<ToolReply> };
+/**
+ * The only tools a turn may call. A call comes back to the server, which answers; nothing runs inside Codex.
+ * `signal` aborts when the turn stops, so a read still running is cut short with it.
+ */
+export type TurnTools = { specs: readonly ToolSpec[]; call(call: ToolCall, signal: AbortSignal): Promise<ToolReply> };
 
 export type RunInput = {
   turn: ComposedTurn;
@@ -507,7 +510,7 @@ export function createCodexEngine(options: EngineOptions): Engine {
         ephemeral: true,
         baseInstructions: turn.baseInstructions,
         config: { mcp_servers: {}, web_search: 'disabled' },
-        ...(tools ? { dynamicTools: [{ type: 'namespace', name: SERVICE_TOOL_NAMESPACE, description: 'Actions de service proposées par EzraBot, soumises à confirmation sur le PC.', tools: tools.specs.map(spec => ({ type: 'function', name: spec.name, description: spec.description, inputSchema: spec.inputSchema })) }] } : {}),
+        ...(tools ? { dynamicTools: [{ type: 'namespace', name: SERVICE_TOOL_NAMESPACE, description: 'Outils de service d’EzraBot : les lectures autorisées répondent dans ce tour, toute autre action attend une confirmation sur le PC.', tools: tools.specs.map(spec => ({ type: 'function', name: spec.name, description: spec.description, inputSchema: spec.inputSchema })) }] } : {}),
       }, requestTimeout));
       if (!started.success) return engineFailure('rpc_refused');
       if (started.data.model !== used.model) {
@@ -531,6 +534,7 @@ export function createCodexEngine(options: EngineOptions): Engine {
       const earlyItems: { method: string; event: z.infer<typeof ItemEventSchema> }[] = [];
       let resolveTurnKnownOrSettled = () => {};
       const turnKnownOrSettled = new Promise<void>(resolve => { resolveTurnKnownOrSettled = resolve; });
+      const toolCalls = new AbortController();
       const accept = (delta: z.infer<typeof AgentDeltaSchema>) => {
         if (delta.turnId !== turnId) return;
         const text = (received.get(delta.itemId) ?? '') + delta.delta;
@@ -570,6 +574,7 @@ export function createCodexEngine(options: EngineOptions): Engine {
         clearTimeout(deadline);
         if (graceTimer) clearTimeout(graceTimer);
         signal.removeEventListener('abort', onAbort);
+        toolCalls.abort();
         conn.listener = null;
         resolveTurnKnownOrSettled();
         resolve(outcome);
@@ -580,6 +585,7 @@ export function createCodexEngine(options: EngineOptions): Engine {
       const stop = (outcome: EngineOutcome) => {
         if (aborting || settled) return;
         aborting = outcome;
+        toolCalls.abort();
         interrupt();
         graceTimer = setTimeout(() => {
           void conn.kill();
@@ -596,7 +602,7 @@ export function createCodexEngine(options: EngineOptions): Engine {
       const answerToolCall = async (request: ServerRequest, call: z.infer<typeof ToolCallSchema>, offer: TurnTools) => {
         await turnKnownOrSettled;
         if (settled || aborting || call.turnId !== turnId) return refuse(request);
-        const reply = await offer.call({ callId: call.callId, tool: call.tool, arguments: call.arguments })
+        const reply = await offer.call({ callId: call.callId, tool: call.tool, arguments: call.arguments }, toolCalls.signal)
           .catch((): ToolReply => ({ success: false, text: 'Action refusée : le service est indisponible. Rien n’a été enregistré.' }));
         request.respond({ contentItems: [{ type: 'inputText', text: reply.text }], success: reply.success });
       };

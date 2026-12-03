@@ -26,6 +26,7 @@ import { createActionDesk } from './tool-desk.js';
 import { BudgetConfigError, policyFromEnv } from './admission.js';
 import { ROUTINE_LIMITS } from './protocol.js';
 import { EventIngressConfigError, createEventIngress, takeEventIngressConfig } from './event-ingress.js';
+import { McpConfigError, createMcpHub, takeMcpConfig } from './mcp-client.js';
 
 const VERSION = '0.1.0';
 const startedAt = new Date().toISOString();
@@ -57,6 +58,14 @@ const eventConfig = (() => {
     throw error;
   }
 })();
+const mcpServers = (() => {
+  try {
+    return takeMcpConfig(process.env);
+  } catch (error) {
+    if (error instanceof McpConfigError) fail(error.message);
+    throw error;
+  }
+})();
 const port = Number(process.env.MINO_PORT ?? 4317);
 if (!Number.isInteger(port) || port < 1024 || port > 65535) fail('MINO_PORT doit être un numéro de port entre 1024 et 65535.');
 if (eventConfig && eventConfig.port === port) fail('Utilisez pour MINO_EVENTS_PORT un port distinct de MINO_PORT.');
@@ -76,6 +85,8 @@ const chatEngine = (() => {
     throw error;
   }
 })();
+// The Claude engine refuses every service tool: a turn offered MCP reads would always fail.
+if (mcpServers && chatEngine !== 'codex') fail('MINO_MCP_SERVERS exige le moteur de chat Codex (MINO_CHAT_ENGINE=codex).');
 const dataDir = resolve(process.env.MINO_DATA_DIR ?? join(root, 'data'));
 const workDir = join(dataDir, 'codex-cwd');
 mkdirSync(workDir, { recursive: true });
@@ -123,14 +134,15 @@ const agentWorker = createAgentWorker({ missions, engine: agentEngine, log, onFa
 const agents = createAgentRoutes({ missions, worker: agentWorker, engine: agentEngine,
   coordination: { bot: botId => store.leadCandidate(botId), origin: messageId => store.missionOrigin(messageId) } });
 const engine = createEnginePool(chatEngineSlots(chatEngine, {
-  codex: { ...engineOptions, ...(providerKey ? { dynamicTools: true as const } : {}) },
+  codex: { ...engineOptions, ...(providerKey || mcpServers ? { dynamicTools: true as const } : {}) },
   claude: { command: process.env.MINO_CLAUDE_BIN ?? 'claude', workDir },
 }, chatCapacity));
 const live = createLiveHub({ rev: store.rev });
 store.onChange(() => live.publishRev(store.rev));
 const docEngine = createCodexEngine(engineOptions);
+const mcp = mcpServers ? createMcpHub(mcpServers, { clientVersion: VERSION }) : null;
 const desk = createActionDesk({
-  store, port, log,
+  store, port, log, mcp,
   provider: providerKey ? createComposioProvider({ sdk: createComposioSdk(providerKey), ownerId: store.tools.ownerId }) : null,
   wake: () => worker.kick(),
 });
@@ -197,6 +209,7 @@ server.listen(port, '127.0.0.1', () => {
   agentWorker.kick();
   desk.kick();
   memoryDesk?.kick();
+  void mcp?.start().then(servers => { for (const server of servers) log({ event: 'mcp', ...server }); });
   tickRoutines();
   routineClock = setInterval(tickRoutines, ROUTINE_LIMITS.tickSeconds * 1000);
   if (ingress && eventConfig) {
@@ -218,6 +231,7 @@ async function shutdown(): Promise<void> {
   deviceServer?.closeAllConnections();
   deviceServer?.close();
   await Promise.all([worker.close(), agentWorker.close(), desk.close(), memoryDesk?.close()]);
+  await mcp?.close();
   await Promise.all([engine.close(), docEngine.close(), agentEngine.close()]);
   const interrupted = store.recoverInterrupted();
   store.close();
