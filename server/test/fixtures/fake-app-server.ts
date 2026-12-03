@@ -166,6 +166,10 @@ function plainTurn(threadId: string, turnId: string, input: string, offered: boo
     return complete(threadId, turnId, 'failed', { message: 'raw upstream text', codexErrorInfo: 'serverOverloaded' });
   }
   const asked = input.split('\n').at(-1) ?? '';
+  if (!state && asked.includes('réponse lente')) {
+    const reply = `Réponse lente à « ${asked} ». ` + Array.from({ length: 8 }, (_, i) => `Phrase ${i + 1} écrite pas à pas.`).join(' ');
+    return streamed(threadId, turnId, JSON.stringify({ reply, deliverable: null }), 16, 200, () => complete(threadId, turnId, 'completed'));
+  }
   const service = offered && !state ? namedService(asked) : null;
   agentMessage(threadId, turnId, state
     ? JSON.stringify({ reply: `Compte rendu : l’action est dans l’état ${state}.`, deliverable: null })
