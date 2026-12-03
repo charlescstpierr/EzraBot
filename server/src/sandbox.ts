@@ -68,9 +68,10 @@ export function sandboxInstanceId(dataDir: string): string {
   return `mino-${createHash('sha256').update(resolve(dataDir)).digest('hex').slice(0, 16)}`;
 }
 
-export type PodmanResult = { exitCode: number | null; stdout: string; stderr: string };
-/** `kill` and `timeoutMs` end the Podman client with SIGKILL; the exit code is then null. */
-export type Podman = (args: string[], options?: { kill?: AbortSignal; timeoutMs?: number }) => Promise<PodmanResult>;
+/** `truncated`: stdout reached its cap and lost its end. */
+export type PodmanResult = { exitCode: number | null; stdout: string; stderr: string; truncated?: boolean };
+/** `kill` and `timeoutMs` end the Podman client with SIGKILL; the exit code is then null. `outputCap` counts UTF-16 units per stream. */
+export type Podman = (args: string[], options?: { kill?: AbortSignal; timeoutMs?: number; outputCap?: number }) => Promise<PodmanResult>;
 
 /** Starts the Podman client; a seam for tests. */
 export type StartPodman = (args: string[]) => ChildProcessByStdio<null, Readable, Readable>;
@@ -84,7 +85,13 @@ export function podmanClient(start: StartPodman, killGraceMs = 500): Podman {
   return (args, options = {}) => new Promise(resolve => {
     const child = start(args);
     const out = { stdout: '', stderr: '' };
-    const take = (key: keyof typeof out) => (chunk: Buffer) => { if (out[key].length < OUTPUT_CAP) out[key] += chunk.toString('utf8').slice(0, OUTPUT_CAP - out[key].length); };
+    const cap = options.outputCap ?? OUTPUT_CAP;
+    let truncated = false;
+    const take = (key: keyof typeof out) => (chunk: Buffer) => {
+      const text = chunk.toString('utf8');
+      if (key === 'stdout' && out.stdout.length + text.length > cap) truncated = true;
+      if (out[key].length < cap) out[key] += text.slice(0, cap - out[key].length);
+    };
     child.stdout.on('data', take('stdout'));
     child.stderr.on('data', take('stderr'));
     const errors: string[] = [];
@@ -101,7 +108,7 @@ export function podmanClient(start: StartPodman, killGraceMs = 500): Podman {
       if (timer) clearTimeout(timer);
       clearTimeout(grace);
       options.kill?.removeEventListener('abort', kill);
-      resolve({ exitCode, stdout: out.stdout, stderr: `${out.stderr}${errors.join('\n')}` });
+      resolve({ exitCode, stdout: out.stdout, stderr: `${out.stderr}${errors.join('\n')}`, ...(truncated ? { truncated } : {}) });
     };
     child.on('error', error => {
       errors.push(error.message);

@@ -19,8 +19,8 @@ const sqlList = (values: readonly string[]) => values.map(value => `'${value}'`)
 
 /**
  * Local subscriptions to provider triggers, and one terminal receipt per received event identity.
- * A receipt and the work it admits are written in the same transaction; receipts are never deleted, so the same event
- * id never creates a second work, whatever happened to its subscription since.
+ * A receipt and the work it admits are written in the same transaction. A receipt is kept while its work is open and for
+ * `RECEIPT_KEEP_DAYS` after it arrived, so a provider retry of the same event id never creates a second work.
  */
 export const EVENT_MIGRATION = `
 CREATE TABLE event_subscriptions(
@@ -87,13 +87,24 @@ CREATE TABLE event_counters(
 ) STRICT;
 `;
 
+/**
+ * Lets `receive` evict settled receipts. A receipt stays while one of its works is not done: `work.retry` of a failed or
+ * cancelled event work needs the receipt to prove its subscription did not move.
+ */
+export const EVENT_ROTATION_MIGRATION = `
+DROP TRIGGER event_receipts_kept;
+CREATE TRIGGER event_receipts_kept BEFORE DELETE ON event_receipts
+  WHEN EXISTS(SELECT 1 FROM works WHERE request_message_id = OLD.message_id AND state <> 'done')
+  BEGIN SELECT RAISE(ABORT, 'a receipt is kept while its work can still run or be retried'); END;
+`;
+
 type SubscriptionCommand = CommandOf<'subscription.create' | 'subscription.update' | 'subscription.activate' | 'subscription.pause' | 'subscription.resume' | 'subscription.revoke'>;
 
 type Decision = { outcome: 'admitted'; workId: string | null } | { outcome: 'refused'; reason: EventRefusal };
 /**
  * `new` and `duplicate` are durable and acknowledged. `conflict`: this event id came back with another body; nothing
  * changed but a counter. `ignored`: no subscription names this trigger; nothing was kept. `unavailable`: the identity
- * registry is full; nothing was kept and the provider should retry.
+ * registry is full of receipts that must stay; nothing was kept and the provider should retry.
  */
 export type ReceiveOutcome = ({ status: 'new' | 'duplicate' } & Decision) | { status: 'conflict' } | { status: 'ignored' } | { status: 'unavailable' };
 
@@ -124,6 +135,8 @@ export type Events = {
 };
 
 const OPEN_WORK_STATES = `'pending','running','review'`;
+/** A provider retry re-signs the same event id with a fresh timestamp, so a receipt must outlast the retries, not only the 300 s signature window. */
+export const RECEIPT_KEEP_DAYS = 7;
 const RECENT = 5;
 const MAX_COUNTER = 1_000_000_000;
 const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
@@ -282,6 +295,16 @@ export function createEvents(kit: Pick<LedgerKit, 'get' | 'all' | 'run' | 'trans
     return null;
   }
 
+  /** Evicts the oldest receipts whose works are all done and whose keep period ended, until one more fits. False when none can go. */
+  function makeRoom(transport: string, at: string): boolean {
+    const excess = int(get('SELECT COUNT(*) AS n FROM event_receipts WHERE transport = ?', transport) ?? {}, 'n') - EVENT_LIMITS.receipts + 1;
+    if (excess <= 0) return true;
+    const keptSince = new Date(Date.parse(at) - RECEIPT_KEEP_DAYS * 86_400_000).toISOString();
+    return run(`DELETE FROM event_receipts WHERE rowid IN (SELECT r.rowid FROM event_receipts r WHERE r.transport = ? AND r.received_at < ?
+      AND NOT EXISTS(SELECT 1 FROM works w WHERE w.request_message_id = r.message_id AND w.state <> 'done')
+      ORDER BY r.received_at, r.rowid LIMIT ?)`, transport, keptSince, excess) === excess;
+  }
+
   function receive(delivery: VerifiedDelivery): ReceiveOutcome {
     const outcome = transaction((): ReceiveOutcome => {
       const at = now();
@@ -299,7 +322,7 @@ export function createEvents(kit: Pick<LedgerKit, 'get' | 'all' | 'run' | 'trans
         tally(delivery.transport, 'ignored', at);
         return { status: 'ignored' };
       }
-      if (int(get('SELECT COUNT(*) AS n FROM event_receipts WHERE transport = ?', delivery.transport) ?? {}, 'n') >= EVENT_LIMITS.receipts) {
+      if (!makeRoom(delivery.transport, at)) {
         tally(delivery.transport, 'unavailable', at);
         return { status: 'unavailable' };
       }
