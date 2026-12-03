@@ -7,10 +7,12 @@ export const STREAM_RETRY_MS = 1500;
 /**
  * The reply text a chat call has produced so far. Each event carries the whole text, never a delta, so a lost or
  * repeated event changes nothing. `final` closes the call: its saved message arrives with the next `rev`.
+ * `n` is the attempt number of the work: an event from an older attempt never replaces a newer one.
  */
 export const ReplyPartialSchema = z.strictObject({
   attemptId: z.string(),
   workId: z.string(),
+  n: z.number().int().positive(),
   botId: z.string(),
   threadBotId: z.string(),
   seq: z.number().int().nonnegative(),

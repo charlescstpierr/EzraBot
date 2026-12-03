@@ -18,6 +18,7 @@ import {
 } from "../../server/web/mentions";
 import { uid } from "../api";
 import type { ReplyPartial } from "../../server/src/live-protocol";
+import { stillWriting } from "../../server/web/live-replies";
 import type { Port } from "../port";
 import { Mascot } from "../Mascot";
 import { Markdown } from "../Markdown";
@@ -139,7 +140,9 @@ function Thread({
   const [focused, setFocused] = useState<string>();
   const [, refreshForeign] = useState(0);
   const messages = port.view.messages.filter((m) => m.threadBotId === botId);
-  const writing = live.filter((p) => p.threadBotId === botId);
+  const writing = live.filter(
+    (p) => p.threadBotId === botId && stillWriting(p, port.view.works),
+  );
   const writtenChars = writing.reduce((n, p) => n + p.reply.length, 0);
   const query = hideQuery ? null : mentionQuery(content.text, caret);
   const choices = port.view.bots.filter(

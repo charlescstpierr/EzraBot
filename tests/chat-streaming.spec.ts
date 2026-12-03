@@ -161,3 +161,137 @@ test("deux personnages écrivent en même temps, la bulle grandit avant la fin d
   await expect(page.locator(".ez-chat-live")).toHaveCount(0);
   await page.screenshot({ path: `${EVIDENCE}/4-apres-rechargement.png` });
 });
+
+const FAST_REPLY = "Bonjour depuis le faux moteur.";
+
+/** Serves `/api/stream` with only a hello, and never reconnects: the page lives on polling from then on. */
+const cutStream = (partials: ReplyPartial[]) => ({
+  status: 200,
+  headers: { "content-type": "text/event-stream; charset=utf-8" },
+  body: `retry: 600000\n\nevent: hello\ndata: ${JSON.stringify({ rev: 0, partials })}\n\n`,
+});
+
+async function workOf(request: APIRequestContext, workId: string) {
+  const view = (await (await request.get(`${BASE}/api/view`)).json()) as PcView;
+  return view.works.find((work) => work.id === workId);
+}
+
+async function openThread(page: import("@playwright/test").Page, name: string) {
+  await page
+    .locator(".threads")
+    .getByRole("button", { name: new RegExp(`^${name}`) })
+    .click();
+  await expect(
+    page.getByRole("textbox", { name: "Message", exact: true }),
+  ).toBeEnabled();
+}
+
+test("une réponse terminée n’apparaît qu’une fois, même quand le flux rejoue une bulle périmée de ce travail", async ({
+  page,
+  request,
+}) => {
+  mkdirSync(EVIDENCE, { recursive: true });
+  const name = `Rapide ${Date.now().toString(36)}`;
+  const botId = await character(request, name);
+  await page.goto(BASE);
+  await openThread(page, name);
+  await page.evaluate((text) => {
+    const seen = { most: 0 };
+    (window as unknown as { seen: typeof seen }).seen = seen;
+    const count = () =>
+      [...document.querySelectorAll("main .ez-chat-assistant")].filter((node) =>
+        node.textContent?.includes(text),
+      ).length;
+    new MutationObserver(() => {
+      seen.most = Math.max(seen.most, count());
+    }).observe(document.body, {
+      subtree: true,
+      childList: true,
+      characterData: true,
+    });
+  }, FAST_REPLY);
+  const bubbles = page
+    .getByRole("main")
+    .locator(".ez-chat-assistant")
+    .filter({ hasText: FAST_REPLY });
+  let workId = "";
+  for (const round of [1, 2, 3]) {
+    const sent = await send(request, botId, `Bonjour ${round}`);
+    expect(sent.status()).toBe(200);
+    workId = (await sent.json()).result.workId as string;
+    await expect(bubbles).toHaveCount(round);
+    await expect(page.locator(".ez-chat-live")).toHaveCount(0);
+    await page.waitForTimeout(1500);
+    expect(
+      await page.evaluate(
+        () => (window as unknown as { seen: { most: number } }).seen.most,
+      ),
+      `round ${round}: the live bubble and the saved reply never show together`,
+    ).toBe(round);
+  }
+
+  const attempt = (await workOf(request, workId))?.attempt;
+  expect(attempt?.state).toBe("succeeded");
+  const stale: ReplyPartial = {
+    attemptId: "rejoue",
+    workId,
+    n: attempt?.n ?? 1,
+    botId,
+    threadBotId: botId,
+    seq: 3,
+    reply: FAST_REPLY,
+    final: false,
+  };
+  await page.route("**/api/stream", (route) =>
+    route.fulfill(cutStream([stale, { ...stale, seq: 4, final: true }])),
+  );
+  await page.reload();
+  await openThread(page, name);
+  await expect(bubbles).toHaveCount(3);
+  await page.waitForTimeout(1500);
+  await expect(page.locator(".ez-chat-live")).toHaveCount(0);
+  await expect(bubbles).toHaveCount(3);
+  await page.screenshot({ path: `${EVIDENCE}/5-sans-doublon.png` });
+});
+
+test("si le flux se coupe avant la fin, la bulle « écrit… » part dès que la réponse enregistrée arrive par le relevé", async ({
+  page,
+  request,
+}) => {
+  mkdirSync(EVIDENCE, { recursive: true });
+  const name = `Coupure ${Date.now().toString(36)}`;
+  const botId = await character(request, name);
+  const sent = await send(request, botId, `réponse lente pour ${name}`);
+  expect(sent.status()).toBe(200);
+  const workId = (await sent.json()).result.workId as string;
+  await page.route("**/api/stream", (route) =>
+    route.fulfill(
+      cutStream([
+        {
+          attemptId: "coupe",
+          workId,
+          n: 1,
+          botId,
+          threadBotId: botId,
+          seq: 0,
+          reply: "Début écrit avant la coupure.",
+          final: false,
+        },
+      ]),
+    ),
+  );
+  await page.goto(BASE);
+  await openThread(page, name);
+  const live = page.locator(".ez-chat-live");
+  await expect(live).toContainText("écrit…");
+  await expect(live).toContainText("Début écrit avant la coupure.");
+  await page.screenshot({ path: `${EVIDENCE}/6-coupure-pendant.png` });
+
+  const saved = page
+    .locator(".ez-chat-assistant:not(.ez-chat-live)")
+    .filter({ hasText: "Phrase 8 écrite pas à pas." });
+  await expect(saved).toBeVisible({ timeout: 15_000 });
+  expect(await live.count(), "the bubble leaves with the saved reply").toBe(0);
+  await expect(page.getByText("écrit…")).toHaveCount(0);
+  await page.screenshot({ path: `${EVIDENCE}/7-coupure-apres.png` });
+});

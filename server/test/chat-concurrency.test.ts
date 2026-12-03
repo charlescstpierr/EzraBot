@@ -14,6 +14,8 @@ import type { RunInput } from '../src/engine.js';
 import type { DispatchOutcome } from '../src/protocol.js';
 import { openStore, type Claim, type Store, type StoreOptions } from '../src/store.js';
 import { createWorker } from '../src/worker.js';
+import { startFakeHoncho } from './fixtures/fake-honcho.js';
+import { startMemory } from './fixtures/memory-app.js';
 
 const mascots = loadMascots(new URL('../../assets/mascots.json', import.meta.url));
 const tempPath = () => join(mkdtempSync(join(tmpdir(), 'mino-chat-concurrency-')), 'mino.sqlite');
@@ -78,6 +80,28 @@ test('two characters addressed in one thread answer one after the other, while o
     assert.equal(claimChat(store), null, 'its character is still busy in its own thread');
     store.finishJob(elsewhere, answered('own'));
     assert.equal(claimChat(store)?.threadBotId, 'atlas');
+  } finally {
+    store.close();
+  }
+});
+
+test('a thread answers in order: a later request waits behind an earlier one whose character is busy elsewhere', () => {
+  const store = open(tempPath(), { chatCapacity: 3 });
+  try {
+    say(store, 'pixel', 'Écris une fonction de tri');
+    const pixelElsewhere = claimChat(store);
+    assert.equal(pixelElsewhere?.threadBotId, 'pixel');
+    const askPixel = sent(store.dispatch({ type: 'message.send', requestId: randomUUID(), botId: 'atlas', text: '@Pixel Donne le code', attachments: [], mentions: [{ botId: 'pixel', start: 0, end: 6 }] }));
+    const summary = say(store, 'atlas', 'Résume le code que Pixel vient de donner');
+    assert.equal(claimChat(store), null, 'the summary does not overtake the request to Pixel');
+    assert.ok(pixelElsewhere);
+    store.finishJob(pixelElsewhere, answered('tri'));
+    const first = claimChat(store);
+    assert.equal(first?.workId, askPixel.workId, 'Pixel answers in the Atlas thread first');
+    assert.equal(claimChat(store), null, 'the summary waits for that answer');
+    assert.ok(first);
+    store.finishJob(first, answered('code'));
+    assert.equal(claimChat(store)?.workId, summary.workId);
   } finally {
     store.close();
   }
@@ -225,7 +249,7 @@ test('the worker runs two characters at once on two slots, streams their text li
     engines: { chat: createEnginePool([a.slot, b.slot]), doc: createEnginePool([gatedSlot('doc').slot]) },
     live: {
       publishReply: (source, text) => live.push({ kind: 'text', attemptId: source.attemptId, botId: source.botId, text }),
-      endReply: attemptId => live.push({ kind: 'end', attemptId }),
+      endReply: source => live.push({ kind: 'end', attemptId: source.attemptId }),
     },
   });
   try {
@@ -254,4 +278,115 @@ test('the worker runs two characters at once on two slots, streams their text li
     store.close();
   }
   assert.equal(raw(path, db => db.prepare(`SELECT COUNT(*) AS n FROM attempt_progress p JOIN attempts a ON a.id = p.attempt_id WHERE a.lane = 'chat'`).get()?.n), 0, 'chat text is never stored while it streams');
+});
+
+test('a Honcho recall paid for one character is used by that character even when another call ends during the search', async () => {
+  const honcho = await startFakeHoncho();
+  const app = await startMemory({ honcho, chatCapacity: 2 });
+  const searches = () => honcho.requests.filter(request => request.path.endsWith('/search')).length;
+  try {
+    await app.enable('pixel');
+    say(app.store, 'nova', 'premier');
+    const first = claimChat(app.store);
+    assert.equal(first?.botId, 'nova');
+    const novaNext = say(app.store, 'nova', 'deuxième');
+    const pixel = say(app.store, 'pixel', 'Que planter au printemps ?');
+    const plan = app.store.planRecall();
+    assert.ok(plan.kind === 'search' && plan.workId === pixel.workId, 'the recall is planned for Pixel: Nova is busy');
+    const desk = app.desk;
+    assert.ok(desk && first);
+    const searching = desk.recall(plan);
+    app.store.finishJob(first, answered('premier'));
+    const recall = await searching;
+    assert.equal(recall.kind, 'found');
+    const claim = app.store.claimNext('chat', recall);
+    assert.ok(claim && claim !== 'replan');
+    assert.equal(claim.workId, pixel.workId, 'the paid recall goes to its own call, not to the Nova call freed meanwhile');
+    const next = app.store.planRecall();
+    assert.ok(next.kind !== 'search', 'Nova has no memory project');
+    const nova = app.store.claimNext('chat', next);
+    assert.ok(nova && nova !== 'replan');
+    assert.equal(nova.workId, novaNext.workId);
+    assert.equal(searches(), 1, 'one search for Pixel, never a second one for the same call');
+  } finally {
+    await app.stop();
+    await honcho.close();
+  }
+});
+
+test('a retry waits until the engine confirms the stop of the cancelled attempt, and that attempt never streams over the retry', { timeout: 10_000 }, async () => {
+  const store = open(tempPath(), { chatCapacity: 2 });
+  const runs: { stopped(): void; release(): void }[] = [];
+  let inFlight = 0;
+  let most = 0;
+  const slot = (): EngineAdapter => ({
+    id: 'codex',
+    status: () => ({ state: 'ready', account: 'chatgpt', models: [] }),
+    catalog: async () => ({ state: 'ready', account: 'chatgpt', models: [] }),
+    onUsage: () => () => {},
+    close: async () => {},
+    run: async ({ signal, onThread, onTurn, onText, depart }: RunInput): Promise<EngineOutcome> => {
+      inFlight += 1;
+      most = Math.max(most, inFlight);
+      const n = runs.length + 1;
+      const ids = { threadId: `thread-${n}`, turnId: `turn-${n}`, itemId: 'm' };
+      onThread(ids.threadId);
+      onTurn(ids.turnId);
+      depart();
+      let stopped = () => {};
+      let release = () => {};
+      const confirmed = new Promise<void>(resolve => { stopped = resolve; });
+      const released = new Promise<void>(resolve => { release = resolve; });
+      runs.push({ stopped, release });
+      onText?.({ ...ids, text: `{"reply":"essai ${n}`, final: false });
+      await Promise.race([released, new Promise<void>(resolve => signal.addEventListener('abort', () => resolve()))]);
+      try {
+        if (!signal.aborted) {
+          onText?.({ ...ids, text: JSON.stringify({ reply: `essai ${n} fini`, deliverable: null }), final: true });
+          return answered(`essai ${n} fini`);
+        }
+        await confirmed;
+        onText?.({ ...ids, text: '{"reply":"essai 1 en retard"}', final: true });
+        return { kind: 'cancelled' };
+      } finally {
+        inFlight -= 1;
+      }
+    },
+  });
+  const live: { kind: 'text' | 'end'; n: number; text?: string }[] = [];
+  const worker = createWorker({
+    store,
+    engines: { chat: createEnginePool([slot(), slot()]), doc: createEnginePool([gatedSlot('doc').slot]) },
+    live: {
+      publishReply: (source, text) => live.push({ kind: 'text', n: source.n, text }),
+      endReply: source => live.push({ kind: 'end', n: source.n }),
+    },
+  });
+  try {
+    const nova = say(store, 'nova');
+    worker.kick();
+    await until(() => runs.length === 1, 'the first attempt to start');
+    assert.equal(store.dispatch({ type: 'work.cancel', requestId: randomUUID(), workId: nova.workId }).ok, true);
+    worker.sync();
+    assert.equal(store.dispatch({ type: 'work.retry', requestId: randomUUID(), workId: nova.workId }).ok, true);
+    worker.kick();
+    await sleep(80);
+    assert.equal(runs.length, 1, 'the retry does not reach the engine while the cancelled attempt is still stopping');
+    runs[0]?.stopped();
+    await until(() => runs.length === 2, 'the retry to start once the stop is confirmed');
+    runs[1]?.release();
+    await worker.idle();
+    assert.equal(most, 1, 'never two engine runs for one work');
+    assert.equal(live.some(event => event.text?.includes('en retard')), false, 'the stopped attempt sends no text after its cancel');
+    const view = store.view();
+    assert.equal(view.works.find(work => work.id === nova.workId)?.state, 'done');
+    assert.equal(view.messages.find(message => message.workId === nova.workId && message.role === 'assistant')?.text, 'essai 2 fini');
+  } finally {
+    for (const run of runs) {
+      run.stopped();
+      run.release();
+    }
+    await worker.close();
+    store.close();
+  }
 });

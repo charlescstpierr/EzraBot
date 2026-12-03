@@ -1822,13 +1822,20 @@ export function openStore(options: StoreOptions): Store {
     return claim;
   }
 
-  /** The oldest pending chat work whose character and thread have no call running. */
-  const peekChat = (): Row | undefined => get(
+  /**
+   * The oldest pending chat work whose character and thread have no call running. A thread answers in order: a work
+   * waits while an earlier pending work of its thread waits, even when that one waits for its character elsewhere.
+   * `first` names a work to take before the others when it is eligible: the one a recall was paid for.
+   */
+  const peekChat = (first: string | null = null): Row | undefined => get(
     `SELECT w.id AS work_id, w.bot_id, m.bot_id AS thread_bot_id, m.seq, m.id AS message_id, m.text, o.kind AS origin_kind
      FROM works w JOIN messages m ON m.id = w.request_message_id JOIN origins o ON o.message_id = m.id
        JOIN bots actor ON actor.id = w.bot_id AND actor.deleted_at IS NULL
      WHERE w.state = 'pending' AND w.task_id IS NULL AND NOT EXISTS(${RUNNING_CHAT_FOR('w.bot_id', 'm.bot_id')})
-     ORDER BY m.seq, w.rowid LIMIT 1`,
+       AND NOT EXISTS(SELECT 1 FROM works ew JOIN messages em ON em.id = ew.request_message_id JOIN bots ea ON ea.id = ew.bot_id AND ea.deleted_at IS NULL
+         WHERE ew.state = 'pending' AND ew.task_id IS NULL AND em.bot_id = m.bot_id AND (em.seq < m.seq OR (em.seq = m.seq AND ew.rowid < w.rowid)))
+     ORDER BY w.id = ? DESC, m.seq, w.rowid LIMIT 1`,
+    first,
   );
   const chatCapacity = options.chatCapacity ?? 1;
   const chatFull = () => int(get(`SELECT COUNT(*) AS n FROM attempts WHERE state = 'running' AND lane = 'chat'`) ?? {}, 'n') >= chatCapacity;
@@ -1852,9 +1859,10 @@ export function openStore(options: StoreOptions): Store {
   }
 
   function claimChat(recall: RecallOutcome | undefined): Claim | 'replan' | null {
-    const report = nextReport();
+    const recalledFor = recall && 'workId' in recall ? recall.workId : null;
+    const next = peekChat(recalledFor);
+    const report = next && str(next, 'work_id') === recalledFor ? null : nextReport();
     if (report) return claimReport(report);
-    const next = peekChat();
     if (!next) return null;
     const workId = str(next, 'work_id');
     const botId = str(next, 'bot_id');

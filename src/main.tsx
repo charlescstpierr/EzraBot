@@ -23,7 +23,11 @@ import type { AgentsView } from "../server/src/agent-protocol";
 import { openDrafts, type KeyValueStorage } from "../server/web/drafts";
 import { forgetSearch } from "../server/web/search";
 import { createRunner, getAppView, getAgentsView, openLive, uid } from "./api";
-import type { ReplyPartial } from "../server/src/live-protocol";
+import {
+  mergeReply,
+  pruneReplies,
+  type LiveReplies,
+} from "../server/web/live-replies";
 import type { CommandRunner, Port, Route } from "./port";
 import {
   AgentOutboxProvider,
@@ -68,10 +72,8 @@ function App() {
     [route, setRoute] = useState<Route>({ page: "chat", botId: "" });
   const [selectionPending, setSelectionPending] =
     useState<CommandOf<"bot.select"> | null>(null);
-  /** Replies being written, by work. A finished one stays until the view holds its saved message. */
-  const [live, setLive] = useState<ReadonlyMap<string, ReplyPartial>>(
-    () => new Map(),
-  );
+  /** Replies being written, by work. Each stays until the view shows its attempt ended. */
+  const [live, setLive] = useState<LiveReplies>(() => new Map());
   const refresh = useRef<() => void>(() => {});
   const drafts = useMemo(
     () =>
@@ -177,31 +179,14 @@ function App() {
           refresh.current();
         },
         reply(partial) {
-          setLive((previous) => {
-            const known = previous.get(partial.workId);
-            if (
-              known?.attemptId === partial.attemptId &&
-              known.seq >= partial.seq
-            )
-              return previous;
-            return new Map(previous).set(partial.workId, partial);
-          });
+          setLive((previous) => mergeReply(previous, partial));
         },
       }),
     [],
   );
   useEffect(() => {
     if (!view) return;
-    setLive((previous) => {
-      const kept = [...previous.values()].filter(
-        (p) =>
-          !p.final ||
-          view.works.find((w) => w.id === p.workId)?.state === "running",
-      );
-      return kept.length === previous.size
-        ? previous
-        : new Map(kept.map((p) => [p.workId, p]));
-    });
+    setLive((previous) => pruneReplies(previous, view.works));
   }, [view]);
   const space = view?.spaceId;
   const outbox = useMemo(

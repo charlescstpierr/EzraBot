@@ -15,7 +15,7 @@ import { openStore } from '../src/store.js';
 import { createWorker } from '../src/worker.js';
 
 const root = resolve(fileURLToPath(new URL('../..', import.meta.url)));
-const source = { attemptId: 'a1', workId: 'w1', botId: 'nova', threadBotId: 'nova' };
+const source = { attemptId: 'a1', workId: 'w1', n: 1, botId: 'nova', threadBotId: 'nova' };
 const json = (reply: string, closed = false) => `{"reply":${JSON.stringify(reply).slice(0, closed ? undefined : -1)}`;
 
 type Frame = { event: string; data: unknown } | { comment: string } | { retry: number };
@@ -155,8 +155,8 @@ test('reply events carry the whole decoded text, at most once per window with th
     app.live.publishReply(source, json(text));
     await sleep(120);
     app.live.publishReply(source, json(text));
-    app.live.endReply(source.attemptId);
-    app.live.endReply(source.attemptId);
+    app.live.endReply(source);
+    app.live.endReply(source);
     await sleep(30);
     const sent = replies(stream.frames());
     assert.ok(sent.length >= 2 && sent.length <= 4, `throttled to a few events, got ${sent.length}`);
@@ -186,4 +186,60 @@ test('text that is not yet a reply is not sent', () => {
   live.publishReply(source, 'pas du JSON');
   assert.deepEqual(sent.filter(chunk => chunk.startsWith('event: reply')), []);
   live.close();
+});
+
+/** A response that records what it receives and how much it holds unsent. */
+function fakeClient(buffered = 0) {
+  const sent: string[] = [];
+  let destroyed = false;
+  const res = {
+    write: (chunk: string) => { sent.push(chunk); return buffered === 0; },
+    get writableLength() { return buffered; },
+    on: () => res,
+    end: () => {},
+    destroy: () => { destroyed = true; },
+  };
+  return { res: res as never, sent, replies: () => replies(parseFrames(sent.join(''))), destroyed: () => destroyed };
+}
+
+test('a late event of an older attempt never replaces or ends the reply of the newer attempt of the same work', () => {
+  const live = createLiveHub({ rev: 1, throttleMs: 0 });
+  const client = fakeClient();
+  live.attach(client.res);
+  const retry = { ...source, attemptId: 'a2', n: 2 };
+  live.publishReply(source, json('essai 1'));
+  live.publishReply(retry, json('essai 2'));
+  live.publishReply(source, json('essai 1 en retard'));
+  live.endReply(source);
+  assert.deepEqual(client.replies().map(event => [event.n, event.reply, event.final]), [[1, 'essai 1', false], [2, 'essai 2', false]]);
+  live.endReply(retry);
+  assert.deepEqual(client.replies().at(-1) && [client.replies().at(-1)?.n, client.replies().at(-1)?.final], [2, true]);
+  live.close();
+});
+
+test('the hub caps open streams and drops a client that stops reading, so memory stays bounded', async () => {
+  const live = createLiveHub({ rev: 1, maxClients: 2, maxBufferedBytes: 64, throttleMs: 0 });
+  const reading = fakeClient();
+  const stalled = fakeClient(1000);
+  live.attach(reading.res);
+  assert.equal(live.full, false);
+  live.attach(stalled.res);
+  assert.equal(stalled.destroyed(), true, 'a client past the buffer limit is closed');
+  assert.equal(live.clients, 1);
+  live.publishReply(source, json('Bonjour'));
+  assert.equal(reading.replies().at(-1)?.reply, 'Bonjour', 'the others keep receiving');
+  live.attach(fakeClient().res);
+  assert.equal(live.full, true);
+  live.close();
+
+  const app = await serve();
+  try {
+    const open = await Promise.all(Array.from({ length: 32 }, () => listen(app.port)));
+    await sleep(30);
+    const refused = await listen(app.port);
+    assert.equal(refused.response.statusCode, 503, 'the 33rd stream is refused: the page keeps polling');
+    for (const stream of [...open, refused]) stream.stop();
+  } finally {
+    await app.close();
+  }
 });
