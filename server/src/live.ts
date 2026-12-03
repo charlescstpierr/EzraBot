@@ -14,6 +14,11 @@ export type LiveHub = {
   publishReply(source: ReplySource, received: string): void;
   /** The call ended, whatever its outcome. Ignored when a newer attempt of the work has taken its place. */
   endReply(source: ReplySource): void;
+  /**
+   * Attempts of the work up to `n` are cancelled or replaced. Their pending text is dropped unsent,
+   * and every later event from them is ignored. The page drops their bubble when the view moves on.
+   */
+  retire(workId: string, n: number): void;
   /** Takes over a response whose `text/event-stream` head is already written. */
   attach(res: ServerResponse): void;
   readonly clients: number;
@@ -47,6 +52,9 @@ export function createLiveHub(options: {
   const clients = new Set<ServerResponse>();
   /** By work: one reply at a time per work, the newest attempt. */
   const partials = new Map<string, Streaming>();
+  /** By work: the newest attempt that is cancelled or replaced. */
+  const retired = new Map<string, number>();
+  const stale = (source: ReplySource) => source.n <= (retired.get(source.workId) ?? 0);
   let heartbeat: NodeJS.Timeout | null = null;
 
   const detach = (res: ServerResponse) => {
@@ -90,7 +98,7 @@ export function createLiveHub(options: {
     },
     publishReply(source, received) {
       const reply = decodeReplyProgress(received)?.reply?.text;
-      if (reply === undefined) return;
+      if (reply === undefined || stale(source)) return;
       const partial = partials.get(source.workId);
       if (partial && partial.current.n > source.n) return;
       if (!partial || partial.current.n < source.n) {
@@ -107,11 +115,22 @@ export function createLiveHub(options: {
       else partial.timer ??= setTimeout(() => send(partial), wait);
     },
     endReply(source) {
+      const late = stale(source);
+      if ((retired.get(source.workId) ?? Infinity) <= source.n) retired.delete(source.workId);
+      if (late) return;
       const partial = partials.get(source.workId);
       if (!partial || partial.current.attemptId !== source.attemptId) return;
       partials.delete(source.workId);
       partial.current = { ...partial.current, seq: partial.current.seq + 1, final: true };
       send(partial);
+    },
+    retire(workId, n) {
+      if (n <= (retired.get(workId) ?? 0)) return;
+      retired.set(workId, n);
+      const partial = partials.get(workId);
+      if (!partial || partial.current.n > n) return;
+      if (partial.timer) clearTimeout(partial.timer);
+      partials.delete(workId);
     },
     attach(res) {
       clients.add(res);
@@ -125,6 +144,7 @@ export function createLiveHub(options: {
     close() {
       for (const partial of partials.values()) if (partial.timer) clearTimeout(partial.timer);
       partials.clear();
+      retired.clear();
       for (const res of [...clients]) {
         detach(res);
         res.end();

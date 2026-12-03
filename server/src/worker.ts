@@ -49,7 +49,7 @@ export function createWorker(options: {
   /** Honcho recall for a chat turn. Without it a character with a Honcho project answers without memory. */
   memory?: Pick<MemoryDesk, 'recall'>;
   /** Receives the chat reply text while it is written. Nothing of it is stored. */
-  live?: Pick<LiveHub, 'publishReply' | 'endReply'>;
+  live?: Pick<LiveHub, 'publishReply' | 'endReply' | 'retire'>;
   log?: (entry: WorkerEvent) => void;
   onFatal?: () => void;
   progressIntervalMs?: number;
@@ -160,6 +160,7 @@ export function createWorker(options: {
     /** Counts against capacity at once, but reaches the engine only after the previous run of the same work has settled. */
     function start(claim: Claim): void {
       const controller = new AbortController();
+      live?.retire(claim.workId, claim.n - 1);
       active.set(claim.attemptId, { workId: claim.workId, attemptId: claim.attemptId, n: claim.n, controller });
       const previous = settling.get(claim.workId) ?? Promise.resolve();
       const run: Promise<void> = previous.then(() => runClaim(claim, controller)).catch(fatal).finally(() => {
@@ -218,6 +219,11 @@ export function createWorker(options: {
   };
 
   const calls = () => runners.flatMap(runner => runner.active);
+  /** The live stream drops the call's text at once, before the engine has finished stopping it. */
+  const stop = (call: Active) => {
+    live?.retire(call.workId, call.n);
+    call.controller.abort();
+  };
 
   return {
     get activeWorkIds() {
@@ -226,12 +232,12 @@ export function createWorker(options: {
     kick: kickAll,
     sync() {
       for (const call of calls()) {
-        if (!store.attemptRunning(call.attemptId) || !store.holds(call.attemptId)) call.controller.abort();
+        if (!store.attemptRunning(call.attemptId) || !store.holds(call.attemptId)) stop(call);
       }
       kickAll();
     },
     cancel(workId) {
-      for (const call of calls()) if (call.workId === workId) call.controller.abort();
+      for (const call of calls()) if (call.workId === workId) stop(call);
     },
     async idle() {
       for (let settled = false; !settled;) {

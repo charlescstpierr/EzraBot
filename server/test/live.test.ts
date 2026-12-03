@@ -217,6 +217,24 @@ test('a late event of an older attempt never replaces or ends the reply of the n
   live.close();
 });
 
+test('retiring an attempt drops its pending throttled text, and its later text or end sends nothing', async () => {
+  const live = createLiveHub({ rev: 1, throttleMs: 50 });
+  const client = fakeClient();
+  live.attach(client.res);
+  live.publishReply(source, json('essai 1'));
+  live.publishReply(source, json('essai 1 suite'));
+  live.retire(source.workId, source.n);
+  await sleep(80);
+  live.publishReply(source, json('essai 1 en retard'));
+  live.endReply(source);
+  assert.deepEqual(client.replies().map(event => [event.n, event.reply, event.final]), [[1, 'essai 1', false]]);
+  const retry = { ...source, attemptId: 'a2', n: 2 };
+  live.publishReply(retry, json('essai 2'));
+  live.endReply(retry);
+  assert.deepEqual(client.replies().slice(1).map(event => [event.n, event.final]), [[2, false], [2, true]]);
+  live.close();
+});
+
 test('the hub caps open streams and drops a client that stops reading, so memory stays bounded', async () => {
   const live = createLiveHub({ rev: 1, maxClients: 2, maxBufferedBytes: 64, throttleMs: 0 });
   const reading = fakeClient();

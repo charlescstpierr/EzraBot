@@ -14,6 +14,8 @@ import type { RunInput } from '../src/engine.js';
 import type { DispatchOutcome } from '../src/protocol.js';
 import { openStore, type Claim, type Store, type StoreOptions } from '../src/store.js';
 import { createWorker } from '../src/worker.js';
+import { createLiveHub, REPLY_THROTTLE_MS } from '../src/live.js';
+import type { ReplyPartial } from '../src/live-protocol.js';
 import { startFakeHoncho } from './fixtures/fake-honcho.js';
 import { startMemory } from './fixtures/memory-app.js';
 
@@ -250,6 +252,7 @@ test('the worker runs two characters at once on two slots, streams their text li
     live: {
       publishReply: (source, text) => live.push({ kind: 'text', attemptId: source.attemptId, botId: source.botId, text }),
       endReply: source => live.push({ kind: 'end', attemptId: source.attemptId }),
+      retire: () => {},
     },
   });
   try {
@@ -360,6 +363,7 @@ test('a retry waits until the engine confirms the stop of the cancelled attempt,
     live: {
       publishReply: (source, text) => live.push({ kind: 'text', n: source.n, text }),
       endReply: source => live.push({ kind: 'end', n: source.n }),
+      retire: () => {},
     },
   });
   try {
@@ -387,6 +391,69 @@ test('a retry waits until the engine confirms the stop of the cancelled attempt,
       run.release();
     }
     await worker.close();
+    store.close();
+  }
+});
+
+test('a cancelled attempt sends no SSE event once the retry is claimed: neither its throttled text nor its final', { timeout: 10_000 }, async () => {
+  const store = open(tempPath(), { chatCapacity: 2 });
+  const runs: { stopped(): void; release(): void }[] = [];
+  const slot = (): EngineAdapter => ({
+    id: 'codex',
+    status: () => ({ state: 'ready', account: 'chatgpt', models: [] }),
+    catalog: async () => ({ state: 'ready', account: 'chatgpt', models: [] }),
+    onUsage: () => () => {},
+    close: async () => {},
+    run: async ({ signal, onThread, onTurn, onText, depart }: RunInput): Promise<EngineOutcome> => {
+      const n = runs.length + 1;
+      const ids = { threadId: `thread-${n}`, turnId: `turn-${n}`, itemId: 'm' };
+      onThread(ids.threadId);
+      onTurn(ids.turnId);
+      depart();
+      let stopped = () => {};
+      let release = () => {};
+      const confirmed = new Promise<void>(resolve => { stopped = resolve; });
+      const released = new Promise<void>(resolve => { release = resolve; });
+      runs.push({ stopped, release });
+      onText?.({ ...ids, text: `{"reply":"essai ${n}`, final: false });
+      onText?.({ ...ids, text: `{"reply":"essai ${n} suite`, final: false });
+      await Promise.race([released, new Promise<void>(resolve => signal.addEventListener('abort', () => resolve()))]);
+      if (!signal.aborted) return answered(`essai ${n} fini`);
+      await confirmed;
+      return { kind: 'cancelled' };
+    },
+  });
+  const live = createLiveHub({ rev: store.rev, throttleMs: REPLY_THROTTLE_MS });
+  const sent: string[] = [];
+  const res = { write: (chunk: string) => { sent.push(chunk); return true; }, writableLength: 0, on: () => res, end: () => {}, destroy: () => {} };
+  live.attach(res as never);
+  const replies = (from = 0): ReplyPartial[] => sent.slice(from).filter(chunk => chunk.startsWith('event: reply')).map(chunk => JSON.parse(/^data: (.*)$/m.exec(chunk)?.[1] ?? 'null') as ReplyPartial);
+  const worker = createWorker({ store, engines: { chat: createEnginePool([slot(), slot()]), doc: createEnginePool([gatedSlot('doc').slot]) }, live });
+  try {
+    const nova = say(store, 'nova');
+    worker.kick();
+    await until(() => runs.length === 1, 'the first attempt to start');
+    assert.deepEqual(replies().map(reply => [reply.n, reply.reply]), [[1, 'essai 1']], 'the second text of attempt 1 waits for the throttle window');
+    assert.equal(store.dispatch({ type: 'work.cancel', requestId: randomUUID(), workId: nova.workId }).ok, true);
+    worker.sync();
+    assert.equal(store.dispatch({ type: 'work.retry', requestId: randomUUID(), workId: nova.workId }).ok, true);
+    worker.kick();
+    await until(() => worker.activeWorkIds.length === 2, 'the retry to be claimed while attempt 1 still stops');
+    const claimed = sent.length;
+    await sleep(REPLY_THROTTLE_MS * 3);
+    runs[0]?.stopped();
+    await until(() => runs.length === 2, 'the retry to start once the stop is confirmed');
+    runs[1]?.release();
+    await worker.idle();
+    assert.deepEqual(replies(claimed).filter(reply => reply.n === 1), [], 'attempt 1 sends nothing after the retry is claimed');
+    assert.deepEqual(replies(claimed).map(reply => [reply.n, reply.final]).at(-1), [2, true]);
+  } finally {
+    for (const run of runs) {
+      run.stopped();
+      run.release();
+    }
+    await worker.close();
+    live.close();
     store.close();
   }
 });
