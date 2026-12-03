@@ -17,6 +17,8 @@ import {
   trimForSend,
 } from "../../server/web/mentions";
 import { uid } from "../api";
+import type { ReplyPartial } from "../../server/src/live-protocol";
+import { stillWriting } from "../../server/web/live-replies";
 import type { Port } from "../port";
 import { Mascot } from "../Mascot";
 import { Markdown } from "../Markdown";
@@ -43,6 +45,8 @@ type Props = {
   focusMessageId?: string;
   source?: SourceChoice;
   drafts: DraftBook;
+  /** Replies being written, in every thread. */
+  live: readonly ReplyPartial[];
   slots: {
     task(message: MessageView): ReactNode;
     mission(message: MessageView): ReactNode;
@@ -74,7 +78,15 @@ export function ChatPage(props: Props) {
     <Thread key={`${props.port.view.spaceId}:${props.botId}`} {...props} />
   );
 }
-function Thread({ port, botId, focusMessageId, source, drafts, slots }: Props) {
+function Thread({
+  port,
+  botId,
+  focusMessageId,
+  source,
+  drafts,
+  live,
+  slots,
+}: Props) {
   const scope = { kind: "prompt", botId } as const;
   const key = `mimobot:${port.view.spaceId}:${botId}`;
   const pendingKey = `${key}:pending`;
@@ -128,6 +140,10 @@ function Thread({ port, botId, focusMessageId, source, drafts, slots }: Props) {
   const [focused, setFocused] = useState<string>();
   const [, refreshForeign] = useState(0);
   const messages = port.view.messages.filter((m) => m.threadBotId === botId);
+  const writing = live.filter(
+    (p) => p.threadBotId === botId && stillWriting(p, port.view.works),
+  );
+  const writtenChars = writing.reduce((n, p) => n + p.reply.length, 0);
   const query = hideQuery ? null : mentionQuery(content.text, caret);
   const choices = port.view.bots.filter(
     (b) =>
@@ -175,7 +191,7 @@ function Thread({ port, botId, focusMessageId, source, drafts, slots }: Props) {
       scroll.current.scrollTop = messages.length
         ? scroll.current.scrollHeight
         : 0;
-  }, [messages.length, port.view.rev]);
+  }, [messages.length, port.view.rev, writtenChars]);
   useEffect(() => {
     if (!focusMessageId) return;
     const node = scroll.current?.querySelector(
@@ -497,6 +513,25 @@ function Thread({ port, botId, focusMessageId, source, drafts, slots }: Props) {
               {slots.mission(m)}
               {slots.tools(m)}
               {slots.memory(m)}
+            </article>
+          );
+        })}
+        {writing.map((p) => {
+          const author = port.view.bots.find((b) => b.id === p.botId);
+          return (
+            <article
+              key={p.workId}
+              className="ez-chat-message ez-chat-assistant ez-chat-live"
+              aria-busy={!p.final}
+            >
+              <div className="ez-chat-author">
+                {author && (
+                  <Mascot shape={author.shape} color={author.color} size={25} />
+                )}
+                <strong>{author?.name ?? "Personnage supprimé"}</strong>
+                <small>écrit…</small>
+              </div>
+              {p.reply ? <Markdown text={p.reply} /> : <p>…</p>}
             </article>
           );
         })}

@@ -26,6 +26,13 @@ import type {
   AgentCommand,
   AgentRefusalCode,
 } from "../server/src/agent-protocol";
+import {
+  HelloSchema,
+  ReplyPartialSchema,
+  RevSchema,
+  STREAM_PATH,
+  type ReplyPartial,
+} from "../server/src/live-protocol";
 import type { CommandRunner, MissionResponse } from "./port";
 
 async function getJson(url: string, signal?: AbortSignal): Promise<unknown> {
@@ -49,6 +56,43 @@ export const getMission = async (id: string, signal?: AbortSignal) =>
     signal,
   )) as MissionResponse;
 export const uid = () => crypto.randomUUID();
+
+export type LiveHandlers = {
+  hello(partials: ReplyPartial[]): void;
+  rev(): void;
+  reply(partial: ReplyPartial): void;
+};
+/**
+ * Listens to `GET /api/stream`. The browser reconnects by itself after a cut, and each reconnection starts with `hello`.
+ * Without the stream the page still polls `/api/view`.
+ */
+export function openLive(on: LiveHandlers): () => void {
+  if (typeof EventSource === "undefined") return () => {};
+  const source = new EventSource(STREAM_PATH);
+  const listen = <T>(
+    name: string,
+    schema: {
+      safeParse(
+        value: unknown,
+      ): { success: true; data: T } | { success: false };
+    },
+    use: (value: T) => void,
+  ) =>
+    source.addEventListener(name, (event) => {
+      let value: unknown;
+      try {
+        value = JSON.parse((event as MessageEvent<string>).data);
+      } catch {
+        return;
+      }
+      const parsed = schema.safeParse(value);
+      if (parsed.success) use(parsed.data);
+    });
+  listen("hello", HelloSchema, (hello) => on.hello(hello.partials));
+  listen("rev", RevSchema, () => on.rev());
+  listen("reply", ReplyPartialSchema, on.reply);
+  return () => source.close();
+}
 const appCodes = {
   invalid_command: true,
   request_conflict: true,

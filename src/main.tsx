@@ -22,7 +22,12 @@ import type { PcView } from "../server/src/tools-protocol";
 import type { AgentsView } from "../server/src/agent-protocol";
 import { openDrafts, type KeyValueStorage } from "../server/web/drafts";
 import { forgetSearch } from "../server/web/search";
-import { createRunner, getAppView, getAgentsView, uid } from "./api";
+import { createRunner, getAppView, getAgentsView, openLive, uid } from "./api";
+import {
+  mergeReply,
+  pruneReplies,
+  type LiveReplies,
+} from "../server/web/live-replies";
 import type { CommandRunner, Port, Route } from "./port";
 import {
   AgentOutboxProvider,
@@ -67,6 +72,9 @@ function App() {
     [route, setRoute] = useState<Route>({ page: "chat", botId: "" });
   const [selectionPending, setSelectionPending] =
     useState<CommandOf<"bot.select"> | null>(null);
+  /** Replies being written, by work. Each stays until the view shows its attempt ended. */
+  const [live, setLive] = useState<LiveReplies>(() => new Map());
+  const refresh = useRef<() => void>(() => {});
   const drafts = useMemo(
     () =>
       openDrafts({
@@ -111,9 +119,15 @@ function App() {
     const abort = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
     let polling = false;
+    let again = false;
     async function poll() {
-      if (polling || abort.signal.aborted) return;
+      if (abort.signal.aborted) return;
+      if (polling) {
+        again = true;
+        return;
+      }
       polling = true;
+      again = false;
       const responses = await Promise.allSettled([
         getAppView(abort.signal),
         getAgentsView(abort.signal),
@@ -134,22 +148,46 @@ function App() {
           : "",
       );
       polling = false;
-      timer = setTimeout(poll, 1200);
+      clearTimeout(timer);
+      if (again) void poll();
+      else timer = setTimeout(poll, 1200);
     }
+    refresh.current = () => {
+      clearTimeout(timer);
+      void poll();
+    };
     void poll();
     const foreground = () => {
-      if (!document.hidden) {
-        clearTimeout(timer);
-        void poll();
-      }
+      if (!document.hidden) refresh.current();
     };
     document.addEventListener("visibilitychange", foreground);
     return () => {
       abort.abort();
       clearTimeout(timer);
+      refresh.current = () => {};
       document.removeEventListener("visibilitychange", foreground);
     };
   }, [applyApp, applyAgents]);
+  useEffect(
+    () =>
+      openLive({
+        hello(partials) {
+          setLive(new Map(partials.map((p) => [p.workId, p])));
+          refresh.current();
+        },
+        rev() {
+          refresh.current();
+        },
+        reply(partial) {
+          setLive((previous) => mergeReply(previous, partial));
+        },
+      }),
+    [],
+  );
+  useEffect(() => {
+    if (!view) return;
+    setLive((previous) => pruneReplies(previous, view.works));
+  }, [view]);
   const space = view?.spaceId;
   const outbox = useMemo(
     () =>
@@ -554,6 +592,7 @@ function App() {
               )
             }
             drafts={drafts}
+            live={[...live.values()]}
             slots={{
               task: (message) => <TaskCard port={port} message={message} />,
               mission: (message) => (

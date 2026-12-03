@@ -14,6 +14,8 @@ import type { AgentRoutes } from './agent-http.js';
 import type { ActionDesk } from './tool-desk.js';
 import type { PcView } from './tools-protocol.js';
 import { MemoryCommandSchema, type MemoryRefusalCode } from './memory-protocol.js';
+import type { LiveHub } from './live.js';
+import { STREAM_PATH } from './live-protocol.js';
 
 export type HttpOptions = {
   store: Store;
@@ -27,6 +29,8 @@ export type HttpOptions = {
   agents?: AgentRoutes;
   /** Connected services. Without it the PC view says the provider key is missing and the tools routes are closed. */
   actions?: ActionDesk;
+  /** Serves `GET /api/stream`. Without it the page keeps polling `/api/view`. */
+  live?: LiveHub;
   longPollMs?: number;
   log?: (entry: { event: 'command'; type: string; ok: boolean; code?: RefusalCode | MemoryRefusalCode }) => void;
 };
@@ -249,6 +253,12 @@ export function createHttpServer(options: HttpOptions): Server {
     if (path === '/') return send(res, 200, 'text/html; charset=utf-8', indexHtml);
     const asset = STATIC_FILES[path];
     if (asset) return send(res, 200, asset.type, readFileSync(join(root, asset.file)));
+    if (path === STREAM_PATH && options.live) {
+      if (options.live.full) throw new HttpRefusal(503, 'Trop de flux en direct sont ouverts. La page se met à jour sans eux.');
+      res.writeHead(200, { ...SECURITY_HEADERS, 'content-type': 'text/event-stream; charset=utf-8' });
+      options.live.attach(res);
+      return;
+    }
     if (path === '/api/view') {
       const afterValue = url.searchParams.get('after');
       const after = Number(afterValue);

@@ -1,5 +1,7 @@
 import { engineFailure } from './domain.js';
 import type { AgentText, Engine, TurnTools } from './engine.js';
+import type { EnginePool } from './engine-pool.js';
+import type { LiveHub, ReplySource } from './live.js';
 import { LANES, type Lane } from './protocol.js';
 import type { MemoryDesk } from './memory-desk.js';
 import type { Claim, Store } from './store.js';
@@ -25,25 +27,34 @@ const RECALL_PLANS = 3;
 /** Received text is written at most this often per call, plus a last write when the call ends. */
 export const PROGRESS_INTERVAL_MS = 400;
 
+type Active = { workId: string; attemptId: string; n: number; controller: AbortController };
+
 type LaneRunner = {
-  readonly active: { workId: string; attemptId: string; controller: AbortController } | null;
+  readonly active: readonly Active[];
   kick(): void;
   idle(): Promise<void>;
   close(): Promise<void>;
 };
 
+const replySource = ({ attemptId, workId, n, botId, threadBotId }: Claim): ReplySource => ({ attemptId, workId, n, botId, threadBotId });
+
+const capacityOf = (engine: Engine | EnginePool): number => ('capacity' in engine ? engine.capacity : 1);
+
 export function createWorker(options: {
   store: Store;
-  engines: Record<Lane, Engine>;
+  /** A pool runs as many chat calls at once as it has slots, each for a different character and thread. */
+  engines: { chat: Engine | EnginePool; doc: Engine };
   /** Service tools for a chat turn. The document lane never asks. */
   tools?: { forClaim(claim: Claim): TurnTools | undefined };
   /** Honcho recall for a chat turn. Without it a character with a Honcho project answers without memory. */
   memory?: Pick<MemoryDesk, 'recall'>;
+  /** Receives the chat reply text while it is written. Nothing of it is stored. */
+  live?: Pick<LiveHub, 'publishReply' | 'endReply' | 'retire'>;
   log?: (entry: WorkerEvent) => void;
   onFatal?: () => void;
   progressIntervalMs?: number;
 }): Worker {
-  const { store } = options;
+  const { store, live } = options;
   const log = options.log ?? (() => {});
   const interval = options.progressIntervalMs ?? PROGRESS_INTERVAL_MS;
   let closed = false;
@@ -62,16 +73,29 @@ export function createWorker(options: {
     }
   };
 
-  function lane(name: Lane, engine: Engine): LaneRunner {
-    let active: LaneRunner['active'] = null;
-    let draining: Promise<void> | null = null;
+  function lane(name: Lane, engine: Engine | EnginePool): LaneRunner {
+    const capacity = capacityOf(engine);
+    const active = new Map<string, Active>();
+    const running = new Set<Promise<void>>();
+    /** The last run started for each work. A new attempt of a work waits until the engine has settled the previous one. */
+    const settling = new Map<string, Promise<void>>();
+    let filling: Promise<void> | null = null;
     let again = false;
     const unsubscribe = engine.onUsage(observation => guarded(() => store.observeUsage(observation)));
 
-    async function runClaim(claim: Claim): Promise<void> {
-      const controller = new AbortController();
-      active = { workId: claim.workId, attemptId: claim.attemptId, controller };
-      log({ event: 'job.claimed', lane: name, workId: claim.workId, attempt: claim.n });
+    /** Chat text goes to the live stream only. Document text is stored, at most once per interval, plus once when the call ends. */
+    function textSink(claim: Claim, signal: AbortSignal): { onText?: (text: AgentText) => void; flush(): void } {
+      if (name === 'chat') {
+        if (!live) return { flush() {} };
+        const source = replySource(claim);
+        const superseded = () => [...active.values()].some(call => call.workId === claim.workId && call.n > claim.n);
+        return {
+          onText: text => {
+            if (!signal.aborted && !superseded()) live.publishReply(source, text.text);
+          },
+          flush() {},
+        };
+      }
       let pending: AgentText | null = null;
       let timer: NodeJS.Timeout | null = null;
       const flush = () => {
@@ -81,6 +105,19 @@ export function createWorker(options: {
         pending = null;
         if (text) guarded(() => store.recordProgress(claim, text));
       };
+      return {
+        onText: text => {
+          pending = text;
+          if (text.final) flush();
+          else timer ??= setTimeout(flush, interval);
+        },
+        flush,
+      };
+    }
+
+    async function runClaim(claim: Claim, controller: AbortController): Promise<void> {
+      log({ event: 'job.claimed', lane: name, workId: claim.workId, attempt: claim.n });
+      const { onText, flush } = textSink(claim, controller.signal);
       const offered = name === 'chat' ? options.tools?.forClaim(claim) : undefined;
       let departed = false;
       const ran = await engine.run({
@@ -96,20 +133,14 @@ export function createWorker(options: {
           departed = departure.ok;
           return departure;
         },
-        ...(name === 'doc' ? {
-          onText: (text: AgentText) => {
-            pending = text;
-            if (text.final) flush();
-            else timer ??= setTimeout(flush, interval);
-          },
-        } : {}),
+        ...(onText ? { onText } : {}),
       }).catch(() => engineFailure('engine_exited'));
       const outcome = ran.kind === 'succeeded' && !departed ? engineFailure('admission_refused', 'Le moteur a répondu sans prendre son permis de départ. Mino n’a rien enregistré.') : ran;
       flush();
-      active = null;
-      if (closed) return;
-      const recorded = store.finishJob(claim, outcome);
-      log({ event: 'job.finished', lane: name, workId: claim.workId, attempt: claim.n, outcome: outcome.kind, recorded: recorded.kind === 'recorded' });
+      active.delete(claim.attemptId);
+      const recorded = closed ? null : store.finishJob(claim, outcome);
+      live?.endReply(replySource(claim));
+      if (recorded) log({ event: 'job.finished', lane: name, workId: claim.workId, attempt: claim.n, outcome: outcome.kind, recorded: recorded.kind === 'recorded' });
     }
 
     async function claimNext(): Promise<Claim | null> {
@@ -126,37 +157,58 @@ export function createWorker(options: {
       return claim === 'replan' ? null : claim;
     }
 
-    async function drain(): Promise<void> {
+    /** Counts against capacity at once, but reaches the engine only after the previous run of the same work has settled. */
+    function start(claim: Claim): void {
+      const controller = new AbortController();
+      live?.retire(claim.workId, claim.n - 1);
+      active.set(claim.attemptId, { workId: claim.workId, attemptId: claim.attemptId, n: claim.n, controller });
+      const previous = settling.get(claim.workId) ?? Promise.resolve();
+      const run: Promise<void> = previous.then(() => runClaim(claim, controller)).catch(fatal).finally(() => {
+        running.delete(run);
+        if (settling.get(claim.workId) === run) settling.delete(claim.workId);
+        kick();
+      });
+      running.add(run);
+      settling.set(claim.workId, run);
+    }
+
+    async function fill(): Promise<void> {
       do {
         again = false;
-        for (let claim = await claimNext(); claim && !closed; claim = closed ? null : await claimNext()) await runClaim(claim);
+        while (!closed && active.size < capacity) {
+          const claim = await claimNext();
+          if (!claim || closed) break;
+          start(claim);
+        }
       } while (again && !closed);
     }
 
     function kick(): void {
       if (closed) return;
-      if (draining) {
+      if (filling) {
         again = true;
         return;
       }
-      draining = drain().catch(fatal).finally(() => {
-        draining = null;
+      filling = fill().catch(fatal).finally(() => {
+        filling = null;
         if (again) kick();
       });
     }
 
+    async function settled(): Promise<void> {
+      while (filling || running.size) await Promise.all([filling, ...running]);
+    }
+
     return {
       get active() {
-        return active;
+        return [...active.values()];
       },
       kick,
-      async idle() {
-        while (draining) await draining;
-      },
+      idle: settled,
       async close() {
         unsubscribe();
-        active?.controller.abort();
-        await draining;
+        for (const call of active.values()) call.controller.abort();
+        await settled();
       },
     };
   }
@@ -166,25 +218,31 @@ export function createWorker(options: {
     for (const runner of runners) runner.kick();
   };
 
+  const calls = () => runners.flatMap(runner => runner.active);
+  /** The live stream drops the call's text at once, before the engine has finished stopping it. */
+  const stop = (call: Active) => {
+    live?.retire(call.workId, call.n);
+    call.controller.abort();
+  };
+
   return {
     get activeWorkIds() {
-      return runners.flatMap(runner => (runner.active ? [runner.active.workId] : []));
+      return calls().map(call => call.workId);
     },
     kick: kickAll,
     sync() {
-      for (const runner of runners) {
-        const active = runner.active;
-        if (active && (!store.attemptRunning(active.attemptId) || !store.holds(active.attemptId))) active.controller.abort();
+      for (const call of calls()) {
+        if (!store.attemptRunning(call.attemptId) || !store.holds(call.attemptId)) stop(call);
       }
       kickAll();
     },
     cancel(workId) {
-      for (const runner of runners) if (runner.active?.workId === workId) runner.active.controller.abort();
+      for (const call of calls()) if (call.workId === workId) stop(call);
     },
     async idle() {
       for (let settled = false; !settled;) {
         await Promise.all(runners.map(runner => runner.idle()));
-        settled = runners.every(runner => !runner.active);
+        settled = runners.every(runner => !runner.active.length);
       }
     },
     async close() {

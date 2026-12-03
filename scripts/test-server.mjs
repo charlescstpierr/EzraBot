@@ -12,7 +12,11 @@ import { loadMascots } from "../server/dist/src/domain.js";
 import { createWorker } from "../server/dist/src/worker.js";
 import { openMissions } from "../server/dist/src/missions.js";
 import { createAgentRoutes } from "../server/dist/src/agent-http.js";
-import { createCodexEngine } from "../server/dist/src/engine.js";
+import {
+  codexSlots,
+  createEnginePool,
+} from "../server/dist/src/engine-pool.js";
+import { createLiveHub } from "../server/dist/src/live.js";
 import { createActionDesk } from "../server/dist/src/tool-desk.js";
 import { createFakeProvider } from "../server/dist/test/fixtures/fake-composio.js";
 import { startFakeHoncho } from "../server/dist/test/fixtures/fake-honcho.js";
@@ -48,8 +52,11 @@ const now = () => {
   return new Date(Date.now() + shift).toISOString();
 };
 const startedAt = now();
+// Two chat calls at once, as on the real server: each slot is its own fake App Server process.
+const chatSlots = withTools || honcho ? 2 : 1;
 const store = openStore({
   path: join(data, "mino.sqlite"),
+  chatCapacity: chatSlots,
   now,
   missions: () => missionOrigins(missions),
   mascots: loadMascots(join(root, "assets/mascots.json")),
@@ -81,17 +88,24 @@ const engine = {
 };
 const chat =
   withTools || honcho
-    ? createCodexEngine({
-        command: process.execPath,
-        args: [
-          resolve(root, "dist/test/fixtures/fake-app-server.js"),
-          withTools ? "tool-call" : "reply",
-        ],
-        workDir: data,
-        clientVersion: "qa",
-        ...(withTools ? { dynamicTools: true } : {}),
-      })
+    ? createEnginePool(
+        codexSlots(
+          {
+            command: process.execPath,
+            args: [
+              resolve(root, "dist/test/fixtures/fake-app-server.js"),
+              withTools ? "tool-call" : "reply",
+            ],
+            workDir: data,
+            clientVersion: "qa",
+            ...(withTools ? { dynamicTools: true } : {}),
+          },
+          chatSlots,
+        ),
+      )
     : engine;
+const live = createLiveHub({ rev: store.rev });
+store.onChange(() => live.publishRev(store.rev));
 const memoryDesk = honcho
   ? createMemoryDesk({
       store,
@@ -115,6 +129,7 @@ const worker = createWorker({
   store,
   engines: { chat, doc: engine },
   tools: desk,
+  live,
   ...(memoryDesk ? { memory: memoryDesk } : {}),
 });
 const missions = openMissions({
@@ -140,6 +155,7 @@ const pc = createHttpServer({
   csrfToken: "test-only-token",
   agents,
   actions: desk,
+  live,
 });
 if (withEvents) {
   store.tools.observeAccount({
@@ -179,6 +195,7 @@ server.listen(port, "127.0.0.1", () =>
 async function stop() {
   try {
     clearInterval(routineClock);
+    live.close();
     server.closeAllConnections();
     server.close();
     await Promise.all([worker.close(), desk.close(), memoryDesk?.close()]);

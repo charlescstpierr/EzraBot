@@ -89,6 +89,8 @@ export type Claim = {
   attemptId: string;
   n: number;
   botId: string;
+  /** The thread the request was written in. */
+  threadBotId: string;
   choice: BotChoice;
   turn: ComposedTurn;
   /** Service rights frozen when the turn was composed. Empty outside an ordinary chat request. */
@@ -342,6 +344,22 @@ CREATE TRIGGER IF NOT EXISTS publications_match_version BEFORE INSERT ON publica
 `;
 
 const sqlList = (values: readonly string[]) => values.map(value => `'${value}'`).join(',');
+
+/** The chat calls running for this character or in this thread. */
+const RUNNING_CHAT_FOR = (bot: string, thread: string) => `SELECT 1 FROM attempts ra JOIN works rw ON rw.id = ra.work_id JOIN messages rm ON rm.id = rw.request_message_id
+  WHERE ra.state = 'running' AND ra.lane = 'chat' AND (rw.bot_id = ${bot} OR rm.bot_id = ${thread})`;
+
+/** Several chat calls may run at once, never two for one character or in one thread. The document lane keeps one call. */
+const CHAT_CONCURRENCY_MIGRATION = `
+DROP INDEX IF EXISTS one_running_attempt_per_lane;
+CREATE UNIQUE INDEX one_running_doc_attempt ON attempts(lane) WHERE state = 'running' AND lane = 'doc';
+CREATE UNIQUE INDEX one_running_attempt_per_work ON attempts(work_id) WHERE state = 'running';
+CREATE TRIGGER one_running_chat_per_bot_and_thread BEFORE INSERT ON attempts
+  WHEN NEW.state = 'running' AND NEW.lane = 'chat' AND EXISTS(${RUNNING_CHAT_FOR(
+    '(SELECT bot_id FROM works WHERE id = NEW.work_id)',
+    '(SELECT m.bot_id FROM works w JOIN messages m ON m.id = w.request_message_id WHERE w.id = NEW.work_id)')})
+  BEGIN SELECT RAISE(ABORT, 'one running chat call per character and per thread'); END;
+`;
 
 /** Migration backups Mino writes next to the database. Each holds the whole space at that time. */
 const MANAGED_BACKUPS = ['.pre-v2'] as const;
@@ -647,6 +665,7 @@ CREATE TRIGGER works_admitted BEFORE INSERT ON works
   { sql: MEMORY_MIGRATION },
   { sql: ROUTINE_MIGRATION },
   { sql: EVENT_MIGRATION },
+  { sql: CHAT_CONCURRENCY_MIGRATION },
 ];
 const SQLITE_COMPANIONS = ['', '-wal', '-shm', '-journal'] as const;
 export const managedBackupPaths = (path: string): string[] =>
@@ -730,6 +749,8 @@ export type StoreOptions = {
   missions?: () => readonly MissionOrigin[];
   /** The event transport this server receives. Without it no subscription can be activated and no event request leaves. */
   events?: { transport: string };
+  /** Chat calls that may run at once, each for a different character and a different thread. 1 without it. */
+  chatCapacity?: number;
 };
 
 export function openStore(options: StoreOptions): Store {
@@ -1774,7 +1795,7 @@ export function openStore(options: StoreOptions): Store {
       historyMessageIds: composed.used.historyMessageIds,
       replyAttemptIds: [...composed.used.replyAttemptIds, ...(prepared.builtOn ?? [])],
     });
-    return { lane, workId: prepared.workId, attemptId, n, botId: prepared.botId, choice, turn: composed.turn, toolGrants, purpose };
+    return { lane, workId: prepared.workId, attemptId, n, botId: prepared.botId, threadBotId: prepared.threadBotId, choice, turn: composed.turn, toolGrants, purpose };
   }
 
   const memoriesOf = (botId: string) => memory.scoped(botId) ? []
@@ -1801,19 +1822,35 @@ export function openStore(options: StoreOptions): Store {
     return claim;
   }
 
-  const peekChat = (): Row | undefined => get(
+  /**
+   * The oldest pending chat work whose character and thread have no call running. A thread answers in order: a work
+   * waits while an earlier pending work of its thread waits, even when that one waits for its character elsewhere.
+   * `first` names a work to take before the others when it is eligible: the one a recall was paid for.
+   */
+  const peekChat = (first: string | null = null): Row | undefined => get(
     `SELECT w.id AS work_id, w.bot_id, m.bot_id AS thread_bot_id, m.seq, m.id AS message_id, m.text, o.kind AS origin_kind
      FROM works w JOIN messages m ON m.id = w.request_message_id JOIN origins o ON o.message_id = m.id
        JOIN bots actor ON actor.id = w.bot_id AND actor.deleted_at IS NULL
-     WHERE w.state = 'pending' AND w.task_id IS NULL ORDER BY m.seq, w.rowid LIMIT 1`,
+     WHERE w.state = 'pending' AND w.task_id IS NULL AND NOT EXISTS(${RUNNING_CHAT_FOR('w.bot_id', 'm.bot_id')})
+       AND NOT EXISTS(SELECT 1 FROM works ew JOIN messages em ON em.id = ew.request_message_id JOIN bots ea ON ea.id = ew.bot_id AND ea.deleted_at IS NULL
+         WHERE ew.state = 'pending' AND ew.task_id IS NULL AND em.bot_id = m.bot_id AND (em.seq < m.seq OR (em.seq = m.seq AND ew.rowid < w.rowid)))
+     ORDER BY w.id = ? DESC, m.seq, w.rowid LIMIT 1`,
+    first,
   );
+  const chatCapacity = options.chatCapacity ?? 1;
+  const chatFull = () => int(get(`SELECT COUNT(*) AS n FROM attempts WHERE state = 'running' AND lane = 'chat'`) ?? {}, 'n') >= chatCapacity;
+  /** A receipt report waits while its character or its thread has a call running. */
+  const nextReport = () => {
+    const report = tools.nextReport();
+    return report && !get(`SELECT 1 AS x WHERE EXISTS(${RUNNING_CHAT_FOR('?', '?')})`, report.botId, report.threadBotId) ? report : null;
+  };
   const candidateOf = (next: Row): Candidate => ({
     workId: str(next, 'work_id'), botId: str(next, 'bot_id'), threadBotId: str(next, 'thread_bot_id'), requestMessageId: str(next, 'message_id'),
   });
 
   function planRecall(): RecallPlan {
     const plan = transaction((): RecallPlan => {
-      if (get(`SELECT id FROM attempts WHERE state = 'running' AND lane = 'chat'`) || tools.nextReport()) return { kind: 'none' };
+      if (chatFull() || nextReport()) return { kind: 'none' };
       const next = peekChat();
       return next && str(next, 'origin_kind') !== 'event' ? memory.plan(candidateOf(next)) : { kind: 'none' };
     });
@@ -1822,9 +1859,10 @@ export function openStore(options: StoreOptions): Store {
   }
 
   function claimChat(recall: RecallOutcome | undefined): Claim | 'replan' | null {
-    const report = tools.nextReport();
+    const recalledFor = recall && 'workId' in recall ? recall.workId : null;
+    const next = peekChat(recalledFor);
+    const report = next && str(next, 'work_id') === recalledFor ? null : nextReport();
     if (report) return claimReport(report);
-    const next = peekChat();
     if (!next) return null;
     const workId = str(next, 'work_id');
     const botId = str(next, 'bot_id');
@@ -1928,7 +1966,7 @@ export function openStore(options: StoreOptions): Store {
   function claimNext(lane: Lane, recall?: RecallOutcome): Claim | 'replan' | null {
     let refused = false;
     const claim = transaction((): Claim | 'replan' | null => {
-      if (get(`SELECT id FROM attempts WHERE state = 'running' AND lane = ?`, lane)) return null;
+      if (lane === 'chat' ? chatFull() : get(`SELECT id FROM attempts WHERE state = 'running' AND lane = 'doc'`)) return null;
       if (lane === 'chat') {
         for (const pending of all(`SELECT w.* FROM works w JOIN origins o ON o.message_id = w.request_message_id WHERE w.state = 'pending' AND o.kind = 'event'`)) {
           if (events.holdsRequest(str(pending, 'request_message_id')).ok) continue;

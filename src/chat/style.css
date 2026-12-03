@@ -351,3 +351,22 @@
   text-decoration: underline;
   color: #56634a;
 }
+
+.ez-chat-live .ez-chat-author small {
+  margin-left: auto;
+  color: #777;
+  font-size: 11px;
+}
+.ez-chat-live[aria-busy="true"] .ez-chat-author small {
+  animation: ez-chat-writing 1.2s ease-in-out infinite;
+}
+@keyframes ez-chat-writing {
+  50% {
+    opacity: 0.35;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ez-chat-live[aria-busy="true"] .ez-chat-author small {
+    animation: none;
+  }
+}
