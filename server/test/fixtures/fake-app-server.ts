@@ -123,6 +123,7 @@ function toolArguments(tool: string, request: string, input: string): Record<str
   if (tool === 'GMAIL_SEND_EMAIL') return { to: 'personne@exemple.invalid', subject: request, body: sourceText(input) ?? 'Texte synthétique du faux moteur.' };
   if (tool === 'SLACK_SEND_MESSAGE') return { channel: '#synthetique', text: request };
   if (tool === 'GMAIL_FETCH_EMAILS') return { query: request };
+  if (tool.endsWith('__read_note')) return { id: 'n1' };
   return {};
 }
 
@@ -130,7 +131,12 @@ const EARLY_ID = 'outil-précoce';
 const TOOL_SCENARIOS = new Set(['tool-call', 'tool-call-number-id', 'tool-call-early', 'tool-call-twice', 'tool-call-then-fail', 'tool-call-hang',
   'tool-call-owned-namespace', 'tool-call-no-namespace', 'tool-item-foreign-namespace', 'tool-item-no-namespace', 'tool-call-wrong-turn', 'tool-call-wrong-thread', 'tool-call-namespace', 'tool-call-unknown-tool', 'tool-item-foreign', 'tool-then-approval',
   /** Calls a service tool even though Mino registered none on this thread. */
-  'tool-call-unoffered']);
+  'tool-call-unoffered',
+  /**
+   * Calls, one after the other in the same turn, the tools the request names after « appels : », then quotes every answer.
+   * « puis échoue » before them ends the turn failed instead, and « puis attends » leaves it running.
+   */
+  'tool-loop']);
 
 /**
  * A turn that calls one registered tool, waits for Mino's real answer, and only then writes its reply.
@@ -167,12 +173,36 @@ async function toolTurn(threadId: string, turnId: string, input: string, early: 
     return;
   }
   if (scenario === 'tool-call-hang') return;
-  if (scenario === 'tool-call-then-fail') {
+  if (scenario === 'tool-call-then-fail' || request.includes('puis échoue')) {
     notify('error', { threadId, turnId, willRetry: false, error: { message: 'raw upstream text', codexErrorInfo: 'serverOverloaded' } });
     return complete(threadId, turnId, 'failed', { message: 'raw upstream text', codexErrorInfo: 'serverOverloaded' });
   }
   const count = answers.get(answered)?.count ?? 0;
   agentMessage(threadId, turnId, JSON.stringify({ reply: `Je propose ${tool}. Réponse de l’outil (${String(result.success)}, ${count} réponse) : ${text}${second}`, deliverable: null }));
+  complete(threadId, turnId, 'completed');
+}
+
+/**
+ * A multi-step turn: each named tool is called once, in order, and its real answer awaited before the next call.
+ * The reply quotes each answer, so a test sees that every result reached the model inside this one turn.
+ */
+async function loopTurn(threadId: string, turnId: string, input: string) {
+  const request = input.split('\n').at(-1) ?? '';
+  const names = (/appels : (.*)$/.exec(request)?.[1] ?? '').split(',').map(name => name.trim()).filter(Boolean);
+  const results: string[] = [];
+  for (const [index, tool] of names.entries()) {
+    const item = { type: 'dynamicToolCall', id: `tool-${index + 1}`, namespace: 'ezrabot_services', tool, arguments: toolArguments(tool, request, input), status: 'inProgress', contentItems: null, success: null, durationMs: null };
+    notify('item/started', { threadId, turnId, item });
+    const answer = await ask(`outil-${serverRequestId++}`, 'item/tool/call', { threadId, turnId, callId: `call-${index + 1}`, namespace: 'ezrabot_services', tool, arguments: item.arguments });
+    const result = isRecord(answer.result) ? answer.result : {};
+    const items = Array.isArray(result.contentItems) ? result.contentItems : [];
+    const text = isRecord(items[0]) ? String(items[0].text) : '';
+    notify('item/completed', { threadId, turnId, item: { ...item, status: 'completed', contentItems: items, success: result.success === true } });
+    results.push(`${tool}=${String(result.success)}:${text}`);
+  }
+  if (request.includes('puis attends')) return;
+  if (request.includes('puis échoue')) return complete(threadId, turnId, 'failed', { message: 'raw upstream text', codexErrorInfo: 'serverOverloaded' });
+  agentMessage(threadId, turnId, JSON.stringify({ reply: `Résultats du tour : ${results.join(' | ')}`, deliverable: null }));
   complete(threadId, turnId, 'completed');
 }
 
@@ -218,7 +248,7 @@ function startTurn(params: Record<string, unknown>) {
   setTimeout(() => {
     notify('turn/started', { threadId, turn: { id: turnId, status: 'inProgress', items: [] } });
     if (TOOL_SCENARIOS.has(scenario)) {
-      if (withTools) void toolTurn(threadId, turnId, first, early);
+      if (withTools) void (scenario === 'tool-loop' ? loopTurn(threadId, turnId, first) : toolTurn(threadId, turnId, first, early));
       else plainTurn(threadId, turnId, first, isRecord(params.outputSchema) && isRecord(params.outputSchema.properties) && 'connection' in params.outputSchema.properties);
       return;
     }

@@ -308,9 +308,29 @@ test('two decisions and two dispatch claims give one execution and one permit', 
     const permit = store.tools.claimDispatch(executionId, { kind: 'found', account: ACCOUNT_A });
     assert(permit, 'the first claim consumes the approval');
     assert.deepEqual(permit.arguments, MAIL);
+    assert.equal(permit.readOnly, false, 'a PC approval is not held to a read at dispatch');
     assert.equal(store.tools.claimDispatch(executionId, { kind: 'found', account: ACCOUNT_A }), null, 'the second claim gets nothing');
     assert.equal(store.tools.nextApproved(), null);
     assert.equal(only(store).execution?.state, 'dispatching');
+  } finally {
+    store.close();
+  }
+});
+
+test('a read a rule approves after its turn is claimed for dispatch as a read only', () => {
+  const store = openStore({ path: tempPath(), mascots, serviceTools: true });
+  try {
+    done(grant(store, 'nova', ['GMAIL_FETCH_EMAILS']));
+    assert.equal(store.tools.createRule({ scope: 'always', toolkit: 'gmail', toolSlug: 'GMAIL_FETCH_EMAILS' }).ok, true);
+    const claim = claimFor(store, 'Cherche les relevés');
+    assert.equal(store.tools.propose(claim, { callId: 'call-1', tool: 'GMAIL_FETCH_EMAILS', arguments: { query: 'relevés' } }).success, true);
+    assert.equal(store.finishJob(claim, reply('Je cherche.')).kind, 'recorded');
+    const [pin] = store.tools.ruleCandidates();
+    assert(pin);
+    assert.equal(store.tools.approveByRule(pin.proposalId, LIVE)?.decision, 'approved_rule');
+    const executionId = store.tools.nextApproved()?.executionId;
+    assert(executionId);
+    assert.equal(store.tools.claimDispatch(executionId, { kind: 'found', account: ACCOUNT_A })?.readOnly, true, 'the send re-checks that the action is still a read');
   } finally {
     store.close();
   }
@@ -805,7 +825,7 @@ test('a database of the previous version keeps its proposals and receipts throug
   }
   const after = new DatabaseSync(path);
   try {
-    assert.equal(after.prepare('PRAGMA user_version').get()?.user_version, 15);
+    assert.equal(after.prepare('PRAGMA user_version').get()?.user_version, 16);
     assert.deepEqual(after.prepare('PRAGMA foreign_key_check').all(), []);
     const kept = new Set(after.prepare(`SELECT name FROM sqlite_master WHERE type IN ('trigger','index')`).all().map(row => String(row.name)));
     assert.deepEqual(guards.filter(name => !kept.has(name)), [], 'every guard that named the proposals before the rebuild exists after it');

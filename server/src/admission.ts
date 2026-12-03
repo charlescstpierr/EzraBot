@@ -58,6 +58,9 @@ CREATE TRIGGER reservations_forward BEFORE UPDATE ON reservations
 CREATE TRIGGER reservations_kept BEFORE DELETE ON reservations BEGIN SELECT RAISE(ABORT, 'reservations are kept'); END;
 `;
 
+/** One read on a declared MCP server. It shares the ceiling of the service actions. */
+export const MCP_READ = 'mcp.read';
+
 const NO_PRICE = 'Abonnement ChatGPT : Codex n’annonce aucun prix par appel.';
 
 /**
@@ -71,6 +74,7 @@ export const DEFAULT_POLICY: AdmissionPolicy = {
     'codex.document': { budget: 'codex', cost: { kind: 'unavailable', reason: NO_PRICE } },
     'codex.mission': { budget: 'codex', cost: { kind: 'unavailable', reason: NO_PRICE } },
     'composio.action': { budget: 'composio', cost: { kind: 'unavailable', reason: 'Composio n’annonce aucun prix par action.' } },
+    [MCP_READ]: { budget: 'composio', cost: { kind: 'unavailable', reason: 'Un serveur MCP n’annonce aucun prix par lecture.' } },
   },
 };
 

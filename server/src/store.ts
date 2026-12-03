@@ -72,7 +72,7 @@ import type { AgentText } from './engine.js';
 import { decodeReplyProgress } from './partial-json.js';
 import { canContinue, maxCalls, nextStep, stepActor, taskStatus, type TaskFacts } from './task.js';
 import { int, oneOf, oneOfOrNull, str, strOrNull, type Row } from './sql-rows.js';
-import { APPROVAL_POLICY_MIGRATION, TOOL_MIGRATION, TOOL_PURGE_ORDER, TOOL_SOURCE_MIGRATION, createToolLedger, type GrantSnapshot, type ReportClaim, type ToolLedger } from './tool-ledger.js';
+import { APPROVAL_POLICY_MIGRATION, MCP_AUDIT_MIGRATION, TOOL_MIGRATION, TOOL_PURGE_ORDER, TOOL_SOURCE_MIGRATION, createToolLedger, type GrantSnapshot, type ReportClaim, type ToolLedger } from './tool-ledger.js';
 import { SOURCE_MIGRATION, createSources } from './source.js';
 import { CONNECTION_MIGRATION, createConnections } from './connection.js';
 import { ADMISSION_MIGRATION, DEFAULT_POLICY, createAdmission, type Admission, type Departure, type Target } from './admission.js';
@@ -667,6 +667,7 @@ CREATE TRIGGER works_admitted BEFORE INSERT ON works
   { sql: EVENT_MIGRATION },
   { sql: CHAT_CONCURRENCY_MIGRATION },
   { sql: APPROVAL_POLICY_MIGRATION },
+  { rebuild: true, sql: MCP_AUDIT_MIGRATION },
 ];
 const SQLITE_COMPANIONS = ['', '-wal', '-shm', '-journal'] as const;
 export const managedBackupPaths = (path: string): string[] =>
@@ -2102,6 +2103,7 @@ export function openStore(options: StoreOptions): Store {
           connections.offer({ botId: str(work, 'bot_id'), workId: claim.workId, attemptId: claim.attemptId }, outcome.reply.connection.service);
         }
         if (reportOf !== null) return { kind: 'recorded', state: tools.endReport(reportOf, 'done') };
+        tools.reportInlineReads(claim.attemptId);
         const deliverable = outcome.reply.deliverable;
         if (deliverable) {
           insertVersion({ workId: claim.workId, title: deliverable.title, body: deliverable.body, source: 'result', restoredFrom: null, attemptId: claim.attemptId });

@@ -1,4 +1,5 @@
 import { Composio, ComposioToolInputRequiredError, ComposioRequestCancelledError, SessionPreset, type ToolRouterSession, type ConnectionRequestState } from '@composio/core';
+import { classifyToolAction } from './approval-policy.js';
 import { schemaSha256, type AccountFacts, type Pin, type RawToolFacts, type SendResult } from './tool-ledger.js';
 import { ACCOUNT_STATUSES, type ServiceOption } from './tools-protocol.js';
 
@@ -17,8 +18,11 @@ export type Provider = {
   account(accountId: string, toolkit: string): Promise<AccountFacts | null>;
   /** The raw catalogue of a session pinned to this account, optionally limited to some actions. */
   toolsFor(toolkit: string, accountId: string, only?: readonly string[]): Promise<RawToolFacts[]>;
-  /** Sends one approved action once. It never retries and never falls back to another execution path. */
-  send(pin: Pin, args: Record<string, unknown>): Promise<SendResult>;
+  /**
+   * Sends one approved action once. It never retries and never falls back to another execution path.
+   * `requireReadOnly`: a rule approved it as a read, so the session that executes must still describe a read.
+   */
+  send(pin: Pin, args: Record<string, unknown>, options?: { requireReadOnly?: boolean }): Promise<SendResult>;
 };
 
 type Sdk = InstanceType<typeof Composio>;
@@ -171,7 +175,7 @@ export function createComposioProvider(options: {
     async toolsFor(toolkit, accountId, only) {
       return guarded(async signal => rawTools((await pinnedSession(toolkit, accountId, only, signal)).sessionId, signal));
     },
-    async send(pin, args) {
+    async send(pin, args, options) {
       let session: SessionPort;
       let tools: RawToolFacts[];
       try {
@@ -186,6 +190,7 @@ export function createComposioProvider(options: {
       if (!tool || tool.toolkit !== pin.toolkit) return { kind: 'not_sent', reason: 'tool_absent' };
       if (!tool.version) return { kind: 'not_sent', reason: 'version_missing' };
       if (tool.version !== pin.version || schemaSha256(tool.inputSchema) !== pin.schemaSha256) return { kind: 'not_sent', reason: 'schema_changed' };
+      if (options?.requireReadOnly && classifyToolAction(tool.slug, tool.description, tool.tags) !== 'read') return { kind: 'not_sent', reason: 'schema_changed' };
       try {
         const result = await within(executeTimeout, signal => session.execute(pin.toolSlug, args, { account: pin.accountId }, { signal }));
         return { kind: result.resultType, data: result.data, error: result.error, logId: result.logId };

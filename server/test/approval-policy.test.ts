@@ -110,7 +110,7 @@ test('SQLite refuses a rule for anything but a read, a scope that does not match
   }
 });
 
-test('a database at version 14 migrates to 15 and keeps its rights; a reopen changes nothing', () => {
+test('a database at version 14 migrates to the current version and keeps its rights; a reopen changes nothing', () => {
   const path = tempPath();
   const seeded = openStore({ path, mascots, serviceTools: true });
   assert.equal(seeded.tools.apply({ type: 'tools.grant', requestId: rid(), botId: 'nova', accountId: ACCOUNT_A.id, toolSlugs: ['GMAIL_FETCH_EMAILS'] }, { account: ACCOUNT_A, tools: [FETCH_EMAILS] }).ok, true);
@@ -129,7 +129,7 @@ test('a database at version 14 migrates to 15 and keeps its rights; a reopen cha
     }
     const db = new DatabaseSync(path, { readOnly: true });
     try {
-      assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, 15);
+      assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, 16);
     } finally {
       db.close();
     }

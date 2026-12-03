@@ -1,3 +1,4 @@
+import { classifyToolAction } from '../../src/approval-policy.js';
 import { ProviderError, type Provider, type ProviderErrorCategory } from '../../src/composio.js';
 import { schemaSha256, type AccountFacts, type Pin, type RawToolFacts, type SendResult } from '../../src/tool-ledger.js';
 import type { ServiceOption } from '../../src/tools-protocol.js';
@@ -41,6 +42,8 @@ export type FakeProvider = Provider & {
   accounts: Map<string, AccountFacts>;
   /** The provider's current catalogue. Tests change it to simulate a new version or schema. */
   tools: RawToolFacts[];
+  /** The catalogue of the session that executes, when it differs from the one every read sees. */
+  sendTools: RawToolFacts[] | null;
   /** Actions that really reached the provider's execute call. */
   sent: { pin: Pin; args: Record<string, unknown> }[];
   services: ServiceOption[];
@@ -64,6 +67,7 @@ export function createFakeProvider(): FakeProvider {
     started: 0,
     gate: null,
     tools: [SEND_EMAIL, FETCH_EMAILS, UNVERSIONED, META_TOOL, SEND_MESSAGE],
+    sendTools: null,
     sent: [],
     failing: null,
     outcome: null,
@@ -92,12 +96,13 @@ export function createFakeProvider(): FakeProvider {
       if (!provider.accounts.has(accountId)) throw new ProviderError('not_found');
       return provider.tools.filter(tool => tool.toolkit === toolkit && (!only || only.includes(tool.slug)));
     },
-    async send(pin, args) {
+    async send(pin, args, options) {
       if (provider.failing) return { kind: 'not_sent', reason: 'session' };
-      const tool = provider.tools.find(candidate => candidate.slug === pin.toolSlug && candidate.toolkit === pin.toolkit);
+      const tool = (provider.sendTools ?? provider.tools).find(candidate => candidate.slug === pin.toolSlug && candidate.toolkit === pin.toolkit);
       if (!tool) return { kind: 'not_sent', reason: 'tool_absent' };
       if (!tool.version) return { kind: 'not_sent', reason: 'version_missing' };
       if (tool.version !== pin.version || schemaSha256(tool.inputSchema) !== pin.schemaSha256) return { kind: 'not_sent', reason: 'schema_changed' };
+      if (options?.requireReadOnly && classifyToolAction(tool.slug, tool.description, tool.tags) !== 'read') return { kind: 'not_sent', reason: 'schema_changed' };
       provider.sent.push({ pin, args });
       if (provider.outcome) return provider.outcome(pin, args);
       const marker = String(args.subject ?? args.text ?? '');

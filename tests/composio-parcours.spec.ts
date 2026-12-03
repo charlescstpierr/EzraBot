@@ -20,7 +20,11 @@ async function pcView(request: APIRequestContext): Promise<PcView> {
 }
 
 /** Connects a synthetic account and grants one action through the real PC routes, for tests that start after the setup. */
-async function grantByRoutes(request: APIRequestContext, botId: string) {
+async function grantByRoutes(
+  request: APIRequestContext,
+  botId: string,
+  toolSlug = "GMAIL_SEND_EMAIL",
+) {
   const link: ToolsReplyOf<"link"> = await (
     await request.post(`${TOOLS}/api/tools/link`, {
       headers: HEADERS,
@@ -42,7 +46,7 @@ async function grantByRoutes(request: APIRequestContext, botId: string) {
       requestId: crypto.randomUUID(),
       botId,
       accountId: account?.id,
-      toolSlugs: ["GMAIL_SEND_EMAIL"],
+      toolSlugs: [toolSlug],
     },
   });
   expect(granted.status()).toBe(200);
@@ -289,6 +293,63 @@ test("un résultat inconnu reste visible et n’offre aucun nouvel envoi ; un co
     second.getByRole("button", { name: "Relancer le compte rendu" }),
   ).toHaveCount(0);
   expect(await executions()).toEqual(["unknown", "completed"]);
+});
+
+test("une lecture approuvée par règle dont le tour échoue reste visible sous la demande, sans compte rendu", async ({
+  page,
+  request,
+}) => {
+  await grantByRoutes(request, "pixel", "GMAIL_FETCH_EMAILS");
+  const created = await request.post(`${TOOLS}/api/tools/rules`, {
+    headers: HEADERS,
+    data: {
+      scope: "conversation",
+      botId: "pixel",
+      toolkit: "gmail",
+      toolSlug: "GMAIL_FETCH_EMAILS",
+    },
+  });
+  expect(created.status()).toBe(200);
+  const ruleId: string = (await created.json()).rule.id;
+  try {
+    await openThread(page, "Pixel");
+    await sendMessage(page, "Cherche les relevés puis échoue");
+    const read = page.getByRole("region", {
+      name: "Action proposée GMAIL_FETCH_EMAILS",
+    });
+    await expect(read).toBeVisible();
+    await expect(read).toContainText("Résultat reçu du service");
+    const proposal = (await pcView(request)).tools.proposals.find(
+      (candidate) =>
+        candidate.botId === "pixel" &&
+        candidate.toolSlug === "GMAIL_FETCH_EMAILS",
+    );
+    expect([proposal?.execution?.state, proposal?.execution?.report]).toEqual([
+      "completed",
+      "none",
+    ]);
+    await page.screenshot({
+      path: `${EVIDENCE}/apres-lecture-tour-echoue.png`,
+      fullPage: true,
+    });
+  } finally {
+    await request.post(`${TOOLS}/api/tools/rules/revoke`, {
+      headers: HEADERS,
+      data: { ruleId },
+    });
+    const grant = (await pcView(request)).tools.grants.pixel?.find(
+      (candidate) => candidate.toolSlug === "GMAIL_FETCH_EMAILS",
+    );
+    await request.post(`${TOOLS}/api/tools/commands`, {
+      headers: HEADERS,
+      data: {
+        type: "tools.revoke",
+        requestId: crypto.randomUUID(),
+        botId: "pixel",
+        grantId: grant?.id,
+      },
+    });
+  }
 });
 
 test("un envoi vers les services garde sa commande exacte après un rechargement, et le choix décoché garde la voie des documents", async ({
