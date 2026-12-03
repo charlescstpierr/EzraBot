@@ -14,7 +14,7 @@ import { childEnv } from '../src/child-env.js';
 import { loadMascots, type EngineOutcome } from '../src/domain.js';
 import { createCodexEngine, type Engine, type RunInput } from '../src/engine.js';
 import { EventIngressConfigError, createEventIngress, takeEventIngressConfig, verifyDelivery, type VerifiedDelivery } from '../src/event-ingress.js';
-import { composeEventRequest } from '../src/events.js';
+import { RECEIPT_KEEP_DAYS, composeEventRequest } from '../src/events.js';
 import type { CommandOf, DispatchOutcome, EngineStatus, SubscriptionView } from '../src/protocol.js';
 import { openStore, type Store } from '../src/store.js';
 import { createActionDesk } from '../src/tool-desk.js';
@@ -311,7 +311,7 @@ test('a failure before commit leaves no request, origin, work or receipt, and th
   }
 });
 
-test('at 10 000 kept identities a new id gets 503 and leaves no row, while every stored id still resolves', async () => {
+test('at 10 000 identities younger than the keep period a new id gets 503 and leaves no row, while every stored id still resolves', async () => {
   const s = space();
   account(s.store);
   const subscriptionId = subscribe(s.store);
@@ -321,8 +321,9 @@ test('at 10 000 kept identities a new id gets 503 and leaves no row, while every
   const db = new DatabaseSync(s.path);
   db.exec('BEGIN');
   const insert = db.prepare(`INSERT INTO event_receipts(transport, webhook_id, subscription_id, revision, body_sha256, received_at, outcome, reason)
-    VALUES (?, ?, ?, 2, 'aa', '2026-01-01T00:00:00.000Z', 'refused', 'per_day')`);
-  for (let i = 1; i < 10_000; i += 1) insert.run(TRANSPORT, `msg_rempli_${i}`, subscriptionId);
+    VALUES (?, ?, ?, 2, 'aa', ?, 'refused', 'per_day')`);
+  const recent = new Date(Date.now() - (RECEIPT_KEEP_DAYS - 1) * 86_400_000).toISOString();
+  for (let i = 1; i < 10_000; i += 1) insert.run(TRANSPORT, `msg_rempli_${i}`, subscriptionId, recent);
   db.exec('COMMIT');
   db.close();
   const store = space({ path: s.path }).store;
@@ -339,6 +340,46 @@ test('at 10 000 kept identities a new id gets 503 and leaves no row, while every
     store.close();
   }
   assert.deepEqual(rows(s.path, 'SELECT COUNT(*) AS n FROM event_receipts'), [{ n: 10_000 }]);
+});
+
+test('a full registry evicts the oldest settled receipt past the keep period, never one of an open work, and refuses when none can go', () => {
+  const s = space();
+  account(s.store);
+  const subscriptionId = subscribe(s.store, { perDay: 50 });
+  const open = delivered(s.store);
+  admitted(s.store, { id: open.webhookId });
+  s.store.close();
+  const db = new DatabaseSync(s.path);
+  db.exec('BEGIN');
+  const frozen = db.prepare(`SELECT sql FROM sqlite_master WHERE name = 'event_receipts_frozen'`).get()?.sql;
+  assert.equal(typeof frozen, 'string');
+  db.exec('DROP TRIGGER event_receipts_frozen');
+  db.prepare(`UPDATE event_receipts SET received_at = '2025-01-01T00:00:00.000Z' WHERE webhook_id = ?`).run(open.webhookId);
+  db.exec(String(frozen));
+  const insert = db.prepare(`INSERT INTO event_receipts(transport, webhook_id, subscription_id, revision, body_sha256, received_at, outcome, reason)
+    VALUES (?, ?, ?, 2, 'aa', ?, 'refused', 'per_day')`);
+  insert.run(TRANSPORT, 'msg_ancien_2', subscriptionId, '2026-01-02T00:00:00.000Z');
+  insert.run(TRANSPORT, 'msg_ancien_1', subscriptionId, '2026-01-01T00:00:00.000Z');
+  const inside = new Date(Date.now() - (RECEIPT_KEEP_DAYS - 1) * 86_400_000).toISOString();
+  for (let i = 3; i < 10_000; i += 1) insert.run(TRANSPORT, `msg_recent_${i}`, subscriptionId, inside);
+  db.exec('COMMIT');
+  assert.throws(() => db.exec(`DELETE FROM event_receipts WHERE webhook_id = '${open.webhookId}'`), /kept while its work is open/);
+  db.close();
+  const kept = (id: string) => rows(s.path, `SELECT COUNT(*) AS n FROM event_receipts WHERE webhook_id = '${id}'`)[0]?.n;
+  const opened = <T>(body: (store: Store) => T): T => {
+    const store = space({ path: s.path }).store;
+    try { return body(store); } finally { store.close(); }
+  };
+  opened(store => admitted(store));
+  assert.deepEqual([kept('msg_ancien_1'), kept('msg_ancien_2'), kept(open.webhookId)], [0, 1, 1], 'the oldest settled receipt went first');
+  opened(store => admitted(store));
+  assert.deepEqual([kept('msg_ancien_2'), kept(open.webhookId)], [0, 1]);
+  opened(store => {
+    assert.equal(store.receiveEvent(delivered(store)).status, 'unavailable', 'only receipts of an open work or inside the keep period remain');
+    assert.equal(store.receiveEvent(delivered(store, { id: open.webhookId })).status, 'duplicate', 'the open work still deduplicates');
+    const events = store.view().events;
+    assert.deepEqual([events.receipts, events.unavailable.n, eventWorks(store).length], [10_000, 1, 3]);
+  });
 });
 
 test('a known subscription refuses durably, answers 200 and creates no work: state, account, trigger type, daily quota and backlog', () => {

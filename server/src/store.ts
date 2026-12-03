@@ -80,7 +80,7 @@ import { AdmitSchema, ORIGIN_KINDS, occurrenceOf, type AdmissionPolicy, type Aut
 import { createMemoryLedger, type Candidate, type MemoryLedger, type RecallOutcome, type RecallPlan } from './memory-ledger.js';
 import { MEMORY_MIGRATION, MEMORY_PURGE_ORDER } from './memory-schema.js';
 import { ROUTINE_MIGRATION, ROUTINE_PURGE_ORDER, createRoutines, type MissionOrigin } from './routines.js';
-import { EVENT_MIGRATION, createEvents, type ReceiveOutcome } from './events.js';
+import { EVENT_MIGRATION, EVENT_ROTATION_MIGRATION, createEvents, type ReceiveOutcome } from './events.js';
 import type { VerifiedDelivery } from './event-ingress.js';
 
 export type Claim = {
@@ -668,6 +668,7 @@ CREATE TRIGGER works_admitted BEFORE INSERT ON works
   { sql: CHAT_CONCURRENCY_MIGRATION },
   { sql: APPROVAL_POLICY_MIGRATION },
   { rebuild: true, sql: MCP_AUDIT_MIGRATION },
+  { sql: EVENT_ROTATION_MIGRATION },
 ];
 const SQLITE_COMPANIONS = ['', '-wal', '-shm', '-journal'] as const;
 export const managedBackupPaths = (path: string): string[] =>

@@ -129,7 +129,7 @@ test('a database at version 14 migrates to the current version and keeps its rig
     }
     const db = new DatabaseSync(path, { readOnly: true });
     try {
-      assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, 16);
+      assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, 17);
     } finally {
       db.close();
     }
