@@ -6,6 +6,8 @@ import { STANDARD_SPEED } from './protocol.js';
 import type { ComposedTurn } from './context.js';
 import type { Departure } from './admission.js';
 import { childEnv } from './child-env.js';
+import { McpServersEnabled, mcpMaskArgs, requireMasked } from './codex-mcp.js';
+import { census, reap, type Census, type Liveness } from './process-tree.js';
 import {
   ENGINE_ERRORS,
   engineFailure,
@@ -43,6 +45,7 @@ export type EngineOptions = {
   interruptGraceMs?: number;
   /** Lets this instance register server-owned tools on a thread. Codex needs its experimental API for that, so only this instance turns it on. */
   dynamicTools?: true;
+  procRoot?: string;
 };
 
 export type ToolSpec = { name: string; description: string; inputSchema: Record<string, unknown> };
@@ -190,13 +193,19 @@ class Connection {
   listener: Listener | null = null;
   readonly spawned: Promise<void>;
   readonly exited: Promise<void>;
+  /** Codex itself ended. Its stdio can stay open longer: a process it started may still hold them. */
+  private readonly stopped: Promise<void>;
+  private readonly procRoot: string;
+  private ending: Promise<Liveness> | null = null;
 
-  constructor(options: EngineOptions, private readonly observe: (method: string, params: unknown) => void) {
+  constructor(options: EngineOptions, private readonly observe: (method: string, params: unknown) => void, masked: readonly string[]) {
+    this.procRoot = options.procRoot ?? '/proc';
     const args = [
       ...(options.args ?? []),
       'app-server', '--listen', 'stdio://',
       ...DISABLED_FEATURES.flatMap(feature => ['--disable', feature]),
       ...CODEX_CONFIG_ARGS,
+      ...mcpMaskArgs(masked),
       ...(options.dynamicTools ? ['-c', `features.code_mode={enabled=false,direct_only_tool_namespaces=["${SERVICE_TOOL_NAMESPACE}"]}`] : []),
     ];
     this.child = spawn(options.command, args, { cwd: options.workDir, stdio: ['pipe', 'pipe', 'pipe'], env: childEnv(process.env) });
@@ -210,6 +219,10 @@ class Connection {
       });
     });
     this.spawned.catch(() => {});
+    this.stopped = new Promise(resolve => {
+      this.child.once('exit', () => resolve());
+      this.child.once('close', () => resolve());
+    });
     this.exited = new Promise(resolve => {
       this.child.once('close', () => {
         this.alive = false;
@@ -289,13 +302,27 @@ class Connection {
     this.send({ method, params });
   }
 
-  async kill(): Promise<void> {
-    if (!this.alive) return;
+  /** Ends Codex and every process it started. `gone` only when each process seen under it is confirmed ended. */
+  kill(): Promise<Liveness> {
+    this.ending ??= this.end();
+    return this.ending;
+  }
+
+  private async end(): Promise<Liveness> {
+    if (!this.alive) return 'unknown';
+    const seen: Census = this.child.pid === undefined ? { kind: 'seen', procs: [] } : census(this.child.pid, this.procRoot);
     this.child.stdin.end();
     this.child.kill('SIGTERM');
     const timer = setTimeout(() => this.child.kill('SIGKILL'), 2000);
+    const { verdict } = await reap([seen], this.procRoot);
+    await this.stopped;
+    // A process Codex started can hold its stdio open; closing our ends lets `close` fire now.
+    this.child.stdin.destroy();
+    this.child.stdout.destroy();
+    this.child.stderr.destroy();
     await this.exited;
     clearTimeout(timer);
+    return verdict;
   }
 }
 
@@ -347,6 +374,7 @@ export function createCodexEngine(options: EngineOptions): Engine {
   let starting: Promise<{ connection: Connection; models: CatalogModel[] }> | null = null;
   let models: CatalogModel[] = [];
   let active = false;
+  let masked: readonly string[] = [];
   const usageListeners = new Set<(observation: UsageObservation) => void>();
   /**
    * Usage received while a `turn/start` waits for its answer. One read can carry that answer and the usage after it,
@@ -375,7 +403,21 @@ export function createCodexEngine(options: EngineOptions): Engine {
   };
 
   async function start(): Promise<{ connection: Connection; models: CatalogModel[] }> {
-    const conn = new Connection(options, observe);
+    try {
+      return await open();
+    } catch (error) {
+      if (!(error instanceof McpServersEnabled)) throw error;
+      masked = error.names;
+    }
+    try {
+      return await open();
+    } catch (error) {
+      throw error instanceof McpServersEnabled ? new StartFailure('unsafe_config') : error;
+    }
+  }
+
+  async function open(): Promise<{ connection: Connection; models: CatalogModel[] }> {
+    const conn = new Connection(options, observe, masked);
     try {
       await conn.spawned;
       await conn.request('initialize', {
@@ -383,7 +425,9 @@ export function createCodexEngine(options: EngineOptions): Engine {
         capabilities: { experimentalApi: options.dynamicTools === true },
       }, requestTimeout);
       conn.notify('initialized', {});
-      if (!checkConfig(await conn.request('config/read', { includeLayers: false }, requestTimeout))) throw new StartFailure('unsafe_config');
+      const config = await conn.request('config/read', { includeLayers: false }, requestTimeout);
+      requireMasked(config, masked);
+      if (!checkConfig(config)) throw new StartFailure('unsafe_config');
       const account = AccountSchema.safeParse(await conn.request('account/read', { refreshToken: false }, requestTimeout));
       if (!account.success || account.data.account?.type !== 'chatgpt') throw new StartFailure('not_chatgpt');
       const listed: CatalogModel[] = [];
@@ -407,8 +451,9 @@ export function createCodexEngine(options: EngineOptions): Engine {
       }
       return { connection: conn, models: listed };
     } catch (error) {
-      await conn.kill();
-      if (error instanceof StartFailure) throw error;
+      const left = await conn.kill();
+      if (error instanceof McpServersEnabled && left !== 'gone') throw new StartFailure('unsafe_config');
+      if (error instanceof StartFailure || error instanceof McpServersEnabled) throw error;
       throw new StartFailure('codex_start_failed');
     }
   }

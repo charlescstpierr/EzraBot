@@ -4,7 +4,7 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadMascots } from './domain.js';
 import { createCodexEngine } from './engine.js';
-import { ConcurrencyConfigError, chatConcurrency, codexSlots, createEnginePool } from './engine-pool.js';
+import { ChatEngineConfigError, ConcurrencyConfigError, chatConcurrency, chatEngineKind, chatEngineSlots, createEnginePool } from './engine-pool.js';
 import { createLiveHub } from './live.js';
 import { createHttpServer } from './http.js';
 import { openStore, StoreLockedError, type Store } from './store.js';
@@ -68,6 +68,14 @@ const chatCapacity = (() => {
     throw error;
   }
 })();
+const chatEngine = (() => {
+  try {
+    return chatEngineKind(process.env.MINO_CHAT_ENGINE);
+  } catch (error) {
+    if (error instanceof ChatEngineConfigError) fail(error.message);
+    throw error;
+  }
+})();
 const dataDir = resolve(process.env.MINO_DATA_DIR ?? join(root, 'data'));
 const workDir = join(dataDir, 'codex-cwd');
 mkdirSync(workDir, { recursive: true });
@@ -114,7 +122,10 @@ const agentEngine = createAgentEngine({ command: engineOptions.command, tmpDir: 
 const agentWorker = createAgentWorker({ missions, engine: agentEngine, log, onFatal: () => fail('Le registre des missions a échoué. Mino est arrêté; redémarrez-le pour reprendre depuis les données enregistrées.') });
 const agents = createAgentRoutes({ missions, worker: agentWorker, engine: agentEngine,
   coordination: { bot: botId => store.leadCandidate(botId), origin: messageId => store.missionOrigin(messageId) } });
-const engine = createEnginePool(codexSlots({ ...engineOptions, ...(providerKey ? { dynamicTools: true as const } : {}) }, chatCapacity));
+const engine = createEnginePool(chatEngineSlots(chatEngine, {
+  codex: { ...engineOptions, ...(providerKey ? { dynamicTools: true as const } : {}) },
+  claude: { command: process.env.MINO_CLAUDE_BIN ?? 'claude', workDir },
+}, chatCapacity));
 const live = createLiveHub({ rev: store.rev });
 store.onChange(() => live.publishRev(store.rev));
 const docEngine = createCodexEngine(engineOptions);
@@ -180,7 +191,7 @@ let routineClock: NodeJS.Timeout | undefined;
 
 server.on('error', error => fail(`Le serveur n’a pas pu démarrer sur 127.0.0.1:${port} (${'code' in error ? String(error.code) : 'erreur'}).`));
 server.listen(port, '127.0.0.1', () => {
-  log({ event: 'ready', url: `http://127.0.0.1:${port}`, dataDir, chatCapacity });
+  log({ event: 'ready', url: `http://127.0.0.1:${port}`, dataDir, chatCapacity, chatEngine });
   void engine.catalog().then(status => log({ event: 'engine', state: status.state }));
   worker.kick();
   agentWorker.kick();

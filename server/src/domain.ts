@@ -89,6 +89,8 @@ export function resolveChoice(models: readonly CatalogModel[], choice: BotChoice
 export const ENGINE_ERRORS = {
   codex_missing: 'Codex est introuvable sur cet ordinateur. Installez Codex ou indiquez son chemin avec MINO_CODEX_BIN.',
   codex_start_failed: 'Codex n’a pas pu démarrer. Vérifiez que la commande codex fonctionne dans un terminal.',
+  claude_missing: 'Claude Code est introuvable sur cet ordinateur. Installez-le ou indiquez son chemin avec MINO_CLAUDE_BIN.',
+  claude_start_failed: 'Claude Code n’a pas pu démarrer. Vérifiez que la commande claude fonctionne dans un terminal.',
   unsafe_config: 'Codex n’a pas confirmé que ses outils sont désactivés. Mino refuse de lancer l’appel.',
   not_chatgpt: 'Codex n’est pas connecté avec un compte ChatGPT. Lancez « codex login » avec ChatGPT ; Mino n’utilise pas de clé API.',
   choice_unavailable: 'Le réglage de modèle de ce bot n’est pas proposé par Codex.',
