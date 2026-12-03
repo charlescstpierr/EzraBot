@@ -1,7 +1,8 @@
-import { spawn } from 'node:child_process';
+import { spawn, type ChildProcessByStdio } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { readFileSync, realpathSync } from 'node:fs';
 import { join, resolve, sep } from 'node:path';
+import type { Readable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { AGENT_LIMITS } from './agent-protocol.js';
 import type { AgentSandbox, ExecInput, ExecOutcome } from './agent-engine.js';
@@ -71,27 +72,40 @@ export type PodmanResult = { exitCode: number | null; stdout: string; stderr: st
 /** `kill` and `timeoutMs` end the Podman client with SIGKILL; the exit code is then null. */
 export type Podman = (args: string[], options?: { kill?: AbortSignal; timeoutMs?: number }) => Promise<PodmanResult>;
 
-export const runPodman: Podman = (args, options = {}) => new Promise(resolve => {
-  const child = spawn('podman', args, { stdio: ['ignore', 'pipe', 'pipe'], env: childEnv(process.env) });
-  const out = { stdout: '', stderr: '' };
-  const take = (key: keyof typeof out) => (chunk: Buffer) => { if (out[key].length < OUTPUT_CAP) out[key] += chunk.toString('utf8').slice(0, OUTPUT_CAP - out[key].length); };
-  child.stdout.on('data', take('stdout'));
-  child.stderr.on('data', take('stderr'));
-  const kill = () => child.kill('SIGKILL');
-  const timer = options.timeoutMs === undefined ? null : setTimeout(kill, options.timeoutMs);
-  options.kill?.addEventListener('abort', kill, { once: true });
-  if (options.kill?.aborted) kill();
-  let settled = false;
-  const settle = (exitCode: number | null, error?: Error) => {
-    if (settled) return;
-    settled = true;
-    if (timer) clearTimeout(timer);
-    options.kill?.removeEventListener('abort', kill);
-    resolve({ exitCode, stdout: out.stdout, stderr: error ? `${out.stderr}${error.message}` : out.stderr });
-  };
-  child.on('error', error => settle(null, error));
-  child.on('close', code => settle(code));
-});
+/** Starts the Podman client; a seam for tests. */
+export type StartPodman = (args: string[]) => ChildProcessByStdio<null, Readable, Readable>;
+
+/** Settles only once the client has closed, or failed to start: a failed SIGKILL (EPERM) leaves it unsettled, so the caller never takes a live client for an ended one. */
+export function podmanClient(start: StartPodman): Podman {
+  return (args, options = {}) => new Promise(resolve => {
+    const child = start(args);
+    const out = { stdout: '', stderr: '' };
+    const take = (key: keyof typeof out) => (chunk: Buffer) => { if (out[key].length < OUTPUT_CAP) out[key] += chunk.toString('utf8').slice(0, OUTPUT_CAP - out[key].length); };
+    child.stdout.on('data', take('stdout'));
+    child.stderr.on('data', take('stderr'));
+    const errors: string[] = [];
+    const kill = () => { try { child.kill('SIGKILL'); } catch (error) { errors.push(String(error)); } };
+    const timer = options.timeoutMs === undefined ? null : setTimeout(kill, options.timeoutMs);
+    options.kill?.addEventListener('abort', kill, { once: true });
+    if (options.kill?.aborted) kill();
+    let settled = false;
+    const settle = (exitCode: number | null) => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      options.kill?.removeEventListener('abort', kill);
+      resolve({ exitCode, stdout: out.stdout, stderr: `${out.stderr}${errors.join('\n')}` });
+    };
+    child.on('error', error => {
+      errors.push(error.message);
+      // Without a pid the client never started, so no `close` follows; with one, only `close` proves it ended.
+      if (child.pid === undefined) settle(null);
+    });
+    child.on('close', code => settle(code));
+  });
+}
+
+export const runPodman: Podman = podmanClient(args => spawn('podman', args, { stdio: ['ignore', 'pipe', 'pipe'], env: childEnv(process.env) }));
 
 export type PodmanSandboxOptions = {
   image: string;

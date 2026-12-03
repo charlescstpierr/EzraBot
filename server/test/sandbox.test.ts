@@ -1,16 +1,18 @@
 import { mkdtempSync } from './fixtures/temp.js';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, type ChildProcessByStdio } from 'node:child_process';
+import { EventEmitter } from 'node:events';
 import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import type { Readable } from 'node:stream';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import type { ExecInput, ExecOutcome } from '../src/agent-engine.js';
 import { createAgentEngine } from '../src/agent-engine.js';
 import { createAgentWorker } from '../src/agent-worker.js';
 import { openMissions } from '../src/missions.js';
-import { createPodmanSandbox, freezeFile, podmanArgs, sandboxInstanceId, type Podman, type PodmanResult, type SandboxRuntime, type SandboxStatus } from '../src/sandbox.js';
+import { createPodmanSandbox, freezeFile, podmanClient, podmanArgs, sandboxInstanceId, type Podman, type PodmanResult, type SandboxRuntime, type SandboxStatus } from '../src/sandbox.js';
 import { admissionIn } from './fixtures/admission.js';
 
 const ok = (stdout = ''): PodmanResult => ({ exitCode: 0, stdout, stderr: '' });
@@ -160,6 +162,41 @@ test('a stop is unknown, never cancelled, while the Podman client that starts th
   assert.equal(outcome.kind, 'unknown', JSON.stringify(outcome));
   assert.match(outcome.kind === 'unknown' ? outcome.message : '', /client Podman/);
   assert.ok(calls.some(call => call[0] === 'killed'), 'the client was sent SIGKILL');
+});
+
+/** A child process stand-in: `run` stays alive and its SIGKILL fails with EPERM; every other verb closes with its code. */
+function fakeClient(args: string[], kills: string[]): ChildProcessByStdio<null, Readable, Readable> {
+  const child = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr: new EventEmitter(), pid: 4242 as number | undefined, kill: (signal: string) => {
+    kills.push(signal);
+    queueMicrotask(() => child.emit('error', Object.assign(new Error('kill EPERM'), { code: 'EPERM', syscall: 'kill' })));
+    return false;
+  } });
+  const [verb] = args;
+  if (verb === 'missing') { child.pid = undefined; queueMicrotask(() => child.emit('error', Object.assign(new Error('spawn podman ENOENT'), { code: 'ENOENT' }))); }
+  else if (verb !== 'run') {
+    queueMicrotask(() => {
+      if (verb === 'info') child.stdout.emit('data', Buffer.from('true\n'));
+      child.emit('close', verb === 'container' ? 1 : 0);
+    });
+  }
+  return child as unknown as ChildProcessByStdio<null, Readable, Readable>;
+}
+
+test('a stop is unknown, never cancelled, when SIGKILL of the Podman client fails (EPERM) and the client never closes', async () => {
+  const kills: string[] = [];
+  const runs: string[][] = [];
+  const podman = podmanClient(args => { if (args[0] === 'run') runs.push(args); return fakeClient(args, kills); });
+  const sandbox = createPodmanSandbox({ image: 'alpine:3', instanceId: 'unit', podman, stopGraceMs: 20 });
+  const stop = new AbortController();
+  const pending = sandbox.exec(input(workspace(), { signal: stop.signal }));
+  while (runs.length === 0) await Promise.race([pending, new Promise(resolve => setTimeout(resolve, 5))]).then(done => assert.equal(done, undefined, `exec ended before run: ${JSON.stringify(done)}`));
+  stop.abort();
+  const outcome = await pending;
+  assert.equal(outcome.kind, 'unknown', JSON.stringify(outcome));
+  assert.deepEqual(kills, ['SIGKILL']);
+  const spawnFailure = await podman(['missing']);
+  assert.equal(spawnFailure.exitCode, null, 'a client that never started still settles');
+  assert.match(spawnFailure.stderr, /ENOENT/);
 });
 
 test('a command past its time limit exits 124 once its container is removed', async () => {
