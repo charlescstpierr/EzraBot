@@ -251,6 +251,34 @@ test('an MCP read takes one admission permit and leaves one append-only audit ro
   }, { policy: { ...DEFAULT_POLICY, budgets: { ...DEFAULT_POLICY.budgets, composio: { callsPerDay: 0 } } } });
 });
 
+test('an MCP read cut off by close() after its tools/call left still has its audit row', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'mino-tool-loop-close-'));
+  const log = join(dir, 'mcp.log');
+  const pids = join(dir, 'pids');
+  const lines = (file: string) => (existsSync(file) ? readFileSync(file, 'utf8').split('\n').filter(Boolean) : []);
+  const mcp = createMcpHub([{ id: 'fake', command: process.execPath, args: [fixture, 'hang'], env: { MINO_TEST_MCP_LOG: log, MINO_TEST_MCP_PIDS: pids } }], { clientVersion: 'test', killGraceMs: 200 });
+  await mcp.start();
+  const app = await start({ scenario: 'tool-loop', mcp });
+  try {
+    await app.say('Bonjour');
+    const workId = workOf(await app.until(v => Boolean(workOf(v, 'Bonjour')?.workId), 'the request'), 'Bonjour')?.workId ?? '';
+    const tools = app.desk.forClaim(claimFor(workId));
+    assert(tools);
+    const pending = tools.call({ callId: 'c_close', tool: 'mcp__fake__read_note', arguments: { id: 'n1' } }, new AbortController().signal);
+    for (let i = 0; i < 300 && !lines(pids).length; i += 1) await new Promise(r => setTimeout(r, 10));
+    assert(lines(log).includes('tools/call read_note'), 'the call reached the MCP server');
+    await app.desk.close();
+    await mcp.close();
+    assert.equal((await pending).success, false);
+  } finally {
+    await app.stop();
+    await mcp.close();
+  }
+  assert.deepEqual(rows(app.path, `SELECT state FROM reservations WHERE capability = 'mcp.read'`), [{ state: 'unknown' }], 'the call left with no trustworthy answer');
+  assert.deepEqual(rows(app.path, 'SELECT toolkit, tool_slug, action_class, decision, actor FROM tool_audit_log'),
+    [{ toolkit: 'mcp:fake', tool_slug: 'read_note', action_class: 'read', decision: 'approved_rule', actor: 'mcp-policy' }], 'a dispatched read always leaves its audit row');
+});
+
 for (const [way, marker] of [['failed', 'puis échoue'], ['cancelled', 'puis attends']] as const) {
   test(`an inline read whose turn ends ${way} without a reply stays visible and is never marked as reported`, async () => {
     await withLoop(async (app) => {

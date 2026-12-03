@@ -371,7 +371,7 @@ export function createActionDesk(options: {
   }
 
   /**
-   * An MCP read takes one admission permit of its own before anything is sent, and leaves one audit row.
+   * An MCP read takes one admission permit of its own before anything is sent, and leaves one audit row, written before the call leaves.
    * A permit never used is released; one used is settled, or stays unknown when no trustworthy answer came back.
    */
   async function readMcp(claim: Claim, tool: McpTool, call: ToolCall, signal: AbortSignal | undefined, hub: Pick<McpHub, 'call'>): Promise<ToolReply> {
@@ -384,12 +384,16 @@ export function createActionDesk(options: {
       return { success: false, text: `Lecture refusée : ${reserved.message}` };
     }
     return tracked(async () => {
-      const outcome = await hub.call(call.tool, call.arguments, signal, () => store.admission.depart(MCP_READ, target));
+      // The audit row is written as the permit departs, before tools/call leaves: a call cut off later still has it.
+      const outcome = await hub.call(call.tool, call.arguments, signal, () => {
+        const departure = store.admission.depart(MCP_READ, target);
+        if (departure.ok) audit('approved_rule', 'read', 'Lecture MCP vérifiée, envoyée dans son tour.');
+        return departure;
+      });
       log({ event: 'tools', action: 'mcp.read', ok: outcome.reply.success, code: outcome.kind });
       if (closed) return outcome.reply;
       store.admission.settle(MCP_READ, target, outcome.kind === 'unknown' ? 'unknown' : 'ended');
       if (outcome.kind === 'refused') audit('blocked_policy', outcome.actionClass, outcome.reply.text);
-      else if (outcome.kind !== 'unsent') audit('approved_rule', 'read', 'Lecture MCP vérifiée, envoyée dans son tour.');
       return outcome.reply;
     });
   }
