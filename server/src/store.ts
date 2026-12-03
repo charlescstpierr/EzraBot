@@ -765,6 +765,8 @@ export function openStore(options: StoreOptions): Store {
     db.exec('PRAGMA synchronous=FULL');
     db.exec('PRAGMA foreign_keys=ON');
     db.exec('PRAGMA secure_delete=ON');
+    // REPLACE deletes the row it conflicts with: with this on, that delete meets the table's BEFORE DELETE guards.
+    db.exec('PRAGMA recursive_triggers=ON');
     db.exec('BEGIN IMMEDIATE');
     db.exec('COMMIT');
   } catch (error) {

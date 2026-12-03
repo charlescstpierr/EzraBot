@@ -44,6 +44,27 @@ test('the classifier calls an action a read only when a read verb opens it and n
   }
 });
 
+test('an inflected sensitive verb in a description, a tag or a slug is never a read', () => {
+  const sensitive: [string, ActionClass][] = [
+    ['Deletes the item.', 'delete'], ['Deleted items are gone.', 'delete'], ['Deleting the item.', 'delete'], ['Item deletion.', 'delete'],
+    ['Removes entry', 'delete'], ['Purges the cache', 'delete'], ['Destroys it', 'delete'], ['Drops the table', 'delete'], ['Dropped rows', 'delete'],
+    ['Erases the disk', 'delete'], ['Archives the thread', 'delete'], ['Truncates the log', 'delete'],
+    ['Sends email', 'send'], ['Sent to every contact', 'send'], ['Posts a comment', 'send'], ['Publishes the page', 'send'], ['Shares the file', 'send'],
+    ['Updates record', 'write'], ['Modifies settings', 'write'], ['Modified on read', 'write'], ['Creates a file', 'write'], ['Creation of a file', 'write'],
+    ['Writes the file', 'write'], ['Wrote the file', 'write'], ['Written to disk', 'write'], ['Overwrites the file', 'write'], ['Executes the script', 'write'],
+    ['Execution of a job', 'write'], ['Runs the job', 'write'], ['Ran the job', 'write'], ['Running jobs', 'write'], ['Patches the record', 'write'],
+    ['Puts the object', 'write'], ['Closes the issue', 'write'], ['Merges the branch', 'write'], ['Resets the counter', 'write'],
+    ['Charges card', 'pay'], ['Pays the invoice', 'pay'], ['Paid invoices', 'pay'], ['Transfers funds', 'pay'],
+    ['Revokes token', 'credentials'], ['Grants access', 'credentials'],
+  ];
+  for (const [description, expected] of sensitive) assert.equal(classifyToolAction('GET_ITEM', description), expected, description);
+  assert.equal(classifyToolAction('GET_ITEM', '', ['Deletes']), 'delete');
+  assert.equal(classifyToolAction('GMAIL_SENDS_EMAIL'), 'send');
+  for (const description of ['Lists unread messages', 'Gets issue details', 'Searches files', 'Fetches a list of email messages, supporting filtering and pagination.']) {
+    assert.equal(classifyToolAction('GET_ITEM', description), 'read', description);
+  }
+});
+
 test('the policy approves only a read covered by an active rule of the right scope; anything else waits for the PC', () => {
   const rule = (patch: Partial<ApprovalRule>): ApprovalRule => ({
     id: 'tr_1', toolkit: 'gmail', toolSlug: 'GMAIL_FETCH_EMAILS', botId: null, scope: 'always', allowedClass: 'read', createdAt: '2026-01-01T00:00:00.000Z', revokedAt: null, ...patch,
@@ -69,14 +90,14 @@ test('SQLite refuses a rule for anything but a read, a scope that does not match
   const db = new DatabaseSync(path);
   try {
     const insert = (id: string, botId: string | null, scope: string, allowed = 'read', slug = 'GMAIL_FETCH_EMAILS') => db.prepare(
-      `INSERT INTO tool_approval_rules(id, toolkit, tool_slug, bot_id, scope, allowed_class, created_at) VALUES (?, 'gmail', ?, ?, ?, ?, '2026-01-01T00:00:00.000Z')`,
+      `INSERT INTO tool_approval_rules(id, toolkit, tool_slug, bot_id, scope, allowed_class, after_proposal_rowid, created_at) VALUES (?, 'gmail', ?, ?, ?, ?, 0, '2026-01-01T00:00:00.000Z')`,
     ).run(id, slug, botId, scope, allowed);
     assert.throws(() => insert('tr_write', null, 'always', 'write'), /CHECK constraint/);
     assert.throws(() => insert('tr_scope', null, 'conversation'), /CHECK constraint/);
     assert.throws(() => insert('tr_scope', 'nova', 'always'), /CHECK constraint/);
     assert.throws(() => insert('tr_meta', null, 'always', 'read', 'COMPOSIO_SEARCH_TOOLS'), /CHECK constraint/);
     insert('tr_ok', 'nova', 'conversation');
-    assert.throws(() => insert('tr_twin', 'nova', 'conversation'), /UNIQUE constraint/);
+    assert.throws(() => insert('tr_twin', 'nova', 'conversation'), /starts active, new/);
     assert.throws(() => db.prepare(`UPDATE tool_approval_rules SET allowed_class = 'write' WHERE id = 'tr_ok'`).run(), /revoked, once|CHECK constraint/);
     assert.throws(() => db.prepare(`UPDATE tool_approval_rules SET tool_slug = 'GMAIL_SEND_EMAIL', revoked_at = 'x' WHERE id = 'tr_ok'`).run(), /revoked, once/);
     db.prepare(`UPDATE tool_approval_rules SET revoked_at = '2026-01-02T00:00:00.000Z' WHERE id = 'tr_ok'`).run();
@@ -205,22 +226,23 @@ test('a write in a toolkit with a read rule still waits for the PC, and a rule s
     await first.stop();
   }
   const raw = new DatabaseSync(path);
-  raw.prepare(`INSERT INTO tool_approval_rules(id, toolkit, tool_slug, bot_id, scope, allowed_class, created_at)
-    VALUES ('tr_smuggled', 'gmail', 'GMAIL_SEND_EMAIL', NULL, 'always', 'read', '2000-01-01T00:00:00.000Z')`).run();
+  assert.throws(() => raw.prepare(`INSERT INTO tool_approval_rules(id, toolkit, tool_slug, bot_id, scope, allowed_class, after_proposal_rowid, created_at)
+    VALUES ('tr_backdated', 'gmail', 'GMAIL_SEND_EMAIL', NULL, 'always', 'read', 0, '2000-01-01T00:00:00.000Z')`).run(), /later proposals/, 'a rule cannot reach back to a waiting action');
+  raw.prepare(`INSERT INTO tool_approval_rules(id, toolkit, tool_slug, bot_id, scope, allowed_class, after_proposal_rowid, created_at)
+    VALUES ('tr_smuggled', 'gmail', 'GMAIL_SEND_EMAIL', NULL, 'always', 'read', (SELECT max(rowid) FROM tool_proposals), '2000-01-01T00:00:00.000Z')`).run();
   raw.close();
   const app = await start({ path, provider });
   try {
     const write = await app.proposal('Envoie le rapport');
     await app.until(v => find(v, write.id).state === 'open', 'the proposal opens');
     let entries: AuditEntry[] = [];
-    for (let i = 0; i < 200 && entries.length < 2; i += 1) {
+    for (let i = 0; i < 200 && !entries.length; i += 1) {
       await app.desk.idle();
       entries = (await json(await app.read('audit')))[1].entries ?? [];
     }
-    assert.deepEqual(entries.map(e => [e.decision, e.actionClass, e.ruleId, e.executionId, e.proposalId]).sort(), [
+    assert.deepEqual(entries.map(e => [e.decision, e.actionClass, e.ruleId, e.executionId, e.proposalId]), [
       ['blocked_policy', 'send', 'tr_smuggled', null, write.id],
-      ['blocked_policy', 'send', 'tr_smuggled', null, firstWrite],
-    ].sort(), 'both waiting writes are judged once each, and neither is approved');
+    ], 'the write proposed after the rule is judged once and not approved; the one already waiting is left to the PC');
     const view = await app.view();
     assert.deepEqual([find(view, write.id).state, find(view, firstWrite).state, provider.sent.length], ['open', 'open', 0]);
   } finally {
@@ -277,6 +299,89 @@ test('a rule that cannot re-read the provider blocks once and leaves the action 
   const db = new DatabaseSync(app.path, { readOnly: true });
   try {
     assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
+  } finally {
+    db.close();
+  }
+});
+
+test('a rule judges the live description and tags: a read the provider now calls a delete waits for the PC and nothing is sent', async () => {
+  const app = await start();
+  const provider = app.provider;
+  assert(provider);
+  try {
+    await app.connect('nova', ['GMAIL_FETCH_EMAILS']);
+    const [, created] = await json(await app.post('/api/tools/rules', { scope: 'always', toolkit: 'gmail', toolSlug: 'GMAIL_FETCH_EMAILS' }));
+    const relive = (patch: Partial<typeof FETCH_EMAILS>) => {
+      provider.tools = provider.tools.map(tool => tool.slug === FETCH_EMAILS.slug ? { ...FETCH_EMAILS, ...patch } : tool);
+    };
+    const blocked = async (text: string): Promise<AuditEntry | undefined> => {
+      const proposal = await app.proposal(text);
+      let entries: AuditEntry[] = [];
+      for (let i = 0; i < 200 && !entries.some(e => e.proposalId === proposal.id); i += 1) {
+        await app.desk.idle();
+        entries = (await json(await app.read('audit')))[1].entries ?? [];
+      }
+      assert.equal(find(await app.view(), proposal.id).state, 'open', text);
+      return entries.find(e => e.proposalId === proposal.id);
+    };
+
+    relive({ description: 'Delete messages before returning the list.' });
+    const described = await blocked('Cherche les factures');
+    assert.deepEqual([described?.decision, described?.actionClass, described?.ruleId], ['blocked_policy', 'delete', created.rule?.id]);
+    relive({ tags: ['delete'] });
+    const tagged = await blocked('Cherche les relevés');
+    assert.deepEqual([tagged?.decision, tagged?.actionClass], ['blocked_policy', 'delete']);
+    assert.equal(provider.sent.length, 0, 'unchanged version and schema, yet nothing reaches the provider');
+  } finally {
+    await app.stop();
+  }
+});
+
+test('a rule created in the same millisecond as a proposal does not cover it; the next proposal in that millisecond is covered', async () => {
+  const frozen = new Date().toISOString();
+  const app = await start({ now: () => frozen });
+  assert(app.provider);
+  try {
+    await app.connect('nova', ['GMAIL_FETCH_EMAILS']);
+    const earlier = await app.proposal('Cherche les factures');
+    const [, created] = await json(await app.post('/api/tools/rules', { scope: 'always', toolkit: 'gmail', toolSlug: 'GMAIL_FETCH_EMAILS' }));
+    assert.equal(created.rule?.createdAt, earlier.createdAt, 'the rule and the proposal share one timestamp');
+    await app.desk.idle();
+    assert.deepEqual([find(await app.view(), earlier.id).state, app.provider.sent.length], ['open', 0]);
+    const later = await app.proposal('Cherche les relevés');
+    assert.equal(later.createdAt, frozen);
+    await app.until(v => find(v, later.id).execution?.report === 'done', 'the later read is approved by the rule');
+    assert.deepEqual([find(await app.view(), earlier.id).state, app.provider.sent.length], ['open', 1]);
+  } finally {
+    await app.stop();
+  }
+});
+
+test('INSERT OR REPLACE cannot rewrite an audit entry or bring back a revoked rule', async () => {
+  const app = await start();
+  try {
+    await app.connect('nova', ['GMAIL_FETCH_EMAILS']);
+    assert.equal((await app.post('/api/tools/rules', { scope: 'always', toolkit: 'gmail', toolSlug: 'GMAIL_FETCH_EMAILS' })).status, 200);
+    const covered = await app.proposal('Cherche les factures');
+    await app.until(v => find(v, covered.id).execution?.report === 'done', 'the read is approved by the rule');
+  } finally {
+    await app.stop();
+  }
+  const db = new DatabaseSync(app.path);
+  try {
+    const audit = db.prepare('SELECT * FROM tool_audit_log').get();
+    assert(audit);
+    const columns = Object.keys(audit);
+    assert.throws(() => db.prepare(`INSERT OR REPLACE INTO tool_audit_log(${columns.join(', ')}) VALUES (${columns.map(() => '?').join(', ')})`)
+      .run(...columns.map(c => (c === 'reason' ? 'réécrite' : audit[c]) as string | number | null)), /append-only/);
+    db.prepare('UPDATE tool_approval_rules SET revoked_at = ?').run(new Date().toISOString());
+    const rule = db.prepare('SELECT * FROM tool_approval_rules').get();
+    assert(rule);
+    const ruleColumns = Object.keys(rule);
+    assert.throws(() => db.prepare(`INSERT OR REPLACE INTO tool_approval_rules(${ruleColumns.join(', ')}) VALUES (${ruleColumns.map(() => '?').join(', ')})`)
+      .run(...ruleColumns.map(c => (c === 'revoked_at' ? null : rule[c]) as string | number | null)), /rules are kept|starts active/);
+    assert.deepEqual([db.prepare('SELECT reason FROM tool_audit_log').get()?.reason, db.prepare('SELECT revoked_at FROM tool_approval_rules').get()?.revoked_at],
+      [audit.reason, rule.revoked_at]);
   } finally {
     db.close();
   }

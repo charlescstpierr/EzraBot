@@ -49,23 +49,43 @@ const CONJUNCTIONS = new Set(['AND', 'THEN', 'OR', 'PLUS', 'ALSO', 'WITH']);
 const SENSITIVE_TERMS: readonly (readonly [Exclude<ActionClass, 'read' | 'unknown'>, readonly string[]])[] = [
   ['credentials', ['TOKEN', 'TOKENS', 'SECRET', 'SECRETS', 'PASSWORD', 'PASSWORDS', 'AUTH', 'OAUTH', 'AUTHORIZE', 'CREDENTIAL', 'CREDENTIALS', 'GRANT', 'REVOKE', 'PERMISSION', 'PERMISSIONS', 'APIKEY', 'KEY', 'KEYS', 'LOGIN', 'SESSION']],
   ['pay', ['PAY', 'PAYMENT', 'PAYOUT', 'CHARGE', 'TRANSFER', 'REFUND', 'PURCHASE', 'BUY', 'CHECKOUT', 'SUBSCRIBE', 'INVOICE']],
-  ['delete', ['DELETE', 'REMOVE', 'TRASH', 'PURGE', 'ERASE', 'DESTROY', 'DROP', 'CLEAR', 'ARCHIVE', 'UNSUBSCRIBE', 'BAN', 'KICK']],
+  ['delete', ['DELETE', 'REMOVE', 'TRASH', 'PURGE', 'ERASE', 'DESTROY', 'DROP', 'CLEAR', 'ARCHIVE', 'TRUNCATE', 'UNSUBSCRIBE', 'BAN', 'KICK']],
   ['send', ['SEND', 'POST', 'PUBLISH', 'SHARE', 'REPLY', 'FORWARD', 'INVITE', 'NOTIFY', 'BROADCAST', 'TWEET', 'DM']],
-  ['write', ['CREATE', 'UPDATE', 'PATCH', 'PUT', 'SET', 'WRITE', 'EXEC', 'EXECUTE', 'RUN', 'ADD', 'INSERT', 'EDIT', 'MODIFY', 'MOVE', 'COPY', 'UPLOAD',
+  ['write', ['CREATE', 'UPDATE', 'PATCH', 'PUT', 'SET', 'WRITE', 'OVERWRITE', 'EXEC', 'EXECUTE', 'RUN', 'ADD', 'INSERT', 'EDIT', 'MODIFY', 'MOVE', 'COPY', 'UPLOAD',
     'MERGE', 'APPROVE', 'ASSIGN', 'START', 'STOP', 'ENABLE', 'DISABLE', 'MARK', 'STAR', 'LOCK', 'UNLOCK', 'RENAME', 'REPLACE', 'RESET', 'SYNC', 'IMPORT',
     'TRIGGER', 'INSTALL', 'ACCEPT', 'DECLINE', 'CANCEL', 'CLOSE', 'RESTORE', 'APPLY', 'SAVE', 'SCHEDULE', 'MUTE', 'PIN', 'FOLLOW', 'VOTE']],
 ];
 
 const words = (text: string): string[] => text.toUpperCase().split(/[^A-Z0-9]+/).filter(Boolean);
 
+/** Each suffix an English inflection adds, with the endings that give the base back: DELETES, DELETED, DELETING and DELETION all give DELETE. */
+const INFLECTIONS: readonly (readonly [string, ...string[]])[] = [
+  ['IES', 'Y'], ['IED', 'Y'], ['ES', ''], ['S', ''], ['ED', '', 'E'], ['ING', '', 'E'], ['ION', '', 'E'], ['MENT', ''],
+];
+const IRREGULAR: Readonly<Record<string, string>> = {
+  SENT: 'SEND', WROTE: 'WRITE', WRITTEN: 'WRITE', PAID: 'PAY', RAN: 'RUN', BOUGHT: 'BUY', MODIFICATION: 'MODIFY',
+};
+
+/** The word and every base it may inflect. Over-matching only makes an action sensitive, never a read. */
+function bases(word: string): string[] {
+  const forms = [word];
+  for (const [suffix, ...endings] of INFLECTIONS) {
+    if (word.length <= suffix.length + 1 || !word.endsWith(suffix)) continue;
+    const stem = word.slice(0, -suffix.length);
+    forms.push(...endings.map(ending => stem + ending));
+    if (/(.)\1$/.test(stem)) forms.push(stem.slice(0, -1));
+  }
+  return forms.flatMap(form => (IRREGULAR[form] ? [form, IRREGULAR[form]] : [form]));
+}
+
 /**
  * Deterministic and fail-closed. A slug is `read` only when a read verb opens it (`LIST_…` or `TOOLKIT_LIST_…`),
- * nothing joins a second operation to it, and no word of the slug, its tags or its description names a sensitive operation.
+ * nothing joins a second operation to it, and no word of the slug, its tags or its description names a sensitive operation, in any inflection.
  */
 export function classifyToolAction(toolSlug: string, description = '', tags: readonly string[] = []): ActionClass {
   if (!TOOL_SLUG.test(toolSlug) || isMetaTool(toolSlug)) return 'unknown';
   const slug = words(toolSlug);
-  const all = new Set([...slug, ...tags.flatMap(words), ...words(description)]);
+  const all = new Set([...slug, ...tags.flatMap(words), ...words(description)].flatMap(bases));
   for (const [actionClass, terms] of SENSITIVE_TERMS) {
     if (terms.some(term => all.has(term))) return actionClass;
   }

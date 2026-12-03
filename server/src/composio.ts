@@ -107,6 +107,7 @@ export function createComposioProvider(options: {
       toolkit: tool.toolkit?.slug ?? '',
       name: tool.name,
       description: tool.description ?? '',
+      tags: tool.tags ?? [],
       version: tool.version ?? null,
       inputSchema: tool.inputParameters ?? null,
     }));
