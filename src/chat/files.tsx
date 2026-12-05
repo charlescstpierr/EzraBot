@@ -1,0 +1,137 @@
+import {
+  ATTACHMENT_LIMITS,
+  IMAGE_MEDIA_TYPES,
+  RICH_MEDIA_TYPES,
+  type FileView,
+  type RichMediaType,
+} from "../../server/src/protocol";
+import { attachmentUrl } from "../api";
+
+/** A binary file of the composer: sent with the next message once the server has staged it. */
+export type Staged = {
+  key: string;
+  name: string;
+  size: number;
+  mediaType: RichMediaType;
+  /** A data: URL of an image. The page CSP allows data: images, not blob: ones. */
+  preview: string | null;
+  file: FileView | null;
+};
+
+const BY_EXTENSION: Record<string, RichMediaType> = {
+  png: "image/png",
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  webp: "image/webp",
+  pdf: "application/pdf",
+  docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+};
+const BADGES: Record<RichMediaType, string> = {
+  "image/png": "PNG",
+  "image/jpeg": "JPEG",
+  "image/webp": "WebP",
+  "application/pdf": "PDF",
+  "application/vnd.openxmlformats-officedocument.wordprocessingml.document":
+    "DOCX",
+};
+export const RICH_ACCEPT = [
+  ...RICH_MEDIA_TYPES,
+  ...Object.keys(BY_EXTENSION).map((extension) => `.${extension}`),
+].join(",");
+
+/** The declared type of a picked file, from the browser or else from its extension. Null: not a binary format Mino reads. */
+export function richType(file: File): RichMediaType | null {
+  const declared = RICH_MEDIA_TYPES.find((type) => type === file.type);
+  if (declared) return declared;
+  if (file.type && !file.type.startsWith("application/octet-stream"))
+    return null;
+  return BY_EXTENSION[file.name.split(".").pop()?.toLowerCase() ?? ""] ?? null;
+}
+export const isImage = (type: RichMediaType) =>
+  IMAGE_MEDIA_TYPES.some((image) => image === type);
+
+export function readPreview(file: File): Promise<string | null> {
+  if (file.size > ATTACHMENT_LIMITS.imageBytes) return Promise.resolve(null);
+  return new Promise((resolve) => {
+    const reader = new FileReader();
+    reader.onload = () =>
+      resolve(typeof reader.result === "string" ? reader.result : null);
+    reader.onerror = () => resolve(null);
+    reader.readAsDataURL(file);
+  });
+}
+
+export function size(bytes: number): string {
+  if (bytes < 1024) return `${bytes} o`;
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} Kio`;
+  return `${(bytes / 1024 / 1024).toFixed(1).replace(".", ",")} Mio`;
+}
+
+function details(file: FileView): string[] {
+  return [
+    size(file.byteLength),
+    ...(file.pageCount === null
+      ? []
+      : [`${file.pageCount} page${file.pageCount > 1 ? "s" : ""}`]),
+    ...(file.truncated ? ["texte tronqué"] : []),
+    ...(file.note ? [file.note] : []),
+  ];
+}
+
+export function StagedFiles({
+  files,
+  remove,
+}: {
+  files: readonly Staged[];
+  remove(key: string): void;
+}) {
+  if (!files.length) return null;
+  return (
+    <ul className="ez-chat-rich" aria-label="Fichiers joints">
+      {files.map((staged) => (
+        <li key={staged.key} aria-busy={!staged.file}>
+          {staged.preview ? (
+            <img src={staged.preview} alt="" />
+          ) : (
+            <span className="ez-chat-badge">{BADGES[staged.mediaType]}</span>
+          )}
+          <span>
+            <strong>{staged.name}</strong>
+            <small>
+              {staged.file
+                ? details(staged.file).join(" · ")
+                : `${size(staged.size)} · envoi…`}
+            </small>
+          </span>
+          <button
+            type="button"
+            aria-label={`Retirer ${staged.name}`}
+            onClick={() => remove(staged.key)}
+          >
+            ×
+          </button>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/** Each file is a download of the exact bytes kept by the server, never rendered inline. */
+export function MessageFiles({ files }: { files: readonly FileView[] }) {
+  if (!files.length) return null;
+  return (
+    <ul className="ez-chat-rich" aria-label="Fichiers de ce message">
+      {files.map((file) => (
+        <li key={file.id}>
+          <span className="ez-chat-badge">{BADGES[file.mediaType]}</span>
+          <span>
+            <a href={attachmentUrl(file.id)} download={file.name}>
+              {file.name}
+            </a>
+            <small>{details(file).join(" · ")}</small>
+          </span>
+        </li>
+      ))}
+    </ul>
+  );
+}

@@ -286,6 +286,9 @@ export function openSendBook(options: {
   >();
   const gone = new Set<string>();
   let status: BookStatus = storage ? "durable" : "unavailable";
+  /** Composers that show a send of this book. A send outlives the composer that started it. */
+  const watchers = new Set<() => void>();
+  const emit = () => watchers.forEach((notify) => notify());
 
   const refOf = (body: Body) =>
     [body.command.botId, body.writerId, body.departureId]
@@ -556,6 +559,13 @@ export function openSendBook(options: {
   }
   return {
     writerId,
+    /** Calls `notify` each time a send ends: accepted, refused, uncertain or blocked. Returns the function that stops it. */
+    subscribe(notify: () => void): () => void {
+      watchers.add(notify);
+      return () => {
+        watchers.delete(notify);
+      };
+    },
     status: (): BookStatus =>
       status === "durable" && (drafts.size > 0 || unsaved.size > 0)
         ? "storage-error"
@@ -595,8 +605,12 @@ export function openSendBook(options: {
         if (active.get(id) === slot) active.delete(id);
       };
       const started = start(f);
-      if (started instanceof Promise) void attempt.then(release, release);
-      else release();
+      const done = () => {
+        release();
+        emit();
+      };
+      if (started instanceof Promise) void attempt.then(done, done);
+      else done();
       settle(started);
       return attempt;
     },
