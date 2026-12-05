@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-const PROVIDER_VARIABLE = /^(COMPOSIO|HONCHO)_/i;
+const PROVIDER_VARIABLE = /^(COMPOSIO_|HONCHO_|MINO_WEB_SEARCH$|BRAVE_API_KEY$|TAVILY_API_KEY$)/i;
 
 export function childEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   return Object.fromEntries(Object.entries(env).filter(([name]) => !PROVIDER_VARIABLE.test(name)));

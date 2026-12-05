@@ -35,7 +35,7 @@ if (scenario === 'mcp-immortal' && procDir && unmasked) {
 }
 
 const envProbe = process.env.MINO_TEST_ENV_PROBE;
-if (envProbe) writeFileSync(envProbe, JSON.stringify(Object.keys(process.env).filter(name => /composio|honcho/i.test(name))));
+if (envProbe) writeFileSync(envProbe, JSON.stringify(Object.keys(process.env).filter(name => /composio|honcho|web_search|brave|tavily/i.test(name))));
 
 let turnLines: string[] | null = null;
 const send = (value: unknown) => {
@@ -124,6 +124,8 @@ function toolArguments(tool: string, request: string, input: string): Record<str
   if (tool === 'SLACK_SEND_MESSAGE') return { channel: '#synthetique', text: request };
   if (tool === 'GMAIL_FETCH_EMAILS') return { query: request };
   if (tool.endsWith('__read_note')) return { id: 'n1' };
+  if (tool === 'web_search') return { query: request.replace(/ appels : .*$/, ''), limit: 3 };
+  if (tool === 'browser_read') return { url: /(\S+:\/\/\S+)/.exec(request)?.[1] ?? 'https://exemple.org/', ...(request.includes('instantané') ? { mode: 'snapshot' } : {}) };
   return {};
 }
 

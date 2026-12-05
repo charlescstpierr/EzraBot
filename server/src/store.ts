@@ -72,7 +72,7 @@ import type { AgentText } from './engine.js';
 import { decodeReplyProgress } from './partial-json.js';
 import { canContinue, maxCalls, nextStep, stepActor, taskStatus, type TaskFacts } from './task.js';
 import { int, oneOf, oneOfOrNull, str, strOrNull, type Row } from './sql-rows.js';
-import { APPROVAL_POLICY_MIGRATION, MCP_AUDIT_MIGRATION, TOOL_MIGRATION, TOOL_PURGE_ORDER, TOOL_SOURCE_MIGRATION, createToolLedger, type GrantSnapshot, type ReportClaim, type ToolLedger } from './tool-ledger.js';
+import { APPROVAL_POLICY_MIGRATION, BUILTIN_AUDIT_MIGRATION, MCP_AUDIT_MIGRATION, TOOL_MIGRATION, TOOL_PURGE_ORDER, TOOL_SOURCE_MIGRATION, createToolLedger, type GrantSnapshot, type ReportClaim, type ToolLedger } from './tool-ledger.js';
 import { SOURCE_MIGRATION, createSources } from './source.js';
 import { CONNECTION_MIGRATION, createConnections } from './connection.js';
 import { ADMISSION_MIGRATION, DEFAULT_POLICY, createAdmission, type Admission, type Departure, type Target } from './admission.js';
@@ -95,6 +95,8 @@ export type Claim = {
   turn: ComposedTurn;
   /** Service rights frozen when the turn was composed. Empty outside an ordinary chat request. */
   toolGrants: readonly GrantSnapshot[];
+  /** Read tools the context announced to this turn. The desk offers no other. Empty outside a chat request a person or a routine made. */
+  readTools: readonly string[];
   /** `receipt`: the turn only reports the outcome of an approved action and proposes nothing. */
   purpose: { kind: 'request' } | { kind: 'receipt'; executionId: string };
 };
@@ -669,6 +671,7 @@ CREATE TRIGGER works_admitted BEFORE INSERT ON works
   { sql: APPROVAL_POLICY_MIGRATION },
   { rebuild: true, sql: MCP_AUDIT_MIGRATION },
   { sql: EVENT_ROTATION_MIGRATION },
+  { rebuild: true, sql: BUILTIN_AUDIT_MIGRATION },
 ];
 const SQLITE_COMPANIONS = ['', '-wal', '-shm', '-journal'] as const;
 export const managedBackupPaths = (path: string): string[] =>
@@ -754,6 +757,8 @@ export type StoreOptions = {
   events?: { transport: string };
   /** Chat calls that may run at once, each for a different character and a different thread. 1 without it. */
   chatCapacity?: number;
+  /** Names of the read tools the server offers now: MCP reads, `web_search`, `browser_read`. Without it no turn is told of any. */
+  readTools?: () => readonly string[];
 };
 
 export function openStore(options: StoreOptions): Store {
@@ -1771,11 +1776,14 @@ export function openStore(options: StoreOptions): Store {
     const fromEvent = prepared.source.request.trigger === 'event';
     const toolGrants = options.serviceTools && lane === 'chat' && purpose.kind === 'request' && !fromEvent && prepared.source.chosen?.holds !== false
       ? tools.grantsFor(prepared.botId) : [];
+    // An event's text is untrusted data: its turn gets no read tool.
+    const readTools = lane === 'chat' && purpose.kind === 'request' && !fromEvent ? [...(options.readTools?.() ?? [])] : [];
     const source: ContextSource = {
       ...prepared.source,
       exchanges: prepared.exchanges,
       ...(lane === 'chat' && prepared.source.orchestrator && options.missionContext ? { missions: options.missionContext() } : {}),
       ...(toolGrants.length ? { tools: { names: toolGrants.map(grant => grant.toolSlug) } } : {}),
+      ...(readTools.length ? { reads: { names: readTools } } : {}),
       ...(options.serviceTools && lane === 'chat' && purpose.kind === 'request' && !fromEvent ? { connections: true as const } : {}),
     };
     const composed = composeContext(source);
@@ -1800,7 +1808,7 @@ export function openStore(options: StoreOptions): Store {
       historyMessageIds: composed.used.historyMessageIds,
       replyAttemptIds: [...composed.used.replyAttemptIds, ...(prepared.builtOn ?? [])],
     });
-    return { lane, workId: prepared.workId, attemptId, n, botId: prepared.botId, threadBotId: prepared.threadBotId, choice, turn: composed.turn, toolGrants, purpose };
+    return { lane, workId: prepared.workId, attemptId, n, botId: prepared.botId, threadBotId: prepared.threadBotId, choice, turn: composed.turn, toolGrants, readTools, purpose };
   }
 
   const memoriesOf = (botId: string) => memory.scoped(botId) ? []

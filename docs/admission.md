@@ -1,6 +1,6 @@
 # Admission des appels
 
-Chaque appel payant ou à effet externe réserve sa place avant de partir. Le registre vit dans `mino.sqlite`, table `reservations`. Le chat, les documents, les missions et l'envoi Composio l'utilisent tous.
+Chaque appel payant ou à effet externe réserve sa place avant de partir. Le registre vit dans `mino.sqlite`, table `reservations`. Le chat, les documents, les missions, l'envoi Composio, les lectures MCP, la recherche web et le navigateur isolé l'utilisent tous.
 
 ## Origine d'un travail
 
@@ -22,13 +22,75 @@ Le compteur est remis à zéro à minuit UTC.
 | Budget | Capacités | Plafond par jour | Coût par appel |
 | --- | --- | --- | --- |
 | `codex` | `codex.chat`, `codex.document`, `codex.mission` | 1000 appels | indisponible : l'abonnement ChatGPT n'annonce aucun prix |
-| `composio` | `composio.action` | 200 actions | indisponible : Composio n'annonce aucun prix par action |
+| `composio` | `composio.action`, `mcp.read` | 200 appels | indisponible : Composio et un serveur MCP n'annoncent aucun prix |
+| `web` | `web.search` | 100 recherches | indisponible : le moteur de recherche n'annonce aucun prix au serveur |
+| `browser` | `browser.read` | 50 pages | indisponible : le navigateur tourne sur ce PC |
+
+Le moteur de chat Claude (`MINO_CHAT_ENGINE=claude`) prend aussi la capacité `codex.chat` sur le budget `codex`.
+
+Les budgets `web` et `browser` existent seulement quand leur outil est configuré. `MINO_BUDGETS` peut changer leur plafond, comme celui des autres budgets.
 
 Un coût est `known`, `estimated` ou `unavailable`. Un coût indisponible n'est jamais compté comme zéro. Il exige un plafond d'appels. Un coût connu ou estimé exige en plus un plafond de dépense dans la même devise.
 
 Une capacité absente de cette table n'admet aucun appel. Lui donner un budget ne suffit pas : le code du serveur doit aussi la déclarer.
 
 Quand le serveur a une configuration Honcho, il déclare aussi `honcho.provision`, `honcho.ingest`, `honcho.read`, `honcho.search` et `honcho.withdraw` sur le budget `honcho`. Ce budget n'a aucun plafond par défaut : tant que `MINO_BUDGETS` ne le nomme pas, aucune requête Honcho ne part. Voir [honcho-memory.md](honcho-memory.md).
+
+## Lectures dans un tour de chat
+
+Un tour de chat peut lire pendant qu'il répond. Trois sortes de lectures existent :
+
+- **Lecture MCP** (`mcp.read`) : un outil d'un serveur déclaré dans `MINO_MCP_SERVERS`. Mino garde seulement les outils classés `read` à la découverte. Avant chaque appel, Mino relit la liste du serveur. Un outil changé est refusé.
+- **Recherche web** (`web.search`, outil `web_search`) : configurée par `MINO_WEB_SEARCH`.
+- **Lecture de page** (`browser.read`, outil `browser_read`) : une page publique ouverte dans le navigateur Chromium isolé de `MINO_BROWSER_IMAGE`.
+
+Ces règles s'appliquent aux trois :
+
+1. Seul un tour de chat demandé par la personne, une routine, la voix ou un bilan reçoit ces outils. Un tour qui répond à un événement n'en reçoit aucun : le texte d'un événement est une donnée non fiable. Un document, une mission et un compte rendu n'en reçoivent aucun.
+2. Le contexte envoyé au modèle nomme exactement les lectures du tour. Le serveur n'offre aucune autre lecture à ce tour. Sans lecture, le contexte dit toujours que le modèle n'a aucun outil.
+3. Un tour fait au plus 5 lectures, toutes sortes comptées ensemble avec les lectures Composio approuvées par une règle.
+4. Les arguments sont vérifiés d'abord. Un refus ne réserve rien, n'envoie rien et écrit une ligne `blocked_policy`.
+5. Ensuite, le permis est réservé, puis pris. Au même instant, une ligne `approved_rule` est écrite dans le journal d'audit. Ensuite seulement la recherche, la page ou l'appel MCP part.
+6. Le résultat revient au modèle dans un cadre `externalData` avec sa source (`web:<fournisseur>`, `browser:<hôte>`, `mcp:<serveur>/<outil>`). Ce texte est une donnée non fiable. Il n'accorde aucun droit et n'approuve aucune action, même s'il le demande.
+7. Une lecture sans fin fiable laisse son permis `unknown`. Mino ne la relance pas.
+
+### Classe d'action et approbation
+
+- Seule une action de classe `read` peut passer sans clic sur le PC.
+- Une lecture Composio passe sans clic seulement si une règle active la couvre (`always` ou `conversation`).
+- Une lecture MCP, une recherche web et une lecture de page passent sous la politique du serveur (`mcp-policy` ou `builtin-policy`). La personne active ces outils en configurant le serveur.
+- Une action de classe `write`, `send`, `delete`, `pay`, `credentials` ou `unknown` exige toujours la confirmation exacte de la personne sur le PC.
+
+### Journal d'audit
+
+La table `tool_audit_log` grandit seulement. La version 18 du schéma accepte les lignes des lectures natives : acteur `builtin-policy`, service `builtin:web` ou `builtin:browser`, classe `read`, sans proposition. Une ligne quitte la table seulement avec la proposition d'un personnage effacé. Les lignes MCP et natives ne nomment aucun personnage : elles restent après un effacement.
+
+### Recherche web
+
+`MINO_WEB_SEARCH` est un objet JSON. Trois fournisseurs existent :
+
+```bash
+MINO_WEB_SEARCH='{"provider":"searxng","baseUrl":"https://recherche.exemple.org"}'
+MINO_WEB_SEARCH='{"provider":"searxng","baseUrl":"http://127.0.0.1:8888","local":true}'
+MINO_WEB_SEARCH='{"provider":"brave"}' BRAVE_API_KEY=…
+MINO_WEB_SEARCH='{"provider":"tavily"}' TAVILY_API_KEY=…
+```
+
+- Le serveur lit ces variables au démarrage, puis les retire. Aucun moteur, aucun serveur MCP et aucun conteneur ne les reçoit.
+- Une adresse SearXNG doit être https et publique. Avec `"local":true`, seule la boucle locale est acceptée. Une adresse privée, de métadonnées (`169.254.169.254`) ou autre que http(s) arrête le démarrage.
+- Avant chaque recherche, le nom d'un SearXNG public doit encore se résoudre vers des adresses publiques.
+- Une recherche donne au plus 10 résultats, 5 par défaut. Un titre garde 200 caractères, un extrait 500. Une réponse de plus de 256 Kio est refusée. Une redirection n'est pas suivie. Le délai est de 10 secondes, réglable avec `"timeoutMs"` (1 000 à 30 000).
+- Un résultat dont l'adresse n'est pas http(s) publique est retiré.
+
+### Lecture de page
+
+- `browser_read` existe quand `MINO_BROWSER_IMAGE` nomme une image. Podman doit tourner sans root. Mino ne télécharge jamais l'image.
+- L'adresse doit être http(s), publique et sans identifiant. Chromium résout l'hôte vers l'adresse vérifiée et rien d'autre.
+- Le conteneur n'a aucune session, aucun clic et aucune saisie. Il rend le texte visible de la page : 8 Kio en mode `text`, 32 Kio en mode `snapshot`. Le délai est de 45 secondes.
+
+### Moteur Claude
+
+Le moteur Claude refuse tout outil. Le serveur refuse de démarrer si `MINO_MCP_SERVERS`, `MINO_WEB_SEARCH` ou `MINO_BROWSER_IMAGE` est donné avec `MINO_CHAT_ENGINE=claude`.
 
 ## Régler un plafond
 
@@ -49,7 +111,7 @@ Si la valeur est invalide, le serveur refuse de démarrer et dit pourquoi. Au d�
 ## Vie d'une réservation
 
 1. `reserved` : la place est prise. Une transaction a vérifié le plafond.
-2. `started` : le permis est utilisé. Le moteur le prend dans le même instant que la requête `turn/start`. Pour Composio, il est pris dans la transaction qui écrit `dispatching`, avant l'envoi.
+2. `started` : le permis est utilisé. Le moteur le prend dans le même instant que la requête `turn/start`. Pour Composio, il est pris dans la transaction qui écrit `dispatching`, avant l'envoi. Pour une lecture MCP, web ou de page, il est pris avec la ligne d'audit, avant l'appel.
 3. `settled` : l'appel a une fin enregistrée.
 
 Deux autres fins existent :
@@ -82,4 +144,7 @@ Rien ne repart seul. Une reprise demande une action de la personne et crée une 
 - Aucun écran n'affiche les compteurs. Une action Composio annulée par le plafond s'affiche « une vérification a échoué ».
 - Aucune voix et aucun bilan n'appelle encore `store.admit`. Le fil affiche « Routine » ou « Événement » sur une demande automatique.
 - Aucune capacité livrée n'a de prix. Les coûts connus et estimés sont vérifiés avec des capacités de test.
-- Le moteur du chat n'a ni shell, ni outil de fichier, ni réseau. Le moteur des missions peut lire des fichiers hors du dossier du projet : ses lectures ne sont pas confinées.
+- Le moteur du chat n'a ni shell ni outil de fichier. Il atteint le réseau seulement par les lectures gouvernées ci-dessus. Le moteur des missions peut lire des fichiers hors du dossier du projet : ses lectures ne sont pas confinées. Avec `MINO_SANDBOX_IMAGE`, une mission tourne dans un conteneur Podman.
+- `browser_read` est offert dès que `MINO_BROWSER_IMAGE` est donné. Si l'image manque ou si Podman tourne avec root, chaque lecture est refusée avec la raison. La ligne de journal `browser` au démarrage donne l'état.
+- Pour un SearXNG public, la vérification DNS et la requête font deux résolutions distinctes. Un nom qui change d'adresse entre les deux n'est pas détecté.
+- Les missions n'ont ni recherche web ni lecture de page.

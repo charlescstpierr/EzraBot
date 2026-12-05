@@ -12,8 +12,8 @@ import { loadMascots } from '../src/domain.js';
 import { verifyDelivery } from '../src/event-ingress.js';
 import { createMcpHub, type McpHub } from '../src/mcp-client.js';
 import { openStore, type Claim } from '../src/store.js';
-import { MAX_READ_TOOL_CALLS_PER_TURN, createActionDesk } from '../src/tool-desk.js';
-import type { PcView } from '../src/tools-protocol.js';
+import { createActionDesk } from '../src/tool-desk.js';
+import { MAX_READ_TOOL_CALLS_PER_TURN, type PcView } from '../src/tools-protocol.js';
 import type { SendResult } from '../src/tool-ledger.js';
 import { FETCH_EMAILS } from './fixtures/fake-composio.js';
 import { mkdtempSync } from './fixtures/temp.js';
@@ -39,7 +39,7 @@ async function withLoop(body: (app: Awaited<ReturnType<typeof start>>, mcp: McpH
 
 const claimFor = (workId: string, patch: Partial<Claim> = {}): Claim => ({
   lane: 'chat', workId, attemptId: 'a_test', n: 1, botId: 'nova', threadBotId: 'nova', choice: { model: null, effort: null, speed: 'standard' },
-  turn: { baseInstructions: '', input: '', outputSchema: {} as Claim['turn']['outputSchema'] }, toolGrants: [], purpose: { kind: 'request' }, ...patch,
+  turn: { baseInstructions: '', input: '', outputSchema: {} as Claim['turn']['outputSchema'] }, toolGrants: [], readTools: ['mcp__fake__list_notes', 'mcp__fake__read_note'], purpose: { kind: 'request' }, ...patch,
 });
 
 /** The answer of the one turn that asked `text`, once it is written. */

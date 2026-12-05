@@ -14,6 +14,9 @@ const toolSlug = z.string().regex(TOOL_SLUG);
 /** Provider helpers that search, batch, proxy, run code or manage connections. The model never gets them. */
 export const isMetaTool = (slug: string): boolean => slug.toUpperCase().startsWith('COMPOSIO_');
 
+/** Governed reads one chat turn may run inline: MCP, web, browser and rule-approved service reads together. Proposals for the PC stay at one per turn. */
+export const MAX_READ_TOOL_CALLS_PER_TURN = 5;
+
 export const TOOL_LIMITS = {
   grantsPerBot: 20,
   argumentsBytes: 32 * 1024,
