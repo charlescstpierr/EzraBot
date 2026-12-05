@@ -1,5 +1,8 @@
 import { lookup as dnsLookup } from 'node:dns/promises';
-import { isIP } from 'node:net';
+import { request as httpRequest, type IncomingHttpHeaders, type RequestOptions } from 'node:http';
+import { request as httpsRequest } from 'node:https';
+import { isIP, type LookupFunction } from 'node:net';
+import { Readable } from 'node:stream';
 import { z } from 'zod';
 import { blockedAddress, validateBrowserUrl, type Lookup } from './browser-sandbox.js';
 import { externalData } from './mcp-client.js';
@@ -100,7 +103,67 @@ export type WebSearch = {
   search(input: { query: string; limit?: number | undefined; signal?: AbortSignal | undefined }): Promise<WebSearchOutcome>;
 };
 
-type Fetch = (input: string, init: RequestInit) => Promise<Response>;
+/** The one address a request may connect to. */
+export type Pin = { address: string; family: 4 | 6 };
+/** `pin`, when set, is the only address the connection may use: the name is never resolved again. */
+type Fetch = (input: string, init: RequestInit, pin: Pin | null) => Promise<Response>;
+
+function responseHeaders(raw: IncomingHttpHeaders): Headers {
+  const headers = new Headers();
+  for (const [name, value] of Object.entries(raw)) {
+    for (const item of Array.isArray(value) ? value : value === undefined ? [] : [value]) headers.append(name, item);
+  }
+  return headers;
+}
+
+/**
+ * One HTTP or HTTPS request that connects only to `pin` when one is given. The Host header and the TLS server name
+ * stay the URL's own name. A redirect is returned as is, never followed, and each request opens its own connection.
+ */
+export function pinnedFetch(input: string, init: RequestInit, pin: Pin | null): Promise<Response> {
+  const url = new URL(input);
+  const host = url.hostname.replace(/^\[(.*)\]$/, '$1');
+  const lookup: LookupFunction | undefined = pin
+    ? (_name, options, callback) => options.all ? callback(null, [pin]) : callback(null, pin.address, pin.family)
+    : undefined;
+  const options: RequestOptions & { servername?: string } = {
+    method: init.method ?? 'GET',
+    headers: init.headers as Record<string, string> | undefined,
+    agent: false,
+    ...(init.signal ? { signal: init.signal } : {}),
+    ...(lookup ? { lookup } : {}),
+    ...(url.protocol === 'https:' && !isIP(host) ? { servername: host } : {}),
+  };
+  const send = url.protocol === 'https:' ? httpsRequest : httpRequest;
+  return new Promise((resolve, reject) => {
+    const request = send(url, options, response => {
+      const status = response.statusCode ?? 0;
+      try {
+        const empty = status === 204 || status === 205 || status === 304;
+        if (empty) response.resume();
+        resolve(new Response(empty ? null : Readable.toWeb(response) as ReadableStream<Uint8Array>, { status, headers: responseHeaders(response.headers) }));
+      } catch (error) {
+        response.destroy();
+        reject(error);
+      }
+    });
+    request.on('error', reject);
+    request.end(typeof init.body === 'string' ? init.body : undefined);
+  });
+}
+
+/** Settles with the promise, or rejects as soon as `signal` aborts. */
+function unlessAborted<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  let onAbort = () => {};
+  return Promise.race([
+    promise,
+    new Promise<never>((_, reject) => {
+      onAbort = () => reject(signal.reason);
+      if (signal.aborted) onAbort();
+      else signal.addEventListener('abort', onAbort, { once: true });
+    }),
+  ]).finally(() => signal.removeEventListener('abort', onAbort));
+}
 
 const text = z.string().optional().catch(undefined);
 const Hit = z.looseObject({ url: text, title: text, content: text, description: text });
@@ -167,7 +230,7 @@ export function frameSearch(result: WebSearchResult): string {
 }
 
 export function createWebSearch(config: WebSearchConfig, options: { fetch?: Fetch; lookup?: Lookup; now?: () => string; maxResponseBytes?: number } = {}): WebSearch {
-  const send: Fetch = options.fetch ?? ((input, init) => fetch(input, init));
+  const send: Fetch = options.fetch ?? pinnedFetch;
   const lookup: Lookup = options.lookup ?? (host => dnsLookup(host, { all: true, verbatim: true }));
   const now = options.now ?? (() => new Date().toISOString());
   const maxBytes = options.maxResponseBytes ?? WEB_SEARCH_LIMITS.responseBytes;
@@ -186,19 +249,58 @@ export function createWebSearch(config: WebSearchConfig, options: { fetch?: Fetc
     };
   }
 
-  /** A public SearXNG host must still resolve only to public addresses. */
-  async function hostProblem(): Promise<string | null> {
-    if (config.provider !== 'searxng' || config.local) return null;
+  /**
+   * The SearXNG host is resolved once, here: the request then connects to the address checked, so a second DNS answer
+   * can never send it elsewhere. A public host must resolve only to public addresses; a local one only to loopback.
+   * The fixed Brave and Tavily hosts are not pinned.
+   */
+  async function pin(signal: AbortSignal): Promise<{ ok: true; pin: Pin | null } | { ok: false; message: string }> {
+    if (config.provider !== 'searxng') return { ok: true, pin: null };
     const host = new URL(config.baseUrl).hostname.replace(/^\[(.*)\]$/, '$1');
-    if (isIP(host)) return null;
+    const literal = isIP(host);
+    if (literal === 4 || literal === 6) return { ok: true, pin: { address: host, family: literal } };
+    let answers: readonly { address: string; family: number }[];
     try {
-      const answers = await lookup(host);
-      if (!answers.length) return `Le moteur de recherche « ${host} » ne se résout vers aucune adresse.`;
-      const blocked = answers.find(answer => blockedAddress(answer.address));
-      return blocked ? `Le moteur de recherche « ${host} » se résout vers ${blocked.address}, une adresse locale, privée ou réservée.` : null;
+      answers = await unlessAborted(lookup(host), signal);
     } catch {
-      return `Le moteur de recherche « ${host} » ne se résout pas.`;
+      if (signal.aborted) return { ok: false, message: `Le moteur de recherche « ${host} » ne s’est pas résolu à temps.` };
+      return { ok: false, message: `Le moteur de recherche « ${host} » ne se résout pas.` };
     }
+    const first = answers[0];
+    if (!first) return { ok: false, message: `Le moteur de recherche « ${host} » ne se résout vers aucune adresse.` };
+    const refused = answers.find(answer => config.local ? !isLoopback(answer.address) : blockedAddress(answer.address));
+    if (refused) {
+      return { ok: false, message: `Le moteur de recherche « ${host} » se résout vers ${refused.address}, ${config.local ? 'une adresse hors de la boucle locale' : 'une adresse locale, privée ou réservée'}.` };
+    }
+    const family = isIP(first.address);
+    return family === 4 || family === 6 ? { ok: true, pin: { address: first.address, family } } : { ok: false, message: `Le moteur de recherche « ${host} » ne se résout pas.` };
+  }
+
+  async function run(query: string, limit: number, signal: AbortSignal, caller: AbortSignal | undefined): Promise<WebSearchOutcome> {
+    const cancelled = 'Recherche annulée avec le tour.';
+    const pinned = await pin(signal);
+    if (caller?.aborted) return { kind: 'refused', message: cancelled };
+    if (!pinned.ok) return { kind: 'refused', message: pinned.message };
+    const { url, init } = request(query, limit);
+    let body: Buffer | null;
+    try {
+      const response = await send(url, { ...init, redirect: 'manual', signal }, pinned.pin);
+      if (!response.ok) {
+        await response.body?.cancel();
+        return { kind: 'failed', message: `Le moteur de recherche a répondu ${response.status}.` };
+      }
+      body = await boundedBody(response, maxBytes);
+    } catch {
+      return { kind: 'unknown', message: caller?.aborted ? cancelled : 'Le moteur de recherche n’a pas répondu à temps ou est injoignable.' };
+    }
+    if (!body) return { kind: 'failed', message: `La réponse du moteur de recherche dépasse ${maxBytes} octets.` };
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(body.toString('utf8'));
+    } catch {
+      return { kind: 'failed', message: 'Le moteur de recherche a donné une réponse illisible.' };
+    }
+    return { kind: 'done', value: { query, provider: config.provider, fetchedAt: now(), results: normalizeHits(config.provider, parsed, limit) } };
   }
 
   return {
@@ -209,29 +311,14 @@ export function createWebSearch(config: WebSearchConfig, options: { fetch?: Fetc
       if (!query || Array.from(query).length > WEB_SEARCH_LIMITS.queryChars) return { kind: 'refused', message: `La recherche va de 1 à ${WEB_SEARCH_LIMITS.queryChars} caractères.` };
       if (!Number.isInteger(limit) || limit < 1 || limit > WEB_SEARCH_LIMITS.maxResults) return { kind: 'refused', message: `Le nombre de résultats va de 1 à ${WEB_SEARCH_LIMITS.maxResults}.` };
       if (input.signal?.aborted) return { kind: 'refused', message: 'Recherche annulée avec le tour.' };
-      const problem = await hostProblem();
-      if (problem) return { kind: 'refused', message: problem };
-      const { url, init } = request(query, limit);
-      const signal = AbortSignal.any([AbortSignal.timeout(config.timeoutMs), ...(input.signal ? [input.signal] : [])]);
-      let body: Buffer | null;
+      // One deadline from here on: the DNS lookup counts against it and the turn's cancellation stops it too.
+      const deadline = new AbortController();
+      const timer = setTimeout(() => deadline.abort(), config.timeoutMs);
       try {
-        const response = await send(url, { ...init, redirect: 'manual', signal });
-        if (!response.ok) {
-          await response.body?.cancel();
-          return { kind: 'failed', message: `Le moteur de recherche a répondu ${response.status}.` };
-        }
-        body = await boundedBody(response, maxBytes);
-      } catch {
-        return { kind: 'unknown', message: input.signal?.aborted ? 'Recherche annulée avec le tour.' : 'Le moteur de recherche n’a pas répondu à temps ou est injoignable.' };
+        return await run(query, limit, AbortSignal.any([deadline.signal, ...(input.signal ? [input.signal] : [])]), input.signal);
+      } finally {
+        clearTimeout(timer);
       }
-      if (!body) return { kind: 'failed', message: `La réponse du moteur de recherche dépasse ${maxBytes} octets.` };
-      let parsed: unknown;
-      try {
-        parsed = JSON.parse(body.toString('utf8'));
-      } catch {
-        return { kind: 'failed', message: 'Le moteur de recherche a donné une réponse illisible.' };
-      }
-      return { kind: 'done', value: { query, provider: config.provider, fetchedAt: now(), results: normalizeHits(config.provider, parsed, limit) } };
     },
   };
 }

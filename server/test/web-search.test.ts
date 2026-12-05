@@ -1,7 +1,10 @@
 import { mkdtempSync } from './fixtures/temp.js';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import { createServer as createTlsServer } from 'node:https';
+import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -15,7 +18,9 @@ import {
   createWebSearch,
   frameSearch,
   normalizeHits,
+  pinnedFetch,
   takeWebSearchConfig,
+  type Pin,
   type WebSearchConfig,
 } from '../src/web-search.js';
 
@@ -23,14 +28,14 @@ const SYNTHETIC_KEY = 'cle-synthetique-de-test-pas-un-secret';
 const NOW = '2026-12-05T10:00:00.000Z';
 const PUBLIC = async () => [{ address: '93.184.215.14', family: 4 }];
 
-type Sent = { url: string; init: RequestInit };
-/** A fetch that records each request and answers with `body`. */
-function fakeFetch(body: unknown, status = 200): { fetch: (url: string, init: RequestInit) => Promise<Response>; sent: Sent[] } {
+type Sent = { url: string; init: RequestInit; pin: Pin | null };
+/** A fetch that records each request, with the address it was pinned to, and answers with `body`. */
+function fakeFetch(body: unknown, status = 200): { fetch: (url: string, init: RequestInit, pin: Pin | null) => Promise<Response>; sent: Sent[] } {
   const sent: Sent[] = [];
   return {
     sent,
-    fetch: async (url, init) => {
-      sent.push({ url, init });
+    fetch: async (url, init, pin) => {
+      sent.push({ url, init, pin });
       return new Response(typeof body === 'string' ? body : JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
     },
   };
@@ -162,6 +167,82 @@ test('a query or a limit out of bounds, and a SearXNG host that resolves to a pr
   }
   assert.equal((await createWebSearch(searxng, { fetch: spy.fetch, lookup: async () => { throw new Error('ENOTFOUND'); } }).search({ query: 'q' })).kind, 'refused');
   assert.equal(spy.sent.length, 0, 'not one request left');
+});
+
+test('a SearXNG request connects only to the address checked: a second DNS answer toward the host or the metadata service is never used', async () => {
+  const answers = ['93.184.215.14', '127.0.0.1', '169.254.169.254'];
+  const asked: string[] = [];
+  const rebinding = async (host: string) => {
+    asked.push(host);
+    const address = answers[Math.min(asked.length - 1, answers.length - 1)] ?? '';
+    return [{ address, family: 4 }];
+  };
+  const spy = fakeFetch({ results: [] });
+  const search = createWebSearch(searxng, { fetch: spy.fetch, lookup: rebinding });
+  assert.equal((await search.search({ query: 'q' })).kind, 'done');
+  assert.deepEqual(asked, ['recherche.exemple.org'], 'the name is resolved once');
+  assert.deepEqual(spy.sent.map(sent => sent.pin), [{ address: '93.184.215.14', family: 4 }]);
+  assert.equal((await search.search({ query: 'q' })).kind, 'refused', 'the next search resolves again, sees 127.0.0.1 and sends nothing');
+  assert.equal(spy.sent.length, 1);
+  const literal = fakeFetch({ results: [] });
+  await createWebSearch({ ...searxng, baseUrl: 'https://[2606:4700::1111]' }, { fetch: literal.fetch, lookup: rebinding }).search({ query: 'q' });
+  assert.deepEqual(literal.sent.map(sent => sent.pin), [{ address: '2606:4700::1111', family: 6 }]);
+  const local = fakeFetch({ results: [] });
+  const outside = await createWebSearch({ ...searxng, baseUrl: 'http://localhost:8888', local: true }, { fetch: local.fetch, lookup: async () => [{ address: '10.0.0.4', family: 4 }] }).search({ query: 'q' });
+  assert.equal(outside.kind, 'refused', 'a local SearXNG must resolve to loopback only');
+  assert.equal(local.sent.length, 0);
+});
+
+test('the pinned transport never resolves the name: it connects to the pin, keeps the Host header and the TLS server name, and follows no redirect', async () => {
+  const hosts: string[] = [];
+  const plain = createServer((request, response) => {
+    hosts.push(request.headers.host ?? '');
+    if (request.url === '/moved') { response.writeHead(302, { location: 'http://169.254.169.254/' }); response.end(); return; }
+    response.end('{"results":[]}');
+  });
+  await new Promise<void>(resolve => plain.listen(0, '127.0.0.1', resolve));
+  const { port } = plain.address() as AddressInfo;
+  const loopback: Pin = { address: '127.0.0.1', family: 4 };
+  try {
+    const answered = await pinnedFetch(`http://recherche.invalid:${port}/search`, { method: 'GET', headers: { accept: 'application/json' } }, loopback);
+    assert.deepEqual([answered.status, await answered.text()], [200, '{"results":[]}'], '.invalid never resolves in DNS: only the pin can have been used');
+    const moved = await pinnedFetch(`http://recherche.invalid:${port}/moved`, { method: 'GET' }, loopback);
+    assert.equal(moved.status, 302);
+    assert.deepEqual(hosts, [`recherche.invalid:${port}`, `recherche.invalid:${port}`]);
+  } finally {
+    plain.closeAllConnections();
+    await new Promise(resolve => plain.close(resolve));
+  }
+
+  const dir = mkdtempSync(join(tmpdir(), 'mino-search-tls-'));
+  execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', join(dir, 'key.pem'), '-out', join(dir, 'cert.pem'), '-days', '1', '-subj', '/CN=recherche.invalid'], { stdio: 'ignore' });
+  const names: (string | undefined)[] = [];
+  const tls = createTlsServer({ key: readFileSync(join(dir, 'key.pem')), cert: readFileSync(join(dir, 'cert.pem')), SNICallback: (name, done) => { names.push(name); done(null); } }, (_request, response) => response.end('{}'));
+  await new Promise<void>(resolve => tls.listen(0, '127.0.0.1', resolve));
+  try {
+    const tlsPort = (tls.address() as AddressInfo).port;
+    await assert.rejects(pinnedFetch(`https://recherche.invalid:${tlsPort}/search`, { method: 'GET' }, loopback), 'a certificate nobody trusts is refused');
+    assert.deepEqual(names, ['recherche.invalid'], 'the TLS handshake reached the pin and named the configured host');
+  } finally {
+    tls.closeAllConnections();
+    await new Promise(resolve => tls.close(resolve));
+  }
+});
+
+test('a DNS lookup that never answers ends at the search time limit, and at once when the turn is cancelled', async () => {
+  const never = () => new Promise<never>(() => {});
+  const spy = fakeFetch({ results: [] });
+  const within = <T>(promise: Promise<T>, ms: number) => Promise.race([promise, new Promise<'hung'>(resolve => setTimeout(() => resolve('hung'), ms).unref())]);
+  const started = Date.now();
+  const timed = await within(createWebSearch({ ...searxng, timeoutMs: 60 }, { fetch: spy.fetch, lookup: never }).search({ query: 'q' }), 1_000);
+  assert.notEqual(timed, 'hung', 'the time limit covers the DNS lookup');
+  assert.equal(timed !== 'hung' && timed.kind, 'refused');
+  assert.ok(Date.now() - started < 500, `took ${Date.now() - started} ms`);
+  const stop = new AbortController();
+  setTimeout(() => stop.abort(), 20);
+  const cancelled = await within(createWebSearch({ ...searxng, timeoutMs: 30_000 }, { fetch: spy.fetch, lookup: never }).search({ query: 'q', signal: stop.signal }), 1_000);
+  assert.deepEqual(cancelled, { kind: 'refused', message: 'Recherche annulée avec le tour.' });
+  assert.equal(spy.sent.length, 0, 'nothing left');
 });
 
 type Handler = (request: IncomingMessage, response: ServerResponse) => void;
