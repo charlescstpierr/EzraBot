@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { Mic, Square } from "lucide-react";
 import {
   CommandSchema,
   LIMITS,
@@ -23,12 +24,14 @@ import type { Port } from "../port";
 import { Mascot } from "../Mascot";
 import { Markdown } from "../Markdown";
 import {
+  forgetPending,
   isSendable,
   readPending,
   storageRead,
   storageWrite,
-  type SavedSend,
 } from "./pending";
+import type { FrozenSend, SendAttempt, SendBook } from "./send-book";
+import { PROVIDER, useDictation } from "./voice";
 import "./style.css";
 
 /** A saved document version the person picked in the reader, to prepare a service action from it with the next message. */
@@ -45,6 +48,8 @@ type Props = {
   focusMessageId?: string;
   source?: SourceChoice;
   drafts: DraftBook;
+  /** Every human send of this space, frozen before it leaves and kept with its receipt. */
+  book: SendBook;
   /** Replies being written, in every thread. */
   live: readonly ReplyPartial[];
   slots: {
@@ -60,6 +65,23 @@ const TRIGGERS: Record<"routine" | "event" | "voice" | "checkin", string> = {
   event: "Événement",
   voice: "Voix",
   checkin: "Bilan",
+};
+const BLOCKED: Record<
+  Extract<SendAttempt, { kind: "blocked" }>["reason"],
+  string
+> = {
+  invalid:
+    "Cet envoi en attente est illisible. Écrivez à nouveau votre message.",
+  conflict:
+    "Un autre onglet a gardé une version différente de cet envoi. Rechargez la page avant de réessayer.",
+  purged: "Ce personnage a été supprimé. Le message n’est pas parti.",
+  durable: "Le message n’est pas parti. Réessayez.",
+  unavailable:
+    "Le stockage local est indisponible : le message n’est pas parti. Réessayez.",
+  "storage-error":
+    "Le stockage local est plein ou en erreur : le message n’est pas parti. Libérez de l’espace puis réessayez.",
+  saturated:
+    "Trop d’envois attendent encore leur confirmation. Le message n’est pas parti : réessayez plus tard.",
 };
 const empty = (): PromptContent => ({ text: "", files: [], mentions: [] });
 const suggestions = [
@@ -84,6 +106,7 @@ function Thread({
   focusMessageId,
   source,
   drafts,
+  book,
   live,
   slots,
 }: Props) {
@@ -104,9 +127,24 @@ function Thread({
     return empty();
   });
   const current = useRef(content);
-  const [pending, setPending] = useState(() => {
+  const [pending, setPending] = useState<FrozenSend | null>(() => {
+    const waiting = book
+      .snapshot(botId)
+      .find(
+        (entry) =>
+          !entry.conflict &&
+          (entry.fact.kind === "queued" || entry.fact.kind === "unknown"),
+      );
+    if (waiting)
+      return {
+        command: waiting.command,
+        raw: waiting.raw,
+        draftNonce: waiting.draftNonce,
+      };
+    // A send saved before the book: it joins the book at its next retry, with the same requestId.
     const saved = readPending(pendingKey, botId);
     if (!saved) return null;
+    const legacy = { ...saved, draftNonce: saved.command.requestId };
     const trimmed = trimForSend(content.text, content.mentions ?? []);
     if (
       trimmed.text === saved.command.text &&
@@ -115,9 +153,9 @@ function Thread({
       JSON.stringify(trimmed.spans) ===
         JSON.stringify(saved.command.mentions ?? [])
     ) {
-      return { ...saved, raw: content };
+      return { ...legacy, raw: content };
     }
-    return saved;
+    return legacy;
   });
   const pendingRef = useRef(pending);
   const captureRef = useRef<Capture | null>(null);
@@ -169,13 +207,21 @@ function Thread({
       ),
     });
   }
-  function remember(next: SavedSend | null) {
+  function hold(next: FrozenSend | null) {
     pendingRef.current = next;
     setPending(next);
-    setStorageError(
-      !storageWrite(pendingKey, next ? JSON.stringify(next) : null),
-    );
   }
+  const dictation = useDictation({
+    append(words) {
+      const spoken = words.trim();
+      if (!spoken) return;
+      const before = current.current.text;
+      const joined =
+        before && !/\s$/.test(before) ? `${before} ${spoken}` : before + spoken;
+      text(joined.slice(0, LIMITS.messageChars));
+    },
+    fail: setError,
+  });
   useEffect(() => {
     const update = () => refreshForeign((n) => n + 1);
     window.addEventListener("storage", update);
@@ -207,6 +253,8 @@ function Thread({
 
   async function send() {
     if (sending.current || loadingFiles.current || !bot) return;
+    // Late words of an open dictation must not change the draft that leaves.
+    dictation.cancel();
     let saved = pendingRef.current;
     if (!saved) {
       const raw = current.current;
@@ -245,9 +293,13 @@ function Thread({
         );
         return;
       }
-      saved = { command: command.data, raw };
       captureRef.current = drafts.write(scope, raw);
-      remember(saved);
+      saved = {
+        command: command.data,
+        raw,
+        draftNonce: captureRef.current.nonce,
+      };
+      hold(saved);
     } else if (
       !captureRef.current &&
       JSON.stringify(current.current) === JSON.stringify(saved.raw)
@@ -258,13 +310,28 @@ function Thread({
     setBusy(true);
     setError("");
     try {
-      const outcome = await port.run.app(saved.command);
+      const attempt = await book.run(saved);
+      setStorageError(book.status() === "storage-error");
+      if (attempt.kind === "blocked") {
+        setError(BLOCKED[attempt.reason]);
+        // Only a storage failure keeps a frozen copy to retry with the same requestId.
+        if (
+          attempt.reason !== "storage-error" &&
+          attempt.reason !== "unavailable"
+        ) {
+          hold(null);
+          captureRef.current = null;
+        }
+        return;
+      }
+      forgetPending(pendingKey, botId, saved.command.requestId);
+      const outcome = attempt.outcome;
       if (outcome.kind === "accepted") {
         if (captureRef.current && drafts.acknowledge(captureRef.current)) {
           current.current = empty();
           setContent(current.current);
         }
-        remember(null);
+        hold(null);
         captureRef.current = null;
         if (saved.command.type === "message.send" && saved.command.source)
           source?.clear();
@@ -277,14 +344,10 @@ function Thread({
               : outcome.message,
         );
         if (outcome.kind !== "unknown") {
-          remember(null);
+          hold(null);
           captureRef.current = null;
         }
       }
-    } catch {
-      setError(
-        "Connexion interrompue. Le résultat est inconnu. Réessayez le même envoi.",
-      );
     } finally {
       sending.current = false;
       setBusy(false);
@@ -631,6 +694,21 @@ function Thread({
             </li>
           ))}
         </ul>
+        <div
+          className={
+            dictation.listening
+              ? "ez-chat-dictation ez-chat-listening"
+              : "ez-chat-dictation"
+          }
+          aria-live="polite"
+        >
+          {dictation.announce && <p>{dictation.announce}</p>}
+          {dictation.interim && (
+            <p className="ez-chat-interim">
+              <span>Transcription provisoire :</span> {dictation.interim}
+            </p>
+          )}
+        </div>
         <form
           className="ez-chat-composer"
           onSubmit={(e) => {
@@ -673,6 +751,25 @@ function Thread({
               }
             }}
           />
+          <button
+            type="button"
+            className="ez-chat-mic"
+            aria-label={dictation.listening ? "Arrêter la dictée" : "Dicter"}
+            title={
+              dictation.listening
+                ? `Arrêter la dictée : le micro se coupe, rien d’autre ne s’arrête. ${PROVIDER}.`
+                : `Dicter : le texte arrive dans le message, à relire avant l’envoi. ${PROVIDER}.`
+            }
+            onClick={() =>
+              dictation.listening ? dictation.stop() : dictation.start()
+            }
+          >
+            {dictation.listening ? (
+              <Square size={14} aria-hidden="true" />
+            ) : (
+              <Mic size={17} aria-hidden="true" />
+            )}
+          </button>
           <button
             type="submit"
             aria-label="Envoyer le message"
