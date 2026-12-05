@@ -17,7 +17,7 @@ import {
 } from './protocol.js';
 import {
   addDays,
-  cronMinimumGap,
+  cronRealGap,
   localDateAt,
   nextSlot,
   parseClockTime,
@@ -29,6 +29,7 @@ import {
   type Schedule,
   type Slot,
   type Weekday,
+  type Zone,
 } from './routine-calendar.js';
 import { int, oneOf, oneOfOrNull, str, strOrNull, type Row } from './sql-rows.js';
 import type { LedgerKit } from './tool-ledger.js';
@@ -175,13 +176,16 @@ const later = (a: string, b: string) => (Date.parse(a) >= Date.parse(b) ? a : b)
 export function createRoutines(kit: Pick<LedgerKit, 'get' | 'all' | 'run' | 'transaction' | 'now' | 'newId'>, deps: RoutineDeps): Routines {
   const { get, all, run, transaction, now, newId } = kit;
 
-  /** The calendar of an interval or a cron. The schema bounds an interval; a cron is checked here against the floor between two slots. */
-  function repeatOf(spec: RoutineRepeat | undefined, origin: string): Repeat | undefined {
+  /**
+   * The calendar of an interval or a cron. The schema bounds an interval. A command's cron is checked here against the
+   * floor between two slots, in real minutes in its zone, over every day this revision may reach; a stored one is not.
+   */
+  function repeatOf(spec: RoutineRepeat | undefined, origin: string, zone: Zone | null = null): Repeat | undefined {
     if (spec === undefined) return undefined;
     if (spec.kind === 'interval') return { kind: 'interval', everyMinutes: spec.everyMinutes, origin: Date.parse(origin) };
     const parsed = parseCron(spec.expression);
     if (!parsed.ok) return deps.refuse('invalid_command', parsed.message);
-    const gap = cronMinimumGap(parsed.cron);
+    const gap = zone === null ? ROUTINE_LIMITS.cooldownMinutes : Math.floor(cronRealGap(parsed.cron, zone, Date.parse(origin), ROUTINE_LIMITS.horizonDays + 2));
     if (gap < ROUTINE_LIMITS.cooldownMinutes) {
       deps.refuse('invalid_command', `Cette expression cron place deux demandes à ${gap} minutes d’écart. Une routine attend au moins ${ROUTINE_LIMITS.cooldownMinutes} minutes entre deux demandes.`);
     }
@@ -198,7 +202,7 @@ export function createRoutines(kit: Pick<LedgerKit, 'get' | 'all' | 'run' | 'tra
     const today = localDateAt(Date.parse(at), zone);
     if (endsOn < today) deps.refuse('invalid_command', `La date de fin est passée dans ce fuseau : nous sommes le ${today}.`);
     if (endsOn > addDays(today, ROUTINE_LIMITS.horizonDays)) deps.refuse('invalid_command', `La date de fin doit tomber au plus ${ROUTINE_LIMITS.horizonDays} jours après aujourd’hui.`);
-    const repeat = repeatOf(fields.repeat, at);
+    const repeat = repeatOf(fields.repeat, at, zone);
     return { zone, time, weekdays, endsOn, text: fields.text, cap: fields.cap, spec: fields.repeat ?? null, ...(repeat ? { repeat } : {}) };
   }
 
@@ -357,6 +361,20 @@ export function createRoutines(kit: Pick<LedgerKit, 'get' | 'all' | 'run' | 'tra
     outcome.kind === 'skipped' ? outcome.blocker ?? null : null, outcome.kind === 'admitted' ? outcome.messageId : null);
   }
 
+  /**
+   * Sixty minutes between two admissions. A daily routine counts them from the last real admission, as it always did.
+   * A repeat counts from the last admitted slot, so a tick a few minutes late never pushes the next slot out.
+   */
+  function tooSoon(row: Row, revision: Revision, slot: Extract<Slot, { kind: 'due' }>, moment: number): boolean {
+    const floor = ROUTINE_LIMITS.cooldownMinutes * MINUTE;
+    if (revision.repeat === undefined) {
+      const last = strOrNull(row, 'last_admitted_at');
+      return last !== null && moment - Date.parse(last) < floor;
+    }
+    const last = strOrNull(get(`SELECT MAX(slot_at) AS at FROM routine_occurrences WHERE routine_id = ? AND outcome = 'admitted'`, str(row, 'id')) ?? {}, 'at');
+    return last !== null && Math.abs(slot.at - Date.parse(last)) < floor;
+  }
+
   /** One routine, in one transaction: at most one decision and at most one admission. */
   function step(routineId: string, at: string, since: number): { admitted: boolean; changed: boolean } {
     return transaction(() => {
@@ -385,8 +403,7 @@ export function createRoutines(kit: Pick<LedgerKit, 'get' | 'all' | 'run' | 'tra
           return { admitted: false, changed: true };
         }
         setAnchor(new Date(slot.at).toISOString());
-        const last = strOrNull(get(`SELECT MAX(slot_at) AS at FROM routine_occurrences WHERE routine_id = ? AND outcome = 'admitted'`, routineId) ?? {}, 'at');
-        if (last !== null && Math.abs(slot.at - Date.parse(last)) < ROUTINE_LIMITS.cooldownMinutes * MINUTE) {
+        if (tooSoon(row, revision, slot, moment)) {
           decide(row, slot, at, { kind: 'skipped', reason: 'cooldown' });
           return { admitted: false, changed: true };
         }

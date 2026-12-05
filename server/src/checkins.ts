@@ -134,7 +134,7 @@ export function checkinText(facts: readonly { ref: string; kind: CheckinFactKind
   ].join('\n');
 }
 
-export type CheckinHold = { ok: true } | { ok: false; reason: 'person_spoke' | 'paused' | 'source_moved' };
+export type CheckinHold = { ok: true } | { ok: false; reason: 'person_spoke' | 'conversation_active' | 'paused' | 'source_moved' };
 
 export type CheckinDeps = {
   /** Creates Mino's request and its work through the store's one admission path, inside the caller's transaction. */
@@ -201,18 +201,21 @@ export function createCheckins(kit: Pick<LedgerKit, 'get' | 'all' | 'run' | 'tra
     get('SELECT c.* FROM checkin_windows c JOIN works w ON w.request_message_id = c.message_id JOIN attempts a ON a.work_id = w.id WHERE a.id = ?', attemptId);
   const keyOf = (n: number) => `w${n}`;
 
-  /** The person's last sent message, in any conversation of any character. */
+  /**
+   * The person's last sent message, in any conversation of any character: its sequence, and the latest time any of
+   * their messages carries, so a message stamped earlier after a clock change never hides a later one.
+   */
   function personMark(): { seq: number; at: string | null } {
-    const row = get(`SELECT m.seq, m.created_at FROM messages m JOIN origins o ON o.message_id = m.id WHERE ${PERSON} ORDER BY m.seq DESC LIMIT 1`);
-    return row ? { seq: int(row, 'seq'), at: str(row, 'created_at') } : { seq: 0, at: null };
+    const row = get(`SELECT MAX(m.seq) AS seq, MAX(m.created_at) AS at FROM messages m JOIN origins o ON o.message_id = m.id WHERE ${PERSON}`) ?? {};
+    return { seq: intOrNull(row, 'seq') ?? 0, at: strOrNull(row, 'at') };
   }
   const quietUntil = (mark: { at: string | null }) => (mark.at === null ? null : plus(mark.at, CHECKIN_LIMITS.quietMinutes));
   /**
-   * A conversation still answering: a request the person sent waits or runs in any conversation, or any request of
-   * Mino's conversations does. Several conversations answer at once, so any one of them keeps Mino quiet.
+   * Work still under way: any request other than a check-in waits or runs, in any conversation of any character,
+   * typed, retried, dictated or automatic. Any one of them keeps Mino quiet.
    */
-  const conversing = () => get(`SELECT 1 AS x FROM works w JOIN messages m ON m.id = w.request_message_id JOIN origins o ON o.message_id = m.id
-    WHERE w.state IN ('pending','running') AND o.kind <> 'checkin' AND (${PERSON} OR m.bot_id = '${MINO}') LIMIT 1`) !== undefined;
+  const conversing = () => get(`SELECT 1 AS x FROM works w JOIN origins o ON o.message_id = w.request_message_id
+    WHERE w.state IN ('pending','running') AND o.kind <> 'checkin' LIMIT 1`) !== undefined;
 
   /** Works the person asked for in Mino's conversations and may still be told about, and automatic works of this space. */
   function scope(): { asked: string[]; automatic: string[] } {
@@ -312,8 +315,10 @@ export function createCheckins(kit: Pick<LedgerKit, 'get' | 'all' | 'run' | 'tra
   };
   const factsOf = (n: number) => all('SELECT * FROM checkin_facts WHERE window_n = ? ORDER BY ref', n);
 
-  function holdsWindow(row: Row): CheckinHold {
+  /** Before its call departs, a check-in also gives way to any work under way. Once it departed, only the person, the pause and its facts stop it. */
+  function holdsWindow(row: Row, departed: boolean): CheckinHold {
     if (personMark().seq > int(row, 'human_seq')) return { ok: false, reason: 'person_spoke' };
+    if (!departed && conversing()) return { ok: false, reason: 'conversation_active' };
     const state = settings();
     if (str(state, 'state') !== 'active' || intOrNull(state, 'held_window') !== null) return { ok: false, reason: 'paused' };
     const valid = new Set(discover().map(fact => fact.key));
@@ -541,11 +546,13 @@ export function createCheckins(kit: Pick<LedgerKit, 'get' | 'all' | 'run' | 'tra
     tick,
     holdsRequest(messageId) {
       const row = windowOfMessage(messageId);
-      return row && strOrNull(row, 'delivery') === 'pending' ? holdsWindow(row) : { ok: true };
+      return row && strOrNull(row, 'delivery') === 'pending' ? holdsWindow(row, false) : { ok: true };
     },
     holds(attemptId) {
       const own = windowOfAttempt(attemptId);
-      return own && strOrNull(own, 'delivery') === 'pending' ? holdsWindow(own) : { ok: true };
+      if (!own || strOrNull(own, 'delivery') !== 'pending') return { ok: true };
+      const departed = get(`SELECT 1 AS x FROM reservations WHERE target_id = ? AND state IN ('started','settled','unknown')`, attemptId) !== undefined;
+      return holdsWindow(own, departed);
     },
     isCheckin: messageId => windowOfMessage(messageId) !== undefined,
     factCount(messageId) {

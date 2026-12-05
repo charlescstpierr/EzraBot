@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import { loadMascots, type EngineOutcome } from '../src/domain.js';
 import type { CommandOf, DispatchOutcome, RoutineView } from '../src/protocol.js';
 import {
-  cronMinimumGap, nextSlot, parseClockTime, parseCron, parseLocalDate, parseZone, upcoming,
+  cronMinimumGap, cronRealGap, nextSlot, parseClockTime, parseCron, parseLocalDate, parseZone, upcoming,
   type Cron, type Schedule, type Weekday,
 } from '../src/routine-calendar.js';
 import { openStore, type Store } from '../src/store.js';
@@ -40,7 +40,8 @@ test('a five-field cron reads lists, ranges, steps and both Sundays; malformed f
   assert.deepEqual(cron('0 1-10/3 * * *').hours, [1, 4, 7, 10]);
   assert.deepEqual(cron('0 20/2 * * *').hours, [20, 22]);
   assert.deepEqual([...(cron('0 7 * * 0,7').weekDays ?? [])], [0], 'Sunday is 0 or 7');
-  assert.equal(cron('0 9 */2 * *').monthDays, null, 'a day field starting with * is unrestricted');
+  assert.deepEqual([...cron('0 9 */2 * *').monthDays].slice(0, 4), [1, 3, 5, 7], 'a */n day field keeps its step');
+  assert.deepEqual([...cron('0 9 * * */2').weekDays].sort(), [0, 2, 4, 6]);
   for (const [raw, field] of [
     ['0 9 * *', null], ['0 9 * * * *', null], ['60 * * * *', 'minute'], ['0 24 * * *', 'heure'], ['0 0 0 * *', 'jour du mois'],
     ['0 0 * 13 *', 'mois'], ['0 0 * * 8', 'jour de la semaine'], ['5-1 * * * *', 'minute'], ['*/0 * * * *', 'minute'], ['a * * * *', 'minute'],
@@ -73,6 +74,34 @@ test('a cron runs on weekdays in its zone, ORs restricted day fields, and keys e
   const onlyWednesdays = schedule({ zone: 'UTC', endsOn: '2026-12-31', weekdays: [3], repeat: { kind: 'cron', cron: cron('0 12 * * *') } });
   assert.deepEqual(dueAt(onlyWednesdays, '2026-11-28T00:00:00Z', 2), ['2026-12-02T12:00:00.000Z', '2026-12-09T12:00:00.000Z'], 'the chosen weekdays still apply');
   assert.equal(nextSlot(schedule({ zone: 'UTC', endsOn: '2026-12-31', repeat: { kind: 'cron', cron: cron('0 0 30 2 *') } }), Date.parse('2026-11-28T00:00:00Z')), null, 'February 30 never comes');
+});
+
+test('a day field starting with * is ANDed with the other one, steps kept, as Vixie cron does', () => {
+  const oddMondays = schedule({ zone: 'UTC', endsOn: '2026-12-31', repeat: { kind: 'cron', cron: cron('0 9 */2 * 1') } });
+  assert.deepEqual(dueAt(oddMondays, '2026-11-15T00:00:00Z', 2), ['2026-11-23T09:00:00.000Z', '2026-12-07T09:00:00.000Z'], 'Monday 16 and 30 are even days');
+  const everyOtherWeekday = schedule({ zone: 'UTC', endsOn: '2026-12-31', repeat: { kind: 'cron', cron: cron('0 9 * * */2') } });
+  assert.deepEqual(dueAt(everyOtherWeekday, '2026-11-16T00:00:00Z', 5),
+    ['2026-11-17T09:00:00.000Z', '2026-11-19T09:00:00.000Z', '2026-11-21T09:00:00.000Z', '2026-11-22T09:00:00.000Z', '2026-11-24T09:00:00.000Z'], 'Sun, Tue, Thu and Sat only');
+  const oddDays = schedule({ zone: 'UTC', endsOn: '2026-12-31', repeat: { kind: 'cron', cron: cron('0 9 */2 * *') } });
+  assert.deepEqual(dueAt(oddDays, '2026-11-29T00:00:00Z', 3), ['2026-11-29T09:00:00.000Z', '2026-12-01T09:00:00.000Z', '2026-12-03T09:00:00.000Z']);
+  const both = schedule({ zone: 'UTC', endsOn: '2026-12-31', repeat: { kind: 'cron', cron: cron('0 9 1-2 * 3') } });
+  assert.deepEqual(dueAt(both, '2026-11-28T00:00:00Z', 3), ['2026-12-01T09:00:00.000Z', '2026-12-02T09:00:00.000Z', '2026-12-09T09:00:00.000Z'], 'two restricted fields: either one');
+});
+
+test('the shortest gap between two cron slots counts real minutes across a clock change', () => {
+  const zone = parseZone('Australia/Lord_Howe');
+  assert(zone);
+  const from = Date.parse('2026-09-01T00:00:00Z');
+  assert.equal(cronRealGap(cron('45 1,2 * * *'), zone, from, 367), 30, '01:45 +10:30 and 02:45 +11:00 on 4 October 2026');
+  assert.equal(cronRealGap(cron('0 9 * * *'), zone, from, 367), 24 * 60 - 30);
+  const toronto = parseZone('America/Toronto');
+  assert(toronto);
+  assert.equal(cronRealGap(cron('30 1,3 * * *'), toronto, Date.parse('2026-01-01T00:00:00Z'), 367), 60, '01:30 then 03:30 on the spring day');
+  assert.equal(cronRealGap(cron('0 * * * *'), toronto, Date.parse('2026-01-01T00:00:00Z'), 367), 60, 'the missing hour is skipped, never squeezed');
+  assert.equal(cronRealGap(cron('0 2,3 * * *'), toronto, Date.parse('2026-01-01T00:00:30.500Z'), 367), 60, 'a start between two minutes still finds the change at its exact instant');
+  const started = performance.now();
+  for (const raw of ['0 * * * *', '45 1,2 * * *', '0 9 * * 1-5']) cronRealGap(cron(raw), zone, from, 367);
+  assert(performance.now() - started < 50, 'fast enough for a command');
 });
 
 test('a cron in Toronto: the missing spring hour is skipped, the repeated autumn hour runs once at its first instant', () => {
@@ -165,6 +194,32 @@ test('the server refuses a cron or an interval closer than sixty minutes, and a 
     const update = s.store.dispatch({ type: 'routine.update', requestId: rid(), routineId, expectedRevision: 1, ...SCHEDULE, repeat: { kind: 'cron', expression: '*/15 * * * *' } });
     assert.deepEqual(update.ok ? null : [update.code, /15 minutes/.test(update.message)], ['invalid_command', true]);
     assert.equal(routineOf(s.store, routineId).revision, 1, 'a refused update keeps the revision');
+  } finally { s.store.close(); }
+});
+
+test('the server refuses a cron whose two slots come closer than sixty real minutes on a clock change', () => {
+  const s = space();
+  try {
+    const outcome = s.store.dispatch({ type: 'routine.create', requestId: rid(), ...BASE, zone: 'Australia/Lord_Howe', endsOn: '2026-12-31', repeat: { kind: 'cron', expression: '45 1,2 * * *' } });
+    assert.deepEqual(outcome.ok ? null : [outcome.code, /30 minutes d’écart/.test(outcome.message)], ['invalid_command', true]);
+    assert.deepEqual(s.store.view().routines, []);
+    create(s.store, { zone: 'Australia/Lord_Howe', repeat: { kind: 'cron', expression: '45 1,3 * * *' } });
+  } finally { s.store.close(); }
+});
+
+test('a routine without repeat keeps sixty minutes after its last real admission, as before repeat existed', () => {
+  const s = space('2026-11-16T22:00:00Z');
+  try {
+    const routineId = create(s.store, { zone: 'UTC', time: '23:00' });
+    activate(s.store, routineId);
+    s.set('2026-11-16T23:04:00Z');
+    assert.equal(s.store.tickRoutines('2026-11-16T22:00:00Z'), 1);
+    answerAll(s.store);
+    ok(s.store.dispatch({ type: 'routine.update', requestId: rid(), routineId, expectedRevision: 1, ...SCHEDULE, zone: 'UTC', time: '00:00' }));
+    s.set('2026-11-17T00:00:10Z');
+    assert.equal(s.store.tickRoutines('2026-11-16T22:00:00Z'), 0, 'fifty-six minutes after the admission at 23:04');
+    const last = routineOf(s.store, routineId).last;
+    assert.deepEqual(last && last.outcome === 'skipped' && [last.date, last.reason], ['2026-11-17', 'cooldown']);
   } finally { s.store.close(); }
 });
 

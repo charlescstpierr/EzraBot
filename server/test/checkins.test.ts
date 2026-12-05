@@ -27,7 +27,7 @@ const MINUTE = 60_000;
 const READY: EngineStatus = { state: 'ready', account: 'chatgpt', models: [{ id: 'fake', displayName: 'Fake', isDefault: true, efforts: ['low'], defaultEffort: 'low', speeds: [] }] };
 const CODEX = (callsPerDay: number): AdmissionPolicy => ({ ...DEFAULT_POLICY, budgets: { ...DEFAULT_POLICY.budgets, codex: { callsPerDay } } });
 
-type Hooks = { beforeTurn?: () => void; whileRunning?: (input: RunInput) => void; reply?: EngineReply };
+type Hooks = { beforeTurn?: () => void; whileRunning?: (input: RunInput) => void; reply?: EngineReply; fail?: boolean };
 type Call = { input: string; base: string; schema: unknown; tools: number; checkin: boolean; turn: boolean };
 
 /** An engine that takes the permit just before its turn, like every real engine, and records what each call carried. */
@@ -51,6 +51,7 @@ function scriptedEngine() {
       input.onTurn(`turn-${calls.length}`);
       hooks.whileRunning?.(input);
       if (input.signal.aborted) return { kind: 'cancelled' };
+      if (hooks.fail) return engineFailure('turn_failed');
       return { kind: 'succeeded', reply: hooks.reply ?? { reply: call.checkin ? 'Du nouveau : [f1].' : 'Réponse humaine.', deliverable: null },
         used: { model: 'fake', effort: 'low', speed: 'standard' }, threadId: `thread-${calls.length}`, turnId: `turn-${calls.length}` };
     },
@@ -59,12 +60,13 @@ function scriptedEngine() {
 }
 
 type Space = ReturnType<typeof space>;
-function space(options: { path?: string; at?: number; policy?: AdmissionPolicy; missions?: MissionOrigin[]; serviceTools?: boolean } = {}) {
+function space(options: { path?: string; at?: number; policy?: AdmissionPolicy; missions?: MissionOrigin[]; serviceTools?: boolean; chatCapacity?: number } = {}) {
   const path = options.path ?? join(mkdtempSync(join(tmpdir(), 'mino-checkins-')), 'mino.sqlite');
   const clock = { at: options.at ?? T0 };
   const missions = options.missions ?? [];
   const store = openStore({ path, mascots, now: () => new Date(clock.at).toISOString(), missions: () => missions,
-    ...(options.policy ? { policy: options.policy } : {}), ...(options.serviceTools ? { serviceTools: true } : {}) });
+    ...(options.policy ? { policy: options.policy } : {}), ...(options.serviceTools ? { serviceTools: true } : {}),
+    ...(options.chatCapacity ? { chatCapacity: options.chatCapacity } : {}) });
   const scripted = scriptedEngine();
   const worker = createWorker({ store, engines: { chat: scripted.engine, doc: scripted.engine } });
   return {
@@ -315,6 +317,73 @@ test('a person who writes after the decision stops the check-in before its claim
       assert.equal(checkin(s).last?.delivery, 'published', `${name}: the released fact comes back once the person is quiet`);
     } finally { await s.close(); }
   }
+});
+
+test('a request the person retried stops a check-in decided before it, at its claim or at its permit: zero model call', async () => {
+  const windows: [string, (s: Space, workId: string) => void][] = [
+    ['retried before the claim', (s, workId) => { ok(s.store.dispatch({ type: 'work.retry', requestId: rid(), workId })); }],
+    ['retried before the turn, still pending', (s, workId) => { s.checkinHooks.push({ beforeTurn: () => { ok(s.store.dispatch({ type: 'work.retry', requestId: rid(), workId })); } }); }],
+    ['retried before the turn, already running', (s, workId) => {
+      s.checkinHooks.push({ beforeTurn: () => {
+        ok(s.store.dispatch({ type: 'work.retry', requestId: rid(), workId }));
+        assert.equal(s.store.claimNext('chat')?.workId, workId);
+      } });
+    }],
+  ];
+  for (const [name, retry] of windows) {
+    const s = space({ chatCapacity: 2 });
+    try {
+      activate(s);
+      s.humanHooks.push({ fail: true });
+      const failed = workOf(send(s, 'Question à Pixel', 'pixel'));
+      await askedAndLeft(s);
+      assert.equal(s.store.view().works.find(work => work.id === failed)?.state, 'failed', name);
+      at(s, 30);
+      assert.equal(s.store.tickCheckins(), true, name);
+      retry(s, failed);
+      await settle(s);
+      const decision = checkin(s).recent.find(d => d.outcome === 'admitted');
+      assert.equal(decision?.delivery, 'released', name);
+      assert.equal(s.checkinCalls().filter(call => call.turn).length, 0, `${name}: no turn`);
+      assert.equal(s.store.admission.departedSince('checkin', new Date(T0).toISOString()).calls, 0, `${name}: no departure counted`);
+      assert.equal(checkin(s).held, null, name);
+    } finally { await s.close(); }
+  }
+});
+
+test('a routine request still waiting for another character keeps Mino quiet at the decision', async () => {
+  const s = space();
+  try {
+    activate(s);
+    await askedAndLeft(s);
+    at(s, 25);
+    assert.equal(s.store.admit({ botId: 'pixel', text: 'Routine', origin: { kind: 'routine', routineId: 'r_1', occurrence: '2026-11-16' } }).ok, true);
+    at(s, 30);
+    await tick(s);
+    assert.equal(checkin(s).last?.outcome, 'quiet');
+    assert.equal(checkin(s).last?.reason, 'conversation_active');
+    assert.equal(s.checkinCalls().length, 0);
+  } finally { await s.close(); }
+});
+
+test('a message stamped earlier after the clock stepped back never hides a later message of the person', async () => {
+  const s = space();
+  try {
+    activate(s);
+    await askedAndLeft(s);
+    at(s, 25);
+    send(s, 'Bonjour Pixel', 'pixel');
+    await settle(s);
+    at(s, 10);
+    send(s, 'Encore moi', 'pixel');
+    await settle(s);
+    at(s, 30);
+    await tick(s);
+    assert.equal(checkin(s).last?.outcome, 'quiet');
+    assert.equal(checkin(s).last?.reason, 'person_active');
+    assert.equal(checkin(s).quietUntil, new Date(T0 + 40 * MINUTE).toISOString());
+    assert.equal(s.checkinCalls().length, 0);
+  } finally { await s.close(); }
 });
 
 test('a call that already left stays counted, is never published, and holds the check-ins until the person confirms on the PC', async () => {

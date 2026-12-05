@@ -42,9 +42,10 @@ Chaque contrôle dû laisse une décision durable : `silent`, `quiet`, `deferred
 Mino reste calme pendant une conversation, quel que soit le fil.
 
 - Un message tapé ou dicté par la personne il y a moins de 15 minutes, dans n’importe quel fil de n’importe quel personnage, donne `quiet` (`person_active`).
-- Une demande de la personne qui attend ou tourne dans n’importe quel fil, ou toute demande en cours dans un fil de Mino, donne aussi `quiet` (`conversation_active`). Mino recontrôle 15 minutes plus tard.
-- Une demande de routine ou d’événement n’est pas une activité de la personne.
-- Si la personne écrit après la décision, le bilan s’arrête avant sa réclamation ou avant son départ. Aucun appel ne part, et ses faits redeviennent libres pour le contrôle suivant.
+- Le calme part du message le plus récent de la personne, par son heure. Un message daté plus tôt après un recul de l’horloge ne raccourcit pas le calme.
+- Toute demande autre qu’un bilan qui attend ou tourne, dans n’importe quel fil de n’importe quel personnage, donne aussi `quiet` (`conversation_active`) : une demande tapée, relancée par `work.retry`, dictée, de routine ou d’événement. Mino recontrôle 15 minutes plus tard.
+- Une demande de routine ou d’événement terminée n’est pas une activité de la personne : elle ne démarre pas la fenêtre de 15 minutes.
+- Si la personne écrit après la décision, ou si une autre demande attend ou tourne avant le départ du bilan (par exemple une demande relancée), le bilan s’arrête avant sa réclamation ou avant son départ. Aucun appel ne part, et ses faits redeviennent libres pour le contrôle suivant.
 
 ## Limites de sécurité
 
@@ -61,7 +62,7 @@ Un bilan refusé par le budget, ou parti sans réponse publiée, met les bilans 
 
 ## Téléphone et suppression
 
-- Le téléphone voit l’état des bilans et peut seulement les mettre en pause. Activer, reprendre et confirmer se font sur le PC.
+- L’API mobile appairée expose l’état des bilans (`GET /m/view`) et leur seule pause (`POST /m/commands`). Les écrans de l’application mobile native ne les affichent pas encore. Activer, reprendre et confirmer se font sur le PC.
 - Supprimer Mino éteint les bilans et lève l’attente. Les décisions restent, sans lien vers les demandes effacées. Un fait dont la source est supprimée apparaît comme retiré.
 
 Ces chiffres sont des règles produit. Ce ne sont pas des capacités mesurées.

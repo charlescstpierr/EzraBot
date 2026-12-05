@@ -204,15 +204,17 @@ export function nextSlot(schedule: Schedule, after: number): Extract<Slot, { kin
 
 /**
  * A standard five-field cron: minute, hour, day of month, month, day of week (0 or 7 is Sunday). Each field takes
- * `*`, numbers, `a-b` ranges, `,` lists and `/n` steps. When both day fields are restricted, a day matching either
- * one is kept, as cron does; a field starting with `*` is unrestricted.
+ * `*`, numbers, `a-b` ranges, `,` lists and `/n` steps. As in Vixie cron, a day matching either day field is kept only
+ * when neither field starts with `*`; otherwise a day must match both, `*\/n` steps included.
  */
 export type Cron = {
   minutes: readonly number[];
   hours: readonly number[];
-  monthDays: ReadonlySet<number> | null;
+  monthDays: ReadonlySet<number>;
   months: ReadonlySet<number>;
-  weekDays: ReadonlySet<number> | null;
+  weekDays: ReadonlySet<number>;
+  /** Neither day field starts with `*`: a day matching either one is kept. */
+  eitherDay: boolean;
 };
 
 const CRON_FIELDS = [
@@ -248,23 +250,21 @@ export function parseCron(raw: string): { ok: true; cron: Cron } | { ok: false; 
     values.push(parsed);
   }
   const [minutes = [], hours = [], monthDays = [], months = [], weekDays = []] = values;
-  const restricted = (i: number) => !(fields[i] ?? '').startsWith('*');
+  const starred = (i: number) => (fields[i] ?? '').startsWith('*');
   return {
     ok: true,
     cron: {
-      minutes, hours, months: new Set(months),
-      monthDays: restricted(2) ? new Set(monthDays) : null,
-      weekDays: restricted(4) ? new Set(weekDays.map(day => day % 7)) : null,
+      minutes, hours, months: new Set(months), monthDays: new Set(monthDays), weekDays: new Set(weekDays.map(day => day % 7)),
+      eitherDay: !starred(2) && !starred(4),
     },
   };
 }
 
 function cronDay(cron: Cron, date: LocalDate): boolean {
   if (!cron.months.has(Number(date.slice(5, 7)))) return false;
-  const byMonth = cron.monthDays?.has(Number(date.slice(8, 10)));
-  const byWeek = cron.weekDays?.has(weekdayOf(date) % 7);
-  if (byMonth === undefined) return byWeek ?? true;
-  return byWeek === undefined ? byMonth : byMonth || byWeek;
+  const byMonth = cron.monthDays.has(Number(date.slice(8, 10)));
+  const byWeek = cron.weekDays.has(weekdayOf(date) % 7);
+  return cron.eitherDay ? byMonth || byWeek : byMonth && byWeek;
 }
 
 /**
@@ -278,5 +278,57 @@ export function cronMinimumGap(cron: Cron): number {
   if (first === undefined || last === undefined) return 24 * 60;
   let gap = 24 * 60 - last + first;
   for (let i = 1; i < times.length; i++) gap = Math.min(gap, (times[i] ?? 0) - (times[i - 1] ?? 0));
+  return gap;
+}
+
+const DAY = 24 * HOUR;
+
+/**
+ * Offset changes in `zone` during `days` days after `start`, found by daily samples then bisection to the minute. The
+ * samples sit on whole minutes, as every change does, so `at` is the change's exact first instant.
+ */
+function offsetChanges(zone: Zone, start: number, days: number): { at: number; before: number; after: number }[] {
+  const found: { at: number; before: number; after: number }[] = [];
+  const from = start - (start % 60_000);
+  let previous = offsetAt(from, zone);
+  for (let day = 1; day <= days; day++) {
+    const sample = offsetAt(from + day * DAY, zone);
+    if (sample === previous) continue;
+    let [low, high] = [from + (day - 1) * DAY, from + day * DAY];
+    while (high - low > 60_000) {
+      const middle = low + Math.floor((high - low) / 120_000) * 60_000;
+      if (offsetAt(middle, zone) === previous) low = middle;
+      else high = middle;
+    }
+    found.push({ at: high, before: previous, after: sample });
+    previous = sample;
+  }
+  return found;
+}
+
+/**
+ * The shortest real gap, in minutes, between two slots of the cron in `zone` during `days` days after `from`. Days
+ * are assumed adjacent, as in `cronMinimumGap`. Only a clock moved forward brings two slots closer than their wall
+ * times: around each one, the three local days are laid out in real instants, a missing wall time skipped.
+ */
+export function cronRealGap(cron: Cron, zone: Zone, from: number, days: number): number {
+  let gap = cronMinimumGap(cron);
+  const times = cron.hours.flatMap(hour => cron.minutes.map(minute => (hour * 60 + minute) * 60_000));
+  for (const change of offsetChanges(zone, from, days)) {
+    if (change.after <= change.before) continue;
+    const day = localDateAt(change.at - 1, zone);
+    const instants: number[] = [];
+    for (const date of [addDays(day, -1), day, addDays(day, 1)]) {
+      for (const time of times) {
+        const wallAt = civil(date) + time;
+        const early = wallAt - change.before * 60_000;
+        const late = wallAt - change.after * 60_000;
+        if (early < change.at) instants.push(early);
+        else if (late >= change.at) instants.push(late);
+      }
+    }
+    instants.sort((a, b) => a - b);
+    for (let i = 1; i < instants.length; i++) gap = Math.min(gap, ((instants[i] ?? 0) - (instants[i - 1] ?? 0)) / 60_000);
+  }
   return gap;
 }
