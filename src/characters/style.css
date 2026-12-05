@@ -101,3 +101,7 @@
     flex-direction: column;
   }
 }
+.ez-character-engine {
+  display: inline-block;
+  margin-top: 4px;
+}

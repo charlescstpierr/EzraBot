@@ -56,7 +56,8 @@ export type Route =
   | { page: "carnet" }
   | { page: "routines"; routineId?: string }
   | { page: "events"; subscriptionId?: string }
-  | { page: "results" };
+  | { page: "results" }
+  | { page: "governance" };
 export type Port = {
   view: PcView;
   agents: AgentsView | null;

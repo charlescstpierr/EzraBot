@@ -1,8 +1,15 @@
 import {
   CommandResultSchema,
+  DiagnosticsSchema,
   type Command,
+  type DiagnosticsSnapshot,
   type RefusalCode,
 } from "../server/src/protocol";
+import type {
+  ApprovalRule,
+  AuditEntry,
+  RuleCreate,
+} from "../server/src/approval-policy";
 import {
   TOOL_REFUSALS,
   ToolResultSchema,
@@ -141,16 +148,12 @@ export async function getProvenance(
 const csrfToken = () =>
   document.querySelector<HTMLMetaElement>('meta[name="mino-csrf"]')?.content ??
   "";
-/**
- * One exchange with the PC-only tools routes. The answer is parsed against the server's own schema.
- * A connection address in a `link` answer is returned to the caller only: nothing here keeps it.
- */
-export async function toolsRequest<K extends ToolsReply["kind"]>(
-  kind: K,
+/** One exchange with the PC-only tools routes. Returns the answer without its `ok` field; a refusal throws its message. */
+async function toolsFetch(
   route: string,
   body?: unknown,
   signal?: AbortSignal,
-): Promise<ToolsReplyOf<K>> {
+): Promise<Record<string, unknown>> {
   const response = await fetch(`/api/tools/${route}`, {
     signal,
     cache: "no-store",
@@ -171,10 +174,61 @@ export async function toolsRequest<K extends ToolsReply["kind"]>(
     );
   }
   const { ok: _ok, ...reply } = data;
-  const parsed = ToolsReplySchema.safeParse(reply);
+  return reply;
+}
+/**
+ * The answer is parsed against the server's own schema.
+ * A connection address in a `link` answer is returned to the caller only: nothing here keeps it.
+ */
+export async function toolsRequest<K extends ToolsReply["kind"]>(
+  kind: K,
+  route: string,
+  body?: unknown,
+  signal?: AbortSignal,
+): Promise<ToolsReplyOf<K>> {
+  const parsed = ToolsReplySchema.safeParse(
+    await toolsFetch(route, body, signal),
+  );
   if (!parsed.success || parsed.data.kind !== kind)
     throw Error("Réponse inattendue du service.");
   return parsed.data as ToolsReplyOf<K>;
+}
+async function policyRequest<T>(
+  kind: "rules" | "rule" | "audit",
+  field: "rules" | "rule" | "entries",
+  route: string,
+  body?: unknown,
+  signal?: AbortSignal,
+): Promise<T> {
+  const reply = await toolsFetch(route, body, signal);
+  if (reply.kind !== kind || reply[field] === undefined)
+    throw Error("Réponse inattendue du service.");
+  return reply[field] as T;
+}
+/** Approval rules, active and revoked, oldest first. */
+export const fetchToolRules = (signal?: AbortSignal) =>
+  policyRequest<ApprovalRule[]>("rules", "rules", "rules", undefined, signal);
+export const createToolRule = (input: RuleCreate) =>
+  policyRequest<ApprovalRule>("rule", "rule", "rules", input);
+export const revokeToolRule = (ruleId: string) =>
+  policyRequest<ApprovalRule>("rule", "rule", "rules/revoke", { ruleId });
+/** The newest audit rows first. The server caps `limit` at 500. */
+export const fetchToolAudit = (limit: number, signal?: AbortSignal) =>
+  policyRequest<AuditEntry[]>(
+    "audit",
+    "entries",
+    `audit?limit=${limit}`,
+    undefined,
+    signal,
+  );
+export async function fetchDiagnostics(
+  signal?: AbortSignal,
+): Promise<DiagnosticsSnapshot> {
+  const parsed = DiagnosticsSchema.safeParse(
+    await getJson("/api/diagnostics", signal),
+  );
+  if (!parsed.success) throw Error("Réponse inattendue du service.");
+  return parsed.data;
 }
 const isAppCode = (code: unknown): code is RefusalCode =>
   typeof code === "string" && Object.hasOwn(appCodes, code);
