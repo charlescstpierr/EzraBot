@@ -397,3 +397,132 @@
     animation: none;
   }
 }
+
+.ez-threads {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 12px;
+  padding: 6px max(24px, calc((100% - 820px) / 2));
+  border-bottom: 1px solid #eef1ea;
+  font-size: 12px;
+}
+.ez-threads nav {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.ez-threads button,
+.ez-threads input {
+  font: inherit;
+}
+.ez-thread-tab,
+.ez-thread-new {
+  flex: none;
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  border: 1px solid transparent;
+  border-radius: 14px;
+  background: none;
+  padding: 4px 10px;
+  color: #56634a;
+}
+.ez-thread-tab[aria-pressed="true"] {
+  border-color: #cfdcc0;
+  background: #fbfdf7;
+  color: #171717;
+  font-weight: 600;
+}
+.ez-thread-new {
+  border-color: #e0e6d7;
+}
+.ez-thread-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: #777;
+}
+.ez-thread-actions input {
+  border: 1px solid #ddd;
+  border-radius: 8px;
+  padding: 3px 8px;
+  width: 160px;
+}
+.ez-thread-link {
+  border: 0;
+  background: none;
+  padding: 2px;
+  color: #56634a;
+  text-decoration: underline;
+}
+.ez-threads button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.ez-chat-rich {
+  list-style: none;
+  padding: 0;
+  margin: 8px 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 12px;
+}
+.ez-chat-rich li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 280px;
+  border: 1px solid #ddd;
+  border-radius: 10px;
+  padding: 6px 8px;
+  background: #fff;
+}
+.ez-chat-rich li[aria-busy="true"] {
+  opacity: 0.6;
+}
+.ez-chat-rich img {
+  width: 40px;
+  height: 40px;
+  object-fit: cover;
+  border-radius: 6px;
+}
+.ez-chat-rich li > span:not(.ez-chat-badge) {
+  display: grid;
+  min-width: 0;
+}
+.ez-chat-rich strong,
+.ez-chat-rich a {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: inherit;
+}
+.ez-chat-rich small {
+  color: #777;
+  font-size: 11px;
+}
+.ez-chat-rich button {
+  border: 0;
+  background: none;
+}
+.ez-chat-badge {
+  flex: none;
+  border-radius: 6px;
+  background: #eef1ea;
+  color: #26301e;
+  padding: 3px 6px;
+  font-size: 10px;
+  font-weight: 700;
+}
+@media (max-width: 600px) {
+  .ez-threads {
+    padding: 6px 12px;
+  }
+}

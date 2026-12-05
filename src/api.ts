@@ -3,7 +3,9 @@ import {
   DiagnosticsSchema,
   type Command,
   type DiagnosticsSnapshot,
+  type FileView,
   type RefusalCode,
+  type RichMediaType,
 } from "../server/src/protocol";
 import type {
   ApprovalRule,
@@ -148,6 +150,48 @@ export async function getProvenance(
 const csrfToken = () =>
   document.querySelector<HTMLMetaElement>('meta[name="mino-csrf"]')?.content ??
   "";
+export type UploadOutcome =
+  { ok: true; file: FileView } | { ok: false; message: string };
+/** Stages one binary file for a later message. The server reads its bytes to decide its type; `mediaType` must agree. */
+export async function uploadAttachment(
+  file: Blob,
+  name: string,
+  mediaType: RichMediaType,
+): Promise<UploadOutcome> {
+  let response: Response;
+  try {
+    response = await fetch("/api/attachments", {
+      method: "POST",
+      cache: "no-store",
+      headers: {
+        "content-type": mediaType,
+        "x-mino-csrf": csrfToken(),
+        "x-mino-filename": encodeURIComponent(name),
+      },
+      body: file,
+    });
+  } catch {
+    return {
+      ok: false,
+      message: "Connexion interrompue. Le fichier n’a pas été joint.",
+    };
+  }
+  const data: unknown = await response.json().catch(() => null);
+  if (isRecord(data) && data.ok === true && isRecord(data.file)) {
+    const file = data.file;
+    if (typeof file.id === "string" && typeof file.name === "string")
+      return { ok: true, file: file as FileView };
+  }
+  return {
+    ok: false,
+    message:
+      isRecord(data) && typeof data.message === "string"
+        ? data.message
+        : `Le fichier n’a pas été joint (${response.status}).`,
+  };
+}
+export const attachmentUrl = (fileId: string) =>
+  `/api/attachments/${encodeURIComponent(fileId)}/download`;
 /** One exchange with the PC-only tools routes. Returns the answer without its `ok` field; a refusal throws its message. */
 async function toolsFetch(
   route: string,

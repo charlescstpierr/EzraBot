@@ -17,7 +17,7 @@ import {
   rebase,
   trimForSend,
 } from "../../server/web/mentions";
-import { uid } from "../api";
+import { uid, uploadAttachment } from "../api";
 import type { ReplyPartial } from "../../server/src/live-protocol";
 import { stillWriting } from "../../server/web/live-replies";
 import type { Port } from "../port";
@@ -32,6 +32,16 @@ import {
 } from "./pending";
 import type { FrozenSend, SendAttempt, SendBook } from "./send-book";
 import { PROVIDER, useDictation } from "./voice";
+import { ThreadBar } from "./threads";
+import {
+  MessageFiles,
+  RICH_ACCEPT,
+  StagedFiles,
+  isImage,
+  readPreview,
+  richType,
+  type Staged,
+} from "./files";
 import "./style.css";
 
 /** A saved document version the person picked in the reader, to prepare a service action from it with the next message. */
@@ -114,6 +124,20 @@ function Thread({
   const key = `mimobot:${port.view.spaceId}:${botId}`;
   const pendingKey = `${key}:pending`;
   const bot = port.view.bots.find((b) => b.id === botId);
+  const threadKey = `${key}:thread`;
+  const [threadChoice, setThreadChoice] = useState(() => {
+    const focus = port.view.messages.find((m) => m.id === focusMessageId);
+    return focus?.threadId ?? storageRead(threadKey) ?? botId;
+  });
+  const thread =
+    bot?.threads.find((t) => t.id === threadChoice) ??
+    bot?.threads.find((t) => t.isDefault);
+  const threadId = thread?.id ?? botId;
+  function pickThread(id: string) {
+    follow.current = true;
+    setThreadChoice(id);
+    storageWrite(threadKey, id === botId ? null : id);
+  }
   const [content, setContent] = useState<PromptContent>(() => {
     const saved = drafts.read(scope);
     const legacy = storageRead(`${key}:draft`);
@@ -177,9 +201,15 @@ function Thread({
   const [atBottom, setAtBottom] = useState(true);
   const [focused, setFocused] = useState<string>();
   const [, refreshForeign] = useState(0);
-  const messages = port.view.messages.filter((m) => m.threadBotId === botId);
+  const messages = port.view.messages.filter(
+    (m) => m.threadBotId === botId && (m.threadId ?? botId) === threadId,
+  );
   const writing = live.filter(
-    (p) => p.threadBotId === botId && stillWriting(p, port.view.works),
+    (p) =>
+      p.threadBotId === botId &&
+      (port.view.works.find((w) => w.id === p.workId)?.threadId ?? botId) ===
+        threadId &&
+      stillWriting(p, port.view.works),
   );
   const writtenChars = writing.reduce((n, p) => n + p.reply.length, 0);
   const query = hideQuery ? null : mentionQuery(content.text, caret);
@@ -237,7 +267,13 @@ function Thread({
       scroll.current.scrollTop = messages.length
         ? scroll.current.scrollHeight
         : 0;
-  }, [messages.length, port.view.rev, writtenChars]);
+  }, [messages.length, port.view.rev, writtenChars, threadId]);
+  useEffect(() => {
+    const focus = port.view.messages.find((m) => m.id === focusMessageId);
+    if (focus?.threadId && focus.threadId !== threadId)
+      setThreadChoice(focus.threadId);
+    // Only a new focus moves the thread; the person may switch away afterwards.
+  }, [focusMessageId]);
   useEffect(() => {
     if (!focusMessageId) return;
     const node = scroll.current?.querySelector(
@@ -253,6 +289,10 @@ function Thread({
 
   async function send() {
     if (sending.current || loadingFiles.current || !bot) return;
+    if (staged.some((s) => !s.file)) {
+      setError("Attendez la fin de l’envoi des fichiers joints.");
+      return;
+    }
     // Late words of an open dictation must not change the draft that leaves.
     dictation.cancel();
     let saved = pendingRef.current;
@@ -260,6 +300,15 @@ function Thread({
       const raw = current.current;
       const trimmed = trimForSend(raw.text, raw.mentions ?? []);
       if (!trimmed.text) return;
+      if (thread?.archivedAt) {
+        setError("Ce fil est archivé. Désarchivez-le pour y écrire.");
+        return;
+      }
+      const files = staged.flatMap((s) => (s.file ? [s.file.id] : []));
+      const place = {
+        ...(threadId === botId ? {} : { threadId }),
+        ...(files.length ? { files } : {}),
+      };
       if (source && (source.blocked || trimmed.spans.length)) {
         setError(
           source.blocked ??
@@ -276,6 +325,7 @@ function Thread({
               text: trimmed.text,
               attachments: raw.files,
               source: source.ref,
+              ...place,
             }
           : {
               type:
@@ -285,6 +335,7 @@ function Thread({
               text: trimmed.text,
               attachments: raw.files,
               mentions: trimmed.spans,
+              ...place,
             },
       );
       if (!command.success || !isSendable(command.data)) {
@@ -333,6 +384,8 @@ function Thread({
         }
         hold(null);
         captureRef.current = null;
+        const sent = new Set(saved.command.files ?? []);
+        setStaged((all) => all.filter((s) => !s.file || !sent.has(s.file.id)));
         if (saved.command.type === "message.send" && saved.command.source)
           source?.clear();
       } else {
@@ -391,16 +444,21 @@ function Thread({
   }
   const loadingFiles = useRef(false);
   const [readingFiles, setReadingFiles] = useState(false);
-  async function addFiles(files: FileList | null) {
-    if (!files || loadingFiles.current) return;
+  const [staged, setStaged] = useState<Staged[]>([]);
+  const stagedRef = useRef(staged);
+  stagedRef.current = staged;
+  const attached = () =>
+    current.current.files.length + stagedRef.current.length;
+  async function addFiles(files: readonly File[]) {
+    if (!files.length || loadingFiles.current) return;
     loadingFiles.current = true;
     setReadingFiles(true);
     setError("");
     const additions = [];
     try {
-      if (current.current.files.length + files.length > LIMITS.attachments)
+      if (attached() + files.length > LIMITS.attachments)
         throw Error(`Maximum ${LIMITS.attachments} fichiers.`);
-      for (const file of Array.from(files)) {
+      for (const file of files) {
         const name = file.name.trim();
         if (
           !name ||
@@ -441,6 +499,60 @@ function Thread({
       setReadingFiles(false);
     }
   }
+  /** Each file is staged on the server, which reads its bytes; a refusal names the file and keeps the draft. */
+  async function addRich(files: readonly File[]) {
+    if (!files.length) return;
+    setError("");
+    if (attached() + files.length > LIMITS.attachments) {
+      setError(`Maximum ${LIMITS.attachments} fichiers.`);
+      return;
+    }
+    const unknown = files.find((file) => !richType(file));
+    if (unknown) {
+      setError(
+        `${unknown.name} : format refusé. Formats acceptés : PNG, JPEG, WebP, PDF et DOCX.`,
+      );
+      return;
+    }
+    await Promise.all(
+      files.map(async (file) => {
+        const mediaType = richType(file);
+        if (!mediaType) return;
+        const key = uid();
+        setStaged((all) => [
+          ...all,
+          {
+            key,
+            name: file.name,
+            size: file.size,
+            mediaType,
+            preview: null,
+            file: null,
+          },
+        ]);
+        const [outcome, preview] = await Promise.all([
+          uploadAttachment(file, file.name, mediaType),
+          isImage(mediaType) ? readPreview(file) : Promise.resolve(null),
+        ]);
+        if (!outcome.ok) {
+          setStaged((all) => all.filter((s) => s.key !== key));
+          setError(`${file.name} : ${outcome.message}`);
+          return;
+        }
+        setStaged((all) =>
+          all.map((s) =>
+            s.key === key ? { ...s, preview, file: outcome.file } : s,
+          ),
+        );
+      }),
+    );
+  }
+  /** A drop or a paste: binary formats go to the server, every other file is read as text. */
+  function addAny(files: readonly File[]) {
+    const rich = files.filter((file) => richType(file));
+    void addRich(rich);
+    void addFiles(files.filter((file) => !rich.includes(file)));
+  }
   if (!bot)
     return (
       <section className="ez-chat-empty">
@@ -450,8 +562,19 @@ function Thread({
         </button>
       </section>
     );
+  const uploading = staged.some((s) => !s.file);
+  const pendingThread = pending?.command.threadId ?? botId;
   return (
     <section className="ez-chat">
+      {thread && (
+        <ThreadBar
+          port={port}
+          bot={bot}
+          selected={thread}
+          select={pickThread}
+          fail={setError}
+        />
+      )}
       <div
         className="ez-chat-scroll"
         ref={scroll}
@@ -567,6 +690,7 @@ function Thread({
                   ))}
                 </ul>
               )}
+              {m.files && <MessageFiles files={m.files} />}
               {m.stamp && (
                 <small className="ez-chat-stamp">
                   {m.stamp.model} · {m.stamp.effort} · {m.stamp.speed}
@@ -599,7 +723,17 @@ function Thread({
           );
         })}
       </div>
-      <div className="ez-chat-compose-area">
+      <div
+        className="ez-chat-compose-area"
+        onDragOver={(e) => {
+          if (e.dataTransfer.types.includes("Files")) e.preventDefault();
+        }}
+        onDrop={(e) => {
+          if (!e.dataTransfer.files.length) return;
+          e.preventDefault();
+          addAny(Array.from(e.dataTransfer.files));
+        }}
+      >
         {!atBottom && (
           <button
             className="ez-chat-latest"
@@ -646,6 +780,9 @@ function Thread({
             ouverte pour conserver votre envoi.
           </p>
         )}
+        {thread?.archivedAt && (
+          <p role="status">Ce fil est archivé. Désarchivez-le pour y écrire.</p>
+        )}
         {error && (
           <p className="ez-chat-error" role="alert">
             {error}
@@ -653,7 +790,10 @@ function Thread({
         )}
         {pending && !busy && (
           <p role="status">
-            Un envoi attend sa confirmation. Réessayez avec la même commande.
+            Un envoi attend sa confirmation
+            {pendingThread !== threadId &&
+              ` dans le fil « ${bot.threads.find((t) => t.id === pendingThread)?.title ?? "d’origine"} »`}
+            . Réessayez avec la même commande.
             {pending.command.type === "message.send" &&
               pending.command.source &&
               " Il cite la version de document choisie."}
@@ -694,6 +834,10 @@ function Thread({
             </li>
           ))}
         </ul>
+        <StagedFiles
+          files={staged}
+          remove={(key) => setStaged((all) => all.filter((s) => s.key !== key))}
+        />
         <div
           className={
             dictation.listening
@@ -736,6 +880,12 @@ function Thread({
               setCaret(e.target.selectionStart);
             }}
             onSelect={(e) => setCaret(e.currentTarget.selectionStart)}
+            onPaste={(e) => {
+              const files = Array.from(e.clipboardData.files);
+              if (!files.length) return;
+              e.preventDefault();
+              addAny(files);
+            }}
             onKeyDown={(e) => {
               if (e.key === "Escape") {
                 setFan(false);
@@ -774,7 +924,10 @@ function Thread({
             type="submit"
             aria-label="Envoyer le message"
             disabled={
-              busy || readingFiles || (!content.text.trim() && !pending)
+              busy ||
+              readingFiles ||
+              uploading ||
+              (!content.text.trim() && !pending)
             }
           >
             {busy ? "Envoi…" : pending ? "Réessayer" : "↑"}
@@ -840,7 +993,20 @@ function Thread({
             accept="text/*,.txt,.md,.json,.csv,.html,.css,.js,.ts,.xml,.yaml,.yml"
             disabled={readingFiles}
             onChange={(e) => {
-              void addFiles(e.target.files);
+              void addFiles(Array.from(e.target.files ?? []));
+              e.target.value = "";
+            }}
+          />
+        </label>
+        <label className="ez-chat-attachment">
+          Joindre une image, un PDF ou un DOCX
+          <input
+            aria-label="Joindre une image, un PDF ou un DOCX"
+            type="file"
+            multiple
+            accept={RICH_ACCEPT}
+            onChange={(e) => {
+              void addRich(Array.from(e.target.files ?? []));
               e.target.value = "";
             }}
           />

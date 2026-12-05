@@ -1,0 +1,179 @@
+import { useState } from "react";
+import {
+  THREAD_LIMITS,
+  type BotView,
+  type Command,
+  type ThreadView,
+} from "../../server/src/protocol";
+import { uid } from "../api";
+import type { Port } from "../port";
+
+type Props = {
+  port: Port;
+  bot: BotView;
+  selected: ThreadView;
+  select(threadId: string): void;
+  fail(message: string): void;
+};
+
+/** The conversations of one character: switch, create, rename, archive. The default thread is never archived. */
+export function ThreadBar({ port, bot, selected, select, fail }: Props) {
+  const [busy, setBusy] = useState(false);
+  const [showArchived, setShowArchived] = useState(
+    selected.archivedAt !== null,
+  );
+  const [title, setTitle] = useState<string | null>(null);
+  const active = bot.threads.filter((t) => t.archivedAt === null);
+  const archived = bot.threads.filter((t) => t.archivedAt !== null);
+
+  async function run(command: Command): Promise<string | null> {
+    setBusy(true);
+    try {
+      const outcome = await port.run.app(command);
+      if (outcome.kind === "accepted") {
+        fail("");
+        return outcome.result.kind === "thread"
+          ? outcome.result.threadId
+          : null;
+      }
+      fail(outcome.message);
+      return null;
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function create() {
+    const id = await run({
+      type: "thread.create",
+      requestId: uid(),
+      botId: bot.id,
+    });
+    if (id) select(id);
+  }
+  async function rename() {
+    const next = title?.trim();
+    if (!next) return;
+    if (
+      await run({
+        type: "thread.rename",
+        requestId: uid(),
+        threadId: selected.id,
+        title: next,
+      })
+    )
+      setTitle(null);
+  }
+  async function archive(archived: boolean) {
+    const id = await run({
+      type: "thread.archive",
+      requestId: uid(),
+      threadId: selected.id,
+      archived,
+    });
+    if (!id) return;
+    if (archived) {
+      select(bot.id);
+      setShowArchived(false);
+    }
+  }
+  const tab = (thread: ThreadView) => (
+    <button
+      key={thread.id}
+      type="button"
+      className="ez-thread-tab"
+      aria-pressed={thread.id === selected.id}
+      onClick={() => {
+        setTitle(null);
+        select(thread.id);
+      }}
+    >
+      {thread.title}
+    </button>
+  );
+
+  return (
+    <div className="ez-threads">
+      <nav aria-label="Fils de conversation">
+        {active.map(tab)}
+        {showArchived && archived.map(tab)}
+        <button
+          type="button"
+          className="ez-thread-new"
+          disabled={busy}
+          onClick={() => void create()}
+        >
+          + Nouveau fil
+        </button>
+        {archived.length > 0 && (
+          <button
+            type="button"
+            className="ez-thread-link"
+            aria-expanded={showArchived}
+            onClick={() => setShowArchived(!showArchived)}
+          >
+            {showArchived
+              ? "Masquer les fils archivés"
+              : `Fils archivés (${archived.length})`}
+          </button>
+        )}
+      </nav>
+      {title === null ? (
+        <div className="ez-thread-actions">
+          {selected.archivedAt !== null && <small>Fil archivé</small>}
+          <button
+            type="button"
+            className="ez-thread-link"
+            disabled={busy}
+            onClick={() => setTitle(selected.title)}
+          >
+            Renommer
+          </button>
+          <button
+            type="button"
+            className="ez-thread-link"
+            disabled={busy || selected.isDefault}
+            title={
+              selected.isDefault
+                ? "Le fil principal reste toujours ouvert."
+                : undefined
+            }
+            onClick={() => void archive(selected.archivedAt === null)}
+          >
+            {selected.archivedAt === null ? "Archiver" : "Désarchiver"}
+          </button>
+        </div>
+      ) : (
+        <form
+          className="ez-thread-actions"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void rename();
+          }}
+        >
+          <input
+            aria-label="Nom du fil"
+            value={title}
+            maxLength={THREAD_LIMITS.titleChars}
+            autoFocus
+            onChange={(e) => setTitle(e.target.value)}
+            onKeyDown={(e) => e.key === "Escape" && setTitle(null)}
+          />
+          <button
+            type="submit"
+            className="ez-thread-link"
+            disabled={busy || !title.trim()}
+          >
+            Enregistrer
+          </button>
+          <button
+            type="button"
+            className="ez-thread-link"
+            onClick={() => setTitle(null)}
+          >
+            Annuler
+          </button>
+        </form>
+      )}
+    </div>
+  );
+}
