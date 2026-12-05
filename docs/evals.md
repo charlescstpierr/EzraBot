@@ -15,7 +15,9 @@ node scripts/run-evals.mjs
 | `--category <nom>` | lance une seule catégorie ; un nom inconnu quitte avec le code 2 |
 | `--out <chemin>` | écrit le bilan : `x.json` en JSON, `x.md` en Markdown, un autre chemin est un dossier qui reçoit `scorecard.json` et `scorecard.md` |
 
-Code de sortie : `0` si tous les cas réussissent, `1` si un cas échoue, `2` pour une option invalide ou un serveur non compilé.
+Une valeur vide (`--category=` ou `--out=`) est refusée. Le dossier de `--out` est créé avant le premier cas : un chemin impossible (par exemple sous un fichier ordinaire) arrête le script tout de suite. Une erreur d'écriture du bilan donne un message en français, sans trace de pile.
+
+Code de sortie : `0` si tous les cas réussissent, `1` si un cas échoue, `2` pour une option invalide ou vide, un serveur non compilé, ou un bilan impossible à écrire. Le code `1` sert seulement aux échecs de cas.
 
 `npm test --prefix server` lance aussi la suite complète, par `server/test/evals.test.ts`. La CI la vérifie donc à chaque PR.
 
@@ -39,7 +41,7 @@ Chaque résultat contient `id`, `category`, `title`, `status` (`pass` ou `fail`)
 1. Choisir le fichier de sa catégorie dans `evals/cases/`, ou créer un fichier et l'ajouter à `evals/index.mjs`.
 2. Ajouter un objet `{ id, category, title, run(context) }`. `id` est unique, sous la forme `categorie.nom-court`. `title` est une phrase en français qui dit le comportement attendu.
 3. Dans `run`, appeler le vrai module compilé et vérifier avec `node:assert/strict`. Retourner une petite preuve (un objet). Une exception est un échec.
-4. Pour un dossier temporaire, utiliser `context.tempDir('nom')`. Pour fermer une ressource, utiliser `context.defer(() => …)`. Le harnais nettoie tout après le cas, même s'il échoue ou dépasse 15 s.
+4. Pour un dossier temporaire, utiliser `context.tempDir('nom')`. Pour fermer une ressource, utiliser `context.defer(() => …)`. Le harnais nettoie tout après le cas, même s'il échoue ou dépasse 15 s. Après le délai, le cas est fermé : un `tempDir` tardif lève une erreur et un `defer` tardif s'exécute tout de suite, donc un cas qui reprend plus tard ne laisse aucun dossier.
 5. Pour une base, `openSpace(context, { at, store })` de `evals/lib/server.mjs` ouvre un vrai store sur une horloge réglable. Fermer le store (`space.close()`) avant de lire ou de modifier le fichier SQLite : le store garde un verrou exclusif.
 6. Vérifier que le cas échoue quand le comportement casse : modifier le module compilé, relancer, puis recompiler.
 
@@ -49,3 +51,4 @@ Un cas ne dépend ni d'une date précise, ni du réseau, ni de l'ordre des autre
 
 - Les cas vérifient le serveur compilé. Ils ne lancent ni Codex, ni Claude, ni Chromium, ni Podman. Les tests `*-live` du serveur couvrent ces chemins quand l'outil est présent.
 - Le harnais ne mesure pas encore les vraies tâches tirées des journaux (#54). Il couvre les garanties de sûreté et de continuité.
+- Le choix du fournisseur (routage) et le coût d'un tour ne sont pas couverts ici. Les tests du serveur les vérifient ; des cas d'évaluation viendront avec la vague 5A.

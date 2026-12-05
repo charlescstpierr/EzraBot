@@ -1,11 +1,12 @@
 import { mkdtempSync } from './fixtures/temp.js';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from 'node:fs';
+import fs, { existsSync, mkdirSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { SKILLS_RULE, SKILL_LIMITS, SkillManifestError, createSkillRegistry, formatApprovedSkillsForContext, parseSkill, type ApprovedSkill } from '../src/skills.js';
+import { SKILLS_RULE, SKILL_LIMITS, SkillManifestError, SkillManifestTooLargeError, createSkillRegistry, formatApprovedSkillsForContext, parseSkill, type ApprovedSkill } from '../src/skills.js';
 
 const SKILL = `---
 name: Revue de ticket
@@ -180,4 +181,55 @@ test('the context block states that skills grant nothing, frames each one as JSO
   assert.match(bounded, /"truncated":true/);
   assert.match(bounded, /omise\(s\) faute de place/);
   assert(Buffer.byteLength(formatApprovedSkillsForContext(many), 'utf8') <= SKILL_LIMITS.contextBytes);
+});
+
+test('regression: a descriptor that is not the file inside skills/ is refused, even when the path itself looks safe', () => {
+  const s = space();
+  const outside = mkdtempSync(join(tmpdir(), 'mino-skills-outside-'));
+  const secret = SKILL.replace('name: Revue de ticket', 'name: Hors du dossier');
+  writeFileSync(join(outside, 'SKILL.md'), secret);
+  s.put('revue', SKILL);
+  const target = join(s.registry.dir, 'revue', 'SKILL.md');
+  // Simulates the race: the folder was swapped for a link at open time, then put back before the path checks.
+  const real = fs.openSync;
+  fs.openSync = (path: fs.PathLike, flags?: fs.OpenMode, mode?: fs.Mode | null) => real(String(path).endsWith(join('revue', 'SKILL.md')) ? join(outside, 'SKILL.md') : path, flags ?? 'r', mode);
+  syncBuiltinESMExports();
+  try {
+    const state = s.registry.listSkills().find(skill => skill.slug === 'revue');
+    assert.equal(state?.status, 'invalid', JSON.stringify(state));
+    assert.equal(s.registry.approveSkill('revue', { actor: 'Charles', allowedTools: [] }).ok, false);
+  } finally {
+    fs.openSync = real;
+    syncBuiltinESMExports();
+  }
+  assert.equal(readFileSync(target, 'utf8'), SKILL);
+  assert.equal(statusOf(s.registry, 'revue'), 'draft', 'the real file still reads once the descriptor matches');
+});
+
+test('regression: an approval that would push the manifest past 1 MiB is refused before anything is written', () => {
+  const s = space();
+  s.put('revue', SKILL);
+  const entry = { sha256: sha(SKILL), version: '1.0.0', allowedTools: [], approvedAt: '2026-12-05T10:00:00.000Z', approvedBy: 'Charles', revokedAt: '2026-12-05T10:00:00.000Z', revokedBy: 'Charles', revokeReason: 'x'.repeat(300) };
+  const manifest = (count: number) => `${JSON.stringify({ version: 1, skills: Object.fromEntries(Array.from({ length: count }, (_, i) => [`s${String(i).padStart(5, '0')}`, entry])) }, null, 2)}\n`;
+  const one = Buffer.byteLength(manifest(1));
+  const text = manifest(Math.floor((1024 * 1024 - 100 - one) / (Buffer.byteLength(manifest(2)) - one)) + 1);
+  assert(Buffer.byteLength(text) <= 1024 * 1024 - 100 && Buffer.byteLength(text) > 1024 * 1024 - 2000, `${Buffer.byteLength(text)}`);
+  writeFileSync(join(s.registry.dir, 'manifest.json'), text);
+  assert.equal(s.registry.listSkills().find(skill => skill.slug === 'revue')?.status, 'draft', 'the manifest just under the cap still loads');
+  assert.throws(() => s.registry.approveSkill('revue', { actor: 'Charles', allowedTools: [] }), (error: unknown) => error instanceof SkillManifestTooLargeError && /1 Mio/.test(error.message));
+  assert.equal(readFileSync(join(s.registry.dir, 'manifest.json'), 'utf8'), text, 'the manifest is untouched');
+  assert.deepEqual(readdirSync(s.registry.dir).filter(name => name.endsWith('.tmp')), [], 'no temporary file is created');
+  assert.equal(s.registry.loadApprovedSkills().refused.find(skill => skill.slug === 'revue')?.status, 'draft', 'later loads still work');
+});
+
+test('regression: the context block never passes maxBytes, wrapper included', () => {
+  const skills = [approved('revue', 'Lis le ticket et résume-le.'), approved('autre', 'étape '.repeat(200))];
+  assert.equal(formatApprovedSkillsForContext(skills, 128), '', 'the rule alone does not fit in 128 bytes');
+  for (const extra of [0, 1, 40, 120, 200, 400, 900, 2000]) {
+    const max = Buffer.byteLength(SKILLS_RULE, 'utf8') + extra;
+    const text = formatApprovedSkillsForContext(skills, max);
+    assert(Buffer.byteLength(text, 'utf8') <= max, `${Buffer.byteLength(text, 'utf8')} > ${max}`);
+    assert(text.startsWith(SKILLS_RULE), `${max}`);
+  }
+  for (const max of [0, -1, Number.NaN]) assert.equal(formatApprovedSkillsForContext(skills, max), '');
 });

@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, realpathSync, renameSync, rmSync, writeSync } from 'node:fs';
-import { join, sep } from 'node:path';
+import { dirname, join, sep } from 'node:path';
 import { z } from 'zod';
 
 /**
@@ -27,6 +27,8 @@ const SHA256 = /^[0-9a-f]{64}$/;
 const FILE = 'SKILL.md';
 const sha256 = (bytes: Buffer): string => createHash('sha256').update(bytes).digest('hex');
 const MANIFEST = 'manifest.json';
+/** A load refuses a larger manifest, so a write never produces one. */
+const MAX_MANIFEST_BYTES = 1024 * 1024;
 
 export type SkillFrontmatter = { name: string; description: string; version: string; allowedTools: string[] };
 export type ParsedSkill = SkillFrontmatter & { body: string; sha256: string };
@@ -140,6 +142,13 @@ export class SkillManifestError extends Error {
   }
 }
 
+/** Thrown before any write when the new manifest would pass the size a load accepts. */
+export class SkillManifestTooLargeError extends Error {
+  constructor() {
+    super(`Le registre des compétences dépasserait 1 Mio (${MAX_MANIFEST_BYTES} octets). Rien n’a été écrit ; révoquez ou retirez des compétences d’abord.`);
+  }
+}
+
 /** `draft`: never approved. `tampered`: the bytes differ from the approved ones. `invalid`: unreadable, unsafe or malformed. */
 export type SkillStatus = 'draft' | 'approved' | 'tampered' | 'revoked' | 'invalid' | 'missing';
 export type ApprovedSkill = { slug: string; name: string; description: string; version: string; sha256: string; allowedTools: string[]; approvedAt: string; approvedBy: string; body: string };
@@ -203,10 +212,22 @@ export function createSkillRegistry(options: { dataDir: string; now?: () => stri
       return { ok: false, status: 'invalid', reason: code === 'ELOOP' ? 'SKILL.md est un lien symbolique.' : 'SKILL.md ne s’ouvre pas.' };
     }
     try {
-      const real = realpathSync(path);
-      if (!real.startsWith(base + sep)) return { ok: false, status: 'invalid', reason: 'SKILL.md sort du dossier skills/.' };
+      const outside: Read = { ok: false, status: 'invalid', reason: 'SKILL.md sort du dossier skills/.' };
+      let real: string;
+      let named;
+      try {
+        const parent = lstatSync(folder);
+        if (parent.isSymbolicLink() || !parent.isDirectory() || realpathSync(folder) !== folder) return outside;
+        real = realpathSync(path);
+        named = lstatSync(real);
+      } catch {
+        return outside;
+      }
+      if (dirname(real) !== folder || !real.startsWith(base + sep)) return outside;
       const opened = fstatSync(fd);
-      if (!opened.isFile()) return { ok: false, status: 'invalid', reason: 'SKILL.md n’est pas un fichier ordinaire.' };
+      if (!opened.isFile() || !named.isFile()) return { ok: false, status: 'invalid', reason: 'SKILL.md n’est pas un fichier ordinaire.' };
+      // The open descriptor must be the very file the checked path names: a folder swapped for a link during open is caught here.
+      if (opened.dev !== named.dev || opened.ino !== named.ino) return { ok: false, status: 'invalid', reason: 'SKILL.md a changé pendant sa lecture ou sort du dossier skills/.' };
       if (opened.size > SKILL_LIMITS.fileBytes) return { ok: false, status: 'invalid', reason: `SKILL.md dépasse ${SKILL_LIMITS.fileBytes} octets.` };
       const buffer = Buffer.alloc(SKILL_LIMITS.fileBytes + 1);
       let size = 0;
@@ -229,7 +250,7 @@ export function createSkillRegistry(options: { dataDir: string; now?: () => stri
     let raw: string;
     try {
       const stat = lstatSync(manifestPath);
-      if (stat.isSymbolicLink() || !stat.isFile() || stat.size > 1024 * 1024) throw new SkillManifestError();
+      if (stat.isSymbolicLink() || !stat.isFile() || stat.size > MAX_MANIFEST_BYTES) throw new SkillManifestError();
       raw = readFileSync(manifestPath, 'utf8');
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { version: 1, skills: {} };
@@ -242,13 +263,15 @@ export function createSkillRegistry(options: { dataDir: string; now?: () => stri
     }
   }
 
-  /** Written whole next to the old one, flushed, then renamed over it: a reader sees the old manifest or the new one. */
+  /** Never larger than a load accepts: too large throws before any file is touched. Written whole next to the old one, flushed, then renamed over it: a reader sees the old manifest or the new one. */
   function writeManifest(manifest: Manifest): void {
+    const serialized = `${JSON.stringify(manifest, null, 2)}\n`;
+    if (Buffer.byteLength(serialized, 'utf8') > MAX_MANIFEST_BYTES) throw new SkillManifestTooLargeError();
     const temp = join(dir, `.${MANIFEST}.${randomBytes(8).toString('hex')}.tmp`);
     const fd = openSync(temp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
     try {
       try {
-        writeSync(fd, `${JSON.stringify(manifest, null, 2)}\n`);
+        writeSync(fd, serialized);
         fsyncSync(fd);
       } finally {
         closeSync(fd);
@@ -365,16 +388,21 @@ function utf8Prefix(text: string, bytes: number): string {
   return out;
 }
 
+const omittedNote = (count: number): string => `${count} compétence(s) approuvée(s) omise(s) faute de place.`;
+
 /**
- * The approved skills as one turn receives them: the rule first, then one JSON line per skill, never more than
- * `maxBytes`. A procedure cut to fit says so, and skills left out are counted.
+ * The approved skills as one turn receives them: the rule first, then one JSON line per skill. The whole text,
+ * rule and omission note included, never passes `maxBytes` UTF-8 bytes; when the rule alone does not fit, the
+ * result is empty. A procedure cut to fit says so, and skills left out are counted when the note fits.
  */
 export function formatApprovedSkillsForContext(skills: readonly ApprovedSkill[], maxBytes: number = SKILL_LIMITS.contextBytes): string {
-  if (!skills.length) return '';
-  const lines = [SKILLS_RULE];
+  if (!skills.length || !(maxBytes > 0)) return '';
   let used = Buffer.byteLength(SKILLS_RULE, 'utf8');
+  if (used > maxBytes) return '';
+  const lines = [SKILLS_RULE];
   let omitted = 0;
-  const reserve = 96;
+  /** Room kept for the newline and the largest omission note this call can write. */
+  const reserve = 1 + Buffer.byteLength(omittedNote(skills.length), 'utf8');
   for (const skill of skills) {
     const line = (procedure: string, truncated: boolean) => JSON.stringify({
       skill: skill.slug, name: skill.name, version: skill.version, sha256: skill.sha256, allowedTools: skill.allowedTools, truncated, procedure,
@@ -399,6 +427,6 @@ export function formatApprovedSkillsForContext(skills: readonly ApprovedSkill[],
     lines.push(framed);
     used += Buffer.byteLength(framed, 'utf8') + 1;
   }
-  if (omitted) lines.push(`${omitted} compétence(s) approuvée(s) omise(s) faute de place.`);
+  if (omitted && used + 1 + Buffer.byteLength(omittedNote(omitted), 'utf8') <= maxBytes) lines.push(omittedNote(omitted));
   return lines.join('\n');
 }

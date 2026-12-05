@@ -1,7 +1,7 @@
 import { mkdtempSync } from './fixtures/temp.js';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -84,4 +84,44 @@ test('the harness reports a failure, a timeout and a failed cleanup with their m
   assert.equal(harness.allPassed(await harness.runEvals([])), false, 'an empty run never counts as a pass');
   assert.deepEqual(folders.filter(dir => existsSync(dir)), [], 'every case folder is removed, passed, failed or timed out');
   assert.match(harness.toMarkdown(report), /\| FAIL \| fail — échoue \| a \|/);
+});
+
+test('regression: an empty --category or --out, or an --out that cannot be written, exits 2 with a French message', () => {
+  for (const args of [['--category='], ['--out=']]) {
+    const result = run(...args);
+    assert.equal(result.status, 2, `${args.join(' ')}: ${result.stderr}`);
+    assert.match(result.stderr, /vide/);
+    assert.equal(result.stdout, '');
+  }
+  const out = mkdtempSync(join(tmpdir(), 'mino-evals-out-'));
+  const file = join(out, 'fichier');
+  writeFileSync(file, 'pas un dossier');
+  for (const target of [join(file, 'bilan.json'), join(file, 'bilan')]) {
+    const result = run('--category', 'skills', '--out', target);
+    assert.equal(result.status, 2, `${target}: ${result.stderr}`);
+    assert.match(result.stderr, /Impossible d’écrire le bilan/);
+    assert.doesNotMatch(result.stderr, /\n\s+at /, 'no stack trace');
+    assert.deepEqual(result.leftovers, []);
+  }
+});
+
+test('regression: a case that resumes after its timeout cannot create a folder that outlives the cleanup', async () => {
+  const harness = await import(new URL('../../../evals/lib/harness.mjs', import.meta.url).href) as Harness;
+  const prefix = `late-${process.pid}-${Date.now()}`;
+  let late: Promise<string> | undefined;
+  const report = await harness.runEvals([
+    {
+      id: 'late', category: 'a', title: 'reprend après le délai',
+      run: (context: { tempDir(prefix: string): string }) => {
+        late = new Promise(resolve => setTimeout(() => {
+          try { resolve(`créé : ${context.tempDir(prefix)}`); } catch (error) { resolve(`refusé : ${(error as Error).message}`); }
+        }, 100));
+        return late.then(() => new Promise(() => {}));
+      },
+    },
+  ], { timeoutMs: 30 });
+  assert.equal(report.results[0]?.status, 'fail');
+  const outcome = await late;
+  assert.match(outcome ?? '', /^refusé : /);
+  assert.deepEqual(readdirSync(tmpdir()).filter(name => name.startsWith(`ezrabot-eval-${prefix}-`)), [], 'no folder leaks after the timeout');
 });

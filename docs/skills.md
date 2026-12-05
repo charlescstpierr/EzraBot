@@ -67,14 +67,15 @@ const block = formatApprovedSkillsForContext(active);
 
 ## Règles de sûreté
 
-- Le dossier `skills/`, le dossier de la compétence et `SKILL.md` ne sont jamais des liens symboliques. `SKILL.md` est ouvert avec `O_NOFOLLOW`, son chemin réel doit rester dans `skills/`, et sa taille est vérifiée sur le descripteur ouvert.
+- Le dossier `skills/`, le dossier de la compétence et `SKILL.md` ne sont jamais des liens symboliques. `SKILL.md` est ouvert avec `O_NOFOLLOW`. Après l'ouverture, le dossier de la compétence est vérifié de nouveau (vrai dossier, chemin réel dans `skills/`), puis le descripteur ouvert doit désigner le même fichier que le chemin réel (`dev` et `ino` identiques, fichier ordinaire). Sinon, la lecture est refusée. La taille est vérifiée sur le descripteur ouvert.
 - `manifest.json` est validé de façon stricte. S'il est illisible ou contient un champ inconnu, aucune compétence n'est active, et `approveSkill` refuse de l'écraser.
+- `manifest.json` ne dépasse jamais 1 Mio. Au chargement, un manifeste plus grand est refusé. À l'écriture, `approveSkill` ou `revokeSkill` lève `SkillManifestTooLargeError` avant de toucher au disque.
 - `manifest.json` est écrit dans un fichier temporaire du même dossier, synchronisé sur disque, puis renommé. Un lecteur voit l'ancien manifeste ou le nouveau, jamais un mélange.
 - Au plus 256 dossiers sont examinés.
 
 ## Texte injecté
 
-`formatApprovedSkillsForContext` rend une règle, puis une ligne JSON par compétence (`skill`, `name`, `version`, `sha256`, `allowedTools`, `truncated`, `procedure`). Le JSON empêche une procédure d'ouvrir une ligne à elle. Le bloc entier tient en 16 Kio : une procédure coupée porte `"truncated":true`, et les compétences omises sont comptées.
+`formatApprovedSkillsForContext` rend une règle, puis une ligne JSON par compétence (`skill`, `name`, `version`, `sha256`, `allowedTools`, `truncated`, `procedure`). Le JSON empêche une procédure d'ouvrir une ligne à elle. Le bloc entier, règle et note d'omission comprises, tient dans `maxBytes` octets UTF-8 (16 Kio par défaut). Si la règle seule ne tient pas, le résultat est vide. Une procédure coupée porte `"truncated":true`, et les compétences omises sont comptées quand la note tient.
 
 La règle dit que les compétences sont des procédures, qu'elles n'accordent aucun outil ni droit, n'approuvent aucune action, ne contournent aucune confirmation et ne remplacent pas Honcho.
 

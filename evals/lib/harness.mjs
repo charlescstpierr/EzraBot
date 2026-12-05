@@ -7,20 +7,28 @@ export const CASE_TIMEOUT_MS = 15_000;
 
 /**
  * What one case receives. Every folder from `tempDir` and every `defer` callback is cleaned up after the case,
- * in reverse order, whether it passed, failed or timed out.
+ * in reverse order, whether it passed, failed or timed out. Once the case is closed (timed out or finished),
+ * `tempDir` throws and `defer` runs its cleanup at once, so a case that resumes late leaves nothing behind.
  */
 function caseContext() {
   const cleanups = [];
+  let closed = false;
   return {
     tempDir(prefix = 'case') {
+      if (closed) throw new Error('Le cas est terminé : aucun dossier temporaire ne peut plus être créé.');
       const dir = mkdtempSync(join(tmpdir(), `ezrabot-eval-${prefix}-`));
       cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
       return dir;
     },
     defer(cleanup) {
-      cleanups.push(cleanup);
+      if (!closed) return void cleanups.push(cleanup);
+      Promise.resolve().then(cleanup).catch(() => {});
+    },
+    close() {
+      closed = true;
     },
     async cleanup() {
+      closed = true;
       const errors = [];
       for (const cleanup of cleanups.splice(0).reverse()) {
         try {
@@ -34,11 +42,16 @@ function caseContext() {
   };
 }
 
-function withTimeout(promise, ms, id) {
+function withTimeout(promise, ms, id, onTimeout) {
   let timer;
   return Promise.race([
     promise,
-    new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`Le cas ${id} dépasse ${ms} ms.`)), ms); }),
+    new Promise((_, reject) => {
+      timer = setTimeout(() => {
+        onTimeout();
+        reject(new Error(`Le cas ${id} dépasse ${ms} ms.`));
+      }, ms);
+    }),
   ]).finally(() => clearTimeout(timer));
 }
 
@@ -60,7 +73,7 @@ export async function runEvals(cases, options = {}) {
     let evidence = null;
     let error = null;
     try {
-      evidence = (await withTimeout(Promise.resolve().then(() => evalCase.run(context)), timeoutMs, evalCase.id)) ?? null;
+      evidence = (await withTimeout(Promise.resolve().then(() => evalCase.run(context)), timeoutMs, evalCase.id, () => context.close())) ?? null;
     } catch (thrown) {
       status = 'fail';
       error = message(thrown);
