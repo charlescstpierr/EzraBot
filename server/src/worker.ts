@@ -24,6 +24,8 @@ export type WorkerEvent =
 
 const RECALL_PLANS = 3;
 
+const STOP_REFUSAL = { ok: false as const, reason: 'Mino s’arrête. L’appel n’est pas parti.' };
+
 /** Received text is written at most this often per call, plus a last write when the call ends. */
 export const PROGRESS_INTERVAL_MS = 400;
 
@@ -57,15 +59,22 @@ export function createWorker(options: {
   const { store, live } = options;
   const log = options.log ?? (() => {});
   const interval = options.progressIntervalMs ?? PROGRESS_INTERVAL_MS;
-  let closed = false;
+  /**
+   * `stopping`: no new claim, no departure, and no outcome written, so a restart finds the call as it was.
+   * `broken`: a store write failed. Only then are the writes of running calls dropped; while stopping they still land,
+   * so a request a provider already accepted keeps its usage row.
+   */
+  let stopping = false;
+  let broken = false;
   const fatal = () => {
-    if (closed) return;
-    closed = true;
+    if (broken) return;
+    broken = true;
+    stopping = true;
     log({ event: 'worker.error' });
     options.onFatal?.();
   };
   const guarded = (write: () => void) => {
-    if (closed) return;
+    if (broken) return;
     try {
       write();
     } catch {
@@ -131,16 +140,17 @@ export function createWorker(options: {
         onThread: threadId => guarded(() => store.bindThread(claim, threadId)),
         onTurn: turnId => guarded(() => store.bindTurn(claim, turnId)),
         depart: () => {
-          const departure = closed ? { ok: false as const, reason: 'Mino s’arrête. L’appel n’est pas parti.' } : store.depart(claim);
+          const departure = stopping ? STOP_REFUSAL : store.depart(claim);
           departed = departure.ok;
           return departure;
         },
+        continueTurn: round => (stopping ? STOP_REFUSAL : store.departContinuation(claim, round)),
         ...(onText ? { onText } : {}),
       }).catch(() => engineFailure('engine_exited'));
       const outcome = ran.kind === 'succeeded' && !departed ? engineFailure('admission_refused', 'Le moteur a répondu sans prendre son permis de départ. Mino n’a rien enregistré.') : ran;
       flush();
       active.delete(claim.attemptId);
-      const recorded = closed ? null : store.finishJob(claim, outcome);
+      const recorded = stopping ? null : store.finishJob(claim, outcome);
       live?.endReply(replySource(claim));
       if (recorded) log({ event: 'job.finished', lane: name, workId: claim.workId, attempt: claim.n, outcome: outcome.kind, recorded: recorded.kind === 'recorded' });
     }
@@ -151,7 +161,7 @@ export function createWorker(options: {
       for (let plans = 0; plans < RECALL_PLANS; plans += 1) {
         const plan = store.planRecall();
         const recall = plan.kind === 'search' ? await memory.recall(plan) : plan;
-        if (closed) return null;
+        if (stopping) return null;
         const claim = store.claimNext(name, recall);
         if (claim !== 'replan') return claim;
       }
@@ -177,16 +187,16 @@ export function createWorker(options: {
     async function fill(): Promise<void> {
       do {
         again = false;
-        while (!closed && active.size < capacity) {
+        while (!stopping && active.size < capacity) {
           const claim = await claimNext();
-          if (!claim || closed) break;
+          if (!claim || stopping) break;
           start(claim);
         }
-      } while (again && !closed);
+      } while (again && !stopping);
     }
 
     function kick(): void {
-      if (closed) return;
+      if (stopping) return;
       if (filling) {
         again = true;
         return;
@@ -208,9 +218,9 @@ export function createWorker(options: {
       kick,
       idle: settled,
       async close() {
-        unsubscribe();
         for (const call of active.values()) call.controller.abort();
         await settled();
+        unsubscribe();
       },
     };
   }
@@ -248,7 +258,7 @@ export function createWorker(options: {
       }
     },
     async close() {
-      closed = true;
+      stopping = true;
       await Promise.all(runners.map(runner => runner.close()));
     },
   };

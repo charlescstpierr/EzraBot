@@ -21,13 +21,18 @@ MINO_CHAT_ENGINE=anthropic ANTHROPIC_API_KEY=… npm start
 - Un moteur API existe seulement quand sa clé est donnée.
 - Codex existe toujours : les documents passent par lui.
 - Claude Code existe quand il est le moteur par défaut ou quand `MINO_CLAUDE_BIN` le nomme.
-- `MINO_OPENAI_BASE_URL`, `MINO_ANTHROPIC_BASE_URL` et `MINO_GEMINI_BASE_URL` remplacent l’adresse du fournisseur, par exemple pour un proxy ou un test local. L’adresse doit être https, ou http sur la boucle locale (`127.0.0.1`, `localhost`, `[::1]`). Elle ne contient ni identifiant, ni requête, ni fragment. Une adresse sans sa clé arrête le démarrage.
+- `MINO_OPENAI_BASE_URL`, `MINO_ANTHROPIC_BASE_URL` et `MINO_GEMINI_BASE_URL` remplacent l’adresse du fournisseur, par exemple pour un proxy ou un test local. L’adresse doit être https, ou http sur la boucle locale (`127.0.0.1`, `localhost`, `[::1]`). Elle ne contient ni identifiant, ni `?`, ni `#`, même vides. Les `/` de fin sont retirés. Une adresse refusée, ou une adresse sans sa clé, arrête le démarrage.
 
 ## Clés API
 
-Le serveur lit chaque clé et chaque adresse au démarrage, puis les retire de son environnement. Aucun processus enfant ne les reçoit : Codex, Claude Code, les serveurs MCP, les conteneurs Podman et le navigateur isolé. Un serveur MCP ne peut pas non plus les déclarer dans son propre environnement.
+Le serveur lit chaque clé et chaque adresse au démarrage, puis les retire de `process.env`. Les processus enfants lancés ensuite ne les reçoivent pas : Codex, Claude Code, les serveurs MCP, les conteneurs Podman et le navigateur isolé. Un serveur MCP ne peut pas non plus les déclarer dans son propre environnement.
 
-Une clé ne va jamais dans les journaux, dans une réponse HTTP, dans `/api/diagnostics` ni dans `mino.sqlite`. Gemini la reçoit dans l’en-tête `x-goog-api-key`, jamais dans l’adresse.
+Mino n’écrit jamais une clé dans ses journaux, dans ses erreurs HTTP, dans `/api/diagnostics` ni dans `mino.sqlite`. Gemini la reçoit dans l’en-tête `x-goog-api-key`, jamais dans l’adresse.
+
+Ce que cette isolation ne couvre pas :
+
+- Sous Linux, `/proc/<pid>/environ` garde l’environnement du serveur tel qu’il était au lancement. Un processus qui a le droit de lire ce fichier (le même utilisateur ou root) y lit encore les clés.
+- Une adresse de fournisseur personnalisée reçoit la clé. Un proxy malveillant peut la renvoyer dans le texte de sa réponse ; l’isolation de l’environnement ne l’empêche pas.
 
 ## Choix par personnage
 
@@ -37,7 +42,7 @@ Une clé ne va jamais dans les journaux, dans une réponse HTTP, dans `/api/diag
 - `null` : le personnage suit le moteur par défaut ;
 - un nom : le personnage est épinglé sur ce moteur.
 
-Le modèle, l’effort et la vitesse sont vérifiés dans le catalogue de ce moteur. Un moteur absent du serveur est refusé.
+Le modèle, l’effort et la vitesse sont vérifiés dans le catalogue de ce moteur. Un moteur absent du serveur est refusé. Si le moteur du personnage change pendant cette vérification, la commande est refusée (`stale_base`, HTTP 409) et rien n’est écrit : un modèle n’est jamais enregistré à côté d’un moteur qui ne le propose pas.
 
 Le moteur d’un appel est figé quand l’appel est réservé (colonne `attempts.engine`). La base refuse tout changement ensuite.
 
@@ -57,13 +62,23 @@ Les trois moteurs API utilisent le `fetch` de Node, en streaming SSE, sans SDK :
 - Anthropic : Messages, en-tête `anthropic-version: 2023-06-01`, réponse au format `output_config.format`.
 - Gemini : `streamGenerateContent?alt=sse`. Sans outil, la réponse suit `responseJsonSchema`. Avec outils, le schéma est dans les consignes.
 
-Le texte arrive au flux en direct morceau par morceau. Une ligne SSE garde 1 Mio au plus, une réponse 16 Mio. Un tour dure 5 minutes au plus. L’annulation coupe la requête tout de suite.
+Le texte arrive au flux en direct morceau par morceau. Une ligne SSE garde 1 Mio au plus, comptée en octets UTF-8 quel que soit le découpage du flux ; une réponse garde 16 Mio. Un tour dure 5 minutes au plus. L’annulation coupe la requête tout de suite.
 
-Les lectures gouvernées (`web_search`, `browser_read`, lectures MCP, actions Composio) passent par le même bureau que pour Codex : mêmes permis, même journal d’audit, même limite de 5 lectures par tour. Le moteur fait au plus 5 tours d’outils. La requête suivante n’autorise aucun appel d’outil. Un outil non offert arrête le tour. Le moteur Claude Code ne reçoit jamais d’outil.
+Une réponse compte seulement si son flux se termine proprement :
+
+- OpenAI : un `finish_reason` `stop` ou `tool_calls`, puis `[DONE]`.
+- Anthropic : un `stop_reason` `end_turn` ou `tool_use`, puis `message_stop`.
+- Gemini : un `finishReason` `STOP`.
+
+Un flux coupé avant cette fin, un fragment JSON illisible, une longueur maximale atteinte ou un filtre de sécurité fait échouer le tour. Aucun outil demandé dans ce flux n’est appelé. Un événement SSE coupé par la fin du flux est ignoré.
+
+Quand Gemini donne un `id` à un appel de fonction, sa réponse (`functionResponse`) porte le même `id`.
+
+Les lectures gouvernées (`web_search`, `browser_read`, lectures MCP, actions Composio) passent par le même bureau que pour Codex : mêmes permis, même journal d’audit, même limite de 5 lectures par tour. Une lecture Composio ne reçoit pas le signal d’arrêt du tour : à la limite de 5 minutes, ou à l’annulation, le tour attend la fin de cette lecture, puis s’arrête. Le moteur fait au plus 5 tours d’outils. La requête suivante n’autorise aucun appel d’outil. Un outil non offert arrête le tour. Le moteur Claude Code ne reçoit jamais d’outil.
 
 ## Budgets
 
-Chaque fournisseur API a sa capacité (`openai.chat`, `anthropic.chat`, `gemini.chat`) et son budget du même nom : 200 appels par jour par défaut, réglable avec `MINO_BUDGETS`. Un appel de chat réserve une place pour tout son tour, tours d’outils compris. Codex et Claude Code gardent `codex.chat`.
+Chaque fournisseur API a sa capacité (`openai.chat`, `anthropic.chat`, `gemini.chat`) et son budget du même nom : 200 appels par jour par défaut, réglable avec `MINO_BUDGETS`. Chaque requête payante réserve sa place avant de partir. La première requête d’un tour utilise la place réservée à la prise de l’appel. Après un tour d’outils, chaque requête suivante réserve et prend une nouvelle place dans le même budget. Si le budget du jour est épuisé, le tour échoue avec la raison et la requête ne part pas. Un tour avec 5 tours d’outils prend donc 6 places. Codex et Claude Code gardent `codex.chat` : une place par tour.
 
 Le prix réel dépend des jetons. La réservation n’a donc pas de prix : le coût est inscrit après coup dans le registre d’usage. Aucun plafond de dépense ne bloque encore un appel API.
 
@@ -71,12 +86,13 @@ Le prix réel dépend des jetons. La réservation n’a donc pas de prix : le co
 
 La table `usage_ledger` (schéma v19) grandit seulement. Elle reçoit une ligne par requête acceptée (réponse HTTP 2xx) :
 
-- appel (`attempt_id`), personnage (`bot_id`), fournisseur et modèle demandé ;
+- appel (`attempt_id`), personnage (`bot_id`), fournisseur ;
+- modèle servi : celui que la réponse annonce (`model` chez OpenAI et Anthropic, `modelVersion` chez Gemini), sinon le modèle demandé ;
 - `input_tokens` et `output_tokens` tels que le fournisseur les annonce ;
 - `cost_usd_micros`, en millionièmes de dollar ;
 - `pricing_version`, la date de la table de prix.
 
-Un nombre que le fournisseur n’annonce pas reste `NULL`. Un coût reste `NULL` quand un nombre manque ou quand le modèle n’a pas de prix. Un coût inconnu n’est jamais compté comme zéro. Une requête annulée en cours est inscrite avec des nombres inconnus.
+Un nombre que le fournisseur n’annonce pas reste `NULL`. Un coût reste `NULL` quand un nombre manque ou quand le modèle servi n’a pas de prix. Le prix se cherche avec le nom exact du modèle servi : une version datée ou un autre modèle absent de la table reste sans coût, jamais au prix du modèle demandé. Un coût inconnu n’est jamais compté comme zéro. Une requête annulée en cours est inscrite avec des nombres inconnus. Quand Mino s’arrête pendant une réponse, il attend la fin des appels en cours et inscrit leur ligne avant de fermer la base.
 
 Les lignes d’un appel partent avec lui quand son personnage est supprimé.
 
@@ -96,7 +112,6 @@ Version `2026-12-01`. Dollars US par million de jetons, entrée / sortie :
 | Gemini | `gemini-2.5-flash` (défaut) | 0,30 / 2,50 |
 | Gemini | `gemini-2.5-pro` | 1,25 / 10 ; au-delà de 200 000 : 2,50 / 15 |
 | Gemini | `gemini-2.5-flash-lite` | 0,10 / 0,40 |
-| Gemini | `gemini-3-pro-preview` | 2 / 12 ; au-delà de 200 000 : 4 / 18 |
 
 Seuls ces modèles sont proposés. Le calcul est entier : chaque côté est arrondi au microdollar supérieur. L’entrée en cache compte au prix plein : le coût est un plafond. La sortie compte le raisonnement.
 
@@ -114,6 +129,7 @@ Ces champs ne contiennent ni clé ni adresse de fournisseur.
 ## Limites connues
 
 - Les prix d’OpenAI et de Gemini viennent des grilles publiques connues à cette date. Vérifiez-les avant de vous fier aux coûts.
+- OpenAI annonce souvent un nom de modèle daté (par exemple `gpt-5.1-2026-11-13`). Ce nom n’est pas dans la table : ces requêtes ont un coût inconnu.
 - Les trois API sont vérifiées avec des serveurs SSE factices, pas avec les vrais fournisseurs.
 - Gemini avec outils reçoit le schéma dans ses consignes, sans contrainte de format : une réponse hors format échoue.
 - Aucun écran n’affiche encore le choix du moteur ni les coûts.

@@ -30,7 +30,6 @@ export const RATES: Record<ApiEngineKind, Record<string, Rate>> = {
     'gemini-2.5-flash': { input: usd(0.3), output: usd(2.5) },
     'gemini-2.5-pro': { input: usd(1.25), output: usd(10), over: { inputTokens: 200_000, input: usd(2.5), output: usd(15) } },
     'gemini-2.5-flash-lite': { input: usd(0.1), output: usd(0.4) },
-    'gemini-3-pro-preview': { input: usd(2), output: usd(12), over: { inputTokens: 200_000, input: usd(4), output: usd(18) } },
   },
 };
 

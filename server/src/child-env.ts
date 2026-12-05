@@ -64,7 +64,8 @@ function baseUrlOf(raw: string, name: string): string {
     throw new ApiProviderConfigError(`${name} doit être une adresse https, ou http sur la boucle locale.`);
   }
   const secure = url.protocol === 'https:' || (url.protocol === 'http:' && LOOPBACK.has(url.hostname));
-  if (!secure || url.username || url.password || url.search || url.hash) {
+  // The href is compared whole: an empty `?` or `#` leaves `search` and `hash` empty but would still swallow the request path.
+  if (!secure || url.username || url.password || url.href !== `${url.origin}${url.pathname}`) {
     throw new ApiProviderConfigError(`${name} doit être une adresse https, ou http sur la boucle locale, sans identifiant, requête ni fragment.`);
   }
   return url.href.replace(/\/+$/, '');

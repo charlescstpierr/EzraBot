@@ -71,6 +71,7 @@ function fakeCodex(): Engine & { readonly runs: number } {
 const openaiReply = (prompt: number | null, completion: number | null): Scripted => ({
   events: [
     sse({ choices: [{ index: 0, delta: { content: REPLY } }] }),
+    sse({ choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] }),
     ...(prompt === null || completion === null ? [] : [sse({ choices: [], usage: { prompt_tokens: prompt, completion_tokens: completion } })]),
     sse('[DONE]'),
   ],
@@ -266,6 +267,153 @@ test('diagnostics list providers, budgets, today’s usage and reads, and never 
     server.closeAllConnections();
     await new Promise<void>(done => server.close(() => done()));
     await worker.close();
+    store.close();
+  }
+});
+
+const openaiToolCall: Scripted = {
+  events: [
+    sse({ choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: 'call_1', function: { name: 'web_search', arguments: '{"query":"q"}' } }] } }] }),
+    sse({ choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }] }),
+    sse({ choices: [], usage: { prompt_tokens: 10, completion_tokens: 2 } }),
+    sse('[DONE]'),
+  ],
+};
+const searchTools = { forClaim: () => ({
+  specs: [{ name: 'web_search', description: 'Recherche.', inputSchema: { type: 'object', properties: { query: { type: 'string' } } } }],
+  call: async () => ({ success: true, text: 'résultats' }),
+}) };
+
+test('each request of a tool loop reserves its own slot: a spent budget stops the turn before the next request leaves', async () => {
+  for (const callsPerDay of [1, 2]) {
+    const fake = await startFakeProvider([openaiToolCall, openaiReply(20, 5)]);
+    const path = tempPath();
+    const policy = withApiCapabilities(DEFAULT_POLICY, ['openai']);
+    const store = open(path, { ...WITH_OPENAI, policy: { ...policy, budgets: { ...policy.budgets, openai: { callsPerDay } } } });
+    const codex = fakeCodex();
+    const router = createEngineRouter({ defaultKind: 'codex', capacity: 2, engines: { codex, openai: createApiEngine({ provider: 'openai', apiKey: KEY, baseUrl: fake.baseUrl }) } });
+    const worker = createWorker({ store, engines: { chat: router, doc: codex }, tools: searchTools });
+    try {
+      ok(pin(store, 'nova', 'openai'));
+      say(store, 'nova');
+      worker.kick();
+      await worker.idle();
+      const attempt = lastAttempt(store, 'nova');
+      if (callsPerDay === 1) {
+        assert.equal(fake.requests.length, 1, 'the continuation never left');
+        assert.equal(attempt?.state, 'failed');
+        assert.match(attempt?.error ?? '', /Plafond d’appels du jour atteint/);
+      } else {
+        assert.equal(fake.requests.length, 2);
+        assert.equal(attempt?.state, 'succeeded');
+      }
+      assert.equal(store.diagnostics().budgets.find(budget => budget.budget === 'openai')?.calls, callsPerDay);
+      assert.equal(store.usageLedger.today().providers[0]?.requests, fake.requests.length, 'one ledger row per request that left');
+    } finally {
+      await worker.close();
+      await router.close();
+      store.close();
+      await fake.close();
+    }
+    const states = raw(path, db => db.prepare(`SELECT state FROM reservations WHERE capability = 'openai.chat'`).all().map(row => row.state));
+    assert.deepEqual(states, Array<string>(callsPerDay).fill('settled'), 'one settled reservation per request that left');
+  }
+});
+
+test('stopping the worker while a provider streams still keeps the usage row of the accepted request', async () => {
+  const fake = await startFakeProvider([{ events: [sse({ choices: [{ index: 0, delta: { content: '{"re' } }] })], hang: true }]);
+  const path = tempPath();
+  const store = open(path, WITH_OPENAI);
+  const codex = fakeCodex();
+  const router = createEngineRouter({ defaultKind: 'codex', capacity: 2, engines: { codex, openai: createApiEngine({ provider: 'openai', apiKey: KEY, baseUrl: fake.baseUrl }) } });
+  let streaming = () => {};
+  const started = new Promise<void>(resolve => { streaming = resolve; });
+  const worker = createWorker({ store, engines: { chat: router, doc: codex }, live: { publishReply: () => streaming(), endReply: () => {}, retire: () => {} } });
+  try {
+    ok(pin(store, 'nova', 'openai'));
+    say(store, 'nova');
+    worker.kick();
+    await started;
+    await worker.close();
+    assert.deepEqual(store.usageLedger.today().providers, [{ provider: 'openai', requests: 1, inputTokens: 0, outputTokens: 0, unknownUsageCount: 1, knownCostUsdMicros: 0, unknownCostCount: 1 }]);
+    assert.equal(lastAttempt(store, 'nova')?.state, 'running', 'the outcome is left for the restart to recover');
+  } finally {
+    await router.close();
+    store.close();
+    await fake.close();
+  }
+});
+
+test('the ledger keeps the model Gemini says it served, and an unpriced served model has no cost', async () => {
+  const fake = await startFakeProvider([{ events: [sse({
+    modelVersion: 'gemini-2.5-flash-preview-09-2026',
+    candidates: [{ content: { role: 'model', parts: [{ text: REPLY }] }, finishReason: 'STOP' }],
+    usageMetadata: { promptTokenCount: 1000, candidatesTokenCount: 200 },
+  })] }]);
+  const path = tempPath();
+  const store = open(path, {
+    policy: withApiCapabilities(DEFAULT_POLICY, ['gemini']),
+    engines: { default: 'codex', configured: ['codex', 'gemini'], tools: ['codex', 'gemini'] },
+    chatCapacity: 2,
+  });
+  const codex = fakeCodex();
+  const router = createEngineRouter({ defaultKind: 'codex', capacity: 2, engines: { codex, gemini: createApiEngine({ provider: 'gemini', apiKey: KEY, baseUrl: fake.baseUrl }) } });
+  const worker = createWorker({ store, engines: { chat: router, doc: codex } });
+  try {
+    ok(pin(store, 'nova', 'gemini'));
+    say(store, 'nova');
+    worker.kick();
+    await worker.idle();
+    assert.equal(lastAttempt(store, 'nova')?.state, 'succeeded');
+    assert.equal(fake.requests[0]?.url, '/models/gemini-2.5-flash:streamGenerateContent?alt=sse', 'the default model was asked for');
+  } finally {
+    await worker.close();
+    await router.close();
+    store.close();
+    await fake.close();
+  }
+  assert.deepEqual(raw(path, db => db.prepare(`SELECT model, input_tokens, output_tokens, cost_usd_micros FROM usage_ledger`).all().map(row => ({ ...row }))),
+    [{ model: 'gemini-2.5-flash-preview-09-2026', input_tokens: 1000, output_tokens: 200, cost_usd_micros: null }]);
+});
+
+test('two concurrent settings requests never store a model next to an engine whose catalog lacks it', async () => {
+  const port = await new Promise<number>(done => {
+    const probe = createServer().listen(0, '127.0.0.1', () => {
+      const address = probe.address();
+      probe.close(() => done(typeof address === 'object' && address ? address.port : 0));
+    });
+  });
+  const store = open(tempPath(), WITH_OPENAI);
+  let openGate = () => {};
+  const gate = new Promise<void>(resolve => { openGate = resolve; });
+  const codex = fakeCodex();
+  const slowCodex: Engine = { ...codex, run: input => codex.run(input), catalog: async () => { await gate; return codex.status(); } };
+  const router = createEngineRouter({ defaultKind: 'codex', capacity: 2, engines: { codex: slowCodex, openai: createApiEngine({ provider: 'openai', apiKey: KEY, baseUrl: 'http://127.0.0.1:9' }) } });
+  const worker = createWorker({ store, engines: { chat: router, doc: slowCodex } });
+  const csrf = 'c'.repeat(64);
+  const server = createHttpServer({ store, worker, engine: router, port, root, csrfToken: csrf, reads: { mcp: false, webSearch: false, browser: false, composio: false } });
+  await new Promise<void>(done => server.listen(port, '127.0.0.1', done));
+  const configure = (body: object) => fetch(`http://127.0.0.1:${port}/api/commands`, {
+    method: 'POST',
+    headers: { origin: `http://127.0.0.1:${port}`, 'x-mino-csrf': csrf, 'content-type': 'application/json' },
+    body: JSON.stringify({ type: 'bot.configure', requestId: randomUUID(), botId: 'nova', effort: null, speed: 'standard', ...body }),
+  });
+  try {
+    const codexModel = configure({ model: 'fake' });
+    await new Promise(resolve => setTimeout(resolve, 50));
+    const toOpenai = await configure({ model: null, engine: 'openai' });
+    assert.equal(toOpenai.status, 200);
+    openGate();
+    const late = await codexModel;
+    assert.equal(late.status, 409);
+    assert.equal((await late.json() as { code: string }).code, 'stale_base');
+    assert.equal(store.botEngine('nova'), 'openai');
+    assert.equal(store.botChoice('nova')?.model, null, 'the Codex model was not written next to OpenAI');
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>(done => server.close(() => done()));
+    await worker.close();
+    await router.close();
     store.close();
   }
 });

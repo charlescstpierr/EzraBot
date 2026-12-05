@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { resolveChoice } from './domain.js';
 import type { Engine } from './engine.js';
 import { choiceEngine, isRouter } from './engine-pool.js';
-import { CommandSchema, ENGINE_KINDS, LIMITS, type DispatchOutcome, type ProviderView, type ReadsView, type RefusalCode } from './protocol.js';
+import { CommandSchema, ENGINE_KINDS, LIMITS, type DispatchOutcome, type EngineKind, type ProviderView, type ReadsView, type RefusalCode } from './protocol.js';
 import type { DownloadFile, Store } from './store.js';
 import type { Worker } from './worker.js';
 import { DeviceError, type Devices } from './devices.js';
@@ -167,14 +167,16 @@ export function createHttpServer(options: HttpOptions): Server {
   async function command(req: IncomingMessage, res: ServerResponse): Promise<void> {
     requireLocalPost(req);
     const input = await readJson(req);
+    let checkedEngine: EngineKind | null | undefined;
     if (input !== null && typeof input === 'object' && 'type' in input && input.type === 'bot.configure') {
-      const refusal = await configureRefusal(input);
-      if (refusal) {
-        sendJson(res, REFUSAL_STATUS[refusal.code] ?? 409, { ...refusal, view: appView() });
+      const checked = await checkConfigure(input);
+      if (!checked.ok) {
+        sendJson(res, REFUSAL_STATUS[checked.code] ?? 409, { ...checked, view: appView() });
         return;
       }
+      checkedEngine = checked.engine;
     }
-    const outcome = store.dispatch(input, { activeWorkIds: worker.activeWorkIds });
+    const outcome = store.dispatch(input, { activeWorkIds: worker.activeWorkIds, ...(checkedEngine === undefined ? {} : { checkedEngine }) });
     const parsed = CommandSchema.safeParse(input);
     options.log?.({ event: 'command', type: parsed.success ? parsed.data.type : 'unknown', ok: outcome.ok, ...(outcome.ok ? {} : { code: outcome.code }) });
     if (outcome.ok) {
@@ -185,7 +187,8 @@ export function createHttpServer(options: HttpOptions): Server {
     sendJson(res, REFUSAL_STATUS[outcome.code] ?? 409, { ...outcome, view: appView() });
   }
 
-  async function configureRefusal(input: object): Promise<Extract<DispatchOutcome, { ok: false }> | null> {
+  /** Checks the model against the catalog of the engine the character will have, and names that engine. */
+  async function checkConfigure(input: object): Promise<Extract<DispatchOutcome, { ok: false }> | { ok: true; engine: EngineKind | null }> {
     const model = 'model' in input ? input.model : undefined;
     const effort = 'effort' in input ? input.effort : undefined;
     const speed = 'speed' in input ? input.speed : undefined;
@@ -205,7 +208,7 @@ export function createHttpServer(options: HttpOptions): Server {
       return { ok: false, code: 'choice_unavailable', message: 'Le catalogue de ce moteur est indisponible. Le réglage n’a pas été changé.' };
     }
     const resolution = resolveChoice(status.models, { model, effort, speed });
-    return resolution.ok ? null : { ok: false, code: 'choice_unavailable', message: resolution.message };
+    return resolution.ok ? { ok: true, engine: kind } : { ok: false, code: 'choice_unavailable', message: resolution.message };
   }
 
   async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {

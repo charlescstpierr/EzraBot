@@ -37,10 +37,16 @@ test('the direct API keys and base URLs are read once, checked, and removed from
   });
   assert.deepEqual(env, { PATH: '/bin' });
   assert.deepEqual(takeApiProviderConfig(env), {});
+  assert.deepEqual(takeApiProviderConfig({ OPENAI_API_KEY: SYNTHETIC_KEY, MINO_OPENAI_BASE_URL: 'https://proxy.example.com/v1//' }),
+    { openai: { apiKey: SYNTHETIC_KEY, baseUrl: 'https://proxy.example.com/v1' } }, 'trailing slashes are dropped');
   for (const bad of [
     { GEMINI_API_KEY: SYNTHETIC_KEY, MINO_GEMINI_BASE_URL: 'http://proxy.example.com/v1beta' },
     { GEMINI_API_KEY: SYNTHETIC_KEY, MINO_GEMINI_BASE_URL: 'https://user:pass@proxy.example.com' },
     { GEMINI_API_KEY: SYNTHETIC_KEY, MINO_GEMINI_BASE_URL: 'https://proxy.example.com/?key=x' },
+    { GEMINI_API_KEY: SYNTHETIC_KEY, MINO_GEMINI_BASE_URL: 'https://proxy.example.com/v1beta?' },
+    { GEMINI_API_KEY: SYNTHETIC_KEY, MINO_GEMINI_BASE_URL: 'https://proxy.example.com/v1beta#' },
+    { GEMINI_API_KEY: SYNTHETIC_KEY, MINO_GEMINI_BASE_URL: 'https://proxy.example.com/v1beta#part' },
+    { ANTHROPIC_API_KEY: SYNTHETIC_KEY, MINO_ANTHROPIC_BASE_URL: 'https://user@proxy.example.com/v1' },
     { MINO_OPENAI_BASE_URL: 'https://proxy.example.com' },
     { OPENAI_API_KEY: 'clé avec espace' },
   ]) {

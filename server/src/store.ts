@@ -115,7 +115,14 @@ export type AdmitOutcome =
 export type DownloadFile = { filename: string; content: string; mediaType: 'text/markdown' | 'text/html' };
 
 /** What the HTTP layer knows about both lanes at the instant it dispatches, in the same synchronous tick: calls not returned yet. */
-export type DispatchContext = { activeWorkIds: readonly string[] };
+export type DispatchContext = {
+  activeWorkIds: readonly string[];
+  /**
+   * For `bot.configure`: the engine whose catalog the caller checked the model against. When the command keeps the engine
+   * and the stored one moved since, it is refused with `stale_base`, so no model is ever written next to another engine.
+   */
+  checkedEngine?: EngineKind | null;
+};
 
 export type Store = {
   readonly rev: number;
@@ -165,6 +172,11 @@ export type Store = {
    * Refused when the call was stopped or its goal changed since the claim, and when the permit was already used.
    */
   depart(claim: Claim): Departure;
+  /**
+   * The permit of one further request of a chat call on a provider's API. It reserves and departs a slot of its own
+   * on the same budget, in one transaction, so a budget that is spent stops the turn before the request leaves.
+   */
+  departContinuation(claim: Claim, round: number): Departure;
   /** Keeps the latest cumulative snapshot of the attempt bound to this thread and turn, whatever its state. */
   observeUsage(observation: UsageObservation): void;
   /** Appends one billed request of this claim's call to the usage ledger. Ignored once the call is gone. */
@@ -1335,7 +1347,10 @@ export function openStore(options: StoreOptions): Store {
         return { kind: 'bot', botId: command.botId };
       }
       case 'bot.configure': {
-        requireBot(command.botId);
+        const bot = requireBot(command.botId);
+        if (command.engine === undefined && context.checkedEngine !== undefined && oneOfOrNull(bot, 'engine', ENGINE_KINDS) !== context.checkedEngine) {
+          throw new Refusal('stale_base', 'Le moteur de ce personnage a changé pendant la vérification du modèle. Le réglage n’a pas été changé. Réessayez.');
+        }
         if (command.engine && !engines.configured.includes(command.engine)) {
           throw new Refusal('choice_unavailable', `Le moteur « ${command.engine} » n’est pas configuré sur ce serveur. Le réglage n’a pas été changé.`);
         }
@@ -2067,6 +2082,25 @@ export function openStore(options: StoreOptions): Store {
     });
   }
 
+  const continuationOf = (claim: Claim, round: number): Target => ({ kind: 'chat', id: `${claim.attemptId}:${round}` });
+
+  function departContinuation(claim: Claim, round: number): Departure {
+    return transaction((): Departure => {
+      if (claim.lane !== 'chat') return { ok: false, reason: 'Seul un appel de chat continue son tour après un outil.' };
+      const moved = holdOf(claim.attemptId);
+      if (moved) return { ok: false, reason: ENGINE_ERRORS[moved] };
+      const row = get(`SELECT a.state, w.state AS work_state, w.request_message_id, o.kind AS origin_kind FROM attempts a JOIN works w ON w.id = a.work_id
+        JOIN origins o ON o.message_id = w.request_message_id WHERE a.id = ?`, claim.attemptId);
+      if (!row || str(row, 'state') !== 'running' || str(row, 'work_state') !== 'running') {
+        return { ok: false, reason: 'Cet appel a été arrêté. Sa demande suivante n’est pas partie.' };
+      }
+      const capability = capabilityOf(claim);
+      const target = continuationOf(claim, round);
+      const reserved = admission.reserve({ capability, source: { kind: oneOf(row, 'origin_kind', ORIGIN_KINDS), id: str(row, 'request_message_id') }, target });
+      return reserved.ok ? admission.depart(capability, target) : { ok: false, reason: reserved.message };
+    });
+  }
+
   function recordProgress(claim: Claim, text: AgentText): void {
     if (claim.lane !== 'doc' || holdOf(claim.attemptId)) return;
     if (!get('SELECT 1 AS x FROM attempts WHERE id = ? AND thread_id = ? AND turn_id = ?', claim.attemptId, text.threadId, text.turnId)) return;
@@ -2115,7 +2149,13 @@ export function openStore(options: StoreOptions): Store {
 
   function finishJob(claim: Claim, outcome: EngineOutcome): FinishResult {
     const result = transaction((): FinishResult => {
-      admission.settle(capabilityOf(claim), { kind: claim.lane === 'chat' ? 'chat' : 'document', id: claim.attemptId }, 'ended');
+      const capability = capabilityOf(claim);
+      admission.settle(capability, { kind: claim.lane === 'chat' ? 'chat' : 'document', id: claim.attemptId }, 'ended');
+      const prefix = `${claim.attemptId}:`;
+      for (const row of all(`SELECT target_id FROM reservations WHERE capability = ? AND target_kind = 'chat' AND substr(target_id, 1, ?) = ? AND state <> 'released'`,
+        capability, prefix.length, prefix)) {
+        admission.settle(capability, { kind: 'chat', id: str(row, 'target_id') }, 'ended');
+      }
       const finished = finishAttempt(claim, outcome);
       tools.syncDrafts();
       return finished;
@@ -2570,6 +2610,7 @@ export function openStore(options: StoreOptions): Store {
     bindThread,
     bindTurn,
     depart,
+    departContinuation,
     observeUsage,
     recordBilled,
     finishJob,

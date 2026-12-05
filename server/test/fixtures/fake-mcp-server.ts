@@ -10,7 +10,7 @@ const scenario = process.argv[2] ?? 'basic';
 const logFile = process.env.MINO_TEST_MCP_LOG;
 const envProbe = process.env.MINO_TEST_MCP_ENV;
 if (envProbe) {
-  writeFileSync(envProbe, JSON.stringify({ provider: Object.keys(process.env).filter(name => /composio|honcho|openai|anthropic|gemini/i.test(name)), extra: process.env.MINO_TEST_MCP_EXTRA ?? null }));
+  writeFileSync(envProbe, JSON.stringify({ provider: Object.keys(process.env).filter(name => /composio|honcho|^(?:OPENAI|ANTHROPIC|GEMINI)_API_KEY$|^MINO_(?:OPENAI|ANTHROPIC|GEMINI)_BASE_URL$/i.test(name)), extra: process.env.MINO_TEST_MCP_EXTRA ?? null }));
 }
 
 const NOTES_SCHEMA = { type: 'object', additionalProperties: false, properties: { limit: { type: 'integer', minimum: 1, maximum: 10 } } };

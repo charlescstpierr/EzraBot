@@ -17,13 +17,14 @@ const { turn } = composeContext({
   request: { text: 'Bonjour', attachments: [] },
 });
 
-type Seen = { texts: AgentText[]; billed: BilledRequest[]; usage: UsageObservation[]; calls: ToolCall[]; departed: boolean; stages: string[] };
+type Seen = { texts: AgentText[]; billed: BilledRequest[]; usage: UsageObservation[]; calls: ToolCall[]; departed: boolean; continued: number[]; stages: string[] };
 
 function harness(patch: Partial<RunInput> = {}) {
-  const seen: Seen = { texts: [], billed: [], usage: [], calls: [], departed: false, stages: [] };
+  const seen: Seen = { texts: [], billed: [], usage: [], calls: [], departed: false, continued: [], stages: [] };
   const input = (signal = new AbortController().signal): RunInput => ({
     turn, choice: { model: null, effort: null, speed: 'standard' }, signal,
     depart: () => { seen.departed = true; return { ok: true }; },
+    continueTurn: round => { seen.continued.push(round); return { ok: true }; },
     onStage: stage => seen.stages.push(stage), onThread: () => {}, onTurn: () => {},
     onText: text => seen.texts.push(text), onBilled: request => seen.billed.push(request),
     ...patch,
@@ -56,28 +57,44 @@ const succeeded = (outcome: EngineOutcome) => {
 };
 
 const openaiText = (text: string) => sse({ choices: [{ index: 0, delta: { content: text } }] });
+const openaiStop = (reason = 'stop') => sse({ choices: [{ index: 0, delta: {}, finish_reason: reason }] });
+const openaiCall = (id: string, args: string) => sse({ choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id, function: { name: 'web_search', arguments: args } }] } }] });
+const stream = (parts: (string | Uint8Array)[]) => new ReadableStream<Uint8Array>({
+  start(controller) {
+    for (const part of parts) controller.enqueue(typeof part === 'string' ? new TextEncoder().encode(part) : part);
+    controller.close();
+  },
+});
+async function drain(parts: (string | Uint8Array)[]) {
+  const events = [];
+  for await (const event of sseEvents(stream(parts))) events.push(event);
+  return events;
+}
 const openaiUsage = (prompt: number, completion: number) => sse({ choices: [], usage: { prompt_tokens: prompt, completion_tokens: completion, prompt_tokens_details: { cached_tokens: 10 }, completion_tokens_details: { reasoning_tokens: 4 } } });
 
-test('the SSE reader joins data lines, skips comments, accepts CRLF and split chunks, and refuses an endless line', async () => {
-  const stream = (parts: string[]) => new ReadableStream<Uint8Array>({
-    start(controller) {
-      for (const part of parts) controller.enqueue(new TextEncoder().encode(part));
-      controller.close();
-    },
-  });
-  const events = [];
-  for await (const event of sseEvents(stream([': ping\r\n', 'event: delta\r\ndata: un\r\nda', 'ta: deux\r\n\r\n', 'data: {"a":1}\n\ndata: fin']))) events.push(event);
-  assert.deepEqual(events, [{ event: 'delta', data: 'un\ndeux' }, { event: 'message', data: '{"a":1}' }, { event: 'message', data: 'fin' }]);
-  await assert.rejects(async () => {
-    for await (const event of sseEvents(stream(['data: ', 'x'.repeat(MAX_SSE_LINE_BYTES + 1)]))) assert.fail(`no event expected, got ${event.data}`);
-  });
+test('the SSE reader joins data lines, skips comments, accepts CRLF and split chunks, and drops an event cut off by the end', async () => {
+  const events = await drain([': ping\r\n', 'event: delta\r\ndata: un\r\nda', 'ta: deux\r\n\r\n', 'data: {"a":1}\n\ndata: fin']);
+  assert.deepEqual(events, [{ event: 'delta', data: 'un\ndeux' }, { event: 'message', data: '{"a":1}' }]);
+  const split = new TextEncoder().encode('data: é\n\n');
+  assert.deepEqual(await drain([split.subarray(0, 7), split.subarray(7)]), [{ event: 'message', data: 'é' }], 'a character split across chunks decodes whole');
+});
+
+test('the SSE reader counts a line in UTF-8 bytes, whatever the chunks, and refuses one over 1 MiB', async () => {
+  const over = 'x'.repeat(MAX_SSE_LINE_BYTES + 1);
+  await assert.rejects(drain(['data: ', over]), 'split across chunks');
+  await assert.rejects(drain([`data: ${over}\n\n`]), 'in one chunk with its newline');
+  const wide = 'é'.repeat(MAX_SSE_LINE_BYTES / 2);
+  assert.ok(wide.length < MAX_SSE_LINE_BYTES && Buffer.byteLength(wide) === MAX_SSE_LINE_BYTES);
+  await assert.rejects(drain([`data:${wide}\n\n`]), 'two-byte characters: under the cap in UTF-16 units, over it in bytes');
+  const fits = 'x'.repeat(MAX_SSE_LINE_BYTES - 'data:'.length);
+  assert.equal((await drain([`data:${fits}\n\n`]))[0]?.data.length, fits.length, 'a line of exactly 1 MiB is read');
 });
 
 test('OpenAI streams its reply delta by delta, counts the real tokens and sends a structured, streamed request', async () => {
   let open = () => {};
   const gate = new Promise<void>(resolve => { open = resolve; });
   const [head, tail] = [REPLY.slice(0, 12), REPLY.slice(12)];
-  await withProvider('openai', [{ events: [openaiText(head), openaiText(tail), openaiUsage(120, 30), sse('[DONE]')], pauseBefore: 1, gate }], async (engine, fake) => {
+  await withProvider('openai', [{ events: [openaiText(head), openaiText(tail), openaiStop(), openaiUsage(120, 30), sse('[DONE]')], pauseBefore: 1, gate }], async (engine, fake) => {
     const { seen, input } = harness({ onText: text => { seen.texts.push(text); if (!text.final) open(); } });
     engine.onUsage(observation => seen.usage.push(observation));
     const outcome = succeeded(await engine.run(input()));
@@ -116,12 +133,14 @@ test('Anthropic runs a read, replays its thinking and tool call unchanged, and b
     sse({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: REPLY.slice(0, 5) } }, 'content_block_delta'),
     sse({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: REPLY.slice(5) } }, 'content_block_delta'),
     sse({ type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 25 } }, 'message_delta'),
+    sse({ type: 'message_stop' }, 'message_stop'),
   ];
   await withProvider('anthropic', [{ events: toolTurn }, { events: answerTurn }], async (engine, fake) => {
     const { seen, input } = harness();
     const outcome = succeeded(await engine.run({ ...input(), tools: searchTool(seen) }));
     assert.equal(outcome.reply.reply, 'Bonjour depuis l’API');
     assert.deepEqual(seen.calls.map(call => [call.tool, call.arguments]), [['web_search', { query: 'météo' }]]);
+    assert.deepEqual(seen.continued, [1], 'the second request took a permit of its own');
     assert.deepEqual(seen.billed, [
       { provider: 'anthropic', model: 'claude-sonnet-5-5', inputTokens: 250, outputTokens: 40 },
       { provider: 'anthropic', model: 'claude-sonnet-5-5', inputTokens: 300, outputTokens: 25 },
@@ -144,7 +163,7 @@ test('Anthropic runs a read, replays its thinking and tool call unchanged, and b
 });
 
 test('Gemini calls a function, sends its response back with the model turn, and reads usageMetadata', async () => {
-  const call = sse({ candidates: [{ content: { role: 'model', parts: [{ functionCall: { name: 'web_search', args: { query: 'pluie' } }, thoughtSignature: 'ts-1' }] } }], usageMetadata: { promptTokenCount: 80, candidatesTokenCount: 6, thoughtsTokenCount: 10 } });
+  const call = sse({ candidates: [{ content: { role: 'model', parts: [{ functionCall: { name: 'web_search', args: { query: 'pluie' } }, thoughtSignature: 'ts-1' }] }, finishReason: 'STOP' }], usageMetadata: { promptTokenCount: 80, candidatesTokenCount: 6, thoughtsTokenCount: 10 } });
   const answer = [
     sse({ candidates: [{ content: { role: 'model', parts: [{ text: REPLY.slice(0, 9) }] } }] }),
     sse({ candidates: [{ content: { role: 'model', parts: [{ text: REPLY.slice(9) }] }, finishReason: 'STOP' }], usageMetadata: { promptTokenCount: 140, candidatesTokenCount: 20 } }),
@@ -166,8 +185,7 @@ test('Gemini calls a function, sends its response back with the model turn, and 
 });
 
 test('the tool loop stops after its rounds: the next request offers no call, and a call past it stops the turn', async () => {
-  const toolCall = (n: number) => sse({ choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: `call_${n}`, function: { name: 'web_search', arguments: `{"query":"q${n}"}` } }] } }] });
-  const scripts: Scripted[] = Array.from({ length: MAX_TOOL_ROUNDS + 1 }, (_, n) => ({ events: [toolCall(n), openaiUsage(10, 2), sse('[DONE]')] }));
+  const scripts: Scripted[] = Array.from({ length: MAX_TOOL_ROUNDS + 1 }, (_, n) => ({ events: [openaiCall(`call_${n}`, `{"query":"q${n}"}`), openaiStop('tool_calls'), openaiUsage(10, 2), sse('[DONE]')] }));
   await withProvider('openai', scripts, async (engine, fake) => {
     const { seen, input } = harness();
     const outcome = await engine.run({ ...input(), tools: searchTool(seen) });
@@ -176,12 +194,13 @@ test('the tool loop stops after its rounds: the next request offers no call, and
     assert.equal(fake.requests.length, MAX_TOOL_ROUNDS + 1);
     assert.deepEqual(fake.requests.map(r => r.body.tool_choice), [...Array<string>(MAX_TOOL_ROUNDS).fill('auto'), 'none']);
     assert.equal(seen.billed.length, MAX_TOOL_ROUNDS + 1, 'every request sent is billed, the refused one too');
+    assert.deepEqual(seen.continued, Array.from({ length: MAX_TOOL_ROUNDS }, (_, n) => n + 1), 'each request after the first took its own permit');
   });
 });
 
 test('a tool the turn does not offer stops the turn without calling anything', async () => {
   const foreign = sse({ choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: 'c', function: { name: 'shell', arguments: '{}' } }] } }] });
-  await withProvider('openai', [{ events: [foreign, sse('[DONE]')] }], async engine => {
+  await withProvider('openai', [{ events: [foreign, openaiStop('tool_calls'), sse('[DONE]')] }], async engine => {
     const { seen, input } = harness();
     const outcome = await engine.run({ ...input(), tools: searchTool(seen) });
     assert.equal(outcome.kind === 'failed' && outcome.code, 'tool_blocked');
@@ -203,7 +222,7 @@ test('cancelling the turn aborts the stream at once and bills the request with u
 });
 
 test('a provider that omits usage leaves both counts null and reports no token snapshot', async () => {
-  await withProvider('openai', [{ events: [openaiText(REPLY), sse('[DONE]')] }], async engine => {
+  await withProvider('openai', [{ events: [openaiText(REPLY), openaiStop(), sse('[DONE]')] }], async engine => {
     const { seen, input } = harness();
     engine.onUsage(observation => seen.usage.push(observation));
     succeeded(await engine.run(input()));
@@ -234,4 +253,90 @@ test('a refused key, an unknown model, a refused departure and a timeout each fa
     const outcome = await engine.run(input());
     assert.equal(outcome.kind === 'failed' && outcome.code, 'timeout');
   }, { turnTimeoutMs: 200 });
+});
+
+test('a further request of the turn waits for its own permit: refused, it never leaves and no answer is kept', async () => {
+  const toolTurn = { events: [openaiCall('call_1', '{"query":"q"}'), openaiStop('tool_calls'), openaiUsage(10, 2), sse('[DONE]')] };
+  await withProvider('openai', [toolTurn, { events: [openaiText(REPLY), openaiStop(), sse('[DONE]')] }], async (engine, fake) => {
+    const { seen, input } = harness({ continueTurn: round => { seen.continued.push(round); return { ok: false, reason: 'Plafond du jour atteint.' }; } });
+    const outcome = await engine.run({ ...input(), tools: searchTool(seen) });
+    assert.deepEqual(outcome, { kind: 'failed', code: 'admission_refused', message: 'Plafond du jour atteint.' });
+    assert.deepEqual(seen.continued, [1]);
+    assert.equal(fake.requests.length, 1, 'only the first request left');
+  });
+  await withProvider('openai', [toolTurn, { events: [openaiText(REPLY), openaiStop(), sse('[DONE]')] }], async (engine, fake) => {
+    const { seen, input } = harness();
+    const { continueTurn: _dropped, ...bare } = input();
+    const outcome = await engine.run({ ...bare, tools: searchTool(seen) });
+    assert.equal(outcome.kind === 'failed' && outcome.code, 'admission_refused', 'without a permit source, no further request leaves');
+    assert.equal(fake.requests.length, 1);
+  });
+});
+
+test('a stream that ends without its terminal marker, or with a bad stop reason, fails cleanly and calls no tool', async () => {
+  const cases: [ApiEngineKind, string, Scripted][] = [
+    ['openai', 'OpenAI without [DONE]', { events: [openaiCall('call_1', '{"query":"q"}'), openaiStop('tool_calls')] }],
+    ['openai', 'OpenAI with [DONE] but no finish_reason', { events: [openaiCall('call_1', '{"query":"q"}'), sse('[DONE]')] }],
+    ['openai', 'OpenAI cut at its length', { events: [openaiText(REPLY), openaiStop('length'), sse('[DONE]')] }],
+    ['openai', 'OpenAI filtered', { events: [openaiText(REPLY), openaiStop('content_filter'), sse('[DONE]')] }],
+    ['openai', 'OpenAI with a malformed frame', { events: [openaiCall('call_1', '{"query":"q"}'), 'data: {"choices":[{"delta":\n\n', openaiStop('tool_calls'), sse('[DONE]')] }],
+    ['openai', 'OpenAI with a frame cut by the end of the stream', { events: [openaiCall('call_1', '{"query":"q"}'), openaiStop('tool_calls'), 'data: [DONE]'] }],
+    ['anthropic', 'Anthropic without message_stop', { events: [
+      sse({ type: 'message_start', message: { model: 'claude-sonnet-5-5', usage: { input_tokens: 5, output_tokens: 1 } } }, 'message_start'),
+      sse({ type: 'content_block_start', index: 0, content_block: { type: 'tool_use', id: 'toolu_1', name: 'web_search', input: {} } }, 'content_block_start'),
+      sse({ type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json: '{"query":"q"}' } }, 'content_block_delta'),
+      sse({ type: 'message_delta', delta: { stop_reason: 'tool_use' }, usage: { output_tokens: 4 } }, 'message_delta'),
+    ] }],
+    ['anthropic', 'Anthropic cut at max_tokens', { events: [
+      sse({ type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } }, 'content_block_start'),
+      sse({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: REPLY } }, 'content_block_delta'),
+      sse({ type: 'message_delta', delta: { stop_reason: 'max_tokens' } }, 'message_delta'),
+      sse({ type: 'message_stop' }, 'message_stop'),
+    ] }],
+    ['gemini', 'Gemini without finishReason', { events: [sse({ candidates: [{ content: { role: 'model', parts: [{ functionCall: { name: 'web_search', args: { query: 'q' } } }] } }] })] }],
+    ['gemini', 'Gemini cut at MAX_TOKENS', { events: [sse({ candidates: [{ content: { role: 'model', parts: [{ text: REPLY }] }, finishReason: 'MAX_TOKENS' }] })] }],
+    ['gemini', 'Gemini with an unknown finishReason', { events: [sse({ candidates: [{ content: { role: 'model', parts: [{ functionCall: { name: 'web_search', args: {} } }] }, finishReason: 'MALFORMED_FUNCTION_CALL' }] })] }],
+  ];
+  for (const [provider, name, script] of cases) {
+    await withProvider(provider, [script], async (engine, fake) => {
+      const { seen, input } = harness();
+      const outcome = await engine.run({ ...input(), tools: searchTool(seen) });
+      assert.equal(outcome.kind, 'failed', name);
+      assert.ok(outcome.kind === 'failed' && ['invalid_output', 'turn_failed'].includes(outcome.code), `${name}: ${outcome.kind === 'failed' ? outcome.code : ''}`);
+      assert.equal(seen.calls.length, 0, `${name}: no tool ran`);
+      assert.equal(fake.requests.length, 1, `${name}: no further request`);
+      assert.equal(seen.billed.length, 1, `${name}: the request that left is billed`);
+    });
+  }
+});
+
+test('the ledger names the model the provider says it served, not the one asked for', async () => {
+  const billed: BilledRequest[][] = [];
+  await withProvider('gemini', [{ events: [sse({ modelVersion: 'gemini-2.5-flash-preview-09-2026', candidates: [{ content: { role: 'model', parts: [{ text: REPLY }] }, finishReason: 'STOP' }], usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 5 } })] }], async engine => {
+    const { seen, input } = harness();
+    succeeded(await engine.run({ ...input(), choice: { model: 'gemini-2.5-flash', effort: null, speed: 'standard' } }));
+    billed.push(seen.billed);
+  });
+  await withProvider('openai', [{ events: [sse({ model: 'gpt-5.1-2026-11-13', choices: [{ index: 0, delta: { content: REPLY } }] }), openaiStop(), sse('[DONE]')] }], async engine => {
+    const { seen, input } = harness();
+    succeeded(await engine.run(input()));
+    billed.push(seen.billed);
+  });
+  assert.deepEqual(billed.map(rows => rows.map(row => row.model)), [['gemini-2.5-flash-preview-09-2026'], ['gpt-5.1-2026-11-13']]);
+  assert.ok(!apiModels('gemini').some(model => model.id === 'gemini-3-pro-preview'), 'a retired model is not offered');
+});
+
+test('Gemini gets back the id of each function call with its response', async () => {
+  const calls = sse({ candidates: [{ content: { role: 'model', parts: [
+    { functionCall: { id: 'fc-a', name: 'web_search', args: { query: 'un' } } },
+    { functionCall: { id: 'fc-b', name: 'web_search', args: { query: 'deux' } } },
+  ] }, finishReason: 'STOP' }] });
+  const answer = sse({ candidates: [{ content: { role: 'model', parts: [{ text: REPLY }] }, finishReason: 'STOP' }] });
+  await withProvider('gemini', [{ events: [calls] }, { events: [answer] }], async (engine, fake) => {
+    const { seen, input } = harness();
+    succeeded(await engine.run({ ...input(), tools: searchTool(seen) }));
+    assert.deepEqual(seen.calls.map(call => call.callId), ['fc-a', 'fc-b']);
+    const contents = fake.requests[1]?.body.contents as { parts: { functionResponse: { id?: string; name: string } }[] }[];
+    assert.deepEqual(contents[2]?.parts.map(part => [part.functionResponse.id, part.functionResponse.name]), [['fc-a', 'web_search'], ['fc-b', 'web_search']]);
+  });
 });

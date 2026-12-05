@@ -27,7 +27,7 @@ const LABELS: Record<ApiEngineKind, { name: string; key: string }> = {
 const DISPLAY_NAMES: Record<string, string> = {
   'gpt-5.1': 'GPT-5.1', 'gpt-5': 'GPT-5', 'gpt-5-mini': 'GPT-5 mini', 'gpt-5-nano': 'GPT-5 nano',
   'claude-sonnet-5-5': 'Claude Sonnet 5.5', 'claude-opus-5-5': 'Claude Opus 5.5', 'claude-haiku-5-5': 'Claude Haiku 5.5', 'claude-fable-5-2': 'Claude Fable 5.2',
-  'gemini-2.5-flash': 'Gemini 2.5 Flash', 'gemini-2.5-pro': 'Gemini 2.5 Pro', 'gemini-2.5-flash-lite': 'Gemini 2.5 Flash-Lite', 'gemini-3-pro-preview': 'Gemini 3 Pro (aperçu)',
+  'gemini-2.5-flash': 'Gemini 2.5 Flash', 'gemini-2.5-pro': 'Gemini 2.5 Pro', 'gemini-2.5-flash-lite': 'Gemini 2.5 Flash-Lite',
 };
 
 /** The effort each provider accepts. Gemini gets no knob: its one level is a label. */
@@ -54,11 +54,15 @@ class StreamTooLarge extends Error {}
 
 export type SseEvent = { event: string; data: string };
 
-/** Parses `text/event-stream`. A line or a body over its cap throws; the caller's abort ends the read. */
+/**
+ * Parses `text/event-stream`. A line is measured in bytes before decoding, so its cap holds whatever the chunk boundaries.
+ * A line or a body over its cap throws; the caller's abort ends the read. An event cut off by the end of the stream is dropped.
+ */
 export async function* sseEvents(body: ReadableStream<Uint8Array>): AsyncGenerator<SseEvent> {
   const reader = body.getReader();
   const decoder = new TextDecoder();
-  let buffer = '';
+  let pieces: Uint8Array[] = [];
+  let lineBytes = 0;
   let total = 0;
   let event = '';
   let data: string[] = [];
@@ -84,26 +88,38 @@ export async function* sseEvents(body: ReadableStream<Uint8Array>): AsyncGenerat
       if (done) break;
       total += value.byteLength;
       if (total > MAX_SSE_BODY_BYTES) throw new StreamTooLarge();
-      buffer += decoder.decode(value, { stream: true });
-      for (let end = buffer.indexOf('\n'); end >= 0; end = buffer.indexOf('\n')) {
-        const ready = line(buffer.slice(0, end));
-        buffer = buffer.slice(end + 1);
+      for (let start = 0; ;) {
+        const end = value.indexOf(0x0a, start);
+        const stop = end < 0 ? value.byteLength : end;
+        lineBytes += stop - start;
+        if (lineBytes > MAX_SSE_LINE_BYTES) throw new StreamTooLarge();
+        if (stop > start) pieces.push(value.subarray(start, stop));
+        if (end < 0) break;
+        // A newline byte never occurs inside a multibyte UTF-8 sequence, so a whole line decodes on its own.
+        const ready = line(decoder.decode(Buffer.concat(pieces)));
+        pieces = [];
+        lineBytes = 0;
+        start = end + 1;
         if (ready) yield ready;
       }
-      if (buffer.length > MAX_SSE_LINE_BYTES) throw new StreamTooLarge();
     }
-    buffer += decoder.decode();
-    const last = line(buffer) ?? line('');
-    if (last) yield last;
   } finally {
     await reader.cancel().catch(() => {});
   }
 }
 
 type Usage = { input: number | null; output: number | null; cachedInput: number; cacheWriteInput: number; reasoningOutput: number };
-type Call = { id: string; name: string; arguments: unknown };
-/** One request and its streamed answer. `replay` is the provider's own assistant message, sent back unchanged. */
-type Round = { text: string; calls: Call[]; usage: Usage; replay: unknown; failure: EngineOutcome | null };
+/** `wireId` is the identifier the provider gave the call, echoed back with its result. */
+type Call = { id: string; name: string; arguments: unknown; wireId?: string };
+/**
+ * One request and its streamed answer. `replay` is the provider's own assistant message, sent back unchanged.
+ * `ended` is set by the provider's terminal marker and `stop` holds its stop reason: a round without both was cut off.
+ * `served` is the model the provider says answered, which may differ from the one asked for.
+ */
+type Round = {
+  text: string; calls: Call[]; usage: Usage; replay: unknown; failure: EngineOutcome | null;
+  ended: boolean; stop: string | null; served: string | null;
+};
 type RoundInput = {
   model: ResolvedChoice;
   instructions: string;
@@ -121,6 +137,7 @@ type Provider = {
   request(input: RoundInput, maxTokens: number): Request;
   /** Reads one event into the round. */
   accept(event: SseEvent, round: Round, input: RoundInput): void;
+  /** Builds the calls and the replay of a complete round, or sets its failure when the stream did not end cleanly. */
   finish(round: Round): void;
   /** The messages that carry the tool results back. */
   results(round: Round, replies: { call: Call; reply: ToolReply }[]): unknown[];
@@ -138,12 +155,36 @@ const parseJson = (text: string): unknown => {
   }
 };
 const parseArguments = (text: string): unknown => (text.trim() === '' ? {} : parseJson(text) ?? text);
+const servedModel = (value: unknown): string | null =>
+  typeof value === 'string' && value.length > 0 && value.length <= 200 ? value.replace(/^models\//, '') : null;
+
+const failures = (provider: ApiEngineKind) => {
+  const { name } = LABELS[provider];
+  return {
+    cutOff: engineFailure('invalid_output', `La réponse de ${name} s’est arrêtée avant sa fin. Aucune réponse n’a été enregistrée et aucun outil n’a été appelé.`),
+    tooLong: engineFailure('invalid_output', `La réponse de ${name} a atteint sa longueur maximale. Aucune réponse n’a été enregistrée.`),
+    malformed: engineFailure('invalid_output', `${name} a envoyé un fragment de réponse illisible. Aucune réponse n’a été enregistrée.`),
+    filtered: engineFailure('turn_failed', `${name} a arrêté sa réponse pour une raison de sécurité.`),
+    refused: engineFailure('turn_failed', `${name} a refusé de répondre à cette demande.`),
+  };
+};
+
+/** Reads one JSON data frame. A frame that is not a JSON object fails the round: nothing in it is guessed. */
+const frame = (event: SseEvent, round: Round, malformed: EngineOutcome): Record<string, unknown> | null => {
+  const value = parseJson(event.data);
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    round.failure = malformed;
+    return null;
+  }
+  return value as Record<string, unknown>;
+};
 
 const SCHEMA_RULE = 'Ta réponse finale est uniquement un objet JSON conforme à ce schéma, sans texte autour :';
 
 function openai(options: ApiEngineOptions): Provider {
   type Pending = { id: string; name: string; args: string };
   const pending = new WeakMap<Round, Pending[]>();
+  const fail = failures('openai');
   return {
     request(input, maxTokens) {
       return {
@@ -165,8 +206,13 @@ function openai(options: ApiEngineOptions): Provider {
       };
     },
     accept(event, round, input) {
-      if (event.data === '[DONE]') return;
-      const chunk = record(parseJson(event.data));
+      if (event.data === '[DONE]') {
+        round.ended = true;
+        return;
+      }
+      const chunk = frame(event, round, fail.malformed);
+      if (!chunk) return;
+      round.served ??= servedModel(chunk.model);
       if (chunk.error !== undefined) {
         round.failure = engineFailure('turn_failed', 'OpenAI a signalé une erreur pendant la réponse.');
         return;
@@ -179,10 +225,10 @@ function openai(options: ApiEngineOptions): Provider {
           reasoningOutput: tokens(record(usage.completion_tokens_details).reasoning_tokens) ?? 0,
         };
       }
-      const delta = record(record(list(chunk.choices)[0]).delta);
-      if (typeof delta.refusal === 'string' && delta.refusal) {
-        round.failure = engineFailure('turn_failed', 'OpenAI a refusé de répondre à cette demande.');
-      }
+      const choice = record(list(chunk.choices)[0]);
+      if (typeof choice.finish_reason === 'string') round.stop = choice.finish_reason;
+      const delta = record(choice.delta);
+      if (typeof delta.refusal === 'string' && delta.refusal) round.failure = fail.refused;
       if (typeof delta.content === 'string' && delta.content) {
         round.text += delta.content;
         input.onText(round.text);
@@ -200,6 +246,11 @@ function openai(options: ApiEngineOptions): Provider {
       }
     },
     finish(round) {
+      if (!round.ended || round.stop === null) round.failure = fail.cutOff;
+      else if (round.stop === 'length') round.failure = fail.tooLong;
+      else if (round.stop === 'content_filter') round.failure = fail.filtered;
+      else if (round.stop !== 'stop' && round.stop !== 'tool_calls') round.failure = fail.cutOff;
+      if (round.failure) return;
       const calls = (pending.get(round) ?? []).filter(call => call.name);
       round.calls = calls.map(call => ({ id: call.id || randomUUID(), name: call.name, arguments: parseArguments(call.args) }));
       round.replay = {
@@ -214,6 +265,7 @@ function openai(options: ApiEngineOptions): Provider {
 function anthropic(options: ApiEngineOptions): Provider {
   type Block = Record<string, unknown> & { type: string; partial?: string };
   const blocks = new WeakMap<Round, Block[]>();
+  const fail = failures('anthropic');
   return {
     request(input, maxTokens) {
       return {
@@ -234,12 +286,15 @@ function anthropic(options: ApiEngineOptions): Provider {
       };
     },
     accept(event, round, input) {
-      const payload = record(parseJson(event.data));
+      const payload = frame(event, round, fail.malformed);
+      if (!payload) return;
       const own = blocks.get(round) ?? [];
       blocks.set(round, own);
       switch (payload.type) {
         case 'message_start': {
-          const usage = record(record(payload.message).usage);
+          const message = record(payload.message);
+          round.served ??= servedModel(message.model);
+          const usage = record(message.usage);
           const read = tokens(usage.cache_read_input_tokens) ?? 0;
           const written = tokens(usage.cache_creation_input_tokens) ?? 0;
           const base = tokens(usage.input_tokens);
@@ -276,10 +331,14 @@ function anthropic(options: ApiEngineOptions): Provider {
           const output = tokens(usage.output_tokens);
           if (output !== null) round.usage = { ...round.usage, output };
           const stop = record(payload.delta).stop_reason;
-          if (stop === 'refusal') round.failure = engineFailure('turn_failed', 'Claude a refusé de répondre à cette demande.');
-          else if (stop === 'max_tokens') round.failure = engineFailure('invalid_output', 'La réponse de Claude a atteint sa longueur maximale. Aucune réponse n’a été enregistrée.');
+          if (typeof stop === 'string') round.stop = stop;
+          if (stop === 'refusal') round.failure = fail.refused;
+          else if (stop === 'max_tokens') round.failure = fail.tooLong;
           return;
         }
+        case 'message_stop':
+          round.ended = true;
+          return;
         case 'error': {
           const kind = record(payload.error).type;
           round.failure = kind === 'overloaded_error'
@@ -291,6 +350,10 @@ function anthropic(options: ApiEngineOptions): Provider {
       }
     },
     finish(round) {
+      if (!round.ended || (round.stop !== 'end_turn' && round.stop !== 'tool_use')) {
+        round.failure = fail.cutOff;
+        return;
+      }
       const content = (blocks.get(round) ?? []).filter(Boolean).map(({ partial, ...block }) =>
         block.type === 'tool_use' ? { ...block, input: parseArguments(partial ?? '') } : block);
       round.calls = content.filter(block => block.type === 'tool_use').map(block => ({
@@ -305,8 +368,11 @@ function anthropic(options: ApiEngineOptions): Provider {
   };
 }
 
+const GEMINI_FILTERED = new Set(['SAFETY', 'RECITATION', 'PROHIBITED_CONTENT', 'BLOCKLIST', 'SPII', 'IMAGE_SAFETY']);
+
 function gemini(options: ApiEngineOptions): Provider {
   const parts = new WeakMap<Round, Record<string, unknown>[]>();
+  const fail = failures('gemini');
   return {
     request(input, maxTokens) {
       // A JSON response type with function calls is not accepted by every Gemini model: with tools, the schema goes in the instructions.
@@ -328,7 +394,9 @@ function gemini(options: ApiEngineOptions): Provider {
       };
     },
     accept(event, round, input) {
-      const chunk = record(parseJson(event.data));
+      const chunk = frame(event, round, fail.malformed);
+      if (!chunk) return;
+      round.served ??= servedModel(chunk.modelVersion);
       const own = parts.get(round) ?? [];
       parts.set(round, own);
       if (record(chunk.promptFeedback).blockReason !== undefined) {
@@ -344,11 +412,12 @@ function gemini(options: ApiEngineOptions): Provider {
         };
       }
       const candidate = record(list(chunk.candidates)[0]);
-      if (candidate.finishReason === 'SAFETY' || candidate.finishReason === 'RECITATION' || candidate.finishReason === 'PROHIBITED_CONTENT') {
-        round.failure = engineFailure('turn_failed', 'Gemini a arrêté sa réponse pour une raison de sécurité.');
-      } else if (candidate.finishReason === 'MAX_TOKENS') {
-        round.failure = engineFailure('invalid_output', 'La réponse de Gemini a atteint sa longueur maximale. Aucune réponse n’a été enregistrée.');
+      if (typeof candidate.finishReason === 'string') {
+        round.ended = true;
+        round.stop = candidate.finishReason;
       }
+      if (candidate.finishReason === 'MAX_TOKENS') round.failure = fail.tooLong;
+      else if (typeof candidate.finishReason === 'string' && GEMINI_FILTERED.has(candidate.finishReason)) round.failure = fail.filtered;
       for (const raw of list(record(candidate.content).parts)) {
         const part = record(raw);
         own.push(part);
@@ -360,15 +429,22 @@ function gemini(options: ApiEngineOptions): Provider {
       }
     },
     finish(round) {
+      if (!round.ended || round.stop !== 'STOP') {
+        round.failure = fail.cutOff;
+        return;
+      }
       const own = parts.get(round) ?? [];
-      round.calls = own.map(part => record(part.functionCall)).filter(call => typeof call.name === 'string').map(call => ({
-        id: typeof call.id === 'string' ? call.id : randomUUID(), name: call.name as string, arguments: call.args ?? {},
-      }));
+      round.calls = own.map(part => record(part.functionCall)).filter(call => typeof call.name === 'string').map(call => (
+        typeof call.id === 'string'
+          ? { id: call.id, wireId: call.id, name: call.name as string, arguments: call.args ?? {} }
+          : { id: randomUUID(), name: call.name as string, arguments: call.args ?? {} }));
       round.replay = { role: 'model', parts: own };
     },
     results: (_round, replies) => [{
       role: 'user',
-      parts: replies.map(({ call, reply }) => ({ functionResponse: { name: call.name, response: { success: reply.success, result: reply.text } } })),
+      parts: replies.map(({ call, reply }) => ({
+        functionResponse: { ...(call.wireId ? { id: call.wireId } : {}), name: call.name, response: { success: reply.success, result: reply.text } },
+      })),
     }],
   };
 }
@@ -443,7 +519,7 @@ export function createApiEngine(options: ApiEngineOptions): Engine {
   }
 
   async function runTurn(input: RunInput, signal: AbortSignal): Promise<EngineOutcome> {
-    const { turn, onStage, onThread, onTurn, onText, onBilled, depart } = input;
+    const { turn, onStage, onThread, onTurn, onText, onBilled, depart, continueTurn } = input;
     const tools = input.tools?.specs.length ? input.tools : null;
     const toolNames = new Set(tools?.specs.map(spec => spec.name));
     const resolution = resolveChoice(models, input.choice);
@@ -479,6 +555,10 @@ export function createApiEngine(options: ApiEngineOptions): Engine {
         },
         onThinking: () => onStage('thinking'),
       };
+      if (roundNo > 0) {
+        const permit = continueTurn?.(roundNo) ?? { ok: false, reason: `Mino n’a aucun permis pour continuer ce tour chez ${label.name}. La demande suivante n’est pas partie.` };
+        if (!permit.ok) return engineFailure('admission_refused', permit.reason);
+      }
       const request = provider.request(roundInput, maxTokens);
       const response = await fetch(request.url, {
         method: 'POST',
@@ -488,7 +568,7 @@ export function createApiEngine(options: ApiEngineOptions): Engine {
         signal,
       });
       if (!response.ok || !response.body) return httpFailure(response);
-      const round: Round = { text: '', calls: [], usage: emptyUsage(), replay: null, failure: null };
+      const round: Round = { text: '', calls: [], usage: emptyUsage(), replay: null, failure: null, ended: false, stop: null, served: null };
       try {
         for await (const event of sseEvents(response.body)) {
           provider.accept(event, round, roundInput);
@@ -499,7 +579,7 @@ export function createApiEngine(options: ApiEngineOptions): Engine {
         if (error instanceof StreamTooLarge) return engineFailure('invalid_output', `La réponse de ${label.name} dépasse la taille permise. Aucune réponse n’a été enregistrée.`);
         throw error;
       } finally {
-        onBilled?.({ provider: options.provider, model: used.model, inputTokens: round.usage.input, outputTokens: round.usage.output });
+        onBilled?.({ provider: options.provider, model: round.served ?? used.model, inputTokens: round.usage.input, outputTokens: round.usage.output });
         const { input: inputTokens, output } = round.usage;
         usageKnown &&= inputTokens !== null && output !== null;
         if (usageKnown && inputTokens !== null && output !== null) {
@@ -514,6 +594,7 @@ export function createApiEngine(options: ApiEngineOptions): Engine {
       if (signal.aborted) return { kind: 'cancelled' };
       if (round.failure) return round.failure;
       provider.finish(round);
+      if (round.failure) return round.failure;
       if (round.calls.length) {
         if (!tools || roundInput.noMoreTools || round.calls.some(call => !toolNames.has(call.name))) {
           return engineFailure('tool_blocked', `${label.name} a demandé un outil que ce tour n’offre pas. Mino l’a bloqué et a arrêté l’appel.`);
