@@ -62,7 +62,7 @@ Les trois moteurs API utilisent le `fetch` de Node, en streaming SSE, sans SDK :
 - Anthropic : Messages, en-tête `anthropic-version: 2023-06-01`, réponse au format `output_config.format`.
 - Gemini : `streamGenerateContent?alt=sse`. Sans outil, la réponse suit `responseJsonSchema`. Avec outils, le schéma est dans les consignes.
 
-Le texte arrive au flux en direct morceau par morceau. Une ligne SSE garde 1 Mio au plus, comptée en octets UTF-8 quel que soit le découpage du flux ; une réponse garde 16 Mio. Un tour dure 5 minutes au plus. L’annulation coupe la requête tout de suite.
+Le texte arrive au flux en direct morceau par morceau. Une ligne SSE garde 1 Mio au plus, comptée en octets UTF-8 quel que soit le découpage du flux, sans le retour chariot d’une fin de ligne CRLF ; une réponse garde 16 Mio. Un tour dure 5 minutes au plus. L’annulation coupe la requête tout de suite.
 
 Une réponse compte seulement si son flux se termine proprement :
 
@@ -70,7 +70,7 @@ Une réponse compte seulement si son flux se termine proprement :
 - Anthropic : un `stop_reason` `end_turn` ou `tool_use`, puis `message_stop`.
 - Gemini : un `finishReason` `STOP`.
 
-Un flux coupé avant cette fin, un fragment JSON illisible, une longueur maximale atteinte ou un filtre de sécurité fait échouer le tour. Aucun outil demandé dans ce flux n’est appelé. Un événement SSE coupé par la fin du flux est ignoré.
+Le marqueur de fin doit venir après la raison d’arrêt, et rien ne doit le suivre. Un flux coupé avant cette fin, un fragment JSON illisible, une longueur maximale atteinte ou un filtre de sécurité fait échouer le tour. Aucun outil demandé dans ce flux n’est appelé. Un événement SSE coupé par la fin du flux est ignoré.
 
 Quand Gemini donne un `id` à un appel de fonction, sa réponse (`functionResponse`) porte le même `id`.
 

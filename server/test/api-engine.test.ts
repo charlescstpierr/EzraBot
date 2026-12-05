@@ -90,6 +90,15 @@ test('the SSE reader counts a line in UTF-8 bytes, whatever the chunks, and refu
   assert.equal((await drain([`data:${fits}\n\n`]))[0]?.data.length, fits.length, 'a line of exactly 1 MiB is read');
 });
 
+test('the SSE reader does not count the CR of a CRLF line against its 1 MiB cap', async () => {
+  const fits = 'x'.repeat(MAX_SSE_LINE_BYTES - 'data:'.length);
+  assert.equal((await drain([`data:${fits}\r\n\r\n`]))[0]?.data.length, fits.length, 'a line of exactly 1 MiB ending in CRLF is read');
+  assert.equal((await drain([`data:${fits}`, '\r', '\n\r\n']))[0]?.data.length, fits.length, 'the same line with its CR and LF in later chunks');
+  await assert.rejects(drain([`data:${fits}x\r\n\r\n`]), 'one byte more is refused with CRLF');
+  await assert.rejects(drain([`data:${fits}x\n\n`]), 'one byte more is refused with LF');
+  await assert.rejects(drain([`data:${fits}xx`]), 'a pending line two bytes over is refused before its newline');
+});
+
 test('OpenAI streams its reply delta by delta, counts the real tokens and sends a structured, streamed request', async () => {
   let open = () => {};
   const gate = new Promise<void>(resolve => { open = resolve; });
@@ -292,6 +301,15 @@ test('a stream that ends without its terminal marker, or with a bad stop reason,
       sse({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: REPLY } }, 'content_block_delta'),
       sse({ type: 'message_delta', delta: { stop_reason: 'max_tokens' } }, 'message_delta'),
       sse({ type: 'message_stop' }, 'message_stop'),
+    ] }],
+    ['openai', 'OpenAI with [DONE] before its finish_reason', { events: [openaiCall('call_1', '{"query":"q"}'), sse('[DONE]'), openaiStop('tool_calls')] }],
+    ['openai', 'OpenAI with a frame after [DONE]', { events: [openaiCall('call_1', '{"query":"q"}'), openaiStop('tool_calls'), sse('[DONE]'), openaiUsage(10, 2)] }],
+    ['anthropic', 'Anthropic with message_stop before its stop_reason', { events: [
+      sse({ type: 'message_start', message: { model: 'claude-sonnet-5-5', usage: { input_tokens: 5, output_tokens: 1 } } }, 'message_start'),
+      sse({ type: 'content_block_start', index: 0, content_block: { type: 'tool_use', id: 'toolu_1', name: 'web_search', input: {} } }, 'content_block_start'),
+      sse({ type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json: '{"query":"q"}' } }, 'content_block_delta'),
+      sse({ type: 'message_stop' }, 'message_stop'),
+      sse({ type: 'message_delta', delta: { stop_reason: 'tool_use' }, usage: { output_tokens: 4 } }, 'message_delta'),
     ] }],
     ['gemini', 'Gemini without finishReason', { events: [sse({ candidates: [{ content: { role: 'model', parts: [{ functionCall: { name: 'web_search', args: { query: 'q' } } }] } }] })] }],
     ['gemini', 'Gemini cut at MAX_TOKENS', { events: [sse({ candidates: [{ content: { role: 'model', parts: [{ text: REPLY }] }, finishReason: 'MAX_TOKENS' }] })] }],

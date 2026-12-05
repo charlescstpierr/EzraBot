@@ -63,6 +63,7 @@ export async function* sseEvents(body: ReadableStream<Uint8Array>): AsyncGenerat
   const decoder = new TextDecoder();
   let pieces: Uint8Array[] = [];
   let lineBytes = 0;
+  let lastByte = 0;
   let total = 0;
   let event = '';
   let data: string[] = [];
@@ -92,9 +93,17 @@ export async function* sseEvents(body: ReadableStream<Uint8Array>): AsyncGenerat
         const end = value.indexOf(0x0a, start);
         const stop = end < 0 ? value.byteLength : end;
         lineBytes += stop - start;
-        if (lineBytes > MAX_SSE_LINE_BYTES) throw new StreamTooLarge();
-        if (stop > start) pieces.push(value.subarray(start, stop));
-        if (end < 0) break;
+        if (stop > start) {
+          pieces.push(value.subarray(start, stop));
+          lastByte = value[stop - 1] ?? 0;
+        }
+        // The cap counts the line's payload: the CR of a CRLF ending is not part of it. A pending line may hold one byte
+        // more, in case that byte is the CR.
+        if (end < 0) {
+          if (lineBytes > MAX_SSE_LINE_BYTES + 1) throw new StreamTooLarge();
+          break;
+        }
+        if (lineBytes - (lineBytes > 0 && lastByte === 0x0d ? 1 : 0) > MAX_SSE_LINE_BYTES) throw new StreamTooLarge();
         // A newline byte never occurs inside a multibyte UTF-8 sequence, so a whole line decodes on its own.
         const ready = line(decoder.decode(Buffer.concat(pieces)));
         pieces = [];
@@ -206,6 +215,11 @@ function openai(options: ApiEngineOptions): Provider {
       };
     },
     accept(event, round, input) {
+      // `[DONE]` ends the stream only after a finish reason, and nothing may follow it.
+      if (round.ended || (event.data === '[DONE]' && round.stop === null)) {
+        round.failure = fail.cutOff;
+        return;
+      }
       if (event.data === '[DONE]') {
         round.ended = true;
         return;
@@ -286,6 +300,11 @@ function anthropic(options: ApiEngineOptions): Provider {
       };
     },
     accept(event, round, input) {
+      // `message_stop` ends the stream only after a stop reason, and nothing may follow it.
+      if (round.ended) {
+        round.failure = fail.cutOff;
+        return;
+      }
       const payload = frame(event, round, fail.malformed);
       if (!payload) return;
       const own = blocks.get(round) ?? [];
@@ -337,6 +356,7 @@ function anthropic(options: ApiEngineOptions): Provider {
           return;
         }
         case 'message_stop':
+          if (round.stop === null) round.failure = fail.cutOff;
           round.ended = true;
           return;
         case 'error': {
@@ -567,7 +587,12 @@ export function createApiEngine(options: ApiEngineOptions): Engine {
         redirect: 'error',
         signal,
       });
-      if (!response.ok || !response.body) return httpFailure(response);
+      if (!response.ok) return httpFailure(response);
+      if (!response.body) {
+        // The provider accepted the request, so it may bill it: the ledger keeps it with unknown tokens.
+        onBilled?.({ provider: options.provider, model: used.model, inputTokens: null, outputTokens: null });
+        return engineFailure('invalid_output', `${label.name} a accepté la requête sans envoyer de réponse. Aucune réponse n’a été enregistrée.`);
+      }
       const round: Round = { text: '', calls: [], usage: emptyUsage(), replay: null, failure: null, ended: false, stop: null, served: null };
       try {
         for await (const event of sseEvents(response.body)) {

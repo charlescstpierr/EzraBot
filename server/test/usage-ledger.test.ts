@@ -376,6 +376,30 @@ test('the ledger keeps the model Gemini says it served, and an unpriced served m
     [{ model: 'gemini-2.5-flash-preview-09-2026', input_tokens: 1000, output_tokens: 200, cost_usd_micros: null }]);
 });
 
+test('an accepted request with no body (HTTP 204) is kept in the ledger with unknown tokens, and its turn fails', async () => {
+  const fake = await startFakeProvider([{ status: 204 }]);
+  const path = tempPath();
+  const store = open(path, WITH_OPENAI);
+  const codex = fakeCodex();
+  const router = createEngineRouter({ defaultKind: 'codex', capacity: 2, engines: { codex, openai: createApiEngine({ provider: 'openai', apiKey: KEY, baseUrl: fake.baseUrl }) } });
+  const worker = createWorker({ store, engines: { chat: router, doc: codex } });
+  try {
+    ok(pin(store, 'nova', 'openai'));
+    say(store, 'nova');
+    worker.kick();
+    await worker.idle();
+    assert.equal(lastAttempt(store, 'nova')?.state, 'failed');
+    assert.equal(fake.requests.length, 1);
+  } finally {
+    await worker.close();
+    await router.close();
+    store.close();
+    await fake.close();
+  }
+  assert.deepEqual(raw(path, db => db.prepare(`SELECT provider, model, input_tokens, output_tokens, cost_usd_micros FROM usage_ledger`).all().map(row => ({ ...row }))),
+    [{ provider: 'openai', model: apiModels('openai')[0]?.id, input_tokens: null, output_tokens: null, cost_usd_micros: null }]);
+});
+
 test('two concurrent settings requests never store a model next to an engine whose catalog lacks it', async () => {
   const port = await new Promise<number>(done => {
     const probe = createServer().listen(0, '127.0.0.1', () => {
