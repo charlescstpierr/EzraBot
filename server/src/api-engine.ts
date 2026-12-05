@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { engineFailure, parseEngineReply, resolveChoice, type EngineOutcome, type UsageObservation } from './domain.js';
 import type { Engine, RunInput, ToolCall, ToolReply, ToolSpec } from './engine.js';
+import type { TurnImage } from './context.js';
 import type { ApiEngineKind, CatalogModel, EngineStatus, ResolvedChoice, TokenCounts } from './protocol.js';
 import { MAX_READ_TOOL_CALLS_PER_TURN } from './tools-protocol.js';
 import { RATES } from './usage-ledger.js';
@@ -133,6 +134,8 @@ type RoundInput = {
   model: ResolvedChoice;
   instructions: string;
   input: string;
+  /** Sent with the input in the provider's own image blocks. */
+  images: readonly TurnImage[];
   schema: unknown;
   tools: readonly ToolSpec[];
   /** True once the turn used its tool rounds: the tools stay declared but none may be called. */
@@ -206,7 +209,11 @@ function openai(options: ApiEngineOptions): Provider {
           reasoning_effort: input.model.effort,
           max_completion_tokens: maxTokens,
           response_format: { type: 'json_schema', json_schema: { name: 'mino_reply', schema: input.schema, strict: true } },
-          messages: [{ role: 'system', content: input.instructions }, { role: 'user', content: input.input }, ...input.history],
+          messages: [{ role: 'system', content: input.instructions }, {
+            role: 'user',
+            content: input.images.length ? [{ type: 'text', text: input.input },
+              ...input.images.map(image => ({ type: 'image_url', image_url: { url: `data:${image.mediaType};base64,${image.data}` } }))] : input.input,
+          }, ...input.history],
           ...(input.tools.length ? {
             tools: input.tools.map(spec => ({ type: 'function', function: { name: spec.name, description: spec.description, parameters: spec.inputSchema } })),
             tool_choice: input.noMoreTools ? 'none' : 'auto',
@@ -291,7 +298,11 @@ function anthropic(options: ApiEngineOptions): Provider {
           max_tokens: maxTokens,
           system: input.instructions,
           output_config: { effort: input.model.effort, format: { type: 'json_schema', schema: input.schema } },
-          messages: [{ role: 'user', content: input.input }, ...input.history],
+          messages: [{
+            role: 'user',
+            content: input.images.length ? [...input.images.map(image => ({ type: 'image', source: { type: 'base64', media_type: image.mediaType, data: image.data } })),
+              { type: 'text', text: input.input }] : input.input,
+          }, ...input.history],
           ...(input.tools.length ? {
             tools: input.tools.map(spec => ({ name: spec.name, description: spec.description, input_schema: spec.inputSchema })),
             tool_choice: { type: input.noMoreTools ? 'none' : 'auto' },
@@ -402,7 +413,7 @@ function gemini(options: ApiEngineOptions): Provider {
         headers: { 'x-goog-api-key': options.apiKey },
         body: {
           systemInstruction: { parts: [{ text: instructions }] },
-          contents: [{ role: 'user', parts: [{ text: input.input }] }, ...input.history],
+          contents: [{ role: 'user', parts: [{ text: input.input }, ...input.images.map(image => ({ inlineData: { mimeType: image.mediaType, data: image.data } }))] }, ...input.history],
           generationConfig: input.tools.length
             ? { maxOutputTokens: maxTokens }
             : { maxOutputTokens: maxTokens, responseMimeType: 'application/json', responseJsonSchema: input.schema },
@@ -564,7 +575,7 @@ export function createApiEngine(options: ApiEngineOptions): Engine {
     for (let roundNo = 0; ; roundNo += 1) {
       const itemId = `${turnId}:${roundNo}`;
       const roundInput: RoundInput = {
-        model: used, instructions: turn.baseInstructions, input: turn.input, schema: turn.outputSchema,
+        model: used, instructions: turn.baseInstructions, input: turn.input, images: turn.images ?? [], schema: turn.outputSchema,
         tools: tools?.specs ?? [], noMoreTools: roundNo >= MAX_TOOL_ROUNDS, history,
         onText: text => {
           if (!writing) {

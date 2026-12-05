@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { WorkNextSchema, WorkFactSchema, CommandResultSchema, CommandSchema, DeletionCountsSchema, EVENT_REFUSALS, MentionSpanSchema, ROUTINE_STATES, SUBSCRIPTION_STATES, TASK_STATUSES, WORK_STATES } from './protocol.js';
+import { WorkNextSchema, WorkFactSchema, CommandResultSchema, CommandSchema, DeletionCountsSchema, EVENT_REFUSALS, MentionSpanSchema, RICH_MEDIA_TYPES, ROUTINE_STATES, SUBSCRIPTION_STATES, TASK_STATUSES, WORK_STATES } from './protocol.js';
 
 const id = z.string();
 const choice = z.object({ model: id.nullable(), effort: id.nullable(), speed: id });
@@ -12,18 +12,25 @@ const delivery = z.discriminatedUnion('state', [
   z.object({ state: z.literal('superseded'), byRevision: z.number() }),
   z.object({ state: z.literal('applied') }),
 ]);
+/**
+ * Conversations of a character. `threadId` names the conversation of a message, work or task: its character's id for
+ * the first one. A client that ignores it shows every conversation of a character as one; the fields stay optional
+ * so older phones keep reading the snapshot.
+ */
+const thread = z.object({ id, botId: id, title: id, isDefault: z.boolean(), createdAt: id, updatedAt: id, archivedAt: id.nullable() });
+const file = z.object({ id, name: id, mediaType: z.enum(RICH_MEDIA_TYPES), byteLength: z.number(), sha256: id, pageCount: z.number().nullable(), truncated: z.boolean(), chars: z.number(), note: id.nullable() });
 
 export const MobileSnapshotSchema = z.object({
   schemaVersion: z.literal(1), rev: z.number().int().nonnegative(), spaceId: id,
   erasure: z.enum(['complete', 'incomplete']), purged: z.object({ botIds: z.array(id), workIds: z.array(id) }),
   bots: z.array(z.object({ id, name: id, title: id, shape: id, color: id, instructions: id, replyStyle: id, contextSize: id, choice,
-    memories: z.array(z.object({ id, text: id, updatedAt: id })), memoryChars: z.number(), memoryScope: z.object({ label: id, state: id }).nullable().optional(), deletion: DeletionCountsSchema })),
-  messages: z.array(z.object({ id, threadBotId: id, botId: id, role: z.enum(['user', 'assistant']), text: id, workId: id, createdAt: id, mentions: z.array(MentionSpanSchema), attachments: z.array(z.object({ name: id, chars: z.number() })),
+    memories: z.array(z.object({ id, text: id, updatedAt: id })), memoryChars: z.number(), memoryScope: z.object({ label: id, state: id }).nullable().optional(), deletion: DeletionCountsSchema, threads: z.array(thread).optional() })),
+  messages: z.array(z.object({ id, threadBotId: id, threadId: id.optional(), botId: id, role: z.enum(['user', 'assistant']), text: id, workId: id, createdAt: id, mentions: z.array(MentionSpanSchema), attachments: z.array(z.object({ name: id, chars: z.number() })), files: z.array(file).optional(),
     handoff: z.object({ goal: id, coordinated: z.boolean(), why: id }).nullable().optional() })),
-  works: z.array(z.object({ next: WorkNextSchema, lastFact: WorkFactSchema, id, threadBotId: id, botId: id, taskId: id.nullable(), requestMessageId: id, state: z.enum(WORK_STATES), title: id, createdAt: id, updatedAt: id,
+  works: z.array(z.object({ next: WorkNextSchema, lastFact: WorkFactSchema, id, threadBotId: id, threadId: id.optional(), botId: id, taskId: id.nullable(), requestMessageId: id, state: z.enum(WORK_STATES), title: id, createdAt: id, updatedAt: id,
     attempt: z.object({ n: z.number(), state: id, stage: id.nullable(), error: id.nullable(), used: choice.nullable() }).nullable(),
     versions: z.array(version), proposals: z.array(proposal) })),
-  tasks: z.array(z.object({ id, threadBotId: id, authorBotId: id, reviewerBotId: id.nullable(), authorWorkId: id, requestMessageId: id,
+  tasks: z.array(z.object({ id, threadBotId: id, threadId: id.optional(), authorBotId: id, reviewerBotId: id.nullable(), authorWorkId: id, requestMessageId: id,
     revision: z.number(), goal: id, status: z.enum(TASK_STATUSES), canContinue: z.boolean(), maxCalls: z.number(),
     calls: z.array(z.object({ botId: id, n: z.number(), step: id, state: id, turnAccepted: z.boolean(), error: id.nullable() })),
     events: z.array(z.object({ id, kind: id, text: id, revision: z.number(), createdAt: id, delivery })),

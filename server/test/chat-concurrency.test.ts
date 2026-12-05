@@ -143,8 +143,8 @@ test('SQLite refuses a second running chat call for one character, in one thread
   raw(path, db => {
     const insert = db.prepare(`INSERT INTO attempts(id, work_id, n, state, requested_speed, context_sha256, memory_ids, started_at, lane)
       VALUES (?, ?, ?, 'running', 'standard', '', '[]', 'now', 'chat')`);
-    assert.throws(() => insert.run('a-same-bot', waiting.sameBot, 1), /one running chat call per character and per thread/);
-    assert.throws(() => insert.run('a-same-thread', waiting.sameThread, 1), /one running chat call per character and per thread/);
+    assert.throws(() => insert.run('a-same-bot', waiting.sameBot, 1), /one running chat call per conversation, and per character outside its own conversations/);
+    assert.throws(() => insert.run('a-same-thread', waiting.sameThread, 1), /one running chat call per conversation, and per character outside its own conversations/);
     assert.throws(() => insert.run('a-same-work', running?.workId ?? '', 2), /UNIQUE constraint failed: attempts\.work_id|one running chat call/);
     insert.run('a-other', waiting.other, 1);
     assert.equal(db.prepare(`SELECT COUNT(*) AS n FROM attempts WHERE state = 'running'`).get()?.n, 2);
@@ -178,7 +178,7 @@ test('the migration replaces the one-call-per-lane index on a database that has 
       migrated.close();
     }
     assert.deepEqual(shape(), {
-      version: 19,
+      version: 20,
       objects: ['index:one_running_attempt_per_work', 'index:one_running_doc_attempt', 'trigger:one_running_chat_per_bot_and_thread'],
     });
   }

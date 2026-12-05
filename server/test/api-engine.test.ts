@@ -358,3 +358,32 @@ test('Gemini gets back the id of each function call with its response', async ()
     assert.deepEqual(contents[2]?.parts.map(part => [part.functionResponse.id, part.functionResponse.name]), [['fc-a', 'web_search'], ['fc-b', 'web_search']]);
   });
 });
+
+test('each provider receives the images of a turn in its own image blocks, next to the text', async () => {
+  const images = [{ mediaType: 'image/png', data: 'aW1hZ2U=', sha256: 'a'.repeat(64) }];
+  const anthropicAnswer = [
+    sse({ type: 'message_start', message: { id: 'msg_i', model: 'claude-sonnet-5-5', usage: { input_tokens: 10, output_tokens: 1 } } }, 'message_start'),
+    sse({ type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } }, 'content_block_start'),
+    sse({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: REPLY } }, 'content_block_delta'),
+    sse({ type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 5 } }, 'message_delta'),
+    sse({ type: 'message_stop' }, 'message_stop'),
+  ];
+  const scripts: Record<ApiEngineKind, string[]> = {
+    openai: [openaiText(REPLY), openaiStop(), sse('[DONE]')],
+    anthropic: anthropicAnswer,
+    gemini: [sse({ candidates: [{ content: { role: 'model', parts: [{ text: REPLY }] }, finishReason: 'STOP' }] })],
+  };
+  const seenBodies: Partial<Record<ApiEngineKind, unknown>> = {};
+  for (const provider of ['openai', 'anthropic', 'gemini'] as const) {
+    await withProvider(provider, [{ events: scripts[provider] }], async (engine, fake) => {
+      const { input } = harness();
+      succeeded(await engine.run({ ...input(), turn: { ...turn, images } }));
+      const body = fake.requests[0]?.body;
+      seenBodies[provider] = provider === 'openai' ? (body?.messages as unknown[])[1]
+        : provider === 'anthropic' ? (body?.messages as unknown[])[0] : (body?.contents as unknown[])[0];
+    });
+  }
+  assert.deepEqual(seenBodies.openai, { role: 'user', content: [{ type: 'text', text: turn.input }, { type: 'image_url', image_url: { url: 'data:image/png;base64,aW1hZ2U=' } }] });
+  assert.deepEqual(seenBodies.anthropic, { role: 'user', content: [{ type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'aW1hZ2U=' } }, { type: 'text', text: turn.input }] });
+  assert.deepEqual(seenBodies.gemini, { role: 'user', parts: [{ text: turn.input }, { inlineData: { mimeType: 'image/png', data: 'aW1hZ2U=' } }] });
+});
