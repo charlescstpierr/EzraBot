@@ -555,6 +555,12 @@ function EngineSettings({ port, bot }: { port: Port; bot: BotView }) {
     : !onDefault && provider?.state === "ready"
       ? provider.models.map((id) => ({ id, name: id }))
       : null;
+  /** A configured engine still loading its catalog. The server loads it on save and keeps that engine's default model. */
+  const cold =
+    !models &&
+    (onDefault
+      ? port.view.engine.state === "starting"
+      : provider?.state === "starting");
   const selected =
     catalog?.find((m) => m.id === model) ?? catalog?.find((m) => m.isDefault);
   const choices = providers.length
@@ -563,6 +569,12 @@ function EngineSettings({ port, bot }: { port: Port; bot: BotView }) {
       ? [{ engine: bot.engine, configured: true }]
       : [];
   const conflict = bot.engine !== base && !action.disabled;
+  const save = (
+    <button className="outline" disabled={conflict}>
+      Enregistrer le choix du moteur
+      <Check size={16} />
+    </button>
+  );
   const takeCurrent = () => {
     setBase(bot.engine);
     setKind(bot.engine ?? "");
@@ -576,16 +588,16 @@ function EngineSettings({ port, bot }: { port: Port; bot: BotView }) {
       <form
         onSubmit={(e) => {
           e.preventDefault();
-          if (bot.engine !== base || !models) return;
+          if (bot.engine !== base || (!models && !cold)) return;
           const engine = kind || null;
           void action.perform(
             {
               type: "bot.configure",
               requestId: uid(),
               botId: bot.id,
-              model: model || null,
-              effort: effort || null,
-              speed,
+              model: (models && model) || null,
+              effort: (models && effort) || null,
+              speed: models ? speed : "standard",
               // Left out when unchanged: the server then refuses with stale_base if the engine moves during its check.
               ...(engine === base ? {} : { engine }),
             },
@@ -642,7 +654,15 @@ function EngineSettings({ port, bot }: { port: Port; bot: BotView }) {
               </button>
             </div>
           )}
-          {!models ? (
+          {cold ? (
+            <>
+              <p className="notice">
+                Modèle par défaut du moteur (catalogue chargé à la première
+                utilisation).
+              </p>
+              {save}
+            </>
+          ) : !models ? (
             <p className="notice">
               Le catalogue du moteur est indisponible. Aucun réglage n’a été
               changé.
@@ -697,10 +717,7 @@ function EngineSettings({ port, bot }: { port: Port; bot: BotView }) {
                     ))}
                 </select>
               </label>
-              <button className="outline" disabled={conflict}>
-                Enregistrer le choix du moteur
-                <Check size={16} />
-              </button>
+              {save}
             </>
           )}
         </fieldset>

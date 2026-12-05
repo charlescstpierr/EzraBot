@@ -40,9 +40,13 @@ test.beforeAll(async () => {
     .toBe(true);
 });
 test.afterAll(async () => {
+  if (!server || server.exitCode !== null || server.signalCode !== null) return;
   const exited = new Promise((done) => server.once("exit", done));
   server.kill("SIGTERM");
+  // A server that never answers SIGTERM must not hold the run open.
+  const timer = setTimeout(() => server.kill("SIGKILL"), 10_000);
   await exited;
+  clearTimeout(timer);
 });
 
 const view = async (request: APIRequestContext): Promise<PcView> =>
@@ -426,4 +430,114 @@ test("le moteur d’un personnage change, reste après un rechargement, et un co
   mino = (await view(request)).bots.find((bot) => bot.id === "mino");
   expect([mino?.engine, mino?.choice.model]).toEqual(["codex", null]);
   await shot(page, "apres-moteur-stale-base");
+});
+
+test("un moteur secondaire encore froid s’enregistre avec son modèle par défaut", async ({
+  page,
+  request,
+}) => {
+  expect(
+    (await diagnostics(request)).providers.find((p) => p.engine === "claude"),
+  ).toMatchObject({ configured: true, state: "starting", models: [] });
+  const engine = await openCharacter(page, "Atlas");
+  await engine
+    .getByRole("combobox", { name: "Moteur", exact: true })
+    .selectOption("claude");
+  await expect(engine).toContainText(
+    "Modèle par défaut du moteur (catalogue chargé à la première utilisation).",
+  );
+  await shot(page, "apres-moteur-froid");
+  const sent = page.waitForRequest(`${QA}/api/commands`);
+  await engine
+    .getByRole("button", { name: "Enregistrer le choix du moteur" })
+    .click();
+  expect((await sent).postDataJSON()).toMatchObject({
+    engine: "claude",
+    model: null,
+    effort: null,
+    speed: "standard",
+  });
+  await expect(page.locator(".ez-character-engine")).toHaveText(
+    "Moteur : Claude (CLI)",
+  );
+  const atlas = (await view(request)).bots.find((bot) => bot.id === "atlas");
+  expect([atlas?.engine, atlas?.choice.model]).toEqual(["claude", null]);
+});
+
+test("un coût connu nul à côté d’appels au coût inconnu s’affiche « Coût inconnu », jamais 0,00 $", async ({
+  page,
+  request,
+}) => {
+  const real = await diagnostics(request);
+  await page.route(`${QA}/api/diagnostics`, (route) =>
+    route.fulfill({
+      json: {
+        ...real,
+        usageToday: {
+          ...real.usageToday,
+          providers: [
+            {
+              provider: "anthropic",
+              requests: 3,
+              inputTokens: 0,
+              outputTokens: 0,
+              unknownUsageCount: 0,
+              knownCostUsdMicros: 0,
+              unknownCostCount: 2,
+            },
+          ],
+        },
+      },
+    }),
+  );
+  await openGovernance(page, "Budgets, coûts et outils");
+  const usage = page.getByRole("article", { name: "Usage Anthropic" });
+  await expect(usage).toContainText(/Coût connu\s*Coût inconnu/);
+  await expect(usage).toContainText("+ 2 appels au coût inconnu");
+  const total = page.getByLabel("Total du jour");
+  await expect(total).toContainText(
+    /Coût inconnu\s*\+ 2 appels au coût inconnu/,
+  );
+  await expect(total).not.toContainText("Total connu");
+  await expect(page.locator(".ez-gov")).not.toContainText(/0,00\s\$/);
+  await shot(page, "apres-cout-inconnu-seul");
+});
+
+test("un personnage supprimé pendant la saisie d’une règle ne reste pas dans sa portée", async ({
+  page,
+  request,
+}) => {
+  await command(request, {
+    type: "bot.create",
+    name: "Éphémère",
+    title: "",
+    shape: "sprout",
+    color: "#f3ecd7",
+  });
+  const created = (await view(request)).bots.find(
+    (bot) => bot.name === "Éphémère",
+  );
+  expect(created).toBeTruthy();
+  await openGovernance(page, "Règles d’approbation");
+  const form = page.getByRole("form", { name: "Nouvelle règle de lecture" });
+  await form.getByLabel("Service").fill("gmail");
+  await form.getByLabel("Lecture autorisée").fill("GMAIL_LIST_LABELS");
+  await form.getByLabel("Portée").selectOption({ label: "Éphémère seulement" });
+  await command(request, {
+    type: "bot.delete",
+    botId: created?.id,
+    confirmName: "Éphémère",
+    expected: created?.deletion,
+  });
+  await expect(form.getByLabel("Portée")).toHaveValue("");
+  const sent = page.waitForRequest(`${QA}/api/tools/rules`);
+  await form.getByRole("button", { name: "Créer la règle" }).click();
+  expect((await sent).postDataJSON()).toEqual({
+    scope: "always",
+    toolkit: "gmail",
+    toolSlug: "GMAIL_LIST_LABELS",
+  });
+  await expect(page.getByRole("status")).toHaveText(
+    "Règle enregistrée : GMAIL_LIST_LABELS pour Tous les personnages.",
+  );
 });

@@ -1,6 +1,7 @@
 // QA server for tests/governance-ui.spec.ts: the real compiled store, worker and HTTP server, with synthetic providers only.
 // Codex is the fake App Server; OpenAI is the real API engine pointed at a local fake that streams a fixed reply.
 // A message containing "sans compteur" gets no usage frame, so its cost stays unknown. No call leaves this machine.
+// Claude is a secondary engine that stays cold until something asks for its catalog, as a CLI engine does at boot.
 import { mkdtempSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
@@ -29,6 +30,8 @@ import { createFakeProvider } from "../../server/dist/test/fixtures/fake-composi
 const root = resolve("server");
 const port = Number(process.env.MINO_QA_PORT ?? 4395);
 const data = mkdtempSync(join(tmpdir(), "mimobot-governance-qa-"));
+// Runs on every exit, a failed start or a crash included.
+process.on("exit", () => rmSync(data, { recursive: true, force: true }));
 
 const sse = (value) =>
   `data: ${typeof value === "string" ? value : JSON.stringify(value)}\n\n`;
@@ -79,10 +82,36 @@ const store = openStore({
   policy: withApiCapabilities(DEFAULT_POLICY, ["openai"]),
   engines: {
     default: "codex",
-    configured: ["codex", "openai"],
+    configured: ["codex", "openai", "claude"],
     tools: ["codex"],
   },
 });
+let claudeStatus = { state: "starting" };
+const coldClaude = {
+  status: () => claudeStatus,
+  catalog: async () =>
+    (claudeStatus = {
+      state: "ready",
+      account: "api",
+      models: [
+        {
+          id: "claude-synthetique",
+          displayName: "Claude synthétique",
+          isDefault: true,
+          efforts: ["medium"],
+          defaultEffort: "medium",
+          speeds: [],
+        },
+      ],
+    }),
+  run: async () => ({
+    kind: "failed",
+    code: "unavailable",
+    message: "Désactivé.",
+  }),
+  onUsage: () => () => {},
+  close: async () => {},
+};
 const chat = createEngineRouter({
   defaultKind: "codex",
   capacity: 2,
@@ -107,6 +136,7 @@ const chat = createEngineRouter({
       apiKey: "sk-synthetique-non-secret",
       baseUrl: `http://127.0.0.1:${fakeOpenai.address().port}`,
     }),
+    claude: coldClaude,
   },
 });
 const doc = {
@@ -163,6 +193,10 @@ const server = createHttpServer({
   live,
   reads: { mcp: false, webSearch: false, browser: false, composio: true },
 });
+server.on("error", (error) => {
+  console.error(error);
+  process.exit(1);
+});
 server.listen(port, "127.0.0.1", () => {
   void chat.catalog();
   console.log(`QA gouvernance http://127.0.0.1:${port}`);
@@ -180,9 +214,8 @@ async function stop() {
     store.close();
     missions.close();
   } finally {
-    rmSync(data, { recursive: true, force: true });
+    process.exit(0);
   }
-  process.exit(0);
 }
 process.on("SIGTERM", stop);
 process.on("SIGINT", stop);

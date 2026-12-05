@@ -72,6 +72,9 @@ const usd = new Intl.NumberFormat("fr-CA", {
   maximumFractionDigits: 6,
 });
 const dollars = (micros: number) => usd.format(micros / 1_000_000);
+/** A sum of zero next to unpriced calls is not a cost: it reads « Coût inconnu », never 0,00 $. */
+const knownCost = (micros: number, unknown: number) =>
+  micros > 0 || unknown === 0 ? dollars(micros) : "Coût inconnu";
 const plural = (n: number, one: string, many: string) =>
   `${number.format(n)} ${n > 1 ? many : one}`;
 
@@ -170,10 +173,12 @@ function Rules({ port }: { port: Port }) {
   const rules = useRemote(fetchToolRules, port.view.rev);
   const [toolkit, setToolkit] = useState(""),
     [toolSlug, setToolSlug] = useState(""),
-    [botId, setBotId] = useState(""),
+    [chosenBot, setChosenBot] = useState(""),
     [busy, setBusy] = useState(false),
     [error, setError] = useState(""),
     [saved, setSaved] = useState("");
+  // A character deleted while the form is open falls back to every character, in the select and in the request alike.
+  const botId = port.view.bots.some((b) => b.id === chosenBot) ? chosenBot : "";
   const input = botId
     ? { scope: "conversation" as const, toolkit, toolSlug, botId }
     : { scope: "always" as const, toolkit, toolSlug };
@@ -250,7 +255,10 @@ function Rules({ port }: { port: Port }) {
           </label>
           <label>
             Portée
-            <select value={botId} onChange={(e) => setBotId(e.target.value)}>
+            <select
+              value={botId}
+              onChange={(e) => setChosenBot(e.target.value)}
+            >
               <option value="">Tous les personnages</option>
               {port.view.bots.map((bot) => (
                 <option key={bot.id} value={bot.id}>
@@ -357,8 +365,9 @@ function Audit({ port }: { port: Port }) {
   return (
     <>
       <p className="ez-gov-lead">
-        Chaque décision sur une action de service laisse une ligne que rien ne
-        modifie ni n’efface. Les {AUDIT_PAGE.max} plus récentes sont affichées.
+        Chaque décision sur une action de service ajoute une ligne qui n’est
+        jamais modifiée. La suppression d’un personnage efface aussi les lignes
+        qui le concernent. Les {AUDIT_PAGE.max} plus récentes sont affichées.
       </p>
       <div className="ez-gov-filters">
         <label>
@@ -594,10 +603,6 @@ function Spend({ usage }: { usage: DiagnosticsSnapshot["usageToday"] }) {
     (sum, p) => sum + p.knownCostUsdMicros,
     0,
   );
-  const pricedRequests = usage.providers.reduce(
-    (sum, p) => sum + p.requests - p.unknownCostCount,
-    0,
-  );
   const unknown = usage.providers.reduce(
     (sum, p) => sum + p.unknownCostCount,
     0,
@@ -616,10 +621,8 @@ function Spend({ usage }: { usage: DiagnosticsSnapshot["usageToday"] }) {
         <>
           <p className="ez-gov-total" aria-label="Total du jour">
             <span>
-              Total connu :{" "}
-              <strong>
-                {pricedRequests ? dollars(known) : "aucun coût connu"}
-              </strong>
+              {known > 0 || !unknown ? "Total connu : " : ""}
+              <strong>{knownCost(known, unknown)}</strong>
             </span>
             <UnknownCost count={unknown} />
           </p>
@@ -645,9 +648,7 @@ function Spend({ usage }: { usage: DiagnosticsSnapshot["usageToday"] }) {
                   <div>
                     <dt>Coût connu</dt>
                     <dd>
-                      {p.requests > p.unknownCostCount
-                        ? dollars(p.knownCostUsdMicros)
-                        : "inconnu"}
+                      {knownCost(p.knownCostUsdMicros, p.unknownCostCount)}
                     </dd>
                   </div>
                 </dl>
