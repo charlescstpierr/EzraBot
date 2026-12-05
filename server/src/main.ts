@@ -168,6 +168,10 @@ const memoryDesk = (() => {
   }
 })();
 const worker = createWorker({ store, engines: { chat: engine, doc: docEngine }, tools: desk, live, ...(memoryDesk ? { memory: memoryDesk } : {}), log, onFatal: () => fail('Le stockage du travail a échoué. Mino est arrêté; redémarrez-le pour reprendre depuis les données enregistrées.') });
+// The leftovers of an earlier run go before any port opens: no request, routine, event or worker can start a turn that opens a page
+// while this sweep runs. A sweep never removes a page this process runs. A Podman that fails or is missing leaves the result
+// `unknown` and Mino starts anyway; each later read then checks Podman again.
+if (browser) log({ event: 'browser-sweep', state: await browser.sweep().catch(() => 'unknown' as const) });
 let devices: Devices | undefined;
 let browserAdmission: BrowserAdmission | undefined;
 let deviceServer: ReturnType<typeof createDeviceServer> | undefined;
@@ -218,18 +222,13 @@ server.on('error', error => fail(`Le serveur n’a pas pu démarrer sur 127.0.0.
 server.listen(port, '127.0.0.1', () => {
   log({ event: 'ready', url: `http://127.0.0.1:${port}`, dataDir, chatCapacity, chatEngine });
   void engine.catalog().then(status => log({ event: 'engine', state: status.state }));
-  // The leftovers of an earlier run go before any turn can open a page. A sweep never removes a page this process runs.
-  const browserSwept = browser ? browser.sweep().catch(() => 'unknown' as const) : Promise.resolve(null);
-  void browserSwept.then(() => {
-    if (stopping) return;
-    worker.kick();
-    agentWorker.kick();
-  });
+  worker.kick();
+  agentWorker.kick();
   desk.kick();
   memoryDesk?.kick();
   void mcp?.start().then(servers => { for (const server of servers) log({ event: 'mcp', ...server }); });
   if (webSearch) log({ event: 'web-search', provider: webSearch.provider });
-  if (browser) void browserSwept.then(() => browser.status()).then(status => log({ event: 'browser', state: status.state }));
+  if (browser) void browser.status().then(status => log({ event: 'browser', state: status.state }));
   tickRoutines();
   routineClock = setInterval(tickRoutines, ROUTINE_LIMITS.tickSeconds * 1000);
   if (ingress && eventConfig) {

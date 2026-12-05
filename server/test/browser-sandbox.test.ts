@@ -194,6 +194,23 @@ test('timeout and cancelled come only after Podman confirms the container is gon
   assert.equal(kept.kind, 'unknown', 'a container Podman did not remove is never reported gone');
 });
 
+test('a container Podman creates only after the first removal is removed too, even when SIGKILL of its client ends nothing', async () => {
+  // Under load, `podman run` may create the container after the first `rm`. The container then holds the DevTools pipes,
+  // so killing the client does not close it: only a later removal can end the run.
+  const late = fakePodman({ killEndsRun: false });
+  let create = () => {};
+  const podman: Podman = async (args, options) => {
+    if (args[0] === 'run') return new Promise(resolve => { create = () => { create = () => {}; resolve(late.podman(args, options)); }; });
+    const result = await late.podman(args, options);
+    if (args[0] === 'rm') create();
+    return result;
+  };
+  const sandbox = createBrowserSandbox({ image: 'img', instanceId: 'unit', lookup: PUBLIC, stopGraceMs: 200, podman });
+  assert.equal(kind(await sandbox.snapshot({ url: 'https://example.com/', timeoutMs: 20 })), 'timeout');
+  assert.equal(late.alive.size, 0);
+  assert.ok(late.calls.filter(call => call[0] === 'rm').length >= 2);
+});
+
 test('a DNS lookup that never answers ends at the time limit, on cancellation and on close, and never reaches Podman', async () => {
   const never: Lookup = () => new Promise(() => {});
   const fake = fakePodman();

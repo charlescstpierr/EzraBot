@@ -82,7 +82,7 @@ MINO_WEB_SEARCH='{"provider":"tavily"}' TAVILY_API_KEY=…
 - Avant chaque recherche, Mino résout une fois le nom de SearXNG. Toutes les adresses doivent être publiques, ou de boucle locale avec `"local":true`. Sinon, rien ne part.
 - La requête se connecte ensuite à la première adresse vérifiée, sans nouvelle résolution DNS. L'en-tête `Host` et le nom TLS (SNI) restent ceux de l'adresse configurée. Un nom qui change d'adresse entre les deux ne détourne donc pas la requête.
 - Les hôtes fixes de Brave et Tavily ne sont pas épinglés.
-- Une recherche donne au plus 10 résultats, 5 par défaut. Un titre garde 200 caractères, un extrait 500. Une réponse de plus de 256 Kio est refusée. Une redirection n'est pas suivie. Le délai est de 10 secondes, réglable avec `"timeoutMs"` (1 000 à 30 000). Il compte depuis le début, résolution DNS comprise. L'annulation du tour arrête aussi la résolution.
+- Une recherche donne au plus 10 résultats, 5 par défaut. Un titre garde 200 caractères, un extrait 500. Une réponse de plus de 256 Kio est refusée. Une redirection n'est pas suivie. Le délai est de 10 secondes, réglable avec `"timeoutMs"` (1 000 à 30 000). Il compte depuis le début, résolution DNS comprise. Le délai ou l'annulation du tour arrête tout de suite l'attente de Mino. L'appel au résolveur du système peut finir en arrière-plan, mais Mino n'ouvre alors aucune connexion.
 - Un résultat dont l'adresse n'est pas http(s) publique est retiré.
 
 ### Lecture de page
@@ -92,7 +92,7 @@ MINO_WEB_SEARCH='{"provider":"tavily"}' TAVILY_API_KEY=…
 - Mino pilote Chromium par le protocole DevTools, sur un tube (`--remote-debugging-pipe`). Après le chargement, Mino lit l'adresse de la page (`location.href`) et son DOM dans la même évaluation, dans un monde isolé.
 - Le résultat donne `url`, l'adresse où la page a fini. Après une redirection sur le même hôte, il donne aussi `requestedUrl`, l'adresse demandée. Une page finie sur un autre hôte, une page d'erreur ou une adresse non publique ne rend aucun texte.
 - Le conteneur n'a aucune session, aucun clic et aucune saisie. Il rend le texte visible de la page : 8 Kio en mode `text`, 32 Kio en mode `snapshot`. Le délai est de 45 secondes.
-- Au démarrage, Mino supprime les conteneurs du navigateur laissés par une exécution précédente, puis lance les files de travail du chat et des missions. Un nettoyage ne supprime jamais un conteneur qu'une lecture en cours de ce serveur utilise.
+- Au démarrage, Mino supprime d'abord les conteneurs du navigateur laissés par une exécution précédente. Il ouvre ses ports (HTTP, téléphone, événements), lance les routines et les files de travail du chat et des missions seulement après ce nettoyage. Si Podman échoue ou manque, le nettoyage donne `unknown` dans la ligne de journal `browser-sweep` et Mino démarre quand même. Un nettoyage ne supprime jamais un conteneur qu'une lecture en cours de ce serveur utilise.
 
 ### Moteur Claude
 

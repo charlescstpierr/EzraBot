@@ -12,6 +12,8 @@ import { runPodman, sandboxInstanceId, type Podman, type PodmanChannel, type Pod
 export const BROWSER_LABEL = 'mino.browser';
 const ADMIN_TIMEOUT_MS = 30_000;
 const PAGE_TIMEOUT_MS = 30_000;
+/** How long a stop waits for the Podman client to end before it removes the container again. */
+const REMOVE_RETRY_MS = 250;
 const SNAPSHOT_BYTES = 64 * 1024;
 const SNAPSHOT_MAX_BYTES = 1024 * 1024;
 /** The raw DOM Chromium hands back, kept whole up to this many UTF-16 units so a large script never pushes the visible text out. */
@@ -395,13 +397,25 @@ export function createBrowserSandbox(options: BrowserSandboxOptions): BrowserRun
 
   /** True only when Podman says the container does not exist, after the client that started it has ended. */
   async function remove(name: string, running: Promise<PodmanResult>, kill: AbortController): Promise<boolean> {
-    await admin(['rm', '-f', '-t', '0', name]);
-    if (!(await settles(running, stopGraceMs))) {
+    if (!(await removeUntilEnded(name, running))) {
       kill.abort();
-      if (!(await settles(running, stopGraceMs))) return false;
+      if (!(await removeUntilEnded(name, running))) return false;
     }
     await admin(['rm', '-f', '-t', '0', name]);
     return (await admin(['container', 'exists', name])).exitCode === 1;
+  }
+
+  /**
+   * Removes the container again until its client ends, for at most `stopGraceMs`. A slow `podman run` can create the container
+   * after a removal; that container then holds the DevTools pipes, so the client never closes and SIGKILL alone does not help.
+   */
+  async function removeUntilEnded(name: string, running: Promise<PodmanResult>): Promise<boolean> {
+    const until = Date.now() + stopGraceMs;
+    do {
+      await admin(['rm', '-f', '-t', '0', name]);
+      if (await settles(running, Math.min(REMOVE_RETRY_MS, Math.max(0, until - Date.now())))) return true;
+    } while (Date.now() < until);
+    return false;
   }
 
   async function sweep(): Promise<BrowserLiveness> {
