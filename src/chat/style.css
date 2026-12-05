@@ -480,6 +480,11 @@
   max-height: 112px;
   overflow-y: auto;
 }
+/* Text and binary files together share the tray height. */
+.ez-chat-compose-area:has(.ez-chat-files li) .ez-chat-rich,
+.ez-chat-compose-area:has(.ez-chat-rich li) .ez-chat-files {
+  max-height: 64px;
+}
 .ez-chat-rich li {
   display: flex;
   align-items: center;

@@ -378,3 +378,99 @@ test("à 390 × 720, huit images aux noms longs et un brouillon de plusieurs lig
     await page.evaluate(() => document.documentElement.scrollWidth),
   ).toBeLessThanOrEqual(390);
 });
+
+test("un fichier texte lu après un aller-retour entre fils rejoint le brouillon récent sans remettre l’ancien texte", async ({
+  page,
+}) => {
+  const mark = Date.now().toString(36);
+  const title = `Lecture lente ${mark}`;
+  const older = `ancienne version ${mark}`;
+  const newer = `version plus récente ${mark}`;
+  await page.goto("/");
+  await expect(input(page)).toBeEnabled();
+  await newThread(page, title);
+  await input(page).fill(older);
+
+  // The read of « differe.txt » waits until the test releases it.
+  await page.evaluate(() => {
+    let release = () => {};
+    const held = new Promise<void>((resolve) => (release = resolve));
+    Object.assign(window, { releaseRead: release });
+    const read = Blob.prototype.arrayBuffer;
+    Blob.prototype.arrayBuffer = async function (this: Blob) {
+      if (this instanceof File && this.name === "differe.txt") await held;
+      return read.call(this);
+    };
+  });
+  await page
+    .getByLabel("Joindre des fichiers texte", { exact: true })
+    .setInputFiles({
+      name: "differe.txt",
+      mimeType: "text/plain",
+      buffer: Buffer.from("contenu différé"),
+    });
+
+  await tab(page, "Fil principal").click();
+  await tab(page, title).click();
+  await expect(input(page)).toHaveValue(older);
+  await input(page).fill(newer);
+  await page.evaluate(() =>
+    (window as unknown as { releaseRead(): void }).releaseRead(),
+  );
+
+  await expect(remove(page, "differe.txt")).toBeVisible();
+  await expect(input(page)).toHaveValue(newer);
+  await tab(page, "Fil principal").click();
+  await tab(page, title).click();
+  await expect(input(page)).toHaveValue(newer);
+  await expect(remove(page, "differe.txt")).toBeVisible();
+  await page.reload();
+  await expect(tab(page, title)).toHaveAttribute("aria-pressed", "true");
+  await expect(input(page)).toHaveValue(newer);
+  await expect(remove(page, "differe.txt")).toBeVisible();
+});
+
+test("un envoi accepté après un aller-retour entre fils ne laisse pas « Un envoi attend sa confirmation »", async ({
+  page,
+}) => {
+  const mark = Date.now().toString(36);
+  const title = `Envoi lent ${mark}`;
+  const text = `Envoi retenu ${mark}`;
+  await page.goto("/");
+  await expect(input(page)).toBeEnabled();
+  await newThread(page, title);
+
+  let release = () => {};
+  const held = new Promise<void>((resolve) => (release = resolve));
+  let seen = 0;
+  await page.route("**/api/commands", async (route) => {
+    if (route.request().postDataJSON()?.type !== "message.say")
+      return route.continue();
+    seen++;
+    await held;
+    await route.continue();
+  });
+  await input(page).fill(text);
+  await input(page).press("Enter");
+  await expect.poll(() => seen).toBe(1);
+
+  await tab(page, "Fil principal").click();
+  await tab(page, title).click();
+  const waiting = page.getByText("Un envoi attend sa confirmation");
+  await expect(waiting).toBeVisible();
+
+  release();
+  await expect(said(page, text)).toBeVisible();
+  await expect(waiting).toHaveCount(0);
+  await expect(input(page)).toHaveValue("");
+  await expect(
+    page.getByRole("button", { name: "Envoyer le message" }),
+  ).toHaveText("↑");
+  expect(seen).toBe(1);
+  await page.reload();
+  await expect(tab(page, title)).toHaveAttribute("aria-pressed", "true");
+  await expect(input(page)).toHaveValue("");
+  await expect(page.getByText("Un envoi attend sa confirmation")).toHaveCount(
+    0,
+  );
+});

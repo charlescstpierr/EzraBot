@@ -97,6 +97,12 @@ const empty = (): PromptContent => ({ text: "", files: [], mentions: [] });
 const tooMany = `Maximum ${LIMITS.attachments} fichiers par message, fichiers texte compris. Retirez-en avant d’en ajouter.`;
 /** The thread of each work this page sent, known from the send receipt before the view lists the work. */
 const sentWorks = new Map<string, string>();
+type DraftEdit = (draft: PromptContent) => PromptContent;
+/**
+ * The composer shown now for each draft. A file read or a send can end after a thread switch:
+ * its change then goes to this composer, never to the stale copy of the composer that started it.
+ */
+const composers = new Map<string, (edit: DraftEdit, save: boolean) => void>();
 const suggestions = [
   ["Mettre mes idées au clair", "Peux-tu m’aider à structurer mes idées ?"],
   [
@@ -186,7 +192,8 @@ function Thread({
     return empty();
   });
   const current = useRef(content);
-  const [waitingElsewhere] = useState(() =>
+  const draftId = `${key}|${scope.botId}`;
+  const waitingIn = () =>
     book
       .snapshot(botId)
       .filter(
@@ -196,8 +203,8 @@ function Thread({
           (entry.fact.kind === "queued" || entry.fact.kind === "unknown"),
       )
       .map((entry) => entry.command.threadId ?? botId)
-      .filter((id, i, all) => all.indexOf(id) === i),
-  );
+      .filter((id, i, all) => all.indexOf(id) === i);
+  const [waitingElsewhere, setWaitingElsewhere] = useState(waitingIn);
   const [pending, setPending] = useState<FrozenSend | null>(() => {
     // A send waits in its own thread: Enter in another thread never resends it.
     const waiting = book
@@ -302,6 +309,53 @@ function Thread({
     pendingRef.current = next;
     setPending(next);
   }
+  /** Changes this thread's draft in the composer shown now, or in storage when no composer shows it. */
+  function reach(edit: DraftEdit, save = true) {
+    const live = composers.get(draftId);
+    if (live) live(edit, save);
+    else if (save) drafts.write(scope, edit(drafts.read(scope) ?? empty()));
+  }
+  useEffect(() => {
+    const apply = (edit: DraftEdit, save: boolean) => {
+      const next = edit(current.current);
+      if (save) change(next);
+      else {
+        current.current = next;
+        setContent(next);
+      }
+    };
+    composers.set(draftId, apply);
+    return () => {
+      if (composers.get(draftId) === apply) composers.delete(draftId);
+    };
+  }, [draftId]);
+  // A send started by an earlier composer of this thread ends here: its notice follows the book.
+  useEffect(
+    () =>
+      book.subscribe(() => {
+        setWaitingElsewhere(waitingIn());
+        const held = pendingRef.current;
+        if (!held || sending.current) return;
+        const same = book
+          .snapshot(botId)
+          .filter((e) => e.command.requestId === held.command.requestId);
+        if (
+          !same.length ||
+          same.some(
+            (e) =>
+              e.conflict ||
+              e.fact.kind === "queued" ||
+              e.fact.kind === "unknown",
+          )
+        )
+          return;
+        hold(null);
+        captureRef.current = null;
+        if (same.some((e) => e.fact.kind === "refused"))
+          setError("Le message n’est pas parti : le serveur l’a refusé.");
+      }),
+    [book, botId],
+  );
   const dictation = useDictation({
     append(words) {
       const spoken = words.trim();
@@ -435,10 +489,9 @@ function Thread({
       if (outcome.kind === "accepted" && outcome.result.kind === "message")
         sentWorks.set(outcome.result.workId, threadId);
       if (outcome.kind === "accepted") {
-        if (captureRef.current && drafts.acknowledge(captureRef.current)) {
-          current.current = empty();
-          setContent(current.current);
-        }
+        // The draft was already removed from storage: only the composer shown now clears.
+        if (captureRef.current && drafts.acknowledge(captureRef.current))
+          reach(empty, false);
         hold(null);
         captureRef.current = null;
         const sent = new Set(saved.command.files ?? []);
@@ -511,7 +564,7 @@ function Thread({
     loadingFiles.current = true;
     setReadingFiles(true);
     setError("");
-    const additions = [];
+    const additions: PromptContent["files"] = [];
     try {
       if (attached() + files.length > LIMITS.attachments) throw Error(tooMany);
       for (const file of files) {
@@ -540,12 +593,16 @@ function Thread({
           );
         additions.push({ name, text: value });
       }
-      // Binary files may have joined while these were read.
-      if (attached() + additions.length > LIMITS.attachments)
-        throw Error(tooMany);
-      change({
-        ...current.current,
-        files: [...current.current.files, ...additions],
+      // Binary files may have joined while these were read, and the thread may have a newer composer.
+      reach((draft) => {
+        if (
+          draft.files.length +
+            readStaged(stagedKey).length +
+            additions.length >
+          LIMITS.attachments
+        )
+          throw Error(tooMany);
+        return { ...draft, files: [...draft.files, ...additions] };
       });
     } catch (reason) {
       setError(
