@@ -582,7 +582,7 @@ class PageText {
     this.line = '';
   }
   private append(text: string): void {
-    let clean = text.replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, '').replace(/\s+/g, ' ');
+    let clean = text.replace(/[\u0000-\u0008\u000b\u000e-\u001f\u007f]/g, '').replace(/\s+/g, ' ');
     if (!this.line || this.line.endsWith(' ')) clean = clean.replace(/^ /, '');
     this.line += clean;
   }

@@ -375,3 +375,10 @@ test('an upload expires at exactly 24 hours for download, message.send, message.
     store.close();
   }
 });
+
+test('PDF: a carriage return or form feed in a string separates words, it is not removed', () => {
+  for (const sep of ['\\r', '\\f', '\r', '\f']) {
+    const read = inspectAttachment(onePage('4 0 R', [pdfStream(`BT (avant${sep}final) Tj ET`)]), PDF);
+    assert.equal(read.text, '[Page 1]\navant final', JSON.stringify(sep));
+  }
+});
