@@ -54,7 +54,7 @@ desktop/src/pages.ts     pages de démarrage et d'erreur (URL data:)
 
 Démarrage : `backend.ts` lance le serveur dans son propre groupe de processus. Il attend l'événement `ready` sur la sortie standard et vérifie l'adresse annoncée. La fenêtre charge ensuite cette adresse.
 
-Arrêt : à la fermeture, s'il y a du travail en cours, une question s'affiche avant de fermer. Le travail en cours compte les conversations et documents actifs (`activeWorkIds` de `/api/diagnostics`) et les missions `queued` ou `running` (`/api/agents/view`). Ensuite, `SIGTERM` au serveur, qui ferme ses moteurs et écrit `stopped`. Après 15 s, `SIGKILL` au groupe. `SIGTERM` reçu par l'application ferme sans question.
+Arrêt : à la fermeture, s'il y a du travail en cours, une question s'affiche avant de fermer. Le travail en cours compte les conversations et documents actifs (`activeWorkIds` de `/api/diagnostics`) et les missions `queued` ou `running` (`/api/agents/view`). Ensuite, `SIGTERM` au serveur, qui ferme ses moteurs et écrit `stopped`. Après 15 s, `SIGKILL` au groupe. `SIGTERM` ou `SIGINT` reçu par l'application ferme sans question, même si la question est déjà ouverte. Le gestionnaire Node s'installe après le démarrage d'Electron : sinon celui de Chromium passe par la fermeture de la fenêtre et pose la question.
 
 Aucun orphelin :
 

@@ -6,8 +6,8 @@
 // PATH defaults to /usr/bin:/bin and HOME to a temporary folder, so no real engine or login is used.
 //
 // Without --executable it runs the development build (node_modules electron + this folder).
-import { spawn } from 'node:child_process';
-import { mkdtempSync, readdirSync, readFileSync, readlinkSync, statSync } from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, statSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -131,6 +131,64 @@ async function waitGone(dataDir, ms = 20_000) {
   return census(dataDir);
 }
 
+/** Runs an expression in the Electron main process through the Node inspector (`--inspect`). */
+async function mainEval(inspectPort, expression) {
+  const [target] = await (await fetch(`http://127.0.0.1:${inspectPort}/json/list`)).json();
+  const socket = new WebSocket(target.webSocketDebuggerUrl);
+  await new Promise((resolve, reject) => { socket.onopen = resolve; socket.onerror = reject; });
+  const reply = new Promise(resolve => { socket.onmessage = message => resolve(JSON.parse(message.data)); });
+  socket.send(JSON.stringify({ id: 1, method: 'Runtime.evaluate', params: { expression } }));
+  const answer = await reply;
+  socket.close();
+  if (answer.result?.exceptionDetails) throw new Error(`évaluation refusée : ${JSON.stringify(answer.result.exceptionDetails)}`);
+}
+
+/**
+ * A `codex` that runs the server's test stand-in in its `hang` scenario: a mission starts and stays
+ * `running`, as with a real engine at work. It runs on the Electron runtime, so no external node.
+ */
+function hangingEngine(dataDir, executable) {
+  const fixture = join(here, '../server/dist/test/fixtures/fake-agent-server.js');
+  if (!existsSync(fixture)) throw new Error(`banc d’essai absent : ${fixture} (lancez npm run build à la racine)`);
+  const bin = join(dataDir, 'bin');
+  mkdirSync(bin, { recursive: true });
+  const quote = value => `'${value.replaceAll("'", "'\\''")}'`;
+  writeFileSync(join(bin, 'codex'), `#!/bin/sh\nELECTRON_RUN_AS_NODE=1 exec ${quote(executable)} ${quote(fixture)} hang "$@"\n`);
+  chmodSync(join(bin, 'codex'), 0o755);
+  const project = join(dataDir, 'projet');
+  mkdirSync(project, { recursive: true });
+  writeFileSync(join(project, 'README.md'), 'Projet synthétique.\n');
+  for (const args of [['init', '-q'], ['add', '.'], ['-c', 'user.name=Essai', '-c', 'user.email=essai@example.invalid', 'commit', '-qm', 'départ']]) {
+    const run = spawnSync('git', ['-C', project, ...args], { stdio: 'ignore' });
+    if (run.status !== 0) throw new Error(`git ${args.join(' ')} a échoué`);
+  }
+  return { bin, project };
+}
+
+/**
+ * Starts a mission in the synthetic project, as the page would (same Origin, CSRF token of the page),
+ * and waits until the server shows it `running`.
+ */
+async function runningMission(origin, project) {
+  const html = await (await fetch(`${origin}/`)).text();
+  const token = /name="mino-csrf" content="([^"]+)"/.exec(html)?.[1];
+  if (!token) throw new Error('jeton CSRF absent de la page');
+  const post = async body => (await fetch(`${origin}/api/agents/commands`, {
+    method: 'POST', headers: { 'content-type': 'application/json', origin, 'x-mino-csrf': token }, body: JSON.stringify(body),
+  })).json();
+  const added = await post({ type: 'project.add', requestId: `smoke-project-${Date.now()}`, path: project });
+  const projectId = added.view?.projects?.find(p => p.path === project)?.id ?? added.view?.projects?.[0]?.id;
+  const created = await post({ type: 'mission.create', requestId: `smoke-mission-${Date.now()}`, projectId, goal: 'Mission synthétique longue', model: null, effort: null });
+  if (!created.ok) throw new Error(`mission synthétique refusée : ${JSON.stringify(created.message ?? added.message)}`);
+  const deadline = Date.now() + 20_000;
+  while (Date.now() < deadline) {
+    const view = await (await fetch(`${origin}/api/agents/view`)).json();
+    if ((view.missions ?? []).some(mission => mission.status === 'running')) return;
+    await sleep(200);
+  }
+  throw new Error('la mission synthétique n’est jamais passée à running');
+}
+
 export async function smoke({ executable, appArgs, path }) {
   const dataDir = mkdtempSync(join(tmpdir(), 'ezrabot-desktop-smoke-'));
   const home = join(dataDir, 'home');
@@ -239,6 +297,31 @@ export async function smoke({ executable, appArgs, path }) {
   check(thirdExit?.code === 0, `SIGTERM : sortie ${JSON.stringify(thirdExit)}`);
   left = await waitGone(dataDir);
   check(left.length === 0, `aucun processus restant après SIGTERM (${left.join(', ') || 'aucun'})`);
+  // 6. SIGTERM with a mission `running` quits at once without the close question, and also when the
+  //    question is already open. Chromium's own SIGTERM handler went through the window close and hung there.
+  const engine = hangingEngine(dataDir, executable);
+  const busyEnv = { ...env, PATH: `${engine.bin}:${path}` };
+  for (const questionOpen of [false, true]) {
+    const label = questionOpen ? 'question de fermeture ouverte' : 'sans question';
+    const inspectPort = await freePort();
+    const busy = launch({ executable, appArgs: [`--inspect=${inspectPort}`, ...appArgs], env: busyEnv, cdpPort: await freePort() });
+    await busy.waitFor('backend-ready');
+    await runningMission(origin, engine.project);
+    if (questionOpen) {
+      await mainEval(inspectPort, "process.mainModule.require('electron').BrowserWindow.getAllWindows().forEach(w => w.close())");
+      const asked = await busy.waitFor('close-asked', 10_000);
+      check(asked.active >= 1, `fermeture avec mission running : la question s’ouvre (${asked.active} travail en cours)`);
+    }
+    const sentAt = Date.now();
+    busy.child.kill('SIGTERM');
+    const busyExit = await Promise.race([busy.exited, timeLimit(5_000).then(() => null)]);
+    if (!busyExit) busy.child.kill('SIGKILL');
+    check(busyExit?.code === 0, `SIGTERM, mission running, ${label} : sortie ${JSON.stringify(busyExit)} en ${Date.now() - sentAt} ms`);
+    if (!questionOpen) check(!busy.events.some(e => e.event === 'close-asked'), `SIGTERM, ${label} : aucune question posée`);
+    check(busy.events.some(e => e.event === 'backend-stopped'), `SIGTERM, ${label} : le serveur est arrêté`);
+    left = await waitGone(dataDir, 5_000);
+    check(left.length === 0, `SIGTERM, ${label} : aucun serveur ni moteur restant (${left.join(', ') || 'aucun'})`);
+  }
   console.log('# smoke OK');
 }
 

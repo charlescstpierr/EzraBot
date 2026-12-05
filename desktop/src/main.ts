@@ -55,6 +55,7 @@ function run(): void {
   let starting: Promise<void> | null = null;
   let closeConfirmed = false;
   let quitting = false;
+  let signalled = false;
   const engines = findEngines(env, home);
 
   app.on('second-instance', () => {
@@ -103,10 +104,12 @@ function run(): void {
     else app.quit();
   }
 
-  /** Asks before closing while chats, documents or missions are working. A forced quit (SIGTERM) skips the question. */
+  /** Asks before closing while chats, documents or missions are working. A signal skips the question. */
   async function confirmClose(target: BrowserWindow): Promise<void> {
     const active = backend ? await backend.activeWork().catch(() => 0) : 0;
+    if (signalled || target.isDestroyed()) return;
     if (active > 0) {
+      log({ event: 'close-asked', active });
       const { response } = await dialog.showMessageBox(target, {
         type: 'warning',
         buttons: ['Annuler', 'Fermer quand même'],
@@ -116,6 +119,7 @@ function run(): void {
         message: active === 1 ? 'Un travail est en cours.' : `${active} travaux sont en cours.`,
         detail: 'Si vous fermez EzraBot, le travail en cours est interrompu. Il pourra être relancé à la prochaine ouverture.',
       });
+      if (signalled || target.isDestroyed()) return;
       if (response === 0) {
         quitting = false;
         return;
@@ -137,28 +141,39 @@ function run(): void {
     await reapServerTree(layout.server, 2000).catch(() => undefined);
   }
 
-  function forceQuit(): void {
-    closeConfirmed = true;
-    quitting = true;
-    app.quit();
+  let stopping: Promise<void> | null = null;
+  function stopAndExit(): Promise<void> {
+    stopping ??= shutdown().finally(() => app.exit(0));
+    return stopping;
   }
-  process.on('SIGTERM', forceQuit);
-  process.on('SIGINT', forceQuit);
+
+  /**
+   * SIGTERM (session logout, systemd) or SIGINT quits at once, even with work in progress or the close
+   * question open: no window close, so no question. The window is destroyed, the server tree stopped.
+   */
+  function onSignal(signal: NodeJS.Signals): void {
+    if (signalled) return;
+    signalled = true;
+    quitting = true;
+    closeConfirmed = true;
+    log({ event: 'signal', signal });
+    if (window && !window.isDestroyed()) window.destroy();
+    void stopAndExit();
+  }
 
   app.on('before-quit', () => { quitting = true; });
   app.on('window-all-closed', () => app.quit());
 
-  let stopped = false;
   app.on('will-quit', event => {
-    if (stopped) return;
     event.preventDefault();
-    void shutdown().finally(() => {
-      stopped = true;
-      app.exit(0);
-    });
+    void stopAndExit();
   });
 
   void app.whenReady().then(() => {
+    // Chromium installs its own SIGTERM and SIGINT handlers during start-up. They quit through the
+    // window close, which asks the question while work runs. Listening only now puts Node's handler last.
+    process.on('SIGTERM', onSignal);
+    process.on('SIGINT', onSignal);
     Menu.setApplicationMenu(null);
     lockSession(session.defaultSession);
     window = createMainWindow({
