@@ -141,8 +141,8 @@ if (store.view().erasure === 'incomplete') log({ event: 'erasure', state: 'incom
 const recovered = store.recoverInterrupted();
 if (recovered) log({ event: 'recovery', interruptedAttempts: recovered });
 
-const agentEngine = createAgentEngine({ command: engineOptions.command, tmpDir: join(dataDir, 'agent-tmp'), clientVersion: VERSION });
-const agentWorker = createAgentWorker({ missions, engine: agentEngine, log, onFatal: () => fail('Le registre des missions a échoué. Mino est arrêté; redémarrez-le pour reprendre depuis les données enregistrées.') });
+const agentEngine = createAgentEngine({ command: engineOptions.command, tmpDir: join(dataDir, 'agent-tmp'), clientVersion: VERSION, ...(webSearch || browser ? { dynamicTools: true as const } : {}) });
+const agentWorker = createAgentWorker({ missions, engine: agentEngine, log, tools: claim => desk.forMission(claim), onFatal: () => fail('Le registre des missions a échoué. Mino est arrêté; redémarrez-le pour reprendre depuis les données enregistrées.') });
 const agents = createAgentRoutes({ missions, worker: agentWorker, engine: agentEngine,
   coordination: { bot: botId => store.leadCandidate(botId), origin: messageId => store.missionOrigin(messageId) } });
 const engine = createEnginePool(chatEngineSlots(chatEngine, {

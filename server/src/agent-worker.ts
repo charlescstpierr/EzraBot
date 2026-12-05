@@ -2,6 +2,7 @@ import { lstatSync } from 'node:fs';
 import { join } from 'node:path';
 import { AGENT_LIMITS, type CheckView, type ObservedView } from './agent-protocol.js';
 import { clip, type AgentEngine, type ExecInput, type ExecOutcome } from './agent-engine.js';
+import type { TurnTools } from './engine.js';
 import type { AttemptClaim, Missions } from './missions.js';
 import { observeProject } from './project-guard.js';
 import { sandboxFromEnv, type SandboxRuntime } from './sandbox.js';
@@ -23,6 +24,8 @@ export function createAgentWorker(options: {
   engine: AgentEngine;
   /** Runs the observation and the project check. Undefined reads `MINO_SANDBOX_IMAGE`; null keeps the Codex sandbox. */
   sandbox?: SandboxRuntime | null;
+  /** The read tools one model turn of this attempt may call. Absent: the turns have none. */
+  tools?: (claim: AttemptClaim) => TurnTools | undefined;
   log?: (entry: Record<string, unknown>) => void;
   onFatal?: () => void;
   now?: () => string;
@@ -72,6 +75,11 @@ export function createAgentWorker(options: {
     }
     return engine.exec(input);
   }
+
+  const withTools = (claim: AttemptClaim): { tools?: TurnTools } => {
+    const tools = options.tools?.(claim);
+    return tools ? { tools } : {};
+  };
 
   const guarded = (write: () => void) => {
     if (closed) return;
@@ -153,6 +161,7 @@ export function createAgentWorker(options: {
           developerInstructions: claim.developerInstructions,
           input: claim.input,
           outputSchema: claim.outputSchema,
+          ...withTools(claim),
           signal: controller.signal,
           depart: () => {
             const departure = closed ? { ok: false as const, reason: 'Mino s’arrête. La tentative n’est pas partie.' } : missions.depart(claim);
