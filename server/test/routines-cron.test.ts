@@ -93,6 +93,8 @@ test('the shortest gap between two cron slots counts real minutes across a clock
   assert(zone);
   const from = Date.parse('2026-09-01T00:00:00Z');
   assert.equal(cronRealGap(cron('45 1,2 * * *'), zone, from, 367), 30, '01:45 +10:30 and 02:45 +11:00 on 4 October 2026');
+  assert.equal(cronRealGap(cron('45 1,2 * * 0'), zone, from, 367), 30, '4 October 2026 is a Sunday');
+  assert.equal(cronRealGap(cron('45 1,2 * * 1'), zone, from, 367), 60, 'a Monday-only cron never runs on the change day');
   assert.equal(cronRealGap(cron('0 9 * * *'), zone, from, 367), 24 * 60 - 30);
   const toronto = parseZone('America/Toronto');
   assert(toronto);

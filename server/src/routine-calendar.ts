@@ -319,6 +319,7 @@ export function cronRealGap(cron: Cron, zone: Zone, from: number, days: number):
     const day = localDateAt(change.at - 1, zone);
     const instants: number[] = [];
     for (const date of [addDays(day, -1), day, addDays(day, 1)]) {
+      if (!cronDay(cron, date)) continue;
       for (const time of times) {
         const wallAt = civil(date) + time;
         const early = wallAt - change.before * 60_000;
