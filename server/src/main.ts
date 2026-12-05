@@ -23,10 +23,13 @@ import { withMemoryCapabilities } from './memory-ledger.js';
 import { createMemoryDesk } from './memory-desk.js';
 import { createComposioProvider, createComposioSdk } from './composio.js';
 import { createActionDesk } from './tool-desk.js';
-import { BudgetConfigError, policyFromEnv } from './admission.js';
+import { BudgetConfigError, policyFromEnv, withReadCapabilities } from './admission.js';
 import { ROUTINE_LIMITS } from './protocol.js';
 import { EventIngressConfigError, createEventIngress, takeEventIngressConfig } from './event-ingress.js';
 import { McpConfigError, createMcpHub, takeMcpConfig } from './mcp-client.js';
+import { WebSearchConfigError, createWebSearch, takeWebSearchConfig } from './web-search.js';
+import { browserFromEnv } from './browser-sandbox.js';
+import { builtinReads } from './builtin-reads.js';
 
 const VERSION = '0.1.0';
 const startedAt = new Date().toISOString();
@@ -66,6 +69,15 @@ const mcpServers = (() => {
     throw error;
   }
 })();
+const webSearch = (() => {
+  try {
+    return takeWebSearchConfig(process.env);
+  } catch (error) {
+    if (error instanceof WebSearchConfigError) fail(error.message);
+    throw error;
+  }
+})();
+const browser = browserFromEnv(process.env);
 const port = Number(process.env.MINO_PORT ?? 4317);
 if (!Number.isInteger(port) || port < 1024 || port > 65535) fail('MINO_PORT doit être un numéro de port entre 1024 et 65535.');
 if (eventConfig && eventConfig.port === port) fail('Utilisez pour MINO_EVENTS_PORT un port distinct de MINO_PORT.');
@@ -85,15 +97,15 @@ const chatEngine = (() => {
     throw error;
   }
 })();
-// The Claude engine refuses every service tool: a turn offered MCP reads would always fail.
-if (mcpServers && chatEngine !== 'codex') fail('MINO_MCP_SERVERS exige le moteur de chat Codex (MINO_CHAT_ENGINE=codex).');
+// The Claude engine refuses every service tool: a turn offered a read tool would always fail.
+if ((mcpServers || webSearch || browser) && chatEngine !== 'codex') fail('MINO_MCP_SERVERS, MINO_WEB_SEARCH et MINO_BROWSER_IMAGE exigent le moteur de chat Codex (MINO_CHAT_ENGINE=codex).');
 const dataDir = resolve(process.env.MINO_DATA_DIR ?? join(root, 'data'));
 const workDir = join(dataDir, 'codex-cwd');
 mkdirSync(workDir, { recursive: true });
 
 const policy = (() => {
   try {
-    const declared = policyFromEnv(process.env.MINO_BUDGETS);
+    const declared = withReadCapabilities(policyFromEnv(process.env.MINO_BUDGETS), { webSearch: webSearch !== null, browser: browser !== null });
     return honcho ? withMemoryCapabilities(declared) : declared;
   } catch (error) {
     if (error instanceof BudgetConfigError) fail(error.message);
@@ -105,7 +117,7 @@ function open(): Store {
   try {
     return openStore({ path: join(dataDir, 'mino.sqlite'), mascots: loadMascots(join(root, 'assets/mascots.json')), missionContext: () => buildMissionChatContext(missions),
       missions: () => missionOrigins(missions),
-      serviceTools: providerKey !== null, policy, chatCapacity, ...(honcho ? { memory: { workspacePrefix: honcho.workspacePrefix } } : {}),
+      serviceTools: providerKey !== null, policy, chatCapacity, readTools: () => desk.readTools(), ...(honcho ? { memory: { workspacePrefix: honcho.workspacePrefix } } : {}),
       ...(eventConfig ? { events: { transport: eventConfig.transport } } : {}) });
   } catch (error) {
     if (error instanceof StoreLockedError) fail(error.message);
@@ -129,12 +141,12 @@ if (store.view().erasure === 'incomplete') log({ event: 'erasure', state: 'incom
 const recovered = store.recoverInterrupted();
 if (recovered) log({ event: 'recovery', interruptedAttempts: recovered });
 
-const agentEngine = createAgentEngine({ command: engineOptions.command, tmpDir: join(dataDir, 'agent-tmp'), clientVersion: VERSION });
-const agentWorker = createAgentWorker({ missions, engine: agentEngine, log, onFatal: () => fail('Le registre des missions a échoué. Mino est arrêté; redémarrez-le pour reprendre depuis les données enregistrées.') });
+const agentEngine = createAgentEngine({ command: engineOptions.command, tmpDir: join(dataDir, 'agent-tmp'), clientVersion: VERSION, ...(webSearch || browser ? { dynamicTools: true as const } : {}) });
+const agentWorker = createAgentWorker({ missions, engine: agentEngine, log, tools: claim => desk.forMission(claim), onFatal: () => fail('Le registre des missions a échoué. Mino est arrêté; redémarrez-le pour reprendre depuis les données enregistrées.') });
 const agents = createAgentRoutes({ missions, worker: agentWorker, engine: agentEngine,
   coordination: { bot: botId => store.leadCandidate(botId), origin: messageId => store.missionOrigin(messageId) } });
 const engine = createEnginePool(chatEngineSlots(chatEngine, {
-  codex: { ...engineOptions, ...(providerKey || mcpServers ? { dynamicTools: true as const } : {}) },
+  codex: { ...engineOptions, ...(providerKey || mcpServers || webSearch || browser ? { dynamicTools: true as const } : {}) },
   claude: { command: process.env.MINO_CLAUDE_BIN ?? 'claude', workDir },
 }, chatCapacity));
 const live = createLiveHub({ rev: store.rev });
@@ -143,6 +155,7 @@ const docEngine = createCodexEngine(engineOptions);
 const mcp = mcpServers ? createMcpHub(mcpServers, { clientVersion: VERSION }) : null;
 const desk = createActionDesk({
   store, port, log, mcp,
+  reads: builtinReads({ webSearch: webSearch ? createWebSearch(webSearch) : null, browser }),
   provider: providerKey ? createComposioProvider({ sdk: createComposioSdk(providerKey), ownerId: store.tools.ownerId }) : null,
   wake: () => worker.kick(),
 });
@@ -155,6 +168,10 @@ const memoryDesk = (() => {
   }
 })();
 const worker = createWorker({ store, engines: { chat: engine, doc: docEngine }, tools: desk, live, ...(memoryDesk ? { memory: memoryDesk } : {}), log, onFatal: () => fail('Le stockage du travail a échoué. Mino est arrêté; redémarrez-le pour reprendre depuis les données enregistrées.') });
+// The leftovers of an earlier run go before any port opens: no request, routine, event or worker can start a turn that opens a page
+// while this sweep runs. A sweep never removes a page this process runs. A Podman that fails or is missing leaves the result
+// `unknown` and Mino starts anyway; each later read then checks Podman again.
+if (browser) log({ event: 'browser-sweep', state: await browser.sweep().catch(() => 'unknown' as const) });
 let devices: Devices | undefined;
 let browserAdmission: BrowserAdmission | undefined;
 let deviceServer: ReturnType<typeof createDeviceServer> | undefined;
@@ -210,6 +227,8 @@ server.listen(port, '127.0.0.1', () => {
   desk.kick();
   memoryDesk?.kick();
   void mcp?.start().then(servers => { for (const server of servers) log({ event: 'mcp', ...server }); });
+  if (webSearch) log({ event: 'web-search', provider: webSearch.provider });
+  if (browser) void browser.status().then(status => log({ event: 'browser', state: status.state }));
   tickRoutines();
   routineClock = setInterval(tickRoutines, ROUTINE_LIMITS.tickSeconds * 1000);
   if (ingress && eventConfig) {
@@ -232,6 +251,7 @@ async function shutdown(): Promise<void> {
   deviceServer?.close();
   await Promise.all([worker.close(), agentWorker.close(), desk.close(), memoryDesk?.close()]);
   await mcp?.close();
+  await browser?.close();
   await Promise.all([engine.close(), docEngine.close(), agentEngine.close()]);
   const interrupted = store.recoverInterrupted();
   store.close();

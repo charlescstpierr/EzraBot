@@ -61,6 +61,11 @@ CREATE TRIGGER reservations_kept BEFORE DELETE ON reservations BEGIN SELECT RAIS
 /** One read on a declared MCP server. It shares the ceiling of the service actions. */
 export const MCP_READ = 'mcp.read';
 
+/** One sourced web search, and one page read by the isolated browser. Each has its own budget, declared only when the tool is configured. */
+export const WEB_SEARCH = 'web.search';
+export const BROWSER_READ = 'browser.read';
+const READ_BUDGETS = { web: { callsPerDay: 100 }, browser: { callsPerDay: 50 } } as const;
+
 const NO_PRICE = 'Abonnement ChatGPT : Codex n’annonce aucun prix par appel.';
 
 /**
@@ -77,6 +82,25 @@ export const DEFAULT_POLICY: AdmissionPolicy = {
     [MCP_READ]: { budget: 'composio', cost: { kind: 'unavailable', reason: 'Un serveur MCP n’annonce aucun prix par lecture.' } },
   },
 };
+
+/**
+ * Declares the built-in reads this server offers. A budget that `MINO_BUDGETS` already names keeps its ceiling;
+ * otherwise it gets the shipped one.
+ */
+export function withReadCapabilities(policy: AdmissionPolicy, offered: { webSearch: boolean; browser: boolean }): AdmissionPolicy {
+  const declared = [
+    ...(offered.webSearch ? [{ capability: WEB_SEARCH, budget: 'web', reason: 'Le moteur de recherche n’annonce aucun prix à ce serveur.' } as const] : []),
+    ...(offered.browser ? [{ capability: BROWSER_READ, budget: 'browser', reason: 'Le navigateur isolé tourne sur ce PC, sans prix par page.' } as const] : []),
+  ];
+  if (!declared.length) return policy;
+  return {
+    budgets: { ...Object.fromEntries(declared.map(({ budget }) => [budget, READ_BUDGETS[budget]])), ...policy.budgets },
+    capabilities: {
+      ...policy.capabilities,
+      ...Object.fromEntries(declared.map(({ capability, budget, reason }) => [capability, { budget, cost: { kind: 'unavailable' as const, reason } }])),
+    },
+  };
+}
 
 export class BudgetConfigError extends Error {
   constructor() {

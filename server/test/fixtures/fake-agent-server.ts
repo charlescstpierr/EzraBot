@@ -7,6 +7,9 @@ import { createInterface } from 'node:readline';
 const [scenario = 'edit', procDir] = (process.argv[2] ?? 'edit').split('@');
 // `coord@<dir>`: a turn with an outputSchema answers the next decision of <dir>/decisions.json; every turn is logged in <dir>/turns.jsonl.
 const coordDir = scenario === 'coord' ? procDir : undefined;
+// `reads@<dir>`: the thread's dynamic tools go to <dir>/dynamic-tools.json; the turn calls each read of MINO_TEST_READ_CALLS
+// in order, and Mino's answers go to <dir>/tool-replies.json.
+const readsDir = scenario === 'reads' ? procDir : undefined;
 
 /** `$child1` and `$cite1` name the first step and its citable attempt, as listed in the dossier the lead received. */
 function leadAnswer(text: string): string {
@@ -36,7 +39,7 @@ const disabled = new Set<string>();
 process.argv.forEach((arg, i) => { const next = process.argv[i + 1]; if (arg === '--disable' && next) disabled.add(next); });
 
 const envProbe = process.env.MINO_TEST_ENV_PROBE;
-if (envProbe) writeFileSync(envProbe, JSON.stringify(Object.keys(process.env).filter(name => /composio|honcho/i.test(name))));
+if (envProbe) writeFileSync(envProbe, JSON.stringify(Object.keys(process.env).filter(name => /composio|honcho|web_search|brave|tavily/i.test(name))));
 
 const send = (value: unknown) => process.stdout.write(JSON.stringify(value) + '\n');
 const notify = (method: string, params: unknown) => send({ method, params });
@@ -87,6 +90,7 @@ function runTurn(threadId: string, turnId: string, cwd: string, text: string) {
   if (scenario === 'exit-mid') { setTimeout(() => process.exit(3), 20); return; }
   if (scenario === 'hang' || scenario === 'deaf') return;
   if (scenario === 'mcp') { item('item/started', threadId, turnId, { type: 'mcpToolCall', id: 'm1' }); return; }
+  if (readsDir) { callReads(readsDir, threadId, turnId, cwd, text, command); return; }
   if (scenario === 'approval') {
     send({ id: serverId++, method: 'item/commandExecution/requestApproval', params: { threadId, turnId, itemId: 'c1', command: 'curl https://example.com', reason: 'réseau' } });
     return;
@@ -105,6 +109,30 @@ function finishTurn(threadId: string, turnId: string, cwd: string, text: string,
   active = null;
 }
 
+const toolAnswers = new Map<number | string, (answer: unknown) => void>();
+function callReads(dir: string, threadId: string, turnId: string, cwd: string, text: string, command: Record<string, unknown>) {
+  const calls = JSON.parse(process.env.MINO_TEST_READ_CALLS ?? '[]') as { tool: string; arguments: unknown }[];
+  const replies: unknown[] = [];
+  const next = (i: number) => {
+    const call = calls[i];
+    if (!call) {
+      writeFileSync(join(dir, 'tool-replies.json'), JSON.stringify(replies));
+      finishTurn(threadId, turnId, cwd, text, command);
+      return;
+    }
+    const read = { type: 'dynamicToolCall', id: `d${i}`, namespace: 'ezrabot_services', tool: call.tool, arguments: call.arguments, status: 'inProgress' };
+    item('item/started', threadId, turnId, read);
+    const id = serverId++;
+    toolAnswers.set(id, answer => {
+      replies.push(answer);
+      item('item/completed', threadId, turnId, { ...read, status: 'completed' });
+      next(i + 1);
+    });
+    send({ id, method: 'item/tool/call', params: { threadId, turnId, callId: `call-${i}`, namespace: 'ezrabot_services', tool: call.tool, arguments: call.arguments } });
+  };
+  next(0);
+}
+
 const turnCwd = new Map<string, string>();
 const slowChecks = new Map<string, number | string>();
 /** `slow-observe`: the git commands right after the check never answer on their own. */
@@ -121,8 +149,14 @@ function runGit(argv: string[], cwd: string, overrides: Record<string, string | 
 const input = createInterface({ input: process.stdin });
 if (scenario === 'turn-late-close') input.on('close', delayClose);
 input.on('line', line => {
-  const message = JSON.parse(line) as { id?: number | string; method?: string; params?: Record<string, unknown>; result?: unknown };
+  const message = JSON.parse(line) as { id?: number | string; method?: string; params?: Record<string, unknown>; result?: unknown; error?: unknown };
   if (message.method === undefined) {
+    const answered = message.id === undefined ? undefined : toolAnswers.get(message.id);
+    if (answered && message.id !== undefined) {
+      toolAnswers.delete(message.id);
+      answered(message.error === undefined ? message.result : { error: message.error });
+      return;
+    }
     if (scenario === 'approval' && active && message.result && JSON.stringify(message.result).includes('decline')) {
       const cwd = turnCwd.get(active.threadId) ?? '.';
       finishTurn(active.threadId, active.turnId, cwd, 'après refus', { type: 'commandExecution', id: 'c1', command: 'curl https://example.com', cwd, status: 'declined' });
@@ -141,6 +175,7 @@ input.on('line', line => {
     case 'model/list': return reply({ data: MODELS, nextCursor: null });
     case 'thread/start': {
       const id = `thread-${threads.size + 1}`;
+      if (readsDir) writeFileSync(join(readsDir, 'dynamic-tools.json'), JSON.stringify(params.dynamicTools ?? null));
       threads.set(id, String(params.cwd));
       return reply(opened(id, params));
     }

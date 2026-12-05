@@ -43,6 +43,13 @@ const text = (outcome: BrowserOutcome<Snapshot>) => {
   assert.equal(outcome.kind, 'done', JSON.stringify(outcome));
   return outcome.kind === 'done' ? outcome.value.text : '';
 };
+/** Runs `script` in the browser container and returns what it printed: the output leaves as a PNG-tagged file through /out. */
+async function observe(script: string, input: { offline?: boolean } = {}): Promise<string> {
+  const outPath = join(mkdtempSync(join(tmpdir(), 'mino-brw-live-')), 'probe.png');
+  const outcome = await browser(`{ printf '\\211PNG\\r\\n\\032\\n'; ${script}; } > /out/shot.png`).screenshot({ url: 'https://example.com/', outPath, timeoutMs: 60_000, ...input });
+  assert.equal(outcome.kind, 'done', JSON.stringify(outcome));
+  return readFileSync(outPath).subarray(8).toString('utf8');
+}
 
 test('the browser reports ready only with rootless Podman and the image present, and never pulls', { skip }, async () => {
   assert.deepEqual(await probe('true').status(), { state: 'ready', image: IMAGE });
@@ -54,20 +61,20 @@ test('the browser reports ready only with rootless Podman and the image present,
 test('the container has no capability, a read-only root, a noexec /tmp, no host variable and no network when offline', { skip }, async () => {
   process.env.MINO_LIVE_BROWSER_SECRET = `canari-${randomUUID()}`;
   try {
-    const seen = text(await browser([
+    const seen = await observe([
       'echo "caps=$(grep CapEff /proc/self/status | tr -d "\\t ")"',
       'touch /etc/mino 2>/dev/null && echo root=writable || echo root=readonly',
       'cp /bin/busybox /tmp/bb && /tmp/bb true 2>/dev/null && echo tmp=exec || echo tmp=noexec',
       'env | grep -c MINO_LIVE_BROWSER_SECRET | sed "s/^/secret=/"',
       'echo "routes=$(awk "NR>1" /proc/net/route | wc -l)"',
       'echo "args=$*"',
-    ].join('; ')).snapshot({ url: 'https://example.com/', offline: true, timeoutMs: 60_000 }));
+    ].join('; '), { offline: true });
     assert.match(seen, /caps=CapEff:0{16}/);
     assert.match(seen, /root=readonly/);
     assert.match(seen, /tmp=noexec/);
     assert.match(seen, /secret=0/);
     assert.match(seen, /routes=0/, 'offline means no network at all');
-    assert.match(seen, /args=--headless --no-sandbox .*--host-resolver-rules=MAP \* ~NOTFOUND --dump-dom https:\/\/example\.com\//);
+    assert.match(seen, /args=--headless --no-sandbox .*--host-resolver-rules=MAP \* ~NOTFOUND .*--screenshot=\/out\/shot\.png https:\/\/example\.com\//);
   } finally {
     delete process.env.MINO_LIVE_BROWSER_SECRET;
   }
@@ -78,11 +85,11 @@ test('online, the container has a route out but none to a service on the host lo
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
   const { port } = server.address() as AddressInfo;
   try {
-    const seen = text(await browser([
+    const seen = await observe([
       'echo "routes=$(awk "NR>1" /proc/net/route | wc -l)"',
       `wget -q -T 3 -O- http://10.0.2.2:${port}/ 2>/dev/null || echo loopback=closed`,
       'echo "rules=$(echo "$*" | grep -o "MAP example.com [0-9.]*")"',
-    ].join('; ')).snapshot({ url: 'https://example.com/', timeoutMs: 60_000 }));
+    ].join('; '));
     assert.match(seen, /routes=[1-9]/);
     assert.match(seen, /loopback=closed/);
     assert.ok(!seen.includes('hote-joint'));
@@ -137,6 +144,13 @@ test('Chromium in the configured image reads and captures a public page', { skip
   const chromium = createBrowserSandbox({ image: CHROMIUM_IMAGE, instanceId });
   opened.push(chromium);
   assert.match(text(await chromium.snapshot({ url: 'https://example.com/', timeoutMs: 60_000 })), /Example Domain/);
+  const redirected = await chromium.snapshot({ url: 'https://en.wikipedia.org/wiki/Special:Random', timeoutMs: 60_000 });
+  assert.equal(redirected.kind, 'done', JSON.stringify(redirected));
+  if (redirected.kind === 'done') {
+    assert.equal(redirected.value.requestedUrl, 'https://en.wikipedia.org/wiki/Special:Random', 'a same-host redirect keeps the address asked');
+    assert.match(redirected.value.url, /^https:\/\/en\.wikipedia\.org\/wiki\/(?!Special:Random)/, 'and names the article actually read');
+  }
+  assert.equal((await chromium.snapshot({ url: 'http://wikipedia.org/', timeoutMs: 60_000 })).kind, 'failed', 'a redirect to another host never resolves');
   const outPath = join(mkdtempSync(join(tmpdir(), 'mino-brw-live-')), 'example.png');
   const shot = await chromium.screenshot({ url: 'https://example.com/', outPath, width: 800, height: 600, timeoutMs: 60_000 });
   assert.equal(shot.kind, 'done', JSON.stringify(shot));

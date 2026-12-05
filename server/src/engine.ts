@@ -153,12 +153,18 @@ const ThreadScopedSchema = z.object({ threadId: z.string() });
 const ItemEventSchema = z.object({ threadId: z.string(), turnId: z.string(), item: z.object({
   type: z.string(), id: z.string().optional(), text: z.string().optional(), tool: z.string().optional(), namespace: z.string().nullish(),
 }) });
-const TOOL_CALL = 'item/tool/call';
-const DYNAMIC_TOOL_ITEM = 'dynamicToolCall';
-const SERVICE_TOOL_NAMESPACE = 'ezrabot_services';
-const ToolCallSchema = z.object({
+export const TOOL_CALL = 'item/tool/call';
+export const DYNAMIC_TOOL_ITEM = 'dynamicToolCall';
+export const SERVICE_TOOL_NAMESPACE = 'ezrabot_services';
+export const ToolCallSchema = z.object({
   threadId: z.string(), turnId: z.string(), callId: z.string().min(1).max(200), namespace: z.string().nullish(), tool: z.string(), arguments: z.unknown(),
 });
+/** Keeps Codex from wrapping the service tools in code mode: the model calls them directly. */
+export const SERVICE_TOOL_CONFIG_ARGS = ['-c', `features.code_mode={enabled=false,direct_only_tool_namespaces=["${SERVICE_TOOL_NAMESPACE}"]}`] as const;
+/** The `dynamicTools` of `thread/start`: one namespace that holds the turn's tools. */
+export function serviceNamespace(description: string, specs: readonly ToolSpec[]): unknown[] {
+  return [{ type: 'namespace', name: SERVICE_TOOL_NAMESPACE, description, tools: specs.map(spec => ({ type: 'function', name: spec.name, description: spec.description, inputSchema: spec.inputSchema })) }];
+}
 const AgentDeltaSchema = z.object({ threadId: z.string(), turnId: z.string(), itemId: z.string(), delta: z.string() });
 const AGENT_DELTA = 'item/agentMessage/delta';
 const TurnStartedSchema = z.object({ threadId: z.string(), turn: z.object({ id: z.string() }) });
@@ -209,7 +215,7 @@ class Connection {
       ...DISABLED_FEATURES.flatMap(feature => ['--disable', feature]),
       ...CODEX_CONFIG_ARGS,
       ...mcpMaskArgs(masked),
-      ...(options.dynamicTools ? ['-c', `features.code_mode={enabled=false,direct_only_tool_namespaces=["${SERVICE_TOOL_NAMESPACE}"]}`] : []),
+      ...(options.dynamicTools ? SERVICE_TOOL_CONFIG_ARGS : []),
     ];
     this.child = spawn(options.command, args, { cwd: options.workDir, stdio: ['pipe', 'pipe', 'pipe'], env: childEnv(process.env) });
     this.child.stderr.resume();
@@ -510,7 +516,7 @@ export function createCodexEngine(options: EngineOptions): Engine {
         ephemeral: true,
         baseInstructions: turn.baseInstructions,
         config: { mcp_servers: {}, web_search: 'disabled' },
-        ...(tools ? { dynamicTools: [{ type: 'namespace', name: SERVICE_TOOL_NAMESPACE, description: 'Outils de service d’EzraBot : les lectures autorisées répondent dans ce tour, toute autre action attend une confirmation sur le PC.', tools: tools.specs.map(spec => ({ type: 'function', name: spec.name, description: spec.description, inputSchema: spec.inputSchema })) }] } : {}),
+        ...(tools ? { dynamicTools: serviceNamespace('Outils de service d’EzraBot : les lectures autorisées répondent dans ce tour, toute autre action attend une confirmation sur le PC.', tools.specs) } : {}),
       }, requestTimeout));
       if (!started.success) return engineFailure('rpc_refused');
       if (started.data.model !== used.model) {

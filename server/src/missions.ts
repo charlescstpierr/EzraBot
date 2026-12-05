@@ -58,6 +58,8 @@ export type AttemptClaim = {
   /** Constrains the final message: only a lead turn has one. */
   outputSchema: object | null;
   generation: number;
+  /** Who queued the attempt: its model turn and the reads that turn makes are admitted under this source. */
+  queuedBy: 'human' | 'lead';
 };
 
 /** What the registry needs from the chat store, which it never opens itself. */
@@ -168,6 +170,7 @@ function observedLines(observed: ObservedView | null): string {
 const CAPABILITY = 'codex.mission';
 /** A lead's decision or a finished step queued the attempt; anything else was asked by the person. */
 const QUEUED_BY_LEAD = /^(decision|child):/;
+const queuedBy = (attempt: Row): AttemptClaim['queuedBy'] => QUEUED_BY_LEAD.test(sn(attempt, 'trigger') ?? '') ? 'lead' : 'human';
 
 export function openMissions(options: {
   path: string; minoRoot: string; dataDir: string; now?: () => string; home?: string;
@@ -1009,7 +1012,7 @@ export function openMissions(options: {
           if (kind !== 'final') {
             const reserved = gate.reserve({
               capability: CAPABILITY,
-              source: { kind: QUEUED_BY_LEAD.test(sn(attempt, 'trigger') ?? '') ? 'lead' : 'human', id: s(mission, 'id') },
+              source: { kind: queuedBy(attempt), id: s(mission, 'id') },
               target: { kind: 'mission', id: s(attempt, 'id'), revision: String(n(attempt, 'goal_rev')) },
             });
             if (!reserved.ok) {
@@ -1029,7 +1032,7 @@ export function openMissions(options: {
             threadId: kind === 'review' || kind === 'final' ? null : sn(mission, 'thread_id'),
             model: sn(attempt, 'model'), effort: sn(attempt, 'effort'), checkCommand,
             developerInstructions: kind === 'lead' ? leadRules(leadOf(mission)?.name ?? 'Responsable', verdict.path) : DEVELOPER_RULES(verdict.path, sandbox),
-            input: input ?? '', outputSchema: kind === 'lead' ? LEAD_OUTPUT_SCHEMA : null, generation,
+            input: input ?? '', outputSchema: kind === 'lead' ? LEAD_OUTPUT_SCHEMA : null, generation, queuedBy: queuedBy(attempt),
           };
         }
       });

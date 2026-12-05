@@ -44,7 +44,7 @@ export const McpServersSchema = z.array(McpServerSchema).min(1).max(MCP_LIMITS.s
 
 export class McpConfigError extends Error {
   constructor() {
-    super(`MINO_MCP_SERVERS est invalide. Donnez un tableau JSON de ${MCP_LIMITS.servers} serveurs au plus, chacun { id, command, args?, env? } : id unique en minuscules, chiffres, _ ou - (32 au plus), sans variable COMPOSIO_* ni HONCHO_*.`);
+    super(`MINO_MCP_SERVERS est invalide. Donnez un tableau JSON de ${MCP_LIMITS.servers} serveurs au plus, chacun { id, command, args?, env? } : id unique en minuscules, chiffres, _ ou - (32 au plus), sans variable COMPOSIO_*, HONCHO_* ni clé de recherche web.`);
   }
 }
 

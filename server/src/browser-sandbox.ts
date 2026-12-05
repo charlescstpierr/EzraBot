@@ -5,15 +5,21 @@ import { BlockList, isIP } from 'node:net';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { runPodman, sandboxInstanceId, type Podman, type PodmanResult } from './sandbox.js';
+import { z } from 'zod';
+import { cdpPipe } from './cdp-pipe.js';
+import { runPodman, sandboxInstanceId, type Podman, type PodmanChannel, type PodmanResult } from './sandbox.js';
 
 export const BROWSER_LABEL = 'mino.browser';
 const ADMIN_TIMEOUT_MS = 30_000;
 const PAGE_TIMEOUT_MS = 30_000;
+/** How long a stop waits for the Podman client to end before it removes the container again. */
+const REMOVE_RETRY_MS = 250;
 const SNAPSHOT_BYTES = 64 * 1024;
 const SNAPSHOT_MAX_BYTES = 1024 * 1024;
-/** The raw DOM Chromium prints, kept whole up to this many UTF-16 units so a large script never pushes the visible text out. */
+/** The raw DOM Chromium hands back, kept whole up to this many UTF-16 units so a large script never pushes the visible text out. */
 const DOM_CAPTURE_UNITS = 2 * 1024 * 1024;
+/** One DevTools message: the captured DOM, JSON-escaped, fits with room to spare. */
+const CDP_FRAME_BYTES = 16 * 1024 * 1024;
 const SCREENSHOT_MAX_BYTES = 8 * 1024 * 1024;
 const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 const WINDOW = { width: { min: 320, max: 3840, initial: 1280 }, height: { min: 240, max: 2160, initial: 800 } } as const;
@@ -100,6 +106,8 @@ export type BrowserSpec = {
   /** A private host folder, mounted alone at /out. */
   out?: string;
   relabel?: boolean;
+  /** Hands the client's descriptors 3 and 4 to Chromium for `--remote-debugging-pipe`. */
+  channel?: boolean;
 };
 
 const BROWSER_ENV = ['HOME=/tmp', 'XDG_CONFIG_HOME=/tmp/.config', 'XDG_CACHE_HOME=/tmp/.cache'];
@@ -113,6 +121,7 @@ export function browserPodmanArgs(spec: BrowserSpec): string[] {
     '--cap-drop=ALL', '--security-opt=no-new-privileges', '--pids-limit=256', '--memory=1024m', '--userns=keep-id',
     '--http-proxy=false', '--image-volume=ignore',
     ...(spec.out ? ['-v', `${spec.out}:/out:rw${spec.relabel ? ',Z' : ''}`] : []),
+    ...(spec.channel ? ['--preserve-fds=2'] : []),
     ...BROWSER_ENV.flatMap(pair => ['-e', pair]),
     '--entrypoint', JSON.stringify(spec.command), '--', spec.image, ...spec.args,
   ];
@@ -243,7 +252,7 @@ function decodeEntity(entity: string): string {
 }
 
 export type BrowserStatus = { state: 'ready'; image: string } | { state: 'unavailable'; reason: string };
-/** `dead`: Podman listed zero containers of this instance after the removal. */
+/** `dead`: after the removal, Podman listed no container of this instance but those this process still runs. */
 export type BrowserLiveness = 'dead' | 'unknown';
 /**
  * `refused`: nothing ran. `failed`: Chromium ran and gave no usable result. `timeout` and `cancelled` only once Podman
@@ -260,7 +269,8 @@ export type BrowserOutcome<T> =
 type PageInput = { url: string; timeoutMs?: number; signal?: AbortSignal; offline?: boolean };
 export type SnapshotInput = PageInput & { maxBytes?: number };
 export type ScreenshotInput = PageInput & { outPath: string; width?: number; height?: number };
-export type Snapshot = { url: string; text: string; truncated: boolean };
+/** `url` is the address of the document read, after any redirect; `requestedUrl` is there only when it differs. */
+export type Snapshot = { url: string; requestedUrl?: string; text: string; truncated: boolean };
 export type Screenshot = { path: string; bytes: number; width: number; height: number };
 
 export type BrowserRuntime = {
@@ -268,7 +278,7 @@ export type BrowserRuntime = {
   status(): Promise<BrowserStatus>;
   snapshot(input: SnapshotInput): Promise<BrowserOutcome<Snapshot>>;
   screenshot(input: ScreenshotInput): Promise<BrowserOutcome<Screenshot>>;
-  /** Removes every container that carries this instance's browser label, including orphans of an earlier run. */
+  /** Removes every container that carries this instance's browser label, orphans of an earlier run included, but never one a call of this process still runs. */
   sweep(): Promise<BrowserLiveness>;
   /** Stops the calls in flight, then sweeps. */
   close(): Promise<void>;
@@ -290,9 +300,70 @@ export type BrowserSandboxOptions = {
 
 /** An offline call checks the URL but resolves nothing, so it has no address to pin. */
 type Destination = BrowserUrl | BrowserTarget;
-type Launch = { args: string[]; network: BrowserSpec['network']; out?: string; outputCap?: number; signal: AbortSignal; deadline: number };
+type Launch = { args: string[]; network: BrowserSpec['network']; out?: string; channel?: (io: PodmanChannel) => void; signal: AbortSignal; deadline: number };
 type Ran = { kind: 'exited'; result: PodmanResult } | Exclude<BrowserOutcome<never>, { kind: 'done' }>;
 type Stopped = { kind: 'cancelled' } | { kind: 'timeout' };
+
+/** One Chromium run: its arguments, the DevTools channel it opens if any, and how its result reads once it exited 0. */
+type Plan<T> = { args: string[]; channel?: (io: PodmanChannel) => void; finish(result: PodmanResult): BrowserOutcome<T> | Promise<BrowserOutcome<T>> };
+
+/** `url` is `location.href` read in the same evaluation as the DOM, so the text and its address always belong together. */
+type PageRead = { ok: true; url: string; html: string; truncated: boolean } | { ok: false; message: string };
+
+/** Runs in an isolated world: the page's own scripts cannot replace what it calls. */
+const READ_PAGE = `(() => {
+  const doctype = document.doctype ? new XMLSerializer().serializeToString(document.doctype) : '';
+  const html = doctype + (document.documentElement ? document.documentElement.outerHTML : '');
+  return { url: location.href, html: html.slice(0, ${DOM_CAPTURE_UNITS}), truncated: html.length > ${DOM_CAPTURE_UNITS} };
+})()`;
+
+const Created = z.object({ targetId: z.string() });
+const Attached = z.object({ sessionId: z.string() });
+const Navigated = z.object({ frameId: z.string(), errorText: z.string().optional() });
+const World = z.object({ executionContextId: z.number() });
+const Evaluated = z.object({ result: z.object({ value: z.object({ url: z.string(), html: z.string(), truncated: z.boolean() }) }) });
+
+function expect<T>(schema: z.ZodType<T>, value: unknown): T {
+  const parsed = schema.safeParse(value);
+  if (!parsed.success) throw new Error('réponse DevTools inattendue');
+  return parsed.data;
+}
+
+/** Opens `href` in a new tab, waits for its load event, then reads its address and its DOM together. Always asks Chromium to close. */
+async function readPage(io: PodmanChannel, href: string): Promise<PageRead> {
+  const cdp = cdpPipe(io, CDP_FRAME_BYTES);
+  try {
+    const { targetId } = expect(Created, await cdp.send('Target.createTarget', { url: 'about:blank' }));
+    const { sessionId } = expect(Attached, await cdp.send('Target.attachToTarget', { targetId, flatten: true }));
+    await cdp.send('Page.enable', {}, sessionId);
+    const loaded = cdp.next('Page.loadEventFired', sessionId);
+    loaded.catch(() => {});
+    const navigated = expect(Navigated, await cdp.send('Page.navigate', { url: href }, sessionId));
+    if (navigated.errorText) return { ok: false, message: `Chromium n’a pas pu ouvrir la page (${navigated.errorText}).` };
+    await loaded;
+    const { executionContextId } = expect(World, await cdp.send('Page.createIsolatedWorld', { frameId: navigated.frameId, worldName: 'mino-lecture' }, sessionId));
+    const { result } = expect(Evaluated, await cdp.send('Runtime.evaluate', { expression: READ_PAGE, contextId: executionContextId, returnByValue: true }, sessionId));
+    return { ok: true, ...result.value };
+  } catch (error) {
+    return { ok: false, message: `Le pilotage de Chromium a échoué : ${(error as Error).message}.` };
+  } finally {
+    cdp.send('Browser.close').catch(() => {});
+  }
+}
+
+/**
+ * The visible text with the address it was read at. A page that ended anywhere but an http or https address on the
+ * requested host, an error page included, is a failure: its text is never given under the requested address.
+ */
+function pageSnapshot(read: PageRead, target: Destination, maxBytes: number): BrowserOutcome<Snapshot> {
+  if (!read.ok) return { kind: 'failed', message: read.message };
+  const final = validateBrowserUrl(read.url);
+  if (!final.ok || final.url.host !== target.host) {
+    return { kind: 'failed', message: `La page a quitté l’adresse demandée pour « ${Array.from(read.url).slice(0, 200).join('')} ». Mino ne rend pas ce contenu.` };
+  }
+  const { text, truncated } = domText(read.html, maxBytes);
+  return { kind: 'done', value: { url: final.url.href, ...(final.url.href === target.href ? {} : { requestedUrl: target.href }), text, truncated: truncated || read.truncated } };
+}
 
 export function createBrowserSandbox(options: BrowserSandboxOptions): BrowserRuntime {
   const {
@@ -302,6 +373,8 @@ export function createBrowserSandbox(options: BrowserSandboxOptions): BrowserRun
   if (!/^[A-Za-z0-9_.-]+$/.test(instanceId)) throw new Error('L’identifiant du navigateur ne peut contenir que des lettres, chiffres, « _ », « . » ou « - ».');
   const admin = (args: string[]) => podman(args, { timeoutMs: adminTimeoutMs });
   const inFlight = new Set<{ stop: AbortController; done: Promise<unknown> }>();
+  /** Names of the containers this process started and has not yet confirmed gone: a sweep never touches them. */
+  const active = new Set<string>();
   let ready: BrowserStatus | null = null;
   let closed = false;
 
@@ -324,53 +397,70 @@ export function createBrowserSandbox(options: BrowserSandboxOptions): BrowserRun
 
   /** True only when Podman says the container does not exist, after the client that started it has ended. */
   async function remove(name: string, running: Promise<PodmanResult>, kill: AbortController): Promise<boolean> {
-    await admin(['rm', '-f', '-t', '0', name]);
-    if (!(await settles(running, stopGraceMs))) {
+    if (!(await removeUntilEnded(name, running))) {
       kill.abort();
-      if (!(await settles(running, stopGraceMs))) return false;
+      if (!(await removeUntilEnded(name, running))) return false;
     }
     await admin(['rm', '-f', '-t', '0', name]);
     return (await admin(['container', 'exists', name])).exitCode === 1;
   }
 
-  async function sweep(): Promise<BrowserLiveness> {
-    if (await rootlessProblem()) return 'unknown';
-    const list = () => admin(['ps', '-a', '-q', '--filter', `label=${BROWSER_LABEL}=${instanceId}`]);
-    const before = await list();
-    if (before.exitCode !== 0) return 'unknown';
-    const ids = before.stdout.split('\n').map(id => id.trim()).filter(Boolean);
-    if (ids.length > 0) await admin(['rm', '-f', '-t', '0', ...ids]);
-    const after = await list();
-    return after.exitCode === 0 && after.stdout.trim() === '' ? 'dead' : 'unknown';
+  /**
+   * Removes the container again until its client ends, for at most `stopGraceMs`. A slow `podman run` can create the container
+   * after a removal; that container then holds the DevTools pipes, so the client never closes and SIGKILL alone does not help.
+   */
+  async function removeUntilEnded(name: string, running: Promise<PodmanResult>): Promise<boolean> {
+    const until = Date.now() + stopGraceMs;
+    do {
+      await admin(['rm', '-f', '-t', '0', name]);
+      if (await settles(running, Math.min(REMOVE_RETRY_MS, Math.max(0, until - Date.now())))) return true;
+    } while (Date.now() < until);
+    return false;
   }
 
-  async function launch({ args, network, out, outputCap, signal, deadline }: Launch): Promise<Ran> {
+  async function sweep(): Promise<BrowserLiveness> {
+    if (await rootlessProblem()) return 'unknown';
+    const orphans = async (): Promise<string[] | null> => {
+      const listed = await admin(['ps', '-a', '--filter', `label=${BROWSER_LABEL}=${instanceId}`, '--format', '{{.ID}} {{.Names}}']);
+      if (listed.exitCode !== 0) return null;
+      return listed.stdout.split('\n').map(line => line.trim().split(/\s+/)).filter(([id, name]) => id && !active.has(name ?? '')).map(([id]) => id ?? '');
+    };
+    const before = await orphans();
+    if (!before) return 'unknown';
+    if (before.length > 0) await admin(['rm', '-f', '-t', '0', ...before]);
+    const after = await orphans();
+    return after?.length === 0 ? 'dead' : 'unknown';
+  }
+
+  async function launch({ args, network, out, channel, signal, deadline }: Launch): Promise<Ran> {
     const name = `mino-brw-${randomUUID()}`;
     const kill = new AbortController();
-    const running = podman(browserPodmanArgs({ name, instanceId, image, command, args, network, ...(out ? { out } : {}), relabel }), {
-      kill: kill.signal, ...(outputCap ? { outputCap } : {}),
-    });
-    const ending = await bounded(running, signal, deadline);
-    if ('value' in ending) {
-      const result = ending.value;
-      if (result.exitCode === 125) return { kind: 'refused', message: `Podman n’a pas lancé le navigateur. ${result.stderr.trim()}`.trim() };
-      if (result.exitCode !== null) return { kind: 'exited', result };
+    active.add(name);
+    try {
+      const running = podman(browserPodmanArgs({ name, instanceId, image, command, args, network, ...(out ? { out } : {}), relabel, channel: channel !== undefined }), {
+        kill: kill.signal, ...(channel ? { channel } : {}),
+      });
+      const ending = await bounded(running, signal, deadline);
+      if ('value' in ending) {
+        const result = ending.value;
+        if (result.exitCode === 125) return { kind: 'refused', message: `Podman n’a pas lancé le navigateur. ${result.stderr.trim()}`.trim() };
+        if (result.exitCode !== null) return { kind: 'exited', result };
+      }
+      if (!(await remove(name, running, kill))) {
+        return { kind: 'unknown', message: `Podman n’a pas confirmé la suppression du conteneur ${name}, ou le client Podman qui le lance ne s’est pas arrêté. Le navigateur a pu continuer.` };
+      }
+      if (!('value' in ending)) return ending;
+      return { kind: 'failed', message: `Le client Podman s’est arrêté sans code de sortie. ${ending.value.stderr.trim()}`.trim() };
+    } finally {
+      active.delete(name);
     }
-    if (!(await remove(name, running, kill))) {
-      return { kind: 'unknown', message: `Podman n’a pas confirmé la suppression du conteneur ${name}, ou le client Podman qui le lance ne s’est pas arrêté. Le navigateur a pu continuer.` };
-    }
-    if (!('value' in ending)) return ending;
-    return { kind: 'failed', message: `Le client Podman s’est arrêté sans code de sortie. ${ending.value.stderr.trim()}`.trim() };
   }
 
   /**
    * Checks the URL, then the runtime, then runs one Chromium in its own container. Each call is tracked so `close` can stop it,
    * and its time limit counts from the start, DNS lookup included.
    */
-  async function page<T>(
-    input: PageInput, args: (target: Destination) => string[], finish: (result: PodmanResult, target: Destination) => BrowserOutcome<T>,
-    extra: Pick<Launch, 'out' | 'outputCap'> = {},
-  ): Promise<BrowserOutcome<T>> {
+  async function page<T>(input: PageInput, plan: (target: Destination) => Plan<T>, out?: string): Promise<BrowserOutcome<T>> {
     if (closed) return { kind: 'refused', message: 'Le navigateur isolé est fermé.' };
     const stop = new AbortController();
     const forward = () => stop.abort();
@@ -386,11 +476,13 @@ export function createBrowserSandbox(options: BrowserSandboxOptions): BrowserRun
       const state = await bounded(status(), stop.signal, deadline);
       if (!('value' in state)) return state;
       if (state.value.state !== 'ready') return { kind: 'refused', message: state.value.reason };
-      const target: Destination = 'target' in checked ? checked.target : checked.url;
-      const ran = await launch({ args: args(target), network: input.offline ? 'none' : 'public', signal: stop.signal, deadline, ...extra });
+      const run = plan('target' in checked ? checked.target : checked.url);
+      const ran = await launch({
+        args: run.args, network: input.offline ? 'none' : 'public', signal: stop.signal, deadline, ...(out ? { out } : {}), ...(run.channel ? { channel: run.channel } : {}),
+      });
       if (ran.kind !== 'exited') return ran;
       if (ran.result.exitCode !== 0) return { kind: 'failed', message: `Chromium s’est arrêté avec le code ${ran.result.exitCode}. ${ran.result.stderr.trim().slice(-2000)}`.trim() };
-      return finish(ran.result, target);
+      return run.finish(ran.result);
     })();
     const entry = { stop, done };
     inFlight.add(entry);
@@ -403,7 +495,7 @@ export function createBrowserSandbox(options: BrowserSandboxOptions): BrowserRun
   }
 
   const chromium = (target: Destination, action: string[]) =>
-    [...CHROMIUM_FLAGS, `--host-resolver-rules=${'address' in target ? resolverRules(target) : 'MAP * ~NOTFOUND'}`, ...action, target.href];
+    [...CHROMIUM_FLAGS, `--host-resolver-rules=${'address' in target ? resolverRules(target) : 'MAP * ~NOTFOUND'}`, ...action];
 
   return {
     status,
@@ -413,10 +505,14 @@ export function createBrowserSandbox(options: BrowserSandboxOptions): BrowserRun
       if (!Number.isInteger(maxBytes) || maxBytes < 1 || maxBytes > SNAPSHOT_MAX_BYTES) {
         return { kind: 'refused', message: `La taille d’un instantané va de 1 à ${SNAPSHOT_MAX_BYTES} octets.` };
       }
-      return page(input, target => chromium(target, ['--dump-dom']), (result, target) => {
-        const { text, truncated } = domText(result.stdout, maxBytes);
-        return { kind: 'done', value: { url: target.href, text, truncated: truncated || result.truncated === true } };
-      }, { outputCap: DOM_CAPTURE_UNITS });
+      return page(input, target => {
+        let read: Promise<PageRead> = Promise.resolve({ ok: false, message: 'Chromium n’a pas ouvert son canal DevTools.' });
+        return {
+          args: chromium(target, ['--remote-debugging-pipe']),
+          channel: io => { read = readPage(io, target.href); },
+          finish: async () => pageSnapshot(await read, target, maxBytes),
+        };
+      });
     },
     async screenshot(input) {
       const width = input.width ?? WINDOW.width.initial;
@@ -430,14 +526,14 @@ export function createBrowserSandbox(options: BrowserSandboxOptions): BrowserRun
         const out = realpathSync(dir);
         if (/[:,\n]/.test(out)) return { kind: 'refused', message: 'Podman ne peut pas monter un dossier dont le chemin contient « : », « , » ou un saut de ligne.' };
         const shot = join(out, 'shot.png');
-        return await page(input, target => chromium(target, ['--hide-scrollbars', `--window-size=${width},${height}`, '--screenshot=/out/shot.png']), (): BrowserOutcome<Screenshot> => {
+        return await page(input, target => ({ args: [...chromium(target, ['--hide-scrollbars', `--window-size=${width},${height}`, '--screenshot=/out/shot.png']), target.href], finish: (): BrowserOutcome<Screenshot> => {
           let bytes: number;
           try { bytes = statSync(shot).size; } catch { return { kind: 'failed', message: 'Chromium n’a écrit aucune capture.' }; }
           if (bytes > maxScreenshotBytes) return { kind: 'failed', message: `La capture dépasse ${maxScreenshotBytes} octets.` };
           const png = readFileSync(shot);
           if (png.length < PNG_MAGIC.length || !png.subarray(0, PNG_MAGIC.length).equals(PNG_MAGIC)) return { kind: 'failed', message: 'Le fichier écrit par Chromium n’est pas une image PNG.' };
           return save(input.outPath, png) ?? { kind: 'done', value: { path: input.outPath, bytes: png.length, width, height } };
-        }, { out });
+        } }), out);
       } finally {
         rmSync(dir, { recursive: true, force: true });
       }

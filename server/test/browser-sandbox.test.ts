@@ -5,22 +5,27 @@ import { EventEmitter } from 'node:events';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { Readable } from 'node:stream';
+import { PassThrough, type Readable } from 'node:stream';
 import test from 'node:test';
 import {
   browserFromEnv, browserPodmanArgs, createBrowserSandbox, domText, resolveSafeBrowserTarget, resolverRules, validateBrowserUrl,
   type BrowserOutcome, type Lookup,
 } from '../src/browser-sandbox.js';
 import { podmanClient, type Podman, type PodmanResult } from '../src/sandbox.js';
+import { fakeChromium, type FakePage } from './fixtures/fake-chromium.js';
 
 const ok = (stdout = ''): PodmanResult => ({ exitCode: 0, stdout, stderr: '' });
 const fail = (exitCode: number | null, stderr = ''): PodmanResult => ({ exitCode, stdout: '', stderr });
 const PUBLIC: Lookup = async () => [{ address: '93.184.215.14', family: 4 }];
 const PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from('IHDR-synthetique')]);
 
-/** A Podman that keeps its containers in a map; `rm` ends the client that runs the removed container. */
-function fakePodman(overrides: { info?: PodmanResult; image?: PodmanResult; run?: (args: string[]) => PodmanResult | null; ps?: () => PodmanResult; killEndsRun?: boolean } = {}) {
+/**
+ * A Podman that keeps its containers in a map; `rm` ends the client that runs the removed container.
+ * With `page`, a container that opens a DevTools channel runs a fake Chromium that shows it.
+ */
+function fakePodman(overrides: { info?: PodmanResult; image?: PodmanResult; run?: (args: string[]) => PodmanResult | null; ps?: (args: string[]) => PodmanResult; killEndsRun?: boolean; page?: FakePage } = {}) {
   const calls: string[][] = [];
+  const devtools: Parameters<typeof fakeChromium>[2] = [];
   const alive = new Map<string, (result: PodmanResult) => void>();
   const podman: Podman = async (args, options = {}) => {
     calls.push(args);
@@ -28,7 +33,7 @@ function fakePodman(overrides: { info?: PodmanResult; image?: PodmanResult; run?
     if (verb === 'info') return overrides.info ?? ok('true\n');
     if (verb === 'image') return overrides.image ?? ok();
     if (verb === 'container') return fail(alive.has(args[2] ?? '') ? 0 : 1);
-    if (verb === 'ps') return overrides.ps?.() ?? ok();
+    if (verb === 'ps') return overrides.ps?.(args) ?? ok();
     if (verb === 'rm') {
       for (const name of args.slice(4)) { alive.get(name)?.({ exitCode: 137, stdout: '', stderr: '' }); alive.delete(name); }
       return ok();
@@ -40,11 +45,14 @@ function fakePodman(overrides: { info?: PodmanResult; image?: PodmanResult; run?
       return new Promise(resolve => {
         alive.set(name, resolve);
         if (overrides.killEndsRun !== false) options.kill?.addEventListener('abort', () => resolve(fail(null)), { once: true });
+        if (overrides.page && options.channel) {
+          options.channel(fakeChromium(overrides.page, () => { alive.delete(name); resolve(ok()); }, devtools));
+        }
       });
     }
     throw new Error(`unexpected podman ${args.join(' ')}`);
   };
-  return { podman, calls, alive, runs: () => calls.filter(call => call[0] === 'run') };
+  return { podman, calls, alive, devtools, runs: () => calls.filter(call => call[0] === 'run') };
 }
 
 const browser = (fake: ReturnType<typeof fakePodman>, extra: { lookup?: Lookup; stopGraceMs?: number; maxScreenshotBytes?: number } = {}) =>
@@ -131,7 +139,7 @@ test('status is ready only with rootless Podman and the image already present, a
 
 /** A child process stand-in: a `hanging` verb stays alive and its SIGKILL fails with EPERM; every other verb closes. */
 function fakeClient(args: string[], kills: string[], hanging: readonly string[]): ChildProcessByStdio<null, Readable, Readable> {
-  const child = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr: new EventEmitter(), pid: 4242, kill: (signal: string) => {
+  const child = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr: new EventEmitter(), stdio: [null, null, null, new PassThrough(), new PassThrough()], pid: 4242, kill: (signal: string) => {
     kills.push(signal);
     queueMicrotask(() => child.emit('error', Object.assign(new Error('kill EPERM'), { code: 'EPERM', syscall: 'kill' })));
     return false;
@@ -186,6 +194,23 @@ test('timeout and cancelled come only after Podman confirms the container is gon
   assert.equal(kept.kind, 'unknown', 'a container Podman did not remove is never reported gone');
 });
 
+test('a container Podman creates only after the first removal is removed too, even when SIGKILL of its client ends nothing', async () => {
+  // Under load, `podman run` may create the container after the first `rm`. The container then holds the DevTools pipes,
+  // so killing the client does not close it: only a later removal can end the run.
+  const late = fakePodman({ killEndsRun: false });
+  let create = () => {};
+  const podman: Podman = async (args, options) => {
+    if (args[0] === 'run') return new Promise(resolve => { create = () => { create = () => {}; resolve(late.podman(args, options)); }; });
+    const result = await late.podman(args, options);
+    if (args[0] === 'rm') create();
+    return result;
+  };
+  const sandbox = createBrowserSandbox({ image: 'img', instanceId: 'unit', lookup: PUBLIC, stopGraceMs: 200, podman });
+  assert.equal(kind(await sandbox.snapshot({ url: 'https://example.com/', timeoutMs: 20 })), 'timeout');
+  assert.equal(late.alive.size, 0);
+  assert.ok(late.calls.filter(call => call[0] === 'rm').length >= 2);
+});
+
 test('a DNS lookup that never answers ends at the time limit, on cancellation and on close, and never reaches Podman', async () => {
   const never: Lookup = () => new Promise(() => {});
   const fake = fakePodman();
@@ -219,19 +244,39 @@ test('a refused URL or name never reaches Podman', async () => {
 
 test('a snapshot returns the visible text of the DOM, without scripts or styles, cut at its byte limit', async () => {
   const dom = '<html><head><style>body{color:red}</style><script>alert("x")</script></head><body><p>Bonjour &amp; bienvenue</p><!-- note --><p>À&#233;&#x1F600;</p></body></html>';
-  const fake = fakePodman({ run: () => ok(dom) });
+  const fake = fakePodman({ page: { html: dom } });
   const outcome = await browser(fake).snapshot({ url: 'https://example.com/' });
   assert.deepEqual(outcome, { kind: 'done', value: { url: 'https://example.com/', text: 'Bonjour & bienvenue Àé😀', truncated: false } });
   const args = fake.runs()[0] ?? [];
   assert.ok(args.includes('--headless') && args.includes('--no-sandbox') && args.includes('--disable-gpu') && args.includes('--disable-dev-shm-usage') && args.includes('--disable-background-networking'));
   assert.ok(args.includes('--host-resolver-rules=MAP example.com 93.184.215.14,MAP * ~NOTFOUND'));
   assert.ok(args.includes('--force-webrtc-ip-handling-policy=disable_non_proxied_udp'), 'WebRTC gets no UDP outside a proxy');
-  assert.deepEqual(args.slice(-2), ['--dump-dom', 'https://example.com/']);
-  const cut = await browser(fakePodman({ run: () => ok(`<p>${'é'.repeat(100)}</p>`) })).snapshot({ url: 'https://example.com/', maxBytes: 11 });
+  assert.ok(args.includes('--preserve-fds=2'), 'the DevTools pipe reaches the container');
+  assert.equal(args.at(-1), '--remote-debugging-pipe', 'the page is opened over DevTools, never from the command line');
+  const methods = fake.devtools.map(message => message.method);
+  assert.deepEqual(methods, ['Target.createTarget', 'Target.attachToTarget', 'Page.enable', 'Page.navigate', 'Page.createIsolatedWorld', 'Runtime.evaluate', 'Browser.close']);
+  const evaluate = fake.devtools.find(message => message.method === 'Runtime.evaluate');
+  assert.equal(evaluate?.params?.contextId, 7, 'the DOM and the address are read in an isolated world');
+  const cut = await browser(fakePodman({ page: { html: `<p>${'é'.repeat(100)}</p>` } })).snapshot({ url: 'https://example.com/', maxBytes: 11 });
   assert.deepEqual(cut.kind === 'done' ? cut.value : cut, { url: 'https://example.com/', text: 'ééééé', truncated: true });
   assert.equal(kind(await browser(fakePodman()).snapshot({ url: 'https://example.com/', maxBytes: 0 })), 'refused');
   const failed = await browser(fakePodman({ run: () => fail(1, 'net::ERR_NAME_NOT_RESOLVED') })).snapshot({ url: 'https://example.com/' });
   assert.equal(failed.kind, 'failed');
+});
+
+test('a snapshot names the address its text was read at: a same-host redirect is reported, any other ending gives no text', async () => {
+  const read = (page: FakePage, url = 'https://example.com/a') => browser(fakePodman({ page })).snapshot({ url });
+  assert.deepEqual(await read({ url: 'https://example.com/b', html: '<p>Page B</p>' }), {
+    kind: 'done', value: { url: 'https://example.com/b', requestedUrl: 'https://example.com/a', text: 'Page B', truncated: false },
+  });
+  assert.deepEqual(await read({ url: 'https://example.com/a', html: '<p>Page A</p>' }), { kind: 'done', value: { url: 'https://example.com/a', text: 'Page A', truncated: false } });
+  for (const url of ['https://ailleurs.example.org/', 'chrome-error://chromewebdata/', 'about:blank', 'http://169.254.169.254/', 'https://u:p@example.com/b']) {
+    const outcome = await read({ url, html: '<p>Contenu d’ailleurs</p>' });
+    assert.equal(outcome.kind, 'failed', url);
+    assert.ok(!JSON.stringify(outcome).includes('Contenu d’ailleurs'), url);
+  }
+  const unreachable = await read({ html: '<p>erreur</p>', errorText: 'net::ERR_NAME_NOT_RESOLVED' });
+  assert.deepEqual(unreachable, { kind: 'failed', message: 'Chromium n’a pas pu ouvrir la page (net::ERR_NAME_NOT_RESOLVED).' });
 });
 
 test('domText drops an unclosed script and markup at the end of a cut DOM', () => {
@@ -264,23 +309,11 @@ test('domText reads a quoted attribute value as part of its tag, even with chevr
   assert.equal(drop('<div title="ouvert>caché'), '');
 });
 
-/** A Podman client whose `run` prints `stdout` in 64 KiB chunks, through the real output capture of `podmanClient`. */
-const printing = (stdout: string) => podmanClient(args => {
-  const child = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr: new EventEmitter(), pid: 4242, kill: () => true });
-  const [verb] = args;
-  queueMicrotask(() => {
-    if (verb === 'info') child.stdout.emit('data', Buffer.from('true\n'));
-    if (verb === 'run') for (let at = 0; at < stdout.length; at += 65_536) child.stdout.emit('data', Buffer.from(stdout.slice(at, at + 65_536)));
-    child.emit('close', verb === 'container' ? 1 : 0);
-  });
-  return child as unknown as ChildProcessByStdio<null, Readable, Readable>;
-});
-
-test('a snapshot reads the visible text after a large script, and says truncated when the raw DOM passed its capture cap', async () => {
-  const snap = (dom: string) => createBrowserSandbox({ image: 'img', instanceId: 'unit', podman: printing(dom), lookup: PUBLIC }).snapshot({ url: 'https://example.com/' });
-  const script = (units: number) => `<html><body><script>${'x'.repeat(units)}</script><p>Hello</p></body></html>`;
-  assert.deepEqual(await snap(script(225 * 1024)), { kind: 'done', value: { url: 'https://example.com/', text: 'Hello', truncated: false } });
-  assert.deepEqual(await snap(script(3 * 1024 * 1024)), { kind: 'done', value: { url: 'https://example.com/', text: '', truncated: true } });
+test('a snapshot reads the visible text after a large script, and says truncated when the page cut its raw DOM', async () => {
+  const snap = (page: FakePage) => browser(fakePodman({ page })).snapshot({ url: 'https://example.com/' });
+  const script = `<html><body><script>${'x'.repeat(225 * 1024)}</script><p>Hello</p></body></html>`;
+  assert.deepEqual(await snap({ html: script }), { kind: 'done', value: { url: 'https://example.com/', text: 'Hello', truncated: false } });
+  assert.deepEqual(await snap({ html: script, truncated: true }), { kind: 'done', value: { url: 'https://example.com/', text: 'Hello', truncated: true } });
 });
 
 /** A Podman whose Chromium writes `bytes` into the mounted output folder. */
@@ -324,14 +357,33 @@ test('a screenshot over the size cap fails and leaves no file at its path, so a 
 });
 
 test('sweep removes only the containers of this installation’s browser label and confirms none is left', async () => {
-  let listed = 'aaa\nbbb\n';
+  let listed = 'aaa mino-brw-a\nbbb mino-brw-b\n';
   const fake = fakePodman({ ps: () => { const out = listed; listed = ''; return ok(out); } });
   assert.equal(await browser(fake).sweep(), 'dead');
   const lists = fake.calls.filter(call => call[0] === 'ps');
-  assert.ok(lists.every(call => call.join(' ') === 'ps -a -q --filter label=mino.browser=unit'), 'never mino.sandbox, never another instance');
+  assert.ok(lists.every(call => call.join(' ') === 'ps -a --filter label=mino.browser=unit --format {{.ID}} {{.Names}}'), 'never mino.sandbox, never another instance');
   assert.deepEqual(fake.calls.filter(call => call[0] === 'rm'), [['rm', '-f', '-t', '0', 'aaa', 'bbb']]);
-  assert.equal(await browser(fakePodman({ ps: () => ok('reste\n') })).sweep(), 'unknown');
+  assert.equal(await browser(fakePodman({ ps: () => ok('reste mino-brw-r\n') })).sweep(), 'unknown');
   assert.equal(await browser(fakePodman({ ps: () => fail(125) })).sweep(), 'unknown');
+});
+
+test('a sweep that overlaps a page never removes the container that page runs, only orphans', async () => {
+  const removed = () => fake.calls.filter(call => call[0] === 'rm').flatMap(call => call.slice(4));
+  const row = (args: string[], id: string, name: string) => args.includes('--format') ? `${id} ${name}` : id;
+  let release = () => {};
+  const hold = new Promise<void>(resolve => { release = resolve; });
+  const fake: ReturnType<typeof fakePodman> = fakePodman({ page: { html: '<p>vivant</p>', hold }, ps: args => ok([
+    ...[...fake.alive.keys()].map(name => row(args, name, name)),
+    ...(removed().includes('ancien') ? [] : [row(args, 'ancien', 'mino-brw-ancien')]),
+  ].join('\n')) });
+  const sandbox = browser(fake);
+  const pending = sandbox.snapshot({ url: 'https://example.com/' });
+  while (fake.alive.size === 0) await new Promise(resolve => setTimeout(resolve, 5));
+  assert.equal(await sandbox.sweep(), 'dead', 'no orphan is left');
+  assert.deepEqual(removed(), ['ancien'], 'only the orphan of an earlier run was removed');
+  assert.equal(fake.alive.size, 1, 'the page’s container is still alive');
+  release();
+  assert.deepEqual(await pending, { kind: 'done', value: { url: 'https://example.com/', text: 'vivant', truncated: false } });
 });
 
 test('close stops the pages in flight, sweeps, and refuses later calls', async () => {

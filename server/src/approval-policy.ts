@@ -12,8 +12,11 @@ export type RuleScope = (typeof RULE_SCOPES)[number];
 export const AUDIT_DECISIONS = ['approved_manual', 'approved_rule', 'refused_manual', 'blocked_policy'] as const;
 export type AuditDecision = (typeof AUDIT_DECISIONS)[number];
 
-/** `mcp-policy`: an MCP read judged by the class pinned at discovery and the live listing. It has no proposal. */
-export const AUDIT_ACTORS = ['pc', 'policy', 'mcp-policy'] as const;
+/**
+ * `mcp-policy`: an MCP read judged by the class pinned at discovery and the live listing.
+ * `builtin-policy`: a web search or an isolated browser read. Neither has a proposal.
+ */
+export const AUDIT_ACTORS = ['pc', 'policy', 'mcp-policy', 'builtin-policy'] as const;
 export type AuditActor = (typeof AUDIT_ACTORS)[number];
 
 export type ApprovalRule = {
@@ -29,7 +32,7 @@ export type ApprovalRule = {
 
 export type AuditEntry = {
   id: string;
-  /** Null for an MCP read: its `toolkit` is `mcp:<server>`. */
+  /** Null for a read with no proposal: its `toolkit` is `mcp:<server>`, `builtin:web` or `builtin:browser`. */
   proposalId: string | null;
   executionId: string | null;
   toolkit: string;

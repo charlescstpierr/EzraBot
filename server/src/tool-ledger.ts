@@ -75,6 +75,8 @@ export type DispatchPermit = { executionId: string; pin: Pin; arguments: Record<
 
 /** One MCP read decision, written to the audit log without a proposal. */
 export type McpAudit = { serverId: string; toolName: string; decision: 'approved_rule' | 'blocked_policy'; actionClass: ActionClass; reason: string };
+/** A built-in read is always of class `read`. */
+export type BuiltinAudit = { toolkit: 'builtin:web' | 'builtin:browser'; toolName: string; decision: 'approved_rule' | 'blocked_policy'; reason: string };
 
 export type SendResult =
   /** Certain: the provider never received the action. */
@@ -147,6 +149,7 @@ export type ToolLedger = {
   /** The turn saved its reply: that reply is the report of the reads it ran inline. A turn without a reply leaves them unreported and visible. */
   reportInlineReads(attemptId: string): void;
   recordMcpAudit(entry: McpAudit): AuditEntry;
+  recordBuiltinAudit(entry: BuiltinAudit): AuditEntry;
 
   nextReport(): ReportClaim | null;
   beginReport(executionId: string): void;
@@ -459,35 +462,8 @@ CREATE TRIGGER tool_audit_log_kept BEFORE DELETE ON tool_audit_log
   BEGIN SELECT RAISE(ABORT, 'the audit log is append-only'); END;
 `;
 
-/**
- * The audit log also records MCP reads. Such a row has no proposal, execution or rule, and its toolkit is `mcp:<server>`;
- * every proposal row keeps the checks it had. Rows, rowids and append-only triggers are carried over unchanged.
- */
-export const MCP_AUDIT_MIGRATION = `
-CREATE TABLE tool_audit_log_next(
-  id TEXT PRIMARY KEY,
-  proposal_id TEXT REFERENCES tool_proposals(id),
-  execution_id TEXT REFERENCES tool_executions(id),
-  toolkit TEXT NOT NULL,
-  tool_slug TEXT NOT NULL,
-  action_class TEXT NOT NULL CHECK(action_class IN (${sqlList(ACTION_CLASSES)})),
-  decision TEXT NOT NULL CHECK(decision IN (${sqlList(AUDIT_DECISIONS)})),
-  actor TEXT NOT NULL CHECK(actor IN (${sqlList(AUDIT_ACTORS)})),
-  rule_id TEXT REFERENCES tool_approval_rules(id),
-  reason TEXT NOT NULL,
-  created_at TEXT NOT NULL,
-  UNIQUE(proposal_id, decision),
-  CHECK((proposal_id IS NULL) = (actor = 'mcp-policy')),
-  CHECK((actor = 'pc') = (decision IN ('approved_manual','refused_manual'))),
-  CHECK(decision IS NOT 'approved_rule' OR action_class = 'read'),
-  CHECK(proposal_id IS NULL OR ((decision IN ('approved_manual','approved_rule')) = (execution_id IS NOT NULL)
-    AND (decision IS NOT 'approved_rule' OR rule_id IS NOT NULL))),
-  CHECK(proposal_id IS NOT NULL OR (execution_id IS NULL AND rule_id IS NULL AND substr(toolkit, 1, 4) = 'mcp:'))
-) STRICT;
-INSERT INTO tool_audit_log_next(rowid, id, proposal_id, execution_id, toolkit, tool_slug, action_class, decision, actor, rule_id, reason, created_at)
-  SELECT rowid, id, proposal_id, execution_id, toolkit, tool_slug, action_class, decision, actor, rule_id, reason, created_at FROM tool_audit_log ORDER BY rowid;
-DROP TABLE tool_audit_log;
-ALTER TABLE tool_audit_log_next RENAME TO tool_audit_log;
+/** The append-only guards of the audit log, as the MCP and built-in read migrations both rebuild them. */
+const AUDIT_TRIGGERS = `
 CREATE TRIGGER tool_audit_log_source BEFORE INSERT ON tool_audit_log
   WHEN NEW.proposal_id IS NOT NULL AND (
     NOT EXISTS(SELECT 1 FROM tool_proposals p WHERE p.id = NEW.proposal_id AND p.toolkit = NEW.toolkit AND p.tool_slug = NEW.tool_slug
@@ -505,6 +481,71 @@ CREATE TRIGGER tool_audit_log_immutable BEFORE UPDATE ON tool_audit_log
 CREATE TRIGGER tool_audit_log_kept BEFORE DELETE ON tool_audit_log
   WHEN NOT EXISTS(SELECT 1 FROM purge_target t WHERE t.tbl = 'tool_audit_log' AND t.id = OLD.id)
   BEGIN SELECT RAISE(ABORT, 'the audit log is append-only'); END;
+`;
+
+/**
+ * The audit log also records MCP reads. Such a row has no proposal, execution or rule, and its toolkit is `mcp:<server>`;
+ * every proposal row keeps the checks it had. Rows, rowids and append-only triggers are carried over unchanged.
+ */
+export const MCP_AUDIT_MIGRATION = `
+CREATE TABLE tool_audit_log_next(
+  id TEXT PRIMARY KEY,
+  proposal_id TEXT REFERENCES tool_proposals(id),
+  execution_id TEXT REFERENCES tool_executions(id),
+  toolkit TEXT NOT NULL,
+  tool_slug TEXT NOT NULL,
+  action_class TEXT NOT NULL CHECK(action_class IN (${sqlList(ACTION_CLASSES)})),
+  decision TEXT NOT NULL CHECK(decision IN (${sqlList(AUDIT_DECISIONS)})),
+  actor TEXT NOT NULL CHECK(actor IN ('pc','policy','mcp-policy')),
+  rule_id TEXT REFERENCES tool_approval_rules(id),
+  reason TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  UNIQUE(proposal_id, decision),
+  CHECK((proposal_id IS NULL) = (actor = 'mcp-policy')),
+  CHECK((actor = 'pc') = (decision IN ('approved_manual','refused_manual'))),
+  CHECK(decision IS NOT 'approved_rule' OR action_class = 'read'),
+  CHECK(proposal_id IS NULL OR ((decision IN ('approved_manual','approved_rule')) = (execution_id IS NOT NULL)
+    AND (decision IS NOT 'approved_rule' OR rule_id IS NOT NULL))),
+  CHECK(proposal_id IS NOT NULL OR (execution_id IS NULL AND rule_id IS NULL AND substr(toolkit, 1, 4) = 'mcp:'))
+) STRICT;
+INSERT INTO tool_audit_log_next(rowid, id, proposal_id, execution_id, toolkit, tool_slug, action_class, decision, actor, rule_id, reason, created_at)
+  SELECT rowid, id, proposal_id, execution_id, toolkit, tool_slug, action_class, decision, actor, rule_id, reason, created_at FROM tool_audit_log ORDER BY rowid;
+DROP TABLE tool_audit_log;
+ALTER TABLE tool_audit_log_next RENAME TO tool_audit_log;
+${AUDIT_TRIGGERS}
+`;
+
+/**
+ * The audit log also records the built-in reads: a web search (`builtin:web`) or an isolated browser page (`builtin:browser`).
+ * Like an MCP row, such a row has no proposal, execution or rule. Rows, rowids and guards are carried over unchanged.
+ */
+export const BUILTIN_AUDIT_MIGRATION = `
+CREATE TABLE tool_audit_log_next(
+  id TEXT PRIMARY KEY,
+  proposal_id TEXT REFERENCES tool_proposals(id),
+  execution_id TEXT REFERENCES tool_executions(id),
+  toolkit TEXT NOT NULL,
+  tool_slug TEXT NOT NULL,
+  action_class TEXT NOT NULL CHECK(action_class IN (${sqlList(ACTION_CLASSES)})),
+  decision TEXT NOT NULL CHECK(decision IN (${sqlList(AUDIT_DECISIONS)})),
+  actor TEXT NOT NULL CHECK(actor IN (${sqlList(AUDIT_ACTORS)})),
+  rule_id TEXT REFERENCES tool_approval_rules(id),
+  reason TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  UNIQUE(proposal_id, decision),
+  CHECK((proposal_id IS NULL) = (actor IN ('mcp-policy','builtin-policy'))),
+  CHECK((actor = 'pc') = (decision IN ('approved_manual','refused_manual'))),
+  CHECK(decision IS NOT 'approved_rule' OR action_class = 'read'),
+  CHECK(proposal_id IS NULL OR ((decision IN ('approved_manual','approved_rule')) = (execution_id IS NOT NULL)
+    AND (decision IS NOT 'approved_rule' OR rule_id IS NOT NULL))),
+  CHECK(proposal_id IS NOT NULL OR (execution_id IS NULL AND rule_id IS NULL
+    AND CASE actor WHEN 'mcp-policy' THEN substr(toolkit, 1, 4) = 'mcp:' ELSE toolkit IN ('builtin:web','builtin:browser') AND action_class = 'read' END))
+) STRICT;
+INSERT INTO tool_audit_log_next(rowid, id, proposal_id, execution_id, toolkit, tool_slug, action_class, decision, actor, rule_id, reason, created_at)
+  SELECT rowid, id, proposal_id, execution_id, toolkit, tool_slug, action_class, decision, actor, rule_id, reason, created_at FROM tool_audit_log ORDER BY rowid;
+DROP TABLE tool_audit_log;
+ALTER TABLE tool_audit_log_next RENAME TO tool_audit_log;
+${AUDIT_TRIGGERS}
 `;
 
 export const TOOL_PURGE_ORDER = [
@@ -754,6 +795,16 @@ export function createToolLedger(kit: LedgerKit, receipts: {
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     auditId, str(proposal, 'id'), entry.executionId, str(proposal, 'toolkit'), str(proposal, 'tool_slug'), entry.actionClass, entry.decision, entry.actor,
     entry.ruleId, entry.reason.slice(0, 300), now());
+    return auditOf(get('SELECT * FROM tool_audit_log WHERE id = ?', auditId) ?? {});
+  }
+
+  /** A read with no proposal: an MCP read or a built-in one. */
+  function recordRead(actor: 'mcp-policy' | 'builtin-policy', toolkit: string, toolName: string, actionClass: ActionClass, decision: McpAudit['decision'], reason: string): AuditEntry {
+    const auditId = newId('ta');
+    run(`INSERT INTO tool_audit_log(id, proposal_id, execution_id, toolkit, tool_slug, action_class, decision, actor, rule_id, reason, created_at)
+      VALUES (?, NULL, NULL, ?, ?, ?, ?, ?, NULL, ?, ?)`,
+    auditId, toolkit, toolName, actionClass, decision, actor, reason.slice(0, 300), now());
+    kit.changed();
     return auditOf(get('SELECT * FROM tool_audit_log WHERE id = ?', auditId) ?? {});
   }
 
@@ -1220,12 +1271,10 @@ export function createToolLedger(kit: LedgerKit, receipts: {
         AND proposal_id IN (SELECT id FROM tool_proposals WHERE attempt_id = ?)`, now(), attemptId);
     },
     recordMcpAudit(entry) {
-      const auditId = newId('ta');
-      run(`INSERT INTO tool_audit_log(id, proposal_id, execution_id, toolkit, tool_slug, action_class, decision, actor, rule_id, reason, created_at)
-        VALUES (?, NULL, NULL, ?, ?, ?, ?, 'mcp-policy', NULL, ?, ?)`,
-      auditId, `mcp:${entry.serverId}`, entry.toolName, entry.actionClass, entry.decision, entry.reason.slice(0, 300), now());
-      kit.changed();
-      return auditOf(get('SELECT * FROM tool_audit_log WHERE id = ?', auditId) ?? {});
+      return recordRead('mcp-policy', `mcp:${entry.serverId}`, entry.toolName, entry.actionClass, entry.decision, entry.reason);
+    },
+    recordBuiltinAudit(entry) {
+      return recordRead('builtin-policy', entry.toolkit, entry.toolName, 'read', entry.decision, entry.reason);
     },
     nextReport,
     beginReport,
