@@ -70,6 +70,7 @@ test('MINO_CHAT_ENGINE defaults to codex and accepts only codex or claude', () =
   assert.equal(chatEngineKind(''), 'codex');
   assert.equal(chatEngineKind('codex'), 'codex');
   assert.equal(chatEngineKind('claude'), 'claude');
+  for (const api of ['openai', 'anthropic', 'gemini'] as const) assert.equal(chatEngineKind(api), api);
   for (const bad of ['Claude', 'gpt', ' claude', 'claude-cli']) assert.throws(() => chatEngineKind(bad), ChatEngineConfigError, bad);
 });
 

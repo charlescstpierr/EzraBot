@@ -1,5 +1,6 @@
 import { mkdtempSync } from './fixtures/temp.js';
 import assert from 'node:assert/strict';
+import { UNDO_V19 } from './fixtures/undo-v19.js';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -116,7 +117,7 @@ test('a database at version 14 migrates to the current version and keeps its rig
   assert.equal(seeded.tools.apply({ type: 'tools.grant', requestId: rid(), botId: 'nova', accountId: ACCOUNT_A.id, toolSlugs: ['GMAIL_FETCH_EMAILS'] }, { account: ACCOUNT_A, tools: [FETCH_EMAILS] }).ok, true);
   seeded.close();
   const raw = new DatabaseSync(path);
-  raw.exec('DROP TABLE tool_audit_log; DROP TABLE tool_approval_rules; DROP TRIGGER tool_proposals_ordered; DROP TRIGGER tool_proposals_unordered; DROP TABLE tool_proposal_order; PRAGMA user_version = 14;');
+  raw.exec(UNDO_V19 + 'DROP TABLE tool_audit_log; DROP TABLE tool_approval_rules; DROP TRIGGER tool_proposals_ordered; DROP TRIGGER tool_proposals_unordered; DROP TABLE tool_proposal_order; PRAGMA user_version = 14;');
   raw.close();
   for (let reopen = 0; reopen < 2; reopen += 1) {
     const store = openStore({ path, mascots, serviceTools: true });
@@ -129,7 +130,7 @@ test('a database at version 14 migrates to the current version and keeps its rig
     }
     const db = new DatabaseSync(path, { readOnly: true });
     try {
-      assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, 18);
+      assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, 19);
     } finally {
       db.close();
     }

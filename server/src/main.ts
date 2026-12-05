@@ -4,7 +4,9 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadMascots } from './domain.js';
 import { createCodexEngine } from './engine.js';
-import { ChatEngineConfigError, ConcurrencyConfigError, chatConcurrency, chatEngineKind, chatEngineSlots, createEnginePool } from './engine-pool.js';
+import { ChatEngineConfigError, ConcurrencyConfigError, chatConcurrency, chatEngineKind, claudeSlots, codexSlots, createEngineRouter, createEnginePool } from './engine-pool.js';
+import { createApiEngine } from './api-engine.js';
+import { API_ENGINE_KINDS, type EngineKind } from './protocol.js';
 import { createLiveHub } from './live.js';
 import { createHttpServer } from './http.js';
 import { openStore, StoreLockedError, type Store } from './store.js';
@@ -18,12 +20,12 @@ import { createAgentWorker } from './agent-worker.js';
 import { MissionsLockedError, openMissions } from './missions.js';
 import { missionOrigins } from './routines.js';
 import { buildMissionChatContext } from './mission-context.js';
-import { HonchoConfigError, takeHonchoConfig, takeProviderKey } from './child-env.js';
+import { ApiProviderConfigError, HonchoConfigError, takeApiProviderConfig, takeHonchoConfig, takeProviderKey } from './child-env.js';
 import { withMemoryCapabilities } from './memory-ledger.js';
 import { createMemoryDesk } from './memory-desk.js';
 import { createComposioProvider, createComposioSdk } from './composio.js';
 import { createActionDesk } from './tool-desk.js';
-import { BudgetConfigError, policyFromEnv, withReadCapabilities } from './admission.js';
+import { BudgetConfigError, policyFromEnv, withApiCapabilities, withReadCapabilities } from './admission.js';
 import { ROUTINE_LIMITS } from './protocol.js';
 import { EventIngressConfigError, createEventIngress, takeEventIngressConfig } from './event-ingress.js';
 import { McpConfigError, createMcpHub, takeMcpConfig } from './mcp-client.js';
@@ -45,6 +47,15 @@ function fail(message: string): never {
 }
 
 const providerKey = takeProviderKey(process.env);
+const apiProviders = (() => {
+  try {
+    return takeApiProviderConfig(process.env);
+  } catch (error) {
+    if (error instanceof ApiProviderConfigError) fail(error.message);
+    throw error;
+  }
+})();
+const apiKinds = API_ENGINE_KINDS.filter(kind => apiProviders[kind]);
 const honcho = (() => {
   try {
     return takeHonchoConfig(process.env);
@@ -98,14 +109,19 @@ const chatEngine = (() => {
   }
 })();
 // The Claude engine refuses every service tool: a turn offered a read tool would always fail.
-if ((mcpServers || webSearch || browser) && chatEngine !== 'codex') fail('MINO_MCP_SERVERS, MINO_WEB_SEARCH et MINO_BROWSER_IMAGE exigent le moteur de chat Codex (MINO_CHAT_ENGINE=codex).');
+if ((mcpServers || webSearch || browser) && chatEngine === 'claude') fail('MINO_MCP_SERVERS, MINO_WEB_SEARCH et MINO_BROWSER_IMAGE exigent un moteur de chat qui accepte les outils : codex, openai, anthropic ou gemini.');
+const apiDefault = apiKinds.find(kind => kind === chatEngine);
+if (chatEngine !== 'codex' && chatEngine !== 'claude' && !apiDefault) fail(`MINO_CHAT_ENGINE=${chatEngine} exige la clé API de ce fournisseur. Voir docs/providers.md.`);
+// Codex is always offered: documents run on it. Claude Code is offered when it is the default or MINO_CLAUDE_BIN names it.
+const claudeOffered = chatEngine === 'claude' || Boolean(process.env.MINO_CLAUDE_BIN);
+const chatKinds: EngineKind[] = ['codex', ...(claudeOffered ? ['claude' as const] : []), ...apiKinds];
 const dataDir = resolve(process.env.MINO_DATA_DIR ?? join(root, 'data'));
 const workDir = join(dataDir, 'codex-cwd');
 mkdirSync(workDir, { recursive: true });
 
 const policy = (() => {
   try {
-    const declared = withReadCapabilities(policyFromEnv(process.env.MINO_BUDGETS), { webSearch: webSearch !== null, browser: browser !== null });
+    const declared = withApiCapabilities(withReadCapabilities(policyFromEnv(process.env.MINO_BUDGETS), { webSearch: webSearch !== null, browser: browser !== null }), apiKinds);
     return honcho ? withMemoryCapabilities(declared) : declared;
   } catch (error) {
     if (error instanceof BudgetConfigError) fail(error.message);
@@ -117,7 +133,8 @@ function open(): Store {
   try {
     return openStore({ path: join(dataDir, 'mino.sqlite'), mascots: loadMascots(join(root, 'assets/mascots.json')), missionContext: () => buildMissionChatContext(missions),
       missions: () => missionOrigins(missions),
-      serviceTools: providerKey !== null, policy, chatCapacity, readTools: () => desk.readTools(), ...(honcho ? { memory: { workspacePrefix: honcho.workspacePrefix } } : {}),
+      serviceTools: providerKey !== null, policy, chatCapacity,
+      engines: { default: chatEngine, configured: chatKinds, tools: chatKinds.filter(kind => kind !== 'claude') }, readTools: () => desk.readTools(), ...(honcho ? { memory: { workspacePrefix: honcho.workspacePrefix } } : {}),
       ...(eventConfig ? { events: { transport: eventConfig.transport } } : {}) });
   } catch (error) {
     if (error instanceof StoreLockedError) fail(error.message);
@@ -145,10 +162,18 @@ const agentEngine = createAgentEngine({ command: engineOptions.command, tmpDir: 
 const agentWorker = createAgentWorker({ missions, engine: agentEngine, log, tools: claim => desk.forMission(claim), onFatal: () => fail('Le registre des missions a échoué. Mino est arrêté; redémarrez-le pour reprendre depuis les données enregistrées.') });
 const agents = createAgentRoutes({ missions, worker: agentWorker, engine: agentEngine,
   coordination: { bot: botId => store.leadCandidate(botId), origin: messageId => store.missionOrigin(messageId) } });
-const engine = createEnginePool(chatEngineSlots(chatEngine, {
-  codex: { ...engineOptions, ...(providerKey || mcpServers || webSearch || browser ? { dynamicTools: true as const } : {}) },
-  claude: { command: process.env.MINO_CLAUDE_BIN ?? 'claude', workDir },
-}, chatCapacity));
+const engine = createEngineRouter({
+  defaultKind: chatEngine,
+  capacity: chatCapacity,
+  engines: {
+    codex: createEnginePool(codexSlots({ ...engineOptions, ...(providerKey || mcpServers || webSearch || browser ? { dynamicTools: true as const } : {}) }, chatCapacity)),
+    ...(claudeOffered ? { claude: createEnginePool(claudeSlots({ command: process.env.MINO_CLAUDE_BIN ?? 'claude', workDir }, chatCapacity)) } : {}),
+    ...Object.fromEntries(apiKinds.flatMap(kind => {
+      const config = apiProviders[kind];
+      return config ? [[kind, createApiEngine({ provider: kind, ...config })]] : [];
+    })),
+  },
+});
 const live = createLiveHub({ rev: store.rev });
 store.onChange(() => live.publishRev(store.rev));
 const docEngine = createCodexEngine(engineOptions);
@@ -202,6 +227,7 @@ const server = createHttpServer({
   agents,
   actions: desk,
   live,
+  reads: { mcp: mcpServers !== null, webSearch: webSearch !== null, browser: browser !== null, composio: providerKey !== null },
   csrfToken: randomBytes(32).toString('hex'),
 });
 
@@ -220,7 +246,7 @@ let routineClock: NodeJS.Timeout | undefined;
 
 server.on('error', error => fail(`Le serveur n’a pas pu démarrer sur 127.0.0.1:${port} (${'code' in error ? String(error.code) : 'erreur'}).`));
 server.listen(port, '127.0.0.1', () => {
-  log({ event: 'ready', url: `http://127.0.0.1:${port}`, dataDir, chatCapacity, chatEngine });
+  log({ event: 'ready', url: `http://127.0.0.1:${port}`, dataDir, chatCapacity, chatEngine, chatEngines: chatKinds });
   void engine.catalog().then(status => log({ event: 'engine', state: status.state }));
   worker.kick();
   agentWorker.kick();

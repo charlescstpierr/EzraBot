@@ -39,7 +39,7 @@ const disabled = new Set<string>();
 process.argv.forEach((arg, i) => { const next = process.argv[i + 1]; if (arg === '--disable' && next) disabled.add(next); });
 
 const envProbe = process.env.MINO_TEST_ENV_PROBE;
-if (envProbe) writeFileSync(envProbe, JSON.stringify(Object.keys(process.env).filter(name => /composio|honcho|web_search|brave|tavily/i.test(name))));
+if (envProbe) writeFileSync(envProbe, JSON.stringify(Object.keys(process.env).filter(name => /composio|honcho|web_search|brave|tavily|^(?:OPENAI|ANTHROPIC|GEMINI)_API_KEY$|^MINO_(?:OPENAI|ANTHROPIC|GEMINI)_BASE_URL$/i.test(name))));
 
 const send = (value: unknown) => process.stdout.write(JSON.stringify(value) + '\n');
 const notify = (method: string, params: unknown) => send({ method, params });

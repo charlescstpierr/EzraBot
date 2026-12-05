@@ -1,5 +1,6 @@
 import { mkdtempSync } from './fixtures/temp.js';
 import assert from 'node:assert/strict';
+import { UNDO_V19 } from './fixtures/undo-v19.js';
 import { randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -158,7 +159,7 @@ test('the migration replaces the one-call-per-lane index on a database that has 
   assert.ok(claimChat(store));
   store.close();
   raw(path, db => {
-    db.exec(`DROP TABLE tool_audit_log; DROP TABLE tool_approval_rules; DROP TRIGGER tool_proposals_ordered; DROP TRIGGER tool_proposals_unordered; DROP TABLE tool_proposal_order;
+    db.exec(`${UNDO_V19} DROP TABLE tool_audit_log; DROP TABLE tool_approval_rules; DROP TRIGGER tool_proposals_ordered; DROP TRIGGER tool_proposals_unordered; DROP TABLE tool_proposal_order;
       DROP INDEX one_running_doc_attempt; DROP INDEX one_running_attempt_per_work; DROP TRIGGER one_running_chat_per_bot_and_thread;
       CREATE UNIQUE INDEX one_running_attempt_per_lane ON attempts(lane) WHERE state = 'running'; PRAGMA user_version = 13;`);
   });
@@ -177,7 +178,7 @@ test('the migration replaces the one-call-per-lane index on a database that has 
       migrated.close();
     }
     assert.deepEqual(shape(), {
-      version: 18,
+      version: 19,
       objects: ['index:one_running_attempt_per_work', 'index:one_running_doc_attempt', 'trigger:one_running_chat_per_bot_and_thread'],
     });
   }

@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { createAgentEngine } from '../src/agent-engine.js';
-import { childEnv, takeProviderKey } from '../src/child-env.js';
+import { ApiProviderConfigError, childEnv, takeApiProviderConfig, takeProviderKey } from '../src/child-env.js';
 import { createCodexEngine } from '../src/engine.js';
 
 const SYNTHETIC_KEY = 'synthetic-test-key-not-a-secret';
@@ -19,6 +19,43 @@ test('a child environment keeps ordinary variables and drops every Composio and 
   assert.deepEqual(env, { PATH: '/bin', HOME: '/home/x' });
 });
 
+test('a child environment drops every direct API key and base URL', () => {
+  const env = childEnv({
+    PATH: '/bin', OPENAI_API_KEY: SYNTHETIC_KEY, ANTHROPIC_API_KEY: SYNTHETIC_KEY, GEMINI_API_KEY: SYNTHETIC_KEY, gemini_api_key: 'x',
+    MINO_OPENAI_BASE_URL: 'http://127.0.0.1:1', MINO_ANTHROPIC_BASE_URL: 'http://127.0.0.1:2', MINO_GEMINI_BASE_URL: 'http://127.0.0.1:3',
+  });
+  assert.deepEqual(env, { PATH: '/bin' });
+});
+
+test('the direct API keys and base URLs are read once, checked, and removed from the server environment', () => {
+  const env: NodeJS.ProcessEnv = {
+    PATH: '/bin', OPENAI_API_KEY: ` ${SYNTHETIC_KEY}\n`, ANTHROPIC_API_KEY: SYNTHETIC_KEY, MINO_ANTHROPIC_BASE_URL: 'http://127.0.0.1:8080/v1/', GEMINI_API_KEY: '  ',
+  };
+  assert.deepEqual(takeApiProviderConfig(env), {
+    openai: { apiKey: SYNTHETIC_KEY, baseUrl: 'https://api.openai.com/v1' },
+    anthropic: { apiKey: SYNTHETIC_KEY, baseUrl: 'http://127.0.0.1:8080/v1' },
+  });
+  assert.deepEqual(env, { PATH: '/bin' });
+  assert.deepEqual(takeApiProviderConfig(env), {});
+  assert.deepEqual(takeApiProviderConfig({ OPENAI_API_KEY: SYNTHETIC_KEY, MINO_OPENAI_BASE_URL: 'https://proxy.example.com/v1//' }),
+    { openai: { apiKey: SYNTHETIC_KEY, baseUrl: 'https://proxy.example.com/v1' } }, 'trailing slashes are dropped');
+  for (const bad of [
+    { GEMINI_API_KEY: SYNTHETIC_KEY, MINO_GEMINI_BASE_URL: 'http://proxy.example.com/v1beta' },
+    { GEMINI_API_KEY: SYNTHETIC_KEY, MINO_GEMINI_BASE_URL: 'https://user:pass@proxy.example.com' },
+    { GEMINI_API_KEY: SYNTHETIC_KEY, MINO_GEMINI_BASE_URL: 'https://proxy.example.com/?key=x' },
+    { GEMINI_API_KEY: SYNTHETIC_KEY, MINO_GEMINI_BASE_URL: 'https://proxy.example.com/v1beta?' },
+    { GEMINI_API_KEY: SYNTHETIC_KEY, MINO_GEMINI_BASE_URL: 'https://proxy.example.com/v1beta#' },
+    { GEMINI_API_KEY: SYNTHETIC_KEY, MINO_GEMINI_BASE_URL: 'https://proxy.example.com/v1beta#part' },
+    { ANTHROPIC_API_KEY: SYNTHETIC_KEY, MINO_ANTHROPIC_BASE_URL: 'https://user@proxy.example.com/v1' },
+    { MINO_OPENAI_BASE_URL: 'https://proxy.example.com' },
+    { OPENAI_API_KEY: 'clé avec espace' },
+  ]) {
+    const given: NodeJS.ProcessEnv = { ...bad };
+    assert.throws(() => takeApiProviderConfig(given), ApiProviderConfigError, JSON.stringify(bad));
+    assert.deepEqual(given, {}, 'a refused value is removed too');
+  }
+});
+
 test('the provider key is read once, trimmed, and removed from the server environment', () => {
   const env: NodeJS.ProcessEnv = { COMPOSIO_API_KEY: `  ${SYNTHETIC_KEY}\n`, PATH: '/bin' };
   assert.equal(takeProviderKey(env), SYNTHETIC_KEY);
@@ -27,13 +64,17 @@ test('the provider key is read once, trimmed, and removed from the server enviro
   assert.equal(takeProviderKey({ COMPOSIO_API_KEY: '   ' }), null);
 });
 
-test('neither the chat engine child nor the mission executor child inherits a Composio or a Honcho variable', async () => {
+test('neither the chat engine child nor the mission executor child inherits a Composio, Honcho or direct API variable', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'mino-child-env-'));
   const saved = { ...process.env };
   process.env.COMPOSIO_API_KEY = SYNTHETIC_KEY;
   process.env.COMPOSIO_BASE_URL = 'https://example.invalid';
   process.env.HONCHO_API_KEY = SYNTHETIC_KEY;
   process.env.HONCHO_BASE_URL = 'https://example.invalid';
+  process.env.OPENAI_API_KEY = SYNTHETIC_KEY;
+  process.env.ANTHROPIC_API_KEY = SYNTHETIC_KEY;
+  process.env.GEMINI_API_KEY = SYNTHETIC_KEY;
+  process.env.MINO_OPENAI_BASE_URL = 'http://127.0.0.1:9';
   try {
     process.env.MINO_TEST_ENV_PROBE = join(dir, 'chat.json');
     const chat = createCodexEngine({ command: process.execPath, args: [fileURLToPath(new URL('./fixtures/fake-app-server.js', import.meta.url)), 'reply'], workDir: dir, clientVersion: 'test', requestTimeoutMs: 2000 });

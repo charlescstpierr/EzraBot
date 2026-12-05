@@ -8,7 +8,8 @@ import type { BrowserAdmission } from './web-admission.js';
 import { DeviceError, type Devices } from './devices.js';
 import { resolveChoice } from './domain.js';
 import type { Engine } from './engine.js';
-import { CommandSchema, LIMITS, type AppView } from './protocol.js';
+import { choiceEngine } from './engine-pool.js';
+import { CommandSchema, LIMITS, type AppView, type EngineKind } from './protocol.js';
 import { MobileSnapshotSchema } from './mobile-protocol.js';
 import { MEMORY_COMMAND_TYPES } from './memory-protocol.js';
 import type { Store } from './store.js';
@@ -185,14 +186,18 @@ export function createDeviceHandler(options: Options) {
       if (command.type === 'routine.resume' && command.confirmBlocker !== undefined) {
         throw new DeviceError(403, 'command_refused', 'Un effet incertain se vérifie sur l’ordinateur avant de reprendre cette routine.');
       }
+      let checkedEngine: EngineKind | null | undefined;
       if (command.type === 'bot.configure') {
-        const catalog = await options.engine.catalog();
+        checkedEngine = command.engine === undefined ? options.store.botEngine(command.botId) ?? null : command.engine;
+        const target = choiceEngine(options.engine, checkedEngine);
+        if (!target) throw new DeviceError(422, 'choice_unavailable', 'Ce moteur n’est pas configuré sur ce serveur.');
+        const catalog = await target.catalog();
         if (catalog.state !== 'ready') throw new DeviceError(409, 'choice_unavailable', 'Le catalogue est indisponible.');
         const result = resolveChoice(catalog.models, command);
         if (!result.ok) throw new DeviceError(422, 'choice_unavailable', result.message);
       }
       options.devices.authenticate(token, space);
-      const result = options.store.dispatch(command, { activeWorkIds: options.worker.activeWorkIds });
+      const result = options.store.dispatch(command, { activeWorkIds: options.worker.activeWorkIds, ...(checkedEngine === undefined ? {} : { checkedEngine }) });
       if (result.ok) options.worker.sync();
       send(res, result.ok ? 200 : 409, { ...result, view: snapshot() }); return;
     }

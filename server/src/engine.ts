@@ -1,7 +1,8 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { z } from 'zod';
-import type { BotChoice, CatalogModel, EngineStatus, RunStage } from './protocol.js';
+import type { BotChoice, CatalogModel, EngineKind, EngineStatus, RunStage } from './protocol.js';
+import type { BilledRequest } from './usage-ledger.js';
 import { STANDARD_SPEED } from './protocol.js';
 import type { ComposedTurn } from './context.js';
 import type { Departure } from './admission.js';
@@ -73,8 +74,18 @@ export type RunInput = {
    * a refusal is the call's outcome and nothing is sent.
    */
   depart: () => Departure;
+  /**
+   * The permit of each further request of a turn on a provider's API, after a tool round: `round` counts from 1.
+   * Each request reserves its own slot on the provider's budget. A refusal ends the turn and the request is not sent.
+   * Absent, an API turn sends its first request only.
+   */
+  continueTurn?: (round: number) => Departure;
   /** Agent text received so far for one item of this thread and turn. The completed item replaces what the fragments built. */
   onText?: (text: AgentText) => void;
+  /** The engine frozen for this call. A router runs it there or refuses it; it never picks another. */
+  engine?: EngineKind;
+  /** Each request a provider accepted and may bill, with the token counts it reported. */
+  onBilled?: (request: BilledRequest) => void;
 };
 
 export type AgentText = { threadId: string; turnId: string; itemId: string; text: string; final: boolean };

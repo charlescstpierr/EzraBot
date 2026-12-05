@@ -4,7 +4,8 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { join } from 'node:path';
 import { resolveChoice } from './domain.js';
 import type { Engine } from './engine.js';
-import { CommandSchema, LIMITS, type DispatchOutcome, type RefusalCode } from './protocol.js';
+import { choiceEngine, isRouter } from './engine-pool.js';
+import { CommandSchema, ENGINE_KINDS, LIMITS, type DispatchOutcome, type EngineKind, type ProviderView, type ReadsView, type RefusalCode } from './protocol.js';
 import type { DownloadFile, Store } from './store.js';
 import type { Worker } from './worker.js';
 import { DeviceError, type Devices } from './devices.js';
@@ -31,6 +32,8 @@ export type HttpOptions = {
   actions?: ActionDesk;
   /** Serves `GET /api/stream`. Without it the page keeps polling `/api/view`. */
   live?: LiveHub;
+  /** The governed reads and services this server offers, for diagnostics. All off without it. */
+  reads?: ReadsView;
   longPollMs?: number;
   log?: (entry: { event: 'command'; type: string; ok: boolean; code?: RefusalCode | MemoryRefusalCode }) => void;
 };
@@ -73,6 +76,18 @@ class HttpRefusal extends Error {
 function send(res: ServerResponse, status: number, type: string, body: string | Buffer, extra: Record<string, string> = {}): void {
   res.writeHead(status, { ...SECURITY_HEADERS, 'content-type': type, ...extra });
   res.end(body);
+}
+
+const NO_READS: ReadsView = { mcp: false, webSearch: false, browser: false, composio: false };
+
+/** A plain engine is the Codex default of a server without routing. */
+function providersOf(engine: Engine): ProviderView[] {
+  if (isRouter(engine)) return engine.providers();
+  const status = engine.status();
+  return ENGINE_KINDS.map(kind => ({
+    engine: kind, configured: kind === 'codex', isDefault: kind === 'codex', state: kind === 'codex' ? status.state : null,
+    models: kind === 'codex' && status.state === 'ready' ? status.models.map(model => model.id) : [],
+  }));
 }
 
 function sendJson(res: ServerResponse, status: number, value: unknown): void {
@@ -152,14 +167,16 @@ export function createHttpServer(options: HttpOptions): Server {
   async function command(req: IncomingMessage, res: ServerResponse): Promise<void> {
     requireLocalPost(req);
     const input = await readJson(req);
+    let checkedEngine: EngineKind | null | undefined;
     if (input !== null && typeof input === 'object' && 'type' in input && input.type === 'bot.configure') {
-      const refusal = await configureRefusal(input);
-      if (refusal) {
-        sendJson(res, REFUSAL_STATUS[refusal.code] ?? 409, { ...refusal, view: appView() });
+      const checked = await checkConfigure(input);
+      if (!checked.ok) {
+        sendJson(res, REFUSAL_STATUS[checked.code] ?? 409, { ...checked, view: appView() });
         return;
       }
+      checkedEngine = checked.engine;
     }
-    const outcome = store.dispatch(input, { activeWorkIds: worker.activeWorkIds });
+    const outcome = store.dispatch(input, { activeWorkIds: worker.activeWorkIds, ...(checkedEngine === undefined ? {} : { checkedEngine }) });
     const parsed = CommandSchema.safeParse(input);
     options.log?.({ event: 'command', type: parsed.success ? parsed.data.type : 'unknown', ok: outcome.ok, ...(outcome.ok ? {} : { code: outcome.code }) });
     if (outcome.ok) {
@@ -170,19 +187,28 @@ export function createHttpServer(options: HttpOptions): Server {
     sendJson(res, REFUSAL_STATUS[outcome.code] ?? 409, { ...outcome, view: appView() });
   }
 
-  async function configureRefusal(input: object): Promise<Extract<DispatchOutcome, { ok: false }> | null> {
+  /** Checks the model against the catalog of the engine the character will have, and names that engine. */
+  async function checkConfigure(input: object): Promise<Extract<DispatchOutcome, { ok: false }> | { ok: true; engine: EngineKind | null }> {
     const model = 'model' in input ? input.model : undefined;
     const effort = 'effort' in input ? input.effort : undefined;
     const speed = 'speed' in input ? input.speed : undefined;
-    if ((model !== null && typeof model !== 'string') || (effort !== null && typeof effort !== 'string') || typeof speed !== 'string') {
+    const botId = 'botId' in input ? input.botId : undefined;
+    const pinned = 'engine' in input ? input.engine : undefined;
+    const known = pinned === undefined || pinned === null || ENGINE_KINDS.some(kind => kind === pinned);
+    if ((model !== null && typeof model !== 'string') || (effort !== null && typeof effort !== 'string') || typeof speed !== 'string' || typeof botId !== 'string' || !known) {
       return { ok: false, code: 'invalid_command', message: 'Cette commande est incomplète ou invalide.' };
     }
-    const status = await engine.catalog();
+    const kind = pinned === undefined ? store.botEngine(botId) ?? null : ENGINE_KINDS.find(candidate => candidate === pinned) ?? null;
+    const target = choiceEngine(engine, kind);
+    if (!target) {
+      return { ok: false, code: 'choice_unavailable', message: `Le moteur « ${kind} » n’est pas configuré sur ce serveur. Le réglage n’a pas été changé.` };
+    }
+    const status = await target.catalog();
     if (status.state !== 'ready') {
-      return { ok: false, code: 'choice_unavailable', message: 'Le catalogue de Codex est indisponible. Le réglage n’a pas été changé.' };
+      return { ok: false, code: 'choice_unavailable', message: 'Le catalogue de ce moteur est indisponible. Le réglage n’a pas été changé.' };
     }
     const resolution = resolveChoice(status.models, { model, effort, speed });
-    return resolution.ok ? null : { ok: false, code: 'choice_unavailable', message: resolution.message };
+    return resolution.ok ? { ok: true, engine: kind } : { ok: false, code: 'choice_unavailable', message: resolution.message };
   }
 
   async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
@@ -270,7 +296,7 @@ export function createHttpServer(options: HttpOptions): Server {
       const after = Number(afterValue);
       if (afterValue !== null && Number.isInteger(after)) await waitForChange(after, req);
       return sendJson(res, 200, { ...store.diagnostics(), engineState: engine.status().state,
-        activeWorkIds: [...worker.activeWorkIds] });
+        activeWorkIds: [...worker.activeWorkIds], providers: providersOf(engine), reads: options.reads ?? NO_READS });
     }
     if (path === '/api/catalog') {
       await engine.catalog();

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { UNDO_V19 } from './fixtures/undo-v19.js';
 import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { tmpdir } from 'node:os';
@@ -97,7 +98,7 @@ function rows(path: string, sql: string): Record<string, unknown>[] {
 }
 
 const claimFor = (workId: string, patch: Partial<Claim> = {}): Claim => ({
-  lane: 'chat', workId, attemptId: 'a_test', n: 1, botId: 'nova', threadBotId: 'nova', choice: { model: null, effort: null, speed: 'standard' },
+  lane: 'chat', workId, attemptId: 'a_test', n: 1, botId: 'nova', threadBotId: 'nova', choice: { model: null, effort: null, speed: 'standard' }, engine: 'codex',
   turn: { baseInstructions: '', input: '', outputSchema: {} as Claim['turn']['outputSchema'] }, toolGrants: [], readTools: ['web_search', 'browser_read'], purpose: { kind: 'request' }, ...patch,
 });
 
@@ -264,7 +265,7 @@ test('a version 17 database migrates its audit log to version 18, keeps every ro
   }
   const raw = new DatabaseSync(path);
   try {
-    raw.exec(`${MCP_AUDIT_MIGRATION} PRAGMA user_version = 17;`);
+    raw.exec(`${UNDO_V19} ${MCP_AUDIT_MIGRATION} PRAGMA user_version = 17;`);
     raw.prepare(`INSERT INTO tool_audit_log(id, proposal_id, execution_id, toolkit, tool_slug, action_class, decision, actor, rule_id, reason, created_at)
       VALUES ('ta_mcp_ancien', NULL, NULL, 'mcp:notes', 'list_notes', 'read', 'approved_rule', 'mcp-policy', NULL, 'Lecture MCP', '2026-12-01T00:00:00.000Z')`).run();
     assert.throws(() => raw.prepare(`INSERT INTO tool_audit_log(id, proposal_id, execution_id, toolkit, tool_slug, action_class, decision, actor, rule_id, reason, created_at)
@@ -288,7 +289,7 @@ test('a version 17 database migrates its audit log to version 18, keeps every ro
   }, READS_POLICY, path);
   const db = new DatabaseSync(path, { readOnly: true });
   try {
-    assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, 18);
+    assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, 19);
     assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
     assert.deepEqual(db.prepare(`SELECT name FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'tool_audit_log' ORDER BY name`).all().map(row => row.name),
       ['tool_audit_log_immutable', 'tool_audit_log_kept', 'tool_audit_log_new', 'tool_audit_log_source']);

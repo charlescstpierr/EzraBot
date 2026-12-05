@@ -12,6 +12,12 @@ export type RunStage = (typeof RUN_STAGES)[number];
 export const LANES = ['chat', 'doc'] as const;
 export type Lane = (typeof LANES)[number];
 
+/** Who answers a chat turn: a local CLI signed in by the person, or a provider's HTTP API with a server key. */
+export const ENGINE_KINDS = ['codex', 'claude', 'openai', 'anthropic', 'gemini'] as const;
+export type EngineKind = (typeof ENGINE_KINDS)[number];
+export const API_ENGINE_KINDS = ['openai', 'anthropic', 'gemini'] as const;
+export type ApiEngineKind = (typeof API_ENGINE_KINDS)[number];
+
 export const TASK_PLANS = ['solo', 'relay'] as const;
 export type TaskPlan = (typeof TASK_PLANS)[number];
 export const TASK_STEPS = ['draft', 'review', 'synthesis', 'revise'] as const;
@@ -242,6 +248,8 @@ export const CommandSchema = z.discriminatedUnion('type', [
     model: token.nullable(),
     effort: token.nullable(),
     speed: token,
+    /** Absent: the character keeps its engine. Null: the server default. A pinned engine is never replaced by another. */
+    engine: z.enum(ENGINE_KINDS).nullable().optional(),
   }),
   z.strictObject({ type: z.literal('memory.create'), requestId, botId: id, text: text(LIMITS.memoryChars) }),
   z.strictObject({
@@ -416,6 +424,8 @@ export type AttemptView = {
   state: 'running' | 'succeeded' | 'failed' | 'cancelled' | 'interrupted';
   stage: RunStage | null;
   requested: BotChoice;
+  /** The engine frozen when the call was claimed. Null for calls recorded before engines were chosen per character. */
+  engine: EngineKind | null;
   used: ResolvedChoice | null;
   threadId: string | null;
   turnId: string | null;
@@ -441,13 +451,36 @@ export const DiagnosticsSchema = z.strictObject({
     stage: z.enum(['starting','thinking','writing']).nullable(),
     threadId: z.string().nullable(), turnId: z.string().nullable(), errorCode: z.string().nullable(),
     requested: z.strictObject({model:z.string().nullable(),effort:z.string().nullable(),speed:z.string()}),
+    engine: z.enum(ENGINE_KINDS).nullable(),
     used: z.strictObject({model:z.string(),effort:z.string(),speed:z.string()}).nullable(),
     plan: ContextPlanSchema.nullable(),
     startedAt: z.string(), finishedAt: z.string().nullable(), usage: UsageSnapshotSchema.nullable(),
   })),
+  /** Every engine kind, configured or not. Never a key, a base URL or an account. */
+  providers: z.array(z.strictObject({
+    engine: z.enum(ENGINE_KINDS), configured: z.boolean(), isDefault: z.boolean(),
+    state: z.enum(['starting', 'ready', 'unavailable']).nullable(), models: z.array(z.string()),
+  })),
+  /** Today's admission counters, per budget. A call without a price is counted in `unpricedCalls`, never as zero spend. */
+  budgets: z.array(z.strictObject({
+    budget: z.string(), day: z.string(), capabilities: z.array(z.string()),
+    calls: count, callsPerDay: count, remaining: count, knownMicros: count, estimatedMicros: count, unpricedCalls: count,
+  })),
+  /** Today's billed requests, per provider. Tokens and costs a provider did not report are counted apart, never as zero. */
+  usageToday: z.strictObject({
+    day: z.string(), pricingVersion: z.string(),
+    providers: z.array(z.strictObject({
+      provider: z.enum(ENGINE_KINDS), requests: count, inputTokens: count, outputTokens: count, unknownUsageCount: count,
+      knownCostUsdMicros: count, unknownCostCount: count,
+    })),
+  }),
+  /** Which governed reads and services this server offers. */
+  reads: z.strictObject({ mcp: z.boolean(), webSearch: z.boolean(), browser: z.boolean(), composio: z.boolean() }),
 });
 export type DiagnosticsSnapshot = z.infer<typeof DiagnosticsSchema>;
-export type StoreDiagnostics = Omit<DiagnosticsSnapshot, 'engineState' | 'activeWorkIds'>;
+export type StoreDiagnostics = Omit<DiagnosticsSnapshot, 'engineState' | 'activeWorkIds' | 'providers' | 'reads'>;
+export type ProviderView = DiagnosticsSnapshot['providers'][number];
+export type ReadsView = DiagnosticsSnapshot['reads'];
 
 export type VersionView = {
   id: string;
@@ -648,6 +681,8 @@ export type BotView = {
   defaultShape: string;
   defaultColor: string;
   choice: BotChoice;
+  /** Null: the server's default engine. Otherwise the engine this character is pinned to; no other answers for it. */
+  engine: EngineKind | null;
   instructions: string;
   replyStyle: ReplyStyle;
   contextSize: ContextSize;
@@ -795,7 +830,7 @@ export type CatalogModel = {
 
 export type EngineStatus =
   | { state: 'starting' }
-  | { state: 'ready'; account: 'chatgpt'; models: CatalogModel[] }
+  | { state: 'ready'; account: 'chatgpt' | 'api'; models: CatalogModel[] }
   | { state: 'unavailable'; message: string };
 
 export type AppView = StoreView & { engine: EngineStatus };
