@@ -1,0 +1,251 @@
+// Real window check: boots the Electron application and the compiled server on synthetic data under
+// Xvfb, drives the renderer through the Chrome DevTools protocol, then proves nothing is left running.
+//
+//   xvfb-run -a node scripts/smoke-electron.mjs [--executable /opt/ezrabot/ezrabot] [--path /usr/bin:/bin]
+//
+// PATH defaults to /usr/bin:/bin and HOME to a temporary folder, so no real engine or login is used.
+//
+// Without --executable it runs the development build (node_modules electron + this folder).
+import { spawn } from 'node:child_process';
+import { mkdtempSync, readdirSync, readFileSync, readlinkSync, statSync } from 'node:fs';
+import { createServer } from 'node:net';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { createInterface } from 'node:readline';
+import { fileURLToPath } from 'node:url';
+import { createRequire } from 'node:module';
+import { chromium } from '@playwright/test';
+
+const here = dirname(dirname(fileURLToPath(import.meta.url)));
+const SCREENSHOT = '/tmp/ezrabot-desktop-smoke.png';
+const ERROR_SCREENSHOT = '/tmp/ezrabot-desktop-error.png';
+
+function option(name) {
+  const index = process.argv.indexOf(name);
+  return index === -1 ? null : process.argv[index + 1];
+}
+
+function check(condition, message) {
+  if (!condition) throw new Error(`ÉCHEC : ${message}`);
+  console.log(`ok - ${message}`);
+}
+
+function freePort() {
+  return new Promise((resolve, reject) => {
+    const probe = createServer();
+    probe.once('error', reject);
+    probe.listen(0, '127.0.0.1', () => {
+      const { port } = probe.address();
+      probe.close(() => resolve(port));
+    });
+  });
+}
+
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+/**
+ * Processes of this run: Electron and its helpers inherit EZRABOT_DESKTOP_DATA_DIR, the server tree
+ * inherits the EZRABOT_DESKTOP_SERVER marker that backend.ts sets.
+ */
+function census(dataDir) {
+  const needles = [`\0EZRABOT_DESKTOP_DATA_DIR=${dataDir}\0`, `\0EZRABOT_DESKTOP_SERVER=${join(dataDir, 'server')}\0`];
+  const found = [];
+  for (const name of readdirSync('/proc')) {
+    if (!/^\d+$/.test(name)) continue;
+    try {
+      const environ = `\0${readFileSync(`/proc/${name}/environ`, 'latin1')}`;
+      if (!needles.some(needle => environ.includes(needle))) continue;
+      const stat = readFileSync(`/proc/${name}/stat`, 'latin1');
+      if (stat[stat.lastIndexOf(')') + 2] !== 'Z') found.push(Number(name));
+    } catch {
+      continue;
+    }
+  }
+  return found;
+}
+
+/** The unpacked chrome-sandbox is not setuid root and this host restricts user namespaces. */
+function sandboxArgs(executable) {
+  try {
+    const helper = statSync(join(dirname(executable), 'chrome-sandbox'));
+    if (helper.uid === 0 && (helper.mode & 0o4000) !== 0) return [];
+  } catch {
+    // No helper: fall through.
+  }
+  return ['--no-sandbox'];
+}
+
+function launch({ executable, appArgs, env, cdpPort }) {
+  const args = [...appArgs, ...sandboxArgs(executable), '--ozone-platform=x11', `--remote-debugging-port=${cdpPort}`];
+  const child = spawn(executable, args, { env, stdio: ['ignore', 'pipe', 'pipe'] });
+  const events = [];
+  const waiters = [];
+  createInterface({ input: child.stdout }).on('line', line => {
+    let event;
+    try { event = JSON.parse(line); } catch { return; }
+    if (event.source !== 'desktop') return;
+    events.push(event);
+    for (const waiter of [...waiters]) if (waiter.name === event.event) waiter.resolve(event);
+  });
+  let stderr = '';
+  child.stderr.on('data', chunk => { stderr = (stderr + chunk).slice(-8000); });
+  const exited = new Promise(resolve => child.once('exit', (code, signal) => resolve({ code, signal })));
+  return {
+    child, cdpPort, events, exited, stderr: () => stderr,
+    waitFor(name, ms = 30_000) {
+      const seen = events.find(event => event.event === name);
+      if (seen) return Promise.resolve(seen);
+      return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error(`pas d’événement ${name} en ${ms} ms\n${stderr}`)), ms);
+        waiters.push({ name, resolve: event => { clearTimeout(timer); resolve(event); } });
+        void exited.then(outcome => { clearTimeout(timer); reject(new Error(`Electron sorti (${JSON.stringify(outcome)}) avant ${name}\n${stderr}`)); });
+      });
+    },
+  };
+}
+
+async function connect(cdpPort, origin) {
+  let browser;
+  for (let attempt = 0; attempt < 100 && !browser; attempt++) {
+    try {
+      browser = await chromium.connectOverCDP(`http://127.0.0.1:${cdpPort}`);
+    } catch {
+      await sleep(200);
+    }
+  }
+  if (!browser) throw new Error('DevTools injoignable');
+  const deadline = Date.now() + 30_000;
+  while (Date.now() < deadline) {
+    const page = browser.contexts().flatMap(context => context.pages()).find(p => origin === null || p.url().startsWith(origin));
+    if (page) return { browser, page };
+    await sleep(200);
+  }
+  throw new Error(`aucune page ${origin}`);
+}
+
+async function waitGone(dataDir, ms = 20_000) {
+  const deadline = Date.now() + ms;
+  while (census(dataDir).length > 0 && Date.now() < deadline) await sleep(100);
+  return census(dataDir);
+}
+
+export async function smoke({ executable, appArgs, path }) {
+  const dataDir = mkdtempSync(join(tmpdir(), 'ezrabot-desktop-smoke-'));
+  const home = join(dataDir, 'home');
+  const port = await freePort();
+  const origin = `http://127.0.0.1:${port}`;
+  const env = {
+    HOME: home, PATH: path, LANG: 'fr_CA.UTF-8', DISPLAY: process.env.DISPLAY ?? '', XAUTHORITY: process.env.XAUTHORITY ?? '',
+    EZRABOT_DESKTOP_DATA_DIR: dataDir, EZRABOT_DESKTOP_PORT: String(port),
+  };
+  console.log(`# exécutable ${executable}\n# données synthétiques ${dataDir}\n# PATH=${path}`);
+  check(Boolean(process.env.DISPLAY), `affichage Xvfb ${process.env.DISPLAY}`);
+
+  // 1. First launch: the window shows the React application served by the embedded server.
+  const first = launch({ executable, appArgs, env, cdpPort: await freePort() });
+  const ready = await first.waitFor('backend-ready');
+  check(ready.url === origin, `serveur prêt sur ${ready.url}`);
+  const serverExe = readlinkSync(`/proc/${ready.pid}/exe`);
+  check(serverExe === readlinkSync(`/proc/${first.child.pid}/exe`), `le serveur tourne sur le runtime Electron embarqué (${serverExe})`);
+  check(!readFileSync(`/proc/${ready.pid}/cmdline`, 'latin1').includes('/node\0'), 'aucun node externe dans la commande du serveur');
+  console.log(`# moteurs : ${JSON.stringify(first.events.find(e => e.event === 'engines' || e.event === 'engines-missing'))}`);
+
+  let { browser, page } = await connect(first.cdpPort, origin);
+  await page.waitForFunction(() => (document.getElementById('root')?.children.length ?? 0) > 0, null, { timeout: 30_000 });
+  await page.waitForTimeout(1500);
+  const rendered = await page.evaluate(() => ({ title: document.title, text: document.body.innerText.slice(0, 200), nodes: document.querySelectorAll('#root *').length }));
+  check(rendered.nodes > 20, `l’application React est rendue dans la fenêtre (${rendered.nodes} éléments, titre « ${rendered.title} »)`);
+
+  const surface = await page.evaluate(() => ({
+    require: typeof window.require, process: typeof window.process, module: typeof window.module, buffer: typeof window.Buffer,
+    desktop: JSON.stringify(window.ezrabotDesktop), frozen: Object.isFrozen(window.ezrabotDesktop),
+  }));
+  check(surface.require === 'undefined' && surface.process === 'undefined' && surface.module === 'undefined' && surface.buffer === 'undefined',
+    `aucune API Node dans le rendu (require=${surface.require}, process=${surface.process}, module=${surface.module}, Buffer=${surface.buffer})`);
+  check(surface.frozen && /^\{"version":"[^"]+","platform":"linux"\}$/.test(surface.desktop), `seul objet exposé : ezrabotDesktop ${surface.desktop}`);
+
+  for (const target of ['https://example.com/', 'file:///etc/passwd', 'http://localhost:1/', 'javascript:void(0)']) {
+    await page.evaluate(url => { window.location.href = url; }, target).catch(() => undefined);
+    await page.waitForTimeout(700);
+    check(page.url().startsWith(origin), `navigation vers ${target} refusée, la fenêtre reste sur ${origin}`);
+  }
+  const popups = await page.evaluate(() => ['about:blank', 'file:///etc/passwd', 'http://127.0.0.1:1/'].map(url => window.open(url) === null));
+  check(popups.every(Boolean), 'window.open ne crée aucune fenêtre (about:blank, file:, boucle locale)');
+  check(browser.contexts().flatMap(c => c.pages()).length === 1, 'une seule page dans l’application');
+
+  const sent = await page.evaluate(async () => {
+    const token = document.querySelector('meta[name="mino-csrf"]').content;
+    const view = await (await fetch('/api/view')).json();
+    const reply = await fetch('/api/commands', {
+      method: 'POST', headers: { 'content-type': 'application/json', 'x-mino-csrf': token },
+      body: JSON.stringify({ type: 'message.say', requestId: 'smoke-desktop-1', botId: view.activeBotId, text: 'Conversation synthétique du bureau', attachments: [] }),
+    });
+    return reply.status;
+  });
+  check(sent === 200, 'une conversation synthétique est envoyée depuis la fenêtre');
+  await page.waitForTimeout(800);
+  await page.screenshot({ path: SCREENSHOT });
+  check(statSync(SCREENSHOT).size > 5000, `capture ${SCREENSHOT}`);
+
+  // 2. A second launch hands over to the running window and starts no second server.
+  const second = launch({ executable, appArgs, env, cdpPort: await freePort() });
+  const secondExit = await Promise.race([second.exited, sleep(15_000).then(() => null)]);
+  check(secondExit?.code === 0 && second.events.some(e => e.event === 'second-instance'), 'le second lancement rend la main à la fenêtre existante');
+  const servers = census(dataDir).filter(pid => readFileSync(`/proc/${pid}/cmdline`, 'latin1').includes('server/dist/src/main.js'));
+  check(servers.length === 1 && servers[0] === ready.pid, `un seul serveur (${servers.join(', ')})`);
+
+  // 3. Closing the window stops the server and every Electron process.
+  await page.evaluate(() => { setTimeout(() => window.close(), 0); });
+  await browser.close();
+  const firstExit = await Promise.race([first.exited, sleep(30_000).then(() => null)]);
+  check(firstExit?.code === 0, `fermeture de la fenêtre : sortie ${JSON.stringify(firstExit)}`);
+  check(first.events.some(e => e.event === 'backend-stopped' && e.clean === true), 'le serveur a confirmé son arrêt ordonné');
+  let left = await waitGone(dataDir);
+  check(left.length === 0, `aucun processus restant après fermeture (${left.join(', ') || 'aucun'})`);
+
+  // 4. Relaunch: the conversation is still there. An occupied port shows the error page, Retry recovers.
+  const holder = createServer();
+  await new Promise(resolve => holder.listen(port, '127.0.0.1', resolve));
+  const third = launch({ executable, appArgs, env, cdpPort: await freePort() });
+  const failed = await third.waitFor('backend-failed');
+  check(failed.code === 'port_busy', 'port occupé : échec lisible signalé');
+  ({ browser, page } = await connect(third.cdpPort, 'data:'));
+  await page.waitForFunction(() => document.body.innerText.includes('Réessayer'), null, { timeout: 10_000 });
+  const errorText = await page.evaluate(() => document.body.innerText);
+  check(errorText.includes(`Le port ${port} est déjà utilisé`), 'page d’erreur en français avec la cause');
+  await page.screenshot({ path: ERROR_SCREENSHOT });
+  await new Promise(resolve => holder.close(resolve));
+  await page.click('a[href="ezrabot:retry"]');
+  await third.waitFor('backend-ready');
+  const appPage = await (async () => {
+    const deadline = Date.now() + 20_000;
+    while (Date.now() < deadline) {
+      const found = browser.contexts().flatMap(c => c.pages()).find(p => p.url().startsWith(origin));
+      if (found) return found;
+      await sleep(200);
+    }
+    return null;
+  })();
+  check(appPage !== null, 'Réessayer relance le serveur et charge l’application');
+  const kept = await appPage.evaluate(async () => (await (await fetch('/api/view')).json()).messages.some(m => m.text === 'Conversation synthétique du bureau'));
+  check(kept, 'la conversation synthétique a survécu à la fermeture et à la relance');
+  await browser.close();
+
+  // 5. SIGTERM (session logout, systemd) quits without asking and still stops everything.
+  third.child.kill('SIGTERM');
+  const thirdExit = await Promise.race([third.exited, sleep(30_000).then(() => null)]);
+  check(thirdExit?.code === 0, `SIGTERM : sortie ${JSON.stringify(thirdExit)}`);
+  left = await waitGone(dataDir);
+  check(left.length === 0, `aucun processus restant après SIGTERM (${left.join(', ') || 'aucun'})`);
+  console.log('# smoke OK');
+}
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  const require = createRequire(import.meta.url);
+  const executable = option('--executable') ?? require(join(here, 'node_modules/electron'));
+  const appArgs = option('--executable') ? [] : [here];
+  smoke({ executable, appArgs, path: option('--path') ?? '/usr/bin:/bin' }).catch(error => {
+    console.error(error);
+    process.exit(1);
+  });
+}

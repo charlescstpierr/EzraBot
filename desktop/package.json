@@ -1,0 +1,24 @@
+{
+  "name": "ezrabot-desktop",
+  "productName": "EzraBot",
+  "version": "0.1.0",
+  "private": true,
+  "description": "EzraBot dans sa propre fenêtre sur Ubuntu : Electron et le serveur local existant.",
+  "license": "MIT",
+  "type": "commonjs",
+  "main": "dist/src/main.js",
+  "scripts": {
+    "build": "tsc -p tsconfig.json && node scripts/make-icon.mjs",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "npm run build && node --test --test-concurrency=1 --test-timeout=120000 'dist/test/*.test.js'",
+    "start": "npm run build && electron .",
+    "smoke": "npm run build && xvfb-run -a node scripts/smoke-electron.mjs",
+    "package:deb": "npm run build && node scripts/build-deb.mjs",
+    "verify:deb": "xvfb-run -a node scripts/verify-deb.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.2",
+    "electron": "45.3.2",
+    "typescript": "5.9.3"
+  }
+}
