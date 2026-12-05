@@ -1,0 +1,99 @@
+import { accessSync, constants, statSync } from 'node:fs';
+import { delimiter, isAbsolute, join, resolve } from 'node:path';
+
+export const DEFAULT_PORT = 4318;
+
+export class DesktopConfigError extends Error {}
+
+/**
+ * Where the application keeps its data. `MINO_DATA_DIR` is ignored on purpose: a development shell
+ * can export it towards a personal database that the desktop application must never open.
+ */
+export function dataRoot(session: NodeJS.ProcessEnv, home: string): string {
+  const explicit = session.EZRABOT_DESKTOP_DATA_DIR;
+  if (explicit) {
+    if (!isAbsolute(explicit)) throw new DesktopConfigError('EZRABOT_DESKTOP_DATA_DIR doit être un chemin absolu.');
+    return resolve(explicit);
+  }
+  const xdg = session.XDG_DATA_HOME;
+  return join(xdg && isAbsolute(xdg) ? xdg : join(home, '.local/share'), 'ezrabot');
+}
+
+export type DataLayout = { root: string; server: string; profile: string };
+
+export function dataLayout(root: string): DataLayout {
+  return { root, server: join(root, 'server'), profile: join(root, 'profile') };
+}
+
+export function desktopPort(session: NodeJS.ProcessEnv): number {
+  const raw = session.EZRABOT_DESKTOP_PORT;
+  if (raw === undefined || raw === '') return DEFAULT_PORT;
+  const port = Number(raw);
+  if (!/^\d+$/.test(raw) || port < 1024 || port > 65535) throw new DesktopConfigError('EZRABOT_DESKTOP_PORT doit être un numéro de port entre 1024 et 65535.');
+  return port;
+}
+
+/** A menu launch often gets a shorter PATH than a terminal: the usual user install folders are searched too. */
+export function searchDirs(session: NodeJS.ProcessEnv, home: string): string[] {
+  const fromPath = (session.PATH ?? '').split(delimiter).filter(dir => isAbsolute(dir));
+  const user = ['.local/bin', 'bin', '.npm-global/bin', '.bun/bin', '.volta/bin'].map(dir => join(home, dir));
+  return [...new Set([...fromPath, ...user, '/usr/local/bin', '/usr/bin'])];
+}
+
+export function findExecutable(name: string, dirs: readonly string[]): string | null {
+  for (const dir of dirs) {
+    const candidate = join(dir, name);
+    try {
+      if (!statSync(candidate).isFile()) continue;
+      accessSync(candidate, constants.X_OK);
+      return candidate;
+    } catch {
+      continue;
+    }
+  }
+  return null;
+}
+
+export type Engines = { codex: string | null; claude: string | null };
+
+export function findEngines(session: NodeJS.ProcessEnv, home: string): Engines {
+  const dirs = searchDirs(session, home);
+  return { codex: findExecutable('codex', dirs), claude: findExecutable('claude', dirs) };
+}
+
+export function enginesNotice(engines: Engines): string | null {
+  if (engines.codex || engines.claude) return null;
+  return 'Ni Codex ni Claude n’a été trouvé. EzraBot s’ouvre, mais les bots ne peuvent pas répondre. '
+    + 'Installez la commande « codex » (ou « claude ») et connectez-vous, puis relancez EzraBot.';
+}
+
+/**
+ * The server environment is built from a short list, never copied whole: a desktop session can carry
+ * provider keys, budgets, a phone or an event setting meant for the command-line server.
+ */
+const SESSION = new Set([
+  'HOME', 'USER', 'LOGNAME', 'SHELL', 'LANG', 'LANGUAGE', 'TZ',
+  'XDG_RUNTIME_DIR', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_CACHE_HOME', 'XDG_STATE_HOME', 'TMPDIR',
+  'HTTPS_PROXY', 'HTTP_PROXY', 'NO_PROXY', 'https_proxy', 'http_proxy', 'no_proxy',
+  'SSL_CERT_FILE', 'SSL_CERT_DIR', 'CODEX_HOME', 'CLAUDE_CONFIG_DIR',
+]);
+
+export type ServerLaunch = { dataDir: string; port: number; engines: Engines; searchPath: readonly string[] };
+
+export function serverEnvironment(session: NodeJS.ProcessEnv, launch: ServerLaunch): Record<string, string> {
+  const env: Record<string, string> = {};
+  for (const [name, value] of Object.entries(session)) {
+    if (value !== undefined && (SESSION.has(name) || name.startsWith('LC_'))) env[name] = value;
+  }
+  const { codex, claude } = launch.engines;
+  return {
+    ...env,
+    PATH: launch.searchPath.join(delimiter),
+    ELECTRON_RUN_AS_NODE: '1',
+    MINO_PORT: String(launch.port),
+    MINO_DATA_DIR: launch.dataDir,
+    ...(codex ? { MINO_CODEX_BIN: codex } : {}),
+    ...(claude ? { MINO_CLAUDE_BIN: claude } : {}),
+    ...(!codex && claude ? { MINO_CHAT_ENGINE: 'claude' } : {}),
+  };
+}
