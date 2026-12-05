@@ -194,6 +194,11 @@ export type Admission = {
    */
   reconcileMissions(evidence: (attemptId: string) => Evidence | null): { released: number; settled: number; unknown: number };
   usage(): BudgetUsage[];
+  /**
+   * Calls asked by this source kind whose permit was used after `since`, ended, failed or unknown alike: the departures
+   * a rolling ceiling such as the check-ins' counts. `first`: the earliest of them.
+   */
+  departedSince(source: SourceKind, since: string): { calls: number; first: string | null };
 };
 
 const revisionOf = (target: Target): string | null => (target.kind === 'chat' ? null : target.revision);
@@ -308,6 +313,11 @@ export function createAdmission(kit: Pick<LedgerKit, 'get' | 'all' | 'run' | 'tr
         }
         return counts;
       });
+    },
+    departedSince(source, since) {
+      const row = get(`SELECT COUNT(*) AS n, MIN(started_at) AS first FROM reservations
+        WHERE source_kind = ? AND state IN ('started','settled','unknown') AND started_at > ?`, source, since) ?? {};
+      return { calls: int(row, 'n'), first: strOrNull(row, 'first') };
     },
     usage() {
       const day = dayOf(now());

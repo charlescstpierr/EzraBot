@@ -3,6 +3,7 @@ import type { Missions } from './missions.js';
 import type { MissionStatus } from './agent-protocol.js';
 import {
   ROUTINE_LIMITS,
+  RoutineRepeatSchema,
   ROUTINE_SKIP_REASONS,
   ROUTINE_STATES,
   type CommandOf,
@@ -10,20 +11,25 @@ import {
   type RefusalCode,
   type RoutineBlockerView,
   type RoutineDecisionView,
+  type RoutineRepeat,
   type RoutineSkipReason,
   type RoutineView,
 } from './protocol.js';
 import {
   addDays,
+  cronRealGap,
   localDateAt,
   nextSlot,
   parseClockTime,
+  parseCron,
   parseLocalDate,
   parseZone,
   upcoming,
+  type Repeat,
   type Schedule,
   type Slot,
   type Weekday,
+  type Zone,
 } from './routine-calendar.js';
 import { int, oneOf, oneOfOrNull, str, strOrNull, type Row } from './sql-rows.js';
 import type { LedgerKit } from './tool-ledger.js';
@@ -99,6 +105,11 @@ CREATE TABLE routine_acks(
 ) STRICT;
 `;
 
+/** A revision may repeat by interval or cron. NULL: once a day, as every earlier revision. */
+export const ROUTINE_REPEAT_MIGRATION = `
+ALTER TABLE routine_revisions ADD COLUMN repeat TEXT CHECK(repeat IS NULL OR json_valid(repeat));
+`;
+
 /** The rows erased with a bot, children first. */
 export const ROUTINE_PURGE_ORDER = [
   ['routine_acks', `routine_id || ':' || blocker`],
@@ -109,10 +120,13 @@ export const ROUTINE_PURGE_ORDER = [
 
 type RoutineCommand = CommandOf<'routine.create' | 'routine.update' | 'routine.activate' | 'routine.pause' | 'routine.resume' | 'routine.delete'>;
 type Fields = Omit<CommandOf<'routine.create'>, 'type' | 'requestId' | 'botId'>;
-type Revision = Schedule & { n: number; text: string; cap: number };
+type Revision = Schedule & { n: number; text: string; cap: number; spec: RoutineRepeat | null };
 
 const OPEN_MISSIONS: readonly MissionStatus[] = ['queued', 'running', 'stopping', 'review', 'outdated', 'waiting'];
-export type MissionOrigin = { missionId: string; originMessageId: string; status: MissionStatus; interruptions: readonly string[] };
+export type MissionOrigin = {
+  missionId: string; originMessageId: string; status: MissionStatus; interruptions: readonly string[];
+  goalRev: number; latestAttemptId: string | null; updatedAt: string;
+};
 
 export function missionOrigins(registry: Pick<Missions, 'view' | 'detail'>): MissionOrigin[] {
   return registry.view().missions.flatMap(m => {
@@ -121,18 +135,20 @@ export function missionOrigins(registry: Pick<Missions, 'view' | 'detail'>): Mis
     const seen = new Set<string>();
     const interruptions = new Set<string>();
     let uncertain = false;
+    let latestAttemptId: string | null = null;
     while (pending.length) {
       const id = pending.pop();
       if (id === undefined || seen.has(id)) continue;
       seen.add(id);
       const detail = registry.detail(id);
       if (!detail) continue;
+      if (id === m.id) latestAttemptId = detail.attempts.at(-1)?.id ?? null;
       for (const attempt of detail.attempts) if (attempt.state === 'interrupted') interruptions.add(attempt.id);
       uncertain ||= detail.status === 'interrupted' || detail.attempts.at(-1)?.state === 'interrupted';
       pending.push(...detail.children.map(child => child.id));
     }
     const status = uncertain && OPEN_MISSIONS.includes(m.status) ? 'interrupted' : m.status;
-    return [{ missionId: m.id, originMessageId: m.originMessageId, status, interruptions: [...interruptions].sort() }];
+    return [{ missionId: m.id, originMessageId: m.originMessageId, status, interruptions: [...interruptions].sort(), goalRev: m.goalRev, latestAttemptId, updatedAt: m.updatedAt }];
   });
 }
 
@@ -160,6 +176,22 @@ const later = (a: string, b: string) => (Date.parse(a) >= Date.parse(b) ? a : b)
 export function createRoutines(kit: Pick<LedgerKit, 'get' | 'all' | 'run' | 'transaction' | 'now' | 'newId'>, deps: RoutineDeps): Routines {
   const { get, all, run, transaction, now, newId } = kit;
 
+  /**
+   * The calendar of an interval or a cron. The schema bounds an interval. A command's cron is checked here against the
+   * floor between two slots, in real minutes in its zone, over every day this revision may reach; a stored one is not.
+   */
+  function repeatOf(spec: RoutineRepeat | undefined, origin: string, zone: Zone | null = null): Repeat | undefined {
+    if (spec === undefined) return undefined;
+    if (spec.kind === 'interval') return { kind: 'interval', everyMinutes: spec.everyMinutes, origin: Date.parse(origin) };
+    const parsed = parseCron(spec.expression);
+    if (!parsed.ok) return deps.refuse('invalid_command', parsed.message);
+    const gap = zone === null ? ROUTINE_LIMITS.cooldownMinutes : Math.floor(cronRealGap(parsed.cron, zone, Date.parse(origin), ROUTINE_LIMITS.horizonDays + 2));
+    if (gap < ROUTINE_LIMITS.cooldownMinutes) {
+      deps.refuse('invalid_command', `Cette expression cron place deux demandes à ${gap} minutes d’écart. Une routine attend au moins ${ROUTINE_LIMITS.cooldownMinutes} minutes entre deux demandes.`);
+    }
+    return { kind: 'cron', cron: parsed.cron };
+  }
+
   function schedule(fields: Fields, at: string): Omit<Revision, 'n'> {
     const zone = parseZone(fields.zone);
     if (!zone) deps.refuse('invalid_command', `« ${fields.zone} » n’est pas un fuseau horaire nommé. Choisissez une zone comme America/Toronto, ou UTC. Un décalage fixe n’est pas accepté.`);
@@ -170,7 +202,8 @@ export function createRoutines(kit: Pick<LedgerKit, 'get' | 'all' | 'run' | 'tra
     const today = localDateAt(Date.parse(at), zone);
     if (endsOn < today) deps.refuse('invalid_command', `La date de fin est passée dans ce fuseau : nous sommes le ${today}.`);
     if (endsOn > addDays(today, ROUTINE_LIMITS.horizonDays)) deps.refuse('invalid_command', `La date de fin doit tomber au plus ${ROUTINE_LIMITS.horizonDays} jours après aujourd’hui.`);
-    return { zone, time, weekdays, endsOn, text: fields.text, cap: fields.cap };
+    const repeat = repeatOf(fields.repeat, at, zone);
+    return { zone, time, weekdays, endsOn, text: fields.text, cap: fields.cap, spec: fields.repeat ?? null, ...(repeat ? { repeat } : {}) };
   }
 
   const routineRow = (routineId: string): Row => get('SELECT * FROM routines WHERE id = ?', routineId) ?? deps.refuse('not_found', 'Cette routine n’existe pas ou a été supprimée.');
@@ -183,12 +216,19 @@ export function createRoutines(kit: Pick<LedgerKit, 'get' | 'all' | 'run' | 'tra
     const endsOn = parseLocalDate(str(row, 'ends_on'));
     const days: unknown = JSON.parse(str(row, 'weekdays'));
     if (!zone || !time || !endsOn || !Array.isArray(days)) throw new Error('Révision de routine illisible');
-    return { n, text: str(row, 'text'), zone, time, endsOn, cap: int(row, 'cap'), weekdays: days.filter((day): day is Weekday => typeof day === 'number' && isWeekday(day)) };
+    const stored = strOrNull(row, 'repeat');
+    const spec = stored === null ? null : RoutineRepeatSchema.parse(JSON.parse(stored));
+    const repeat = spec === null ? undefined : repeatOf(spec, str(row, 'created_at'));
+    return {
+      n, text: str(row, 'text'), zone, time, endsOn, cap: int(row, 'cap'), spec, ...(repeat ? { repeat } : {}),
+      weekdays: days.filter((day): day is Weekday => typeof day === 'number' && isWeekday(day)),
+    };
   }
   const currentRevision = (row: Row) => revisionOf(str(row, 'id'), int(row, 'revision'));
   const insertRevision = (routineId: string, n: number, revision: Omit<Revision, 'n'>, at: string) =>
-    run(`INSERT INTO routine_revisions(routine_id, n, text, zone, time, weekdays, ends_on, cap, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      routineId, n, revision.text, revision.zone, revision.time, JSON.stringify(revision.weekdays), revision.endsOn, revision.cap, at);
+    run(`INSERT INTO routine_revisions(routine_id, n, text, zone, time, weekdays, ends_on, cap, created_at, repeat) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      routineId, n, revision.text, revision.zone, revision.time, JSON.stringify(revision.weekdays), revision.endsOn, revision.cap, at,
+      revision.spec === null ? null : JSON.stringify(revision.spec));
   const result = (routineId: string): CommandResult => {
     const row = routineRow(routineId);
     return { kind: 'routine', routineId, revision: int(row, 'revision'), state: stateOf(row) };
@@ -227,7 +267,8 @@ export function createRoutines(kit: Pick<LedgerKit, 'get' | 'all' | 'run' | 'tra
         if (stateOf(row) !== 'inactive') deps.refuse('invalid_transition', 'Cette routine a déjà été activée.');
         requireRevision(row, command.expectedRevision);
         const revision = currentRevision(row);
-        schedule({ ...revision, weekdays: [...revision.weekdays] }, at);
+        const { repeat: _repeat, spec, ...fields } = revision;
+        schedule({ ...fields, weekdays: [...revision.weekdays], ...(spec ? { repeat: spec } : {}) }, at);
         if (!nextSlot(revision, Date.parse(at))) deps.refuse('invalid_transition', 'Aucun créneau ne reste avant la date de fin.');
         run(`UPDATE routines SET state = 'active', anchor = ?, updated_at = ? WHERE id = ?`, at, at, command.routineId);
         return result(command.routineId);
@@ -320,6 +361,20 @@ export function createRoutines(kit: Pick<LedgerKit, 'get' | 'all' | 'run' | 'tra
     outcome.kind === 'skipped' ? outcome.blocker ?? null : null, outcome.kind === 'admitted' ? outcome.messageId : null);
   }
 
+  /**
+   * Sixty minutes between two admissions. A daily routine counts them from the last real admission, as it always did.
+   * A repeat counts from the last admitted slot, so a tick a few minutes late never pushes the next slot out.
+   */
+  function tooSoon(row: Row, revision: Revision, slot: Extract<Slot, { kind: 'due' }>, moment: number): boolean {
+    const floor = ROUTINE_LIMITS.cooldownMinutes * MINUTE;
+    if (revision.repeat === undefined) {
+      const last = strOrNull(row, 'last_admitted_at');
+      return last !== null && moment - Date.parse(last) < floor;
+    }
+    const last = strOrNull(get(`SELECT MAX(slot_at) AS at FROM routine_occurrences WHERE routine_id = ? AND outcome = 'admitted'`, str(row, 'id')) ?? {}, 'at');
+    return last !== null && Math.abs(slot.at - Date.parse(last)) < floor;
+  }
+
   /** One routine, in one transaction: at most one decision and at most one admission. */
   function step(routineId: string, at: string, since: number): { admitted: boolean; changed: boolean } {
     return transaction(() => {
@@ -348,8 +403,7 @@ export function createRoutines(kit: Pick<LedgerKit, 'get' | 'all' | 'run' | 'tra
           return { admitted: false, changed: true };
         }
         setAnchor(new Date(slot.at).toISOString());
-        const last = strOrNull(row, 'last_admitted_at');
-        if (last !== null && moment - Date.parse(last) < ROUTINE_LIMITS.cooldownMinutes * MINUTE) {
+        if (tooSoon(row, revision, slot, moment)) {
           decide(row, slot, at, { kind: 'skipped', reason: 'cooldown' });
           return { admitted: false, changed: true };
         }
@@ -387,7 +441,8 @@ export function createRoutines(kit: Pick<LedgerKit, 'get' | 'all' | 'run' | 'tra
   }
 
   function decisionView(row: Row): RoutineDecisionView {
-    const base = { date: str(row, 'local_date'), revision: int(row, 'revision'), slotAt: str(row, 'slot_at'), offsetMinutes: int(row, 'offset_minutes'), decidedAt: str(row, 'decided_at') };
+    const key = str(row, 'local_date');
+    const base = { ...(key.length > 10 ? { key } : {}), date: key.slice(0, 10), revision: int(row, 'revision'), slotAt: str(row, 'slot_at'), offsetMinutes: int(row, 'offset_minutes'), decidedAt: str(row, 'decided_at') };
     const outcome = oneOf(row, 'outcome', ['admitted', 'skipped', 'refused'] as const);
     if (outcome === 'admitted') {
       const messageId = str(row, 'message_id');
@@ -411,16 +466,17 @@ export function createRoutines(kit: Pick<LedgerKit, 'get' | 'all' | 'run' | 'tra
       const after = Date.parse(anchor === null ? at : later(anchor, at));
       const ahead = [...decided].filter(date => date >= localDateAt(after, revision.zone)).length;
       const slots = remaining > 0 ? upcoming(revision, after, remaining + ahead).filter(slot => !decided.has(slot.date)).slice(0, remaining) : [];
+      const named = (key: string) => (key.length > 10 ? { key, date: key.slice(0, 10) } : { date: key });
       const last = get('SELECT * FROM routine_occurrences WHERE routine_id = ? ORDER BY decided_at DESC, rowid DESC LIMIT 1', id);
       return {
-        id, botId: str(row, 'bot_id'), revision: revision.n, text: revision.text, time: revision.time, weekdays: [...revision.weekdays],
+        id, botId: str(row, 'bot_id'), revision: revision.n, text: revision.text, time: revision.time, weekdays: [...revision.weekdays], ...(revision.spec ? { repeat: revision.spec } : {}),
         zone: revision.zone, endsOn: revision.endsOn, cap: revision.cap, admitted: int(row, 'admitted'), state,
         endedBecause: oneOfOrNull(row, 'ended_because', ['cap', 'end_date'] as const),
         heldOn: heldOn === null ? null : blockers(id).find(blocker => blocker.key === heldOn)
           ?? { key: heldOn, state: 'uncertain', kind: heldOn.startsWith('action:') ? 'action' : heldOn.startsWith('mission:') ? 'mission' : 'call', workId: null, label: 'Un effet précédent reste incertain.' },
         upcoming: slots.map(slot => slot.kind === 'due'
-          ? { kind: 'due', date: slot.date, at: new Date(slot.at).toISOString(), offsetMinutes: slot.offsetMinutes, repeated: slot.repeated }
-          : { kind: 'missing', date: slot.date }),
+          ? { kind: 'due', ...named(slot.date), at: new Date(slot.at).toISOString(), offsetMinutes: slot.offsetMinutes, repeated: slot.repeated }
+          : { kind: 'missing', ...named(slot.date) }),
         last: last ? decisionView(last) : null,
         createdAt: str(row, 'created_at'), updatedAt: str(row, 'updated_at'),
       };

@@ -90,7 +90,8 @@ import { USAGE_LEDGER_MIGRATION, USAGE_PURGE_ORDER, createUsageLedger, type Bill
 import { AdmitSchema, ORIGIN_KINDS, occurrenceOf, type AdmissionPolicy, type AutomaticOrigin, type Origin } from './admission-protocol.js';
 import { createMemoryLedger, type Candidate, type MemoryLedger, type RecallOutcome, type RecallPlan } from './memory-ledger.js';
 import { MEMORY_MIGRATION, MEMORY_PURGE_ORDER } from './memory-schema.js';
-import { ROUTINE_MIGRATION, ROUTINE_PURGE_ORDER, createRoutines, type MissionOrigin } from './routines.js';
+import { ROUTINE_MIGRATION, ROUTINE_PURGE_ORDER, ROUTINE_REPEAT_MIGRATION, createRoutines, type MissionOrigin } from './routines.js';
+import { CHECKIN_MIGRATION, createCheckins } from './checkins.js';
 import { EVENT_MIGRATION, EVENT_ROTATION_MIGRATION, createEvents, type ReceiveOutcome } from './events.js';
 import type { VerifiedDelivery } from './event-ingress.js';
 
@@ -148,6 +149,8 @@ export type Store = {
    * `since`: when this server started. Returns how many requests were admitted.
    */
   tickRoutines(since: string): number;
+  /** Decides Mino's check-in when one is due, at most once per call. True when a check-in request was admitted. */
+  tickCheckins(): boolean;
   dispatch(input: unknown, context?: DispatchContext): DispatchOutcome;
   /**
    * Creates the work an automatic origin asks for. The same occurrence with the same content returns the first work;
@@ -798,6 +801,7 @@ CREATE TRIGGER works_admitted BEFORE INSERT ON works
   { rebuild: true, sql: BUILTIN_AUDIT_MIGRATION },
   { sql: USAGE_LEDGER_MIGRATION },
   { sql: THREADS_MIGRATION },
+  { sql: ROUTINE_REPEAT_MIGRATION + CHECKIN_MIGRATION },
 ];
 const SQLITE_COMPANIONS = ['', '-wal', '-shm', '-journal'] as const;
 export const managedBackupPaths = (path: string): string[] =>
@@ -1071,15 +1075,38 @@ export function openStore(options: StoreOptions): Store {
     },
     transport: options.events?.transport ?? null,
   });
+  const checkins = createCheckins(kit, {
+    admit: ({ text, windowKey }) => admitNested({ botId: MINO_ID, text, attachments: [], origin: { kind: 'checkin', windowKey } }),
+    refuse,
+    missions: () => options.missions?.() ?? [],
+    allowed: messageId => memory.requestAllowed(messageId),
+    retired: workId => memory.workRetired(workId),
+    budget() {
+      const mino = get('SELECT engine FROM bots WHERE id = ? AND deleted_at IS NULL', MINO_ID);
+      if (!mino) return null;
+      const capability = chatCapability(oneOfOrNull(mino, 'engine', ENGINE_KINDS) ?? engines.default);
+      const declared = policy.capabilities[capability];
+      const ceiling = declared ? policy.budgets[declared.budget] : undefined;
+      if (!declared || !ceiling) return null;
+      const used = admission.usage().find(entry => entry.budget === declared.budget)?.calls ?? 0;
+      return { capability, budget: declared.budget, callsPerDay: ceiling.callsPerDay, used };
+    },
+    departures: since => admission.departedSince('checkin', since),
+    choice() {
+      const bot = get('SELECT model, effort, speed FROM bots WHERE id = ? AND deleted_at IS NULL', MINO_ID);
+      return bot ? { model: strOrNull(bot, 'model'), effort: strOrNull(bot, 'effort'), speed: str(bot, 'speed') } : null;
+    },
+  });
   const requestOf = (attemptId: string): string | null => {
     const row = get('SELECT w.request_message_id FROM attempts a JOIN works w ON w.id = a.work_id WHERE a.id = ?', attemptId);
     return row ? str(row, 'request_message_id') : null;
   };
-  /** Why this attempt may no longer leave or publish, from the memory ledger first, then from its event subscription. */
-  const holdOf = (attemptId: string): 'memory_changed' | 'source_moved' | null => {
+  /** Why this attempt may no longer leave or publish: its memory sources, its event subscription, then its check-in. */
+  const holdOf = (attemptId: string): 'memory_changed' | 'source_moved' | 'checkin_moved' | null => {
     if (!memory.holds(attemptId).ok) return 'memory_changed';
     const request = requestOf(attemptId);
-    return request !== null && !events.holdsRequest(request).ok ? 'source_moved' : null;
+    if (request !== null && !events.holdsRequest(request).ok) return 'source_moved';
+    return checkins.holds(attemptId).ok ? null : 'checkin_moved';
   };
   const HONCHO_OWNS_MEMORY = 'Ce personnage utilise la mémoire Honcho. Ses déclarations se gèrent sur l’ordinateur, dans sa page. Rien n’a été enregistré.';
 
@@ -1122,6 +1149,7 @@ export function openStore(options: StoreOptions): Store {
     botPresent: get('SELECT id FROM bots WHERE id = ? AND deleted_at IS NULL', str(work, 'bot_id')) !== undefined,
     hasExecution: tools.hasLiveExecution(str(work, 'id')),
     state: workState(work),
+    checkin: checkins.isCheckin(str(work, 'request_message_id')),
   });
   function lastFactOf(workId: string): import('./protocol.js').WorkFact {
     const execution = get(`SELECT e.* FROM tool_executions e JOIN tool_proposals p ON p.id=e.proposal_id
@@ -1536,6 +1564,10 @@ export function openStore(options: StoreOptions): Store {
       case 'routine.resume':
       case 'routine.delete':
         return routines.apply(command);
+      case 'checkin.activate':
+      case 'checkin.pause':
+      case 'checkin.resume':
+        return checkins.apply(command);
       case 'subscription.create':
       case 'subscription.update':
       case 'subscription.activate':
@@ -1653,6 +1685,7 @@ export function openStore(options: StoreOptions): Store {
     const parsed = AdmitSchema.safeParse(input);
     if (!parsed.success) return { ok: false, code: 'invalid_command', message: 'Cette demande automatique est incomplète ou invalide.' };
     if (parsed.data.origin.kind === 'event') return { ok: false, code: 'invalid_command', message: 'Un événement entre seulement par sa réception signée, avec son reçu. Rien n’a été créé.' };
+    if (parsed.data.origin.kind === 'checkin') return { ok: false, code: 'invalid_command', message: 'Un bilan entre seulement par la décision enregistrée de Mino. Rien n’a été créé.' };
     try {
       const admitted = transaction(() => admitWork({ ...parsed.data, attachments: [] }));
       if (!admitted.duplicate) changed();
@@ -1747,6 +1780,7 @@ export function openStore(options: StoreOptions): Store {
     usageLedger.markPurge(targetsOf('attempts'));
     routines.markPurge(botId);
     events.markPurge(botId, targetsOf('messages'));
+    checkins.markPurge(botId, { messages: targetsOf('messages'), works: targetsOf('works') });
     const erasedWorkIds = all(`${targetsOf('works')} ORDER BY id`).map(row => str(row, 'id'));
 
     run(`UPDATE commands SET fingerprint = '',
@@ -2006,7 +2040,9 @@ export function openStore(options: StoreOptions): Store {
   function startAttempt(lane: Lane, prepared: Prepared, frozen: {
     step: TaskStep; taskRevision: number; baseVersionId: string | null; eventsThrough: number; handoffId: string | null; continued: boolean;
   } | null, purpose: Claim['purpose'] = { kind: 'request' }): Claim {
-    const fromEvent = prepared.source.request.trigger === 'event';
+    const trigger = prepared.source.request.trigger;
+    // An event never gets a right or a read; a check-in gets nothing beyond its fact list.
+    const fromEvent = trigger === 'event' || trigger === 'checkin';
     const pinned = oneOfOrNull(prepared.bot, 'engine', ENGINE_KINDS);
     // Documents run on Codex. A character pinned elsewhere keeps its pin: the call is refused at claim, never moved.
     const engine: EngineKind = pinned ?? (lane === 'chat' ? engines.default : 'codex');
@@ -2116,7 +2152,7 @@ export function openStore(options: StoreOptions): Store {
     const plan = transaction((): RecallPlan => {
       if (chatFull() || nextReport()) return { kind: 'none' };
       const next = peekChat();
-      return next && str(next, 'origin_kind') !== 'event' ? memory.plan(candidateOf(next)) : { kind: 'none' };
+      return next && str(next, 'origin_kind') !== 'event' && str(next, 'origin_kind') !== 'checkin' ? memory.plan(candidateOf(next)) : { kind: 'none' };
     });
     if (plan.kind === 'unavailable') changed();
     return plan;
@@ -2128,6 +2164,7 @@ export function openStore(options: StoreOptions): Store {
     const report = next && str(next, 'work_id') === recalledFor ? null : nextReport();
     if (report) return claimReport(report);
     if (!next) return null;
+    if (str(next, 'origin_kind') === 'checkin') return claimCheckin(next);
     const workId = str(next, 'work_id');
     const botId = str(next, 'bot_id');
     const fromEvent = str(next, 'origin_kind') === 'event';
@@ -2160,6 +2197,23 @@ export function openStore(options: StoreOptions): Store {
       },
     }, null);
     setWorkState(requireWork(workId), 'running');
+    return claim;
+  }
+
+  /** A check-in turn: its fact list only, never the conversation, a memory, the instructions or a right. */
+  function claimCheckin(next: Row): Claim {
+    const bot = requireBot(str(next, 'bot_id'));
+    const requestMessageId = str(next, 'message_id');
+    const claim = startAttempt('chat', {
+      workId: str(next, 'work_id'), botId: str(next, 'bot_id'), bot, memories: [],
+      threadBotId: str(next, 'thread_bot_id'), requestMessageId, exchanges: [],
+      source: {
+        bot: botSource(bot), memories: [],
+        request: { text: str(next, 'text'), trigger: 'checkin', attachments: [] },
+        checkin: { facts: checkins.factCount(requestMessageId) },
+      },
+    }, null);
+    setWorkState(requireWork(str(next, 'work_id')), 'running');
     return claim;
   }
 
@@ -2245,6 +2299,12 @@ export function openStore(options: StoreOptions): Store {
         for (const pending of all(`SELECT w.* FROM works w JOIN origins o ON o.message_id = w.request_message_id WHERE w.state = 'pending' AND o.kind = 'event'`)) {
           if (events.holdsRequest(str(pending, 'request_message_id')).ok) continue;
           setWorkState(pending, 'cancelled');
+          refused = true;
+        }
+        for (const pending of all(`SELECT w.* FROM works w JOIN origins o ON o.message_id = w.request_message_id WHERE w.state = 'pending' AND o.kind = 'checkin'`)) {
+          if (checkins.holdsRequest(str(pending, 'request_message_id')).ok) continue;
+          setWorkState(pending, 'cancelled');
+          checkins.resolve(str(pending, 'id'));
           refused = true;
         }
       }
@@ -2395,10 +2455,18 @@ export function openStore(options: StoreOptions): Store {
         );
         const threadBot = str(get('SELECT bot_id FROM messages WHERE id = ?', str(work, 'request_message_id')) ?? {}, 'bot_id');
         // Only Mino, in its own thread, may propose a mission; any other bot's proposal is dropped.
-        const fromEvent = str(originKind(str(work, 'request_message_id')), 'origin_kind') === 'event';
-        const handoff = reportOf === null && !fromEvent && str(work, 'bot_id') === MINO_ID && threadBot === MINO_ID ? outcome.reply.handoff ?? null : null;
+        const origin = str(originKind(str(work, 'request_message_id')), 'origin_kind');
+        const fromEvent = origin === 'event';
+        const checkin = origin === 'checkin';
+        const handoff = reportOf === null && !fromEvent && !checkin && str(work, 'bot_id') === MINO_ID && threadBot === MINO_ID ? outcome.reply.handoff ?? null : null;
         run(`INSERT INTO messages(id, bot_id, role, text, attempt_id, created_at, handoff) VALUES (?, ?, 'assistant', ?, ?, ?, ?)`,
           newId('m'), str(work, 'bot_id'), outcome.reply.reply, claim.attemptId, at, handoff ? JSON.stringify(handoff) : null);
+        if (checkin) {
+          // A check-in publishes its reply only, whatever else the engine returned, and consumes its facts in this transaction.
+          setWorkState(work, 'done');
+          checkins.resolve(claim.workId);
+          return { kind: 'recorded', state: 'done' };
+        }
         if (options.serviceTools && reportOf === null && !fromEvent && outcome.reply.connection) {
           connections.offer({ botId: str(work, 'bot_id'), workId: claim.workId, attemptId: claim.attemptId }, outcome.reply.connection.service);
         }
@@ -2418,12 +2486,14 @@ export function openStore(options: StoreOptions): Store {
           outcome.code, outcome.message, at, claim.attemptId);
         if (reportOf !== null) return { kind: 'recorded', state: tools.endReport(reportOf, 'failed') };
         setWorkState(work, 'failed');
+        checkins.resolve(claim.workId);
         return { kind: 'recorded', state: 'failed' };
       }
       case 'cancelled': {
         run(`UPDATE attempts SET state = 'cancelled', stage = NULL, finished_at = ? WHERE id = ?`, at, claim.attemptId);
         if (reportOf !== null) return { kind: 'recorded', state: tools.endReport(reportOf, 'suppressed') };
         setWorkState(work, 'cancelled');
+        checkins.resolve(claim.workId);
         return { kind: 'recorded', state: 'cancelled' };
       }
       default: {
@@ -2737,7 +2807,7 @@ export function openStore(options: StoreOptions): Store {
       workIds: ledger.flatMap(row => z.array(z.string()).parse(JSON.parse(str(row, 'work_ids')))),
     };
     const erasure = erasurePending() ? 'incomplete' as const : 'complete' as const;
-    return { rev, spaceId, activeBotId, bots, retiredBotIds, purged, erasure, messages, works, tasks: taskViews(versionN), carnet, routines: routines.views(), events: events.view() };
+    return { rev, spaceId, activeBotId, bots, retiredBotIds, purged, erasure, messages, works, tasks: taskViews(versionN), carnet, routines: routines.views(), events: events.view(), checkin: checkins.view() };
   }
 
   function taskViews(versionN: ReadonlyMap<string, number>): TaskView[] {
@@ -2847,6 +2917,11 @@ export function openStore(options: StoreOptions): Store {
     usageLedger,
     tickRoutines(since) {
       const ticked = routines.tick(since);
+      if (ticked.changed) changed();
+      return ticked.admitted;
+    },
+    tickCheckins() {
+      const ticked = checkins.tick();
       if (ticked.changed) changed();
       return ticked.admitted;
     },

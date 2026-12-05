@@ -107,8 +107,10 @@ export const ROUTINE_LIMITS = {
   horizonDays: 366,
   /** A running server still admits a slot this late. Later, or while the PC was off, the date is skipped. */
   lateMinutes: 5,
-  /** Real time between two admissions of one routine, whatever its edits and zones. */
+  /** Real time between two admitted slots of one routine, whatever its edits, zones and repeat. Also the shortest interval or cron gap. */
   cooldownMinutes: 60,
+  /** The longest interval: one week. */
+  maxEveryMinutes: 7 * 24 * 60,
   previewSlots: 5,
   tickSeconds: 30,
 } as const;
@@ -117,6 +119,17 @@ export const ROUTINE_LIMITS = {
  * What a routine asks and when, as the person sets it. The zone, the end date and the remaining checks are validated
  * again on the server with the real formatter: these shapes only bound the input.
  */
+/**
+ * How a routine repeats beyond its daily time. Absent: once a day at `time`. `interval`: every N real minutes from
+ * `time`. `cron`: a five-field expression in the routine's zone, `time` unused. Both keep only `weekdays`. The server
+ * refuses a cron whose times come closer than `cooldownMinutes`.
+ */
+export const RoutineRepeatSchema = z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('interval'), everyMinutes: z.number().int().min(ROUTINE_LIMITS.cooldownMinutes).max(ROUTINE_LIMITS.maxEveryMinutes) }),
+  z.strictObject({ kind: z.literal('cron'), expression: z.string().min(9).max(120) }),
+]);
+export type RoutineRepeat = z.infer<typeof RoutineRepeatSchema>;
+
 const routineSchedule = {
   text: text(LIMITS.messageChars),
   /** Local wall-clock time, HH:MM. */
@@ -128,6 +141,7 @@ const routineSchedule = {
   endsOn: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
   /** Admissions over the whole life of the routine, edits included. */
   cap: z.number().int().min(1).max(ROUTINE_LIMITS.cap),
+  repeat: RoutineRepeatSchema.optional(),
 };
 const revision = z.number().int().positive();
 
@@ -168,6 +182,35 @@ const subscriptionScope = {
   fields: z.array(z.string().regex(/^[A-Za-z0-9_]{1,40}$/)).max(EVENT_LIMITS.fields).refine(names => new Set(names).size === names.length),
   perDay: z.number().int().min(EVENT_LIMITS.perDay.min).max(EVENT_LIMITS.perDay.max),
 };
+
+export const CHECKIN_STATES = ['off', 'active', 'paused'] as const;
+export type CheckinState = (typeof CHECKIN_STATES)[number];
+/**
+ * Product rules of Mino's check-ins, chosen and shown to the person. None is a measured capacity, and none raises a
+ * budget: every check-in call still goes through the shared ceilings of Mino's chat engine.
+ */
+export const CHECKIN_LIMITS = {
+  /** No check-in while the person sent a message this recently, in any conversation of any character. */
+  quietMinutes: 15,
+  initialMinutes: 30,
+  maxMinutes: 480,
+  /** Each run of this many checks without a fact doubles the interval, up to `maxMinutes`. Only a publication resets it. */
+  silentPerDoubling: 3,
+  factsPerCheckin: 3,
+  /** Real model departures of check-ins over a rolling day, unknown and failed ones included. */
+  departuresPerDay: 2,
+  recent: 5,
+} as const;
+/** What a check-in can report. Metadata only: the model never receives a title, a request, a reply or a file. */
+export const CHECKIN_FACT_KINDS = ['reply', 'version', 'stopped', 'publication', 'docproposal', 'action', 'call', 'execution', 'mission', 'review', 'automatic_done', 'automatic_stopped'] as const;
+export type CheckinFactKind = (typeof CHECKIN_FACT_KINDS)[number];
+/** `quiet`: the person spoke recently or a conversation is still answering; `silent`: no new fact. Neither calls a model. */
+export const CHECKIN_OUTCOMES = ['silent', 'quiet', 'deferred', 'admitted', 'refused'] as const;
+export type CheckinOutcome = (typeof CHECKIN_OUTCOMES)[number];
+/** What became of an admitted check-in. `held` waits for the person on the PC; `waived`: they gave up its facts without delivery. */
+export const CHECKIN_DELIVERIES = ['pending', 'published', 'released', 'held', 'waived'] as const;
+export type CheckinDelivery = (typeof CHECKIN_DELIVERIES)[number];
+const windowKey = z.string().regex(/^w[1-9]\d{0,9}$/);
 
 export const CommandSchema = z.discriminatedUnion('type', [
   z.strictObject({
@@ -311,6 +354,11 @@ export const CommandSchema = z.discriminatedUnion('type', [
   /** From `held`, `confirmBlocker` must name the uncertain effect the routine waits on. */
   z.strictObject({ type: z.literal('routine.resume'), requestId, routineId: id, confirmBlocker: z.string().min(1).max(200).optional() }),
   z.strictObject({ type: z.literal('routine.delete'), requestId, routineId: id }),
+  /** PC only. The first check comes one interval later, never at the click. */
+  z.strictObject({ type: z.literal('checkin.activate'), requestId, expectedRevision: revision }),
+  z.strictObject({ type: z.literal('checkin.pause'), requestId }),
+  /** PC only. A held check-in resumes only by naming its exact window: nothing is sent again. */
+  z.strictObject({ type: z.literal('checkin.resume'), requestId, expectedRevision: revision, confirmWindow: windowKey.optional() }),
   /**
    * A new subscription is inactive. Its bot, account, trigger and transport never change; a different one is a new
    * subscription on a trigger configured for it. `expectedRevision` is the revision shown when the editor opened.
@@ -376,6 +424,7 @@ export const CommandResultSchema = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('botDeleted'), botId: z.string(), nextBotId: z.string().nullable(), erased: z.boolean() }),
   z.strictObject({ kind: z.literal('purge'), erased: z.boolean() }),
   z.strictObject({ kind: z.literal('routine'), routineId: z.string(), revision: z.number(), state: z.enum(ROUTINE_STATES) }),
+  z.strictObject({ kind: z.literal('checkin'), revision: z.number(), state: z.enum(CHECKIN_STATES), held: z.boolean() }),
   z.strictObject({ kind: z.literal('subscription'), subscriptionId: z.string(), revision: z.number(), state: z.enum(SUBSCRIPTION_STATES) }),
 ]);
 export type CommandResult = z.infer<typeof CommandResultSchema>;
@@ -455,7 +504,7 @@ export const HistoryCoverageSchema = z.strictObject({
 });
 export const ContextPlanSchema = z.union([
   LegacyContextPlanSchema,
-  LegacyContextPlanSchema.extend({ policyVersion: z.literal(12), history: HistoryCoverageSchema }),
+  LegacyContextPlanSchema.extend({ policyVersion: z.literal(12), history: HistoryCoverageSchema, checkinFacts: count.optional() }),
 ]);
 export type ContextPlan = z.infer<typeof ContextPlanSchema>;
 
@@ -768,10 +817,13 @@ export type BotView = {
   threads: ThreadView[];
 };
 
-/** The first instant of a scheduled date, or `missing` when that wall time does not exist that day. */
+/**
+ * The first instant of a scheduled slot, or `missing` when that wall time does not exist that day. `date` is the
+ * local date. `key` names the slot of an interval or a cron, `YYYY-MM-DDTHH:MM±HH:MM`; a daily slot is named by `date`.
+ */
 export type RoutineSlotView =
-  | { kind: 'due'; date: string; at: string; offsetMinutes: number; repeated: boolean }
-  | { kind: 'missing'; date: string };
+  | { kind: 'due'; key?: string; date: string; at: string; offsetMinutes: number; repeated: boolean }
+  | { kind: 'missing'; key?: string; date: string };
 
 /**
  * A fact of an earlier occurrence that stops the next one. Read from the registries that own it, never copied.
@@ -788,7 +840,7 @@ export type RoutineBlockerView = {
 export const ROUTINE_SKIP_REASONS = ['offline', 'late', 'cooldown', 'previous_open', 'uncertain'] as const;
 export type RoutineSkipReason = (typeof ROUTINE_SKIP_REASONS)[number];
 
-export type RoutineDecisionView = { date: string; revision: number; slotAt: string; offsetMinutes: number; decidedAt: string } & (
+export type RoutineDecisionView = { key?: string; date: string; revision: number; slotAt: string; offsetMinutes: number; decidedAt: string } & (
   | { outcome: 'admitted'; messageId: string; workId: string | null }
   | { outcome: 'skipped'; reason: RoutineSkipReason; blocker: string | null }
   | { outcome: 'refused'; message: string });
@@ -800,6 +852,8 @@ export type RoutineView = {
   text: string;
   time: string;
   weekdays: number[];
+  /** Absent: once a day at `time`. */
+  repeat?: RoutineRepeat;
   zone: string;
   endsOn: string;
   cap: number;
@@ -870,6 +924,54 @@ export type EventsView = {
   subscriptions: SubscriptionView[];
 };
 
+/**
+ * One fact a check-in reserved or reported. `workId` and `missionId` link only while the source is still there and
+ * allowed; a withdrawn fact shows neither.
+ */
+export type CheckinFactView = {
+  ref: string;
+  kind: CheckinFactKind;
+  state: 'reserved' | 'published' | 'released' | 'waived' | 'withdrawn';
+  workId: string | null;
+  missionId: string | null;
+};
+
+/** One durable decision of a due check. `delivery` is set only for an admitted one. */
+export type CheckinDecisionView = {
+  window: string;
+  decidedAt: string;
+  outcome: CheckinOutcome;
+  reason: string;
+  delivery: CheckinDelivery | null;
+  /** The check-in request and its work, until a deletion erases them. */
+  messageId: string | null;
+  workId: string | null;
+  facts: CheckinFactView[];
+};
+
+/**
+ * Mino's check-ins. Off until the person turns them on from the PC. `held`: a check-in was refused or left without a
+ * delivered reply; nothing is sent again until the person confirms this window on the PC.
+ */
+export type CheckinView = {
+  revision: number;
+  state: CheckinState;
+  held: { window: string; departed: boolean; reason: string } | null;
+  /** Null while off. A check before this instant never runs; a later one runs once, never once per missed interval. */
+  nextAt: string | null;
+  intervalMinutes: number;
+  silentStreak: number;
+  /** The person's last sent message plus the quiet window, when it is still ahead. */
+  quietUntil: string | null;
+  departures: { used: number; max: number };
+  /** The shared budget a check-in call counts against. Null: this server admits no chat call for Mino's engine. */
+  budget: { capability: string; budget: string; callsPerDay: number } | null;
+  /** Mino's configured model choice. Null when Mino was deleted. */
+  model: BotChoice | null;
+  last: CheckinDecisionView | null;
+  recent: CheckinDecisionView[];
+};
+
 export type StoreView = {
   rev: number;
   /** Random per database: browser markers from another database on the same origin never apply here. */
@@ -889,6 +991,7 @@ export type StoreView = {
   carnet: PublicationView[];
   routines: RoutineView[];
   events: EventsView;
+  checkin: CheckinView;
 };
 
 export type CatalogModel = {
