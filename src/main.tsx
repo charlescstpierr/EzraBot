@@ -41,6 +41,7 @@ import { Mascot } from "./Mascot";
 import { Markdown } from "./Markdown";
 import { ChatPage } from "./chat";
 import { storageWrite } from "./chat/pending";
+import { forgetStaged } from "./chat/staged";
 import { openSendBook } from "./chat/send-book";
 import { SearchBox } from "./search";
 import { TaskCard, DocumentPanel } from "./documents";
@@ -312,6 +313,7 @@ function App() {
       for (const id of view.purged.botIds) {
         storageWrite(`mimobot:${view.spaceId}:${id}:draft`, null);
         storageWrite(`mimobot:${view.spaceId}:${id}:pending`, null);
+        forgetStaged(`mimobot:${view.spaceId}:${id}:files:`);
       }
       if (route.page === "chat" && !view.bots.some((b) => b.id === route.botId))
         setRoute(

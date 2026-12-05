@@ -474,6 +474,12 @@
   gap: 8px;
   font-size: 12px;
 }
+/* The composer's files scroll inside a bounded tray, so the history stays visible on a phone. */
+.ez-chat-compose-area .ez-chat-rich,
+.ez-chat-compose-area .ez-chat-files {
+  max-height: 112px;
+  overflow-y: auto;
+}
 .ez-chat-rich li {
   display: flex;
   align-items: center;

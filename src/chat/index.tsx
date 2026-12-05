@@ -40,8 +40,8 @@ import {
   isImage,
   readPreview,
   richType,
-  type Staged,
 } from "./files";
+import { readStaged, updateStaged, useStaged } from "./staged";
 import "./style.css";
 
 /** A saved document version the person picked in the reader, to prepare a service action from it with the next message. */
@@ -94,6 +94,9 @@ const BLOCKED: Record<
     "Trop d’envois attendent encore leur confirmation. Le message n’est pas parti : réessayez plus tard.",
 };
 const empty = (): PromptContent => ({ text: "", files: [], mentions: [] });
+const tooMany = `Maximum ${LIMITS.attachments} fichiers par message, fichiers texte compris. Retirez-en avant d’en ajouter.`;
+/** The thread of each work this page sent, known from the send receipt before the view lists the work. */
+const sentWorks = new Map<string, string>();
 const suggestions = [
   ["Mettre mes idées au clair", "Peux-tu m’aider à structurer mes idées ?"],
   [
@@ -107,7 +110,42 @@ const suggestions = [
 ];
 export function ChatPage(props: Props) {
   return (
-    <Thread key={`${props.port.view.spaceId}:${props.botId}`} {...props} />
+    <Conversation
+      key={`${props.port.view.spaceId}:${props.botId}`}
+      {...props}
+    />
+  );
+}
+/** Picks the thread. Each thread gets its own composer: draft, files, pending send and errors never cross threads. */
+function Conversation(props: Props) {
+  const { port, botId, focusMessageId } = props;
+  const bot = port.view.bots.find((b) => b.id === botId);
+  const threadKey = `mimobot:${port.view.spaceId}:${botId}:thread`;
+  const [threadChoice, setThreadChoice] = useState(() => {
+    const focus = port.view.messages.find((m) => m.id === focusMessageId);
+    return focus?.threadId ?? storageRead(threadKey) ?? botId;
+  });
+  const thread =
+    bot?.threads.find((t) => t.id === threadChoice) ??
+    bot?.threads.find((t) => t.isDefault);
+  const threadId = thread?.id ?? botId;
+  function pickThread(id: string) {
+    setThreadChoice(id);
+    storageWrite(threadKey, id === botId ? null : id);
+  }
+  useEffect(() => {
+    const focus = port.view.messages.find((m) => m.id === focusMessageId);
+    if (focus?.threadId && focus.threadId !== threadId)
+      setThreadChoice(focus.threadId);
+    // Only a new focus moves the thread; the person may switch away afterwards.
+  }, [focusMessageId]);
+  return (
+    <Thread
+      key={threadId}
+      {...props}
+      threadId={threadId}
+      pickThread={pickThread}
+    />
   );
 }
 function Thread({
@@ -119,28 +157,25 @@ function Thread({
   book,
   live,
   slots,
-}: Props) {
-  const scope = { kind: "prompt", botId } as const;
+  threadId,
+  pickThread,
+}: Props & { threadId: string; pickThread(id: string): void }) {
+  const isDefault = threadId === botId;
+  // The default thread keeps the draft key it had before threads.
+  const scope = {
+    kind: "prompt",
+    botId: isDefault ? botId : `${botId}::${threadId}`,
+  } as const;
   const key = `mimobot:${port.view.spaceId}:${botId}`;
   const pendingKey = `${key}:pending`;
+  const stagedKey = `${key}:files:${threadId}`;
   const bot = port.view.bots.find((b) => b.id === botId);
-  const threadKey = `${key}:thread`;
-  const [threadChoice, setThreadChoice] = useState(() => {
-    const focus = port.view.messages.find((m) => m.id === focusMessageId);
-    return focus?.threadId ?? storageRead(threadKey) ?? botId;
-  });
-  const thread =
-    bot?.threads.find((t) => t.id === threadChoice) ??
-    bot?.threads.find((t) => t.isDefault);
-  const threadId = thread?.id ?? botId;
-  function pickThread(id: string) {
-    follow.current = true;
-    setThreadChoice(id);
-    storageWrite(threadKey, id === botId ? null : id);
-  }
+  const thread = bot?.threads.find((t) => t.id === threadId);
+  const ownThread = (command: { threadId?: string }) =>
+    (command.threadId ?? botId) === threadId;
   const [content, setContent] = useState<PromptContent>(() => {
     const saved = drafts.read(scope);
-    const legacy = storageRead(`${key}:draft`);
+    const legacy = isDefault ? storageRead(`${key}:draft`) : null;
     if (saved) return saved;
     if (legacy !== null) {
       const migrated = { ...empty(), text: legacy };
@@ -151,12 +186,26 @@ function Thread({
     return empty();
   });
   const current = useRef(content);
+  const [waitingElsewhere] = useState(() =>
+    book
+      .snapshot(botId)
+      .filter(
+        (entry) =>
+          !entry.conflict &&
+          !ownThread(entry.command) &&
+          (entry.fact.kind === "queued" || entry.fact.kind === "unknown"),
+      )
+      .map((entry) => entry.command.threadId ?? botId)
+      .filter((id, i, all) => all.indexOf(id) === i),
+  );
   const [pending, setPending] = useState<FrozenSend | null>(() => {
+    // A send waits in its own thread: Enter in another thread never resends it.
     const waiting = book
       .snapshot(botId)
       .find(
         (entry) =>
           !entry.conflict &&
+          ownThread(entry.command) &&
           (entry.fact.kind === "queued" || entry.fact.kind === "unknown"),
       );
     if (waiting)
@@ -167,7 +216,7 @@ function Thread({
       };
     // A send saved before the book: it joins the book at its next retry, with the same requestId.
     const saved = readPending(pendingKey, botId);
-    if (!saved) return null;
+    if (!saved || !ownThread(saved.command)) return null;
     const legacy = { ...saved, draftNonce: saved.command.requestId };
     const trimmed = trimForSend(content.text, content.mentions ?? []);
     if (
@@ -204,11 +253,23 @@ function Thread({
   const messages = port.view.messages.filter(
     (m) => m.threadBotId === botId && (m.threadId ?? botId) === threadId,
   );
+  /** A reply shows only in the thread its work is known to belong to. Until then it waits, hidden. */
+  function threadOf(workId: string): string | undefined {
+    const work = port.view.works.find((w) => w.id === workId);
+    if (work) return work.threadId ?? botId;
+    const sent = sentWorks.get(workId);
+    if (sent) return sent;
+    const entry = book
+      .snapshot(botId)
+      .find(
+        (e) => e.fact.kind === "accepted" && e.fact.receipt.workId === workId,
+      );
+    return entry && (entry.command.threadId ?? botId);
+  }
   const writing = live.filter(
     (p) =>
       p.threadBotId === botId &&
-      (port.view.works.find((w) => w.id === p.workId)?.threadId ?? botId) ===
-        threadId &&
+      threadOf(p.workId) === threadId &&
       stillWriting(p, port.view.works),
   );
   const writtenChars = writing.reduce((n, p) => n + p.reply.length, 0);
@@ -268,12 +329,6 @@ function Thread({
         ? scroll.current.scrollHeight
         : 0;
   }, [messages.length, port.view.rev, writtenChars, threadId]);
-  useEffect(() => {
-    const focus = port.view.messages.find((m) => m.id === focusMessageId);
-    if (focus?.threadId && focus.threadId !== threadId)
-      setThreadChoice(focus.threadId);
-    // Only a new focus moves the thread; the person may switch away afterwards.
-  }, [focusMessageId]);
   useEffect(() => {
     if (!focusMessageId) return;
     const node = scroll.current?.querySelector(
@@ -377,6 +432,8 @@ function Thread({
       }
       forgetPending(pendingKey, botId, saved.command.requestId);
       const outcome = attempt.outcome;
+      if (outcome.kind === "accepted" && outcome.result.kind === "message")
+        sentWorks.set(outcome.result.workId, threadId);
       if (outcome.kind === "accepted") {
         if (captureRef.current && drafts.acknowledge(captureRef.current)) {
           current.current = empty();
@@ -385,7 +442,9 @@ function Thread({
         hold(null);
         captureRef.current = null;
         const sent = new Set(saved.command.files ?? []);
-        setStaged((all) => all.filter((s) => !s.file || !sent.has(s.file.id)));
+        updateStaged(stagedKey, (all) =>
+          all.filter((s) => !s.file || !sent.has(s.file.id)),
+        );
         if (saved.command.type === "message.send" && saved.command.source)
           source?.clear();
       } else {
@@ -444,11 +503,9 @@ function Thread({
   }
   const loadingFiles = useRef(false);
   const [readingFiles, setReadingFiles] = useState(false);
-  const [staged, setStaged] = useState<Staged[]>([]);
-  const stagedRef = useRef(staged);
-  stagedRef.current = staged;
+  const staged = useStaged(stagedKey);
   const attached = () =>
-    current.current.files.length + stagedRef.current.length;
+    current.current.files.length + readStaged(stagedKey).length;
   async function addFiles(files: readonly File[]) {
     if (!files.length || loadingFiles.current) return;
     loadingFiles.current = true;
@@ -456,8 +513,7 @@ function Thread({
     setError("");
     const additions = [];
     try {
-      if (attached() + files.length > LIMITS.attachments)
-        throw Error(`Maximum ${LIMITS.attachments} fichiers.`);
+      if (attached() + files.length > LIMITS.attachments) throw Error(tooMany);
       for (const file of files) {
         const name = file.name.trim();
         if (
@@ -484,6 +540,9 @@ function Thread({
           );
         additions.push({ name, text: value });
       }
+      // Binary files may have joined while these were read.
+      if (attached() + additions.length > LIMITS.attachments)
+        throw Error(tooMany);
       change({
         ...current.current,
         files: [...current.current.files, ...additions],
@@ -504,7 +563,7 @@ function Thread({
     if (!files.length) return;
     setError("");
     if (attached() + files.length > LIMITS.attachments) {
-      setError(`Maximum ${LIMITS.attachments} fichiers.`);
+      setError(tooMany);
       return;
     }
     const unknown = files.find((file) => !richType(file));
@@ -519,7 +578,7 @@ function Thread({
         const mediaType = richType(file);
         if (!mediaType) return;
         const key = uid();
-        setStaged((all) => [
+        updateStaged(stagedKey, (all) => [
           ...all,
           {
             key,
@@ -535,11 +594,11 @@ function Thread({
           isImage(mediaType) ? readPreview(file) : Promise.resolve(null),
         ]);
         if (!outcome.ok) {
-          setStaged((all) => all.filter((s) => s.key !== key));
+          updateStaged(stagedKey, (all) => all.filter((s) => s.key !== key));
           setError(`${file.name} : ${outcome.message}`);
           return;
         }
-        setStaged((all) =>
+        updateStaged(stagedKey, (all) =>
           all.map((s) =>
             s.key === key ? { ...s, preview, file: outcome.file } : s,
           ),
@@ -547,8 +606,12 @@ function Thread({
       }),
     );
   }
-  /** A drop or a paste: binary formats go to the server, every other file is read as text. */
+  /** A drop or a paste: binary formats go to the server, every other file is read as text. The limit counts both. */
   function addAny(files: readonly File[]) {
+    if (attached() + files.length > LIMITS.attachments) {
+      setError(tooMany);
+      return;
+    }
     const rich = files.filter((file) => richType(file));
     void addRich(rich);
     void addFiles(files.filter((file) => !rich.includes(file)));
@@ -563,7 +626,6 @@ function Thread({
       </section>
     );
   const uploading = staged.some((s) => !s.file);
-  const pendingThread = pending?.command.threadId ?? botId;
   return (
     <section className="ez-chat">
       {thread && (
@@ -790,15 +852,22 @@ function Thread({
         )}
         {pending && !busy && (
           <p role="status">
-            Un envoi attend sa confirmation
-            {pendingThread !== threadId &&
-              ` dans le fil « ${bot.threads.find((t) => t.id === pendingThread)?.title ?? "d’origine"} »`}
-            . Réessayez avec la même commande.
+            Un envoi attend sa confirmation. Réessayez avec la même commande.
             {pending.command.type === "message.send" &&
               pending.command.source &&
               " Il cite la version de document choisie."}
           </p>
         )}
+        {waitingElsewhere.map((id) => (
+          <p role="status" key={id}>
+            Un message du fil «{" "}
+            {bot.threads.find((t) => t.id === id)?.title ?? "d’origine"} »
+            attend sa confirmation. Il ne part pas d’ici.{" "}
+            <button type="button" onClick={() => pickThread(id)}>
+              Ouvrir ce fil
+            </button>
+          </p>
+        ))}
         {source && !pending && (
           <div className="ez-chat-source" role="status">
             <p>
@@ -836,7 +905,9 @@ function Thread({
         </ul>
         <StagedFiles
           files={staged}
-          remove={(key) => setStaged((all) => all.filter((s) => s.key !== key))}
+          remove={(key) =>
+            updateStaged(stagedKey, (all) => all.filter((s) => s.key !== key))
+          }
         />
         <div
           className={
