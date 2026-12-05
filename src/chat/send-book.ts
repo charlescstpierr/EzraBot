@@ -675,6 +675,33 @@ export function openSendBook(options: {
         status = "storage-error";
       }
     },
+    /**
+     * The production collect: proof comes from the server's works, matched against every stored accepted departure,
+     * retired ones included. Work still pending or running, or missing from the view, gives no proof.
+     */
+    settle(works: readonly { id: string; state: string }[]): void {
+      const finished = new Set(
+        works
+          .filter((w) => w.state !== "pending" && w.state !== "running")
+          .map((w) => w.id),
+      );
+      let departures: Departure[];
+      try {
+        departures = view();
+      } catch {
+        status = "storage-error";
+        return;
+      }
+      this.collect([
+        ...new Set(
+          departures.flatMap((d) =>
+            d.final?.kind === "accepted" && finished.has(d.final.receipt.workId)
+              ? [d.body.command.requestId]
+              : [],
+          ),
+        ),
+      ]);
+    },
     /** Every barrier is durable before any deletion, so a late response or stale tab cannot restore a deleted bot. */
     purge(botIds: readonly string[]): void {
       if (!botIds.length) return;

@@ -1306,3 +1306,32 @@ for (const version of ["v1", "v2"]) {
     expect(state.items.get("mino.send-book.v2|space-a|gone|nova")).toBe("1");
   });
 }
+
+test("la réconciliation de production efface le texte d’un envoi retiré après 7 jours", async () => {
+  const { storage } = browser();
+  let clock = 0;
+  const now = () => clock;
+  const a = input("Texte secret");
+  await page(storage, async () => accepted("a"), { now }).run(a);
+  const works = (state: string) => [{ id: "work-a", state }];
+  const book = page(storage, undefined, { now });
+  // Same call as main.tsx: the first pass retires the finished send.
+  book.settle(works("completed"));
+  expect(book.snapshot()).toEqual([]);
+  const keysOf = (part: string) =>
+    [...Array(storage.length).keys()]
+      .map((i) => storage.key(i) ?? "")
+      .filter((k) => k.split("|")[2] === part);
+  const withText = () =>
+    keysOf("body").filter((k) => storage.getItem(k)?.includes("Texte secret"))
+      .length;
+  clock = 7 * 24 * 60 * 60 * 1000 + 1;
+  // A retried work gives no proof; a missing work neither.
+  book.settle(works("running"));
+  book.settle([]);
+  expect(withText()).toBe(1);
+  book.settle(works("completed"));
+  expect(withText()).toBe(0);
+  expect(keysOf("receipt").length).toBe(1);
+  expect(storage.getItem(keysOf("receipt")[0])).not.toContain("Texte secret");
+});

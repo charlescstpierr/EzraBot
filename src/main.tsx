@@ -250,22 +250,8 @@ function App() {
   );
   useEffect(() => {
     if (!view || !book) return;
-    // A receipt whose work no longer runs has done its job: the book may retire it.
-    const settled = new Set(
-      view.works
-        .filter((work) => work.state !== "pending" && work.state !== "running")
-        .map((work) => work.id),
-    );
-    book.collect(
-      book
-        .snapshot()
-        .flatMap((entry) =>
-          entry.fact.kind === "accepted" &&
-          settled.has(entry.fact.receipt.workId)
-            ? [entry.command.requestId]
-            : [],
-        ),
-    );
+    // A receipt whose work no longer runs has done its job: the book may retire it, then erase its text.
+    book.settle(view.works);
   }, [view, book]);
   const shown = useRef({ view, agents });
   shown.current = { view, agents };
