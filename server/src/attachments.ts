@@ -49,32 +49,109 @@ function detect(bytes: Buffer): RichMediaType | null {
   return null;
 }
 
-/** The whole file must be the image: data appended after its end marker, the usual polyglot trick, is refused. */
+/**
+ * The whole file must be one well-formed image: its structure is walked to the end, and data appended after its end
+ * marker, the usual polyglot trick, is refused.
+ */
 function checkImage(bytes: Buffer, type: RichMediaType): void {
-  const broken = () => refuse('Cette image est incomplète ou contient des données en trop. Rien n’a été enregistré.');
-  if (type === 'image/png') {
-    if (bytes.length < 8 + 25 + 12 || bytes.readUInt32BE(8) !== 13 || bytes.toString('latin1', 12, 16) !== 'IHDR') broken();
-    let at = 8;
+  const valid = type === 'image/png' ? validPng(bytes) : type === 'image/jpeg' ? validJpeg(bytes) : validWebp(bytes);
+  if (!valid) refuse('Cette image est endommagée, incomplète ou contient des données en trop. Rien n’a été enregistré.');
+}
+
+/** Signature, IHDR first with a non-zero size, every chunk inside the file with its CRC, at least one IDAT, IEND last. */
+function validPng(bytes: Buffer): boolean {
+  let at = 8;
+  let images = 0;
+  while (at + 12 <= bytes.length) {
+    const length = bytes.readUInt32BE(at);
+    const end = at + 12 + length;
+    if (length > 0x7fffffff || end > bytes.length) return false;
+    const kind = bytes.toString('latin1', at + 4, at + 8);
+    if (!/^[A-Za-z]{4}$/.test(kind) || crc32(bytes.subarray(at + 4, at + 8 + length)) !== bytes.readUInt32BE(at + 8 + length)) return false;
+    if (at === 8 && (kind !== 'IHDR' || length !== 13 || bytes.readUInt32BE(at + 8) === 0 || bytes.readUInt32BE(at + 12) === 0)) return false;
+    if (kind === 'IDAT') images += 1;
+    if (kind === 'IEND') return length === 0 && end === bytes.length && images > 0;
+    at = end;
+  }
+  return false;
+}
+
+/**
+ * SOI, then marker segments whose lengths stay inside the file, one baseline, extended or progressive frame
+ * (SOF0, SOF1, SOF2) with a non-zero size, at least one scan, and EOI as the last two bytes.
+ */
+function validJpeg(bytes: Buffer): boolean {
+  if (bytes.length < 4 || bytes[0] !== 0xff || bytes[1] !== 0xd8) return false;
+  let at = 2;
+  let frame = false;
+  let scan = false;
+  while (at + 2 <= bytes.length) {
+    if (bytes[at] !== 0xff) return false;
+    while (bytes[at + 1] === 0xff) at += 1;
+    const marker = bytes[at + 1] ?? 0;
+    if (marker === 0xd9) return frame && scan && at + 2 === bytes.length;
+    if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) {
+      at += 2;
+      continue;
+    }
+    if (marker === 0xd8 || marker === 0x00 || at + 4 > bytes.length) return false;
+    const length = bytes.readUInt16BE(at + 2);
+    const end = at + 2 + length;
+    if (length < 2 || end > bytes.length) return false;
+    if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) {
+      if (marker > 0xc2 || length < 8 || bytes.readUInt16BE(at + 5) === 0 || bytes.readUInt16BE(at + 7) === 0) return false;
+      frame = true;
+    }
+    at = end;
+    if (marker !== 0xda) continue;
+    if (!frame) return false;
+    scan = true;
     for (;;) {
-      if (at + 12 > bytes.length) broken();
-      const length = bytes.readUInt32BE(at);
-      const kind = bytes.toString('latin1', at + 4, at + 8);
-      const end = at + 12 + length;
-      if (end > bytes.length) broken();
-      if (kind === 'IEND') {
-        if (end !== bytes.length) broken();
-        return;
+      const next = bytes.indexOf(0xff, at);
+      if (next < 0 || next + 1 >= bytes.length) return false;
+      const after = bytes[next + 1] ?? 0;
+      if (after === 0x00 || (after >= 0xd0 && after <= 0xd7)) at = next + 2;
+      else if (after === 0xff) at = next + 1;
+      else {
+        at = next;
+        break;
       }
-      at = end;
     }
   }
-  if (type === 'image/jpeg') {
-    if (bytes.length < 4 || bytes[bytes.length - 2] !== 0xff || bytes[bytes.length - 1] !== 0xd9) broken();
-    return;
+  return false;
+}
+
+/**
+ * RIFF with the exact file size, WEBP, then chunks that tile the file exactly. The first chunk is VP8, VP8L or VP8X;
+ * VP8 carries its start code and a non-zero size, VP8L its signature byte, VP8X a 10-byte header followed by image data.
+ */
+function validWebp(bytes: Buffer): boolean {
+  if (bytes.length < 20 || bytes.readUInt32LE(4) + 8 !== bytes.length || bytes.toString('latin1', 8, 12) !== 'WEBP') return false;
+  let at = 12;
+  let first = '';
+  let images = 0;
+  while (at < bytes.length) {
+    if (at + 8 > bytes.length) return false;
+    const kind = bytes.toString('latin1', at, at + 4);
+    const size = bytes.readUInt32LE(at + 4);
+    const data = at + 8;
+    const end = data + size + (size & 1);
+    if (end > bytes.length) return false;
+    if (!first) {
+      first = kind;
+      if (kind === 'VP8 ') {
+        if (size < 10 || bytes[data + 3] !== 0x9d || bytes[data + 4] !== 0x01 || bytes[data + 5] !== 0x2a) return false;
+        if ((bytes.readUInt16LE(data + 6) & 0x3fff) === 0 || (bytes.readUInt16LE(data + 8) & 0x3fff) === 0) return false;
+      } else if (kind === 'VP8L') {
+        if (size < 5 || bytes[data] !== 0x2f) return false;
+      } else if (kind === 'VP8X') {
+        if (size !== 10) return false;
+      } else return false;
+    } else if (first !== 'VP8X') return false;
+    if (kind === 'VP8 ' || kind === 'VP8L' || kind === 'ANMF') images += 1;
+    at = end;
   }
-  const declaredSize = bytes.readUInt32LE(4);
-  const chunk = bytes.toString('latin1', 12, 16);
-  if (declaredSize + 8 !== bytes.length || !['VP8 ', 'VP8L', 'VP8X'].includes(chunk)) broken();
+  return at === bytes.length && images > 0;
 }
 
 /** Text with provenance, cut at the character ceiling. */
@@ -254,21 +331,26 @@ function decodePdfString(bytes: Buffer): string {
   return text;
 }
 
-type Budget = { inflated: number };
+/** Stream bytes one PDF may read, raw and decompressed together. */
+type Budget = { used: number };
+const BOMB = `Ce PDF se décompresse au-delà de ${ATTACHMENT_LIMITS.inflatedBytes / MiB} Mio. Il est refusé.`;
+
+function spend(budget: Budget, bytes: number): void {
+  if (budget.used + bytes > ATTACHMENT_LIMITS.inflatedBytes) refuse(`Ce PDF demande de lire plus de ${ATTACHMENT_LIMITS.inflatedBytes / MiB} Mio de flux. Il est refusé.`);
+  budget.used += bytes;
+}
 
 function inflateBounded(data: Buffer, budget: Budget): Buffer | null {
-  const room = ATTACHMENT_LIMITS.inflatedBytes - budget.inflated;
-  if (room <= 0) refuse(`Ce PDF se décompresse au-delà de ${ATTACHMENT_LIMITS.inflatedBytes / MiB} Mio. Il est refusé.`);
+  const room = ATTACHMENT_LIMITS.inflatedBytes - budget.used;
+  if (room <= 0) refuse(BOMB);
   let out: Buffer;
   try {
     out = inflateSync(data, { maxOutputLength: room });
   } catch (error) {
-    if (error instanceof RangeError || (error instanceof Error && 'code' in error && error.code === 'ERR_BUFFER_TOO_LARGE')) {
-      refuse(`Ce PDF se décompresse au-delà de ${ATTACHMENT_LIMITS.inflatedBytes / MiB} Mio. Il est refusé.`);
-    }
+    if (error instanceof RangeError || (error instanceof Error && 'code' in error && error.code === 'ERR_BUFFER_TOO_LARGE')) refuse(BOMB);
     return null;
   }
-  budget.inflated += out.length;
+  budget.used += out.length;
   return out;
 }
 
@@ -279,10 +361,20 @@ function extractPdf(bytes: Buffer): Inspected {
   const offsets = new Map<number, number>();
   for (const match of source.matchAll(/(?<![0-9])(\d{1,7})\s+(\d{1,5})\s+obj\b/g)) offsets.set(Number(match[1]), (match.index ?? 0) + match[0].length);
   if (offsets.size > ATTACHMENT_LIMITS.pdfObjects) refuse('Ce PDF contient trop d’objets pour être lu.');
-  const budget: Budget = { inflated: 0 };
+  const budget: Budget = { used: 0 };
   const cache = new Map<number, PdfObject>();
+  const visiting = new Set<number>();
   let unpacked = false;
   const packedText = new Map<number, Buffer>();
+  const NONE: PdfObject = { value: undefined, stream: null };
+
+  /** The value written at an object, without following any reference or reading a stream. */
+  const plainValue = (n: number): PdfValue | undefined => {
+    const at = offsets.get(n);
+    if (at !== undefined) return new PdfLexer(bytes, at).value();
+    const packed = packedText.get(n);
+    return packed ? new PdfLexer(packed).value() : undefined;
+  };
 
   const direct = (at: number): PdfObject => {
     const lexer = new PdfLexer(bytes, at);
@@ -292,7 +384,9 @@ function extractPdf(bytes: Buffer): Inspected {
     let start = lexer.i + 6;
     if (bytes[start] === 0x0d) start += 1;
     if (bytes[start] === 0x0a) start += 1;
-    const declared = resolve(value.get('Length'));
+    // A /Length held in another object is read there as a plain number: it never leads to another stream.
+    const written = value.get('Length');
+    const declared = written !== null && typeof written === 'object' && 'ref' in written ? plainValue(written.ref) : written;
     const length = typeof declared === 'number' ? declared : -1;
     let end = length >= 0 && start + length <= bytes.length && /^\s*endstream/.test(source.slice(start + length, start + length + 20)) ? start + length : source.indexOf('endstream', start);
     if (end < 0) end = bytes.length;
@@ -300,24 +394,29 @@ function extractPdf(bytes: Buffer): Inspected {
     return { value, stream: bytes.subarray(start, end) };
   };
 
-  function object(n: number, depth = 0): PdfObject {
+  /** Lookups nest at most 8 deep, and an object being resolved resolves to nothing. */
+  function object(n: number): PdfObject {
     const cached = cache.get(n);
     if (cached) return cached;
-    if (depth > 8) return { value: undefined, stream: null };
-    cache.set(n, { value: undefined, stream: null });
-    const at = offsets.get(n);
-    let found: PdfObject;
-    if (at !== undefined) found = direct(at);
-    else {
-      if (!unpacked) {
-        unpacked = true;
-        unpackObjectStreams();
+    if (visiting.has(n) || visiting.size >= 8) return NONE;
+    visiting.add(n);
+    try {
+      const at = offsets.get(n);
+      let found: PdfObject;
+      if (at !== undefined) found = direct(at);
+      else {
+        if (!unpacked) {
+          unpacked = true;
+          unpackObjectStreams();
+        }
+        const text = packedText.get(n);
+        found = text ? { value: new PdfLexer(text).value(), stream: null } : NONE;
       }
-      const text = packedText.get(n);
-      found = text ? { value: new PdfLexer(text).value(), stream: null } : { value: undefined, stream: null };
+      cache.set(n, found);
+      return found;
+    } finally {
+      visiting.delete(n);
     }
-    cache.set(n, found);
-    return found;
   }
 
   /** Objects stored inside /ObjStm streams, read only when a lookup misses. */
@@ -349,15 +448,16 @@ function extractPdf(bytes: Buffer): Inspected {
   const resolve = (value: PdfValue | undefined): PdfValue | undefined =>
     value !== null && typeof value === 'object' && 'ref' in value ? object(value.ref).value : value;
 
+  /** Every stream read counts its raw bytes, then its decompressed bytes, against one budget per file. */
   function decodeStream(dict: PdfDict, data: Buffer): Buffer | null {
     const filter = resolve(dict.get('Filter'));
     const filters = (Array.isArray(filter) ? filter : filter === undefined ? [] : [filter]).map(f => nameOf(f));
-    if (!filters.length) return data;
-    if (filters.length === 1 && (filters[0] === 'FlateDecode' || filters[0] === 'Fl')) return inflateBounded(data, budget);
-    return null;
+    if (filters.length > 1 || (filters.length === 1 && filters[0] !== 'FlateDecode' && filters[0] !== 'Fl')) return null;
+    spend(budget, data.length);
+    return filters.length ? inflateBounded(data, budget) : data;
   }
 
-  if (/\/Encrypt\s*\d+\s+\d+\s+R|\/Encrypt\s*<</.test(source)) {
+  if (encrypted(bytes, source)) {
     return { mediaType: 'application/pdf', text: '', pageCount: null, truncated: false, note: 'PDF chiffré : son texte n’est pas extrait.' };
   }
 
@@ -385,76 +485,128 @@ function extractPdf(bytes: Buffer): Inspected {
     if (out.truncated) break;
     const contents = resolve(page.get('Contents'));
     const refs = Array.isArray(contents) ? contents : contents === undefined ? [] : [page.get('Contents')];
-    const streams: Buffer[] = [];
+    const reader = new PageText(ATTACHMENT_LIMITS.extractedChars - out.length);
     for (const ref of refs) {
+      if (reader.full) break;
       if (ref === null || typeof ref !== 'object' || !('ref' in ref)) continue;
       const found = object(ref.ref);
       if (!isDict(found.value) || !found.stream) continue;
       const data = decodeStream(found.value, found.stream);
-      if (data) streams.push(data);
+      if (data) reader.feed(data);
     }
-    const text = pageText(Buffer.concat(streams.flatMap(stream => [stream, Buffer.from('\n')])));
+    const text = reader.finish();
     if (text) out.push(`${out.length ? '\n\n' : ''}[Page ${index + 1}]\n${text}`);
   }
   const text = out.text;
   return { mediaType: 'application/pdf', text, pageCount: pages.length, truncated: out.truncated, note: text ? null : NO_PDF_TEXT };
 }
 
-/** Text shown by BT…ET blocks, one line per text line move. */
-function pageText(content: Buffer): string {
-  const lexer = new PdfLexer(content);
-  const operands: PdfValue[] = [];
-  let inText = false;
-  let line = '';
-  const lines: string[] = [];
-  const breakLine = () => {
-    if (line.trim()) lines.push(line.replace(/\s+/g, ' ').trim());
-    line = '';
-  };
-  const show = (value: PdfValue | undefined) => {
-    if (value !== null && typeof value === 'object' && 'bytes' in value) line += decodePdfString(value.bytes);
-  };
-  for (;;) {
-    const token = lexer.value();
-    if (token === undefined) break;
-    if (token === null || typeof token !== 'object' || !('op' in token)) {
-      if (operands.length < 64) operands.push(token);
-      continue;
+/**
+ * Whether the file's trailer names an /Encrypt dictionary. The trailers are the ones the last `startxref` reaches:
+ * a classic `trailer` dictionary or a /Type /XRef stream dictionary, then each /Prev. The page text never counts.
+ * When no such chain resolves, the last `trailer` keyword of the file stands for it.
+ */
+function encrypted(bytes: Buffer, source: string): boolean {
+  const trailerAt = (at: number): PdfDict | null => {
+    if (source.startsWith('xref', at)) {
+      const keyword = source.indexOf('trailer', at);
+      const dict = keyword < 0 ? undefined : new PdfLexer(bytes, keyword + 7).value();
+      return isDict(dict) ? dict : null;
     }
-    const op = token.op;
-    if (op === 'BI') {
-      const data = content.indexOf('ID', lexer.i);
-      const end = data < 0 ? -1 : content.indexOf('EI', data + 2);
-      lexer.i = end < 0 ? content.length : end + 2;
-    } else if (op === 'BT') {
-      inText = true;
-    } else if (op === 'ET') {
-      inText = false;
-      breakLine();
-    } else if (inText) {
-      if (op === 'Tj') show(operands[operands.length - 1]);
-      else if (op === 'TJ') {
-        const items = operands[operands.length - 1];
-        if (Array.isArray(items)) for (const item of items) {
-          if (typeof item === 'number') { if (item < -200) line += ' '; } else show(item);
-        }
-      } else if (op === "'") {
-        breakLine();
-        show(operands[operands.length - 1]);
-      } else if (op === '"') {
-        breakLine();
-        show(operands[operands.length - 1]);
-      } else if (op === 'T*') breakLine();
-      else if (op === 'Td' || op === 'TD') {
-        const ty = operands[operands.length - 1];
-        if (typeof ty === 'number' && ty !== 0) breakLine();
-        else line += ' ';
-      } else if (op === 'Tm') breakLine();
-    }
-    operands.length = 0;
+    const header = /^(\d+)\s+(\d+)\s+obj\b/.exec(source.slice(at, at + 32));
+    const dict = header ? new PdfLexer(bytes, at + header[0].length).value() : undefined;
+    return isDict(dict) && nameOf(dict.get('Type')) === 'XRef' ? dict : null;
+  };
+  const mark = source.lastIndexOf('startxref');
+  const start = mark < 0 ? null : /^\s*(\d{1,10})/.exec(source.slice(mark + 9, mark + 32));
+  const visited = new Set<number>();
+  let at = start ? Number(start[1]) : -1;
+  let reached = false;
+  while (at >= 0 && at < bytes.length && !visited.has(at) && visited.size < 64) {
+    visited.add(at);
+    const dict = trailerAt(at);
+    if (!dict) break;
+    reached = true;
+    if (dict.has('Encrypt')) return true;
+    const prev = dict.get('Prev');
+    at = typeof prev === 'number' ? prev : -1;
   }
-  breakLine();
-  return lines.join('\n').replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, '').trim();
+  if (reached) return false;
+  const last = source.lastIndexOf('trailer');
+  const dict = last < 0 ? undefined : new PdfLexer(bytes, last + 7).value();
+  return isDict(dict) && dict.has('Encrypt');
+}
+
+/**
+ * Text shown by BT…ET blocks of one page, one line per text line move. The page's content streams are fed one after
+ * the other, never joined; reading stops once the text reaches `room` characters.
+ */
+class PageText {
+  private readonly operands: PdfValue[] = [];
+  private readonly lines: string[] = [];
+  private inText = false;
+  private line = '';
+  private size = 0;
+  full = false;
+  constructor(private readonly room: number) {
+    this.full = room <= 0;
+  }
+  private breakLine(): void {
+    if (this.line.trim()) {
+      const clean = this.line.replace(/\s+/g, ' ').trim();
+      this.lines.push(clean);
+      this.size += clean.length + 1;
+    }
+    this.line = '';
+  }
+  private show(value: PdfValue | undefined): void {
+    if (value !== null && typeof value === 'object' && 'bytes' in value) this.line += decodePdfString(value.bytes);
+  }
+  feed(content: Buffer): void {
+    const lexer = new PdfLexer(content);
+    const { operands } = this;
+    while (!this.full) {
+      const token = lexer.value();
+      if (token === undefined) return;
+      if (token === null || typeof token !== 'object' || !('op' in token)) {
+        if (operands.length < 64) operands.push(token);
+        continue;
+      }
+      const op = token.op;
+      if (op === 'BI') {
+        const data = content.indexOf('ID', lexer.i);
+        const end = data < 0 ? -1 : content.indexOf('EI', data + 2);
+        lexer.i = end < 0 ? content.length : end + 2;
+      } else if (op === 'BT') {
+        this.inText = true;
+      } else if (op === 'ET') {
+        this.inText = false;
+        this.breakLine();
+      } else if (this.inText) {
+        if (op === 'Tj') this.show(operands[operands.length - 1]);
+        else if (op === 'TJ') {
+          const items = operands[operands.length - 1];
+          if (Array.isArray(items)) for (const item of items) {
+            if (typeof item === 'number') { if (item < -200) this.line += ' '; } else this.show(item);
+          }
+        } else if (op === "'" || op === '"') {
+          this.breakLine();
+          this.show(operands[operands.length - 1]);
+        } else if (op === 'T*' || op === 'Tm') this.breakLine();
+        else if (op === 'Td' || op === 'TD') {
+          const ty = operands[operands.length - 1];
+          if (typeof ty === 'number' && ty !== 0) this.breakLine();
+          else this.line += ' ';
+        }
+      }
+      operands.length = 0;
+      if (this.size + this.line.length >= this.room) this.full = true;
+    }
+  }
+  finish(): string {
+    this.breakLine();
+    return this.lines.join('\n').replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, '').trim();
+  }
 }
 
 type ZipEntry = { name: string; method: number; compressed: number; size: number; crc: number; offset: number };
@@ -527,7 +679,7 @@ function readEntry(bytes: Buffer, entry: ZipEntry): Buffer {
 }
 
 const ENTITIES: Record<string, string> = { lt: '<', gt: '>', amp: '&', quot: '"', apos: '\'' };
-const decodeEntities = (text: string) => text.replace(/&(#x[0-9a-fA-F]{1,6}|#\d{1,7}|[a-z]+);/g, (whole, body: string) => {
+const decodeEntities = (text: string) => text.replace(/&(#x[0-9a-fA-F]{1,6}|#\d{1,7}|[a-z]{1,8});/g, (whole, body: string) => {
   if (body.startsWith('#')) {
     const code = body[1] === 'x' ? parseInt(body.slice(2), 16) : parseInt(body.slice(1), 10);
     return code > 0 && code <= 0x10ffff && !(code >= 0xd800 && code <= 0xdfff) ? String.fromCodePoint(code) : '';
@@ -535,11 +687,14 @@ const decodeEntities = (text: string) => text.replace(/&(#x[0-9a-fA-F]{1,6}|#\d{
   return ENTITIES[body] ?? whole;
 });
 
+const isNameChar = (c: number) => (c >= 0x61 && c <= 0x7a) || (c >= 0x41 && c <= 0x5a) || (c >= 0x30 && c <= 0x39) || c === 0x5f || c === 0x3a || c === 0x2e || c === 0x2d;
+
 /**
  * Paragraphs of one WordprocessingML part. No DTD is ever read: a part that declares one is refused.
- * Table rows become one line, cells separated by « | ».
+ * Table rows become one line, cells separated by « | ». One forward scan with `indexOf`, no backtracking pattern:
+ * the time stays linear in the part size, and reading stops once the text reaches `room` characters.
  */
-function wordParagraphs(xml: string): { sections: string[][] } {
+function wordParagraphs(xml: string, room: number): string[][] {
   if (/<!DOCTYPE|<!ENTITY/i.test(xml)) refuse('Ce DOCX déclare une DTD ou des entités XML. Il est refusé.');
   const sections: string[][] = [[]];
   let paragraph = '';
@@ -548,19 +703,40 @@ function wordParagraphs(xml: string): { sections: string[][] } {
   let tableDepth = 0;
   let inParagraph = false;
   let sectionEnds = false;
+  let size = 0;
   const emit = (text: string) => {
-    const clean = text.replace(/[  ]+/g, ' ').trim();
+    const clean = text.replace(/[  ]+/g, ' ').trim();
     if (!clean) return;
+    size += clean.length;
     if (tableDepth > 0) cell.push(clean);
     else sections[sections.length - 1]?.push(clean);
   };
-  for (const match of xml.matchAll(/<(\/?)([A-Za-z0-9_:.-]+)([^>]*?)(\/?)>|([^<]+)/g)) {
-    const [, closing, tag, , selfClosing, textNode] = match;
-    if (textNode !== undefined) continue;
-    const local = tag?.replace(/^[^:]*:/, '') ?? '';
+  let pos = 0;
+  while (size + paragraph.length < room) {
+    const open = xml.indexOf('<', pos);
+    if (open < 0) break;
+    if (xml.startsWith('<!--', open) || xml.startsWith('<![CDATA[', open)) {
+      const end = xml.indexOf(xml[open + 2] === '-' ? '-->' : ']]>', open + 4);
+      if (end < 0) break;
+      pos = end + 3;
+      continue;
+    }
+    const close = xml.indexOf('>', open + 1);
+    if (close < 0) break;
+    pos = close + 1;
+    const closing = xml.charCodeAt(open + 1) === 0x2f;
+    const start = open + (closing ? 2 : 1);
+    let at = start;
+    while (at < close && isNameChar(xml.charCodeAt(at))) at += 1;
+    if (at === start) continue;
+    const tag = xml.slice(start, at);
+    const local = tag.slice(tag.indexOf(':') + 1);
+    const selfClosing = xml.charCodeAt(close - 1) === 0x2f;
     if (local === 't' && !closing && !selfClosing) {
-      const end = xml.indexOf('<', (match.index ?? 0) + match[0].length);
-      paragraph += decodeEntities(xml.slice((match.index ?? 0) + match[0].length, end < 0 ? xml.length : end));
+      const end = xml.indexOf('<', pos);
+      const stop = end < 0 ? xml.length : end;
+      paragraph += decodeEntities(xml.slice(pos, stop));
+      pos = stop;
     } else if ((local === 'tab' || local === 'ptab') && !closing) paragraph += '\t';
     else if ((local === 'br' || local === 'cr') && !closing) paragraph += '\n';
     else if (local === 'p' && !closing && !selfClosing) inParagraph = true;
@@ -586,7 +762,7 @@ function wordParagraphs(xml: string): { sections: string[][] } {
   }
   emit(paragraph);
   while (sections.length > 1 && !sections[sections.length - 1]?.length) sections.pop();
-  return { sections };
+  return sections;
 }
 
 function extractDocx(bytes: Buffer): Inspected {
@@ -607,7 +783,7 @@ function extractDocx(bytes: Buffer): Inspected {
     if (out.truncated) break;
     inflated += part.entry.size;
     if (inflated > ATTACHMENT_LIMITS.docxInflatedBytes) refuse('Ce DOCX se décompresse au-delà de la limite acceptée. Il est refusé.');
-    const { sections } = wordParagraphs(readEntry(bytes, part.entry).toString('utf8'));
+    const sections = wordParagraphs(readEntry(bytes, part.entry).toString('utf8'), ATTACHMENT_LIMITS.extractedChars - out.length);
     sections.forEach((paragraphs, s) => {
       if (!paragraphs.length) return;
       const where = part.label === 'Document' ? `[Section ${s + 1}]` : `[${part.label}]`;

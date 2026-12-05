@@ -206,7 +206,7 @@ export type Store = {
    * Uploads no request attached are erased after `ATTACHMENT_LIMITS.stagedHours`.
    */
   upload(input: { name: string; mediaType: string; bytes: Buffer }): UploadOutcome;
-  /** The exact bytes of an upload, with the type its bytes proved. */
+  /** The exact bytes of an upload, with the type its bytes proved. An unattached upload past its 24 hours is gone, even before the cleanup. */
   attachmentFile(uploadId: string): { filename: string; mediaType: string; bytes: Buffer } | null;
   publicationFile(publicationId: string): DownloadFile | null;
   exportThread(threadBotId?: string): DownloadFile;
@@ -406,11 +406,12 @@ CREATE TRIGGER one_running_chat_per_bot_and_thread BEFORE INSERT ON attempts
 const THREAD_OF = (message: string) => `COALESCE(${message}.chat_thread_id, ${message}.bot_id)`;
 
 /**
- * The chat calls a new one waits for: a call in the same conversation, or a call of the same character in another
- * character's conversations. A character answers in several of its own conversations at once.
+ * The chat calls a new one waits for: a call in the same conversation, or another call of the same character unless
+ * both run in conversations of that character. A character answers in several of its own conversations at once; as
+ * a guest it answers one call at a time, whichever character owns the conversations.
  */
 const BLOCKING_CHAT = (bot: string, owner: string, thread: string) => `SELECT 1 FROM attempts ra JOIN works rw ON rw.id = ra.work_id JOIN messages rm ON rm.id = rw.request_message_id
-  WHERE ra.state = 'running' AND ra.lane = 'chat' AND (${THREAD_OF('rm')} = ${thread} OR (rw.bot_id = ${bot} AND rm.bot_id <> ${owner}))`;
+  WHERE ra.state = 'running' AND ra.lane = 'chat' AND (${THREAD_OF('rm')} = ${thread} OR (rw.bot_id = ${bot} AND (rm.bot_id <> rw.bot_id OR ${owner} <> ${bot})))`;
 
 export const DEFAULT_THREAD_TITLE = 'Fil principal';
 const NEW_THREAD_TITLE = 'Nouveau fil';
@@ -1376,6 +1377,10 @@ export function openStore(options: StoreOptions): Store {
       }
       case 'work.retry': {
         const work = requireWork(command.workId);
+        const chatThreadId = chatThreadOf(str(work, 'request_message_id'));
+        if (chatThreadId !== null && strOrNull(requireThread(chatThreadId), 'archived_at') !== null) {
+          throw new Refusal('invalid_transition', 'Ce travail est dans un fil archivé. Rouvrez le fil pour le relancer.');
+        }
         const next = nextOf(work);
         if (next.kind !== 'document') requireBot(str(work, 'bot_id'), 'Ce bot a été supprimé : ce travail ne peut pas être relancé.');
         if (next.kind !== 'retry') throw new Refusal('invalid_transition', next.reason);
@@ -1614,9 +1619,12 @@ export function openStore(options: StoreOptions): Store {
     }
     let imageBytes = 0;
     uploads.forEach((uploadId, position) => {
-      const upload = get('SELECT media_type, byte_length, message_id FROM uploads WHERE id = ?', uploadId);
+      const upload = get('SELECT media_type, byte_length, message_id, created_at FROM uploads WHERE id = ?', uploadId);
       if (!upload) throw new Refusal('not_found', 'Un fichier joint n’existe plus. Joignez-le de nouveau.');
       if (strOrNull(upload, 'message_id') !== null) throw new Refusal('invalid_transition', 'Un fichier joint appartient déjà à une autre demande. Joignez-le de nouveau.');
+      if (str(upload, 'created_at') < stagedCutoff()) {
+        throw new Refusal('not_found', `Un fichier joint a expiré : il attendait depuis plus de ${ATTACHMENT_LIMITS.stagedHours} heures. Joignez-le de nouveau.`);
+      }
       if (IMAGE_MEDIA_TYPES.some(type => type === str(upload, 'media_type'))) imageBytes += int(upload, 'byte_length');
       run('UPDATE uploads SET message_id = ?, position = ? WHERE id = ?', messageId, position, uploadId);
     });
@@ -1927,9 +1935,10 @@ export function openStore(options: StoreOptions): Store {
     sha256: str(row, 'sha256'), pageCount: row.page_count === null ? null : int(row, 'page_count'), truncated: int(row, 'truncated') === 1,
     chars: int(row, 'chars'), note: strOrNull(row, 'extraction_note'),
   });
+  /** Uploads created before this instant and still unattached have expired, whether or not the cleanup erased them yet. */
+  const stagedCutoff = () => new Date(Date.parse(now()) - ATTACHMENT_LIMITS.stagedHours * 3_600_000).toISOString();
   /** Uploads no request attached in time. Their bytes never reached a turn. */
-  const expireStaged = () => run('DELETE FROM uploads WHERE message_id IS NULL AND created_at < ?',
-    new Date(Date.parse(now()) - ATTACHMENT_LIMITS.stagedHours * 3_600_000).toISOString());
+  const expireStaged = () => run('DELETE FROM uploads WHERE message_id IS NULL AND created_at < ?', stagedCutoff());
 
   const triggerOf = (row: Row): { trigger?: AutomaticOrigin['kind'] } => {
     const kind = oneOf(row, 'origin_kind', ORIGIN_KINDS);
@@ -2097,7 +2106,7 @@ export function openStore(options: StoreOptions): Store {
   /** A receipt report waits like a new request of its work. */
   const nextReport = () => {
     const report = tools.nextReport();
-    return report && !get(`SELECT 1 AS x WHERE EXISTS(${BLOCKING_CHAT('?', '?', '?')})`, report.botId, report.threadBotId, threadKeyOf(report.requestMessageId)) ? report : null;
+    return report && !get(`SELECT 1 AS x WHERE EXISTS(${BLOCKING_CHAT('?1', '?2', '?3')})`, report.botId, report.threadBotId, threadKeyOf(report.requestMessageId)) ? report : null;
   };
   const candidateOf = (next: Row): Candidate => ({
     workId: str(next, 'work_id'), botId: str(next, 'bot_id'), threadBotId: str(next, 'thread_bot_id'), requestMessageId: str(next, 'message_id'),
@@ -2888,7 +2897,7 @@ export function openStore(options: StoreOptions): Store {
     },
     upload,
     attachmentFile(uploadId) {
-      const row = get('SELECT name, media_type, bytes FROM uploads WHERE id = ?', uploadId);
+      const row = get('SELECT name, media_type, bytes FROM uploads WHERE id = ? AND (message_id IS NOT NULL OR created_at >= ?)', uploadId, stagedCutoff());
       return row ? { filename: str(row, 'name'), mediaType: str(row, 'media_type'), bytes: Buffer.from(blob(row, 'bytes')) } : null;
     },
     messageFile(messageId) {

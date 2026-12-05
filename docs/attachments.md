@@ -28,7 +28,8 @@ Refus :
 - fil d’un autre personnage : `invalid_command` ;
 - fil archivé : `invalid_transition` ;
 - archivage du fil principal : `invalid_transition` ;
-- archivage d’un fil qui a une demande en attente ou en cours : `busy`.
+- archivage d’un fil qui a une demande en attente ou en cours : `busy` ;
+- `work.retry` d’un travail dont le fil est archivé : `invalid_transition`. Rouvrez le fil, puis relancez.
 
 ### Vues
 
@@ -40,7 +41,7 @@ Refus :
 
 - Un fil répond dans l’ordre : une seule demande de chat à la fois par fil.
 - Deux fils d’un même personnage répondent en même temps si `chatCapacity` le permet.
-- Un personnage invité dans le fil d’un autre personnage attend encore ses appels en cours ailleurs. Avec seulement des fils principaux, la règle reste celle de la v14.
+- Un personnage invité dans le fil d’un autre personnage répond à un seul appel à la fois. Il attend ses autres appels en cours, dans ses fils ou dans les fils d’un autre personnage. Deux appels simultanés d’un personnage sont permis seulement si les deux sont dans ses propres fils. Avec seulement des fils principaux, la règle reste celle de la v14.
 - Le déclencheur SQLite `one_running_chat_per_bot_and_thread` applique la même règle que la file d’attente.
 
 ### Suppression d’un personnage
@@ -60,17 +61,17 @@ Les fichiers texte UTF-8 de `attachments` restent acceptés sans changement.
 2. La réponse donne `file.id`, `sha256`, `byteLength`, `pageCount`, `truncated`, `chars` et `note`.
 3. `message.send` ou `message.say` cite ces identifiants dans `files`, dans l’ordre voulu.
 
-Un fichier se joint à une seule demande. Un fichier jamais joint s’efface après 24 heures. Au plus 32 fichiers, 64 Mio au total, attendent d’être joints.
+Un fichier se joint à une seule demande. Un fichier jamais joint expire après 24 heures : à partir de ce moment, le téléchargement répond 404 et `message.send` ou `message.say` refuse de le joindre (`not_found`), même si le nettoyage ne l’a pas encore effacé. Le nettoyage l’efface au démarrage et à chaque nouvel envoi. Au plus 32 fichiers, 64 Mio au total, attendent d’être joints.
 
 Une demande porte au plus 8 fichiers, textes et fichiers binaires ensemble.
 
 ### Formats et limites
 
-| Format | Octets magiques exigés | Limite |
+| Format | Contrôles | Limite |
 | --- | --- | --- |
-| `image/png` | `89 50 4E 47 0D 0A 1A 0A`, puis `IHDR`, fin exacte sur `IEND` | 4 Mio |
-| `image/jpeg` | `FF D8 FF`, fin exacte sur `FF D9` | 4 Mio |
-| `image/webp` | `RIFF`, taille RIFF exacte, `WEBP`, bloc `VP8`, `VP8L` ou `VP8X` | 4 Mio |
+| `image/png` | Signature `89 50 4E 47 0D 0A 1A 0A`. Premier bloc `IHDR` de 13 octets, largeur et hauteur non nulles. Chaque bloc tient dans le fichier, a un type de 4 lettres et un CRC-32 juste. Au moins un bloc `IDAT`. `IEND` vide et dernier, fin exacte du fichier. | 4 Mio |
+| `image/jpeg` | `FF D8`, puis chaque segment de marqueur avec une longueur qui tient dans le fichier. Un cadre `SOF0`, `SOF1` ou `SOF2` (`FF C0` à `FF C2`) de largeur et hauteur non nulles. Au moins un balayage `SOS` (`FF DA`) après ce cadre. `EOI` (`FF D9`) sur les deux derniers octets. Les autres cadres (sans perte, arithmétique) sont refusés. | 4 Mio |
+| `image/webp` | `RIFF`, taille RIFF égale à la taille du fichier moins 8, `WEBP`. Les blocs couvrent le fichier exactement, longueurs et octet de remplissage compris. Premier bloc : `VP8 ` (code de départ `9D 01 2A`, largeur et hauteur non nulles), `VP8L` (octet de signature `2F`) ou `VP8X` (en-tête de 10 octets, puis au moins un bloc `VP8 `, `VP8L` ou `ANMF`). Un fichier simple `VP8 ` ou `VP8L` n’a qu’un bloc. | 4 Mio |
 | `application/pdf` | `%PDF-` à l’octet 0 | 10 Mio |
 | DOCX | `PK 03 04`, puis `[Content_Types].xml` et `word/document.xml` | 10 Mio |
 
@@ -85,10 +86,13 @@ Le serveur lit le PDF avec un analyseur en Node pur. Il ne lance aucun programme
 
 - Il suit l’arbre des pages depuis `/Root` et lit aussi les objets rangés dans des flux `/ObjStm`.
 - Il lit le texte des blocs `BT` … `ET` : chaînes littérales et hexadécimales, `Tj`, `TJ`, `'`, `"`.
-- Seul le filtre `FlateDecode` est décodé, avec `zlib.inflateSync`. Les flux décompressés d’un fichier totalisent au plus 4 Mio. Au-delà, le fichier est refusé comme bombe de décompression.
+- Seul le filtre `FlateDecode` est décodé, avec `zlib.inflateSync`.
+- Un budget de 4 Mio par fichier compte chaque flux lu : ses octets bruts, puis ses octets décompressés. Un flux cité plusieurs fois compte à chaque lecture. Si la décompression dépasse le budget, le fichier est refusé comme bombe de décompression. Si les octets bruts le dépassent, le fichier est refusé aussi.
+- Les flux d’une page sont lus l’un après l’autre, sans les assembler en mémoire.
+- Une `/Length` rangée dans un autre objet est lue comme un simple nombre. Elle ne mène jamais à un autre flux. La résolution des références s’arrête à 8 niveaux et ignore un objet déjà en cours de résolution (cycle).
 - Le texte porte la page d’origine : `[Page 1]`, `[Page 2]`… `pageCount` donne le nombre exact de pages.
-- Le texte s’arrête à 60 000 caractères. `truncated` vaut alors `true`.
-- Un PDF chiffré est accepté sans texte, avec une note.
+- Le texte s’arrête à 60 000 caractères. `truncated` vaut alors `true`. La lecture s’arrête dès ce plafond : les flux suivants ne sont ni lus ni décompressés.
+- Un PDF chiffré est accepté sans texte, avec une note. Le serveur cherche `/Encrypt` seulement dans les dictionnaires de fin de fichier : le `trailer` ou le flux `/Type /XRef` atteint par le dernier `startxref`, puis chaque `/Prev`. Si aucun n’est lisible, il prend le dernier `trailer` du fichier. Un texte de page qui contient `/Encrypt` ne compte pas.
 - Un PDF sans texte lisible est accepté avec `note` : « PDF sans texte extractible (numérisation ou encodage non pris en charge) ».
 
 ### Extraction DOCX
@@ -104,7 +108,9 @@ Le serveur lit l’archive ZIP lui-même. Défenses :
 - noms avec `..`, `/` initial, `\`, lettre de lecteur ou octet nul : refusés ;
 - partie XML avec `<!DOCTYPE` ou `<!ENTITY` : refusée. Aucune DTD n’est jamais lue.
 
-Le texte vient de `word/document.xml`, puis des en-têtes et des pieds de page. Chaque paragraphe porte sa place : `[Section 1]`, `[¶1]`, `[En-tête 1]`. Une ligne de tableau devient une ligne, cellules séparées par « | ». Les entités XML standard et numériques sont décodées. Le texte s’arrête aussi à 60 000 caractères.
+Le texte vient de `word/document.xml`, puis des en-têtes et des pieds de page. Chaque paragraphe porte sa place : `[Section 1]`, `[¶1]`, `[En-tête 1]`. Une ligne de tableau devient une ligne, cellules séparées par « | ». Les entités XML standard et numériques sont décodées.
+
+Le XML est lu en un seul passage avec `indexOf('<')` et `indexOf('>')`, sans expression régulière qui revient en arrière. Le temps reste proportionnel à la taille de la partie, même avec des balises jamais fermées. Le texte s’arrête aussi à 60 000 caractères, et la lecture s’arrête dès ce plafond.
 
 ### Contexte envoyé au moteur
 
@@ -113,7 +119,7 @@ Le texte vient de `word/document.xml`, puis des en-têtes et des pieds de page. 
 - Les empreintes entrent dans `context_sha256` : un autre fichier donne un autre hachage.
 - Les moteurs API (`openai`, `anthropic`, `gemini`) reçoivent les images dans leurs blocs d’image natifs.
 - Codex et Claude Code reçoivent seulement la description de l’image. Le contexte leur dit qu’ils ne la voient pas.
-- Les anciens messages de l’historique citent leurs fichiers par nom et taille, sans les renvoyer.
+- Les anciens messages de l’historique citent leurs fichiers par nom et nombre de caractères extraits, sans les renvoyer : « (fichier joint : rapport.pdf, 1234 caractères, non renvoyé) ». Une image compte 0 caractère. La taille en octets n’y figure pas.
 
 ### Téléchargement
 
@@ -127,6 +133,14 @@ Le texte vient de `word/document.xml`, puis des en-têtes et des pieds de page. 
 
 Une requête marquée `Sec-Fetch-Site` d’un autre site est refusée.
 
+### Téléphone
+
+`/m/snapshot` garde le fil de chaque élément. Ces champs sont facultatifs : un ancien client les ignore et lit le reste comme avant.
+
+- `messages[].threadId`, `works[].threadId` et `tasks[].threadId` nomment le fil. Le fil principal porte l’identifiant du personnage.
+- `bots[].threads` liste les fils du personnage, comme `BotView.threads`.
+- `messages[].files` décrit les fichiers d’une demande : nom, type, taille, empreinte, pages, caractères extraits et note. Les octets ne passent pas par l’instantané.
+
 ### Stockage
 
 Les octets sont dans la table `uploads` de `mino.sqlite`. Aucun fichier n’est écrit à côté de la base. Une demande et ses fichiers sont enregistrés dans la même transaction.
@@ -138,4 +152,5 @@ Les octets sont dans la table `uploads` de `mino.sqlite`. Aucun fichier n’est 
 - Les filtres PDF autres que `FlateDecode` (LZW, ASCII85, prédicteurs) ne sont pas décodés.
 - Les zones de texte, notes de bas de page et commentaires DOCX ne sont pas lus.
 - Le téléphone peut citer un fichier dans `files`, mais l’envoi d’un fichier se fait seulement depuis le PC.
+- L’application mobile n’affiche pas encore les fils secondaires à part. Elle regroupe toujours les messages par `threadBotId` ; `threadId` dans l’instantané lui permettra de les séparer.
 - L’export Markdown d’un fil regroupe encore tous les fils d’un personnage.
