@@ -102,7 +102,13 @@ type DraftEdit = (draft: PromptContent) => PromptContent;
  * The composer shown now for each draft. A file read or a send can end after a thread switch:
  * its change then goes to this composer, never to the stale copy of the composer that started it.
  */
-const composers = new Map<string, (edit: DraftEdit, save: boolean) => void>();
+const composers = new Map<
+  string,
+  {
+    apply: (edit: DraftEdit, save: boolean) => void;
+    fail: (message: string) => void;
+  }
+>();
 const suggestions = [
   ["Mettre mes idées au clair", "Peux-tu m’aider à structurer mes idées ?"],
   [
@@ -312,8 +318,12 @@ function Thread({
   /** Changes this thread's draft in the composer shown now, or in storage when no composer shows it. */
   function reach(edit: DraftEdit, save = true) {
     const live = composers.get(draftId);
-    if (live) live(edit, save);
+    if (live) live.apply(edit, save);
     else if (save) drafts.write(scope, edit(drafts.read(scope) ?? empty()));
+  }
+  /** Shows an error that ends after a thread switch in this thread's composer shown now; none when the thread is closed. */
+  function report(message: string) {
+    composers.get(draftId)?.fail(message);
   }
   useEffect(() => {
     const apply = (edit: DraftEdit, save: boolean) => {
@@ -324,9 +334,10 @@ function Thread({
         setContent(next);
       }
     };
-    composers.set(draftId, apply);
+    const entry = { apply, fail: setError };
+    composers.set(draftId, entry);
     return () => {
-      if (composers.get(draftId) === apply) composers.delete(draftId);
+      if (composers.get(draftId) === entry) composers.delete(draftId);
     };
   }, [draftId]);
   // A send started by an earlier composer of this thread ends here: its notice follows the book.
@@ -605,7 +616,7 @@ function Thread({
         return { ...draft, files: [...draft.files, ...additions] };
       });
     } catch (reason) {
-      setError(
+      report(
         reason instanceof Error
           ? reason.message
           : "Lecture du fichier impossible.",
@@ -652,7 +663,7 @@ function Thread({
         ]);
         if (!outcome.ok) {
           updateStaged(stagedKey, (all) => all.filter((s) => s.key !== key));
-          setError(`${file.name} : ${outcome.message}`);
+          report(`${file.name} : ${outcome.message}`);
           return;
         }
         updateStaged(stagedKey, (all) =>

@@ -474,3 +474,55 @@ test("un envoi accepté après un aller-retour entre fils ne laisse pas « Un en
     0,
   );
 });
+
+test("un refus d’un fichier lu après un aller-retour entre fils s’affiche dans le compositeur ouvert de ce fil", async ({
+  page,
+}) => {
+  const mark = Date.now().toString(36);
+  const title = `Refus différé ${mark}`;
+  const newer = `version plus récente ${mark}`;
+  await page.goto("/");
+  await expect(input(page)).toBeEnabled();
+  await newThread(page, title);
+
+  // The read of « differe.txt » waits until the test releases it.
+  await page.evaluate(() => {
+    let release = () => {};
+    const held = new Promise<void>((resolve) => (release = resolve));
+    Object.assign(window, { releaseRead: release });
+    const read = Blob.prototype.arrayBuffer;
+    Blob.prototype.arrayBuffer = async function (this: Blob) {
+      if (this instanceof File && this.name === "differe.txt") await held;
+      return read.call(this);
+    };
+  });
+  await page
+    .getByLabel("Joindre des fichiers texte", { exact: true })
+    .setInputFiles({
+      name: "differe.txt",
+      mimeType: "text/plain",
+      buffer: Buffer.from("contenu différé"),
+    });
+
+  await tab(page, "Fil principal").click();
+  await tab(page, title).click();
+  await input(page).fill(newer);
+  await rich(page).setInputFiles(
+    Array.from({ length: 8 }, (_, i) => ({
+      name: `image-${i + 1}.png`,
+      mimeType: "image/png",
+      buffer: png({ color: 0x60 + i }),
+    })),
+  );
+  await uploaded(page, 8);
+  await page.evaluate(() =>
+    (window as unknown as { releaseRead(): void }).releaseRead(),
+  );
+
+  await expect(page.getByRole("alert")).toContainText(
+    "Maximum 8 fichiers par message",
+  );
+  await expect(input(page)).toHaveValue(newer);
+  await uploaded(page, 8);
+  await expect(remove(page, "differe.txt")).toHaveCount(0);
+});
