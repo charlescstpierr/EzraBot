@@ -41,6 +41,7 @@ import { Mascot } from "./Mascot";
 import { Markdown } from "./Markdown";
 import { ChatPage } from "./chat";
 import { storageWrite } from "./chat/pending";
+import { openSendBook } from "./chat/send-book";
 import { SearchBox } from "./search";
 import { TaskCard, DocumentPanel } from "./documents";
 import { sourceChoice } from "./documents/source";
@@ -62,6 +63,19 @@ function browserStorage(
   } catch {
     return null;
   }
+}
+/** Keeps the send book working in this page when the browser refuses local storage. */
+function pageStorage(): KeyValueStorage {
+  const items = new Map<string, string>();
+  return {
+    get length() {
+      return items.size;
+    },
+    key: (index) => [...items.keys()][index] ?? null,
+    getItem: (key) => items.get(key) ?? null,
+    setItem: (key, value) => void items.set(key, value),
+    removeItem: (key) => void items.delete(key),
+  };
 }
 function App() {
   const [view, setView] = useState<PcView | null>(null),
@@ -202,6 +216,36 @@ function App() {
           }),
     [space, runner],
   );
+  const book = useMemo(
+    () =>
+      space === undefined
+        ? null
+        : openSendBook({
+            spaceId: space,
+            storage: browserStorage("localStorage") ?? pageStorage(),
+            send: runner.app,
+          }),
+    [space, runner],
+  );
+  useEffect(() => {
+    if (!view || !book) return;
+    // A receipt whose work no longer runs has done its job: the book may retire it.
+    const settled = new Set(
+      view.works
+        .filter((work) => work.state !== "pending" && work.state !== "running")
+        .map((work) => work.id),
+    );
+    book.collect(
+      book
+        .snapshot()
+        .flatMap((entry) =>
+          entry.fact.kind === "accepted" &&
+          settled.has(entry.fact.receipt.workId)
+            ? [entry.command.requestId]
+            : [],
+        ),
+    );
+  }, [view, book]);
   const shown = useRef({ view, agents });
   shown.current = { view, agents };
   const run = useMemo<CommandRunner | null>(
@@ -255,6 +299,7 @@ function App() {
     ];
     drafts.purge(view.spaceId, scopes);
     outbox?.purge(view.purged.botIds);
+    book?.purge(view.purged.botIds);
     if (scopes.length) {
       forgetSearch();
       for (const id of view.purged.botIds) {
@@ -274,7 +319,7 @@ function App() {
       )
         setRoute({ page: "characters" });
     }
-  }, [view, drafts, outbox, route]);
+  }, [view, drafts, outbox, book, route]);
   useEffect(() => {
     if (!dialog) return;
     const previous =
@@ -585,29 +630,32 @@ function App() {
             </p>
           </div>
         ) : route.page === "chat" ? (
-          <ChatPage
-            port={port}
-            botId={route.botId}
-            focusMessageId={route.messageId}
-            source={
-              route.source &&
-              sourceChoice(port, route.botId, route.source, () =>
-                go({ page: "chat", botId: route.botId }),
-              )
-            }
-            drafts={drafts}
-            live={[...live.values()]}
-            slots={{
-              task: (message) => <TaskCard port={port} message={message} />,
-              mission: (message) => (
-                <MissionProposal port={port} message={message} />
-              ),
-              tools: (message) => <ToolCards port={port} message={message} />,
-              memory: (message) => (
-                <MemoryTrace port={port} message={message} />
-              ),
-            }}
-          />
+          book && (
+            <ChatPage
+              port={port}
+              botId={route.botId}
+              focusMessageId={route.messageId}
+              source={
+                route.source &&
+                sourceChoice(port, route.botId, route.source, () =>
+                  go({ page: "chat", botId: route.botId }),
+                )
+              }
+              drafts={drafts}
+              book={book}
+              live={[...live.values()]}
+              slots={{
+                task: (message) => <TaskCard port={port} message={message} />,
+                mission: (message) => (
+                  <MissionProposal port={port} message={message} />
+                ),
+                tools: (message) => <ToolCards port={port} message={message} />,
+                memory: (message) => (
+                  <MemoryTrace port={port} message={message} />
+                ),
+              }}
+            />
+          )
         ) : (
           <div className="app-page">
             {route.page === "document" ? (
