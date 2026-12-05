@@ -161,6 +161,12 @@ svg {
   margin: 3px 0;
   border-radius: 8px;
 }
+@media (max-height: 760px) {
+  .nav-item {
+    padding: 9px 14px;
+    margin: 1px 0;
+  }
+}
 .nav-item.selected {
   color: #2c3821;
   background: #edf1e7;

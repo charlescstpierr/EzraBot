@@ -1,0 +1,670 @@
+import { useEffect, useState, type ReactNode } from "react";
+import { Check, RefreshCw, Undo2 } from "lucide-react";
+import {
+  AUDIT_ACTORS,
+  AUDIT_DECISIONS,
+  AUDIT_PAGE,
+  RuleCreateSchema,
+  classifyToolAction,
+  type ActionClass,
+  type AuditActor,
+  type AuditDecision,
+} from "../../server/src/approval-policy";
+import type {
+  DiagnosticsSnapshot,
+  EngineKind,
+} from "../../server/src/protocol";
+import { TOOL_SLUG } from "../../server/src/tools-protocol";
+import {
+  createToolRule,
+  fetchDiagnostics,
+  fetchToolAudit,
+  fetchToolRules,
+  revokeToolRule,
+} from "../api";
+import type { Port } from "../port";
+import "./style.css";
+
+export const ENGINE_LABELS: Record<EngineKind, string> = {
+  codex: "Codex",
+  claude: "Claude (CLI)",
+  openai: "OpenAI",
+  anthropic: "Anthropic",
+  gemini: "Gemini",
+};
+const DECISIONS: Record<AuditDecision, string> = {
+  approved_rule: "Approuvée par règle",
+  approved_manual: "Approuvée sur le PC",
+  refused_manual: "Refusée sur le PC",
+  blocked_policy: "Bloquée par la politique",
+};
+const ACTORS: Record<AuditActor, string> = {
+  pc: "PC",
+  policy: "Règle d’approbation",
+  "mcp-policy": "Politique MCP",
+  "builtin-policy": "Politique des lectures intégrées",
+};
+const CLASSES: Record<ActionClass, string> = {
+  read: "lecture",
+  write: "écriture",
+  delete: "suppression",
+  send: "envoi",
+  pay: "paiement",
+  credentials: "identifiants",
+  unknown: "inconnue",
+};
+const STATES = {
+  ready: "Prêt",
+  starting: "Démarrage",
+  unavailable: "Indisponible",
+} as const;
+
+const when = (iso: string) =>
+  new Date(iso).toLocaleString("fr-CA", {
+    dateStyle: "medium",
+    timeStyle: "short",
+  });
+const number = new Intl.NumberFormat("fr-CA");
+const usd = new Intl.NumberFormat("fr-CA", {
+  style: "currency",
+  currency: "USD",
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 6,
+});
+const dollars = (micros: number) => usd.format(micros / 1_000_000);
+const plural = (n: number, one: string, many: string) =>
+  `${number.format(n)} ${n > 1 ? many : one}`;
+
+/** Loads again whenever `key` changes. A failed reload keeps the last data next to its error. */
+function useRemote<T>(load: (signal: AbortSignal) => Promise<T>, key: unknown) {
+  const [state, setState] = useState<{ data: T | null; error: string }>({
+    data: null,
+    error: "",
+  });
+  const [nonce, setNonce] = useState(0);
+  useEffect(() => {
+    const controller = new AbortController();
+    load(controller.signal).then(
+      (data) => setState({ data, error: "" }),
+      (error: unknown) => {
+        if (controller.signal.aborted) return;
+        setState((previous) => ({
+          data: previous.data,
+          error:
+            error instanceof Error ? error.message : "Service indisponible.",
+        }));
+      },
+    );
+    return () => controller.abort();
+  }, [key, nonce]);
+  return { ...state, reload: () => setNonce((n) => n + 1) };
+}
+
+/** `/api/diagnostics`, read again after each change of the store. */
+export const useDiagnostics = (port: Port) =>
+  useRemote(fetchDiagnostics, port.view.rev);
+
+function UnknownCost({ count }: { count: number }) {
+  if (count <= 0) return null;
+  return (
+    <span className="badge ez-gov-unknown">
+      + {plural(count, "appel", "appels")} au coût inconnu
+    </span>
+  );
+}
+
+function Failure({ error }: { error: string }) {
+  return error ? (
+    <p className="notice" role="alert">
+      {error}
+    </p>
+  ) : null;
+}
+
+const TABS = [
+  { id: "rules", label: "Règles d’approbation" },
+  { id: "audit", label: "Journal d’audit" },
+  { id: "usage", label: "Budgets, coûts et outils" },
+] as const;
+type Tab = (typeof TABS)[number]["id"];
+
+export function GovernancePage({ port }: { port: Port }) {
+  const [tab, setTab] = useState<Tab>("rules");
+  return (
+    <div className="content-page ez-gov">
+      <div className="eyebrow">GOUVERNANCE ET SUIVI</div>
+      <h1>Ce que vos compagnons peuvent faire, et ce que cela coûte.</h1>
+      <div className="ez-gov-tabs" role="tablist" aria-label="Sections">
+        {TABS.map((item) => (
+          <button
+            key={item.id}
+            role="tab"
+            id={`ez-gov-tab-${item.id}`}
+            aria-selected={tab === item.id}
+            aria-controls={`ez-gov-panel-${item.id}`}
+            className={tab === item.id ? "outline selected" : "outline"}
+            onClick={() => setTab(item.id)}
+          >
+            {item.label}
+          </button>
+        ))}
+      </div>
+      <section
+        role="tabpanel"
+        id={`ez-gov-panel-${tab}`}
+        aria-labelledby={`ez-gov-tab-${tab}`}
+      >
+        {tab === "rules" ? (
+          <Rules port={port} />
+        ) : tab === "audit" ? (
+          <Audit port={port} />
+        ) : (
+          <Usage port={port} />
+        )}
+      </section>
+    </div>
+  );
+}
+
+function Rules({ port }: { port: Port }) {
+  const rules = useRemote(fetchToolRules, port.view.rev);
+  const [toolkit, setToolkit] = useState(""),
+    [toolSlug, setToolSlug] = useState(""),
+    [botId, setBotId] = useState(""),
+    [busy, setBusy] = useState(false),
+    [error, setError] = useState(""),
+    [saved, setSaved] = useState("");
+  const input = botId
+    ? { scope: "conversation" as const, toolkit, toolSlug, botId }
+    : { scope: "always" as const, toolkit, toolSlug };
+  const valid = RuleCreateSchema.safeParse(input).success;
+  const actionClass = TOOL_SLUG.test(toolSlug)
+    ? classifyToolAction(toolSlug)
+    : null;
+  const problem =
+    toolSlug && !actionClass
+      ? "La lecture s’écrit en majuscules avec des _, par exemple GMAIL_FETCH_EMAILS."
+      : actionClass && actionClass !== "read"
+        ? `${toolSlug} est classée ${CLASSES[actionClass]} : une règle ne peut approuver qu’une lecture.`
+        : toolkit && !valid
+          ? "Le service s’écrit en minuscules, par exemple gmail."
+          : "";
+  const ready = !problem && valid;
+  const botName = (id: string | null) =>
+    id === null
+      ? "Tous les personnages"
+      : (port.view.bots.find((b) => b.id === id)?.name ??
+        "Personnage supprimé");
+  async function act(work: () => Promise<string>) {
+    setBusy(true);
+    setError("");
+    setSaved("");
+    try {
+      setSaved(await work());
+      rules.reload();
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : "Échec.");
+    } finally {
+      setBusy(false);
+    }
+  }
+  const list = rules.data ?? [];
+  return (
+    <>
+      <p className="ez-gov-lead">
+        Une règle approuve d’avance une seule lecture d’un service. Une
+        écriture, un envoi, une suppression ou un paiement attendent toujours
+        votre approbation sur le PC.
+      </p>
+      <form
+        className="ez-gov-form"
+        aria-label="Nouvelle règle de lecture"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (!ready) return;
+          void act(async () => {
+            const rule = await createToolRule(input);
+            setToolSlug("");
+            return `Règle enregistrée : ${rule.toolSlug} pour ${botName(rule.botId)}.`;
+          });
+        }}
+      >
+        <fieldset disabled={busy}>
+          <label>
+            Service
+            <input
+              required
+              value={toolkit}
+              placeholder="gmail"
+              onChange={(e) => setToolkit(e.target.value.trim())}
+            />
+          </label>
+          <label>
+            Lecture autorisée
+            <input
+              required
+              value={toolSlug}
+              placeholder="GMAIL_FETCH_EMAILS"
+              onChange={(e) => setToolSlug(e.target.value.trim().toUpperCase())}
+            />
+          </label>
+          <label>
+            Portée
+            <select value={botId} onChange={(e) => setBotId(e.target.value)}>
+              <option value="">Tous les personnages</option>
+              {port.view.bots.map((bot) => (
+                <option key={bot.id} value={bot.id}>
+                  {bot.name} seulement
+                </option>
+              ))}
+            </select>
+          </label>
+          <button className="black" disabled={!ready}>
+            Créer la règle
+            <Check size={16} />
+          </button>
+        </fieldset>
+        {problem && <p className="ez-gov-hint">{problem}</p>}
+      </form>
+      <Failure error={error} />
+      {saved && (
+        <p className="notice" role="status">
+          {saved}
+        </p>
+      )}
+      <Failure error={rules.error} />
+      {rules.data && !list.length ? (
+        <p className="ez-gov-empty">Aucune règle pour le moment.</p>
+      ) : (
+        <div className="ez-gov-scroll">
+          <table className="ez-gov-table" aria-label="Règles d’approbation">
+            <thead>
+              <tr>
+                <th>Service</th>
+                <th>Lecture</th>
+                <th>Portée</th>
+                <th>Créée le</th>
+                <th>État</th>
+                <th>
+                  <span className="sr-only">Action</span>
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              {[...list].reverse().map((rule) => (
+                <tr key={rule.id}>
+                  <td>{rule.toolkit}</td>
+                  <td>
+                    <code>{rule.toolSlug}</code>
+                  </td>
+                  <td>{botName(rule.botId)}</td>
+                  <td>{when(rule.createdAt)}</td>
+                  <td>
+                    {rule.revokedAt ? (
+                      <span className="badge failed">
+                        Révoquée le {when(rule.revokedAt)}
+                      </span>
+                    ) : (
+                      <span className="badge running">Active</span>
+                    )}
+                  </td>
+                  <td>
+                    {!rule.revokedAt && (
+                      <button
+                        className="outline"
+                        disabled={busy}
+                        aria-label={`Révoquer la règle ${rule.toolSlug} (${botName(rule.botId)})`}
+                        onClick={() =>
+                          void act(async () => {
+                            await revokeToolRule(rule.id);
+                            return `Règle révoquée : ${rule.toolSlug}.`;
+                          })
+                        }
+                      >
+                        Révoquer
+                        <Undo2 size={14} />
+                      </button>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </>
+  );
+}
+
+function Audit({ port }: { port: Port }) {
+  const audit = useRemote(
+    (signal) => fetchToolAudit(AUDIT_PAGE.max, signal),
+    port.view.rev,
+  );
+  const [decision, setDecision] = useState<AuditDecision | "">(""),
+    [actor, setActor] = useState<AuditActor | "">(""),
+    [search, setSearch] = useState("");
+  const all = audit.data ?? [];
+  const needle = search.trim().toLowerCase();
+  const shown = all.filter(
+    (entry) =>
+      (!decision || entry.decision === decision) &&
+      (!actor || entry.actor === actor) &&
+      (!needle ||
+        entry.toolkit.toLowerCase().includes(needle) ||
+        entry.toolSlug.toLowerCase().includes(needle)),
+  );
+  return (
+    <>
+      <p className="ez-gov-lead">
+        Chaque décision sur une action de service laisse une ligne que rien ne
+        modifie ni n’efface. Les {AUDIT_PAGE.max} plus récentes sont affichées.
+      </p>
+      <div className="ez-gov-filters">
+        <label>
+          Décision
+          <select
+            value={decision}
+            onChange={(e) =>
+              setDecision(
+                AUDIT_DECISIONS.find((d) => d === e.target.value) ?? "",
+              )
+            }
+          >
+            <option value="">Toutes</option>
+            {AUDIT_DECISIONS.map((d) => (
+              <option key={d} value={d}>
+                {DECISIONS[d]}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label>
+          Acteur
+          <select
+            value={actor}
+            onChange={(e) =>
+              setActor(AUDIT_ACTORS.find((a) => a === e.target.value) ?? "")
+            }
+          >
+            <option value="">Tous</option>
+            {AUDIT_ACTORS.map((a) => (
+              <option key={a} value={a}>
+                {ACTORS[a]}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label>
+          Service ou action
+          <input
+            type="search"
+            value={search}
+            placeholder="gmail"
+            onChange={(e) => setSearch(e.target.value)}
+          />
+        </label>
+        <button className="outline" onClick={audit.reload}>
+          Actualiser
+          <RefreshCw size={14} />
+        </button>
+      </div>
+      <Failure error={audit.error} />
+      <p className="ez-gov-count" role="status">
+        {plural(shown.length, "entrée", "entrées")} sur{" "}
+        {number.format(all.length)}
+      </p>
+      {audit.data && !shown.length ? (
+        <p className="ez-gov-empty">
+          {all.length
+            ? "Aucune entrée ne correspond à ces filtres."
+            : "Aucune décision n’a encore été enregistrée."}
+        </p>
+      ) : (
+        <div className="ez-gov-scroll">
+          <table className="ez-gov-table" aria-label="Journal d’audit">
+            <thead>
+              <tr>
+                <th>Horodatage</th>
+                <th>Service</th>
+                <th>Action</th>
+                <th>Classe</th>
+                <th>Décision</th>
+                <th>Acteur</th>
+                <th>Raison</th>
+              </tr>
+            </thead>
+            <tbody>
+              {shown.map((entry) => (
+                <tr key={entry.id}>
+                  <td>{when(entry.createdAt)}</td>
+                  <td>{entry.toolkit}</td>
+                  <td>
+                    <code>{entry.toolSlug}</code>
+                  </td>
+                  <td>{CLASSES[entry.actionClass]}</td>
+                  <td>
+                    <span className={`badge ez-gov-decision ${entry.decision}`}>
+                      {DECISIONS[entry.decision]}
+                    </span>
+                  </td>
+                  <td>{ACTORS[entry.actor]}</td>
+                  <td className="ez-gov-reason">{entry.reason}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </>
+  );
+}
+
+function Card({ title, children }: { title: string; children: ReactNode }) {
+  return (
+    <article className="ez-gov-card" aria-label={title}>
+      <h3>{title}</h3>
+      {children}
+    </article>
+  );
+}
+
+function Usage({ port }: { port: Port }) {
+  const diagnostics = useDiagnostics(port);
+  const data = diagnostics.data;
+  return (
+    <>
+      <Failure error={diagnostics.error} />
+      {!data ? (
+        <p className="ez-gov-empty">Lecture des compteurs…</p>
+      ) : (
+        <>
+          <h2>Budgets du jour</h2>
+          <div className="ez-gov-grid">
+            {data.budgets.map((budget) => (
+              <Budget key={budget.budget} budget={budget} />
+            ))}
+          </div>
+          <Spend usage={data.usageToday} />
+          <h2>Moteurs et lectures</h2>
+          <div className="ez-gov-grid">
+            <Card title="Moteurs configurés">
+              <ul className="ez-gov-list">
+                {data.providers.map((provider) => (
+                  <li key={provider.engine}>
+                    <span>
+                      <strong>{ENGINE_LABELS[provider.engine]}</strong>
+                      {provider.isDefault && (
+                        <span className="badge">Par défaut</span>
+                      )}
+                      {provider.models.length > 0 && (
+                        <small>{provider.models.join(", ")}</small>
+                      )}
+                    </span>
+                    <span
+                      className={
+                        provider.state === "ready" ? "badge running" : "badge"
+                      }
+                    >
+                      {provider.configured && provider.state
+                        ? STATES[provider.state]
+                        : "Non configuré"}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </Card>
+            <Card title="Lectures gouvernées">
+              <ul className="ez-gov-list">
+                {(
+                  [
+                    ["mcp", "Serveurs MCP"],
+                    ["webSearch", "Recherche web"],
+                    ["browser", "Navigateur isolé"],
+                    ["composio", "Services connectés (Composio)"],
+                  ] as const
+                ).map(([key, label]) => (
+                  <li key={key}>
+                    <strong>{label}</strong>
+                    <span
+                      className={data.reads[key] ? "badge running" : "badge"}
+                    >
+                      {data.reads[key] ? "Disponible" : "Non configuré"}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+              <p className="ez-gov-hint">
+                {plural(data.activeWorkIds.length, "travail", "travaux")} en
+                cours.
+              </p>
+            </Card>
+          </div>
+        </>
+      )}
+    </>
+  );
+}
+
+function Budget({
+  budget,
+}: {
+  budget: DiagnosticsSnapshot["budgets"][number];
+}) {
+  const share = budget.callsPerDay
+    ? Math.min(100, (budget.calls / budget.callsPerDay) * 100)
+    : 100;
+  return (
+    <Card title={`Budget ${budget.budget}`}>
+      <p className="ez-gov-figure">
+        <strong>{number.format(budget.calls)}</strong> /{" "}
+        {plural(budget.callsPerDay, "appel", "appels")}
+      </p>
+      <div
+        className={share >= 90 ? "ez-gov-bar full" : "ez-gov-bar"}
+        role="progressbar"
+        aria-label={`Utilisation du budget ${budget.budget}`}
+        aria-valuemin={0}
+        aria-valuemax={budget.callsPerDay}
+        aria-valuenow={budget.calls}
+      >
+        <span style={{ width: `${share}%` }} />
+      </div>
+      <p className="ez-gov-hint">
+        {number.format(budget.remaining)} restant
+        {budget.remaining > 1 ? "s" : ""} aujourd’hui
+        {budget.capabilities.length > 0 &&
+          ` · ${budget.capabilities.join(", ")}`}
+      </p>
+      <p className="ez-gov-costs">
+        {budget.knownMicros > 0 && (
+          <span>Coût connu {dollars(budget.knownMicros)}</span>
+        )}
+        {budget.estimatedMicros > 0 && (
+          <span>Estimé {dollars(budget.estimatedMicros)}</span>
+        )}
+        <UnknownCost count={budget.unpricedCalls} />
+      </p>
+    </Card>
+  );
+}
+
+function Spend({ usage }: { usage: DiagnosticsSnapshot["usageToday"] }) {
+  const known = usage.providers.reduce(
+    (sum, p) => sum + p.knownCostUsdMicros,
+    0,
+  );
+  const pricedRequests = usage.providers.reduce(
+    (sum, p) => sum + p.requests - p.unknownCostCount,
+    0,
+  );
+  const unknown = usage.providers.reduce(
+    (sum, p) => sum + p.unknownCostCount,
+    0,
+  );
+  return (
+    <>
+      <h2>Usage et coûts du jour</h2>
+      <p className="ez-gov-hint">
+        Journée {usage.day} · tarifs du {usage.pricingVersion}. Un coût que le
+        fournisseur ne permet pas de calculer reste inconnu : il n’est jamais
+        compté comme zéro.
+      </p>
+      {!usage.providers.length ? (
+        <p className="ez-gov-empty">Aucun appel facturé aujourd’hui.</p>
+      ) : (
+        <>
+          <p className="ez-gov-total" aria-label="Total du jour">
+            <span>
+              Total connu :{" "}
+              <strong>
+                {pricedRequests ? dollars(known) : "aucun coût connu"}
+              </strong>
+            </span>
+            <UnknownCost count={unknown} />
+          </p>
+          <div className="ez-gov-grid">
+            {usage.providers.map((p) => (
+              <Card
+                key={p.provider}
+                title={`Usage ${ENGINE_LABELS[p.provider]}`}
+              >
+                <dl className="ez-gov-dl">
+                  <div>
+                    <dt>Requêtes</dt>
+                    <dd>{number.format(p.requests)}</dd>
+                  </div>
+                  <div>
+                    <dt>Jetons en entrée</dt>
+                    <dd>{number.format(p.inputTokens)}</dd>
+                  </div>
+                  <div>
+                    <dt>Jetons en sortie</dt>
+                    <dd>{number.format(p.outputTokens)}</dd>
+                  </div>
+                  <div>
+                    <dt>Coût connu</dt>
+                    <dd>
+                      {p.requests > p.unknownCostCount
+                        ? dollars(p.knownCostUsdMicros)
+                        : "inconnu"}
+                    </dd>
+                  </div>
+                </dl>
+                <p className="ez-gov-costs">
+                  <UnknownCost count={p.unknownCostCount} />
+                  {p.unknownUsageCount > 0 && (
+                    <span className="badge">
+                      {plural(p.unknownUsageCount, "requête", "requêtes")} sans
+                      compteur de jetons
+                    </span>
+                  )}
+                </p>
+              </Card>
+            ))}
+          </div>
+        </>
+      )}
+    </>
+  );
+}

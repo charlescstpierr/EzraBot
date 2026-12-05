@@ -3,16 +3,19 @@ import { Plus, Check, Trash2, RefreshCw } from "lucide-react";
 import catalogue from "../../server/assets/mascots.json";
 import {
   CONTEXT_SIZES,
+  ENGINE_KINDS,
   REPLY_STYLES,
   LIMITS,
   type BotView,
   type Command,
+  type EngineKind,
 } from "../../server/src/protocol";
 import type { AppOutcome, Port } from "../port";
 import { uid } from "../api";
 import { Mascot } from "../Mascot";
 import { ToolGrants } from "../tools";
 import { HonchoMemory } from "../memory";
+import { ENGINE_LABELS, useDiagnostics } from "../governance";
 import "./style.css";
 const deletionLabels: Record<string, string> = {
   messages: "Messages",
@@ -228,6 +231,9 @@ function Profile({ port, bot }: { port: Port; bot: BotView }) {
         <div>
           <span className="card-label">VOTRE COMPAGNON</span>
           <h2>Un compagnon à votre image.</h2>
+          <span className="badge ez-character-engine">
+            Moteur : {engineName(bot.engine)}
+          </span>
         </div>
         <button
           className="outline"
@@ -526,89 +532,179 @@ function MemoryEditor({
     </div>
   );
 }
+const engineName = (engine: EngineKind | null) =>
+  engine ? ENGINE_LABELS[engine] : "par défaut du serveur";
 function EngineSettings({ port, bot }: { port: Port; bot: BotView }) {
-  const [model, setModel] = useState(bot.choice.model ?? ""),
+  const providers = useDiagnostics(port).data?.providers ?? [];
+  const defaultKind = providers.find((p) => p.isDefault)?.engine ?? null;
+  /** The engine this editor was opened on. Another one in the view means a change made elsewhere. */
+  const [base, setBase] = useState(bot.engine),
+    [kind, setKind] = useState<EngineKind | "">(bot.engine ?? ""),
+    [model, setModel] = useState(bot.choice.model ?? ""),
     [effort, setEffort] = useState(bot.choice.effort ?? ""),
     [speed, setSpeed] = useState(bot.choice.speed);
   const action = useAction(port);
-  const engine = port.view.engine,
-    models = engine.state === "ready" ? engine.models : [];
+  const onDefault = !kind || kind === defaultKind;
+  const catalog =
+    onDefault && port.view.engine.state === "ready"
+      ? port.view.engine.models
+      : null;
+  const provider = providers.find((p) => p.engine === kind);
+  const models = catalog
+    ? catalog.map((m) => ({ id: m.id, name: m.displayName }))
+    : !onDefault && provider?.state === "ready"
+      ? provider.models.map((id) => ({ id, name: id }))
+      : null;
   const selected =
-    models.find((m) => m.id === model) ?? models.find((m) => m.isDefault);
+    catalog?.find((m) => m.id === model) ?? catalog?.find((m) => m.isDefault);
+  const choices = providers.length
+    ? providers
+    : bot.engine
+      ? [{ engine: bot.engine, configured: true }]
+      : [];
+  const conflict = bot.engine !== base && !action.disabled;
+  const takeCurrent = () => {
+    setBase(bot.engine);
+    setKind(bot.engine ?? "");
+    setModel(bot.choice.model ?? "");
+    setEffort(bot.choice.effort ?? "");
+    setSpeed(bot.choice.speed);
+  };
   return (
-    <section>
+    <section aria-label="Moteur de réponse">
       <h3>Moteur de réponse</h3>
-      {engine.state !== "ready" ? (
-        <p className="notice">
-          Le catalogue du moteur est indisponible. Aucun réglage n’a été changé.
-        </p>
-      ) : (
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            void action.perform({
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (bot.engine !== base || !models) return;
+          const engine = kind || null;
+          void action.perform(
+            {
               type: "bot.configure",
               requestId: uid(),
               botId: bot.id,
               model: model || null,
               effort: effort || null,
               speed,
-            });
-          }}
-        >
-          <fieldset disabled={action.disabled}>
-            <label>
-              Modèle
-              <select
-                value={model}
-                onChange={(e) => {
-                  setModel(e.target.value);
-                  setEffort("");
-                  setSpeed("standard");
-                }}
+              // Left out when unchanged: the server then refuses with stale_base if the engine moves during its check.
+              ...(engine === base ? {} : { engine }),
+            },
+            () => setBase(engine),
+          );
+        }}
+      >
+        <fieldset disabled={action.disabled}>
+          <label>
+            Moteur
+            <select
+              value={kind}
+              onChange={(e) => {
+                setKind(ENGINE_KINDS.find((k) => k === e.target.value) ?? "");
+                setModel("");
+                setEffort("");
+                setSpeed("standard");
+              }}
+            >
+              <option value="">
+                Moteur par défaut du serveur
+                {defaultKind ? ` (${ENGINE_LABELS[defaultKind]})` : ""}
+              </option>
+              {choices.map((p) => (
+                <option
+                  key={p.engine}
+                  value={p.engine}
+                  disabled={!p.configured}
+                >
+                  {ENGINE_LABELS[p.engine]}
+                  {p.configured ? "" : " (non configuré)"}
+                </option>
+              ))}
+            </select>
+          </label>
+          {conflict && (
+            <div className="notice" role="alert">
+              <strong>
+                Le moteur de {bot.name} a changé ailleurs, par exemple dans un
+                autre onglet.
+              </strong>
+              <p>
+                Moteur actuel : {engineName(bot.engine)}. Rien n’a été écrasé.
+              </p>
+              <button type="button" className="outline" onClick={takeCurrent}>
+                Reprendre le réglage actuel
+              </button>
+              <button
+                type="button"
+                className="outline"
+                onClick={() => setBase(bot.engine)}
               >
-                <option value="">Choix par défaut du moteur</option>
-                {models.map((m) => (
-                  <option key={m.id} value={m.id}>
-                    {m.displayName}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label>
-              Effort
-              <select
-                value={effort}
-                onChange={(e) => setEffort(e.target.value)}
-              >
-                <option value="">Effort par défaut</option>
-                {selected?.efforts.map((e) => (
-                  <option key={e} value={e}>
-                    {e}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label>
-              Vitesse
-              <select value={speed} onChange={(e) => setSpeed(e.target.value)}>
-                <option value="standard">Standard</option>
-                {selected?.speeds
-                  .filter((s) => s.id !== "standard")
-                  .map((s) => (
-                    <option key={s.id} value={s.id}>
-                      {s.name}
+                Garder mon choix sur cette base
+              </button>
+            </div>
+          )}
+          {!models ? (
+            <p className="notice">
+              Le catalogue du moteur est indisponible. Aucun réglage n’a été
+              changé.
+            </p>
+          ) : (
+            <>
+              <label>
+                Modèle
+                <select
+                  value={model}
+                  onChange={(e) => {
+                    setModel(e.target.value);
+                    setEffort("");
+                    setSpeed("standard");
+                  }}
+                >
+                  <option value="">Choix par défaut du moteur</option>
+                  {models.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.name}
                     </option>
                   ))}
-              </select>
-            </label>
-            <button className="outline">
-              Enregistrer le choix du moteur
-              <Check size={16} />
-            </button>
-          </fieldset>
-        </form>
-      )}
+                </select>
+              </label>
+              <label>
+                Effort
+                <select
+                  value={effort}
+                  onChange={(e) => setEffort(e.target.value)}
+                >
+                  <option value="">Effort par défaut</option>
+                  {selected?.efforts.map((e) => (
+                    <option key={e} value={e}>
+                      {e}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                Vitesse
+                <select
+                  value={speed}
+                  onChange={(e) => setSpeed(e.target.value)}
+                >
+                  <option value="standard">Standard</option>
+                  {selected?.speeds
+                    .filter((s) => s.id !== "standard")
+                    .map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.name}
+                      </option>
+                    ))}
+                </select>
+              </label>
+              <button className="outline" disabled={conflict}>
+                Enregistrer le choix du moteur
+                <Check size={16} />
+              </button>
+            </>
+          )}
+        </fieldset>
+      </form>
       {action.feedback}
     </section>
   );

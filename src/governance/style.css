@@ -1,0 +1,233 @@
+.ez-gov h1 {
+  font-size: 29px;
+  letter-spacing: -1px;
+  font-weight: 550;
+  margin: 14px 0 22px;
+  max-width: 760px;
+}
+.ez-gov h2 {
+  font-size: 17px;
+  font-weight: 550;
+  margin: 34px 0 6px;
+}
+.ez-gov h3 {
+  font-size: 13px;
+  font-weight: 600;
+  margin: 0 0 10px;
+}
+.ez-gov .sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.ez-gov-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 24px;
+}
+.ez-gov-tabs .outline.selected,
+.ez-gov-tabs .outline.selected:hover {
+  background: #252922;
+  border-color: #252922;
+  color: #fff;
+}
+.ez-gov-lead,
+.ez-gov-hint,
+.ez-gov-count {
+  font-size: 12px;
+  line-height: 1.7;
+  color: #6f7a63;
+  max-width: 760px;
+}
+.ez-gov-empty {
+  font-size: 13px;
+  color: #8a967d;
+  padding: 18px 0;
+}
+.ez-gov-form fieldset,
+.ez-gov-filters {
+  border: 0;
+  padding: 0;
+  margin: 18px 0 6px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 12px;
+  min-width: 0;
+}
+.ez-gov label {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 11px;
+  color: #69775b;
+  min-width: 170px;
+  flex: 1 1 170px;
+}
+.ez-gov input,
+.ez-gov select {
+  border: 1px solid #dce4d2;
+  border-radius: 9px;
+  padding: 11px 12px;
+  background: #fdfefa;
+  color: #26301e;
+  font-size: 13px;
+}
+.ez-gov button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.ez-gov .notice {
+  font-size: 12px;
+  margin: 12px 0;
+}
+.ez-gov-scroll {
+  overflow-x: auto;
+  margin-top: 16px;
+}
+.ez-gov-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+.ez-gov-table th {
+  text-align: left;
+  font-weight: 550;
+  font-size: 10px;
+  letter-spacing: 0.6px;
+  color: #8a967d;
+  text-transform: uppercase;
+  padding: 10px 10px 8px 0;
+  border-bottom: 1px solid #e3e8db;
+}
+.ez-gov-table td {
+  padding: 12px 10px 12px 0;
+  border-bottom: 1px solid #eef1e8;
+  vertical-align: top;
+}
+.ez-gov-table code {
+  font-size: 11px;
+}
+.ez-gov-table .outline {
+  min-height: 32px;
+  padding: 6px 12px;
+  gap: 6px;
+}
+.ez-gov-reason {
+  color: #5f6857;
+  min-width: 220px;
+}
+.ez-gov-decision.refused_manual,
+.ez-gov-decision.blocked_policy {
+  background: #fff3e5;
+  color: #a67b44;
+}
+.ez-gov-decision.approved_rule,
+.ez-gov-decision.approved_manual {
+  background: #edf7e5;
+  color: #658848;
+}
+.ez-gov-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(250px, 1fr));
+  gap: 16px;
+  margin-top: 14px;
+}
+.ez-gov-card {
+  border: 1px solid #dfe7d5;
+  border-radius: 14px;
+  padding: 18px;
+  background: #fafcf7;
+  min-width: 0;
+}
+.ez-gov-figure {
+  font-size: 13px;
+  margin: 0 0 10px;
+}
+.ez-gov-figure strong {
+  font-size: 22px;
+  font-weight: 550;
+}
+.ez-gov-bar {
+  height: 8px;
+  border-radius: 999px;
+  background: #e8ede0;
+  overflow: hidden;
+}
+.ez-gov-bar span {
+  display: block;
+  height: 100%;
+  background: #8cbf63;
+}
+.ez-gov-bar.full span {
+  background: #d99a52;
+}
+.ez-gov-costs,
+.ez-gov-total {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  margin: 10px 0 0;
+}
+.ez-gov-total {
+  font-size: 14px;
+  margin-top: 14px;
+}
+.ez-gov-unknown {
+  background: #fff3e5;
+  color: #8a4a1f;
+  font-size: 11px;
+}
+.ez-gov-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.ez-gov-list li {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 9px 0;
+  border-bottom: 1px solid #eef1e8;
+  font-size: 12px;
+}
+.ez-gov-list li > span:first-child {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  min-width: 0;
+}
+.ez-gov-list small {
+  flex-basis: 100%;
+  font-size: 10px;
+  color: #8a967d;
+  overflow-wrap: anywhere;
+}
+.ez-gov-dl {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  margin: 0;
+}
+.ez-gov-dl dt {
+  font-size: 10px;
+  color: #8a967d;
+}
+.ez-gov-dl dd {
+  margin: 2px 0 0;
+  font-size: 14px;
+  font-weight: 550;
+}
+@media (max-width: 700px) {
+  .ez-gov.content-page {
+    padding: 28px 16px;
+  }
+}
