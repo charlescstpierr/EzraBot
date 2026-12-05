@@ -19,7 +19,7 @@ const PUBLIC: Lookup = async () => [{ address: '93.184.215.14', family: 4 }];
 const PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from('IHDR-synthetique')]);
 
 /** A Podman that keeps its containers in a map; `rm` ends the client that runs the removed container. */
-function fakePodman(overrides: { info?: PodmanResult; image?: PodmanResult; run?: (args: string[]) => PodmanResult | null; ps?: () => PodmanResult; killEndsRun?: boolean } = {}) {
+function fakePodman(overrides: { info?: PodmanResult; image?: PodmanResult; run?: (args: string[]) => PodmanResult | null; ps?: (args: string[]) => PodmanResult; killEndsRun?: boolean } = {}) {
   const calls: string[][] = [];
   const alive = new Map<string, (result: PodmanResult) => void>();
   const podman: Podman = async (args, options = {}) => {
@@ -28,7 +28,7 @@ function fakePodman(overrides: { info?: PodmanResult; image?: PodmanResult; run?
     if (verb === 'info') return overrides.info ?? ok('true\n');
     if (verb === 'image') return overrides.image ?? ok();
     if (verb === 'container') return fail(alive.has(args[2] ?? '') ? 0 : 1);
-    if (verb === 'ps') return overrides.ps?.() ?? ok();
+    if (verb === 'ps') return overrides.ps?.(args) ?? ok();
     if (verb === 'rm') {
       for (const name of args.slice(4)) { alive.get(name)?.({ exitCode: 137, stdout: '', stderr: '' }); alive.delete(name); }
       return ok();
@@ -324,14 +324,32 @@ test('a screenshot over the size cap fails and leaves no file at its path, so a 
 });
 
 test('sweep removes only the containers of this installation’s browser label and confirms none is left', async () => {
-  let listed = 'aaa\nbbb\n';
+  let listed = 'aaa mino-brw-a\nbbb mino-brw-b\n';
   const fake = fakePodman({ ps: () => { const out = listed; listed = ''; return ok(out); } });
   assert.equal(await browser(fake).sweep(), 'dead');
   const lists = fake.calls.filter(call => call[0] === 'ps');
-  assert.ok(lists.every(call => call.join(' ') === 'ps -a -q --filter label=mino.browser=unit'), 'never mino.sandbox, never another instance');
+  assert.ok(lists.every(call => call.join(' ') === 'ps -a --filter label=mino.browser=unit --format {{.ID}} {{.Names}}'), 'never mino.sandbox, never another instance');
   assert.deepEqual(fake.calls.filter(call => call[0] === 'rm'), [['rm', '-f', '-t', '0', 'aaa', 'bbb']]);
-  assert.equal(await browser(fakePodman({ ps: () => ok('reste\n') })).sweep(), 'unknown');
+  assert.equal(await browser(fakePodman({ ps: () => ok('reste mino-brw-r\n') })).sweep(), 'unknown');
   assert.equal(await browser(fakePodman({ ps: () => fail(125) })).sweep(), 'unknown');
+});
+
+test('a sweep that overlaps a page never removes the container that page runs, only orphans', async () => {
+  const removed = () => fake.calls.filter(call => call[0] === 'rm').flatMap(call => call.slice(4));
+  const row = (args: string[], id: string, name: string) => args.includes('--format') ? `${id} ${name}` : id;
+  const fake: ReturnType<typeof fakePodman> = fakePodman({ ps: args => ok([
+    ...[...fake.alive.keys()].map(name => row(args, name, name)),
+    ...(removed().includes('ancien') ? [] : [row(args, 'ancien', 'mino-brw-ancien')]),
+  ].join('\n')) });
+  const sandbox = browser(fake);
+  const pending = sandbox.snapshot({ url: 'https://example.com/' });
+  while (fake.alive.size === 0) await new Promise(resolve => setTimeout(resolve, 5));
+  assert.equal(await sandbox.sweep(), 'dead', 'no orphan is left');
+  assert.deepEqual(removed(), ['ancien'], 'only the orphan of an earlier run was removed');
+  const [end] = [...fake.alive.values()];
+  assert.ok(end, 'the page’s container is still alive');
+  end(ok('<p>vivant</p>'));
+  assert.deepEqual(await pending, { kind: 'done', value: { url: 'https://example.com/', text: 'vivant', truncated: false } });
 });
 
 test('close stops the pages in flight, sweeps, and refuses later calls', async () => {

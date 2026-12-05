@@ -243,7 +243,7 @@ function decodeEntity(entity: string): string {
 }
 
 export type BrowserStatus = { state: 'ready'; image: string } | { state: 'unavailable'; reason: string };
-/** `dead`: Podman listed zero containers of this instance after the removal. */
+/** `dead`: after the removal, Podman listed no container of this instance but those this process still runs. */
 export type BrowserLiveness = 'dead' | 'unknown';
 /**
  * `refused`: nothing ran. `failed`: Chromium ran and gave no usable result. `timeout` and `cancelled` only once Podman
@@ -268,7 +268,7 @@ export type BrowserRuntime = {
   status(): Promise<BrowserStatus>;
   snapshot(input: SnapshotInput): Promise<BrowserOutcome<Snapshot>>;
   screenshot(input: ScreenshotInput): Promise<BrowserOutcome<Screenshot>>;
-  /** Removes every container that carries this instance's browser label, including orphans of an earlier run. */
+  /** Removes every container that carries this instance's browser label, orphans of an earlier run included, but never one a call of this process still runs. */
   sweep(): Promise<BrowserLiveness>;
   /** Stops the calls in flight, then sweeps. */
   close(): Promise<void>;
@@ -302,6 +302,8 @@ export function createBrowserSandbox(options: BrowserSandboxOptions): BrowserRun
   if (!/^[A-Za-z0-9_.-]+$/.test(instanceId)) throw new Error('L’identifiant du navigateur ne peut contenir que des lettres, chiffres, « _ », « . » ou « - ».');
   const admin = (args: string[]) => podman(args, { timeoutMs: adminTimeoutMs });
   const inFlight = new Set<{ stop: AbortController; done: Promise<unknown> }>();
+  /** Names of the containers this process started and has not yet confirmed gone: a sweep never touches them. */
+  const active = new Set<string>();
   let ready: BrowserStatus | null = null;
   let closed = false;
 
@@ -333,34 +335,43 @@ export function createBrowserSandbox(options: BrowserSandboxOptions): BrowserRun
     return (await admin(['container', 'exists', name])).exitCode === 1;
   }
 
+  /** Removes every container of this instance's label except those this process runs right now. */
   async function sweep(): Promise<BrowserLiveness> {
     if (await rootlessProblem()) return 'unknown';
-    const list = () => admin(['ps', '-a', '-q', '--filter', `label=${BROWSER_LABEL}=${instanceId}`]);
-    const before = await list();
-    if (before.exitCode !== 0) return 'unknown';
-    const ids = before.stdout.split('\n').map(id => id.trim()).filter(Boolean);
-    if (ids.length > 0) await admin(['rm', '-f', '-t', '0', ...ids]);
-    const after = await list();
-    return after.exitCode === 0 && after.stdout.trim() === '' ? 'dead' : 'unknown';
+    const orphans = async (): Promise<string[] | null> => {
+      const listed = await admin(['ps', '-a', '--filter', `label=${BROWSER_LABEL}=${instanceId}`, '--format', '{{.ID}} {{.Names}}']);
+      if (listed.exitCode !== 0) return null;
+      return listed.stdout.split('\n').map(line => line.trim().split(/\s+/)).filter(([id, name]) => id && !active.has(name ?? '')).map(([id]) => id ?? '');
+    };
+    const before = await orphans();
+    if (!before) return 'unknown';
+    if (before.length > 0) await admin(['rm', '-f', '-t', '0', ...before]);
+    const after = await orphans();
+    return after?.length === 0 ? 'dead' : 'unknown';
   }
 
   async function launch({ args, network, out, outputCap, signal, deadline }: Launch): Promise<Ran> {
     const name = `mino-brw-${randomUUID()}`;
     const kill = new AbortController();
-    const running = podman(browserPodmanArgs({ name, instanceId, image, command, args, network, ...(out ? { out } : {}), relabel }), {
-      kill: kill.signal, ...(outputCap ? { outputCap } : {}),
-    });
-    const ending = await bounded(running, signal, deadline);
-    if ('value' in ending) {
-      const result = ending.value;
-      if (result.exitCode === 125) return { kind: 'refused', message: `Podman n’a pas lancé le navigateur. ${result.stderr.trim()}`.trim() };
-      if (result.exitCode !== null) return { kind: 'exited', result };
+    active.add(name);
+    try {
+      const running = podman(browserPodmanArgs({ name, instanceId, image, command, args, network, ...(out ? { out } : {}), relabel }), {
+        kill: kill.signal, ...(outputCap ? { outputCap } : {}),
+      });
+      const ending = await bounded(running, signal, deadline);
+      if ('value' in ending) {
+        const result = ending.value;
+        if (result.exitCode === 125) return { kind: 'refused', message: `Podman n’a pas lancé le navigateur. ${result.stderr.trim()}`.trim() };
+        if (result.exitCode !== null) return { kind: 'exited', result };
+      }
+      if (!(await remove(name, running, kill))) {
+        return { kind: 'unknown', message: `Podman n’a pas confirmé la suppression du conteneur ${name}, ou le client Podman qui le lance ne s’est pas arrêté. Le navigateur a pu continuer.` };
+      }
+      if (!('value' in ending)) return ending;
+      return { kind: 'failed', message: `Le client Podman s’est arrêté sans code de sortie. ${ending.value.stderr.trim()}`.trim() };
+    } finally {
+      active.delete(name);
     }
-    if (!(await remove(name, running, kill))) {
-      return { kind: 'unknown', message: `Podman n’a pas confirmé la suppression du conteneur ${name}, ou le client Podman qui le lance ne s’est pas arrêté. Le navigateur a pu continuer.` };
-    }
-    if (!('value' in ending)) return ending;
-    return { kind: 'failed', message: `Le client Podman s’est arrêté sans code de sortie. ${ending.value.stderr.trim()}`.trim() };
   }
 
   /**

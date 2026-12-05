@@ -218,13 +218,18 @@ server.on('error', error => fail(`Le serveur n’a pas pu démarrer sur 127.0.0.
 server.listen(port, '127.0.0.1', () => {
   log({ event: 'ready', url: `http://127.0.0.1:${port}`, dataDir, chatCapacity, chatEngine });
   void engine.catalog().then(status => log({ event: 'engine', state: status.state }));
-  worker.kick();
-  agentWorker.kick();
+  // The leftovers of an earlier run go before any turn can open a page. A sweep never removes a page this process runs.
+  const browserSwept = browser ? browser.sweep().catch(() => 'unknown' as const) : Promise.resolve(null);
+  void browserSwept.then(() => {
+    if (stopping) return;
+    worker.kick();
+    agentWorker.kick();
+  });
   desk.kick();
   memoryDesk?.kick();
   void mcp?.start().then(servers => { for (const server of servers) log({ event: 'mcp', ...server }); });
   if (webSearch) log({ event: 'web-search', provider: webSearch.provider });
-  void browser?.sweep().then(() => browser.status()).then(status => log({ event: 'browser', state: status.state }));
+  if (browser) void browserSwept.then(() => browser.status()).then(status => log({ event: 'browser', state: status.state }));
   tickRoutines();
   routineClock = setInterval(tickRoutines, ROUTINE_LIMITS.tickSeconds * 1000);
   if (ingress && eventConfig) {
