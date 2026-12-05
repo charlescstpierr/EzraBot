@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { WorkNextSchema, WorkFactSchema, CommandResultSchema, CommandSchema, DeletionCountsSchema, EVENT_REFUSALS, MentionSpanSchema, RICH_MEDIA_TYPES, ROUTINE_STATES, SUBSCRIPTION_STATES, TASK_STATUSES, WORK_STATES } from './protocol.js';
+import { WorkNextSchema, WorkFactSchema, CommandResultSchema, CommandSchema, DeletionCountsSchema, CHECKIN_DELIVERIES, CHECKIN_OUTCOMES, CHECKIN_STATES, EVENT_REFUSALS, RoutineRepeatSchema, MentionSpanSchema, RICH_MEDIA_TYPES, ROUTINE_STATES, SUBSCRIPTION_STATES, TASK_STATUSES, WORK_STATES } from './protocol.js';
 
 const id = z.string();
 const choice = z.object({ model: id.nullable(), effort: id.nullable(), speed: id });
@@ -40,7 +40,7 @@ export const MobileSnapshotSchema = z.object({
     createdAt: id, updatedAt: id })),
   carnet: z.array(z.object({ id, threadBotId: id, workId: id, botId: id, versionId: id, versionN: z.number(), title: id, body: id, payloadSha256: id, createdAt: id })),
   /** Read, pause and plain resume only: creating, editing, activating, deleting and confirming an uncertain effect stay on the PC. */
-  routines: z.array(z.object({ id, botId: id, revision: z.number(), text: id, time: id, weekdays: z.array(z.number()), zone: id, endsOn: id, cap: z.number(), admitted: z.number(),
+  routines: z.array(z.object({ id, botId: id, revision: z.number(), text: id, time: id, weekdays: z.array(z.number()), repeat: RoutineRepeatSchema.optional(), zone: id, endsOn: id, cap: z.number(), admitted: z.number(),
     state: z.enum(ROUTINE_STATES), endedBecause: id.nullable(), heldOn: z.object({ label: id }).nullable(),
     upcoming: z.array(z.discriminatedUnion('kind', [z.object({ kind: z.literal('due'), date: id, at: id, offsetMinutes: z.number(), repeated: z.boolean() }), z.object({ kind: z.literal('missing'), date: id })])),
     last: z.object({ date: id, outcome: z.enum(['admitted', 'skipped', 'refused']), reason: id.optional(), message: id.optional() }).nullable() })).optional(),
@@ -50,6 +50,12 @@ export const MobileSnapshotSchema = z.object({
     subscriptions: z.array(z.object({ id, botId: id, triggerSlug: id, state: z.enum(SUBSCRIPTION_STATES), revision: z.number(), perDay: z.number(),
       account: z.object({ alias: id, status: id }).nullable(), today: z.object({ admitted: z.number(), refused: z.number() }),
       last: z.object({ receivedAt: id, outcome: z.enum(['admitted', 'refused']), reason: z.enum(EVENT_REFUSALS).nullable(), workId: id.nullable() }).nullable() })),
+  }).optional(),
+  /** Read and pause only. Activation, resumption and the confirmation of a held check-in stay on the PC. */
+  checkin: z.object({
+    state: z.enum(CHECKIN_STATES), held: z.object({ window: id, departed: z.boolean() }).nullable(), nextAt: id.nullable(), intervalMinutes: z.number(),
+    quietUntil: id.nullable(), departures: z.object({ used: z.number(), max: z.number() }),
+    last: z.object({ window: id, decidedAt: id, outcome: z.enum(CHECKIN_OUTCOMES), delivery: z.enum(CHECKIN_DELIVERIES).nullable() }).nullable(),
   }).optional(),
   engine: z.discriminatedUnion('state', [z.object({ state: z.literal('starting') }), z.object({ state: z.literal('unavailable'), message: id }),
     z.object({ state: z.literal('ready'), account: z.literal('chatgpt'), models: z.array(z.object({ id, displayName: id, isDefault: z.boolean(), efforts: z.array(id), defaultEffort: id, speeds: z.array(z.object({ id, name: id, description: id })) })) })]),
@@ -68,6 +74,12 @@ export type MobileSubscription = NonNullable<MobileSnapshot['events']>['subscrip
 /** The subscription buttons a phone may show: exactly the commands `/m/commands` accepts for this state. */
 export function phoneSubscriptionActions(subscription: Pick<MobileSubscription, 'state'>): 'pause'[] {
   return subscription.state === 'active' ? ['pause'] : [];
+}
+
+export type MobileCheckin = NonNullable<MobileSnapshot['checkin']>;
+/** The check-in buttons a phone may show: exactly the commands `/m/commands` accepts for this state. */
+export function phoneCheckinActions(checkin: Pick<MobileCheckin, 'state'>): 'pause'[] {
+  return checkin.state === 'active' ? ['pause'] : [];
 }
 
 export const MobileReplySchema = z.discriminatedUnion('ok', [

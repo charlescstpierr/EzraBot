@@ -1,7 +1,8 @@
 /**
- * The civil calendar of a routine: one wall-clock time, on chosen weekdays, in a named IANA zone, until an end date.
- * Pure: every instant comes from the caller. A wall time that does not exist that day is skipped; a wall time that
- * happens twice is taken at its first instant only. Days are walked on the calendar, never by adding 24 hours.
+ * The civil calendar of a routine, in a named IANA zone, until an end date: one wall-clock time on chosen weekdays,
+ * a fixed interval of real minutes, or a five-field cron expression. Pure: every instant comes from the caller.
+ * A wall time that does not exist that day is skipped; a wall time that happens twice is taken at its first instant
+ * only. Days are walked on the calendar, never by adding 24 hours.
  */
 
 export type Zone = string & { readonly __brand: 'Zone' };
@@ -12,15 +13,28 @@ export type ClockTime = string & { readonly __brand: 'ClockTime' };
 /** ISO weekday: 1 is Monday, 7 is Sunday. */
 export type Weekday = 1 | 2 | 3 | 4 | 5 | 6 | 7;
 
+/**
+ * How often slots come. Absent: once a day at `time`. An interval counts real minutes from `time` on the local date
+ * of `origin`; a cron reads its own fields and ignores `time`. Both still keep only the chosen weekdays.
+ */
+export type Repeat =
+  | { kind: 'interval'; everyMinutes: number; origin: number }
+  | { kind: 'cron'; cron: Cron };
+
 export type Schedule = {
   zone: Zone;
   time: ClockTime;
   weekdays: readonly Weekday[];
   /** The last local date that can have a slot. */
   endsOn: LocalDate;
+  repeat?: Repeat;
 };
 
-/** One scheduled date and what its wall time resolves to in its zone. */
+/**
+ * One scheduled slot and what its wall time resolves to in its zone. `date` is the slot's key: the local date for a
+ * daily time, `YYYY-MM-DDTHH:MM±HH:MM` (local wall time and offset) for an interval or a cron. Its first ten
+ * characters are always the local date.
+ */
 export type Slot =
   | { kind: 'due'; date: LocalDate; at: number; offsetMinutes: number; repeated: boolean }
   | { kind: 'missing'; date: LocalDate };
@@ -121,11 +135,53 @@ export function slotOn(date: LocalDate, schedule: Pick<Schedule, 'zone' | 'time'
   return { kind: 'due', date, at: first, offsetMinutes: offsetAt(first, schedule.zone), repeated: later.length > 0 };
 }
 
+const missingAt = (date: LocalDate, time: ClockTime, zone: Zone) => wallInstant(date, time) - offsetAt(wallInstant(date, time) - 15 * HOUR, zone) * 60_000;
+
+function slotKey(at: number, zone: Zone): string {
+  const seen = wall(at, zone);
+  const offset = offsetAt(at, zone);
+  const sign = offset < 0 ? '-' : '+';
+  return `${dateOf(seen.year, seen.month, seen.day)}T${pad(seen.hour)}:${pad(seen.minute)}${sign}${pad(Math.floor(Math.abs(offset) / 60))}:${pad(Math.abs(offset) % 60)}`;
+}
+
+function* intervalSlotsAfter(schedule: Schedule, repeat: Extract<Repeat, { kind: 'interval' }>, after: number): Generator<Slot> {
+  const step = repeat.everyMinutes * 60_000;
+  const day = localDateAt(repeat.origin, schedule.zone);
+  const origin = instantsOf(day, schedule.time, schedule.zone)[0] ?? missingAt(day, schedule.time, schedule.zone);
+  for (let k = after < origin ? 0 : Math.floor((after - origin) / step) + 1; ; k++) {
+    const at = origin + k * step;
+    const date = localDateAt(at, schedule.zone);
+    if (date > schedule.endsOn) return;
+    if (at > after && schedule.weekdays.includes(weekdayOf(date))) {
+      yield { kind: 'due', date: slotKey(at, schedule.zone) as LocalDate, at, offsetMinutes: offsetAt(at, schedule.zone), repeated: false };
+    }
+  }
+}
+
+function* cronSlotsAfter(schedule: Schedule, cron: Cron, after: number): Generator<Slot> {
+  for (let date = localDateAt(after, schedule.zone); date <= schedule.endsOn; date = addDays(date, 1)) {
+    if (!schedule.weekdays.includes(weekdayOf(date)) || !cronDay(cron, date)) continue;
+    for (const hour of cron.hours) {
+      for (const minute of cron.minutes) {
+        const time = `${pad(hour)}:${pad(minute)}` as ClockTime;
+        const [first, ...later] = instantsOf(date, time, schedule.zone);
+        if (first === undefined) {
+          if (missingAt(date, time, schedule.zone) > after) yield { kind: 'missing', date: `${date}T${time}` as LocalDate };
+        } else if (first > after) {
+          yield { kind: 'due', date: slotKey(first, schedule.zone) as LocalDate, at: first, offsetMinutes: offsetAt(first, schedule.zone), repeated: later.length > 0 };
+        }
+      }
+    }
+  }
+}
+
 function* slotsAfter(schedule: Schedule, after: number): Generator<Slot> {
+  if (schedule.repeat?.kind === 'interval') return yield* intervalSlotsAfter(schedule, schedule.repeat, after);
+  if (schedule.repeat?.kind === 'cron') return yield* cronSlotsAfter(schedule, schedule.repeat.cron, after);
   for (let date = localDateAt(after, schedule.zone); date <= schedule.endsOn; date = addDays(date, 1)) {
     if (!schedule.weekdays.includes(weekdayOf(date))) continue;
     const slot = slotOn(date, schedule);
-    const at = slot.kind === 'due' ? slot.at : wallInstant(date, schedule.time) - offsetAt(wallInstant(date, schedule.time) - 15 * HOUR, schedule.zone) * 60_000;
+    const at = slot.kind === 'due' ? slot.at : missingAt(date, schedule.time, schedule.zone);
     if (at > after) yield slot;
   }
 }
@@ -144,4 +200,83 @@ export function upcoming(schedule: Schedule, after: number, count: number): Slot
 export function nextSlot(schedule: Schedule, after: number): Extract<Slot, { kind: 'due' }> | null {
   for (const slot of slotsAfter(schedule, after)) if (slot.kind === 'due') return slot;
   return null;
+}
+
+/**
+ * A standard five-field cron: minute, hour, day of month, month, day of week (0 or 7 is Sunday). Each field takes
+ * `*`, numbers, `a-b` ranges, `,` lists and `/n` steps. When both day fields are restricted, a day matching either
+ * one is kept, as cron does; a field starting with `*` is unrestricted.
+ */
+export type Cron = {
+  minutes: readonly number[];
+  hours: readonly number[];
+  monthDays: ReadonlySet<number> | null;
+  months: ReadonlySet<number>;
+  weekDays: ReadonlySet<number> | null;
+};
+
+const CRON_FIELDS = [
+  { name: 'minute', min: 0, max: 59 },
+  { name: 'heure', min: 0, max: 23 },
+  { name: 'jour du mois', min: 1, max: 31 },
+  { name: 'mois', min: 1, max: 12 },
+  { name: 'jour de la semaine', min: 0, max: 7 },
+] as const;
+
+function cronField(raw: string, min: number, max: number): number[] | null {
+  const found = new Set<number>();
+  for (const part of raw.split(',')) {
+    const match = /^(\*|(\d{1,2})(?:-(\d{1,2}))?)(?:\/(\d{1,2}))?$/.exec(part);
+    if (!match) return null;
+    const [, , first, last, every] = match;
+    const from = first === undefined ? min : Number(first);
+    const to = last !== undefined ? Number(last) : first !== undefined && every === undefined ? from : max;
+    const step = every === undefined ? 1 : Number(every);
+    if (from < min || to > max || from > to || step < 1) return null;
+    for (let value = from; value <= to; value += step) found.add(value);
+  }
+  return [...found].sort((a, b) => a - b);
+}
+
+export function parseCron(raw: string): { ok: true; cron: Cron } | { ok: false; message: string } {
+  const fields = raw.trim().split(/\s+/);
+  if (fields.length !== CRON_FIELDS.length) return { ok: false, message: 'Une expression cron a cinq champs : minute, heure, jour du mois, mois, jour de la semaine.' };
+  const values: number[][] = [];
+  for (const [i, spec] of CRON_FIELDS.entries()) {
+    const parsed = cronField(fields[i] ?? '', spec.min, spec.max);
+    if (!parsed) return { ok: false, message: `Le champ ${spec.name} « ${fields[i]} » n’est pas valide : de ${spec.min} à ${spec.max}, avec *, -, , ou /.` };
+    values.push(parsed);
+  }
+  const [minutes = [], hours = [], monthDays = [], months = [], weekDays = []] = values;
+  const restricted = (i: number) => !(fields[i] ?? '').startsWith('*');
+  return {
+    ok: true,
+    cron: {
+      minutes, hours, months: new Set(months),
+      monthDays: restricted(2) ? new Set(monthDays) : null,
+      weekDays: restricted(4) ? new Set(weekDays.map(day => day % 7)) : null,
+    },
+  };
+}
+
+function cronDay(cron: Cron, date: LocalDate): boolean {
+  if (!cron.months.has(Number(date.slice(5, 7)))) return false;
+  const byMonth = cron.monthDays?.has(Number(date.slice(8, 10)));
+  const byWeek = cron.weekDays?.has(weekdayOf(date) % 7);
+  if (byMonth === undefined) return byWeek ?? true;
+  return byWeek === undefined ? byMonth : byMonth || byWeek;
+}
+
+/**
+ * The shortest wall-clock gap, in minutes, between two times of the cron, the gap across midnight included. Days are
+ * assumed adjacent, so the result never overstates the real spacing.
+ */
+export function cronMinimumGap(cron: Cron): number {
+  const times = cron.hours.flatMap(hour => cron.minutes.map(minute => hour * 60 + minute));
+  const first = times[0];
+  const last = times.at(-1);
+  if (first === undefined || last === undefined) return 24 * 60;
+  let gap = 24 * 60 - last + first;
+  for (let i = 1; i < times.length; i++) gap = Math.min(gap, (times[i] ?? 0) - (times[i - 1] ?? 0));
+  return gap;
 }
