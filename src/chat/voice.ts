@@ -52,9 +52,20 @@ const recognitionOf = (): RecognitionConstructor | null =>
 /** `started`: the recognizer listens, so a permission prompt is over and a window blur means the person left. */
 type Session = { recognition: Recognition; open: boolean; started: boolean };
 
+/** Names the speech provider in the control and its status: the browser's own recognition, no EzraBot server. */
+export const PROVIDER = "Dictée vocale du navigateur (Web Speech)";
+
+/** A closed session hears nothing more: a late result, error or end of an old recognizer never reaches the draft. */
+function detach(own: Session) {
+  own.open = false;
+  const r = own.recognition;
+  r.onstart = r.onresult = r.onerror = r.onend = null;
+}
+
 /**
- * Dictation on explicit request only: the microphone opens on `start` and closes on `stop`, `cancel`, a hidden page,
- * a window blur or unmount. Final words go to `append`; the interim transcript stays apart, so it is never sent.
+ * Dictation on explicit request only: the microphone opens on `start` and closes on `stop`, `cancel`, an error, a
+ * hidden page, a window blur or unmount. Final words go to `append`; the interim transcript stays apart, so it is
+ * never sent. Once closed, a session ignores every late callback, so words heard after Stop never change a draft.
  * Closing the microphone touches nothing else: no send, no cancel.
  */
 export function useDictation(options: {
@@ -68,20 +79,27 @@ export function useDictation(options: {
   const [interim, setInterim] = useState("");
   const [announce, setAnnounce] = useState("");
 
-  const close = useCallback((how: "stop" | "abort") => {
-    const current = session.current;
-    if (!current) return;
-    session.current = null;
-    // After `stop`, the recognizer may still deliver the last final words before its end event.
-    if (how === "abort") current.open = false;
-    setListening(false);
-    setInterim("");
+  /** `how` null: the recognizer has already ended, so only this page lets go of it. */
+  const shut = useCallback((own: Session, how: "stop" | "abort" | null) => {
+    detach(own);
+    if (session.current === own) {
+      session.current = null;
+      setListening(false);
+      setInterim("");
+    }
+    if (how === null) return;
     try {
-      current.recognition[how]();
+      own.recognition[how]();
     } catch {
-      current.open = false;
+      // The microphone is already closed or the recognizer is broken: the session is detached either way.
     }
   }, []);
+  const close = useCallback(
+    (how: "stop" | "abort") => {
+      if (session.current) shut(session.current, how);
+    },
+    [shut],
+  );
   const stop = useCallback(() => {
     if (!session.current) return;
     close("stop");
@@ -110,7 +128,7 @@ export function useDictation(options: {
       own.started = true;
       if (own.open && session.current === own)
         setAnnounce(
-          "Micro actif. Parlez, puis relisez le texte avant de l’envoyer.",
+          `Micro actif — ${PROVIDER}. Parlez, puis relisez le texte avant de l’envoyer.`,
         );
     };
     recognition.onresult = (event) => {
@@ -124,19 +142,20 @@ export function useDictation(options: {
       }
       if (session.current === own) setInterim(pending.trim());
     };
+    // An error closes the session at once: some recognizers never send `end` after it.
     recognition.onerror = (event) => {
-      if (!own.open || event.error === "aborted") return;
+      if (!own.open) return;
+      shut(own, "abort");
+      setAnnounce("Dictée arrêtée. Le texte déjà dicté reste dans le message.");
+      if (event.error === "aborted") return;
       handlers.current.fail(
         ERRORS[event.error] ??
           "La dictée s’est arrêtée sur une erreur. Le texte déjà dicté reste dans le message.",
       );
     };
     recognition.onend = () => {
-      own.open = false;
-      if (session.current !== own) return;
-      session.current = null;
-      setListening(false);
-      setInterim("");
+      if (!own.open) return;
+      shut(own, null);
       setAnnounce("Dictée terminée. Relisez le texte avant de l’envoyer.");
     };
     session.current = own;
@@ -144,7 +163,7 @@ export function useDictation(options: {
       recognition.start();
     } catch {
       session.current = null;
-      own.open = false;
+      detach(own);
       return handlers.current.fail(UNSUPPORTED);
     }
     setListening(true);

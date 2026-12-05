@@ -23,9 +23,15 @@ import { stillWriting } from "../../server/web/live-replies";
 import type { Port } from "../port";
 import { Mascot } from "../Mascot";
 import { Markdown } from "../Markdown";
-import { isSendable, readPending, storageRead, storageWrite } from "./pending";
+import {
+  forgetPending,
+  isSendable,
+  readPending,
+  storageRead,
+  storageWrite,
+} from "./pending";
 import type { FrozenSend, SendAttempt, SendBook } from "./send-book";
-import { useDictation } from "./voice";
+import { PROVIDER, useDictation } from "./voice";
 import "./style.css";
 
 /** A saved document version the person picked in the reader, to prepare a service action from it with the next message. */
@@ -318,7 +324,7 @@ function Thread({
         }
         return;
       }
-      storageWrite(pendingKey, null);
+      forgetPending(pendingKey, botId, saved.command.requestId);
       const outcome = attempt.outcome;
       if (outcome.kind === "accepted") {
         if (captureRef.current && drafts.acknowledge(captureRef.current)) {
@@ -751,8 +757,8 @@ function Thread({
             aria-label={dictation.listening ? "Arrêter la dictée" : "Dicter"}
             title={
               dictation.listening
-                ? "Arrêter la dictée : le micro se coupe, rien d’autre ne s’arrête"
-                : "Dicter : le texte arrive dans le message, à relire avant l’envoi"
+                ? `Arrêter la dictée : le micro se coupe, rien d’autre ne s’arrête. ${PROVIDER}.`
+                : `Dicter : le texte arrive dans le message, à relire avant l’envoi. ${PROVIDER}.`
             }
             onClick={() =>
               dictation.listening ? dictation.stop() : dictation.start()

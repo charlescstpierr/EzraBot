@@ -34,6 +34,11 @@ export function storageWrite(key: string, value: string | null): boolean {
     return false;
   }
 }
+/** Clears the pre-book pending key only when it holds this request: an unrelated send never erases it. */
+export function forgetPending(key: string, botId: string, requestId: string) {
+  if (readPending(key, botId)?.command.requestId === requestId)
+    storageWrite(key, null);
+}
 export function readPending(key: string, botId: string): SavedSend | null {
   try {
     const value: unknown = JSON.parse(storageRead(key) ?? "null");

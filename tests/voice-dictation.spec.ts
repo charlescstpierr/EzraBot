@@ -25,8 +25,14 @@ type Voice = {
 };
 type Synthetic = {
   voice: Voice;
+  /** Like a slow recognizer: `stop` closes the microphone but sends no `end` event. */
+  slowEnd: boolean;
   hear(words: string, final: boolean): void;
+  /** Final words from the last recognizer, even after it was stopped. */
+  late(words: string): void;
   fail(error: string): void;
+  /** An error event with no `end` event after it. */
+  failWithoutEnd(error: string): void;
 };
 
 /** Installs the synthetic recognizer before the page scripts. `getUserMedia` is counted, never granted. */
@@ -48,6 +54,7 @@ async function fakeRecognizer(page: Page) {
       onend: (() => void) | null;
     };
     let current: Handlers | null = null;
+    let last: Handlers | null = null;
     const end = (recognition: Handlers) => {
       if (current === recognition) current = null;
       voice.live = current !== null;
@@ -66,11 +73,14 @@ async function fakeRecognizer(page: Page) {
         voice.lang = this.lang;
         voice.live = true;
         current = this;
+        last = this;
         setTimeout(() => this.onstart?.(), 0);
       }
       stop() {
         voice.stops++;
-        end(this);
+        if (!synthetic.slowEnd) return end(this);
+        if (current === this) current = null;
+        voice.live = current !== null;
       }
       abort() {
         voice.aborts++;
@@ -85,11 +95,21 @@ async function fakeRecognizer(page: Page) {
       };
     const synthetic: Synthetic = {
       voice,
+      slowEnd: false,
       hear(words, final) {
         current?.onresult?.({
           resultIndex: 0,
           results: [{ isFinal: final, 0: { transcript: words } }],
         });
+      },
+      late(words) {
+        last?.onresult?.({
+          resultIndex: 0,
+          results: [{ isFinal: true, 0: { transcript: words } }],
+        });
+      },
+      failWithoutEnd(error) {
+        current?.onerror?.({ error });
       },
       fail(error) {
         const recognition = current;
@@ -113,6 +133,18 @@ const hear = (page: Page, words: string, final: boolean) =>
     ([w, f]) =>
       (window as unknown as { __synthetic: Synthetic }).__synthetic.hear(w, f),
     [words, final] as const,
+  );
+const late = (page: Page, words: string) =>
+  page.evaluate(
+    (w) =>
+      (window as unknown as { __synthetic: Synthetic }).__synthetic.late(w),
+    words,
+  );
+/** Lets a late event reach React and render, before checking that it changed nothing. */
+const settle = (page: Page) =>
+  page.evaluate(
+    () =>
+      new Promise((done) => requestAnimationFrame(() => setTimeout(done, 100))),
   );
 const fail = (page: Page, error: string) =>
   page.evaluate(
@@ -407,9 +439,10 @@ test("un micro refusé donne une erreur claire, et quitter la page ou le fil cou
   await expect(stopDictation(page)).toBeVisible();
   await page.getByRole("button", { name: "Gouvernance", exact: true }).click();
   await expect(message(page)).toHaveCount(0);
+  // One abort at the refused microphone error, one when leaving the thread.
   expect(await voiceOf(page)).toMatchObject({
     starts: 3,
-    aborts: 1,
+    aborts: 2,
     live: false,
   });
 });
@@ -476,4 +509,151 @@ test("la voix ne décide pas une action sensible : la carte reste à approuver d
   );
   expect(proposal?.execution).toBeNull();
   await page.screenshot({ path: `${EVIDENCE}/8-carte-sensible.png` });
+});
+
+test("des mots tardifs après Arrêter puis Envoyer n’entrent jamais dans le brouillon suivant", async ({
+  page,
+}) => {
+  await fakeRecognizer(page);
+  await page.goto("/");
+  await expect(message(page)).toBeEnabled();
+  await page.evaluate(() => {
+    (window as unknown as { __synthetic: Synthetic }).__synthetic.slowEnd =
+      true;
+  });
+  await dictate(page).click();
+  await expect(page.locator(".ez-chat-dictation")).toContainText("Micro actif");
+  const spoken = `Dictée relue ${Date.now().toString(36)}`;
+  await hear(page, spoken, true);
+  await expect(message(page)).toHaveValue(spoken);
+  await stopDictation(page).click();
+  await expect(dictate(page)).toBeVisible();
+  await page.getByRole("button", { name: "Envoyer le message" }).click();
+  await expect(
+    page.locator(".ez-chat-user").filter({ hasText: spoken }),
+  ).toBeVisible();
+  await expect(message(page)).toHaveValue("");
+  await late(page, "mots tardifs du micro arrêté");
+  await settle(page);
+  await expect(message(page)).toHaveValue("");
+  expect(await voiceOf(page)).toMatchObject({ starts: 1, stops: 1 });
+});
+
+test("le contrôle et l’état de la dictée nomment le fournisseur du navigateur", async ({
+  page,
+}) => {
+  await fakeRecognizer(page);
+  await page.goto("/");
+  await expect(message(page)).toBeEnabled();
+  await expect(dictate(page)).toHaveAttribute(
+    "title",
+    /Dictée vocale du navigateur \(Web Speech\)/,
+  );
+  await dictate(page).click();
+  await expect(page.locator(".ez-chat-dictation")).toContainText(
+    "Micro actif — Dictée vocale du navigateur (Web Speech)",
+  );
+  await expect(stopDictation(page)).toHaveAttribute("title", /Web Speech/);
+  await stopDictation(page).click();
+});
+
+test("une erreur sans événement de fin coupe tout de suite la dictée", async ({
+  page,
+}) => {
+  await fakeRecognizer(page);
+  await page.goto("/");
+  await expect(message(page)).toBeEnabled();
+  await dictate(page).click();
+  await expect(page.locator(".ez-chat-dictation")).toContainText("Micro actif");
+  await page.evaluate(() =>
+    (
+      window as unknown as { __synthetic: Synthetic }
+    ).__synthetic.failWithoutEnd("network"),
+  );
+  await expect(page.getByRole("alert")).toContainText(
+    "Le service de reconnaissance vocale est injoignable.",
+  );
+  await expect(dictate(page)).toBeVisible();
+  await expect(page.locator(".ez-chat-listening")).toHaveCount(0);
+  expect(await voiceOf(page)).toMatchObject({
+    starts: 1,
+    aborts: 1,
+    live: false,
+  });
+  await late(page, "mots après erreur");
+  await settle(page);
+  await expect(message(page)).toHaveValue("");
+});
+
+test("un envoi ne supprime pas la clé « :pending » héritée d’une autre demande", async ({
+  page,
+  request,
+}) => {
+  await page.goto("/");
+  await expect(message(page)).toBeEnabled();
+  const view: PcView = await (await request.get("/api/view")).json();
+  // An older tab saved its own pending send after this thread opened.
+  const legacy = Object.fromEntries(
+    view.bots.map((bot) => [
+      `mimobot:${view.spaceId}:${bot.id}:pending`,
+      JSON.stringify({
+        command: {
+          type: "message.say",
+          requestId: crypto.randomUUID(),
+          botId: bot.id,
+          text: "Ancien envoi d’un autre onglet",
+          attachments: [],
+        },
+        raw: { text: "Ancien envoi d’un autre onglet", files: [] },
+      }),
+    ]),
+  );
+  await page.evaluate((items) => {
+    for (const [key, value] of Object.entries(items))
+      localStorage.setItem(key, value);
+  }, legacy);
+  const typed = `Envoi sans rapport ${Date.now().toString(36)}`;
+  await message(page).fill(typed);
+  await page.getByRole("button", { name: "Envoyer le message" }).click();
+  await expect(
+    page.locator(".ez-chat-user").filter({ hasText: typed }),
+  ).toBeVisible();
+  await expect(message(page)).toHaveValue("");
+  await settle(page);
+  expect(
+    await page.evaluate(
+      (keys) => keys.map((key) => localStorage.getItem(key)),
+      Object.keys(legacy),
+    ),
+  ).toEqual(Object.values(legacy));
+});
+
+test("un localStorage qui lève SecurityError laisse partir l’envoi, gardé en mémoire de la page", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    const setItem = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (this: Storage, key, value) {
+      if (this === window.localStorage)
+        throw new DOMException("Stockage refusé", "SecurityError");
+      return setItem.call(this, key, value);
+    };
+  });
+  const posted = commands(page);
+  await page.goto("/");
+  await expect(message(page)).toBeEnabled();
+  const typed = `Envoi sans stockage ${Date.now().toString(36)}`;
+  await message(page).fill(typed);
+  await page.getByRole("button", { name: "Envoyer le message" }).click();
+  await expect(
+    page.locator(".ez-chat-user").filter({ hasText: typed }),
+  ).toBeVisible();
+  await expect(page.getByText(/n’est pas parti/)).toHaveCount(0);
+  // The page says the send lives only in this page's memory.
+  await expect(page.getByRole("status")).toContainText(
+    "Gardez cette page ouverte",
+  );
+  expect(
+    posted.filter((p) => p.body.text === typed).map((p) => p.body.type),
+  ).toEqual(["message.say"]);
 });

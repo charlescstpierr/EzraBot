@@ -77,6 +77,27 @@ function pageStorage(): KeyValueStorage {
     removeItem: (key) => void items.delete(key),
   };
 }
+/**
+ * The send book's storage: localStorage only when each of its methods works. A browser may expose the object yet throw
+ * a SecurityError (or a zero quota) on use; then the book keeps its sends in this page's memory and the POST still leaves.
+ */
+function bookStorage(): KeyValueStorage {
+  const local = browserStorage("localStorage");
+  const probe = "mino.send-book.probe";
+  try {
+    if (local) {
+      local.setItem(probe, "1");
+      local.getItem(probe);
+      local.removeItem(probe);
+      local.key(0);
+      void local.length;
+      return local;
+    }
+  } catch {
+    // Refused storage: fall through to page memory.
+  }
+  return pageStorage();
+}
 function App() {
   const [view, setView] = useState<PcView | null>(null),
     [agents, setAgents] = useState<AgentsView | null>(null),
@@ -222,7 +243,7 @@ function App() {
         ? null
         : openSendBook({
             spaceId: space,
-            storage: browserStorage("localStorage") ?? pageStorage(),
+            storage: bookStorage(),
             send: runner.app,
           }),
     [space, runner],

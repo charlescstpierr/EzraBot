@@ -1180,25 +1180,103 @@ test("un reçu seulement retiré ne contourne pas la capacité active", async ()
   expect(full.snapshot()).toEqual(before);
 });
 
-test("un témoin accepté et retiré perd son texte une fois son délai passé", async () => {
+test("un témoin accepté et retiré perd son texte une fois son délai passé, mais garde son reçu", async () => {
   const { storage, state } = browser();
   let time = 0;
+  const options = { now: () => time, ttlMs: 10 };
   const a = input("Texte accepté puis oublié");
-  const book = page(storage, async () => accepted("a"), {
-    now: () => time,
-    ttlMs: 10,
-  });
+  const book = page(storage, async () => accepted("a"), options);
   await book.run(a);
   time = 5;
   book.collect([a.command.requestId]);
-  expect(book.snapshot()).toHaveLength(1);
-  time = 100;
-  book.collect([a.command.requestId]);
   expect(book.snapshot()).toEqual([]);
   expect(holding(state.items, "Texte accepté puis oublié")).toHaveLength(1);
+  time = 100;
   book.collect([]);
+  expect(holding(state.items, "Texte accepté puis oublié")).toHaveLength(1);
+  book.collect([a.command.requestId]);
   expect(holding(state.items, "Texte accepté puis oublié")).toEqual([]);
-  expect([...state.items.keys()]).toEqual([]);
+  const [kept, ...rest] = [...state.items];
+  expect(rest).toEqual([]);
+  expect(kept[0]).toBe(
+    `mino.send-book.v2|space-a|receipt|nova|${a.command.requestId}`,
+  );
+  expect(JSON.parse(kept[1])).toMatchObject({ final: acceptedA });
+  expect(kept[1]).not.toContain(a.command.text);
+  expect(kept[1]).not.toContain(a.draftNonce);
+  const divergent = { ...a, command: { ...a.command, text: "Autre" } };
+  expect(await page(storage, undefined, options).run(divergent)).toEqual({
+    kind: "blocked",
+    reason: "conflict",
+  });
+  expect(
+    await page(storage, async () => refusal, options).run(a),
+  ).toMatchObject({
+    kind: "settled",
+    entry: { command: a.command, fact: acceptedA },
+  });
+});
+
+test("un travail relancé (work.retry) après le délai garde son reçu", async () => {
+  const { storage } = browser();
+  let time = 0;
+  const options = { now: () => time, ttlMs: 10 };
+  const a = input("Travail relancé");
+  await page(storage, async () => accepted("a"), options).run(a);
+  time = 100;
+  page(storage, undefined, options).collect([a.command.requestId]);
+  // work.retry remet le travail en attente : la vue serveur ne le prouve plus terminé.
+  time = 200;
+  page(storage, undefined, options).collect([]);
+  const resumed = await page(storage, async () => unknown, options).run(a);
+  expect(resumed).toMatchObject({
+    kind: "settled",
+    entry: { command: a.command, fact: acceptedA },
+  });
+  expect(page(storage).snapshot()).toMatchObject([
+    { command: a.command, fact: acceptedA },
+  ]);
+});
+
+test("une reprise d’un autre onglet pendant l’effacement du texte garde le reçu confirmé", async () => {
+  const { storage, state } = browser();
+  let time = 0;
+  const options = { now: () => time, ttlMs: 10 };
+  const a = input("Reprise concurrente");
+  await page(storage, async () => accepted("a"), options).run(a);
+  time = 100;
+  page(storage, undefined, options).collect([a.command.requestId]);
+  // L’onglet B a lu le témoin. L’onglet A efface le texte juste avant que le corps de B arrive.
+  let erased = false;
+  const tab = page(
+    relay(storage, (op, key) => {
+      if (erased || op !== "setItem" || !key?.includes("|body|")) return;
+      erased = true;
+      page(storage, undefined, options).collect([a.command.requestId]);
+      expect(holding(state.items, "Reprise concurrente")).toEqual([]);
+    }),
+    async () => unknown,
+    options,
+  );
+  const resumed = await tab.run(a);
+  expect(erased).toBe(true);
+  expect(resumed).toMatchObject({
+    kind: "settled",
+    entry: { command: a.command, fact: acceptedA },
+  });
+  expect(page(storage).snapshot()).toMatchObject([
+    { command: a.command, fact: acceptedA },
+  ]);
+});
+
+test("vingt envois confirmés et terminés ne bloquent pas les nouveaux envois", async () => {
+  const { storage } = browser();
+  const book = page(storage, async (command) => accepted(command.requestId));
+  const done = Array.from({ length: 20 }, (_, i) => input(`Envoi ${i}`));
+  for (const send of done) await book.run(send);
+  book.collect(done.map((send) => send.command.requestId));
+  for (const next of [input("Nouveau 1"), input("Nouveau 2")])
+    expect((await book.run(next)).kind).toBe("settled");
 });
 
 for (const version of ["v1", "v2"]) {

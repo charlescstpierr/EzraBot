@@ -28,7 +28,12 @@ type Departure = {
   retired: boolean;
   frozen: boolean;
   durable: boolean;
+  /** A kept receipt, joined to a later departure of the same command. It has no keys of its own to collect. */
+  kept?: true;
 };
+type Accepted = Extract<Final, { kind: "accepted" }>;
+/** What stays of an accepted send once its text is gone: the receipt and a fingerprint of the exact command. */
+type Kept = { print: string; final: Accepted };
 export type BookEntry = FrozenSend & {
   spaceId: string;
   writerId: string;
@@ -47,6 +52,7 @@ export type SendAttempt =
 const LEGACY = "mino.send-book.v1|";
 const PREFIX = "mino.send-book.v2|";
 type Part = "body" | "final" | "retired";
+const RECEIPT = "receipt";
 const isPart = (s: string | undefined): s is Part =>
   s === "body" || s === "final" || s === "retired";
 const record = (v: unknown): v is Record<string, unknown> =>
@@ -63,6 +69,22 @@ const byAge = (a: Departure, b: Departure) =>
   a.body.departureId.localeCompare(b.body.departureId);
 const slots = (entries: readonly BookEntry[]) =>
   new Set(entries.map((e) => e.command.requestId)).size;
+/** A 64-bit fingerprint (cyrb53 mix): a kept receipt recognizes its exact command without keeping the text. */
+function fingerprint(command: Sendable): string {
+  const text = JSON.stringify(command);
+  let h1 = 0xdeadbeef,
+    h2 = 0x41c6ce57;
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i);
+    h1 = Math.imul(h1 ^ c, 2654435761);
+    h2 = Math.imul(h2 ^ c, 1597334677);
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507);
+  h1 ^= Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507);
+  h2 ^= Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  return [h2, h1].map((h) => (h >>> 0).toString(16).padStart(8, "0")).join("");
+}
 
 function decode(segment: string | undefined): string | undefined {
   if (segment === undefined) return undefined;
@@ -176,6 +198,16 @@ function parseFinal(raw: string): Final | null {
     return null;
   }
 }
+function parseKept(raw: string): Kept | null {
+  try {
+    const v: unknown = JSON.parse(raw);
+    if (!record(v) || typeof v.print !== "string" || !v.print) return null;
+    const final = parseFinal(JSON.stringify(v.final));
+    return final?.kind === "accepted" ? { print: v.print, final } : null;
+  } catch {
+    return null;
+  }
+}
 function legacyBot(raw: string | null): string | undefined {
   try {
     const value: unknown = JSON.parse(raw ?? "null");
@@ -262,6 +294,12 @@ export function openSendBook(options: {
   const partKey = (part: Part, ref: string) => `${prefix}${part}|${ref}`;
   const barrierKey = (bot: string) =>
     `${prefix}gone|${encodeURIComponent(bot)}`;
+  const receiptKey = (bot: string, requestId: string) =>
+    `${prefix}${RECEIPT}|${encodeURIComponent(bot)}|${encodeURIComponent(requestId)}`;
+  const keptOf = (store: KeyValueStorage, command: Sendable) => {
+    const raw = store.getItem(receiptKey(command.botId, command.requestId));
+    return raw === null ? null : parseKept(raw);
+  };
   const barred = (store: KeyValueStorage, bot: string) =>
     gone.has(bot) || store.getItem(barrierKey(bot)) !== null;
   function split(key: string) {
@@ -277,11 +315,19 @@ export function openSendBook(options: {
     const bodies = new Map<string, Body>();
     const finals = new Map<string, Final>();
     const retired = new Set<string>();
+    const receipts = new Map<string, Kept>();
     const fenced = new Set(gone);
     for (const key of keys(store)) {
       if (!key.startsWith(prefix)) continue;
       const { part, bot, ref, size } = split(key);
       if (part === "gone" && bot !== undefined && size === 0) fenced.add(bot);
+      if (part === RECEIPT && bot !== undefined && size === 1) {
+        const requestId = decode(key.split("|").at(-1));
+        const raw = store.getItem(key);
+        const receipt = raw === null ? null : parseKept(raw);
+        if (requestId !== undefined && receipt)
+          receipts.set(`${bot}|${requestId}`, receipt);
+      }
       if (!isPart(part) || size !== 2) continue;
       const raw = store.getItem(key);
       if (raw === null) continue;
@@ -307,6 +353,27 @@ export function openSendBook(options: {
         frozen: true,
         durable: kept === undefined,
       });
+    }
+    // A kept receipt joins the oldest departure of its exact command: a resume after the text was erased stays accepted.
+    for (const [id, receipt] of receipts) {
+      const witness = departures
+        .filter(
+          (d) =>
+            `${d.body.command.botId}|${d.body.command.requestId}` === id &&
+            fingerprint(d.body.command) === receipt.print,
+        )
+        .sort(byAge)
+        .at(0);
+      if (witness)
+        departures.push({
+          ref: witness.ref,
+          body: witness.body,
+          final: receipt.final,
+          retired: true,
+          frozen: true,
+          durable: true,
+          kept: true,
+        });
     }
     return { departures, fenced };
   }
@@ -400,6 +467,15 @@ export function openSendBook(options: {
       .sort(byAge);
     if (same.some((d) => !sameCommand(d.body.command, f.command)))
       return blocked("conflict");
+    try {
+      const kept = storage ? keptOf(storage, f.command) : null;
+      if (kept && kept.print !== fingerprint(f.command))
+        return blocked("conflict");
+    } catch {
+      status = "storage-error";
+      drafts.set(requestId, freeze(f));
+      return blocked(status);
+    }
     const visible = project(departures);
     if (
       !visible.some((entry) => entry.command.requestId === requestId) &&
@@ -525,9 +601,11 @@ export function openSendBook(options: {
       return attempt;
     },
     /**
-     * Accepted sends need server-view proof of terminal, unprotected work, and are first only retired: their bytes
-     * stay as a witness for a retry this collect could not see, until every copy is older than the TTL.
-     * Known refusals and expired witnesses lose their keys, body first.
+     * Accepted sends need server-view proof of terminal, unprotected work. With it they are retired at once, so finished
+     * sends never fill the capacity: their bytes stay as a witness for a retry this collect could not see.
+     * A witness loses its text only when every copy is older than the TTL and this collect proves its work still
+     * finished; its receipt (ids and a command fingerprint, no text) stays and absorbs any later resume.
+     * Known refusals lose their keys, body first, once crowded or older than the TTL.
      * Unresolved, uncertain, unsaved and divergent requests survive every cap and TTL. The first error stops.
      */
     collect(terminalUnprotectedRequestIds: readonly string[]): void {
@@ -538,7 +616,9 @@ export function openSendBook(options: {
         const departures = view();
         let used = slots(project(departures));
         const requests = new Map<string, Departure[]>();
-        for (const d of departures.filter((d) => d.frozen).sort(byAge)) {
+        for (const d of departures
+          .filter((d) => d.frozen && !d.kept)
+          .sort(byAge)) {
           const id = d.body.command.requestId;
           requests.set(id, [...(requests.get(id) ?? []), d]);
         }
@@ -547,8 +627,18 @@ export function openSendBook(options: {
           if (
             !live.length &&
             !active.has(id) &&
+            proof.has(id) &&
             group.every((d) => now() - d.body.savedAt >= ttl)
           ) {
+            const witness = group.find((d) => d.final?.kind === "accepted");
+            if (witness?.final?.kind === "accepted")
+              storage.setItem(
+                receiptKey(witness.body.command.botId, id),
+                JSON.stringify({
+                  print: fingerprint(witness.body.command),
+                  final: witness.final,
+                } satisfies Kept),
+              );
             for (const d of group) {
               storage.removeItem(partKey("body", d.ref));
               storage.removeItem(partKey("final", d.ref));
@@ -565,9 +655,10 @@ export function openSendBook(options: {
               (d) =>
                 !d.durable || d.final === null || d.final.kind === "unknown",
             ) ||
-            (group.some((d) => d.final?.kind === "accepted") &&
-              !proof.has(id)) ||
-            (used < capacity && live.some((d) => now() - d.body.savedAt < ttl))
+            (group.some((d) => d.final?.kind === "accepted")
+              ? !proof.has(id)
+              : used < capacity &&
+                live.some((d) => now() - d.body.savedAt < ttl))
           )
             continue;
           for (const d of live)
