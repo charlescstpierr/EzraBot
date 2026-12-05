@@ -11,7 +11,7 @@ import { loadMascots, type EngineOutcome } from '../src/domain.js';
 import { MobileSnapshotSchema } from '../src/mobile-protocol.js';
 import { ATTACHMENT_LIMITS, type CommandResult, type DispatchOutcome } from '../src/protocol.js';
 import { openStore, type Claim, type Store, type StoreOptions } from '../src/store.js';
-import { docx, jpeg, pdf, pdfFile, pdfStream, png, pngChunk, webp, zip } from './fixtures/documents.js';
+import { docx, jpeg, paragraph, pdf, pdfFile, pdfStream, png, pngChunk, webp, zip } from './fixtures/documents.js';
 
 /** Regressions found by the independent audit of PR #88. Each test failed on b1b873a8 before its fix. */
 
@@ -236,6 +236,141 @@ test('the phone snapshot keeps the conversation of each message, work and task',
     assert.equal(snapshot.works.find(w => w.id === other.workId)?.threadId, second);
     assert.deepEqual(snapshot.bots.find(b => b.id === 'nova')?.threads?.map(t => [t.id, t.isDefault]), [['nova', true], [second, false]]);
     assert.deepEqual(snapshot.messages.find(m => m.text === 'dans le second fil')?.files?.map(f => f.id), [image.file.id]);
+  } finally {
+    store.close();
+  }
+});
+
+/* Boundary cases found by the second audit on 1a4e3e8f. Each test failed there before its fix. */
+
+const CEILING = ATTACHMENT_LIMITS.extractedChars;
+const bigBomb = () => pdfStream(`BT (x) Tj ET${' '.repeat(ATTACHMENT_LIMITS.inflatedBytes + MiB)}`, { compress: true });
+
+test('PDF: the page marker counts against the ceiling, and nothing is read once the text reaches it', () => {
+  const exact = 'a'.repeat(CEILING - '[Page 1]\n'.length);
+
+  const sameStream = inspectAttachment(onePage('[4 0 R 5 0 R]', [pdfStream(`BT (${exact}) Tj ET`), bigBomb()]), PDF);
+  assert.equal(sameStream.text, `[Page 1]\n${exact}`, 'the second stream of the page is never decompressed');
+  assert.equal(sameStream.text.length, CEILING);
+  assert.equal(sameStream.truncated, true, 'a stream left unread is truncated text');
+
+  const twoPages = pdfFile([
+    undefined, '<< /Type /Catalog /Pages 2 0 R >>', '<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>',
+    '<< /Type /Page /Parent 2 0 R /Contents 5 0 R >>', '<< /Type /Page /Parent 2 0 R /Contents 6 0 R >>',
+    pdfStream(`BT (${exact}) Tj ET`), bigBomb(),
+  ]);
+  const nextPage = inspectAttachment(twoPages, PDF);
+  assert.equal(nextPage.text.length, CEILING);
+  assert.equal(nextPage.truncated, true, 'a page left unread is truncated text');
+
+  const alone = inspectAttachment(onePage('4 0 R', [pdfStream(`BT (${exact}) Tj ET`)]), PDF);
+  assert.equal(alone.text.length, CEILING);
+  assert.equal(alone.truncated, false, 'text that ends exactly at the ceiling is whole');
+
+  const over = inspectAttachment(onePage('4 0 R', [pdfStream(`BT (${exact}) Tj ET BT (b) Tj ET`)]), PDF);
+  assert.equal(over.text.length, CEILING);
+  assert.equal(over.truncated, true, 'text after the ceiling in the same stream is truncated text');
+});
+
+test('PDF: a long run of blank text does not use the ceiling and hide the text after it', () => {
+  const blank = ' '.repeat(CEILING + 10);
+  const sameStream = inspectAttachment(onePage('4 0 R', [pdfStream(`BT (${blank}) Tj ET BT (visible) Tj ET`)]), PDF);
+  assert.deepEqual([sameStream.text, sameStream.truncated, sameStream.note], ['[Page 1]\nvisible', false, null]);
+
+  const nextStream = inspectAttachment(onePage('[4 0 R 5 0 R]', [pdfStream(`BT (${blank}) Tj ET`), pdfStream('BT (suite) Tj ET')]), PDF);
+  assert.deepEqual([nextStream.text, nextStream.truncated], ['[Page 1]\nsuite', false]);
+});
+
+test('DOCX: a blank paragraph does not use the ceiling, and a paragraph or table row at the ceiling is kept and truncated', () => {
+  // Stored, not deflated: such repetitive parts compress beyond the 100:1 ratio the reader accepts.
+  const docx = (body: string) => zip([
+    { name: '[Content_Types].xml', data: Buffer.from('<Types/>'), store: true },
+    { name: 'word/document.xml', data: Buffer.from(`<w:document><w:body>${body}</w:body></w:document>`), store: true },
+  ]);
+  const blank = `<w:p><w:r><w:t xml:space="preserve">${' \t\n'.repeat(CEILING / 3 + 10)}</w:t></w:r></w:p>`;
+  const spaces = inspectAttachment(docx(`${blank}${paragraph('lisible')}`), DOCX);
+  assert.deepEqual([spaces.text, spaces.truncated, spaces.note], ['[Section 1]\n[¶1] lisible', false, null]);
+
+  const cell = (text: string) => `<w:tc><w:p><w:r><w:t>${text}</w:t></w:r></w:p></w:tc>`;
+  const oneCell = inspectAttachment(docx(`<w:tbl><w:tr>${cell('x'.repeat(CEILING))}${cell('fin')}</w:tr></w:tbl>`), DOCX);
+  assert.equal(oneCell.truncated, true);
+  assert.equal(oneCell.text.length, CEILING);
+  assert.match(oneCell.text, /^\[Section 1\]\n\[¶1\] xxxx/);
+  assert.equal(oneCell.note, null);
+
+  const half = 'y'.repeat(CEILING / 2);
+  const cells = inspectAttachment(docx(`<w:tbl><w:tr>${cell(half)}${cell(half)}${cell('fin')}</w:tr></w:tbl>`), DOCX);
+  assert.equal(cells.truncated, true);
+  assert.equal(cells.text.length, CEILING);
+  assert.match(cells.text, /^\[Section 1\]\n\[¶1\] y+ \| y+$/);
+
+  const nested = inspectAttachment(docx(`<w:tbl><w:tr><w:tc><w:tbl><w:tr>${cell('z'.repeat(CEILING))}</w:tr></w:tbl></w:tc></w:tr></w:tbl>`), DOCX);
+  assert.equal(nested.truncated, true);
+  assert.match(nested.text, /^\[Section 1\]\n\[¶1\] zzzz/);
+});
+
+test('PDF: without a trailer chain, a `trailer << /Encrypt >>` written elsewhere in the file does not lock it', () => {
+  const words = 'trailer << /Encrypt 9 0 R >>';
+  const base = onePage('4 0 R').toString('latin1');
+  const appended = Buffer.concat([Buffer.from('4 0 obj\n', 'latin1'), pdfStream(`BT (${words}) Tj ET`), Buffer.from('\nendobj\n', 'latin1')]);
+  const body = base.slice(0, base.lastIndexOf('startxref'));
+  for (const [why, tail] of [['no startxref', ''], ['a startxref that leads nowhere', 'startxref\n0\n%%EOF\n']] as const) {
+    const found = inspectAttachment(Buffer.concat([Buffer.from(body, 'latin1'), appended, Buffer.from(tail, 'latin1')]), PDF);
+    assert.deepEqual([found.text, found.note], [`[Page 1]\n${words}`, null], why);
+  }
+});
+
+test('images: a JPEG frame needs 1 to 4 components that fill its segment, and a VP8X WebP needs a real bitstream', () => {
+  const base = jpeg();
+  const sof = base.indexOf(Buffer.from([0xff, 0xc0]));
+  const frame = (length: number, header: number[], components: number[]) =>
+    Buffer.concat([base.subarray(0, sof + 2), Buffer.from([length >> 8, length & 0xff, ...header, ...components]), base.subarray(sof + 2 + 11)]);
+  const header = [...base.subarray(sof + 4, sof + 9)];
+  assert.equal(inspectAttachment(frame(11, [...header, 1], [1, 0x11, 0]), 'image/jpeg').mediaType, 'image/jpeg', 'the fixture rebuilt as is');
+  refusedImage('image/jpeg', frame(8, [...header, 0], []), 'a JPEG frame with 0 components');
+  refusedImage('image/jpeg', frame(14, [...header, 1], [1, 0x11, 0, 2, 0x11, 0]), 'a JPEG frame longer than its components');
+  refusedImage('image/jpeg', frame(23, [...header, 5], [1, 0x11, 0, 2, 0x11, 0, 3, 0x11, 0, 4, 0x11, 0, 5, 0x11, 0]), 'a JPEG frame with 5 components');
+
+  const chunk = (kind: string, data: Buffer) => {
+    const head = Buffer.alloc(8);
+    head.write(kind, 0, 'latin1');
+    head.writeUInt32LE(data.length, 4);
+    return Buffer.concat([head, data, data.length & 1 ? Buffer.alloc(1) : Buffer.alloc(0)]);
+  };
+  const riff = (chunks: Buffer[]) => {
+    const body = Buffer.concat([Buffer.from('WEBP', 'latin1'), ...chunks]);
+    const head = Buffer.alloc(8);
+    head.write('RIFF', 0, 'latin1');
+    head.writeUInt32LE(body.length, 4);
+    return Buffer.concat([head, body]);
+  };
+  const vp8x = chunk('VP8X', Buffer.alloc(10));
+  const lossless = webp().subarray(20);
+  assert.equal(inspectAttachment(riff([vp8x, chunk('VP8L', lossless)]), 'image/webp').mediaType, 'image/webp', 'VP8X then a real VP8L');
+  refusedImage('image/webp', riff([vp8x, chunk('VP8L', Buffer.alloc(0))]), 'VP8X then an empty VP8L');
+  refusedImage('image/webp', riff([vp8x, chunk('VP8L', Buffer.from([0, 0, 0, 0, 0]))]), 'VP8X then a VP8L without its signature byte');
+  refusedImage('image/webp', riff([vp8x, chunk('VP8 ', Buffer.alloc(4))]), 'VP8X then a VP8 frame too short for its header');
+});
+
+test('an upload expires at exactly 24 hours for download, message.send, message.say and the cleanup', () => {
+  let clock = Date.parse('2026-12-01T08:00:00.000Z');
+  const store = open(tempPath(), { now: () => new Date(clock).toISOString() });
+  try {
+    const upload = (color: number) => {
+      const done = store.upload({ name: `f${color}.png`, mediaType: 'image/png', bytes: png({ color }) });
+      assert.ok(done.ok);
+      return done.file.id;
+    };
+    const a = upload(1);
+    const b = upload(2);
+    clock += 24 * 3_600_000 - 1;
+    assert.ok(store.attachmentFile(a), 'still there 1 ms before 24 hours');
+    clock += 1;
+    assert.equal(store.attachmentFile(a), null, 'expired at exactly 24 hours');
+    refused(store.dispatch({ type: 'message.send', requestId: randomUUID(), botId: 'nova', text: 'trop tard', attachments: [], files: [a] }), 'not_found', /expiré/);
+    refused(store.dispatch({ type: 'message.say', requestId: randomUUID(), botId: 'nova', text: 'trop tard', attachments: [], files: [b] }), 'not_found', /expiré/);
+    upload(3);
+    refused(store.dispatch({ type: 'message.send', requestId: randomUUID(), botId: 'nova', text: 'effacé', attachments: [], files: [a] }), 'not_found', /n’existe plus/);
   } finally {
     store.close();
   }

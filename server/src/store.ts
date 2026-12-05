@@ -1622,8 +1622,8 @@ export function openStore(options: StoreOptions): Store {
       const upload = get('SELECT media_type, byte_length, message_id, created_at FROM uploads WHERE id = ?', uploadId);
       if (!upload) throw new Refusal('not_found', 'Un fichier joint n’existe plus. Joignez-le de nouveau.');
       if (strOrNull(upload, 'message_id') !== null) throw new Refusal('invalid_transition', 'Un fichier joint appartient déjà à une autre demande. Joignez-le de nouveau.');
-      if (str(upload, 'created_at') < stagedCutoff()) {
-        throw new Refusal('not_found', `Un fichier joint a expiré : il attendait depuis plus de ${ATTACHMENT_LIMITS.stagedHours} heures. Joignez-le de nouveau.`);
+      if (str(upload, 'created_at') <= stagedCutoff()) {
+        throw new Refusal('not_found', `Un fichier joint a expiré : il attendait depuis ${ATTACHMENT_LIMITS.stagedHours} heures ou plus. Joignez-le de nouveau.`);
       }
       if (IMAGE_MEDIA_TYPES.some(type => type === str(upload, 'media_type'))) imageBytes += int(upload, 'byte_length');
       run('UPDATE uploads SET message_id = ?, position = ? WHERE id = ?', messageId, position, uploadId);
@@ -1938,7 +1938,7 @@ export function openStore(options: StoreOptions): Store {
   /** Uploads created before this instant and still unattached have expired, whether or not the cleanup erased them yet. */
   const stagedCutoff = () => new Date(Date.parse(now()) - ATTACHMENT_LIMITS.stagedHours * 3_600_000).toISOString();
   /** Uploads no request attached in time. Their bytes never reached a turn. */
-  const expireStaged = () => run('DELETE FROM uploads WHERE message_id IS NULL AND created_at < ?', stagedCutoff());
+  const expireStaged = () => run('DELETE FROM uploads WHERE message_id IS NULL AND created_at <= ?', stagedCutoff());
 
   const triggerOf = (row: Row): { trigger?: AutomaticOrigin['kind'] } => {
     const kind = oneOf(row, 'origin_kind', ORIGIN_KINDS);
@@ -2897,7 +2897,7 @@ export function openStore(options: StoreOptions): Store {
     },
     upload,
     attachmentFile(uploadId) {
-      const row = get('SELECT name, media_type, bytes FROM uploads WHERE id = ? AND (message_id IS NOT NULL OR created_at >= ?)', uploadId, stagedCutoff());
+      const row = get('SELECT name, media_type, bytes FROM uploads WHERE id = ? AND (message_id IS NOT NULL OR created_at > ?)', uploadId, stagedCutoff());
       return row ? { filename: str(row, 'name'), mediaType: str(row, 'media_type'), bytes: Buffer.from(blob(row, 'bytes')) } : null;
     },
     messageFile(messageId) {

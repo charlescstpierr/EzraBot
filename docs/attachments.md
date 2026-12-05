@@ -61,7 +61,7 @@ Les fichiers texte UTF-8 de `attachments` restent acceptés sans changement.
 2. La réponse donne `file.id`, `sha256`, `byteLength`, `pageCount`, `truncated`, `chars` et `note`.
 3. `message.send` ou `message.say` cite ces identifiants dans `files`, dans l’ordre voulu.
 
-Un fichier se joint à une seule demande. Un fichier jamais joint expire après 24 heures : à partir de ce moment, le téléchargement répond 404 et `message.send` ou `message.say` refuse de le joindre (`not_found`), même si le nettoyage ne l’a pas encore effacé. Le nettoyage l’efface au démarrage et à chaque nouvel envoi. Au plus 32 fichiers, 64 Mio au total, attendent d’être joints.
+Un fichier se joint à une seule demande. Un fichier jamais joint expire 24 heures exactement après son envoi : dès cet instant (âge ≥ 24 h), le téléchargement répond 404 et `message.send` ou `message.say` refuse de le joindre (`not_found`), même si le nettoyage ne l’a pas encore effacé. Le nettoyage l’efface au démarrage et à chaque nouvel envoi. Au plus 32 fichiers, 64 Mio au total, attendent d’être joints.
 
 Une demande porte au plus 8 fichiers, textes et fichiers binaires ensemble.
 
@@ -70,8 +70,8 @@ Une demande porte au plus 8 fichiers, textes et fichiers binaires ensemble.
 | Format | Contrôles | Limite |
 | --- | --- | --- |
 | `image/png` | Signature `89 50 4E 47 0D 0A 1A 0A`. Premier bloc `IHDR` de 13 octets, largeur et hauteur non nulles. Chaque bloc tient dans le fichier, a un type de 4 lettres et un CRC-32 juste. Au moins un bloc `IDAT`. `IEND` vide et dernier, fin exacte du fichier. | 4 Mio |
-| `image/jpeg` | `FF D8`, puis chaque segment de marqueur avec une longueur qui tient dans le fichier. Un cadre `SOF0`, `SOF1` ou `SOF2` (`FF C0` à `FF C2`) de largeur et hauteur non nulles. Au moins un balayage `SOS` (`FF DA`) après ce cadre. `EOI` (`FF D9`) sur les deux derniers octets. Les autres cadres (sans perte, arithmétique) sont refusés. | 4 Mio |
-| `image/webp` | `RIFF`, taille RIFF égale à la taille du fichier moins 8, `WEBP`. Les blocs couvrent le fichier exactement, longueurs et octet de remplissage compris. Premier bloc : `VP8 ` (code de départ `9D 01 2A`, largeur et hauteur non nulles), `VP8L` (octet de signature `2F`) ou `VP8X` (en-tête de 10 octets, puis au moins un bloc `VP8 `, `VP8L` ou `ANMF`). Un fichier simple `VP8 ` ou `VP8L` n’a qu’un bloc. | 4 Mio |
+| `image/jpeg` | `FF D8`, puis chaque segment de marqueur avec une longueur qui tient dans le fichier. Un cadre `SOF0`, `SOF1` ou `SOF2` (`FF C0` à `FF C2`) de largeur et hauteur non nulles, avec 1 à 4 composantes ; la longueur du segment vaut exactement 8 + 3 × composantes. Au moins un balayage `SOS` (`FF DA`) après ce cadre. `EOI` (`FF D9`) sur les deux derniers octets. Les autres cadres (sans perte, arithmétique) sont refusés. | 4 Mio |
+| `image/webp` | `RIFF`, taille RIFF égale à la taille du fichier moins 8, `WEBP`. Les blocs couvrent le fichier exactement, longueurs et octet de remplissage compris. Premier bloc : `VP8 ` (code de départ `9D 01 2A`, largeur et hauteur non nulles), `VP8L` (octet de signature `2F`) ou `VP8X` (en-tête de 10 octets, puis au moins un bloc `VP8 `, `VP8L` ou `ANMF` ; chaque bloc `VP8 ` ou `VP8L` passe les mêmes contrôles qu’en premier bloc, donc un bloc vide est refusé). Un fichier simple `VP8 ` ou `VP8L` n’a qu’un bloc. | 4 Mio |
 | `application/pdf` | `%PDF-` à l’octet 0 | 10 Mio |
 | DOCX | `PK 03 04`, puis `[Content_Types].xml` et `word/document.xml` | 10 Mio |
 
@@ -91,8 +91,8 @@ Le serveur lit le PDF avec un analyseur en Node pur. Il ne lance aucun programme
 - Les flux d’une page sont lus l’un après l’autre, sans les assembler en mémoire.
 - Une `/Length` rangée dans un autre objet est lue comme un simple nombre. Elle ne mène jamais à un autre flux. La résolution des références s’arrête à 8 niveaux et ignore un objet déjà en cours de résolution (cycle).
 - Le texte porte la page d’origine : `[Page 1]`, `[Page 2]`… `pageCount` donne le nombre exact de pages.
-- Le texte s’arrête à 60 000 caractères. `truncated` vaut alors `true`. La lecture s’arrête dès ce plafond : les flux suivants ne sont ni lus ni décompressés.
-- Un PDF chiffré est accepté sans texte, avec une note. Le serveur cherche `/Encrypt` seulement dans les dictionnaires de fin de fichier : le `trailer` ou le flux `/Type /XRef` atteint par le dernier `startxref`, puis chaque `/Prev`. Si aucun n’est lisible, il prend le dernier `trailer` du fichier. Un texte de page qui contient `/Encrypt` ne compte pas.
+- Le texte s’arrête à 60 000 caractères, marqueurs `[Page N]` compris. Les suites d’espaces comptent pour un seul espace : une longue suite vide ne cache pas le texte qui la suit. Dès que le texte atteint 60 000 caractères, aucun autre flux n’est lu ni décompressé. `truncated` vaut `true` si du texte dépasse le plafond ou si un flux reste non lu ; il vaut `false` si le texte finit pile au plafond sans rien après.
+- Un PDF chiffré est accepté sans texte, avec une note. Le serveur cherche `/Encrypt` seulement dans les dictionnaires de fin de fichier : le `trailer` ou le flux `/Type /XRef` atteint par le dernier `startxref`, puis chaque `/Prev`. Si cette chaîne ne mène à aucun dictionnaire, le PDF n’est pas traité comme chiffré : un mot `trailer` ou `/Encrypt` trouvé ailleurs dans le fichier ne compte pas, même dans un texte de page.
 - Un PDF sans texte lisible est accepté avec `note` : « PDF sans texte extractible (numérisation ou encodage non pris en charge) ».
 
 ### Extraction DOCX
@@ -110,7 +110,7 @@ Le serveur lit l’archive ZIP lui-même. Défenses :
 
 Le texte vient de `word/document.xml`, puis des en-têtes et des pieds de page. Chaque paragraphe porte sa place : `[Section 1]`, `[¶1]`, `[En-tête 1]`. Une ligne de tableau devient une ligne, cellules séparées par « | ». Les entités XML standard et numériques sont décodées.
 
-Le XML est lu en un seul passage avec `indexOf('<')` et `indexOf('>')`, sans expression régulière qui revient en arrière. Le temps reste proportionnel à la taille de la partie, même avec des balises jamais fermées. Le texte s’arrête aussi à 60 000 caractères, et la lecture s’arrête dès ce plafond.
+Le XML est lu en un seul passage avec `indexOf('<')` et `indexOf('>')`, sans expression régulière qui revient en arrière. Le temps reste proportionnel à la taille de la partie, même avec des balises jamais fermées. Les espaces, tabulations et sauts de ligne d’un paragraphe deviennent un seul espace avant de compter : un paragraphe vide ne cache pas le suivant. Le texte s’arrête aussi à 60 000 caractères, et la lecture s’arrête dès ce plafond. Un paragraphe ou une ligne de tableau coupé au plafond est gardé jusqu’au plafond, avec `truncated: true`.
 
 ### Contexte envoyé au moteur
 
@@ -135,7 +135,7 @@ Une requête marquée `Sec-Fetch-Site` d’un autre site est refusée.
 
 ### Téléphone
 
-`/m/snapshot` garde le fil de chaque élément. Ces champs sont facultatifs : un ancien client les ignore et lit le reste comme avant.
+L’instantané du téléphone (`GET /m/view`) garde le fil de chaque élément. Ces champs sont facultatifs : un ancien client les ignore et lit le reste comme avant.
 
 - `messages[].threadId`, `works[].threadId` et `tasks[].threadId` nomment le fil. Le fil principal porte l’identifiant du personnage.
 - `bots[].threads` liste les fils du personnage, comme `BotView.threads`.
@@ -149,6 +149,7 @@ Les octets sont dans la table `uploads` de `mino.sqlite`. Aucun fichier n’est 
 
 - Pas d’OCR : un PDF numérisé n’a pas de texte.
 - Les polices CID sans table `ToUnicode` et les encodages de police personnalisés donnent un texte faux ou vide.
+- Un PDF chiffré dont la chaîne `startxref` est cassée est lu comme non chiffré : son texte sort vide ou illisible.
 - Les filtres PDF autres que `FlateDecode` (LZW, ASCII85, prédicteurs) ne sont pas décodés.
 - Les zones de texte, notes de bas de page et commentaires DOCX ne sont pas lus.
 - Le téléphone peut citer un fichier dans `files`, mais l’envoi d’un fichier se fait seulement depuis le PC.
