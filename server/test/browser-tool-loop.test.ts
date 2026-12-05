@@ -201,6 +201,16 @@ test('a browser read with no trustworthy end keeps its permit unknown; a timeout
   assert.deepEqual(rows(path, `SELECT state FROM reservations WHERE capability = 'browser.read' ORDER BY rowid`), [{ state: 'unknown' }, { state: 'settled' }]);
 });
 
+test('a page reached by a same-host redirect is given under the address it was read at, with the address asked', async () => {
+  await withApp(async (app, rig) => {
+    rig.answerWith(input => ({ kind: 'done', value: { url: 'https://exemple.org/b', requestedUrl: input.url, text: 'Page B', truncated: false } }));
+    const read = answers((await answer(app, 'Lis https://exemple.org/a appels : browser_read')).reply)[0];
+    assert.equal(read?.success, true);
+    const content = JSON.parse((JSON.parse(read?.text ?? '') as { content: string }).content) as Record<string, unknown>;
+    assert.deepEqual([content.url, content.requestedUrl, content.text], ['https://exemple.org/b', 'https://exemple.org/a', 'Page B']);
+  });
+});
+
 test('built-in reads are offered only to a chat request whose claim named them and whose origin Mino can read', async () => {
   await withApp(async (app) => {
     const { workId } = await answer(app, 'Bonjour appels : web_search');

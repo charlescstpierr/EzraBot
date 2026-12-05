@@ -2,7 +2,7 @@ import { spawn, type ChildProcessByStdio } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { readFileSync, realpathSync } from 'node:fs';
 import { join, resolve, sep } from 'node:path';
-import type { Readable } from 'node:stream';
+import type { Readable, Writable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { AGENT_LIMITS } from './agent-protocol.js';
 import type { AgentSandbox, ExecInput, ExecOutcome } from './agent-engine.js';
@@ -70,11 +70,16 @@ export function sandboxInstanceId(dataDir: string): string {
 
 /** `truncated`: stdout reached its cap and lost its end. */
 export type PodmanResult = { exitCode: number | null; stdout: string; stderr: string; truncated?: boolean };
-/** `kill` and `timeoutMs` end the Podman client with SIGKILL; the exit code is then null. `outputCap` counts UTF-16 units per stream. */
-export type Podman = (args: string[], options?: { kill?: AbortSignal; timeoutMs?: number; outputCap?: number }) => Promise<PodmanResult>;
+/** Two extra pipes to the process in the container, its file descriptors 3 (it reads) and 4 (it writes). */
+export type PodmanChannel = { send: Writable; receive: Readable };
+/**
+ * `kill` and `timeoutMs` end the Podman client with SIGKILL; the exit code is then null. `outputCap` counts UTF-16 units per stream.
+ * `channel` opens descriptors 3 and 4 to the client, which `--preserve-fds=2` hands to the container.
+ */
+export type Podman = (args: string[], options?: { kill?: AbortSignal; timeoutMs?: number; outputCap?: number; channel?: (io: PodmanChannel) => void }) => Promise<PodmanResult>;
 
-/** Starts the Podman client; a seam for tests. */
-export type StartPodman = (args: string[]) => ChildProcessByStdio<null, Readable, Readable>;
+/** Starts the Podman client, with descriptors 3 and 4 as pipes when `channel` is set; a seam for tests. */
+export type StartPodman = (args: string[], channel: boolean) => ChildProcessByStdio<null, Readable, Readable>;
 
 /**
  * Settles once the client has closed, or failed to start. After a `kill` abort, a failed SIGKILL (EPERM) leaves it unsettled,
@@ -83,7 +88,12 @@ export type StartPodman = (args: string[]) => ChildProcessByStdio<null, Readable
  */
 export function podmanClient(start: StartPodman, killGraceMs = 500): Podman {
   return (args, options = {}) => new Promise(resolve => {
-    const child = start(args);
+    const child = start(args, options.channel !== undefined);
+    if (options.channel) {
+      const [send, receive] = [child.stdio[3], child.stdio[4]];
+      for (const stream of [send, receive]) stream?.on('error', () => {});
+      options.channel({ send: send as Writable, receive: receive as Readable });
+    }
     const out = { stdout: '', stderr: '' };
     const cap = options.outputCap ?? OUTPUT_CAP;
     let truncated = false;
@@ -119,7 +129,9 @@ export function podmanClient(start: StartPodman, killGraceMs = 500): Podman {
   });
 }
 
-export const runPodman: Podman = podmanClient(args => spawn('podman', args, { stdio: ['ignore', 'pipe', 'pipe'], env: childEnv(process.env) }));
+export const runPodman: Podman = podmanClient((args, channel) => spawn('podman', args, {
+  stdio: channel ? ['ignore', 'pipe', 'pipe', 'pipe', 'pipe'] : ['ignore', 'pipe', 'pipe'], env: childEnv(process.env),
+}) as ChildProcessByStdio<null, Readable, Readable>);
 
 export type PodmanSandboxOptions = {
   image: string;
