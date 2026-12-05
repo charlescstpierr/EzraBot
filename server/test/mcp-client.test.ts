@@ -155,9 +155,9 @@ test('a line longer than the cap ends the session; nothing of it is parsed and t
 
 test('the server gets a stripped environment plus its own declared variables, never a provider secret', async () => {
   const probe = probes();
-  const saved = { COMPOSIO_API_KEY: process.env.COMPOSIO_API_KEY, HONCHO_API_KEY: process.env.HONCHO_API_KEY };
-  process.env.COMPOSIO_API_KEY = 'cle-synthetique';
-  process.env.HONCHO_API_KEY = 'cle-synthetique';
+  const names = ['COMPOSIO_API_KEY', 'HONCHO_API_KEY', 'OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'GEMINI_API_KEY'];
+  const saved = Object.fromEntries(names.map(name => [name, process.env[name]]));
+  for (const name of names) process.env[name] = 'cle-synthetique';
   const client = createMcpClient(server('basic', { MINO_TEST_MCP_ENV: probe.env, MINO_TEST_MCP_EXTRA: 'déclarée' }), { clientVersion: 'test' });
   try {
     await client.start();

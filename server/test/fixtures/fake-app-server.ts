@@ -35,7 +35,7 @@ if (scenario === 'mcp-immortal' && procDir && unmasked) {
 }
 
 const envProbe = process.env.MINO_TEST_ENV_PROBE;
-if (envProbe) writeFileSync(envProbe, JSON.stringify(Object.keys(process.env).filter(name => /composio|honcho|web_search|brave|tavily/i.test(name))));
+if (envProbe) writeFileSync(envProbe, JSON.stringify(Object.keys(process.env).filter(name => /composio|honcho|web_search|brave|tavily|openai|anthropic|gemini/i.test(name))));
 
 let turnLines: string[] | null = null;
 const send = (value: unknown) => {

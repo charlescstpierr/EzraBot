@@ -1,6 +1,7 @@
 import { z } from 'zod';
+import type { ApiEngineKind } from './protocol.js';
 
-const PROVIDER_VARIABLE = /^(COMPOSIO_|HONCHO_|MINO_WEB_SEARCH$|BRAVE_API_KEY$|TAVILY_API_KEY$)/i;
+const PROVIDER_VARIABLE = /^(COMPOSIO_|HONCHO_|MINO_WEB_SEARCH$|BRAVE_API_KEY$|TAVILY_API_KEY$|OPENAI_API_KEY$|ANTHROPIC_API_KEY$|GEMINI_API_KEY$|MINO_(OPENAI|ANTHROPIC|GEMINI)_BASE_URL$)/i;
 
 export function childEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   return Object.fromEntries(Object.entries(env).filter(([name]) => !PROVIDER_VARIABLE.test(name)));
@@ -39,4 +40,53 @@ export function takeHonchoConfig(env: NodeJS.ProcessEnv): HonchoConfig | null {
   const parsed = HonchoEnvSchema.safeParse({ ...given, timeoutMs: timeout ? Number(timeout) : 8000 });
   if (!parsed.success) throw new HonchoConfigError();
   return parsed.data;
+}
+
+export type ApiProviderConfig = { apiKey: string; baseUrl: string };
+export type ApiProviders = Partial<Record<ApiEngineKind, ApiProviderConfig>>;
+
+export const API_PROVIDER_ENV: Record<ApiEngineKind, { key: string; url: string; base: string }> = {
+  openai: { key: 'OPENAI_API_KEY', url: 'MINO_OPENAI_BASE_URL', base: 'https://api.openai.com/v1' },
+  anthropic: { key: 'ANTHROPIC_API_KEY', url: 'MINO_ANTHROPIC_BASE_URL', base: 'https://api.anthropic.com/v1' },
+  gemini: { key: 'GEMINI_API_KEY', url: 'MINO_GEMINI_BASE_URL', base: 'https://generativelanguage.googleapis.com/v1beta' },
+};
+
+export class ApiProviderConfigError extends Error {}
+
+const ApiKeySchema = z.string().min(1).max(8192).regex(/^[\x21-\x7e]+$/);
+const LOOPBACK = new Set(['127.0.0.1', 'localhost', '[::1]']);
+
+function baseUrlOf(raw: string, name: string): string {
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    throw new ApiProviderConfigError(`${name} doit être une adresse https, ou http sur la boucle locale.`);
+  }
+  const secure = url.protocol === 'https:' || (url.protocol === 'http:' && LOOPBACK.has(url.hostname));
+  if (!secure || url.username || url.password || url.search || url.hash) {
+    throw new ApiProviderConfigError(`${name} doit être une adresse https, ou http sur la boucle locale, sans identifiant, requête ni fragment.`);
+  }
+  return url.href.replace(/\/+$/, '');
+}
+
+/**
+ * Reads the key and optional base URL of each direct API provider, then removes them from the environment,
+ * so no engine, MCP server, container or browser ever inherits them. A provider without a key is not configured.
+ */
+export function takeApiProviderConfig(env: NodeJS.ProcessEnv): ApiProviders {
+  const providers: ApiProviders = {};
+  for (const [kind, names] of Object.entries(API_PROVIDER_ENV) as [ApiEngineKind, (typeof API_PROVIDER_ENV)[ApiEngineKind]][]) {
+    const key = env[names.key]?.trim();
+    const url = env[names.url]?.trim();
+    delete env[names.key];
+    delete env[names.url];
+    if (!key) {
+      if (url) throw new ApiProviderConfigError(`${names.url} exige ${names.key}.`);
+      continue;
+    }
+    if (!ApiKeySchema.safeParse(key).success) throw new ApiProviderConfigError(`${names.key} contient des caractères invalides.`);
+    providers[kind] = { apiKey: key, baseUrl: url ? baseUrlOf(url, names.url) : names.base };
+  }
+  return providers;
 }

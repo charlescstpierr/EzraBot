@@ -8,6 +8,7 @@ import type { BrowserAdmission } from './web-admission.js';
 import { DeviceError, type Devices } from './devices.js';
 import { resolveChoice } from './domain.js';
 import type { Engine } from './engine.js';
+import { choiceEngine } from './engine-pool.js';
 import { CommandSchema, LIMITS, type AppView } from './protocol.js';
 import { MobileSnapshotSchema } from './mobile-protocol.js';
 import { MEMORY_COMMAND_TYPES } from './memory-protocol.js';
@@ -186,7 +187,9 @@ export function createDeviceHandler(options: Options) {
         throw new DeviceError(403, 'command_refused', 'Un effet incertain se vérifie sur l’ordinateur avant de reprendre cette routine.');
       }
       if (command.type === 'bot.configure') {
-        const catalog = await options.engine.catalog();
+        const target = choiceEngine(options.engine, command.engine === undefined ? options.store.botEngine(command.botId) ?? null : command.engine);
+        if (!target) throw new DeviceError(422, 'choice_unavailable', 'Ce moteur n’est pas configuré sur ce serveur.');
+        const catalog = await target.catalog();
         if (catalog.state !== 'ready') throw new DeviceError(409, 'choice_unavailable', 'Le catalogue est indisponible.');
         const result = resolveChoice(catalog.models, command);
         if (!result.ok) throw new DeviceError(422, 'choice_unavailable', result.message);

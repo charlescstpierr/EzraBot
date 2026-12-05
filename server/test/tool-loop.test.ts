@@ -38,7 +38,7 @@ async function withLoop(body: (app: Awaited<ReturnType<typeof start>>, mcp: McpH
 }
 
 const claimFor = (workId: string, patch: Partial<Claim> = {}): Claim => ({
-  lane: 'chat', workId, attemptId: 'a_test', n: 1, botId: 'nova', threadBotId: 'nova', choice: { model: null, effort: null, speed: 'standard' },
+  lane: 'chat', workId, attemptId: 'a_test', n: 1, botId: 'nova', threadBotId: 'nova', choice: { model: null, effort: null, speed: 'standard' }, engine: 'codex',
   turn: { baseInstructions: '', input: '', outputSchema: {} as Claim['turn']['outputSchema'] }, toolGrants: [], readTools: ['mcp__fake__list_notes', 'mcp__fake__read_note'], purpose: { kind: 'request' }, ...patch,
 });
 

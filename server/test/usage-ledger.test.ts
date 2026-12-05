@@ -1,0 +1,271 @@
+import { mkdtempSync } from './fixtures/temp.js';
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { DEFAULT_POLICY, withApiCapabilities } from '../src/admission.js';
+import { apiModels, createApiEngine } from '../src/api-engine.js';
+import { loadMascots, type EngineOutcome } from '../src/domain.js';
+import { createEngineRouter } from '../src/engine-pool.js';
+import type { Engine, RunInput } from '../src/engine.js';
+import { createHttpServer } from '../src/http.js';
+import { API_ENGINE_KINDS, DiagnosticsSchema, type DispatchOutcome } from '../src/protocol.js';
+import { openStore, type Store, type StoreOptions } from '../src/store.js';
+import { PRICING_VERSION, RATES, costUsdMicros } from '../src/usage-ledger.js';
+import { createWorker } from '../src/worker.js';
+import { sse, startFakeProvider, type Scripted } from './fixtures/fake-provider.js';
+import { UNDO_V19 } from './fixtures/undo-v19.js';
+
+const root = resolve(fileURLToPath(new URL('../..', import.meta.url)));
+const mascots = loadMascots(join(root, 'assets/mascots.json'));
+const KEY = 'sk-synthetic-ledger-not-a-secret';
+const REPLY = JSON.stringify({ reply: 'Réponse API', deliverable: null });
+const tempPath = () => join(mkdtempSync(join(tmpdir(), 'mino-usage-')), 'mino.sqlite');
+const WITH_OPENAI: Partial<StoreOptions> = {
+  policy: withApiCapabilities(DEFAULT_POLICY, ['openai']),
+  engines: { default: 'codex', configured: ['codex', 'openai'], tools: ['codex', 'openai'] },
+  chatCapacity: 2,
+};
+const open = (path: string, options: Partial<StoreOptions> = {}) => openStore({ path, mascots, ...options });
+const raw = <T>(path: string, read: (db: DatabaseSync) => T): T => {
+  const db = new DatabaseSync(path);
+  try {
+    return read(db);
+  } finally {
+    db.close();
+  }
+};
+
+function ok(outcome: DispatchOutcome): DispatchOutcome & { ok: true } {
+  assert.equal(outcome.ok, true, outcome.ok ? '' : `${outcome.code}: ${outcome.message}`);
+  return outcome as DispatchOutcome & { ok: true };
+}
+const say = (store: Store, botId: string, text = 'Bonjour') => ok(store.dispatch({ type: 'message.send', requestId: randomUUID(), botId, text, attachments: [] }));
+const pin = (store: Store, botId: string, engine: string | null) =>
+  store.dispatch({ type: 'bot.configure', requestId: randomUUID(), botId, model: null, effort: null, speed: 'standard', engine });
+const lastAttempt = (store: Store, botId: string) => store.view().works.filter(work => work.botId === botId).at(-1)?.attempt;
+
+/** A Codex stand-in that answers at once and counts its runs. */
+function fakeCodex(): Engine & { readonly runs: number } {
+  let runs = 0;
+  return {
+    get runs() { return runs; },
+    status: () => ({ state: 'ready', account: 'chatgpt', models: [{ id: 'fake', displayName: 'Fake', isDefault: true, efforts: ['low'], defaultEffort: 'low', speeds: [] }] }),
+    catalog: async () => ({ state: 'ready', account: 'chatgpt', models: [{ id: 'fake', displayName: 'Fake', isDefault: true, efforts: ['low'], defaultEffort: 'low', speeds: [] }] }),
+    async run(input: RunInput): Promise<EngineOutcome> {
+      runs += 1;
+      input.onThread(`t-${runs}`);
+      if (!input.depart().ok) return { kind: 'failed', code: 'admission_refused', message: 'refusé' };
+      input.onTurn(`u-${runs}`);
+      return { kind: 'succeeded', reply: { reply: 'Réponse Codex', deliverable: null }, used: { model: 'fake', effort: 'low', speed: 'standard' }, threadId: `t-${runs}`, turnId: `u-${runs}` };
+    },
+    onUsage: () => () => {},
+    close: async () => {},
+  };
+}
+
+const openaiReply = (prompt: number | null, completion: number | null): Scripted => ({
+  events: [
+    sse({ choices: [{ index: 0, delta: { content: REPLY } }] }),
+    ...(prompt === null || completion === null ? [] : [sse({ choices: [], usage: { prompt_tokens: prompt, completion_tokens: completion } })]),
+    sse('[DONE]'),
+  ],
+});
+
+test('a cost is exact in microdollars, rounded up per side, and unknown — never zero — without counts or a rate', () => {
+  assert.equal(costUsdMicros('anthropic', 'claude-sonnet-5-5', 1000, 500), 2 * 1000 + 10 * 500);
+  assert.equal(costUsdMicros('openai', 'gpt-5-nano', 3, 1), 2, '0.15 and 0.4 microdollars each round up to 1');
+  assert.equal(costUsdMicros('anthropic', 'claude-haiku-5-5', 100_000, 0), 10_000, 'at the threshold, the base rate');
+  assert.equal(costUsdMicros('anthropic', 'claude-haiku-5-5', 200_000, 1000), 100_000 + 2_500, 'past it, the long-context rate for the whole request');
+  assert.equal(costUsdMicros('gemini', 'gemini-2.5-flash', 0, 0), 0, 'zero tokens really cost zero');
+  assert.equal(costUsdMicros('openai', 'gpt-unknown', 10, 10), null);
+  assert.equal(costUsdMicros('openai', 'gpt-5', null, 10), null);
+  assert.equal(costUsdMicros('openai', 'gpt-5', 10, null), null);
+  assert.equal(costUsdMicros('codex', 'gpt-5', 10, 10), null, 'a subscription CLI has no price per request');
+  for (const provider of API_ENGINE_KINDS) {
+    for (const model of apiModels(provider)) assert.ok(RATES[provider][model.id], `${provider}/${model.id} is offered only with a rate`);
+    assert.equal(apiModels(provider).filter(model => model.isDefault).length, 1);
+  }
+});
+
+test('a pinned character runs on its provider, the ledger keeps its tokens and cost, and another character stays on the default', async () => {
+  const fake = await startFakeProvider([openaiReply(1000, 200)]);
+  const path = tempPath();
+  const store = open(path, WITH_OPENAI);
+  const codex = fakeCodex();
+  const router = createEngineRouter({ defaultKind: 'codex', capacity: 2, engines: { codex, openai: createApiEngine({ provider: 'openai', apiKey: KEY, baseUrl: fake.baseUrl }) } });
+  const worker = createWorker({ store, engines: { chat: router, doc: codex } });
+  try {
+    ok(pin(store, 'nova', 'openai'));
+    assert.equal(store.view().bots.find(bot => bot.id === 'nova')?.engine, 'openai');
+    say(store, 'nova');
+    say(store, 'pixel');
+    worker.kick();
+    await worker.idle();
+    const nova = lastAttempt(store, 'nova');
+    assert.equal(nova?.state, 'succeeded');
+    assert.equal(nova?.engine, 'openai');
+    assert.equal(nova?.used?.model, 'gpt-5.1');
+    assert.equal(lastAttempt(store, 'pixel')?.engine, 'codex');
+    assert.equal(codex.runs, 1, 'only the unpinned character reached Codex');
+    assert.equal(fake.requests.length, 1);
+    const today = store.usageLedger.today();
+    assert.deepEqual(today.providers, [{ provider: 'openai', requests: 1, inputTokens: 1000, outputTokens: 200, unknownUsageCount: 0, knownCostUsdMicros: 1250 + 2000, unknownCostCount: 0 }]);
+    assert.equal(today.pricingVersion, PRICING_VERSION);
+    const diagnostics = store.diagnostics();
+    const openaiBudget = diagnostics.budgets.find(budget => budget.budget === 'openai');
+    assert.deepEqual([openaiBudget?.capabilities, openaiBudget?.calls, openaiBudget?.remaining], [['openai.chat'], 1, 199]);
+    assert.equal(diagnostics.budgets.find(budget => budget.budget === 'codex')?.calls, 1);
+  } finally {
+    await worker.close();
+    await router.close();
+    store.close();
+    await fake.close();
+  }
+  raw(path, db => {
+    assert.throws(() => db.exec(`UPDATE attempts SET engine = 'gemini'`), /frozen/);
+    assert.throws(() => db.exec(`UPDATE usage_ledger SET cost_usd_micros = 0`), /append-only/);
+    assert.throws(() => db.exec(`DELETE FROM usage_ledger`), /kept/);
+    assert.throws(() => db.exec(`INSERT INTO usage_ledger(id, attempt_id, bot_id, provider, model, input_tokens, output_tokens, cost_usd_micros, pricing_version, created_at)
+      SELECT 'u_x', a.id, w.bot_id, 'gemini', 'm', 1, 1, 0, 'v', 'x' FROM attempts a JOIN works w ON w.id = a.work_id WHERE a.engine = 'openai'`), /belongs to a call/);
+    assert.throws(() => db.exec(`INSERT INTO usage_ledger(id, attempt_id, bot_id, provider, model, input_tokens, output_tokens, cost_usd_micros, pricing_version, created_at)
+      SELECT 'u_y', a.id, w.bot_id, 'openai', 'm', NULL, 1, 0, 'v', 'x' FROM attempts a JOIN works w ON w.id = a.work_id WHERE a.engine = 'openai'`), /CHECK/, 'a cost needs both counts');
+  });
+});
+
+test('a failing pinned provider fails the call clearly and no other engine answers in its place', async () => {
+  const fake = await startFakeProvider([{ status: 503, body: '{}' }]);
+  const store = open(tempPath(), WITH_OPENAI);
+  const codex = fakeCodex();
+  const router = createEngineRouter({ defaultKind: 'codex', capacity: 2, engines: { codex, openai: createApiEngine({ provider: 'openai', apiKey: KEY, baseUrl: fake.baseUrl }) } });
+  const worker = createWorker({ store, engines: { chat: router, doc: codex } });
+  try {
+    ok(pin(store, 'nova', 'openai'));
+    say(store, 'nova');
+    worker.kick();
+    await worker.idle();
+    const attempt = lastAttempt(store, 'nova');
+    assert.equal(attempt?.state, 'failed');
+    assert.match(attempt?.error ?? '', /OpenAI/);
+    assert.equal(codex.runs, 0, 'Codex was never tried');
+    assert.equal(store.view().messages.filter(message => message.role === 'assistant').length, 0);
+    assert.deepEqual(store.usageLedger.today().providers, [], 'a refused request is not billed');
+  } finally {
+    await worker.close();
+    await router.close();
+    store.close();
+    await fake.close();
+  }
+});
+
+test('a character pinned to a provider this server lacks is refused at claim: nothing reserved, nothing sent, no substitute', () => {
+  const path = tempPath();
+  const configured = open(path, WITH_OPENAI);
+  ok(pin(configured, 'nova', 'openai'));
+  const refused = pin(configured, 'pixel', 'gemini');
+  assert.equal(refused.ok === false && refused.code, 'choice_unavailable', 'a provider without a key cannot be chosen');
+  configured.close();
+
+  const bare = open(path);
+  try {
+    say(bare, 'nova');
+    assert.equal(bare.claimNext('chat'), null);
+    const attempt = lastAttempt(bare, 'nova');
+    assert.equal(attempt?.state, 'failed');
+    assert.equal(attempt?.engine, 'openai', 'the pin stays frozen in the refused call');
+    assert.match(attempt?.error ?? '', /n’est pas configuré.*aucun autre fournisseur/);
+    assert.ok(bare.diagnostics().budgets.every(budget => budget.calls === 0), 'no budget was reserved');
+  } finally {
+    bare.close();
+  }
+  assert.equal(raw(path, db => db.prepare(`SELECT COUNT(*) AS n FROM reservations`).get()?.n), 0);
+});
+
+test('the router refuses an engine it does not run and never hands the call to its default', async () => {
+  const codex = fakeCodex();
+  const router = createEngineRouter({ defaultKind: 'codex', capacity: 1, engines: { codex } });
+  let departed = false;
+  const outcome = await router.run({
+    engine: 'anthropic', turn: { baseInstructions: '', input: '', outputSchema: {} as RunInput['turn']['outputSchema'] }, choice: { model: null, effort: null, speed: 'standard' },
+    signal: new AbortController().signal, depart: () => { departed = true; return { ok: true }; }, onStage: () => {}, onThread: () => {}, onTurn: () => {},
+  });
+  assert.equal(outcome.kind === 'failed' && outcome.code, 'provider_unavailable');
+  assert.equal(codex.runs, 0);
+  assert.equal(departed, false);
+  assert.deepEqual(router.providers().filter(p => p.configured).map(p => [p.engine, p.isDefault, p.state]), [['codex', true, 'ready']]);
+});
+
+test('a v18 database migrates to v19, keeps its data, and a bot with ledger rows is still erased whole', async () => {
+  const path = tempPath();
+  const seeded = open(path);
+  say(seeded, 'nova', 'avant la migration');
+  const before = seeded.view();
+  seeded.close();
+  raw(path, db => db.exec(`${UNDO_V19} PRAGMA user_version = 18;`));
+  assert.equal(raw(path, db => db.prepare(`SELECT COUNT(*) AS n FROM sqlite_master WHERE name = 'usage_ledger'`).get()?.n), 0);
+
+  const fake = await startFakeProvider([openaiReply(50, 5), openaiReply(null, null)]);
+  const store = open(path, WITH_OPENAI);
+  const router = createEngineRouter({ defaultKind: 'codex', capacity: 2, engines: { codex: fakeCodex(), openai: createApiEngine({ provider: 'openai', apiKey: KEY, baseUrl: fake.baseUrl }) } });
+  const worker = createWorker({ store, engines: { chat: router, doc: fakeCodex() } });
+  try {
+    const after = store.view();
+    assert.deepEqual(after.messages.map(m => m.text), before.messages.map(m => m.text));
+    assert.ok(after.bots.every(bot => bot.engine === null), 'every character keeps the server default');
+    assert.equal(after.works[0]?.attempts, 0);
+    ok(pin(store, 'nova', 'openai'));
+    worker.kick();
+    await worker.idle();
+    say(store, 'nova', 'encore');
+    worker.kick();
+    await worker.idle();
+    assert.deepEqual(store.usageLedger.today().providers.map(p => [p.requests, p.unknownUsageCount, p.knownCostUsdMicros, p.unknownCostCount]), [[2, 1, 63 + 50, 1]],
+      'the request without usage counts apart: unknown cost, never zero');
+    await worker.close();
+    const nova = store.view().bots.find(bot => bot.id === 'nova');
+    assert.ok(nova);
+    ok(store.dispatch({ type: 'bot.delete', requestId: randomUUID(), botId: 'nova', confirmName: nova.name, expected: nova.deletion }, { activeWorkIds: [] }));
+    assert.deepEqual(store.usageLedger.today().providers, [], 'the rows of the erased calls are gone');
+  } finally {
+    await worker.close();
+    await router.close();
+    store.close();
+    await fake.close();
+  }
+  assert.deepEqual(raw(path, db => [db.prepare('PRAGMA user_version').get()?.user_version, db.prepare('SELECT COUNT(*) AS n FROM usage_ledger').get()?.n]), [19, 0]);
+});
+
+test('diagnostics list providers, budgets, today’s usage and reads, and never carry an API key', async () => {
+  const port = await new Promise<number>(done => {
+    const probe = createServer().listen(0, '127.0.0.1', () => {
+      const address = probe.address();
+      probe.close(() => done(typeof address === 'object' && address ? address.port : 0));
+    });
+  });
+  const store = open(tempPath(), WITH_OPENAI);
+  const codex = fakeCodex();
+  const router = createEngineRouter({ defaultKind: 'codex', capacity: 2, engines: { codex, openai: createApiEngine({ provider: 'openai', apiKey: KEY, baseUrl: 'http://127.0.0.1:9' }) } });
+  const worker = createWorker({ store, engines: { chat: router, doc: codex } });
+  const server = createHttpServer({ store, worker, engine: router, port, root, csrfToken: 'c'.repeat(64), reads: { mcp: false, webSearch: true, browser: false, composio: false } });
+  await new Promise<void>(done => server.listen(port, '127.0.0.1', done));
+  try {
+    const text = await (await fetch(`http://127.0.0.1:${port}/api/diagnostics`)).text();
+    assert.ok(!text.includes(KEY) && !text.includes('127.0.0.1:9'), 'no key and no base URL');
+    const diagnostics = DiagnosticsSchema.parse(JSON.parse(text));
+    assert.deepEqual(diagnostics.providers.map(p => [p.engine, p.configured, p.isDefault]),
+      [['codex', true, true], ['claude', false, false], ['openai', true, false], ['anthropic', false, false], ['gemini', false, false]]);
+    assert.deepEqual(diagnostics.providers.find(p => p.engine === 'openai')?.models, apiModels('openai').map(m => m.id));
+    assert.deepEqual(diagnostics.reads, { mcp: false, webSearch: true, browser: false, composio: false });
+    assert.ok(diagnostics.budgets.some(budget => budget.budget === 'openai' && budget.remaining === 200));
+    assert.deepEqual(diagnostics.usageToday.providers, []);
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>(done => server.close(() => done()));
+    await worker.close();
+    store.close();
+  }
+});

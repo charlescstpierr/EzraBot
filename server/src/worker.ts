@@ -124,6 +124,8 @@ export function createWorker(options: {
         ...(offered ? { tools: offered } : {}),
         turn: claim.turn,
         choice: claim.choice,
+        engine: claim.engine,
+        onBilled: request => guarded(() => store.recordBilled(claim, request)),
         signal: controller.signal,
         onStage: stage => guarded(() => store.setStage(claim, stage)),
         onThread: threadId => guarded(() => store.bindThread(claim, threadId)),

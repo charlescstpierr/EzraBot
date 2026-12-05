@@ -23,6 +23,8 @@ import {
   TASK_PLANS,
   TASK_STEPS,
   type AttemptView,
+  ENGINE_KINDS,
+  type EngineKind,
   type StoreDiagnostics,
   type BotChoice,
   type BotView,
@@ -75,7 +77,8 @@ import { int, oneOf, oneOfOrNull, str, strOrNull, type Row } from './sql-rows.js
 import { APPROVAL_POLICY_MIGRATION, BUILTIN_AUDIT_MIGRATION, MCP_AUDIT_MIGRATION, TOOL_MIGRATION, TOOL_PURGE_ORDER, TOOL_SOURCE_MIGRATION, createToolLedger, type GrantSnapshot, type ReportClaim, type ToolLedger } from './tool-ledger.js';
 import { SOURCE_MIGRATION, createSources } from './source.js';
 import { CONNECTION_MIGRATION, createConnections } from './connection.js';
-import { ADMISSION_MIGRATION, DEFAULT_POLICY, createAdmission, type Admission, type Departure, type Target } from './admission.js';
+import { ADMISSION_MIGRATION, DEFAULT_POLICY, chatCapability, createAdmission, type Admission, type Departure, type Target } from './admission.js';
+import { USAGE_LEDGER_MIGRATION, USAGE_PURGE_ORDER, createUsageLedger, type BilledRequest, type UsageLedger } from './usage-ledger.js';
 import { AdmitSchema, ORIGIN_KINDS, occurrenceOf, type AdmissionPolicy, type AutomaticOrigin, type Origin } from './admission-protocol.js';
 import { createMemoryLedger, type Candidate, type MemoryLedger, type RecallOutcome, type RecallPlan } from './memory-ledger.js';
 import { MEMORY_MIGRATION, MEMORY_PURGE_ORDER } from './memory-schema.js';
@@ -92,6 +95,8 @@ export type Claim = {
   /** The thread the request was written in. */
   threadBotId: string;
   choice: BotChoice;
+  /** The engine frozen for this call. Only that engine may run it. */
+  engine: EngineKind;
   turn: ComposedTurn;
   /** Service rights frozen when the turn was composed. Empty outside an ordinary chat request. */
   toolGrants: readonly GrantSnapshot[];
@@ -120,6 +125,8 @@ export type Store = {
   readonly admission: Admission;
   /** The Honcho project of each character: consent, sources, mapping and one row per request, in this same database. */
   readonly memory: MemoryLedger;
+  /** One append-only row per request a provider billed, with its tokens and its cost when both are known. */
+  readonly usageLedger: UsageLedger;
   /**
    * Decides the routines whose slot came, and admits at most one request per routine. Views are told after the commits.
    * `since`: when this server started. Returns how many requests were admitted.
@@ -160,9 +167,13 @@ export type Store = {
   depart(claim: Claim): Departure;
   /** Keeps the latest cumulative snapshot of the attempt bound to this thread and turn, whatever its state. */
   observeUsage(observation: UsageObservation): void;
+  /** Appends one billed request of this claim's call to the usage ledger. Ignored once the call is gone. */
+  recordBilled(claim: Claim, request: BilledRequest): void;
   finishJob(claim: Claim, outcome: EngineOutcome): FinishResult;
   recoverInterrupted(): number;
   botChoice(botId: string): BotChoice | null;
+  /** Undefined for a missing bot. Null when the character follows the server's default engine. */
+  botEngine(botId: string): EngineKind | null | undefined;
   /** The exact request of the person that Mino's proposal answers, only for a proposal of Mino in Mino's own thread. */
   missionOrigin(messageId: string): { text: string } | null;
   /** A live bot, as a lead identity for a coordinated mission. */
@@ -672,6 +683,7 @@ CREATE TRIGGER works_admitted BEFORE INSERT ON works
   { rebuild: true, sql: MCP_AUDIT_MIGRATION },
   { sql: EVENT_ROTATION_MIGRATION },
   { rebuild: true, sql: BUILTIN_AUDIT_MIGRATION },
+  { sql: USAGE_LEDGER_MIGRATION },
 ];
 const SQLITE_COMPANIONS = ['', '-wal', '-shm', '-journal'] as const;
 export const managedBackupPaths = (path: string): string[] =>
@@ -679,6 +691,7 @@ export const managedBackupPaths = (path: string): string[] =>
 
 /** The rows erased with a bot, in an order that never leaves a dangling reference between statements. */
 const PURGE_ORDER = [
+  ...USAGE_PURGE_ORDER,
   ...ROUTINE_PURGE_ORDER,
   ...MEMORY_PURGE_ORDER,
   ...TOOL_PURGE_ORDER,
@@ -759,6 +772,11 @@ export type StoreOptions = {
   chatCapacity?: number;
   /** Names of the read tools the server offers now: MCP reads, `web_search`, `browser_read`. Without it no turn is told of any. */
   readTools?: () => readonly string[];
+  /**
+   * The engines this server runs for chat. A character pinned to an engine missing from `configured` gets a refused call,
+   * never another engine. Only engines in `tools` receive service tools. Without it: Codex alone, with tools.
+   */
+  engines?: { default: EngineKind; configured: readonly EngineKind[]; tools: readonly EngineKind[] };
 };
 
 export function openStore(options: StoreOptions): Store {
@@ -888,7 +906,10 @@ export function openStore(options: StoreOptions): Store {
   };
 
   const sign = (payload: unknown) => createHmac('sha256', hmacKey).update(stableStringify(payload)).digest('hex');
-  const admission = createAdmission({ get, all, run, transaction, now, newId }, options.policy ?? DEFAULT_POLICY);
+  const policy = options.policy ?? DEFAULT_POLICY;
+  const admission = createAdmission({ get, all, run, transaction, now, newId }, policy);
+  const usageLedger = createUsageLedger({ get, all, run, now, newId });
+  const engines = options.engines ?? { default: 'codex', configured: ['codex'], tools: ['codex'] };
   const sources = createSources({ get, all, run, now });
   const connections = createConnections({ get, all, run, now, newId });
 
@@ -1315,7 +1336,11 @@ export function openStore(options: StoreOptions): Store {
       }
       case 'bot.configure': {
         requireBot(command.botId);
-        run('UPDATE bots SET model = ?, effort = ?, speed = ? WHERE id = ?', command.model, command.effort, command.speed, command.botId);
+        if (command.engine && !engines.configured.includes(command.engine)) {
+          throw new Refusal('choice_unavailable', `Le moteur « ${command.engine} » n’est pas configuré sur ce serveur. Le réglage n’a pas été changé.`);
+        }
+        run('UPDATE bots SET model = ?, effort = ?, speed = ?, engine = CASE WHEN ? THEN ? ELSE engine END WHERE id = ?',
+          command.model, command.effort, command.speed, command.engine === undefined ? 0 : 1, command.engine ?? null, command.botId);
         return { kind: 'bot', botId: command.botId };
       }
       case 'memory.create': {
@@ -1528,6 +1553,7 @@ export function openStore(options: StoreOptions): Store {
     target('tool_connections', `SELECT 'tool_connections', id FROM tool_connections WHERE bot_id = ? OR work_id IN (${targetsOf('works')})`, botId);
     tools.markPurge(botId, targetsOf('works'));
     memory.markPurge(botId, targetsOf('attempts'));
+    usageLedger.markPurge(targetsOf('attempts'));
     routines.markPurge(botId);
     events.markPurge(botId, targetsOf('messages'));
     const erasedWorkIds = all(`${targetsOf('works')} ORDER BY id`).map(row => str(row, 'id'));
@@ -1565,7 +1591,7 @@ export function openStore(options: StoreOptions): Store {
       const position = int(get('SELECT MIN(0, COALESCE(MIN(position), 0)) - 1 AS n FROM bots') ?? {}, 'n');
       const at = now();
       run(`UPDATE bots SET deleted_at = ?, position = ?, name = ?, title = '', shape = '', color = '', default_shape = '', default_color = '',
-          model = NULL, effort = NULL, speed = ?, instructions = '', reply_style = ?, context_size = ?, created_at = ? WHERE id = ?`,
+          model = NULL, effort = NULL, engine = NULL, speed = ?, instructions = '', reply_style = ?, context_size = ?, created_at = ? WHERE id = ?`,
         at, position, DELETED_BOT_NAME, STANDARD_SPEED, DEFAULT_REPLY_STYLE, DEFAULT_CONTEXT_SIZE, at, botId);
     } else {
       target('bots', `SELECT 'bots', ?`, botId);
@@ -1774,17 +1800,21 @@ export function openStore(options: StoreOptions): Store {
     step: TaskStep; taskRevision: number; baseVersionId: string | null; eventsThrough: number; handoffId: string | null; continued: boolean;
   } | null, purpose: Claim['purpose'] = { kind: 'request' }): Claim {
     const fromEvent = prepared.source.request.trigger === 'event';
-    const toolGrants = options.serviceTools && lane === 'chat' && purpose.kind === 'request' && !fromEvent && prepared.source.chosen?.holds !== false
+    const pinned = oneOfOrNull(prepared.bot, 'engine', ENGINE_KINDS);
+    // Documents run on Codex. A character pinned elsewhere keeps its pin: the call is refused at claim, never moved.
+    const engine: EngineKind = pinned ?? (lane === 'chat' ? engines.default : 'codex');
+    const toolsAccepted = engines.tools.includes(engine);
+    const toolGrants = toolsAccepted && options.serviceTools && lane === 'chat' && purpose.kind === 'request' && !fromEvent && prepared.source.chosen?.holds !== false
       ? tools.grantsFor(prepared.botId) : [];
     // An event's text is untrusted data: its turn gets no read tool.
-    const readTools = lane === 'chat' && purpose.kind === 'request' && !fromEvent ? [...(options.readTools?.() ?? [])] : [];
+    const readTools = toolsAccepted && lane === 'chat' && purpose.kind === 'request' && !fromEvent ? [...(options.readTools?.() ?? [])] : [];
     const source: ContextSource = {
       ...prepared.source,
       exchanges: prepared.exchanges,
       ...(lane === 'chat' && prepared.source.orchestrator && options.missionContext ? { missions: options.missionContext() } : {}),
       ...(toolGrants.length ? { tools: { names: toolGrants.map(grant => grant.toolSlug) } } : {}),
       ...(readTools.length ? { reads: { names: readTools } } : {}),
-      ...(options.serviceTools && lane === 'chat' && purpose.kind === 'request' && !fromEvent ? { connections: true as const } : {}),
+      ...(toolsAccepted && options.serviceTools && lane === 'chat' && purpose.kind === 'request' && !fromEvent ? { connections: true as const } : {}),
     };
     const composed = composeContext(source);
     const bot = prepared.bot;
@@ -1793,12 +1823,12 @@ export function openStore(options: StoreOptions): Store {
     const attemptId = newId('a');
     run(
       `INSERT INTO attempts(id, work_id, n, state, stage, requested_model, requested_effort, requested_speed, context_sha256, memory_ids, context_plan, started_at,
-         lane, step, task_revision, base_version_id, events_through, handoff_id, continued, tool_execution_id)
-       VALUES (?, ?, ?, 'running', 'starting', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         lane, step, task_revision, base_version_id, events_through, handoff_id, continued, tool_execution_id, engine)
+       VALUES (?, ?, ?, 'running', 'starting', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       attemptId, prepared.workId, n, choice.model, choice.effort, choice.speed, composed.sha256,
       JSON.stringify(prepared.memories.map(m => m.id)), JSON.stringify(composed.plan), now(),
       lane, frozen?.step ?? null, frozen?.taskRevision ?? null, frozen?.baseVersionId ?? null, frozen?.eventsThrough ?? null,
-      frozen?.handoffId ?? null, frozen?.continued ? 1 : 0, purpose.kind === 'receipt' ? purpose.executionId : null,
+      frozen?.handoffId ?? null, frozen?.continued ? 1 : 0, purpose.kind === 'receipt' ? purpose.executionId : null, engine,
     );
     memory.freeze(attemptId, {
       threadBotId: prepared.threadBotId,
@@ -1808,7 +1838,7 @@ export function openStore(options: StoreOptions): Store {
       historyMessageIds: composed.used.historyMessageIds,
       replyAttemptIds: [...composed.used.replyAttemptIds, ...(prepared.builtOn ?? [])],
     });
-    return { lane, workId: prepared.workId, attemptId, n, botId: prepared.botId, threadBotId: prepared.threadBotId, choice, turn: composed.turn, toolGrants, readTools, purpose };
+    return { lane, workId: prepared.workId, attemptId, n, botId: prepared.botId, threadBotId: prepared.threadBotId, choice, engine, turn: composed.turn, toolGrants, readTools, purpose };
   }
 
   const memoriesOf = (botId: string) => memory.scoped(botId) ? []
@@ -1965,7 +1995,16 @@ export function openStore(options: StoreOptions): Store {
     return null;
   }
 
-  const CAPABILITY: Record<Lane, string> = { chat: 'codex.chat', doc: 'codex.document' };
+  const capabilityOf = (claim: Pick<Claim, 'lane' | 'engine'>): string => (claim.lane === 'chat' ? chatCapability(claim.engine) : 'codex.document');
+  /** Why this claim's engine cannot run it here. Nothing was reserved or sent. */
+  const engineRefusal = (claim: Claim): EngineOutcome | null => {
+    if (claim.lane === 'doc') {
+      return claim.engine === 'codex' ? null : engineFailure('provider_unavailable',
+        `Les documents passent seulement par Codex. Ce personnage est épinglé sur « ${claim.engine} » : Mino n’a rien envoyé et n’a pas utilisé Codex à sa place.`);
+    }
+    return engines.configured.includes(claim.engine) ? null : engineFailure('provider_unavailable',
+      `Ce personnage est épinglé sur « ${claim.engine} », qui n’est pas configuré sur ce serveur. Mino n’a rien envoyé et n’a essayé aucun autre fournisseur.`);
+  };
   /** The call of a claim, as the admission registry names it. A document call is reserved against the goal revision it was composed for. */
   const targetOf = (claim: Claim, revision: number | null): Target =>
     revision === null ? { kind: 'chat', id: claim.attemptId } : { kind: 'document', id: claim.attemptId, revision: String(revision) };
@@ -1991,16 +2030,17 @@ export function openStore(options: StoreOptions): Store {
         const candidate = lane === 'chat' ? claimChat(recall) : claimDoc();
         if (!candidate || candidate === 'replan') return candidate;
         const moved = holdOf(candidate.attemptId);
-        if (moved) {
+        const unrunnable = moved ? engineFailure(moved) : engineRefusal(candidate);
+        if (unrunnable) {
           refused = true;
-          finishAttempt(candidate, engineFailure(moved));
+          finishAttempt(candidate, unrunnable);
           tools.syncDrafts();
           continue;
         }
         const facts = get(`SELECT a.task_revision, w.request_message_id, o.kind AS origin_kind FROM attempts a JOIN works w ON w.id = a.work_id
           JOIN origins o ON o.message_id = w.request_message_id WHERE a.id = ?`, candidate.attemptId) ?? {};
         const reserved = admission.reserve({
-          capability: CAPABILITY[lane],
+          capability: capabilityOf(candidate),
           source: { kind: oneOf(facts, 'origin_kind', ORIGIN_KINDS), id: str(facts, 'request_message_id') },
           target: targetOf(candidate, facts.task_revision === null ? null : int(facts, 'task_revision')),
         });
@@ -2023,7 +2063,7 @@ export function openStore(options: StoreOptions): Store {
       if (!row || str(row, 'state') !== 'running' || str(row, 'work_state') !== 'running') {
         return { ok: false, reason: 'Cet appel a été arrêté avant son départ. Mino ne l’a pas lancé.' };
       }
-      return admission.depart(CAPABILITY[claim.lane], targetOf(claim, row.revision === null ? null : int(row, 'revision')));
+      return admission.depart(capabilityOf(claim), targetOf(claim, row.revision === null ? null : int(row, 'revision')));
     });
   }
 
@@ -2069,9 +2109,13 @@ export function openStore(options: StoreOptions): Store {
     if (updated > 0) changed();
   }
 
+  function recordBilled(claim: Claim, request: BilledRequest): void {
+    if (transaction(() => usageLedger.record(claim.attemptId, request))) changed();
+  }
+
   function finishJob(claim: Claim, outcome: EngineOutcome): FinishResult {
     const result = transaction((): FinishResult => {
-      admission.settle(CAPABILITY[claim.lane], { kind: claim.lane === 'chat' ? 'chat' : 'document', id: claim.attemptId }, 'ended');
+      admission.settle(capabilityOf(claim), { kind: claim.lane === 'chat' ? 'chat' : 'document', id: claim.attemptId }, 'ended');
       const finished = finishAttempt(claim, outcome);
       tools.syncDrafts();
       return finished;
@@ -2232,6 +2276,7 @@ export function openStore(options: StoreOptions): Store {
       state: oneOf(row, 'state', ATTEMPT_STATES),
       stage: oneOfOrNull(row, 'stage', STAGES),
       requested: { model: strOrNull(row, 'requested_model'), effort: strOrNull(row, 'requested_effort'), speed: str(row, 'requested_speed') },
+      engine: oneOfOrNull(row, 'engine', ENGINE_KINDS),
       used: model && effort && speed ? { model, effort, speed } : null,
       threadId: strOrNull(row, 'thread_id'),
       turnId: strOrNull(row, 'turn_id'),
@@ -2250,17 +2295,24 @@ export function openStore(options: StoreOptions): Store {
       state: oneOf(row,'state',WORK_STATE_VALUES), createdAt: str(row,'created_at'), updatedAt: str(row,'updated_at'),
     }));
     const attempts = all(`SELECT a.id, a.work_id, a.n, a.state, a.stage, a.thread_id, a.turn_id, a.error_code,
-      a.started_at, a.finished_at, a.usage, a.context_plan, a.requested_model, a.requested_effort, a.requested_speed, a.model, a.effort, a.speed, w.bot_id, m.bot_id AS thread_bot_id
+      a.started_at, a.finished_at, a.usage, a.context_plan, a.engine, a.requested_model, a.requested_effort, a.requested_speed, a.model, a.effort, a.speed, w.bot_id, m.bot_id AS thread_bot_id
       FROM attempts a JOIN works w ON w.id = a.work_id JOIN messages m ON m.id = w.request_message_id ORDER BY a.rowid`).map(row => ({
       id: str(row,'id'), workId: str(row,'work_id'), actorBotId: str(row,'bot_id'), threadBotId: str(row,'thread_bot_id'), n: int(row,'n'),
       state: oneOf(row,'state',ATTEMPT_STATES), stage: oneOfOrNull(row,'stage',STAGES),
       threadId: strOrNull(row,'thread_id'), turnId: strOrNull(row,'turn_id'), errorCode: strOrNull(row,'error_code'),
       requested: {model:strOrNull(row,'requested_model'),effort:strOrNull(row,'requested_effort'),speed:str(row,'requested_speed')},
+      engine: oneOfOrNull(row,'engine',ENGINE_KINDS),
       used: strOrNull(row,'model') && strOrNull(row,'effort') && strOrNull(row,'speed') ? {model:str(row,'model'),effort:str(row,'effort'),speed:str(row,'speed')} : null,
       plan: parseJsonColumn(row,'context_plan',ContextPlanSchema),
       startedAt: str(row,'started_at'), finishedAt: strOrNull(row,'finished_at'), usage: parseJsonColumn(row,'usage',UsageSnapshotSchema),
     }));
-    return {schemaVersion:1,spaceId,rev,works,attempts};
+    const budgets = admission.usage().map(usage => ({
+      budget: usage.budget, day: usage.day,
+      capabilities: Object.entries(policy.capabilities).filter(([, declared]) => declared.budget === usage.budget).map(([capability]) => capability).sort(),
+      calls: usage.calls, callsPerDay: usage.callsPerDay, remaining: Math.max(0, usage.callsPerDay - usage.calls),
+      knownMicros: usage.knownMicros, estimatedMicros: usage.estimatedMicros, unpricedCalls: usage.unpricedCalls,
+    }));
+    return {schemaVersion:1,spaceId,rev,works,attempts,budgets,usageToday:usageLedger.today()};
   }
 
   function triggerView(row: Row): MessageView['trigger'] {
@@ -2288,6 +2340,7 @@ export function openStore(options: StoreOptions): Store {
       defaultShape: str(row, 'default_shape'),
       defaultColor: str(row, 'default_color'),
       choice: { model: strOrNull(row, 'model'), effort: strOrNull(row, 'effort'), speed: str(row, 'speed') },
+      engine: oneOfOrNull(row, 'engine', ENGINE_KINDS),
       instructions: str(row, 'instructions'),
       replyStyle: oneOf(row, 'reply_style', REPLY_STYLES),
       contextSize: oneOf(row, 'context_size', CONTEXT_SIZES),
@@ -2496,6 +2549,7 @@ export function openStore(options: StoreOptions): Store {
     tools,
     admission,
     memory,
+    usageLedger,
     tickRoutines(since) {
       const ticked = routines.tick(since);
       if (ticked.changed) changed();
@@ -2517,6 +2571,7 @@ export function openStore(options: StoreOptions): Store {
     bindTurn,
     depart,
     observeUsage,
+    recordBilled,
     finishJob,
     recoverInterrupted,
     missionOrigin(messageId) {
@@ -2528,6 +2583,10 @@ export function openStore(options: StoreOptions): Store {
     leadCandidate(botId) {
       const bot = get('SELECT id, name, shape, color FROM bots WHERE id = ? AND deleted_at IS NULL', botId);
       return bot ? { botId: str(bot, 'id'), name: str(bot, 'name'), shape: str(bot, 'shape'), color: str(bot, 'color') } : null;
+    },
+    botEngine(botId) {
+      const bot = get('SELECT engine FROM bots WHERE id = ? AND deleted_at IS NULL', botId);
+      return bot ? oneOfOrNull(bot, 'engine', ENGINE_KINDS) : undefined;
     },
     botChoice(botId) {
       const bot = get('SELECT model, effort, speed FROM bots WHERE id = ? AND deleted_at IS NULL', botId);
