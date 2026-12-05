@@ -289,7 +289,7 @@ test('a version 17 database migrates its audit log to version 18, keeps every ro
   }, READS_POLICY, path);
   const db = new DatabaseSync(path, { readOnly: true });
   try {
-    assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, 19);
+    assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, 20);
     assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
     assert.deepEqual(db.prepare(`SELECT name FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'tool_audit_log' ORDER BY name`).all().map(row => row.name),
       ['tool_audit_log_immutable', 'tool_audit_log_kept', 'tool_audit_log_new', 'tool_audit_log_source']);

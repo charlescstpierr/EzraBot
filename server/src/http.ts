@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { resolveChoice } from './domain.js';
 import type { Engine } from './engine.js';
 import { choiceEngine, isRouter } from './engine-pool.js';
-import { CommandSchema, ENGINE_KINDS, LIMITS, type DispatchOutcome, type EngineKind, type ProviderView, type ReadsView, type RefusalCode } from './protocol.js';
+import { ATTACHMENT_LIMITS, CommandSchema, ENGINE_KINDS, LIMITS, RICH_MEDIA_TYPES, type DispatchOutcome, type EngineKind, type ProviderView, type ReadsView, type RefusalCode } from './protocol.js';
 import type { DownloadFile, Store } from './store.js';
 import type { Worker } from './worker.js';
 import { DeviceError, type Devices } from './devices.js';
@@ -105,17 +105,23 @@ function sendDownload(res: ServerResponse, file: DownloadFile | null): void {
   });
 }
 
-async function readJson(req: IncomingMessage): Promise<unknown> {
+async function readBody(req: IncomingMessage, limit: number, message: string): Promise<Buffer> {
+  if (Number(req.headers['content-length'] ?? 0) > limit) throw new HttpRefusal(413, message);
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of req) {
     const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk));
     size += buffer.length;
-    if (size > LIMITS.requestBodyBytes) throw new HttpRefusal(413, 'Ce message est trop volumineux.');
+    if (size > limit) throw new HttpRefusal(413, message);
     chunks.push(buffer);
   }
+  return Buffer.concat(chunks);
+}
+
+async function readJson(req: IncomingMessage): Promise<unknown> {
+  const body = await readBody(req, LIMITS.requestBodyBytes, 'Ce message est trop volumineux.');
   try {
-    return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    return JSON.parse(body.toString('utf8'));
   } catch {
     throw new HttpRefusal(400, 'Le contenu envoyé n’est pas du JSON valide.');
   }
@@ -154,14 +160,35 @@ export function createHttpServer(options: HttpOptions): Server {
     });
   }
 
-  function requireLocalPost(req: IncomingMessage): void {
+  function requireLocalCaller(req: IncomingMessage): void {
     const origin = req.headers.origin;
     if (!origin || !origins.has(origin)) throw new HttpRefusal(403, 'Origine refusée.');
     const token = req.headers['x-mino-csrf'];
     if (!sameSecret(typeof token === 'string' ? token : undefined, csrfToken)) {
       throw new HttpRefusal(403, 'Session expirée. Rechargez la page.');
     }
+  }
+
+  function requireLocalPost(req: IncomingMessage): void {
+    requireLocalCaller(req);
     if (!(req.headers['content-type'] ?? '').startsWith('application/json')) throw new HttpRefusal(415, 'Format refusé.');
+  }
+
+  /** Raw bytes, the declared type in `Content-Type` and the UTF-8 name percent-encoded in `X-Mino-Filename`. */
+  async function upload(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    requireLocalCaller(req);
+    const declared = (req.headers['content-type'] ?? '').split(';')[0]?.trim().toLowerCase() ?? '';
+    if (!RICH_MEDIA_TYPES.some(type => type === declared)) throw new HttpRefusal(415, 'Format refusé. Formats acceptés : PNG, JPEG, WebP, PDF et DOCX.');
+    let name: string;
+    try {
+      name = decodeURIComponent(String(req.headers['x-mino-filename'] ?? ''));
+    } catch {
+      throw new HttpRefusal(422, 'Nom de fichier invalide.');
+    }
+    const bytes = await readBody(req, ATTACHMENT_LIMITS.documentBytes, 'Ce fichier est trop volumineux.');
+    const outcome = store.upload({ name, mediaType: declared, bytes });
+    options.log?.({ event: 'command', type: 'attachment.upload', ok: outcome.ok, ...(outcome.ok ? {} : { code: outcome.code }) });
+    sendJson(res, outcome.ok ? 200 : outcome.code === 'limit_reached' ? 413 : 422, outcome);
   }
 
   async function command(req: IncomingMessage, res: ServerResponse): Promise<void> {
@@ -274,6 +301,7 @@ export function createHttpServer(options: HttpOptions): Server {
       return sendJson(res, 200, { ok: true, ...found });
     }
     if (req.method === 'POST' && path === '/api/commands') return command(req, res);
+    if (req.method === 'POST' && path === '/api/attachments') return upload(req, res);
     if (req.method !== 'GET') throw new HttpRefusal(405, 'Méthode refusée.');
     if (path === '/advanced') return send(res, 200, 'text/html; charset=utf-8', readFileSync(join(root, 'web/index.html'), 'utf8').replace('__MINO_CSRF__', csrfToken));
     if (path === '/') return send(res, 200, 'text/html; charset=utf-8', indexHtml);
@@ -303,6 +331,20 @@ export function createHttpServer(options: HttpOptions): Server {
       return sendJson(res, 200, engine.status());
     }
     if (path === '/api/export') return sendDownload(res, store.exportThread(url.searchParams.get('threadBotId') ?? undefined));
+    const attachment = /^\/api\/attachments\/([A-Za-z0-9_-]{1,80})\/download$/.exec(path);
+    if (attachment?.[1]) {
+      // A page of another site cannot embed or fetch these bytes; a plain navigation from Mino still works.
+      const site = req.headers['sec-fetch-site'];
+      if (site !== undefined && site !== 'same-origin' && site !== 'none') throw new HttpRefusal(403, 'Téléchargement refusé depuis une autre origine.');
+      const file = store.attachmentFile(attachment[1]);
+      if (!file) throw new HttpRefusal(404, 'Ce fichier n’existe pas.');
+      const ascii = file.filename.replace(/[^A-Za-z0-9 ._-]/g, '_');
+      return send(res, 200, file.mediaType, file.bytes, {
+        'content-disposition': `attachment; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(file.filename)}`,
+        'content-security-policy': "default-src 'none'; sandbox",
+        'cross-origin-resource-policy': 'same-origin',
+      });
+    }
     const artifact = /^\/api\/(versions|publications|messages)\/([A-Za-z0-9_-]{1,80})\/(download|preview)$/.exec(path);
     if (artifact?.[2]) {
       const file = artifact[1] === 'versions' ? store.versionFile(artifact[2])

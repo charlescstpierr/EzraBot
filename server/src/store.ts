@@ -1,9 +1,16 @@
 import { workNext } from './resume.js';
-import { createHmac, randomBytes, randomUUID } from 'node:crypto';
+import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { chmodSync, existsSync, rmSync } from 'node:fs';
 import { DatabaseSync, type StatementSync } from 'node:sqlite';
 import { z } from 'zod';
 import {
+  API_ENGINE_KINDS,
+  ATTACHMENT_LIMITS,
+  IMAGE_MEDIA_TYPES,
+  RICH_MEDIA_TYPES,
+  THREAD_LIMITS,
+  type FileView,
+  type ThreadView,
   CARNET_DESTINATION,
   CONTEXT_SIZES,
   CommandResultSchema,
@@ -68,12 +75,13 @@ import {
   type UsageObservation,
 } from './domain.js';
 import { htmlDocument } from './html-artifact.js';
+import { AttachmentRefusal, inspectAttachment } from './attachments.js';
 import { requestsBackgroundResult } from './message-intent.js';
-import { composeContext, type ComposedTurn, type ContextSource, type Exchange, type TaskSource } from './context.js';
+import { composeContext, type ComposedTurn, type ContextSource, type Exchange, type FileSource, type TaskSource } from './context.js';
 import type { AgentText } from './engine.js';
 import { decodeReplyProgress } from './partial-json.js';
 import { canContinue, maxCalls, nextStep, stepActor, taskStatus, type TaskFacts } from './task.js';
-import { int, oneOf, oneOfOrNull, str, strOrNull, type Row } from './sql-rows.js';
+import { blob, int, oneOf, oneOfOrNull, str, strOrNull, type Row } from './sql-rows.js';
 import { APPROVAL_POLICY_MIGRATION, BUILTIN_AUDIT_MIGRATION, MCP_AUDIT_MIGRATION, TOOL_MIGRATION, TOOL_PURGE_ORDER, TOOL_SOURCE_MIGRATION, createToolLedger, type GrantSnapshot, type ReportClaim, type ToolLedger } from './tool-ledger.js';
 import { SOURCE_MIGRATION, createSources } from './source.js';
 import { CONNECTION_MIGRATION, createConnections } from './connection.js';
@@ -113,6 +121,7 @@ export type AdmitOutcome =
   | { ok: false; code: RefusalCode; message: string };
 
 export type DownloadFile = { filename: string; content: string; mediaType: 'text/markdown' | 'text/html' };
+export type UploadOutcome = { ok: true; file: FileView } | { ok: false; code: 'invalid_command' | 'limit_reached'; message: string };
 
 /** What the HTTP layer knows about both lanes at the instant it dispatches, in the same synchronous tick: calls not returned yet. */
 export type DispatchContext = {
@@ -192,6 +201,13 @@ export type Store = {
   leadCandidate(botId: string): { botId: string; name: string; shape: string; color: string } | null;
   versionFile(versionId: string): DownloadFile | null;
   messageFile(messageId: string): DownloadFile | null;
+  /**
+   * Checks an uploaded file by its bytes, extracts its text and keeps it until a request attaches it.
+   * Uploads no request attached are erased after `ATTACHMENT_LIMITS.stagedHours`.
+   */
+  upload(input: { name: string; mediaType: string; bytes: Buffer }): UploadOutcome;
+  /** The exact bytes of an upload, with the type its bytes proved. */
+  attachmentFile(uploadId: string): { filename: string; mediaType: string; bytes: Buffer } | null;
   publicationFile(publicationId: string): DownloadFile | null;
   exportThread(threadBotId?: string): DownloadFile;
   onChange(listener: () => void): () => void;
@@ -370,7 +386,7 @@ CREATE TRIGGER IF NOT EXISTS publications_match_version BEFORE INSERT ON publica
 
 const sqlList = (values: readonly string[]) => values.map(value => `'${value}'`).join(',');
 
-/** The chat calls running for this character or in this thread. */
+/** The chat calls running for this character or in this thread. The rule of migration v14, kept as it ran. */
 const RUNNING_CHAT_FOR = (bot: string, thread: string) => `SELECT 1 FROM attempts ra JOIN works rw ON rw.id = ra.work_id JOIN messages rm ON rm.id = rw.request_message_id
   WHERE ra.state = 'running' AND ra.lane = 'chat' AND (rw.bot_id = ${bot} OR rm.bot_id = ${thread})`;
 
@@ -384,6 +400,90 @@ CREATE TRIGGER one_running_chat_per_bot_and_thread BEFORE INSERT ON attempts
     '(SELECT bot_id FROM works WHERE id = NEW.work_id)',
     '(SELECT m.bot_id FROM works w JOIN messages m ON m.id = w.request_message_id WHERE w.id = NEW.work_id)')})
   BEGIN SELECT RAISE(ABORT, 'one running chat call per character and per thread'); END;
+`;
+
+/** The conversation of a request: its own, or the first one of its character when it names none. */
+const THREAD_OF = (message: string) => `COALESCE(${message}.chat_thread_id, ${message}.bot_id)`;
+
+/**
+ * The chat calls a new one waits for: a call in the same conversation, or a call of the same character in another
+ * character's conversations. A character answers in several of its own conversations at once.
+ */
+const BLOCKING_CHAT = (bot: string, owner: string, thread: string) => `SELECT 1 FROM attempts ra JOIN works rw ON rw.id = ra.work_id JOIN messages rm ON rm.id = rw.request_message_id
+  WHERE ra.state = 'running' AND ra.lane = 'chat' AND (${THREAD_OF('rm')} = ${thread} OR (rw.bot_id = ${bot} AND rm.bot_id <> ${owner}))`;
+
+export const DEFAULT_THREAD_TITLE = 'Fil principal';
+const NEW_THREAD_TITLE = 'Nouveau fil';
+
+/**
+ * Several conversations per character, and binary files on requests. The first conversation of a character has its
+ * id, so every existing request is already in it: `chat_thread_id` stays NULL there.
+ */
+const THREADS_MIGRATION = `
+CREATE TABLE threads(
+  id TEXT PRIMARY KEY,
+  bot_id TEXT NOT NULL REFERENCES bots(id),
+  title TEXT NOT NULL,
+  is_default INTEGER NOT NULL CHECK(is_default IN (0, 1)),
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  archived_at TEXT,
+  CHECK((is_default = 1) = (id = bot_id)),
+  CHECK(is_default = 0 OR archived_at IS NULL)
+) STRICT;
+CREATE INDEX threads_by_bot ON threads(bot_id);
+INSERT INTO threads(id, bot_id, title, is_default, created_at, updated_at)
+  SELECT id, id, '${DEFAULT_THREAD_TITLE}', 1, created_at, created_at FROM bots WHERE deleted_at IS NULL;
+CREATE TRIGGER threads_live_bot BEFORE INSERT ON threads WHEN NOT EXISTS(SELECT 1 FROM bots WHERE id = NEW.bot_id AND deleted_at IS NULL)
+  BEGIN SELECT RAISE(ABORT, 'thread of a deleted bot'); END;
+CREATE TRIGGER bots_default_thread AFTER INSERT ON bots BEGIN
+  INSERT INTO threads(id, bot_id, title, is_default, created_at, updated_at) VALUES (NEW.id, NEW.id, '${DEFAULT_THREAD_TITLE}', 1, NEW.created_at, NEW.created_at);
+END;
+CREATE TRIGGER threads_identity BEFORE UPDATE OF id, bot_id, is_default, created_at ON threads
+  BEGIN SELECT RAISE(ABORT, 'thread identity is immutable'); END;
+CREATE TRIGGER threads_kept BEFORE DELETE ON threads
+  WHEN NOT EXISTS(SELECT 1 FROM purge_target t WHERE t.tbl = 'threads' AND t.id = OLD.id)
+  BEGIN SELECT RAISE(ABORT, 'threads are kept'); END;
+ALTER TABLE messages ADD COLUMN chat_thread_id TEXT REFERENCES threads(id) CHECK(chat_thread_id IS NULL OR role = 'user');
+CREATE INDEX messages_by_thread ON messages(chat_thread_id) WHERE chat_thread_id IS NOT NULL;
+CREATE TRIGGER messages_live_thread BEFORE INSERT ON messages WHEN NEW.chat_thread_id IS NOT NULL
+  AND NOT EXISTS(SELECT 1 FROM threads t WHERE t.id = NEW.chat_thread_id AND t.bot_id = NEW.bot_id AND t.is_default = 0 AND t.archived_at IS NULL)
+  BEGIN SELECT RAISE(ABORT, 'request outside a live conversation of its bot'); END;
+DROP TRIGGER one_running_chat_per_bot_and_thread;
+CREATE TRIGGER one_running_chat_per_bot_and_thread BEFORE INSERT ON attempts
+  WHEN NEW.state = 'running' AND NEW.lane = 'chat' AND EXISTS(${BLOCKING_CHAT(
+    '(SELECT bot_id FROM works WHERE id = NEW.work_id)',
+    '(SELECT m.bot_id FROM works w JOIN messages m ON m.id = w.request_message_id WHERE w.id = NEW.work_id)',
+    `(SELECT ${THREAD_OF('m')} FROM works w JOIN messages m ON m.id = w.request_message_id WHERE w.id = NEW.work_id)`)})
+  BEGIN SELECT RAISE(ABORT, 'one running chat call per conversation, and per character outside its own conversations'); END;
+CREATE TABLE uploads(
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  media_type TEXT NOT NULL CHECK(media_type IN ('image/png','image/jpeg','image/webp','application/pdf','application/vnd.openxmlformats-officedocument.wordprocessingml.document')),
+  byte_length INTEGER NOT NULL CHECK(byte_length > 0),
+  sha256 TEXT NOT NULL CHECK(length(sha256) = 64),
+  bytes BLOB NOT NULL CHECK(length(bytes) = byte_length),
+  extracted_text TEXT NOT NULL,
+  page_count INTEGER,
+  truncated INTEGER NOT NULL CHECK(truncated IN (0, 1)),
+  extraction_note TEXT,
+  message_id TEXT REFERENCES messages(id),
+  position INTEGER,
+  created_at TEXT NOT NULL,
+  CHECK((message_id IS NULL) = (position IS NULL)),
+  UNIQUE(message_id, position)
+) STRICT;
+CREATE INDEX uploads_staged ON uploads(created_at) WHERE message_id IS NULL;
+CREATE TRIGGER uploads_attached_once BEFORE UPDATE ON uploads
+  WHEN OLD.message_id IS NOT NULL OR NEW.id IS NOT OLD.id OR NEW.name IS NOT OLD.name OR NEW.media_type IS NOT OLD.media_type
+    OR NEW.byte_length IS NOT OLD.byte_length OR NEW.sha256 IS NOT OLD.sha256 OR NEW.bytes IS NOT OLD.bytes
+    OR NEW.extracted_text IS NOT OLD.extracted_text OR NEW.page_count IS NOT OLD.page_count OR NEW.truncated IS NOT OLD.truncated
+    OR NEW.extraction_note IS NOT OLD.extraction_note OR NEW.created_at IS NOT OLD.created_at
+    OR NOT EXISTS(SELECT 1 FROM messages WHERE id = NEW.message_id AND role = 'user')
+  BEGIN SELECT RAISE(ABORT, 'an upload is attached once, to a request, and never changes'); END;
+CREATE TRIGGER uploads_kept BEFORE DELETE ON uploads WHEN OLD.message_id IS NOT NULL
+  AND NOT EXISTS(SELECT 1 FROM purge_target t WHERE t.tbl = 'uploads' AND t.id = OLD.id)
+  BEGIN SELECT RAISE(ABORT, 'attached files are kept'); END;
 `;
 
 /** Migration backups Mino writes next to the database. Each holds the whole space at that time. */
@@ -696,6 +796,7 @@ CREATE TRIGGER works_admitted BEFORE INSERT ON works
   { sql: EVENT_ROTATION_MIGRATION },
   { rebuild: true, sql: BUILTIN_AUDIT_MIGRATION },
   { sql: USAGE_LEDGER_MIGRATION },
+  { sql: THREADS_MIGRATION },
 ];
 const SQLITE_COMPANIONS = ['', '-wal', '-shm', '-journal'] as const;
 export const managedBackupPaths = (path: string): string[] =>
@@ -718,6 +819,7 @@ const PURGE_ORDER = [
   ['versions', 'id'],
   ['message_mentions', `message_id || ':' || position`],
   ['attachments', 'CAST(seq AS TEXT)'],
+  ['uploads', 'id'],
   ['messages', 'id', `role = 'assistant'`],
   ['attempts', 'id'],
   ['works', 'id'],
@@ -725,6 +827,7 @@ const PURGE_ORDER = [
   ['tasks', 'id'],
   ['origins', 'message_id'],
   ['messages', 'id', `role = 'user'`],
+  ['threads', 'id'],
   ['memories', 'id'],
 ] as const;
 
@@ -854,7 +957,7 @@ export function openStore(options: StoreOptions): Store {
   };
   const get = (text: string, ...params: (string | number | null)[]): Row | undefined => sql(text).get(...params);
   const all = (text: string, ...params: (string | number | null)[]): Row[] => sql(text).all(...params);
-  const run = (text: string, ...params: (string | number | null)[]): number => Number(sql(text).run(...params).changes);
+  const run = (text: string, ...params: (string | number | null | Uint8Array)[]): number => Number(sql(text).run(...params).changes);
 
   const storedRevision = get('SELECT value FROM meta WHERE key = ?', 'view_revision');
   let rev = storedRevision ? Number(str(storedRevision, 'value')) : 0;
@@ -983,6 +1086,17 @@ export function openStore(options: StoreOptions): Store {
     const bot = get('SELECT * FROM bots WHERE id = ? AND deleted_at IS NULL', botId);
     if (!bot) throw new Refusal('not_found', message);
     return bot;
+  };
+  /** A conversation of a live character. */
+  const requireThread = (threadId: string): Row => {
+    const thread = get('SELECT t.* FROM threads t JOIN bots b ON b.id = t.bot_id AND b.deleted_at IS NULL WHERE t.id = ?', threadId);
+    if (!thread) throw new Refusal('not_found', 'Ce fil n’existe pas ou son personnage a été supprimé.');
+    return thread;
+  };
+  const requireThreadRoom = (botId: string) => {
+    if (int(get('SELECT COUNT(*) AS n FROM threads WHERE bot_id = ? AND archived_at IS NULL', botId) ?? {}, 'n') >= THREAD_LIMITS.activePerBot) {
+      throw new Refusal('limit_reached', `Ce personnage a déjà ${THREAD_LIMITS.activePerBot} fils ouverts. Archivez-en un d’abord.`);
+    }
   };
   const firstLiveBot = (): string | null => {
     const row = get('SELECT id FROM bots WHERE deleted_at IS NULL ORDER BY position LIMIT 1');
@@ -1341,6 +1455,37 @@ export function openStore(options: StoreOptions): Store {
           command.contextSize ?? str(bot, 'context_size'), command.botId);
         return { kind: 'bot', botId: command.botId };
       }
+      case 'thread.create': {
+        requireBot(command.botId);
+        requireThreadRoom(command.botId);
+        const threadId = newId('th');
+        const at = now();
+        run('INSERT INTO threads(id, bot_id, title, is_default, created_at, updated_at) VALUES (?, ?, ?, 0, ?, ?)',
+          threadId, command.botId, command.title ?? NEW_THREAD_TITLE, at, at);
+        return { kind: 'thread', threadId, botId: command.botId };
+      }
+      case 'thread.rename': {
+        const thread = requireThread(command.threadId);
+        run('UPDATE threads SET title = ?, updated_at = ? WHERE id = ?', command.title, nextUpdatedAt(str(thread, 'updated_at'), now()), command.threadId);
+        return { kind: 'thread', threadId: command.threadId, botId: str(thread, 'bot_id') };
+      }
+      case 'thread.archive': {
+        const thread = requireThread(command.threadId);
+        const botId = str(thread, 'bot_id');
+        const result: CommandResult = { kind: 'thread', threadId: command.threadId, botId };
+        if (command.archived && int(thread, 'is_default') === 1) {
+          throw new Refusal('invalid_transition', 'Le fil principal reste ouvert : un personnage garde toujours au moins un fil actif.');
+        }
+        if ((strOrNull(thread, 'archived_at') !== null) === command.archived) return result;
+        if (command.archived && get(`SELECT 1 AS x FROM works w JOIN messages m ON m.id = w.request_message_id
+          WHERE m.chat_thread_id = ? AND w.state IN ('pending', 'running')`, command.threadId)) {
+          throw new Refusal('busy', 'Une demande de ce fil attend ou est en cours. Attendez sa fin ou annulez-la avant d’archiver.');
+        }
+        if (!command.archived) requireThreadRoom(botId);
+        const at = nextUpdatedAt(str(thread, 'updated_at'), now());
+        run('UPDATE threads SET archived_at = ?, updated_at = ? WHERE id = ?', command.archived ? at : null, at, command.threadId);
+        return result;
+      }
       case 'bot.select': {
         requireBot(command.botId);
         run('INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)', 'active_bot_id', command.botId);
@@ -1449,14 +1594,34 @@ export function openStore(options: StoreOptions): Store {
       if (reviewerBotId === request.botId) throw new Refusal('invalid_command', 'Le relecteur doit être un autre bot que l’auteur.');
       if (reviewerBotId !== null) requireBot(reviewerBotId, 'Le relecteur choisi a été supprimé ou n’existe plus.');
     }
+    const uploads = request.files ?? [];
+    if (request.attachments.length + uploads.length > LIMITS.attachments) throw new Refusal('invalid_command', `Une demande porte au plus ${LIMITS.attachments} fichiers.`);
+    const chatThreadId = request.threadId === undefined || request.threadId === request.botId ? null : request.threadId;
+    if (chatThreadId !== null) {
+      const thread = requireThread(chatThreadId);
+      if (str(thread, 'bot_id') !== request.botId) throw new Refusal('invalid_command', 'Ce fil appartient à un autre personnage.');
+      if (strOrNull(thread, 'archived_at') !== null) throw new Refusal('invalid_transition', 'Ce fil est archivé. Rouvrez-le pour y écrire.');
+    }
     const messageId = newId('m');
     const workId = newId('w');
     const at = now();
-    run(`INSERT INTO messages(id, bot_id, role, text, attempt_id, created_at) VALUES (?, ?, 'user', ?, NULL, ?)`, messageId, request.botId, request.text, at);
+    run(`INSERT INTO messages(id, bot_id, role, text, attempt_id, created_at, chat_thread_id) VALUES (?, ?, 'user', ?, NULL, ?, ?)`,
+      messageId, request.botId, request.text, at, chatThreadId);
     run('INSERT INTO origins(message_id, bot_id, kind, occurrence, fingerprint, created_at) VALUES (?, ?, ?, ?, ?, ?)', messageId, request.botId, origin.kind, occurrence, print, at);
     if (origin.kind === 'human') memory.observe({ id: messageId, threadBotId: request.botId });
     for (const file of request.attachments) {
       run('INSERT INTO attachments(message_id, name, text) VALUES (?, ?, ?)', messageId, file.name, file.text);
+    }
+    let imageBytes = 0;
+    uploads.forEach((uploadId, position) => {
+      const upload = get('SELECT media_type, byte_length, message_id FROM uploads WHERE id = ?', uploadId);
+      if (!upload) throw new Refusal('not_found', 'Un fichier joint n’existe plus. Joignez-le de nouveau.');
+      if (strOrNull(upload, 'message_id') !== null) throw new Refusal('invalid_transition', 'Un fichier joint appartient déjà à une autre demande. Joignez-le de nouveau.');
+      if (IMAGE_MEDIA_TYPES.some(type => type === str(upload, 'media_type'))) imageBytes += int(upload, 'byte_length');
+      run('UPDATE uploads SET message_id = ?, position = ? WHERE id = ?', messageId, position, uploadId);
+    });
+    if (imageBytes > ATTACHMENT_LIMITS.imagesPerRequestBytes) {
+      throw new Refusal('limit_reached', `Les images d’une demande dépassent ensemble ${ATTACHMENT_LIMITS.imagesPerRequestBytes / (1024 * 1024)} Mio.`);
     }
     if (request.source) {
       const refused = sources.freeze(messageId, request.botId, request.source);
@@ -1497,7 +1662,8 @@ export function openStore(options: StoreOptions): Store {
       mine AS (SELECT id, state FROM works WHERE bot_id = ?1 AND request_message_id NOT IN (SELECT id FROM req))
       SELECT
         (SELECT COUNT(*) FROM req) + (SELECT COUNT(*) FROM messages r JOIN attempts a ON a.id = r.attempt_id WHERE a.work_id IN (SELECT id FROM w)) AS messages,
-        (SELECT COUNT(*) FROM attachments WHERE message_id IN (SELECT id FROM req)) AS files,
+        (SELECT COUNT(*) FROM attachments WHERE message_id IN (SELECT id FROM req))
+          + (SELECT COUNT(*) FROM uploads WHERE message_id IN (SELECT id FROM req)) AS files,
         (SELECT COUNT(*) FROM w WHERE EXISTS (SELECT 1 FROM versions v WHERE v.work_id = w.id)) AS deliverables,
         (SELECT COUNT(*) FROM publications WHERE work_id IN (SELECT id FROM w)) AS publications,
         (SELECT COUNT(*) FROM memories WHERE bot_id = ?1) AS memories,
@@ -1553,6 +1719,8 @@ export function openStore(options: StoreOptions): Store {
     target('attempts', `SELECT 'attempts', id FROM attempts WHERE work_id IN (${targetsOf('works')})`);
     target('messages', `SELECT 'messages', id FROM messages WHERE attempt_id IN (${targetsOf('attempts')})`);
     target('attachments', `SELECT 'attachments', CAST(seq AS TEXT) FROM attachments WHERE message_id IN (${targetsOf('messages')})`);
+    target('uploads', `SELECT 'uploads', id FROM uploads WHERE message_id IN (${targetsOf('messages')})`);
+    target('threads', `SELECT 'threads', id FROM threads WHERE bot_id = ?`, botId);
     target('message_mentions', `SELECT 'message_mentions', message_id || ':' || position FROM message_mentions WHERE message_id IN (${targetsOf('messages')})`);
     target('versions', `SELECT 'versions', id FROM versions WHERE work_id IN (${targetsOf('works')})`);
     target('proposals', `SELECT 'proposals', id FROM proposals WHERE work_id IN (${targetsOf('works')})`);
@@ -1754,17 +1922,31 @@ export function openStore(options: StoreOptions): Store {
   }
 
   /** Set on a request the person did not type, so the turn reads it as a trigger and never as their instruction. */
+  const fileView = (row: Row): FileView => ({
+    id: str(row, 'id'), name: str(row, 'name'), mediaType: oneOf(row, 'media_type', RICH_MEDIA_TYPES), byteLength: int(row, 'byte_length'),
+    sha256: str(row, 'sha256'), pageCount: row.page_count === null ? null : int(row, 'page_count'), truncated: int(row, 'truncated') === 1,
+    chars: int(row, 'chars'), note: strOrNull(row, 'extraction_note'),
+  });
+  /** Uploads no request attached in time. Their bytes never reached a turn. */
+  const expireStaged = () => run('DELETE FROM uploads WHERE message_id IS NULL AND created_at < ?',
+    new Date(Date.parse(now()) - ATTACHMENT_LIMITS.stagedHours * 3_600_000).toISOString());
+
   const triggerOf = (row: Row): { trigger?: AutomaticOrigin['kind'] } => {
     const kind = oneOf(row, 'origin_kind', ORIGIN_KINDS);
     return kind === 'human' ? {} : { trigger: kind };
   };
   const originKind = (messageId: string): Row => get('SELECT kind AS origin_kind FROM origins WHERE message_id = ?', messageId) ?? {};
 
-  function threadExchanges(threadBotId: string, beforeSeq: number): Exchange[] {
+  /** The conversation of a request, as stored: NULL for the first conversation of its character. */
+  const chatThreadOf = (messageId: string): string | null => strOrNull(get('SELECT chat_thread_id FROM messages WHERE id = ?', messageId) ?? {}, 'chat_thread_id');
+  const threadKeyOf = (messageId: string): string => str(get(`SELECT ${THREAD_OF('m')} AS k FROM messages m WHERE m.id = ?`, messageId) ?? {}, 'k');
+
+  /** Earlier exchanges of one conversation of `threadBotId`, never of its other conversations. */
+  function threadExchanges(threadBotId: string, chatThreadId: string | null, beforeSeq: number): Exchange[] {
     return all(`SELECT request.*, o.kind AS origin_kind FROM messages request JOIN origins o ON o.message_id = request.id
-      WHERE request.role='user' AND request.bot_id=? AND request.seq < ?
+      WHERE request.role='user' AND request.bot_id=? AND request.chat_thread_id IS ? AND request.seq < ?
       AND EXISTS(SELECT 1 FROM works w WHERE w.request_message_id=request.id AND w.state IN ('review','done')) ORDER BY request.seq`,
-    threadBotId, beforeSeq).flatMap(request => {
+    threadBotId, chatThreadId, beforeSeq).flatMap(request => {
       const requestMessageId = str(request, 'id');
       if (!memory.requestAllowed(requestMessageId)) return [];
       const recorded = all(`SELECT w.id AS work_id, a.id AS attempt_id, reply.text, b.name FROM works w
@@ -1775,7 +1957,8 @@ export function openStore(options: StoreOptions): Store {
       if (recorded.length && !responses.length) return [];
       const lastVersion = responses.map(row => currentVersion(str(row, 'work_id'))).findLast(v => v !== undefined);
       return [{
-        request: { messageId: requestMessageId, text: str(request, 'text'), ...triggerOf(request), attachments: all('SELECT name, length(text) AS chars FROM attachments WHERE message_id=? ORDER BY seq', requestMessageId).map(f => ({ name: str(f, 'name'), chars: int(f, 'chars') })) },
+        request: { messageId: requestMessageId, text: str(request, 'text'), ...triggerOf(request), attachments: all(`SELECT name, length(text) AS chars FROM attachments WHERE message_id=?1
+          UNION ALL SELECT name, length(extracted_text) AS chars FROM (SELECT name, extracted_text FROM uploads WHERE message_id=?1 ORDER BY position)`, requestMessageId).map(f => ({ name: str(f, 'name'), chars: int(f, 'chars') })) },
           replies: responses.map(row => ({ attemptId: str(row, 'attempt_id'), by: str(row, 'name'), text: str(row, 'text') })),
           deliverable: lastVersion ? { title: str(lastVersion, 'title'), body: str(lastVersion, 'body'), n: int(lastVersion, 'n'), ...(strOrNull(lastVersion, 'attempt_id') ? { attemptId: str(lastVersion, 'attempt_id') } : { builtOn: succeededAttempts(str(lastVersion, 'work_id')) }) } : null,
       }];
@@ -1823,8 +2006,13 @@ export function openStore(options: StoreOptions): Store {
       ? tools.grantsFor(prepared.botId) : [];
     // An event's text is untrusted data: its turn gets no read tool.
     const readTools = toolsAccepted && lane === 'chat' && purpose.kind === 'request' && !fromEvent ? [...(options.readTools?.() ?? [])] : [];
+    // Only a provider's API receives image bytes; a local CLI gets their description.
+    const seesImages = API_ENGINE_KINDS.some(kind => kind === engine);
+    const files = prepared.source.request.files?.map(file => seesImages && IMAGE_MEDIA_TYPES.some(type => type === file.mediaType)
+      ? { ...file, data: Buffer.from(blob(get('SELECT bytes FROM uploads WHERE id = ?', file.id) ?? {}, 'bytes')).toString('base64') } : file);
     const source: ContextSource = {
       ...prepared.source,
+      ...(files ? { request: { ...prepared.source.request, files } } : {}),
       exchanges: prepared.exchanges,
       ...(lane === 'chat' && prepared.source.orchestrator && options.missionContext ? { missions: options.missionContext() } : {}),
       ...(toolGrants.length ? { tools: { names: toolGrants.map(grant => grant.toolSlug) } } : {}),
@@ -1860,6 +2048,13 @@ export function openStore(options: StoreOptions): Store {
     : all('SELECT id, text FROM memories WHERE bot_id = ? ORDER BY seq', botId).map(row => ({ id: str(row, 'id'), text: str(row, 'text') }));
   const requestAttachments = (messageId: string) =>
     all('SELECT name, text FROM attachments WHERE message_id = ? ORDER BY seq', messageId).map(row => ({ name: str(row, 'name'), text: str(row, 'text') }));
+  const requestFiles = (messageId: string): FileSource[] => all(
+    `SELECT id, name, media_type, byte_length, sha256, extracted_text, page_count, truncated, extraction_note FROM uploads WHERE message_id = ? ORDER BY position`, messageId,
+  ).map(row => ({
+    id: str(row, 'id'), name: str(row, 'name'), mediaType: str(row, 'media_type'), byteLength: int(row, 'byte_length'), sha256: str(row, 'sha256'),
+    text: str(row, 'extracted_text'), pageCount: row.page_count === null ? null : int(row, 'page_count'), truncated: int(row, 'truncated') === 1,
+    note: strOrNull(row, 'extraction_note'),
+  }));
 
   /** The same work answers again, only to report the receipt of its approved action. No new request, no new work. */
   function claimReport(report: ReportClaim): Claim {
@@ -1868,11 +2063,11 @@ export function openStore(options: StoreOptions): Store {
     const claim = startAttempt('chat', {
       workId: report.workId, botId: report.botId, bot, memories,
       threadBotId: report.threadBotId, requestMessageId: report.requestMessageId,
-      exchanges: threadExchanges(report.threadBotId, report.requestSeq), builtOn: succeededAttempts(report.workId),
+      exchanges: threadExchanges(report.threadBotId, chatThreadOf(report.requestMessageId), report.requestSeq), builtOn: succeededAttempts(report.workId),
       source: {
         bot: botSource(bot),
         memories,
-        request: { text: report.requestText, ...triggerOf(originKind(report.requestMessageId)), attachments: requestAttachments(report.requestMessageId) },
+        request: { text: report.requestText, ...triggerOf(originKind(report.requestMessageId)), attachments: requestAttachments(report.requestMessageId), files: requestFiles(report.requestMessageId) },
         receipt: report.receipt,
       },
     }, null, { kind: 'receipt', executionId: report.executionId });
@@ -1881,26 +2076,28 @@ export function openStore(options: StoreOptions): Store {
   }
 
   /**
-   * The oldest pending chat work whose character and thread have no call running. A thread answers in order: a work
-   * waits while an earlier pending work of its thread waits, even when that one waits for its character elsewhere.
+   * The oldest pending chat work whose conversation has no call running, and whose character has none in another
+   * character's conversations. A conversation answers in order: a work waits while an earlier pending work of its
+   * conversation waits, even when that one waits for its character elsewhere.
    * `first` names a work to take before the others when it is eligible: the one a recall was paid for.
    */
   const peekChat = (first: string | null = null): Row | undefined => get(
-    `SELECT w.id AS work_id, w.bot_id, m.bot_id AS thread_bot_id, m.seq, m.id AS message_id, m.text, o.kind AS origin_kind
+    `SELECT w.id AS work_id, w.bot_id, m.bot_id AS thread_bot_id, m.chat_thread_id, m.seq, m.id AS message_id, m.text, o.kind AS origin_kind
      FROM works w JOIN messages m ON m.id = w.request_message_id JOIN origins o ON o.message_id = m.id
        JOIN bots actor ON actor.id = w.bot_id AND actor.deleted_at IS NULL
-     WHERE w.state = 'pending' AND w.task_id IS NULL AND NOT EXISTS(${RUNNING_CHAT_FOR('w.bot_id', 'm.bot_id')})
+     WHERE w.state = 'pending' AND w.task_id IS NULL AND NOT EXISTS(${BLOCKING_CHAT('w.bot_id', 'm.bot_id', THREAD_OF('m'))})
        AND NOT EXISTS(SELECT 1 FROM works ew JOIN messages em ON em.id = ew.request_message_id JOIN bots ea ON ea.id = ew.bot_id AND ea.deleted_at IS NULL
-         WHERE ew.state = 'pending' AND ew.task_id IS NULL AND em.bot_id = m.bot_id AND (em.seq < m.seq OR (em.seq = m.seq AND ew.rowid < w.rowid)))
+         WHERE ew.state = 'pending' AND ew.task_id IS NULL AND em.bot_id = m.bot_id AND em.chat_thread_id IS m.chat_thread_id
+           AND (em.seq < m.seq OR (em.seq = m.seq AND ew.rowid < w.rowid)))
      ORDER BY w.id = ? DESC, m.seq, w.rowid LIMIT 1`,
     first,
   );
   const chatCapacity = options.chatCapacity ?? 1;
   const chatFull = () => int(get(`SELECT COUNT(*) AS n FROM attempts WHERE state = 'running' AND lane = 'chat'`) ?? {}, 'n') >= chatCapacity;
-  /** A receipt report waits while its character or its thread has a call running. */
+  /** A receipt report waits like a new request of its work. */
   const nextReport = () => {
     const report = tools.nextReport();
-    return report && !get(`SELECT 1 AS x WHERE EXISTS(${RUNNING_CHAT_FOR('?', '?')})`, report.botId, report.threadBotId) ? report : null;
+    return report && !get(`SELECT 1 AS x WHERE EXISTS(${BLOCKING_CHAT('?', '?', '?')})`, report.botId, report.threadBotId, threadKeyOf(report.requestMessageId)) ? report : null;
   };
   const candidateOf = (next: Row): Candidate => ({
     workId: str(next, 'work_id'), botId: str(next, 'bot_id'), threadBotId: str(next, 'thread_bot_id'), requestMessageId: str(next, 'message_id'),
@@ -1929,7 +2126,8 @@ export function openStore(options: StoreOptions): Store {
     if (recalled === 'replan') return 'replan';
     const bot = requireBot(botId);
     const memories = memoriesOf(botId);
-    const ongoing = all(`SELECT t.* FROM tasks t JOIN messages m ON m.id = t.request_message_id WHERE m.bot_id = ? AND t.cancelled_at IS NULL ORDER BY m.seq`, str(next, 'thread_bot_id'))
+    const ongoing = all(`SELECT t.* FROM tasks t JOIN messages m ON m.id = t.request_message_id WHERE m.bot_id = ? AND m.chat_thread_id IS ? AND t.cancelled_at IS NULL ORDER BY m.seq`,
+      str(next, 'thread_bot_id'), strOrNull(next, 'chat_thread_id'))
       .filter(task => memory.requestAllowed(str(task, 'request_message_id')))
       .flatMap(task => {
         const state = ONGOING_LABELS[taskStatus(taskFacts(task))];
@@ -1939,14 +2137,14 @@ export function openStore(options: StoreOptions): Store {
     const claim = startAttempt('chat', {
       workId, botId, bot, memories,
       threadBotId: str(next, 'thread_bot_id'), requestMessageId: str(next, 'message_id'),
-      exchanges: threadExchanges(str(next, 'thread_bot_id'), int(next, 'seq')),
+      exchanges: threadExchanges(str(next, 'thread_bot_id'), strOrNull(next, 'chat_thread_id'), int(next, 'seq')),
       ...(recalled ? { recalled: { sourceIds: recalled.recalled, category: recalled.category } } : {}),
       ...(source ? { builtOn: succeededAttempts(source.workId) } : {}),
       source: {
         bot: botSource(bot),
         memories,
         ...(recalled ? { recall: recalled.part } : {}),
-        request: { text: str(next, 'text'), ...triggerOf(next), attachments: requestAttachments(str(next, 'message_id')) },
+        request: { text: str(next, 'text'), ...triggerOf(next), attachments: requestAttachments(str(next, 'message_id')), files: requestFiles(str(next, 'message_id')) },
         ...(source ? { chosen: { title: source.title, n: source.versionN, headN: source.headN, body: sources.body(source), holds: sources.holds(source) } } : {}),
         ...(ongoing.length ? { ongoing } : {}),
         ...(botId === MINO_ID && str(next, 'thread_bot_id') === MINO_ID && !fromEvent ? { orchestrator: true } : {}),
@@ -1957,7 +2155,7 @@ export function openStore(options: StoreOptions): Store {
   }
 
   function claimDoc(): Claim | null {
-    const tasks = all(`SELECT t.*, m.bot_id AS thread_bot_id, m.seq, m.text FROM tasks t JOIN messages m ON m.id = t.request_message_id
+    const tasks = all(`SELECT t.*, m.bot_id AS thread_bot_id, m.chat_thread_id, m.seq, m.text FROM tasks t JOIN messages m ON m.id = t.request_message_id
       WHERE t.cancelled_at IS NULL ORDER BY m.seq`);
     for (const task of tasks) {
       const taskId = str(task, 'id');
@@ -1994,12 +2192,12 @@ export function openStore(options: StoreOptions): Store {
       return startAttempt('doc', {
         workId: str(work, 'id'), botId, bot, memories,
         threadBotId: str(task, 'thread_bot_id'), requestMessageId: str(task, 'request_message_id'),
-        exchanges: threadExchanges(str(task, 'thread_bot_id'), int(task, 'seq')),
+        exchanges: threadExchanges(str(task, 'thread_bot_id'), strOrNull(task, 'chat_thread_id'), int(task, 'seq')),
         builtOn: [...(base ? succeededAttempts(str(author, 'id')) : []), ...(handoff ? [str(handoff, 'from_attempt_id')] : [])],
         source: {
           bot: botSource(bot),
           memories,
-          request: { text: str(task, 'text'), attachments: requestAttachments(str(task, 'request_message_id')) },
+          request: { text: str(task, 'text'), attachments: requestAttachments(str(task, 'request_message_id')), files: requestFiles(str(task, 'request_message_id')) },
           task: taskSource,
         },
       }, {
@@ -2371,6 +2569,15 @@ export function openStore(options: StoreOptions): Store {
       list.push({ id: str(row, 'id'), text: str(row, 'text'), updatedAt: str(row, 'updated_at') });
       memoriesByBot.set(str(row, 'bot_id'), list);
     }
+    const threadsByBot = new Map<string, ThreadView[]>();
+    for (const row of all('SELECT * FROM threads ORDER BY is_default DESC, created_at, rowid')) {
+      const list = threadsByBot.get(str(row, 'bot_id')) ?? [];
+      list.push({
+        id: str(row, 'id'), botId: str(row, 'bot_id'), title: str(row, 'title'), isDefault: int(row, 'is_default') === 1,
+        createdAt: str(row, 'created_at'), updatedAt: str(row, 'updated_at'), archivedAt: strOrNull(row, 'archived_at'),
+      });
+      threadsByBot.set(str(row, 'bot_id'), list);
+    }
     const bots: BotView[] = all('SELECT * FROM bots WHERE deleted_at IS NULL ORDER BY position').map(row => ({
       id: str(row, 'id'),
       name: str(row, 'name'),
@@ -2388,7 +2595,15 @@ export function openStore(options: StoreOptions): Store {
       memoryChars: memoryChars(str(row, 'id')),
       memoryScope: memory.scopeView(str(row, 'id')),
       deletion: deletionCounts(str(row, 'id')),
+      threads: threadsByBot.get(str(row, 'id')) ?? [],
     }));
+    const filesByMessage = new Map<string, FileView[]>();
+    for (const row of all(`SELECT id, message_id, name, media_type, byte_length, sha256, page_count, truncated, extraction_note, length(extracted_text) AS chars
+      FROM uploads WHERE message_id IS NOT NULL ORDER BY message_id, position`)) {
+      const list = filesByMessage.get(str(row, 'message_id')) ?? [];
+      list.push(fileView(row));
+      filesByMessage.set(str(row, 'message_id'), list);
+    }
     const attachmentsByMessage = new Map<string, MessageView['attachments']>();
     for (const row of all('SELECT message_id, name, length(text) AS chars FROM attachments ORDER BY seq')) {
       const list = attachmentsByMessage.get(str(row, 'message_id')) ?? [];
@@ -2396,7 +2611,8 @@ export function openStore(options: StoreOptions): Store {
       attachmentsByMessage.set(str(row, 'message_id'), list);
     }
     const messages: MessageView[] = all(
-      `SELECT m.*, COALESCE(request.bot_id, m.bot_id) AS thread_bot_id, COALESCE(a.work_id, w.id) AS work_id, a.model, a.effort, a.speed, a.thread_id, a.turn_id, a.step,
+      `SELECT m.*, COALESCE(request.bot_id, m.bot_id) AS thread_bot_id,
+         COALESCE(request.chat_thread_id, request.bot_id, m.chat_thread_id, m.bot_id) AS conversation_id, COALESCE(a.work_id, w.id) AS work_id, a.model, a.effort, a.speed, a.thread_id, a.turn_id, a.step,
          o.kind AS origin_kind, o.occurrence AS origin_occurrence
        FROM messages m LEFT JOIN origins o ON o.message_id = m.id LEFT JOIN attempts a ON a.id = m.attempt_id LEFT JOIN works w ON w.id = (SELECT first.id FROM works first WHERE first.request_message_id=m.id ORDER BY first.rowid LIMIT 1)
        LEFT JOIN works actor ON actor.id=a.work_id LEFT JOIN messages request ON request.id=actor.request_message_id
@@ -2410,12 +2626,14 @@ export function openStore(options: StoreOptions): Store {
       return {
         id: str(row, 'id'),
         threadBotId: str(row, 'thread_bot_id'),
+        threadId: str(row, 'conversation_id'),
         mentions: all('SELECT bot_id, start, "end" FROM message_mentions WHERE message_id=? ORDER BY position', str(row, 'id')).map(m => ({ botId: str(m, 'bot_id'), start: int(m, 'start'), end: int(m, 'end') })),
         role: oneOf(row, 'role', ['user', 'assistant'] as const),
         botId: str(row, 'bot_id'),
         text: str(row, 'text'),
         workId: str(row, 'work_id'),
         attachments: attachmentsByMessage.get(str(row, 'id')) ?? [],
+        files: filesByMessage.get(str(row, 'id')) ?? [],
         createdAt: str(row, 'created_at'),
         stamp: model && effort && speed && threadId && turnId ? { model, effort, speed, threadId, turnId } : null,
         taskStep: oneOfOrNull(row, 'step', TASK_STEPS),
@@ -2464,7 +2682,8 @@ export function openStore(options: StoreOptions): Store {
       latestAttempts.set(str(row, 'work_id'), row);
       attemptCounts.set(str(row, 'work_id'), int(row, 'n'));
     }
-    const works: WorkView[] = all('SELECT w.*, m.bot_id AS thread_bot_id FROM works w JOIN messages m ON m.id = w.request_message_id ORDER BY m.seq, w.rowid').map(row => {
+    const works: WorkView[] = all(`SELECT w.*, m.bot_id AS thread_bot_id, ${THREAD_OF('m')} AS conversation_id
+      FROM works w JOIN messages m ON m.id = w.request_message_id ORDER BY m.seq, w.rowid`).map(row => {
       const id = str(row, 'id');
       const attempt = latestAttempts.get(id);
       return {
@@ -2474,6 +2693,7 @@ export function openStore(options: StoreOptions): Store {
         taskId: strOrNull(row, 'task_id'),
         botId: str(row, 'bot_id'),
         threadBotId: str(row, 'thread_bot_id'),
+        threadId: str(row, 'conversation_id'),
         requestMessageId: str(row, 'request_message_id'),
         state: workState(row),
         title: str(row, 'title'),
@@ -2513,7 +2733,7 @@ export function openStore(options: StoreOptions): Store {
 
   function taskViews(versionN: ReadonlyMap<string, number>): TaskView[] {
     const nOf = (id: string | null) => id === null ? null : versionN.get(id) ?? null;
-    return all(`SELECT t.*, m.bot_id AS thread_bot_id, m.text FROM tasks t JOIN messages m ON m.id = t.request_message_id ORDER BY m.seq`).map(task => {
+    return all(`SELECT t.*, m.bot_id AS thread_bot_id, ${THREAD_OF('m')} AS conversation_id, m.text FROM tasks t JOIN messages m ON m.id = t.request_message_id ORDER BY m.seq`).map(task => {
       const id = str(task, 'id');
       const attempts = taskAttempts(id);
       const events = taskEvents(id);
@@ -2554,6 +2774,7 @@ export function openStore(options: StoreOptions): Store {
         id,
         requestMessageId: str(task, 'request_message_id'),
         threadBotId: str(task, 'thread_bot_id'),
+        threadId: str(task, 'conversation_id'),
         authorBotId: str(task, 'author_bot_id'),
         reviewerBotId: strOrNull(task, 'reviewer_bot_id'),
         plan: facts.plan,
@@ -2580,6 +2801,31 @@ export function openStore(options: StoreOptions): Store {
   }
 
   completeErasure();
+  transaction(expireStaged);
+
+  function upload(input: { name: string; mediaType: string; bytes: Buffer }): UploadOutcome {
+    const name = input.name.replace(/[\u0000-\u001f\u007f/\\]/g, '_').trim().slice(0, LIMITS.attachmentNameChars);
+    if (!name) return { ok: false, code: 'invalid_command', message: 'Ce fichier n’a pas de nom.' };
+    let inspected;
+    try {
+      inspected = inspectAttachment(input.bytes, input.mediaType);
+    } catch (error) {
+      if (error instanceof AttachmentRefusal) return { ok: false, code: 'invalid_command', message: error.message };
+      throw error;
+    }
+    const id = newId('f');
+    return transaction((): UploadOutcome => {
+      expireStaged();
+      const staged = get('SELECT COUNT(*) AS n, COALESCE(SUM(byte_length), 0) AS bytes FROM uploads WHERE message_id IS NULL') ?? {};
+      if (int(staged, 'n') >= ATTACHMENT_LIMITS.stagedFiles || int(staged, 'bytes') + input.bytes.length > ATTACHMENT_LIMITS.stagedBytes) {
+        return { ok: false, code: 'limit_reached', message: 'Trop de fichiers attendent d’être envoyés. Envoyez ou retirez ceux déjà joints.' };
+      }
+      run(`INSERT INTO uploads(id, name, media_type, byte_length, sha256, bytes, extracted_text, page_count, truncated, extraction_note, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, id, name, inspected.mediaType, input.bytes.length, createHash('sha256').update(input.bytes).digest('hex'),
+      input.bytes, inspected.text, inspected.pageCount, inspected.truncated ? 1 : 0, inspected.note, now());
+      return { ok: true, file: fileView(get(`SELECT *, length(extracted_text) AS chars FROM uploads WHERE id = ?`, id) ?? {}) };
+    });
+  }
 
   const fileName = (title: string, suffix: string, extension = '.md') =>
     (title.replace(/[^\p{L}\p{N} _-]/gu, '').trim().slice(0, 60) || 'mino') + suffix + extension;
@@ -2639,6 +2885,11 @@ export function openStore(options: StoreOptions): Store {
       const html = htmlDocument(str(row, 'body'));
       return html ? { filename: fileName(str(row, 'title'), ` - version ${int(row, 'n')}`, '.html'), content: html, mediaType: 'text/html' }
         : { filename: fileName(str(row, 'title'), ` - version ${int(row, 'n')}`), content: `# ${str(row, 'title')}\n\n${str(row, 'body')}\n`, mediaType: 'text/markdown' };
+    },
+    upload,
+    attachmentFile(uploadId) {
+      const row = get('SELECT name, media_type, bytes FROM uploads WHERE id = ?', uploadId);
+      return row ? { filename: str(row, 'name'), mediaType: str(row, 'media_type'), bytes: Buffer.from(blob(row, 'bytes')) } : null;
     },
     messageFile(messageId) {
       const row = get(`SELECT text FROM messages WHERE id = ? AND role = 'assistant'`, messageId);

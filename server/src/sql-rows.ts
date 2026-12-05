@@ -30,3 +30,9 @@ export function oneOf<T extends string>(row: Row, key: string, values: readonly 
 export function oneOfOrNull<T extends string>(row: Row, key: string, values: readonly T[]): T | null {
   return row[key] === null ? null : oneOf(row, key, values);
 }
+
+export function blob(row: Row, key: string): Uint8Array {
+  const value = row[key];
+  if (!(value instanceof Uint8Array)) throw new Error(`Colonne binaire attendue: ${key}`);
+  return value;
+}

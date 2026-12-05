@@ -43,6 +43,37 @@ const attachment = z.strictObject({
   text: z.string().max(LIMITS.attachmentChars),
 });
 
+export const IMAGE_MEDIA_TYPES = ['image/png', 'image/jpeg', 'image/webp'] as const;
+/** Binary files a request may carry besides plain text. Their bytes decide their type; the declared type must agree. */
+export const RICH_MEDIA_TYPES = [...IMAGE_MEDIA_TYPES, 'application/pdf', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'] as const;
+export type RichMediaType = (typeof RICH_MEDIA_TYPES)[number];
+const MiB = 1024 * 1024;
+export const ATTACHMENT_LIMITS = {
+  imageBytes: 4 * MiB,
+  /** Images of one request together. */
+  imagesPerRequestBytes: 8 * MiB,
+  documentBytes: 10 * MiB,
+  /** Decompressed PDF streams of one file together: past it the file is refused as a decompression bomb. */
+  inflatedBytes: 4 * MiB,
+  pdfObjects: 200_000,
+  pdfPages: 2000,
+  zipEntries: 2000,
+  zipEntryBytes: 4 * MiB,
+  /** Decompressed size over compressed size of one ZIP entry. */
+  zipRatio: 100,
+  docxInflatedBytes: 16 * MiB,
+  /** Extracted text kept per file; the rest is cut and the file is marked truncated. */
+  extractedChars: 60_000,
+  /** Uploads not yet attached to a request. Older ones are erased. */
+  stagedFiles: 32,
+  stagedBytes: 64 * MiB,
+  stagedHours: 24,
+} as const;
+
+/** Conversations of one character. Its first one, whose id is the character's id, always stays active. */
+export const THREAD_LIMITS = { titleChars: 80, activePerBot: 50 } as const;
+const files = z.array(id).max(LIMITS.attachments).refine(ids => new Set(ids).size === ids.length);
+
 /** What deleting a bot removes, and what stays elsewhere signed « Bot supprimé ». Shown before confirmation and checked again on the server. */
 export const DeletionCountsSchema = z.strictObject({
   messages: z.number().int().nonnegative(),
@@ -142,6 +173,10 @@ export const CommandSchema = z.discriminatedUnion('type', [
   z.strictObject({
     type: z.literal('message.say'), requestId, botId: id, text: text(LIMITS.messageChars),
     attachments: z.array(attachment).max(LIMITS.attachments),
+    /** A conversation of the character `botId`. Absent: its first conversation. */
+    threadId: id.optional(),
+    /** Uploads from `POST /api/attachments`, attached in this order. */
+    files: files.optional(),
     mentions: z.array(MentionSpanSchema).max(LIMITS.bots).optional(),
     reviewerBotId: id.optional(),
   }),
@@ -152,6 +187,8 @@ export const CommandSchema = z.discriminatedUnion('type', [
     botId: id,
     text: text(LIMITS.messageChars),
     attachments: z.array(attachment).max(LIMITS.attachments),
+    threadId: id.optional(),
+    files: files.optional(),
     /** A durable document task: written by the thread bot, optionally reviewed once by another selected bot. */
     document: z.strictObject({ reviewerBotId: id.nullable() }).optional(),
     /**
@@ -239,6 +276,10 @@ export const CommandSchema = z.discriminatedUnion('type', [
     contextSize: z.enum(CONTEXT_SIZES).optional(),
   }),
   z.strictObject({ type: z.literal('bot.select'), requestId, botId: id }),
+  z.strictObject({ type: z.literal('thread.create'), requestId, botId: id, title: text(THREAD_LIMITS.titleChars).optional() }),
+  z.strictObject({ type: z.literal('thread.rename'), requestId, threadId: id, title: text(THREAD_LIMITS.titleChars) }),
+  /** The first conversation of a character cannot be archived. */
+  z.strictObject({ type: z.literal('thread.archive'), requestId, threadId: id, archived: z.boolean() }),
   z.strictObject({ type: z.literal('bot.delete'), requestId, botId: id, confirmName: z.string().trim().max(60), expected: DeletionCountsSchema }),
   z.strictObject({ type: z.literal('storage.purge'), requestId }),
   z.strictObject({
@@ -330,6 +371,7 @@ export const CommandResultSchema = z.discriminatedUnion('kind', [
     publicationId: z.string().nullable(),
   }),
   z.strictObject({ kind: z.literal('bot'), botId: z.string() }),
+  z.strictObject({ kind: z.literal('thread'), threadId: z.string(), botId: z.string() }),
   z.strictObject({ kind: z.literal('memory'), memoryId: z.string() }),
   z.strictObject({ kind: z.literal('botDeleted'), botId: z.string(), nextBotId: z.string().nullable(), erased: z.boolean() }),
   z.strictObject({ kind: z.literal('purge'), erased: z.boolean() }),
@@ -539,6 +581,7 @@ export type WorkView = {
   next: WorkNext;
   lastFact: WorkFact;
   threadBotId: string;
+  threadId?: string;
   id: string;
   taskId: string | null;
   botId: string;
@@ -553,8 +596,33 @@ export type WorkView = {
   proposals: ProposalView[];
 };
 
+/** A file attached to a request. `chars` counts the extracted text; `note` says why there is none, when known. */
+export type FileView = {
+  id: string;
+  name: string;
+  mediaType: RichMediaType;
+  byteLength: number;
+  sha256: string;
+  pageCount: number | null;
+  truncated: boolean;
+  chars: number;
+  note: string | null;
+};
+
+export type ThreadView = {
+  id: string;
+  botId: string;
+  title: string;
+  isDefault: boolean;
+  createdAt: string;
+  updatedAt: string;
+  archivedAt: string | null;
+};
+
 export type MessageView = {
   threadBotId: string;
+  /** The conversation of `threadBotId` this message belongs to. Its first conversation has the character's id. */
+  threadId?: string;
   mentions: MentionSpan[];
   id: string;
   role: 'user' | 'assistant';
@@ -562,6 +630,7 @@ export type MessageView = {
   text: string;
   workId: string;
   attachments: { name: string; chars: number }[];
+  files?: FileView[];
   createdAt: string;
   stamp: (ResolvedChoice & { threadId: string; turnId: string }) | null;
   taskStep: TaskStep | null;
@@ -652,6 +721,7 @@ export type TaskView = {
   id: string;
   requestMessageId: string;
   threadBotId: string;
+  threadId?: string;
   authorBotId: string;
   reviewerBotId: string | null;
   plan: TaskPlan;
@@ -694,6 +764,8 @@ export type BotView = {
    */
   memoryScope: { label: string; state: 'preparing' | 'active' | 'withdrawal_pending' | 'withdrawal_unverified' | 'reset_pending' } | null;
   deletion: DeletionCounts;
+  /** Its conversations, the first one first, then by creation. Archived ones included. */
+  threads: ThreadView[];
 };
 
 /** The first instant of a scheduled date, or `missing` when that wall time does not exist that day. */
