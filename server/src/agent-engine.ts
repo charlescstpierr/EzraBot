@@ -57,7 +57,7 @@ export type AgentRunInput = {
   input: string;
   /** Constrains the final message of the turn; sent to Codex only when set. */
   outputSchema?: object | null;
-  /** Mino's read tools for this turn. Codex learns them only when the thread starts; a resumed thread keeps what it started with. */
+  /** Mino's read tools for this turn. Codex accepts them only on `thread/start`, never on a resume. */
   tools?: TurnTools;
   signal: AbortSignal;
   /** The one-use permit of this turn, taken in the same tick as `turn/start`. A refusal ends the run and nothing is sent. */

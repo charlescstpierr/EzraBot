@@ -404,7 +404,6 @@ export function createBrowserSandbox(options: BrowserSandboxOptions): BrowserRun
     return (await admin(['container', 'exists', name])).exitCode === 1;
   }
 
-  /** Removes every container of this instance's label except those this process runs right now. */
   async function sweep(): Promise<BrowserLiveness> {
     if (await rootlessProblem()) return 'unknown';
     const orphans = async (): Promise<string[] | null> => {
