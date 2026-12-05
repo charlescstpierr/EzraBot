@@ -10,8 +10,8 @@ export const runtime = require('electron') as unknown as string;
 export const serverEntry = resolve(__dirname, '../../../server/dist/src/main.js');
 export const guard = resolve(__dirname, '../src/server-guard.js');
 
-export function tempDir(t: { after(fn: () => void): void }): string {
-  const dir = mkdtempSync(join(tmpdir(), 'ezrabot-desktop-test-'));
+export function tempDir(t: { after(fn: () => void): void }, prefix = 'ezrabot-desktop-test-'): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   return dir;
 }

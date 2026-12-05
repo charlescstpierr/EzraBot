@@ -42,6 +42,8 @@ function freePort() {
 }
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+/** A time limit for Promise.race that does not keep the process alive once the race is won. */
+const timeLimit = ms => new Promise(resolve => setTimeout(resolve, ms).unref());
 
 /**
  * Processes of this run: Electron and its helpers inherit EZRABOT_DESKTOP_DATA_DIR, the server tree
@@ -189,7 +191,7 @@ export async function smoke({ executable, appArgs, path }) {
 
   // 2. A second launch hands over to the running window and starts no second server.
   const second = launch({ executable, appArgs, env, cdpPort: await freePort() });
-  const secondExit = await Promise.race([second.exited, sleep(15_000).then(() => null)]);
+  const secondExit = await Promise.race([second.exited, timeLimit(15_000).then(() => null)]);
   check(secondExit?.code === 0 && second.events.some(e => e.event === 'second-instance'), 'le second lancement rend la main à la fenêtre existante');
   const servers = census(dataDir).filter(pid => readFileSync(`/proc/${pid}/cmdline`, 'latin1').includes('server/dist/src/main.js'));
   check(servers.length === 1 && servers[0] === ready.pid, `un seul serveur (${servers.join(', ')})`);
@@ -197,7 +199,7 @@ export async function smoke({ executable, appArgs, path }) {
   // 3. Closing the window stops the server and every Electron process.
   await page.evaluate(() => { setTimeout(() => window.close(), 0); });
   await browser.close();
-  const firstExit = await Promise.race([first.exited, sleep(30_000).then(() => null)]);
+  const firstExit = await Promise.race([first.exited, timeLimit(30_000).then(() => null)]);
   check(firstExit?.code === 0, `fermeture de la fenêtre : sortie ${JSON.stringify(firstExit)}`);
   check(first.events.some(e => e.event === 'backend-stopped' && e.clean === true), 'le serveur a confirmé son arrêt ordonné');
   let left = await waitGone(dataDir);
@@ -233,7 +235,7 @@ export async function smoke({ executable, appArgs, path }) {
 
   // 5. SIGTERM (session logout, systemd) quits without asking and still stops everything.
   third.child.kill('SIGTERM');
-  const thirdExit = await Promise.race([third.exited, sleep(30_000).then(() => null)]);
+  const thirdExit = await Promise.race([third.exited, timeLimit(30_000).then(() => null)]);
   check(thirdExit?.code === 0, `SIGTERM : sortie ${JSON.stringify(thirdExit)}`);
   left = await waitGone(dataDir);
   check(left.length === 0, `aucun processus restant après SIGTERM (${left.join(', ') || 'aucun'})`);

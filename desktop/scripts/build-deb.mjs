@@ -3,6 +3,7 @@
 // needed to run it. Run `npm run build` at the repository root first.
 import { execFileSync } from 'node:child_process';
 import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -10,6 +11,12 @@ const desktop = dirname(dirname(fileURLToPath(import.meta.url)));
 const server = join(desktop, '../server');
 const { version, description } = JSON.parse(readFileSync(join(desktop, 'package.json'), 'utf8'));
 const electronDist = join(desktop, 'node_modules/electron/dist');
+// Electron 45 downloads its binary on the first require, not at npm ci.
+try {
+  createRequire(import.meta.url)('electron');
+} catch {
+  // Reported below as a missing file.
+}
 const out = join(desktop, 'dist-pkg');
 const stage = join(out, 'stage');
 const opt = join(stage, 'opt/ezrabot');

@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { createInterface } from 'node:readline';
@@ -29,9 +30,12 @@ export type Backend = {
   port: number;
   dataDir: string;
   pid: number;
-  /** Resolves with the exit code once the server is gone, whoever stopped it. */
+  /**
+   * Resolves with the exit code once the server is gone, whoever stopped it, and once every process
+   * left with its marker has been stopped too: an engine in its own group does not outlive a crash.
+   */
   exited: Promise<number | null>;
-  /** Work the server is running now, as reported by `/api/diagnostics`. */
+  /** Chat and document work (`/api/diagnostics`) plus queued or running missions (`/api/agents/view`). */
   activeWork(): Promise<number>;
   /** True when the server announced its orderly `stopped` event before it exited. */
   stop(): Promise<boolean>;
@@ -42,18 +46,24 @@ export type Backend = {
  * process group. It names the data folder, so a census finds this tree and nothing else.
  */
 export const MARKER = 'EZRABOT_DESKTOP_SERVER';
+/** Names one launch, so the reap after a crash cannot reach a newer server of the same folder. */
+export const RUN_MARKER = 'EZRABOT_DESKTOP_RUN';
 const STDERR_TAIL = 4000;
+/** An engine whose server died gets this long to end on SIGTERM before SIGKILL. */
+const ORPHAN_GRACE_MS = 2000;
+const ACTIVE_MISSIONS = new Set(['queued', 'running']);
 
 export async function startBackend(options: BackendOptions): Promise<Backend> {
   for (const file of [options.serverEntry, options.guard]) {
     if (!existsSync(file)) throw new BackendError('missing_server', 'Le serveur d’EzraBot est introuvable dans l’installation. Réinstallez l’application.', file);
   }
   const stopTimeout = options.stopTimeoutMs ?? 15_000;
-  await sweep(options.dataDir, stopTimeout);
+  await reapServerTree(options.dataDir, stopTimeout);
   if (!(await portFree(options.port))) throw portBusy(options.port);
 
+  const run = randomUUID();
   const child = spawn(options.runtime, ['--require', options.guard, options.serverEntry], {
-    env: { ...options.env, [MARKER]: options.dataDir },
+    env: { ...options.env, [MARKER]: options.dataDir, [RUN_MARKER]: run },
     cwd: options.dataDir,
     detached: true,
     stdio: ['ignore', 'pipe', 'pipe', 'pipe'],
@@ -67,6 +77,11 @@ export async function startBackend(options: BackendOptions): Promise<Backend> {
 
   let stoppedCleanly = false;
   const exited = new Promise<number | null>(resolve => child.once('exit', code => resolve(code)));
+  let stopping: Promise<boolean> | null = null;
+  const reaped = exited.then(async code => {
+    await reap(`${RUN_MARKER}=${run}`, stopping ? 0 : ORPHAN_GRACE_MS).catch(() => undefined);
+    return code;
+  });
 
   const ready = new Promise<string>((resolve, reject) => {
     const timer = setTimeout(() => reject(new BackendError('timeout',
@@ -88,8 +103,7 @@ export async function startBackend(options: BackendOptions): Promise<Backend> {
   const terminate = async () => {
     if (child.exitCode === null && child.signalCode === null) child.kill('SIGTERM');
     if (await within(exited, stopTimeout) === 'late') killGroup(pid);
-    await exited;
-    await sweep(options.dataDir, 0);
+    await reaped;
   };
 
   let url: string;
@@ -104,19 +118,38 @@ export async function startBackend(options: BackendOptions): Promise<Backend> {
     throw new BackendError('crashed', 'Le serveur d’EzraBot a annoncé une adresse inattendue.', url);
   }
 
-  let stopping: Promise<boolean> | null = null;
   return {
-    url, port: options.port, dataDir: options.dataDir, pid, exited,
+    url, port: options.port, dataDir: options.dataDir, pid, exited: reaped,
     async activeWork() {
-      const reply = await fetch(`${url}/api/diagnostics`, { signal: AbortSignal.timeout(3000) });
-      const body = await reply.json() as { activeWorkIds?: unknown };
-      return Array.isArray(body.activeWorkIds) ? body.activeWorkIds.length : 0;
+      const [diagnostics, agents] = await Promise.all([readJson(`${url}/api/diagnostics`), readJson(`${url}/api/agents/view`)]);
+      return countActiveWork(diagnostics, agents);
     },
     stop() {
       stopping ??= terminate().then(() => stoppedCleanly);
       return stopping;
     },
   };
+}
+
+async function readJson(url: string): Promise<unknown> {
+  try {
+    const reply = await fetch(url, { signal: AbortSignal.timeout(3000) });
+    return reply.ok ? await reply.json() : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Counts `activeWorkIds` of `/api/diagnostics` and the queued or running missions of `/api/agents/view`. */
+export function countActiveWork(diagnostics: unknown, agents: unknown): number {
+  const work = field(diagnostics, 'activeWorkIds');
+  const missions = field(agents, 'missions');
+  return (Array.isArray(work) ? work.length : 0)
+    + (Array.isArray(missions) ? missions.filter(mission => ACTIVE_MISSIONS.has(String(field(mission, 'status')))).length : 0);
+}
+
+function field(value: unknown, key: string): unknown {
+  return value !== null && typeof value === 'object' ? (value as Record<string, unknown>)[key] : undefined;
 }
 
 function parseEvent(line: string): Record<string, unknown> | null {
@@ -163,14 +196,21 @@ function killGroup(pid: number): void {
   }
 }
 
-/** Live processes of this user that carry the marker for `dataDir`. Zombies are left to their parent. */
+/**
+ * Live processes of this user that carry the marker for `dataDir`. Zombies are left to their parent.
+ * The environment is compared as bytes, so a data folder with accents matches its UTF-8 form.
+ */
 export function census(dataDir: string): number[] {
-  const needle = `\0${MARKER}=${dataDir}\0`;
+  return tagged(`${MARKER}=${dataDir}`);
+}
+
+function tagged(variable: string): number[] {
+  const tag = Buffer.from(variable, 'utf8');
   const found: number[] = [];
   for (const name of readdirSync('/proc')) {
     if (!/^\d+$/.test(name) || Number(name) === process.pid) continue;
     try {
-      if (!`\0${readFileSync(`/proc/${name}/environ`, 'latin1')}`.includes(needle)) continue;
+      if (!entries(readFileSync(`/proc/${name}/environ`)).some(entry => entry.equals(tag))) continue;
       const stat = readFileSync(`/proc/${name}/stat`, 'latin1');
       if (stat[stat.lastIndexOf(')') + 2] !== 'Z') found.push(Number(name));
     } catch {
@@ -180,22 +220,38 @@ export function census(dataDir: string): number[] {
   return found;
 }
 
+/** The NUL-separated `KEY=VALUE` entries of a `/proc/<pid>/environ` file. */
+function entries(environ: Buffer): Buffer[] {
+  const found: Buffer[] = [];
+  for (let start = 0; start < environ.length;) {
+    let end = environ.indexOf(0, start);
+    if (end === -1) end = environ.length;
+    found.push(environ.subarray(start, end));
+    start = end + 1;
+  }
+  return found;
+}
+
 /**
  * Stops what is left of a server tree for `dataDir`: a server whose desktop process died before it,
  * or an engine that outlived its server. SIGTERM first when there is time, then SIGKILL.
  */
-async function sweep(dataDir: string, graceMs: number): Promise<void> {
-  let left = census(dataDir);
+export function reapServerTree(dataDir: string, graceMs: number): Promise<void> {
+  return reap(`${MARKER}=${dataDir}`, graceMs);
+}
+
+async function reap(variable: string, graceMs: number): Promise<void> {
+  let left = tagged(variable);
   if (left.length === 0) return;
   if (graceMs > 0) {
     signal(left, 'SIGTERM');
     const deadline = Date.now() + graceMs;
-    while ((left = census(dataDir)).length > 0 && Date.now() < deadline) await pause(100);
+    while ((left = tagged(variable)).length > 0 && Date.now() < deadline) await pause(100);
   }
   for (let round = 0; round < 50 && left.length > 0; round++) {
     signal(left, 'SIGKILL');
     await pause(50);
-    left = census(dataDir);
+    left = tagged(variable);
   }
 }
 

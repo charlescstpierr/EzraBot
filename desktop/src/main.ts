@@ -2,7 +2,7 @@ import { app, dialog, Menu, session, type BrowserWindow } from 'electron';
 import { mkdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { BackendError, startBackend, type Backend } from './backend';
+import { BackendError, reapServerTree, startBackend, type Backend } from './backend';
 import { dataLayout, dataRoot, type DataLayout, DesktopConfigError, desktopPort, enginesNotice, findEngines, searchDirs, serverEnvironment } from './env';
 import { errorPage, startingPage } from './pages';
 import type { PageAction } from './policy';
@@ -103,7 +103,7 @@ function run(): void {
     else app.quit();
   }
 
-  /** Asks before closing while bots are working. A forced quit (SIGTERM) skips the question. */
+  /** Asks before closing while chats, documents or missions are working. A forced quit (SIGTERM) skips the question. */
   async function confirmClose(target: BrowserWindow): Promise<void> {
     const active = backend ? await backend.activeWork().catch(() => 0) : 0;
     if (active > 0) {
@@ -125,6 +125,7 @@ function run(): void {
     target.close();
   }
 
+  /** Stops the server if it still runs, then every process left with its marker, even after a crash. */
   async function shutdown(): Promise<void> {
     await starting?.catch(() => undefined);
     const running = backend;
@@ -133,6 +134,7 @@ function run(): void {
       const clean = await running.stop();
       log({ event: 'backend-stopped', pid: running.pid, clean });
     }
+    await reapServerTree(layout.server, 2000).catch(() => undefined);
   }
 
   function forceQuit(): void {
