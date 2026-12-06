@@ -103,6 +103,8 @@ type Session = {
   inFlightActions: number;
   /** The controller that asked for the session; its lease once the agent's pause is confirmed. Set only with `pausing_agent` or `control`. */
   claim: { controllerId: string; lease: Lease | null } | null;
+  /** Counts claims, so an agent step that awaited outside the queue sees a takeover that began and ended meanwhile. */
+  claims: number;
   uncertain: UncertainAction[];
   lastFrame: Frame | null;
   lastActivityAt: number;
@@ -190,6 +192,8 @@ export function createBrowserSessionRegistry(options: BrowserSessionRegistryOpti
 
   /** `close` may run while a driver call is awaited; re-read the mode so a late transition never reopens a closed session. */
   const closedMeanwhile = (session: Session) => session.mode === 'closed';
+  /** A suspend that could not thaw the container after a takeover claimed it leaves it `paused`. */
+  const frozenMeanwhile = (session: Session) => session.mode === 'paused';
 
   const busy = (session: Session) => session.viewers.size > 0 || session.inFlightActions > 0 || session.claim
     ? fail('busy', 'La session a un spectateur, une action en cours ou un contrôleur : elle ne se met pas en veille.')
@@ -307,7 +311,7 @@ export function createBrowserSessionRegistry(options: BrowserSessionRegistryOpti
         return navigated.ok ? CLOSED : navigated;
       }
       session = {
-        id: sessionId, containerName, target, page, mode: 'observing', generation: 1, url: href, viewers: new Map(), inFlightActions: 0, claim: null, uncertain: [],
+        id: sessionId, containerName, target, page, mode: 'observing', generation: 1, url: href, viewers: new Map(), inFlightActions: 0, claim: null, claims: 0, uncertain: [],
         lastFrame: early.lastFrame, lastActivityAt: now(), queue: Promise.resolve(),
       };
       sessions.set(sessionId, session);
@@ -334,6 +338,13 @@ export function createBrowserSessionRegistry(options: BrowserSessionRegistryOpti
       if (late) return late;
       const frozen = await driver.pause(session.containerName);
       if (closedMeanwhile(session)) return CLOSED;
+      if (session.claim) {
+        // A takeover claimed the session while Podman froze it. It waits for this step, so thaw before it can grant a lease.
+        if (await driver.unpause(session.containerName)) return busy(session)!;
+        session.claim = null;
+        transition(session, 'paused');
+        return fail('failed', `Podman n’a pas réveillé le conteneur ${session.containerName}.`);
+      }
       if (!frozen) {
         await driver.unpause(session.containerName);
         return fail('failed', `Podman n’a pas gelé le conteneur ${session.containerName}.`);
@@ -402,12 +413,17 @@ export function createBrowserSessionRegistry(options: BrowserSessionRegistryOpti
     if (session.mode !== 'observing') return fail('busy', 'La session ne peut pas passer la main maintenant.');
     const claim: NonNullable<Session['claim']> = { controllerId, lease: null };
     session.claim = claim;
+    session.claims += 1;
     session.lastActivityAt = now();
     transition(session, 'pausing_agent');
 
     const verdict = await agentPaused(session, controllerId, confirmAgentPause, pauseTimeoutMs);
     if (closedMeanwhile(session)) return CLOSED;
-    if (session.claim !== claim) return fail('conflict', 'La demande de prise de main a été annulée.');
+    if (session.claim !== claim) {
+      return frozenMeanwhile(session)
+        ? fail('failed', `Podman n’a pas réveillé le conteneur ${session.containerName} : la main reste à l’agent.`)
+        : fail('conflict', 'La demande de prise de main a été annulée.');
+    }
     if (verdict !== true) {
       dropClaim(session, 'observing');
       return verdict === 'timeout'
@@ -496,17 +512,24 @@ export function createBrowserSessionRegistry(options: BrowserSessionRegistryOpti
       changed(session);
       return true;
     },
-    navigate(sessionId: string, url: string): Promise<SessionResult> {
+    /** Refuses before the DNS lookup when a person has the session, and after it when a takeover began meanwhile. */
+    async navigate(sessionId: string, url: string): Promise<SessionResult> {
       const found = live(sessionId);
-      if (!found.ok) return Promise.resolve(found);
-      return sameTarget(found.value, url).then(href => href.ok ? act(sessionId, async session => {
+      if (!found.ok) return found;
+      const blocked = agentBlocked(found.value);
+      if (blocked) return blocked;
+      const claims = found.value.claims;
+      const href = await sameTarget(found.value, url);
+      if (!href.ok) return href;
+      if (found.value.claims !== claims) return fail('human_control', 'Une personne a pris la main pendant la résolution de l’adresse : l’agent ne navigue pas.');
+      return act(sessionId, async session => {
         const navigated = await session.page.navigate(href.value);
         if (navigated.ok) {
           session.url = href.value;
           changed(session);
         }
         return navigated;
-      }, 'navigate') : href);
+      }, 'navigate');
     },
     async click(sessionId: string, input: ClickInput): Promise<SessionResult> {
       const problem = clickProblem(input);
@@ -575,12 +598,19 @@ export type PodmanSessionDriverOptions = {
   cgroupRoot?: string;
 };
 
-async function within<T>(work: Promise<T>, ms: number): Promise<Done<T>> {
+/** `work` gets a signal that aborts at the timeout, so a multi-step action stops before its next DevTools call. */
+async function within<T>(work: (signal: AbortSignal) => Promise<T>, ms: number): Promise<Done<T>> {
   let timer: NodeJS.Timeout | undefined;
+  const stop = new AbortController();
   try {
     return await Promise.race([
-      work.then(value => ({ ok: true as const, value })),
-      new Promise<Done<T>>(resolve => { timer = setTimeout(() => resolve({ ok: false, code: 'timeout', message: `Chromium n’a pas répondu en ${ms} ms.` }), ms); }),
+      work(stop.signal).then(value => ({ ok: true as const, value })),
+      new Promise<Done<T>>(resolve => {
+        timer = setTimeout(() => {
+          stop.abort();
+          resolve({ ok: false, code: 'timeout', message: `Chromium n’a pas répondu en ${ms} ms.` });
+        }, ms);
+      }),
     ]);
   } catch (error) {
     return { ok: false, code: 'failed', message: `Le pilotage de Chromium a échoué : ${(error as Error).message}.` };
@@ -602,31 +632,33 @@ export function podmanSessionDriver(options: PodmanSessionDriverOptions): Sessio
   const freeze = (name: string) => containerFreezeState(admin, name, BROWSER_SESSION_LABEL, instanceId, procRoot, cgroupRoot);
 
   function pageOver(cdp: CdpPipe, tab: string, frameId: string, remove: () => Promise<boolean>): SessionPage {
-    const send = (method: string, params: Record<string, unknown> = {}) => cdp.send(method, params, tab);
-    const evaluate = async (expression: string) => {
-      const { executionContextId } = expect(World, await send('Page.createIsolatedWorld', { frameId, worldName: 'mino-session' }));
-      return send('Runtime.evaluate', { expression, contextId: executionContextId, returnByValue: true });
-    };
-    const press = async (input: ClickInput) => {
+    type Send = (method: string, params?: Record<string, unknown>) => Promise<unknown>;
+    const press = async (send: Send, input: ClickInput) => {
       let point = input;
       if ('selector' in point) {
-        const { value } = expect(Located, await evaluate(locateScript(point.selector))).result;
+        const { executionContextId } = expect(World, await send('Page.createIsolatedWorld', { frameId, worldName: 'mino-session' }));
+        const located = await send('Runtime.evaluate', { expression: locateScript(point.selector), contextId: executionContextId, returnByValue: true });
+        const { value } = expect(Located, located).result;
         if (!value) throw new Error(`aucun élément ne correspond à « ${point.selector} »`);
         point = value;
       }
       for (const type of ['mousePressed', 'mouseReleased']) await send('Input.dispatchMouseEvent', { type, x: point.x, y: point.y, button: 'left', clickCount: 1 });
     };
-    const guarded = <T>(work: () => Promise<T>) => within(work(), actionTimeoutMs);
+    /** Each DevTools call checks the timeout first: a step that ran late never sends the next event, such as `mouseReleased`. */
+    const guarded = <T>(work: (send: Send) => Promise<T>) => within(signal => work((method, params = {}) => {
+      signal.throwIfAborted();
+      return cdp.send(method, params, tab);
+    }), actionTimeoutMs);
     return {
-      navigate: href => guarded(async () => {
+      navigate: href => guarded(async send => {
         const loaded = cdp.next('Page.loadEventFired', tab);
         loaded.catch(() => {});
         const navigated = expect(Navigated, await send('Page.navigate', { url: href }));
         if (navigated.errorText) throw new Error(`la page ne s’ouvre pas (${navigated.errorText})`);
         if (navigated.loaderId) await loaded;
       }),
-      click: input => guarded(() => press(input)),
-      input: input => guarded(async () => {
+      click: input => guarded(send => press(send, input)),
+      input: input => guarded(async send => {
         if (input.kind === 'text') return void await send('Input.insertText', { text: input.text });
         if (input.kind === 'keyboard') {
           const code = BROWSER_KEYS[input.key];
@@ -642,8 +674,8 @@ export function podmanSessionDriver(options: PodmanSessionDriverOptions): Sessio
         const types = input.type === 'down' ? ['mousePressed'] : input.type === 'up' ? ['mouseReleased'] : ['mousePressed', 'mouseReleased'];
         for (const type of types) await send('Input.dispatchMouseEvent', { type, ...point, button: 'left', clickCount: 1 });
       }),
-      type: input => guarded(async () => {
-        if (input.selector !== undefined) await press({ selector: input.selector });
+      type: input => guarded(async send => {
+        if (input.selector !== undefined) await press(send, { selector: input.selector });
         await send('Input.insertText', { text: input.text });
       }),
       snapshot: maxBytes => guarded(async () => {
@@ -651,14 +683,14 @@ export function podmanSessionDriver(options: PodmanSessionDriverOptions): Sessio
         const { text, truncated } = domText(read.html, maxBytes);
         return { url: read.url, text, truncated: truncated || read.truncated };
       }),
-      screenshot: () => guarded(async () => {
+      screenshot: () => guarded(async send => {
         const png = Buffer.from(expect(Captured, await send('Page.captureScreenshot', { format: 'png' })).data, 'base64');
         const size = png.length <= SCREENSHOT_MAX_BYTES ? pngSize(png) : null;
         if (!size) throw new Error(`la capture n’est pas une image PNG de ${SCREENSHOT_MAX_BYTES} octets au plus`);
         return { png, ...size };
       }),
       async close() {
-        await within(cdp.send('Browser.close'), CLOSE_GRACE_MS);
+        await within(() => cdp.send('Browser.close'), CLOSE_GRACE_MS);
         return remove();
       },
     };
@@ -713,7 +745,7 @@ export function podmanSessionDriver(options: PodmanSessionDriverOptions): Sessio
       const exited = running.then((result): Done<never> => ({
         ok: false, code: 'failed', message: `Chromium s’est arrêté au démarrage (code ${result.exitCode}). ${result.stderr.trim().slice(-2000)}`.trim(),
       }));
-      const ready = await Promise.race([within(setup(), startTimeoutMs), exited]);
+      const ready = await Promise.race([within(setup, startTimeoutMs), exited]);
       if (!ready.ok) await remove();
       return ready;
     },
