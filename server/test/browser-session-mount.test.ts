@@ -66,13 +66,26 @@ function setup() {
   return { fake, registry };
 }
 
-test('without a registry, the routes of the isolated browser answer 503 and the rest of the app still works', async () => {
+test('without a registry, the routes of the isolated browser keep their guards, then answer 503 in the panel format', async () => {
   const app = await start();
   try {
     const listed = await app.call('GET', '/api/browser-sessions', app.local);
     assert.equal(listed.status, 503);
-    assert.match(String(listed.json().message), /MINO_BROWSER_IMAGE/);
+    assert.match(listed.type, /application\/json/);
+    const reply = listed.json();
+    assert.equal(reply.ok, false);
+    assert.equal(reply.code, 'failed');
+    assert.match(String(reply.error), /MINO_BROWSER_IMAGE/, 'the panel shows `error`');
     assert.equal((await app.call('POST', '/api/browser-sessions/s1/suspend', app.localPost)).status, 503);
+    assert.equal((await app.call('DELETE', '/api/browser-sessions/s1', app.localPost)).status, 503);
+
+    // The guards come first: another site learns nothing, not even that the browser is off.
+    assert.equal((await app.call('GET', '/api/browser-sessions')).status, 403);
+    assert.equal((await app.call('GET', '/api/browser-sessions', { ...app.local, origin: 'https://evil.example' })).status, 403);
+    assert.equal((await app.call('POST', '/api/browser-sessions/s1/suspend', app.local)).status, 403);
+    assert.equal((await app.call('DELETE', '/api/browser-sessions/s1', { ...app.local, origin: 'https://evil.example' })).status, 403);
+    assert.equal((await app.call('PUT', '/api/browser-sessions/s1', app.localPost)).status, 405);
+    assert.equal((await app.call('GET', '/api/browser-sessions', { ...app.local, host: `evil.example:${app.port}` })).status, 421);
     assert.equal((await app.call('GET', '/api/view')).status, 200);
   } finally {
     await app.close();
