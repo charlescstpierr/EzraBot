@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
-import { cdpPipe } from './cdp-pipe.js';
+import { cdpPipe, type CdpPipe } from './cdp-pipe.js';
 import { runPodman, sandboxInstanceId, type Podman, type PodmanChannel, type PodmanResult } from './sandbox.js';
 
 export const BROWSER_LABEL = 'mino.browser';
@@ -96,6 +96,8 @@ export function resolverRules(target: Pick<BrowserTarget, 'host' | 'address'>): 
 
 export type BrowserSpec = {
   name: string;
+  /** The label key that ties the container to `instanceId`; the one-shot browser's by default. */
+  label?: string;
   instanceId: string;
   image: string;
   /** The executable and its first arguments, set as the entrypoint so the image's own entrypoint never runs. */
@@ -115,7 +117,7 @@ const BROWSER_ENV = ['HOME=/tmp', 'XDG_CONFIG_HOME=/tmp/.config', 'XDG_CACHE_HOM
 /** No host variable, proxy, image volume or capability, a read-only root with a noexec /tmp, and no mount but /out. */
 export function browserPodmanArgs(spec: BrowserSpec): string[] {
   return [
-    'run', '--rm', '--pull=never', '--name', spec.name, '--label', `${BROWSER_LABEL}=${spec.instanceId}`,
+    'run', '--rm', '--pull=never', '--name', spec.name, '--label', `${spec.label ?? BROWSER_LABEL}=${spec.instanceId}`,
     spec.network === 'none' ? '--network=none' : '--network=slirp4netns:allow_host_loopback=false',
     '--read-only', '--read-only-tmpfs=false', '--tmpfs', '/tmp:rw,noexec,nosuid,nodev,size=64m', '--shm-size=256m',
     '--cap-drop=ALL', '--security-opt=no-new-privileges', '--pids-limit=256', '--memory=1024m', '--userns=keep-id',
@@ -127,7 +129,7 @@ export function browserPodmanArgs(spec: BrowserSpec): string[] {
   ];
 }
 
-const CHROMIUM_FLAGS = [
+export const CHROMIUM_FLAGS = [
   '--headless', '--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage', '--disable-background-networking', '--no-first-run',
   '--no-default-browser-check', '--disable-extensions', '--disable-sync', '--disable-breakpad', '--no-proxy-server', '--user-data-dir=/tmp/chromium',
   // WebRTC opens UDP sockets outside the host resolver rules; with no proxy, this leaves it no UDP at all.
@@ -323,10 +325,17 @@ const Navigated = z.object({ frameId: z.string(), errorText: z.string().optional
 const World = z.object({ executionContextId: z.number() });
 const Evaluated = z.object({ result: z.object({ value: z.object({ url: z.string(), html: z.string(), truncated: z.boolean() }) }) });
 
-function expect<T>(schema: z.ZodType<T>, value: unknown): T {
+export function expect<T>(schema: z.ZodType<T>, value: unknown): T {
   const parsed = schema.safeParse(value);
   if (!parsed.success) throw new Error('réponse DevTools inattendue');
   return parsed.data;
+}
+
+/** The address and DOM of the frame's document, read together from an isolated world. */
+export async function readDom(cdp: CdpPipe, sessionId: string, frameId: string): Promise<{ url: string; html: string; truncated: boolean }> {
+  const { executionContextId } = expect(World, await cdp.send('Page.createIsolatedWorld', { frameId, worldName: 'mino-lecture' }, sessionId));
+  const { result } = expect(Evaluated, await cdp.send('Runtime.evaluate', { expression: READ_PAGE, contextId: executionContextId, returnByValue: true }, sessionId));
+  return result.value;
 }
 
 /** Opens `href` in a new tab, waits for its load event, then reads its address and its DOM together. Always asks Chromium to close. */
@@ -341,9 +350,7 @@ async function readPage(io: PodmanChannel, href: string): Promise<PageRead> {
     const navigated = expect(Navigated, await cdp.send('Page.navigate', { url: href }, sessionId));
     if (navigated.errorText) return { ok: false, message: `Chromium n’a pas pu ouvrir la page (${navigated.errorText}).` };
     await loaded;
-    const { executionContextId } = expect(World, await cdp.send('Page.createIsolatedWorld', { frameId: navigated.frameId, worldName: 'mino-lecture' }, sessionId));
-    const { result } = expect(Evaluated, await cdp.send('Runtime.evaluate', { expression: READ_PAGE, contextId: executionContextId, returnByValue: true }, sessionId));
-    return { ok: true, ...result.value };
+    return { ok: true, ...await readDom(cdp, sessionId, navigated.frameId) };
   } catch (error) {
     return { ok: false, message: `Le pilotage de Chromium a échoué : ${(error as Error).message}.` };
   } finally {
@@ -395,29 +402,6 @@ export function createBrowserSandbox(options: BrowserSandboxOptions): BrowserRun
     return ready;
   }
 
-  /** True only when Podman says the container does not exist, after the client that started it has ended. */
-  async function remove(name: string, running: Promise<PodmanResult>, kill: AbortController): Promise<boolean> {
-    if (!(await removeUntilEnded(name, running))) {
-      kill.abort();
-      if (!(await removeUntilEnded(name, running))) return false;
-    }
-    await admin(['rm', '-f', '-t', '0', name]);
-    return (await admin(['container', 'exists', name])).exitCode === 1;
-  }
-
-  /**
-   * Removes the container again until its client ends, for at most `stopGraceMs`. A slow `podman run` can create the container
-   * after a removal; that container then holds the DevTools pipes, so the client never closes and SIGKILL alone does not help.
-   */
-  async function removeUntilEnded(name: string, running: Promise<PodmanResult>): Promise<boolean> {
-    const until = Date.now() + stopGraceMs;
-    do {
-      await admin(['rm', '-f', '-t', '0', name]);
-      if (await settles(running, Math.min(REMOVE_RETRY_MS, Math.max(0, until - Date.now())))) return true;
-    } while (Date.now() < until);
-    return false;
-  }
-
   async function sweep(): Promise<BrowserLiveness> {
     if (await rootlessProblem()) return 'unknown';
     const orphans = async (): Promise<string[] | null> => {
@@ -446,7 +430,7 @@ export function createBrowserSandbox(options: BrowserSandboxOptions): BrowserRun
         if (result.exitCode === 125) return { kind: 'refused', message: `Podman n’a pas lancé le navigateur. ${result.stderr.trim()}`.trim() };
         if (result.exitCode !== null) return { kind: 'exited', result };
       }
-      if (!(await remove(name, running, kill))) {
+      if (!(await removeContainer(admin, name, running, kill, stopGraceMs))) {
         return { kind: 'unknown', message: `Podman n’a pas confirmé la suppression du conteneur ${name}, ou le client Podman qui le lance ne s’est pas arrêté. Le navigateur a pu continuer.` };
       }
       if (!('value' in ending)) return ending;
@@ -569,6 +553,30 @@ function save(path: string, png: Buffer): BrowserOutcome<never> | null {
   } finally {
     closeSync(fd);
   }
+}
+
+/**
+ * True only when Podman says the container does not exist, after the client that started it has ended. The removal repeats
+ * until the client ends, for at most `stopGraceMs`: a slow `podman run` can create the container after a removal, and that
+ * container then holds the DevTools pipes, so the client never closes and SIGKILL alone does not help.
+ */
+export async function removeContainer(
+  admin: (args: string[]) => Promise<PodmanResult>, name: string, running: Promise<PodmanResult>, kill: AbortController, stopGraceMs: number,
+): Promise<boolean> {
+  const removeUntilEnded = async () => {
+    const until = Date.now() + stopGraceMs;
+    do {
+      await admin(['rm', '-f', '-t', '0', name]);
+      if (await settles(running, Math.min(REMOVE_RETRY_MS, Math.max(0, until - Date.now())))) return true;
+    } while (Date.now() < until);
+    return false;
+  };
+  if (!(await removeUntilEnded())) {
+    kill.abort();
+    if (!(await removeUntilEnded())) return false;
+  }
+  await admin(['rm', '-f', '-t', '0', name]);
+  return (await admin(['container', 'exists', name])).exitCode === 1;
 }
 
 /** Settles with the promise, or first with `cancelled` or `timeout`. The promise itself runs on: a DNS lookup cannot be stopped. */
