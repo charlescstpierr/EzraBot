@@ -24,6 +24,7 @@ import {
   revokeToolRule,
 } from "../api";
 import type { Port } from "../port";
+import { Channels } from "./channels";
 import { Skills } from "./skills";
 import { WhatIfPanel } from "./what-if";
 import "./style.css";
@@ -139,6 +140,7 @@ const TABS = [
   { id: "audit", label: "Journal d’audit" },
   { id: "usage", label: "Budgets, coûts et outils" },
   { id: "skills", label: "Compétences" },
+  { id: "channels", label: "Canaux externes" },
 ] as const;
 type Tab = (typeof TABS)[number]["id"];
 
@@ -174,6 +176,8 @@ export function GovernancePage({ port }: { port: Port }) {
           <Audit port={port} />
         ) : tab === "skills" ? (
           <Skills />
+        ) : tab === "channels" ? (
+          <Channels />
         ) : (
           <Usage port={port} />
         )}

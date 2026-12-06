@@ -18,6 +18,8 @@ import { MemoryCommandSchema, type MemoryRefusalCode } from './memory-protocol.j
 import type { LiveHub } from './live.js';
 import { STREAM_PATH } from './live-protocol.js';
 import { SKILL_LIMITS, SKILL_SLUG, SKILL_TOOL_NAME, SkillManifestError, SkillManifestTooLargeError, type SkillRegistry } from './skills.js';
+import { handleChannelRoute } from './channel-http.js';
+import type { ChannelRuntime } from './channel-runtime.js';
 
 export type HttpOptions = {
   store: Store;
@@ -37,6 +39,8 @@ export type HttpOptions = {
   reads?: ReadsView;
   /** Serves `/api/skills*` on the PC. Without it those routes answer 503. */
   skills?: SkillRegistry;
+  /** Serves `/api/channels`. Without it those routes answer 503. */
+  channels?: ChannelRuntime;
   longPollMs?: number;
   log?: (entry: { event: 'command'; type: string; ok: boolean; code?: RefusalCode | MemoryRefusalCode }) => void;
 };
@@ -185,6 +189,12 @@ export function createHttpServer(options: HttpOptions): Server {
     }
   }
 
+  /** A read that a plain GET from another site must not reach: the page's session header is required. */
+  function requireLocalRead(req: IncomingMessage): void {
+    const token = req.headers['x-mino-csrf'];
+    if (!sameSecret(typeof token === 'string' ? token : undefined, csrfToken)) throw new HttpRefusal(403, 'Session expirée. Rechargez la page.');
+  }
+
   function requireLocalPost(req: IncomingMessage): void {
     requireLocalCaller(req);
     if (!(req.headers['content-type'] ?? '').startsWith('application/json')) throw new HttpRefusal(415, 'Format refusé.');
@@ -328,6 +338,7 @@ export function createHttpServer(options: HttpOptions): Server {
       }
       throw new HttpRefusal(404, 'Introuvable.');
     }
+    if (await handleChannelRoute({ req, res, path, runtime: options.channels, checkLocalGet: requireLocalRead, checkLocalPost: requireLocalPost, sendJson })) return;
     if (path.startsWith('/api/agents/')) {
       if (!options.agents) throw new HttpRefusal(503, 'Les missions ne sont pas disponibles.');
       if (req.method === 'POST') requireLocalPost(req);

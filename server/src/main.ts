@@ -33,6 +33,8 @@ import { WebSearchConfigError, createWebSearch, takeWebSearchConfig } from './we
 import { browserFromEnv } from './browser-sandbox.js';
 import { builtinReads } from './builtin-reads.js';
 import { createSkillRegistry, skillsForTurn } from './skills.js';
+import { ChannelConfigError } from './channel-adapter.js';
+import { createChannelRuntime, createThreadReplyHandler, takeChannelConfig } from './channel-runtime.js';
 
 const VERSION = '0.1.0';
 const startedAt = new Date().toISOString();
@@ -86,6 +88,14 @@ const webSearch = (() => {
     return takeWebSearchConfig(process.env);
   } catch (error) {
     if (error instanceof WebSearchConfigError) fail(error.message);
+    throw error;
+  }
+})();
+const channelConfig = (() => {
+  try {
+    return takeChannelConfig(process.env);
+  } catch (error) {
+    if (error instanceof ChannelConfigError) fail(error.message);
     throw error;
   }
 })();
@@ -223,6 +233,7 @@ if (deviceUrl) {
     deviceServer.listen(devicePort, process.env.MINO_DEVICE_BIND ?? '127.0.0.1', () => log({ event: 'devices-ready', url: url.origin }));
   } catch { fail('Configuration téléphone invalide. Vérifiez l’origine HTTPS, le certificat, sa clé et les dates de validité.'); }
 }
+const channels = createChannelRuntime({ config: channelConfig, log, onMessage: createThreadReplyHandler({ store, worker, log }) });
 const server = createHttpServer({
   store, worker, engine, port, root, log,
   ...(devices ? { devices } : {}),
@@ -232,6 +243,7 @@ const server = createHttpServer({
   live,
   skills,
   reads: { mcp: mcpServers !== null, webSearch: webSearch !== null, browser: browser !== null, composio: providerKey !== null },
+  channels,
   csrfToken: randomBytes(32).toString('hex'),
 });
 
@@ -264,6 +276,7 @@ server.listen(port, '127.0.0.1', () => {
   void mcp?.start().then(servers => { for (const server of servers) log({ event: 'mcp', ...server }); });
   if (webSearch) log({ event: 'web-search', provider: webSearch.provider });
   if (browser) void browser.status().then(status => log({ event: 'browser', state: status.state }));
+  void channels.start();
   tickRoutines();
   routineClock = setInterval(tickRoutines, ROUTINE_LIMITS.tickSeconds * 1000);
   if (ingress && eventConfig) {
@@ -284,6 +297,7 @@ async function shutdown(): Promise<void> {
   server.close();
   deviceServer?.closeAllConnections();
   deviceServer?.close();
+  await channels.stop();
   await Promise.all([worker.close(), agentWorker.close(), desk.close(), memoryDesk?.close()]);
   await mcp?.close();
   await browser?.close();

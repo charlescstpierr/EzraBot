@@ -44,6 +44,10 @@ import {
   STREAM_PATH,
   type ReplyPartial,
 } from "../server/src/live-protocol";
+import {
+  ChannelsReplySchema,
+  type ChannelStatus,
+} from "../server/src/channel-protocol";
 import type { CommandRunner, MissionResponse } from "./port";
 
 async function getJson(url: string, signal?: AbortSignal): Promise<unknown> {
@@ -359,6 +363,41 @@ export async function fetchDiagnostics(
   );
   if (!parsed.success) throw Error("Réponse inattendue du service.");
   return parsed.data;
+}
+/** Telegram and Slack status. No token or full identifier ever reaches the page. */
+export async function fetchChannels(
+  signal?: AbortSignal,
+): Promise<ChannelStatus[]> {
+  return channelsFetch("/api/channels", undefined, signal);
+}
+export const setChannelRunning = (
+  kind: ChannelStatus["kind"],
+  running: boolean,
+) => channelsFetch(`/api/channels/${kind}/${running ? "start" : "stop"}`, {});
+async function channelsFetch(
+  url: string,
+  body?: object,
+  signal?: AbortSignal,
+): Promise<ChannelStatus[]> {
+  const response = await fetch(url, {
+    signal,
+    cache: "no-store",
+    headers: {
+      "x-mino-csrf": csrfToken(),
+      ...(body === undefined ? {} : { "content-type": "application/json" }),
+    },
+    ...(body === undefined
+      ? {}
+      : { method: "POST", body: JSON.stringify(body) }),
+  });
+  const data: unknown = await response.json().catch(() => null);
+  const parsed = ChannelsReplySchema.safeParse(data);
+  if (parsed.success) return parsed.data.channels;
+  throw Error(
+    isRecord(data) && typeof data.message === "string"
+      ? data.message
+      : `Service indisponible (${response.status}).`,
+  );
 }
 const isAppCode = (code: unknown): code is RefusalCode =>
   typeof code === "string" && Object.hasOwn(appCodes, code);
