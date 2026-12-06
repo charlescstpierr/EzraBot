@@ -101,7 +101,7 @@ export type ConnectionView = z.infer<typeof ConnectionViewSchema>;
 
 export const GrantViewSchema = z.strictObject({
   id: z.string(), botId: z.string(), toolkit: z.string(), accountId: z.string(), accountAlias: z.string(),
-  toolSlug: z.string(), version: z.string(), description: z.string(), grantedAt: z.string(),
+  toolSlug: z.string(), version: z.string(), schemaSha256: z.string(), description: z.string(), grantedAt: z.string(),
 });
 export type GrantView = z.infer<typeof GrantViewSchema>;
 
@@ -141,6 +141,8 @@ export const ToolProposalViewSchema = z.strictObject({
   id: z.string(),
   botId: z.string(),
   threadBotId: z.string(),
+  /** The conversation the request was written in: the id of one of `threadBotId`'s threads. */
+  threadId: z.string(),
   workId: z.string(),
   /** The bot message of the turn that proposed the action. */
   messageId: z.string(),
@@ -149,6 +151,7 @@ export const ToolProposalViewSchema = z.strictObject({
   accountAlias: z.string(),
   toolSlug: z.string(),
   version: z.string(),
+  schemaSha256: z.string(),
   arguments: z.record(z.string(), z.unknown()),
   fingerprint: z.string(),
   state: z.enum(['open', 'approved', 'refused', 'stale']),

@@ -1,14 +1,14 @@
 import { randomUUID } from 'node:crypto';
 import { MCP_READ } from './admission.js';
 import type { SourceKind } from './admission-protocol.js';
-import { AUDIT_PAGE, RuleCreateSchema, RuleRevokeSchema, classifyToolAction, type PolicyReply } from './approval-policy.js';
+import { AUDIT_PAGE, RuleCreateSchema, RuleRevokeSchema, WhatIfSchema, classifyToolAction, type PolicyReply } from './approval-policy.js';
 import type { BuiltinRead, BuiltinRun } from './builtin-reads.js';
 import { ProviderError, type Provider, type ProviderErrorCategory } from './composio.js';
 import type { ToolCall, ToolReply, TurnTools } from './engine.js';
 import { externalData, type McpHub, type McpTool } from './mcp-client.js';
 import type { AttemptClaim } from './missions.js';
 import type { Claim, Store } from './store.js';
-import { assessTool, summarize, type AccountReading, type LiveFacts, type Pin, type RuleOutcome, type SendResult } from './tool-ledger.js';
+import { assessTool, summarize, type AccountReading, type LiveFacts, type Pin, type RuleFailure, type RuleOutcome, type SendResult, type WhatIfOutcome } from './tool-ledger.js';
 import {
   AvailableQuerySchema,
   ConnectionLinkSchema,
@@ -82,7 +82,7 @@ type ReadSource = { kind: SourceKind; id: string };
 
 const failure = (code: ToolRefusalCode, message: string): DeskResponse => ({ status: STATUS[code] ?? 409, body: { ok: false, code, message } });
 
-const RULE_STATUS: Record<Extract<RuleOutcome, { ok: false }>['code'], number> = { invalid_command: 400, not_found: 404, invalid_transition: 409 };
+const RULE_STATUS: Record<RuleFailure['code'], number> = { invalid_command: 400, not_found: 404, invalid_transition: 409, approval_mismatch: 409 };
 const ruleReply = (outcome: RuleOutcome): DeskResponse => outcome.ok
   ? { status: 200, body: { ok: true, kind: 'rule', rule: outcome.rule } }
   : { status: RULE_STATUS[outcome.code], body: outcome };
@@ -218,7 +218,7 @@ export function createActionDesk(options: {
     return readLive(port, accountId, target.toolkit, only);
   }
 
-  /** Rules and the audit log: PC routes that never call the provider. */
+  /** Rules, their what-if and the audit log: PC routes that never call the provider. */
   function policy(request: DeskRequest): DeskResponse | null {
     const { method, route: path } = request;
     if (method === 'GET' && path === 'rules') return { status: 200, body: { ok: true, kind: 'rules', rules: ledger.listRules() } };
@@ -233,6 +233,13 @@ export function createActionDesk(options: {
         : { ok: false, code: 'invalid_command', message: 'Cette règle est incomplète ou invalide. Choisissez un service, une lecture et une portée.' };
       log({ event: 'tools', action: 'rule.create', ok: outcome.ok, ...(outcome.ok ? {} : { code: outcome.code }) });
       return ruleReply(outcome);
+    }
+    if (method === 'POST' && path === 'rules/what-if') {
+      const parsed = WhatIfSchema.safeParse(request.body);
+      const outcome: WhatIfOutcome = parsed.success ? ledger.whatIf(parsed.data)
+        : { ok: false, code: 'invalid_command', message: 'Cette simulation est incomplète ou invalide. Choisissez une proposition, son empreinte et un mode.' };
+      log({ event: 'tools', action: 'rule.what-if', ok: outcome.ok, ...(outcome.ok ? { code: outcome.whatIf.decision } : { code: outcome.code }) });
+      return outcome.ok ? { status: 200, body: { ok: true, kind: 'what-if', whatIf: outcome.whatIf } } : { status: RULE_STATUS[outcome.code], body: outcome };
     }
     if (method === 'POST' && path === 'rules/revoke') {
       const parsed = RuleRevokeSchema.safeParse(request.body);
@@ -384,11 +391,11 @@ export function createActionDesk(options: {
    * An MCP read takes one admission permit of its own before anything is sent, and leaves one audit row, written before the call leaves.
    * A permit never used is released; one used is settled, or stays unknown when no trustworthy answer came back.
    */
-  async function readMcp(claim: Claim, tool: McpTool, call: ToolCall, signal: AbortSignal | undefined, hub: Pick<McpHub, 'call'>): Promise<ToolReply> {
+  async function readMcp(source: ReadSource, tool: McpTool, call: ToolCall, signal: AbortSignal | undefined, hub: Pick<McpHub, 'call'>): Promise<ToolReply> {
     const audit = (decision: 'approved_rule' | 'blocked_policy', actionClass: McpTool['actionClass'], reason: string) =>
-      ledger.recordMcpAudit({ serverId: tool.serverId, toolName: tool.toolName, decision, actionClass, reason });
+      ledger.recordMcpAudit({ serverId: tool.serverId, toolName: tool.toolName, decision, actionClass, reason, sourceKind: source.kind });
     const target = { kind: 'service', id: `mcp_${randomUUID()}`, revision: tool.schemaSha256 } as const;
-    const reserved = store.admission.reserve({ capability: MCP_READ, source: { kind: 'human', id: claim.workId }, target });
+    const reserved = store.admission.reserve({ capability: MCP_READ, source, target });
     if (!reserved.ok) {
       audit('blocked_policy', tool.actionClass, reserved.message);
       return { success: false, text: `Lecture refusée : ${reserved.message}` };
@@ -413,7 +420,8 @@ export function createActionDesk(options: {
    * Arguments the read refuses, a URL that is not public included, send nothing and reserve nothing.
    */
   async function readBuiltin(source: ReadSource, read: BuiltinRead, call: ToolCall, signal: AbortSignal | undefined): Promise<ToolReply> {
-    const audit = (decision: 'approved_rule' | 'blocked_policy', reason: string) => ledger.recordBuiltinAudit({ toolkit: read.toolkit, toolName: read.spec.name, decision, reason });
+    const audit = (decision: 'approved_rule' | 'blocked_policy', reason: string) =>
+      ledger.recordBuiltinAudit({ toolkit: read.toolkit, toolName: read.spec.name, decision, reason, sourceKind: source.kind });
     const prepared = read.prepare(call.arguments);
     if (!prepared.ok) {
       audit('blocked_policy', prepared.reason);
@@ -454,7 +462,7 @@ export function createActionDesk(options: {
   function callBuiltin(source: ReadSource, read: BuiltinRead, call: ToolCall, signal: AbortSignal | undefined, takeRead: () => boolean): Promise<ToolReply> | ToolReply {
     if (stopping) return { success: false, text: 'Lecture refusée : Mino s’arrête.' };
     if (!takeRead()) {
-      ledger.recordBuiltinAudit({ toolkit: read.toolkit, toolName: read.spec.name, decision: 'blocked_policy', reason: capped.text });
+      ledger.recordBuiltinAudit({ toolkit: read.toolkit, toolName: read.spec.name, decision: 'blocked_policy', reason: capped.text, sourceKind: source.kind });
       return capped;
     }
     return readBuiltin(source, read, call, signal);
@@ -467,8 +475,11 @@ export function createActionDesk(options: {
   function turnTools(claim: Claim): TurnTools | undefined {
     if (claim.lane !== 'chat' || claim.purpose.kind !== 'request') return undefined;
     const services = new Set(claim.toolGrants.map(grant => grant.toolSlug));
-    // Only the reads the context announced. An event's text is untrusted data: its turn gets none.
-    const announced = new Set(ledger.fromEvent(claim.workId) ? [] : claim.readTools.filter(name => !services.has(name)));
+    // Only the reads the context announced. An event's text is untrusted data: its turn gets none, and so does a request whose origin cannot be read.
+    const origin = ledger.originOf(claim.workId);
+    const announced = new Set(origin === null || origin === 'event' ? [] : claim.readTools.filter(name => !services.has(name)));
+    // Each read is accounted and audited under the origin of its request: a routine's read is the routine's, not the person's.
+    const source: ReadSource = { kind: origin ?? 'event', id: claim.workId };
     const reads = options.mcp ? options.mcp.tools().filter(tool => announced.has(tool.name)) : [];
     const natives = [...builtins.values()].filter(read => announced.has(read.spec.name));
     if (!services.size && !reads.length && !natives.length) return undefined;
@@ -482,15 +493,15 @@ export function createActionDesk(options: {
       ],
       call: async (call, signal) => {
         const native = natives.find(read => read.spec.name === call.tool);
-        if (native) return callBuiltin({ kind: 'human', id: claim.workId }, native, call, signal, takeRead);
+        if (native) return callBuiltin(source, native, call, signal, takeRead);
         const mcpTool = mcpTools.get(call.tool);
         if (mcpTool && options.mcp) {
           if (stopping) return { success: false, text: 'Lecture refusée : Mino s’arrête.' };
           if (!takeRead()) {
-            ledger.recordMcpAudit({ serverId: mcpTool.serverId, toolName: mcpTool.toolName, decision: 'blocked_policy', actionClass: mcpTool.actionClass, reason: capped.text });
+            ledger.recordMcpAudit({ serverId: mcpTool.serverId, toolName: mcpTool.toolName, decision: 'blocked_policy', actionClass: mcpTool.actionClass, reason: capped.text, sourceKind: source.kind });
             return capped;
           }
-          return readMcp(claim, mcpTool, call, signal, options.mcp);
+          return readMcp(source, mcpTool, call, signal, options.mcp);
         }
         if (provider && !stopping && ledger.inlineRule(claim, call)) return takeRead() ? readByRule(claim, call, provider) : capped;
         return ledger.propose(claim, call);

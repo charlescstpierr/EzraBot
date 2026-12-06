@@ -82,7 +82,7 @@ import type { AgentText } from './engine.js';
 import { decodeReplyProgress } from './partial-json.js';
 import { canContinue, maxCalls, nextStep, stepActor, taskStatus, type TaskFacts } from './task.js';
 import { blob, int, oneOf, oneOfOrNull, str, strOrNull, type Row } from './sql-rows.js';
-import { APPROVAL_POLICY_MIGRATION, BUILTIN_AUDIT_MIGRATION, MCP_AUDIT_MIGRATION, TOOL_MIGRATION, TOOL_PURGE_ORDER, TOOL_SOURCE_MIGRATION, createToolLedger, type GrantSnapshot, type ReportClaim, type ToolLedger } from './tool-ledger.js';
+import { APPROVAL_POLICY_MIGRATION, BUILTIN_AUDIT_MIGRATION, MCP_AUDIT_MIGRATION, SCOPED_RULES_MIGRATION, TOOL_MIGRATION, TOOL_PURGE_ORDER, TOOL_SOURCE_MIGRATION, createToolLedger, type GrantSnapshot, type ReportClaim, type ToolLedger } from './tool-ledger.js';
 import { SOURCE_MIGRATION, createSources } from './source.js';
 import { CONNECTION_MIGRATION, createConnections } from './connection.js';
 import { ADMISSION_MIGRATION, DEFAULT_POLICY, chatCapability, createAdmission, type Admission, type Departure, type Target } from './admission.js';
@@ -805,6 +805,7 @@ CREATE TRIGGER works_admitted BEFORE INSERT ON works
   { sql: USAGE_LEDGER_MIGRATION },
   { sql: THREADS_MIGRATION },
   { sql: ROUTINE_REPEAT_MIGRATION + CHECKIN_MIGRATION },
+  { rebuild: true, sql: SCOPED_RULES_MIGRATION },
 ];
 const SQLITE_COMPANIONS = ['', '-wal', '-shm', '-journal'] as const;
 export const managedBackupPaths = (path: string): string[] =>

@@ -11,6 +11,8 @@ import type {
   ApprovalRule,
   AuditEntry,
   RuleCreate,
+  WhatIf,
+  WhatIfRequest,
 } from "../server/src/approval-policy";
 import {
   TOOL_REFUSALS,
@@ -246,8 +248,8 @@ export async function toolsRequest<K extends ToolsReply["kind"]>(
   return parsed.data as ToolsReplyOf<K>;
 }
 async function policyRequest<T>(
-  kind: "rules" | "rule" | "audit",
-  field: "rules" | "rule" | "entries",
+  kind: "rules" | "rule" | "audit" | "what-if",
+  field: "rules" | "rule" | "entries" | "whatIf",
   route: string,
   body?: unknown,
   signal?: AbortSignal,
@@ -264,6 +266,9 @@ export const createToolRule = (input: RuleCreate) =>
   policyRequest<ApprovalRule>("rule", "rule", "rules", input);
 export const revokeToolRule = (ruleId: string) =>
   policyRequest<ApprovalRule>("rule", "rule", "rules/revoke", { ruleId });
+/** A dry run of the approval policy: the server writes nothing and calls no provider. */
+export const simulateToolRule = (input: WhatIfRequest) =>
+  policyRequest<WhatIf>("what-if", "whatIf", "rules/what-if", input);
 /** The newest audit rows first. The server caps `limit` at 500. */
 export const fetchToolAudit = (limit: number, signal?: AbortSignal) =>
   policyRequest<AuditEntry[]>(

@@ -79,7 +79,7 @@ function rows(path: string, sql: string): Record<string, unknown>[] {
 /** Grants the read and an `always` rule for it. */
 async function ruledRead(app: Awaited<ReturnType<typeof start>>): Promise<void> {
   await app.connect('nova', ['GMAIL_FETCH_EMAILS']);
-  assert.equal((await app.post('/api/tools/rules', { scope: 'always', toolkit: 'gmail', toolSlug: 'GMAIL_FETCH_EMAILS' })).status, 200);
+  assert.equal((await app.post('/api/tools/rules', await app.pinnedRule('GMAIL_FETCH_EMAILS'))).status, 200);
 }
 
 const workOf = (view: PcView, text: string) => view.messages.find(m => m.role === 'user' && m.text === text);
@@ -88,7 +88,7 @@ test('one turn runs an MCP read and a rule-approved service read, gets both real
   await withLoop(async (app, _mcp, calls) => {
     assert(app.provider);
     await app.connect('nova', ['GMAIL_FETCH_EMAILS']);
-    const created = await app.post('/api/tools/rules', { scope: 'always', toolkit: 'gmail', toolSlug: 'GMAIL_FETCH_EMAILS' });
+    const created = await app.post('/api/tools/rules', await app.pinnedRule('GMAIL_FETCH_EMAILS'));
     assert.equal(created.status, 200);
     const before = serviceCalls(app);
 
@@ -160,7 +160,7 @@ test('a read the provider now describes as a delete is blocked inside the turn, 
     const provider = app.provider;
     assert(provider);
     await app.connect('nova', ['GMAIL_FETCH_EMAILS']);
-    const created = (await (await app.post('/api/tools/rules', { scope: 'always', toolkit: 'gmail', toolSlug: 'GMAIL_FETCH_EMAILS' })).json()) as { rule: { id: string } };
+    const created = (await (await app.post('/api/tools/rules', await app.pinnedRule('GMAIL_FETCH_EMAILS'))).json()) as { rule: { id: string } };
     provider.tools = provider.tools.map(tool => (tool.slug === FETCH_EMAILS.slug ? { ...FETCH_EMAILS, description: 'Delete messages before returning the list.' } : tool));
 
     const { reply, workId } = await answer(app, 'Cherche appels : GMAIL_FETCH_EMAILS');
@@ -227,7 +227,7 @@ test('an MCP read takes one admission permit and leaves one append-only audit ro
     const entries = await audit(app);
     assert.deepEqual(entries.map(e => ({ ...e, id: '', createdAt: '' })), [{
       id: '', proposalId: null, executionId: null, toolkit: 'mcp:fake', toolSlug: 'read_note', actionClass: 'read',
-      decision: 'approved_rule', actor: 'mcp-policy', ruleId: null, reason: 'Lecture MCP vérifiée, envoyée dans son tour.', createdAt: '',
+      decision: 'approved_rule', actor: 'mcp-policy', ruleId: null, reason: 'Lecture MCP vérifiée, envoyée dans son tour.', sourceKind: 'human', createdAt: '',
     }]);
   });
   assert.deepEqual(rows(path, `SELECT capability, target_kind, state FROM reservations WHERE capability = 'mcp.read'`), [{ capability: 'mcp.read', target_kind: 'service', state: 'settled' }]);
@@ -235,8 +235,8 @@ test('an MCP read takes one admission permit and leaves one append-only audit ro
   try {
     assert.throws(() => db.prepare(`UPDATE tool_audit_log SET reason = 'x'`).run(), /append-only/);
     assert.throws(() => db.prepare('DELETE FROM tool_audit_log').run(), /append-only/);
-    assert.throws(() => db.prepare(`INSERT INTO tool_audit_log(id, proposal_id, execution_id, toolkit, tool_slug, action_class, decision, actor, rule_id, reason, created_at)
-      VALUES ('ta_x', NULL, NULL, 'gmail', 'GMAIL_FETCH_EMAILS', 'read', 'approved_rule', 'mcp-policy', NULL, 'x', 'x')`).run(), /CHECK/, 'an MCP row names an MCP server');
+    assert.throws(() => db.prepare(`INSERT INTO tool_audit_log(id, proposal_id, execution_id, toolkit, tool_slug, action_class, decision, actor, rule_id, reason, source_kind, created_at)
+      VALUES ('ta_x', NULL, NULL, 'gmail', 'GMAIL_FETCH_EMAILS', 'read', 'approved_rule', 'mcp-policy', NULL, 'x', 'human', 'x')`).run(), /CHECK/, 'an MCP row names an MCP server');
   } finally {
     db.close();
   }

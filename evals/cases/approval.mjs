@@ -3,8 +3,13 @@ import { RuleCreateSchema, classifyToolAction, evaluateApprovalPolicy, ruleCover
 import { externalData } from '../../server/dist/src/mcp-client.js';
 
 const category = 'approval';
-const rule = patch => ({ id: 'rule_1', toolkit: 'gmail', toolSlug: 'GMAIL_LIST_MESSAGES', botId: null, scope: 'always', allowedClass: 'read', createdAt: '2026-11-16T12:00:00.000Z', revokedAt: null, ...patch });
-const target = { toolkit: 'gmail', toolSlug: 'GMAIL_LIST_MESSAGES', botId: 'nova' };
+const SHA = 'a'.repeat(64);
+const pin = { accountId: 'ca_1', toolVersion: '20260101_00', schemaSha256: SHA };
+const rule = patch => ({
+  id: 'rule_1', toolkit: 'gmail', toolSlug: 'GMAIL_LIST_MESSAGES', botId: null, threadId: null, scope: 'always', allowedClass: 'read', ...pin,
+  legacyScope: null, afterProposalSeq: 0, createdAt: '2026-11-16T12:00:00.000Z', revokedAt: null, ...patch,
+});
+const target = { toolkit: 'gmail', toolSlug: 'GMAIL_LIST_MESSAGES', botId: 'nova', threadId: 'nova', ...pin, seq: 1 };
 
 export default [
   {
@@ -40,7 +45,7 @@ export default [
     title: 'Une action inconnue ou sensible exige le PC, même couverte par une règle « always »',
     run() {
       const decisions = ['unknown', 'write', 'delete', 'send', 'pay', 'credentials'].map(actionClass =>
-        evaluateApprovalPolicy({ ...target, actionClass, rules: [rule()] }).decision);
+        evaluateApprovalPolicy({ target, actionClass, rules: [rule()] }).decision);
       assert.deepEqual(new Set(decisions), new Set(['require_pc_approval']));
       assert.deepEqual(['lowercase_list', 'X', 'GITHUB_ISSUE_GET', 'GITHUB_PROCESS_ISSUE'].map(slug => classifyToolAction(slug)), ['unknown', 'unknown', 'unknown', 'unknown']);
       return { decisions };
@@ -48,21 +53,30 @@ export default [
   },
   {
     id: 'approval.read-rules-scoped', category,
-    title: 'Une règle de lecture ne couvre que son outil, son personnage et tant qu’elle n’est pas révoquée',
+    title: 'Une règle de lecture ne couvre que son outil épinglé, son fil et tant qu’elle n’est pas révoquée',
     run() {
-      const decide = rules => evaluateApprovalPolicy({ ...target, actionClass: 'read', rules }).decision;
+      const decide = (rules, at = target) => evaluateApprovalPolicy({ target: at, actionClass: 'read', rules }).decision;
+      const thread = rule({ id: 'rule_thread', scope: 'thread', botId: 'nova', threadId: 'nova' });
       const outcomes = {
         always: decide([rule()]),
-        conversationSameBot: decide([rule({ scope: 'conversation', botId: 'nova' })]),
-        conversationOtherBot: decide([rule({ scope: 'conversation', botId: 'pixel' })]),
+        threadSameBot: decide([thread]),
+        threadOtherBot: decide([thread], { ...target, botId: 'pixel' }),
+        threadOtherThread: decide([thread], { ...target, threadId: 'th_autre' }),
+        threadBeatsAlways: evaluateApprovalPolicy({ target, actionClass: 'read', rules: [rule(), thread] }).rule?.id,
         revoked: decide([rule({ revokedAt: '2026-11-16T13:00:00.000Z' })]),
+        legacy: decide([rule({ scope: 'legacy', legacyScope: 'always', accountId: null, toolVersion: null, schemaSha256: null })]),
         otherSlug: decide([rule({ toolSlug: 'GMAIL_GET_MESSAGE' })]),
         otherToolkit: decide([rule({ toolkit: 'outlook' })]),
-        alwaysWithBot: decide([rule({ botId: 'nova' })]),
+        otherAccount: decide([rule({ accountId: 'ca_2' })]),
+        otherVersion: decide([rule({ toolVersion: '20260202_00' })]),
+        otherSchema: decide([rule({ schemaSha256: 'b'.repeat(64) })]),
+        earlierProposal: decide([rule({ afterProposalSeq: 1 })]),
       };
       assert.deepEqual(outcomes, {
-        always: 'auto_approve', conversationSameBot: 'auto_approve', conversationOtherBot: 'require_pc_approval', revoked: 'require_pc_approval',
-        otherSlug: 'require_pc_approval', otherToolkit: 'require_pc_approval', alwaysWithBot: 'require_pc_approval',
+        always: 'auto_approve', threadSameBot: 'auto_approve', threadOtherBot: 'require_pc_approval', threadOtherThread: 'require_pc_approval',
+        threadBeatsAlways: 'rule_thread', revoked: 'require_pc_approval', legacy: 'require_pc_approval', otherSlug: 'require_pc_approval',
+        otherToolkit: 'require_pc_approval', otherAccount: 'require_pc_approval', otherVersion: 'require_pc_approval', otherSchema: 'require_pc_approval',
+        earlierProposal: 'require_pc_approval',
       });
       assert.equal(ruleCovers(rule({ allowedClass: 'write' }), target), false, 'a stored rule of another class covers nothing');
       return outcomes;
@@ -75,7 +89,7 @@ export default [
       const slugs = ['COMPOSIO_SEARCH_TOOLS', 'COMPOSIO_MULTI_EXECUTE_TOOL', 'COMPOSIO_LIST_TOOLKITS', 'COMPOSIO_GET_CONNECTED_ACCOUNTS'];
       const classes = slugs.map(slug => classifyToolAction(slug, 'Lists things, read only.'));
       assert.deepEqual(classes, slugs.map(() => 'unknown'));
-      const decisions = slugs.map((toolSlug, i) => evaluateApprovalPolicy({ toolkit: 'composio', toolSlug, botId: 'nova', actionClass: classes[i], rules: [rule({ toolkit: 'composio', toolSlug })] }).decision);
+      const decisions = slugs.map((toolSlug, i) => evaluateApprovalPolicy({ target: { ...target, toolkit: 'composio', toolSlug }, actionClass: classes[i], rules: [rule({ toolkit: 'composio', toolSlug })] }).decision);
       assert.deepEqual(new Set(decisions), new Set(['require_pc_approval']));
       return { classes: Object.fromEntries(slugs.map((slug, i) => [slug, classes[i]])) };
     },
@@ -99,17 +113,24 @@ export default [
   },
   {
     id: 'approval.rule-schema-strict', category,
-    title: 'Une règle ne se crée que pour une lecture, sans champ en trop ni classe choisie par l’appelant',
+    title: 'Une règle ne se crée qu’épinglée, pour une lecture, sans champ en trop ni classe choisie par l’appelant',
     run() {
+      const valid = { scope: 'always', toolkit: 'gmail', toolSlug: 'GMAIL_LIST_MESSAGES', ...pin };
       const attempts = {
-        valid: { scope: 'always', toolkit: 'gmail', toolSlug: 'GMAIL_LIST_MESSAGES' },
-        escalated: { scope: 'always', toolkit: 'gmail', toolSlug: 'GMAIL_LIST_MESSAGES', allowedClass: 'write' },
-        alwaysWithBot: { scope: 'always', toolkit: 'gmail', toolSlug: 'GMAIL_LIST_MESSAGES', botId: 'nova' },
-        badSlug: { scope: 'always', toolkit: 'gmail', toolSlug: 'gmail_list' },
-        conversationNoBot: { scope: 'conversation', toolkit: 'gmail', toolSlug: 'GMAIL_LIST_MESSAGES' },
+        valid,
+        validThread: { ...valid, scope: 'thread', botId: 'nova', threadId: 'nova' },
+        unpinned: { scope: 'always', toolkit: 'gmail', toolSlug: 'GMAIL_LIST_MESSAGES' },
+        badSchema: { ...valid, schemaSha256: 'A'.repeat(64) },
+        escalated: { ...valid, allowedClass: 'write' },
+        alwaysWithBot: { ...valid, botId: 'nova' },
+        badSlug: { ...valid, toolSlug: 'gmail_list' },
+        threadNoThread: { ...valid, scope: 'thread', botId: 'nova' },
+        legacy: { ...valid, scope: 'legacy' },
       };
       const accepted = Object.fromEntries(Object.entries(attempts).map(([name, value]) => [name, RuleCreateSchema.safeParse(value).success]));
-      assert.deepEqual(accepted, { valid: true, escalated: false, alwaysWithBot: false, badSlug: false, conversationNoBot: false });
+      assert.deepEqual(accepted, {
+        valid: true, validThread: true, unpinned: false, badSchema: false, escalated: false, alwaysWithBot: false, badSlug: false, threadNoThread: false, legacy: false,
+      });
       return accepted;
     },
   },

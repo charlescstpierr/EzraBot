@@ -8,6 +8,7 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
 import type { AdmissionPolicy } from '../../src/admission-protocol.js';
+import type { RuleCreate } from '../../src/approval-policy.js';
 import { loadMascots } from '../../src/domain.js';
 import { createCodexEngine } from '../../src/engine.js';
 import { createHttpServer } from '../../src/http.js';
@@ -93,6 +94,13 @@ export async function start(options: Options = {}) {
     assert(found);
     return found;
   };
+  /** A rule pinned to the active grant of `toolSlug`: for every bot, or for `botId` in `threadId`, its main thread by default. */
+  const pinnedRule = async (toolSlug: string, botId?: string, threadId?: string): Promise<RuleCreate> => {
+    const grant = Object.values((await view()).tools.grants).flat().find(g => g.toolSlug === toolSlug && (botId === undefined || g.botId === botId));
+    assert(grant, `an active grant of ${toolSlug}`);
+    const pin = { toolkit: grant.toolkit, toolSlug, accountId: grant.accountId, toolVersion: grant.version, schemaSha256: grant.schemaSha256 };
+    return botId === undefined ? { scope: 'always', ...pin } : { scope: 'thread', ...pin, botId, threadId: threadId ?? botId };
+  };
   const approve = (target: ToolProposalView, requestId = rid()) => command({ type: 'tools.approve', requestId, proposalId: target.id, fingerprint: target.fingerprint });
   const stop = async () => {
     server.closeAllConnections();
@@ -102,7 +110,7 @@ export async function start(options: Options = {}) {
     store.recoverInterrupted();
     store.close();
   };
-  return { base, path, store, provider, desk, worker, logs, post, read, view, until, tools, command, say, connect, proposal, approve, stop };
+  return { base, path, store, provider, desk, worker, logs, post, read, view, until, tools, command, say, connect, proposal, pinnedRule, approve, stop };
 }
 
 export const find = (view: PcView, id: string) => {
