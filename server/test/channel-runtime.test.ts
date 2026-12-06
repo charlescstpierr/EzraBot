@@ -206,6 +206,11 @@ test('la configuration se lit dans l’environnement et la liste vide garde le c
   assert.deepEqual(parseChannelAllowlist('chat:-1001, user:42 43 user:42'), { chatIds: ['-1001'], userIds: ['42', '43'] });
   assert.deepEqual(parseChannelAllowlist(undefined), { chatIds: [], userIds: [] });
   assert.throws(() => parseChannelAllowlist('user:<script>'), ChannelConfigError);
+  // A malformed entry must never count as an identifier: it would bypass the empty-allowlist refusal.
+  for (const entry of ['chat:', 'user:', 'channel:C123', 'chat:a:b', ':42', 'chat::1']) {
+    assert.throws(() => parseChannelAllowlist(entry), ChannelConfigError, entry);
+  }
+  assert.throws(() => takeChannelConfig({ EZRABOT_TELEGRAM_TOKEN: TG_TOKEN, EZRABOT_TELEGRAM_ALLOWLIST: 'chat:' }), ChannelConfigError);
   assert.throws(() => takeChannelConfig({ EZRABOT_SLACK_APP_TOKEN: APP_TOKEN }), ChannelConfigError);
   assert.deepEqual(takeChannelConfig({}), { telegram: null, slack: null, allowInsecureLoopbackForTest: false });
 
@@ -275,6 +280,64 @@ test('ChannelOutboxGuard : une issue unknown ne déclenche jamais un second envo
   assert.equal(tg.sends().length, 1, 'la clé incertaine reste bloquée');
   await runtime.stop();
   await tg.close();
+});
+
+test('un démarrage demandé pendant l’arrêt attend la fin de l’arrêt et laisse le canal en marche', async () => {
+  const tg = await fakeTelegram();
+  const runtime = createChannelRuntime({ config: config({ telegram: telegram(tg.url).telegram }), onMessage: () => {}, ...FAST });
+  await runtime.start();
+  await until(() => tg.calls.length > 0, 'premier sondage');
+  const [stopped, started] = await Promise.all([runtime.stopChannel('telegram'), runtime.startChannel('telegram')]);
+  assert.equal(stopped.running, false);
+  assert.equal(started.running, true);
+  await new Promise((r) => setTimeout(r, 80));
+  assert.equal(runtime.status()[0]?.running, true, 'le canal reste en marche après l’arrêt précédent');
+  await runtime.stop();
+  await tg.close();
+});
+
+test('stop() pendant start() ne laisse aucun canal en marche, et plus rien ne redémarre', async () => {
+  const tg = await fakeTelegram();
+  const slack = await fakeSlack(() => {});
+  const runtime = createChannelRuntime({
+    config: config({
+      telegram: telegram(tg.url).telegram,
+      slack: takeChannelConfig({ EZRABOT_SLACK_APP_TOKEN: APP_TOKEN, EZRABOT_SLACK_BOT_TOKEN: BOT_TOKEN, EZRABOT_SLACK_ALLOWLIST: SLACK_USER, EZRABOT_SLACK_API_BASE: slack.api }).slack,
+    }),
+    onMessage: () => {},
+    ...FAST,
+  });
+  const starting = runtime.start();
+  await runtime.stop();
+  await starting;
+  assert.deepEqual(runtime.status().map((s) => s.running), [false, false]);
+  assert.equal((await runtime.startChannel('slack')).running, false);
+  const calls = tg.calls.length + slack.authorizations.length;
+  await new Promise((r) => setTimeout(r, 80));
+  assert.deepEqual(runtime.status().map((s) => s.running), [false, false]);
+  assert.equal(tg.calls.length + slack.authorizations.length, calls, 'aucune connexion après stop()');
+  await tg.close();
+  await slack.close();
+});
+
+test('une clé de réponse reste sous la limite d’idempotence, même pour un identifiant Slack très long', async () => {
+  const longId = `Ev${'x'.repeat(198)}`;
+  const slack = await fakeSlack((send) => send({ ...slackEvent(3, SLACK_USER, 'long'), payload: { ...slackEvent(3, SLACK_USER, 'long').payload, event_id: longId } }));
+  const results: ChannelSendResult[] = [];
+  const runtime = createChannelRuntime({
+    config: config({ slack: takeChannelConfig({ EZRABOT_SLACK_APP_TOKEN: APP_TOKEN, EZRABOT_SLACK_BOT_TOKEN: BOT_TOKEN, EZRABOT_SLACK_ALLOWLIST: SLACK_USER, EZRABOT_SLACK_API_BASE: slack.api }).slack }),
+    onMessage: async (message, send) => {
+      assert.equal(message.updateId, longId);
+      results.push(await send('réponse'));
+    },
+    ...FAST,
+  });
+  await runtime.start();
+  await until(() => results.length === 1, 'réponse longue');
+  assert.equal(results[0]?.ok, true);
+  assert.equal(slack.posts.length, 1);
+  await runtime.stop();
+  await slack.close();
 });
 
 test('Slack : Socket Mode livre un message autorisé, acquitte tout et répond dans le fil', async () => {

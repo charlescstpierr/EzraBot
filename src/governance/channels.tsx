@@ -56,7 +56,7 @@ export function Channels() {
         </p>
       )}
       {!channels ? (
-        <p className="ez-gov-empty">Lecture des canaux…</p>
+        !error && <p className="ez-gov-empty">Lecture des canaux…</p>
       ) : (
         <div className="ez-gov-grid">
           {channels.map((channel) => (
@@ -82,8 +82,8 @@ export function Channels() {
               </p>
               {channel.maskedAllowlist.length > 0 && (
                 <ul className="ez-gov-list" aria-label="Liste autorisée">
-                  {channel.maskedAllowlist.map((id) => (
-                    <li key={id}>
+                  {channel.maskedAllowlist.map((id, index) => (
+                    <li key={`${id}-${index}`}>
                       <code>{id}</code>
                     </li>
                   ))}

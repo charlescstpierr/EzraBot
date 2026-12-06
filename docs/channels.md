@@ -21,7 +21,7 @@ Les canaux se configurent seulement par variables d'environnement. Aucun jeton n
 | `EZRABOT_TELEGRAM_API_BASE`, `EZRABOT_SLACK_API_BASE` | Tests seulement. Base d'API locale. |
 | `EZRABOT_CHANNELS_INSECURE_LOOPBACK_FOR_TEST=1` | Tests seulement. Autorise HTTP et `ws://` sur une adresse IP de bouclage. |
 
-Une liste autorisée contient des entrées `chat:<id>` et `user:<id>`, séparées par des virgules ou des espaces. Une entrée sans préfixe est un utilisateur. Exemple : `EZRABOT_TELEGRAM_ALLOWLIST="user:123456789 chat:-1001234567890"`.
+Une liste autorisée contient des entrées `chat:<id>` et `user:<id>`, séparées par des virgules ou des espaces. Une entrée sans préfixe est un utilisateur. Une entrée avec `:` qui n'est pas exactement `chat:<id>` ou `user:<id>` (`chat:`, `channel:C123`) arrête le serveur au lancement. Exemple : `EZRABOT_TELEGRAM_ALLOWLIST="user:123456789 chat:-1001234567890"`.
 
 **Fermé par défaut.** Un canal avec un jeton et une liste vide reste arrêté, à l'état `disabled`, avec la raison « Liste autorisée vide ». Il n'ouvre aucune connexion. Un jeton mal formé donne aussi `disabled`, avec une raison qui ne cite jamais le jeton. Slack avec un seul de ses deux jetons arrête le serveur au lancement.
 
@@ -31,6 +31,8 @@ Une liste autorisée contient des entrées `chat:<id>` et `user:<id>`, séparée
 2. Le message entre dans la première conversation du personnage actif, comme une demande de chat ordinaire, avec le préfixe `[Telegram · nom]` ou `[Slack]`. L'identité de commande dérive du reçu `(adapter, accountId, updateId)` : un message rejoué tombe sur la même commande.
 3. La boucle n'attend pas la réponse. Quand le travail se termine, la réponse repart une fois par `ChannelOutboxGuard`, avec la clé `reply:<updateId>`. Telegram répond au message d'origine. Slack répond dans son fil.
 4. Une commande rejouée ne reçoit jamais de nouvelle réponse. Une clé `unknown` reste bloquée pour toute la durée du serveur, même après un arrêt et un redémarrage du canal.
+
+Les démarrages et arrêts d'un même canal s'exécutent l'un après l'autre, dans l'ordre des appels. Après l'arrêt du serveur, aucun canal ne redémarre.
 
 Un message de canal ne peut lancer que ce qu'une demande de chat lance déjà. Toute approbation reste sur le PC.
 

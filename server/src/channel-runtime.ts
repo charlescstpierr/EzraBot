@@ -45,10 +45,12 @@ export function parseChannelAllowlist(raw: string | undefined): ChannelAllowlist
   const chatIds: string[] = [];
   const userIds: string[] = [];
   for (const entry of (raw ?? '').split(/[\s,]+/).filter(Boolean)) {
-    const match = /^(chat|user):(.+)$/.exec(entry);
+    // Neither Telegram nor Slack identifiers contain `:`. An entry with one must be exactly `chat:<id>` or `user:<id>`.
+    const match = /^(chat|user):([^:]+)$/.exec(entry);
+    if (!match && entry.includes(':')) throw new ChannelConfigError('Une entrée de la liste autorisée doit être chat:<id>, user:<id> ou un identifiant seul.');
     const list = match?.[1] === 'chat' ? chatIds : userIds;
     const value = match ? match[2] ?? '' : entry;
-    if (!/^[@A-Za-z0-9_.:-]{1,128}$/.test(value)) throw new ChannelConfigError('Une entrée de la liste autorisée contient des caractères refusés.');
+    if (!/^[@A-Za-z0-9_.-]{1,128}$/.test(value)) throw new ChannelConfigError('Une entrée de la liste autorisée contient des caractères refusés.');
     if (!list.includes(value)) list.push(value);
   }
   return { chatIds, userIds };
@@ -95,6 +97,8 @@ type Slot = {
   refused: string | null;
   /** Outlives restarts of the channel, so a key that ended `unknown` stays blocked until the server stops. */
   outbox: Map<string, ChannelOutboxEntry>;
+  /** Start and stop of one channel run one after the other, in call order. */
+  chain: Promise<unknown>;
 };
 
 export type ChannelRuntimeOptions = {
@@ -122,10 +126,19 @@ export type ChannelRuntime = {
  */
 export function createChannelRuntime(options: ChannelRuntimeOptions): ChannelRuntime {
   const slots: Record<ChannelKind, Slot> = {
-    telegram: { config: options.config.telegram, running: null, lastError: null, failed: false, refused: null, outbox: new Map() },
-    slack: { config: options.config.slack, running: null, lastError: null, failed: false, refused: null, outbox: new Map() },
+    telegram: { config: options.config.telegram, running: null, lastError: null, failed: false, refused: null, outbox: new Map(), chain: Promise.resolve() },
+    slack: { config: options.config.slack, running: null, lastError: null, failed: false, refused: null, outbox: new Map(), chain: Promise.resolve() },
   };
   const pending = new Set<Promise<void>>();
+  /** Set by `stop()`: from then on no channel starts again. */
+  let closing = false;
+
+  function serial<T>(kind: ChannelKind, step: () => Promise<T>): Promise<T> {
+    const slot = slots[kind];
+    const next = slot.chain.then(step);
+    slot.chain = next.catch(() => undefined);
+    return next;
+  }
 
   const disabledReason = (slot: Slot): string | null => {
     if (!slot.config) return 'Aucun jeton configuré.';
@@ -164,7 +177,8 @@ export function createChannelRuntime(options: ChannelRuntimeOptions): ChannelRun
       // The adapter filters already; a second check keeps the runtime fail-closed whatever the adapter does.
       if (message.adapter !== adapter.kind || !isAllowedChannelSender(allowlist, message)) return;
       const target = { chatId: message.chatId, threadKey: message.threadKey, replyToMessageId: message.messageId };
-      const reply: ChannelReply = (text) => guard.send(target, text, `reply:${message.updateId}`, signal);
+      const key = message.updateId.length <= 180 ? message.updateId : createHash('sha256').update(message.updateId).digest('hex');
+      const reply: ChannelReply = (text) => guard.send(target, text, `reply:${key}`, signal);
       // The loop never waits for a reply: a slow turn must not block polling or the Slack acknowledgements.
       const work = Promise.resolve()
         .then(() => options.onMessage(message, reply, signal))
@@ -214,9 +228,9 @@ export function createChannelRuntime(options: ChannelRuntimeOptions): ChannelRun
     return running;
   }
 
-  async function startChannel(kind: ChannelKind): Promise<ChannelStatus> {
+  async function startNow(kind: ChannelKind): Promise<ChannelStatus> {
     const slot = slots[kind];
-    if (slot.running || !slot.config || disabledReason(slot)) return statusOf(kind);
+    if (closing || slot.running || !slot.config || disabledReason(slot)) return statusOf(kind);
     slot.failed = false;
     slot.lastError = null;
     try {
@@ -230,7 +244,7 @@ export function createChannelRuntime(options: ChannelRuntimeOptions): ChannelRun
     return statusOf(kind);
   }
 
-  async function stopChannel(kind: ChannelKind): Promise<ChannelStatus> {
+  async function stopNow(kind: ChannelKind): Promise<ChannelStatus> {
     const running = slots[kind].running;
     if (running) {
       running.controller.abort();
@@ -240,12 +254,16 @@ export function createChannelRuntime(options: ChannelRuntimeOptions): ChannelRun
     return statusOf(kind);
   }
 
+  const startChannel = (kind: ChannelKind) => serial(kind, () => startNow(kind));
+  const stopChannel = (kind: ChannelKind) => serial(kind, () => stopNow(kind));
+
   return {
     async start() {
-      for (const kind of CHANNEL_KINDS) if (slots[kind].config) await startChannel(kind);
+      await Promise.all(CHANNEL_KINDS.map(startChannel));
       return CHANNEL_KINDS.map(statusOf);
     },
     async stop() {
+      closing = true;
       await Promise.all(CHANNEL_KINDS.map(stopChannel));
       await Promise.allSettled([...pending]);
     },
