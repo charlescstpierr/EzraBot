@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { loadMascots } from '../src/domain.js';
-import { SKILLS_RULE, SKILL_LIMITS, SkillManifestError, SkillManifestTooLargeError, createSkillRegistry, formatApprovedSkillsForContext, parseSkill, type ApprovedSkill } from '../src/skills.js';
+import { SKILLS_RULE, SKILL_LIMITS, SkillManifestError, SkillManifestTooLargeError, createSkillRegistry, formatApprovedSkillsForContext, parseSkill, skillsForTurn, type ApprovedSkill } from '../src/skills.js';
 import { openStore, type Store } from '../src/store.js';
 
 const SKILL = `---
@@ -143,7 +143,7 @@ test('a skills folder that is a link loads nothing and cannot be approved into',
   writeFileSync(join(outside, 'revue', 'SKILL.md'), SKILL);
   symlinkSync(outside, s.registry.dir);
   assert.equal(s.registry.approveSkill('revue', { actor: 'Charles', allowedTools: [] }).ok, false);
-  assert.deepEqual(s.registry.loadApprovedSkills(), { active: [], refused: [] });
+  assert.deepEqual(s.registry.loadApprovedSkills(), { active: [], refused: [], manifest: 'ok' });
 });
 
 test('a corrupt manifest loads nothing and is never overwritten; the manifest is replaced whole, with no temporary file left', () => {
@@ -316,4 +316,37 @@ test('regression: an approved skill reaches the next chat turn, and leaves it as
   } finally {
     store.close();
   }
+});
+
+test('a skill named constructor is a draft with no approval, never an Object.prototype entry', () => {
+  const s = space();
+  assert(s.registry.createDraft('constructor', SKILL).ok);
+  const listed = s.registry.listSkills().find(skill => skill.slug === 'constructor');
+  assert.deepEqual([listed?.status, listed?.approval], ['draft', null]);
+  const review = s.registry.reviewSkill('constructor');
+  assert.deepEqual([review.status, review.approval], ['draft', null]);
+  const revoke = s.registry.revokeSkill('constructor', { actor: 'Charles', reason: 'non' });
+  assert.equal(revoke.ok, false, 'a draft has nothing to revoke');
+
+  assert(s.registry.approveSkill('constructor', { actor: 'Charles', allowedTools: [] }).ok);
+  assert.deepEqual(s.registry.loadApprovedSkills().active.map(skill => skill.slug), ['constructor']);
+  assert(s.registry.revokeSkill('constructor', { actor: 'Charles', reason: 'fin' }).ok);
+  assert.equal(statusOf(s.registry, 'constructor'), 'revoked');
+});
+
+test('a corrupt manifest gives a turn with no skill and logs it as unreadable, and so does a disk error', () => {
+  const s = space();
+  s.put('revue', SKILL);
+  assert(s.registry.approveSkill('revue', { actor: 'Charles', allowedTools: [] }).ok);
+  const logged: Record<string, unknown>[] = [];
+  assert.notEqual(skillsForTurn(s.registry, entry => logged.push(entry)), '');
+  assert.equal(logged.length, 0, 'a good manifest logs nothing');
+
+  writeFileSync(join(s.registry.dir, 'manifest.json'), '{ not json');
+  assert.equal(skillsForTurn(s.registry, entry => logged.push(entry)), '');
+  assert.deepEqual([logged.length, logged[0]], [1, { event: 'skills', state: 'unreadable' }]);
+
+  const broken = { ...s.registry, loadApprovedSkills: () => { throw Object.assign(new Error('EIO'), { code: 'EIO' }); } };
+  assert.equal(skillsForTurn(broken, entry => logged.push(entry)), '');
+  assert.deepEqual([logged.length, logged[1]], [2, { event: 'skills', state: 'unreadable' }]);
 });

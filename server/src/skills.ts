@@ -153,11 +153,17 @@ export class SkillManifestTooLargeError extends Error {
 export type SkillStatus = 'draft' | 'approved' | 'tampered' | 'revoked' | 'invalid' | 'missing';
 export type ApprovedSkill = { slug: string; name: string; description: string; version: string; sha256: string; allowedTools: string[]; approvedAt: string; approvedBy: string; body: string };
 export type SkillState = { slug: string; status: SkillStatus; reason: string | null; approval: SkillApproval | null };
-export type SkillLoad = { active: ApprovedSkill[]; refused: SkillState[] };
+/** `unreadable`: the manifest exists but is not exactly a manifest, so nothing is active. */
+export type SkillLoad = { active: ApprovedSkill[]; refused: SkillState[]; manifest: 'ok' | 'unreadable' };
 export type SkillCommand = { ok: true; approval: SkillApproval } | { ok: false; reason: string };
 /** `text` is the whole file the SHA-256 covers; both are null when the file does not parse. */
 export type SkillReview = SkillState & { skill: ParsedSkill | null; text: string | null };
 export type SkillDraft = { ok: true; skill: ParsedSkill } | { ok: false; reason: string };
+
+/** Own entries only: the slug `constructor` must never read `Object.prototype.constructor`. */
+function ownEntry(skills: Manifest['skills'], slug: string): SkillApproval | null {
+  return Object.hasOwn(skills, slug) ? skills[slug] ?? null : null;
+}
 
 type Read = { ok: true; bytes: Buffer } | { ok: false; status: 'invalid' | 'missing'; reason: string };
 
@@ -315,7 +321,7 @@ export function createSkillRegistry(options: { dataDir: string; now?: () => stri
 
   function states(manifest: Manifest): SkillReview[] {
     const slugs = [...new Set([...folders(), ...Object.keys(manifest.skills)])].sort();
-    return slugs.map(slug => stateOf(slug, manifest.skills[slug] ?? null));
+    return slugs.map(slug => stateOf(slug, ownEntry(manifest.skills, slug)));
   }
   const bare = ({ slug, status, reason, approval }: SkillState): SkillState => ({ slug, status, reason, approval });
 
@@ -325,7 +331,7 @@ export function createSkillRegistry(options: { dataDir: string; now?: () => stri
       return states(readManifest()).map(bare);
     },
     reviewSkill(slug) {
-      return stateOf(slug, SKILL_SLUG.test(slug) ? readManifest().skills[slug] ?? null : null);
+      return stateOf(slug, SKILL_SLUG.test(slug) ? ownEntry(readManifest().skills, slug) : null);
     },
     createDraft(slug, text) {
       if (!SKILL_SLUG.test(slug)) return { ok: false, reason: 'Nom de dossier invalide : minuscules, chiffres et tirets, 63 au plus.' };
@@ -334,7 +340,7 @@ export function createSkillRegistry(options: { dataDir: string; now?: () => stri
       if (!parsed.ok) return parsed;
       const base = root(true);
       if (!base) return { ok: false, reason: 'Le dossier skills/ n’est pas un vrai dossier.' };
-      const current = readManifest().skills[slug];
+      const current = ownEntry(readManifest().skills, slug);
       if (current && current.revokedAt === null) return { ok: false, reason: 'Une compétence approuvée porte ce nom. Révoquez-la d’abord.' };
       const folder = join(base, slug);
       try {
@@ -385,7 +391,7 @@ export function createSkillRegistry(options: { dataDir: string; now?: () => stri
       if (!who.success) return { ok: false, reason: 'Indiquez qui révoque (1 à 80 caractères).' };
       if (!SKILL_SLUG.test(slug)) return { ok: false, reason: 'Nom de compétence invalide.' };
       const manifest = readManifest();
-      const current = manifest.skills[slug];
+      const current = ownEntry(manifest.skills, slug);
       if (!current) return { ok: false, reason: 'Cette compétence n’a jamais été approuvée.' };
       if (current.revokedAt !== null) return { ok: true, approval: current };
       const approval: SkillApproval = { ...current, revokedAt: now(), revokedBy: who.data, revokeReason: input.reason.trim().slice(0, 300) || null };
@@ -398,7 +404,7 @@ export function createSkillRegistry(options: { dataDir: string; now?: () => stri
         manifest = readManifest();
       } catch (error) {
         if (!(error instanceof SkillManifestError)) throw error;
-        return { active: [], refused: folders().map(slug => ({ slug, status: 'invalid' as const, reason: error.message, approval: null })) };
+        return { active: [], refused: folders().map(slug => ({ slug, status: 'invalid' as const, reason: error.message, approval: null })), manifest: 'unreadable' };
       }
       const active: ApprovedSkill[] = [];
       const refused: SkillState[] = [];
@@ -413,7 +419,7 @@ export function createSkillRegistry(options: { dataDir: string; now?: () => stri
           allowedTools: approval.allowedTools, approvedAt: approval.approvedAt, approvedBy: approval.approvedBy, body: skill.body,
         });
       }
-      return { active, refused };
+      return { active, refused, manifest: 'ok' };
     },
   };
 }
@@ -432,6 +438,18 @@ function utf8Prefix(text: string, bytes: number): string {
 }
 
 const omittedNote = (count: number): string => `${count} compétence(s) approuvée(s) omise(s) faute de place.`;
+
+/** The block for one chat turn. A bad manifest or a disk error gives no skill and one log line, never a failed turn. */
+export function skillsForTurn(registry: SkillRegistry, log: (entry: Record<string, unknown>) => void): string {
+  try {
+    const load = registry.loadApprovedSkills();
+    if (load.manifest === 'unreadable') log({ event: 'skills', state: 'unreadable' });
+    return formatApprovedSkillsForContext(load.active);
+  } catch {
+    log({ event: 'skills', state: 'unreadable' });
+    return '';
+  }
+}
 
 /**
  * The approved skills as one turn receives them: the rule first, then one JSON line per skill. The whole text,

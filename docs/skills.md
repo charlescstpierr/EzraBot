@@ -80,7 +80,7 @@ const block = formatApprovedSkillsForContext(active);
 - Le bloc entre dans `baseInstructions`, juste après les consignes de la personne pour le personnage.
 - Un travail documentaire, un compte rendu d'action, un tour déclenché par un événement et un bilan ne reçoivent aucune compétence.
 - Le bloc fait partie du texte haché du tour. `CONTEXT_POLICY_VERSION` ne change pas : un tour sans compétence garde le même texte et la même empreinte.
-- Une erreur de lecture du disque donne un tour sans compétence, jamais un tour en échec. Le serveur écrit `{"event":"skills","state":"unreadable"}` dans son journal.
+- Un `manifest.json` illisible ou une erreur de lecture du disque donne un tour sans compétence, jamais un tour en échec. Le serveur écrit `{"event":"skills","state":"unreadable"}` dans son journal à chaque tour concerné (`skillsForTurn` dans `skills.ts`).
 
 ## Gouvernance
 

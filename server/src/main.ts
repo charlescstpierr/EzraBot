@@ -32,7 +32,7 @@ import { McpConfigError, createMcpHub, takeMcpConfig } from './mcp-client.js';
 import { WebSearchConfigError, createWebSearch, takeWebSearchConfig } from './web-search.js';
 import { browserFromEnv } from './browser-sandbox.js';
 import { builtinReads } from './builtin-reads.js';
-import { createSkillRegistry, formatApprovedSkillsForContext } from './skills.js';
+import { createSkillRegistry, skillsForTurn } from './skills.js';
 
 const VERSION = '0.1.0';
 const startedAt = new Date().toISOString();
@@ -131,22 +131,13 @@ const policy = (() => {
 })();
 
 const skills = createSkillRegistry({ dataDir });
-/** Read again for each chat request, so a revoked or changed skill is gone from the next turn. A failed read gives no skill, never a failed turn. */
-function approvedSkills(): string {
-  try {
-    return formatApprovedSkillsForContext(skills.loadApprovedSkills().active);
-  } catch {
-    log({ event: 'skills', state: 'unreadable' });
-    return '';
-  }
-}
 
 function open(): Store {
   try {
     return openStore({ path: join(dataDir, 'mino.sqlite'), mascots: loadMascots(join(root, 'assets/mascots.json')), missionContext: () => buildMissionChatContext(missions),
       missions: () => missionOrigins(missions),
       serviceTools: providerKey !== null, policy, chatCapacity,
-      engines: { default: chatEngine, configured: chatKinds, tools: chatKinds.filter(kind => kind !== 'claude') }, readTools: () => desk.readTools(), skills: approvedSkills, ...(honcho ? { memory: { workspacePrefix: honcho.workspacePrefix } } : {}),
+      engines: { default: chatEngine, configured: chatKinds, tools: chatKinds.filter(kind => kind !== 'claude') }, readTools: () => desk.readTools(), skills: () => skillsForTurn(skills, log), ...(honcho ? { memory: { workspacePrefix: honcho.workspacePrefix } } : {}),
       ...(eventConfig ? { events: { transport: eventConfig.transport } } : {}) });
   } catch (error) {
     if (error instanceof StoreLockedError) fail(error.message);

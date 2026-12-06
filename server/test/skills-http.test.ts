@@ -131,3 +131,16 @@ test('regression: approval refuses a changed file, a link, traversal and extra k
     await app.stop();
   }
 });
+
+test('regression: a draft named constructor reads as a draft with no approval through the PC routes', async () => {
+  const app = await start();
+  try {
+    assert.equal((await app.post('/api/skills/drafts', { slug: 'constructor', text: SKILL })).status, 200);
+    const listed = (await app.get('/api/skills')).body.skills.find((s: { slug: string }) => s.slug === 'constructor');
+    assert.deepEqual([listed?.status, listed?.approval], ['draft', null]);
+    const review = await app.get('/api/skills/constructor');
+    assert.deepEqual([review.status, review.body.skill.status, review.body.skill.approval], [200, 'draft', null]);
+  } finally {
+    await app.stop();
+  }
+});
