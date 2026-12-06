@@ -107,10 +107,17 @@ export function BrowserSessionPanel({
   const stream = useRef<AbortController | null>(null);
   const errorSink = useRef(onError);
   const controllerId = useRef(crypto.randomUUID()).current;
+  /** The live lease. Written with the state but at once, so a queued input or a late reply reads the truth. */
   const heldRef = useRef<Held | null>(null);
+  /** Moves on each session switch and on unmount, so a takeover reply that comes back late knows it lost its viewer. */
+  const viewToken = useRef(0);
   const inputs = useRef<Promise<void>>(Promise.resolve());
   const list = sessions ?? fetched;
-  heldRef.current = held;
+
+  const hold = useCallback((next: Held | null) => {
+    heldRef.current = next;
+    setHeld(next);
+  }, []);
 
   useEffect(() => {
     errorSink.current = onError;
@@ -144,18 +151,22 @@ export function BrowserSessionPanel({
     [baseUrl, csrfToken],
   );
 
+  const releaseLease = useCallback(
+    (sessionId: string, leaseId: string) =>
+      void call("POST", `${PATH}/${encodeURIComponent(sessionId)}/release`, {
+        leaseId,
+      }).catch(() => {}),
+    [call],
+  );
+
   /** Gives the lease back without waiting. The server also ends it when this panel's stream closes. */
   const letGo = useCallback(() => {
+    viewToken.current += 1;
     const current = heldRef.current;
     if (!current) return;
-    heldRef.current = null;
-    setHeld(null);
-    void call(
-      "POST",
-      `${PATH}/${encodeURIComponent(current.sessionId)}/release`,
-      { leaseId: current.lease.leaseId },
-    ).catch(() => {});
-  }, [call]);
+    hold(null);
+    releaseLease(current.sessionId, current.lease.leaseId);
+  }, [hold, releaseLease]);
 
   useEffect(() => letGo, [letGo]);
 
@@ -293,19 +304,24 @@ export function BrowserSessionPanel({
 
   const takeOver = (id: string) =>
     run(async () => {
+      const token = viewToken.current;
       const reply = await call(
         "POST",
         `${PATH}/${encodeURIComponent(id)}/takeover`,
         { controllerId },
       );
+      if (token !== viewToken.current) {
+        if (reply.ok && reply.lease) releaseLease(id, reply.lease.leaseId);
+        return;
+      }
       if (!reply.ok) return report(reply.error);
-      if (reply.lease) setHeld({ sessionId: id, lease: reply.lease });
+      if (reply.lease) hold({ sessionId: id, lease: reply.lease });
       if (reply.session) setLive(reply.session);
     });
 
   const giveBack = (id: string, lease: BrowserSessionLease) =>
     run(async () => {
-      setHeld(null);
+      hold(null);
       const reply = await call(
         "POST",
         `${PATH}/${encodeURIComponent(id)}/release`,
@@ -331,13 +347,17 @@ export function BrowserSessionPanel({
       mode === "closed" ||
       generation > held.lease.generation
     )
-      setHeld(null);
-  }, [generation, held, mode, selectedId]);
+      hold(null);
+  }, [generation, held, hold, mode, selectedId]);
 
   const send = (input: PageInput) => {
     if (!selectedId || !lease) return;
     const id = selectedId;
+    const holds = () =>
+      heldRef.current?.sessionId === id &&
+      heldRef.current.lease.leaseId === lease.leaseId;
     inputs.current = inputs.current.then(async () => {
+      if (!holds()) return;
       try {
         const reply = await call(
           "POST",
@@ -349,8 +369,9 @@ export function BrowserSessionPanel({
           },
         );
         if (reply.ok) return;
+        if (!holds()) return;
         if (reply.code === "stale_lease" || reply.code === "observe_only")
-          setHeld(null);
+          hold(null);
         report(reply.error);
       } catch {
         report("Le serveur ne répond pas.");

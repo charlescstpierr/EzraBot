@@ -3,6 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { createServer, type IncomingMessage, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { PassThrough } from 'node:stream';
 import { after, test } from 'node:test';
 import type { Lookup } from '../src/browser-sandbox.js';
 import {
@@ -11,11 +12,13 @@ import {
 } from '../src/browser-session.js';
 import { createBrowserSessionHttpHandler } from '../src/browser-session-http.js';
 import type { BrowserSessionReply } from '../src/browser-session-protocol.js';
+import type { Podman, PodmanChannel, PodmanResult } from '../src/sandbox.js';
 
 const CSRF = 'csrf-test-token';
 const PUBLIC: Lookup = async () => [{ address: '93.184.215.14', family: 4 }];
 const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 const code = (result: SessionResult<unknown>) => result.ok ? 'ok' : result.code;
+const tick = (ms = 5) => new Promise(resolve => setTimeout(resolve, ms));
 const settled = <T>(promise: Promise<T>, ms = 30) => Promise.race([promise.then(() => true), new Promise<boolean>(resolve => setTimeout(() => resolve(false), ms))]);
 
 async function until(check: () => boolean, ms = 5_000) {
@@ -48,12 +51,13 @@ function fakeDriver(options: { hold?: Promise<void>; clickTimesOut?: boolean } =
       };
       return { ok: true, value: page };
     },
-    pause: async name => { calls.push(`pause ${name}`); return true; },
-    unpause: async name => { calls.push(`unpause ${name}`); return true; },
+    pause: async name => { calls.push(`pause ${name}`); frozen.now = true; return true; },
+    unpause: async name => { calls.push(`unpause ${name}`); frozen.now = false; return true; },
     sweep: async () => 'dead',
   };
+  const frozen = { now: false };
   const count = (prefix: string) => calls.filter(call => call.startsWith(prefix)).length;
-  return { driver, calls, count, inputs: () => calls.filter(call => call.startsWith('input ')) };
+  return { driver, calls, count, frozen, inputs: () => calls.filter(call => call.startsWith('input ')) };
 }
 
 async function opened(registry: BrowserSessionRegistry, id = 's1', url = 'https://example.com/') {
@@ -390,5 +394,156 @@ test('a real Chromium session: observation refuses a click, the lease drives rea
     assert.deepEqual(labeled(), [], 'DELETE removed the container');
   } finally {
     await http.close();
+  }
+});
+
+test('a takeover that lands while Podman freezes the session thaws it first: the lease never comes with a frozen container', async () => {
+  for (const thaws of [true, false]) {
+    const fake = fakeDriver();
+    const registry = registryOver(fake);
+    await opened(registry);
+    let release = () => {};
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const { pause, unpause } = fake.driver;
+    let freezing = false;
+    fake.driver.pause = async name => { freezing = true; await gate; return pause(name); };
+    fake.driver.unpause = async name => { await unpause(name); if (thaws) return true; fake.frozen.now = true; return false; };
+    const suspending = registry.suspend('s1');
+    await until(() => freezing);
+    const taking = registry.requestTakeover('s1', { controllerId: 'alice' });
+    assert.equal(registry.info('s1')?.mode, 'pausing_agent');
+    release();
+    const [suspended, lease] = await Promise.all([suspending, taking]);
+    assert.equal(code(suspended), thaws ? 'busy' : 'failed', 'the suspend gives way to the takeover');
+    if (thaws) {
+      assert.ok(lease.ok, JSON.stringify(lease));
+      assert.equal(fake.frozen.now, false, 'the container is thawed when the lease is granted');
+      assert.equal(registry.info('s1')?.mode, 'control');
+      assert.equal(code(await registry.dispatchInput('s1', { kind: 'text', text: 'x' }, lease.value)), 'ok');
+    } else {
+      assert.equal(code(lease), 'failed', 'no lease while Podman cannot thaw the container');
+      assert.equal(registry.info('s1')?.mode, 'paused', 'the registry says what the container is');
+      assert.equal(code(await registry.dispatchInput('s1', { kind: 'text', text: 'x' })), 'observe_only');
+    }
+  }
+});
+
+test('navigate under human control is refused before the DNS lookup, and a takeover during the lookup refuses it after', async () => {
+  let lookups = 0;
+  let answer = () => {};
+  let slow = false;
+  const lookup: Lookup = async (...args) => {
+    lookups += 1;
+    if (slow) await new Promise<void>(resolve => { answer = resolve; });
+    return PUBLIC(...args);
+  };
+  const fake = fakeDriver();
+  const registry = registryOver(fake, { lookup });
+  await opened(registry);
+  const before = lookups;
+  slow = true;
+
+  const lease = await registry.requestTakeover('s1', { controllerId: 'alice' });
+  assert.ok(lease.ok);
+  const navigating = registry.navigate('s1', 'https://example.com/b');
+  assert.equal(await settled(navigating), true, 'the refusal never waits for DNS');
+  assert.equal(code(await navigating), 'human_control');
+  assert.equal(lookups, before, 'no DNS lookup under human control');
+  assert.ok((await registry.releaseTakeover('s1', { reason: 'release', leaseId: lease.value.leaseId })).ok);
+
+  const stale = registry.navigate('s1', 'https://example.com/c');
+  await until(() => lookups === before + 1);
+  const again = await registry.requestTakeover('s1', { controllerId: 'bob' });
+  assert.ok(again.ok);
+  assert.ok((await registry.releaseTakeover('s1', { reason: 'release', leaseId: again.value.leaseId })).ok);
+  assert.equal(registry.info('s1')?.mode, 'observing');
+  answer();
+  assert.equal(code(await stale), 'human_control', 'a navigate that started before the takeover never runs after it');
+  assert.deepEqual(fake.calls.filter(call => call.startsWith('navigate')), ['navigate https://example.com/'], 'only the open navigated');
+});
+
+/** A Podman whose Chromium answers every DevTools call, except that `held` replies wait for `answer()`. */
+function slowCdpPodman(held: string) {
+  const seen: { method: string; params?: Record<string, unknown> }[] = [];
+  let answer = () => {};
+  const podman: Podman = async (args, options = {}) => {
+    if (args[0] !== 'run') return { exitCode: 0, stdout: '', stderr: '' };
+    return new Promise<PodmanResult>(resolve => {
+      const send = new PassThrough();
+      const receive = new PassThrough();
+      const reply = (message: Record<string, unknown>) => { if (!receive.writableEnded) receive.write(`${JSON.stringify(message)}\0`); };
+      let buffered = '';
+      send.on('data', (chunk: Buffer) => {
+        buffered += chunk.toString('utf8');
+        for (let end = buffered.indexOf('\0'); end >= 0; end = buffered.indexOf('\0')) {
+          const { id, method, params, sessionId } = JSON.parse(buffered.slice(0, end)) as { id: number; method: string; params?: Record<string, unknown>; sessionId?: string };
+          buffered = buffered.slice(end + 1);
+          seen.push({ method, ...(params ? { params } : {}) });
+          if (method === 'Target.createTarget') reply({ id, result: { targetId: 't1' } });
+          else if (method === 'Target.attachToTarget') reply({ id, result: { sessionId: 's1' } });
+          else if (method === 'Page.navigate') reply({ id, sessionId, result: { frameId: 't1' } });
+          else if (method === 'Page.createIsolatedWorld') reply({ id, sessionId, result: { executionContextId: 1 } });
+          else if (method === 'Runtime.evaluate') reply({ id, sessionId, result: { result: { value: { x: 10, y: 10 } } } });
+          else if (method === 'Browser.close') { reply({ id, result: {} }); receive.end(); resolve({ exitCode: 0, stdout: '', stderr: '' }); }
+          else if (`${method} ${(params?.type as string) ?? ''}`.trim() === held) answer = () => reply({ id, sessionId, result: {} });
+          else reply({ id, sessionId, result: {} });
+        }
+      });
+      options.kill?.addEventListener('abort', () => resolve({ exitCode: null, stdout: '', stderr: '' }), { once: true });
+      options.channel?.({ send, receive } satisfies PodmanChannel);
+    });
+  };
+  return { podman, seen, answer: () => answer() };
+}
+
+test('an agent click or typing that times out sends no later DevTools event once a person holds the session', async () => {
+  for (const action of ['click', 'type'] as const) {
+    const fake = slowCdpPodman('Input.dispatchMouseEvent mousePressed');
+    const registry = createBrowserSessionRegistry({
+      driver: podmanSessionDriver({ image: 'localhost/chromium:test', instanceId: 'unit', podman: fake.podman, actionTimeoutMs: 50, stopGraceMs: 50 }),
+      allowDataUrlsForTest: true,
+    });
+    assert.ok((await registry.open('s1', 'data:text/html,x')).ok);
+    const result = action === 'click' ? await registry.click('s1', { x: 10, y: 10 }) : await registry.type('s1', { selector: '#field', text: 'agent' });
+    assert.equal(code(result), 'timeout');
+    const lease = await registry.requestTakeover('s1', { controllerId: 'alice' });
+    assert.ok(lease.ok, 'the person gets the session while mousePressed is still unanswered');
+    fake.answer();
+    await tick(50);
+    const after = fake.seen.map(({ method, params }) => `${method} ${(params?.type as string) ?? ''}`.trim());
+    assert.equal(after.filter(step => step === 'Input.dispatchMouseEvent mousePressed').length, 1);
+    assert.deepEqual(after.filter(step => step === 'Input.dispatchMouseEvent mouseReleased' || step === 'Input.insertText'), [], `${action}: nothing follows the late reply`);
+    await registry.closeAll();
+  }
+});
+
+test('a real Chromium session: a takeover during a Podman freeze leaves the container running and the lease drives the page', { skip }, async () => {
+  const freezeId = `${instanceId}-freeze`;
+  const real = podmanSessionDriver({ image: IMAGE, instanceId: freezeId, stopGraceMs: 2_000, actionTimeoutMs: 5_000 });
+  let freezing = false;
+  const registry = createBrowserSessionRegistry({
+    driver: { ...real, pause: name => { freezing = true; return real.pause(name); } },
+    allowDataUrlsForTest: true,
+  });
+  try {
+    const opened = await registry.open('live-freeze', PAGE);
+    assert.ok(opened.ok, JSON.stringify(opened));
+    const name = opened.value.containerName;
+    const suspending = registry.suspend('live-freeze');
+    await until(() => freezing);
+    const taking = registry.requestTakeover('live-freeze', { controllerId: 'human-1' });
+    const [suspended, lease] = await Promise.all([suspending, taking]);
+    const state = podman('inspect', '--format', '{{.State.Status}}', name).stdout.trim();
+    console.log(`freeze vs takeover: suspend=${code(suspended)} takeover=${code(lease)} mode=${registry.info('live-freeze')?.mode} podman=${state}`);
+    assert.equal(code(suspended), 'busy');
+    assert.ok(lease.ok, JSON.stringify(lease));
+    assert.equal(registry.info('live-freeze')?.mode, 'control');
+    assert.equal(state, 'running', 'Podman reports the container running, never paused, once the lease is granted');
+    assert.equal(code(await registry.dispatchInput('live-freeze', { kind: 'mouse', x: 200, y: 100, type: 'click' }, lease.value)), 'ok');
+    const released = await registry.releaseTakeover('live-freeze', { reason: 'release', leaseId: lease.value.leaseId });
+    assert.ok(released.ok && /clics=1/.test(released.value.snapshot?.text ?? ''), JSON.stringify(released.ok && released.value.snapshot));
+  } finally {
+    await registry.closeAll();
+    assert.equal(podman('ps', '-a', '--filter', `label=${BROWSER_SESSION_LABEL}=${freezeId}`, '--format', '{{.Names}}').stdout.trim(), '');
   }
 });
