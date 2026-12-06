@@ -1,4 +1,10 @@
 import { test, expect } from "@playwright/test";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { LIMITS } from "../server/src/protocol";
+import { png } from "../server/test/fixtures/documents";
+import { FOLDER_LIMITS, pickFolder } from "../src/chat/files";
 
 test("le texte saisi pendant un envoi accepté reste un brouillon", async ({
   page,
@@ -101,4 +107,233 @@ test("une invitation choisie au curseur garde son ID après insertion de texte",
   expect(
     command.text.slice(command.mentions[0].start, command.mentions[0].end),
   ).toBe("@Nova");
+});
+
+const entry = (path: string, bytes = 10, type = "") => ({
+  name: path.split("/").pop() ?? path,
+  size: bytes,
+  type,
+  webkitRelativePath: path,
+});
+
+test("un dossier garde ses fichiers lisibles sous leur chemin relatif, sans fichiers cachés ni node_modules", () => {
+  const folder = pickFolder(
+    [
+      entry("projet/notes.md", 10, "text/markdown"),
+      entry("projet/images/photo.png", 20, "image/png"),
+      entry("projet/.git/config"),
+      entry("projet/src/.env"),
+      entry("projet/node_modules/lib/index.js", 10, "text/javascript"),
+      entry("projet/programme.exe", 10, "application/x-msdownload"),
+    ],
+    8,
+    1000,
+  );
+  expect(folder).toEqual({
+    ok: true,
+    files: [
+      { file: expect.anything(), name: "projet/notes.md" },
+      { file: expect.anything(), name: "projet/images/photo.png" },
+    ],
+    skipped: 4,
+  });
+});
+
+test("un dossier trop grand, trop profond, trop lourd ou trop long est refusé en entier", () => {
+  const many = Array.from({ length: FOLDER_LIMITS.entries + 1 }, (_, i) =>
+    entry(`projet/n${i}.md`),
+  );
+  expect(pickFolder(many, 8, 1e9)).toEqual({
+    ok: false,
+    message: expect.stringContaining(
+      `${FOLDER_LIMITS.entries} fichiers au plus`,
+    ),
+  });
+  const hidden = [
+    ...Array.from({ length: 500 }, (_, i) => entry(`projet/.git/o${i}`)),
+    entry("projet/notes.md"),
+  ];
+  expect(pickFolder(hidden, 8, 1e9)).toMatchObject({ ok: true, skipped: 500 });
+  expect(pickFolder([entry("projet/a/b/c/d/notes.md")], 8, 1e9)).toMatchObject({
+    ok: true,
+  });
+  expect(pickFolder([entry("projet/a/b/c/d/e/notes.md")], 8, 1e9)).toEqual({
+    ok: false,
+    message: expect.stringContaining("niveaux sous le dossier choisi"),
+  });
+  expect(
+    pickFolder(
+      [entry(`projet/${"n".repeat(LIMITS.attachmentNameChars)}.md`)],
+      8,
+      1e9,
+    ),
+  ).toEqual({ ok: false, message: expect.stringContaining("trop long") });
+  const three = [
+    entry("projet/a.md"),
+    entry("projet/b.md"),
+    entry("projet/c.md"),
+  ];
+  expect(pickFolder(three, 3, 30)).toMatchObject({ ok: true });
+  expect(pickFolder(three, 2, 30)).toEqual({
+    ok: false,
+    message: expect.stringContaining("Il reste 2 places"),
+  });
+  expect(pickFolder(three, 3, 29)).toEqual({
+    ok: false,
+    message: expect.stringContaining("Ce dossier pèse"),
+  });
+  expect(pickFolder([entry("projet/.git/config")], 8, 1e9)).toEqual({
+    ok: false,
+    message: expect.stringContaining("aucun fichier"),
+  });
+});
+
+test("un dossier choisi joint ses fichiers lisibles et un binaire retiré libère sa place avant l’envoi", async ({
+  page,
+}) => {
+  const root = mkdtempSync(join(tmpdir(), "ezrabot-dossier-"));
+  try {
+    const folder = join(root, "projet");
+    for (const dir of ["images", ".git", "node_modules/lib"])
+      mkdirSync(join(folder, dir), { recursive: true });
+    writeFileSync(join(folder, "notes.md"), "# Notes du dossier");
+    writeFileSync(join(folder, "images/photo.png"), png());
+    writeFileSync(join(folder, ".git/config"), "[core]");
+    writeFileSync(join(folder, "node_modules/lib/index.js"), "export {}");
+
+    await page.goto("/");
+    const input = page.getByRole("textbox", { name: "Message", exact: true });
+    await expect(input).toBeEnabled();
+    await page
+      .getByLabel("Joindre une image, un PDF ou un DOCX", { exact: true })
+      .setInputFiles({
+        name: "seule.png",
+        mimeType: "image/png",
+        buffer: png(),
+      });
+    const staged = page.getByRole("list", { name: "Fichiers joints" });
+    await expect(staged.getByRole("listitem")).toHaveAttribute(
+      "aria-busy",
+      "false",
+    );
+    const discarded = page.waitForResponse(
+      (r) =>
+        r.request().method() === "DELETE" &&
+        /\/api\/attachments\/[A-Za-z0-9_-]+$/.test(r.url()),
+    );
+    await page.getByRole("button", { name: "Retirer seule.png" }).click();
+    const response = await discarded;
+    expect(response.status()).toBe(200);
+    await expect(staged).toHaveCount(0);
+
+    await page
+      .getByLabel("Joindre un dossier", { exact: true })
+      .setInputFiles(folder);
+    await expect(
+      page.getByRole("button", { name: "Retirer projet/notes.md" }),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("button", { name: "Retirer projet/images/photo.png" }),
+    ).toBeVisible();
+    await expect(staged.getByRole("listitem")).toHaveAttribute(
+      "aria-busy",
+      "false",
+    );
+    await expect(
+      page.getByRole("button", { name: /^Retirer .*(config|index\.js)$/ }),
+    ).toHaveCount(0);
+
+    const request = page.waitForRequest(
+      (r) =>
+        r.url().endsWith("/api/commands") &&
+        r.postDataJSON()?.type === "message.say",
+    );
+    await input.fill("Voici le dossier");
+    await page.getByRole("button", { name: "Envoyer le message" }).click();
+    const command = (await request).postDataJSON();
+    expect(command.attachments).toEqual([
+      { name: "projet/notes.md", text: "# Notes du dossier" },
+    ]);
+    expect(command.files).toHaveLength(1);
+    await expect(staged).toHaveCount(0);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("supprimer un personnage efface le brouillon de son second fil, le fil choisi et ses fichiers en attente", async ({
+  page,
+}) => {
+  const name = "Fil synthétique";
+  const draft = "Brouillon privé du second fil à effacer";
+  await page.goto("/");
+  await page.getByRole("button", { name: "Personnages", exact: true }).click();
+  await page
+    .getByRole("button", { name: "Nouveau personnage", exact: true })
+    .click();
+  await page.getByLabel("Son petit nom", { exact: true }).fill(name);
+  await page.getByLabel("Son rôle", { exact: true }).fill("Données de recette");
+  await page
+    .getByRole("button", { name: "Créer le personnage", exact: true })
+    .click();
+  await page
+    .getByRole("button", { name: "Ouvrir son fil", exact: true })
+    .click();
+  await page.getByRole("button", { name: "+ Nouveau fil" }).click();
+  await expect(
+    page
+      .getByRole("navigation", { name: "Fils de conversation" })
+      .getByRole("button", { name: "Nouveau fil", exact: true }),
+  ).toHaveAttribute("aria-pressed", "true");
+  await page.getByRole("textbox", { name: "Message", exact: true }).fill(draft);
+  await page
+    .getByLabel("Joindre une image, un PDF ou un DOCX", { exact: true })
+    .setInputFiles({
+      name: "privee.png",
+      mimeType: "image/png",
+      buffer: png(),
+    });
+  await expect(
+    page.getByRole("list", { name: "Fichiers joints" }).getByRole("listitem"),
+  ).toHaveAttribute("aria-busy", "false");
+  const stored = () =>
+    page.evaluate(() =>
+      Object.entries(localStorage).map(([k, v]) => `${k}=${v}`),
+    );
+  await expect.poll(async () => (await stored()).join("\n")).toContain(draft);
+  const threadKey = (await stored())
+    .map((entry) => entry.slice(0, entry.indexOf("=")))
+    .find((key) => key.endsWith(":thread"));
+  expect(threadKey).toBeTruthy();
+
+  const discarded = page.waitForRequest(
+    (r) =>
+      r.method() === "DELETE" &&
+      /\/api\/attachments\/[A-Za-z0-9_-]+$/.test(r.url()),
+  );
+  await page.getByRole("button", { name: "Personnages", exact: true }).click();
+  await page
+    .locator(".character-tabs")
+    .getByRole("button", { name, exact: true })
+    .click();
+  await page
+    .getByRole("button", { name: "Examiner la suppression", exact: true })
+    .click();
+  await page
+    .getByLabel(`Recopier le nom « ${name} »`, { exact: true })
+    .fill(name);
+  await page
+    .getByRole("button", {
+      name: `Supprimer définitivement ${name}`,
+      exact: true,
+    })
+    .click();
+  await discarded;
+  await expect(
+    page.locator(".character-tabs").getByRole("button", { name, exact: true }),
+  ).toHaveCount(0);
+  const left = (await stored()).join("\n");
+  expect(left).not.toContain(draft);
+  expect(left).not.toContain(`${threadKey}=`);
+  expect(left).not.toContain("privee.png");
 });

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Mic, Square } from "lucide-react";
 import {
+  ATTACHMENT_LIMITS,
   CommandSchema,
   LIMITS,
   type MessageView,
@@ -17,7 +18,7 @@ import {
   rebase,
   trimForSend,
 } from "../../server/web/mentions";
-import { uid, uploadAttachment } from "../api";
+import { discardAttachment, uid, uploadAttachment } from "../api";
 import type { ReplyPartial } from "../../server/src/live-protocol";
 import { stillWriting } from "../../server/web/live-replies";
 import type { Port } from "../port";
@@ -38,8 +39,11 @@ import {
   RICH_ACCEPT,
   StagedFiles,
   isImage,
+  isText,
+  pickFolder,
   readPreview,
   richType,
+  type Picked,
 } from "./files";
 import { readStaged, updateStaged, useStaged } from "./staged";
 import "./style.css";
@@ -94,6 +98,8 @@ const BLOCKED: Record<
     "Trop d’envois attendent encore leur confirmation. Le message n’est pas parti : réessayez plus tard.",
 };
 const empty = (): PromptContent => ({ text: "", files: [], mentions: [] });
+const picked = (files: ArrayLike<File>): Picked[] =>
+  Array.from(files, (file) => ({ file, name: file.name }));
 const tooMany = `Maximum ${LIMITS.attachments} fichiers par message, fichiers texte compris. Retirez-en avant d’en ajouter.`;
 /** The thread of each work this page sent, known from the send receipt before the view lists the work. */
 const sentWorks = new Map<string, string>();
@@ -570,7 +576,7 @@ function Thread({
   const staged = useStaged(stagedKey);
   const attached = () =>
     current.current.files.length + readStaged(stagedKey).length;
-  async function addFiles(files: readonly File[]) {
+  async function addFiles(files: readonly Picked[]) {
     if (!files.length || loadingFiles.current) return;
     loadingFiles.current = true;
     setReadingFiles(true);
@@ -578,21 +584,16 @@ function Thread({
     const additions: PromptContent["files"] = [];
     try {
       if (attached() + files.length > LIMITS.attachments) throw Error(tooMany);
-      for (const file of files) {
-        const name = file.name.trim();
+      for (const { file, name: picked } of files) {
+        const name = picked.trim();
         if (
           !name ||
           name.length > LIMITS.attachmentNameChars ||
-          /[\x00-\x1f/\\]/.test(name)
+          /[\x00-\x1f\\]/.test(name) ||
+          name.split("/").some((part) => !part || part === "." || part === "..")
         )
           throw Error("Nom de fichier invalide.");
-        if (
-          !file.type.startsWith("text/") &&
-          !/\.(txt|md|markdown|csv|json|html?|css|js|ts|tsx|jsx|xml|ya?ml|log)$/i.test(
-            name,
-          )
-        )
-          throw Error("Choisissez un fichier texte.");
+        if (!isText(file)) throw Error("Choisissez un fichier texte.");
         if (file.size > LIMITS.attachmentChars * 4)
           throw Error(`${name} dépasse la taille autorisée.`);
         const value = new TextDecoder("utf-8", { fatal: true }).decode(
@@ -627,14 +628,14 @@ function Thread({
     }
   }
   /** Each file is staged on the server, which reads its bytes; a refusal names the file and keeps the draft. */
-  async function addRich(files: readonly File[]) {
+  async function addRich(files: readonly Picked[]) {
     if (!files.length) return;
     setError("");
     if (attached() + files.length > LIMITS.attachments) {
       setError(tooMany);
       return;
     }
-    const unknown = files.find((file) => !richType(file));
+    const unknown = files.find(({ file }) => !richType(file));
     if (unknown) {
       setError(
         `${unknown.name} : format refusé. Formats acceptés : PNG, JPEG, WebP, PDF et DOCX.`,
@@ -642,7 +643,7 @@ function Thread({
       return;
     }
     await Promise.all(
-      files.map(async (file) => {
+      files.map(async ({ file, name }) => {
         const mediaType = richType(file);
         if (!mediaType) return;
         const key = uid();
@@ -650,7 +651,7 @@ function Thread({
           ...all,
           {
             key,
-            name: file.name,
+            name,
             size: file.size,
             mediaType,
             preview: null,
@@ -658,12 +659,17 @@ function Thread({
           },
         ]);
         const [outcome, preview] = await Promise.all([
-          uploadAttachment(file, file.name, mediaType),
+          uploadAttachment(file, name, mediaType),
           isImage(mediaType) ? readPreview(file) : Promise.resolve(null),
         ]);
         if (!outcome.ok) {
           updateStaged(stagedKey, (all) => all.filter((s) => s.key !== key));
-          report(`${file.name} : ${outcome.message}`);
+          report(`${name} : ${outcome.message}`);
+          return;
+        }
+        // The chip was removed while its bytes travelled: free the server's place now, not in 24 hours.
+        if (!readStaged(stagedKey).some((s) => s.key === key)) {
+          void discardAttachment(outcome.file.id);
           return;
         }
         updateStaged(stagedKey, (all) =>
@@ -675,14 +681,33 @@ function Thread({
     );
   }
   /** A drop or a paste: binary formats go to the server, every other file is read as text. The limit counts both. */
-  function addAny(files: readonly File[]) {
+  function addAny(files: readonly Picked[]) {
     if (attached() + files.length > LIMITS.attachments) {
       setError(tooMany);
       return;
     }
-    const rich = files.filter((file) => richType(file));
+    const rich = files.filter(({ file }) => richType(file));
     void addRich(rich);
-    void addFiles(files.filter((file) => !rich.includes(file)));
+    void addFiles(files.filter((entry) => !rich.includes(entry)));
+  }
+  function addFolder(files: readonly File[]) {
+    if (!files.length) return;
+    const waiting = readStaged(stagedKey).reduce((sum, s) => sum + s.size, 0);
+    const folder = pickFolder(
+      files,
+      LIMITS.attachments - attached(),
+      ATTACHMENT_LIMITS.stagedBytes - waiting,
+    );
+    if (!folder.ok) {
+      setError(folder.message);
+      return;
+    }
+    addAny(folder.files);
+  }
+  function removeStaged(key: string) {
+    const removed = readStaged(stagedKey).find((s) => s.key === key);
+    updateStaged(stagedKey, (all) => all.filter((s) => s.key !== key));
+    if (removed?.file) void discardAttachment(removed.file.id);
   }
   if (!bot)
     return (
@@ -861,7 +886,7 @@ function Thread({
         onDrop={(e) => {
           if (!e.dataTransfer.files.length) return;
           e.preventDefault();
-          addAny(Array.from(e.dataTransfer.files));
+          addAny(picked(e.dataTransfer.files));
         }}
       >
         {!atBottom && (
@@ -973,9 +998,8 @@ function Thread({
         </ul>
         <StagedFiles
           files={staged}
-          remove={(key) =>
-            updateStaged(stagedKey, (all) => all.filter((s) => s.key !== key))
-          }
+          locked={pending !== null}
+          remove={removeStaged}
         />
         <div
           className={
@@ -1020,7 +1044,7 @@ function Thread({
             }}
             onSelect={(e) => setCaret(e.currentTarget.selectionStart)}
             onPaste={(e) => {
-              const files = Array.from(e.clipboardData.files);
+              const files = picked(e.clipboardData.files);
               if (!files.length) return;
               e.preventDefault();
               addAny(files);
@@ -1132,7 +1156,7 @@ function Thread({
             accept="text/*,.txt,.md,.json,.csv,.html,.css,.js,.ts,.xml,.yaml,.yml"
             disabled={readingFiles}
             onChange={(e) => {
-              void addFiles(Array.from(e.target.files ?? []));
+              void addFiles(picked(e.target.files ?? []));
               e.target.value = "";
             }}
           />
@@ -1145,7 +1169,19 @@ function Thread({
             multiple
             accept={RICH_ACCEPT}
             onChange={(e) => {
-              void addRich(Array.from(e.target.files ?? []));
+              void addRich(picked(e.target.files ?? []));
+              e.target.value = "";
+            }}
+          />
+        </label>
+        <label className="ez-chat-attachment">
+          Joindre un dossier
+          <input
+            aria-label="Joindre un dossier"
+            type="file"
+            ref={(input) => input?.setAttribute("webkitdirectory", "")}
+            onChange={(e) => {
+              addFolder(Array.from(e.target.files ?? []));
               e.target.value = "";
             }}
           />

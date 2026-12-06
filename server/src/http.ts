@@ -207,6 +207,13 @@ export function createHttpServer(options: HttpOptions): Server {
     sendJson(res, outcome.ok ? 200 : outcome.code === 'limit_reached' ? 413 : 422, outcome);
   }
 
+  function discard(req: IncomingMessage, res: ServerResponse, uploadId: string): void {
+    requireLocalCaller(req);
+    const outcome = store.discardUpload(uploadId);
+    options.log?.({ event: 'command', type: 'attachment.discard', ok: outcome.ok, ...(outcome.ok ? {} : { code: outcome.code }) });
+    sendJson(res, outcome.ok ? 200 : 409, outcome);
+  }
+
   async function command(req: IncomingMessage, res: ServerResponse): Promise<void> {
     requireLocalPost(req);
     const input = await readJson(req);
@@ -358,6 +365,8 @@ export function createHttpServer(options: HttpOptions): Server {
     }
     if (req.method === 'POST' && path === '/api/commands') return command(req, res);
     if (req.method === 'POST' && path === '/api/attachments') return upload(req, res);
+    const staged = req.method === 'DELETE' ? /^\/api\/attachments\/([A-Za-z0-9_-]{1,80})$/.exec(path) : null;
+    if (staged?.[1]) return discard(req, res, staged[1]);
     if (req.method !== 'GET') throw new HttpRefusal(405, 'Méthode refusée.');
     if (path === '/advanced') return send(res, 200, 'text/html; charset=utf-8', readFileSync(join(root, 'web/index.html'), 'utf8').replace('__MINO_CSRF__', csrfToken));
     if (path === '/') return send(res, 200, 'text/html; charset=utf-8', indexHtml);

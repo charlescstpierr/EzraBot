@@ -352,6 +352,32 @@ test('purging a deleted bot removes exactly its drafts from every writer, and a 
   assert.deepEqual(otherSpace.read(nova), prompt('Autre base de données'), 'markers of one database never block another on the same origin');
 });
 
+test('purging a deleted bot also removes the drafts of its secondary threads, and a stale tab cannot write them back', () => {
+  const local = new MemoryStorage();
+  const first = tab(local);
+  const second = tab(local);
+  const nova = { kind: 'prompt', botId: 'nova' } as const;
+  const novaThread = { kind: 'prompt', botId: 'nova::t-side' } as const;
+  const novella = { kind: 'prompt', botId: 'novella::t-side' } as const;
+  first.useSpace('space-a');
+  second.useSpace('space-a');
+  first.write(nova, prompt('PRIVATE_MAIN'));
+  first.write(novaThread, prompt('PRIVATE_THREAD'));
+  second.write(novaThread, prompt('PRIVATE_OTHER_TAB'));
+  first.write(novella, prompt('Pour Novella'));
+  first.dismiss(novaThread, second.others(novaThread)[0]?.id ?? '');
+
+  first.purge('space-a', [nova]);
+  assert.doesNotMatch([...local.map.values()].join(''), /PRIVATE/);
+  assert.deepEqual([...local.map.keys()].filter(key => key.includes('prompt:nova::') && !key.startsWith('mino.gone.v1|')), []);
+  assert.equal(first.read(novaThread), null);
+  assert.equal(second.read(novaThread), null, 'the stale tab no longer reads its page copy');
+  second.write(novaThread, prompt('PRIVATE_LATE'));
+  assert.doesNotMatch([...local.map.values()].join(''), /PRIVATE/, 'a late write for a secondary thread of a deleted bot is ignored');
+  assert.deepEqual(tab(local).others(novaThread), []);
+  assert.deepEqual(first.read(novella), prompt('Pour Novella'), 'a bot whose id only starts the same keeps its drafts');
+});
+
 test('a reload after a purge does not copy the erased drafts back', () => {
   const local = new MemoryStorage();
   const session = new MemoryStorage();

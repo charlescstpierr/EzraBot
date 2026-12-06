@@ -190,6 +190,14 @@ export async function uploadAttachment(
         : `Le fichier n’a pas été joint (${response.status}).`,
   };
 }
+/** Erases a staged file on the server, which frees its place at once. Best effort: a failure leaves it to expire after 24 hours. */
+export async function discardAttachment(fileId: string): Promise<void> {
+  await fetch(`/api/attachments/${encodeURIComponent(fileId)}`, {
+    method: "DELETE",
+    cache: "no-store",
+    headers: { "x-mino-csrf": csrfToken() },
+  }).catch(() => undefined);
+}
 export const attachmentUrl = (fileId: string) =>
   `/api/attachments/${encodeURIComponent(fileId)}/download`;
 /** One exchange with the PC-only tools routes. Returns the answer without its `ok` field; a refusal throws its message. */

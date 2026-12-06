@@ -23,7 +23,14 @@ import type { PcView } from "../server/src/tools-protocol";
 import type { AgentsView } from "../server/src/agent-protocol";
 import { openDrafts, type KeyValueStorage } from "../server/web/drafts";
 import { forgetSearch } from "../server/web/search";
-import { createRunner, getAppView, getAgentsView, openLive, uid } from "./api";
+import {
+  createRunner,
+  discardAttachment,
+  getAppView,
+  getAgentsView,
+  openLive,
+  uid,
+} from "./api";
 import {
   mergeReply,
   pruneReplies,
@@ -41,7 +48,7 @@ import { Mascot } from "./Mascot";
 import { Markdown } from "./Markdown";
 import { ChatPage } from "./chat";
 import { storageWrite } from "./chat/pending";
-import { forgetStaged } from "./chat/staged";
+import { forgetStaged, readStaged } from "./chat/staged";
 import { openSendBook } from "./chat/send-book";
 import { SearchBox } from "./search";
 import { TaskCard, DocumentPanel } from "./documents";
@@ -63,6 +70,14 @@ function browserStorage(
     return window[kind];
   } catch {
     return null;
+  }
+}
+/** The keys of this browser's local storage that start with `prefix`. None when the browser refuses storage. */
+function storageKeys(prefix: string): string[] {
+  try {
+    return Object.keys(localStorage).filter((key) => key.startsWith(prefix));
+  } catch {
+    return [];
   }
 }
 /** Keeps the send book working in this page when the browser refuses local storage. */
@@ -313,7 +328,12 @@ function App() {
       for (const id of view.purged.botIds) {
         storageWrite(`mimobot:${view.spaceId}:${id}:draft`, null);
         storageWrite(`mimobot:${view.spaceId}:${id}:pending`, null);
-        forgetStaged(`mimobot:${view.spaceId}:${id}:files:`);
+        storageWrite(`mimobot:${view.spaceId}:${id}:thread`, null);
+        const files = `mimobot:${view.spaceId}:${id}:files:`;
+        for (const key of storageKeys(files))
+          for (const staged of readStaged(key))
+            if (staged.file) void discardAttachment(staged.file.id);
+        forgetStaged(files);
       }
       if (route.page === "chat" && !view.bots.some((b) => b.id === route.botId))
         setRoute(
