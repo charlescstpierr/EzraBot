@@ -27,6 +27,7 @@ jobs:
           cache-dependency-path: |
             package-lock.json
             server/package-lock.json
+            desktop/package-lock.json
       - name: Install React dependencies
         run: npm ci
       - name: Install server dependencies
@@ -39,6 +40,10 @@ jobs:
         run: node server/mobile/scripts/sync-contract.mjs --check
       - name: Build production bundles
         run: npm run build
+      - name: Install desktop dependencies
+        run: npm ci --prefix desktop
+      - name: Test desktop without a display
+        run: env -u DISPLAY -u WAYLAND_DISPLAY npm test --prefix desktop
       - name: Test server with controlled engines
         run: node --test --test-concurrency=1 'server/dist/test/*.test.js'
       - name: Install browser for interface tests

@@ -892,6 +892,8 @@ export type StoreOptions = {
   chatCapacity?: number;
   /** Names of the read tools the server offers now: MCP reads, `web_search`, `browser_read`. Without it no turn is told of any. */
   readTools?: () => readonly string[];
+  /** The approved skills block, read again for each chat request. Without it no turn receives a skill. */
+  skills?: () => string;
   /**
    * The engines this server runs for chat. A character pinned to an engine missing from `configured` gets a refused call,
    * never another engine. Only engines in `tools` receive service tools. Without it: Codex alone, with tools.
@@ -2051,6 +2053,8 @@ export function openStore(options: StoreOptions): Store {
       ? tools.grantsFor(prepared.botId) : [];
     // An event's text is untrusted data: its turn gets no read tool.
     const readTools = toolsAccepted && lane === 'chat' && purpose.kind === 'request' && !fromEvent ? [...(options.readTools?.() ?? [])] : [];
+    // Procedures the person approved: text for a chat request only, never a right, and never for an event or a check-in.
+    const skills = lane === 'chat' && purpose.kind === 'request' && !fromEvent ? options.skills?.() ?? '' : '';
     // Only a provider's API receives image bytes; a local CLI gets their description.
     const seesImages = API_ENGINE_KINDS.some(kind => kind === engine);
     const files = prepared.source.request.files?.map(file => seesImages && IMAGE_MEDIA_TYPES.some(type => type === file.mediaType)
@@ -2062,6 +2066,7 @@ export function openStore(options: StoreOptions): Store {
       ...(lane === 'chat' && prepared.source.orchestrator && options.missionContext ? { missions: options.missionContext() } : {}),
       ...(toolGrants.length ? { tools: { names: toolGrants.map(grant => grant.toolSlug) } } : {}),
       ...(readTools.length ? { reads: { names: readTools } } : {}),
+      ...(skills ? { skills } : {}),
       ...(toolsAccepted && options.serviceTools && lane === 'chat' && purpose.kind === 'request' && !fromEvent ? { connections: true as const } : {}),
     };
     const composed = composeContext(source);

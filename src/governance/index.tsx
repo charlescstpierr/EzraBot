@@ -23,6 +23,7 @@ import {
   revokeToolRule,
 } from "../api";
 import type { Port } from "../port";
+import { Skills } from "./skills";
 import "./style.css";
 
 export const ENGINE_LABELS: Record<EngineKind, string> = {
@@ -128,6 +129,7 @@ const TABS = [
   { id: "rules", label: "Règles d’approbation" },
   { id: "audit", label: "Journal d’audit" },
   { id: "usage", label: "Budgets, coûts et outils" },
+  { id: "skills", label: "Compétences" },
 ] as const;
 type Tab = (typeof TABS)[number]["id"];
 
@@ -161,6 +163,8 @@ export function GovernancePage({ port }: { port: Port }) {
           <Rules port={port} />
         ) : tab === "audit" ? (
           <Audit port={port} />
+        ) : tab === "skills" ? (
+          <Skills />
         ) : (
           <Usage port={port} />
         )}

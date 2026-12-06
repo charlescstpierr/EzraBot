@@ -17,6 +17,7 @@ import type { PcView } from './tools-protocol.js';
 import { MemoryCommandSchema, type MemoryRefusalCode } from './memory-protocol.js';
 import type { LiveHub } from './live.js';
 import { STREAM_PATH } from './live-protocol.js';
+import { SKILL_LIMITS, SKILL_SLUG, SKILL_TOOL_NAME, SkillManifestError, SkillManifestTooLargeError, type SkillRegistry } from './skills.js';
 
 export type HttpOptions = {
   store: Store;
@@ -34,6 +35,8 @@ export type HttpOptions = {
   live?: LiveHub;
   /** The governed reads and services this server offers, for diagnostics. All off without it. */
   reads?: ReadsView;
+  /** Serves `/api/skills*` on the PC. Without it those routes answer 503. */
+  skills?: SkillRegistry;
   longPollMs?: number;
   log?: (entry: { event: 'command'; type: string; ok: boolean; code?: RefusalCode | MemoryRefusalCode }) => void;
 };
@@ -66,6 +69,19 @@ const REFUSAL_STATUS: Partial<Record<RefusalCode, number>> = {
 };
 
 const MEMORY_STATUS: Partial<Record<MemoryRefusalCode, number>> = { invalid_command: 422, not_found: 404, memory_unavailable: 503 };
+
+/** Every approval and revocation from the PC page is recorded under this name: the page has one person. */
+const SKILL_ACTOR = 'Personne (PC)';
+const SkillSlugSchema = z.string().regex(SKILL_SLUG);
+const SKILL_COMMANDS = {
+  approve: z.strictObject({
+    slug: SkillSlugSchema,
+    allowedTools: z.array(z.string().regex(SKILL_TOOL_NAME)).max(SKILL_LIMITS.allowedTools),
+    sha256: z.string().regex(/^[0-9a-f]{64}$/),
+  }),
+  revoke: z.strictObject({ slug: SkillSlugSchema }),
+  drafts: z.strictObject({ slug: SkillSlugSchema, text: z.string().max(SKILL_LIMITS.fileBytes) }),
+} as const;
 
 class HttpRefusal extends Error {
   constructor(readonly status: number, message: string) {
@@ -238,6 +254,45 @@ export function createHttpServer(options: HttpOptions): Server {
     return resolution.ok ? { ok: true, engine: kind } : { ok: false, code: 'choice_unavailable', message: resolution.message };
   }
 
+  /** Reads need the page token too: a skill's text is the person's. Manifest failures answer 409 and write nothing. */
+  async function skillRoute(req: IncomingMessage, res: ServerResponse, path: string): Promise<void> {
+    const skills = options.skills;
+    if (!skills) throw new HttpRefusal(503, 'Les compétences ne sont pas disponibles.');
+    try {
+      if (req.method === 'GET') {
+        if (!sameSecret(typeof req.headers['x-mino-csrf'] === 'string' ? req.headers['x-mino-csrf'] : undefined, csrfToken)) throw new HttpRefusal(403, 'Session expirée. Rechargez la page.');
+        if (path === '/api/skills') return sendJson(res, 200, { ok: true, skills: skills.listSkills() });
+        const slug = path.slice('/api/skills/'.length);
+        const review = SKILL_SLUG.test(slug) ? skills.reviewSkill(slug) : null;
+        if (!review || (review.status === 'missing' && review.approval === null)) throw new HttpRefusal(404, 'Cette compétence n’existe pas.');
+        return sendJson(res, 200, { ok: true, skill: review });
+      }
+      if (req.method !== 'POST') throw new HttpRefusal(405, 'Méthode refusée.');
+      requireLocalPost(req);
+      const action = path.slice('/api/skills/'.length);
+      if (action !== 'approve' && action !== 'revoke' && action !== 'drafts') throw new HttpRefusal(404, 'Introuvable.');
+      const body = await readJson(req);
+      const outcome = (() => {
+        if (action === 'approve') {
+          const input = SKILL_COMMANDS.approve.safeParse(body);
+          return input.success ? skills.approveSkill(input.data.slug, { actor: SKILL_ACTOR, allowedTools: input.data.allowedTools, sha256: input.data.sha256 }) : null;
+        }
+        if (action === 'revoke') {
+          const input = SKILL_COMMANDS.revoke.safeParse(body);
+          return input.success ? skills.revokeSkill(input.data.slug, { actor: SKILL_ACTOR, reason: '' }) : null;
+        }
+        const input = SKILL_COMMANDS.drafts.safeParse(body);
+        return input.success ? skills.createDraft(input.data.slug, input.data.text) : null;
+      })() ?? { ok: false as const, reason: 'Cette commande est incomplète ou invalide.' };
+      options.log?.({ event: 'command', type: `skill.${action === 'drafts' ? 'draft' : action}`, ok: outcome.ok });
+      if (!outcome.ok) return sendJson(res, 422, { ok: false, message: outcome.reason });
+      return sendJson(res, 200, outcome);
+    } catch (error) {
+      if (error instanceof SkillManifestError || error instanceof SkillManifestTooLargeError) throw new HttpRefusal(409, error.message);
+      throw error;
+    }
+  }
+
   async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
     if (!hosts.has(req.headers.host ?? '')) throw new HttpRefusal(421, 'Hôte refusé.');
     const url = new URL(req.url ?? '/', `http://127.0.0.1:${port}`);
@@ -285,6 +340,7 @@ export function createHttpServer(options: HttpOptions): Server {
       if ('outcome' in reply) return sendJson(res, reply.status, { ...reply.outcome, view: appView() });
       return sendJson(res, reply.status, reply.body);
     }
+    if (path === '/api/skills' || path.startsWith('/api/skills/')) return skillRoute(req, res, path);
     if (path === '/api/memory/commands' && req.method === 'POST') {
       requireLocalPost(req);
       const parsed = MemoryCommandSchema.safeParse(await readJson(req));

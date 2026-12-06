@@ -1,0 +1,163 @@
+import { spawn, type ChildProcess } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+import { expect, test, type Page } from "@playwright/test";
+
+// The real compiled store, skills registry and HTTP server on their own port, with a synthetic data folder.
+// No engine runs: this parcours only reads, drafts, approves and revokes skills on the PC.
+const PORT = 4394;
+const QA = `http://127.0.0.1:${PORT}`;
+const EVIDENCE = "test-results/skills-parcours";
+const dist = (file: string) =>
+  pathToFileURL(resolve("server/dist/src", file)).href;
+const SERVER = `
+const { createHttpServer } = await import(${JSON.stringify(dist("http.js"))});
+const { openStore } = await import(${JSON.stringify(dist("store.js"))});
+const { loadMascots } = await import(${JSON.stringify(dist("domain.js"))});
+const { createSkillRegistry } = await import(${JSON.stringify(dist("skills.js"))});
+const dataDir = process.env.MINO_QA_DATA;
+const store = openStore({ path: dataDir + "/mino.sqlite", mascots: loadMascots(${JSON.stringify(resolve("server/assets/mascots.json"))}) });
+const idle = { state: "unavailable", message: "Moteur désactivé pour ce parcours." };
+const server = createHttpServer({
+  store, port: ${PORT}, root: ${JSON.stringify(resolve("server"))}, csrfToken: "test-only-token",
+  worker: { activeWorkIds: new Set(), sync() {}, kick() {} },
+  engine: { status: () => idle, catalog: async () => idle },
+  skills: createSkillRegistry({ dataDir }),
+});
+server.listen(${PORT}, "127.0.0.1");
+process.on("SIGTERM", () => { server.closeAllConnections(); server.close(); store.close(); process.exit(0); });
+`;
+
+const SKILL = `---
+name: Revue de ticket
+description: Résumer un ticket en trois lignes avec ses sources.
+version: 1.0.0
+allowedTools: [web_search, browser_read]
+---
+1. Lis le ticket.
+2. Résume en trois lignes et cite les adresses.
+`;
+
+test.use({ viewport: { width: 1280, height: 1600 } });
+
+let server: ChildProcess;
+let data: string;
+test.beforeAll(async () => {
+  data = mkdtempSync(join(tmpdir(), "mino-skills-qa-"));
+  server = spawn(process.execPath, ["--input-type=module", "-e", SERVER], {
+    stdio: "inherit",
+    env: { ...process.env, MINO_QA_DATA: data },
+  });
+  await expect
+    .poll(
+      () =>
+        fetch(`${QA}/api/view`).then(
+          (r) => r.ok,
+          () => false,
+        ),
+      {
+        timeout: 30_000,
+      },
+    )
+    .toBe(true);
+});
+test.afterAll(async () => {
+  if (server.exitCode === null && server.signalCode === null) {
+    const exited = new Promise((done) => server.once("exit", done));
+    server.kill("SIGTERM");
+    await exited;
+  }
+  rmSync(data, { recursive: true, force: true });
+});
+
+const shot = (page: Page, name: string) =>
+  page
+    .getByRole("article", { name: "Compétences confirmées" })
+    .screenshot({ path: `${EVIDENCE}/${name}.png` });
+const row = (page: Page, slug: string) =>
+  page
+    .getByRole("table", { name: "Compétences" })
+    .getByRole("row")
+    .filter({ hasText: slug });
+
+test("une compétence se crée en brouillon, se relit en entier, s’approuve pour l’empreinte relue, puis se révoque", async ({
+  page,
+}) => {
+  await page.goto(QA);
+  await page.getByRole("button", { name: "Gouvernance" }).click();
+  await page.getByRole("tab", { name: "Compétences" }).click();
+  const card = page.getByRole("article", { name: "Compétences confirmées" });
+  await expect(
+    card.getByText("Aucune compétence pour le moment."),
+  ).toBeVisible();
+  await shot(page, "1-vide");
+
+  const form = page.getByRole("form", {
+    name: "Nouveau brouillon de compétence",
+  });
+  await form.getByLabel("Nom du dossier").fill("revue-ticket");
+  await form.getByLabel("Contenu de SKILL.md").fill(SKILL);
+  await form.getByRole("button", { name: "Créer le brouillon" }).click();
+  await expect(card.getByRole("status")).toContainText(
+    "Brouillon créé : revue-ticket",
+  );
+  await expect(row(page, "revue-ticket")).toContainText("Brouillon");
+
+  const review = page.getByRole("region", {
+    name: "Relecture de revue-ticket",
+  });
+  await expect(review.getByLabel("Texte complet de SKILL.md")).toHaveText(
+    SKILL,
+  );
+  const sha =
+    (await review
+      .locator("p", { hasText: "SHA-256 relu" })
+      .locator("code")
+      .textContent()) ?? "";
+  expect(sha).toMatch(/^[0-9a-f]{64}$/);
+  await expect(
+    review.getByRole("checkbox", { name: "web_search" }),
+  ).toBeChecked();
+  await expect(
+    review.getByRole("checkbox", { name: "browser_read" }),
+  ).toBeChecked();
+  await shot(page, "2-relecture");
+
+  await review.getByRole("checkbox", { name: "browser_read" }).uncheck();
+  await review.getByRole("button", { name: "Approuver cette version" }).click();
+  await expect(card.getByRole("status")).toContainText(
+    `Compétence approuvée : revue-ticket, empreinte ${sha.slice(0, 12)}`,
+  );
+  await expect(row(page, "revue-ticket")).toContainText("Approuvée");
+  await expect(row(page, "revue-ticket")).toContainText(sha.slice(0, 12));
+  const listed = await (
+    await page.request.get(`${QA}/api/skills`, {
+      headers: { "x-mino-csrf": "test-only-token" },
+    })
+  ).json();
+  expect(listed.skills[0].approval).toMatchObject({
+    sha256: sha,
+    allowedTools: ["web_search"],
+    approvedBy: "Personne (PC)",
+    revokedAt: null,
+  });
+  await expect(
+    review.getByRole("checkbox", { name: "browser_read" }),
+  ).not.toBeChecked();
+  await expect(
+    review.getByRole("checkbox", { name: "web_search" }),
+  ).toBeDisabled();
+  await shot(page, "3-approuvee");
+
+  await review.getByRole("button", { name: "Révoquer" }).click();
+  await expect(card.getByRole("status")).toContainText(
+    "Compétence révoquée : revue-ticket.",
+  );
+  await expect(row(page, "revue-ticket")).toContainText("Révoquée");
+  await expect(
+    review.getByRole("button", { name: "Approuver cette version" }),
+  ).toBeVisible();
+  await shot(page, "4-revoquee");
+});
