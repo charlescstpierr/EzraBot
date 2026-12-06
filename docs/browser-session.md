@@ -20,7 +20,7 @@ Le registre parle à un `SessionDriver`. `podmanSessionDriver` est le vrai pilot
 
 ## Règles
 
-- **Observation seule.** `dispatchInput` (clavier, souris, presse-papiers) répond toujours `observe_only`. Le serveur refuse l’entrée humaine avant tout appel au pilote.
+- **Observation seule.** `dispatchInput` (clavier, souris, presse-papiers) refuse toujours l’entrée : `observe_only` pour une session ouverte, `not_found` pour une session inconnue, `closed` pour une session fermée ou en fermeture. Aucune entrée n’atteint le pilote.
 - **Actions de l’agent.** `navigate`, `click`, `type`, `snapshot` et `screenshot` passent par le canal DevTools sur les descripteurs 3 et 4 (`--remote-debugging-pipe`, `--preserve-fds=2`). Aucun port DevTools n’est ouvert.
 - **Adresses.** `open` vérifie l’URL avec `resolveSafeBrowserTarget` : adresses locales, privées, réservées et métadonnées refusées, hôte épinglé sur son adresse publique. Les règles de résolution de Chromium sont fixées au lancement, donc une session web reste sur son hôte : `navigate` vers un autre hôte répond `other_host`. `data:` est refusé, sauf avec `allowDataUrlsForTest: true`. Une session `data:` tourne alors sans réseau.
 - **Screencast.** Un seul `Page.startScreencast` par session. Chaque trame reçoit son `Page.screencastFrameAck`, gardée ou non. Le registre garde seulement la dernière trame PNG, au plus 4 Mio. Un spectateur reçoit la dernière trame à son arrivée, puis chaque nouvelle. Un spectateur dont le rappel lève une erreur est retiré.

@@ -283,3 +283,37 @@ test('the Podman driver starts a labelled container with no mount, acknowledges 
   assert.equal(await started.value.close(), true);
   assert.ok(fake.calls.some(call => call[0] === 'rm' && call.includes('mino-bss-1')));
 });
+
+test('close during an in-flight suspend or resume keeps the session closed', async () => {
+  for (const op of ['suspend', 'resume'] as const) {
+    const fake = fakeDriver();
+    const registry = registryOver(fake);
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const { pause, unpause, start } = fake.driver;
+    const blocked = op === 'suspend' ? 'pause' : 'unpause';
+    fake.driver[blocked] = async name => { await gate; return (blocked === 'pause' ? pause : unpause)(name); };
+    let modeAtRemoval: string | undefined;
+    fake.driver.start = async options => {
+      const started = await start(options);
+      if (!started.ok) return started;
+      const close = started.value.close;
+      return { ok: true, value: { ...started.value, close: async () => { modeAtRemoval = registry.info('s1')?.mode; return close(); } } };
+    };
+    await opened(registry, 's1');
+    if (op === 'resume') {
+      fake.driver.pause = pause;
+      assert.ok((await registry.suspend('s1')).ok);
+      fake.driver.pause = async name => { await gate; return pause(name); };
+    }
+    const pending = registry[op]('s1');
+    await tick(5);
+    const closing = registry.close('s1');
+    assert.equal(registry.info('s1')?.mode, 'closed');
+    release();
+    assert.equal(code(await pending), 'closed', `${op} reports closed`);
+    assert.equal(modeAtRemoval, 'closed', `${op} never overwrote closed before the container was removed`);
+    assert.equal(code(await closing), 'ok');
+    assert.equal(registry.info('s1'), null);
+  }
+});

@@ -145,6 +145,9 @@ export function createBrowserSessionRegistry(options: BrowserSessionRegistryOpti
     session.generation += 1;
   }
 
+  /** `close` may run while a driver call is awaited; re-read the mode so a late transition never reopens a closed session. */
+  const closedMeanwhile = (session: Session) => session.mode === 'closed';
+
   const busy = (session: Session) => session.viewers.size > 0 || session.inFlightActions > 0
     ? fail('busy', 'La session a un spectateur ou une action en cours : elle ne se met pas en veille.')
     : null;
@@ -154,7 +157,9 @@ export function createBrowserSessionRegistry(options: BrowserSessionRegistryOpti
     return serial(session, async () => {
       if (session.mode === 'closed') return CLOSED;
       if (session.mode === 'paused') {
-        if (!(await driver.unpause(session.containerName))) return fail('failed', `Podman n’a pas réveillé le conteneur ${session.containerName}.`);
+        const thawed = await driver.unpause(session.containerName);
+        if (closedMeanwhile(session)) return CLOSED;
+        if (!thawed) return fail('failed', `Podman n’a pas réveillé le conteneur ${session.containerName}.`);
         transition(session, 'observing');
       }
       return step();
@@ -255,7 +260,9 @@ export function createBrowserSessionRegistry(options: BrowserSessionRegistryOpti
       if (session.mode === 'paused') return ok(info(session));
       const late = busy(session);
       if (late) return late;
-      if (!(await driver.pause(session.containerName))) {
+      const frozen = await driver.pause(session.containerName);
+      if (closedMeanwhile(session)) return CLOSED;
+      if (!frozen) {
         await driver.unpause(session.containerName);
         return fail('failed', `Podman n’a pas gelé le conteneur ${session.containerName}.`);
       }
