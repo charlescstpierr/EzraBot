@@ -44,6 +44,15 @@ jobs:
         run: node --test --test-concurrency=1 'server/dist/test/*.test.js'
       - name: Install browser for interface tests
         run: npx playwright install --with-deps chromium
+      - name: Install desktop system libraries
+        run: |
+          pick() { if apt-cache show "$1t64" >/dev/null 2>&1; then echo "$1t64"; else echo "$1"; fi; }
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            "$(pick libgtk-3-0)" "$(pick libatk-bridge2.0-0)" "$(pick libatk1.0-0)" \
+            "$(pick libcups2)" "$(pick libasound2)" "$(pick libglib2.0-0)" \
+            libnss3 libnspr4 libgbm1 libdrm2 libxkbcommon0 libxcomposite1 \
+            libxdamage1 libxrandr2 libxfixes3 libxss1 libsecret-1-0 libdbus-1-3
       - name: Install desktop dependencies
         run: npm ci --prefix desktop
       - name: Test desktop without a display
