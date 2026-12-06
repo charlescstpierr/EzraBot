@@ -340,7 +340,12 @@ export function createBrowserSessionRegistry(options: BrowserSessionRegistryOpti
       if (closedMeanwhile(session)) return CLOSED;
       if (session.claim) {
         // A takeover claimed the session while Podman froze it. It waits for this step, so thaw before it can grant a lease.
-        if (await driver.unpause(session.containerName)) return busy(session)!;
+        if (await driver.unpause(session.containerName)) {
+          if (closedMeanwhile(session)) return CLOSED;
+          // The container thawed for the takeover that raced this suspend; a revoke meanwhile does not make this suspend succeed.
+          return fail('busy', 'Une prise de main a interrompu la mise en veille.');
+        }
+        if (closedMeanwhile(session)) return CLOSED;
         session.claim = null;
         transition(session, 'paused');
         return fail('failed', `Podman n’a pas réveillé le conteneur ${session.containerName}.`);

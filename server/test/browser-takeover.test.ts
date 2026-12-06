@@ -547,3 +547,67 @@ test('a real Chromium session: a takeover during a Podman freeze leaves the cont
     assert.equal(podman('ps', '-a', '--filter', `label=${BROWSER_SESSION_LABEL}=${freezeId}`, '--format', '{{.Names}}').stdout.trim(), '');
   }
 });
+
+/** Suspend freezes, a takeover claims, and the rollback thaw is held at `gate` until the test lets it go. */
+async function rollbackHeld<T>(fake: ReturnType<typeof fakeDriver>, registry: BrowserSessionRegistry, thaws: boolean, start: () => Promise<T>) {
+  await opened(registry);
+  let release = () => {};
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  let freeze = () => {};
+  const frozen = new Promise<void>(resolve => { freeze = resolve; });
+  const { pause, unpause } = fake.driver;
+  let freezing = false;
+  let thawing = false;
+  fake.driver.pause = async name => { freezing = true; await frozen; return pause(name); };
+  fake.driver.unpause = async name => { thawing = true; await gate; if (thaws) return unpause(name); return false; };
+  const suspending = start();
+  await until(() => freezing);
+  const taking = registry.requestTakeover('s1', { controllerId: 'alice' });
+  freeze();
+  await until(() => thawing);
+  return { suspending, taking, release };
+}
+
+test('a revoke while the suspend rollback thaws the container still answers busy, never null, and HTTP says 409', async () => {
+  const fake = fakeDriver();
+  const registry = registryOver(fake);
+  const held = await rollbackHeld(fake, registry, true, () => registry.suspend('s1'));
+  const revoking = registry.releaseTakeover('s1', { reason: 'revoke' });
+  held.release();
+  assert.equal(code(await revoking), 'ok');
+  const suspended = await held.suspending;
+  assert.ok(suspended && !suspended.ok, JSON.stringify(suspended));
+  assert.equal(suspended.code, 'busy');
+  assert.equal(registry.info('s1')?.mode, 'observing');
+
+  const fake2 = fakeDriver();
+  const registry2 = registryOver(fake2);
+  const http = await serve(registry2);
+  try {
+    const held2 = await rollbackHeld(fake2, registry2, true, () => http.call('POST', '/s1/suspend'));
+      const revoking = registry2.releaseTakeover('s1', { reason: 'revoke' });
+    held2.release();
+    assert.equal(code(await revoking), 'ok');
+    const res = await held2.suspending;
+    assert.equal(res.status, 409);
+    assert.equal((await body(res)).code, 'busy');
+  } finally {
+    await registry2.close('s1');
+    await http.close();
+  }
+});
+
+test('a close while the suspend rollback fails to thaw answers closed and never publishes paused after closed', async () => {
+  const fake = fakeDriver();
+  const registry = registryOver(fake);
+  const modes: string[] = [];
+  registry.onChange(id => { modes.push(registry.info(id)?.mode ?? 'gone'); });
+  const held = await rollbackHeld(fake, registry, false, () => registry.suspend('s1'));
+  const closing = registry.close('s1');
+  assert.ok(modes.includes('closed'));
+  held.release();
+  assert.equal(code(await held.suspending), 'closed');
+  await closing;
+  await held.taking;
+  assert.deepEqual(modes.slice(modes.indexOf('closed')).filter(mode => mode === 'paused'), [], `modes: ${modes.join(',')}`);
+});
