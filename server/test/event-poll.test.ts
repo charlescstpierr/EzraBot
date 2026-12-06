@@ -287,3 +287,23 @@ test('abort settles the poller while a source ignores its signal, and writes no 
   }
   assert.deepEqual(rows(path, `SELECT COUNT(*) AS n FROM event_receipts WHERE transport = '${POLL}'`), [{ n: 0 }]);
 });
+
+test('a source that aborts inside fetch and rejects later leaves no unhandled rejection and writes no cursor', async () => {
+  const store = open(fresh());
+  const unhandled: unknown[] = [];
+  const onUnhandled = (reason: unknown) => { unhandled.push(reason); };
+  process.on('unhandledRejection', onUnhandled);
+  try {
+    subscribe(store, POLL);
+    const controller = new AbortController();
+    const source: PollSource = { transport: POLL, fetch: () => { controller.abort(); return new Promise((_resolve, reject) => setTimeout(() => reject(new Error('tard')), 5)); } };
+    await runEventPoller({ source, store, signal: controller.signal, wake: () => {}, floorMs: 1 });
+    await new Promise(resolve => setTimeout(resolve, 20));
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(unhandled, []);
+    assert.equal(store.eventCursor(POLL), null);
+  } finally {
+    process.off('unhandledRejection', onUnhandled);
+    store.close();
+  }
+});

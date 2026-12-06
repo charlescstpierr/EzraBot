@@ -59,14 +59,15 @@ function pause(ms: number, signal: AbortSignal): Promise<void> {
 
 /** Settles with `work`, or rejects as soon as `signal` aborts: a source that ignores its signal never holds the poller. */
 function untilAbort<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
+  // A late answer or failure after the abort is dropped: nothing is decided from it. Observed first, so an abort raised
+  // inside `fetch` cannot leave a later rejection unhandled.
+  work.catch(() => {});
   if (signal.aborted) return Promise.reject(new Error('aborted'));
   let stop = () => {};
   const aborted = new Promise<never>((_, reject) => {
     stop = () => reject(new Error('aborted'));
     signal.addEventListener('abort', stop, { once: true });
   });
-  // A late answer or failure after the abort is dropped: nothing is decided from it.
-  work.catch(() => {});
   return Promise.race([work, aborted]).finally(() => signal.removeEventListener('abort', stop));
 }
 
