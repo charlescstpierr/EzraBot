@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo, Socket } from 'node:net';
 import { test } from 'node:test';
-import { ChannelConfigError, ChannelRequestError, type ChannelInboundMessage } from '../src/channel-adapter.js';
+import { CHANNEL_LIMITS, ChannelConfigError, ChannelRequestError, type ChannelInboundMessage } from '../src/channel-adapter.js';
 import { createSlackAdapter, type SlackAdapterOptions } from '../src/channel-slack.js';
 
 const APP_TOKEN = 'xapp-1-A0TEST-secret-app-token';
@@ -25,12 +25,19 @@ function frame(opcode: number, payload: Buffer): Buffer {
 class MockSocket {
   readonly texts: string[] = [];
   closeCode: number | null = null;
+  tcpClosed = false;
+  /** A peer that never answers the client's close frame. */
+  ignoreClose = false;
   #buffer = Buffer.alloc(0);
   #listeners: Array<() => void> = [];
 
   constructor(private readonly socket: Socket) {
     socket.on('data', (data: Buffer) => this.#read(data));
     socket.on('error', () => {});
+    socket.on('end', () => {
+      this.tcpClosed = true;
+      socket.end();
+    });
   }
 
   sendJson(value: unknown): void {
@@ -62,7 +69,7 @@ class MockSocket {
       if (opcode === 0x9) this.socket.write(frame(0xa, payload));
       if (opcode === 0x8) {
         this.closeCode = payload.length >= 2 ? payload.readUInt16BE(0) : 1005;
-        this.socket.end(frame(0x8, payload.subarray(0, 2)));
+        if (!this.ignoreClose) this.socket.end(frame(0x8, payload.subarray(0, 2)));
       }
       for (const listener of this.#listeners) listener();
     }
@@ -217,6 +224,98 @@ test('a handler failure closes the socket and rejects connect', async () => {
   try {
     await assert.rejects(adapter(mock.api).connect(() => { throw new Error('store indisponible'); }, signal()), /store indisponible/);
     await until(() => mock.sockets[0]?.closeCode === 1000, 'client close frame');
+  } finally {
+    await mock.close();
+  }
+});
+
+test('an event acked while the handler is busy survives a disconnect and is handed over after the reconnect', async () => {
+  const mock = await mockSlack(
+    { 'apps.connections.open': (_call, res) => reply(res, 200, { ok: true, url: mock.socketUrl }) },
+    (socket, index) => {
+      socket.sendJson({ type: 'hello', num_connections: 1 });
+      if (index === 0) {
+        socket.sendJson(eventsApi('e1', 'Ev1', { text: 'premier' }));
+        socket.sendJson(eventsApi('e2', 'Ev2', { text: 'second', ts: '1700000000.000200' }));
+      }
+    },
+  );
+  const controller = new AbortController();
+  const received: string[] = [];
+  let release!: () => void;
+  const firstHandled = new Promise<void>((resolve) => { release = resolve; });
+  try {
+    const running = adapter(mock.api).connect(async (item) => {
+      received.push(item.updateId);
+      if (item.updateId === 'Ev1') await firstHandled;
+    }, controller.signal);
+    await until(() => mock.sockets[0]?.acks.join() === 'e1,e2' && received.length === 1, 'both acked while Ev1 is still running');
+    mock.sockets[0]!.sendJson({ type: 'disconnect', reason: 'refresh_requested' });
+    await until(() => mock.sockets[0]?.closeCode === 1000, 'first socket closed');
+    await until(() => mock.sockets.length === 2, 'reconnected while Ev1 is still running');
+    release();
+    await until(() => received.length === 2, 'Ev2 handed over after the reconnect');
+    controller.abort();
+    await running;
+    assert.deepEqual(received, ['Ev1', 'Ev2']);
+  } finally {
+    release();
+    controller.abort();
+    await mock.close();
+  }
+});
+
+test('abort settles connect within a bounded time and drops the TCP socket when the peer ignores close and the handler hangs', async () => {
+  const mock = await mockSlack(
+    { 'apps.connections.open': (_call, res) => reply(res, 200, { ok: true, url: mock.socketUrl }) },
+    (socket) => {
+      socket.ignoreClose = true;
+      socket.sendJson({ type: 'hello', num_connections: 1 });
+      socket.sendJson(eventsApi('e1', 'Ev1', {}));
+    },
+  );
+  const controller = new AbortController();
+  let started = false;
+  try {
+    const running = adapter(mock.api).connect(() => {
+      started = true;
+      return new Promise<void>(() => {});
+    }, controller.signal);
+    await until(() => started, 'handler blocked');
+    const abortedAt = Date.now();
+    controller.abort();
+    await running;
+    const elapsed = Date.now() - abortedAt;
+    assert.ok(elapsed < 3 * CHANNEL_LIMITS.socketCloseTimeoutMs, `connect settled in ${elapsed} ms`);
+    await until(() => mock.sockets[0]?.tcpClosed === true, 'client dropped the TCP connection');
+    assert.equal(mock.sockets[0]?.closeCode, 1000);
+  } finally {
+    controller.abort();
+    await mock.close();
+  }
+});
+
+test('a handler error rejects connect with its message and Error.cause chain redacted', async () => {
+  const mock = await mockSlack(
+    { 'apps.connections.open': (_call, res) => reply(res, 200, { ok: true, url: mock.socketUrl }) },
+    (socket) => { socket.sendJson(eventsApi('e1', 'Ev1', {})); },
+  );
+  try {
+    await assert.rejects(
+      adapter(mock.api).connect(() => {
+        throw new Error(`échec ${APP_TOKEN}`, { cause: new Error(`couche ${BOT_TOKEN}`, { cause: `brut ${APP_TOKEN}` }) });
+      }, signal()),
+      (error: unknown) => {
+        const chain: string[] = [];
+        for (let current: unknown = error; current instanceof Error; current = current.cause) chain.push(current.message, current.stack ?? '');
+        assert.equal(chain.length, 6, 'the three-level cause chain is kept');
+        assert.ok((error as Error).message.startsWith('échec [secret]'));
+        for (const text of chain) {
+          assert.ok(!text.includes(APP_TOKEN) && !text.includes(BOT_TOKEN), text);
+        }
+        return true;
+      },
+    );
   } finally {
     await mock.close();
   }

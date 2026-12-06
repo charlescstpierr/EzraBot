@@ -12,6 +12,7 @@ import {
   checkIdempotencyKey,
   isAllowedChannelSender,
   nextBackoff,
+  redactError,
   requestTimeoutMs,
   socketUrlAllowed,
   splitOutboundText,
@@ -68,7 +69,41 @@ const SlackMessage = z.object({
   }),
 });
 
-type SocketEnd = { hello: boolean; reason: 'aborted' | 'disconnect' | 'closed' } | { hello: boolean; reason: 'handler'; error: unknown };
+type SocketEnd = { hello: boolean; reason: 'stopped' | 'disconnect' | 'closed' };
+
+type TcpSocket = { destroy(): void };
+type UpgradeHandler = {
+  onUpgrade?: (status: number, headers: unknown, socket: TcpSocket) => void;
+  onRequestUpgrade?: (controller: unknown, status: number, headers: unknown, socket: TcpSocket) => void;
+};
+type Dispatcher = { dispatch(options: unknown, handler: UpgradeHandler): boolean };
+
+/**
+ * Node's WebSocket waits forever for the peer's close frame and exposes no way to drop the connection.
+ * Routing the upgrade through the global undici dispatcher hands us the TCP socket, so `terminate` can destroy it.
+ */
+function openWebSocket(url: string): { socket: WebSocket; terminate: () => void } {
+  let tcp: TcpSocket | null = null;
+  const global = (globalThis as Record<symbol, unknown>)[Symbol.for('undici.globalDispatcher.1')] as Dispatcher | undefined;
+  const dispatcher: Dispatcher | undefined = global && {
+    dispatch: (dispatchOptions, handler) => global.dispatch(dispatchOptions, new Proxy(handler, {
+      get(target, key) {
+        if (key === 'onUpgrade' && target.onUpgrade) {
+          const onUpgrade = target.onUpgrade.bind(target);
+          return (status: number, headers: unknown, socket: TcpSocket) => { tcp = socket; onUpgrade(status, headers, socket); };
+        }
+        if (key === 'onRequestUpgrade' && target.onRequestUpgrade) {
+          const onRequestUpgrade = target.onRequestUpgrade.bind(target);
+          return (controller: unknown, status: number, headers: unknown, socket: TcpSocket) => { tcp = socket; onRequestUpgrade(controller, status, headers, socket); };
+        }
+        const value: unknown = Reflect.get(target, key);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    })),
+  };
+  const socket = new WebSocket(url, (dispatcher ? { dispatcher } : undefined) as unknown as string[] | undefined);
+  return { socket, terminate: () => tcp?.destroy() };
+}
 
 export function createSlackAdapter(options: SlackAdapterOptions): SlackAdapter {
   const accountId = checkAccountId(options.accountId);
@@ -119,23 +154,36 @@ export function createSlackAdapter(options: SlackAdapterOptions): SlackAdapter {
     };
   }
 
-  function runSocket(url: string, onMessage: ChannelMessageHandler, receipts: ChannelReceipts, signal: AbortSignal): Promise<SocketEnd> {
+  /** Resolves once the socket is closed, or `socketCloseTimeoutMs` after asking it to close. Never waits for `onMessage`. */
+  function runSocket(url: string, enqueue: (item: ChannelInboundMessage) => void, stop: AbortSignal): Promise<SocketEnd> {
     return new Promise((resolve) => {
-      const socket = new WebSocket(url);
+      const { socket, terminate } = openWebSocket(url);
       let hello = false;
       let ended: SocketEnd | null = null;
-      let queue = Promise.resolve();
-      const finish = (end: SocketEnd) => {
-        if (ended) return;
-        ended = end;
-        signal.removeEventListener('abort', onAbort);
-        socket.close(1000);
-        void queue.then(() => resolve(end));
+      let timer: NodeJS.Timeout | undefined;
+      const settle = () => {
+        clearTimeout(timer);
+        stop.removeEventListener('abort', onStop);
+        resolve(ended ?? { hello, reason: 'closed' });
       };
-      const onAbort = () => finish({ hello, reason: 'aborted' });
-      signal.addEventListener('abort', onAbort, { once: true });
-      socket.addEventListener('close', () => finish({ hello, reason: 'closed' }));
-      socket.addEventListener('error', () => finish({ hello, reason: 'closed' }));
+      const finish = (reason: SocketEnd['reason']) => {
+        if (ended) return;
+        ended = { hello, reason };
+        if (socket.readyState === WebSocket.CLOSED) return settle();
+        socket.close(1000);
+        timer = setTimeout(() => {
+          terminate();
+          settle();
+        }, CHANNEL_LIMITS.socketCloseTimeoutMs);
+      };
+      const onStop = () => finish('stopped');
+      if (stop.aborted) onStop();
+      else stop.addEventListener('abort', onStop, { once: true });
+      socket.addEventListener('close', () => {
+        finish('closed');
+        settle();
+      });
+      socket.addEventListener('error', () => finish('closed'));
       socket.addEventListener('message', (event: MessageEvent) => {
         if (ended || typeof event.data !== 'string') return;
         let raw: unknown;
@@ -143,52 +191,85 @@ export function createSlackAdapter(options: SlackAdapterOptions): SlackAdapter {
         const envelope = SocketEnvelope.safeParse(raw);
         if (!envelope.success) return;
         const { type, envelope_id: envelopeId, payload } = envelope.data;
+        if (type === 'events_api' && envelopeId !== undefined) {
+          const item = toInbound(payload, envelopeId);
+          if (item) enqueue(item);
+        }
         if (envelopeId !== undefined) socket.send(JSON.stringify({ envelope_id: envelopeId }));
         if (type === 'hello') hello = true;
-        if (type === 'disconnect') return finish({ hello, reason: 'disconnect' });
-        if (type !== 'events_api' || envelopeId === undefined) return;
-        const item = toInbound(payload, envelopeId);
-        if (!item || receipts.has(item)) return;
-        queue = queue.then(async () => {
-          if (ended || receipts.has(item)) return;
-          try {
-            await onMessage(item);
-            receipts.remember(item);
-          } catch (error) {
-            finish({ hello, reason: 'handler', error });
-          }
-        });
+        if (type === 'disconnect') finish('disconnect');
       });
     });
   }
 
+  /**
+   * One serial queue outlives every socket, so an event acked on one connection is still handed over after a reconnect.
+   * On abort the queue gets `socketCloseTimeoutMs` to drain. A handler failure stops the queue and rejects `connect`.
+   */
   async function connect(onMessage: ChannelMessageHandler, signal: AbortSignal): Promise<void> {
     const receipts = new ChannelReceipts();
+    const failed = new AbortController();
+    const stop = AbortSignal.any([signal, failed.signal]);
+    let handlerError: unknown;
+    let closed = false;
+    let queue = Promise.resolve();
+    const enqueue = (item: ChannelInboundMessage) => {
+      if (receipts.has(item)) return;
+      queue = queue.then(async () => {
+        if (closed || failed.signal.aborted || receipts.has(item)) return;
+        try {
+          await onMessage(item);
+          receipts.remember(item);
+        } catch (error) {
+          handlerError = error;
+          failed.abort();
+        }
+      });
+    };
+    try {
+      await reconnectUntilStopped(enqueue, stop);
+      if (!failed.signal.aborted) await settleWithin(queue, CHANNEL_LIMITS.socketCloseTimeoutMs);
+    } catch (error) {
+      throw redactError(error, secrets);
+    } finally {
+      closed = true;
+    }
+    if (failed.signal.aborted) throw redactError(handlerError, secrets);
+  }
+
+  async function reconnectUntilStopped(enqueue: (item: ChannelInboundMessage) => void, stop: AbortSignal): Promise<void> {
     let delay = initial;
     const backOff = async (error: ChannelRequestError) => {
       const wait = error.retryAfterMs ?? delay;
       options.onError?.(error, wait);
-      await waitOrAbort(wait, signal);
+      await waitOrAbort(wait, stop);
       delay = nextBackoff(delay, max);
     };
-    while (!signal.aborted) {
+    while (!stop.aborted) {
       let url: string;
       try {
-        url = await openSocketUrl(signal);
+        url = await openSocketUrl(stop);
       } catch (error) {
-        if (signal.aborted) return;
+        if (stop.aborted) return;
         if (!(error instanceof ChannelRequestError) || !error.retryable) throw error;
         await backOff(error);
         continue;
       }
-      const end = await runSocket(url, onMessage, receipts, signal);
-      if (end.reason === 'handler') throw end.error;
+      const end = await runSocket(url, enqueue, stop);
       if (end.hello) delay = initial;
-      if (end.reason === 'closed' && !signal.aborted) await backOff(new ChannelRequestError('Socket Mode : connexion fermée.', true));
+      if (end.reason === 'closed' && !stop.aborted) await backOff(new ChannelRequestError('Socket Mode : connexion fermée.', true));
     }
   }
 
   async function send(target: ChannelTarget, text: string, idempotencyKey: string, signal: AbortSignal): Promise<ChannelSendResult> {
+    try {
+      return await sendChunks(target, text, idempotencyKey, signal);
+    } catch (error) {
+      throw redactError(error, secrets);
+    }
+  }
+
+  async function sendChunks(target: ChannelTarget, text: string, idempotencyKey: string, signal: AbortSignal): Promise<ChannelSendResult> {
     const threadTs = target.threadKey ?? target.replyToMessageId;
     const invalid = checkIdempotencyKey(idempotencyKey)
       ?? (CHANNEL_ID.test(target.chatId) ? null : 'salon Slack invalide')
@@ -225,4 +306,9 @@ export function createSlackAdapter(options: SlackAdapterOptions): SlackAdapter {
   }
 
   return { kind: 'slack', accountId, connect, send };
+}
+
+function settleWithin(work: Promise<void>, ms: number): Promise<void> {
+  let timer: NodeJS.Timeout | undefined;
+  return Promise.race([work, new Promise<void>((resolve) => { timer = setTimeout(resolve, ms); })]).finally(() => clearTimeout(timer));
 }

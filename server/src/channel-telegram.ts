@@ -12,6 +12,7 @@ import {
   checkIdempotencyKey,
   isAllowedChannelSender,
   nextBackoff,
+  redactError,
   requestTimeoutMs,
   splitOutboundText,
   waitOrAbort,
@@ -107,6 +108,14 @@ export function createTelegramAdapter(options: TelegramAdapterOptions): Telegram
   }
 
   async function poll(cursor: string | null, signal: AbortSignal): Promise<ChannelPollResult> {
+    try {
+      return await pollOnce(cursor, signal);
+    } catch (error) {
+      throw redactError(error, secrets);
+    }
+  }
+
+  async function pollOnce(cursor: string | null, signal: AbortSignal): Promise<ChannelPollResult> {
     if (cursor !== null && !/^\d{1,20}$/.test(cursor)) throw new ChannelRequestError('Curseur Telegram invalide.', false);
     const body = { ...(cursor === null ? {} : { offset: Number(cursor) }), timeout: pollTimeout, allowed_updates: ['message'] };
     const result = await post('getUpdates', body, signal, pollTimeout * 1000 + timeoutMs);
@@ -114,7 +123,7 @@ export function createTelegramAdapter(options: TelegramAdapterOptions): Telegram
     if (result.status !== 200) {
       const retryable = result.status === 409 || result.status === 429 || result.status >= 500;
       const bodyRetry = Envelope.safeParse(result.json).data?.parameters?.retry_after;
-      const retryAfterMs = bodyRetry === undefined ? result.retryAfterMs : Math.min(bodyRetry * 1000, CHANNEL_LIMITS.backoffMs.max);
+      const retryAfterMs = bodyRetry === undefined ? result.retryAfterMs : Math.min(bodyRetry * 1000, CHANNEL_LIMITS.maxRetryAfterMs);
       throw new ChannelRequestError(boundedReason(`getUpdates HTTP ${result.status} : ${describe(result.json)}`, secrets), retryable, retryAfterMs);
     }
     const envelope = Envelope.safeParse(result.json);
@@ -132,6 +141,14 @@ export function createTelegramAdapter(options: TelegramAdapterOptions): Telegram
   }
 
   async function send(target: ChannelTarget, text: string, idempotencyKey: string, signal: AbortSignal): Promise<ChannelSendResult> {
+    try {
+      return await sendChunks(target, text, idempotencyKey, signal);
+    } catch (error) {
+      throw redactError(error, secrets);
+    }
+  }
+
+  async function sendChunks(target: ChannelTarget, text: string, idempotencyKey: string, signal: AbortSignal): Promise<ChannelSendResult> {
     const invalid = checkIdempotencyKey(idempotencyKey)
       ?? (CHAT_TARGET.test(target.chatId) ? null : 'salon Telegram invalide')
       ?? (target.threadKey === null || MESSAGE_ID.test(target.threadKey) ? null : 'fil Telegram invalide')

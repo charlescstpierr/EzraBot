@@ -9,8 +9,10 @@ import {
   ChannelRequestError,
   TRUNCATION_MARKER,
   isAllowedChannelSender,
+  redactError,
   redactSecret,
   splitOutboundText,
+  type ChannelAdapter,
   type ChannelInboundMessage,
 } from '../src/channel-adapter.js';
 import { createTelegramAdapter, runTelegramPollingLoop, type TelegramAdapterOptions } from '../src/channel-telegram.js';
@@ -101,8 +103,24 @@ test('outbound text splits on newlines, then spaces, then anywhere, without losi
   assert.deepEqual(splitOutboundText('', 10), []);
 });
 
-test('redaction removes the raw and URL-encoded token', () => {
-  assert.equal(redactSecret(`GET /bot${TOKEN}/x et ${encodeURIComponent(TOKEN)}`, [TOKEN, '']), 'GET /bot[secret]/x et [secret]');
+test('redaction removes the raw and URL-encoded token, with percent escapes in either case', () => {
+  const lower = encodeURIComponent(TOKEN).replace('%3A', '%3a');
+  assert.notEqual(lower, encodeURIComponent(TOKEN));
+  assert.equal(redactSecret(`GET /bot${TOKEN}/x et ${encodeURIComponent(TOKEN)} et ${lower}`, [TOKEN, '']), 'GET /bot[secret]/x et [secret] et [secret]');
+  assert.equal(redactSecret('a.b*c (a.b*c) axbyc', ['a.b*c']), '[secret] ([secret]) axbyc', 'regex characters in a secret match literally');
+});
+
+test('redactError strips the token from the message, the stack and every Error.cause', () => {
+  const lower = encodeURIComponent(TOKEN).replace('%3A', '%3a');
+  const original = new ChannelRequestError(`haut ${TOKEN}`, true, 5);
+  original.cause = new Error(`milieu ${lower}`, { cause: { toString: () => `bas ${TOKEN}` } });
+  const redacted = redactError(original, [TOKEN]);
+  assert.ok(redacted instanceof ChannelRequestError && redacted.retryable && redacted.retryAfterMs === 5);
+  const texts: string[] = [];
+  for (let current: unknown = redacted; current instanceof Error; current = current.cause) texts.push(current.message, current.stack ?? '');
+  assert.deepEqual(texts.filter((_, i) => i % 2 === 0), ['haut [secret]', 'milieu [secret]', 'bas [secret]']);
+  assert.ok(texts.every((text) => !text.includes(TOKEN) && !text.includes(lower)));
+  assert.equal(redactError(null, [TOKEN]).message, 'null');
 });
 
 test('the API base must be HTTPS unless the test flag allows plain HTTP on a loopback literal', () => {
@@ -367,4 +385,68 @@ test('the outbox guard never resends an unknown or sent key until an operator re
   } finally {
     await mock.close();
   }
+});
+
+test('a 429 retry_after longer than the backoff ceiling is honored exactly, and only capped at one hour', async () => {
+  let retryAfter = 90;
+  const mock = await mockTelegram({ getUpdates: (_call, res) => reply(res, 429, { ok: false, description: 'Too Many Requests', parameters: { retry_after: retryAfter } }) });
+  try {
+    const telegram = adapter(mock.url);
+    for (const [seconds, expected] of [[90, 90_000], [7_200, CHANNEL_LIMITS.maxRetryAfterMs]] as const) {
+      retryAfter = seconds;
+      await assert.rejects(telegram.poll(null, signal()), (error: unknown) => error instanceof ChannelRequestError && error.retryable && error.retryAfterMs === expected);
+    }
+    assert.equal(CHANNEL_LIMITS.maxRetryAfterMs, 3_600_000);
+  } finally {
+    await mock.close();
+  }
+});
+
+test('abort(null) after the request is sent returns unknown instead of rejecting', async () => {
+  const mock = await mockTelegram({ sendMessage: () => {} });
+  try {
+    const controller = new AbortController();
+    const pending = adapter(mock.url).send(target, 'bonjour', 'k', controller.signal);
+    while (mock.calls.length === 0) await new Promise((resolve) => setTimeout(resolve, 5));
+    controller.abort(null);
+    const result = await pending;
+    assert.deepEqual(result, { ok: false, outcome: 'unknown', reason: 'annulé après l’envoi' });
+  } finally {
+    await mock.close();
+  }
+});
+
+const fakeAdapter = (accountId: string, send: ChannelAdapter['send']): ChannelAdapter => ({ kind: 'telegram', accountId, send });
+
+test('a rejecting adapter leaves the outbox key unknown, so an operator can release it', async () => {
+  let rejects = true;
+  let calls = 0;
+  const guard = new ChannelOutboxGuard(fakeAdapter('perso', async () => {
+    calls += 1;
+    if (rejects) throw new Error(`boom ${TOKEN}`);
+    return { ok: true, remoteMessageIds: ['9'] };
+  }));
+  const first = await guard.send(target, 'x', 'k', signal());
+  assert.equal(!first.ok && first.outcome, 'unknown');
+  assert.ok(!first.ok && !first.reason.includes(TOKEN));
+  assert.equal(!(await guard.send(target, 'x', 'k', signal())).ok, true);
+  assert.equal(calls, 1, 'not retried automatically');
+  assert.equal(guard.releaseUnknown('k'), true);
+  rejects = false;
+  assert.deepEqual(await guard.send(target, 'x', 'k', signal()), { ok: true, remoteMessageIds: ['9'] });
+});
+
+test('outbox keys of different accounts never collide, even when the account or key holds a colon', async () => {
+  const store = new Map();
+  const sent: string[] = [];
+  const send = (accountId: string): ChannelAdapter['send'] => async (_target, _text, key) => {
+    sent.push(`${accountId}|${key}`);
+    return { ok: true, remoteMessageIds: [accountId] };
+  };
+  const first = new ChannelOutboxGuard(fakeAdapter('a:b', send('a:b')), store);
+  const second = new ChannelOutboxGuard(fakeAdapter('a', send('a')), store);
+  assert.deepEqual(await first.send(target, 'x', 'c', signal()), { ok: true, remoteMessageIds: ['a:b'] });
+  assert.deepEqual(await second.send(target, 'x', 'b:c', signal()), { ok: true, remoteMessageIds: ['a'] });
+  assert.deepEqual(sent, ['a:b|c', 'a|b:c']);
+  assert.equal(store.size, 2);
 });

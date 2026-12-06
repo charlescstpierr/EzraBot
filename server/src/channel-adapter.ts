@@ -12,6 +12,9 @@ export const CHANNEL_LIMITS = {
   pollTimeoutSeconds: { min: 0, max: 50, default: 25 },
   requestTimeoutMs: { min: 100, max: 120_000, default: 15_000 },
   backoffMs: { initial: 1_000, max: 60_000 },
+  /** Ceiling on a server-given `retry_after` / `Retry-After`. Below it the server's value is honored exactly. */
+  maxRetryAfterMs: 3_600_000,
+  socketCloseTimeoutMs: 1_000,
   receiptMemory: 10_000,
 } as const;
 
@@ -108,13 +111,32 @@ export function splitOutboundText(text: string, maxChars: number): string[] {
   return chunks;
 }
 
+const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/** The secret, raw or percent-encoded with hex digits in either case. */
+function secretPattern(secret: string): string {
+  const encoded = encodeURIComponent(secret).split(/(%[0-9A-F]{2})/).map((part) =>
+    /^%[0-9A-F]{2}$/.test(part) ? `%${[...part.slice(1)].map((c) => (/[A-F]/.test(c) ? `[${c}${c.toLowerCase()}]` : c)).join('')}` : escapeRegExp(part));
+  return `${escapeRegExp(secret)}|${encoded.join('')}`;
+}
+
 export function redactSecret(text: string, secrets: readonly string[]): string {
   let out = text;
   for (const secret of secrets) {
-    if (secret.length === 0) continue;
-    for (const form of new Set([secret, encodeURIComponent(secret)])) out = out.split(form).join('[secret]');
+    if (secret.length > 0) out = out.replace(new RegExp(secretPattern(secret), 'g'), '[secret]');
   }
   return out;
+}
+
+/** A copy of `error` whose message, stack and `cause` chain are redacted. Causes deeper than 4 levels are dropped. */
+export function redactError(error: unknown, secrets: readonly string[], depth = 0): Error {
+  const source = error instanceof Error ? error : new Error(String(error));
+  const message = redactSecret(source.message, secrets);
+  const copy = source instanceof ChannelRequestError ? new ChannelRequestError(message, source.retryable, source.retryAfterMs) : new Error(message);
+  if (!(copy instanceof ChannelRequestError)) copy.name = source.name;
+  copy.stack = redactSecret(source.stack ?? `${copy.name}: ${message}`, secrets);
+  if (source.cause !== undefined && depth < 4) copy.cause = redactError(source.cause, secrets, depth + 1);
+  return copy;
 }
 
 const isLoopbackLiteral = (host: string) => host === '::1' || (isIP(host) === 4 && host.startsWith('127.'));
@@ -183,7 +205,7 @@ async function readBounded(response: Response, maxBytes: number): Promise<string
 
 function retryAfter(response: Response): number | null {
   const seconds = Number(response.headers.get('retry-after'));
-  return Number.isFinite(seconds) && seconds > 0 ? Math.min(seconds * 1000, CHANNEL_LIMITS.backoffMs.max) : null;
+  return Number.isFinite(seconds) && seconds > 0 ? Math.min(seconds * 1000, CHANNEL_LIMITS.maxRetryAfterMs) : null;
 }
 
 const REFUSED = new Set(['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN']);
@@ -203,26 +225,28 @@ export async function channelPost(request: {
   try {
     response = await fetch(request.url, { method: 'POST', headers: request.headers, body: request.body, redirect: 'manual', signal });
   } catch (error) {
-    const code = (error as { cause?: { code?: unknown } }).cause?.code;
+    const code = (error as { cause?: { code?: unknown } } | null)?.cause?.code;
     if (typeof code === 'string' && REFUSED.has(code)) return { kind: 'not-sent', reason: `connexion impossible (${code})` };
-    return { kind: 'lost', reason: transportReason(error, request.secrets) };
+    return { kind: 'lost', reason: transportReason(error, request) };
   }
   let text: string | null;
   try {
     text = await readBounded(response, CHANNEL_LIMITS.maxResponseBytes);
   } catch (error) {
-    return { kind: 'lost', reason: transportReason(error, request.secrets) };
+    return { kind: 'lost', reason: transportReason(error, request) };
   }
   let json: unknown;
   try { json = text === null ? undefined : JSON.parse(text); } catch { json = undefined; }
   return { kind: 'response', status: response.status, json, retryAfterMs: retryAfter(response) };
 }
 
-function transportReason(error: unknown, secrets: readonly string[]): string {
-  const name = (error as { name?: unknown }).name;
+/** Any abort reason, `null` included, counts as an abort. */
+function transportReason(error: unknown, request: { signal: AbortSignal; secrets: readonly string[] }): string {
+  if (request.signal.aborted) return 'annulé après l’envoi';
+  const name = (error as { name?: unknown } | null)?.name;
   if (name === 'TimeoutError') return 'délai dépassé après l’envoi';
   if (name === 'AbortError') return 'annulé après l’envoi';
-  return boundedReason(`erreur réseau après l’envoi : ${error instanceof Error ? error.message : String(error)}`, secrets);
+  return boundedReason(`erreur réseau après l’envoi : ${error instanceof Error ? error.message : String(error)}`, request.secrets);
 }
 
 export function nextBackoff(currentMs: number, maxMs: number): number {
@@ -243,7 +267,7 @@ export function waitOrAbort(ms: number, signal: AbortSignal): Promise<void> {
 }
 
 export const receiptKey = (message: Pick<ChannelInboundMessage, 'adapter' | 'accountId' | 'updateId'>) =>
-  `${message.adapter}:${message.accountId}:${message.updateId}`;
+  JSON.stringify([message.adapter, message.accountId, message.updateId]);
 
 /** In-memory receipts keyed by `(adapter, account, updateId)`, oldest forgotten first. The durable copy belongs to the store. */
 export class ChannelReceipts {
@@ -280,7 +304,7 @@ export class ChannelOutboxGuard {
   constructor(private readonly adapter: ChannelAdapter, private readonly store: ChannelOutboxStore = new Map()) {}
 
   #key(idempotencyKey: string): string {
-    return `${this.adapter.kind}:${this.adapter.accountId}:${idempotencyKey}`;
+    return JSON.stringify([this.adapter.kind, this.adapter.accountId, idempotencyKey]);
   }
 
   async send(target: ChannelTarget, text: string, idempotencyKey: string, signal: AbortSignal): Promise<ChannelSendResult> {
@@ -291,7 +315,12 @@ export class ChannelOutboxGuard {
       return { ok: false, outcome: 'unknown', reason: 'envoi déjà tenté avec une issue incertaine ; une action de l’opérateur est requise' };
     }
     this.store.set(key, { state: 'sending' });
-    const result = await this.adapter.send(target, text, idempotencyKey, signal);
+    let result: ChannelSendResult;
+    try {
+      result = await this.adapter.send(target, text, idempotencyKey, signal);
+    } catch {
+      result = { ok: false, outcome: 'unknown', reason: 'l’adaptateur a échoué pendant l’envoi ; une action de l’opérateur est requise' };
+    }
     this.store.set(key, result.ok ? { state: 'sent', remoteMessageIds: result.remoteMessageIds } : { state: result.outcome, reason: result.reason });
     return result;
   }
