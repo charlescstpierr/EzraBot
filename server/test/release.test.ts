@@ -10,6 +10,9 @@ const declarations = [
   { path: 'server/package.json', field: ['version'] },
   { path: 'server/package-lock.json', field: ['version'] },
   { path: 'server/package-lock.json', field: ['packages', '', 'version'] },
+  { path: 'desktop/package.json', field: ['version'] },
+  { path: 'desktop/package-lock.json', field: ['version'] },
+  { path: 'desktop/package-lock.json', field: ['packages', '', 'version'] },
   { path: 'server/mobile/package.json', field: ['version'] },
   { path: 'server/mobile/package-lock.json', field: ['version'] },
   { path: 'server/mobile/package-lock.json', field: ['packages', '', 'version'] },
@@ -24,6 +27,7 @@ test('version declarations match the first release in CHANGELOG.md', () => {
   const heading = headings.find((match) => !/^\[?Unreleased\]?(?:\s|$)/i.test(match[1] ?? ''));
   const version = heading?.[1]?.match(/^\[?(\d+\.\d+\.\d+)\]?(?:\s|$)/)?.[1];
   assert.ok(version, 'the first release heading contains a version');
+  assert.equal(version, '0.1.0', 'the first release in CHANGELOG.md is 0.1.0');
 
   for (const { path, field } of declarations) {
     const source = readFileSync(new URL(path, root), 'utf8');
