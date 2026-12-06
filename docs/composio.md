@@ -115,6 +115,35 @@ Limites de ce parcours :
 - Un personnage a un seul compte par service.
 - Le résultat externe est une donnée non fiable. Il n’est jamais une consigne pour le personnage.
 
+### Règles d’approbation (schéma v22)
+
+Une règle approuve d’avance une lecture. Elle ne couvre jamais une écriture, un envoi, une suppression, un paiement ou une action inconnue.
+
+| Portée | Ce qu’elle couvre |
+|---|---|
+| `once` | Une seule proposition. C’est le clic **Approuver** sur le PC (`tools.approve`), avec l’empreinte exacte. Toute action, écriture comprise, passe par là. |
+| `thread` (« Ce fil ») | Les lectures d’un personnage dans un de ses fils. Le fil doit appartenir à ce personnage. |
+| `always` (« Toujours (épinglé) ») | Les lectures de tous les personnages qui ont le droit sur cette action. |
+| `legacy` (« Archivée v21 ») | Une règle d’avant la v22. La migration l’a révoquée. Elle n’approuve plus rien. |
+
+- Une règle `thread` ou `always` est épinglée : un compte, une version d’outil et le SHA-256 du schéma d’entrée. Un autre compte, une autre version ou un autre schéma n’est pas couvert.
+- Une règle se crée seulement depuis un droit actif qui porte cet épinglage exact.
+- Le fil d’une proposition est celui de sa demande : `chat_thread_id`, ou le fil principal du personnage.
+- Une règle `thread` passe avant une règle `always`.
+- Une règle couvre seulement les propositions faites après elle. Elle ne touche jamais une action déjà en attente.
+- Au départ, Mino relit encore le compte, l’outil, sa version, son schéma et sa classe chez le fournisseur.
+
+La migration v22 garde l’identifiant, le `rowid` et les dates de chaque règle v21. Les lignes du journal d’audit qui la nomment restent valides.
+
+### Simulation (what-if)
+
+`POST /api/tools/rules/what-if` répond sans rien changer. Le corps est `{ proposalId, fingerprint, mode, draftRule? }`.
+
+- `as-is` : la décision de la politique maintenant, pour une proposition ouverte.
+- `next-equivalent` : la décision pour la prochaine proposition de la même action, du même personnage, du même fil et du même épinglage, avec `draftRule` comme si la règle était créée maintenant.
+
+La réponse donne `decision`, `reason`, `matchedRule` et `pendingLiveChecks` : les relectures que le départ réel fera encore chez le fournisseur. La simulation utilise le même évaluateur que le départ réel. Elle ne crée ni règle, ni ligne d’audit, ni réservation, et n’appelle pas le fournisseur. L’écran **Gouvernance → Règles d’approbation** propose **Simuler (what-if)** sur chaque proposition en attente.
+
 ## 4. Configurer la clé
 
 La clé se donne au serveur seulement, par la variable d’environnement `COMPOSIO_API_KEY`.
