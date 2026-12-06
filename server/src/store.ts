@@ -92,7 +92,7 @@ import { createMemoryLedger, type Candidate, type MemoryLedger, type RecallOutco
 import { MEMORY_MIGRATION, MEMORY_PURGE_ORDER } from './memory-schema.js';
 import { ROUTINE_MIGRATION, ROUTINE_PURGE_ORDER, ROUTINE_REPEAT_MIGRATION, createRoutines, type MissionOrigin } from './routines.js';
 import { CHECKIN_MIGRATION, createCheckins } from './checkins.js';
-import { EVENT_MIGRATION, EVENT_ROTATION_MIGRATION, createEvents, type ReceiveOutcome } from './events.js';
+import { EVENT_MIGRATION, EVENT_POLL_MIGRATION, EVENT_READ_TOOLS, EVENT_ROTATION_MIGRATION, EventCommandSchema, createEvents, type PollCommit, type PolledPage, type ReceiveOutcome } from './events.js';
 import type { VerifiedDelivery } from './event-ingress.js';
 
 export type Claim = {
@@ -133,6 +133,8 @@ export type DispatchContext = {
    * and the stored one moved since, it is refused with `stale_base`, so no model is ever written next to another engine.
    */
   checkedEngine?: EngineKind | null;
+  /** For `subscription.create`: the received transport a new subscription listens on, a pull connector's for example. The first one without it. */
+  transport?: string;
 };
 
 export type Store = {
@@ -160,6 +162,12 @@ export type Store = {
   admit(input: unknown): AdmitOutcome;
   /** Decides one authenticated event once, in one transaction, before its delivery is acknowledged. */
   receiveEvent(delivery: VerifiedDelivery): ReceiveOutcome;
+  /** PC only, outside the mobile contract: the public reads a subscription opts into. Replayed by `requestId` like `dispatch`. */
+  dispatchEvent(input: unknown): DispatchOutcome;
+  /** The last cursor this pull transport committed. Null before its first page. */
+  eventCursor(transport: string): string | null;
+  /** Decides each delivery of one polled page and moves its cursor, in one transaction. */
+  commitPolledEvents(page: PolledPage): PollCommit;
   /** False once this attempt's memory sources changed or, for an event, once its subscription moved: it must neither leave nor publish. */
   holds(attemptId: string): boolean;
   view(): StoreView;
@@ -806,6 +814,7 @@ CREATE TRIGGER works_admitted BEFORE INSERT ON works
   { sql: THREADS_MIGRATION },
   { sql: ROUTINE_REPEAT_MIGRATION + CHECKIN_MIGRATION },
   { rebuild: true, sql: SCOPED_RULES_MIGRATION },
+  { sql: EVENT_POLL_MIGRATION },
 ];
 const SQLITE_COMPANIONS = ['', '-wal', '-shm', '-journal'] as const;
 export const managedBackupPaths = (path: string): string[] =>
@@ -890,8 +899,11 @@ export type StoreOptions = {
   memory?: { workspacePrefix: string };
   /** Missions opened from a reply, from the missions registry. Without it no mission can hold a routine back. */
   missions?: () => readonly MissionOrigin[];
-  /** The event transport this server receives. Without it no subscription can be activated and no event request leaves. */
-  events?: { transport: string };
+  /**
+   * The event transports this server receives: `transport` takes new subscriptions, `polled` names its pull connectors.
+   * Without it no subscription can be activated and no event request leaves.
+   */
+  events?: { transport: string; polled?: readonly string[] };
   /** Chat calls that may run at once, each for a different character and a different thread. 1 without it. */
   chatCapacity?: number;
   /** Names of the read tools the server offers now: MCP reads, `web_search`, `browser_read`. Without it no turn is told of any. */
@@ -1079,7 +1091,7 @@ export function openStore(options: StoreOptions): Store {
     cancelPending(messageIds) {
       run(`UPDATE works SET state = 'cancelled', updated_at = ? WHERE state = 'pending' AND task_id IS NULL AND request_message_id IN (${messageIds})`, now());
     },
-    transport: options.events?.transport ?? null,
+    transports: options.events ? [...new Set([options.events.transport, ...options.events.polled ?? []])] : [],
   });
   const checkins = createCheckins(kit, {
     admit: ({ text, windowKey }) => admitNested({ botId: MINO_ID, text, attachments: [], origin: { kind: 'checkin', windowKey } }),
@@ -1580,7 +1592,7 @@ export function openStore(options: StoreOptions): Store {
       case 'subscription.pause':
       case 'subscription.resume':
       case 'subscription.revoke':
-        return events.apply(command);
+        return events.apply(command, context.transport);
       case 'memory.delete': {
         requireMemory(command.botId, command.memoryId);
         run('DELETE FROM memories WHERE id = ?', command.memoryId);
@@ -1946,7 +1958,7 @@ export function openStore(options: StoreOptions): Store {
     if (command.type === 'storage.purge') return { ok: true, replayed: false, result: { kind: 'purge', erased: completeErasure() } };
     try {
       const outcome = transaction((): Extract<DispatchOutcome, { ok: true }> => {
-        const print = fingerprint(command);
+        const print = context.transport === undefined ? fingerprint(command) : sign({ print: fingerprint(command), transport: context.transport });
         const prior = get('SELECT * FROM commands WHERE request_id = ?', command.requestId);
         if (prior) {
           if (str(prior, 'type') !== command.type || str(prior, 'fingerprint') !== print) {
@@ -1962,6 +1974,30 @@ export function openStore(options: StoreOptions): Store {
       });
       if (!outcome.replayed) changed();
       if (outcome.result.kind === 'botDeleted') return { ...outcome, result: { ...outcome.result, erased: completeErasure() } };
+      return outcome;
+    } catch (error) {
+      if (error instanceof Refusal) return { ok: false, code: error.code, message: error.message };
+      throw error;
+    }
+  }
+
+  function dispatchEvent(input: unknown): DispatchOutcome {
+    const parsed = EventCommandSchema.safeParse(input);
+    if (!parsed.success) return { ok: false, code: 'invalid_command', message: 'Cette commande est incomplète ou invalide.' };
+    const { requestId, ...payload } = parsed.data;
+    try {
+      const outcome = transaction((): Extract<DispatchOutcome, { ok: true }> => {
+        const print = sign(payload);
+        const prior = receipts.find(requestId);
+        if (prior) {
+          if (prior.type !== payload.type || prior.fingerprint !== print) throw new Refusal('request_conflict', 'Cette identité de commande a déjà servi pour un autre contenu.');
+          return { ok: true, replayed: true, result: CommandResultSchema.parse(JSON.parse(prior.result)) };
+        }
+        const result = events.setReads(parsed.data);
+        receipts.save(requestId, payload.type, print, JSON.stringify(result));
+        return { ok: true, replayed: false, result };
+      });
+      if (!outcome.replayed) changed();
       return outcome;
     } catch (error) {
       if (error instanceof Refusal) return { ok: false, code: error.code, message: error.message };
@@ -2047,7 +2083,7 @@ export function openStore(options: StoreOptions): Store {
     step: TaskStep; taskRevision: number; baseVersionId: string | null; eventsThrough: number; handoffId: string | null; continued: boolean;
   } | null, purpose: Claim['purpose'] = { kind: 'request' }): Claim {
     const trigger = prepared.source.request.trigger;
-    // An event never gets a right or a read; a check-in gets nothing beyond its fact list.
+    // An event never gets a right, an MCP read, a connection or a skill; a check-in gets nothing beyond its fact list.
     const fromEvent = trigger === 'event' || trigger === 'checkin';
     const pinned = oneOfOrNull(prepared.bot, 'engine', ENGINE_KINDS);
     // Documents run on Codex. A character pinned elsewhere keeps its pin: the call is refused at claim, never moved.
@@ -2055,8 +2091,11 @@ export function openStore(options: StoreOptions): Store {
     const toolsAccepted = engines.tools.includes(engine);
     const toolGrants = toolsAccepted && options.serviceTools && lane === 'chat' && purpose.kind === 'request' && !fromEvent && prepared.source.chosen?.holds !== false
       ? tools.grantsFor(prepared.botId) : [];
-    // An event's text is untrusted data: its turn gets no read tool.
-    const readTools = toolsAccepted && lane === 'chat' && purpose.kind === 'request' && !fromEvent ? [...(options.readTools?.() ?? [])] : [];
+    // An event's text is untrusted data: its turn gets only the public reads its subscription opted into, when the server offers them.
+    const offered = toolsAccepted && lane === 'chat' && purpose.kind === 'request' && trigger !== 'checkin' ? options.readTools?.() ?? [] : [];
+    const readTools = trigger === 'event'
+      ? events.readsOf(prepared.requestMessageId).map(read => EVENT_READ_TOOLS[read]).filter(name => offered.includes(name))
+      : [...offered];
     // Procedures the person approved: text for a chat request only, never a right, and never for an event or a check-in.
     const skills = lane === 'chat' && purpose.kind === 'request' && !fromEvent ? options.skills?.() ?? '' : '';
     // Only a provider's API receives image bytes; a local CLI gets their description.
@@ -2948,6 +2987,9 @@ export function openStore(options: StoreOptions): Store {
     dispatch,
     admit,
     receiveEvent: delivery => events.receive(delivery),
+    dispatchEvent,
+    eventCursor: transport => events.cursorOf(transport),
+    commitPolledEvents: page => events.commitPoll(page),
     holds: attemptId => holdOf(attemptId) === null,
     view,
     diagnostics,

@@ -589,7 +589,7 @@ test('check-in commands never touch proposals, rights, approvals or permits, and
     raw.exec(`INSERT INTO messages(id, bot_id, role, text, created_at) VALUES ('m_raw', 'mino', 'user', 'x', '2026-11-16T12:00:00.000Z')`);
     assert.throws(() => raw.exec(`INSERT INTO origins(message_id, bot_id, kind, occurrence, fingerprint, created_at) VALUES ('m_raw', 'mino', 'checkin', 'w99', '', 'now')`), /comes only from its decision/);
     assert.throws(() => raw.exec('DELETE FROM checkin_windows'), /check-in decisions are kept/);
-    assert.equal(raw.prepare('PRAGMA user_version').get()?.user_version, 22);
+    assert.equal(raw.prepare('PRAGMA user_version').get()?.user_version, 23);
   } finally { raw.close(); }
 });
 
@@ -687,7 +687,7 @@ test('a v20 database migrates to v21: its data stays, routines keep their daily 
   } finally { await s.close(); }
   const after = new DatabaseSync(path, { readOnly: true });
   try {
-    assert.equal(after.prepare('PRAGMA user_version').get()?.user_version, 22);
+    assert.equal(after.prepare('PRAGMA user_version').get()?.user_version, 23);
     assert.deepEqual(after.prepare('PRAGMA foreign_key_check').all(), []);
     assert.equal(after.prepare('SELECT repeat FROM routine_revisions').get()?.repeat, null);
   } finally { after.close(); }

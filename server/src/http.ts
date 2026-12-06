@@ -368,6 +368,13 @@ export function createHttpServer(options: HttpOptions): Server {
       if (outcome.ok) worker.sync();
       return sendJson(res, outcome.ok ? 200 : MEMORY_STATUS[outcome.code] ?? 409, { ...outcome, view: appView() });
     }
+    if (path === '/api/events/commands' && req.method === 'POST') {
+      requireLocalPost(req);
+      const outcome = store.dispatchEvent(await readJson(req));
+      options.log?.({ event: 'command', type: 'subscription.reads', ok: outcome.ok, ...(outcome.ok ? {} : { code: outcome.code }) });
+      if (outcome.ok) worker.sync();
+      return sendJson(res, outcome.ok ? 200 : REFUSAL_STATUS[outcome.code] ?? 409, { ...outcome, view: appView() });
+    }
     if (path === '/api/memory/provenance' && req.method === 'GET') {
       const messageId = url.searchParams.get('messageId') ?? '';
       const found = /^[A-Za-z0-9_-]{1,80}$/.test(messageId) ? store.memory.provenance(messageId) : null;

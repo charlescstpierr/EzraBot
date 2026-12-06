@@ -53,6 +53,32 @@ On règle la consigne, les champs copiés et la limite par jour (1 à 50, 20 au 
 
 Au plus 20 abonnements par transport, révoqués compris. Un déclencheur révoqué reste lié à son abonnement : pour un autre usage, configurez un nouveau déclencheur chez le fournisseur.
 
+## Connecteurs en lecture périodique
+
+Un connecteur en lecture périodique (*pull*) demande lui-même les nouveaux événements à un fournisseur. Il n’ouvre aucun port entrant : il convient à un PC qui écoute seulement sur `127.0.0.1`. Le contrat générique est dans `server/src/event-poll.ts`. Cette version ne livre aucun connecteur concret et ne lit aucun réglage d’environnement pour en lancer un.
+
+- Chaque connecteur a son propre nom de transport. Le serveur reçoit une liste de transports : le webhook signé et les connecteurs coexistent. Un nouvel abonnement écoute le premier transport, sauf si le serveur en nomme un autre de la liste.
+- Le connecteur rend une page : au plus 100 éléments et un curseur de 1 024 caractères au plus. Chaque élément donne `id`, `triggerId`, `triggerSlug`, `accountId` et `data`. `createPolledDelivery` vérifie ces identités comme pour un webhook signé, avec la même limite de 64 Kio. Un élément mal formé est ignoré et compté dans le journal.
+- L’empreinte d’un élément porte sur son JSON canonique. Le même élément relu avec ses clés dans un autre ordre est un doublon, pas un conflit.
+- Les décisions de la page et le nouveau curseur sont écrits dans une seule transaction, table `event_cursors`. Après un redémarrage, le connecteur repart du dernier curseur écrit. S’il relit une page déjà traitée, chaque élément retrouve son reçu `(transport, identifiant)` : aucun travail en double.
+- Si le registre des identifiants est plein, la page garde ses décisions déjà possibles mais le curseur ne bouge pas. La même page est relue plus tard.
+- Le connecteur attend au moins 60 secondes entre deux lectures. Après un échec (réseau, page invalide, page non gardée en entier), l’attente double, jusqu’à 30 minutes. Un `AbortSignal` arrête la boucle, même pendant une lecture.
+- Un serveur qui ne reçoit plus un transport fait échouer les demandes de ses abonnements avec `source_moved` : rien ne part.
+
+## Lectures publiques activées sur un abonnement
+
+Par défaut, une demande d’événement ne reçoit aucun outil. Sur le PC, la commande `subscription.reads`, envoyée à `POST /api/events/commands`, peut activer une ou deux lectures publiques bornées :
+
+- `web.search` : l’outil `web_search` ;
+- `browser.read` : l’outil `browser_read`.
+
+Cette commande reste hors du contrat mobile. Elle exige la révision affichée et se rejoue par son `requestId`. Une liste vide coupe tout. Un abonnement révoqué garde ses lectures coupées.
+
+- La colonne `reads` accepte seulement `[]`, `["browser.read"]`, `["web.search"]` et `["browser.read","web.search"]`. Changer `reads` fait avancer la révision : les demandes en attente sont annulées et un appel en cours s’arrête.
+- Le tour reçoit seulement les lectures activées que ce serveur offre à ce moment. Chaque lecture prend son propre permis d’admission et laisse une ligne d’audit, sous l’origine `event` et l’identifiant du travail. Elle compte dans les 5 lectures par tour.
+- Même avec une lecture activée, un événement ne reçoit jamais de lecture MCP, de droit de service, d’offre de connexion, de compétence approuvée ni de proposition d’action. Le bureau des outils le vérifie une seconde fois : il ignore les lectures MCP et les droits d’un tour d’événement, et il refuse tout autre appel sans rien enregistrer.
+- Un bilan (*check-in*) ne reçoit toujours aucun outil.
+
 ## Ce que la demande contient
 
 La consigne entière, le type d’événement, l’alias du compte, puis seulement les champs de premier niveau nommés par l’abonnement. Aucun champ par défaut. Chaque valeur est coupée à 500 caractères, 4 000 au total, avec une marque visible. Une valeur composée (objet, liste) n’est pas importée et la demande le dit. Le corps brut n’est jamais gardé, seulement son empreinte, effacée à la révocation.
@@ -61,8 +87,8 @@ Le contenu reçu reste une donnée non fiable. Il ne choisit ni le personnage, n
 
 ## Droits, départ et mémoire
 
-- Une demande d’événement n’accorde aucun droit et n’approuve rien. Elle reçoit une réponse ou un livrable proposé. Aucun outil de service ne lui est offert, ni offre de connexion, ni mission, même si le moteur les renvoie.
-- Avant le rappel mémoire, le claim, le départ du modèle et la publication, Mino vérifie que le reçu existe, que l’abonnement est actif à la même révision, que la réception est configurée et que le compte est actif. Sinon rien ne part et rien n’est publié.
+- Une demande d’événement n’accorde aucun droit et n’approuve rien. Elle reçoit une réponse ou un livrable proposé. Aucun outil de service ne lui est offert, ni offre de connexion, ni mission, même si le moteur les renvoie. Seules les lectures publiques activées sur son abonnement peuvent lui être offertes.
+- Avant le rappel mémoire, le claim, le départ du modèle et la publication, Mino vérifie que le reçu existe, que l’abonnement est actif à la même révision, que son transport est encore reçu et que le compte est actif. Sinon rien ne part et rien n’est publié.
 - La pause et la révocation annulent les demandes pas encore parties, dans la même transaction, et arrêtent un appel en cours. Un appel déjà parti garde son usage ; rien n’est relancé. Une réponse déjà terminée reste.
 - « Relancer » est refusé quand l’abonnement a bougé. Une nouvelle demande écrite par la personne reste possible.
 - Pas de recherche ni d’export Honcho pour cette demande.
@@ -78,7 +104,7 @@ L’abonnement devient révoqué. Sa consigne, ses champs, les empreintes de cor
 
 ## Preuves locales
 
-Les tests serveur (`server/test/events.test.ts`, `server/test/devices.test.ts`) utilisent une vraie base SQLite temporaire, le store, le worker et des requêtes HTTP signées. Le test navigateur `tests/evenements-parcours.spec.ts` utilise le service temporaire de 127.0.0.1:4397, avec un transport, un secret et un compte synthétiques. Dans ce seul service de test, l’écouteur signé partage le port du PC, faute de port de test libre ; le vrai serveur lui donne son propre port.
+Les tests serveur (`server/test/events.test.ts`, `server/test/event-poll.test.ts`, `server/test/devices.test.ts`) utilisent une vraie base SQLite temporaire, le store, le worker et des requêtes HTTP signées. Le test navigateur `tests/evenements-parcours.spec.ts` utilise le service temporaire de 127.0.0.1:4397, avec un transport, un secret et un compte synthétiques. Dans ce seul service de test, l’écouteur signé partage le port du PC, faute de port de test libre ; le vrai serveur lui donne son propre port.
 
 ## Limites connues
 
@@ -86,3 +112,4 @@ Les tests serveur (`server/test/events.test.ts`, `server/test/devices.test.ts`) 
 - L’état du compte est le dernier observé par ce serveur. Une révocation faite chez le fournisseur et pas encore vue n’est pas connue.
 - La durée des nouvelles tentatives du fournisseur et le chevauchement des secrets lors d’une rotation ne sont pas documentés : Mino ne suppose ni l’un ni l’autre.
 - Les valeurs composées et les chemins dans le corps ne sont pas importés dans cette version.
+- Aucun connecteur en lecture périodique concret n’est livré. Le PC n’affiche pas encore les lectures activées ni le transport à choisir à la création : ces réglages passent par le serveur.

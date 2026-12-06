@@ -10,14 +10,18 @@ import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { DEFAULT_POLICY, withReadCapabilities } from '../src/admission.js';
+import { builtinReads } from '../src/builtin-reads.js';
 import { childEnv } from '../src/child-env.js';
 import { loadMascots, type EngineOutcome } from '../src/domain.js';
 import { createCodexEngine, type Engine, type RunInput } from '../src/engine.js';
 import { EventIngressConfigError, createEventIngress, takeEventIngressConfig, verifyDelivery, type VerifiedDelivery } from '../src/event-ingress.js';
 import { RECEIPT_KEEP_DAYS, composeEventRequest } from '../src/events.js';
 import type { CommandOf, DispatchOutcome, EngineStatus, SubscriptionView } from '../src/protocol.js';
-import { openStore, type Store } from '../src/store.js';
+import { openStore, type Claim, type Store } from '../src/store.js';
 import { createActionDesk } from '../src/tool-desk.js';
+import type { McpHub, McpTool } from '../src/mcp-client.js';
+import { createWebSearch } from '../src/web-search.js';
 import { createWorker } from '../src/worker.js';
 import { createFakeProvider } from './fixtures/fake-composio.js';
 import { startFakeHoncho } from './fixtures/fake-honcho.js';
@@ -802,4 +806,106 @@ test('the compiled server restarts with active, paused and revoked subscriptions
   }
   const bytes = ['', '-wal'].map(suffix => { try { return readFileSync(s.path + suffix); } catch { return Buffer.alloc(0); } });
   assert(bytes.every(file => !file.includes(Buffer.from(SECRET))), 'the secret never reaches the database');
+});
+
+const reads = (store: Store, subscriptionId: string, value: readonly string[], requestId = rid()) =>
+  store.dispatchEvent({ type: 'subscription.reads', requestId, subscriptionId, expectedRevision: subscriptionOf(store, subscriptionId).revision, reads: value });
+
+test('subscription.reads: an opt-in kept as canonical JSON, replayed by its id, refused when stale, unknown, revoked or beyond public reads', () => {
+  const s = space();
+  let id = '';
+  try {
+    account(s.store);
+    id = subscribe(s.store);
+    const pending = admitted(s.store);
+    const requestId = rid();
+    assert.equal(ok(reads(s.store, id, ['web.search', 'browser.read'], requestId)).kind, 'subscription');
+    assert.equal(subscriptionOf(s.store, id).revision, 3);
+    assert.equal(s.store.view().works.find(w => w.id === pending)?.state, 'cancelled', 'a change of reads cancels what was admitted under the old revision');
+    const replay = s.store.dispatchEvent({ type: 'subscription.reads', requestId, subscriptionId: id, expectedRevision: 2, reads: ['web.search', 'browser.read'] });
+    assert.deepEqual([replay.ok, replay.ok && replay.replayed], [true, true]);
+    assert.equal(refusal(s.store.dispatchEvent({ type: 'subscription.reads', requestId, subscriptionId: id, expectedRevision: 2, reads: [] })), 'request_conflict');
+    assert.equal(refusal(s.store.dispatchEvent({ type: 'subscription.reads', requestId: rid(), subscriptionId: id, expectedRevision: 2, reads: [] })), 'stale_base');
+    for (const value of [['mcp.read'], ['web.search', 'web.search'], ['GMAIL_SEND_EMAIL']]) assert.equal(refusal(reads(s.store, id, value)), 'invalid_command', value.join());
+    assert.equal(refusal(s.store.dispatchEvent({ type: 'subscription.reads', requestId: rid(), subscriptionId: 'es_absent', expectedRevision: 1, reads: [] })), 'not_found');
+    ok(reads(s.store, id, []));
+    ok(reads(s.store, id, ['web.search', 'browser.read']));
+    move(s.store, id, 'subscription.revoke');
+    assert.equal(refusal(reads(s.store, id, [])), 'invalid_transition');
+  } finally {
+    s.store.close();
+  }
+  assert.deepEqual(rows(s.path, `SELECT reads, revision FROM event_subscriptions WHERE id = '${id}'`), [{ reads: '["browser.read","web.search"]', revision: 6 }]);
+});
+
+/** A store and a desk that offer every kind of read: an MCP read, a web search and a browser read, all synthetic. */
+function readingSpace() {
+  const path = join(mkdtempSync(join(tmpdir(), 'mino-events-reads-')), 'mino.sqlite');
+  const notes: McpTool = { name: 'notes__list_notes', serverId: 'notes', toolName: 'list_notes', description: 'Lists notes.', inputSchema: { type: 'object', properties: {} }, schemaSha256: 'e'.repeat(64), actionClass: 'read' };
+  let mcpCalls = 0;
+  const mcp: McpHub = { start: async () => [], tools: () => [notes], close: async () => {}, async call() { mcpCalls += 1; return { kind: 'answered', reply: { success: true, text: 'Notes.' } }; } };
+  const webSearch = createWebSearch({ provider: 'brave', apiKey: 'cle-synthetique', timeoutMs: 5_000 }, {
+    now: () => new Date().toISOString(),
+    fetch: async () => new Response(JSON.stringify({ web: { results: [{ url: 'https://exemple.org/', title: 'Exemple', description: 'Texte.' }] } }), { status: 200 }),
+  });
+  const builtins = builtinReads({ webSearch, browser: { snapshot: async input => ({ kind: 'done', value: { url: input.url, text: 'Page.', truncated: false } }) } });
+  let desk: ReturnType<typeof createActionDesk> | null = null;
+  const store = openStore({ path, mascots, serviceTools: true, events: { transport: TRANSPORT }, readTools: () => desk?.readTools() ?? [],
+    policy: withReadCapabilities(DEFAULT_POLICY, { webSearch: true, browser: true }) });
+  desk = createActionDesk({ store, provider: createFakeProvider(), mcp, reads: builtins, port: 9, wake: () => {} });
+  account(store);
+  return { path, store, desk, notes, mcpCalls: () => mcpCalls };
+}
+
+test('an event without opt-in gets no read at all, even when the server offers MCP, web and browser reads', async () => {
+  const r = readingSpace();
+  try {
+    assert.deepEqual(r.desk.readTools().sort(), ['browser_read', 'notes__list_notes', 'web_search']);
+    subscribe(r.store);
+    const workId = admitted(r.store);
+    const claim = r.store.claimNext('chat');
+    assert(claim && claim.workId === workId);
+    assert.deepEqual([claim.readTools, claim.toolGrants], [[], []]);
+    assert.equal(r.desk.forClaim(claim), undefined);
+  } finally {
+    await r.desk.close();
+    r.store.close();
+  }
+});
+
+test('an event opted into web.search reads the web under the event origin, and never gets an MCP read, a right or a proposal', async () => {
+  const r = readingSpace();
+  let workId = '';
+  try {
+    const id = subscribe(r.store);
+    ok(reads(r.store, id, ['web.search']));
+    workId = admitted(r.store);
+    const claim = r.store.claimNext('chat');
+    assert(claim && claim.workId === workId);
+    assert.deepEqual([claim.readTools, claim.toolGrants], [['web_search'], []]);
+    assert.match(claim.turn.baseInstructions, /web_search/);
+    assert.doesNotMatch(claim.turn.baseInstructions, /notes__list_notes|browser_read/);
+    const grant: Claim['toolGrants'][number] = {
+      grantId: 'tg_faux', toolkit: 'gmail', accountId: ACCOUNT, toolSlug: 'GMAIL_SEND_EMAIL', version: '1', schemaSha256: 'f'.repeat(64), description: 'Envoie un courriel.', inputSchema: { type: 'object' },
+    };
+    const forged: Claim = { ...claim, readTools: ['web_search', 'browser_read', r.notes.name], toolGrants: [grant] };
+    assert.deepEqual(r.desk.forClaim(forged)?.specs.map(spec => spec.name), ['web_search', 'browser_read'], 'the desk drops MCP reads and rights of an event turn, even from a forged claim');
+    const turn = r.desk.forClaim(claim);
+    assert.deepEqual(turn?.specs.map(spec => spec.name), ['web_search']);
+    assert(turn);
+    const signal = new AbortController().signal;
+    assert.equal((await turn.call({ callId: 'c1', tool: 'web_search', arguments: { query: 'météo' } }, signal)).success, true);
+    for (const tool of [r.notes.name, 'GMAIL_SEND_EMAIL', 'browser_read']) {
+      const reply = await turn.call({ callId: `c_${tool}`, tool, arguments: {} }, signal);
+      assert.deepEqual([reply.success, /Action refusée : un événement/.test(reply.text)], [false, true], tool);
+    }
+    assert.equal(r.mcpCalls(), 0);
+    assert.deepEqual(r.store.tools.listAudit(10).map(entry => [entry.toolkit, entry.decision, entry.sourceKind]), [['builtin:web', 'approved_rule', 'event']]);
+  } finally {
+    await r.desk.close();
+    r.store.close();
+  }
+  assert.deepEqual(rows(r.path, `SELECT capability, source_kind, source_id FROM reservations WHERE capability IN ('mcp.read','web.search','browser.read','composio.read')`),
+    [{ capability: 'web.search', source_kind: 'event', source_id: workId }]);
+  assert.deepEqual(rows(r.path, 'SELECT COUNT(*) AS n FROM tool_proposals'), [{ n: 0 }]);
 });

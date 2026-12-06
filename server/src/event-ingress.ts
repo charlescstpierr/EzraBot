@@ -4,11 +4,13 @@ import { isIP } from 'node:net';
 import { z } from 'zod';
 import type { ReceiveOutcome } from './events.js';
 import { EVENT_LIMITS } from './protocol.js';
+import { canonicalJson } from './tool-ledger.js';
 
 declare const authenticated: unique symbol;
 /**
- * An event whose raw bytes this server authenticated, and whose scope it checked against its own configuration.
- * Only `verifyDelivery` builds one. `data` stays in memory: the store copies only the fields a subscription names.
+ * An event whose raw bytes this server authenticated, or that its own pull connector fetched, and whose scope it checked
+ * against its own configuration. Only `verifyDelivery` and `createPolledDelivery` build one. `data` stays in memory:
+ * the store copies only the fields a subscription names.
  */
 export type VerifiedDelivery = Readonly<{
   transport: string;
@@ -36,8 +38,9 @@ export class EventIngressConfigError extends Error {
 }
 
 const secret = z.string().regex(/^[\x21-\x7e]{16,4096}$/);
+const TRANSPORT = /^[a-z0-9][a-z0-9_-]{0,39}$/;
 const EventEnvSchema = z.strictObject({
-  transport: z.string().regex(/^[a-z0-9][a-z0-9_-]{0,39}$/),
+  transport: z.string().regex(TRANSPORT),
   secret,
   previous: secret.optional(),
   port: z.number().int().min(1024).max(65535),
@@ -126,6 +129,30 @@ export function verifyDelivery(raw: Buffer, headers: Readonly<Record<string, rea
     bodySha256: createHash('sha256').update(raw).digest('hex'),
   };
   return { kind: 'verified', delivery: delivery as VerifiedDelivery };
+}
+
+const PolledItemSchema = z.strictObject({
+  id: z.string().regex(WEBHOOK_ID),
+  triggerId: z.string().regex(PROVIDER_ID),
+  triggerSlug: z.string().regex(/^[A-Z0-9_]{1,120}$/),
+  accountId: z.string().regex(PROVIDER_ID),
+  data: z.record(z.string(), z.unknown()),
+});
+
+/**
+ * One item a pull connector of this server fetched over its own connection, checked like a signed delivery: the same
+ * identities, the same size limit. Its digest is taken over its canonical JSON, so a page fetched again with its keys in
+ * another order is the same event. Null when the item is malformed: nothing is kept.
+ */
+export function createPolledDelivery(transport: string, item: unknown): VerifiedDelivery | null {
+  if (!TRANSPORT.test(transport)) return null;
+  const parsed = PolledItemSchema.safeParse(item);
+  if (!parsed.success) return null;
+  const { id: webhookId, triggerId, triggerSlug, accountId, data } = parsed.data;
+  const canonical = canonicalJson({ id: webhookId, triggerId, triggerSlug, accountId, data });
+  if (Buffer.byteLength(canonical, 'utf8') > EVENT_LIMITS.bodyBytes) return null;
+  const delivery = { transport, webhookId, triggerId, triggerSlug, accountId, data, bodySha256: createHash('sha256').update(canonical).digest('hex') };
+  return delivery as VerifiedDelivery;
 }
 
 const STATUS: Record<ReceiveOutcome['status'], number> = { new: 200, duplicate: 200, ignored: 200, conflict: 409, unavailable: 503 };

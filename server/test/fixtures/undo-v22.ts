@@ -1,10 +1,11 @@
 import { AUDIT_TRIGGERS } from '../../src/tool-ledger.js';
+import { UNDO_V23 } from './undo-v23.js';
 
 /**
  * Takes a current database back to schema v21, for tests that rewind it to an older version by hand.
  * A thread rule becomes the v21 `conversation` rule of its bot; an archived rule gets its v21 scope back.
  */
-export const UNDO_V22 = `
+export const UNDO_V22 = `${UNDO_V23}
 PRAGMA foreign_keys=OFF;
 DROP TRIGGER tool_audit_log_source;
 DROP TRIGGER tool_audit_log_new;

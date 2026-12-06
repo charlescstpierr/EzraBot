@@ -1,3 +1,5 @@
+import { z } from 'zod';
+import { BROWSER_READ, WEB_SEARCH } from './admission.js';
 import type { VerifiedDelivery } from './event-ingress.js';
 import {
   EVENT_LIMITS,
@@ -98,6 +100,53 @@ CREATE TRIGGER event_receipts_kept BEFORE DELETE ON event_receipts
   BEGIN SELECT RAISE(ABORT, 'a receipt is kept while its work can still run or be retried'); END;
 `;
 
+/** The only reads an event turn may receive: public, bounded, accounted under the event. Never an MCP read, a right or a connection. */
+export const EVENT_READS = [BROWSER_READ, WEB_SEARCH] as const;
+export type EventRead = (typeof EVENT_READS)[number];
+/** The built-in tool that serves each opted-in read. */
+export const EVENT_READ_TOOLS: Readonly<Record<EventRead, string>> = { [BROWSER_READ]: 'browser_read', [WEB_SEARCH]: 'web_search' };
+
+const canonicalReads = (reads: readonly EventRead[]): string => JSON.stringify(EVENT_READS.filter(read => reads.includes(read)));
+const READ_SETS: readonly (readonly EventRead[])[] = [[], [BROWSER_READ], [WEB_SEARCH], EVENT_READS];
+
+/**
+ * v23: the public reads a subscription opted into, as canonical sorted JSON, and the durable cursor of each pull transport.
+ * A change of `reads` moves the revision like any other change of the subscription.
+ */
+export const EVENT_POLL_MIGRATION = `
+ALTER TABLE event_subscriptions ADD COLUMN reads TEXT NOT NULL DEFAULT '[]' CHECK(reads IN (${sqlList(READ_SETS.map(canonicalReads))}));
+DROP TRIGGER event_subscriptions_forward;
+CREATE TRIGGER event_subscriptions_forward BEFORE UPDATE ON event_subscriptions
+  WHEN NEW.id IS NOT OLD.id OR NEW.transport IS NOT OLD.transport OR NEW.trigger_id IS NOT OLD.trigger_id
+    OR NEW.trigger_slug IS NOT OLD.trigger_slug OR NEW.account_id IS NOT OLD.account_id OR NEW.bot_id IS NOT OLD.bot_id
+    OR NEW.created_at IS NOT OLD.created_at OR NEW.revision < OLD.revision OR (NEW.reads IS NOT OLD.reads AND NEW.revision = OLD.revision)
+    OR (OLD.state = 'revoked' AND NEW.state <> 'revoked') OR (NEW.state = 'inactive' AND OLD.state <> 'inactive')
+  BEGIN SELECT RAISE(ABORT, 'a subscription keeps its identity, moves forward and stays revoked'); END;
+CREATE TABLE event_cursors(
+  transport TEXT PRIMARY KEY,
+  cursor TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+) STRICT;
+`;
+
+const commandId = z.string().regex(/^[A-Za-z0-9_-]{1,80}$/);
+/** PC only, apart from the mobile contract: the reads a subscription opts into. An empty list turns them all off. */
+export const EventCommandSchema = z.discriminatedUnion('type', [
+  z.strictObject({
+    type: z.literal('subscription.reads'),
+    requestId: z.string().regex(/^[A-Za-z0-9_-]{8,80}$/),
+    subscriptionId: commandId,
+    expectedRevision: z.number().int().positive(),
+    reads: z.array(z.enum(EVENT_READS)).max(EVENT_READS.length).refine(reads => new Set(reads).size === reads.length),
+  }),
+]);
+export type EventCommand = z.infer<typeof EventCommandSchema>;
+
+/** One page of a pull transport: its decisions and its next cursor, committed together. */
+export type PolledPage = { transport: string; cursor: string; deliveries: readonly VerifiedDelivery[] };
+/** `advanced`: the cursor moved to this page's. False when a decision could not be kept: the page is polled again. */
+export type PollCommit = { outcomes: ReceiveOutcome[]; advanced: boolean };
+
 type SubscriptionCommand = CommandOf<'subscription.create' | 'subscription.update' | 'subscription.activate' | 'subscription.pause' | 'subscription.resume' | 'subscription.revoke'>;
 
 type Decision = { outcome: 'admitted'; workId: string | null } | { outcome: 'refused'; reason: EventRefusal };
@@ -116,12 +165,22 @@ export type EventDeps = {
   refuse(code: RefusalCode, message: string): never;
   /** Cancels the pending works these requests created. Running ones stop through the attempt hold. */
   cancelPending(messageIds: string): void;
-  /** The transport this server is configured for. Null when it receives no events. */
-  transport: string | null;
+  /**
+   * The transports this server receives: a signed webhook and pull connectors side by side. The first one takes new
+   * subscriptions unless another is named. Empty when it receives no events.
+   */
+  transports: readonly string[];
 };
 
 export type Events = {
-  apply(command: SubscriptionCommand): CommandResult;
+  /** `transport`: one of `deps.transports` a new subscription listens on. The first one without it. */
+  apply(command: SubscriptionCommand, transport?: string): CommandResult;
+  setReads(command: EventCommand): CommandResult;
+  /** The reads the subscription of this admitted request opted into. Empty for any other request. */
+  readsOf(messageId: string): EventRead[];
+  cursorOf(transport: string): string | null;
+  /** One transaction: the decision of each delivery of this page, then its cursor, unless one decision could not be kept. */
+  commitPoll(page: PolledPage): PollCommit;
   /** One transaction: the stored decision of this event id, or a new terminal decision and, when admitted, its work. */
   receive(delivery: VerifiedDelivery): ReceiveOutcome;
   /** For a request that did not come from an event, always ok. Otherwise ok only while its receipt's subscription is active at that revision. */
@@ -183,11 +242,18 @@ export function createEvents(kit: Pick<LedgerKit, 'get' | 'all' | 'run' | 'trans
   const requireRevision = (row: Row, expected: number) => {
     if (int(row, 'revision') !== expected) deps.refuse('stale_base', 'Cet abonnement a changé depuis son affichage, par exemple dans un autre onglet. Relisez-le. Rien n’a été modifié.');
   };
-  const requireTransport = (row: Row | null): string => {
-    const transport = deps.transport;
-    if (transport === null) deps.refuse('invalid_transition', `Ce serveur ne reçoit aucun événement : sa réception n’est pas configurée. Rien n’a été ${row ? 'activé' : 'créé'}.`);
-    if (row && str(row, 'transport') !== transport) deps.refuse('invalid_transition', `Cet abonnement attend le transport « ${str(row, 'transport')} », mais ce serveur reçoit « ${transport} ». Rien n’a été activé.`);
+  const received = JSON.stringify(deps.transports);
+  const requireTransport = (row: Row | null, named?: string): string => {
+    const transport = row ? str(row, 'transport') : named ?? deps.transports[0];
+    if (transport === undefined) deps.refuse('invalid_transition', `Ce serveur ne reçoit aucun événement : sa réception n’est pas configurée. Rien n’a été ${row ? 'activé' : 'créé'}.`);
+    if (!deps.transports.includes(transport)) {
+      deps.refuse('invalid_transition', `Cet abonnement attend le transport « ${transport} », mais ce serveur reçoit seulement « ${deps.transports.join(' », « ')} ». Rien n’a été ${row ? 'activé' : 'créé'}.`);
+    }
     return transport;
+  };
+  const readsOfRow = (row: Row): EventRead[] => {
+    const parsed: unknown = JSON.parse(str(row, 'reads'));
+    return EVENT_READS.filter(read => Array.isArray(parsed) && parsed.includes(read));
   };
   const requireReady = (row: Row) => {
     requireTransport(row);
@@ -199,19 +265,19 @@ export function createEvents(kit: Pick<LedgerKit, 'get' | 'all' | 'run' | 'trans
   };
   const receiptsOf = (subscriptionId: string) => `SELECT message_id FROM event_receipts WHERE subscription_id = '${subscriptionId.replaceAll("'", "''")}' AND message_id IS NOT NULL`;
   /** Every change moves the revision: requests admitted earlier no longer hold, and those still pending are cancelled. */
-  function move(row: Row, set: { state?: SubscriptionState; text?: string; fields?: readonly string[]; perDay?: number }, at: string) {
+  function move(row: Row, set: { state?: SubscriptionState; text?: string; fields?: readonly string[]; perDay?: number; reads?: readonly EventRead[] }, at: string) {
     const id = str(row, 'id');
-    run('UPDATE event_subscriptions SET revision = ?, state = ?, text = ?, fields = ?, per_day = ?, updated_at = ? WHERE id = ?',
+    run('UPDATE event_subscriptions SET revision = ?, state = ?, text = ?, fields = ?, per_day = ?, reads = ?, updated_at = ? WHERE id = ?',
       int(row, 'revision') + 1, set.state ?? stateOf(row), set.text ?? str(row, 'text'), JSON.stringify(set.fields ?? fieldsOf(row)),
-      set.perDay ?? int(row, 'per_day'), at, id);
+      set.perDay ?? int(row, 'per_day'), canonicalReads(set.reads ?? readsOfRow(row)), at, id);
     deps.cancelPending(receiptsOf(id));
   }
 
-  function apply(command: SubscriptionCommand): CommandResult {
+  function apply(command: SubscriptionCommand, named?: string): CommandResult {
     const at = now();
     switch (command.type) {
       case 'subscription.create': {
-        const transport = requireTransport(null);
+        const transport = requireTransport(null, named);
         if (!get('SELECT 1 AS x FROM bots WHERE id = ? AND deleted_at IS NULL', command.botId)) deps.refuse('not_found', 'Ce personnage n’existe pas ou a été supprimé.');
         if (!accountRow(command.accountId)) deps.refuse('not_found', 'Ce compte n’est pas connu de ce serveur. Connectez-le d’abord dans Services.');
         if (get('SELECT 1 AS x FROM event_subscriptions WHERE transport = ? AND trigger_id = ?', transport, command.triggerId)) {
@@ -263,6 +329,14 @@ export function createEvents(kit: Pick<LedgerKit, 'get' | 'all' | 'run' | 'trans
     }
   }
 
+  function setReads(command: EventCommand): CommandResult {
+    const row = subscriptionRow(command.subscriptionId);
+    if (stateOf(row) === 'revoked') deps.refuse('invalid_transition', 'Cet abonnement est révoqué. Ses lectures restent coupées.');
+    requireRevision(row, command.expectedRevision);
+    move(row, { reads: command.reads }, now());
+    return result(command.subscriptionId);
+  }
+
   function tally(transport: string, kind: 'ignored' | 'unavailable', at: string) {
     run(`INSERT INTO event_counters(transport, kind, n, last_at) VALUES (?, ?, 1, ?)
       ON CONFLICT(transport, kind) DO UPDATE SET n = MIN(n + 1, ${MAX_COUNTER}), last_at = excluded.last_at`, transport, kind, at);
@@ -305,8 +379,8 @@ export function createEvents(kit: Pick<LedgerKit, 'get' | 'all' | 'run' | 'trans
       ORDER BY r.received_at, r.rowid LIMIT ?)`, transport, keptSince, excess) === excess;
   }
 
-  function receive(delivery: VerifiedDelivery): ReceiveOutcome {
-    const outcome = transaction((): ReceiveOutcome => {
+  function decide(delivery: VerifiedDelivery): ReceiveOutcome {
+    return transaction((): ReceiveOutcome => {
       const at = now();
       const prior = get('SELECT * FROM event_receipts WHERE transport = ? AND webhook_id = ?', delivery.transport, delivery.webhookId);
       if (prior) {
@@ -349,8 +423,29 @@ export function createEvents(kit: Pick<LedgerKit, 'get' | 'all' | 'run' | 'trans
       insert({ messageId: admitted.messageId });
       return { status: 'new', outcome: 'admitted', workId: admitted.workId };
     });
+  }
+
+  function receive(delivery: VerifiedDelivery): ReceiveOutcome {
+    const outcome = decide(delivery);
     if (outcome.status !== 'duplicate') kit.changed();
     return outcome;
+  }
+
+  function commitPoll(page: PolledPage): PollCommit {
+    const commit = transaction((): PollCommit => {
+      const outcomes = page.deliveries.map(delivery => {
+        if (delivery.transport !== page.transport) throw new Error('Livraison d’un autre transport dans une page de lecture périodique');
+        return decide(delivery);
+      });
+      const advanced = outcomes.every(outcome => outcome.status !== 'unavailable');
+      if (advanced) {
+        run(`INSERT INTO event_cursors(transport, cursor, updated_at) VALUES (?, ?, ?)
+          ON CONFLICT(transport) DO UPDATE SET cursor = excluded.cursor, updated_at = excluded.updated_at`, page.transport, page.cursor, now());
+      }
+      return { outcomes, advanced };
+    });
+    if (commit.outcomes.some(outcome => outcome.status !== 'duplicate')) kit.changed();
+    return commit;
   }
 
   function holdsRequest(messageId: string): EventHold {
@@ -358,8 +453,9 @@ export function createEvents(kit: Pick<LedgerKit, 'get' | 'all' | 'run' | 'trans
     if (!origin || str(origin, 'kind') !== 'event') return { ok: true };
     const held = get(`SELECT 1 AS x FROM event_receipts r JOIN event_subscriptions s ON s.id = r.subscription_id
       JOIN tool_accounts a ON a.id = s.account_id
-      WHERE r.message_id = ? AND r.outcome = 'admitted' AND s.state = 'active' AND s.revision = r.revision AND s.transport = ? AND a.status = 'ACTIVE'`,
-    messageId, deps.transport);
+      WHERE r.message_id = ? AND r.outcome = 'admitted' AND s.state = 'active' AND s.revision = r.revision
+        AND s.transport IN (SELECT value FROM json_each(?)) AND a.status = 'ACTIVE'`,
+    messageId, received);
     return held ? { ok: true } : { ok: false, reason: 'source_moved' };
   }
 
@@ -374,10 +470,10 @@ export function createEvents(kit: Pick<LedgerKit, 'get' | 'all' | 'run' | 'trans
 
   function view(): EventsView {
     const at = now();
-    const transport = deps.transport;
+    const transport = deps.transports[0] ?? null;
     const counter = (kind: 'ignored' | 'unavailable') => {
-      const row = transport === null ? undefined : get('SELECT n, last_at FROM event_counters WHERE transport = ? AND kind = ?', transport, kind);
-      return row ? { n: int(row, 'n'), lastAt: str(row, 'last_at') } : { n: 0, lastAt: null };
+      const row = get(`SELECT SUM(n) AS n, MAX(last_at) AS last_at FROM event_counters WHERE transport IN (SELECT value FROM json_each(?)) AND kind = ?`, received, kind);
+      return row && row.n !== null ? { n: int(row, 'n'), lastAt: str(row, 'last_at') } : { n: 0, lastAt: null };
     };
     const subscriptions = all('SELECT * FROM event_subscriptions ORDER BY created_at, id').map((row): SubscriptionView => {
       const id = str(row, 'id');
@@ -398,7 +494,7 @@ export function createEvents(kit: Pick<LedgerKit, 'get' | 'all' | 'run' | 'trans
     });
     return {
       reception: transport === null ? { state: 'off' } : { state: 'configured', transport },
-      receipts: transport === null ? 0 : int(get('SELECT COUNT(*) AS n FROM event_receipts WHERE transport = ?', transport) ?? {}, 'n'),
+      receipts: int(get('SELECT COUNT(*) AS n FROM event_receipts WHERE transport IN (SELECT value FROM json_each(?))', received) ?? {}, 'n'),
       ignored: counter('ignored'),
       unavailable: counter('unavailable'),
       subscriptions,
@@ -407,6 +503,16 @@ export function createEvents(kit: Pick<LedgerKit, 'get' | 'all' | 'run' | 'trans
 
   return {
     apply,
+    setReads,
+    readsOf(messageId) {
+      const row = get(`SELECT s.reads FROM event_receipts r JOIN event_subscriptions s ON s.id = r.subscription_id WHERE r.message_id = ? AND r.outcome = 'admitted'`, messageId);
+      return row ? readsOfRow(row) : [];
+    },
+    cursorOf(transport) {
+      const row = get('SELECT cursor FROM event_cursors WHERE transport = ?', transport);
+      return row ? str(row, 'cursor') : null;
+    },
+    commitPoll,
     receive,
     holdsRequest,
     view,
@@ -418,7 +524,7 @@ export function createEvents(kit: Pick<LedgerKit, 'get' | 'all' | 'run' | 'trans
     markPurge(botId, erasedMessages) {
       const at = now();
       for (const row of all(`SELECT * FROM event_subscriptions WHERE bot_id = ?`, botId)) {
-        run(`UPDATE event_subscriptions SET revision = revision + 1, state = 'revoked', text = '', fields = '[]', updated_at = ? WHERE id = ?`, at, str(row, 'id'));
+        run(`UPDATE event_subscriptions SET revision = revision + 1, state = 'revoked', text = '', fields = '[]', reads = '[]', updated_at = ? WHERE id = ?`, at, str(row, 'id'));
         run('UPDATE event_receipts SET body_sha256 = NULL WHERE subscription_id = ?', str(row, 'id'));
         run(`UPDATE commands SET fingerprint = '' WHERE type LIKE 'subscription.%' AND json_extract(result, '$.subscriptionId') = ?`, str(row, 'id'));
       }

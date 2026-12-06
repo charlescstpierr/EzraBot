@@ -156,7 +156,7 @@ test('a database at version 14 migrates to the current version and keeps its rig
     }
     const db = new DatabaseSync(path, { readOnly: true });
     try {
-      assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, 22);
+      assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, 23);
     } finally {
       db.close();
     }
@@ -562,7 +562,7 @@ test('a v21 database archives every rule as legacy, keeps each audit row and lin
   }
   const db = new DatabaseSync(path, { readOnly: true });
   try {
-    assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, 22);
+    assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, 23);
     assert.deepEqual(plain(db.prepare('SELECT rowid, id, toolkit, tool_slug, bot_id, legacy_scope AS scope, after_proposal_seq, created_at FROM tool_approval_rules ORDER BY rowid').all()),
       rulesBefore.map(({ revoked_at: _r, ...rule }) => rule), 'ids, rowids and timestamps are kept');
     const auditAfter = plain(db.prepare('SELECT rowid, * FROM tool_audit_log ORDER BY rowid').all());
