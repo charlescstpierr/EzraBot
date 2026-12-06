@@ -709,6 +709,16 @@ test('what-if answers with the dispatch evaluator, never retroactively, and writ
     assert.equal((await json(await real.read('audit')))[1].entries?.find(e => e.proposalId === covered.id)?.ruleId, made.rule?.id);
     const [closed, , closedReply] = await ask({ mode: 'as-is', proposalId: covered.id, fingerprint: covered.fingerprint });
     assert.deepEqual([closed, closedReply.code], [409, 'invalid_transition']);
+
+    const oldGrant = (await real.view()).tools.grants.nova?.[0]?.id ?? '';
+    assert.equal((await real.command({ type: 'tools.revoke', botId: 'nova', grantId: oldGrant })).status, 200);
+    await real.connect('nova', ['GMAIL_FETCH_EMAILS']);
+    const newGrant = (await real.view()).tools.grants.nova?.[0]?.id ?? '';
+    assert.notEqual(newGrant, oldGrant, 'the same pin is granted again under a new id');
+    const [, regranted] = await ask({ mode: 'next-equivalent', proposalId: covered.id, fingerprint: covered.fingerprint });
+    assert.deepEqual([regranted?.decision, regranted?.matchedRule?.id], ['auto_approve', made.rule?.id], 'next-equivalent follows the active grant with the same pin');
+    const again = await real.proposal('Cherche les avis');
+    await real.until(v => find(v, again.id).execution?.report === 'done', 'the real next proposal uses the new grant and is approved, as simulated');
   } finally {
     await real.stop();
   }

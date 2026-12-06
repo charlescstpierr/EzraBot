@@ -811,6 +811,12 @@ export function createToolLedger(kit: LedgerKit, receipts: {
     str(proposal, 'grant_id'), str(proposal, 'bot_id'), str(proposal, 'account_id'), str(proposal, 'tool_slug'), str(proposal, 'version'), str(proposal, 'schema_sha256'),
   ) !== undefined;
 
+  /** The bot holds an active grant with this exact pin, whatever its id: the grant the next real proposal would receive. */
+  const pinGranted = (proposal: Row): boolean => get(
+    `SELECT 1 AS x FROM tool_grants WHERE revoked_at IS NULL AND bot_id = ? AND toolkit = ? AND account_id = ? AND tool_slug = ? AND version = ? AND schema_sha256 = ?`,
+    str(proposal, 'bot_id'), str(proposal, 'toolkit'), str(proposal, 'account_id'), str(proposal, 'tool_slug'), str(proposal, 'version'), str(proposal, 'schema_sha256'),
+  ) !== undefined;
+
   function grant(command: ToolCommandOf<'tools.grant'>, live: LiveFacts | null): ToolResult {
     if (!live) throw new ToolRefusal('provider_unavailable', 'Le fournisseur ne répond pas. Aucun droit n’a été changé.');
     if (!liveBot(command.botId)) throw new ToolRefusal('not_found', 'Ce personnage n’existe pas ou a été supprimé.');
@@ -1112,7 +1118,7 @@ export function createToolLedger(kit: LedgerKit, receipts: {
       return result('require_pc_approval', 'La politique a déjà jugé cette proposition une fois : elle attend le PC.');
     }
     if (policy.decision === 'require_pc_approval') return result(policy.decision, policy.reason);
-    const local = asIs ? localStaleReason(proposal) : grantMatches(proposal) && liveBot(str(proposal, 'bot_id')) ? null : 'grant_changed';
+    const local = asIs ? localStaleReason(proposal) : pinGranted(proposal) && liveBot(str(proposal, 'bot_id')) ? null : 'grant_changed';
     if (local) return result('require_pc_approval', `Revérification refusée (${local}). L’action attend le PC.`);
     return result(policy.decision, `${policy.reason} Le départ réel revérifie encore le compte, l’outil, sa version, son schéma et sa classe auprès du fournisseur.`, [...LIVE_CHECKS]);
   }

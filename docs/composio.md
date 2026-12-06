@@ -121,7 +121,7 @@ Une règle approuve d’avance une lecture. Elle ne couvre jamais une écriture,
 
 | Portée | Ce qu’elle couvre |
 |---|---|
-| `once` | Une seule proposition. C’est le clic **Approuver** sur le PC (`tools.approve`), avec l’empreinte exacte. Toute action, écriture comprise, passe par là. |
+| `once` | Une seule proposition. C’est le clic **Approuver** sur le PC (`tools.approve`), avec l’empreinte exacte. Toute écriture et toute action sensible passent par là. Une lecture aussi, sauf si une règle `thread` ou `always` active et épinglée la couvre. |
 | `thread` (« Ce fil ») | Les lectures d’un personnage dans un de ses fils. Le fil doit appartenir à ce personnage. |
 | `always` (« Toujours (épinglé) ») | Les lectures de tous les personnages qui ont le droit sur cette action. |
 | `legacy` (« Archivée v21 ») | Une règle d’avant la v22. La migration l’a révoquée. Elle n’approuve plus rien. |
