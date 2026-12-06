@@ -4,6 +4,7 @@ import {
   CHROMIUM_FLAGS, browserPodmanArgs, domText, expect, readDom, removeContainer, resolveSafeBrowserTarget, resolverRules, validateBrowserUrl,
   type BrowserLiveness, type BrowserTarget, type Lookup,
 } from './browser-sandbox.js';
+import { BROWSER_KEYS, BROWSER_VIEWPORT as VIEWPORT } from './browser-session-protocol.js';
 import { cdpPipe, type CdpPipe } from './cdp-pipe.js';
 import { containerFreezeState, runPodman, type Podman, type PodmanChannel, type PodmanResult } from './sandbox.js';
 
@@ -22,23 +23,40 @@ const SNAPSHOT_MAX_BYTES = 1024 * 1024;
 const TEXT_MAX_UNITS = 10_000;
 const SELECTOR_MAX_UNITS = 1_000;
 const COORDINATE_MAX = 10_000;
-const VIEWPORT = { width: 1280, height: 800 } as const;
+const PAUSE_TIMEOUT_MS = 10_000;
+const UNCERTAIN_MAX = 16;
 const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 export const SESSION_ID = /^[A-Za-z0-9_-]{1,64}$/;
 
-/** No `control` mode exists yet: until a lease (#38) adds one, no human input reaches a session. */
-export type SessionMode = 'observing' | 'paused' | 'closed';
+/**
+ * `pausing_agent`: a controller asked for the session and the agent is blocked while its last action ends.
+ * `control`: one controller holds the lease. `paused`: the container is frozen, which only an `observing` session can be.
+ */
+export type SessionMode = 'observing' | 'pausing_agent' | 'control' | 'paused' | 'closed';
 export type SessionCode =
-  | 'not_found' | 'exists' | 'closed' | 'observe_only' | 'busy' | 'limit' | 'bad_url' | 'other_host' | 'bad_input' | 'failed' | 'timeout';
+  | 'not_found' | 'exists' | 'closed' | 'observe_only' | 'busy' | 'limit' | 'bad_url' | 'other_host' | 'bad_input' | 'failed' | 'timeout'
+  | 'takeover_pending' | 'human_control' | 'conflict' | 'pause_timeout' | 'pause_failed' | 'stale_lease' | 'clipboard_disabled';
 export type SessionResult<T = void> = { ok: true; value: T } | { ok: false; code: SessionCode; message: string };
 
 /** A web session is pinned to the host it opened, as Chromium's resolver rules are fixed at launch; a data session has no network. */
 export type SessionTarget = { kind: 'web'; target: BrowserTarget } | { kind: 'data' };
 export type Frame = { png: Buffer; width: number; height: number; at: number; seq: number };
 export type HumanInput =
-  | { kind: 'keyboard'; key: string; type: 'down' | 'up' }
-  | { kind: 'mouse'; x: number; y: number; type: 'down' | 'up' | 'move' }
+  | { kind: 'keyboard'; key: string; type: 'down' | 'up' | 'press' }
+  | { kind: 'mouse'; x: number; y: number; type: 'down' | 'up' | 'move' | 'click' }
+  | { kind: 'text'; text: string }
   | { kind: 'clipboard'; text: string };
+export type PageInput = Exclude<HumanInput, { kind: 'clipboard' }>;
+export type Lease = { leaseId: string; controllerId: string; generation: number; acquiredAt: string };
+export type LeaseProof = { leaseId: string; generation: number };
+/** An agent action whose effect on the page is not known. Nothing replays it. */
+export type UncertainAction = { action: 'navigate' | 'click' | 'type'; at: number; generation: number; status: 'unknown' };
+/** `true` once the agent confirms it stopped. `false`, a throw or `'unknown'` refuses control. */
+export type ConfirmAgentPause = (input: { sessionId: string; controllerId: string }) => Promise<boolean | 'unknown'>;
+export type TakeoverRequest = { controllerId: string; confirmAgentPause?: ConfirmAgentPause; pauseTimeoutMs?: number };
+/** `release` needs the lease. `revoke` is the owner's override. `disconnect` frees the session only when this controller holds it. */
+export type ReleaseRequest = { reason: 'release'; leaseId: string } | { reason: 'revoke' } | { reason: 'disconnect'; controllerId: string };
+export type Released = { session: SessionInfo; snapshot: PageText | null; uncertain: UncertainAction[] };
 export type ClickInput = { x: number; y: number } | { selector: string };
 export type TypeInput = { text: string; selector?: string };
 export type PageText = { url: string; text: string; truncated: boolean };
@@ -55,6 +73,8 @@ export type SessionPage = {
   navigate(href: string): Promise<Done<void>>;
   click(input: ClickInput): Promise<Done<void>>;
   type(input: TypeInput): Promise<Done<void>>;
+  /** One human mouse or keyboard event under a control lease. */
+  input(input: PageInput): Promise<Done<void>>;
   snapshot(maxBytes: number): Promise<Done<PageText>>;
   screenshot(): Promise<Done<Shot>>;
   /** True once Podman confirms the container is gone. */
@@ -81,6 +101,9 @@ type Session = {
   url: string;
   viewers: Map<string, ((frame: Frame) => void) | undefined>;
   inFlightActions: number;
+  /** The controller that asked for the session; its lease once the agent's pause is confirmed. Set only with `pausing_agent` or `control`. */
+  claim: { controllerId: string; lease: Lease | null } | null;
+  uncertain: UncertainAction[];
   lastFrame: Frame | null;
   lastActivityAt: number;
   /** Every step that touches the container runs here, one after the other. */
@@ -95,12 +118,22 @@ export type BrowserSessionRegistryOptions = {
   lookup?: Lookup;
   /** Lets tests open `data:` pages in a session with no network. Never set in production. */
   allowDataUrlsForTest?: boolean;
+  /** The agent loop's own pause check. Without it, the pause is confirmed once no agent action is in flight. */
+  confirmAgentPause?: ConfirmAgentPause;
+  pauseTimeoutMs?: number;
   now?: () => number;
 };
 
 const ok = <T>(value: T): SessionResult<T> => ({ ok: true, value });
 const fail = (code: SessionCode, message: string): SessionResult<never> => ({ ok: false, code, message });
 const CLOSED = fail('closed', 'La session de navigateur est fermée.');
+
+function inputProblem(input: PageInput): string | null {
+  if (input.kind === 'text') return input.text.length > 0 && input.text.length <= TEXT_MAX_UNITS ? null : `Le texte compte de 1 à ${TEXT_MAX_UNITS} caractères.`;
+  if (input.kind === 'keyboard') return Object.hasOwn(BROWSER_KEYS, input.key) ? null : 'Touche refusée.';
+  const inside = (value: number, max: number) => Number.isFinite(value) && value >= 0 && value < max;
+  return inside(input.x, VIEWPORT.width) && inside(input.y, VIEWPORT.height) ? null : `Les coordonnées restent dans ${VIEWPORT.width}×${VIEWPORT.height}.`;
+}
 
 /** Width and height from the IHDR chunk, or null for anything that is not a PNG. */
 function pngSize(png: Buffer): { width: number; height: number } | null {
@@ -119,6 +152,7 @@ export type BrowserSessionRegistry = ReturnType<typeof createBrowserSessionRegis
 export function createBrowserSessionRegistry(options: BrowserSessionRegistryOptions) {
   const {
     driver, maxSessions = MAX_SESSIONS, idleMs = IDLE_MS, maxFrameBytes = FRAME_MAX_BYTES, lookup, allowDataUrlsForTest = false, now = Date.now,
+    confirmAgentPause: defaultConfirm, pauseTimeoutMs: defaultPauseTimeoutMs = PAUSE_TIMEOUT_MS,
   } = options;
   const sessions = new Map<string, Session>();
   const starting = new Map<string, Promise<unknown>>();
@@ -157,9 +191,20 @@ export function createBrowserSessionRegistry(options: BrowserSessionRegistryOpti
   /** `close` may run while a driver call is awaited; re-read the mode so a late transition never reopens a closed session. */
   const closedMeanwhile = (session: Session) => session.mode === 'closed';
 
-  const busy = (session: Session) => session.viewers.size > 0 || session.inFlightActions > 0
-    ? fail('busy', 'La session a un spectateur ou une action en cours : elle ne se met pas en veille.')
+  const busy = (session: Session) => session.viewers.size > 0 || session.inFlightActions > 0 || session.claim
+    ? fail('busy', 'La session a un spectateur, une action en cours ou un contrôleur : elle ne se met pas en veille.')
     : null;
+
+  /** The agent never acts while a controller asks for or holds the session. */
+  const agentBlocked = (session: Session) => session.mode === 'pausing_agent'
+    ? fail('takeover_pending', 'Une personne prend la main : l’agent attend.')
+    : session.mode === 'control' ? fail('human_control', 'Une personne a la main : l’agent attend qu’elle la rende.') : null;
+
+  /** Drops the claim and its lease in the same step as the mode, so the two never disagree. */
+  function dropClaim(session: Session, mode: 'observing' | 'closed') {
+    session.claim = null;
+    transition(session, mode);
+  }
 
   /** Waits for the session's turn, wakes it if paused, then runs `step` in that same turn. */
   function inTurn<T>(session: Session, step: () => Promise<SessionResult<T>>): Promise<SessionResult<T>> {
@@ -175,15 +220,28 @@ export function createBrowserSessionRegistry(options: BrowserSessionRegistryOpti
     });
   }
 
-  /** Counts the action from the call on, so a suspend that arrives meanwhile is refused, then wakes the session in its turn. */
-  async function act<T>(sessionId: string, run: (session: Session) => Promise<SessionResult<T>>): Promise<SessionResult<T>> {
+  /**
+   * Counts the action from the call on, so a suspend that arrives meanwhile is refused, then wakes the session in its turn.
+   * A takeover that lands while the action waits its turn refuses it there. A mutating action that times out is recorded as uncertain.
+   */
+  async function act<T>(sessionId: string, run: (session: Session) => Promise<SessionResult<T>>, action?: UncertainAction['action']): Promise<SessionResult<T>> {
     const found = live(sessionId);
     if (!found.ok) return found;
     const session = found.value;
+    const blocked = agentBlocked(session);
+    if (blocked) return blocked;
     session.inFlightActions += 1;
     session.lastActivityAt = now();
     try {
-      return await inTurn(session, () => run(session));
+      return await inTurn(session, async () => {
+        const late = agentBlocked(session);
+        if (late) return late;
+        const result = await run(session);
+        if (action && !result.ok && result.code === 'timeout') {
+          session.uncertain = [...session.uncertain, { action, at: now(), generation: session.generation, status: 'unknown' as const }].slice(-UNCERTAIN_MAX);
+        }
+        return result;
+      });
     } finally {
       session.inFlightActions -= 1;
       session.lastActivityAt = now();
@@ -249,7 +307,7 @@ export function createBrowserSessionRegistry(options: BrowserSessionRegistryOpti
         return navigated.ok ? CLOSED : navigated;
       }
       session = {
-        id: sessionId, containerName, target, page, mode: 'observing', generation: 1, url: href, viewers: new Map(), inFlightActions: 0,
+        id: sessionId, containerName, target, page, mode: 'observing', generation: 1, url: href, viewers: new Map(), inFlightActions: 0, claim: null, uncertain: [],
         lastFrame: early.lastFrame, lastActivityAt: now(), queue: Promise.resolve(),
       };
       sessions.set(sessionId, session);
@@ -295,7 +353,7 @@ export function createBrowserSessionRegistry(options: BrowserSessionRegistryOpti
   async function close(sessionId: string): Promise<SessionResult> {
     const session = sessions.get(sessionId);
     if (!session) return fail('not_found', `Aucune session de navigateur « ${sessionId} ».`);
-    if (session.mode !== 'closed') transition(session, 'closed');
+    if (session.mode !== 'closed') dropClaim(session, 'closed');
     session.viewers.clear();
     return serial(session, async () => {
       if (sessions.get(sessionId) !== session) return ok(undefined);
@@ -303,6 +361,98 @@ export function createBrowserSessionRegistry(options: BrowserSessionRegistryOpti
       sessions.delete(sessionId);
       return gone ? ok(undefined) : fail('failed', `Podman n’a pas confirmé la suppression du conteneur ${session.containerName}.`);
     });
+  }
+
+  async function readPage(session: Session, maxBytes: number): Promise<SessionResult<PageText>> {
+    const read = await session.page.snapshot(maxBytes);
+    if (!read.ok || session.target.kind === 'data') return read;
+    const final = validateBrowserUrl(read.value.url);
+    return final.ok && final.url.host === session.target.target.host ? read : fail('failed', 'La page a quitté l’hôte de la session. Mino ne rend pas ce contenu.');
+  }
+
+  async function agentPaused(session: Session, controllerId: string, confirm: ConfirmAgentPause | undefined, ms: number) {
+    let timer: NodeJS.Timeout | undefined;
+    const verdict = (async () => {
+      await serial(session, async () => {});
+      return confirm ? await confirm({ sessionId: session.id, controllerId }) : true;
+    })().catch(() => false as const);
+    try {
+      return await Promise.race([verdict, new Promise<'timeout'>(resolve => { timer = setTimeout(() => resolve('timeout'), ms); })]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /**
+   * Blocks the agent at once, waits for its action in flight and its pause confirmation, then grants one lease.
+   * The claim is checked and set before any wait, so of two concurrent controllers one wins and the other gets `conflict`.
+   */
+  async function requestTakeover(sessionId: string, request: TakeoverRequest): Promise<SessionResult<Lease>> {
+    const { controllerId, confirmAgentPause = defaultConfirm, pauseTimeoutMs = defaultPauseTimeoutMs } = request;
+    if (!SESSION_ID.test(controllerId)) return fail('bad_input', 'L’identifiant du contrôleur contient de 1 à 64 lettres, chiffres, « _ » ou « - ».');
+    let found = live(sessionId);
+    if (found.ok && found.value.mode === 'paused') {
+      const woke = await resume(sessionId);
+      if (!woke.ok) return woke;
+      found = live(sessionId);
+    }
+    if (!found.ok) return found;
+    const session = found.value;
+    if (session.claim) return fail('conflict', 'Une autre personne a déjà la main ou la demande.');
+    if (session.mode !== 'observing') return fail('busy', 'La session ne peut pas passer la main maintenant.');
+    const claim: NonNullable<Session['claim']> = { controllerId, lease: null };
+    session.claim = claim;
+    session.lastActivityAt = now();
+    transition(session, 'pausing_agent');
+
+    const verdict = await agentPaused(session, controllerId, confirmAgentPause, pauseTimeoutMs);
+    if (closedMeanwhile(session)) return CLOSED;
+    if (session.claim !== claim) return fail('conflict', 'La demande de prise de main a été annulée.');
+    if (verdict !== true) {
+      dropClaim(session, 'observing');
+      return verdict === 'timeout'
+        ? fail('pause_timeout', `L’agent n’a pas confirmé sa pause en ${pauseTimeoutMs} ms : la main reste à l’agent.`)
+        : fail('pause_failed', 'L’agent n’a pas confirmé sa pause : la main reste à l’agent.');
+    }
+    const lease: Lease = { leaseId: randomUUID(), controllerId, generation: session.generation + 1, acquiredAt: new Date(now()).toISOString() };
+    claim.lease = lease;
+    transition(session, 'control');
+    return ok(lease);
+  }
+
+  /** Ends the claim at once, then reads the page as the person left it. An uncertain agent action stays recorded and is never replayed. */
+  async function releaseTakeover(sessionId: string, request: ReleaseRequest): Promise<SessionResult<Released>> {
+    const found = live(sessionId);
+    if (!found.ok) return found;
+    const session = found.value;
+    const claim = session.claim;
+    const quiet = () => ok({ session: info(session), snapshot: null, uncertain: [...session.uncertain] });
+    if (request.reason === 'release' && claim?.lease?.leaseId !== request.leaseId) return fail('stale_lease', 'Ce bail de contrôle n’est plus valide.');
+    if (!claim || (request.reason === 'disconnect' && claim.controllerId !== request.controllerId)) return quiet();
+    dropClaim(session, 'observing');
+    session.lastActivityAt = now();
+    const read = await serial(session, () => closedMeanwhile(session) ? Promise.resolve(CLOSED) : readPage(session, SNAPSHOT_BYTES));
+    if (closedMeanwhile(session)) return CLOSED;
+    return ok({ session: info(session), snapshot: read.ok ? read.value : null, uncertain: [...session.uncertain] });
+  }
+
+  /**
+   * Human input reaches the page only in `control`, with the current lease and generation, and is checked again in its turn on the queue,
+   * so a release or revoke that lands meanwhile stops it.
+   */
+  async function dispatchInput(sessionId: string, input: HumanInput, control?: LeaseProof): Promise<SessionResult> {
+    const found = live(sessionId);
+    if (!found.ok) return found;
+    const session = found.value;
+    const lease = session.claim?.lease;
+    if (session.mode !== 'control' || !lease) return fail('observe_only', 'La session est en observation : le serveur refuse le clavier, la souris et le presse-papiers.');
+    const holds = () => session.mode === 'control' && session.claim?.lease === lease && control?.leaseId === lease.leaseId && control.generation === lease.generation;
+    if (!holds()) return fail('stale_lease', 'Ce bail de contrôle n’est plus valide.');
+    if (input.kind === 'clipboard') return fail('clipboard_disabled', 'Le presse-papiers de l’hôte reste fermé à la session.');
+    const problem = inputProblem(input);
+    if (problem) return fail('bad_input', problem);
+    session.lastActivityAt = now();
+    return serial(session, async () => holds() ? session.page.input(input) : fail('stale_lease', 'Ce bail de contrôle n’est plus valide.'));
   }
 
   return {
@@ -325,11 +475,9 @@ export function createBrowserSessionRegistry(options: BrowserSessionRegistryOpti
     frame(sessionId: string): Frame | null {
       return sessions.get(sessionId)?.lastFrame ?? null;
     },
-    /** Human keyboard, mouse and clipboard input. With no control lease, the server refuses it before any driver call. */
-    dispatchInput(sessionId: string, _input: HumanInput): SessionResult<never> {
-      const found = live(sessionId);
-      return found.ok ? fail('observe_only', 'La session est en observation : le serveur refuse le clavier, la souris et le presse-papiers.') : found;
-    },
+    requestTakeover,
+    releaseTakeover,
+    dispatchInput,
     /** Adds the viewer before anything else, so a suspend queued meanwhile is refused, then wakes a paused session. */
     async addViewer(sessionId: string, viewerId: string, onFrame?: (frame: Frame) => void): Promise<SessionResult<SessionInfo>> {
       const found = live(sessionId);
@@ -358,11 +506,11 @@ export function createBrowserSessionRegistry(options: BrowserSessionRegistryOpti
           changed(session);
         }
         return navigated;
-      }) : href);
+      }, 'navigate') : href);
     },
     async click(sessionId: string, input: ClickInput): Promise<SessionResult> {
       const problem = clickProblem(input);
-      return problem ? fail('bad_input', problem) : act(sessionId, session => session.page.click(input));
+      return problem ? fail('bad_input', problem) : act(sessionId, session => session.page.click(input), 'click');
     },
     async type(sessionId: string, input: TypeInput): Promise<SessionResult> {
       if (input.text.length > TEXT_MAX_UNITS) return fail('bad_input', `Le texte compte au plus ${TEXT_MAX_UNITS} caractères.`);
@@ -370,17 +518,12 @@ export function createBrowserSessionRegistry(options: BrowserSessionRegistryOpti
         const problem = clickProblem({ selector: input.selector });
         if (problem) return fail('bad_input', problem);
       }
-      return act(sessionId, session => session.page.type(input));
+      return act(sessionId, session => session.page.type(input), 'type');
     },
     async snapshot(sessionId: string, input: { maxBytes?: number } = {}): Promise<SessionResult<PageText>> {
       const maxBytes = input.maxBytes ?? SNAPSHOT_BYTES;
       if (!Number.isInteger(maxBytes) || maxBytes < 1 || maxBytes > SNAPSHOT_MAX_BYTES) return fail('bad_input', `La taille d’un instantané va de 1 à ${SNAPSHOT_MAX_BYTES} octets.`);
-      return act(sessionId, async session => {
-        const read = await session.page.snapshot(maxBytes);
-        if (!read.ok || session.target.kind === 'data') return read;
-        const final = validateBrowserUrl(read.value.url);
-        return final.ok && final.url.host === session.target.target.host ? read : fail('failed', 'La page a quitté l’hôte de la session. Mino ne rend pas ce contenu.');
-      });
+      return act(sessionId, session => readPage(session, maxBytes));
     },
     screenshot(sessionId: string): Promise<SessionResult<Shot>> {
       return act(sessionId, session => session.page.screenshot());
@@ -483,6 +626,22 @@ export function podmanSessionDriver(options: PodmanSessionDriverOptions): Sessio
         if (navigated.loaderId) await loaded;
       }),
       click: input => guarded(() => press(input)),
+      input: input => guarded(async () => {
+        if (input.kind === 'text') return void await send('Input.insertText', { text: input.text });
+        if (input.kind === 'keyboard') {
+          const code = BROWSER_KEYS[input.key];
+          if (code === undefined) throw new Error('touche refusée');
+          const event = { key: input.key, code: input.key, windowsVirtualKeyCode: code, nativeVirtualKeyCode: code };
+          const down = input.key === 'Enter' ? { type: 'keyDown', ...event, text: '\r' } : { type: 'rawKeyDown', ...event };
+          const steps = input.type === 'down' ? [down] : input.type === 'up' ? [{ type: 'keyUp', ...event }] : [down, { type: 'keyUp', ...event }];
+          for (const step of steps) await send('Input.dispatchKeyEvent', step);
+          return;
+        }
+        const point = { x: input.x, y: input.y };
+        if (input.type === 'move') return void await send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...point });
+        const types = input.type === 'down' ? ['mousePressed'] : input.type === 'up' ? ['mouseReleased'] : ['mousePressed', 'mouseReleased'];
+        for (const type of types) await send('Input.dispatchMouseEvent', { type, ...point, button: 'left', clickCount: 1 });
+      }),
       type: input => guarded(async () => {
         if (input.selector !== undefined) await press({ selector: input.selector });
         await send('Input.insertText', { text: input.text });

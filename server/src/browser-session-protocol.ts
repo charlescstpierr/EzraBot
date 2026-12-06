@@ -1,12 +1,19 @@
 export const BROWSER_SESSIONS_PATH = '/api/browser-sessions';
 export const MAX_STREAM_VIEWERS = 4;
+/** The page size in CSS pixels. Human mouse coordinates are in this space. */
+export const BROWSER_VIEWPORT = { width: 1280, height: 800 } as const;
+/** The named keys a controller may press, with their Windows virtual key codes. A printable character goes as text instead. */
+export const BROWSER_KEYS: Readonly<Record<string, number>> = {
+  Enter: 13, Tab: 9, Backspace: 8, Delete: 46, Escape: 27, Home: 36, End: 35, PageUp: 33, PageDown: 34, ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40,
+};
 
-export type BrowserSessionMode = 'observing' | 'paused' | 'closed';
+export type BrowserSessionMode = 'observing' | 'pausing_agent' | 'control' | 'paused' | 'closed';
 export type BrowserSessionErrorCode =
   | 'not_found' | 'exists' | 'closed' | 'observe_only' | 'busy' | 'limit' | 'bad_url' | 'other_host' | 'bad_input' | 'failed' | 'timeout'
+  | 'takeover_pending' | 'human_control' | 'conflict' | 'pause_timeout' | 'pause_failed' | 'stale_lease' | 'clipboard_disabled'
   | 'forbidden' | 'unsupported' | 'method' | 'viewers';
 
-/** What the page sees of a session. No container name, DevTools pipe or host path. */
+/** What the page sees of a session. No container name, DevTools pipe, host path or lease id. */
 export type BrowserSessionView = {
   id: string; mode: BrowserSessionMode; generation: number; url: string; viewerCount: number; lastActivityAt: number; hasFrame: boolean; frameSeq: number;
 };
@@ -14,6 +21,13 @@ export type BrowserSessionView = {
 export type BrowserSessionStreamState = Pick<BrowserSessionView, 'id' | 'mode'> & Partial<BrowserSessionView> & { error?: string; code?: BrowserSessionErrorCode };
 /** The `frame` SSE event: one screencast PNG in base64. */
 export type BrowserSessionFrameEvent = { frameSeq: number; width: number; height: number; capturedAt: number; png: string };
+/** Sent only to the controller that took the session. `/input` needs `leaseId` and `generation` back. */
+export type BrowserSessionLease = { leaseId: string; generation: number; acquiredAt: string };
+export type BrowserSessionSnapshot = { url: string; text: string; truncated: boolean };
+export type BrowserSessionUncertainAction = { action: 'navigate' | 'click' | 'type'; at: number; generation: number; status: 'unknown' };
 export type BrowserSessionReply =
-  | { ok: true; session?: BrowserSessionView; sessions?: BrowserSessionView[] }
+  | {
+    ok: true; session?: BrowserSessionView; sessions?: BrowserSessionView[]; lease?: BrowserSessionLease; snapshot?: BrowserSessionSnapshot | null;
+    uncertainActions?: BrowserSessionUncertainAction[];
+  }
   | { ok: false; code: BrowserSessionErrorCode; error: string };

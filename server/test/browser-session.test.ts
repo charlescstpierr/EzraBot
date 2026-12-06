@@ -43,6 +43,7 @@ function fakeDriver(options: { hold?: Promise<void>; delay?: () => number } = {}
         navigate: async href => { calls.push(`navigate ${href}`); return { ok: true, value: undefined }; },
         click: async input => { calls.push(`click ${JSON.stringify(input)}`); await options.hold; return { ok: true, value: undefined }; },
         type: async input => { calls.push(`type ${input.text}`); return { ok: true, value: undefined }; },
+        input: async input => { calls.push(`input ${JSON.stringify(input)}`); return { ok: true, value: undefined }; },
         snapshot: async () => { calls.push('snapshot'); return { ok: true, value: { url: 'https://example.com/', text: 'page', truncated: false } }; },
         screenshot: async () => { calls.push('screenshot'); return { ok: true, value: { png: png(1280, 800), width: 1280, height: 800 } }; },
         close: async () => { calls.push(`close ${containerName}`); frozen.delete(containerName); return true; },
@@ -72,11 +73,11 @@ test('observation refuses mouse, keyboard and clipboard input at the server, awa
   const inputs = [
     { kind: 'mouse', x: 10, y: 10, type: 'down' }, { kind: 'keyboard', key: 'Enter', type: 'down' }, { kind: 'clipboard', text: 'secret' },
   ] as const;
-  for (const input of inputs) assert.equal(code(registry.dispatchInput('s1', input)), 'observe_only');
+  for (const input of inputs) assert.equal(code(await registry.dispatchInput('s1', input)), 'observe_only');
   assert.ok((await registry.suspend('s1')).ok);
-  for (const input of inputs) assert.equal(code(registry.dispatchInput('s1', input)), 'observe_only');
+  for (const input of inputs) assert.equal(code(await registry.dispatchInput('s1', input)), 'observe_only');
   assert.deepEqual(fake.touched().filter(call => !call.startsWith('pause')), [], 'no input and no wake reached the container');
-  assert.equal(code(registry.dispatchInput('missing', inputs[0])), 'not_found');
+  assert.equal(code(await registry.dispatchInput('missing', inputs[0])), 'not_found');
 });
 
 test('an active viewer or an action in flight keeps the session awake', async () => {
