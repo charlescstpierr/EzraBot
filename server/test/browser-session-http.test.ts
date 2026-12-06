@@ -116,6 +116,7 @@ function fakeDriver(faults: Faults = {}) {
         navigate: async href => { calls.push(`navigate ${href}`); return { ok: true, value: undefined }; },
         click: () => done('click'),
         type: () => done('type'),
+        input: () => done('input'),
         snapshot: async () => { calls.push('snapshot'); return { ok: true, value: { url: 'https://example.com/', text: '', truncated: false } }; },
         screenshot: async () => { calls.push('screenshot'); return { ok: true, value: { png: png(1, 1), width: 1, height: 1 } }; },
         close: async () => { calls.push(`close ${containerName}`); return !faults.close; },

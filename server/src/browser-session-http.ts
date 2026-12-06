@@ -23,17 +23,22 @@ export type BrowserSessionHttpOptions = {
 
 const STATUS: Record<BrowserSessionErrorCode, number> = {
   not_found: 404, closed: 409, busy: 409, exists: 409, observe_only: 403, forbidden: 403, bad_input: 400, bad_url: 400, other_host: 409, limit: 429,
-  viewers: 429, failed: 502, timeout: 504, unsupported: 415, method: 405,
+  viewers: 429, failed: 502, timeout: 504, unsupported: 415, method: 405, takeover_pending: 409, human_control: 409, conflict: 409, pause_timeout: 504,
+  pause_failed: 409, stale_lease: 409, clipboard_disabled: 403,
 };
 
 /** A `failed` message from the registry names the container. The page gets this fixed text instead. */
 export const FAILED_MESSAGE = 'Échec de l’opération sur la session de navigateur isolée.';
 
+const Proof = { leaseId: z.string().min(1).max(64).optional(), generation: z.number().int().optional() };
 const HumanInputSchema = z.discriminatedUnion('kind', [
-  z.strictObject({ kind: z.literal('mouse'), x: z.number().finite(), y: z.number().finite(), type: z.enum(['down', 'up', 'move']) }),
-  z.strictObject({ kind: z.literal('keyboard'), key: z.string().min(1).max(64), type: z.enum(['down', 'up']) }),
-  z.strictObject({ kind: z.literal('clipboard'), text: z.string().max(10_000) }),
+  z.strictObject({ kind: z.literal('mouse'), x: z.number().finite(), y: z.number().finite(), type: z.enum(['down', 'up', 'move', 'click']), ...Proof }),
+  z.strictObject({ kind: z.literal('keyboard'), key: z.string().min(1).max(64), type: z.enum(['down', 'up', 'press']), ...Proof }),
+  z.strictObject({ kind: z.literal('text'), text: z.string().min(1).max(10_000), ...Proof }),
+  z.strictObject({ kind: z.literal('clipboard'), text: z.string().max(10_000), ...Proof }),
 ]);
+const TakeoverSchema = z.strictObject({ controllerId: z.string().regex(SESSION_ID) });
+const ReleaseSchema = z.strictObject({ leaseId: z.string().min(1).max(64).optional() });
 
 const view = (info: SessionInfo): BrowserSessionView => ({
   id: info.sessionId, mode: info.mode, generation: info.generation, url: info.url, viewerCount: info.viewers.length, lastActivityAt: info.lastActivityAt,
@@ -60,7 +65,8 @@ async function readInput(req: IncomingMessage): Promise<unknown> {
 
 /**
  * Serves `/api/browser-sessions*`. Returns false for any other path, so the caller keeps its own 404.
- * The page can watch a session and wake, suspend or close it. Keyboard, mouse and clipboard input always get `403 observe_only`.
+ * The page can watch a session, wake, suspend or close it, and take and give back the control lease.
+ * Keyboard and mouse input reach the page only with the current lease; otherwise `403 observe_only` or `409 stale_lease`.
  */
 export function createBrowserSessionHttpHandler(options: BrowserSessionHttpOptions) {
   const { registry, checkLocalGet, checkLocalPost, logger } = options;
@@ -123,18 +129,40 @@ export function createBrowserSessionHttpHandler(options: BrowserSessionHttpOptio
       if (!found) return unknown();
       if (found.mode === 'closed') return refuse('closed', 'La session de navigateur est fermée.');
       if (found.viewers.length >= MAX_STREAM_VIEWERS) return refuse('viewers', `${MAX_STREAM_VIEWERS} spectateurs regardent déjà cette session.`);
-      const added = await stream(id, req, res);
+      const controllerId = url.searchParams.get('controllerId');
+      if (controllerId !== null && !SESSION_ID.test(controllerId)) return refuse('bad_input', 'Identifiant de contrôleur invalide.');
+      const added = await stream(id, req, res, controllerId);
       if (added === 'gone') return true;
       if (!added.ok) return refuseResult(added);
       log(200);
       return true;
     }
-    if (req.method === 'POST' && action === 'input') {
-      if (!(req.headers['content-type'] ?? '').startsWith('application/json')) return refuse('unsupported', 'Format refusé.');
+    const json = req.method === 'POST' && (action === 'input' || action === 'takeover' || action === 'release');
+    if (json && !(req.headers['content-type'] ?? '').startsWith('application/json')) return refuse('unsupported', 'Format refusé.');
+    if (json && action === 'input') {
       const parsed = HumanInputSchema.safeParse(await readInput(req));
       if (!parsed.success) return refuse('bad_input', 'Entrée clavier, souris ou presse-papiers invalide.');
-      const refused = registry.dispatchInput(id, parsed.data);
-      return refused.ok ? refuse('observe_only', 'Observation seule.') : refuseResult(refused);
+      const { leaseId, generation, ...input } = parsed.data;
+      const sent = await registry.dispatchInput(id, input, leaseId === undefined || generation === undefined ? undefined : { leaseId, generation });
+      return sent.ok ? reply(200, { ok: true }) : refuseResult(sent);
+    }
+    if (json && action === 'takeover') {
+      const parsed = TakeoverSchema.safeParse(await readInput(req));
+      if (!parsed.success) return refuse('bad_input', 'Identifiant de contrôleur invalide.');
+      const taken = await registry.requestTakeover(id, { controllerId: parsed.data.controllerId });
+      if (!taken.ok) return refuseResult(taken);
+      const { leaseId, generation, acquiredAt } = taken.value;
+      const found = registry.info(id);
+      return reply(200, { ok: true, lease: { leaseId, generation, acquiredAt }, ...(found ? { session: view(found) } : {}) });
+    }
+    if (json && action === 'release') {
+      const parsed = ReleaseSchema.safeParse(await readInput(req));
+      if (!parsed.success) return refuse('bad_input', 'Bail invalide.');
+      const { leaseId } = parsed.data;
+      const released = await registry.releaseTakeover(id, leaseId === undefined ? { reason: 'revoke' } : { reason: 'release', leaseId });
+      if (!released.ok) return refuseResult(released);
+      const { session, snapshot, uncertain } = released.value;
+      return reply(200, { ok: true, session: view(session), snapshot, uncertainActions: uncertain });
     }
     if (req.method === 'POST' && action === 'suspend') return outcome(await registry.suspend(id));
     if (req.method === 'POST' && action === 'resume') return outcome(await registry.resume(id));
@@ -145,8 +173,9 @@ export function createBrowserSessionHttpHandler(options: BrowserSessionHttpOptio
    * Adds the viewer and waits for a paused session to wake before any byte is written.
    * A refusal, or a close that lands during the wake, comes back as a result so the caller answers JSON, never `200`.
    * `'gone'` means the page left during the wake: nothing is written.
+   * When the stream of `controllerId` ends, its claim on the session ends too, and the session goes back to `observing`.
    */
-  async function stream(id: string, req: IncomingMessage, res: ServerResponse): Promise<'gone' | { ok: true } | { ok: false; code: SessionCode; message: string }> {
+  async function stream(id: string, req: IncomingMessage, res: ServerResponse, controllerId: string | null): Promise<'gone' | { ok: true } | { ok: false; code: SessionCode; message: string }> {
     const viewerId = `http-${randomUUID()}`;
     let ended = false;
     let ready = false;
@@ -186,6 +215,7 @@ export function createBrowserSessionHttpHandler(options: BrowserSessionHttpOptio
       ended = true;
       unsubscribe();
       registry.removeViewer(id, viewerId);
+      if (controllerId) void registry.releaseTakeover(id, { reason: 'disconnect', controllerId });
     }
     function end() {
       if (!ready) return settle('gone');
