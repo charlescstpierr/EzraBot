@@ -128,12 +128,12 @@ export function redactSecret(text: string, secrets: readonly string[]): string {
   return out;
 }
 
-/** A copy of `error` whose message, stack and `cause` chain are redacted. Causes deeper than 4 levels are dropped. */
+/** A copy of `error` whose name, message, stack and `cause` chain are redacted. Causes deeper than 4 levels are dropped. */
 export function redactError(error: unknown, secrets: readonly string[], depth = 0): Error {
   const source = error instanceof Error ? error : new Error(String(error));
   const message = redactSecret(source.message, secrets);
   const copy = source instanceof ChannelRequestError ? new ChannelRequestError(message, source.retryable, source.retryAfterMs) : new Error(message);
-  if (!(copy instanceof ChannelRequestError)) copy.name = source.name;
+  if (!(copy instanceof ChannelRequestError)) copy.name = redactSecret(source.name, secrets);
   copy.stack = redactSecret(source.stack ?? `${copy.name}: ${message}`, secrets);
   if (source.cause !== undefined && depth < 4) copy.cause = redactError(source.cause, secrets, depth + 1);
   return copy;
@@ -225,6 +225,7 @@ export async function channelPost(request: {
   try {
     response = await fetch(request.url, { method: 'POST', headers: request.headers, body: request.body, redirect: 'manual', signal });
   } catch (error) {
+    if (request.signal.aborted) return { kind: 'lost', reason: 'annulé après l’envoi' };
     const code = (error as { cause?: { code?: unknown } } | null)?.cause?.code;
     if (typeof code === 'string' && REFUSED.has(code)) return { kind: 'not-sent', reason: `connexion impossible (${code})` };
     return { kind: 'lost', reason: transportReason(error, request) };

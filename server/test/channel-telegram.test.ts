@@ -402,6 +402,28 @@ test('a 429 retry_after longer than the backoff ceiling is honored exactly, and 
   }
 });
 
+test('redactError strips the token from Error.name too', () => {
+  const original = new Error('x');
+  original.name = `Nom ${TOKEN}`;
+  const redacted = redactError(original, [TOKEN]);
+  assert.equal(redacted.name, 'Nom [secret]');
+  assert.ok(!String(redacted).includes(TOKEN) && !(redacted.stack ?? '').includes(TOKEN));
+});
+
+test('an abort whose reason looks like a refused connection, after the request is sent, is unknown', async () => {
+  const mock = await mockTelegram({ sendMessage: () => {} });
+  try {
+    const controller = new AbortController();
+    const pending = adapter(mock.url).send(target, 'bonjour', 'k', controller.signal);
+    while (mock.calls.length === 0) await new Promise((resolve) => setTimeout(resolve, 5));
+    controller.abort(Object.assign(new Error('x'), { cause: { code: 'ECONNREFUSED' } }));
+    const result = await pending;
+    assert.deepEqual(result, { ok: false, outcome: 'unknown', reason: 'annulé après l’envoi' });
+  } finally {
+    await mock.close();
+  }
+});
+
 test('abort(null) after the request is sent returns unknown instead of rejecting', async () => {
   const mock = await mockTelegram({ sendMessage: () => {} });
   try {
