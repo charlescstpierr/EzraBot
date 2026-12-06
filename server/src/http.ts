@@ -284,7 +284,14 @@ export function createHttpServer(options: HttpOptions): Server {
       throw new HttpRefusal(404, 'Introuvable.');
     }
     if (browserSessions && await browserSessions(req, res, url)) return;
-    if (path === BROWSER_SESSIONS_PATH || path.startsWith(`${BROWSER_SESSIONS_PATH}/`)) throw new HttpRefusal(503, 'Le poste isolé n’est pas configuré. Définissez MINO_BROWSER_IMAGE.');
+    if (path === BROWSER_SESSIONS_PATH || path.startsWith(`${BROWSER_SESSIONS_PATH}/`)) {
+      // The same guards as a configured server, then a reply the panel can show.
+      if (req.method === 'GET') requireLocalGet(req);
+      else if (req.method === 'POST' || req.method === 'DELETE') requireLocalCaller(req);
+      else throw new HttpRefusal(405, 'Méthode refusée.');
+      const message = 'Le poste isolé n’est pas configuré. Définissez MINO_BROWSER_IMAGE.';
+      return sendJson(res, 503, { ok: false, code: 'failed', error: message, message });
+    }
     if (path.startsWith('/api/agents/')) {
       if (!options.agents) throw new HttpRefusal(503, 'Les missions ne sont pas disponibles.');
       if (req.method === 'POST') requireLocalPost(req);

@@ -102,7 +102,7 @@ Un flux ouvert avec `?controllerId=<id>` lie ce contrôleur au flux. Quand ce fl
 
 - `main.ts` crée le registre seulement si `MINO_BROWSER_IMAGE` nomme une image. Le pilote est `podmanSessionDriver`, avec l’identifiant d’instance du dossier de données. Au démarrage, `sweep()` supprime les conteneurs `mino.browser-session` laissés par un arrêt précédent.
 - `createHttpServer({ browserSessions })` monte le module avant la route 405 générale, après le contrôle de l’hôte (`421` pour un autre hôte).
-- Sans registre, `/api/browser-sessions*` répond `503` avec un message qui nomme `MINO_BROWSER_IMAGE`.
+- Sans registre, `/api/browser-sessions*` garde les mêmes gardes (`403`, `405`, `421`), puis répond `503 { ok: false, code: 'failed', error }`. Le texte de `error` nomme `MINO_BROWSER_IMAGE`, et le panneau l’affiche.
 - À l’arrêt (`SIGINT`, `SIGTERM`), `main.ts` ferme d’abord le serveur HTTP, puis appelle `closeAll()` : aucune nouvelle session, toutes les sessions fermées, puis nettoyage. Aucun conteneur ne reste.
 
 ## Panneau React

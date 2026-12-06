@@ -64,7 +64,6 @@ import { RoutinesPage } from "./routines";
 import { EventsPage } from "./events";
 import { ENGINE_LABELS, GovernancePage } from "./governance";
 import { BrowserSessionPanel } from "./browser-session";
-import "./browser-session/style.css";
 import "./style.css";
 function browserStorage(
   kind: "localStorage" | "sessionStorage",
