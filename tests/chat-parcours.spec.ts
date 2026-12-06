@@ -186,6 +186,17 @@ test("un dossier trop grand, trop profond, trop lourd ou trop long est refusé e
     ok: false,
     message: expect.stringContaining("aucun fichier"),
   });
+  expect(pickFolder([entry("projet/no\x7fte.md")], 8, 1e9)).toEqual({
+    ok: false,
+    message: expect.stringContaining("invalide"),
+  });
+  const huge = Array.from({ length: FOLDER_LIMITS.raw + 1 }, (_, i) =>
+    entry(`projet/node_modules/o${i}.js`),
+  );
+  expect(pickFolder([...huge, entry("projet/notes.md")], 8, 1e9)).toEqual({
+    ok: false,
+    message: expect.stringContaining(`${FOLDER_LIMITS.raw} éléments au plus`),
+  });
 });
 
 test("un dossier choisi joint ses fichiers lisibles et un binaire retiré libère sa place avant l’envoi", async ({
@@ -336,4 +347,141 @@ test("supprimer un personnage efface le brouillon de son second fil, le fil choi
   expect(left).not.toContain(draft);
   expect(left).not.toContain(`${threadKey}=`);
   expect(left).not.toContain("privee.png");
+});
+
+const uploaded = (r: { request(): { method(): string }; url(): string }) =>
+  r.request().method() === "POST" && r.url().endsWith("/api/attachments");
+const discardOf = (id: string) => (r: { method(): string; url(): string }) =>
+  r.method() === "DELETE" && r.url().endsWith(`/api/attachments/${id}`);
+const download = (page: import("@playwright/test").Page, id: string) =>
+  page.evaluate(
+    async (id) => (await fetch(`/api/attachments/${id}/download`)).status,
+    id,
+  );
+
+test("un dossier dont un binaire est refusé par le serveur n’est pas joint du tout et libère les fichiers déjà reçus", async ({
+  page,
+}) => {
+  const root = mkdtempSync(join(tmpdir(), "ezrabot-dossier-"));
+  try {
+    const folder = join(root, "projet");
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(join(folder, "notes.md"), "# Notes du dossier");
+    writeFileSync(join(folder, "a.png"), png());
+    writeFileSync(join(folder, "b.png"), png());
+
+    let posts = 0;
+    let id = "";
+    await page.route("**/api/attachments", async (route) => {
+      if (route.request().method() !== "POST") return route.fallback();
+      posts += 1;
+      if (posts === 1) {
+        const response = await route.fetch();
+        id = (await response.json()).file.id;
+        return route.fulfill({ response });
+      }
+      await route.fulfill({
+        status: 413,
+        contentType: "application/json",
+        body: JSON.stringify({
+          ok: false,
+          message: "Trop de fichiers en attente.",
+        }),
+      });
+    });
+    await page.goto("/");
+    const input = page.getByRole("textbox", { name: "Message", exact: true });
+    await expect(input).toBeEnabled();
+    await input.fill("Brouillon gardé");
+    const discarded = page.waitForRequest(
+      (r) =>
+        /\/api\/attachments\/[A-Za-z0-9_-]+$/.test(r.url()) &&
+        r.method() === "DELETE",
+    );
+    await page
+      .getByLabel("Joindre un dossier", { exact: true })
+      .setInputFiles(folder);
+    expect((await discarded).url()).toContain(`/api/attachments/${id}`);
+
+    await expect(
+      page.getByText(/Dossier non joint\. .*Trop de fichiers en attente\./),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("list", { name: "Fichiers joints" }),
+    ).toHaveCount(0);
+    await expect(
+      page.getByRole("button", { name: /^Retirer projet\// }),
+    ).toHaveCount(0);
+    await expect(input).toHaveValue("Brouillon gardé");
+    expect(posts).toBe(2);
+    await expect.poll(() => download(page, id)).toBe(404);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("supprimer un personnage retire du serveur un fichier en attente gardé en mémoire quand localStorage est plein", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    const setItem = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (key: string, value: string) {
+      if (key.includes(":files:"))
+        throw new DOMException("Plein", "QuotaExceededError");
+      return setItem.call(this, key, value);
+    };
+  });
+  const name = "Fil mémoire seule";
+  await page.goto("/");
+  await page.getByRole("button", { name: "Personnages", exact: true }).click();
+  await page
+    .getByRole("button", { name: "Nouveau personnage", exact: true })
+    .click();
+  await page.getByLabel("Son petit nom", { exact: true }).fill(name);
+  await page.getByLabel("Son rôle", { exact: true }).fill("Données de recette");
+  await page
+    .getByRole("button", { name: "Créer le personnage", exact: true })
+    .click();
+  await page
+    .getByRole("button", { name: "Ouvrir son fil", exact: true })
+    .click();
+  const received = page.waitForResponse((r) => uploaded(r) && r.ok());
+  await page
+    .getByLabel("Joindre une image, un PDF ou un DOCX", { exact: true })
+    .setInputFiles({
+      name: "memoire.png",
+      mimeType: "image/png",
+      buffer: png(),
+    });
+  const id: string = (await (await received).json()).file.id;
+  await expect(
+    page.getByRole("list", { name: "Fichiers joints" }).getByRole("listitem"),
+  ).toHaveAttribute("aria-busy", "false");
+  expect(
+    await page.evaluate(() =>
+      Object.keys(localStorage).filter((key) => key.includes(":files:")),
+    ),
+  ).toEqual([]);
+  expect(await download(page, id)).toBe(200);
+
+  const discarded = page.waitForRequest(discardOf(id));
+  await page.getByRole("button", { name: "Personnages", exact: true }).click();
+  await page
+    .locator(".character-tabs")
+    .getByRole("button", { name, exact: true })
+    .click();
+  await page
+    .getByRole("button", { name: "Examiner la suppression", exact: true })
+    .click();
+  await page
+    .getByLabel(`Recopier le nom « ${name} »`, { exact: true })
+    .fill(name);
+  await page
+    .getByRole("button", {
+      name: `Supprimer définitivement ${name}`,
+      exact: true,
+    })
+    .click();
+  await discarded;
+  await expect.poll(() => download(page, id)).toBe(404);
 });

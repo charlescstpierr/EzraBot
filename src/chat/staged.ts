@@ -88,19 +88,30 @@ export function updateStaged(
   watchers.get(key)?.forEach((notify) => notify());
 }
 
-/** Removes the staged files of every key that starts with `prefix`, here and in storage. */
-export function forgetStaged(prefix: string) {
-  for (const key of [...memory.keys()])
-    if (key.startsWith(prefix)) memory.delete(key);
+/**
+ * Removes the staged files of every key that starts with `prefix`, here and in storage.
+ * Returns the server ids of those files, from storage and from this page's memory, which holds them alone when storage was full.
+ */
+export function forgetStaged(prefix: string): string[] {
+  const ids = new Set<string>();
+  for (const [key, staged] of memory)
+    if (key.startsWith(prefix)) {
+      for (const s of staged) if (s.file) ids.add(s.file.id);
+      memory.delete(key);
+    }
   try {
     const keys = Array.from({ length: localStorage.length }, (_, i) =>
       localStorage.key(i),
     );
     for (const key of keys)
-      if (key?.startsWith(prefix)) localStorage.removeItem(key);
+      if (key?.startsWith(prefix)) {
+        for (const s of restore(key)) if (s.file) ids.add(s.file.id);
+        localStorage.removeItem(key);
+      }
   } catch {
     // Nothing more to remove.
   }
+  return [...ids];
 }
 
 export function useStaged(key: string): readonly Staged[] {

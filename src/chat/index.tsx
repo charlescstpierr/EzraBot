@@ -5,6 +5,7 @@ import {
   CommandSchema,
   LIMITS,
   type MessageView,
+  type RichMediaType,
 } from "../../server/src/protocol";
 import type {
   Capture,
@@ -576,56 +577,92 @@ function Thread({
   const staged = useStaged(stagedKey);
   const attached = () =>
     current.current.files.length + readStaged(stagedKey).length;
+  /** Reads text files for the composer. Throws the message of the first file it refuses. */
+  async function readTexts(files: readonly Picked[]) {
+    const additions: PromptContent["files"] = [];
+    for (const { file, name: picked } of files) {
+      const name = picked.trim();
+      if (
+        !name ||
+        name.length > LIMITS.attachmentNameChars ||
+        /[\x00-\x1f\x7f\\]/.test(name) ||
+        name.split("/").some((part) => !part || part === "." || part === "..")
+      )
+        throw Error("Nom de fichier invalide.");
+      if (!isText(file)) throw Error("Choisissez un fichier texte.");
+      if (file.size > LIMITS.attachmentChars * 4)
+        throw Error(`${name} dépasse la taille autorisée.`);
+      const value = new TextDecoder("utf-8", { fatal: true }).decode(
+        await file.arrayBuffer(),
+      );
+      if (value.includes("\0") || value.length > LIMITS.attachmentChars)
+        throw Error(
+          `${name} est trop long ou contient des données non textuelles.`,
+        );
+      additions.push({ name, text: value });
+    }
+    return additions;
+  }
+  /** Adds read texts to this thread's draft. Binary files may have joined while they were read, and the thread may have a newer composer. */
+  function joinTexts(additions: PromptContent["files"]) {
+    reach((draft) => {
+      if (
+        draft.files.length + readStaged(stagedKey).length + additions.length >
+        LIMITS.attachments
+      )
+        throw Error(tooMany);
+      return { ...draft, files: [...draft.files, ...additions] };
+    });
+  }
+  const failure = (reason: unknown) =>
+    reason instanceof Error ? reason.message : "Lecture du fichier impossible.";
   async function addFiles(files: readonly Picked[]) {
     if (!files.length || loadingFiles.current) return;
     loadingFiles.current = true;
     setReadingFiles(true);
     setError("");
-    const additions: PromptContent["files"] = [];
     try {
       if (attached() + files.length > LIMITS.attachments) throw Error(tooMany);
-      for (const { file, name: picked } of files) {
-        const name = picked.trim();
-        if (
-          !name ||
-          name.length > LIMITS.attachmentNameChars ||
-          /[\x00-\x1f\\]/.test(name) ||
-          name.split("/").some((part) => !part || part === "." || part === "..")
-        )
-          throw Error("Nom de fichier invalide.");
-        if (!isText(file)) throw Error("Choisissez un fichier texte.");
-        if (file.size > LIMITS.attachmentChars * 4)
-          throw Error(`${name} dépasse la taille autorisée.`);
-        const value = new TextDecoder("utf-8", { fatal: true }).decode(
-          await file.arrayBuffer(),
-        );
-        if (value.includes("\0") || value.length > LIMITS.attachmentChars)
-          throw Error(
-            `${name} est trop long ou contient des données non textuelles.`,
-          );
-        additions.push({ name, text: value });
-      }
-      // Binary files may have joined while these were read, and the thread may have a newer composer.
-      reach((draft) => {
-        if (
-          draft.files.length +
-            readStaged(stagedKey).length +
-            additions.length >
-          LIMITS.attachments
-        )
-          throw Error(tooMany);
-        return { ...draft, files: [...draft.files, ...additions] };
-      });
+      joinTexts(await readTexts(files));
     } catch (reason) {
-      report(
-        reason instanceof Error
-          ? reason.message
-          : "Lecture du fichier impossible.",
-      );
+      report(failure(reason));
     } finally {
       loadingFiles.current = false;
       setReadingFiles(false);
     }
+  }
+  /** Shows a chip for a binary file, then sends its bytes to the server. The chip stays busy until `keep` or `drop`. */
+  async function upload({ file, name }: Picked, mediaType: RichMediaType) {
+    const key = uid();
+    updateStaged(stagedKey, (all) => [
+      ...all,
+      { key, name, size: file.size, mediaType, preview: null, file: null },
+    ]);
+    const [outcome, preview] = await Promise.all([
+      uploadAttachment(file, name, mediaType),
+      isImage(mediaType) ? readPreview(file) : Promise.resolve(null),
+    ]);
+    return { key, name, outcome, preview };
+  }
+  type Upload = Awaited<ReturnType<typeof upload>>;
+  function keep({ key, outcome, preview }: Upload) {
+    if (!outcome.ok) return;
+    // The chip was removed while its bytes travelled: free the server's place now, not in 24 hours.
+    if (!readStaged(stagedKey).some((s) => s.key === key)) {
+      void discardAttachment(outcome.file.id);
+      return;
+    }
+    updateStaged(stagedKey, (all) =>
+      all.map((s) =>
+        s.key === key ? { ...s, preview, file: outcome.file } : s,
+      ),
+    );
+  }
+  function drop(uploads: readonly Upload[]) {
+    const keys = new Set<string>(uploads.map((u) => u.key));
+    updateStaged(stagedKey, (all) => all.filter((s) => !keys.has(s.key)));
+    for (const { outcome } of uploads)
+      if (outcome.ok) void discardAttachment(outcome.file.id);
   }
   /** Each file is staged on the server, which reads its bytes; a refusal names the file and keeps the draft. */
   async function addRich(files: readonly Picked[]) {
@@ -643,40 +680,15 @@ function Thread({
       return;
     }
     await Promise.all(
-      files.map(async ({ file, name }) => {
-        const mediaType = richType(file);
+      files.map(async (picked) => {
+        const mediaType = richType(picked.file);
         if (!mediaType) return;
-        const key = uid();
-        updateStaged(stagedKey, (all) => [
-          ...all,
-          {
-            key,
-            name,
-            size: file.size,
-            mediaType,
-            preview: null,
-            file: null,
-          },
-        ]);
-        const [outcome, preview] = await Promise.all([
-          uploadAttachment(file, name, mediaType),
-          isImage(mediaType) ? readPreview(file) : Promise.resolve(null),
-        ]);
-        if (!outcome.ok) {
-          updateStaged(stagedKey, (all) => all.filter((s) => s.key !== key));
-          report(`${name} : ${outcome.message}`);
-          return;
+        const done = await upload(picked, mediaType);
+        if (done.outcome.ok) keep(done);
+        else {
+          drop([done]);
+          report(`${done.name} : ${done.outcome.message}`);
         }
-        // The chip was removed while its bytes travelled: free the server's place now, not in 24 hours.
-        if (!readStaged(stagedKey).some((s) => s.key === key)) {
-          void discardAttachment(outcome.file.id);
-          return;
-        }
-        updateStaged(stagedKey, (all) =>
-          all.map((s) =>
-            s.key === key ? { ...s, preview, file: outcome.file } : s,
-          ),
-        );
       }),
     );
   }
@@ -690,8 +702,9 @@ function Thread({
     void addRich(rich);
     void addFiles(files.filter((entry) => !rich.includes(entry)));
   }
-  function addFolder(files: readonly File[]) {
-    if (!files.length) return;
+  /** A folder joins whole or not at all: one refused file, read or upload, removes every file of the folder and frees the server's places. */
+  async function addFolder(files: readonly File[]) {
+    if (!files.length || loadingFiles.current) return;
     const waiting = readStaged(stagedKey).reduce((sum, s) => sum + s.size, 0);
     const folder = pickFolder(
       files,
@@ -702,7 +715,41 @@ function Thread({
       setError(folder.message);
       return;
     }
-    addAny(folder.files);
+    loadingFiles.current = true;
+    setReadingFiles(true);
+    setError("");
+    const binaries = folder.files.flatMap((picked) => {
+      const mediaType = richType(picked.file);
+      return mediaType ? [{ picked, mediaType }] : [];
+    });
+    const texts = folder.files.filter(
+      (picked) => !binaries.some((b) => b.picked === picked),
+    );
+    const [read, uploads] = await Promise.all([
+      readTexts(texts).then(
+        (additions) => ({ ok: true as const, additions }),
+        (reason: unknown) => ({ ok: false as const, message: failure(reason) }),
+      ),
+      Promise.all(binaries.map((b) => upload(b.picked, b.mediaType))),
+    ]);
+    const refused = uploads.find((u) => !u.outcome.ok);
+    let message = !read.ok
+      ? read.message
+      : refused && !refused.outcome.ok
+        ? `${refused.name} : ${refused.outcome.message}`
+        : "";
+    if (read.ok && !message)
+      try {
+        joinTexts(read.additions);
+      } catch (reason) {
+        message = failure(reason);
+      }
+    if (message) {
+      drop(uploads);
+      report(`Dossier non joint. ${message}`);
+    } else uploads.forEach(keep);
+    loadingFiles.current = false;
+    setReadingFiles(false);
   }
   function removeStaged(key: string) {
     const removed = readStaged(stagedKey).find((s) => s.key === key);
@@ -1181,7 +1228,7 @@ function Thread({
             type="file"
             ref={(input) => input?.setAttribute("webkitdirectory", "")}
             onChange={(e) => {
-              addFolder(Array.from(e.target.files ?? []));
+              void addFolder(Array.from(e.target.files ?? []));
               e.target.value = "";
             }}
           />

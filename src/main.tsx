@@ -48,7 +48,7 @@ import { Mascot } from "./Mascot";
 import { Markdown } from "./Markdown";
 import { ChatPage } from "./chat";
 import { storageWrite } from "./chat/pending";
-import { forgetStaged, readStaged } from "./chat/staged";
+import { forgetStaged } from "./chat/staged";
 import { openSendBook } from "./chat/send-book";
 import { SearchBox } from "./search";
 import { TaskCard, DocumentPanel } from "./documents";
@@ -70,14 +70,6 @@ function browserStorage(
     return window[kind];
   } catch {
     return null;
-  }
-}
-/** The keys of this browser's local storage that start with `prefix`. None when the browser refuses storage. */
-function storageKeys(prefix: string): string[] {
-  try {
-    return Object.keys(localStorage).filter((key) => key.startsWith(prefix));
-  } catch {
-    return [];
   }
 }
 /** Keeps the send book working in this page when the browser refuses local storage. */
@@ -329,11 +321,8 @@ function App() {
         storageWrite(`mimobot:${view.spaceId}:${id}:draft`, null);
         storageWrite(`mimobot:${view.spaceId}:${id}:pending`, null);
         storageWrite(`mimobot:${view.spaceId}:${id}:thread`, null);
-        const files = `mimobot:${view.spaceId}:${id}:files:`;
-        for (const key of storageKeys(files))
-          for (const staged of readStaged(key))
-            if (staged.file) void discardAttachment(staged.file.id);
-        forgetStaged(files);
+        for (const file of forgetStaged(`mimobot:${view.spaceId}:${id}:files:`))
+          void discardAttachment(file);
       }
       if (route.page === "chat" && !view.bots.some((b) => b.id === route.botId))
         setRoute(

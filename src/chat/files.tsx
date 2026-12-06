@@ -59,7 +59,7 @@ export const isText = (file: Pick<File, "name" | "type">) =>
 /** A file the composer joins under `name`: its own name, or its path inside a chosen folder. */
 export type Picked<F = File> = { file: F; name: string };
 
-export const FOLDER_LIMITS = { entries: 200, depth: 4 } as const;
+export const FOLDER_LIMITS = { entries: 200, depth: 4, raw: 5000 } as const;
 
 type FolderEntry = Pick<File, "name" | "size" | "type" | "webkitRelativePath">;
 type FolderPick<F> =
@@ -69,12 +69,18 @@ type FolderPick<F> =
 /**
  * Keeps the files of a chosen folder that Mino can read. Each one is named by its path inside that folder, never by a path of the computer.
  * Hidden entries and `node_modules` are skipped, as are formats Mino does not read. Everything else must fit, or nothing is joined.
+ * A folder of more than `FOLDER_LIMITS.raw` entries, skipped ones included, is refused before any scan.
  */
 export function pickFolder<F extends FolderEntry>(
   files: readonly F[],
   slotsLeft: number,
   bytesLeft: number,
 ): FolderPick<F> {
+  if (files.length > FOLDER_LIMITS.raw)
+    return {
+      ok: false,
+      message: `Ce dossier contient ${files.length} éléments, dossiers cachés et node_modules compris. Choisissez un dossier de ${FOLDER_LIMITS.raw} éléments au plus.`,
+    };
   const entries = files.flatMap((file) => {
     const name = file.webkitRelativePath || file.name;
     const segments = name.split("/");
@@ -101,7 +107,7 @@ export function pickFolder<F extends FolderEntry>(
   const unsafe = entries.find(
     ({ name, segments }) =>
       name.length > LIMITS.attachmentNameChars ||
-      /[\x00-\x1f\\]/.test(name) ||
+      /[\x00-\x1f\x7f\\]/.test(name) ||
       segments.some((segment) => !segment),
   );
   if (unsafe)
