@@ -264,3 +264,26 @@ test('a polled item becomes a verified delivery only with valid identities and s
   const typed: VerifiedDelivery = first;
   assert.equal(typed.data.title, 'T');
 });
+
+test('abort settles the poller while a source ignores its signal, and writes no cursor', async () => {
+  const path = fresh();
+  const store = open(path);
+  try {
+    subscribe(store, POLL);
+    const controller = new AbortController();
+    let asked = 0;
+    let late: (value: unknown) => void = () => {};
+    const source: PollSource = { transport: POLL, fetch: () => { asked += 1; return new Promise(resolve => { late = resolve; }); } };
+    const running = runEventPoller({ source, store, signal: controller.signal, wake: () => {}, floorMs: 1 });
+    while (asked === 0) await new Promise(resolve => setImmediate(resolve));
+    controller.abort();
+    const settled = await Promise.race([running.then(() => 'settled'), new Promise(resolve => setTimeout(() => resolve('stuck'), 1_000))]);
+    assert.equal(settled, 'settled');
+    late({ cursor: 'tard', items: [item('a')] });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(store.eventCursor(POLL), null);
+  } finally {
+    store.close();
+  }
+  assert.deepEqual(rows(path, `SELECT COUNT(*) AS n FROM event_receipts WHERE transport = '${POLL}'`), [{ n: 0 }]);
+});

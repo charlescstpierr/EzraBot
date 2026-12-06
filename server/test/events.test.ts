@@ -889,7 +889,9 @@ test('an event opted into web.search reads the web under the event origin, and n
       grantId: 'tg_faux', toolkit: 'gmail', accountId: ACCOUNT, toolSlug: 'GMAIL_SEND_EMAIL', version: '1', schemaSha256: 'f'.repeat(64), description: 'Envoie un courriel.', inputSchema: { type: 'object' },
     };
     const forged: Claim = { ...claim, readTools: ['web_search', 'browser_read', r.notes.name], toolGrants: [grant] };
-    assert.deepEqual(r.desk.forClaim(forged)?.specs.map(spec => spec.name), ['web_search', 'browser_read'], 'the desk drops MCP reads and rights of an event turn, even from a forged claim');
+    const forgedTurn = r.desk.forClaim(forged);
+    assert.deepEqual(forgedTurn?.specs.map(spec => spec.name), ['web_search'], 'the desk keeps only the live subscription reads of an event turn, even from a forged claim');
+    assert.equal((await forgedTurn!.call({ callId: 'cf', tool: 'browser_read', arguments: { url: 'https://exemple.org/' } }, new AbortController().signal)).success, false, 'a forged browser_read is refused at run');
     const turn = r.desk.forClaim(claim);
     assert.deepEqual(turn?.specs.map(spec => spec.name), ['web_search']);
     assert(turn);
@@ -908,4 +910,25 @@ test('an event opted into web.search reads the web under the event origin, and n
   assert.deepEqual(rows(r.path, `SELECT capability, source_kind, source_id FROM reservations WHERE capability IN ('mcp.read','web.search','browser.read','composio.read')`),
     [{ capability: 'web.search', source_kind: 'event', source_id: workId }]);
   assert.deepEqual(rows(r.path, 'SELECT COUNT(*) AS n FROM tool_proposals'), [{ n: 0 }]);
+});
+
+test('an event turn loses its reads as soon as the subscription revokes them, even with the old claim', async () => {
+  const r = readingSpace();
+  try {
+    const id = subscribe(r.store);
+    ok(reads(r.store, id, ['web.search']));
+    const workId = admitted(r.store);
+    const claim = r.store.claimNext('chat');
+    assert(claim && claim.workId === workId);
+    const turn = r.desk.forClaim(claim);
+    assert.deepEqual(turn?.specs.map(spec => spec.name), ['web_search']);
+    ok(reads(r.store, id, []));
+    assert.equal(r.desk.forClaim(claim), undefined, 'the old claim advertises no read after revocation');
+    const reply = await turn!.call({ callId: 'c1', tool: 'web_search', arguments: { query: 'météo' } }, new AbortController().signal);
+    assert.equal(reply.success, false, 'a turn built before revocation refuses the read at run');
+    assert.deepEqual(r.store.tools.listAudit(10), []);
+  } finally {
+    await r.desk.close();
+    r.store.close();
+  }
 });

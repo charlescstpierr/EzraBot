@@ -141,6 +141,8 @@ export type Store = {
   readonly rev: number;
   /** Connected services: accounts, rights, proposals and receipts, in this same database. */
   readonly tools: ToolLedger;
+  /** The built-in read tools (`web_search`, `browser_read`) an event work may call now, from its subscription's live `reads`. Empty for any other work. */
+  eventReadTools(workId: string): string[];
   /** The shared ceilings and one-use permits of every call, in this same database. */
   readonly admission: Admission;
   /** The Honcho project of each character: consent, sources, mapping and one row per request, in this same database. */
@@ -2971,6 +2973,10 @@ export function openStore(options: StoreOptions): Store {
   return {
     get rev() { return rev; },
     tools,
+    eventReadTools(workId) {
+      const work = get('SELECT request_message_id FROM works WHERE id = ?', workId);
+      return work ? events.liveReadsOf(str(work, 'request_message_id')).map(read => EVENT_READ_TOOLS[read]) : [];
+    },
     admission,
     memory,
     usageLedger,

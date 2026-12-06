@@ -178,6 +178,8 @@ export type Events = {
   setReads(command: EventCommand): CommandResult;
   /** The reads the subscription of this admitted request opted into. Empty for any other request. */
   readsOf(messageId: string): EventRead[];
+  /** The reads an admitted request may use now: those of its subscription while it stays active. Empty once revoked, paused or gone. */
+  liveReadsOf(messageId: string): EventRead[];
   cursorOf(transport: string): string | null;
   /** One transaction: the decision of each delivery of this page, then its cursor, unless one decision could not be kept. */
   commitPoll(page: PolledPage): PollCommit;
@@ -506,6 +508,10 @@ export function createEvents(kit: Pick<LedgerKit, 'get' | 'all' | 'run' | 'trans
     setReads,
     readsOf(messageId) {
       const row = get(`SELECT s.reads FROM event_receipts r JOIN event_subscriptions s ON s.id = r.subscription_id WHERE r.message_id = ? AND r.outcome = 'admitted'`, messageId);
+      return row ? readsOfRow(row) : [];
+    },
+    liveReadsOf(messageId) {
+      const row = get(`SELECT s.reads FROM event_receipts r JOIN event_subscriptions s ON s.id = r.subscription_id WHERE r.message_id = ? AND r.outcome = 'admitted' AND s.state = 'active'`, messageId);
       return row ? readsOfRow(row) : [];
     },
     cursorOf(transport) {

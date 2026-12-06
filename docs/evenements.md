@@ -33,13 +33,13 @@ Une signature fausse donne 401. Une forme, une portée ou une heure invalide don
 
 ## Un événement, une décision
 
-Chaque événement porte un `webhook-id`, stable entre les nouvelles tentatives du fournisseur. Mino garde un reçu par transport et identifiant, pour toujours.
+Chaque événement porte un `webhook-id`, stable entre les nouvelles tentatives du fournisseur. Mino garde un reçu par transport et identifiant. Ce reçu reste au moins 7 jours après son arrivée : une nouvelle tentative du fournisseur dans ce délai ne crée jamais un second travail.
 
 - Le reçu est lu avant l’abonnement. Le même identifiant reçoit la même réponse, même après une pause, une révocation, un redémarrage ou la perte d’un acquittement.
 - Tant que l’empreinte est conservée, le même identifiant avec un autre corps donne 409. Rien n’est remplacé ; un compteur le montre. Après révocation, l’empreinte est effacée : cet identifiant retrouve la décision gardée sans comparer les corps et ne crée aucun nouveau travail.
 - Un déclencheur qu’aucun abonnement ne nomme est acquitté et seulement compté.
 - Le reçu et la demande sont écrits dans la même transaction, avant la réponse HTTP. Un échec avant la fin n’écrit rien ; le fournisseur renvoie, et une seule demande naît.
-- Au-delà de 10 000 identifiants gardés pour un transport, un nouvel identifiant reçoit 503 sans rien écrire. Les identifiants déjà gardés répondent toujours.
+- À 10 000 identifiants gardés pour un transport, un nouvel identifiant remplace le plus ancien reçu réglé de plus de 7 jours (premier entré, premier sorti). Un reçu dont le travail est encore ouvert n’est jamais retiré. Si aucun reçu ne peut partir, le nouvel identifiant reçoit 503 sans rien écrire.
 
 Un abonnement connu peut refuser : inactif, en pause, révoqué, personnage supprimé, autre type d’événement, autre compte, compte dont le dernier état connu n’est pas actif, limite du jour, ou 3 demandes de cet abonnement pas encore terminées. Le refus est un reçu : il reste visible et ne se rejoue pas.
 
@@ -62,7 +62,7 @@ Un connecteur en lecture périodique (*pull*) demande lui-même les nouveaux év
 - L’empreinte d’un élément porte sur son JSON canonique. Le même élément relu avec ses clés dans un autre ordre est un doublon, pas un conflit.
 - Les décisions de la page et le nouveau curseur sont écrits dans une seule transaction, table `event_cursors`. Après un redémarrage, le connecteur repart du dernier curseur écrit. S’il relit une page déjà traitée, chaque élément retrouve son reçu `(transport, identifiant)` : aucun travail en double.
 - Si le registre des identifiants est plein, la page garde ses décisions déjà possibles mais le curseur ne bouge pas. La même page est relue plus tard.
-- Le connecteur attend au moins 60 secondes entre deux lectures. Après un échec (réseau, page invalide, page non gardée en entier), l’attente double, jusqu’à 30 minutes. Un `AbortSignal` arrête la boucle, même pendant une lecture.
+- Le connecteur attend au moins 60 secondes entre deux lectures. Après un échec (réseau, page invalide, page non gardée en entier), l’attente double, jusqu’à 30 minutes. Un `AbortSignal` arrête la boucle, même pendant une lecture : la boucle n’attend pas un connecteur qui ignore le signal. Une réponse tardive de ce connecteur est ignorée : aucun curseur ni reçu n’est écrit après l’arrêt.
 - Un serveur qui ne reçoit plus un transport fait échouer les demandes de ses abonnements avec `source_moved` : rien ne part.
 
 ## Lectures publiques activées sur un abonnement
@@ -75,7 +75,8 @@ Par défaut, une demande d’événement ne reçoit aucun outil. Sur le PC, la c
 Cette commande reste hors du contrat mobile. Elle exige la révision affichée et se rejoue par son `requestId`. Une liste vide coupe tout. Un abonnement révoqué garde ses lectures coupées.
 
 - La colonne `reads` accepte seulement `[]`, `["browser.read"]`, `["web.search"]` et `["browser.read","web.search"]`. Changer `reads` fait avancer la révision : les demandes en attente sont annulées et un appel en cours s’arrête.
-- Le tour reçoit seulement les lectures activées que ce serveur offre à ce moment. Chaque lecture prend son propre permis d’admission et laisse une ligne d’audit, sous l’origine `event` et l’identifiant du travail. Elle compte dans les 5 lectures par tour.
+- Le bureau des outils relit les `reads` actuels de l’abonnement à chaque construction du tour et avant chaque lecture. Si l’abonnement est révoqué, mis en pause, introuvable ou ne permet plus cet outil, l’outil n’est plus offert et l’appel est refusé, même avec une demande déjà réclamée.
+- Le tour reçoit seulement les lectures activées que ce serveur offre à ce moment. Chaque lecture prend son propre permis d’admission dans `reservations`, avec `source_kind = 'event'` et l’identifiant du travail dans `source_id`. Elle laisse aussi une ligne dans `tool_audit_log`, avec `source_kind = 'event'`. Elle compte dans les 5 lectures par tour.
 - Même avec une lecture activée, un événement ne reçoit jamais de lecture MCP, de droit de service, d’offre de connexion, de compétence approuvée ni de proposition d’action. Le bureau des outils le vérifie une seconde fois : il ignore les lectures MCP et les droits d’un tour d’événement, et il refuse tout autre appel sans rien enregistrer.
 - Un bilan (*check-in*) ne reçoit toujours aucun outil.
 

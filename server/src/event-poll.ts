@@ -57,6 +57,19 @@ function pause(ms: number, signal: AbortSignal): Promise<void> {
   });
 }
 
+/** Settles with `work`, or rejects as soon as `signal` aborts: a source that ignores its signal never holds the poller. */
+function untilAbort<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) return Promise.reject(new Error('aborted'));
+  let stop = () => {};
+  const aborted = new Promise<never>((_, reject) => {
+    stop = () => reject(new Error('aborted'));
+    signal.addEventListener('abort', stop, { once: true });
+  });
+  // A late answer or failure after the abort is dropped: nothing is decided from it.
+  work.catch(() => {});
+  return Promise.race([work, aborted]).finally(() => signal.removeEventListener('abort', stop));
+}
+
 /**
  * Polls one source until the signal aborts. Each page is decided and its cursor committed in one store transaction, so
  * a crash before the commit polls the same page again and every item already kept answers as a duplicate.
@@ -71,7 +84,7 @@ export async function runEventPoller(options: PollerOptions): Promise<void> {
   while (!signal.aborted) {
     let entry: Omit<PollEvent, 'waitMs'>;
     try {
-      const page = PageSchema.safeParse(await source.fetch(store.eventCursor(source.transport), signal));
+      const page = PageSchema.safeParse(await untilAbort(source.fetch(store.eventCursor(source.transport), signal), signal));
       if (signal.aborted) break;
       if (!page.success) throw new Error('Page de lecture périodique invalide');
       const deliveries = page.data.items.map(item => createPolledDelivery(source.transport, item)).filter((delivery): delivery is VerifiedDelivery => delivery !== null);

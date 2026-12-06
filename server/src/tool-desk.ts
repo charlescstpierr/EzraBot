@@ -480,7 +480,9 @@ export function createActionDesk(options: {
     const untrusted = origin === 'event';
     const grants = origin === null || untrusted ? [] : claim.toolGrants;
     const services = new Set(grants.map(grant => grant.toolSlug));
-    const announced = new Set(origin === null ? [] : claim.readTools.filter(name => !services.has(name)));
+    // An event's reads come from its subscription now, never from the claim alone: a revoked or narrowed subscription takes them back.
+    const live = untrusted ? new Set(store.eventReadTools(claim.workId)) : null;
+    const announced = new Set(origin === null ? [] : claim.readTools.filter(name => !services.has(name) && (!live || live.has(name))));
     // Each read is accounted and audited under the origin of its request: a routine's read is the routine's, not the person's.
     const source: ReadSource = { kind: origin ?? 'event', id: claim.workId };
     const reads = options.mcp && !untrusted ? options.mcp.tools().filter(tool => announced.has(tool.name)) : [];
@@ -496,7 +498,10 @@ export function createActionDesk(options: {
       ],
       call: async (call, signal) => {
         const native = natives.find(read => read.spec.name === call.tool);
-        if (native) return callBuiltin(source, native, call, signal, takeRead);
+        if (native) {
+          if (untrusted && !store.eventReadTools(claim.workId).includes(native.spec.name)) return { success: false, text: 'Lecture refusée : l’abonnement de cet événement ne permet plus cette lecture. Rien n’a été lu.' };
+          return callBuiltin(source, native, call, signal, takeRead);
+        }
         const mcpTool = mcpTools.get(call.tool);
         if (mcpTool && options.mcp) {
           if (stopping) return { success: false, text: 'Lecture refusée : Mino s’arrête.' };
