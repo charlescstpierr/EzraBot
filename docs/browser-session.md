@@ -42,7 +42,7 @@ Le registre parle à un `SessionDriver`. `podmanSessionDriver` est le vrai pilot
 - Chaque POST et chaque DELETE passent d’abord par `checkLocalPost`. Dans `http.ts`, c’est `requireLocalCaller` : origine locale et `x-mino-csrf`.
 - Une garde refuse en levant une erreur. Le module répond le `status` de l’erreur (403 sinon) avec `{ ok: false, code: 'forbidden', error }`. La garde passe avant tout autre contrôle.
 - Un identifiant de session suit `[A-Za-z0-9_-]{1,64}`, la même règle que `open`. Un autre identifiant répond `400 bad_input` sans toucher au registre. Un `../` brut est normalisé par `new URL` et sort du préfixe : l’appelant répond 404.
-- Aucune réponse ne contient le nom du conteneur, le canal DevTools ou un chemin de l’hôte.
+- Aucune réponse ne contient le nom du conteneur, le canal DevTools ou un chemin de l’hôte. Un refus `failed` (`502`) porte toujours le texte fixe « Échec de l’opération sur la session de navigateur isolée. ». Le message interne du registre va seulement au `logger`, dans `detail`.
 
 ### Routes
 
@@ -50,11 +50,11 @@ Le registre parle à un `SessionDriver`. `podmanSessionDriver` est le vrai pilot
 | --- | --- |
 | `GET /api/browser-sessions` | `200 { ok, sessions }`. Chaque vue : `id`, `mode`, `generation`, `url`, `viewerCount`, `lastActivityAt`, `hasFrame`, `frameSeq`. |
 | `GET /api/browser-sessions/:id/frame` | `200 image/png` avec `Cache-Control: no-store` et `X-Frame-Seq` ; `204` sans trame ; `404` pour une session inconnue. |
-| `GET /api/browser-sessions/:id/stream` | Flux SSE, voir plus bas. `404` inconnue, `409` fermée, `429 viewers` au-delà de 4 spectateurs. |
+| `GET /api/browser-sessions/:id/stream` | Flux SSE, voir plus bas. `404` inconnue, `409` fermée (aussi pendant le réveil), `429 viewers` au-delà de 4 spectateurs, `502 failed` si le réveil échoue. |
 | `POST /api/browser-sessions/:id/input` | Corps `{ kind: 'mouse' \| 'keyboard' \| 'clipboard', … }` validé par Zod, puis `dispatchInput`. Toujours un refus : `403 observe_only`, `404 not_found` ou `409 closed`. `400` pour un corps invalide, `415` sans `application/json`. |
-| `POST /api/browser-sessions/:id/suspend` | `200 { ok, session }` en veille ; `409 busy` avec un spectateur ou une action ; `409 closed` ; `404 not_found`. |
-| `POST /api/browser-sessions/:id/resume` | `200 { ok, session }` éveillée ; `409 closed` ; `404 not_found`. |
-| `DELETE /api/browser-sessions/:id` | `200` une fois Podman a confirmé la suppression (un second appel pendant la fermeture répond aussi `200`) ; `404` ensuite. |
+| `POST /api/browser-sessions/:id/suspend` | `200 { ok, session }` en veille ; `409 busy` avec un spectateur ou une action ; `409 closed` ; `404 not_found` ; `502 failed` si Podman ne gèle pas. |
+| `POST /api/browser-sessions/:id/resume` | `200 { ok, session }` éveillée ; `409 closed` ; `404 not_found` ; `502 failed` si Podman ne dégèle pas. |
+| `DELETE /api/browser-sessions/:id` | `200` une fois Podman a confirmé la suppression (un second appel pendant la fermeture répond aussi `200`) ; `404` ensuite ; `502 failed` sans confirmation. |
 
 Un refus a toujours la forme `{ ok: false, code, error }`.
 
@@ -62,7 +62,10 @@ Un refus a toujours la forme `{ ok: false, code, error }`.
 
 `GET /api/browser-sessions/:id/stream` répond `text/event-stream` avec `Cache-Control: no-cache, no-transform`.
 
-1. Le module ajoute un spectateur (`addViewer`) avant d’écrire quoi que ce soit. Une session en veille se réveille. Tant que le flux est ouvert, `suspend` répond `busy`.
+1. Le module ajoute un spectateur (`addViewer`) et attend la fin du réveil avant d’écrire l’en-tête `200`. Une session en veille se réveille. Tant que le flux est ouvert, `suspend` répond `busy`.
+   - Si `addViewer` refuse, la réponse est un refus JSON (`404`, `409` ou `502`), jamais un `200 text/event-stream`.
+   - Si la session se ferme pendant le réveil, le module se désabonne tout de suite et répond `409 closed`, sans attendre la fin du réveil.
+   - Si la page ferme la connexion pendant le réveil, le module retire le spectateur et se désabonne tout de suite. Il n’écrit rien.
 2. Il envoie un événement `session` (la vue de la session), puis un événement `frame` avec la dernière trame : `{ frameSeq, width, height, capturedAt, png }`, `png` en base64.
 3. Il envoie chaque nouvelle trame et chaque changement de mode, d’adresse ou de spectateurs. Une trame arrivée pendant que le socket est plein est sautée : seule la plus récente compte.
 4. Quand la page ferme la connexion, quand l’écriture échoue ou quand la session se ferme, le module retire le spectateur (`removeViewer`) et se désabonne. La veille redevient possible tout de suite.

@@ -8,7 +8,7 @@ import type { Lookup } from '../src/browser-sandbox.js';
 import {
   BROWSER_SESSION_LABEL, createBrowserSessionRegistry, podmanSessionDriver, type BrowserSessionRegistry, type SessionDriver, type SessionPage,
 } from '../src/browser-session.js';
-import { createBrowserSessionHttpHandler } from '../src/browser-session-http.js';
+import { createBrowserSessionHttpHandler, FAILED_MESSAGE, type BrowserSessionHttpOptions } from '../src/browser-session-http.js';
 import { MAX_STREAM_VIEWERS, type BrowserSessionView } from '../src/browser-session-protocol.js';
 
 const CSRF = 'csrf-test-token';
@@ -29,11 +29,12 @@ class Refusal extends Error {
   constructor(readonly status: number, message: string) { super(message); }
 }
 
-async function serve(registry: BrowserSessionRegistry) {
+async function serve(registry: BrowserSessionRegistry, logger?: BrowserSessionHttpOptions['logger']) {
   let origins = new Set<string>();
   const sameToken = (req: IncomingMessage) => { if (req.headers['x-mino-csrf'] !== CSRF) throw new Refusal(403, 'Session expirée. Rechargez la page.'); };
   const handle = createBrowserSessionHttpHandler({
     registry,
+    ...(logger ? { logger } : {}),
     checkLocalGet: sameToken,
     checkLocalPost: req => {
       if (!origins.has(req.headers.origin ?? '')) throw new Refusal(403, 'Origine refusée.');
@@ -101,7 +102,9 @@ async function until(check: () => boolean, ms = 5_000) {
   assert.fail('the condition never held');
 }
 
-function fakeDriver() {
+type Faults = { pause?: boolean; unpause?: boolean; close?: boolean; hold?: Promise<void> };
+
+function fakeDriver(faults: Faults = {}) {
   const calls: string[] = [];
   const frames = new Map<string, (png: Buffer) => void>();
   const driver: SessionDriver = {
@@ -115,28 +118,40 @@ function fakeDriver() {
         type: () => done('type'),
         snapshot: async () => { calls.push('snapshot'); return { ok: true, value: { url: 'https://example.com/', text: '', truncated: false } }; },
         screenshot: async () => { calls.push('screenshot'); return { ok: true, value: { png: png(1, 1), width: 1, height: 1 } }; },
-        close: async () => { calls.push(`close ${containerName}`); return true; },
+        close: async () => { calls.push(`close ${containerName}`); return !faults.close; },
       };
       return { ok: true, value: page };
     },
-    pause: async name => { calls.push(`pause ${name}`); return true; },
-    unpause: async name => { calls.push(`unpause ${name}`); return true; },
+    pause: async name => { calls.push(`pause ${name}`); return !faults.pause; },
+    unpause: async name => {
+      calls.push(`unpause ${name}`);
+      await faults.hold;
+      return !faults.unpause;
+    },
     sweep: async () => 'dead',
   };
   return { driver, calls, frames, reached: () => calls.filter(call => !call.startsWith('start') && !call.startsWith('navigate')) };
 }
 
-async function setup() {
-  const fake = fakeDriver();
+async function setup(faults: Faults = {}, logger?: BrowserSessionHttpOptions['logger']) {
+  const fake = fakeDriver(faults);
   const registry = createBrowserSessionRegistry({ driver: fake.driver, lookup: PUBLIC });
-  const http = await serve(registry);
+  let subscriptions = 0;
+  const onChange = registry.onChange;
+  registry.onChange = listener => {
+    subscriptions += 1;
+    const unsubscribe = onChange(listener);
+    let done = false;
+    return () => { if (!done) { done = true; subscriptions -= 1; unsubscribe(); } };
+  };
+  const http = await serve(registry, logger);
   const open = async (id: string) => {
     const opened = await registry.open(id, 'https://example.com/');
     assert.ok(opened.ok, JSON.stringify(opened));
     const frame = (fill: number) => fake.frames.get(opened.value.containerName)!(png(640, 480, fill));
     return { containerName: opened.value.containerName, frame };
   };
-  return { fake, registry, http, open };
+  return { fake, registry, http, open, subscriptions: () => subscriptions };
 }
 
 test('a caller without the CSRF header or from another origin gets 403 on GET, POST and DELETE, and nothing changes', async () => {
@@ -304,6 +319,109 @@ test('an invalid or traversing session id never reaches the registry', async () 
     });
     assert.ok(raw === 400 || raw === 404, `raw traversal answered ${raw}`);
     assert.deepEqual(fake.reached(), []);
+  } finally {
+    await http.close();
+  }
+});
+
+test('a session closed while a stream wakes it answers 409 JSON, never 200, and leaves no listener or viewer', async () => {
+  let release = () => {};
+  const faults: Faults = {};
+  const { fake, registry, http, open, subscriptions } = await setup(faults);
+  try {
+    const { containerName } = await open('s1');
+    assert.equal((await http.call('POST', '/api/browser-sessions/s1/suspend')).status, 200);
+    faults.hold = new Promise<void>(resolve => { release = resolve; });
+
+    const pending = fetch(`${http.base}/api/browser-sessions/s1/stream`, { headers: { 'x-mino-csrf': CSRF } });
+    await until(() => fake.calls.includes(`unpause ${containerName}`) && subscriptions() === 1);
+    const closing = registry.close('s1');
+    const res = await pending;
+    assert.equal(res.status, 409, 'no 200 header went out before the wake');
+    assert.match(res.headers.get('content-type') ?? '', /application\/json/);
+    assert.equal((await body(res)).code, 'closed');
+    assert.equal(subscriptions(), 0, 'the onChange listener left with the close, not after the wake');
+    release();
+    assert.ok((await closing).ok);
+    assert.equal(registry.info('s1'), null);
+  } finally {
+    release();
+    await http.close();
+  }
+});
+
+test('a page that leaves while its stream wakes the session gets nothing written and leaves no viewer', async () => {
+  let release = () => {};
+  const faults: Faults = {};
+  const { fake, registry, http, open, subscriptions } = await setup(faults);
+  try {
+    const { containerName } = await open('s1');
+    assert.equal((await http.call('POST', '/api/browser-sessions/s1/suspend')).status, 200);
+    faults.hold = new Promise<void>(resolve => { release = resolve; });
+    const controller = new AbortController();
+    const pending = fetch(`${http.base}/api/browser-sessions/s1/stream`, { headers: { 'x-mino-csrf': CSRF }, signal: controller.signal }).catch(() => null);
+    await until(() => fake.calls.includes(`unpause ${containerName}`) && registry.info('s1')?.viewers.length === 1);
+    controller.abort();
+    assert.equal(await pending, null);
+    await until(() => registry.info('s1')?.viewers.length === 0 && subscriptions() === 0);
+    release();
+    await until(() => registry.info('s1')?.mode === 'observing');
+    assert.equal((await http.call('POST', '/api/browser-sessions/s1/suspend')).status, 200, 'the session can sleep again');
+  } finally {
+    release();
+    await http.close();
+  }
+});
+
+test('a Podman failure never puts the container name in an HTTP or SSE reply; the logger keeps the detail', async () => {
+  const logged: string[] = [];
+  const faults: Faults = {};
+  const { http, open, subscriptions } = await setup(faults, entry => { if (entry.detail) logged.push(entry.detail); });
+  try {
+    const { containerName } = await open('s1');
+    const failed = async (res: Response) => {
+      assert.equal(res.status, 502);
+      const text = await res.text();
+      assert.ok(!text.includes(containerName) && !text.includes('mino-bss'), text);
+      assert.deepEqual(JSON.parse(text), { ok: false, code: 'failed', error: FAILED_MESSAGE });
+    };
+    faults.pause = true;
+    await failed(await http.call('POST', '/api/browser-sessions/s1/suspend'));
+    faults.pause = false;
+    assert.equal((await http.call('POST', '/api/browser-sessions/s1/suspend')).status, 200);
+    faults.unpause = true;
+    await failed(await http.call('POST', '/api/browser-sessions/s1/resume'));
+    await failed((await openStream(http.base, 's1')).res);
+    assert.equal(subscriptions(), 0);
+    faults.close = true;
+    await failed(await http.call('DELETE', '/api/browser-sessions/s1'));
+    assert.equal(logged.length, 4);
+    assert.ok(logged.every(detail => detail.includes(containerName)), 'the server log keeps the container name');
+  } finally {
+    await http.close();
+  }
+});
+
+test('a failed message from the registry, whatever it holds, never reaches the page', async () => {
+  const { registry, open, http: plain } = await setup();
+  await plain.close();
+  const SECRET = 'mino-session-secret-container-name';
+  const leak = async () => ({ ok: false as const, code: 'failed' as const, message: `podman: ${SECRET} /home/user/.local/share/containers` });
+  const http = await serve({ ...registry, suspend: leak, resume: leak, close: leak, addViewer: leak });
+  try {
+    await open('s1');
+    const replies = [
+      await http.call('POST', '/api/browser-sessions/s1/suspend'),
+      await http.call('POST', '/api/browser-sessions/s1/resume'),
+      await http.call('DELETE', '/api/browser-sessions/s1'),
+      (await openStream(http.base, 's1')).res,
+    ];
+    for (const res of replies) {
+      assert.equal(res.status, 502);
+      const text = await res.text();
+      assert.ok(!text.includes(SECRET) && !text.includes('/home/'), text);
+      assert.equal((JSON.parse(text) as Reply).error, FAILED_MESSAGE);
+    }
   } finally {
     await http.close();
   }
