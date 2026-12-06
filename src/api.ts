@@ -153,7 +153,7 @@ export async function getProvenance(
   if (!parsed.success) throw Error("Réponse inattendue du service.");
   return parsed.data;
 }
-const csrfToken = () =>
+export const csrfToken = () =>
   document.querySelector<HTMLMetaElement>('meta[name="mino-csrf"]')?.content ??
   "";
 export type UploadOutcome =
