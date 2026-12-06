@@ -17,6 +17,9 @@ import type { PcView } from './tools-protocol.js';
 import { MemoryCommandSchema, type MemoryRefusalCode } from './memory-protocol.js';
 import type { LiveHub } from './live.js';
 import { STREAM_PATH } from './live-protocol.js';
+import type { BrowserSessionRegistry } from './browser-session.js';
+import { createBrowserSessionHttpHandler } from './browser-session-http.js';
+import { BROWSER_SESSIONS_PATH } from './browser-session-protocol.js';
 
 export type HttpOptions = {
   store: Store;
@@ -32,6 +35,8 @@ export type HttpOptions = {
   actions?: ActionDesk;
   /** Serves `GET /api/stream`. Without it the page keeps polling `/api/view`. */
   live?: LiveHub;
+  /** Serves `/api/browser-sessions*` for the « Poste isolé » view. Without it these routes answer `503`. */
+  browserSessions?: BrowserSessionRegistry;
   /** The governed reads and services this server offers, for diagnostics. All off without it. */
   reads?: ReadsView;
   longPollMs?: number;
@@ -174,6 +179,18 @@ export function createHttpServer(options: HttpOptions): Server {
     if (!(req.headers['content-type'] ?? '').startsWith('application/json')) throw new HttpRefusal(415, 'Format refusé.');
   }
 
+  /** A same-origin GET carries no `Origin`, so the page proves itself with the token; a foreign `Origin` is refused. */
+  function requireLocalGet(req: IncomingMessage): void {
+    const origin = req.headers.origin;
+    if (origin !== undefined && !origins.has(origin)) throw new HttpRefusal(403, 'Origine refusée.');
+    const token = req.headers['x-mino-csrf'];
+    if (!sameSecret(typeof token === 'string' ? token : undefined, csrfToken)) throw new HttpRefusal(403, 'Session expirée. Rechargez la page.');
+  }
+
+  const browserSessions = options.browserSessions
+    ? createBrowserSessionHttpHandler({ registry: options.browserSessions, checkLocalGet: requireLocalGet, checkLocalPost: requireLocalCaller })
+    : null;
+
   /** Raw bytes, the declared type in `Content-Type` and the UTF-8 name percent-encoded in `X-Mino-Filename`. */
   async function upload(req: IncomingMessage, res: ServerResponse): Promise<void> {
     requireLocalCaller(req);
@@ -266,6 +283,8 @@ export function createHttpServer(options: HttpOptions): Server {
       }
       throw new HttpRefusal(404, 'Introuvable.');
     }
+    if (browserSessions && await browserSessions(req, res, url)) return;
+    if (path === BROWSER_SESSIONS_PATH || path.startsWith(`${BROWSER_SESSIONS_PATH}/`)) throw new HttpRefusal(503, 'Le poste isolé n’est pas configuré. Définissez MINO_BROWSER_IMAGE.');
     if (path.startsWith('/api/agents/')) {
       if (!options.agents) throw new HttpRefusal(503, 'Les missions ne sont pas disponibles.');
       if (req.method === 'POST') requireLocalPost(req);

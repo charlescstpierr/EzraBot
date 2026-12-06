@@ -1,6 +1,6 @@
 # Sessions Chromium isolées
 
-Ce document décrit le moteur serveur des sessions de navigateur persistantes (#37), ses routes HTTP/SSE, la prise de main humaine (#38) et le panneau React qui les lit. Les routes et le panneau ne sont pas encore branchés dans `http.ts` ni dans `src/main.tsx` : ce branchement suit dans la PR d’intégration.
+Ce document décrit le moteur serveur des sessions de navigateur persistantes (#37), ses routes HTTP/SSE, la prise de main humaine (#38) et le panneau React qui les lit. Les routes sont montées dans `http.ts` et le panneau dans `src/main.tsx`, sous la vue « Poste isolé ».
 
 ## Modèle
 
@@ -60,7 +60,7 @@ Une personne prend la main seulement après la pause confirmée de l’agent. Un
 
 ### Garde locale
 
-- Chaque GET passe d’abord par `checkLocalGet`. Dans `http.ts`, c’est le contrôle de l’en-tête `x-mino-csrf`.
+- Chaque GET passe d’abord par `checkLocalGet`. Dans `http.ts`, c’est `requireLocalGet` : l’en-tête `x-mino-csrf`, et une origine locale si l’en-tête `Origin` est présent.
 - Chaque POST et chaque DELETE passent d’abord par `checkLocalPost`. Dans `http.ts`, c’est `requireLocalCaller` : origine locale et `x-mino-csrf`.
 - Une garde refuse en levant une erreur. Le module répond le `status` de l’erreur (403 sinon) avec `{ ok: false, code: 'forbidden', error }`. La garde passe avant tout autre contrôle.
 - Un identifiant de session suit `[A-Za-z0-9_-]{1,64}`, la même règle que `open`. Un autre identifiant répond `400 bad_input` sans toucher au registre. Un `../` brut est normalisé par `new URL` et sort du préfixe : l’appelant répond 404.
@@ -98,23 +98,16 @@ Au plus 4 flux par session (`MAX_STREAM_VIEWERS`). Le cinquième reçoit `429 vi
 
 Un flux ouvert avec `?controllerId=<id>` lie ce contrôleur au flux. Quand ce flux se ferme, `releaseTakeover(id, { reason: 'disconnect', controllerId })` rend la session à `observing` si ce contrôleur demandait ou tenait la main. Le `leaseId` ne passe jamais sur le flux : seul l’appelant de `takeover` le reçoit.
 
-### Branchement prévu dans `http.ts`
+### Branchement dans le serveur
 
-```ts
-const browserSessions = createBrowserSessionHttpHandler({
-  registry,
-  checkLocalGet: req => {
-    if (!sameSecret(typeof req.headers['x-mino-csrf'] === 'string' ? req.headers['x-mino-csrf'] : undefined, csrfToken)) throw new HttpRefusal(403, 'Session expirée. Rechargez la page.');
-  },
-  checkLocalPost: requireLocalCaller,
-});
-// dans handle(), avant la route 405 générale :
-if (await browserSessions(req, res, url)) return;
-```
+- `main.ts` crée le registre seulement si `MINO_BROWSER_IMAGE` nomme une image. Le pilote est `podmanSessionDriver`, avec l’identifiant d’instance du dossier de données. Au démarrage, `sweep()` supprime les conteneurs `mino.browser-session` laissés par un arrêt précédent.
+- `createHttpServer({ browserSessions })` monte le module avant la route 405 générale, après le contrôle de l’hôte (`421` pour un autre hôte).
+- Sans registre, `/api/browser-sessions*` répond `503` avec un message qui nomme `MINO_BROWSER_IMAGE`.
+- À l’arrêt (`SIGINT`, `SIGTERM`), `main.ts` ferme d’abord le serveur HTTP, puis appelle `closeAll()` : aucune nouvelle session, toutes les sessions fermées, puis nettoyage. Aucun conteneur ne reste.
 
 ## Panneau React
 
-`BrowserSessionPanel` (`src/browser-session/index.tsx`) prend `{ csrfToken, baseUrl?, sessions?, onError? }`.
+`BrowserSessionPanel` (`src/browser-session/index.tsx`) prend `{ csrfToken, baseUrl?, sessions?, onError? }`. Dans l’application, l’entrée « Poste isolé » du menu ouvre la vue `page: "browser"`. Elle monte le panneau avec le jeton de la page et sans `sessions` : le panneau lit lui-même la liste.
 
 - Sans `sessions`, il lit `GET /api/browser-sessions` toutes les 5 s.
 - Chaque session montre son état (`Observation`, `Pause de l’agent…`, `Contrôle humain`, `En veille`, `Fermée`), sa génération, ses spectateurs et son adresse.
@@ -142,7 +135,7 @@ Une étiquette distincte (`mino.browser-session`) protège les sessions : le net
 
 ## Limites
 
-- Les routes et le panneau ne sont pas encore branchés dans `http.ts` ni dans `src/main.tsx`. La PR d’intégration ajoute ce branchement.
+- Aucune route n’ouvre une session. Seul le serveur appelle `open`. La vue « Poste isolé » montre donc les sessions ouvertes par le serveur.
 - Sans `confirmAgentPause`, la pause confirmée signifie : aucune action de l’agent en cours et aucune nouvelle acceptée. La boucle de l’agent branchera son propre contrôle dans la PR d’intégration.
 - Un bail sans flux lié reste actif jusqu’à `release`, au retrait ou à la fermeture.
 - Le panneau envoie des clics et des touches, pas de glisser ni de molette.
@@ -157,10 +150,16 @@ Sans Podman (CI) :
 ```sh
 npm run build --prefix server
 node --test --test-concurrency=1 --test-global-setup=server/dist/test/global-setup.js \
-  server/dist/test/browser-session.test.js server/dist/test/browser-session-http.test.js server/dist/test/browser-takeover.test.js
+  server/dist/test/browser-session.test.js server/dist/test/browser-session-http.test.js server/dist/test/browser-takeover.test.js \
+  server/dist/test/browser-session-mount.test.js
+npm run build && npx playwright test tests/browser-session-app.spec.ts tests/browser-session-panel.spec.ts
 ```
 
 `browser-takeover.test.ts` vérifie la prise de main pendant une action, la pause lente (`pause_timeout`), la pause en échec ou incertaine (`pause_failed`), deux contrôleurs concurrents (un `200`, un `409 conflict`), le bail ou la génération périmés (`409 stale_lease`, aucun appel au pilote), la déconnexion et le retrait (`403 observe_only` ensuite) et l’action incertaine jamais rejouée, avec un instantané frais à la restitution. Il vérifie aussi trois courses : une prise de main pendant le gel par `suspend` (bail seulement après le dégel), `navigate` sous contrôle ou pendant une résolution DNS lente (aucune navigation), et un `click` ou un `type` en `timeout` dont le `mousePressed` répond après le bail (aucun `mouseReleased`, aucun texte).
+
+`browser-session-mount.test.ts` lance le vrai `createHttpServer` avec le registre et un faux pilote (`test/fixtures/fake-session-driver.ts`). Il vérifie la liste, la trame, le flux, la veille, le réveil, `403 observe_only` et `DELETE` par l’application. Il vérifie aussi les gardes : `403` sans jeton ou d’une autre origine, `403` pour un POST ou un DELETE sans origine locale, `421` pour un autre hôte, sans aucun appel au pilote. Il vérifie enfin l’arrêt comme dans `main.ts` : serveur fermé, puis `closeAll()`, aucun conteneur, aucune nouvelle session. Sans registre, les routes répondent `503`.
+
+`tests/browser-session-app.spec.ts` (Playwright) ouvre l’application du serveur QA. Ce serveur ouvre une session synthétique `poste-qa` sur le faux pilote. Le test ouvre « Poste isolé », choisit la session, lit une vraie trame PNG, prend la main, clique, voit la trame changer et rend la main. Toutes les requêtes passent par les routes montées.
 
 `tests/browser-session-panel.spec.ts` (Playwright) monte le panneau seul sur un faux `fetch`. Il vérifie qu’une réponse `takeover` tardive après un changement de session ou un démontage est rendue par `release`, et qu’aucune touche en file ne part après « Rendre la main ».
 
