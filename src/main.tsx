@@ -17,6 +17,7 @@ import {
   Users,
   CalendarClock,
   ShieldCheck,
+  Globe,
 } from "lucide-react";
 import type { CommandOf } from "../server/src/protocol";
 import type { PcView } from "../server/src/tools-protocol";
@@ -25,6 +26,7 @@ import { openDrafts, type KeyValueStorage } from "../server/web/drafts";
 import { forgetSearch } from "../server/web/search";
 import {
   createRunner,
+  csrfToken,
   discardAttachment,
   getAppView,
   getAgentsView,
@@ -62,6 +64,7 @@ import { ResultsPage } from "./results";
 import { RoutinesPage } from "./routines";
 import { EventsPage } from "./events";
 import { ENGINE_LABELS, GovernancePage } from "./governance";
+import { BrowserSessionPanel } from "./browser-session";
 import "./style.css";
 function browserStorage(
   kind: "localStorage" | "sessionStorage",
@@ -414,6 +417,7 @@ function App() {
     { id: "characters", label: "Personnages", Icon: Users },
     { id: "routines", label: "Routines", Icon: CalendarClock },
     { id: "governance", label: "Gouvernance", Icon: ShieldCheck },
+    { id: "browser", label: "Poste isolé", Icon: Globe },
   ];
   function openHome() {
     const bot = view?.bots.find((b) => b.id === "mino");
@@ -464,6 +468,7 @@ function App() {
                 else if (id === "projects") go({ page: "projects" });
                 else if (id === "routines") go({ page: "routines" });
                 else if (id === "governance") go({ page: "governance" });
+                else if (id === "browser") go({ page: "browser" });
                 else if (id === "characters")
                   go({
                     page: "characters",
@@ -692,6 +697,8 @@ function App() {
               <EventsPage port={port} subscriptionId={route.subscriptionId} />
             ) : route.page === "governance" ? (
               <GovernancePage port={port} />
+            ) : route.page === "browser" ? (
+              <BrowserSessionPanel csrfToken={csrfToken()} />
             ) : route.page === "projects" ? (
               <ProjectsPage port={port} />
             ) : route.page === "missions" ? (

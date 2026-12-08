@@ -31,6 +31,8 @@ import { EventIngressConfigError, createEventIngress, takeEventIngressConfig } f
 import { McpConfigError, createMcpHub, takeMcpConfig } from './mcp-client.js';
 import { WebSearchConfigError, createWebSearch, takeWebSearchConfig } from './web-search.js';
 import { browserFromEnv } from './browser-sandbox.js';
+import { createBrowserSessionRegistry, podmanSessionDriver } from './browser-session.js';
+import { sandboxInstanceId } from './sandbox.js';
 import { builtinReads } from './builtin-reads.js';
 import { createSkillRegistry, skillsForTurn } from './skills.js';
 import { ChannelConfigError } from './channel-adapter.js';
@@ -210,6 +212,10 @@ const worker = createWorker({ store, engines: { chat: engine, doc: docEngine }, 
 // while this sweep runs. A sweep never removes a page this process runs. A Podman that fails or is missing leaves the result
 // `unknown` and Mino starts anyway; each later read then checks Podman again.
 if (browser) log({ event: 'browser-sweep', state: await browser.sweep().catch(() => 'unknown' as const) });
+// The « Poste isolé » sessions use the same image, under their own container label.
+const browserImage = process.env.MINO_BROWSER_IMAGE?.trim();
+const browserSessions = browserImage ? createBrowserSessionRegistry({ driver: podmanSessionDriver({ image: browserImage, instanceId: sandboxInstanceId(dataDir) }) }) : undefined;
+if (browserSessions) log({ event: 'browser-session-sweep', state: await browserSessions.sweep().catch(() => 'unknown' as const) });
 let devices: Devices | undefined;
 let browserAdmission: BrowserAdmission | undefined;
 let deviceServer: ReturnType<typeof createDeviceServer> | undefined;
@@ -242,6 +248,7 @@ const server = createHttpServer({
   actions: desk,
   live,
   skills,
+  ...(browserSessions ? { browserSessions } : {}),
   reads: { mcp: mcpServers !== null, webSearch: webSearch !== null, browser: browser !== null, composio: providerKey !== null },
   channels,
   csrfToken: randomBytes(32).toString('hex'),
@@ -301,6 +308,7 @@ async function shutdown(): Promise<void> {
   await Promise.all([worker.close(), agentWorker.close(), desk.close(), memoryDesk?.close()]);
   await mcp?.close();
   await browser?.close();
+  if (browserSessions) log({ event: 'browser-sessions-closed', state: await browserSessions.closeAll().catch(() => 'unknown' as const) });
   await Promise.all([engine.close(), docEngine.close(), agentEngine.close()]);
   const interrupted = store.recoverInterrupted();
   store.close();

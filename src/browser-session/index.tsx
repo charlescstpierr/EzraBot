@@ -1,8 +1,18 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { Lock, Moon, Power, Sun } from "lucide-react";
 import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type MouseEvent,
+} from "react";
+import { Hand, Lock, Moon, MousePointer2, Power, Sun } from "lucide-react";
+import {
+  BROWSER_KEYS,
   BROWSER_SESSIONS_PATH as PATH,
+  BROWSER_VIEWPORT,
   type BrowserSessionFrameEvent,
+  type BrowserSessionLease,
   type BrowserSessionMode,
   type BrowserSessionReply,
   type BrowserSessionStreamState,
@@ -15,11 +25,15 @@ const BUSY_RETRIES = 3;
 const BUSY_RETRY_MS = 200;
 const MODE_LABELS: Record<BrowserSessionMode, string> = {
   observing: "Observation",
+  pausing_agent: "Pause de l’agent…",
+  control: "Contrôle humain",
   paused: "En veille",
   closed: "Fermée",
 };
 export const OBSERVE_ONLY_NOTICE =
   "Mode observation uniquement : clavier, souris et presse-papiers verrouillés côté serveur";
+export const CONTROL_NOTICE =
+  "Contrôle humain : l’agent attend. Vos clics et vos touches vont à la page isolée. Le presse-papiers reste fermé.";
 
 export type BrowserSessionPanelProps = {
   csrfToken: string;
@@ -30,9 +44,26 @@ export type BrowserSessionPanelProps = {
 };
 
 type Shown = { src: string; seq: number; width: number; height: number };
+type Held = { sessionId: string; lease: BrowserSessionLease };
+type PageInput =
+  | { kind: "mouse"; x: number; y: number; type: "click" }
+  | { kind: "keyboard"; key: string; type: "press" }
+  | { kind: "text"; text: string };
 
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const viewers = (count: number) => `${count} spectateur${count > 1 ? "s" : ""}`;
+
+/** Maps a click on the `object-fit: contain` image to page pixels, or null when it lands in the letterbox. */
+function pagePoint(event: MouseEvent<HTMLImageElement>) {
+  const box = event.currentTarget.getBoundingClientRect();
+  const { width, height } = BROWSER_VIEWPORT;
+  const scale = Math.min(box.width / width, box.height / height);
+  const left = box.left + (box.width - width * scale) / 2;
+  const top = box.top + (box.height - height * scale) / 2;
+  const x = Math.floor((event.clientX - left) / scale);
+  const y = Math.floor((event.clientY - top) / scale);
+  return x >= 0 && x < width && y >= 0 && y < height ? { x, y } : null;
+}
 
 async function readEvents(
   body: ReadableStream<Uint8Array>,
@@ -72,9 +103,21 @@ export function BrowserSessionPanel({
   const [frame, setFrame] = useState<Shown | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
+  const [held, setHeld] = useState<Held | null>(null);
   const stream = useRef<AbortController | null>(null);
   const errorSink = useRef(onError);
+  const controllerId = useRef(crypto.randomUUID()).current;
+  /** The live lease. Written with the state but at once, so a queued input or a late reply reads the truth. */
+  const heldRef = useRef<Held | null>(null);
+  /** Moves on each session switch and on unmount, so a takeover reply that comes back late knows it lost its viewer. */
+  const viewToken = useRef(0);
+  const inputs = useRef<Promise<void>>(Promise.resolve());
   const list = sessions ?? fetched;
+
+  const hold = useCallback((next: Held | null) => {
+    heldRef.current = next;
+    setHeld(next);
+  }, []);
 
   useEffect(() => {
     errorSink.current = onError;
@@ -86,16 +129,46 @@ export function BrowserSessionPanel({
   }, []);
 
   const call = useCallback(
-    async (method: "GET" | "POST" | "DELETE", path: string) => {
+    async (
+      method: "GET" | "POST" | "DELETE",
+      path: string,
+      payload?: unknown,
+    ) => {
       const res = await fetch(`${baseUrl}${path}`, {
         method,
-        headers: { "x-mino-csrf": csrfToken },
+        headers: {
+          "x-mino-csrf": csrfToken,
+          ...(payload === undefined
+            ? {}
+            : { "content-type": "application/json" }),
+        },
         credentials: "same-origin",
+        keepalive: payload !== undefined,
+        ...(payload === undefined ? {} : { body: JSON.stringify(payload) }),
       });
       return (await res.json()) as BrowserSessionReply;
     },
     [baseUrl, csrfToken],
   );
+
+  const releaseLease = useCallback(
+    (sessionId: string, leaseId: string) =>
+      void call("POST", `${PATH}/${encodeURIComponent(sessionId)}/release`, {
+        leaseId,
+      }).catch(() => {}),
+    [call],
+  );
+
+  /** Gives the lease back without waiting. The server also ends it when this panel's stream closes. */
+  const letGo = useCallback(() => {
+    viewToken.current += 1;
+    const current = heldRef.current;
+    if (!current) return;
+    hold(null);
+    releaseLease(current.sessionId, current.lease.leaseId);
+  }, [hold, releaseLease]);
+
+  useEffect(() => letGo, [letGo]);
 
   const refresh = useCallback(async () => {
     if (sessions) return;
@@ -123,7 +196,7 @@ export function BrowserSessionPanel({
     void (async () => {
       try {
         const res = await fetch(
-          `${baseUrl}${PATH}/${encodeURIComponent(selectedId)}/stream`,
+          `${baseUrl}${PATH}/${encodeURIComponent(selectedId)}/stream?controllerId=${controllerId}`,
           {
             headers: { "x-mino-csrf": csrfToken },
             credentials: "same-origin",
@@ -163,10 +236,11 @@ export function BrowserSessionPanel({
       controller.abort();
       if (stream.current === controller) stream.current = null;
     };
-  }, [baseUrl, csrfToken, report, selectedId, watching]);
+  }, [baseUrl, controllerId, csrfToken, report, selectedId, watching]);
 
   const select = (id: string) => {
     if (id === selectedId) return;
+    letGo();
     stream.current?.abort();
     setFrame(null);
     setLive(null);
@@ -228,10 +302,96 @@ export function BrowserSessionPanel({
       setFrame(null);
     });
 
+  const takeOver = (id: string) =>
+    run(async () => {
+      const token = viewToken.current;
+      const reply = await call(
+        "POST",
+        `${PATH}/${encodeURIComponent(id)}/takeover`,
+        { controllerId },
+      );
+      if (token !== viewToken.current) {
+        if (reply.ok && reply.lease) releaseLease(id, reply.lease.leaseId);
+        return;
+      }
+      if (!reply.ok) return report(reply.error);
+      if (reply.lease) hold({ sessionId: id, lease: reply.lease });
+      if (reply.session) setLive(reply.session);
+    });
+
+  const giveBack = (id: string, lease: BrowserSessionLease) =>
+    run(async () => {
+      hold(null);
+      const reply = await call(
+        "POST",
+        `${PATH}/${encodeURIComponent(id)}/release`,
+        { leaseId: lease.leaseId },
+      );
+      if (!reply.ok) return report(reply.error);
+      if (reply.session) setLive(reply.session);
+    });
+
   const listed = list.find((session) => session.id === selectedId);
   const shown =
     live && live.id === selectedId ? { ...listed, ...live } : listed;
   const mode = shown?.mode;
+  const generation = shown?.generation ?? 0;
+  const lease = held && held.sessionId === selectedId ? held.lease : null;
+  const controlling =
+    !!lease && mode === "control" && generation === lease.generation;
+
+  useEffect(() => {
+    if (!held) return;
+    if (
+      held.sessionId !== selectedId ||
+      mode === "closed" ||
+      generation > held.lease.generation
+    )
+      hold(null);
+  }, [generation, held, hold, mode, selectedId]);
+
+  const send = (input: PageInput) => {
+    if (!selectedId || !lease) return;
+    const id = selectedId;
+    const holds = () =>
+      heldRef.current?.sessionId === id &&
+      heldRef.current.lease.leaseId === lease.leaseId;
+    inputs.current = inputs.current.then(async () => {
+      if (!holds()) return;
+      try {
+        const reply = await call(
+          "POST",
+          `${PATH}/${encodeURIComponent(id)}/input`,
+          {
+            ...input,
+            leaseId: lease.leaseId,
+            generation: lease.generation,
+          },
+        );
+        if (reply.ok) return;
+        if (!holds()) return;
+        if (reply.code === "stale_lease" || reply.code === "observe_only")
+          hold(null);
+        report(reply.error);
+      } catch {
+        report("Le serveur ne répond pas.");
+      }
+    });
+  };
+
+  const onScreenClick = (event: MouseEvent<HTMLImageElement>) => {
+    const point = pagePoint(event);
+    if (point) send({ kind: "mouse", type: "click", ...point });
+  };
+
+  const onScreenKey = (event: KeyboardEvent<HTMLElement>) => {
+    if (event.ctrlKey || event.metaKey || event.altKey) return;
+    if (event.key.length === 1) send({ kind: "text", text: event.key });
+    else if (Object.hasOwn(BROWSER_KEYS, event.key))
+      send({ kind: "keyboard", key: event.key, type: "press" });
+    else return;
+    event.preventDefault();
+  };
 
   return (
     <section className="ez-bss" aria-label="Poste isolé">
@@ -275,11 +435,25 @@ export function BrowserSessionPanel({
           })}
         </ul>
         <div className="ez-bss-stage">
-          <p className="ez-bss-lock" role="note">
-            <Lock size={14} aria-hidden="true" />
-            {OBSERVE_ONLY_NOTICE}
+          <p
+            className={`ez-bss-lock${controlling ? " control" : ""}`}
+            role="note"
+          >
+            {controlling ? (
+              <MousePointer2 size={14} aria-hidden="true" />
+            ) : (
+              <Lock size={14} aria-hidden="true" />
+            )}
+            {controlling ? CONTROL_NOTICE : OBSERVE_ONLY_NOTICE}
           </p>
-          <figure className="ez-bss-screen">
+          <figure
+            className={`ez-bss-screen${controlling ? " control" : ""}`}
+            tabIndex={controlling ? 0 : undefined}
+            onKeyDown={controlling ? onScreenKey : undefined}
+            aria-label={
+              controlling ? "Page isolée sous votre contrôle" : undefined
+            }
+          >
             {frame && selectedId ? (
               <img
                 src={frame.src}
@@ -287,6 +461,7 @@ export function BrowserSessionPanel({
                 height={frame.height}
                 alt={`Écran de la session ${selectedId}, trame ${frame.seq}`}
                 draggable={false}
+                onClick={controlling ? onScreenClick : undefined}
               />
             ) : (
               <figcaption>
@@ -309,6 +484,27 @@ export function BrowserSessionPanel({
             </div>
           )}
           <div className="ez-bss-actions">
+            {lease ? (
+              <button
+                type="button"
+                disabled={!selectedId || pending}
+                onClick={() => selectedId && void giveBack(selectedId, lease)}
+              >
+                <Hand size={14} aria-hidden="true" />
+                Rendre la main
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled={
+                  !selectedId || pending || !watching || mode !== "observing"
+                }
+                onClick={() => selectedId && void takeOver(selectedId)}
+              >
+                <Hand size={14} aria-hidden="true" />
+                Prendre la main
+              </button>
+            )}
             <button
               type="button"
               className="outline"

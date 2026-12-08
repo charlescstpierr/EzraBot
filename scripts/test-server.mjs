@@ -24,6 +24,11 @@ import { DEFAULT_POLICY } from "../server/dist/src/admission.js";
 import { withMemoryCapabilities } from "../server/dist/src/memory-ledger.js";
 import { createMemoryDesk } from "../server/dist/src/memory-desk.js";
 import { createEventIngress } from "../server/dist/src/event-ingress.js";
+import { createBrowserSessionRegistry } from "../server/dist/src/browser-session.js";
+import {
+  fakeSessionDriver,
+  PUBLIC_LOOKUP,
+} from "../server/dist/test/fixtures/fake-session-driver.js";
 const root = resolve("server"),
   data = mkdtempSync(join(tmpdir(), "mimobot-react-qa-"));
 const port = Number(process.env.MINO_QA_PORT ?? 4399);
@@ -146,6 +151,12 @@ const agents = createAgentRoutes({
     catalog: async () => ({ ok: false, message: "Désactivé" }),
   },
 });
+// The « Poste isolé » view: a synthetic session over a driver with no container, no Chromium and no network.
+const browserSessions = createBrowserSessionRegistry({
+  driver: fakeSessionDriver().driver,
+  lookup: PUBLIC_LOOKUP,
+});
+await browserSessions.open("poste-qa", "https://example.com/");
 const pc = createHttpServer({
   store,
   worker,
@@ -156,6 +167,7 @@ const pc = createHttpServer({
   agents,
   actions: desk,
   live,
+  browserSessions,
 });
 if (withEvents) {
   store.tools.observeAccount({
@@ -198,6 +210,7 @@ async function stop() {
     live.close();
     server.closeAllConnections();
     server.close();
+    await browserSessions.closeAll();
     await Promise.all([worker.close(), desk.close(), memoryDesk?.close()]);
     await chat.close();
     await honcho?.close();
