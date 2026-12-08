@@ -18,6 +18,7 @@ import { MemoryCommandSchema, type MemoryRefusalCode } from './memory-protocol.j
 import type { LiveHub } from './live.js';
 import { STREAM_PATH } from './live-protocol.js';
 import { SKILL_LIMITS, SKILL_SLUG, SKILL_TOOL_NAME, SkillManifestError, SkillManifestTooLargeError, type SkillRegistry } from './skills.js';
+import { buildSkillDraftFromThread } from './skill-draft-from-thread.js';
 import { handleChannelRoute } from './channel-http.js';
 import type { ChannelRuntime } from './channel-runtime.js';
 import type { BrowserSessionRegistry } from './browser-session.js';
@@ -93,6 +94,13 @@ const SKILL_COMMANDS = {
   revoke: z.strictObject({ slug: SkillSlugSchema }),
   drafts: z.strictObject({ slug: SkillSlugSchema, text: z.string().max(SKILL_LIMITS.fileBytes) }),
 } as const;
+const ThreadCaptureSchema = z.strictObject({
+  botId: z.string().min(1).max(200),
+  threadId: z.string().min(1).max(200),
+  slug: SkillSlugSchema.optional(),
+  name: z.string().max(SKILL_LIMITS.nameChars).optional(),
+  description: z.string().max(SKILL_LIMITS.descriptionChars).optional(),
+});
 
 class HttpRefusal extends Error {
   constructor(readonly status: number, message: string) {
@@ -204,7 +212,7 @@ export function createHttpServer(options: HttpOptions): Server {
 
   function requireLocalPost(req: IncomingMessage): void {
     requireLocalCaller(req);
-    if (!(req.headers['content-type'] ?? '').startsWith('application/json')) throw new HttpRefusal(415, 'Format refusé.');
+    if ((req.headers['content-type'] ?? '').split(';')[0]!.trim().toLowerCase() !== 'application/json') throw new HttpRefusal(415, 'Format refusé.');
   }
 
   /** A same-origin GET carries no `Origin`, so the page proves itself with the token; a foreign `Origin` is refused. */
@@ -308,6 +316,7 @@ export function createHttpServer(options: HttpOptions): Server {
       if (req.method !== 'POST') throw new HttpRefusal(405, 'Méthode refusée.');
       requireLocalPost(req);
       const action = path.slice('/api/skills/'.length);
+      if (action === 'drafts/from-thread') return captureThread(res, await readJson(req));
       if (action !== 'approve' && action !== 'revoke' && action !== 'drafts') throw new HttpRefusal(404, 'Introuvable.');
       const body = await readJson(req);
       const outcome = (() => {
@@ -329,6 +338,22 @@ export function createHttpServer(options: HttpOptions): Server {
       if (error instanceof SkillManifestError || error instanceof SkillManifestTooLargeError) throw new HttpRefusal(409, error.message);
       throw error;
     }
+  }
+
+  /** A preview only: it writes nothing. The person edits the text, then `POST /api/skills/drafts` saves it as a draft. */
+  function captureThread(res: ServerResponse, body: unknown): void {
+    const input = ThreadCaptureSchema.safeParse(body);
+    if (!input.success) return sendJson(res, 422, { ok: false, message: 'Cette commande est incomplète ou invalide.' });
+    const { botId, threadId, slug, name, description } = input.data;
+    const snapshot = store.view();
+    const bot = snapshot.bots.find(b => b.id === botId);
+    const thread = bot?.threads.find(t => t.id === threadId);
+    const messages = snapshot.messages.filter(m => m.threadBotId === botId && (m.threadId ?? botId) === threadId);
+    if (!bot || !thread) throw new HttpRefusal(404, 'Ce fil n’existe pas.');
+    if (!messages.length) throw new HttpRefusal(422, 'Ce fil n’a aucun message à capturer.');
+    const draft = buildSkillDraftFromThread({ title: thread.title, botName: bot.name, messages, slug, name, description });
+    options.log?.({ event: 'command', type: 'skill.capture', ok: true });
+    sendJson(res, 200, { ok: true, ...draft });
   }
 
   async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {

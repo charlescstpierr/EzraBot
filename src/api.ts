@@ -345,6 +345,12 @@ export const fetchSkill = async (slug: string, signal?: AbortSignal) =>
     .skill as SkillReview;
 export const createSkillDraft = (slug: string, text: string) =>
   skillsFetch("/drafts", { slug, text });
+/** A `SKILL.md` draft built from one thread, without any model call. Nothing is written until `createSkillDraft`. */
+export const captureThreadSkill = async (botId: string, threadId: string) =>
+  (await skillsFetch("/drafts/from-thread", { botId, threadId })) as {
+    slug: string;
+    text: string;
+  };
 /** Refused when the file no longer hashes to `sha256`, the text the person read. */
 export const approveSkill = async (
   slug: string,
