@@ -384,7 +384,7 @@ export function createHttpServer(options: HttpOptions): Server {
       }
       throw new HttpRefusal(404, 'Introuvable.');
     }
-    if (await handleChannelRoute({ req, res, path, runtime: options.channels, checkLocalGet: requireLocalRead, checkLocalPost: requireLocalPost, sendJson })) return;
+    if (await handleChannelRoute({ req, res, path, runtime: options.channels, checkLocalGet: requireLocalRead, checkLocalPost: requireLocalPost, sendJson, readJson })) return;
     if (browserSessions && await browserSessions(req, res, url)) return;
     if (path === BROWSER_SESSIONS_PATH || path.startsWith(`${BROWSER_SESSIONS_PATH}/`)) {
       // The same guards as a configured server, then a reply the panel can show.

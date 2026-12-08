@@ -2,13 +2,30 @@
 
 `server/src/channel-adapter.ts` définit le contrat `ChannelAdapter`. `server/src/channel-telegram.ts` et `server/src/channel-slack.ts` l'implémentent. Le suivi global est #16. Telegram est le canal principal.
 
-`server/src/channel-runtime.ts` raccorde les deux canaux au serveur (#104). `main.ts` démarre les canaux configurés au lancement et les arrête à l'arrêt propre. `server/src/channel-http.ts` sert `/api/channels`. L'onglet « Canaux externes » de la Gouvernance montre l'état et permet de démarrer ou d'arrêter chaque canal.
+`server/src/channel-runtime.ts` raccorde les deux canaux au serveur (#104). `main.ts` démarre les canaux configurés au lancement et les arrête à l'arrêt propre. `server/src/channel-http.ts` sert `/api/channels`. L'onglet « Canaux externes » de la Gouvernance montre l'état, permet de démarrer ou d'arrêter chaque canal, de remplacer sa liste autorisée et de choisir le personnage qui répond.
 
-Le raccordement reste en mémoire : curseur Telegram, reçus et boîte d'envoi sont perdus au redémarrage du serveur. La reconstruction SQLite `origins` / `reservations` (`origins.kind = 'channel'`, `channel_cursors`, `channel_receipts`, `channel_outbox`) reste à faire.
+## Persistance SQLite v24
+
+`server/src/channel-ledger.ts` ajoute la migration 24 (`CHANNEL_MIGRATION`). Quatre tables `STRICT` gardent l'état des canaux d'un redémarrage à l'autre. Aucune ne garde de jeton.
+
+| Table | Contenu |
+| --- | --- |
+| `channel_cursors(adapter, account_id, cursor, updated_at)` | Curseur Telegram. La boucle reprend au dernier `offset` enregistré. |
+| `channel_receipts(adapter, account_id, update_id, received_at)` | Reçus des messages traités. Un message déjà traité est ignoré, même après un redémarrage. 10 000 reçus au plus par compte (`CHANNEL_LIMITS.receiptMemory`) : le plus ancien est effacé en premier. |
+| `channel_outbox(adapter, account_id, idempotency_key, state, remote_message_ids, reason, updated_at)` | Stockage de `ChannelOutboxGuard`. Au démarrage, chaque ligne `sending` passe à `unknown` : un envoi coupé par l'arrêt du serveur ne repart jamais seul. |
+| `channel_settings(kind, enabled, bot_id, allowlist_json, updated_at)` | Réglages du PC. `enabled` garde le dernier démarrage ou arrêt demandé. `bot_id` NULL vise le personnage actif. `allowlist_json` NULL suit la liste de l'environnement. |
+
+`bot_id` référence `bots(id)` avec `ON DELETE SET NULL`. La suppression d'un personnage remet aussi `bot_id` à NULL quand le personnage reste comme témoin. Le canal revient alors au personnage actif.
+
+Un reçu est enregistré quand le traitement du message se termine. Un arrêt pendant un tour rejoue le message ; la commande rejouée ne reçoit pas de seconde réponse.
+
+## Jetons hors des processus enfants
+
+`takeChannelConfig` lit `EZRABOT_TELEGRAM_TOKEN`, `EZRABOT_SLACK_APP_TOKEN` et `EZRABOT_SLACK_BOT_TOKEN`, puis les retire de `process.env`. `childEnv` (`server/src/child-env.ts`) retire aussi toute variable `EZRABOT_TELEGRAM_*` et `EZRABOT_SLACK_*`. Codex, Claude, les serveurs MCP et Podman ne reçoivent donc aucun jeton de canal.
 
 ## Configuration
 
-Les canaux se configurent seulement par variables d'environnement. Aucun jeton n'est enregistré dans la base ni envoyé au navigateur.
+Les jetons se configurent seulement par variables d'environnement. Aucun jeton n'est enregistré dans la base ni envoyé au navigateur. La liste autorisée de l'environnement sert de valeur initiale. Une liste enregistrée depuis le PC la remplace.
 
 | Variable | Rôle |
 | --- | --- |
@@ -28,9 +45,9 @@ Une liste autorisée contient des entrées `chat:<id>` et `user:<id>`, séparée
 ## Flux d'un message
 
 1. L'adaptateur filtre le message selon la liste autorisée. Le runtime vérifie la liste une seconde fois.
-2. Le message entre dans la première conversation du personnage actif, comme une demande de chat ordinaire, avec le préfixe `[Telegram · nom]` ou `[Slack]`. L'identité de commande dérive du reçu `(adapter, accountId, updateId)` : un message rejoué tombe sur la même commande.
+2. Le message entre dans la première conversation du personnage visé par `channel_settings.bot_id`, ou du personnage actif si ce champ est NULL. Il entre comme une demande de chat ordinaire, avec le préfixe `[Telegram · nom]` ou `[Slack]`. L'identité de commande dérive du reçu `(adapter, accountId, updateId)` : un message rejoué tombe sur la même commande.
 3. La boucle n'attend pas la réponse. Quand le travail se termine, la réponse repart une fois par `ChannelOutboxGuard`, avec la clé `reply:<updateId>`. Telegram répond au message d'origine. Slack répond dans son fil.
-4. Une commande rejouée ne reçoit jamais de nouvelle réponse. Une clé `unknown` reste bloquée pour toute la durée du serveur, même après un arrêt et un redémarrage du canal.
+4. Une commande rejouée ne reçoit jamais de nouvelle réponse. Une clé `unknown` reste bloquée, même après un redémarrage du serveur, jusqu'à la libération par l'opérateur.
 
 Les démarrages et arrêts d'un même canal s'exécutent l'un après l'autre, dans l'ordre des appels. Après l'arrêt du serveur, aucun canal ne redémarre.
 
@@ -42,13 +59,15 @@ Un message de canal ne peut lancer que ce qu'une demande de chat lance déjà. T
 | --- | --- |
 | `GET /api/channels` | `{ ok: true, channels }`. Exige l'en-tête de session `x-mino-csrf`. |
 | `POST /api/channels/:channel/start` | Démarre `telegram` ou `slack`. Exige l'origine locale, l'en-tête de session et `content-type: application/json`. |
-| `POST /api/channels/:channel/stop` | Arrête le canal. Mêmes contrôles. |
+| `POST /api/channels/:channel/stop` | Arrête le canal. Mêmes contrôles. Le canal reste arrêté au prochain lancement. |
+| `POST /api/channels/:channel/config` | Corps `{ allowlist?: string[], botId?: string \| null }`, au moins un champ. Chaque élément est une seule entrée `chat:<id>`, `user:<id>` ou un identifiant seul. `allowlist` remplace toute la liste ; un champ absent garde sa valeur. Un canal en marche redémarre avec la nouvelle liste. Mêmes contrôles. Une entrée invalide, un champ en plus ou un personnage inconnu donne 400. |
+| `POST /api/channels/:channel/release-unknown` | Action de l'opérateur : chaque envoi `unknown` du canal peut être tenté une fois de plus. Rien n'est renvoyé automatiquement. Mêmes contrôles. |
 
-Chaque état porte `kind`, `configured`, `running`, `state` (`unconfigured`, `disabled`, `stopped`, `running`, `error`), `allowlistCount`, `maskedAllowlist`, `reason` et `lastError`. `maskedAllowlist` garde le préfixe, les deux premiers et les deux derniers caractères (`user:12••••89`). `lastError` passe par `boundedReason` : jetons bruts et encodés remplacés par `[secret]`, 300 caractères au plus. Un canal inconnu donne 404, une autre méthode 405, un appel sans session ou d'une autre origine 403.
+Chaque état porte `kind`, `configured`, `running`, `state` (`unconfigured`, `disabled`, `stopped`, `running`, `error`), `allowlistCount`, `maskedAllowlist`, `reason`, `lastError`, `enabled`, `botId` et `unknownOutboxCount`. `maskedAllowlist` garde le préfixe, les deux premiers et les deux derniers caractères (`user:12••••89`). `lastError` passe par `boundedReason` : jetons bruts et encodés remplacés par `[secret]`, 300 caractères au plus. Un canal inconnu donne 404, une autre méthode 405, un appel sans session ou d'une autre origine 403.
 
 ## Gouvernance
 
-L'onglet « Canaux externes » affiche, pour Telegram et Slack : l'état, le transport sortant, le nombre d'identifiants autorisés, la liste masquée, la raison d'un arrêt et la dernière erreur. Les boutons « Démarrer » et « Arrêter » appellent les routes ci-dessus. Le navigateur ne reçoit et ne garde aucun secret.
+L'onglet « Canaux externes » affiche, pour Telegram et Slack : l'état, le transport sortant, le nombre d'identifiants autorisés, la liste masquée, la raison d'un arrêt et la dernière erreur. Les boutons « Démarrer » et « Arrêter » appellent les routes ci-dessus. Le champ « Nouvelle liste autorisée » remplace toute la liste : la page ne connaît que la liste masquée. Le menu « Personnage qui répond » choisit le personnage ou le personnage actif. Quand des envois sont `unknown`, la carte affiche leur nombre et le bouton « Autoriser une nouvelle tentative ». Le navigateur ne reçoit et ne garde aucun secret.
 
 ## Contrat
 
@@ -103,4 +122,4 @@ Aucune dépendance npm n'est ajoutée. Les modules utilisent `fetch` et `WebSock
 
 `server/test/channel-telegram.test.ts` et `server/test/channel-slack.test.ts` utilisent de vrais serveurs HTTP locaux. Le test Slack contient un petit serveur WebSocket RFC 6455 fondé sur `node:http` et `node:crypto`. Aucun jeton réel n'est requis.
 
-`server/test/channel-runtime.test.ts` lance le runtime contre de faux serveurs Telegram et Slack locaux, avec le vrai store, le vrai worker et le vrai serveur HTTP. Il vérifie le démarrage et l'arrêt, la liste vide fermée, l'aller-retour d'un message, le blocage d'une clé `unknown`, l'absence de secret dans `/api/channels` et les contrôles d'origine. `tests/governance-channels.spec.ts` vérifie l'onglet de la Gouvernance avec Playwright.
+`server/test/channel-runtime.test.ts` lance le runtime contre de faux serveurs Telegram et Slack locaux, avec le vrai store, le vrai worker et le vrai serveur HTTP. Il vérifie le démarrage et l'arrêt, la liste vide fermée, l'aller-retour d'un message, le blocage d'une clé `unknown`, l'absence de secret dans `/api/channels`, les contrôles d'origine, et la route `config` avec un redémarrage complet. `server/test/channel-ledger.test.ts` vérifie le passage `sending` → `unknown` au démarrage, la persistance du curseur, des reçus et des réglages, la migration v23 → v24 avec `server/test/fixtures/undo-v24.ts` et `PRAGMA foreign_key_check`, et la suppression d'un personnage visé. `server/test/child-env.test.ts` lance un vrai processus enfant et vérifie qu'il ne voit aucun jeton de canal. `tests/governance-channels.spec.ts` vérifie l'onglet de la Gouvernance avec Playwright.

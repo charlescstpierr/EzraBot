@@ -1,5 +1,7 @@
+import { UNDO_V24 } from './undo-v24.js';
+
 /** Takes a current database back to schema v22, for tests that rewind it to an older version by hand. */
-export const UNDO_V23 = `
+export const UNDO_V23 = `${UNDO_V24}
 DROP TABLE event_cursors;
 DROP TRIGGER event_subscriptions_forward;
 ALTER TABLE event_subscriptions DROP COLUMN reads;

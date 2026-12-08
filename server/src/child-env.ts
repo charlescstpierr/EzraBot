@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import type { ApiEngineKind } from './protocol.js';
 
-const PROVIDER_VARIABLE = /^(COMPOSIO_|HONCHO_|MINO_WEB_SEARCH$|BRAVE_API_KEY$|TAVILY_API_KEY$|OPENAI_API_KEY$|ANTHROPIC_API_KEY$|GEMINI_API_KEY$|MINO_(OPENAI|ANTHROPIC|GEMINI)_BASE_URL$)/i;
+const PROVIDER_VARIABLE = /^(COMPOSIO_|HONCHO_|EZRABOT_(TELEGRAM|SLACK)_|MINO_WEB_SEARCH$|BRAVE_API_KEY$|TAVILY_API_KEY$|OPENAI_API_KEY$|ANTHROPIC_API_KEY$|GEMINI_API_KEY$|MINO_(OPENAI|ANTHROPIC|GEMINI)_BASE_URL$)/i;
 
 export function childEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   return Object.fromEntries(Object.entries(env).filter(([name]) => !PROVIDER_VARIABLE.test(name)));

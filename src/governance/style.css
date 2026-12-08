@@ -144,6 +144,16 @@
   background: #fafcf7;
   min-width: 0;
 }
+.ez-gov-field {
+  display: grid;
+  gap: 6px;
+  margin: 10px 0;
+}
+.ez-gov-field input,
+.ez-gov-field select {
+  width: 100%;
+  min-width: 0;
+}
 .ez-gov-figure {
   font-size: 13px;
   margin: 0 0 10px;

@@ -380,6 +380,14 @@ export const setChannelRunning = (
   kind: ChannelStatus["kind"],
   running: boolean,
 ) => channelsFetch(`/api/channels/${kind}/${running ? "start" : "stop"}`, {});
+/** Replaces the whole allowlist, or aims the channel at a character (null: the active one). Tokens never travel. */
+export const configureChannel = (
+  kind: ChannelStatus["kind"],
+  change: { allowlist?: string[]; botId?: string | null },
+) => channelsFetch(`/api/channels/${kind}/config`, change);
+/** The operator action: each send whose outcome is uncertain may be tried once more. */
+export const releaseUnknownSends = (kind: ChannelStatus["kind"]) =>
+  channelsFetch(`/api/channels/${kind}/release-unknown`, {});
 async function channelsFetch(
   url: string,
   body?: object,

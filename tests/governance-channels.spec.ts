@@ -57,7 +57,9 @@ test("la Gouvernance montre Telegram et Slack sans secret, et arrête puis redé
   await expect(telegram.getByText("user:12••••89")).toBeVisible();
   await expect(slack.getByText("Désactivé")).toBeVisible();
   await expect(slack.getByText(/Liste autorisée vide/)).toBeVisible();
-  await expect(slack.getByRole("button")).toHaveCount(0);
+  await expect(
+    slack.getByRole("button", { name: /Démarrer|Arrêter/ }),
+  ).toHaveCount(0);
 
   const html = await page.content();
   for (const secret of TOKENS) expect(html).not.toContain(secret);
@@ -68,4 +70,56 @@ test("la Gouvernance montre Telegram et Slack sans secret, et arrête puis redé
   await expect(telegram.getByText("Arrêté")).toBeVisible();
   await telegram.getByRole("button", { name: "Démarrer" }).click();
   await expect(telegram.getByText("En marche")).toBeVisible();
+});
+
+test("la Gouvernance remplace la liste autorisée et choisit le personnage, sans renvoyer d’identifiant complet", async ({
+  page,
+}) => {
+  await page.goto(QA);
+  await page.getByRole("button", { name: "Gouvernance", exact: true }).click();
+  await page.getByRole("tab", { name: "Canaux externes" }).click();
+
+  const slack = page.getByRole("article", { name: "Canal Slack" });
+  const field = slack.getByLabel(
+    "Nouvelle liste autorisée (remplace toute la liste)",
+  );
+  // A Slack token pasted by mistake is refused, and the field forgets it.
+  await field.fill("xoxb-1-QA-pasted");
+  await slack.getByRole("button", { name: "Remplacer la liste" }).click();
+  await expect(page.getByRole("alert")).toContainText(
+    "ressemble à un jeton Slack",
+  );
+  await expect(field).toHaveValue("");
+  await expect(slack.getByText("Désactivé")).toBeVisible();
+  expect(await page.content()).not.toContain("xoxb-1-QA-pasted");
+
+  await field.fill("user:U0QA12345");
+  await slack.getByRole("button", { name: "Remplacer la liste" }).click();
+  await expect(slack.getByText("1 identifiant autorisé")).toBeVisible();
+  await expect(slack.getByText("user:U0••••45")).toBeVisible();
+  // Enabled and now allowed: the channel starts without a manual start.
+  await expect(slack.getByText("En marche")).toBeVisible();
+  await expect(slack.getByRole("button", { name: "Arrêter" })).toBeVisible();
+  await expect(field).toHaveValue("");
+
+  const telegram = page.getByRole("article", { name: "Canal Telegram" });
+  const character = telegram.getByLabel("Personnage qui répond");
+  await expect(character).toHaveValue("");
+  const target = await character.locator("option").nth(1).getAttribute("value");
+  expect(target).toBeTruthy();
+  await character.selectOption(target!);
+  await expect(character).toHaveValue(target!);
+  await expect(telegram.getByText("En marche")).toBeVisible();
+
+  await page.reload();
+  await page.getByRole("button", { name: "Gouvernance", exact: true }).click();
+  await page.getByRole("tab", { name: "Canaux externes" }).click();
+  await expect(
+    page
+      .getByRole("article", { name: "Canal Telegram" })
+      .getByLabel("Personnage qui répond"),
+  ).toHaveValue(target!);
+  const html = await page.content();
+  for (const secret of [...TOKENS, "U0QA12345"])
+    expect(html).not.toContain(secret);
 });

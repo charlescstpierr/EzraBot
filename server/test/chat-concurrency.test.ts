@@ -178,7 +178,7 @@ test('the migration replaces the one-call-per-lane index on a database that has 
       migrated.close();
     }
     assert.deepEqual(shape(), {
-      version: 23,
+      version: 24,
       objects: ['index:one_running_attempt_per_work', 'index:one_running_doc_attempt', 'trigger:one_running_chat_per_bot_and_thread'],
     });
   }
