@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { htmlDocument } from "../../server/src/html-artifact";
 import {
   CARNET_DESTINATION,
@@ -10,46 +10,108 @@ import {
 import { Markdown } from "../Markdown";
 import { uid } from "../api";
 import type { Port } from "../port";
+import { extractArtifacts, sanitizeFilename } from "./artifacts";
 import { CommandButton, FailureNote, useSender } from "./command";
 import { currentVersion, formatDate, versionSource } from "./model";
+import {
+  ArtifactPreview,
+  CopyButton,
+  PrintHtml,
+  downloadText,
+} from "./preview";
+
+type ReaderMode = "render" | "code" | "preview";
 
 export function Reader({ version }: { version: VersionView }) {
-  const html = htmlDocument(version.body) !== null;
-  const [mode, setMode] = useState<"render" | "code">("render");
+  const htmlDoc = htmlDocument(version.body);
+  const html = htmlDoc !== null;
+  const artifacts = useMemo(
+    () => extractArtifacts(version.body),
+    [version.body],
+  );
+  const [mode, setMode] = useState<ReaderMode>("render");
+  const [selected, setSelected] = useState(0);
+  const active = mode === "preview" ? artifacts[selected] : undefined;
+  const tab = (value: ReaderMode, label: string) => (
+    <button
+      type="button"
+      aria-pressed={mode === value}
+      onClick={() => setMode(value)}
+    >
+      {label}
+    </button>
+  );
   return (
     <section className="ez-doc-reader" data-version-id={version.id}>
-      <div
-        className="ez-doc-tabs"
-        role="group"
-        aria-label="Affichage du document"
-      >
-        <button
-          type="button"
-          aria-pressed={mode === "render"}
-          onClick={() => setMode("render")}
+      <div className="ez-doc-toolbar">
+        <div
+          className="ez-doc-tabs"
+          role="group"
+          aria-label="Affichage du document"
         >
-          {html ? "Aperçu" : "Rendu"}
-        </button>
-        <button
-          type="button"
-          aria-pressed={mode === "code"}
-          onClick={() => setMode("code")}
+          {tab("render", html ? "Aperçu interactif" : "Document")}
+          {tab("code", "Code")}
+          {artifacts.length > 0 &&
+            tab("preview", `Aperçu isolé (${artifacts.length})`)}
+        </div>
+        <div
+          className="ez-doc-tools"
+          role="group"
+          aria-label="Exporter la version"
         >
-          Code
-        </button>
-        <a
-          className="ez-doc-btn"
-          href={`/api/versions/${version.id}/download`}
-          download
-        >
-          Télécharger{html ? " le HTML" : ""}
-        </a>
+          <CopyButton
+            key={active ? `${mode}-${active.id}` : mode}
+            text={active?.source ?? version.body}
+            label={active ? `Copier le ${active.label}` : "Copier"}
+          />
+          {active ? (
+            <button
+              type="button"
+              className="ez-doc-btn"
+              onClick={() =>
+                downloadText(
+                  sanitizeFilename(
+                    version.title,
+                    version.n,
+                    active.extension,
+                    artifacts.length > 1 ? selected + 1 : undefined,
+                  ),
+                  active.source,
+                  active.mimeType,
+                )
+              }
+            >
+              Télécharger le {active.label}
+            </button>
+          ) : (
+            <a
+              className="ez-doc-btn"
+              href={`/api/versions/${version.id}/download`}
+              download
+            >
+              Télécharger{html ? " le HTML" : ""}
+            </a>
+          )}
+          <button
+            type="button"
+            className="ez-doc-btn"
+            onClick={() => window.print()}
+          >
+            Imprimer
+          </button>
+        </div>
       </div>
-      {mode === "code" ? (
+      {mode === "preview" ? (
+        <ArtifactPreview
+          artifacts={artifacts}
+          selected={selected}
+          onSelect={setSelected}
+        />
+      ) : mode === "code" ? (
         <pre className="ez-doc-code">
           <code>{version.body}</code>
         </pre>
-      ) : html ? (
+      ) : htmlDoc !== null ? (
         <>
           <iframe
             key={version.id}
@@ -60,6 +122,7 @@ export function Reader({ version }: { version: VersionView }) {
             loading="lazy"
             src={`/api/versions/${version.id}/preview`}
           />
+          <PrintHtml source={htmlDoc} />
           <p className="ez-doc-muted">
             Aperçu local de la version enregistrée. Les connexions et les
             ressources externes sont désactivées.

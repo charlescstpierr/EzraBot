@@ -149,7 +149,8 @@
   align-items: center;
   gap: 6px;
 }
-.ez-doc-tabs > button {
+.ez-doc-tabs > button,
+.ez-doc-artifacts > button {
   min-height: 36px;
   padding: 6px 12px;
   border: 1px solid #cfd2ca;
@@ -157,13 +158,42 @@
   background: #fff;
   font-size: 12px;
 }
-.ez-doc-tabs > button[aria-pressed="true"] {
+.ez-doc-tabs > button:hover,
+.ez-doc-artifacts > button:hover {
+  border-color: #20211f;
+}
+.ez-doc-tabs > button[aria-pressed="true"],
+.ez-doc-artifacts > button[aria-pressed="true"] {
   background: #20211f;
   border-color: #20211f;
   color: #fff;
 }
-.ez-doc-tabs > a {
-  margin-left: auto;
+.ez-doc-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.ez-doc-tools,
+.ez-doc-artifacts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.ez-doc-tools > .ez-doc-btn {
+  min-height: 36px;
+  padding: 6px 12px;
+}
+.ez-doc-tools > [role="status"]:empty {
+  display: none;
+}
+.ez-doc-tabs > button:focus-visible,
+.ez-doc-artifacts > button:focus-visible,
+.ez-doc-btn:focus-visible {
+  outline: 2px solid #20211f;
+  outline-offset: 2px;
 }
 .ez-doc-editor {
   display: grid;
@@ -210,7 +240,8 @@
   display: grid;
   gap: 10px;
 }
-.ez-doc-frame {
+.ez-doc-frame,
+.ez-doc-iframe {
   width: 100%;
   height: 520px;
   border: 1px solid #cfd2ca;
@@ -329,7 +360,128 @@ pre.ez-doc-stream {
     grid-template-columns: 1fr;
     gap: 0;
   }
-  .ez-doc-frame {
+  .ez-doc-frame,
+  .ez-doc-iframe {
     height: 380px;
+  }
+}
+.ez-doc-preview {
+  display: grid;
+  gap: 10px;
+}
+.ez-doc-table-wrap {
+  max-height: 520px;
+  overflow: auto;
+  border: 1px solid #cfd2ca;
+  border-radius: 10px;
+}
+.ez-doc-table {
+  width: max-content;
+  min-width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+  overflow-wrap: normal;
+}
+.ez-doc-table caption {
+  padding: 8px 10px;
+  text-align: left;
+  color: #6c6f68;
+  font-size: 11px;
+}
+.ez-doc-table th,
+.ez-doc-table td {
+  padding: 6px 10px;
+  border-top: 1px solid #e2e4de;
+  text-align: left;
+  vertical-align: top;
+  white-space: pre-wrap;
+}
+.ez-doc-table th {
+  position: sticky;
+  top: 0;
+  background: #f4f4f1;
+  font-weight: 600;
+}
+.ez-doc-table tbody tr:nth-child(even) {
+  background: #fafaf8;
+}
+.ez-doc-print-only {
+  display: none;
+}
+/* Printing with a reader on screen prints that reader alone: other branches of the page leave the layout. */
+@media print {
+  body:has(.ez-doc-reader)
+    :not(:has(.ez-doc-reader), .ez-doc-reader, .ez-doc-reader *) {
+    display: none !important;
+  }
+  body:has(.ez-doc-reader) :has(.ez-doc-reader) {
+    display: block !important;
+    position: static !important;
+    height: auto !important;
+    max-height: none !important;
+    overflow: visible !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    border: 0 !important;
+    box-shadow: none !important;
+    background: #fff !important;
+  }
+  .ez-doc-reader .ez-doc-toolbar,
+  .ez-doc-reader .ez-doc-artifacts,
+  .ez-doc-reader .ez-doc-muted,
+  .ez-doc-reader .ez-doc-frame,
+  .ez-doc-reader .ez-doc-iframe,
+  .ez-doc-reader .ez-doc-table-wide {
+    display: none !important;
+  }
+  .ez-doc-reader .ez-doc-print-only {
+    display: block !important;
+  }
+  .ez-doc-print-html,
+  .ez-doc-print-svg,
+  .ez-doc-print-tables {
+    color: #20211f;
+    background: #fff;
+  }
+  .ez-doc-print-svg {
+    margin: 0;
+  }
+  .ez-doc-print-svg-img,
+  .ez-doc-print-img {
+    display: block;
+    max-width: 100%;
+    max-height: 230mm;
+    height: auto;
+  }
+  .ez-doc-print-svg-labels {
+    margin-top: 8px;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 12px;
+    font-size: 11px;
+    color: #20211f;
+  }
+  .ez-doc-reader pre.ez-doc-code,
+  .ez-doc-table-wrap {
+    max-height: none;
+    overflow: visible;
+    border: 0;
+  }
+  .ez-doc-table {
+    width: 100%;
+    min-width: 0;
+    table-layout: fixed;
+    font-size: 10px;
+    overflow-wrap: anywhere;
+  }
+  .ez-doc-table th {
+    position: static;
+  }
+  .ez-doc-table thead {
+    display: table-header-group;
+  }
+  .ez-doc-table-print-band {
+    margin-bottom: 14px;
+    border: 1px solid #cfd2ca;
   }
 }
