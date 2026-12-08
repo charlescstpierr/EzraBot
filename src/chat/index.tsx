@@ -4,6 +4,7 @@ import {
   ATTACHMENT_LIMITS,
   CommandSchema,
   LIMITS,
+  type BotView,
   type MessageView,
   type RichMediaType,
 } from "../../server/src/protocol";
@@ -48,7 +49,34 @@ import {
   type Picked,
 } from "./files";
 import { readStaged, updateStaged, useStaged } from "./staged";
+import { buildStarterSuggestions } from "./starters";
+import { useDiagnostics } from "../governance";
 import "./style.css";
+
+function StarterButtons({
+  port,
+  bot,
+  pick,
+}: {
+  port: Port;
+  bot: BotView;
+  pick(prompt: string): void;
+}) {
+  const reads = useDiagnostics(port).data?.reads ?? null;
+  return (
+    <div className="ez-chat-suggestions">
+      {buildStarterSuggestions(bot, port.view, reads).map((starter) => (
+        <button key={starter.id} onClick={() => pick(starter.prompt)}>
+          <span className="ez-chat-starter">
+            <strong>{starter.title}</strong>
+            <small>{starter.hint}</small>
+          </span>
+          <span aria-hidden="true">↗</span>
+        </button>
+      ))}
+    </div>
+  );
+}
 
 /** A saved document version the person picked in the reader, to prepare a service action from it with the next message. */
 export type SourceChoice = {
@@ -117,17 +145,6 @@ const composers = new Map<
     fail: (message: string) => void;
   }
 >();
-const suggestions = [
-  ["Mettre mes idées au clair", "Peux-tu m’aider à structurer mes idées ?"],
-  [
-    "Avancer sur un projet",
-    "J’aimerais avancer sur un projet. Aide-moi à préciser mon objectif.",
-  ],
-  [
-    "Préparer quelque chose",
-    "J’aimerais préparer un document. Peux-tu m’aider à définir ce dont tu as besoin ?",
-  ],
-];
 export function ChatPage(props: Props) {
   return (
     <Conversation
@@ -814,20 +831,14 @@ function Thread({
               Une idée en tête ? Un projet à faire avancer ?<br />
               On s’y met ensemble.
             </p>
-            <div className="ez-chat-suggestions">
-              {suggestions.map(([title, value]) => (
-                <button
-                  key={title}
-                  onClick={() => {
-                    text(value);
-                    textarea.current?.focus();
-                  }}
-                >
-                  {title}
-                  <span aria-hidden="true">↗</span>
-                </button>
-              ))}
-            </div>
+            <StarterButtons
+              port={port}
+              bot={bot}
+              pick={(prompt) => {
+                text(prompt);
+                textarea.current?.focus();
+              }}
+            />
             <small>Un petit compagnon. De grandes possibilités.</small>
           </div>
         )}

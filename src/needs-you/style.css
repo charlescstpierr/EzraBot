@@ -1,0 +1,124 @@
+.needs-you-page {
+  max-width: 960px;
+  margin: 0 auto;
+  padding: 32px;
+}
+.needs-you-page h1 {
+  margin-top: 0;
+}
+.needs-you-page h2 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 28px 0 12px;
+  font-size: 15px;
+  font-weight: 600;
+}
+.needs-you-page h2 > span {
+  font-size: 11px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: #e3e9dc;
+  color: #4f5f42;
+}
+.needs-you-page .needs-you-notice {
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: #fff6e8;
+  color: #7a5a2c;
+}
+.needs-you-filter {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  margin: 24px 0;
+}
+.needs-you-filter select {
+  font: inherit;
+  max-width: 100%;
+  padding: 8px;
+  border: 1px solid #dce4d2;
+  border-radius: 8px;
+  background: white;
+}
+.needs-you-list {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  display: grid;
+  gap: 12px;
+}
+.needs-you-list .needs-you-card {
+  width: 100%;
+  text-align: left;
+  display: grid;
+  gap: 6px;
+  padding: 18px 20px;
+  background: white;
+  border: 1px solid #e3e8db;
+  border-left: 4px solid #9bbd7f;
+  border-radius: 12px;
+  overflow-wrap: anywhere;
+}
+.needs-you-list .needs-you-card:hover {
+  background: #fafcf7;
+}
+.needs-you-list .needs-you-tool-approval,
+.needs-you-list .needs-you-mission-waiting {
+  border-left-color: #d98b2b;
+}
+.needs-you-list .needs-you-work-failed,
+.needs-you-list .needs-you-mission-failed {
+  border-left-color: #c75a4a;
+}
+.needs-you-list .needs-you-working {
+  border-left-color: #c9d3bd;
+}
+.needs-you-card strong {
+  font-size: 17px;
+}
+.needs-you-card .needs-you-badge {
+  justify-self: start;
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: #f1f4ec;
+  color: #5f7449;
+  font-size: 11px;
+  font-weight: 600;
+}
+.needs-you-card .needs-you-detail,
+.needs-you-card small {
+  color: #555;
+}
+.needs-you-card .needs-you-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: #335444;
+  font-weight: 600;
+}
+.needs-you-empty {
+  margin: 40px 0;
+  padding: 36px 24px;
+  text-align: center;
+  border: 1px dashed #dce4d2;
+  border-radius: 14px;
+  color: #69775b;
+}
+.needs-you-empty h2 {
+  justify-content: center;
+}
+.needs-you-page button:focus-visible,
+.needs-you-page select:focus-visible {
+  outline: 3px solid #335444;
+  outline-offset: 3px;
+}
+@media (max-width: 600px) {
+  .needs-you-page {
+    padding: 20px 16px;
+  }
+  .needs-you-list .needs-you-card {
+    padding: 16px;
+  }
+}

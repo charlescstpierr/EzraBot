@@ -105,3 +105,37 @@
   display: inline-block;
   margin-top: 4px;
 }
+.ez-character-templates h3 {
+  margin: 0 0 12px;
+  font-size: 14px;
+}
+.ez-character-template-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 10px;
+}
+.ez-character .ez-character-template {
+  display: grid;
+  justify-items: start;
+  align-content: start;
+  gap: 6px;
+  padding: 14px;
+  text-align: left;
+  border: 1px solid #dce4d2;
+  border-radius: 12px;
+  background: #fdfefa;
+  color: #26301e;
+}
+.ez-character .ez-character-template:hover {
+  background: #f3f7ee;
+}
+.ez-character .ez-character-template[aria-pressed="true"] {
+  border-color: #67a433;
+  box-shadow: 0 0 0 1px #67a433;
+  background: #f1f7ea;
+}
+.ez-character-template small {
+  font-size: 12px;
+  line-height: 1.5;
+  color: #69775b;
+}

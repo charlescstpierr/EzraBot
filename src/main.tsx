@@ -20,6 +20,7 @@ import {
   CalendarClock,
   ShieldCheck,
   Globe,
+  Bell,
 } from "lucide-react";
 import type { CommandOf } from "../server/src/protocol";
 import type { PcView } from "../server/src/tools-protocol";
@@ -63,6 +64,8 @@ import { CharacterPanel, CharacterCreate } from "./characters";
 import { ToolCards, ToolConnections } from "./tools";
 import { MemoryTrace } from "./memory";
 import { ResultsPage } from "./results";
+import { NeedsYouPage } from "./needs-you";
+import { buildNeedsYou } from "./needs-you/model";
 import { RoutinesPage } from "./routines";
 import { EventsPage } from "./events";
 import { ENGINE_LABELS, GovernancePage } from "./governance";
@@ -409,8 +412,10 @@ function App() {
           ? route.botId
           : view.activeBotId),
   );
+  const actionable = view ? buildNeedsYou(view, agents).actionableCount : 0;
   const nav = [
     { id: "chat", label: "Conversation", Icon: MessageCircle },
+    { id: "inbox", label: "À votre tour", Icon: Bell },
     { id: "missions", label: "Missions", Icon: Sparkles },
     { id: "projects", label: "Projets", Icon: Folder },
     { id: "results", label: "Tous mes résultats", Icon: BookOpen },
@@ -452,64 +457,72 @@ function App() {
           <ArrowRight size={16} />
         </button>
         {port && <SearchBox port={port} />}
-        <nav>
-          {nav.map(({ id, label, Icon }) => (
-            <button
-              key={id}
-              className={
+        <div className="sidebar-scroll">
+          <nav>
+            {nav.map(({ id, label, Icon }) => {
+              const selected =
                 route.page === id ||
-                (id === "routines" && route.page === "events")
-                  ? "nav-item selected"
-                  : "nav-item"
-              }
-              onClick={() => {
-                if (id === "chat") openHome();
-                else if (id === "missions") go({ page: "missions" });
-                else if (id === "results") go({ page: "results" });
-                else if (id === "projects") go({ page: "projects" });
-                else if (id === "routines") go({ page: "routines" });
-                else if (id === "governance") go({ page: "governance" });
-                else if (id === "browser") go({ page: "browser" });
-                else if (id === "characters")
-                  go({
-                    page: "characters",
-                    botId: view?.activeBotId || undefined,
-                  });
-                else go({ page: "carnet" });
-              }}
-            >
-              <Icon size={18} />
-              {label}
-            </button>
-          ))}
-        </nav>
-        <div className="section-label">
-          CONVERSATIONS<span>{view?.bots.length ?? "—"}</span>
-        </div>
-        <div className="threads">
-          {view?.bots.map((bot) => (
-            <button
-              key={bot.id}
-              className={
-                route.page === "chat" && route.botId === bot.id
-                  ? "thread current"
-                  : "thread"
-              }
-              onClick={() => go({ page: "chat", botId: bot.id })}
-            >
-              <Mascot shape={bot.shape} color={bot.color} size={34} />
-              <span>
-                <strong>{bot.name}</strong>
-                <small>
-                  {view.messages.filter((m) => m.threadBotId === bot.id).at(-1)
-                    ?.text ?? bot.title}
-                </small>
-              </span>
-              {route.page === "chat" && route.botId === bot.id && (
-                <span className="thread-dot" />
-              )}
-            </button>
-          ))}
+                (id === "routines" && route.page === "events");
+              return (
+                <button
+                  key={id}
+                  className={selected ? "nav-item selected" : "nav-item"}
+                  aria-current={selected ? "page" : undefined}
+                  onClick={() => {
+                    if (id === "chat") openHome();
+                    else if (id === "inbox") go({ page: "inbox" });
+                    else if (id === "missions") go({ page: "missions" });
+                    else if (id === "results") go({ page: "results" });
+                    else if (id === "projects") go({ page: "projects" });
+                    else if (id === "routines") go({ page: "routines" });
+                    else if (id === "governance") go({ page: "governance" });
+                    else if (id === "browser") go({ page: "browser" });
+                    else if (id === "characters")
+                      go({
+                        page: "characters",
+                        botId: view?.activeBotId || undefined,
+                      });
+                    else go({ page: "carnet" });
+                  }}
+                >
+                  <Icon size={18} />
+                  {label}
+                  {id === "inbox" && actionable > 0 && (
+                    <span className="count">{actionable}</span>
+                  )}
+                </button>
+              );
+            })}
+          </nav>
+          <div className="section-label">
+            CONVERSATIONS<span>{view?.bots.length ?? "—"}</span>
+          </div>
+          <div className="threads">
+            {view?.bots.map((bot) => (
+              <button
+                key={bot.id}
+                className={
+                  route.page === "chat" && route.botId === bot.id
+                    ? "thread current"
+                    : "thread"
+                }
+                onClick={() => go({ page: "chat", botId: bot.id })}
+              >
+                <Mascot shape={bot.shape} color={bot.color} size={34} />
+                <span>
+                  <strong>{bot.name}</strong>
+                  <small>
+                    {view.messages
+                      .filter((m) => m.threadBotId === bot.id)
+                      .at(-1)?.text ?? bot.title}
+                  </small>
+                </span>
+                {route.page === "chat" && route.botId === bot.id && (
+                  <span className="thread-dot" />
+                )}
+              </button>
+            ))}
+          </div>
         </div>
         <div className="sidebar-bottom">
           <button className="computer" onClick={() => setDialog("computer")}>
@@ -692,6 +705,8 @@ function App() {
               />
             ) : route.page === "results" ? (
               <ResultsPage port={port} unavailable={Boolean(offline)} />
+            ) : route.page === "inbox" ? (
+              <NeedsYouPage port={port} unavailable={Boolean(offline)} />
             ) : route.page === "routines" ? (
               <RoutinesPage port={port} routineId={route.routineId} />
             ) : route.page === "events" ? (
@@ -743,7 +758,7 @@ function App() {
                     botId={route.botId}
                   />
                 ) : (
-                  <CharacterCreate port={port} />
+                  <CharacterCreate key={port.view.spaceId} port={port} />
                 )}
               </>
             ) : (

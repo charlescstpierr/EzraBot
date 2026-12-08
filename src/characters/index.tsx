@@ -3,12 +3,17 @@ import { Plus, Check, Trash2, RefreshCw } from "lucide-react";
 import catalogue from "../../server/assets/mascots.json";
 import {
   CONTEXT_SIZES,
+  DEFAULT_CONTEXT_SIZE,
+  DEFAULT_REPLY_STYLE,
   ENGINE_KINDS,
   REPLY_STYLES,
   LIMITS,
   type BotView,
   type Command,
+  type CommandOf,
+  type ContextSize,
   type EngineKind,
+  type ReplyStyle,
 } from "../../server/src/protocol";
 import type { AppOutcome, Port } from "../port";
 import { uid } from "../api";
@@ -16,6 +21,7 @@ import { Mascot } from "../Mascot";
 import { ToolGrants } from "../tools";
 import { HonchoMemory } from "../memory";
 import { ENGINE_LABELS, useDiagnostics } from "../governance";
+import { CHARACTER_TEMPLATES, type CharacterTemplate } from "./templates";
 import "./style.css";
 const deletionLabels: Record<string, string> = {
   messages: "Messages",
@@ -152,28 +158,168 @@ function Appearance({
     </>
   );
 }
+const REPLY_STYLE_LABELS: Record<ReplyStyle, string> = {
+  concise: "Court",
+  normal: "Normal",
+  detailed: "Détaillé",
+};
+const CONTEXT_SIZE_LABELS: Record<ContextSize, string> = {
+  short: "Court",
+  standard: "Standard",
+  long: "Long",
+};
+function Behavior({
+  instructions,
+  setInstructions,
+  replyStyle,
+  setReplyStyle,
+  contextSize,
+  setContextSize,
+}: {
+  instructions: string;
+  setInstructions: (s: string) => void;
+  replyStyle: ReplyStyle;
+  setReplyStyle: (s: ReplyStyle) => void;
+  contextSize: ContextSize;
+  setContextSize: (s: ContextSize) => void;
+}) {
+  return (
+    <>
+      <label>
+        Consignes personnelles
+        <textarea
+          maxLength={LIMITS.botInstructionsChars}
+          value={instructions}
+          onChange={(e) => setInstructions(e.target.value)}
+        />
+      </label>
+      <div className="ez-character-columns">
+        <label>
+          Style des réponses
+          <select
+            value={replyStyle}
+            onChange={(e) => {
+              const value = REPLY_STYLES.find((s) => s === e.target.value);
+              if (value) setReplyStyle(value);
+            }}
+          >
+            {REPLY_STYLES.map((s) => (
+              <option key={s} value={s}>
+                {REPLY_STYLE_LABELS[s]}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label>
+          Contexte relu
+          <select
+            value={contextSize}
+            onChange={(e) => {
+              const value = CONTEXT_SIZES.find((s) => s === e.target.value);
+              if (value) setContextSize(value);
+            }}
+          >
+            {CONTEXT_SIZES.map((s) => (
+              <option key={s} value={s}>
+                {CONTEXT_SIZE_LABELS[s]}
+              </option>
+            ))}
+          </select>
+        </label>
+      </div>
+    </>
+  );
+}
+const BLANK = {
+  name: "",
+  title: "",
+  shape: "sprout",
+  color: "#8de343",
+  instructions: "",
+  replyStyle: DEFAULT_REPLY_STYLE,
+  contextSize: DEFAULT_CONTEXT_SIZE,
+};
 export function CharacterCreate({ port }: { port: Port }) {
-  const [name, setName] = useState(""),
-    [title, setTitle] = useState(""),
-    [shape, setShape] = useState("sprout"),
-    [color, setColor] = useState("#8de343");
+  const [templateId, setTemplateId] = useState<string | null>(null),
+    [name, setName] = useState(BLANK.name),
+    [title, setTitle] = useState(BLANK.title),
+    [shape, setShape] = useState(BLANK.shape),
+    [color, setColor] = useState(BLANK.color),
+    [instructions, setInstructions] = useState(BLANK.instructions),
+    [replyStyle, setReplyStyle] = useState<ReplyStyle>(BLANK.replyStyle),
+    [contextSize, setContextSize] = useState<ContextSize>(BLANK.contextSize);
   const action = useAction(port);
+  function pick(template: CharacterTemplate | null) {
+    const source = template ?? BLANK;
+    setTemplateId(template?.id ?? null);
+    setName(source.name);
+    setTitle(source.title);
+    setShape(source.shape);
+    setColor(source.color);
+    setInstructions(source.instructions);
+    setReplyStyle(source.replyStyle);
+    setContextSize(source.contextSize);
+  }
   return (
     <div className="ez-character">
       <h2>Un nouveau compagnon.</h2>
       <form
         onSubmit={(e) => {
           e.preventDefault();
-          void action.perform(
-            { type: "bot.create", requestId: uid(), name, title, shape, color },
-            (r) => {
-              if (r.result.kind === "bot")
-                port.go({ page: "characters", botId: r.result.botId });
-            },
-          );
+          const command: CommandOf<"bot.create"> = {
+            type: "bot.create",
+            requestId: uid(),
+            name,
+            title,
+            shape,
+            color,
+            ...(instructions.trim() ? { instructions } : {}),
+            ...(replyStyle !== DEFAULT_REPLY_STYLE ? { replyStyle } : {}),
+            ...(contextSize !== DEFAULT_CONTEXT_SIZE ? { contextSize } : {}),
+          };
+          void action.perform(command, (r) => {
+            if (r.result.kind === "bot")
+              port.go({ page: "characters", botId: r.result.botId });
+          });
         }}
       >
         <fieldset disabled={action.disabled}>
+          <div
+            className="ez-character-templates"
+            role="group"
+            aria-label="Partir d’un modèle"
+          >
+            <h3>Partir d’un modèle</h3>
+            <div className="ez-character-template-grid">
+              <button
+                type="button"
+                className="ez-character-template"
+                aria-pressed={templateId === null}
+                onClick={() => pick(null)}
+              >
+                <Plus size={22} />
+                <strong>Personnage vierge</strong>
+                <small>Tout est à définir.</small>
+              </button>
+              {CHARACTER_TEMPLATES.map((template) => (
+                <button
+                  type="button"
+                  key={template.id}
+                  className="ez-character-template"
+                  aria-pressed={templateId === template.id}
+                  onClick={() => pick(template)}
+                >
+                  <Mascot
+                    shape={template.shape}
+                    color={template.color}
+                    size={36}
+                  />
+                  <strong>{template.name}</strong>
+                  <small>{template.summary}</small>
+                </button>
+              ))}
+            </div>
+          </div>
           <Appearance
             {...{
               name,
@@ -184,6 +330,16 @@ export function CharacterCreate({ port }: { port: Port }) {
               setShape,
               color,
               setColor,
+            }}
+          />
+          <Behavior
+            {...{
+              instructions,
+              setInstructions,
+              replyStyle,
+              setReplyStyle,
+              contextSize,
+              setContextSize,
             }}
           />
           <button className="black">
@@ -272,54 +428,16 @@ function Profile({ port, bot }: { port: Port; bot: BotView }) {
               setColor,
             }}
           />
-          <label>
-            Consignes personnelles
-            <textarea
-              maxLength={LIMITS.botInstructionsChars}
-              value={instructions}
-              onChange={(e) => setInstructions(e.target.value)}
-            />
-          </label>
-          <div className="ez-character-columns">
-            <label>
-              Style des réponses
-              <select
-                value={replyStyle}
-                onChange={(e) => {
-                  const value = REPLY_STYLES.find((s) => s === e.target.value);
-                  if (value) setReplyStyle(value);
-                }}
-              >
-                {REPLY_STYLES.map((s) => (
-                  <option key={s} value={s}>
-                    {
-                      {
-                        concise: "Court",
-                        normal: "Normal",
-                        detailed: "Détaillé",
-                      }[s]
-                    }
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label>
-              Contexte relu
-              <select
-                value={contextSize}
-                onChange={(e) => {
-                  const value = CONTEXT_SIZES.find((s) => s === e.target.value);
-                  if (value) setContextSize(value);
-                }}
-              >
-                {CONTEXT_SIZES.map((s) => (
-                  <option key={s} value={s}>
-                    {{ short: "Court", standard: "Standard", long: "Long" }[s]}
-                  </option>
-                ))}
-              </select>
-            </label>
-          </div>
+          <Behavior
+            {...{
+              instructions,
+              setInstructions,
+              replyStyle,
+              setReplyStyle,
+              contextSize,
+              setContextSize,
+            }}
+          />
           <button className="black">
             Enregistrer le profil
             <Check size={16} />

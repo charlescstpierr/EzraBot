@@ -234,8 +234,11 @@ svg {
   background: #84b95b;
   margin-right: 6px;
 }
-.threads {
-  overflow: auto;
+/* Nav and conversations scroll together on short screens. The search box stays outside: its results overflow the sidebar. */
+.sidebar-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
 }
 .sidebar-bottom {
   margin-top: auto;
