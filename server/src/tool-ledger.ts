@@ -829,6 +829,15 @@ export function createToolLedger(kit: LedgerKit, receipts: {
       if (!tool) throw new ToolRefusal('tool_unavailable', `L’outil ${slug} n’est pas proposé pour ce compte. Aucun droit n’a été changé.`);
       const assessment = assessTool(tool, account.toolkit);
       if (!assessment.ok) throw new ToolRefusal('tool_unavailable', `${slug} : ${assessment.reason} Aucun droit n’a été changé.`);
+      if (command.grantScope) {
+        const cls = classifyToolAction(tool.slug, tool.description, tool.tags);
+        if (command.grantScope === 'read_only' && cls !== 'read') {
+          throw new ToolRefusal('tool_unavailable', `${slug} n’est pas une lecture seule. Aucun droit n’a été changé.`);
+        }
+        if (command.grantScope === 'known' && cls === 'unknown') {
+          throw new ToolRefusal('tool_unavailable', `${slug} a une classe d’action inconnue. Aucun droit n’a été changé.`);
+        }
+      }
       return { slug, ...assessment };
     });
     const elsewhere = int(get('SELECT COUNT(*) AS n FROM tool_grants WHERE bot_id = ? AND revoked_at IS NULL AND toolkit IS NOT ?', command.botId, account.toolkit) ?? {}, 'n');

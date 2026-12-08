@@ -4,11 +4,13 @@ import assert from 'node:assert/strict';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { ProviderError, type ProviderErrorCategory } from '../src/composio.js';
 import { MobileSnapshotSchema } from '../src/mobile-protocol.js';
 import { CommandSchema } from '../src/protocol.js';
 import { openStore } from '../src/store.js';
+import type { ProviderKeyManager } from '../src/tool-desk.js';
 import type { LiveFacts } from '../src/tool-ledger.js';
-import { ACCOUNT_A, SEND_EMAIL, createFakeProvider } from './fixtures/fake-composio.js';
+import { ACCOUNT_A, FETCH_EMAILS, SEND_EMAIL, createFakeProvider } from './fixtures/fake-composio.js';
 import { find, mascots, rid, start } from './fixtures/tools-app.js';
 
 test('from a chat message to a real bot report: connect, grant, propose, approve exactly, send once, report in the same thread', async () => {
@@ -328,6 +330,293 @@ test('a later message leaves an open proposal untouched, and the document lane w
     const written = await app.until(v => v.tasks.at(-1)?.status === 'finished', 'the document task finishes');
     assert.equal(written.works.find(w => w.taskId === written.tasks.at(-1)?.id)?.versions.length, 1, 'the document engine ran with no tool offered');
     assert.equal(written.tools.proposals.length, 2);
+  } finally {
+    await app.stop();
+  }
+});
+
+/** A key manager backed by an in-memory vault stub, whose provider accepts one synthetic key only. */
+function keyFolder(fake = createFakeProvider(), persistent = true) {
+  let storedKey: string | null = null;
+  const created: string[] = [];
+  let gate: Promise<void> | null = null;
+  let failing: ProviderErrorCategory | null = null;
+  const changes: boolean[] = [];
+  const keyManager: ProviderKeyManager = {
+    persistent,
+    createProvider(apiKey) {
+      created.push(apiKey);
+      return {
+        ...fake,
+        startLink: (...args) => fake.startLink(...args),
+        account: (...args) => fake.account(...args),
+        toolsFor: (...args) => fake.toolsFor(...args),
+        send: (...args) => fake.send(...args),
+        async catalog() {
+          await gate;
+          if (failing) throw new ProviderError(failing);
+          if (apiKey !== VALID_KEY) throw new ProviderError('unauthorized');
+          return fake.catalog();
+        },
+      };
+    },
+    async save(apiKey) {
+      storedKey = apiKey;
+      return persistent ? 'vault' : 'session';
+    },
+    async remove() {
+      storedKey = null;
+    },
+    onChange: configured => changes.push(configured),
+  };
+  return {
+    fake, keyManager, created, changes,
+    savedKey: () => storedKey,
+    hold() {
+      let release = () => {};
+      gate = new Promise<void>(resolve => { release = resolve; });
+      return () => { gate = null; release(); };
+    },
+    fail(category: ProviderErrorCategory | null) { failing = category; },
+  };
+}
+const VALID_KEY = 'ak_synthetique_valide_0001';
+const REFUSED_KEY = 'ak_synthetique_refusee_0002';
+
+test('a key typed on the PC is tested live before saving: a refused key saves nothing, a valid one turns the services on at once and never comes back', async () => {
+  const keys = keyFolder();
+  const app = await start({ provider: null, keyManager: keys.keyManager });
+  const sent: string[] = [];
+  const keyPost = async (route: string, body: unknown) => {
+    const response = await app.post(`/api/tools/${route}`, body);
+    const text = await response.text();
+    sent.push(text);
+    return { status: response.status, body: JSON.parse(text) as { ok: boolean; code?: string; message?: string; kind?: string; configured?: boolean; source?: string | null; services?: unknown[] } };
+  };
+  const diagnostics = async () => (await (await fetch(`${app.base}/api/diagnostics`)).json() as { reads: { composio: boolean } }).reads.composio;
+  try {
+    assert.deepEqual((await app.view()).tools.status, { state: 'missing_key', configurable: true, persistent: true });
+    assert.equal(await diagnostics(), false);
+
+    for (const body of [{ apiKey: 'court' }, { apiKey: 'ak synthetique espace' }, { apiKey: VALID_KEY, extra: true }, {}]) {
+      const refused = await keyPost('provider-key', body);
+      assert.deepEqual([refused.status, refused.body.code], [422, 'invalid_command'], JSON.stringify(body));
+    }
+    assert.deepEqual(keys.created, [], 'a malformed key never reaches the provider');
+
+    const rejected = await keyPost('provider-key', { apiKey: REFUSED_KEY });
+    assert.deepEqual([rejected.status, rejected.body.code], [422, 'invalid_command']);
+    assert.match(rejected.body.message ?? '', /refusée par le fournisseur.*rien n’a été enregistré/);
+    assert.equal(keys.savedKey(), null, 'a refused key is never saved');
+    assert.equal((await app.view()).tools.status.state, 'missing_key');
+
+    keys.fail('timeout');
+    const unreachable = await keyPost('provider-key', { apiKey: VALID_KEY });
+    assert.deepEqual([unreachable.status, unreachable.body.code], [503, 'provider_unavailable']);
+    assert.equal(keys.savedKey(), null, 'a key the provider could not check is never saved');
+    keys.fail(null);
+
+    const release = keys.hold();
+    const first = keyPost('provider-key', { apiKey: VALID_KEY });
+    await app.until(() => keys.created.length === 3, 'the first save reached the provider');
+    const concurrent = await keyPost('provider-key', { apiKey: VALID_KEY });
+    const removing = await keyPost('provider-key/remove', {});
+    assert.deepEqual([concurrent.status, concurrent.body.code, removing.status, removing.body.code], [409, 'busy', 409, 'busy']);
+    release();
+    const saved = await first;
+    assert.deepEqual(saved.status, 200);
+    assert.deepEqual({ ...saved.body, services: saved.body.services?.length }, { ok: true, kind: 'provider-key', configured: true, source: 'vault', services: 3 });
+    assert.equal(keys.savedKey(), VALID_KEY);
+    assert.deepEqual(keys.changes, [true]);
+    assert.deepEqual((await app.view()).tools.status, { state: 'ready', source: 'vault' });
+    assert.equal(await diagnostics(), true, 'the diagnostics follow the saved key without a restart');
+
+    // The services work at once: connect, grant, and a chat turn gets the granted tool.
+    const link = await app.tools('link', await app.post('/api/tools/link', { serviceId: 'ac_synthetique_gmail', alias: 'Courriel activé' }));
+    await app.tools('checked', await app.post(`/api/tools/links/${link.linkId}/check`, {}));
+    const accountId = (await app.view()).tools.accounts.find(a => a.status === 'ACTIVE')?.id ?? '';
+    assert.equal((await app.command({ type: 'tools.grant', botId: 'nova', accountId, toolSlugs: ['GMAIL_SEND_EMAIL'] })).status, 200);
+    const proposal = await app.proposal('Envoie le bilan après activation');
+    assert.deepEqual([proposal.toolSlug, proposal.state], ['GMAIL_SEND_EMAIL', 'open']);
+
+    const removed = await keyPost('provider-key/remove', {});
+    assert.deepEqual(removed, { status: 200, body: { ok: true, kind: 'provider-key', configured: false, source: null } });
+    assert.equal(keys.savedKey(), null);
+    assert.deepEqual(keys.changes, [true, false]);
+    assert.deepEqual((await app.view()).tools.status, { state: 'missing_key', configurable: true, persistent: true });
+    assert.equal(await diagnostics(), false);
+    assert.equal((await app.read('catalog')).status, 503, 'without the key every provider route refuses again');
+    assert.deepEqual((await app.view()).tools.grants.nova?.map(g => g.toolSlug), ['GMAIL_SEND_EMAIL'], 'accounts and rights stay for a later key');
+
+    const exposed = [JSON.stringify(await app.view()), ...sent, JSON.stringify(app.logs), JSON.stringify(app.httpLogs)].join('\n');
+    for (const key of [VALID_KEY, REFUSED_KEY]) assert.equal(exposed.includes(key), false, 'no answer, view or log ever carries a key');
+  } finally {
+    await app.stop();
+  }
+});
+
+test('removing the key aborts in-flight write dispatches and rule-approved reads so nothing is sent after 200', async () => {
+  const keys = keyFolder(createFakeProvider(), false);
+  const app = await start({ provider: null, keyManager: keys.keyManager });
+  try {
+    assert.equal((await app.post('/api/tools/provider-key', { apiKey: VALID_KEY })).status, 200);
+    assert.deepEqual((await app.view()).tools.status, { state: 'ready', source: 'session' });
+
+    const link = await app.tools('link', await app.post('/api/tools/link', { serviceId: 'ac_synthetique_gmail', alias: 'Courriel course' }));
+    await app.tools('checked', await app.post(`/api/tools/links/${link.linkId}/check`, {}));
+    const accountId = (await app.view()).tools.accounts.find(a => a.status === 'ACTIVE')?.id ?? '';
+    assert.equal((await app.command({ type: 'tools.grant', botId: 'nova', accountId, toolSlugs: ['GMAIL_SEND_EMAIL', 'GMAIL_FETCH_EMAILS'] })).status, 200);
+
+    // 1. Approved write: allow approve's readLive() to finish, then pause dispatch()'s provider.account()
+    // while removing the key, proving nothing reaches provider.send() even after the gate releases.
+    const writeProposal = await app.proposal('Envoie le courriel bloqué par le retrait');
+    let releaseDispatch = () => {};
+    const dispatchGate = new Promise<void>(resolve => { releaseDispatch = resolve; });
+    const origAccount = keys.fake.account.bind(keys.fake);
+    let accountCalls = 0;
+    let enteredDispatch = false;
+    keys.fake.account = async (id, toolkit, signal) => {
+      accountCalls += 1;
+      if (accountCalls === 2) {
+        enteredDispatch = true;
+        await dispatchGate;
+        // Return a live account without checking signal, proving epoch/abort guard in tool-desk itself blocks send().
+        const found = keys.fake.accounts.get(id);
+        return found && found.toolkit === toolkit ? { ...found } : null;
+      }
+      return origAccount(id, toolkit, signal);
+    };
+    assert.equal((await app.approve(writeProposal)).status, 200);
+    await app.until(() => enteredDispatch, 'dispatch entered provider.account');
+    assert.equal((await app.post('/api/tools/provider-key/remove', {})).status, 200);
+    releaseDispatch();
+    await app.until(v => find(v, writeProposal.id).execution?.state === 'voided', 'write execution voided without send');
+    assert.equal(keys.fake.sent.length, 0, 'the approved write never reached provider.send after key removal');
+    assert.deepEqual(
+      [find(await app.view(), writeProposal.id).execution?.state, find(await app.view(), writeProposal.id).execution?.category],
+      ['voided', 'provider_unavailable'],
+    );
+
+    // 2. Rule-covered read suspended inside provider.account() when the key is removed: zero sends after 200.
+    keys.fake.account = origAccount;
+    assert.equal((await app.post('/api/tools/provider-key', { apiKey: VALID_KEY })).status, 200);
+    assert.equal((await app.command({ type: 'tools.grant', botId: 'nova', accountId, toolSlugs: ['GMAIL_FETCH_EMAILS'] })).status, 200);
+    assert.equal((await app.post('/api/tools/rules', await app.pinnedRule('GMAIL_FETCH_EMAILS'))).status, 200);
+    let releaseRead = () => {};
+    const readGate = new Promise<void>(resolve => { releaseRead = resolve; });
+    let enteredRuleRead = false;
+    keys.fake.account = async (id, toolkit) => {
+      enteredRuleRead = true;
+      await readGate;
+      const found = keys.fake.accounts.get(id);
+      return found && found.toolkit === toolkit ? { ...found } : null;
+    };
+    const beforeMessages = (await app.view()).messages.length;
+    await app.say('Cherche les factures pendant le retrait');
+    await app.until(() => enteredRuleRead, 'rule read entered provider.account');
+    assert.equal((await app.post('/api/tools/provider-key/remove', {})).status, 200);
+    releaseRead();
+    await app.until(v => v.messages.length >= beforeMessages + 2, 'turn finished after key removal');
+    assert.equal(keys.fake.sent.length, 0, 'the rule-approved read never reached provider.send after key removal');
+
+    // 3. OAuth startLink suspended mid-flight when the key is removed: fails with 503 and records no link.
+    keys.fake.account = origAccount;
+    assert.equal((await app.post('/api/tools/provider-key', { apiKey: VALID_KEY })).status, 200);
+    let releaseLink = () => {};
+    keys.fake.gate = new Promise<void>(resolve => { releaseLink = resolve; });
+    const startedBefore = keys.fake.started;
+    const linkPromise = app.post('/api/tools/link', { serviceId: 'ac_synthetique_gmail', alias: 'Lien bloqué' });
+    await app.until(() => keys.fake.started > startedBefore, 'startLink entered provider.startLink');
+    assert.equal((await app.post('/api/tools/provider-key/remove', {})).status, 200);
+    keys.fake.gate = null;
+    releaseLink();
+    const linkResponse = await linkPromise;
+    assert.equal(linkResponse.status, 503, 'startLink refused after key removal');
+    assert.deepEqual((await app.view()).tools.links, [], 'no link was recorded after key removal');
+  } finally {
+    await app.stop();
+  }
+});
+
+test('grantScope enforces read-only and known-action presets server-side against live tool metadata', async () => {
+  const app = await start();
+  assert(app.provider);
+  app.provider.tools.push({ ...SEND_EMAIL, slug: 'GMAIL_TRIAGE_INBOX', name: 'Trier', description: 'Action synthétique de test.' });
+  try {
+    const link = await app.tools('link', await app.post('/api/tools/link', { serviceId: 'ac_synthetique_gmail', alias: 'Courriel scope' }));
+    await app.tools('checked', await app.post(`/api/tools/links/${link.linkId}/check`, {}));
+    const accountId = (await app.view()).tools.accounts.find(a => a.status === 'ACTIVE')?.id ?? '';
+    // Mutate FETCH_EMAILS into a delete before a read_only quick grant lands: the server refuses atomically.
+    const index = app.provider.tools.findIndex(tool => tool.slug === FETCH_EMAILS.slug);
+    assert(index >= 0);
+    app.provider.tools[index] = { ...FETCH_EMAILS, description: 'Delete all messages permanently.' };
+    const refusedReadOnly = await app.command({
+      type: 'tools.grant', botId: 'nova', accountId, toolSlugs: ['GMAIL_FETCH_EMAILS'], grantScope: 'read_only',
+    });
+    assert.equal(refusedReadOnly.status, 409);
+    assert.deepEqual((await app.view()).tools.grants.nova ?? [], [], 'no grant saved when read_only sees a non-read tool');
+
+    // Restore FETCH_EMAILS as read, then verify `known` refuses an unknown-class tool atomically.
+    app.provider.tools[index] = FETCH_EMAILS;
+    const refusedUnknown = await app.command({
+      type: 'tools.grant', botId: 'nova', accountId, toolSlugs: ['GMAIL_FETCH_EMAILS', 'GMAIL_TRIAGE_INBOX'], grantScope: 'known',
+    });
+    assert.equal(refusedUnknown.status, 409);
+    assert.deepEqual((await app.view()).tools.grants.nova ?? [], [], 'no grant saved when known sees an unknown tool');
+
+    const accepted = await app.command({
+      type: 'tools.grant', botId: 'nova', accountId, toolSlugs: ['GMAIL_FETCH_EMAILS', 'GMAIL_SEND_EMAIL'], grantScope: 'known',
+    });
+    assert.equal(accepted.status, 200);
+    assert.deepEqual(((await app.view()).tools.grants.nova ?? []).map(g => g.toolSlug).sort(), ['GMAIL_FETCH_EMAILS', 'GMAIL_SEND_EMAIL']);
+  } finally {
+    await app.stop();
+  }
+});
+
+test('a key from the environment cannot be replaced or removed from the page, and a server without a key manager refuses both routes', async () => {
+  const keys = keyFolder();
+  const fromEnv = await start({ keySource: 'env', keyManager: keys.keyManager });
+  try {
+    assert.deepEqual((await fromEnv.view()).tools.status, { state: 'ready', source: 'env' });
+    for (const route of ['provider-key', 'provider-key/remove']) {
+      const response = await fromEnv.post(`/api/tools/${route}`, { apiKey: VALID_KEY });
+      const body = await response.json() as { code: string; message: string };
+      assert.deepEqual([response.status, body.code], [409, 'invalid_transition'], route);
+      assert.match(body.message, /environnement du serveur/);
+    }
+    assert.equal((await fromEnv.post('/api/tools/provider-key', { apiKey: VALID_KEY }, { origin: 'http://evil.example' })).status, 403);
+    assert.equal((await fromEnv.post('/api/tools/provider-key', { apiKey: VALID_KEY }, { 'x-mino-csrf': 'x'.repeat(64) })).status, 403);
+    assert.deepEqual(keys.created, []);
+    assert.equal(keys.savedKey(), null);
+    assert.equal((await fromEnv.view()).tools.status.state, 'ready');
+  } finally {
+    await fromEnv.stop();
+  }
+  const fixed = await start({ provider: null });
+  try {
+    assert.deepEqual((await fixed.view()).tools.status, { state: 'missing_key' });
+    for (const route of ['provider-key', 'provider-key/remove']) {
+      const response = await fixed.post(`/api/tools/${route}`, { apiKey: VALID_KEY });
+      const body = await response.json() as { code: string; message: string };
+      assert.deepEqual([response.status, body.code], [409, 'invalid_transition'], route);
+      assert.match(body.message, /n’est pas activée sur ce serveur/);
+    }
+  } finally {
+    await fixed.stop();
+  }
+});
+
+test('the actions of an account carry the class the approval policy reads in them', async () => {
+  const app = await start();
+  assert(app.provider);
+  app.provider.tools.push({ ...SEND_EMAIL, slug: 'GMAIL_TRIAGE_INBOX', name: 'Trier', description: 'Action synthétique de test.' });
+  try {
+    const accountId = await app.connect();
+    const available = await app.tools('available', await app.read(`available?accountId=${accountId}`));
+    assert.deepEqual(available.tools.map(t => [t.slug, t.actionClass]), [
+      ['GMAIL_SEND_EMAIL', 'write'], ['GMAIL_FETCH_EMAILS', 'read'], ['GMAIL_LIST_LABELS', 'read'], ['GMAIL_TRIAGE_INBOX', 'unknown'],
+    ]);
   } finally {
     await app.stop();
   }

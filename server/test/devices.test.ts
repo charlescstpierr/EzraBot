@@ -187,8 +187,8 @@ test('a paired device cannot grant, approve, refuse or retry a service action, n
     const sourced = await f.call('/m/commands', { type: 'message.send', requestId: 'mobile-source-1', botId: 'mino', text: 'Envoie cette version', attachments: [], source: { workId: 'w_1', versionId: 'v_1' } }, f.auth);
     assert.deepEqual([sourced.status, z.object({ code: z.string() }).parse(sourced.body).code], [403, 'command_refused'], 'an action from a document version is prepared on the PC only');
     for (const path of ['/m/tools/commands', '/m/tools/catalog', '/api/tools/catalog', '/m/tools/rules', '/m/tools/audit', '/m/api/tools/rules', '/m/api/tools/audit', '/api/tools/rules', '/api/tools/audit']) assert.equal((await f.call(path, undefined, f.auth)).status, 404, path);
-    for (const path of ['/m/tools/rules', '/m/tools/rules/revoke', '/api/tools/rules']) {
-      assert.equal((await f.call(path, { scope: 'always', toolkit: 'gmail', toolSlug: 'GMAIL_FETCH_EMAILS', ruleId: 'tr_1' }, f.auth)).status, 404, path);
+    for (const path of ['/m/tools/rules', '/m/tools/rules/revoke', '/api/tools/rules', '/api/tools/provider-key', '/api/tools/provider-key/remove', '/m/tools/provider-key', '/m/api/tools/provider-key']) {
+      assert.equal((await f.call(path, { scope: 'always', toolkit: 'gmail', toolSlug: 'GMAIL_FETCH_EMAILS', ruleId: 'tr_1', apiKey: 'ak_synthetique_mobile' }, f.auth)).status, 404, path);
     }
     assert.equal((await f.call('/m/tools/commands', { type: 'tools.refuse', requestId: 'mobile-tools-6', proposalId: 'tp_1' }, f.auth)).status, 404);
     const snapshot = z.record(z.string(), z.unknown()).parse((await f.call('/m/view', undefined, f.auth)).body);

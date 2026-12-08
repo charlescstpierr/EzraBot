@@ -47,6 +47,15 @@ export function useLinkFlow(configured: boolean) {
     };
   }, []);
 
+  useEffect(() => {
+    if (!configured) {
+      lifecycle.current?.abort();
+      lifecycle.current = new AbortController();
+      if (opening.current) popup.current?.close();
+      setState({ kind: "selection" });
+    }
+  }, [configured]);
+
   const waitingId = state.kind === "waiting" ? state.linkId : null;
   const waitingFallback = state.kind === "waiting" ? state.fallback : null;
   useEffect(() => {
@@ -170,6 +179,9 @@ export function useLinkFlow(configured: boolean) {
       checkNow.current?.();
     },
     stop() {
+      lifecycle.current?.abort();
+      lifecycle.current = new AbortController();
+      if (opening.current) popup.current?.close();
       setState({ kind: "selection" });
     },
   };

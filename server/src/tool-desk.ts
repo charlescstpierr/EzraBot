@@ -15,9 +15,12 @@ import {
   ConnectionLinkSchema,
   LinkRequestSchema,
   MAX_READ_TOOL_CALLS_PER_TURN,
+  ProviderKeySchema,
   ToolCommandSchema,
   isMetaTool,
   type AvailableTool,
+  type ProviderKeySource,
+  type ServiceOption,
   type ToolCommand,
   type ToolOutcome,
   type ToolRefusalCode,
@@ -35,6 +38,8 @@ export type DeskResponse =
 
 export type ActionDesk = {
   view(): ToolsView;
+  /** True while a Composio key is active, from the environment or from the key file. */
+  hasProvider(): boolean;
   /** Names of the read tools a chat turn may be told of now. A turn is offered only those its claim names. */
   readTools(): string[];
   forClaim(claim: Claim): TurnTools | undefined;
@@ -49,6 +54,17 @@ export type ActionDesk = {
 
 export type DeskEvent = { event: 'tools'; action: string; ok: boolean; code?: string };
 
+/** Saves, removes and opens the key typed on the PC. The desk holds no key itself: only the provider built from it. */
+export type ProviderKeyManager = {
+  /** True only when an encrypted OS keyring persists the key across restarts. */
+  readonly persistent?: boolean;
+  createProvider(apiKey: string): Provider;
+  save(apiKey: string): Promise<Exclude<ProviderKeySource, 'env'>> | Exclude<ProviderKeySource, 'env'>;
+  remove(): Promise<void> | void;
+  /** Called after each change, once the desk uses the new state. */
+  onChange?(configured: boolean): void;
+};
+
 const PROVIDER_MESSAGES: Record<ProviderErrorCategory, string> = {
   unauthorized: 'Le fournisseur refuse la clé de ce serveur. Vérifiez la clé Composio du serveur.',
   not_found: 'Le fournisseur ne connaît pas cet élément pour cet espace.',
@@ -59,6 +75,13 @@ const PROVIDER_MESSAGES: Record<ProviderErrorCategory, string> = {
 const MISSING_KEY = 'Aucune clé Composio n’est configurée sur ce serveur. Les services connectés sont désactivés.';
 
 const STATUS: Partial<Record<ToolRefusalCode, number>> = { invalid_command: 422, not_found: 404, provider_unavailable: 503 };
+const KEY_REFUSED = 'Clé Composio refusée par le fournisseur. Vérifiez la clé puis réessayez ; rien n’a été enregistré.';
+const KEY_INVALID = 'Cette clé Composio n’a pas un format valide : de 8 à 256 caractères, sans espace. Rien n’a été enregistré.';
+const KEY_FROM_ENV = 'La clé Composio est fournie par l’environnement du serveur et ne se modifie pas ici.';
+const KEY_NOT_CONFIGURABLE = 'La configuration de la clé depuis l’interface n’est pas activée sur ce serveur.';
+const KEY_BUSY = 'Une autre modification de la clé Composio est en cours. Attendez sa fin.';
+const KEY_NOT_SAVED = 'La clé n’a pas pu être enregistrée dans le trousseau sécurisé. Rien n’a changé.';
+const KEY_NOT_REMOVED = 'La clé n’a pas pu être retirée du trousseau sécurisé. Rien n’a changé.';
 
 const CALLBACK_PAGE = `<!doctype html><html lang="fr"><head><meta charset="utf-8"><title>Retour à EzraBot</title></head>
 <body><p>Vous pouvez fermer cet onglet et revenir à EzraBot. Utilisez « Vérifier la connexion » pour connaître son état.</p></body></html>`;
@@ -92,6 +115,10 @@ export function createActionDesk(options: {
   store: Store;
   /** Null when the server has no provider key. */
   provider: Provider | null;
+  /** Where the initial key comes from. Null without a key. */
+  keySource?: ProviderKeySource | null;
+  /** Lets the PC page save or remove a key. Absent: the key comes from the environment only. */
+  keyManager?: ProviderKeyManager;
   /** Read tools of the MCP servers the operator declared. Absent: no MCP tool is ever offered. */
   mcp?: Pick<McpHub, 'tools' | 'call'> | null;
   /** Web search and isolated browser reads. Only a slug the approval policy classes as a read is ever offered. */
@@ -103,7 +130,13 @@ export function createActionDesk(options: {
   log?: (entry: DeskEvent) => void;
   closeGraceMs?: number;
 }): ActionDesk {
-  const { store, provider } = options;
+  const { store } = options;
+  let provider = options.provider;
+  let keySource: ProviderKeySource | null = provider ? options.keySource ?? null : null;
+  /** Bumped on every provider swap or removal so in-flight checks and sends for an old key stop before leaving. */
+  let providerEpoch = 0;
+  let providerAbort = new AbortController();
+  let configuringKey = false;
   const builtins = new Map((options.reads ?? []).filter(read => classifyToolAction(read.spec.name.toUpperCase()) === 'read').map(read => [read.spec.name, read]));
   const sessionTools = new Map((options.sessionTools ?? []).map(tool => [tool.spec.name, tool]));
   const ledger = store.tools;
@@ -118,23 +151,37 @@ export function createActionDesk(options: {
   /** Reads running inside a turn, each until its outcome is recorded: closing waits for them like for a dispatch. */
   const sending = new Set<Promise<ToolReply>>();
 
-  const view = (): ToolsView => ledger.view(provider ? { state: 'ready' } : { state: 'missing_key' });
+  const view = (): ToolsView => ledger.view(provider
+    ? { state: 'ready', ...(keySource ? { source: keySource } : {}) }
+    : { state: 'missing_key', ...(options.keyManager ? { configurable: true, ...(options.keyManager.persistent ? { persistent: true } : {}) } : {}) });
 
-  async function dispatch(executionId: string, pin: { accountId: string; toolkit: string }, port: Provider): Promise<void> {
+  const isStaleProvider = (epoch: number, signal: AbortSignal): boolean => closed || epoch !== providerEpoch || signal.aborted;
+
+  async function dispatch(executionId: string, pin: { accountId: string; toolkit: string }, port: Provider, epoch: number, signal: AbortSignal): Promise<void> {
     let reading: AccountReading;
     try {
-      const account = await port.account(pin.accountId, pin.toolkit);
+      const account = await port.account(pin.accountId, pin.toolkit, signal);
       reading = account ? { kind: 'found', account } : { kind: 'absent' };
     } catch {
       reading = { kind: 'unreachable' };
     }
     if (closed) return;
+    if (isStaleProvider(epoch, signal)) {
+      ledger.claimDispatch(executionId, { kind: 'unreachable' });
+      log({ event: 'tools', action: 'dispatch', ok: false, code: 'voided' });
+      return;
+    }
     const permit = ledger.claimDispatch(executionId, reading);
     if (!permit) {
       log({ event: 'tools', action: 'dispatch', ok: false, code: 'voided' });
       return;
     }
-    const result = await port.send(permit.pin, permit.arguments, { requireReadOnly: permit.readOnly }).catch((): SendResult => ({ kind: 'unknown', category: 'transport' }));
+    if (isStaleProvider(epoch, signal)) {
+      ledger.settle(permit, { kind: 'not_sent', reason: 'session' });
+      log({ event: 'tools', action: 'dispatch', ok: false, code: 'not_sent' });
+      return;
+    }
+    const result = await port.send(permit.pin, permit.arguments, { requireReadOnly: permit.readOnly, signal }).catch((): SendResult => ({ kind: 'unknown', category: 'transport' }));
     if (closed) return;
     ledger.settle(permit, result);
     log({ event: 'tools', action: 'dispatch', ok: result.kind === 'completed', code: result.kind });
@@ -145,7 +192,7 @@ export function createActionDesk(options: {
     do {
       again = false;
       for (let next = ledger.nextApproved(); next && !stopping; next = stopping ? null : ledger.nextApproved()) {
-        if (provider) await dispatch(next.executionId, next.pin, provider);
+        if (provider) await dispatch(next.executionId, next.pin, provider, providerEpoch, providerAbort.signal);
         else ledger.claimDispatch(next.executionId, { kind: 'unreachable' });
       }
     } while (again && !stopping);
@@ -163,22 +210,33 @@ export function createActionDesk(options: {
     });
   }
 
-  async function reading<T>(port: Provider, body: (port: Provider) => Promise<T>): Promise<{ ok: true; value: T } | { ok: false; response: DeskResponse }> {
+  const staleMessage = () => (provider ? 'La clé Composio vient d’être modifiée. Réessayez.' : MISSING_KEY);
+
+  async function reading<T>(
+    port: Provider,
+    body: (port: Provider, signal: AbortSignal) => Promise<T>,
+  ): Promise<{ ok: true; value: T } | { ok: false; response: DeskResponse }> {
+    const epoch = providerEpoch;
+    const signal = providerAbort.signal;
+    if (port !== provider || isStaleProvider(epoch, signal)) return { ok: false, response: failure('provider_unavailable', staleMessage()) };
     try {
-      return { ok: true, value: await body(port) };
+      const value = await body(port, signal);
+      if (port !== provider || isStaleProvider(epoch, signal)) return { ok: false, response: failure('provider_unavailable', staleMessage()) };
+      return { ok: true, value };
     } catch (error) {
+      if (port !== provider || isStaleProvider(epoch, signal)) return { ok: false, response: failure('provider_unavailable', staleMessage()) };
       const category = error instanceof ProviderError ? error.category : 'unavailable';
       return { ok: false, response: failure(category === 'not_found' ? 'not_found' : 'provider_unavailable', PROVIDER_MESSAGES[category]) };
     }
   }
 
   /** Each open proposal an active rule may cover is judged once, with the same live re-reading as a PC click. True when one was approved. */
-  async function applyRules(port: Provider): Promise<boolean> {
+  async function applyRules(port: Provider, epoch: number, signal: AbortSignal): Promise<boolean> {
     let approved = false;
     for (const pin of ledger.ruleCandidates()) {
-      if (stopping) break;
-      const live = await readLive(port, pin.accountId, pin.toolkit, [pin.toolSlug]);
-      if (closed) break;
+      if (stopping || isStaleProvider(epoch, signal)) break;
+      const live = await readLive(port, pin.accountId, pin.toolkit, [pin.toolSlug], signal);
+      if (stopping || isStaleProvider(epoch, signal)) break;
       const entry = ledger.approveByRule(pin.proposalId, live);
       if (!entry) continue;
       approved ||= entry.decision === 'approved_rule';
@@ -193,33 +251,37 @@ export function createActionDesk(options: {
       judgeAgain = true;
       return;
     }
-    const port = provider;
     judging = (async () => {
       do {
         judgeAgain = false;
-        if (await applyRules(port)) kick();
+        const port = provider;
+        if (!port) break;
+        const epoch = providerEpoch;
+        const signal = providerAbort.signal;
+        if (await applyRules(port, epoch, signal)) kick();
       } while (judgeAgain && !stopping);
     })().catch(() => log({ event: 'tools', action: 'policy', ok: false, code: 'error' })).finally(() => {
       judging = null;
     });
   }
 
-  async function readLive(port: Provider, accountId: string, toolkit: string, only: readonly string[]): Promise<LiveFacts | null> {
+  async function readLive(port: Provider, accountId: string, toolkit: string, only: readonly string[], signal?: AbortSignal): Promise<LiveFacts | null> {
     try {
-      const account = await port.account(accountId, toolkit);
-      return { account, tools: account ? await port.toolsFor(toolkit, accountId, only) : [] };
+      const account = await port.account(accountId, toolkit, signal);
+      if (signal?.aborted) return null;
+      return { account, tools: account ? await port.toolsFor(toolkit, accountId, only, signal) : [] };
     } catch {
       return null;
     }
   }
 
-  async function liveFacts(command: ToolCommand, port: Provider): Promise<LiveFacts | null> {
+  async function liveFacts(command: ToolCommand, port: Provider, signal: AbortSignal): Promise<LiveFacts | null> {
     const target = command.type === 'tools.approve' ? ledger.peek(command.proposalId)
       : command.type === 'tools.grant' ? ledger.account(command.accountId) : null;
     if (!target) return null;
     const accountId = 'accountId' in target ? target.accountId : target.id;
     const only = command.type === 'tools.grant' ? command.toolSlugs : 'toolSlug' in target ? [target.toolSlug] : [];
-    return readLive(port, accountId, target.toolkit, only);
+    return readLive(port, accountId, target.toolkit, only, signal);
   }
 
   /** Rules, their what-if and the audit log: PC routes that never call the provider. */
@@ -267,7 +329,14 @@ export function createActionDesk(options: {
     if (needsProvider && !outcome.ok && outcome.code === 'provider_unavailable') {
       if (!provider) outcome = { ok: false, code: 'provider_unavailable', message: MISSING_KEY };
       else if (input.type === 'tools.grant' && !ledger.account(input.accountId)) outcome = { ok: false, code: 'not_found', message: 'Ce compte n’est pas relié à cet espace. Reliez-le d’abord dans les préférences.' };
-      else outcome = ledger.apply(input, await liveFacts(input, provider));
+      else {
+        const epoch = providerEpoch;
+        const signal = providerAbort.signal;
+        const facts = await liveFacts(input, provider, signal);
+        outcome = isStaleProvider(epoch, signal)
+          ? { ok: false, code: 'provider_unavailable', message: staleMessage() }
+          : ledger.apply(input, facts);
+      }
     }
     log({ event: 'tools', action: input.type, ok: outcome.ok, ...(outcome.ok ? {} : { code: outcome.code }) });
     if (outcome.ok) {
@@ -280,7 +349,7 @@ export function createActionDesk(options: {
   async function checkLink(linkId: string, port: Provider): Promise<DeskResponse> {
     const link = ledger.link(linkId);
     if (!link) return failure('not_found', 'Cette demande de connexion n’existe pas.');
-    const read = await reading(port, p => p.account(link.accountId, link.toolkit));
+    const read = await reading(port, (p, signal) => p.account(link.accountId, link.toolkit, signal));
     if (!read.ok) return read.response;
     if (read.value) ledger.observeAccount(read.value);
     const checked = ledger.link(linkId) ?? link;
@@ -291,7 +360,7 @@ export function createActionDesk(options: {
   async function startLink(port: Provider, link: { serviceId: string; alias: string; connectionId?: string }): Promise<DeskResponse> {
     const linkId = `tl_${randomUUID()}`;
     const callbackUrl = `http://127.0.0.1:${options.port}/api/tools/callback?link=${linkId}`;
-    const read = await reading(port, p => p.startLink(link.serviceId, link.alias, callbackUrl));
+    const read = await reading(port, (p, signal) => p.startLink(link.serviceId, link.alias, callbackUrl, signal));
     log({ event: 'tools', action: link.connectionId === undefined ? 'link' : 'connection.link', ok: read.ok });
     if (!read.ok) return read.response;
     ledger.recordLink({ linkId, toolkit: read.value.toolkit, accountId: read.value.accountId, ...(link.connectionId === undefined ? {} : { connectionId: link.connectionId }) });
@@ -308,7 +377,7 @@ export function createActionDesk(options: {
     }
     starting.add(connectionId);
     try {
-      const catalog = await reading(port, p => p.catalog());
+      const catalog = await reading(port, (p, signal) => p.catalog(signal));
       if (!catalog.ok) return catalog.response;
       const [service, ...others] = catalog.value.filter(candidate => candidate.toolkit === connection.toolkit && candidate.connectable);
       if (!service) return failure('tool_unavailable', `Ce serveur ne propose pas le service « ${connection.toolkit} » à la connexion. Rien n’a été relié.`);
@@ -319,9 +388,88 @@ export function createActionDesk(options: {
     }
   }
 
+  /** The guards shared by saving and removing a key. Null when the change may go on. */
+  function keyRefusal(): DeskResponse | null {
+    if (!options.keyManager) return failure('invalid_transition', KEY_NOT_CONFIGURABLE);
+    if (keySource === 'env') return failure('invalid_transition', KEY_FROM_ENV);
+    if (configuringKey) return failure('busy', KEY_BUSY);
+    return null;
+  }
+
+  function useProvider(next: Provider | null, source: Exclude<ProviderKeySource, 'env'> | null): void {
+    providerEpoch += 1;
+    const previous = providerAbort;
+    providerAbort = new AbortController();
+    previous.abort();
+    provider = next;
+    keySource = source;
+    options.keyManager?.onChange?.(next !== null);
+    if (next) kick();
+  }
+
+  /** A key is saved only after the provider accepted it: a refused or unreachable key leaves everything as it was. */
+  async function saveKey(body: unknown): Promise<DeskResponse> {
+    const refused = keyRefusal();
+    if (refused) return refused;
+    const manager = options.keyManager;
+    const parsed = ProviderKeySchema.safeParse(body);
+    if (!manager || !parsed.success) {
+      log({ event: 'tools', action: 'provider-key', ok: false, code: 'invalid_command' });
+      return failure('invalid_command', KEY_INVALID);
+    }
+    configuringKey = true;
+    try {
+      let candidate: Provider;
+      let services: ServiceOption[];
+      try {
+        candidate = manager.createProvider(parsed.data.apiKey);
+        services = await candidate.catalog();
+      } catch (error) {
+        const category = error instanceof ProviderError ? error.category : 'unavailable';
+        log({ event: 'tools', action: 'provider-key', ok: false, code: category });
+        if (category === 'unauthorized') return failure('invalid_command', KEY_REFUSED);
+        return failure('provider_unavailable', PROVIDER_MESSAGES[category === 'not_found' ? 'unavailable' : category]);
+      }
+      if (stopping) return failure('busy', 'EzraBot s’arrête. Rien n’a été enregistré.');
+      let savedSource: Exclude<ProviderKeySource, 'env'>;
+      try {
+        savedSource = await manager.save(parsed.data.apiKey);
+      } catch {
+        log({ event: 'tools', action: 'provider-key', ok: false, code: 'write' });
+        return failure('invalid_transition', KEY_NOT_SAVED);
+      }
+      useProvider(candidate, savedSource);
+      log({ event: 'tools', action: 'provider-key', ok: true });
+      return { status: 200, body: { ok: true, kind: 'provider-key', configured: true, source: savedSource, services } };
+    } finally {
+      configuringKey = false;
+    }
+  }
+
+  async function removeKey(): Promise<DeskResponse> {
+    const refused = keyRefusal();
+    if (refused) return refused;
+    configuringKey = true;
+    try {
+      try {
+        await options.keyManager?.remove();
+      } catch {
+        log({ event: 'tools', action: 'provider-key.remove', ok: false, code: 'write' });
+        return failure('invalid_transition', KEY_NOT_REMOVED);
+      }
+      useProvider(null, null);
+      log({ event: 'tools', action: 'provider-key.remove', ok: true });
+      return { status: 200, body: { ok: true, kind: 'provider-key', configured: false, source: null } };
+    } finally {
+      configuringKey = false;
+    }
+  }
+
   async function route(request: DeskRequest): Promise<DeskResponse | null> {
     const { method, route: path } = request;
     if (method === 'POST' && path === 'commands') return command(request.body);
+    if (method === 'POST' && path === 'provider-key') return saveKey(request.body);
+    if (method === 'POST' && path === 'provider-key/remove') return removeKey();
     const policyReply = policy(request);
     if (policyReply) return policyReply;
     const linkCheck = /^links\/([A-Za-z0-9_-]{1,80})\/check$/.exec(path);
@@ -332,7 +480,7 @@ export function createActionDesk(options: {
     if (!provider) return path === 'callback' ? { status: 200, page: CALLBACK_PAGE } : failure('provider_unavailable', MISSING_KEY);
 
     if (path === 'catalog') {
-      const read = await reading(provider, p => p.catalog());
+      const read = await reading(provider, (p, signal) => p.catalog(signal));
       return read.ok ? { status: 200, body: { ok: true, kind: 'catalog', services: read.value } } : read.response;
     }
     if (path === 'link') {
@@ -350,29 +498,37 @@ export function createActionDesk(options: {
     const query = AvailableQuerySchema.safeParse({ accountId: request.query.get('accountId') });
     const account = query.success ? ledger.account(query.data.accountId) : null;
     if (!account) return failure('not_found', 'Ce compte n’est pas relié à cet espace.');
-    const read = await reading(provider, p => p.toolsFor(account.toolkit, account.id));
+    const read = await reading(provider, (p, signal) => p.toolsFor(account.toolkit, account.id, undefined, signal));
     if (!read.ok) return read.response;
     const tools: AvailableTool[] = read.value.filter(tool => !isMetaTool(tool.slug)).map(tool => {
       const assessment = assessTool(tool, account.toolkit);
+      const actionClass = classifyToolAction(tool.slug, tool.description, tool.tags);
       return {
         slug: tool.slug, name: tool.name, description: Array.from(tool.description).slice(0, 300).join(''), version: tool.version,
         grantable: assessment.ok, reason: assessment.ok ? null : assessment.reason,
+        actionClass: actionClass === 'read' || actionClass === 'unknown' ? actionClass : 'write',
       };
     });
     return { status: 200, body: { ok: true, kind: 'available', tools } };
   }
 
   /** A rule-covered read, run once inside its turn. Anything a rule does not approve drafts a proposal for the PC instead. */
-  async function readByRule(claim: Claim, call: ToolCall, port: Provider): Promise<ToolReply> {
+  async function readByRule(claim: Claim, call: ToolCall, port: Provider, epoch: number, signal: AbortSignal): Promise<ToolReply> {
     const grant = claim.toolGrants.find(candidate => candidate.toolSlug === call.tool);
-    const live = grant ? await readLive(port, grant.accountId, grant.toolkit, [grant.toolSlug]) : null;
+    const live = grant ? await readLive(port, grant.accountId, grant.toolkit, [grant.toolSlug], signal) : null;
     if (stopping) return { success: false, text: 'Action refusée : Mino s’arrête. Rien n’a été envoyé.' };
+    if (isStaleProvider(epoch, signal)) return { success: false, text: 'Lecture refusée : la clé du fournisseur a été retirée. Rien n’a été envoyé.' };
     const step = ledger.proposeByRule(claim, call, live);
     log({ event: 'tools', action: 'policy.inline', ok: step.kind === 'dispatch', ...(step.kind === 'dispatch' ? {} : { code: 'not_run' }) });
     if (step.kind === 'reply') return step.reply;
     const { permit } = step;
     return tracked(async () => {
-      const result = await port.send(permit.pin, permit.arguments, { requireReadOnly: true }).catch((): SendResult => ({ kind: 'unknown', category: 'transport' }));
+      if (isStaleProvider(epoch, signal)) {
+        if (!closed) ledger.settle(permit, { kind: 'not_sent', reason: 'session' }, true);
+        log({ event: 'tools', action: 'dispatch.inline', ok: false, code: 'not_sent' });
+        return { success: false, text: 'Lecture refusée : la clé du fournisseur a été retirée. Rien n’a été envoyé.' };
+      }
+      const result = await port.send(permit.pin, permit.arguments, { requireReadOnly: true, signal }).catch((): SendResult => ({ kind: 'unknown', category: 'transport' }));
       if (closed) return { success: false, text: 'Lecture sans réponse fiable : Mino s’arrête. Ne la relance pas toi-même.' };
       ledger.settle(permit, result, true);
       log({ event: 'tools', action: 'dispatch.inline', ok: result.kind === 'completed', code: result.kind });
@@ -529,7 +685,7 @@ export function createActionDesk(options: {
           return readMcp(source, mcpTool, call, signal, options.mcp);
         }
         if (untrusted) return { success: false, text: 'Action refusée : un événement ne peut faire que les lectures publiques activées sur son abonnement. Rien n’a été enregistré.' };
-        if (provider && !stopping && ledger.inlineRule(claim, call)) return takeRead() ? readByRule(claim, call, provider) : capped;
+        if (provider && !stopping && ledger.inlineRule(claim, call)) return takeRead() ? readByRule(claim, call, provider, providerEpoch, providerAbort.signal) : capped;
         return ledger.propose(claim, call);
       },
     };
@@ -550,10 +706,11 @@ export function createActionDesk(options: {
   }
 
   // A proposal opens when its turn ends, inside the store. Each change is a chance that one is now covered by a rule.
-  const unsubscribe = provider ? store.onChange(() => queueMicrotask(judge)) : () => {};
+  const unsubscribe = provider || options.keyManager ? store.onChange(() => queueMicrotask(judge)) : () => {};
 
   return {
     view,
+    hasProvider: () => provider !== null,
     readTools,
     forClaim: turnTools,
     forMission: missionTools,
@@ -564,6 +721,7 @@ export function createActionDesk(options: {
     },
     async close() {
       stopping = true;
+      providerAbort.abort();
       unsubscribe();
       const pending = draining || judging || sending.size ? Promise.all([draining, judging, ...sending]) : null;
       if (pending) {

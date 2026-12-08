@@ -1,4 +1,4 @@
-import { app, dialog, Menu, session, type BrowserWindow } from 'electron';
+import { app, dialog, Menu, safeStorage, session, type BrowserWindow } from 'electron';
 import { mkdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -6,6 +6,7 @@ import { BackendError, reapServerTree, startBackend, type Backend } from './back
 import { dataLayout, dataRoot, type DataLayout, DesktopConfigError, desktopPort, enginesNotice, findEngines, searchDirs, serverEnvironment } from './env';
 import { errorPage, startingPage } from './pages';
 import type { PageAction } from './policy';
+import { createSecretVault } from './secret-vault';
 import { createMainWindow, lockSession } from './window';
 
 function log(entry: Record<string, unknown>): void {
@@ -76,6 +77,7 @@ function run(): void {
         env: serverEnvironment(env, { dataDir: layout.server, port, engines, searchPath: searchDirs(env, home) }),
         port,
         dataDir: layout.server,
+        vault: createSecretVault(layout.root, safeStorage),
       });
     } catch (error) {
       const failure = error instanceof BackendError ? error : new BackendError('crashed', 'Le serveur d’EzraBot n’a pas pu démarrer.', String(error));

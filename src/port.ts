@@ -65,5 +65,7 @@ export type Port = {
   agents: AgentsView | null;
   run: CommandRunner;
   go(route: Route): void;
+  /** Reads the view again now, for a change the server made outside a command. */
+  refresh?(): void;
 };
 export type { MissionResponse } from "../server/src/agent-protocol";

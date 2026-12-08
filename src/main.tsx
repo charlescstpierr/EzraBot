@@ -409,7 +409,10 @@ function App() {
     if (next.page === "chat" && next.botId && next.botId !== view?.activeBotId)
       void select({ type: "bot.select", requestId: uid(), botId: next.botId });
   }
-  const port: Port | null = view && run ? { view, agents, run, go } : null;
+  const port: Port | null =
+    view && run
+      ? { view, agents, run, go, refresh: () => refresh.current() }
+      : null;
   const selectedBot = view?.bots.find(
     (b) =>
       b.id ===

@@ -901,7 +901,8 @@ export type StoreOptions = {
   mascots: MascotCatalogue;
   now?: () => string;
   missionContext?: () => NonNullable<ContextSource['missions']>;
-  serviceTools?: boolean;
+  /** Whether connected services are on. A function is read at each use: a key saved from the PC turns them on without a restart. */
+  serviceTools?: boolean | (() => boolean);
   /** The ceilings of this server. Without it, only the calls Mino already made keep a daily ceiling. */
   policy?: AdmissionPolicy;
   /** Set when the server has a Honcho configuration. Without it no character can get a Honcho project. */
@@ -928,6 +929,7 @@ export type StoreOptions = {
 
 export function openStore(options: StoreOptions): Store {
   const now = options.now ?? (() => new Date().toISOString());
+  const serviceTools = (): boolean => typeof options.serviceTools === 'function' ? options.serviceTools() : options.serviceTools === true;
   const newId = (prefix: string) => `${prefix}_${randomUUID()}`;
   let db: DatabaseSync;
   try {
@@ -1651,7 +1653,7 @@ export function openStore(options: StoreOptions): Store {
       if (mentions.length || request.document) {
         throw new Refusal('invalid_command', 'Une action depuis une version se prépare avec le bot de cette conversation, sans @ ni mode document.');
       }
-      if (!options.serviceTools || !tools.grantsFor(request.botId).length) {
+      if (!serviceTools() || !tools.grantsFor(request.botId).length) {
         throw new Refusal('invalid_transition', 'Ce personnage n’a aucun service connecté utilisable. Rien n’a été préparé ni envoyé.');
       }
     }
@@ -2102,7 +2104,7 @@ export function openStore(options: StoreOptions): Store {
     // Documents run on Codex. A character pinned elsewhere keeps its pin: the call is refused at claim, never moved.
     const engine: EngineKind = pinned ?? (lane === 'chat' ? engines.default : 'codex');
     const toolsAccepted = engines.tools.includes(engine);
-    const toolGrants = toolsAccepted && options.serviceTools && lane === 'chat' && purpose.kind === 'request' && !fromEvent && prepared.source.chosen?.holds !== false
+    const toolGrants = toolsAccepted && serviceTools() && lane === 'chat' && purpose.kind === 'request' && !fromEvent && prepared.source.chosen?.holds !== false
       ? tools.grantsFor(prepared.botId) : [];
     // An event's text is untrusted data: its turn gets only the public reads its subscription opted into, when the server offers them.
     const offered = toolsAccepted && lane === 'chat' && purpose.kind === 'request' && trigger !== 'checkin' ? options.readTools?.() ?? [] : [];
@@ -2123,7 +2125,7 @@ export function openStore(options: StoreOptions): Store {
       ...(toolGrants.length ? { tools: { names: toolGrants.map(grant => grant.toolSlug) } } : {}),
       ...(readTools.length ? { reads: { names: readTools } } : {}),
       ...(skills ? { skills } : {}),
-      ...(toolsAccepted && options.serviceTools && lane === 'chat' && purpose.kind === 'request' && !fromEvent ? { connections: true as const } : {}),
+      ...(toolsAccepted && serviceTools() && lane === 'chat' && purpose.kind === 'request' && !fromEvent ? { connections: true as const } : {}),
     };
     const composed = composeContext(source);
     const bot = prepared.bot;
@@ -2528,7 +2530,7 @@ export function openStore(options: StoreOptions): Store {
           checkins.resolve(claim.workId);
           return { kind: 'recorded', state: 'done' };
         }
-        if (options.serviceTools && reportOf === null && !fromEvent && outcome.reply.connection) {
+        if (serviceTools() && reportOf === null && !fromEvent && outcome.reply.connection) {
           connections.offer({ botId: str(work, 'bot_id'), workId: claim.workId, attemptId: claim.attemptId }, outcome.reply.connection.service);
         }
         if (reportOf !== null) return { kind: 'recorded', state: tools.endReport(reportOf, 'done') };

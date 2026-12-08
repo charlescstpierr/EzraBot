@@ -2,7 +2,13 @@
 // With MINO_QA_TOOLS=1 the chat lane runs the real engine against the fake App Server process,
 // and connected services use the fake provider: every account, action and result is synthetic.
 import { missionOrigins } from "../server/dist/src/routines.js";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { createServer } from "node:http";
@@ -18,7 +24,14 @@ import {
 } from "../server/dist/src/engine-pool.js";
 import { createLiveHub } from "../server/dist/src/live.js";
 import { createActionDesk } from "../server/dist/src/tool-desk.js";
-import { createFakeProvider } from "../server/dist/test/fixtures/fake-composio.js";
+import {
+  createFakeProvider,
+  MANAGED_SERVICES,
+  QA_VALID_KEY,
+  SEND_EMAIL,
+} from "../server/dist/test/fixtures/fake-composio.js";
+import { ProviderError } from "../server/dist/src/composio.js";
+import { createSessionKeyStore } from "../server/dist/src/provider-key.js";
 import { startFakeHoncho } from "../server/dist/test/fixtures/fake-honcho.js";
 import { DEFAULT_POLICY } from "../server/dist/src/admission.js";
 import { withMemoryCapabilities } from "../server/dist/src/memory-ledger.js";
@@ -33,6 +46,8 @@ const root = resolve("server"),
   data = mkdtempSync(join(tmpdir(), "mimobot-react-qa-"));
 const port = Number(process.env.MINO_QA_PORT ?? 4399);
 const withTools = process.env.MINO_QA_TOOLS === "1";
+// The key is typed in the page: the server starts without one, checks it with a fake provider and saves it in its data folder.
+const withKeySetup = process.env.MINO_QA_KEY_SETUP === "1";
 // Synthetic service events: a fake transport, secret and account, never a provider. The signed listener shares
 // this QA port only because the QA ports are fixed; the real server gives it its own port.
 const withEvents = process.env.MINO_QA_EVENTS === "1";
@@ -65,7 +80,7 @@ const store = openStore({
   now,
   missions: () => missionOrigins(missions),
   mascots: loadMascots(join(root, "assets/mascots.json")),
-  serviceTools: withTools,
+  serviceTools: withKeySetup ? () => desk.hasProvider() : withTools,
   ...(withEvents ? { events: { transport: EVENTS.transport } } : {}),
   ...(honcho
     ? {
@@ -124,12 +139,55 @@ const memoryDesk = honcho
     })
   : null;
 // Without the tools mode there is no provider at all: the page shows the missing key state.
+const keyProvider = withKeySetup
+  ? (() => {
+      const fake = createFakeProvider();
+      fake.services = [...MANAGED_SERVICES];
+      fake.tools.push({
+        ...SEND_EMAIL,
+        slug: "GMAIL_TRIAGE_INBOX",
+        name: "Trier la boîte",
+        description: "Action synthétique de classe inconnue.",
+      });
+      return fake;
+    })()
+  : null;
+const keyStore = withKeySetup ? createSessionKeyStore() : null;
+const refused = {
+  ...createFakeProvider(),
+  catalog: async () => {
+    throw new ProviderError("unauthorized");
+  },
+};
 const desk = createActionDesk({
   store,
   provider: withTools ? createFakeProvider() : null,
   port,
   wake: () => worker.kick(),
+  ...(keyProvider && keyStore
+    ? {
+        keyManager: {
+          persistent: keyStore.persistent,
+          createProvider: (apiKey) =>
+            apiKey === QA_VALID_KEY ? keyProvider : refused,
+          save: (apiKey) => keyStore.save(apiKey),
+          remove: () => keyStore.remove(),
+          onChange: () => live.publishRev(store.rev),
+        },
+      }
+    : {}),
 });
+// Lets a spec verify no plaintext key file is ever written to the data folder.
+const keyFileCheck = withKeySetup
+  ? (req, res) => {
+      if (req.url !== "/qa/key-file") return false;
+      res.writeHead(200, { "content-type": "application/json" });
+      const files = readdirSync(data);
+      const hasPlaintextFile = files.some((name) => name.includes("composio"));
+      res.end(JSON.stringify({ active: desk.hasProvider(), hasPlaintextFile }));
+      return true;
+    }
+  : null;
 const worker = createWorker({
   store,
   engines: { chat, doc: engine },
@@ -197,7 +255,11 @@ const server = ingress
         ? ingress.emit("request", req, res)
         : pc.emit("request", req, res),
     )
-  : pc;
+  : keyFileCheck
+    ? createServer((req, res) => {
+        if (!keyFileCheck(req, res)) pc.emit("request", req, res);
+      })
+    : pc;
 const routineClock = setInterval(() => {
   if (store.tickRoutines(startedAt) > 0) worker.kick();
 }, 1000);

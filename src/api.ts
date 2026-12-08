@@ -251,6 +251,14 @@ export async function toolsRequest<K extends ToolsReply["kind"]>(
     throw Error("Réponse inattendue du service.");
   return parsed.data as ToolsReplyOf<K>;
 }
+/**
+ * Sends a Composio key to this PC's server, which checks it with the provider before saving it.
+ * The key leaves only in this request body: nothing here keeps it, and the answer never contains it.
+ */
+export const saveProviderKey = (apiKey: string) =>
+  toolsRequest("provider-key", "provider-key", { apiKey });
+export const removeProviderKey = () =>
+  toolsRequest("provider-key", "provider-key/remove", {});
 async function policyRequest<T>(
   kind: "rules" | "rule" | "audit" | "what-if",
   field: "rules" | "rule" | "entries" | "whatIf",

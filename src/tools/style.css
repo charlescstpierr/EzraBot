@@ -162,3 +162,72 @@
   text-decoration: underline;
   cursor: pointer;
 }
+.ez-key-setup {
+  display: grid;
+  gap: 4px;
+  margin: 12px 0;
+}
+.ez-key-setup .actions {
+  margin: 8px 0 4px;
+}
+.ez-key-setup .actions a {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.ez-key-saved {
+  margin: 12px 0;
+}
+.ez-key-saved p {
+  color: var(--ez-muted-foreground);
+}
+.ez-key-notice {
+  color: var(--ez-success-foreground);
+  background: var(--ez-success-surface);
+  border-radius: 9px;
+  padding: 8px 12px;
+  font-size: 13px;
+}
+.ez-service-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 8px 0 12px;
+}
+.ez-service-chips button {
+  font-size: 12px;
+  padding: 4px 10px;
+  min-height: 0;
+}
+.ez-service-chips button[aria-pressed="true"] {
+  background: var(--ez-accent-surface);
+  border-color: var(--ez-accent);
+  color: var(--ez-foreground);
+}
+.ez-quick-grant {
+  border: 1px solid var(--ez-border);
+  border-radius: 12px;
+  background: var(--ez-surface-subtle);
+  padding: 12px 14px;
+  margin-top: 16px;
+}
+.ez-quick-grant[data-fresh] {
+  border-color: var(--ez-accent);
+  box-shadow: 0 0 0 1px var(--ez-accent);
+}
+.ez-quick-grant h4 {
+  margin: 0 0 8px;
+  font-size: 14px;
+  color: var(--ez-foreground);
+}
+.ez-quick-grant-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: 8px 12px;
+}
+.ez-quick-grant .actions {
+  margin: 12px 0 6px;
+}
+.ez-tools-quick {
+  margin: 0 0 6px;
+}

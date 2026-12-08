@@ -1,0 +1,180 @@
+import assert from 'node:assert/strict';
+import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
+import { mkdirSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { createSecretVault, SecretVaultError, vaultPath, type SafeStoragePort } from '../src/secret-vault';
+import { freePort, http, launch, tempDir } from './support';
+
+const KEY = 'ak_synthetique_coffre_0123456789';
+
+/** AES-256-GCM stand-in for Electron's OS-keyring safeStorage: ciphertext never exposes the plaintext. */
+function fakeSafeStorage(options: { available?: boolean; backend?: string } = {}): SafeStoragePort {
+  const secret = randomBytes(32);
+  return {
+    isEncryptionAvailable: () => options.available ?? true,
+    getSelectedStorageBackend: () => options.backend ?? 'gnome_libsecret',
+    encryptString(plainText) {
+      const iv = randomBytes(12);
+      const cipher = createCipheriv('aes-256-gcm', secret, iv);
+      const body = Buffer.concat([cipher.update(plainText, 'utf8'), cipher.final()]);
+      return Buffer.concat([iv, cipher.getAuthTag(), body]);
+    },
+    decryptString(encrypted) {
+      const iv = encrypted.subarray(0, 12);
+      const tag = encrypted.subarray(12, 28);
+      const body = encrypted.subarray(28);
+      const decipher = createDecipheriv('aes-256-gcm', secret, iv);
+      decipher.setAuthTag(tag);
+      return Buffer.concat([decipher.update(body), decipher.final()]).toString('utf8');
+    },
+  };
+}
+
+test('encrypted vault stores ciphertext with mode 0600, never plaintext, and removes cleanly', t => {
+  const dir = tempDir(t);
+  const vault = createSecretVault(dir, fakeSafeStorage());
+  assert.equal(vault.available(), true);
+  assert.equal(vault.read(), null);
+
+  vault.save(`  ${KEY}\n`);
+  const path = vaultPath(dir);
+  assert.equal(statSync(path).mode & 0o777, 0o600);
+  const raw = readFileSync(path);
+  assert.equal(raw.includes(Buffer.from(KEY)), false, 'ciphertext on disk never contains the plaintext key');
+  assert.equal(vault.read(), KEY);
+  assert.deepEqual(readdirSync(dir), ['composio.key.enc']);
+
+  vault.remove();
+  assert.equal(vault.read(), null);
+  vault.remove();
+  assert.deepEqual(readdirSync(dir), []);
+});
+
+test('a permission failure during fchmod on the temp descriptor leaves the existing target untouched and cleans the temp file', t => {
+  const dir = tempDir(t);
+  const storage = fakeSafeStorage();
+  const okVault = createSecretVault(dir, storage);
+  okVault.save(KEY);
+  const before = readFileSync(vaultPath(dir));
+
+  const failingVault = createSecretVault(dir, storage, {
+    fchmod() {
+      const error = new Error('EPERM') as NodeJS.ErrnoException;
+      error.code = 'EPERM';
+      throw error;
+    },
+  });
+  assert.throws(() => failingVault.save('ak_synthetique_remplacement_0002'), /EPERM/);
+  assert.deepEqual(readFileSync(vaultPath(dir)), before, 'target file is untouched');
+  assert.deepEqual(readdirSync(dir), ['composio.key.enc'], 'temp file is cleaned up');
+});
+
+test('unavailable OS keyring or Linux basic_text backend refuses to write anything to disk', t => {
+  for (const options of [{ available: false }, { available: true, backend: 'basic_text' }, { available: true, backend: 'unknown' }]) {
+    const dir = tempDir(t);
+    const vault = createSecretVault(dir, fakeSafeStorage(options));
+    assert.equal(vault.available(), false, JSON.stringify(options));
+    assert.equal(vault.read(), null);
+    assert.throws(() => vault.save(KEY), SecretVaultError);
+    assert.deepEqual(readdirSync(dir), []);
+  }
+});
+
+test('a symlink or directory at composio.key.enc is never followed, replaced or removed', t => {
+  const dir = tempDir(t);
+  const elsewhere = join(tempDir(t), 'cible');
+  writeFileSync(elsewhere, 'intact');
+  symlinkSync(elsewhere, vaultPath(dir));
+  const vault = createSecretVault(dir, fakeSafeStorage());
+  assert.equal(vault.read(), null);
+  assert.throws(() => vault.save(KEY), SecretVaultError);
+  assert.throws(() => vault.remove(), SecretVaultError);
+  assert.equal(readFileSync(elsewhere, 'utf8'), 'intact');
+  assert.deepEqual(readdirSync(dir), ['composio.key.enc']);
+
+  const other = tempDir(t);
+  mkdirSync(vaultPath(other));
+  const otherVault = createSecretVault(other, fakeSafeStorage());
+  assert.equal(otherVault.read(), null);
+  assert.throws(() => otherVault.save(KEY), SecretVaultError);
+  assert.throws(() => otherVault.remove(), SecretVaultError);
+});
+
+test('the real desktop backend loads a vaulted key over private IPC without writing any plaintext file in the server data dir', async t => {
+  const root = tempDir(t);
+  const serverDir = join(root, 'server');
+  mkdirSync(serverDir, { recursive: true, mode: 0o700 });
+  const vault = createSecretVault(root, fakeSafeStorage());
+  vault.save(KEY);
+
+  const port = await freePort();
+  const backend = await launch(serverDir, port, { vault });
+  t.after(() => backend.stop());
+  const view = JSON.parse((await http(port, '/api/view')).body) as { tools: { status: { state: string; source?: string } } };
+  assert.deepEqual(view.tools.status, { state: 'ready', source: 'vault' });
+  assert.equal(readdirSync(serverDir).some(name => name.includes('composio')), false, 'no key file exists inside the server data dir');
+  assert.equal(JSON.stringify(view).includes(KEY), false, 'the key never appears in /api/view');
+});
+
+test('removing a key while the OS keyring is unavailable deletes the stale encrypted file so it never reappears on restart', async t => {
+  const root = tempDir(t);
+  const serverDir = join(root, 'server');
+  mkdirSync(serverDir, { recursive: true, mode: 0o700 });
+  let unlocked = true;
+  const storage = fakeSafeStorage();
+  const toggleStorage: SafeStoragePort = {
+    isEncryptionAvailable: () => unlocked,
+    getSelectedStorageBackend: () => 'gnome_libsecret',
+    encryptString: text => storage.encryptString(text),
+    decryptString: buf => storage.decryptString(buf),
+  };
+  const vault = createSecretVault(root, toggleStorage);
+  vault.save(KEY);
+  assert.deepEqual(readdirSync(root).includes('composio.key.enc'), true);
+
+  // Boot with keyring locked/unavailable, then remove the key through the HTTP route.
+  unlocked = false;
+  const port1 = await freePort();
+  const first = await launch(serverDir, port1, { vault });
+  try {
+    const page = await http(port1, '/');
+    const csrf = /name="mino-csrf" content="([0-9a-f]{64})"/.exec(page.body)?.[1];
+    assert.ok(csrf);
+    const removed = await http(port1, '/api/tools/provider-key/remove', {
+      method: 'POST',
+      headers: { origin: first.url, 'content-type': 'application/json', 'x-mino-csrf': csrf },
+      body: '{}',
+    });
+    assert.equal(removed.status, 200, removed.body);
+  } finally {
+    await first.stop();
+  }
+  assert.deepEqual(readdirSync(root).includes('composio.key.enc'), false, 'stale encrypted file was deleted');
+
+  // Unlock keyring and restart: the removed key must NOT reappear.
+  unlocked = true;
+  const port2 = await freePort();
+  const second = await launch(serverDir, port2, { vault });
+  t.after(() => second.stop());
+  const view = JSON.parse((await http(port2, '/api/view')).body) as { tools: { status: { state: string } } };
+  assert.equal(view.tools.status.state, 'missing_key');
+});
+
+test('a vault read error during IPC vault:load never crashes the desktop backend and falls back cleanly', async t => {
+  const root = tempDir(t);
+  const serverDir = join(root, 'server');
+  mkdirSync(serverDir, { recursive: true, mode: 0o700 });
+  const throwingVault = {
+    available: () => true,
+    read(): string | null { throw Object.assign(new Error('EIO'), { code: 'EIO' }); },
+    save() {},
+    remove() {},
+  };
+  const port = await freePort();
+  const backend = await launch(serverDir, port, { vault: throwingVault });
+  t.after(() => backend.stop());
+  const view = JSON.parse((await http(port, '/api/view')).body) as { tools: { status: { state: string; configurable?: boolean } } };
+  assert.equal(view.tools.status.state, 'missing_key');
+  assert.equal(view.tools.status.configurable, true);
+});

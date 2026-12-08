@@ -11,6 +11,15 @@ export const SERVICES: ServiceOption[] = [
   { id: 'ac_synthetique_notion', toolkit: 'notion', name: 'Notes par clé (synthétique)', connectable: false, reason: 'Méthode de connexion non prise en charge ici (API_KEY). Seul OAuth 2 est pris en charge.' },
 ];
 
+/** A key the fake key manager of the QA server accepts. Synthetic: it opens nothing anywhere. */
+export const QA_VALID_KEY = 'ak_qa_synthetique_valide_0001';
+
+/** Services offered through the provider's own OAuth 2 apps, as a fresh key without any configuration sees them. */
+export const MANAGED_SERVICES: ServiceOption[] = [
+  ['gmail', 'Gmail'], ['notion', 'Notion'], ['slack', 'Slack'], ['github', 'GitHub'],
+  ['googlecalendar', 'Google Calendar'], ['linear', 'Linear'], ['hubspot', 'HubSpot'],
+].map(([toolkit, name]) => ({ id: `managed:${toolkit}`, toolkit: toolkit ?? '', name: `${name} (synthétique)`, connectable: true, reason: null }));
+
 export const SEND_EMAIL: RawToolFacts = {
   slug: 'GMAIL_SEND_EMAIL', toolkit: 'gmail', name: 'Envoyer un courriel', description: 'Envoie un courriel depuis le compte relié. Action synthétique de test.', version: '20260101_00',
   inputSchema: {
@@ -49,6 +58,7 @@ export type FakeProvider = Provider & {
   services: ServiceOption[];
   started: number;
   gate: Promise<void> | null;
+  accountGate: Promise<void> | null;
   /** When set, every read fails with this category. */
   failing: ProviderErrorCategory | null;
   /** Replaces the default outcome of the next sends. */
@@ -66,6 +76,7 @@ export function createFakeProvider(): FakeProvider {
     services: [...SERVICES],
     started: 0,
     gate: null,
+    accountGate: null,
     tools: [SEND_EMAIL, FETCH_EMAILS, UNVERSIONED, META_TOOL, SEND_MESSAGE],
     sendTools: null,
     sent: [],
@@ -86,18 +97,22 @@ export function createFakeProvider(): FakeProvider {
       provider.accounts.set(accountId, { id: accountId, toolkit: service.toolkit, alias, status: alias.includes('refus') ? 'FAILED' : alias.includes('attente') ? 'INITIATED' : 'ACTIVE' });
       return { accountId, toolkit: service.toolkit, redirectUrl: `https://connexion-synthetique.invalid/lien/${links}` };
     },
-    async account(accountId, toolkit) {
+    async account(accountId, toolkit, signal) {
       read();
+      if (signal?.aborted) throw new ProviderError('timeout');
+      await provider.accountGate;
+      if (signal?.aborted) throw new ProviderError('timeout');
       const account = provider.accounts.get(accountId);
       return account && account.toolkit === toolkit ? { ...account } : null;
     },
-    async toolsFor(toolkit, accountId, only) {
+    async toolsFor(toolkit, accountId, only, signal) {
       read();
+      if (signal?.aborted) throw new ProviderError('timeout');
       if (!provider.accounts.has(accountId)) throw new ProviderError('not_found');
       return provider.tools.filter(tool => tool.toolkit === toolkit && (!only || only.includes(tool.slug)));
     },
     async send(pin, args, options) {
-      if (provider.failing) return { kind: 'not_sent', reason: 'session' };
+      if (provider.failing || options?.signal?.aborted) return { kind: 'not_sent', reason: 'session' };
       const tool = (provider.sendTools ?? provider.tools).find(candidate => candidate.slug === pin.toolSlug && candidate.toolkit === pin.toolkit);
       if (!tool) return { kind: 'not_sent', reason: 'tool_absent' };
       if (!tool.version) return { kind: 'not_sent', reason: 'version_missing' };
