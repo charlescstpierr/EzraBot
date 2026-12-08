@@ -228,24 +228,29 @@ export function createPodmanSandbox(options: PodmanSandboxOptions): SandboxRunti
       if (ending === 'done') return { kind: 'refused', message: `Le client Podman s’est arrêté sans code de sortie. ${result.stderr.trim()}`.trim() };
       return { kind: 'exited', exitCode: TIMEOUT_EXIT, stdout: result.stdout, stderr: `${result.stderr}${result.stderr ? '\n' : ''}La commande a dépassé ${timeoutMs} ms. Mino a supprimé son conteneur.` };
     },
-    async freezeState(containerName) {
-      const inspected = await admin(['inspect', '--format', `{{.State.Pid}} {{index .Config.Labels "${SANDBOX_LABEL}"}}`, containerName]);
-      const [pidText, label] = inspected.stdout.trim().split(/\s+/);
-      const pid = Number(pidText);
-      if (inspected.exitCode !== 0 || label !== instanceId || !Number.isInteger(pid) || pid <= 0) return 'unknown';
-      try {
-        const file = freezeFile(readFileSync(join(procRoot, String(pid), 'cgroup'), 'utf8'), cgroupRoot);
-        const value = file ? readFileSync(file, 'utf8').trim() : '';
-        return value === '1' ? 'frozen' : value === '0' ? 'thawed' : 'unknown';
-      } catch {
-        return 'unknown';
-      }
-    },
+    freezeState: containerName => containerFreezeState(admin, containerName, SANDBOX_LABEL, instanceId, procRoot, cgroupRoot),
     async close() {
       closed = true;
       await sweep();
     },
   };
+}
+
+/** Reads `cgroup.freeze` of a container, only when it carries `label` set to `instanceId`. */
+export async function containerFreezeState(
+  admin: (args: string[]) => Promise<PodmanResult>, containerName: string, label: string, instanceId: string, procRoot = '/proc', cgroupRoot = '/sys/fs/cgroup',
+): Promise<FreezeState> {
+  const inspected = await admin(['inspect', '--format', `{{.State.Pid}} {{index .Config.Labels "${label}"}}`, containerName]);
+  const [pidText, owner] = inspected.stdout.trim().split(/\s+/);
+  const pid = Number(pidText);
+  if (inspected.exitCode !== 0 || owner !== instanceId || !Number.isInteger(pid) || pid <= 0) return 'unknown';
+  try {
+    const file = freezeFile(readFileSync(join(procRoot, String(pid), 'cgroup'), 'utf8'), cgroupRoot);
+    const value = file ? readFileSync(file, 'utf8').trim() : '';
+    return value === '1' ? 'frozen' : value === '0' ? 'thawed' : 'unknown';
+  } catch {
+    return 'unknown';
+  }
 }
 
 /** The Podman sandbox when `MINO_SANDBOX_IMAGE` names an image; null keeps the Codex sandbox. The data folder defaults like `main.ts`. */
