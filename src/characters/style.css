@@ -16,10 +16,10 @@
 .ez-character p {
   font-size: 13px;
   line-height: 1.8;
-  color: #7b8770;
+  color: var(--ez-subtle-foreground);
 }
 .ez-character section {
-  border-top: 1px solid #e6ebdf;
+  border-top: 1px solid var(--ez-border);
   margin-top: 30px;
   padding-top: 10px;
 }
@@ -33,19 +33,19 @@
   display: block;
   font-size: 12px;
   margin: 18px 0;
-  color: #69775b;
+  color: var(--ez-muted-foreground);
 }
 .ez-character input,
 .ez-character select,
 .ez-character textarea {
   display: block;
   width: 100%;
-  border: 1px solid #dce4d2;
+  border: 1px solid var(--ez-border);
   border-radius: 9px;
   padding: 12px;
-  background: #fdfefa;
+  background: var(--ez-surface-subtle);
   margin-top: 8px;
-  color: #26301e;
+  color: var(--ez-foreground);
 }
 .ez-character textarea {
   min-height: 100px;
@@ -72,7 +72,7 @@
   gap: 12px;
 }
 .ez-character-memory {
-  border: 1px solid #e1e7d9;
+  border: 1px solid var(--ez-border);
   border-radius: 10px;
   padding: 15px;
   margin: 13px 0;
@@ -80,14 +80,14 @@
 .ez-character-delete dl > div {
   display: flex;
   justify-content: space-between;
-  border-bottom: 1px solid #edf0e7;
+  border-bottom: 1px solid var(--ez-border);
   padding: 8px 0;
   font-size: 12px;
 }
 .ez-character input:focus,
 .ez-character textarea:focus,
 .ez-character select:focus {
-  outline: 2px solid #9bbd7f;
+  outline: 2px solid var(--ez-accent);
 }
 @media (max-width: 700px) {
   .ez-character {
@@ -121,21 +121,21 @@
   gap: 6px;
   padding: 14px;
   text-align: left;
-  border: 1px solid #dce4d2;
+  border: 1px solid var(--ez-border);
   border-radius: 12px;
-  background: #fdfefa;
-  color: #26301e;
+  background: var(--ez-surface-subtle);
+  color: var(--ez-foreground);
 }
 .ez-character .ez-character-template:hover {
-  background: #f3f7ee;
+  background: var(--ez-surface-hover);
 }
 .ez-character .ez-character-template[aria-pressed="true"] {
-  border-color: #67a433;
-  box-shadow: 0 0 0 1px #67a433;
-  background: #f1f7ea;
+  border-color: var(--ez-accent);
+  box-shadow: 0 0 0 1px var(--ez-accent);
+  background: var(--ez-surface-hover);
 }
 .ez-character-template small {
   font-size: 12px;
   line-height: 1.5;
-  color: #69775b;
+  color: var(--ez-muted-foreground);
 }

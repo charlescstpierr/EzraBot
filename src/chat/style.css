@@ -4,8 +4,8 @@
   min-height: 0;
   flex-direction: column;
   width: 100%;
-  color: #171717;
-  background: #fff;
+  color: var(--ez-foreground);
+  background: var(--ez-surface);
 }
 .ez-chat button {
   cursor: pointer;
@@ -27,11 +27,11 @@
   margin: 14px 0;
 }
 .ez-chat-welcome p {
-  color: #666;
+  color: var(--ez-muted-foreground);
   line-height: 1.7;
 }
 .ez-chat-welcome small {
-  color: #777;
+  color: var(--ez-muted-foreground);
   font-size: 11px;
   letter-spacing: 1px;
 }
@@ -54,14 +54,14 @@
   gap: 14px;
   text-align: left;
   padding: 20px 15px;
-  border: 1px solid #e4e4e4;
+  border: 1px solid var(--ez-border);
   border-radius: 12px;
-  background: #fff;
+  background: var(--ez-surface);
   font: inherit;
   font-size: 13px;
 }
 .ez-chat-suggestions button:hover {
-  background: #f5f5f5;
+  background: var(--ez-surface-hover);
 }
 .ez-chat-suggestions .ez-chat-starter {
   display: grid;
@@ -71,7 +71,7 @@
   font-weight: 550;
 }
 .ez-chat-suggestions .ez-chat-starter small {
-  color: #777;
+  color: var(--ez-muted-foreground);
   font-size: 11px;
   letter-spacing: normal;
 }
@@ -83,7 +83,7 @@
   transition: background 0.25s;
 }
 .ez-chat-user {
-  background: #f6f6f6;
+  background: var(--ez-code-bg);
 }
 .ez-chat-author {
   display: flex;
@@ -93,7 +93,7 @@
 }
 .ez-chat-author time {
   margin-left: auto;
-  color: #777;
+  color: var(--ez-muted-foreground);
   font-size: 11px;
 }
 .ez-chat-message pre {
@@ -104,12 +104,12 @@
   line-height: 1.7;
 }
 .ez-chat-focused {
-  outline: 2px solid #333;
-  background: #eee;
+  outline: 2px solid var(--ez-primary);
+  background: var(--ez-surface-active);
 }
 .ez-chat-stamp {
   display: block;
-  color: #777;
+  color: var(--ez-muted-foreground);
   font-size: 11px;
 }
 .ez-chat-compose-area {
@@ -118,12 +118,12 @@
   margin: auto;
   padding: 12px 24px 16px;
   box-sizing: border-box;
-  background: #fff;
+  background: var(--ez-surface);
 }
 .ez-chat-composer {
   display: flex;
   align-items: flex-end;
-  border: 1px solid #ddd;
+  border: 1px solid var(--ez-border);
   border-radius: 18px;
   padding: 10px;
   gap: 10px;
@@ -144,14 +144,14 @@
 .ez-chat-composer button {
   border: 0;
   border-radius: 10px;
-  background: #f3f3f3;
+  background: var(--ez-surface-hover);
   min-width: 38px;
   min-height: 38px;
   font: inherit;
 }
 .ez-chat-composer button[type="submit"] {
-  background: #191919;
-  color: #fff;
+  background: var(--ez-primary);
+  color: var(--ez-primary-foreground);
   padding: 0 12px;
 }
 .ez-chat-composer button:disabled {
@@ -163,7 +163,7 @@
   align-items: center;
   gap: 8px;
   font-size: 11px;
-  color: #666;
+  color: var(--ez-muted-foreground);
   margin-top: 10px;
 }
 .ez-chat-attachment input {
@@ -174,7 +174,7 @@
   display: block;
   text-align: center;
   font-size: 10px;
-  color: #888;
+  color: var(--ez-subtle-foreground);
   margin-top: 9px;
 }
 .ez-chat-files {
@@ -186,7 +186,7 @@
   font-size: 12px;
 }
 .ez-chat-files li {
-  border: 1px solid #ddd;
+  border: 1px solid var(--ez-border);
   border-radius: 8px;
   padding: 6px 9px;
 }
@@ -196,14 +196,14 @@
   margin-left: 10px;
 }
 .ez-chat-error {
-  color: #8a2525;
+  color: var(--ez-danger);
   font-size: 13px;
 }
 .ez-chat-latest {
   display: block;
   margin: 0 auto 10px;
-  border: 1px solid #ddd;
-  background: #fff;
+  border: 1px solid var(--ez-border);
+  background: var(--ez-surface);
   border-radius: 20px;
   padding: 8px 16px;
 }
@@ -212,8 +212,8 @@
   bottom: 150px;
   left: 24px;
   right: 24px;
-  background: #fff;
-  border: 1px solid #ddd;
+  background: var(--ez-surface);
+  border: 1px solid var(--ez-border);
   border-radius: 14px;
   padding: 16px;
   box-shadow: 0 12px 30px #0002;
@@ -232,25 +232,25 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  border: 1px solid #ddd;
+  border: 1px solid var(--ez-border);
   border-radius: 9px;
   padding: 8px;
-  background: #fff;
+  background: var(--ez-surface);
 }
 .ez-chat-fan small {
   display: block;
-  color: #777;
+  color: var(--ez-muted-foreground);
 }
 .ez-chat-foreign {
-  border: 1px solid #ddd;
+  border: 1px solid var(--ez-border);
   border-radius: 10px;
   padding: 10px;
   margin: 8px 0;
   font-size: 12px;
 }
 .ez-chat-foreign button {
-  border: 1px solid #ddd;
-  background: #fff;
+  border: 1px solid var(--ez-border);
+  background: var(--ez-surface);
   padding: 6px 9px;
   margin-right: 8px;
   border-radius: 6px;
@@ -260,7 +260,7 @@
 }
 .ez-chat button:focus-visible,
 .ez-search button:focus-visible {
-  outline: 2px solid #111;
+  outline: 2px solid var(--ez-primary);
   outline-offset: 3px;
 }
 @media (max-width: 600px) {
@@ -297,7 +297,7 @@
 }
 .ez-chat .ez-chat-fan small {
   padding: 0;
-  color: #777;
+  color: var(--ez-muted-foreground);
 }
 
 .ez-chat .ez-chat-hero {
@@ -308,13 +308,13 @@
   font-weight: 530;
 }
 .ez-chat-welcome small {
-  color: #929b86;
+  color: var(--ez-subtle-foreground);
   font-size: 9px;
   letter-spacing: 1.6px;
 }
 .ez-chat-attachment {
   position: relative;
-  border: 1px solid #e0e6d7;
+  border: 1px solid var(--ez-border);
   border-radius: 18px;
   padding: 7px 12px;
   cursor: pointer;
@@ -329,7 +329,7 @@
   cursor: pointer;
 }
 .ez-chat-attachment:focus-within {
-  outline: 2px solid #809a67;
+  outline: 2px solid var(--ez-border-strong);
   outline-offset: 2px;
 }
 .ez-chat-composer button[type="submit"] {
@@ -344,29 +344,29 @@
   display: grid;
   gap: 4px;
   justify-items: start;
-  border: 1px solid #cfdcc0;
+  border: 1px solid var(--ez-border);
   border-radius: 12px;
-  background: #fbfdf7;
+  background: var(--ez-surface-subtle);
   padding: 10px 14px;
   margin: 0 4px 8px;
   font-size: 13px;
-  color: #26301e;
+  color: var(--ez-foreground);
 }
 .ez-chat-source p {
   margin: 0;
 }
 .ez-chat-source small {
-  color: #56634a;
+  color: var(--ez-muted-foreground);
 }
 .ez-chat-source button {
   font-size: 12px;
   text-decoration: underline;
-  color: #56634a;
+  color: var(--ez-muted-foreground);
 }
 
 .ez-chat-live .ez-chat-author small {
   margin-left: auto;
-  color: #777;
+  color: var(--ez-muted-foreground);
   font-size: 11px;
 }
 .ez-chat-live[aria-busy="true"] .ez-chat-author small {
@@ -380,7 +380,7 @@
 .ez-chat-dictation p {
   margin: 0 4px 6px;
   font-size: 12px;
-  color: #56634a;
+  color: var(--ez-muted-foreground);
 }
 .ez-chat-listening p:first-child::before {
   content: "";
@@ -389,7 +389,7 @@
   height: 8px;
   margin-right: 6px;
   border-radius: 50%;
-  background: #b3261e;
+  background: var(--ez-danger);
   animation: ez-chat-writing 1.2s ease-in-out infinite;
 }
 .ez-chat-interim {
@@ -397,11 +397,11 @@
 }
 .ez-chat-interim span {
   font-style: normal;
-  color: #777;
+  color: var(--ez-muted-foreground);
 }
 .ez-chat-listening + .ez-chat-composer .ez-chat-mic {
-  background: #b3261e;
-  color: #fff;
+  background: var(--ez-danger);
+  color: var(--ez-primary-foreground);
 }
 @media (prefers-reduced-motion: reduce) {
   .ez-chat-live[aria-busy="true"] .ez-chat-author small,
@@ -417,7 +417,7 @@
   justify-content: space-between;
   gap: 4px 12px;
   padding: 6px max(24px, calc((100% - 820px) / 2));
-  border-bottom: 1px solid #eef1ea;
+  border-bottom: 1px solid var(--ez-border);
   font-size: 12px;
 }
 .ez-threads nav {
@@ -443,25 +443,25 @@
   border-radius: 14px;
   background: none;
   padding: 4px 10px;
-  color: #56634a;
+  color: var(--ez-muted-foreground);
 }
 .ez-thread-tab[aria-pressed="true"] {
-  border-color: #cfdcc0;
-  background: #fbfdf7;
-  color: #171717;
+  border-color: var(--ez-border);
+  background: var(--ez-surface-subtle);
+  color: var(--ez-foreground);
   font-weight: 600;
 }
 .ez-thread-new {
-  border-color: #e0e6d7;
+  border-color: var(--ez-border);
 }
 .ez-thread-actions {
   display: flex;
   align-items: center;
   gap: 8px;
-  color: #777;
+  color: var(--ez-muted-foreground);
 }
 .ez-thread-actions input {
-  border: 1px solid #ddd;
+  border: 1px solid var(--ez-border);
   border-radius: 8px;
   padding: 3px 8px;
   width: 160px;
@@ -470,7 +470,7 @@
   border: 0;
   background: none;
   padding: 2px;
-  color: #56634a;
+  color: var(--ez-muted-foreground);
   text-decoration: underline;
 }
 .ez-threads button:disabled {
@@ -502,10 +502,10 @@
   align-items: center;
   gap: 8px;
   max-width: 280px;
-  border: 1px solid #ddd;
+  border: 1px solid var(--ez-border);
   border-radius: 10px;
   padding: 6px 8px;
-  background: #fff;
+  background: var(--ez-surface);
 }
 .ez-chat-rich li[aria-busy="true"] {
   opacity: 0.6;
@@ -528,7 +528,7 @@
   color: inherit;
 }
 .ez-chat-rich small {
-  color: #777;
+  color: var(--ez-muted-foreground);
   font-size: 11px;
 }
 .ez-chat-rich button {
@@ -538,8 +538,8 @@
 .ez-chat-badge {
   flex: none;
   border-radius: 6px;
-  background: #eef1ea;
-  color: #26301e;
+  background: var(--ez-surface-active);
+  color: var(--ez-foreground);
   padding: 3px 6px;
   font-size: 10px;
   font-weight: 700;

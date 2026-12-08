@@ -6,7 +6,7 @@
 .ez-bss-lead {
   font-size: 12px;
   line-height: 1.7;
-  color: #6f7a63;
+  color: var(--ez-muted-foreground);
   margin: 0 0 18px;
   max-width: 760px;
 }
@@ -24,14 +24,14 @@
   align-items: center;
   gap: 10px;
   padding: 0 14px;
-  border: 1px solid #dce4d2;
+  border: 1px solid var(--ez-border);
   border-radius: 9px;
-  background: #fdfefa;
-  color: #8a967d;
+  background: var(--ez-surface-subtle);
+  color: var(--ez-subtle-foreground);
 }
 .ez-bss-open label:focus-within {
-  border-color: #252922;
-  box-shadow: inset 0 0 0 1px #252922;
+  border-color: var(--ez-primary);
+  box-shadow: inset 0 0 0 1px var(--ez-foreground);
 }
 .ez-bss-open input {
   flex: 1;
@@ -39,7 +39,7 @@
   min-height: 40px;
   border: 0;
   background: none;
-  color: #26301e;
+  color: var(--ez-foreground);
   font-size: 13px;
 }
 .ez-bss-layout {
@@ -61,16 +61,16 @@
   gap: 5px;
   text-align: left;
   padding: 12px 14px;
-  border: 1px solid #dfe4d7;
+  border: 1px solid var(--ez-border);
   border-radius: 11px;
-  background: #fff;
+  background: var(--ez-surface);
 }
 .ez-bss-list button:hover {
-  background: #f5f8f0;
+  background: var(--ez-surface-hover);
 }
 .ez-bss-list button.selected {
-  border-color: #252922;
-  box-shadow: inset 0 0 0 1px #252922;
+  border-color: var(--ez-primary);
+  box-shadow: inset 0 0 0 1px var(--ez-foreground);
 }
 .ez-bss-row {
   display: flex;
@@ -81,7 +81,7 @@
 }
 .ez-bss-url {
   font-size: 11px;
-  color: #6f7a63;
+  color: var(--ez-muted-foreground);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -89,11 +89,11 @@
 }
 .ez-bss-meta {
   font-size: 10px;
-  color: #a0a990;
+  color: var(--ez-subtle-foreground);
 }
 .ez-bss-empty {
   font-size: 13px;
-  color: #8a967d;
+  color: var(--ez-subtle-foreground);
   padding: 18px 0;
 }
 .ez-bss-badge {
@@ -102,28 +102,28 @@
   font-size: 10px;
   font-weight: 550;
   white-space: nowrap;
-  background: #f1f4ec;
-  color: #83936f;
+  background: var(--ez-surface-hover);
+  color: var(--ez-subtle-foreground);
 }
 .ez-bss-badge.observing {
-  background: #edf7e5;
-  color: #4f7434;
+  background: var(--ez-accent-surface);
+  color: var(--ez-accent-foreground);
 }
 .ez-bss-badge.pausing_agent {
-  background: #fff7e8;
-  color: #7a5a22;
+  background: var(--ez-warning-surface);
+  color: var(--ez-warning-foreground);
 }
 .ez-bss-badge.control {
-  background: #252922;
-  color: #f5f8f0;
+  background: var(--ez-primary);
+  color: var(--ez-primary-foreground);
 }
 .ez-bss-badge.paused {
-  background: #eef1f7;
-  color: #55627d;
+  background: var(--ez-surface-active);
+  color: var(--ez-muted-foreground);
 }
 .ez-bss-badge.closed {
-  background: #f4f4f2;
-  color: #8a8a83;
+  background: var(--ez-surface-hover);
+  color: var(--ez-subtle-foreground);
 }
 .ez-bss-stage {
   display: grid;
@@ -138,24 +138,24 @@
   margin: 0;
   padding: 10px 12px;
   border-radius: 9px;
-  background: #fff7e8;
-  border: 1px solid #f0dfbd;
-  color: #7a5a22;
+  background: var(--ez-warning-surface);
+  border: 1px solid var(--ez-border);
+  color: var(--ez-warning-foreground);
   font-size: 12px;
   font-weight: 550;
 }
 .ez-bss-lock.control {
-  background: #252922;
-  border-color: #252922;
-  color: #f5f8f0;
+  background: var(--ez-primary);
+  border-color: var(--ez-primary);
+  color: var(--ez-primary-foreground);
 }
 .ez-bss-screen {
   position: relative;
   margin: 0;
   aspect-ratio: 16 / 10;
-  border: 1px solid #e3e8db;
+  border: 1px solid var(--ez-border);
   border-radius: 12px;
-  background: #f7f9f4;
+  background: var(--ez-surface-subtle);
   overflow: hidden;
   display: grid;
   place-items: center;
@@ -169,11 +169,11 @@
   user-select: none;
 }
 .ez-bss-screen.control {
-  border-color: #252922;
-  box-shadow: 0 0 0 2px #252922;
+  border-color: var(--ez-primary);
+  box-shadow: 0 0 0 2px var(--ez-foreground);
 }
 .ez-bss-screen.control:focus-visible {
-  outline: 2px solid #4f7434;
+  outline: 2px solid var(--ez-accent);
   outline-offset: 3px;
 }
 .ez-bss-screen.control img {
@@ -181,7 +181,7 @@
 }
 .ez-bss-screen figcaption {
   font-size: 13px;
-  color: #8a967d;
+  color: var(--ez-subtle-foreground);
 }
 .ez-bss-status {
   display: flex;
@@ -189,7 +189,7 @@
   align-items: center;
   gap: 6px 14px;
   font-size: 12px;
-  color: #4b5442;
+  color: var(--ez-muted-foreground);
 }
 .ez-bss-status .ez-bss-url {
   max-width: 100%;
@@ -209,11 +209,11 @@
   padding: 8px 14px;
 }
 .ez-bss-actions .danger {
-  color: #a34a32;
+  color: var(--ez-danger);
 }
 .ez-bss-actions .danger:hover {
-  background: #fbf1ed;
-  border-color: #efd2c8;
+  background: var(--ez-danger-surface);
+  border-color: var(--ez-danger-surface);
 }
 .ez-bss-approval {
   display: flex;
@@ -222,10 +222,10 @@
   justify-content: space-between;
   gap: 10px 16px;
   padding: 12px 14px;
-  border: 1px solid #f0dfbd;
+  border: 1px solid var(--ez-border);
   border-radius: 11px;
-  background: #fff7e8;
-  color: #5e4518;
+  background: var(--ez-warning-surface);
+  color: var(--ez-warning-foreground);
   font-size: 12px;
 }
 .ez-bss-approval p {
@@ -236,7 +236,7 @@
 .ez-bss-error {
   margin: 0;
   font-size: 12px;
-  color: #a34a32;
+  color: var(--ez-danger);
 }
 @media (max-width: 720px) {
   .ez-bss-layout {

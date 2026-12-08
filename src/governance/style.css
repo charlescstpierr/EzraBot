@@ -31,21 +31,21 @@
 }
 .ez-gov-tabs .outline.selected,
 .ez-gov-tabs .outline.selected:hover {
-  background: #252922;
-  border-color: #252922;
-  color: #fff;
+  background: var(--ez-primary);
+  border-color: var(--ez-primary);
+  color: var(--ez-primary-foreground);
 }
 .ez-gov-lead,
 .ez-gov-hint,
 .ez-gov-count {
   font-size: 12px;
   line-height: 1.7;
-  color: #6f7a63;
+  color: var(--ez-muted-foreground);
   max-width: 760px;
 }
 .ez-gov-empty {
   font-size: 13px;
-  color: #8a967d;
+  color: var(--ez-subtle-foreground);
   padding: 18px 0;
 }
 .ez-gov-form fieldset,
@@ -64,17 +64,17 @@
   flex-direction: column;
   gap: 6px;
   font-size: 11px;
-  color: #69775b;
+  color: var(--ez-muted-foreground);
   min-width: 170px;
   flex: 1 1 170px;
 }
 .ez-gov input,
 .ez-gov select {
-  border: 1px solid #dce4d2;
+  border: 1px solid var(--ez-border);
   border-radius: 9px;
   padding: 11px 12px;
-  background: #fdfefa;
-  color: #26301e;
+  background: var(--ez-surface-subtle);
+  color: var(--ez-foreground);
   font-size: 13px;
 }
 .ez-gov button:disabled {
@@ -99,14 +99,14 @@
   font-weight: 550;
   font-size: 10px;
   letter-spacing: 0.6px;
-  color: #8a967d;
+  color: var(--ez-subtle-foreground);
   text-transform: uppercase;
   padding: 10px 10px 8px 0;
-  border-bottom: 1px solid #e3e8db;
+  border-bottom: 1px solid var(--ez-border);
 }
 .ez-gov-table td {
   padding: 12px 10px 12px 0;
-  border-bottom: 1px solid #eef1e8;
+  border-bottom: 1px solid var(--ez-border);
   vertical-align: top;
 }
 .ez-gov-table code {
@@ -118,18 +118,18 @@
   gap: 6px;
 }
 .ez-gov-reason {
-  color: #5f6857;
+  color: var(--ez-muted-foreground);
   min-width: 220px;
 }
 .ez-gov-decision.refused_manual,
 .ez-gov-decision.blocked_policy {
-  background: #fff3e5;
-  color: #a67b44;
+  background: var(--ez-warning-surface);
+  color: var(--ez-warning-foreground);
 }
 .ez-gov-decision.approved_rule,
 .ez-gov-decision.approved_manual {
-  background: #edf7e5;
-  color: #658848;
+  background: var(--ez-accent-surface);
+  color: var(--ez-accent-foreground);
 }
 .ez-gov-grid {
   display: grid;
@@ -138,10 +138,10 @@
   margin-top: 14px;
 }
 .ez-gov-card {
-  border: 1px solid #dfe7d5;
+  border: 1px solid var(--ez-border);
   border-radius: 14px;
   padding: 18px;
-  background: #fafcf7;
+  background: var(--ez-surface-subtle);
   min-width: 0;
 }
 .ez-gov-field {
@@ -165,16 +165,16 @@
 .ez-gov-bar {
   height: 8px;
   border-radius: 999px;
-  background: #e8ede0;
+  background: var(--ez-surface-active);
   overflow: hidden;
 }
 .ez-gov-bar span {
   display: block;
   height: 100%;
-  background: #8cbf63;
+  background: var(--ez-accent);
 }
 .ez-gov-bar.full span {
-  background: #d99a52;
+  background: var(--ez-warning);
 }
 .ez-gov-costs,
 .ez-gov-total {
@@ -190,8 +190,8 @@
   margin-top: 14px;
 }
 .ez-gov-unknown {
-  background: #fff3e5;
-  color: #8a4a1f;
+  background: var(--ez-warning-surface);
+  color: var(--ez-warning-foreground);
   font-size: 11px;
 }
 .ez-gov-list {
@@ -205,7 +205,7 @@
   align-items: flex-start;
   gap: 10px;
   padding: 9px 0;
-  border-bottom: 1px solid #eef1e8;
+  border-bottom: 1px solid var(--ez-border);
   font-size: 12px;
 }
 .ez-gov-list li > span:first-child {
@@ -218,7 +218,7 @@
 .ez-gov-list small {
   flex-basis: 100%;
   font-size: 10px;
-  color: #8a967d;
+  color: var(--ez-subtle-foreground);
   overflow-wrap: anywhere;
 }
 .ez-gov-dl {
@@ -229,7 +229,7 @@
 }
 .ez-gov-dl dt {
   font-size: 10px;
-  color: #8a967d;
+  color: var(--ez-subtle-foreground);
 }
 .ez-gov-dl dd {
   margin: 2px 0 0;
@@ -249,7 +249,7 @@
   gap: 10px;
 }
 .ez-gov-whatif > li {
-  border: 1px solid #dce4d2;
+  border: 1px solid var(--ez-border);
   border-radius: 12px;
   padding: 12px 14px;
   display: flex;
@@ -258,7 +258,7 @@
   justify-content: space-between;
   gap: 10px;
   font-size: 13px;
-  color: #26301e;
+  color: var(--ez-foreground);
 }
 .ez-gov-whatif dl {
   flex: 1 1 100%;
@@ -268,7 +268,7 @@
 }
 .ez-gov-whatif dt {
   font-size: 11px;
-  color: #69775b;
+  color: var(--ez-muted-foreground);
 }
 .ez-gov-whatif dd {
   margin: 0;

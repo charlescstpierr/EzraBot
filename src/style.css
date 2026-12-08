@@ -1,3 +1,66 @@
+/* Fallbacks for the --ez-* tokens before the theme script runs. src/theme/scheme.ts is the source, and tests/theme-contrast-model.spec.ts fails when they drift. */
+:root {
+  --ez-background: #ffffff;
+  --ez-foreground: #20211f;
+  --ez-surface: #ffffff;
+  --ez-surface-subtle: #fafcf7;
+  --ez-surface-hover: #f0f2ec;
+  --ez-surface-active: #edf1e7;
+  --ez-sidebar: #fafbf8;
+  --ez-sidebar-border: #eaece6;
+  --ez-border: #dfe4d7;
+  --ez-border-strong: #8a967d;
+  --ez-muted-foreground: #5f6857;
+  --ez-subtle-foreground: #666f5e;
+  --ez-primary: #232520;
+  --ez-primary-foreground: #ffffff;
+  --ez-accent: #5a932a;
+  --ez-accent-surface: #edf7e5;
+  --ez-accent-foreground: #3f5f28;
+  --ez-ring: #5a932a;
+  --ez-danger: #b3261e;
+  --ez-danger-surface: #fbf1ed;
+  --ez-danger-foreground: #8a2525;
+  --ez-warning: #b26a1f;
+  --ez-warning-surface: #fff3e5;
+  --ez-warning-foreground: #7a4a1c;
+  --ez-success: #4f8a2a;
+  --ez-success-surface: #edf7e5;
+  --ez-success-foreground: #335444;
+  --ez-code-bg: #f6f6f6;
+  --ez-scrim: #00000055;
+}
+:root[data-theme="dark"] {
+  --ez-background: #121412;
+  --ez-foreground: #eef1ec;
+  --ez-surface: #1c201c;
+  --ez-surface-subtle: #171a17;
+  --ez-surface-hover: #252a24;
+  --ez-surface-active: #2a3324;
+  --ez-sidebar: #171a17;
+  --ez-sidebar-border: #262b25;
+  --ez-border: #30362e;
+  --ez-border-strong: #6b7765;
+  --ez-muted-foreground: #a3ad9e;
+  --ez-subtle-foreground: #939f8d;
+  --ez-primary: #e6ebe1;
+  --ez-primary-foreground: #161915;
+  --ez-accent: #8ad14b;
+  --ez-accent-surface: #1f2b17;
+  --ez-accent-foreground: #b5e28e;
+  --ez-ring: #8ad14b;
+  --ez-danger: #f28b7d;
+  --ez-danger-surface: #33201c;
+  --ez-danger-foreground: #f7b9ae;
+  --ez-warning: #e3a45a;
+  --ez-warning-surface: #2f2416;
+  --ez-warning-foreground: #f1c891;
+  --ez-success: #86c95a;
+  --ez-success-surface: #1c2a18;
+  --ez-success-foreground: #b2dd93;
+  --ez-code-bg: #1e221e;
+  --ez-scrim: #000000a0;
+}
 :root {
   font-family:
     Inter,
@@ -5,8 +68,8 @@
     BlinkMacSystemFont,
     "Segoe UI",
     sans-serif;
-  color: #20211f;
-  background: #fff;
+  color: var(--ez-foreground);
+  background: var(--ez-background);
   font-synthesis: none;
   font-weight: 400;
   font-size: 14px;
@@ -52,7 +115,7 @@ a {
 }
 button:focus-visible,
 a:focus-visible {
-  outline: 2px solid #67a433;
+  outline: 2px solid var(--ez-ring);
   outline-offset: 4px;
 }
 input:focus,
@@ -74,8 +137,8 @@ svg {
 .sidebar {
   width: 270px;
   flex: none;
-  background: #fafbf8;
-  border-right: 1px solid #eaece6;
+  background: var(--ez-sidebar);
+  border-right: 1px solid var(--ez-sidebar-border);
   padding: 31px 18px 0;
   display: flex;
   flex-direction: column;
@@ -110,34 +173,34 @@ svg {
   font-size: 8px;
   letter-spacing: 1.3px;
   font-weight: 600;
-  border: 1px solid #dce0d5;
+  border: 1px solid var(--ez-border);
   border-radius: 4px;
   padding: 4px;
   margin-left: auto;
-  color: #7c8475;
+  color: var(--ez-subtle-foreground);
 }
 .new-chat {
   display: flex;
   align-items: center;
   gap: 11px;
-  border: 1px solid #d9dfd3;
+  border: 1px solid var(--ez-border);
   border-radius: 9px;
   padding: 13px 12px;
-  background: white;
+  background: var(--ez-surface);
   font-size: 13px;
   font-weight: 550;
   box-shadow: 0 2px 3px #00000003;
 }
 .new-chat > svg:last-child {
   margin-left: auto;
-  color: #979c90;
+  color: var(--ez-subtle-foreground);
 }
 .search {
   display: flex;
   align-items: center;
   gap: 8px;
   margin: 23px 10px 15px;
-  color: #a1a49c;
+  color: var(--ez-subtle-foreground);
 }
 .search input {
   width: 100%;
@@ -148,7 +211,7 @@ svg {
 }
 .search kbd {
   font-size: 14px;
-  color: #9ca293;
+  color: var(--ez-subtle-foreground);
 }
 .nav-item {
   display: flex;
@@ -157,7 +220,7 @@ svg {
   padding: 13px 14px;
   align-items: center;
   font-size: 13px;
-  color: #72796b;
+  color: var(--ez-muted-foreground);
   margin: 3px 0;
   border-radius: 8px;
 }
@@ -168,25 +231,25 @@ svg {
   }
 }
 .nav-item.selected {
-  color: #2c3821;
-  background: #edf1e7;
+  color: var(--ez-foreground);
+  background: var(--ez-surface-active);
   font-weight: 600;
 }
 .nav-item:hover,
 .thread:hover {
-  background: #f0f2ec;
+  background: var(--ez-surface-hover);
 }
 .count {
   margin-left: auto;
   font-size: 10px;
   padding: 2px 5px;
-  background: #e3e9dc;
+  background: var(--ez-surface-active);
   border-radius: 4px;
 }
 .section-label {
   font-size: 9px;
   letter-spacing: 1.5px;
-  color: #9a9f92;
+  color: var(--ez-subtle-foreground);
   margin: 34px 14px 14px;
   display: flex;
   justify-content: space-between;
@@ -206,7 +269,7 @@ svg {
   margin: 4px 0;
 }
 .thread.current {
-  background: #eef2e8;
+  background: var(--ez-surface-active);
 }
 .thread > span:nth-child(2) {
   min-width: 0;
@@ -220,7 +283,7 @@ svg {
 }
 .thread small {
   font-size: 10px;
-  color: #9a9e93;
+  color: var(--ez-subtle-foreground);
   display: block;
   white-space: nowrap;
   text-overflow: ellipsis;
@@ -231,7 +294,7 @@ svg {
   height: 5px;
   width: 5px;
   border-radius: 100%;
-  background: #84b95b;
+  background: var(--ez-accent);
   margin-right: 6px;
 }
 /* Nav and conversations scroll together on short screens. The search box stays outside: its results overflow the sidebar. */
@@ -250,15 +313,15 @@ svg {
   align-items: center;
   width: 100%;
   padding: 14px 8px;
-  border-top: 1px solid #e7eae1;
-  border-bottom: 1px solid #e7eae1;
+  border-top: 1px solid var(--ez-border);
+  border-bottom: 1px solid var(--ez-border);
   text-align: left;
 }
 .computer-icon {
   width: 34px;
   height: 34px;
-  background: white;
-  border: 1px solid #e6e9e0;
+  background: var(--ez-surface);
+  border: 1px solid var(--ez-border);
   border-radius: 8px;
   display: grid;
   place-items: center;
@@ -270,7 +333,7 @@ svg {
 }
 .computer small {
   font-size: 9px;
-  color: #8c9483;
+  color: var(--ez-subtle-foreground);
   display: flex;
   align-items: center;
   gap: 5px;
@@ -278,17 +341,17 @@ svg {
 }
 .computer > svg:last-child {
   margin-left: auto;
-  color: #969d8e;
+  color: var(--ez-subtle-foreground);
 }
 .dot {
   width: 5px;
   height: 5px;
-  background: #89b66d;
+  background: var(--ez-accent);
   display: inline-block;
   border-radius: 50%;
 }
 .dot.muted {
-  background: #a9a9a9;
+  background: var(--ez-subtle-foreground);
 }
 .settings {
   display: flex;
@@ -297,7 +360,7 @@ svg {
   gap: 12px;
   padding: 19px 12px 2px;
   font-size: 11px;
-  color: #858d7b;
+  color: var(--ez-subtle-foreground);
 }
 .settings span {
   margin-left: auto;
@@ -312,7 +375,7 @@ svg {
   flex: none;
 }
 .icon:hover {
-  background: #f4f5f1;
+  background: var(--ez-surface-hover);
 }
 main {
   flex: 1;
@@ -327,7 +390,7 @@ main > header {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  border-bottom: 1px solid #f0f1ed;
+  border-bottom: 1px solid var(--ez-border);
   flex: none;
 }
 .header-left,
@@ -348,12 +411,12 @@ main > header {
   font-size: 14px;
 }
 .bot-title > svg {
-  color: #8c9286;
+  color: var(--ez-subtle-foreground);
   margin-left: 2px;
 }
 .private {
   font-size: 10px;
-  color: #969b8e;
+  color: var(--ez-subtle-foreground);
   display: flex;
   align-items: center;
   gap: 7px;
@@ -363,10 +426,10 @@ main > header {
   width: 5px;
   height: 5px;
   border-radius: 50%;
-  background: #89977c;
+  background: var(--ez-subtle-foreground);
 }
 .header-right .icon {
-  color: #72786c;
+  color: var(--ez-muted-foreground);
 }
 .menu {
   display: none;
@@ -391,7 +454,7 @@ main > header {
 .eyebrow {
   font-size: 9px;
   letter-spacing: 2px;
-  color: #959c8c;
+  color: var(--ez-subtle-foreground);
   font-weight: 600;
   display: flex;
   align-items: center;
@@ -399,7 +462,7 @@ main > header {
 }
 .tiny-spark {
   font-size: 15px;
-  color: #8b9e74;
+  color: var(--ez-subtle-foreground);
 }
 .hero-mascot {
   margin: 28px 0 15px;
@@ -431,7 +494,7 @@ main > header {
 .welcome > p {
   font-size: 14px;
   line-height: 1.9;
-  color: #94988e;
+  color: var(--ez-subtle-foreground);
   margin: 0;
 }
 .suggestions {
@@ -447,20 +510,20 @@ main > header {
   align-items: flex-start;
   gap: 12px;
   flex-wrap: wrap;
-  border: 1px solid #e6e9df;
+  border: 1px solid var(--ez-border);
   border-radius: 12px;
   text-align: left;
-  background: #fdfefa;
+  background: var(--ez-surface-subtle);
   transition:
     background 0.2s,
     border-color 0.2s;
 }
 .suggestions button:hover {
-  background: #f2f7eb;
-  border-color: #b7cf9d;
+  background: var(--ez-surface-hover);
+  border-color: var(--ez-border);
 }
 .suggestions button > svg:first-child {
-  color: #9ca78d;
+  color: var(--ez-subtle-foreground);
 }
 .suggestions span {
   font-size: 11px;
@@ -470,13 +533,13 @@ main > header {
 }
 .suggestions svg:last-child {
   margin-left: auto;
-  color: #b6bdaa;
+  color: var(--ez-subtle-foreground);
   transform: rotate(45deg);
   width: 12px;
   height: 12px;
 }
 .welcome-note {
-  color: #a5ab9b;
+  color: var(--ez-subtle-foreground);
   font-size: 9px;
   margin-top: 29px;
   display: flex;
@@ -486,7 +549,7 @@ main > header {
 .welcome-note > span {
   width: 4px;
   height: 4px;
-  background: #bac9a5;
+  background: var(--ez-border-strong);
   border-radius: 100%;
 }
 .composer-area {
@@ -496,7 +559,7 @@ main > header {
   flex: none;
 }
 .composer {
-  border: 1px solid #e2e6db;
+  border: 1px solid var(--ez-border);
   box-shadow: 0 3px 18px #2a381207;
   border-radius: 20px;
   display: flex;
@@ -504,7 +567,7 @@ main > header {
   gap: 10px;
   padding: 10px 10px 10px 15px;
   min-height: 61px;
-  background: #fff;
+  background: var(--ez-surface);
 }
 .composer textarea {
   border: 0;
@@ -518,40 +581,44 @@ main > header {
   font-size: 13px;
 }
 .composer textarea::placeholder {
-  color: #a5aa9d;
+  color: var(--ez-subtle-foreground);
 }
 .mention {
   font-size: 23px;
-  color: #9da58f;
+  color: var(--ez-subtle-foreground);
   padding: 2px;
 }
 .send {
   width: 37px;
   height: 37px;
   border-radius: 50%;
-  background: #eff2e9;
-  color: #8d997e;
+  background: var(--ez-surface-active);
+  color: var(--ez-subtle-foreground);
   display: grid;
   place-items: center;
   flex: none;
 }
 .composer.filled {
-  background: #242722;
-  color: white;
-  border-color: #242722;
+  background: var(--ez-primary);
+  color: var(--ez-primary-foreground);
+  border-color: var(--ez-primary);
 }
 .filled .send {
-  background: white;
-  color: #222;
+  background: var(--ez-surface);
+  color: var(--ez-foreground);
 }
 .filled .mention {
-  color: #d4dbcd;
+  color: color-mix(
+    in srgb,
+    var(--ez-primary-foreground) 80%,
+    var(--ez-primary)
+  );
 }
 .composer-note {
   display: flex;
   justify-content: space-between;
   font-size: 9px;
-  color: #aaafa0;
+  color: var(--ez-subtle-foreground);
   padding: 12px 7px 10px;
 }
 .latest {
@@ -559,10 +626,10 @@ main > header {
   bottom: 110px;
   left: 50%;
   transform: translateX(-50%);
-  border: 1px solid #e6e8e0;
+  border: 1px solid var(--ez-border);
   border-radius: 20px;
   padding: 9px 13px;
-  background: white;
+  background: var(--ez-surface);
   display: flex;
   gap: 7px;
   font-size: 11px;
@@ -575,13 +642,13 @@ footer {
   align-items: center;
   justify-content: center;
   gap: 10px;
-  color: #b1b7a7;
+  color: var(--ez-subtle-foreground);
   font-size: 8px;
   flex: none;
 }
 .brand-tiny {
   font-weight: 650;
-  color: #a0a894;
+  color: var(--ez-subtle-foreground);
   font-size: 10px;
   letter-spacing: -0.3px;
 }
@@ -589,7 +656,7 @@ footer {
   position: absolute;
   right: 35px;
   font-size: 17px;
-  color: #a3b391;
+  color: var(--ez-subtle-foreground);
 }
 .messages {
   max-width: 770px;
@@ -599,7 +666,7 @@ footer {
 .date-divider {
   text-align: center;
   font-size: 10px;
-  color: #b1b6a9;
+  color: var(--ez-subtle-foreground);
   margin: 0 0 35px;
 }
 .message {
@@ -611,7 +678,7 @@ footer {
 .message.user {
   margin-left: auto;
   max-width: 85%;
-  background: #f4f5f1;
+  background: var(--ez-surface-hover);
   border-radius: 19px 19px 5px 19px;
   padding: 11px 18px;
   width: fit-content;
@@ -631,7 +698,7 @@ footer {
 }
 .author time {
   font-size: 9px;
-  color: #a8ad9f;
+  color: var(--ez-subtle-foreground);
 }
 .markdown {
   overflow-wrap: anywhere;
@@ -647,12 +714,12 @@ pre {
   overflow: auto;
   max-height: 300px;
   font-size: 12px;
-  background: #f5f6f2;
+  background: var(--ez-surface-hover);
   padding: 12px;
   border-radius: 8px;
 }
 .markdown a {
-  color: #557b33;
+  color: var(--ez-accent-foreground);
   text-decoration: underline;
 }
 .markdown table {
@@ -662,22 +729,22 @@ pre {
 }
 .markdown td,
 .markdown th {
-  border: 1px solid #ddd;
+  border: 1px solid var(--ez-border);
   padding: 8px;
 }
 .markdown img {
   max-width: 100%;
 }
 .mission-card {
-  border: 1px solid #dfe7d5;
+  border: 1px solid var(--ez-border);
   border-radius: 14px;
   padding: 20px;
   margin-top: 20px;
-  background: #fafcf7;
+  background: var(--ez-surface-subtle);
 }
 .card-label {
   font-size: 9px;
-  color: #8a967d;
+  color: var(--ez-subtle-foreground);
   letter-spacing: 1.4px;
   display: flex;
   align-items: center;
@@ -690,7 +757,7 @@ pre {
 }
 .mission-card p {
   font-size: 12px;
-  color: #87917d;
+  color: var(--ez-subtle-foreground);
 }
 .black,
 .outline {
@@ -705,22 +772,22 @@ pre {
   font-weight: 550;
 }
 .black {
-  background: #252922;
-  color: #fff;
+  background: var(--ez-primary);
+  color: var(--ez-primary-foreground);
 }
 .black:hover {
-  background: #424a38;
+  background: color-mix(in srgb, var(--ez-primary) 85%, var(--ez-background));
 }
 .outline {
-  border: 1px solid #dfe4d7;
-  background: white;
+  border: 1px solid var(--ez-border);
+  background: var(--ez-surface);
 }
 .outline:hover {
-  background: #f5f8f0;
+  background: var(--ez-surface-hover);
 }
 .document-row {
   width: 100%;
-  border: 1px solid #dfe4d6;
+  border: 1px solid var(--ez-border);
   border-radius: 10px;
   padding: 16px;
   display: flex;
@@ -734,7 +801,7 @@ pre {
   font-size: 12px;
 }
 .document-row small {
-  color: #99a08e;
+  color: var(--ez-subtle-foreground);
   font-size: 10px;
   margin-top: 4px;
 }
@@ -746,7 +813,7 @@ pre {
   align-items: center;
   gap: 9px;
   font-size: 12px;
-  color: #8a957e;
+  color: var(--ez-subtle-foreground);
 }
 .working button {
   margin-left: auto;
@@ -756,7 +823,7 @@ pre {
   font-size: 11px;
 }
 .pulse {
-  background: #8bd746;
+  background: var(--ez-accent);
   width: 7px;
   height: 7px;
   border-radius: 50%;
@@ -765,9 +832,9 @@ pre {
 .error {
   margin: 12px 24px 0;
   padding: 9px 14px;
-  background: #fff6ef;
-  color: #9c5528;
-  border: 1px solid #eed6be;
+  background: var(--ez-warning-surface);
+  color: var(--ez-warning-foreground);
+  border: 1px solid var(--ez-border);
   border-radius: 8px;
   font-size: 12px;
   display: flex;
@@ -794,7 +861,7 @@ pre {
 }
 .page-heading p {
   font-size: 13px;
-  color: #939c88;
+  color: var(--ez-subtle-foreground);
   line-height: 1.7;
 }
 .project-grid {
@@ -803,7 +870,7 @@ pre {
   gap: 18px;
 }
 .project-card {
-  border: 1px solid #e3e8db;
+  border: 1px solid var(--ez-border);
   border-radius: 15px;
   padding: 24px;
   display: flex;
@@ -812,7 +879,7 @@ pre {
   gap: 13px;
 }
 .project-card > svg {
-  color: #9cae89;
+  color: var(--ez-subtle-foreground);
 }
 .project-card h3 {
   margin: 0;
@@ -821,16 +888,16 @@ pre {
 }
 .project-card code {
   font-size: 10px;
-  color: #9ba38e;
+  color: var(--ez-subtle-foreground);
   overflow-wrap: anywhere;
 }
 .project-card small {
   font-size: 10px;
-  color: #8e9981;
+  color: var(--ez-subtle-foreground);
 }
 .project-card button {
   font-size: 11px;
-  border-top: 1px solid #e9eddf;
+  border-top: 1px solid var(--ez-border);
   width: 100%;
   padding: 17px 0 0;
   display: flex;
@@ -843,13 +910,13 @@ pre {
   justify-content: center;
   min-height: 350px;
   flex-direction: column;
-  color: #99a48d;
+  color: var(--ez-subtle-foreground);
   text-align: center;
 }
 .empty h3 {
   font-size: 17px;
   font-weight: 500;
-  color: #56624b;
+  color: var(--ez-muted-foreground);
   margin: 23px 0 5px;
 }
 .empty p {
@@ -862,14 +929,14 @@ pre {
   gap: 18px;
   text-align: left;
   align-items: center;
-  border-bottom: 1px solid #e7ebdf;
+  border-bottom: 1px solid var(--ez-border);
   padding: 24px 0;
 }
 .row-symbol {
-  background: #f3f6ed;
+  background: var(--ez-surface-hover);
   padding: 12px;
   border-radius: 10px;
-  color: #8c9e79;
+  color: var(--ez-subtle-foreground);
 }
 .list-row > span:nth-child(2) {
   flex: 1;
@@ -881,29 +948,29 @@ pre {
 }
 .list-row small {
   font-size: 10px;
-  color: #a0a990;
+  color: var(--ez-subtle-foreground);
   display: block;
   margin-top: 7px;
 }
 .badge {
   padding: 5px 8px;
-  background: #f1f4ec;
+  background: var(--ez-surface-hover);
   border-radius: 6px;
   font-size: 9px;
-  color: #83936f;
+  color: var(--ez-subtle-foreground);
   white-space: nowrap;
 }
 .badge.running {
-  background: #edf7e5;
-  color: #658848;
+  background: var(--ez-accent-surface);
+  color: var(--ez-accent-foreground);
 }
 .badge.failed,
 .badge.interrupted {
-  background: #fff3e5;
-  color: #a67b44;
+  background: var(--ez-warning-surface);
+  color: var(--ez-warning-foreground);
 }
 .publication {
-  border: 1px solid #e3e8db;
+  border: 1px solid var(--ez-border);
   border-radius: 14px;
   padding: 25px;
   margin-bottom: 20px;
@@ -921,8 +988,8 @@ pre {
   left: 0;
   max-width: 100%;
   width: 330px;
-  background: white;
-  border: 1px solid #dfe7d5;
+  background: var(--ez-surface);
+  border: 1px solid var(--ez-border);
   box-shadow: 0 8px 40px #1d34181a;
   border-radius: 22px;
   padding: 15px;
@@ -948,13 +1015,13 @@ pre {
 }
 .bot-fan small {
   font-size: 9px;
-  color: #a1ad96;
+  color: var(--ez-subtle-foreground);
   padding: 13px 0 5px;
 }
 .modal-backdrop {
   position: fixed;
   inset: 0;
-  background: #202b1c38;
+  background: var(--ez-scrim);
   backdrop-filter: blur(5px);
   z-index: 30;
   display: flex;
@@ -967,8 +1034,8 @@ pre {
   max-width: 100%;
   max-height: 90dvh;
   overflow: auto;
-  background: white;
-  border: 1px solid #e6eade;
+  background: var(--ez-surface);
+  border: 1px solid var(--ez-border);
   box-shadow: 0 15px 100px #15250c22;
   border-radius: 23px;
   padding: 36px;
@@ -993,13 +1060,13 @@ pre {
 }
 .modal > p,
 .modal form > p {
-  color: #8c9680;
+  color: var(--ez-subtle-foreground);
   font-size: 12px;
   line-height: 1.8;
 }
 .modal small {
   font-size: 10px;
-  color: #98a28d;
+  color: var(--ez-subtle-foreground);
   display: block;
   line-height: 1.8;
   overflow-wrap: anywhere;
@@ -1015,24 +1082,24 @@ pre {
   font-size: 11px;
   font-weight: 550;
   margin: 20px 0;
-  color: #68745a;
+  color: var(--ez-muted-foreground);
 }
 .modal input,
 .modal textarea,
 .modal select {
   width: 100%;
-  border: 1px solid #dce3d2;
+  border: 1px solid var(--ez-border);
   padding: 12px;
   border-radius: 9px;
   margin-top: 8px;
-  background: #fdfefa;
-  color: #2c3426;
+  background: var(--ez-surface-subtle);
+  color: var(--ez-foreground);
   font-weight: 400;
 }
 .modal input:focus,
 .modal textarea:focus,
 .modal select:focus {
-  outline: 2px solid #a7c88d;
+  outline: 2px solid var(--ez-ring);
 }
 .modal textarea {
   min-height: 125px;
@@ -1047,22 +1114,22 @@ pre {
   width: 100%;
 }
 .notice {
-  background: #f7f9f3;
-  border: 1px solid #e4eadb;
+  background: var(--ez-surface-hover);
+  border: 1px solid var(--ez-border);
   padding: 12px;
   border-radius: 9px;
   overflow-wrap: anywhere;
 }
 .info-row {
   padding: 15px 0;
-  border-bottom: 1px solid #e8ecdf;
+  border-bottom: 1px solid var(--ez-border);
   display: flex;
   gap: 20px;
   justify-content: space-between;
   font-size: 11px;
 }
 .info-row span {
-  color: #929e85;
+  color: var(--ez-subtle-foreground);
 }
 .info-row code {
   font-size: 10px;
@@ -1073,7 +1140,7 @@ pre {
   gap: 10px;
   align-items: center;
   padding: 8px 0;
-  border-bottom: 1px solid #edf0e7;
+  border-bottom: 1px solid var(--ez-border);
   font-size: 12px;
 }
 .memory span {
@@ -1086,13 +1153,13 @@ pre {
   margin: 18px 0;
 }
 .modal details {
-  border-bottom: 1px solid #e9eddf;
+  border-bottom: 1px solid var(--ez-border);
   font-size: 12px;
   padding: 16px 0;
 }
 .modal summary {
   cursor: pointer;
-  color: #70815e;
+  color: var(--ez-muted-foreground);
 }
 .modal details .markdown {
   margin: 20px 0;
@@ -1204,7 +1271,7 @@ pre {
     display: block;
     position: fixed;
     inset: 0;
-    background: #0004;
+    background: var(--ez-scrim);
     z-index: 21;
   }
   .menu {
@@ -1378,8 +1445,8 @@ pre {
   position: absolute;
   bottom: 90px;
   left: 35px;
-  background: #fff;
-  border: 1px solid #e1e7d8;
+  background: var(--ez-surface);
+  border: 1px solid var(--ez-border);
   border-radius: 24px;
   box-shadow: 0 10px 40px #2036101a;
   padding: 16px;
@@ -1406,4 +1473,144 @@ pre {
 .sidebar .section-label {
   margin-top: 24px;
   margin-bottom: 10px;
+}
+/* src/documents/documents.css keeps its own light colors. In dark mode these rules map them onto the tokens. */
+:root[data-theme="dark"]
+  :is(
+    .ez-doc-card,
+    .ez-doc-panel,
+    .ez-doc-status,
+    .ez-doc-error,
+    .ez-doc-btn,
+    .ez-doc-field input,
+    .ez-doc-field textarea,
+    .ez-doc-intent textarea
+  ) {
+  color: var(--ez-foreground);
+}
+:root[data-theme="dark"]
+  :is(
+    .ez-doc-label,
+    .ez-doc-muted,
+    .ez-doc-steps > li[data-state="planned"],
+    .ez-doc-versions small,
+    .ez-doc-events small,
+    .ez-doc-facts dt,
+    .ez-doc-resolved > li,
+    .ez-doc-details li
+  ) {
+  color: var(--ez-muted-foreground);
+}
+:root[data-theme="dark"]
+  :is(
+    .ez-doc-card,
+    .ez-doc-alert,
+    .ez-doc-conflict,
+    .ez-doc-btn,
+    .ez-doc-tabs > button,
+    .ez-doc-field input,
+    .ez-doc-field textarea,
+    .ez-doc-intent textarea,
+    .ez-doc-frame
+  ) {
+  background: var(--ez-surface);
+}
+:root[data-theme="dark"]
+  :is(
+    .ez-doc-notice,
+    .ez-doc-approval,
+    .ez-doc-proposal,
+    .ez-doc-live,
+    .ez-doc-exchange
+  ) {
+  background: var(--ez-surface-subtle);
+}
+:root[data-theme="dark"] :is(pre.ez-doc-code, pre.ez-doc-stream) {
+  background: var(--ez-code-bg);
+}
+:root[data-theme="dark"]
+  :is(
+    .ez-doc-card,
+    .ez-doc-section,
+    .ez-doc-alert,
+    .ez-doc-conflict,
+    .ez-doc-notice,
+    .ez-doc-approval,
+    .ez-doc-proposal,
+    .ez-doc-live,
+    .ez-doc-exchange,
+    .ez-doc-btn,
+    .ez-doc-tabs > button,
+    .ez-doc-field input,
+    .ez-doc-field textarea,
+    .ez-doc-intent textarea,
+    .ez-doc-frame,
+    .ez-doc-steps > li,
+    .ez-doc-versions > li,
+    .ez-doc-events > li
+  ) {
+  border-color: var(--ez-border);
+}
+:root[data-theme="dark"]
+  :is(
+    .ez-doc-status,
+    .ez-doc-error,
+    .ez-doc-alert,
+    .ez-doc-conflict,
+    .ez-doc-btn:hover:not(:disabled),
+    .ez-doc-field input:focus,
+    .ez-doc-field textarea:focus,
+    .ez-doc-intent textarea:focus,
+    .ez-doc-versions > li[aria-current="true"],
+    .ez-doc-steps
+      > li:is(
+        [data-state="failed"],
+        [data-state="interrupted"],
+        [data-state="cancelled"]
+      )
+  ) {
+  border-color: var(--ez-foreground);
+}
+:root[data-theme="dark"]
+  :is(
+    .ez-doc-status:is(
+      [data-status="running"],
+      [data-status="queued"],
+      [data-status="pending"]
+    ),
+    .ez-doc-btn.ez-doc-btn-primary,
+    .ez-doc-tabs > button[aria-pressed="true"],
+    .ez-doc-steps > li[data-state="running"]
+  ) {
+  background: var(--ez-primary);
+  border-color: var(--ez-primary);
+  color: var(--ez-primary-foreground);
+}
+:root[data-theme="dark"] .ez-doc-btn.ez-doc-btn-primary:hover:not(:disabled) {
+  opacity: 0.88;
+}
+.theme-switch {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 4px;
+  padding: 4px;
+  margin-bottom: 12px;
+  border: 1px solid var(--ez-border);
+  border-radius: 10px;
+  background: var(--ez-surface-subtle);
+}
+.theme-switch button {
+  min-height: 34px;
+  border-radius: 7px;
+  font-size: 12px;
+  font-weight: 550;
+  color: var(--ez-muted-foreground);
+}
+.theme-switch button:hover {
+  background: var(--ez-surface-hover);
+}
+.theme-switch button[aria-pressed="true"],
+.theme-switch button[aria-pressed="true"]:hover {
+  background: var(--ez-primary);
+  color: var(--ez-primary-foreground);
 }

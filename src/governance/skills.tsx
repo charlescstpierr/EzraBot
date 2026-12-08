@@ -31,10 +31,10 @@ allowedTools: []
 `;
 
 const TEXT_BOX = {
-  border: "1px solid #dce4d2",
+  border: "1px solid var(--ez-border)",
   borderRadius: 9,
   padding: 12,
-  background: "#fdfefa",
+  background: "var(--ez-surface-subtle)",
   fontFamily: "ui-monospace, monospace",
   fontSize: 12,
   lineHeight: 1.6,
