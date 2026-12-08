@@ -138,6 +138,9 @@ test('the local server is configured by its loopback address alone; its key leav
   assert.throws(() => takeApiProviderConfig({ MINO_LOCAL_BASE_URL: 'https://ollama.example.com/v1' }), /doit viser cet ordinateur/, 'https off this computer is not local');
   assert.throws(() => takeApiProviderConfig({ MINO_LOCAL_BASE_URL: 'http://localhost:11434/v1' }), /IP de bouclage littérale : 127\.0\.0\.1 .* ou \[::1\].*localhost est refusé/,
     'a name is resolved by DNS, so only a literal loopback IP is local');
+  for (const url of ['http://127.1:11434/v1', 'http://0x7f000001:11434/v1', 'http://2130706433:11434/v1', 'http://0177.0.0.1:11434/v1', 'http://127.0.0.01:11434/v1']) {
+    assert.throws(() => takeApiProviderConfig({ MINO_LOCAL_BASE_URL: url }), /IP de bouclage littérale/, `${url} only becomes 127.0.0.1 after URL normalization`);
+  }
   assert.deepEqual(takeApiProviderConfig({ OPENAI_API_KEY: 'k', MINO_OPENAI_BASE_URL: 'http://localhost:9/v1' }).openai?.baseUrl, 'http://localhost:9/v1', 'cloud rules are unchanged');
   assert.throws(() => takeApiProviderConfig({ MINO_LOCAL_API_KEY: 'k' }), /exigent MINO_LOCAL_BASE_URL/);
   assert.throws(() => takeApiProviderConfig({ MINO_LOCAL_BASE_URL: 'http://127.0.0.1:11434/v1', MINO_LOCAL_MODEL: 'qwen 2.5' }), /MINO_LOCAL_MODEL/);
