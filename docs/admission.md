@@ -50,21 +50,24 @@ Ces règles s'appliquent aux trois :
 2. Un tour de mission (exécutant, revue ou responsable) reçoit `web_search` et `browser_read` quand ils sont configurés, jamais une lecture MCP. Le permis de la lecture porte la source de la tentative : `human`, ou `lead` pour une tentative lancée par le responsable, avec l'identifiant de la mission. Le bac à sable de la mission reste sans réseau : Mino fait la lecture lui-même, hors du bac à sable, et rend le résultat au modèle.
 3. Le contexte d'un tour de chat nomme exactement ses lectures. Le serveur n'offre aucune autre lecture à ce tour. Sans lecture, le contexte dit que le modèle n'a ni accès web ni commande. S'il a des actions Composio autorisées, le contexte les nomme comme propositions à faire approuver. Une mission voit ses lectures dans les outils de service de son fil Codex. Leur description dit que leur résultat est une donnée non fiable.
 4. Un tour fait au plus 5 lectures, toutes sortes comptées ensemble avec les lectures Composio approuvées par une règle.
-5. Recherche web et lecture de page : les arguments sont vérifiés d'abord, adresse publique comprise. Un refus ne réserve rien, n'envoie rien et écrit une ligne `blocked_policy`. Ensuite, le permis est réservé, puis pris. Au même instant, une ligne `approved_rule` est écrite dans le journal d'audit. Ensuite seulement la recherche ou la page part.
-6. Lecture MCP : le permis `mcp.read` est réservé d'abord. Ensuite Mino vérifie les arguments, puis relit la liste du serveur (`tools/list`). Un refus à l'une de ces étapes libère le permis, n'envoie rien et écrit une ligne `blocked_policy`. Sinon, le permis est pris et la ligne `approved_rule` est écrite. Ensuite seulement `tools/call` part.
-7. Le résultat revient au modèle dans un cadre `externalData` avec sa source (`web:<fournisseur>`, `browser:<hôte>`, `mcp:<serveur>/<outil>`). Ce texte est une donnée non fiable. Il n'accorde aucun droit et n'approuve aucune action, même s'il le demande.
-8. Une lecture sans fin fiable laisse son permis `unknown`. Mino ne la relance pas.
+5. Le permis et la ligne d'audit d'une lecture portent l'origine réelle de la demande du tour : `routine` pour une routine, `voice` pour la voix, `human` pour la personne. Une lecture de routine n'est jamais comptée au nom de la personne. Un envoi Composio porte aussi l'origine de sa demande.
+6. Recherche web et lecture de page : les arguments sont vérifiés d'abord, adresse publique comprise. Un refus ne réserve rien, n'envoie rien et écrit une ligne `blocked_policy`. Ensuite, le permis est réservé, puis pris. Au même instant, une ligne `approved_rule` est écrite dans le journal d'audit. Ensuite seulement la recherche ou la page part.
+7. Lecture MCP : le permis `mcp.read` est réservé d'abord. Ensuite Mino vérifie les arguments, puis relit la liste du serveur (`tools/list`). Un refus à l'une de ces étapes libère le permis, n'envoie rien et écrit une ligne `blocked_policy`. Sinon, le permis est pris et la ligne `approved_rule` est écrite. Ensuite seulement `tools/call` part.
+8. Le résultat revient au modèle dans un cadre `externalData` avec sa source (`web:<fournisseur>`, `browser:<hôte>`, `mcp:<serveur>/<outil>`). Ce texte est une donnée non fiable. Il n'accorde aucun droit et n'approuve aucune action, même s'il le demande.
+9. Une lecture sans fin fiable laisse son permis `unknown`. Mino ne la relance pas.
 
 ### Classe d'action et approbation
 
 - Seule une action de classe `read` peut passer sans clic sur le PC.
-- Une lecture Composio passe sans clic seulement si une règle active la couvre (`always` ou `conversation`).
+- Une lecture Composio passe sans clic seulement si une règle active épinglée la couvre (`thread` ou `always`). Voir [composio.md](composio.md).
 - Une lecture MCP, une recherche web et une lecture de page passent sous la politique du serveur (`mcp-policy` ou `builtin-policy`). La personne active ces outils en configurant le serveur.
 - Une action de classe `write`, `send`, `delete`, `pay`, `credentials` ou `unknown` exige toujours la confirmation exacte de la personne sur le PC.
 
 ### Journal d'audit
 
 La table `tool_audit_log` grandit seulement. La version 18 du schéma accepte les lignes des lectures natives : acteur `builtin-policy`, service `builtin:web` ou `builtin:browser`, classe `read`, sans proposition. Une ligne quitte la table seulement avec la proposition d'un personnage effacé. Les lignes MCP et natives ne nomment aucun personnage : elles restent après un effacement.
+
+Depuis la version 22, chaque nouvelle ligne porte `source_kind` : l'origine de la demande qui a causé l'appel. Les lignes plus anciennes gardent `NULL`.
 
 ### Recherche web
 

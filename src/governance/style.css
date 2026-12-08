@@ -231,3 +231,35 @@
     padding: 28px 16px;
   }
 }
+.ez-gov-whatif {
+  list-style: none;
+  padding: 0;
+  margin: 12px 0 0;
+  display: grid;
+  gap: 10px;
+}
+.ez-gov-whatif > li {
+  border: 1px solid #dce4d2;
+  border-radius: 12px;
+  padding: 12px 14px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 13px;
+  color: #26301e;
+}
+.ez-gov-whatif dl {
+  flex: 1 1 100%;
+  margin: 0;
+  display: grid;
+  gap: 6px;
+}
+.ez-gov-whatif dt {
+  font-size: 11px;
+  color: #69775b;
+}
+.ez-gov-whatif dd {
+  margin: 0;
+}

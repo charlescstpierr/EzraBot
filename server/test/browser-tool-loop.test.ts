@@ -139,8 +139,8 @@ test('one turn searches the web, reads a result in the isolated browser, and get
   try {
     assert.throws(() => db.prepare(`UPDATE tool_audit_log SET reason = 'x'`).run(), /append-only/);
     assert.throws(() => db.prepare('DELETE FROM tool_audit_log').run(), /append-only/);
-    const insert = (toolkit: string, actionClass: string) => db.prepare(`INSERT INTO tool_audit_log(id, proposal_id, execution_id, toolkit, tool_slug, action_class, decision, actor, rule_id, reason, created_at)
-      VALUES (?, NULL, NULL, ?, 'web_search', ?, 'blocked_policy', 'builtin-policy', NULL, 'x', 'x')`).run(`ta_${randomUUID()}`, toolkit, actionClass);
+    const insert = (toolkit: string, actionClass: string) => db.prepare(`INSERT INTO tool_audit_log(id, proposal_id, execution_id, toolkit, tool_slug, action_class, decision, actor, rule_id, reason, source_kind, created_at)
+      VALUES (?, NULL, NULL, ?, 'web_search', ?, 'blocked_policy', 'builtin-policy', NULL, 'x', 'human', 'x')`).run(`ta_${randomUUID()}`, toolkit, actionClass);
     assert.throws(() => insert('mcp:fake', 'read'), /CHECK/, 'a built-in row names a built-in toolkit');
     assert.throws(() => insert('builtin:shell', 'read'), /CHECK/);
     assert.throws(() => insert('builtin:web', 'write'), /CHECK/, 'a built-in row is always a read');
@@ -277,7 +277,7 @@ test('a version 17 database migrates its audit log to version 18, keeps every ro
   assert.deepEqual(before.map(row => [row.actor, row.decision, row.proposal_id]), [['pc', 'approved_manual', proposalId], ['mcp-policy', 'approved_rule', null]]);
 
   openStore({ path, mascots }).close();
-  assert.deepEqual(rows(path, 'SELECT rowid, * FROM tool_audit_log ORDER BY rowid'), before, 'rows and rowids carried over unchanged');
+  assert.deepEqual(rows(path, 'SELECT rowid, * FROM tool_audit_log ORDER BY rowid').map(({ source_kind: _s, ...row }) => row), before, 'rows and rowids carried over unchanged');
   await withApp(async (app) => {
     assert.equal(answers((await answer(app, 'Cherche appels : web_search')).reply)[0]?.success, true);
     assert.deepEqual((await audit(app)).map(e => [e.toolkit, e.actor]), [['builtin:web', 'builtin-policy'], ['mcp:notes', 'mcp-policy'], ['gmail', 'pc']]);
@@ -289,7 +289,7 @@ test('a version 17 database migrates its audit log to version 18, keeps every ro
   }, READS_POLICY, path);
   const db = new DatabaseSync(path, { readOnly: true });
   try {
-    assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, 21);
+    assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, 22);
     assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
     assert.deepEqual(db.prepare(`SELECT name FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'tool_audit_log' ORDER BY name`).all().map(row => row.name),
       ['tool_audit_log_immutable', 'tool_audit_log_kept', 'tool_audit_log_new', 'tool_audit_log_source']);

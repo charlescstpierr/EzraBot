@@ -300,13 +300,20 @@ test("une lecture approuvée par règle dont le tour échoue reste visible sous 
   request,
 }) => {
   await grantByRoutes(request, "pixel", "GMAIL_FETCH_EMAILS");
+  const pinned = (await pcView(request)).tools.grants.pixel?.find(
+    (candidate) => candidate.toolSlug === "GMAIL_FETCH_EMAILS",
+  );
   const created = await request.post(`${TOOLS}/api/tools/rules`, {
     headers: HEADERS,
     data: {
-      scope: "conversation",
+      scope: "thread",
       botId: "pixel",
+      threadId: "pixel",
       toolkit: "gmail",
       toolSlug: "GMAIL_FETCH_EMAILS",
+      accountId: pinned?.accountId,
+      toolVersion: pinned?.version,
+      schemaSha256: pinned?.schemaSha256,
     },
   });
   expect(created.status()).toBe(200);

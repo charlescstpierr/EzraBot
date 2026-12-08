@@ -102,6 +102,25 @@ async function grant(
   expect(granted.status()).toBe(200);
 }
 
+/** The pin of a bot's active grant, as a rule names it. */
+async function pinOf(
+  request: APIRequestContext,
+  botId: string,
+  toolSlug: string,
+) {
+  const grant = (await view(request)).tools.grants[botId]?.find(
+    (candidate) => candidate.toolSlug === toolSlug,
+  );
+  expect(grant).toBeTruthy();
+  return {
+    toolkit: grant?.toolkit,
+    toolSlug,
+    accountId: grant?.accountId,
+    toolVersion: grant?.version,
+    schemaSha256: grant?.schemaSha256,
+  };
+}
+
 async function openGovernance(page: Page, tab: string) {
   await page.goto(QA);
   await page.getByRole("button", { name: "Gouvernance", exact: true }).click();
@@ -139,7 +158,18 @@ test("une règle de lecture se crée, reste après un rechargement et se révoqu
   ).toBeDisabled();
 
   await form.getByLabel("Lecture autorisée").fill("GMAIL_FETCH_EMAILS");
-  await form.getByLabel("Portée").selectOption({ label: "Nova seulement" });
+  await form
+    .getByLabel("Portée")
+    .selectOption({ label: "Ce fil : Nova · Fil principal" });
+  await expect(form).toContainText(
+    "Aucun droit actif ne donne GMAIL_FETCH_EMAILS à ce personnage.",
+  );
+  await expect(
+    form.getByRole("button", { name: "Créer la règle" }),
+  ).toBeDisabled();
+
+  await grant(request, "nova", "GMAIL_FETCH_EMAILS");
+  await expect(form).toContainText(/Épinglée sur Compte de nova · version/);
   await form.getByRole("button", { name: "Créer la règle" }).click();
   await expect(page.getByRole("status")).toHaveText(
     "Règle enregistrée : GMAIL_FETCH_EMAILS pour Nova.",
@@ -147,13 +177,13 @@ test("une règle de lecture se crée, reste après un rechargement et se révoqu
   const rules = page.getByRole("table", { name: "Règles d’approbation" });
   await expect(rules.getByRole("row")).toHaveCount(2);
   await expect(rules.getByRole("row").nth(1)).toContainText(
-    /gmail\s*GMAIL_FETCH_EMAILS\s*Nova.*Active/,
+    /gmail\s*GMAIL_FETCH_EMAILS\s*Ce fil : Nova · Fil principal\s*Compte de nova · version .*Active/,
   );
 
   await page.reload();
   await openGovernance(page, "Règles d’approbation");
   const revoke = rules.getByRole("button", {
-    name: "Révoquer la règle GMAIL_FETCH_EMAILS (Nova)",
+    name: "Révoquer la règle GMAIL_FETCH_EMAILS (Ce fil : Nova · Fil principal)",
   });
   await expect(revoke).toBeVisible();
   await shot(page, "apres-regles-active");
@@ -167,6 +197,11 @@ test("une règle de lecture se crée, reste après un rechargement et se révoqu
     await request.get(`${QA}/api/tools/rules`, { headers: HEADERS })
   ).json();
   expect(stored.rules).toHaveLength(1);
+  expect(stored.rules[0]).toMatchObject({
+    scope: "thread",
+    botId: "nova",
+    threadId: "nova",
+  });
   expect(stored.rules[0].revokedAt).not.toBeNull();
   await shot(page, "apres-regles-revoquee");
 });
@@ -179,10 +214,10 @@ test("le journal d’audit montre les vraies décisions et se filtre par décisi
   const rule = await request.post(`${QA}/api/tools/rules`, {
     headers: HEADERS,
     data: {
-      scope: "conversation",
+      scope: "thread",
       botId: "pixel",
-      toolkit: "gmail",
-      toolSlug: "GMAIL_FETCH_EMAILS",
+      threadId: "pixel",
+      ...(await pinOf(request, "pixel", "GMAIL_FETCH_EMAILS")),
     },
   });
   expect(rule.status()).toBe(200);
@@ -257,6 +292,60 @@ test("le journal d’audit montre les vraies décisions et se filtre par décisi
   await page.getByLabel("Service ou action").fill("fetch");
   await expect(page.getByText("1 entrée sur 2")).toBeVisible();
   await shot(page, "apres-audit");
+});
+
+test("la simulation what-if d’une lecture en attente ne change rien et montre l’effet d’une règle sur la suivante", async ({
+  page,
+  request,
+}) => {
+  await command(request, {
+    type: "message.send",
+    botId: "nova",
+    text: "Cherche les factures du mois",
+    attachments: [],
+  });
+  const waiting = async () =>
+    (await view(request)).tools.proposals.find(
+      (p) => p.botId === "nova" && p.state === "open",
+    );
+  await expect.poll(async () => (await waiting())?.id).toBeTruthy();
+  const proposal = await waiting();
+  const rules = async () =>
+    (
+      await (
+        await request.get(`${QA}/api/tools/rules`, { headers: HEADERS })
+      ).json()
+    ).rules;
+  const before = { rules: await rules(), audit: await audit(request) };
+
+  await openGovernance(page, "Règles d’approbation");
+  await page
+    .getByRole("button", {
+      name: "Simuler (what-if) GMAIL_FETCH_EMAILS pour Nova",
+    })
+    .click();
+  const result = page.getByLabel("Simulation de GMAIL_FETCH_EMAILS");
+  await expect(result).toContainText(/Maintenant\s*Attend le PC/);
+  await expect(result).toContainText(
+    /Prochaine, avec une règle « Ce fil »\s*Approuvée par règle/,
+  );
+  await expect(result).toContainText(
+    /Prochaine, avec une règle « Toujours \(épinglé\) »\s*Approuvée par règle/,
+  );
+  await expect(result).toContainText("Revérifié au départ");
+  await shot(page, "apres-what-if");
+
+  expect({ rules: await rules(), audit: await audit(request) }).toEqual(before);
+  expect((await waiting())?.id).toBe(proposal?.id);
+  const refused = await request.post(`${QA}/api/tools/commands`, {
+    headers: HEADERS,
+    data: {
+      type: "tools.refuse",
+      requestId: crypto.randomUUID(),
+      proposalId: proposal?.id,
+    },
+  });
+  expect(refused.status()).toBe(200);
 });
 
 test("les budgets, l’usage du jour et les lectures distinguent le coût inconnu de zéro", async ({
@@ -521,23 +610,37 @@ test("un personnage supprimé pendant la saisie d’une règle ne reste pas dans
   await openGovernance(page, "Règles d’approbation");
   const form = page.getByRole("form", { name: "Nouvelle règle de lecture" });
   await form.getByLabel("Service").fill("gmail");
-  await form.getByLabel("Lecture autorisée").fill("GMAIL_LIST_LABELS");
-  await form.getByLabel("Portée").selectOption({ label: "Éphémère seulement" });
+  await form.getByLabel("Lecture autorisée").fill("GMAIL_FETCH_EMAILS");
+  await form
+    .getByLabel("Portée")
+    .selectOption({ label: "Ce fil : Éphémère · Fil principal" });
+  await expect(
+    form.getByRole("button", { name: "Créer la règle" }),
+  ).toBeDisabled();
   await command(request, {
     type: "bot.delete",
     botId: created?.id,
     confirmName: "Éphémère",
     expected: created?.deletion,
   });
-  await expect(form.getByLabel("Portée")).toHaveValue("");
+  await expect(form.getByLabel("Portée")).toHaveValue("always");
   const sent = page.waitForRequest(`${QA}/api/tools/rules`);
   await form.getByRole("button", { name: "Créer la règle" }).click();
-  expect((await sent).postDataJSON()).toEqual({
-    scope: "always",
-    toolkit: "gmail",
-    toolSlug: "GMAIL_LIST_LABELS",
+  const body = (await sent).postDataJSON();
+  const pins = await Promise.all(
+    ["nova", "pixel"].map((botId) =>
+      pinOf(request, botId, "GMAIL_FETCH_EMAILS"),
+    ),
+  );
+  expect(pins).toContainEqual({
+    toolkit: body.toolkit,
+    toolSlug: body.toolSlug,
+    accountId: body.accountId,
+    toolVersion: body.toolVersion,
+    schemaSha256: body.schemaSha256,
   });
+  expect(body.scope).toBe("always");
   await expect(page.getByRole("status")).toHaveText(
-    "Règle enregistrée : GMAIL_LIST_LABELS pour Tous les personnages.",
+    "Règle enregistrée : GMAIL_FETCH_EMAILS pour Tous les personnages.",
   );
 });

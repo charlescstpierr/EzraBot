@@ -1,5 +1,7 @@
+import { UNDO_V22 } from './undo-v22.js';
+
 /** Takes a current database back to schema v20, for tests that rewind it to an older version by hand. */
-export const UNDO_V21 = `
+export const UNDO_V21 = `${UNDO_V22}
 DROP TRIGGER origins_checkin;
 DROP TRIGGER checkin_facts_kept;
 DROP TRIGGER checkin_facts_forward;

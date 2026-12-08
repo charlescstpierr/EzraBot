@@ -7,6 +7,7 @@ import {
   RuleCreateSchema,
   classifyToolAction,
   type ActionClass,
+  type ApprovalRule,
   type AuditActor,
   type AuditDecision,
 } from "../../server/src/approval-policy";
@@ -24,6 +25,7 @@ import {
 } from "../api";
 import type { Port } from "../port";
 import { Skills } from "./skills";
+import { WhatIfPanel } from "./what-if";
 import "./style.css";
 
 export const ENGINE_LABELS: Record<EngineKind, string> = {
@@ -54,6 +56,13 @@ const CLASSES: Record<ActionClass, string> = {
   credentials: "identifiants",
   unknown: "inconnue",
 };
+const SCOPES: Record<ApprovalRule["scope"], string> = {
+  thread: "Ce fil",
+  always: "Toujours (épinglé)",
+  legacy: "Archivée v21",
+};
+/** The value of the scope select that means « every character ». A thread is `<bot>/<thread>`. */
+const ALWAYS = "always";
 const STATES = {
   ready: "Prêt",
   starting: "Démarrage",
@@ -173,20 +182,81 @@ export function GovernancePage({ port }: { port: Port }) {
   );
 }
 
+/** A rule names one exact action: the account, version and schema of an active grant. */
+type RulePin = {
+  accountId: string;
+  accountAlias: string;
+  toolVersion: string;
+  schemaSha256: string;
+};
+
+const pinLabel = (pin: {
+  accountAlias: string;
+  toolVersion: string;
+  schemaSha256: string;
+}) =>
+  `${pin.accountAlias} · version ${pin.toolVersion} · schéma ${pin.schemaSha256.slice(0, 12)}…`;
+
 function Rules({ port }: { port: Port }) {
   const rules = useRemote(fetchToolRules, port.view.rev);
   const [toolkit, setToolkit] = useState(""),
     [toolSlug, setToolSlug] = useState(""),
-    [chosenBot, setChosenBot] = useState(""),
+    [chosenScope, setChosenScope] = useState(ALWAYS),
+    [chosenPin, setChosenPin] = useState(0),
     [busy, setBusy] = useState(false),
     [error, setError] = useState(""),
     [saved, setSaved] = useState("");
-  // A character deleted while the form is open falls back to every character, in the select and in the request alike.
-  const botId = port.view.bots.some((b) => b.id === chosenBot) ? chosenBot : "";
-  const input = botId
-    ? { scope: "conversation" as const, toolkit, toolSlug, botId }
-    : { scope: "always" as const, toolkit, toolSlug };
-  const valid = RuleCreateSchema.safeParse(input).success;
+  const threads = port.view.bots.flatMap((bot) =>
+    bot.threads
+      .filter((thread) => thread.archivedAt === null)
+      .map((thread) => ({
+        value: `${bot.id}/${thread.id}`,
+        botId: bot.id,
+        threadId: thread.id,
+        label: `Ce fil : ${bot.name} · ${thread.title}`,
+      })),
+  );
+  // A character or thread removed while the form is open falls back to « Toujours », in the select and in the request alike.
+  const thread = threads.find((t) => t.value === chosenScope) ?? null;
+  const pins = [
+    ...new Map(
+      Object.values(port.view.tools.grants)
+        .flat()
+        .filter(
+          (g) =>
+            g.toolkit === toolkit &&
+            g.toolSlug === toolSlug &&
+            (!thread || g.botId === thread.botId),
+        )
+        .map((g): [string, RulePin] => [
+          `${g.accountId}/${g.version}/${g.schemaSha256}`,
+          {
+            accountId: g.accountId,
+            accountAlias: g.accountAlias,
+            toolVersion: g.version,
+            schemaSha256: g.schemaSha256,
+          },
+        ]),
+    ).values(),
+  ];
+  const pin = pins[chosenPin] ?? pins[0] ?? null;
+  const pinned = pin && {
+    toolkit,
+    toolSlug,
+    accountId: pin.accountId,
+    toolVersion: pin.toolVersion,
+    schemaSha256: pin.schemaSha256,
+  };
+  const input =
+    pinned &&
+    (thread
+      ? {
+          scope: "thread" as const,
+          ...pinned,
+          botId: thread.botId,
+          threadId: thread.threadId,
+        }
+      : { scope: "always" as const, ...pinned });
   const actionClass = TOOL_SLUG.test(toolSlug)
     ? classifyToolAction(toolSlug)
     : null;
@@ -195,15 +265,30 @@ function Rules({ port }: { port: Port }) {
       ? "La lecture s’écrit en majuscules avec des _, par exemple GMAIL_FETCH_EMAILS."
       : actionClass && actionClass !== "read"
         ? `${toolSlug} est classée ${CLASSES[actionClass]} : une règle ne peut approuver qu’une lecture.`
-        : toolkit && !valid
-          ? "Le service s’écrit en minuscules, par exemple gmail."
-          : "";
-  const ready = !problem && valid;
+        : toolkit && toolSlug && !pin
+          ? `Aucun droit actif ne donne ${toolSlug}${thread ? " à ce personnage" : ""}. Donnez d’abord ce droit : la règle s’épingle sur son compte, sa version et son schéma.`
+          : toolkit && input && !RuleCreateSchema.safeParse(input).success
+            ? "Le service s’écrit en minuscules, par exemple gmail."
+            : "";
+  const ready =
+    !problem && input !== null && RuleCreateSchema.safeParse(input).success;
   const botName = (id: string | null) =>
     id === null
       ? "Tous les personnages"
       : (port.view.bots.find((b) => b.id === id)?.name ??
         "Personnage supprimé");
+  const scopeLabel = (rule: ApprovalRule) => {
+    if (rule.scope === "always") return SCOPES.always;
+    if (rule.scope === "legacy")
+      return `${SCOPES.legacy} (${rule.legacyScope === "conversation" ? `${botName(rule.botId)} seulement` : "Tous les personnages"})`;
+    const owner = port.view.bots.find((b) => b.id === rule.botId);
+    const title =
+      owner?.threads.find((t) => t.id === rule.threadId)?.title ?? "Fil retiré";
+    return `${SCOPES.thread} : ${owner?.name ?? "Personnage supprimé"} · ${title}`;
+  };
+  const aliasOf = (accountId: string) =>
+    port.view.tools.accounts.find((a) => a.id === accountId)?.alias ??
+    accountId;
   async function act(work: () => Promise<string>) {
     setBusy(true);
     setError("");
@@ -221,16 +306,17 @@ function Rules({ port }: { port: Port }) {
   return (
     <>
       <p className="ez-gov-lead">
-        Une règle approuve d’avance une seule lecture d’un service. Une
-        écriture, un envoi, une suppression ou un paiement attendent toujours
-        votre approbation sur le PC.
+        Une règle approuve d’avance une seule lecture d’un service, épinglée sur
+        un compte, une version et un schéma. Une écriture, un envoi, une
+        suppression ou un paiement attendent toujours votre approbation sur le
+        PC, une fois par action.
       </p>
       <form
         className="ez-gov-form"
         aria-label="Nouvelle règle de lecture"
         onSubmit={(e) => {
           e.preventDefault();
-          if (!ready) return;
+          if (!ready || !input) return;
           void act(async () => {
             const rule = await createToolRule(input);
             setToolSlug("");
@@ -260,23 +346,45 @@ function Rules({ port }: { port: Port }) {
           <label>
             Portée
             <select
-              value={botId}
-              onChange={(e) => setChosenBot(e.target.value)}
+              value={thread ? thread.value : ALWAYS}
+              onChange={(e) => setChosenScope(e.target.value)}
             >
-              <option value="">Tous les personnages</option>
-              {port.view.bots.map((bot) => (
-                <option key={bot.id} value={bot.id}>
-                  {bot.name} seulement
+              <option value={ALWAYS}>{SCOPES.always}</option>
+              {threads.map((t) => (
+                <option key={t.value} value={t.value}>
+                  {t.label}
                 </option>
               ))}
             </select>
           </label>
+          {pins.length > 1 && (
+            <label>
+              Épinglage
+              <select
+                value={chosenPin < pins.length ? chosenPin : 0}
+                onChange={(e) => setChosenPin(Number(e.target.value))}
+              >
+                {pins.map((p, i) => (
+                  <option
+                    key={`${p.accountId}/${p.toolVersion}/${p.schemaSha256}`}
+                    value={i}
+                  >
+                    {pinLabel(p)}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
           <button className="black" disabled={!ready}>
             Créer la règle
             <Check size={16} />
           </button>
         </fieldset>
-        {problem && <p className="ez-gov-hint">{problem}</p>}
+        {problem ? (
+          <p className="ez-gov-hint">{problem}</p>
+        ) : (
+          pin && <p className="ez-gov-hint">Épinglée sur {pinLabel(pin)}</p>
+        )}
       </form>
       <Failure error={error} />
       {saved && (
@@ -295,6 +403,7 @@ function Rules({ port }: { port: Port }) {
                 <th>Service</th>
                 <th>Lecture</th>
                 <th>Portée</th>
+                <th>Épinglage</th>
                 <th>Créée le</th>
                 <th>État</th>
                 <th>
@@ -309,7 +418,15 @@ function Rules({ port }: { port: Port }) {
                   <td>
                     <code>{rule.toolSlug}</code>
                   </td>
-                  <td>{botName(rule.botId)}</td>
+                  <td>{scopeLabel(rule)}</td>
+                  <td>
+                    {rule.scope === "legacy"
+                      ? "Aucun (règle v21)"
+                      : pinLabel({
+                          ...rule,
+                          accountAlias: aliasOf(rule.accountId),
+                        })}
+                  </td>
                   <td>{when(rule.createdAt)}</td>
                   <td>
                     {rule.revokedAt ? (
@@ -325,7 +442,7 @@ function Rules({ port }: { port: Port }) {
                       <button
                         className="outline"
                         disabled={busy}
-                        aria-label={`Révoquer la règle ${rule.toolSlug} (${botName(rule.botId)})`}
+                        aria-label={`Révoquer la règle ${rule.toolSlug} (${scopeLabel(rule)})`}
                         onClick={() =>
                           void act(async () => {
                             await revokeToolRule(rule.id);
@@ -344,6 +461,7 @@ function Rules({ port }: { port: Port }) {
           </table>
         </div>
       )}
+      <WhatIfPanel port={port} />
     </>
   );
 }

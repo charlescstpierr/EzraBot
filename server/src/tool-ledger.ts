@@ -1,11 +1,14 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { Ajv } from 'ajv';
 import type { Admission } from './admission.js';
+import { ORIGIN_KINDS, SOURCE_KINDS, type OriginKind, type SourceKind } from './admission-protocol.js';
 import {
   ACTION_CLASSES,
   AUDIT_ACTORS,
   AUDIT_DECISIONS,
+  LEGACY_SCOPES,
   RULE_SCOPES,
+  LIVE_CHECKS,
   classifyToolAction,
   evaluateApprovalPolicy,
   ruleCovers,
@@ -14,7 +17,10 @@ import {
   type AuditActor,
   type AuditDecision,
   type AuditEntry,
+  type PolicyTarget,
   type RuleCreate,
+  type WhatIf,
+  type WhatIfRequest,
 } from './approval-policy.js';
 import type { Connections } from './connection.js';
 import type { ReceiptContext } from './context.js';
@@ -73,10 +79,10 @@ export type Pin = { proposalId: string; toolkit: string; accountId: string; tool
 /** The single right to send one approved action. Its row is already `dispatching`. `readOnly`: a rule approved it as a read. */
 export type DispatchPermit = { executionId: string; pin: Pin; arguments: Record<string, unknown>; readOnly: boolean };
 
-/** One MCP read decision, written to the audit log without a proposal. */
-export type McpAudit = { serverId: string; toolName: string; decision: 'approved_rule' | 'blocked_policy'; actionClass: ActionClass; reason: string };
+/** One MCP read decision, written to the audit log without a proposal. `sourceKind`: the origin of the request that asked for it. */
+export type McpAudit = { serverId: string; toolName: string; decision: 'approved_rule' | 'blocked_policy'; actionClass: ActionClass; reason: string; sourceKind: SourceKind };
 /** A built-in read is always of class `read`. */
-export type BuiltinAudit = { toolkit: 'builtin:web' | 'builtin:browser'; toolName: string; decision: 'approved_rule' | 'blocked_policy'; reason: string };
+export type BuiltinAudit = { toolkit: 'builtin:web' | 'builtin:browser'; toolName: string; decision: 'approved_rule' | 'blocked_policy'; reason: string; sourceKind: SourceKind };
 
 export type SendResult =
   /** Certain: the provider never received the action. */
@@ -114,9 +120,9 @@ export type LedgerKit = {
   sign(payload: unknown): string;
 };
 
-export type RuleOutcome =
-  | { ok: true; rule: ApprovalRule }
-  | { ok: false; code: 'invalid_command' | 'not_found' | 'invalid_transition'; message: string };
+export type RuleFailure = { ok: false; code: 'invalid_command' | 'not_found' | 'invalid_transition' | 'approval_mismatch'; message: string };
+export type RuleOutcome = { ok: true; rule: ApprovalRule } | RuleFailure;
+export type WhatIfOutcome = { ok: true; whatIf: WhatIf } | RuleFailure;
 
 export type ToolLedger = {
   readonly ownerId: string;
@@ -138,8 +144,8 @@ export type ToolLedger = {
    * Approved, it comes back already `dispatching`; blocked, it stays a draft that waits for the PC like any proposal.
    */
   proposeByRule(turn: TurnIdentity, call: ToolCall, live: LiveFacts | null): InlineStep;
-  /** True when this work answers a service event, or when its origin cannot be read. */
-  fromEvent(workId: string): boolean;
+  /** The origin of this work's request. Null when it cannot be read. */
+  originOf(workId: string): OriginKind | null;
   peek(proposalId: string): Pin | null;
   nextApproved(): { executionId: string; pin: Pin } | null;
   /** Consumes the approval durably before any network call, or voids it when a check fails. */
@@ -166,8 +172,10 @@ export type ToolLedger = {
   markPurge(botId: string, erasedWorks: string): void;
 
   listRules(): ApprovalRule[];
-  /** Only a read is ever accepted. The same active rule asked twice returns the first one. */
+  /** Only a read pinned to an active grant is ever accepted. The same active rule asked twice returns the first one. */
   createRule(input: RuleCreate): RuleOutcome;
+  /** What the policy decides for a proposal, or for the next equivalent one under a draft rule. Reads only: it writes nothing and calls no provider. */
+  whatIf(request: WhatIfRequest): WhatIfOutcome;
   revokeRule(ruleId: string): RuleOutcome;
   /** Newest first. */
   listAudit(limit: number): AuditEntry[];
@@ -404,7 +412,7 @@ CREATE TABLE tool_approval_rules(
   toolkit TEXT NOT NULL CHECK(length(toolkit) > 0),
   tool_slug TEXT NOT NULL CHECK(length(tool_slug) > 0 AND substr(upper(tool_slug), 1, 9) <> 'COMPOSIO_'),
   bot_id TEXT REFERENCES bots(id),
-  scope TEXT NOT NULL CHECK(scope IN (${sqlList(RULE_SCOPES)})),
+  scope TEXT NOT NULL CHECK(scope IN (${sqlList(LEGACY_SCOPES)})),
   allowed_class TEXT NOT NULL CHECK(allowed_class = 'read'),
   after_proposal_seq INTEGER NOT NULL,
   created_at TEXT NOT NULL,
@@ -462,8 +470,8 @@ CREATE TRIGGER tool_audit_log_kept BEFORE DELETE ON tool_audit_log
   BEGIN SELECT RAISE(ABORT, 'the audit log is append-only'); END;
 `;
 
-/** The append-only guards of the audit log, as the MCP and built-in read migrations both rebuild them. */
-const AUDIT_TRIGGERS = `
+/** The append-only guards of the audit log, as the MCP and built-in read migrations both rebuild them. v22 replaced them. */
+export const AUDIT_TRIGGERS = `
 CREATE TRIGGER tool_audit_log_source BEFORE INSERT ON tool_audit_log
   WHEN NEW.proposal_id IS NOT NULL AND (
     NOT EXISTS(SELECT 1 FROM tool_proposals p WHERE p.id = NEW.proposal_id AND p.toolkit = NEW.toolkit AND p.tool_slug = NEW.tool_slug
@@ -546,6 +554,91 @@ INSERT INTO tool_audit_log_next(rowid, id, proposal_id, execution_id, toolkit, t
 DROP TABLE tool_audit_log;
 ALTER TABLE tool_audit_log_next RENAME TO tool_audit_log;
 ${AUDIT_TRIGGERS}
+`;
+
+/** The thread of proposal `p`: the conversation its request was written in. */
+const P_THREAD = `(SELECT COALESCE(m.chat_thread_id, m.bot_id) FROM works w JOIN messages m ON m.id = w.request_message_id WHERE w.id = p.work_id)`;
+
+/**
+ * v22: a rule is pinned to one account, one version and one input schema, for one thread of one bot or for every bot.
+ * v21 rules named no pin, so each one is archived as `legacy`: revoked at migration time, with its id, rowid and
+ * timestamps kept, so the audit rows that name it stay valid. The audit triggers name this table, so they are dropped
+ * before the rebuild and written again, checking the pin. Each new audit row now states the origin of its request.
+ */
+export const SCOPED_RULES_MIGRATION = `
+DROP TRIGGER tool_audit_log_source;
+DROP TRIGGER tool_audit_log_new;
+DROP TRIGGER tool_audit_log_immutable;
+DROP TRIGGER tool_audit_log_kept;
+CREATE TABLE tool_approval_rules_next(
+  id TEXT PRIMARY KEY,
+  toolkit TEXT NOT NULL CHECK(length(toolkit) > 0),
+  tool_slug TEXT NOT NULL CHECK(length(tool_slug) > 0 AND substr(upper(tool_slug), 1, 9) <> 'COMPOSIO_'),
+  bot_id TEXT REFERENCES bots(id),
+  scope TEXT NOT NULL CHECK(scope IN (${sqlList(RULE_SCOPES)})),
+  allowed_class TEXT NOT NULL CHECK(allowed_class = 'read'),
+  after_proposal_seq INTEGER NOT NULL,
+  created_at TEXT NOT NULL,
+  revoked_at TEXT,
+  thread_id TEXT REFERENCES threads(id),
+  account_id TEXT REFERENCES tool_accounts(id),
+  tool_version TEXT CHECK(tool_version IS NULL OR length(tool_version) > 0),
+  schema_sha256 TEXT CHECK(schema_sha256 IS NULL OR (length(schema_sha256) = 64 AND schema_sha256 NOT GLOB '*[^0-9a-f]*')),
+  legacy_scope TEXT CHECK(legacy_scope IS NULL OR legacy_scope IN (${sqlList(LEGACY_SCOPES)})),
+  CHECK(CASE scope
+    WHEN 'legacy' THEN legacy_scope IS NOT NULL AND revoked_at IS NOT NULL AND thread_id IS NULL AND account_id IS NULL AND tool_version IS NULL
+      AND schema_sha256 IS NULL AND (legacy_scope = 'conversation') = (bot_id IS NOT NULL)
+    ELSE legacy_scope IS NULL AND account_id IS NOT NULL AND tool_version IS NOT NULL AND schema_sha256 IS NOT NULL
+      AND (scope = 'thread') = (thread_id IS NOT NULL) AND (thread_id IS NULL) = (bot_id IS NULL)
+  END)
+) STRICT;
+INSERT INTO tool_approval_rules_next(rowid, id, toolkit, tool_slug, bot_id, scope, allowed_class, after_proposal_seq, created_at, revoked_at, legacy_scope)
+  SELECT rowid, id, toolkit, tool_slug, bot_id, 'legacy', allowed_class, after_proposal_seq, created_at,
+    COALESCE(revoked_at, strftime('%Y-%m-%dT%H:%M:%fZ', 'now')), scope FROM tool_approval_rules ORDER BY rowid;
+DROP TABLE tool_approval_rules;
+ALTER TABLE tool_approval_rules_next RENAME TO tool_approval_rules;
+CREATE UNIQUE INDEX tool_approval_rules_active ON tool_approval_rules(toolkit, tool_slug, account_id, tool_version, schema_sha256, ifnull(thread_id, ''), ifnull(bot_id, ''))
+  WHERE revoked_at IS NULL;
+CREATE TRIGGER tool_approval_rules_start BEFORE INSERT ON tool_approval_rules
+  WHEN NEW.revoked_at IS NOT NULL OR NEW.scope = 'legacy' OR EXISTS(SELECT 1 FROM bots WHERE id = NEW.bot_id AND deleted_at IS NOT NULL)
+    OR NOT EXISTS(SELECT 1 FROM tool_accounts a WHERE a.id = NEW.account_id AND a.toolkit = NEW.toolkit)
+    OR (NEW.scope = 'thread' AND NOT EXISTS(SELECT 1 FROM threads t WHERE t.id = NEW.thread_id AND t.bot_id = NEW.bot_id AND t.archived_at IS NULL))
+    OR NEW.after_proposal_seq < ${LAST_PROPOSAL_SEQ}
+    OR EXISTS(SELECT 1 FROM tool_approval_rules r WHERE r.id = NEW.id OR r.rowid = NEW.rowid
+      OR (r.revoked_at IS NULL AND r.toolkit = NEW.toolkit AND r.tool_slug = NEW.tool_slug AND r.account_id IS NEW.account_id
+        AND r.tool_version IS NEW.tool_version AND r.schema_sha256 IS NEW.schema_sha256 AND r.thread_id IS NEW.thread_id AND r.bot_id IS NEW.bot_id))
+  BEGIN SELECT RAISE(ABORT, 'a rule starts active, new, pinned, for a live bot, its own thread and later proposals'); END;
+CREATE TRIGGER tool_approval_rules_frozen BEFORE UPDATE ON tool_approval_rules
+  WHEN OLD.revoked_at IS NOT NULL OR NEW.revoked_at IS NULL OR NEW.id IS NOT OLD.id OR NEW.toolkit IS NOT OLD.toolkit OR NEW.tool_slug IS NOT OLD.tool_slug
+    OR NEW.bot_id IS NOT OLD.bot_id OR NEW.scope IS NOT OLD.scope OR NEW.allowed_class IS NOT OLD.allowed_class OR NEW.created_at IS NOT OLD.created_at
+    OR NEW.after_proposal_seq IS NOT OLD.after_proposal_seq OR NEW.thread_id IS NOT OLD.thread_id OR NEW.account_id IS NOT OLD.account_id
+    OR NEW.tool_version IS NOT OLD.tool_version OR NEW.schema_sha256 IS NOT OLD.schema_sha256 OR NEW.legacy_scope IS NOT OLD.legacy_scope
+  BEGIN SELECT RAISE(ABORT, 'a rule can only be revoked, once'); END;
+CREATE TRIGGER tool_approval_rules_kept BEFORE DELETE ON tool_approval_rules
+  WHEN NOT EXISTS(SELECT 1 FROM purge_target t WHERE t.tbl = 'tool_approval_rules' AND t.id = OLD.id)
+  BEGIN SELECT RAISE(ABORT, 'rules are kept'); END;
+ALTER TABLE tool_audit_log ADD COLUMN source_kind TEXT CHECK(source_kind IS NULL OR source_kind IN (${sqlList(SOURCE_KINDS)}));
+CREATE TRIGGER tool_audit_log_source BEFORE INSERT ON tool_audit_log
+  WHEN NEW.source_kind IS NULL OR (NEW.proposal_id IS NOT NULL AND (
+    NOT EXISTS(SELECT 1 FROM tool_proposals p WHERE p.id = NEW.proposal_id AND p.toolkit = NEW.toolkit AND p.tool_slug = NEW.tool_slug
+      AND (NEW.decision = 'blocked_policy' OR p.state = CASE NEW.decision WHEN 'refused_manual' THEN 'refused' ELSE 'approved' END))
+    OR (NEW.execution_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM tool_executions e WHERE e.id = NEW.execution_id AND e.proposal_id = NEW.proposal_id))
+    OR (NEW.rule_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM tool_approval_rules r JOIN tool_proposals p ON p.id = NEW.proposal_id
+      WHERE r.id = NEW.rule_id AND r.scope IN ('thread','always') AND r.toolkit = p.toolkit AND r.tool_slug = p.tool_slug AND r.account_id = p.account_id
+        AND r.tool_version = p.version AND r.schema_sha256 = p.schema_sha256 AND (r.scope = 'always' OR (r.bot_id = p.bot_id AND r.thread_id = ${P_THREAD}))
+        AND ${P_SEQ} > r.after_proposal_seq))
+    OR (NEW.decision = 'approved_rule' AND NOT EXISTS(SELECT 1 FROM tool_approval_rules r WHERE r.id = NEW.rule_id AND r.revoked_at IS NULL))
+    OR NEW.source_kind IS NOT (SELECT o.kind FROM tool_proposals p JOIN works w ON w.id = p.work_id JOIN origins o ON o.message_id = w.request_message_id
+      WHERE p.id = NEW.proposal_id)))
+  BEGIN SELECT RAISE(ABORT, 'an audit entry records a real decision on its proposal, with the origin of its request'); END;
+CREATE TRIGGER tool_audit_log_new BEFORE INSERT ON tool_audit_log
+  WHEN EXISTS(SELECT 1 FROM tool_audit_log a WHERE a.id = NEW.id OR a.rowid = NEW.rowid OR (a.proposal_id = NEW.proposal_id AND a.decision = NEW.decision))
+  BEGIN SELECT RAISE(ABORT, 'the audit log is append-only'); END;
+CREATE TRIGGER tool_audit_log_immutable BEFORE UPDATE ON tool_audit_log
+  BEGIN SELECT RAISE(ABORT, 'the audit log is append-only'); END;
+CREATE TRIGGER tool_audit_log_kept BEFORE DELETE ON tool_audit_log
+  WHEN NOT EXISTS(SELECT 1 FROM purge_target t WHERE t.tbl = 'tool_audit_log' AND t.id = OLD.id)
+  BEGIN SELECT RAISE(ABORT, 'the audit log is append-only'); END;
 `;
 
 export const TOOL_PURGE_ORDER = [
@@ -671,6 +764,16 @@ export function createToolLedger(kit: LedgerKit, receipts: {
   const memoryChanged = (proposal: Row): boolean => !memory.holds(str(proposal, 'attempt_id')).ok;
 
   const liveBot = (botId: string) => get('SELECT 1 AS x FROM bots WHERE id = ? AND deleted_at IS NULL', botId) !== undefined;
+  const originOf = (workId: string): OriginKind | null => {
+    const row = get('SELECT o.kind FROM works w JOIN origins o ON o.message_id = w.request_message_id WHERE w.id = ?', workId);
+    return row ? oneOf(row, 'kind', ORIGIN_KINDS) : null;
+  };
+  /** Every work is admitted with its origin: a work without one is a broken database, not a person. */
+  const sourceOfWork = (workId: string): OriginKind => {
+    const origin = originOf(workId);
+    if (!origin) throw new Error('Origine de la demande absente');
+    return origin;
+  };
   const pinOf = (proposal: Row): Pin => ({
     proposalId: str(proposal, 'id'), toolkit: str(proposal, 'toolkit'), accountId: str(proposal, 'account_id'),
     toolSlug: str(proposal, 'tool_slug'), version: str(proposal, 'version'), schemaSha256: str(proposal, 'schema_sha256'),
@@ -706,6 +809,12 @@ export function createToolLedger(kit: LedgerKit, receipts: {
   const grantMatches = (proposal: Row): boolean => get(
     `SELECT 1 AS x FROM tool_grants WHERE id = ? AND revoked_at IS NULL AND bot_id = ? AND account_id = ? AND tool_slug = ? AND version = ? AND schema_sha256 = ?`,
     str(proposal, 'grant_id'), str(proposal, 'bot_id'), str(proposal, 'account_id'), str(proposal, 'tool_slug'), str(proposal, 'version'), str(proposal, 'schema_sha256'),
+  ) !== undefined;
+
+  /** The bot holds an active grant with this exact pin, whatever its id: the grant the next real proposal would receive. */
+  const pinGranted = (proposal: Row): boolean => get(
+    `SELECT 1 AS x FROM tool_grants WHERE revoked_at IS NULL AND bot_id = ? AND toolkit = ? AND account_id = ? AND tool_slug = ? AND version = ? AND schema_sha256 = ?`,
+    str(proposal, 'bot_id'), str(proposal, 'toolkit'), str(proposal, 'account_id'), str(proposal, 'tool_slug'), str(proposal, 'version'), str(proposal, 'schema_sha256'),
   ) !== undefined;
 
   function grant(command: ToolCommandOf<'tools.grant'>, live: LiveFacts | null): ToolResult {
@@ -757,12 +866,11 @@ export function createToolLedger(kit: LedgerKit, receipts: {
     if (live.account) observe(live.account);
     const tool = live.tools.find(candidate => candidate.slug === pin.toolSlug);
     const assessment = tool ? assessTool(tool, pin.toolkit) : null;
-    return !grantMatches(proposal) || !liveBot(str(proposal, 'bot_id')) ? 'grant_changed'
-      : sourceChanged(proposal) || memoryChanged(proposal) ? 'source_changed'
-        : !live.account || live.account.id !== pin.accountId || live.account.toolkit !== pin.toolkit || live.account.status !== 'ACTIVE' ? 'account_inactive'
-          : !assessment?.ok || assessment.version !== pin.version || assessment.schemaSha256 !== pin.schemaSha256
-            || fingerprintOf(pin, parseArguments(proposal), sourceOf(proposal)) !== str(proposal, 'fingerprint') ? 'schema_changed'
-            : null;
+    return localStaleReason(proposal)
+      ?? (!live.account || live.account.id !== pin.accountId || live.account.toolkit !== pin.toolkit || live.account.status !== 'ACTIVE' ? 'account_inactive'
+        : !assessment?.ok || assessment.version !== pin.version || assessment.schemaSha256 !== pin.schemaSha256
+          || fingerprintOf(pin, parseArguments(proposal), sourceOf(proposal)) !== str(proposal, 'fingerprint') ? 'schema_changed'
+          : null);
   }
 
   const workAfterTurn = (proposal: Row): boolean => {
@@ -786,24 +894,25 @@ export function createToolLedger(kit: LedgerKit, receipts: {
   const auditOf = (row: Row): AuditEntry => ({
     id: str(row, 'id'), proposalId: strOrNull(row, 'proposal_id'), executionId: strOrNull(row, 'execution_id'), toolkit: str(row, 'toolkit'),
     toolSlug: str(row, 'tool_slug'), actionClass: oneOf(row, 'action_class', ACTION_CLASSES), decision: oneOf(row, 'decision', AUDIT_DECISIONS),
-    actor: oneOf(row, 'actor', AUDIT_ACTORS), ruleId: strOrNull(row, 'rule_id'), reason: str(row, 'reason'), createdAt: str(row, 'created_at'),
+    actor: oneOf(row, 'actor', AUDIT_ACTORS), ruleId: strOrNull(row, 'rule_id'), reason: str(row, 'reason'),
+    sourceKind: oneOfOrNull(row, 'source_kind', SOURCE_KINDS), createdAt: str(row, 'created_at'),
   });
 
   function recordAudit(proposal: Row, entry: { decision: AuditDecision; actor: AuditActor; actionClass: ActionClass; executionId: string | null; ruleId: string | null; reason: string }): AuditEntry {
     const auditId = newId('ta');
-    run(`INSERT INTO tool_audit_log(id, proposal_id, execution_id, toolkit, tool_slug, action_class, decision, actor, rule_id, reason, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    run(`INSERT INTO tool_audit_log(id, proposal_id, execution_id, toolkit, tool_slug, action_class, decision, actor, rule_id, reason, source_kind, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     auditId, str(proposal, 'id'), entry.executionId, str(proposal, 'toolkit'), str(proposal, 'tool_slug'), entry.actionClass, entry.decision, entry.actor,
-    entry.ruleId, entry.reason.slice(0, 300), now());
+    entry.ruleId, entry.reason.slice(0, 300), sourceOfWork(str(proposal, 'work_id')), now());
     return auditOf(get('SELECT * FROM tool_audit_log WHERE id = ?', auditId) ?? {});
   }
 
   /** A read with no proposal: an MCP read or a built-in one. */
-  function recordRead(actor: 'mcp-policy' | 'builtin-policy', toolkit: string, toolName: string, actionClass: ActionClass, decision: McpAudit['decision'], reason: string): AuditEntry {
+  function recordRead(actor: 'mcp-policy' | 'builtin-policy', toolkit: string, toolName: string, actionClass: ActionClass, decision: McpAudit['decision'], reason: string, sourceKind: SourceKind): AuditEntry {
     const auditId = newId('ta');
-    run(`INSERT INTO tool_audit_log(id, proposal_id, execution_id, toolkit, tool_slug, action_class, decision, actor, rule_id, reason, created_at)
-      VALUES (?, NULL, NULL, ?, ?, ?, ?, ?, NULL, ?, ?)`,
-    auditId, toolkit, toolName, actionClass, decision, actor, reason.slice(0, 300), now());
+    run(`INSERT INTO tool_audit_log(id, proposal_id, execution_id, toolkit, tool_slug, action_class, decision, actor, rule_id, reason, source_kind, created_at)
+      VALUES (?, NULL, NULL, ?, ?, ?, ?, ?, NULL, ?, ?, ?)`,
+    auditId, toolkit, toolName, actionClass, decision, actor, reason.slice(0, 300), sourceKind, now());
     kit.changed();
     return auditOf(get('SELECT * FROM tool_audit_log WHERE id = ?', auditId) ?? {});
   }
@@ -828,24 +937,47 @@ export function createToolLedger(kit: LedgerKit, receipts: {
     return { kind: 'decision', proposalId: command.proposalId, decision: 'approved', executionId, staleReason: null };
   }
 
-  const ruleOf = (row: Row): ApprovalRule => ({
-    id: str(row, 'id'), toolkit: str(row, 'toolkit'), toolSlug: str(row, 'tool_slug'), botId: strOrNull(row, 'bot_id'),
-    scope: oneOf(row, 'scope', RULE_SCOPES), allowedClass: oneOf(row, 'allowed_class', ['read'] as const), createdAt: str(row, 'created_at'), revokedAt: strOrNull(row, 'revoked_at'),
-  });
+  function ruleOf(row: Row): ApprovalRule {
+    const base = {
+      id: str(row, 'id'), toolkit: str(row, 'toolkit'), toolSlug: str(row, 'tool_slug'), allowedClass: oneOf(row, 'allowed_class', ['read'] as const),
+      afterProposalSeq: int(row, 'after_proposal_seq'), createdAt: str(row, 'created_at'), revokedAt: strOrNull(row, 'revoked_at'),
+    };
+    const scope = oneOf(row, 'scope', RULE_SCOPES);
+    if (scope === 'legacy') {
+      return { ...base, scope, botId: strOrNull(row, 'bot_id'), threadId: null, legacyScope: oneOf(row, 'legacy_scope', LEGACY_SCOPES), accountId: null, toolVersion: null, schemaSha256: null };
+    }
+    const pin = { accountId: str(row, 'account_id'), toolVersion: str(row, 'tool_version'), schemaSha256: str(row, 'schema_sha256') };
+    return scope === 'thread'
+      ? { ...base, ...pin, scope, botId: str(row, 'bot_id'), threadId: str(row, 'thread_id'), legacyScope: null }
+      : { ...base, ...pin, scope, botId: null, threadId: null, legacyScope: null };
+  }
 
-  /** Rules made before the proposal: a rule covers what is proposed after it, never an action already waiting on the PC. */
-  const RULES_FOR = `SELECT r.* FROM tool_approval_rules r JOIN tool_proposals p ON p.id = ? WHERE r.revoked_at IS NULL AND r.toolkit = p.toolkit
-    AND r.tool_slug = p.tool_slug AND (r.bot_id IS NULL OR r.bot_id = p.bot_id) AND ${P_SEQ} > r.after_proposal_seq ORDER BY r.rowid`;
+  const activeRules = (toolkit: string, toolSlug: string): ApprovalRule[] =>
+    all(`SELECT * FROM tool_approval_rules WHERE revoked_at IS NULL AND toolkit = ? AND tool_slug = ? ORDER BY rowid`, toolkit, toolSlug).map(ruleOf);
+
+  const lastProposalSeq = (): number => int(get(`SELECT ${LAST_PROPOSAL_SEQ} AS seq`) ?? {}, 'seq');
+  const threadOfWork = (workId: string): string =>
+    str(get('SELECT COALESCE(m.chat_thread_id, m.bot_id) AS thread FROM works w JOIN messages m ON m.id = w.request_message_id WHERE w.id = ?', workId) ?? {}, 'thread');
+
+  /** The facts the policy reads of a proposal. `seq` defaults to its own place in the order. */
+  const targetOf = (proposal: Row, seq?: number): PolicyTarget => ({
+    toolkit: str(proposal, 'toolkit'), toolSlug: str(proposal, 'tool_slug'), botId: str(proposal, 'bot_id'), threadId: threadOfWork(str(proposal, 'work_id')),
+    accountId: str(proposal, 'account_id'), toolVersion: str(proposal, 'version'), schemaSha256: str(proposal, 'schema_sha256'),
+    seq: seq ?? int(get('SELECT seq FROM tool_proposal_order WHERE proposal_id = ?', str(proposal, 'id')) ?? {}, 'seq'),
+  });
 
   type Verdict = { approved: true; ruleId: string } | { approved: false; actionClass: ActionClass; ruleId: string | null; reason: string };
 
+  /** The checks of a PC click that read only this database: no provider call, no write. */
+  const localStaleReason = (proposal: Row): StaleReason | null =>
+    !grantMatches(proposal) || !liveBot(str(proposal, 'bot_id')) ? 'grant_changed' : sourceChanged(proposal) || memoryChanged(proposal) ? 'source_changed' : null;
+
   /** What a rule decides for this proposal, written nowhere: the same checks as a PC click, plus the live class of the action. */
   function ruleVerdict(proposal: Row, live: LiveFacts | null): Verdict {
-    const target = { toolkit: str(proposal, 'toolkit'), toolSlug: str(proposal, 'tool_slug'), botId: str(proposal, 'bot_id') };
-    const rules = all(RULES_FOR, str(proposal, 'id')).map(ruleOf);
+    const target = targetOf(proposal);
     const actionClass = actionClassOf(proposal);
-    const policy = evaluateApprovalPolicy({ ...target, actionClass, rules });
-    const ruleId = rules.find(rule => ruleCovers(rule, target))?.id ?? null;
+    const policy = evaluateApprovalPolicy({ target, actionClass, rules: activeRules(target.toolkit, target.toolSlug) });
+    const ruleId = policy.rule?.id ?? null;
     const blocked = (reason: string, judged = actionClass): Verdict => ({ approved: false, actionClass: judged, ruleId, reason });
     if (policy.decision === 'require_pc_approval') return blocked(policy.reason);
     if (!live) return blocked('Le fournisseur ne répond pas : la règle ne s’applique pas. L’action attend le PC.');
@@ -855,7 +987,7 @@ export function createToolLedger(kit: LedgerKit, receipts: {
     const tool = live.tools.find(candidate => candidate.slug === target.toolSlug);
     const liveClass = tool ? classifyToolAction(tool.slug, tool.description, tool.tags) : 'unknown';
     if (liveClass !== 'read') return blocked(`Le fournisseur décrit maintenant cette action comme ${liveClass}. L’action attend le PC.`, liveClass);
-    return { approved: true, ruleId: policy.ruleId };
+    return { approved: true, ruleId: policy.rule.id };
   }
 
   const blockedEntry = (proposal: Row, verdict: Extract<Verdict, { approved: false }>) =>
@@ -878,9 +1010,12 @@ export function createToolLedger(kit: LedgerKit, receipts: {
     const snapshot = turn.toolGrants.find(candidate => candidate.toolSlug === call.tool);
     if (!snapshot || classifyToolAction(snapshot.toolSlug, snapshot.description) !== 'read') return false;
     if (get('SELECT 1 AS x FROM tool_proposals WHERE attempt_id = ?', turn.attemptId)) return false;
-    const target = { toolkit: snapshot.toolkit, toolSlug: snapshot.toolSlug, botId: turn.botId };
-    return all('SELECT * FROM tool_approval_rules WHERE revoked_at IS NULL AND toolkit = ? AND tool_slug = ?', target.toolkit, target.toolSlug)
-      .map(ruleOf).some(rule => ruleCovers(rule, target));
+    // The proposal this call would draft takes the next number.
+    const target: PolicyTarget = {
+      toolkit: snapshot.toolkit, toolSlug: snapshot.toolSlug, botId: turn.botId, threadId: threadOfWork(turn.workId),
+      accountId: snapshot.accountId, toolVersion: snapshot.version, schemaSha256: snapshot.schemaSha256, seq: lastProposalSeq() + 1,
+    };
+    return evaluateApprovalPolicy({ target, actionClass: 'read', rules: activeRules(target.toolkit, target.toolSlug) }).decision === 'auto_approve';
   }
 
   function proposeByRule(turn: TurnIdentity, call: ToolCall, live: LiveFacts | null): InlineStep {
@@ -902,7 +1037,7 @@ export function createToolLedger(kit: LedgerKit, receipts: {
       const executionId = openExecution(proposalId);
       recordAudit(proposal, { decision: 'approved_rule', actor: 'policy', actionClass: 'read', executionId, ruleId: verdict.ruleId, reason: 'Lecture approuvée par une règle active, dans son tour.' });
       const target = { kind: 'service', id: executionId, revision: str(proposal, 'fingerprint') } as const;
-      const reserved = admission.reserve({ capability: CAPABILITY, source: { kind: 'human', id: proposalId }, target });
+      const reserved = admission.reserve({ capability: CAPABILITY, source: { kind: sourceOfWork(str(proposal, 'work_id')), id: proposalId }, target });
       if (!reserved.ok || !admission.depart(CAPABILITY, target).ok) {
         voidApproved('id = ?', 'budget', executionId);
         return { kind: 'reply', reply: { success: false, text: 'Action refusée : le budget des actions de service est atteint. Rien n’a été envoyé.' } };
@@ -914,23 +1049,78 @@ export function createToolLedger(kit: LedgerKit, receipts: {
     return step;
   }
 
-  function createRule(input: RuleCreate): RuleOutcome {
+  /** Why this rule cannot be made, or null. Creation and the what-if draft share it, so a draft is a rule the PC could really create. */
+  function ruleProblem(input: RuleCreate): RuleFailure | null {
     const actionClass = classifyToolAction(input.toolSlug);
     if (actionClass !== 'read') {
       return { ok: false, code: 'invalid_command', message: `${input.toolSlug} est classée ${actionClass} : une règle ne peut approuver qu’une lecture.` };
     }
-    const botId = input.scope === 'conversation' ? input.botId : null;
+    const botId = input.scope === 'thread' ? input.botId : null;
     if (botId !== null && !liveBot(botId)) return { ok: false, code: 'not_found', message: 'Ce personnage n’existe pas ou a été supprimé.' };
+    if (input.scope === 'thread' && !get('SELECT 1 AS x FROM threads WHERE id = ? AND bot_id = ? AND archived_at IS NULL', input.threadId, input.botId)) {
+      return { ok: false, code: 'not_found', message: 'Ce fil n’existe pas, est archivé ou n’appartient pas à ce personnage.' };
+    }
+    const granted = get(`SELECT 1 AS x FROM tool_grants g JOIN bots b ON b.id = g.bot_id AND b.deleted_at IS NULL WHERE g.revoked_at IS NULL AND g.toolkit = ?
+      AND g.account_id = ? AND g.tool_slug = ? AND g.version = ? AND g.schema_sha256 = ? AND (? IS NULL OR g.bot_id = ?)`,
+    input.toolkit, input.accountId, input.toolSlug, input.toolVersion, input.schemaSha256, botId, botId);
+    if (!granted) {
+      return { ok: false, code: 'not_found', message: 'Aucun droit actif ne donne cette lecture avec ce compte, cette version et ce schéma. Rien n’a été créé.' };
+    }
+    return null;
+  }
+
+  const pinColumns = (input: RuleCreate) => [input.accountId, input.toolVersion, input.schemaSha256, input.scope === 'thread' ? input.threadId : null, input.scope === 'thread' ? input.botId : null] as const;
+
+  function createRule(input: RuleCreate): RuleOutcome {
+    const problem = ruleProblem(input);
+    if (problem) return problem;
     const rule = kit.transaction(() => {
-      const existing = get(`SELECT * FROM tool_approval_rules WHERE revoked_at IS NULL AND toolkit = ? AND tool_slug = ? AND bot_id IS ?`, input.toolkit, input.toolSlug, botId);
+      const existing = get(`SELECT * FROM tool_approval_rules WHERE revoked_at IS NULL AND toolkit = ? AND tool_slug = ? AND account_id = ? AND tool_version = ?
+        AND schema_sha256 = ? AND thread_id IS ? AND bot_id IS ?`, input.toolkit, input.toolSlug, ...pinColumns(input));
       if (existing) return ruleOf(existing);
       const ruleId = newId('tr');
-      run(`INSERT INTO tool_approval_rules(id, toolkit, tool_slug, bot_id, scope, allowed_class, after_proposal_seq, created_at)
-        VALUES (?, ?, ?, ?, ?, 'read', ${LAST_PROPOSAL_SEQ}, ?)`, ruleId, input.toolkit, input.toolSlug, botId, input.scope, now());
+      run(`INSERT INTO tool_approval_rules(id, toolkit, tool_slug, account_id, tool_version, schema_sha256, thread_id, bot_id, scope, allowed_class, after_proposal_seq, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'read', ${LAST_PROPOSAL_SEQ}, ?)`, ruleId, input.toolkit, input.toolSlug, ...pinColumns(input), input.scope, now());
       return ruleOf(get('SELECT * FROM tool_approval_rules WHERE id = ?', ruleId) ?? {});
     });
     kit.changed();
     return { ok: true, rule };
+  }
+
+  /** A draft as the rule it would become if it were created now: it covers only proposals numbered after `afterProposalSeq`. */
+  const draftOf = (input: RuleCreate, afterProposalSeq: number): ApprovalRule => {
+    const base = { id: 'draft', toolkit: input.toolkit, toolSlug: input.toolSlug, allowedClass: 'read' as const, afterProposalSeq, createdAt: now(), revokedAt: null, legacyScope: null };
+    const pin = { accountId: input.accountId, toolVersion: input.toolVersion, schemaSha256: input.schemaSha256 };
+    return input.scope === 'thread'
+      ? { ...base, ...pin, scope: 'thread', botId: input.botId, threadId: input.threadId }
+      : { ...base, ...pin, scope: 'always', botId: null, threadId: null };
+  };
+
+  function whatIf(request: WhatIfRequest): WhatIfOutcome {
+    const proposal = get(`SELECT * FROM tool_proposals WHERE id = ? AND state IS NOT 'drafted'`, request.proposalId);
+    if (!proposal) return { ok: false, code: 'not_found', message: 'Cette proposition n’existe pas.' };
+    if (request.fingerprint !== str(proposal, 'fingerprint')) {
+      return { ok: false, code: 'approval_mismatch', message: 'Cette simulation ne correspond pas exactement à la proposition affichée.' };
+    }
+    const asIs = request.mode === 'as-is';
+    if (asIs && str(proposal, 'state') !== 'open') {
+      return { ok: false, code: 'invalid_transition', message: 'Cette proposition est déjà décidée ou périmée. Simulez plutôt la prochaine proposition équivalente.' };
+    }
+    const problem = request.draftRule ? ruleProblem(request.draftRule) : null;
+    if (problem) return problem;
+    const last = lastProposalSeq();
+    const target = targetOf(proposal, asIs ? undefined : last + 1);
+    const rules = [...activeRules(target.toolkit, target.toolSlug), ...(request.draftRule ? [draftOf(request.draftRule, last)] : [])];
+    const policy = evaluateApprovalPolicy({ target, actionClass: actionClassOf(proposal), rules });
+    const result = (decision: WhatIf['decision'], reason: string, pendingLiveChecks: WhatIf['pendingLiveChecks'] = []): WhatIfOutcome =>
+      ({ ok: true, whatIf: { mode: request.mode, decision, reason, matchedRule: policy.rule, pendingLiveChecks } });
+    if (asIs && get('SELECT 1 AS x FROM tool_audit_log WHERE proposal_id = ?', request.proposalId)) {
+      return result('require_pc_approval', 'La politique a déjà jugé cette proposition une fois : elle attend le PC.');
+    }
+    if (policy.decision === 'require_pc_approval') return result(policy.decision, policy.reason);
+    const local = asIs ? localStaleReason(proposal) : pinGranted(proposal) && liveBot(str(proposal, 'bot_id')) ? null : 'grant_changed';
+    if (local) return result('require_pc_approval', `Revérification refusée (${local}). L’action attend le PC.`);
+    return result(policy.decision, `${policy.reason} Le départ réel revérifie encore le compte, l’outil, sa version, son schéma et sa classe auprès du fournisseur.`, [...LIVE_CHECKS]);
   }
 
   function revokeRule(ruleId: string): RuleOutcome {
@@ -1077,7 +1267,7 @@ export function createToolLedger(kit: LedgerKit, receipts: {
         return null;
       }
       const target = { kind: 'service', id: executionId, revision: str(row, 'fingerprint') } as const;
-      const reserved = admission.reserve({ capability: CAPABILITY, source: { kind: 'human', id: str(row, 'id') }, target });
+      const reserved = admission.reserve({ capability: CAPABILITY, source: { kind: sourceOfWork(str(row, 'work_id')), id: str(row, 'id') }, target });
       if (!reserved.ok || !admission.depart(CAPABILITY, target).ok) {
         voidApproved('id = ?', 'budget', executionId);
         return null;
@@ -1171,7 +1361,8 @@ export function createToolLedger(kit: LedgerKit, receipts: {
       WHERE g.revoked_at IS NULL ORDER BY g.toolkit, g.tool_slug`)) {
       (grants[str(row, 'bot_id')] ??= []).push({
         id: str(row, 'id'), botId: str(row, 'bot_id'), toolkit: str(row, 'toolkit'), accountId: str(row, 'account_id'), accountAlias: str(row, 'alias'),
-        toolSlug: str(row, 'tool_slug'), version: str(row, 'version'), description: str(row, 'description'), grantedAt: str(row, 'granted_at'),
+        toolSlug: str(row, 'tool_slug'), version: str(row, 'version'), schemaSha256: str(row, 'schema_sha256'), description: str(row, 'description'),
+        grantedAt: str(row, 'granted_at'),
       });
     }
     const sourceView = (source: FrozenSource): SourceView => ({
@@ -1180,7 +1371,8 @@ export function createToolLedger(kit: LedgerKit, receipts: {
     });
     const frozen = new Map(sources.list().map(source => [source.messageId, sourceView(source)]));
     // A read run inside a turn that ended without a reply stays visible, on the request it answered.
-    const proposals: ToolProposalView[] = all(`SELECT p.*, COALESCE(reply.id, request.id) AS message_id, request.bot_id AS thread_bot_id, a.alias,
+    const proposals: ToolProposalView[] = all(`SELECT p.*, COALESCE(reply.id, request.id) AS message_id, request.bot_id AS thread_bot_id,
+        COALESCE(request.chat_thread_id, request.bot_id) AS thread_id, a.alias,
         e.id AS execution_id, e.state AS execution_state, e.category, e.log_id, e.summary, e.report, e.updated_at AS execution_updated_at
       FROM tool_proposals p LEFT JOIN messages reply ON reply.attempt_id = p.attempt_id JOIN works w ON w.id = p.work_id
         JOIN messages request ON request.id = w.request_message_id LEFT JOIN tool_accounts a ON a.id = p.account_id
@@ -1191,9 +1383,11 @@ export function createToolLedger(kit: LedgerKit, receipts: {
         logId: strOrNull(row, 'log_id'), summary: strOrNull(row, 'summary'), report: oneOf(row, 'report', REPORT_STATES), updatedAt: str(row, 'execution_updated_at'),
       };
       return {
-        id: str(row, 'id'), botId: str(row, 'bot_id'), threadBotId: str(row, 'thread_bot_id'), workId: str(row, 'work_id'), messageId: str(row, 'message_id'),
+        id: str(row, 'id'), botId: str(row, 'bot_id'), threadBotId: str(row, 'thread_bot_id'), threadId: str(row, 'thread_id'), workId: str(row, 'work_id'),
+        messageId: str(row, 'message_id'),
         toolkit: str(row, 'toolkit'), accountId: str(row, 'account_id'), accountAlias: strOrNull(row, 'alias') ?? str(row, 'account_id'),
-        toolSlug: str(row, 'tool_slug'), version: str(row, 'version'), arguments: parseArguments(row), fingerprint: str(row, 'fingerprint'),
+        toolSlug: str(row, 'tool_slug'), version: str(row, 'version'), schemaSha256: str(row, 'schema_sha256'), arguments: parseArguments(row),
+        fingerprint: str(row, 'fingerprint'),
         state: oneOf(row, 'state', ['open', 'approved', 'refused', 'stale'] as const), staleReason: oneOfOrNull(row, 'stale_reason', STALE_REASONS),
         createdAt: str(row, 'created_at'), execution, source: frozen.get(strOrNull(row, 'source_message_id') ?? '') ?? null,
       };
@@ -1252,10 +1446,7 @@ export function createToolLedger(kit: LedgerKit, receipts: {
     propose,
     inlineRule,
     proposeByRule,
-    fromEvent(workId) {
-      const origin = get('SELECT o.kind FROM works w JOIN origins o ON o.message_id = w.request_message_id WHERE w.id = ?', workId);
-      return !origin || str(origin, 'kind') === 'event';
-    },
+    originOf,
     peek(proposalId) {
       const row = get(`SELECT * FROM tool_proposals WHERE id = ? AND state IS NOT 'drafted'`, proposalId);
       return row ? pinOf(row) : null;
@@ -1271,10 +1462,10 @@ export function createToolLedger(kit: LedgerKit, receipts: {
         AND proposal_id IN (SELECT id FROM tool_proposals WHERE attempt_id = ?)`, now(), attemptId);
     },
     recordMcpAudit(entry) {
-      return recordRead('mcp-policy', `mcp:${entry.serverId}`, entry.toolName, entry.actionClass, entry.decision, entry.reason);
+      return recordRead('mcp-policy', `mcp:${entry.serverId}`, entry.toolName, entry.actionClass, entry.decision, entry.reason, entry.sourceKind);
     },
     recordBuiltinAudit(entry) {
-      return recordRead('builtin-policy', entry.toolkit, entry.toolName, 'read', entry.decision, entry.reason);
+      return recordRead('builtin-policy', entry.toolkit, entry.toolName, 'read', entry.decision, entry.reason, entry.sourceKind);
     },
     nextReport,
     beginReport,
@@ -1347,9 +1538,13 @@ export function createToolLedger(kit: LedgerKit, receipts: {
       return all(`SELECT p.* FROM tool_proposals p JOIN works w ON w.id = p.work_id JOIN tool_proposal_order o ON o.proposal_id = p.id
         WHERE p.state = 'open' AND w.state IN ('review','done') AND NOT EXISTS(SELECT 1 FROM tool_audit_log a WHERE a.proposal_id = p.id)
           AND EXISTS(SELECT 1 FROM tool_approval_rules r WHERE r.revoked_at IS NULL AND r.toolkit = p.toolkit AND r.tool_slug = p.tool_slug
-            AND (r.bot_id IS NULL OR r.bot_id = p.bot_id) AND o.seq > r.after_proposal_seq)
-        ORDER BY o.seq`).map(pinOf);
+            AND r.account_id = p.account_id AND r.tool_version = p.version AND r.schema_sha256 = p.schema_sha256 AND o.seq > r.after_proposal_seq)
+        ORDER BY o.seq`).filter(proposal => {
+        const target = targetOf(proposal);
+        return activeRules(target.toolkit, target.toolSlug).some(rule => ruleCovers(rule, target));
+      }).map(pinOf);
     },
+    whatIf,
     approveByRule,
   };
 }
