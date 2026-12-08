@@ -149,6 +149,7 @@ export function ToolConnections({ port }: { port: Port }) {
   }, [configured, catalogAttempt]);
 
   const keyChanged = (message: string) => {
+    flow.stop();
     setKeyNotice(message);
     setCatalogAttempt((attempt) => attempt + 1);
     port.refresh?.();
@@ -806,7 +807,7 @@ export function ToolGrants({ port, bot }: { port: Port; bot: BotView }) {
                         setPresetScope("known");
                       }}
                     >
-                      Tout sélectionner (max {remaining})
+                      Lectures + écritures (max {remaining})
                     </button>
                   </div>
                 );

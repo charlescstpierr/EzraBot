@@ -151,8 +151,8 @@ Deux sources sont possibles. La variable d’environnement passe en premier.
 **Depuis les préférences (PC seulement).** Sans clé, la section **Services connectés** affiche le champ **Clé API Composio**. Collez la clé, puis **Tester et activer**.
 
 - Le serveur teste la clé chez Composio avant de l’activer. Une clé refusée ou impossible à tester n’est pas conservée.
-- Aucune clé n’est jamais écrite en clair sur disque, afin qu’aucun processus enfant en bac à sable lecture seule ne puisse la lire :
-  - Dans l’application bureau Electron (`.deb`), lorsque le trousseau chiffré du système est actif (`safeStorage`, hors `basic_text`), le processus Electron parent chiffre la clé dans `composio.key.enc` (mode `0600` appliqué avant le renommage) hors du dossier de données serveur, et ne la transmet au serveur que par le canal IPC privé parent-enfant.
+- Aucune clé n’est jamais écrite en clair sur disque, afin qu’un processus enfant en bac à sable lecture seule (comme Codex) ne puisse pas lire un secret en clair :
+  - Dans l’application bureau Electron (`.deb`), lorsque le trousseau chiffré du système est actif (`safeStorage`, hors `basic_text` et `unknown`), le processus Electron parent chiffre la clé dans `composio.key.enc` (mode `0600` appliqué avant le renommage) hors du dossier de données serveur, et ne la transmet au serveur que par le canal IPC privé parent-enfant. Ce chiffrement suit la limite habituelle du trousseau de session utilisateur sur Linux face à un processus non confiné du même utilisateur.
   - En mode serveur CLI ou sans trousseau chiffré disponible, la clé reste uniquement dans la mémoire vive du serveur pour la session en cours (`source: "session"`) et disparaît à l’arrêt du serveur.
 - Les services s’activent tout de suite, sans redémarrage.
 - **Clé Composio enregistrée** (ou **Clé Composio active (session)**) permet de remplacer la clé ou de la retirer. Au retrait, les appels en préparation pour l’ancienne clé sont annulés avant l’envoi ; les comptes et les droits restent enregistrés, mais rien ne part sans nouvelle clé.
@@ -184,7 +184,7 @@ Dans les deux cas :
 5. Si la connexion attend encore ou échoue, **Réessayer la vérification** contrôle la même demande. Ce bouton ne crée pas une autre connexion. Après rechargement ou réouverture des préférences, les demandes en attente restent dans la liste. Choisissez **Vérifier la connexion** pour reprendre celle voulue. Une ancienne demande ne bloque pas **Connecter** et ne déclenche aucun contrôle automatique.
 6. Ouvrez la page du personnage, section **Services connectés**.
 7. Choisissez le compte, puis **Voir les outils de ce compte**.
-8. Cochez les outils. Enregistrez. Les droits du personnage sur ce service deviennent exactement cette sélection. **Sélectionner les lectures** et **Tout sélectionner (max 20)** préparent la sélection ; rien n’est enregistré sans **Enregistrer**.
+8. Cochez les outils. Enregistrez. Les droits du personnage sur ce service deviennent exactement cette sélection. **Sélectionner les lectures** et **Lectures + écritures (max 20)** préparent la sélection ; rien n’est enregistré sans **Enregistrer**.
 
 **Accès rapide.** Dès qu’un compte est connecté, les préférences proposent **Donner accès rapidement** : un compte, un personnage, puis un bouton.
 

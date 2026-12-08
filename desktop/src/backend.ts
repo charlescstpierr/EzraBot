@@ -87,9 +87,13 @@ export async function startBackend(options: BackendOptions): Promise<Backend> {
       const id = typeof msg.id === 'string' ? msg.id : null;
       if (!id) return;
       if (msg.type === 'vault:load') {
-        const persistent = vault.available();
-        const key = persistent ? vault.read() : null;
-        if (child.connected) child.send({ type: 'vault:loaded', id, persistent, key });
+        try {
+          const persistent = vault.available();
+          const key = persistent ? vault.read() : null;
+          if (child.connected) child.send({ type: 'vault:loaded', id, persistent, key });
+        } catch {
+          if (child.connected) child.send({ type: 'vault:loaded', id, persistent: false, key: null });
+        }
         return;
       }
       if (msg.type === 'vault:save' && typeof msg.key === 'string') {

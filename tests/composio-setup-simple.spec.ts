@@ -7,9 +7,9 @@ import {
 } from "@playwright/test";
 import type { PcView } from "../server/src/tools-protocol";
 
-// The QA server on 4395 starts without a Composio key. Its fake key manager accepts one synthetic key,
+// The QA server on 4389 starts without a Composio key. Its fake key manager accepts one synthetic key,
 // keeps it in session RAM only (never writing a plaintext file to disk) and connects synthetic accounts only.
-const BASE = "http://127.0.0.1:4395";
+const BASE = "http://127.0.0.1:4389";
 const VALID_KEY = "ak_qa_synthetique_valide_0001";
 const REFUSED_KEY = "ak_qa_synthetique_refusee_0002";
 const EVIDENCE = "test-results/composio-setup-simple";
@@ -65,6 +65,7 @@ test("clé tapée dans la page : refus, activation à chaud, service géré, lec
   context,
   request,
 }) => {
+  test.setTimeout(60_000);
   mkdirSync(EVIDENCE, { recursive: true });
   await page.setViewportSize({ width: 1280, height: 900 });
   await context.route("https://connexion-synthetique.invalid/**", (route) =>
@@ -316,12 +317,12 @@ test("clé tapée dans la page : refus, activation à chaud, service géré, lec
   ).toBeVisible();
   expect(grantPayloads.at(-1)?.grantScope).toBe("read_only");
 
-  // Re-open tools and click "Tout sélectionner (max 20)": excludes unknown & sends grantScope: "known".
+  // Re-open tools and click "Lectures + écritures (max 20)": excludes unknown & sends grantScope: "known".
   await rights
     .getByRole("button", { name: "Voir les outils de ce compte" })
     .click();
   await rights
-    .getByRole("button", { name: "Tout sélectionner (max 20)" })
+    .getByRole("button", { name: "Lectures + écritures (max 20)" })
     .click();
   await expect(
     rights.getByRole("checkbox", { name: /GMAIL_SEND_EMAIL/ }),
@@ -351,12 +352,25 @@ test("clé tapée dans la page : refus, activation à chaud, service géré, lec
     .getByRole("button", { name: "Voir les outils de ce compte" })
     .click();
   await expect(
-    rights.getByRole("button", { name: "Tout sélectionner (max 19)" }),
+    rights.getByRole("button", { name: "Lectures + écritures (max 19)" }),
   ).toBeVisible();
 
-  // Removing the key, after a confirmation, turns the services off again.
+  // Removing the key while a link is waiting resets the link flow so re-activating never stays locked.
   await page.goto(BASE);
   await openPreferences(page);
+  await connections(page).getByText("Nom du compte (facultatif)").click();
+  await connections(page)
+    .getByLabel("Nom de ce compte")
+    .fill("Compte en attente");
+  const waitingPopupPromise = page.waitForEvent("popup");
+  await connections(page)
+    .getByRole("button", { name: "Connecter", exact: true })
+    .click();
+  const waitingPopup = await waitingPopupPromise;
+  await waitingPopup.close();
+  await expect(
+    connections(page).getByRole("button", { name: "Connecter", exact: true }),
+  ).toBeDisabled();
   await connections(page)
     .getByText("Clé Composio active (session)", { exact: true })
     .click();
@@ -380,4 +394,27 @@ test("clé tapée dans la page : refus, activation à chaud, service géré, lec
   });
   await expectNoKeyInPage(page, request);
   await evidence(page, "8-cle-retiree-1280");
+
+  // Re-activating without closing Préférences starts clean: Connecter is enabled, no stale waiting banner.
+  await connections(page)
+    .getByLabel("Clé API Composio", { exact: true })
+    .fill(VALID_KEY);
+  await connections(page)
+    .getByRole("button", { name: "Tester et activer" })
+    .click();
+  await expect(
+    connections(page).getByRole("button", { name: "Connecter", exact: true }),
+  ).toBeEnabled();
+  await expect(connections(page)).not.toContainText("Compte connecté.");
+  // Leave the QA server clean (key removed) as at the end of the scenario.
+  await connections(page)
+    .getByText("Clé Composio active (session)", { exact: true })
+    .click();
+  await connections(page)
+    .getByRole("button", { name: "Retirer la clé Composio" })
+    .click();
+  await connections(page)
+    .getByRole("button", { name: "Confirmer le retrait" })
+    .click();
+  await expect(connections(page)).toContainText("Clé Composio retirée.");
 });

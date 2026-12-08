@@ -160,3 +160,21 @@ test('removing a key while the OS keyring is unavailable deletes the stale encry
   const view = JSON.parse((await http(port2, '/api/view')).body) as { tools: { status: { state: string } } };
   assert.equal(view.tools.status.state, 'missing_key');
 });
+
+test('a vault read error during IPC vault:load never crashes the desktop backend and falls back cleanly', async t => {
+  const root = tempDir(t);
+  const serverDir = join(root, 'server');
+  mkdirSync(serverDir, { recursive: true, mode: 0o700 });
+  const throwingVault = {
+    available: () => true,
+    read(): string | null { throw Object.assign(new Error('EIO'), { code: 'EIO' }); },
+    save() {},
+    remove() {},
+  };
+  const port = await freePort();
+  const backend = await launch(serverDir, port, { vault: throwingVault });
+  t.after(() => backend.stop());
+  const view = JSON.parse((await http(port, '/api/view')).body) as { tools: { status: { state: string; configurable?: boolean } } };
+  assert.equal(view.tools.status.state, 'missing_key');
+  assert.equal(view.tools.status.configurable, true);
+});

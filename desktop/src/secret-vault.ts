@@ -73,7 +73,12 @@ export function createSecretVault(
 
   function read(): string | null {
     if (!available()) return null;
-    const found = statPath(path);
+    let found: Stats | null;
+    try {
+      found = statPath(path);
+    } catch {
+      return null;
+    }
     if (!found?.isFile() || found.size === 0 || found.size > MAX_BYTES) return null;
     let fd: number;
     try {

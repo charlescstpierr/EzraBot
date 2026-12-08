@@ -210,19 +210,21 @@ export function createActionDesk(options: {
     });
   }
 
+  const staleMessage = () => (provider ? 'La clé Composio vient d’être modifiée. Réessayez.' : MISSING_KEY);
+
   async function reading<T>(
     port: Provider,
     body: (port: Provider, signal: AbortSignal) => Promise<T>,
   ): Promise<{ ok: true; value: T } | { ok: false; response: DeskResponse }> {
     const epoch = providerEpoch;
     const signal = providerAbort.signal;
-    if (port !== provider || isStaleProvider(epoch, signal)) return { ok: false, response: failure('provider_unavailable', MISSING_KEY) };
+    if (port !== provider || isStaleProvider(epoch, signal)) return { ok: false, response: failure('provider_unavailable', staleMessage()) };
     try {
       const value = await body(port, signal);
-      if (port !== provider || isStaleProvider(epoch, signal)) return { ok: false, response: failure('provider_unavailable', MISSING_KEY) };
+      if (port !== provider || isStaleProvider(epoch, signal)) return { ok: false, response: failure('provider_unavailable', staleMessage()) };
       return { ok: true, value };
     } catch (error) {
-      if (port !== provider || isStaleProvider(epoch, signal)) return { ok: false, response: failure('provider_unavailable', MISSING_KEY) };
+      if (port !== provider || isStaleProvider(epoch, signal)) return { ok: false, response: failure('provider_unavailable', staleMessage()) };
       const category = error instanceof ProviderError ? error.category : 'unavailable';
       return { ok: false, response: failure(category === 'not_found' ? 'not_found' : 'provider_unavailable', PROVIDER_MESSAGES[category]) };
     }
@@ -332,7 +334,7 @@ export function createActionDesk(options: {
         const signal = providerAbort.signal;
         const facts = await liveFacts(input, provider, signal);
         outcome = isStaleProvider(epoch, signal)
-          ? { ok: false, code: 'provider_unavailable', message: MISSING_KEY }
+          ? { ok: false, code: 'provider_unavailable', message: staleMessage() }
           : ledger.apply(input, facts);
       }
     }
