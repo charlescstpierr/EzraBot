@@ -239,7 +239,10 @@ if (deviceUrl) {
     deviceServer.listen(devicePort, process.env.MINO_DEVICE_BIND ?? '127.0.0.1', () => log({ event: 'devices-ready', url: url.origin }));
   } catch { fail('Configuration téléphone invalide. Vérifiez l’origine HTTPS, le certificat, sa clé et les dates de validité.'); }
 }
-const channels = createChannelRuntime({ config: channelConfig, log, onMessage: createThreadReplyHandler({ store, worker, log }) });
+const channels = createChannelRuntime({
+  config: channelConfig, ledger: store.channels, log,
+  onMessage: createThreadReplyHandler({ store, worker, log, botFor: (kind) => store.channels.settings(kind)?.botId ?? null }),
+});
 const server = createHttpServer({
   store, worker, engine, port, root, log,
   ...(devices ? { devices } : {}),

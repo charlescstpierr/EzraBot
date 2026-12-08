@@ -92,6 +92,7 @@ import { createMemoryLedger, type Candidate, type MemoryLedger, type RecallOutco
 import { MEMORY_MIGRATION, MEMORY_PURGE_ORDER } from './memory-schema.js';
 import { ROUTINE_MIGRATION, ROUTINE_PURGE_ORDER, ROUTINE_REPEAT_MIGRATION, createRoutines, type MissionOrigin } from './routines.js';
 import { CHECKIN_MIGRATION, createCheckins } from './checkins.js';
+import { CHANNEL_MIGRATION, createChannelLedger, type ChannelLedger } from './channel-ledger.js';
 import { EVENT_MIGRATION, EVENT_POLL_MIGRATION, EVENT_READ_TOOLS, EVENT_ROTATION_MIGRATION, EventCommandSchema, createEvents, type PollCommit, type PolledPage, type ReceiveOutcome } from './events.js';
 import type { VerifiedDelivery } from './event-ingress.js';
 
@@ -149,6 +150,8 @@ export type Store = {
   readonly memory: MemoryLedger;
   /** One append-only row per request a provider billed, with its tokens and its cost when both are known. */
   readonly usageLedger: UsageLedger;
+  /** Telegram and Slack cursors, receipts, outbox and settings. Never a token. */
+  readonly channels: ChannelLedger;
   /**
    * Decides the routines whose slot came, and admits at most one request per routine. Views are told after the commits.
    * `since`: when this server started. Returns how many requests were admitted.
@@ -817,6 +820,7 @@ CREATE TRIGGER works_admitted BEFORE INSERT ON works
   { sql: ROUTINE_REPEAT_MIGRATION + CHECKIN_MIGRATION },
   { rebuild: true, sql: SCOPED_RULES_MIGRATION },
   { sql: EVENT_POLL_MIGRATION },
+  { sql: CHANNEL_MIGRATION },
 ];
 const SQLITE_COMPANIONS = ['', '-wal', '-shm', '-journal'] as const;
 export const managedBackupPaths = (path: string): string[] =>
@@ -1049,6 +1053,7 @@ export function openStore(options: StoreOptions): Store {
   const policy = options.policy ?? DEFAULT_POLICY;
   const admission = createAdmission({ get, all, run, transaction, now, newId }, policy);
   const usageLedger = createUsageLedger({ get, all, run, now, newId });
+  const channels = createChannelLedger({ get, run, now });
   const engines = options.engines ?? { default: 'codex', configured: ['codex'], tools: ['codex'] };
   const sources = createSources({ get, all, run, now });
   const connections = createConnections({ get, all, run, now, newId });
@@ -1800,6 +1805,7 @@ export function openStore(options: StoreOptions): Store {
     usageLedger.markPurge(targetsOf('attempts'));
     routines.markPurge(botId);
     events.markPurge(botId, targetsOf('messages'));
+    channels.forgetBot(botId);
     checkins.markPurge(botId, { messages: targetsOf('messages'), works: targetsOf('works') });
     const erasedWorkIds = all(`${targetsOf('works')} ORDER BY id`).map(row => str(row, 'id'));
 
@@ -2980,6 +2986,7 @@ export function openStore(options: StoreOptions): Store {
     admission,
     memory,
     usageLedger,
+    channels,
     tickRoutines(since) {
       const ticked = routines.tick(since);
       if (ticked.changed) changed();

@@ -105,7 +105,7 @@ test('a v19 database migrates to v20: every message stays in the first conversat
   } finally {
     store.close();
   }
-  assert.equal(raw(path, db => db.prepare('PRAGMA user_version').get()?.user_version), 23);
+  assert.equal(raw(path, db => db.prepare('PRAGMA user_version').get()?.user_version), 24);
 });
 
 test('conversations are created, renamed and archived; the first one stays open and archived ones refuse new requests', () => {

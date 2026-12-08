@@ -74,6 +74,7 @@ const channels = createChannelRuntime({
     EZRABOT_SLACK_ALLOWLIST: "",
     EZRABOT_CHANNELS_INSECURE_LOOPBACK_FOR_TEST: "1",
   }),
+  ledger: store.channels,
   onMessage: () => {},
   pollTimeoutSeconds: 0,
 });

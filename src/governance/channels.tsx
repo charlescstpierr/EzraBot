@@ -1,7 +1,12 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { Play, Square } from "lucide-react";
 import type { ChannelStatus } from "../../server/src/channel-protocol";
-import { fetchChannels, setChannelRunning } from "../api";
+import {
+  configureChannel,
+  fetchChannels,
+  releaseUnknownSends,
+  setChannelRunning,
+} from "../api";
 
 const LABELS: Record<ChannelStatus["kind"], string> = {
   telegram: "Telegram",
@@ -19,8 +24,15 @@ const STATES: Record<ChannelStatus["state"], string> = {
   error: "En erreur",
 };
 
-/** Telegram and Slack, read from `/api/channels`. The page never receives a token or a full identifier. */
-export function Channels() {
+/**
+ * Telegram and Slack, read from `/api/channels`. The page never receives a token or a full identifier: it can only
+ * replace the whole allowlist, aim the channel at a character, and release the sends whose outcome is uncertain.
+ */
+export function Channels({
+  bots,
+}: {
+  bots: readonly { id: string; name: string }[];
+}) {
   const [channels, setChannels] = useState<ChannelStatus[] | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState<ChannelStatus["kind"] | null>(null);
@@ -32,23 +44,40 @@ export function Channels() {
     });
     return () => controller.abort();
   }, []);
-  async function toggle(channel: ChannelStatus) {
-    setBusy(channel.kind);
+  async function act(
+    kind: ChannelStatus["kind"],
+    request: () => Promise<ChannelStatus[]>,
+  ): Promise<boolean> {
+    setBusy(kind);
     setError("");
     try {
-      setChannels(await setChannelRunning(channel.kind, !channel.running));
+      setChannels(await request());
+      return true;
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : "Échec.");
+      return false;
     } finally {
       setBusy(null);
     }
+  }
+  async function replaceAllowlist(
+    event: FormEvent<HTMLFormElement>,
+    kind: ChannelStatus["kind"],
+  ) {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const field = form.elements.namedItem("allowlist") as HTMLInputElement;
+    const allowlist = field.value.split(/[\s,]+/).filter(Boolean);
+    if (await act(kind, () => configureChannel(kind, { allowlist })))
+      form.reset();
   }
   return (
     <>
       <p className="ez-gov-lead">
         Telegram et Slack reçoivent des messages seulement des comptes de la
         liste autorisée. Les jetons restent dans les variables d’environnement
-        du serveur. Un canal ne peut jamais approuver une action.
+        du serveur, jamais dans la base ni dans cette page. Un canal ne peut
+        jamais approuver une action.
       </p>
       {error && (
         <p className="notice" role="alert">
@@ -67,9 +96,7 @@ export function Channels() {
             >
               <h3>
                 {LABELS[channel.kind]}{" "}
-                <span
-                  className={channel.running ? "badge running" : "badge"}
-                >
+                <span className={channel.running ? "badge running" : "badge"}>
                   {STATES[channel.state]}
                 </span>
               </h3>
@@ -95,11 +122,76 @@ export function Channels() {
               {channel.lastError && (
                 <p className="notice">Dernière erreur : {channel.lastError}</p>
               )}
+              {channel.unknownOutboxCount > 0 && (
+                <div className="notice" role="status">
+                  <p>
+                    {channel.unknownOutboxCount}{" "}
+                    {channel.unknownOutboxCount > 1
+                      ? "réponses bloquées : leur envoi a peut-être abouti."
+                      : "réponse bloquée : son envoi a peut-être abouti."}{" "}
+                    Vérifiez dans {LABELS[channel.kind]} avant d’autoriser une
+                    nouvelle tentative.
+                  </p>
+                  <button
+                    className="outline"
+                    disabled={busy !== null}
+                    onClick={() =>
+                      void act(channel.kind, () =>
+                        releaseUnknownSends(channel.kind),
+                      )
+                    }
+                  >
+                    Autoriser une nouvelle tentative
+                  </button>
+                </div>
+              )}
+              <label className="ez-gov-hint ez-gov-field">
+                Personnage qui répond{" "}
+                <select
+                  value={channel.botId ?? ""}
+                  disabled={busy !== null}
+                  onChange={(event) =>
+                    void act(channel.kind, () =>
+                      configureChannel(channel.kind, {
+                        botId: event.target.value || null,
+                      }),
+                    )
+                  }
+                >
+                  <option value="">Personnage actif</option>
+                  {bots.map((bot) => (
+                    <option key={bot.id} value={bot.id}>
+                      {bot.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <form
+                className="ez-gov-field"
+                onSubmit={(event) => void replaceAllowlist(event, channel.kind)}
+              >
+                <label className="ez-gov-hint ez-gov-field">
+                  Nouvelle liste autorisée (remplace toute la liste)
+                  <input
+                    name="allowlist"
+                    autoComplete="off"
+                    spellCheck={false}
+                    placeholder="chat:-100… user:42"
+                  />
+                </label>
+                <button className="outline" disabled={busy !== null}>
+                  Remplacer la liste
+                </button>
+              </form>
               {channel.configured && !channel.reason && (
                 <button
                   className="outline"
                   disabled={busy !== null}
-                  onClick={() => void toggle(channel)}
+                  onClick={() =>
+                    void act(channel.kind, () =>
+                      setChannelRunning(channel.kind, !channel.running),
+                    )
+                  }
                 >
                   {channel.running ? (
                     <>

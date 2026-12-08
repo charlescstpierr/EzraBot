@@ -1,0 +1,152 @@
+import { CHANNEL_LIMITS, type ChannelAllowlist, type ChannelInboundMessage, type ChannelKind, type ChannelOutboxEntry, type ChannelOutboxStore } from './channel-adapter.js';
+import { int, str, strOrNull } from './sql-rows.js';
+import type { LedgerKit } from './tool-ledger.js';
+
+const KINDS = `'telegram','slack'`;
+
+/**
+ * v24: what Telegram and Slack need to survive a restart. No table holds a token: tokens stay in the environment.
+ * `channel_outbox` keys are the outbox guard keys. A `sending` row left by a stopped server becomes `unknown` at boot.
+ * `channel_settings.allowlist_json` NULL follows the environment allowlist; `bot_id` NULL follows the active character.
+ */
+export const CHANNEL_MIGRATION = `
+CREATE TABLE channel_cursors(
+  adapter TEXT NOT NULL CHECK(adapter IN (${KINDS})),
+  account_id TEXT NOT NULL,
+  cursor TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY(adapter, account_id)
+) STRICT;
+CREATE TABLE channel_receipts(
+  adapter TEXT NOT NULL CHECK(adapter IN (${KINDS})),
+  account_id TEXT NOT NULL,
+  update_id TEXT NOT NULL,
+  received_at TEXT NOT NULL,
+  PRIMARY KEY(adapter, account_id, update_id)
+) STRICT;
+CREATE TABLE channel_outbox(
+  adapter TEXT NOT NULL CHECK(adapter IN (${KINDS})),
+  account_id TEXT NOT NULL,
+  idempotency_key TEXT NOT NULL CHECK(length(idempotency_key) BETWEEN 1 AND ${CHANNEL_LIMITS.maxIdempotencyKeyChars}),
+  state TEXT NOT NULL CHECK(state IN ('sending','sent','failed','unknown')),
+  remote_message_ids TEXT NOT NULL DEFAULT '[]' CHECK(json_valid(remote_message_ids)),
+  reason TEXT NOT NULL DEFAULT '' CHECK(length(reason) <= ${CHANNEL_LIMITS.maxReasonChars}),
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY(adapter, account_id, idempotency_key)
+) STRICT;
+CREATE TABLE channel_settings(
+  kind TEXT PRIMARY KEY CHECK(kind IN (${KINDS})),
+  enabled INTEGER NOT NULL CHECK(enabled IN (0, 1)),
+  bot_id TEXT REFERENCES bots(id) ON DELETE SET NULL,
+  allowlist_json TEXT CHECK(allowlist_json IS NULL OR json_valid(allowlist_json)),
+  updated_at TEXT NOT NULL
+) STRICT;
+`;
+
+export type ChannelSettings = {
+  enabled: boolean;
+  /** Null: the active character answers. */
+  botId: string | null;
+  /** Null: the environment allowlist applies. */
+  allowlist: ChannelAllowlist | null;
+};
+
+export type ChannelLedger = {
+  settings(kind: ChannelKind): ChannelSettings | null;
+  /** False when `botId` names no live character. */
+  saveSettings(kind: ChannelKind, settings: ChannelSettings): boolean;
+  cursor(kind: ChannelKind, accountId: string): string | null;
+  saveCursor(kind: ChannelKind, accountId: string, cursor: string): void;
+  seen(message: Pick<ChannelInboundMessage, 'adapter' | 'accountId' | 'updateId'>): boolean;
+  /** Keeps the newest `CHANNEL_LIMITS.receiptMemory` receipts of each account. */
+  remember(message: Pick<ChannelInboundMessage, 'adapter' | 'accountId' | 'updateId'>): void;
+  outbox(kind: ChannelKind): ChannelOutboxStore;
+  unknownCount(kind: ChannelKind): number;
+  /** The operator action: every `unknown` key of this channel may be sent once more. Returns how many. */
+  releaseUnknown(kind: ChannelKind): number;
+  /** Called inside a bot deletion: a channel aimed at it falls back to the active character. */
+  forgetBot(botId: string): void;
+};
+
+const parseKey = (key: string): [string, string, string] => {
+  const parsed: unknown = JSON.parse(key);
+  if (!Array.isArray(parsed) || parsed.length !== 3 || !parsed.every((part) => typeof part === 'string')) throw new Error('Clé de canal invalide');
+  return parsed as [string, string, string];
+};
+
+export function createChannelLedger(kit: Pick<LedgerKit, 'get' | 'run' | 'now'>): ChannelLedger {
+  const { get, run, now } = kit;
+  // A send the previous server never finished may have reached the platform: only an operator may retry it.
+  run(`UPDATE channel_outbox SET state = 'unknown', reason = 'serveur arrêté pendant l’envoi ; une action de l’opérateur est requise', updated_at = ?
+    WHERE state = 'sending'`, now());
+
+  return {
+    settings(kind) {
+      const row = get('SELECT enabled, bot_id, allowlist_json FROM channel_settings WHERE kind = ?', kind);
+      if (!row) return null;
+      const allowlist = strOrNull(row, 'allowlist_json');
+      return { enabled: int(row, 'enabled') === 1, botId: strOrNull(row, 'bot_id'), allowlist: allowlist === null ? null : (JSON.parse(allowlist) as ChannelAllowlist) };
+    },
+    saveSettings(kind, settings) {
+      if (settings.botId !== null && !get('SELECT 1 AS x FROM bots WHERE id = ? AND deleted_at IS NULL', settings.botId)) return false;
+      const allowlist = settings.allowlist && JSON.stringify({ chatIds: settings.allowlist.chatIds, userIds: settings.allowlist.userIds });
+      run(`INSERT INTO channel_settings(kind, enabled, bot_id, allowlist_json, updated_at) VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT(kind) DO UPDATE SET enabled = excluded.enabled, bot_id = excluded.bot_id, allowlist_json = excluded.allowlist_json, updated_at = excluded.updated_at`,
+        kind, settings.enabled ? 1 : 0, settings.botId, allowlist, now());
+      return true;
+    },
+    cursor(kind, accountId) {
+      const row = get('SELECT cursor FROM channel_cursors WHERE adapter = ? AND account_id = ?', kind, accountId);
+      return row ? str(row, 'cursor') : null;
+    },
+    saveCursor(kind, accountId, cursor) {
+      run(`INSERT INTO channel_cursors(adapter, account_id, cursor, updated_at) VALUES (?, ?, ?, ?)
+        ON CONFLICT(adapter, account_id) DO UPDATE SET cursor = excluded.cursor, updated_at = excluded.updated_at`, kind, accountId, cursor, now());
+    },
+    seen(message) {
+      return get('SELECT 1 AS x FROM channel_receipts WHERE adapter = ? AND account_id = ? AND update_id = ?', message.adapter, message.accountId, message.updateId) !== undefined;
+    },
+    remember(message) {
+      run('INSERT OR IGNORE INTO channel_receipts(adapter, account_id, update_id, received_at) VALUES (?, ?, ?, ?)', message.adapter, message.accountId, message.updateId, now());
+      run(`DELETE FROM channel_receipts WHERE adapter = ?1 AND account_id = ?2 AND rowid <= (
+        SELECT rowid FROM channel_receipts WHERE adapter = ?1 AND account_id = ?2 ORDER BY rowid DESC LIMIT 1 OFFSET ?3)`,
+        message.adapter, message.accountId, CHANNEL_LIMITS.receiptMemory);
+    },
+    outbox(kind) {
+      return {
+        get(key) {
+          const [adapter, accountId, idempotencyKey] = parseKey(key);
+          if (adapter !== kind) return undefined;
+          const row = get('SELECT state, remote_message_ids, reason FROM channel_outbox WHERE adapter = ? AND account_id = ? AND idempotency_key = ?', kind, accountId, idempotencyKey);
+          if (!row) return undefined;
+          const state = str(row, 'state');
+          if (state === 'sending') return { state };
+          if (state === 'sent') return { state, remoteMessageIds: JSON.parse(str(row, 'remote_message_ids')) as string[] };
+          if (state === 'failed' || state === 'unknown') return { state, reason: str(row, 'reason') };
+          throw new Error('État d’envoi inattendu');
+        },
+        set(key, entry: ChannelOutboxEntry) {
+          const [, accountId, idempotencyKey] = parseKey(key);
+          run(`INSERT INTO channel_outbox(adapter, account_id, idempotency_key, state, remote_message_ids, reason, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(adapter, account_id, idempotency_key) DO UPDATE SET state = excluded.state, remote_message_ids = excluded.remote_message_ids,
+              reason = excluded.reason, updated_at = excluded.updated_at`,
+            kind, accountId, idempotencyKey, entry.state, JSON.stringify(entry.state === 'sent' ? entry.remoteMessageIds : []),
+            'reason' in entry ? entry.reason.slice(0, CHANNEL_LIMITS.maxReasonChars) : '', now());
+        },
+        delete(key) {
+          const [, accountId, idempotencyKey] = parseKey(key);
+          run('DELETE FROM channel_outbox WHERE adapter = ? AND account_id = ? AND idempotency_key = ?', kind, accountId, idempotencyKey);
+        },
+      };
+    },
+    unknownCount(kind) {
+      return int(get(`SELECT COUNT(*) AS n FROM channel_outbox WHERE adapter = ? AND state = 'unknown'`, kind) ?? {}, 'n');
+    },
+    releaseUnknown(kind) {
+      return run(`DELETE FROM channel_outbox WHERE adapter = ? AND state = 'unknown'`, kind);
+    },
+    forgetBot(botId) {
+      run('UPDATE channel_settings SET bot_id = NULL WHERE bot_id = ?', botId);
+    },
+  };
+}

@@ -1,5 +1,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { CHANNEL_KINDS, type ChannelRuntime } from './channel-runtime.js';
+import { ChannelConfigError } from './channel-adapter.js';
+import { ChannelConfigBodySchema } from './channel-protocol.js';
+import { CHANNEL_KINDS, parseChannelAllowlist, type ChannelRuntime } from './channel-runtime.js';
 
 export type ChannelRouteOptions = {
   req: IncomingMessage;
@@ -11,12 +13,15 @@ export type ChannelRouteOptions = {
   /** Throws unless the write comes from the PC page (origin, session header, JSON). */
   checkLocalPost(req: IncomingMessage): void;
   sendJson(res: ServerResponse, status: number, value: unknown): void;
+  /** The bounded JSON body of a checked POST. */
+  readJson(req: IncomingMessage): Promise<unknown>;
 };
 
-const ACTION = /^\/api\/channels\/([a-z]{1,20})\/(start|stop)$/;
+const ACTION = /^\/api\/channels\/([a-z]{1,20})\/(start|stop|config|release-unknown)$/;
 
 /**
- * `GET /api/channels`, `POST /api/channels/:channel/start` and `POST /api/channels/:channel/stop`, for the PC only.
+ * `GET /api/channels`, then `POST /api/channels/:channel/` `start`, `stop`, `config` (allowlist and character) and
+ * `release-unknown` (each uncertain send may be tried once more), for the PC only.
  * Returns `false` for any other path. Statuses carry no token and no full identifier.
  */
 export async function handleChannelRoute(options: ChannelRouteOptions): Promise<boolean> {
@@ -36,7 +41,24 @@ export async function handleChannelRoute(options: ChannelRouteOptions): Promise<
   options.checkLocalPost(req);
   if (!runtime) return refuse(options, 503, 'Les canaux externes ne sont pas disponibles.');
   if (match[2] === 'start') await runtime.startChannel(kind);
-  else await runtime.stopChannel(kind);
+  else if (match[2] === 'stop') await runtime.stopChannel(kind);
+  else if (match[2] === 'release-unknown') runtime.releaseUnknown(kind);
+  else {
+    const body = ChannelConfigBodySchema.safeParse(await options.readJson(req));
+    if (!body.success) return refuse(options, 400, 'Réglages de canal invalides.');
+    const { allowlist: entries, botId } = body.data;
+    let allowlist;
+    try {
+      // One entry per item: a comma or a space inside an item would smuggle a second entry past the count.
+      if (entries?.some((entry) => /[\s,]/.test(entry))) throw new ChannelConfigError('Une entrée par élément.');
+      allowlist = entries && parseChannelAllowlist(entries.join(' '));
+    } catch (error) {
+      if (error instanceof ChannelConfigError) return refuse(options, 400, error.message);
+      throw error;
+    }
+    const change = { ...(allowlist ? { allowlist } : {}), ...(botId === undefined ? {} : { botId }) };
+    if (!(await runtime.configure(kind, change))) return refuse(options, 400, 'Personnage inconnu.');
+  }
   options.sendJson(res, 200, { ok: true, channels: runtime.status() });
   return true;
 }

@@ -12,8 +12,24 @@ export const ChannelStatusSchema = z.strictObject({
   maskedAllowlist: z.array(z.string().max(80)),
   reason: z.string().max(400).nullable(),
   lastError: z.string().max(400).nullable(),
+  /** The PC's last start or stop. A channel stopped from the PC stays stopped after a restart. */
+  enabled: z.boolean(),
+  /** The character that answers. Null: the active character. */
+  botId: z.string().max(200).nullable(),
+  /** Sends whose outcome is uncertain. Each blocks its reply until the operator releases it. */
+  unknownOutboxCount: z.number().int().nonnegative(),
 });
 export type ChannelStatus = z.infer<typeof ChannelStatusSchema>;
 export type ChannelState = ChannelStatus['state'];
 
 export const ChannelsReplySchema = z.strictObject({ ok: z.literal(true), channels: z.array(ChannelStatusSchema) });
+
+/**
+ * `POST /api/channels/:channel/config`. Each allowlist entry is `chat:<id>`, `user:<id>` or a bare user id; the server
+ * checks them again. The page never holds the full list, so it sends a whole new list or none. An absent field keeps its value.
+ */
+export const ChannelConfigBodySchema = z.strictObject({
+  allowlist: z.array(z.string().min(1).max(140)).max(100).optional(),
+  botId: z.string().min(1).max(200).nullable().optional(),
+}).refine((body) => body.allowlist !== undefined || body.botId !== undefined);
+export type ChannelConfigBody = z.infer<typeof ChannelConfigBodySchema>;

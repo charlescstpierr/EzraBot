@@ -177,7 +177,7 @@ export function GovernancePage({ port }: { port: Port }) {
         ) : tab === "skills" ? (
           <Skills />
         ) : tab === "channels" ? (
-          <Channels />
+          <Channels bots={port.view.bots} />
         ) : (
           <Usage port={port} />
         )}

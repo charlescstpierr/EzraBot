@@ -237,7 +237,7 @@ test('a v18 database migrates to v19, keeps its data, and a bot with ledger rows
     store.close();
     await fake.close();
   }
-  assert.deepEqual(raw(path, db => [db.prepare('PRAGMA user_version').get()?.user_version, db.prepare('SELECT COUNT(*) AS n FROM usage_ledger').get()?.n]), [23, 0]);
+  assert.deepEqual(raw(path, db => [db.prepare('PRAGMA user_version').get()?.user_version, db.prepare('SELECT COUNT(*) AS n FROM usage_ledger').get()?.n]), [24, 0]);
 });
 
 test('diagnostics list providers, budgets, today’s usage and reads, and never carry an API key', async () => {

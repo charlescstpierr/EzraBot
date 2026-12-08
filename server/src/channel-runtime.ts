@@ -8,9 +8,9 @@ import {
   type ChannelAllowlist,
   type ChannelInboundMessage,
   type ChannelKind,
-  type ChannelOutboxEntry,
   type ChannelSendResult,
 } from './channel-adapter.js';
+import type { ChannelLedger } from './channel-ledger.js';
 import type { ChannelState, ChannelStatus } from './channel-protocol.js';
 import { createSlackAdapter, type SlackAdapter } from './channel-slack.js';
 import { createTelegramAdapter, runTelegramPollingLoop, type TelegramAdapter } from './channel-telegram.js';
@@ -58,11 +58,17 @@ export function parseChannelAllowlist(raw: string | undefined): ChannelAllowlist
 
 const blank = (value: string | undefined) => (value ?? '').trim();
 
-/** Reads the channels from the environment only. A token without allowlist is kept: the channel stays off and says why. */
+/**
+ * Reads the channels from the environment only, then removes the three tokens from it, so no engine and no child
+ * process ever inherits them. A token without allowlist is kept: the channel stays off and says why.
+ */
 export function takeChannelConfig(env: NodeJS.ProcessEnv): ChannelEnvConfig {
   const telegramToken = blank(env.EZRABOT_TELEGRAM_TOKEN);
   const slackApp = blank(env.EZRABOT_SLACK_APP_TOKEN);
   const slackBot = blank(env.EZRABOT_SLACK_BOT_TOKEN);
+  delete env.EZRABOT_TELEGRAM_TOKEN;
+  delete env.EZRABOT_SLACK_APP_TOKEN;
+  delete env.EZRABOT_SLACK_BOT_TOKEN;
   if ((slackApp === '') !== (slackBot === '')) throw new ChannelConfigError('Slack exige EZRABOT_SLACK_APP_TOKEN et EZRABOT_SLACK_BOT_TOKEN ensemble.');
   const telegramBase = blank(env.EZRABOT_TELEGRAM_API_BASE);
   const slackBase = blank(env.EZRABOT_SLACK_API_BASE);
@@ -89,20 +95,21 @@ const errorText = (error: unknown) => (error instanceof Error ? error.message : 
 type Running = { controller: AbortController; done: Promise<void> };
 
 type Slot = {
+  /** The tokens and the environment allowlist. A saved allowlist replaces the latter, see `configOf`. */
   config: ChannelConfig | null;
   running: Running | null;
   lastError: string | null;
   failed: boolean;
   /** Set when the adapter refused the configuration (malformed token or URL). */
   refused: string | null;
-  /** Outlives restarts of the channel, so a key that ended `unknown` stays blocked until the server stops. */
-  outbox: Map<string, ChannelOutboxEntry>;
   /** Start and stop of one channel run one after the other, in call order. */
   chain: Promise<unknown>;
 };
 
 export type ChannelRuntimeOptions = {
   config: ChannelEnvConfig;
+  /** Cursors, receipts, outbox and settings, kept across restarts. */
+  ledger: ChannelLedger;
   onMessage: ChannelInboundHandler;
   log?: (entry: Record<string, unknown>) => void;
   /** Test hook: shorter backoff against the local fakes. */
@@ -117,6 +124,10 @@ export type ChannelRuntime = {
   startChannel(kind: ChannelKind): Promise<ChannelStatus>;
   stopChannel(kind: ChannelKind): Promise<ChannelStatus>;
   status(): ChannelStatus[];
+  /** Saves the allowlist and the answering character, then restarts the channel if it ran. Null when `botId` is no live character. */
+  configure(kind: ChannelKind, change: { allowlist?: ChannelAllowlist; botId?: string | null }): Promise<ChannelStatus | null>;
+  /** The operator action: each send that ended `unknown` on this channel may be tried once more. */
+  releaseUnknown(kind: ChannelKind): ChannelStatus;
 };
 
 /**
@@ -126,9 +137,17 @@ export type ChannelRuntime = {
  */
 export function createChannelRuntime(options: ChannelRuntimeOptions): ChannelRuntime {
   const slots: Record<ChannelKind, Slot> = {
-    telegram: { config: options.config.telegram, running: null, lastError: null, failed: false, refused: null, outbox: new Map(), chain: Promise.resolve() },
-    slack: { config: options.config.slack, running: null, lastError: null, failed: false, refused: null, outbox: new Map(), chain: Promise.resolve() },
+    telegram: { config: options.config.telegram, running: null, lastError: null, failed: false, refused: null, chain: Promise.resolve() },
+    slack: { config: options.config.slack, running: null, lastError: null, failed: false, refused: null, chain: Promise.resolve() },
   };
+  const { ledger } = options;
+  /** The environment seeds the allowlist; once saved from the PC, the saved list wins. Tokens only ever come from the environment. */
+  const configOf = (kind: ChannelKind): ChannelConfig | null => {
+    const config = slots[kind].config;
+    const saved = ledger.settings(kind)?.allowlist;
+    return config && saved ? { ...config, allowlist: saved } : config;
+  };
+  const settingsOf = (kind: ChannelKind) => ledger.settings(kind) ?? { enabled: true, botId: null, allowlist: null };
   const pending = new Set<Promise<void>>();
   /** Set by `stop()`: from then on no channel starts again. */
   let closing = false;
@@ -140,18 +159,20 @@ export function createChannelRuntime(options: ChannelRuntimeOptions): ChannelRun
     return next;
   }
 
-  const disabledReason = (slot: Slot): string | null => {
-    if (!slot.config) return 'Aucun jeton configuré.';
-    if (slot.config.allowlist.chatIds.length + slot.config.allowlist.userIds.length === 0) {
+  const disabledReason = (kind: ChannelKind): string | null => {
+    const config = configOf(kind);
+    if (!config) return 'Aucun jeton configuré.';
+    if (config.allowlist.chatIds.length + config.allowlist.userIds.length === 0) {
       return 'Liste autorisée vide : le canal refuse tout message et reste arrêté.';
     }
-    return slot.refused;
+    return slots[kind].refused;
   };
 
   function statusOf(kind: ChannelKind): ChannelStatus {
     const slot = slots[kind];
-    const reason = disabledReason(slot);
-    const allowlist = slot.config?.allowlist ?? { chatIds: [], userIds: [] };
+    const reason = disabledReason(kind);
+    const settings = settingsOf(kind);
+    const allowlist = configOf(kind)?.allowlist ?? settings.allowlist ?? { chatIds: [], userIds: [] };
     const state: ChannelState = !slot.config ? 'unconfigured' : slot.running ? 'running' : reason ? 'disabled' : slot.failed ? 'error' : 'stopped';
     return {
       kind,
@@ -162,6 +183,9 @@ export function createChannelRuntime(options: ChannelRuntimeOptions): ChannelRun
       maskedAllowlist: [...allowlist.chatIds.map((id) => maskChannelId('chat', id)), ...allowlist.userIds.map((id) => maskChannelId('user', id))],
       reason,
       lastError: slot.lastError,
+      enabled: settings.enabled,
+      botId: settings.botId,
+      unknownOutboxCount: ledger.unknownCount(kind),
     };
   }
 
@@ -175,7 +199,7 @@ export function createChannelRuntime(options: ChannelRuntimeOptions): ChannelRun
   function deliver(adapter: ChannelAdapter, guard: ChannelOutboxGuard, allowlist: ChannelAllowlist, signal: AbortSignal) {
     return (message: ChannelInboundMessage) => {
       // The adapter filters already; a second check keeps the runtime fail-closed whatever the adapter does.
-      if (message.adapter !== adapter.kind || !isAllowedChannelSender(allowlist, message)) return;
+      if (message.adapter !== adapter.kind || !isAllowedChannelSender(allowlist, message) || ledger.seen(message)) return;
       const target = { chatId: message.chatId, threadKey: message.threadKey, replyToMessageId: message.messageId };
       const key = message.updateId.length <= 180 ? message.updateId : createHash('sha256').update(message.updateId).digest('hex');
       const reply: ChannelReply = (text) => guard.send(target, text, `reply:${key}`, signal);
@@ -183,12 +207,16 @@ export function createChannelRuntime(options: ChannelRuntimeOptions): ChannelRun
       const work = Promise.resolve()
         .then(() => options.onMessage(message, reply, signal))
         .catch((error: unknown) => record(adapter.kind, error, false))
-        .finally(() => pending.delete(work));
+        .finally(() => {
+          ledger.remember(message);
+          pending.delete(work);
+        });
       pending.add(work);
     };
   }
 
-  function launch(kind: ChannelKind, config: ChannelConfig, outbox: Map<string, ChannelOutboxEntry>): Running {
+  function launch(kind: ChannelKind, config: ChannelConfig): Running {
+    const outbox = ledger.outbox(kind);
     const controller = new AbortController();
     const signal = controller.signal;
     const onError = (error: Error) => record(kind, error, false);
@@ -204,7 +232,8 @@ export function createChannelRuntime(options: ChannelRuntimeOptions): ChannelRun
       });
       const onMessage = deliver(adapter, new ChannelOutboxGuard(adapter, outbox), config.allowlist, signal);
       done = runTelegramPollingLoop({
-        adapter, initialCursor: null, onMessage, saveCursor: () => {}, signal, onError,
+        adapter, initialCursor: ledger.cursor(kind, adapter.accountId), onMessage,
+        saveCursor: (cursor) => ledger.saveCursor(kind, adapter.accountId, cursor), signal, onError,
         ...(options.backoffMs ? { backoffMs: options.backoffMs } : {}),
       });
     } else {
@@ -230,15 +259,16 @@ export function createChannelRuntime(options: ChannelRuntimeOptions): ChannelRun
 
   async function startNow(kind: ChannelKind): Promise<ChannelStatus> {
     const slot = slots[kind];
-    if (closing || slot.running || !slot.config || disabledReason(slot)) return statusOf(kind);
+    const config = configOf(kind);
+    if (closing || slot.running || !config || disabledReason(kind)) return statusOf(kind);
     slot.failed = false;
     slot.lastError = null;
     try {
-      slot.running = launch(kind, slot.config, slot.outbox);
+      slot.running = launch(kind, config);
       options.log?.({ event: 'channel', kind, state: 'running', allowlistCount: statusOf(kind).allowlistCount });
     } catch (error) {
       // Adapter construction refuses malformed tokens and URLs with messages that never quote the value.
-      slot.refused = `Configuration refusée : ${boundedReason(errorText(error), secretsOf(slot.config))}`;
+      slot.refused = `Configuration refusée : ${boundedReason(errorText(error), secretsOf(config))}`;
       options.log?.({ event: 'channel', kind, state: 'disabled', reason: slot.refused });
     }
     return statusOf(kind);
@@ -254,22 +284,32 @@ export function createChannelRuntime(options: ChannelRuntimeOptions): ChannelRun
     return statusOf(kind);
   }
 
-  const startChannel = (kind: ChannelKind) => serial(kind, () => startNow(kind));
-  const stopChannel = (kind: ChannelKind) => serial(kind, () => stopNow(kind));
+  /** The PC's start and stop are remembered: a channel stopped from the PC stays stopped after a restart. */
+  const want = (kind: ChannelKind, enabled: boolean) => ledger.saveSettings(kind, { ...settingsOf(kind), enabled });
 
   return {
     async start() {
-      await Promise.all(CHANNEL_KINDS.map(startChannel));
+      await Promise.all(CHANNEL_KINDS.filter((kind) => settingsOf(kind).enabled).map((kind) => serial(kind, () => startNow(kind))));
       return CHANNEL_KINDS.map(statusOf);
     },
     async stop() {
       closing = true;
-      await Promise.all(CHANNEL_KINDS.map(stopChannel));
+      await Promise.all(CHANNEL_KINDS.map((kind) => serial(kind, () => stopNow(kind))));
       await Promise.allSettled([...pending]);
     },
-    startChannel,
-    stopChannel,
+    startChannel: (kind) => serial(kind, () => { want(kind, true); return startNow(kind); }),
+    stopChannel: (kind) => serial(kind, () => { want(kind, false); return stopNow(kind); }),
     status: () => CHANNEL_KINDS.map(statusOf),
+    configure: (kind, change) => serial(kind, async () => {
+      if (!ledger.saveSettings(kind, { ...settingsOf(kind), ...change })) return null;
+      if (!slots[kind].running) return statusOf(kind);
+      await stopNow(kind);
+      return startNow(kind);
+    }),
+    releaseUnknown(kind) {
+      ledger.releaseUnknown(kind);
+      return statusOf(kind);
+    },
   };
 }
 
@@ -292,13 +332,15 @@ export const channelRequestId = (message: ChannelInboundMessage) =>
  */
 export function createThreadReplyHandler(options: {
   store: ReplyStore;
+  /** The character this channel is aimed at. Null, or absent: the active character. */
+  botFor?: (kind: ChannelKind) => string | null;
   worker: { sync(): void };
   log?: (entry: Record<string, unknown>) => void;
   replyTimeoutMs?: number;
 }): ChannelInboundHandler {
   const timeoutMs = options.replyTimeoutMs ?? 10 * 60_000;
   return async (message, reply, signal) => {
-    const botId = options.store.view().activeBotId;
+    const botId = options.botFor?.(message.adapter) ?? options.store.view().activeBotId;
     if (!botId) return;
     const label = message.adapter === 'telegram' ? 'Telegram' : 'Slack';
     const prefix = `[${label}${message.senderName ? ` · ${message.senderName.slice(0, 60)}` : ''}] `;

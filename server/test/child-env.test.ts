@@ -1,5 +1,6 @@
 import { mkdtempSync } from './fixtures/temp.js';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -25,6 +26,20 @@ test('a child environment drops every direct API key and base URL', () => {
     MINO_OPENAI_BASE_URL: 'http://127.0.0.1:1', MINO_ANTHROPIC_BASE_URL: 'http://127.0.0.1:2', MINO_GEMINI_BASE_URL: 'http://127.0.0.1:3',
   });
   assert.deepEqual(env, { PATH: '/bin' });
+});
+
+test('a spawned child process never sees the Telegram or Slack tokens', () => {
+  const names = ['EZRABOT_TELEGRAM_TOKEN', 'EZRABOT_SLACK_APP_TOKEN', 'EZRABOT_SLACK_BOT_TOKEN'];
+  const saved = names.map((name) => process.env[name]);
+  for (const name of names) process.env[name] = SYNTHETIC_KEY;
+  try {
+    const seen = execFileSync(process.execPath, ['-e', `process.stdout.write(JSON.stringify(${JSON.stringify(names)}.map(n => process.env[n])))`],
+      { env: childEnv(process.env), encoding: 'utf8' });
+    assert.deepEqual(JSON.parse(seen), [null, null, null], 'JSON writes each undefined variable as null');
+    assert.equal(childEnv(process.env).PATH, process.env.PATH);
+  } finally {
+    names.forEach((name, i) => { if (saved[i] === undefined) delete process.env[name]; else process.env[name] = saved[i]; });
+  }
 });
 
 test('the direct API keys and base URLs are read once, checked, and removed from the server environment', () => {
