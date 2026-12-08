@@ -32,6 +32,7 @@ import { McpConfigError, createMcpHub, takeMcpConfig } from './mcp-client.js';
 import { WebSearchConfigError, createWebSearch, takeWebSearchConfig } from './web-search.js';
 import { browserFromEnv } from './browser-sandbox.js';
 import { createBrowserSessionRegistry, podmanSessionDriver } from './browser-session.js';
+import { createBrowserSessionTools, type BrowserSessionTools } from './browser-session-tools.js';
 import { sandboxInstanceId } from './sandbox.js';
 import { builtinReads } from './builtin-reads.js';
 import { createSkillRegistry, skillsForTurn } from './skills.js';
@@ -193,9 +194,16 @@ const live = createLiveHub({ rev: store.rev });
 store.onChange(() => live.publishRev(store.rev));
 const docEngine = createCodexEngine(engineOptions);
 const mcp = mcpServers ? createMcpHub(mcpServers, { clientVersion: VERSION }) : null;
+// The « Poste isolé » sessions use the browser image under their own container label. A takeover waits for the chat bridge's steps on that session.
+const browserImage = process.env.MINO_BROWSER_IMAGE?.trim();
+const browserSessions = browserImage
+  ? createBrowserSessionRegistry({ driver: podmanSessionDriver({ image: browserImage, instanceId: sandboxInstanceId(dataDir) }), confirmAgentPause: input => sessionTools?.confirmAgentPause(input) ?? Promise.resolve(true) })
+  : undefined;
+const sessionTools: BrowserSessionTools | undefined = browserSessions ? createBrowserSessionTools({ registry: browserSessions }) : undefined;
 const desk = createActionDesk({
   store, port, log, mcp,
   reads: builtinReads({ webSearch: webSearch ? createWebSearch(webSearch) : null, browser }),
+  ...(sessionTools ? { sessionTools: sessionTools.tools } : {}),
   provider: providerKey ? createComposioProvider({ sdk: createComposioSdk(providerKey), ownerId: store.tools.ownerId }) : null,
   wake: () => worker.kick(),
 });
@@ -212,9 +220,6 @@ const worker = createWorker({ store, engines: { chat: engine, doc: docEngine }, 
 // while this sweep runs. A sweep never removes a page this process runs. A Podman that fails or is missing leaves the result
 // `unknown` and Mino starts anyway; each later read then checks Podman again.
 if (browser) log({ event: 'browser-sweep', state: await browser.sweep().catch(() => 'unknown' as const) });
-// The « Poste isolé » sessions use the same image, under their own container label.
-const browserImage = process.env.MINO_BROWSER_IMAGE?.trim();
-const browserSessions = browserImage ? createBrowserSessionRegistry({ driver: podmanSessionDriver({ image: browserImage, instanceId: sandboxInstanceId(dataDir) }) }) : undefined;
 if (browserSessions) log({ event: 'browser-session-sweep', state: await browserSessions.sweep().catch(() => 'unknown' as const) });
 let devices: Devices | undefined;
 let browserAdmission: BrowserAdmission | undefined;
@@ -248,7 +253,7 @@ const server = createHttpServer({
   actions: desk,
   live,
   skills,
-  ...(browserSessions ? { browserSessions } : {}),
+  ...(browserSessions ? { browserSessions, browserSessionLog: log } : {}),
   reads: { mcp: mcpServers !== null, webSearch: webSearch !== null, browser: browser !== null, composio: providerKey !== null },
   channels,
   csrfToken: randomBytes(32).toString('hex'),
@@ -271,6 +276,9 @@ function tickRoutines(): void {
   }
 }
 let routineClock: NodeJS.Timeout | undefined;
+const BROWSER_IDLE_CHECK_MS = 30_000;
+// Freezes each « Poste isolé » session left with no viewer, no action and no controller for its idle time.
+const browserIdleClock = browserSessions ? setInterval(() => void browserSessions.suspendIdle().catch(() => {}), BROWSER_IDLE_CHECK_MS).unref() : undefined;
 
 server.on('error', error => fail(`Le serveur n’a pas pu démarrer sur 127.0.0.1:${port} (${'code' in error ? String(error.code) : 'erreur'}).`));
 server.listen(port, '127.0.0.1', () => {
@@ -297,6 +305,7 @@ async function shutdown(): Promise<void> {
   if (stopping) return;
   stopping = true;
   clearInterval(routineClock);
+  clearInterval(browserIdleClock);
   ingress?.closeAllConnections();
   ingress?.close();
   live.close();

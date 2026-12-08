@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
+// Global rules first: each view's own stylesheet comes after them in the bundle, so it wins every tie.
+import "./style.css";
 import {
   ArrowRight,
   Plus,
@@ -65,7 +67,6 @@ import { RoutinesPage } from "./routines";
 import { EventsPage } from "./events";
 import { ENGINE_LABELS, GovernancePage } from "./governance";
 import { BrowserSessionPanel } from "./browser-session";
-import "./style.css";
 function browserStorage(
   kind: "localStorage" | "sessionStorage",
 ): KeyValueStorage | null {

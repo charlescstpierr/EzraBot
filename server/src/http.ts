@@ -21,7 +21,7 @@ import { SKILL_LIMITS, SKILL_SLUG, SKILL_TOOL_NAME, SkillManifestError, SkillMan
 import { handleChannelRoute } from './channel-http.js';
 import type { ChannelRuntime } from './channel-runtime.js';
 import type { BrowserSessionRegistry } from './browser-session.js';
-import { createBrowserSessionHttpHandler } from './browser-session-http.js';
+import { createBrowserSessionHttpHandler, type BrowserSessionLogEntry } from './browser-session-http.js';
 import { BROWSER_SESSIONS_PATH } from './browser-session-protocol.js';
 
 export type HttpOptions = {
@@ -48,6 +48,8 @@ export type HttpOptions = {
   channels?: ChannelRuntime;
   longPollMs?: number;
   log?: (entry: { event: 'command'; type: string; ok: boolean; code?: RefusalCode | MemoryRefusalCode }) => void;
+  /** Server-side log of the « Poste isolé » routes. Its detail never reaches the page. */
+  browserSessionLog?: (entry: BrowserSessionLogEntry) => void;
 };
 
 const STATIC_FILES: Record<string, { file: string; type: string }> = {
@@ -214,7 +216,9 @@ export function createHttpServer(options: HttpOptions): Server {
   }
 
   const browserSessions = options.browserSessions
-    ? createBrowserSessionHttpHandler({ registry: options.browserSessions, checkLocalGet: requireLocalGet, checkLocalPost: requireLocalCaller })
+    ? createBrowserSessionHttpHandler({
+      registry: options.browserSessions, checkLocalGet: requireLocalGet, checkLocalPost: requireLocalCaller, ...(options.browserSessionLog ? { logger: options.browserSessionLog } : {}),
+    })
     : null;
 
   /** Raw bytes, the declared type in `Content-Type` and the UTF-8 name percent-encoded in `X-Mino-Filename`. */
