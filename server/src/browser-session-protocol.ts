@@ -11,11 +11,14 @@ export type BrowserSessionMode = 'observing' | 'pausing_agent' | 'control' | 'pa
 export type BrowserSessionErrorCode =
   | 'not_found' | 'exists' | 'closed' | 'observe_only' | 'busy' | 'limit' | 'bad_url' | 'other_host' | 'bad_input' | 'failed' | 'timeout'
   | 'takeover_pending' | 'human_control' | 'conflict' | 'pause_timeout' | 'pause_failed' | 'stale_lease' | 'clipboard_disabled'
-  | 'forbidden' | 'unsupported' | 'method' | 'viewers';
+  | 'forbidden' | 'unsupported' | 'method' | 'viewers' | 'denied';
 
+/** An agent step that changes the page and waits for the person on the PC: `POST /:id/approval` answers it. */
+export type BrowserSessionApproval = { id: string; action: 'click' | 'type'; detail: string; requestedAt: number };
 /** What the page sees of a session. No container name, DevTools pipe, host path or lease id. */
 export type BrowserSessionView = {
   id: string; mode: BrowserSessionMode; generation: number; url: string; viewerCount: number; lastActivityAt: number; hasFrame: boolean; frameSeq: number;
+  approval: BrowserSessionApproval | null;
 };
 /** The `session` SSE event: a full view, or the mode and the reason when the stream ends early. */
 export type BrowserSessionStreamState = Pick<BrowserSessionView, 'id' | 'mode'> & Partial<BrowserSessionView> & { error?: string; code?: BrowserSessionErrorCode };

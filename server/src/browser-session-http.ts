@@ -13,18 +13,20 @@ const HEADERS = { 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-re
 /** A guard from `http.ts`: it returns when the caller is the local page and throws, with an optional `status`, when it is not. */
 export type LocalCheck = (req: IncomingMessage) => void;
 
+/** Server-side only. `detail` carries the registry's own message for a `failed` refusal; it never reaches the page. */
+export type BrowserSessionLogEntry = { event: 'browser-session'; route: string; sessionId: string | null; status: number; code?: BrowserSessionErrorCode; detail?: string };
+
 export type BrowserSessionHttpOptions = {
   registry: BrowserSessionRegistry;
   checkLocalGet: LocalCheck;
   checkLocalPost: LocalCheck;
-  /** Server-side only. `detail` carries the registry's own message for a `failed` refusal; it never reaches the page. */
-  logger?: (entry: { event: 'browser-session'; route: string; sessionId: string | null; status: number; code?: BrowserSessionErrorCode; detail?: string }) => void;
+  logger?: (entry: BrowserSessionLogEntry) => void;
 };
 
 const STATUS: Record<BrowserSessionErrorCode, number> = {
   not_found: 404, closed: 409, busy: 409, exists: 409, observe_only: 403, forbidden: 403, bad_input: 400, bad_url: 400, other_host: 409, limit: 429,
   viewers: 429, failed: 502, timeout: 504, unsupported: 415, method: 405, takeover_pending: 409, human_control: 409, conflict: 409, pause_timeout: 504,
-  pause_failed: 409, stale_lease: 409, clipboard_disabled: 403,
+  pause_failed: 409, stale_lease: 409, clipboard_disabled: 403, denied: 403,
 };
 
 /** A `failed` message from the registry names the container. The page gets this fixed text instead. */
@@ -39,10 +41,12 @@ const HumanInputSchema = z.discriminatedUnion('kind', [
 ]);
 const TakeoverSchema = z.strictObject({ controllerId: z.string().regex(SESSION_ID) });
 const ReleaseSchema = z.strictObject({ leaseId: z.string().min(1).max(64).optional() });
+const OpenSchema = z.strictObject({ url: z.string().min(1).max(2048), sessionId: z.string().regex(SESSION_ID).optional() });
+const ApprovalSchema = z.strictObject({ approvalId: z.string().min(1).max(64), approve: z.boolean() });
 
 const view = (info: SessionInfo): BrowserSessionView => ({
   id: info.sessionId, mode: info.mode, generation: info.generation, url: info.url, viewerCount: info.viewers.length, lastActivityAt: info.lastActivityAt,
-  hasFrame: info.frameSeq > 0, frameSeq: info.frameSeq,
+  hasFrame: info.frameSeq > 0, frameSeq: info.frameSeq, approval: info.approval,
 });
 
 const frameEvent = (frame: Frame): BrowserSessionFrameEvent => ({
@@ -65,7 +69,8 @@ async function readInput(req: IncomingMessage): Promise<unknown> {
 
 /**
  * Serves `/api/browser-sessions*`. Returns false for any other path, so the caller keeps its own 404.
- * The page can watch a session, wake, suspend or close it, and take and give back the control lease.
+ * The page can open a session on a public address, watch it, wake, suspend or close it, take and give back the control lease,
+ * and answer the agent's click or typing that waits for the PC.
  * Keyboard and mouse input reach the page only with the current lease; otherwise `403 observe_only` or `409 stale_lease`.
  */
 export function createBrowserSessionHttpHandler(options: BrowserSessionHttpOptions) {
@@ -106,7 +111,13 @@ export function createBrowserSessionHttpHandler(options: BrowserSessionHttpOptio
     }
 
     if (id === undefined) {
-      return req.method === 'GET' ? reply(200, { ok: true, sessions: registry.list().map(view) }) : refuse('method', 'Méthode refusée.');
+      if (req.method === 'GET') return reply(200, { ok: true, sessions: registry.list().map(view) });
+      if (req.method !== 'POST') return refuse('method', 'Méthode refusée.');
+      if (!(req.headers['content-type'] ?? '').startsWith('application/json')) return refuse('unsupported', 'Format refusé.');
+      const parsed = OpenSchema.safeParse(await readInput(req));
+      if (!parsed.success) return refuse('bad_input', 'Donnez « url » (adresse http ou https publique) et, au besoin, « sessionId » (1 à 64 lettres, chiffres, « _ » ou « - »).');
+      const opened = await registry.open(parsed.data.sessionId ?? `pc-${randomUUID().slice(0, 8)}`, parsed.data.url);
+      return opened.ok ? reply(201, { ok: true, session: view(opened.value) }) : refuseResult(opened);
     }
     if (!SESSION_ID.test(id) || extra.length > 0) return refuse('bad_input', 'Identifiant de session invalide.');
     const unknown = () => refuse('not_found', `Aucune session de navigateur « ${id} ».`);
@@ -137,7 +148,7 @@ export function createBrowserSessionHttpHandler(options: BrowserSessionHttpOptio
       log(200);
       return true;
     }
-    const json = req.method === 'POST' && (action === 'input' || action === 'takeover' || action === 'release');
+    const json = req.method === 'POST' && (action === 'input' || action === 'takeover' || action === 'release' || action === 'approval');
     if (json && !(req.headers['content-type'] ?? '').startsWith('application/json')) return refuse('unsupported', 'Format refusé.');
     if (json && action === 'input') {
       const parsed = HumanInputSchema.safeParse(await readInput(req));
@@ -163,6 +174,11 @@ export function createBrowserSessionHttpHandler(options: BrowserSessionHttpOptio
       if (!released.ok) return refuseResult(released);
       const { session, snapshot, uncertain } = released.value;
       return reply(200, { ok: true, session: view(session), snapshot, uncertainActions: uncertain });
+    }
+    if (json && action === 'approval') {
+      const parsed = ApprovalSchema.safeParse(await readInput(req));
+      if (!parsed.success) return refuse('bad_input', 'Réponse d’approbation invalide.');
+      return outcome(registry.decideApproval(id, parsed.data.approvalId, parsed.data.approve));
     }
     if (req.method === 'POST' && action === 'suspend') return outcome(await registry.suspend(id));
     if (req.method === 'POST' && action === 'resume') return outcome(await registry.resume(id));

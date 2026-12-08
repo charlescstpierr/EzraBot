@@ -1,6 +1,6 @@
 # Sessions Chromium isolées
 
-Ce document décrit le moteur serveur des sessions de navigateur persistantes (#37), ses routes HTTP/SSE, la prise de main humaine (#38) et le panneau React qui les lit. Les routes sont montées dans `http.ts` et le panneau dans `src/main.tsx`, sous la vue « Poste isolé ».
+Ce document décrit le moteur serveur des sessions de navigateur persistantes (#37), ses routes HTTP/SSE, la prise de main humaine (#38), le pont de chat (#109) et le panneau React qui les lit. Les routes sont montées dans `http.ts` et le panneau dans `src/main.tsx`, sous la vue « Poste isolé ».
 
 ## Modèle
 
@@ -16,6 +16,7 @@ Ce document décrit le moteur serveur des sessions de navigateur persistantes (#
 | `inFlightActions` | Les actions de l’agent comptées dès l’appel. |
 | `claim` | Le contrôleur qui demande la main (`pausing_agent`), puis son bail (`control`). Vide dans les autres modes. |
 | `uncertain` | Les 16 dernières actions de l’agent à l’issue inconnue (`status: 'unknown'`). |
+| `approval` | Le clic ou la saisie de l’agent qui attend la réponse du PC : `{ id, action, detail, requestedAt }`. Au plus une par session. |
 | `lastFrame` | La dernière trame PNG du screencast, avec taille, heure et numéro. |
 | `lastActivityAt` | La dernière action ou le dernier mouvement de spectateur. |
 
@@ -29,7 +30,7 @@ Le registre parle à un `SessionDriver`. `podmanSessionDriver` est le vrai pilot
 - **Actions de l’agent.** `navigate`, `click`, `type`, `snapshot` et `screenshot` passent par le canal DevTools sur les descripteurs 3 et 4 (`--remote-debugging-pipe`, `--preserve-fds=2`). Aucun port DevTools n’est ouvert.
 - **Adresses.** `open` vérifie l’URL avec `resolveSafeBrowserTarget` : adresses locales, privées, réservées et métadonnées refusées, hôte épinglé sur son adresse publique. Les règles de résolution de Chromium sont fixées au lancement, donc une session web reste sur son hôte : `navigate` vers un autre hôte répond `other_host`. `data:` est refusé, sauf avec `allowDataUrlsForTest: true`. Une session `data:` tourne alors sans réseau.
 - **Screencast.** Un seul `Page.startScreencast` par session. Chaque trame reçoit son `Page.screencastFrameAck`, gardée ou non. Le registre garde seulement la dernière trame PNG, au plus 4 Mio. Un spectateur reçoit la dernière trame à son arrivée, puis chaque nouvelle. Un spectateur dont le rappel lève une erreur est retiré.
-- **Veille.** `suspend` lance `podman pause`, puis lit `cgroup.freeze` du conteneur. Il répond `busy` si un spectateur est présent, si une action est en cours ou si un contrôleur demande ou tient la main, à l’appel puis à son tour. `resume` lance `podman unpause` et vérifie le dégel. Un nouveau spectateur ou une action réveille une session en veille. `suspendIdle` met en veille les sessions libres depuis `idleMs` (5 min par défaut).
+- **Veille.** `suspend` lance `podman pause`, puis lit `cgroup.freeze` du conteneur. Il répond `busy` si un spectateur est présent, si une action est en cours, si une approbation attend ou si un contrôleur demande ou tient la main, à l’appel puis à son tour. `resume` lance `podman unpause` et vérifie le dégel. Un nouveau spectateur ou une action réveille une session en veille. `suspendIdle` met en veille les sessions libres depuis `idleMs` (5 min par défaut).
 - **Ordre.** Une file par session exécute l’une après l’autre les actions, les veilles, les réveils et la fermeture. Deux appels concurrents ne laissent jamais un conteneur à moitié gelé.
 - **Ressources.** Au plus `maxSessions` sessions (4 par défaut), celles qui démarrent comprises. Une session de trop répond `limit`. Aucune session ouverte n’est évincée.
 - **Fermeture.** `close` ferme Chromium, supprime le conteneur et attend que Podman confirme sa disparition. `closeAll` refuse les nouvelles sessions, ferme toutes les sessions puis supprime les conteneurs orphelins de cette instance.
@@ -45,6 +46,7 @@ Une personne prend la main seulement après la pause confirmée de l’agent. Un
 | `control` | `human_control` | acceptée avec le bail courant |
 
 - **`requestTakeover(id, { controllerId, confirmAgentPause?, pauseTimeoutMs? })`.** Sans attente, la session passe en `pausing_agent` : toute nouvelle action de l’agent répond `takeover_pending`, et une action déjà acceptée mais pas encore commencée répond la même chose à son tour. Une seconde demande, pendant la pause ou le contrôle, répond `conflict`. Deux contrôleurs concurrents donnent donc au plus un gagnant. Une session en veille est réveillée d’abord. Si la demande arrive pendant que `suspend` gèle le conteneur, `suspend` le dégèle avant que le bail parte et répond `busy`. Si Podman ne dégèle pas, la session reste `paused` et la demande répond `failed`. Un bail accordé vient donc toujours avec un conteneur dégelé.
+- **Approbation en attente.** La demande de main met fin tout de suite à l’approbation que l’agent attend : l’agent reçoit `human_control` et ne fait pas l’action, même si quelqu’un l’approuve ensuite.
 - **Pause confirmée.** Le registre attend la fin de l’action en cours sur la file de la session, puis appelle `confirmAgentPause` s’il existe (option du registre ou de l’appel). Le tout dure au plus `pauseTimeoutMs` (10 s par défaut). Délai dépassé : `pause_timeout`. Réponse `false`, `'unknown'` ou exception : `pause_failed`. Dans ces cas, la session revient en `observing` sans bail.
 - **Bail.** Une fois la pause confirmée, la génération monte de 1 et le registre crée `{ leaseId, controllerId, generation, acquiredAt }`, avec `leaseId` tiré par `randomUUID`. La session passe en `control`.
 - **Entrée sous bail.** `dispatchInput(id, input, { leaseId, generation })` exige le bail et la génération courants, sinon `stale_lease`. Le registre vérifie encore le bail au tour de l’entrée sur la file : un retrait arrivé entre-temps la bloque. Entrées acceptées : souris `down`, `up`, `move`, `click` dans 1280×800 ; touches nommées de `BROWSER_KEYS` (`down`, `up`, `press`) ; texte jusqu’à 10 000 caractères (`Input.insertText`). Le presse-papiers répond `clipboard_disabled`.
@@ -70,12 +72,14 @@ Une personne prend la main seulement après la pause confirmée de l’agent. Un
 
 | Route | Réponse |
 | --- | --- |
-| `GET /api/browser-sessions` | `200 { ok, sessions }`. Chaque vue : `id`, `mode`, `generation`, `url`, `viewerCount`, `lastActivityAt`, `hasFrame`, `frameSeq`. |
+| `GET /api/browser-sessions` | `200 { ok, sessions }`. Chaque vue : `id`, `mode`, `generation`, `url`, `viewerCount`, `lastActivityAt`, `hasFrame`, `frameSeq`, `approval` (`null` ou `{ id, action, detail, requestedAt }`). |
+| `POST /api/browser-sessions` | Corps `{ url, sessionId? }` (Zod strict, `application/json`). Sans `sessionId`, le serveur tire `pc-<8 hex>`. `open` vérifie l’adresse publique. `201 { ok, session }` ; `400 bad_url` (adresse locale, privée ou hors http/https) ; `400 bad_input` ; `409 exists` ; `429 limit` ; `415` sans JSON ; `502 failed` si Chromium ne démarre pas. |
 | `GET /api/browser-sessions/:id/frame` | `200 image/png` avec `Cache-Control: no-store` et `X-Frame-Seq` ; `204` sans trame ; `404` pour une session inconnue. |
 | `GET /api/browser-sessions/:id/stream` | Flux SSE, voir plus bas. `404` inconnue, `409` fermée (aussi pendant le réveil), `429 viewers` au-delà de 4 spectateurs, `502 failed` si le réveil échoue. |
 | `POST /api/browser-sessions/:id/input` | Corps `{ kind: 'mouse' \| 'keyboard' \| 'text' \| 'clipboard', …, leaseId?, generation? }` validé par Zod, puis `dispatchInput`. `200 { ok }` avec le bail courant ; `403 observe_only` hors contrôle ; `409 stale_lease` pour un bail absent, ancien ou d’une autre génération ; `403 clipboard_disabled` ; `404 not_found` ; `409 closed`. `400` pour un corps invalide, `415` sans `application/json`. |
 | `POST /api/browser-sessions/:id/takeover` | Corps `{ controllerId }`. `200 { ok, lease, session }`, `lease` étant `{ leaseId, generation, acquiredAt }` ; `409 conflict` si un autre contrôleur demande ou tient la main ; `504 pause_timeout` ; `409 pause_failed` ; `404 not_found` ; `409 closed`. |
 | `POST /api/browser-sessions/:id/release` | Corps `{ leaseId? }`. Avec `leaseId` : rendre la main, `409 stale_lease` si ce n’est pas le bail courant. Sans `leaseId` : retrait. `200 { ok, session, snapshot, uncertainActions }` ; `404 not_found`. |
+| `POST /api/browser-sessions/:id/approval` | Corps `{ approvalId, approve }`. Répond à l’approbation affichée : `200 { ok, session }` ; `404 not_found` pour une approbation déjà close ou un autre id ; `400` pour un corps invalide. |
 | `POST /api/browser-sessions/:id/suspend` | `200 { ok, session }` en veille ; `409 busy` avec un spectateur ou une action ; `409 closed` ; `404 not_found` ; `502 failed` si Podman ne gèle pas. |
 | `POST /api/browser-sessions/:id/resume` | `200 { ok, session }` éveillée ; `409 closed` ; `404 not_found` ; `502 failed` si Podman ne dégèle pas. |
 | `DELETE /api/browser-sessions/:id` | `200` une fois Podman a confirmé la suppression (un second appel pendant la fermeture répond aussi `200`) ; `404` ensuite ; `502 failed` sans confirmation. |
@@ -101,20 +105,44 @@ Un flux ouvert avec `?controllerId=<id>` lie ce contrôleur au flux. Quand ce fl
 ### Branchement dans le serveur
 
 - `main.ts` crée le registre seulement si `MINO_BROWSER_IMAGE` nomme une image. Le pilote est `podmanSessionDriver`, avec l’identifiant d’instance du dossier de données. Au démarrage, `sweep()` supprime les conteneurs `mino.browser-session` laissés par un arrêt précédent.
-- `createHttpServer({ browserSessions })` monte le module avant la route 405 générale, après le contrôle de l’hôte (`421` pour un autre hôte).
+- Le registre reçoit `confirmAgentPause` du pont de chat (voir plus bas), et le bureau d’actions reçoit les outils du pont (`createActionDesk({ sessionTools })`).
+- Toutes les 30 s, un minuteur `unref()` appelle `suspendIdle()`. `shutdown` l’arrête avec `clearInterval`.
+- `createHttpServer({ browserSessions, browserSessionLog })` monte le module avant la route 405 générale, après le contrôle de l’hôte (`421` pour un autre hôte). `browserSessionLog` reçoit le `logger` du module : chaque route écrit `{ event: 'browser-session', route, sessionId, status, code?, detail? }` sur la sortie du serveur. `detail` (avec le nom du conteneur) ne va jamais à la page.
 - Sans registre, `/api/browser-sessions*` garde les mêmes gardes (`403`, `405`, `421`), puis répond `503 { ok: false, code: 'failed', error }`. Le texte de `error` nomme `MINO_BROWSER_IMAGE`, et le panneau l’affiche.
 - À l’arrêt (`SIGINT`, `SIGTERM`), `main.ts` ferme d’abord le serveur HTTP, puis appelle `closeAll()` : aucune nouvelle session, toutes les sessions fermées, puis nettoyage. Aucun conteneur ne reste.
+
+## Pont de chat
+
+`createBrowserSessionTools({ registry })` (`server/src/browser-session-tools.ts`) donne cinq outils au chat et la fonction `confirmAgentPause`. Ils ne passent pas par `BuiltinRead` : `tool-desk.ts` les reçoit à part (`sessionTools`).
+
+| Outil | Effet | Gouvernance |
+| --- | --- | --- |
+| `browser_session_open` | `{ url, sessionId? }` : ouvre une session (`chat-<8 hex>` par défaut) et rend l’id, l’adresse et le texte visible. | Permis `browser.read` (budget `browser`) et ligne d’audit `builtin:browser`, comme `browser_read`. |
+| `browser_session_navigate` | `{ sessionId, url }` : même hôte seulement, puis texte visible. | Idem. |
+| `browser_session_snapshot` | `{ sessionId }` : adresse et texte visible, sans rien changer. | Idem. |
+| `browser_session_click` | `{ sessionId, selector }` ou `{ sessionId, x, y }`. | Approbation explicite sur le PC, puis permis `browser.read`. |
+| `browser_session_type` | `{ sessionId, text, selector? }`. | Idem. |
+
+- **Adresses.** `validateBrowserUrl` refuse avant tout permis une adresse locale, privée ou hors http/https. `open` et `navigate` vérifient ensuite la résolution DNS.
+- **Texte rendu.** Le texte (32 Kio au plus) part dans `externalData` : une donnée externe non fiable, jamais une consigne.
+- **Approbation.** Un clic ou une saisie appelle `registry.askApproval`. La vue de la session porte alors `approval` (« Cliquer sur « #id » », « Saisir « texte » dans « #champ » »), le flux SSE la pousse, et le panneau montre « Approuver » et « Refuser ». L’action part seulement après « Approuver ». Un refus, la fin du tour, un délai de 2 min, une prise de main ou une fermeture ferment l’approbation sans rien envoyer. Aucune règle ne peut l’approuver.
+- **Origine.** Le bureau offre ces outils à une demande de chat de la personne ou d’une routine, jamais à un événement (`untrusted`), à une mission ou à une demande dont l’origine est illisible. Le magasin ne les nomme jamais pour un événement, et le bureau les retire aussi d’une demande d’événement forgée.
+- **Lectures par tour.** Chaque appel prend une des 5 places de lecture du tour.
+- **`confirmAgentPause`.** Le pont compte ses étapes en cours par session, de l’attente d’approbation à la réponse de la page. `confirmAgentPause({ sessionId })` attend leur fin, puis répond `true`. Il ne bloque jamais : une approbation en attente est déjà fermée par la demande de main, et une étape en file reçoit `takeover_pending` à son tour. Le registre reste le dernier garde : toute étape qui arrive après la demande de main répond `takeover_pending` ou `human_control`, donc aucune action fantôme ne part après la prise de main.
 
 ## Panneau React
 
 `BrowserSessionPanel` (`src/browser-session/index.tsx`) prend `{ csrfToken, baseUrl?, sessions?, onError? }`. Dans l’application, l’entrée « Poste isolé » du menu ouvre la vue `page: "browser"`. Elle monte le panneau avec le jeton de la page et sans `sessions` : le panneau lit lui-même la liste.
 
+- La vue est une `content-page` (marges et points de rupture de l’application, comme la Gouvernance). `src/main.tsx` importe `./style.css` avant les vues : dans `react-app.css`, les règles globales viennent d’abord et les feuilles des vues gagnent chaque égalité.
+- Le formulaire « Ouvrir une session » envoie l’adresse à `POST /api/browser-sessions` avec `x-mino-csrf`, choisit la nouvelle session et affiche le refus du serveur.
 - Sans `sessions`, il lit `GET /api/browser-sessions` toutes les 5 s.
 - Chaque session montre son état (`Observation`, `Pause de l’agent…`, `Contrôle humain`, `En veille`, `Fermée`), sa génération, ses spectateurs et son adresse.
 - Choisir une session ouvre le flux avec `fetch` et l’en-tête `x-mino-csrf`. `EventSource` ne peut pas envoyer cet en-tête. La trame s’affiche dans un `<img>`.
 - Le panneau ouvre son flux avec un `controllerId` tiré au montage. Fermer le flux rend donc la main côté serveur.
 - En observation, un bandeau dit : « Mode observation uniquement : clavier, souris et presse-papiers verrouillés côté serveur ». Aucun gestionnaire clavier, souris ou collage n’est attaché à l’image.
-- « Prendre la main » appelle `takeover` et garde `{ leaseId, generation }` dans l’état du composant. « Rendre la main » appelle `release`. Le panneau oublie le bail si la génération du serveur dépasse la sienne ou si l’entrée répond `stale_lease` ou `observe_only`.
+- Une approbation de l’agent s’affiche au-dessus de l’état, avec « Approuver » et « Refuser » (`POST /:id/approval`).
+- « Prendre la main » (bouton `.black`) appelle `takeover` et garde `{ leaseId, generation }` dans l’état du composant. « Rendre la main » (bouton `.outline`) appelle `release`. Le panneau oublie le bail si la génération du serveur dépasse la sienne ou si l’entrée répond `stale_lease` ou `observe_only`.
 - En contrôle seulement, un clic sur l’image part en `mouse click`, avec les coordonnées ramenées de l’image affichée (`object-fit: contain`) à 1280×800. Un clic dans la bande vide est ignoré. Le cadre prend le focus clavier : un caractère part en `text`, une touche de `BROWSER_KEYS` en `keyboard press`. Les entrées partent l’une après l’autre.
 - Changer de session ou démonter le panneau rend la main. Une réponse `takeover` qui arrive après ce changement n’est pas gardée : le panneau rend aussitôt ce bail.
 - « Rendre la main » oublie le bail avant la requête `release`. Les touches et les clics encore en file ne partent pas.
@@ -135,8 +163,8 @@ Une étiquette distincte (`mino.browser-session`) protège les sessions : le net
 
 ## Limites
 
-- Aucune route n’ouvre une session. Seul le serveur appelle `open`. La vue « Poste isolé » montre donc les sessions ouvertes par le serveur.
-- Sans `confirmAgentPause`, la pause confirmée signifie : aucune action de l’agent en cours et aucune nouvelle acceptée. La boucle de l’agent branchera son propre contrôle dans la PR d’intégration.
+- Le journal d’audit n’accepte que des lectures pour `builtin:browser` (contrainte SQLite). Un clic ou une saisie approuvés n’y ont donc pas de ligne : la trace est l’approbation sur le PC et le journal du bureau (`{ event: 'tools', action: 'browser_session_click', … }`). Une ligne d’audit dédiée demande une migration.
+- L’approbation vit en mémoire : un redémarrage la ferme avec la session.
 - Un bail sans flux lié reste actif jusqu’à `release`, au retrait ou à la fermeture.
 - Le panneau envoie des clics et des touches, pas de glisser ni de molette.
 - Une session web ne change pas d’hôte. Pour un autre hôte, ouvrir une autre session.
@@ -151,7 +179,7 @@ Sans Podman (CI) :
 npm run build --prefix server
 node --test --test-concurrency=1 --test-global-setup=server/dist/test/global-setup.js \
   server/dist/test/browser-session.test.js server/dist/test/browser-session-http.test.js server/dist/test/browser-takeover.test.js \
-  server/dist/test/browser-session-mount.test.js
+  server/dist/test/browser-session-mount.test.js server/dist/test/browser-session-tools.test.js
 npm run build && npx playwright test tests/browser-session-app.spec.ts tests/browser-session-panel.spec.ts
 ```
 
@@ -159,9 +187,11 @@ npm run build && npx playwright test tests/browser-session-app.spec.ts tests/bro
 
 `browser-session-mount.test.ts` lance le vrai `createHttpServer` avec le registre et un faux pilote (`test/fixtures/fake-session-driver.ts`). Il vérifie la liste, la trame, le flux, la veille, le réveil, `403 observe_only` et `DELETE` par l’application. Il vérifie aussi les gardes : `403` sans jeton ou d’une autre origine, `403` pour un POST ou un DELETE sans origine locale, `421` pour un autre hôte, sans aucun appel au pilote. Il vérifie enfin l’arrêt comme dans `main.ts` : serveur fermé, puis `closeAll()`, aucun conteneur, aucune nouvelle session. Sans registre, les routes répondent `503`.
 
-`tests/browser-session-app.spec.ts` (Playwright) ouvre l’application du serveur QA. Ce serveur ouvre une session synthétique `poste-qa` sur le faux pilote. Le test ouvre « Poste isolé », choisit la session, lit une vraie trame PNG, prend la main, clique, voit la trame changer et rend la main. Toutes les requêtes passent par les routes montées.
+`tests/browser-session-app.spec.ts` (Playwright) ouvre l’application du serveur QA. Ce serveur ouvre une session synthétique `poste-qa` sur le faux pilote. Le test ouvre « Poste isolé », vérifie la marge de la page, ouvre une seconde session par le formulaire (`201`), lit une vraie trame PNG, vérifie le style de « Prendre la main » (fond plein, marge intérieure, icône centrée), prend la main, clique, voit la trame changer et rend la main. Toutes les requêtes passent par les routes montées.
 
 `tests/browser-session-panel.spec.ts` (Playwright) monte le panneau seul sur un faux `fetch`. Il vérifie qu’une réponse `takeover` tardive après un changement de session ou un démontage est rendue par `release`, et qu’aucune touche en file ne part après « Rendre la main ».
+
+`browser-session-tools.test.ts` branche le registre, le pont et le vrai bureau d’actions. Il vérifie les permis et l’audit de `open`, `navigate` et `snapshot`, les refus d’adresse sans conteneur, l’attente d’approbation (rien n’atteint la page avant), le refus, l’approbation, la fin du tour, la prise de main pendant l’attente (aucun clic fantôme), et `confirmAgentPause` pendant un clic sur la page (bail après la fin du clic, `human_control` ensuite). Avec l’image, il ouvre une vraie session par `POST`, la gèle par `suspendIdle()` (`podman inspect` : `paused`), la réveille par une lecture du pont, refuse une saisie en attente par une prise de main (la page garde `saisi=`), et finit sans conteneur. `events.test.ts` vérifie qu’un événement n’obtient aucun outil du pont, même par une demande forgée.
 
 `browser-session-http.test.ts` lance un vrai serveur `node:http` avec un faux pilote. Il vérifie les refus 403 sans CSRF ou d’une autre origine, les refus `observe_only` sans aucun appel au pilote, le réveil par le flux, `busy` pendant le flux puis la veille dès sa fermeture, la limite de 4 flux, la fermeture et les identifiants invalides.
 
@@ -170,7 +200,7 @@ Avec Podman rootless et l’image Chromium locale :
 ```sh
 MINO_BROWSER_IMAGE=localhost/mino-chromium-test:latest node --test --test-concurrency=1 \
   --test-global-setup=server/dist/test/global-setup.js server/dist/test/browser-takeover.test.js server/dist/test/browser-session-http.test.js \
-  server/dist/test/browser-session-live.test.js
+  server/dist/test/browser-session-live.test.js server/dist/test/browser-session-tools.test.js
 podman ps -a --filter label=mino.browser-session
 ```
 

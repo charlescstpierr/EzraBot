@@ -3,10 +3,21 @@ import {
   useEffect,
   useRef,
   useState,
+  type FormEvent,
   type KeyboardEvent,
   type MouseEvent,
 } from "react";
-import { Hand, Lock, Moon, MousePointer2, Power, Sun } from "lucide-react";
+import {
+  Check,
+  Globe,
+  Hand,
+  Lock,
+  Moon,
+  MousePointer2,
+  Power,
+  Sun,
+  X,
+} from "lucide-react";
 import {
   BROWSER_KEYS,
   BROWSER_SESSIONS_PATH as PATH,
@@ -104,6 +115,7 @@ export function BrowserSessionPanel({
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
   const [held, setHeld] = useState<Held | null>(null);
+  const [address, setAddress] = useState("");
   const stream = useRef<AbortController | null>(null);
   const errorSink = useRef(onError);
   const controllerId = useRef(crypto.randomUUID()).current;
@@ -262,6 +274,36 @@ export function BrowserSessionPanel({
     }
   };
 
+  const openSession = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const url = address.trim();
+    if (!url) return;
+    void run(async () => {
+      const reply = await call("POST", PATH, { url });
+      if (!reply.ok) return report(reply.error);
+      setAddress("");
+      if (reply.session) {
+        const opened = reply.session;
+        setFetched((current) => [
+          ...current.filter((session) => session.id !== opened.id),
+          opened,
+        ]);
+        select(opened.id);
+      }
+    });
+  };
+
+  const answer = (id: string, approvalId: string, approve: boolean) =>
+    run(async () => {
+      const reply = await call(
+        "POST",
+        `${PATH}/${encodeURIComponent(id)}/approval`,
+        { approvalId, approve },
+      );
+      if (!reply.ok) return report(reply.error);
+      if (reply.session) setLive(reply.session);
+    });
+
   const wake = (id: string) =>
     run(async () => {
       const reply = await call(
@@ -335,6 +377,7 @@ export function BrowserSessionPanel({
   const shown =
     live && live.id === selectedId ? { ...listed, ...live } : listed;
   const mode = shown?.mode;
+  const approval = shown?.approval ?? null;
   const generation = shown?.generation ?? 0;
   const lease = held && held.sessionId === selectedId ? held.lease : null;
   const controlling =
@@ -394,12 +437,39 @@ export function BrowserSessionPanel({
   };
 
   return (
-    <section className="ez-bss" aria-label="Poste isolé">
+    <section className="content-page ez-bss" aria-label="Poste isolé">
       <h2>Poste isolé</h2>
       <p className="ez-bss-lead">
         Chaque session Chromium tourne dans son propre conteneur. Vous regardez
-        ce que fait l’agent.
+        ce que fait l’agent. Un clic ou une saisie de l’agent attend votre
+        accord ici.
       </p>
+      <form
+        className="ez-bss-open"
+        aria-label="Ouvrir une session"
+        onSubmit={openSession}
+      >
+        <label>
+          <Globe size={14} aria-hidden="true" />
+          <input
+            type="url"
+            inputMode="url"
+            required
+            maxLength={2048}
+            placeholder="https://exemple.org/"
+            aria-label="Adresse publique à ouvrir"
+            value={address}
+            onChange={(event) => setAddress(event.target.value)}
+          />
+        </label>
+        <button
+          type="submit"
+          className="black"
+          disabled={pending || !address.trim()}
+        >
+          Ouvrir une session
+        </button>
+      </form>
       <div className="ez-bss-layout">
         <ul className="ez-bss-list" aria-label="Sessions actives">
           {list.length === 0 && (
@@ -473,6 +543,37 @@ export function BrowserSessionPanel({
               </figcaption>
             )}
           </figure>
+          {approval && selectedId && (
+            <div
+              className="ez-bss-approval"
+              role="group"
+              aria-label="Action de l’agent à approuver"
+            >
+              <p>
+                <strong>L’agent demande :</strong> {approval.detail}
+              </p>
+              <div className="ez-bss-approval-actions">
+                <button
+                  type="button"
+                  className="black"
+                  disabled={pending}
+                  onClick={() => void answer(selectedId, approval.id, true)}
+                >
+                  <Check size={14} aria-hidden="true" />
+                  Approuver
+                </button>
+                <button
+                  type="button"
+                  className="outline"
+                  disabled={pending}
+                  onClick={() => void answer(selectedId, approval.id, false)}
+                >
+                  <X size={14} aria-hidden="true" />
+                  Refuser
+                </button>
+              </div>
+            </div>
+          )}
           {shown && selectedId && (
             <div className="ez-bss-status">
               <span className={`ez-bss-badge ${shown.mode}`}>
@@ -487,6 +588,7 @@ export function BrowserSessionPanel({
             {lease ? (
               <button
                 type="button"
+                className="outline"
                 disabled={!selectedId || pending}
                 onClick={() => selectedId && void giveBack(selectedId, lease)}
               >
@@ -496,6 +598,7 @@ export function BrowserSessionPanel({
             ) : (
               <button
                 type="button"
+                className="black"
                 disabled={
                   !selectedId || pending || !watching || mode !== "observing"
                 }

@@ -305,6 +305,70 @@ test('closing a session over HTTP ends its streams, and a second DELETE answers 
   }
 });
 
+test('POST /api/browser-sessions opens a public address with 201 and a generated id, and refuses a bad body, a private address, a foreign origin or a duplicate', async () => {
+  const entries: Parameters<NonNullable<BrowserSessionHttpOptions['logger']>>[0][] = [];
+  const { fake, registry, http } = await setup({}, entry => entries.push(entry));
+  try {
+    const created = await http.call('POST', '/api/browser-sessions', { body: { url: 'https://example.com/' } });
+    assert.equal(created.status, 201);
+    const reply = await body(created);
+    assert.equal(reply.ok, true);
+    assert.match(reply.session?.id ?? '', /^pc-[0-9a-f]{8}$/);
+    assert.deepEqual([reply.session?.mode, reply.session?.url, reply.session?.approval], ['observing', 'https://example.com/', null]);
+    assert.equal(JSON.stringify(reply).includes('mino-bss-'), false, 'the reply never names the container');
+    const named = await http.call('POST', '/api/browser-sessions', { body: { url: 'https://example.com/a', sessionId: 'mon-poste' } });
+    assert.equal(named.status, 201);
+    assert.equal((await body(named)).session?.id, 'mon-poste');
+    const starts = () => fake.calls.filter(call => call.startsWith('start')).length;
+    assert.equal(starts(), 2);
+    const refused: [Response, number, string][] = [
+      [await http.call('POST', '/api/browser-sessions', { body: { url: 'https://example.com/', sessionId: 'mon-poste' } }), 409, 'exists'],
+      [await http.call('POST', '/api/browser-sessions', { body: { url: 'http://127.0.0.1:4317/' } }), 400, 'bad_url'],
+      [await http.call('POST', '/api/browser-sessions', { body: { url: 'file:///etc/passwd' } }), 400, 'bad_url'],
+      [await http.call('POST', '/api/browser-sessions', { body: { url: 'https://example.com/', sessionId: '../x' } }), 400, 'bad_input'],
+      [await http.call('POST', '/api/browser-sessions', { body: { url: 'https://example.com/', extra: true } }), 400, 'bad_input'],
+      [await http.call('POST', '/api/browser-sessions', { headers: { 'content-type': 'text/plain' }, body: { url: 'https://example.com/' } }), 415, 'unsupported'],
+      [await http.call('POST', '/api/browser-sessions', { headers: { origin: 'http://evil.example' }, body: { url: 'https://example.com/' } }), 403, 'forbidden'],
+      [await http.call('DELETE', '/api/browser-sessions'), 405, 'method'],
+    ];
+    for (const [res, status, code] of refused) {
+      assert.equal(res.status, status, code);
+      assert.equal((await body(res)).code, code);
+    }
+    assert.equal(starts(), 2, 'no refused POST starts a container');
+    assert.deepEqual(registry.list().map(session => session.sessionId).sort(), ['mon-poste', reply.session!.id].sort());
+    assert.deepEqual(entries.filter(entry => entry.route === 'POST ').map(entry => entry.status), [201, 201, 409, 400, 400, 400, 400, 415, 403]);
+  } finally {
+    await http.close();
+  }
+});
+
+test('POST /:id/approval answers the agent step shown on the page; the session view and its stream carry it, and an old id gets 404', async () => {
+  const { registry, http, open } = await setup();
+  try {
+    await open('s1');
+    const stream = await openStream(http.base, 's1');
+    const waiting = registry.askApproval('s1', { action: 'click', detail: 'Cliquer sur « #ok »' });
+    const shown = await stream.next('session', data => data.approval !== null && data.approval !== undefined);
+    const approval = shown.approval as { id: string; action: string; detail: string };
+    assert.deepEqual([approval.action, approval.detail], ['click', 'Cliquer sur « #ok »']);
+    assert.equal((await http.call('POST', '/api/browser-sessions/s1/approval', { body: { approvalId: approval.id, approve: 'yes' } })).status, 400);
+    assert.equal((await http.call('POST', '/api/browser-sessions/s1/approval', { body: { approvalId: 'autre', approve: true } })).status, 404);
+    const foreign = await http.call('POST', '/api/browser-sessions/s1/approval', { headers: { origin: 'http://evil.example' }, body: { approvalId: approval.id, approve: true } });
+    assert.equal(foreign.status, 403);
+    const answered = await http.call('POST', '/api/browser-sessions/s1/approval', { body: { approvalId: approval.id, approve: true } });
+    assert.equal(answered.status, 200);
+    assert.equal((await body(answered)).session?.approval, null);
+    assert.deepEqual(await waiting, { ok: true, value: undefined });
+    await stream.next('session', data => data.approval === null);
+    const again = await http.call('POST', '/api/browser-sessions/s1/approval', { body: { approvalId: approval.id, approve: true } });
+    assert.equal(again.status, 404);
+    stream.close();
+  } finally {
+    await http.close();
+  }
+});
+
 test('an invalid or traversing session id never reaches the registry', async () => {
   const { fake, http, open } = await setup();
   try {

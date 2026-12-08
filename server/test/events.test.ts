@@ -12,6 +12,8 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { DEFAULT_POLICY, withReadCapabilities } from '../src/admission.js';
 import { builtinReads } from '../src/builtin-reads.js';
+import { createBrowserSessionRegistry } from '../src/browser-session.js';
+import { createBrowserSessionTools, type SessionTool } from '../src/browser-session-tools.js';
 import { childEnv } from '../src/child-env.js';
 import { loadMascots, type EngineOutcome } from '../src/domain.js';
 import { createCodexEngine, type Engine, type RunInput } from '../src/engine.js';
@@ -839,7 +841,7 @@ test('subscription.reads: an opt-in kept as canonical JSON, replayed by its id, 
 });
 
 /** A store and a desk that offer every kind of read: an MCP read, a web search and a browser read, all synthetic. */
-function readingSpace() {
+function readingSpace(sessionTools: readonly SessionTool[] = []) {
   const path = join(mkdtempSync(join(tmpdir(), 'mino-events-reads-')), 'mino.sqlite');
   const notes: McpTool = { name: 'notes__list_notes', serverId: 'notes', toolName: 'list_notes', description: 'Lists notes.', inputSchema: { type: 'object', properties: {} }, schemaSha256: 'e'.repeat(64), actionClass: 'read' };
   let mcpCalls = 0;
@@ -852,7 +854,7 @@ function readingSpace() {
   let desk: ReturnType<typeof createActionDesk> | null = null;
   const store = openStore({ path, mascots, serviceTools: true, events: { transport: TRANSPORT }, readTools: () => desk?.readTools() ?? [],
     policy: withReadCapabilities(DEFAULT_POLICY, { webSearch: true, browser: true }) });
-  desk = createActionDesk({ store, provider: createFakeProvider(), mcp, reads: builtins, port: 9, wake: () => {} });
+  desk = createActionDesk({ store, provider: createFakeProvider(), mcp, reads: builtins, sessionTools, port: 9, wake: () => {} });
   account(store);
   return { path, store, desk, notes, mcpCalls: () => mcpCalls };
 }
@@ -910,6 +912,36 @@ test('an event opted into web.search reads the web under the event origin, and n
   assert.deepEqual(rows(r.path, `SELECT capability, source_kind, source_id FROM reservations WHERE capability IN ('mcp.read','web.search','browser.read','composio.read')`),
     [{ capability: 'web.search', source_kind: 'event', source_id: workId }]);
   assert.deepEqual(rows(r.path, 'SELECT COUNT(*) AS n FROM tool_proposals'), [{ n: 0 }]);
+});
+
+test('an event opted into every read never gets a « Poste isolé » tool, even from a forged claim, and nothing reaches a session', async () => {
+  let started = 0;
+  const registry = createBrowserSessionRegistry({
+    driver: { start: async () => { started += 1; return { ok: false, code: 'failed', message: 'non' }; }, pause: async () => true, unpause: async () => true, sweep: async () => 'dead' },
+  });
+  const bridge = createBrowserSessionTools({ registry });
+  const names = bridge.tools.map(tool => tool.spec.name);
+  const r = readingSpace(bridge.tools);
+  try {
+    assert.deepEqual(r.desk.readTools().filter(name => names.includes(name)), names, 'a chat request of the person may be offered them');
+    const id = subscribe(r.store);
+    ok(reads(r.store, id, ['web.search', 'browser.read']));
+    admitted(r.store);
+    const claim = r.store.claimNext('chat');
+    assert(claim);
+    assert.deepEqual(claim.readTools.filter(name => names.includes(name)), [], 'the store never names them for an event');
+    const forged = r.desk.forClaim({ ...claim, readTools: [...claim.readTools, ...names] });
+    assert.deepEqual(forged?.specs.map(spec => spec.name).filter(name => names.includes(name)), [], 'the desk drops them from a forged event claim');
+    for (const tool of names) {
+      const reply = await forged!.call({ callId: `c_${tool}`, tool, arguments: { url: 'https://exemple.org/', sessionId: 's1', text: 'x', selector: '#a' } }, new AbortController().signal);
+      assert.deepEqual([reply.success, /Action refusée : un événement/.test(reply.text)], [false, true], tool);
+    }
+    assert.equal(started, 0, 'no session container was started');
+  } finally {
+    await r.desk.close();
+    r.store.close();
+    await registry.closeAll();
+  }
 });
 
 test('an event turn loses its reads as soon as the subscription revokes them, even with the old claim', async () => {

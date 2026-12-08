@@ -10,6 +10,38 @@
   margin: 0 0 18px;
   max-width: 760px;
 }
+.ez-bss-open {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin: 0 0 22px;
+  max-width: 760px;
+}
+.ez-bss-open label {
+  flex: 1 1 280px;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 14px;
+  border: 1px solid #dce4d2;
+  border-radius: 9px;
+  background: #fdfefa;
+  color: #8a967d;
+}
+.ez-bss-open label:focus-within {
+  border-color: #252922;
+  box-shadow: inset 0 0 0 1px #252922;
+}
+.ez-bss-open input {
+  flex: 1;
+  min-width: 0;
+  min-height: 40px;
+  border: 0;
+  background: none;
+  color: #26301e;
+  font-size: 13px;
+}
 .ez-bss-layout {
   display: grid;
   grid-template-columns: minmax(200px, 260px) minmax(0, 1fr);
@@ -162,13 +194,44 @@
 .ez-bss-status .ez-bss-url {
   max-width: 100%;
 }
-.ez-bss-actions {
+.ez-bss-actions,
+.ez-bss-approval-actions {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
 }
+.ez-bss-actions .black,
+.ez-bss-actions .outline,
+.ez-bss-approval-actions .black,
+.ez-bss-approval-actions .outline {
+  gap: 8px;
+  min-height: 36px;
+  padding: 8px 14px;
+}
 .ez-bss-actions .danger {
   color: #a34a32;
+}
+.ez-bss-actions .danger:hover {
+  background: #fbf1ed;
+  border-color: #efd2c8;
+}
+.ez-bss-approval {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+  padding: 12px 14px;
+  border: 1px solid #f0dfbd;
+  border-radius: 11px;
+  background: #fff7e8;
+  color: #5e4518;
+  font-size: 12px;
+}
+.ez-bss-approval p {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 .ez-bss-error {
   margin: 0;

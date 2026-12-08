@@ -25,6 +25,8 @@ const SELECTOR_MAX_UNITS = 1_000;
 const COORDINATE_MAX = 10_000;
 const PAUSE_TIMEOUT_MS = 10_000;
 const UNCERTAIN_MAX = 16;
+const APPROVAL_TIMEOUT_MS = 120_000;
+const APPROVAL_DETAIL_UNITS = 500;
 const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 export const SESSION_ID = /^[A-Za-z0-9_-]{1,64}$/;
 
@@ -35,7 +37,7 @@ export const SESSION_ID = /^[A-Za-z0-9_-]{1,64}$/;
 export type SessionMode = 'observing' | 'pausing_agent' | 'control' | 'paused' | 'closed';
 export type SessionCode =
   | 'not_found' | 'exists' | 'closed' | 'observe_only' | 'busy' | 'limit' | 'bad_url' | 'other_host' | 'bad_input' | 'failed' | 'timeout'
-  | 'takeover_pending' | 'human_control' | 'conflict' | 'pause_timeout' | 'pause_failed' | 'stale_lease' | 'clipboard_disabled';
+  | 'takeover_pending' | 'human_control' | 'conflict' | 'pause_timeout' | 'pause_failed' | 'stale_lease' | 'clipboard_disabled' | 'denied';
 export type SessionResult<T = void> = { ok: true; value: T } | { ok: false; code: SessionCode; message: string };
 
 /** A web session is pinned to the host it opened, as Chromium's resolver rules are fixed at launch; a data session has no network. */
@@ -60,10 +62,12 @@ export type Released = { session: SessionInfo; snapshot: PageText | null; uncert
 export type ClickInput = { x: number; y: number } | { selector: string };
 export type TypeInput = { text: string; selector?: string };
 export type PageText = { url: string; text: string; truncated: boolean };
+/** An agent step that changes the page and waits for the person on the PC. A session holds at most one. */
+export type AgentApproval = { id: string; action: 'click' | 'type'; detail: string; requestedAt: number };
 export type Shot = { png: Buffer; width: number; height: number };
 export type SessionInfo = {
   sessionId: string; generation: number; containerName: string; mode: SessionMode; url: string; viewers: string[]; inFlightActions: number;
-  lastActivityAt: number; frameSeq: number;
+  lastActivityAt: number; frameSeq: number; approval: AgentApproval | null;
 };
 
 type Done<T> = { ok: true; value: T } | { ok: false; code: 'failed' | 'timeout'; message: string };
@@ -106,6 +110,8 @@ type Session = {
   /** Counts claims, so an agent step that awaited outside the queue sees a takeover that began and ended meanwhile. */
   claims: number;
   uncertain: UncertainAction[];
+  /** The agent step waiting for the PC, with the call that ends its wait. */
+  approval: { view: AgentApproval; settle(result: SessionResult): void } | null;
   lastFrame: Frame | null;
   lastActivityAt: number;
   /** Every step that touches the container runs here, one after the other. */
@@ -169,7 +175,7 @@ export function createBrowserSessionRegistry(options: BrowserSessionRegistryOpti
 
   const info = (session: Session): SessionInfo => ({
     sessionId: session.id, generation: session.generation, containerName: session.containerName, mode: session.mode, url: session.url, viewers: [...session.viewers.keys()],
-    inFlightActions: session.inFlightActions, lastActivityAt: session.lastActivityAt, frameSeq: session.lastFrame?.seq ?? 0,
+    inFlightActions: session.inFlightActions, lastActivityAt: session.lastActivityAt, frameSeq: session.lastFrame?.seq ?? 0, approval: session.approval?.view ?? null,
   });
 
   function live(sessionId: string): SessionResult<Session> {
@@ -195,8 +201,8 @@ export function createBrowserSessionRegistry(options: BrowserSessionRegistryOpti
   /** A suspend that could not thaw the container after a takeover claimed it leaves it `paused`. */
   const frozenMeanwhile = (session: Session) => session.mode === 'paused';
 
-  const busy = (session: Session) => session.viewers.size > 0 || session.inFlightActions > 0 || session.claim
-    ? fail('busy', 'La session a un spectateur, une action en cours ou un contrôleur : elle ne se met pas en veille.')
+  const busy = (session: Session) => session.viewers.size > 0 || session.inFlightActions > 0 || session.claim || session.approval
+    ? fail('busy', 'La session a un spectateur, une action en cours, une demande d’approbation ou un contrôleur : elle ne se met pas en veille.')
     : null;
 
   /** The agent never acts while a controller asks for or holds the session. */
@@ -208,6 +214,63 @@ export function createBrowserSessionRegistry(options: BrowserSessionRegistryOpti
   function dropClaim(session: Session, mode: 'observing' | 'closed') {
     session.claim = null;
     transition(session, mode);
+  }
+
+  /** Ends the agent's wait for the PC. A takeover or a close ends it with a refusal, so the agent never acts on a late approval. */
+  function settleApproval(session: Session, result: SessionResult) {
+    const pending = session.approval;
+    if (!pending) return;
+    session.approval = null;
+    pending.settle(result);
+    changed(session);
+  }
+
+  /**
+   * Shows the agent's next page-changing step on the PC and waits for the person's answer, the turn's end, or the timeout.
+   * `ok` means only that the person approved: the step itself still goes through `click` or `type`, which refuse it under a takeover.
+   */
+  async function askApproval(sessionId: string, request: { action: AgentApproval['action']; detail: string }, signal?: AbortSignal, timeoutMs = APPROVAL_TIMEOUT_MS): Promise<SessionResult> {
+    const found = live(sessionId);
+    if (!found.ok) return found;
+    const session = found.value;
+    const blocked = agentBlocked(session);
+    if (blocked) return blocked;
+    if (session.approval) return fail('busy', 'Une autre action de l’agent attend déjà la réponse du PC.');
+    if (signal?.aborted) return fail('denied', 'Le tour s’est arrêté avant la réponse du PC. Rien n’a été fait.');
+    if (session.mode === 'paused') {
+      const woke = await resume(sessionId);
+      if (!woke.ok) return woke;
+      const late = agentBlocked(session) ?? (session.approval ? fail('busy', 'Une autre action de l’agent attend déjà la réponse du PC.') : null);
+      if (late) return late;
+    }
+    const view: AgentApproval = { id: randomUUID(), action: request.action, detail: Array.from(request.detail).slice(0, APPROVAL_DETAIL_UNITS).join(''), requestedAt: now() };
+    let timer: NodeJS.Timeout | undefined;
+    let onAbort = () => {};
+    const answered = new Promise<SessionResult>(resolve => {
+      session.approval = { view, settle: resolve };
+      timer = setTimeout(() => settleApproval(session, fail('timeout', `Personne n’a répondu sur le PC en ${Math.round(timeoutMs / 1000)} s. Rien n’a été fait.`)), timeoutMs);
+      onAbort = () => settleApproval(session, fail('denied', 'Le tour s’est arrêté avant la réponse du PC. Rien n’a été fait.'));
+      signal?.addEventListener('abort', onAbort, { once: true });
+    });
+    session.lastActivityAt = now();
+    changed(session);
+    try {
+      return await answered;
+    } finally {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
+      session.lastActivityAt = now();
+    }
+  }
+
+  /** The person's answer on the PC. Only the approval still shown is answered; an old id gets `not_found`. */
+  function decideApproval(sessionId: string, approvalId: string, approve: boolean): SessionResult<SessionInfo> {
+    const found = live(sessionId);
+    if (!found.ok) return found;
+    const session = found.value;
+    if (session.approval?.view.id !== approvalId) return fail('not_found', 'Cette demande de l’agent n’attend plus de réponse.');
+    settleApproval(session, approve ? ok(undefined) : fail('denied', 'La personne a refusé cette action sur le PC. Rien n’a été fait.'));
+    return ok(info(session));
   }
 
   /** Waits for the session's turn, wakes it if paused, then runs `step` in that same turn. */
@@ -312,7 +375,7 @@ export function createBrowserSessionRegistry(options: BrowserSessionRegistryOpti
       }
       session = {
         id: sessionId, containerName, target, page, mode: 'observing', generation: 1, url: href, viewers: new Map(), inFlightActions: 0, claim: null, claims: 0, uncertain: [],
-        lastFrame: early.lastFrame, lastActivityAt: now(), queue: Promise.resolve(),
+        approval: null, lastFrame: early.lastFrame, lastActivityAt: now(), queue: Promise.resolve(),
       };
       sessions.set(sessionId, session);
       return ok(info(session));
@@ -370,6 +433,7 @@ export function createBrowserSessionRegistry(options: BrowserSessionRegistryOpti
     const session = sessions.get(sessionId);
     if (!session) return fail('not_found', `Aucune session de navigateur « ${sessionId} ».`);
     if (session.mode !== 'closed') dropClaim(session, 'closed');
+    settleApproval(session, CLOSED);
     session.viewers.clear();
     return serial(session, async () => {
       if (sessions.get(sessionId) !== session) return ok(undefined);
@@ -421,6 +485,7 @@ export function createBrowserSessionRegistry(options: BrowserSessionRegistryOpti
     session.claims += 1;
     session.lastActivityAt = now();
     transition(session, 'pausing_agent');
+    settleApproval(session, fail('human_control', 'Une personne a pris la main avant la réponse du PC : l’agent ne fait pas cette action.'));
 
     const verdict = await agentPaused(session, controllerId, confirmAgentPause, pauseTimeoutMs);
     if (closedMeanwhile(session)) return CLOSED;
@@ -499,6 +564,8 @@ export function createBrowserSessionRegistry(options: BrowserSessionRegistryOpti
     requestTakeover,
     releaseTakeover,
     dispatchInput,
+    askApproval,
+    decideApproval,
     /** Adds the viewer before anything else, so a suspend queued meanwhile is refused, then wakes a paused session. */
     async addViewer(sessionId: string, viewerId: string, onFrame?: (frame: Frame) => void): Promise<SessionResult<SessionInfo>> {
       const found = live(sessionId);
