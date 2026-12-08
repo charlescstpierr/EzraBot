@@ -9,7 +9,7 @@ import { join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { DEFAULT_POLICY, withApiCapabilities } from '../src/admission.js';
-import { createApiEngine } from '../src/api-engine.js';
+import { createApiEngine, MAX_CATALOG_BYTES } from '../src/api-engine.js';
 import { ApiProviderConfigError, childEnv, takeApiProviderConfig } from '../src/child-env.js';
 import { loadMascots, type EngineOutcome } from '../src/domain.js';
 import { createEngineRouter } from '../src/engine-pool.js';
@@ -125,17 +125,20 @@ test('the local server is configured by its loopback address alone; its key leav
   assert.deepEqual(takeApiProviderConfig(bare), { local: { apiKey: '', baseUrl: 'http://127.0.0.1:11434/v1' } });
   assert.deepEqual(bare, { PATH: '/bin' });
 
-  const keyed: NodeJS.ProcessEnv = { MINO_LOCAL_BASE_URL: 'https://localhost:8000/v1', MINO_LOCAL_API_KEY: 'vllm-synthetic-key', MINO_LOCAL_MODEL: 'meta-llama/Llama-3.3-70B' };
-  assert.deepEqual(takeApiProviderConfig(keyed), { local: { apiKey: 'vllm-synthetic-key', baseUrl: 'https://localhost:8000/v1', model: 'meta-llama/Llama-3.3-70B' } });
+  const keyed: NodeJS.ProcessEnv = { MINO_LOCAL_BASE_URL: 'https://127.0.0.2:8000/v1', MINO_LOCAL_API_KEY: 'vllm-synthetic-key', MINO_LOCAL_MODEL: 'meta-llama/Llama-3.3-70B' };
+  assert.deepEqual(takeApiProviderConfig(keyed), { local: { apiKey: 'vllm-synthetic-key', baseUrl: 'https://127.0.0.2:8000/v1', model: 'meta-llama/Llama-3.3-70B' } });
   assert.deepEqual(keyed, {}, 'the key, the address and the model leave the environment');
   assert.deepEqual(childEnv({ MINO_LOCAL_API_KEY: 'k', MINO_LOCAL_BASE_URL: 'u', MINO_LOCAL_MODEL: 'm', HOME: '/h' }), { HOME: '/h' });
   assert.deepEqual(takeApiProviderConfig({ MINO_LOCAL_BASE_URL: 'http://[::1]:11434/v1' }).local?.baseUrl, 'http://[::1]:11434/v1');
 
-  for (const url of ['http://192.168.1.10:11434/v1', 'https://ollama.example.com/v1', 'http://user:pw@127.0.0.1:11434/v1',
+  for (const url of ['http://localhost:11434/v1', 'https://localhost:8000/v1', 'http://localhost.example.com:11434/v1', 'http://192.168.1.10:11434/v1', 'https://ollama.example.com/v1', 'http://user:pw@127.0.0.1:11434/v1',
     'http://127.0.0.1:11434/v1?x=1', 'http://127.0.0.1:11434/v1#f', 'ftp://127.0.0.1/v1', 'pas une adresse']) {
     assert.throws(() => takeApiProviderConfig({ MINO_LOCAL_BASE_URL: url }), ApiProviderConfigError, url);
   }
   assert.throws(() => takeApiProviderConfig({ MINO_LOCAL_BASE_URL: 'https://ollama.example.com/v1' }), /doit viser cet ordinateur/, 'https off this computer is not local');
+  assert.throws(() => takeApiProviderConfig({ MINO_LOCAL_BASE_URL: 'http://localhost:11434/v1' }), /IP de bouclage littérale : 127\.0\.0\.1 .* ou \[::1\].*localhost est refusé/,
+    'a name is resolved by DNS, so only a literal loopback IP is local');
+  assert.deepEqual(takeApiProviderConfig({ OPENAI_API_KEY: 'k', MINO_OPENAI_BASE_URL: 'http://localhost:9/v1' }).openai?.baseUrl, 'http://localhost:9/v1', 'cloud rules are unchanged');
   assert.throws(() => takeApiProviderConfig({ MINO_LOCAL_API_KEY: 'k' }), /exigent MINO_LOCAL_BASE_URL/);
   assert.throws(() => takeApiProviderConfig({ MINO_LOCAL_BASE_URL: 'http://127.0.0.1:11434/v1', MINO_LOCAL_MODEL: 'qwen 2.5' }), /MINO_LOCAL_MODEL/);
 });
@@ -166,6 +169,61 @@ test('a stopped local server leaves the engine unavailable with a readable messa
     assert.equal(departed, false, 'no budget slot was used');
   } finally {
     await engine.close();
+  }
+});
+
+/** A local server that accepts each connection and calls `answer`; `hang` never answers. */
+async function startRawServer(answer: (res: import('node:http').ServerResponse) => void) {
+  const server = createServer((_req, res) => answer(res));
+  await new Promise<void>(done => server.listen(0, '127.0.0.1', done));
+  const { port } = server.address() as AddressInfo;
+  return {
+    baseUrl: `http://127.0.0.1:${port}/v1`,
+    async close() {
+      server.closeAllConnections();
+      await new Promise<void>(done => server.close(() => done()));
+    },
+  };
+}
+
+test('cancelling a turn while /v1/models hangs ends the turn at once as cancelled, and keeps the status', async () => {
+  const hung = await startRawServer(() => {});
+  const engine = createApiEngine({ provider: 'local', apiKey: '', baseUrl: hung.baseUrl });
+  const controller = new AbortController();
+  let departed = false;
+  try {
+    const started = performance.now();
+    setTimeout(() => controller.abort(), 50);
+    const outcome = await engine.run({
+      turn: { baseInstructions: '', input: '', outputSchema: {} as RunInput['turn']['outputSchema'] }, choice: { model: 'qwen2.5:14b', effort: null, speed: 'standard' },
+      signal: controller.signal, depart: () => { departed = true; return { ok: true }; }, onStage: () => {}, onThread: () => {}, onTurn: () => {},
+    });
+    const elapsed = performance.now() - started;
+    assert.equal(outcome.kind, 'cancelled', JSON.stringify(outcome));
+    assert.ok(elapsed < 500, `settled in ${Math.round(elapsed)} ms`);
+    assert.equal(departed, false);
+    assert.equal(engine.status().state, 'starting', 'an aborted probe says nothing about the server');
+  } finally {
+    await engine.close();
+    await hung.close();
+  }
+});
+
+test('a /v1/models body larger than the byte cap is refused with its own message, counted in UTF-8 bytes', async () => {
+  // Each `é` is two UTF-8 bytes: the body holds fewer characters than the cap but more bytes.
+  const padding = 'é'.repeat(MAX_CATALOG_BYTES / 2);
+  const oversized = await startRawServer(res => {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ object: 'list', data: [{ id: 'qwen2.5:14b', object: 'model', note: padding }] }));
+  });
+  try {
+    const status = await createApiEngine({ provider: 'local', apiKey: '', baseUrl: oversized.baseUrl }).catalog();
+    assert.equal(status.state, 'unavailable');
+    const message = status.state === 'unavailable' ? status.message : '';
+    assert.match(message, /Le catalogue local dépasse la taille maximale autorisée/);
+    assert.doesNotMatch(message, /n’annonce aucun modèle/);
+  } finally {
+    await oversized.close();
   }
 });
 
@@ -301,5 +359,5 @@ test('the server boots with a stopped local server as its default engine and rep
 test('the server refuses to start with a local address off this computer', async () => {
   const { out, code } = await boot({ MINO_LOCAL_BASE_URL: 'http://192.168.1.10:11434/v1' }, () => false);
   assert.equal(code, 1);
-  assert.match(out, /MINO_LOCAL_BASE_URL doit être une adresse https, ou http sur la boucle locale/);
+  assert.match(out, /MINO_LOCAL_BASE_URL doit viser cet ordinateur par une IP de bouclage littérale/);
 });

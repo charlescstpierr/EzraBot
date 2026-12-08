@@ -500,6 +500,7 @@ const PROVIDERS: Record<ApiEngineKind, (options: ApiEngineOptions) => Provider> 
 
 export const LOCAL_PROBE_TIMEOUT_MS = 3000;
 const MAX_LOCAL_MODELS = 200;
+export const MAX_CATALOG_BYTES = 1 << 20;
 
 async function boundedText(response: Response): Promise<string> {
   const reader = response.body?.getReader();
@@ -522,22 +523,48 @@ async function boundedText(response: Response): Promise<string> {
 
 type Catalog = Exclude<EngineStatus, { state: 'starting' }>;
 
-/** Asks the local server which models it holds, within a few seconds. Never throws: a stopped server is `unavailable`. */
-async function localCatalog(options: ApiEngineOptions): Promise<Catalog> {
-  let response: Response;
+/** Reads at most `MAX_CATALOG_BYTES` UTF-8 bytes; `null` when the body is larger. Stops before it keeps a chunk past the cap. */
+async function cappedBody(response: Response): Promise<string | null> {
+  const reader = response.body?.getReader();
+  if (!reader) return '';
+  const chunks: Uint8Array[] = [];
+  let bytes = 0;
   try {
-    response = await fetch(`${options.baseUrl}/models`, {
-      headers: options.apiKey ? { authorization: `Bearer ${options.apiKey}` } : {}, redirect: 'error', signal: AbortSignal.timeout(LOCAL_PROBE_TIMEOUT_MS),
+    for (let next = await reader.read(); !next.done; next = await reader.read()) {
+      bytes += next.value.byteLength;
+      if (bytes > MAX_CATALOG_BYTES) return null;
+      chunks.push(next.value);
+    }
+  } finally {
+    await reader.cancel().catch(() => {});
+  }
+  return Buffer.concat(chunks).toString('utf8');
+}
+
+/**
+ * Asks the local server which models it holds, within a few seconds or until `signal` aborts.
+ * Never throws: a stopped server is `unavailable`.
+ */
+async function localCatalog(options: ApiEngineOptions, signal?: AbortSignal): Promise<Catalog> {
+  const offline: Catalog = { state: 'unavailable', message: `Ollama / vLLM ne répond pas. ${LABELS.local.offline}` };
+  if (signal?.aborted) return offline;
+  const timeout = AbortSignal.timeout(LOCAL_PROBE_TIMEOUT_MS);
+  let body: string | null;
+  try {
+    const response = await fetch(`${options.baseUrl}/models`, {
+      headers: options.apiKey ? { authorization: `Bearer ${options.apiKey}` } : {}, redirect: 'error', signal: signal ? AbortSignal.any([timeout, signal]) : timeout,
     });
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => {});
+      const key = response.status === 401 || response.status === 403 ? ' Vérifiez MINO_LOCAL_API_KEY puis redémarrez Mino.' : '';
+      return { state: 'unavailable', message: `Ollama / vLLM refuse de lister ses modèles (HTTP ${response.status}).${key}` };
+    }
+    body = await cappedBody(response);
   } catch {
-    return { state: 'unavailable', message: `Ollama / vLLM ne répond pas. ${LABELS.local.offline}` };
+    return offline;
   }
-  const body = parseJson(await boundedText(response));
-  if (!response.ok) {
-    const key = response.status === 401 || response.status === 403 ? ' Vérifiez MINO_LOCAL_API_KEY puis redémarrez Mino.' : '';
-    return { state: 'unavailable', message: `Ollama / vLLM refuse de lister ses modèles (HTTP ${response.status}).${key}` };
-  }
-  const ids = [...new Set(list(record(body).data).map(model => record(model).id))]
+  if (body === null) return { state: 'unavailable', message: `Le catalogue local dépasse la taille maximale autorisée (${MAX_CATALOG_BYTES >> 20} Mio). Ollama / vLLM annonce trop de modèles.` };
+  const ids = [...new Set(list(record(parseJson(body)).data).map(model => record(model).id))]
     .filter((id): id is string => typeof id === 'string' && MODEL_ID.test(id)).slice(0, MAX_LOCAL_MODELS);
   if (!ids.length) return { state: 'unavailable', message: 'Ollama / vLLM n’annonce aucun modèle. Téléchargez-en un, par exemple avec « ollama pull qwen2.5:14b ».' };
   const preferred = options.model !== undefined && ids.includes(options.model) ? options.model : ids[0];
@@ -550,7 +577,13 @@ export function createApiEngine(options: ApiEngineOptions): Engine {
   // A cloud provider offers its priced models. The local server is asked again at each catalog read and each turn.
   const fixed: Catalog | null = options.provider === 'local' ? null : { state: 'ready', account: 'api', models: apiModels(options.provider) };
   let status: EngineStatus = fixed ?? { state: 'starting' };
-  const catalog = async (): Promise<Catalog> => fixed ?? (status = await localCatalog(options));
+  // A probe cut short by its turn says nothing about the server, so it leaves the status as it was.
+  const catalog = async (signal?: AbortSignal): Promise<Catalog> => {
+    if (fixed) return fixed;
+    const read = await localCatalog(options, signal);
+    if (!signal?.aborted) status = read;
+    return read;
+  };
   const turnTimeout = options.turnTimeoutMs ?? 5 * 60_000;
   const maxTokens = options.maxOutputTokens ?? 32_000;
   const usageListeners = new Set<(observation: UsageObservation) => void>();
@@ -598,7 +631,8 @@ export function createApiEngine(options: ApiEngineOptions): Engine {
     const { turn, onStage, onThread, onTurn, onText, onBilled, depart, continueTurn } = input;
     const tools = input.tools?.specs.length ? input.tools : null;
     const toolNames = new Set(tools?.specs.map(spec => spec.name));
-    const offered = await catalog();
+    const offered = await catalog(signal);
+    if (signal.aborted) return { kind: 'cancelled' };
     if (offered.state === 'unavailable') return engineFailure('provider_unavailable', `${offered.message} Mino n’a rien envoyé.`);
     const resolution = resolveChoice(offered.models, input.choice);
     if (!resolution.ok) {

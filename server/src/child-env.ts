@@ -1,3 +1,4 @@
+import { isIP } from 'node:net';
 import { z } from 'zod';
 import { MODEL_ID, type ApiEngineKind } from './protocol.js';
 
@@ -56,15 +57,17 @@ export class ApiProviderConfigError extends Error {}
 
 const ApiKeySchema = z.string().min(1).max(8192).regex(/^[\x21-\x7e]+$/);
 const LOOPBACK = new Set(['127.0.0.1', 'localhost', '[::1]']);
+/** A literal loopback IP: no name, so no DNS answer can send the local key or prompts to another machine. */
+const isLiteralLoopback = (host: string) => host === '[::1]' || (isIP(host) === 4 && host.startsWith('127.'));
 
-function baseUrlOf(raw: string, name: string): string {
+function baseUrlOf(raw: string, name: string, loopback: (host: string) => boolean = host => LOOPBACK.has(host)): string {
   let url: URL;
   try {
     url = new URL(raw);
   } catch {
     throw new ApiProviderConfigError(`${name} doit être une adresse https, ou http sur la boucle locale.`);
   }
-  const secure = url.protocol === 'https:' || (url.protocol === 'http:' && LOOPBACK.has(url.hostname));
+  const secure = url.protocol === 'https:' || (url.protocol === 'http:' && loopback(url.hostname));
   // The href is compared whole: an empty `?` or `#` leaves `search` and `hash` empty but would still swallow the request path.
   if (!secure || url.username || url.password || url.href !== `${url.origin}${url.pathname}`) {
     throw new ApiProviderConfigError(`${name} doit être une adresse https, ou http sur la boucle locale, sans identifiant, requête ni fragment.`);
@@ -84,10 +87,10 @@ function localConfig(env: NodeJS.ProcessEnv): ApiProviderConfig | null {
     if (key || model) throw new ApiProviderConfigError('MINO_LOCAL_API_KEY et MINO_LOCAL_MODEL exigent MINO_LOCAL_BASE_URL.');
     return null;
   }
-  const baseUrl = baseUrlOf(url, 'MINO_LOCAL_BASE_URL');
-  if (!LOOPBACK.has(new URL(baseUrl).hostname)) {
-    throw new ApiProviderConfigError('MINO_LOCAL_BASE_URL doit viser cet ordinateur : 127.0.0.1, localhost ou [::1], par exemple http://127.0.0.1:11434/v1.');
+  if (!isLiteralLoopback(URL.parse(url)?.hostname ?? '')) {
+    throw new ApiProviderConfigError('MINO_LOCAL_BASE_URL doit viser cet ordinateur par une IP de bouclage littérale : 127.0.0.1 (ou 127.0.0.0/8) ou [::1], par exemple http://127.0.0.1:11434/v1. Le nom localhost est refusé.');
   }
+  const baseUrl = baseUrlOf(url, 'MINO_LOCAL_BASE_URL', isLiteralLoopback);
   if (key && !ApiKeySchema.safeParse(key).success) throw new ApiProviderConfigError('MINO_LOCAL_API_KEY contient des caractères invalides.');
   if (model && !MODEL_ID.test(model)) throw new ApiProviderConfigError('MINO_LOCAL_MODEL n’est pas un identifiant de modèle valide, par exemple qwen2.5:14b.');
   return { apiKey: key ?? '', baseUrl, ...(model ? { model } : {}) };
