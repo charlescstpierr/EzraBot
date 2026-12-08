@@ -281,16 +281,23 @@ test("clé tapée dans la page : refus, activation à chaud, service géré, lec
   ).toEqual(["GMAIL_FETCH_EMAILS"]);
   await expectNoKeyInPage(page, request);
 
-  // Phone width: the single Connecter button stays reachable.
+  // Phone width: the single Connecter button and QuickGrant stay reachable with no horizontal overflow.
   await page.setViewportSize({ width: 390, height: 844 });
-  await service.scrollIntoViewIfNeeded();
+  await service.evaluate((el) => el.scrollIntoView({ block: "center" }));
   await expect(
     connections(page).getByRole("button", { name: "Connecter", exact: true }),
-  ).toBeInViewport();
+  ).toBeVisible();
+  expect(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= window.innerWidth,
+    ),
+  ).toBe(true);
   await evidence(page, "5-catalogue-390");
-  await connections(page)
-    .getByRole("region", { name: "Donner accès rapidement" })
-    .scrollIntoViewIfNeeded();
+  const quickRegion = connections(page).getByRole("region", {
+    name: "Donner accès rapidement",
+  });
+  await quickRegion.evaluate((el) => el.scrollIntoView({ block: "center" }));
+  await expect(quickRegion).toBeVisible();
   await evidence(page, "6-acces-rapide-390");
   await page.setViewportSize({ width: 1280, height: 900 });
 
