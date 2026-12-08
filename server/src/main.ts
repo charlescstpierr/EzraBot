@@ -123,8 +123,9 @@ const chatEngine = (() => {
   }
 })();
 // The Claude engine refuses every service tool: a turn offered a read tool would always fail.
-if ((mcpServers || webSearch || browser) && chatEngine === 'claude') fail('MINO_MCP_SERVERS, MINO_WEB_SEARCH et MINO_BROWSER_IMAGE exigent un moteur de chat qui accepte les outils : codex, openai, anthropic ou gemini.');
+if ((mcpServers || webSearch || browser) && chatEngine === 'claude') fail('MINO_MCP_SERVERS, MINO_WEB_SEARCH et MINO_BROWSER_IMAGE exigent un moteur de chat qui accepte les outils : codex, openai, anthropic, gemini ou local.');
 const apiDefault = apiKinds.find(kind => kind === chatEngine);
+if (chatEngine === 'local' && !apiDefault) fail('MINO_CHAT_ENGINE=local exige MINO_LOCAL_BASE_URL. Voir docs/providers.md.');
 if (chatEngine !== 'codex' && chatEngine !== 'claude' && !apiDefault) fail(`MINO_CHAT_ENGINE=${chatEngine} exige la clé API de ce fournisseur. Voir docs/providers.md.`);
 // Codex is always offered: documents run on it. Claude Code is offered when it is the default or MINO_CLAUDE_BIN names it.
 const claudeOffered = chatEngine === 'claude' || Boolean(process.env.MINO_CLAUDE_BIN);
@@ -287,6 +288,8 @@ server.on('error', error => fail(`Le serveur n’a pas pu démarrer sur 127.0.0.
 server.listen(port, '127.0.0.1', () => {
   log({ event: 'ready', url: `http://127.0.0.1:${port}`, dataDir, chatCapacity, chatEngine, chatEngines: chatKinds });
   void engine.catalog().then(status => log({ event: 'engine', state: status.state }));
+  // The local server is asked for its models now, so Governance shows them; a stopped one is only `unavailable`.
+  if (chatEngine !== 'local') void engine.engineFor('local')?.catalog().then(status => log({ event: 'engine', engine: 'local', state: status.state }));
   worker.kick();
   agentWorker.kick();
   desk.kick();

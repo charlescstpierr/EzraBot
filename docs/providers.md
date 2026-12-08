@@ -1,6 +1,6 @@
 # Fournisseurs de chat
 
-Un tour de chat part vers un seul moteur. Cinq moteurs existent :
+Un tour de chat part vers un seul moteur. Six moteurs existent :
 
 | Moteur | Type | Connexion |
 | --- | --- | --- |
@@ -9,19 +9,43 @@ Un tour de chat part vers un seul moteur. Cinq moteurs existent :
 | `openai` | API HTTP | `OPENAI_API_KEY` |
 | `anthropic` | API HTTP | `ANTHROPIC_API_KEY` |
 | `gemini` | API HTTP | `GEMINI_API_KEY` |
+| `local` | API HTTP sur cet ordinateur (Ollama, vLLM) | `MINO_LOCAL_BASE_URL` |
 
 ## Configuration
 
 ```bash
 OPENAI_API_KEY=… ANTHROPIC_API_KEY=… GEMINI_API_KEY=… npm start
 MINO_CHAT_ENGINE=anthropic ANTHROPIC_API_KEY=… npm start
+MINO_CHAT_ENGINE=local MINO_LOCAL_BASE_URL=http://127.0.0.1:11434/v1 npm start
 ```
 
-- `MINO_CHAT_ENGINE` choisit le moteur par défaut : `codex` (par défaut), `claude`, `openai`, `anthropic` ou `gemini`. Un moteur API par défaut exige sa clé, sinon le serveur refuse de démarrer.
-- Un moteur API existe seulement quand sa clé est donnée.
+- `MINO_CHAT_ENGINE` choisit le moteur par défaut : `codex` (par défaut), `claude`, `openai`, `anthropic`, `gemini` ou `local`. Un moteur API par défaut exige sa clé (ou `MINO_LOCAL_BASE_URL` pour `local`), sinon le serveur refuse de démarrer.
+- Un moteur API du cloud existe seulement quand sa clé est donnée. Le moteur `local` existe quand `MINO_LOCAL_BASE_URL` est donnée.
 - Codex existe toujours : les documents passent par lui.
 - Claude Code existe quand il est le moteur par défaut ou quand `MINO_CLAUDE_BIN` le nomme.
 - `MINO_OPENAI_BASE_URL`, `MINO_ANTHROPIC_BASE_URL` et `MINO_GEMINI_BASE_URL` remplacent l’adresse du fournisseur, par exemple pour un proxy ou un test local. L’adresse doit être https, ou http sur la boucle locale (`127.0.0.1`, `localhost`, `[::1]`). Elle ne contient ni identifiant, ni `?`, ni `#`, même vides. Les `/` de fin sont retirés. Une adresse refusée, ou une adresse sans sa clé, arrête le démarrage.
+
+## Modèle local (Ollama, vLLM)
+
+```bash
+MINO_LOCAL_BASE_URL=http://127.0.0.1:11434/v1 npm start          # Ollama
+MINO_LOCAL_BASE_URL=http://127.0.0.1:8000/v1 MINO_LOCAL_API_KEY=… MINO_LOCAL_MODEL=meta-llama/Llama-3.3-70B npm start   # vLLM
+```
+
+- `MINO_LOCAL_BASE_URL` est l’adresse du serveur compatible OpenAI. Elle vise cet ordinateur seulement : `127.0.0.1`, `localhost` ou `[::1]`, en http ou https. Une autre machine, un identifiant, un `?` ou un `#` arrêtent le démarrage.
+- `MINO_LOCAL_API_KEY` est facultative. Sans elle, aucune en-tête `authorization` ne part. Avec elle (`vllm serve --api-key`), elle part en `Bearer`.
+- `MINO_LOCAL_MODEL` est facultatif : le modèle proposé par défaut, quand le serveur l’annonce. Sinon le premier modèle annoncé est le défaut.
+- Les trois variables quittent `process.env` au démarrage, comme les clés du cloud.
+
+Le catalogue n’est pas fixe. Mino demande `GET <MINO_LOCAL_BASE_URL>/models` au démarrage, à chaque lecture du catalogue (réglage d’un personnage) et avant chaque tour, avec une limite de 3 secondes. Les identifiants avec `:` et `/` sont acceptés (`qwen2.5:14b`, `llama3.2:latest`, `meta-llama/Llama-3.3-70B`). Un identifiant avec un espace, un caractère de contrôle ou `..` est ignoré. Si le serveur est arrêté, ne répond pas ou n’annonce aucun modèle, le moteur passe à l’état `unavailable` avec la raison en français. Le serveur Mino démarre quand même. Un tour envoyé à ce moment échoue avec la raison, sans rien réserver ni envoyer.
+
+Ce que la requête change par rapport à OpenAI :
+
+- pas de `reasoning_effort` : Ollama et vLLM le refusent souvent (HTTP 400). L’effort affiché est une simple étiquette (`medium`) ;
+- `max_tokens` à la place de `max_completion_tokens` ;
+- `response_format: { "type": "json_object" }`, et le schéma de la réponse dans les consignes. Le format `json_schema` strict n’est pas supposé ;
+- un flux sans compteur de jetons est accepté : la ligne du registre garde alors des nombres inconnus ;
+- les images d’une demande ne partent pas : le modèle reçoit leur description, comme un CLI.
 
 ## Clés API
 
@@ -78,13 +102,13 @@ Les lectures gouvernées (`web_search`, `browser_read`, lectures MCP, actions Co
 
 ## Budgets
 
-Chaque fournisseur API a sa capacité (`openai.chat`, `anthropic.chat`, `gemini.chat`) et son budget du même nom : 200 appels par jour par défaut, réglable avec `MINO_BUDGETS`. Chaque requête payante réserve sa place avant de partir. La première requête d’un tour utilise la place réservée à la prise de l’appel. Après un tour d’outils, chaque requête suivante réserve et prend une nouvelle place dans le même budget. Si le budget du jour est épuisé, le tour échoue avec la raison et la requête ne part pas. Un tour avec 5 tours d’outils prend donc 6 places. Codex et Claude Code gardent `codex.chat` : une place par tour.
+Chaque fournisseur API a sa capacité (`openai.chat`, `anthropic.chat`, `gemini.chat`, `local.chat`) et son budget du même nom : 200 appels par jour par défaut, réglable avec `MINO_BUDGETS`. Un appel local ne prend jamais de place dans le budget d’OpenAI. Chaque requête payante réserve sa place avant de partir. La première requête d’un tour utilise la place réservée à la prise de l’appel. Après un tour d’outils, chaque requête suivante réserve et prend une nouvelle place dans le même budget. Si le budget du jour est épuisé, le tour échoue avec la raison et la requête ne part pas. Un tour avec 5 tours d’outils prend donc 6 places. Codex et Claude Code gardent `codex.chat` : une place par tour.
 
-Le prix réel dépend des jetons. La réservation n’a donc pas de prix : le coût est inscrit après coup dans le registre d’usage. Aucun plafond de dépense ne bloque encore un appel API.
+Le prix réel dépend des jetons. La réservation n’a donc pas de prix : le coût est inscrit après coup dans le registre d’usage. Aucun plafond de dépense ne bloque encore un appel API. Un appel local a un prix connu de zéro : son budget reçoit un plafond de dépense de 0 USD, qu’il ne peut pas dépasser.
 
 ## Registre d’usage
 
-La table `usage_ledger` (schéma v19) grandit seulement. Elle reçoit une ligne par requête acceptée (réponse HTTP 2xx) :
+La table `usage_ledger` (schéma v19, `local` accepté depuis v25) grandit seulement. Elle reçoit une ligne par requête acceptée (réponse HTTP 2xx) :
 
 - appel (`attempt_id`), personnage (`bot_id`), fournisseur ;
 - modèle servi : celui que la réponse annonce (`model` chez OpenAI et Anthropic, `modelVersion` chez Gemini), sinon le modèle demandé ;
@@ -95,6 +119,8 @@ La table `usage_ledger` (schéma v19) grandit seulement. Elle reçoit une ligne 
 Un nombre que le fournisseur n’annonce pas reste `NULL`. Un coût reste `NULL` quand un nombre manque ou quand le modèle servi n’a pas de prix. Le prix se cherche avec le nom exact du modèle servi : une version datée ou un autre modèle absent de la table reste sans coût, jamais au prix du modèle demandé. Un coût inconnu n’est jamais compté comme zéro. Une requête annulée en cours est inscrite avec des nombres inconnus. Quand Mino s’arrête pendant une réponse, il attend la fin des appels en cours et inscrit leur ligne avant de fermer la base.
 
 Les lignes d’un appel partent avec lui quand son personnage est supprimé.
+
+Une requête `local` coûte zéro : `cost_usd_micros` vaut `0` quand les deux nombres de jetons sont connus, `NULL` sinon (la base exige les deux nombres pour un coût). La Gouvernance affiche **Local (0,00 $)** pour ce fournisseur, et ne compte pas ses requêtes sans jetons parmi les coûts inconnus. Une requête du cloud sans prix reste **Coût inconnu**.
 
 ## Table de prix
 
@@ -131,5 +157,6 @@ Ces champs ne contiennent ni clé ni adresse de fournisseur.
 - Les prix d’OpenAI et de Gemini viennent des grilles publiques connues à cette date. Vérifiez-les avant de vous fier aux coûts.
 - OpenAI annonce souvent un nom de modèle daté (par exemple `gpt-5.1-2026-11-13`). Ce nom n’est pas dans la table : ces requêtes ont un coût inconnu.
 - Les trois API sont vérifiées avec des serveurs SSE factices, pas avec les vrais fournisseurs.
+- Le moteur `local` est vérifié avec un faux serveur compatible Ollama (liste des modèles, HTTP 400 sur `reasoning_effort`, appel d’outil en un seul morceau, compteur de jetons tardif ou absent). Aucun vrai Ollama ni vLLM ne tournait sur la machine pendant les tests automatiques.
 - Gemini avec outils reçoit le schéma dans ses consignes, sans contrainte de format : une réponse hors format échoue.
 - Aucun écran n’affiche encore le choix du moteur ni les coûts.

@@ -35,7 +35,7 @@ export function claudeSlots(options: ClaudeEngineOptions, capacity: number): Eng
 
 export class ChatEngineConfigError extends Error {
   constructor() {
-    super('MINO_CHAT_ENGINE doit valoir codex, claude, openai, anthropic ou gemini.');
+    super('MINO_CHAT_ENGINE doit valoir codex, claude, openai, anthropic, gemini ou local.');
   }
 }
 

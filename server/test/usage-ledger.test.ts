@@ -13,12 +13,13 @@ import { loadMascots, type EngineOutcome } from '../src/domain.js';
 import { createEngineRouter } from '../src/engine-pool.js';
 import type { Engine, RunInput } from '../src/engine.js';
 import { createHttpServer } from '../src/http.js';
-import { API_ENGINE_KINDS, DiagnosticsSchema, type DispatchOutcome } from '../src/protocol.js';
+import { DiagnosticsSchema, type DispatchOutcome } from '../src/protocol.js';
 import { openStore, type Store, type StoreOptions } from '../src/store.js';
-import { PRICING_VERSION, RATES, costUsdMicros } from '../src/usage-ledger.js';
+import { PRICING_VERSION, RATES, costUsdMicros, type PricedEngineKind } from '../src/usage-ledger.js';
 import { createWorker } from '../src/worker.js';
 import { sse, startFakeProvider, type Scripted } from './fixtures/fake-provider.js';
 import { UNDO_V19 } from './fixtures/undo-v19.js';
+import { UNDO_V25 } from './fixtures/undo-v25.js';
 
 const root = resolve(fileURLToPath(new URL('../..', import.meta.url)));
 const mascots = loadMascots(join(root, 'assets/mascots.json'));
@@ -87,7 +88,9 @@ test('a cost is exact in microdollars, rounded up per side, and unknown — neve
   assert.equal(costUsdMicros('openai', 'gpt-5', null, 10), null);
   assert.equal(costUsdMicros('openai', 'gpt-5', 10, null), null);
   assert.equal(costUsdMicros('codex', 'gpt-5', 10, 10), null, 'a subscription CLI has no price per request');
-  for (const provider of API_ENGINE_KINDS) {
+  assert.equal(costUsdMicros('local', 'qwen2.5:14b', 10_000, 500), 0, 'a local model costs zero');
+  assert.equal(costUsdMicros('local', 'qwen2.5:14b', null, 500), null, 'without counts, even a local cost is not written');
+  for (const provider of Object.keys(RATES) as PricedEngineKind[]) {
     for (const model of apiModels(provider)) assert.ok(RATES[provider][model.id], `${provider}/${model.id} is offered only with a rate`);
     assert.equal(apiModels(provider).filter(model => model.isDefault).length, 1);
   }
@@ -237,7 +240,7 @@ test('a v18 database migrates to v19, keeps its data, and a bot with ledger rows
     store.close();
     await fake.close();
   }
-  assert.deepEqual(raw(path, db => [db.prepare('PRAGMA user_version').get()?.user_version, db.prepare('SELECT COUNT(*) AS n FROM usage_ledger').get()?.n]), [24, 0]);
+  assert.deepEqual(raw(path, db => [db.prepare('PRAGMA user_version').get()?.user_version, db.prepare('SELECT COUNT(*) AS n FROM usage_ledger').get()?.n]), [25, 0]);
 });
 
 test('diagnostics list providers, budgets, today’s usage and reads, and never carry an API key', async () => {
@@ -258,7 +261,7 @@ test('diagnostics list providers, budgets, today’s usage and reads, and never 
     assert.ok(!text.includes(KEY) && !text.includes('127.0.0.1:9'), 'no key and no base URL');
     const diagnostics = DiagnosticsSchema.parse(JSON.parse(text));
     assert.deepEqual(diagnostics.providers.map(p => [p.engine, p.configured, p.isDefault]),
-      [['codex', true, true], ['claude', false, false], ['openai', true, false], ['anthropic', false, false], ['gemini', false, false]]);
+      [['codex', true, true], ['claude', false, false], ['openai', true, false], ['anthropic', false, false], ['gemini', false, false], ['local', false, false]]);
     assert.deepEqual(diagnostics.providers.find(p => p.engine === 'openai')?.models, apiModels('openai').map(m => m.id));
     assert.deepEqual(diagnostics.reads, { mcp: false, webSearch: true, browser: false, composio: false });
     assert.ok(diagnostics.budgets.some(budget => budget.budget === 'openai' && budget.remaining === 200));
@@ -440,4 +443,56 @@ test('two concurrent settings requests never store a model next to an engine who
     await router.close();
     store.close();
   }
+});
+
+test('a v24 database migrates to v25: engine checks accept local, every row, trigger, index and link survives', async () => {
+  const path = tempPath();
+  const fake = await startFakeProvider([openaiReply(1000, 200), openaiReply(null, null)]);
+  const seeded = open(path, WITH_OPENAI);
+  const router = createEngineRouter({ defaultKind: 'codex', capacity: 2, engines: { codex: fakeCodex(), openai: createApiEngine({ provider: 'openai', apiKey: KEY, baseUrl: fake.baseUrl }) } });
+  const worker = createWorker({ store: seeded, engines: { chat: router, doc: fakeCodex() } });
+  try {
+    ok(pin(seeded, 'nova', 'openai'));
+    for (const text of ['un', 'deux']) {
+      say(seeded, 'nova', text);
+      worker.kick();
+      await worker.idle();
+    }
+  } finally {
+    await worker.close();
+    await router.close();
+    seeded.close();
+    await fake.close();
+  }
+  const snapshot = (db: DatabaseSync) => ({
+    ledger: db.prepare('SELECT * FROM usage_ledger ORDER BY seq').all().map(row => ({ ...row })),
+    attempts: db.prepare('SELECT id, engine, state FROM attempts ORDER BY id').all().map(row => ({ ...row })),
+    bots: db.prepare('SELECT id, engine, deleted_at FROM bots ORDER BY id').all().map(row => ({ ...row })),
+    sequence: db.prepare(`SELECT seq FROM sqlite_sequence WHERE name = 'usage_ledger'`).get()?.seq,
+    guards: db.prepare(`SELECT type, name FROM sqlite_schema WHERE tbl_name IN ('bots', 'attempts', 'usage_ledger') AND name NOT LIKE 'sqlite_%' ORDER BY name`).all().map(row => ({ ...row })),
+  });
+  const before = raw(path, db => {
+    // A deleted character keeps a null engine: the column swap never meets its guard.
+    db.exec(`UPDATE bots SET deleted_at = '2026-01-01T00:00:00.000Z' WHERE id = 'atlas'`);
+    db.exec(`${UNDO_V25} PRAGMA user_version = 24;`);
+    assert.throws(() => db.exec(`UPDATE bots SET engine = 'local' WHERE id = 'pixel'`), /CHECK/, 'v24 refuses local');
+    assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
+    return snapshot(db);
+  });
+  assert.equal(before.ledger.length, 2);
+  assert.ok(before.guards.some(guard => guard.name === 'attempts_engine_frozen'));
+
+  open(path).close();
+  raw(path, db => {
+    assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, 25);
+    assert.deepEqual(snapshot(db), before, 'rows, sequence, triggers and indexes are the same');
+    assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
+    assert.deepEqual(db.prepare('PRAGMA integrity_check').all().map(row => ({ ...row })), [{ integrity_check: 'ok' }]);
+    db.exec(`UPDATE bots SET engine = 'local' WHERE id = 'pixel'`);
+    assert.throws(() => db.exec(`UPDATE bots SET engine = 'ollama' WHERE id = 'pixel'`), /CHECK/);
+    assert.throws(() => db.exec(`UPDATE attempts SET engine = 'local'`), /frozen/);
+    assert.throws(() => db.exec(`DELETE FROM usage_ledger`), /kept/);
+    assert.throws(() => db.exec(`INSERT INTO usage_ledger(id, attempt_id, bot_id, provider, model, input_tokens, output_tokens, cost_usd_micros, pricing_version, created_at)
+      SELECT 'u_l', a.id, w.bot_id, 'local', 'qwen2.5:14b', 1, 1, 0, 'v', 'x' FROM attempts a JOIN works w ON w.id = a.work_id WHERE a.engine = 'openai' LIMIT 1`), /belongs to a call/);
+  });
 });
