@@ -1,7 +1,7 @@
 import { z } from 'zod';
-import type { ApiEngineKind } from './protocol.js';
+import { MODEL_ID, type ApiEngineKind } from './protocol.js';
 
-const PROVIDER_VARIABLE = /^(COMPOSIO_|HONCHO_|EZRABOT_(TELEGRAM|SLACK)_|MINO_WEB_SEARCH$|BRAVE_API_KEY$|TAVILY_API_KEY$|OPENAI_API_KEY$|ANTHROPIC_API_KEY$|GEMINI_API_KEY$|MINO_(OPENAI|ANTHROPIC|GEMINI)_BASE_URL$)/i;
+const PROVIDER_VARIABLE = /^(COMPOSIO_|HONCHO_|EZRABOT_(TELEGRAM|SLACK)_|MINO_WEB_SEARCH$|BRAVE_API_KEY$|TAVILY_API_KEY$|OPENAI_API_KEY$|ANTHROPIC_API_KEY$|GEMINI_API_KEY$|MINO_(OPENAI|ANTHROPIC|GEMINI|LOCAL)_BASE_URL$|MINO_LOCAL_(API_KEY|MODEL)$)/i;
 
 export function childEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   return Object.fromEntries(Object.entries(env).filter(([name]) => !PROVIDER_VARIABLE.test(name)));
@@ -42,10 +42,11 @@ export function takeHonchoConfig(env: NodeJS.ProcessEnv): HonchoConfig | null {
   return parsed.data;
 }
 
-export type ApiProviderConfig = { apiKey: string; baseUrl: string };
+/** `apiKey` is empty only for `local`, which may run without one. `model` is the preferred local model. */
+export type ApiProviderConfig = { apiKey: string; baseUrl: string; model?: string };
 export type ApiProviders = Partial<Record<ApiEngineKind, ApiProviderConfig>>;
 
-export const API_PROVIDER_ENV: Record<ApiEngineKind, { key: string; url: string; base: string }> = {
+export const API_PROVIDER_ENV: Record<Exclude<ApiEngineKind, 'local'>, { key: string; url: string; base: string }> = {
   openai: { key: 'OPENAI_API_KEY', url: 'MINO_OPENAI_BASE_URL', base: 'https://api.openai.com/v1' },
   anthropic: { key: 'ANTHROPIC_API_KEY', url: 'MINO_ANTHROPIC_BASE_URL', base: 'https://api.anthropic.com/v1' },
   gemini: { key: 'GEMINI_API_KEY', url: 'MINO_GEMINI_BASE_URL', base: 'https://generativelanguage.googleapis.com/v1beta' },
@@ -71,13 +72,36 @@ function baseUrlOf(raw: string, name: string): string {
   return url.href.replace(/\/+$/, '');
 }
 
+/** The OpenAI-compatible server on this computer: configured by its address, the key and the model are optional. */
+function localConfig(env: NodeJS.ProcessEnv): ApiProviderConfig | null {
+  const url = env.MINO_LOCAL_BASE_URL?.trim();
+  const key = env.MINO_LOCAL_API_KEY?.trim();
+  const model = env.MINO_LOCAL_MODEL?.trim();
+  delete env.MINO_LOCAL_BASE_URL;
+  delete env.MINO_LOCAL_API_KEY;
+  delete env.MINO_LOCAL_MODEL;
+  if (!url) {
+    if (key || model) throw new ApiProviderConfigError('MINO_LOCAL_API_KEY et MINO_LOCAL_MODEL exigent MINO_LOCAL_BASE_URL.');
+    return null;
+  }
+  const baseUrl = baseUrlOf(url, 'MINO_LOCAL_BASE_URL');
+  if (!LOOPBACK.has(new URL(baseUrl).hostname)) {
+    throw new ApiProviderConfigError('MINO_LOCAL_BASE_URL doit viser cet ordinateur : 127.0.0.1, localhost ou [::1], par exemple http://127.0.0.1:11434/v1.');
+  }
+  if (key && !ApiKeySchema.safeParse(key).success) throw new ApiProviderConfigError('MINO_LOCAL_API_KEY contient des caractères invalides.');
+  if (model && !MODEL_ID.test(model)) throw new ApiProviderConfigError('MINO_LOCAL_MODEL n’est pas un identifiant de modèle valide, par exemple qwen2.5:14b.');
+  return { apiKey: key ?? '', baseUrl, ...(model ? { model } : {}) };
+}
+
 /**
  * Reads the key and optional base URL of each direct API provider, then removes them from the environment,
- * so no engine, MCP server, container or browser ever inherits them. A provider without a key is not configured.
+ * so no engine, MCP server, container or browser ever inherits them. A cloud provider without a key is not configured;
+ * the local one is configured by its address alone.
  */
 export function takeApiProviderConfig(env: NodeJS.ProcessEnv): ApiProviders {
-  const providers: ApiProviders = {};
-  for (const [kind, names] of Object.entries(API_PROVIDER_ENV) as [ApiEngineKind, (typeof API_PROVIDER_ENV)[ApiEngineKind]][]) {
+  const local = localConfig(env);
+  const providers: ApiProviders = local ? { local } : {};
+  for (const [kind, names] of Object.entries(API_PROVIDER_ENV) as [keyof typeof API_PROVIDER_ENV, (typeof API_PROVIDER_ENV)[keyof typeof API_PROVIDER_ENV]][]) {
     const key = env[names.key]?.trim();
     const url = env[names.url]?.trim();
     delete env[names.key];

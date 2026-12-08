@@ -13,9 +13,10 @@ export const LANES = ['chat', 'doc'] as const;
 export type Lane = (typeof LANES)[number];
 
 /** Who answers a chat turn: a local CLI signed in by the person, or a provider's HTTP API with a server key. */
-export const ENGINE_KINDS = ['codex', 'claude', 'openai', 'anthropic', 'gemini'] as const;
+export const ENGINE_KINDS = ['codex', 'claude', 'openai', 'anthropic', 'gemini', 'local'] as const;
 export type EngineKind = (typeof ENGINE_KINDS)[number];
-export const API_ENGINE_KINDS = ['openai', 'anthropic', 'gemini'] as const;
+/** `local` is an OpenAI-compatible server on this computer (Ollama, vLLM): no key required, no price. */
+export const API_ENGINE_KINDS = ['openai', 'anthropic', 'gemini', 'local'] as const;
 export type ApiEngineKind = (typeof API_ENGINE_KINDS)[number];
 
 export const TASK_PLANS = ['solo', 'relay'] as const;
@@ -34,6 +35,8 @@ export const STANDARD_SPEED = 'standard';
 
 const id = z.string().regex(/^[A-Za-z0-9_-]{1,80}$/);
 const token = z.string().regex(/^[A-Za-z0-9._-]{1,80}$/);
+/** A model id as providers write it, `qwen2.5:14b` or `meta-llama/Llama-3.3-70B`: no space, no control character, no `..`. */
+export const MODEL_ID = /^(?!.*\.\.)[A-Za-z0-9][A-Za-z0-9._:/-]{0,119}$/;
 const requestId = z.string().regex(/^[A-Za-z0-9_-]{8,80}$/);
 const color = z.string().regex(/^#[0-9a-f]{6}$/);
 const text = (max: number) => z.string().trim().min(1).max(max);
@@ -329,7 +332,7 @@ export const CommandSchema = z.discriminatedUnion('type', [
     type: z.literal('bot.configure'),
     requestId,
     botId: id,
-    model: token.nullable(),
+    model: z.string().regex(MODEL_ID).nullable(),
     effort: token.nullable(),
     speed: token,
     /** Absent: the character keeps its engine. Null: the server default. A pinned engine is never replaced by another. */

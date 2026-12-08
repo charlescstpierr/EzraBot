@@ -35,6 +35,7 @@ export const ENGINE_LABELS: Record<EngineKind, string> = {
   openai: "OpenAI",
   anthropic: "Anthropic",
   gemini: "Gemini",
+  local: "Local (Ollama / vLLM)",
 };
 const DECISIONS: Record<AuditDecision, string> = {
   approved_rule: "Approuvée par règle",
@@ -86,6 +87,8 @@ const dollars = (micros: number) => usd.format(micros / 1_000_000);
 /** A sum of zero next to unpriced calls is not a cost: it reads « Coût inconnu », never 0,00 $. */
 const knownCost = (micros: number, unknown: number) =>
   micros > 0 || unknown === 0 ? dollars(micros) : "Coût inconnu";
+/** A local model is free to call: its requests cost zero, even those without a token count. */
+const LOCAL_COST = "Local (0,00 $)";
 const plural = (n: number, one: string, many: string) =>
   `${number.format(n)} ${n > 1 ? many : one}`;
 
@@ -730,7 +733,7 @@ function Spend({ usage }: { usage: DiagnosticsSnapshot["usageToday"] }) {
     0,
   );
   const unknown = usage.providers.reduce(
-    (sum, p) => sum + p.unknownCostCount,
+    (sum, p) => sum + (p.provider === "local" ? 0 : p.unknownCostCount),
     0,
   );
   return (
@@ -774,12 +777,16 @@ function Spend({ usage }: { usage: DiagnosticsSnapshot["usageToday"] }) {
                   <div>
                     <dt>Coût connu</dt>
                     <dd>
-                      {knownCost(p.knownCostUsdMicros, p.unknownCostCount)}
+                      {p.provider === "local"
+                        ? LOCAL_COST
+                        : knownCost(p.knownCostUsdMicros, p.unknownCostCount)}
                     </dd>
                   </div>
                 </dl>
                 <p className="ez-gov-costs">
-                  <UnknownCost count={p.unknownCostCount} />
+                  {p.provider !== "local" && (
+                    <UnknownCost count={p.unknownCostCount} />
+                  )}
                   {p.unknownUsageCount > 0 && (
                     <span className="badge">
                       {plural(p.unknownUsageCount, "requête", "requêtes")} sans

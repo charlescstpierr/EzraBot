@@ -109,6 +109,7 @@ export function chatCapability(engine: EngineKind): string {
 }
 
 const API_BUDGET = { callsPerDay: 200 } as const;
+const LOCAL_COST = { currency: 'USD', micros: 0 } as const;
 
 /**
  * Declares the chat capability of each configured API provider, on a budget named after it. The reservation has no price:
@@ -117,13 +118,16 @@ const API_BUDGET = { callsPerDay: 200 } as const;
  */
 export function withApiCapabilities(policy: AdmissionPolicy, providers: readonly ApiEngineKind[]): AdmissionPolicy {
   if (!providers.length) return policy;
+  const budgets = { ...Object.fromEntries(providers.map(provider => [provider, API_BUDGET])), ...policy.budgets };
   return {
-    budgets: { ...Object.fromEntries(providers.map(provider => [provider, API_BUDGET])), ...policy.budgets },
+    // A local call costs zero, a known price: its budget gets the zero spend ceiling that a priced capability needs.
+    budgets: providers.includes('local') ? { ...budgets, local: { ...API_BUDGET, ...budgets.local, spendPerDay: LOCAL_COST } } : budgets,
     capabilities: {
       ...policy.capabilities,
       ...Object.fromEntries(providers.map(provider => [chatCapability(provider), {
         budget: provider,
-        cost: { kind: 'unavailable' as const, reason: 'Le prix dépend des jetons de la réponse : il est inscrit après coup dans le registre d’usage.' },
+        cost: provider === 'local' ? { kind: 'known' as const, ...LOCAL_COST }
+          : { kind: 'unavailable' as const, reason: 'Le prix dépend des jetons de la réponse : il est inscrit après coup dans le registre d’usage.' },
       }])),
     },
   };
