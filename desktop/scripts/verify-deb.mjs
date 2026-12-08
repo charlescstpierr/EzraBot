@@ -32,6 +32,7 @@ for (const path of [
   './opt/ezrabot/ezrabot', './opt/ezrabot/chrome-sandbox', './opt/ezrabot/resources/app/dist/src/main.js',
   './opt/ezrabot/resources/app/dist/src/preload.js', './opt/ezrabot/resources/app/dist/src/server-guard.js',
   './opt/ezrabot/resources/server/dist/src/main.js', './opt/ezrabot/resources/server/dist/web/react-app.js',
+  './opt/ezrabot/resources/server/dist/web/react-app.css',
   './opt/ezrabot/resources/server/web/react.html', './opt/ezrabot/resources/server/assets/mascots.json',
   './opt/ezrabot/resources/server/node_modules/zod/package.json', './usr/share/applications/ezrabot.desktop',
   './usr/share/icons/hicolor/256x256/apps/ezrabot.png', './usr/share/icons/hicolor/scalable/apps/ezrabot.svg',
