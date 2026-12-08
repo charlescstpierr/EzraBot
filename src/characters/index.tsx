@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import { Plus, Check, Trash2, RefreshCw } from "lucide-react";
 import catalogue from "../../server/assets/mascots.json";
 import {
@@ -21,14 +21,6 @@ import { Mascot } from "../Mascot";
 import { ToolGrants } from "../tools";
 import { HonchoMemory } from "../memory";
 import { ENGINE_LABELS, useDiagnostics } from "../governance";
-import {
-  isPlainBehavior,
-  isPurgedEntry,
-  listPendingCreates,
-  removePendingCreate,
-  writePendingCreate,
-  type PendingCreate,
-} from "./pending-create";
 import { CHARACTER_TEMPLATES, type CharacterTemplate } from "./templates";
 import "./style.css";
 const deletionLabels: Record<string, string> = {
@@ -248,104 +240,15 @@ const BLANK = {
   contextSize: DEFAULT_CONTEXT_SIZE,
 };
 export function CharacterCreate({ port }: { port: Port }) {
-  const spaceId = port.view.spaceId;
-  const [initialEntries] = useState<PendingCreate[]>(() => {
-    const alive = new Set(port.view.bots.map((b) => b.id));
-    const kept: PendingCreate[] = [];
-    for (const entry of listPendingCreates(spaceId)) {
-      if (
-        (entry.created && !alive.has(entry.created.botId)) ||
-        isPurgedEntry(entry, port.view.purged.botIds)
-      )
-        removePendingCreate(spaceId, entry.create.requestId);
-      else kept.push(entry);
-    }
-    return kept;
-  });
-  const first = initialEntries[0] ?? null;
-  const [templateId, setTemplateId] = useState<string | null>(
-      first?.templateId ?? null,
-    ),
-    [name, setName] = useState(first?.create.name ?? BLANK.name),
-    [title, setTitle] = useState(first?.create.title ?? BLANK.title),
-    [shape, setShape] = useState(first?.create.shape ?? BLANK.shape),
-    [color, setColor] = useState(first?.create.color ?? BLANK.color),
-    [instructions, setInstructions] = useState(
-      first?.behavior.instructions ?? BLANK.instructions,
-    ),
-    [replyStyle, setReplyStyle] = useState<ReplyStyle>(
-      first?.behavior.replyStyle ?? BLANK.replyStyle,
-    ),
-    [contextSize, setContextSize] = useState<ContextSize>(
-      first?.behavior.contextSize ?? BLANK.contextSize,
-    );
-  /** Persisted per space and per requestId until creation and behavior save both finish. */
-  const [pendingEntries, setPendingEntries] =
-      useState<PendingCreate[]>(initialEntries),
-    [busy, setBusy] = useState(false),
-    [formError, setFormError] = useState(""),
-    [entryErrors, setEntryErrors] = useState<Record<string, string>>({}),
-    [refusedUpdates, setRefusedUpdates] = useState<Record<string, boolean>>({});
-  const lock = useRef(false);
-  useEffect(() => {
-    const alive = new Set(port.view.bots.map((b) => b.id));
-    const dead = pendingEntries.filter(
-      (entry) =>
-        (entry.created && !alive.has(entry.created.botId)) ||
-        isPurgedEntry(entry, port.view.purged.botIds),
-    );
-    if (!dead.length) return;
-    for (const entry of dead)
-      removePendingCreate(spaceId, entry.create.requestId);
-    const deadIds = new Set(dead.map((entry) => entry.create.requestId));
-    setPendingEntries((prev) =>
-      prev.filter((entry) => !deadIds.has(entry.create.requestId)),
-    );
-    setEntryErrors((prev) => {
-      const copy = { ...prev };
-      for (const id of deadIds) delete copy[id];
-      return copy;
-    });
-    setRefusedUpdates((prev) => {
-      const copy = { ...prev };
-      for (const id of deadIds) delete copy[id];
-      return copy;
-    });
-    if (pendingEntries.length === dead.length) {
-      setFormError("");
-      pick(null);
-    }
-  }, [spaceId, port.view.bots, port.view.purged.botIds, pendingEntries]);
-  function upsertPending(entry: PendingCreate) {
-    writePendingCreate(spaceId, entry);
-    setPendingEntries((prev) => {
-      const index = prev.findIndex(
-        (item) => item.create.requestId === entry.create.requestId,
-      );
-      if (index === -1) return [...prev, entry];
-      const copy = [...prev];
-      copy[index] = entry;
-      return copy;
-    });
-  }
-  function dropPending(requestId: string) {
-    removePendingCreate(spaceId, requestId);
-    setPendingEntries((prev) =>
-      prev.filter((item) => item.create.requestId !== requestId),
-    );
-    setEntryErrors((prev) => {
-      if (!(requestId in prev)) return prev;
-      const copy = { ...prev };
-      delete copy[requestId];
-      return copy;
-    });
-    setRefusedUpdates((prev) => {
-      if (!prev[requestId]) return prev;
-      const copy = { ...prev };
-      delete copy[requestId];
-      return copy;
-    });
-  }
+  const [templateId, setTemplateId] = useState<string | null>(null),
+    [name, setName] = useState(BLANK.name),
+    [title, setTitle] = useState(BLANK.title),
+    [shape, setShape] = useState(BLANK.shape),
+    [color, setColor] = useState(BLANK.color),
+    [instructions, setInstructions] = useState(BLANK.instructions),
+    [replyStyle, setReplyStyle] = useState<ReplyStyle>(BLANK.replyStyle),
+    [contextSize, setContextSize] = useState<ContextSize>(BLANK.contextSize);
+  const action = useAction(port);
   function pick(template: CharacterTemplate | null) {
     const source = template ?? BLANK;
     setTemplateId(template?.id ?? null);
@@ -357,119 +260,30 @@ export function CharacterCreate({ port }: { port: Port }) {
     setReplyStyle(source.replyStyle);
     setContextSize(source.contextSize);
   }
-  async function sendBehavior(entry: PendingCreate, freshRequestId: boolean) {
-    const created = entry.created;
-    if (!created) return;
-    const nextEntry = freshRequestId
-      ? { ...entry, updateRequestId: uid() }
-      : entry;
-    upsertPending(nextEntry);
-    const command: CommandOf<"bot.update"> = {
-      type: "bot.update",
-      requestId: nextEntry.updateRequestId,
-      botId: created.botId,
-      instructions: nextEntry.behavior.instructions,
-      replyStyle: nextEntry.behavior.replyStyle,
-      contextSize: nextEntry.behavior.contextSize,
-    };
-    const result = await port.run.app(command);
-    if (result.kind === "accepted") {
-      dropPending(nextEntry.create.requestId);
-      port.go({ page: "characters", botId: created.botId });
-      return;
-    }
-    setEntryErrors((prev) => ({
-      ...prev,
-      [nextEntry.create.requestId]: result.message,
-    }));
-    setRefusedUpdates((prev) => ({
-      ...prev,
-      [nextEntry.create.requestId]: result.kind !== "unknown",
-    }));
-  }
-  async function runCreate(entry: PendingCreate) {
-    if (lock.current) return;
-    lock.current = true;
-    setBusy(true);
-    setFormError("");
-    setEntryErrors((prev) => {
-      if (!(entry.create.requestId in prev)) return prev;
-      const copy = { ...prev };
-      delete copy[entry.create.requestId];
-      return copy;
-    });
-    try {
-      if (entry.created) {
-        await sendBehavior(
-          entry,
-          Boolean(refusedUpdates[entry.create.requestId]),
-        );
-        return;
-      }
-      upsertPending(entry);
-      const result = await port.run.app(entry.create);
-      if (result.kind === "accepted") {
-        if (result.result.kind !== "bot") {
-          dropPending(entry.create.requestId);
-          return;
-        }
-        const botId = result.result.botId;
-        if (isPlainBehavior(entry.behavior)) {
-          dropPending(entry.create.requestId);
-          port.go({ page: "characters", botId });
-          return;
-        }
-        const withBot: PendingCreate = {
-          ...entry,
-          created: { botId, name: entry.create.name },
-        };
-        upsertPending(withBot);
-        await sendBehavior(withBot, false);
-        return;
-      }
-      if (result.kind === "unknown") {
-        setEntryErrors((prev) => ({
-          ...prev,
-          [entry.create.requestId]: result.message,
-        }));
-      } else {
-        dropPending(entry.create.requestId);
-        setFormError(result.message);
-      }
-    } finally {
-      lock.current = false;
-      setBusy(false);
-    }
-  }
-  const hasPending = pendingEntries.length > 0;
   return (
     <div className="ez-character">
       <h2>Un nouveau compagnon.</h2>
       <form
         onSubmit={(e) => {
           e.preventDefault();
-          const entry: PendingCreate = {
-            create: {
-              type: "bot.create",
-              requestId: uid(),
-              name,
-              title,
-              shape,
-              color,
-            },
-            behavior: { instructions, replyStyle, contextSize },
-            templateId,
-            created: null,
-            updateRequestId: uid(),
-            knownBotIds: [
-              ...port.view.bots.map((b) => b.id),
-              ...port.view.purged.botIds,
-            ],
+          const command: CommandOf<"bot.create"> = {
+            type: "bot.create",
+            requestId: uid(),
+            name,
+            title,
+            shape,
+            color,
+            ...(instructions.trim() ? { instructions } : {}),
+            ...(replyStyle !== DEFAULT_REPLY_STYLE ? { replyStyle } : {}),
+            ...(contextSize !== DEFAULT_CONTEXT_SIZE ? { contextSize } : {}),
           };
-          void runCreate(entry);
+          void action.perform(command, (r) => {
+            if (r.result.kind === "bot")
+              port.go({ page: "characters", botId: r.result.botId });
+          });
         }}
       >
-        <fieldset disabled={busy || hasPending}>
+        <fieldset disabled={action.disabled}>
           <div
             className="ez-character-templates"
             role="group"
@@ -534,78 +348,7 @@ export function CharacterCreate({ port }: { port: Port }) {
           </button>
         </fieldset>
       </form>
-      {!hasPending && formError && (
-        <p className="notice" role="alert">
-          {formError}
-        </p>
-      )}
-      {!busy &&
-        pendingEntries.map((entry) => {
-          const entryError = entryErrors[entry.create.requestId] ?? "";
-          return entry.created ? (
-            <div key={entry.create.requestId} className="notice" role="alert">
-              <strong>
-                {entry.created.name} est créé, mais ses consignes ne sont pas
-                encore enregistrées.
-              </strong>
-              {entryError && <p>{entryError}</p>}
-              <div className="actions">
-                <button
-                  className="outline"
-                  disabled={busy}
-                  onClick={() => void runCreate(entry)}
-                >
-                  {refusedUpdates[entry.create.requestId]
-                    ? "Réessayer d’enregistrer les consignes"
-                    : "Réessayer la même action"}
-                  <RefreshCw size={15} />
-                </button>
-                <button
-                  className="outline"
-                  disabled={busy}
-                  onClick={() => {
-                    const target = entry.created!.botId;
-                    dropPending(entry.create.requestId);
-                    port.go({ page: "characters", botId: target });
-                  }}
-                >
-                  Ouvrir le personnage
-                </button>
-              </div>
-            </div>
-          ) : (
-            <div key={entry.create.requestId} className="notice" role="alert">
-              <strong>
-                Création de {entry.create.name} en attente de confirmation.
-              </strong>
-              {entryError ? (
-                <p>{entryError}</p>
-              ) : (
-                <p>
-                  La réponse précédente a été interrompue. Réessayez avec le
-                  même identifiant pour éviter un doublon.
-                </p>
-              )}
-              <div className="actions">
-                <button
-                  className="outline"
-                  disabled={busy}
-                  onClick={() => void runCreate(entry)}
-                >
-                  Réessayer la même action
-                  <RefreshCw size={15} />
-                </button>
-                <button
-                  className="outline"
-                  disabled={busy}
-                  onClick={() => dropPending(entry.create.requestId)}
-                >
-                  Abandonner cette reprise
-                </button>
-              </div>
-            </div>
-          );
-        })}
+      {action.feedback}
     </div>
   );
 }

@@ -229,14 +229,6 @@ test("chaque modèle de personnage passe la validation des commandes", () => {
         title: template.title,
         shape: template.shape,
         color: template.color,
-      }).success,
-      template.id,
-    ).toBe(true);
-    expect(
-      CommandSchema.safeParse({
-        type: "bot.update",
-        requestId: "request-update",
-        botId: "bot",
         instructions: template.instructions,
         replyStyle: template.replyStyle,
         contextSize: template.contextSize,

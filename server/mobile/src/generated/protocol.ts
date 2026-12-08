@@ -307,6 +307,9 @@ export const CommandSchema = z.discriminatedUnion('type', [
     title: z.string().trim().max(60),
     shape: id,
     color,
+    instructions: z.string().trim().max(LIMITS.botInstructionsChars).optional(),
+    replyStyle: z.enum(REPLY_STYLES).optional(),
+    contextSize: z.enum(CONTEXT_SIZES).optional(),
   }),
   z.strictObject({
     type: z.literal('bot.update'),

@@ -61,7 +61,6 @@ import { sourceChoice } from "./documents/source";
 import { MissionProposal, MissionList, MissionPanel } from "./missions";
 import { ProjectsPage } from "./projects";
 import { CharacterPanel, CharacterCreate } from "./characters";
-import { purgePendingCreates } from "./characters/pending-create";
 import { ToolCards, ToolConnections } from "./tools";
 import { MemoryTrace } from "./memory";
 import { ResultsPage } from "./results";
@@ -323,7 +322,6 @@ function App() {
     drafts.purge(view.spaceId, scopes);
     outbox?.purge(view.purged.botIds);
     book?.purge(view.purged.botIds);
-    purgePendingCreates(view.spaceId, view.purged.botIds);
     if (scopes.length) {
       forgetSearch();
       for (const id of view.purged.botIds) {
