@@ -352,3 +352,112 @@ test("supprimer le personnage filtré dans À votre tour revient à tous les per
     page.getByRole("combobox", { name: "Personnage", exact: true }),
   ).toHaveValue("");
 });
+
+test("une création dans un autre onglet n’efface pas la reprise en attente", async ({
+  page,
+  context,
+}) => {
+  const sent = commands(page);
+  let lost = false;
+  await page.route("**/api/commands", async (route) => {
+    if (route.request().postDataJSON().type !== "bot.create" || lost)
+      return route.continue();
+    lost = true;
+    await route.fetch();
+    await route.abort();
+  });
+
+  const other = await context.newPage();
+  await Promise.all([page.goto("/"), other.goto("/")]);
+  await Promise.all([openNewCharacter(page), openNewCharacter(other)]);
+
+  const nameA = "Clarté Onglet A";
+  const nameB = "Compagnon Onglet B";
+  await page.getByRole("button", { name: /Clarté/ }).click();
+  await page.getByLabel("Son petit nom", { exact: true }).fill(nameA);
+  await page
+    .getByRole("button", { name: "Créer le personnage", exact: true })
+    .click();
+  await expect(page.getByRole("alert")).toContainText(
+    `Création de ${nameA} en attente de confirmation.`,
+  );
+
+  await other.getByLabel("Son petit nom", { exact: true }).fill(nameB);
+  await other
+    .getByRole("button", { name: "Créer le personnage", exact: true })
+    .click();
+  await expect(
+    other.getByRole("button", { name: "Ouvrir son fil", exact: true }),
+  ).toBeVisible();
+  await other.close();
+
+  await page.reload();
+  await openNewCharacter(page);
+  const recovery = page.getByRole("alert").filter({ hasText: nameA });
+  await expect(recovery).toContainText(
+    `Création de ${nameA} en attente de confirmation.`,
+  );
+  await recovery
+    .getByRole("button", { name: "Réessayer la même action" })
+    .click();
+  await expect(
+    page.getByRole("button", { name: "Ouvrir son fil", exact: true }),
+  ).toBeVisible();
+
+  const createsA = sent.filter((command) => command.type === "bot.create");
+  expect(createsA).toHaveLength(2);
+  expect(createsA[1].requestId).toBe(createsA[0].requestId);
+  await expect(
+    page
+      .locator(".character-tabs")
+      .getByRole("button", { name: nameA, exact: true }),
+  ).toHaveCount(1);
+
+  await deleteCharacter(page, nameA);
+  await deleteCharacter(page, nameB);
+});
+
+test("supprimer un personnage purge sa reprise et ses consignes locales même formulaire ouvert", async ({
+  page,
+  context,
+}) => {
+  let lost = false;
+  await page.route("**/api/commands", async (route) => {
+    if (route.request().postDataJSON().type !== "bot.update" || lost)
+      return route.continue();
+    lost = true;
+    await route.abort();
+  });
+  await page.goto("/");
+  await openNewCharacter(page);
+  await page.getByRole("button", { name: /Point fixe/ }).click();
+  const name = "Point fixe Purge";
+  const secretNote = "Consigne synthétique à purger immédiatement";
+  await page.getByLabel("Son petit nom", { exact: true }).fill(name);
+  await page
+    .getByRole("textbox", { name: /^Consignes personnelles/ })
+    .fill(secretNote);
+  await page
+    .getByRole("button", { name: "Créer le personnage", exact: true })
+    .click();
+
+  await expect(page.getByRole("alert")).toContainText(
+    `${name} est créé, mais ses consignes ne sont pas encore enregistrées.`,
+  );
+
+  const other = await context.newPage();
+  await other.goto("/");
+  await deleteCharacter(other, name);
+  await other.close();
+
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  expect(
+    await page.evaluate(
+      (needle) =>
+        Object.values(localStorage).some(
+          (value) => typeof value === "string" && value.includes(needle),
+        ),
+      secretNote,
+    ),
+  ).toBe(false);
+});

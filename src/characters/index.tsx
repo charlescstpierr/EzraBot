@@ -1,8 +1,7 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Plus, Check, Trash2, RefreshCw } from "lucide-react";
 import catalogue from "../../server/assets/mascots.json";
 import {
-  CommandSchema,
   CONTEXT_SIZES,
   DEFAULT_CONTEXT_SIZE,
   DEFAULT_REPLY_STYLE,
@@ -22,7 +21,13 @@ import { Mascot } from "../Mascot";
 import { ToolGrants } from "../tools";
 import { HonchoMemory } from "../memory";
 import { ENGINE_LABELS, useDiagnostics } from "../governance";
-import { storageRead, storageWrite } from "../chat/pending";
+import {
+  isPlainBehavior,
+  listPendingCreates,
+  removePendingCreate,
+  writePendingCreate,
+  type PendingCreate,
+} from "./pending-create";
 import { CHARACTER_TEMPLATES, type CharacterTemplate } from "./templates";
 import "./style.css";
 const deletionLabels: Record<string, string> = {
@@ -241,108 +246,80 @@ const BLANK = {
   replyStyle: DEFAULT_REPLY_STYLE,
   contextSize: DEFAULT_CONTEXT_SIZE,
 };
-type PendingCreate = {
-  create: CommandOf<"bot.create">;
-  behavior: {
-    instructions: string;
-    replyStyle: ReplyStyle;
-    contextSize: ContextSize;
-  };
-  templateId: string | null;
-  created: { botId: string; name: string } | null;
-  updateRequestId: string;
-};
-const isPlainBehavior = (b: PendingCreate["behavior"]) =>
-  !b.instructions.trim() &&
-  b.replyStyle === DEFAULT_REPLY_STYLE &&
-  b.contextSize === DEFAULT_CONTEXT_SIZE;
-function readPendingCreate(key: string): PendingCreate | null {
-  const raw = storageRead(key);
-  if (!raw) return null;
-  try {
-    const data = JSON.parse(raw) as Record<string, unknown>;
-    const parsedCreate = CommandSchema.safeParse(data.create);
-    if (!parsedCreate.success || parsedCreate.data.type !== "bot.create") {
-      storageWrite(key, null);
-      return null;
-    }
-    const behavior = data.behavior as Record<string, unknown> | undefined;
-    const replyStyle = REPLY_STYLES.find((s) => s === behavior?.replyStyle);
-    const contextSize = CONTEXT_SIZES.find((s) => s === behavior?.contextSize);
-    if (
-      !behavior ||
-      typeof behavior.instructions !== "string" ||
-      !replyStyle ||
-      !contextSize ||
-      typeof data.updateRequestId !== "string" ||
-      data.updateRequestId.length < 8
-    ) {
-      storageWrite(key, null);
-      return null;
-    }
-    let created: PendingCreate["created"] = null;
-    if (data.created !== null && data.created !== undefined) {
-      const c = data.created as Record<string, unknown>;
-      if (typeof c.botId !== "string" || typeof c.name !== "string") {
-        storageWrite(key, null);
-        return null;
-      }
-      created = { botId: c.botId, name: c.name };
-    }
-    return {
-      create: parsedCreate.data,
-      behavior: {
-        instructions: behavior.instructions,
-        replyStyle,
-        contextSize,
-      },
-      templateId: typeof data.templateId === "string" ? data.templateId : null,
-      created,
-      updateRequestId: data.updateRequestId,
-    };
-  } catch {
-    storageWrite(key, null);
-    return null;
-  }
-}
 export function CharacterCreate({ port }: { port: Port }) {
-  const pendingKey = `mimobot:${port.view.spaceId}:character-create`;
-  const [initial] = useState<PendingCreate | null>(() => {
-    const saved = readPendingCreate(pendingKey);
-    if (
-      saved?.created &&
-      !port.view.bots.some((b) => b.id === saved.created!.botId)
-    ) {
-      storageWrite(pendingKey, null);
-      return null;
+  const spaceId = port.view.spaceId;
+  const [initialEntries] = useState<PendingCreate[]>(() => {
+    const alive = new Set(port.view.bots.map((b) => b.id));
+    const kept: PendingCreate[] = [];
+    for (const entry of listPendingCreates(spaceId)) {
+      if (entry.created && !alive.has(entry.created.botId))
+        removePendingCreate(spaceId, entry.create.requestId);
+      else kept.push(entry);
     }
-    return saved;
+    return kept;
   });
+  const first = initialEntries[0] ?? null;
   const [templateId, setTemplateId] = useState<string | null>(
-      initial?.templateId ?? null,
+      first?.templateId ?? null,
     ),
-    [name, setName] = useState(initial?.create.name ?? BLANK.name),
-    [title, setTitle] = useState(initial?.create.title ?? BLANK.title),
-    [shape, setShape] = useState(initial?.create.shape ?? BLANK.shape),
-    [color, setColor] = useState(initial?.create.color ?? BLANK.color),
+    [name, setName] = useState(first?.create.name ?? BLANK.name),
+    [title, setTitle] = useState(first?.create.title ?? BLANK.title),
+    [shape, setShape] = useState(first?.create.shape ?? BLANK.shape),
+    [color, setColor] = useState(first?.create.color ?? BLANK.color),
     [instructions, setInstructions] = useState(
-      initial?.behavior.instructions ?? BLANK.instructions,
+      first?.behavior.instructions ?? BLANK.instructions,
     ),
     [replyStyle, setReplyStyle] = useState<ReplyStyle>(
-      initial?.behavior.replyStyle ?? BLANK.replyStyle,
+      first?.behavior.replyStyle ?? BLANK.replyStyle,
     ),
     [contextSize, setContextSize] = useState<ContextSize>(
-      initial?.behavior.contextSize ?? BLANK.contextSize,
+      first?.behavior.contextSize ?? BLANK.contextSize,
     );
-  /** Persisted per space until creation and behavior save both finish, so a reload never duplicates the character. */
-  const [pending, setPending] = useState<PendingCreate | null>(initial),
+  /** Persisted per space and per requestId until creation and behavior save both finish. */
+  const [pendingEntries, setPendingEntries] =
+      useState<PendingCreate[]>(initialEntries),
     [busy, setBusy] = useState(false),
     [error, setError] = useState(""),
-    [updateRefused, setUpdateRefused] = useState(false);
+    [refusedUpdates, setRefusedUpdates] = useState<Record<string, boolean>>({});
   const lock = useRef(false);
-  function persist(next: PendingCreate | null) {
-    setPending(next);
-    storageWrite(pendingKey, next ? JSON.stringify(next) : null);
+  useEffect(() => {
+    const alive = new Set(port.view.bots.map((b) => b.id));
+    const dead = pendingEntries.filter(
+      (entry) => entry.created && !alive.has(entry.created.botId),
+    );
+    if (!dead.length) return;
+    for (const entry of dead)
+      removePendingCreate(spaceId, entry.create.requestId);
+    const deadIds = new Set(dead.map((entry) => entry.create.requestId));
+    setPendingEntries((prev) =>
+      prev.filter((entry) => !deadIds.has(entry.create.requestId)),
+    );
+    setError("");
+    pick(null);
+  }, [spaceId, port.view.bots, pendingEntries]);
+  function upsertPending(entry: PendingCreate) {
+    writePendingCreate(spaceId, entry);
+    setPendingEntries((prev) => {
+      const index = prev.findIndex(
+        (item) => item.create.requestId === entry.create.requestId,
+      );
+      if (index === -1) return [...prev, entry];
+      const copy = [...prev];
+      copy[index] = entry;
+      return copy;
+    });
+  }
+  function dropPending(requestId: string) {
+    removePendingCreate(spaceId, requestId);
+    setPendingEntries((prev) =>
+      prev.filter((item) => item.create.requestId !== requestId),
+    );
+    setRefusedUpdates((prev) => {
+      if (!prev[requestId]) return prev;
+      const copy = { ...prev };
+      delete copy[requestId];
+      return copy;
+    });
   }
   function pick(template: CharacterTemplate | null) {
     const source = template ?? BLANK;
@@ -361,7 +338,7 @@ export function CharacterCreate({ port }: { port: Port }) {
     const nextEntry = freshRequestId
       ? { ...entry, updateRequestId: uid() }
       : entry;
-    persist(nextEntry);
+    upsertPending(nextEntry);
     const command: CommandOf<"bot.update"> = {
       type: "bot.update",
       requestId: nextEntry.updateRequestId,
@@ -372,13 +349,15 @@ export function CharacterCreate({ port }: { port: Port }) {
     };
     const result = await port.run.app(command);
     if (result.kind === "accepted") {
-      persist(null);
-      setUpdateRefused(false);
+      dropPending(nextEntry.create.requestId);
       port.go({ page: "characters", botId: created.botId });
       return;
     }
     setError(result.message);
-    setUpdateRefused(result.kind !== "unknown");
+    setRefusedUpdates((prev) => ({
+      ...prev,
+      [nextEntry.create.requestId]: result.kind !== "unknown",
+    }));
   }
   async function runCreate(entry: PendingCreate) {
     if (lock.current) return;
@@ -387,19 +366,22 @@ export function CharacterCreate({ port }: { port: Port }) {
     setError("");
     try {
       if (entry.created) {
-        await sendBehavior(entry, updateRefused);
+        await sendBehavior(
+          entry,
+          Boolean(refusedUpdates[entry.create.requestId]),
+        );
         return;
       }
-      persist(entry);
+      upsertPending(entry);
       const result = await port.run.app(entry.create);
       if (result.kind === "accepted") {
         if (result.result.kind !== "bot") {
-          persist(null);
+          dropPending(entry.create.requestId);
           return;
         }
         const botId = result.result.botId;
         if (isPlainBehavior(entry.behavior)) {
-          persist(null);
+          dropPending(entry.create.requestId);
           port.go({ page: "characters", botId });
           return;
         }
@@ -407,24 +389,25 @@ export function CharacterCreate({ port }: { port: Port }) {
           ...entry,
           created: { botId, name: entry.create.name },
         };
-        persist(withBot);
+        upsertPending(withBot);
         await sendBehavior(withBot, false);
         return;
       }
       setError(result.message);
-      if (result.kind !== "unknown") persist(null);
+      if (result.kind !== "unknown") dropPending(entry.create.requestId);
     } finally {
       lock.current = false;
       setBusy(false);
     }
   }
+  const hasPending = pendingEntries.length > 0;
   return (
     <div className="ez-character">
       <h2>Un nouveau compagnon.</h2>
       <form
         onSubmit={(e) => {
           e.preventDefault();
-          const entry: PendingCreate = pending ?? {
+          const entry: PendingCreate = {
             create: {
               type: "bot.create",
               requestId: uid(),
@@ -441,7 +424,7 @@ export function CharacterCreate({ port }: { port: Port }) {
           void runCreate(entry);
         }}
       >
-        <fieldset disabled={busy || pending !== null}>
+        <fieldset disabled={busy || hasPending}>
           <div
             className="ez-character-templates"
             role="group"
@@ -506,79 +489,81 @@ export function CharacterCreate({ port }: { port: Port }) {
           </button>
         </fieldset>
       </form>
-      {!pending && error && (
+      {!hasPending && error && (
         <p className="notice" role="alert">
           {error}
         </p>
       )}
-      {pending && !pending.created && !busy && (
-        <div className="notice" role="alert">
-          <strong>
-            Création de {pending.create.name} en attente de confirmation.
-          </strong>
-          {error ? (
-            <p>{error}</p>
+      {!busy &&
+        pendingEntries.map((entry) =>
+          entry.created ? (
+            <div key={entry.create.requestId} className="notice" role="alert">
+              <strong>
+                {entry.created.name} est créé, mais ses consignes ne sont pas
+                encore enregistrées.
+              </strong>
+              {error && <p>{error}</p>}
+              <div className="actions">
+                <button
+                  className="outline"
+                  disabled={busy}
+                  onClick={() => void runCreate(entry)}
+                >
+                  {refusedUpdates[entry.create.requestId]
+                    ? "Réessayer d’enregistrer les consignes"
+                    : "Réessayer la même action"}
+                  <RefreshCw size={15} />
+                </button>
+                <button
+                  className="outline"
+                  disabled={busy}
+                  onClick={() => {
+                    const target = entry.created!.botId;
+                    dropPending(entry.create.requestId);
+                    setError("");
+                    port.go({ page: "characters", botId: target });
+                  }}
+                >
+                  Ouvrir le personnage
+                </button>
+              </div>
+            </div>
           ) : (
-            <p>
-              La réponse précédente a été interrompue. Réessayez avec le même
-              identifiant pour éviter un doublon.
-            </p>
-          )}
-          <div className="actions">
-            <button
-              className="outline"
-              disabled={busy}
-              onClick={() => void runCreate(pending)}
-            >
-              Réessayer la même action
-              <RefreshCw size={15} />
-            </button>
-            <button
-              className="outline"
-              disabled={busy}
-              onClick={() => {
-                persist(null);
-                setError("");
-              }}
-            >
-              Abandonner cette reprise
-            </button>
-          </div>
-        </div>
-      )}
-      {pending?.created && !busy && (
-        <div className="notice" role="alert">
-          <strong>
-            {pending.created.name} est créé, mais ses consignes ne sont pas
-            encore enregistrées.
-          </strong>
-          {error && <p>{error}</p>}
-          <div className="actions">
-            <button
-              className="outline"
-              disabled={busy}
-              onClick={() => void runCreate(pending)}
-            >
-              {updateRefused
-                ? "Réessayer d’enregistrer les consignes"
-                : "Réessayer la même action"}
-              <RefreshCw size={15} />
-            </button>
-            <button
-              className="outline"
-              disabled={busy}
-              onClick={() => {
-                const target = pending.created!.botId;
-                persist(null);
-                setError("");
-                port.go({ page: "characters", botId: target });
-              }}
-            >
-              Ouvrir le personnage
-            </button>
-          </div>
-        </div>
-      )}
+            <div key={entry.create.requestId} className="notice" role="alert">
+              <strong>
+                Création de {entry.create.name} en attente de confirmation.
+              </strong>
+              {error ? (
+                <p>{error}</p>
+              ) : (
+                <p>
+                  La réponse précédente a été interrompue. Réessayez avec le
+                  même identifiant pour éviter un doublon.
+                </p>
+              )}
+              <div className="actions">
+                <button
+                  className="outline"
+                  disabled={busy}
+                  onClick={() => void runCreate(entry)}
+                >
+                  Réessayer la même action
+                  <RefreshCw size={15} />
+                </button>
+                <button
+                  className="outline"
+                  disabled={busy}
+                  onClick={() => {
+                    dropPending(entry.create.requestId);
+                    setError("");
+                  }}
+                >
+                  Abandonner cette reprise
+                </button>
+              </div>
+            </div>
+          ),
+        )}
     </div>
   );
 }
