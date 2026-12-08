@@ -14,7 +14,7 @@ import { channelReplyKey, type ChannelLedger } from './channel-ledger.js';
 import type { ChannelState, ChannelStatus } from './channel-protocol.js';
 import { createSlackAdapter, type SlackAdapter } from './channel-slack.js';
 import { createTelegramAdapter, runTelegramPollingLoop, type TelegramAdapter } from './channel-telegram.js';
-import { LIMITS, type DispatchOutcome, type StoreView } from './protocol.js';
+import { LIMITS, type CommandResult, type DispatchOutcome, type StoreView } from './protocol.js';
 
 export type { ChannelState, ChannelStatus };
 
@@ -325,6 +325,7 @@ export function createChannelRuntime(options: ChannelRuntimeOptions): ChannelRun
 type ReplyStore = {
   view(): StoreView;
   dispatch(input: unknown): DispatchOutcome;
+  commandResult(requestId: string): CommandResult | null;
   onChange(listener: () => void): () => void;
 };
 
@@ -350,21 +351,29 @@ export function createThreadReplyHandler(options: {
 }): ChannelInboundHandler {
   const timeoutMs = options.replyTimeoutMs ?? 10 * 60_000;
   return async (message, reply, signal) => {
-    const botId = options.botFor?.(message.adapter) ?? options.store.view().activeBotId;
-    if (!botId) return;
-    const label = message.adapter === 'telegram' ? 'Telegram' : 'Slack';
-    const prefix = `[${label}${message.senderName ? ` · ${message.senderName.slice(0, 60)}` : ''}] `;
-    const outcome = options.store.dispatch({
-      type: 'message.send', requestId: channelRequestId(message), botId,
-      text: (prefix + message.text).slice(0, LIMITS.messageChars), attachments: [],
-    });
-    if (!outcome.ok || outcome.result.kind !== 'message') {
-      options.log?.({ event: 'channel-message', kind: message.adapter, ok: outcome.ok });
-      return;
+    // A message already admitted keeps its first work, even if the channel now aims at another character.
+    const requestId = channelRequestId(message);
+    const prior = options.store.commandResult(requestId);
+    let workId: string;
+    if (prior?.kind === 'message') {
+      workId = prior.workId;
+      options.log?.({ event: 'channel-message', kind: message.adapter, ok: true, replayed: true });
+    } else {
+      const botId = options.botFor?.(message.adapter) ?? options.store.view().activeBotId;
+      if (!botId) return;
+      const label = message.adapter === 'telegram' ? 'Telegram' : 'Slack';
+      const prefix = `[${label}${message.senderName ? ` · ${message.senderName.slice(0, 60)}` : ''}] `;
+      const outcome = options.store.dispatch({
+        type: 'message.send', requestId, botId,
+        text: (prefix + message.text).slice(0, LIMITS.messageChars), attachments: [],
+      });
+      if (!outcome.ok || outcome.result.kind !== 'message') {
+        options.log?.({ event: 'channel-message', kind: message.adapter, ok: outcome.ok });
+        return;
+      }
+      options.worker.sync();
+      workId = outcome.result.workId;
     }
-    if (outcome.replayed) options.log?.({ event: 'channel-message', kind: message.adapter, ok: true, replayed: true });
-    else options.worker.sync();
-    const { workId } = outcome.result;
     const text = await waitForReply(options.store, workId, signal, timeoutMs);
     if (text === null) return;
     const sent = await reply(text);

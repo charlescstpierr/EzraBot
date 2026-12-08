@@ -160,6 +160,8 @@ export type Store = {
   /** Decides Mino's check-in when one is due, at most once per call. True when a check-in request was admitted. */
   tickCheckins(): boolean;
   dispatch(input: unknown, context?: DispatchContext): DispatchOutcome;
+  /** The result a command already recorded under this id, or null. A read: it decides nothing. */
+  commandResult(requestId: string): CommandResult | null;
   /**
    * Creates the work an automatic origin asks for. The same occurrence with the same content returns the first work;
    * with another content it is refused. A person's message goes through `dispatch`, which creates its work the same way.
@@ -2998,6 +3000,10 @@ export function openStore(options: StoreOptions): Store {
       return ticked.admitted;
     },
     dispatch,
+    commandResult(requestId) {
+      const prior = receipts.find(requestId);
+      return prior ? CommandResultSchema.parse(JSON.parse(prior.result)) : null;
+    },
     admit,
     receiveEvent: delivery => events.receive(delivery),
     dispatchEvent,

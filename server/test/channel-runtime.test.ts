@@ -605,3 +605,62 @@ test('release-unknown : la réponse bloquée repart une fois, sans nouveau tour,
   store.close();
   await tg.close();
 });
+
+test('release-unknown puis changement de personnage : le doublon renvoie la réponse déjà écrite, sans conflit ni nouveau tour', async () => {
+  let redeliver = false;
+  let served = 0;
+  let attempts = 0;
+  const update = tgUpdate(41, TG_USER, 'réponds-moi');
+  const tg = await fakeTelegram({
+    updates: [update],
+    send: (_call, res) => (attempts++ === 0 ? reply(res, 502, { ok: false, description: 'Bad Gateway' }) : reply(res, 200, { ok: true, result: { message_id: 9200 + attempts } })),
+    getUpdates: (res) => {
+      if (!redeliver) return false;
+      served += 1;
+      reply(res, 200, { ok: true, result: [update] });
+      return true;
+    },
+  });
+  const store = openLocalStore();
+  const [botA, botB] = store.view().bots.map((bot) => bot.id);
+  assert.ok(botA && botB && botA !== botB, 'deux personnages');
+  const engine = echoEngine();
+  let turns = 0;
+  const counted: Engine = { ...engine, run: (input) => { turns += 1; return engine.run(input); } };
+  const worker = createWorker({ store, engines: { chat: counted, doc: counted } });
+  const log: Record<string, unknown>[] = [];
+  const runtime = createChannelRuntime({
+    config: config({ telegram: telegram(tg.url).telegram }),
+    onMessage: createThreadReplyHandler({ store, worker, log: (entry) => log.push(entry), botFor: (kind) => store.channels.settings(kind)?.botId ?? null }),
+    ...FAST, ledger: store.channels,
+  });
+  const message = { adapter: 'telegram' as const, accountId: 'default', updateId: '41' };
+  await runtime.configure('telegram', { botId: botA });
+  await runtime.start();
+  await until(() => runtime.status()[0]?.unknownOutboxCount === 1 && store.channels.seen(message), 'envoi incertain');
+  assert.equal(tg.sends().length, 1);
+
+  runtime.releaseUnknown('telegram');
+  await runtime.configure('telegram', { botId: botB });
+  await runtime.stopChannel('telegram');
+  served = 0;
+  redeliver = true;
+  await runtime.startChannel('telegram');
+  await until(() => served >= 2, 'doublon livré');
+  redeliver = false;
+
+  await until(() => tg.sends().length === 2, 'réponse renvoyée');
+  assert.equal(tg.sends()[1]?.body.text, tg.sends()[0]?.body.text, 'la réponse du personnage A, déjà écrite');
+  await until(() => store.channels.seen(message), 'reçu écrit');
+  await new Promise((r) => setTimeout(r, 100));
+  assert.equal(tg.sends().length, 2, 'une seule nouvelle tentative');
+  assert.equal(turns, 1, 'aucun nouveau tour de modèle');
+  assert.deepEqual(log.filter((entry) => entry.event === 'channel-message' && entry.ok === false), [], 'aucun conflit de commande');
+  const view = store.view();
+  assert.equal(view.messages.filter((m) => m.role === 'user').length, 1);
+  assert.equal(view.messages.filter((m) => m.role === 'assistant').length, 1);
+  await runtime.stop();
+  await worker.close();
+  store.close();
+  await tg.close();
+});
