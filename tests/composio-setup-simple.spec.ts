@@ -1,3 +1,4 @@
+import { spawn, type ChildProcess } from "node:child_process";
 import { mkdirSync } from "node:fs";
 import {
   expect,
@@ -13,6 +14,32 @@ const BASE = "http://127.0.0.1:4389";
 const VALID_KEY = "ak_qa_synthetique_valide_0001";
 const REFUSED_KEY = "ak_qa_synthetique_refusee_0002";
 const EVIDENCE = "test-results/composio-setup-simple";
+
+let server: ChildProcess | null = null;
+test.beforeAll(async () => {
+  server = spawn(process.execPath, ["scripts/test-server.mjs"], {
+    env: { ...process.env, MINO_QA_PORT: "4389", MINO_QA_KEY_SETUP: "1" },
+    stdio: "ignore",
+  });
+  await expect
+    .poll(
+      () =>
+        fetch(`${BASE}/api/view`).then(
+          (r) => r.ok,
+          () => false,
+        ),
+      { timeout: 30_000 },
+    )
+    .toBe(true);
+});
+test.afterAll(async () => {
+  if (!server || server.exitCode !== null || server.signalCode !== null) return;
+  const exited = new Promise((done) => server!.once("exit", done));
+  server.kill("SIGTERM");
+  await Promise.race([exited, new Promise((done) => setTimeout(done, 5_000))]);
+  if (server.exitCode === null && server.signalCode === null)
+    server.kill("SIGKILL");
+});
 
 const connections = (page: Page) =>
   page.getByRole("dialog").getByRole("region", { name: "Services connectés" });
@@ -50,6 +77,8 @@ async function expectNoKeyInPage(page: Page, request: APIRequestContext) {
   }
 }
 async function evidence(page: Page, name: string) {
+  if (process.env.MINO_QA_EVIDENCE !== "1") return;
+  mkdirSync(EVIDENCE, { recursive: true });
   for (const colorScheme of ["light", "dark"] as const) {
     await page.emulateMedia({ colorScheme });
     await page.screenshot({
@@ -66,7 +95,6 @@ test("clé tapée dans la page : refus, activation à chaud, service géré, lec
   request,
 }) => {
   test.setTimeout(60_000);
-  mkdirSync(EVIDENCE, { recursive: true });
   await page.setViewportSize({ width: 1280, height: 900 });
   await context.route("https://connexion-synthetique.invalid/**", (route) =>
     route.fulfill({
