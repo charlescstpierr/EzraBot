@@ -32,12 +32,12 @@ MINO_LOCAL_BASE_URL=http://127.0.0.1:11434/v1 npm start          # Ollama
 MINO_LOCAL_BASE_URL=http://127.0.0.1:8000/v1 MINO_LOCAL_API_KEY=… MINO_LOCAL_MODEL=meta-llama/Llama-3.3-70B npm start   # vLLM
 ```
 
-- `MINO_LOCAL_BASE_URL` est l’adresse du serveur compatible OpenAI. Elle vise cet ordinateur seulement : `127.0.0.1`, `localhost` ou `[::1]`, en http ou https. Une autre machine, un identifiant, un `?` ou un `#` arrêtent le démarrage.
+- `MINO_LOCAL_BASE_URL` est l’adresse du serveur compatible OpenAI. Elle vise cet ordinateur seulement, par une IP de bouclage littérale : une adresse IPv4 `127.0.0.0/8` (par exemple `127.0.0.1`) ou `[::1]`, en http ou https. Le nom `localhost` est refusé : une réponse DNS pourrait l’envoyer vers une autre machine. Une autre machine, un identifiant, un `?` ou un `#` arrêtent le démarrage.
 - `MINO_LOCAL_API_KEY` est facultative. Sans elle, aucune en-tête `authorization` ne part. Avec elle (`vllm serve --api-key`), elle part en `Bearer`.
 - `MINO_LOCAL_MODEL` est facultatif : le modèle proposé par défaut, quand le serveur l’annonce. Sinon le premier modèle annoncé est le défaut.
 - Les trois variables quittent `process.env` au démarrage, comme les clés du cloud.
 
-Le catalogue n’est pas fixe. Mino demande `GET <MINO_LOCAL_BASE_URL>/models` au démarrage, à chaque lecture du catalogue (réglage d’un personnage) et avant chaque tour, avec une limite de 3 secondes. Les identifiants avec `:` et `/` sont acceptés (`qwen2.5:14b`, `llama3.2:latest`, `meta-llama/Llama-3.3-70B`). Un identifiant avec un espace, un caractère de contrôle ou `..` est ignoré. Si le serveur est arrêté, ne répond pas ou n’annonce aucun modèle, le moteur passe à l’état `unavailable` avec la raison en français. Le serveur Mino démarre quand même. Un tour envoyé à ce moment échoue avec la raison, sans rien réserver ni envoyer.
+Le catalogue n’est pas fixe. Mino demande `GET <MINO_LOCAL_BASE_URL>/models` au démarrage, à chaque lecture du catalogue (réglage d’un personnage) et avant chaque tour, avec une limite de 3 secondes. L’annulation d’un tour arrête aussi cette lecture. La réponse est limitée à 1 Mio d’octets UTF-8 ; au-delà, le moteur passe à `unavailable` avec le message « Le catalogue local dépasse la taille maximale autorisée ». Les identifiants avec `:` et `/` sont acceptés (`qwen2.5:14b`, `llama3.2:latest`, `meta-llama/Llama-3.3-70B`). Un identifiant avec un espace, un caractère de contrôle ou `..` est ignoré. Si le serveur est arrêté, ne répond pas ou n’annonce aucun modèle, le moteur passe à l’état `unavailable` avec la raison en français. Le serveur Mino démarre quand même. Un tour envoyé à ce moment échoue avec la raison, sans rien réserver ni envoyer.
 
 Ce que la requête change par rapport à OpenAI :
 
