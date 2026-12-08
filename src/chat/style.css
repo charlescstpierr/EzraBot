@@ -43,7 +43,7 @@
 }
 .ez-chat-suggestions {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(2, 1fr);
   gap: 10px;
   margin: 28px 0;
 }
@@ -62,6 +62,18 @@
 }
 .ez-chat-suggestions button:hover {
   background: #f5f5f5;
+}
+.ez-chat-suggestions .ez-chat-starter {
+  display: grid;
+  gap: 4px;
+}
+.ez-chat-suggestions .ez-chat-starter strong {
+  font-weight: 550;
+}
+.ez-chat-suggestions .ez-chat-starter small {
+  color: #777;
+  font-size: 11px;
+  letter-spacing: normal;
 }
 .ez-chat-message {
   padding: 20px 14px;

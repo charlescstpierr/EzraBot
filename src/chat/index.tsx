@@ -48,6 +48,7 @@ import {
   type Picked,
 } from "./files";
 import { readStaged, updateStaged, useStaged } from "./staged";
+import { buildStarterSuggestions } from "./starters";
 import "./style.css";
 
 /** A saved document version the person picked in the reader, to prepare a service action from it with the next message. */
@@ -117,17 +118,6 @@ const composers = new Map<
     fail: (message: string) => void;
   }
 >();
-const suggestions = [
-  ["Mettre mes idées au clair", "Peux-tu m’aider à structurer mes idées ?"],
-  [
-    "Avancer sur un projet",
-    "J’aimerais avancer sur un projet. Aide-moi à préciser mon objectif.",
-  ],
-  [
-    "Préparer quelque chose",
-    "J’aimerais préparer un document. Peux-tu m’aider à définir ce dont tu as besoin ?",
-  ],
-];
 export function ChatPage(props: Props) {
   return (
     <Conversation
@@ -815,15 +805,18 @@ function Thread({
               On s’y met ensemble.
             </p>
             <div className="ez-chat-suggestions">
-              {suggestions.map(([title, value]) => (
+              {buildStarterSuggestions(bot, port.view).map((starter) => (
                 <button
-                  key={title}
+                  key={starter.id}
                   onClick={() => {
-                    text(value);
+                    text(starter.prompt);
                     textarea.current?.focus();
                   }}
                 >
-                  {title}
+                  <span className="ez-chat-starter">
+                    <strong>{starter.title}</strong>
+                    <small>{starter.hint}</small>
+                  </span>
                   <span aria-hidden="true">↗</span>
                 </button>
               ))}
