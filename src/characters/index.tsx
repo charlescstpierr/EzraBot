@@ -23,6 +23,7 @@ import { HonchoMemory } from "../memory";
 import { ENGINE_LABELS, useDiagnostics } from "../governance";
 import {
   isPlainBehavior,
+  isPurgedEntry,
   listPendingCreates,
   removePendingCreate,
   writePendingCreate,
@@ -252,7 +253,10 @@ export function CharacterCreate({ port }: { port: Port }) {
     const alive = new Set(port.view.bots.map((b) => b.id));
     const kept: PendingCreate[] = [];
     for (const entry of listPendingCreates(spaceId)) {
-      if (entry.created && !alive.has(entry.created.botId))
+      if (
+        (entry.created && !alive.has(entry.created.botId)) ||
+        isPurgedEntry(entry, port.view.purged.botIds)
+      )
         removePendingCreate(spaceId, entry.create.requestId);
       else kept.push(entry);
     }
@@ -279,13 +283,16 @@ export function CharacterCreate({ port }: { port: Port }) {
   const [pendingEntries, setPendingEntries] =
       useState<PendingCreate[]>(initialEntries),
     [busy, setBusy] = useState(false),
-    [error, setError] = useState(""),
+    [formError, setFormError] = useState(""),
+    [entryErrors, setEntryErrors] = useState<Record<string, string>>({}),
     [refusedUpdates, setRefusedUpdates] = useState<Record<string, boolean>>({});
   const lock = useRef(false);
   useEffect(() => {
     const alive = new Set(port.view.bots.map((b) => b.id));
     const dead = pendingEntries.filter(
-      (entry) => entry.created && !alive.has(entry.created.botId),
+      (entry) =>
+        (entry.created && !alive.has(entry.created.botId)) ||
+        isPurgedEntry(entry, port.view.purged.botIds),
     );
     if (!dead.length) return;
     for (const entry of dead)
@@ -294,9 +301,21 @@ export function CharacterCreate({ port }: { port: Port }) {
     setPendingEntries((prev) =>
       prev.filter((entry) => !deadIds.has(entry.create.requestId)),
     );
-    setError("");
-    pick(null);
-  }, [spaceId, port.view.bots, pendingEntries]);
+    setEntryErrors((prev) => {
+      const copy = { ...prev };
+      for (const id of deadIds) delete copy[id];
+      return copy;
+    });
+    setRefusedUpdates((prev) => {
+      const copy = { ...prev };
+      for (const id of deadIds) delete copy[id];
+      return copy;
+    });
+    if (pendingEntries.length === dead.length) {
+      setFormError("");
+      pick(null);
+    }
+  }, [spaceId, port.view.bots, port.view.purged.botIds, pendingEntries]);
   function upsertPending(entry: PendingCreate) {
     writePendingCreate(spaceId, entry);
     setPendingEntries((prev) => {
@@ -314,6 +333,12 @@ export function CharacterCreate({ port }: { port: Port }) {
     setPendingEntries((prev) =>
       prev.filter((item) => item.create.requestId !== requestId),
     );
+    setEntryErrors((prev) => {
+      if (!(requestId in prev)) return prev;
+      const copy = { ...prev };
+      delete copy[requestId];
+      return copy;
+    });
     setRefusedUpdates((prev) => {
       if (!prev[requestId]) return prev;
       const copy = { ...prev };
@@ -353,7 +378,10 @@ export function CharacterCreate({ port }: { port: Port }) {
       port.go({ page: "characters", botId: created.botId });
       return;
     }
-    setError(result.message);
+    setEntryErrors((prev) => ({
+      ...prev,
+      [nextEntry.create.requestId]: result.message,
+    }));
     setRefusedUpdates((prev) => ({
       ...prev,
       [nextEntry.create.requestId]: result.kind !== "unknown",
@@ -363,7 +391,13 @@ export function CharacterCreate({ port }: { port: Port }) {
     if (lock.current) return;
     lock.current = true;
     setBusy(true);
-    setError("");
+    setFormError("");
+    setEntryErrors((prev) => {
+      if (!(entry.create.requestId in prev)) return prev;
+      const copy = { ...prev };
+      delete copy[entry.create.requestId];
+      return copy;
+    });
     try {
       if (entry.created) {
         await sendBehavior(
@@ -393,8 +427,15 @@ export function CharacterCreate({ port }: { port: Port }) {
         await sendBehavior(withBot, false);
         return;
       }
-      setError(result.message);
-      if (result.kind !== "unknown") dropPending(entry.create.requestId);
+      if (result.kind === "unknown") {
+        setEntryErrors((prev) => ({
+          ...prev,
+          [entry.create.requestId]: result.message,
+        }));
+      } else {
+        dropPending(entry.create.requestId);
+        setFormError(result.message);
+      }
     } finally {
       lock.current = false;
       setBusy(false);
@@ -420,6 +461,10 @@ export function CharacterCreate({ port }: { port: Port }) {
             templateId,
             created: null,
             updateRequestId: uid(),
+            knownBotIds: [
+              ...port.view.bots.map((b) => b.id),
+              ...port.view.purged.botIds,
+            ],
           };
           void runCreate(entry);
         }}
@@ -489,20 +534,21 @@ export function CharacterCreate({ port }: { port: Port }) {
           </button>
         </fieldset>
       </form>
-      {!hasPending && error && (
+      {!hasPending && formError && (
         <p className="notice" role="alert">
-          {error}
+          {formError}
         </p>
       )}
       {!busy &&
-        pendingEntries.map((entry) =>
-          entry.created ? (
+        pendingEntries.map((entry) => {
+          const entryError = entryErrors[entry.create.requestId] ?? "";
+          return entry.created ? (
             <div key={entry.create.requestId} className="notice" role="alert">
               <strong>
                 {entry.created.name} est créé, mais ses consignes ne sont pas
                 encore enregistrées.
               </strong>
-              {error && <p>{error}</p>}
+              {entryError && <p>{entryError}</p>}
               <div className="actions">
                 <button
                   className="outline"
@@ -520,7 +566,6 @@ export function CharacterCreate({ port }: { port: Port }) {
                   onClick={() => {
                     const target = entry.created!.botId;
                     dropPending(entry.create.requestId);
-                    setError("");
                     port.go({ page: "characters", botId: target });
                   }}
                 >
@@ -533,8 +578,8 @@ export function CharacterCreate({ port }: { port: Port }) {
               <strong>
                 Création de {entry.create.name} en attente de confirmation.
               </strong>
-              {error ? (
-                <p>{error}</p>
+              {entryError ? (
+                <p>{entryError}</p>
               ) : (
                 <p>
                   La réponse précédente a été interrompue. Réessayez avec le
@@ -553,17 +598,14 @@ export function CharacterCreate({ port }: { port: Port }) {
                 <button
                   className="outline"
                   disabled={busy}
-                  onClick={() => {
-                    dropPending(entry.create.requestId);
-                    setError("");
-                  }}
+                  onClick={() => dropPending(entry.create.requestId)}
                 >
                   Abandonner cette reprise
                 </button>
               </div>
             </div>
-          ),
-        )}
+          );
+        })}
     </div>
   );
 }

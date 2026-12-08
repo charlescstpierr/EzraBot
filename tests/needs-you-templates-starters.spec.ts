@@ -461,3 +461,176 @@ test("supprimer un personnage purge sa reprise et ses consignes locales même fo
     ),
   ).toBe(false);
 });
+
+test("supprimer un personnage créé après réponse perdue de bot.create purge aussi les consignes", async ({
+  page,
+  context,
+}) => {
+  let lost = false;
+  await page.route("**/api/commands", async (route) => {
+    if (route.request().postDataJSON().type !== "bot.create" || lost)
+      return route.continue();
+    lost = true;
+    await route.fetch();
+    await route.abort();
+  });
+  await page.goto("/");
+  await openNewCharacter(page);
+  await page.getByRole("button", { name: /Veilleuse/ }).click();
+  const name = "Veilleuse Perdue";
+  const secretNote = "Consigne non confirmée à purger après suppression";
+  await page.getByLabel("Son petit nom", { exact: true }).fill(name);
+  await page
+    .getByRole("textbox", { name: /^Consignes personnelles/ })
+    .fill(secretNote);
+  await page
+    .getByRole("button", { name: "Créer le personnage", exact: true })
+    .click();
+  await expect(page.getByRole("alert")).toContainText(
+    `Création de ${name} en attente de confirmation.`,
+  );
+
+  const other = await context.newPage();
+  await other.goto("/");
+  await deleteCharacter(other, name);
+  await other.close();
+
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  expect(
+    await page.evaluate(
+      (needle) =>
+        Object.values(localStorage).some(
+          (value) => typeof value === "string" && value.includes(needle),
+        ),
+      secretNote,
+    ),
+  ).toBe(false);
+});
+
+test("le stockage local bloqué garde la reprise en mémoire au retour sur le formulaire", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    const blocked = () => {
+      throw new DOMException("blocked", "SecurityError");
+    };
+    Object.defineProperty(window, "localStorage", {
+      configurable: true,
+      get: () => ({
+        get length() {
+          return 0;
+        },
+        key: blocked,
+        getItem: blocked,
+        setItem: blocked,
+        removeItem: blocked,
+        clear: blocked,
+      }),
+    });
+  });
+  let lost = false;
+  await page.route("**/api/commands", async (route) => {
+    if (route.request().postDataJSON().type !== "bot.create" || lost)
+      return route.continue();
+    lost = true;
+    await route.abort();
+  });
+  await page.goto("/");
+  await openNewCharacter(page);
+  const name = "Mémoire Secours";
+  await page.getByLabel("Son petit nom", { exact: true }).fill(name);
+  await page
+    .getByRole("button", { name: "Créer le personnage", exact: true })
+    .click();
+  await expect(page.getByRole("alert")).toContainText(
+    `Création de ${name} en attente de confirmation.`,
+  );
+
+  await page.getByRole("button", { name: /^À votre tour/ }).click();
+  await openNewCharacter(page);
+  const recovery = page.getByRole("alert").filter({ hasText: name });
+  await expect(recovery).toBeVisible();
+  await recovery
+    .getByRole("button", { name: "Abandonner cette reprise", exact: true })
+    .click();
+  await expect(page.getByRole("alert")).toHaveCount(0);
+});
+
+test("une clé discordante est nettoyée et chaque erreur reste isolée à sa reprise", async ({
+  page,
+}) => {
+  await page.goto("/");
+  const spaceId = await page.evaluate(async () => {
+    const view = await (await fetch("/api/view")).json();
+    const knownBotIds = [
+      ...view.bots.map((b: { id: string }) => b.id),
+      ...view.purged.botIds,
+    ];
+    const make = (reqId: string, name: string) =>
+      JSON.stringify({
+        create: {
+          type: "bot.create",
+          requestId: reqId,
+          name,
+          title: "",
+          shape: "sprout",
+          color: "#8de343",
+        },
+        behavior: {
+          instructions: "",
+          replyStyle: "concise",
+          contextSize: "short",
+        },
+        templateId: null,
+        created: null,
+        updateRequestId: `${reqId}-upd`,
+        knownBotIds,
+      });
+    localStorage.setItem(
+      `mimobot:${view.spaceId}:character-create:cle-fausse-1234`,
+      make("req-different-9999", "Fantôme"),
+    );
+    localStorage.setItem(
+      `mimobot:${view.spaceId}:character-create:req-alpha-1234`,
+      make("req-alpha-1234", "Alpha Isolé"),
+    );
+    localStorage.setItem(
+      `mimobot:${view.spaceId}:character-create:req-bravo-1234`,
+      make("req-bravo-1234", "Bravo Isolé"),
+    );
+    return view.spaceId as string;
+  });
+
+  await page.route("**/api/commands", async (route) => {
+    if (route.request().postDataJSON().requestId === "req-alpha-1234")
+      return route.abort();
+    return route.continue();
+  });
+
+  await openNewCharacter(page);
+  await expect(page.getByText("Fantôme")).toHaveCount(0);
+  expect(
+    await page.evaluate(
+      (id) =>
+        localStorage.getItem(`mimobot:${id}:character-create:cle-fausse-1234`),
+      spaceId,
+    ),
+  ).toBeNull();
+
+  const alpha = page.getByRole("alert").filter({ hasText: "Alpha Isolé" });
+  const bravo = page.getByRole("alert").filter({ hasText: "Bravo Isolé" });
+  await expect(alpha).toBeVisible();
+  await expect(bravo).toBeVisible();
+
+  await alpha.getByRole("button", { name: "Réessayer la même action" }).click();
+  await expect(alpha).toContainText("Connexion interrompue");
+  await expect(bravo).not.toContainText("Connexion interrompue");
+
+  await alpha
+    .getByRole("button", { name: "Abandonner cette reprise", exact: true })
+    .click();
+  await bravo
+    .getByRole("button", { name: "Abandonner cette reprise", exact: true })
+    .click();
+  await expect(page.getByRole("alert")).toHaveCount(0);
+});
