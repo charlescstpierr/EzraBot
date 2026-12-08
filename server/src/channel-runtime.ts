@@ -10,7 +10,7 @@ import {
   type ChannelKind,
   type ChannelSendResult,
 } from './channel-adapter.js';
-import type { ChannelLedger } from './channel-ledger.js';
+import { channelReplyKey, type ChannelLedger } from './channel-ledger.js';
 import type { ChannelState, ChannelStatus } from './channel-protocol.js';
 import { createSlackAdapter, type SlackAdapter } from './channel-slack.js';
 import { createTelegramAdapter, runTelegramPollingLoop, type TelegramAdapter } from './channel-telegram.js';
@@ -39,7 +39,8 @@ export type ChannelEnvConfig = {
 
 /**
  * `chat:<id>` and `user:<id>` entries, comma or space separated. A bare entry is a user. Telegram chats are
- * numeric (`-100…`) or `@name`; Slack channels start with C, D or G.
+ * numeric (`-100…`) or `@name`; Slack channels start with C, D or G. A value shaped like a Slack token is refused, so
+ * a token pasted by mistake never reaches `channel_settings`.
  */
 export function parseChannelAllowlist(raw: string | undefined): ChannelAllowlist {
   const chatIds: string[] = [];
@@ -51,6 +52,9 @@ export function parseChannelAllowlist(raw: string | undefined): ChannelAllowlist
     const list = match?.[1] === 'chat' ? chatIds : userIds;
     const value = match ? match[2] ?? '' : entry;
     if (!/^[@A-Za-z0-9_.-]{1,128}$/.test(value)) throw new ChannelConfigError('Une entrée de la liste autorisée contient des caractères refusés.');
+    if (/^(xox[abprs]|xapp)-/i.test(value)) {
+      throw new ChannelConfigError('Une entrée de la liste autorisée ressemble à un jeton Slack. Elle est refusée : un jeton reste dans l’environnement du serveur.');
+    }
     if (!list.includes(value)) list.push(value);
   }
   return { chatIds, userIds };
@@ -124,7 +128,11 @@ export type ChannelRuntime = {
   startChannel(kind: ChannelKind): Promise<ChannelStatus>;
   stopChannel(kind: ChannelKind): Promise<ChannelStatus>;
   status(): ChannelStatus[];
-  /** Saves the allowlist and the answering character, then restarts the channel if it ran. Null when `botId` is no live character. */
+  /**
+   * Saves the allowlist and the answering character. A new allowlist restarts a running channel, and starts an
+   * enabled one that it no longer keeps closed. The character alone never interrupts the channel. Null when `botId`
+   * is no live character.
+   */
   configure(kind: ChannelKind, change: { allowlist?: ChannelAllowlist; botId?: string | null }): Promise<ChannelStatus | null>;
   /** The operator action: each send that ended `unknown` on this channel may be tried once more. */
   releaseUnknown(kind: ChannelKind): ChannelStatus;
@@ -201,14 +209,14 @@ export function createChannelRuntime(options: ChannelRuntimeOptions): ChannelRun
       // The adapter filters already; a second check keeps the runtime fail-closed whatever the adapter does.
       if (message.adapter !== adapter.kind || !isAllowedChannelSender(allowlist, message) || ledger.seen(message)) return;
       const target = { chatId: message.chatId, threadKey: message.threadKey, replyToMessageId: message.messageId };
-      const key = message.updateId.length <= 180 ? message.updateId : createHash('sha256').update(message.updateId).digest('hex');
-      const reply: ChannelReply = (text) => guard.send(target, text, `reply:${key}`, signal);
+      const reply: ChannelReply = (text) => guard.send(target, text, channelReplyKey(message.updateId), signal);
       // The loop never waits for a reply: a slow turn must not block polling or the Slack acknowledgements.
       const work = Promise.resolve()
         .then(() => options.onMessage(message, reply, signal))
         .catch((error: unknown) => record(adapter.kind, error, false))
         .finally(() => {
-          ledger.remember(message);
+          // A reply abandoned by a stop leaves no receipt: a redelivery of the message may still answer it.
+          if (!signal.aborted) ledger.remember(message);
           pending.delete(work);
         });
       pending.add(work);
@@ -216,7 +224,7 @@ export function createChannelRuntime(options: ChannelRuntimeOptions): ChannelRun
   }
 
   function launch(kind: ChannelKind, config: ChannelConfig): Running {
-    const outbox = ledger.outbox(kind);
+    const outbox = ledger.outbox(kind, secretsOf(config));
     const controller = new AbortController();
     const signal = controller.signal;
     const onError = (error: Error) => record(kind, error, false);
@@ -302,9 +310,10 @@ export function createChannelRuntime(options: ChannelRuntimeOptions): ChannelRun
     status: () => CHANNEL_KINDS.map(statusOf),
     configure: (kind, change) => serial(kind, async () => {
       if (!ledger.saveSettings(kind, { ...settingsOf(kind), ...change })) return null;
-      if (!slots[kind].running) return statusOf(kind);
-      await stopNow(kind);
-      return startNow(kind);
+      // The reply handler reads the character at each message: only a new allowlist needs a new adapter.
+      if (!change.allowlist) return statusOf(kind);
+      if (slots[kind].running) await stopNow(kind);
+      return settingsOf(kind).enabled ? startNow(kind) : statusOf(kind);
     }),
     releaseUnknown(kind) {
       ledger.releaseUnknown(kind);
@@ -327,8 +336,9 @@ export const channelRequestId = (message: ChannelInboundMessage) =>
 
 /**
  * The EzraBot side of a channel: the message enters the active character's first conversation as an ordinary chat
- * request, then the finished reply goes back once. A replayed command is never answered again: its first reply
- * may already have left.
+ * request, then the finished reply goes back once. A replayed command starts no new turn. Its reply goes through the
+ * outbox guard again, which keeps the first result of a sent key and blocks an `unknown` one: only a key the operator
+ * released sends the reply already written.
  */
 export function createThreadReplyHandler(options: {
   store: ReplyStore;
@@ -348,11 +358,12 @@ export function createThreadReplyHandler(options: {
       type: 'message.send', requestId: channelRequestId(message), botId,
       text: (prefix + message.text).slice(0, LIMITS.messageChars), attachments: [],
     });
-    if (!outcome.ok || outcome.replayed || outcome.result.kind !== 'message') {
-      options.log?.({ event: 'channel-message', kind: message.adapter, ok: outcome.ok, replayed: outcome.ok && outcome.replayed });
+    if (!outcome.ok || outcome.result.kind !== 'message') {
+      options.log?.({ event: 'channel-message', kind: message.adapter, ok: outcome.ok });
       return;
     }
-    options.worker.sync();
+    if (outcome.replayed) options.log?.({ event: 'channel-message', kind: message.adapter, ok: true, replayed: true });
+    else options.worker.sync();
     const { workId } = outcome.result;
     const text = await waitForReply(options.store, workId, signal, timeoutMs);
     if (text === null) return;

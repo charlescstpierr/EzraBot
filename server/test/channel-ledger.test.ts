@@ -146,3 +146,21 @@ test('v23 vers v24 : les tables de canaux arrivent vides, et supprimer un person
     db.close();
   }
 });
+
+test('une raison d’envoi ne garde jamais un secret configuré en SQLite', () => {
+  const path = fresh();
+  const store = open(path);
+  const secret = 'xoxb-1-ledger-secret-token';
+  const key = JSON.stringify(['slack', 'default', 'reply:1']);
+  try {
+    store.channels.outbox('slack', [secret]).set(key, { state: 'failed', reason: `HTTP 400 : ${secret} refusé` });
+    assert.equal(store.channels.outbox('slack').get(key)?.state, 'failed');
+  } finally {
+    store.close();
+  }
+  const raw = new DatabaseSync(path);
+  const rows = JSON.stringify(raw.prepare('SELECT reason FROM channel_outbox').all());
+  raw.close();
+  assert.ok(!rows.includes(secret), rows);
+  assert.match(rows, /\[secret\]/);
+});

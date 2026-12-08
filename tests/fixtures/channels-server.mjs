@@ -72,6 +72,8 @@ const channels = createChannelRuntime({
     EZRABOT_SLACK_APP_TOKEN: "xapp-1-QA-synthetic",
     EZRABOT_SLACK_BOT_TOKEN: "xoxb-1-QA-synthetic",
     EZRABOT_SLACK_ALLOWLIST: "",
+    // Nothing listens there: once the page gives Slack an allowlist, it starts and retries without leaving the PC.
+    EZRABOT_SLACK_API_BASE: "http://127.0.0.1:9/api",
     EZRABOT_CHANNELS_INSECURE_LOOPBACK_FOR_TEST: "1",
   }),
   ledger: store.channels,

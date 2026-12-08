@@ -1053,7 +1053,7 @@ export function openStore(options: StoreOptions): Store {
   const policy = options.policy ?? DEFAULT_POLICY;
   const admission = createAdmission({ get, all, run, transaction, now, newId }, policy);
   const usageLedger = createUsageLedger({ get, all, run, now, newId });
-  const channels = createChannelLedger({ get, run, now });
+  const channels = createChannelLedger({ get, all, run, now });
   const engines = options.engines ?? { default: 'codex', configured: ['codex'], tools: ['codex'] };
   const sources = createSources({ get, all, run, now });
   const connections = createConnections({ get, all, run, now, newId });

@@ -80,17 +80,27 @@ test("la Gouvernance remplace la liste autorisée et choisit le personnage, sans
   await page.getByRole("tab", { name: "Canaux externes" }).click();
 
   const slack = page.getByRole("article", { name: "Canal Slack" });
-  await slack
-    .getByLabel("Nouvelle liste autorisée (remplace toute la liste)")
-    .fill("user:U0QA12345");
+  const field = slack.getByLabel(
+    "Nouvelle liste autorisée (remplace toute la liste)",
+  );
+  // A Slack token pasted by mistake is refused, and the field forgets it.
+  await field.fill("xoxb-1-QA-pasted");
+  await slack.getByRole("button", { name: "Remplacer la liste" }).click();
+  await expect(page.getByRole("alert")).toContainText(
+    "ressemble à un jeton Slack",
+  );
+  await expect(field).toHaveValue("");
+  await expect(slack.getByText("Désactivé")).toBeVisible();
+  expect(await page.content()).not.toContain("xoxb-1-QA-pasted");
+
+  await field.fill("user:U0QA12345");
   await slack.getByRole("button", { name: "Remplacer la liste" }).click();
   await expect(slack.getByText("1 identifiant autorisé")).toBeVisible();
   await expect(slack.getByText("user:U0••••45")).toBeVisible();
-  await expect(slack.getByText("Arrêté")).toBeVisible();
-  await expect(slack.getByRole("button", { name: "Démarrer" })).toBeVisible();
-  await expect(
-    slack.getByLabel("Nouvelle liste autorisée (remplace toute la liste)"),
-  ).toHaveValue("");
+  // Enabled and now allowed: the channel starts without a manual start.
+  await expect(slack.getByText("En marche")).toBeVisible();
+  await expect(slack.getByRole("button", { name: "Arrêter" })).toBeVisible();
+  await expect(field).toHaveValue("");
 
   const telegram = page.getByRole("article", { name: "Canal Telegram" });
   const character = telegram.getByLabel("Personnage qui répond");

@@ -1,4 +1,5 @@
-import { CHANNEL_LIMITS, type ChannelAllowlist, type ChannelInboundMessage, type ChannelKind, type ChannelOutboxEntry, type ChannelOutboxStore } from './channel-adapter.js';
+import { createHash } from 'node:crypto';
+import { CHANNEL_LIMITS, boundedReason, type ChannelAllowlist, type ChannelInboundMessage, type ChannelKind, type ChannelOutboxEntry, type ChannelOutboxStore } from './channel-adapter.js';
 import { int, str, strOrNull } from './sql-rows.js';
 import type { LedgerKit } from './tool-ledger.js';
 
@@ -60,13 +61,21 @@ export type ChannelLedger = {
   seen(message: Pick<ChannelInboundMessage, 'adapter' | 'accountId' | 'updateId'>): boolean;
   /** Keeps the newest `CHANNEL_LIMITS.receiptMemory` receipts of each account. */
   remember(message: Pick<ChannelInboundMessage, 'adapter' | 'accountId' | 'updateId'>): void;
-  outbox(kind: ChannelKind): ChannelOutboxStore;
+  /** Every stored reason is redacted against `secrets` first. */
+  outbox(kind: ChannelKind, secrets?: readonly string[]): ChannelOutboxStore;
   unknownCount(kind: ChannelKind): number;
-  /** The operator action: every `unknown` key of this channel may be sent once more. Returns how many. */
+  /**
+   * The operator action: every `unknown` key of this channel may be sent once more. The receipt of its message is
+   * forgotten too, so a redelivery of that message reaches the reply handler again. Returns how many.
+   */
   releaseUnknown(kind: ChannelKind): number;
   /** Called inside a bot deletion: a channel aimed at it falls back to the active character. */
   forgetBot(botId: string): void;
 };
+
+/** The outbox key of the reply to one inbound message, under `CHANNEL_LIMITS.maxIdempotencyKeyChars`. */
+export const channelReplyKey = (updateId: string) =>
+  `reply:${updateId.length <= 180 ? updateId : createHash('sha256').update(updateId).digest('hex')}`;
 
 const parseKey = (key: string): [string, string, string] => {
   const parsed: unknown = JSON.parse(key);
@@ -74,8 +83,8 @@ const parseKey = (key: string): [string, string, string] => {
   return parsed as [string, string, string];
 };
 
-export function createChannelLedger(kit: Pick<LedgerKit, 'get' | 'run' | 'now'>): ChannelLedger {
-  const { get, run, now } = kit;
+export function createChannelLedger(kit: Pick<LedgerKit, 'get' | 'all' | 'run' | 'now'>): ChannelLedger {
+  const { get, all, run, now } = kit;
   // A send the previous server never finished may have reached the platform: only an operator may retry it.
   run(`UPDATE channel_outbox SET state = 'unknown', reason = 'serveur arrêté pendant l’envoi ; une action de l’opérateur est requise', updated_at = ?
     WHERE state = 'sending'`, now());
@@ -112,7 +121,7 @@ export function createChannelLedger(kit: Pick<LedgerKit, 'get' | 'run' | 'now'>)
         SELECT rowid FROM channel_receipts WHERE adapter = ?1 AND account_id = ?2 ORDER BY rowid DESC LIMIT 1 OFFSET ?3)`,
         message.adapter, message.accountId, CHANNEL_LIMITS.receiptMemory);
     },
-    outbox(kind) {
+    outbox(kind, secrets = []) {
       return {
         get(key) {
           const [adapter, accountId, idempotencyKey] = parseKey(key);
@@ -131,7 +140,7 @@ export function createChannelLedger(kit: Pick<LedgerKit, 'get' | 'run' | 'now'>)
             ON CONFLICT(adapter, account_id, idempotency_key) DO UPDATE SET state = excluded.state, remote_message_ids = excluded.remote_message_ids,
               reason = excluded.reason, updated_at = excluded.updated_at`,
             kind, accountId, idempotencyKey, entry.state, JSON.stringify(entry.state === 'sent' ? entry.remoteMessageIds : []),
-            'reason' in entry ? entry.reason.slice(0, CHANNEL_LIMITS.maxReasonChars) : '', now());
+            'reason' in entry ? boundedReason(entry.reason, secrets) : '', now());
         },
         delete(key) {
           const [, accountId, idempotencyKey] = parseKey(key);
@@ -143,6 +152,15 @@ export function createChannelLedger(kit: Pick<LedgerKit, 'get' | 'run' | 'now'>)
       return int(get(`SELECT COUNT(*) AS n FROM channel_outbox WHERE adapter = ? AND state = 'unknown'`, kind) ?? {}, 'n');
     },
     releaseUnknown(kind) {
+      const released = new Set(all(`SELECT account_id, idempotency_key FROM channel_outbox WHERE adapter = ? AND state = 'unknown'`, kind)
+        .map((row) => JSON.stringify([str(row, 'account_id'), str(row, 'idempotency_key')])));
+      for (const row of all('SELECT account_id, update_id FROM channel_receipts WHERE adapter = ?', kind)) {
+        const accountId = str(row, 'account_id');
+        const updateId = str(row, 'update_id');
+        if (released.has(JSON.stringify([accountId, channelReplyKey(updateId)]))) {
+          run('DELETE FROM channel_receipts WHERE adapter = ? AND account_id = ? AND update_id = ?', kind, accountId, updateId);
+        }
+      }
       return run(`DELETE FROM channel_outbox WHERE adapter = ? AND state = 'unknown'`, kind);
     },
     forgetBot(botId) {

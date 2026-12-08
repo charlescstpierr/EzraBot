@@ -216,7 +216,7 @@ test('la configuration se lit dans l’environnement et la liste vide garde le c
   assert.deepEqual(parseChannelAllowlist(undefined), { chatIds: [], userIds: [] });
   assert.throws(() => parseChannelAllowlist('user:<script>'), ChannelConfigError);
   // A malformed entry must never count as an identifier: it would bypass the empty-allowlist refusal.
-  for (const entry of ['chat:', 'user:', 'channel:C123', 'chat:a:b', ':42', 'chat::1']) {
+  for (const entry of ['chat:', 'user:', 'channel:C123', 'chat:a:b', ':42', 'chat::1', BOT_TOKEN, `user:${APP_TOKEN}`, 'chat:XOXP-1-2', 'xoxs-1', 'xoxa-2', 'xoxr-3']) {
     assert.throws(() => parseChannelAllowlist(entry), ChannelConfigError, entry);
   }
   assert.throws(() => takeChannelConfig({ EZRABOT_TELEGRAM_TOKEN: TG_TOKEN, EZRABOT_TELEGRAM_ALLOWLIST: 'chat:' }), ChannelConfigError);
@@ -426,6 +426,8 @@ test('/api/channels reste réservé à la page locale', async () => {
   assert.equal((await post('/api/channels/telegram/start', { 'x-mino-csrf': CSRF, 'content-type': 'application/json' })).status, 403);
   assert.equal((await post('/api/channels/telegram/start', { origin: http.base, 'content-type': 'application/json' })).status, 403);
   assert.equal((await post('/api/channels/telegram/start', { ...local, 'content-type': 'text/plain' })).status, 415);
+  assert.equal((await post('/api/channels/telegram/start', { ...local, 'content-type': 'application/jsonx' })).status, 415);
+  assert.equal((await post('/api/channels/telegram/start', { ...local, 'content-type': 'application/json-patch+json' })).status, 415);
   assert.equal(runtime.status()[0]?.running, false, 'aucun refus ne démarre le canal');
   assert.equal((await post('/api/channels/discord/start', local)).status, 404);
   assert.equal((await fetch(`${http.base}/api/channels/telegram/start`, { headers: local })).status, 405);
@@ -459,7 +461,7 @@ test('/api/channels/:channel/config garde la liste et le personnage en SQLite, s
 
   assert.equal((await runtime.start())[0]?.state, 'disabled', 'aucune liste : le canal reste fermé');
   assert.equal((await configure({ allowlist: ['user:42'], botId: null }, { ...local, origin: 'https://evil.example' })).status, 403);
-  for (const allowlist of [['chat:'], ['user:42 chat:1'], ['user:42,43'], ['channel:C1'], ['user:<x>']]) {
+  for (const allowlist of [['chat:'], ['user:42 chat:1'], ['user:42,43'], ['channel:C1'], ['user:<x>'], [BOT_TOKEN], [`user:${APP_TOKEN}`]]) {
     assert.equal((await configure({ allowlist, botId: null })).status, 400, JSON.stringify(allowlist));
   }
   assert.equal((await configure({ allowlist: ['user:42'], botId: 'inconnu' })).status, 400);
@@ -470,7 +472,7 @@ test('/api/channels/:channel/config garde la liste et le personnage en SQLite, s
   assert.equal(response.status, 200);
   assert.ok(!text.includes(TG_TOKEN) && !text.includes('-100123') && !text.includes('424242'), 'aucun jeton ni identifiant complet');
   const [saved] = ChannelsReplySchema.parse(JSON.parse(text)).channels;
-  assert.deepEqual([saved?.allowlistCount, saved?.botId, saved?.unknownOutboxCount, saved?.state], [2, botId, 0, 'stopped']);
+  assert.deepEqual([saved?.allowlistCount, saved?.botId, saved?.unknownOutboxCount, saved?.state], [2, botId, 0, 'running'], 'activé et enfin autorisé : le canal démarre');
   const aimed = ChannelsReplySchema.parse(await (await configure({ botId: null })).json());
   assert.deepEqual([aimed.channels[0]?.allowlistCount, aimed.channels[0]?.botId], [2, null], 'un champ absent garde sa valeur');
   assert.equal((await configure({})).status, 400);
@@ -482,7 +484,8 @@ test('/api/channels/:channel/config garde la liste et le personnage en SQLite, s
   await http.close();
   store.close();
   const raw = new DatabaseSync(path);
-  assert.ok(!JSON.stringify(raw.prepare('SELECT * FROM channel_settings').all()).includes(TG_TOKEN));
+  const settingsRows = JSON.stringify(raw.prepare('SELECT * FROM channel_settings').all());
+  assert.ok(!settingsRows.includes(TG_TOKEN) && !settingsRows.includes(BOT_TOKEN) && !settingsRows.includes(APP_TOKEN));
   raw.close();
 
   store = openStore({ path, mascots: mascotsFile });
@@ -491,6 +494,114 @@ test('/api/channels/:channel/config garde la liste et le personnage en SQLite, s
   assert.deepEqual([after?.allowlistCount, after?.botId, after?.enabled, after?.running], [2, botId, false, false], 'arrêté depuis le PC, il reste arrêté');
   assert.equal((await runtime.startChannel('telegram')).running, true, 'la liste sauvée remplace la liste vide de l’environnement');
   await runtime.stop();
+  store.close();
+  await tg.close();
+});
+
+test('changer le personnage seul ne relance pas le canal ; une première liste autorisée le démarre', async () => {
+  const tg = await fakeTelegram();
+  const store = openLocalStore();
+  const botId = store.view().bots.at(-1)!.id;
+  const log: Record<string, unknown>[] = [];
+  const runtime = createChannelRuntime({ config: config({ telegram: telegram(tg.url, '').telegram }), onMessage: () => {}, log: (entry) => log.push(entry), ...FAST, ledger: store.channels });
+  assert.equal((await runtime.start())[0]?.state, 'disabled');
+  const started = await runtime.configure('telegram', { allowlist: { chatIds: [], userIds: [TG_USER] } });
+  assert.equal(started?.running, true, 'activé et enfin autorisé : le canal démarre sans action manuelle');
+  await until(() => tg.calls.some((c) => c.method === 'getUpdates'), 'premier sondage');
+
+  log.length = 0;
+  const aimed = await runtime.configure('telegram', { botId });
+  assert.deepEqual([aimed?.running, aimed?.botId, store.channels.settings('telegram')?.botId], [true, botId, botId]);
+  assert.deepEqual(log.filter((entry) => entry.state === 'stopped'), [], 'le personnage seul n’arrête pas la boucle');
+
+  await runtime.stopChannel('telegram');
+  assert.equal((await runtime.configure('telegram', { allowlist: { chatIds: [], userIds: ['55'] } }))?.running, false, 'arrêté depuis le PC, il reste arrêté');
+  await runtime.stop();
+  store.close();
+  await tg.close();
+});
+
+test('une réponse abandonnée par l’arrêt ne laisse aucun reçu', async () => {
+  const tg = await fakeTelegram({ updates: [tgUpdate(21, TG_USER, 'lent')] });
+  const channels = ledger();
+  let received: ChannelInboundMessage | null = null;
+  const runtime = createChannelRuntime({
+    config: config({ telegram: telegram(tg.url).telegram }),
+    onMessage: (message, _reply, signal) => new Promise<void>((done) => {
+      received = message;
+      signal.addEventListener('abort', () => done(), { once: true });
+    }),
+    ...FAST, ledger: channels,
+  });
+  await runtime.start();
+  await until(() => received !== null, 'message reçu');
+  await runtime.stop();
+  assert.equal(channels.seen(received!), false, 'la réponse abandonnée reste à faire');
+  await tg.close();
+});
+
+test('release-unknown : la réponse bloquée repart une fois, sans nouveau tour, après l’action de l’opérateur', async () => {
+  let redeliver = false;
+  let served = 0;
+  let attempts = 0;
+  const update = tgUpdate(31, TG_USER, 'réponds-moi');
+  const tg = await fakeTelegram({
+    updates: [update],
+    // The first send ends in a 502: its outcome is unknown. Later sends succeed.
+    send: (_call, res) => (attempts++ === 0 ? reply(res, 502, { ok: false, description: 'Bad Gateway' }) : reply(res, 200, { ok: true, result: { message_id: 9100 + attempts } })),
+    // Telegram hands the same update again, as after a lost acknowledgement.
+    getUpdates: (res) => {
+      if (!redeliver) return false;
+      served += 1;
+      reply(res, 200, { ok: true, result: [update] });
+      return true;
+    },
+  });
+  const store = openLocalStore();
+  const engine = echoEngine();
+  let turns = 0;
+  const counted: Engine = { ...engine, run: (input) => { turns += 1; return engine.run(input); } };
+  const worker = createWorker({ store, engines: { chat: counted, doc: counted } });
+  const runtime = createChannelRuntime({ config: config({ telegram: telegram(tg.url).telegram }), onMessage: createThreadReplyHandler({ store, worker }), ...FAST, ledger: store.channels });
+  const http = await httpWith(runtime);
+  const message = { adapter: 'telegram' as const, accountId: 'default', updateId: '31' };
+  await runtime.start();
+  await until(() => runtime.status()[0]?.unknownOutboxCount === 1 && store.channels.seen(message), 'envoi incertain');
+  assert.equal(tg.sends().length, 1);
+
+  // The polling loop keeps its own receipts: a new loop, as after a restart, sees the redelivered update. A poll of
+  // the stopped loop may still reach the fake, so the update is handed out until the new loop has polled twice.
+  const redeliverAfterRestart = async () => {
+    await runtime.stopChannel('telegram');
+    served = 0;
+    redeliver = true;
+    await runtime.startChannel('telegram');
+    await until(() => served >= 2, 'doublon livré');
+    redeliver = false;
+  };
+  await redeliverAfterRestart();
+  await new Promise((r) => setTimeout(r, 100));
+  assert.equal(tg.sends().length, 1, 'tant que l’opérateur n’a rien fait, le doublon reste bloqué');
+
+  const local = { origin: http.base, 'x-mino-csrf': CSRF, 'content-type': 'application/json' };
+  const released = ChannelsReplySchema.parse(await (await fetch(`${http.base}/api/channels/telegram/release-unknown`, { method: 'POST', headers: local, body: '{}' })).json());
+  assert.equal(released.channels[0]?.unknownOutboxCount, 0);
+  assert.equal(store.channels.seen(message), false, 'le reçu du message libéré est oublié');
+
+  await redeliverAfterRestart();
+  await until(() => tg.sends().length === 2, 'réponse renvoyée');
+  assert.equal(tg.sends()[1]?.body.text, tg.sends()[0]?.body.text, 'la même réponse, déjà écrite');
+  await until(() => store.channels.seen(message), 'reçu écrit');
+  await redeliverAfterRestart();
+  await new Promise((r) => setTimeout(r, 100));
+  assert.equal(tg.sends().length, 2, 'une seule nouvelle tentative');
+  assert.equal(turns, 1, 'aucun nouveau tour de modèle');
+  const view = store.view();
+  assert.equal(view.messages.filter((m) => m.role === 'user').length, 1);
+  assert.equal(view.messages.filter((m) => m.role === 'assistant').length, 1);
+  await runtime.stop();
+  await http.close();
+  await worker.close();
   store.close();
   await tg.close();
 });

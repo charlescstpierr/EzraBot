@@ -68,8 +68,9 @@ export function Channels({
     const form = event.currentTarget;
     const field = form.elements.namedItem("allowlist") as HTMLInputElement;
     const allowlist = field.value.split(/[\s,]+/).filter(Boolean);
-    if (await act(kind, () => configureChannel(kind, { allowlist })))
-      form.reset();
+    // Cleared even on a refusal: a token pasted by mistake must not stay in the page.
+    form.reset();
+    await act(kind, () => configureChannel(kind, { allowlist }));
   }
   return (
     <>
