@@ -57,6 +57,7 @@ export type Route =
   | { page: "routines"; routineId?: string }
   | { page: "events"; subscriptionId?: string }
   | { page: "results" }
+  | { page: "inbox" }
   | { page: "governance"; tab?: "skills" }
   | { page: "browser" };
 export type Port = {
