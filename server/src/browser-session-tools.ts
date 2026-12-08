@@ -32,11 +32,16 @@ const Url = z.string().min(1).max(2048);
 const OpenArgs = z.strictObject({ url: Url, sessionId: Id.optional() });
 const NavigateArgs = z.strictObject({ sessionId: Id, url: Url });
 const SnapshotArgs = z.strictObject({ sessionId: Id });
+/** Short enough that the PC shows the whole step, selector and text included, before the person approves it. */
+const SELECTOR_MAX = 200;
+const TEXT_MAX = 400;
+const Selector = z.string().min(1).max(SELECTOR_MAX);
 const ClickArgs = z.union([
-  z.strictObject({ sessionId: Id, selector: z.string().min(1).max(1_000) }),
+  z.strictObject({ sessionId: Id, selector: Selector }),
   z.strictObject({ sessionId: Id, x: z.number().finite(), y: z.number().finite() }),
 ]);
-const TypeArgs = z.strictObject({ sessionId: Id, text: z.string().min(1).max(10_000), selector: z.string().min(1).max(1_000).optional() });
+const TypeArgs = z.strictObject({ sessionId: Id, text: z.string().min(1).max(TEXT_MAX), selector: Selector.optional() });
+const typeDetail = (text: string, selector?: string) => `Saisir « ${text} »${selector === undefined ? '' : ` dans « ${selector} »`}`;
 
 const ID_SCHEMA = { type: 'string', pattern: '^[A-Za-z0-9_-]{1,64}$', description: 'Identifiant de la session.' } as const;
 const URL_SCHEMA = { type: 'string', maxLength: 2048, description: 'Adresse http ou https publique.' } as const;
@@ -96,10 +101,14 @@ export function createBrowserSessionTools(options: { registry: BrowserSessionReg
     spec: { name, description, inputSchema }, toolkit: 'builtin:browser', capability: BROWSER_READ, revision: `${name}:v1`, mutating, prepare,
   });
 
-  /** Waits for the PC's answer, then runs `step` only when the person approved. Both count as one bridge step for the pause. */
+  /**
+   * Waits for the PC's answer, then runs `step` only when the person approved and the turn still runs.
+   * Both count as one bridge step for the pause. `step` passes the signal on, so a turn that ends later still sends nothing.
+   */
   async function approved(sessionId: string, action: 'click' | 'type', detail: string, signal: AbortSignal | undefined, what: string, step: () => Promise<BuiltinRun>): Promise<Prepared> {
     const answer = await track(sessionId, registry.askApproval(sessionId, { action, detail }, signal));
     if (!answer.ok) return refused(`Refus (${what}) : ${answer.message}`);
+    if (signal?.aborted) return refused(`Refus (${what}) : le tour s’est arrêté. Rien n’a été fait.`);
     return { ok: true, run: () => track(sessionId, step()) };
   }
 
@@ -151,7 +160,7 @@ export function createBrowserSessionTools(options: { registry: BrowserSessionReg
       'Clique dans une session ouverte, sur un sélecteur CSS ou en x, y (pixels de la page). La personne doit approuver ce clic sur le PC avant qu’il parte ; sans réponse, rien n’est fait. Refusé quand une personne a la main.',
       {
         type: 'object', additionalProperties: false, required: ['sessionId'],
-        properties: { sessionId: ID_SCHEMA, selector: { type: 'string', maxLength: 1_000, description: 'Sélecteur CSS de l’élément.' }, x: { type: 'number' }, y: { type: 'number' } },
+        properties: { sessionId: ID_SCHEMA, selector: { type: 'string', minLength: 1, maxLength: SELECTOR_MAX, description: 'Sélecteur CSS de l’élément.' }, x: { type: 'number' }, y: { type: 'number' } },
       },
       async (args, signal) => {
         const parsed = ClickArgs.safeParse(args);
@@ -160,7 +169,7 @@ export function createBrowserSessionTools(options: { registry: BrowserSessionReg
         const input: ClickInput = 'selector' in target ? { selector: target.selector } : { x: target.x, y: target.y };
         const detail = 'selector' in input ? `Cliquer sur « ${input.selector} »` : `Cliquer en (${input.x}, ${input.y})`;
         return approved(sessionId, 'click', detail, signal, 'clic', async () => {
-          const clicked = await registry.click(sessionId, input);
+          const clicked = await registry.click(sessionId, input, signal);
           return clicked.ok ? page(sessionId, `Clic approuvé sur le PC et fait dans « ${sessionId} ».`) : failed(clicked, 'clic');
         });
       }),
@@ -168,15 +177,14 @@ export function createBrowserSessionTools(options: { registry: BrowserSessionReg
       'Saisit du texte dans une session ouverte, dans l’élément du sélecteur CSS ou là où est le curseur. La personne doit approuver cette saisie sur le PC avant qu’elle parte ; sans réponse, rien n’est fait. Refusé quand une personne a la main.',
       {
         type: 'object', additionalProperties: false, required: ['sessionId', 'text'],
-        properties: { sessionId: ID_SCHEMA, text: { type: 'string', minLength: 1, maxLength: 10_000 }, selector: { type: 'string', maxLength: 1_000, description: 'Sélecteur CSS du champ.' } },
+        properties: { sessionId: ID_SCHEMA, text: { type: 'string', minLength: 1, maxLength: TEXT_MAX }, selector: { type: 'string', minLength: 1, maxLength: SELECTOR_MAX, description: 'Sélecteur CSS du champ.' } },
       },
       async (args, signal) => {
         const parsed = TypeArgs.safeParse(args);
         if (!parsed.success) return refused('Saisie refusée : donnez « sessionId », « text » et, au besoin, « selector ». Rien n’a été fait.');
         const { sessionId, text, selector } = parsed.data;
-        const detail = `Saisir « ${text} »${selector === undefined ? '' : ` dans « ${selector} »`}`;
-        return approved(sessionId, 'type', detail, signal, 'saisie', async () => {
-          const typed = await registry.type(sessionId, { text, ...(selector === undefined ? {} : { selector }) });
+        return approved(sessionId, 'type', typeDetail(text, selector), signal, 'saisie', async () => {
+          const typed = await registry.type(sessionId, { text, ...(selector === undefined ? {} : { selector }) }, signal);
           return typed.ok ? page(sessionId, `Saisie approuvée sur le PC et faite dans « ${sessionId} ».`) : failed(typed, 'saisie');
         });
       }),

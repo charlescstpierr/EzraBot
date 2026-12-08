@@ -221,6 +221,68 @@ test('confirmAgentPause waits for the bridge click already on the page, then gra
   }
 });
 
+test('a turn that ends as the person approves sends nothing to the page, before or after prepare returns', async () => {
+  const fake = fakeDriver();
+  const { registry, bridge } = wired(fake);
+  const click = bridge.tools.find(tool => tool.spec.name === 'browser_session_click')!;
+  const typing = bridge.tools.find(tool => tool.spec.name === 'browser_session_type')!;
+  const approve = async () => {
+    await until(() => registry.info('s1')?.approval !== null);
+    return registry.decideApproval('s1', registry.info('s1')!.approval!.id, true);
+  };
+  try {
+    assert.ok((await registry.open('s1', 'https://example.com/')).ok);
+    const racing = new AbortController();
+    const preparing = click.prepare({ sessionId: 's1', selector: '#payer' }, racing.signal);
+    assert.ok((await approve()).ok);
+    racing.abort();
+    const raced = await preparing;
+    assert.equal(raced.ok, false, 'an approval that lands with the end of the turn runs nothing');
+
+    const later = new AbortController();
+    const prepared = typing.prepare({ sessionId: 's1', text: 'fantome' }, later.signal);
+    assert.ok((await approve()).ok);
+    const ready = await prepared;
+    assert.ok(ready.ok);
+    later.abort();
+    const ran = await ready.run();
+    assert.equal(ran.reply.success, false);
+    assert.deepEqual(fake.acted(), [], 'no late step reached Chromium');
+  } finally {
+    await registry.closeAll();
+  }
+});
+
+test('a click or typing too long to show whole on the PC is refused, and the longest one allowed is shown byte for byte', async () => {
+  const fake = fakeDriver();
+  const { registry, bridge } = wired(fake);
+  const d = desk(bridge);
+  try {
+    assert.ok((await registry.open('s1', 'https://example.com/')).ok);
+    for (const [tool, args] of [
+      ['browser_session_click', { sessionId: 's1', selector: '#'.repeat(201) }],
+      ['browser_session_type', { sessionId: 's1', text: 'a'.repeat(401) }],
+      ['browser_session_type', { sessionId: 's1', text: 'a', selector: '#'.repeat(201) }],
+    ] as const) {
+      assert.equal((await d.call(tool, args)).success, false, `${tool} ${JSON.stringify(args).length}`);
+      assert.equal(registry.info('s1')?.approval, null);
+    }
+    const text = `${'«»'.repeat(199)}fin`.slice(0, 400);
+    const selector = `${'#x '.repeat(66)}#z`;
+    assert.deepEqual([text.length, selector.length], [400, 200]);
+    const typing = d.call('browser_session_type', { sessionId: 's1', text, selector });
+    await until(() => registry.info('s1')?.approval !== null);
+    const shown = registry.info('s1')!.approval!;
+    assert.equal(shown.detail, `Saisir « ${text} » dans « ${selector} »`);
+    registry.decideApproval('s1', shown.id, true);
+    assert.equal((await typing).success, true);
+    assert.deepEqual(fake.acted(), [`type ${text}`], 'what ran is what the person saw');
+  } finally {
+    await d.close();
+    await registry.closeAll();
+  }
+});
+
 test('the bridge is never offered to a mission or to a request whose origin cannot be read', async () => {
   const fake = fakeDriver();
   const { registry, bridge } = wired(fake);

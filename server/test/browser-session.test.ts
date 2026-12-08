@@ -318,3 +318,51 @@ test('close during an in-flight suspend or resume keeps the session closed', asy
     assert.equal(registry.info('s1'), null);
   }
 });
+
+test('a turn that ends while a click or typing waits its turn never reaches the page', async () => {
+  let release = () => {};
+  const fake = fakeDriver({ hold: new Promise<void>(resolve => { release = resolve; }) });
+  const registry = registryOver(fake);
+  await opened(registry, 's1');
+  const stopped = new AbortController();
+  stopped.abort();
+  assert.equal(code(await registry.click('s1', { x: 1, y: 1 }, stopped.signal)), 'denied');
+  assert.equal(code(await registry.type('s1', { text: 'tard' }, stopped.signal)), 'denied');
+  const first = registry.click('s1', { x: 2, y: 2 });
+  await tick(5);
+  const cut = new AbortController();
+  const queued = registry.type('s1', { text: 'fantome' }, cut.signal);
+  cut.abort();
+  release();
+  assert.equal(code(await first), 'ok');
+  assert.equal(code(await queued), 'denied');
+  assert.deepEqual(fake.calls.filter(call => call.startsWith('click') || call.startsWith('type')), ['click {"x":2,"y":2}'], 'only the step of the running turn reached the page');
+});
+
+test('a turn that ends while the approval wakes the session leaves no approval waiting on the PC', async () => {
+  const fake = fakeDriver({ delay: () => 30 });
+  const registry = registryOver(fake);
+  await opened(registry, 's1');
+  assert.ok((await registry.suspend('s1')).ok);
+  const stopped = new AbortController();
+  const asking = registry.askApproval('s1', { action: 'click', detail: 'Cliquer sur « #ok »' }, stopped.signal, 200);
+  await tick(5);
+  stopped.abort();
+  assert.equal(code(await asking), 'denied');
+  assert.equal(registry.info('s1')?.approval, null);
+});
+
+test('the PC shows the approval detail whole, and refuses one it could not show whole', async () => {
+  const registry = registryOver(fakeDriver());
+  await opened(registry, 's1');
+  assert.equal(code(await registry.askApproval('s1', { action: 'type', detail: 'x'.repeat(801) })), 'bad_input');
+  assert.equal(code(await registry.askApproval('s1', { action: 'type', detail: '' })), 'bad_input');
+  assert.equal(registry.info('s1')?.approval, null);
+  const detail = `${'é'.repeat(400)}${'😀'.repeat(200)}`;
+  const asking = registry.askApproval('s1', { action: 'type', detail });
+  await tick();
+  const shown = registry.info('s1')!.approval!;
+  assert.equal(shown.detail, detail);
+  registry.decideApproval('s1', shown.id, false);
+  assert.equal(code(await asking), 'denied');
+});

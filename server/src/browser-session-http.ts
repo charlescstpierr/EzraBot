@@ -44,6 +44,8 @@ const ReleaseSchema = z.strictObject({ leaseId: z.string().min(1).max(64).option
 const OpenSchema = z.strictObject({ url: z.string().min(1).max(2048), sessionId: z.string().regex(SESSION_ID).optional() });
 const ApprovalSchema = z.strictObject({ approvalId: z.string().min(1).max(64), approve: z.boolean() });
 
+/** The exact media type, so `application/jsonx` is refused while `application/json; charset=utf-8` passes. */
+const isJson = (req: IncomingMessage) => (req.headers['content-type'] ?? '').split(';')[0]!.trim().toLowerCase() === 'application/json';
 const view = (info: SessionInfo): BrowserSessionView => ({
   id: info.sessionId, mode: info.mode, generation: info.generation, url: info.url, viewerCount: info.viewers.length, lastActivityAt: info.lastActivityAt,
   hasFrame: info.frameSeq > 0, frameSeq: info.frameSeq, approval: info.approval,
@@ -113,7 +115,7 @@ export function createBrowserSessionHttpHandler(options: BrowserSessionHttpOptio
     if (id === undefined) {
       if (req.method === 'GET') return reply(200, { ok: true, sessions: registry.list().map(view) });
       if (req.method !== 'POST') return refuse('method', 'Méthode refusée.');
-      if (!(req.headers['content-type'] ?? '').startsWith('application/json')) return refuse('unsupported', 'Format refusé.');
+      if (!isJson(req)) return refuse('unsupported', 'Format refusé.');
       const parsed = OpenSchema.safeParse(await readInput(req));
       if (!parsed.success) return refuse('bad_input', 'Donnez « url » (adresse http ou https publique) et, au besoin, « sessionId » (1 à 64 lettres, chiffres, « _ » ou « - »).');
       const opened = await registry.open(parsed.data.sessionId ?? `pc-${randomUUID().slice(0, 8)}`, parsed.data.url);
@@ -149,7 +151,7 @@ export function createBrowserSessionHttpHandler(options: BrowserSessionHttpOptio
       return true;
     }
     const json = req.method === 'POST' && (action === 'input' || action === 'takeover' || action === 'release' || action === 'approval');
-    if (json && !(req.headers['content-type'] ?? '').startsWith('application/json')) return refuse('unsupported', 'Format refusé.');
+    if (json && !isJson(req)) return refuse('unsupported', 'Format refusé.');
     if (json && action === 'input') {
       const parsed = HumanInputSchema.safeParse(await readInput(req));
       if (!parsed.success) return refuse('bad_input', 'Entrée clavier, souris ou presse-papiers invalide.');

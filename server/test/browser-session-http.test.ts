@@ -197,6 +197,12 @@ test('mouse, keyboard and clipboard input over HTTP get 403 observe_only and nev
     }
     assert.equal((await http.call('POST', '/api/browser-sessions/s1/input', { body: { kind: 'touch' } })).status, 400);
     assert.equal((await http.call('POST', '/api/browser-sessions/s1/input', { headers: { 'content-type': 'text/plain' }, body: {} })).status, 415);
+    for (const type of ['application/jsonx', 'application/json-patch+json', 'application/jsonp; charset=utf-8']) {
+      assert.equal((await http.call('POST', '/api/browser-sessions/s1/input', { headers: { 'content-type': type }, body: {} })).status, 415, type);
+      assert.equal((await http.call('POST', '/api/browser-sessions', { headers: { 'content-type': type }, body: { url: 'https://example.com/' } })).status, 415, type);
+    }
+    assert.equal((await http.call('POST', '/api/browser-sessions/s1/input', { headers: { 'content-type': 'Application/JSON ; charset=utf-8' }, body: { kind: 'touch' } })).status, 400,
+      'the exact media type passes with parameters, in any case');
     const missing = await http.call('POST', '/api/browser-sessions/ghost/input', { body: { kind: 'clipboard', text: 'x' } });
     assert.equal(missing.status, 404);
     assert.equal((await body(missing)).code, 'not_found');

@@ -26,7 +26,8 @@ const COORDINATE_MAX = 10_000;
 const PAUSE_TIMEOUT_MS = 10_000;
 const UNCERTAIN_MAX = 16;
 const APPROVAL_TIMEOUT_MS = 120_000;
-const APPROVAL_DETAIL_UNITS = 500;
+/** Holds the whole step the agent asks for: the bridge bounds its selector and text below this, so the PC never shows a cut step. */
+export const APPROVAL_DETAIL_UNITS = 800;
 const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 export const SESSION_ID = /^[A-Za-z0-9_-]{1,64}$/;
 
@@ -135,6 +136,8 @@ export type BrowserSessionRegistryOptions = {
 const ok = <T>(value: T): SessionResult<T> => ({ ok: true, value });
 const fail = (code: SessionCode, message: string): SessionResult<never> => ({ ok: false, code, message });
 const CLOSED = fail('closed', 'La session de navigateur est fermée.');
+/** The agent's turn ended: its waiting approval or step stops, and nothing reaches the page. */
+const STOPPED = fail('denied', 'Le tour s’est arrêté. Rien n’a été fait.');
 
 function inputProblem(input: PageInput): string | null {
   if (input.kind === 'text') return input.text.length > 0 && input.text.length <= TEXT_MAX_UNITS ? null : `Le texte compte de 1 à ${TEXT_MAX_UNITS} caractères.`;
@@ -236,20 +239,22 @@ export function createBrowserSessionRegistry(options: BrowserSessionRegistryOpti
     const blocked = agentBlocked(session);
     if (blocked) return blocked;
     if (session.approval) return fail('busy', 'Une autre action de l’agent attend déjà la réponse du PC.');
-    if (signal?.aborted) return fail('denied', 'Le tour s’est arrêté avant la réponse du PC. Rien n’a été fait.');
+    if (request.detail.length === 0 || request.detail.length > APPROVAL_DETAIL_UNITS) return fail('bad_input', `La demande au PC compte de 1 à ${APPROVAL_DETAIL_UNITS} caractères.`);
+    if (signal?.aborted) return STOPPED;
     if (session.mode === 'paused') {
       const woke = await resume(sessionId);
       if (!woke.ok) return woke;
+      if (signal?.aborted) return STOPPED;
       const late = agentBlocked(session) ?? (session.approval ? fail('busy', 'Une autre action de l’agent attend déjà la réponse du PC.') : null);
       if (late) return late;
     }
-    const view: AgentApproval = { id: randomUUID(), action: request.action, detail: Array.from(request.detail).slice(0, APPROVAL_DETAIL_UNITS).join(''), requestedAt: now() };
+    const view: AgentApproval = { id: randomUUID(), action: request.action, detail: request.detail, requestedAt: now() };
     let timer: NodeJS.Timeout | undefined;
     let onAbort = () => {};
     const answered = new Promise<SessionResult>(resolve => {
       session.approval = { view, settle: resolve };
       timer = setTimeout(() => settleApproval(session, fail('timeout', `Personne n’a répondu sur le PC en ${Math.round(timeoutMs / 1000)} s. Rien n’a été fait.`)), timeoutMs);
-      onAbort = () => settleApproval(session, fail('denied', 'Le tour s’est arrêté avant la réponse du PC. Rien n’a été fait.'));
+      onAbort = () => settleApproval(session, STOPPED);
       signal?.addEventListener('abort', onAbort, { once: true });
     });
     session.lastActivityAt = now();
@@ -291,7 +296,8 @@ export function createBrowserSessionRegistry(options: BrowserSessionRegistryOpti
    * Counts the action from the call on, so a suspend that arrives meanwhile is refused, then wakes the session in its turn.
    * A takeover that lands while the action waits its turn refuses it there. A mutating action that times out is recorded as uncertain.
    */
-  async function act<T>(sessionId: string, run: (session: Session) => Promise<SessionResult<T>>, action?: UncertainAction['action']): Promise<SessionResult<T>> {
+  async function act<T>(sessionId: string, run: (session: Session) => Promise<SessionResult<T>>, action?: UncertainAction['action'], signal?: AbortSignal): Promise<SessionResult<T>> {
+    if (signal?.aborted) return STOPPED;
     const found = live(sessionId);
     if (!found.ok) return found;
     const session = found.value;
@@ -303,6 +309,8 @@ export function createBrowserSessionRegistry(options: BrowserSessionRegistryOpti
       return await inTurn(session, async () => {
         const late = agentBlocked(session);
         if (late) return late;
+        // The turn may end while the step waits its turn or wakes the container: a late step never reaches the page.
+        if (signal?.aborted) return STOPPED;
         const result = await run(session);
         if (action && !result.ok && result.code === 'timeout') {
           session.uncertain = [...session.uncertain, { action, at: now(), generation: session.generation, status: 'unknown' as const }].slice(-UNCERTAIN_MAX);
@@ -603,17 +611,17 @@ export function createBrowserSessionRegistry(options: BrowserSessionRegistryOpti
         return navigated;
       }, 'navigate');
     },
-    async click(sessionId: string, input: ClickInput): Promise<SessionResult> {
+    async click(sessionId: string, input: ClickInput, signal?: AbortSignal): Promise<SessionResult> {
       const problem = clickProblem(input);
-      return problem ? fail('bad_input', problem) : act(sessionId, session => session.page.click(input), 'click');
+      return problem ? fail('bad_input', problem) : act(sessionId, session => session.page.click(input), 'click', signal);
     },
-    async type(sessionId: string, input: TypeInput): Promise<SessionResult> {
+    async type(sessionId: string, input: TypeInput, signal?: AbortSignal): Promise<SessionResult> {
       if (input.text.length > TEXT_MAX_UNITS) return fail('bad_input', `Le texte compte au plus ${TEXT_MAX_UNITS} caractères.`);
       if (input.selector !== undefined) {
         const problem = clickProblem({ selector: input.selector });
         if (problem) return fail('bad_input', problem);
       }
-      return act(sessionId, session => session.page.type(input), 'type');
+      return act(sessionId, session => session.page.type(input), 'type', signal);
     },
     async snapshot(sessionId: string, input: { maxBytes?: number } = {}): Promise<SessionResult<PageText>> {
       const maxBytes = input.maxBytes ?? SNAPSHOT_BYTES;
