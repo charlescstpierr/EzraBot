@@ -54,6 +54,7 @@ export type HttpOptions = {
 };
 
 const STATIC_FILES: Record<string, { file: string; type: string }> = {
+  '/theme-init.js': { file: 'dist/web/theme-init.js', type: 'text/javascript; charset=utf-8' },
   '/react-app.js': { file: 'dist/web/react-app.js', type: 'text/javascript; charset=utf-8' },
   '/react-app.css': { file: 'dist/web/react-app.css', type: 'text/css; charset=utf-8' },
   '/assets/prototype.css': { file: 'assets/prototype.css', type: 'text/css; charset=utf-8' },

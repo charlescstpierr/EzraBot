@@ -3,7 +3,7 @@
   overflow-wrap: anywhere;
 }
 .modal .ez-tools {
-  border-top: 1px solid #e6ebdf;
+  border-top: 1px solid var(--ez-border);
   margin-top: 22px;
   padding-top: 6px;
   width: 100%;
@@ -20,14 +20,14 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 6px 14px;
-  border: 1px solid #e6ebdf;
+  border: 1px solid var(--ez-border);
   border-radius: 10px;
   padding: 10px 12px;
   font-size: 13px;
-  color: #56634a;
+  color: var(--ez-muted-foreground);
 }
 .ez-tools-list li strong {
-  color: #26301e;
+  color: var(--ez-foreground);
 }
 .ez-tools-list li button {
   margin-left: auto;
@@ -36,7 +36,7 @@
   display: block;
   font-size: 12px;
   line-height: 1.6;
-  color: #7b8770;
+  color: var(--ez-subtle-foreground);
 }
 .ez-tools fieldset {
   border: 0;
@@ -61,9 +61,9 @@
   flex: none;
 }
 .ez-tools-card {
-  border: 1px solid #cfdcc0;
+  border: 1px solid var(--ez-border);
   border-radius: 14px;
-  background: #fbfdf7;
+  background: var(--ez-surface-subtle);
   padding: 14px 16px;
   margin-top: 12px;
   max-width: 640px;
@@ -72,8 +72,8 @@
 .ez-tools-card[data-state="unknown"],
 .ez-tools-card[data-state="failed"],
 .ez-tools-card[data-state="blocked"] {
-  border-color: #e0b98a;
-  background: #fffaf2;
+  border-color: var(--ez-border);
+  background: var(--ez-warning-surface);
 }
 .ez-tools-card dl {
   display: grid;
@@ -88,20 +88,20 @@
 .ez-tools-card dt {
   width: 72px;
   flex: none;
-  color: #7b8770;
+  color: var(--ez-subtle-foreground);
 }
 .ez-tools-card dd {
   margin: 0;
-  color: #26301e;
+  color: var(--ez-foreground);
   font-weight: 550;
 }
 .ez-tools-arguments-title {
   font-size: 12px;
-  color: #7b8770;
+  color: var(--ez-subtle-foreground);
   margin: 8px 0 4px;
 }
 .ez-tools-arguments {
-  background: #f1f5ea;
+  background: var(--ez-surface-hover);
   border-radius: 9px;
   padding: 10px 12px;
   font-size: 12px;
@@ -114,13 +114,13 @@
 .ez-tools-outcome {
   font-size: 13px;
   margin: 10px 0;
-  color: #3d4a31;
+  color: var(--ez-muted-foreground);
 }
 .ez-tools-card small,
 .ez-tools-card details {
   display: block;
   font-size: 12px;
-  color: #7b8770;
+  color: var(--ez-subtle-foreground);
   margin-top: 8px;
 }
 .ez-chat-services {
@@ -128,7 +128,7 @@
   align-items: flex-start;
   gap: 8px;
   font-size: 12px;
-  color: #56634a;
+  color: var(--ez-muted-foreground);
   margin: 6px 4px 0;
 }
 .ez-chat-services input {
@@ -140,7 +140,7 @@
 .ez-tools summary {
   cursor: pointer;
   font-size: 13px;
-  color: #56634a;
+  color: var(--ez-muted-foreground);
 }
 .ez-tools select,
 .ez-tools input {
@@ -153,7 +153,7 @@
 }
 .ez-source-note {
   font-size: 12px;
-  color: #56634a;
+  color: var(--ez-muted-foreground);
   margin: 6px 0 0;
 }
 .ez-source-link {

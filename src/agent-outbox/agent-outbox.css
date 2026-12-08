@@ -1,9 +1,9 @@
 .agent-outbox {
   margin: 12px 24px 0;
   padding: 12px 14px;
-  background: #fff6ef;
-  color: #9c5528;
-  border: 1px solid #eed6be;
+  background: var(--ez-warning-surface);
+  color: var(--ez-warning-foreground);
+  border: 1px solid var(--ez-border);
   border-radius: 8px;
   font-size: 12px;
   display: grid;

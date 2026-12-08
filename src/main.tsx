@@ -70,6 +70,7 @@ import { RoutinesPage } from "./routines";
 import { EventsPage } from "./events";
 import { ENGINE_LABELS, GovernancePage } from "./governance";
 import { BrowserSessionPanel } from "./browser-session";
+import { initTheme, useTheme, type ThemePreference } from "./theme";
 function browserStorage(
   kind: "localStorage" | "sessionStorage",
 ): KeyValueStorage | null {
@@ -113,7 +114,13 @@ function bookStorage(): KeyValueStorage {
   }
   return pageStorage();
 }
+const THEME_CHOICES: [ThemePreference, string][] = [
+  ["system", "Système"],
+  ["light", "Clair"],
+  ["dark", "Sombre"],
+];
 function App() {
+  const theme = useTheme();
   const [view, setView] = useState<PcView | null>(null),
     [agents, setAgents] = useState<AgentsView | null>(null),
     [offline, setOffline] = useState(""),
@@ -903,6 +910,21 @@ function App() {
                 <p>
                   React et Three.js avec les données conservées sur votre PC.
                 </p>
+                <div
+                  className="theme-switch"
+                  role="group"
+                  aria-label="Apparence"
+                >
+                  {THEME_CHOICES.map(([choice, label]) => (
+                    <button
+                      key={choice}
+                      aria-pressed={theme.preference === choice}
+                      onClick={() => theme.setPreference(choice)}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
                 <a
                   className="outline"
                   href={`/api/export?threadBotId=${encodeURIComponent(view?.activeBotId ?? "")}`}
@@ -939,4 +961,5 @@ function App() {
   );
   return <AgentOutboxProvider value={outbox}>{shell}</AgentOutboxProvider>;
 }
+initTheme();
 createRoot(document.getElementById("root")!).render(<App />);

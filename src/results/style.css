@@ -17,9 +17,9 @@
   font: inherit;
   max-width: 100%;
   padding: 8px;
-  border: 1px solid var(--line, #ddd);
+  border: 1px solid var(--line, var(--ez-border));
   border-radius: 8px;
-  background: white;
+  background: var(--ez-surface);
 }
 .results-list {
   list-style: none;
@@ -33,8 +33,8 @@
   display: grid;
   gap: 8px;
   padding: 20px;
-  background: white;
-  border: 1px solid var(--line, #ddd);
+  background: var(--ez-surface);
+  border: 1px solid var(--line, var(--ez-border));
   border-radius: 12px;
   overflow-wrap: anywhere;
 }
@@ -43,20 +43,20 @@
 }
 .results-list small,
 .results-list button > span {
-  color: #555;
+  color: var(--ez-muted-foreground);
 }
 .results-list .results-open {
-  color: #335444;
+  color: var(--ez-muted-foreground);
 }
 .results-page button:focus-visible,
 .results-page summary:focus-visible,
 .results-page select:focus-visible {
-  outline: 3px solid #335444;
+  outline: 3px solid var(--ez-success-foreground);
   outline-offset: 3px;
 }
 .results-activity {
   margin-top: 28px;
-  color: #555;
+  color: var(--ez-muted-foreground);
 }
 .results-activity summary {
   cursor: pointer;

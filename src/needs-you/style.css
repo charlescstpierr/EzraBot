@@ -18,14 +18,14 @@
   font-size: 11px;
   padding: 2px 7px;
   border-radius: 6px;
-  background: #e3e9dc;
-  color: #4f5f42;
+  background: var(--ez-surface-active);
+  color: var(--ez-muted-foreground);
 }
 .needs-you-page .needs-you-notice {
   padding: 10px 14px;
   border-radius: 10px;
-  background: #fff6e8;
-  color: #7a5a2c;
+  background: var(--ez-warning-surface);
+  color: var(--ez-warning-foreground);
 }
 .needs-you-filter {
   display: flex;
@@ -38,9 +38,9 @@
   font: inherit;
   max-width: 100%;
   padding: 8px;
-  border: 1px solid #dce4d2;
+  border: 1px solid var(--ez-border);
   border-radius: 8px;
-  background: white;
+  background: var(--ez-surface);
 }
 .needs-you-list {
   list-style: none;
@@ -55,25 +55,25 @@
   display: grid;
   gap: 6px;
   padding: 18px 20px;
-  background: white;
-  border: 1px solid #e3e8db;
-  border-left: 4px solid #9bbd7f;
+  background: var(--ez-surface);
+  border: 1px solid var(--ez-border);
+  border-left: 4px solid var(--ez-accent);
   border-radius: 12px;
   overflow-wrap: anywhere;
 }
 .needs-you-list .needs-you-card:hover {
-  background: #fafcf7;
+  background: var(--ez-surface-subtle);
 }
 .needs-you-list .needs-you-tool-approval,
 .needs-you-list .needs-you-mission-waiting {
-  border-left-color: #d98b2b;
+  border-left-color: var(--ez-warning);
 }
 .needs-you-list .needs-you-work-failed,
 .needs-you-list .needs-you-mission-failed {
-  border-left-color: #c75a4a;
+  border-left-color: var(--ez-danger);
 }
 .needs-you-list .needs-you-working {
-  border-left-color: #c9d3bd;
+  border-left-color: var(--ez-border);
 }
 .needs-you-card strong {
   font-size: 17px;
@@ -82,36 +82,36 @@
   justify-self: start;
   padding: 4px 8px;
   border-radius: 6px;
-  background: #f1f4ec;
-  color: #5f7449;
+  background: var(--ez-surface-hover);
+  color: var(--ez-muted-foreground);
   font-size: 11px;
   font-weight: 600;
 }
 .needs-you-card .needs-you-detail,
 .needs-you-card small {
-  color: #555;
+  color: var(--ez-muted-foreground);
 }
 .needs-you-card .needs-you-action {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  color: #335444;
+  color: var(--ez-muted-foreground);
   font-weight: 600;
 }
 .needs-you-empty {
   margin: 40px 0;
   padding: 36px 24px;
   text-align: center;
-  border: 1px dashed #dce4d2;
+  border: 1px dashed var(--ez-border);
   border-radius: 14px;
-  color: #69775b;
+  color: var(--ez-muted-foreground);
 }
 .needs-you-empty h2 {
   justify-content: center;
 }
 .needs-you-page button:focus-visible,
 .needs-you-page select:focus-visible {
-  outline: 3px solid #335444;
+  outline: 3px solid var(--ez-success-foreground);
   outline-offset: 3px;
 }
 @media (max-width: 600px) {
