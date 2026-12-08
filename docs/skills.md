@@ -2,7 +2,7 @@
 
 Une compétence est une procédure écrite que la personne relit et approuve. Le modèle peut la suivre. Elle n'accorde aucun droit.
 
-Le module est `server/src/skills.ts`. Il n'est pas encore branché sur les tours de chat : ce lot livre le registre, ses règles de sûreté et le texte à injecter.
+Le registre est `server/src/skills.ts`. Les compétences approuvées entrent dans les tours de chat. L'écran Gouvernance permet de les relire, d'en créer, de les approuver et de les révoquer.
 
 ## Ce qu'une compétence n'est pas
 
@@ -73,6 +73,40 @@ const block = formatApprovedSkillsForContext(active);
 - `manifest.json` est écrit dans un fichier temporaire du même dossier, synchronisé sur disque, puis renommé. Un lecteur voit l'ancien manifeste ou le nouveau, jamais un mélange.
 - Au plus 256 dossiers sont examinés.
 
+## Tours qui reçoivent les compétences
+
+`main.ts` crée le registre sur `<dataDir>/skills/` et le donne au store. Le store relit le registre à chaque tour de chat qui répond à une demande de la personne (`lane === 'chat'`, `purpose.kind === 'request'`, sans événement ni bilan). Une compétence révoquée ou modifiée sur disque disparaît donc dès le tour suivant, sans redémarrage.
+
+- Le bloc entre dans `baseInstructions`, juste après les consignes de la personne pour le personnage.
+- Un travail documentaire, un compte rendu d'action, un tour déclenché par un événement et un bilan ne reçoivent aucune compétence.
+- Le bloc fait partie du texte haché du tour. `CONTEXT_POLICY_VERSION` ne change pas : un tour sans compétence garde le même texte et la même empreinte.
+- Un `manifest.json` illisible ou une erreur de lecture du disque donne un tour sans compétence, jamais un tour en échec. Le serveur écrit `{"event":"skills","state":"unreadable"}` dans son journal à chaque tour concerné (`skillsForTurn` dans `skills.ts`).
+
+## Gouvernance
+
+L'onglet « Compétences » de l'écran Gouvernance montre la carte « Compétences confirmées ».
+
+1. La liste donne chaque dossier, son état et le début de l'empreinte approuvée.
+2. « Relire » affiche le texte entier de `SKILL.md`, son nom, sa version et son SHA-256.
+3. « Approuver cette version » envoie l'empreinte relue. Si le fichier a changé depuis, le serveur refuse. Les outils déclarés sont cochés d'avance ; décocher un outil le retire de l'approbation.
+4. « Révoquer » retire la compétence des tours suivants.
+5. « Nouveau brouillon » crée un dossier neuf et son `SKILL.md`. Un brouillon n'est jamais actif avant son approbation.
+
+Routes du PC, toutes avec le jeton de page `x-mino-csrf`. Les `POST` exigent aussi l'origine locale et `content-type: application/json`.
+
+| Route | Corps | Effet |
+| --- | --- | --- |
+| `GET /api/skills` | | liste des états |
+| `GET /api/skills/:slug` | | état, `skill` lu et `text` complet du fichier |
+| `POST /api/skills/drafts` | `{ slug, text }` | crée le dossier et `SKILL.md` en création exclusive |
+| `POST /api/skills/approve` | `{ slug, allowedTools, sha256 }` | approuve les octets dont l'empreinte est `sha256` |
+| `POST /api/skills/revoke` | `{ slug }` | révoque |
+
+- L'approbateur enregistré est toujours `Personne (PC)`. Le corps ne peut pas le choisir.
+- Un corps avec une clé de trop, un `slug` hors format ou un `sha256` absent reçoit 422.
+- Un manifeste illisible ou trop grand reçoit 409, et rien n'est écrit.
+- Un brouillon refuse un dossier existant, un lien et un nom qui porte une approbation active : recréer les octets approuvés ne doit pas réactiver une compétence sans nouvelle relecture.
+
 ## Texte injecté
 
 `formatApprovedSkillsForContext` rend une règle, puis une ligne JSON par compétence (`skill`, `name`, `version`, `sha256`, `allowedTools`, `truncated`, `procedure`). Le JSON empêche une procédure d'ouvrir une ligne à elle. Le bloc entier, règle et note d'omission comprises, tient dans `maxBytes` octets UTF-8 (16 Kio par défaut). Si la règle seule ne tient pas, le résultat est vide. Une procédure coupée porte `"truncated":true`, et les compétences omises sont comptées quand la note tient.
@@ -83,12 +117,13 @@ La règle dit que les compétences sont des procédures, qu'elles n'accordent au
 
 ```sh
 npm run build --prefix server
-node --test --test-global-setup=server/dist/test/global-setup.js server/dist/test/skills.test.js
+node --test --test-concurrency=1 --test-global-setup=server/dist/test/global-setup.js server/dist/test/skills.test.js server/dist/test/context.test.js server/dist/test/skills-http.test.js
 node scripts/run-evals.mjs --category skills
+npx playwright test tests/skills-parcours.spec.ts
 ```
 
 ## Limites
 
-- Aucune interface ni route HTTP ne crée, approuve ou révoque une compétence. Ce lot fournit le module seulement.
-- Aucun tour ne reçoit encore le bloc. Le branchement sur `context.ts` viendra dans un lot séparé.
+- Les missions (`missions.ts`) ne reçoivent pas encore de compétence. Leur exécuteur écrit dans un dossier de travail ; ce branchement demande sa propre analyse de risque.
+- Le téléphone ne montre pas les compétences et ne peut pas les approuver.
 - Le registre ne protège pas contre une personne qui a déjà les droits d'écriture sur `manifest.json` : elle peut approuver à la place du serveur.

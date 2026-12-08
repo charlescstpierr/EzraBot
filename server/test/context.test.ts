@@ -276,3 +276,18 @@ test('a document step never hears of read tools: only a chat request can call th
   assert.match(step, /Tu n’as ni outil ni accès externe/);
   assert.doesNotMatch(step, /web_search/);
 });
+
+test('regression: approved skills follow the person’s instructions in a chat request, and never reach a document, receipt or check-in turn', () => {
+  const skills = 'Compétences confirmées par la personne : BLOC_COMPETENCES';
+  const chat = composeContext(source({ bot: { ...bot, instructions: 'CONSIGNE_PERSONNE' }, skills })).turn.baseInstructions;
+  assert.match(chat, /CONSIGNE_PERSONNE\n\nCompétences confirmées par la personne : BLOC_COMPETENCES/);
+  assert.notEqual(composeContext(source({ skills })).sha256, composeContext(source()).sha256);
+  assert.equal(composeContext(source({ skills: '' })).sha256, composeContext(source()).sha256, 'an empty block is the skill-less turn');
+
+  const task: ContextSource['task'] = { step: 'draft', authorName: 'Mino', reviewerName: null, goal: null, infos: [], document: null, handoff: null };
+  const receipt: ContextSource['receipt'] = { priorReply: 'ok', toolkit: 'gmail', accountAlias: 'a', toolSlug: 'GMAIL_FETCH_EMAILS', version: '1', arguments: '{}', state: 'completed', category: null, logId: null, summary: null };
+  for (const patch of [{ task }, { receipt }, { checkin: { facts: 1 } }]) {
+    const turn = composeContext(source({ skills, ...patch })).turn;
+    assert.doesNotMatch(turn.baseInstructions + turn.input, /BLOC_COMPETENCES/, Object.keys(patch)[0]);
+  }
+});

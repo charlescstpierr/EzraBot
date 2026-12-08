@@ -2,6 +2,14 @@
 
 Le ticket #30 raccorde Honcho au chat. Un personnage qui a un projet de mémoire reçoit, pour chaque demande de sa conversation, une mémoire bornée faite de vos originaux relus. Honcho est alors sa seule mémoire longue. Cette fonction est désactivée tant que le serveur n'a pas de configuration, de budget et votre accord.
 
+## Frontière avec les compétences
+
+Cette frontière est fixée (#15, #16, #54) :
+
+- Pour un personnage qui a un projet de mémoire Honcho, Honcho est la seule mémoire longue. Ce que la personne a dit ou déclaré se retrouve par Honcho, nulle part ailleurs. Un personnage sans projet Honcho garde ses souvenirs locaux (voir plus bas).
+- Une compétence `SKILL.md` n'est pas une mémoire. C'est une procédure que la personne a écrite ou relue, puis approuvée. Elle ne retient rien sur la personne ni sur les conversations, et aucun tour ne l'écrit. Voir [skills.md](skills.md).
+- Une compétence n'accorde aucun droit. Elle ne remplace ni une approbation d'action ni l'accord de mémoire.
+
 ## Ce que voit la personne
 
 Sans configuration Honcho, rien ne change : les souvenirs locaux d'un personnage restent envoyés au moteur.

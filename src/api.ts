@@ -265,6 +265,79 @@ export const fetchToolAudit = (limit: number, signal?: AbortSignal) =>
     undefined,
     signal,
   );
+/**
+ * What `/api/skills` returns, as the page reads it. `server/src/skills.ts` holds the source types; it uses Node
+ * modules, so the browser build cannot import it.
+ */
+export type SkillStatus =
+  "draft" | "approved" | "tampered" | "revoked" | "invalid" | "missing";
+export type SkillApproval = {
+  sha256: string;
+  allowedTools: string[];
+  approvedAt: string;
+  revokedAt: string | null;
+};
+export type SkillState = {
+  slug: string;
+  status: SkillStatus;
+  reason: string | null;
+  approval: SkillApproval | null;
+};
+export type SkillReview = SkillState & {
+  skill: {
+    name: string;
+    description: string;
+    version: string;
+    allowedTools: string[];
+    sha256: string;
+  } | null;
+  text: string | null;
+};
+/** One exchange with the PC-only skills routes. A refusal throws its message. */
+async function skillsFetch(
+  route: string,
+  body?: unknown,
+  signal?: AbortSignal,
+): Promise<Record<string, unknown>> {
+  const response = await fetch(`/api/skills${route}`, {
+    signal,
+    cache: "no-store",
+    headers: {
+      "x-mino-csrf": csrfToken(),
+      ...(body === undefined ? {} : { "content-type": "application/json" }),
+    },
+    ...(body === undefined
+      ? {}
+      : { method: "POST", body: JSON.stringify(body) }),
+  });
+  const data: unknown = await response.json().catch(() => null);
+  if (!isRecord(data) || data.ok !== true)
+    throw Error(
+      isRecord(data) && typeof data.message === "string"
+        ? data.message
+        : `Service indisponible (${response.status}).`,
+    );
+  return data;
+}
+/** Every skill folder and approval, with what the next chat turn would do with it. */
+export const fetchSkills = async (signal?: AbortSignal) =>
+  (await skillsFetch("", undefined, signal)).skills as SkillState[];
+/** The whole `SKILL.md` text and the SHA-256 an approval must name. */
+export const fetchSkill = async (slug: string, signal?: AbortSignal) =>
+  (await skillsFetch(`/${encodeURIComponent(slug)}`, undefined, signal))
+    .skill as SkillReview;
+export const createSkillDraft = (slug: string, text: string) =>
+  skillsFetch("/drafts", { slug, text });
+/** Refused when the file no longer hashes to `sha256`, the text the person read. */
+export const approveSkill = async (
+  slug: string,
+  allowedTools: string[],
+  sha256: string,
+) =>
+  (await skillsFetch("/approve", { slug, allowedTools, sha256 }))
+    .approval as SkillApproval;
+export const revokeSkill = async (slug: string) =>
+  (await skillsFetch("/revoke", { slug })).approval as SkillApproval;
 export async function fetchDiagnostics(
   signal?: AbortSignal,
 ): Promise<DiagnosticsSnapshot> {

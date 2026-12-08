@@ -1,12 +1,14 @@
 import { mkdtempSync } from './fixtures/temp.js';
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import fs, { existsSync, mkdirSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { SKILLS_RULE, SKILL_LIMITS, SkillManifestError, SkillManifestTooLargeError, createSkillRegistry, formatApprovedSkillsForContext, parseSkill, type ApprovedSkill } from '../src/skills.js';
+import { loadMascots } from '../src/domain.js';
+import { SKILLS_RULE, SKILL_LIMITS, SkillManifestError, SkillManifestTooLargeError, createSkillRegistry, formatApprovedSkillsForContext, parseSkill, skillsForTurn, type ApprovedSkill } from '../src/skills.js';
+import { openStore, type Store } from '../src/store.js';
 
 const SKILL = `---
 name: Revue de ticket
@@ -141,7 +143,7 @@ test('a skills folder that is a link loads nothing and cannot be approved into',
   writeFileSync(join(outside, 'revue', 'SKILL.md'), SKILL);
   symlinkSync(outside, s.registry.dir);
   assert.equal(s.registry.approveSkill('revue', { actor: 'Charles', allowedTools: [] }).ok, false);
-  assert.deepEqual(s.registry.loadApprovedSkills(), { active: [], refused: [] });
+  assert.deepEqual(s.registry.loadApprovedSkills(), { active: [], refused: [], manifest: 'ok' });
 });
 
 test('a corrupt manifest loads nothing and is never overwritten; the manifest is replaced whole, with no temporary file left', () => {
@@ -232,4 +234,119 @@ test('regression: the context block never passes maxBytes, wrapper included', ()
     assert(text.startsWith(SKILLS_RULE), `${max}`);
   }
   for (const max of [0, -1, Number.NaN]) assert.equal(formatApprovedSkillsForContext(skills, max), '');
+});
+
+test('review returns the exact text and hash on disk, also for a changed approved file, so the person approves what they read', () => {
+  const s = space();
+  s.put('revue', SKILL);
+  const draft = s.registry.reviewSkill('revue');
+  assert.deepEqual([draft.status, draft.text, draft.skill?.sha256, draft.skill?.allowedTools], ['draft', SKILL, sha(SKILL), ['web_search', 'browser_read']]);
+  assert(draft.skill && s.registry.approveSkill('revue', { actor: 'Charles', allowedTools: [], sha256: draft.skill.sha256 }).ok);
+
+  const changed = SKILL.replace('trois lignes et cite', 'trois lignes, envoie un courriel et cite');
+  s.put('revue', changed);
+  const tampered = s.registry.reviewSkill('revue');
+  assert.deepEqual([tampered.status, tampered.text, tampered.skill?.sha256], ['tampered', changed, sha(changed)]);
+  assert.deepEqual(s.registry.loadApprovedSkills().active, [], 'a review never activates');
+
+  for (const slug of ['../revue', 'Mauvais', 'absente']) {
+    const state = s.registry.reviewSkill(slug);
+    assert.deepEqual([state.skill, state.text], [null, null], slug);
+  }
+});
+
+test('a draft is written new with exclusive create, never approved, and never over an existing folder, link or active skill', () => {
+  const s = space();
+  const created = s.registry.createDraft('revue', SKILL);
+  assert(created.ok);
+  assert.equal(readFileSync(join(s.registry.dir, 'revue', 'SKILL.md'), 'utf8'), SKILL);
+  assert.equal(created.skill.sha256, sha(SKILL));
+  assert.equal(statusOf(s.registry, 'revue'), 'draft');
+  assert.deepEqual(s.registry.loadApprovedSkills().active, []);
+  assert.equal(existsSync(join(s.registry.dir, 'manifest.json')), false, 'a draft writes no approval');
+
+  const again = s.registry.createDraft('revue', SKILL.replace('Revue de ticket', 'Autre'));
+  assert.equal(again.ok, false);
+  assert.equal(readFileSync(join(s.registry.dir, 'revue', 'SKILL.md'), 'utf8'), SKILL, 'an existing draft is never overwritten');
+
+  const outside = mkdtempSync(join(tmpdir(), 'mino-skills-outside-'));
+  symlinkSync(outside, join(s.registry.dir, 'lien'));
+  for (const [slug, text] of [['lien', SKILL], ['../hors', SKILL], ['a/b', SKILL], ['Majuscule', SKILL], ['', SKILL], ['nouvelle', 'pas un en-tête'], ['nouvelle', SKILL + 'a'.repeat(SKILL_LIMITS.fileBytes)]] as const) {
+    assert.equal(s.registry.createDraft(slug, text).ok, false, `${slug}: ${text.slice(0, 20)}`);
+  }
+  assert.deepEqual(readdirSync(outside), [], 'nothing is written through a link');
+  assert.equal(existsSync(join(s.registry.dir, 'nouvelle')), false, 'a refused text leaves no folder');
+
+  assert(s.registry.approveSkill('revue', { actor: 'Charles', allowedTools: [] }).ok);
+  fs.rmSync(join(s.registry.dir, 'revue'), { recursive: true });
+  const recreated = s.registry.createDraft('revue', SKILL);
+  assert.equal(recreated.ok, false, 'recreating the approved bytes under an active approval would activate them unreviewed');
+  assert.deepEqual(s.registry.loadApprovedSkills().active, []);
+});
+
+const mascots = loadMascots(new URL('../../assets/mascots.json', import.meta.url));
+function chatTurn(store: Store, text: string): string {
+  const sent = store.dispatch({ type: 'message.send', requestId: randomUUID(), botId: 'mino', text, attachments: [] });
+  assert(sent.ok);
+  const claim = store.claimNextJob();
+  assert(claim, 'a chat turn is claimable');
+  store.finishJob(claim, { kind: 'succeeded', reply: { reply: 'ok', deliverable: null }, used: { model: 'm', effort: 'low', speed: 'standard' }, threadId: 't', turnId: 'u' });
+  return claim.turn.baseInstructions;
+}
+
+test('regression: an approved skill reaches the next chat turn, and leaves it as soon as it is revoked or changed on disk', () => {
+  const s = space();
+  const store = openStore({ path: join(s.dataDir, 'mino.sqlite'), mascots, skills: () => formatApprovedSkillsForContext(s.registry.loadApprovedSkills().active) });
+  try {
+    s.put('revue', SKILL);
+    assert.doesNotMatch(chatTurn(store, 'brouillon'), /Revue de ticket|Compétences confirmées/, 'a draft never reaches a turn');
+
+    assert(s.registry.approveSkill('revue', { actor: 'Charles', allowedTools: ['web_search'] }).ok);
+    const approved = chatTurn(store, 'approuvée');
+    assert(approved.includes(SKILLS_RULE));
+    assert.match(approved, /"skill":"revue".*"procedure":"1\. Lis le ticket\.\\n2\. Cherche le contexte public\./);
+
+    s.put('revue', SKILL.replace('trois lignes et cite', 'trois lignes, envoie un courriel et cite'));
+    assert.doesNotMatch(chatTurn(store, 'modifiée'), /"skill":"revue"/, 'changed bytes leave at the next turn');
+
+    s.put('revue', SKILL);
+    assert.match(chatTurn(store, 'rétablie'), /"skill":"revue"/);
+    assert(s.registry.revokeSkill('revue', { actor: 'Charles', reason: '' }).ok);
+    assert.doesNotMatch(chatTurn(store, 'révoquée'), /"skill":"revue"|Compétences confirmées/, 'a revoked skill leaves at the next turn');
+  } finally {
+    store.close();
+  }
+});
+
+test('a skill named constructor is a draft with no approval, never an Object.prototype entry', () => {
+  const s = space();
+  assert(s.registry.createDraft('constructor', SKILL).ok);
+  const listed = s.registry.listSkills().find(skill => skill.slug === 'constructor');
+  assert.deepEqual([listed?.status, listed?.approval], ['draft', null]);
+  const review = s.registry.reviewSkill('constructor');
+  assert.deepEqual([review.status, review.approval], ['draft', null]);
+  const revoke = s.registry.revokeSkill('constructor', { actor: 'Charles', reason: 'non' });
+  assert.equal(revoke.ok, false, 'a draft has nothing to revoke');
+
+  assert(s.registry.approveSkill('constructor', { actor: 'Charles', allowedTools: [] }).ok);
+  assert.deepEqual(s.registry.loadApprovedSkills().active.map(skill => skill.slug), ['constructor']);
+  assert(s.registry.revokeSkill('constructor', { actor: 'Charles', reason: 'fin' }).ok);
+  assert.equal(statusOf(s.registry, 'constructor'), 'revoked');
+});
+
+test('a corrupt manifest gives a turn with no skill and logs it as unreadable, and so does a disk error', () => {
+  const s = space();
+  s.put('revue', SKILL);
+  assert(s.registry.approveSkill('revue', { actor: 'Charles', allowedTools: [] }).ok);
+  const logged: Record<string, unknown>[] = [];
+  assert.notEqual(skillsForTurn(s.registry, entry => logged.push(entry)), '');
+  assert.equal(logged.length, 0, 'a good manifest logs nothing');
+
+  writeFileSync(join(s.registry.dir, 'manifest.json'), '{ not json');
+  assert.equal(skillsForTurn(s.registry, entry => logged.push(entry)), '');
+  assert.deepEqual([logged.length, logged[0]], [1, { event: 'skills', state: 'unreadable' }]);
+
+  const broken = { ...s.registry, loadApprovedSkills: () => { throw Object.assign(new Error('EIO'), { code: 'EIO' }); } };
+  assert.equal(skillsForTurn(broken, entry => logged.push(entry)), '');
+  assert.deepEqual([logged.length, logged[1]], [2, { event: 'skills', state: 'unreadable' }]);
 });
