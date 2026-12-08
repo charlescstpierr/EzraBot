@@ -144,8 +144,14 @@ const TABS = [
 ] as const;
 type Tab = (typeof TABS)[number]["id"];
 
-export function GovernancePage({ port }: { port: Port }) {
-  const [tab, setTab] = useState<Tab>("rules");
+export function GovernancePage({
+  port,
+  tab: initial = "rules",
+}: {
+  port: Port;
+  tab?: Tab | undefined;
+}) {
+  const [tab, setTab] = useState<Tab>(initial);
   return (
     <div className="content-page ez-gov">
       <div className="eyebrow">GOUVERNANCE ET SUIVI</div>

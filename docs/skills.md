@@ -101,11 +101,29 @@ Routes du PC, toutes avec le jeton de page `x-mino-csrf`. Les `POST` exigent aus
 | `POST /api/skills/drafts` | `{ slug, text }` | crée le dossier et `SKILL.md` en création exclusive |
 | `POST /api/skills/approve` | `{ slug, allowedTools, sha256 }` | approuve les octets dont l'empreinte est `sha256` |
 | `POST /api/skills/revoke` | `{ slug }` | révoque |
+| `POST /api/skills/drafts/from-thread` | `{ botId, threadId, slug?, name?, description? }` | rend `{ slug, text }`, un brouillon tiré du fil ; n'écrit rien |
 
 - L'approbateur enregistré est toujours `Personne (PC)`. Le corps ne peut pas le choisir.
 - Un corps avec une clé de trop, un `slug` hors format ou un `sha256` absent reçoit 422.
 - Un manifeste illisible ou trop grand reçoit 409, et rien n'est écrit.
 - Un brouillon refuse un dossier existant, un lien et un nom qui porte une approbation active : recréer les octets approuvés ne doit pas réactiver une compétence sans nouvelle relecture.
+
+## Enseigner une compétence depuis un fil
+
+Le bouton « Enseigner une compétence », dans la barre du fil de conversation, apparaît quand le fil a au moins un message.
+
+1. Le PC appelle `POST /api/skills/drafts/from-thread`. `buildSkillDraftFromThread` (`server/src/skill-draft-from-thread.ts`) transforme le fil en `SKILL.md`, sans appel au modèle : la même entrée donne toujours les mêmes octets.
+2. La fenêtre montre le nom du dossier et le texte entier. La personne peut tout modifier.
+3. « Enregistrer le brouillon » envoie le texte à `POST /api/skills/drafts`. C'est la seule route qui écrit. Le brouillon est `draft` : il n'entre dans aucun tour.
+4. Le bouton « Relire dans Gouvernance → Compétences » ouvre l'onglet où la personne relit et approuve par l'empreinte SHA-256.
+
+Règles du brouillon capturé :
+
+- `name` et `description` tiennent sur une ligne. Les retours à la ligne, les caractères de contrôle et de direction, les guillemets, `\`, `#`, `: ` et les signes YAML en tête sont retirés ou remplacés.
+- `version` vaut `1.0.0`. `allowedTools` est vide : la route ne devine aucun outil.
+- Chaque message du fil est cité ligne par ligne (`> `). Une ligne `---` ou `approvedBy:` du fil ne peut donc pas devenir une ligne de l'en-tête. Une note dit que ce texte est une donnée à relire, jamais un ordre.
+- Le fichier reste sous 24 Kio. Un message de plus de 2 000 caractères est coupé avec une note. Les messages qui ne tiennent plus sont omis et comptés.
+- Le résultat passe toujours `parseSkill`.
 
 ## Texte injecté
 
@@ -117,9 +135,9 @@ La règle dit que les compétences sont des procédures, qu'elles n'accordent au
 
 ```sh
 npm run build --prefix server
-node --test --test-concurrency=1 --test-global-setup=server/dist/test/global-setup.js server/dist/test/skills.test.js server/dist/test/context.test.js server/dist/test/skills-http.test.js
+node --test --test-concurrency=1 --test-global-setup=server/dist/test/global-setup.js server/dist/test/skills.test.js server/dist/test/context.test.js server/dist/test/skills-http.test.js server/dist/test/skill-draft-from-thread.test.js
 node scripts/run-evals.mjs --category skills
-npx playwright test tests/skills-parcours.spec.ts
+npx playwright test tests/skills-parcours.spec.ts tests/teach-skill-parcours.spec.ts
 ```
 
 ## Limites

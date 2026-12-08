@@ -696,7 +696,7 @@ function App() {
             ) : route.page === "events" ? (
               <EventsPage port={port} subscriptionId={route.subscriptionId} />
             ) : route.page === "governance" ? (
-              <GovernancePage port={port} />
+              <GovernancePage port={port} tab={route.tab} />
             ) : route.page === "browser" ? (
               <BrowserSessionPanel csrfToken={csrfToken()} />
             ) : route.page === "projects" ? (

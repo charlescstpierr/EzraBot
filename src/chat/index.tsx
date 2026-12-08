@@ -35,6 +35,7 @@ import {
 import type { FrozenSend, SendAttempt, SendBook } from "./send-book";
 import { PROVIDER, useDictation } from "./voice";
 import { ThreadBar } from "./threads";
+import { SkillDraftModal } from "./skill-draft-modal";
 import {
   MessageFiles,
   RICH_ACCEPT,
@@ -270,6 +271,7 @@ function Thread({
   const [atBottom, setAtBottom] = useState(true);
   const [focused, setFocused] = useState<string>();
   const [, refreshForeign] = useState(0);
+  const [teaching, setTeaching] = useState(false);
   const messages = port.view.messages.filter(
     (m) => m.threadBotId === botId && (m.threadId ?? botId) === threadId,
   );
@@ -775,6 +777,15 @@ function Thread({
           selected={thread}
           select={pickThread}
           fail={setError}
+          teach={messages.length ? () => setTeaching(true) : undefined}
+        />
+      )}
+      {teaching && thread && (
+        <SkillDraftModal
+          port={port}
+          botId={botId}
+          threadId={thread.id}
+          close={() => setTeaching(false)}
         />
       )}
       <div

@@ -14,10 +14,12 @@ type Props = {
   selected: ThreadView;
   select(threadId: string): void;
   fail(message: string): void;
+  /** Opens the capture of this thread as a skill draft. Absent while the thread has no message. */
+  teach?: (() => void) | undefined;
 };
 
 /** The conversations of one character: switch, create, rename, archive. The default thread is never archived. */
-export function ThreadBar({ port, bot, selected, select, fail }: Props) {
+export function ThreadBar({ port, bot, selected, select, fail, teach }: Props) {
   const [busy, setBusy] = useState(false);
   const [showArchived, setShowArchived] = useState(
     selected.archivedAt !== null,
@@ -141,6 +143,16 @@ export function ThreadBar({ port, bot, selected, select, fail }: Props) {
           >
             {selected.archivedAt === null ? "Archiver" : "Désarchiver"}
           </button>
+          {teach && (
+            <button
+              type="button"
+              className="ez-thread-link"
+              disabled={busy}
+              onClick={teach}
+            >
+              Enseigner une compétence
+            </button>
+          )}
         </div>
       ) : (
         <form
