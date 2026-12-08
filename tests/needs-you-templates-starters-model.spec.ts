@@ -38,8 +38,10 @@ const mission = (fields: Partial<MissionSummary> & { id: string }) =>
   }) as MissionSummary;
 const pcView = (fields: {
   works?: WorkView[];
+  messages?: object[];
   proposals?: object[];
   grants?: Record<string, object[]>;
+  accounts?: object[];
   ready?: boolean;
 }) =>
   ({
@@ -47,9 +49,11 @@ const pcView = (fields: {
       bot({ id: "mino", name: "Mino" }),
       bot({ id: "nova", name: "Nova" }),
     ],
+    messages: fields.messages ?? [],
     works: fields.works ?? [],
     tools: {
       status: { state: fields.ready ? "ready" : "missing_key" },
+      accounts: fields.accounts ?? [],
       proposals: fields.proposals ?? [],
       grants: fields.grants ?? {},
     },
@@ -76,19 +80,40 @@ test("À votre tour classe par urgence puis du plus récent au plus ancien", () 
       { id: "tool-2", state: "approved", createdAt: at(59) },
     ],
     works: [
+      work({
+        id: "pub-work",
+        state: "review",
+        updatedAt: at(1),
+        proposals: [
+          {
+            id: "pub-1",
+            versionId: "ver-1",
+            versionN: 1,
+            state: "open",
+            title: "Publication urgente",
+            createdAt: at(2),
+          },
+        ] as WorkView["proposals"],
+      }),
       work({ id: "failed", state: "failed", updatedAt: at(50) }),
-      work({ id: "review", state: "review", updatedAt: at(10) }),
+      work({ id: "review", state: "review", updatedAt: at(40) }),
       work({ id: "running", state: "running", updatedAt: at(5) }),
       work({ id: "pending", state: "pending", updatedAt: at(6) }),
       work({ id: "done", state: "done", updatedAt: at(58) }),
     ],
+    messages: [{ id: "origin-1", botId: "mino", threadBotId: "mino" }],
   });
   const summary = buildNeedsYou(
     view,
     agentsView([
-      mission({ id: "waiting", status: "waiting", updatedAt: at(2) }),
-      mission({ id: "examine", status: "review", updatedAt: at(20) }),
-      mission({ id: "interrupted", status: "interrupted", updatedAt: at(3) }),
+      mission({
+        id: "waiting",
+        status: "waiting",
+        updatedAt: at(55),
+        originMessageId: "origin-1",
+      }),
+      mission({ id: "examine", status: "review", updatedAt: at(45) }),
+      mission({ id: "interrupted", status: "interrupted", updatedAt: at(52) }),
       mission({ id: "queued", status: "queued", updatedAt: at(7) }),
       mission({ id: "accepted", status: "accepted", updatedAt: at(57) }),
       mission({
@@ -100,30 +125,32 @@ test("À votre tour classe par urgence puis du plus récent au plus ancien", () 
     ]),
   );
   expect(summary.attention.map((item) => item.id)).toEqual([
-    "mission-waiting:waiting",
     "tool-approval:tool-1",
+    "mission-waiting:waiting",
+    "publication-approval:pub-1",
     "mission-review:examine",
     "work-review:review",
     "work-failed:failed",
     "mission-failed:interrupted",
   ]);
   expect(summary.attention.map((item) => item.priority)).toEqual([
-    1, 1, 2, 2, 3, 3,
+    1, 2, 3, 4, 5, 6, 7,
   ]);
-  expect(summary.actionableCount).toBe(6);
+  expect(summary.actionableCount).toBe(7);
   expect(summary.working.map((item) => item.id)).toEqual([
     "working:queued",
     "working:pending",
     "working:running",
   ]);
-  const tool = summary.attention[1];
+  const tool = summary.attention[0];
   expect(tool.actorName).toBe("Nova");
   expect(tool.destination).toEqual({
     page: "chat",
     botId: "nova",
     messageId: "bot-message",
   });
-  expect(summary.attention[4].destination).toEqual({
+  expect(summary.attention[1].botId).toBe("mino");
+  expect(summary.attention[5].destination).toEqual({
     page: "chat",
     botId: "mino",
     messageId: "message-failed",
@@ -219,50 +246,110 @@ test("chaque modèle de personnage passe la validation des commandes", () => {
   }
 });
 
-test("les suggestions générales dépendent des services autorisés", () => {
+test("les suggestions générales dépendent des capacités réelles et des comptes actifs", () => {
   const mino = bot({ id: "mino", name: "Mino", title: "Votre compagnon" });
-  const general = buildStarterSuggestions(mino, pcView({}));
-  expect(general.map((s) => s.title)).toEqual([
+  const withoutWebSearch = buildStarterSuggestions(mino, pcView({}), {
+    mcp: false,
+    webSearch: false,
+    browser: false,
+    composio: false,
+  });
+  expect(withoutWebSearch.map((s) => s.title)).toEqual([
     "Mettre mes idées au clair",
-    "Faire une recherche sourcée",
+    "Résumer un fichier ou des notes",
     "Préparer un document structuré",
     "Avancer sur un projet",
   ]);
-  expect(general[0].prompt).toBe("Peux-tu m’aider à structurer mes idées ?");
-  const grants = { mino: [{ toolSlug: "GITHUB_LIST_ISSUES" }] };
+  expect(withoutWebSearch[0].prompt).toBe(
+    "Peux-tu m’aider à structurer mes idées ?",
+  );
+  const withWebSearch = buildStarterSuggestions(mino, pcView({}), {
+    mcp: false,
+    webSearch: true,
+    browser: false,
+    composio: false,
+  });
+  expect(withWebSearch[1].title).toBe("Faire une recherche sourcée");
+
+  const grants = {
+    mino: [{ accountId: "acc-1", toolSlug: "GITHUB_LIST_ISSUES" }],
+  };
   expect(
-    buildStarterSuggestions(mino, pcView({ ready: true, grants })).at(-1)
-      ?.title,
+    buildStarterSuggestions(
+      mino,
+      pcView({
+        ready: true,
+        grants,
+        accounts: [{ id: "acc-1", status: "ACTIVE" }],
+      }),
+    ).at(-1)?.title,
   ).toBe("Consulter un service connecté");
   expect(
-    buildStarterSuggestions(mino, pcView({ ready: false, grants })).at(-1)
-      ?.title,
+    buildStarterSuggestions(
+      mino,
+      pcView({
+        ready: true,
+        grants,
+        accounts: [{ id: "acc-1", status: "EXPIRED" }],
+      }),
+    ).at(-1)?.title,
   ).toBe("Avancer sur un projet");
   expect(
-    buildStarterSuggestions(mino, pcView({ ready: true })).at(-1)?.title,
+    buildStarterSuggestions(
+      mino,
+      pcView({
+        ready: false,
+        grants,
+        accounts: [{ id: "acc-1", status: "ACTIVE" }],
+      }),
+    ).at(-1)?.title,
   ).toBe("Avancer sur un projet");
 });
 
-test("un personnage issu d’un modèle reçoit les exemples de ce modèle", () => {
+test("un personnage issu d’un modèle reçoit ses exemples sans faux positif sur un nom seul", () => {
   const [veilleuse, briefing] = CHARACTER_TEMPLATES;
-  const renamed = bot({
+  const blankHomonym = bot({
+    id: "homonym",
+    name: veilleuse.name,
+    title: "Gestion des stocks",
+    shape: "sprout",
+    instructions: "",
+  });
+  expect(
+    buildStarterSuggestions(blankHomonym, pcView({})).map((s) => s.title),
+  ).toEqual([
+    "Mettre mes idées au clair",
+    "Résumer un fichier ou des notes",
+    "Préparer un document structuré",
+    "Avancer sur un projet",
+  ]);
+
+  const instructionsWin = bot({
     id: "custom",
-    name: "Ma veille",
-    title: "Autre rôle",
+    name: briefing.name,
+    title: briefing.title,
+    shape: briefing.shape,
     instructions: `${veilleuse.instructions} Réponds toujours en français.`,
   });
-  const fromInstructions = buildStarterSuggestions(renamed, pcView({}));
-  expect(fromInstructions.map((s) => s.prompt)).toEqual([
+  expect(
+    buildStarterSuggestions(instructionsWin, pcView({})).map((s) => s.prompt),
+  ).toEqual([
     ...veilleuse.examples,
     "Peux-tu m’aider à structurer mes idées ?",
   ]);
-  const fromTitle = buildStarterSuggestions(
-    bot({ id: "b", name: "Réunions", title: briefing.title }),
+
+  const concordant = buildStarterSuggestions(
+    bot({
+      id: "b",
+      name: "Réunions",
+      title: briefing.title,
+      shape: briefing.shape,
+    }),
     pcView({}),
   );
-  expect(fromTitle.slice(0, 3).map((s) => s.prompt)).toEqual([
+  expect(concordant.slice(0, 3).map((s) => s.prompt)).toEqual([
     ...briefing.examples,
   ]);
-  expect(new Set(fromTitle.map((s) => s.id)).size).toBe(fromTitle.length);
-  expect(fromTitle.length).toBeLessThanOrEqual(4);
+  expect(new Set(concordant.map((s) => s.id)).size).toBe(concordant.length);
+  expect(concordant.length).toBeLessThanOrEqual(4);
 });

@@ -92,6 +92,7 @@ test("À votre tour classe les missions, filtre par personnage et ouvre la missi
   const inbox = page.getByRole("button", { name: /^À votre tour/ });
   await expect(inbox.locator(".count")).toHaveText(/^[1-9]\d*$/);
   await inbox.click();
+  await expect(inbox).toHaveAttribute("aria-current", "page");
   await expect(
     page.getByRole("heading", { name: "À votre tour", exact: true }),
   ).toBeVisible();
@@ -260,4 +261,94 @@ test("une réponse perdue après la création ne crée jamais un second personna
   ).toHaveCount(1);
 
   await deleteCharacter(page, name);
+});
+
+test("la reprise de création survit au rechargement après une réponse perdue de bot.create", async ({
+  page,
+}) => {
+  const sent = commands(page);
+  let lost = false;
+  await page.route("**/api/commands", async (route) => {
+    if (route.request().postDataJSON().type !== "bot.create" || lost)
+      return route.continue();
+    lost = true;
+    await route.fetch();
+    await route.abort();
+  });
+  await page.goto("/");
+  await openNewCharacter(page);
+  await page.getByRole("button", { name: /Boussole/ }).click();
+  const name = "Boussole Reload";
+  await page.getByLabel("Son petit nom", { exact: true }).fill(name);
+  await page
+    .getByRole("button", { name: "Créer le personnage", exact: true })
+    .click();
+
+  await expect(page.getByRole("alert")).toContainText(
+    `Création de ${name} en attente de confirmation.`,
+  );
+
+  await page.reload();
+  await openNewCharacter(page);
+  const recovery = page.getByRole("alert");
+  await expect(recovery).toContainText(
+    `Création de ${name} en attente de confirmation.`,
+  );
+  await recovery
+    .getByRole("button", { name: "Réessayer la même action" })
+    .click();
+  await expect(
+    page.getByRole("button", { name: "Ouvrir son fil", exact: true }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("textbox", { name: /^Consignes personnelles/ }),
+  ).toHaveValue(/^Tu aides à organiser la journée/);
+
+  const creates = sent.filter((command) => command.type === "bot.create");
+  expect(creates).toHaveLength(2);
+  expect(creates[1].requestId).toBe(creates[0].requestId);
+  await expect(
+    page.locator(".character-tabs").getByRole("button", { name, exact: true }),
+  ).toHaveCount(1);
+
+  await deleteCharacter(page, name);
+});
+
+test("supprimer le personnage filtré dans À votre tour revient à tous les personnages", async ({
+  page,
+  context,
+}) => {
+  await page.route("**/api/agents/view*", (route) =>
+    route.fulfill({ json: missionsView }),
+  );
+  await page.goto("/");
+  const name = "Filtre Éphémère";
+  await openNewCharacter(page);
+  await page.getByLabel("Son petit nom", { exact: true }).fill(name);
+  await page
+    .getByRole("button", { name: "Créer le personnage", exact: true })
+    .click();
+  await expect(
+    page.getByRole("button", { name: "Ouvrir son fil", exact: true }),
+  ).toBeVisible();
+
+  await page.getByRole("button", { name: /^À votre tour/ }).click();
+  await page
+    .getByRole("combobox", { name: "Personnage", exact: true })
+    .selectOption({ label: name });
+  await expect(
+    page.getByRole("heading", { name: "Tout est à jour.", exact: true }),
+  ).toBeVisible();
+
+  const other = await context.newPage();
+  await other.goto("/");
+  await deleteCharacter(other, name);
+  await other.close();
+
+  await expect(page.getByRole("list", { name: "À traiter" })).toContainText(
+    "Mission synthétique en attente",
+  );
+  await expect(
+    page.getByRole("combobox", { name: "Personnage", exact: true }),
+  ).toHaveValue("");
 });

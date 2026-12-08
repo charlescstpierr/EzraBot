@@ -12,8 +12,12 @@ export function NeedsYouPage({
   unavailable: boolean;
 }) {
   const [botId, setBotId] = useState("");
+  const activeBotId = port.view.bots.some((bot) => bot.id === botId)
+    ? botId
+    : "";
   const summary = buildNeedsYou(port.view, port.agents);
-  const mine = (item: AttentionItem) => !botId || item.botId === botId;
+  const mine = (item: AttentionItem) =>
+    !activeBotId || item.botId === activeBotId;
   const attention = summary.attention.filter(mine),
     working = summary.working.filter(mine);
   const cards = (items: AttentionItem[], label: string) => (
@@ -59,7 +63,7 @@ export function NeedsYouPage({
       <label className="needs-you-filter">
         Personnage
         <select
-          value={botId}
+          value={activeBotId}
           onChange={(event) => setBotId(event.target.value)}
         >
           <option value="">Tous les personnages</option>

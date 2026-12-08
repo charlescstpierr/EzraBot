@@ -21,7 +21,7 @@ export type AttentionKind =
 export type AttentionItem = {
   id: string;
   kind: AttentionKind;
-  priority: 1 | 2 | 3 | 4;
+  priority: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8;
   section: "attention" | "working";
   title: string;
   detail: string;
@@ -67,23 +67,35 @@ const fromWork = (view: PcView, work: WorkView, detail: string): Found => ({
   },
 });
 
-const fromMission = (mission: MissionSummary, detail: string): Found => ({
+const missionBotId = (view: PcView, mission: MissionSummary): string | null => {
+  if (mission.lead?.botId) return mission.lead.botId;
+  if (!mission.originMessageId) return null;
+  const origin = view.messages?.find((m) => m.id === mission.originMessageId);
+  return origin ? (origin.threadBotId ?? origin.botId ?? null) : null;
+};
+
+const fromMission = (
+  view: PcView,
+  mission: MissionSummary,
+  detail: string,
+): Found => ({
   sourceId: mission.id,
   title: mission.title,
   detail,
-  botId: mission.lead?.botId ?? null,
+  botId: missionBotId(view, mission),
   actorName: mission.lead?.name ?? "Exécutant de mission",
   date: mission.updatedAt,
   destination: { page: "missions", missionId: mission.id },
 });
 
 const missionsIn = (
+  view: PcView,
   missions: MissionSummary[],
   details: Partial<Record<MissionStatus, string>>,
 ) =>
   missions.flatMap((mission) => {
     const detail = details[mission.status];
-    return detail === undefined ? [] : [fromMission(mission, detail)];
+    return detail === undefined ? [] : [fromMission(view, mission, detail)];
   });
 
 const openProposal = (work: WorkView) =>
@@ -115,15 +127,16 @@ const RULES: readonly Rule[] = [
   },
   {
     kind: "mission-waiting",
-    priority: 1,
+    priority: 2,
     section: "attention",
     badge: "Mission en attente",
     actionLabel: "Répondre à la mission",
-    find: (_, missions) =>
+    find: (view, missions) =>
       missions
         .filter((mission) => mission.status === "waiting")
         .map((mission) =>
           fromMission(
+            view,
             mission,
             mission.waiting ?? "La mission attend votre décision.",
           ),
@@ -131,7 +144,7 @@ const RULES: readonly Rule[] = [
   },
   {
     kind: "publication-approval",
-    priority: 2,
+    priority: 3,
     section: "attention",
     badge: "Publication à approuver",
     actionLabel: "Examiner la publication",
@@ -158,16 +171,18 @@ const RULES: readonly Rule[] = [
   },
   {
     kind: "mission-review",
-    priority: 2,
+    priority: 4,
     section: "attention",
     badge: "Mission à examiner",
     actionLabel: "Examiner la mission",
-    find: (_, missions) =>
-      missionsIn(missions, { review: "Le résultat attend votre examen." }),
+    find: (view, missions) =>
+      missionsIn(view, missions, {
+        review: "Le résultat attend votre examen.",
+      }),
   },
   {
     kind: "work-review",
-    priority: 2,
+    priority: 5,
     section: "attention",
     badge: "Document à relire",
     actionLabel: "Relire le document",
@@ -182,7 +197,7 @@ const RULES: readonly Rule[] = [
   },
   {
     kind: "work-failed",
-    priority: 3,
+    priority: 6,
     section: "attention",
     badge: "Demande échouée",
     actionLabel: "Voir la demande",
@@ -199,19 +214,19 @@ const RULES: readonly Rule[] = [
   },
   {
     kind: "mission-failed",
-    priority: 3,
+    priority: 7,
     section: "attention",
     badge: "Mission à reprendre",
     actionLabel: "Ouvrir la mission",
-    find: (_, missions) =>
-      missionsIn(missions, {
+    find: (view, missions) =>
+      missionsIn(view, missions, {
         failed: "La mission a échoué.",
         interrupted: "La mission a été interrompue.",
       }),
   },
   {
     kind: "working",
-    priority: 4,
+    priority: 8,
     section: "working",
     badge: "En cours",
     actionLabel: "Voir la demande",
@@ -222,12 +237,12 @@ const RULES: readonly Rule[] = [
   },
   {
     kind: "working",
-    priority: 4,
+    priority: 8,
     section: "working",
     badge: "En cours",
     actionLabel: "Suivre la mission",
-    find: (_, missions) =>
-      missionsIn(missions, {
+    find: (view, missions) =>
+      missionsIn(view, missions, {
         queued: "Mission en file d’attente.",
         running: "Mission en cours.",
         stopping: "Arrêt en cours.",

@@ -1,4 +1,4 @@
-import type { BotView } from "../../server/src/protocol";
+import type { BotView, ReadsView } from "../../server/src/protocol";
 import type { PcView } from "../../server/src/tools-protocol";
 import {
   CHARACTER_TEMPLATES,
@@ -24,6 +24,13 @@ const RESEARCH: StarterSuggestion = {
   hint: "Une synthèse avec ses sources",
   prompt:
     "Fais une recherche sur ce sujet et donne-moi une synthèse structurée avec tes sources : ",
+};
+const SYNTHESIS: StarterSuggestion = {
+  id: "synthesis",
+  title: "Résumer un fichier ou des notes",
+  hint: "Coller un texte ou joindre un document",
+  prompt:
+    "Résume l’essentiel de ce texte ou de ce fichier et liste les points d’action : ",
 };
 const DOCUMENT: StarterSuggestion = {
   id: "document",
@@ -51,20 +58,39 @@ const PROJECT: StarterSuggestion = {
 const INSTRUCTIONS_PREFIX = 60;
 
 function templateOf(bot: BotView): CharacterTemplate | undefined {
-  return CHARACTER_TEMPLATES.find(
-    (template) =>
-      bot.title === template.title ||
-      bot.name === template.name ||
-      bot.instructions.startsWith(
-        template.instructions.slice(0, INSTRUCTIONS_PREFIX),
-      ),
+  const instructions = bot.instructions.trim();
+  const byInstructions = CHARACTER_TEMPLATES.find((template) =>
+    instructions.startsWith(
+      template.instructions.slice(0, INSTRUCTIONS_PREFIX),
+    ),
   );
+  if (byInstructions) return byInstructions;
+  return CHARACTER_TEMPLATES.find((template) => {
+    const matches =
+      Number(bot.name === template.name) +
+      Number(bot.title === template.title) +
+      Number(bot.shape === template.shape);
+    return bot.title === template.title && matches >= 2;
+  });
+}
+
+function hasActiveServiceGrant(botId: string, view: PcView): boolean {
+  if (view.tools.status.state !== "ready") return false;
+  const grants = view.tools.grants[botId] ?? [];
+  if (!grants.length) return false;
+  const activeAccounts = new Set(
+    (view.tools.accounts ?? [])
+      .filter((account) => account.status === "ACTIVE")
+      .map((account) => account.id),
+  );
+  return grants.some((grant) => activeAccounts.has(grant.accountId));
 }
 
 /** The first messages offered in an empty conversation: the template's examples, or what this bot can do. */
 export function buildStarterSuggestions(
   bot: BotView,
   view: PcView,
+  reads?: ReadsView | null,
 ): StarterSuggestion[] {
   const template = templateOf(bot);
   if (template)
@@ -77,8 +103,11 @@ export function buildStarterSuggestions(
       })),
       CLARIFY,
     ];
-  const connected =
-    view.tools.status.state === "ready" &&
-    (view.tools.grants[bot.id]?.length ?? 0) > 0;
-  return [CLARIFY, RESEARCH, DOCUMENT, connected ? SERVICES : PROJECT];
+  const connected = hasActiveServiceGrant(bot.id, view);
+  return [
+    CLARIFY,
+    reads?.webSearch ? RESEARCH : SYNTHESIS,
+    DOCUMENT,
+    connected ? SERVICES : PROJECT,
+  ];
 }

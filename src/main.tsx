@@ -459,39 +459,40 @@ function App() {
         {port && <SearchBox port={port} />}
         <div className="sidebar-scroll">
           <nav>
-            {nav.map(({ id, label, Icon }) => (
-              <button
-                key={id}
-                className={
-                  route.page === id ||
-                  (id === "routines" && route.page === "events")
-                    ? "nav-item selected"
-                    : "nav-item"
-                }
-                onClick={() => {
-                  if (id === "chat") openHome();
-                  else if (id === "inbox") go({ page: "inbox" });
-                  else if (id === "missions") go({ page: "missions" });
-                  else if (id === "results") go({ page: "results" });
-                  else if (id === "projects") go({ page: "projects" });
-                  else if (id === "routines") go({ page: "routines" });
-                  else if (id === "governance") go({ page: "governance" });
-                  else if (id === "browser") go({ page: "browser" });
-                  else if (id === "characters")
-                    go({
-                      page: "characters",
-                      botId: view?.activeBotId || undefined,
-                    });
-                  else go({ page: "carnet" });
-                }}
-              >
-                <Icon size={18} />
-                {label}
-                {id === "inbox" && actionable > 0 && (
-                  <span className="count">{actionable}</span>
-                )}
-              </button>
-            ))}
+            {nav.map(({ id, label, Icon }) => {
+              const selected =
+                route.page === id ||
+                (id === "routines" && route.page === "events");
+              return (
+                <button
+                  key={id}
+                  className={selected ? "nav-item selected" : "nav-item"}
+                  aria-current={selected ? "page" : undefined}
+                  onClick={() => {
+                    if (id === "chat") openHome();
+                    else if (id === "inbox") go({ page: "inbox" });
+                    else if (id === "missions") go({ page: "missions" });
+                    else if (id === "results") go({ page: "results" });
+                    else if (id === "projects") go({ page: "projects" });
+                    else if (id === "routines") go({ page: "routines" });
+                    else if (id === "governance") go({ page: "governance" });
+                    else if (id === "browser") go({ page: "browser" });
+                    else if (id === "characters")
+                      go({
+                        page: "characters",
+                        botId: view?.activeBotId || undefined,
+                      });
+                    else go({ page: "carnet" });
+                  }}
+                >
+                  <Icon size={18} />
+                  {label}
+                  {id === "inbox" && actionable > 0 && (
+                    <span className="count">{actionable}</span>
+                  )}
+                </button>
+              );
+            })}
           </nav>
           <div className="section-label">
             CONVERSATIONS<span>{view?.bots.length ?? "—"}</span>
@@ -757,7 +758,7 @@ function App() {
                     botId={route.botId}
                   />
                 ) : (
-                  <CharacterCreate port={port} />
+                  <CharacterCreate key={port.view.spaceId} port={port} />
                 )}
               </>
             ) : (
