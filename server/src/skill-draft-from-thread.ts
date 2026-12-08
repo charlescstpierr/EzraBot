@@ -21,14 +21,14 @@ const CONTROL = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/g;
 /** Bidirectional overrides and isolates: they can make a line read differently from its bytes. */
 const BIDI = /[\u202a-\u202e\u2066-\u2069\u200e\u200f\u061c]/g;
 
-/** One line a hand-written parser reads as a plain scalar: no quote, no backslash, no `: `, no ` #`, no YAML sigil first. */
+/** One line a hand-written parser reads as a plain scalar: no quote, no backslash, no colon before a space or at the end, no ` #`, no YAML sigil first. */
 function headerValue(raw: string, max: number): string {
   const flat = raw
     .normalize('NFC')
     .replace(BIDI, '')
     .replace(/[\p{C}\p{Z}\s]+/gu, ' ')
     .replace(/['"\\`#]/g, '')
-    .replace(/:(?= )/g, ' –')
+    .replace(/:+(?= |$)/g, ' –')
     .replace(/^[\s&*!|>%@{[\]\-–?,]+/, '')
     .trim();
   const chars = Array.from(flat);

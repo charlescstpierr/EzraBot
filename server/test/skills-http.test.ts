@@ -180,6 +180,8 @@ test('regression: thread capture refuses another origin, a missing token, a miss
     assert.equal((await app.post(route, thread, { origin: 'http://evil.test' })).status, 403);
     assert.equal((await app.post(route, thread, { 'x-mino-csrf': 'faux' })).status, 403);
     assert.equal((await app.post(route, thread, { 'content-type': 'text/plain' })).status, 415);
+    assert.equal((await app.post(route, thread, { 'content-type': 'application/jsonx' })).status, 415);
+    assert.equal((await app.post(route, thread, { 'content-type': 'Application/JSON; charset=utf-8' })).status, 422, 'parameters and case are allowed');
     assert.equal((await app.post(route, { botId: 'nova', threadId: 'absent' })).status, 404);
     assert.equal((await app.post(route, { botId: 'absent', threadId: 'nova' })).status, 404);
     assert.equal((await app.post(route, thread)).status, 422, 'no message to capture');

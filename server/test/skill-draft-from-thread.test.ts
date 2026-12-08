@@ -86,3 +86,10 @@ test('random strings never produce a draft parseSkill refuses', () => {
     parse(draft.text);
   }
 });
+
+test('regression: runs of colons before a space or at the end never leave a `: ` in the header', () => {
+  for (const text of ['Note :: suivi', 'A::: B', 'A: : B', 'fin:', 'fin ::', ':: début', 'a:\tb', 'a::\u00a0b']) {
+    const skill = parse(buildSkillDraftFromThread({ title: text, botName: 'Nova', description: text, messages: [{ role: 'user', text: 'ok' }] }).text);
+    assert.doesNotMatch(`${skill.name}\n${skill.description}`, /:(\s|$)/m, text);
+  }
+});

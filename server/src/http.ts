@@ -210,7 +210,7 @@ export function createHttpServer(options: HttpOptions): Server {
 
   function requireLocalPost(req: IncomingMessage): void {
     requireLocalCaller(req);
-    if (!(req.headers['content-type'] ?? '').startsWith('application/json')) throw new HttpRefusal(415, 'Format refusé.');
+    if ((req.headers['content-type'] ?? '').split(';')[0]!.trim().toLowerCase() !== 'application/json') throw new HttpRefusal(415, 'Format refusé.');
   }
 
   /** A same-origin GET carries no `Origin`, so the page proves itself with the token; a foreign `Origin` is refused. */
