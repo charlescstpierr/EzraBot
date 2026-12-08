@@ -95,8 +95,9 @@ Maintainer: EzraBot <noreply@ezrabot.invalid>
 Depends: libgtk-3-0t64 | libgtk-3-0, libnss3, libasound2t64 | libasound2, libgbm1, libxss1, libxkbcommon0, libatk-bridge2.0-0t64 | libatk-bridge2.0-0, libdrm2, libxcomposite1, libxdamage1, libxrandr2, libcups2t64 | libcups2, libsecret-1-0, xdg-utils
 Description: ${description}
  Application de bureau EzraBot : le serveur local et son interface dans
- une fenêtre, avec son propre runtime. Codex ou Claude reste à installer
- séparément pour que les bots répondent.
+ une fenêtre, avec son propre runtime. Pour que les bots répondent,
+ installer séparément Codex ou Claude, ou configurer une clé d'API
+ directe (OpenAI, Anthropic ou Gemini).
 `);
 // Chromium needs its sandbox helper setuid root when user namespaces are restricted (Ubuntu 24.04+).
 writeFileSync(join(control, 'postinst'), `#!/bin/sh
