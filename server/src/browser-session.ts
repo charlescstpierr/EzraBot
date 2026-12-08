@@ -24,7 +24,7 @@ const SELECTOR_MAX_UNITS = 1_000;
 const COORDINATE_MAX = 10_000;
 const VIEWPORT = { width: 1280, height: 800 } as const;
 const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
-const SESSION_ID = /^[A-Za-z0-9_-]{1,64}$/;
+export const SESSION_ID = /^[A-Za-z0-9_-]{1,64}$/;
 
 /** No `control` mode exists yet: until a lease (#38) adds one, no human input reaches a session. */
 export type SessionMode = 'observing' | 'paused' | 'closed';
@@ -44,7 +44,7 @@ export type TypeInput = { text: string; selector?: string };
 export type PageText = { url: string; text: string; truncated: boolean };
 export type Shot = { png: Buffer; width: number; height: number };
 export type SessionInfo = {
-  sessionId: string; generation: number; containerName: string; mode: SessionMode; viewers: string[]; inFlightActions: number;
+  sessionId: string; generation: number; containerName: string; mode: SessionMode; url: string; viewers: string[]; inFlightActions: number;
   lastActivityAt: number; frameSeq: number;
 };
 
@@ -78,6 +78,7 @@ type Session = {
   readonly page: SessionPage;
   mode: SessionMode;
   generation: number;
+  url: string;
   viewers: Map<string, ((frame: Frame) => void) | undefined>;
   inFlightActions: number;
   lastFrame: Frame | null;
@@ -121,10 +122,17 @@ export function createBrowserSessionRegistry(options: BrowserSessionRegistryOpti
   } = options;
   const sessions = new Map<string, Session>();
   const starting = new Map<string, Promise<unknown>>();
+  const listeners = new Set<(sessionId: string) => void>();
   let shut = false;
 
+  function changed(session: Session) {
+    for (const listener of listeners) {
+      try { listener(session.id); } catch {}
+    }
+  }
+
   const info = (session: Session): SessionInfo => ({
-    sessionId: session.id, generation: session.generation, containerName: session.containerName, mode: session.mode, viewers: [...session.viewers.keys()],
+    sessionId: session.id, generation: session.generation, containerName: session.containerName, mode: session.mode, url: session.url, viewers: [...session.viewers.keys()],
     inFlightActions: session.inFlightActions, lastActivityAt: session.lastActivityAt, frameSeq: session.lastFrame?.seq ?? 0,
   });
 
@@ -143,6 +151,7 @@ export function createBrowserSessionRegistry(options: BrowserSessionRegistryOpti
   function transition(session: Session, mode: SessionMode) {
     session.mode = mode;
     session.generation += 1;
+    changed(session);
   }
 
   /** `close` may run while a driver call is awaited; re-read the mode so a late transition never reopens a closed session. */
@@ -203,7 +212,12 @@ export function createBrowserSessionRegistry(options: BrowserSessionRegistryOpti
 
   /** A viewer whose callback throws is dropped, so one broken viewer never stops the frames or keeps a session awake. */
   function deliver(session: Session, viewer: string, frame: Frame) {
-    try { session.viewers.get(viewer)?.(frame); } catch { session.viewers.delete(viewer); }
+    try {
+      session.viewers.get(viewer)?.(frame);
+    } catch {
+      session.viewers.delete(viewer);
+      changed(session);
+    }
   }
 
   async function open(sessionId: string, url: string): Promise<SessionResult<SessionInfo>> {
@@ -235,7 +249,7 @@ export function createBrowserSessionRegistry(options: BrowserSessionRegistryOpti
         return navigated.ok ? CLOSED : navigated;
       }
       session = {
-        id: sessionId, containerName, target, page, mode: 'observing', generation: 1, viewers: new Map(), inFlightActions: 0,
+        id: sessionId, containerName, target, page, mode: 'observing', generation: 1, url: href, viewers: new Map(), inFlightActions: 0,
         lastFrame: early.lastFrame, lastActivityAt: now(), queue: Promise.resolve(),
       };
       sessions.set(sessionId, session);
@@ -296,6 +310,14 @@ export function createBrowserSessionRegistry(options: BrowserSessionRegistryOpti
     suspend,
     resume,
     close,
+    list(): SessionInfo[] {
+      return [...sessions.values()].map(info);
+    },
+    /** Calls `listener` with the session id after each change of mode, address or viewers. Returns the unsubscribe call. */
+    onChange(listener: (sessionId: string) => void): () => void {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    },
     info(sessionId: string): SessionInfo | null {
       const session = sessions.get(sessionId);
       return session ? info(session) : null;
@@ -315,6 +337,7 @@ export function createBrowserSessionRegistry(options: BrowserSessionRegistryOpti
       const session = found.value;
       session.viewers.set(viewerId, onFrame);
       session.lastActivityAt = now();
+      changed(session);
       if (session.lastFrame) deliver(session, viewerId, session.lastFrame);
       return inTurn(session, async () => ok(info(session)));
     },
@@ -322,12 +345,20 @@ export function createBrowserSessionRegistry(options: BrowserSessionRegistryOpti
       const session = sessions.get(sessionId);
       if (!session?.viewers.delete(viewerId)) return false;
       session.lastActivityAt = now();
+      changed(session);
       return true;
     },
     navigate(sessionId: string, url: string): Promise<SessionResult> {
       const found = live(sessionId);
       if (!found.ok) return Promise.resolve(found);
-      return sameTarget(found.value, url).then(href => href.ok ? act(sessionId, session => session.page.navigate(href.value)) : href);
+      return sameTarget(found.value, url).then(href => href.ok ? act(sessionId, async session => {
+        const navigated = await session.page.navigate(href.value);
+        if (navigated.ok) {
+          session.url = href.value;
+          changed(session);
+        }
+        return navigated;
+      }) : href);
     },
     async click(sessionId: string, input: ClickInput): Promise<SessionResult> {
       const problem = clickProblem(input);

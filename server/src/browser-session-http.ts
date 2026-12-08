@@ -1,0 +1,220 @@
+import { randomUUID } from 'node:crypto';
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import { z } from 'zod';
+import { SESSION_ID, type BrowserSessionRegistry, type Frame, type SessionCode, type SessionInfo } from './browser-session.js';
+import {
+  BROWSER_SESSIONS_PATH, MAX_STREAM_VIEWERS, type BrowserSessionErrorCode, type BrowserSessionFrameEvent, type BrowserSessionReply, type BrowserSessionStreamState,
+  type BrowserSessionView,
+} from './browser-session-protocol.js';
+
+const INPUT_BODY_BYTES = 64 * 1024;
+const HEADERS = { 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer', 'cache-control': 'no-store' };
+
+/** A guard from `http.ts`: it returns when the caller is the local page and throws, with an optional `status`, when it is not. */
+export type LocalCheck = (req: IncomingMessage) => void;
+
+export type BrowserSessionHttpOptions = {
+  registry: BrowserSessionRegistry;
+  checkLocalGet: LocalCheck;
+  checkLocalPost: LocalCheck;
+  /** Server-side only. `detail` carries the registry's own message for a `failed` refusal; it never reaches the page. */
+  logger?: (entry: { event: 'browser-session'; route: string; sessionId: string | null; status: number; code?: BrowserSessionErrorCode; detail?: string }) => void;
+};
+
+const STATUS: Record<BrowserSessionErrorCode, number> = {
+  not_found: 404, closed: 409, busy: 409, exists: 409, observe_only: 403, forbidden: 403, bad_input: 400, bad_url: 400, other_host: 409, limit: 429,
+  viewers: 429, failed: 502, timeout: 504, unsupported: 415, method: 405,
+};
+
+/** A `failed` message from the registry names the container. The page gets this fixed text instead. */
+export const FAILED_MESSAGE = 'Échec de l’opération sur la session de navigateur isolée.';
+
+const HumanInputSchema = z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('mouse'), x: z.number().finite(), y: z.number().finite(), type: z.enum(['down', 'up', 'move']) }),
+  z.strictObject({ kind: z.literal('keyboard'), key: z.string().min(1).max(64), type: z.enum(['down', 'up']) }),
+  z.strictObject({ kind: z.literal('clipboard'), text: z.string().max(10_000) }),
+]);
+
+const view = (info: SessionInfo): BrowserSessionView => ({
+  id: info.sessionId, mode: info.mode, generation: info.generation, url: info.url, viewerCount: info.viewers.length, lastActivityAt: info.lastActivityAt,
+  hasFrame: info.frameSeq > 0, frameSeq: info.frameSeq,
+});
+
+const frameEvent = (frame: Frame): BrowserSessionFrameEvent => ({
+  frameSeq: frame.seq, width: frame.width, height: frame.height, capturedAt: frame.at, png: frame.png.toString('base64'),
+});
+
+const sse = (event: 'session' | 'frame', data: BrowserSessionStreamState | BrowserSessionFrameEvent) => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+
+async function readInput(req: IncomingMessage): Promise<unknown> {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of req) {
+    const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk));
+    size += buffer.length;
+    if (size > INPUT_BODY_BYTES) return undefined;
+    chunks.push(buffer);
+  }
+  try { return JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { return undefined; }
+}
+
+/**
+ * Serves `/api/browser-sessions*`. Returns false for any other path, so the caller keeps its own 404.
+ * The page can watch a session and wake, suspend or close it. Keyboard, mouse and clipboard input always get `403 observe_only`.
+ */
+export function createBrowserSessionHttpHandler(options: BrowserSessionHttpOptions) {
+  const { registry, checkLocalGet, checkLocalPost, logger } = options;
+
+  return async function handle(req: IncomingMessage, res: ServerResponse, url: URL): Promise<boolean> {
+    const path = url.pathname;
+    if (path !== BROWSER_SESSIONS_PATH && !path.startsWith(`${BROWSER_SESSIONS_PATH}/`)) return false;
+    const [id, action, ...extra] = path === BROWSER_SESSIONS_PATH ? [] : path.slice(BROWSER_SESSIONS_PATH.length + 1).split('/');
+    const route = `${req.method ?? ''} ${id === undefined ? '' : ':id'}${action === undefined ? '' : `/${action}`}`;
+    const log = (status: number, code?: BrowserSessionErrorCode, detail?: string) =>
+      logger?.({ event: 'browser-session', route, sessionId: id ?? null, status, ...(code ? { code } : {}), ...(detail ? { detail } : {}) });
+
+    const reply = (status: number, body: BrowserSessionReply) => {
+      log(status, body.ok ? undefined : body.code);
+      res.writeHead(status, { ...HEADERS, 'content-type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify(body));
+      return true;
+    };
+    const refuse = (code: BrowserSessionErrorCode, error: string, status = STATUS[code]) => reply(status, { ok: false, code, error });
+    const refuseResult = (result: { code: SessionCode; message: string }) => {
+      if (result.code !== 'failed') return refuse(result.code, result.message);
+      log(STATUS.failed, 'failed', result.message);
+      res.writeHead(STATUS.failed, { ...HEADERS, 'content-type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ ok: false, code: 'failed', error: FAILED_MESSAGE } satisfies BrowserSessionReply));
+      return true;
+    };
+    const outcome = (result: { ok: true; value: SessionInfo } | { ok: false; code: SessionCode; message: string }) =>
+      result.ok ? reply(200, { ok: true, session: view(result.value) }) : refuseResult(result);
+
+    const check = req.method === 'GET' ? checkLocalGet : req.method === 'POST' || req.method === 'DELETE' ? checkLocalPost : null;
+    if (!check) return refuse('method', 'Méthode refusée.');
+    try {
+      check(req);
+    } catch (error) {
+      const status = error instanceof Error && 'status' in error && typeof error.status === 'number' ? error.status : 403;
+      return refuse('forbidden', error instanceof Error ? error.message : 'Appel local refusé.', status);
+    }
+
+    if (id === undefined) {
+      return req.method === 'GET' ? reply(200, { ok: true, sessions: registry.list().map(view) }) : refuse('method', 'Méthode refusée.');
+    }
+    if (!SESSION_ID.test(id) || extra.length > 0) return refuse('bad_input', 'Identifiant de session invalide.');
+    const unknown = () => refuse('not_found', `Aucune session de navigateur « ${id} ».`);
+
+    if (action === undefined) {
+      if (req.method !== 'DELETE') return refuse('method', 'Méthode refusée.');
+      const closed = await registry.close(id);
+      return closed.ok ? reply(200, { ok: true }) : refuseResult(closed);
+    }
+    if (req.method === 'GET' && action === 'frame') {
+      if (!registry.info(id)) return unknown();
+      const frame = registry.frame(id);
+      log(frame ? 200 : 204);
+      res.writeHead(frame ? 200 : 204, { ...HEADERS, ...(frame ? { 'content-type': 'image/png', 'x-frame-seq': String(frame.seq) } : {}) });
+      res.end(frame?.png);
+      return true;
+    }
+    if (req.method === 'GET' && action === 'stream') {
+      const found = registry.info(id);
+      if (!found) return unknown();
+      if (found.mode === 'closed') return refuse('closed', 'La session de navigateur est fermée.');
+      if (found.viewers.length >= MAX_STREAM_VIEWERS) return refuse('viewers', `${MAX_STREAM_VIEWERS} spectateurs regardent déjà cette session.`);
+      const added = await stream(id, req, res);
+      if (added === 'gone') return true;
+      if (!added.ok) return refuseResult(added);
+      log(200);
+      return true;
+    }
+    if (req.method === 'POST' && action === 'input') {
+      if (!(req.headers['content-type'] ?? '').startsWith('application/json')) return refuse('unsupported', 'Format refusé.');
+      const parsed = HumanInputSchema.safeParse(await readInput(req));
+      if (!parsed.success) return refuse('bad_input', 'Entrée clavier, souris ou presse-papiers invalide.');
+      const refused = registry.dispatchInput(id, parsed.data);
+      return refused.ok ? refuse('observe_only', 'Observation seule.') : refuseResult(refused);
+    }
+    if (req.method === 'POST' && action === 'suspend') return outcome(await registry.suspend(id));
+    if (req.method === 'POST' && action === 'resume') return outcome(await registry.resume(id));
+    return refuse('not_found', 'Route de session inconnue.');
+  };
+
+  /**
+   * Adds the viewer and waits for a paused session to wake before any byte is written.
+   * A refusal, or a close that lands during the wake, comes back as a result so the caller answers JSON, never `200`.
+   * `'gone'` means the page left during the wake: nothing is written.
+   */
+  async function stream(id: string, req: IncomingMessage, res: ServerResponse): Promise<'gone' | { ok: true } | { ok: false; code: SessionCode; message: string }> {
+    const viewerId = `http-${randomUUID()}`;
+    let ended = false;
+    let ready = false;
+    let pending: Frame | null = null;
+    let last = '';
+    let settle: (result: 'gone' | { ok: false; code: SessionCode; message: string }) => void = () => {};
+    const interrupted = new Promise<'gone' | { ok: false; code: SessionCode; message: string }>(resolve => { settle = resolve; });
+    const write = (chunk: string) => {
+      if (ended) return;
+      try { res.write(chunk); } catch { end(); }
+    };
+    const flush = () => {
+      if (!pending || !ready || res.writableNeedDrain) return;
+      const frame = pending;
+      pending = null;
+      write(sse('frame', frameEvent(frame)));
+    };
+    const sendSession = () => {
+      const info = registry.info(id);
+      const next = info ? view(info) : null;
+      const text = JSON.stringify(next);
+      if (text !== last) {
+        last = text;
+        write(sse('session', next ?? { id, mode: 'closed' }));
+      }
+      if (!info || info.mode === 'closed') end();
+    };
+    const unsubscribe = registry.onChange(changedId => {
+      if (changedId !== id) return;
+      if (ready) return sendSession();
+      const mode = registry.info(id)?.mode;
+      if (!mode || mode === 'closed') settle({ ok: false, code: 'closed', message: 'La session de navigateur est fermée.' });
+    });
+    /** Detaches the viewer. Before `ready` no header went out, so the caller still owns the response. */
+    function detach() {
+      if (ended) return;
+      ended = true;
+      unsubscribe();
+      registry.removeViewer(id, viewerId);
+    }
+    function end() {
+      if (!ready) return settle('gone');
+      if (ended) return;
+      detach();
+      res.end();
+    }
+    req.on('close', end);
+    res.on('close', end);
+    res.on('error', end);
+    res.on('drain', flush);
+
+    const added = await Promise.race([
+      registry.addViewer(id, viewerId, frame => {
+        pending = frame;
+        flush();
+      }),
+      interrupted,
+    ]);
+    if (added === 'gone' || !added.ok) {
+      detach();
+      return added === 'gone' || res.destroyed ? 'gone' : added;
+    }
+    ready = true;
+    res.writeHead(200, { ...HEADERS, 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-cache, no-transform', 'x-accel-buffering': 'no' });
+    res.flushHeaders();
+    sendSession();
+    pending ??= registry.frame(id);
+    flush();
+    return { ok: true };
+  }
+}

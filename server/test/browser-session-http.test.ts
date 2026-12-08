@@ -1,0 +1,492 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { createServer, request, type IncomingMessage, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { after, test } from 'node:test';
+import type { Lookup } from '../src/browser-sandbox.js';
+import {
+  BROWSER_SESSION_LABEL, createBrowserSessionRegistry, podmanSessionDriver, type BrowserSessionRegistry, type SessionDriver, type SessionPage,
+} from '../src/browser-session.js';
+import { createBrowserSessionHttpHandler, FAILED_MESSAGE, type BrowserSessionHttpOptions } from '../src/browser-session-http.js';
+import { MAX_STREAM_VIEWERS, type BrowserSessionView } from '../src/browser-session-protocol.js';
+
+const CSRF = 'csrf-test-token';
+const PUBLIC: Lookup = async () => [{ address: '93.184.215.14', family: 4 }];
+const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+const png = (width: number, height: number, fill = 0) => {
+  const bytes = Buffer.alloc(40, fill);
+  PNG_MAGIC.copy(bytes);
+  bytes.writeUInt32BE(width, 16);
+  bytes.writeUInt32BE(height, 20);
+  return bytes;
+};
+
+type Reply = { ok: boolean; code?: string; error?: string; session?: BrowserSessionView };
+const body = async (res: Response) => await res.json() as Reply;
+
+class Refusal extends Error {
+  constructor(readonly status: number, message: string) { super(message); }
+}
+
+async function serve(registry: BrowserSessionRegistry, logger?: BrowserSessionHttpOptions['logger']) {
+  let origins = new Set<string>();
+  const sameToken = (req: IncomingMessage) => { if (req.headers['x-mino-csrf'] !== CSRF) throw new Refusal(403, 'Session expirée. Rechargez la page.'); };
+  const handle = createBrowserSessionHttpHandler({
+    registry,
+    ...(logger ? { logger } : {}),
+    checkLocalGet: sameToken,
+    checkLocalPost: req => {
+      if (!origins.has(req.headers.origin ?? '')) throw new Refusal(403, 'Origine refusée.');
+      sameToken(req);
+    },
+  });
+  const server: Server = createServer((req, res) => {
+    handle(req, res, new URL(req.url ?? '/', 'http://127.0.0.1')).then(handled => {
+      if (!handled) res.writeHead(404).end();
+    }, () => res.writeHead(500).end());
+  });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  origins = new Set([base]);
+  const call = (method: string, path: string, init: { headers?: Record<string, string>; body?: unknown } = {}) => fetch(`${base}${path}`, {
+    method,
+    headers: { 'x-mino-csrf': CSRF, origin: base, ...(init.body === undefined ? {} : { 'content-type': 'application/json' }), ...init.headers },
+    ...(init.body === undefined ? {} : { body: JSON.stringify(init.body) }),
+  });
+  return { base, call, close: () => new Promise<void>(resolve => { server.closeAllConnections(); server.close(() => resolve()); }) };
+}
+
+type Event = { event: string; data: Record<string, unknown> };
+
+async function openStream(base: string, id: string, headers: Record<string, string> = { 'x-mino-csrf': CSRF }) {
+  const controller = new AbortController();
+  const res = await fetch(`${base}/api/browser-sessions/${id}/stream`, { headers, signal: controller.signal });
+  const events: Event[] = [];
+  let ended = false;
+  if (res.ok && res.body) {
+    const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
+    void (async () => {
+      let buffer = '';
+      try {
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buffer += value;
+          for (let cut = buffer.indexOf('\n\n'); cut >= 0; cut = buffer.indexOf('\n\n')) {
+            const block = buffer.slice(0, cut);
+            buffer = buffer.slice(cut + 2);
+            const event = /^event: (.+)$/m.exec(block)?.[1];
+            const data = /^data: (.+)$/m.exec(block)?.[1];
+            if (event && data) events.push({ event, data: JSON.parse(data) });
+          }
+        }
+      } catch {}
+      ended = true;
+    })();
+  }
+  return {
+    res,
+    events,
+    ended: () => ended,
+    async next(event: string, match: (data: Record<string, unknown>) => boolean = () => true, ms = 5_000) {
+      await until(() => events.some(e => e.event === event && match(e.data)), ms);
+      return events.findLast(e => e.event === event && match(e.data))!.data;
+    },
+    close: () => controller.abort(),
+  };
+}
+
+async function until(check: () => boolean, ms = 5_000) {
+  for (const end = Date.now() + ms; Date.now() < end; await new Promise(resolve => setTimeout(resolve, 10))) if (check()) return;
+  assert.fail('the condition never held');
+}
+
+type Faults = { pause?: boolean; unpause?: boolean; close?: boolean; hold?: Promise<void> };
+
+function fakeDriver(faults: Faults = {}) {
+  const calls: string[] = [];
+  const frames = new Map<string, (png: Buffer) => void>();
+  const driver: SessionDriver = {
+    async start({ containerName, onFrame }) {
+      calls.push(`start ${containerName}`);
+      frames.set(containerName, onFrame);
+      const done = async (label: string) => { calls.push(label); return { ok: true as const, value: undefined }; };
+      const page: SessionPage = {
+        navigate: async href => { calls.push(`navigate ${href}`); return { ok: true, value: undefined }; },
+        click: () => done('click'),
+        type: () => done('type'),
+        snapshot: async () => { calls.push('snapshot'); return { ok: true, value: { url: 'https://example.com/', text: '', truncated: false } }; },
+        screenshot: async () => { calls.push('screenshot'); return { ok: true, value: { png: png(1, 1), width: 1, height: 1 } }; },
+        close: async () => { calls.push(`close ${containerName}`); return !faults.close; },
+      };
+      return { ok: true, value: page };
+    },
+    pause: async name => { calls.push(`pause ${name}`); return !faults.pause; },
+    unpause: async name => {
+      calls.push(`unpause ${name}`);
+      await faults.hold;
+      return !faults.unpause;
+    },
+    sweep: async () => 'dead',
+  };
+  return { driver, calls, frames, reached: () => calls.filter(call => !call.startsWith('start') && !call.startsWith('navigate')) };
+}
+
+async function setup(faults: Faults = {}, logger?: BrowserSessionHttpOptions['logger']) {
+  const fake = fakeDriver(faults);
+  const registry = createBrowserSessionRegistry({ driver: fake.driver, lookup: PUBLIC });
+  let subscriptions = 0;
+  const onChange = registry.onChange;
+  registry.onChange = listener => {
+    subscriptions += 1;
+    const unsubscribe = onChange(listener);
+    let done = false;
+    return () => { if (!done) { done = true; subscriptions -= 1; unsubscribe(); } };
+  };
+  const http = await serve(registry, logger);
+  const open = async (id: string) => {
+    const opened = await registry.open(id, 'https://example.com/');
+    assert.ok(opened.ok, JSON.stringify(opened));
+    const frame = (fill: number) => fake.frames.get(opened.value.containerName)!(png(640, 480, fill));
+    return { containerName: opened.value.containerName, frame };
+  };
+  return { fake, registry, http, open, subscriptions: () => subscriptions };
+}
+
+test('a caller without the CSRF header or from another origin gets 403 on GET, POST and DELETE, and nothing changes', async () => {
+  const { fake, registry, http, open } = await setup();
+  try {
+    await open('s1');
+    const foreign = { origin: 'http://evil.example', 'x-mino-csrf': CSRF };
+    const refused = [
+      await http.call('GET', '/api/browser-sessions', { headers: { 'x-mino-csrf': 'wrong' } }),
+      await http.call('GET', '/api/browser-sessions/s1/frame', { headers: { 'x-mino-csrf': '' } }),
+      await http.call('POST', '/api/browser-sessions/s1/suspend', { headers: foreign }),
+      await http.call('POST', '/api/browser-sessions/s1/resume', { headers: { 'x-mino-csrf': 'wrong' } }),
+      await http.call('POST', '/api/browser-sessions/s1/input', { headers: foreign, body: { kind: 'clipboard', text: 'x' } }),
+      await http.call('DELETE', '/api/browser-sessions/s1', { headers: foreign }),
+      await http.call('DELETE', '/api/browser-sessions/s1', { headers: { 'x-mino-csrf': 'wrong' } }),
+    ];
+    for (const res of refused) {
+      assert.equal(res.status, 403);
+      assert.equal((await body(res)).code, 'forbidden');
+    }
+    const stream = await openStream(http.base, 's1', {});
+    assert.equal(stream.res.status, 403);
+    assert.deepEqual(registry.info('s1')?.viewers, [], 'a refused stream adds no viewer');
+    assert.equal(registry.info('s1')?.mode, 'observing');
+    assert.deepEqual(fake.reached(), [], 'no refused call reached the container');
+  } finally {
+    await http.close();
+  }
+});
+
+test('mouse, keyboard and clipboard input over HTTP get 403 observe_only and never reach the driver', async () => {
+  const { fake, http, open } = await setup();
+  try {
+    const { containerName } = await open('s1');
+    for (const input of [{ kind: 'mouse', x: 10, y: 20, type: 'down' }, { kind: 'keyboard', key: 'Enter', type: 'down' }, { kind: 'clipboard', text: 'secret' }]) {
+      const res = await http.call('POST', '/api/browser-sessions/s1/input', { body: input });
+      assert.equal(res.status, 403);
+      const reply = await body(res);
+      assert.equal(reply.ok, false);
+      assert.equal(reply.code, 'observe_only');
+      assert.match(reply.error ?? '', /observation/);
+    }
+    assert.equal((await http.call('POST', '/api/browser-sessions/s1/input', { body: { kind: 'touch' } })).status, 400);
+    assert.equal((await http.call('POST', '/api/browser-sessions/s1/input', { headers: { 'content-type': 'text/plain' }, body: {} })).status, 415);
+    const missing = await http.call('POST', '/api/browser-sessions/ghost/input', { body: { kind: 'clipboard', text: 'x' } });
+    assert.equal(missing.status, 404);
+    assert.equal((await body(missing)).code, 'not_found');
+    assert.deepEqual(fake.reached(), [], 'no input call reached the driver');
+
+    const listed = await http.call('GET', '/api/browser-sessions');
+    const text = await listed.text();
+    assert.ok(!text.includes(containerName) && !text.includes('mino-bss'), 'the list never names the container');
+    const { sessions } = JSON.parse(text) as { sessions: BrowserSessionView[] };
+    assert.deepEqual(sessions.map(({ id, mode, generation, url, viewerCount, hasFrame }) => ({ id, mode, generation, url, viewerCount, hasFrame })), [
+      { id: 's1', mode: 'observing', generation: 1, url: 'https://example.com/', viewerCount: 0, hasFrame: false },
+    ]);
+  } finally {
+    await http.close();
+  }
+});
+
+test('a stream wakes a paused session, sends PNG frames, blocks suspend while open, and frees it the moment it closes', async () => {
+  const { fake, registry, http, open } = await setup();
+  try {
+    const { containerName, frame } = await open('s1');
+    assert.equal((await http.call('GET', '/api/browser-sessions/s1/frame')).status, 204);
+    frame(1);
+    const suspended = await http.call('POST', '/api/browser-sessions/s1/suspend');
+    assert.equal(suspended.status, 200);
+    assert.equal((await body(suspended)).session?.mode, 'paused');
+
+    const stream = await openStream(http.base, 's1');
+    assert.equal(stream.res.status, 200);
+    assert.equal(stream.res.headers.get('content-type'), 'text/event-stream; charset=utf-8');
+    assert.equal(stream.res.headers.get('cache-control'), 'no-cache, no-transform');
+    const session = await stream.next('session');
+    assert.deepEqual([session.mode, session.viewerCount, session.generation], ['observing', 1, 3], 'the stream woke the session');
+    assert.ok(!JSON.stringify(stream.events).includes(containerName));
+    const first = await stream.next('frame');
+    assert.deepEqual([first.frameSeq, first.width, first.height], [1, 640, 480]);
+    assert.ok(Buffer.from(first.png as string, 'base64').equals(png(640, 480, 1)));
+    assert.equal(typeof first.capturedAt, 'number');
+    assert.ok(fake.calls.includes(`unpause ${containerName}`));
+
+    frame(2);
+    const second = await stream.next('frame', data => data.frameSeq === 2);
+    assert.equal(Buffer.from(second.png as string, 'base64')[30], 2);
+    const latest = await http.call('GET', '/api/browser-sessions/s1/frame');
+    assert.equal(latest.status, 200);
+    assert.equal(latest.headers.get('content-type'), 'image/png');
+    assert.equal(latest.headers.get('cache-control'), 'no-store');
+    assert.equal(latest.headers.get('x-frame-seq'), '2');
+    assert.ok(Buffer.from(await latest.arrayBuffer()).equals(png(640, 480, 2)));
+
+    const blocked = await http.call('POST', '/api/browser-sessions/s1/suspend');
+    assert.equal(blocked.status, 409);
+    assert.equal((await body(blocked)).code, 'busy');
+
+    stream.close();
+    await until(() => registry.info('s1')?.viewers.length === 0);
+    const freed = await http.call('POST', '/api/browser-sessions/s1/suspend');
+    assert.equal(freed.status, 200, 'suspend succeeds once the last viewer left');
+    const resumed = await http.call('POST', '/api/browser-sessions/s1/resume');
+    assert.equal(resumed.status, 200);
+    assert.equal((await body(resumed)).session?.mode, 'observing');
+  } finally {
+    await http.close();
+  }
+});
+
+test('a session takes at most four streams; the fifth gets 429 until one leaves', async () => {
+  const { registry, http, open } = await setup();
+  try {
+    await open('s1');
+    const streams = await Promise.all(Array.from({ length: MAX_STREAM_VIEWERS }, () => openStream(http.base, 's1')));
+    assert.deepEqual(streams.map(stream => stream.res.status), [200, 200, 200, 200]);
+    await until(() => registry.info('s1')?.viewers.length === MAX_STREAM_VIEWERS);
+    const extra = await openStream(http.base, 's1');
+    assert.equal(extra.res.status, 429);
+    assert.equal(registry.info('s1')?.viewers.length, MAX_STREAM_VIEWERS);
+    streams[0]!.close();
+    await until(() => registry.info('s1')?.viewers.length === MAX_STREAM_VIEWERS - 1);
+    const fifth = await openStream(http.base, 's1');
+    assert.equal(fifth.res.status, 200);
+    for (const stream of [...streams, fifth]) stream.close();
+    await until(() => registry.info('s1')?.viewers.length === 0);
+  } finally {
+    await http.close();
+  }
+});
+
+test('closing a session over HTTP ends its streams, and a second DELETE answers 404', async () => {
+  const { fake, registry, http, open } = await setup();
+  try {
+    const { containerName } = await open('s1');
+    const stream = await openStream(http.base, 's1');
+    await stream.next('session', data => data.viewerCount === 1);
+    const closed = await http.call('DELETE', '/api/browser-sessions/s1');
+    assert.equal(closed.status, 200);
+    await stream.next('session', data => data.mode === 'closed');
+    await until(stream.ended);
+    assert.equal(registry.info('s1'), null);
+    assert.ok(fake.calls.includes(`close ${containerName}`));
+    assert.equal((await http.call('DELETE', '/api/browser-sessions/s1')).status, 404);
+    assert.equal((await http.call('GET', '/api/browser-sessions/s1/frame')).status, 404);
+    assert.equal((await openStream(http.base, 's1')).res.status, 404);
+    assert.equal((await http.call('POST', '/api/browser-sessions/s1/resume')).status, 404);
+  } finally {
+    await http.close();
+  }
+});
+
+test('an invalid or traversing session id never reaches the registry', async () => {
+  const { fake, http, open } = await setup();
+  try {
+    await open('s1');
+    for (const path of ['/api/browser-sessions/..%2F..%2Fetc%2Fpasswd/frame', `/api/browser-sessions/${'a'.repeat(81)}/frame`, '/api/browser-sessions/s1/frame/extra', '/api/browser-sessions/a.b']) {
+      const res = await http.call(path.endsWith('a.b') ? 'DELETE' : 'GET', path);
+      assert.equal(res.status, 400, path);
+      assert.equal((await body(res)).code, 'bad_input');
+    }
+    const raw = await new Promise<number>((resolve, reject) => {
+      request(`${http.base}/api/browser-sessions/../../etc/passwd`, { headers: { 'x-mino-csrf': CSRF } }, res => { res.resume(); resolve(res.statusCode ?? 0); })
+        .on('error', reject).end();
+    });
+    assert.ok(raw === 400 || raw === 404, `raw traversal answered ${raw}`);
+    assert.deepEqual(fake.reached(), []);
+  } finally {
+    await http.close();
+  }
+});
+
+test('a session closed while a stream wakes it answers 409 JSON, never 200, and leaves no listener or viewer', async () => {
+  let release = () => {};
+  const faults: Faults = {};
+  const { fake, registry, http, open, subscriptions } = await setup(faults);
+  try {
+    const { containerName } = await open('s1');
+    assert.equal((await http.call('POST', '/api/browser-sessions/s1/suspend')).status, 200);
+    faults.hold = new Promise<void>(resolve => { release = resolve; });
+
+    const pending = fetch(`${http.base}/api/browser-sessions/s1/stream`, { headers: { 'x-mino-csrf': CSRF } });
+    await until(() => fake.calls.includes(`unpause ${containerName}`) && subscriptions() === 1);
+    const closing = registry.close('s1');
+    const res = await pending;
+    assert.equal(res.status, 409, 'no 200 header went out before the wake');
+    assert.match(res.headers.get('content-type') ?? '', /application\/json/);
+    assert.equal((await body(res)).code, 'closed');
+    assert.equal(subscriptions(), 0, 'the onChange listener left with the close, not after the wake');
+    release();
+    assert.ok((await closing).ok);
+    assert.equal(registry.info('s1'), null);
+  } finally {
+    release();
+    await http.close();
+  }
+});
+
+test('a page that leaves while its stream wakes the session gets nothing written and leaves no viewer', async () => {
+  let release = () => {};
+  const faults: Faults = {};
+  const { fake, registry, http, open, subscriptions } = await setup(faults);
+  try {
+    const { containerName } = await open('s1');
+    assert.equal((await http.call('POST', '/api/browser-sessions/s1/suspend')).status, 200);
+    faults.hold = new Promise<void>(resolve => { release = resolve; });
+    const controller = new AbortController();
+    const pending = fetch(`${http.base}/api/browser-sessions/s1/stream`, { headers: { 'x-mino-csrf': CSRF }, signal: controller.signal }).catch(() => null);
+    await until(() => fake.calls.includes(`unpause ${containerName}`) && registry.info('s1')?.viewers.length === 1);
+    controller.abort();
+    assert.equal(await pending, null);
+    await until(() => registry.info('s1')?.viewers.length === 0 && subscriptions() === 0);
+    release();
+    await until(() => registry.info('s1')?.mode === 'observing');
+    assert.equal((await http.call('POST', '/api/browser-sessions/s1/suspend')).status, 200, 'the session can sleep again');
+  } finally {
+    release();
+    await http.close();
+  }
+});
+
+test('a Podman failure never puts the container name in an HTTP or SSE reply; the logger keeps the detail', async () => {
+  const logged: string[] = [];
+  const faults: Faults = {};
+  const { http, open, subscriptions } = await setup(faults, entry => { if (entry.detail) logged.push(entry.detail); });
+  try {
+    const { containerName } = await open('s1');
+    const failed = async (res: Response) => {
+      assert.equal(res.status, 502);
+      const text = await res.text();
+      assert.ok(!text.includes(containerName) && !text.includes('mino-bss'), text);
+      assert.deepEqual(JSON.parse(text), { ok: false, code: 'failed', error: FAILED_MESSAGE });
+    };
+    faults.pause = true;
+    await failed(await http.call('POST', '/api/browser-sessions/s1/suspend'));
+    faults.pause = false;
+    assert.equal((await http.call('POST', '/api/browser-sessions/s1/suspend')).status, 200);
+    faults.unpause = true;
+    await failed(await http.call('POST', '/api/browser-sessions/s1/resume'));
+    await failed((await openStream(http.base, 's1')).res);
+    assert.equal(subscriptions(), 0);
+    faults.close = true;
+    await failed(await http.call('DELETE', '/api/browser-sessions/s1'));
+    assert.equal(logged.length, 4);
+    assert.ok(logged.every(detail => detail.includes(containerName)), 'the server log keeps the container name');
+  } finally {
+    await http.close();
+  }
+});
+
+test('a failed message from the registry, whatever it holds, never reaches the page', async () => {
+  const { registry, open, http: plain } = await setup();
+  await plain.close();
+  const SECRET = 'mino-session-secret-container-name';
+  const leak = async () => ({ ok: false as const, code: 'failed' as const, message: `podman: ${SECRET} /home/user/.local/share/containers` });
+  const http = await serve({ ...registry, suspend: leak, resume: leak, close: leak, addViewer: leak });
+  try {
+    await open('s1');
+    const replies = [
+      await http.call('POST', '/api/browser-sessions/s1/suspend'),
+      await http.call('POST', '/api/browser-sessions/s1/resume'),
+      await http.call('DELETE', '/api/browser-sessions/s1'),
+      (await openStream(http.base, 's1')).res,
+    ];
+    for (const res of replies) {
+      assert.equal(res.status, 502);
+      const text = await res.text();
+      assert.ok(!text.includes(SECRET) && !text.includes('/home/'), text);
+      assert.equal((JSON.parse(text) as Reply).error, FAILED_MESSAGE);
+    }
+  } finally {
+    await http.close();
+  }
+});
+
+const IMAGE = process.env.MINO_BROWSER_IMAGE?.trim() ?? '';
+const podman = (...args: string[]) => spawnSync('podman', args, { encoding: 'utf8' });
+const skip = !IMAGE ? 'MINO_BROWSER_IMAGE n’est pas défini : le flux HTTP d’une vraie session Chromium n’est pas vérifié.'
+  : podman('info', '--format', '{{.Host.Security.Rootless}}').stdout.trim() !== 'true' ? 'Podman rootless est absent.'
+  : podman('image', 'exists', IMAGE).status !== 0 ? `L’image ${IMAGE} est absente.`
+  : false;
+const instanceId = `live-bss-http-${randomUUID()}`;
+const labeled = () => podman('ps', '-a', '--filter', `label=${BROWSER_SESSION_LABEL}=${instanceId}`, '--format', '{{.Names}}').stdout.trim().split('\n').filter(Boolean);
+const live = skip ? null : createBrowserSessionRegistry({ driver: podmanSessionDriver({ image: IMAGE, instanceId, stopGraceMs: 2_000 }), allowDataUrlsForTest: true });
+after(async () => {
+  if (!live) return;
+  await live.closeAll();
+  assert.deepEqual(labeled(), [], 'no session container of this run is left');
+});
+
+const PAGE = `data:text/html;charset=utf-8,${encodeURIComponent('<!doctype html><body style="margin:0;background:#2a6"><h1>poste isolé</h1></body>')}`;
+
+test('a real Chromium session streams PNG frames over HTTP, refuses input, sleeps only with no viewer, wakes on a new stream and leaves no container', { skip }, async () => {
+  const registry = live!;
+  const http = await serve(registry);
+  try {
+    const opened = await registry.open('live-http', PAGE);
+    assert.ok(opened.ok, JSON.stringify(opened));
+    if (!opened.ok) return;
+    const { containerName } = opened.value;
+    const state = () => podman('inspect', '--format', '{{.State.Status}}', containerName).stdout.trim();
+
+    const stream = await openStream(http.base, 'live-http');
+    assert.equal(stream.res.status, 200);
+    const frame = await stream.next('frame', () => true, 15_000);
+    const bytes = Buffer.from(frame.png as string, 'base64');
+    assert.ok(bytes.subarray(0, 8).equals(PNG_MAGIC), 'the SSE frame is a PNG');
+    assert.deepEqual([frame.width, frame.height], [1280, 800]);
+    assert.ok(bytes.length > 1_000, `a real screencast frame, ${bytes.length} bytes`);
+
+    const input = await http.call('POST', '/api/browser-sessions/live-http/input', { body: { kind: 'keyboard', key: 'a', type: 'down' } });
+    assert.equal(input.status, 403);
+    assert.equal((await body(input)).code, 'observe_only');
+    const busy = await http.call('POST', '/api/browser-sessions/live-http/suspend');
+    assert.equal(busy.status, 409);
+    assert.equal((await body(busy)).code, 'busy');
+    assert.equal(state(), 'running');
+
+    stream.close();
+    await until(() => registry.info('live-http')?.viewers.length === 0);
+    const paused = await http.call('POST', '/api/browser-sessions/live-http/suspend');
+    assert.equal(paused.status, 200);
+    assert.equal(state(), 'paused', 'podman froze the real container');
+
+    const again = await openStream(http.base, 'live-http');
+    const woke = await again.next('session', data => data.mode === 'observing', 15_000);
+    assert.equal(woke.viewerCount, 1);
+    assert.equal(state(), 'running', 'a new stream thawed the container');
+    await again.next('frame', () => true, 15_000);
+
+    const closed = await http.call('DELETE', '/api/browser-sessions/live-http');
+    assert.equal(closed.status, 200);
+    await until(again.ended, 15_000);
+    assert.deepEqual(labeled(), [], 'DELETE removed the container');
+  } finally {
+    await http.close();
+  }
+});
