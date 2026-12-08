@@ -74,7 +74,9 @@ test("un fil se capture en brouillon inactif, se relit dans Gouvernance, puis de
   page,
 }) => {
   await page.goto(QA);
-  await expect(page.getByText("Résume le ticket 12")).toBeVisible();
+  await expect(
+    page.getByRole("main").getByText("Résume le ticket 12"),
+  ).toBeVisible();
   await page.screenshot({ path: `${EVIDENCE}/1-fil.png` });
 
   await page.getByRole("button", { name: "Enseigner une compétence" }).click();

@@ -2,9 +2,9 @@ import { randomUUID } from 'node:crypto';
 import { engineFailure, parseEngineReply, resolveChoice, type EngineOutcome, type UsageObservation } from './domain.js';
 import type { Engine, RunInput, ToolCall, ToolReply, ToolSpec } from './engine.js';
 import type { TurnImage } from './context.js';
-import type { ApiEngineKind, CatalogModel, EngineStatus, ResolvedChoice, TokenCounts } from './protocol.js';
+import { MODEL_ID, type ApiEngineKind, type CatalogModel, type EngineStatus, type ResolvedChoice, type TokenCounts } from './protocol.js';
 import { MAX_READ_TOOL_CALLS_PER_TURN } from './tools-protocol.js';
-import { RATES } from './usage-ledger.js';
+import { RATES, type PricedEngineKind } from './usage-ledger.js';
 
 /**
  * Chat turns on a provider's HTTP API, streamed with Server-Sent Events over the built-in `fetch`.
@@ -13,16 +13,21 @@ import { RATES } from './usage-ledger.js';
  */
 export type ApiEngineOptions = {
   provider: ApiEngineKind;
+  /** Empty for a local server without a key: no authorization header is sent. */
   apiKey: string;
   baseUrl: string;
+  /** The local model offered by default when the server lists it. */
+  model?: string;
   turnTimeoutMs?: number;
   maxOutputTokens?: number;
 };
 
-const LABELS: Record<ApiEngineKind, { name: string; key: string }> = {
-  openai: { name: 'OpenAI', key: 'OPENAI_API_KEY' },
-  anthropic: { name: 'Anthropic', key: 'ANTHROPIC_API_KEY' },
-  gemini: { name: 'Gemini', key: 'GEMINI_API_KEY' },
+const ONLINE = 'Vérifiez votre accès à Internet.';
+const LABELS: Record<ApiEngineKind, { name: string; key: string; offline: string }> = {
+  openai: { name: 'OpenAI', key: 'OPENAI_API_KEY', offline: ONLINE },
+  anthropic: { name: 'Anthropic', key: 'ANTHROPIC_API_KEY', offline: ONLINE },
+  gemini: { name: 'Gemini', key: 'GEMINI_API_KEY', offline: ONLINE },
+  local: { name: 'Ollama / vLLM', key: 'MINO_LOCAL_API_KEY', offline: 'Vérifiez qu’Ollama ou vLLM tourne à l’adresse de MINO_LOCAL_BASE_URL.' },
 };
 
 const DISPLAY_NAMES: Record<string, string> = {
@@ -31,15 +36,16 @@ const DISPLAY_NAMES: Record<string, string> = {
   'gemini-2.5-flash': 'Gemini 2.5 Flash', 'gemini-2.5-pro': 'Gemini 2.5 Pro', 'gemini-2.5-flash-lite': 'Gemini 2.5 Flash-Lite',
 };
 
-/** The effort each provider accepts. Gemini gets no knob: its one level is a label. */
+/** The effort each provider accepts. Gemini and local models get no knob: their one level is a label. */
 const EFFORTS: Record<ApiEngineKind, { efforts: string[]; defaultEffort: string }> = {
   openai: { efforts: ['low', 'medium', 'high'], defaultEffort: 'medium' },
   anthropic: { efforts: ['low', 'medium', 'high', 'xhigh', 'max'], defaultEffort: 'medium' },
   gemini: { efforts: ['medium'], defaultEffort: 'medium' },
+  local: { efforts: ['medium'], defaultEffort: 'medium' },
 };
 
 /** Exactly the priced models: a model without a rate is never offered. The first one is the default. */
-export function apiModels(provider: ApiEngineKind): CatalogModel[] {
+export function apiModels(provider: PricedEngineKind): CatalogModel[] {
   return Object.keys(RATES[provider]).map((id, index) => ({
     id, displayName: DISPLAY_NAMES[id] ?? id, isDefault: index === 0, ...EFFORTS[provider], speeds: [],
   }));
@@ -193,23 +199,33 @@ const frame = (event: SseEvent, round: Round, malformed: EngineOutcome): Record<
 
 const SCHEMA_RULE = 'Ta réponse finale est uniquement un objet JSON conforme à ce schéma, sans texte autour :';
 
+/**
+ * OpenAI's Chat Completions, also spoken by Ollama and vLLM. A local server gets no `reasoning_effort` (they refuse it),
+ * `max_tokens`, and the schema in its instructions with a plain JSON mode: strict schemas are not supported everywhere.
+ */
 function openai(options: ApiEngineOptions): Provider {
   type Pending = { id: string; name: string; args: string };
   const pending = new WeakMap<Round, Pending[]>();
-  const fail = failures('openai');
+  const local = options.provider === 'local';
+  const fail = failures(options.provider);
   return {
     request(input, maxTokens) {
       return {
         url: `${options.baseUrl}/chat/completions`,
-        headers: { authorization: `Bearer ${options.apiKey}` },
+        headers: options.apiKey ? { authorization: `Bearer ${options.apiKey}` } : {},
         body: {
           model: input.model.model,
           stream: true,
           stream_options: { include_usage: true },
-          reasoning_effort: input.model.effort,
-          max_completion_tokens: maxTokens,
-          response_format: { type: 'json_schema', json_schema: { name: 'mino_reply', schema: input.schema, strict: true } },
-          messages: [{ role: 'system', content: input.instructions }, {
+          ...(local ? {
+            max_tokens: maxTokens,
+            response_format: { type: 'json_object' },
+          } : {
+            reasoning_effort: input.model.effort,
+            max_completion_tokens: maxTokens,
+            response_format: { type: 'json_schema', json_schema: { name: 'mino_reply', schema: input.schema, strict: true } },
+          }),
+          messages: [{ role: 'system', content: local ? `${input.instructions}\n\n${SCHEMA_RULE}\n${JSON.stringify(input.schema)}` : input.instructions }, {
             role: 'user',
             content: input.images.length ? [{ type: 'text', text: input.input },
               ...input.images.map(image => ({ type: 'image_url', image_url: { url: `data:${image.mediaType};base64,${image.data}` } }))] : input.input,
@@ -235,7 +251,7 @@ function openai(options: ApiEngineOptions): Provider {
       if (!chunk) return;
       round.served ??= servedModel(chunk.model);
       if (chunk.error !== undefined) {
-        round.failure = engineFailure('turn_failed', 'OpenAI a signalé une erreur pendant la réponse.');
+        round.failure = engineFailure('turn_failed', `${LABELS[options.provider].name} a signalé une erreur pendant la réponse.`);
         return;
       }
       const usage = record(chunk.usage);
@@ -480,7 +496,11 @@ function gemini(options: ApiEngineOptions): Provider {
   };
 }
 
-const PROVIDERS: Record<ApiEngineKind, (options: ApiEngineOptions) => Provider> = { openai, anthropic, gemini };
+const PROVIDERS: Record<ApiEngineKind, (options: ApiEngineOptions) => Provider> = { openai, anthropic, gemini, local: openai };
+
+export const LOCAL_PROBE_TIMEOUT_MS = 3000;
+const MAX_LOCAL_MODELS = 200;
+export const MAX_CATALOG_BYTES = 1 << 20;
 
 async function boundedText(response: Response): Promise<string> {
   const reader = response.body?.getReader();
@@ -501,11 +521,69 @@ async function boundedText(response: Response): Promise<string> {
   return text;
 }
 
+type Catalog = Exclude<EngineStatus, { state: 'starting' }>;
+
+/** Reads at most `MAX_CATALOG_BYTES` UTF-8 bytes; `null` when the body is larger. Stops before it keeps a chunk past the cap. */
+async function cappedBody(response: Response): Promise<string | null> {
+  const reader = response.body?.getReader();
+  if (!reader) return '';
+  const chunks: Uint8Array[] = [];
+  let bytes = 0;
+  try {
+    for (let next = await reader.read(); !next.done; next = await reader.read()) {
+      bytes += next.value.byteLength;
+      if (bytes > MAX_CATALOG_BYTES) return null;
+      chunks.push(next.value);
+    }
+  } finally {
+    await reader.cancel().catch(() => {});
+  }
+  return Buffer.concat(chunks).toString('utf8');
+}
+
+/**
+ * Asks the local server which models it holds, within a few seconds or until `signal` aborts.
+ * Never throws: a stopped server is `unavailable`.
+ */
+async function localCatalog(options: ApiEngineOptions, signal?: AbortSignal): Promise<Catalog> {
+  const offline: Catalog = { state: 'unavailable', message: `Ollama / vLLM ne répond pas. ${LABELS.local.offline}` };
+  if (signal?.aborted) return offline;
+  const timeout = AbortSignal.timeout(LOCAL_PROBE_TIMEOUT_MS);
+  let body: string | null;
+  try {
+    const response = await fetch(`${options.baseUrl}/models`, {
+      headers: options.apiKey ? { authorization: `Bearer ${options.apiKey}` } : {}, redirect: 'error', signal: signal ? AbortSignal.any([timeout, signal]) : timeout,
+    });
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => {});
+      const key = response.status === 401 || response.status === 403 ? ' Vérifiez MINO_LOCAL_API_KEY puis redémarrez Mino.' : '';
+      return { state: 'unavailable', message: `Ollama / vLLM refuse de lister ses modèles (HTTP ${response.status}).${key}` };
+    }
+    body = await cappedBody(response);
+  } catch {
+    return offline;
+  }
+  if (body === null) return { state: 'unavailable', message: `Le catalogue local dépasse la taille maximale autorisée (${MAX_CATALOG_BYTES >> 20} Mio). Ollama / vLLM annonce trop de modèles.` };
+  const ids = [...new Set(list(record(parseJson(body)).data).map(model => record(model).id))]
+    .filter((id): id is string => typeof id === 'string' && MODEL_ID.test(id)).slice(0, MAX_LOCAL_MODELS);
+  if (!ids.length) return { state: 'unavailable', message: 'Ollama / vLLM n’annonce aucun modèle. Téléchargez-en un, par exemple avec « ollama pull qwen2.5:14b ».' };
+  const preferred = options.model !== undefined && ids.includes(options.model) ? options.model : ids[0];
+  return { state: 'ready', account: 'api', models: ids.map(id => ({ id, displayName: id, isDefault: id === preferred, ...EFFORTS.local, speeds: [] })) };
+}
+
 export function createApiEngine(options: ApiEngineOptions): Engine {
   const provider = PROVIDERS[options.provider](options);
   const label = LABELS[options.provider];
-  const models = apiModels(options.provider);
-  const status: EngineStatus = { state: 'ready', account: 'api', models };
+  // A cloud provider offers its priced models. The local server is asked again at each catalog read and each turn.
+  const fixed: Catalog | null = options.provider === 'local' ? null : { state: 'ready', account: 'api', models: apiModels(options.provider) };
+  let status: EngineStatus = fixed ?? { state: 'starting' };
+  // A probe cut short by its turn says nothing about the server, so it leaves the status as it was.
+  const catalog = async (signal?: AbortSignal): Promise<Catalog> => {
+    if (fixed) return fixed;
+    const read = await localCatalog(options, signal);
+    if (!signal?.aborted) status = read;
+    return read;
+  };
   const turnTimeout = options.turnTimeoutMs ?? 5 * 60_000;
   const maxTokens = options.maxOutputTokens ?? 32_000;
   const usageListeners = new Set<(observation: UsageObservation) => void>();
@@ -535,7 +613,7 @@ export function createApiEngine(options: ApiEngineOptions): Engine {
       controller.abort();
     }, turnTimeout);
     const done = runTurn(input, controller.signal).catch((): EngineOutcome => (
-      controller.signal.aborted ? { kind: 'cancelled' } : engineFailure('connection_failed', `Connexion à ${label.name} impossible. Vérifiez votre accès à Internet.`)));
+      controller.signal.aborted ? { kind: 'cancelled' } : engineFailure('connection_failed', `Connexion à ${label.name} impossible. ${label.offline}`)));
     const entry = { stop: () => controller.abort(), done };
     running.add(entry);
     try {
@@ -553,7 +631,10 @@ export function createApiEngine(options: ApiEngineOptions): Engine {
     const { turn, onStage, onThread, onTurn, onText, onBilled, depart, continueTurn } = input;
     const tools = input.tools?.specs.length ? input.tools : null;
     const toolNames = new Set(tools?.specs.map(spec => spec.name));
-    const resolution = resolveChoice(models, input.choice);
+    const offered = await catalog(signal);
+    if (signal.aborted) return { kind: 'cancelled' };
+    if (offered.state === 'unavailable') return engineFailure('provider_unavailable', `${offered.message} Mino n’a rien envoyé.`);
+    const resolution = resolveChoice(offered.models, input.choice);
     if (!resolution.ok) {
       return engineFailure('choice_unavailable', input.choice.model === null
         ? `${label.name} n’annonce aucun modèle par défaut.`
@@ -655,7 +736,7 @@ export function createApiEngine(options: ApiEngineOptions): Engine {
 
   return {
     status: () => status,
-    catalog: async () => status,
+    catalog,
     run,
     onUsage(listener) {
       usageListeners.add(listener);
