@@ -41,6 +41,14 @@ export default defineConfig({
       gracefulShutdown,
     },
     {
+      // Composio key typed in the page, checked by a fake provider. Used by tests/composio-setup-simple.spec.ts only.
+      command: "node scripts/test-server.mjs",
+      env: { MINO_QA_PORT: "4395", MINO_QA_KEY_SETUP: "1" },
+      url: "http://127.0.0.1:4395",
+      reuseExistingServer: false,
+      gracefulShutdown,
+    },
+    {
       command: "node scripts/test-server.mjs",
       env: { MINO_QA_PORT: "4396", MINO_QA_TOOLS: "1", MINO_QA_HONCHO: "1" },
       url: "http://127.0.0.1:4396",

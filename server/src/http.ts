@@ -41,8 +41,8 @@ export type HttpOptions = {
   live?: LiveHub;
   /** Serves `/api/browser-sessions*` for the « Poste isolé » view. Without it these routes answer `503`. */
   browserSessions?: BrowserSessionRegistry;
-  /** The governed reads and services this server offers, for diagnostics. All off without it. */
-  reads?: ReadsView;
+  /** The governed reads and services this server offers, for diagnostics. All off without it. A function is read at each request. */
+  reads?: ReadsView | (() => ReadsView);
   /** Serves `/api/skills*` on the PC. Without it those routes answer 503. */
   skills?: SkillRegistry;
   /** Serves `/api/channels`. Without it those routes answer 503. */
@@ -463,7 +463,7 @@ export function createHttpServer(options: HttpOptions): Server {
       const after = Number(afterValue);
       if (afterValue !== null && Number.isInteger(after)) await waitForChange(after, req);
       return sendJson(res, 200, { ...store.diagnostics(), engineState: engine.status().state,
-        activeWorkIds: [...worker.activeWorkIds], providers: providersOf(engine), reads: options.reads ?? NO_READS });
+        activeWorkIds: [...worker.activeWorkIds], providers: providersOf(engine), reads: typeof options.reads === 'function' ? options.reads() : options.reads ?? NO_READS });
     }
     if (path === '/api/catalog') {
       await engine.catalog();

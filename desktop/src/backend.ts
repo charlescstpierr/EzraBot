@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { createInterface } from 'node:readline';
+import type { SecretVault } from './secret-vault';
 
 export type BackendFailure = 'missing_server' | 'port_busy' | 'locked' | 'crashed' | 'timeout';
 
@@ -21,6 +22,8 @@ export type BackendOptions = {
   env: Record<string, string>;
   port: number;
   dataDir: string;
+  /** Encrypted OS-keyring vault served to the backend over private parent-child IPC. */
+  vault?: SecretVault;
   readyTimeoutMs?: number;
   stopTimeoutMs?: number;
 };
@@ -62,14 +65,58 @@ export async function startBackend(options: BackendOptions): Promise<Backend> {
   if (!(await portFree(options.port))) throw portBusy(options.port);
 
   const run = randomUUID();
+  const hasVault = Boolean(options.vault);
   const child = spawn(options.runtime, ['--require', options.guard, options.serverEntry], {
-    env: { ...options.env, [MARKER]: options.dataDir, [RUN_MARKER]: run },
+    env: {
+      ...options.env,
+      [MARKER]: options.dataDir,
+      [RUN_MARKER]: run,
+      ...(hasVault ? { EZRABOT_SECRET_BRIDGE: '1' } : {}),
+    },
     cwd: options.dataDir,
     detached: true,
-    stdio: ['ignore', 'pipe', 'pipe', 'pipe'],
+    stdio: hasVault ? ['ignore', 'pipe', 'pipe', 'pipe', 'ipc'] : ['ignore', 'pipe', 'pipe', 'pipe'],
   });
   const pid = child.pid;
   if (pid === undefined) throw new BackendError('crashed', 'Le serveur d’EzraBot n’a pas pu être lancé.', options.runtime);
+  if (options.vault) {
+    const vault = options.vault;
+    child.on('message', raw => {
+      if (!raw || typeof raw !== 'object') return;
+      const msg = raw as Record<string, unknown>;
+      const id = typeof msg.id === 'string' ? msg.id : null;
+      if (!id) return;
+      if (msg.type === 'vault:load') {
+        const persistent = vault.available();
+        const key = persistent ? vault.read() : null;
+        if (child.connected) child.send({ type: 'vault:loaded', id, persistent, key });
+        return;
+      }
+      if (msg.type === 'vault:save' && typeof msg.key === 'string') {
+        try {
+          if (!vault.available()) {
+            // Clear any stale encrypted file from an earlier unlocked session so an old key can never reappear on restart.
+            vault.remove();
+            if (child.connected) child.send({ type: 'vault:ack', id, ok: true, source: 'session' });
+            return;
+          }
+          vault.save(msg.key);
+          if (child.connected) child.send({ type: 'vault:ack', id, ok: true, source: 'vault' });
+        } catch {
+          if (child.connected) child.send({ type: 'vault:ack', id, ok: false });
+        }
+        return;
+      }
+      if (msg.type === 'vault:remove') {
+        try {
+          vault.remove();
+          if (child.connected) child.send({ type: 'vault:ack', id, ok: true });
+        } catch {
+          if (child.connected) child.send({ type: 'vault:ack', id, ok: false });
+        }
+      }
+    });
+  }
 
   let stderr = '';
   child.stderr?.setEncoding('utf8');

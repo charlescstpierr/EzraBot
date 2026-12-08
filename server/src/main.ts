@@ -24,6 +24,7 @@ import { ApiProviderConfigError, HonchoConfigError, takeApiProviderConfig, takeH
 import { withMemoryCapabilities } from './memory-ledger.js';
 import { createMemoryDesk } from './memory-desk.js';
 import { createComposioProvider, createComposioSdk } from './composio.js';
+import { takeKeyStore, type IpcChannel } from './provider-key.js';
 import { createActionDesk } from './tool-desk.js';
 import { BudgetConfigError, policyFromEnv, withApiCapabilities, withReadCapabilities } from './admission.js';
 import { ROUTINE_LIMITS } from './protocol.js';
@@ -52,7 +53,7 @@ function fail(message: string): never {
   process.exit(1);
 }
 
-const providerKey = takeProviderKey(process.env);
+const envProviderKey = takeProviderKey(process.env);
 const apiProviders = (() => {
   try {
     return takeApiProviderConfig(process.env);
@@ -133,6 +134,14 @@ const chatKinds: EngineKind[] = ['codex', ...(claudeOffered ? ['claude' as const
 const dataDir = resolve(process.env.MINO_DATA_DIR ?? join(root, 'data'));
 const workDir = join(dataDir, 'codex-cwd');
 mkdirSync(workDir, { recursive: true });
+// A key in the environment wins. Otherwise an encrypted desktop keyring vault (or session RAM only, never plaintext on disk) is used.
+const ipcChannel: IpcChannel | undefined = typeof process.send === 'function'
+  ? { send: msg => process.send!(msg), on: (ev, fn) => { process.on(ev, fn); }, off: (ev, fn) => { process.off(ev, fn); } }
+  : undefined;
+const keyStore = takeKeyStore(process.env, ipcChannel);
+const vaultProviderKey = envProviderKey ? null : await keyStore.load();
+const providerKey = envProviderKey ?? vaultProviderKey;
+const providerKeySource = envProviderKey ? 'env' as const : vaultProviderKey ? 'vault' as const : null;
 
 const policy = (() => {
   try {
@@ -150,7 +159,7 @@ function open(): Store {
   try {
     return openStore({ path: join(dataDir, 'mino.sqlite'), mascots: loadMascots(join(root, 'assets/mascots.json')), missionContext: () => buildMissionChatContext(missions),
       missions: () => missionOrigins(missions),
-      serviceTools: providerKey !== null, policy, chatCapacity,
+      serviceTools: () => desk.hasProvider(), policy, chatCapacity,
       engines: { default: chatEngine, configured: chatKinds, tools: chatKinds.filter(kind => kind !== 'claude') }, readTools: () => desk.readTools(), skills: () => skillsForTurn(skills, log), ...(honcho ? { memory: { workspacePrefix: honcho.workspacePrefix } } : {}),
       ...(eventConfig ? { events: { transport: eventConfig.transport } } : {}) });
   } catch (error) {
@@ -183,7 +192,8 @@ const engine = createEngineRouter({
   defaultKind: chatEngine,
   capacity: chatCapacity,
   engines: {
-    codex: createEnginePool(codexSlots({ ...engineOptions, ...(providerKey || mcpServers || webSearch || browser ? { dynamicTools: true as const } : {}) }, chatCapacity)),
+    // Service tools are always accepted: a key saved from the PC turns them on without restarting the engine.
+    codex: createEnginePool(codexSlots({ ...engineOptions, dynamicTools: true as const }, chatCapacity)),
     ...(claudeOffered ? { claude: createEnginePool(claudeSlots({ command: process.env.MINO_CLAUDE_BIN ?? 'claude', workDir }, chatCapacity)) } : {}),
     ...Object.fromEntries(apiKinds.flatMap(kind => {
       const config = apiProviders[kind];
@@ -206,6 +216,18 @@ const desk = createActionDesk({
   reads: builtinReads({ webSearch: webSearch ? createWebSearch(webSearch) : null, browser }),
   ...(sessionTools ? { sessionTools: sessionTools.tools } : {}),
   provider: providerKey ? createComposioProvider({ sdk: createComposioSdk(providerKey), ownerId: store.tools.ownerId }) : null,
+  keySource: providerKeySource,
+  keyManager: {
+    get persistent() { return keyStore.persistent; },
+    createProvider: apiKey => createComposioProvider({ sdk: createComposioSdk(apiKey), ownerId: store.tools.ownerId }),
+    save: apiKey => keyStore.save(apiKey),
+    remove: () => keyStore.remove(),
+    // The pages read the key state with the view: a new revision tells them to read it again.
+    onChange: configured => {
+      log({ event: 'composio', configured });
+      live.publishRev(store.rev);
+    },
+  },
   wake: () => worker.kick(),
 });
 const memoryDesk = (() => {
@@ -258,7 +280,7 @@ const server = createHttpServer({
   live,
   skills,
   ...(browserSessions ? { browserSessions, browserSessionLog: log } : {}),
-  reads: { mcp: mcpServers !== null, webSearch: webSearch !== null, browser: browser !== null, composio: providerKey !== null },
+  reads: () => ({ mcp: mcpServers !== null, webSearch: webSearch !== null, browser: browser !== null, composio: desk.hasProvider() }),
   channels,
   csrfToken: randomBytes(32).toString('hex'),
 });

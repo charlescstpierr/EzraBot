@@ -15,7 +15,7 @@ import { createHttpServer } from '../../src/http.js';
 import type { BuiltinRead } from '../../src/builtin-reads.js';
 import type { McpHub } from '../../src/mcp-client.js';
 import { openStore } from '../../src/store.js';
-import { createActionDesk, type DeskEvent } from '../../src/tool-desk.js';
+import { createActionDesk, type DeskEvent, type ProviderKeyManager } from '../../src/tool-desk.js';
 import { ToolsReplySchema, type PcView, type ToolProposalView, type ToolsReply, type ToolsReplyOf } from '../../src/tools-protocol.js';
 import { createWorker } from '../../src/worker.js';
 import { createFakeProvider, type FakeProvider } from './fake-composio.js';
@@ -34,21 +34,32 @@ async function freePort(): Promise<number> {
   return typeof address === 'object' && address ? address.port : 0;
 }
 
-type Options = { path?: string; scenario?: string; provider?: FakeProvider | null; mcp?: McpHub; reads?: BuiltinRead[]; policy?: AdmissionPolicy; now?: () => string };
+type Options = {
+  path?: string; scenario?: string; provider?: FakeProvider | null; mcp?: McpHub; reads?: BuiltinRead[]; policy?: AdmissionPolicy; now?: () => string;
+  keyManager?: ProviderKeyManager; keySource?: 'env' | 'vault' | 'session' | null;
+};
 
 export async function start(options: Options = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'mino-tools-flow-'));
   const path = options.path ?? join(dir, 'mino.sqlite');
   const provider = options.provider === undefined ? createFakeProvider() : options.provider;
-  const store = openStore({ path, mascots, serviceTools: provider !== null, readTools: () => desk.readTools(), ...(options.policy ? { policy: options.policy } : {}), ...(options.now ? { now: options.now } : {}) });
+  const store = openStore({ path, mascots, serviceTools: () => desk.hasProvider(), readTools: () => desk.readTools(), ...(options.policy ? { policy: options.policy } : {}), ...(options.now ? { now: options.now } : {}) });
   const engineOptions = { command: process.execPath, args: [fixture, options.scenario ?? 'tool-call'], workDir: dir, clientVersion: 'test', turnTimeoutMs: 5000, requestTimeoutMs: 2000, interruptGraceMs: 300 };
-  const chat = createCodexEngine({ ...engineOptions, ...(provider || options.mcp || options.reads?.length ? { dynamicTools: true as const } : {}) });
+  const chat = createCodexEngine({ ...engineOptions, ...(provider || options.keyManager || options.mcp || options.reads?.length ? { dynamicTools: true as const } : {}) });
   const doc = createCodexEngine({ ...engineOptions, args: [fixture, 'deliverable'] });
   const port = await freePort();
   const logs: DeskEvent[] = [];
-  const desk = createActionDesk({ store, provider, port, wake: () => worker.kick(), log: entry => logs.push(entry), closeGraceMs: 50, ...(options.mcp ? { mcp: options.mcp } : {}), ...(options.reads ? { reads: options.reads } : {}) });
+  const desk = createActionDesk({
+    store, provider, port, wake: () => worker.kick(), log: entry => logs.push(entry), closeGraceMs: 50,
+    ...(options.mcp ? { mcp: options.mcp } : {}), ...(options.reads ? { reads: options.reads } : {}),
+    ...(options.keyManager ? { keyManager: options.keyManager } : {}), ...(options.keySource !== undefined ? { keySource: options.keySource } : {}),
+  });
   const worker = createWorker({ store, engines: { chat, doc }, tools: desk });
-  const server: Server = createHttpServer({ store, worker, engine: chat, port, root, csrfToken: CSRF, actions: desk, longPollMs: 50 });
+  const httpLogs: Record<string, unknown>[] = [];
+  const server: Server = createHttpServer({
+    store, worker, engine: chat, port, root, csrfToken: CSRF, actions: desk, longPollMs: 50, log: entry => httpLogs.push(entry),
+    reads: () => ({ mcp: false, webSearch: false, browser: false, composio: desk.hasProvider() }),
+  });
   await new Promise<void>(r => server.listen(port, '127.0.0.1', r));
   const base = `http://127.0.0.1:${port}`;
   const post = (route: string, body: unknown, headers: Record<string, string> = {}) => fetch(`${base}${route}`, {
@@ -110,7 +121,7 @@ export async function start(options: Options = {}) {
     store.recoverInterrupted();
     store.close();
   };
-  return { base, path, store, provider, desk, worker, logs, post, read, view, until, tools, command, say, connect, proposal, pinnedRule, approve, stop };
+  return { base, path, store, provider, desk, worker, logs, httpLogs, post, read, view, until, tools, command, say, connect, proposal, pinnedRule, approve, stop };
 }
 
 export const find = (view: PcView, id: string) => {

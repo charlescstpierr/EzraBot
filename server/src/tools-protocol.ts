@@ -27,7 +27,12 @@ export const TOOL_LIMITS = {
 
 export const ToolCommandSchema = z.discriminatedUnion('type', [
   /** The bot's rights on this service become exactly these actions of this account. */
-  z.strictObject({ type: z.literal('tools.grant'), requestId, botId: id, accountId: providerId, toolSlugs: z.array(toolSlug).min(1).max(TOOL_LIMITS.grantsPerBot) }),
+  z.strictObject({
+    type: z.literal('tools.grant'), requestId, botId: id, accountId: providerId,
+    toolSlugs: z.array(toolSlug).min(1).max(TOOL_LIMITS.grantsPerBot),
+    /** Enforced server-side against live tool facts: `read_only` accepts only reads, `known` refuses `unknown`. */
+    grantScope: z.enum(['read_only', 'known']).optional(),
+  }),
   z.strictObject({ type: z.literal('tools.revoke'), requestId, botId: id, grantId: id }),
   z.strictObject({ type: z.literal('tools.approve'), requestId, proposalId: id, fingerprint: sha256 }),
   z.strictObject({ type: z.literal('tools.refuse'), requestId, proposalId: id }),
@@ -64,10 +69,18 @@ export type ToolOutcome =
   | { ok: true; replayed: boolean; result: ToolResult }
   | { ok: false; code: ToolRefusalCode; message: string };
 
+export const PROVIDER_KEY_SOURCES = ['env', 'vault', 'session'] as const;
+export type ProviderKeySource = (typeof PROVIDER_KEY_SOURCES)[number];
+
 export const ToolsStatusSchema = z.discriminatedUnion('state', [
-  z.strictObject({ state: z.literal('ready') }),
-  /** The server has no provider key: nothing can be connected and no bot gets a tool. */
-  z.strictObject({ state: z.literal('missing_key') }),
+  /** `source`: where the key lives — server env, encrypted OS vault (desktop), or process RAM only (session). */
+  z.strictObject({ state: z.literal('ready'), source: z.enum(PROVIDER_KEY_SOURCES).optional() }),
+  /**
+   * The server has no provider key: nothing can be connected and no bot gets a tool.
+   * `configurable`: the PC page may activate a key for this server.
+   * `persistent`: true only when an encrypted OS keyring vault will keep it across restarts.
+   */
+  z.strictObject({ state: z.literal('missing_key'), configurable: z.boolean().optional(), persistent: z.boolean().optional() }),
 ]);
 export type ToolsStatus = z.infer<typeof ToolsStatusSchema>;
 
@@ -195,6 +208,8 @@ export const AvailableToolSchema = z.strictObject({
   version: z.string().nullable(),
   grantable: z.boolean(),
   reason: z.string().nullable(),
+  /** What the approval policy reads in this action. A hint for quick choices only: every action still waits for its own confirmation. */
+  actionClass: z.enum(['read', 'write', 'unknown']).optional(),
 });
 export type AvailableTool = z.infer<typeof AvailableToolSchema>;
 
@@ -202,6 +217,10 @@ export type AvailableTool = z.infer<typeof AvailableToolSchema>;
 export const LinkRequestSchema = z.strictObject({ serviceId: providerId, alias: z.string().trim().min(1).max(40) });
 export const AvailableQuerySchema = z.strictObject({ accountId: providerId });
 /** `after` is the link the card shows, or null: a start that no longer matches it is a stale repeat and starts nothing. */
+/** A Composio key: printable ASCII without spaces. */
+export const PROVIDER_KEY_PATTERN = /^[\x21-\x7e]{8,256}$/;
+/** A Composio key typed on the PC. Validated before any provider call, and never sent back. */
+export const ProviderKeySchema = z.strictObject({ apiKey: z.string().trim().regex(PROVIDER_KEY_PATTERN) });
 export const ConnectionLinkSchema = z.strictObject({ alias: LinkRequestSchema.shape.alias, after: id.nullable() });
 
 export const ToolsReplySchema = z.discriminatedUnion('kind', [
@@ -210,6 +229,8 @@ export const ToolsReplySchema = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('link'), linkId: z.string(), redirectUrl: z.string() }),
   z.strictObject({ kind: z.literal('checked'), link: LinkViewSchema }),
   z.strictObject({ kind: z.literal('available'), tools: z.array(AvailableToolSchema) }),
+  /** The state of the server's Composio key after a save or a removal. Never the key itself. */
+  z.strictObject({ kind: z.literal('provider-key'), configured: z.boolean(), source: z.enum(PROVIDER_KEY_SOURCES).nullable(), services: z.array(ServiceOptionSchema).optional() }),
 ]);
 export type ToolsReply = z.infer<typeof ToolsReplySchema>;
 export type ToolsReplyOf<K extends ToolsReply['kind']> = Extract<ToolsReply, { kind: K }>;

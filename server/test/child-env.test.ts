@@ -20,10 +20,12 @@ test('a child environment keeps ordinary variables and drops every Composio and 
   assert.deepEqual(env, { PATH: '/bin', HOME: '/home/x' });
 });
 
-test('a child environment drops every direct API key and base URL', () => {
+test('a child environment drops every direct API key, base URL, secret bridge, IPC and keyring variable', () => {
   const env = childEnv({
     PATH: '/bin', OPENAI_API_KEY: SYNTHETIC_KEY, ANTHROPIC_API_KEY: SYNTHETIC_KEY, GEMINI_API_KEY: SYNTHETIC_KEY, gemini_api_key: 'x',
     MINO_OPENAI_BASE_URL: 'http://127.0.0.1:1', MINO_ANTHROPIC_BASE_URL: 'http://127.0.0.1:2', MINO_GEMINI_BASE_URL: 'http://127.0.0.1:3',
+    EZRABOT_SECRET_BRIDGE: '1', DBUS_SESSION_BUS_ADDRESS: 'unix:path=/run/user/1000/bus',
+    GNOME_KEYRING_CONTROL: '/run/user/1000/keyring', NODE_CHANNEL_FD: '4', NODE_CHANNEL_SERIALIZATION_MODE: 'json',
   });
   assert.deepEqual(env, { PATH: '/bin' });
 });

@@ -1,0 +1,120 @@
+import { randomUUID } from 'node:crypto';
+import { PROVIDER_KEY_PATTERN, type ProviderKeySource } from './tools-protocol.js';
+
+/**
+ * Keeps the Composio key off disk in plaintext.
+ * - Under the Electron desktop app with an encrypted OS keyring (`safeStorage`), the parent process
+ *   holds the encrypted blob and talks to this server over the private parent-child IPC channel.
+ * - Without an encrypted OS vault (CLI server or headless desktop), the key lives in this process's
+ *   RAM for the current session only, so no read-only child sandbox can read it from the filesystem.
+ */
+export type ProviderKeyStore = {
+  /** True only when an encrypted OS vault persists the key across restarts. */
+  readonly persistent: boolean;
+  /** Loads the persisted key once at startup, or null when absent or session-only. */
+  load(): Promise<string | null>;
+  /** Saves the key and returns where it lives (`vault` or `session`). */
+  save(key: string): Promise<Exclude<ProviderKeySource, 'env'>>;
+  /** Removes the persisted key, if any. */
+  remove(): Promise<void>;
+};
+
+export type VaultIpcRequest =
+  | { type: 'vault:load'; id: string }
+  | { type: 'vault:save'; id: string; key: string }
+  | { type: 'vault:remove'; id: string };
+
+export type VaultIpcReply =
+  | { type: 'vault:loaded'; id: string; persistent: boolean; key: string | null }
+  | { type: 'vault:ack'; id: string; ok: boolean; source?: 'vault' | 'session' };
+
+export type IpcChannel = {
+  send(message: VaultIpcRequest): boolean;
+  on(event: 'message', listener: (message: unknown) => void): void;
+  off(event: 'message', listener: (message: unknown) => void): void;
+};
+
+export const isValidProviderKey = (value: string): boolean => PROVIDER_KEY_PATTERN.test(value.trim());
+
+/** Session-only key store: never writes any file to disk. */
+export function createSessionKeyStore(): ProviderKeyStore {
+  return {
+    persistent: false,
+    async load() { return null; },
+    async save(key: string) {
+      if (!isValidProviderKey(key)) throw new RangeError('Clé Composio invalide.');
+      return 'session';
+    },
+    async remove() {},
+  };
+}
+
+function isVaultReply(value: unknown, id: string): value is VaultIpcReply {
+  if (!value || typeof value !== 'object') return false;
+  const record = value as Record<string, unknown>;
+  return record.id === id && (record.type === 'vault:loaded' || record.type === 'vault:ack');
+}
+
+/** Talks to the Electron parent process over the private Node IPC channel (never inherited by Codex/Claude). */
+export function createIpcKeyStore(channel: IpcChannel, timeoutMs = 5000): ProviderKeyStore {
+  let persistent = false;
+
+  function request(message: VaultIpcRequest): Promise<VaultIpcReply> {
+    return new Promise((resolve, reject) => {
+      const onMessage = (raw: unknown) => {
+        if (!isVaultReply(raw, message.id)) return;
+        clearTimeout(timer);
+        channel.off('message', onMessage);
+        resolve(raw);
+      };
+      const timer = setTimeout(() => {
+        channel.off('message', onMessage);
+        reject(new Error('vault:timeout'));
+      }, timeoutMs);
+      channel.on('message', onMessage);
+      if (!channel.send(message)) {
+        clearTimeout(timer);
+        channel.off('message', onMessage);
+        reject(new Error('vault:closed'));
+      }
+    });
+  }
+
+  return {
+    get persistent() { return persistent; },
+    async load() {
+      try {
+        const reply = await request({ type: 'vault:load', id: randomUUID() });
+        if (reply.type !== 'vault:loaded') return null;
+        persistent = reply.persistent;
+        if (typeof reply.key !== 'string') return null;
+        const trimmed = reply.key.trim();
+        return isValidProviderKey(trimmed) ? trimmed : null;
+      } catch {
+        persistent = false;
+        return null;
+      }
+    },
+    async save(key: string) {
+      const value = key.trim();
+      if (!isValidProviderKey(value)) throw new RangeError('Clé Composio invalide.');
+      const reply = await request({ type: 'vault:save', id: randomUUID(), key: value });
+      if (reply.type !== 'vault:ack' || !reply.ok) throw new Error('vault:save_failed');
+      const source = reply.source ?? 'vault';
+      persistent = source === 'vault';
+      return source;
+    },
+    async remove() {
+      const reply = await request({ type: 'vault:remove', id: randomUUID() });
+      if (reply.type !== 'vault:ack' || !reply.ok) throw new Error('vault:remove_failed');
+    },
+  };
+}
+
+/** Picks the desktop IPC vault when the desktop app announced one, otherwise session RAM only. */
+export function takeKeyStore(env: NodeJS.ProcessEnv, channel?: IpcChannel): ProviderKeyStore {
+  const bridge = env.EZRABOT_SECRET_BRIDGE === '1';
+  delete env.EZRABOT_SECRET_BRIDGE;
+  if (bridge && channel) return createIpcKeyStore(channel);
+  return createSessionKeyStore();
+}

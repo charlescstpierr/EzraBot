@@ -146,19 +146,34 @@ La réponse donne `decision`, `reason`, `matchedRule` et `pendingLiveChecks` : l
 
 ## 4. Configurer la clé
 
-La clé se donne au serveur seulement, par la variable d’environnement `COMPOSIO_API_KEY`.
+Deux sources sont possibles. La variable d’environnement passe en premier.
+
+**Depuis les préférences (PC seulement).** Sans clé, la section **Services connectés** affiche le champ **Clé API Composio**. Collez la clé, puis **Tester et activer**.
+
+- Le serveur teste la clé chez Composio avant de l’activer. Une clé refusée ou impossible à tester n’est pas conservée.
+- Aucune clé n’est jamais écrite en clair sur disque, afin qu’aucun processus enfant en bac à sable lecture seule ne puisse la lire :
+  - Dans l’application bureau Electron (`.deb`), lorsque le trousseau chiffré du système est actif (`safeStorage`, hors `basic_text`), le processus Electron parent chiffre la clé dans `composio.key.enc` (mode `0600` appliqué avant le renommage) hors du dossier de données serveur, et ne la transmet au serveur que par le canal IPC privé parent-enfant.
+  - En mode serveur CLI ou sans trousseau chiffré disponible, la clé reste uniquement dans la mémoire vive du serveur pour la session en cours (`source: "session"`) et disparaît à l’arrêt du serveur.
+- Les services s’activent tout de suite, sans redémarrage.
+- **Clé Composio enregistrée** (ou **Clé Composio active (session)**) permet de remplacer la clé ou de la retirer. Au retrait, les appels en préparation pour l’ancienne clé sont annulés avant l’envoi ; les comptes et les droits restent enregistrés, mais rien ne part sans nouvelle clé.
+- Ces routes (`POST /api/tools/provider-key` et `/api/tools/provider-key/remove`) exigent le jeton de session et l’origine du PC. Le serveur des appareils ne les expose pas.
+
+**Par l’environnement.**
 
 ```bash
 COMPOSIO_API_KEY=... npm start
 ```
 
 - Le serveur lit la clé une fois au démarrage, puis il la retire de son environnement.
-- La clé ne va jamais au navigateur, au modèle, au client mobile, aux journaux ou à la base.
+- Une clé de l’environnement ne se remplace pas et ne se retire pas depuis la page. Les préférences indiquent « Clé configurée par l’environnement du serveur ».
+
+Dans les deux cas :
+
+- La clé ne va jamais au navigateur, au modèle, au client mobile, aux processus enfants, aux journaux ou à la base. Aucune réponse HTTP ne la contient.
 - Ne mettez pas la clé dans un fichier suivi par Git.
 - Sans clé, les préférences affichent « Aucune clé Composio n’est configurée ». Aucun personnage ne reçoit d’outil.
 
-Dans le projet Composio, il faut au moins une configuration d’authentification activée de type OAuth 2 pour le service voulu.
-Les autres méthodes (clé d’API, par exemple) sont listées comme indisponibles dans EzraBot.
+**Services proposés.** Le catalogue contient les configurations d’authentification activées du projet Composio (hors outils internes `composio*`). Il ajoute les services populaires que Composio relie avec sa propre application OAuth 2 (jusqu’à 50, triés par usage), sauf ceux qui ont déjà une configuration OAuth 2 connectable et les outils internes `composio*`. À la première connexion d’un tel service, EzraBot crée au plus une configuration gérée par Composio, nommée « <service> (EzraBot) ». Si une configuration OAuth 2 activée existe déjà pour ce service, elle est réutilisée. Les autres méthodes (clé d’API, par exemple) sont listées comme indisponibles sans masquer l’option OAuth 2 gérée. Au-delà de cinq services, un champ **Rechercher un service** et des raccourcis populaires apparaissent.
 
 ## 5. Relier un compte et donner des droits
 
@@ -169,7 +184,13 @@ Les autres méthodes (clé d’API, par exemple) sont listées comme indisponibl
 5. Si la connexion attend encore ou échoue, **Réessayer la vérification** contrôle la même demande. Ce bouton ne crée pas une autre connexion. Après rechargement ou réouverture des préférences, les demandes en attente restent dans la liste. Choisissez **Vérifier la connexion** pour reprendre celle voulue. Une ancienne demande ne bloque pas **Connecter** et ne déclenche aucun contrôle automatique.
 6. Ouvrez la page du personnage, section **Services connectés**.
 7. Choisissez le compte, puis **Voir les outils de ce compte**.
-8. Cochez les outils. Enregistrez. Les droits du personnage sur ce service deviennent exactement cette sélection.
+8. Cochez les outils. Enregistrez. Les droits du personnage sur ce service deviennent exactement cette sélection. **Sélectionner les lectures** et **Tout sélectionner (max 20)** préparent la sélection ; rien n’est enregistré sans **Enregistrer**.
+
+**Accès rapide.** Dès qu’un compte est connecté, les préférences proposent **Donner accès rapidement** : un compte, un personnage, puis un bouton.
+
+- **Autoriser la lecture seule** donne les outils que la politique d’approbation classe comme lectures, dans la limite du quota restant du personnage (20 droits au total). Le serveur revérifie `grantScope: "read_only"` sur les métadonnées en direct avant d’enregistrer.
+- **Lecture + propositions d’actions** donne les lectures, puis les écritures, dans la limite du quota restant du personnage. Les actions de classe inconnue ne sont jamais incluses et le serveur revérifie `grantScope: "known"`.
+- Le classement vient de `classifyToolAction`, renvoyé par `GET /api/tools/available` dans `actionClass`. C’est une aide au choix. Chaque action proposée attend toujours votre confirmation, sauf une lecture couverte par une règle.
 
 L’adresse de connexion reste transitoire dans la page qui l’a demandée. Elle ne va pas au stockage du navigateur ni à la vue durable. Un rechargement permet de vérifier le lien existant, mais ne permet pas de rouvrir son ancienne adresse.
 Aucun droit n’est donné par la connexion. Les parcours Composio sont testés avec un fournisseur simulé, sans clé réelle. La validation du transport avec le vrai Codex ne prouve pas une connexion réelle à Composio.
@@ -263,6 +284,8 @@ Ces points demandent une clé réelle et un compte autorisé. Ils n’ont pas é
 - Une connexion OAuth réelle lancée depuis la carte du fil.
 - La chaîne complète entre le vrai modèle et un vrai outil Composio. La sonde ci-dessus vérifie seulement le transport vers un outil local neutre.
 - La présence d’une version dans le catalogue brut réel. Si Composio n’en rend pas, aucun outil ne peut être donné. Il faudrait alors une décision écrite du propriétaire.
+- La création réelle d’une configuration gérée (`use_composio_managed_auth`) et la liste réelle des services gérés. Les tests simulent le SDK.
+- Le test réel d’une clé collée dans les préférences. Le parcours est prouvé avec un fournisseur simulé (`tests/composio-setup-simple.spec.ts`).
 - L’acceptation par Composio d’une adresse de retour locale `http://127.0.0.1`. Le bouton **Vérifier la connexion** fonctionne sans ce retour.
 - Les autres demandes que Codex peut envoyer quand son API expérimentale est active (heure courante, attestation). EzraBot les refuse et arrête le tour. La sonde réelle n’en a rencontré aucune ; les autres situations restent non observées.
 
@@ -305,7 +328,7 @@ Pour vérifier la chaîne complète, le propriétaire :
 
 ## 10. Secrets et données
 
-- La clé et les objets du SDK restent dans `server/src/composio.ts`.
+- La clé et les objets du SDK restent dans `server/src/composio.ts`. L’accès au trousseau chiffré bureau passe par `desktop/src/secret-vault.ts` et le canal IPC privé dans `server/src/provider-key.ts` ; aucune clé n’est jamais écrite en clair sur disque.
 - Le SDK reçoit la clé explicitement et une adresse fixe. Ses autres sources (environnement, fichier du dossier personnel) sont désactivées. Sa télémétrie est désactivée.
 - Les erreurs du fournisseur deviennent des catégories : `unauthorized`, `not_found`, `rate_limited`, `timeout`, `unavailable`. Le texte brut n’est pas gardé.
 - Le résumé d’un résultat est limité à 16 Kio. Les champs dont le nom ressemble à un secret sont retirés.

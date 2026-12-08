@@ -1,16 +1,18 @@
 import { useEffect, useRef, useState } from "react";
 import { Check, RefreshCw, ShieldCheck, X } from "lucide-react";
 import type { BotView, MessageView } from "../../server/src/protocol";
-import type {
-  AvailableTool,
-  ServiceOption,
-  StaleReason,
-  ToolCommand,
-  ToolProposalView,
+import {
+  TOOL_LIMITS,
+  type AvailableTool,
+  type ServiceOption,
+  type StaleReason,
+  type ToolCommand,
+  type ToolProposalView,
 } from "../../server/src/tools-protocol";
 import { toolsRequest, uid } from "../api";
 import { SourceLine } from "../documents/source";
 import { ConnectionCard } from "./connection";
+import { KeySaved, KeySetup } from "./key-setup";
 import { failureText, freeAlias, useLinkFlow } from "./link-flow";
 import type { Port, ToolsOutcome } from "../port";
 import "./style.css";
@@ -19,6 +21,34 @@ const MISSING_KEY =
   "Aucune clé Composio n’est configurée sur ce serveur. Les services connectés sont désactivés : rien ne peut être relié ni exécuté.";
 
 type Accepted = Extract<ToolsOutcome, { kind: "accepted" }>;
+
+/** Beyond this many services the catalogue gets a search field and popular shortcuts. */
+const LARGE_CATALOG = 5;
+const POPULAR = 6;
+const folded = (text: string) =>
+  text.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
+
+type QuickPreset = "read" | "propose";
+/**
+ * The actions a one-click choice grants: the reads, or the reads then the writes.
+ * The class is the approval policy's reading of the action; each action still waits for its own confirmation.
+ */
+function quickChoice(
+  tools: readonly AvailableTool[],
+  preset: QuickPreset,
+  limit: number = TOOL_LIMITS.grantsPerBot,
+) {
+  if (limit <= 0) return [];
+  const grantable = tools.filter((tool) => tool.grantable);
+  const reads = grantable.filter((tool) => tool.actionClass === "read");
+  const chosen =
+    preset === "read"
+      ? reads
+      : [...reads, ...grantable.filter((tool) => tool.actionClass === "write")];
+  return chosen.slice(0, limit).map((tool) => tool.slug);
+}
+const toolCount = (count: number) =>
+  `${count} ${count > 1 ? "outils" : "outil"}`;
 
 function useToolCommand(port: Port) {
   const lock = useRef(false),
@@ -93,6 +123,8 @@ export function ToolConnections({ port }: { port: Port }) {
   const [catalogAttempt, setCatalogAttempt] = useState(0);
   const [serviceId, setServiceId] = useState("");
   const [alias, setAlias] = useState("");
+  const [query, setQuery] = useState("");
+  const [keyNotice, setKeyNotice] = useState("");
   const configured = tools.status.state !== "missing_key";
   const flow = useLinkFlow(configured);
   const state = flow.state;
@@ -116,6 +148,16 @@ export function ToolConnections({ port }: { port: Port }) {
     return () => controller.abort();
   }, [configured, catalogAttempt]);
 
+  const keyChanged = (message: string) => {
+    setKeyNotice(message);
+    setCatalogAttempt((attempt) => attempt + 1);
+    port.refresh?.();
+  };
+  const keyStatus = keyNotice && (
+    <p className="ez-key-notice" role="status">
+      {keyNotice}
+    </p>
+  );
   if (!configured)
     return (
       <section className="ez-tools" aria-label="Services connectés">
@@ -123,10 +165,38 @@ export function ToolConnections({ port }: { port: Port }) {
         <p className="notice" role="status">
           {MISSING_KEY}
         </p>
+        {tools.status.state === "missing_key" && tools.status.configurable && (
+          <KeySetup
+            persistent={tools.status.persistent === true}
+            onSaved={() =>
+              keyChanged(
+                "Clé Composio activée. Choisissez un service à relier.",
+              )
+            }
+          />
+        )}
+        {keyStatus}
       </section>
     );
   const services = catalog.kind === "ready" ? catalog.services : [];
-  const chosen = services.find((service) => service.id === serviceId);
+  const large = services.length > LARGE_CATALOG;
+  const matching = (text: string) =>
+    services.filter((service) =>
+      folded(`${service.name} ${service.toolkit}`).includes(
+        folded(text.trim()),
+      ),
+    );
+  const shown = large && query.trim() ? matching(query) : services;
+  const popular = large
+    ? services.filter((service) => service.connectable).slice(0, POPULAR)
+    : [];
+  // Derive both the displayed select option and the submitted id from the same filtered list.
+  const effectiveServiceId = shown.some(
+    (service) => service.id === serviceId && service.connectable,
+  )
+    ? serviceId
+    : (shown.find((service) => service.connectable)?.id ?? "");
+  const chosen = shown.find((service) => service.id === effectiveServiceId);
   const busy = flow.busy;
   const defaultAlias = (service: ServiceOption) =>
     freeAlias(service.name, tools.accounts);
@@ -152,6 +222,15 @@ export function ToolConnections({ port }: { port: Port }) {
         Connectez un compte, puis choisissez ses droits dans la page du
         personnage. Chaque action demandera votre confirmation.
       </p>
+      {tools.status.state === "ready" &&
+        (tools.status.source === "vault" ||
+          tools.status.source === "session") && (
+          <KeySaved source={tools.status.source} onChanged={keyChanged} />
+        )}
+      {tools.status.state === "ready" && tools.status.source === "env" && (
+        <small>Clé configurée par l’environnement du serveur.</small>
+      )}
+      {keyStatus}
       {!tools.accounts.length && !tools.links.length && (
         <p>Aucun compte relié pour le moment.</p>
       )}
@@ -215,14 +294,57 @@ export function ToolConnections({ port }: { port: Port }) {
             if (!busy) void connect();
           }}
         >
+          {large && (
+            <>
+              <label>
+                Rechercher un service
+                <input
+                  type="search"
+                  disabled={busy}
+                  value={query}
+                  placeholder="Gmail, Notion, Slack…"
+                  onChange={(event) => {
+                    const next = event.target.value;
+                    setQuery(next);
+                    const found = next.trim() ? matching(next) : services;
+                    if (!found.some((service) => service.id === serviceId))
+                      setServiceId(
+                        found.find((service) => service.connectable)?.id ?? "",
+                      );
+                  }}
+                />
+              </label>
+              <div
+                className="ez-service-chips"
+                role="group"
+                aria-label="Services populaires"
+              >
+                {popular.map((service) => (
+                  <button
+                    key={service.id}
+                    type="button"
+                    className="outline"
+                    disabled={busy}
+                    aria-pressed={service.id === effectiveServiceId}
+                    onClick={() => {
+                      setQuery("");
+                      setServiceId(service.id);
+                    }}
+                  >
+                    {service.name}
+                  </button>
+                ))}
+              </div>
+            </>
+          )}
           <label>
             Service à relier
             <select
               disabled={busy}
-              value={serviceId}
+              value={effectiveServiceId}
               onChange={(event) => setServiceId(event.target.value)}
             >
-              {services.map((service) => (
+              {shown.map((service) => (
                 <option
                   key={service.id}
                   value={service.id}
@@ -234,6 +356,11 @@ export function ToolConnections({ port }: { port: Port }) {
               ))}
             </select>
           </label>
+          {!shown.length && services.length > 0 && (
+            <small role="status">
+              Aucun service ne correspond à « {query.trim()} ».
+            </small>
+          )}
           <button className="black" disabled={busy || !chosen?.connectable}>
             {state.kind === "opening" ? "Ouverture…" : "Connecter"}
           </button>
@@ -306,6 +433,7 @@ export function ToolConnections({ port }: { port: Port }) {
           page du personnage.
         </p>
       )}
+      <QuickGrant port={port} fresh={state.kind === "success"} />
       {state.kind === "error" && (
         <div className="notice" role="alert">
           <p>{state.message}</p>
@@ -325,6 +453,180 @@ export function ToolConnections({ port }: { port: Port }) {
   );
 }
 
+/** One click gives a character the reads of an account, or its reads and writes. Each action still waits for a confirmation. */
+function QuickGrant({ port, fresh }: { port: Port; fresh: boolean }) {
+  const tools = port.view.tools;
+  const bots = port.view.bots;
+  const accounts = tools.accounts
+    .filter((account) => account.status === "ACTIVE")
+    .sort((a, b) => b.checkedAt.localeCompare(a.checkedAt));
+  const granted = new Set(
+    Object.values(tools.grants)
+      .flat()
+      .map((grant) => grant.accountId),
+  );
+  const [accountId, setAccountId] = useState(""),
+    [botId, setBotId] = useState(""),
+    [loading, setLoading] = useState(false),
+    [done, setDone] = useState(""),
+    [error, setError] = useState("");
+  const action = useToolCommand(port);
+  // The newest account without any right first: after a connection, it is the one just connected.
+  const account =
+    accounts.find((candidate) => candidate.id === accountId) ??
+    accounts.find((candidate) => !granted.has(candidate.id)) ??
+    accounts[0];
+  const bot =
+    bots.find((candidate) => candidate.id === botId) ??
+    bots.find((candidate) => candidate.id === port.view.activeBotId) ??
+    bots[0];
+  if (!account || !bot) return null;
+  const remaining = Math.max(
+    0,
+    TOOL_LIMITS.grantsPerBot -
+      (tools.grants[bot.id] ?? []).filter(
+        (grant) => grant.toolkit !== account.toolkit,
+      ).length,
+  );
+  const locked = loading || action.locked;
+  async function grant(preset: QuickPreset) {
+    if (!account || !bot || locked) return;
+    const target = { account, bot, limit: remaining };
+    if (target.limit <= 0) {
+      setError(
+        `${target.bot.name} atteint déjà la limite de ${TOOL_LIMITS.grantsPerBot} outils sur d’autres services. Retirez-en un avant d’en ajouter.`,
+      );
+      return;
+    }
+    setLoading(true);
+    setDone("");
+    setError("");
+    let available: AvailableTool[];
+    try {
+      available = (
+        await toolsRequest(
+          "available",
+          `available?accountId=${encodeURIComponent(target.account.id)}`,
+        )
+      ).tools;
+    } catch (reason) {
+      setError(failureText(reason));
+      return;
+    } finally {
+      setLoading(false);
+    }
+    const toolSlugs = quickChoice(available, preset, target.limit);
+    if (!toolSlugs.length) {
+      setError(
+        preset === "read"
+          ? `${target.account.alias} ne propose aucune lecture à accorder. Rien n’a changé.`
+          : `${target.account.alias} ne propose aucun outil à accorder. Rien n’a changé.`,
+      );
+      return;
+    }
+    await action.send(
+      {
+        type: "tools.grant",
+        requestId: uid(),
+        botId: target.bot.id,
+        accountId: target.account.id,
+        toolSlugs,
+        grantScope: preset === "read" ? "read_only" : "known",
+      },
+      (accepted) => {
+        const count =
+          accepted.result.kind === "grants"
+            ? accepted.result.grantIds.length
+            : toolSlugs.length;
+        const given = count > 1 ? "accordés" : "accordé";
+        setAccountId(target.account.id);
+        setBotId(target.bot.id);
+        setDone(
+          preset === "read"
+            ? `${toolCount(count)} en lecture seule ${given} à ${target.bot.name}.`
+            : `${toolCount(count)} ${given} à ${target.bot.name}. Chaque écriture demandera votre confirmation.`,
+        );
+      },
+    );
+  }
+  return (
+    <section
+      className="ez-quick-grant"
+      data-fresh={fresh || undefined}
+      aria-label="Donner accès rapidement"
+    >
+      <h4>Donner accès rapidement</h4>
+      <div className="ez-quick-grant-fields">
+        <label>
+          Compte à autoriser
+          <select
+            disabled={locked}
+            value={account.id}
+            onChange={(event) => {
+              setAccountId(event.target.value);
+              setDone("");
+            }}
+          >
+            {accounts.map((candidate) => (
+              <option key={candidate.id} value={candidate.id}>
+                {candidate.alias} · {candidate.toolkit}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label>
+          Personnage
+          <select
+            disabled={locked}
+            value={bot.id}
+            onChange={(event) => {
+              setBotId(event.target.value);
+              setDone("");
+            }}
+          >
+            {bots.map((candidate) => (
+              <option key={candidate.id} value={candidate.id}>
+                {candidate.name}
+              </option>
+            ))}
+          </select>
+        </label>
+      </div>
+      <div className="actions">
+        <button
+          type="button"
+          className="black"
+          disabled={locked}
+          onClick={() => void grant("read")}
+        >
+          Autoriser la lecture seule
+        </button>
+        <button
+          type="button"
+          className="outline"
+          disabled={locked}
+          onClick={() => void grant("propose")}
+        >
+          Lecture + propositions d’actions
+        </button>
+      </div>
+      <small>
+        Les droits de {bot.name} sur {account.toolkit} deviennent ce choix, au
+        plus {TOOL_LIMITS.grantsPerBot} outils. Chaque action attend votre
+        confirmation sur ce PC.
+      </small>
+      {loading && <p role="status">Lecture des outils du compte…</p>}
+      {done && <p role="status">{done}</p>}
+      {error && (
+        <p className="notice" role="alert">
+          {error}
+        </p>
+      )}
+      {action.feedback}
+    </section>
+  );
+}
+
 export function ToolGrants({ port, bot }: { port: Port; bot: BotView }) {
   const tools = port.view.tools;
   const grants = tools.grants[bot.id] ?? [];
@@ -337,6 +639,9 @@ export function ToolGrants({ port, bot }: { port: Port; bot: BotView }) {
       tools: AvailableTool[];
     } | null>(null),
     [selected, setSelected] = useState<string[]>([]),
+    [presetScope, setPresetScope] = useState<"read_only" | "known" | null>(
+      null,
+    ),
     [loading, setLoading] = useState(false),
     [error, setError] = useState("");
   const action = useToolCommand(port);
@@ -348,6 +653,9 @@ export function ToolGrants({ port, bot }: { port: Port; bot: BotView }) {
         <p className="notice" role="status">
           {MISSING_KEY}
         </p>
+        {tools.status.configurable && (
+          <p>Ajoutez une clé Composio dans les préférences pour les activer.</p>
+        )}
       </section>
     );
   return (
@@ -397,6 +705,7 @@ export function ToolGrants({ port, bot }: { port: Port; bot: BotView }) {
               onChange={(event) => {
                 setAccountId(event.target.value);
                 setAvailable(null);
+                setPresetScope(null);
               }}
             >
               <option value="">Choisir un compte</option>
@@ -426,6 +735,7 @@ export function ToolGrants({ port, bot }: { port: Port; bot: BotView }) {
                     .filter((grant) => grant.accountId === account.id)
                     .map((grant) => grant.toolSlug),
                 );
+                setPresetScope(null);
               } catch (reason) {
                 setError(failureText(reason));
               } finally {
@@ -449,8 +759,12 @@ export function ToolGrants({ port, bot }: { port: Port; bot: BotView }) {
                 botId: bot.id,
                 accountId: account.id,
                 toolSlugs: selected,
+                ...(presetScope ? { grantScope: presetScope } : {}),
               },
-              () => setAvailable(null),
+              () => {
+                setAvailable(null);
+                setPresetScope(null);
+              },
             );
           }}
         >
@@ -458,19 +772,59 @@ export function ToolGrants({ port, bot }: { port: Port; bot: BotView }) {
             <legend>
               Outils de {account.alias} ({account.toolkit})
             </legend>
+            {available.tools.some((tool) => tool.grantable) &&
+              (() => {
+                const remaining = Math.max(
+                  0,
+                  TOOL_LIMITS.grantsPerBot -
+                    grants.filter((grant) => grant.toolkit !== account.toolkit)
+                      .length,
+                );
+                return (
+                  <div className="actions ez-tools-quick">
+                    <button
+                      type="button"
+                      className="outline"
+                      disabled={remaining === 0}
+                      onClick={() => {
+                        setSelected(
+                          quickChoice(available.tools, "read", remaining),
+                        );
+                        setPresetScope("read_only");
+                      }}
+                    >
+                      Sélectionner les lectures
+                    </button>
+                    <button
+                      type="button"
+                      className="outline"
+                      disabled={remaining === 0}
+                      onClick={() => {
+                        setSelected(
+                          quickChoice(available.tools, "propose", remaining),
+                        );
+                        setPresetScope("known");
+                      }}
+                    >
+                      Tout sélectionner (max {remaining})
+                    </button>
+                  </div>
+                );
+              })()}
             {available.tools.map((tool) => (
               <label key={tool.slug} className="ez-tools-choice">
                 <input
                   type="checkbox"
                   disabled={!tool.grantable}
                   checked={selected.includes(tool.slug)}
-                  onChange={(event) =>
+                  onChange={(event) => {
+                    setPresetScope(null);
                     setSelected((current) =>
                       event.target.checked
                         ? [...current, tool.slug]
                         : current.filter((slug) => slug !== tool.slug),
-                    )
-                  }
+                    );
+                  }}
                 />
                 <span>
                   <strong>{tool.slug}</strong> · {tool.name}

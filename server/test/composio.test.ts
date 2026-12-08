@@ -313,3 +313,202 @@ test('a session returned by the installed SDK forwards the execution signal to f
     globalThis.fetch = previousFetch;
   }
 });
+
+type ToolkitList = Awaited<ReturnType<NonNullable<SdkPort['toolkits']>['get']>>;
+const toolkit = (slug: string, name: string, schemes: string[] = ['OAUTH2']): ToolkitList[number] => ({ slug, name, meta: {}, isLocalToolkit: false, composioManagedAuthSchemes: schemes });
+
+/** The SDK fake plus the provider's catalogue of toolkits and the creation of managed configurations. */
+function managedSdk(script: {
+  authConfigPages?: AuthConfigPage[];
+  toolkits?: ToolkitList | Error | ((signal?: AbortSignal) => Promise<ToolkitList>);
+  createDelayMs?: number;
+  managedTimeoutMs?: number;
+} = {}) {
+  const base = fakeSdk(script.authConfigPages ? { authConfigPages: script.authConfigPages } : {});
+  const toolkitQueries: unknown[] = [];
+  const created: unknown[][] = [];
+  base.sdk.toolkits = {
+    async get(...args) {
+      toolkitQueries.push(args[0]);
+      if (typeof script.toolkits === 'function') return script.toolkits(args[1]?.signal);
+      if (script.toolkits instanceof Error) throw script.toolkits;
+      return script.toolkits ?? [];
+    },
+  } as NonNullable<SdkPort['toolkits']>;
+  base.sdk.authConfigs.create = async (...args) => {
+    if (script.createDelayMs) await new Promise(resolve => setTimeout(resolve, script.createDelayMs));
+    created.push(args.slice(0, 2));
+    return { id: `ac_cree_${created.length}`, authScheme: 'OAUTH2', isComposioManaged: true, toolkit: args[0] };
+  };
+  return {
+    ...base,
+    toolkitQueries,
+    created,
+    provider: createComposioProvider({
+      sdk: base.sdk,
+      ownerId: OWNER,
+      readTimeoutMs: 200,
+      ...(script.managedTimeoutMs !== undefined ? { managedTimeoutMs: script.managedTimeoutMs } : {}),
+    }),
+  };
+}
+
+test('the catalogue adds the popular toolkits Composio connects itself, skips internal configs and lets managed OAuth 2 appear beside non-connectable API_KEY configs', async () => {
+  const { provider, toolkitQueries } = managedSdk({
+    authConfigPages: [{
+      items: [
+        authConfig('ac_gmail', 'gmail', 'OAUTH2'),
+        authConfig('ac_jira', 'jira', 'API_KEY'),
+        authConfig('ac_helper', 'composio_helper', 'OAUTH2'),
+      ],
+      nextCursor: null,
+      totalPages: 1,
+    }],
+    toolkits: [
+      toolkit('gmail', 'Gmail'), toolkit('notion', 'Notion'), toolkit('jira', 'Jira'), toolkit('composio_search', 'Recherche'), toolkit('composio', 'Composio'),
+      toolkit('stripe', 'Stripe', ['API_KEY']), toolkit('Bad Slug', 'Invalide'), toolkit('slack', 'Slack'), toolkit('notion', 'Notion bis'),
+    ],
+  });
+  const services = await provider.catalog();
+  assert.deepEqual(services.map(s => [s.id, s.toolkit, s.connectable]), [
+    ['ac_gmail', 'gmail', true],
+    ['ac_jira', 'jira', false],
+    ['managed:notion', 'notion', true],
+    ['managed:jira', 'jira', true],
+    ['managed:slack', 'slack', true],
+  ]);
+  assert.deepEqual(services.find(s => s.id === 'managed:notion'), { id: 'managed:notion', toolkit: 'notion', name: 'Notion', connectable: true, reason: null });
+  assert.deepEqual(toolkitQueries, [{ managedBy: 'composio', sortBy: 'usage', limit: 50 }]);
+});
+
+test('a failing or slow toolkit catalogue leaves existing configurations intact, while wrapped 401/403 refusals stay unauthorized', async () => {
+  const page: AuthConfigPage = { items: [authConfig('ac_gmail', 'gmail', 'OAUTH2')], nextCursor: null, totalPages: 1 };
+  const down = managedSdk({ authConfigPages: [page], toolkits: Object.assign(new Error('panne'), { status: 500 }) });
+  assert.deepEqual((await down.provider.catalog()).map(s => s.id), ['ac_gmail']);
+
+  const slow = managedSdk({
+    authConfigPages: [page],
+    managedTimeoutMs: 60,
+    toolkits: signal => new Promise<ToolkitList>((_resolve, reject) => {
+      signal?.addEventListener('abort', () => reject(new ComposioRequestCancelledError()), { once: true });
+    }),
+  });
+  // Make authConfigs.list take 150ms (> 200ms - 60ms) so total time exceeds readTimeoutMs (200ms):
+  // the optional managed lookup must still fail softly without dropping the already-read OAuth config.
+  const origList = slow.sdk.authConfigs.list;
+  slow.sdk.authConfigs.list = async (...args) => {
+    await new Promise(resolve => setTimeout(resolve, 150));
+    return origList(...args);
+  };
+  assert.deepEqual((await slow.provider.catalog()).map(s => s.id), ['ac_gmail'], 'a slow toolkits.get after a slow authConfigs.list still preserves existing Auth Configs');
+
+  const refused = managedSdk({ authConfigPages: [page], toolkits: Object.assign(new Error(SECRET_TEXT), { status: 401 }) });
+  await assert.rejects(refused.provider.catalog(), (error: unknown) => error instanceof ProviderError && error.category === 'unauthorized' && !error.message.includes('jeton'));
+
+  const wrapped403 = managedSdk({
+    authConfigPages: [page],
+    toolkits: new Error('ComposioError', { cause: Object.assign(new Error(SECRET_TEXT), { status: 403 }) }),
+  });
+  await assert.rejects(wrapped403.provider.catalog(), (error: unknown) => error instanceof ProviderError && error.category === 'unauthorized' && !error.message.includes('jeton'));
+});
+
+test('connecting a managed service creates one config even under concurrency, and reuses an OAuth 2 config that appeared after the catalogue read', async () => {
+  const { provider, calls, created, sdk } = managedSdk({ toolkits: [toolkit('notion', 'Notion')], createDelayMs: 30 });
+  const [first, second] = await Promise.all([
+    provider.startLink('managed:notion', 'Notes A', 'http://127.0.0.1:4317/api/tools/callback?link=tl_1'),
+    provider.startLink('managed:notion', 'Notes B', 'http://127.0.0.1:4317/api/tools/callback?link=tl_2'),
+  ]);
+  assert.equal(first.toolkit, 'notion');
+  assert.equal(second.toolkit, 'notion');
+  assert.deepEqual(created, [['notion', { type: 'use_composio_managed_auth', name: 'Notion (EzraBot)' }]], 'concurrent startLink creates at most one managed Auth Config');
+  assert.deepEqual(calls.create.map(args => args.slice(0, 2)), [
+    [OWNER, { sessionPreset: 'direct_tools', toolkits: { enable: ['notion'] }, authConfigs: { notion: 'ac_cree_1' }, manageConnections: false, sandbox: { enable: false }, proxyExecute: false }],
+    [OWNER, { sessionPreset: 'direct_tools', toolkits: { enable: ['notion'] }, authConfigs: { notion: 'ac_cree_1' }, manageConnections: false, sandbox: { enable: false }, proxyExecute: false }],
+  ]);
+
+  // If an enabled OAuth 2 configuration appears later on page 2 of toolkit authConfigs,
+  // startLink('managed:notion') paginates and reuses it without creating a duplicate.
+  const enabled = authConfig('ac_notion_existante', 'notion', 'OAUTH2');
+  const apiOnly = authConfig('ac_notion_api', 'notion', 'API_KEY');
+  sdk.authConfigs.list = async query => {
+    if (query?.toolkit === 'notion') {
+      return query.cursor === 'p2'
+        ? { items: [enabled], nextCursor: null, totalPages: 2 }
+        : { items: [apiOnly], nextCursor: 'p2', totalPages: 2 };
+    }
+    return { items: [apiOnly], nextCursor: null, totalPages: 1 };
+  };
+  const reused = await provider.startLink('managed:notion', 'Notes 2', 'http://127.0.0.1:4317/cb');
+  assert.equal(reused.toolkit, 'notion');
+  assert.deepEqual(calls.create.at(-1)?.[1]?.authConfigs, { notion: 'ac_notion_existante' });
+  assert.equal(created.length, 1);
+});
+
+test('startLink aborts before creating a session or authorizing if its caller signal aborts during catalog', async () => {
+  const { provider, calls, sdk } = managedSdk({ toolkits: [toolkit('notion', 'Notion')] });
+  let releaseCatalog = () => {};
+  const gate = new Promise<void>(resolve => { releaseCatalog = resolve; });
+  const origList = sdk.authConfigs.list;
+  sdk.authConfigs.list = async (...args) => {
+    await gate;
+    return origList(...args);
+  };
+  const abort = new AbortController();
+  const pending = provider.startLink('managed:notion', 'Notes', 'http://127.0.0.1:4317/cb', abort.signal);
+  abort.abort();
+  releaseCatalog();
+  await assert.rejects(pending, (error: unknown) => error instanceof ProviderError && error.category === 'timeout');
+  assert.deepEqual([calls.create.length, calls.authorize.length], [0, 0]);
+});
+
+test('authConfigFor refuses to create a managed config when pagination exceeds 20 pages without ending', async () => {
+  const { provider, created, sdk } = managedSdk({ toolkits: [toolkit('notion', 'Notion')] });
+  const apiOnly = authConfig('ac_notion_api', 'notion', 'API_KEY');
+  sdk.authConfigs.list = async query => {
+    if (query?.toolkit === 'notion') {
+      const page = Number(query.cursor ?? '1');
+      return { items: [apiOnly], nextCursor: String(page + 1), totalPages: 25 };
+    }
+    return { items: [apiOnly], nextCursor: null, totalPages: 1 };
+  };
+  await assert.rejects(
+    provider.startLink('managed:notion', 'Notes', 'http://127.0.0.1:4317/cb'),
+    (error: unknown) => error instanceof ProviderError && error.category === 'unavailable',
+  );
+  assert.equal(created.length, 0, 'no duplicate config is created when pagination is incomplete');
+});
+
+test('catalog rejects with timeout when its caller signal aborts during toolkits.get even if the transport still resolves', async () => {
+  const page: AuthConfigPage = { items: [authConfig('ac_gmail', 'gmail', 'OAUTH2')], nextCursor: null, totalPages: 1 };
+  let releaseToolkits = () => {};
+  const gate = new Promise<void>(resolve => { releaseToolkits = resolve; });
+  const { provider } = managedSdk({
+    authConfigPages: [page],
+    toolkits: async () => {
+      await gate;
+      return [toolkit('notion', 'Notion')];
+    },
+  });
+  const abort = new AbortController();
+  const pending = provider.catalog(abort.signal);
+  await new Promise(resolve => setTimeout(resolve, 10));
+  abort.abort();
+  releaseToolkits();
+  await assert.rejects(pending, (error: unknown) => error instanceof ProviderError && error.category === 'timeout');
+});
+
+test('a send whose caller signal is already aborted stops before calling session.execute', async () => {
+  const { provider, calls } = fakeSdk();
+  const abort = new AbortController();
+  abort.abort();
+  assert.deepEqual(await provider.send(PIN, ARGS, { signal: abort.signal }), { kind: 'not_sent', reason: 'session' });
+  assert.equal(calls.execute.length, 0);
+});
+
+test('a managed service id that is malformed or absent from the catalogue starts nothing', async () => {
+  const { provider, calls, created } = managedSdk({ toolkits: [toolkit('notion', 'Notion')] });
+  for (const id of ['managed:Notion', 'managed:', 'managed:slack', 'managed:../x']) {
+    await assert.rejects(provider.startLink(id, 'X', 'http://127.0.0.1:4317/cb'), (error: unknown) => error instanceof ProviderError && error.category === 'not_found', id);
+  }
+  assert.deepEqual([calls.create.length, created.length], [0, 0]);
+});
