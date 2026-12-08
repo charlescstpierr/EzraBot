@@ -1,0 +1,351 @@
+import { createHash } from 'node:crypto';
+import {
+  ChannelConfigError,
+  ChannelOutboxGuard,
+  boundedReason,
+  isAllowedChannelSender,
+  type ChannelAdapter,
+  type ChannelAllowlist,
+  type ChannelInboundMessage,
+  type ChannelKind,
+  type ChannelOutboxEntry,
+  type ChannelSendResult,
+} from './channel-adapter.js';
+import type { ChannelState, ChannelStatus } from './channel-protocol.js';
+import { createSlackAdapter, type SlackAdapter } from './channel-slack.js';
+import { createTelegramAdapter, runTelegramPollingLoop, type TelegramAdapter } from './channel-telegram.js';
+import { LIMITS, type DispatchOutcome, type StoreView } from './protocol.js';
+
+export type { ChannelState, ChannelStatus };
+
+export const CHANNEL_KINDS = ['telegram', 'slack'] as const satisfies readonly ChannelKind[];
+
+/**
+ * Sends the reply to one inbound message, through the outbox guard. A second call for the same message returns
+ * the first result, and a send that ended `unknown` is never tried again.
+ */
+export type ChannelReply = (text: string) => Promise<ChannelSendResult>;
+export type ChannelInboundHandler = (message: ChannelInboundMessage, reply: ChannelReply, signal: AbortSignal) => void | Promise<void>;
+
+type TelegramConfig = { kind: 'telegram'; token: string; allowlist: ChannelAllowlist; apiBaseUrl?: string };
+type SlackConfig = { kind: 'slack'; appToken: string; botToken: string; botUserId?: string; allowlist: ChannelAllowlist; apiBaseUrl?: string };
+type ChannelConfig = TelegramConfig | SlackConfig;
+
+export type ChannelEnvConfig = {
+  telegram: TelegramConfig | null;
+  slack: SlackConfig | null;
+  allowInsecureLoopbackForTest: boolean;
+};
+
+/**
+ * `chat:<id>` and `user:<id>` entries, comma or space separated. A bare entry is a user. Telegram chats are
+ * numeric (`-100…`) or `@name`; Slack channels start with C, D or G.
+ */
+export function parseChannelAllowlist(raw: string | undefined): ChannelAllowlist {
+  const chatIds: string[] = [];
+  const userIds: string[] = [];
+  for (const entry of (raw ?? '').split(/[\s,]+/).filter(Boolean)) {
+    // Neither Telegram nor Slack identifiers contain `:`. An entry with one must be exactly `chat:<id>` or `user:<id>`.
+    const match = /^(chat|user):([^:]+)$/.exec(entry);
+    if (!match && entry.includes(':')) throw new ChannelConfigError('Une entrée de la liste autorisée doit être chat:<id>, user:<id> ou un identifiant seul.');
+    const list = match?.[1] === 'chat' ? chatIds : userIds;
+    const value = match ? match[2] ?? '' : entry;
+    if (!/^[@A-Za-z0-9_.-]{1,128}$/.test(value)) throw new ChannelConfigError('Une entrée de la liste autorisée contient des caractères refusés.');
+    if (!list.includes(value)) list.push(value);
+  }
+  return { chatIds, userIds };
+}
+
+const blank = (value: string | undefined) => (value ?? '').trim();
+
+/** Reads the channels from the environment only. A token without allowlist is kept: the channel stays off and says why. */
+export function takeChannelConfig(env: NodeJS.ProcessEnv): ChannelEnvConfig {
+  const telegramToken = blank(env.EZRABOT_TELEGRAM_TOKEN);
+  const slackApp = blank(env.EZRABOT_SLACK_APP_TOKEN);
+  const slackBot = blank(env.EZRABOT_SLACK_BOT_TOKEN);
+  if ((slackApp === '') !== (slackBot === '')) throw new ChannelConfigError('Slack exige EZRABOT_SLACK_APP_TOKEN et EZRABOT_SLACK_BOT_TOKEN ensemble.');
+  const telegramBase = blank(env.EZRABOT_TELEGRAM_API_BASE);
+  const slackBase = blank(env.EZRABOT_SLACK_API_BASE);
+  const slackBotUser = blank(env.EZRABOT_SLACK_BOT_USER_ID);
+  return {
+    telegram: telegramToken ? { kind: 'telegram', token: telegramToken, allowlist: parseChannelAllowlist(env.EZRABOT_TELEGRAM_ALLOWLIST), ...(telegramBase ? { apiBaseUrl: telegramBase } : {}) } : null,
+    slack: slackApp
+      ? { kind: 'slack', appToken: slackApp, botToken: slackBot, allowlist: parseChannelAllowlist(env.EZRABOT_SLACK_ALLOWLIST),
+        ...(slackBotUser ? { botUserId: slackBotUser } : {}), ...(slackBase ? { apiBaseUrl: slackBase } : {}) }
+      : null,
+    allowInsecureLoopbackForTest: env.EZRABOT_CHANNELS_INSECURE_LOOPBACK_FOR_TEST === '1',
+  };
+}
+
+/** Keeps the prefix, the first two and the last two characters. Short identifiers keep only their prefix. */
+export function maskChannelId(prefix: 'chat' | 'user', id: string): string {
+  return id.length <= 4 ? `${prefix}:••••` : `${prefix}:${id.slice(0, 2)}••••${id.slice(-2)}`;
+}
+
+const secretsOf = (config: ChannelConfig) => (config.kind === 'telegram' ? [config.token] : [config.appToken, config.botToken]);
+
+const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error));
+
+type Running = { controller: AbortController; done: Promise<void> };
+
+type Slot = {
+  config: ChannelConfig | null;
+  running: Running | null;
+  lastError: string | null;
+  failed: boolean;
+  /** Set when the adapter refused the configuration (malformed token or URL). */
+  refused: string | null;
+  /** Outlives restarts of the channel, so a key that ended `unknown` stays blocked until the server stops. */
+  outbox: Map<string, ChannelOutboxEntry>;
+  /** Start and stop of one channel run one after the other, in call order. */
+  chain: Promise<unknown>;
+};
+
+export type ChannelRuntimeOptions = {
+  config: ChannelEnvConfig;
+  onMessage: ChannelInboundHandler;
+  log?: (entry: Record<string, unknown>) => void;
+  /** Test hook: shorter backoff against the local fakes. */
+  backoffMs?: { initial: number; max: number };
+  /** Test hook: Telegram long-poll seconds. */
+  pollTimeoutSeconds?: number;
+};
+
+export type ChannelRuntime = {
+  start(): Promise<ChannelStatus[]>;
+  stop(): Promise<void>;
+  startChannel(kind: ChannelKind): Promise<ChannelStatus>;
+  stopChannel(kind: ChannelKind): Promise<ChannelStatus>;
+  status(): ChannelStatus[];
+};
+
+/**
+ * Owns the Telegram long-polling loop and the Slack Socket Mode connection. Both only open outbound connections.
+ * Each inbound message is checked again against the allowlist, then handed to `onMessage` with a reply that goes
+ * through one `ChannelOutboxGuard` per channel.
+ */
+export function createChannelRuntime(options: ChannelRuntimeOptions): ChannelRuntime {
+  const slots: Record<ChannelKind, Slot> = {
+    telegram: { config: options.config.telegram, running: null, lastError: null, failed: false, refused: null, outbox: new Map(), chain: Promise.resolve() },
+    slack: { config: options.config.slack, running: null, lastError: null, failed: false, refused: null, outbox: new Map(), chain: Promise.resolve() },
+  };
+  const pending = new Set<Promise<void>>();
+  /** Set by `stop()`: from then on no channel starts again. */
+  let closing = false;
+
+  function serial<T>(kind: ChannelKind, step: () => Promise<T>): Promise<T> {
+    const slot = slots[kind];
+    const next = slot.chain.then(step);
+    slot.chain = next.catch(() => undefined);
+    return next;
+  }
+
+  const disabledReason = (slot: Slot): string | null => {
+    if (!slot.config) return 'Aucun jeton configuré.';
+    if (slot.config.allowlist.chatIds.length + slot.config.allowlist.userIds.length === 0) {
+      return 'Liste autorisée vide : le canal refuse tout message et reste arrêté.';
+    }
+    return slot.refused;
+  };
+
+  function statusOf(kind: ChannelKind): ChannelStatus {
+    const slot = slots[kind];
+    const reason = disabledReason(slot);
+    const allowlist = slot.config?.allowlist ?? { chatIds: [], userIds: [] };
+    const state: ChannelState = !slot.config ? 'unconfigured' : slot.running ? 'running' : reason ? 'disabled' : slot.failed ? 'error' : 'stopped';
+    return {
+      kind,
+      configured: slot.config !== null,
+      running: slot.running !== null,
+      state,
+      allowlistCount: allowlist.chatIds.length + allowlist.userIds.length,
+      maskedAllowlist: [...allowlist.chatIds.map((id) => maskChannelId('chat', id)), ...allowlist.userIds.map((id) => maskChannelId('user', id))],
+      reason,
+      lastError: slot.lastError,
+    };
+  }
+
+  function record(kind: ChannelKind, error: unknown, fatal: boolean): void {
+    const slot = slots[kind];
+    slot.lastError = boundedReason(errorText(error), slot.config ? secretsOf(slot.config) : []);
+    if (fatal) slot.failed = true;
+    options.log?.({ event: 'channel', kind, state: fatal ? 'error' : 'retry', reason: slot.lastError });
+  }
+
+  function deliver(adapter: ChannelAdapter, guard: ChannelOutboxGuard, allowlist: ChannelAllowlist, signal: AbortSignal) {
+    return (message: ChannelInboundMessage) => {
+      // The adapter filters already; a second check keeps the runtime fail-closed whatever the adapter does.
+      if (message.adapter !== adapter.kind || !isAllowedChannelSender(allowlist, message)) return;
+      const target = { chatId: message.chatId, threadKey: message.threadKey, replyToMessageId: message.messageId };
+      const key = message.updateId.length <= 180 ? message.updateId : createHash('sha256').update(message.updateId).digest('hex');
+      const reply: ChannelReply = (text) => guard.send(target, text, `reply:${key}`, signal);
+      // The loop never waits for a reply: a slow turn must not block polling or the Slack acknowledgements.
+      const work = Promise.resolve()
+        .then(() => options.onMessage(message, reply, signal))
+        .catch((error: unknown) => record(adapter.kind, error, false))
+        .finally(() => pending.delete(work));
+      pending.add(work);
+    };
+  }
+
+  function launch(kind: ChannelKind, config: ChannelConfig, outbox: Map<string, ChannelOutboxEntry>): Running {
+    const controller = new AbortController();
+    const signal = controller.signal;
+    const onError = (error: Error) => record(kind, error, false);
+    const insecure = options.config.allowInsecureLoopbackForTest;
+    let done: Promise<void>;
+    if (config.kind === 'telegram') {
+      const adapter: TelegramAdapter = createTelegramAdapter({
+        accountId: 'default', botToken: config.token,
+        allowedChatIds: config.allowlist.chatIds, allowedUserIds: config.allowlist.userIds,
+        allowInsecureLoopbackForTest: insecure,
+        ...(config.apiBaseUrl ? { apiBaseUrl: config.apiBaseUrl } : {}),
+        ...(options.pollTimeoutSeconds === undefined ? {} : { pollTimeoutSeconds: options.pollTimeoutSeconds }),
+      });
+      const onMessage = deliver(adapter, new ChannelOutboxGuard(adapter, outbox), config.allowlist, signal);
+      done = runTelegramPollingLoop({
+        adapter, initialCursor: null, onMessage, saveCursor: () => {}, signal, onError,
+        ...(options.backoffMs ? { backoffMs: options.backoffMs } : {}),
+      });
+    } else {
+      const adapter: SlackAdapter = createSlackAdapter({
+        accountId: 'default', appToken: config.appToken, botToken: config.botToken,
+        allowedChannelIds: config.allowlist.chatIds, allowedUserIds: config.allowlist.userIds,
+        allowInsecureLoopbackForTest: insecure, onError,
+        ...(config.botUserId ? { botUserId: config.botUserId } : {}),
+        ...(config.apiBaseUrl ? { apiBaseUrl: config.apiBaseUrl } : {}),
+        ...(options.backoffMs ? { backoffMs: options.backoffMs } : {}),
+      });
+      done = adapter.connect(deliver(adapter, new ChannelOutboxGuard(adapter, outbox), config.allowlist, signal), signal);
+    }
+    const running: Running = {
+      controller,
+      done: done.then(
+        () => undefined,
+        (error: unknown) => { if (!signal.aborted) record(kind, error, true); },
+      ).finally(() => { if (slots[kind].running === running) slots[kind].running = null; }),
+    };
+    return running;
+  }
+
+  async function startNow(kind: ChannelKind): Promise<ChannelStatus> {
+    const slot = slots[kind];
+    if (closing || slot.running || !slot.config || disabledReason(slot)) return statusOf(kind);
+    slot.failed = false;
+    slot.lastError = null;
+    try {
+      slot.running = launch(kind, slot.config, slot.outbox);
+      options.log?.({ event: 'channel', kind, state: 'running', allowlistCount: statusOf(kind).allowlistCount });
+    } catch (error) {
+      // Adapter construction refuses malformed tokens and URLs with messages that never quote the value.
+      slot.refused = `Configuration refusée : ${boundedReason(errorText(error), secretsOf(slot.config))}`;
+      options.log?.({ event: 'channel', kind, state: 'disabled', reason: slot.refused });
+    }
+    return statusOf(kind);
+  }
+
+  async function stopNow(kind: ChannelKind): Promise<ChannelStatus> {
+    const running = slots[kind].running;
+    if (running) {
+      running.controller.abort();
+      await running.done;
+      options.log?.({ event: 'channel', kind, state: 'stopped' });
+    }
+    return statusOf(kind);
+  }
+
+  const startChannel = (kind: ChannelKind) => serial(kind, () => startNow(kind));
+  const stopChannel = (kind: ChannelKind) => serial(kind, () => stopNow(kind));
+
+  return {
+    async start() {
+      await Promise.all(CHANNEL_KINDS.map(startChannel));
+      return CHANNEL_KINDS.map(statusOf);
+    },
+    async stop() {
+      closing = true;
+      await Promise.all(CHANNEL_KINDS.map(stopChannel));
+      await Promise.allSettled([...pending]);
+    },
+    startChannel,
+    stopChannel,
+    status: () => CHANNEL_KINDS.map(statusOf),
+  };
+}
+
+type ReplyStore = {
+  view(): StoreView;
+  dispatch(input: unknown): DispatchOutcome;
+  onChange(listener: () => void): () => void;
+};
+
+const FINISHED = new Set(['done', 'failed', 'cancelled', 'review']);
+
+/** The command id is derived from the receipt, so a replayed update lands on the same message in the thread. */
+export const channelRequestId = (message: ChannelInboundMessage) =>
+  `ch-${createHash('sha256').update(JSON.stringify([message.adapter, message.accountId, message.updateId])).digest('hex').slice(0, 40)}`;
+
+/**
+ * The EzraBot side of a channel: the message enters the active character's first conversation as an ordinary chat
+ * request, then the finished reply goes back once. A replayed command is never answered again: its first reply
+ * may already have left.
+ */
+export function createThreadReplyHandler(options: {
+  store: ReplyStore;
+  worker: { sync(): void };
+  log?: (entry: Record<string, unknown>) => void;
+  replyTimeoutMs?: number;
+}): ChannelInboundHandler {
+  const timeoutMs = options.replyTimeoutMs ?? 10 * 60_000;
+  return async (message, reply, signal) => {
+    const botId = options.store.view().activeBotId;
+    if (!botId) return;
+    const label = message.adapter === 'telegram' ? 'Telegram' : 'Slack';
+    const prefix = `[${label}${message.senderName ? ` · ${message.senderName.slice(0, 60)}` : ''}] `;
+    const outcome = options.store.dispatch({
+      type: 'message.send', requestId: channelRequestId(message), botId,
+      text: (prefix + message.text).slice(0, LIMITS.messageChars), attachments: [],
+    });
+    if (!outcome.ok || outcome.replayed || outcome.result.kind !== 'message') {
+      options.log?.({ event: 'channel-message', kind: message.adapter, ok: outcome.ok, replayed: outcome.ok && outcome.replayed });
+      return;
+    }
+    options.worker.sync();
+    const { workId } = outcome.result;
+    const text = await waitForReply(options.store, workId, signal, timeoutMs);
+    if (text === null) return;
+    const sent = await reply(text);
+    options.log?.({ event: 'channel-reply', kind: message.adapter, ok: sent.ok, ...(sent.ok ? {} : { outcome: sent.outcome }) });
+  };
+}
+
+function waitForReply(store: ReplyStore, workId: string, signal: AbortSignal, timeoutMs: number): Promise<string | null> {
+  const read = (): string | null | undefined => {
+    const view = store.view();
+    const work = view.works.find((w) => w.id === workId);
+    if (!work) return null;
+    if (!FINISHED.has(work.state)) return undefined;
+    if (work.state !== 'done' && work.state !== 'review') return 'La réponse n’a pas pu être produite. Réessayez depuis le PC.';
+    const answer = view.messages.filter((m) => m.workId === workId && m.role === 'assistant').at(-1);
+    return answer?.text.trim() ? answer.text : null;
+  };
+  return new Promise((resolve) => {
+    let unsubscribe = () => {};
+    const finish = (value: string | null) => {
+      clearTimeout(timer);
+      unsubscribe();
+      signal.removeEventListener('abort', aborted);
+      resolve(value);
+    };
+    const aborted = () => finish(null);
+    const timer = setTimeout(() => finish(null), timeoutMs);
+    signal.addEventListener('abort', aborted, { once: true });
+    const check = () => {
+      const value = read();
+      if (value !== undefined) finish(value);
+    };
+    unsubscribe = store.onChange(check);
+    if (signal.aborted) aborted();
+    else check();
+  });
+}
