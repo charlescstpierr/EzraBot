@@ -368,7 +368,7 @@ test('each provider receives the images of a turn in its own image blocks, next 
     sse({ type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 5 } }, 'message_delta'),
     sse({ type: 'message_stop' }, 'message_stop'),
   ];
-  const scripts: Record<ApiEngineKind, string[]> = {
+  const scripts: Record<'openai' | 'anthropic' | 'gemini', string[]> = {
     openai: [openaiText(REPLY), openaiStop(), sse('[DONE]')],
     anthropic: anthropicAnswer,
     gemini: [sse({ candidates: [{ content: { role: 'model', parts: [{ text: REPLY }] }, finishReason: 'STOP' }] })],

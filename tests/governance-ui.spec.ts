@@ -592,6 +592,56 @@ test("un coût connu nul à côté d’appels au coût inconnu s’affiche « Co
   await shot(page, "apres-cout-inconnu-seul");
 });
 
+test("un modèle local s’affiche « Local (0,00 $) » et ne change pas le coût inconnu du cloud", async ({
+  page,
+  request,
+}) => {
+  const real = await diagnostics(request);
+  const row = {
+    inputTokens: 0,
+    outputTokens: 0,
+    unknownUsageCount: 0,
+    knownCostUsdMicros: 0,
+  };
+  await page.route(`${QA}/api/diagnostics`, (route) =>
+    route.fulfill({
+      json: {
+        ...real,
+        usageToday: {
+          ...real.usageToday,
+          providers: [
+            { ...row, provider: "anthropic", requests: 3, unknownCostCount: 2 },
+            {
+              ...row,
+              provider: "local",
+              requests: 4,
+              inputTokens: 900,
+              outputTokens: 120,
+              unknownUsageCount: 1,
+              unknownCostCount: 1,
+            },
+          ],
+        },
+      },
+    }),
+  );
+  await openGovernance(page, "Budgets, coûts et outils");
+  const local = page.getByRole("article", {
+    name: "Usage Local (Ollama / vLLM)",
+  });
+  await expect(local).toContainText("Coût connuLocal (0,00 $)");
+  await expect(local).toContainText("1 requête sans compteur de jetons");
+  await expect(local).not.toContainText("Coût inconnu");
+  await expect(local).not.toContainText("au coût inconnu");
+  const cloud = page.getByRole("article", { name: "Usage Anthropic" });
+  await expect(cloud).toContainText(/Coût connu\s*Coût inconnu/);
+  await expect(cloud).toContainText("+ 2 appels au coût inconnu");
+  await expect(page.getByLabel("Total du jour")).toContainText(
+    /Coût inconnu\s*\+ 2 appels au coût inconnu/,
+  );
+  await shot(page, "apres-cout-local");
+});
+
 test("un personnage supprimé pendant la saisie d’une règle ne reste pas dans sa portée", async ({
   page,
   request,

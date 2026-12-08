@@ -86,7 +86,7 @@ import { APPROVAL_POLICY_MIGRATION, BUILTIN_AUDIT_MIGRATION, MCP_AUDIT_MIGRATION
 import { SOURCE_MIGRATION, createSources } from './source.js';
 import { CONNECTION_MIGRATION, createConnections } from './connection.js';
 import { ADMISSION_MIGRATION, DEFAULT_POLICY, chatCapability, createAdmission, type Admission, type Departure, type Target } from './admission.js';
-import { USAGE_LEDGER_MIGRATION, USAGE_PURGE_ORDER, createUsageLedger, type BilledRequest, type UsageLedger } from './usage-ledger.js';
+import { LOCAL_ENGINE_MIGRATION, USAGE_LEDGER_MIGRATION, USAGE_PURGE_ORDER, createUsageLedger, type BilledRequest, type UsageLedger } from './usage-ledger.js';
 import { AdmitSchema, ORIGIN_KINDS, occurrenceOf, type AdmissionPolicy, type AutomaticOrigin, type Origin } from './admission-protocol.js';
 import { createMemoryLedger, type Candidate, type MemoryLedger, type RecallOutcome, type RecallPlan } from './memory-ledger.js';
 import { MEMORY_MIGRATION, MEMORY_PURGE_ORDER } from './memory-schema.js';
@@ -823,6 +823,7 @@ CREATE TRIGGER works_admitted BEFORE INSERT ON works
   { rebuild: true, sql: SCOPED_RULES_MIGRATION },
   { sql: EVENT_POLL_MIGRATION },
   { sql: CHANNEL_MIGRATION },
+  { rebuild: true, sql: LOCAL_ENGINE_MIGRATION },
 ];
 const SQLITE_COMPANIONS = ['', '-wal', '-shm', '-journal'] as const;
 export const managedBackupPaths = (path: string): string[] =>
@@ -2108,8 +2109,8 @@ export function openStore(options: StoreOptions): Store {
       : [...offered];
     // Procedures the person approved: text for a chat request only, never a right, and never for an event or a check-in.
     const skills = lane === 'chat' && purpose.kind === 'request' && !fromEvent ? options.skills?.() ?? '' : '';
-    // Only a provider's API receives image bytes; a local CLI gets their description.
-    const seesImages = API_ENGINE_KINDS.some(kind => kind === engine);
+    // Only a cloud provider's API receives image bytes; a local CLI or a local model gets their description.
+    const seesImages = engine !== 'local' && API_ENGINE_KINDS.some(kind => kind === engine);
     const files = prepared.source.request.files?.map(file => seesImages && IMAGE_MEDIA_TYPES.some(type => type === file.mediaType)
       ? { ...file, data: Buffer.from(blob(get('SELECT bytes FROM uploads WHERE id = ?', file.id) ?? {}, 'bytes')).toString('base64') } : file);
     const source: ContextSource = {
