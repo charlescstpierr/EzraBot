@@ -60,6 +60,13 @@ const LOOPBACK = new Set(['127.0.0.1', 'localhost', '[::1]']);
 /** A literal loopback IP: no name, so no DNS answer can send the local key or prompts to another machine. */
 const isLiteralLoopback = (host: string) => host === '[::1]' || (isIP(host) === 4 && host.startsWith('127.'));
 
+/**
+ * The raw authority must already be a strict decimal `127.x.y.z` or `[::1]`: WHATWG `URL` would turn
+ * `127.1`, `0x7f000001`, `2130706433` or `0177.0.0.1` into `127.0.0.1` and hide what the operator wrote.
+ */
+const OCTET = '(?:25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)';
+const LOOPBACK_AUTHORITY = new RegExp(`^https?://(?:\\[::1\\]|127(?:\\.${OCTET}){3})(?::\\d+)?(?:[/?#]|$)`, 'i');
+
 function baseUrlOf(raw: string, name: string, loopback: (host: string) => boolean = host => LOOPBACK.has(host)): string {
   let url: URL;
   try {
@@ -87,7 +94,7 @@ function localConfig(env: NodeJS.ProcessEnv): ApiProviderConfig | null {
     if (key || model) throw new ApiProviderConfigError('MINO_LOCAL_API_KEY et MINO_LOCAL_MODEL exigent MINO_LOCAL_BASE_URL.');
     return null;
   }
-  if (!isLiteralLoopback(URL.parse(url)?.hostname ?? '')) {
+  if (!LOOPBACK_AUTHORITY.test(url)) {
     throw new ApiProviderConfigError('MINO_LOCAL_BASE_URL doit viser cet ordinateur par une IP de bouclage littérale : 127.0.0.1 (ou 127.0.0.0/8) ou [::1], par exemple http://127.0.0.1:11434/v1. Le nom localhost est refusé.');
   }
   const baseUrl = baseUrlOf(url, 'MINO_LOCAL_BASE_URL', isLiteralLoopback);
