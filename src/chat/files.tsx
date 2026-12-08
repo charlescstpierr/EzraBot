@@ -1,6 +1,7 @@
 import {
   ATTACHMENT_LIMITS,
   IMAGE_MEDIA_TYPES,
+  LIMITS,
   RICH_MEDIA_TYPES,
   type FileView,
   type RichMediaType,
@@ -40,13 +41,104 @@ export const RICH_ACCEPT = [
 ].join(",");
 
 /** The declared type of a picked file, from the browser or else from its extension. Null: not a binary format Mino reads. */
-export function richType(file: File): RichMediaType | null {
+export function richType(
+  file: Pick<File, "name" | "type">,
+): RichMediaType | null {
   const declared = RICH_MEDIA_TYPES.find((type) => type === file.type);
   if (declared) return declared;
   if (file.type && !file.type.startsWith("application/octet-stream"))
     return null;
   return BY_EXTENSION[file.name.split(".").pop()?.toLowerCase() ?? ""] ?? null;
 }
+export const isText = (file: Pick<File, "name" | "type">) =>
+  file.type.startsWith("text/") ||
+  /\.(txt|md|markdown|csv|json|html?|css|js|ts|tsx|jsx|xml|ya?ml|log)$/i.test(
+    file.name,
+  );
+
+/** A file the composer joins under `name`: its own name, or its path inside a chosen folder. */
+export type Picked<F = File> = { file: F; name: string };
+
+export const FOLDER_LIMITS = { entries: 200, depth: 4, raw: 5000 } as const;
+
+type FolderEntry = Pick<File, "name" | "size" | "type" | "webkitRelativePath">;
+type FolderPick<F> =
+  | { ok: true; files: Picked<F>[]; skipped: number }
+  | { ok: false; message: string };
+
+/**
+ * Keeps the files of a chosen folder that Mino can read. Each one is named by its path inside that folder, never by a path of the computer.
+ * Hidden entries and `node_modules` are skipped, as are formats Mino does not read. Everything else must fit, or nothing is joined.
+ * A folder of more than `FOLDER_LIMITS.raw` entries, skipped ones included, is refused before any scan.
+ */
+export function pickFolder<F extends FolderEntry>(
+  files: readonly F[],
+  slotsLeft: number,
+  bytesLeft: number,
+): FolderPick<F> {
+  if (files.length > FOLDER_LIMITS.raw)
+    return {
+      ok: false,
+      message: `Ce dossier contient ${files.length} éléments, dossiers cachés et node_modules compris. Choisissez un dossier de ${FOLDER_LIMITS.raw} éléments au plus.`,
+    };
+  const entries = files.flatMap((file) => {
+    const name = file.webkitRelativePath || file.name;
+    const segments = name.split("/");
+    const inside = file.webkitRelativePath ? segments.slice(1) : segments;
+    return inside.some(
+      (segment) => segment.startsWith(".") || segment === "node_modules",
+    )
+      ? []
+      : [{ file, name, segments }];
+  });
+  if (entries.length > FOLDER_LIMITS.entries)
+    return {
+      ok: false,
+      message: `Ce dossier contient ${entries.length} fichiers. Choisissez un dossier de ${FOLDER_LIMITS.entries} fichiers au plus.`,
+    };
+  const tooDeep = entries.find(
+    ({ segments }) => segments.length - 2 > FOLDER_LIMITS.depth,
+  );
+  if (tooDeep)
+    return {
+      ok: false,
+      message: `${tooDeep.name} est à plus de ${FOLDER_LIMITS.depth} niveaux sous le dossier choisi. Choisissez un dossier moins profond.`,
+    };
+  const unsafe = entries.find(
+    ({ name, segments }) =>
+      name.length > LIMITS.attachmentNameChars ||
+      /[\x00-\x1f\x7f\\]/.test(name) ||
+      segments.some((segment) => !segment),
+  );
+  if (unsafe)
+    return {
+      ok: false,
+      message: `${unsafe.name.slice(0, LIMITS.attachmentNameChars)} : chemin trop long ou invalide. Il compte au plus ${LIMITS.attachmentNameChars} caractères.`,
+    };
+  const readable = entries.filter(({ file }) => richType(file) || isText(file));
+  if (!readable.length)
+    return {
+      ok: false,
+      message: "Ce dossier ne contient aucun fichier que Mino sait lire.",
+    };
+  if (readable.length > slotsLeft)
+    return {
+      ok: false,
+      message: `Ce dossier contient ${readable.length} fichiers lisibles. Il reste ${Math.max(slotsLeft, 0)} place${slotsLeft > 1 ? "s" : ""} dans ce message.`,
+    };
+  const bytes = readable.reduce((sum, { file }) => sum + file.size, 0);
+  if (bytes > bytesLeft)
+    return {
+      ok: false,
+      message: `Ce dossier pèse ${size(bytes)}. Il reste ${size(Math.max(bytesLeft, 0))} pour les fichiers en attente.`,
+    };
+  return {
+    ok: true,
+    files: readable.map(({ file, name }) => ({ file, name })),
+    skipped: files.length - readable.length,
+  };
+}
+
 export const isImage = (type: RichMediaType) =>
   IMAGE_MEDIA_TYPES.some((image) => image === type);
 
@@ -78,11 +170,14 @@ function details(file: FileView): string[] {
   ];
 }
 
+/** `locked` while a send holds these files: removing one then could race the request that cites it. */
 export function StagedFiles({
   files,
+  locked,
   remove,
 }: {
   files: readonly Staged[];
+  locked: boolean;
   remove(key: string): void;
 }) {
   if (!files.length) return null;
@@ -106,6 +201,7 @@ export function StagedFiles({
           <button
             type="button"
             aria-label={`Retirer ${staged.name}`}
+            disabled={locked}
             onClick={() => remove(staged.key)}
           >
             ×

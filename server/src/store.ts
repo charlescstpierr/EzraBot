@@ -123,6 +123,7 @@ export type AdmitOutcome =
 
 export type DownloadFile = { filename: string; content: string; mediaType: 'text/markdown' | 'text/html' };
 export type UploadOutcome = { ok: true; file: FileView } | { ok: false; code: 'invalid_command' | 'limit_reached'; message: string };
+export type DiscardOutcome = { ok: true; removed: boolean } | { ok: false; code: 'invalid_transition'; message: string };
 
 /** What the HTTP layer knows about both lanes at the instant it dispatches, in the same synchronous tick: calls not returned yet. */
 export type DispatchContext = {
@@ -209,6 +210,8 @@ export type Store = {
    * Uploads no request attached are erased after `ATTACHMENT_LIMITS.stagedHours`.
    */
   upload(input: { name: string; mediaType: string; bytes: Buffer }): UploadOutcome;
+  /** Erases an upload no request attached yet, which frees its place at once. A missing or expired upload gives `removed: false`; a sent one stays. */
+  discardUpload(uploadId: string): DiscardOutcome;
   /** The exact bytes of an upload, with the type its bytes proved. An unattached upload past its 24 hours is gone, even before the cleanup. */
   attachmentFile(uploadId: string): { filename: string; mediaType: string; bytes: Buffer } | null;
   publicationFile(publicationId: string): DownloadFile | null;
@@ -2911,6 +2914,17 @@ export function openStore(options: StoreOptions): Store {
     });
   }
 
+  function discardUpload(uploadId: string): DiscardOutcome {
+    return transaction((): DiscardOutcome => {
+      expireStaged();
+      const row = get('SELECT message_id FROM uploads WHERE id = ?', uploadId);
+      if (row && strOrNull(row, 'message_id') !== null) {
+        return { ok: false, code: 'invalid_transition', message: 'Ce fichier est déjà envoyé avec une demande. Il reste dans la conversation.' };
+      }
+      return { ok: true, removed: run('DELETE FROM uploads WHERE id = ? AND message_id IS NULL', uploadId) > 0 };
+    });
+  }
+
   const fileName = (title: string, suffix: string, extension = '.md') =>
     (title.replace(/[^\p{L}\p{N} _-]/gu, '').trim().slice(0, 60) || 'mino') + suffix + extension;
 
@@ -2976,6 +2990,7 @@ export function openStore(options: StoreOptions): Store {
         : { filename: fileName(str(row, 'title'), ` - version ${int(row, 'n')}`), content: `# ${str(row, 'title')}\n\n${str(row, 'body')}\n`, mediaType: 'text/markdown' };
     },
     upload,
+    discardUpload,
     attachmentFile(uploadId) {
       const row = get('SELECT name, media_type, bytes FROM uploads WHERE id = ? AND (message_id IS NOT NULL OR created_at > ?)', uploadId, stagedCutoff());
       return row ? { filename: str(row, 'name'), mediaType: str(row, 'media_type'), bytes: Buffer.from(blob(row, 'bytes')) } : null;

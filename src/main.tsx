@@ -23,7 +23,14 @@ import type { PcView } from "../server/src/tools-protocol";
 import type { AgentsView } from "../server/src/agent-protocol";
 import { openDrafts, type KeyValueStorage } from "../server/web/drafts";
 import { forgetSearch } from "../server/web/search";
-import { createRunner, getAppView, getAgentsView, openLive, uid } from "./api";
+import {
+  createRunner,
+  discardAttachment,
+  getAppView,
+  getAgentsView,
+  openLive,
+  uid,
+} from "./api";
 import {
   mergeReply,
   pruneReplies,
@@ -313,7 +320,9 @@ function App() {
       for (const id of view.purged.botIds) {
         storageWrite(`mimobot:${view.spaceId}:${id}:draft`, null);
         storageWrite(`mimobot:${view.spaceId}:${id}:pending`, null);
-        forgetStaged(`mimobot:${view.spaceId}:${id}:files:`);
+        storageWrite(`mimobot:${view.spaceId}:${id}:thread`, null);
+        for (const file of forgetStaged(`mimobot:${view.spaceId}:${id}:files:`))
+          void discardAttachment(file);
       }
       if (route.page === "chat" && !view.bots.some((b) => b.id === route.botId))
         setRoute(

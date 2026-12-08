@@ -1,6 +1,6 @@
 # Fils et pièces jointes
 
-Ce document décrit le socle serveur. L’interface React des fils et des fichiers viendra plus tard.
+Ce document décrit le socle serveur et le composer du chat (fils, fichiers et dossiers).
 
 ## Plusieurs fils par personnage
 
@@ -48,6 +48,14 @@ Refus :
 
 `bot.delete` efface ses fils, ses messages et les octets de ses fichiers. La purge passe par `purge_target`, comme les autres tables. Après la suppression, `VACUUM` et le point de contrôle du journal effacent les pages libres.
 
+Chaque page ouverte efface aussi ce que le navigateur garde pour ce personnage :
+
+- les brouillons de tous ses fils : `prompt:<botId>` et `prompt:<botId>::<threadId>`, dans tous les onglets ;
+- le fil choisi (`mimobot:<space>:<botId>:thread`), la demande en attente et l’ancien brouillon ;
+- ses fichiers en attente. La page demande d’abord leur retrait au serveur (`DELETE /api/attachments/<id>`), puis les oublie. Elle prend les identifiants dans `localStorage` et dans sa mémoire : si `localStorage` était plein, la mémoire de la page garde seule ces identifiants.
+
+Après la purge, un onglet resté ouvert ne réécrit plus de brouillon pour ce personnage, fil secondaire compris.
+
 ## Pièces jointes
 
 Les fichiers texte UTF-8 de `attachments` restent acceptés sans changement.
@@ -61,7 +69,35 @@ Les fichiers texte UTF-8 de `attachments` restent acceptés sans changement.
 2. La réponse donne `file.id`, `sha256`, `byteLength`, `pageCount`, `truncated`, `chars` et `note`.
 3. `message.send` ou `message.say` cite ces identifiants dans `files`, dans l’ordre voulu.
 
-Un fichier se joint à une seule demande. Un fichier jamais joint expire 24 heures exactement après son envoi : dès cet instant (âge ≥ 24 h), le téléchargement répond 404 et `message.send` ou `message.say` refuse de le joindre (`not_found`), même si le nettoyage ne l’a pas encore effacé. Le nettoyage l’efface au démarrage et à chaque nouvel envoi. Au plus 32 fichiers, 64 Mio au total, attendent d’être joints.
+Un fichier se joint à une seule demande. Un fichier jamais joint expire 24 heures exactement après son envoi : dès cet instant (âge ≥ 24 h), le téléchargement répond 404 et `message.send` ou `message.say` refuse de le joindre (`not_found`), même si le nettoyage ne l’a pas encore effacé. Le nettoyage l’efface au démarrage, à chaque nouvel envoi et à chaque retrait. Au plus 32 fichiers, 64 Mio au total, attendent d’être joints.
+
+### Retrait
+
+`DELETE /api/attachments/<id>` efface un fichier en attente. Sa place dans le quota se libère tout de suite.
+
+- `Origin` local et `X-Mino-CSRF` obligatoires, comme pour l’envoi. Sinon : 403.
+- L’identifiant suit `[A-Za-z0-9_-]{1,80}`. Un autre chemin répond 405.
+- Fichier en attente : 200, `{ "ok": true, "removed": true }`.
+- Fichier absent, déjà retiré ou expiré : 200, `{ "ok": true, "removed": false }`. Le retrait se répète sans risque.
+- Fichier déjà joint à une demande : 409, code `invalid_transition`. Le fichier reste dans la conversation.
+
+Le composer appelle cette route quand on clique sur × d’un fichier en attente. Si l’envoi des octets se termine après ce clic, il retire aussi le fichier. Le bouton × reste inactif pendant l’envoi d’un message : le retrait ne peut pas croiser la demande qui cite le fichier.
+
+### Dossier
+
+Le bouton « Joindre un dossier » lit un dossier choisi dans le navigateur. Le serveur ne reçoit aucun chemin de l’ordinateur.
+
+- Chaque fichier porte son chemin relatif au dossier choisi, par exemple `projet/notes.md`. Le serveur remplace `/` par `_` dans le nom d’un fichier binaire.
+- Sous le dossier choisi, les éléments cachés (un segment qui commence par `.`, dont `.git`) et `node_modules` sont ignorés. Le dossier choisi peut lui-même commencer par `.`.
+- Les formats que Mino ne lit pas sont ignorés. Les fichiers texte vont dans la demande, les images, PDF et DOCX passent par `POST /api/attachments`.
+- Le dossier est refusé en entier, avec un message, si :
+  - il contient plus de 5000 fichiers, éléments cachés et `node_modules` compris. Ce refus vient avant toute lecture des chemins ;
+  - il contient plus de 200 fichiers, hors éléments cachés et `node_modules` ;
+  - un fichier est à plus de 4 niveaux sous le dossier choisi ;
+  - un chemin dépasse 120 caractères ou contient un caractère de contrôle (`U+0000` à `U+001F`, `U+007F`) ou `\` ;
+  - les fichiers lisibles dépassent les places libres du message (8 fichiers au plus) ;
+  - leur taille dépasse ce qui reste des 64 Mio en attente.
+- Le composer compte seulement les fichiers en attente de ce fil. Le serveur peut donc refuser un fichier (413 si le quota est plein), ou l’envoi peut échouer. Si un fichier du dossier est refusé, à la lecture ou à l’envoi, le composer retire tous les fichiers du dossier. Il demande au serveur le retrait de ceux déjà reçus (`DELETE /api/attachments/<id>`). Le message dit « Dossier non joint » et nomme le fichier refusé. Le brouillon reste comme avant le choix du dossier.
 
 Une demande porte au plus 8 fichiers, textes et fichiers binaires ensemble.
 
@@ -155,3 +191,5 @@ Les octets sont dans la table `uploads` de `mino.sqlite`. Aucun fichier n’est 
 - Le téléphone peut citer un fichier dans `files`, mais l’envoi d’un fichier se fait seulement depuis le PC.
 - L’application mobile n’affiche pas encore les fils secondaires à part. Elle regroupe toujours les messages par `threadBotId` ; `threadId` dans l’instantané lui permettra de les séparer.
 - L’export Markdown d’un fil regroupe encore tous les fils d’un personnage.
+- Le composer ne dit pas combien de fichiers d’un dossier il a ignorés.
+- La sélection d’un dossier dépend de `webkitdirectory`. Un navigateur sans cet attribut choisit des fichiers seuls.

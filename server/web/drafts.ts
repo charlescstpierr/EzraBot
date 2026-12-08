@@ -2,7 +2,7 @@ import type { MentionSpan } from '../src/protocol.js';
 /**
  * Browser-local drafts. Each page instance is a writer that only ever creates, rewrites or deletes its own keys;
  * other writers' drafts are copied on reload or request, or hidden by a marker that belongs to the reader.
- * The one exception is `purge`: the person deleted a bot, so every writer's copy of exactly those scopes goes.
+ * The one exception is `purge`: the person deleted a bot, so every writer's copy of exactly those scopes goes, with the drafts of the bot's secondary threads.
  */
 
 export type KeyValueStorage = {
@@ -58,6 +58,11 @@ type Stored = { nonce: string; savedAt: number; content: unknown };
 
 function scopeKey(scope: DraftScope): string {
   return scope.kind === 'prompt' ? `prompt:${scope.botId}` : `version:${scope.workId}`;
+}
+
+/** The draft of a secondary thread, `prompt:<bot>::<thread>`, belongs to its bot's scope `prompt:<bot>`. */
+function ownerScope(key: string): string {
+  return key.split('::', 1)[0] ?? key;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -171,7 +176,11 @@ export function openDrafts(options: {
   let ownPrefix = `${draftPrefix}${writerId}|`;
   let seenPrefix = `${SEEN}unbound:${writerId}|${writerId}|`;
   const goneHere = new Set<string>();
-  const isGone = (key: string): boolean => space !== null && (goneHere.has(key) || get(`${GONE}${encodeURIComponent(space)}|${key}`) !== null);
+  const isGone = (key: string): boolean => {
+    if (space === null) return false;
+    const marker = `${GONE}${encodeURIComponent(space)}|`;
+    return [key, ownerScope(key)].some(scope => goneHere.has(scope) || get(marker + scope) !== null);
+  };
   const seen = new Map<string, string>();
   const own = new Map<string, { nonce: string; content: unknown; persisted: boolean }>();
 
@@ -321,18 +330,18 @@ export function openDrafts(options: {
     purge(spaceId, scopes) {
       useSpace(spaceId);
       const targets = new Set(scopes.map(scopeKey));
+      const targeted = (scope: string) => targets.has(scope) || targets.has(ownerScope(scope));
       for (const key of targets) {
         goneHere.add(key);
         set(`${GONE}${encodeURIComponent(spaceId)}|${key}`, '1');
-        own.delete(key);
-        failedDrafts.delete(ownPrefix + key);
       }
+      for (const key of [...own.keys()]) if (targeted(key)) own.delete(key);
+      for (const key of [...failedDrafts.keys()]) if (key.startsWith(ownPrefix) && targeted(key.slice(ownPrefix.length))) failedDrafts.delete(key);
       for (const key of keys()) {
         if (!key.startsWith(draftPrefix) && !key.startsWith(`${SEEN}${encodeURIComponent(spaceId)}|`)) continue;
-        const scope = key.slice(key.lastIndexOf('|') + 1);
-        if (targets.has(scope)) remove(key);
+        if (targeted(key.slice(key.lastIndexOf('|') + 1))) remove(key);
       }
-      for (const [id] of seen) if (targets.has(id.slice(id.lastIndexOf('|') + 1))) seen.delete(id);
+      for (const [id] of seen) if (targeted(id.slice(id.lastIndexOf('|') + 1))) seen.delete(id);
     },
   };
 }

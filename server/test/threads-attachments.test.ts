@@ -397,3 +397,63 @@ test('HTTP: uploads need the page token; a download is an attachment with nosnif
     store.close();
   }
 });
+
+test('HTTP: removing a staged file frees its place at once; a sent file stays; a missing or expired one answers removed: false', async () => {
+  const READY: EngineStatus = { state: 'ready', account: 'chatgpt', models: [] };
+  const engine: Engine = {
+    status: () => READY, catalog: async () => READY, close: async () => {}, onUsage: () => () => {},
+    run: () => new Promise<EngineOutcome>(() => {}),
+  };
+  const probe = createServer();
+  await new Promise<void>(r => probe.listen(0, '127.0.0.1', r));
+  const address = probe.address();
+  await new Promise<void>(r => probe.close(() => r()));
+  const port = typeof address === 'object' && address ? address.port : 0;
+  let clock = Date.parse('2026-11-12T10:00:00.000Z');
+  const store = open(join(tempDir(), 'mino.sqlite'), { now: () => new Date(clock).toISOString() });
+  const worker = createWorker({ store, engines: { chat: engine, doc: engine } });
+  const csrfToken = 'c'.repeat(64);
+  const server = createHttpServer({ store, worker, engine, port, root, csrfToken });
+  await new Promise<void>(r => server.listen(port, '127.0.0.1', r));
+  const base = `http://127.0.0.1:${port}`;
+  const local = { origin: base, 'x-mino-csrf': csrfToken };
+  const post = (color: number) => fetch(`${base}/api/attachments`, {
+    method: 'POST', body: png({ color }), headers: { ...local, 'content-type': PNG, 'x-mino-filename': `image-${color}.png` },
+  });
+  const discard = (id: string, headers: Record<string, string> = local) => fetch(`${base}/api/attachments/${id}`, { method: 'DELETE', headers });
+  try {
+    const staged = Array.from({ length: ATTACHMENT_LIMITS.stagedFiles }, (_, k) => uploaded(store, `image-${k}.png`, PNG, png({ color: k })));
+    assert.equal((await post(99)).status, 413, 'the quota of staged files is full');
+    const first = staged[0]!.id;
+    assert.equal((await discard(first, { 'x-mino-csrf': csrfToken })).status, 403, 'another origin cannot remove a file');
+    assert.equal((await discard(first, { origin: base, 'x-mino-csrf': 'faux' })).status, 403, 'the page token is required');
+    assert.equal((await discard('f.bad')).status, 405);
+    assert.equal((await fetch(`${base}/api/attachments/${first}/download`)).status, 200, 'a refused removal keeps the file');
+
+    const removed = await discard(first);
+    assert.equal(removed.status, 200);
+    assert.deepEqual(await removed.json(), { ok: true, removed: true });
+    assert.equal((await fetch(`${base}/api/attachments/${first}/download`)).status, 404);
+    assert.equal((await post(99)).status, 200, 'the freed place takes a new file at once');
+
+    const again = await discard(first);
+    assert.equal(again.status, 200);
+    assert.deepEqual(await again.json(), { ok: true, removed: false });
+    assert.deepEqual(await (await discard('f_inconnu')).json(), { ok: true, removed: false });
+
+    const sent = staged[1]!.id;
+    send(store, 'nova', 'avec une image', { files: [sent] });
+    const kept = await discard(sent);
+    assert.equal(kept.status, 409);
+    assert.equal((await kept.json() as { code: string }).code, 'invalid_transition');
+    assert.equal((await fetch(`${base}/api/attachments/${sent}/download`)).status, 200, 'a sent file keeps its bytes');
+
+    const late = staged[2]!.id;
+    clock += ATTACHMENT_LIMITS.stagedHours * 3_600_000;
+    assert.deepEqual(await (await discard(late)).json(), { ok: true, removed: false }, 'an expired file is already gone');
+  } finally {
+    await new Promise<void>(r => server.close(() => r()));
+    await worker.close();
+    store.close();
+  }
+});
