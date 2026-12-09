@@ -166,7 +166,8 @@ svg {
   padding-right: 6px;
 }
 .brand-icon span {
-  color: #a5df73;
+  /* The dark-mode indigo accent: the logo square stays black in both themes. */
+  color: #8b93f0;
 }
 .local-label {
   font-size: 8px;
