@@ -8,7 +8,7 @@ import type { ToolReply, ToolSpec } from './engine.js';
 import { externalData } from './mcp-client.js';
 
 /**
- * A chat tool over a « Poste isolé » session. It takes a `browser` permit like `browser_read`.
+ * A chat tool over a « Navigateur des Bots » session. It takes a `browser` permit like `browser_read`.
  * `mutating`: the step changes the page, so `prepare` first waits for the person's approval on the PC.
  */
 export type SessionTool = {

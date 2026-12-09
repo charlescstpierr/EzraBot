@@ -1,5 +1,33 @@
-import { test, expect } from "@playwright/test";
+import { test, expect, type Page } from "@playwright/test";
 import type { BrowserSessionView } from "../server/src/browser-session-protocol";
+
+const LIST = "**/api/browser-sessions";
+
+function qaSession(detail: string | null): BrowserSessionView {
+  return {
+    id: "poste-qa",
+    mode: "observing",
+    generation: 1,
+    url: "https://example.com/",
+    viewerCount: 0,
+    lastActivityAt: Date.now(),
+    hasFrame: true,
+    frameSeq: 1,
+    approval: detail
+      ? { id: "ap_1", action: "type", detail, requestedAt: Date.now() }
+      : null,
+  };
+}
+
+/** Serves `session` as the whole list and records the CSRF header of each read. */
+async function serveList(page: Page, session: BrowserSessionView) {
+  const tokens: string[] = [];
+  await page.route(LIST, (route) => {
+    tokens.push(route.request().headers()["x-mino-csrf"] ?? "");
+    return route.fulfill({ json: { ok: true, sessions: [session] } });
+  });
+  return tokens;
+}
 
 test("le menu nomme les Bots, et Gouvernance s’ouvre depuis les Préférences", async ({
   page,
@@ -17,31 +45,17 @@ test("le menu nomme les Bots, et Gouvernance s’ouvre depuis les Préférences"
   ).toBeVisible();
 });
 
-test("dans la conversation, la carte du navigateur montre la demande d’un Bot et envoie la réponse", async ({
+test("dans la conversation, la carte montre la demande d’un Bot et envoie « Approuver » avec le jeton", async ({
   page,
 }) => {
-  const session: BrowserSessionView = {
-    id: "poste-qa",
-    mode: "observing",
-    generation: 1,
-    url: "https://example.com/",
-    viewerCount: 0,
-    lastActivityAt: Date.now(),
-    hasFrame: true,
-    frameSeq: 1,
-    approval: {
-      id: "ap_1",
-      action: "click",
-      detail: "Cliquer sur « Réserver »",
-      requestedAt: Date.now(),
-    },
-  };
-  const answers: unknown[] = [];
-  await page.route("**/api/browser-sessions", (route) =>
-    route.fulfill({ json: { ok: true, sessions: [session] } }),
-  );
-  await page.route("**/api/browser-sessions/poste-qa/approval", async (route) => {
-    answers.push(route.request().postDataJSON());
+  const session = qaSession("Cliquer sur « Réserver »");
+  const tokens = await serveList(page, session);
+  const answers: { body: unknown; token: string }[] = [];
+  await page.route(`${LIST}/poste-qa/approval`, async (route) => {
+    answers.push({
+      body: route.request().postDataJSON(),
+      token: route.request().headers()["x-mino-csrf"] ?? "",
+    });
     session.approval = null;
     await route.fulfill({ json: { ok: true, session } });
   });
@@ -49,18 +63,102 @@ test("dans la conversation, la carte du navigateur montre la demande d’un Bot 
   const card = page.locator(".ez-bss-card");
   await expect(card).toContainText("Un Bot attend votre accord");
   await expect(card).toContainText("Cliquer sur « Réserver »");
+  await expect(card).toContainText("https://example.com/");
   await card.getByRole("button", { name: "Approuver" }).click();
-  await expect(card).toContainText("Un Bot utilise le navigateur");
-  expect(answers).toEqual([{ approvalId: "ap_1", approve: true }]);
+  await expect(card).toContainText("Le navigateur des Bots est ouvert");
+  await expect(card.getByRole("button", { name: "Approuver" })).toHaveCount(0);
+  // The answered buttons are gone: the focus lands on « Regarder », not on the page.
+  await expect(card.getByRole("button", { name: "Regarder" })).toBeFocused();
+  expect(answers.map((a) => a.body)).toEqual([{ approvalId: "ap_1", approve: true }]);
+  expect(tokens[0]).not.toBe("");
+  expect(answers[0].token).toBe(tokens[0]);
+});
+
+test("une nouvelle demande est annoncée sans prendre le focus, et « Refuser » envoie le refus", async ({
+  page,
+}) => {
+  await page.clock.install();
+  const session = qaSession(null);
+  await serveList(page, session);
+  const answers: unknown[] = [];
+  await page.route(`${LIST}/poste-qa/approval`, async (route) => {
+    answers.push(route.request().postDataJSON());
+    session.approval = null;
+    await route.fulfill({ json: { ok: true, session } });
+  });
+  await page.goto("/");
+  const message = page.getByRole("textbox", { name: "Message", exact: true });
+  await expect(page.locator(".ez-bss-card")).toContainText("Le navigateur des Bots est ouvert");
+  const status = page.locator(".ez-bss-sr");
+  await expect(status).toHaveAttribute("role", "status");
+  await expect(status).toHaveText("");
+  await message.focus();
+  session.approval = qaSession("Taper « bonjour »").approval;
+  await page.clock.runFor(5_000);
+  await expect(status).toHaveText("Un Bot attend votre accord : Taper « bonjour »");
+  await expect(message).toBeFocused();
+  await page.locator(".ez-bss-card").getByRole("button", { name: "Refuser" }).click();
+  await expect(status).toHaveText("");
+  expect(answers).toEqual([{ approvalId: "ap_1", approve: false }]);
+});
+
+test("sur téléphone, une demande longue se lit en entier et l’adresse reste visible", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const detail = `Taper « ${"x".repeat(180)} » dans le champ « Adresse de livraison »`;
+  await serveList(page, qaSession(detail));
+  await page.goto("/");
+  const shown = page.locator(".ez-bss-card-detail");
+  await expect(shown).toHaveText(detail);
+  const cut = await shown.evaluate((el) => el.scrollWidth > el.clientWidth);
+  expect(cut).toBe(false);
+  await expect(page.locator(".ez-bss-card-url")).toHaveText("https://example.com/");
+});
+
+test("une réponse qui ne part pas affiche l’erreur, puis l’efface quand la demande est réglée ailleurs", async ({
+  page,
+}) => {
+  await page.clock.install();
+  const session = qaSession("Cliquer sur « Payer »");
+  await serveList(page, session);
+  await page.route(`${LIST}/poste-qa/approval`, (route) => route.abort());
+  await page.goto("/");
+  const card = page.locator(".ez-bss-card");
+  await card.getByRole("button", { name: "Approuver" }).click();
+  await expect(card.getByRole("alert")).toHaveText("La réponse n’est pas partie. Réessayez.");
+  session.approval = null;
+  await page.clock.runFor(5_000);
+  await expect(card).toContainText("Le navigateur des Bots est ouvert");
+  await expect(card.getByRole("alert")).toHaveCount(0);
 });
 
 test("sans session ouverte, la conversation n’affiche pas de carte", async ({
   page,
 }) => {
-  await page.route("**/api/browser-sessions", (route) =>
-    route.fulfill({ json: { ok: true, sessions: [] } }),
-  );
+  await page.route(LIST, (route) => route.fulfill({ json: { ok: true, sessions: [] } }));
+  const read = page.waitForResponse((res) => res.url().endsWith("/api/browser-sessions"));
   await page.goto("/");
+  await read;
   await expect(page.getByRole("textbox", { name: "Message", exact: true })).toBeEnabled();
+  await expect(page.locator(".ez-bss-card")).toHaveCount(0);
+});
+
+test("sans navigateur configuré (503), la carte arrête de relire la liste", async ({
+  page,
+}) => {
+  await page.clock.install();
+  let reads = 0;
+  await page.route(LIST, (route) => {
+    reads += 1;
+    return route.fulfill({
+      status: 503,
+      json: { ok: false, code: "failed", error: "Le navigateur des Bots n’est pas configuré." },
+    });
+  });
+  await page.goto("/");
+  await expect.poll(() => reads).toBe(1);
+  await page.clock.runFor(20_000);
+  expect(reads).toBe(1);
   await expect(page.locator(".ez-bss-card")).toHaveCount(0);
 });

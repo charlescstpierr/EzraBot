@@ -123,7 +123,7 @@ export function createActionDesk(options: {
   mcp?: Pick<McpHub, 'tools' | 'call'> | null;
   /** Web search and isolated browser reads. Only a slug the approval policy classes as a read is ever offered. */
   reads?: readonly BuiltinRead[];
-  /** « Poste isolé » tools for a chat request only: never for an event, a mission or a request whose origin cannot be read. */
+  /** « Navigateur des Bots » tools for a chat request only: never for an event, a mission or a request whose origin cannot be read. */
   sessionTools?: readonly SessionTool[];
   port: number;
   wake(): void;
@@ -578,7 +578,7 @@ export function createActionDesk(options: {
   /**
    * A built-in read takes one admission permit of its own and leaves one audit row, written as the permit departs, before any search or browser call.
    * Arguments the read refuses, a URL that is not public included, send nothing and reserve nothing.
-   * A « Poste isolé » click or typing takes its permit only after the PC approved it, and only the desk log records it.
+   * A « Navigateur des Bots » click or typing takes its permit only after the PC approved it, and only the desk log records it.
    */
   async function readBuiltin(source: ReadSource, read: BuiltinRead | SessionTool, prepared: Prepared, signal: AbortSignal | undefined): Promise<ToolReply> {
     const audited = auditable(read);
@@ -610,7 +610,7 @@ export function createActionDesk(options: {
     });
   }
 
-  /** The audit log keeps reads only: a « Poste isolé » click or typing never gets a row there. */
+  /** The audit log keeps reads only: a « Navigateur des Bots » click or typing never gets a row there. */
   const auditable = (read: BuiltinRead | SessionTool) => !('mutating' in read && read.mutating);
 
   const capped: ToolReply = { success: false, text: `Lecture refusée : au plus ${MAX_READ_TOOL_CALLS_PER_TURN} lectures par tour. Réponds avec ce que tu as déjà.` };
@@ -655,7 +655,7 @@ export function createActionDesk(options: {
     const source: ReadSource = { kind: origin ?? 'event', id: claim.workId };
     const reads = options.mcp && !untrusted ? options.mcp.tools().filter(tool => announced.has(tool.name)) : [];
     const natives = [...builtins.values()].filter(read => announced.has(read.spec.name));
-    // A « Poste isolé » session is the person's view: an event never opens, reads or drives one.
+    // A « Navigateur des Bots » session is the person's view: an event never opens, reads or drives one.
     const sessions = untrusted ? [] : [...sessionTools.values()].filter(tool => announced.has(tool.spec.name));
     if (!services.size && !reads.length && !natives.length && !sessions.length) return undefined;
     const mcpTools = new Map(reads.map(tool => [tool.name, tool]));

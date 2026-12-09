@@ -1,6 +1,6 @@
 # Sessions Chromium isolées
 
-Ce document décrit le moteur serveur des sessions de navigateur persistantes (#37), ses routes HTTP/SSE, la prise de main humaine (#38), le pont de chat (#109) et le panneau React qui les lit. Les routes sont montées dans `http.ts` et le panneau dans `src/main.tsx`, sous la vue « Poste isolé ».
+Ce document décrit le moteur serveur des sessions de navigateur persistantes (#37), ses routes HTTP/SSE, la prise de main humaine (#38), le pont de chat (#109) et le panneau React qui les lit. Les routes sont montées dans `http.ts` et le panneau dans `src/main.tsx`, sous la vue « Navigateur des Bots ». Une carte dans la conversation montre aussi la session ouverte et ses demandes d’accord.
 
 ## Modèle
 
@@ -132,7 +132,9 @@ Un flux ouvert avec `?controllerId=<id>` lie ce contrôleur au flux. Quand ce fl
 
 ## Panneau React
 
-`BrowserSessionPanel` (`src/browser-session/index.tsx`) prend `{ csrfToken, baseUrl?, sessions?, onError? }`. Dans l’application, l’entrée « Poste isolé » du menu ouvre la vue `page: "browser"`. Elle monte le panneau avec le jeton de la page et sans `sessions` : le panneau lit lui-même la liste.
+`BrowserSessionPanel` (`src/browser-session/index.tsx`) prend `{ csrfToken, baseUrl?, sessions?, onError?, watch? }`. Dans l’application, le bouton « Navigateur des Bots » des Préférences ouvre la vue `page: "browser"`. Elle monte le panneau avec le jeton de la page et sans `sessions` : le panneau lit lui-même la liste. `watch` choisit une session et la regarde dès l’ouverture.
+
+`BrowserSessionCard` (même fichier) prend `{ csrfToken, baseUrl?, onOpen }` et s’affiche au-dessus de la barre d’écriture. Elle relit la liste toutes les 5 s et montre la première session ouverte, de préférence celle qui attend un accord. « Approuver » et « Refuser » envoient `POST …/{id}/approval`. « Regarder » appelle `onOpen(sessionId)`, qui ouvre la vue `page: "browser"` avec cette session. Une région `role="status"` annonce chaque nouvelle demande. Si le serveur répond `503`, la carte cesse de relire la liste.
 
 - La vue est une `content-page` (marges et points de rupture de l’application, comme la Gouvernance). `src/main.tsx` importe `./style.css` avant les vues : dans `react-app.css`, les règles globales viennent d’abord et les feuilles des vues gagnent chaque égalité.
 - Le formulaire « Ouvrir une session » envoie l’adresse à `POST /api/browser-sessions` avec `x-mino-csrf`, choisit la nouvelle session et affiche le refus du serveur.
@@ -187,7 +189,7 @@ npm run build && npx playwright test tests/browser-session-app.spec.ts tests/bro
 
 `browser-session-mount.test.ts` lance le vrai `createHttpServer` avec le registre et un faux pilote (`test/fixtures/fake-session-driver.ts`). Il vérifie la liste, la trame, le flux, la veille, le réveil, `403 observe_only` et `DELETE` par l’application. Il vérifie aussi les gardes : `403` sans jeton ou d’une autre origine, `403` pour un POST ou un DELETE sans origine locale, `421` pour un autre hôte, sans aucun appel au pilote. Il vérifie enfin l’arrêt comme dans `main.ts` : serveur fermé, puis `closeAll()`, aucun conteneur, aucune nouvelle session. Sans registre, les routes répondent `503`.
 
-`tests/browser-session-app.spec.ts` (Playwright) ouvre l’application du serveur QA. Ce serveur ouvre une session synthétique `poste-qa` sur le faux pilote. Le test ouvre « Poste isolé », vérifie la marge de la page, ouvre une seconde session par le formulaire (`201`), lit une vraie trame PNG, vérifie le style de « Prendre la main » (fond plein, marge intérieure, icône centrée), prend la main, clique, voit la trame changer et rend la main. Toutes les requêtes passent par les routes montées.
+`tests/browser-session-app.spec.ts` (Playwright) ouvre l’application du serveur QA. Ce serveur ouvre une session synthétique `poste-qa` sur le faux pilote. Le test ouvre la session par « Regarder » dans la carte de la conversation puis par les Préférences, vérifie la marge de la page, ouvre une seconde session par le formulaire (`201`), lit une vraie trame PNG, vérifie le style de « Prendre la main » (fond plein, marge intérieure, icône centrée), prend la main, clique, voit la trame changer et rend la main. Toutes les requêtes passent par les routes montées.
 
 `tests/browser-session-panel.spec.ts` (Playwright) monte le panneau seul sur un faux `fetch`. Il vérifie qu’une réponse `takeover` tardive après un changement de session ou un démontage est rendue par `release`, et qu’aucune touche en file ne part après « Rendre la main ».
 

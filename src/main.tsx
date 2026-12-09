@@ -881,19 +881,13 @@ function App() {
                 </button>
                 <button
                   className="outline"
-                  onClick={() => {
-                    setDialog(null);
-                    go({ page: "governance" });
-                  }}
+                  onClick={() => go({ page: "governance" })}
                 >
                   <ShieldCheck size={17} aria-hidden="true" /> Gouvernance : droits, journal et coûts
                 </button>
                 <button
                   className="outline"
-                  onClick={() => {
-                    setDialog(null);
-                    go({ page: "browser" });
-                  }}
+                  onClick={() => go({ page: "browser" })}
                 >
                   <Globe size={17} aria-hidden="true" /> Navigateur des Bots
                 </button>

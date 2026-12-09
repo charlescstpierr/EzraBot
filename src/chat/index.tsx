@@ -273,6 +273,7 @@ function Thread({
   useEffect(() => {
     if (fanFocus) fanBox.current?.querySelector<HTMLElement>("button")?.focus();
   }, [fanFocus]);
+  const composer = useRef<HTMLFormElement>(null);
   const [hideQuery, setHideQuery] = useState(false);
   const [caret, setCaret] = useState(0);
   const textarea = useRef<HTMLTextAreaElement>(null);
@@ -306,6 +307,23 @@ function Thread({
   );
   const writtenChars = writing.reduce((n, p) => n + p.reply.length, 0);
   const query = hideQuery ? null : mentionQuery(content.text, caret);
+  const listOpen = Boolean(fan || query);
+  useEffect(() => {
+    if (!listOpen) return;
+    // A press or focus outside the composer, such as on « ··· », closes the list of Bots: two menus are never open together.
+    const away = (event: Event) => {
+      const target = event.target as Node;
+      if (composer.current?.contains(target) || fanBox.current?.contains(target)) return;
+      setFan(false);
+      setHideQuery(true);
+    };
+    document.addEventListener("pointerdown", away);
+    document.addEventListener("focusin", away);
+    return () => {
+      document.removeEventListener("pointerdown", away);
+      document.removeEventListener("focusin", away);
+    };
+  }, [listOpen]);
   const choices = port.view.bots.filter(
     (b) =>
       b.id !== botId &&
@@ -1059,6 +1077,7 @@ function Thread({
         </div>
         {aside}
         <form
+          ref={composer}
           className="ez-chat-composer"
           onSubmit={(e) => {
             e.preventDefault();

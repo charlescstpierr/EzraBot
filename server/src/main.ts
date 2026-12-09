@@ -205,7 +205,7 @@ const live = createLiveHub({ rev: store.rev });
 store.onChange(() => live.publishRev(store.rev));
 const docEngine = createCodexEngine(engineOptions);
 const mcp = mcpServers ? createMcpHub(mcpServers, { clientVersion: VERSION }) : null;
-// The « Poste isolé » sessions use the browser image under their own container label. A takeover waits for the chat bridge's steps on that session.
+// The « Navigateur des Bots » sessions use the browser image under their own container label. A takeover waits for the chat bridge's steps on that session.
 const browserImage = process.env.MINO_BROWSER_IMAGE?.trim();
 const browserSessions = browserImage
   ? createBrowserSessionRegistry({ driver: podmanSessionDriver({ image: browserImage, instanceId: sandboxInstanceId(dataDir) }), confirmAgentPause: input => sessionTools?.confirmAgentPause(input) ?? Promise.resolve(true) })
@@ -303,7 +303,7 @@ function tickRoutines(): void {
 }
 let routineClock: NodeJS.Timeout | undefined;
 const BROWSER_IDLE_CHECK_MS = 30_000;
-// Freezes each « Poste isolé » session left with no viewer, no action and no controller for its idle time.
+// Freezes each « Navigateur des Bots » session left with no viewer, no action and no controller for its idle time.
 const browserIdleClock = browserSessions ? setInterval(() => void browserSessions.suspendIdle().catch(() => {}), BROWSER_IDLE_CHECK_MS).unref() : undefined;
 
 server.on('error', error => fail(`Le serveur n’a pas pu démarrer sur 127.0.0.1:${port} (${'code' in error ? String(error.code) : 'erreur'}).`));

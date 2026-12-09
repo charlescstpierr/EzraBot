@@ -385,7 +385,7 @@ function Profile({ port, bot }: { port: Port; bot: BotView }) {
     <div className="ez-character">
       <div className="ez-character-heading">
         <div>
-          <span className="card-label">VOTRE COMPAGNON</span>
+          <span className="card-label">VOTRE BOT</span>
           <h2>Un Bot à votre image.</h2>
           <span className="badge ez-character-engine">
             Moteur : {engineName(bot.engine)}

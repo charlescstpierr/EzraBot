@@ -651,9 +651,9 @@ test("un localStorage qui lève SecurityError laisse partir l’envoi, gardé en
   ).toBeVisible();
   await expect(page.getByText(/n’est pas parti/)).toHaveCount(0);
   // The page says the send lives only in this page's memory.
-  await expect(page.getByRole("status")).toContainText(
-    "Gardez cette page ouverte",
-  );
+  await expect(
+    page.getByRole("status").filter({ hasText: "Gardez cette page ouverte" }),
+  ).toHaveCount(1);
   expect(
     posted.filter((p) => p.body.text === typed).map((p) => p.body.type),
   ).toEqual(["message.say"]);
