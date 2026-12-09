@@ -61,7 +61,7 @@ export function SkillDraftModal({ port, botId, threadId, close }: Props) {
       <p className="notice">
         Le brouillon reste inactif. Il n’entre dans aucun tour de chat tant que
         vous ne l’avez pas relu et approuvé par son empreinte SHA-256 dans
-        Gouvernance → Compétences.
+        Préférences → Gouvernance → Compétences.
       </p>
       {step.kind === "loading" ? (
         <p role="status">Capture du fil…</p>

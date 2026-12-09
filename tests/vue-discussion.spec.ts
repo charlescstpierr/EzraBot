@@ -248,7 +248,7 @@ for (const width of [701, 1024]) {
   });
 }
 
-test("un seul menu à la fois : quitter « ··· » au clavier le ferme, et « + » cache la liste « @ »", async ({
+test("un seul menu à la fois : quitter « ··· » au clavier le ferme, et « + » ou « ··· » cachent la liste « @ »", async ({
   page,
 }) => {
   await page.goto("/");
@@ -264,4 +264,9 @@ test("un seul menu à la fois : quitter « ··· » au clavier le ferme, et « 
   await expect(page.locator(".bot-fan")).toHaveCount(0);
   await page.keyboard.press("Escape");
   await expect(plus(page)).toBeFocused();
+  await input(page).fill("bonjour @");
+  await expect(page.locator(".bot-fan")).toBeVisible();
+  await options(page).click();
+  await expect(options(page)).toHaveAttribute("aria-expanded", "true");
+  await expect(page.locator(".bot-fan")).toHaveCount(0);
 });

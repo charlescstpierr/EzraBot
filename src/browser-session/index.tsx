@@ -36,7 +36,7 @@ const BUSY_RETRIES = 3;
 const BUSY_RETRY_MS = 200;
 const MODE_LABELS: Record<BrowserSessionMode, string> = {
   observing: "Observation",
-  pausing_agent: "Pause de l’agent…",
+  pausing_agent: "Pause du Bot…",
   control: "Contrôle humain",
   paused: "En veille",
   closed: "Fermée",
@@ -44,7 +44,7 @@ const MODE_LABELS: Record<BrowserSessionMode, string> = {
 export const OBSERVE_ONLY_NOTICE =
   "Mode observation uniquement : clavier, souris et presse-papiers verrouillés côté serveur";
 export const CONTROL_NOTICE =
-  "Contrôle humain : l’agent attend. Vos clics et vos touches vont à la page isolée. Le presse-papiers reste fermé.";
+  "Contrôle humain : le Bot attend. Vos clics et vos touches vont à la page isolée. Le presse-papiers reste fermé.";
 
 export type BrowserSessionPanelProps = {
   csrfToken: string;
@@ -550,10 +550,10 @@ export function BrowserSessionPanel({
             <div
               className="ez-bss-approval"
               role="group"
-              aria-label="Action de l’agent à approuver"
+              aria-label="Action du Bot à approuver"
             >
               <p>
-                <strong>L’agent demande :</strong> {approval.detail}
+                <strong>Le Bot demande :</strong> {approval.detail}
               </p>
               <div className="ez-bss-approval-actions">
                 <button
@@ -667,7 +667,10 @@ export function BrowserSessionCard({
 }) {
   const [sessions, setSessions] = useState<BrowserSessionView[]>([]);
   const [pending, setPending] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<{ approvalId: string; text: string } | null>(null);
+  /** A server without a browser answers 503: the card stops asking. */
+  const [unavailable, setUnavailable] = useState(false);
+  const watchButton = useRef<HTMLButtonElement>(null);
   const call = useCallback(
     async (method: "GET" | "POST", path: string, payload?: unknown) => {
       const res = await fetch(`${baseUrl}${path}`, {
@@ -679,6 +682,7 @@ export function BrowserSessionCard({
         credentials: "same-origin",
         ...(payload === undefined ? {} : { body: JSON.stringify(payload) }),
       });
+      if (res.status === 503) setUnavailable(true);
       return (await res.json()) as BrowserSessionReply;
     },
     [baseUrl, csrfToken],
@@ -692,68 +696,91 @@ export function BrowserSessionCard({
     }
   }, [call]);
   useEffect(() => {
+    if (unavailable) return;
     void refresh();
     const timer = setInterval(() => void refresh(), LIST_REFRESH_MS);
     return () => clearInterval(timer);
-  }, [refresh]);
+  }, [refresh, unavailable]);
 
   const open = sessions.filter((session) => session.mode !== "closed");
   const session = open.find((item) => item.approval) ?? open[0];
-  if (!session) return null;
-  const approval = session.approval;
+  const approval = session?.approval ?? null;
+  const shownError = approval && error?.approvalId === approval.id ? error.text : null;
   const answer = async (approve: boolean) => {
-    if (!approval) return;
+    if (!session || !approval) return;
     setPending(true);
+    setError(null);
     try {
       const reply = await call(
         "POST",
         `${PATH}/${encodeURIComponent(session.id)}/approval`,
         { approvalId: approval.id, approve },
       );
-      setError(reply.ok ? null : reply.error);
+      if (!reply.ok) setError({ approvalId: approval.id, text: reply.error });
       await refresh();
     } catch {
-      setError("La réponse n’est pas partie. Réessayez.");
+      setError({ approvalId: approval.id, text: "La réponse n’est pas partie. Réessayez." });
     } finally {
       setPending(false);
+      // The answered buttons are gone: the focus goes to « Regarder », not to the page.
+      if (!document.activeElement || document.activeElement === document.body)
+        watchButton.current?.focus();
     }
   };
   return (
-    <section
-      className={`ez-bss-card${approval ? " waiting" : ""}`}
-      aria-label="Navigateur des Bots"
-    >
-      <Globe size={18} aria-hidden="true" />
-      <div className="ez-bss-card-text">
-        <strong>
-          {approval ? "Un Bot attend votre accord" : "Un Bot utilise le navigateur"}
-        </strong>
-        <span>{approval ? approval.detail : session.url}</span>
-        {error && <span role="alert">{error}</span>}
-      </div>
-      {approval && (
-        <>
+    <>
+      {/* Always mounted, so a new request is read out without moving the focus. */}
+      <p className="ez-bss-sr" role="status">
+        {approval ? `Un Bot attend votre accord : ${approval.detail}` : ""}
+      </p>
+      {session && (
+        <section
+          className={`ez-bss-card${approval ? " waiting" : ""}`}
+          aria-label="Navigateur des Bots"
+        >
+          <Globe size={18} aria-hidden="true" />
+          <div className="ez-bss-card-text">
+            <strong>
+              {approval ? "Un Bot attend votre accord" : "Le navigateur des Bots est ouvert"}
+            </strong>
+            {approval && <p className="ez-bss-card-detail">{approval.detail}</p>}
+            <span className="ez-bss-card-url">{session.url}</span>
+            {shownError && (
+              <p className="ez-bss-card-error" role="alert">
+                {shownError}
+              </p>
+            )}
+          </div>
+          {approval && (
+            <>
+              <button
+                type="button"
+                className="black"
+                disabled={pending}
+                onClick={() => void answer(true)}
+              >
+                Approuver
+              </button>
+              <button
+                type="button"
+                className="outline"
+                disabled={pending}
+                onClick={() => void answer(false)}
+              >
+                Refuser
+              </button>
+            </>
+          )}
           <button
-            type="button"
-            className="black"
-            disabled={pending}
-            onClick={() => void answer(true)}
-          >
-            Approuver
-          </button>
-          <button
+            ref={watchButton}
             type="button"
             className="outline"
-            disabled={pending}
-            onClick={() => void answer(false)}
+            onClick={() => onOpen(session.id)}
           >
-            Refuser
+            Regarder
           </button>
-        </>
+        </section>
       )}
-      <button type="button" className="outline" onClick={() => onOpen(session.id)}>
-        Regarder
-      </button>
-    </section>
+    </>
   );
 }
