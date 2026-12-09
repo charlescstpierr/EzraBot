@@ -210,7 +210,7 @@ test("À votre tour départage les égalités par identifiant et tient sans miss
   expect(summary.working).toEqual([]);
 });
 
-test("chaque modèle de personnage passe la validation des commandes", () => {
+test("chaque modèle de Bot passe la validation des commandes", () => {
   const shapes = new Set<string>(
     JSON.parse(readFileSync("server/assets/mascots.json", "utf8")).shapes.map(
       (shape: { id: string }) => shape.id,

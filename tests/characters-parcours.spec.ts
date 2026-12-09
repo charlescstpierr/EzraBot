@@ -6,9 +6,9 @@ test("les souvenirs concurrents restent distincts et la suppression purge les br
 }) => {
   const name = "Compagnon synthétique";
   await page.goto("/");
-  await page.getByRole("button", { name: "Personnages", exact: true }).click();
+  await page.getByRole("button", { name: "Bots", exact: true }).click();
   await page
-    .getByRole("button", { name: "Nouveau personnage", exact: true })
+    .getByRole("button", { name: "Nouveau Bot", exact: true })
     .click();
   await page.getByLabel("Son petit nom", { exact: true }).fill(name);
   await page.getByLabel("Son rôle", { exact: true }).fill("Données de recette");
@@ -16,7 +16,7 @@ test("les souvenirs concurrents restent distincts et la suppression purge les br
     .getByRole("combobox", { name: "Sa forme", exact: true })
     .selectOption("radish");
   await page
-    .getByRole("button", { name: "Créer le personnage", exact: true })
+    .getByRole("button", { name: "Créer le Bot", exact: true })
     .click();
   await expect(
     page.getByRole("button", { name: "Ouvrir son fil", exact: true }),
@@ -27,7 +27,7 @@ test("les souvenirs concurrents restent distincts et la suppression purge les br
   await page
     .getByRole("textbox", { name: "Message", exact: true })
     .fill("Brouillon privé synthétique à effacer");
-  await page.getByRole("button", { name: "Personnages", exact: true }).click();
+  await page.getByRole("button", { name: "Bots", exact: true }).click();
   await page
     .locator(".character-tabs")
     .getByRole("button", { name, exact: true })
@@ -43,7 +43,7 @@ test("les souvenirs concurrents restent distincts et la suppression purge les br
   );
   const other = await context.newPage();
   await other.goto("/");
-  await other.getByRole("button", { name: "Personnages", exact: true }).click();
+  await other.getByRole("button", { name: "Bots", exact: true }).click();
   await other
     .locator(".character-tabs")
     .getByRole("button", { name, exact: true })

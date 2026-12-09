@@ -46,7 +46,8 @@ test("la Gouvernance montre Telegram et Slack sans secret, et arrête puis redé
   page,
 }) => {
   await page.goto(QA);
-  await page.getByRole("button", { name: "Gouvernance", exact: true }).click();
+  await page.getByRole("button", { name: /^Préférences/ }).click();
+  await page.getByRole("button", { name: /^Gouvernance/ }).click();
   await page.getByRole("tab", { name: "Canaux externes" }).click();
 
   const telegram = page.getByRole("article", { name: "Canal Telegram" });
@@ -72,11 +73,12 @@ test("la Gouvernance montre Telegram et Slack sans secret, et arrête puis redé
   await expect(telegram.getByText("En marche")).toBeVisible();
 });
 
-test("la Gouvernance remplace la liste autorisée et choisit le personnage, sans renvoyer d’identifiant complet", async ({
+test("la Gouvernance remplace la liste autorisée et choisit le Bot, sans renvoyer d’identifiant complet", async ({
   page,
 }) => {
   await page.goto(QA);
-  await page.getByRole("button", { name: "Gouvernance", exact: true }).click();
+  await page.getByRole("button", { name: /^Préférences/ }).click();
+  await page.getByRole("button", { name: /^Gouvernance/ }).click();
   await page.getByRole("tab", { name: "Canaux externes" }).click();
 
   const slack = page.getByRole("article", { name: "Canal Slack" });
@@ -103,7 +105,7 @@ test("la Gouvernance remplace la liste autorisée et choisit le personnage, sans
   await expect(field).toHaveValue("");
 
   const telegram = page.getByRole("article", { name: "Canal Telegram" });
-  const character = telegram.getByLabel("Personnage qui répond");
+  const character = telegram.getByLabel("Bot qui répond");
   await expect(character).toHaveValue("");
   const target = await character.locator("option").nth(1).getAttribute("value");
   expect(target).toBeTruthy();
@@ -112,12 +114,13 @@ test("la Gouvernance remplace la liste autorisée et choisit le personnage, sans
   await expect(telegram.getByText("En marche")).toBeVisible();
 
   await page.reload();
-  await page.getByRole("button", { name: "Gouvernance", exact: true }).click();
+  await page.getByRole("button", { name: /^Préférences/ }).click();
+  await page.getByRole("button", { name: /^Gouvernance/ }).click();
   await page.getByRole("tab", { name: "Canaux externes" }).click();
   await expect(
     page
       .getByRole("article", { name: "Canal Telegram" })
-      .getByLabel("Personnage qui répond"),
+      .getByLabel("Bot qui répond"),
   ).toHaveValue(target!);
   const html = await page.content();
   for (const secret of [...TOKENS, "U0QA12345"])

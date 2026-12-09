@@ -221,7 +221,7 @@ export function ToolConnections({ port }: { port: Port }) {
       <h3>Services connectés</h3>
       <p>
         Connectez un compte, puis choisissez ses droits dans la page du
-        personnage. Chaque action demandera votre confirmation.
+        Bot. Chaque action demandera votre confirmation.
       </p>
       {tools.status.state === "ready" &&
         (tools.status.source === "vault" ||
@@ -431,7 +431,7 @@ export function ToolConnections({ port }: { port: Port }) {
       {state.kind === "success" && (
         <p role="status">
           Compte connecté. Vous pouvez maintenant choisir ses droits dans la
-          page du personnage.
+          page du Bot.
         </p>
       )}
       <QuickGrant port={port} fresh={state.kind === "success"} />
@@ -576,7 +576,7 @@ function QuickGrant({ port, fresh }: { port: Port; fresh: boolean }) {
           </select>
         </label>
         <label>
-          Personnage
+          Bot
           <select
             disabled={locked}
             value={bot.id}
@@ -860,7 +860,7 @@ export function ToolGrants({ port, bot }: { port: Port; bot: BotView }) {
 }
 
 const STALE_LABELS: Record<StaleReason, string> = {
-  turn_failed: "le tour du personnage n’a pas abouti",
+  turn_failed: "le tour du Bot n’a pas abouti",
   grant_changed: "le droit a été retiré ou remplacé",
   account_inactive: "le compte n’est plus actif",
   schema_changed: "le service a changé cet outil depuis la proposition",
@@ -882,7 +882,7 @@ const VOID_LABELS: Record<string, string> = {
   grant_changed: "le droit a été retiré ou remplacé",
   account_inactive: "le compte n’est plus actif",
   provider_unavailable: "le fournisseur ne répondait pas",
-  bot_deleted: "le personnage a été supprimé",
+  bot_deleted: "le Bot a été supprimé",
   work_changed: "le travail a changé",
   source_changed: "le document source a changé depuis votre demande",
   memory_changed: MEMORY_CHANGED,
@@ -1016,12 +1016,12 @@ function ToolCard({
         </details>
       )}
       {(execution?.report === "queued" || execution?.report === "running") && (
-        <small>Le personnage prépare son compte rendu…</small>
+        <small>Le Bot prépare son compte rendu…</small>
       )}
       {execution?.report === "failed" && (
         <div className="notice">
           <p>
-            Le compte rendu du personnage a échoué. Le relancer ne renvoie pas
+            Le compte rendu du Bot a échoué. Le relancer ne renvoie pas
             l’action.
           </p>
           <button

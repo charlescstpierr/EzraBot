@@ -82,6 +82,8 @@ type Props = {
     /** How the Honcho recall of a bot reply ended, with its sources. */
     memory(message: MessageView): ReactNode;
   };
+  /** Shown above the composer, such as the Bots' open browser. */
+  aside?: ReactNode;
 };
 const TRIGGERS: Record<"routine" | "event" | "voice" | "checkin", string> = {
   routine: "Routine",
@@ -97,7 +99,7 @@ const BLOCKED: Record<
     "Cet envoi en attente est illisible. Écrivez à nouveau votre message.",
   conflict:
     "Un autre onglet a gardé une version différente de cet envoi. Rechargez la page avant de réessayer.",
-  purged: "Ce personnage a été supprimé. Le message n’est pas parti.",
+  purged: "Ce Bot a été supprimé. Le message n’est pas parti.",
   durable: "Le message n’est pas parti. Réessayez.",
   unavailable:
     "Le stockage local est indisponible : le message n’est pas parti. Réessayez.",
@@ -173,6 +175,7 @@ function Thread({
   book,
   live,
   slots,
+  aside,
   threadId,
   pickThread,
 }: Props & { threadId: string; pickThread(id: string): void }) {
@@ -263,13 +266,14 @@ function Thread({
   const plusBox = useRef<HTMLDivElement>(null);
   const plusButton = useRef<HTMLButtonElement>(null);
   const fanBox = useRef<HTMLDivElement>(null);
-  /** Counts each « Inviter un personnage » choice: every one moves the focus to the first character, even when the list is already open. */
+  /** Counts each « Inviter un Bot » choice: every one moves the focus to the first character, even when the list is already open. */
   const [fanFocus, setFanFocus] = useState(0);
   const closePlus = useCallback(() => setPlus(false), []);
   useDismiss(plusBox, plus, closePlus);
   useEffect(() => {
     if (fanFocus) fanBox.current?.querySelector<HTMLElement>("button")?.focus();
   }, [fanFocus]);
+  const composer = useRef<HTMLFormElement>(null);
   const [hideQuery, setHideQuery] = useState(false);
   const [caret, setCaret] = useState(0);
   const textarea = useRef<HTMLTextAreaElement>(null);
@@ -303,6 +307,23 @@ function Thread({
   );
   const writtenChars = writing.reduce((n, p) => n + p.reply.length, 0);
   const query = hideQuery ? null : mentionQuery(content.text, caret);
+  const listOpen = Boolean(fan || query);
+  useEffect(() => {
+    if (!listOpen) return;
+    // A press or focus outside the composer, such as on « ··· », closes the list of Bots: two menus are never open together.
+    const away = (event: Event) => {
+      const target = event.target as Node;
+      if (composer.current?.contains(target) || fanBox.current?.contains(target)) return;
+      setFan(false);
+      setHideQuery(true);
+    };
+    document.addEventListener("pointerdown", away);
+    document.addEventListener("focusin", away);
+    return () => {
+      document.removeEventListener("pointerdown", away);
+      document.removeEventListener("focusin", away);
+    };
+  }, [listOpen]);
   const choices = port.view.bots.filter(
     (b) =>
       b.id !== botId &&
@@ -448,7 +469,7 @@ function Thread({
       if (source && (source.blocked || trimmed.spans.length)) {
         setError(
           source.blocked ??
-            "Retirez les @ : une action depuis une version se prépare avec ce personnage seulement.",
+            "Retirez les @ : une action depuis une version se prépare avec ce Bot seulement.",
         );
         return;
       }
@@ -562,7 +583,7 @@ function Thread({
       at.caret++;
     }
     if (inCode(source, at.start)) {
-      setError("Sortez du bloc de code pour inviter un personnage.");
+      setError("Sortez du bloc de code pour inviter un Bot.");
       return;
     }
     const inserted = insertMention(source, at, selected);
@@ -768,9 +789,9 @@ function Thread({
   if (!bot)
     return (
       <section className="ez-chat-empty">
-        <p>Aucun personnage dans ce fil.</p>
+        <p>Aucun Bot dans ce fil.</p>
         <button onClick={() => port.go({ page: "characters" })}>
-          Choisir un personnage
+          Choisir un Bot
         </button>
       </section>
     );
@@ -828,7 +849,7 @@ function Thread({
                     ? m.trigger
                       ? TRIGGERS[m.trigger.kind]
                       : "Vous"
-                    : (author?.name ?? "Personnage supprimé")}
+                    : (author?.name ?? "Bot supprimé")}
                 </strong>
                 <time dateTime={m.createdAt}>
                   {new Date(m.createdAt).toLocaleTimeString("fr-CA", {
@@ -908,7 +929,7 @@ function Thread({
                 {author && (
                   <Mascot shape={author.shape} color={author.color} size={25} />
                 )}
-                <strong>{author?.name ?? "Personnage supprimé"}</strong>
+                <strong>{author?.name ?? "Bot supprimé"}</strong>
                 <small>écrit…</small>
               </div>
               {p.reply ? <Markdown text={p.reply} /> : <p>…</p>}
@@ -1006,7 +1027,7 @@ function Thread({
             </p>
             <small>
               {source.blocked ??
-                `Seule cette version enregistrée sera transmise à ${bot?.name ?? "ce personnage"}. Précisez votre demande : l’action exacte attendra votre approbation.`}
+                `Seule cette version enregistrée sera transmise à ${bot?.name ?? "ce Bot"}. Précisez votre demande : l’action exacte attendra votre approbation.`}
             </small>
             <button type="button" onClick={source.clear}>
               Retirer la version source
@@ -1039,6 +1060,7 @@ function Thread({
           locked={pending !== null}
           remove={removeStaged}
         />
+        {aside}
         <div
           className={
             dictation.listening
@@ -1055,6 +1077,7 @@ function Thread({
           )}
         </div>
         <form
+          ref={composer}
           className="ez-chat-composer"
           onSubmit={(e) => {
             e.preventDefault();
@@ -1125,7 +1148,7 @@ function Thread({
               </label>
               <button
                 type="button"
-                aria-label="Inviter un personnage"
+                aria-label="Inviter un Bot"
                 aria-expanded={fan}
                 onClick={() => {
                   setPlus(false);
@@ -1133,7 +1156,7 @@ function Thread({
                   setFanFocus((n) => n + 1);
                 }}
               >
-                Inviter un personnage
+                Inviter un Bot
               </button>
             </div>
           </div>
@@ -1207,7 +1230,7 @@ function Thread({
           <div
             ref={fanBox}
             className="ez-chat-fan bot-fan"
-            aria-label="Personnages à inviter"
+            aria-label="Bots à inviter"
             onKeyDown={(e) => {
               if (e.key !== "Escape") return;
               setFan(false);
@@ -1230,7 +1253,7 @@ function Thread({
                 </span>
               </button>
             ))}
-            {!choices.length && <p>Aucun personnage correspondant.</p>}
+            {!choices.length && <p>Aucun Bot correspondant.</p>}
             <button
               type="button"
               onClick={() => {

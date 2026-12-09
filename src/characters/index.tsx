@@ -262,7 +262,7 @@ export function CharacterCreate({ port }: { port: Port }) {
   }
   return (
     <div className="ez-character">
-      <h2>Un nouveau compagnon.</h2>
+      <h2>Un nouveau Bot.</h2>
       <form
         onSubmit={(e) => {
           e.preventDefault();
@@ -298,7 +298,7 @@ export function CharacterCreate({ port }: { port: Port }) {
                 onClick={() => pick(null)}
               >
                 <Plus size={22} />
-                <strong>Personnage vierge</strong>
+                <strong>Bot vierge</strong>
                 <small>Tout est à définir.</small>
               </button>
               {CHARACTER_TEMPLATES.map((template) => (
@@ -343,7 +343,7 @@ export function CharacterCreate({ port }: { port: Port }) {
             }}
           />
           <button className="black">
-            Créer le personnage
+            Créer le Bot
             <Plus size={16} />
           </button>
         </fieldset>
@@ -357,12 +357,12 @@ export function CharacterPanel({ port, botId }: { port: Port; botId: string }) {
   if (!bot)
     return (
       <div className="empty">
-        <h2>Ce personnage n’est plus disponible.</h2>
+        <h2>Ce Bot n’est plus disponible.</h2>
         <button
           className="outline"
           onClick={() => port.go({ page: "characters" })}
         >
-          Créer un personnage
+          Créer un Bot
           <Plus size={16} />
         </button>
       </div>
@@ -385,8 +385,8 @@ function Profile({ port, bot }: { port: Port; bot: BotView }) {
     <div className="ez-character">
       <div className="ez-character-heading">
         <div>
-          <span className="card-label">VOTRE COMPAGNON</span>
-          <h2>Un compagnon à votre image.</h2>
+          <span className="card-label">VOTRE BOT</span>
+          <h2>Un Bot à votre image.</h2>
           <span className="badge ez-character-engine">
             Moteur : {engineName(bot.engine)}
           </span>
@@ -854,7 +854,7 @@ function DeleteCharacter({ port, bot }: { port: Port; bot: BotView }) {
   );
   return (
     <section className="ez-character-delete">
-      <h3>Supprimer ce personnage</h3>
+      <h3>Supprimer ce Bot</h3>
       <p>
         Cette suppression est définitive. Les copies exportées et les systèmes
         externes ne sont pas effacés.

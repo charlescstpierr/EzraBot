@@ -1138,7 +1138,7 @@ export function openStore(options: StoreOptions): Store {
     if (request !== null && !events.holdsRequest(request).ok) return 'source_moved';
     return checkins.holds(attemptId).ok ? null : 'checkin_moved';
   };
-  const HONCHO_OWNS_MEMORY = 'Ce personnage utilise la mémoire Honcho. Ses déclarations se gèrent sur l’ordinateur, dans sa page. Rien n’a été enregistré.';
+  const HONCHO_OWNS_MEMORY = 'Ce Bot utilise la mémoire Honcho. Ses déclarations se gèrent sur l’ordinateur, dans sa page. Rien n’a été enregistré.';
 
   const requireBot = (botId: string, message = 'Ce bot n’existe pas ou a été supprimé.'): Row => {
     const bot = get('SELECT * FROM bots WHERE id = ? AND deleted_at IS NULL', botId);
@@ -1148,12 +1148,12 @@ export function openStore(options: StoreOptions): Store {
   /** A conversation of a live character. */
   const requireThread = (threadId: string): Row => {
     const thread = get('SELECT t.* FROM threads t JOIN bots b ON b.id = t.bot_id AND b.deleted_at IS NULL WHERE t.id = ?', threadId);
-    if (!thread) throw new Refusal('not_found', 'Ce fil n’existe pas ou son personnage a été supprimé.');
+    if (!thread) throw new Refusal('not_found', 'Ce fil n’existe pas ou son Bot a été supprimé.');
     return thread;
   };
   const requireThreadRoom = (botId: string) => {
     if (int(get('SELECT COUNT(*) AS n FROM threads WHERE bot_id = ? AND archived_at IS NULL', botId) ?? {}, 'n') >= THREAD_LIMITS.activePerBot) {
-      throw new Refusal('limit_reached', `Ce personnage a déjà ${THREAD_LIMITS.activePerBot} fils ouverts. Archivez-en un d’abord.`);
+      throw new Refusal('limit_reached', `Ce Bot a déjà ${THREAD_LIMITS.activePerBot} fils ouverts. Archivez-en un d’abord.`);
     }
   };
   const firstLiveBot = (): string | null => {
@@ -1539,7 +1539,7 @@ export function openStore(options: StoreOptions): Store {
         const botId = str(thread, 'bot_id');
         const result: CommandResult = { kind: 'thread', threadId: command.threadId, botId };
         if (command.archived && int(thread, 'is_default') === 1) {
-          throw new Refusal('invalid_transition', 'Le fil principal reste ouvert : un personnage garde toujours au moins un fil actif.');
+          throw new Refusal('invalid_transition', 'Le fil principal reste ouvert : un Bot garde toujours au moins un fil actif.');
         }
         if ((strOrNull(thread, 'archived_at') !== null) === command.archived) return result;
         if (command.archived && get(`SELECT 1 AS x FROM works w JOIN messages m ON m.id = w.request_message_id
@@ -1559,7 +1559,7 @@ export function openStore(options: StoreOptions): Store {
       case 'bot.configure': {
         const bot = requireBot(command.botId);
         if (command.engine === undefined && context.checkedEngine !== undefined && oneOfOrNull(bot, 'engine', ENGINE_KINDS) !== context.checkedEngine) {
-          throw new Refusal('stale_base', 'Le moteur de ce personnage a changé pendant la vérification du modèle. Le réglage n’a pas été changé. Réessayez.');
+          throw new Refusal('stale_base', 'Le moteur de ce Bot a changé pendant la vérification du modèle. Le réglage n’a pas été changé. Réessayez.');
         }
         if (command.engine && !engines.configured.includes(command.engine)) {
           throw new Refusal('choice_unavailable', `Le moteur « ${command.engine} » n’est pas configuré sur ce serveur. Le réglage n’a pas été changé.`);
@@ -1654,7 +1654,7 @@ export function openStore(options: StoreOptions): Store {
         throw new Refusal('invalid_command', 'Une action depuis une version se prépare avec le bot de cette conversation, sans @ ni mode document.');
       }
       if (!serviceTools() || !tools.grantsFor(request.botId).length) {
-        throw new Refusal('invalid_transition', 'Ce personnage n’a aucun service connecté utilisable. Rien n’a été préparé ni envoyé.');
+        throw new Refusal('invalid_transition', 'Ce Bot n’a aucun service connecté utilisable. Rien n’a été préparé ni envoyé.');
       }
     }
     const reviewerBotId = request.document?.reviewerBotId ?? null;
@@ -1668,7 +1668,7 @@ export function openStore(options: StoreOptions): Store {
     const chatThreadId = request.threadId === undefined || request.threadId === request.botId ? null : request.threadId;
     if (chatThreadId !== null) {
       const thread = requireThread(chatThreadId);
-      if (str(thread, 'bot_id') !== request.botId) throw new Refusal('invalid_command', 'Ce fil appartient à un autre personnage.');
+      if (str(thread, 'bot_id') !== request.botId) throw new Refusal('invalid_command', 'Ce fil appartient à un autre Bot.');
       if (strOrNull(thread, 'archived_at') !== null) throw new Refusal('invalid_transition', 'Ce fil est archivé. Rouvrez-le pour y écrire.');
     }
     const messageId = newId('m');
@@ -1784,7 +1784,7 @@ export function openStore(options: StoreOptions): Store {
       throw new Refusal('busy', 'Une action de service approuvée pour ce bot, ou dans sa conversation, est en cours d’envoi. Attendez son reçu. Rien n’a été supprimé.');
     }
     if (memory.blocksPurge(botId)) {
-      throw new Refusal('busy', 'Ce personnage a une mémoire Honcho ouverte ou en cours de préparation. Demandez d’abord son oubli dans sa page et attendez la fin des demandes de retrait. Rien n’a été supprimé.');
+      throw new Refusal('busy', 'Ce Bot a une mémoire Honcho ouverte ou en cours de préparation. Demandez d’abord son oubli dans sa page et attendez la fin des demandes de retrait. Rien n’a été supprimé.');
     }
     if (stableStringify(deletionCounts(botId)) !== stableStringify(command.expected)) {
       throw new Refusal('stale_base', 'Le contenu de ce bot a changé depuis l’ouverture de la confirmation. Vérifiez les nouveaux chiffres. Rien n’a été supprimé.');
@@ -2339,10 +2339,10 @@ export function openStore(options: StoreOptions): Store {
   const engineRefusal = (claim: Claim): EngineOutcome | null => {
     if (claim.lane === 'doc') {
       return claim.engine === 'codex' ? null : engineFailure('provider_unavailable',
-        `Les documents passent seulement par Codex. Ce personnage est épinglé sur « ${claim.engine} » : Mino n’a rien envoyé et n’a pas utilisé Codex à sa place.`);
+        `Les documents passent seulement par Codex. Ce Bot est épinglé sur « ${claim.engine} » : Mino n’a rien envoyé et n’a pas utilisé Codex à sa place.`);
     }
     return engines.configured.includes(claim.engine) ? null : engineFailure('provider_unavailable',
-      `Ce personnage est épinglé sur « ${claim.engine} », qui n’est pas configuré sur ce serveur. Mino n’a rien envoyé et n’a essayé aucun autre fournisseur.`);
+      `Ce Bot est épinglé sur « ${claim.engine} », qui n’est pas configuré sur ce serveur. Mino n’a rien envoyé et n’a essayé aucun autre fournisseur.`);
   };
   /** The call of a claim, as the admission registry names it. A document call is reserved against the goal revision it was composed for. */
   const targetOf = (claim: Claim, revision: number | null): Target =>
