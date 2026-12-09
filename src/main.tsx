@@ -19,6 +19,10 @@ import {
   ShieldCheck,
   Globe,
   Bell,
+  FileText,
+  Lightbulb,
+  SquareCheck,
+  LayoutGrid,
 } from "lucide-react";
 import type { CommandOf } from "../server/src/protocol";
 import type { PcView } from "../server/src/tools-protocol";
@@ -69,6 +73,15 @@ import { EventsPage } from "./events";
 import { ENGINE_LABELS, GovernancePage } from "./governance";
 import { BrowserSessionCard, BrowserSessionPanel } from "./browser-session";
 import { initTheme, useTheme, type ThemePreference } from "./theme";
+/** The tabs at the foot of the phone screen. Change this list to change them: every page also stays in the ☰ menu. */
+const PHONE_TABS = [
+  { id: "chat", label: "Conversation", Icon: MessageCircle },
+  { id: "results", label: "Tous mes résultats", Icon: FileText },
+  { id: "projects", label: "Projets", Icon: Lightbulb },
+  { id: "inbox", label: "À votre tour", Icon: SquareCheck },
+  { id: "characters", label: "Bots", Icon: LayoutGrid },
+] as const;
+
 function browserStorage(
   kind: "localStorage" | "sessionStorage",
 ): KeyValueStorage | null {
@@ -427,6 +440,17 @@ function App() {
     { id: "characters", label: "Bots", Icon: Users },
     { id: "routines", label: "Routines", Icon: CalendarClock },
   ];
+  function openPage(id: string) {
+    if (id === "chat") openHome();
+    else if (id === "inbox") go({ page: "inbox" });
+    else if (id === "missions") go({ page: "missions" });
+    else if (id === "results") go({ page: "results" });
+    else if (id === "projects") go({ page: "projects" });
+    else if (id === "routines") go({ page: "routines" });
+    else if (id === "characters")
+      go({ page: "characters", botId: view?.activeBotId || undefined });
+    else go({ page: "carnet" });
+  }
   function openHome() {
     const bot = view?.bots.find((b) => b.id === "mino");
     go(
@@ -465,20 +489,7 @@ function App() {
                   key={id}
                   className={selected ? "nav-item selected" : "nav-item"}
                   aria-current={selected ? "page" : undefined}
-                  onClick={() => {
-                    if (id === "chat") openHome();
-                    else if (id === "inbox") go({ page: "inbox" });
-                    else if (id === "missions") go({ page: "missions" });
-                    else if (id === "results") go({ page: "results" });
-                    else if (id === "projects") go({ page: "projects" });
-                    else if (id === "routines") go({ page: "routines" });
-                    else if (id === "characters")
-                      go({
-                        page: "characters",
-                        botId: view?.activeBotId || undefined,
-                      });
-                    else go({ page: "carnet" });
-                  }}
+                  onClick={() => openPage(id)}
                 >
                   <Icon size={18} />
                   {label}
@@ -773,6 +784,30 @@ function App() {
             )}
           </div>
         )}
+        <nav className="tab-bar" aria-label="Onglets">
+          {PHONE_TABS.map(({ id, label, Icon }) => {
+            const selected = route.page === id;
+            const waiting = id === "inbox" ? actionable : 0;
+            return (
+              <button
+                key={id}
+                type="button"
+                className={selected ? "selected" : undefined}
+                aria-current={selected ? "page" : undefined}
+                aria-label={waiting ? `${label}, ${waiting} en attente` : label}
+                title={label}
+                onClick={() => openPage(id)}
+              >
+                <Icon size={22} aria-hidden="true" />
+                {waiting > 0 && (
+                  <span className="tab-count" aria-hidden="true">
+                    {waiting}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </nav>
       </main>
       {dialog && (
         <div
