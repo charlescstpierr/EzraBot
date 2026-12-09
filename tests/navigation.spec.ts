@@ -127,10 +127,67 @@ test("une réponse qui ne part pas affiche l’erreur, puis l’efface quand la 
   const card = page.locator(".ez-bss-card");
   await card.getByRole("button", { name: "Approuver" }).click();
   await expect(card.getByRole("alert")).toHaveText("La réponse n’est pas partie. Réessayez.");
+  // The request still waits: the focus stays on the pressed button, ready to try again.
+  await expect(card.getByRole("button", { name: "Approuver" })).toBeFocused();
   session.approval = null;
   await page.clock.runFor(5_000);
   await expect(card).toContainText("Le navigateur des Bots est ouvert");
   await expect(card.getByRole("alert")).toHaveCount(0);
+});
+
+test("deux demandes de suite avec le même texte sont annoncées toutes les deux", async ({
+  page,
+}) => {
+  await page.clock.install();
+  const session = qaSession("Cliquer sur « + »");
+  await serveList(page, session);
+  await page.goto("/");
+  const status = page.locator(".ez-bss-sr");
+  await expect(status).toHaveText("Un Bot attend votre accord : Cliquer sur « + »");
+  const first = await status.locator("span").elementHandle();
+  session.approval = { ...session.approval!, id: "ap_2" };
+  await page.clock.runFor(5_000);
+  // A screen reader reads a live region again only when its nodes change.
+  await expect.poll(() => first!.evaluate((node) => node.isConnected)).toBe(false);
+  await expect(status).toHaveText("Un Bot attend votre accord : Cliquer sur « + »");
+});
+
+test("une ancienne réponse qui arrive en retard ne ramène pas une demande réglée", async ({
+  page,
+}) => {
+  await page.clock.install();
+  let hold = false;
+  let held = false;
+  let fresh = 0;
+  let release = () => {};
+  const late = new Promise<void>((resolve) => (release = resolve));
+  let delivered = () => {};
+  const lateDelivered = new Promise<void>((resolve) => (delivered = resolve));
+  await page.route(LIST, async (route) => {
+    if (hold && !held) {
+      // This read still shows a request, but its reply comes after the next read.
+      held = true;
+      await late;
+      await route.fulfill({ json: { ok: true, sessions: [qaSession("Cliquer sur « Payer »")] } });
+      delivered();
+      return;
+    }
+    await route.fulfill({ json: { ok: true, sessions: [] } });
+    if (held) fresh += 1;
+  });
+  await page.goto("/");
+  await expect(page.getByRole("textbox", { name: "Message", exact: true })).toBeEnabled();
+  hold = true;
+  await page.clock.runFor(5_000);
+  await expect.poll(() => held).toBe(true);
+  await page.clock.runFor(5_000);
+  await expect.poll(() => fresh).toBeGreaterThan(0);
+  release();
+  await lateDelivered;
+  // The page reads the late body in real time. Check once, before the next read could hide a wrong card.
+  await page.waitForTimeout(1_000);
+  expect(await page.locator(".ez-bss-card").count()).toBe(0);
+  expect(await page.locator(".ez-bss-sr").textContent()).toBe("");
 });
 
 test("sans session ouverte, la conversation n’affiche pas de carte", async ({
