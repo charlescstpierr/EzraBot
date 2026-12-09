@@ -56,6 +56,14 @@ test("au clavier, « Inviter un personnage » porte le focus dans la liste et É
   const fan = page.locator(".bot-fan");
   await expect(fan).toBeVisible();
   await expect(fan.getByRole("button").first()).toBeFocused();
+  // Going back to « + » and choosing it again moves the focus into the list again.
+  await plus(page).focus();
+  await page.keyboard.press("Enter");
+  await expect(plus(page)).toHaveAttribute("aria-expanded", "true");
+  await page.getByRole("button", { name: "Inviter un personnage" }).focus();
+  await page.keyboard.press("Enter");
+  await expect(fan).toBeVisible();
+  await expect(fan.getByRole("button").first()).toBeFocused();
   await page.keyboard.press("Escape");
   await expect(fan).toHaveCount(0);
   await expect(input(page)).toBeFocused();
@@ -75,7 +83,7 @@ test("le menu « ··· » ne reste pas bloqué sur un renommage abandonné", as
   await expect(options(page)).toHaveAttribute("aria-expanded", "true");
   await expect(
     page.getByRole("button", { name: "Renommer", exact: true }),
-  ).toBeVisible();
+  ).toBeFocused();
   // A rename left open by a click outside is dropped.
   await page.getByRole("button", { name: "Renommer", exact: true }).click();
   await page.locator(".ez-chat-scroll").click();
@@ -119,11 +127,12 @@ for (const scheme of ["light", "dark"] as const)
     await expect(
       page.getByRole("button", { name: "Retirer photo.png" }),
     ).toBeVisible();
-    await input(page).fill("Voici [un lien](https://example.com) et la photo.");
+    const mark = `photo ${scheme} ${Date.now()}`;
+    await input(page).fill(`Voici [un lien](https://example.com) et la ${mark}.`);
     await page.getByRole("button", { name: "Envoyer le message" }).click();
     const bubble = page
       .locator("article.ez-chat-user")
-      .filter({ hasText: "et la photo." });
+      .filter({ hasText: mark });
     await expect(bubble).toBeVisible();
     const pairs = await bubble.evaluate((node) => {
       const background = (el: Element | null): string => {
@@ -216,3 +225,25 @@ test("avec beaucoup de fils, le menu « ··· » défile à l’intérieur de l
   await expect(options(page)).toBeInViewport();
   expect(await page.evaluate(() => scrollY)).toBe(0);
 });
+
+for (const width of [701, 1024]) {
+  test(`à ${width} px, un nom large se coupe et « ··· » reste à l’écran`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height: 700 });
+    await page.goto("/");
+    await expect(input(page)).toBeEnabled();
+    await page
+      .locator(".bot-title strong")
+      .evaluate((node) => (node.textContent = "\uFDFD".repeat(6)));
+    const [title, more] = await page.evaluate(() =>
+      [".bot-title", ".ez-threads-menu > button"].map((selector) => {
+        const r = document.querySelector(selector)!.getBoundingClientRect();
+        return { left: r.left, right: r.right };
+      }),
+    );
+    expect(title.right).toBeLessThanOrEqual(more.left);
+    expect(more.right).toBeLessThanOrEqual(width);
+    await expect(options(page)).toBeInViewport({ ratio: 1 });
+  });
+}

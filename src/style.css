@@ -332,6 +332,14 @@ main > header {
   align-items: center;
   gap: 16px;
 }
+/* Un nom long se coupe ; « ··· » garde toujours sa place. */
+.header-left {
+  flex: 1;
+  min-width: 0;
+}
+.header-right {
+  flex: none;
+}
 .header-left > strong {
   font-size: 15px;
 }
@@ -343,6 +351,9 @@ main > header {
 }
 .bot-title strong {
   font-size: 14px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .header-right .icon {
   color: var(--ez-muted-foreground);
@@ -1169,11 +1180,6 @@ pre {
     transform: translateX(-50%);
     /* Laisse la place du bouton de menu et de « ··· » ; un nom long se coupe. */
     max-width: calc(100% - 128px);
-  }
-  .bot-title strong {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
   }
   .welcome {
     padding: 28px 23px 25px;

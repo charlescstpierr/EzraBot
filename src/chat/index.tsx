@@ -263,15 +263,13 @@ function Thread({
   const plusBox = useRef<HTMLDivElement>(null);
   const plusButton = useRef<HTMLButtonElement>(null);
   const fanBox = useRef<HTMLDivElement>(null);
-  /** Set when « Inviter un personnage » opens the list: the focus goes to its first choice. */
-  const focusFan = useRef(false);
+  /** Counts each « Inviter un personnage » choice: every one moves the focus to the first character, even when the list is already open. */
+  const [fanFocus, setFanFocus] = useState(0);
   const closePlus = useCallback(() => setPlus(false), []);
   useDismiss(plusBox, plus, closePlus);
   useEffect(() => {
-    if (!fan || !focusFan.current) return;
-    focusFan.current = false;
-    fanBox.current?.querySelector<HTMLElement>("button")?.focus();
-  }, [fan]);
+    if (fanFocus) fanBox.current?.querySelector<HTMLElement>("button")?.focus();
+  }, [fanFocus]);
   const [hideQuery, setHideQuery] = useState(false);
   const [caret, setCaret] = useState(0);
   const textarea = useRef<HTMLTextAreaElement>(null);
@@ -1069,7 +1067,10 @@ function Thread({
               type="button"
               aria-label="Ajouter"
               aria-expanded={plus}
-              onClick={() => setPlus(!plus)}
+              onClick={() => {
+                setFan(false);
+                setPlus(!plus);
+              }}
             >
               <Plus size={18} aria-hidden="true" />
             </button>
@@ -1127,8 +1128,8 @@ function Thread({
                 aria-expanded={fan}
                 onClick={() => {
                   setPlus(false);
-                  focusFan.current = true;
                   setFan(true);
+                  setFanFocus((n) => n + 1);
                 }}
               >
                 Inviter un personnage

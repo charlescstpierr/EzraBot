@@ -1,4 +1,4 @@
-import { useCallback, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { MoreHorizontal } from "lucide-react";
 import {
@@ -36,6 +36,13 @@ export function ThreadBar({ port, bot, selected, select, fail, teach }: Props) {
     setTitle(null);
   }, []);
   useDismiss(box, open, close);
+  const renameButton = useRef<HTMLButtonElement>(null);
+  const renaming = useRef(false);
+  // When a rename ends inside the open menu, the focus goes back to « Renommer ».
+  useEffect(() => {
+    if (title === null && renaming.current && open) renameButton.current?.focus();
+    renaming.current = title !== null;
+  }, [title, open]);
   const [slot, setSlot] = useState<HTMLElement | null>(null);
   // Before paint: « ··· » never flashes in the thread before it moves to the header.
   useLayoutEffect(() => setSlot(document.getElementById("ez-header-slot")), []);
@@ -144,6 +151,7 @@ export function ThreadBar({ port, bot, selected, select, fail, teach }: Props) {
           <button
             type="button"
             className="ez-thread-link"
+            ref={renameButton}
             disabled={busy}
             onClick={() => setTitle(selected.title)}
           >

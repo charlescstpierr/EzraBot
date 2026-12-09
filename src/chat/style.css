@@ -140,7 +140,8 @@
 }
 .ez-chat-fan {
   position: absolute;
-  bottom: 150px;
+  /* Juste au-dessus de la barre d’écriture et de ses pièces jointes. */
+  bottom: 100%;
   left: 24px;
   right: 24px;
   background: var(--ez-surface);
@@ -576,7 +577,7 @@
   padding: 9px 12px;
 }
 .ez-threads-menu .ez-thread-new {
-  border-style: dashed;
+  border-color: transparent;
 }
 .ez-threads-menu .ez-thread-actions {
   flex-direction: column;
