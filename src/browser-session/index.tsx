@@ -1,4 +1,5 @@
 import {
+  Fragment,
   useCallback,
   useEffect,
   useRef,
@@ -671,11 +672,8 @@ export function BrowserSessionCard({
   /** A server without a browser answers 503: the card stops asking. */
   const [unavailable, setUnavailable] = useState(false);
   const watchButton = useRef<HTMLButtonElement>(null);
-  /** Counts answers that went through: each one moves the focus to « Regarder » once the buttons are gone. */
-  const [answered, setAnswered] = useState(0);
-  useEffect(() => {
-    if (answered) watchButton.current?.focus();
-  }, [answered]);
+  /** True from a press on « Approuver » or « Refuser » until that request leaves the card. */
+  const answering = useRef(false);
   /** Only the latest read is shown: an older reply that arrives late never brings back a settled request. */
   const reads = useRef({ sent: 0, shown: 0 });
   const call = useCallback(
@@ -716,8 +714,17 @@ export function BrowserSessionCard({
   const session = open.find((item) => item.approval) ?? open[0];
   const approval = session?.approval ?? null;
   const shownError = approval && error?.approvalId === approval.id ? error.text : null;
+  const approvalId = approval?.id ?? null;
+  useEffect(() => {
+    if (!answering.current) return;
+    answering.current = false;
+    // The pressed button is gone with its request. Its focus goes to « Regarder », never away from a field the person chose.
+    const active = document.activeElement;
+    if (!active || active === document.body) watchButton.current?.focus();
+  }, [approvalId]);
   const answer = async (approve: boolean) => {
     if (!session || !approval || pending) return;
+    answering.current = true;
     setPending(true);
     setError(null);
     try {
@@ -728,7 +735,6 @@ export function BrowserSessionCard({
       );
       if (!reply.ok) setError({ approvalId: approval.id, text: reply.error });
       await refresh();
-      if (reply.ok) setAnswered((n) => n + 1);
     } catch {
       setError({ approvalId: approval.id, text: "La réponse n’est pas partie. Réessayez." });
     } finally {
@@ -763,7 +769,8 @@ export function BrowserSessionCard({
             )}
           </div>
           {approval && (
-            <>
+            // New buttons for each request: a press begun on one request never answers the next.
+            <Fragment key={approval.id}>
               <button
                 type="button"
                 className="black"
@@ -780,7 +787,7 @@ export function BrowserSessionCard({
               >
                 Refuser
               </button>
-            </>
+            </Fragment>
           )}
           <button
             ref={watchButton}

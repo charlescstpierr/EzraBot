@@ -190,6 +190,53 @@ test("une ancienne réponse qui arrive en retard ne ramène pas une demande rég
   expect(await page.locator(".ez-bss-sr").textContent()).toBe("");
 });
 
+test("un appui commencé sur une demande n’approuve pas la suivante", async ({ page }) => {
+  await page.clock.install();
+  const session = qaSession("Cliquer sur « Envoyer »");
+  await serveList(page, session);
+  const answers: unknown[] = [];
+  await page.route(`${LIST}/poste-qa/approval`, async (route) => {
+    answers.push(route.request().postDataJSON());
+    await route.fulfill({ json: { ok: true, session } });
+  });
+  await page.goto("/");
+  const card = page.locator(".ez-bss-card");
+  await card.getByRole("button", { name: "Approuver" }).hover();
+  await page.mouse.down();
+  session.approval = { ...session.approval!, id: "ap_2", detail: "Cliquer sur « Payer »" };
+  await page.clock.runFor(5_000);
+  await expect(card).toContainText("Cliquer sur « Payer »");
+  await page.mouse.up();
+  await page.waitForTimeout(300);
+  expect(answers).toEqual([]);
+});
+
+test("une réponse acceptée ne prend pas le focus d’un message en cours d’écriture", async ({
+  page,
+}) => {
+  const session = qaSession("Cliquer sur « Réserver »");
+  await serveList(page, session);
+  let release = () => {};
+  const slow = new Promise<void>((resolve) => (release = resolve));
+  await page.route(`${LIST}/poste-qa/approval`, async (route) => {
+    await slow;
+    session.approval = null;
+    await route.fulfill({ json: { ok: true, session } });
+  });
+  await page.goto("/");
+  const card = page.locator(".ez-bss-card");
+  const message = page.getByRole("textbox", { name: "Message", exact: true });
+  await card.getByRole("button", { name: "Approuver" }).focus();
+  await page.keyboard.press("Enter");
+  await message.click();
+  await page.keyboard.type("bon");
+  release();
+  await expect(card.getByRole("button", { name: "Approuver" })).toHaveCount(0);
+  await page.keyboard.type("jour");
+  await expect(message).toBeFocused();
+  await expect(message).toHaveValue("bonjour");
+});
+
 test("sans session ouverte, la conversation n’affiche pas de carte", async ({
   page,
 }) => {
