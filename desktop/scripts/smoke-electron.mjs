@@ -256,6 +256,10 @@ export async function smoke({ executable, appArgs, path }) {
   const narrow = await page.evaluate(() => ({ width: window.innerWidth, tabs: getComputedStyle(document.querySelector('.tab-bar')).display }));
   check(narrow.width <= 700 && narrow.tabs === 'flex', `fenêtre étroite (${narrow.width} px) : les onglets du bas apparaissent (${narrow.tabs})`);
   await page.screenshot({ path: NARROW_SCREENSHOT });
+  await resize(600, 520);
+  await page.waitForTimeout(700);
+  const smallest = await page.evaluate(() => ({ height: window.innerHeight, tabs: getComputedStyle(document.querySelector('.tab-bar')).display }));
+  check(smallest.tabs === 'flex', `plus petite fenêtre (600 × ${smallest.height} px de page) : les onglets restent (${smallest.tabs})`);
   await resize(1280, 860);
   await page.waitForTimeout(700);
   const wide = await page.evaluate(() => getComputedStyle(document.querySelector('.tab-bar')).display);

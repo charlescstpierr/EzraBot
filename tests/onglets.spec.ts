@@ -67,6 +67,9 @@ test("le menu ouvert cache les onglets, et un écran bas les retire", async ({ p
   await expect(bar).toBeHidden();
   await page.locator(".sidebar").getByRole("button", { name: "Fermer le menu" }).click();
   await expect(bar).toBeVisible();
+  // The smallest Electron window (desktop/src/window.ts: minHeight 520) keeps its tabs.
+  await page.setViewportSize({ width: 600, height: 520 });
+  await expect(bar).toBeVisible();
   await page.setViewportSize({ width: 320, height: 480 });
   await expect(bar).toBeHidden();
 });
