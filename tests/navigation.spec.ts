@@ -116,6 +116,24 @@ test("sur téléphone, une demande longue se lit en entier et l’adresse reste 
   await expect(page.locator(".ez-bss-card-url")).toHaveText("https://example.com/");
 });
 
+test("sur un petit écran, une demande très longue défile dans la carte et laisse lire la conversation", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 320, height: 480 });
+  await serveList(page, qaSession(`Taper « ${"mot ".repeat(200)}»`));
+  await page.goto("/");
+  const shown = page.locator(".ez-bss-card-detail");
+  await expect(shown).toBeVisible();
+  const box = await shown.evaluate((el) => ({
+    scrolls: el.scrollHeight > el.clientHeight,
+    focusable: el.tabIndex === 0,
+  }));
+  expect(box).toEqual({ scrolls: true, focusable: true });
+  const history = await page.locator(".ez-chat-scroll").evaluate((el) => el.clientHeight);
+  expect(history).toBeGreaterThanOrEqual(100);
+  await expect(page.locator(".ez-bss-card").getByRole("button", { name: "Approuver" })).toBeInViewport();
+});
+
 test("une réponse qui ne part pas affiche l’erreur, puis l’efface quand la demande est réglée ailleurs", async ({
   page,
 }) => {
