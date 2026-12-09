@@ -43,14 +43,14 @@ const missionsView = {
 };
 
 async function openNewCharacter(page: Page) {
-  await page.getByRole("button", { name: "Personnages", exact: true }).click();
+  await page.getByRole("button", { name: "Bots", exact: true }).click();
   await page
-    .getByRole("button", { name: "Nouveau personnage", exact: true })
+    .getByRole("button", { name: "Nouveau Bot", exact: true })
     .click();
 }
 
 async function deleteCharacter(page: Page, name: string) {
-  await page.getByRole("button", { name: "Personnages", exact: true }).click();
+  await page.getByRole("button", { name: "Bots", exact: true }).click();
   await page
     .locator(".character-tabs")
     .getByRole("button", { name, exact: true })
@@ -69,7 +69,7 @@ async function deleteCharacter(page: Page, name: string) {
   ).toHaveCount(0);
 }
 
-test("À votre tour classe les missions, filtre par personnage et ouvre la mission", async ({
+test("À votre tour classe les missions, filtre par Bot et ouvre la mission", async ({
   page,
 }) => {
   await page.route("**/api/agents/view*", (route) =>
@@ -81,7 +81,7 @@ test("À votre tour classe les missions, filtre par personnage et ouvre la missi
   await openNewCharacter(page);
   await page.getByLabel("Son petit nom", { exact: true }).fill(name);
   await page
-    .getByRole("button", { name: "Créer le personnage", exact: true })
+    .getByRole("button", { name: "Créer le Bot", exact: true })
     .click();
   await expect(
     page.getByRole("button", { name: "Ouvrir son fil", exact: true }),
@@ -110,14 +110,14 @@ test("À votre tour classe les missions, filtre par personnage et ouvre la missi
   await expect(page.getByText("Étape synthétique cachée")).toHaveCount(0);
 
   await page
-    .getByRole("combobox", { name: "Personnage", exact: true })
+    .getByRole("combobox", { name: "Bot", exact: true })
     .selectOption({ label: name });
   await expect(
     page.getByRole("heading", { name: "Tout est à jour.", exact: true }),
   ).toBeVisible();
   await page
-    .getByRole("combobox", { name: "Personnage", exact: true })
-    .selectOption({ label: "Tous les personnages" });
+    .getByRole("combobox", { name: "Bot", exact: true })
+    .selectOption({ label: "Tous les Bots" });
 
   await attention
     .getByRole("button", { name: /Mission synthétique en attente/ })
@@ -141,7 +141,7 @@ test("À votre tour signale des missions indisponibles", async ({ page }) => {
   ).toBeVisible();
 });
 
-test("un modèle préremplit le personnage, enregistre ses consignes et ouvre un fil vide", async ({
+test("un modèle préremplit le Bot, enregistre ses consignes et ouvre un fil vide", async ({
   page,
 }) => {
   const sent = commands(page);
@@ -175,7 +175,7 @@ test("un modèle préremplit le personnage, enregistre ses consignes et ouvre un
   const custom = `${await instructions.inputValue()} Réponds en français.`;
   await instructions.fill(custom);
   await page
-    .getByRole("button", { name: "Créer le personnage", exact: true })
+    .getByRole("button", { name: "Créer le Bot", exact: true })
     .click();
 
   await expect(
@@ -222,7 +222,7 @@ test("une réponse perdue de bot.create rejoue le même identifiant sans doublon
     .getByRole("textbox", { name: /^Consignes personnelles/ })
     .fill(secretNote);
   await page
-    .getByRole("button", { name: "Créer le personnage", exact: true })
+    .getByRole("button", { name: "Créer le Bot", exact: true })
     .click();
 
   await expect(page.getByRole("alert")).toBeVisible();
@@ -256,7 +256,7 @@ test("une réponse perdue de bot.create rejoue le même identifiant sans doublon
   await deleteCharacter(page, name);
 });
 
-test("supprimer le personnage filtré dans À votre tour revient à tous les personnages", async ({
+test("supprimer le Bot filtré dans À votre tour revient à tous les Bots", async ({
   page,
   context,
 }) => {
@@ -268,7 +268,7 @@ test("supprimer le personnage filtré dans À votre tour revient à tous les per
   await openNewCharacter(page);
   await page.getByLabel("Son petit nom", { exact: true }).fill(name);
   await page
-    .getByRole("button", { name: "Créer le personnage", exact: true })
+    .getByRole("button", { name: "Créer le Bot", exact: true })
     .click();
   await expect(
     page.getByRole("button", { name: "Ouvrir son fil", exact: true }),
@@ -276,7 +276,7 @@ test("supprimer le personnage filtré dans À votre tour revient à tous les per
 
   await page.getByRole("button", { name: /^À votre tour/ }).click();
   await page
-    .getByRole("combobox", { name: "Personnage", exact: true })
+    .getByRole("combobox", { name: "Bot", exact: true })
     .selectOption({ label: name });
   await expect(
     page.getByRole("heading", { name: "Tout est à jour.", exact: true }),
@@ -291,6 +291,6 @@ test("supprimer le personnage filtré dans À votre tour revient à tous les per
     "Mission synthétique en attente",
   );
   await expect(
-    page.getByRole("combobox", { name: "Personnage", exact: true }),
+    page.getByRole("combobox", { name: "Bot", exact: true }),
   ).toHaveValue("");
 });

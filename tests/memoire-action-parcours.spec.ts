@@ -35,7 +35,7 @@ async function characterWithMemoryAndRight(
   const created = await command(request, "commands", {
     type: "bot.create",
     name,
-    title: "Personnage de recette",
+    title: "Bot de recette",
     shape: "radish",
     color: "#8de343",
   });

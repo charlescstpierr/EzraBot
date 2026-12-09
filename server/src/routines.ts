@@ -241,7 +241,7 @@ export function createRoutines(kit: Pick<LedgerKit, 'get' | 'all' | 'run' | 'tra
     const at = now();
     switch (command.type) {
       case 'routine.create': {
-        if (!get('SELECT 1 AS x FROM bots WHERE id = ? AND deleted_at IS NULL', command.botId)) deps.refuse('not_found', 'Ce personnage n’existe pas ou a été supprimé.');
+        if (!get('SELECT 1 AS x FROM bots WHERE id = ? AND deleted_at IS NULL', command.botId)) deps.refuse('not_found', 'Ce Bot n’existe pas ou a été supprimé.');
         const { type: _type, requestId: _requestId, botId, ...fields } = command;
         const revision = schedule(fields, at);
         const routineId = newId('r');

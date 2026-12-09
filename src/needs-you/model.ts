@@ -51,7 +51,7 @@ type Rule = Pick<
 > & { find(view: PcView, missions: MissionSummary[]): Found[] };
 
 const botName = (view: PcView, botId: string) =>
-  view.bots.find((bot) => bot.id === botId)?.name ?? "Personnage supprimé";
+  view.bots.find((bot) => bot.id === botId)?.name ?? "Bot supprimé";
 
 const fromWork = (view: PcView, work: WorkView, detail: string): Found => ({
   sourceId: work.id,

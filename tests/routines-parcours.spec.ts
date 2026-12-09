@@ -48,7 +48,7 @@ test("une routine se crée inactive, montre ses créneaux, s’active, envoie un
 
   await page.getByRole("button", { name: "Nouvelle routine" }).click();
   const form = page.getByRole("form", { name: "Nouvelle routine" });
-  await form.getByLabel("Personnage").selectOption("atlas");
+  await form.getByLabel("Bot").selectOption("atlas");
   await form
     .getByLabel("Texte envoyé dans le fil")
     .fill("Résume mes trois priorités du jour.");
@@ -139,7 +139,7 @@ test("une modification périmée ne remplace pas celle d’un autre onglet", asy
     .getByRole("button", { name: "Nouvelle routine", exact: true })
     .click();
   const create = page.getByRole("form", { name: "Nouvelle routine" });
-  await create.getByLabel("Personnage").selectOption("nova");
+  await create.getByLabel("Bot").selectOption("nova");
   await create.getByLabel("Texte envoyé dans le fil").fill(initial);
   await create
     .getByLabel("Dernier jour")

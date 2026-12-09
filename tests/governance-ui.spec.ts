@@ -123,7 +123,8 @@ async function pinOf(
 
 async function openGovernance(page: Page, tab: string) {
   await page.goto(QA);
-  await page.getByRole("button", { name: "Gouvernance", exact: true }).click();
+  await page.getByRole("button", { name: /^Préférences/ }).click();
+  await page.getByRole("button", { name: /^Gouvernance/ }).click();
   await page.getByRole("tab", { name: tab }).click();
   await expect(page.getByRole("tab", { name: tab })).toHaveAttribute(
     "aria-selected",
@@ -133,7 +134,7 @@ async function openGovernance(page: Page, tab: string) {
 
 async function openCharacter(page: Page, name: string) {
   await page.goto(QA);
-  await page.getByRole("button", { name: "Personnages", exact: true }).click();
+  await page.getByRole("button", { name: "Bots", exact: true }).click();
   await page
     .locator(".character-tabs")
     .getByRole("button", { name, exact: true })
@@ -162,7 +163,7 @@ test("une règle de lecture se crée, reste après un rechargement et se révoqu
     .getByLabel("Portée")
     .selectOption({ label: "Ce fil : Nova · Fil principal" });
   await expect(form).toContainText(
-    "Aucun droit actif ne donne GMAIL_FETCH_EMAILS à ce personnage.",
+    "Aucun droit actif ne donne GMAIL_FETCH_EMAILS à ce Bot.",
   );
   await expect(
     form.getByRole("button", { name: "Créer la règle" }),
@@ -424,7 +425,7 @@ test("les budgets, l’usage du jour et les lectures distinguent le coût inconn
   await shot(page, "apres-budgets-couts");
 });
 
-test("le moteur d’un personnage change, reste après un rechargement, et un conflit s’affiche sans rien écraser", async ({
+test("le moteur d’un Bot change, reste après un rechargement, et un conflit s’affiche sans rien écraser", async ({
   page,
   context,
   request,
@@ -493,7 +494,7 @@ test("le moteur d’un personnage change, reste après un rechargement, et un co
   // The server refuses with stale_base only when the engine moves during its catalog check, a window no test can hit on
   // purpose. This one answer is the server's own refusal, with its message and the real current view.
   const STALE =
-    "Le moteur de ce personnage a changé pendant la vérification du modèle. Le réglage n’a pas été changé. Réessayez.";
+    "Le moteur de ce Bot a changé pendant la vérification du modèle. Le réglage n’a pas été changé. Réessayez.";
   const current = await view(request);
   await page.route(
     `${QA}/api/commands`,
@@ -642,7 +643,7 @@ test("un modèle local s’affiche « Local (0,00 $) » et ne change pas le coû
   await shot(page, "apres-cout-local");
 });
 
-test("un personnage supprimé pendant la saisie d’une règle ne reste pas dans sa portée", async ({
+test("un Bot supprimé pendant la saisie d’une règle ne reste pas dans sa portée", async ({
   page,
   request,
 }) => {
@@ -691,6 +692,6 @@ test("un personnage supprimé pendant la saisie d’une règle ne reste pas dans
   });
   expect(body.scope).toBe("always");
   await expect(page.getByRole("status")).toHaveText(
-    "Règle enregistrée : GMAIL_FETCH_EMAILS pour Tous les personnages.",
+    "Règle enregistrée : GMAIL_FETCH_EMAILS pour Tous les Bots.",
   );
 });

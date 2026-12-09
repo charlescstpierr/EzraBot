@@ -86,7 +86,8 @@ test("une compétence se crée en brouillon, se relit en entier, s’approuve po
   page,
 }) => {
   await page.goto(QA);
-  await page.getByRole("button", { name: "Gouvernance" }).click();
+  await page.getByRole("button", { name: /^Préférences/ }).click();
+  await page.getByRole("button", { name: /^Gouvernance/ }).click();
   await page.getByRole("tab", { name: "Compétences" }).click();
   const card = page.getByRole("article", { name: "Compétences confirmées" });
   await expect(

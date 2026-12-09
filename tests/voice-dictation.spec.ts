@@ -437,7 +437,8 @@ test("un micro refusé donne une erreur claire, et quitter la page ou le fil cou
 
   await dictate(page).click();
   await expect(stopDictation(page)).toBeVisible();
-  await page.getByRole("button", { name: "Gouvernance", exact: true }).click();
+  await page.getByRole("button", { name: /^Préférences/ }).click();
+  await page.getByRole("button", { name: /^Gouvernance/ }).click();
   await expect(message(page)).toHaveCount(0);
   // One abort at the refused microphone error, one when leaving the thread.
   expect(await voiceOf(page)).toMatchObject({

@@ -145,7 +145,7 @@ test("parcours complet : relier un compte, donner un droit, proposer, approuver 
   });
   await preferences.getByRole("button", { name: "Fermer" }).click();
 
-  await page.getByRole("button", { name: "Personnages", exact: true }).click();
+  await page.getByRole("button", { name: "Bots", exact: true }).click();
   await page
     .locator(".character-tabs")
     .getByRole("button", { name: "Nova" })
@@ -274,7 +274,7 @@ test("un résultat inconnu reste visible et n’offre aucun nouvel envoi ; un co
     .getByRole("button", { name: "Approuver cette action exacte" })
     .click();
   await expect(second).toContainText(
-    "Le compte rendu du personnage a échoué. Le relancer ne renvoie pas l’action.",
+    "Le compte rendu du Bot a échoué. Le relancer ne renvoie pas l’action.",
   );
   const executions = async () =>
     (await pcView(request)).tools.proposals
@@ -413,7 +413,7 @@ test("un envoi vers les services garde sa commande exacte après un rechargement
   ).toHaveLength(1);
 });
 
-test("sans clé Composio, les préférences et la page du personnage l’indiquent, et le composeur garde son envoi habituel", async ({
+test("sans clé Composio, les préférences et la page du Bot l’indiquent, et le composeur garde son envoi habituel", async ({
   page,
 }) => {
   await page.goto("/");
@@ -439,7 +439,7 @@ test("sans clé Composio, les préférences et la page du personnage l’indique
     .getByRole("dialog")
     .getByRole("button", { name: "Fermer" })
     .click();
-  await page.getByRole("button", { name: "Personnages", exact: true }).click();
+  await page.getByRole("button", { name: "Bots", exact: true }).click();
   await expect(
     page.getByRole("region", { name: "Services connectés" }),
   ).toContainText("Aucune clé Composio n’est configurée sur ce serveur.");

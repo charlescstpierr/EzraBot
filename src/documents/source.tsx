@@ -17,7 +17,7 @@ export function sourceBlocker(port: Port, botId: string): string | null {
   if (port.view.tools.status.state !== "ready")
     return "Aucun service n’est connecté sur cet ordinateur. Rien ne peut être préparé.";
   if (!port.view.tools.grants[botId]?.length)
-    return `${botNamer(port.view)(botId)} n’a aucun service connecté. Donnez-lui un droit dans sa page de personnage. Rien ne peut être préparé.`;
+    return `${botNamer(port.view)(botId)} n’a aucun service connecté. Donnez-lui un droit dans sa page de Bot. Rien ne peut être préparé.`;
   return null;
 }
 

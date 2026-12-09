@@ -243,3 +243,50 @@
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+/* La carte du navigateur dans la conversation : un fond doux, sans trait. */
+.ez-bss-card {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0 0 10px;
+  padding: 10px 12px 10px 16px;
+  border-radius: 18px;
+  background: var(--ez-surface-hover);
+  color: var(--ez-foreground);
+}
+.ez-bss-card.waiting {
+  background: var(--ez-accent-surface);
+}
+.ez-bss-card > svg {
+  flex: none;
+  color: var(--ez-muted-foreground);
+}
+.ez-bss-card-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  font-size: 13px;
+}
+.ez-bss-card-text > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ez-muted-foreground);
+}
+.ez-bss-card button {
+  flex: none;
+  min-height: 36px;
+  padding: 0 14px;
+  border-radius: 999px;
+  font-size: 13px;
+}
+@media (max-width: 700px) {
+  .ez-bss-card {
+    flex-wrap: wrap;
+  }
+  .ez-bss-card-text {
+    flex-basis: calc(100% - 40px);
+  }
+}

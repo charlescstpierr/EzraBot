@@ -66,7 +66,7 @@ function clip(text: string, max: number): string {
  */
 export function buildSkillDraftFromThread(capture: ThreadCapture): SkillDraftPreview {
   const title = headerValue(capture.title, 120) || 'Sans titre';
-  const bot = headerValue(capture.botName, 80) || 'le personnage';
+  const bot = headerValue(capture.botName, 80) || 'le Bot';
   const name = headerValue(capture.name ?? '', SKILL_LIMITS.nameChars) || headerValue(title, SKILL_LIMITS.nameChars);
   const description = headerValue(capture.description ?? '', SKILL_LIMITS.descriptionChars)
     || headerValue(`Refaire la démarche du fil « ${title} » avec ${bot}. Brouillon capturé à relire.`, SKILL_LIMITS.descriptionChars);

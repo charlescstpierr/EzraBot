@@ -1289,7 +1289,7 @@ for (const version of ["v1", "v2"]) {
         : [`${prefix}nova|extra`, `${prefix}%E0%A4%A`];
     for (const key of privateKeys) state.items.set(key, "Texte privé à purger");
     const kept = new Map([
-      [`${prefix}mino|extra`, "Autre personnage"],
+      [`${prefix}mino|extra`, "Autre Bot"],
       [`${prefix}mino`, "1"],
       [`mino.send-book.${version}|space-b|gone|nova|extra`, "Autre espace"],
       ["mino.send-book.v2|space-a|gone|déjà", "1"],

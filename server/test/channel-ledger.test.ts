@@ -75,7 +75,7 @@ test('le curseur, les reçus et les réglages survivent au redémarrage ; les re
   store.channels.saveCursor('telegram', 'default', '101');
   store.channels.remember({ adapter: 'telegram', accountId: 'default', updateId: 'u-first' });
   assert.equal(store.channels.saveSettings('telegram', { enabled: false, botId, allowlist: { chatIds: ['-100'], userIds: ['42'] } }), true);
-  assert.equal(store.channels.saveSettings('slack', { enabled: true, botId: 'inconnu', allowlist: null }), false, 'un personnage inconnu est refusé');
+  assert.equal(store.channels.saveSettings('slack', { enabled: true, botId: 'inconnu', allowlist: null }), false, 'un Bot inconnu est refusé');
   store.close();
 
   const raw = new DatabaseSync(path);
@@ -106,7 +106,7 @@ test('le curseur, les reçus et les réglages survivent au redémarrage ; les re
   after.close();
 });
 
-test('v23 vers v24 : les tables de canaux arrivent vides, et supprimer un personnage visé laisse des liens valides', () => {
+test('v23 vers v24 : les tables de canaux arrivent vides, et supprimer un Bot visé laisse des liens valides', () => {
   const path = fresh();
   let store = open(path);
   const host = createBot(store, 'Hôte');
@@ -130,14 +130,14 @@ test('v23 vers v24 : les tables de canaux arrivent vides, et supprimer un person
     deleteBot(store, erased);
     assert.equal(store.channels.settings('telegram')?.botId, null);
     assert.deepEqual(store.channels.settings('slack'), { enabled: true, botId: null, allowlist: { chatIds: [], userIds: ['U1'] } });
-    assert.equal(store.channels.saveSettings('telegram', { enabled: true, botId: witnessed, allowlist: null }), false, 'un personnage supprimé ne se vise plus');
+    assert.equal(store.channels.saveSettings('telegram', { enabled: true, botId: witnessed, allowlist: null }), false, 'un Bot supprimé ne se vise plus');
   } finally {
     store.close();
   }
   const db = new DatabaseSync(path);
   try {
     assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, 25);
-    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM bots WHERE deleted_at IS NOT NULL').get()?.n, 1, 'le personnage mentionné reste comme témoin');
+    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM bots WHERE deleted_at IS NOT NULL').get()?.n, 1, 'le Bot mentionné reste comme témoin');
     assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
     assert.deepEqual(db.prepare(`SELECT name FROM sqlite_schema WHERE type = 'table' AND name LIKE 'channel_%' ORDER BY name`).all().map((r) => r.name),
       ['channel_cursors', 'channel_outbox', 'channel_receipts', 'channel_settings']);

@@ -110,7 +110,7 @@ export const ENGINE_ERRORS = {
   interrupted: 'Mino s’est arrêté pendant cet appel. Relancez-le quand vous voulez.',
   admission_refused: 'Mino n’a pas admis cet appel. Rien n’est parti.',
   memory_changed: 'La mémoire de cette conversation a changé pendant cet appel : une source a été corrigée, exclue ou oubliée. Mino n’a rien publié. Relancez la demande.',
-  provider_unavailable: 'Le fournisseur choisi pour ce personnage n’est pas configuré sur ce serveur. Mino n’a rien envoyé et n’a essayé aucun autre fournisseur.',
+  provider_unavailable: 'Le fournisseur choisi pour ce Bot n’est pas configuré sur ce serveur. Mino n’a rien envoyé et n’a essayé aucun autre fournisseur.',
   source_moved: 'L’abonnement de cet événement a été mis en pause, révoqué ou modifié, ou sa réception n’est plus configurée. Mino n’a rien lancé ni publié.',
   checkin_moved: 'La personne a écrit, une autre demande attend ou tourne, les bilans ont été mis en pause, ou un fait de ce bilan a changé ou a été retiré. Mino n’a rien lancé ni publié.',
 } as const;

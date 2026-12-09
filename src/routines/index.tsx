@@ -157,12 +157,12 @@ function RoutineForm({
       {routine && (
         <p>
           Cette modification porte sur la révision {baseRevision}. Pour changer
-          de personnage, créez une autre routine.
+          de Bot, créez une autre routine.
         </p>
       )}
       <fieldset disabled={action.disabled}>
         <label>
-          Personnage
+          Bot
           <select
             value={draft.botId}
             disabled={Boolean(routine)}
@@ -279,7 +279,7 @@ function RoutineCard({
   return (
     <article
       className={focused ? "ez-routine focused" : "ez-routine"}
-      aria-label={`Routine de ${bot?.name ?? "personnage"}`}
+      aria-label={`Routine de ${bot?.name ?? "Bot"}`}
     >
       <header>
         {bot && <Mascot shape={bot.shape} color={bot.color} size={28} />}

@@ -135,7 +135,7 @@ function MissionForm({
               value={leadBotId}
               onChange={(event) => setLead(event.target.value)}
             >
-              <option value="">Choisir un personnage</option>
+              <option value="">Choisir un Bot</option>
               {candidates.map((bot) => (
                 <option key={bot.id} value={bot.id}>
                   {bot.name}
@@ -145,7 +145,7 @@ function MissionForm({
           </label>
         )}
         {mode === "coordinated" && !candidates.length && (
-          <p>Créez un personnage autre que Mino pour coordonner la mission.</p>
+          <p>Créez un Bot autre que Mino pour coordonner la mission.</p>
         )}
         <button type="submit" disabled={!projects.length}>
           Confier la mission

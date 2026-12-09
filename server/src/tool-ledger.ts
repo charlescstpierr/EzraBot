@@ -695,7 +695,7 @@ type ToolAssessment =
   | { ok: false; reason: string };
 
 export function assessTool(tool: RawToolFacts, toolkit: string): ToolAssessment {
-  if (isMetaTool(tool.slug)) return { ok: false, reason: 'Outil interne du fournisseur : il n’est jamais donné à un personnage.' };
+  if (isMetaTool(tool.slug)) return { ok: false, reason: 'Outil interne du fournisseur : il n’est jamais donné à un Bot.' };
   if (!TOOL_SLUG.test(tool.slug)) return { ok: false, reason: 'Le nom de cet outil n’est pas pris en charge.' };
   if (tool.toolkit !== toolkit) return { ok: false, reason: 'Cet outil appartient à un autre service.' };
   if (!tool.version) return { ok: false, reason: 'Le fournisseur n’annonce pas de version pour cet outil : une confirmation exacte est impossible.' };
@@ -819,7 +819,7 @@ export function createToolLedger(kit: LedgerKit, receipts: {
 
   function grant(command: ToolCommandOf<'tools.grant'>, live: LiveFacts | null): ToolResult {
     if (!live) throw new ToolRefusal('provider_unavailable', 'Le fournisseur ne répond pas. Aucun droit n’a été changé.');
-    if (!liveBot(command.botId)) throw new ToolRefusal('not_found', 'Ce personnage n’existe pas ou a été supprimé.');
+    if (!liveBot(command.botId)) throw new ToolRefusal('not_found', 'Ce Bot n’existe pas ou a été supprimé.');
     const account = live.account;
     if (!account || account.id !== command.accountId) throw new ToolRefusal('not_found', 'Ce compte n’existe pas chez le fournisseur pour cet espace.');
     observe(account);
@@ -842,7 +842,7 @@ export function createToolLedger(kit: LedgerKit, receipts: {
     });
     const elsewhere = int(get('SELECT COUNT(*) AS n FROM tool_grants WHERE bot_id = ? AND revoked_at IS NULL AND toolkit IS NOT ?', command.botId, account.toolkit) ?? {}, 'n');
     if (elsewhere + wanted.length > TOOL_LIMITS.grantsPerBot) {
-      throw new ToolRefusal('limit_reached', `Un personnage peut recevoir au plus ${TOOL_LIMITS.grantsPerBot} outils. Aucun droit n’a été changé.`);
+      throw new ToolRefusal('limit_reached', `Un Bot peut recevoir au plus ${TOOL_LIMITS.grantsPerBot} outils. Aucun droit n’a été changé.`);
     }
     const kept = new Set<string>();
     for (const current of all('SELECT * FROM tool_grants WHERE bot_id = ? AND toolkit = ? AND revoked_at IS NULL', command.botId, account.toolkit)) {
@@ -1065,9 +1065,9 @@ export function createToolLedger(kit: LedgerKit, receipts: {
       return { ok: false, code: 'invalid_command', message: `${input.toolSlug} est classée ${actionClass} : une règle ne peut approuver qu’une lecture.` };
     }
     const botId = input.scope === 'thread' ? input.botId : null;
-    if (botId !== null && !liveBot(botId)) return { ok: false, code: 'not_found', message: 'Ce personnage n’existe pas ou a été supprimé.' };
+    if (botId !== null && !liveBot(botId)) return { ok: false, code: 'not_found', message: 'Ce Bot n’existe pas ou a été supprimé.' };
     if (input.scope === 'thread' && !get('SELECT 1 AS x FROM threads WHERE id = ? AND bot_id = ? AND archived_at IS NULL', input.threadId, input.botId)) {
-      return { ok: false, code: 'not_found', message: 'Ce fil n’existe pas, est archivé ou n’appartient pas à ce personnage.' };
+      return { ok: false, code: 'not_found', message: 'Ce fil n’existe pas, est archivé ou n’appartient pas à ce Bot.' };
     }
     const granted = get(`SELECT 1 AS x FROM tool_grants g JOIN bots b ON b.id = g.bot_id AND b.deleted_at IS NULL WHERE g.revoked_at IS NULL AND g.toolkit = ?
       AND g.account_id = ? AND g.tool_slug = ? AND g.version = ? AND g.schema_sha256 = ? AND (? IS NULL OR g.bot_id = ?)`,
@@ -1151,7 +1151,7 @@ export function createToolLedger(kit: LedgerKit, receipts: {
       case 'tools.grant': return grant(command, live);
       case 'tools.revoke': {
         const row = get('SELECT * FROM tool_grants WHERE id = ? AND bot_id = ?', command.grantId, command.botId);
-        if (!row) throw new ToolRefusal('not_found', 'Ce droit n’existe pas pour ce personnage.');
+        if (!row) throw new ToolRefusal('not_found', 'Ce droit n’existe pas pour ce Bot.');
         if (row.revoked_at !== null) throw new ToolRefusal('invalid_transition', 'Ce droit est déjà retiré.');
         revokeGrant(command.grantId);
         return { kind: 'revoked', botId: command.botId, grantId: command.grantId };
@@ -1211,7 +1211,7 @@ export function createToolLedger(kit: LedgerKit, receipts: {
   function draft(turn: TurnIdentity, call: ToolCall): { ok: true; proposal: Row } | { ok: false; reply: ToolReply } {
     const refused = (text: string) => ({ ok: false as const, reply: { success: false, text } });
     const snapshot = turn.toolGrants.find(candidate => candidate.toolSlug === call.tool);
-    if (!snapshot) return refused('Action refusée : cet outil ne fait pas partie des droits de ce personnage.');
+    if (!snapshot) return refused('Action refusée : cet outil ne fait pas partie des droits de ce Bot.');
     if (!get(`SELECT 1 AS x FROM attempts WHERE id = ? AND work_id = ? AND state = 'running'`, turn.attemptId, turn.workId)) {
       return refused('Action refusée : ce tour n’est plus en cours.');
     }

@@ -447,7 +447,7 @@ test('/api/channels reste réservé à la page locale', async () => {
   await tg.close();
 });
 
-test('/api/channels/:channel/config garde la liste et le personnage en SQLite, sans jeton, et ils survivent au redémarrage', async () => {
+test('/api/channels/:channel/config garde la liste et le Bot en SQLite, sans jeton, et ils survivent au redémarrage', async () => {
   const tg = await fakeTelegram();
   const path = join(mkdtempSync(join(tmpdir(), 'mino-channels-')), 'mino.sqlite');
   const mascotsFile = loadMascots(join(root, 'assets/mascots.json'));
@@ -498,7 +498,7 @@ test('/api/channels/:channel/config garde la liste et le personnage en SQLite, s
   await tg.close();
 });
 
-test('changer le personnage seul ne relance pas le canal ; une première liste autorisée le démarre', async () => {
+test('changer le Bot seul ne relance pas le canal ; une première liste autorisée le démarre', async () => {
   const tg = await fakeTelegram();
   const store = openLocalStore();
   const botId = store.view().bots.at(-1)!.id;
@@ -512,7 +512,7 @@ test('changer le personnage seul ne relance pas le canal ; une première liste a
   log.length = 0;
   const aimed = await runtime.configure('telegram', { botId });
   assert.deepEqual([aimed?.running, aimed?.botId, store.channels.settings('telegram')?.botId], [true, botId, botId]);
-  assert.deepEqual(log.filter((entry) => entry.state === 'stopped'), [], 'le personnage seul n’arrête pas la boucle');
+  assert.deepEqual(log.filter((entry) => entry.state === 'stopped'), [], 'le Bot seul n’arrête pas la boucle');
 
   await runtime.stopChannel('telegram');
   assert.equal((await runtime.configure('telegram', { allowlist: { chatIds: [], userIds: ['55'] } }))?.running, false, 'arrêté depuis le PC, il reste arrêté');
@@ -606,7 +606,7 @@ test('release-unknown : la réponse bloquée repart une fois, sans nouveau tour,
   await tg.close();
 });
 
-test('release-unknown puis changement de personnage : le doublon renvoie la réponse déjà écrite, sans conflit ni nouveau tour', async () => {
+test('release-unknown puis changement de Bot : le doublon renvoie la réponse déjà écrite, sans conflit ni nouveau tour', async () => {
   let redeliver = false;
   let served = 0;
   let attempts = 0;
@@ -623,7 +623,7 @@ test('release-unknown puis changement de personnage : le doublon renvoie la rép
   });
   const store = openLocalStore();
   const [botA, botB] = store.view().bots.map((bot) => bot.id);
-  assert.ok(botA && botB && botA !== botB, 'deux personnages');
+  assert.ok(botA && botB && botA !== botB, 'deux Bots');
   const engine = echoEngine();
   let turns = 0;
   const counted: Engine = { ...engine, run: (input) => { turns += 1; return engine.run(input); } };
@@ -650,7 +650,7 @@ test('release-unknown puis changement de personnage : le doublon renvoie la rép
   redeliver = false;
 
   await until(() => tg.sends().length === 2, 'réponse renvoyée');
-  assert.equal(tg.sends()[1]?.body.text, tg.sends()[0]?.body.text, 'la réponse du personnage A, déjà écrite');
+  assert.equal(tg.sends()[1]?.body.text, tg.sends()[0]?.body.text, 'la réponse du Bot A, déjà écrite');
   await until(() => store.channels.seen(message), 'reçu écrit');
   await new Promise((r) => setTimeout(r, 100));
   assert.equal(tg.sends().length, 2, 'une seule nouvelle tentative');

@@ -134,7 +134,7 @@ test("depuis une ancienne version enregistrée : état sans droit, saisie non en
     }),
   ).toBeDisabled();
   await expect(action(page).locator("p")).toHaveText(
-    "Lison n’a aucun service connecté. Donnez-lui un droit dans sa page de personnage. Rien ne peut être préparé.",
+    "Lison n’a aucun service connecté. Donnez-lui un droit dans sa page de Bot. Rien ne peut être préparé.",
   );
   await page.screenshot({
     path: testInfo.outputPath("apres-1-lecteur-sans-droit.png"),

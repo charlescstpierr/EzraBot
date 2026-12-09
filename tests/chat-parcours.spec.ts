@@ -281,20 +281,20 @@ test("un dossier choisi joint ses fichiers lisibles et un binaire retiré libèr
   }
 });
 
-test("supprimer un personnage efface le brouillon de son second fil, le fil choisi et ses fichiers en attente", async ({
+test("supprimer un Bot efface le brouillon de son second fil, le fil choisi et ses fichiers en attente", async ({
   page,
 }) => {
   const name = "Fil synthétique";
   const draft = "Brouillon privé du second fil à effacer";
   await page.goto("/");
-  await page.getByRole("button", { name: "Personnages", exact: true }).click();
+  await page.getByRole("button", { name: "Bots", exact: true }).click();
   await page
-    .getByRole("button", { name: "Nouveau personnage", exact: true })
+    .getByRole("button", { name: "Nouveau Bot", exact: true })
     .click();
   await page.getByLabel("Son petit nom", { exact: true }).fill(name);
   await page.getByLabel("Son rôle", { exact: true }).fill("Données de recette");
   await page
-    .getByRole("button", { name: "Créer le personnage", exact: true })
+    .getByRole("button", { name: "Créer le Bot", exact: true })
     .click();
   await page
     .getByRole("button", { name: "Ouvrir son fil", exact: true })
@@ -339,7 +339,7 @@ test("supprimer un personnage efface le brouillon de son second fil, le fil choi
       r.method() === "DELETE" &&
       /\/api\/attachments\/[A-Za-z0-9_-]+$/.test(r.url()),
   );
-  await page.getByRole("button", { name: "Personnages", exact: true }).click();
+  await page.getByRole("button", { name: "Bots", exact: true }).click();
   await page
     .locator(".character-tabs")
     .getByRole("button", { name, exact: true })
@@ -437,7 +437,7 @@ test("un dossier dont un binaire est refusé par le serveur n’est pas joint du
   }
 });
 
-test("supprimer un personnage retire du serveur un fichier en attente gardé en mémoire quand localStorage est plein", async ({
+test("supprimer un Bot retire du serveur un fichier en attente gardé en mémoire quand localStorage est plein", async ({
   page,
 }) => {
   await page.addInitScript(() => {
@@ -450,14 +450,14 @@ test("supprimer un personnage retire du serveur un fichier en attente gardé en 
   });
   const name = "Fil mémoire seule";
   await page.goto("/");
-  await page.getByRole("button", { name: "Personnages", exact: true }).click();
+  await page.getByRole("button", { name: "Bots", exact: true }).click();
   await page
-    .getByRole("button", { name: "Nouveau personnage", exact: true })
+    .getByRole("button", { name: "Nouveau Bot", exact: true })
     .click();
   await page.getByLabel("Son petit nom", { exact: true }).fill(name);
   await page.getByLabel("Son rôle", { exact: true }).fill("Données de recette");
   await page
-    .getByRole("button", { name: "Créer le personnage", exact: true })
+    .getByRole("button", { name: "Créer le Bot", exact: true })
     .click();
   await page
     .getByRole("button", { name: "Ouvrir son fil", exact: true })
@@ -482,7 +482,7 @@ test("supprimer un personnage retire du serveur un fichier en attente gardé en 
   expect(await download(page, id)).toBe(200);
 
   const discarded = page.waitForRequest(discardOf(id));
-  await page.getByRole("button", { name: "Personnages", exact: true }).click();
+  await page.getByRole("button", { name: "Bots", exact: true }).click();
   await page
     .locator(".character-tabs")
     .getByRole("button", { name, exact: true })
