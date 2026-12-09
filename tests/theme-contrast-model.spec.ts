@@ -52,13 +52,18 @@ test("the pairs cover text, focus ring and status marks", () => {
   expect(covered("border-strong", "surface", 3)).toBe(true);
 });
 
-test("light mode keeps the EzraBot canvas, sidebar, ink and primary", () => {
-  const light = THEME_PALETTES.light;
+test("the palette stays neutral gray with an indigo accent", () => {
+  const { light, dark } = THEME_PALETTES;
   expect(light.background).toBe("#ffffff");
-  expect(light.sidebar).toBe("#fafbf8");
-  expect(light.foreground).toBe("#20211f");
-  expect(light.primary).toBe("#232520");
-  expect(light["surface-active"]).toBe("#edf1e7");
+  expect(light.sidebar).toBe("#fafafa");
+  expect(light.foreground).toBe("#18181b");
+  expect(light.primary).toBe("#18181b");
+  expect(light["surface-active"]).toBe("#ececee");
+  expect(light["accent-surface"]).toBe("#ececee");
+  expect(light.ring).toBe("#5e6ad2");
+  expect(dark.background).toBe("#0b0b0c");
+  expect(dark["accent-surface"]).toBe("#26262a");
+  expect(dark.ring).toBe("#8b93f0");
 });
 
 /** Reads the `--ez-*` declarations of the first CSS block whose selector is exactly `selector`. */
