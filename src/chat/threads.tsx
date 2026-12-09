@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { MoreHorizontal } from "lucide-react";
 import {
@@ -30,10 +30,15 @@ export function ThreadBar({ port, bot, selected, select, fail, teach }: Props) {
   const [title, setTitle] = useState<string | null>(null);
   const [open, setOpen] = useState(false);
   const box = useRef<HTMLDivElement>(null);
-  const close = useCallback(() => setOpen(false), []);
+  /** Closing the menu also drops an unsaved rename, so it reopens on its actions. */
+  const close = useCallback(() => {
+    setOpen(false);
+    setTitle(null);
+  }, []);
   useDismiss(box, open, close);
   const [slot, setSlot] = useState<HTMLElement | null>(null);
-  useEffect(() => setSlot(document.getElementById("ez-header-slot")), []);
+  // Before paint: « ··· » never flashes in the thread before it moves to the header.
+  useLayoutEffect(() => setSlot(document.getElementById("ez-header-slot")), []);
   const active = bot.threads.filter((t) => t.archivedAt === null);
   const archived = bot.threads.filter((t) => t.archivedAt !== null);
 
@@ -185,7 +190,12 @@ export function ThreadBar({ port, bot, selected, select, fail, teach }: Props) {
             maxLength={THREAD_LIMITS.titleChars}
             autoFocus
             onChange={(e) => setTitle(e.target.value)}
-            onKeyDown={(e) => e.key === "Escape" && setTitle(null)}
+            onKeyDown={(e) => {
+              if (e.key !== "Escape") return;
+              // The first Escape only cancels the rename; the menu stays open.
+              e.stopPropagation();
+              setTitle(null);
+            }}
           />
           <button
             type="submit"
@@ -212,9 +222,9 @@ export function ThreadBar({ port, bot, selected, select, fail, teach }: Props) {
         className="icon"
         aria-label="Options de la conversation"
         aria-expanded={open}
-        onClick={() => setOpen(!open)}
+        onClick={() => (open ? close() : setOpen(true))}
       >
-        <MoreHorizontal size={22} />
+        <MoreHorizontal size={22} aria-hidden="true" />
       </button>
       {menu}
     </div>

@@ -10,7 +10,6 @@ import {
   ATTACHMENT_LIMITS,
   CommandSchema,
   LIMITS,
-  type BotView,
   type MessageView,
   type RichMediaType,
 } from "../../server/src/protocol";
@@ -56,7 +55,6 @@ import {
   type Picked,
 } from "./files";
 import { readStaged, updateStaged, useStaged } from "./staged";
-import { useDiagnostics } from "../governance";
 import "./style.css";
 
 /** A saved document version the person picked in the reader, to prepare a service action from it with the next message. */
@@ -263,8 +261,17 @@ function Thread({
   const [fan, setFan] = useState(false);
   const [plus, setPlus] = useState(false);
   const plusBox = useRef<HTMLDivElement>(null);
+  const plusButton = useRef<HTMLButtonElement>(null);
+  const fanBox = useRef<HTMLDivElement>(null);
+  /** Set when « Inviter un personnage » opens the list: the focus goes to its first choice. */
+  const focusFan = useRef(false);
   const closePlus = useCallback(() => setPlus(false), []);
   useDismiss(plusBox, plus, closePlus);
+  useEffect(() => {
+    if (!fan || !focusFan.current) return;
+    focusFan.current = false;
+    fanBox.current?.querySelector<HTMLElement>("button")?.focus();
+  }, [fan]);
   const [hideQuery, setHideQuery] = useState(false);
   const [caret, setCaret] = useState(0);
   const textarea = useRef<HTMLTextAreaElement>(null);
@@ -1058,6 +1065,7 @@ function Thread({
         >
           <div className="ez-chat-plus" ref={plusBox}>
             <button
+              ref={plusButton}
               type="button"
               aria-label="Ajouter"
               aria-expanded={plus}
@@ -1068,7 +1076,11 @@ function Thread({
             <div
               className="ez-chat-plus-menu"
               hidden={!plus}
-              onChange={() => setPlus(false)}
+              onChange={() => {
+                // Un fichier choisi ferme le menu ; le focus revient sur « + », pas en haut de la page.
+                setPlus(false);
+                plusButton.current?.focus();
+              }}
             >
               <label className="ez-chat-attachment">
                 Joindre des fichiers texte
@@ -1115,7 +1127,8 @@ function Thread({
                 aria-expanded={fan}
                 onClick={() => {
                   setPlus(false);
-                  setFan(!fan);
+                  focusFan.current = true;
+                  setFan(true);
                 }}
               >
                 Inviter un personnage
@@ -1124,6 +1137,7 @@ function Thread({
           </div>
           <textarea
             ref={textarea}
+            rows={1}
             aria-label="Message"
             placeholder={`Demander à ${bot.name}…`}
             maxLength={LIMITS.messageChars}
@@ -1189,8 +1203,15 @@ function Thread({
         </form>
         {(fan || query) && (
           <div
+            ref={fanBox}
             className="ez-chat-fan bot-fan"
             aria-label="Personnages à inviter"
+            onKeyDown={(e) => {
+              if (e.key !== "Escape") return;
+              setFan(false);
+              setHideQuery(true);
+              textarea.current?.focus();
+            }}
           >
             <strong>Inviter dans ce fil</strong>
             {choices.map((b) => (

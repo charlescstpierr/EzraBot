@@ -54,8 +54,15 @@ test("drafts stay separate and mobile fits the screen", async ({ page }) => {
       () => document.documentElement.scrollWidth <= innerWidth,
     ),
   ).toBeTruthy();
+  // The only animated mascot left is the preview of a new character: it moves, unless motion is reduced.
+  await page.getByRole("button", { name: "Ouvrir le menu" }).click();
+  await page.getByRole("button", { name: "Personnages", exact: true }).click();
+  await page
+    .getByRole("button", { name: "Nouveau personnage", exact: true })
+    .click();
+  await expect(page.locator(".mascot canvas")).toHaveCount(1);
   await page.emulateMedia({ reducedMotion: "reduce" });
-  await expect(page.locator(".hero-mascot canvas")).toHaveCount(0);
+  await expect(page.locator(".mascot canvas")).toHaveCount(0);
 });
 test("a failed or uncertain send preserves the text and retry identity", async ({
   page,
