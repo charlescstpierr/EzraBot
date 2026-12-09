@@ -1059,7 +1059,8 @@ pre {
   min-height: 250px;
 }
 .mobile-close,
-.scrim {
+.scrim,
+.tab-bar {
   display: none;
 }
 @keyframes enter {
@@ -1293,6 +1294,55 @@ pre {
   }
   .sidebar-bottom {
     padding-bottom: calc(14px + env(safe-area-inset-bottom));
+  }
+  /* The phone tabs: a pill under the composer, the current tab on a darker capsule. */
+  .tab-bar {
+    display: flex;
+    flex: none;
+    gap: 2px;
+    height: 60px;
+    margin: 6px 16px calc(10px + env(safe-area-inset-bottom));
+    padding: 5px;
+    border-radius: 30px;
+    background: var(--ez-surface-hover);
+  }
+  /* The open menu covers the tabs: they leave the screen and the keyboard order too. */
+  .sidebar.open ~ main .tab-bar {
+    visibility: hidden;
+  }
+  .tab-bar button {
+    position: relative;
+    flex: 1;
+    display: grid;
+    place-items: center;
+    border: 0;
+    border-radius: 25px;
+    background: transparent;
+    color: var(--ez-muted-foreground);
+  }
+  .tab-bar button.selected {
+    background: var(--ez-surface);
+    color: var(--ez-foreground);
+  }
+  .tab-count {
+    position: absolute;
+    top: 6px;
+    left: calc(50% + 6px);
+    min-width: 18px;
+    height: 18px;
+    padding: 0 5px;
+    border-radius: 999px;
+    background: var(--ez-foreground);
+    color: var(--ez-background);
+    font-size: 11px;
+    font-weight: 600;
+    line-height: 18px;
+  }
+}
+/* A short screen, such as a phone on its side, keeps its height for the conversation: the ☰ menu has every page. */
+@media (max-width: 700px) and (max-height: 560px) {
+  .tab-bar {
+    display: none;
   }
 }
 @media (prefers-reduced-motion: reduce) {
