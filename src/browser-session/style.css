@@ -295,6 +295,10 @@
   clip-path: inset(50%);
   white-space: nowrap;
 }
+.ez-bss-card button[aria-disabled="true"] {
+  opacity: 0.6;
+  cursor: progress;
+}
 .ez-bss-card button {
   flex: none;
   min-height: 36px;

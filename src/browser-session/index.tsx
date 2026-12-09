@@ -671,6 +671,13 @@ export function BrowserSessionCard({
   /** A server without a browser answers 503: the card stops asking. */
   const [unavailable, setUnavailable] = useState(false);
   const watchButton = useRef<HTMLButtonElement>(null);
+  /** Counts answers that went through: each one moves the focus to « Regarder » once the buttons are gone. */
+  const [answered, setAnswered] = useState(0);
+  useEffect(() => {
+    if (answered) watchButton.current?.focus();
+  }, [answered]);
+  /** Only the latest read is shown: an older reply that arrives late never brings back a settled request. */
+  const reads = useRef({ sent: 0, shown: 0 });
   const call = useCallback(
     async (method: "GET" | "POST", path: string, payload?: unknown) => {
       const res = await fetch(`${baseUrl}${path}`, {
@@ -689,7 +696,10 @@ export function BrowserSessionCard({
   );
   const refresh = useCallback(async () => {
     try {
+      const read = ++reads.current.sent;
       const reply = await call("GET", PATH);
+      if (read < reads.current.shown) return;
+      reads.current.shown = read;
       if (reply.ok) setSessions(reply.sessions ?? []);
     } catch {
       // The full page reports a missing list. Here the card just stays as it was.
@@ -707,7 +717,7 @@ export function BrowserSessionCard({
   const approval = session?.approval ?? null;
   const shownError = approval && error?.approvalId === approval.id ? error.text : null;
   const answer = async (approve: boolean) => {
-    if (!session || !approval) return;
+    if (!session || !approval || pending) return;
     setPending(true);
     setError(null);
     try {
@@ -718,20 +728,21 @@ export function BrowserSessionCard({
       );
       if (!reply.ok) setError({ approvalId: approval.id, text: reply.error });
       await refresh();
+      if (reply.ok) setAnswered((n) => n + 1);
     } catch {
       setError({ approvalId: approval.id, text: "La réponse n’est pas partie. Réessayez." });
     } finally {
       setPending(false);
-      // The answered buttons are gone: the focus goes to « Regarder », not to the page.
-      if (!document.activeElement || document.activeElement === document.body)
-        watchButton.current?.focus();
     }
   };
   return (
     <>
       {/* Always mounted, so a new request is read out without moving the focus. */}
       <p className="ez-bss-sr" role="status">
-        {approval ? `Un Bot attend votre accord : ${approval.detail}` : ""}
+        {/* A new node per request: two requests with the same words are both read out. */}
+        {approval && (
+          <span key={approval.id}>Un Bot attend votre accord : {approval.detail}</span>
+        )}
       </p>
       {session && (
         <section
@@ -756,7 +767,7 @@ export function BrowserSessionCard({
               <button
                 type="button"
                 className="black"
-                disabled={pending}
+                aria-disabled={pending}
                 onClick={() => void answer(true)}
               >
                 Approuver
@@ -764,7 +775,7 @@ export function BrowserSessionCard({
               <button
                 type="button"
                 className="outline"
-                disabled={pending}
+                aria-disabled={pending}
                 onClick={() => void answer(false)}
               >
                 Refuser
