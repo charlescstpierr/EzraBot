@@ -22,22 +22,12 @@ test("preuves visuelles du client avec un espace synthétique vide", async ({
   await expect(
     page.getByRole("textbox", { name: "Message", exact: true }),
   ).toBeEnabled();
-  await expect(
-    page.getByRole("heading", { name: "Salut, moi c’est Mino." }),
-  ).toBeVisible();
-  const placement = await page.locator(".ez-chat-welcome").evaluate((node) => {
-    const mascot = node.querySelector(".mascot")?.getBoundingClientRect();
-    const area = node.getBoundingClientRect();
-    const scroll = node.closest(".ez-chat-scroll");
-    return {
-      offset: mascot
-        ? Math.abs(mascot.x + mascot.width / 2 - area.x - area.width / 2)
-        : 999,
-      scrollTop: scroll?.scrollTop,
-    };
-  });
-  expect(placement.offset).toBeLessThan(2);
-  expect(placement.scrollTop).toBe(0);
+  // Conversation vide : aucun texte dans le fil, la barre d’écriture reste en bas.
+  await expect(page.locator(".ez-chat-scroll")).toHaveText("");
+  const composer = await page
+    .locator(".ez-chat-composer")
+    .evaluate((node) => innerHeight - node.getBoundingClientRect().bottom);
+  expect(composer).toBeLessThan(40);
   await page.screenshot({
     path: info.outputPath("apres-chat-desktop.png"),
     fullPage: true,

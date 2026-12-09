@@ -1,10 +1,15 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
-import { Mic, Square } from "lucide-react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
+import { Mic, Plus, Square } from "lucide-react";
 import {
   ATTACHMENT_LIMITS,
   CommandSchema,
   LIMITS,
-  type BotView,
   type MessageView,
   type RichMediaType,
 } from "../../server/src/protocol";
@@ -35,6 +40,7 @@ import {
 } from "./pending";
 import type { FrozenSend, SendAttempt, SendBook } from "./send-book";
 import { PROVIDER, useDictation } from "./voice";
+import { useDismiss } from "./dismiss";
 import { ThreadBar } from "./threads";
 import { SkillDraftModal } from "./skill-draft-modal";
 import {
@@ -49,34 +55,7 @@ import {
   type Picked,
 } from "./files";
 import { readStaged, updateStaged, useStaged } from "./staged";
-import { buildStarterSuggestions } from "./starters";
-import { useDiagnostics } from "../governance";
 import "./style.css";
-
-function StarterButtons({
-  port,
-  bot,
-  pick,
-}: {
-  port: Port;
-  bot: BotView;
-  pick(prompt: string): void;
-}) {
-  const reads = useDiagnostics(port).data?.reads ?? null;
-  return (
-    <div className="ez-chat-suggestions">
-      {buildStarterSuggestions(bot, port.view, reads).map((starter) => (
-        <button key={starter.id} onClick={() => pick(starter.prompt)}>
-          <span className="ez-chat-starter">
-            <strong>{starter.title}</strong>
-            <small>{starter.hint}</small>
-          </span>
-          <span aria-hidden="true">↗</span>
-        </button>
-      ))}
-    </div>
-  );
-}
 
 /** A saved document version the person picked in the reader, to prepare a service action from it with the next message. */
 export type SourceChoice = {
@@ -280,6 +259,17 @@ function Thread({
   const [useServices, setUseServices] = useState(true);
   const [storageError, setStorageError] = useState(false);
   const [fan, setFan] = useState(false);
+  const [plus, setPlus] = useState(false);
+  const plusBox = useRef<HTMLDivElement>(null);
+  const plusButton = useRef<HTMLButtonElement>(null);
+  const fanBox = useRef<HTMLDivElement>(null);
+  /** Counts each « Inviter un personnage » choice: every one moves the focus to the first character, even when the list is already open. */
+  const [fanFocus, setFanFocus] = useState(0);
+  const closePlus = useCallback(() => setPlus(false), []);
+  useDismiss(plusBox, plus, closePlus);
+  useEffect(() => {
+    if (fanFocus) fanBox.current?.querySelector<HTMLElement>("button")?.focus();
+  }, [fanFocus]);
   const [hideQuery, setHideQuery] = useState(false);
   const [caret, setCaret] = useState(0);
   const textarea = useRef<HTMLTextAreaElement>(null);
@@ -816,32 +806,6 @@ function Thread({
           setAtBottom(follow.current);
         }}
       >
-        {!messages.length && (
-          <div className="ez-chat-welcome">
-            <small>VOS IDÉES ONT DE LA COMPAGNIE</small>
-            <button
-              className="ez-chat-hero hero-mascot"
-              aria-label="Personnaliser le personnage"
-              onClick={() => port.go({ page: "characters", botId })}
-            >
-              <Mascot shape={bot.shape} color={bot.color} size={148} animated />
-            </button>
-            <h1>Salut, moi c’est {bot.name}.</h1>
-            <p>
-              Une idée en tête ? Un projet à faire avancer ?<br />
-              On s’y met ensemble.
-            </p>
-            <StarterButtons
-              port={port}
-              bot={bot}
-              pick={(prompt) => {
-                text(prompt);
-                textarea.current?.focus();
-              }}
-            />
-            <small>Un petit compagnon. De grandes possibilités.</small>
-          </div>
-        )}
         {messages.map((m) => {
           const author = port.view.bots.find((b) => b.id === m.botId);
           return (
@@ -854,7 +818,12 @@ function Thread({
                 {m.role === "assistant" && author && (
                   <Mascot shape={author.shape} color={author.color} size={25} />
                 )}
-                <strong>
+                {/* Vos messages sont à droite : « Vous » reste lu par les lecteurs d’écran, sans s’afficher. */}
+                <strong
+                  className={
+                    m.role === "user" && !m.trigger ? "ez-chat-you" : undefined
+                  }
+                >
                   {m.role === "user"
                     ? m.trigger
                       ? TRIGGERS[m.trigger.kind]
@@ -1092,18 +1061,87 @@ function Thread({
             void send();
           }}
         >
-          <button
-            type="button"
-            aria-label="Inviter un personnage"
-            aria-expanded={fan}
-            onClick={() => setFan(!fan)}
-          >
-            @
-          </button>
+          <div className="ez-chat-plus" ref={plusBox}>
+            <button
+              ref={plusButton}
+              type="button"
+              aria-label="Ajouter"
+              aria-expanded={plus}
+              onClick={() => {
+                setFan(false);
+                setHideQuery(true);
+                setPlus(!plus);
+              }}
+            >
+              <Plus size={18} aria-hidden="true" />
+            </button>
+            <div
+              className="ez-chat-plus-menu"
+              hidden={!plus}
+              onChange={() => {
+                // Un fichier choisi ferme le menu ; le focus revient sur « + », pas en haut de la page.
+                setPlus(false);
+                plusButton.current?.focus();
+              }}
+            >
+              <label className="ez-chat-attachment">
+                Joindre des fichiers texte
+                <input
+                  aria-label="Joindre des fichiers texte"
+                  type="file"
+                  multiple
+                  accept="text/*,.txt,.md,.json,.csv,.html,.css,.js,.ts,.xml,.yaml,.yml"
+                  disabled={readingFiles}
+                  onChange={(e) => {
+                    void addFiles(picked(e.target.files ?? []));
+                    e.target.value = "";
+                  }}
+                />
+              </label>
+              <label className="ez-chat-attachment">
+                Joindre une image, un PDF ou un DOCX
+                <input
+                  aria-label="Joindre une image, un PDF ou un DOCX"
+                  type="file"
+                  multiple
+                  accept={RICH_ACCEPT}
+                  onChange={(e) => {
+                    void addRich(picked(e.target.files ?? []));
+                    e.target.value = "";
+                  }}
+                />
+              </label>
+              <label className="ez-chat-attachment">
+                Joindre un dossier
+                <input
+                  aria-label="Joindre un dossier"
+                  type="file"
+                  ref={(input) => input?.setAttribute("webkitdirectory", "")}
+                  onChange={(e) => {
+                    void addFolder(Array.from(e.target.files ?? []));
+                    e.target.value = "";
+                  }}
+                />
+              </label>
+              <button
+                type="button"
+                aria-label="Inviter un personnage"
+                aria-expanded={fan}
+                onClick={() => {
+                  setPlus(false);
+                  setFan(true);
+                  setFanFocus((n) => n + 1);
+                }}
+              >
+                Inviter un personnage
+              </button>
+            </div>
+          </div>
           <textarea
             ref={textarea}
+            rows={1}
             aria-label="Message"
-            placeholder={`Écrire à ${bot.name}…`}
+            placeholder={`Demander à ${bot.name}…`}
             maxLength={LIMITS.messageChars}
             value={content.text}
             onChange={(e) => {
@@ -1167,8 +1205,15 @@ function Thread({
         </form>
         {(fan || query) && (
           <div
+            ref={fanBox}
             className="ez-chat-fan bot-fan"
             aria-label="Personnages à inviter"
+            onKeyDown={(e) => {
+              if (e.key !== "Escape") return;
+              setFan(false);
+              setHideQuery(true);
+              textarea.current?.focus();
+            }}
           >
             <strong>Inviter dans ce fil</strong>
             {choices.map((b) => (
@@ -1216,48 +1261,6 @@ function Thread({
             </span>
           </label>
         )}
-        <label className="ez-chat-attachment">
-          Joindre des fichiers texte
-          <input
-            aria-label="Joindre des fichiers texte"
-            type="file"
-            multiple
-            accept="text/*,.txt,.md,.json,.csv,.html,.css,.js,.ts,.xml,.yaml,.yml"
-            disabled={readingFiles}
-            onChange={(e) => {
-              void addFiles(picked(e.target.files ?? []));
-              e.target.value = "";
-            }}
-          />
-        </label>
-        <label className="ez-chat-attachment">
-          Joindre une image, un PDF ou un DOCX
-          <input
-            aria-label="Joindre une image, un PDF ou un DOCX"
-            type="file"
-            multiple
-            accept={RICH_ACCEPT}
-            onChange={(e) => {
-              void addRich(picked(e.target.files ?? []));
-              e.target.value = "";
-            }}
-          />
-        </label>
-        <label className="ez-chat-attachment">
-          Joindre un dossier
-          <input
-            aria-label="Joindre un dossier"
-            type="file"
-            ref={(input) => input?.setAttribute("webkitdirectory", "")}
-            onChange={(e) => {
-              void addFolder(Array.from(e.target.files ?? []));
-              e.target.value = "";
-            }}
-          />
-        </label>
-        <small className="ez-chat-footnote">
-          Entrée pour envoyer · Maj + Entrée pour une nouvelle ligne
-        </small>
       </div>
     </section>
   );

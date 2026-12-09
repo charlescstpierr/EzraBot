@@ -14,14 +14,12 @@ test("React assets, original mascot and local navigation work", async ({
   ])
     expect((await request.get(asset)).ok()).toBeTruthy();
   await page.goto("/");
-  await expect(
-    page.getByRole("heading", { name: "Salut, moi c’est Mino." }),
-  ).toBeVisible();
-  await expect(page.locator(".hero-mascot canvas")).toBeVisible();
-  await page.getByRole("button", { name: "Mettre mes idées au clair" }).click();
-  await expect(
-    page.getByRole("textbox", { name: "Message", exact: true }),
-  ).toHaveValue("Peux-tu m’aider à structurer mes idées ?");
+  const message = page.getByRole("textbox", { name: "Message", exact: true });
+  // Une conversation vide n’affiche rien : seulement le personnage en haut et la barre d’écriture.
+  await expect(page.locator(".bot-title .mascot")).toBeVisible();
+  await expect(page.locator(".ez-chat-scroll")).toHaveText("");
+  await expect(message).toHaveAttribute("placeholder", "Demander à Mino…");
+  await message.fill("Peux-tu m’aider à structurer mes idées ?");
   await page.reload();
   await expect(
     page.getByRole("textbox", { name: "Message", exact: true }),
@@ -56,8 +54,15 @@ test("drafts stay separate and mobile fits the screen", async ({ page }) => {
       () => document.documentElement.scrollWidth <= innerWidth,
     ),
   ).toBeTruthy();
+  // The only animated mascot left is the preview of a new character: it moves, unless motion is reduced.
+  await page.getByRole("button", { name: "Ouvrir le menu" }).click();
+  await page.getByRole("button", { name: "Personnages", exact: true }).click();
+  await page
+    .getByRole("button", { name: "Nouveau personnage", exact: true })
+    .click();
+  await expect(page.locator(".mascot canvas")).toHaveCount(1);
   await page.emulateMedia({ reducedMotion: "reduce" });
-  await expect(page.locator(".hero-mascot canvas")).toHaveCount(0);
+  await expect(page.locator(".mascot canvas")).toHaveCount(0);
 });
 test("a failed or uncertain send preserves the text and retry identity", async ({
   page,
@@ -143,6 +148,7 @@ test("inviting a bot sends exact mention spans in the current thread", async ({
   const input = page.getByRole("textbox", { name: "Message", exact: true });
   await expect(input).toBeEnabled();
   await input.fill("Bonjour");
+  await page.getByRole("button", { name: "Ajouter" }).click();
   await page.getByRole("button", { name: "Inviter un personnage" }).click();
   await page
     .locator(".bot-fan")

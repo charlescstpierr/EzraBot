@@ -138,7 +138,6 @@ svg {
   width: 270px;
   flex: none;
   background: var(--ez-sidebar);
-  border-right: 1px solid var(--ez-sidebar-border);
   padding: 31px 18px 0;
   display: flex;
   flex-direction: column;
@@ -176,22 +175,6 @@ svg {
   border: 1px solid var(--ez-border);
   border-radius: 4px;
   padding: 4px;
-  margin-left: auto;
-  color: var(--ez-subtle-foreground);
-}
-.new-chat {
-  display: flex;
-  align-items: center;
-  gap: 11px;
-  border: 1px solid var(--ez-border);
-  border-radius: 9px;
-  padding: 13px 12px;
-  background: var(--ez-surface);
-  font-size: 13px;
-  font-weight: 550;
-  box-shadow: 0 2px 3px #00000003;
-}
-.new-chat > svg:last-child {
   margin-left: auto;
   color: var(--ez-subtle-foreground);
 }
@@ -307,52 +290,6 @@ svg {
   margin-top: auto;
   padding: 18px 0 14px;
 }
-.computer {
-  display: flex;
-  gap: 10px;
-  align-items: center;
-  width: 100%;
-  padding: 14px 8px;
-  border-top: 1px solid var(--ez-border);
-  border-bottom: 1px solid var(--ez-border);
-  text-align: left;
-}
-.computer-icon {
-  width: 34px;
-  height: 34px;
-  background: var(--ez-surface);
-  border: 1px solid var(--ez-border);
-  border-radius: 8px;
-  display: grid;
-  place-items: center;
-}
-.computer strong {
-  display: block;
-  font-size: 11px;
-  font-weight: 550;
-}
-.computer small {
-  font-size: 9px;
-  color: var(--ez-subtle-foreground);
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  margin-top: 6px;
-}
-.computer > svg:last-child {
-  margin-left: auto;
-  color: var(--ez-subtle-foreground);
-}
-.dot {
-  width: 5px;
-  height: 5px;
-  background: var(--ez-accent);
-  display: inline-block;
-  border-radius: 50%;
-}
-.dot.muted {
-  background: var(--ez-subtle-foreground);
-}
 .settings {
   display: flex;
   align-items: center;
@@ -361,9 +298,6 @@ svg {
   padding: 19px 12px 2px;
   font-size: 11px;
   color: var(--ez-subtle-foreground);
-}
-.settings span {
-  margin-left: auto;
 }
 .icon {
   width: 40px;
@@ -388,9 +322,9 @@ main > header {
   height: 82px;
   padding: 0 34px;
   display: flex;
+  gap: 12px;
   align-items: center;
   justify-content: space-between;
-  border-bottom: 1px solid var(--ez-border);
   flex: none;
 }
 .header-left,
@@ -399,6 +333,14 @@ main > header {
   align-items: center;
   gap: 16px;
 }
+/* Un nom long se coupe ; « ··· » garde toujours sa place. */
+.header-left {
+  flex: 1;
+  min-width: 0;
+}
+.header-right {
+  flex: none;
+}
 .header-left > strong {
   font-size: 15px;
 }
@@ -406,27 +348,13 @@ main > header {
   display: flex;
   align-items: center;
   gap: 8px;
+  min-width: 0;
 }
 .bot-title strong {
   font-size: 14px;
-}
-.bot-title > svg {
-  color: var(--ez-subtle-foreground);
-  margin-left: 2px;
-}
-.private {
-  font-size: 10px;
-  color: var(--ez-subtle-foreground);
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  margin-right: 5px;
-}
-.lock-dot {
-  width: 5px;
-  height: 5px;
-  border-radius: 50%;
-  background: var(--ez-subtle-foreground);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .header-right .icon {
   color: var(--ez-muted-foreground);
@@ -463,13 +391,6 @@ main > header {
 .tiny-spark {
   font-size: 15px;
   color: var(--ez-subtle-foreground);
-}
-.hero-mascot {
-  margin: 28px 0 15px;
-  transition: transform 0.2s;
-}
-.hero-mascot:hover {
-  transform: rotate(-5deg);
 }
 .mascot {
   display: inline-block;
@@ -635,28 +556,6 @@ main > header {
   font-size: 11px;
   box-shadow: 0 3px 10px #00000008;
   white-space: nowrap;
-}
-footer {
-  height: 44px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 10px;
-  color: var(--ez-subtle-foreground);
-  font-size: 8px;
-  flex: none;
-}
-.brand-tiny {
-  font-weight: 650;
-  color: var(--ez-subtle-foreground);
-  font-size: 10px;
-  letter-spacing: -0.3px;
-}
-.footer-dot {
-  position: absolute;
-  right: 35px;
-  font-size: 17px;
-  color: var(--ez-subtle-foreground);
 }
 .messages {
   max-width: 770px;
@@ -1005,14 +904,6 @@ pre {
   font-size: 10px;
   gap: 7px;
 }
-.fan-heading {
-  flex-basis: 100%;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  font-size: 12px;
-  padding-left: 9px;
-}
 .bot-fan small {
   font-size: 9px;
   color: var(--ez-subtle-foreground);
@@ -1232,9 +1123,6 @@ pre {
   .composer-area {
     width: calc(100% - 40px);
   }
-  .private {
-    display: none;
-  }
   .content-page {
     padding: 35px 25px;
   }
@@ -1287,8 +1175,12 @@ pre {
   .header-right {
     gap: 2px;
   }
-  .header-right .icon:last-child {
-    display: none;
+  .header-left .bot-title {
+    position: absolute;
+    left: 50%;
+    transform: translateX(-50%);
+    /* Laisse la place du bouton de menu et de « ··· » ; un nom long se coupe. */
+    max-width: calc(100% - 128px);
   }
   .welcome {
     padding: 28px 23px 25px;
@@ -1297,17 +1189,6 @@ pre {
   .eyebrow {
     font-size: 8px;
     letter-spacing: 1.3px;
-  }
-  .hero-mascot {
-    margin: 25px 0 10px;
-  }
-  .hero-mascot .mascot {
-    width: 125px !important;
-    height: 112px !important;
-  }
-  .hero-mascot canvas {
-    width: 125px !important;
-    height: 112px !important;
   }
   .welcome h1 {
     font-size: 29px;
@@ -1361,9 +1242,6 @@ pre {
     padding-bottom: 12px;
   }
   .composer-note > span:first-child {
-    display: none;
-  }
-  footer {
     display: none;
   }
   .messages {
@@ -1440,32 +1318,6 @@ pre {
 }
 .character-tabs .outline {
   gap: 7px;
-}
-.shell-fan {
-  position: absolute;
-  bottom: 90px;
-  left: 35px;
-  background: var(--ez-surface);
-  border: 1px solid var(--ez-border);
-  border-radius: 24px;
-  box-shadow: 0 10px 40px #2036101a;
-  padding: 16px;
-  max-width: calc(100% - 50px);
-  z-index: 15;
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-.shell-fan .fan-heading {
-  width: 100%;
-}
-.shell-fan > button {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 8px;
-  padding: 8px;
-  font-size: 11px;
 }
 .sidebar .thread {
   padding: 8px 10px;

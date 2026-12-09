@@ -11,10 +11,8 @@ import {
   Monitor,
   Settings,
   PanelLeft,
-  ChevronDown,
   X,
   Download,
-  MoreHorizontal,
   Sparkles,
   Users,
   CalendarClock,
@@ -127,7 +125,6 @@ function App() {
     [error, setError] = useState(""),
     [sidebar, setSidebar] = useState(false),
     [dialog, setDialog] = useState<"computer" | "settings" | null>(null),
-    [fan, setFan] = useState(false),
     [route, setRoute] = useState<Route>({ page: "chat", botId: "" });
   const [selectionPending, setSelectionPending] =
     useState<CommandOf<"bot.select"> | null>(null);
@@ -143,8 +140,7 @@ function App() {
     [],
   );
   const retiredSpaces = useRef(new Set<string>()),
-    currentSpace = useRef<string | null>(null),
-    press = useRef<ReturnType<typeof setTimeout> | null>(null);
+    currentSpace = useRef<string | null>(null);
   const applyApp = useCallback(
     (next: PcView) => {
       if (retiredSpaces.current.has(next.spaceId)) return;
@@ -310,7 +306,6 @@ function App() {
         ? { page: "chat", botId: view.activeBotId }
         : { page: "characters" },
     );
-    setFan(false);
     setDialog(null);
     setSelectionPending(null);
   }, [space, drafts]);
@@ -405,7 +400,6 @@ function App() {
     setRoute(next);
     setSidebar(false);
     setDialog(null);
-    setFan(false);
     if (next.page === "chat" && next.botId && next.botId !== view?.activeBotId)
       void select({ type: "bot.select", requestId: uid(), botId: next.botId });
   }
@@ -460,11 +454,6 @@ function App() {
           onClick={() => setSidebar(false)}
         >
           <X size={20} />
-        </button>
-        <button className="new-chat" onClick={openHome}>
-          <Plus size={18} />
-          Parler à Mino
-          <ArrowRight size={16} />
         </button>
         {port && <SearchBox port={port} />}
         <div className="sidebar-scroll">
@@ -535,26 +524,9 @@ function App() {
           </div>
         </div>
         <div className="sidebar-bottom">
-          <button className="computer" onClick={() => setDialog("computer")}>
-            <span className="computer-icon">
-              <Monitor size={20} />
-            </span>
-            <span>
-              <strong>Mon ordinateur</strong>
-              <small>
-                <i className={offline ? "dot muted" : "dot"} />
-                {offline
-                  ? "Connexion interrompue"
-                  : view
-                    ? "Service local connecté"
-                    : "Connexion…"}
-              </small>
-            </span>
-            <ChevronDown size={14} />
-          </button>
           <button className="settings" onClick={() => setDialog("settings")}>
             <Settings size={17} />
-            Préférences<span>↗</span>
+            Préférences
           </button>
         </div>
       </aside>
@@ -576,29 +548,14 @@ function App() {
               <PanelLeft size={20} />
             </button>
             {selectedBot && route.page === "chat" ? (
-              <button
-                className="bot-title"
-                onClick={() =>
-                  go({ page: "characters", botId: selectedBot.id })
-                }
-                onPointerDown={() => {
-                  press.current = setTimeout(() => setFan(true), 550);
-                }}
-                onPointerUp={() => {
-                  if (press.current) clearTimeout(press.current);
-                }}
-                onPointerLeave={() => {
-                  if (press.current) clearTimeout(press.current);
-                }}
-              >
+              <div className="bot-title" title={selectedBot.name}>
                 <Mascot
                   shape={selectedBot.shape}
                   color={selectedBot.color}
                   size={30}
                 />
                 <strong>{selectedBot.name}</strong>
-                <ChevronDown size={13} />
-              </button>
+              </div>
             ) : (
               <strong>
                 {route.page === "document"
@@ -610,24 +567,7 @@ function App() {
             )}
           </div>
           <div className="header-right">
-            <span className="private">
-              <span className="lock-dot" />
-              Espace personnel
-            </span>
-            <button
-              className="icon"
-              aria-label="Ordinateur et connexion téléphone"
-              onClick={() => setDialog("computer")}
-            >
-              <Monitor size={19} />
-            </button>
-            <button
-              className="icon"
-              aria-label="Options de la conversation"
-              onClick={() => setDialog("settings")}
-            >
-              <MoreHorizontal size={22} />
-            </button>
+            <div id="ez-header-slot" />
           </div>
         </header>
         {(error || offline) && (
@@ -823,34 +763,6 @@ function App() {
             )}
           </div>
         )}
-        {fan && (
-          <div className="shell-fan">
-            <div className="fan-heading">
-              Changer de compagnon
-              <button
-                className="icon"
-                onClick={() => setFan(false)}
-                aria-label="Fermer"
-              >
-                <X size={16} />
-              </button>
-            </div>
-            {view?.bots.map((bot) => (
-              <button
-                key={bot.id}
-                onClick={() => go({ page: "chat", botId: bot.id })}
-              >
-                <Mascot shape={bot.shape} color={bot.color} size={45} />
-                {bot.name}
-              </button>
-            ))}
-          </div>
-        )}
-        <footer>
-          <span className="brand-tiny">ezrabot</span>
-          <span>À vos côtés, sur votre ordinateur.</span>
-          <span className="footer-dot">✳</span>
-        </footer>
       </main>
       {dialog && (
         <div
@@ -951,6 +863,12 @@ function App() {
                   <ArrowRight size={16} />
                 </a>
                 {port && <ToolConnections port={port} />}
+                <button
+                  className="outline"
+                  onClick={() => setDialog("computer")}
+                >
+                  <Monitor size={17} aria-hidden="true" /> Ordinateur et connexion téléphone
+                </button>
                 <p className="notice">
                   Les animations suivent le mouvement réduit du système. Aucun
                   secret n’est stocké dans le client.

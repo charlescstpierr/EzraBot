@@ -141,7 +141,7 @@ test("À votre tour signale des missions indisponibles", async ({ page }) => {
   ).toBeVisible();
 });
 
-test("un modèle préremplit le personnage, enregistre ses consignes et propose ses exemples", async ({
+test("un modèle préremplit le personnage, enregistre ses consignes et ouvre un fil vide", async ({
   page,
 }) => {
   const sent = commands(page);
@@ -190,23 +190,11 @@ test("un modèle préremplit le personnage, enregistre ses consignes et propose 
   await page
     .getByRole("button", { name: "Ouvrir son fil", exact: true })
     .click();
-  await expect(
-    page.getByRole("heading", { name: `Salut, moi c’est ${name}.` }),
-  ).toBeVisible();
-  const example =
-    "Fais une synthèse sourcée des tendances actuelles du télétravail au Québec.";
-  await expect(
-    page.locator(".ez-chat-suggestions").getByRole("button"),
-  ).toHaveCount(4);
-  await page.getByRole("button", { name: example }).click();
+  await expect(page.locator(".bot-title")).toHaveText(name);
   const message = page.getByRole("textbox", { name: "Message", exact: true });
-  await expect(message).toHaveValue(example);
-  await expect(message).toBeFocused();
+  await expect(message).toHaveAttribute("placeholder", `Demander à ${name}…`);
+  await expect(page.locator(".ez-chat-scroll")).toHaveText("");
   expect(sent.some((command) => command.type === "message.say")).toBe(false);
-  await expect(
-    page.getByRole("heading", { name: `Salut, moi c’est ${name}.` }),
-  ).toBeVisible();
-  await message.fill("");
 
   await deleteCharacter(page, name);
 });

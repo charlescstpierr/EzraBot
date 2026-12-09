@@ -2,13 +2,25 @@ import { test, expect, type Page } from "@playwright/test";
 import { readFileSync } from "node:fs";
 import { docx, paragraph, pdf, png } from "../server/test/fixtures/documents";
 
+/** Les fils et leurs actions sont dans le menu « Options de la conversation » de l’en-tête. */
+async function menu(page: Page) {
+  const button = page.getByRole("button", {
+    name: "Options de la conversation",
+  });
+  if ((await button.getAttribute("aria-expanded")) !== "true")
+    await button.click();
+}
+
 const DOCX_TYPE =
   "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
 
 const threads = (page: Page) =>
-  page.getByRole("navigation", { name: "Fils de conversation" });
+  page.getByRole("navigation", {
+    name: "Fils de conversation",
+    includeHidden: true,
+  });
 const tab = (page: Page, name: string) =>
-  threads(page).getByRole("button", { name, exact: true });
+  threads(page).getByRole("button", { name, exact: true, includeHidden: true });
 /** The sidebar also previews each character's last message: text checks stay inside the conversation. */
 const said = (page: Page, text: string) =>
   page.locator(".ez-chat-scroll").getByText(text, { exact: true });
@@ -16,11 +28,13 @@ const input = (page: Page) =>
   page.getByRole("textbox", { name: "Message", exact: true });
 
 async function newThread(page: Page, title: string) {
+  await menu(page);
   await page.getByRole("button", { name: "+ Nouveau fil" }).click();
   await expect(tab(page, "Nouveau fil").last()).toHaveAttribute(
     "aria-pressed",
     "true",
   );
+  await menu(page);
   await page.getByRole("button", { name: "Renommer", exact: true }).click();
   await page.getByRole("textbox", { name: "Nom du fil" }).fill(title);
   await page.getByRole("button", { name: "Enregistrer", exact: true }).click();
@@ -53,6 +67,7 @@ test("chaque fil garde son historique et le fil principal reste ouvert", async (
     "aria-pressed",
     "true",
   );
+  await menu(page);
   await expect(
     page.getByRole("button", { name: "Archiver", exact: true }),
   ).toBeDisabled();
@@ -61,6 +76,7 @@ test("chaque fil garde son historique et le fil principal reste ouvert", async (
   const inThread = await send(page, second);
   expect(inThread.threadId).toMatch(/^th/);
 
+  await menu(page);
   await tab(page, "Fil principal").click();
   await expect(said(page, second)).toHaveCount(0);
   const inDefault = await send(page, first);
@@ -73,6 +89,7 @@ test("chaque fil garde son historique et le fil principal reste ouvert", async (
   );
   await expect(said(page, first)).toBeVisible();
   await expect(said(page, second)).toHaveCount(0);
+  await menu(page);
   await tab(page, title).click();
   await expect(said(page, second)).toBeVisible();
   await expect(said(page, first)).toHaveCount(0);
@@ -82,19 +99,24 @@ test("chaque fil garde son historique et le fil principal reste ouvert", async (
   await expect(tab(page, title)).toHaveAttribute("aria-pressed", "true");
   await expect(said(page, second)).toBeVisible();
 
+  await menu(page);
   await page.getByRole("button", { name: "Archiver", exact: true }).click();
   await expect(tab(page, title)).toHaveCount(0);
   await expect(tab(page, "Fil principal")).toHaveAttribute(
     "aria-pressed",
     "true",
   );
+  await menu(page);
   await page.getByRole("button", { name: /^Fils archivés/ }).click();
+  await menu(page);
   await tab(page, title).click();
   await expect(said(page, second)).toBeVisible();
   await expect(
     page.getByText("Ce fil est archivé. Désarchivez-le pour y écrire."),
   ).toBeVisible();
+  await menu(page);
   await page.getByRole("button", { name: "Désarchiver", exact: true }).click();
+  await menu(page);
   await expect(
     page.getByRole("button", { name: "Archiver", exact: true }),
   ).toBeEnabled();

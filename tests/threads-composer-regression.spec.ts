@@ -1,10 +1,22 @@
 import { test, expect, type Page } from "@playwright/test";
 import { pdf, png } from "../server/test/fixtures/documents";
 
+/** Les fils et leurs actions sont dans le menu « Options de la conversation » de l’en-tête. */
+async function menu(page: Page) {
+  const button = page.getByRole("button", {
+    name: "Options de la conversation",
+  });
+  if ((await button.getAttribute("aria-expanded")) !== "true")
+    await button.click();
+}
+
 const threads = (page: Page) =>
-  page.getByRole("navigation", { name: "Fils de conversation" });
+  page.getByRole("navigation", {
+    name: "Fils de conversation",
+    includeHidden: true,
+  });
 const tab = (page: Page, name: string) =>
-  threads(page).getByRole("button", { name, exact: true });
+  threads(page).getByRole("button", { name, exact: true, includeHidden: true });
 const said = (page: Page, text: string) =>
   page.locator(".ez-chat-scroll").getByText(text, { exact: true });
 const input = (page: Page) =>
@@ -17,11 +29,13 @@ const rich = (page: Page) =>
   page.getByLabel("Joindre une image, un PDF ou un DOCX", { exact: true });
 
 async function newThread(page: Page, title: string) {
+  await menu(page);
   await page.getByRole("button", { name: "+ Nouveau fil" }).click();
   await expect(tab(page, "Nouveau fil").last()).toHaveAttribute(
     "aria-pressed",
     "true",
   );
+  await menu(page);
   await page.getByRole("button", { name: "Renommer", exact: true }).click();
   await page.getByRole("textbox", { name: "Nom du fil" }).fill(title);
   await page.getByRole("button", { name: "Enregistrer", exact: true }).click();
@@ -69,6 +83,7 @@ test("Entrée dans un autre fil envoie son propre message, jamais l’envoi ince
   await input(page).press("Enter");
   await expect(page.getByText("Un envoi attend sa confirmation")).toBeVisible();
 
+  await menu(page);
   await tab(page, "Fil principal").click();
   const second = `Message du fil principal ${mark}`;
   await input(page).fill(second);
@@ -180,12 +195,14 @@ test("une réponse en direct d’un fil secondaire n’apparaît jamais dans le 
   ).toBe(false);
 
   release();
+  await menu(page);
   await tab(page, "Fil secondaire").click();
   await expect(
     page
       .locator(".ez-chat-assistant")
       .filter({ hasText: "Phrase 8 écrite pas à pas." }),
   ).toBeVisible({ timeout: 15_000 });
+  await menu(page);
   await tab(page, "Fil principal").click();
   await expect(page.locator(".ez-chat-assistant")).toHaveCount(0);
 });
@@ -200,6 +217,7 @@ test("chaque fil garde son propre brouillon et ses propres pièces jointes", asy
   await page.goto("/");
   await expect(input(page)).toBeEnabled();
   await newThread(page, title);
+  await menu(page);
   await tab(page, "Fil principal").click();
 
   await input(page).fill(main);
@@ -218,16 +236,19 @@ test("chaque fil garde son propre brouillon et ses propres pièces jointes", asy
   await uploaded(page, 1);
   await expect(remove(page, "notes.txt")).toBeVisible();
 
+  await menu(page);
   await tab(page, title).click();
   await expect(input(page)).toHaveValue("");
   await expect(page.getByRole("button", { name: /^Retirer / })).toHaveCount(0);
   await input(page).fill(other);
 
+  await menu(page);
   await tab(page, "Fil principal").click();
   await expect(input(page)).toHaveValue(main);
   await expect(remove(page, "principal.png")).toBeVisible();
   await expect(remove(page, "notes.txt")).toBeVisible();
 
+  await menu(page);
   await tab(page, title).click();
   await expect(input(page)).toHaveValue(other);
   const command = await send(page, other);
@@ -235,6 +256,7 @@ test("chaque fil garde son propre brouillon et ses propres pièces jointes", asy
   expect(command).not.toHaveProperty("files");
   expect(command.attachments).toEqual([]);
 
+  await menu(page);
   await tab(page, "Fil principal").click();
   await expect(input(page)).toHaveValue(main);
   await expect(remove(page, "principal.png")).toBeVisible();
@@ -410,7 +432,9 @@ test("un fichier texte lu après un aller-retour entre fils rejoint le brouillon
       buffer: Buffer.from("contenu différé"),
     });
 
+  await menu(page);
   await tab(page, "Fil principal").click();
+  await menu(page);
   await tab(page, title).click();
   await expect(input(page)).toHaveValue(older);
   await input(page).fill(newer);
@@ -420,7 +444,9 @@ test("un fichier texte lu après un aller-retour entre fils rejoint le brouillon
 
   await expect(remove(page, "differe.txt")).toBeVisible();
   await expect(input(page)).toHaveValue(newer);
+  await menu(page);
   await tab(page, "Fil principal").click();
+  await menu(page);
   await tab(page, title).click();
   await expect(input(page)).toHaveValue(newer);
   await expect(remove(page, "differe.txt")).toBeVisible();
@@ -454,7 +480,9 @@ test("un envoi accepté après un aller-retour entre fils ne laisse pas « Un en
   await input(page).press("Enter");
   await expect.poll(() => seen).toBe(1);
 
+  await menu(page);
   await tab(page, "Fil principal").click();
+  await menu(page);
   await tab(page, title).click();
   const waiting = page.getByText("Un envoi attend sa confirmation");
   await expect(waiting).toBeVisible();
@@ -504,7 +532,9 @@ test("un refus d’un fichier lu après un aller-retour entre fils s’affiche d
       buffer: Buffer.from("contenu différé"),
     });
 
+  await menu(page);
   await tab(page, "Fil principal").click();
+  await menu(page);
   await tab(page, title).click();
   await input(page).fill(newer);
   await rich(page).setInputFiles(
