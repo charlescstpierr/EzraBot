@@ -14,14 +14,12 @@ test("React assets, original mascot and local navigation work", async ({
   ])
     expect((await request.get(asset)).ok()).toBeTruthy();
   await page.goto("/");
-  await expect(
-    page.getByRole("heading", { name: "Salut, moi c’est Mino." }),
-  ).toBeVisible();
-  await expect(page.locator(".hero-mascot canvas")).toBeVisible();
-  await page.getByRole("button", { name: "Mettre mes idées au clair" }).click();
-  await expect(
-    page.getByRole("textbox", { name: "Message", exact: true }),
-  ).toHaveValue("Peux-tu m’aider à structurer mes idées ?");
+  const message = page.getByRole("textbox", { name: "Message", exact: true });
+  // Une conversation vide n’affiche rien : seulement le personnage en haut et la barre d’écriture.
+  await expect(page.locator(".bot-title .mascot")).toBeVisible();
+  await expect(page.locator(".ez-chat-scroll")).toHaveText("");
+  await expect(message).toHaveAttribute("placeholder", "Demander à Mino…");
+  await message.fill("Peux-tu m’aider à structurer mes idées ?");
   await page.reload();
   await expect(
     page.getByRole("textbox", { name: "Message", exact: true }),
@@ -143,6 +141,7 @@ test("inviting a bot sends exact mention spans in the current thread", async ({
   const input = page.getByRole("textbox", { name: "Message", exact: true });
   await expect(input).toBeEnabled();
   await input.fill("Bonjour");
+  await page.getByRole("button", { name: "Ajouter" }).click();
   await page.getByRole("button", { name: "Inviter un personnage" }).click();
   await page
     .locator(".bot-fan")

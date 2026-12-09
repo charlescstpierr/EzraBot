@@ -1,4 +1,6 @@
-import { useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { MoreHorizontal } from "lucide-react";
 import {
   THREAD_LIMITS,
   type BotView,
@@ -6,6 +8,7 @@ import {
   type ThreadView,
 } from "../../server/src/protocol";
 import { uid } from "../api";
+import { useDismiss } from "./dismiss";
 import type { Port } from "../port";
 
 type Props = {
@@ -25,6 +28,12 @@ export function ThreadBar({ port, bot, selected, select, fail, teach }: Props) {
     selected.archivedAt !== null,
   );
   const [title, setTitle] = useState<string | null>(null);
+  const [open, setOpen] = useState(false);
+  const box = useRef<HTMLDivElement>(null);
+  const close = useCallback(() => setOpen(false), []);
+  useDismiss(box, open, close);
+  const [slot, setSlot] = useState<HTMLElement | null>(null);
+  useEffect(() => setSlot(document.getElementById("ez-header-slot")), []);
   const active = bot.threads.filter((t) => t.archivedAt === null);
   const archived = bot.threads.filter((t) => t.archivedAt !== null);
 
@@ -50,7 +59,10 @@ export function ThreadBar({ port, bot, selected, select, fail, teach }: Props) {
       requestId: uid(),
       botId: bot.id,
     });
-    if (id) select(id);
+    if (id) {
+      setOpen(false);
+      select(id);
+    }
   }
   async function rename() {
     const next = title?.trim();
@@ -74,6 +86,7 @@ export function ThreadBar({ port, bot, selected, select, fail, teach }: Props) {
     });
     if (!id) return;
     if (archived) {
+      setOpen(false);
       select(bot.id);
       setShowArchived(false);
     }
@@ -86,6 +99,7 @@ export function ThreadBar({ port, bot, selected, select, fail, teach }: Props) {
       aria-pressed={thread.id === selected.id}
       onClick={() => {
         setTitle(null);
+        setOpen(false);
         select(thread.id);
       }}
     >
@@ -93,8 +107,8 @@ export function ThreadBar({ port, bot, selected, select, fail, teach }: Props) {
     </button>
   );
 
-  return (
-    <div className="ez-threads">
+  const menu = (
+    <div className="ez-threads" hidden={!open}>
       <nav aria-label="Fils de conversation">
         {active.map(tab)}
         {showArchived && archived.map(tab)}
@@ -148,7 +162,10 @@ export function ThreadBar({ port, bot, selected, select, fail, teach }: Props) {
               type="button"
               className="ez-thread-link"
               disabled={busy}
-              onClick={teach}
+              onClick={() => {
+                setOpen(false);
+                teach();
+              }}
             >
               Enseigner une compétence
             </button>
@@ -188,4 +205,19 @@ export function ThreadBar({ port, bot, selected, select, fail, teach }: Props) {
       )}
     </div>
   );
+  const trigger = (
+    <div className="ez-threads-menu" ref={box}>
+      <button
+        type="button"
+        className="icon"
+        aria-label="Options de la conversation"
+        aria-expanded={open}
+        onClick={() => setOpen(!open)}
+      >
+        <MoreHorizontal size={22} />
+      </button>
+      {menu}
+    </div>
+  );
+  return slot ? createPortal(trigger, slot) : trigger;
 }

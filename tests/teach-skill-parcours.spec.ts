@@ -3,7 +3,16 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
+
+/** Les fils et leurs actions sont dans le menu « Options de la conversation » de l’en-tête. */
+async function menu(page: Page) {
+  const button = page.getByRole("button", {
+    name: "Options de la conversation",
+  });
+  if ((await button.getAttribute("aria-expanded")) !== "true")
+    await button.click();
+}
 
 // The real compiled store, skills registry and HTTP server with a synthetic data folder and one seeded request.
 // No engine runs: the thread is captured, saved as a draft, then approved on the PC.
@@ -79,6 +88,7 @@ test("un fil se capture en brouillon inactif, se relit dans Gouvernance, puis de
   ).toBeVisible();
   await page.screenshot({ path: `${EVIDENCE}/1-fil.png` });
 
+  await menu(page);
   await page.getByRole("button", { name: "Enseigner une compétence" }).click();
   const dialog = page.getByRole("dialog", { name: "Enseigner une compétence" });
   const text = dialog.getByLabel("Contenu de SKILL.md");

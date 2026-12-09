@@ -549,3 +549,155 @@
     padding: 6px 12px;
   }
 }
+
+/* Prototype : barre d'écriture façon messagerie. */
+.ez-chat-composer {
+  position: relative;
+  align-items: center;
+  border-radius: 999px;
+  padding: 6px 8px;
+}
+.ez-chat-composer button {
+  border-radius: 999px;
+}
+.ez-chat-plus {
+  position: relative;
+}
+.ez-chat-plus-menu {
+  position: absolute;
+  bottom: calc(100% + 12px);
+  left: 0;
+  z-index: 5;
+  display: grid;
+  gap: 2px;
+  min-width: 260px;
+  padding: 6px;
+  border: 1px solid var(--ez-border);
+  border-radius: 14px;
+  background: var(--ez-surface);
+  box-shadow: 0 8px 30px #0000001f;
+}
+.ez-chat-plus-menu[hidden] {
+  display: none;
+}
+.ez-chat-plus-menu .ez-chat-attachment,
+.ez-chat-plus-menu > button {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 10px;
+  font-size: 14px;
+  color: var(--ez-foreground);
+  background: none;
+  text-align: left;
+  cursor: pointer;
+  justify-content: flex-start;
+  min-height: 0;
+}
+.ez-chat-plus-menu .ez-chat-attachment:hover,
+.ez-chat-plus-menu > button:hover {
+  background: var(--ez-surface-hover);
+}
+.ez-chat-plus-menu .ez-chat-attachment input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+}
+.ez-chat-composer button[type="submit"] {
+  padding: 0;
+  width: 38px;
+}
+.ez-chat-plus-menu .ez-chat-attachment,
+.ez-chat-plus-menu > button {
+  border: 0;
+}
+/* Bulles façon messagerie : vos messages à droite, le personnage à gauche. */
+.ez-chat-message {
+  max-width: 82%;
+  padding: 12px 16px;
+  border-radius: 20px;
+}
+.ez-chat-user {
+  margin-left: auto;
+  background: var(--ez-primary);
+  color: var(--ez-primary-foreground);
+}
+.ez-chat-you {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.ez-chat-user .ez-chat-author time {
+  color: inherit;
+  opacity: 0.7;
+}
+.ez-chat-assistant {
+  background: var(--ez-surface-hover);
+}
+
+/* Prototype : en-tête léger. Les fils et leurs actions passent dans « ··· ». */
+#ez-header-slot {
+  display: contents;
+}
+.ez-threads-menu {
+  position: relative;
+}
+.ez-threads-menu > .ez-threads {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 8px);
+  z-index: 20;
+  width: min(300px, calc(100vw - 24px));
+  flex-direction: column;
+  align-items: stretch;
+  flex-wrap: nowrap;
+  gap: 6px;
+  padding: 8px;
+  border: 1px solid var(--ez-border);
+  border-radius: 14px;
+  background: var(--ez-surface);
+  box-shadow: 0 8px 30px #0000001f;
+  font-size: 14px;
+}
+.ez-threads-menu > .ez-threads[hidden] {
+  display: none;
+}
+.ez-threads-menu .ez-threads nav {
+  flex-direction: column;
+  align-items: stretch;
+  overflow: visible;
+}
+.ez-threads-menu .ez-thread-tab,
+.ez-threads-menu .ez-thread-new {
+  max-width: none;
+  text-align: left;
+  border-radius: 10px;
+  padding: 9px 12px;
+}
+.ez-threads-menu .ez-thread-new {
+  border-style: dashed;
+}
+.ez-threads-menu .ez-thread-actions {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0;
+  margin-top: 4px;
+  padding-top: 6px;
+}
+.ez-threads-menu .ez-thread-actions .ez-thread-link {
+  text-align: left;
+  padding: 9px 12px;
+  text-decoration: none;
+  border-radius: 10px;
+  font-size: 14px;
+}
+.ez-threads-menu .ez-thread-link:hover,
+.ez-threads-menu .ez-thread-tab:hover {
+  background: var(--ez-surface-hover);
+}
+.ez-threads-menu .ez-thread-actions input {
+  width: auto;
+}

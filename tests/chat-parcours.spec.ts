@@ -1,10 +1,19 @@
-import { test, expect } from "@playwright/test";
+import { test, expect, type Page } from "@playwright/test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { LIMITS } from "../server/src/protocol";
 import { png } from "../server/test/fixtures/documents";
 import { FOLDER_LIMITS, pickFolder } from "../src/chat/files";
+
+/** Les fils et leurs actions sont dans le menu « Options de la conversation » de l’en-tête. */
+async function menu(page: Page) {
+  const button = page.getByRole("button", {
+    name: "Options de la conversation",
+  });
+  if ((await button.getAttribute("aria-expanded")) !== "true")
+    await button.click();
+}
 
 test("le texte saisi pendant un envoi accepté reste un brouillon", async ({
   page,
@@ -290,11 +299,19 @@ test("supprimer un personnage efface le brouillon de son second fil, le fil choi
   await page
     .getByRole("button", { name: "Ouvrir son fil", exact: true })
     .click();
+  await menu(page);
   await page.getByRole("button", { name: "+ Nouveau fil" }).click();
   await expect(
     page
-      .getByRole("navigation", { name: "Fils de conversation" })
-      .getByRole("button", { name: "Nouveau fil", exact: true }),
+      .getByRole("navigation", {
+        name: "Fils de conversation",
+        includeHidden: true,
+      })
+      .getByRole("button", {
+        name: "Nouveau fil",
+        exact: true,
+        includeHidden: true,
+      }),
   ).toHaveAttribute("aria-pressed", "true");
   await page.getByRole("textbox", { name: "Message", exact: true }).fill(draft);
   await page
