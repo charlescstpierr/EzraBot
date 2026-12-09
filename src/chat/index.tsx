@@ -1060,6 +1060,7 @@ function Thread({
           locked={pending !== null}
           remove={removeStaged}
         />
+        {aside}
         <div
           className={
             dictation.listening
@@ -1075,7 +1076,6 @@ function Thread({
             </p>
           )}
         </div>
-        {aside}
         <form
           ref={composer}
           className="ez-chat-composer"

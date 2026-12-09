@@ -760,7 +760,12 @@ export function BrowserSessionCard({
             <strong>
               {approval ? "Un Bot attend votre accord" : "Le navigateur des Bots est ouvert"}
             </strong>
-            {approval && <p className="ez-bss-card-detail">{approval.detail}</p>}
+            {approval && (
+              // A long request scrolls inside the card, so the conversation stays readable on a small screen.
+              <p className="ez-bss-card-detail" tabIndex={0}>
+                {approval.detail}
+              </p>
+            )}
             <span className="ez-bss-card-url">{session.url}</span>
             {shownError && (
               <p className="ez-bss-card-error" role="alert">

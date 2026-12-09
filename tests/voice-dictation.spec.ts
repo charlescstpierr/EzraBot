@@ -246,6 +246,16 @@ test("le micro s’ouvre seulement au clic, la dictée est relue avant l’envoi
 
   await dictate(page).click();
   await expect(stopDictation(page)).toBeVisible();
+  // While it listens, the microphone button turns red.
+  const danger = await page.evaluate(() => {
+    const probe = document.createElement("i");
+    probe.style.color = "var(--ez-danger)";
+    document.body.append(probe);
+    const color = getComputedStyle(probe).color;
+    probe.remove();
+    return color;
+  });
+  await expect(stopDictation(page)).toHaveCSS("background-color", danger);
   await expect(page.locator(".ez-chat-dictation")).toContainText("Micro actif");
   expect(await voiceOf(page)).toMatchObject({ starts: 1, lang: "fr-FR" });
   await hear(page, "réponse lente pour", false);
