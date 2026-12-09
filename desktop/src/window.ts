@@ -20,7 +20,8 @@ export function createMainWindow(options: WindowOptions): BrowserWindow {
   const window = new BrowserWindow({
     width: 1280,
     height: 860,
-    minWidth: 720,
+    // Narrower than 700 px, the page switches to its phone layout with the tabs at the foot.
+    minWidth: 360,
     minHeight: 520,
     title: 'EzraBot',
     icon: options.icon,
