@@ -2,6 +2,7 @@ import {
   Fragment,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   type FormEvent,
@@ -723,9 +724,16 @@ export function BrowserSessionCard({
     const active = document.activeElement;
     if (!active || active === document.body) watchButton.current?.focus();
   }, [approvalId]);
-  useEffect(() => {
+  useLayoutEffect(() => {
     // A new request is read from its first word, whatever the last one was scrolled to.
-    if (detailBox.current) detailBox.current.scrollTop = 0;
+    // A scroll still running from a key press goes on after scrollTop = 0.
+    // Removing the scroll area for one layout stops it.
+    const box = detailBox.current;
+    if (!box) return;
+    box.style.overflowY = "clip";
+    void box.offsetHeight;
+    box.style.overflowY = "";
+    box.scrollTop = 0;
   }, [approvalId]);
   const answer = async (approve: boolean) => {
     if (!session || !approval || pending) return;

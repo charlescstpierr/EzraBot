@@ -154,6 +154,26 @@ test("une nouvelle demande s’affiche depuis son début, même si la précéden
   await expect.poll(() => shown.evaluate((el) => el.scrollTop)).toBe(0);
 });
 
+test("une nouvelle demande arrivée pendant un défilement au clavier s’affiche depuis son début", async ({
+  page,
+}) => {
+  await page.clock.install();
+  await page.setViewportSize({ width: 320, height: 480 });
+  const session = qaSession(`Taper « ${"mot ".repeat(198)}»`);
+  await serveList(page, session);
+  await page.goto("/");
+  const shown = page.locator(".ez-bss-card-detail");
+  await shown.focus();
+  session.approval = { ...session.approval!, id: "ap_2", detail: `Cliquer sur « ${"Payer ".repeat(130)}»` };
+  // B arrives while the PageDown scroll on A still runs.
+  await page.keyboard.press("PageDown");
+  await page.clock.runFor(5_000);
+  await expect(shown).toContainText("Cliquer sur « Payer");
+  await page.waitForTimeout(800);
+  expect(await shown.evaluate((el) => el.scrollTop)).toBe(0);
+  await expect(shown).toBeFocused();
+});
+
 test("une réponse qui ne part pas affiche l’erreur, puis l’efface quand la demande est réglée ailleurs", async ({
   page,
 }) => {
