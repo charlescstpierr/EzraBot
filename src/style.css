@@ -481,7 +481,7 @@ main > header {
 }
 .composer {
   border: 1px solid var(--ez-border);
-  box-shadow: 0 3px 18px #2a381207;
+  box-shadow: 0 3px 18px #18181b07;
   border-radius: 20px;
   display: flex;
   align-items: center;
@@ -889,7 +889,7 @@ pre {
   width: 330px;
   background: var(--ez-surface);
   border: 1px solid var(--ez-border);
-  box-shadow: 0 8px 40px #1d34181a;
+  box-shadow: 0 8px 40px #18181b1a;
   border-radius: 22px;
   padding: 15px;
   display: flex;
@@ -927,7 +927,7 @@ pre {
   overflow: auto;
   background: var(--ez-surface);
   border: 1px solid var(--ez-border);
-  box-shadow: 0 15px 100px #15250c22;
+  box-shadow: 0 15px 100px #18181b22;
   border-radius: 23px;
   padding: 36px;
   position: relative;
