@@ -129,9 +129,29 @@ test("sur un petit écran, une demande très longue défile dans la carte et lai
     focusable: el.tabIndex === 0,
   }));
   expect(box).toEqual({ scrolls: true, focusable: true });
+  await shown.focus();
+  await page.keyboard.press("PageDown");
+  await expect.poll(() => shown.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
   const history = await page.locator(".ez-chat-scroll").evaluate((el) => el.clientHeight);
   expect(history).toBeGreaterThanOrEqual(100);
   await expect(page.locator(".ez-bss-card").getByRole("button", { name: "Approuver" })).toBeInViewport();
+});
+
+test("une nouvelle demande s’affiche depuis son début, même si la précédente était défilée", async ({
+  page,
+}) => {
+  await page.clock.install();
+  await page.setViewportSize({ width: 320, height: 480 });
+  const session = qaSession(`Taper « ${"mot ".repeat(200)}»`);
+  await serveList(page, session);
+  await page.goto("/");
+  const shown = page.locator(".ez-bss-card-detail");
+  await shown.evaluate((el) => (el.scrollTop = el.scrollHeight));
+  expect(await shown.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
+  session.approval = { ...session.approval!, id: "ap_2", detail: `Cliquer sur « ${"Payer ".repeat(150)}»` };
+  await page.clock.runFor(5_000);
+  await expect(shown).toContainText("Cliquer sur « Payer");
+  await expect.poll(() => shown.evaluate((el) => el.scrollTop)).toBe(0);
 });
 
 test("une réponse qui ne part pas affiche l’erreur, puis l’efface quand la demande est réglée ailleurs", async ({

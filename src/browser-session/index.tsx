@@ -672,6 +672,7 @@ export function BrowserSessionCard({
   /** A server without a browser answers 503: the card stops asking. */
   const [unavailable, setUnavailable] = useState(false);
   const watchButton = useRef<HTMLButtonElement>(null);
+  const detailBox = useRef<HTMLParagraphElement>(null);
   /** True from a press on « Approuver » or « Refuser » until that request leaves the card. */
   const answering = useRef(false);
   /** Only the latest read is shown: an older reply that arrives late never brings back a settled request. */
@@ -722,6 +723,10 @@ export function BrowserSessionCard({
     const active = document.activeElement;
     if (!active || active === document.body) watchButton.current?.focus();
   }, [approvalId]);
+  useEffect(() => {
+    // A new request is read from its first word, whatever the last one was scrolled to.
+    if (detailBox.current) detailBox.current.scrollTop = 0;
+  }, [approvalId]);
   const answer = async (approve: boolean) => {
     if (!session || !approval || pending) return;
     answering.current = true;
@@ -762,7 +767,13 @@ export function BrowserSessionCard({
             </strong>
             {approval && (
               // A long request scrolls inside the card, so the conversation stays readable on a small screen.
-              <p className="ez-bss-card-detail" tabIndex={0}>
+              <p
+                ref={detailBox}
+                className="ez-bss-card-detail"
+                role="region"
+                aria-label="Détail de la demande"
+                tabIndex={0}
+              >
                 {approval.detail}
               </p>
             )}

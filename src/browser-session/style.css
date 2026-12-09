@@ -272,11 +272,16 @@
 .ez-bss-card-text p {
   margin: 0;
 }
-/* The person reads the whole request before answering: it wraps, never cut. */
+/* The person reads the whole request before answering: it wraps, and a long one scrolls in a bounded box. */
 .ez-bss-card-detail {
   max-height: min(9em, 14dvh);
   overflow-y: auto;
   overflow-wrap: anywhere;
+}
+.ez-bss-card-detail:focus-visible {
+  outline: 2px solid var(--ez-ring);
+  outline-offset: 2px;
+  border-radius: 6px;
 }
 .ez-bss-card-url {
   overflow: hidden;
