@@ -1,65 +1,65 @@
 /* Fallbacks for the --ez-* tokens before the theme script runs. src/theme/scheme.ts is the source, and tests/theme-contrast-model.spec.ts fails when they drift. */
 :root {
   --ez-background: #ffffff;
-  --ez-foreground: #20211f;
+  --ez-foreground: #18181b;
   --ez-surface: #ffffff;
-  --ez-surface-subtle: #fafcf7;
-  --ez-surface-hover: #f0f2ec;
-  --ez-surface-active: #edf1e7;
-  --ez-sidebar: #fafbf8;
-  --ez-sidebar-border: #eaece6;
-  --ez-border: #dfe4d7;
-  --ez-border-strong: #8a967d;
-  --ez-muted-foreground: #5f6857;
-  --ez-subtle-foreground: #666f5e;
-  --ez-primary: #232520;
+  --ez-surface-subtle: #fafafa;
+  --ez-surface-hover: #f4f4f5;
+  --ez-surface-active: #ececee;
+  --ez-sidebar: #fafafa;
+  --ez-sidebar-border: #ececee;
+  --ez-border: #e4e4e7;
+  --ez-border-strong: #8e8e93;
+  --ez-muted-foreground: #5c5c63;
+  --ez-subtle-foreground: #68686f;
+  --ez-primary: #18181b;
   --ez-primary-foreground: #ffffff;
-  --ez-accent: #5a932a;
-  --ez-accent-surface: #edf7e5;
-  --ez-accent-foreground: #3f5f28;
-  --ez-ring: #5a932a;
+  --ez-accent: #5e6ad2;
+  --ez-accent-surface: #ececee;
+  --ez-accent-foreground: #3d46a8;
+  --ez-ring: #5e6ad2;
   --ez-danger: #b3261e;
-  --ez-danger-surface: #fbf1ed;
+  --ez-danger-surface: #fdf1ef;
   --ez-danger-foreground: #8a2525;
   --ez-warning: #b26a1f;
-  --ez-warning-surface: #fff3e5;
+  --ez-warning-surface: #fff4e8;
   --ez-warning-foreground: #7a4a1c;
-  --ez-success: #4f8a2a;
-  --ez-success-surface: #edf7e5;
-  --ez-success-foreground: #335444;
-  --ez-code-bg: #f6f6f6;
+  --ez-success: #2f7a3a;
+  --ez-success-surface: #eef7ef;
+  --ez-success-foreground: #245c2d;
+  --ez-code-bg: #f4f4f5;
   --ez-scrim: #00000055;
 }
 :root[data-theme="dark"] {
-  --ez-background: #121412;
-  --ez-foreground: #eef1ec;
-  --ez-surface: #1c201c;
-  --ez-surface-subtle: #171a17;
-  --ez-surface-hover: #252a24;
-  --ez-surface-active: #2a3324;
-  --ez-sidebar: #171a17;
-  --ez-sidebar-border: #262b25;
-  --ez-border: #30362e;
-  --ez-border-strong: #6b7765;
-  --ez-muted-foreground: #a3ad9e;
-  --ez-subtle-foreground: #939f8d;
-  --ez-primary: #e6ebe1;
-  --ez-primary-foreground: #161915;
-  --ez-accent: #8ad14b;
-  --ez-accent-surface: #1f2b17;
-  --ez-accent-foreground: #b5e28e;
-  --ez-ring: #8ad14b;
+  --ez-background: #0b0b0c;
+  --ez-foreground: #f4f4f5;
+  --ez-surface: #141415;
+  --ez-surface-subtle: #101011;
+  --ez-surface-hover: #1c1c1e;
+  --ez-surface-active: #26262a;
+  --ez-sidebar: #101011;
+  --ez-sidebar-border: #1f1f22;
+  --ez-border: #2a2a2e;
+  --ez-border-strong: #727279;
+  --ez-muted-foreground: #a1a1aa;
+  --ez-subtle-foreground: #93939b;
+  --ez-primary: #f4f4f5;
+  --ez-primary-foreground: #18181b;
+  --ez-accent: #8b93f0;
+  --ez-accent-surface: #26262a;
+  --ez-accent-foreground: #b8bdf8;
+  --ez-ring: #8b93f0;
   --ez-danger: #f28b7d;
-  --ez-danger-surface: #33201c;
+  --ez-danger-surface: #2e1b19;
   --ez-danger-foreground: #f7b9ae;
   --ez-warning: #e3a45a;
-  --ez-warning-surface: #2f2416;
+  --ez-warning-surface: #2b2116;
   --ez-warning-foreground: #f1c891;
-  --ez-success: #86c95a;
-  --ez-success-surface: #1c2a18;
-  --ez-success-foreground: #b2dd93;
-  --ez-code-bg: #1e221e;
-  --ez-scrim: #000000a0;
+  --ez-success: #7cc58a;
+  --ez-success-surface: #16241a;
+  --ez-success-foreground: #a9dcb3;
+  --ez-code-bg: #18181a;
+  --ez-scrim: #000000b0;
 }
 :root {
   font-family:
@@ -155,7 +155,7 @@ svg {
 .brand-icon {
   width: 31px;
   height: 31px;
-  background: #232520;
+  background: #18181b;
   border-radius: 10px;
   color: white;
   font-size: 26px;
@@ -166,7 +166,8 @@ svg {
   padding-right: 6px;
 }
 .brand-icon span {
-  color: #a5df73;
+  /* The dark-mode indigo accent: the logo square stays black in both themes. */
+  color: #8b93f0;
 }
 .local-label {
   font-size: 8px;
@@ -481,7 +482,7 @@ main > header {
 }
 .composer {
   border: 1px solid var(--ez-border);
-  box-shadow: 0 3px 18px #2a381207;
+  box-shadow: 0 3px 18px #18181b07;
   border-radius: 20px;
   display: flex;
   align-items: center;
@@ -889,7 +890,7 @@ pre {
   width: 330px;
   background: var(--ez-surface);
   border: 1px solid var(--ez-border);
-  box-shadow: 0 8px 40px #1d34181a;
+  box-shadow: 0 8px 40px #18181b1a;
   border-radius: 22px;
   padding: 15px;
   display: flex;
@@ -927,7 +928,7 @@ pre {
   overflow: auto;
   background: var(--ez-surface);
   border: 1px solid var(--ez-border);
-  box-shadow: 0 15px 100px #15250c22;
+  box-shadow: 0 15px 100px #18181b22;
   border-radius: 23px;
   padding: 36px;
   position: relative;
