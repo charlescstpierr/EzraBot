@@ -44,7 +44,7 @@ type Recorded = {
   events: (ReplyPartial & { at: number })[];
 };
 
-test("deux personnages écrivent en même temps, la bulle grandit avant la fin du tour, et la réponse reste après rechargement", async ({
+test("deux Bots écrivent en même temps, la bulle grandit avant la fin du tour, et la réponse reste après rechargement", async ({
   page,
   request,
 }) => {

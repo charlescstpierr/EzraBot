@@ -210,8 +210,8 @@ export function createBrowserSessionRegistry(options: BrowserSessionRegistryOpti
 
   /** The agent never acts while a controller asks for or holds the session. */
   const agentBlocked = (session: Session) => session.mode === 'pausing_agent'
-    ? fail('takeover_pending', 'Une personne prend la main : l’agent attend.')
-    : session.mode === 'control' ? fail('human_control', 'Une personne a la main : l’agent attend qu’elle la rende.') : null;
+    ? fail('takeover_pending', 'Une personne prend la main : le Bot attend.')
+    : session.mode === 'control' ? fail('human_control', 'Une personne a la main : le Bot attend qu’elle la rende.') : null;
 
   /** Drops the claim and its lease in the same step as the mode, so the two never disagree. */
   function dropClaim(session: Session, mode: 'observing' | 'closed') {
@@ -238,14 +238,14 @@ export function createBrowserSessionRegistry(options: BrowserSessionRegistryOpti
     const session = found.value;
     const blocked = agentBlocked(session);
     if (blocked) return blocked;
-    if (session.approval) return fail('busy', 'Une autre action de l’agent attend déjà la réponse du PC.');
+    if (session.approval) return fail('busy', 'Une autre action du Bot attend déjà la réponse du PC.');
     if (request.detail.length === 0 || request.detail.length > APPROVAL_DETAIL_UNITS) return fail('bad_input', `La demande au PC compte de 1 à ${APPROVAL_DETAIL_UNITS} caractères.`);
     if (signal?.aborted) return STOPPED;
     if (session.mode === 'paused') {
       const woke = await resume(sessionId);
       if (!woke.ok) return woke;
       if (signal?.aborted) return STOPPED;
-      const late = agentBlocked(session) ?? (session.approval ? fail('busy', 'Une autre action de l’agent attend déjà la réponse du PC.') : null);
+      const late = agentBlocked(session) ?? (session.approval ? fail('busy', 'Une autre action du Bot attend déjà la réponse du PC.') : null);
       if (late) return late;
     }
     const view: AgentApproval = { id: randomUUID(), action: request.action, detail: request.detail, requestedAt: now() };
@@ -273,7 +273,7 @@ export function createBrowserSessionRegistry(options: BrowserSessionRegistryOpti
     const found = live(sessionId);
     if (!found.ok) return found;
     const session = found.value;
-    if (session.approval?.view.id !== approvalId) return fail('not_found', 'Cette demande de l’agent n’attend plus de réponse.');
+    if (session.approval?.view.id !== approvalId) return fail('not_found', 'Cette demande du Bot n’attend plus de réponse.');
     settleApproval(session, approve ? ok(undefined) : fail('denied', 'La personne a refusé cette action sur le PC. Rien n’a été fait.'));
     return ok(info(session));
   }
@@ -493,20 +493,20 @@ export function createBrowserSessionRegistry(options: BrowserSessionRegistryOpti
     session.claims += 1;
     session.lastActivityAt = now();
     transition(session, 'pausing_agent');
-    settleApproval(session, fail('human_control', 'Une personne a pris la main avant la réponse du PC : l’agent ne fait pas cette action.'));
+    settleApproval(session, fail('human_control', 'Une personne a pris la main avant la réponse du PC : le Bot ne fait pas cette action.'));
 
     const verdict = await agentPaused(session, controllerId, confirmAgentPause, pauseTimeoutMs);
     if (closedMeanwhile(session)) return CLOSED;
     if (session.claim !== claim) {
       return frozenMeanwhile(session)
-        ? fail('failed', `Podman n’a pas réveillé le conteneur ${session.containerName} : la main reste à l’agent.`)
+        ? fail('failed', `Podman n’a pas réveillé le conteneur ${session.containerName} : la main reste au Bot.`)
         : fail('conflict', 'La demande de prise de main a été annulée.');
     }
     if (verdict !== true) {
       dropClaim(session, 'observing');
       return verdict === 'timeout'
-        ? fail('pause_timeout', `L’agent n’a pas confirmé sa pause en ${pauseTimeoutMs} ms : la main reste à l’agent.`)
-        : fail('pause_failed', 'L’agent n’a pas confirmé sa pause : la main reste à l’agent.');
+        ? fail('pause_timeout', `Le Bot n’a pas confirmé sa pause en ${pauseTimeoutMs} ms : la main reste au Bot.`)
+        : fail('pause_failed', 'Le Bot n’a pas confirmé sa pause : la main reste au Bot.');
     }
     const lease: Lease = { leaseId: randomUUID(), controllerId, generation: session.generation + 1, acquiredAt: new Date(now()).toISOString() };
     claim.lease = lease;
@@ -601,7 +601,7 @@ export function createBrowserSessionRegistry(options: BrowserSessionRegistryOpti
       const claims = found.value.claims;
       const href = await sameTarget(found.value, url);
       if (!href.ok) return href;
-      if (found.value.claims !== claims) return fail('human_control', 'Une personne a pris la main pendant la résolution de l’adresse : l’agent ne navigue pas.');
+      if (found.value.claims !== claims) return fail('human_control', 'Une personne a pris la main pendant la résolution de l’adresse : le Bot ne navigue pas.');
       return act(sessionId, async session => {
         const navigated = await session.page.navigate(href.value);
         if (navigated.ok) {

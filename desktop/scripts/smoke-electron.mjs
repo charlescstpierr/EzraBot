@@ -19,6 +19,7 @@ import { chromium } from '@playwright/test';
 const here = dirname(dirname(fileURLToPath(import.meta.url)));
 const SCREENSHOT = '/tmp/ezrabot-desktop-smoke.png';
 const ERROR_SCREENSHOT = '/tmp/ezrabot-desktop-error.png';
+const NARROW_SCREENSHOT = '/tmp/ezrabot-desktop-narrow.png';
 
 function option(name) {
   const index = process.argv.indexOf(name);
@@ -202,7 +203,8 @@ export async function smoke({ executable, appArgs, path }) {
   check(Boolean(process.env.DISPLAY), `affichage Xvfb ${process.env.DISPLAY}`);
 
   // 1. First launch: the window shows the React application served by the embedded server.
-  const first = launch({ executable, appArgs, env, cdpPort: await freePort() });
+  const firstInspect = await freePort();
+  const first = launch({ executable, appArgs: [`--inspect=${firstInspect}`, ...appArgs], env, cdpPort: await freePort() });
   const ready = await first.waitFor('backend-ready');
   check(ready.url === origin, `serveur prêt sur ${ready.url}`);
   const serverExe = readlinkSync(`/proc/${ready.pid}/exe`);
@@ -246,6 +248,22 @@ export async function smoke({ executable, appArgs, path }) {
   await page.waitForTimeout(800);
   await page.screenshot({ path: SCREENSHOT });
   check(statSync(SCREENSHOT).size > 5000, `capture ${SCREENSHOT}`);
+
+  // A narrowed window switches to the phone layout, with its tabs at the foot.
+  const resize = (width, height) => mainEval(firstInspect, `process.mainModule.require('electron').BrowserWindow.getAllWindows()[0].setSize(${width}, ${height})`);
+  await resize(390, 760);
+  await page.waitForTimeout(700);
+  const narrow = await page.evaluate(() => ({ width: window.innerWidth, tabs: getComputedStyle(document.querySelector('.tab-bar')).display }));
+  check(narrow.width <= 700 && narrow.tabs === 'flex', `fenêtre étroite (${narrow.width} px) : les onglets du bas apparaissent (${narrow.tabs})`);
+  await page.screenshot({ path: NARROW_SCREENSHOT });
+  await resize(600, 520);
+  await page.waitForTimeout(700);
+  const smallest = await page.evaluate(() => ({ height: window.innerHeight, tabs: getComputedStyle(document.querySelector('.tab-bar')).display }));
+  check(smallest.tabs === 'flex', `plus petite fenêtre (600 × ${smallest.height} px de page) : les onglets restent (${smallest.tabs})`);
+  await resize(1280, 860);
+  await page.waitForTimeout(700);
+  const wide = await page.evaluate(() => getComputedStyle(document.querySelector('.tab-bar')).display);
+  check(wide === 'none', 'grande fenêtre : le menu latéral seul, sans onglets en bas');
 
   // 2. A second launch hands over to the running window and starts no second server.
   const second = launch({ executable, appArgs, env, cdpPort: await freePort() });

@@ -8,7 +8,7 @@ import type { ToolReply, ToolSpec } from './engine.js';
 import { externalData } from './mcp-client.js';
 
 /**
- * A chat tool over a « Poste isolé » session. It takes a `browser` permit like `browser_read`.
+ * A chat tool over a « Navigateur des Bots » session. It takes a `browser` permit like `browser_read`.
  * `mutating`: the step changes the page, so `prepare` first waits for the person's approval on the PC.
  */
 export type SessionTool = {
@@ -114,7 +114,7 @@ export function createBrowserSessionTools(options: { registry: BrowserSessionReg
 
   const tools: SessionTool[] = [
     tool('browser_session_open', false,
-      `Ouvre une adresse web publique dans une session de navigateur isolée que la personne voit en direct sur le PC (« Poste isolé »), puis rend l’identifiant de la session, son adresse et son texte visible. Une session reste sur l’hôte qu’elle a ouvert. ${SNAPSHOT_NOTE}`,
+      `Ouvre une adresse web publique dans une session de navigateur isolée que la personne voit en direct sur le PC (« Navigateur des Bots »), puis rend l’identifiant de la session, son adresse et son texte visible. Une session reste sur l’hôte qu’elle a ouvert. ${SNAPSHOT_NOTE}`,
       { type: 'object', additionalProperties: false, required: ['url'], properties: { url: URL_SCHEMA, sessionId: { ...ID_SCHEMA, description: 'Identifiant voulu ; sans valeur, Mino en choisit un.' } } },
       async args => {
         const parsed = OpenArgs.safeParse(args);

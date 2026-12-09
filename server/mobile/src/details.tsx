@@ -283,7 +283,7 @@ function Routines({
         l’ordinateur, qui doit rester allumé. Ici : lecture, pause et reprise.
       </Text>
       {routines.length === 0 && (
-        <Text style={s.text}>Aucune routine pour ce personnage.</Text>
+        <Text style={s.text}>Aucune routine pour ce Bot.</Text>
       )}
       {routines.map((routine) => (
         <View key={routine.id}>

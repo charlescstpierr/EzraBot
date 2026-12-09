@@ -119,16 +119,16 @@ function Limits() {
   return (
     <ul className="ez-memory-limits">
       <li>
-        Un projet de mémoire appartient à un seul personnage. Rien n’est partagé
-        avec un autre personnage.
+        Un projet de mémoire appartient à un seul Bot. Rien n’est partagé
+        avec un autre Bot.
       </li>
       <li>
         Vos demandes écrites dans sa conversation après votre accord, et vos
-        déclarations, sont envoyées à Honcho. Les réponses des personnages et
+        déclarations, sont envoyées à Honcho. Les réponses des Bots et
         les fichiers joints ne sont pas envoyés.
       </li>
       <li>
-        La mémoire sert dans la conversation de ce personnage. Les documents,
+        La mémoire sert dans la conversation de ce Bot. Les documents,
         les comptes rendus d’action et ses réponses dans une autre conversation
         partent sans mémoire.
       </li>
@@ -137,7 +137,7 @@ function Limits() {
         Vous choisissez ceux à importer comme déclarations.
       </li>
       <li>
-        Si Honcho ne répond pas ou si le budget est épuisé, le personnage répond
+        Si Honcho ne répond pas ou si le budget est épuisé, le Bot répond
         sans aucune mémoire.
       </li>
       <li>

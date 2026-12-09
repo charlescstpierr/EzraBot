@@ -567,7 +567,7 @@ function showBotSettings(botId = activeId): void {
   openPlay('Personnaliser le bot', `<div class="character-nav"><button type="button" id="character-back" class="character-round" aria-label="Retour à la conversation">‹</button><span>Votre bot</span><button type="button" id="character-more" class="character-round" aria-label="Options du bot">···</button></div>
 <div class="character-portrait" id="character-portrait"><svg id="character-svg" viewBox="0 0 100 90" aria-hidden="true"><use/></svg></div>
 <div class="character-group character-identity"><input id="character-name" aria-label="Nom du bot" maxlength="24" placeholder="Nom du bot"><input id="character-title" aria-label="Titre du bot, facultatif" maxlength="60" placeholder="Titre, facultatif"></div>
-<label class="character-section">Personnage</label>
+<label class="character-section">Apparence</label>
 <div class="character-group"><div class="character-colors">${colorButtons}</div><div class="character-shapes">${shapeButtons}</div><button type="button" id="character-reset" class="character-reset">Rétablir par défaut</button></div>
 <button type="button" class="character-row character-group" id="character-ai"><span class="character-row-icon"><svg aria-hidden="true"><use href="#sliders"/></svg></span><span>Intelligence</span><span class="character-row-note" id="character-ai-note"></span><span class="character-chevron">›</span></button>
 <button type="button" class="character-row character-group" id="character-replies"><span>Réponses</span><span class="character-row-note" id="character-replies-note"></span><span class="character-chevron">›</span></button>
@@ -608,7 +608,7 @@ function showBotSettings(botId = activeId): void {
     });
     q('#character-reset', HTMLButtonElement).onclick = () => {
       save({ reset: true });
-      toast('Personnage réinitialisé');
+      toast('Apparence rétablie');
     };
     q('#character-back', HTMLButtonElement).onclick = () => playDialog.close();
     q('#character-ai', HTMLButtonElement).onclick = () => showModelSheet(botId);
@@ -660,7 +660,7 @@ function showMemory(botId: string): void {
   if (!bot) return;
   if (bot.memoryScope) {
     openPlay(`Mémoire de ${bot.name}`, `<p>${escapeMarkup(bot.name)} utilise la mémoire Honcho, projet « ${escapeMarkup(bot.memoryScope.label)} ». Ses souvenirs locaux ne sont plus envoyés.</p>
-<p class="secondary-note">Ses déclarations, leur correction, l’exclusion et l’oubli se gèrent dans l’interface principale d’EzraBot, sur cet ordinateur, dans la page du personnage.</p>
+<p class="secondary-note">Ses déclarations, leur correction, l’exclusion et l’oubli se gèrent dans l’interface principale d’EzraBot, sur cet ordinateur, dans la page du Bot.</p>
 <div class="dialog-buttons"><button id="memory-back" type="button">Retour au bot</button></div>`, () => {
       q('#memory-back', HTMLButtonElement).onclick = () => showBotSettings(botId);
     });

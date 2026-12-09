@@ -138,7 +138,7 @@ function clip(text: string, max: number): string {
 
 const HitsSchema = z.array(z.strictObject({ remoteId: z.string(), session: z.string(), peer: z.string() }));
 
-const SUSPENDED = 'La mémoire de ce personnage est suspendue. Aucune déclaration ne peut être ajoutée ou modifiée avant un nouvel espace vide.';
+const SUSPENDED = 'La mémoire de ce Bot est suspendue. Aucune déclaration ne peut être ajoutée ou modifiée avant un nouvel espace vide.';
 
 export function createMemoryLedger(kit: LedgerKit, receipts: {
   find(requestId: string): { type: string; fingerprint: string; result: string } | null;
@@ -163,7 +163,7 @@ export function createMemoryLedger(kit: LedgerKit, receipts: {
 
   function requireScope(botId: string): Row {
     const scope = scopeOf(botId);
-    if (!scope) throw new MemoryRefusal('not_found', 'Ce personnage n’a pas de mémoire Honcho.');
+    if (!scope) throw new MemoryRefusal('not_found', 'Ce Bot n’a pas de mémoire Honcho.');
     return scope;
   }
   function requireOpen(botId: string): Row {
@@ -232,7 +232,7 @@ export function createMemoryLedger(kit: LedgerKit, receipts: {
 
   function declare(scope: Row, text: string): string {
     const count = int(get(`SELECT COUNT(*) AS n FROM memory_sources WHERE scope_id = ? AND kind = 'declaration' AND state = 'authorized'`, str(scope, 'id')) ?? {}, 'n');
-    if (count >= LIMITS.memoriesPerBot) throw new MemoryRefusal('limit_reached', `Ce personnage a déjà ${LIMITS.memoriesPerBot} déclarations. Excluez-en une avant d’en ajouter.`);
+    if (count >= LIMITS.memoriesPerBot) throw new MemoryRefusal('limit_reached', `Ce Bot a déjà ${LIMITS.memoriesPerBot} déclarations. Excluez-en une avant d’en ajouter.`);
     const declarationId = newId('md');
     addSource(scope, { kind: 'declaration', declarationId, revision: 1, text });
     return declarationId;
@@ -240,7 +240,7 @@ export function createMemoryLedger(kit: LedgerKit, receipts: {
 
   const currentDeclaration = (scope: Row, declarationId: string): Row => {
     const row = get(`SELECT * FROM memory_sources WHERE scope_id = ? AND declaration_id = ? AND state = 'authorized'`, str(scope, 'id'), declarationId);
-    if (!row) throw new MemoryRefusal('not_found', 'Cette déclaration n’existe plus dans la mémoire de ce personnage.');
+    if (!row) throw new MemoryRefusal('not_found', 'Cette déclaration n’existe plus dans la mémoire de ce Bot.');
     return row;
   };
 
@@ -250,10 +250,10 @@ export function createMemoryLedger(kit: LedgerKit, receipts: {
 
   function execute(command: MemoryCommand): MemoryResult {
     const botId = command.botId;
-    if (!get('SELECT 1 AS x FROM bots WHERE id = ? AND deleted_at IS NULL', botId)) throw new MemoryRefusal('not_found', 'Ce personnage n’existe pas ou a été supprimé.');
+    if (!get('SELECT 1 AS x FROM bots WHERE id = ? AND deleted_at IS NULL', botId)) throw new MemoryRefusal('not_found', 'Ce Bot n’existe pas ou a été supprimé.');
     switch (command.type) {
       case 'memory.enable': {
-        if (scopeOf(botId)) throw new MemoryRefusal('invalid_transition', 'Ce personnage a déjà un projet de mémoire Honcho.');
+        if (scopeOf(botId)) throw new MemoryRefusal('invalid_transition', 'Ce Bot a déjà un projet de mémoire Honcho.');
         const scopeId = newId('mp');
         run(`INSERT INTO memory_scopes(id, bot_id, label, state, workspace_id, consented_at) VALUES (?, ?, ?, 'preparing', '', ?)`, scopeId, botId, command.label, now());
         run('UPDATE memory_scopes SET workspace_id = ? WHERE id = ?', newWorkspace(scopeId), scopeId);
@@ -263,7 +263,7 @@ export function createMemoryLedger(kit: LedgerKit, receipts: {
         const scope = requireOpen(botId);
         const declarationIds = command.memoryIds.map(memoryId => {
           const memory = get('SELECT text FROM memories WHERE id = ? AND bot_id = ?', memoryId, botId);
-          if (!memory) throw new MemoryRefusal('not_found', 'Un de ces souvenirs n’existe plus pour ce personnage. Rien n’a été importé.');
+          if (!memory) throw new MemoryRefusal('not_found', 'Un de ces souvenirs n’existe plus pour ce Bot. Rien n’a été importé.');
           const declarationId = declare(scope, str(memory, 'text'));
           run('DELETE FROM memories WHERE id = ?', memoryId);
           run(`UPDATE commands SET fingerprint = '' WHERE type IN ('memory.create', 'memory.update') AND json_extract(result, '$.memoryId') = ?`, memoryId);
@@ -288,7 +288,7 @@ export function createMemoryLedger(kit: LedgerKit, receipts: {
         const target = command.target;
         const source = target.kind === 'declaration' ? currentDeclaration(scope, target.declarationId)
           : get(`SELECT * FROM memory_sources WHERE scope_id = ? AND message_id = ? AND state = 'authorized'`, str(scope, 'id'), target.messageId);
-        if (!source) throw new MemoryRefusal('not_found', 'Ce message ne fait pas partie de la mémoire de ce personnage, ou en est déjà exclu.');
+        if (!source) throw new MemoryRefusal('not_found', 'Ce message ne fait pas partie de la mémoire de ce Bot, ou en est déjà exclu.');
         advance(scope);
         withdraw([str(source, 'id')], 'excluded');
         return { kind: 'excluded', botId, sourceId: str(source, 'id') };

@@ -71,7 +71,7 @@ async function newCharacter(request: APIRequestContext, name: string) {
   const created = await command(request, "commands", {
     type: "bot.create",
     name,
-    title: "Personnage de recette",
+    title: "Bot de recette",
     shape: "radish",
     color: "#8de343",
   });
@@ -80,7 +80,7 @@ async function newCharacter(request: APIRequestContext, name: string) {
 
 async function openCharacter(page: Page, name: string) {
   await page.goto(HONCHO);
-  await page.getByRole("button", { name: "Personnages", exact: true }).click();
+  await page.getByRole("button", { name: "Bots", exact: true }).click();
   await page
     .locator(".character-tabs")
     .getByRole("button", { name, exact: true })
@@ -127,11 +127,11 @@ test("consentement : les limites sont dites avant la bascule, puis un souvenir l
     .locator("section")
     .filter({ hasText: "Passer à la mémoire Honcho" });
   for (const limit of [
-    "Rien n’est partagé avec un autre personnage.",
-    "Les réponses des personnages et les fichiers joints ne sont pas envoyés.",
+    "Rien n’est partagé avec un autre Bot.",
+    "Les réponses des Bots et les fichiers joints ne sont pas envoyés.",
     "les comptes rendus d’action et ses réponses dans une autre conversation partent sans mémoire.",
     "ses souvenirs locaux ne sont plus envoyés au moteur.",
-    "le personnage répond sans aucune mémoire.",
+    "le Bot répond sans aucune mémoire.",
     "EzraBot ne peut pas prouver que Honcho a tout effacé.",
     "Le téléphone montre seulement son état.",
     "Ce choix ne se défait pas.",

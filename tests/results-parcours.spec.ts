@@ -117,11 +117,11 @@ async function openLab() {
 }
 
 testResults(
-  "ouvre la version précise de plusieurs personnages et la publication",
+  "ouvre la version précise de plusieurs Bots et la publication",
   async ({ page, lab }, testInfo) => {
     const bots = lab.store.view().bots;
     const other = bots.find((bot) => bot.id !== "mino");
-    if (!other) throw Error("Personnage de test absent");
+    if (!other) throw Error("Bot de test absent");
     const first = lab.document(
       "mino",
       "Plan du jardin",
@@ -198,7 +198,7 @@ testResults(
       .getByRole("button", { name: "Tous mes résultats", exact: true })
       .click();
     await page
-      .getByRole("combobox", { name: /Personnage/ })
+      .getByRole("combobox", { name: /Bot/ })
       .selectOption(other.id);
     await expect(list.getByRole("button")).toHaveCount(1);
     await page.setViewportSize({ width: 390, height: 844 });
@@ -208,7 +208,7 @@ testResults(
     await page
       .getByRole("button", { name: "Tous mes résultats", exact: true })
       .click();
-    await page.getByRole("combobox", { name: /Personnage/ }).selectOption("");
+    await page.getByRole("combobox", { name: /Bot/ }).selectOption("");
     const activity = page.getByText("Activité des travaux", { exact: true });
     await activity.focus();
     await page.keyboard.press("Enter");

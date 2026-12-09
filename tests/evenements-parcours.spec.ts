@@ -61,7 +61,7 @@ test("un abonnement se crée inactif, refuse avant activation, crée une seule d
 
   await page.getByRole("button", { name: "Nouvel abonnement" }).click();
   const form = page.getByRole("form", { name: "Nouvel abonnement" });
-  await form.getByLabel("Personnage").selectOption("nova");
+  await form.getByLabel("Bot").selectOption("nova");
   await form.getByLabel("Identifiant du déclencheur").fill("ti_qa_1");
   await form.getByLabel("Type d’événement").fill("GITHUB_ISSUE_ADDED_EVENT");
   await form

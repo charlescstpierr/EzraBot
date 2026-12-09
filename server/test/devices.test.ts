@@ -211,13 +211,13 @@ test('a paired device sees the Honcho state of a character and gets a clear refu
       { type: 'memory.enable', requestId: 'mobile-enable-01', botId: 'atlas', label: 'Autre projet', acknowledged: true },
     ]) {
       const refused = await f.call('/m/commands', command, f.auth);
-      assert.deepEqual([refused.status, refused.body], [403, { ok: false, code: 'command_refused', message: 'La mémoire Honcho d’un personnage se gère sur l’ordinateur.' }]);
+      assert.deepEqual([refused.status, refused.body], [403, { ok: false, code: 'command_refused', message: 'La mémoire Honcho d’un Bot se gère sur l’ordinateur.' }]);
     }
     const local = MobileReplySchema.parse((await f.call('/m/commands', { type: 'memory.create', requestId: 'mobile-memory-1', botId: 'nova', text: 'Souvenir local parallèle' }, f.auth)).body);
     assert.equal(!local.ok && local.code, 'invalid_transition');
     assert.match(local.ok ? '' : local.message, /mémoire Honcho/);
     assert.deepEqual(f.store.memory.view().scopes.map(scope => [scope.botId, scope.state, scope.declarations.length]), [['nova', 'preparing', 0]]);
-    const other = MobileReplySchema.parse((await f.call('/m/commands', { type: 'memory.create', requestId: 'mobile-memory-2', botId: 'atlas', text: 'Souvenir local d’un personnage sans projet' }, f.auth)).body);
+    const other = MobileReplySchema.parse((await f.call('/m/commands', { type: 'memory.create', requestId: 'mobile-memory-2', botId: 'atlas', text: 'Souvenir local d’un Bot sans projet' }, f.auth)).body);
     assert.equal(other.ok, true, 'a character without a Honcho project keeps its local memories');
   } finally { await f.close(); }
 });

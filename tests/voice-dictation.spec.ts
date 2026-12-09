@@ -246,6 +246,16 @@ test("le micro s’ouvre seulement au clic, la dictée est relue avant l’envoi
 
   await dictate(page).click();
   await expect(stopDictation(page)).toBeVisible();
+  // While it listens, the microphone button turns red.
+  const danger = await page.evaluate(() => {
+    const probe = document.createElement("i");
+    probe.style.color = "var(--ez-danger)";
+    document.body.append(probe);
+    const color = getComputedStyle(probe).color;
+    probe.remove();
+    return color;
+  });
+  await expect(stopDictation(page)).toHaveCSS("background-color", danger);
   await expect(page.locator(".ez-chat-dictation")).toContainText("Micro actif");
   expect(await voiceOf(page)).toMatchObject({ starts: 1, lang: "fr-FR" });
   await hear(page, "réponse lente pour", false);
@@ -437,7 +447,8 @@ test("un micro refusé donne une erreur claire, et quitter la page ou le fil cou
 
   await dictate(page).click();
   await expect(stopDictation(page)).toBeVisible();
-  await page.getByRole("button", { name: "Gouvernance", exact: true }).click();
+  await page.getByRole("button", { name: /^Préférences/ }).click();
+  await page.getByRole("button", { name: /^Gouvernance/ }).click();
   await expect(message(page)).toHaveCount(0);
   // One abort at the refused microphone error, one when leaving the thread.
   expect(await voiceOf(page)).toMatchObject({
@@ -650,9 +661,9 @@ test("un localStorage qui lève SecurityError laisse partir l’envoi, gardé en
   ).toBeVisible();
   await expect(page.getByText(/n’est pas parti/)).toHaveCount(0);
   // The page says the send lives only in this page's memory.
-  await expect(page.getByRole("status")).toContainText(
-    "Gardez cette page ouverte",
-  );
+  await expect(
+    page.getByRole("status").filter({ hasText: "Gardez cette page ouverte" }),
+  ).toHaveCount(1);
   expect(
     posted.filter((p) => p.body.text === typed).map((p) => p.body.type),
   ).toEqual(["message.say"]);

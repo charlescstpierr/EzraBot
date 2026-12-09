@@ -39,7 +39,7 @@ export type HttpOptions = {
   actions?: ActionDesk;
   /** Serves `GET /api/stream`. Without it the page keeps polling `/api/view`. */
   live?: LiveHub;
-  /** Serves `/api/browser-sessions*` for the « Poste isolé » view. Without it these routes answer `503`. */
+  /** Serves `/api/browser-sessions*` for the « Navigateur des Bots » view. Without it these routes answer `503`. */
   browserSessions?: BrowserSessionRegistry;
   /** The governed reads and services this server offers, for diagnostics. All off without it. A function is read at each request. */
   reads?: ReadsView | (() => ReadsView);
@@ -49,7 +49,7 @@ export type HttpOptions = {
   channels?: ChannelRuntime;
   longPollMs?: number;
   log?: (entry: { event: 'command'; type: string; ok: boolean; code?: RefusalCode | MemoryRefusalCode }) => void;
-  /** Server-side log of the « Poste isolé » routes. Its detail never reaches the page. */
+  /** Server-side log of the « Navigateur des Bots » routes. Its detail never reaches the page. */
   browserSessionLog?: (entry: BrowserSessionLogEntry) => void;
 };
 
@@ -392,7 +392,7 @@ export function createHttpServer(options: HttpOptions): Server {
       if (req.method === 'GET') requireLocalGet(req);
       else if (req.method === 'POST' || req.method === 'DELETE') requireLocalCaller(req);
       else throw new HttpRefusal(405, 'Méthode refusée.');
-      const message = 'Le poste isolé n’est pas configuré. Définissez MINO_BROWSER_IMAGE.';
+      const message = 'Le navigateur des Bots n’est pas configuré. Définissez MINO_BROWSER_IMAGE.';
       return sendJson(res, 503, { ok: false, code: 'failed', error: message, message });
     }
     if (path.startsWith('/api/agents/')) {

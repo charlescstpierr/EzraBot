@@ -3,7 +3,7 @@ import { expect, test } from "@playwright/test";
 // The real app on the QA server: `src/main.tsx` mounts the panel, `http.ts` mounts `/api/browser-sessions*`, and the
 // registry runs over a driver with no container: « poste-qa » is there at start, the test opens a second one from the form.
 // No request is answered by the test.
-test("« Poste isolé » opens a session from its form, styles the panel, and drives the mounted session routes", async ({
+test("the Bots’ browser opens a session from its form, styles the panel, and drives the mounted session routes", async ({
   page,
 }) => {
   const errors: string[] = [];
@@ -18,14 +18,23 @@ test("« Poste isolé » opens a session from its form, styles the panel, and dr
   });
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto("/");
-  await page.getByRole("button", { name: "Poste isolé", exact: true }).click();
+  // In the conversation, a card shows the open session and leads to the full view.
+  const card = page.locator(".ez-bss-card");
+  await expect(card).toContainText("https://example.com/");
+  await card.getByRole("button", { name: "Regarder" }).click();
 
-  const panel = page.getByRole("region", { name: "Poste isolé" });
+  const panel = page.locator("section.ez-bss");
   await expect(panel).toBeVisible();
-  await expect(page.locator("header strong")).toHaveText("Poste isolé");
+  await expect(page.locator("header strong")).toHaveText("Navigateur des Bots");
+  await expect(card).toHaveCount(0);
+  // « Regarder » opens that very session.
   await expect(
-    page.getByRole("button", { name: "Poste isolé", exact: true }),
-  ).toHaveClass(/selected/);
+    panel.getByRole("button", { name: /poste-qa/ }),
+  ).toHaveAttribute("aria-pressed", "true");
+  // The same page opens from the preferences.
+  await page.getByRole("button", { name: /^Préférences/ }).click();
+  await page.getByRole("button", { name: "Navigateur des Bots" }).click();
+  await expect(panel).toBeVisible();
   await expect(
     panel
       .getByRole("list", { name: "Sessions actives" })

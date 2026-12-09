@@ -158,7 +158,7 @@ export function GovernancePage({
   return (
     <div className="content-page ez-gov">
       <div className="eyebrow">GOUVERNANCE ET SUIVI</div>
-      <h1>Ce que vos compagnons peuvent faire, et ce que cela coûte.</h1>
+      <h1>Ce que vos Bots peuvent faire, et ce que cela coûte.</h1>
       <div className="ez-gov-tabs" role="tablist" aria-label="Sections">
         {TABS.map((item) => (
           <button
@@ -279,7 +279,7 @@ function Rules({ port }: { port: Port }) {
       : actionClass && actionClass !== "read"
         ? `${toolSlug} est classée ${CLASSES[actionClass]} : une règle ne peut approuver qu’une lecture.`
         : toolkit && toolSlug && !pin
-          ? `Aucun droit actif ne donne ${toolSlug}${thread ? " à ce personnage" : ""}. Donnez d’abord ce droit : la règle s’épingle sur son compte, sa version et son schéma.`
+          ? `Aucun droit actif ne donne ${toolSlug}${thread ? " à ce Bot" : ""}. Donnez d’abord ce droit : la règle s’épingle sur son compte, sa version et son schéma.`
           : toolkit && input && !RuleCreateSchema.safeParse(input).success
             ? "Le service s’écrit en minuscules, par exemple gmail."
             : "";
@@ -287,17 +287,17 @@ function Rules({ port }: { port: Port }) {
     !problem && input !== null && RuleCreateSchema.safeParse(input).success;
   const botName = (id: string | null) =>
     id === null
-      ? "Tous les personnages"
+      ? "Tous les Bots"
       : (port.view.bots.find((b) => b.id === id)?.name ??
-        "Personnage supprimé");
+        "Bot supprimé");
   const scopeLabel = (rule: ApprovalRule) => {
     if (rule.scope === "always") return SCOPES.always;
     if (rule.scope === "legacy")
-      return `${SCOPES.legacy} (${rule.legacyScope === "conversation" ? `${botName(rule.botId)} seulement` : "Tous les personnages"})`;
+      return `${SCOPES.legacy} (${rule.legacyScope === "conversation" ? `${botName(rule.botId)} seulement` : "Tous les Bots"})`;
     const owner = port.view.bots.find((b) => b.id === rule.botId);
     const title =
       owner?.threads.find((t) => t.id === rule.threadId)?.title ?? "Fil retiré";
-    return `${SCOPES.thread} : ${owner?.name ?? "Personnage supprimé"} · ${title}`;
+    return `${SCOPES.thread} : ${owner?.name ?? "Bot supprimé"} · ${title}`;
   };
   const aliasOf = (accountId: string) =>
     port.view.tools.accounts.find((a) => a.id === accountId)?.alias ??
@@ -501,7 +501,7 @@ function Audit({ port }: { port: Port }) {
     <>
       <p className="ez-gov-lead">
         Chaque décision sur une action de service ajoute une ligne qui n’est
-        jamais modifiée. La suppression d’un personnage efface aussi les lignes
+        jamais modifiée. La suppression d’un Bot efface aussi les lignes
         qui le concernent. Les {AUDIT_PAGE.max} plus récentes sont affichées.
       </p>
       <div className="ez-gov-filters">

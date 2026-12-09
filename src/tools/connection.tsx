@@ -26,7 +26,7 @@ export function ConnectionCard({
   const { link, toolkit } = connection;
   const bot =
     port.view.bots.find((candidate) => candidate.id === connection.botId)
-      ?.name ?? "Ce personnage";
+      ?.name ?? "Ce Bot";
   const account = tools.accounts.find(
     (candidate) => candidate.id === link?.accountId,
   );

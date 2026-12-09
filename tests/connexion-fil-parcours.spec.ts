@@ -101,7 +101,7 @@ const nameAccount = (page: Page, alias: () => string) =>
 
 test.beforeAll(() => mkdirSync(EVIDENCE, { recursive: true }));
 
-test("un personnage sans droit propose une carte ; la personne connecte, l’état vient du fournisseur et aucun droit n’est donné", async ({
+test("un Bot sans droit propose une carte ; la personne connecte, l’état vient du fournisseur et aucun droit n’est donné", async ({
   page,
   request,
 }) => {

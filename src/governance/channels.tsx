@@ -147,7 +147,7 @@ export function Channels({
                 </div>
               )}
               <label className="ez-gov-hint ez-gov-field">
-                Personnage qui répond{" "}
+                Bot qui répond{" "}
                 <select
                   value={channel.botId ?? ""}
                   disabled={busy !== null}
@@ -159,7 +159,7 @@ export function Channels({
                     )
                   }
                 >
-                  <option value="">Personnage actif</option>
+                  <option value="">Bot actif</option>
                   {bots.map((bot) => (
                     <option key={bot.id} value={bot.id}>
                       {bot.name}

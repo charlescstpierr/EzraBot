@@ -19,6 +19,10 @@ import {
   ShieldCheck,
   Globe,
   Bell,
+  FileText,
+  Lightbulb,
+  SquareCheck,
+  LayoutGrid,
 } from "lucide-react";
 import type { CommandOf } from "../server/src/protocol";
 import type { PcView } from "../server/src/tools-protocol";
@@ -67,8 +71,17 @@ import { buildNeedsYou } from "./needs-you/model";
 import { RoutinesPage } from "./routines";
 import { EventsPage } from "./events";
 import { ENGINE_LABELS, GovernancePage } from "./governance";
-import { BrowserSessionPanel } from "./browser-session";
+import { BrowserSessionCard, BrowserSessionPanel } from "./browser-session";
 import { initTheme, useTheme, type ThemePreference } from "./theme";
+/** The tabs at the foot of the phone screen. Change this list to change them: every page also stays in the ☰ menu. */
+const PHONE_TABS = [
+  { id: "chat", label: "Conversation", Icon: MessageCircle },
+  { id: "results", label: "Tous mes résultats", Icon: FileText },
+  { id: "projects", label: "Projets", Icon: Lightbulb },
+  { id: "inbox", label: "À votre tour", Icon: SquareCheck },
+  { id: "characters", label: "Bots", Icon: LayoutGrid },
+] as const;
+
 function browserStorage(
   kind: "localStorage" | "sessionStorage",
 ): KeyValueStorage | null {
@@ -424,11 +437,20 @@ function App() {
     { id: "projects", label: "Projets", Icon: Folder },
     { id: "results", label: "Tous mes résultats", Icon: BookOpen },
     { id: "carnet", label: "Carnet", Icon: BookOpen },
-    { id: "characters", label: "Personnages", Icon: Users },
+    { id: "characters", label: "Bots", Icon: Users },
     { id: "routines", label: "Routines", Icon: CalendarClock },
-    { id: "governance", label: "Gouvernance", Icon: ShieldCheck },
-    { id: "browser", label: "Poste isolé", Icon: Globe },
   ];
+  function openPage(id: string) {
+    if (id === "chat") openHome();
+    else if (id === "inbox") go({ page: "inbox" });
+    else if (id === "missions") go({ page: "missions" });
+    else if (id === "results") go({ page: "results" });
+    else if (id === "projects") go({ page: "projects" });
+    else if (id === "routines") go({ page: "routines" });
+    else if (id === "characters")
+      go({ page: "characters", botId: view?.activeBotId || undefined });
+    else go({ page: "carnet" });
+  }
   function openHome() {
     const bot = view?.bots.find((b) => b.id === "mino");
     go(
@@ -467,22 +489,7 @@ function App() {
                   key={id}
                   className={selected ? "nav-item selected" : "nav-item"}
                   aria-current={selected ? "page" : undefined}
-                  onClick={() => {
-                    if (id === "chat") openHome();
-                    else if (id === "inbox") go({ page: "inbox" });
-                    else if (id === "missions") go({ page: "missions" });
-                    else if (id === "results") go({ page: "results" });
-                    else if (id === "projects") go({ page: "projects" });
-                    else if (id === "routines") go({ page: "routines" });
-                    else if (id === "governance") go({ page: "governance" });
-                    else if (id === "browser") go({ page: "browser" });
-                    else if (id === "characters")
-                      go({
-                        page: "characters",
-                        botId: view?.activeBotId || undefined,
-                      });
-                    else go({ page: "carnet" });
-                  }}
+                  onClick={() => openPage(id)}
                 >
                   <Icon size={18} />
                   {label}
@@ -562,7 +569,11 @@ function App() {
                   ? "Document"
                   : route.page === "events"
                     ? "Événements de service"
-                    : nav.find((n) => n.id === route.page)?.label}
+                    : route.page === "governance"
+                      ? "Gouvernance"
+                      : route.page === "browser"
+                        ? "Navigateur des Bots"
+                        : nav.find((n) => n.id === route.page)?.label}
               </strong>
             )}
           </div>
@@ -631,6 +642,12 @@ function App() {
               drafts={drafts}
               book={book}
               live={[...live.values()]}
+              aside={
+                <BrowserSessionCard
+                  csrfToken={csrfToken()}
+                  onOpen={(sessionId) => go({ page: "browser", sessionId })}
+                />
+              }
               slots={{
                 task: (message) => <TaskCard port={port} message={message} />,
                 mission: (message) => (
@@ -664,7 +681,11 @@ function App() {
             ) : route.page === "governance" ? (
               <GovernancePage port={port} tab={route.tab} />
             ) : route.page === "browser" ? (
-              <BrowserSessionPanel csrfToken={csrfToken()} />
+              <BrowserSessionPanel
+                key={route.sessionId}
+                csrfToken={csrfToken()}
+                watch={route.sessionId}
+              />
             ) : route.page === "projects" ? (
               <ProjectsPage port={port} />
             ) : route.page === "missions" ? (
@@ -698,7 +719,7 @@ function App() {
                     onClick={() => go({ page: "characters" })}
                   >
                     <Plus size={16} />
-                    Nouveau personnage
+                    Nouveau Bot
                   </button>
                 </div>
                 {route.botId ? (
@@ -763,6 +784,30 @@ function App() {
             )}
           </div>
         )}
+        <nav className="tab-bar" aria-label="Onglets">
+          {PHONE_TABS.map(({ id, label, Icon }) => {
+            const selected = route.page === id;
+            const waiting = id === "inbox" ? actionable : 0;
+            return (
+              <button
+                key={id}
+                type="button"
+                className={selected ? "selected" : undefined}
+                aria-current={selected ? "page" : undefined}
+                aria-label={waiting ? `${label}, ${waiting} en attente` : label}
+                title={label}
+                onClick={() => openPage(id)}
+              >
+                <Icon size={22} aria-hidden="true" />
+                {waiting > 0 && (
+                  <span className="tab-count" aria-hidden="true">
+                    {waiting}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </nav>
       </main>
       {dialog && (
         <div
@@ -868,6 +913,18 @@ function App() {
                   onClick={() => setDialog("computer")}
                 >
                   <Monitor size={17} aria-hidden="true" /> Ordinateur et connexion téléphone
+                </button>
+                <button
+                  className="outline"
+                  onClick={() => go({ page: "governance" })}
+                >
+                  <ShieldCheck size={17} aria-hidden="true" /> Gouvernance : droits, journal et coûts
+                </button>
+                <button
+                  className="outline"
+                  onClick={() => go({ page: "browser" })}
+                >
+                  <Globe size={17} aria-hidden="true" /> Navigateur des Bots
                 </button>
                 <p className="notice">
                   Les animations suivent le mouvement réduit du système. Aucun

@@ -57,7 +57,7 @@ export async function handleChannelRoute(options: ChannelRouteOptions): Promise<
       throw error;
     }
     const change = { ...(allowlist ? { allowlist } : {}), ...(botId === undefined ? {} : { botId }) };
-    if (!(await runtime.configure(kind, change))) return refuse(options, 400, 'Personnage inconnu.');
+    if (!(await runtime.configure(kind, change))) return refuse(options, 400, 'Bot inconnu.');
   }
   options.sendJson(res, 200, { ok: true, channels: runtime.status() });
   return true;

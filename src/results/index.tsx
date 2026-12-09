@@ -36,12 +36,12 @@ export function ResultsPage({
         </p>
       )}
       <label className="results-filter">
-        Personnage
+        Bot
         <select
           value={botId}
           onChange={(event) => setBotId(event.target.value)}
         >
-          <option value="">Tous les personnages</option>
+          <option value="">Tous les Bots</option>
           {port.view.bots.map((bot) => (
             <option key={bot.id} value={bot.id}>
               {bot.name}
@@ -52,7 +52,7 @@ export function ResultsPage({
       {!rows.length && (
         <p>
           {botId
-            ? "Aucun résultat pour ce personnage."
+            ? "Aucun résultat pour ce Bot."
             : "Aucun résultat enregistré pour le moment."}
         </p>
       )}
@@ -65,7 +65,7 @@ export function ResultsPage({
               <small>
                 {row.author ??
                   port.view.bots.find((bot) => bot.id === row.botId)?.name ??
-                  "Personnage supprimé"}{" "}
+                  "Bot supprimé"}{" "}
                 ·{" "}
                 <time dateTime={row.date}>
                   {new Date(row.date).toLocaleString("fr-CA")}
@@ -93,7 +93,7 @@ export function ResultsPage({
                   <summary>Détails de l’activité</summary>
                   <p>
                     {port.view.bots.find((bot) => bot.id === work.botId)
-                      ?.name ?? "Personnage supprimé"}
+                      ?.name ?? "Bot supprimé"}
                   </p>
                   {work.attempt ? (
                     <>
