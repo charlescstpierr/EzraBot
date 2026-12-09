@@ -638,7 +638,7 @@ export function createApiEngine(options: ApiEngineOptions): Engine {
     if (!resolution.ok) {
       return engineFailure('choice_unavailable', input.choice.model === null
         ? `${label.name} n’annonce aucun modèle par défaut.`
-        : `${label.name} ne propose pas le modèle « ${input.choice.model} » ici. Choisissez un autre modèle dans les réglages du personnage.`);
+        : `${label.name} ne propose pas le modèle « ${input.choice.model} » ici. Choisissez un autre modèle dans les réglages du Bot.`);
     }
     const used = resolution.choice;
     if (signal.aborted) return { kind: 'cancelled' };

@@ -67,7 +67,7 @@ import { buildNeedsYou } from "./needs-you/model";
 import { RoutinesPage } from "./routines";
 import { EventsPage } from "./events";
 import { ENGINE_LABELS, GovernancePage } from "./governance";
-import { BrowserSessionPanel } from "./browser-session";
+import { BrowserSessionCard, BrowserSessionPanel } from "./browser-session";
 import { initTheme, useTheme, type ThemePreference } from "./theme";
 function browserStorage(
   kind: "localStorage" | "sessionStorage",
@@ -424,10 +424,8 @@ function App() {
     { id: "projects", label: "Projets", Icon: Folder },
     { id: "results", label: "Tous mes résultats", Icon: BookOpen },
     { id: "carnet", label: "Carnet", Icon: BookOpen },
-    { id: "characters", label: "Personnages", Icon: Users },
+    { id: "characters", label: "Bots", Icon: Users },
     { id: "routines", label: "Routines", Icon: CalendarClock },
-    { id: "governance", label: "Gouvernance", Icon: ShieldCheck },
-    { id: "browser", label: "Poste isolé", Icon: Globe },
   ];
   function openHome() {
     const bot = view?.bots.find((b) => b.id === "mino");
@@ -474,8 +472,6 @@ function App() {
                     else if (id === "results") go({ page: "results" });
                     else if (id === "projects") go({ page: "projects" });
                     else if (id === "routines") go({ page: "routines" });
-                    else if (id === "governance") go({ page: "governance" });
-                    else if (id === "browser") go({ page: "browser" });
                     else if (id === "characters")
                       go({
                         page: "characters",
@@ -562,7 +558,11 @@ function App() {
                   ? "Document"
                   : route.page === "events"
                     ? "Événements de service"
-                    : nav.find((n) => n.id === route.page)?.label}
+                    : route.page === "governance"
+                      ? "Gouvernance"
+                      : route.page === "browser"
+                        ? "Navigateur des Bots"
+                        : nav.find((n) => n.id === route.page)?.label}
               </strong>
             )}
           </div>
@@ -631,6 +631,12 @@ function App() {
               drafts={drafts}
               book={book}
               live={[...live.values()]}
+              aside={
+                <BrowserSessionCard
+                  csrfToken={csrfToken()}
+                  onOpen={(sessionId) => go({ page: "browser", sessionId })}
+                />
+              }
               slots={{
                 task: (message) => <TaskCard port={port} message={message} />,
                 mission: (message) => (
@@ -664,7 +670,11 @@ function App() {
             ) : route.page === "governance" ? (
               <GovernancePage port={port} tab={route.tab} />
             ) : route.page === "browser" ? (
-              <BrowserSessionPanel csrfToken={csrfToken()} />
+              <BrowserSessionPanel
+                key={route.sessionId}
+                csrfToken={csrfToken()}
+                watch={route.sessionId}
+              />
             ) : route.page === "projects" ? (
               <ProjectsPage port={port} />
             ) : route.page === "missions" ? (
@@ -698,7 +708,7 @@ function App() {
                     onClick={() => go({ page: "characters" })}
                   >
                     <Plus size={16} />
-                    Nouveau personnage
+                    Nouveau Bot
                   </button>
                 </div>
                 {route.botId ? (
@@ -868,6 +878,24 @@ function App() {
                   onClick={() => setDialog("computer")}
                 >
                   <Monitor size={17} aria-hidden="true" /> Ordinateur et connexion téléphone
+                </button>
+                <button
+                  className="outline"
+                  onClick={() => {
+                    setDialog(null);
+                    go({ page: "governance" });
+                  }}
+                >
+                  <ShieldCheck size={17} aria-hidden="true" /> Gouvernance : droits, journal et coûts
+                </button>
+                <button
+                  className="outline"
+                  onClick={() => {
+                    setDialog(null);
+                    go({ page: "browser" });
+                  }}
+                >
+                  <Globe size={17} aria-hidden="true" /> Navigateur des Bots
                 </button>
                 <p className="notice">
                   Les animations suivent le mouvement réduit du système. Aucun

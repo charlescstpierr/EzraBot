@@ -59,7 +59,7 @@ export type Route =
   | { page: "results" }
   | { page: "inbox" }
   | { page: "governance"; tab?: "skills" }
-  | { page: "browser" };
+  | { page: "browser"; sessionId?: string };
 export type Port = {
   view: PcView;
   agents: AgentsView | null;

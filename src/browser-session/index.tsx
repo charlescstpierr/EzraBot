@@ -52,6 +52,8 @@ export type BrowserSessionPanelProps = {
   /** The sessions to list. Without it, the panel reads the list itself every few seconds. */
   sessions?: BrowserSessionView[];
   onError?: (message: string) => void;
+  /** The session to show at once, such as the one a conversation card leads to. */
+  watch?: string;
 };
 
 type Shown = { src: string; seq: number; width: number; height: number };
@@ -106,10 +108,11 @@ export function BrowserSessionPanel({
   baseUrl = "",
   sessions,
   onError,
+  watch,
 }: BrowserSessionPanelProps) {
   const [fetched, setFetched] = useState<BrowserSessionView[]>([]);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [watching, setWatching] = useState(false);
+  const [selectedId, setSelectedId] = useState<string | null>(watch ?? null);
+  const [watching, setWatching] = useState(Boolean(watch));
   const [live, setLive] = useState<BrowserSessionStreamState | null>(null);
   const [frame, setFrame] = useState<Shown | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -437,12 +440,12 @@ export function BrowserSessionPanel({
   };
 
   return (
-    <section className="content-page ez-bss" aria-label="Poste isolé">
-      <h2>Poste isolé</h2>
+    <section className="content-page ez-bss" aria-label="Navigateur des Bots">
+      <h2>Navigateur des Bots</h2>
       <p className="ez-bss-lead">
-        Chaque session Chromium tourne dans son propre conteneur. Vous regardez
-        ce que fait l’agent. Un clic ou une saisie de l’agent attend votre
-        accord ici.
+        Vos Bots visitent des sites dans ce navigateur, séparé du reste de votre
+        ordinateur. Vous les regardez faire. Chaque clic ou texte d’un Bot
+        attend votre accord.
       </p>
       <form
         className="ez-bss-open"
@@ -648,6 +651,109 @@ export function BrowserSessionPanel({
           )}
         </div>
       </div>
+    </section>
+  );
+}
+
+/** The Bots' browser inside a conversation: shown only while a session is open, with the step that waits for an answer. */
+export function BrowserSessionCard({
+  csrfToken,
+  baseUrl = "",
+  onOpen,
+}: {
+  csrfToken: string;
+  baseUrl?: string;
+  onOpen: (sessionId: string) => void;
+}) {
+  const [sessions, setSessions] = useState<BrowserSessionView[]>([]);
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const call = useCallback(
+    async (method: "GET" | "POST", path: string, payload?: unknown) => {
+      const res = await fetch(`${baseUrl}${path}`, {
+        method,
+        headers: {
+          "x-mino-csrf": csrfToken,
+          ...(payload === undefined ? {} : { "content-type": "application/json" }),
+        },
+        credentials: "same-origin",
+        ...(payload === undefined ? {} : { body: JSON.stringify(payload) }),
+      });
+      return (await res.json()) as BrowserSessionReply;
+    },
+    [baseUrl, csrfToken],
+  );
+  const refresh = useCallback(async () => {
+    try {
+      const reply = await call("GET", PATH);
+      if (reply.ok) setSessions(reply.sessions ?? []);
+    } catch {
+      // The full page reports a missing list. Here the card just stays as it was.
+    }
+  }, [call]);
+  useEffect(() => {
+    void refresh();
+    const timer = setInterval(() => void refresh(), LIST_REFRESH_MS);
+    return () => clearInterval(timer);
+  }, [refresh]);
+
+  const open = sessions.filter((session) => session.mode !== "closed");
+  const session = open.find((item) => item.approval) ?? open[0];
+  if (!session) return null;
+  const approval = session.approval;
+  const answer = async (approve: boolean) => {
+    if (!approval) return;
+    setPending(true);
+    try {
+      const reply = await call(
+        "POST",
+        `${PATH}/${encodeURIComponent(session.id)}/approval`,
+        { approvalId: approval.id, approve },
+      );
+      setError(reply.ok ? null : reply.error);
+      await refresh();
+    } catch {
+      setError("La réponse n’est pas partie. Réessayez.");
+    } finally {
+      setPending(false);
+    }
+  };
+  return (
+    <section
+      className={`ez-bss-card${approval ? " waiting" : ""}`}
+      aria-label="Navigateur des Bots"
+    >
+      <Globe size={18} aria-hidden="true" />
+      <div className="ez-bss-card-text">
+        <strong>
+          {approval ? "Un Bot attend votre accord" : "Un Bot utilise le navigateur"}
+        </strong>
+        <span>{approval ? approval.detail : session.url}</span>
+        {error && <span role="alert">{error}</span>}
+      </div>
+      {approval && (
+        <>
+          <button
+            type="button"
+            className="black"
+            disabled={pending}
+            onClick={() => void answer(true)}
+          >
+            Approuver
+          </button>
+          <button
+            type="button"
+            className="outline"
+            disabled={pending}
+            onClick={() => void answer(false)}
+          >
+            Refuser
+          </button>
+        </>
+      )}
+      <button type="button" className="outline" onClick={() => onOpen(session.id)}>
+        Regarder
+      </button>
     </section>
   );
 }

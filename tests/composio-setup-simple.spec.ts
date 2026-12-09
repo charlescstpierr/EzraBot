@@ -236,7 +236,7 @@ test("clé tapée dans la page : refus, activation à chaud, service géré, lec
   await quick
     .getByLabel("Compte à autoriser")
     .selectOption({ label: "Gmail (synthétique) · gmail" });
-  await quick.getByLabel("Personnage").selectOption({ label: "Mino" });
+  await quick.getByLabel("Bot").selectOption({ label: "Mino" });
   await quick
     .getByRole("button", { name: "Autoriser la lecture seule" })
     .click();
@@ -306,7 +306,7 @@ test("clé tapée dans la page : refus, activation à chaud, service géré, lec
     .getByRole("dialog")
     .getByRole("button", { name: "Fermer" })
     .click();
-  await page.getByRole("button", { name: "Personnages", exact: true }).click();
+  await page.getByRole("button", { name: "Bots", exact: true }).click();
   await page
     .locator(".character-tabs")
     .getByRole("button", { name: "Nova" })
@@ -368,7 +368,7 @@ test("clé tapée dans la page : refus, activation à chaud, service géré, lec
   await expect(
     rights.getByRole("checkbox", { name: /GMAIL_LIST_LABELS/ }),
   ).not.toBeChecked();
-  await evidence(page, "7-personnage-1280");
+  await evidence(page, "7-Bot-1280");
   await rights.getByRole("button", { name: "Enregistrer" }).click();
   await expect(
     rights.getByRole("listitem").filter({ hasText: "GMAIL_SEND_EMAIL" }),

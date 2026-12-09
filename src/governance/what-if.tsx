@@ -55,7 +55,7 @@ async function simulate(proposal: ToolProposalView): Promise<Line[]> {
           botId: proposal.botId,
           threadId: proposal.threadId,
         })
-      : "Ce fil appartient à un autre personnage : aucune règle de fil ne peut le couvrir.",
+      : "Ce fil appartient à un autre Bot : aucune règle de fil ne peut le couvrir.",
     ask("next-equivalent", { scope: "always", ...pin }),
   ]);
   return [
@@ -99,7 +99,7 @@ export function WhatIfPanel({ port }: { port: Port }) {
   const [busy, setBusy] = useState("");
   const open = port.view.tools.proposals.filter((p) => p.state === "open");
   const botName = (id: string) =>
-    port.view.bots.find((b) => b.id === id)?.name ?? "Personnage supprimé";
+    port.view.bots.find((b) => b.id === id)?.name ?? "Bot supprimé";
   return (
     <section aria-label="Simulation des règles">
       <h2>Simuler une règle</h2>

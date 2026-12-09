@@ -259,7 +259,7 @@ export function createEvents(kit: Pick<LedgerKit, 'get' | 'all' | 'run' | 'trans
   };
   const requireReady = (row: Row) => {
     requireTransport(row);
-    if (!get('SELECT 1 AS x FROM bots WHERE id = ? AND deleted_at IS NULL', str(row, 'bot_id'))) deps.refuse('not_found', 'Le personnage de cet abonnement a été supprimé.');
+    if (!get('SELECT 1 AS x FROM bots WHERE id = ? AND deleted_at IS NULL', str(row, 'bot_id'))) deps.refuse('not_found', 'Le Bot de cet abonnement a été supprimé.');
     const account = accountRow(str(row, 'account_id'));
     if (!account || str(account, 'status') !== 'ACTIVE') {
       deps.refuse('invalid_transition', 'Le dernier état connu de ce compte n’est pas actif. Vérifiez la connexion dans Services, puis réessayez. Rien n’a été activé.');
@@ -280,7 +280,7 @@ export function createEvents(kit: Pick<LedgerKit, 'get' | 'all' | 'run' | 'trans
     switch (command.type) {
       case 'subscription.create': {
         const transport = requireTransport(null, named);
-        if (!get('SELECT 1 AS x FROM bots WHERE id = ? AND deleted_at IS NULL', command.botId)) deps.refuse('not_found', 'Ce personnage n’existe pas ou a été supprimé.');
+        if (!get('SELECT 1 AS x FROM bots WHERE id = ? AND deleted_at IS NULL', command.botId)) deps.refuse('not_found', 'Ce Bot n’existe pas ou a été supprimé.');
         if (!accountRow(command.accountId)) deps.refuse('not_found', 'Ce compte n’est pas connu de ce serveur. Connectez-le d’abord dans Services.');
         if (get('SELECT 1 AS x FROM event_subscriptions WHERE transport = ? AND trigger_id = ?', transport, command.triggerId)) {
           deps.refuse('request_conflict', 'Ce déclencheur a déjà un abonnement, même révoqué. Configurez un nouveau déclencheur chez le fournisseur pour un autre usage. Rien n’a été créé.');

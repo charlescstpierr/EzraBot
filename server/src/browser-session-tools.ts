@@ -114,7 +114,7 @@ export function createBrowserSessionTools(options: { registry: BrowserSessionReg
 
   const tools: SessionTool[] = [
     tool('browser_session_open', false,
-      `Ouvre une adresse web publique dans une session de navigateur isolée que la personne voit en direct sur le PC (« Poste isolé »), puis rend l’identifiant de la session, son adresse et son texte visible. Une session reste sur l’hôte qu’elle a ouvert. ${SNAPSHOT_NOTE}`,
+      `Ouvre une adresse web publique dans une session de navigateur isolée que la personne voit en direct sur le PC (« Navigateur des Bots »), puis rend l’identifiant de la session, son adresse et son texte visible. Une session reste sur l’hôte qu’elle a ouvert. ${SNAPSHOT_NOTE}`,
       { type: 'object', additionalProperties: false, required: ['url'], properties: { url: URL_SCHEMA, sessionId: { ...ID_SCHEMA, description: 'Identifiant voulu ; sans valeur, Mino en choisit un.' } } },
       async args => {
         const parsed = OpenArgs.safeParse(args);

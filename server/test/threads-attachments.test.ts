@@ -127,7 +127,7 @@ test('conversations are created, renamed and archived; the first one stays open 
     ok(store.dispatch({ type: 'thread.archive', requestId: randomUUID(), threadId: second, archived: false }));
     send(store, 'nova', 'de retour', { threadId: second });
     refused(store.dispatch({ type: 'thread.archive', requestId: randomUUID(), threadId: second, archived: true }), 'busy', /attend ou est en cours/);
-    refused(store.dispatch({ type: 'message.send', requestId: randomUUID(), botId: 'atlas', text: 'intrus', attachments: [], threadId: second }), 'invalid_command', /autre personnage/);
+    refused(store.dispatch({ type: 'message.send', requestId: randomUUID(), botId: 'atlas', text: 'intrus', attachments: [], threadId: second }), 'invalid_command', /autre Bot/);
     refused(store.dispatch({ type: 'thread.rename', requestId: randomUUID(), threadId: 'th_inconnu', title: 'x' }), 'not_found', /n’existe pas/);
     assert.equal(send(store, 'nova', 'sans fil précisé').messageId.length > 0, true);
     const last = store.view().messages.at(-1);

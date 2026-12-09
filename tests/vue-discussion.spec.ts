@@ -26,7 +26,7 @@ test("le menu « + » s’ouvre, se ferme avec Échap ou un clic à côté, et r
   await page.goto("/");
   await expect(input(page)).toBeEnabled();
   await expect(
-    page.getByRole("button", { name: "Inviter un personnage" }),
+    page.getByRole("button", { name: "Inviter un Bot" }),
   ).toHaveCount(0);
   await plus(page).click();
   await expect(plus(page)).toHaveAttribute("aria-expanded", "true");
@@ -44,14 +44,14 @@ test("le menu « + » s’ouvre, se ferme avec Échap ou un clic à côté, et r
   await expect(plus(page)).toHaveAttribute("aria-expanded", "false");
 });
 
-test("au clavier, « Inviter un personnage » porte le focus dans la liste et Échap le rend au message", async ({
+test("au clavier, « Inviter un Bot » porte le focus dans la liste et Échap le rend au message", async ({
   page,
 }) => {
   await page.goto("/");
   await expect(input(page)).toBeEnabled();
   await plus(page).focus();
   await page.keyboard.press("Enter");
-  await page.getByRole("button", { name: "Inviter un personnage" }).focus();
+  await page.getByRole("button", { name: "Inviter un Bot" }).focus();
   await page.keyboard.press("Enter");
   const fan = page.locator(".bot-fan");
   await expect(fan).toBeVisible();
@@ -60,7 +60,7 @@ test("au clavier, « Inviter un personnage » porte le focus dans la liste et É
   await plus(page).focus();
   await page.keyboard.press("Enter");
   await expect(plus(page)).toHaveAttribute("aria-expanded", "true");
-  await page.getByRole("button", { name: "Inviter un personnage" }).focus();
+  await page.getByRole("button", { name: "Inviter un Bot" }).focus();
   await page.keyboard.press("Enter");
   await expect(fan).toBeVisible();
   await expect(fan.getByRole("button").first()).toBeFocused();

@@ -109,7 +109,7 @@ export function SearchBox({ port }: { port: Port }) {
           {hits.map((hit, i) => {
             const name =
               port.view.bots.find((b) => b.id === hit.threadBotId)?.name ??
-              "Personnage supprimé";
+              "Bot supprimé";
             return (
               <button
                 key={

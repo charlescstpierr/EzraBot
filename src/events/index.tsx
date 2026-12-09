@@ -32,7 +32,7 @@ const REFUSALS: Record<EventRefusal, string> = {
   inactive: "l’abonnement n’était pas encore activé",
   paused: "l’abonnement était en pause",
   revoked: "l’abonnement était révoqué",
-  bot_deleted: "le personnage avait été supprimé",
+  bot_deleted: "le Bot avait été supprimé",
   trigger_mismatch: "le type d’événement ne correspond pas à l’abonnement",
   account_mismatch: "l’événement vient d’un autre compte",
   account_inactive: "le dernier état connu du compte n’était pas actif",
@@ -66,7 +66,7 @@ function receiptLabel(receipt: EventReceiptView): string {
     : "";
   if (receipt.outcome === "refused")
     return `${when} : refusé, ${receipt.reason ? REFUSALS[receipt.reason] : "raison inconnue"}${conflicts}`;
-  return `${when} : demande créée${receipt.workId ? "" : ", effacée depuis avec son personnage"}${conflicts}`;
+  return `${when} : demande créée${receipt.workId ? "" : ", effacée depuis avec son Bot"}${conflicts}`;
 }
 
 type Draft = Omit<CommandOf<"subscription.create">, "type" | "requestId">;
@@ -152,14 +152,14 @@ function SubscriptionForm({
       {subscription && (
         <p>
           Cette modification porte sur la révision {baseRevision}. Le
-          personnage, le compte et le déclencheur ne changent pas : pour un
+          Bot, le compte et le déclencheur ne changent pas : pour un
           autre usage, configurez un nouveau déclencheur chez le fournisseur.
         </p>
       )}
       <fieldset disabled={action.disabled}>
         <div className="ez-event-row">
           <label>
-            Personnage
+            Bot
             <select
               value={draft.botId}
               disabled={frozen}
@@ -294,11 +294,11 @@ function SubscriptionCard({
     <article
       ref={card}
       className={focused ? "ez-event focused" : "ez-event"}
-      aria-label={`Abonnement ${subscription.triggerSlug} de ${bot?.name ?? "personnage supprimé"}`}
+      aria-label={`Abonnement ${subscription.triggerSlug} de ${bot?.name ?? "Bot supprimé"}`}
     >
       <header>
         {bot && <Mascot shape={bot.shape} color={bot.color} size={28} />}
-        <strong>{bot?.name ?? "Personnage supprimé"}</strong>
+        <strong>{bot?.name ?? "Bot supprimé"}</strong>
         <span className={`ez-event-state ${subscription.state}`}>
           {STATES[subscription.state]}
         </span>
@@ -318,7 +318,7 @@ function SubscriptionCard({
       {subscription.text ? (
         <p className="ez-event-text">{subscription.text}</p>
       ) : (
-        <p className="ez-event-note">Consigne effacée avec son personnage.</p>
+        <p className="ez-event-note">Consigne effacée avec son Bot.</p>
       )}
       <p className="ez-event-source">
         {subscription.fields.length
@@ -437,7 +437,7 @@ function SubscriptionCard({
       {revoking && subscription.state !== "revoked" && (
         <p className="ez-event-note">
           La révocation est définitive. Ce déclencheur reste lié à cet
-          abonnement : il ne pourra servir à aucun autre personnage. Les
+          abonnement : il ne pourra servir à aucun autre Bot. Les
           demandes déjà reçues et pas encore parties sont annulées.
         </p>
       )}

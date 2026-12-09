@@ -170,7 +170,7 @@ export function createDeviceHandler(options: Options) {
     if (req.method === 'POST' && url.pathname === '/m/commands') {
       const input = await read(req);
       if (input !== null && typeof input === 'object' && 'type' in input && MEMORY_COMMAND_TYPES.some(type => type === input.type)) {
-        throw new DeviceError(403, 'command_refused', 'La mémoire Honcho d’un personnage se gère sur l’ordinateur.');
+        throw new DeviceError(403, 'command_refused', 'La mémoire Honcho d’un Bot se gère sur l’ordinateur.');
       }
       const parsed = CommandSchema.safeParse(input);
       if (!parsed.success) throw new DeviceError(422, 'invalid_command', 'Cette commande est invalide.');

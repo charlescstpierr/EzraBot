@@ -32,12 +32,12 @@ test("preuves visuelles du client avec un espace synthétique vide", async ({
     path: info.outputPath("apres-chat-desktop.png"),
     fullPage: true,
   });
-  await page.getByRole("button", { name: "Personnages", exact: true }).click();
+  await page.getByRole("button", { name: "Bots", exact: true }).click();
   await expect(
-    page.getByRole("heading", { name: "Un compagnon à votre image." }),
+    page.getByRole("heading", { name: "Un Bot à votre image." }),
   ).toBeVisible();
   await page.screenshot({
-    path: info.outputPath("apres-personnages-desktop.png"),
+    path: info.outputPath("apres-Bots-desktop.png"),
     fullPage: true,
   });
   await page.getByRole("button", { name: "Conversation", exact: true }).click();

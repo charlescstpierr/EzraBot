@@ -61,12 +61,12 @@ export function NeedsYouPage({
         </p>
       )}
       <label className="needs-you-filter">
-        Personnage
+        Bot
         <select
           value={activeBotId}
           onChange={(event) => setBotId(event.target.value)}
         >
-          <option value="">Tous les personnages</option>
+          <option value="">Tous les Bots</option>
           {port.view.bots.map((bot) => (
             <option key={bot.id} value={bot.id}>
               {bot.name}
