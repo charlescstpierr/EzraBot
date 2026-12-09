@@ -1069,6 +1069,7 @@ function Thread({
               aria-expanded={plus}
               onClick={() => {
                 setFan(false);
+                setHideQuery(true);
                 setPlus(!plus);
               }}
             >

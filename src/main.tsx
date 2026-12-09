@@ -548,7 +548,7 @@ function App() {
               <PanelLeft size={20} />
             </button>
             {selectedBot && route.page === "chat" ? (
-              <div className="bot-title">
+              <div className="bot-title" title={selectedBot.name}>
                 <Mascot
                   shape={selectedBot.shape}
                   color={selectedBot.color}
@@ -867,7 +867,7 @@ function App() {
                   className="outline"
                   onClick={() => setDialog("computer")}
                 >
-                  <Monitor size={17} /> Ordinateur et connexion téléphone
+                  <Monitor size={17} aria-hidden="true" /> Ordinateur et connexion téléphone
                 </button>
                 <p className="notice">
                   Les animations suivent le mouvement réduit du système. Aucun

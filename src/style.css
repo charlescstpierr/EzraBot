@@ -322,6 +322,7 @@ main > header {
   height: 82px;
   padding: 0 34px;
   display: flex;
+  gap: 12px;
   align-items: center;
   justify-content: space-between;
   flex: none;

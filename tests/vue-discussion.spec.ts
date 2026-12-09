@@ -247,3 +247,21 @@ for (const width of [701, 1024]) {
     await expect(options(page)).toBeInViewport({ ratio: 1 });
   });
 }
+
+test("un seul menu à la fois : quitter « ··· » au clavier le ferme, et « + » cache la liste « @ »", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await expect(input(page)).toBeEnabled();
+  await options(page).click();
+  await expect(options(page)).toHaveAttribute("aria-expanded", "true");
+  await input(page).focus();
+  await expect(options(page)).toHaveAttribute("aria-expanded", "false");
+  await input(page).fill("salut @");
+  await expect(page.locator(".bot-fan")).toBeVisible();
+  await plus(page).click();
+  await expect(plus(page)).toHaveAttribute("aria-expanded", "true");
+  await expect(page.locator(".bot-fan")).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(plus(page)).toBeFocused();
+});
