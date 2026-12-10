@@ -213,12 +213,13 @@ export const TTS_UNSUPPORTED =
   "La lecture vocale n’est pas disponible dans ce navigateur. La réponse reste à lire à l’écran.";
 export const TTS_NO_VOICE =
   "La lecture vocale n’est pas disponible : aucune voix n’est installée dans ce navigateur ou dans l’application de bureau. La réponse reste à lire à l’écran.";
+export const TTS_NO_FRENCH_VOICE =
+  "Aucune voix française n’est installée dans ce navigateur. La réponse reste à lire à l’écran.";
 const TTS_EMPTY = "Cette réponse n’a pas de texte à lire à voix haute.";
 const TTS_FAILED =
   "La lecture vocale s’est arrêtée sur une erreur du navigateur. La réponse reste à lire à l’écran.";
 const NO_VOICE_ERRORS = new Set([
   "synthesis-unavailable",
-  "language-unavailable",
   "voice-unavailable",
 ]);
 
@@ -262,7 +263,7 @@ function hasNoVoice(port: SpeechPort, error: string): boolean {
   }
 }
 
-const markdown = new MarkdownIt({ html: true });
+const markdown = new MarkdownIt({ html: true }).disable("html_block");
 const URL_PATTERN = /https?:\/\/[^\s<>]+/g;
 
 function spokenInline(children: readonly Token[]): string {
@@ -362,7 +363,11 @@ export function useSpeechPlayback(options: {
           return setAnnounce("Lecture arrêtée.");
         setAnnounce("");
         handlers.current.fail(
-          hasNoVoice(port, event.error) ? TTS_NO_VOICE : TTS_FAILED,
+          event.error === "language-unavailable"
+            ? TTS_NO_FRENCH_VOICE
+            : hasNoVoice(port, event.error)
+              ? TTS_NO_VOICE
+              : TTS_FAILED,
         );
       },
     };

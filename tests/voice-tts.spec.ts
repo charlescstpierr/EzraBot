@@ -226,6 +226,9 @@ test("la lecture vocale suit l’analyse Markdown : blocs de code imbriqués, li
   expect(stripMarkdownForSpeech("Remplace &lt;nom&gt; par ton nom.")).toBe(
     "Remplace <nom> par ton nom.",
   );
+  expect(
+    stripMarkdownForSpeech("<div>Bonjour</div>\nLa réponse continue."),
+  ).toBe("Bonjour. La réponse continue.");
   const started = Date.now();
   expect(stripMarkdownForSpeech("<a".repeat(50_000))).toContain("<a");
   expect(Date.now() - started).toBeLessThan(1_000);
