@@ -217,10 +217,19 @@ export type Admission = {
 const revisionOf = (target: Target): string | null => (target.kind === 'chat' ? null : target.revision);
 const dayOf = (instant: string): string => instant.slice(0, 10);
 
+const dollars = (micros: number): string => `${(micros / 1_000_000).toFixed(2).replace('.', ',')} $ US`;
+
 const costColumns = (cost: Cost): [kind: Cost['kind'], micros: number | null, currency: string | null, note: string] =>
   cost.kind === 'unavailable' ? [cost.kind, null, null, cost.reason] : [cost.kind, cost.micros, cost.currency, cost.kind === 'estimated' ? cost.method : ''];
 
-export function createAdmission(kit: Pick<LedgerKit, 'get' | 'all' | 'run' | 'transaction' | 'now' | 'newId'>, initial: AdmissionPolicy): Admission {
+/** The USD microdollars a budget's calls billed on a UTC day, as the usage ledger records them after each reply. */
+export type RecordedSpend = (budget: string, day: string) => number;
+
+export function createAdmission(
+  kit: Pick<LedgerKit, 'get' | 'all' | 'run' | 'transaction' | 'now' | 'newId'>,
+  initial: AdmissionPolicy,
+  recordedSpend: RecordedSpend = () => 0,
+): Admission {
   const { get, all, run, now, newId } = kit;
   let policy = initial;
   const denied = (code: DenialCode, message: string): Denied => ({ ok: false, code, message });
@@ -259,14 +268,18 @@ export function createAdmission(kit: Pick<LedgerKit, 'get' | 'all' | 'run' | 'tr
         return denied('calls_exhausted', `Plafond d’appels du jour atteint pour « ${declared.budget} » : ${int(spent, 'calls')} sur ${budget.callsPerDay}. Aucun appel n’est parti. Le compteur repart à minuit UTC ; le plafond se règle avec MINO_BUDGETS.`);
       }
       const cost = declared.cost;
+      const ceiling = budget.spendPerDay;
+      const recorded = ceiling?.currency === 'USD' ? recordedSpend(declared.budget, day) : 0;
+      const daySpend = int(spent, 'known') + int(spent, 'estimated') + recorded;
       if (cost.kind !== 'unavailable') {
-        const ceiling = budget.spendPerDay;
         if (!ceiling || ceiling.currency !== cost.currency) {
           return denied('not_configured', `La capacité « ${capability} » a un prix en ${cost.currency}, mais le budget « ${declared.budget} » n’a aucun plafond de dépense dans cette devise. Aucun appel n’est parti.`);
         }
-        if (int(spent, 'known') + int(spent, 'estimated') + cost.micros > ceiling.micros) {
+        if (daySpend + cost.micros > ceiling.micros) {
           return denied('spend_exhausted', `Plafond de dépense du jour atteint pour « ${declared.budget} ». Aucun appel n’est parti. Le compteur repart à minuit UTC ; le plafond se règle avec MINO_BUDGETS.`);
         }
+      } else if (ceiling?.currency === 'USD' && daySpend >= ceiling.micros) {
+        return denied('spend_exhausted', `Plafond de dépense du jour atteint pour « ${declared.budget} » : ${dollars(daySpend)} dépensés sur ${dollars(ceiling.micros)}. Aucun appel n’est parti. Le compteur repart à minuit UTC ; le plafond se règle avec MINO_BUDGETS.`);
       }
       const reservationId = newId('res');
       run(`INSERT INTO reservations(id, capability, budget, day, source_kind, source_id, target_kind, target_id, target_revision, state,

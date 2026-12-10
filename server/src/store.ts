@@ -1083,8 +1083,9 @@ export function openStore(options: StoreOptions): Store {
   };
 
   const sign = (payload: unknown) => createHmac('sha256', hmacKey).update(stableStringify(payload)).digest('hex');
-  const admission = createAdmission({ get, all, run, transaction, now, newId }, options.policy ?? DEFAULT_POLICY);
+  const policy = options.policy ?? DEFAULT_POLICY;
   const usageLedger = createUsageLedger({ get, all, run, now, newId });
+  const admission = createAdmission({ get, all, run, transaction, now, newId }, policy, (budget, day) => usageLedger.spentMicrosForDay(budget, day));
   const channels = createChannelLedger({ get, all, run, now });
   const engineSettings = options.engines ?? { default: 'codex', configured: ['codex'], tools: ['codex'] };
   const listOf = (list: readonly EngineKind[] | (() => readonly EngineKind[])) => (typeof list === 'function' ? list() : list);

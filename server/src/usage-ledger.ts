@@ -135,6 +135,8 @@ export type UsageLedger = {
   /** Appends one row for a request of this call. False when the call is gone or was claimed for another engine. */
   record(attemptId: string, request: BilledRequest): boolean;
   today(): StoreDiagnostics['usageToday'];
+  /** The known USD microdollars this provider billed on that UTC day. A request without a cost adds nothing. */
+  spentMicrosForDay(provider: string, day: string): number;
   /** Lists the rows of the erased calls in `purge_target`. */
   markPurge(attemptTargets: string): void;
 };
@@ -167,6 +169,9 @@ export function createUsageLedger(kit: Pick<LedgerKit, 'get' | 'all' | 'run' | '
         unknownCostCount: int(row, 'unknown_cost'),
       }));
       return { day, pricingVersion: PRICING_VERSION, providers };
+    },
+    spentMicrosForDay(provider, day) {
+      return int(get(`SELECT COALESCE(SUM(cost_usd_micros), 0) AS micros FROM usage_ledger WHERE provider = ? AND substr(created_at, 1, 10) = ?`, provider, day) ?? {}, 'micros');
     },
     markPurge(attemptTargets) {
       run(`INSERT OR IGNORE INTO purge_target(tbl, id) SELECT 'usage_ledger', id FROM usage_ledger WHERE attempt_id IN (${attemptTargets})`);
