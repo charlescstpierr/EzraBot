@@ -190,7 +190,7 @@ const agentWorker = createAgentWorker({ missions, engine: agentEngine, log, tool
 const agents = createAgentRoutes({ missions, worker: agentWorker, engine: agentEngine,
   coordination: { bot: botId => store.leadCandidate(botId), origin: messageId => store.missionOrigin(messageId) } });
 const claudeOptions = { command: process.env.MINO_CLAUDE_BIN ?? 'claude', workDir };
-const apiEngines = () => Object.fromEntries(apiKinds.flatMap(kind => {
+const createApiEngines = () => Object.fromEntries(apiKinds.flatMap(kind => {
   const config = apiProviders[kind];
   return config ? [[kind, createApiEngine({ provider: kind, ...config })]] : [];
 }));
@@ -201,20 +201,18 @@ const engine = createEngineRouter({
     // Service tools are always accepted: a key saved from the PC turns them on without restarting the engine.
     codex: createEnginePool(codexSlots({ ...engineOptions, dynamicTools: true as const }, chatCapacity)),
     ...(claudeOffered ? { claude: createEnginePool(claudeSlots(claudeOptions, chatCapacity)) } : {}),
-    ...apiEngines(),
+    ...createApiEngines(),
   },
 });
 const live = createLiveHub({ rev: store.rev });
 store.onChange(() => live.publishRev(store.rev));
-// One document at a time, on the engine its Bot is pinned to, Codex when unpinned. Each engine here is its own instance:
-// a document never takes a chat slot, and each instance is closed once.
 const docEngine = createEngineRouter({
   defaultKind: 'codex',
   capacity: 1,
   engines: {
     codex: createCodexEngine(engineOptions),
     ...(claudeOffered ? { claude: createClaudeEngine(claudeOptions) } : {}),
-    ...apiEngines(),
+    ...createApiEngines(),
   },
 });
 const mcp = mcpServers ? createMcpHub(mcpServers, { clientVersion: VERSION }) : null;

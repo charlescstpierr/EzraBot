@@ -1,3 +1,5 @@
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { mkdtempSync } from './fixtures/temp.js';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
@@ -264,7 +266,6 @@ test('a Bot pinned to an engine this server lacks is refused with provider_unava
   const before = storeWith(path, ['codex', 'gemini'], withApiCapabilities(DEFAULT_POLICY, ['gemini']));
   pin(before, 'gemini');
   before.close();
-  // The server restarts without its Gemini key: the pin stays, and only Codex is configured.
   const store = storeWith(path, ['codex'], DEFAULT_POLICY);
   const codex = fakeCodex(DRAFT);
   let doc = { workId: '', taskId: '' };
@@ -317,5 +318,51 @@ test('documents count against their own engine’s budget: Codex for an unpinned
   assert.deepEqual(rows(path, `SELECT capability, budget, state FROM reservations WHERE state <> 'released' ORDER BY capability`), [
     { capability: 'codex.document', budget: 'codex', state: 'settled' },
     { capability: 'openai.document', budget: 'openai', state: 'settled' },
+  ]);
+});
+
+test('a Bot pinned to local drafts a document through the local OpenAI-compatible server at zero cost without calling Codex', async () => {
+  const path = join(tempDir(), 'mino.sqlite');
+  const store = storeWith(path, ['codex', 'local'], withApiCapabilities(DEFAULT_POLICY, ['local']));
+  const server = createServer((req, res) => {
+    req.resume();
+    req.on('end', () => {
+      if (req.method === 'GET' && req.url === '/v1/models') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ data: [{ id: 'qwen2.5:14b' }] }));
+        return;
+      }
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      res.write(`data: ${JSON.stringify({ model: 'qwen2.5:14b', choices: [{ index: 0, delta: { content: JSON.stringify(DRAFT) } }] })}\n\n`);
+      res.write(`data: ${JSON.stringify({ model: 'qwen2.5:14b', choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] })}\n\n`);
+      res.write(`data: ${JSON.stringify({ choices: [], usage: { prompt_tokens: 120, completion_tokens: 40 } })}\n\n`);
+      res.end('data: [DONE]\n\n');
+    });
+  });
+  await new Promise<void>(done => server.listen(0, '127.0.0.1', done));
+  const { port } = server.address() as AddressInfo;
+  const codex = fakeCodex();
+  const local = createApiEngine({ provider: 'local', apiKey: '', baseUrl: `http://127.0.0.1:${port}/v1`, model: 'qwen2.5:14b' });
+  let doc = { workId: '', taskId: '' };
+  try {
+    pin(store, 'local');
+    await runDocs(store, { codex: codex.engine, local }, async () => {
+      doc = write(store, 'Rédige un plan pour la fête');
+    });
+    const work = workOf(store.view(), doc.workId);
+    assert.equal(work.attempt?.state, 'succeeded', work.attempt?.error ?? '');
+    assert.equal(work.attempt?.engine, 'local');
+    assert.deepEqual(versions(store, doc.workId), [[1, DRAFT.deliverable.title, DRAFT.deliverable.body]]);
+    assert.equal(codex.calls.length, 0, 'Codex never ran');
+  } finally {
+    store.close();
+    server.closeAllConnections();
+    await new Promise<void>(done => server.close(() => done()));
+  }
+  assert.deepEqual(rows(path, 'SELECT capability, budget, state, cost_kind, cost_micros FROM reservations'), [
+    { capability: 'local.document', budget: 'local', state: 'settled', cost_kind: 'known', cost_micros: 0 },
+  ]);
+  assert.deepEqual(rows(path, 'SELECT provider, cost_usd_micros FROM usage_ledger'), [
+    { provider: 'local', cost_usd_micros: 0 },
   ]);
 });

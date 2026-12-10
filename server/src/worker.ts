@@ -44,10 +44,6 @@ const capacityOf = (engine: Engine | EnginePool): number => ('capacity' in engin
 
 export function createWorker(options: {
   store: Store;
-  /**
-   * A pool runs as many chat calls at once as it has slots, each for a different character and thread.
-   * The document lane takes one call at a time, on the engine frozen in its claim.
-   */
   engines: { chat: Engine | EnginePool; doc: Engine | EnginePool };
   /** Service tools for a chat turn. The document lane never asks. */
   tools?: { forClaim(claim: Claim): TurnTools | undefined };

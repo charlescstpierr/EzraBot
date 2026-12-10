@@ -2101,7 +2101,6 @@ export function openStore(options: StoreOptions): Store {
     // An event never gets a right, an MCP read, a connection or a skill; a check-in gets nothing beyond its fact list.
     const fromEvent = trigger === 'event' || trigger === 'checkin';
     const pinned = oneOfOrNull(prepared.bot, 'engine', ENGINE_KINDS);
-    // An unpinned document runs on Codex. A pin to an engine this server lacks is refused at claim, never moved.
     const engine: EngineKind = pinned ?? (lane === 'chat' ? engines.default : 'codex');
     const toolsAccepted = engines.tools.includes(engine);
     const toolGrants = toolsAccepted && serviceTools() && lane === 'chat' && purpose.kind === 'request' && !fromEvent && prepared.source.chosen?.holds !== false
@@ -2335,7 +2334,6 @@ export function openStore(options: StoreOptions): Store {
   }
 
   const capabilityOf = (claim: Pick<Claim, 'lane' | 'engine'>): string => (claim.lane === 'chat' ? chatCapability : docCapability)(claim.engine);
-  /** Why this claim's engine cannot run it here, in either lane. Nothing was reserved or sent. */
   const engineRefusal = (claim: Claim): EngineOutcome | null => (engines.configured.includes(claim.engine) ? null : engineFailure('provider_unavailable',
     `Ce Bot est épinglé sur « ${claim.engine} », qui n’est pas configuré sur ce serveur. Mino n’a rien envoyé et n’a essayé aucun autre fournisseur.`));
   /** The call of a claim, as the admission registry names it. A document call is reserved against the goal revision it was composed for. */
