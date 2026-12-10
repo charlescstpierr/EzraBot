@@ -1,35 +1,11 @@
 import assert from 'node:assert/strict';
-import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { createSecretVault, SecretVaultError, VAULT_SLOTS, vaultPath, type SafeStoragePort, type VaultSlot } from '../src/secret-vault';
-import { freePort, http, launch, tempDir } from './support';
+import { fakeSafeStorage, freePort, http, launch, tempDir } from './support';
 
 const KEY = 'ak_synthetique_coffre_0123456789';
-
-/** AES-256-GCM stand-in for Electron's OS-keyring safeStorage: ciphertext never exposes the plaintext. */
-function fakeSafeStorage(options: { available?: boolean; backend?: string } = {}): SafeStoragePort {
-  const secret = randomBytes(32);
-  return {
-    isEncryptionAvailable: () => options.available ?? true,
-    getSelectedStorageBackend: () => options.backend ?? 'gnome_libsecret',
-    encryptString(plainText) {
-      const iv = randomBytes(12);
-      const cipher = createCipheriv('aes-256-gcm', secret, iv);
-      const body = Buffer.concat([cipher.update(plainText, 'utf8'), cipher.final()]);
-      return Buffer.concat([iv, cipher.getAuthTag(), body]);
-    },
-    decryptString(encrypted) {
-      const iv = encrypted.subarray(0, 12);
-      const tag = encrypted.subarray(12, 28);
-      const body = encrypted.subarray(28);
-      const decipher = createDecipheriv('aes-256-gcm', secret, iv);
-      decipher.setAuthTag(tag);
-      return Buffer.concat([decipher.update(body), decipher.final()]).toString('utf8');
-    },
-  };
-}
 
 test('encrypted vault stores ciphertext with mode 0600, never plaintext, and removes cleanly', t => {
   const dir = tempDir(t);
@@ -184,9 +160,10 @@ test('named slots keep one encrypted file each, Composio keeps its historical fi
   const vault = createSecretVault(dir, fakeSafeStorage());
   const keys: Record<VaultSlot, string> = {
     composio: KEY, openai: 'sk-test-openai-0123456789', anthropic: 'sk-ant-test-0123456789', gemini: 'AIza-test-gemini-0123456789', local: 'vllm-test-local-0123456789',
+    honcho: 'hch-test-honcho-0123456789',
   };
   for (const slot of VAULT_SLOTS) vault.save(keys[slot], slot);
-  assert.deepEqual(readdirSync(dir).sort(), ['anthropic.key.enc', 'composio.key.enc', 'gemini.key.enc', 'local.key.enc', 'openai.key.enc']);
+  assert.deepEqual(readdirSync(dir).sort(), ['anthropic.key.enc', 'composio.key.enc', 'gemini.key.enc', 'honcho.key.enc', 'local.key.enc', 'openai.key.enc']);
   assert.equal(vaultPath(dir), join(dir, 'composio.key.enc'), 'no slot still means the Composio file');
   for (const slot of VAULT_SLOTS) {
     const path = vaultPath(dir, slot);
@@ -248,6 +225,8 @@ const ask = message => new Promise(done => {
   replies.push(await ask({ type: 'vault:save', slot: 'evil', key: 'AIza-test-gemini-0123456789' }));
   replies.push(await ask({ type: 'vault:remove', slot: 'openai' }));
   replies.push(await ask({ type: 'vault:remove', slot: 42 }));
+  replies.push(await ask({ type: 'vault:save', slot: 'honcho', key: 'hch-test-honcho-0123456789' }));
+  replies.push(await ask({ type: 'vault:load', slot: 'honcho' }));
   writeFileSync(${JSON.stringify(out)}, JSON.stringify(replies.map(({ id, ...rest }) => rest)));
   process.stdout.write(JSON.stringify({ event: 'ready', url: 'http://127.0.0.1:' + process.env.MINO_PORT }) + '\\n');
   process.on('SIGTERM', () => process.exit(0));
@@ -264,7 +243,11 @@ const ask = message => new Promise(done => {
     { type: 'vault:ack', ok: false },
     { type: 'vault:ack', ok: true },
     { type: 'vault:ack', ok: false },
+    { type: 'vault:ack', ok: true, source: 'vault' },
+    { type: 'vault:loaded', persistent: true, key: 'hch-test-honcho-0123456789' },
   ]);
+  assert.equal(vault.read('honcho'), 'hch-test-honcho-0123456789');
+  assert.equal(readFileSync(vaultPath(root, 'honcho')).includes(Buffer.from('hch-test-honcho-0123456789')), false);
   assert.equal(vault.read('gemini'), 'AIza-test-gemini-0123456789');
   assert.equal(vault.read('openai'), null);
   assert.equal(vault.read(), KEY, 'the Composio key is untouched');

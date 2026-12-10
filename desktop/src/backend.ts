@@ -40,6 +40,8 @@ export type Backend = {
   exited: Promise<number | null>;
   /** Chat and document work (`/api/diagnostics`) plus queued or running missions (`/api/agents/view`). */
   activeWork(): Promise<number>;
+  /** `/api/diagnostics` as JSON, or null when the server does not answer. */
+  diagnostics(): Promise<unknown>;
   /** True when the server announced its orderly `stopped` event before it exited. */
   stop(): Promise<boolean>;
 };
@@ -87,8 +89,7 @@ export async function startBackend(options: BackendOptions): Promise<Backend> {
       const msg = raw as Record<string, unknown>;
       const id = typeof msg.id === 'string' ? msg.id : null;
       if (!id) return;
-      // No slot means the Composio key, as before named slots existed. An unknown slot is refused, never turned into a file name.
-      const slot: VaultSlot | null = msg.slot === undefined ? DEFAULT_SLOT : isVaultSlot(msg.slot) ? msg.slot : null;
+      const slot = parseSlot(msg.slot);
       if (msg.type === 'vault:load') {
         if (!slot) return reply({ type: 'vault:loaded', id, persistent: false, key: null });
         try {
@@ -181,11 +182,18 @@ export async function startBackend(options: BackendOptions): Promise<Backend> {
       const [diagnostics, agents] = await Promise.all([readJson(`${url}/api/diagnostics`), readJson(`${url}/api/agents/view`)]);
       return countActiveWork(diagnostics, agents);
     },
+    diagnostics: () => readJson(`${url}/api/diagnostics`),
     stop() {
       stopping ??= terminate().then(() => stoppedCleanly);
       return stopping;
     },
   };
+}
+
+/** No slot names the Composio key. An unknown slot is null: it never becomes a file name. */
+function parseSlot(value: unknown): VaultSlot | null {
+  if (value === undefined) return DEFAULT_SLOT;
+  return isVaultSlot(value) ? value : null;
 }
 
 async function readJson(url: string): Promise<unknown> {

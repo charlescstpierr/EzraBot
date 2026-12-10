@@ -114,7 +114,6 @@ test("Préférences → Fournisseurs IA : OpenAI puis Ollama activés à chaud, 
     await expect(card(page, label)).toContainText("Non configuré");
   await shots(page, "01-avant");
 
-  // A refused key and a non-loopback address show a French alert and change nothing.
   const openai = card(page, "OpenAI");
   await openai.getByLabel("Clé API OpenAI").fill("court");
   await openai.getByRole("button", { name: "Activer" }).click();
@@ -132,7 +131,6 @@ test("Préférences → Fournisseurs IA : OpenAI puis Ollama activés à chaud, 
   );
   await shots(page, "02-erreurs");
 
-  // OpenAI: the key is sent once, the field empties, the card shows ready and encrypted keyring.
   await openai.getByLabel("Clé API OpenAI").fill(KEY);
   await openai.getByRole("button", { name: "Activer" }).click();
   await expect(openai.getByRole("status")).toHaveText("OpenAI activé.");
@@ -142,7 +140,6 @@ test("Préférences → Fournisseurs IA : OpenAI puis Ollama activés à chaud, 
   await expectNoKey(page, KEY);
   await shots(page, "03-openai-actif");
 
-  // The Bot settings list OpenAI as an engine right away, with no restart: back to a chat, then its header.
   await page.getByRole("button", { name: /^Nova / }).click();
   await page
     .getByRole("button", { name: /^Ouvrir les réglages (et le modèle )?de / })
@@ -162,7 +159,6 @@ test("Préférences → Fournisseurs IA : OpenAI puis Ollama activés à chaud, 
     .scrollIntoViewIfNeeded();
   await shots(page, "04-reglages-bot-openai");
 
-  // Local: a loopback address, a model and an optional key; the card reads the models of the fake Ollama.
   await openProviders(page);
   const localCard = card(page, "Local (Ollama / vLLM)");
   await localCard
@@ -184,7 +180,19 @@ test("Préférences → Fournisseurs IA : OpenAI puis Ollama activés à chaud, 
   await expectNoKey(page, LOCAL_KEY);
   await shots(page, "05-local-actif");
 
-  // Removal asks first, then the provider is off and its key gone.
+  await fetch(`${QA}/qa/ollama?up=0`);
+  await localCard.getByRole("button", { name: "Vérifier" }).click();
+  await expect(localCard.getByRole("status")).toHaveText(
+    "Local (Ollama / vLLM) vérifié.",
+  );
+  await expect(localCard).toContainText("Indisponible");
+  await shots(page, "05b-local-hors-ligne");
+  await fetch(`${QA}/qa/ollama?up=1`);
+  await localCard.getByRole("button", { name: "Vérifier" }).click();
+  await expect(localCard).toContainText("Prêt");
+  await expect(localCard).toContainText("qwen2.5:14b, llama3.2:latest");
+  await shots(page, "05c-local-pret");
+
   const openaiAgain = card(page, "OpenAI");
   await openaiAgain.getByRole("button", { name: "Retirer" }).click();
   await expect(

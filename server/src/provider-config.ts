@@ -44,6 +44,8 @@ export type ProviderDeskOptions = {
   fromEnv: ApiProviders;
   /** Turns a provider on with its settings, or off with null, in every engine router and in the admission registry. */
   apply(kind: ApiEngineKind, config: ApiProviderConfig | null): Promise<void>;
+  /** Asks the configured local server again for its state and models. */
+  probeLocal?(): Promise<void>;
   /** Told after each change, so the pages read the view and the provider list again. */
   onChange?(): void;
   log?(entry: Record<string, unknown>): void;
@@ -57,17 +59,23 @@ export function providerSwitch(options: {
   routers: readonly EngineRouter[];
   admission: Pick<Admission, 'enableApiProvider'>;
   createEngine?: (kind: ApiEngineKind, config: ApiProviderConfig) => Engine;
-}): ProviderDeskOptions['apply'] {
+}): Pick<ProviderDeskOptions, 'apply' | 'probeLocal'> {
   const createEngine = options.createEngine ?? ((kind, config) => createApiEngine({ provider: kind, ...config }));
-  return async (kind, config) => {
-    if (!config) {
-      await Promise.all(options.routers.map(router => router.removeEngine(kind)));
-      return;
-    }
-    options.admission.enableApiProvider(kind);
-    await Promise.all(options.routers.map(router => router.setEngine(kind, createEngine(kind, config))));
-    // The local server is asked for its models before the answer (a few seconds at most), so the page shows them with its state.
-    if (kind === 'local') await options.routers[0]?.engineFor('local')?.catalog();
+  // Every router builds its own engine from the same settings, so the first one speaks for the state shown on the page.
+  const probeLocal = async () => {
+    await options.routers[0]?.engineFor('local')?.catalog();
+  };
+  return {
+    probeLocal,
+    async apply(kind, config) {
+      if (!config) {
+        await Promise.all(options.routers.map(router => router.removeEngine(kind)));
+        return;
+      }
+      options.admission.enableApiProvider(kind);
+      await Promise.all(options.routers.map(router => router.setEngine(kind, createEngine(kind, config))));
+      if (kind === 'local') await probeLocal();
+    },
   };
 }
 
@@ -209,6 +217,7 @@ export function createProviderDesk(options: ProviderDeskOptions): ProviderDesk {
       throw error;
     }
     if (key && !PROVIDER_KEY_PATTERN.test(key)) throw new Refused(422, 'La clé du serveur local doit compter de 8 à 256 caractères visibles, sans espace.');
+    const previousKey = await keyStore.load('local');
     const source = key ? await keep('local', key) : 'settings';
     if (!key) await forget('local');
     // A key kept only for this session must not leave a keyless setting behind: the whole entry is then session-only.
@@ -216,10 +225,48 @@ export function createProviderDesk(options: ProviderDeskOptions): ProviderDesk {
     try {
       writeSettings(persistent ? { local: { baseUrl: config.baseUrl, ...(config.model ? { model: config.model } : {}), keyed: Boolean(key) } } : {}, key);
     } catch {
+      await undoLocalKey(previousKey);
       throw new Refused(503, 'Les réglages du serveur local n’ont pas pu être enregistrés. Rien n’a été activé.');
     }
     await options.apply('local', config);
     active.set('local', { config, source, persistent });
+  }
+
+  /**
+   * Puts the local key back as it was after `providers.json` could not follow it. If the keyring refuses too, the
+   * settings are dropped instead: a restart must never pair the old address with the new key.
+   */
+  async function undoLocalKey(previous: string | null): Promise<void> {
+    try {
+      if (previous) await keyStore.save(previous, 'local');
+      else await keyStore.remove('local');
+      log({ event: 'providers', action: 'rollback', provider: 'local', ok: true });
+    } catch {
+      log({ event: 'providers', action: 'rollback', provider: 'local', ok: false });
+      try {
+        writeSettings({});
+      } catch {}
+    }
+  }
+
+  /** Drops the local settings first, then its key; a keyring refusal puts the settings back, so both stay as they were. */
+  async function removeLocal(): Promise<void> {
+    const previous = readSettings();
+    try {
+      writeSettings({});
+    } catch {
+      throw new Refused(503, 'Les réglages du serveur local n’ont pas pu être effacés. Rien n’a été modifié. Réessayez.');
+    }
+    try {
+      await keyStore.remove('local');
+    } catch {
+      try {
+        writeSettings(previous);
+      } catch {
+        log({ event: 'providers', action: 'rollback', provider: 'local', ok: false });
+      }
+      throw new Refused(503, 'Le trousseau du système n’a pas pu retirer la clé. Réessayez.');
+    }
   }
 
   async function restoreOne(kind: ApiEngineKind, settings: SettingsFile): Promise<boolean> {
@@ -290,18 +337,16 @@ export function createProviderDesk(options: ProviderDeskOptions): ProviderDesk {
       const kind = parsed.data.provider;
       return guarded('remove', async () => {
         refuseEnv(kind);
-        await forget(kind);
-        if (kind === 'local') {
-          try {
-            writeSettings({});
-          } catch {
-            throw new Refused(503, 'Les réglages du serveur local n’ont pas pu être effacés. Réessayez.');
-          }
-        }
+        if (kind === 'local') await removeLocal();
+        else await forget(kind);
         active.delete(kind);
         await options.apply(kind, null);
         log({ event: 'providers', action: 'remove', provider: kind, ok: true });
       });
     }),
+    refresh: () => serial(() => guarded('refresh', async () => {
+      if (!fromEnv.local && !active.has('local')) throw new Refused(409, 'Le serveur local n’est pas configuré. Rien n’a été vérifié.');
+      await options.probeLocal?.();
+    })),
   };
 }

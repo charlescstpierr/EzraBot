@@ -1,16 +1,17 @@
 import { mkdtempSync } from './fixtures/temp.js';
 import assert from 'node:assert/strict';
 import { createCipheriv, createDecipheriv, randomBytes, randomUUID } from 'node:crypto';
-import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import { chmodSync, existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { DEFAULT_POLICY } from '../src/admission.js';
 import { createApiEngine } from '../src/api-engine.js';
-import type { ApiProviders } from '../src/child-env.js';
+import type { ApiProviderConfig, ApiProviders } from '../src/child-env.js';
 import { loadMascots, type EngineOutcome } from '../src/domain.js';
 import { createEngineRouter } from '../src/engine-pool.js';
 import type { Engine } from '../src/engine.js';
@@ -50,6 +51,7 @@ function fakeDesktopVault() {
   const files = new Map<string, Buffer>();
   const messages: Record<string, unknown>[] = [];
   let unlocked = true;
+  const failing = { remove: false };
   const encrypt = (text: string) => {
     const iv = randomBytes(12);
     const cipher = createCipheriv('aes-256-gcm', secret, iv);
@@ -75,6 +77,7 @@ function fakeDesktopVault() {
       return { type: 'vault:ack', id, ok: true, source: 'vault' };
     }
     if (msg.type === 'vault:remove') {
+      if (failing.remove) return { type: 'vault:ack', id, ok: false };
       files.delete(slot);
       return { type: 'vault:ack', id, ok: true };
     }
@@ -83,6 +86,7 @@ function fakeDesktopVault() {
   return {
     files,
     messages,
+    failing,
     lock() { unlocked = false; },
     channel(): IpcChannel {
       const listeners = new Set<(message: unknown) => void>();
@@ -129,6 +133,44 @@ async function startModelList(): Promise<{ baseUrl: string; close(): Promise<voi
   };
 }
 
+/**
+ * An Ollama on 127.0.0.1 that lists `models` and streams `reply` for each chat, each chunk naming `served` as its model.
+ * While `up` is false it answers 503 to everything.
+ */
+async function startOllama(options: { models: string[]; served?: string; reply?: object }) {
+  const state = { up: true };
+  const server = createServer((req, res) => {
+    req.resume();
+    req.on('end', () => {
+      if (!state.up) {
+        res.writeHead(503).end();
+        return;
+      }
+      if (req.method === 'GET' && req.url === '/v1/models') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ object: 'list', data: options.models.map(id => ({ id, object: 'model' })) }));
+        return;
+      }
+      if (req.method !== 'POST' || req.url !== '/v1/chat/completions') {
+        res.writeHead(404).end();
+        return;
+      }
+      const model = options.served ? { model: options.served } : {};
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      res.write(sse({ ...model, choices: [{ index: 0, delta: { content: JSON.stringify(options.reply ?? {}) } }] }));
+      res.write(sse({ ...model, choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] }));
+      res.write(sse({ ...model, choices: [], usage: { prompt_tokens: 30, completion_tokens: 5 } }));
+      res.end(sse('[DONE]'));
+    });
+  });
+  await new Promise<void>(done => server.listen(0, '127.0.0.1', done));
+  return {
+    state,
+    baseUrl: `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`,
+    close: () => new Promise<void>(done => { server.closeAllConnections(); server.close(() => done()); }),
+  };
+}
+
 const freePort = () => new Promise<number>(done => {
   const probe = createServer().listen(0, '127.0.0.1', () => {
     const { port } = probe.address() as AddressInfo;
@@ -162,7 +204,7 @@ async function startApp(dataDir: string, options: { keyStore: ProviderKeyStore; 
   const desk = createProviderDesk({
     dataDir, keyStore: options.keyStore, fromEnv: options.fromEnv ?? {},
     log: entry => logs.push(JSON.stringify(entry)),
-    apply: providerSwitch({
+    ...providerSwitch({
       routers: [chat, doc], admission: store.admission,
       createEngine: (kind, config) => createApiEngine({ provider: kind, ...config, ...(kind === 'local' ? {} : { baseUrl: options.cloudBaseUrl }) }),
     }),
@@ -237,7 +279,6 @@ test('an OpenAI key saved from the page is vaulted, runs chat and documents at o
   assert.equal(openai?.state, 'ready');
   assert.ok(diagnostics.budgets.some(budget => budget.budget === 'openai' && budget.capabilities.includes('openai.chat') && budget.capabilities.includes('openai.document')));
 
-  // The Bot settings offer OpenAI now: pin a Bot to it, then chat and write a document, without restarting anything.
   const pinned = await app.post('/api/commands', { type: 'bot.configure', requestId: randomUUID(), botId: 'nova', model: null, effort: null, speed: 'standard', engine: 'openai' });
   assert.equal(pinned.status, 200, JSON.stringify(pinned.body.message));
   assert.equal((await app.post('/api/commands', { type: 'message.send', requestId: randomUUID(), botId: 'nova', text: 'Bonjour OpenAI', attachments: [] })).status, 200);
@@ -257,7 +298,6 @@ test('an OpenAI key saved from the page is vaulted, runs chat and documents at o
   await app.close();
   closed = true;
 
-  // Restart: the key comes back from the encrypted vault and providers.json holds nothing for a cloud provider.
   assert.equal(existsSync(join(dataDir, PROVIDERS_FILE)), false);
   const again = await startApp(dataDir, { keyStore: createIpcKeyStore(vault.channel()), cloudBaseUrl: fake.baseUrl });
   t.after(() => again.close());
@@ -269,7 +309,6 @@ test('an OpenAI key saved from the page is vaulted, runs chat and documents at o
   assert.equal(vault.files.has('openai'), false, 'the encrypted key is gone');
   assert.equal(DiagnosticsSchema.parse((await again.get('/api/diagnostics')).body).providers.find(provider => provider.engine === 'openai')?.configured, false);
 
-  // The Bot stays pinned: its next call is refused, nothing leaves, no other engine answers.
   assert.equal((await again.post('/api/commands', { type: 'message.send', requestId: randomUUID(), botId: 'nova', text: 'Encore là ?', attachments: [] })).status, 200);
   again.worker.kick();
   await again.worker.idle();
@@ -322,7 +361,6 @@ test('the local server needs a literal loopback address; its address and model p
   t.after(() => again.close());
   assert.deepEqual(providerIn((await again.get('/api/providers/config')).body, 'local'), { provider: 'local', configured: true, source: 'vault', persistent: true, baseUrl: ollama.baseUrl, model: 'qwen2.5:14b' });
 
-  // Without a key the address is kept as a plain setting and the old key leaves the vault.
   const keyless = await again.post('/api/providers/config', { provider: 'local', baseUrl: ollama.baseUrl });
   assert.deepEqual(providerIn(keyless.body, 'local'), { provider: 'local', configured: true, source: 'settings', persistent: true, baseUrl: ollama.baseUrl });
   assert.equal(vault.files.has('local'), false);
@@ -373,4 +411,102 @@ test('the provider routes keep the page guards: token, origin and JSON', async t
   assert.equal((await app.post('/api/providers/config', { provider: 'openai', apiKey: OPENAI_KEY }, { origin: 'http://evil.example' })).status, 403);
   assert.equal((await app.post('/api/providers/config', { provider: 'openai', apiKey: OPENAI_KEY }, { 'content-type': 'text/plain' })).status, 415);
   assert.equal(providerIn((await app.get('/api/providers/config')).body, 'openai')?.configured, false);
+});
+
+test('a providers.json write that fails during a local save or removal rolls back: a restart never pairs the old address with another key', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'mino-provider-rollback-'));
+  t.after(() => chmodSync(dir, 0o700));
+  const vault = fakeDesktopVault();
+  const OLD = 'http://127.0.0.1:11434/v1';
+  const NEW_KEY = 'vllm-test-other-key-0123456789';
+  const deskIn = (applied: [string, ApiProviderConfig | null][] = []) => createProviderDesk({
+    dataDir: dir, keyStore: createIpcKeyStore(vault.channel()), fromEnv: {},
+    apply: async (kind, config) => { applied.push([kind, config]); },
+  });
+  const restart = async () => {
+    const applied: [string, ApiProviderConfig | null][] = [];
+    await deskIn(applied).restore();
+    return applied.map(([kind, config]) => [kind, config?.baseUrl, config?.apiKey]);
+  };
+  const desk = deskIn();
+  assert.equal((await desk.save({ provider: 'local', baseUrl: OLD, apiKey: LOCAL_KEY })).status, 200);
+  const settings = readFileSync(join(dir, PROVIDERS_FILE), 'utf8');
+
+  chmodSync(dir, 0o500);
+  for (const body of [{ provider: 'local', baseUrl: 'http://127.0.0.1:8000/v1', apiKey: NEW_KEY }, { provider: 'local', baseUrl: 'http://127.0.0.1:8000/v1' }]) {
+    const refused = await desk.save(body);
+    assert.equal(refused.status, 503, JSON.stringify(refused.body));
+    assert.match(String(refused.body.ok === false && refused.body.message), /n’ont pas pu être enregistrés/);
+  }
+  const removeRefused = await desk.remove({ provider: 'local' });
+  assert.equal(removeRefused.status, 503);
+  chmodSync(dir, 0o700);
+  assert.equal(readFileSync(join(dir, PROVIDERS_FILE), 'utf8'), settings, 'the settings are untouched');
+  assert.deepEqual(providerIn({ ok: true, ...desk.view() }, 'local'), { provider: 'local', configured: true, source: 'vault', persistent: true, baseUrl: OLD });
+  assert.deepEqual(await restart(), [['local', OLD, LOCAL_KEY]], 'the old address comes back with its own key');
+
+  vault.failing.remove = true;
+  assert.equal((await desk.remove({ provider: 'local' })).status, 503);
+  assert.equal(readFileSync(join(dir, PROVIDERS_FILE), 'utf8'), settings, 'a keyring refusal puts the settings back');
+  assert.deepEqual(await restart(), [['local', OLD, LOCAL_KEY]]);
+
+  vault.failing.remove = false;
+  assert.equal((await desk.remove({ provider: 'local' })).status, 200);
+  assert.equal(existsSync(join(dir, PROVIDERS_FILE)), false);
+  assert.equal(vault.files.has('local'), false);
+  assert.deepEqual(await restart(), []);
+});
+
+test('a local server that names its own key as a model never gets that key shown, stored or billed', async t => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'mino-provider-keyname-'));
+  const ollama = await startOllama({ models: [LOCAL_KEY, `models/${LOCAL_KEY}`, 'qwen2.5:14b'], served: LOCAL_KEY, reply: { reply: 'Réponse locale', deliverable: null } });
+  t.after(() => ollama.close());
+  const app = await startApp(dataDir, { keyStore: createIpcKeyStore(fakeDesktopVault().channel()), cloudBaseUrl: 'http://127.0.0.1:9/v1' });
+  let closed = false;
+  t.after(() => (closed ? undefined : app.close()));
+  assert.equal((await app.post('/api/providers/config', { provider: 'local', baseUrl: ollama.baseUrl, apiKey: LOCAL_KEY })).status, 200);
+  const local = DiagnosticsSchema.parse((await app.get('/api/diagnostics')).body).providers.find(provider => provider.engine === 'local');
+  assert.deepEqual(local?.models, ['qwen2.5:14b']);
+
+  assert.equal((await app.post('/api/commands', { type: 'bot.configure', requestId: randomUUID(), botId: 'nova', model: null, effort: null, speed: 'standard', engine: 'local' })).status, 200);
+  assert.equal((await app.post('/api/commands', { type: 'message.send', requestId: randomUUID(), botId: 'nova', text: 'Bonjour local', attachments: [] })).status, 200);
+  app.worker.kick();
+  await app.worker.idle();
+  assert.equal(lastAttempt(app.store)?.state, 'succeeded', lastAttempt(app.store)?.error ?? '');
+  await app.get('/api/diagnostics');
+  await app.get('/api/providers/config');
+  await app.get('/api/view');
+  await app.close();
+  closed = true;
+
+  const db = new DatabaseSync(join(dataDir, 'mino.sqlite'), { readOnly: true });
+  const ledger = db.prepare('SELECT provider, model FROM usage_ledger').all();
+  const everything = JSON.stringify(db.prepare('SELECT * FROM usage_ledger').all()) + JSON.stringify(db.prepare('SELECT * FROM attempts').all());
+  db.close();
+  assert.deepEqual(ledger.map(row => ({ ...row })), [{ provider: 'local', model: 'qwen2.5:14b' }], 'billed under the requested model');
+  assert.equal(everything.includes(LOCAL_KEY), false);
+  for (const text of [...app.bodies, ...app.logs]) assert.equal(text.includes(LOCAL_KEY), false, `no key in: ${text.slice(0, 120)}`);
+});
+
+test('Vérifier asks a local server started after its setting again: unavailable, then ready with its models', async t => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'mino-provider-refresh-'));
+  const ollama = await startOllama({ models: ['qwen2.5:14b'] });
+  t.after(() => ollama.close());
+  const app = await startApp(dataDir, { keyStore: createSessionKeyStore(), cloudBaseUrl: 'http://127.0.0.1:9/v1' });
+  t.after(() => app.close());
+  const local = async () => DiagnosticsSchema.parse((await app.get('/api/diagnostics')).body).providers.find(provider => provider.engine === 'local');
+
+  const early = await app.post('/api/providers/config/refresh', {});
+  assert.equal(early.status, 409, 'nothing to check before the local server is configured');
+  ollama.state.up = false;
+  assert.equal((await app.post('/api/providers/config', { provider: 'local', baseUrl: ollama.baseUrl })).status, 200);
+  assert.equal((await local())?.state, 'unavailable');
+
+  ollama.state.up = true;
+  const rev = app.store.rev;
+  const refreshed = await app.post('/api/providers/config/refresh', {});
+  assert.equal(refreshed.status, 200, JSON.stringify(refreshed.body));
+  assert.ok(app.store.rev > rev, 'the pages read the state again');
+  assert.deepEqual(await local(), { engine: 'local', configured: true, isDefault: false, state: 'ready', models: ['qwen2.5:14b'] });
+  assert.equal((await app.post('/api/providers/config/refresh', {}, { origin: 'http://evil.example' })).status, 403);
 });

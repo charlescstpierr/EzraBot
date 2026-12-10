@@ -216,11 +216,9 @@ const agents = createAgentRoutes({ missions, worker: agentWorker, engine: agentE
   coordination: { bot: botId => store.leadCandidate(botId), origin: messageId => store.missionOrigin(messageId) } });
 const live = createLiveHub({ rev: store.rev });
 store.onChange(() => live.publishRev(store.rev));
-// The AI providers configured from the PC: keys in the encrypted keyring (or session memory), restored before any port opens.
 const providerDesk = createProviderDesk({
   dataDir, keyStore, fromEnv: apiProviders, log,
-  apply: providerSwitch({ routers: [engine, docEngine], admission: store.admission }),
-  // A new revision makes the pages read the provider list again, so a new provider shows in the Bot settings at once.
+  ...providerSwitch({ routers: [engine, docEngine], admission: store.admission }),
   onChange: () => store.touch(),
 });
 await providerDesk.restore();

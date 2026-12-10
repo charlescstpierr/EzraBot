@@ -28,7 +28,12 @@ const ollamaPort = Number(process.env.MINO_QA_OLLAMA_PORT ?? 4387);
 const data = mkdtempSync(join(tmpdir(), "ezrabot-providers-qa-"));
 process.on("exit", () => rmSync(data, { recursive: true, force: true }));
 
+let ollamaUp = true;
 const ollama = createServer((req, res) => {
+  if (!ollamaUp) {
+    res.writeHead(503).end();
+    return;
+  }
   res.writeHead(req.url === "/v1/models" ? 200 : 404, {
     "content-type": "application/json",
   });
@@ -105,7 +110,7 @@ const providers = createProviderDesk({
   dataDir: data,
   keyStore,
   fromEnv: {},
-  apply: providerSwitch({
+  ...providerSwitch({
     routers: [chat, doc],
     admission: store.admission,
     // Cloud engines point at a closed port: the spec never sends them a message.
@@ -145,9 +150,14 @@ const pc = createHttpServer({
   agents,
   providerConfig: providers,
 });
-// Lets the spec check that no file of the data folder ever holds a key: it names the files that contain `key`.
+// `/qa/key-in-files` names the files of the data folder that contain `key`; `/qa/ollama?up=0|1` stops or starts the fake Ollama.
 const server = createServer((req, res) => {
   const url = new URL(req.url ?? "/", `http://127.0.0.1:${port}`);
+  if (url.pathname === "/qa/ollama") {
+    ollamaUp = url.searchParams.get("up") === "1";
+    res.writeHead(204).end();
+    return;
+  }
   if (url.pathname !== "/qa/key-in-files") return pc.emit("request", req, res);
   const key = Buffer.from(url.searchParams.get("key") ?? "");
   const files = readdirSync(data, { withFileTypes: true })

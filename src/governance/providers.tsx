@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from "react";
-import { KeyRound, ShieldCheck, Trash2 } from "lucide-react";
+import { KeyRound, RefreshCw, ShieldCheck, Trash2 } from "lucide-react";
 import type {
   ProviderConfigSource,
   ProviderConfigView,
@@ -12,6 +12,7 @@ import type {
 import {
   fetchDiagnostics,
   fetchProviderConfig,
+  refreshProviderConfig,
   removeProviderConfig,
   saveProviderConfig,
 } from "../api";
@@ -231,6 +232,17 @@ function ProviderCard({
       )}
       {entry.configured && diagnostic && diagnostic.models.length > 0 && (
         <p className="ez-gov-hint">Modèles : {diagnostic.models.join(", ")}</p>
+      )}
+      {provider === "local" && entry.configured && (
+        <button
+          type="button"
+          className="outline"
+          disabled={busy}
+          title="Demander de nouveau au serveur local son état et ses modèles"
+          onClick={() => void act(refreshProviderConfig, `${label} vérifié.`)}
+        >
+          <RefreshCw size={14} aria-hidden="true" /> Vérifier
+        </button>
       )}
       {fromEnv ? (
         <p className="ez-gov-hint">

@@ -115,7 +115,18 @@ export function createEngineRouter(options: { defaultKind: EngineKind; engines: 
   const running = new Map<Engine, number>();
   /** Engines no kind uses any more, waiting for their running calls to end. */
   const retired = new Set<Engine>();
+  /** Each engine closes once, whether its retirement or the router's own close gets there first. */
+  const closing = new WeakMap<Engine, Promise<void>>();
   let busy = 0;
+
+  function closeOnce(engine: Engine): Promise<void> {
+    let done = closing.get(engine);
+    if (!done) {
+      done = engine.close().catch(() => undefined);
+      closing.set(engine, done);
+    }
+    return done;
+  }
 
   function follow(engine: Engine): void {
     for (const { listener, subscriptions } of listeners) {
@@ -129,7 +140,7 @@ export function createEngineRouter(options: { defaultKind: EngineKind; engines: 
       subscriptions.get(engine)?.();
       subscriptions.delete(engine);
     }
-    return engine.close().catch(() => undefined);
+    return closeOnce(engine);
   }
 
   /** Closes an engine no kind uses any more, at once when idle or after its last running call. That call's usage still reaches the listeners. */
@@ -208,7 +219,7 @@ export function createEngineRouter(options: { defaultKind: EngineKind; engines: 
       await retire(previous);
     },
     async close() {
-      await Promise.all([...distinct(), ...retired].map(engine => engine.close()));
+      await Promise.all([...distinct(), ...retired].map(closeOnce));
     },
   };
 }

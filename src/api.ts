@@ -440,6 +440,8 @@ export const saveProviderConfig = (input: ProviderConfigInput) =>
   providersFetch("/api/providers/config", input);
 export const removeProviderConfig = (provider: ApiEngineKind) =>
   providersFetch("/api/providers/config/remove", { provider });
+export const refreshProviderConfig = () =>
+  providersFetch("/api/providers/config/refresh", {});
 async function channelsFetch(
   url: string,
   body?: object,

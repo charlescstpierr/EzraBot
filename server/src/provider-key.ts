@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { PROVIDER_KEY_PATTERN, type ProviderKeySource } from './tools-protocol.js';
 
-/** The named secrets of the desktop vault. Without a slot, a request names the Composio key, as before slots existed. */
-export const VAULT_SLOTS = ['composio', 'openai', 'anthropic', 'gemini', 'local'] as const;
+/** The named secrets of the desktop vault. A request without a slot names the Composio key. */
+export const VAULT_SLOTS = ['composio', 'openai', 'anthropic', 'gemini', 'local', 'honcho'] as const;
 export type VaultSlot = (typeof VAULT_SLOTS)[number];
 
 const invalidKey = (slot: VaultSlot) => new RangeError(slot === 'composio' ? 'Clé Composio invalide.' : 'Clé API invalide.');
@@ -86,7 +86,7 @@ export function createIpcKeyStore(channel: IpcChannel, timeoutMs = 5000): Provid
     });
   }
 
-  /** The Composio key travels without a slot, exactly as before: an older desktop parent still understands it. */
+  /** The Composio key travels without a slot, so an older desktop parent still understands it. */
   const named = (slot: VaultSlot) => (slot === 'composio' ? {} : { slot });
 
   return {

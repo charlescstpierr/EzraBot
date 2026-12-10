@@ -202,7 +202,6 @@ test('a router adds, replaces and removes an API engine while it runs: lists, us
   first.emit('usage-from-added-engine');
   assert.deepEqual(seen, ['usage-from-added-engine'], 'a listener added before the engine still hears it');
 
-  // A turn in flight on the old engine finishes there; the replacement takes the next call; the old one closes after its turn.
   const running = router.run({ ...input(), engine: 'openai' });
   await new Promise(done => setImmediate(done));
   const second = scripted('openai-2');
@@ -225,4 +224,19 @@ test('a router adds, replaces and removes an API engine while it runs: lists, us
   await assert.rejects(router.removeEngine('codex'), /par défaut/);
   await router.close();
   assert.equal(codexEngine.closes, 1);
+});
+
+test('a retired engine still running its last turn closes once, even when the router closes at the same time', async () => {
+  const router = createEngineRouter({ defaultKind: 'codex', capacity: 2, engines: { codex: scripted('codex'), openai: scripted('openai') } });
+  const openai = router.engineFor('openai') as ReturnType<typeof scripted>;
+  const running = router.run({ ...input(), engine: 'openai' });
+  await new Promise(done => setImmediate(done));
+  await router.removeEngine('openai');
+  assert.equal(openai.closes, 0, 'the removed engine waits for its turn');
+  const closed = router.close();
+  openai.release();
+  await running;
+  await closed;
+  await new Promise(done => setImmediate(done));
+  assert.equal(openai.closes, 1);
 });

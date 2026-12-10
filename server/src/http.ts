@@ -48,7 +48,7 @@ export type HttpOptions = {
   skills?: SkillRegistry;
   /** Serves `/api/channels`. Without it those routes answer 503. */
   channels?: ChannelRuntime;
-  /** Serves `/api/providers/config*`: the AI providers configured from the PC. Without it those routes answer 503. */
+  /** Serves `/api/providers/config*`. Without it those routes answer 503. */
   providerConfig?: ProviderDesk;
   longPollMs?: number;
   log?: (entry: { event: 'command'; type: string; ok: boolean; code?: RefusalCode | MemoryRefusalCode }) => void;
@@ -417,8 +417,7 @@ export function createHttpServer(options: HttpOptions): Server {
       if ('outcome' in reply) return sendJson(res, reply.status, { ...reply.outcome, view: appView() });
       return sendJson(res, reply.status, reply.body);
     }
-    if (path === '/api/providers/config' || path === '/api/providers/config/remove') {
-      // The same guards as the connected-services key: the page's origin and token, JSON only for a change.
+    if (path === '/api/providers/config' || path === '/api/providers/config/remove' || path === '/api/providers/config/refresh') {
       if (req.method === 'GET' && path === '/api/providers/config') requireLocalGet(req);
       else if (req.method === 'POST') requireLocalPost(req);
       else throw new HttpRefusal(405, 'Méthode refusée.');
@@ -426,7 +425,8 @@ export function createHttpServer(options: HttpOptions): Server {
       if (!desk) throw new HttpRefusal(503, 'La configuration des fournisseurs IA n’est pas disponible sur ce serveur.');
       if (req.method === 'GET') return sendJson(res, 200, { ok: true, ...desk.view() });
       const body = await readJson(req);
-      const reply = path === '/api/providers/config' ? await desk.save(body) : await desk.remove(body);
+      const reply = path === '/api/providers/config' ? await desk.save(body)
+        : path === '/api/providers/config/remove' ? await desk.remove(body) : await desk.refresh();
       return sendJson(res, reply.status, reply.body);
     }
     if (path === '/api/skills' || path.startsWith('/api/skills/')) return skillRoute(req, res, path);

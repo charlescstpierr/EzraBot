@@ -61,18 +61,23 @@ export function findEngines(session: NodeJS.ProcessEnv, home: string): Engines {
   return { codex: findExecutable('codex', dirs), claude: findExecutable('claude', dirs) };
 }
 
-/** Files that show a provider was configured from the app: an encrypted key, or the local server settings. */
-export function savedProviderFiles(layout: DataLayout): string[] {
-  return [...['openai', 'anthropic', 'gemini', 'local'].map(slot => join(layout.root, `${slot}.key.enc`)), join(layout.server, 'providers.json')];
-}
+export const ENGINES_NOTICE = 'Ni Codex ni Claude n’a été trouvé. EzraBot s’ouvre, mais les bots ne peuvent pas encore répondre. '
+  + 'Deux choix : installez la commande « codex » (ou « claude ») et connectez-vous, puis relancez EzraBot ; '
+  + 'ou ouvrez Préférences → Gouvernance → Fournisseurs IA et ajoutez une clé OpenAI, Anthropic ou Gemini, '
+  + 'ou l’adresse d’Ollama ou de vLLM sur cet ordinateur. Aucun redémarrage n’est nécessaire.';
 
-/** A provider configured in the app answers without Codex or Claude: no notice then. */
-export function enginesNotice(engines: Engines, savedProviders = false): string | null {
-  if (engines.codex || engines.claude || savedProviders) return null;
-  return 'Ni Codex ni Claude n’a été trouvé. EzraBot s’ouvre, mais les bots ne peuvent pas encore répondre. '
-    + 'Deux choix : installez la commande « codex » (ou « claude ») et connectez-vous, puis relancez EzraBot ; '
-    + 'ou ouvrez Préférences → Gouvernance → Fournisseurs IA et ajoutez une clé OpenAI, Anthropic ou Gemini, '
-    + 'ou l’adresse d’Ollama ou de vLLM sur cet ordinateur. Aucun redémarrage n’est nécessaire.';
+const API_ENGINES = new Set(['openai', 'anthropic', 'gemini', 'local']);
+
+/**
+ * True when neither Codex nor Claude is installed and the running server answers with no AI provider configured
+ * (`/api/diagnostics`). A key file the keyring could not open restores nothing, so it does not count.
+ */
+export function shouldWarnMissingEngines(engines: Engines, diagnostics: unknown): boolean {
+  if (engines.codex || engines.claude) return false;
+  const providers = diagnostics !== null && typeof diagnostics === 'object' ? (diagnostics as { providers?: unknown }).providers : undefined;
+  if (!Array.isArray(providers)) return true;
+  return !providers.some(entry => entry !== null && typeof entry === 'object'
+    && API_ENGINES.has(String((entry as { engine?: unknown }).engine)) && (entry as { configured?: unknown }).configured === true);
 }
 
 /**

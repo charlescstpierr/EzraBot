@@ -49,4 +49,6 @@ export type ProviderDesk = {
   view(): ProvidersConfigView;
   save(body: unknown): Promise<ProviderDeskReply>;
   remove(body: unknown): Promise<ProviderDeskReply>;
+  /** Asks the local server again for its state and models, so the page shows a server started after its setting. */
+  refresh(): Promise<ProviderDeskReply>;
 };

@@ -28,11 +28,8 @@ export type SafeStoragePort = {
   decryptString(encrypted: Buffer): string;
 };
 
-/**
- * The named secrets the vault may hold. `composio` keeps its historical file name, so an existing install keeps its key.
- * Any other name is refused: a slot never becomes a path chosen by the server.
- */
-export const VAULT_SLOTS = ['composio', 'openai', 'anthropic', 'gemini', 'local'] as const;
+/** The named secrets the vault may hold, one `<slot>.key.enc` file each. Any other name is refused: a slot never becomes a path chosen by the server. */
+export const VAULT_SLOTS = ['composio', 'openai', 'anthropic', 'gemini', 'local', 'honcho'] as const;
 export type VaultSlot = (typeof VAULT_SLOTS)[number];
 export const DEFAULT_SLOT: VaultSlot = 'composio';
 

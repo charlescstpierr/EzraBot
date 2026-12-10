@@ -34,8 +34,11 @@ MINO_CHAT_ENGINE=local MINO_LOCAL_BASE_URL=http://127.0.0.1:11434/v1 npm start
 - Dans l’application de bureau, chaque clé est chiffrée par le trousseau du système (`safeStorage`) dans `<slot>.key.enc` du dossier de données. Sans trousseau chiffré, la clé reste en mémoire pour la session seulement. Aucune clé n’est écrite en clair sur disque, ni placée dans l’environnement d’un processus enfant.
 - L’adresse et le modèle du serveur local, qui ne sont pas des secrets, vont dans `providers.json` (mode 0600) du dossier de données du serveur.
 - Un fournisseur réglé par une variable d’environnement s’affiche « Environnement ». La page ne peut ni le remplacer ni le retirer.
+- **Vérifier**, sur la carte du serveur local, lui redemande son état et ses modèles : un serveur démarré après son réglage passe à « Prêt » sans redémarrage.
+- Si `providers.json` ou le trousseau refuse une écriture, l’autre est remis dans son état précédent : au redémarrage, l’ancienne adresse ne reçoit jamais la nouvelle clé.
+- Un nom de modèle qui contient la clé du fournisseur est ignoré : il n’apparaît ni dans le catalogue, ni dans le diagnostic, ni dans le registre d’usage.
 - **Retirer** efface la clé et arrête le fournisseur. Un Bot épinglé sur lui reçoit ensuite `provider_unavailable` ; aucun autre fournisseur ne prend le relais.
-- Les routes `GET /api/providers/config`, `POST /api/providers/config` et `POST /api/providers/config/remove` exigent le jeton de la page, comme les autres routes du PC. Aucune réponse ne contient de clé.
+- Les routes `GET /api/providers/config`, `POST /api/providers/config`, `POST /api/providers/config/remove` et `POST /api/providers/config/refresh` exigent le jeton de la page, comme les autres routes du PC. Aucune réponse ne contient de clé.
 
 ## Modèle local (Ollama, vLLM)
 
