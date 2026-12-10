@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { WorkNextSchema, WorkFactSchema, CommandResultSchema, CommandSchema, DeletionCountsSchema, CHECKIN_DELIVERIES, CHECKIN_OUTCOMES, CHECKIN_STATES, EVENT_REFUSALS, RoutineRepeatSchema, MentionSpanSchema, RICH_MEDIA_TYPES, ROUTINE_STATES, SUBSCRIPTION_STATES, TASK_STATUSES, WORK_STATES } from './protocol.js';
+import { WorkNextSchema, WorkFactSchema, CommandResultSchema, CommandSchema, DeletionCountsSchema, CHECKIN_DELIVERIES, CHECKIN_OUTCOMES, CHECKIN_STATES, EVENT_REFUSALS, RoutineRepeatSchema, MentionSpanSchema, IMAGE_MEDIA_TYPES, RICH_MEDIA_TYPES, ROUTINE_STATES, SUBSCRIPTION_STATES, TASK_STATUSES, WORK_STATES } from './protocol.js';
 
 const id = z.string();
 const choice = z.object({ model: id.nullable(), effort: id.nullable(), speed: id });
@@ -26,7 +26,10 @@ export const MobileSnapshotSchema = z.object({
   bots: z.array(z.object({ id, name: id, title: id, shape: id, color: id, instructions: id, replyStyle: id, contextSize: id, choice,
     memories: z.array(z.object({ id, text: id, updatedAt: id })), memoryChars: z.number(), memoryScope: z.object({ label: id, state: id }).nullable().optional(), deletion: DeletionCountsSchema, threads: z.array(thread).optional() })),
   messages: z.array(z.object({ id, threadBotId: id, threadId: id.optional(), botId: id, role: z.enum(['user', 'assistant']), text: id, workId: id, createdAt: id, mentions: z.array(MentionSpanSchema), attachments: z.array(z.object({ name: id, chars: z.number() })), files: z.array(file).optional(),
-    handoff: z.object({ goal: id, coordinated: z.boolean(), why: id }).nullable().optional() })),
+    handoff: z.object({ goal: id, coordinated: z.boolean(), why: id }).nullable().optional(),
+    /** What asked when the person did not type the request. Optional so older PCs keep answering newer phones. */
+    trigger: z.discriminatedUnion('kind', [z.object({ kind: z.literal('routine'), routineId: id, date: id }), z.object({ kind: z.literal('event'), subscriptionId: id }),
+      z.object({ kind: z.literal('voice') }), z.object({ kind: z.literal('checkin') })]).nullable().optional() })),
   works: z.array(z.object({ next: WorkNextSchema, lastFact: WorkFactSchema, id, threadBotId: id, threadId: id.optional(), botId: id, taskId: id.nullable(), requestMessageId: id, state: z.enum(WORK_STATES), title: id, createdAt: id, updatedAt: id,
     attempt: z.object({ n: z.number(), state: id, stage: id.nullable(), error: id.nullable(), used: choice.nullable() }).nullable(),
     versions: z.array(version), proposals: z.array(proposal) })),
@@ -57,6 +60,8 @@ export const MobileSnapshotSchema = z.object({
     quietUntil: id.nullable(), departures: z.object({ used: z.number(), max: z.number() }),
     last: z.object({ window: id, decidedAt: id, outcome: z.enum(CHECKIN_OUTCOMES), delivery: z.enum(CHECKIN_DELIVERIES).nullable() }).nullable(),
   }).optional(),
+  /** The person of the space. Edited on the PC only; the photo bytes come from `GET /m/profile/photo`. */
+  profile: z.object({ name: id.nullable(), photo: z.object({ sha256: id, mediaType: z.enum(IMAGE_MEDIA_TYPES) }).nullable() }).optional(),
   engine: z.discriminatedUnion('state', [z.object({ state: z.literal('starting') }), z.object({ state: z.literal('unavailable'), message: id }),
     z.object({ state: z.literal('ready'), account: z.literal('chatgpt'), models: z.array(z.object({ id, displayName: id, isDefault: z.boolean(), efforts: z.array(id), defaultEffort: id, speeds: z.array(z.object({ id, name: id, description: id })) })) })]),
 });

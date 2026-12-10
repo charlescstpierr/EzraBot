@@ -47,6 +47,7 @@ const attachment = z.strictObject({
 });
 
 export const IMAGE_MEDIA_TYPES = ['image/png', 'image/jpeg', 'image/webp'] as const;
+export type ImageMediaType = (typeof IMAGE_MEDIA_TYPES)[number];
 /** Binary files a request may carry besides plain text. Their bytes decide their type; the declared type must agree. */
 export const RICH_MEDIA_TYPES = [...IMAGE_MEDIA_TYPES, 'application/pdf', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'] as const;
 export type RichMediaType = (typeof RICH_MEDIA_TYPES)[number];
@@ -215,6 +216,17 @@ export const CHECKIN_DELIVERIES = ['pending', 'published', 'released', 'held', '
 export type CheckinDelivery = (typeof CHECKIN_DELIVERIES)[number];
 const windowKey = z.string().regex(/^w[1-9]\d{0,9}$/);
 
+/** The local identity of the person who owns the space. The photo never reaches a model. */
+export const PROFILE_LIMITS = { nameChars: 60, photoBytes: 512 * 1024, photoMaxDimension: 1024, clientSelectBytes: 4 * 1024 * 1024, clientTargetPx: 256 } as const;
+export const ProfilePhotoSchema = z.strictObject({ sha256: z.string().regex(/^[0-9a-f]{64}$/), mediaType: z.enum(IMAGE_MEDIA_TYPES) });
+export const ProfileViewSchema = z.strictObject({ name: z.string().nullable(), photo: ProfilePhotoSchema.nullable() });
+export type ProfileView = z.infer<typeof ProfileViewSchema>;
+/** Line breaks and control characters, refused in a profile name. */
+export const PROFILE_NAME_FORBIDDEN = /[\x00-\x1f\x7f-\x9f\u2028\u2029]/;
+/** One line of at most 60 characters, without control characters. Blank means no name. */
+const profileName = z.string().max(PROFILE_LIMITS.nameChars).refine(name => !PROFILE_NAME_FORBIDDEN.test(name), 'Le nom tient sur une ligne, sans caractère de contrôle.')
+  .transform(name => name.trim() || null);
+
 export const CommandSchema = z.discriminatedUnion('type', [
   z.strictObject({
     type: z.literal('message.say'), requestId, botId: id, text: text(LIMITS.messageChars),
@@ -376,6 +388,9 @@ export const CommandSchema = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('subscription.resume'), requestId, subscriptionId: id, expectedRevision: revision }),
   /** Terminal. The trigger stays bound to this subscription, so the same authority cannot come back under another bot. */
   z.strictObject({ type: z.literal('subscription.revoke'), requestId, subscriptionId: id }),
+  /** PC only. A new photo goes through `POST /api/profile/photo`; this command renames or removes it. */
+  z.strictObject({ type: z.literal('profile.update'), requestId, name: profileName.nullable().optional(), removePhoto: z.boolean().optional() })
+    .refine(command => command.name !== undefined || command.removePhoto === true, 'Rien à changer dans le profil.'),
 ]);
 
 export type Command = z.infer<typeof CommandSchema>;
@@ -432,6 +447,7 @@ export const CommandResultSchema = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('routine'), routineId: z.string(), revision: z.number(), state: z.enum(ROUTINE_STATES) }),
   z.strictObject({ kind: z.literal('checkin'), revision: z.number(), state: z.enum(CHECKIN_STATES), held: z.boolean() }),
   z.strictObject({ kind: z.literal('subscription'), subscriptionId: z.string(), revision: z.number(), state: z.enum(SUBSCRIPTION_STATES) }),
+  z.strictObject({ kind: z.literal('profile'), profile: ProfileViewSchema }),
 ]);
 export type CommandResult = z.infer<typeof CommandResultSchema>;
 
@@ -511,6 +527,8 @@ export const HistoryCoverageSchema = z.strictObject({
 export const ContextPlanSchema = z.union([
   LegacyContextPlanSchema,
   LegacyContextPlanSchema.extend({ policyVersion: z.literal(12), history: HistoryCoverageSchema, checkinFacts: count.optional() }),
+  /** `profileChars`: the line naming the person, absent when the turn had none. A check-in never has one. */
+  LegacyContextPlanSchema.extend({ policyVersion: z.literal(13), history: HistoryCoverageSchema, checkinFacts: count.optional(), profileChars: count.optional() }),
 ]);
 export type ContextPlan = z.infer<typeof ContextPlanSchema>;
 
@@ -694,6 +712,11 @@ export type MessageView = {
   /** Set on a request the person did not type. It names what asked, never who approved. */
   trigger: { kind: 'routine'; routineId: string; date: string } | { kind: 'event'; subscriptionId: string } | { kind: 'voice' | 'checkin' } | null;
 };
+
+/** A routine, an event or a check-in asked, not the person of the profile. A dictated request is the person's. */
+export function isAutomaticTrigger(trigger: MessageView['trigger'] | undefined): boolean {
+  return trigger?.kind === 'routine' || trigger?.kind === 'event' || trigger?.kind === 'checkin';
+}
 
 /** Derived from durable facts, never stored. */
 export const TASK_STATUSES = ['queued', 'running', 'stopped', 'goal_changed', 'needs_decision', 'reviewer_unavailable', 'info_waiting', 'finished', 'validated', 'cancelled'] as const;
@@ -998,6 +1021,7 @@ export type StoreView = {
   routines: RoutineView[];
   events: EventsView;
   checkin: CheckinView;
+  profile: ProfileView;
 };
 
 export type CatalogModel = {

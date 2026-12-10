@@ -240,7 +240,7 @@ test('a v18 database migrates to v19, keeps its data, and a bot with ledger rows
     store.close();
     await fake.close();
   }
-  assert.deepEqual(raw(path, db => [db.prepare('PRAGMA user_version').get()?.user_version, db.prepare('SELECT COUNT(*) AS n FROM usage_ledger').get()?.n]), [25, 0]);
+  assert.deepEqual(raw(path, db => [db.prepare('PRAGMA user_version').get()?.user_version, db.prepare('SELECT COUNT(*) AS n FROM usage_ledger').get()?.n]), [26, 0]);
 });
 
 test('diagnostics list providers, budgets, today’s usage and reads, and never carry an API key', async () => {
@@ -484,7 +484,7 @@ test('a v24 database migrates to v25: engine checks accept local, every row, tri
 
   open(path).close();
   raw(path, db => {
-    assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, 25);
+    assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, 26);
     assert.deepEqual(snapshot(db), before, 'rows, sequence, triggers and indexes are the same');
     assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
     assert.deepEqual(db.prepare('PRAGMA integrity_check').all().map(row => ({ ...row })), [{ integrity_check: 'ok' }]);

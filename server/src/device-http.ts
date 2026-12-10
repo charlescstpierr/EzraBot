@@ -11,6 +11,7 @@ import type { Engine } from './engine.js';
 import { choiceEngine } from './engine-pool.js';
 import { CommandSchema, LIMITS, type AppView, type EngineKind } from './protocol.js';
 import { MobileSnapshotSchema } from './mobile-protocol.js';
+import { PHOTO_HEADERS } from './http.js';
 import { MEMORY_COMMAND_TYPES } from './memory-protocol.js';
 import type { Store } from './store.js';
 import type { Worker } from './worker.js';
@@ -166,6 +167,12 @@ export function createDeviceHandler(options: Options) {
       options.devices.authenticate(token, space);
       send(res, 200, snapshot()); return;
     }
+    if (req.method === 'GET' && url.pathname === '/m/profile/photo') {
+      const photo = options.store.profilePhoto();
+      if (!photo) throw new DeviceError(404, 'not_found', 'Aucune photo de profil.');
+      res.writeHead(200, { ...PHOTO_HEADERS, 'content-type': photo.mediaType, 'referrer-policy': 'no-referrer' });
+      res.end(photo.bytes); return;
+    }
     if (req.method === 'GET' && url.pathname === '/m/catalog') { const status = await options.engine.catalog(); options.devices.authenticate(token, space); send(res, 200, status); return; }
     if (req.method === 'POST' && url.pathname === '/m/commands') {
       const input = await read(req);
@@ -175,6 +182,7 @@ export function createDeviceHandler(options: Options) {
       const parsed = CommandSchema.safeParse(input);
       if (!parsed.success) throw new DeviceError(422, 'invalid_command', 'Cette commande est invalide.');
       const command = parsed.data;
+      if (command.type === 'profile.update') throw new DeviceError(403, 'command_refused', 'Le profil se modifie sur l’ordinateur.');
       if (command.type === 'storage.purge' || command.type === 'bot.select') throw new DeviceError(403, 'command_refused', 'Cette commande se fait sur l’ordinateur.');
       if (command.type === 'message.send' && command.source) throw new DeviceError(403, 'command_refused', 'Une action depuis une version de document se prépare sur l’ordinateur.');
       if (command.type === 'routine.create' || command.type === 'routine.update' || command.type === 'routine.activate' || command.type === 'routine.delete') {

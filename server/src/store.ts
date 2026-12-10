@@ -58,6 +58,8 @@ import {
   type VersionView,
   type WorkState,
   type WorkView,
+  type ImageMediaType,
+  type ProfileView,
 } from './protocol.js';
 import {
   engineFailure,
@@ -75,7 +77,7 @@ import {
   type UsageObservation,
 } from './domain.js';
 import { htmlDocument } from './html-artifact.js';
-import { AttachmentRefusal, inspectAttachment } from './attachments.js';
+import { AttachmentRefusal, inspectAttachment, inspectProfilePhoto } from './attachments.js';
 import { requestsBackgroundResult } from './message-intent.js';
 import { composeContext, type ComposedTurn, type ContextSource, type Exchange, type FileSource, type TaskSource } from './context.js';
 import type { AgentText } from './engine.js';
@@ -124,6 +126,7 @@ export type AdmitOutcome =
 
 export type DownloadFile = { filename: string; content: string; mediaType: 'text/markdown' | 'text/html' };
 export type UploadOutcome = { ok: true; file: FileView } | { ok: false; code: 'invalid_command' | 'limit_reached'; message: string };
+export type ProfilePhotoOutcome = { ok: true; profile: ProfileView } | { ok: false; code: 'invalid_command'; message: string };
 export type DiscardOutcome = { ok: true; removed: boolean } | { ok: false; code: 'invalid_transition'; message: string };
 
 /** What the HTTP layer knows about both lanes at the instant it dispatches, in the same synchronous tick: calls not returned yet. */
@@ -231,6 +234,10 @@ export type Store = {
   attachmentFile(uploadId: string): { filename: string; mediaType: string; bytes: Buffer } | null;
   publicationFile(publicationId: string): DownloadFile | null;
   exportThread(threadBotId?: string): DownloadFile;
+  /** Checks the photo by its bytes and replaces the profile photo. The bytes of a replaced photo are erased from disk. */
+  setProfilePhoto(input: { mediaType: string; bytes: Buffer }): ProfilePhotoOutcome;
+  /** The exact bytes of the profile photo, with the type its bytes proved. */
+  profilePhoto(): { mediaType: ImageMediaType; sha256: string; bytes: Buffer } | null;
   onChange(listener: () => void): () => void;
   close(): void;
 };
@@ -506,6 +513,19 @@ CREATE TRIGGER uploads_attached_once BEFORE UPDATE ON uploads
 CREATE TRIGGER uploads_kept BEFORE DELETE ON uploads WHEN OLD.message_id IS NOT NULL
   AND NOT EXISTS(SELECT 1 FROM purge_target t WHERE t.tbl = 'uploads' AND t.id = OLD.id)
   BEGIN SELECT RAISE(ABORT, 'attached files are kept'); END;
+`;
+
+/** The person of the space: one row at most. The photo columns are all set or all null. */
+const PROFILE_MIGRATION = `
+CREATE TABLE profile (
+  id INTEGER PRIMARY KEY CHECK(id = 1),
+  name TEXT,
+  photo_media_type TEXT CHECK(photo_media_type IS NULL OR photo_media_type IN (${sqlList(IMAGE_MEDIA_TYPES)})),
+  photo_sha256 TEXT,
+  photo_bytes BLOB,
+  updated_at TEXT NOT NULL,
+  CHECK((photo_media_type IS NULL) = (photo_sha256 IS NULL) AND (photo_sha256 IS NULL) = (photo_bytes IS NULL))
+);
 `;
 
 /** Migration backups Mino writes next to the database. Each holds the whole space at that time. */
@@ -824,6 +844,7 @@ CREATE TRIGGER works_admitted BEFORE INSERT ON works
   { sql: EVENT_POLL_MIGRATION },
   { sql: CHANNEL_MIGRATION },
   { rebuild: true, sql: LOCAL_ENGINE_MIGRATION },
+  { sql: PROFILE_MIGRATION },
 ];
 const SQLITE_COMPANIONS = ['', '-wal', '-shm', '-journal'] as const;
 export const managedBackupPaths = (path: string): string[] =>
@@ -1409,6 +1430,7 @@ export function openStore(options: StoreOptions): Store {
       }
       case 'message.send': return sendMessage(command);
       case 'bot.delete': return deleteBot(command, context);
+      case 'profile.update': return updateProfile(command);
       case 'task.intent': return taskIntent(command);
       case 'task.continue': return continueTask(command);
       case 'task.edit': return editTask(command);
@@ -1989,6 +2011,7 @@ export function openStore(options: StoreOptions): Store {
       });
       if (!outcome.replayed) changed();
       if (outcome.result.kind === 'botDeleted') return { ...outcome, result: { ...outcome.result, erased: completeErasure() } };
+      if (outcome.result.kind === 'profile') completeErasure();
       return outcome;
     } catch (error) {
       if (error instanceof Refusal) return { ok: false, code: error.code, message: error.message };
@@ -2115,6 +2138,8 @@ export function openStore(options: StoreOptions): Store {
     const skills = lane === 'chat' && purpose.kind === 'request' && !fromEvent ? options.skills?.() ?? '' : '';
     // Only a cloud provider's API receives image bytes; a local CLI or a local model gets their description.
     const seesImages = engine !== 'local' && API_ENGINE_KINDS.some(kind => kind === engine);
+    // The name only: the photo never reaches a model.
+    const profileName = profileView().name;
     const files = prepared.source.request.files?.map(file => seesImages && IMAGE_MEDIA_TYPES.some(type => type === file.mediaType)
       ? { ...file, data: Buffer.from(blob(get('SELECT bytes FROM uploads WHERE id = ?', file.id) ?? {}, 'bytes')).toString('base64') } : file);
     const source: ContextSource = {
@@ -2126,6 +2151,7 @@ export function openStore(options: StoreOptions): Store {
       ...(readTools.length ? { reads: { names: readTools } } : {}),
       ...(skills ? { skills } : {}),
       ...(toolsAccepted && serviceTools() && lane === 'chat' && purpose.kind === 'request' && !fromEvent ? { connections: true as const } : {}),
+      ...(profileName ? { profileName } : {}),
     };
     const composed = composeContext(source);
     const bot = prepared.bot;
@@ -2870,7 +2896,7 @@ export function openStore(options: StoreOptions): Store {
       workIds: ledger.flatMap(row => z.array(z.string()).parse(JSON.parse(str(row, 'work_ids')))),
     };
     const erasure = erasurePending() ? 'incomplete' as const : 'complete' as const;
-    return { rev, spaceId, activeBotId, bots, retiredBotIds, purged, erasure, messages, works, tasks: taskViews(versionN), carnet, routines: routines.views(), events: events.view(), checkin: checkins.view() };
+    return { rev, spaceId, activeBotId, bots, retiredBotIds, purged, erasure, messages, works, tasks: taskViews(versionN), carnet, routines: routines.views(), events: events.view(), checkin: checkins.view(), profile: profileView() };
   }
 
   function taskViews(versionN: ReadonlyMap<string, number>): TaskView[] {
@@ -2944,6 +2970,48 @@ export function openStore(options: StoreOptions): Store {
 
   completeErasure();
   transaction(expireStaged);
+
+  function profileView(): ProfileView {
+    const row = get('SELECT name, photo_media_type, photo_sha256 FROM profile WHERE id = 1');
+    const mediaType = row ? oneOfOrNull(row, 'photo_media_type', IMAGE_MEDIA_TYPES) : null;
+    return { name: row ? strOrNull(row, 'name') : null, photo: row && mediaType ? { sha256: str(row, 'photo_sha256'), mediaType } : null };
+  }
+
+  /** Writes the profile row. A replaced or removed photo leaves erasure pending, finished once the transaction commits. */
+  function writeProfile(change: { name?: string | null; photo?: { mediaType: ImageMediaType; sha256: string; bytes: Buffer } | null }): ProfileView {
+    const prior = profileView();
+    const name = change.name === undefined ? prior.name : change.name;
+    const photo = change.photo;
+    if (photo === undefined) {
+      run(`INSERT INTO profile(id, name, updated_at) VALUES (1, ?, ?) ON CONFLICT(id) DO UPDATE SET name = excluded.name, updated_at = excluded.updated_at`, name, now());
+    } else {
+      run(`INSERT INTO profile(id, name, photo_media_type, photo_sha256, photo_bytes, updated_at) VALUES (1, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET name = excluded.name, photo_media_type = excluded.photo_media_type, photo_sha256 = excluded.photo_sha256,
+          photo_bytes = excluded.photo_bytes, updated_at = excluded.updated_at`,
+      name, photo?.mediaType ?? null, photo?.sha256 ?? null, photo?.bytes ?? null, now());
+      if (prior.photo) run('INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)', 'erasure_pending', '1');
+    }
+    return profileView();
+  }
+
+  function updateProfile(command: CommandOf<'profile.update'>): CommandResult {
+    return { kind: 'profile', profile: writeProfile({ ...(command.name === undefined ? {} : { name: command.name }), ...(command.removePhoto ? { photo: null } : {}) }) };
+  }
+
+  function setProfilePhoto(input: { mediaType: string; bytes: Buffer }): ProfilePhotoOutcome {
+    let inspected;
+    try {
+      inspected = inspectProfilePhoto(input.bytes, input.mediaType);
+    } catch (error) {
+      if (error instanceof AttachmentRefusal) return { ok: false, code: 'invalid_command', message: error.message };
+      throw error;
+    }
+    const sha256 = createHash('sha256').update(input.bytes).digest('hex');
+    const profile = transaction(() => writeProfile({ photo: { mediaType: inspected.mediaType, sha256, bytes: input.bytes } }));
+    changed();
+    completeErasure();
+    return { ok: true, profile };
+  }
 
   function upload(input: { name: string; mediaType: string; bytes: Buffer }): UploadOutcome {
     const name = input.name.replace(/[\u0000-\u001f\u007f/\\]/g, '_').trim().slice(0, LIMITS.attachmentNameChars);
@@ -3058,6 +3126,11 @@ export function openStore(options: StoreOptions): Store {
     },
     upload,
     discardUpload,
+    setProfilePhoto,
+    profilePhoto() {
+      const row = get('SELECT photo_media_type, photo_sha256, photo_bytes FROM profile WHERE id = 1 AND photo_bytes IS NOT NULL');
+      return row ? { mediaType: oneOf(row, 'photo_media_type', IMAGE_MEDIA_TYPES), sha256: str(row, 'photo_sha256'), bytes: Buffer.from(blob(row, 'photo_bytes')) } : null;
+    },
     attachmentFile(uploadId) {
       const row = get('SELECT name, media_type, bytes FROM uploads WHERE id = ? AND (message_id IS NOT NULL OR created_at > ?)', uploadId, stagedCutoff());
       return row ? { filename: str(row, 'name'), mediaType: str(row, 'media_type'), bytes: Buffer.from(blob(row, 'bytes')) } : null;
@@ -3078,11 +3151,14 @@ export function openStore(options: StoreOptions): Store {
     exportThread(threadBotId) {
       const snapshot = view();
       const names = new Map([...snapshot.retiredBotIds.map(id => [id, DELETED_BOT_NAME] as const), ...snapshot.bots.map(bot => [bot.id, bot.name] as const)]);
-      const lines = ['# Fil Mino', ''];
+      const person = snapshot.profile.name;
+      const lines = ['# Fil Mino', '', ...(person ? [`Profil : ${person}`, ''] : [])];
       const automatic = new Map(all(`SELECT message_id, kind FROM origins WHERE kind <> 'human'`).map(row => [str(row, 'message_id'), oneOf(row, 'kind', ORIGIN_KINDS)] as const));
+      // The person wrote or dictated it; a routine, an event or a check-in keeps its own label.
+      const author = (kind: Origin['kind']) => !person ? ORIGIN_LABELS[kind] : kind === 'human' ? person : kind === 'voice' ? `${person} (Voix)` : ORIGIN_LABELS[kind];
       for (const message of snapshot.messages.filter(m => !threadBotId || m.threadBotId === threadBotId)) {
         const bot = names.get(message.botId) ?? 'Bot';
-        lines.push(message.role === 'user' ? `**${ORIGIN_LABELS[automatic.get(message.id) ?? 'human']} → ${bot}${message.mentions.length ? ' (' + [...new Set(message.mentions.map(m => names.get(m.botId) ?? m.botId))].map(n => '@' + n).join(', ') + ')' : ''}** · ${message.createdAt}` : `**${bot}** · ${message.createdAt}`, '', message.text, '');
+        lines.push(message.role === 'user' ? `**${author(automatic.get(message.id) ?? 'human')} → ${bot}${message.mentions.length ? ' (' + [...new Set(message.mentions.map(m => names.get(m.botId) ?? m.botId))].map(n => '@' + n).join(', ') + ')' : ''}** · ${message.createdAt}` : `**${bot}** · ${message.createdAt}`, '', message.text, '');
       }
       return { filename: 'fil-mino.md', content: lines.join('\n'), mediaType: 'text/markdown' };
     },

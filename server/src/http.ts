@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { resolveChoice } from './domain.js';
 import type { Engine } from './engine.js';
 import { choiceEngine, isRouter } from './engine-pool.js';
-import { ATTACHMENT_LIMITS, CommandSchema, ENGINE_KINDS, LIMITS, RICH_MEDIA_TYPES, type DispatchOutcome, type EngineKind, type ProviderView, type ReadsView, type RefusalCode } from './protocol.js';
+import { ATTACHMENT_LIMITS, CommandSchema, ENGINE_KINDS, IMAGE_MEDIA_TYPES, LIMITS, PROFILE_LIMITS, RICH_MEDIA_TYPES, type DispatchOutcome, type EngineKind, type ProviderView, type ReadsView, type RefusalCode } from './protocol.js';
 import type { DownloadFile, Store } from './store.js';
 import type { Worker } from './worker.js';
 import { DeviceError, type Devices } from './devices.js';
@@ -72,6 +72,15 @@ const SECURITY_HEADERS = {
   'x-frame-options': 'DENY',
   'cache-control': 'no-store',
 };
+
+/** The profile photo, shown by an `<img>` of Mino only. */
+export const PHOTO_HEADERS = {
+  'content-disposition': 'inline',
+  'x-content-type-options': 'nosniff',
+  'cross-origin-resource-policy': 'same-origin',
+  'content-security-policy': "default-src 'none'; sandbox",
+  'cache-control': 'no-store',
+} as const;
 
 const REFUSAL_STATUS: Partial<Record<RefusalCode, number>> = {
   invalid_command: 422,
@@ -245,6 +254,18 @@ export function createHttpServer(options: HttpOptions): Server {
     const outcome = store.upload({ name, mediaType: declared, bytes });
     options.log?.({ event: 'command', type: 'attachment.upload', ok: outcome.ok, ...(outcome.ok ? {} : { code: outcome.code }) });
     sendJson(res, outcome.ok ? 200 : outcome.code === 'limit_reached' ? 413 : 422, outcome);
+  }
+
+  /** Raw bytes of the new profile photo, with its declared type in `Content-Type`. */
+  async function profilePhotoUpload(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    requireLocalCaller(req);
+    const declared = (req.headers['content-type'] ?? '').split(';')[0]?.trim().toLowerCase() ?? '';
+    if (!IMAGE_MEDIA_TYPES.some(type => type === declared)) throw new HttpRefusal(415, 'Format refusé. Formats acceptés : PNG, JPEG et WebP.');
+    const bytes = await readBody(req, PROFILE_LIMITS.photoBytes, `Une photo de profil dépasse ${PROFILE_LIMITS.photoBytes / 1024} Kio.`);
+    const outcome = store.setProfilePhoto({ mediaType: declared, bytes });
+    options.log?.({ event: 'command', type: 'profile.photo', ok: outcome.ok, ...(outcome.ok ? {} : { code: outcome.code }) });
+    if (!outcome.ok) return sendJson(res, 422, outcome);
+    sendJson(res, 200, { ok: true, profile: outcome.profile, view: appView() });
   }
 
   function discard(req: IncomingMessage, res: ServerResponse, uploadId: string): void {
@@ -439,6 +460,7 @@ export function createHttpServer(options: HttpOptions): Server {
     }
     if (req.method === 'POST' && path === '/api/commands') return command(req, res);
     if (req.method === 'POST' && path === '/api/attachments') return upload(req, res);
+    if (req.method === 'POST' && path === '/api/profile/photo') return profilePhotoUpload(req, res);
     const staged = req.method === 'DELETE' ? /^\/api\/attachments\/([A-Za-z0-9_-]{1,80})$/.exec(path) : null;
     if (staged?.[1]) return discard(req, res, staged[1]);
     if (req.method !== 'GET') throw new HttpRefusal(405, 'Méthode refusée.');
@@ -470,6 +492,13 @@ export function createHttpServer(options: HttpOptions): Server {
       return sendJson(res, 200, engine.status());
     }
     if (path === '/api/export') return sendDownload(res, store.exportThread(url.searchParams.get('threadBotId') ?? undefined));
+    if (path === '/api/profile/photo') {
+      const site = req.headers['sec-fetch-site'];
+      if (site !== undefined && site !== 'same-origin' && site !== 'none') throw new HttpRefusal(403, 'Photo refusée depuis une autre origine.');
+      const photo = store.profilePhoto();
+      if (!photo) throw new HttpRefusal(404, 'Aucune photo de profil.');
+      return send(res, 200, photo.mediaType, photo.bytes, PHOTO_HEADERS);
+    }
     const attachment = /^\/api\/attachments\/([A-Za-z0-9_-]{1,80})\/download$/.exec(path);
     if (attachment?.[1]) {
       // A page of another site cannot embed or fetch these bytes; a plain navigation from Mino still works.
