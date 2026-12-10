@@ -1,0 +1,122 @@
+export const title = 'BrowserSession: cycle de vie, prise de main, approbation PC et veille';
+
+export const colors = {
+  observing: 'blue',
+  takeover: 'orange',
+  control: 'purple',
+  paused: 'yellow',
+  closed: 'tan',
+};
+
+export function group(v) {
+  if (v.mode === 'pausing_agent') return 'takeover';
+  return v.mode;
+}
+
+export function state(v) {
+  const tags = [];
+  if (v.container === 'frozen') tags.push('conteneur gele');
+  else if (v.container === 'closed') tags.push('conteneur ferme');
+  if (v.approval) tags.push('approbation PC');
+  if (v.lastPublished === 'approval_in_takeover') tags.push('SSE: approbation publiee sous prise de main');
+  if (v.lastPublished === 'approval_in_closed') tags.push('SSE: approbation publiee apres fermeture');
+  if (v.agentActPc === 'on_page') tags.push('action Bot sur page');
+  if (v.inputPc === 'on_page') tags.push('saisie humaine');
+  if (v.releaseReadPc === 'on_page') tags.push('relecture apres relache');
+  if (v.suspendPc === 'pausing') tags.push('gel en cours');
+  else if (v.suspendPc === 'unpausing_claim') tags.push('degel pour prise de main');
+  if (v.agentAskPc === 'woke_ok') tags.push('reveil approbation fini');
+
+  const base =
+    v.mode === 'observing' ? 'Observation (Bot libre)'
+    : v.mode === 'pausing_agent' ? 'Prise de main demandee'
+    : v.mode === 'control' ? 'Main humaine active'
+    : v.mode === 'paused' ? 'En veille'
+    : 'Fermee';
+
+  return tags.length ? `${base} (${tags.join(', ')})` : base;
+}
+
+export function step(action, from, to) {
+  switch (action) {
+    case 'SuspendStart': return 'mise en veille demandee';
+    case 'SuspendSerialBegin': return 'Podman commence le gel';
+    case 'SuspendPauseOk':
+      return to.mode === 'paused' ? 'gel termine (passe en veille)'
+        : to.suspendPc === 'unpausing_claim' ? 'gel termine pendant une prise de main (tente le degel)'
+        : 'gel termine sur session fermee';
+    case 'SuspendPauseFail':
+      return to.suspendPc === 'unpausing_claim' ? 'echec du gel pendant une prise de main (tente le degel)'
+        : to.suspendPc === 'unpausing_fail' ? 'echec du gel (nettoyage)'
+        : 'echec du gel sur session fermee';
+    case 'SuspendUnpauseForClaimOk': return 'degel reussi pour la prise de main';
+    case 'SuspendUnpauseForClaimFail':
+      return to.mode === 'paused' ? 'echec du degel (abandonne la prise de main, passe en veille)'
+        : 'echec du degel sur session fermee';
+    case 'SuspendUnpauseAfterFailDone': return 'nettoyage apres echec du gel';
+    case 'AskApprovalSync': return 'le Bot demande une approbation PC';
+    case 'AskApprovalWakeStart': return 'le Bot reveille la session pour demander une approbation PC';
+    case 'AskResumeSerialBegin':
+      return to.agentAskPc === 'idle' ? 'reveil approbation annule (session fermee)'
+        : to.agentAskPc === 'woke_ok' ? 'session deja eveillee pour approbation PC'
+        : 'debut du reveil pour approbation PC';
+    case 'AskResumeUnpauseOk':
+      return to.agentAskPc === 'woke_ok' ? 'conteneur degele pour approbation PC'
+        : 'degel approbation annule (session fermee)';
+    case 'AskResumeUnpauseFail': return 'echec du degel pour approbation PC';
+    case 'AskApprovalAfterWake':
+      return to.approval ? 'approbation PC ouverte apres reveil' : 'approbation PC refusee apres reveil';
+    case 'ApprovalSettle': return 'approbation PC tranchee ou expiree';
+    case 'ActStart': return 'le Bot planifie une action page';
+    case 'ActSerialBegin':
+      return to.agentActPc === 'on_page' ? 'le Bot agit sur la page'
+        : to.agentActPc === 'unpausing' ? 'le Bot degele la session pour agir'
+        : 'action Bot annulee avant la page';
+    case 'ActUnpauseOk':
+      return to.agentActPc === 'on_page' ? 'conteneur degele, le Bot agit sur la page'
+        : 'degel termine mais action Bot annulee (session fermee)';
+    case 'ActUnpauseFail': return 'echec du degel pour action Bot';
+    case 'ActFinish': return 'action Bot terminee';
+    case 'TakeoverStart': return 'une personne demande la main';
+    case 'TakeoverWakeStart': return 'une personne reveille la session pour prendre la main';
+    case 'TakeoverResumeSerialBegin':
+      return to.mode === 'closed' ? 'reveil prise de main annule (session fermee)'
+        : to.mode === 'paused' ? 'debut du reveil pour prise de main'
+        : 'session deja eveillee pour prise de main';
+    case 'TakeoverResumeUnpauseOk':
+      return to.mode === 'observing' ? 'conteneur degele pour prise de main'
+        : 'degel prise de main annule (session fermee)';
+    case 'TakeoverResumeUnpauseFail': return 'echec du degel pour prise de main';
+    case 'TakeoverAfterWake':
+      return to.mode === 'pausing_agent' ? 'prise de main reclamee apres reveil' : 'prise de main refusee apres reveil';
+    case 'TakeoverBarrierPass': return 'file serie videe pour la pause du Bot';
+    case 'TakeoverConfirmOk':
+      return to.mode === 'control' ? 'pause du Bot confirmee (bail accorde)' : 'confirmation ignoree (demande obsolete)';
+    case 'TakeoverConfirmFailOrTimeout':
+      return from.mode === 'pausing_agent' && to.mode === 'observing'
+        ? 'pause du Bot echouee ou expiree (main rendue au Bot)'
+        : 'timeout/echec ignore (demande obsolete)';
+    case 'ReleaseTakeover': return 'la personne rend ou revoque la main';
+    case 'ReleaseReadSerialBegin':
+      return to.releaseReadPc === 'on_page' ? 'relecture de la page apres relache' : 'relecture ignoree (session fermee)';
+    case 'ReleaseReadFinish': return 'relecture apres relache terminee';
+    case 'HumanInputStart': return 'saisie humaine planifiee';
+    case 'HumanInputSerialBegin':
+      return to.inputPc === 'on_page' ? 'saisie humaine envoyee a la page' : 'saisie humaine refusee (bail expire)';
+    case 'HumanInputFinish': return 'saisie humaine terminee';
+    case 'AddViewer': return 'un spectateur se connecte';
+    case 'ViewerResumeSerialBegin':
+      return to.mode === 'closed' ? 'reveil spectateur annule (session fermee)'
+        : to.viewerPc === 'unpausing' ? 'debut du reveil pour spectateur'
+        : 'session deja eveillee pour spectateur';
+    case 'ViewerResumeUnpauseOk':
+      return to.mode === 'observing' ? 'conteneur degele pour spectateur'
+        : 'degel spectateur annule (session fermee)';
+    case 'ViewerResumeUnpauseFail': return 'echec du degel pour spectateur';
+    case 'RemoveViewer': return 'le spectateur se deconnecte';
+    case 'CloseSession': return 'fermeture de la session demandee';
+    case 'CloseContainer': return 'conteneur supprime';
+    case 'Done': return null;
+    default: return action;
+  }
+}
