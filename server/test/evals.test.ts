@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 
 const repo = fileURLToPath(new URL('../../../', import.meta.url));
 const runner = join(repo, 'scripts/run-evals.mjs');
-const MINIMUMS: Record<string, number> = { approval: 6, web: 6, admission: 5, context: 4, continuity: 5, skills: 5 };
+const MINIMUMS: Record<string, number> = { approval: 6, web: 6, admission: 5, context: 4, continuity: 5, skills: 5, events: 3, routines: 3, memory: 3, channels: 3 };
 
 type Result = { id: string; category: string; status: 'pass' | 'fail'; evidence?: unknown; error?: string };
 type Report = { total: number; passed: number; failed: number; passRate: number; categories: Record<string, { total: number; passed: number; failed: number }>; results: Result[] };
@@ -31,7 +31,7 @@ test('the whole suite passes against the compiled server, covers every category,
   const result = run('--json', '--out', join(out, 'bilan'));
   assert.equal(result.status, 0, result.stderr || result.stdout.slice(-2000));
   const report = JSON.parse(result.stdout) as Report;
-  assert(report.total >= 30, `${report.total} cases`);
+  assert(report.total >= 55, `${report.total} cases`);
   assert.deepEqual([report.failed, report.passRate], [0, 100], report.results.filter(r => r.status === 'fail').map(r => `${r.id}: ${r.error}`).join('\n'));
   for (const [category, minimum] of Object.entries(MINIMUMS)) assert((report.categories[category]?.passed ?? 0) >= minimum, category);
   assert.equal(new Set(report.results.map(r => r.id)).size, report.total, 'case ids are unique');

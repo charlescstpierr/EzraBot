@@ -38,6 +38,21 @@ export function openSpace(context, options = {}) {
   return space;
 }
 
+export async function listenLoopback(context, server) {
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => {
+      server.off('error', reject);
+      resolve();
+    });
+  });
+  context.defer(() => new Promise(resolve => {
+    server.closeAllConnections();
+    server.close(() => resolve());
+  }));
+  return server.address().port;
+}
+
 export function ok(outcome) {
   assert.equal(outcome.ok, true, outcome.ok ? '' : `${outcome.code}: ${outcome.message}`);
   return outcome.result;
@@ -62,7 +77,7 @@ export function signedEvent(owner, input = {}) {
     type: input.type ?? 'composio.trigger.message',
     timestamp: '2026-11-14T10:30:00Z',
     metadata: {
-      log_id: 'log_eval', trigger_slug: 'GITHUB_ISSUE_ADDED_EVENT', toolkit_slug: 'github', trigger_id: 'ti_eval',
+      log_id: 'log_eval', trigger_slug: 'GITHUB_ISSUE_ADDED_EVENT', toolkit_slug: 'github', trigger_id: input.triggerId ?? 'ti_eval',
       connected_account_id: 'ca_eval', auth_config_id: 'ac_eval', user_id: input.userId ?? owner,
     },
     data: input.data ?? { title: 'Ticket synthétique', url: 'https://exemple.invalid/1' },
