@@ -429,6 +429,13 @@ function App() {
           ? route.botId
           : view.activeBotId),
   );
+  const model = selectedBot?.choice.model;
+  const modelLabel =
+    model &&
+    ((!selectedBot.engine &&
+      view?.engine.state === "ready" &&
+      view.engine.models.find((m) => m.id === model)?.displayName) ||
+      model);
   const actionable = view ? buildNeedsYou(view, agents).actionableCount : 0;
   const nav = [
     { id: "chat", label: "Conversation", Icon: MessageCircle },
@@ -555,14 +562,29 @@ function App() {
               <PanelLeft size={20} />
             </button>
             {selectedBot && route.page === "chat" ? (
-              <div className="bot-title" title={selectedBot.name}>
+              <button
+                type="button"
+                className="bot-title"
+                aria-label={
+                  modelLabel
+                    ? `Ouvrir les réglages de ${selectedBot.name} (modèle ${modelLabel})`
+                    : `Ouvrir les réglages et le modèle de ${selectedBot.name}`
+                }
+                title={selectedBot.name}
+                onClick={() =>
+                  go({ page: "characters", botId: selectedBot.id })
+                }
+              >
                 <Mascot
                   shape={selectedBot.shape}
                   color={selectedBot.color}
                   size={30}
                 />
-                <strong>{selectedBot.name}</strong>
-              </div>
+                <span>
+                  <strong>{selectedBot.name}</strong>
+                  {modelLabel && <small>{modelLabel}</small>}
+                </span>
+              </button>
             ) : (
               <strong>
                 {route.page === "document"
@@ -729,7 +751,11 @@ function App() {
                     botId={route.botId}
                   />
                 ) : (
-                  <CharacterCreate key={port.view.spaceId} port={port} />
+                  <CharacterCreate
+                    key={port.view.spaceId}
+                    port={port}
+                    showPageError={setError}
+                  />
                 )}
               </>
             ) : (
