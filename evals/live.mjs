@@ -132,23 +132,18 @@ function openRig(context, live, metrics, budget, options = {}) {
     onUsage: listener => rawEngine.onUsage(listener),
     close: () => rawEngine.close(),
     run(input) {
-      let round = 0;
       const baseInputChars = input.turn.baseInstructions.length + input.turn.input.length;
-      const checkRound = () => {
-        const estimatedChars = baseInputChars + round * 8_000;
-        round += 1;
-        return checkBeforeRequest(estimatedChars);
-      };
+      const checkRound = (roundIndex) => checkBeforeRequest(baseInputChars + roundIndex * 8_000);
       const guardedDepart = () => {
-        const verdict = checkRound();
+        const verdict = checkRound(0);
         if (!verdict.ok) return verdict;
         return input.depart();
       };
       const guardedContinueTurn = input.continueTurn
-        ? () => {
-          const verdict = checkRound();
+        ? (roundNo) => {
+          const verdict = checkRound(roundNo);
           if (!verdict.ok) return verdict;
-          return input.continueTurn();
+          return input.continueTurn(roundNo);
         }
         : undefined;
       return rawEngine.run({
