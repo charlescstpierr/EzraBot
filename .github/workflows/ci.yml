@@ -28,6 +28,7 @@ jobs:
             package-lock.json
             server/package-lock.json
             desktop/package-lock.json
+            server/mobile/package-lock.json
       - name: Install React dependencies
         run: npm ci
       - name: Install server dependencies
@@ -38,6 +39,14 @@ jobs:
         run: npm run typecheck
       - name: Verify mobile protocol
         run: node server/mobile/scripts/sync-contract.mjs --check
+      - name: Install mobile dependencies
+        run: npm ci --prefix server/mobile
+      - name: Check mobile TypeScript
+        run: npm run typecheck --prefix server/mobile
+      - name: Test mobile client
+        run: npm test --prefix server/mobile
+      - name: Test mobile EAS archive check
+        run: npm run test:eas-archive --prefix server/mobile
       - name: Build production bundles
         run: npm run build
       - name: Test server with controlled engines
