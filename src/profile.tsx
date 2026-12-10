@@ -251,7 +251,8 @@ export function ProfileSection({
       )}
       <small>
         Votre nom peut être transmis au moteur IA configuré pour personnaliser
-        les réponses. Votre photo reste uniquement sur votre ordinateur.
+        les réponses. Votre photo reste sur cet ordinateur (chargée en mémoire
+        sur vos téléphones associés) et n’est jamais envoyée aux moteurs IA.
       </small>
     </section>
   );

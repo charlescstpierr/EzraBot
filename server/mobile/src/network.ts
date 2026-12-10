@@ -71,5 +71,7 @@ export async function fetchProfilePhoto(
     },
   );
   if (!response.ok) return null;
+  const actualType = response.headers?.get?.('content-type')?.split(';')[0]?.trim().toLowerCase();
+  if (actualType && actualType !== photo.mediaType) return null;
   return photoDataUrl(photo.mediaType, await response.arrayBuffer());
 }

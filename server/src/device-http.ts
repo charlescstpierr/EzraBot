@@ -169,7 +169,8 @@ export function createDeviceHandler(options: Options) {
     }
     if (req.method === 'GET' && url.pathname === '/m/profile/photo') {
       const photo = options.store.profilePhoto();
-      if (!photo) throw new DeviceError(404, 'not_found', 'Aucune photo de profil.');
+      const wanted = url.searchParams.get('v');
+      if (!photo || (wanted !== null && wanted !== photo.sha256)) throw new DeviceError(404, 'not_found', 'Aucune photo de profil.');
       res.writeHead(200, { ...PHOTO_HEADERS, 'content-type': photo.mediaType, 'referrer-policy': 'no-referrer' });
       res.end(photo.bytes); return;
     }

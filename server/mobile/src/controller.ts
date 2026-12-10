@@ -341,6 +341,7 @@ export class Controller {
   }
   pause() {
     this.refreshFlight?.controller.abort();
+    if (this.photo && this.photo.url === null) this.dropPhoto();
     if (this.connection.kind === "online") {
       this.connection = {
         kind: "offline",
@@ -562,7 +563,7 @@ export class Controller {
       if (!this.secret || this.secret.claim || this.connection.kind === 'pairing')
         throw Error("Associez cet appareil avant l’envoi.");
       CommandSchema.parse(command);
-      if (command.type === "bot.select" || command.type === "storage.purge")
+      if (command.type === "bot.select" || command.type === "storage.purge" || command.type === "profile.update")
         throw Error("Commande réservée au PC.");
       if (
         this.local.queue.some((p) => p.command.requestId === command.requestId)

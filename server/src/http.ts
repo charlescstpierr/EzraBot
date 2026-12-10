@@ -496,7 +496,8 @@ export function createHttpServer(options: HttpOptions): Server {
       const site = req.headers['sec-fetch-site'];
       if (site !== undefined && site !== 'same-origin' && site !== 'none') throw new HttpRefusal(403, 'Photo refusée depuis une autre origine.');
       const photo = store.profilePhoto();
-      if (!photo) throw new HttpRefusal(404, 'Aucune photo de profil.');
+      const wanted = url.searchParams.get('v');
+      if (!photo || (wanted !== null && wanted !== photo.sha256)) throw new HttpRefusal(404, 'Aucune photo de profil.');
       return send(res, 200, photo.mediaType, photo.bytes, PHOTO_HEADERS);
     }
     const attachment = /^\/api\/attachments\/([A-Za-z0-9_-]{1,80})\/download$/.exec(path);

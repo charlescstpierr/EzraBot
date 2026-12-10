@@ -250,7 +250,7 @@ test("le nom enregistré dans les Préférences remplace « Vous », historique 
     dialog.getByRole("heading", { name: "Votre profil" }),
   ).toBeVisible();
   await expect(dialog).toContainText(
-    "Votre nom peut être transmis au moteur IA configuré pour personnaliser les réponses. Votre photo reste uniquement sur votre ordinateur.",
+    "Votre nom peut être transmis au moteur IA configuré pour personnaliser les réponses. Votre photo reste sur cet ordinateur (chargée en mémoire sur vos téléphones associés) et n’est jamais envoyée aux moteurs IA.",
   );
   const field = dialog.getByRole("textbox", { name: "Nom affiché" });
   await expect(field).toHaveAttribute("maxlength", "60");

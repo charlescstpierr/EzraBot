@@ -415,7 +415,8 @@ export function composeContext(source: ContextSource): ComposedContext {
     deliverableIndex: chosen ? -1 : latestWithDeliverable });
   let clipped = history.clippedChars;
   const parts: string[] = [];
-  const identity = profileLine(source.profileName);
+  const automatic = source.request.trigger === 'routine' || source.request.trigger === 'event' || source.request.trigger === 'checkin';
+  const identity = automatic ? null : profileLine(source.profileName);
   if (identity) parts.push(identity, '');
   if (orchestrating && source.missions) {
     const facts = clipMiddle(JSON.stringify(source.missions), 8_000);

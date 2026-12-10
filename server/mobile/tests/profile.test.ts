@@ -155,3 +155,42 @@ test('a failed photo load leaves the chat usable and retries on the next view', 
   assert.equal(attempts, 2);
   assert.equal(controller.profilePhoto, 'data:image/png;base64,QQ==');
 });
+
+test('fetchProfilePhoto rejects mismatched content-type and pause() cancels an in-flight photo load', async () => {
+  const mismatch = await fetchProfilePhoto(device, { sha256: shaA, mediaType: 'image/png' }, {
+    fetcher: (async () => ({
+      ok: true,
+      headers: new Headers({ 'content-type': 'image/jpeg' }),
+      arrayBuffer: async () => new Uint8Array([0xff, 0xd8]).buffer,
+    })) as unknown as typeof fetch,
+  });
+  assert.equal(mismatch, null);
+
+  const storage: Storage = {
+    readSecret: async () => JSON.stringify({ session: device, claim: null }),
+    writeSecret: async () => {}, read: async () => null, write: async () => {}, remove: async () => {},
+  };
+  const photo = { name: null, photo: { sha256: shaA, mediaType: 'image/png' } };
+  const views = [view(1, photo), view(1, photo)];
+  let next = 0;
+  let attempts = 0;
+  const aborted: boolean[] = [];
+  const loader: PhotoLoader = (_s, _p, signal) => new Promise((resolve) => {
+    attempts += 1;
+    if (attempts === 1) {
+      signal.addEventListener('abort', () => { aborted.push(true); resolve(null); }, { once: true });
+      return;
+    }
+    resolve('data:image/png;base64,QQ==');
+  });
+  const controller = new Controller(storage, async () => views[next++], false, loader);
+  await controller.boot();
+  await controller.refresh();
+  assert.equal(attempts, 1);
+  controller.pause();
+  assert.deepEqual(aborted, [true]);
+  await controller.refresh();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(attempts, 2);
+  assert.equal(controller.profilePhoto, 'data:image/png;base64,QQ==');
+});

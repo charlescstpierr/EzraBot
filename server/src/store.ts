@@ -2138,8 +2138,9 @@ export function openStore(options: StoreOptions): Store {
     const skills = lane === 'chat' && purpose.kind === 'request' && !fromEvent ? options.skills?.() ?? '' : '';
     // Only a cloud provider's API receives image bytes; a local CLI or a local model gets their description.
     const seesImages = engine !== 'local' && API_ENGINE_KINDS.some(kind => kind === engine);
-    // The name only: the photo never reaches a model.
-    const profileName = profileView().name;
+    // Only human or dictated turns receive the profile name; automatic triggers never do, and the photo never reaches a model.
+    const automaticTrigger = trigger === 'routine' || trigger === 'event' || trigger === 'checkin';
+    const profileName = automaticTrigger ? null : profileView().name;
     const files = prepared.source.request.files?.map(file => seesImages && IMAGE_MEDIA_TYPES.some(type => type === file.mediaType)
       ? { ...file, data: Buffer.from(blob(get('SELECT bytes FROM uploads WHERE id = ?', file.id) ?? {}, 'bytes')).toString('base64') } : file);
     const source: ContextSource = {
@@ -3152,7 +3153,11 @@ export function openStore(options: StoreOptions): Store {
       const snapshot = view();
       const names = new Map([...snapshot.retiredBotIds.map(id => [id, DELETED_BOT_NAME] as const), ...snapshot.bots.map(bot => [bot.id, bot.name] as const)]);
       const person = snapshot.profile.name;
-      const lines = ['# Fil Mino', '', ...(person ? [`Profil : ${person}`, ''] : [])];
+      const photo = snapshot.profile.photo;
+      const profileHeader = person || photo
+        ? [`Profil : ${person ?? 'Vous'}${photo ? ` · photo locale (${photo.mediaType}, SHA-256 ${photo.sha256.slice(0, 12)})` : ''}`, '']
+        : [];
+      const lines = ['# Fil Mino', '', ...profileHeader];
       const automatic = new Map(all(`SELECT message_id, kind FROM origins WHERE kind <> 'human'`).map(row => [str(row, 'message_id'), oneOf(row, 'kind', ORIGIN_KINDS)] as const));
       // The person wrote or dictated it; a routine, an event or a check-in keeps its own label.
       const author = (kind: Origin['kind']) => !person ? ORIGIN_LABELS[kind] : kind === 'human' ? person : kind === 'voice' ? `${person} (Voix)` : ORIGIN_LABELS[kind];

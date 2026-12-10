@@ -70,14 +70,14 @@ function riff(...chunks: Buffer[]): Buffer {
   return Buffer.concat([head, body]);
 }
 function vp8(width: number, height: number): Buffer {
-  const data = Buffer.from([0, 0, 0, 0x9d, 0x01, 0x2a, 0, 0, 0, 0]);
+  // Real 1×1 lossy VP8 keyframe payload with patched width/height fields for dimension boundary checks.
+  const data = Buffer.from('7001009d012a010001000140262594027401400000fefc378157f7d4e83e2be00000', 'hex');
   data.writeUInt16LE(width, 6);
   data.writeUInt16LE(height, 8);
   return chunk('VP8 ', data);
 }
 function vp8l(width: number, height: number): Buffer {
-  const data = Buffer.alloc(5);
-  data[0] = 0x2f;
+  const data = Buffer.from([0x2f, 0, 0, 0, 0, 0x07, 0x10, 0x11, 0x11, 0x88, 0x88, 0xfe, 0x07, 0x00]);
   data.writeUInt32LE(((width - 1) | ((height - 1) << 14)) >>> 0, 1);
   return chunk('VP8L', data);
 }
@@ -151,6 +151,10 @@ test('a profile photo is a complete PNG, JPEG or WebP of the declared type, at m
   assert.throws(() => inspectProfilePhoto(vp8x(4000, 256, vp8l(512, 256)), WEBP), /1024 × 1024 pixels/, 'the canvas counts');
   assert.throws(() => inspectProfilePhoto(vp8x(512, 256, vp8(3000, 256)), WEBP), /1024 × 1024 pixels/, 'an embedded bitstream counts');
   assert.throws(() => inspectProfilePhoto(vp8x(512, 256, chunk('VP8L', Buffer.from([0x00, 1, 2, 3, 4]))), WEBP), /endommagée/, 'an embedded bitstream is checked');
+  assert.throws(() => inspectProfilePhoto(riff(chunk('VP8L', Buffer.from([0x2f, 0, 0, 0, 0]))), WEBP), /endommagée/, 'header-only VP8L is refused');
+  assert.throws(() => inspectProfilePhoto(riff(chunk('VP8 ', Buffer.from([0, 0, 0, 0x9d, 0x01, 0x2a, 1, 0, 1, 0]))), WEBP), /endommagée/, 'header-only VP8 is refused');
+  assert.throws(() => inspectProfilePhoto(riff(chunk('VP8 ', Buffer.from([0, 0, 0, 0x9d, 0x01, 0x2a, 1, 0, 1, 0, 1, 2]))), WEBP), /endommagée/, 'VP8 with zero first-partition size is refused');
+  assert.throws(() => inspectProfilePhoto(riff(chunk('VP8 ', Buffer.from([0xe0, 0x0f, 0, 0x9d, 0x01, 0x2a, 1, 0, 1, 0, 1, 2]))), WEBP), /endommagée/, 'VP8 whose first partition exceeds chunk size is refused');
 
   assert.throws(() => inspectProfilePhoto(png(1, 1, '', PROFILE_LIMITS.photoBytes), PNG), /512 Kio/);
   assert.throws(() => inspectProfilePhoto(Buffer.alloc(0), PNG), /vide/);
@@ -284,6 +288,36 @@ test('an export names the person on typed and dictated requests, never on a rout
     assert.match(named, /\*\*Ana Lefebvre \(Voix\) → [^*]+\*\*[^\n]*\n\nDicté/);
     assert.match(named, /\*\*Routine → [^*]+\*\*[^\n]*\n\nProgrammé/);
     assert.ok(!/Ana Lefebvre[^\n]*\n\nProgrammé/.test(named), 'an automatic request is not the person’s');
+
+    // Photo without a name is still recorded in the export header.
+    ok(store.dispatch(update({ name: null })));
+    const photoRes = store.setProfilePhoto({ mediaType: PNG, bytes: png(10, 10) });
+    assert.ok(photoRes.ok);
+    const photoOnly = store.exportThread('nova').content;
+    assert.match(photoOnly, new RegExp(`^# Fil Mino\\n\\nProfil : Vous · photo locale \\(image/png, SHA-256 ${photoRes.profile.photo!.sha256.slice(0, 12)}\\)\\n`));
+  } finally {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('automatic triggers (routine and event) never receive the profile name in AI context', () => {
+  const dir = tempDir();
+  const store = openStore({ path: join(dir, 'mino.sqlite'), mascots });
+  try {
+    ok(store.dispatch(update({ name: 'Camille' })));
+    assert.ok(store.admit({ botId: 'nova', text: 'Routine matinale', origin: { kind: 'routine', routineId: 'matin', occurrence: '2026-12-01' } }).ok);
+    const routineClaim = store.claimNext('chat');
+    assert.ok(routineClaim);
+    assert.ok(!routineClaim.turn.input.includes('Camille'), 'routine turns must not receive the profile name');
+    assert.ok(!routineClaim.turn.baseInstructions.includes('Camille'));
+
+    const eventComposed = composeContext({
+      bot: { name: 'Nova', title: '', instructions: '', replyStyle: 'normal', contextSize: 'short' },
+      memories: [], exchanges: [], request: { text: 'Événement', trigger: 'event', attachments: [] }, profileName: 'Camille',
+    });
+    assert.ok(!eventComposed.turn.input.includes('Camille'), 'event turns must not receive the profile name');
+    assert.equal(profileChars(eventComposed.plan), undefined);
   } finally {
     store.close();
     rmSync(dir, { recursive: true, force: true });
@@ -448,6 +482,17 @@ test('phones read the profile and its photo with a bearer token or the Safari co
     assert.equal((await f.phone('/m/profile/photo', undefined, { ...web, 'sec-fetch-site': 'cross-site' })).status, 403);
     assert.equal((await f.phone('/m/profile/photo', undefined, { ...auth, 'x-mino-space': 'another-space' })).status, 409);
     assert.equal(f.store.view().profile.name, 'Ana', 'no phone changed the profile');
+
+    // Requesting an old ?v=<sha256> after replacing the photo returns 404 (never mismatched bytes).
+    const oldSha = f.store.view().profile.photo!.sha256;
+    const replacement = jpeg();
+    assert.ok(f.store.setProfilePhoto({ mediaType: JPEG, bytes: replacement }).ok);
+    const newSha = f.store.view().profile.photo!.sha256;
+    assert.notEqual(newSha, oldSha);
+    assert.equal((await f.phone(`/m/profile/photo?v=${oldSha}`, undefined, auth)).status, 404);
+    assert.equal((await f.phone(`/m/profile/photo?v=${newSha}`, undefined, auth)).status, 200);
+    assert.equal((await fetch(`${f.localUrl}/api/profile/photo?v=${oldSha}`)).status, 404);
+    assert.equal((await fetch(`${f.localUrl}/api/profile/photo?v=${newSha}`)).status, 200);
 
     ok(f.store.dispatch(update({ removePhoto: true })));
     assert.equal((await f.phone('/m/profile/photo', undefined, auth)).status, 404);

@@ -216,10 +216,14 @@ function validWebp(bytes: Buffer): boolean {
   return at === bytes.length && images > 0;
 }
 
-/** A VP8 frame with its start code and a non-zero size, or a VP8L stream with its signature byte. */
+/** A VP8 keyframe with its start code, non-zero first partition and size, or a VP8L v0 stream with image data after its header. */
 function bitstream(bytes: Buffer, kind: string, data: number, size: number): boolean {
-  if (kind === 'VP8L') return size >= 5 && bytes[data] === 0x2f;
-  if (size < 10 || bytes[data + 3] !== 0x9d || bytes[data + 4] !== 0x01 || bytes[data + 5] !== 0x2a) return false;
+  if (kind === 'VP8L') return size >= 8 && bytes[data] === 0x2f && (bytes.readUInt32LE(data + 1) >>> 29) === 0;
+  if (size <= 10) return false;
+  const tag = bytes.readUIntLE(data, 3);
+  const firstPart = tag >>> 5;
+  if ((tag & 1) !== 0 || firstPart === 0 || 10 + firstPart > size) return false;
+  if (bytes[data + 3] !== 0x9d || bytes[data + 4] !== 0x01 || bytes[data + 5] !== 0x2a) return false;
   return (bytes.readUInt16LE(data + 6) & 0x3fff) !== 0 && (bytes.readUInt16LE(data + 8) & 0x3fff) !== 0;
 }
 
