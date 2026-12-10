@@ -523,6 +523,19 @@
 }
 
 /* Bulles de messagerie : vos messages à droite, le personnage à gauche. */
+.ez-chat-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  margin: 8px 0;
+}
+.ez-chat-row > .ez-chat-message {
+  margin: 0;
+  min-width: 0;
+}
+.ez-chat-row-user {
+  justify-content: flex-end;
+}
 .ez-chat-assistant {
   background: var(--ez-surface-hover);
 }
@@ -598,4 +611,45 @@
 }
 .ez-threads-menu .ez-thread-actions input {
   width: auto;
+}
+
+.mascot-eyes > * {
+  transform-box: fill-box;
+  transform-origin: center;
+}
+.mascot[data-mascot-state="thinking"] .mascot-eyes > * {
+  animation: ez-mascot-thinking 2.4s ease-in-out infinite;
+}
+.mascot[data-mascot-state="writing"] .mascot-eyes > * {
+  animation: ez-mascot-writing 3.6s ease-in-out infinite;
+}
+.mascot[data-paused] .mascot-eyes > * {
+  animation-play-state: paused;
+}
+@keyframes ez-mascot-thinking {
+  0%,
+  100% {
+    transform: translate(0, -3px) scaleY(0.72);
+  }
+  50% {
+    transform: translate(1.5px, -4px) scaleY(0.6);
+  }
+}
+@keyframes ez-mascot-writing {
+  0%,
+  100% {
+    transform: translate(-1.5px, 0) scaleY(1.08);
+  }
+  40% {
+    transform: translate(1.5px, 0.5px) scaleY(1.08);
+  }
+  84% {
+    transform: translate(0, 0) scaleY(1.08);
+  }
+  88% {
+    transform: translate(0, 0) scaleY(0.1);
+  }
+  92% {
+    transform: translate(0, 0) scaleY(1.08);
+  }
 }
