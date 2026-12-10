@@ -306,6 +306,26 @@ function Thread({
       stillWriting(p, port.view.works),
   );
   const writtenChars = writing.reduce((n, p) => n + p.reply.length, 0);
+  const answering = port.view.works
+    .filter(
+      (w) =>
+        w.attempt?.lane === "chat" &&
+        w.attempt.state === "running" &&
+        messages.some((m) => m.id === w.requestMessageId),
+    )
+    .map(
+      (w) =>
+        writing.find((p) => p.workId === w.id) ?? {
+          workId: w.id,
+          botId: w.botId,
+          reply: "",
+          final: false,
+        },
+    );
+  const replies = [
+    ...answering,
+    ...writing.filter((p) => !answering.some((a) => a.workId === p.workId)),
+  ];
   const query = hideQuery ? null : mentionQuery(content.text, caret);
   const listOpen = Boolean(fan || query);
   useEffect(() => {
@@ -830,110 +850,127 @@ function Thread({
         {messages.map((m) => {
           const author = port.view.bots.find((b) => b.id === m.botId);
           return (
-            <article
-              key={m.id}
-              data-message-id={m.id}
-              className={`ez-chat-message ez-chat-${m.role}${focused === m.id ? " ez-chat-focused" : ""}`}
-            >
-              <div className="ez-chat-author">
-                {m.role === "assistant" && author && (
-                  <Mascot shape={author.shape} color={author.color} size={25} />
+            <div key={m.id} className={`ez-chat-row ez-chat-row-${m.role}`}>
+              {m.role === "assistant" && author && (
+                <Mascot shape={author.shape} color={author.color} size={32} />
+              )}
+              <article
+                data-message-id={m.id}
+                className={`ez-chat-message ez-chat-${m.role}${focused === m.id ? " ez-chat-focused" : ""}`}
+              >
+                <div className="ez-chat-author">
+                  {/* Vos messages sont à droite : « Vous » reste lu par les lecteurs d’écran, sans s’afficher. */}
+                  <strong
+                    className={
+                      m.role === "user" && !m.trigger
+                        ? "ez-chat-you"
+                        : undefined
+                    }
+                  >
+                    {m.role === "user"
+                      ? m.trigger
+                        ? TRIGGERS[m.trigger.kind]
+                        : "Vous"
+                      : (author?.name ?? "Bot supprimé")}
+                  </strong>
+                  <time dateTime={m.createdAt}>
+                    {new Date(m.createdAt).toLocaleTimeString("fr-CA", {
+                      hour: "2-digit",
+                      minute: "2-digit",
+                    })}
+                  </time>
+                </div>
+                <Markdown text={m.text} />
+                {m.trigger?.kind === "routine" && (
+                  <button
+                    className="ez-chat-trigger"
+                    onClick={() =>
+                      m.trigger?.kind === "routine" &&
+                      port.go({
+                        page: "routines",
+                        routineId: m.trigger.routineId,
+                      })
+                    }
+                  >
+                    Demande programmée du {m.trigger.date}, que personne n’a
+                    tapée. Elle n’accorde aucun droit. Voir la routine
+                  </button>
                 )}
-                {/* Vos messages sont à droite : « Vous » reste lu par les lecteurs d’écran, sans s’afficher. */}
-                <strong
-                  className={
-                    m.role === "user" && !m.trigger ? "ez-chat-you" : undefined
-                  }
-                >
-                  {m.role === "user"
-                    ? m.trigger
-                      ? TRIGGERS[m.trigger.kind]
-                      : "Vous"
-                    : (author?.name ?? "Bot supprimé")}
-                </strong>
-                <time dateTime={m.createdAt}>
-                  {new Date(m.createdAt).toLocaleTimeString("fr-CA", {
-                    hour: "2-digit",
-                    minute: "2-digit",
-                  })}
-                </time>
-              </div>
-              <Markdown text={m.text} />
-              {m.trigger?.kind === "routine" && (
-                <button
-                  className="ez-chat-trigger"
-                  onClick={() =>
-                    m.trigger?.kind === "routine" &&
-                    port.go({
-                      page: "routines",
-                      routineId: m.trigger.routineId,
-                    })
-                  }
-                >
-                  Demande programmée du {m.trigger.date}, que personne n’a
-                  tapée. Elle n’accorde aucun droit. Voir la routine
-                </button>
-              )}
-              {m.trigger?.kind === "event" &&
-                (() => {
-                  const subscriptionId = m.trigger.subscriptionId;
-                  const sub = port.view.events.subscriptions.find(
-                    (candidate) => candidate.id === subscriptionId,
-                  );
-                  return (
-                    <button
-                      className="ez-chat-trigger"
-                      onClick={() =>
-                        port.go({ page: "events", subscriptionId })
-                      }
-                    >
-                      Demande créée par l’événement{" "}
-                      {sub ? sub.triggerSlug : "d’un abonnement"}
-                      {sub?.account ? `, compte « ${sub.account.alias} »` : ""},
-                      que personne n’a tapée. Elle n’accorde aucun droit. Voir
-                      l’abonnement
-                    </button>
-                  );
-                })()}
-              {!!m.attachments.length && (
-                <ul className="ez-chat-files">
-                  {m.attachments.map((f, i) => (
-                    <li key={i}>
-                      {f.name} · {f.chars} caractères
-                    </li>
-                  ))}
-                </ul>
-              )}
-              {m.files && <MessageFiles files={m.files} />}
-              {m.stamp && (
-                <small className="ez-chat-stamp">
-                  {m.stamp.model} · {m.stamp.effort} · {m.stamp.speed}
-                </small>
-              )}
-              {slots.task(m)}
-              {slots.mission(m)}
-              {slots.tools(m)}
-              {slots.memory(m)}
-            </article>
+                {m.trigger?.kind === "event" &&
+                  (() => {
+                    const subscriptionId = m.trigger.subscriptionId;
+                    const sub = port.view.events.subscriptions.find(
+                      (candidate) => candidate.id === subscriptionId,
+                    );
+                    return (
+                      <button
+                        className="ez-chat-trigger"
+                        onClick={() =>
+                          port.go({ page: "events", subscriptionId })
+                        }
+                      >
+                        Demande créée par l’événement{" "}
+                        {sub ? sub.triggerSlug : "d’un abonnement"}
+                        {sub?.account
+                          ? `, compte « ${sub.account.alias} »`
+                          : ""}
+                        , que personne n’a tapée. Elle n’accorde aucun droit.
+                        Voir l’abonnement
+                      </button>
+                    );
+                  })()}
+                {!!m.attachments.length && (
+                  <ul className="ez-chat-files">
+                    {m.attachments.map((f, i) => (
+                      <li key={i}>
+                        {f.name} · {f.chars} caractères
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                {m.files && <MessageFiles files={m.files} />}
+                {m.stamp && (
+                  <small className="ez-chat-stamp">
+                    {m.stamp.model} · {m.stamp.effort} · {m.stamp.speed}
+                  </small>
+                )}
+                {slots.task(m)}
+                {slots.mission(m)}
+                {slots.tools(m)}
+                {slots.memory(m)}
+              </article>
+            </div>
           );
         })}
-        {writing.map((p) => {
+        {replies.map((p, i) => {
           const author = port.view.bots.find((b) => b.id === p.botId);
           return (
-            <article
-              key={p.workId}
-              className="ez-chat-message ez-chat-assistant ez-chat-live"
-              aria-busy={!p.final}
-            >
-              <div className="ez-chat-author">
-                {author && (
-                  <Mascot shape={author.shape} color={author.color} size={25} />
-                )}
-                <strong>{author?.name ?? "Bot supprimé"}</strong>
-                <small>écrit…</small>
-              </div>
-              {p.reply ? <Markdown text={p.reply} /> : <p>…</p>}
-            </article>
+            <div key={p.workId} className="ez-chat-row ez-chat-row-assistant">
+              {author && (
+                <Mascot
+                  shape={author.shape}
+                  color={author.color}
+                  size={32}
+                  live={
+                    i < replies.length - 1
+                      ? undefined
+                      : p.reply
+                        ? "writing"
+                        : "thinking"
+                  }
+                />
+              )}
+              <article
+                className="ez-chat-message ez-chat-assistant ez-chat-live"
+                aria-busy={!p.final}
+              >
+                <div className="ez-chat-author">
+                  <strong>{author?.name ?? "Bot supprimé"}</strong>
+                  <small>écrit…</small>
+                </div>
+                {p.reply ? <Markdown text={p.reply} /> : <p>…</p>}
+              </article>
+            </div>
           );
         })}
       </div>
