@@ -82,6 +82,25 @@ function baseUrlOf(raw: string, name: string, loopback: (host: string) => boolea
   return url.href.replace(/\/+$/, '');
 }
 
+/** How a local-server error names each field: the variables of the environment, or the fields of the PC page. */
+export type LocalFieldNames = { url: string; key: string; model: string };
+const LOCAL_ENV_NAMES: LocalFieldNames = { url: 'MINO_LOCAL_BASE_URL', key: 'MINO_LOCAL_API_KEY', model: 'MINO_LOCAL_MODEL' };
+
+/**
+ * Checks the address, the optional key and the optional model of the OpenAI-compatible server on this computer.
+ * The address must be a literal loopback IP: no name, no identifier, no query, no fragment.
+ */
+export function localProviderConfig(given: { url: string; key?: string; model?: string }, names: LocalFieldNames = LOCAL_ENV_NAMES): ApiProviderConfig {
+  const { url, key, model } = given;
+  if (!LOOPBACK_AUTHORITY.test(url)) {
+    throw new ApiProviderConfigError(`${names.url} doit viser cet ordinateur par une IP de bouclage littérale : 127.0.0.1 (ou 127.0.0.0/8) ou [::1], par exemple http://127.0.0.1:11434/v1. Le nom localhost est refusé.`);
+  }
+  const baseUrl = baseUrlOf(url, names.url, isLiteralLoopback);
+  if (key && !ApiKeySchema.safeParse(key).success) throw new ApiProviderConfigError(`${names.key} contient des caractères invalides.`);
+  if (model && !MODEL_ID.test(model)) throw new ApiProviderConfigError(`${names.model} n’est pas un identifiant de modèle valide, par exemple qwen2.5:14b.`);
+  return { apiKey: key ?? '', baseUrl, ...(model ? { model } : {}) };
+}
+
 /** The OpenAI-compatible server on this computer: configured by its address, the key and the model are optional. */
 function localConfig(env: NodeJS.ProcessEnv): ApiProviderConfig | null {
   const url = env.MINO_LOCAL_BASE_URL?.trim();
@@ -94,13 +113,7 @@ function localConfig(env: NodeJS.ProcessEnv): ApiProviderConfig | null {
     if (key || model) throw new ApiProviderConfigError('MINO_LOCAL_API_KEY et MINO_LOCAL_MODEL exigent MINO_LOCAL_BASE_URL.');
     return null;
   }
-  if (!LOOPBACK_AUTHORITY.test(url)) {
-    throw new ApiProviderConfigError('MINO_LOCAL_BASE_URL doit viser cet ordinateur par une IP de bouclage littérale : 127.0.0.1 (ou 127.0.0.0/8) ou [::1], par exemple http://127.0.0.1:11434/v1. Le nom localhost est refusé.');
-  }
-  const baseUrl = baseUrlOf(url, 'MINO_LOCAL_BASE_URL', isLiteralLoopback);
-  if (key && !ApiKeySchema.safeParse(key).success) throw new ApiProviderConfigError('MINO_LOCAL_API_KEY contient des caractères invalides.');
-  if (model && !MODEL_ID.test(model)) throw new ApiProviderConfigError('MINO_LOCAL_MODEL n’est pas un identifiant de modèle valide, par exemple qwen2.5:14b.');
-  return { apiKey: key ?? '', baseUrl, ...(model ? { model } : {}) };
+  return localProviderConfig({ url, ...(key ? { key } : {}), ...(model ? { model } : {}) });
 }
 
 /**

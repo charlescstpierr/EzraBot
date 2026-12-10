@@ -273,3 +273,15 @@
 .ez-gov-whatif dd {
   margin: 0;
 }
+.ez-gov-storage {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+}
+.ez-gov-storage svg {
+  flex: none;
+  margin-top: 2px;
+}
+.ez-gov-card .badge + .badge {
+  margin-left: 4px;
+}

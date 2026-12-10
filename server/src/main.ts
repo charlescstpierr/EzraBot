@@ -7,7 +7,7 @@ import { createCodexEngine } from './engine.js';
 import { ChatEngineConfigError, ConcurrencyConfigError, chatConcurrency, chatEngineKind, claudeSlots, codexSlots, createEngineRouter, createEnginePool } from './engine-pool.js';
 import { createApiEngine } from './api-engine.js';
 import { createClaudeEngine } from './claude-engine.js';
-import { API_ENGINE_KINDS, type EngineKind } from './protocol.js';
+import { API_ENGINE_KINDS } from './protocol.js';
 import { createLiveHub } from './live.js';
 import { createHttpServer } from './http.js';
 import { openStore, StoreLockedError, type Store } from './store.js';
@@ -26,6 +26,7 @@ import { withMemoryCapabilities } from './memory-ledger.js';
 import { createMemoryDesk } from './memory-desk.js';
 import { createComposioProvider, createComposioSdk } from './composio.js';
 import { takeKeyStore, type IpcChannel } from './provider-key.js';
+import { createProviderDesk, providerSwitch } from './provider-config.js';
 import { createActionDesk } from './tool-desk.js';
 import { BudgetConfigError, policyFromEnv, withApiCapabilities, withReadCapabilities } from './admission.js';
 import { ROUTINE_LIMITS } from './protocol.js';
@@ -131,7 +132,6 @@ if (chatEngine === 'local' && !apiDefault) fail('MINO_CHAT_ENGINE=local exige MI
 if (chatEngine !== 'codex' && chatEngine !== 'claude' && !apiDefault) fail(`MINO_CHAT_ENGINE=${chatEngine} exige la clé API de ce fournisseur. Voir docs/providers.md.`);
 // Codex is always offered: documents run on it. Claude Code is offered when it is the default or MINO_CLAUDE_BIN names it.
 const claudeOffered = chatEngine === 'claude' || Boolean(process.env.MINO_CLAUDE_BIN);
-const chatKinds: EngineKind[] = ['codex', ...(claudeOffered ? ['claude' as const] : []), ...apiKinds];
 const dataDir = resolve(process.env.MINO_DATA_DIR ?? join(root, 'data'));
 const workDir = join(dataDir, 'codex-cwd');
 mkdirSync(workDir, { recursive: true });
@@ -156,12 +156,38 @@ const policy = (() => {
 
 const skills = createSkillRegistry({ dataDir });
 
+const engineOptions = { command: process.env.MINO_CODEX_BIN ?? 'codex', workDir, clientVersion: VERSION };
+const claudeOptions = { command: process.env.MINO_CLAUDE_BIN ?? 'claude', workDir };
+const createApiEngines = () => Object.fromEntries(apiKinds.flatMap(kind => {
+  const config = apiProviders[kind];
+  return config ? [[kind, createApiEngine({ provider: kind, ...config })]] : [];
+}));
+const engine = createEngineRouter({
+  defaultKind: chatEngine,
+  capacity: chatCapacity,
+  engines: {
+    // Service tools are always accepted: a key saved from the PC turns them on without restarting the engine.
+    codex: createEnginePool(codexSlots({ ...engineOptions, dynamicTools: true as const }, chatCapacity)),
+    ...(claudeOffered ? { claude: createEnginePool(claudeSlots(claudeOptions, chatCapacity)) } : {}),
+    ...createApiEngines(),
+  },
+});
+const docEngine = createEngineRouter({
+  defaultKind: 'codex',
+  capacity: 1,
+  engines: {
+    codex: createCodexEngine(engineOptions),
+    ...(claudeOffered ? { claude: createClaudeEngine(claudeOptions) } : {}),
+    ...createApiEngines(),
+  },
+});
+
 function open(): Store {
   try {
     return openStore({ path: join(dataDir, 'mino.sqlite'), mascots: loadMascots(join(root, 'assets/mascots.json')), missionContext: () => buildMissionChatContext(missions),
       missions: () => missionOrigins(missions),
       serviceTools: () => desk.hasProvider(), policy, chatCapacity,
-      engines: { default: chatEngine, configured: chatKinds, tools: chatKinds.filter(kind => kind !== 'claude') }, readTools: () => desk.readTools(), skills: () => skillsForTurn(skills, log), ...(honcho ? { memory: { workspacePrefix: honcho.workspacePrefix } } : {}),
+      engines: { default: chatEngine, configured: () => engine.kinds, tools: () => engine.kinds.filter(kind => kind !== 'claude') }, readTools: () => desk.readTools(), skills: () => skillsForTurn(skills, log), ...(honcho ? { memory: { workspacePrefix: honcho.workspacePrefix } } : {}),
       ...(eventConfig ? { events: { transport: eventConfig.transport } } : {}) });
   } catch (error) {
     if (error instanceof StoreLockedError) fail(error.message);
@@ -170,7 +196,6 @@ function open(): Store {
 }
 const store = open();
 log({ event: 'budgets', usage: store.admission.usage() });
-const engineOptions = { command: process.env.MINO_CODEX_BIN ?? 'codex', workDir, clientVersion: VERSION };
 const missions = (() => {
   try {
     return openMissions({ path: join(dataDir, 'missions.sqlite'), minoRoot: root, dataDir, admission: store.admission });
@@ -189,32 +214,16 @@ const agentEngine = createAgentEngine({ command: engineOptions.command, tmpDir: 
 const agentWorker = createAgentWorker({ missions, engine: agentEngine, log, tools: claim => desk.forMission(claim), onFatal: () => fail('Le registre des missions a échoué. Mino est arrêté; redémarrez-le pour reprendre depuis les données enregistrées.') });
 const agents = createAgentRoutes({ missions, worker: agentWorker, engine: agentEngine,
   coordination: { bot: botId => store.leadCandidate(botId), origin: messageId => store.missionOrigin(messageId) } });
-const claudeOptions = { command: process.env.MINO_CLAUDE_BIN ?? 'claude', workDir };
-const createApiEngines = () => Object.fromEntries(apiKinds.flatMap(kind => {
-  const config = apiProviders[kind];
-  return config ? [[kind, createApiEngine({ provider: kind, ...config })]] : [];
-}));
-const engine = createEngineRouter({
-  defaultKind: chatEngine,
-  capacity: chatCapacity,
-  engines: {
-    // Service tools are always accepted: a key saved from the PC turns them on without restarting the engine.
-    codex: createEnginePool(codexSlots({ ...engineOptions, dynamicTools: true as const }, chatCapacity)),
-    ...(claudeOffered ? { claude: createEnginePool(claudeSlots(claudeOptions, chatCapacity)) } : {}),
-    ...createApiEngines(),
-  },
-});
 const live = createLiveHub({ rev: store.rev });
 store.onChange(() => live.publishRev(store.rev));
-const docEngine = createEngineRouter({
-  defaultKind: 'codex',
-  capacity: 1,
-  engines: {
-    codex: createCodexEngine(engineOptions),
-    ...(claudeOffered ? { claude: createClaudeEngine(claudeOptions) } : {}),
-    ...createApiEngines(),
-  },
+// The AI providers configured from the PC: keys in the encrypted keyring (or session memory), restored before any port opens.
+const providerDesk = createProviderDesk({
+  dataDir, keyStore, fromEnv: apiProviders, log,
+  apply: providerSwitch({ routers: [engine, docEngine], admission: store.admission }),
+  // A new revision makes the pages read the provider list again, so a new provider shows in the Bot settings at once.
+  onChange: () => store.touch(),
 });
+await providerDesk.restore();
 const mcp = mcpServers ? createMcpHub(mcpServers, { clientVersion: VERSION }) : null;
 // The « Navigateur des Bots » sessions use the browser image under their own container label. A takeover waits for the chat bridge's steps on that session.
 const browserImage = process.env.MINO_BROWSER_IMAGE?.trim();
@@ -293,6 +302,7 @@ const server = createHttpServer({
   ...(browserSessions ? { browserSessions, browserSessionLog: log } : {}),
   reads: () => ({ mcp: mcpServers !== null, webSearch: webSearch !== null, browser: browser !== null, composio: desk.hasProvider() }),
   channels,
+  providerConfig: providerDesk,
   csrfToken: randomBytes(32).toString('hex'),
 });
 
@@ -319,7 +329,7 @@ const browserIdleClock = browserSessions ? setInterval(() => void browserSession
 
 server.on('error', error => fail(`Le serveur n’a pas pu démarrer sur 127.0.0.1:${port} (${'code' in error ? String(error.code) : 'erreur'}).`));
 server.listen(port, '127.0.0.1', () => {
-  log({ event: 'ready', url: `http://127.0.0.1:${port}`, dataDir, chatCapacity, chatEngine, chatEngines: chatKinds });
+  log({ event: 'ready', url: `http://127.0.0.1:${port}`, dataDir, chatCapacity, chatEngine, chatEngines: engine.kinds });
   void engine.catalog().then(status => log({ event: 'engine', state: status.state }));
   // The local server is asked for its models now, so Governance shows them; a stopped one is only `unavailable`.
   if (chatEngine !== 'local') void engine.engineFor('local')?.catalog().then(status => log({ event: 'engine', engine: 'local', state: status.state }));

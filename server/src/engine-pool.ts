@@ -89,19 +89,58 @@ export function createEnginePool(slots: readonly EngineAdapter[]): EnginePool {
 /** Routes each chat call to the engine frozen in its claim. A missing engine refuses the call; no other engine runs it. */
 export type EngineRouter = EnginePool & {
   readonly defaultKind: EngineKind;
+  /** The engines configured now. A provider added or removed from the PC changes it at once. */
   readonly kinds: readonly EngineKind[];
   /** The engine a character runs on: its pin, or the server default for null. Undefined when that engine is not configured here. */
   engineFor(kind: EngineKind | null): Engine | undefined;
   providers(): ProviderView[];
+  /**
+   * Adds or replaces the engine of `kind`. Usage listeners follow the new engine. The replaced one stops taking calls
+   * now and closes once its running calls end: a turn that already left is never cut, and no other engine is touched.
+   */
+  setEngine(kind: EngineKind, next: Engine): Promise<void>;
+  /** Removes the engine of `kind`, closed like a replaced one. The next call pinned on it is refused. The default engine stays. */
+  removeEngine(kind: EngineKind): Promise<void>;
 };
 
 export function createEngineRouter(options: { defaultKind: EngineKind; engines: Partial<Record<EngineKind, Engine>>; capacity: number }): EngineRouter {
-  const { defaultKind, engines, capacity } = options;
+  const { defaultKind, capacity } = options;
+  const engines: Partial<Record<EngineKind, Engine>> = { ...options.engines };
   const defaultEngine = engines[defaultKind];
   if (!defaultEngine) throw new Error('Le moteur par défaut doit être configuré.');
-  const kinds = ENGINE_KINDS.filter(kind => engines[kind]);
-  const distinct = [...new Set(kinds.map(kind => engines[kind]).filter(engine => engine !== undefined))];
+  const distinct = () => [...new Set(ENGINE_KINDS.map(kind => engines[kind]).filter(engine => engine !== undefined))];
+  /** Each usage listener, with its subscription on each engine it follows. */
+  const listeners = new Set<{ listener: Parameters<Engine['onUsage']>[0]; subscriptions: Map<Engine, () => void> }>();
+  /** Calls running on each engine, so a retired engine closes after its last one. */
+  const running = new Map<Engine, number>();
+  /** Engines no kind uses any more, waiting for their running calls to end. */
+  const retired = new Set<Engine>();
   let busy = 0;
+
+  function follow(engine: Engine): void {
+    for (const { listener, subscriptions } of listeners) {
+      if (!subscriptions.has(engine)) subscriptions.set(engine, engine.onUsage(listener));
+    }
+  }
+
+  function closeRetired(engine: Engine): Promise<void> {
+    retired.delete(engine);
+    for (const { subscriptions } of listeners) {
+      subscriptions.get(engine)?.();
+      subscriptions.delete(engine);
+    }
+    return engine.close().catch(() => undefined);
+  }
+
+  /** Closes an engine no kind uses any more, at once when idle or after its last running call. That call's usage still reaches the listeners. */
+  function retire(engine: Engine): Promise<void> {
+    if (distinct().includes(engine)) return Promise.resolve();
+    if (running.get(engine)) {
+      retired.add(engine);
+      return Promise.resolve();
+    }
+    return closeRetired(engine);
+  }
 
   async function run(input: RunInput): Promise<EngineOutcome> {
     const kind = input.engine ?? defaultKind;
@@ -110,10 +149,17 @@ export function createEngineRouter(options: { defaultKind: EngineKind; engines: 
       return engineFailure('provider_unavailable', `Le moteur « ${kind} » n’est pas configuré sur ce serveur. Mino n’a rien envoyé et n’a essayé aucun autre fournisseur.`);
     }
     busy += 1;
+    running.set(engine, (running.get(engine) ?? 0) + 1);
     try {
       return await engine.run(input);
     } finally {
       busy -= 1;
+      const left = (running.get(engine) ?? 1) - 1;
+      if (left > 0) running.set(engine, left);
+      else {
+        running.delete(engine);
+        if (retired.has(engine)) void closeRetired(engine);
+      }
     }
   }
 
@@ -123,7 +169,9 @@ export function createEngineRouter(options: { defaultKind: EngineKind; engines: 
       return busy;
     },
     defaultKind,
-    kinds,
+    get kinds() {
+      return ENGINE_KINDS.filter(kind => engines[kind]);
+    },
     engineFor: kind => engines[kind ?? defaultKind],
     providers: () => ENGINE_KINDS.map(kind => {
       const status = engines[kind]?.status();
@@ -136,11 +184,31 @@ export function createEngineRouter(options: { defaultKind: EngineKind; engines: 
     catalog: () => defaultEngine.catalog(),
     run,
     onUsage(listener) {
-      const unsubscribe = distinct.map(engine => engine.onUsage(listener));
-      return () => unsubscribe.forEach(off => off());
+      const entry = { listener, subscriptions: new Map<Engine, () => void>() };
+      listeners.add(entry);
+      for (const engine of [...distinct(), ...retired]) entry.subscriptions.set(engine, engine.onUsage(listener));
+      return () => {
+        entry.subscriptions.forEach(off => off());
+        listeners.delete(entry);
+      };
+    },
+    async setEngine(kind, next) {
+      if (kind === defaultKind && next !== defaultEngine) throw new Error('Le moteur par défaut ne se remplace pas pendant que le serveur tourne.');
+      const previous = engines[kind];
+      if (previous === next) return;
+      engines[kind] = next;
+      follow(next);
+      if (previous) await retire(previous);
+    },
+    async removeEngine(kind) {
+      if (kind === defaultKind) throw new Error('Le moteur par défaut ne se retire pas pendant que le serveur tourne.');
+      const previous = engines[kind];
+      if (!previous) return;
+      delete engines[kind];
+      await retire(previous);
     },
     async close() {
-      await Promise.all(distinct.map(engine => engine.close()));
+      await Promise.all([...distinct(), ...retired].map(engine => engine.close()));
     },
   };
 }

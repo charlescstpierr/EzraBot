@@ -61,10 +61,18 @@ export function findEngines(session: NodeJS.ProcessEnv, home: string): Engines {
   return { codex: findExecutable('codex', dirs), claude: findExecutable('claude', dirs) };
 }
 
-export function enginesNotice(engines: Engines): string | null {
-  if (engines.codex || engines.claude) return null;
-  return 'Ni Codex ni Claude n’a été trouvé. EzraBot s’ouvre, mais les bots ne peuvent pas répondre. '
-    + 'Installez la commande « codex » (ou « claude ») et connectez-vous, puis relancez EzraBot.';
+/** Files that show a provider was configured from the app: an encrypted key, or the local server settings. */
+export function savedProviderFiles(layout: DataLayout): string[] {
+  return [...['openai', 'anthropic', 'gemini', 'local'].map(slot => join(layout.root, `${slot}.key.enc`)), join(layout.server, 'providers.json')];
+}
+
+/** A provider configured in the app answers without Codex or Claude: no notice then. */
+export function enginesNotice(engines: Engines, savedProviders = false): string | null {
+  if (engines.codex || engines.claude || savedProviders) return null;
+  return 'Ni Codex ni Claude n’a été trouvé. EzraBot s’ouvre, mais les bots ne peuvent pas encore répondre. '
+    + 'Deux choix : installez la commande « codex » (ou « claude ») et connectez-vous, puis relancez EzraBot ; '
+    + 'ou ouvrez Préférences → Gouvernance → Fournisseurs IA et ajoutez une clé OpenAI, Anthropic ou Gemini, '
+    + 'ou l’adresse d’Ollama ou de vLLM sur cet ordinateur. Aucun redémarrage n’est nécessaire.';
 }
 
 /**

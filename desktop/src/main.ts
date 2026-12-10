@@ -1,9 +1,9 @@
 import { app, dialog, Menu, safeStorage, session, type BrowserWindow } from 'electron';
-import { mkdirSync } from 'node:fs';
+import { existsSync, mkdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { BackendError, reapServerTree, startBackend, type Backend } from './backend';
-import { dataLayout, dataRoot, type DataLayout, DesktopConfigError, desktopPort, enginesNotice, findEngines, searchDirs, serverEnvironment } from './env';
+import { dataLayout, dataRoot, type DataLayout, DesktopConfigError, desktopPort, enginesNotice, findEngines, savedProviderFiles, searchDirs, serverEnvironment } from './env';
 import { errorPage, startingPage } from './pages';
 import type { PageAction } from './policy';
 import { createSecretVault } from './secret-vault';
@@ -191,7 +191,7 @@ function run(): void {
     });
     window.on('closed', () => { window = null; });
 
-    const notice = enginesNotice(engines);
+    const notice = enginesNotice(engines, savedProviderFiles(layout).some(file => existsSync(file)));
     if (notice) {
       log({ event: 'engines-missing' });
       window.once('ready-to-show', () => {

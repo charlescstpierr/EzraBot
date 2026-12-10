@@ -28,20 +28,34 @@ export type SafeStoragePort = {
   decryptString(encrypted: Buffer): string;
 };
 
+/**
+ * The named secrets the vault may hold. `composio` keeps its historical file name, so an existing install keeps its key.
+ * Any other name is refused: a slot never becomes a path chosen by the server.
+ */
+export const VAULT_SLOTS = ['composio', 'openai', 'anthropic', 'gemini', 'local'] as const;
+export type VaultSlot = (typeof VAULT_SLOTS)[number];
+export const DEFAULT_SLOT: VaultSlot = 'composio';
+
+export const isVaultSlot = (value: unknown): value is VaultSlot => VAULT_SLOTS.some(slot => slot === value);
+
 export type SecretVault = {
   available(): boolean;
-  read(): string | null;
-  save(value: string): void;
-  remove(): void;
+  read(slot?: VaultSlot): string | null;
+  save(value: string, slot?: VaultSlot): void;
+  remove(slot?: VaultSlot): void;
 };
 
-const FILE = 'composio.key.enc';
 const MAX_BYTES = 4096;
 const KEY_PATTERN = /^[\x21-\x7e]{8,256}$/;
 
 export class SecretVaultError extends Error {}
 
-export const vaultPath = (rootDir: string): string => join(rootDir, FILE);
+function fileOf(slot: unknown): string {
+  if (!isVaultSlot(slot)) throw new SecretVaultError('Emplacement de clé inconnu.');
+  return `${slot}.key.enc`;
+}
+
+export const vaultPath = (rootDir: string, slot: VaultSlot = DEFAULT_SLOT): string => join(rootDir, fileOf(slot));
 
 function statPath(path: string): Stats | null {
   try {
@@ -57,7 +71,6 @@ export function createSecretVault(
   storage: SafeStoragePort,
   ops: { fchmod?: (fd: number, mode: number) => void } = {},
 ): SecretVault {
-  const path = vaultPath(rootDir);
   const fchmod = ops.fchmod ?? fchmodSync;
 
   function available(): boolean {
@@ -71,8 +84,9 @@ export function createSecretVault(
     }
   }
 
-  function read(): string | null {
-    if (!available()) return null;
+  function read(slot: VaultSlot = DEFAULT_SLOT): string | null {
+    if (!available() || !isVaultSlot(slot)) return null;
+    const path = vaultPath(rootDir, slot);
     let found: Stats | null;
     try {
       found = statPath(path);
@@ -99,15 +113,17 @@ export function createSecretVault(
     }
   }
 
-  function save(value: string): void {
+  function save(value: string, slot: VaultSlot = DEFAULT_SLOT): void {
+    const file = fileOf(slot);
+    const path = join(rootDir, file);
     if (!available()) throw new SecretVaultError('Le trousseau chiffré du système n’est pas disponible.');
     const trimmed = value.trim();
-    if (!KEY_PATTERN.test(trimmed)) throw new RangeError('Clé Composio invalide.');
+    if (!KEY_PATTERN.test(trimmed)) throw new RangeError(slot === 'composio' ? 'Clé Composio invalide.' : 'Clé API invalide.');
     const found = statPath(path);
     if (found && !found.isFile()) throw new SecretVaultError('Le fichier de clé chiffré n’est pas un fichier ordinaire.');
     const cipher = storage.encryptString(trimmed);
     if (cipher.length === 0 || cipher.length > MAX_BYTES) throw new SecretVaultError('Le chiffrement de la clé a échoué.');
-    const temp = join(rootDir, `.${FILE}.${randomBytes(8).toString('hex')}.tmp`);
+    const temp = join(rootDir, `.${file}.${randomBytes(8).toString('hex')}.tmp`);
     const fd = openSync(temp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
     try {
       try {
@@ -127,7 +143,8 @@ export function createSecretVault(
     }
   }
 
-  function remove(): void {
+  function remove(slot: VaultSlot = DEFAULT_SLOT): void {
+    const path = join(rootDir, fileOf(slot));
     const found = statPath(path);
     if (!found) return;
     if (!found.isFile()) throw new SecretVaultError('Le fichier de clé chiffré n’est pas un fichier ordinaire.');

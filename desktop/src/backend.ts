@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { createInterface } from 'node:readline';
-import type { SecretVault } from './secret-vault';
+import { DEFAULT_SLOT, isVaultSlot, type SecretVault, type VaultSlot } from './secret-vault';
 
 export type BackendFailure = 'missing_server' | 'port_busy' | 'locked' | 'crashed' | 'timeout';
 
@@ -81,42 +81,48 @@ export async function startBackend(options: BackendOptions): Promise<Backend> {
   if (pid === undefined) throw new BackendError('crashed', 'Le serveur d’EzraBot n’a pas pu être lancé.', options.runtime);
   if (options.vault) {
     const vault = options.vault;
+    const reply = (message: Record<string, unknown>) => { if (child.connected) child.send(message); };
     child.on('message', raw => {
       if (!raw || typeof raw !== 'object') return;
       const msg = raw as Record<string, unknown>;
       const id = typeof msg.id === 'string' ? msg.id : null;
       if (!id) return;
+      // No slot means the Composio key, as before named slots existed. An unknown slot is refused, never turned into a file name.
+      const slot: VaultSlot | null = msg.slot === undefined ? DEFAULT_SLOT : isVaultSlot(msg.slot) ? msg.slot : null;
       if (msg.type === 'vault:load') {
+        if (!slot) return reply({ type: 'vault:loaded', id, persistent: false, key: null });
         try {
           const persistent = vault.available();
-          const key = persistent ? vault.read() : null;
-          if (child.connected) child.send({ type: 'vault:loaded', id, persistent, key });
+          const key = persistent ? vault.read(slot) : null;
+          reply({ type: 'vault:loaded', id, persistent, key });
         } catch {
-          if (child.connected) child.send({ type: 'vault:loaded', id, persistent: false, key: null });
+          reply({ type: 'vault:loaded', id, persistent: false, key: null });
         }
         return;
       }
       if (msg.type === 'vault:save' && typeof msg.key === 'string') {
+        if (!slot) return reply({ type: 'vault:ack', id, ok: false });
         try {
           if (!vault.available()) {
             // Clear any stale encrypted file from an earlier unlocked session so an old key can never reappear on restart.
-            vault.remove();
-            if (child.connected) child.send({ type: 'vault:ack', id, ok: true, source: 'session' });
+            vault.remove(slot);
+            reply({ type: 'vault:ack', id, ok: true, source: 'session' });
             return;
           }
-          vault.save(msg.key);
-          if (child.connected) child.send({ type: 'vault:ack', id, ok: true, source: 'vault' });
+          vault.save(msg.key, slot);
+          reply({ type: 'vault:ack', id, ok: true, source: 'vault' });
         } catch {
-          if (child.connected) child.send({ type: 'vault:ack', id, ok: false });
+          reply({ type: 'vault:ack', id, ok: false });
         }
         return;
       }
       if (msg.type === 'vault:remove') {
+        if (!slot) return reply({ type: 'vault:ack', id, ok: false });
         try {
-          vault.remove();
-          if (child.connected) child.send({ type: 'vault:ack', id, ok: true });
+          vault.remove(slot);
+          reply({ type: 'vault:ack', id, ok: true });
         } catch {
-          if (child.connected) child.send({ type: 'vault:ack', id, ok: false });
+          reply({ type: 'vault:ack', id, ok: false });
         }
       }
     });

@@ -25,7 +25,7 @@ Le paquet n'exige ni `node` ni `npm` dans `PATH`. Le serveur tourne sur le Node 
 
 ## Prérequis du moteur
 
-Pour que les bots répondent, installez la commande `codex` (ou `claude`) et connectez-vous. L'application la cherche dans `PATH`, puis dans `~/.local/bin`, `~/bin`, `~/.npm-global/bin`, `~/.bun/bin`, `~/.volta/bin` et `/usr/local/bin`. Sans aucun moteur, la fenêtre s'ouvre et un avis l'indique. Sans Codex mais avec Claude, le serveur utilise Claude.
+Pour que les bots répondent, installez la commande `codex` (ou `claude`) et connectez-vous. L'application la cherche dans `PATH`, puis dans `~/.local/bin`, `~/bin`, `~/.npm-global/bin`, `~/.bun/bin`, `~/.volta/bin` et `/usr/local/bin`. Sans aucun moteur, la fenêtre s'ouvre et un avis l'indique. Sans Codex mais avec Claude, le serveur utilise Claude. Autre choix : **Préférences → Gouvernance → Fournisseurs IA** ajoute une clé OpenAI, Anthropic ou Gemini, ou l'adresse d'Ollama ou de vLLM sur cet ordinateur, sans redémarrage. Chaque clé est chiffrée par le trousseau du système dans `<fournisseur>.key.enc` (voir [providers.md](providers.md)). Un fournisseur enregistré ainsi retire l'avis au démarrage suivant.
 
 ## Données
 
@@ -80,7 +80,7 @@ L'environnement du serveur est une liste fermée : `HOME`, langue, dossiers XDG,
 | « Le port 4318 est déjà utilisé » | un autre programme écoute | fermez-le, ou `EZRABOT_DESKTOP_PORT=4320 ezrabot` |
 | « Les données d'EzraBot sont déjà ouvertes » | un autre serveur tient le verrou | fermez l'autre instance |
 | « Le serveur d'EzraBot s'est arrêté au démarrage » | panne du serveur | ouvrez « Détails techniques », puis « Réessayer » |
-| « Moteur de réponse introuvable » | ni `codex` ni `claude` | installez-en un, puis relancez |
+| « Moteur de réponse introuvable » | ni `codex` ni `claude`, aucun fournisseur enregistré | installez-en un puis relancez, ou ajoutez un fournisseur dans Préférences → Gouvernance → Fournisseurs IA |
 | `SUID sandbox helper … 4755` | `chrome-sandbox` sans setuid | réinstallez le paquet |
 
 Journal : lancez `ezrabot` dans un terminal. L'application et le serveur écrivent des lignes JSON.

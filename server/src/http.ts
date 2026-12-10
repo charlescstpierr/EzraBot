@@ -24,6 +24,7 @@ import type { ChannelRuntime } from './channel-runtime.js';
 import type { BrowserSessionRegistry } from './browser-session.js';
 import { createBrowserSessionHttpHandler, type BrowserSessionLogEntry } from './browser-session-http.js';
 import { BROWSER_SESSIONS_PATH } from './browser-session-protocol.js';
+import type { ProviderDesk } from './provider-config-protocol.js';
 
 export type HttpOptions = {
   store: Store;
@@ -47,6 +48,8 @@ export type HttpOptions = {
   skills?: SkillRegistry;
   /** Serves `/api/channels`. Without it those routes answer 503. */
   channels?: ChannelRuntime;
+  /** Serves `/api/providers/config*`: the AI providers configured from the PC. Without it those routes answer 503. */
+  providerConfig?: ProviderDesk;
   longPollMs?: number;
   log?: (entry: { event: 'command'; type: string; ok: boolean; code?: RefusalCode | MemoryRefusalCode }) => void;
   /** Server-side log of the « Navigateur des Bots » routes. Its detail never reaches the page. */
@@ -412,6 +415,18 @@ export function createHttpServer(options: HttpOptions): Server {
       if (!reply) throw new HttpRefusal(404, 'Introuvable.');
       if ('page' in reply) return send(res, reply.status, 'text/html; charset=utf-8', reply.page, { 'content-security-policy': "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'" });
       if ('outcome' in reply) return sendJson(res, reply.status, { ...reply.outcome, view: appView() });
+      return sendJson(res, reply.status, reply.body);
+    }
+    if (path === '/api/providers/config' || path === '/api/providers/config/remove') {
+      // The same guards as the connected-services key: the page's origin and token, JSON only for a change.
+      if (req.method === 'GET' && path === '/api/providers/config') requireLocalGet(req);
+      else if (req.method === 'POST') requireLocalPost(req);
+      else throw new HttpRefusal(405, 'Méthode refusée.');
+      const desk = options.providerConfig;
+      if (!desk) throw new HttpRefusal(503, 'La configuration des fournisseurs IA n’est pas disponible sur ce serveur.');
+      if (req.method === 'GET') return sendJson(res, 200, { ok: true, ...desk.view() });
+      const body = await readJson(req);
+      const reply = path === '/api/providers/config' ? await desk.save(body) : await desk.remove(body);
       return sendJson(res, reply.status, reply.body);
     }
     if (path === '/api/skills' || path.startsWith('/api/skills/')) return skillRoute(req, res, path);

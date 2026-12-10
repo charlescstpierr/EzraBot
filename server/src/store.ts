@@ -232,6 +232,8 @@ export type Store = {
   publicationFile(publicationId: string): DownloadFile | null;
   exportThread(threadBotId?: string): DownloadFile;
   onChange(listener: () => void): () => void;
+  /** Moves the view to a new revision without a data change: a setting kept outside this database changed, such as an AI provider. */
+  touch(): void;
   close(): void;
 };
 
@@ -924,7 +926,12 @@ export type StoreOptions = {
    * The engines this server runs for chat. A character pinned to an engine missing from `configured` gets a refused call,
    * never another engine. Only engines in `tools` receive service tools. Without it: Codex alone, with tools.
    */
-  engines?: { default: EngineKind; configured: readonly EngineKind[]; tools: readonly EngineKind[] };
+  engines?: {
+    default: EngineKind;
+    /** A function is read at each use: a provider added or removed from the PC counts at once. */
+    configured: readonly EngineKind[] | (() => readonly EngineKind[]);
+    tools: readonly EngineKind[] | (() => readonly EngineKind[]);
+  };
 };
 
 export function openStore(options: StoreOptions): Store {
@@ -1055,11 +1062,16 @@ export function openStore(options: StoreOptions): Store {
   };
 
   const sign = (payload: unknown) => createHmac('sha256', hmacKey).update(stableStringify(payload)).digest('hex');
-  const policy = options.policy ?? DEFAULT_POLICY;
-  const admission = createAdmission({ get, all, run, transaction, now, newId }, policy);
+  const admission = createAdmission({ get, all, run, transaction, now, newId }, options.policy ?? DEFAULT_POLICY);
   const usageLedger = createUsageLedger({ get, all, run, now, newId });
   const channels = createChannelLedger({ get, all, run, now });
-  const engines = options.engines ?? { default: 'codex', configured: ['codex'], tools: ['codex'] };
+  const engineSettings = options.engines ?? { default: 'codex', configured: ['codex'], tools: ['codex'] };
+  const listOf = (list: readonly EngineKind[] | (() => readonly EngineKind[])) => (typeof list === 'function' ? list() : list);
+  const engines = {
+    default: engineSettings.default,
+    get configured() { return listOf(engineSettings.configured); },
+    get tools() { return listOf(engineSettings.tools); },
+  };
   const sources = createSources({ get, all, run, now });
   const connections = createConnections({ get, all, run, now, newId });
 
@@ -1115,6 +1127,7 @@ export function openStore(options: StoreOptions): Store {
       const mino = get('SELECT engine FROM bots WHERE id = ? AND deleted_at IS NULL', MINO_ID);
       if (!mino) return null;
       const capability = chatCapability(oneOfOrNull(mino, 'engine', ENGINE_KINDS) ?? engines.default);
+      const policy = admission.policy();
       const declared = policy.capabilities[capability];
       const ceiling = declared ? policy.budgets[declared.budget] : undefined;
       if (!declared || !ceiling) return null;
@@ -2680,7 +2693,7 @@ export function openStore(options: StoreOptions): Store {
     }));
     const budgets = admission.usage().map(usage => ({
       budget: usage.budget, day: usage.day,
-      capabilities: Object.entries(policy.capabilities).filter(([, declared]) => declared.budget === usage.budget).map(([capability]) => capability).sort(),
+      capabilities: Object.entries(admission.policy().capabilities).filter(([, declared]) => declared.budget === usage.budget).map(([capability]) => capability).sort(),
       calls: usage.calls, callsPerDay: usage.callsPerDay, remaining: Math.max(0, usage.callsPerDay - usage.calls),
       knownMicros: usage.knownMicros, estimatedMicros: usage.estimatedMicros, unpricedCalls: usage.unpricedCalls,
     }));
@@ -3082,6 +3095,7 @@ export function openStore(options: StoreOptions): Store {
       listeners.add(listener);
       return () => listeners.delete(listener);
     },
+    touch: changed,
     close() {
       db.close();
     },
