@@ -488,7 +488,7 @@ test("un échec sans version reste visible, se reprend dans sa limite et s’ann
   await expect(reply.locator(".ez-doc-error")).toHaveText(
     "Codex n’a pas répondu à temps. L’appel est arrêté.",
   );
-  await expect(reply).toContainText("Aucune version enregistrée.");
+  await expect(reply).not.toContainText("version enregistrée");
   await reply.getByRole("button", { name: "Relancer" }).click();
   const retried = await lab.chat.next();
   expect(lab.posted.at(-1)).toMatchObject({
