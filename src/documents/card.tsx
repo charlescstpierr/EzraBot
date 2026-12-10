@@ -118,11 +118,9 @@ function WorkSummary({ port, work }: { port: Port; work: WorkView }) {
       <p className={work.state === "failed" ? "ez-doc-error" : undefined}>
         {workNote(work, busyElsewhere)}
       </p>
-      <p className="ez-doc-muted">
-        {current
-          ? `Version ${current.n} enregistrée.`
-          : "Aucune version enregistrée."}
-      </p>
+      {current && (
+        <p className="ez-doc-muted">Version {current.n} enregistrée.</p>
+      )}
       <div className="ez-doc-actions">
         {current && (
           <button

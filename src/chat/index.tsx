@@ -5,7 +5,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { Mic, Plus, Square } from "lucide-react";
+import { Mic, Plus, Square, X } from "lucide-react";
 import {
   ATTACHMENT_LIMITS,
   CommandSchema,
@@ -1096,7 +1096,11 @@ function Thread({
                 setPlus(!plus);
               }}
             >
-              <Plus size={18} aria-hidden="true" />
+              {plus ? (
+                <X size={18} aria-hidden="true" />
+              ) : (
+                <Plus size={18} aria-hidden="true" />
+              )}
             </button>
             <div
               className="ez-chat-plus-menu"
