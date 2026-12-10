@@ -435,8 +435,14 @@ function Thread({
     },
     fail: setError,
   });
-  // Lives in this thread: leaving the thread or the Bot unmounts it and stops the voice.
-  const speech = useSpeechPlayback({ fail: setError });
+  const speech = useSpeechPlayback({
+    blocked: dictation.listening,
+    fail: setError,
+  });
+  function startDictationWithoutPlayback() {
+    speech.stop();
+    dictation.start();
+  }
   useEffect(() => {
     const update = () => refreshForeign((n) => n + 1);
     window.addEventListener("storage", update);
@@ -887,15 +893,14 @@ function Thread({
                       className="ez-chat-speak"
                       data-tts-message={m.id}
                       aria-pressed={speech.speakingId === m.id}
-                      aria-label={
-                        speech.speakingId === m.id
-                          ? "Arrêter la lecture"
-                          : "Écouter la réponse"
-                      }
+                      aria-label="Lecture de la réponse"
+                      disabled={dictation.listening}
                       title={
-                        speech.speakingId === m.id
-                          ? "Arrêter la lecture"
-                          : "Écouter la réponse avec la voix du navigateur"
+                        dictation.listening
+                          ? "Arrêtez la dictée pour écouter la réponse"
+                          : speech.speakingId === m.id
+                            ? "Arrêter la lecture"
+                            : "Écouter la réponse avec la voix du navigateur"
                       }
                       onClick={() => speech.speak(m.id, m.text)}
                     >
@@ -1274,12 +1279,11 @@ function Thread({
                 ? `Arrêter la dictée : le micro se coupe, rien d’autre ne s’arrête. ${PROVIDER}.`
                 : `Dicter : le texte arrive dans le message, à relire avant l’envoi. ${PROVIDER}.`
             }
-            onClick={() => {
-              if (dictation.listening) return dictation.stop();
-              // The microphone would hear the reply being read.
-              speech.stop();
-              dictation.start();
-            }}
+            onClick={() =>
+              dictation.listening
+                ? dictation.stop()
+                : startDictationWithoutPlayback()
+            }
           >
             {dictation.listening ? (
               <Square size={14} aria-hidden="true" />

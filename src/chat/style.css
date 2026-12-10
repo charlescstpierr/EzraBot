@@ -654,7 +654,6 @@
   }
 }
 
-/* Lecture vocale d’une réponse : un petit bouton discret dans l’en-tête du message. */
 .ez-chat-speak {
   display: inline-grid;
   place-items: center;
@@ -668,7 +667,11 @@
   color: var(--ez-muted-foreground);
   cursor: pointer;
 }
-.ez-chat-speak:hover {
+.ez-chat-speak:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+.ez-chat-speak:hover:not(:disabled) {
   background: var(--ez-surface-active);
   color: var(--ez-foreground);
 }

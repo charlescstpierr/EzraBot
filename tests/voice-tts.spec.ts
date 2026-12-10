@@ -8,9 +8,6 @@ import {
 import type { PcView } from "../server/src/tools-protocol";
 import { stripMarkdownForSpeech } from "../src/chat/voice";
 
-// Reply playback is driven by a synthetic synthesis injected as window.__minoSpeechSynthesis: no audio, no voice.
-// The chat behind it is the real QA server. On 4398 the replies come from the fake App Server: a request that says
-// « réponse lente » streams for about 3 seconds and repeats the request, any other one answers at once.
 const TOOLS = "http://127.0.0.1:4398";
 const HEADERS = { origin: TOOLS, "x-mino-csrf": "test-only-token" };
 const EVIDENCE = "test-results/voice-tts";
@@ -20,11 +17,9 @@ type Spoken = { text: string; lang: string; ended: boolean };
 type Synthetic = {
   spoken: Spoken[];
   cancels: number;
-  /** Sends `end` for utterance `index`, even after it was cancelled, as a late browser event would. */
   end(index: number): void;
 };
 
-/** Installs the synthetic synthesis before the page scripts. Each utterance keeps the handlers it was spoken with. */
 async function fakeSynthesis(page: Page) {
   await page.addInitScript(() => {
     type Utterance = {
@@ -86,7 +81,6 @@ const endSpeech = (page: Page, index: number) =>
     (i) => (window as unknown as { __synthetic: Synthetic }).__synthetic.end(i),
     index,
   );
-/** Lets a late event reach React and render, before checking that it changed nothing. */
 const settle = (page: Page) =>
   page.evaluate(
     () =>
@@ -95,7 +89,6 @@ const settle = (page: Page) =>
 
 const view = async (request: APIRequestContext): Promise<PcView> =>
   (await request.get(`${TOOLS}/api/view`)).json();
-/** The space holds at most 20 Bots and its server is shared by every spec: each test deletes the Bots it made. */
 const created: string[] = [];
 async function character(request: APIRequestContext, name: string) {
   created.push(name);
@@ -127,15 +120,14 @@ async function say(page: Page, text: string) {
   await page.getByRole("button", { name: "Envoyer le message" }).click();
   await expect(message(page)).toHaveValue("");
 }
-/** The finished replies of the open thread, oldest first. */
 const replies = (page: Page) =>
   page.locator(".ez-chat-assistant:not(.ez-chat-live)");
+const READ = "Lecture de la réponse";
 const listen = (page: Page, nth: number) =>
-  replies(page).nth(nth).getByRole("button", { name: "Écouter la réponse" });
+  replies(page).nth(nth).getByRole("button", { name: READ, pressed: false });
 const stopReading = (page: Page) =>
-  page.getByRole("button", { name: "Arrêter la lecture" });
+  page.getByRole("button", { name: READ, pressed: true });
 
-/** A Bot on the fake engine, opened, with `count` quick replies in its thread. */
 async function botWithReplies(
   page: Page,
   request: APIRequestContext,
@@ -203,6 +195,31 @@ test("le texte lu à voix haute n’a ni code, ni adresse de lien, ni marque Mar
   expect(stripMarkdownForSpeech("  \n\n ")).toBe("");
 });
 
+test("la lecture vocale suit l’analyse Markdown : blocs de code imbriqués, liens à parenthèses et HTML ouvert", () => {
+  expect(
+    stripMarkdownForSpeech(
+      ["Avant", "", "````md", "```", "secret", "```", "````", "", "Après"].join(
+        "\n",
+      ),
+    ),
+  ).toBe("Avant. Bloc de code. Après.");
+  expect(
+    stripMarkdownForSpeech(
+      ["> Citation", ">", "> ```sh", "> rm -rf secret", "> ```"].join("\n"),
+    ),
+  ).toBe("Citation. Bloc de code.");
+  const link = stripMarkdownForSpeech(
+    "Voir [Paris](https://fr.wikipedia.org/wiki/Paris_(France)) et <https://exemple.org/a_(b)>.",
+  );
+  expect(link).toBe("Voir Paris et lien.");
+  expect(
+    stripMarkdownForSpeech("![Le logo](logo.png) a < b et <div sans fin"),
+  ).toBe("Le logo a < b et <div sans fin.");
+  const started = Date.now();
+  expect(stripMarkdownForSpeech("<a".repeat(50_000))).toContain("<a");
+  expect(Date.now() - started).toBeLessThan(1_000);
+});
+
 test("Écouter lit la réponse en français sans Markdown, puis le bouton revient à la fin", async ({
   page,
   request,
@@ -212,16 +229,13 @@ test("Écouter lit la réponse en français sans Markdown, puis le bouton revien
   await character(request, name);
   await page.goto(TOOLS);
   await openThread(page, name);
-  // The slow reply repeats the request, so the Markdown below reaches the reply as written.
   await say(
     page,
     "réponse lente **importante** avec `code` et [la note](https://exemple.org/note)",
   );
   const live = page.locator(".ez-chat-live");
   await expect(live).toBeVisible();
-  await expect(
-    live.getByRole("button", { name: /lecture|Écouter/ }),
-  ).toHaveCount(0);
+  await expect(live.getByRole("button", { name: READ })).toHaveCount(0);
   await expect(page.locator(".ez-chat-user [data-tts-message]")).toHaveCount(0);
   await expect(replies(page)).toHaveCount(1, { timeout: 15_000 });
   await page.screenshot({ path: `${EVIDENCE}/1-bouton-ecouter.png` });
@@ -229,7 +243,8 @@ test("Écouter lit la réponse en français sans Markdown, puis le bouton revien
   await listen(page, 0).click();
   const button = replies(page).nth(0).locator("[data-tts-message]");
   await expect(button).toHaveAttribute("aria-pressed", "true");
-  await expect(button).toHaveAccessibleName("Arrêter la lecture");
+  await expect(button).toHaveAccessibleName(READ);
+  await expect(button).toHaveAttribute("title", "Arrêter la lecture");
   await expect(page.locator(".ez-chat-dictation")).toContainText(
     "Lecture de la réponse à voix haute",
   );
@@ -245,7 +260,7 @@ test("Écouter lit la réponse en français sans Markdown, puis le bouton revien
 
   await endSpeech(page, 0);
   await expect(button).toHaveAttribute("aria-pressed", "false");
-  await expect(button).toHaveAccessibleName("Écouter la réponse");
+  await expect(button).toHaveAccessibleName(READ);
   await expect(page.locator(".ez-chat-dictation")).toContainText(
     "Lecture terminée.",
   );
@@ -269,7 +284,6 @@ test("Arrêter la lecture coupe la voix tout de suite, et cacher la page aussi",
   await expect(page.locator(".ez-chat-dictation")).toContainText(
     "Lecture arrêtée.",
   );
-  // The `interrupted` error of the cancelled utterance is not a failure.
   await settle(page);
   await expect(page.getByRole("alert")).toHaveCount(0);
 
@@ -317,6 +331,47 @@ test("ouvrir le micro coupe la lecture, pour que la dictée n’entende pas la r
   expect(await tts(page)).toMatchObject({ cancels: 1 });
 });
 
+test("pendant la dictée, la lecture est désactivée pour que le micro n’entende pas la voix", async ({
+  page,
+  request,
+}) => {
+  await fakeSynthesis(page);
+  await page.addInitScript(() => {
+    class SilentRecognition {
+      lang = "";
+      continuous = false;
+      interimResults = false;
+      onstart = null;
+      onresult = null;
+      onerror = null;
+      onend = null;
+      start() {}
+      stop() {}
+      abort() {}
+    }
+    Object.assign(window, { __minoSpeechRecognition: SilentRecognition });
+  });
+  await botWithReplies(page, request, "Dictée", 1);
+  await page.getByRole("button", { name: "Dicter", exact: true }).click();
+  const button = replies(page).nth(0).locator("[data-tts-message]");
+  await expect(button).toBeDisabled();
+  await expect(button).toHaveAttribute(
+    "title",
+    "Arrêtez la dictée pour écouter la réponse",
+  );
+  await button.click({ force: true });
+  await settle(page);
+  expect((await tts(page)).spoken).toHaveLength(0);
+
+  await page
+    .getByRole("button", { name: "Arrêter la dictée", exact: true })
+    .click();
+  await expect(button).toBeEnabled();
+  await listen(page, 0).click();
+  await expect(stopReading(page)).toBeVisible();
+  expect((await tts(page)).spoken).toHaveLength(1);
+});
+
 test("lire une autre réponse coupe la première, et la fin tardive de la première ne touche pas la seconde", async ({
   page,
   request,
@@ -335,7 +390,6 @@ test("lire une autre réponse coupe la première, et la fin tardive de la premi�
   expect(cancels).toBe(1);
   expect(spoken.map((s) => s.text)).toEqual([FAST_REPLY, FAST_REPLY]);
 
-  // A late `end` from the cancelled first utterance, after its `interrupted` error.
   await settle(page);
   await endSpeech(page, 0);
   await settle(page);
@@ -355,7 +409,6 @@ test("changer de Bot coupe la lecture en cours", async ({ page, request }) => {
   await listen(page, 0).click();
   await expect(stopReading(page)).toBeVisible();
 
-  // Mino comes with every space: no second Bot to make.
   await openThread(page, "Mino");
   await expect(stopReading(page)).toHaveCount(0);
   expect(await tts(page)).toMatchObject({ cancels: 1 });
@@ -383,4 +436,71 @@ test("sans synthèse vocale, Écouter le dit en français et le chat reste utili
   await page.screenshot({ path: `${EVIDENCE}/3-non-pris-en-charge.png` });
   await say(page, "Encore une question");
   await expect(replies(page)).toHaveCount(2);
+});
+
+test("si lire window.speechSynthesis lève une erreur, Écouter le dit sans casser le chat", async ({
+  page,
+  request,
+}) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(window, "speechSynthesis", {
+      get() {
+        throw new Error("speechSynthesis bloqué");
+      },
+      configurable: true,
+    });
+  });
+  await botWithReplies(page, request, "Getter", 1);
+  await listen(page, 0).click();
+  await expect(page.getByRole("alert")).toContainText(
+    "La lecture vocale n’est pas disponible dans ce navigateur",
+  );
+  await expect(listen(page, 0)).toBeVisible();
+  await say(page, "Encore une question");
+  await expect(replies(page)).toHaveCount(2);
+});
+
+test("sans voix installée, l’échec synthesis-failed de Chromium dit que la lecture n’est pas disponible", async ({
+  page,
+  request,
+}) => {
+  await page.addInitScript(() => {
+    class FakeUtterance {
+      lang = "";
+      onend: (() => void) | null = null;
+      onerror: ((event: { error: string }) => void) | null = null;
+      constructor(public text: string) {}
+    }
+    const spoken: string[] = [];
+    Object.defineProperty(window, "SpeechSynthesisUtterance", {
+      value: FakeUtterance,
+      configurable: true,
+    });
+    Object.defineProperty(window, "speechSynthesis", {
+      value: {
+        speak(utterance: FakeUtterance) {
+          spoken.push(utterance.text);
+          setTimeout(
+            () => utterance.onerror?.({ error: "synthesis-failed" }),
+            0,
+          );
+        },
+        cancel() {},
+        getVoices: () => [],
+      },
+      configurable: true,
+    });
+    Object.assign(window, { __spoken: spoken });
+  });
+  await botWithReplies(page, request, "Sans voix Linux", 1);
+  await listen(page, 0).click();
+  await expect(page.getByRole("alert")).toContainText(
+    "aucune voix n’y est installée",
+  );
+  await expect(listen(page, 0)).toBeVisible();
+  expect(
+    await page.evaluate(
+      () => (window as unknown as { __spoken: string[] }).__spoken,
+    ),
+  ).toEqual([FAST_REPLY]);
 });
