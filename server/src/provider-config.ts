@@ -1,6 +1,6 @@
 import { closeSync, constants, fsyncSync, lstatSync, openSync, readFileSync, renameSync, unlinkSync, writeSync } from 'node:fs';
 import { join } from 'node:path';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
 import type { Admission } from './admission.js';
 import { createApiEngine } from './api-engine.js';
@@ -29,11 +29,28 @@ const LOCAL_FIELDS = { url: 'L’adresse du serveur local', key: 'La clé du ser
 
 export const PROVIDERS_FILE = 'providers.json';
 const MAX_FILE_BYTES = 16 * 1024;
-/** The only content `providers.json` may hold: the local server's address and model, and whether a key sits in the keyring. */
+const KEY_BINDING = /^[0-9a-f]{32}:[0-9a-f]{64}$/;
 const SettingsFileSchema = z.strictObject({
-  local: z.strictObject({ baseUrl: z.string().max(2048), model: z.string().regex(MODEL_ID).optional(), keyed: z.boolean() }).optional(),
+  local: z.strictObject({
+    baseUrl: z.string().max(2048),
+    model: z.string().regex(MODEL_ID).optional(),
+    keyed: z.boolean(),
+    keyBinding: z.string().regex(KEY_BINDING).optional(),
+  }).refine(local => !local.keyed || Boolean(local.keyBinding)).optional(),
 });
 type SettingsFile = z.infer<typeof SettingsFileSchema>;
+
+function bindLocalKey(apiKey: string, baseUrl: string): string {
+  const salt = randomBytes(16).toString('hex');
+  return `${salt}:${scryptSync(apiKey, `${salt}\0${baseUrl}`, 32).toString('hex')}`;
+}
+
+function matchesLocalKey(apiKey: string, baseUrl: string, binding: string | undefined): boolean {
+  if (!binding || !KEY_BINDING.test(binding)) return false;
+  const [salt, expected] = binding.split(':');
+  if (!salt || !expected) return false;
+  return timingSafeEqual(scryptSync(apiKey, `${salt}\0${baseUrl}`, 32), Buffer.from(expected, 'hex'));
+}
 
 type Active = { config: ApiProviderConfig; source: Exclude<ProviderConfigSource, 'env'>; persistent: boolean };
 
@@ -206,6 +223,23 @@ export function createProviderDesk(options: ProviderDeskOptions): ProviderDesk {
     active.set(kind, { config, source, persistent: source === 'vault' });
   }
 
+  function restoreSettings(previous: SettingsFile): void {
+    try {
+      writeSettings(previous);
+      log({ event: 'providers', action: 'rollback', provider: 'local', ok: true });
+    } catch {
+      log({ event: 'providers', action: 'rollback', provider: 'local', ok: false });
+    }
+  }
+
+  function writeSettingsOrRefuse(settings: SettingsFile, pending = ''): void {
+    try {
+      writeSettings(settings, pending);
+    } catch {
+      throw new Refused(503, 'Les réglages du serveur local n’ont pas pu être enregistrés. Rien n’a été activé.');
+    }
+  }
+
   async function saveLocal(input: { baseUrl: string; model?: string | undefined; apiKey?: string | undefined }): Promise<void> {
     const key = input.apiKey?.trim();
     const model = input.model?.trim();
@@ -217,39 +251,54 @@ export function createProviderDesk(options: ProviderDeskOptions): ProviderDesk {
       throw error;
     }
     if (key && !PROVIDER_KEY_PATTERN.test(key)) throw new Refused(422, 'La clé du serveur local doit compter de 8 à 256 caractères visibles, sans espace.');
-    const previousKey = await keyStore.load('local');
-    const source = key ? await keep('local', key) : 'settings';
-    if (!key) await forget('local');
-    // A key kept only for this session must not leave a keyless setting behind: the whole entry is then session-only.
-    const persistent = source !== 'session';
+    const previousSettings = readSettings();
+    const localSettings = (keyBinding?: string): SettingsFile => ({
+      local: {
+        baseUrl: config.baseUrl,
+        ...(config.model ? { model: config.model } : {}),
+        keyed: Boolean(keyBinding),
+        ...(keyBinding ? { keyBinding } : {}),
+      },
+    });
+    if (!key) {
+      writeSettingsOrRefuse(localSettings());
+      try {
+        await forget('local');
+      } catch (error) {
+        restoreSettings(previousSettings);
+        throw error;
+      }
+      await options.apply('local', config);
+      active.set('local', { config, source: 'settings', persistent: true });
+      return;
+    }
+    await keyStore.load('local');
+    const hadVault = keyStore.persistent;
+    const binding = bindLocalKey(key, config.baseUrl);
+    writeSettingsOrRefuse(hadVault ? localSettings(binding) : {}, key);
+    let source: 'vault' | 'session';
     try {
-      writeSettings(persistent ? { local: { baseUrl: config.baseUrl, ...(config.model ? { model: config.model } : {}), keyed: Boolean(key) } } : {}, key);
-    } catch {
-      await undoLocalKey(previousKey);
-      throw new Refused(503, 'Les réglages du serveur local n’ont pas pu être enregistrés. Rien n’a été activé.');
+      source = await keep('local', key);
+    } catch (error) {
+      restoreSettings(previousSettings);
+      throw error;
+    }
+    if (source === 'session' && hadVault) {
+      writeSettingsOrRefuse({}, key);
+    } else if (source === 'vault' && !hadVault) {
+      try {
+        writeSettings(localSettings(binding), key);
+      } catch {
+        try {
+          await keyStore.remove('local');
+        } catch {}
+        throw new Refused(503, 'Les réglages du serveur local n’ont pas pu être enregistrés. Rien n’a été activé.');
+      }
     }
     await options.apply('local', config);
-    active.set('local', { config, source, persistent });
+    active.set('local', { config, source, persistent: source === 'vault' });
   }
 
-  /**
-   * Puts the local key back as it was after `providers.json` could not follow it. If the keyring refuses too, the
-   * settings are dropped instead: a restart must never pair the old address with the new key.
-   */
-  async function undoLocalKey(previous: string | null): Promise<void> {
-    try {
-      if (previous) await keyStore.save(previous, 'local');
-      else await keyStore.remove('local');
-      log({ event: 'providers', action: 'rollback', provider: 'local', ok: true });
-    } catch {
-      log({ event: 'providers', action: 'rollback', provider: 'local', ok: false });
-      try {
-        writeSettings({});
-      } catch {}
-    }
-  }
-
-  /** Drops the local settings first, then its key; a keyring refusal puts the settings back, so both stay as they were. */
   async function removeLocal(): Promise<void> {
     const previous = readSettings();
     try {
@@ -260,11 +309,7 @@ export function createProviderDesk(options: ProviderDeskOptions): ProviderDesk {
     try {
       await keyStore.remove('local');
     } catch {
-      try {
-        writeSettings(previous);
-      } catch {
-        log({ event: 'providers', action: 'rollback', provider: 'local', ok: false });
-      }
+      restoreSettings(previous);
       throw new Refused(503, 'Le trousseau du système n’a pas pu retirer la clé. Réessayez.');
     }
   }
@@ -281,8 +326,7 @@ export function createProviderDesk(options: ProviderDeskOptions): ProviderDesk {
     const saved = settings.local;
     if (!saved) return false;
     const key = saved.keyed ? await keyStore.load('local') : null;
-    // A key the keyring cannot give back leaves the local server off: a call without it would only be refused.
-    if (saved.keyed && !key) return false;
+    if (saved.keyed && (!key || !matchesLocalKey(key, saved.baseUrl, saved.keyBinding))) return false;
     const config = localProviderConfig({ url: saved.baseUrl, ...(key ? { key } : {}), ...(saved.model ? { model: saved.model } : {}) }, LOCAL_FIELDS);
     await options.apply('local', config);
     active.set('local', { config, source: key ? 'vault' : 'settings', persistent: true });

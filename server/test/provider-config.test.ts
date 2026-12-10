@@ -51,7 +51,7 @@ function fakeDesktopVault() {
   const files = new Map<string, Buffer>();
   const messages: Record<string, unknown>[] = [];
   let unlocked = true;
-  const failing = { remove: false };
+  const failing = { remove: false, suspendSaveAck: false, onSave: null as (() => void) | null };
   const encrypt = (text: string) => {
     const iv = randomBytes(12);
     const cipher = createCipheriv('aes-256-gcm', secret, iv);
@@ -74,6 +74,8 @@ function fakeDesktopVault() {
         return { type: 'vault:ack', id, ok: true, source: 'session' };
       }
       files.set(slot, encrypt(msg.key));
+      failing.onSave?.();
+      if (failing.suspendSaveAck) return null;
       return { type: 'vault:ack', id, ok: true, source: 'vault' };
     }
     if (msg.type === 'vault:remove') {
@@ -88,6 +90,7 @@ function fakeDesktopVault() {
     messages,
     failing,
     lock() { unlocked = false; },
+    unlock() { unlocked = true; },
     channel(): IpcChannel {
       const listeners = new Set<(message: unknown) => void>();
       return {
@@ -351,7 +354,11 @@ test('the local server needs a literal loopback address; its address and model p
   const file = join(dataDir, PROVIDERS_FILE);
   assert.equal(statSync(file).mode & 0o777, 0o600);
   const written = readFileSync(file, 'utf8');
-  assert.deepEqual(JSON.parse(written), { local: { baseUrl: ollama.baseUrl, model: 'qwen2.5:14b', keyed: true } });
+  const parsed = JSON.parse(written) as { local: { baseUrl: string; model: string; keyed: boolean; keyBinding: string } };
+  assert.equal(parsed.local.baseUrl, ollama.baseUrl);
+  assert.equal(parsed.local.model, 'qwen2.5:14b');
+  assert.equal(parsed.local.keyed, true);
+  assert.match(parsed.local.keyBinding, /^[0-9a-f]{32}:[0-9a-f]{64}$/);
   assert.equal(written.includes(LOCAL_KEY), false, 'providers.json holds no key');
   assert.ok(vault.files.has('local'));
   await app.close();
@@ -455,6 +462,51 @@ test('a providers.json write that fails during a local save or removal rolls bac
   assert.equal(existsSync(join(dir, PROVIDERS_FILE)), false);
   assert.equal(vault.files.has('local'), false);
   assert.deepEqual(await restart(), []);
+});
+
+test('a locked keyring with a read-only data folder keeps the previous local key, and an interrupted save never pairs an old URL with a new key', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'mino-provider-crash-'));
+  t.after(() => chmodSync(dir, 0o700));
+  const vault = fakeDesktopVault();
+  const OLD_URL = 'http://127.0.0.1:11434/v1';
+  const NEW_URL = 'http://127.0.0.1:8000/v1';
+  const NEW_KEY = 'vllm-test-other-key-0123456789';
+  const deskIn = (applied: [string, ApiProviderConfig | null][] = [], timeoutMs = 5000) => createProviderDesk({
+    dataDir: dir, keyStore: createIpcKeyStore(vault.channel(), timeoutMs), fromEnv: {},
+    apply: async (kind, config) => { applied.push([kind, config]); },
+  });
+  const restart = async () => {
+    const applied: [string, ApiProviderConfig | null][] = [];
+    await deskIn(applied).restore();
+    return applied.map(([kind, config]) => [kind, config?.baseUrl, config?.apiKey]);
+  };
+
+  const desk = deskIn();
+  assert.equal((await desk.save({ provider: 'local', baseUrl: OLD_URL, apiKey: LOCAL_KEY })).status, 200);
+  const oldSettings = readFileSync(join(dir, PROVIDERS_FILE), 'utf8');
+
+  vault.lock();
+  chmodSync(dir, 0o500);
+  const lockedRefused = await desk.save({ provider: 'local', baseUrl: NEW_URL, apiKey: NEW_KEY });
+  assert.equal(lockedRefused.status, 503);
+  chmodSync(dir, 0o700);
+  vault.unlock();
+  assert.equal(vault.files.has('local'), true, 'the encrypted key survived the refused save');
+  assert.equal(readFileSync(join(dir, PROVIDERS_FILE), 'utf8'), oldSettings);
+  assert.deepEqual(await restart(), [['local', OLD_URL, LOCAL_KEY]]);
+
+  const shortDesk = deskIn([], 60);
+  const savedInVault = new Promise<void>(resolve => { failingOnSave(resolve); });
+  function failingOnSave(done: () => void) {
+    vault.failing.onSave = () => { vault.failing.onSave = null; done(); };
+  }
+  vault.failing.suspendSaveAck = true;
+  const saveCall = shortDesk.save({ provider: 'local', baseUrl: NEW_URL, apiKey: NEW_KEY });
+  await savedInVault;
+  vault.failing.suspendSaveAck = false;
+  assert.deepEqual(await restart(), [['local', NEW_URL, NEW_KEY]], 'mid-save restart pairs the new URL only with its own new key');
+  assert.equal((await saveCall).status, 503);
+  assert.deepEqual(await restart(), [], 'after timeout rollback restores the old URL while the vault holds the new key, restart refuses to mix them');
 });
 
 test('a local server that names its own key as a model never gets that key shown, stored or billed', async t => {
