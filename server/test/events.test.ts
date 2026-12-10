@@ -41,10 +41,10 @@ const READY: EngineStatus = { state: 'ready', account: 'chatgpt', models: [{ id:
 const answered = (reply: string, extra: Record<string, unknown> = {}): EngineOutcome =>
   ({ kind: 'succeeded', reply: { reply, deliverable: null, ...extra }, used: { model: 'fake', effort: 'low', speed: 'standard' }, threadId: 'thread', turnId: 'turn' }) as EngineOutcome;
 
-function space(options: { path?: string; transport?: string | null; serviceTools?: boolean } = {}) {
+function space(options: { path?: string; transport?: string | null; serviceTools?: boolean; now?: () => string } = {}) {
   const path = options.path ?? join(mkdtempSync(join(tmpdir(), 'mino-events-')), 'mino.sqlite');
   const transport = options.transport === undefined ? TRANSPORT : options.transport;
-  const store = openStore({ path, mascots, ...(options.serviceTools ? { serviceTools: true } : {}), ...(transport ? { events: { transport } } : {}) });
+  const store = openStore({ path, mascots, ...(options.serviceTools ? { serviceTools: true } : {}), ...(transport ? { events: { transport } } : {}), ...(options.now ? { now: options.now } : {}) });
   return { path, store };
 }
 const account = (store: Store, status: 'ACTIVE' | 'EXPIRED' | 'INITIATED' = 'ACTIVE', id = ACCOUNT) =>
@@ -435,7 +435,8 @@ test('a full registry keeps the receipt of a cancelled event work past the keep 
 });
 
 test('a known subscription refuses durably, answers 200 and creates no work: state, account, trigger type, daily quota and backlog', () => {
-  const s = space();
+  let clock = '2026-11-14T23:59:59.500Z';
+  const s = space({ now: () => clock });
   try {
     account(s.store);
     account(s.store, 'EXPIRED', 'ca_expire');
@@ -458,6 +459,7 @@ test('a known subscription refuses durably, answers 200 and creates no work: sta
     assert.equal(reasonOf({ triggerId: 'ti_quota', accountId: 'ca_autre' }), 'account_mismatch');
     assert.equal(reasonOf({ triggerId: 'ti_quota', slug: 'GITHUB_COMMIT_EVENT' }), 'trigger_mismatch');
     admitted(s.store, { triggerId: 'ti_quota' });
+    clock = '2026-11-14T23:59:59.999Z';
     assert.equal(reasonOf({ triggerId: 'ti_quota' }), 'per_day');
     for (let i = 0; i < 3; i += 1) admitted(s.store, { triggerId: 'ti_file' });
     assert.equal(reasonOf({ triggerId: 'ti_file' }), 'backlog');
@@ -472,6 +474,9 @@ test('a known subscription refuses durably, answers 200 and creates no work: sta
     assert.deepEqual([again.status, 'reason' in again ? again.reason : null], ['duplicate', 'paused'], 'the same event keeps its first decision after a resume');
     assert.equal(subscriptionOf(s.store, quota).today.refused, 3, 'wrong account, wrong trigger type and quota');
     assert.equal(subscriptionOf(s.store, backlog).open, 3);
+    clock = '2026-11-15T00:00:00.000Z';
+    admitted(s.store, { triggerId: 'ti_quota' });
+    assert.deepEqual(subscriptionOf(s.store, quota).today, { admitted: 1, refused: 0 }, 'the daily quota starts again at midnight UTC');
   } finally {
     s.store.close();
   }
