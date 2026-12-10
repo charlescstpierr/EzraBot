@@ -13,11 +13,12 @@ import type { Port } from "../port";
 import { extractArtifacts, sanitizeFilename } from "./artifacts";
 import { CommandButton, FailureNote, useSender } from "./command";
 import { currentVersion, formatDate, versionSource } from "./model";
+import { buildPptx, buildXlsx, PPTX_MIME, XLSX_MIME } from "./ooxml";
 import {
   ArtifactPreview,
   CopyButton,
   PrintHtml,
-  downloadText,
+  downloadFile,
 } from "./preview";
 
 type ReaderMode = "render" | "code" | "preview";
@@ -32,6 +33,13 @@ export function Reader({ version }: { version: VersionView }) {
   const [mode, setMode] = useState<ReaderMode>("render");
   const [selected, setSelected] = useState(0);
   const active = mode === "preview" ? artifacts[selected] : undefined;
+  const fileName = (extension: string) =>
+    sanitizeFilename(
+      version.title,
+      version.n,
+      extension,
+      artifacts.length > 1 ? selected + 1 : undefined,
+    );
   const tab = (value: ReaderMode, label: string) => (
     <button
       type="button"
@@ -65,32 +73,68 @@ export function Reader({ version }: { version: VersionView }) {
             label={active ? `Copier le ${active.label}` : "Copier"}
           />
           {active ? (
-            <button
-              type="button"
-              className="ez-doc-btn"
-              onClick={() =>
-                downloadText(
-                  sanitizeFilename(
-                    version.title,
-                    version.n,
-                    active.extension,
-                    artifacts.length > 1 ? selected + 1 : undefined,
-                  ),
-                  active.source,
-                  active.mimeType,
-                )
-              }
-            >
-              Télécharger le {active.label}
-            </button>
+            <>
+              <button
+                type="button"
+                className="ez-doc-btn"
+                onClick={() =>
+                  downloadFile(
+                    fileName(active.extension),
+                    active.source,
+                    active.mimeType,
+                  )
+                }
+              >
+                Télécharger le {active.label}
+              </button>
+              {active.kind === "table" && (
+                <button
+                  type="button"
+                  className="ez-doc-btn"
+                  onClick={() =>
+                    downloadFile(
+                      fileName("xlsx"),
+                      buildXlsx({
+                        sheetName: version.title,
+                        headers: active.headers,
+                        rows: active.rows,
+                      }),
+                      XLSX_MIME,
+                    )
+                  }
+                >
+                  Télécharger le XLSX
+                </button>
+              )}
+            </>
           ) : (
-            <a
-              className="ez-doc-btn"
-              href={`/api/versions/${version.id}/download`}
-              download
-            >
-              Télécharger{html ? " le HTML" : ""}
-            </a>
+            <>
+              <a
+                className="ez-doc-btn"
+                href={`/api/versions/${version.id}/download`}
+                download
+              >
+                Télécharger{html ? " le HTML" : ""}
+              </a>
+              {!html && (
+                <button
+                  type="button"
+                  className="ez-doc-btn"
+                  onClick={() =>
+                    downloadFile(
+                      sanitizeFilename(version.title, version.n, "pptx"),
+                      buildPptx({
+                        title: version.title,
+                        markdown: version.body,
+                      }),
+                      PPTX_MIME,
+                    )
+                  }
+                >
+                  Télécharger le PPTX
+                </button>
+              )}
+            </>
           )}
           <button
             type="button"
