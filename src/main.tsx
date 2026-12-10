@@ -36,6 +36,7 @@ import {
   getAppView,
   getAgentsView,
   openLive,
+  profilePhotoUrl,
   uid,
 } from "./api";
 import {
@@ -54,6 +55,7 @@ import {
 import { Mascot } from "./Mascot";
 import { Markdown } from "./Markdown";
 import { ChatPage } from "./chat";
+import { ProfileSection } from "./profile";
 import { storageWrite } from "./chat/pending";
 import { forgetStaged } from "./chat/staged";
 import { openSendBook } from "./chat/send-book";
@@ -420,6 +422,8 @@ function App() {
     view && run
       ? { view, agents, run, go, refresh: () => refresh.current() }
       : null;
+  const profileName = view?.profile.name ?? null;
+  const profilePhoto = profilePhotoUrl(view?.profile.photo ?? null);
   const selectedBot = view?.bots.find(
     (b) =>
       b.id ===
@@ -538,9 +542,32 @@ function App() {
           </div>
         </div>
         <div className="sidebar-bottom">
-          <button className="settings" onClick={() => setDialog("settings")}>
-            <Settings size={17} />
-            Préférences
+          <button
+            className="settings"
+            aria-label={
+              profileName ? `Préférences, profil de ${profileName}` : undefined
+            }
+            onClick={() => setDialog("settings")}
+          >
+            {profilePhoto ? (
+              <img
+                className="profile-photo"
+                src={profilePhoto}
+                alt=""
+                width={28}
+                height={28}
+              />
+            ) : (
+              <Settings size={17} />
+            )}
+            {profileName ? (
+              <span className="profile-label">
+                <strong>{profileName}</strong>
+                Préférences
+              </span>
+            ) : (
+              "Préférences"
+            )}
           </button>
         </div>
       </aside>
@@ -893,6 +920,13 @@ function App() {
               <>
                 <Settings size={28} />
                 <h2>Votre espace personnel</h2>
+                {port && (
+                  <ProfileSection
+                    view={port.view}
+                    run={runner.app}
+                    apply={applyApp}
+                  />
+                )}
                 <p>
                   React et Three.js avec les données conservées sur votre PC.
                 </p>

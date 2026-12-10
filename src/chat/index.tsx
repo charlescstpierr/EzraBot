@@ -10,6 +10,7 @@ import {
   ATTACHMENT_LIMITS,
   CommandSchema,
   LIMITS,
+  isAutomaticTrigger,
   type MessageView,
   type RichMediaType,
 } from "../../server/src/protocol";
@@ -25,7 +26,12 @@ import {
   rebase,
   trimForSend,
 } from "../../server/web/mentions";
-import { discardAttachment, uid, uploadAttachment } from "../api";
+import {
+  discardAttachment,
+  profilePhotoUrl,
+  uid,
+  uploadAttachment,
+} from "../api";
 import type { ReplyPartial } from "../../server/src/live-protocol";
 import { stillWriting } from "../../server/web/live-replies";
 import type { Port } from "../port";
@@ -283,6 +289,7 @@ function Thread({
   const [focused, setFocused] = useState<string>();
   const [, refreshForeign] = useState(0);
   const [teaching, setTeaching] = useState(false);
+  const photo = profilePhotoUrl(port.view.profile.photo);
   const messages = port.view.messages.filter(
     (m) => m.threadBotId === botId && (m.threadId ?? botId) === threadId,
   );
@@ -849,6 +856,12 @@ function Thread({
       >
         {messages.map((m) => {
           const author = port.view.bots.find((b) => b.id === m.botId);
+          // A routine, an event or a check-in asked, not the person: their request keeps its system label.
+          const automatic =
+            m.role === "user" && m.trigger && isAutomaticTrigger(m.trigger)
+              ? TRIGGERS[m.trigger.kind]
+              : null;
+          const person = m.role === "user" && !automatic;
           return (
             <div key={m.id} className={`ez-chat-row ez-chat-row-${m.role}`}>
               {m.role === "assistant" && author && (
@@ -859,20 +872,14 @@ function Thread({
                 className={`ez-chat-message ez-chat-${m.role}${focused === m.id ? " ez-chat-focused" : ""}`}
               >
                 <div className="ez-chat-author">
-                  {/* Vos messages sont à droite : « Vous » reste lu par les lecteurs d’écran, sans s’afficher. */}
-                  <strong
-                    className={
-                      m.role === "user" && !m.trigger
-                        ? "ez-chat-you"
-                        : undefined
-                    }
-                  >
-                    {m.role === "user"
-                      ? m.trigger
-                        ? TRIGGERS[m.trigger.kind]
-                        : "Vous"
-                      : (author?.name ?? "Bot supprimé")}
+                  <strong>
+                    {m.role === "assistant"
+                      ? (author?.name ?? "Bot supprimé")
+                      : (automatic ?? port.view.profile.name ?? "Vous")}
                   </strong>
+                  {m.trigger?.kind === "voice" && (
+                    <span className="ez-chat-voice">{TRIGGERS.voice}</span>
+                  )}
                   <time dateTime={m.createdAt}>
                     {new Date(m.createdAt).toLocaleTimeString("fr-CA", {
                       hour: "2-digit",
@@ -939,6 +946,15 @@ function Thread({
                 {slots.tools(m)}
                 {slots.memory(m)}
               </article>
+              {person && photo && (
+                <img
+                  className="ez-chat-photo"
+                  src={photo}
+                  alt=""
+                  width={32}
+                  height={32}
+                />
+              )}
             </div>
           );
         })}
