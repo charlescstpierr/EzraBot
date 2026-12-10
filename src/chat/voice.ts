@@ -210,7 +210,9 @@ declare global {
 }
 
 export const TTS_UNSUPPORTED =
-  "La lecture vocale n’est pas disponible dans ce navigateur : aucune voix n’y est installée (par exemple Firefox sans voix, ou l’application de bureau sous Linux). La réponse reste à lire à l’écran.";
+  "La lecture vocale n’est pas disponible dans ce navigateur. La réponse reste à lire à l’écran.";
+export const TTS_NO_VOICE =
+  "La lecture vocale n’est pas disponible : aucune voix n’est installée dans ce navigateur ou dans l’application de bureau. La réponse reste à lire à l’écran.";
 const TTS_EMPTY = "Cette réponse n’a pas de texte à lire à voix haute.";
 const TTS_FAILED =
   "La lecture vocale s’est arrêtée sur une erreur du navigateur. La réponse reste à lire à l’écran.";
@@ -260,35 +262,16 @@ function hasNoVoice(port: SpeechPort, error: string): boolean {
   }
 }
 
-const markdown = new MarkdownIt({ html: false });
+const markdown = new MarkdownIt({ html: true });
 const URL_PATTERN = /https?:\/\/[^\s<>]+/g;
-
-function withoutTags(text: string): string {
-  let kept = "";
-  let from = 0;
-  for (let at = text.indexOf("<"); at !== -1; at = text.indexOf("<", from)) {
-    const name = text[at + 1] === "/" ? text[at + 2] : text[at + 1];
-    if (!name || !/[a-zA-Z]/.test(name)) {
-      kept += text.slice(from, at + 1);
-      from = at + 1;
-      continue;
-    }
-    const end = text.indexOf(">", at);
-    if (end === -1) break;
-    kept += `${text.slice(from, at)} `;
-    from = end + 1;
-  }
-  return kept + text.slice(from);
-}
 
 function spokenInline(children: readonly Token[]): string {
   let text = "";
   for (const child of children) {
-    if (child.type === "text")
-      text += withoutTags(child.content).replace(URL_PATTERN, "lien");
-    else if (child.type === "code_inline")
+    if (child.type === "text" || child.type === "code_inline")
       text += child.content.replace(URL_PATTERN, "lien");
-    else if (child.type === "image") text += child.content;
+    else if (child.type === "image")
+      text += spokenInline(child.children ?? []);
     else if (child.type === "softbreak" || child.type === "hardbreak")
       text += "\n";
   }
@@ -379,7 +362,7 @@ export function useSpeechPlayback(options: {
           return setAnnounce("Lecture arrêtée.");
         setAnnounce("");
         handlers.current.fail(
-          hasNoVoice(port, event.error) ? TTS_UNSUPPORTED : TTS_FAILED,
+          hasNoVoice(port, event.error) ? TTS_NO_VOICE : TTS_FAILED,
         );
       },
     };

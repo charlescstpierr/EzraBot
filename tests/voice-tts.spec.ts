@@ -215,6 +215,17 @@ test("la lecture vocale suit l’analyse Markdown : blocs de code imbriqués, li
   expect(
     stripMarkdownForSpeech("![Le logo](logo.png) a < b et <div sans fin"),
   ).toBe("Le logo a < b et <div sans fin.");
+  expect(
+    stripMarkdownForSpeech(
+      "![**Documentation** sur https://exemple.org](logo.png)",
+    ),
+  ).toBe("Documentation sur lien.");
+  expect(
+    stripMarkdownForSpeech('<span title="**interne**">Bonjour</span>'),
+  ).toBe("Bonjour.");
+  expect(stripMarkdownForSpeech("Remplace &lt;nom&gt; par ton nom.")).toBe(
+    "Remplace <nom> par ton nom.",
+  );
   const started = Date.now();
   expect(stripMarkdownForSpeech("<a".repeat(50_000))).toContain("<a");
   expect(Date.now() - started).toBeLessThan(1_000);
@@ -430,8 +441,9 @@ test("sans synthèse vocale, Écouter le dit en français et le chat reste utili
   await botWithReplies(page, request, "Sans voix", 1);
   await listen(page, 0).click();
   await expect(page.getByRole("alert")).toContainText(
-    "La lecture vocale n’est pas disponible dans ce navigateur",
+    "La lecture vocale n’est pas disponible dans ce navigateur.",
   );
+  await expect(page.getByRole("alert")).not.toContainText("aucune voix");
   await expect(listen(page, 0)).toHaveAttribute("aria-pressed", "false");
   await page.screenshot({ path: `${EVIDENCE}/3-non-pris-en-charge.png` });
   await say(page, "Encore une question");
@@ -453,8 +465,9 @@ test("si lire window.speechSynthesis lève une erreur, Écouter le dit sans cass
   await botWithReplies(page, request, "Getter", 1);
   await listen(page, 0).click();
   await expect(page.getByRole("alert")).toContainText(
-    "La lecture vocale n’est pas disponible dans ce navigateur",
+    "La lecture vocale n’est pas disponible dans ce navigateur.",
   );
+  await expect(page.getByRole("alert")).not.toContainText("aucune voix");
   await expect(listen(page, 0)).toBeVisible();
   await say(page, "Encore une question");
   await expect(replies(page)).toHaveCount(2);
@@ -495,7 +508,7 @@ test("sans voix installée, l’échec synthesis-failed de Chromium dit que la l
   await botWithReplies(page, request, "Sans voix Linux", 1);
   await listen(page, 0).click();
   await expect(page.getByRole("alert")).toContainText(
-    "aucune voix n’y est installée",
+    "aucune voix n’est installée",
   );
   await expect(listen(page, 0)).toBeVisible();
   expect(
