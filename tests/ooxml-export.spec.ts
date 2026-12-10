@@ -458,19 +458,27 @@ test("le classeur déclare sa vue et nomme la feuille selon les règles d’Exce
   expect(sanitizeSheetName(" ' ' x ' ' ")).toBe("x");
   expect(sanitizeSheetName(`${"x".repeat(30)}' y`)).toBe("x".repeat(30));
   expect(sanitizeSheetName("")).toBe("Feuille");
+  const escapedSheetPath = save(
+    test.info().outputPath("sheet-xstring.xlsx"),
+    buildXlsx({ sheetName: "Lot _x0041_", headers: ["a"], rows: [["1"]] }),
+  );
+  expect(readPart(escapedSheetPath, "xl/workbook.xml")).toContain(
+    'name="Lot _x005F_x0041_"',
+  );
 });
 
-test("une ligne de code qui commence par ``` ne ferme pas le bloc", () => {
+test("une ligne de code qui commence par ``` ou contient U+2028 ne casse pas le bloc et l'inline Markdown est fidèle", () => {
   const slides = parseMarkdownSlides(
     "Code",
     [
       "# Avant",
-      "```",
+      "```ts\u2028info",
       "```not-a-close",
       "# Comment",
       "~~~",
       "```",
       "# Après",
+      "- __guide_interne__ et [Paris](https://fr.wikipedia.org/wiki/Paris_(France))",
       "````md",
       "```",
       "# Encore du code",
@@ -488,6 +496,7 @@ test("une ligne de code qui commence par ``` ne ferme pas le bloc", () => {
     "~~~",
   ]);
   expect(slides[1]?.lines.map((line) => line.text)).toEqual([
+    "guide_interne et Paris",
     "```",
     "# Encore du code",
     "````",

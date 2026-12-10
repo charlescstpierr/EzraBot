@@ -1,3 +1,6 @@
+import MarkdownIt from "markdown-it";
+import type Token from "markdown-it/lib/token.mjs";
+
 export const XLSX_MIME =
   "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
 export const PPTX_MIME =
@@ -295,7 +298,7 @@ export function buildXlsx({
     part("_rels/.rels", rootRels("xl/workbook.xml")),
     part(
       "xl/workbook.xml",
-      `<workbook xmlns="${NS_S}" xmlns:r="${NS_R}"><bookViews><workbookView/></bookViews><sheets><sheet name="${xmlText(sanitizeSheetName(sheetName))}" sheetId="1" r:id="rId1"/></sheets></workbook>`,
+      `<workbook xmlns="${NS_S}" xmlns:r="${NS_R}"><bookViews><workbookView/></bookViews><sheets><sheet name="${xstring(sanitizeSheetName(sheetName))}" sheetId="1" r:id="rId1"/></sheets></workbook>`,
     ),
     part(
       "xl/_rels/workbook.xml.rels",
@@ -324,35 +327,36 @@ const MAX_TITLE_CHARS = 120;
 const clip = (text: string, max: number) =>
   text.length > max ? `${text.slice(0, max - 1).trimEnd()}…` : text;
 
-/**
- * Markdown inline syntax to plain text: links keep their label, images their alt text.
- * Each pattern's content excludes its own delimiter, so every replacement runs in linear time.
- */
-export function stripInline(text: string): string {
-  const escaped: string[] = [];
-  return text
-    .replace(
-      /\\([\\`*_{}[\]()#+\-.!>|~<])/g,
-      (_, char: string) => `${escaped.push(char) - 1}`,
-    )
-    .replace(/!\[([^[\]]*)\]\([^()]*\)/g, "$1")
-    .replace(/\[([^[\]]+)\]\([^()]*\)/g, "$1")
-    .replace(/(?<!`)`+(?=[^`])([^`]+)`+/g, "$1")
-    .replace(/\*\*(?=[^\s*])([^*]*[^\s*])\*\*/g, "$1")
-    .replace(/__(?=[^\s_])([^_]*[^\s_])__/g, "$1")
-    .replace(/~~(?=[^\s~])([^~]*[^\s~])~~/g, "$1")
-    .replace(/(^|[^\w*])\*(?=\S)([^*]*?\S)\*(?![\w*])/g, "$1$2")
-    .replace(/(^|[^\w])_(?=\S)([^_]*?\S)_(?!\w)/g, "$1$2")
-    .replace(/(\d+)/g, (_, index: string) => escaped[Number(index)] ?? "")
-    .replace(/\s+/g, " ")
-    .trim();
+const inlineMarkdown = new MarkdownIt({ html: false });
+
+function inlineText(tokens: readonly Token[]): string {
+  let out = "";
+  for (const token of tokens) {
+    if (token.type === "text" || token.type === "code_inline") {
+      out += token.content;
+    } else if (token.type === "image") {
+      out += inlineText(token.children ?? []);
+    } else if (token.type === "softbreak" || token.type === "hardbreak") {
+      out += " ";
+    }
+  }
+  return out;
 }
 
-const FENCE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
+/** Markdown inline syntax to plain text: links keep their label, images their alt text. */
+export function stripInline(text: string): string {
+  const parsed = inlineMarkdown.parseInline(text, {});
+  const out = parsed
+    .map((token) => inlineText(token.children ?? []))
+    .join(" ");
+  return out.replace(/\s+/g, " ").trim();
+}
+
+const FENCE = /^ {0,3}(`{3,}|~{3,})([^\r\n]*)$/;
 const RULE = /^ {0,3}(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$/;
-const ATX = /^ {0,3}(#{1,6})[ \t]+(.*)$/;
+const ATX = /^ {0,3}(#{1,6})[ \t]+([^\r\n]*)$/;
 const SETEXT = /^ {0,3}(=+|-+)[ \t]*$/;
-const LIST = /^([ \t]*)(?:[-*+]|(\d{1,9})[.)])[ \t]+(.*)$/;
+const LIST = /^([ \t]*)(?:[-*+]|(\d{1,9})[.)])[ \t]+([^\r\n]*)$/;
 const DIVIDER_CELL = /^[ \t]*:?-{3,}:?[ \t]*$/;
 
 /** CommonMark: a closing fence repeats the opening character at least as many times, then only spaces. */
