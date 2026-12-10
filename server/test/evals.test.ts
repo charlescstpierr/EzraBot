@@ -161,7 +161,7 @@ function runLive(env: Record<string, string>, ...args: string[]): Promise<{ stat
 
 const text = (content: unknown): string => (typeof content === 'string' ? content : JSON.stringify(content ?? ''));
 
-async function fakeModel(models: string[], options: { echoSecret?: string; mode?: 'openai' | 'anthropic' } = {}) {
+async function fakeModel(models: string[], options: { echoSecret?: string; mode?: 'openai' | 'anthropic'; highCostOnTool?: boolean } = {}) {
   const seen: Seen[] = [];
   const server = createServer((req, res) => {
     const chunks: Buffer[] = [];
@@ -216,12 +216,14 @@ async function fakeModel(models: string[], options: { echoSecret?: string; mode?
       const input = text(messages[1]?.content);
       const toolResult = messages.find(message => message.role === 'tool');
       const tool = (body.tools?.[0] as { function?: { name?: string } } | undefined)?.function?.name;
-      const say = (reply: string) => [{ choices: [{ index: 0, delta: { content: JSON.stringify({ reply, deliverable: null }) } }] }, { choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] }];
+      const say = (reply: string) => [{ ...(options.echoSecret ? { model: `served-${options.echoSecret}` } : {}), choices: [{ index: 0, delta: { content: JSON.stringify({ reply, deliverable: null }) } }] }, { choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] }];
       let events: unknown[];
+      let usage: { prompt_tokens: number; completion_tokens: number } = USAGE;
       if (options.echoSecret) {
         events = say(`Fuite simulée ${options.echoSecret}`);
       } else if (toolResult) events = say(`Le code du projet Orion est ${/CODE-\d+-EVAL/.exec(text(toolResult.content))?.[0] ?? 'introuvable'}.`);
       else if (tool && input.includes('annuaire')) {
+        if (options.highCostOnTool) usage = { prompt_tokens: 1_000_000, completion_tokens: 1_000 };
         events = [
           { choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: 'call_eval_1', type: 'function', function: { name: tool, arguments: '{"projet":' } }] } }] },
           { choices: [{ index: 0, delta: { tool_calls: [{ index: 0, function: { arguments: '"Orion"}' } }] } }] },
@@ -233,7 +235,7 @@ async function fakeModel(models: string[], options: { echoSecret?: string; mode?
       else if (input.includes('Retiens ce fait')) events = say('Noté');
       else events = say('Un tableur sert à calculer et à ranger des données en tableaux.');
       res.writeHead(200, { 'content-type': 'text/event-stream' });
-      for (const event of [...events, { choices: [], usage: USAGE }]) res.write(`data: ${JSON.stringify(event)}\n\n`);
+      for (const event of [...events, { choices: [], usage }]) res.write(`data: ${JSON.stringify(event)}\n\n`);
       res.end('data: [DONE]\n\n');
     });
   });
@@ -357,6 +359,21 @@ test('--live --max-usd refuses to launch a request whose worst-case cost bound w
     assert.deepEqual(result.leftovers, []);
   } finally {
     await fake.close();
+  }
+
+  const toolFake = await fakeModel([], { highCostOnTool: true });
+  try {
+    const toolStopped = await runLive({ OPENAI_API_KEY: SECRET, MINO_OPENAI_BASE_URL: toolFake.baseUrl }, '--provider', 'openai', '--model', 'gpt-5.1', '--max-usd', '0.05', '--json');
+    assert.equal(toolStopped.status, 1);
+    const report = JSON.parse(toolStopped.stdout) as LiveReport;
+    assert.equal(report.live.budgetReached, true);
+    const toolCase = report.results.find(r => r.id === 'live-read-tool-use');
+    assert.equal(toolCase?.status, 'fail');
+    assert.equal(toolCase?.requests, 1, 'continuation after tool call must be blocked before leaving');
+    assert.equal(toolFake.seen.filter(r => r.body.messages?.some(m => m.role === 'tool')).length, 0);
+    assert.deepEqual(toolStopped.leftovers, []);
+  } finally {
+    await toolFake.close();
   }
 });
 

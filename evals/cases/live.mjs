@@ -49,7 +49,8 @@ export default [
       assert(answer.text.trim().length > 0, 'La réponse enregistrée est vide.');
       await rig.close();
       const saved = savedReplies(rig.path);
-      assert.deepEqual(saved, [answer.text], 'La réponse lue est celle enregistrée dans SQLite.');
+      assert.equal(saved.length, 1, 'Une seule réponse enregistrée dans SQLite.');
+      assert.equal(saved[0] === answer.text, true, 'La réponse lue diffère de celle enregistrée dans SQLite.');
       return { chars: answer.text.length, model: answer.used?.model ?? null };
     },
   },

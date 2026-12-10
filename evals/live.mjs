@@ -132,23 +132,29 @@ function openRig(context, live, metrics, budget, options = {}) {
     onUsage: listener => rawEngine.onUsage(listener),
     close: () => rawEngine.close(),
     run(input) {
-      const inputChars = input.turn.baseInstructions.length + input.turn.input.length;
+      let round = 0;
+      const baseInputChars = input.turn.baseInstructions.length + input.turn.input.length;
+      const checkRound = () => {
+        const estimatedChars = baseInputChars + round * 8_000;
+        round += 1;
+        return checkBeforeRequest(estimatedChars);
+      };
       const guardedDepart = () => {
-        const verdict = checkBeforeRequest(inputChars);
+        const verdict = checkRound();
         if (!verdict.ok) return verdict;
         return input.depart();
       };
-      const guardedReserveNext = input.reserveNext
+      const guardedContinueTurn = input.continueTurn
         ? () => {
-          const verdict = checkBeforeRequest(inputChars);
+          const verdict = checkRound();
           if (!verdict.ok) return verdict;
-          return input.reserveNext();
+          return input.continueTurn();
         }
         : undefined;
       return rawEngine.run({
         ...input,
         depart: guardedDepart,
-        ...(guardedReserveNext ? { reserveNext: guardedReserveNext } : {}),
+        ...(guardedContinueTurn ? { continueTurn: guardedContinueTurn } : {}),
       });
     },
   };
@@ -258,15 +264,16 @@ export async function runLiveEvals({ provider, config, model = null, maxUsd = DE
     onResult(result) {
       const metrics = metricsById.get(result.id) ?? blankMetrics();
       const { models, ...counts } = metrics;
-      if (result.error) result.error = redactSecret(result.error, config.apiKey);
-      if (result.evidence !== undefined) result.evidence = redactTree(result.evidence, config.apiKey);
       Object.assign(result, { provider, model: models.join(', ') || requestedModel, ...counts });
     },
   });
   const totals = blankMetrics();
   delete totals.models;
   for (const result of report.results) for (const key of Object.keys(totals)) totals[key] += result[key];
-  return { ...report, live: { provider, model: requestedModel, maxUsd, budgetReached: budget.reached, totals: { ...totals, costUsd: Number(usd(totals.costUsdMicros)) } } };
+  return redactTree(
+    { ...report, live: { provider, model: requestedModel, maxUsd, budgetReached: budget.reached, totals: { ...totals, costUsd: Number(usd(totals.costUsdMicros)) } } },
+    config.apiKey,
+  );
 }
 
 const usd = micros => (micros / 1_000_000).toFixed(6);
