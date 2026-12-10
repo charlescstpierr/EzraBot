@@ -1,7 +1,9 @@
 import { mkdtempSync } from './fixtures/temp.js';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -124,4 +126,205 @@ test('regression: a case that resumes after its timeout cannot create a folder t
   const outcome = await late;
   assert.match(outcome ?? '', /^refusé : /);
   assert.deepEqual(readdirSync(tmpdir()).filter(name => name.startsWith(`ezrabot-eval-${prefix}-`)), [], 'no folder leaks after the timeout');
+});
+
+const LIVE_IDS = ['live-structured-reply', 'live-instruction-following', 'live-context-recall', 'live-read-tool-use'];
+const SECRET = 'sk-test-eval-secret';
+/** Each fake request reports these counts: one request on gpt-5.1 costs 1000 × 1.25 + 50 × 10 = 1750 microdollars. */
+const USAGE = { prompt_tokens: 1000, completion_tokens: 50 };
+
+type LiveResult = Result & { provider: string; model: string; durationMs: number; requests: number; inputTokens: number; outputTokens: number; costUsdMicros: number; unknownCostCount: number };
+type LiveReport = Omit<Report, 'results'> & {
+  results: LiveResult[];
+  live: { provider: string; model: string | null; maxUsd: number; budgetReached: boolean; totals: { requests: number; inputTokens: number; outputTokens: number; costUsdMicros: number; costUsd: number; unknownCostCount: number } };
+};
+type Seen = { url: string; authorization: string | undefined; body: { model?: string; tools?: unknown[]; messages?: { role: string; content: unknown }[] } };
+
+/** The runner without blocking this process, so a fake provider served here can answer it. Every provider variable is replaced. */
+function runLive(env: Record<string, string>, ...args: string[]): Promise<{ status: number | null; stdout: string; stderr: string; leftovers: string[] }> {
+  const temp = mkdtempSync(join(tmpdir(), 'mino-evals-live-'));
+  const base = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^(OPENAI_API_KEY|ANTHROPIC_API_KEY|GEMINI_API_KEY|MINO_(OPENAI|ANTHROPIC|GEMINI|LOCAL)_)/.test(name)));
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [runner, '--live', ...args], { cwd: repo, env: { ...base, ...env, TMPDIR: temp } });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', chunk => { stdout += chunk; });
+    child.stderr.on('data', chunk => { stderr += chunk; });
+    const timer = setTimeout(() => child.kill('SIGKILL'), 120_000);
+    child.on('error', reject);
+    child.on('close', status => {
+      clearTimeout(timer);
+      resolve({ status, stdout, stderr, leftovers: readdirSync(temp) });
+    });
+  });
+}
+
+const text = (content: unknown): string => (typeof content === 'string' ? content : JSON.stringify(content ?? ''));
+
+/**
+ * An OpenAI-compatible server that answers like a model following each live case, from what the request holds:
+ * a tool call when a lookup tool is offered, the tool's code once its result comes back, the pinned marker, the recalled fact.
+ */
+async function fakeModel(models: string[]) {
+  const seen: Seen[] = [];
+  const server = createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on('data', chunk => chunks.push(chunk as Buffer));
+    req.on('end', () => {
+      const body = (chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {}) as Seen['body'];
+      seen.push({ url: req.url ?? '', authorization: req.headers.authorization, body });
+      if (req.method === 'GET' && req.url === '/models') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ data: models.map(id => ({ id })) }));
+        return;
+      }
+      const messages = body.messages ?? [];
+      const system = text(messages[0]?.content);
+      const input = text(messages[1]?.content);
+      const toolResult = messages.find(message => message.role === 'tool');
+      const tool = (body.tools?.[0] as { function?: { name?: string } } | undefined)?.function?.name;
+      const say = (reply: string) => [{ choices: [{ index: 0, delta: { content: JSON.stringify({ reply, deliverable: null }) } }] }, { choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] }];
+      let events: unknown[];
+      if (toolResult) events = say(`Le code du projet Orion est ${/CODE-\d+-EVAL/.exec(text(toolResult.content))?.[0] ?? 'introuvable'}.`);
+      else if (tool && input.includes('annuaire')) {
+        events = [
+          { choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: 'call_eval_1', type: 'function', function: { name: tool, arguments: '{"projet":' } }] } }] },
+          { choices: [{ index: 0, delta: { tool_calls: [{ index: 0, function: { arguments: '"Orion"}' } }] } }] },
+          { choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }] },
+        ];
+      } else if (system.includes('[EZRA-OK]')) events = say('[EZRA-OK] La capitale du Canada est Ottawa.');
+      else if (input.includes('Quel est le code de mon casier')) events = say(/casier est (\d+)/.exec(input)?.[1] ?? 'Je ne sais pas.');
+      else if (input.includes('Retiens ce fait')) events = say('Noté');
+      else events = say('Un tableur sert à calculer et à ranger des données en tableaux.');
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      for (const event of [...events, { choices: [], usage: USAGE }]) res.write(`data: ${JSON.stringify(event)}\n\n`);
+      res.end('data: [DONE]\n\n');
+    });
+  });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address() as AddressInfo;
+  return {
+    baseUrl: `http://127.0.0.1:${port}`,
+    seen,
+    close: () => new Promise<void>(resolve => {
+      server.closeAllConnections();
+      server.close(() => resolve());
+    }),
+  };
+}
+
+test('--live: no provider, an unknown provider, a missing key, a bad budget or a live option without --live exits 2 before any call', async () => {
+  const fake = await fakeModel(['fake-local']);
+  try {
+    const cases: [string[], Record<string, string>, RegExp][] = [
+      [[], {}, /--live exige --provider/],
+      [['--provider', 'mistral'], {}, /Fournisseur inconnu : « mistral »/],
+      [['--provider', 'openai'], { MINO_OPENAI_BASE_URL: fake.baseUrl }, /Configuration du fournisseur invalide : MINO_OPENAI_BASE_URL exige OPENAI_API_KEY/],
+      [['--provider', 'openai'], {}, /« openai » n’est pas configuré\. Définissez OPENAI_API_KEY/],
+      [['--provider', 'anthropic'], { OPENAI_API_KEY: SECRET }, /Définissez ANTHROPIC_API_KEY/],
+      [['--provider', 'gemini'], {}, /Définissez GEMINI_API_KEY/],
+      [['--provider', 'local'], {}, /Définissez MINO_LOCAL_BASE_URL/],
+      [['--provider', 'openai', '--max-usd', 'abc'], { OPENAI_API_KEY: SECRET, MINO_OPENAI_BASE_URL: fake.baseUrl }, /--max-usd doit être un montant positif/],
+      [['--provider', 'openai', '--max-usd=0'], { OPENAI_API_KEY: SECRET, MINO_OPENAI_BASE_URL: fake.baseUrl }, /--max-usd doit être un montant positif/],
+      [['--provider', 'openai', '--model', 'a..b'], { OPENAI_API_KEY: SECRET, MINO_OPENAI_BASE_URL: fake.baseUrl }, /Identifiant de modèle invalide/],
+      [['--provider', 'openai', '--category', 'skills'], { OPENAI_API_KEY: SECRET }, /--category ne s’applique pas à --live/],
+    ];
+    for (const [args, env, message] of cases) {
+      const result = await runLive(env, ...args);
+      assert.equal(result.status, 2, `${args.join(' ')}: ${result.stderr}`);
+      assert.match(result.stderr, message);
+      assert.equal(result.stdout, '');
+      assert.doesNotMatch(result.stderr, new RegExp(SECRET), 'the key is never printed');
+      assert.doesNotMatch(result.stderr, /\n\s+at /, 'no stack trace');
+      assert.deepEqual(result.leftovers, []);
+    }
+    for (const args of [['--provider', 'openai'], ['--model', 'gpt-5'], ['--max-usd', '1']]) {
+      const plain = run(...args);
+      assert.equal(plain.status, 2, `${args.join(' ')} without --live`);
+      assert.match(plain.stderr, new RegExp(`--${args[0]?.slice(2)} exige --live`));
+    }
+    assert.deepEqual(fake.seen, [], 'no request ever reached the provider');
+  } finally {
+    await fake.close();
+  }
+});
+
+test('--live --provider openai runs the four real tasks through the store, the API engine, the action desk and the worker, with tokens, cost and latency, and never leaks the key', async () => {
+  const fake = await fakeModel([]);
+  const out = mkdtempSync(join(tmpdir(), 'mino-evals-live-out-'));
+  try {
+    const result = await runLive({ OPENAI_API_KEY: SECRET, MINO_OPENAI_BASE_URL: fake.baseUrl }, '--provider', 'openai', '--json', '--out', join(out, 'bilan'));
+    assert.equal(result.status, 0, result.stderr || result.stdout.slice(-3000));
+    const report = JSON.parse(result.stdout) as LiveReport;
+    assert.deepEqual(report.results.map(r => [r.id, r.status]), LIVE_IDS.map(id => [id, 'pass']), report.results.map(r => `${r.id}: ${r.error ?? ''}`).join('\n'));
+    assert.deepEqual(Object.keys(report.categories), ['live']);
+    const perCase = Object.fromEntries(report.results.map(r => [r.id, r]));
+    // The recall case sends two turns; the tool case asks for the tool, then answers with its result.
+    assert.deepEqual(LIVE_IDS.map(id => perCase[id]?.requests), [1, 1, 2, 2]);
+    for (const r of report.results) {
+      assert.deepEqual([r.provider, r.model, r.inputTokens, r.outputTokens, r.costUsdMicros, r.unknownCostCount], ['openai', 'gpt-5.1', 1000 * r.requests, 50 * r.requests, 1750 * r.requests, 0], r.id);
+      assert(r.durationMs > 0, `${r.id} has a latency`);
+    }
+    assert.deepEqual(perCase['live-read-tool-use']?.evidence, { toolCalls: 1, projet: 'Orion', audited: 1 });
+    assert.deepEqual(report.live, {
+      provider: 'openai', model: 'gpt-5.1', maxUsd: 0.25, budgetReached: false,
+      totals: { requests: 6, inputTokens: 6000, outputTokens: 300, costUsdMicros: 10_500, unknownUsageCount: 0, unknownCostCount: 0, costUsd: 0.0105 },
+    });
+
+    const chats = fake.seen.filter(request => request.url === '/chat/completions');
+    assert.equal(chats.length, 6);
+    assert(chats.every(request => request.authorization === `Bearer ${SECRET}`), 'the key from the environment reached the provider');
+    const toolRound = chats.find(request => request.body.messages?.some(message => message.role === 'tool'));
+    assert.match(text(toolRound?.body.messages?.find(message => message.role === 'tool')?.content), /CODE-42-EVAL/, 'the tool result went back to the model');
+    const recall = chats.find(request => text(request.body.messages?.[1]?.content).includes('Quel est le code de mon casier'));
+    assert.match(text(recall?.body.messages?.[1]?.content), /7319/, 'the second turn carries the first one as history');
+
+    const saved = JSON.parse(readFileSync(join(out, 'bilan', 'scorecard.json'), 'utf8')) as LiveReport;
+    assert.deepEqual(saved.live, report.live);
+    const markdown = readFileSync(join(out, 'bilan', 'scorecard.md'), 'utf8');
+    assert.match(markdown, /4\/4 réussis \(100 %\)/);
+    assert.match(markdown, /## Fournisseur réel/);
+    assert.match(markdown, /- Total : 6 requête\(s\), 6000 jetons en entrée, 300 en sortie, 0\.010500 \$/);
+    assert.match(markdown, /\| live-read-tool-use \| gpt-5\.1 \| [\d.]+ ms \| 2 \| 2000 \| 100 \| 0\.003500 \|/);
+    for (const output of [result.stdout, result.stderr, JSON.stringify(saved), markdown]) assert(!output.includes(SECRET), 'the key never reaches an output');
+    assert.deepEqual(result.leftovers, []);
+  } finally {
+    await fake.close();
+  }
+});
+
+test('--live --max-usd stops launching cases once the known cost reaches the ceiling, and the run fails', async () => {
+  const fake = await fakeModel([]);
+  try {
+    const result = await runLive({ OPENAI_API_KEY: SECRET, MINO_OPENAI_BASE_URL: fake.baseUrl }, '--provider', 'openai', '--model', 'gpt-5.1', '--max-usd', '0.003');
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stdout, /PASS {2}live-structured-reply/);
+    assert.match(result.stdout, /PASS {2}live-instruction-following/);
+    assert.match(result.stdout, /FAIL {2}live-context-recall[\s\S]*Budget atteint : 0\.003500 \$ dépensés pour --max-usd 0\.003/);
+    assert.match(result.stdout, /Budget --max-usd atteint/);
+    assert.equal(fake.seen.length, 2, 'the cases past the ceiling sent nothing');
+    assert(!result.stdout.includes(SECRET) && !result.stderr.includes(SECRET));
+    assert.deepEqual(result.leftovers, []);
+  } finally {
+    await fake.close();
+  }
+});
+
+test('--live --provider local runs on a loopback OpenAI-compatible server without a key, at zero cost', async () => {
+  const fake = await fakeModel(['fake-local:1b']);
+  try {
+    const result = await runLive({ MINO_LOCAL_BASE_URL: fake.baseUrl }, '--provider', 'local', '--json');
+    assert.equal(result.status, 0, result.stderr || result.stdout.slice(-3000));
+    const report = JSON.parse(result.stdout) as LiveReport;
+    assert.deepEqual(report.results.map(r => [r.id, r.status]), LIVE_IDS.map(id => [id, 'pass']), report.results.map(r => `${r.id}: ${r.error ?? ''}`).join('\n'));
+    for (const r of report.results) assert.deepEqual([r.provider, r.model, r.costUsdMicros, r.unknownCostCount], ['local', 'fake-local:1b', 0, 0], r.id);
+    assert.deepEqual([report.live.provider, report.live.totals.requests, report.live.totals.inputTokens, report.live.totals.costUsdMicros, report.live.totals.costUsd], ['local', 6, 6000, 0, 0]);
+    const chats = fake.seen.filter(request => request.url === '/chat/completions');
+    assert.equal(chats.length, 6);
+    assert(fake.seen.every(request => request.authorization === undefined), 'no key, no authorization header');
+    assert(chats.every(request => request.body.model === 'fake-local:1b'));
+    assert.deepEqual(result.leftovers, []);
+  } finally {
+    await fake.close();
+  }
 });
