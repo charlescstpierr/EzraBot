@@ -36,7 +36,7 @@ MINO_LOCAL_BASE_URL=http://127.0.0.1:11434/v1 node scripts/run-evals.mjs --live 
 | `--live` | lance les cas réels de `evals/cases/live.mjs` au lieu de la suite déterministe |
 | `--provider <nom>` | obligatoire : `openai`, `anthropic`, `gemini` ou `local` |
 | `--model <id>` | modèle à utiliser ; sans valeur, le modèle par défaut du fournisseur (`MINO_LOCAL_MODEL` ou le premier modèle annoncé pour `local`) |
-| `--max-usd <dollars>` | plafond de coût connu, `0.25` par défaut. Avant chaque cas, le script compare le coût déjà dépensé au plafond. Une fois le plafond atteint, les cas restants échouent sans appel |
+| `--max-usd <dollars>` | plafond strict de coût en dollars, `0.25` par défaut. Avant chaque requête (y compris après un appel d'outil), le script vérifie que le coût déjà dépensé plus la borne maximale de la requête suivante restent sous le plafond, et refuse aussi tout départ si le tarif ou un coût précédent est inconnu |
 
 La clé vient seulement de l'environnement, lue comme le serveur la lit (`takeApiProviderConfig`) : `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, avec leur `MINO_*_BASE_URL` facultative, ou `MINO_LOCAL_BASE_URL` (et `MINO_LOCAL_API_KEY`, `MINO_LOCAL_MODEL`) pour un serveur local. Sans la variable du fournisseur choisi, le script quitte avec le code `2`, nomme la variable et n'envoie rien. La clé n'apparaît jamais dans la sortie ni dans le bilan.
 
@@ -47,7 +47,8 @@ Chaque cas passe par le vrai chemin d'EzraBot : `openStore`, `createApiEngine`, 
 | `live-structured-reply` | une demande en français reçoit une réponse JSON valide, non vide, enregistrée dans SQLite |
 | `live-instruction-following` | les consignes du Bot imposent le marqueur `[EZRA-OK]` au début de la réponse |
 | `live-context-recall` | le second tour d'une conversation retrouve le code donné au premier |
-| `live-read-tool-use` | le modèle appelle un outil de lecture du bureau d'actions et rapporte le code `CODE-42-EVAL` qu'il rend ; la lecture laisse une ligne d'audit |
+| `live-document-draft` | une demande de rédaction produit un document Markdown structuré (`# Compte rendu` et puces) enregistré dans SQLite |
+| `live-read-tool-use` | le modèle appelle un outil de lecture du bureau d'actions pour le projet Orion et rapporte le code `CODE-42-EVAL` qu'il rend ; la lecture laisse une ligne d'audit |
 
 Chaque résultat ajoute `provider`, `model`, `requests`, `inputTokens`, `outputTokens`, `costUsdMicros`, `unknownUsageCount` et `unknownCostCount`, lus dans `usage_ledger`. Le bilan ajoute `live` : fournisseur, modèle demandé, plafond, `budgetReached` et les totaux (dont `costUsd`). Le bilan Markdown ajoute une section « Fournisseur réel ». Un coût inconnu (jetons non rapportés) n'est pas compté dans le plafond : il est signalé à part.
 

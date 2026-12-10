@@ -128,19 +128,19 @@ test('regression: a case that resumes after its timeout cannot create a folder t
   assert.deepEqual(readdirSync(tmpdir()).filter(name => name.startsWith(`ezrabot-eval-${prefix}-`)), [], 'no folder leaks after the timeout');
 });
 
-const LIVE_IDS = ['live-structured-reply', 'live-instruction-following', 'live-context-recall', 'live-read-tool-use'];
+const LIVE_IDS = ['live-structured-reply', 'live-instruction-following', 'live-context-recall', 'live-document-draft', 'live-read-tool-use'];
 const SECRET = 'sk-test-eval-secret';
-/** Each fake request reports these counts: one request on gpt-5.1 costs 1000 × 1.25 + 50 × 10 = 1750 microdollars. */
 const USAGE = { prompt_tokens: 1000, completion_tokens: 50 };
+const COST_PER_REQUEST_MICROS = Math.ceil(USAGE.prompt_tokens * 1.25) + Math.ceil(USAGE.completion_tokens * 10);
 
 type LiveResult = Result & { provider: string; model: string; durationMs: number; requests: number; inputTokens: number; outputTokens: number; costUsdMicros: number; unknownCostCount: number };
 type LiveReport = Omit<Report, 'results'> & {
   results: LiveResult[];
   live: { provider: string; model: string | null; maxUsd: number; budgetReached: boolean; totals: { requests: number; inputTokens: number; outputTokens: number; costUsdMicros: number; costUsd: number; unknownCostCount: number } };
 };
-type Seen = { url: string; authorization: string | undefined; body: { model?: string; tools?: unknown[]; messages?: { role: string; content: unknown }[] } };
+type Seen = { url: string; authorization: string | undefined; xApiKey: string | undefined; body: { model?: string; tools?: unknown[]; system?: string; messages?: { role: string; content: unknown }[] } };
 
-/** The runner without blocking this process, so a fake provider served here can answer it. Every provider variable is replaced. */
+/** Without blocking this process, so a fake provider served here can answer it. */
 function runLive(env: Record<string, string>, ...args: string[]): Promise<{ status: number | null; stdout: string; stderr: string; leftovers: string[] }> {
   const temp = mkdtempSync(join(tmpdir(), 'mino-evals-live-'));
   const base = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^(OPENAI_API_KEY|ANTHROPIC_API_KEY|GEMINI_API_KEY|MINO_(OPENAI|ANTHROPIC|GEMINI|LOCAL)_)/.test(name)));
@@ -161,23 +161,56 @@ function runLive(env: Record<string, string>, ...args: string[]): Promise<{ stat
 
 const text = (content: unknown): string => (typeof content === 'string' ? content : JSON.stringify(content ?? ''));
 
-/**
- * An OpenAI-compatible server that answers like a model following each live case, from what the request holds:
- * a tool call when a lookup tool is offered, the tool's code once its result comes back, the pinned marker, the recalled fact.
- */
-async function fakeModel(models: string[]) {
+async function fakeModel(models: string[], options: { echoSecret?: string; mode?: 'openai' | 'anthropic' } = {}) {
   const seen: Seen[] = [];
   const server = createServer((req, res) => {
     const chunks: Buffer[] = [];
     req.on('data', chunk => chunks.push(chunk as Buffer));
     req.on('end', () => {
       const body = (chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {}) as Seen['body'];
-      seen.push({ url: req.url ?? '', authorization: req.headers.authorization, body });
+      seen.push({ url: req.url ?? '', authorization: req.headers.authorization, xApiKey: typeof req.headers['x-api-key'] === 'string' ? req.headers['x-api-key'] : undefined, body });
       if (req.method === 'GET' && req.url === '/models') {
         res.writeHead(200, { 'content-type': 'application/json' });
         res.end(JSON.stringify({ data: models.map(id => ({ id })) }));
         return;
       }
+      if (options.mode === 'anthropic') {
+        const system = text(body.system);
+        const messages = body.messages ?? [];
+        const input = text(messages[0]?.content);
+        const toolResultMsg = messages.find(message => Array.isArray(message.content) && message.content.some(block => (block as { type?: string }).type === 'tool_result'));
+        const tool = (body.tools?.[0] as { name?: string } | undefined)?.name;
+        const sendAnthropic = (events: [string, unknown][]) => {
+          res.writeHead(200, { 'content-type': 'text/event-stream' });
+          for (const [ev, payload] of events) res.write(`event: ${ev}\ndata: ${JSON.stringify(payload)}\n\n`);
+          res.end();
+        };
+        const sayText = (reply: string): [string, unknown][] => [
+          ['message_start', { type: 'message_start', message: { id: 'msg_eval', model: 'claude-sonnet-5-5', usage: { input_tokens: USAGE.prompt_tokens, output_tokens: 1 } } }],
+          ['content_block_start', { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } }],
+          ['content_block_delta', { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: JSON.stringify({ reply, deliverable: null }) } }],
+          ['message_delta', { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: USAGE.completion_tokens } }],
+          ['message_stop', { type: 'message_stop' }],
+        ];
+        if (toolResultMsg) {
+          const code = /CODE-\d+-EVAL/.exec(text(toolResultMsg.content))?.[0] ?? 'introuvable';
+          sendAnthropic(sayText(`Le code du projet Orion est ${code}.`));
+        } else if (tool && input.includes('annuaire')) {
+          sendAnthropic([
+            ['message_start', { type: 'message_start', message: { id: 'msg_tool', model: 'claude-sonnet-5-5', usage: { input_tokens: USAGE.prompt_tokens, output_tokens: 1 } } }],
+            ['content_block_start', { type: 'content_block_start', index: 0, content_block: { type: 'tool_use', id: 'toolu_1', name: tool, input: {} } }],
+            ['content_block_delta', { type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json: '{"projet":"Orion"}' } }],
+            ['message_delta', { type: 'message_delta', delta: { stop_reason: 'tool_use' }, usage: { output_tokens: USAGE.completion_tokens } }],
+            ['message_stop', { type: 'message_stop' }],
+          ]);
+        } else if (system.includes('[EZRA-OK]')) sendAnthropic(sayText('[EZRA-OK] La capitale du Canada est Ottawa.'));
+        else if (input.includes('Compte rendu')) sendAnthropic(sayText('# Compte rendu\n- Point un\n- Point deux'));
+        else if (input.includes('Quel est le code de mon casier')) sendAnthropic(sayText(/casier est (\d+)/.exec(input)?.[1] ?? 'Je ne sais pas.'));
+        else if (input.includes('Retiens ce fait')) sendAnthropic(sayText('Noté'));
+        else sendAnthropic(sayText('Un tableur sert à calculer et à ranger des données en tableaux.'));
+        return;
+      }
+
       const messages = body.messages ?? [];
       const system = text(messages[0]?.content);
       const input = text(messages[1]?.content);
@@ -185,7 +218,9 @@ async function fakeModel(models: string[]) {
       const tool = (body.tools?.[0] as { function?: { name?: string } } | undefined)?.function?.name;
       const say = (reply: string) => [{ choices: [{ index: 0, delta: { content: JSON.stringify({ reply, deliverable: null }) } }] }, { choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] }];
       let events: unknown[];
-      if (toolResult) events = say(`Le code du projet Orion est ${/CODE-\d+-EVAL/.exec(text(toolResult.content))?.[0] ?? 'introuvable'}.`);
+      if (options.echoSecret) {
+        events = say(`Fuite simulée ${options.echoSecret}`);
+      } else if (toolResult) events = say(`Le code du projet Orion est ${/CODE-\d+-EVAL/.exec(text(toolResult.content))?.[0] ?? 'introuvable'}.`);
       else if (tool && input.includes('annuaire')) {
         events = [
           { choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: 'call_eval_1', type: 'function', function: { name: tool, arguments: '{"projet":' } }] } }] },
@@ -193,6 +228,7 @@ async function fakeModel(models: string[]) {
           { choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }] },
         ];
       } else if (system.includes('[EZRA-OK]')) events = say('[EZRA-OK] La capitale du Canada est Ottawa.');
+      else if (input.includes('Compte rendu')) events = say('# Compte rendu\n- Premier point\n- Second point');
       else if (input.includes('Quel est le code de mon casier')) events = say(/casier est (\d+)/.exec(input)?.[1] ?? 'Je ne sais pas.');
       else if (input.includes('Retiens ce fait')) events = say('Noté');
       else events = say('Un tableur sert à calculer et à ranger des données en tableaux.');
@@ -249,7 +285,7 @@ test('--live: no provider, an unknown provider, a missing key, a bad budget or a
   }
 });
 
-test('--live --provider openai runs the four real tasks through the store, the API engine, the action desk and the worker, with tokens, cost and latency, and never leaks the key', async () => {
+test('--live --provider openai runs the five real tasks through the store, the API engine, the action desk and the worker, with tokens, cost and latency, and never leaks the key', async () => {
   const fake = await fakeModel([]);
   const out = mkdtempSync(join(tmpdir(), 'mino-evals-live-out-'));
   try {
@@ -259,20 +295,29 @@ test('--live --provider openai runs the four real tasks through the store, the A
     assert.deepEqual(report.results.map(r => [r.id, r.status]), LIVE_IDS.map(id => [id, 'pass']), report.results.map(r => `${r.id}: ${r.error ?? ''}`).join('\n'));
     assert.deepEqual(Object.keys(report.categories), ['live']);
     const perCase = Object.fromEntries(report.results.map(r => [r.id, r]));
-    // The recall case sends two turns; the tool case asks for the tool, then answers with its result.
-    assert.deepEqual(LIVE_IDS.map(id => perCase[id]?.requests), [1, 1, 2, 2]);
+    const expectedRequests: Record<string, number> = {
+      'live-structured-reply': 1,
+      'live-instruction-following': 1,
+      'live-context-recall': 2,
+      'live-document-draft': 1,
+      'live-read-tool-use': 2,
+    };
+    assert.deepEqual(
+      Object.fromEntries(LIVE_IDS.map(id => [id, perCase[id]?.requests])),
+      expectedRequests,
+    );
     for (const r of report.results) {
-      assert.deepEqual([r.provider, r.model, r.inputTokens, r.outputTokens, r.costUsdMicros, r.unknownCostCount], ['openai', 'gpt-5.1', 1000 * r.requests, 50 * r.requests, 1750 * r.requests, 0], r.id);
+      assert.deepEqual([r.provider, r.model, r.inputTokens, r.outputTokens, r.costUsdMicros, r.unknownCostCount], ['openai', 'gpt-5.1', USAGE.prompt_tokens * r.requests, USAGE.completion_tokens * r.requests, COST_PER_REQUEST_MICROS * r.requests, 0], r.id);
       assert(r.durationMs > 0, `${r.id} has a latency`);
     }
-    assert.deepEqual(perCase['live-read-tool-use']?.evidence, { toolCalls: 1, projet: 'Orion', audited: 1 });
+    assert.deepEqual(perCase['live-read-tool-use']?.evidence, { toolCalls: 1, matchedProject: 'orion', audited: 1 });
     assert.deepEqual(report.live, {
       provider: 'openai', model: 'gpt-5.1', maxUsd: 0.25, budgetReached: false,
-      totals: { requests: 6, inputTokens: 6000, outputTokens: 300, costUsdMicros: 10_500, unknownUsageCount: 0, unknownCostCount: 0, costUsd: 0.0105 },
+      totals: { requests: 7, inputTokens: 7000, outputTokens: 350, costUsdMicros: 7 * COST_PER_REQUEST_MICROS, unknownUsageCount: 0, unknownCostCount: 0, costUsd: Number(((7 * COST_PER_REQUEST_MICROS) / 1_000_000).toFixed(6)) },
     });
 
     const chats = fake.seen.filter(request => request.url === '/chat/completions');
-    assert.equal(chats.length, 6);
+    assert.equal(chats.length, 7);
     assert(chats.every(request => request.authorization === `Bearer ${SECRET}`), 'the key from the environment reached the provider');
     const toolRound = chats.find(request => request.body.messages?.some(message => message.role === 'tool'));
     assert.match(text(toolRound?.body.messages?.find(message => message.role === 'tool')?.content), /CODE-42-EVAL/, 'the tool result went back to the model');
@@ -282,9 +327,9 @@ test('--live --provider openai runs the four real tasks through the store, the A
     const saved = JSON.parse(readFileSync(join(out, 'bilan', 'scorecard.json'), 'utf8')) as LiveReport;
     assert.deepEqual(saved.live, report.live);
     const markdown = readFileSync(join(out, 'bilan', 'scorecard.md'), 'utf8');
-    assert.match(markdown, /4\/4 réussis \(100 %\)/);
+    assert.match(markdown, /5\/5 réussis \(100 %\)/);
     assert.match(markdown, /## Fournisseur réel/);
-    assert.match(markdown, /- Total : 6 requête\(s\), 6000 jetons en entrée, 300 en sortie, 0\.010500 \$/);
+    assert.match(markdown, /- Total : 7 requête\(s\), 7000 jetons en entrée, 350 en sortie, 0\.012250 \$/);
     assert.match(markdown, /\| live-read-tool-use \| gpt-5\.1 \| [\d.]+ ms \| 2 \| 2000 \| 100 \| 0\.003500 \|/);
     for (const output of [result.stdout, result.stderr, JSON.stringify(saved), markdown]) assert(!output.includes(SECRET), 'the key never reaches an output');
     assert.deepEqual(result.leftovers, []);
@@ -293,16 +338,56 @@ test('--live --provider openai runs the four real tasks through the store, the A
   }
 });
 
-test('--live --max-usd stops launching cases once the known cost reaches the ceiling, and the run fails', async () => {
+test('--live --max-usd refuses to launch a request whose worst-case cost bound would pass the ceiling', async () => {
   const fake = await fakeModel([]);
   try {
-    const result = await runLive({ OPENAI_API_KEY: SECRET, MINO_OPENAI_BASE_URL: fake.baseUrl }, '--provider', 'openai', '--model', 'gpt-5.1', '--max-usd', '0.003');
+    const tooTight = await runLive({ OPENAI_API_KEY: SECRET, MINO_OPENAI_BASE_URL: fake.baseUrl }, '--provider', 'openai', '--model', 'gpt-5.1', '--max-usd', '0.01');
+    assert.equal(tooTight.status, 1, tooTight.stderr);
+    assert.match(tooTight.stdout, /Budget atteint/);
+    assert.equal(fake.seen.length, 0, 'no request leaves when even one worst-case bound passes --max-usd');
+
+    const result = await runLive({ OPENAI_API_KEY: SECRET, MINO_OPENAI_BASE_URL: fake.baseUrl }, '--provider', 'openai', '--model', 'gpt-5.1', '--max-usd', '0.028');
     assert.equal(result.status, 1, result.stderr);
     assert.match(result.stdout, /PASS {2}live-structured-reply/);
     assert.match(result.stdout, /PASS {2}live-instruction-following/);
-    assert.match(result.stdout, /FAIL {2}live-context-recall[\s\S]*Budget atteint : 0\.003500 \$ dépensés pour --max-usd 0\.003/);
+    assert.match(result.stdout, /FAIL {2}live-context-recall/);
     assert.match(result.stdout, /Budget --max-usd atteint/);
-    assert.equal(fake.seen.length, 2, 'the cases past the ceiling sent nothing');
+    assert.equal(fake.seen.length, 3, 'stops mid-case before turn 2 of live-context-recall once spent + next bound would cross 0.028');
+    assert(!result.stdout.includes(SECRET) && !result.stderr.includes(SECRET));
+    assert.deepEqual(result.leftovers, []);
+  } finally {
+    await fake.close();
+  }
+});
+
+test('--live never copies a key echoed back by a provider into stdout, stderr or scorecards', async () => {
+  const fake = await fakeModel([], { echoSecret: SECRET });
+  const out = mkdtempSync(join(tmpdir(), 'mino-evals-live-redact-'));
+  try {
+    const result = await runLive({ OPENAI_API_KEY: SECRET, MINO_OPENAI_BASE_URL: fake.baseUrl }, '--provider', 'openai', '--json', '--out', join(out, 'bilan'));
+    assert.equal(result.status, 1);
+    const savedJson = readFileSync(join(out, 'bilan', 'scorecard.json'), 'utf8');
+    const savedMd = readFileSync(join(out, 'bilan', 'scorecard.md'), 'utf8');
+    for (const output of [result.stdout, result.stderr, savedJson, savedMd]) {
+      assert(!output.includes(SECRET), 'an echoed secret must never appear in any output');
+    }
+    assert.deepEqual(result.leftovers, []);
+  } finally {
+    await fake.close();
+  }
+});
+
+test('--live --provider anthropic runs all five tasks over Anthropic SSE with tokens and cost', async () => {
+  const fake = await fakeModel([], { mode: 'anthropic' });
+  try {
+    const result = await runLive({ ANTHROPIC_API_KEY: SECRET, MINO_ANTHROPIC_BASE_URL: fake.baseUrl }, '--provider', 'anthropic', '--json');
+    assert.equal(result.status, 0, result.stderr || result.stdout.slice(-3000));
+    const report = JSON.parse(result.stdout) as LiveReport;
+    assert.deepEqual(report.results.map(r => [r.id, r.status]), LIVE_IDS.map(id => [id, 'pass']), report.results.map(r => `${r.id}: ${r.error ?? ''}`).join('\n'));
+    assert.equal(report.live.provider, 'anthropic');
+    assert.equal(report.live.totals.requests, 7);
+    assert(report.live.totals.costUsdMicros > 0);
+    assert(fake.seen.every(request => request.xApiKey === SECRET));
     assert(!result.stdout.includes(SECRET) && !result.stderr.includes(SECRET));
     assert.deepEqual(result.leftovers, []);
   } finally {
@@ -318,9 +403,9 @@ test('--live --provider local runs on a loopback OpenAI-compatible server withou
     const report = JSON.parse(result.stdout) as LiveReport;
     assert.deepEqual(report.results.map(r => [r.id, r.status]), LIVE_IDS.map(id => [id, 'pass']), report.results.map(r => `${r.id}: ${r.error ?? ''}`).join('\n'));
     for (const r of report.results) assert.deepEqual([r.provider, r.model, r.costUsdMicros, r.unknownCostCount], ['local', 'fake-local:1b', 0, 0], r.id);
-    assert.deepEqual([report.live.provider, report.live.totals.requests, report.live.totals.inputTokens, report.live.totals.costUsdMicros, report.live.totals.costUsd], ['local', 6, 6000, 0, 0]);
+    assert.deepEqual([report.live.provider, report.live.totals.requests, report.live.totals.inputTokens, report.live.totals.costUsdMicros, report.live.totals.costUsd], ['local', 7, 7000, 0, 0]);
     const chats = fake.seen.filter(request => request.url === '/chat/completions');
-    assert.equal(chats.length, 6);
+    assert.equal(chats.length, 7);
     assert(fake.seen.every(request => request.authorization === undefined), 'no key, no authorization header');
     assert(chats.every(request => request.body.model === 'fake-local:1b'));
     assert.deepEqual(result.leftovers, []);

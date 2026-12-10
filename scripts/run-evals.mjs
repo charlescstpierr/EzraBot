@@ -1,7 +1,6 @@
 #!/usr/bin/env node
 // Runs the EzraBot evaluation suite against the compiled server (`npm run build` first).
 // Usage: node scripts/run-evals.mjs [--json] [--category <name>] [--out <file.json|file.md|folder>]
-// Opt-in, real provider: node scripts/run-evals.mjs --live --provider <openai|anthropic|gemini|local> [--model <id>] [--max-usd <dollars>] [--json] [--out <…>]
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -57,10 +56,9 @@ const { allPassed, formatTable, runEvals, toMarkdown } = await import('../evals/
 let runLive = null;
 let cases = [];
 if (live) {
-  const { DEFAULT_MAX_USD, MODEL_ID, formatLiveTable, liveProviderConfig, runLiveEvals, toLiveMarkdown } = await import('../evals/live.mjs');
+  const { DEFAULT_MAX_USD, MODEL_ID, formatLiveTable, takeLiveProviderConfig, runLiveEvals, toLiveMarkdown } = await import('../evals/live.mjs');
   if (live.model !== null && !MODEL_ID.test(live.model)) fail(`Identifiant de modèle invalide : « ${live.model} ». Exemple : --model gpt-5-mini.`);
-  // Every provider variable leaves the environment here: no key reaches a report, a log or a child process.
-  const { config, error } = liveProviderConfig(process.env, live.provider);
+  const { config, error } = takeLiveProviderConfig(process.env, live.provider);
   if (error) fail(error);
   const options = { provider: live.provider, config, model: live.model, maxUsd: live.maxUsd ?? DEFAULT_MAX_USD };
   runLive = { run: () => runLiveEvals(options), table: formatLiveTable, markdown: toLiveMarkdown };
