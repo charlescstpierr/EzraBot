@@ -5,7 +5,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { Mic, Plus, Square, X } from "lucide-react";
+import { Mic, Plus, Square, Volume2, X } from "lucide-react";
 import {
   ATTACHMENT_LIMITS,
   CommandSchema,
@@ -39,7 +39,7 @@ import {
   storageWrite,
 } from "./pending";
 import type { FrozenSend, SendAttempt, SendBook } from "./send-book";
-import { PROVIDER, useDictation } from "./voice";
+import { PROVIDER, useDictation, useSpeechPlayback } from "./voice";
 import { useDismiss } from "./dismiss";
 import { ThreadBar } from "./threads";
 import { SkillDraftModal } from "./skill-draft-modal";
@@ -435,6 +435,8 @@ function Thread({
     },
     fail: setError,
   });
+  // Lives in this thread: leaving the thread or the Bot unmounts it and stops the voice.
+  const speech = useSpeechPlayback({ fail: setError });
   useEffect(() => {
     const update = () => refreshForeign((n) => n + 1);
     window.addEventListener("storage", update);
@@ -879,6 +881,31 @@ function Thread({
                       minute: "2-digit",
                     })}
                   </time>
+                  {m.role === "assistant" && m.text.trim() && (
+                    <button
+                      type="button"
+                      className="ez-chat-speak"
+                      data-tts-message={m.id}
+                      aria-pressed={speech.speakingId === m.id}
+                      aria-label={
+                        speech.speakingId === m.id
+                          ? "Arrêter la lecture"
+                          : "Écouter la réponse"
+                      }
+                      title={
+                        speech.speakingId === m.id
+                          ? "Arrêter la lecture"
+                          : "Écouter la réponse avec la voix du navigateur"
+                      }
+                      onClick={() => speech.speak(m.id, m.text)}
+                    >
+                      {speech.speakingId === m.id ? (
+                        <Square size={12} aria-hidden="true" />
+                      ) : (
+                        <Volume2 size={14} aria-hidden="true" />
+                      )}
+                    </button>
+                  )}
                 </div>
                 <Markdown text={m.text} />
                 {m.trigger?.kind === "routine" && (
@@ -1107,6 +1134,9 @@ function Thread({
           aria-live="polite"
         >
           {dictation.announce && <p>{dictation.announce}</p>}
+          {speech.announce && (
+            <p className="ez-chat-spoken">{speech.announce}</p>
+          )}
           {dictation.interim && (
             <p className="ez-chat-interim">
               <span>Transcription provisoire :</span> {dictation.interim}
@@ -1244,9 +1274,12 @@ function Thread({
                 ? `Arrêter la dictée : le micro se coupe, rien d’autre ne s’arrête. ${PROVIDER}.`
                 : `Dicter : le texte arrive dans le message, à relire avant l’envoi. ${PROVIDER}.`
             }
-            onClick={() =>
-              dictation.listening ? dictation.stop() : dictation.start()
-            }
+            onClick={() => {
+              if (dictation.listening) return dictation.stop();
+              // The microphone would hear the reply being read.
+              speech.stop();
+              dictation.start();
+            }}
           >
             {dictation.listening ? (
               <Square size={14} aria-hidden="true" />
