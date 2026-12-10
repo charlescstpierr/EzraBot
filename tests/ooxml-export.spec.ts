@@ -592,10 +592,15 @@ async function command(request: APIRequestContext, data: object) {
 const createdBots: string[] = [];
 
 test.afterEach(async ({ request }) => {
+  const bots = (await pcView(request)).bots;
   for (const botId of createdBots.splice(0)) {
-    await request.post(`${TOOLS}/api/commands`, {
-      headers: HEADERS_API,
-      data: { requestId: crypto.randomUUID(), type: "bot.delete", botId },
+    const bot = bots.find((entry) => entry.id === botId);
+    if (!bot) continue;
+    await command(request, {
+      type: "bot.delete",
+      botId: bot.id,
+      confirmName: bot.name,
+      expected: bot.deletion,
     });
   }
 });
