@@ -13,6 +13,7 @@ import {
   type MobileSnapshot,
   type PairGrant,
 } from "./generated/mobile-protocol";
+import type { ProfilePhoto } from "./profile";
 
 export type Connection =
   | { kind: "unpaired" }
@@ -75,6 +76,12 @@ export type Transport = (
   body?: string,
   signal?: AbortSignal,
 ) => Promise<unknown>;
+/** Loads the profile photo as a `data:` URL, or `null` when the PC has none. */
+export type PhotoLoader = (
+  session: Session,
+  photo: ProfilePhoto,
+  signal: AbortSignal,
+) => Promise<string | null>;
 export class RemoteError extends Error {
   constructor(
     public status: number,
@@ -174,11 +181,43 @@ export class Controller {
   private listeners = new Set<() => void>();
   private writer: Promise<unknown> = Promise.resolve();
   private refreshFlight: RefreshFlight | null = null;
+  /** Memory only: the bytes never reach the local cache. */
+  private photo: { sha256: string; url: string | null; abort: AbortController } | null = null;
   constructor(
     private storage: Storage,
     private transport: Transport,
     private allowDevWeb = false,
+    private loadPhoto?: PhotoLoader,
   ) {}
+  /** The profile photo of the current snapshot, once loaded. */
+  get profilePhoto(): string | null {
+    return this.photo?.url ?? null;
+  }
+  private dropPhoto() {
+    this.photo?.abort.abort();
+    this.photo = null;
+  }
+  private syncPhoto() {
+    const wanted = this.local.snapshot?.profile?.photo ?? null;
+    if (this.photo && this.photo.sha256 === wanted?.sha256) return;
+    this.dropPhoto();
+    if (!wanted || !this.secret || !this.loadPhoto) return;
+    const entry = { sha256: wanted.sha256, url: null as string | null, abort: new AbortController() };
+    this.photo = entry;
+    this.loadPhoto(this.secret.session, wanted, entry.abort.signal).then(
+      (url) => {
+        if (this.photo !== entry) return;
+        if (url === null) this.photo = null;
+        else {
+          entry.url = url;
+          this.emit();
+        }
+      },
+      () => {
+        if (this.photo === entry) this.photo = null;
+      },
+    );
+  }
   subscribe = (fn: () => void) => {
     this.listeners.add(fn);
     return () => {
@@ -203,6 +242,7 @@ export class Controller {
   private async reset(message: string) {
     const old = this.secret;
     this.refreshFlight?.controller.abort();
+    this.dropPhoto();
     this.secret = null;
     this.newMessageIds = new Set();
     this.local = blank();
@@ -330,7 +370,10 @@ export class Controller {
   private async apply(snapshot: MobileSnapshot) {
     if (snapshot.spaceId !== this.secret?.session.spaceId)
       throw new RemoteError(409, "space_mismatch", "Base différente");
-    if (this.local.snapshot && snapshot.rev <= this.local.snapshot.rev) return;
+    if (this.local.snapshot && snapshot.rev <= this.local.snapshot.rev) {
+      this.syncPhoto();
+      return;
+    }
     this.newMessageIds = new Set(
       this.local.snapshot
         ? snapshot.messages
@@ -355,6 +398,7 @@ export class Controller {
         ? this.local.selected
         : (snapshot.bots[0]?.id ?? ""),
     };
+    this.syncPhoto();
     await this.save();
     this.emit();
   }

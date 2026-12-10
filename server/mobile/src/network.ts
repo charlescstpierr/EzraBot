@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { MobileReplySchema } from './generated/mobile-protocol';
-import { RemoteError, safeBase, type Transport } from './controller';
+import { RemoteError, safeBase, type Session, type Transport } from './controller';
+import { photoDataUrl, type ProfilePhoto } from './profile';
 const ErrorSchema = z.object({
   code: z.string().optional(),
   message: z.string().optional(),
@@ -47,3 +48,28 @@ export const createTransport = (allowDevWeb: boolean, fetcher: typeof fetch = fe
     signal?.removeEventListener("abort", abort);
   }
 };
+
+/**
+ * The profile photo as a `data:` URL, kept in memory only. `null` when the PC has none or refuses it: a missing photo
+ * never stops the chat.
+ */
+export async function fetchProfilePhoto(
+  session: Session,
+  photo: ProfilePhoto,
+  options: { allowDevWeb?: boolean; fetcher?: typeof fetch; signal?: AbortSignal } = {},
+): Promise<string | null> {
+  const path = `/m/profile/photo?v=${encodeURIComponent(photo.sha256)}`;
+  const response = await (options.fetcher ?? fetch)(
+    'kind' in session ? path : `${safeBase(session.url, options.allowDevWeb)}${path}`,
+    {
+      redirect: 'error',
+      method: 'GET',
+      signal: options.signal,
+      ...('kind' in session
+        ? { credentials: 'include', headers: { 'X-Mino-Web': '1' } }
+        : { headers: { Authorization: `Bearer ${session.token}`, 'X-Mino-Space': session.spaceId } }),
+    },
+  );
+  if (!response.ok) return null;
+  return photoDataUrl(photo.mediaType, await response.arrayBuffer());
+}
