@@ -21,7 +21,7 @@ MINO_CHAT_ENGINE=local MINO_LOCAL_BASE_URL=http://127.0.0.1:11434/v1 npm start
 
 - `MINO_CHAT_ENGINE` choisit le moteur par défaut : `codex` (par défaut), `claude`, `openai`, `anthropic`, `gemini` ou `local`. Un moteur API par défaut exige sa clé (ou `MINO_LOCAL_BASE_URL` pour `local`), sinon le serveur refuse de démarrer.
 - Un moteur API du cloud existe seulement quand sa clé est donnée. Le moteur `local` existe quand `MINO_LOCAL_BASE_URL` est donnée.
-- Codex existe toujours : les documents passent par lui.
+- Codex existe toujours. Il rédige les documents d’un personnage sans moteur épinglé.
 - Claude Code existe quand il est le moteur par défaut ou quand `MINO_CLAUDE_BIN` le nomme.
 - `MINO_OPENAI_BASE_URL`, `MINO_ANTHROPIC_BASE_URL` et `MINO_GEMINI_BASE_URL` remplacent l’adresse du fournisseur, par exemple pour un proxy ou un test local. L’adresse doit être https, ou http sur la boucle locale (`127.0.0.1`, `localhost`, `[::1]`). Elle ne contient ni identifiant, ni `?`, ni `#`, même vides. Les `/` de fin sont retirés. Une adresse refusée, ou une adresse sans sa clé, arrête le démarrage.
 
@@ -76,7 +76,9 @@ Un appel part seulement vers son moteur figé :
 
 - Si ce moteur n’est pas configuré, l’appel échoue au moment de la réservation, avec la raison. Rien n’est réservé, rien ne part.
 - Si le fournisseur refuse ou échoue (clé refusée, modèle absent, plafond, panne, délai), l’appel échoue avec la raison. Aucun autre moteur n’est essayé.
-- Un document passe seulement par Codex. Un personnage épinglé ailleurs reçoit un refus clair pour un document.
+- Un document suit la même règle qu’un message : il part vers le moteur figé de son personnage. Un personnage épinglé sur un moteur absent reçoit un refus clair, et Codex ne rédige pas à sa place.
+
+Les documents passent un à la fois, sans outil de service. Chaque moteur du serveur a sa propre instance pour les documents : un document ne prend jamais une place du chat. Un document réserve sa place dans le budget de son moteur, comme un message : `openai.document` dans `openai`, `anthropic.document` dans `anthropic`, `gemini.document` dans `gemini`, `local.document` dans `local`. Codex et Claude Code gardent `codex.document`, dans le budget `codex`. Une requête API d’un document est inscrite au registre d’usage, comme celle d’un message.
 
 ## Requêtes et outils
 

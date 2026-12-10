@@ -296,7 +296,7 @@ test('a local model with `:` or `/` in its id is configured over HTTP, streams a
     const diagnostics = DiagnosticsSchema.parse(JSON.parse(await (await fetch(`http://127.0.0.1:${port}/api/diagnostics`)).text()));
     assert.deepEqual(diagnostics.usageToday.providers, [{ provider: 'local', requests: 2, inputTokens: 100, outputTokens: 20, unknownUsageCount: 0, knownCostUsdMicros: 0, unknownCostCount: 0 }]);
     const local = diagnostics.budgets.find(budget => budget.budget === 'local');
-    assert.deepEqual([local?.capabilities, local?.calls, local?.knownMicros, local?.unpricedCalls], [['local.chat'], 2, 0, 0]);
+    assert.deepEqual([local?.capabilities, local?.calls, local?.knownMicros, local?.unpricedCalls], [['local.chat', 'local.document'], 2, 0, 0]);
     assert.equal(diagnostics.budgets.find(budget => budget.budget === 'openai')?.calls, 0, 'OpenAI quota untouched');
     assert.deepEqual(diagnostics.providers.find(provider => provider.engine === 'local'), { engine: 'local', configured: true, isDefault: false, state: 'ready', models: MODELS });
   } finally {
