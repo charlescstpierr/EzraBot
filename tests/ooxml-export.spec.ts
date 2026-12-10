@@ -589,6 +589,17 @@ async function command(request: APIRequestContext, data: object) {
   return response.json();
 }
 
+const createdBots: string[] = [];
+
+test.afterEach(async ({ request }) => {
+  for (const botId of createdBots.splice(0)) {
+    await request.post(`${TOOLS}/api/commands`, {
+      headers: HEADERS_API,
+      data: { requestId: crypto.randomUUID(), type: "bot.delete", botId },
+    });
+  }
+});
+
 async function botWithDocument(
   request: APIRequestContext,
   name: string,
@@ -603,6 +614,7 @@ async function botWithDocument(
     color: shape?.color,
   });
   const botId: string = created.result.botId;
+  createdBots.push(botId);
   await command(request, {
     type: "message.send",
     botId,
