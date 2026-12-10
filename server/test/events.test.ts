@@ -92,11 +92,11 @@ function admitted(store: Store, input: EventInput = {}): string {
 
 type Reply = { status: number; body: string };
 /** The real listener on a free loopback port. `send` writes exact bytes and may repeat a header. */
-async function listen(store: Store, secrets: readonly string[] = [SECRET]) {
+async function listen(store: Store, secrets: readonly string[] = [SECRET], now: () => number = Date.now) {
   let wakes = 0;
   const server: Server = createEventIngress({
     config: { transport: TRANSPORT, secrets: secrets.map(value => Buffer.from(value)), port: 0, bind: '127.0.0.1' },
-    ownerId: store.tools.ownerId, receive: delivery => store.receiveEvent(delivery), wake: () => { wakes += 1; },
+    ownerId: store.tools.ownerId, receive: delivery => store.receiveEvent(delivery), wake: () => { wakes += 1; }, now,
   });
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
   const port = (server.address() as AddressInfo).port;
@@ -109,7 +109,7 @@ async function listen(store: Store, secrets: readonly string[] = [SECRET]) {
     req.on('error', reject);
     req.end(body);
   });
-  const post = (input: EventInput = {}, secret = SECRET, timestamp?: number) => {
+  const post = (input: EventInput = {}, secret = SECRET, timestamp = Math.floor(now() / 1000)) => {
     const { id, body } = eventBody(store.tools.ownerId, input);
     return send(signHeaders(secret, id, body, timestamp), body);
   };
@@ -172,11 +172,13 @@ test('only a delivery signed over its exact bytes, by the current or previous se
   const s = space();
   account(s.store);
   subscribe(s.store);
-  const ingress = await listen(s.store, [SECRET, PREVIOUS]);
+  const SECOND = 1_800_000_000;
+  let clock = SECOND * 1000;
+  const ingress = await listen(s.store, [SECRET, PREVIOUS], () => clock);
   const owner = s.store.tools.ownerId;
   const signedWith = (input: EventInput, change: (headers: Record<string, string>, body: Buffer) => [Record<string, string | string[]>, Buffer]) => {
     const { id, body } = eventBody(owner, input);
-    const [headers, bytes] = change(signHeaders(SECRET, id, body), body);
+    const [headers, bytes] = change(signHeaders(SECRET, id, body, SECOND), body);
     return ingress.send(headers, bytes);
   };
   try {
@@ -187,7 +189,6 @@ test('only a delivery signed over its exact bytes, by the current or previous se
       copy[copy.indexOf('Ticket')] = 't'.charCodeAt(0);
       return [headers, copy];
     };
-    const now = Math.floor(Date.now() / 1000);
     const cases: [string, () => Promise<Reply>, number][] = [
       ['one flipped body byte', () => signedWith({}, flipped), 401],
       ['an unknown secret', () => ingress.post({}, 'whsec_inconnu_0000000000'), 401],
@@ -196,15 +197,15 @@ test('only a delivery signed over its exact bytes, by the current or previous se
       ['no signature header', () => signedWith({}, (h, b) => { const { 'webhook-signature': _gone, ...rest } = h; return [rest, b]; }), 400],
       ['two webhook-id headers', () => signedWith({}, (h, b) => [{ ...h, 'webhook-id': [h['webhook-id'] ?? '', 'msg_autre'] }, b]), 400],
       ['version V2', () => signedWith({}, (h, b) => [{ ...h, 'x-composio-webhook-version': 'V2' }, b]), 400],
-      ['301 s in the past', () => ingress.post({}, SECRET, now - 301), 400],
-      ['301 s in the future', () => ingress.post({}, SECRET, now + 301), 400],
+      ['301 s in the past', () => ingress.post({}, SECRET, SECOND - 301), 400],
+      ['301 s in the future', () => ingress.post({}, SECRET, SECOND + 301), 400],
       ['a timestamp that is not decimal seconds', () => {
         const { id, body } = eventBody(owner);
-        return ingress.send({ ...signHeaders(SECRET, id, body), 'webhook-timestamp': '1.7e9' }, body);
+        return ingress.send({ ...signHeaders(SECRET, id, body, SECOND), 'webhook-timestamp': '1.7e9' }, body);
       }, 400],
       ['a header id that differs from the body id', () => {
         const { body } = eventBody(owner, { id: 'msg_corps' });
-        return ingress.send(signHeaders(SECRET, 'msg_entete', body), body);
+        return ingress.send(signHeaders(SECRET, 'msg_entete', body, SECOND), body);
       }, 400],
       ['an event id outside the key alphabet', () => ingress.post({ id: 'msg/1' }), 400],
       ['another provider user', () => ingress.post({ userId: 'user-autre' }), 400],
@@ -220,6 +221,16 @@ test('only a delivery signed over its exact bytes, by the current or previous se
     assert.equal(eventWorks(s.store).length, 1);
     assert.equal((await ingress.post({}, PREVIOUS)).status, 200, 'the previous secret still authenticates');
     assert.equal(eventWorks(s.store).length, 2);
+    const window: [string, number, number, number][] = [
+      ['300 s in the past', SECOND * 1000, SECOND - 300, 200],
+      ['300 s in the future', SECOND * 1000, SECOND + 300, 200],
+      ['300.001 s in the future', SECOND * 1000 + 999, SECOND + 301, 400],
+      ['299.999 s in the future', SECOND * 1000 + 1001, SECOND + 301, 200],
+    ];
+    for (const [what, ms, timestamp, status] of window) {
+      clock = ms;
+      assert.equal((await ingress.post({}, SECRET, timestamp)).status, status, what);
+    }
   } finally {
     await ingress.close();
     s.store.close();
