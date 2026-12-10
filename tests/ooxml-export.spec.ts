@@ -11,16 +11,13 @@ import {
   crc32,
   MAX_LINES_PER_SLIDE,
   MAX_SLIDES,
+  OoxmlExportError,
   parseMarkdownSlides,
   sanitizeSheetName,
   stripInline,
   xmlText,
 } from "../src/documents/ooxml";
 
-/**
- * Python's zipfile checks every CRC, expat parses every XML part, and each relationship
- * must point at a part with a declared content type. Prints what Excel or PowerPoint would read.
- */
 const INSPECT = String.raw`
 import json, sys, zipfile, posixpath, xml.etree.ElementTree as ET
 NS = {
@@ -89,7 +86,6 @@ type Inspection = {
   slides?: Array<{ title: string; body: string[] }>;
 };
 
-/** Reads the archive by hand: every local header, CRC, size and the central directory must agree. */
 function checkZipStructure(bytes: Uint8Array) {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const end = bytes.length - 22;
@@ -135,6 +131,27 @@ function inspect(path: string): Inspection {
 const save = (path: string, bytes: Uint8Array) => {
   writeFileSync(path, bytes);
   return path;
+};
+
+const readPart = (path: string, name: string) =>
+  execFileSync(
+    "python3",
+    [
+      "-I",
+      "-c",
+      "import sys,zipfile;sys.stdout.write(zipfile.ZipFile(sys.argv[1]).read(sys.argv[2]).decode())",
+      path,
+      name,
+    ],
+    { encoding: "utf8" },
+  );
+
+const fr = (text: string) => text.replace(/(\d) (?=\d{3})/g, "$1\u202f");
+
+const elapsed = (run: () => unknown) => {
+  const start = performance.now();
+  run();
+  return performance.now() - start;
 };
 
 const WIDE = 30;
@@ -194,7 +211,7 @@ test("le texte XML échappe les cinq caractères et retire les contrôles interd
     "AAA",
   ]);
   expect(sanitizeSheetName("Ventes: [T1]/2026?*\\")).toBe("Ventes T1 2026");
-  expect(sanitizeSheetName("'".repeat(3))).toBe("Feuille1");
+  expect(sanitizeSheetName("'".repeat(3))).toBe("Feuille");
   expect(sanitizeSheetName("x".repeat(40))).toHaveLength(31);
 });
 
@@ -333,7 +350,9 @@ test("le Markdown devient des diapositives par titres ou par séparateurs ---", 
     ),
   );
   expect(many).toHaveLength(MAX_SLIDES);
-  expect(many.at(-1)?.lines.at(-1)?.text).toContain("20 non exportées");
+  expect(many.at(-1)?.lines.at(-1)?.text).toContain(
+    `limitée à ${MAX_SLIDES} diapositives`,
+  );
 });
 
 test("la présentation PPTX 16:9 contient les titres et les puces de chaque section", () => {
@@ -372,7 +391,157 @@ test("la présentation PPTX 16:9 contient les titres et les puces de chaque sect
   ]);
 });
 
-// The tools server runs the real app with a fake App Server: the bot writes a first note, the API edits it.
+test("le classeur refuse un tableau hors des limites d’Excel au lieu de l’abîmer", () => {
+  expect(columnRef(16_383)).toBe("XFD");
+  const xlsx =
+    (headers: string[], rows: string[][] = [["x"]]) =>
+    () =>
+      buildXlsx({ sheetName: "Limites", headers, rows });
+
+  const wide = Array.from({ length: 16_385 }, (_, i) => `c${i}`);
+  expect(xlsx(wide)).toThrow(OoxmlExportError);
+  expect(xlsx(wide)).toThrow(
+    fr("La ligne 1 compte 16 385 colonnes. Excel en accepte au plus 16 384."),
+  );
+  expect(xlsx(["a"], [["x"], wide])).toThrow(
+    fr("La ligne 3 compte 16 385 colonnes."),
+  );
+  expect(xlsx(wide.slice(0, 16_384))).not.toThrow();
+
+  const tall = new Array<string[]>(1_048_576).fill([]);
+  expect(xlsx(["a"], tall)).toThrow(
+    fr(
+      "Le tableau compte 1 048 577 lignes avec l’en-tête. Excel en accepte au plus 1 048 576.",
+    ),
+  );
+
+  expect(xlsx(["a", "b"], [["x", "y".repeat(32_768)]])).toThrow(
+    fr(
+      "La cellule B2 contient 32 768 caractères. Excel en accepte au plus 32 767 par cellule.",
+    ),
+  );
+  expect(xlsx(["a", "b"], [["x", "y".repeat(32_767)]])).not.toThrow();
+});
+
+test("le texte des cellules suit ST_Xstring : _xHHHH_ reste littéral et le retour chariot survit", () => {
+  const path = save(
+    test.info().outputPath("xstring.xlsx"),
+    buildXlsx({
+      sheetName: "Texte",
+      headers: ["_x0041_", "Retours"],
+      rows: [["_x0041_x0042_", "a\r\nb\rc"]],
+    }),
+  );
+  const cells = inspect(path).cells ?? {};
+  expect(cells.A1?.value).toBe("_x005F_x0041_");
+  expect(cells.A2?.value).toBe("_x005F_x0041_x005F_x0042_");
+  expect(cells.B2?.value).toBe("a_x000D_\nb_x000D_c");
+  const sheet = readPart(path, "xl/worksheets/sheet1.xml");
+  expect(sheet).toContain(">_x005F_x0041_<");
+  expect(sheet).not.toContain("\r");
+});
+
+test("le classeur déclare sa vue et nomme la feuille selon les règles d’Excel", () => {
+  const path = save(
+    test.info().outputPath("vue.xlsx"),
+    buildXlsx({ sheetName: "History", headers: ["a"], rows: [["1"]] }),
+  );
+  expect(inspect(path).sheet).toBe("Feuille");
+  expect(readPart(path, "xl/workbook.xml")).toContain(
+    "<bookViews><workbookView/></bookViews><sheets>",
+  );
+  expect(sanitizeSheetName("history")).toBe("Feuille");
+  expect(sanitizeSheetName(" HISTORY ")).toBe("Feuille");
+  expect(sanitizeSheetName("History 2")).toBe("History 2");
+  expect(sanitizeSheetName("  'Test'  ")).toBe("Test");
+  expect(sanitizeSheetName("'a'")).toBe("a");
+  expect(sanitizeSheetName(" ' ' x ' ' ")).toBe("x");
+  expect(sanitizeSheetName(`${"x".repeat(30)}' y`)).toBe("x".repeat(30));
+  expect(sanitizeSheetName("")).toBe("Feuille");
+});
+
+test("une ligne de code qui commence par ``` ne ferme pas le bloc", () => {
+  const slides = parseMarkdownSlides(
+    "Code",
+    [
+      "# Avant",
+      "```",
+      "```not-a-close",
+      "# Comment",
+      "~~~",
+      "```",
+      "# Après",
+      "````md",
+      "```",
+      "# Encore du code",
+      "````",
+      "~~~",
+      "````",
+      "~~~~ ",
+      "# Fin",
+    ].join("\n"),
+  );
+  expect(slides.map((slide) => slide.title)).toEqual(["Avant", "Après", "Fin"]);
+  expect(slides[0]?.lines.map((line) => line.text)).toEqual([
+    "```not-a-close",
+    "# Comment",
+    "~~~",
+  ]);
+  expect(slides[1]?.lines.map((line) => line.text)).toEqual([
+    "```",
+    "# Encore du code",
+    "````",
+  ]);
+});
+
+test("un très long document s’arrête à la limite de diapositives sans bloquer", () => {
+  const sections = Array.from(
+    { length: 20_000 },
+    (_, i) => `## Partie ${i + 1}\n- **point** ${"_a_ *b* `c` ".repeat(20)}`,
+  ).join("\n");
+  let slides: ReturnType<typeof parseMarkdownSlides> = [];
+  expect(
+    elapsed(() => (slides = parseMarkdownSlides("Énorme", sections))),
+  ).toBeLessThan(2_000);
+  expect(slides).toHaveLength(MAX_SLIDES);
+  expect(slides.at(-1)?.title).toBe(`Partie ${MAX_SLIDES}`);
+  expect(slides.at(-1)?.lines.at(-1)?.text).toBe(
+    `Présentation limitée à ${MAX_SLIDES} diapositives : la suite n’est pas exportée. Le document complet reste dans EzraBot.`,
+  );
+
+  const oneSection = `# Seule\n${"- ligne\n".repeat(200_000)}`;
+  expect(
+    elapsed(() => (slides = parseMarkdownSlides("Liste", oneSection))),
+  ).toBeLessThan(2_000);
+  expect(slides).toHaveLength(MAX_SLIDES);
+
+  const exactly = parseMarkdownSlides(
+    "Juste",
+    Array.from({ length: MAX_SLIDES }, (_, i) => `## P${i}\nTexte`).join("\n"),
+  );
+  expect(exactly).toHaveLength(MAX_SLIDES);
+  expect(exactly.at(-1)?.lines).toEqual([
+    { text: "Texte", kind: "text", level: 0 },
+  ]);
+
+  for (const hostile of [
+    "**a ".repeat(40_000),
+    "__a ".repeat(40_000),
+    "~~a ".repeat(40_000),
+    "*a ".repeat(40_000),
+    "_a ".repeat(40_000),
+    "`".repeat(100_000) + "a",
+    "![a](".repeat(30_000),
+    "[a](".repeat(30_000),
+    `# a${" \t".repeat(50_000)}x`,
+    `|${" ".repeat(100_000)}`,
+    `${" ".repeat(100_000)}-`,
+  ])
+    expect(
+      elapsed(() => parseMarkdownSlides("Piège", `${hostile}\n${hostile}`)),
+    ).toBeLessThan(500);
+});
+
 const TOOLS = "http://127.0.0.1:4398";
 const HEADERS_API = { origin: TOOLS, "x-mino-csrf": "test-only-token" };
 const TITLE = "Bilan trimestriel";
@@ -407,8 +576,11 @@ async function command(request: APIRequestContext, data: object) {
   return response.json();
 }
 
-/** Version 2 is Markdown with a 30-column CSV and an SVG; version 3 is a standalone HTML page. */
-async function botWithDocument(request: APIRequestContext, name: string) {
+async function botWithDocument(
+  request: APIRequestContext,
+  name: string,
+  bodies = [MARKDOWN, PAGE],
+) {
   const shape = (await pcView(request)).bots[0];
   const created = await command(request, {
     type: "bot.create",
@@ -429,7 +601,7 @@ async function botWithDocument(request: APIRequestContext, name: string) {
       (work) => work.botId === botId && work.versions.length > 0,
     );
   await expect.poll(async () => (await note())?.versions.length).toBe(1);
-  for (const body of [MARKDOWN, PAGE]) {
+  for (const body of bodies) {
     const work = await note();
     await command(request, {
       type: "version.edit",
@@ -456,7 +628,6 @@ test("la barre d’export télécharge un XLSX pour un tableau et un PPTX pour u
   const tools = reader.getByRole("group", { name: "Exporter la version" });
   const views = page.getByRole("group", { name: "Affichage du document" });
 
-  // Version 3 is an HTML page: no deck from HTML.
   await expect(page.getByRole("heading", { name: TITLE })).toBeVisible();
   await expect(
     tools.getByRole("link", { name: "Télécharger le HTML" }),
@@ -465,7 +636,6 @@ test("la barre d’export télécharge un XLSX pour un tableau et un PPTX pour u
     tools.getByRole("button", { name: "Télécharger le PPTX" }),
   ).toHaveCount(0);
 
-  // Version 2 is Markdown: the deck sits beside the Markdown download.
   await page.getByRole("button", { name: "Lire la version 2" }).click();
   await expect(
     views.getByRole("button", { name: "Document", exact: true }),
@@ -506,7 +676,6 @@ test("la barre d’export télécharge un XLSX pour un tableau et un PPTX pour u
     `Col 1,Col 2,Col 3,Col 4,Col 5,Col 6,Col 7,Col 8,Col 9,Col 10,Col 11,Col 12,Col 13,Col 14,Col 15,Col 16,Col 17,Col 18,Col 19,Col 20,Col 21,Col 22,Col 23,Col 24,Col 25,Col 26,Col 27,Col 28,Col 29,Col 30`,
   );
 
-  // The isolated preview: the table gets an XLSX beside its CSV, the SVG does not.
   await views.getByRole("button", { name: "Aperçu isolé (2)" }).click();
   const picker = reader.getByRole("group", { name: "Artefacts de la version" });
   await expect(
@@ -556,4 +725,51 @@ test("la barre d’export télécharge un XLSX pour un tableau et un PPTX pour u
   await expect(
     tools.getByRole("button", { name: "Télécharger le XLSX" }),
   ).toHaveCount(0);
+});
+
+test("l’export XLSX d’un tableau trop large affiche une erreur claire", async ({
+  page,
+  request,
+}, testInfo) => {
+  const columns = new Array<string>(16_385).fill("a");
+  await botWithDocument(request, "Largeur", [
+    `# Trop large\n\n\`\`\`csv\n${columns.join(",")}\nx\n\`\`\``,
+  ]);
+  await page.goto(TOOLS);
+  await page
+    .locator(".threads")
+    .getByRole("button", { name: /^Largeur/ })
+    .click();
+  await page.getByRole("button", { name: "Ouvrir le document" }).click();
+  const reader = page.locator(".ez-doc-reader");
+  await reader
+    .getByRole("group", { name: "Affichage du document" })
+    .getByRole("button", { name: "Aperçu isolé (1)" })
+    .click();
+  const downloads: string[] = [];
+  page.on("download", (download) =>
+    downloads.push(download.suggestedFilename()),
+  );
+  const errors: string[] = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  await reader
+    .getByRole("group", { name: "Exporter la version" })
+    .getByRole("button", { name: "Télécharger le XLSX" })
+    .click();
+  await expect(reader.getByRole("alert")).toHaveText(
+    fr(
+      "Export impossible : La ligne 1 compte 16 385 colonnes. Excel en accepte au plus 16 384.",
+    ),
+  );
+  await reader
+    .getByRole("group", { name: "Exporter la version" })
+    .screenshot({ path: testInfo.outputPath("erreur-xlsx-large.png") });
+  expect(downloads).toEqual([]);
+  expect(errors).toEqual([]);
+
+  await reader
+    .getByRole("group", { name: "Affichage du document" })
+    .getByRole("button", { name: "Document", exact: true })
+    .click();
+  await expect(reader.getByRole("alert")).toHaveCount(0);
 });

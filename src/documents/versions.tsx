@@ -13,7 +13,13 @@ import type { Port } from "../port";
 import { extractArtifacts, sanitizeFilename } from "./artifacts";
 import { CommandButton, FailureNote, useSender } from "./command";
 import { currentVersion, formatDate, versionSource } from "./model";
-import { buildPptx, buildXlsx, PPTX_MIME, XLSX_MIME } from "./ooxml";
+import {
+  buildPptx,
+  buildXlsx,
+  OoxmlExportError,
+  PPTX_MIME,
+  XLSX_MIME,
+} from "./ooxml";
 import {
   ArtifactPreview,
   CopyButton,
@@ -33,6 +39,24 @@ export function Reader({ version }: { version: VersionView }) {
   const [mode, setMode] = useState<ReaderMode>("render");
   const [selected, setSelected] = useState(0);
   const active = mode === "preview" ? artifacts[selected] : undefined;
+  const exportKey = `${version.id}:${mode}:${selected}`;
+  const [exportError, setExportError] = useState<{
+    key: string;
+    message: string;
+  } | null>(null);
+  const exportOffice = (
+    name: string,
+    build: () => Uint8Array<ArrayBuffer>,
+    mimeType: string,
+  ) => {
+    try {
+      downloadFile(name, build(), mimeType);
+      setExportError(null);
+    } catch (error) {
+      if (!(error instanceof OoxmlExportError)) throw error;
+      setExportError({ key: exportKey, message: error.message });
+    }
+  };
   const fileName = (extension: string) =>
     sanitizeFilename(
       version.title,
@@ -92,13 +116,14 @@ export function Reader({ version }: { version: VersionView }) {
                   type="button"
                   className="ez-doc-btn"
                   onClick={() =>
-                    downloadFile(
+                    exportOffice(
                       fileName("xlsx"),
-                      buildXlsx({
-                        sheetName: version.title,
-                        headers: active.headers,
-                        rows: active.rows,
-                      }),
+                      () =>
+                        buildXlsx({
+                          sheetName: version.title,
+                          headers: active.headers,
+                          rows: active.rows,
+                        }),
                       XLSX_MIME,
                     )
                   }
@@ -121,12 +146,13 @@ export function Reader({ version }: { version: VersionView }) {
                   type="button"
                   className="ez-doc-btn"
                   onClick={() =>
-                    downloadFile(
+                    exportOffice(
                       sanitizeFilename(version.title, version.n, "pptx"),
-                      buildPptx({
-                        title: version.title,
-                        markdown: version.body,
-                      }),
+                      () =>
+                        buildPptx({
+                          title: version.title,
+                          markdown: version.body,
+                        }),
                       PPTX_MIME,
                     )
                   }
@@ -145,6 +171,11 @@ export function Reader({ version }: { version: VersionView }) {
           </button>
         </div>
       </div>
+      {exportError?.key === exportKey && (
+        <p className="ez-doc-error" role="alert">
+          Export impossible : {exportError.message}
+        </p>
+      )}
       {mode === "preview" ? (
         <ArtifactPreview
           artifacts={artifacts}

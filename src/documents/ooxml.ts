@@ -1,8 +1,3 @@
-/**
- * Office Open XML exports built in the browser, without dependencies:
- * a STORE-only ZIP writer, an XLSX workbook for table artifacts and a PPTX deck for Markdown documents.
- */
-
 export const XLSX_MIME =
   "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
 export const PPTX_MIME =
@@ -20,7 +15,6 @@ const CRC_TABLE = (() => {
   return table;
 })();
 
-/** IEEE 802.3 CRC-32, as ZIP stores it. */
 export function crc32(data: Uint8Array): number {
   let crc = 0xffffffff;
   for (const byte of data) crc = CRC_TABLE[(crc ^ byte) & 0xff]! ^ (crc >>> 8);
@@ -143,8 +137,6 @@ const contentTypes = (overrides: Array<[path: string, type: string]>) =>
 const rootRels = (target: string) =>
   relationships([["rId1", "officeDocument", target]]);
 
-/* ------------------------------------------------------------------ XLSX */
-
 /** Excel column letters: 0 is `A`, 25 is `Z`, 26 is `AA`. */
 export function columnRef(index: number): string {
   let n = Math.trunc(index) + 1;
@@ -157,23 +149,48 @@ export function columnRef(index: number): string {
   return ref;
 }
 
-/** Excel refuses `: \ / ? * [ ]`, more than 31 characters and an apostrophe at either end. */
+/** Excel refuses `: \ / ? * [ ]`, more than 31 characters, an apostrophe at either end and the reserved name `History`. */
 export function sanitizeSheetName(name: string): string {
   const clean = Array.from(
     name
       .replace(ILLEGAL_XML, "")
       .replace(/[:\\/?*[\]]/g, " ")
-      .replace(/\s+/g, " ")
-      .trim(),
+      .replace(/\s+/g, " "),
   )
     .slice(0, 31)
     .join("")
-    .replace(/^'+|'+$/g, "")
-    .trim();
-  return clean || "Feuille1";
+    .replace(/^[\s']+|[\s']+$/g, "");
+  return clean && clean.toLowerCase() !== "history" ? clean : "Feuille";
 }
 
-// Up to 15 significant digits, no leading zero: `01234` stays text, as a postal code should.
+/** A table Excel cannot open: too many rows or columns, or a cell longer than Excel accepts. */
+export class OoxmlExportError extends Error {
+  override name = "OoxmlExportError";
+}
+
+const MAX_COLUMNS = 16_384;
+const MAX_ROWS = 1_048_576;
+const MAX_CELL_TEXT = 32_767;
+const count = (n: number) => n.toLocaleString("fr-FR");
+
+function checkSheetLimits(headers: string[], rows: string[][]): void {
+  if (rows.length + 1 > MAX_ROWS)
+    throw new OoxmlExportError(
+      `Le tableau compte ${count(rows.length + 1)} lignes avec l’en-tête. Excel en accepte au plus ${count(MAX_ROWS)}.`,
+    );
+  for (const [line, row] of [headers, ...rows].entries()) {
+    if (row.length > MAX_COLUMNS)
+      throw new OoxmlExportError(
+        `La ligne ${line + 1} compte ${count(row.length)} colonnes. Excel en accepte au plus ${count(MAX_COLUMNS)}.`,
+      );
+    for (const [column, value] of row.entries())
+      if (value.length > MAX_CELL_TEXT)
+        throw new OoxmlExportError(
+          `La cellule ${columnRef(column)}${line + 1} contient ${count(value.length)} caractères. Excel en accepte au plus ${count(MAX_CELL_TEXT)} par cellule.`,
+        );
+  }
+}
+
 const PLAIN_NUMBER = /^-?(?:0|[1-9]\d*)(?:\.\d+)?$/;
 /** A cell value Excel stores as a number. Longer digit runs stay text so no digit is rounded away. */
 export function numericCell(value: string): number | null {
@@ -184,29 +201,50 @@ export function numericCell(value: string): number | null {
   return Number.isFinite(number) ? number : null;
 }
 
-/** Text a spreadsheet could read as a formula (`=`, `+`, `-`, `@`, tab or carriage return first). */
 export const looksLikeFormula = (value: string) => /^[=+\-@\t\r]/.test(value);
 
-const MAX_CELL_TEXT = 32_767;
-// Styles: 0 default, 1 bold header shown as text, 2 text with a quote prefix so Excel never evaluates it.
-const HEADER_STYLE = 1;
-const LITERAL_STYLE = 2;
-const XLSX_STYLES = `<styleSheet xmlns="${NS_S}"><fonts count="2"><font><sz val="11"/><name val="Calibri"/><family val="2"/></font><font><b/><sz val="11"/><name val="Calibri"/><family val="2"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="3"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1" quotePrefix="1"/><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0" quotePrefix="1"/></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>`;
+/**
+ * Cell text as `ST_Xstring` (MS-OI29500): Excel decodes `_xHHHH_`, so a literal one keeps its `_` as `_x005F_`.
+ * A carriage return becomes `_x000D_`, because XML parsers turn a raw one into a line feed.
+ */
+const xstring = (value: string) =>
+  xmlText(
+    value
+      .replace(/_(?=x[0-9A-Fa-f]{4}_)/g, "_x005F_")
+      .replace(/\r/g, "_x000D_"),
+  );
 
-function textCell(ref: string, value: string, style: number): string {
-  const text = xmlText(value.slice(0, MAX_CELL_TEXT));
-  const s = style ? ` s="${style}"` : "";
-  return `<c r="${ref}"${s} t="inlineStr"><is><t xml:space="preserve">${text}</t></is></c>`;
+const CELL_STYLES = [
+  { name: "plain", bold: false, quotePrefix: false },
+  { name: "header", bold: true, quotePrefix: true },
+  { name: "literal", bold: false, quotePrefix: true },
+] as const;
+type CellStyle = (typeof CELL_STYLES)[number]["name"];
+const styleIndex = (style: CellStyle) =>
+  CELL_STYLES.findIndex((entry) => entry.name === style);
+const cellXfs = CELL_STYLES.map(
+  ({ bold, quotePrefix }) =>
+    `<xf numFmtId="0" fontId="${bold ? 1 : 0}" fillId="0" borderId="0" xfId="0"${bold ? ' applyFont="1"' : ""}${quotePrefix ? ' quotePrefix="1"' : ""}/>`,
+).join("");
+const XLSX_STYLES = `<styleSheet xmlns="${NS_S}"><fonts count="2"><font><sz val="11"/><name val="Calibri"/><family val="2"/></font><font><b/><sz val="11"/><name val="Calibri"/><family val="2"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="${CELL_STYLES.length}">${cellXfs}</cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>`;
+
+function textCell(ref: string, value: string, style: CellStyle): string {
+  const index = styleIndex(style);
+  const s = index ? ` s="${index}"` : "";
+  return `<c r="${ref}"${s} t="inlineStr"><is><t xml:space="preserve">${xstring(value)}</t></is></c>`;
 }
 
 function xlsxCell(ref: string, value: string): string {
   if (value === "") return "";
   const number = numericCell(value);
   if (number !== null) return `<c r="${ref}"><v>${number}</v></c>`;
-  return textCell(ref, value, looksLikeFormula(value) ? LITERAL_STYLE : 0);
+  return textCell(ref, value, looksLikeFormula(value) ? "literal" : "plain");
 }
 
-/** One worksheet: a bold, frozen header row, then the rows. Text never becomes a formula. */
+/**
+ * One worksheet: a bold, frozen header row, then the rows. Text never becomes a formula.
+ * Throws `OoxmlExportError` when the table exceeds Excel's limits.
+ */
 export function buildXlsx({
   sheetName,
   headers,
@@ -216,16 +254,15 @@ export function buildXlsx({
   headers: string[];
   rows: string[][];
 }): Uint8Array<ArrayBuffer> {
-  const width = Math.max(headers.length, ...rows.map((row) => row.length), 1);
-  const widths = Array.from({ length: width }, (_, column) =>
-    Math.min(
-      60,
-      Math.max(
-        8,
-        ...[headers, ...rows].map((row) => (row[column] ?? "").length + 2),
-      ),
-    ),
-  );
+  checkSheetLimits(headers, rows);
+  const widths = new Array<number>(headers.length).fill(8);
+  for (const row of [headers, ...rows])
+    for (const [column, value] of row.entries())
+      widths[column] = Math.min(
+        60,
+        Math.max(widths[column] ?? 8, value.length + 2),
+      );
+  if (!widths.length) widths.push(8);
   const cols = widths
     .map(
       (w, i) =>
@@ -233,9 +270,7 @@ export function buildXlsx({
     )
     .join("");
   const header = `<row r="1">${headers
-    .map((value, column) =>
-      textCell(`${columnRef(column)}1`, value, HEADER_STYLE),
-    )
+    .map((value, column) => textCell(`${columnRef(column)}1`, value, "header"))
     .join("")}</row>`;
   const body = rows
     .map(
@@ -247,7 +282,7 @@ export function buildXlsx({
           .join("")}</row>`,
     )
     .join("");
-  const sheet = `<worksheet xmlns="${NS_S}" xmlns:r="${NS_R}"><dimension ref="A1:${columnRef(width - 1)}${rows.length + 1}"/><sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews><sheetFormatPr defaultRowHeight="15"/><cols>${cols}</cols><sheetData>${header}${body}</sheetData></worksheet>`;
+  const sheet = `<worksheet xmlns="${NS_S}" xmlns:r="${NS_R}"><dimension ref="A1:${columnRef(widths.length - 1)}${rows.length + 1}"/><sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews><sheetFormatPr defaultRowHeight="15"/><cols>${cols}</cols><sheetData>${header}${body}</sheetData></worksheet>`;
   return buildZip([
     part(
       "[Content_Types].xml",
@@ -260,7 +295,7 @@ export function buildXlsx({
     part("_rels/.rels", rootRels("xl/workbook.xml")),
     part(
       "xl/workbook.xml",
-      `<workbook xmlns="${NS_S}" xmlns:r="${NS_R}"><sheets><sheet name="${xmlText(sanitizeSheetName(sheetName))}" sheetId="1" r:id="rId1"/></sheets></workbook>`,
+      `<workbook xmlns="${NS_S}" xmlns:r="${NS_R}"><bookViews><workbookView/></bookViews><sheets><sheet name="${xmlText(sanitizeSheetName(sheetName))}" sheetId="1" r:id="rId1"/></sheets></workbook>`,
     ),
     part(
       "xl/_rels/workbook.xml.rels",
@@ -273,8 +308,6 @@ export function buildXlsx({
     part("xl/worksheets/sheet1.xml", sheet),
   ]);
 }
-
-/* ------------------------------------------------------------------ PPTX */
 
 export type SlideLine = {
   text: string;
@@ -293,41 +326,79 @@ const clip = (text: string, max: number) =>
 
 /**
  * Markdown inline syntax to plain text: links keep their label, images their alt text.
- * Raw tags stay as written because the app renders Markdown with HTML turned off.
+ * Each pattern's content excludes its own delimiter, so every replacement runs in linear time.
  */
 export function stripInline(text: string): string {
   const escaped: string[] = [];
   return text
     .replace(
       /\\([\\`*_{}[\]()#+\-.!>|~<])/g,
-      (_, char: string) => `\uE000${escaped.push(char) - 1}\uE001`,
+      (_, char: string) => `${escaped.push(char) - 1}`,
     )
-    .replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1")
-    .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
-    .replace(/`+([^`]+?)`+/g, "$1")
-    .replace(/(\*\*|__)(?=\S)([\s\S]*?\S)\1/g, "$2")
-    .replace(/~~(?=\S)([\s\S]*?\S)~~/g, "$1")
+    .replace(/!\[([^[\]]*)\]\([^()]*\)/g, "$1")
+    .replace(/\[([^[\]]+)\]\([^()]*\)/g, "$1")
+    .replace(/(?<!`)`+(?=[^`])([^`]+)`+/g, "$1")
+    .replace(/\*\*(?=[^\s*])([^*]*[^\s*])\*\*/g, "$1")
+    .replace(/__(?=[^\s_])([^_]*[^\s_])__/g, "$1")
+    .replace(/~~(?=[^\s~])([^~]*[^\s~])~~/g, "$1")
     .replace(/(^|[^\w*])\*(?=\S)([^*]*?\S)\*(?![\w*])/g, "$1$2")
     .replace(/(^|[^\w])_(?=\S)([^_]*?\S)_(?!\w)/g, "$1$2")
-    .replace(
-      /\uE000(\d+)\uE001/g,
-      (_, index: string) => escaped[Number(index)] ?? "",
-    )
+    .replace(/(\d+)/g, (_, index: string) => escaped[Number(index)] ?? "")
     .replace(/\s+/g, " ")
     .trim();
 }
 
-const FENCE = /^ {0,3}(`{3,}|~{3,})/;
+const FENCE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
 const RULE = /^ {0,3}(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$/;
-const ATX = /^ {0,3}(#{1,6})[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*$/;
+const ATX = /^ {0,3}(#{1,6})[ \t]+(.*)$/;
 const SETEXT = /^ {0,3}(=+|-+)[ \t]*$/;
 const LIST = /^([ \t]*)(?:[-*+]|(\d{1,9})[.)])[ \t]+(.*)$/;
-const TABLE_DIVIDER = /^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$/;
+const DIVIDER_CELL = /^[ \t]*:?-{3,}:?[ \t]*$/;
+
+/** CommonMark: a closing fence repeats the opening character at least as many times, then only spaces. */
+function closesFence(raw: string, fence: string): boolean {
+  const close = /^ {0,3}(`+|~+)[ \t]*$/.exec(raw)?.[1];
+  return (
+    close !== undefined && close[0] === fence[0] && close.length >= fence.length
+  );
+}
+
+function markupPlaceholder(info: string): string | null {
+  const language = /^(html?|svg)\b/i.exec(info.trim())?.[1];
+  return language
+    ? `Aperçu ${language.toUpperCase()} disponible dans le document`
+    : null;
+}
+
+/** ATX heading text without its optional closing `#` sequence. */
+function atxText(rest: string): string {
+  const text = rest.trimEnd();
+  let start = text.length;
+  while (start > 0 && text[start - 1] === "#") start--;
+  const closed = start < text.length && /[ \t]/.test(text[start - 1] ?? "");
+  return closed ? text.slice(0, start).trimEnd() : text;
+}
+
+const tableCells = (text: string) =>
+  text.trim().replace(/^\|/, "").replace(/\|$/, "").split("|");
+
+const isTableDivider = (raw: string) =>
+  raw.includes("-") && tableCells(raw).every((cell) => DIVIDER_CELL.test(cell));
+
+const isTableRow = (text: string) => {
+  const trimmed = text.trim();
+  return trimmed.length > 1 && trimmed.startsWith("|") && trimmed.endsWith("|");
+};
 
 type Block =
   | { type: "heading"; level: number; text: string }
   | { type: "rule" }
   | { type: "line"; line: SlideLine };
+
+const textLine = (text: string): Block => ({
+  type: "line",
+  line: { text, kind: "text", level: 0 },
+});
 
 function blocks(markdown: string): Block[] {
   const lines = markdown.replace(/^﻿/, "").replace(/\r\n?/g, "\n").split("\n");
@@ -336,79 +407,67 @@ function blocks(markdown: string): Block[] {
   let markup = false;
   for (let i = 0; i < lines.length; i++) {
     const raw = lines[i] ?? "";
-    const opener = FENCE.exec(raw);
     if (fence !== null) {
-      if (
-        opener &&
-        opener[1]!.startsWith(fence[0]!) &&
-        opener[1]!.length >= fence.length
-      )
-        fence = null;
-      else if (raw.trim() && !markup)
-        out.push({
-          type: "line",
-          line: { text: raw.trimEnd(), kind: "text", level: 0 },
-        });
+      if (closesFence(raw, fence)) fence = null;
+      else if (raw.trim() && !markup) out.push(textLine(raw.trimEnd()));
       continue;
     }
+    const opener = FENCE.exec(raw);
     if (opener) {
       fence = opener[1]!;
-      // Raw HTML or SVG markup reads as noise on a slide: the deck names the artifact instead.
-      const language = /^(html?|svg)\b/i.exec(
-        raw.slice(raw.indexOf(fence) + fence.length).trim(),
-      );
-      markup = language !== null;
-      if (language)
-        out.push({
-          type: "line",
-          line: {
-            text: `Aperçu ${language[1]!.toUpperCase()} disponible dans le document`,
-            kind: "text",
-            level: 0,
-          },
-        });
+      const placeholder = markupPlaceholder(opener[2]!);
+      markup = placeholder !== null;
+      if (placeholder) out.push(textLine(placeholder));
       continue;
     }
     if (!raw.trim()) continue;
     const next = lines[i + 1] ?? "";
     const atx = ATX.exec(raw);
-    if (atx)
-      out.push({ type: "heading", level: atx[1]!.length, text: atx[2]! });
-    else if (RULE.test(raw)) out.push({ type: "rule" });
-    // A paragraph line above `===` or `---` is a heading (CommonMark setext); the underline is consumed with it.
-    else if (SETEXT.test(next) && !LIST.test(raw) && !RULE.test(raw)) {
+    if (atx) {
+      out.push({
+        type: "heading",
+        level: atx[1]!.length,
+        text: atxText(atx[2]!),
+      });
+      continue;
+    }
+    if (RULE.test(raw)) {
+      out.push({ type: "rule" });
+      continue;
+    }
+    if (SETEXT.test(next) && !LIST.test(raw)) {
       out.push({
         type: "heading",
         level: next.trim().startsWith("=") ? 1 : 2,
         text: raw,
       });
       i++;
-    } else if (TABLE_DIVIDER.test(raw) && raw.includes("-")) {
-      // A table's divider row carries no content.
-    } else {
-      const list = LIST.exec(raw);
-      if (list) {
-        const indent = list[1]!.replace(/\t/g, "  ").length;
-        out.push({
-          type: "line",
-          line: {
-            text: list[2] ? `${list[2]}. ${list[3]}` : list[3]!,
-            kind: list[2] ? "text" : "bullet",
-            level: Math.min(4, Math.floor(indent / 2)),
-          },
-        });
-      } else {
-        let text = raw.replace(/^ {0,3}(?:>[ \t]?)+/, "");
-        if (/^\s*\|.*\|\s*$/.test(text))
-          text = text
-            .trim()
-            .replace(/^\||\|$/g, "")
-            .split("|")
-            .map((c) => c.trim())
-            .join(" · ");
-        out.push({ type: "line", line: { text, kind: "text", level: 0 } });
-      }
+      continue;
     }
+    if (isTableDivider(raw)) continue;
+    const list = LIST.exec(raw);
+    if (list) {
+      const indent = list[1]!.replace(/\t/g, "  ").length;
+      out.push({
+        type: "line",
+        line: {
+          text: list[2] ? `${list[2]}. ${list[3]}` : list[3]!,
+          kind: list[2] ? "text" : "bullet",
+          level: Math.min(4, Math.floor(indent / 2)),
+        },
+      });
+      continue;
+    }
+    const text = raw.replace(/^ {0,3}(?:>[ \t]?)+/, "");
+    out.push(
+      textLine(
+        isTableRow(text)
+          ? tableCells(text)
+              .map((cell) => cell.trim())
+              .join(" · ")
+          : text,
+      ),
+    );
   }
   return out;
 }
@@ -416,6 +475,7 @@ function blocks(markdown: string): Block[] {
 /**
  * Slides from Markdown. With `---` rules, each section is a slide titled by its first heading;
  * otherwise each `#` or `##` heading opens a slide. Long slides continue on a `(suite)` slide.
+ * Inline cleanup stops once the deck is full, so a huge document costs no more than its first slides.
  */
 export function parseMarkdownSlides(title: string, markdown: string): Slide[] {
   const docTitle = clip(stripInline(title), MAX_TITLE_CHARS) || "Document";
@@ -447,36 +507,43 @@ export function parseMarkdownSlides(title: string, markdown: string): Slide[] {
   flush();
 
   const slides: Slide[] = [];
-  for (const [index, section] of sections.entries()) {
+  let truncated = false;
+  const open = (slideTitle: string): Slide | null => {
+    if (slides.length === MAX_SLIDES) {
+      truncated = true;
+      return null;
+    }
+    const slide: Slide = { title: slideTitle, lines: [] };
+    slides.push(slide);
+    return slide;
+  };
+  sections: for (const [index, section] of sections.entries()) {
     const heading = clip(stripInline(section.title ?? ""), MAX_TITLE_CHARS);
     const name =
       heading || (index === 0 ? docTitle : `${docTitle} (${index + 1})`);
-    const lines = section.lines
-      .map((line) => ({
-        ...line,
-        text: clip(stripInline(line.text), MAX_LINE_CHARS),
-      }))
-      .filter((line) => line.text);
-    if (!lines.length) slides.push({ title: name, lines: [] });
-    for (let start = 0; start < lines.length; start += MAX_LINES_PER_SLIDE)
-      slides.push({
-        title: start ? `${name} (suite)` : name,
-        lines: lines.slice(start, start + MAX_LINES_PER_SLIDE),
-      });
+    let slide: Slide | null = null;
+    for (const line of section.lines) {
+      const text = clip(stripInline(line.text), MAX_LINE_CHARS);
+      if (!text) continue;
+      if (!slide || slide.lines.length === MAX_LINES_PER_SLIDE) {
+        slide = open(slide ? `${name} (suite)` : name);
+        if (!slide) break sections;
+      }
+      slide.lines.push({ ...line, text });
+    }
+    if (!slide && !open(name)) break;
   }
   if (!slides.length) return [{ title: docTitle, lines: [] }];
-  if (slides.length > MAX_SLIDES) {
-    const kept = slides.slice(0, MAX_SLIDES);
-    const last = kept[MAX_SLIDES - 1]!;
+  if (truncated) {
+    const last = slides[MAX_SLIDES - 1]!;
     last.lines = [
       ...last.lines.slice(0, MAX_LINES_PER_SLIDE - 1),
       {
-        text: `Présentation limitée à ${MAX_SLIDES} diapositives : ${slides.length - MAX_SLIDES} non exportées. Le document complet reste dans EzraBot.`,
+        text: `Présentation limitée à ${MAX_SLIDES} diapositives : la suite n’est pas exportée. Le document complet reste dans EzraBot.`,
         kind: "text",
         level: 0,
       },
     ];
-    return kept;
   }
   return slides;
 }
