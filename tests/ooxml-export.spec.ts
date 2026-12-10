@@ -474,6 +474,8 @@ test("une ligne de code qui commence par ``` ou contient U+2028 ne casse pas le 
       "# Avant",
       "```ts\u2028info",
       "```not-a-close",
+      'const libelle = "__guide_interne__";',
+      'const entite = "&lt;";',
       "# Comment",
       "~~~",
       "```",
@@ -492,6 +494,8 @@ test("une ligne de code qui commence par ``` ou contient U+2028 ne casse pas le 
   expect(slides.map((slide) => slide.title)).toEqual(["Avant", "Après", "Fin"]);
   expect(slides[0]?.lines.map((line) => line.text)).toEqual([
     "```not-a-close",
+    'const libelle = "__guide_interne__";',
+    'const entite = "&lt;";',
     "# Comment",
     "~~~",
   ]);

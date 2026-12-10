@@ -394,14 +394,15 @@ const isTableRow = (text: string) => {
   return trimmed.length > 1 && trimmed.startsWith("|") && trimmed.endsWith("|");
 };
 
+type RawSlideLine = SlideLine & { literal?: boolean };
 type Block =
   | { type: "heading"; level: number; text: string }
   | { type: "rule" }
-  | { type: "line"; line: SlideLine };
+  | { type: "line"; line: RawSlideLine };
 
-const textLine = (text: string): Block => ({
+const textLine = (text: string, literal = false): Block => ({
   type: "line",
-  line: { text, kind: "text", level: 0 },
+  line: { text, kind: "text", level: 0, ...(literal ? { literal: true } : {}) },
 });
 
 function blocks(markdown: string): Block[] {
@@ -413,7 +414,7 @@ function blocks(markdown: string): Block[] {
     const raw = lines[i] ?? "";
     if (fence !== null) {
       if (closesFence(raw, fence)) fence = null;
-      else if (raw.trim() && !markup) out.push(textLine(raw.trimEnd()));
+      else if (raw.trim() && !markup) out.push(textLine(raw.trimEnd(), true));
       continue;
     }
     const opener = FENCE.exec(raw);
@@ -485,8 +486,8 @@ export function parseMarkdownSlides(title: string, markdown: string): Slide[] {
   const docTitle = clip(stripInline(title), MAX_TITLE_CHARS) || "Document";
   const all = blocks(markdown);
   const byRules = all.some((block) => block.type === "rule");
-  const sections: Array<{ title: string | null; lines: SlideLine[] }> = [];
-  let current: { title: string | null; lines: SlideLine[] } = {
+  const sections: Array<{ title: string | null; lines: RawSlideLine[] }> = [];
+  let current: { title: string | null; lines: RawSlideLine[] } = {
     title: null,
     lines: [],
   };
@@ -527,13 +528,16 @@ export function parseMarkdownSlides(title: string, markdown: string): Slide[] {
       heading || (index === 0 ? docTitle : `${docTitle} (${index + 1})`);
     let slide: Slide | null = null;
     for (const line of section.lines) {
-      const text = clip(stripInline(line.text), MAX_LINE_CHARS);
+      const text = clip(
+        line.literal ? line.text.trim() : stripInline(line.text),
+        MAX_LINE_CHARS,
+      );
       if (!text) continue;
       if (!slide || slide.lines.length === MAX_LINES_PER_SLIDE) {
         slide = open(slide ? `${name} (suite)` : name);
         if (!slide) break sections;
       }
-      slide.lines.push({ ...line, text });
+      slide.lines.push({ text, kind: line.kind, level: line.level });
     }
     if (!slide && !open(name)) break;
   }
