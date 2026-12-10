@@ -41,12 +41,15 @@ export function useAction(port: Port) {
   const lock = useRef(false),
     held = useRef<{
       command: Command;
-      done?: (result: Accepted) => void;
+      done?: (result: Accepted) => void | Promise<void>;
     } | null>(null);
   const [busy, setBusy] = useState(false),
     [error, setError] = useState(""),
     [uncertain, setUncertain] = useState(false);
-  async function perform(command: Command, done?: (result: Accepted) => void) {
+  async function perform(
+    command: Command,
+    done?: (result: Accepted) => void | Promise<void>,
+  ) {
     if (lock.current) return;
     const action = held.current ?? { command, done };
     held.current = action;
@@ -58,7 +61,7 @@ export function useAction(port: Port) {
       if (result.kind === "accepted") {
         held.current = null;
         setUncertain(false);
-        action.done?.(result);
+        await action.done?.(result);
       } else {
         setError(result.message);
         if (result.kind === "unknown") setUncertain(true);
@@ -239,7 +242,13 @@ const BLANK = {
   replyStyle: DEFAULT_REPLY_STYLE,
   contextSize: DEFAULT_CONTEXT_SIZE,
 };
-export function CharacterCreate({ port }: { port: Port }) {
+export function CharacterCreate({
+  port,
+  showPageError,
+}: {
+  port: Port;
+  showPageError: (message: string) => void;
+}) {
   const [templateId, setTemplateId] = useState<string | null>(null),
     [name, setName] = useState(BLANK.name),
     [title, setTitle] = useState(BLANK.title),
@@ -247,8 +256,11 @@ export function CharacterCreate({ port }: { port: Port }) {
     [color, setColor] = useState(BLANK.color),
     [instructions, setInstructions] = useState(BLANK.instructions),
     [replyStyle, setReplyStyle] = useState<ReplyStyle>(BLANK.replyStyle),
-    [contextSize, setContextSize] = useState<ContextSize>(BLANK.contextSize);
+    [contextSize, setContextSize] = useState<ContextSize>(BLANK.contextSize),
+    [model, setModel] = useState("");
   const action = useAction(port);
+  const models =
+    port.view.engine.state === "ready" ? port.view.engine.models : null;
   function pick(template: CharacterTemplate | null) {
     const source = template ?? BLANK;
     setTemplateId(template?.id ?? null);
@@ -277,9 +289,31 @@ export function CharacterCreate({ port }: { port: Port }) {
             ...(replyStyle !== DEFAULT_REPLY_STYLE ? { replyStyle } : {}),
             ...(contextSize !== DEFAULT_CONTEXT_SIZE ? { contextSize } : {}),
           };
-          void action.perform(command, (r) => {
-            if (r.result.kind === "bot")
-              port.go({ page: "characters", botId: r.result.botId });
+          void action.perform(command, async (r) => {
+            if (r.result.kind !== "bot") return;
+            const botId = r.result.botId;
+            let failure = "";
+            if (model) {
+              try {
+                const configured = await port.run.app({
+                  type: "bot.configure",
+                  requestId: uid(),
+                  botId,
+                  model,
+                  effort: null,
+                  speed: "standard",
+                });
+                if (configured.kind === "unknown")
+                  failure = `${name} est créé, mais la confirmation du modèle est incertaine. Vérifiez son choix sous « Moteur de réponse ».`;
+                else if (configured.kind !== "accepted")
+                  failure = `${name} est créé, mais son modèle n’a pas été enregistré : ${configured.message} Vous pouvez le choisir sous « Moteur de réponse ».`;
+              } catch (err) {
+                const detail = err instanceof Error ? err.message : String(err);
+                failure = `${name} est créé, mais l’enregistrement du modèle a échoué (${detail}). Vérifiez son choix sous « Moteur de réponse ».`;
+              }
+            }
+            port.go({ page: "characters", botId });
+            if (failure) showPageError(failure);
           });
         }}
       >
@@ -342,6 +376,19 @@ export function CharacterCreate({ port }: { port: Port }) {
               setContextSize,
             }}
           />
+          {models && (
+            <label>
+              Modèle
+              <select value={model} onChange={(e) => setModel(e.target.value)}>
+                <option value="">Choix par défaut du moteur</option>
+                {models.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.displayName}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
           <button className="black">
             Créer le Bot
             <Plus size={16} />
@@ -650,6 +697,8 @@ function MemoryEditor({
     </div>
   );
 }
+type Edited = { model?: true; effort?: true; speed?: true };
+const ALL_EDITED: Edited = { model: true, effort: true, speed: true };
 const engineName = (engine: EngineKind | null) =>
   engine ? ENGINE_LABELS[engine] : "par défaut du serveur";
 function EngineSettings({ port, bot }: { port: Port; bot: BotView }) {
@@ -660,7 +709,19 @@ function EngineSettings({ port, bot }: { port: Port; bot: BotView }) {
     [kind, setKind] = useState<EngineKind | "">(bot.engine ?? ""),
     [model, setModel] = useState(bot.choice.model ?? ""),
     [effort, setEffort] = useState(bot.choice.effort ?? ""),
-    [speed, setSpeed] = useState(bot.choice.speed);
+    [speed, setSpeed] = useState(bot.choice.speed),
+    [edited, setEdited] = useState<Edited>({});
+  const saved = {
+    model: bot.choice.model ?? "",
+    effort: bot.choice.effort ?? "",
+    speed: bot.choice.speed,
+  };
+  // Each untouched field follows the view, for example a model saved by a command whose answer was lost.
+  if (bot.engine === base) {
+    if (!edited.model && model !== saved.model) setModel(saved.model);
+    if (!edited.effort && effort !== saved.effort) setEffort(saved.effort);
+    if (!edited.speed && speed !== saved.speed) setSpeed(saved.speed);
+  }
   const action = useAction(port);
   const onDefault = !kind || kind === defaultKind;
   const catalog =
@@ -681,6 +742,12 @@ function EngineSettings({ port, bot }: { port: Port; bot: BotView }) {
       : provider?.state === "starting");
   const selected =
     catalog?.find((m) => m.id === model) ?? catalog?.find((m) => m.isDefault);
+  const shownEffort =
+    !selected || selected.efforts.includes(effort) ? effort : "";
+  const shownSpeed =
+    !selected || selected.speeds.some((s) => s.id === speed)
+      ? speed
+      : "standard";
   const choices = providers.length
     ? providers
     : bot.engine
@@ -699,6 +766,7 @@ function EngineSettings({ port, bot }: { port: Port; bot: BotView }) {
     setModel(bot.choice.model ?? "");
     setEffort(bot.choice.effort ?? "");
     setSpeed(bot.choice.speed);
+    setEdited({});
   };
   return (
     <section aria-label="Moteur de réponse">
@@ -714,12 +782,15 @@ function EngineSettings({ port, bot }: { port: Port; bot: BotView }) {
               requestId: uid(),
               botId: bot.id,
               model: (models && model) || null,
-              effort: (models && effort) || null,
-              speed: models ? speed : "standard",
+              effort: (models && shownEffort) || null,
+              speed: models ? shownSpeed : "standard",
               // Left out when unchanged: the server then refuses with stale_base if the engine moves during its check.
               ...(engine === base ? {} : { engine }),
             },
-            () => setBase(engine),
+            () => {
+              setBase(engine);
+              setEdited({});
+            },
           );
         }}
       >
@@ -730,6 +801,7 @@ function EngineSettings({ port, bot }: { port: Port; bot: BotView }) {
               value={kind}
               onChange={(e) => {
                 setKind(ENGINE_KINDS.find((k) => k === e.target.value) ?? "");
+                setEdited(ALL_EDITED);
                 setModel("");
                 setEffort("");
                 setSpeed("standard");
@@ -766,7 +838,10 @@ function EngineSettings({ port, bot }: { port: Port; bot: BotView }) {
               <button
                 type="button"
                 className="outline"
-                onClick={() => setBase(bot.engine)}
+                onClick={() => {
+                  setBase(bot.engine);
+                  setEdited(ALL_EDITED);
+                }}
               >
                 Garder mon choix sur cette base
               </button>
@@ -793,6 +868,7 @@ function EngineSettings({ port, bot }: { port: Port; bot: BotView }) {
                   value={model}
                   onChange={(e) => {
                     setModel(e.target.value);
+                    setEdited(ALL_EDITED);
                     setEffort("");
                     setSpeed("standard");
                   }}
@@ -808,8 +884,11 @@ function EngineSettings({ port, bot }: { port: Port; bot: BotView }) {
               <label>
                 Effort
                 <select
-                  value={effort}
-                  onChange={(e) => setEffort(e.target.value)}
+                  value={shownEffort}
+                  onChange={(e) => {
+                    setEffort(e.target.value);
+                    setEdited((fields) => ({ ...fields, effort: true }));
+                  }}
                 >
                   <option value="">Effort par défaut</option>
                   {selected?.efforts.map((e) => (
@@ -822,8 +901,11 @@ function EngineSettings({ port, bot }: { port: Port; bot: BotView }) {
               <label>
                 Vitesse
                 <select
-                  value={speed}
-                  onChange={(e) => setSpeed(e.target.value)}
+                  value={shownSpeed}
+                  onChange={(e) => {
+                    setSpeed(e.target.value);
+                    setEdited((fields) => ({ ...fields, speed: true }));
+                  }}
                 >
                   <option value="standard">Standard</option>
                   {selected?.speeds

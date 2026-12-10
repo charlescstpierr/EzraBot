@@ -346,16 +346,49 @@ main > header {
   font-size: 15px;
 }
 .bot-title {
+  position: relative;
+  isolation: isolate;
   display: flex;
   align-items: center;
   gap: 8px;
   min-width: 0;
+  padding: 0;
+  text-align: left;
 }
-.bot-title strong {
-  font-size: 14px;
+.bot-title::before {
+  content: "";
+  position: absolute;
+  inset: -4px -8px;
+  z-index: -1;
+  border-radius: 8px;
+}
+.bot-title:hover::before {
+  background: var(--ez-surface-hover);
+}
+.bot-title:focus-visible {
+  outline: none;
+}
+.bot-title:focus-visible::before {
+  outline: 2px solid var(--ez-ring);
+}
+.bot-title span {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  line-height: 1.2;
+}
+.bot-title strong,
+.bot-title small {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.bot-title strong {
+  font-size: 14px;
+}
+.bot-title small {
+  font-size: 11px;
+  color: var(--ez-muted-foreground);
 }
 .header-right .icon {
   color: var(--ez-muted-foreground);
