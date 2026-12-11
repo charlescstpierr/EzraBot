@@ -94,7 +94,6 @@ const nativeScrollAnchoring =
 
 type ScrollerAnchorState = {
   lastScrollTop: number;
-  lastMaxScroll: number;
   heights: Map<HTMLElement, number>;
   observer: ResizeObserver;
   onScroll: () => void;
@@ -117,17 +116,23 @@ function observeCardInScroller(
   if (!state) {
     const created: ScrollerAnchorState = {
       lastScrollTop: scroller.scrollTop,
-      lastMaxScroll: Math.max(0, scroller.scrollHeight - scroller.clientHeight),
       heights: new Map(),
       onScroll() {
         const nextMax = Math.max(
           0,
           scroller.scrollHeight - scroller.clientHeight,
         );
-        if (nextMax < created.lastMaxScroll && scroller.scrollTop === nextMax)
-          return;
+        if (
+          created.lastScrollTop > nextMax &&
+          Math.abs(scroller.scrollTop - nextMax) <= 1
+        ) {
+          let pendingDelta = 0;
+          for (const [card, prev] of created.heights) {
+            pendingDelta += card.offsetHeight - prev;
+          }
+          if (pendingDelta < 0) return;
+        }
         created.lastScrollTop = scroller.scrollTop;
-        created.lastMaxScroll = nextMax;
       },
       observer: new ResizeObserver(() => {
         const maxScroll = Math.max(
@@ -165,7 +170,6 @@ function observeCardInScroller(
           );
         }
         created.lastScrollTop = scroller.scrollTop;
-        created.lastMaxScroll = maxScroll;
       }),
     };
     scroller.addEventListener("scroll", created.onScroll, { passive: true });

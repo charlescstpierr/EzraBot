@@ -1744,6 +1744,43 @@ test("un visuel qui change de hauteur au-dessus de la lecture ne déplace pas le
         expect(
           Math.abs((await scroller.evaluate((el) => el.scrollTop)) - beforeCodeTop),
         ).toBeLessThanOrEqual(5);
+
+        // Si le viewport grandit puis la personne rejoint volontairement le bas,
+        // une carte visible qui s'agrandit garde le lecteur collé au bas.
+        await scroller.evaluate((el) => {
+          el.lastElementChild?.remove();
+          el.scrollTop = Math.max(0, el.scrollHeight - el.clientHeight - 200);
+        });
+        await scenario.waitForTimeout(100);
+        const vp = scenario.viewportSize()!;
+        await scenario.setViewportSize({ width: vp.width, height: vp.height + 100 });
+        await scenario.waitForTimeout(100);
+        await scroller.evaluate((el) => {
+          el.scrollTop = el.scrollHeight - el.clientHeight;
+        });
+        await scenario.waitForTimeout(100);
+        const bottomCardFrame = cards(scenario)
+          .nth(2)
+          .locator("> figure.ez-visual-figure > .ez-visual-surface > iframe.ez-visual-frame");
+        const curH = Math.round(
+          await bottomCardFrame.evaluate((el) => el.getBoundingClientRect().height),
+        );
+        const targetH = curH + 60;
+        await bottomCardFrame
+          .contentFrame()
+          .locator("body")
+          .evaluate((_body, nextH) => {
+            window.parent.postMessage(
+              { type: "ezrabot:visual-height", height: nextH },
+              "*",
+            );
+          }, targetH);
+        await expect.poll(() => styleHeight(bottomCardFrame)).toBe(`${targetH}px`);
+        await settled(bottomCardFrame);
+        const distAfterEndGrow = await scroller.evaluate(
+          (el) => el.scrollHeight - el.clientHeight - el.scrollTop,
+        );
+        expect(distAfterEndGrow).toBeLessThanOrEqual(2);
       } else {
         expect(await drift(scenario)).toBeGreaterThan(300);
       }
