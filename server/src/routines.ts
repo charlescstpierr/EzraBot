@@ -224,7 +224,17 @@ export function createRoutines(kit: Pick<LedgerKit, 'get' | 'all' | 'run' | 'tra
       weekdays: days.filter((day): day is Weekday => typeof day === 'number' && isWeekday(day)),
     };
   }
-  const currentRevision = (row: Row) => revisionOf(str(row, 'id'), int(row, 'revision'));
+  /** A revision never changes once written, so each routine's current one is read once. */
+  const revisions = new Map<string, Revision>();
+  function currentRevision(row: Row): Revision {
+    const id = str(row, 'id');
+    const n = int(row, 'revision');
+    const known = revisions.get(id);
+    if (known?.n === n) return known;
+    const revision = revisionOf(id, n);
+    revisions.set(id, revision);
+    return revision;
+  }
   const insertRevision = (routineId: string, n: number, revision: Omit<Revision, 'n'>, at: string) =>
     run(`INSERT INTO routine_revisions(routine_id, n, text, zone, time, weekdays, ends_on, cap, created_at, repeat) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       routineId, n, revision.text, revision.zone, revision.time, JSON.stringify(revision.weekdays), revision.endsOn, revision.cap, at,
@@ -476,7 +486,7 @@ export function createRoutines(kit: Pick<LedgerKit, 'get' | 'all' | 'run' | 'tra
     const at = now();
     const rows = all('SELECT * FROM routines ORDER BY created_at, id');
     const listed = new Set(rows.map(row => str(row, 'id')));
-    for (const id of previews.keys()) if (!listed.has(id)) previews.delete(id);
+    for (const cache of [previews, revisions]) for (const id of cache.keys()) if (!listed.has(id)) cache.delete(id);
     return rows.map(row => {
       const id = str(row, 'id');
       const revision = currentRevision(row);
@@ -488,7 +498,7 @@ export function createRoutines(kit: Pick<LedgerKit, 'get' | 'all' | 'run' | 'tra
       const named = (key: string) => (key.length > 10 ? { key, date: key.slice(0, 10) } : { date: key });
       const last = get('SELECT * FROM routine_occurrences WHERE routine_id = ? ORDER BY decided_at DESC, rowid DESC LIMIT 1', id);
       return {
-        id, botId: str(row, 'bot_id'), revision: revision.n, text: revision.text, time: revision.time, weekdays: [...revision.weekdays], ...(revision.spec ? { repeat: revision.spec } : {}),
+        id, botId: str(row, 'bot_id'), revision: revision.n, text: revision.text, time: revision.time, weekdays: [...revision.weekdays], ...(revision.spec ? { repeat: { ...revision.spec } } : {}),
         zone: revision.zone, endsOn: revision.endsOn, cap: revision.cap, admitted: int(row, 'admitted'), state,
         endedBecause: oneOfOrNull(row, 'ended_because', ['cap', 'end_date'] as const),
         heldOn: heldOn === null ? null : blockers(id).find(blocker => blocker.key === heldOn)

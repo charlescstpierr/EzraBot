@@ -136,6 +136,21 @@ test('a preview read again in the same minute follows each edit, decision and mi
   }
 });
 
+test('a reader that changes a routine view it was given leaves the next view as the data says', () => {
+  const s = space({ at: '2026-11-16T12:00:00Z' });
+  try {
+    const routineId = create(s.store, { repeat: { kind: 'interval', everyMinutes: 90 } });
+    const given = routineOf(s.store, routineId);
+    const expected = structuredClone(given);
+    if (given.repeat?.kind === 'interval') given.repeat.everyMinutes = 1;
+    given.weekdays.push(8 as never);
+    given.upcoming.length = 0;
+    assert.deepEqual(routineOf(s.store, routineId), expected);
+  } finally {
+    s.store.close();
+  }
+});
+
 test('reopening the data after a committed admission finds the same work and never admits that date again', () => {
   const s = space({ at: '2026-11-16T12:00:00Z' });
   const routineId = create(s.store);
