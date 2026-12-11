@@ -123,13 +123,12 @@ const wallInstant = (date: LocalDate, time: ClockTime) => civil(date) + Number(t
 
 /**
  * Every instant whose wall clock in `zone` reads `date` at `time`, earliest first: none in a gap, two in a fold.
- * Offsets stay within ±15 hours and no offset lasts under an hour, so hourly samples over ±15 hours meet every
- * offset an answer can have.
+ * Offsets stay within ±15 hours and a zone changes its offset at most once in 30 hours, so the offsets at both ends
+ * of ±15 hours are every offset an answer can have.
  */
 export function instantsOf(date: LocalDate, time: ClockTime, zone: Zone): number[] {
   const guess = wallInstant(date, time);
-  const offsets = new Set<number>();
-  for (let hour = -15; hour <= 15; hour++) offsets.add(offsetAt(guess + hour * HOUR, zone));
+  const offsets = new Set([offsetAt(guess - 15 * HOUR, zone), offsetAt(guess + 15 * HOUR, zone)]);
   const reads = (at: number) => {
     const seen = wall(at, zone);
     return dateOf(seen.year, seen.month, seen.day) === date && pad(seen.hour) + ':' + pad(seen.minute) === time && seen.second === 0;

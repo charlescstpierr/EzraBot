@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  instantsOf, localDateAt, nextSlot, parseClockTime, parseLocalDate, parseZone, slotOn, upcoming,
+  instantsOf, localDateAt, nextSlot, offsetAt, parseClockTime, parseLocalDate, parseZone, slotOn, upcoming,
   type ClockTime, type LocalDate, type Schedule, type Weekday, type Zone,
 } from '../src/routine-calendar.js';
 
@@ -130,6 +130,36 @@ test('a clock set back across midnight never gives the previous date a second sl
   const next = nextSlot(daily, at('2026-04-05T02:31:00Z'));
   assert.deepEqual(next && [next.date, new Date(next.at).toISOString()], ['2026-04-05', '2026-04-06T03:30:00.000Z']);
   assert.deepEqual(instantsOf(date('2026-09-06'), time('00:30'), zone('America/Santiago')), [], 'midnight gap');
+});
+
+test('every wall time of 2026 and 2027 resolves as an hourly scan of offsets over ±15 hours finds it', () => {
+  const HOUR = 3_600_000;
+  const zones = [['America/Toronto', [0]], ['Europe/Paris', [0]], ['America/Santiago', [0]], ['Africa/Casablanca', [0]],
+    ['America/St_Johns', [0, 30]], ['Australia/Lord_Howe', [0, 30]], ['Pacific/Chatham', [0, 45]], ['UTC', [0]]] as const;
+  const days = Array.from({ length: 730 }, (_, i) => date(new Date(Date.UTC(2026, 0, 1) + i * 24 * HOUR).toISOString().slice(0, 10)));
+  for (const [name, minutes] of zones) {
+    const tz = zone(name);
+    let folds = 0;
+    let gaps = 0;
+    for (const minute of minutes) {
+      const offsets = new Map<number, number>();
+      const offsetOf = (at: number) => offsets.get(at) ?? offsets.set(at, offsetAt(at, tz)).get(at) ?? NaN;
+      for (const day of days) {
+        for (let hour = 0; hour < 24; hour++) {
+          const clock = time(`${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`);
+          const guess = Date.parse(`${day}T${clock}:00Z`);
+          const scanned = new Set<number>();
+          for (let h = -15; h <= 15; h++) scanned.add(guess - offsetOf(guess + h * HOUR) * 60_000);
+          const expected = [...scanned].filter(at => at + offsetOf(at) * 60_000 === guess).sort((a, b) => a - b);
+          const found = instantsOf(day, clock, tz);
+          assert.deepEqual(found, expected, `${name} ${day} ${clock}`);
+          if (found.length === 2) folds++;
+          if (found.length === 0) gaps++;
+        }
+      }
+    }
+    if (name !== 'UTC') assert(folds > 0 && gaps > 0, `${name} crosses both changes (${folds} folds, ${gaps} gaps)`);
+  }
 });
 
 test('weekdays, end date and a long absence: the next slot is the first future one, nothing before it', () => {
