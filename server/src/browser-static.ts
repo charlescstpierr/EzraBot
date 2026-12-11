@@ -16,16 +16,26 @@ const securityHeaders = {
 };
 
 export type Coding = 'br' | 'gzip';
-/** The coding the client accepts, brotli first. Without `Accept-Encoding` the body stays as it is. */
+/** The coding the client prefers by RFC 9110 q-weight (brotli on tie). Without `Accept-Encoding` the body stays as it is. */
 export function acceptedCoding(req: IncomingMessage): Coding | null {
   const weights = new Map<string, number>();
   for (const part of (req.headers['accept-encoding'] ?? '').toLowerCase().split(',')) {
     const [name = '', ...params] = part.split(';').map(item => item.trim());
+    if (!name) continue;
     const q = params.find(param => param.startsWith('q='));
-    weights.set(name, q === undefined ? 1 : Number(q.slice(2)));
+    const parsed = q === undefined ? 1 : Number(q.slice(2));
+    weights.set(name, Number.isFinite(parsed) && parsed >= 0 && parsed <= 1 ? parsed : 0);
   }
-  const accepts = (name: string) => (weights.get(name) ?? weights.get('*') ?? 0) > 0;
-  return accepts('br') ? 'br' : accepts('gzip') ? 'gzip' : null;
+  const weightOf = (name: string) => weights.get(name) ?? weights.get('*') ?? 0;
+  const br = weightOf('br');
+  const gzip = weightOf('gzip');
+  const best = br >= gzip
+    ? (br > 0 ? { coding: 'br' as const, q: br } : null)
+    : (gzip > 0 ? { coding: 'gzip' as const, q: gzip } : null);
+  if (!best) return null;
+  const identity = weights.get('identity');
+  if (identity !== undefined && identity > best.q) return null;
+  return best.coding;
 }
 
 /** A file's bytes, and its compressed forms once a client asked for them. */
@@ -83,9 +93,11 @@ export function createBrowserStatic(directory: string) {
       const compressible = (type.startsWith('text/') || type.startsWith('image/svg')) && cached.bytes.length >= 1024;
       const coding = compressible ? acceptedCoding(req) : null;
       const body = coding ? encode(cached, coding) : cached.bytes;
+      const existingVary = res.getHeader('vary');
+      const vary = existingVary ? `${String(existingVary)}, Accept-Encoding` : 'Accept-Encoding';
       res.writeHead(200, {
         ...securityHeaders, 'content-type': type, 'content-length': body.length,
-        ...(compressible ? { vary: 'Accept-Encoding' } : {}), ...(coding ? { 'content-encoding': coding } : {}),
+        ...(compressible ? { vary } : {}), ...(coding ? { 'content-encoding': coding } : {}),
       });
       res.end(req.method === 'HEAD' ? undefined : body);
       return true;

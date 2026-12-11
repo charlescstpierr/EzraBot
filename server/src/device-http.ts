@@ -74,17 +74,24 @@ export function createDeviceHandler(options: Options) {
     const body = JSON.stringify(value);
     res.writeHead(status, headers); res.end(body);
   }
-  /** A snapshot: compressed when the client accepts it, since it weighs megabytes on a phone link. */
-  async function sendSnapshot(req: IncomingMessage, res: ServerResponse, status: number, body: string): Promise<void> {
+  /** A snapshot: compressed when the client accepts it, re-checking device auth after async compression right before sending headers. */
+  async function sendSnapshot(req: IncomingMessage, res: ServerResponse, status: number, body: string, authorize: () => void): Promise<void> {
     if (body.length >= COMPRESS_FROM) {
-      const vary = res.getHeader('vary');
-      res.setHeader('vary', vary ? `${String(vary)}, Accept-Encoding` : 'Accept-Encoding');
       const coding = acceptedCoding(req);
       if (coding) {
         const compressed = await ENCODERS[coding](body);
+        if (res.destroyed) return;
+        authorize();
+        const vary = res.getHeader('vary');
+        res.setHeader('vary', vary ? `${String(vary)}, Accept-Encoding` : 'Accept-Encoding');
         res.writeHead(status, { ...headers, 'content-encoding': coding }); res.end(compressed); return;
       }
+      authorize();
+      const vary = res.getHeader('vary');
+      res.setHeader('vary', vary ? `${String(vary)}, Accept-Encoding` : 'Accept-Encoding');
+      res.writeHead(status, headers); res.end(body); return;
     }
+    authorize();
     res.writeHead(status, headers); res.end(body);
   }
   async function read(req: IncomingMessage): Promise<unknown> {
@@ -196,10 +203,11 @@ export function createDeviceHandler(options: Options) {
         });
       }
       if (res.destroyed) return;
+      options.devices.authenticate(token, space);
       const body = await snapshotJson();
       if (res.destroyed) return;
       options.devices.authenticate(token, space);
-      await sendSnapshot(req, res, 200, body); return;
+      await sendSnapshot(req, res, 200, body, () => options.devices.authenticate(token, space)); return;
     }
     if (req.method === 'GET' && url.pathname === '/m/profile/photo') {
       const photo = options.store.profilePhoto();
@@ -248,7 +256,7 @@ export function createDeviceHandler(options: Options) {
       if (result.ok) options.worker.sync();
       const view = await snapshotJson();
       options.devices.authenticate(token, space);
-      await sendSnapshot(req, res, result.ok ? 200 : 409, `${JSON.stringify(result).slice(0, -1)},"view":${view}}`); return;
+      await sendSnapshot(req, res, result.ok ? 200 : 409, `${JSON.stringify(result).slice(0, -1)},"view":${view}}`, () => options.devices.authenticate(token, space)); return;
     }
     throw new DeviceError(404, 'not_found', 'Introuvable.');
   }

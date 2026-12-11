@@ -164,3 +164,53 @@ test('phones waiting on the next revision share one built snapshot, and a phone 
     await app.stop();
   }
 });
+
+test('Accept-Encoding respects relative RFC 9110 q-weights including identity', async () => {
+  const app = await start();
+  try {
+    const preferGzip = await app.call('/m/view', { 'accept-encoding': 'br;q=0.5, gzip;q=1.0' });
+    assert.equal(preferGzip.status, 200);
+    assert.equal(preferGzip.headers['content-encoding'], 'gzip');
+
+    const explicitOverStar = await app.call('/m/view', { 'accept-encoding': 'gzip;q=1.0, *;q=0.5' });
+    assert.equal(explicitOverStar.status, 200);
+    assert.equal(explicitOverStar.headers['content-encoding'], 'gzip');
+
+    const preferIdentity = await app.call('/m/view', { 'accept-encoding': 'br;q=0.5, identity;q=1.0' });
+    assert.equal(preferIdentity.status, 200);
+    assert.equal(preferIdentity.headers['content-encoding'], undefined);
+
+    const preferBr = await app.call('/m/view', { 'accept-encoding': 'br;q=1.0, gzip;q=0.5' });
+    assert.equal(preferBr.status, 200);
+    assert.equal(preferBr.headers['content-encoding'], 'br');
+  } finally {
+    await app.stop();
+  }
+});
+
+test('revoking a phone while async snapshot compression is in flight returns 401 and no snapshot bytes', async () => {
+  const app = await start();
+  try {
+    const first = json((await app.call('/m/view')).body) as { bots: { id: string }[] };
+    for (let i = 0; i < 60; i += 1) {
+      app.store.dispatch({ type: 'thread.create', requestId: `pad-${i}`, botId: first.bots[0]!.id, title: `Fil ${i} `.repeat(30) });
+    }
+    const origAuth = app.devices.authenticate.bind(app.devices);
+    let authCalls = 0;
+    app.devices.authenticate = (token, space, allowPending) => {
+      authCalls += 1;
+      const result = origAuth(token, space, allowPending);
+      if (authCalls === 3) {
+        setImmediate(() => app.devices.revoke(app.credential.deviceId));
+      }
+      return result;
+    };
+    const reply = await app.call('/m/view', { 'accept-encoding': 'br' });
+    assert.equal(reply.status, 401);
+    assert.equal(reply.headers['content-encoding'], undefined);
+    assert.equal((json(reply.body) as { ok?: boolean }).ok, false);
+    assert.equal(authCalls, 4, 'auth is re-checked after async compression before headers are written');
+  } finally {
+    await app.stop();
+  }
+});
