@@ -13,7 +13,7 @@ const text = (value: unknown, max: number): string | null => typeof value === 's
 function describe(event: Record<string, unknown>): { notice: Notice; quietMs: number } | null {
   switch (event.event) {
     case 'approval-needed': {
-      const tool = text(event.tool, 80);
+      const tool = text(event.code ?? event.tool, 80);
       return {
         quietMs: APPROVAL_DEDUPE_MS,
         notice: {
