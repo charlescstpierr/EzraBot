@@ -233,7 +233,8 @@ function App() {
           const result = await inner.app(command);
           if (
             live.streamId === startStream &&
-            "view" in result &&
+            result.kind === "accepted" &&
+            !result.replayed &&
             result.view.spaceId === before?.spaceId &&
             result.view.rev > before.rev
           )

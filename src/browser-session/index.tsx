@@ -677,6 +677,8 @@ export function BrowserSessionCard({
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<{ approvalId: string; text: string } | null>(null);
   /** A server without a browser answers 503: the card stops asking. */
+  const currentBase = useRef(baseUrl);
+  currentBase.current = baseUrl;
   const [unavailable, setUnavailable] = useState(() =>
     unavailableBases.has(baseUrl),
   );
@@ -710,7 +712,7 @@ export function BrowserSessionCard({
         )
       ) {
         unavailableBases.add(baseUrl);
-        setUnavailable(true);
+        if (currentBase.current === baseUrl) setUnavailable(true);
       }
       return reply;
     },
