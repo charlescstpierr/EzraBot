@@ -499,6 +499,8 @@ function Thread({
   );
   /** The scroll box before « Afficher les messages précédents », so the rows added above leave the reading place still. */
   const beforeEarlier = useRef<{ height: number; top: number } | null>(null);
+  const restoringEarlier = useRef(false);
+  const restoringReset = useRef<number | null>(null);
   const running = useMemo(() => {
     const asked = new Set(messages.map((m) => m.id));
     return port.view.works.filter(
@@ -667,6 +669,10 @@ function Thread({
         cancelAnimationFrame(programmaticReset.current);
         programmaticReset.current = null;
       }
+      if (restoringReset.current !== null) {
+        cancelAnimationFrame(restoringReset.current);
+        restoringReset.current = null;
+      }
     },
     [],
   );
@@ -688,6 +694,13 @@ function Thread({
     const before = beforeEarlier.current;
     if (!node || !before) return;
     beforeEarlier.current = null;
+    restoringEarlier.current = true;
+    if (restoringReset.current !== null)
+      cancelAnimationFrame(restoringReset.current);
+    restoringReset.current = requestAnimationFrame(() => {
+      restoringReset.current = null;
+      restoringEarlier.current = false;
+    });
     node.scrollTop = before.top + node.scrollHeight - before.height;
   }, [effectiveWindow]);
   const scrolledFocus = useRef<string | undefined>(undefined);
@@ -743,6 +756,14 @@ function Thread({
         onScroll={() => {
           const node = scroll.current;
           if (!node) return;
+          if (restoringEarlier.current) {
+            restoringEarlier.current = false;
+            if (restoringReset.current !== null) {
+              cancelAnimationFrame(restoringReset.current);
+              restoringReset.current = null;
+            }
+            return;
+          }
           if (programmaticBottom.current) {
             programmaticBottom.current = false;
             if (programmaticReset.current !== null) {

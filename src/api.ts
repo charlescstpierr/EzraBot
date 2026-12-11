@@ -63,16 +63,19 @@ function raceAbort<T>(
 ): Promise<T> {
   if (!signal) return promise;
   if (signal.aborted) {
+    promise.catch(() => {});
     return Promise.reject(
       signal.reason ?? new DOMException("The operation was aborted.", "AbortError"),
     );
   }
   return new Promise<T>((resolve, reject) => {
-    const onAbort = () =>
+    const onAbort = () => {
+      promise.catch(() => {});
       reject(
         signal.reason ??
           new DOMException("The operation was aborted.", "AbortError"),
       );
+    };
     signal.addEventListener("abort", onAbort, { once: true });
     promise.then(
       (value) => {
@@ -105,6 +108,7 @@ async function getJson(
   early: Response | null = null,
 ): Promise<unknown> {
   const response = early ?? (await fetch(url, { signal }));
+  signal?.throwIfAborted();
   if (!response.ok)
     throw Error(
       `Service indisponible (${response.status}). Vos données restent sur le PC.`,
@@ -128,6 +132,7 @@ export async function getAppView(
       after === undefined ? "/api/view" : `/api/view?after=${after}`,
       { signal, headers: known ? { "if-none-match": known.etag } : {} },
     ));
+  signal?.throwIfAborted();
   if (response.status === 304 && known) return known.view;
   if (!response.ok)
     throw Error(
