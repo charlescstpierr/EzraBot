@@ -323,12 +323,35 @@ export class Controller {
         storedJson(this.local),
       );
   }
-  private async saveDrafts() {
-    if (this.secret)
-      await this.storage.write(
-        draftsScope(this.secret.session),
-        JSON.stringify(this.local.drafts),
-      );
+  private async saveDrafts(changedBotIds: readonly string[]) {
+    if (!this.secret || !changedBotIds.length) return;
+    const key = draftsScope(this.secret.session);
+    const raw = await this.storage.read(key);
+    let base: Record<string, Draft> | null = null;
+    if (raw) {
+      try {
+        base = DraftsSchema.parse(JSON.parse(raw));
+      } catch {
+        base = null;
+      }
+    }
+    const merged: Record<string, Draft> = base
+      ? { ...base }
+      : { ...this.local.drafts };
+    let dirty = base === null;
+    for (const id of changedBotIds) {
+      const next = this.local.drafts[id];
+      if (next === undefined) {
+        if (id in merged) {
+          delete merged[id];
+          dirty = true;
+        }
+      } else {
+        merged[id] = next;
+        dirty = true;
+      }
+    }
+    if (dirty) await this.storage.write(key, JSON.stringify(merged));
   }
   private async reset(message: string) {
     const old = this.secret;
@@ -465,7 +488,7 @@ export class Controller {
       drafts: { ...this.local.drafts, [botId]: draft },
     };
     this.emit();
-    return this.serial(() => this.saveDrafts());
+    return this.serial(() => this.saveDrafts([botId]));
   }
   select(botId: string) {
     this.local = { ...this.local, selected: botId };
@@ -487,11 +510,11 @@ export class Controller {
         : [],
     );
     const drafts = { ...this.local.drafts };
-    let draftsPurged = false;
+    const purgedDraftIds: string[] = [];
     for (const id of snapshot.purged.botIds) {
       if (id in drafts) {
         delete drafts[id];
-        draftsPurged = true;
+        purgedDraftIds.push(id);
       }
     }
     this.local = {
@@ -508,7 +531,7 @@ export class Controller {
     };
     this.syncPhoto();
     await this.save();
-    if (draftsPurged) await this.saveDrafts();
+    if (purgedDraftIds.length) await this.saveDrafts(purgedDraftIds);
   }
   private current(flight: RefreshFlight) {
     return this.secret === flight.secret && !flight.controller.signal.aborted;
@@ -706,7 +729,7 @@ export class Controller {
       try {
         await this.save();
         savedMain = true;
-        if (cleared) await this.saveDrafts();
+        if (cleared && "botId" in command) await this.saveDrafts([command.botId]);
       } catch (error) {
         this.local.queue = this.local.queue.filter(
           (p) => p.command.requestId !== command.requestId,

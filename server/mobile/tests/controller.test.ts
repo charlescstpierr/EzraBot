@@ -818,6 +818,26 @@ test("a second tab writing a newer draft wins over an older tab that refreshed t
   assert.equal(restored.drafts.bot?.text, "Brouillon onglet 2");
 });
 
+test("a second tab editing another bot does not resurrect a draft already sent by the first tab", async () => {
+  const f = fixture();
+  const initial = { text: "Déjà envoyé", mentions: [] };
+  const seed = new Controller(f.storage, async () => f.snapshot);
+  await seed.boot();
+  await seed.setDraft("bot", initial);
+
+  const tab1 = new Controller(f.storage, async () => f.snapshot);
+  const tab2 = new Controller(f.storage, async () => f.snapshot);
+  await tab1.boot();
+  await tab2.boot();
+
+  await tab1.enqueue({ ...command, attachments: [] }, initial);
+  await tab2.setDraft("other-bot", { text: "Autre brouillon", mentions: [] });
+
+  const restored = await reload(f.storage);
+  assert.equal(restored.drafts.bot?.text, "");
+  assert.equal(restored.drafts["other-bot"]?.text, "Autre brouillon");
+});
+
 test("corrupt JSON in the separate drafts key preserves pairing and the send queue", async () => {
   const f = fixture();
   const c = new Controller(f.storage, async () => f.snapshot);
