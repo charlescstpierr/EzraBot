@@ -133,22 +133,40 @@ export function Mascot({
       current = false;
     };
   }, [shape, eyes]);
+  const idle = state === "idle";
   useEffect(() => {
     const node = host.current;
     if (!moving || !node) return;
     let visible = true;
-    const update = () => setPaused(!visible || document.hidden);
+    // Only a window that loses focus after mount pauses the idle mascot: a page opened in the background still moves.
+    let blurred = false;
+    const update = () => setPaused(!visible || document.hidden || blurred);
     const observer = new IntersectionObserver(([entry]) => {
       visible = entry?.isIntersecting ?? true;
       update();
     });
+    const blur = () => {
+      blurred = true;
+      update();
+    };
+    const focus = () => {
+      blurred = false;
+      update();
+    };
     observer.observe(node);
     document.addEventListener("visibilitychange", update);
+    // A reply being written keeps its live mascot moving; only the decorative idle one rests.
+    if (idle) {
+      window.addEventListener("blur", blur);
+      window.addEventListener("focus", focus);
+    }
     return () => {
       observer.disconnect();
       document.removeEventListener("visibilitychange", update);
+      window.removeEventListener("blur", blur);
+      window.removeEventListener("focus", focus);
     };
-  }, [moving]);
+  }, [moving, idle]);
   const style = { "--bot-color": color } as React.CSSProperties;
   return (
     <span
