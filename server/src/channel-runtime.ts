@@ -14,6 +14,7 @@ import { channelReplyKey, type ChannelLedger } from './channel-ledger.js';
 import type { ChannelState, ChannelStatus } from './channel-protocol.js';
 import { createSlackAdapter, type SlackAdapter } from './channel-slack.js';
 import { createTelegramAdapter, runTelegramPollingLoop, type TelegramAdapter } from './channel-telegram.js';
+import { replaceInlineVisualsForChannel } from './inline-visuals.js';
 import { LIMITS, type CommandResult, type DispatchOutcome, type StoreView } from './protocol.js';
 
 export type { ChannelState, ChannelStatus };
@@ -324,7 +325,8 @@ export function createChannelRuntime(options: ChannelRuntimeOptions): ChannelRun
 
 type ReplyStore = {
   view(): StoreView;
-  dispatch(input: unknown): DispatchOutcome;
+  /** `channelKind` marks the request's origin, so its reply never renders visuals. */
+  dispatch(input: unknown, context?: { activeWorkIds: readonly string[]; channelKind?: ChannelKind }): DispatchOutcome;
   commandResult(requestId: string): CommandResult | null;
   onChange(listener: () => void): () => void;
 };
@@ -366,7 +368,7 @@ export function createThreadReplyHandler(options: {
       const outcome = options.store.dispatch({
         type: 'message.send', requestId, botId,
         text: (prefix + message.text).slice(0, LIMITS.messageChars), attachments: [],
-      });
+      }, { activeWorkIds: [], channelKind: message.adapter });
       if (!outcome.ok || outcome.result.kind !== 'message') {
         options.log?.({ event: 'channel-message', kind: message.adapter, ok: outcome.ok });
         return;
@@ -389,7 +391,8 @@ function waitForReply(store: ReplyStore, workId: string, signal: AbortSignal, ti
     if (!FINISHED.has(work.state)) return undefined;
     if (work.state !== 'done' && work.state !== 'review') return 'La réponse n’a pas pu être produite. Réessayez depuis le PC.';
     const answer = view.messages.filter((m) => m.workId === workId && m.role === 'assistant').at(-1);
-    return answer?.text.trim() ? answer.text : null;
+    // The turn was told to answer in plain text; a visual block it wrote anyway becomes a line naming it.
+    return answer?.text.trim() ? replaceInlineVisualsForChannel(answer.text) : null;
   };
   return new Promise((resolve) => {
     let unsubscribe = () => {};

@@ -25,6 +25,8 @@ import type { BrowserSessionRegistry } from './browser-session.js';
 import { createBrowserSessionHttpHandler, type BrowserSessionLogEntry } from './browser-session-http.js';
 import { BROWSER_SESSIONS_PATH } from './browser-session-protocol.js';
 import type { ProviderDesk } from './provider-config-protocol.js';
+import { parseInlineVisuals } from './inline-visuals.js';
+import { VISUAL_THEMES, renderInlineVisualHtml } from './visual-renderer.js';
 
 export type HttpOptions = {
   store: Store;
@@ -74,6 +76,14 @@ const SECURITY_HEADERS = {
   'referrer-policy': 'no-referrer',
   'x-frame-options': 'DENY',
   'cache-control': 'no-store',
+};
+
+/** A page of Mino shown in a sandboxed frame: its scripts run, but it reaches no network, no parent and no device. */
+const FRAME_HEADERS = {
+  'content-security-policy': "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'; sandbox allow-scripts",
+  'x-frame-options': 'SAMEORIGIN',
+  'x-dns-prefetch-control': 'off',
+  'permissions-policy': 'camera=(), microphone=(), geolocation=(), payment=(), usb=(), clipboard-read=(), clipboard-write=()',
 };
 
 /** The profile photo, shown by an `<img>` of Mino only. */
@@ -381,6 +391,25 @@ export function createHttpServer(options: HttpOptions): Server {
     sendJson(res, 200, { ok: true, ...draft });
   }
 
+  /**
+   * One visual block of a stored reply, as its own document. Only a frame of this same origin may ask, and only a chat
+   * reply whose provenance allows visuals is served: being an assistant message is never enough.
+   */
+  function sendInlineVisual(req: IncomingMessage, res: ServerResponse, url: URL, messageId: string, index: number): void {
+    if (req.headers['sec-fetch-dest'] !== 'iframe') throw new HttpRefusal(403, 'Ouvrez ce visuel depuis Mino.');
+    if (req.headers['sec-fetch-site'] !== 'same-origin') throw new HttpRefusal(403, 'Visuel refusé depuis une autre origine.');
+    const themes = url.searchParams.getAll('theme');
+    const theme = themes.length === 1 ? VISUAL_THEMES.find(name => name === themes[0]) : undefined;
+    if (!theme) throw new HttpRefusal(400, 'Thème attendu : light ou dark.');
+    const source = store.messageVisualSource(messageId);
+    if (!source.found) throw new HttpRefusal(404, 'Ce message n’existe pas.');
+    if (!source.verdict.allowed) throw new HttpRefusal(403, 'Les visuels de ce message ne s’affichent pas.');
+    const block = parseInlineVisuals(source.text).blocks.find(candidate => candidate.index === index);
+    if (!block) throw new HttpRefusal(404, 'Ce visuel n’existe pas.');
+    if (block.status !== 'ready') throw new HttpRefusal(422, 'Ce visuel dépasse les limites d’affichage.');
+    send(res, 200, 'text/html; charset=utf-8', renderInlineVisualHtml({ block, theme, root }), FRAME_HEADERS);
+  }
+
   async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
     if (!hosts.has(req.headers.host ?? '')) throw new HttpRefusal(421, 'Hôte refusé.');
     const url = new URL(req.url ?? '/', `http://127.0.0.1:${port}`);
@@ -529,6 +558,8 @@ export function createHttpServer(options: HttpOptions): Server {
         'cross-origin-resource-policy': 'same-origin',
       });
     }
+    const visual = /^\/api\/messages\/([A-Za-z0-9_-]{1,80})\/visuals\/([0-9]{1,3})$/.exec(path);
+    if (visual?.[1] && visual[2]) return sendInlineVisual(req, res, url, visual[1], Number(visual[2]));
     const artifact = /^\/api\/(versions|publications|messages)\/([A-Za-z0-9_-]{1,80})\/(download|preview)$/.exec(path);
     if (artifact?.[2]) {
       const file = artifact[1] === 'versions' ? store.versionFile(artifact[2])
@@ -536,12 +567,7 @@ export function createHttpServer(options: HttpOptions): Server {
       if (artifact[3] === 'download') return sendDownload(res, file);
       if (!file || file.mediaType !== 'text/html') throw new HttpRefusal(404, 'Cet aperçu HTML n’existe pas.');
       if (req.headers['sec-fetch-dest'] !== 'iframe') throw new HttpRefusal(403, 'Ouvrez cet aperçu depuis Mino.');
-      return send(res, 200, 'text/html; charset=utf-8', file.content, {
-        'content-security-policy': "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'; sandbox allow-scripts",
-        'x-frame-options': 'SAMEORIGIN',
-        'x-dns-prefetch-control': 'off',
-        'permissions-policy': 'camera=(), microphone=(), geolocation=(), payment=(), usb=(), clipboard-read=(), clipboard-write=()',
-      });
+      return send(res, 200, 'text/html; charset=utf-8', file.content, FRAME_HEADERS);
     }
     throw new HttpRefusal(404, 'Introuvable.');
   }

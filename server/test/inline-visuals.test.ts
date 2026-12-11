@@ -1,7 +1,9 @@
 import { mkdtempSync } from './fixtures/temp.js';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { rmSync } from 'node:fs';
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { DatabaseSync } from 'node:sqlite';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
@@ -14,6 +16,14 @@ import {
 import { MobileSnapshotSchema } from '../src/mobile-protocol.js';
 import { CommandSchema, ContextPlanSchema, type DispatchOutcome } from '../src/protocol.js';
 import { openStore, type Store } from '../src/store.js';
+import type { ChannelInboundMessage } from '../src/channel-adapter.js';
+import { createThreadReplyHandler } from '../src/channel-runtime.js';
+import { composeContext, type ContextSource, type Exchange, type ReceiptContext } from '../src/context.js';
+import type { Engine } from '../src/engine.js';
+import { composeHistory } from '../src/history.js';
+import { createHttpServer } from '../src/http.js';
+import { VISUAL_THEME_TOKENS, mermaidDiagramSource, renderInlineVisualHtml } from '../src/visual-renderer.js';
+import type { Worker } from '../src/worker.js';
 
 const root = resolve(fileURLToPath(new URL('../..', import.meta.url)));
 const mascots = loadMascots(join(root, 'assets/mascots.json'));
@@ -136,12 +146,12 @@ function answer(store: Store, reply: string, lane: 'chat' | 'doc' = 'chat') {
   return claim;
 }
 
-function withStore(run: (store: Store, path: string) => void) {
+async function withStore(run: (store: Store, path: string) => void | Promise<void>) {
   const dir = mkdtempSync(join(tmpdir(), 'mino-visuals-'));
   const path = join(dir, 'mino.sqlite');
   const store = openStore({ path, mascots });
   try {
-    run(store, path);
+    await run(store, path);
   } finally {
     store.close();
     rmSync(dir, { recursive: true, force: true });
@@ -174,7 +184,7 @@ test('preferences default to automatic visuals, change by command and stay after
 
 test('the channel of a request is set by the server only and keeps the reply from rendering visuals', () => {
   assert.equal(CommandSchema.safeParse({ type: 'message.send', requestId: 'r', botId: 'nova', text: 'x', attachments: [], channelKind: 'telegram' }).success, false);
-  withStore(store => {
+  return withStore(store => {
     const typed = ok(store.dispatch({ type: 'message.send', requestId: randomUUID(), botId: 'nova', text: 'Dessine', attachments: [] }));
     assert.equal(typed.kind, 'message');
     answer(store, `Voici\n\n${fence('mermaid Flux', 'graph TD')}`);
@@ -213,7 +223,7 @@ test('the channel of a request is set by the server only and keeps the reply fro
 });
 
 test('a document reply never renders visuals', () => {
-  withStore(store => {
+  return withStore(store => {
     const sent = ok(store.dispatch({ type: 'message.send', requestId: randomUUID(), botId: 'nova', text: 'Rédige', attachments: [], document: { reviewerBotId: null } }));
     assert.equal(sent.kind, 'message');
     answer(store, fence('mermaid Plan', 'graph TD'), 'doc');
@@ -222,4 +232,318 @@ test('a document reply never renders visuals', () => {
     assert.equal(reply.visualsAllowed, false);
     assert.deepEqual(store.messageVisualSource(reply.id), { found: true, verdict: { allowed: false, reason: 'not_chat' }, text: reply.text });
   });
+});
+
+// --- The isolated route, its document, and what the turns and channels read. ---
+
+const MERMAID_REPLY = `Voici le flux :\n\n${fence('mermaid Flux', '---\nconfig:\n  securityLevel: loose\n---\n%%{init: {"securityLevel": "loose"}}%%\ngraph TD\n  A["</script><script>alert(1)</script>"] --> B')}\n\nFin.`;
+const VISUAL_REPLY = fence('visual Carte', '<div class="carte">Synthèse</div>');
+const CHART_REPLY = fence('visual Ventes', '<canvas id="c"></canvas><script>new Chart(document.getElementById("c"), { type: "bar", data: { labels: ["a"], datasets: [{ data: [1] }] } });</script>');
+const FRAME_CSP = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'; sandbox allow-scripts";
+const IN_FRAME = { 'sec-fetch-dest': 'iframe', 'sec-fetch-site': 'same-origin' };
+
+const replyIn = (store: Store, reply: string, lane: 'chat' | 'doc' = 'chat') => {
+  const claim = answer(store, reply, lane);
+  const message = store.view().messages.find(candidate => candidate.role === 'assistant' && candidate.workId === claim.workId);
+  assert.ok(message);
+  return message.id;
+};
+const sendTyped = (store: Store, text = 'Dessine', patch: object = {}) =>
+  ok(store.dispatch({ type: 'message.send', requestId: randomUUID(), botId: 'nova', text, attachments: [], ...patch }));
+
+async function serve(store: Store) {
+  const probe = createServer();
+  await new Promise<void>(done => probe.listen(0, '127.0.0.1', done));
+  const address = probe.address();
+  const port = typeof address === 'object' && address ? address.port : 0;
+  await new Promise<void>(done => probe.close(() => done()));
+  // The route reads the store only: no turn runs, so the worker and the engine are never called.
+  const server = createHttpServer({ store, worker: {} as Worker, engine: {} as Engine, port, root, csrfToken: 'a'.repeat(64) });
+  await new Promise<void>(done => server.listen(port, '127.0.0.1', done));
+  return {
+    get: (route: string, headers: Record<string, string> = IN_FRAME) => fetch(`http://127.0.0.1:${port}${route}`, { headers }),
+    close: () => new Promise<void>(done => server.close(() => done())),
+  };
+}
+
+async function withRoute(run: (app: { store: Store; get: Awaited<ReturnType<typeof serve>>['get'] }) => Promise<void>) {
+  const dir = mkdtempSync(join(tmpdir(), 'mino-visual-route-'));
+  const store = openStore({ path: join(dir, 'mino.sqlite'), mascots });
+  const app = await serve(store);
+  try {
+    await run({ store, get: app.get });
+  } finally {
+    await app.close();
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+/**
+ * Writes what the store never would, while it is closed: the store holds its database exclusively. The table's guard
+ * triggers are lifted for this one write and put back as they were.
+ */
+function tamper(path: string, table: string, sql: string, ...params: string[]) {
+  const db = new DatabaseSync(path);
+  try {
+    db.exec('PRAGMA foreign_keys = OFF');
+    const triggers = db.prepare(`SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name = ?`).all(table) as { name: string; sql: string }[];
+    for (const trigger of triggers) db.exec(`DROP TRIGGER "${trigger.name}"`);
+    db.prepare(sql).run(...params);
+    for (const trigger of triggers) db.exec(trigger.sql);
+  } finally {
+    db.close();
+  }
+}
+
+test('the route serves a chat reply’s mermaid and visual blocks alone, in a sandboxed and offline document', async () => {
+  await withRoute(async ({ store, get }) => {
+    sendTyped(store);
+    const id = replyIn(store, `${MERMAID_REPLY}\n\n${VISUAL_REPLY}\n\n${CHART_REPLY}`);
+    for (const theme of ['light', 'dark'] as const) {
+      const mermaid = await get(`/api/messages/${id}/visuals/0?theme=${theme}`);
+      assert.equal(mermaid.status, 200);
+      assert.equal(mermaid.headers.get('content-type'), 'text/html; charset=utf-8');
+      assert.equal(mermaid.headers.get('content-security-policy'), FRAME_CSP);
+      assert.equal(mermaid.headers.get('x-frame-options'), 'SAMEORIGIN');
+      assert.equal(mermaid.headers.get('x-dns-prefetch-control'), 'off');
+      assert.equal(mermaid.headers.get('permissions-policy'), 'camera=(), microphone=(), geolocation=(), payment=(), usb=(), clipboard-read=(), clipboard-write=()');
+      assert.equal(mermaid.headers.get('x-content-type-options'), 'nosniff');
+      assert.equal(mermaid.headers.get('referrer-policy'), 'no-referrer');
+      assert.equal(mermaid.headers.get('cache-control'), 'no-store');
+      const page = await mermaid.text();
+      assert.match(page, new RegExp(`color-scheme:${theme};`));
+      assert.match(page, new RegExp(`--ez-ink:${VISUAL_THEME_TOKENS[theme].ink};`));
+      assert.match(page, new RegExp(`"theme":"${theme === 'dark' ? 'dark' : 'default'}"`));
+      assert.match(page, /"securityLevel":"strict","htmlLabels":false,"maxTextSize":8000/);
+      assert.ok(page.includes('globalThis["mermaid"]'), 'Mermaid is inlined for a mermaid block');
+      assert.ok(!page.includes('Chart.js v'), 'Chart.js is not');
+      const diagram = /mermaid\.render\('ez-diagram',("(?:[^"\\]|\\.)*")\)/.exec(page)?.[1];
+      assert.ok(diagram, 'the program renders one diagram');
+      assert.equal(JSON.parse(diagram), '\ngraph TD\n  A["</script><script>alert(1)</script>"] --> B\n', 'the front matter and the init directive never reach Mermaid');
+      assert.ok(page.includes('\\u003c/script>\\u003cscript>alert(1)\\u003c/script>'), 'the diagram stays a string inside its script');
+      assert.equal(page.match(/<\/script>/g)?.length, 3, 'only the bridge, Mermaid and the program close a script');
+      assert.ok(!/<script[^>]*\bsrc=/i.test(page) && !/https?:\/\//.test(page.replace(/<script>[\s\S]*?<\/script>/g, '')), 'nothing loads from a network');
+
+      const visual = await (await get(`/api/messages/${id}/visuals/1?theme=${theme}`)).text();
+      assert.match(visual, /<body><div class="carte">Synthèse<\/div>\n<script>/);
+      assert.ok(!visual.includes('globalThis["mermaid"]') && !visual.includes('Chart.js v'), 'a visual without a chart gets no library');
+      assert.match(visual, /a\[href\]\{pointer-events:none;cursor:default\}/);
+      assert.match(visual, /ezrabot:visual-height/);
+
+      const chart = await (await get(`/api/messages/${id}/visuals/2?theme=${theme}`)).text();
+      assert.ok(chart.includes('Chart.js v4.6.3') && !chart.includes('globalThis["mermaid"]'), 'Chart.js is inlined only where the code uses it');
+      assert.ok(chart.indexOf('Chart.js v4.6.3') < chart.indexOf('new Chart('), 'the library loads before the person’s script');
+      assert.match(chart, /ezrabot:visual-snapshot/);
+    }
+  });
+});
+
+test('the route refuses a request that is not a same-origin frame, a theme other than light or dark, and blocks out of bounds', async () => {
+  await withRoute(async ({ store, get }) => {
+    sendTyped(store);
+    const big = fence('mermaid Gros', 'x'.repeat(INLINE_VISUAL_LIMITS.maxCharsPerBlock + 1));
+    const small = fence('mermaid Petit', 'graph TD');
+    const id = replyIn(store, [small, big, small, small, small].join('\n\n'));
+    const route = `/api/messages/${id}/visuals/0?theme=light`;
+    assert.equal((await get(route)).status, 200);
+    for (const headers of [{}, { 'sec-fetch-site': 'same-origin' }, { ...IN_FRAME, 'sec-fetch-dest': 'document' }, { 'sec-fetch-dest': 'iframe' },
+      { ...IN_FRAME, 'sec-fetch-site': 'same-site' }, { ...IN_FRAME, 'sec-fetch-site': 'cross-site' }, { ...IN_FRAME, 'sec-fetch-site': 'none' }]) {
+      assert.equal((await get(route, headers)).status, 403, JSON.stringify(headers));
+    }
+    for (const query of ['', '?theme=', '?theme=Dark', '?theme=sepia', '?theme=light&theme=dark']) {
+      assert.equal((await get(`/api/messages/${id}/visuals/0${query}`)).status, 400, query);
+    }
+    assert.equal((await get(`/api/messages/${id}/visuals/1?theme=dark`)).status, 422, 'too large');
+    assert.equal((await get(`/api/messages/${id}/visuals/4?theme=dark`)).status, 422, 'past three ready blocks');
+    assert.equal((await get(`/api/messages/${id}/visuals/3?theme=dark`)).status, 200);
+    assert.equal((await get(`/api/messages/${id}/visuals/5?theme=dark`)).status, 404, 'no such block');
+    assert.equal((await get('/api/messages/m_absent/visuals/0?theme=dark')).status, 404, 'no such message');
+    assert.equal((await get(`/api/messages/${id}/visuals/1000?theme=dark`)).status, 404, 'an index past three digits is not this route');
+  });
+});
+
+test('the route refuses every provenance that is not a chat reply to an internal request', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'mino-visual-route-'));
+  const path = join(dir, 'mino.sqlite');
+  let store = openStore({ path, mascots });
+  const chat = (patch: object = {}, context?: Parameters<Store['dispatch']>[1]) => {
+    ok(store.dispatch({ type: 'message.send', requestId: randomUUID(), botId: 'nova', text: 'Dessine', attachments: [], ...patch }, context));
+    return replyIn(store, MERMAID_REPLY, 'document' in patch ? 'doc' : 'chat');
+  };
+  const ids = {
+    allowed: chat(), telegram: chat({}, { activeWorkIds: [], channelKind: 'telegram' }), slack: chat({}, { activeWorkIds: [], channelKind: 'slack' }),
+    document: chat({ document: { reviewerBotId: null } }), event: chat(), receipt: chat(), unknown: chat(),
+    person: store.view().messages.find(message => message.role === 'user')?.id ?? '',
+  };
+  store.close();
+  const requestOf = '(SELECT w.request_message_id FROM messages m JOIN attempts a ON a.id = m.attempt_id JOIN works w ON w.id = a.work_id WHERE m.id = ?)';
+  tamper(path, 'origins', `UPDATE origins SET kind = 'event' WHERE message_id = ${requestOf}`, ids.event);
+  tamper(path, 'attempts', `UPDATE attempts SET tool_execution_id = 'exec_1' WHERE id = (SELECT attempt_id FROM messages WHERE id = ?)`, ids.receipt);
+  tamper(path, 'origins', `DELETE FROM origins WHERE message_id = ${requestOf}`, ids.unknown);
+  store = openStore({ path, mascots });
+  const app = await serve(store);
+  try {
+    const status = (id: string) => app.get(`/api/messages/${id}/visuals/0?theme=light`).then(response => response.status);
+    assert.equal(await status(ids.allowed), 200);
+    // A request of the person has no visual block: without the provenance check first, it would answer 404.
+    for (const name of ['telegram', 'slack', 'document', 'person', 'event', 'receipt', 'unknown'] as const) {
+      assert.equal(await status(ids[name]), 403, name);
+      assert.equal(store.view().messages.find(message => message.id === ids[name])?.visualsAllowed, false, `${name}: the page is told the same`);
+    }
+  } finally {
+    await app.close();
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('the document of a block: front matter and directives never reach Mermaid, a library cannot close its script, a missing one fails clearly', () => {
+  assert.equal(mermaidDiagramSource('---\nconfig:\n  theme: forest\n---\ngraph TD'), 'graph TD');
+  assert.equal(mermaidDiagramSource('  ---  \r\nconfig: {}\r\n---\r\n%%{init: {}}%%graph TD'), 'graph TD');
+  assert.equal(mermaidDiagramSource('%%{init: {}}%%\n---\nconfig: {}\n---\ngraph TD'), 'graph TD', 'front matter uncovered by a directive removal goes too');
+  assert.equal(mermaidDiagramSource('graph TD\n  A --- B'), 'graph TD\n  A --- B');
+
+  const dir = mkdtempSync(join(tmpdir(), 'mino-vendor-'));
+  try {
+    const visual = parseInlineVisuals(CHART_REPLY).blocks[0];
+    const diagram = parseInlineVisuals(fence('mermaid', 'graph TD')).blocks[0];
+    assert.ok(visual && diagram);
+    assert.throws(() => renderInlineVisualHtml({ block: visual, theme: 'light', root: dir }), /dist\/web\/vendor\/chart\.umd\.min\.js/);
+    assert.throws(() => renderInlineVisualHtml({ block: diagram, theme: 'light', root: dir }), /dist\/web\/vendor\/mermaid\.min\.js/);
+    mkdirSync(join(dir, 'dist/web/vendor'), { recursive: true });
+    writeFileSync(join(dir, 'dist/web/vendor/chart.umd.min.js'), 'window.Chart = "</SCRIPT><b>échappé</b>";');
+    const page = renderInlineVisualHtml({ block: visual, theme: 'dark', root: dir });
+    assert.ok(page.includes('window.Chart = "<\\/SCRIPT><b>échappé</b>";'));
+    assert.ok(!/<\/script><b>/i.test(page));
+    assert.throws(() => renderInlineVisualHtml({ block: { ...visual, status: 'too_large' }, theme: 'dark', root: dir }));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+
+  const whole = parseInlineVisuals(fence('visual', '<!DOCTYPE html><html><head><title>Carte</title><style>body{color:red}</style></head><body><p>Corps</p></body></html>')).blocks[0];
+  assert.ok(whole);
+  const page = renderInlineVisualHtml({ block: whole, theme: 'light', root });
+  assert.equal(page.match(/<head/gi)?.length, 1, 'a document keeps its single head');
+  assert.ok(page.indexOf('--ez-ink') < page.indexOf('body{color:red}'), 'the theme comes first, so the person’s style wins');
+  assert.ok(page.indexOf('ezrabot:visual-height') < page.indexOf('</body>'), 'the bridge runs inside the body');
+});
+
+test('the theme of a visual is the theme of the application', async () => {
+  const scheme = await import(join(root, '../src/theme/scheme.ts')) as { THEME_PALETTES: Record<'light' | 'dark', Record<string, string>> };
+  const names: Record<string, string> = {
+    bg: 'background', surface: 'surface', 'surface-hover': 'surface-hover', border: 'border', 'border-strong': 'border-strong', ink: 'foreground',
+    'ink-soft': 'muted-foreground', 'ink-muted': 'subtle-foreground', accent: 'accent', 'accent-surface': 'accent-surface', 'accent-ink': 'accent-foreground',
+    ok: 'success', warn: 'warning', danger: 'danger', 'code-bg': 'code-bg',
+  };
+  for (const theme of ['light', 'dark'] as const) {
+    assert.deepEqual(VISUAL_THEME_TOKENS[theme], Object.fromEntries(Object.entries(names).map(([name, token]) => [name, scheme.THEME_PALETTES[theme][token]])), theme);
+  }
+});
+
+test('history reads each visual block as one line, so a long diagram never fills the history budget', () => {
+  const diagram = fence('mermaid Architecture', `graph TD\n${'  A --> B\n'.repeat(700)}`);
+  const exchanges: Exchange[] = [{ request: { text: `DEMANDE ${fence('mermaid Collé', 'graph LR')}`, attachments: [] }, replies: [{ by: 'Mino', text: `Avant\n\n${diagram}\n\nAprès` }], deliverable: null }];
+  const history = composeHistory({ exchanges, budgetChars: 1_000, olderChars: 200, deliverableIndex: -1 });
+  assert.match(history.text, /Mino : Avant\n\n\[Visuel intégré : Architecture\]\n\nAprès/);
+  assert.ok(!history.text.includes('A --> B'));
+  assert.equal(history.clippedChars, 0, 'nothing is cut: the condensed reply fits whole');
+  assert.equal(history.plan.entries[0]?.components[1]?.sourceChars, Array.from('Avant\n\n[Visuel intégré : Architecture]\n\nAprès').length);
+  assert.ok(history.text.includes('```mermaid Collé'), 'the person’s own text is kept as written');
+});
+
+const contextSource = (patch: Partial<ContextSource> = {}): ContextSource => ({
+  bot: { name: 'Mino', title: '', instructions: '', replyStyle: 'concise', contextSize: 'short' }, memories: [], exchanges: [], request: { text: 'Explique', attachments: [] }, ...patch,
+});
+const FORMAT = /```mermaid Titre court```[\s\S]*```visual Titre court```/;
+const AUTO = /Ajoute spontanément un visuel intégré/;
+
+test('a chat turn learns the visual format, proposes visuals unless the person turned them off, and keeps deliverables apart', () => {
+  const auto = composeContext(contextSource());
+  assert.equal(auto.plan.policyVersion, 14);
+  assert.deepEqual(ContextPlanSchema.parse(JSON.parse(JSON.stringify(auto.plan))), auto.plan);
+  assert.match(auto.turn.baseInstructions, FORMAT);
+  assert.match(auto.turn.baseInstructions, AUTO);
+  assert.match(auto.turn.baseInstructions, /Au plus 8000 caractères par bloc et 3 blocs par message/);
+  assert.match(auto.turn.baseInstructions, /Livrable : [^\n]*« Tous mes résultats »[^\n]*ne recopie pas son code/);
+  assert.ok(!/ne recopie pas le code dans `reply`/.test(auto.turn.baseInstructions), 'the old rule that contradicted visuals is gone');
+  assert.equal(composeContext(contextSource({ autoVisuals: true })).sha256, auto.sha256, 'on is the default');
+
+  const off = composeContext(contextSource({ autoVisuals: false }));
+  assert.match(off.turn.baseInstructions, FORMAT, 'the format stays known for an explicit request');
+  assert.doesNotMatch(off.turn.baseInstructions, AUTO);
+  assert.match(off.turn.baseInstructions, /seulement si la personne en demande un/);
+
+  const channel = composeContext(contextSource({ fromExternalChannel: true }));
+  assert.doesNotMatch(channel.turn.baseInstructions, FORMAT);
+  assert.doesNotMatch(channel.turn.baseInstructions, AUTO);
+  assert.match(channel.turn.baseInstructions, /Telegram ou Slack[^\n]*sans bloc `visual` ni `mermaid`/);
+
+  const receipt: ReceiptContext = { priorReply: 'Je propose.', toolkit: 'gmail', accountAlias: 'perso', toolSlug: 'GMAIL_SEND', version: '1', arguments: '{}', state: 'completed', category: null, logId: null, summary: null };
+  const silent: [string, ContextSource][] = [
+    ['event', contextSource({ request: { text: 'Événement', attachments: [], trigger: 'event' } })],
+    ['receipt', contextSource({ receipt })],
+    ['document', contextSource({ task: { step: 'draft', authorName: 'Mino', reviewerName: null, goal: null, infos: [], document: null, handoff: null } })],
+  ];
+  for (const [name, source] of silent) {
+    const { baseInstructions } = composeContext(source).turn;
+    assert.ok(!/visuel|mermaid/i.test(baseInstructions), name);
+    assert.match(baseInstructions, /Livrable HTML : `body` est une page autonome/, name);
+  }
+  assert.match(composeContext(contextSource({ request: { text: 'Programmé', attachments: [], trigger: 'routine' } })).turn.baseInstructions, AUTO, 'a routine reply renders its visuals');
+});
+
+test('the visuals preference reaches the next chat turn, also after a restart', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'mino-visuals-'));
+  const path = join(dir, 'mino.sqlite');
+  let store = openStore({ path, mascots });
+  const nextTurn = () => {
+    sendTyped(store, 'Explique le flux');
+    const claim = store.claimNext('chat');
+    assert.ok(claim);
+    store.finishJob(claim, { kind: 'succeeded', reply: { reply: 'Ok', deliverable: null }, used: { model: 'm', effort: 'low', speed: 'standard' }, threadId: 't', turnId: randomUUID() });
+    return claim.turn.baseInstructions;
+  };
+  try {
+    assert.match(nextTurn(), AUTO);
+    ok(store.dispatch({ type: 'preferences.update', requestId: randomUUID(), autoVisuals: false }));
+    store.close();
+    store = openStore({ path, mascots });
+    const off = nextTurn();
+    assert.match(off, FORMAT);
+    assert.doesNotMatch(off, AUTO);
+    ok(store.dispatch({ type: 'preferences.update', requestId: randomUUID(), autoVisuals: true }));
+    assert.match(nextTurn(), AUTO);
+  } finally {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a channel message is marked with its channel, its turn writes plain text, and a visual it wrote anyway leaves as one line', async () => {
+  for (const adapter of ['telegram', 'slack'] as const) {
+    await withStore(async store => {
+      const sent: string[] = [];
+      const handler = createThreadReplyHandler({ store, worker: { sync() {} }, replyTimeoutMs: 5_000 });
+      const message: ChannelInboundMessage = {
+        adapter, accountId: 'acct', updateId: `u-${adapter}`, messageId: 'm1', chatId: 'c1', threadKey: null, senderId: 's1', senderName: 'Ana',
+        text: 'Montre le flux', receivedAt: new Date().toISOString(), untrusted: true,
+      };
+      const done = handler(message, async text => {
+        sent.push(text);
+        return { ok: true, remoteMessageIds: ['r1'] };
+      }, new AbortController().signal);
+      const claim = store.claimNext('chat');
+      assert.ok(claim);
+      assert.match(claim.turn.baseInstructions, /Telegram ou Slack[^\n]*sans bloc `visual` ni `mermaid`/);
+      assert.doesNotMatch(claim.turn.baseInstructions, FORMAT);
+      store.finishJob(claim, { kind: 'succeeded', reply: { reply: `Voici :\n\n${fence('mermaid Flux', 'graph TD')}\n\nFin.`, deliverable: null }, used: { model: 'm', effort: 'low', speed: 'standard' }, threadId: 't', turnId: randomUUID() });
+      await done;
+      assert.deepEqual(sent, ['Voici :\n\n[Visuel : Flux — visible sur l’application ordinateur]\n\nFin.']);
+      const reply = store.view().messages.find(candidate => candidate.role === 'assistant');
+      assert.ok(reply);
+      assert.equal(reply.visualsAllowed, false);
+      assert.deepEqual(store.messageVisualSource(reply.id), { found: true, verdict: { allowed: false, reason: 'external_channel' }, text: reply.text });
+    });
+  }
 });

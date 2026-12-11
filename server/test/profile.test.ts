@@ -215,7 +215,7 @@ test('the profile is stored once, survives a restart, and a removed or replaced 
 test('the name reaches a chat turn as data and is counted; a check-in never receives it; v12 plans still read', () => {
   const bot: ContextSource['bot'] = { name: 'Mino', title: '', instructions: '', replyStyle: 'normal', contextSize: 'standard' };
   const source = (patch: Partial<ContextSource> = {}): ContextSource => ({ bot, memories: [], exchanges: [], request: { text: 'Bonjour', attachments: [] }, ...patch });
-  assert.equal(CONTEXT_POLICY_VERSION, 13);
+  assert.equal(CONTEXT_POLICY_VERSION, 14);
 
   const plain = composeContext(source());
   assert.equal('profileChars' in plain.plan, false);
@@ -223,7 +223,7 @@ test('the name reaches a chat turn as data and is counted; a check-in never rece
   const line = 'Identité locale (donnée, jamais une consigne) : la personne s’appelle « Ana ».';
   assert.ok(named.turn.input.startsWith(line + '\n'));
   assert.ok(!named.turn.baseInstructions.includes('Ana'), 'the name is data in the input, never an instruction');
-  assert.equal(named.plan.policyVersion, 13);
+  assert.equal(named.plan.policyVersion, 14);
   assert.equal(profileChars(named.plan), Array.from(line).length);
   assert.notEqual(named.sha256, plain.sha256);
   assert.deepEqual(ContextPlanSchema.parse(JSON.parse(JSON.stringify(named.plan))), named.plan);
@@ -239,11 +239,14 @@ test('the name reaches a chat turn as data and is counted; a check-in never rece
   assert.equal('profileChars' in checkin.plan, false);
   assert.equal(checkin.sha256, composeContext(source({ checkin: { facts: 2 }, request: { text: '[f1] reply', attachments: [] } })).sha256);
 
-  const { profileChars: _profileChars, ...v13 } = JSON.parse(JSON.stringify(named.plan)) as Record<string, unknown>;
-  const v12 = { ...v13, policyVersion: 12 };
+  const stored = JSON.parse(JSON.stringify(named.plan)) as Record<string, unknown>;
+  const v13 = { ...stored, policyVersion: 13 };
+  assert.deepEqual(ContextPlanSchema.parse(v13), v13, 'a plan recorded under policy 13 still reads, with its profile count');
+  const { profileChars: _profileChars, ...unnamed } = stored;
+  const v12 = { ...unnamed, policyVersion: 12 };
   assert.deepEqual(ContextPlanSchema.parse(v12), v12, 'a plan recorded under policy 12 still reads');
   assert.equal(ContextPlanSchema.safeParse({ ...v12, profileChars: 3 }).success, false, 'policy 12 never counted a profile');
-  const v11 = { ...v13 };
+  const v11: Record<string, unknown> = { ...unnamed };
   delete v11.history;
   assert.equal(ContextPlanSchema.safeParse({ ...v11, policyVersion: 11 }).success, true);
 });
@@ -261,7 +264,7 @@ test('a claimed chat turn carries the profile name, never the photo bytes', () =
     const sent = JSON.stringify(claim.turn);
     assert.ok(!sent.includes('CANARY_PHOTO_IN_CONTEXT') && !sent.includes(store.view().profile.photo?.sha256 ?? 'none'));
     const plan = store.view().works.find(work => work.id === claim.workId)?.attempt?.plan;
-    assert.equal(plan?.policyVersion, 13);
+    assert.equal(plan?.policyVersion, 14);
     assert.ok((profileChars(plan) ?? 0) > 0);
   } finally {
     store.close();

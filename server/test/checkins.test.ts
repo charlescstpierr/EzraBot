@@ -556,7 +556,7 @@ test('the check-in turn carries kinds and opaque references only, has no tool, a
     assert.equal(work?.state, 'done');
     assert.deepEqual(work?.versions, []);
     assert.deepEqual(work?.proposals, []);
-    assert.equal(work?.attempt?.plan?.policyVersion, 13, 'the context policy of the other turns is unchanged');
+    assert.equal(work?.attempt?.plan?.policyVersion, 14, 'the context policy of the other turns is unchanged');
     assert.deepEqual([work?.attempt?.plan?.exchanges, work?.attempt?.plan?.memory.count], [{ full: 0, brief: 0, omitted: 0 }, 0]);
   } finally { await s.close(); }
 });
