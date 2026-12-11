@@ -1,10 +1,19 @@
-import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
+import {
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+  type RefObject,
+} from "react";
 import { Code2, Download, Maximize2, X } from "lucide-react";
 import {
   INLINE_VISUAL_LIMITS,
   parseInlineVisuals,
   parseStreamingInlineVisuals,
   type InlineVisualBlock,
+  type InlineVisualKind,
 } from "../../server/src/inline-visuals";
 import { Markdown } from "../Markdown";
 import { CopyButton, downloadFile } from "../documents/preview";
@@ -15,8 +24,95 @@ import {
   type VisualSnapshot,
 } from "./visual-export";
 
-/** The frame's height until it reports its own. */
-const DEFAULT_FRAME_HEIGHT = 240;
+/** A card's height before its frame reports one, shared by the streaming skeleton and the saved card. */
+const INITIAL_HEIGHT_BY_KIND: Record<InlineVisualKind, number> = {
+  mermaid: 280,
+  visual: 320,
+};
+
+const clampHeight = (height: number) =>
+  Math.min(
+    INLINE_VISUAL_LIMITS.maxHeightPx,
+    Math.max(INLINE_VISUAL_LIMITS.minHeightPx, Math.ceil(height)),
+  );
+
+/**
+ * The last height each frame measured, keyed by `messageId:index:theme`, so a card reopened in this tab starts at its
+ * real size. Kept in `sessionStorage` when the page may use it; the oldest entries go first past `max`.
+ */
+const VisualHeightCache = {
+  storageKey: "ezrabot.visualHeights",
+  max: 200,
+  entries: null as Map<string, number> | null,
+  load(): Map<string, number> {
+    if (this.entries) return this.entries;
+    this.entries = new Map();
+    try {
+      const saved: unknown = JSON.parse(
+        sessionStorage.getItem(this.storageKey) ?? "[]",
+      );
+      if (Array.isArray(saved))
+        for (const entry of saved.slice(-this.max))
+          if (
+            Array.isArray(entry) &&
+            typeof entry[0] === "string" &&
+            typeof entry[1] === "number" &&
+            Number.isFinite(entry[1])
+          )
+            this.entries.set(entry[0], clampHeight(entry[1]));
+    } catch {
+      // Storage blocked or unreadable: the cache lives in memory only.
+    }
+    return this.entries;
+  },
+  get(key: string): number | undefined {
+    return this.load().get(key);
+  },
+  set(key: string, height: number) {
+    const entries = this.load();
+    if (entries.get(key) === height) return;
+    entries.delete(key);
+    entries.set(key, height);
+    for (const oldest of entries.keys()) {
+      if (entries.size <= this.max) break;
+      entries.delete(oldest);
+    }
+    try {
+      sessionStorage.setItem(this.storageKey, JSON.stringify([...entries]));
+    } catch {
+      // Storage full or blocked: the memory copy still serves this page.
+    }
+  },
+};
+
+/**
+ * Chromium and Firefox keep the reading position themselves when content above it changes size (`overflow-anchor`).
+ * Elsewhere, a card entirely above the visible part of the thread moves the scroll by its own change of height.
+ */
+const nativeScrollAnchoring =
+  typeof CSS !== "undefined" && CSS.supports("overflow-anchor", "auto");
+
+function useScrollAnchor(card: RefObject<HTMLElement | null>) {
+  useEffect(() => {
+    const element = card.current;
+    if (!element || nativeScrollAnchoring || typeof ResizeObserver === "undefined")
+      return;
+    let last = element.offsetHeight;
+    const observer = new ResizeObserver(() => {
+      const next = element.offsetHeight;
+      const delta = next - last;
+      last = next;
+      const scroller = element.closest<HTMLElement>(".ez-chat-scroll");
+      if (!delta || !scroller) return;
+      const wasAbove =
+        element.getBoundingClientRect().bottom - delta <=
+        scroller.getBoundingClientRect().top;
+      if (wasAbove) scroller.scrollTop += delta;
+    });
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [card]);
+}
 
 /**
  * At most `maxConcurrentIframes` frames across the page. The most recently seen or asked-for cards hold the slots; a
@@ -93,15 +189,19 @@ function parseSnapshot(data: Record<string, unknown>): VisualSnapshot | null {
 
 /**
  * Listens to the frame only: a message counts when it comes from the sandboxed (`null`) origin of this very frame and
- * has the expected shape. Heights are clamped and applied at most once every `heightThrottleMs`. A snapshot belongs to
- * the document that sent it: a new `src`, such as another theme, drops it.
+ * has the expected shape. Heights are clamped, applied at most once every `heightThrottleMs` and remembered under
+ * `heightKey`. A height or a snapshot belongs to the document that sent it: a new `src`, such as another theme, drops it.
  */
 function useFrameBridge(
   frame: RefObject<HTMLIFrameElement | null>,
   active: boolean,
   src: string,
+  heightKey: string,
 ) {
-  const [height, setHeight] = useState<number | null>(null);
+  const [measured, setMeasured] = useState<{
+    src: string;
+    height: number;
+  } | null>(null);
   const snapshot = useRef<{ src: string; snapshot: VisualSnapshot } | null>(
     null,
   );
@@ -116,8 +216,11 @@ function useFrameBridge(
     const apply = () => {
       timer = undefined;
       last = Date.now();
-      if (pending !== null) setHeight(pending);
+      if (pending === null) return;
+      const height = pending;
       pending = null;
+      VisualHeightCache.set(heightKey, height);
+      setMeasured({ src, height });
     };
     const onMessage = (event: MessageEvent) => {
       const own = frame.current?.contentWindow;
@@ -131,10 +234,7 @@ function useFrameBridge(
           !Number.isFinite(message.height)
         )
           return;
-        pending = Math.min(
-          INLINE_VISUAL_LIMITS.maxHeightPx,
-          Math.max(INLINE_VISUAL_LIMITS.minHeightPx, Math.ceil(message.height)),
-        );
+        pending = clampHeight(message.height);
         const wait =
           INLINE_VISUAL_LIMITS.heightThrottleMs - (Date.now() - last);
         if (wait <= 0) apply();
@@ -149,10 +249,14 @@ function useFrameBridge(
       window.removeEventListener("message", onMessage);
       if (timer) clearTimeout(timer);
     };
-  }, [frame, active, src]);
+  }, [frame, active, src, heightKey]);
   const currentSnapshot = () =>
     snapshot.current?.src === src ? snapshot.current.snapshot : null;
-  return { height, currentSnapshot };
+  return {
+    measuredHeight: measured?.src === src ? measured.height : null,
+    lastHeight: measured?.height ?? null,
+    currentSnapshot,
+  };
 }
 
 function CodePanel({ block }: { block: InlineVisualBlock }) {
@@ -168,17 +272,80 @@ function CodePanel({ block }: { block: InlineVisualBlock }) {
   );
 }
 
-function CodeToggle({ open, toggle }: { open: boolean; toggle: () => void }) {
+function IconAction({
+  label,
+  icon,
+  onClick,
+  expanded,
+}: {
+  label: string;
+  icon: ReactNode;
+  onClick: () => void;
+  expanded?: boolean;
+}) {
   return (
     <button
       type="button"
       className="ez-visual-action"
-      aria-expanded={open}
-      onClick={toggle}
+      aria-label={label}
+      title={label}
+      aria-expanded={expanded}
+      onClick={onClick}
     >
-      <Code2 size={14} aria-hidden="true" />
-      {open ? "Masquer le code" : "Voir le code"}
+      {icon}
     </button>
+  );
+}
+
+function CodeToggle({ open, toggle }: { open: boolean; toggle: () => void }) {
+  return (
+    <IconAction
+      label={open ? "Masquer le code" : "Voir le code"}
+      icon={<Code2 size={15} aria-hidden="true" />}
+      expanded={open}
+      onClick={toggle}
+    />
+  );
+}
+
+/** The attribution EzraBot writes outside every visual, in words, so a visual cannot pass itself off as the app. */
+function Attribution({
+  id,
+  badge,
+  title,
+}: {
+  id?: string;
+  badge: string;
+  title: string;
+}) {
+  return (
+    <span id={id} className="ez-visual-label">
+      <span className="ez-visual-badge">{badge}</span>
+      <span className="ez-visual-separator" aria-hidden="true">
+        ·
+      </span>
+      <span className="ez-visual-title">{title}</span>
+    </span>
+  );
+}
+
+/** `id` names the figure: its caption also holds the actions, whose labels are not part of the visual's name. */
+function Caption({
+  id,
+  badge,
+  title,
+  children,
+}: {
+  id: string;
+  badge: string;
+  title: string;
+  children?: ReactNode;
+}) {
+  return (
+    <figcaption className="ez-visual-caption">
+      <Attribution id={id} badge={badge} title={title} />
+      {children && <div className="ez-visual-actions">{children}</div>}
+    </figcaption>
   );
 }
 
@@ -207,24 +374,27 @@ function DegradedCard({
   status: DegradedStatus;
 }) {
   const [code, setCode] = useState(false);
+  const labelId = useId();
   return (
-    <section
+    <figure
+      aria-labelledby={labelId}
       className="ez-visual-card ez-visual-degraded"
       data-visual-card=""
       data-visual-kind={block.kind}
       data-visual-index={block.index}
       data-visual-status={status}
+      data-code-open={code}
     >
-      <header className="ez-visual-header">
-        <span className="ez-visual-badge">{DEGRADED[status].badge}</span>
-        <strong className="ez-visual-title">{block.title}</strong>
-        <div className="ez-visual-actions">
-          <CodeToggle open={code} toggle={() => setCode(!code)} />
-        </div>
-      </header>
       <p className="ez-visual-note">{DEGRADED[status].note}</p>
       {code && <CodePanel block={block} />}
-    </section>
+      <Caption
+        id={labelId}
+        badge={DEGRADED[status].badge}
+        title={block.title}
+      >
+        <CodeToggle open={code} toggle={() => setCode(!code)} />
+      </Caption>
+    </figure>
   );
 }
 
@@ -242,9 +412,24 @@ function VisualCard({
   const dialog = useRef<HTMLDialogElement>(null);
   const [code, setCode] = useState(false);
   const [expanded, setExpanded] = useState(false);
+  const [loadedSrc, setLoadedSrc] = useState<string | null>(null);
+  const labelId = useId();
   const { mounted, request } = useFrameSlot(card);
+  useScrollAnchor(card);
   const src = `/api/messages/${encodeURIComponent(messageId)}/visuals/${block.index}?theme=${theme}`;
-  const { height, currentSnapshot } = useFrameBridge(frame, mounted, src);
+  const heightKey = `${messageId}:${block.index}:${theme}`;
+  const { measuredHeight, lastHeight, currentSnapshot } = useFrameBridge(
+    frame,
+    mounted,
+    src,
+    heightKey,
+  );
+  const height =
+    measuredHeight ??
+    VisualHeightCache.get(heightKey) ??
+    lastHeight ??
+    INITIAL_HEIGHT_BY_KIND[block.kind];
+  const ready = measuredHeight !== null || loadedSrc === src;
 
   useEffect(() => {
     if (expanded) dialog.current?.showModal();
@@ -260,100 +445,91 @@ function VisualCard({
       referrerPolicy="no-referrer"
       loading="lazy"
       title={block.title}
-      style={expanded ? undefined : { height: height ?? DEFAULT_FRAME_HEIGHT }}
+      style={expanded ? undefined : { height }}
+      onLoad={() => setLoadedSrc(src)}
     />
   );
 
   return (
-    <section
+    <figure
       ref={card}
+      aria-labelledby={labelId}
       className="ez-visual-card"
       data-visual-card=""
       data-visual-kind={block.kind}
       data-visual-index={block.index}
+      data-code-open={code}
     >
-      <header className="ez-visual-header">
-        <span className="ez-visual-badge">Visuel généré</span>
-        <strong className="ez-visual-title">{block.title}</strong>
-        <div className="ez-visual-actions">
-          <button
-            type="button"
-            className="ez-visual-action"
-            onClick={() => {
-              request();
-              setExpanded(true);
-            }}
+      <div
+        className="ez-visual-surface"
+        data-ready={mounted && !expanded ? ready : undefined}
+      >
+        {mounted && !expanded ? (
+          iframe
+        ) : (
+          <div className="ez-visual-placeholder" style={{ height }}>
+            {expanded ? (
+              <span>Visuel ouvert en grand.</span>
+            ) : (
+              <button
+                type="button"
+                className="ez-visual-show"
+                onClick={request}
+              >
+                Afficher le visuel
+              </button>
+            )}
+          </div>
+        )}
+        {expanded && (
+          <dialog
+            ref={dialog}
+            className="ez-visual-modal"
+            aria-label={`Visuel généré : ${block.title}`}
+            onClose={() => setExpanded(false)}
           >
-            <Maximize2 size={14} aria-hidden="true" />
-            Agrandir
-          </button>
-          <button
-            type="button"
-            className="ez-visual-action"
-            onClick={() =>
-              downloadFile(
-                visualExportFilename(block.title, block.index),
-                buildStaticVisualExportHtml({
-                  kind: block.kind,
-                  title: block.title,
-                  code: block.code,
-                  theme,
-                  snapshot: currentSnapshot(),
-                }),
-                "text/html;charset=utf-8",
-              )
-            }
-          >
-            <Download size={14} aria-hidden="true" />
-            Télécharger HTML
-          </button>
-          <CodeToggle open={code} toggle={() => setCode(!code)} />
-        </div>
-      </header>
-      {mounted && !expanded ? (
-        iframe
-      ) : (
-        <div
-          className="ez-visual-placeholder"
-          style={{ height: height ?? DEFAULT_FRAME_HEIGHT }}
-        >
-          {expanded ? (
-            <span>Visuel ouvert en grand.</span>
-          ) : (
-            <button
-              type="button"
-              className="ez-visual-action"
-              onClick={request}
-            >
-              Afficher le visuel
-            </button>
-          )}
-        </div>
-      )}
+            <header className="ez-visual-header">
+              <Attribution badge="Visuel généré" title={block.title} />
+              <IconAction
+                label="Fermer"
+                icon={<X size={16} aria-hidden="true" />}
+                onClick={() => dialog.current?.close()}
+              />
+            </header>
+            {mounted && iframe}
+          </dialog>
+        )}
+      </div>
       {code && <CodePanel block={block} />}
-      {expanded && (
-        <dialog
-          ref={dialog}
-          className="ez-visual-modal"
-          aria-label={`Visuel généré : ${block.title}`}
-          onClose={() => setExpanded(false)}
-        >
-          <header className="ez-visual-header">
-            <span className="ez-visual-badge">Visuel généré</span>
-            <strong className="ez-visual-title">{block.title}</strong>
-            <button
-              type="button"
-              className="ez-visual-action"
-              aria-label="Fermer"
-              onClick={() => dialog.current?.close()}
-            >
-              <X size={16} aria-hidden="true" />
-            </button>
-          </header>
-          {mounted && iframe}
-        </dialog>
-      )}
-    </section>
+      <Caption id={labelId} badge="Visuel généré" title={block.title}>
+        <IconAction
+          label="Agrandir"
+          icon={<Maximize2 size={15} aria-hidden="true" />}
+          onClick={() => {
+            request();
+            setExpanded(true);
+          }}
+        />
+        <IconAction
+          label="Télécharger HTML"
+          icon={<Download size={15} aria-hidden="true" />}
+          onClick={() =>
+            downloadFile(
+              visualExportFilename(block.title, block.index),
+              buildStaticVisualExportHtml({
+                kind: block.kind,
+                title: block.title,
+                code: block.code,
+                theme,
+                snapshot: currentSnapshot(),
+              }),
+              "text/html;charset=utf-8",
+            )
+          }
+        />
+        <CodeToggle open={code} toggle={() => setCode(!code)} />
+      </Caption>
+    </figure>
   );
 }
 
@@ -403,7 +579,40 @@ export function InlineVisualMessage({
   );
 }
 
-/** A reply still being written: each visual block is a calm placeholder until the message is saved. */
+function StreamingCard({
+  kind,
+  title,
+  incomplete,
+}: {
+  kind: InlineVisualKind;
+  title: string;
+  incomplete: boolean;
+}) {
+  const labelId = useId();
+  return (
+    <figure
+      aria-labelledby={labelId}
+      className={`ez-visual-card ez-visual-streaming${incomplete ? " ez-visual-streaming-incomplete" : ""}`}
+      data-visual-streaming={incomplete ? "incomplete" : "writing"}
+      role="status"
+    >
+      <div
+        className="ez-visual-skeleton"
+        style={{ height: INITIAL_HEIGHT_BY_KIND[kind] }}
+      />
+      <Caption
+        id={labelId}
+        badge={incomplete ? "Visuel incomplet" : "Création du visuel…"}
+        title={title}
+      />
+    </figure>
+  );
+}
+
+/**
+ * A reply still being written: each visual block is a calm skeleton, shaped like the card that replaces it once the
+ * message is saved. Its partial code never runs and is never shown.
+ */
 export function StreamingVisualMessage({
   text,
   final,
@@ -423,19 +632,12 @@ export function StreamingVisualMessage({
         segment.kind === "markdown" ? (
           <Markdown key={i} text={segment.text} />
         ) : segment.kind === "streaming" ? (
-          <div
+          <StreamingCard
             key={i}
-            className={`ez-visual-streaming${segment.incomplete ? " ez-visual-streaming-incomplete" : ""}`}
-            data-visual-streaming={
-              segment.incomplete ? "incomplete" : "writing"
-            }
-            role="status"
-          >
-            <span className="ez-visual-badge">
-              {segment.incomplete ? "Visuel incomplet" : "Création du visuel…"}
-            </span>
-            <span className="ez-visual-title">{segment.title}</span>
-          </div>
+            kind={segment.visualKind}
+            title={segment.title}
+            incomplete={segment.incomplete}
+          />
         ) : null,
       )}
     </>
