@@ -179,9 +179,8 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 const idOf = (value: unknown) =>
   isRecord(value) && typeof value.id === "string" ? value.id : undefined;
 /**
- * Returns a value deeply equal to `next` that reuses every part of `prev` with the same content,
- * so unchanged messages, works and bots keep their identity and memoized rows skip rendering.
- * Array items with an `id` are matched by id, other items by position.
+ * Returns a value deeply equal to `next` that reuses every equal part of `prev`, so memoized rows
+ * skip rendering. Array items with an `id` are matched by id, other items by position.
  */
 function share<T>(prev: unknown, next: T): T {
   if (Object.is(prev, next)) return prev as T;
@@ -330,7 +329,6 @@ export class Controller {
         storedJson({ ...this.local, draftSeq: ++this.draftSeq }),
       );
   }
-  /** Writes only the drafts, so a keystroke does not rewrite the cached snapshot. */
   private async saveDrafts() {
     if (this.secret)
       await this.storage.write(
