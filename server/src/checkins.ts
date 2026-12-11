@@ -498,15 +498,17 @@ export function createCheckins(kit: Pick<LedgerKit, 'get' | 'all' | 'run' | 'tra
     }
   }
 
-  function decisionView(row: Row, live: ReturnType<typeof liveSources>): CheckinDecisionView {
+  function decisionView(row: Row, getLive: () => ReturnType<typeof liveSources>): CheckinDecisionView {
     const n = int(row, 'n');
     const messageId = strOrNull(row, 'message_id');
     const work = messageId === null ? undefined : get('SELECT id FROM works WHERE request_message_id = ? ORDER BY rowid LIMIT 1', messageId);
+    const facts = factsOf(n);
+    const live = facts.length ? getLive() : null;
     return {
       window: keyOf(n), decidedAt: str(row, 'decided_at'), outcome: oneOf(row, 'outcome', CHECKIN_OUTCOMES), reason: str(row, 'reason'),
       delivery: oneOfOrNull(row, 'delivery', CHECKIN_DELIVERIES), messageId, workId: work ? str(work, 'id') : null,
-      facts: factsOf(n).map((fact): CheckinFactView => {
-        const away = gone(fact, live);
+      facts: facts.map((fact): CheckinFactView => {
+        const away = live === null ? true : gone(fact, live);
         return {
           ref: str(fact, 'ref'), kind: oneOf(fact, 'kind', CHECKIN_FACT_KINDS),
           state: away ? 'withdrawn' : oneOf(fact, 'state', ['reserved', 'published', 'released', 'waived', 'withdrawn'] as const),
@@ -519,12 +521,13 @@ export function createCheckins(kit: Pick<LedgerKit, 'get' | 'all' | 'run' | 'tra
   function view(): CheckinView {
     const at = now();
     const state = settings();
-    const live = liveSources();
+    let live: ReturnType<typeof liveSources> | undefined;
+    const getLive = () => (live ??= liveSources());
     const heldWindow = intOrNull(state, 'held_window');
     const held = heldWindow === null ? undefined : windowRow(heldWindow);
     const quiet = quietUntil(personMark());
     const budget = deps.budget();
-    const recent = all(`SELECT * FROM checkin_windows ORDER BY n DESC LIMIT ${CHECKIN_LIMITS.recent}`).map(row => decisionView(row, live));
+    const recent = all(`SELECT * FROM checkin_windows ORDER BY n DESC LIMIT ${CHECKIN_LIMITS.recent}`).map(row => decisionView(row, getLive));
     return {
       revision: int(state, 'revision'),
       state: oneOf(state, 'state', CHECKIN_STATES),
