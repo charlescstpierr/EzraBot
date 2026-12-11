@@ -23,6 +23,7 @@ import { handleChannelRoute } from './channel-http.js';
 import type { ChannelRuntime } from './channel-runtime.js';
 import type { BrowserSessionRegistry } from './browser-session.js';
 import { createBrowserSessionHttpHandler, type BrowserSessionLogEntry } from './browser-session-http.js';
+import { createFileCache } from './browser-static.js';
 import { BROWSER_SESSIONS_PATH } from './browser-session-protocol.js';
 import type { ProviderDesk } from './provider-config-protocol.js';
 import { parseInlineVisuals } from './inline-visuals.js';
@@ -125,6 +126,30 @@ const ThreadCaptureSchema = z.strictObject({
   description: z.string().max(SKILL_LIMITS.descriptionChars).optional(),
 });
 
+const CLOSE = Buffer.from('}');
+
+const pendingViews = new WeakMap<Store, Promise<ReturnType<Store['view']>>>();
+/**
+ * The store view, built once for every caller of the PC or the phone server that asks before the build starts. Each
+ * caller asked before the build, so none gets state older than its request.
+ */
+export function storeViewSoon(store: Store, schedule: 'immediate' | 'microtask' = 'immediate'): Promise<ReturnType<Store['view']>> {
+  let next = pendingViews.get(store);
+  if (!next) {
+    const enqueue = schedule === 'microtask' ? queueMicrotask : setImmediate;
+    next = new Promise((resolve, reject) => enqueue(() => {
+      pendingViews.delete(store);
+      try {
+        resolve(store.view());
+      } catch (error) {
+        reject(error);
+      }
+    }));
+    pendingViews.set(store, next);
+  }
+  return next;
+}
+
 class HttpRefusal extends Error {
   constructor(readonly status: number, message: string) {
     super(message);
@@ -198,10 +223,27 @@ export function createHttpServer(options: HttpOptions): Server {
   const hosts = new Set([`127.0.0.1:${port}`, `localhost:${port}`]);
   const origins = new Set([`http://127.0.0.1:${port}`, `http://localhost:${port}`]);
   const indexHtml = readFileSync(join(root, 'web/react.html'), 'utf8').replace('__MINO_CSRF__', csrfToken);
-  /** The PC view only. Paired devices get their own projection, which has no tools field. */
-  const appView = (): PcView => ({
-    ...store.view(), engine: engine.status(), tools: options.actions?.view() ?? store.tools.view({ state: 'missing_key' }), memory: store.memory.view(),
-  });
+  const readStatic = createFileCache();
+  let nextView: Promise<Buffer> | null = null;
+  /** The PC view as UTF-8 JSON, encoded once per store view. Paired devices get their own projection, which has no tools field. */
+  function viewJson(schedule: 'immediate' | 'microtask' = 'immediate'): Promise<Buffer> {
+    nextView ??= storeViewSoon(store, schedule).then(base => {
+      nextView = null;
+      const view: PcView = { ...base, engine: engine.status(), tools: options.actions?.view() ?? store.tools.view({ state: 'missing_key' }), memory: store.memory.view() };
+      return Buffer.from(JSON.stringify(view));
+    }, (error: unknown) => {
+      nextView = null;
+      throw error;
+    });
+    return nextView;
+  }
+
+  /** Sends `{ ...outcome, view }` without serializing the view again for each caller. */
+  async function sendWithView<T extends { ok: boolean }>(res: ServerResponse, status: number, outcome: T): Promise<void> {
+    const head = JSON.stringify(outcome).slice(0, -1);
+    const view = await viewJson('microtask');
+    send(res, status, 'application/json; charset=utf-8', Buffer.concat([Buffer.from(`${head},"view":`), view, CLOSE]));
+  }
 
   function waitForChange(after: number, req: IncomingMessage): Promise<void> {
     if (store.rev !== after) return Promise.resolve();
@@ -278,7 +320,7 @@ export function createHttpServer(options: HttpOptions): Server {
     const outcome = store.setProfilePhoto({ mediaType: declared, bytes });
     options.log?.({ event: 'command', type: 'profile.photo', ok: outcome.ok, ...(outcome.ok ? {} : { code: outcome.code }) });
     if (!outcome.ok) return sendJson(res, 422, outcome);
-    sendJson(res, 200, { ok: true, profile: outcome.profile, view: appView() });
+    await sendWithView(res, 200, { ok: true, profile: outcome.profile });
   }
 
   function discard(req: IncomingMessage, res: ServerResponse, uploadId: string): void {
@@ -295,7 +337,7 @@ export function createHttpServer(options: HttpOptions): Server {
     if (input !== null && typeof input === 'object' && 'type' in input && input.type === 'bot.configure') {
       const checked = await checkConfigure(input);
       if (!checked.ok) {
-        sendJson(res, REFUSAL_STATUS[checked.code] ?? 409, { ...checked, view: appView() });
+        await sendWithView(res, REFUSAL_STATUS[checked.code] ?? 409, checked);
         return;
       }
       checkedEngine = checked.engine;
@@ -305,10 +347,10 @@ export function createHttpServer(options: HttpOptions): Server {
     options.log?.({ event: 'command', type: parsed.success ? parsed.data.type : 'unknown', ok: outcome.ok, ...(outcome.ok ? {} : { code: outcome.code }) });
     if (outcome.ok) {
       worker.sync();
-      sendJson(res, 200, { ...outcome, view: appView() });
+      await sendWithView(res, 200, outcome);
       return;
     }
-    sendJson(res, REFUSAL_STATUS[outcome.code] ?? 409, { ...outcome, view: appView() });
+    await sendWithView(res, REFUSAL_STATUS[outcome.code] ?? 409, outcome);
   }
 
   /** Checks the model against the catalog of the engine the character will have, and names that engine. */
@@ -464,7 +506,7 @@ export function createHttpServer(options: HttpOptions): Server {
       const reply = await options.actions?.route({ method: req.method, route: path.slice('/api/tools/'.length), query: url.searchParams, body: req.method === 'POST' ? await readJson(req) : null });
       if (!reply) throw new HttpRefusal(404, 'Introuvable.');
       if ('page' in reply) return send(res, reply.status, 'text/html; charset=utf-8', reply.page, { 'content-security-policy': "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'" });
-      if ('outcome' in reply) return sendJson(res, reply.status, { ...reply.outcome, view: appView() });
+      if ('outcome' in reply) return sendWithView(res, reply.status, reply.outcome);
       return sendJson(res, reply.status, reply.body);
     }
     if (path === '/api/providers/config' || path === '/api/providers/config/remove' || path === '/api/providers/config/refresh') {
@@ -487,14 +529,14 @@ export function createHttpServer(options: HttpOptions): Server {
         : { ok: false as const, code: 'invalid_command' as const, message: 'Cette commande est incomplète ou invalide.' };
       options.log?.({ event: 'command', type: parsed.success ? parsed.data.type : 'unknown', ok: outcome.ok, ...(outcome.ok ? {} : { code: outcome.code }) });
       if (outcome.ok) worker.sync();
-      return sendJson(res, outcome.ok ? 200 : MEMORY_STATUS[outcome.code] ?? 409, { ...outcome, view: appView() });
+      return sendWithView(res, outcome.ok ? 200 : MEMORY_STATUS[outcome.code] ?? 409, outcome);
     }
     if (path === '/api/events/commands' && req.method === 'POST') {
       requireLocalPost(req);
       const outcome = store.dispatchEvent(await readJson(req));
       options.log?.({ event: 'command', type: 'subscription.reads', ok: outcome.ok, ...(outcome.ok ? {} : { code: outcome.code }) });
       if (outcome.ok) worker.sync();
-      return sendJson(res, outcome.ok ? 200 : REFUSAL_STATUS[outcome.code] ?? 409, { ...outcome, view: appView() });
+      return sendWithView(res, outcome.ok ? 200 : REFUSAL_STATUS[outcome.code] ?? 409, outcome);
     }
     if (path === '/api/memory/provenance' && req.method === 'GET') {
       const messageId = url.searchParams.get('messageId') ?? '';
@@ -511,7 +553,7 @@ export function createHttpServer(options: HttpOptions): Server {
     if (path === '/advanced') return send(res, 200, 'text/html; charset=utf-8', readFileSync(join(root, 'web/index.html'), 'utf8').replace('__MINO_CSRF__', csrfToken));
     if (path === '/') return send(res, 200, 'text/html; charset=utf-8', indexHtml);
     const asset = STATIC_FILES[path];
-    if (asset) return send(res, 200, asset.type, readFileSync(join(root, asset.file)));
+    if (asset) return send(res, 200, asset.type, readStatic(join(root, asset.file)).bytes);
     if (path === STREAM_PATH && options.live) {
       if (options.live.full) throw new HttpRefusal(503, 'Trop de flux en direct sont ouverts. La page se met à jour sans eux.');
       res.writeHead(200, { ...SECURITY_HEADERS, 'content-type': 'text/event-stream; charset=utf-8' });
@@ -522,7 +564,7 @@ export function createHttpServer(options: HttpOptions): Server {
       const afterValue = url.searchParams.get('after');
       const after = Number(afterValue);
       if (afterValue !== null && Number.isInteger(after)) await waitForChange(after, req);
-      return sendJson(res, 200, appView());
+      return send(res, 200, 'application/json; charset=utf-8', await viewJson());
     }
     if (path === '/api/diagnostics') {
       const afterValue = url.searchParams.get('after');

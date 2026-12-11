@@ -379,4 +379,5 @@ test("un modèle venu de la vue qui refuse l’effort et la vitesse choisis reme
     speed: "standard",
   });
   expect(response.status()).toBe(200);
+  await page.unrouteAll({ behavior: "ignoreErrors" });
 });
