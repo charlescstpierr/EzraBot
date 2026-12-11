@@ -15,7 +15,7 @@ EzraBot rend les **Visuels intégrés** au fil des réponses de chat via deux bl
 
 ## Conséquences
 
-- Un seul chemin d’isolation serveur couvre `mermaid` et `visual`, fonctionne à 100 % hors ligne dans Electron sans grossir `react-app.js`, et s’accompagne d’une garde `will-frame-navigate` restreinte aux routes `/api/messages/.../visuals/...` et `/api/.../preview` dans Electron.
+- Un seul chemin d’isolation serveur couvre `mermaid` et `visual`, fonctionne à 100 % hors ligne dans Electron sans grossir `react-app.js`, et s’accompagne d’une garde `will-frame-navigate` et `will-redirect` restreinte aux routes `/api/messages/.../visuals/...` et `/api/.../preview` dans Electron. Hors Electron (client web local dans un navigateur classique), l’isolation repose sur la CSP HTTP, `sandbox="allow-scripts"`, le désarmement des liens et le verrouillage non configurable des constructeurs WebRTC en tête de cadre, sans garde `will-frame-navigate` ni blocage réseau au niveau du moteur navigateur.
 - Les blocs visuels sont bornés (max 3 par message, 8 000 caractères par bloc, 3 chargés simultanément par vue avec `loading="lazy"`), condensés en `[Visuel intégré : <titre>]` dans `composeHistory`, et dégradés proprement sans faire échouer le tour au-delà des bornes.
 - L’export « Télécharger HTML » produit un fichier statique filtré par une liste d’autorisation stricte d’éléments et d’attributs (sans `<script>` ni gestionnaires `on*`) muni d’une CSP `<meta>` `script-src 'none'`, vérifié à l’ouverture en `file://`. Le code source complet reste consultable en texte brut via « Voir le code ».
 - L’application mobile affiche d’abord une carte de repli lisible (titre du visuel, sans code brut) avant un ticket dédié au rendu natif par WebView isolée.

@@ -252,6 +252,7 @@ function VisualCard({
 
   const iframe = (
     <iframe
+      key={src}
       ref={frame}
       className="ez-visual-frame"
       src={src}

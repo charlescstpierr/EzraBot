@@ -88,7 +88,8 @@ window.__ezHeight=schedule;
 window.__ezSnapshot=function(format,data){if(sent||typeof data!=='string')return;sent=true;window.parent.postMessage({type:'ezrabot:visual-snapshot',format:format,data:data},'*');};
 document.addEventListener('click',function(e){var t=e.target;if(t&&t.closest&&t.closest('a[href]'))e.preventDefault();},true);
 document.addEventListener('submit',function(e){e.preventDefault();},true);
-if(typeof ResizeObserver==='function'){var o=new ResizeObserver(schedule);o.observe(document.documentElement);if(document.body)o.observe(document.body);}
+function watch(){if(typeof ResizeObserver==='function'){var o=new ResizeObserver(schedule);o.observe(document.documentElement);if(document.body)o.observe(document.body);}schedule();}
+if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',watch);else watch();
 window.addEventListener('load',schedule);
 requestAnimationFrame(schedule);
 })();`;
@@ -152,25 +153,43 @@ function mermaidDocument(block: InlineVisualBlock, theme: VisualTheme, root: str
     + '</body></html>';
 }
 
-/** A whole document starts, after blanks and comments, with its doctype or `<html>`. Anything else is a fragment. */
-const DOCUMENT_START = /^(?:\s|<!--[\s\S]*?-->)*(?:<!doctype\s+html\b[^>]*>|(?=<html\b))/i;
+/**
+ * Linear scan for a whole HTML document after leading whitespace and HTML comments, avoiding regex backtracking.
+ * Returns the offset right after `<!doctype html ...>`, `0` before `<html ...>`, or `null` for a fragment.
+ */
+function documentInsertOffset(code: string): { kind: 'after-doctype'; offset: number } | { kind: 'before-html' } | null {
+  let i = 0;
+  const len = code.length;
+  while (i < len) {
+    while (i < len && (code[i] === ' ' || code[i] === '\t' || code[i] === '\n' || code[i] === '\r' || code[i] === '\f' || code[i] === '\uFEFF')) i += 1;
+    if (code.startsWith('<!--', i)) {
+      const end = code.indexOf('-->', i + 4);
+      if (end === -1) return null;
+      i = end + 3;
+      continue;
+    }
+    break;
+  }
+  const rest = code.slice(i);
+  const doctype = /^<!doctype\s+html(?:\s[^>]*)?>/i.exec(rest);
+  if (doctype) return { kind: 'after-doctype', offset: i + doctype[0].length };
+  if (/^<html(?=[\s>\/]|$)/i.test(rest)) return { kind: 'before-html' };
+  return null;
+}
 
 /**
- * The person's markup stays as written: a fragment is wrapped. A document receives the lockdown and the theme right after
- * its doctype, before its own `<html>`: the parser puts them first in its head, so they run first and its style wins.
+ * The person's markup stays as written: a fragment is wrapped, and a whole document receives the prelude once right
+ * after its doctype (never scanning inside user scripts for `</body>` or `</html>`).
  */
 function htmlVisualDocument(block: InlineVisualBlock, theme: VisualTheme, root: string): string {
   const chart = usesChartJs(block.code);
-  const head = `<meta charset="utf-8">${script(LOCKDOWN)}${themeStyle(theme)}${chart ? `<script>${vendorScript(root, 'chart')}</script>` : ''}`;
-  const tail = script(BRIDGE) + (chart ? script(CANVAS_SNAPSHOT) : '');
+  const prelude = `<meta charset="utf-8">${script(LOCKDOWN)}${themeStyle(theme)}${script(BRIDGE)}${chart ? `<script>${vendorScript(root, 'chart')}</script>${script(CANVAS_SNAPSHOT)}` : ''}`;
   const code = block.code;
-  const start = DOCUMENT_START.exec(code);
-  if (!start) return `<!doctype html><html lang="fr"><head>${head}</head><body>${code}${tail}</body></html>`;
-  const page = /<!doctype/i.test(start[0]) ? insertAt(code, start[0].length, head) : `<!doctype html>${head}${code}`;
-  const lower = page.toLowerCase();
-  const bodyEnd = lower.lastIndexOf('</body');
-  const htmlEnd = lower.lastIndexOf('</html');
-  return insertAt(page, bodyEnd >= 0 ? bodyEnd : htmlEnd >= 0 ? htmlEnd : page.length, tail);
+  const found = documentInsertOffset(code);
+  if (!found) return `<!doctype html><html lang="fr"><head>${prelude}</head><body>${code}</body></html>`;
+  return found.kind === 'after-doctype'
+    ? insertAt(code, found.offset, prelude)
+    : `<!doctype html>${prelude}${code}`;
 }
 
 function insertAt(text: string, index: number, insert: string): string {

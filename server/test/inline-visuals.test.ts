@@ -344,7 +344,7 @@ test('the route serves a chat reply’s mermaid and visual blocks alone, in a sa
 
       const visual = await (await get(`/api/messages/${id}/visuals/1?theme=${theme}`)).text();
       assert.ok(visual.indexOf('RTCPeerConnection') < visual.indexOf('<div class="carte">'), 'WebRTC is locked before the person’s markup');
-      assert.match(visual, /<body><div class="carte">Synthèse<\/div>\n<script>/);
+      assert.match(visual, /<body><div class="carte">Synthèse<\/div>\n<\/body>/);
       assert.ok(!visual.includes('globalThis["mermaid"]') && !visual.includes('Chart.js v'), 'a visual without a chart gets no library');
       assert.match(visual, /a\[href\]\{pointer-events:none;cursor:default\}/);
       assert.match(visual, /ezrabot:visual-height/);
@@ -453,7 +453,7 @@ test('the document of a block: front matter and directives never reach Mermaid, 
   const fragment = parseInlineVisuals(fence('visual', literal)).blocks[0];
   assert.ok(fragment);
   const wrapped = renderInlineVisualHtml({ block: fragment, theme: 'light', root });
-  assert.ok(wrapped.includes(`<body>${literal}\n<script>`), 'a fragment whose script names <head> stays a fragment, its script intact');
+  assert.ok(wrapped.includes(`<body>${literal}\n</body>`), 'a fragment whose script names <head> stays a fragment, its script intact');
   assert.equal(wrapped.match(/<head>/g)?.length, 2, 'the wrapper’s head and the one inside the string, nothing inserted into it');
 });
 
@@ -636,4 +636,25 @@ test('a request a channel relayed before version 27 is marked by the migration, 
     raw.close();
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('a full HTML visual without closing </body> keeps literal </body> inside <script> untouched and scans leading comments linearly', () => {
+  const code = `<!doctype html><html><body><div id="out"></div><script>document.getElementById('out').textContent = '</body></html>';</script>`;
+  const html = renderInlineVisualHtml({
+    block: { index: 0, kind: 'visual', title: 'Doc', code, charCount: code.length, status: 'ready' },
+    theme: 'dark',
+    root,
+  });
+  assert.ok(html.includes(`textContent = '</body></html>';`), 'script literal must stay intact');
+  assert.ok(html.includes('ezrabot:visual-height'), 'bridge must still be injected');
+
+  const manyComments = `${'<!-- x -->'.repeat(400)}<p>Fragment</p>`;
+  const started = performance.now();
+  const rendered = renderInlineVisualHtml({
+    block: { index: 0, kind: 'visual', title: 'Comments', code: manyComments, charCount: manyComments.length, status: 'ready' },
+    theme: 'light',
+    root,
+  });
+  assert.ok(performance.now() - started < 100, 'leading comment scan must stay linear');
+  assert.ok(rendered.includes('<p>Fragment</p>'));
 });
