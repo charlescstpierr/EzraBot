@@ -1,7 +1,7 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { readFileSync, realpathSync, statSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
-import { join } from 'node:path';
+import { join, sep } from 'node:path';
 import { resolveChoice } from './domain.js';
 import type { Engine } from './engine.js';
 import { choiceEngine, isRouter } from './engine-pool.js';
@@ -156,6 +156,7 @@ export function storeViewSoon(store: Store, schedule: 'immediate' | 'microtask' 
 /** `If-None-Match` lists entity tags separated by commas; a weak match is enough for a GET. */
 function matchesEtag(header: string | undefined, etag: string): boolean {
   if (!header) return false;
+  if (header.trim() === '*') return true;
   const bare = (tag: string) => tag.trim().replace(/^W\//, '');
   const wanted = bare(etag);
   return header.split(',').some(tag => bare(tag) === wanted);
@@ -235,11 +236,18 @@ export function createHttpServer(options: HttpOptions): Server {
   const origins = new Set([`http://127.0.0.1:${port}`, `http://localhost:${port}`]);
   const indexHtml = readFileSync(join(root, 'web/react.html'), 'utf8').replace('__MINO_CSRF__', csrfToken);
   const readStatic = createFileCache();
+  const chunksRoot = join(root, 'dist/web/chunks');
   function readChunk(file: string): Buffer {
     try {
-      return readStatic(file).bytes;
+      const base = realpathSync(chunksRoot);
+      const target = realpathSync(file);
+      if (!target.startsWith(`${base}${sep}`) || !statSync(target).isFile())
+        throw new HttpRefusal(404, 'Introuvable.');
+      return readStatic(target).bytes;
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') throw new HttpRefusal(404, 'Introuvable.');
+      if (error instanceof HttpRefusal) throw error;
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT' || (error as NodeJS.ErrnoException).code === 'ENOTDIR')
+        throw new HttpRefusal(404, 'Introuvable.');
       throw error;
     }
   }

@@ -77,6 +77,7 @@ function useReducedMotion(canMove: boolean): boolean {
   return useSyncExternalStore(
     canMove ? subscribeReducedMotion : noSubscription,
     canMove ? reducedMotionNow : notReduced,
+    notReduced,
   );
 }
 

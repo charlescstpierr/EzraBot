@@ -1,4 +1,14 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  Component,
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { createRoot } from "react-dom/client";
 // Global rules first: each view's own stylesheet comes after them in the bundle, so it wins every tie.
 import "./style.css";
@@ -158,6 +168,32 @@ const THEME_CHOICES: [ThemePreference, string][] = [
   ["light", "Clair"],
   ["dark", "Sombre"],
 ];
+
+class PageBoundary extends Component<
+  { resetKey: string; children: ReactNode },
+  { failed: boolean }
+> {
+  state = { failed: false };
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+  componentDidUpdate(prev: { resetKey: string }) {
+    if (this.state.failed && prev.resetKey !== this.props.resetKey)
+      this.setState({ failed: false });
+  }
+  render() {
+    if (!this.state.failed) return this.props.children;
+    return (
+      <div className="empty" role="alert">
+        <h2>Impossible de charger cette vue.</h2>
+        <p>L’application a peut-être été mise à jour. Rechargez la page.</p>
+        <button className="black" onClick={() => location.reload()}>
+          Recharger la page
+        </button>
+      </div>
+    );
+  }
+}
 function App() {
   const theme = useTheme();
   const [view, setView] = useState<PcView | null>(null),
@@ -920,7 +956,8 @@ function App() {
           )
         ) : (
           <div className="app-page">
-            <Suspense fallback={loading}>
+            <PageBoundary resetKey={route.page}>
+              <Suspense fallback={loading}>
               {route.page === "document" ? (
                 <DocumentPanel
                   key={`${port.view.spaceId}:${route.workId}`}
@@ -1050,6 +1087,7 @@ function App() {
                 </div>
               )}
             </Suspense>
+            </PageBoundary>
           </div>
         )}
         <nav className="tab-bar" aria-label="Onglets">
@@ -1136,14 +1174,16 @@ function App() {
                 <Settings size={28} />
                 <h2>Votre espace personnel</h2>
                 {port && (
-                  <Suspense fallback={loading}>
-                    <ProfileSection
-                      view={port.view}
-                      run={runner.app}
-                      apply={applyApp}
-                    />
-                    <VisualPreferences view={port.view} run={runner.app} />
-                  </Suspense>
+                  <PageBoundary resetKey={dialog}>
+                    <Suspense fallback={loading}>
+                      <ProfileSection
+                        view={port.view}
+                        run={runner.app}
+                        apply={applyApp}
+                      />
+                      <VisualPreferences view={port.view} run={runner.app} />
+                    </Suspense>
+                  </PageBoundary>
                 )}
                 <p>
                   React et Three.js avec les données conservées sur votre PC.

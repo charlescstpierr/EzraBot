@@ -524,6 +524,7 @@ function VisualCard({
   const dialog = useRef<HTMLDialogElement>(null);
   const [code, setCode] = useState(false);
   const [expanded, setExpanded] = useState(false);
+  const [exportError, setExportError] = useState("");
   const [loadedInstanceKey, setLoadedInstanceKey] = useState<string | null>(
     null,
   );
@@ -641,26 +642,38 @@ function VisualCard({
             label="Télécharger HTML"
             icon={<Download size={15} aria-hidden="true" />}
             onClick={async () => {
+              setExportError("");
               const snapshot = currentSnapshot();
-              // The export kit loads at the first download: it stays out of the chat bundle.
-              const { buildStaticVisualExportHtml, visualExportFilename } =
-                await import("./visual-export");
-              downloadFile(
-                visualExportFilename(block.title, block.index),
-                buildStaticVisualExportHtml({
-                  kind: block.kind,
-                  title: block.title,
-                  code: block.code,
-                  theme,
-                  snapshot,
-                }),
-                "text/html;charset=utf-8",
-              );
+              try {
+                // The export kit loads at the first download: it stays out of the chat bundle.
+                const { buildStaticVisualExportHtml, visualExportFilename } =
+                  await import("./visual-export");
+                downloadFile(
+                  visualExportFilename(block.title, block.index),
+                  buildStaticVisualExportHtml({
+                    kind: block.kind,
+                    title: block.title,
+                    code: block.code,
+                    theme,
+                    snapshot,
+                  }),
+                  "text/html;charset=utf-8",
+                );
+              } catch {
+                setExportError(
+                  "Le téléchargement a échoué. Rechargez la page puis réessayez.",
+                );
+              }
             }}
           />
           <CodeToggle open={code} toggle={() => setCode(!code)} />
         </Caption>
       </figure>
+      {exportError && (
+        <p className="ez-chat-error" role="alert">
+          {exportError}
+        </p>
+      )}
       {code && <CodePanel block={block} />}
     </div>
   );

@@ -473,6 +473,7 @@ function Thread({
   const textarea = useRef<HTMLTextAreaElement>(null);
   const scroll = useRef<HTMLDivElement>(null);
   const follow = useRef(true);
+  const atBottomRef = useRef(true);
   const [atBottom, setAtBottom] = useState(true);
   const [focused, setFocused] = useState<string>();
   const [foreignTick, refreshForeign] = useState(0);
@@ -487,13 +488,41 @@ function Thread({
       ),
     [port.view.messages, botId, threadId],
   );
-  const [visibleCount, setVisibleCount] = useState(() =>
-    windowFor(messages, focusMessageId, INITIAL_WINDOW),
-  );
-  // A focus on a hidden message widens the window in this render, before the focus effect looks for its row.
-  const focusWindow = windowFor(messages, focusMessageId, visibleCount);
-  if (focusWindow !== visibleCount) setVisibleCount(focusWindow);
-  const hiddenCount = Math.max(0, messages.length - focusWindow);
+  const [windowState, setWindowState] = useState(() => ({
+    count: windowFor(messages, focusMessageId, INITIAL_WINDOW),
+    focus: focusMessageId,
+    len: messages.length,
+  }));
+  let effectiveWindow = windowState.count;
+  // A focus jump widens the window once for that target, before the focus effect looks for its row.
+  if (focusMessageId !== windowState.focus && focusMessageId) {
+    effectiveWindow = windowFor(messages, focusMessageId, effectiveWindow);
+  }
+  // While reading above the bottom, keep the first mounted message pinned when new messages arrive.
+  if (
+    messages.length > windowState.len &&
+    !follow.current &&
+    effectiveWindow < messages.length
+  ) {
+    effectiveWindow = Math.min(
+      messages.length,
+      effectiveWindow + (messages.length - windowState.len),
+    );
+  }
+  if (
+    effectiveWindow !== windowState.count ||
+    focusMessageId !== windowState.focus ||
+    messages.length !== windowState.len
+  ) {
+    setWindowState({
+      count: effectiveWindow,
+      focus: focusMessageId,
+      len: messages.length,
+    });
+  }
+  const setVisibleCount = (count: number) =>
+    setWindowState({ count, focus: focusMessageId, len: messages.length });
+  const hiddenCount = Math.max(0, messages.length - effectiveWindow);
   const visibleMessages = useMemo(
     () => (hiddenCount > 0 ? messages.slice(hiddenCount) : messages),
     [messages, hiddenCount],
@@ -749,7 +778,7 @@ function Thread({
     if (!node || !before) return;
     beforeEarlier.current = null;
     node.scrollTop = before.top + node.scrollHeight - before.height;
-  }, [visibleCount]);
+  }, [effectiveWindow]);
   useEffect(() => {
     if (!focusMessageId) return;
     const node = scroll.current?.querySelector(
@@ -1141,9 +1170,14 @@ function Thread({
         onScroll={() => {
           const node = scroll.current;
           if (!node) return;
-          follow.current =
+          const nearBottom =
             node.scrollHeight - node.scrollTop - node.clientHeight < 100;
-          setAtBottom(follow.current);
+          const wasAtBottom = atBottomRef.current;
+          atBottomRef.current = nearBottom;
+          follow.current = nearBottom;
+          setAtBottom(nearBottom);
+          if (!wasAtBottom && nearBottom && effectiveWindow > INITIAL_WINDOW)
+            setVisibleCount(INITIAL_WINDOW);
         }}
       >
         {hiddenCount > 0 && (
@@ -1157,7 +1191,7 @@ function Thread({
                   height: node.scrollHeight,
                   top: node.scrollTop,
                 };
-              setVisibleCount(focusWindow + WINDOW_STEP);
+              setVisibleCount(effectiveWindow + WINDOW_STEP);
             }}
           >
             {earlierLabel(hiddenCount)}
@@ -1216,6 +1250,9 @@ function Thread({
             className="ez-chat-latest"
             onClick={() => {
               follow.current = true;
+              atBottomRef.current = true;
+              if (effectiveWindow > INITIAL_WINDOW)
+                setVisibleCount(INITIAL_WINDOW);
               scroll.current?.scrollTo({
                 top: scroll.current.scrollHeight,
                 behavior: "smooth",
