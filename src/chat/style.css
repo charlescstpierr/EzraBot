@@ -766,8 +766,9 @@
 .ez-visual-caption,
 .ez-visual-header {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: 4px 8px;
   min-height: 36px;
   padding: 2px 4px 2px 12px;
   border-top: 1px solid var(--ez-border);
@@ -777,7 +778,7 @@
 }
 .ez-visual-label {
   display: flex;
-  flex: 1 1 auto;
+  flex: 1 1 160px;
   align-items: baseline;
   gap: 6px;
   min-width: 0;
@@ -799,6 +800,7 @@
   display: flex;
   flex: none;
   gap: 2px;
+  margin-left: auto;
 }
 .ez-visual-action {
   display: inline-grid;
@@ -834,6 +836,10 @@
   }
 }
 @media (hover: none), (pointer: coarse) {
+  .ez-visual-caption,
+  .ez-visual-header {
+    min-height: 44px;
+  }
   .ez-visual-action {
     width: 40px;
     height: 40px;
@@ -928,4 +934,3 @@
     animation: none;
   }
 }
-

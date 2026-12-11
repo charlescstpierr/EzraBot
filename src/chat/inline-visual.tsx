@@ -97,20 +97,53 @@ function useScrollAnchor(card: RefObject<HTMLElement | null>) {
     const element = card.current;
     if (!element || nativeScrollAnchoring || typeof ResizeObserver === "undefined")
       return;
-    let last = element.offsetHeight;
+    const scroller = element.closest<HTMLElement>(".ez-chat-scroll");
+    if (!scroller) return;
+    let lastHeight = element.offsetHeight;
+    let lastScrollTop = scroller.scrollTop;
+    let lastMaxScroll = Math.max(
+      0,
+      scroller.scrollHeight - scroller.clientHeight,
+    );
+    const onScroll = () => {
+      lastScrollTop = scroller.scrollTop;
+      lastMaxScroll = Math.max(
+        0,
+        scroller.scrollHeight - scroller.clientHeight,
+      );
+    };
+    scroller.addEventListener("scroll", onScroll, { passive: true });
     const observer = new ResizeObserver(() => {
-      const next = element.offsetHeight;
-      const delta = next - last;
-      last = next;
-      const scroller = element.closest<HTMLElement>(".ez-chat-scroll");
-      if (!delta || !scroller) return;
-      const wasAbove =
-        element.getBoundingClientRect().bottom - delta <=
-        scroller.getBoundingClientRect().top;
-      if (wasAbove) scroller.scrollTop += delta;
+      const nextHeight = element.offsetHeight;
+      const delta = nextHeight - lastHeight;
+      lastHeight = nextHeight;
+      if (!delta) return;
+      const maxScroll = Math.max(
+        0,
+        scroller.scrollHeight - scroller.clientHeight,
+      );
+      const wasAtBottom = lastMaxScroll - lastScrollTop <= 2;
+      if (wasAtBottom) {
+        scroller.scrollTop = maxScroll;
+      } else {
+        const clamped = lastScrollTop - scroller.scrollTop;
+        const wasAbove =
+          element.getBoundingClientRect().bottom - delta - clamped <=
+          scroller.getBoundingClientRect().top;
+        if (wasAbove)
+          scroller.scrollTop = Math.max(
+            0,
+            Math.min(maxScroll, lastScrollTop + delta),
+          );
+      }
+      lastScrollTop = scroller.scrollTop;
+      lastMaxScroll = maxScroll;
     });
     observer.observe(element);
-    return () => observer.disconnect();
+    return () => {
+      observer.disconnect();
+      scroller.removeEventListener("scroll", onScroll);
+    };
   }, [card]);
 }
 
@@ -189,17 +222,20 @@ function parseSnapshot(data: Record<string, unknown>): VisualSnapshot | null {
 
 /**
  * Listens to the frame only: a message counts when it comes from the sandboxed (`null`) origin of this very frame and
- * has the expected shape. Heights are clamped, applied at most once every `heightThrottleMs` and remembered under
- * `heightKey`. A height or a snapshot belongs to the document that sent it: a new `src`, such as another theme, drops it.
+ * has the expected shape. Inline heights are clamped, applied at most once every `heightThrottleMs` and remembered under
+ * `heightKey`; modal frames report snapshots only so they never overwrite the inline card height.
  */
 function useFrameBridge(
   frame: RefObject<HTMLIFrameElement | null>,
   active: boolean,
   src: string,
   heightKey: string,
+  measureHeight: boolean,
+  instanceKey: string,
 ) {
   const [measured, setMeasured] = useState<{
     src: string;
+    instanceKey: string;
     height: number;
   } | null>(null);
   const snapshot = useRef<{ src: string; snapshot: VisualSnapshot } | null>(
@@ -220,7 +256,7 @@ function useFrameBridge(
       const height = pending;
       pending = null;
       VisualHeightCache.set(heightKey, height);
-      setMeasured({ src, height });
+      setMeasured({ src, instanceKey, height });
     };
     const onMessage = (event: MessageEvent) => {
       const own = frame.current?.contentWindow;
@@ -230,6 +266,7 @@ function useFrameBridge(
       const message = data as Record<string, unknown>;
       if (message.type === "ezrabot:visual-height") {
         if (
+          !measureHeight ||
           typeof message.height !== "number" ||
           !Number.isFinite(message.height)
         )
@@ -249,11 +286,12 @@ function useFrameBridge(
       window.removeEventListener("message", onMessage);
       if (timer) clearTimeout(timer);
     };
-  }, [frame, active, src, heightKey]);
+  }, [frame, active, src, heightKey, measureHeight, instanceKey]);
   const currentSnapshot = () =>
     snapshot.current?.src === src ? snapshot.current.snapshot : null;
   return {
     measuredHeight: measured?.src === src ? measured.height : null,
+    measuredForInstance: measured?.instanceKey === instanceKey,
     lastHeight: measured?.height ?? null,
     currentSnapshot,
   };
@@ -386,7 +424,6 @@ function DegradedCard({
       data-code-open={code}
     >
       <p className="ez-visual-note">{DEGRADED[status].note}</p>
-      {code && <CodePanel block={block} />}
       <Caption
         id={labelId}
         badge={DEGRADED[status].badge}
@@ -394,6 +431,7 @@ function DegradedCard({
       >
         <CodeToggle open={code} toggle={() => setCode(!code)} />
       </Caption>
+      {code && <CodePanel block={block} />}
     </figure>
   );
 }
@@ -412,24 +450,37 @@ function VisualCard({
   const dialog = useRef<HTMLDialogElement>(null);
   const [code, setCode] = useState(false);
   const [expanded, setExpanded] = useState(false);
-  const [loadedSrc, setLoadedSrc] = useState<string | null>(null);
+  const [loadedInstanceKey, setLoadedInstanceKey] = useState<string | null>(
+    null,
+  );
   const labelId = useId();
   const { mounted, request } = useFrameSlot(card);
+  const inlineActive = mounted && !expanded;
+  const [mountSeq, setMountSeq] = useState(0);
+  const [wasInlineActive, setWasInlineActive] = useState(inlineActive);
+  if (inlineActive !== wasInlineActive) {
+    setWasInlineActive(inlineActive);
+    if (inlineActive) setMountSeq((n) => n + 1);
+  }
   useScrollAnchor(card);
   const src = `/api/messages/${encodeURIComponent(messageId)}/visuals/${block.index}?theme=${theme}`;
   const heightKey = `${messageId}:${block.index}:${theme}`;
-  const { measuredHeight, lastHeight, currentSnapshot } = useFrameBridge(
-    frame,
-    mounted,
-    src,
-    heightKey,
-  );
+  const instanceKey = `${mountSeq}:${src}`;
+  const { measuredHeight, measuredForInstance, lastHeight, currentSnapshot } =
+    useFrameBridge(
+      frame,
+      mounted,
+      src,
+      heightKey,
+      inlineActive,
+      instanceKey,
+    );
   const height =
     measuredHeight ??
     VisualHeightCache.get(heightKey) ??
     lastHeight ??
     INITIAL_HEIGHT_BY_KIND[block.kind];
-  const ready = measuredHeight !== null || loadedSrc === src;
+  const ready = measuredForInstance || loadedInstanceKey === instanceKey;
 
   useEffect(() => {
     if (expanded) dialog.current?.showModal();
@@ -437,7 +488,7 @@ function VisualCard({
 
   const iframe = (
     <iframe
-      key={src}
+      key={expanded ? `modal:${src}` : instanceKey}
       ref={frame}
       className="ez-visual-frame"
       src={src}
@@ -446,7 +497,9 @@ function VisualCard({
       loading="lazy"
       title={block.title}
       style={expanded ? undefined : { height }}
-      onLoad={() => setLoadedSrc(src)}
+      onLoad={() => {
+        if (!expanded) setLoadedInstanceKey(instanceKey);
+      }}
     />
   );
 
@@ -462,9 +515,9 @@ function VisualCard({
     >
       <div
         className="ez-visual-surface"
-        data-ready={mounted && !expanded ? ready : undefined}
+        data-ready={inlineActive ? ready : undefined}
       >
-        {mounted && !expanded ? (
+        {inlineActive ? (
           iframe
         ) : (
           <div className="ez-visual-placeholder" style={{ height }}>
@@ -500,7 +553,6 @@ function VisualCard({
           </dialog>
         )}
       </div>
-      {code && <CodePanel block={block} />}
       <Caption id={labelId} badge="Visuel généré" title={block.title}>
         <IconAction
           label="Agrandir"
@@ -529,6 +581,7 @@ function VisualCard({
         />
         <CodeToggle open={code} toggle={() => setCode(!code)} />
       </Caption>
+      {code && <CodePanel block={block} />}
     </figure>
   );
 }

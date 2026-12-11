@@ -425,10 +425,13 @@ const cardShape = (figure: Locator) =>
   figure.evaluate((el) => {
     const style = getComputedStyle(el);
     const box = el.getBoundingClientRect();
+    const caption = el.querySelector("figcaption")?.getBoundingClientRect();
     return {
       tag: el.tagName,
       left: Math.round(box.left),
       width: Math.round(box.width),
+      height: Math.round(box.height),
+      captionHeight: caption ? Math.round(caption.height) : null,
       border: `${style.borderTopWidth} ${style.borderTopStyle}`,
       radius: style.borderRadius,
       margin: `${style.marginTop} ${style.marginBottom}`,
@@ -903,7 +906,11 @@ test("pendant l’écriture, un bloc ouvert reste une bannière, puis le cadre i
   );
   // The saved card took the skeleton's place without changing shape: same box, same starting height.
   expect((await firstHeights(page))["0"]).toBe("320px");
-  expect(await cardShape(card(page, 0))).toEqual(streamingShape);
+  const savedShape = await cardShape(card(page, 0));
+  expect({ ...savedShape, height: streamingShape.height }).toEqual(
+    streamingShape,
+  );
+  expect(savedShape.captionHeight).toBe(streamingShape.captionHeight);
 });
 
 test("limites : au plus 3 cadres, les blocs en trop ou trop gros deviennent des cartes de repli", async ({
@@ -1237,6 +1244,10 @@ test("les trois actions compactes sont nommées, atteignables au clavier et lisi
     await expect(hide).toHaveAttribute("aria-expanded", "true");
     await expect(item).toHaveAttribute("data-code-open", "true");
     await expect(item.locator(".ez-visual-code pre code")).toHaveText(MERMAID);
+    await page.keyboard.press("Tab");
+    await expect(
+      item.locator(".ez-visual-code").getByRole("button", { name: "Copier" }),
+    ).toBeFocused();
     // The open code keeps the actions bright even when focus and pointer leave.
     await page.locator("body").evaluate(() =>
       (document.activeElement as HTMLElement | null)?.blur(),
@@ -1297,6 +1308,28 @@ test("sur un écran tactile, les actions restent pleinement visibles avec une ci
       ],
     });
     await expect(item.locator(".ez-visual-badge")).toHaveText("Visuel généré");
+    for (const width of [360, 280]) {
+      await phone.setViewportSize({ width, height: 844 });
+      const layout = await item.evaluate((el) => {
+        const label = el
+          .querySelector(".ez-visual-label")!
+          .getBoundingClientRect();
+        const actions = el
+          .querySelector(".ez-visual-actions")!
+          .getBoundingClientRect();
+        const title = el
+          .querySelector(".ez-visual-title")!
+          .getBoundingClientRect();
+        const overlaps =
+          label.right > actions.left &&
+          label.left < actions.right &&
+          label.bottom > actions.top &&
+          label.top < actions.bottom;
+        return { overlaps, titleWidth: title.width };
+      });
+      expect(layout.overlaps).toBe(false);
+      expect(layout.titleWidth).toBeGreaterThan(40);
+    }
     await expect(
       phone.locator(
         `iframe[src="/api/messages/${message.id}/visuals/0?theme=light"]`,
@@ -1305,6 +1338,75 @@ test("sur un écran tactile, les actions restent pleinement visibles avec une ci
   } finally {
     await touch.close();
   }
+});
+
+test("ouvrir en grand n’écrase pas la hauteur mémorisée du fil et réinitialise le squelette au retour", async ({
+  page,
+  lab,
+}) => {
+  const message = await seedReply(lab, page);
+  const diagramCard = card(page, 0);
+  const surface = diagramCard.locator(".ez-visual-surface");
+  await expect(
+    inlineFrame(page, 0).contentFrame().locator("#root svg"),
+  ).toBeVisible({ timeout: 20_000 });
+  await settled(inlineFrame(page, 0));
+  const diagram = await visualFrame(page, message.id, 0);
+  await diagram.evaluate(() =>
+    window.parent.postMessage(
+      { type: "ezrabot:visual-height", height: 180 },
+      "*",
+    ),
+  );
+  await expect.poll(() => styleHeight(inlineFrame(page, 0))).toBe("180px");
+  await expect.poll(() => rememberedHeight(page, message.id, 0)).toBe(180);
+
+  // Opening the modal reports a much larger viewport height; the inline height and cache must stay 180px.
+  await diagramCard.getByRole("button", { name: "Agrandir" }).click();
+  const modal = page.getByRole("dialog", {
+    name: "Visuel généré : Parcours d’une demande",
+  });
+  await expect(modal).toBeVisible();
+  await expect(modal.locator("iframe").contentFrame().locator("#root svg")).toBeVisible({
+    timeout: 20_000,
+  });
+  const modalFrame = await visualFrame(page, message.id, 0);
+  await modalFrame.evaluate(() =>
+    window.parent.postMessage(
+      { type: "ezrabot:visual-height", height: 740 },
+      "*",
+    ),
+  );
+  await page.waitForTimeout(200);
+  expect(await rememberedHeight(page, message.id, 0)).toBe(180);
+  expect(
+    await diagramCard
+      .locator(".ez-visual-placeholder")
+      .evaluate((el: HTMLElement) => el.style.height),
+  ).toBe("180px");
+
+  // Delay the remounted inline frame after Escape: data-ready must return to false until the new iframe loads.
+  let releaseFrame: (() => void) | null = null;
+  const routePattern = `**/api/messages/${message.id}/visuals/0?theme=light`;
+  await page.route(
+    routePattern,
+    async (route) => {
+      await new Promise<void>((resolve) => {
+        releaseFrame = resolve;
+      });
+      await route.continue();
+    },
+    { times: 1 },
+  );
+  await page.keyboard.press("Escape");
+  await expect(modal).toHaveCount(0);
+  await expect(surface).toHaveAttribute("data-ready", "false");
+  expect(await styleHeight(inlineFrame(page, 0))).toBe("180px");
+  await expect.poll(() => releaseFrame !== null).toBe(true);
+  releaseFrame!();
+  await expect(surface).toHaveAttribute("data-ready", "true", {
+    timeout: 20_000,
+  });
 });
 
 test("après rechargement, chaque carte reprend aussitôt la hauteur mesurée retenue par l’onglet", async ({
@@ -1380,24 +1482,24 @@ test("un visuel qui change de hauteur au-dessus de la lecture ne déplace pas le
 }) => {
   await page.setViewportSize({ width: 1280, height: 520 });
   const message = await seedReply(lab, page);
-  const scroller = page.locator(".ez-chat-scroll");
 
   /** Scrolls the diagram just out of view, grows it, and returns how far the chart below moved on screen. */
-  const drift = async () => {
+  const drift = async (target: Page) => {
+    const scroller = target.locator(".ez-chat-scroll");
     await scroller.evaluate((el) => (el.scrollTop = 0));
     await expect(
-      inlineFrame(page, 0).contentFrame().locator("#root svg"),
+      inlineFrame(target, 0).contentFrame().locator("#root svg"),
     ).toBeVisible({ timeout: 20_000 });
-    await settled(inlineFrame(page, 0));
-    const diagram = await visualFrame(page, message.id, 0);
+    await settled(inlineFrame(target, 0));
+    const diagram = await visualFrame(target, message.id, 0);
     await diagram.evaluate(() =>
       window.parent.postMessage(
         { type: "ezrabot:visual-height", height: 200 },
         "*",
       ),
     );
-    await expect.poll(() => styleHeight(inlineFrame(page, 0))).toBe("200px");
-    await settled(inlineFrame(page, 0));
+    await expect.poll(() => styleHeight(inlineFrame(target, 0))).toBe("200px");
+    await settled(inlineFrame(target, 0));
     await scroller.evaluate((el) => {
       const below = el
         .querySelector('[data-visual-index="0"]')!
@@ -1405,7 +1507,7 @@ test("un visuel qui change de hauteur au-dessus de la lecture ne déplace pas le
       el.scrollTop += below - el.getBoundingClientRect().top + 8;
     });
     const top = () =>
-      card(page, 1).evaluate((el) => el.getBoundingClientRect().top);
+      card(target, 1).evaluate((el) => el.getBoundingClientRect().top);
     const before = await top();
     await diagram.evaluate(() =>
       window.parent.postMessage(
@@ -1413,31 +1515,60 @@ test("un visuel qui change de hauteur au-dessus de la lecture ne déplace pas le
         "*",
       ),
     );
-    await expect.poll(() => styleHeight(inlineFrame(page, 0))).toBe("600px");
-    await settled(inlineFrame(page, 0));
+    await expect.poll(() => styleHeight(inlineFrame(target, 0))).toBe("600px");
+    await settled(inlineFrame(target, 0));
     return Math.abs((await top()) - before);
   };
 
   // Chromium keeps the reading position itself.
-  expect(await drift()).toBeLessThanOrEqual(1);
+  expect(await drift(page)).toBeLessThanOrEqual(1);
 
-  // Without native scroll anchoring, the card corrects the scroll; the control run proves the test sees a drift.
+  // Without native scroll anchoring, each scenario gets a clean page so init scripts never stack.
   for (const fallback of [true, false]) {
-    await page.addInitScript((useFallback) => {
-      const supports = CSS.supports.bind(CSS);
-      CSS.supports = ((...args: [string, string?]) =>
-        args[0] === "overflow-anchor"
-          ? !useFallback
-          : supports(...(args as [string, string]))) as typeof CSS.supports;
-      document.addEventListener("DOMContentLoaded", () => {
-        const style = document.createElement("style");
-        style.textContent = ".ez-chat-scroll { overflow-anchor: none; }";
-        document.head.append(style);
-      });
-    }, fallback);
-    await page.reload();
-    await expect(cards(page)).toHaveCount(2);
-    if (fallback) expect(await drift()).toBeLessThanOrEqual(1);
-    else expect(await drift()).toBeGreaterThan(300);
+    const scenario = await page.context().newPage();
+    try {
+      await scenario.setViewportSize({ width: 1280, height: 520 });
+      await scenario.addInitScript((useFallback) => {
+        const supports = CSS.supports.bind(CSS);
+        CSS.supports = ((...args: [string, string?]) =>
+          args[0] === "overflow-anchor"
+            ? !useFallback
+            : supports(...(args as [string, string]))) as typeof CSS.supports;
+        document.addEventListener("DOMContentLoaded", () => {
+          const style = document.createElement("style");
+          style.textContent = ".ez-chat-scroll { overflow-anchor: none; }";
+          document.head.append(style);
+        });
+      }, fallback);
+      await scenario.goto(`${lab.base}/`);
+      await expect(cards(scenario)).toHaveCount(2);
+      if (fallback) {
+        expect(await drift(scenario)).toBeLessThanOrEqual(1);
+        // Shrinking a card above while pinned at the bottom must stay pinned at the bottom (no double subtraction).
+        const scroller = scenario.locator(".ez-chat-scroll");
+        await scroller.evaluate((el) => {
+          el.scrollTop = el.scrollHeight - el.clientHeight;
+        });
+        const diagram = await visualFrame(scenario, message.id, 0);
+        await diagram.evaluate(() =>
+          window.parent.postMessage(
+            { type: "ezrabot:visual-height", height: 500 },
+            "*",
+          ),
+        );
+        await expect
+          .poll(() => styleHeight(inlineFrame(scenario, 0)))
+          .toBe("500px");
+        await settled(inlineFrame(scenario, 0));
+        const distanceFromBottom = await scroller.evaluate(
+          (el) => el.scrollHeight - el.clientHeight - el.scrollTop,
+        );
+        expect(distanceFromBottom).toBeLessThanOrEqual(2);
+      } else {
+        expect(await drift(scenario)).toBeGreaterThan(300);
+      }
+    } finally {
+      await scenario.close();
+    }
   }
 });
