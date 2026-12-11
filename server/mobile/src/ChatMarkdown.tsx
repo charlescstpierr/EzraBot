@@ -47,7 +47,7 @@ function Blocks({ blocks, color, compact = false }: { blocks: ChatBlock[]; color
         </ScrollView>
       </View>;
       case 'visual': return <View key={index} style={s.visualCard}>
-        <Text selectable style={[s.visualLabel, { color }]}>{visualFallbackLabel(block.title)}</Text>
+        <Text selectable style={[s.visualLabel, { color }]}>{visualFallbackLabel(block.title, block.incomplete)}</Text>
       </View>;
       case 'table': return <ScrollView key={index} horizontal style={s.horizontal} showsHorizontalScrollIndicator>
         <View style={s.table}>{block.rows.map((row, rowIndex) => <View key={rowIndex} style={s.tableRow}>{row.map((cell, cellIndex) =>
@@ -61,8 +61,9 @@ function Blocks({ blocks, color, compact = false }: { blocks: ChatBlock[]; color
   })}</View>;
 }
 
-export function ChatMarkdown({ text, color = '#171717' }: { text: string; color?: string }) {
-  const blocks = useMemo(() => parseChatMarkdown(text), [text]);
+/** `visualsAllowed`: the PC renders this reply's visual blocks. Any other message keeps its fences as code. */
+export function ChatMarkdown({ text, color = '#171717', visualsAllowed = false }: { text: string; color?: string; visualsAllowed?: boolean }) {
+  const blocks = useMemo(() => parseChatMarkdown(text, { visualsAllowed }), [text, visualsAllowed]);
   return <Blocks blocks={blocks} color={color} />;
 }
 

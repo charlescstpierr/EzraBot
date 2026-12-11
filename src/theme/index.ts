@@ -84,7 +84,6 @@ export function useTheme(): {
 
   const setPreference = useCallback((next: ThemePreference) => {
     writeThemePreference(next);
-    if (next === "system") setDark(systemDark());
     for (const listener of preferenceListeners) listener(next);
   }, []);
 

@@ -269,6 +269,7 @@ test("la proposition conserve son origine et ouvre la mission dédupliquée", as
       coordinated: false,
       why: "Travail dans le dossier autorisé",
     },
+    visualsAllowed: false,
   };
   await page.route("**/api/view*", async (route) => {
     const response = await route.fetch();

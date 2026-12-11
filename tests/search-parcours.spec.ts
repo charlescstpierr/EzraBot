@@ -25,6 +25,7 @@ test("la recherche retrouve les anciens passages sans accents et cible le messag
     taskStep: null,
     trigger: null,
     handoff: null,
+    visualsAllowed: false,
   });
   view.messages = [
     fixture("search-ancien", "mino", "Une préparation caféine pour demain."),

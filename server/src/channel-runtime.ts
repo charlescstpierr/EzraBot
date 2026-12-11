@@ -16,6 +16,7 @@ import { createSlackAdapter, type SlackAdapter } from './channel-slack.js';
 import { createTelegramAdapter, runTelegramPollingLoop, type TelegramAdapter } from './channel-telegram.js';
 import { replaceInlineVisualsForChannel } from './inline-visuals.js';
 import { LIMITS, type CommandResult, type DispatchOutcome, type StoreView } from './protocol.js';
+import type { DispatchContext } from './store.js';
 
 export type { ChannelState, ChannelStatus };
 
@@ -326,7 +327,7 @@ export function createChannelRuntime(options: ChannelRuntimeOptions): ChannelRun
 type ReplyStore = {
   view(): StoreView;
   /** `channelKind` marks the request's origin, so its reply never renders visuals. */
-  dispatch(input: unknown, context?: { activeWorkIds: readonly string[]; channelKind?: ChannelKind }): DispatchOutcome;
+  dispatch(input: unknown, context?: DispatchContext): DispatchOutcome;
   commandResult(requestId: string): CommandResult | null;
   onChange(listener: () => void): () => void;
 };

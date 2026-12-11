@@ -56,3 +56,12 @@ export function windowOpenVerdict(raw: string, appOrigin: string | null): 'exter
   if (isAppUrl(raw, appOrigin)) return 'deny';
   return isExternalWebUrl(raw) ? 'external' : 'deny';
 }
+
+/**
+ * `will-redirect` and a sub-frame's `will-frame-navigate`: the main frame follows `navigationVerdict`, a sub-frame only
+ * reaches the isolated routes, so a redirect cannot move a visual or a preview frame elsewhere on the server.
+ */
+export function frameNavigationVerdict(raw: string, isMainFrame: boolean, appOrigin: string | null): NavigationVerdict {
+  if (isMainFrame) return navigationVerdict(raw, appOrigin);
+  return { kind: subFrameNavigationVerdict(raw, appOrigin) };
+}

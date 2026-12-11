@@ -15,8 +15,8 @@ import {
   type VisualSnapshot,
 } from "./visual-export";
 
-const HEIGHT_THROTTLE_MS = 80;
-const SNAPSHOT_LIMITS = { svg: 200_000, png: 500_000 } as const;
+/** The frame's height until it reports its own. */
+const DEFAULT_FRAME_HEIGHT = 240;
 
 /**
  * At most `maxConcurrentIframes` frames across the page. The most recently seen or asked-for cards hold the slots; a
@@ -65,28 +65,27 @@ function observe(element: Element, visible: () => void): () => void {
 
 function useFrameSlot(card: RefObject<HTMLElement | null>) {
   const [mounted, setMounted] = useState(false);
-  const notify = useRef(setMounted).current;
   useEffect(() => {
     const element = card.current;
-    const stop = element ? observe(element, () => promote(notify)) : () => {};
+    const stop = element ? observe(element, () => promote(setMounted)) : () => {};
     return () => {
       stop();
-      release(notify);
+      release(setMounted);
     };
-  }, [card, notify]);
-  return { mounted, request: () => promote(notify) };
+  }, [card]);
+  return { mounted, request: () => promote(setMounted) };
 }
 
-function isSnapshot(data: Record<string, unknown>): VisualSnapshot | null {
+function parseSnapshot(data: Record<string, unknown>): VisualSnapshot | null {
   if (data.format === "svg" && typeof data.data === "string")
-    return data.data.length <= SNAPSHOT_LIMITS.svg
+    return data.data.length <= INLINE_VISUAL_LIMITS.svgSnapshotMaxBytes
       ? { format: "svg", data: data.data }
       : null;
   if (
     data.format === "png" &&
     typeof data.data === "string" &&
     data.data.startsWith("data:image/png;base64,") &&
-    data.data.length <= SNAPSHOT_LIMITS.png
+    data.data.length <= INLINE_VISUAL_LIMITS.pngSnapshotMaxBytes
   )
     return { format: "png", data: data.data };
   return null;
@@ -94,14 +93,21 @@ function isSnapshot(data: Record<string, unknown>): VisualSnapshot | null {
 
 /**
  * Listens to the frame only: a message counts when it comes from the sandboxed (`null`) origin of this very frame and
- * has the expected shape. Heights are clamped and applied at most once every 80 ms.
+ * has the expected shape. Heights are clamped and applied at most once every `heightThrottleMs`. A snapshot belongs to
+ * the document that sent it: a new `src`, such as another theme, drops it.
  */
 function useFrameBridge(
   frame: RefObject<HTMLIFrameElement | null>,
   active: boolean,
+  src: string,
 ) {
   const [height, setHeight] = useState<number | null>(null);
-  const snapshot = useRef<VisualSnapshot | null>(null);
+  const snapshot = useRef<{ src: string; snapshot: VisualSnapshot } | null>(
+    null,
+  );
+  useEffect(() => {
+    snapshot.current = null;
+  }, [src]);
   useEffect(() => {
     if (!active) return;
     let last = 0;
@@ -129,12 +135,13 @@ function useFrameBridge(
           INLINE_VISUAL_LIMITS.maxHeightPx,
           Math.max(INLINE_VISUAL_LIMITS.minHeightPx, Math.ceil(message.height)),
         );
-        const wait = HEIGHT_THROTTLE_MS - (Date.now() - last);
+        const wait =
+          INLINE_VISUAL_LIMITS.heightThrottleMs - (Date.now() - last);
         if (wait <= 0) apply();
         else timer ??= setTimeout(apply, wait);
       } else if (message.type === "ezrabot:visual-snapshot") {
-        const valid = isSnapshot(message);
-        if (valid) snapshot.current = valid;
+        const valid = parseSnapshot(message);
+        if (valid) snapshot.current = { src, snapshot: valid };
       }
     };
     window.addEventListener("message", onMessage);
@@ -142,8 +149,10 @@ function useFrameBridge(
       window.removeEventListener("message", onMessage);
       if (timer) clearTimeout(timer);
     };
-  }, [frame, active]);
-  return { height, snapshot };
+  }, [frame, active, src]);
+  const currentSnapshot = () =>
+    snapshot.current?.src === src ? snapshot.current.snapshot : null;
+  return { height, currentSnapshot };
 }
 
 function CodePanel({ block }: { block: InlineVisualBlock }) {
@@ -173,33 +182,47 @@ function CodeToggle({ open, toggle }: { open: boolean; toggle: () => void }) {
   );
 }
 
-const DEGRADED: Record<
-  Exclude<InlineVisualBlock["status"], "ready">,
-  string
-> = {
-  too_large: `Visuel trop volumineux (limite : ${INLINE_VISUAL_LIMITS.maxCharsPerBlock.toLocaleString("fr-CA")} caractères)`,
-  limit_reached: `Limite de ${INLINE_VISUAL_LIMITS.maxPerMessage} visuels par message atteinte`,
+type DegradedStatus = Exclude<InlineVisualBlock["status"], "ready">;
+
+const DEGRADED: Record<DegradedStatus, { badge: string; note: string }> = {
+  too_large: {
+    badge: "Visuel non affiché",
+    note: `Visuel trop volumineux (limite : ${INLINE_VISUAL_LIMITS.maxCharsPerBlock.toLocaleString("fr-CA")} caractères)`,
+  },
+  limit_reached: {
+    badge: "Visuel non affiché",
+    note: `Limite de ${INLINE_VISUAL_LIMITS.maxPerMessage} visuels par message atteinte`,
+  },
+  incomplete: {
+    badge: "Visuel incomplet",
+    note: "Ce visuel a été interrompu avant la fin de la réponse.",
+  },
 };
 
-function DegradedCard({ block }: { block: InlineVisualBlock }) {
+function DegradedCard({
+  block,
+  status,
+}: {
+  block: InlineVisualBlock;
+  status: DegradedStatus;
+}) {
   const [code, setCode] = useState(false);
-  if (block.status === "ready") return null;
   return (
     <section
       className="ez-visual-card ez-visual-degraded"
       data-visual-card=""
       data-visual-kind={block.kind}
       data-visual-index={block.index}
-      data-visual-status={block.status}
+      data-visual-status={status}
     >
       <header className="ez-visual-header">
-        <span className="ez-visual-badge">Visuel non affiché</span>
+        <span className="ez-visual-badge">{DEGRADED[status].badge}</span>
         <strong className="ez-visual-title">{block.title}</strong>
         <div className="ez-visual-actions">
           <CodeToggle open={code} toggle={() => setCode(!code)} />
         </div>
       </header>
-      <p className="ez-visual-note">{DEGRADED[block.status]}</p>
+      <p className="ez-visual-note">{DEGRADED[status].note}</p>
       {code && <CodePanel block={block} />}
     </section>
   );
@@ -220,8 +243,8 @@ function VisualCard({
   const [code, setCode] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const { mounted, request } = useFrameSlot(card);
-  const { height, snapshot } = useFrameBridge(frame, mounted);
   const src = `/api/messages/${encodeURIComponent(messageId)}/visuals/${block.index}?theme=${theme}`;
+  const { height, currentSnapshot } = useFrameBridge(frame, mounted, src);
 
   useEffect(() => {
     if (expanded) dialog.current?.showModal();
@@ -236,7 +259,7 @@ function VisualCard({
       referrerPolicy="no-referrer"
       loading="lazy"
       title={block.title}
-      style={expanded ? undefined : { height: height ?? 240 }}
+      style={expanded ? undefined : { height: height ?? DEFAULT_FRAME_HEIGHT }}
     />
   );
 
@@ -274,7 +297,7 @@ function VisualCard({
                   title: block.title,
                   code: block.code,
                   theme,
-                  snapshot: snapshot.current,
+                  snapshot: currentSnapshot(),
                 }),
                 "text/html;charset=utf-8",
               )
@@ -291,7 +314,7 @@ function VisualCard({
       ) : (
         <div
           className="ez-visual-placeholder"
-          style={{ height: height ?? 240 }}
+          style={{ height: height ?? DEFAULT_FRAME_HEIGHT }}
         >
           {expanded ? (
             <span>Visuel ouvert en grand.</span>
@@ -367,7 +390,11 @@ export function InlineVisualMessage({
               theme={theme}
             />
           ) : (
-            <DegradedCard key={i} block={segment.block} />
+            <DegradedCard
+              key={i}
+              block={segment.block}
+              status={segment.block.status}
+            />
           )
         ) : null,
       )}

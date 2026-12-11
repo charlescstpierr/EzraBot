@@ -11,18 +11,33 @@ export const INLINE_VISUAL_LIMITS = {
   minHeightPx: 80,
   maxHeightPx: 1_200,
   titleMaxChars: 120,
+  /** The static copy a drawn visual sends back for the HTML export. */
+  svgSnapshotMaxBytes: 200_000,
+  pngSnapshotMaxBytes: 500_000,
+  /** The frame reports its height, and the page applies it, at most this often. */
+  heightThrottleMs: 80,
 } as const;
 
 export type InlineVisualKind = 'mermaid' | 'visual';
 
-/** `index` counts every visual block of the message from 0, rendered or not, so a route names one block stably. */
+/** The CSS variables a visual reads, `--ez-<name>`, each naming a token of the application's palette. */
+export const VISUAL_THEME_ALIASES = {
+  bg: 'background', surface: 'surface', 'surface-hover': 'surface-hover', border: 'border', 'border-strong': 'border-strong',
+  ink: 'foreground', 'ink-soft': 'muted-foreground', 'ink-muted': 'subtle-foreground', accent: 'accent', 'accent-surface': 'accent-surface',
+  'accent-ink': 'accent-foreground', ok: 'success', warn: 'warning', danger: 'danger', 'code-bg': 'code-bg',
+} as const;
+
+/**
+ * `index` counts every visual block of the message from 0, rendered or not, so a route names one block stably.
+ * `incomplete`: its fence never closed, so its code was cut off and is never run.
+ */
 export type InlineVisualBlock = {
   index: number;
   kind: InlineVisualKind;
   title: string;
   code: string;
   charCount: number;
-  status: 'ready' | 'too_large' | 'limit_reached';
+  status: 'ready' | 'too_large' | 'limit_reached' | 'incomplete';
 };
 
 /** `streaming`: a block of a reply still being written, with no stored message to render it from. `incomplete`: its fence never closed. */
@@ -99,21 +114,19 @@ function topLevelFences(text: string): Fence[] {
   });
 }
 
-/**
- * Splits a stored reply into Markdown and visual blocks. Text around the blocks is kept verbatim. A fence that never
- * closed stays Markdown: its code was cut off and is never run.
- */
+/** Splits a reply into Markdown and visual blocks. Text around the blocks is kept verbatim. */
 export function parseInlineVisuals(text: string): { segments: InlineVisualSegment[]; blocks: InlineVisualBlock[] } {
   const segments: InlineVisualSegment[] = [];
   const blocks: InlineVisualBlock[] = [];
   let cursor = 0;
   let ready = 0;
   for (const fence of topLevelFences(text)) {
-    const visual = fence.closed ? classifyVisualFence(fence.info, fence.code) : null;
+    const visual = classifyVisualFence(fence.info, fence.code);
     if (!visual) continue;
     const charCount = fence.code.length;
     let status: InlineVisualBlock['status'] = 'ready';
-    if (charCount > INLINE_VISUAL_LIMITS.maxCharsPerBlock) status = 'too_large';
+    if (!fence.closed) status = 'incomplete';
+    else if (charCount > INLINE_VISUAL_LIMITS.maxCharsPerBlock) status = 'too_large';
     else if (ready >= INLINE_VISUAL_LIMITS.maxPerMessage) status = 'limit_reached';
     else ready += 1;
     const block: InlineVisualBlock = { index: blocks.length, kind: visual.kind, title: visual.title, code: fence.code, charCount, status };
@@ -128,16 +141,12 @@ export function parseInlineVisuals(text: string): { segments: InlineVisualSegmen
 
 /**
  * Splits a reply still being written. Every visual block becomes a placeholder, since nothing is stored to render it
- * from yet. A trailing `mermaid` or `visual` fence not closed yet is a placeholder too, `incomplete` once the reply is final.
+ * from yet. A fence not closed yet is still being written, and `incomplete` once the reply is final.
  */
 export function parseStreamingInlineVisuals(text: string, final: boolean): InlineVisualSegment[] {
-  const trailing = topLevelFences(text).at(-1);
-  const open = trailing && !trailing.closed ? classifyVisualFence(trailing.info, trailing.code) : null;
-  const written = open && trailing ? text.slice(0, trailing.start) : text;
-  const segments = parseInlineVisuals(written).segments.map((segment): InlineVisualSegment =>
-    segment.kind === 'visual' ? { kind: 'streaming', visualKind: segment.block.kind, title: segment.block.title, incomplete: false } : segment);
-  if (open) segments.push({ kind: 'streaming', visualKind: open.kind, title: open.title, incomplete: final });
-  return segments;
+  return parseInlineVisuals(text).segments.map((segment): InlineVisualSegment => segment.kind === 'visual'
+    ? { kind: 'streaming', visualKind: segment.block.kind, title: segment.block.title, incomplete: final && segment.block.status === 'incomplete' }
+    : segment);
 }
 
 function replaceBlocks(text: string, label: (block: InlineVisualBlock) => string): string {
@@ -146,31 +155,19 @@ function replaceBlocks(text: string, label: (block: InlineVisualBlock) => string
 
 /** The reply as later turns read it: each visual block is one short line naming it. */
 export function condenseInlineVisualsForHistory(text: string): string {
-  return replaceBlocks(text, block => `[Visuel intégré : ${block.title}]`);
+  return replaceBlocks(text, block => `[${block.status === 'incomplete' ? 'Visuel intégré incomplet' : 'Visuel intégré'} : ${block.title}]`);
 }
 
-/** The reply as Telegram or Slack receive it: they cannot run a visual. */
+/** The reply as Telegram or Slack receive it: they cannot run a visual. A cut-off one is never promised on the PC. */
 export function replaceInlineVisualsForChannel(text: string): string {
-  return replaceBlocks(text, block => `[Visuel : ${block.title} — visible sur l’application ordinateur]`);
+  return replaceBlocks(text, block => block.status === 'incomplete'
+    ? `[Visuel incomplet : ${block.title}]`
+    : `[Visuel : ${block.title} — visible sur l’application ordinateur]`);
 }
 
-/**
- * Removes every `%%{…}%%` directive, and the rest of the line after an unclosed `%%{`, so the diagram cannot change the
- * renderer's configuration. Closed directives go until none is left, since a removal can join two halves into a new one.
- */
-export function neutralizeMermaidDirectives(code: string): string {
-  let current = code;
-  let previous: string;
-  do {
-    previous = current;
-    current = current.replace(/%%\{[\s\S]*?\}%%/g, '');
-  } while (current !== previous);
-  return current.replace(/%%\{[^\r\n]*/g, '');
-}
-
-/** True when a `visual` block uses Chart.js, so its frame receives the library. */
+/** True when a `visual` block names Chart.js, so its frame receives the library. */
 export function usesChartJs(code: string): boolean {
-  return /\bnew\s+Chart\b|\bChart\s*\./.test(code);
+  return /\bChart\b/.test(code);
 }
 
 /** Where a message came from, as the store recorded it. */

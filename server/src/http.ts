@@ -406,7 +406,7 @@ export function createHttpServer(options: HttpOptions): Server {
     if (!source.verdict.allowed) throw new HttpRefusal(403, 'Les visuels de ce message ne s’affichent pas.');
     const block = parseInlineVisuals(source.text).blocks.find(candidate => candidate.index === index);
     if (!block) throw new HttpRefusal(404, 'Ce visuel n’existe pas.');
-    if (block.status !== 'ready') throw new HttpRefusal(422, 'Ce visuel dépasse les limites d’affichage.');
+    if (block.status !== 'ready') throw new HttpRefusal(422, block.status === 'incomplete' ? 'Ce visuel est incomplet.' : 'Ce visuel dépasse les limites d’affichage.');
     send(res, 200, 'text/html; charset=utf-8', renderInlineVisualHtml({ block, theme, root }), FRAME_HEADERS);
   }
 

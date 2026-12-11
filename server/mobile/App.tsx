@@ -733,7 +733,7 @@ function Message({
           {actor && <Mascot shape={actor.shape} color={actor.color} size={23} />}
           <Text style={chatStyles.assistantName}>{actor?.name ?? 'Bot supprimé'}{item.botId !== item.threadBotId ? ' · invité' : ''}</Text>
         </View>
-        <ChatMarkdown text={item.text} color="#000" />
+        <ChatMarkdown text={item.text} color="#000" visualsAllowed={item.visualsAllowed === true} />
         {missions && item.handoff && item.botId === 'mino' && item.threadBotId === 'mino' && <HandoffCard handoff={item.handoff}
           origin={{ messageId: item.id, text: snapshot.messages.find(m => m.id === snapshot.works.find(w => w.id === item.workId)?.requestMessageId)?.text ?? '' }}
           view={missions.view} error={missions.error} drafts={missions.drafts} client={missionsClient} leads={snapshot.bots.filter(b => b.id !== 'mino')}

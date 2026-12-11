@@ -131,8 +131,6 @@ export type AdmitOutcome =
 export type DownloadFile = { filename: string; content: string; mediaType: 'text/markdown' | 'text/html' };
 export type UploadOutcome = { ok: true; file: FileView } | { ok: false; code: 'invalid_command' | 'limit_reached'; message: string };
 export type ProfilePhotoOutcome = { ok: true; profile: ProfileView } | { ok: false; code: 'invalid_command'; message: string };
-/** The external channel a request arrived through. Set by the server only, never by a command. */
-export type ExternalChannelKind = ChannelKind;
 /** What the inline visuals route needs: the stored reply and whether its provenance lets it render. */
 export type MessageVisualSource = { found: false } | { found: true; verdict: VisualProvenanceVerdict; text: string };
 export type DiscardOutcome = { ok: true; removed: boolean } | { ok: false; code: 'invalid_transition'; message: string };
@@ -148,7 +146,7 @@ export type DispatchContext = {
   /** For `subscription.create`: the received transport a new subscription listens on, a pull connector's for example. The first one without it. */
   transport?: string;
   /** For `message.send`: the external channel the request arrived through. Recorded on its origin; its reply never renders visuals. */
-  channelKind?: ExternalChannelKind;
+  channelKind?: ChannelKind;
 };
 
 export type Store = {
@@ -248,7 +246,6 @@ export type Store = {
   setProfilePhoto(input: { mediaType: string; bytes: Buffer }): ProfilePhotoOutcome;
   /** The exact bytes of the profile photo, with the type its bytes proved. */
   profilePhoto(): { mediaType: ImageMediaType; sha256: string; bytes: Buffer } | null;
-  preferences(): PreferencesView;
   /** A stored message and whether its visual blocks may render, read from the database for each request. */
   messageVisualSource(messageId: string): MessageVisualSource;
   onChange(listener: () => void): () => void;
@@ -543,9 +540,21 @@ CREATE TABLE profile (
 );
 `;
 
-/** The channel a request arrived through, and the person's settings: one row at most. */
+/**
+ * The channel a request arrived through, and the person's settings: one row at most. A request a channel relayed before
+ * this version has a `ch-` request id: it is marked by the label its text starts with, or `unknown`, so its reply never
+ * renders visuals.
+ */
 const INLINE_VISUALS_MIGRATION = `
-ALTER TABLE origins ADD COLUMN channel_kind TEXT CHECK(channel_kind IS NULL OR channel_kind IN ('telegram', 'slack'));
+ALTER TABLE origins ADD COLUMN channel_kind TEXT CHECK(channel_kind IS NULL OR channel_kind IN ('telegram', 'slack', 'unknown'));
+DROP TRIGGER origins_immutable;
+UPDATE origins SET channel_kind = CASE
+    WHEN EXISTS(SELECT 1 FROM messages m WHERE m.id = origins.message_id AND (m.text LIKE '[Telegram]%' OR m.text LIKE '[Telegram · %')) THEN 'telegram'
+    WHEN EXISTS(SELECT 1 FROM messages m WHERE m.id = origins.message_id AND (m.text LIKE '[Slack]%' OR m.text LIKE '[Slack · %')) THEN 'slack'
+    ELSE 'unknown'
+  END
+  WHERE kind = 'human' AND occurrence LIKE 'ch-%' AND channel_kind IS NULL;
+CREATE TRIGGER origins_immutable BEFORE UPDATE ON origins BEGIN SELECT RAISE(ABORT, 'origins are immutable'); END;
 CREATE TABLE preferences(
   id INTEGER PRIMARY KEY CHECK(id = 1),
   auto_visuals INTEGER NOT NULL DEFAULT 1 CHECK(auto_visuals IN (0, 1)),
@@ -977,6 +986,13 @@ export type StoreOptions = {
     configured: readonly EngineKind[] | (() => readonly EngineKind[]);
     tools: readonly EngineKind[] | (() => readonly EngineKind[]);
   };
+};
+
+/** For a message `m`, its attempt `a` and the attempt's work `actor`: the columns `visualProvenance` reads. */
+const VISUAL_PROVENANCE = {
+  columns: `a.lane AS visual_lane, actor.task_id AS visual_task_id, a.tool_execution_id AS visual_tool_execution_id,
+    actor_origin.kind AS visual_origin_kind, actor_origin.channel_kind AS visual_channel_kind`,
+  join: 'LEFT JOIN origins actor_origin ON actor_origin.message_id = actor.request_message_id',
 };
 
 export function openStore(options: StoreOptions): Store {
@@ -1693,7 +1709,7 @@ export function openStore(options: StoreOptions): Store {
     return { kind: 'message', messageId, workId, ...(taskId === null ? {} : { taskId }) };
   }
 
-  type WorkRequest = Omit<CommandOf<'message.send'>, 'type' | 'requestId'> & { origin: Origin; channelKind?: ExternalChannelKind };
+  type WorkRequest = Omit<CommandOf<'message.send'>, 'type' | 'requestId'> & { origin: Origin; channelKind?: ChannelKind };
 
   /**
    * The only place that creates a request and its works. One occurrence of an origin creates them once per thread bot:
@@ -2823,11 +2839,10 @@ export function openStore(options: StoreOptions): Store {
       `SELECT m.*, COALESCE(request.bot_id, m.bot_id) AS thread_bot_id,
          COALESCE(request.chat_thread_id, request.bot_id, m.chat_thread_id, m.bot_id) AS conversation_id, COALESCE(a.work_id, w.id) AS work_id, a.model, a.effort, a.speed, a.thread_id, a.turn_id, a.step,
          o.kind AS origin_kind, o.occurrence AS origin_occurrence,
-         a.lane AS visual_lane, actor.task_id AS visual_task_id, a.tool_execution_id AS visual_tool_execution_id,
-         actor_origin.kind AS visual_origin_kind, actor_origin.channel_kind AS visual_channel_kind
+         ${VISUAL_PROVENANCE.columns}
        FROM messages m LEFT JOIN origins o ON o.message_id = m.id LEFT JOIN attempts a ON a.id = m.attempt_id LEFT JOIN works w ON w.id = (SELECT first.id FROM works first WHERE first.request_message_id=m.id ORDER BY first.rowid LIMIT 1)
        LEFT JOIN works actor ON actor.id=a.work_id LEFT JOIN messages request ON request.id=actor.request_message_id
-       LEFT JOIN origins actor_origin ON actor_origin.message_id=actor.request_message_id
+       ${VISUAL_PROVENANCE.join}
        ORDER BY m.seq`,
     ).map(row => {
       const model = strOrNull(row, 'model');
@@ -3050,7 +3065,6 @@ export function openStore(options: StoreOptions): Store {
     return { kind: 'preferences', preferences: readPreferences() };
   }
 
-  /** A row with the `visual_*` columns of a message, its attempt, the attempt's work and that work's request origin. */
   const visualProvenance = (row: Row) => ({
     role: oneOf(row, 'role', ['user', 'assistant'] as const),
     lane: strOrNull(row, 'visual_lane'),
@@ -3061,10 +3075,9 @@ export function openStore(options: StoreOptions): Store {
   });
 
   function messageVisualSource(messageId: string): MessageVisualSource {
-    const row = get(`SELECT m.role, m.text, a.lane AS visual_lane, w.task_id AS visual_task_id, a.tool_execution_id AS visual_tool_execution_id,
-        o.kind AS visual_origin_kind, o.channel_kind AS visual_channel_kind
-      FROM messages m LEFT JOIN attempts a ON a.id = m.attempt_id LEFT JOIN works w ON w.id = a.work_id
-      LEFT JOIN origins o ON o.message_id = w.request_message_id WHERE m.id = ?`, messageId);
+    const row = get(`SELECT m.role, m.text, ${VISUAL_PROVENANCE.columns}
+      FROM messages m LEFT JOIN attempts a ON a.id = m.attempt_id LEFT JOIN works actor ON actor.id = a.work_id
+      ${VISUAL_PROVENANCE.join} WHERE m.id = ?`, messageId);
     return row ? { found: true, verdict: canRenderInlineVisuals(visualProvenance(row)), text: str(row, 'text') } : { found: false };
   }
 
@@ -3201,7 +3214,6 @@ export function openStore(options: StoreOptions): Store {
     upload,
     discardUpload,
     setProfilePhoto,
-    preferences: readPreferences,
     messageVisualSource,
     profilePhoto() {
       const row = get('SELECT photo_media_type, photo_sha256, photo_bytes FROM profile WHERE id = 1 AND photo_bytes IS NOT NULL');

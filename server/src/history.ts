@@ -2,7 +2,7 @@ import type { Exchange } from './context.js';
 import type { ContextPlan } from './protocol.js';
 import { condenseInlineVisualsForHistory } from './inline-visuals.js';
 
-type Coverage = Extract<ContextPlan, { policyVersion: 14 }>['history'];
+type Coverage = Extract<ContextPlan, { policyVersion: 12 }>['history'];
 type Component = { by: string; text: string };
 type Entry = { index: number; components: Component[]; attachments: string[]; suffix: string[]; quota: number; kind: 'recent' | 'older' };
 const points = (text: string) => Array.from(text).length;

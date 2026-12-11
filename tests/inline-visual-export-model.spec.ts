@@ -10,6 +10,7 @@ import {
   visualExportFilename,
 } from "../src/chat/visual-export";
 import { stripMarkdownForSpeech } from "../src/chat/voice";
+import { VISUAL_THEME_TOKENS } from "../server/src/visual-renderer";
 
 const EVIDENCE = "test-results/inline-visual-export";
 const PNG =
@@ -199,6 +200,25 @@ test("le fichier exporté porte la CSP sans script et choisit l’aperçu figé 
   );
 });
 
+test("le fichier exporté porte les mêmes jetons --ez-* que le cadre en direct", () => {
+  for (const [theme, tokens] of Object.entries(VISUAL_THEME_TOKENS)) {
+    const exported = buildStaticVisualExportHtml({
+      kind: "visual",
+      title: "Carte",
+      code: '<p style="color:var(--ez-ink);background:var(--ez-bg)">x</p>',
+      theme: theme as "light" | "dark",
+    });
+    expect(exported).toContain(`color-scheme:${theme};`);
+    for (const [name, value] of Object.entries(tokens))
+      expect(exported, `${theme} --ez-${name}`).toContain(
+        `--ez-${name}:${value};`,
+      );
+    expect(exported).toContain(`--ez-ink:${tokens.ink};`);
+    expect(exported).toContain(`--ez-bg:${tokens.bg};`);
+    expect(exported).toContain("--ez-foreground:");
+  }
+});
+
 test("le fichier exporté s’ouvre en file:// sans exécuter de script ni appeler le réseau", async ({
   page,
 }) => {
@@ -305,8 +325,8 @@ test("la lecture vocale annonce chaque visuel par son titre, jamais par son code
   ).toBe(
     "Voici le plan. Visuel : Architecture. Et le tableau : Visuel : Ventes. Visuel : Diagramme. Bloc de code.",
   );
-  // A fence cut off mid-reply is never a visual: it is read as code.
+  // A fence cut off mid-reply is named incomplete, as on the screen; its code is never read.
   expect(stripMarkdownForSpeech("```visual\n<div>sans fin")).toBe(
-    "Bloc de code.",
+    "Visuel incomplet : Visuel intégré.",
   );
 });

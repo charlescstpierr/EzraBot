@@ -926,7 +926,7 @@ function Thread({
                   <InlineVisualMessage
                     messageId={m.id}
                     text={m.text}
-                    visualsAllowed={Boolean(m.visualsAllowed)}
+                    visualsAllowed={m.visualsAllowed}
                     theme={theme}
                   />
                 ) : (

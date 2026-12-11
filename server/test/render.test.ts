@@ -55,7 +55,7 @@ test('lists, tables and emphasis render as structure', () => {
 });
 
 const message = (patch: Partial<MessageView> & Pick<MessageView, 'id' | 'text'>): MessageView => ({
-  threadBotId: 'mino', mentions: [], role: 'user', botId: 'mino', workId: 'w', attachments: [], createdAt: '2026-11-01T10:00:00Z', stamp: null, taskStep: null, handoff: null, trigger: null, ...patch,
+  threadBotId: 'mino', mentions: [], role: 'user', botId: 'mino', workId: 'w', attachments: [], createdAt: '2026-11-01T10:00:00Z', stamp: null, taskStep: null, handoff: null, trigger: null, visualsAllowed: false, ...patch,
 });
 
 function viewWith(messages: MessageView[], works: WorkView[] = []): AppView {

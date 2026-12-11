@@ -28,7 +28,7 @@ import {
   PUBLIC_LOOKUP,
 } from "../server/test/fixtures/fake-session-driver";
 
-// Issue #157: the real server and the real page, a chat engine the test drives, and no request outside 127.0.0.1.
+// The real server and the real page, a chat engine the test drives, and no request outside 127.0.0.1.
 const root = fileURLToPath(new URL("..", import.meta.url));
 const CSRF = "inline-visuals-test-token";
 const USED = { model: "gpt-test", effort: "low", speed: "standard" };
@@ -433,6 +433,18 @@ test("Mermaid et Chart.js s’affichent dans des cadres isolés, sans aucune req
     .toBeGreaterThan(1000);
   // The frame really is opaque to the page: a sandboxed, `null` origin document.
   expect(await frame.evaluate(() => window.origin)).toBe("null");
+  // WebRTC would reach the network around the CSP: it is gone before any script of the visual runs.
+  for (const index of [0, 1]) {
+    const visual = await visualFrame(page, message.id, index);
+    expect(
+      await visual.evaluate(() => [
+        typeof RTCPeerConnection,
+        typeof (window as unknown as Record<string, unknown>)
+          .webkitRTCPeerConnection,
+        typeof RTCDataChannel,
+      ]),
+    ).toEqual(["undefined", "undefined", "undefined"]);
+  }
   expect(
     await page.evaluate(() => {
       try {

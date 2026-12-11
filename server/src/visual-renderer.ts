@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { INLINE_VISUAL_LIMITS, neutralizeMermaidDirectives, usesChartJs, type InlineVisualBlock } from './inline-visuals.js';
+import { INLINE_VISUAL_LIMITS, usesChartJs, type InlineVisualBlock, type VISUAL_THEME_ALIASES } from './inline-visuals.js';
 
 /**
  * The document of one inline visual, served alone in a sandboxed frame. The libraries come from `dist/web/vendor`,
@@ -31,9 +31,9 @@ function vendorScript(root: string, name: VendorName): string {
   return safe;
 }
 
-/** Nothing inside can close the `<script>` element that holds it. */
+/** Nothing inside can close the `<script>` element that holds it, or open an HTML comment that would swallow its end. */
 function escapeScript(code: string): string {
-  return code.replace(/<\/(script)/gi, '<\\/$1');
+  return code.replace(/<\/(script)/gi, '<\\/$1').replace(/<!--/g, '<\\!--');
 }
 
 /** A JavaScript string literal that is also safe inside a `<script>` element. Since ES2019 U+2028 and U+2029 may appear raw. */
@@ -41,8 +41,8 @@ function scriptString(value: string): string {
   return JSON.stringify(value).replace(/</g, '\\u003c');
 }
 
-/** The tokens of `src/theme/scheme.ts`, under the names visuals use. */
-export const VISUAL_THEME_TOKENS: Record<VisualTheme, Record<string, string>> = {
+/** The tokens of `src/theme/scheme.ts`, under the names visuals use: `VISUAL_THEME_ALIASES` maps one to the other. */
+export const VISUAL_THEME_TOKENS: Record<VisualTheme, Record<keyof typeof VISUAL_THEME_ALIASES, string>> = {
   light: {
     bg: '#ffffff', surface: '#ffffff', 'surface-hover': '#f4f4f5', border: '#e4e4e7', 'border-strong': '#8e8e93',
     ink: '#18181b', 'ink-soft': '#5c5c63', 'ink-muted': '#68686f', accent: '#5e6ad2', 'accent-surface': '#ececee',
@@ -66,19 +66,24 @@ function themeStyle(theme: VisualTheme): string {
     + '</style>';
 }
 
-const { minHeightPx, maxHeightPx } = INLINE_VISUAL_LIMITS;
-const SVG_SNAPSHOT_MAX = 200_000;
-const PNG_SNAPSHOT_MAX = 500_000;
+const { minHeightPx, maxHeightPx, svgSnapshotMaxBytes, pngSnapshotMaxBytes, heightThrottleMs } = INLINE_VISUAL_LIMITS;
 
 /**
- * Sends the clamped height when it changes, at most every 80 ms, and keeps links and forms from navigating.
+ * Runs before anything else in the frame: WebRTC reaches the network around the `connect-src 'none'` of the CSP, so its
+ * constructors are replaced by `undefined` for good.
+ */
+const LOCKDOWN = `['RTCPeerConnection','webkitRTCPeerConnection','mozRTCPeerConnection','RTCDataChannel','RTCSessionDescription','RTCIceCandidate']`
+  + '.forEach(function(k){try{Object.defineProperty(window,k,{value:undefined,writable:false,configurable:false});}catch(e){}});';
+
+/**
+ * Sends the clamped height when it changes, at most every `heightThrottleMs`, and keeps links and forms from navigating.
  * `window.__ezSnapshot` posts a static copy of the visual once.
  */
 const BRIDGE = `(function(){
 var last=0,timer=0,sent=false;
 function measure(){var d=document.documentElement,b=document.body;var h=Math.max(d.getBoundingClientRect().height,b?b.scrollHeight:0);return Math.min(${maxHeightPx},Math.max(${minHeightPx},Math.ceil(h)));}
 function post(){timer=0;var h=measure();if(h!==last){last=h;window.parent.postMessage({type:'ezrabot:visual-height',height:h},'*');}}
-function schedule(){if(!timer)timer=setTimeout(function(){requestAnimationFrame(post);},80);}
+function schedule(){if(!timer)timer=setTimeout(function(){requestAnimationFrame(post);},${heightThrottleMs});}
 window.__ezHeight=schedule;
 window.__ezSnapshot=function(format,data){if(sent||typeof data!=='string')return;sent=true;window.parent.postMessage({type:'ezrabot:visual-snapshot',format:format,data:data},'*');};
 document.addEventListener('click',function(e){var t=e.target;if(t&&t.closest&&t.closest('a[href]'))e.preventDefault();},true);
@@ -91,28 +96,34 @@ requestAnimationFrame(schedule);
 /** Once a lone canvas (Chart.js) has finished its first animation, its pixels become the export's image. */
 const CANVAS_SNAPSHOT = `window.addEventListener('load',function(){setTimeout(function(){
 var c=document.querySelectorAll('canvas');if(c.length!==1)return;
-try{var url=c[0].toDataURL('image/png');if(url.length<=${PNG_SNAPSHOT_MAX})window.__ezSnapshot('png',url);}catch(e){}
+try{var url=c[0].toDataURL('image/png');if(url.length<=${pngSnapshotMaxBytes})window.__ezSnapshot('png',url);}catch(e){}
 },1200);});`;
 
-/** YAML front matter carries a `config:` block that would reconfigure Mermaid. */
-const FRONTMATTER = /^\s*---[ \t]*\r?\n[\s\S]*?\r?\n[ \t]*---[ \t]*(?:\r?\n|$)/;
+/** YAML front matter carries a `config:` block that would reconfigure Mermaid. A byte order mark or blank lines may come first. */
+const FRONTMATTER = /^[\uFEFF\s]*---[^\r\n]*\r?\n[\s\S]*?\r?\n[ \t]*---[^\r\n]*(?:\r?\n|$)/;
+const DIRECTIVE = /%%\{[\s\S]*?\}%%/g;
+/** A `%%{` left once no directive closes: the rest of its line goes. */
+const OPEN_DIRECTIVE = /%%\{[^\r\n]*/g;
 
-/** The diagram without front matter or `%%{…}%%` directives, repeated until neither can reappear. */
+/**
+ * The diagram without front matter or `%%{…}%%` directives, so it cannot change the renderer's configuration. Removals
+ * repeat until none applies, since one can join two halves into a new directive or uncover front matter.
+ */
 export function mermaidDiagramSource(code: string): string {
   let current = code;
-  let previous: string;
-  do {
-    previous = current;
-    current = neutralizeMermaidDirectives(current).replace(FRONTMATTER, '');
-  } while (current !== previous);
-  return current;
+  for (;;) {
+    const closed = current.replace(DIRECTIVE, '').replace(FRONTMATTER, '');
+    const next = closed !== current ? closed : current.replace(OPEN_DIRECTIVE, '');
+    if (next === current) return current;
+    current = next;
+  }
 }
 
 function mermaidProgram(source: string, theme: VisualTheme): string {
   const config = {
     startOnLoad: false, securityLevel: 'strict', htmlLabels: false, maxTextSize: INLINE_VISUAL_LIMITS.maxCharsPerBlock,
     theme: theme === 'dark' ? 'dark' : 'default', flowchart: { htmlLabels: false },
-    secure: ['secure', 'securityLevel', 'startOnLoad', 'maxTextSize', 'htmlLabels', 'flowchart'],
+    secure: ['secure', 'securityLevel', 'startOnLoad', 'maxTextSize', 'maxEdges', 'suppressErrorRendering', 'htmlLabels', 'flowchart'],
   };
   return `(async function(){
 var root=document.getElementById('root');
@@ -122,7 +133,7 @@ var out=await mermaid.render('ez-diagram',${scriptString(source)});
 root.innerHTML=out.svg;
 var svg=root.querySelector('svg');var markup=svg?svg.outerHTML:'';
 window.__ezHeight();
-if(markup&&markup.length<=${SVG_SNAPSHOT_MAX})window.__ezSnapshot('svg',markup);
+if(markup&&markup.length<=${svgSnapshotMaxBytes})window.__ezSnapshot('svg',markup);
 }catch(e){
 var junk=document.querySelectorAll('#dez-diagram,#ez-diagram,#iez-diagram');for(var i=0;i<junk.length;i++)junk[i].remove();
 root.textContent='';var p=document.createElement('p');p.className='ez-error';p.textContent='Impossible d\\u2019afficher ce diagramme.';root.appendChild(p);
@@ -136,26 +147,26 @@ function script(code: string): string {
 }
 
 function mermaidDocument(block: InlineVisualBlock, theme: VisualTheme, root: string): string {
-  return `<!doctype html><html lang="fr"><head><meta charset="utf-8">${themeStyle(theme)}</head><body><div id="root"></div>`
+  return `<!doctype html><html lang="fr"><head><meta charset="utf-8">${script(LOCKDOWN)}${themeStyle(theme)}</head><body><div id="root"></div>`
     + script(BRIDGE) + `<script>${vendorScript(root, 'mermaid')}</script>` + script(mermaidProgram(mermaidDiagramSource(block.code), theme))
     + '</body></html>';
 }
 
-/** The person's markup stays as written: a fragment is wrapped, a document receives the theme in its `<head>`. */
+/** A whole document starts, after blanks and comments, with its doctype or `<html>`. Anything else is a fragment. */
+const DOCUMENT_START = /^(?:\s|<!--[\s\S]*?-->)*(?:<!doctype\s+html\b[^>]*>|(?=<html\b))/i;
+
+/**
+ * The person's markup stays as written: a fragment is wrapped. A document receives the lockdown and the theme right after
+ * its doctype, before its own `<html>`: the parser puts them first in its head, so they run first and its style wins.
+ */
 function htmlVisualDocument(block: InlineVisualBlock, theme: VisualTheme, root: string): string {
   const chart = usesChartJs(block.code);
-  const head = `<meta charset="utf-8">${themeStyle(theme)}${chart ? `<script>${vendorScript(root, 'chart')}</script>` : ''}`;
+  const head = `<meta charset="utf-8">${script(LOCKDOWN)}${themeStyle(theme)}${chart ? `<script>${vendorScript(root, 'chart')}</script>` : ''}`;
   const tail = script(BRIDGE) + (chart ? script(CANVAS_SNAPSHOT) : '');
   const code = block.code;
-  if (!/<html[\s>]|<head[\s>]|<body[\s>]/i.test(code)) {
-    return `<!doctype html><html lang="fr"><head>${head}</head><body>${code}${tail}</body></html>`;
-  }
-  let page = /^\s*<!doctype/i.test(code) ? code : `<!doctype html>${code}`;
-  const headTag = /<head(?:\s[^>]*)?>/i.exec(page);
-  const htmlTag = /<html(?:\s[^>]*)?>/i.exec(page);
-  if (headTag) page = insertAt(page, headTag.index + headTag[0].length, head);
-  else if (htmlTag) page = insertAt(page, htmlTag.index + htmlTag[0].length, `<head>${head}</head>`);
-  else page = insertAt(page, /^\s*<!doctype[^>]*>/i.exec(page)?.[0].length ?? 0, `<head>${head}</head>`);
+  const start = DOCUMENT_START.exec(code);
+  if (!start) return `<!doctype html><html lang="fr"><head>${head}</head><body>${code}${tail}</body></html>`;
+  const page = /<!doctype/i.test(start[0]) ? insertAt(code, start[0].length, head) : `<!doctype html>${head}${code}`;
   const lower = page.toLowerCase();
   const bodyEnd = lower.lastIndexOf('</body');
   const htmlEnd = lower.lastIndexOf('</html');

@@ -1,4 +1,7 @@
-import type { InlineVisualKind } from "../../server/src/inline-visuals";
+import {
+  VISUAL_THEME_ALIASES,
+  type InlineVisualKind,
+} from "../../server/src/inline-visuals";
 import { THEME_PALETTES, type ThemeMode } from "../theme/scheme";
 
 /** The file runs no script and loads nothing: only its own styles and `data:` images and fonts. */
@@ -72,12 +75,12 @@ function decodeAttribute(value: string): string {
   );
 }
 
-const escapeAttribute = (value: string) =>
-  value
+const escapeHtml = (text: string) =>
+  text
     .replace(/&/g, "&amp;")
-    .replace(/"/g, "&quot;")
     .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;");
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
 
 /** Keeps well-formed character references, which the browser reads as text, and escapes every other `&`, `<` and `>`. */
 const escapeText = (text: string) =>
@@ -296,23 +299,19 @@ function serialize(tag: string, attributes: Attribute[]): string {
   let text = "";
   for (const { name, value } of attributes) {
     const clean = cleanAttribute(tag, name, value);
-    if (clean !== null) text += ` ${name}="${escapeAttribute(clean)}"`;
+    if (clean !== null) text += ` ${name}="${escapeHtml(clean)}"`;
   }
   return text;
 }
-
-const escapeHtml = (text: string) =>
-  text
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
 
 const PNG_DATA_URL = /^data:image\/png;base64,[A-Za-z0-9+/=]+$/;
 
 export type VisualSnapshot = { format: "svg" | "png"; data: string };
 
-/** A standalone page that shows the visual without running anything: the rendered snapshot when there is one, else the filtered source. */
+/**
+ * A standalone page that shows the visual without running anything: the rendered snapshot when there is one, else the
+ * filtered source. It carries the palette and the `--ez-*` names the live frame gives a visual, so both show the same colors.
+ */
 export function buildStaticVisualExportHtml(input: {
   kind: InlineVisualKind;
   title: string;
@@ -321,7 +320,13 @@ export function buildStaticVisualExportHtml(input: {
   snapshot?: VisualSnapshot | null;
 }): string {
   const title = escapeHtml(input.title);
-  const tokens = Object.entries(THEME_PALETTES[input.theme])
+  const palette = THEME_PALETTES[input.theme];
+  const tokens = [
+    ...Object.entries(palette),
+    ...Object.entries(VISUAL_THEME_ALIASES).map(
+      ([alias, token]) => [alias, palette[token]] as const,
+    ),
+  ]
     .map(([name, value]) => `--ez-${name}:${value};`)
     .join("");
   const { snapshot } = input;

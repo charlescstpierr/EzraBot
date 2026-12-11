@@ -534,10 +534,11 @@ export const HistoryCoverageSchema = z.strictObject({
 export const ContextPlanSchema = z.union([
   LegacyContextPlanSchema,
   LegacyContextPlanSchema.extend({ policyVersion: z.literal(12), history: HistoryCoverageSchema, checkinFacts: count.optional() }),
-  /** `profileChars`: the line naming the person, absent when the turn had none. A check-in never has one. */
-  LegacyContextPlanSchema.extend({ policyVersion: z.literal(13), history: HistoryCoverageSchema, checkinFacts: count.optional(), profileChars: count.optional() }),
-  /** The same fields as 13; the instructions also describe inline visuals. */
-  LegacyContextPlanSchema.extend({ policyVersion: z.literal(14), history: HistoryCoverageSchema, checkinFacts: count.optional(), profileChars: count.optional() }),
+  /**
+   * `profileChars`: the line naming the person, absent when the turn had none. A check-in never has one. Policy 14 has the
+   * same fields; its instructions also describe inline visuals.
+   */
+  LegacyContextPlanSchema.extend({ policyVersion: z.union([z.literal(13), z.literal(14)]), history: HistoryCoverageSchema, checkinFacts: count.optional(), profileChars: count.optional() }),
 ]);
 export type ContextPlan = z.infer<typeof ContextPlanSchema>;
 
@@ -721,7 +722,7 @@ export type MessageView = {
   /** Set on a request the person did not type. It names what asked, never who approved. */
   trigger: { kind: 'routine'; routineId: string; date: string } | { kind: 'event'; subscriptionId: string } | { kind: 'voice' | 'checkin' } | null;
   /** True when this reply's `mermaid` and `visual` blocks may be rendered: a chat reply of EzraBot, never an event, a receipt or a channel. */
-  visualsAllowed?: boolean;
+  visualsAllowed: boolean;
 };
 
 /** A routine, an event or a check-in asked, not the person of the profile. A dictated request is the person's. */

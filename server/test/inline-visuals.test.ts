@@ -10,7 +10,7 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { loadMascots } from '../src/domain.js';
 import {
-  INLINE_VISUAL_LIMITS, canRenderInlineVisuals, classifyVisualFence, condenseInlineVisualsForHistory, neutralizeMermaidDirectives,
+  INLINE_VISUAL_LIMITS, VISUAL_THEME_ALIASES, canRenderInlineVisuals, classifyVisualFence, condenseInlineVisualsForHistory,
   parseInlineVisuals, parseStreamingInlineVisuals, replaceInlineVisualsForChannel, usesChartJs, type VisualProvenance,
 } from '../src/inline-visuals.js';
 import { MobileSnapshotSchema } from '../src/mobile-protocol.js';
@@ -24,6 +24,7 @@ import { composeHistory } from '../src/history.js';
 import { createHttpServer } from '../src/http.js';
 import { VISUAL_THEME_TOKENS, mermaidDiagramSource, renderInlineVisualHtml } from '../src/visual-renderer.js';
 import type { Worker } from '../src/worker.js';
+import { UNDO_V27 } from './fixtures/undo-v27.js';
 
 const root = resolve(fileURLToPath(new URL('../..', import.meta.url)));
 const mascots = loadMascots(join(root, 'assets/mascots.json'));
@@ -63,11 +64,24 @@ test('bounds: a block over 8 000 characters is too large, and past three ready b
   assert.deepEqual(blocks.map(block => [block.index, block.status]), [[0, 'too_large'], [1, 'ready'], [2, 'ready'], [3, 'ready'], [4, 'limit_reached']]);
 });
 
-test('only closed top-level fences count: a cut-off block, a nested one or a fence inside code stays Markdown', () => {
-  assert.deepEqual(parseInlineVisuals('Texte\n```mermaid\ngraph TD').blocks, []);
+test('only top-level fences count: a nested one or a fence inside code stays Markdown', () => {
   assert.deepEqual(parseInlineVisuals('> ```mermaid\n> graph TD\n> ```').blocks, []);
   assert.deepEqual(parseInlineVisuals('````md\n```mermaid\ngraph TD\n```\n````').blocks, []);
   assert.deepEqual(parseInlineVisuals('```\nmermaid\n```').blocks, []);
+});
+
+test('a cut-off block is an incomplete visual, saved or streamed, and never counts as ready', () => {
+  const text = `${fence('mermaid Un', 'graph TD')}\n\nTexte\n~~~visual Coupé\n<p>`;
+  const { segments, blocks } = parseInlineVisuals(text);
+  assert.deepEqual(blocks.map(block => [block.index, block.kind, block.title, block.status]), [[0, 'mermaid', 'Un', 'ready'], [1, 'visual', 'Coupé', 'incomplete']]);
+  assert.equal(blocks[1]?.code, '<p>');
+  assert.deepEqual(segments.map(segment => segment.kind), ['visual', 'markdown', 'visual']);
+  assert.deepEqual(parseInlineVisuals('```mermaid\n' + 'x'.repeat(INLINE_VISUAL_LIMITS.maxCharsPerBlock + 1)).blocks.map(block => block.status), ['incomplete']);
+  const saved = parseInlineVisuals(text).blocks.map(block => block.title);
+  const streamed = parseStreamingInlineVisuals(text, true).flatMap(segment => segment.kind === 'streaming' ? [[segment.title, segment.incomplete]] : []);
+  assert.deepEqual(streamed, [[saved[0], false], [saved[1], true]], 'the stream and the saved message agree');
+  assert.equal(condenseInlineVisualsForHistory('Avant\n```mermaid Flux\ngraph TD'), 'Avant\n[Visuel intégré incomplet : Flux]');
+  assert.equal(replaceInlineVisualsForChannel('Avant\n```mermaid Flux\ngraph TD'), 'Avant\n[Visuel incomplet : Flux]', 'a cut-off visual is never promised on the PC');
 });
 
 test('while streaming, every visual is a placeholder, and only a trailing open fence is incomplete', () => {
@@ -93,16 +107,19 @@ test('history and channels read one line per visual block, with the text around 
 });
 
 test('mermaid directives are removed, including unclosed ones and ones formed by a removal', () => {
-  assert.equal(neutralizeMermaidDirectives('%%{init: {"securityLevel": "loose"}}%%\ngraph TD\n  A-->B'), '\ngraph TD\n  A-->B');
-  assert.equal(neutralizeMermaidDirectives('%%{ init:\n{"htmlLabels": true}\n}%%graph TD'), 'graph TD');
-  assert.equal(neutralizeMermaidDirectives('graph TD\n%%{init: {"securityLevel": "loose"}\nA-->B'), 'graph TD\n\nA-->B');
-  assert.equal(neutralizeMermaidDirectives('%%%%{x}%%{init: {"securityLevel": "loose"}}%%graph'), 'graph');
-  assert.equal(neutralizeMermaidDirectives('%% un commentaire\ngraph TD'), '%% un commentaire\ngraph TD');
+  assert.equal(mermaidDiagramSource('%%{init: {"securityLevel": "loose"}}%%\ngraph TD\n  A-->B'), '\ngraph TD\n  A-->B');
+  assert.equal(mermaidDiagramSource('%%{ init:\n{"htmlLabels": true}\n}%%graph TD'), 'graph TD');
+  assert.equal(mermaidDiagramSource('graph TD\n%%{init: {"securityLevel": "loose"}\nA-->B'), 'graph TD\n\nA-->B');
+  assert.equal(mermaidDiagramSource('%%%%{x}%%{init: {"securityLevel": "loose"}}%%graph'), 'graph');
+  assert.equal(mermaidDiagramSource('%% un commentaire\ngraph TD'), '%% un commentaire\ngraph TD');
+  assert.equal(mermaidDiagramSource('%%{init\n---\nconfig:\n  securityLevel: loose\n---\ngraph TD'), 'graph TD', 'an unclosed directive cannot hide front matter');
 });
 
 test('Chart.js is detected only when the code uses it', () => {
   assert.equal(usesChartJs('new Chart(ctx, {})'), true);
   assert.equal(usesChartJs('Chart.register(x)'), true);
+  assert.equal(usesChartJs('new window.Chart(ctx, {})'), true);
+  assert.equal(usesChartJs('const C = Chart; new C(ctx, {})'), true);
   assert.equal(usesChartJs('<canvas id="Charts"></canvas> NewChart()'), false);
 });
 
@@ -164,7 +181,6 @@ test('preferences default to automatic visuals, change by command and stay after
   let store = openStore({ path, mascots });
   try {
     assert.deepEqual(store.view().preferences, { autoVisuals: true });
-    assert.deepEqual(store.preferences(), { autoVisuals: true });
     const before = store.rev;
     const requestId = randomUUID();
     assert.deepEqual(ok(store.dispatch({ type: 'preferences.update', requestId, autoVisuals: false })), { kind: 'preferences', preferences: { autoVisuals: false } });
@@ -322,10 +338,12 @@ test('the route serves a chat reply’s mermaid and visual blocks alone, in a sa
       assert.ok(diagram, 'the program renders one diagram');
       assert.equal(JSON.parse(diagram), '\ngraph TD\n  A["</script><script>alert(1)</script>"] --> B\n', 'the front matter and the init directive never reach Mermaid');
       assert.ok(page.includes('\\u003c/script>\\u003cscript>alert(1)\\u003c/script>'), 'the diagram stays a string inside its script');
-      assert.equal(page.match(/<\/script>/g)?.length, 3, 'only the bridge, Mermaid and the program close a script');
+      assert.equal(page.match(/<\/script>/g)?.length, 4, 'only the lockdown, the bridge, Mermaid and the program close a script');
+      assert.ok(page.indexOf('RTCPeerConnection') < page.indexOf('globalThis["mermaid"]'), 'WebRTC is locked before Mermaid runs');
       assert.ok(!/<script[^>]*\bsrc=/i.test(page) && !/https?:\/\//.test(page.replace(/<script>[\s\S]*?<\/script>/g, '')), 'nothing loads from a network');
 
       const visual = await (await get(`/api/messages/${id}/visuals/1?theme=${theme}`)).text();
+      assert.ok(visual.indexOf('RTCPeerConnection') < visual.indexOf('<div class="carte">'), 'WebRTC is locked before the person’s markup');
       assert.match(visual, /<body><div class="carte">Synthèse<\/div>\n<script>/);
       assert.ok(!visual.includes('globalThis["mermaid"]') && !visual.includes('Chart.js v'), 'a visual without a chart gets no library');
       assert.match(visual, /a\[href\]\{pointer-events:none;cursor:default\}/);
@@ -421,23 +439,47 @@ test('the document of a block: front matter and directives never reach Mermaid, 
     rmSync(dir, { recursive: true, force: true });
   }
 
-  const whole = parseInlineVisuals(fence('visual', '<!DOCTYPE html><html><head><title>Carte</title><style>body{color:red}</style></head><body><p>Corps</p></body></html>')).blocks[0];
+  const whole = parseInlineVisuals(fence('visual', '<!-- note -->\n<!DOCTYPE html><html><script>window.x = 1</script><head><title>Carte</title><style>body{color:red}</style></head><body><p>Corps</p></body></html>')).blocks[0];
   assert.ok(whole);
   const page = renderInlineVisualHtml({ block: whole, theme: 'light', root });
   assert.equal(page.match(/<head/gi)?.length, 1, 'a document keeps its single head');
+  assert.ok(page.startsWith('<!-- note -->\n<!DOCTYPE html><meta charset="utf-8"><script>[\'RTCPeerConnection\''), 'the lockdown follows the doctype, before any of the person’s markup');
   assert.ok(page.indexOf('--ez-ink') < page.indexOf('body{color:red}'), 'the theme comes first, so the person’s style wins');
   assert.ok(page.indexOf('ezrabot:visual-height') < page.indexOf('</body>'), 'the bridge runs inside the body');
+  const bare = renderInlineVisualHtml({ block: { ...whole, code: '<html lang="en"><body>Corps</body></html>' }, theme: 'light', root });
+  assert.ok(bare.startsWith('<!doctype html><meta charset="utf-8"><script>[\'RTCPeerConnection\''), 'a document without a doctype gets one, then the lockdown');
+
+  const literal = `<p id="el"></p><script>el.textContent = '<head>'; document.title = "<body>";</script>`;
+  const fragment = parseInlineVisuals(fence('visual', literal)).blocks[0];
+  assert.ok(fragment);
+  const wrapped = renderInlineVisualHtml({ block: fragment, theme: 'light', root });
+  assert.ok(wrapped.includes(`<body>${literal}\n<script>`), 'a fragment whose script names <head> stays a fragment, its script intact');
+  assert.equal(wrapped.match(/<head>/g)?.length, 2, 'the wrapper’s head and the one inside the string, nothing inserted into it');
+});
+
+test('a frame’s own scripts cannot open an HTML comment, and front matter after a byte order mark or blank lines goes', () => {
+  const diagram = parseInlineVisuals(fence('mermaid', 'graph TD')).blocks[0];
+  assert.ok(diagram);
+  const dir = mkdtempSync(join(tmpdir(), 'mino-vendor-'));
+  try {
+    mkdirSync(join(dir, 'dist/web/vendor'), { recursive: true });
+    writeFileSync(join(dir, 'dist/web/vendor/mermaid.min.js'), 'var a = "<!--<script>";');
+    const page = renderInlineVisualHtml({ block: diagram, theme: 'light', root: dir });
+    assert.ok(page.includes('var a = "<\\!--<script>";'));
+    assert.ok(!page.includes('<!--'), 'no script of the frame opens a comment');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+  assert.equal(mermaidDiagramSource('\uFEFF---\nconfig:\n  securityLevel: loose\n---\ngraph TD'), 'graph TD');
+  assert.equal(mermaidDiagramSource('\n\n  --- # réglages\r\nconfig: {}\r\n  ---  \r\ngraph TD'), 'graph TD');
+  const page = renderInlineVisualHtml({ block: diagram, theme: 'light', root });
+  assert.match(page, /"secure":\["secure","securityLevel","startOnLoad","maxTextSize","maxEdges","suppressErrorRendering","htmlLabels","flowchart"\]/);
 });
 
 test('the theme of a visual is the theme of the application', async () => {
   const scheme = await import(join(root, '../src/theme/scheme.ts')) as { THEME_PALETTES: Record<'light' | 'dark', Record<string, string>> };
-  const names: Record<string, string> = {
-    bg: 'background', surface: 'surface', 'surface-hover': 'surface-hover', border: 'border', 'border-strong': 'border-strong', ink: 'foreground',
-    'ink-soft': 'muted-foreground', 'ink-muted': 'subtle-foreground', accent: 'accent', 'accent-surface': 'accent-surface', 'accent-ink': 'accent-foreground',
-    ok: 'success', warn: 'warning', danger: 'danger', 'code-bg': 'code-bg',
-  };
   for (const theme of ['light', 'dark'] as const) {
-    assert.deepEqual(VISUAL_THEME_TOKENS[theme], Object.fromEntries(Object.entries(names).map(([name, token]) => [name, scheme.THEME_PALETTES[theme][token]])), theme);
+    assert.deepEqual(VISUAL_THEME_TOKENS[theme], Object.fromEntries(Object.entries(VISUAL_THEME_ALIASES).map(([name, token]) => [name, scheme.THEME_PALETTES[theme][token]])), theme);
   }
 });
 
@@ -545,5 +587,53 @@ test('a channel message is marked with its channel, its turn writes plain text, 
       assert.equal(reply.visualsAllowed, false);
       assert.deepEqual(store.messageVisualSource(reply.id), { found: true, verdict: { allowed: false, reason: 'external_channel' }, text: reply.text });
     });
+  }
+});
+
+test('a request a channel relayed before version 27 is marked by the migration, so its reply never renders visuals', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'mino-visual-v27-'));
+  const path = join(dir, 'mino.sqlite');
+  let store = openStore({ path, mascots });
+  const relay = (requestId: string, text: string) => {
+    ok(store.dispatch({ type: 'message.send', requestId, botId: 'nova', text, attachments: [] }));
+    return replyIn(store, MERMAID_REPLY);
+  };
+  const ids = {
+    typed: relay(randomUUID(), 'Dessine'),
+    telegram: relay('ch-0123456789abcdef', '[Telegram · Ana] Dessine'),
+    slack: relay('ch-fedcba9876543210', '[Slack] Dessine'),
+    unknown: relay('ch-00aa00aa00aa00aa', 'Dessine'),
+  };
+  store.close();
+  const old = new DatabaseSync(path);
+  old.exec(`${UNDO_V27} PRAGMA user_version = 26;`);
+  old.close();
+
+  store = openStore({ path, mascots });
+  const app = await serve(store);
+  try {
+    assert.equal((await app.get(`/api/messages/${ids.typed}/visuals/0?theme=light`)).status, 200);
+    for (const name of ['telegram', 'slack', 'unknown'] as const) {
+      const reply = store.view().messages.find(message => message.id === ids[name]);
+      assert.ok(reply);
+      assert.deepEqual(store.messageVisualSource(ids[name]), { found: true, verdict: { allowed: false, reason: 'external_channel' }, text: reply.text }, name);
+      assert.equal(reply.visualsAllowed, false, name);
+      assert.equal((await app.get(`/api/messages/${ids[name]}/visuals/0?theme=light`)).status, 403, name);
+    }
+  } finally {
+    await app.close();
+    store.close();
+  }
+  // The store holds its database exclusively: it is read once closed.
+  const raw = new DatabaseSync(path);
+  try {
+    const kinds = raw.prepare('SELECT m.text, o.channel_kind FROM origins o JOIN messages m ON m.id = o.message_id ORDER BY m.seq').all();
+    assert.deepEqual(kinds.map(row => [row.text, row.channel_kind]), [
+      ['Dessine', null], ['[Telegram · Ana] Dessine', 'telegram'], ['[Slack] Dessine', 'slack'], ['Dessine', 'unknown'],
+    ]);
+    assert.throws(() => raw.exec('UPDATE origins SET channel_kind = NULL'), /origins are immutable/);
+  } finally {
+    raw.close();
+    rmSync(dir, { recursive: true, force: true });
   }
 });

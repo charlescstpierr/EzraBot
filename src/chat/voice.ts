@@ -280,12 +280,12 @@ function spokenInline(children: readonly Token[]): string {
   return text;
 }
 
-/** A `mermaid` or `visual` block is read as its title, never as its source. */
+/** A `mermaid` or `visual` block is read as its title, never as its source. A cut-off one is named incomplete. */
 export function stripMarkdownForSpeech(source: string): string {
   const spoken = parseInlineVisuals(source)
     .segments.map((segment) =>
       segment.kind === "visual"
-        ? `\n\nVisuel : ${segment.block.title}\n\n`
+        ? `\n\n${segment.block.status === "incomplete" ? "Visuel incomplet" : "Visuel"} : ${segment.block.title}\n\n`
         : segment.kind === "markdown"
           ? segment.text
           : "",

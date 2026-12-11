@@ -1,5 +1,5 @@
 import MarkdownIt from 'markdown-it';
-import { classifyVisualFence, type InlineVisualKind } from './generated/inline-visuals';
+import { classifyVisualFence, parseInlineVisuals, type InlineVisualBlock, type InlineVisualKind } from './generated/inline-visuals';
 
 type Token = ReturnType<typeof markdown.parse>[number];
 type TokenNode = { token: Token; children: TokenNode[] };
@@ -23,7 +23,7 @@ export type ChatBlock =
   | { kind: 'quote'; children: ChatBlock[] }
   | { kind: 'list'; start: number | null; items: ChatBlock[][] }
   | { kind: 'code'; language: string; text: string }
-  | { kind: 'visual'; visualKind: InlineVisualKind; title: string }
+  | { kind: 'visual'; visualKind: InlineVisualKind; title: string; incomplete: boolean }
   | { kind: 'table'; rows: ChatCell[][] }
   | { kind: 'rule' };
 
@@ -102,7 +102,11 @@ function tableRows(nodes: TokenNode[]): ChatCell[][] {
   });
 }
 
-function blockNodes(nodes: TokenNode[]): ChatBlock[] {
+/**
+ * `visuals`: the visual blocks of the reply, in order, as the shared parser finds them among its top-level fences. Null
+ * for a message whose visuals the PC does not render: its fences stay code, as nested fences always do.
+ */
+function blockNodes(nodes: TokenNode[], visuals: Iterator<InlineVisualBlock> | null = null): ChatBlock[] {
   return nodes.flatMap(({ token, children }): ChatBlock[] => {
     switch (token.type) {
       case 'paragraph_open': return [{ kind: 'paragraph', children: contentOf(children) }];
@@ -115,8 +119,8 @@ function blockNodes(nodes: TokenNode[]): ChatBlock[] {
         items: children.map((item) => blockNodes(item.children)),
       }];
       case 'fence': {
-        const visual = classifyVisualFence(token.info, token.content);
-        return visual ? [{ kind: 'visual', visualKind: visual.kind, title: visual.title }]
+        const visual = visuals && token.level === 0 && classifyVisualFence(token.info, token.content) ? visuals.next().value : undefined;
+        return visual ? [{ kind: 'visual', visualKind: visual.kind, title: visual.title, incomplete: visual.status === 'incomplete' }]
           : [{ kind: 'code', language: token.info.trim(), text: token.content }];
       }
       case 'code_block': return [{ kind: 'code', language: token.info.trim(), text: token.content }];
@@ -129,15 +133,17 @@ function blockNodes(nodes: TokenNode[]): ChatBlock[] {
   });
 }
 
-/** The phone never runs a visual block: it names it and points to the PC. */
-export function visualFallbackLabel(title: string): string {
-  return `Visuel : ${title} (visible sur l’application ordinateur)`;
+/** The phone never runs a visual block: it names it and points to the PC, unless the block was cut off. */
+export function visualFallbackLabel(title: string, incomplete = false): string {
+  return incomplete ? `Visuel incomplet : ${title}` : `Visuel : ${title} (visible sur l’application ordinateur)`;
 }
 
-export function parseChatMarkdown(text: string): ChatBlock[] {
+/** `visualsAllowed`: the PC renders this message's visual blocks, so the phone names them instead of showing their code. */
+export function parseChatMarkdown(text: string, options: { visualsAllowed?: boolean } = {}): ChatBlock[] {
   const tokens = markdown.parse(text, {});
   if (tokens.some((token) => token.nesting === 1 && token.level >= maxNesting - 1)) {
     return [{ kind: 'paragraph', children: [{ kind: 'text', text }] }];
   }
-  return blockNodes(nestTokens(tokens));
+  const visuals = options.visualsAllowed === true ? parseInlineVisuals(text).blocks.values() : null;
+  return blockNodes(nestTokens(tokens), visuals);
 }

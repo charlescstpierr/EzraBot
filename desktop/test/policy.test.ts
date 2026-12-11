@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { isAppUrl, navigationVerdict, pageAction, subFrameNavigationVerdict, windowOpenVerdict } from '../src/policy';
+import { frameNavigationVerdict, isAppUrl, navigationVerdict, pageAction, subFrameNavigationVerdict, windowOpenVerdict } from '../src/policy';
 
 const origin = 'http://127.0.0.1:4318';
 
@@ -57,4 +57,13 @@ test('a subframe may only load an embedded visual or a document preview from the
     assert.equal(subFrameNavigationVerdict(`${origin}${path}`, origin), 'deny', path);
   }
   assert.equal(subFrameNavigationVerdict(`${origin}/api/messages/m1/visuals/0`, null), 'deny', 'nothing is allowed while no server runs');
+});
+
+test('a redirect follows the rule of its frame: a sub-frame never lands outside the isolated routes', () => {
+  assert.deepEqual(frameNavigationVerdict(`${origin}/api/view`, true, origin), { kind: 'allow' });
+  assert.deepEqual(frameNavigationVerdict('ezrabot:retry', true, origin), { kind: 'action', action: 'retry' });
+  assert.deepEqual(frameNavigationVerdict(`${origin}/api/messages/m1/visuals/0?theme=dark`, false, origin), { kind: 'allow' });
+  for (const url of [`${origin}/api/view`, `${origin}/`, 'https://example.com/', 'ezrabot:retry']) {
+    assert.deepEqual(frameNavigationVerdict(url, false, origin), { kind: 'deny' }, url);
+  }
 });
