@@ -185,27 +185,43 @@ const idOf = (value: unknown) =>
  */
 function share<T>(prev: unknown, next: T): T {
   if (Object.is(prev, next)) return prev as T;
+  if (typeof next !== "object" || next === null) return next;
   if (Array.isArray(next)) {
     if (!Array.isArray(prev)) return next;
-    const byId = new Map(prev.map((item) => [idOf(item), item]));
+    let byId: Map<string | undefined, unknown> | undefined;
     let same = prev.length === next.length;
     const out = next.map((item, i) => {
       const id = idOf(item);
-      const kept = share(id === undefined ? prev[i] : byId.get(id), item);
+      let match = prev[i];
+      if (id !== undefined && idOf(match) !== id)
+        match = (byId ??= new Map(prev.map((old) => [idOf(old), old]))).get(id);
+      const kept = share(match, item);
       if (kept !== prev[i]) same = false;
       return kept;
     });
     return (same ? prev : out) as T;
   }
   if (!isRecord(next) || !isRecord(prev)) return next;
-  const keys = Object.keys(next);
-  let same = keys.length === Object.keys(prev).length;
-  const out: Record<string, unknown> = {};
-  for (const key of keys) {
-    out[key] = share(prev[key], next[key]);
-    if (out[key] !== prev[key] || !(key in prev)) same = false;
+  let count = 0;
+  let out: Record<string, unknown> | undefined;
+  for (const key in next) {
+    count++;
+    const kept = share(prev[key], next[key]);
+    if (!out && (kept !== prev[key] || !(key in prev))) {
+      out = {};
+      for (const done in next) {
+        if (done === key) break;
+        out[done] = prev[done];
+      }
+    }
+    if (out) out[key] = kept;
   }
-  return (same ? prev : out) as T;
+  if (!out) {
+    if (count === Object.keys(prev).length) return prev as T;
+    out = {};
+    for (const key in next) out[key] = prev[key];
+  }
+  return out as T;
 }
 type RefreshFlight = {
   secret: Secret;
