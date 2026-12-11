@@ -206,7 +206,7 @@ const missions = (() => {
 })();
 const interruptedMissions = missions.recoverInterrupted();
 if (interruptedMissions) log({ event: 'recovery', interruptedMissionAttempts: interruptedMissions });
-if (store.view().erasure === 'incomplete') log({ event: 'erasure', state: 'incomplete' });
+if (store.erasurePending()) log({ event: 'erasure', state: 'incomplete' });
 const recovered = store.recoverInterrupted();
 if (recovered) log({ event: 'recovery', interruptedAttempts: recovered });
 
@@ -275,7 +275,7 @@ if (deviceUrl) {
     if (url.protocol !== 'https:' || url.username || url.password || url.pathname !== '/' || url.search || url.hash) fail('MINO_DEVICE_URL doit contenir uniquement une origine HTTPS.');
     const devicePort = Number(url.port || 443);
     if (!Number.isInteger(devicePort) || devicePort < 1024 || devicePort > 65535 || devicePort === port || devicePort === eventConfig?.port) fail('Utilisez pour MINO_DEVICE_URL un port distinct entre 1024 et 65535.');
-    devices = openDevices({ path: join(dataDir, 'devices.sqlite'), spaceId: store.view().spaceId, publicUrl: url.origin });
+    devices = openDevices({ path: join(dataDir, 'devices.sqlite'), spaceId: store.spaceId, publicUrl: url.origin });
     const browserClientDir = process.env.MINO_BROWSER_CLIENT_DIR;
     if (browserClientDir) browserAdmission = createBrowserAdmission(devices);
     deviceServer = createDeviceServer({ store, worker, engine, devices, agents, publicUrl: url.origin, cert: readFileSync(certPath, 'utf8'), key: readFileSync(keyPath, 'utf8'),

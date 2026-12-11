@@ -151,6 +151,10 @@ export type DispatchContext = {
 
 export type Store = {
   readonly rev: number;
+  /** The identity of this data space, fixed when the database was created. */
+  readonly spaceId: string;
+  /** True while erased bytes may remain on disk: a deletion or a replaced photo did not finish its erasure yet. */
+  erasurePending(): boolean;
   /** Connected services: accounts, rights, proposals and receipts, in this same database. */
   readonly tools: ToolLedger;
   /** The built-in read tools (`web_search`, `browser_read`) an event work may call now, from its subscription's live `reads`. Empty for any other work. */
@@ -3140,6 +3144,8 @@ export function openStore(options: StoreOptions): Store {
 
   return {
     get rev() { return rev; },
+    spaceId,
+    erasurePending,
     tools,
     eventReadTools(workId) {
       const work = get('SELECT request_message_id FROM works WHERE id = ?', workId);
