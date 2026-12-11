@@ -162,6 +162,19 @@ test('every wall time of 2026 and 2027 resolves as an hourly scan of offsets ove
   }
 });
 
+test('the offset and the local date of every hour of 2026 and 2027 are those the formatter parts give', () => {
+  for (const name of ['America/Toronto', 'Europe/Paris', 'Australia/Lord_Howe', 'Pacific/Chatham', 'America/St_Johns', 'Asia/Kolkata', 'Pacific/Kiritimati', 'UTC']) {
+    const tz = zone(name);
+    const parts = new Intl.DateTimeFormat('en-US', { timeZone: tz, hourCycle: 'h23', year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric', second: 'numeric' });
+    for (let at = Date.parse('2026-01-01T00:00:00Z'); at < Date.parse('2028-01-01T00:00:00Z'); at += 3_600_000 + 7_000) {
+      const read = Object.fromEntries(parts.formatToParts(at).map(part => [part.type, Number(part.value)]));
+      const local = Date.UTC(read.year ?? NaN, (read.month ?? NaN) - 1, read.day ?? NaN, read.hour ?? NaN, read.minute ?? NaN, read.second ?? NaN);
+      assert.equal(offsetAt(at, tz), Math.round((local - (at - (at % 1000))) / 60_000), `${name} ${new Date(at).toISOString()}`);
+      assert.equal(localDateAt(at, tz), new Date(local).toISOString().slice(0, 10), `${name} ${new Date(at).toISOString()}`);
+    }
+  }
+});
+
 test('weekdays, end date and a long absence: the next slot is the first future one, nothing before it', () => {
   const weekdays = schedule({ zone: 'America/Toronto', time: '08:30', endsOn: '2026-12-31', weekdays: [1, 2, 3, 4, 5] });
   const afterFriday = nextSlot(weekdays, at('2026-11-13T13:31:00Z'));
