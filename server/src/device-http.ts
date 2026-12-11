@@ -75,8 +75,7 @@ export function createDeviceHandler(options: Options) {
     res.writeHead(status, headers); res.end(body);
   }
   /** A snapshot: compressed when the client accepts it, since it weighs megabytes on a phone link. */
-  async function sendSnapshot(req: IncomingMessage, res: ServerResponse, status: number, value: unknown): Promise<void> {
-    const body = JSON.stringify(value);
+  async function sendSnapshot(req: IncomingMessage, res: ServerResponse, status: number, body: string): Promise<void> {
     if (body.length >= COMPRESS_FROM) {
       const vary = res.getHeader('vary');
       res.setHeader('vary', vary ? `${String(vary)}, Accept-Encoding` : 'Accept-Encoding');
@@ -94,10 +93,20 @@ export function createDeviceHandler(options: Options) {
     for await (const part of req) { const buffer = Buffer.isBuffer(part) ? part : Buffer.from(String(part)); bytes += buffer.length; if (bytes > LIMITS.requestBodyBytes) throw new DeviceError(413, 'body_too_large', 'Cette demande est trop volumineuse.'); parts.push(buffer); }
     try { return JSON.parse(Buffer.concat(parts).toString('utf8')); } catch { throw new DeviceError(400, 'invalid_json', 'Contenu JSON invalide.'); }
   }
-  const snapshot = () => {
-    const view: AppView = { ...options.store.view(), engine: options.engine.status() };
-    return MobileSnapshotSchema.parse({ ...view, schemaVersion: 1 });
-  };
+  let nextSnapshot: Promise<string> | null = null;
+  /** The snapshot as JSON, built once for every phone that asks before the build starts: none gets state older than its request. */
+  function snapshotJson(): Promise<string> {
+    nextSnapshot ??= new Promise<string>((resolve, reject) => setImmediate(() => {
+      nextSnapshot = null;
+      try {
+        const view: AppView = { ...options.store.view(), engine: options.engine.status() };
+        resolve(JSON.stringify(MobileSnapshotSchema.parse({ ...view, schemaVersion: 1 })));
+      } catch (error) {
+        reject(error);
+      }
+    }));
+    return nextSnapshot;
+  }
   function limitClaim(req: IncomingMessage): void {
     const address = req.socket.remoteAddress ?? 'unknown';
     let rate = claimRates.get(address);
@@ -188,8 +197,10 @@ export function createDeviceHandler(options: Options) {
         });
       }
       if (res.destroyed) return;
+      const body = await snapshotJson();
+      if (res.destroyed) return;
       options.devices.authenticate(token, space);
-      await sendSnapshot(req, res, 200, snapshot()); return;
+      await sendSnapshot(req, res, 200, body); return;
     }
     if (req.method === 'GET' && url.pathname === '/m/profile/photo') {
       const photo = options.store.profilePhoto();
@@ -236,7 +247,9 @@ export function createDeviceHandler(options: Options) {
       options.devices.authenticate(token, space);
       const result = options.store.dispatch(command, { activeWorkIds: options.worker.activeWorkIds, ...(checkedEngine === undefined ? {} : { checkedEngine }) });
       if (result.ok) options.worker.sync();
-      await sendSnapshot(req, res, result.ok ? 200 : 409, { ...result, view: snapshot() }); return;
+      const view = await snapshotJson();
+      options.devices.authenticate(token, space);
+      await sendSnapshot(req, res, result.ok ? 200 : 409, `${JSON.stringify(result).slice(0, -1)},"view":${view}}`); return;
     }
     throw new DeviceError(404, 'not_found', 'Introuvable.');
   }

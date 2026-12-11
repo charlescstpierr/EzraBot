@@ -11,7 +11,7 @@ import { openDevices } from '../src/devices.js';
 import { loadMascots } from '../src/domain.js';
 import type { Engine } from '../src/engine.js';
 import type { EngineStatus } from '../src/protocol.js';
-import { openStore } from '../src/store.js';
+import { openStore, type Store } from '../src/store.js';
 import { createWorker } from '../src/worker.js';
 import { mkdtempSync } from './fixtures/temp.js';
 
@@ -25,6 +25,20 @@ type Reply = { status: number; headers: IncomingHttpHeaders; body: Buffer };
 async function start() {
   const dir = mkdtempSync(join(tmpdir(), 'mino-device-coding-'));
   const store = openStore({ path: join(dir, 'app.sqlite'), mascots: loadMascots(join(root, 'assets/mascots.json')) });
+  let builds = 0;
+  let waiting = 0;
+  const observed = new Proxy(store, {
+    get(target, key) {
+      if (key === 'view') return () => { builds += 1; return target.view(); };
+      if (key === 'onChange') return (listener: () => void) => {
+        waiting += 1;
+        const off = target.onChange(listener);
+        return () => { waiting -= 1; off(); };
+      };
+      const value: unknown = Reflect.get(target, key);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  }) satisfies Store;
   const engine: Engine = { status: () => READY, catalog: async () => READY, close: async () => {}, onUsage: () => () => {}, run: () => new Promise(() => {}) };
   const worker = createWorker({ store, engines: { chat: engine, doc: engine } });
   const server: Server = createServer();
@@ -35,7 +49,7 @@ async function start() {
   const publicUrl = `https://${host}`;
   const spaceId = store.view().spaceId;
   const devices = openDevices({ path: join(dir, 'devices.sqlite'), spaceId, publicUrl });
-  server.on('request', createDeviceHandler({ store, worker, engine, devices, publicUrl, allowedOrigins: [ALLOWED_ORIGIN] }));
+  server.on('request', createDeviceHandler({ store: observed, worker, engine, devices, publicUrl, allowedOrigins: [ALLOWED_ORIGIN], longPollMs: 10_000 }));
   const grant = devices.createGrant();
   const credential = { deviceId: randomUUID(), deviceName: 'Téléphone', deviceToken: randomBytes(32).toString('hex') };
   devices.approve(grant.pairingId, credential.deviceId, devices.claim({ pairingId: grant.pairingId, secret: grant.secret, ...credential }).confirmCode);
@@ -53,7 +67,9 @@ async function start() {
     });
   }
   return {
-    store, call,
+    store, devices, credential, call,
+    get builds() { return builds; },
+    get waiting() { return waiting; },
     async stop() {
       server.closeAllConnections();
       await new Promise<void>(r => server.close(() => r()));
@@ -119,6 +135,31 @@ test('a command echo is compressed too, a CORS reply keeps Origin in Vary, and a
     assert.equal(missing.status, 404);
     assert.equal(missing.headers['content-encoding'], undefined);
     assert.deepEqual(json(missing.body), { ok: false, code: 'not_found', message: 'Introuvable.' });
+  } finally {
+    await app.stop();
+  }
+});
+
+test('phones waiting on the next revision share one built snapshot, and a phone revoked meanwhile gets none', async () => {
+  const app = await start();
+  try {
+    const first = json((await app.call('/m/view')).body) as { rev: number; bots: { id: string }[] };
+    const phones = Array.from({ length: 3 }, () => app.call(`/m/view?after=${first.rev}`, { 'accept-encoding': 'gzip' }));
+    while (app.waiting < 3) await new Promise(r => setTimeout(r, 5));
+    const before = app.builds;
+    assert.equal(app.store.dispatch({ type: 'thread.create', requestId: 'thread-shared-snapshot', botId: first.bots[0]!.id, title: 'Fil' }).ok, true);
+    const seen = (await Promise.all(phones)).map(reply => json(gunzipSync(reply.body)) as { rev: number });
+    assert.equal(app.builds - before, 1);
+    for (const view of seen) assert.equal(view.rev, first.rev + 1);
+    assert.deepEqual(seen[1], seen[0]);
+    assert.deepEqual(seen[2], seen[0]);
+
+    const waiter = app.call(`/m/view?after=${app.store.rev}`);
+    while (app.waiting < 1) await new Promise(r => setTimeout(r, 5));
+    app.devices.revoke(app.credential.deviceId);
+    const refused = await waiter;
+    assert.equal(refused.status, 401);
+    assert.equal(refused.headers['content-encoding'], undefined);
   } finally {
     await app.stop();
   }
