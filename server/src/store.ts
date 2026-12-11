@@ -88,7 +88,7 @@ import { APPROVAL_POLICY_MIGRATION, BUILTIN_AUDIT_MIGRATION, MCP_AUDIT_MIGRATION
 import { SOURCE_MIGRATION, createSources } from './source.js';
 import { CONNECTION_MIGRATION, createConnections } from './connection.js';
 import { ADMISSION_MIGRATION, DEFAULT_POLICY, chatCapability, createAdmission, docCapability, type Admission, type Departure, type Target } from './admission.js';
-import { LOCAL_ENGINE_MIGRATION, USAGE_LEDGER_MIGRATION, USAGE_PURGE_ORDER, createUsageLedger, type BilledRequest, type UsageLedger } from './usage-ledger.js';
+import { LOCAL_ENGINE_MIGRATION, RATES, USAGE_LEDGER_MIGRATION, USAGE_PURGE_ORDER, createUsageLedger, type BilledRequest, type PricedEngineKind, type UsageLedger } from './usage-ledger.js';
 import { AdmitSchema, ORIGIN_KINDS, occurrenceOf, type AdmissionPolicy, type AutomaticOrigin, type Origin } from './admission-protocol.js';
 import { createMemoryLedger, type Candidate, type MemoryLedger, type RecallOutcome, type RecallPlan } from './memory-ledger.js';
 import { MEMORY_MIGRATION, MEMORY_PURGE_ORDER } from './memory-schema.js';
@@ -1083,8 +1083,13 @@ export function openStore(options: StoreOptions): Store {
   };
 
   const sign = (payload: unknown) => createHmac('sha256', hmacKey).update(stableStringify(payload)).digest('hex');
-  const admission = createAdmission({ get, all, run, transaction, now, newId }, options.policy ?? DEFAULT_POLICY);
+  const policy = options.policy ?? DEFAULT_POLICY;
   const usageLedger = createUsageLedger({ get, all, run, now, newId });
+  const admission = createAdmission(
+    { get, all, run, transaction, now, newId },
+    policy,
+    (budget, utcDay) => (budget in RATES ? usageLedger.usdMicrosOnUtcDay(budget as PricedEngineKind, utcDay) : null),
+  );
   const channels = createChannelLedger({ get, all, run, now });
   const engineSettings = options.engines ?? { default: 'codex', configured: ['codex'], tools: ['codex'] };
   const listOf = (list: readonly EngineKind[] | (() => readonly EngineKind[])) => (typeof list === 'function' ? list() : list);

@@ -135,9 +135,13 @@ export type UsageLedger = {
   /** Appends one row for a request of this call. False when the call is gone or was claimed for another engine. */
   record(attemptId: string, request: BilledRequest): boolean;
   today(): StoreDiagnostics['usageToday'];
+  usdMicrosOnUtcDay(provider: PricedEngineKind, utcDay: string): bigint;
   /** Lists the rows of the erased calls in `purge_target`. */
   markPurge(attemptTargets: string): void;
 };
+
+const nextUtcDay = (utcDay: string): string =>
+  new Date(Date.parse(`${utcDay}T00:00:00.000Z`) + 86_400_000).toISOString().slice(0, 10);
 
 export function createUsageLedger(kit: Pick<LedgerKit, 'get' | 'all' | 'run' | 'now' | 'newId'>): UsageLedger {
   const { get, all, run, now, newId } = kit;
@@ -167,6 +171,18 @@ export function createUsageLedger(kit: Pick<LedgerKit, 'get' | 'all' | 'run' | '
         unknownCostCount: int(row, 'unknown_cost'),
       }));
       return { day, pricingVersion: PRICING_VERSION, providers };
+    },
+    usdMicrosOnUtcDay(provider, utcDay) {
+      const start = `${utcDay}T00:00:00`;
+      const end = `${nextUtcDay(utcDay)}T00:00:00`;
+      let total = 0n;
+      for (const row of all(
+        `SELECT cost_usd_micros FROM usage_ledger WHERE created_at >= ? AND created_at < ? AND provider = ? AND cost_usd_micros IS NOT NULL`,
+        start, end, provider,
+      )) {
+        total += BigInt(int(row, 'cost_usd_micros'));
+      }
+      return total;
     },
     markPurge(attemptTargets) {
       run(`INSERT OR IGNORE INTO purge_target(tbl, id) SELECT 'usage_ledger', id FROM usage_ledger WHERE attempt_id IN (${attemptTargets})`);
