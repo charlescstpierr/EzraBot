@@ -3,7 +3,7 @@ import { mkdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { BackendError, reapServerTree, startBackend, type Backend } from './backend';
-import { dataLayout, dataRoot, type DataLayout, DesktopConfigError, desktopPort, ENGINES_NOTICE, findEngines, searchDirs, serverEnvironment, shouldWarnMissingEngines } from './env';
+import { dataLayout, dataRoot, type DataLayout, DesktopConfigError, desktopPort, ENGINES_NOTICE, findEngines, preparePrivateDir, searchDirs, serverEnvironment, shouldWarnMissingEngines } from './env';
 import { errorPage, startingPage } from './pages';
 import type { PageAction } from './policy';
 import { createSecretVault } from './secret-vault';
@@ -35,7 +35,7 @@ try {
   if (error instanceof DesktopConfigError) fatal(error.message);
   throw error;
 }
-for (const dir of [layout.root, layout.server, layout.profile, layout.compileCache]) mkdirSync(dir, { recursive: true, mode: 0o700 });
+for (const dir of [layout.root, layout.server, layout.profile]) mkdirSync(dir, { recursive: true, mode: 0o700 });
 app.setName('EzraBot');
 app.setPath('userData', layout.profile);
 
@@ -47,6 +47,7 @@ if (!app.requestSingleInstanceLock()) {
 }
 
 function run(): void {
+  const compileCache = preparePrivateDir(layout.root, layout.compileCache);
   let window: BrowserWindow | null = null;
   /** The page the window shows, kept while the window does not exist yet: a startup error waits for it. */
   let page = startingPage();
@@ -77,7 +78,7 @@ function run(): void {
         runtime: process.execPath,
         serverEntry: serverEntry(),
         guard: join(__dirname, 'server-guard.js'),
-        env: serverEnvironment(env, { dataDir: layout.server, port, engines, searchPath: searchDirs(env, home), compileCache: layout.compileCache }),
+        env: serverEnvironment(env, { dataDir: layout.server, port, engines, searchPath: searchDirs(env, home), ...(compileCache ? { compileCache } : {}) }),
         port,
         dataDir: layout.server,
         // safeStorage reads the OS keyring only once Electron is ready.

@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
-import { chmodSync, mkdirSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { dataLayout, dataRoot, DEFAULT_PORT, desktopPort, ENGINES_NOTICE, findEngines, serverEnvironment, shouldWarnMissingEngines } from '../src/env';
+import { dataLayout, dataRoot, DEFAULT_PORT, desktopPort, ENGINES_NOTICE, findEngines, preparePrivateDir, serverEnvironment, shouldWarnMissingEngines } from '../src/env';
 import { tempDir } from './support';
 
 test('the data folder is explicit and never follows MINO_DATA_DIR', () => {
@@ -77,4 +77,27 @@ test('only the desktop chooses the compile cache folder, never the session', () 
   const launch = { dataDir: '/d/server', port: 4318, engines: { codex: null, claude: null }, searchPath: ['/usr/bin'] };
   assert.equal(serverEnvironment(session, launch).NODE_COMPILE_CACHE, undefined);
   assert.equal(serverEnvironment(session, { ...launch, compileCache: '/d/compile-cache' }).NODE_COMPILE_CACHE, '/d/compile-cache');
+});
+
+test('preparePrivateDir tightens pre-existing 0755 directories to 0700 and refuses symlinks', t => {
+  const dir = tempDir(t);
+  const root = join(dir, 'root');
+  const cache = join(root, 'compile-cache');
+  mkdirSync(cache, { recursive: true });
+  chmodSync(root, 0o755);
+  chmodSync(cache, 0o755);
+
+  assert.equal(preparePrivateDir(root, cache), cache);
+  assert.equal(statSync(root).mode & 0o777, 0o700);
+  assert.equal(statSync(cache).mode & 0o777, 0o700);
+
+  const linkTarget = join(dir, 'elsewhere');
+  mkdirSync(linkTarget);
+  const linkedCache = join(root, 'linked-cache');
+  symlinkSync(linkTarget, linkedCache);
+  assert.equal(preparePrivateDir(root, linkedCache), undefined, 'symlink cache path is refused');
+
+  const linkedRoot = join(dir, 'linked-root');
+  symlinkSync(root, linkedRoot);
+  assert.equal(preparePrivateDir(linkedRoot, join(linkedRoot, 'compile-cache')), undefined, 'symlink parent path is refused');
 });

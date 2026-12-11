@@ -1,4 +1,4 @@
-import { accessSync, constants, statSync } from 'node:fs';
+import { accessSync, chmodSync, constants, lstatSync, mkdirSync, statSync } from 'node:fs';
 import { delimiter, isAbsolute, join, resolve } from 'node:path';
 
 export const DEFAULT_PORT = 4318;
@@ -91,6 +91,27 @@ const SESSION = new Set([
   'HTTPS_PROXY', 'HTTP_PROXY', 'NO_PROXY', 'https_proxy', 'http_proxy', 'no_proxy',
   'SSL_CERT_FILE', 'SSL_CERT_DIR', 'CODEX_HOME', 'CLAUDE_CONFIG_DIR',
 ]);
+
+export function preparePrivateDir(parent: string, child: string): string | undefined {
+  let parentStat;
+  try {
+    parentStat = lstatSync(parent);
+  } catch {
+    return undefined;
+  }
+  if (parentStat.isSymbolicLink() || !parentStat.isDirectory()) return undefined;
+  if ((parentStat.mode & 0o777) !== 0o700) chmodSync(parent, 0o700);
+  try {
+    const childStat = lstatSync(child);
+    if (childStat.isSymbolicLink() || !childStat.isDirectory()) return undefined;
+    if ((childStat.mode & 0o777) !== 0o700) chmodSync(child, 0o700);
+  } catch (error) {
+    if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) return undefined;
+    mkdirSync(child, { mode: 0o700 });
+    chmodSync(child, 0o700);
+  }
+  return child;
+}
 
 export type ServerLaunch = { dataDir: string; port: number; engines: Engines; searchPath: readonly string[]; compileCache?: string };
 

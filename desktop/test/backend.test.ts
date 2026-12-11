@@ -339,3 +339,22 @@ setInterval(() => {}, 1000);
   assert.ok(seen.dir.startsWith(`${cache}/`), seen.dir);
   assert.equal(seen.engine, '', 'an engine started by the server sees no NODE_COMPILE_CACHE');
 });
+
+test('a vault that resolves past the IPC grace window restarts the server cleanly and still restores the encrypted key', async t => {
+  const root = tempDir(t);
+  const serverDir = join(root, 'server');
+  mkdirSync(serverDir, { recursive: true, mode: 0o700 });
+  const storage = fakeSafeStorage();
+  const vault = createSecretVault(root, storage);
+  vault.save('sk-test-openai-late-vault-0123456789', 'openai');
+
+  let release!: () => void;
+  const delayed = new Promise<SecretVault>(done => { release = () => done(vault); });
+  const timer = setTimeout(release, 350);
+  t.after(() => clearTimeout(timer));
+
+  const backend = await launch(serverDir, await freePort(), { vault: delayed, vaultGraceMs: 120 });
+  t.after(() => backend.stop());
+  const none = { codex: null, claude: null };
+  assert.equal(shouldWarnMissingEngines(none, await backend.diagnostics()), false, 'the restored OpenAI key survives a late vault');
+});
