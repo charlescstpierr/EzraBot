@@ -124,3 +124,35 @@ test('a successful later work replaces the old terminal error badge without hidi
   source.works.push(work('active', 'mino', 'pending', '2026-11-07T02:00:00Z'));
   assert.equal(projectThreads(source)[0]?.status.state, 'pending');
 });
+
+/** The projection as it was before the single-pass grouping, kept as the oracle for parity. */
+function quadraticProjection(source: ThreadSnapshot) {
+  const time = (value: string | null) => value === null ? 0 : Date.parse(value) || 0;
+  const names = new Map(source.bots.map(b => [b.id, b.name]));
+  return source.bots.map(b => {
+    const messages = source.messages.filter(m => m.threadBotId === b.id);
+    const works = source.works.filter(w => w.threadBotId === b.id);
+    const newest = [...messages].sort((x, y) => time(x.createdAt) - time(y.createdAt)).at(-1);
+    const updatedAt = [...messages.map(m => m.createdAt), ...works.map(w => w.updatedAt)].sort((x, y) => time(y) - time(x))[0] ?? null;
+    const participants = new Map([[b.id, b.name]]);
+    for (const m of messages) if (m.role === 'assistant' && !participants.has(m.botId)) participants.set(m.botId, names.get(m.botId) ?? 'Bot supprimé');
+    const state = (['review', 'running', 'pending'] as const).find(s => works.some(w => w.state === s))
+      ?? [...works].sort((x, y) => time(x.updatedAt) - time(y.updatedAt)).at(-1)?.state ?? 'idle';
+    return { botId: b.id, preview: newest?.text.replace(/\s+/gu, ' ').trim() || null, updatedAt, participants: [...participants.keys()], state };
+  });
+}
+
+test('single-pass projection matches the per-bot filters on 50 bots and 2,000 messages with tied dates', () => {
+  const bots = Array.from({ length: 50 }, (_, i) => bot(i ? `bot-${i}` : 'mino', `Bot ${i}`));
+  const states = ['done', 'failed', 'cancelled', 'running', 'review', 'pending'] as const;
+  const at = (n: number) => `2026-11-07T0${n % 4}:00:00${n % 3 ? 'Z' : '.000Z'}`;
+  const messages = Array.from({ length: 2000 }, (_, i) => message(`m-${i}`, bots[(i * 7) % 50].id, i % 3 ? bots[(i * 11) % 50].id : 'deleted', i % 2 ? 'assistant' : 'user', `Texte ${i}\n suite`, at(i * 13)));
+  const works = Array.from({ length: 400 }, (_, i) => work(`w-${i}`, bots[(i * 3) % 50].id, states[i % 6 === 5 && i % 4 ? 0 : i % 6], at(i)));
+  const source = snapshot({ bots, messages, works });
+  const rows = new Map(projectThreads(source).flatMap(row => row.kind === 'conversation'
+    ? [[row.botId, { botId: row.botId, preview: row.preview, updatedAt: row.updatedAt, participants: row.participants.map(p => p.id), state: row.status.state }]]
+    : []));
+  const expected = quadraticProjection(source);
+  assert.equal(rows.size, 50);
+  assert.deepEqual(expected.map(row => rows.get(row.botId)), expected);
+});
