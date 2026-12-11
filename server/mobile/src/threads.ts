@@ -69,21 +69,43 @@ const missionStatus: Record<MissionStatus, Omit<ThreadStatus, 'state'>> = {
 const timestamp = (value: string | null) => value === null ? 0 : Date.parse(value) || 0;
 const normalized = (text: string) => text.normalize('NFD').replace(/\p{M}/gu, '').toLocaleLowerCase('fr').trim();
 
+function byThread<T extends { threadBotId: string }>(items: readonly T[]) {
+  const groups = new Map<string, T[]>();
+  for (const item of items) {
+    const group = groups.get(item.threadBotId);
+    if (group) group.push(item);
+    else groups.set(item.threadBotId, [item]);
+  }
+  return groups;
+}
+/** The last item with the greatest date, as a stable sort by date would leave it at the end. */
+function latest<T>(items: readonly T[], date: (item: T) => string | null): T | undefined {
+  let best: T | undefined;
+  let bestTime = -Infinity;
+  for (const item of items) {
+    const time = timestamp(date(item));
+    if (time >= bestTime) { best = item; bestTime = time; }
+  }
+  return best;
+}
+
 export function projectThreads(snapshot: ThreadSnapshot, agents: ThreadAgents | null = null): ThreadRow[] {
   const bots = new Map(snapshot.bots.map(bot => [bot.id, bot]));
+  const messagesByThread = byThread(snapshot.messages);
+  const worksByThread = byThread(snapshot.works);
   const conversations: ConversationRow[] = snapshot.bots.map(bot => {
-    const messages = snapshot.messages.filter(message => message.threadBotId === bot.id);
-    const works = snapshot.works.filter(work => work.threadBotId === bot.id);
-    const newest = [...messages].sort((a, b) => timestamp(a.createdAt) - timestamp(b.createdAt)).at(-1);
+    const messages = messagesByThread.get(bot.id) ?? [];
+    const works = worksByThread.get(bot.id) ?? [];
+    const newest = latest(messages, message => message.createdAt);
     const dates = [...messages.map(message => message.createdAt), ...works.map(work => work.updatedAt)];
-    const updatedAt = dates.sort((a, b) => timestamp(b) - timestamp(a))[0] ?? null;
+    const updatedAt = latest(dates.reverse(), date => date) ?? null;
     const participants = new Map<string, ThreadParticipant>([[bot.id, { id: bot.id, name: bot.name }]]);
     for (const message of messages) {
       if (message.role !== 'assistant' || participants.has(message.botId)) continue;
       participants.set(message.botId, { id: message.botId, name: bots.get(message.botId)?.name ?? 'Bot supprimé' });
     }
     const state = workPriority.find(state => works.some(work => work.state === state))
-      ?? [...works].sort((a, b) => timestamp(a.updatedAt) - timestamp(b.updatedAt)).at(-1)?.state;
+      ?? latest(works, work => work.updatedAt)?.state;
     return {
       kind: 'conversation', key: `conversation:${bot.id}`, botId: bot.id,
       bot: { id: bot.id, name: bot.name, shape: bot.shape, color: bot.color },
