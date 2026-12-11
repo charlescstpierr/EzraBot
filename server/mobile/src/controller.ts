@@ -57,12 +57,7 @@ const LocalSchema = z.object({
   lastSeen: z.number().nullable(),
 });
 type Local = z.infer<typeof LocalSchema>;
-/** `draftSeq` orders the snapshot record against the separate drafts record: the higher one holds the latest drafts. */
-const StoredSchema = LocalSchema.extend({ draftSeq: z.number().int().nonnegative().default(0) });
-const DraftsRecordSchema = z.object({
-  seq: z.number().int().nonnegative(),
-  drafts: LocalSchema.shape.drafts,
-});
+const DraftsSchema = LocalSchema.shape.drafts;
 const SecretSchema = z.object({
   session: z.union([DeviceSessionSchema, BrowserSessionSchema]),
   claim: PairClaimSchema.nullable(),
@@ -140,7 +135,7 @@ const blank = (): Local => ({
   lastSeen: null,
 });
 export const scope = (s: Session) => `mino:${s.spaceId}:${s.deviceId}`;
-const draftsScope = (s: Session) => `${scope(s)}:drafts`;
+export const draftsScope = (s: Session) => `${scope(s)}:drafts`;
 function targetsPurged(command: Command, snapshot: MobileSnapshot): boolean {
   if ("botId" in command && snapshot.purged.botIds.includes(command.botId))
     return true;
@@ -245,7 +240,7 @@ function objectJson(
   return `{${fields.join(",")}}`;
 }
 /** The same text as `JSON.stringify(stored)`. */
-function storedJson(stored: Local & { draftSeq: number }) {
+function storedJson(stored: Local) {
   return objectJson(stored, (key, item) =>
     key === "snapshot" && isRecord(item)
       ? objectJson(item, (_, field) =>
@@ -270,7 +265,6 @@ export class Controller {
   private listeners = new Set<() => void>();
   private writer: Promise<unknown> = Promise.resolve();
   private refreshFlight: RefreshFlight | null = null;
-  private draftSeq = 0;
   /** Memory only: the bytes never reach the local cache. */
   private photo: { sha256: string; url: string | null; abort: AbortController } | null = null;
   constructor(
@@ -326,14 +320,14 @@ export class Controller {
     if (this.secret)
       await this.storage.write(
         scope(this.secret.session),
-        storedJson({ ...this.local, draftSeq: ++this.draftSeq }),
+        storedJson(this.local),
       );
   }
   private async saveDrafts() {
     if (this.secret)
       await this.storage.write(
         draftsScope(this.secret.session),
-        JSON.stringify({ seq: ++this.draftSeq, drafts: this.local.drafts }),
+        JSON.stringify(this.local.drafts),
       );
   }
   private async reset(message: string) {
@@ -343,7 +337,6 @@ export class Controller {
     this.secret = null;
     this.newMessageIds = new Set();
     this.local = blank();
-    this.draftSeq = 0;
     this.connection = { kind: "revoked", message };
     this.emit();
     await this.storage.writeSecret(null);
@@ -382,9 +375,7 @@ export class Controller {
         safeBase(this.secret.session.url, this.allowDevWeb);
         const cached = await this.storage.read(scope(this.secret.session));
         if (cached) {
-          const { draftSeq, ...local } = StoredSchema.parse(JSON.parse(cached));
-          this.local = local;
-          this.draftSeq = draftSeq;
+          this.local = LocalSchema.parse(JSON.parse(cached));
           if (
             this.local.snapshot &&
             this.local.snapshot.spaceId !== this.secret.session.spaceId
@@ -397,10 +388,12 @@ export class Controller {
         }
         const typed = await this.storage.read(draftsScope(this.secret.session));
         if (typed) {
-          const saved = DraftsRecordSchema.parse(JSON.parse(typed));
-          if (saved.seq > this.draftSeq) {
-            this.local.drafts = saved.drafts;
-            this.draftSeq = saved.seq;
+          try {
+            this.local.drafts = DraftsSchema.parse(JSON.parse(typed));
+            for (const id of this.local.snapshot?.purged.botIds ?? [])
+              delete this.local.drafts[id];
+          } catch {
+            await this.storage.remove(draftsScope(this.secret.session));
           }
         }
         this.connection = this.secret.claim || 'kind' in this.secret.session
@@ -494,7 +487,13 @@ export class Controller {
         : [],
     );
     const drafts = { ...this.local.drafts };
-    for (const id of snapshot.purged.botIds) delete drafts[id];
+    let draftsPurged = false;
+    for (const id of snapshot.purged.botIds) {
+      if (id in drafts) {
+        delete drafts[id];
+        draftsPurged = true;
+      }
+    }
     this.local = {
       ...this.local,
       snapshot: previous ? share(previous, snapshot) : snapshot,
@@ -509,6 +508,7 @@ export class Controller {
     };
     this.syncPhoto();
     await this.save();
+    if (draftsPurged) await this.saveDrafts();
   }
   private current(flight: RefreshFlight) {
     return this.secret === flight.secret && !flight.controller.signal.aborted;
@@ -694,15 +694,19 @@ export class Controller {
         bytes: JSON.stringify(command),
         state: "queued",
       });
-      if (
+      const cleared = Boolean(
         sentDraft &&
-        "botId" in command &&
-        JSON.stringify(this.local.drafts[command.botId]) ===
-          JSON.stringify(sentDraft)
-      )
+          "botId" in command &&
+          JSON.stringify(this.local.drafts[command.botId]) ===
+            JSON.stringify(sentDraft),
+      );
+      if (cleared && "botId" in command)
         this.local.drafts[command.botId] = clearedDraft;
+      let savedMain = false;
       try {
         await this.save();
+        savedMain = true;
+        if (cleared) await this.saveDrafts();
       } catch (error) {
         this.local.queue = this.local.queue.filter(
           (p) => p.command.requestId !== command.requestId,
@@ -713,6 +717,7 @@ export class Controller {
           this.local.drafts[command.botId] === clearedDraft
         )
           this.local.drafts[command.botId] = previousDraft;
+        if (savedMain) await this.save().catch(() => {});
         this.emit();
         throw error;
       }

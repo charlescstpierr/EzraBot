@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createBrowserAccess } from '../src/browser';
-import { scope } from '../src/controller';
+import { draftsScope, scope } from '../src/controller';
 
 const session = { kind: 'cookie' as const, url: 'https://pc.example:4319', spaceId: 'space', deviceId: '9d6ec9ba-f35f-4b3b-b9f1-a0ae9e517004' };
 function cache() {
@@ -28,13 +28,27 @@ test('browser bootstrap stores only public identity and retains scoped drafts wh
   assert.equal(await offline.readSecret(), raw);
   assert.equal(await c.read(scope(session)), 'brouillon conservé');
 });
-test('confirmed revocation erases public identity and the scoped cache before boot', async () => {
+test('confirmed revocation erases public identity, the scoped cache and separate drafts before boot', async () => {
   const c = cache();
   const first = createBrowserAccess(c, session.url, async () => response());
-  await first.readSecret(); await c.write(scope(session), 'ancien historique');
+  await first.readSecret();
+  await c.write(scope(session), 'ancien historique');
+  await c.write(draftsScope(session), JSON.stringify({ bot: { text: 'secret', mentions: [] } }));
   const revoked = createBrowserAccess(c, session.url, async () => new Response(JSON.stringify({ state: 'unpaired' })));
   assert.equal(await revoked.readSecret(), null);
   assert.equal(c.values.size, 0);
+});
+test('switching to another space erases the old scoped cache and separate drafts', async () => {
+  const c = cache();
+  const first = createBrowserAccess(c, session.url, async () => response());
+  await first.readSecret();
+  await c.write(scope(session), 'ancien historique');
+  await c.write(draftsScope(session), JSON.stringify({ bot: { text: 'brouillon espace A', mentions: [] } }));
+  const other = { ...session, spaceId: 'space-b' };
+  const switched = createBrowserAccess(c, session.url, async () => new Response(JSON.stringify({ state: 'active', session: other, confirmCode: '271828', expiresAt: '2027-01-01T00:00:00Z' })));
+  assert.ok(await switched.readSecret());
+  assert.equal(c.values.has(scope(session)), false);
+  assert.equal(c.values.has(draftsScope(session)), false);
 });
 test('foreign session metadata and native tokens cannot be saved as a browser credential', async () => {
   const c = cache();

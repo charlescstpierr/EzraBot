@@ -753,7 +753,7 @@ test("the cache text is exactly the JSON of the controller state after each refr
   for (let i = 0; i < 2; i++) {
     await c.refresh();
     const text = f.data.get(cacheKey) ?? "";
-    assert.equal(text, JSON.stringify({ ...c.local, draftSeq: JSON.parse(text).draftSeq }));
+    assert.equal(text, JSON.stringify(c.local));
   }
 });
 
@@ -800,4 +800,37 @@ test("an older drafts record cannot restore a sent draft or a purged bot draft a
   await c.refresh();
   restored = await reload(f.storage);
   assert.equal(restored.drafts.gone, undefined);
+});
+
+test("a second tab writing a newer draft wins over an older tab that refreshed twice", async () => {
+  const f = fixture();
+  let rev = 1;
+  const nextSnapshot = async () => ({ ...f.snapshot, rev: ++rev });
+  const tab1 = new Controller(f.storage, nextSnapshot);
+  const tab2 = new Controller(f.storage, nextSnapshot);
+  await tab1.boot();
+  await tab2.boot();
+  await tab1.setDraft("bot", { text: "Brouillon onglet 1", mentions: [] });
+  await tab1.refresh();
+  await tab1.refresh();
+  await tab2.setDraft("bot", { text: "Brouillon onglet 2", mentions: [] });
+  const restored = await reload(f.storage);
+  assert.equal(restored.drafts.bot?.text, "Brouillon onglet 2");
+});
+
+test("corrupt JSON in the separate drafts key preserves pairing and the send queue", async () => {
+  const f = fixture();
+  const c = new Controller(f.storage, async () => f.snapshot);
+  await c.boot();
+  await c.refresh();
+  await c.enqueue({ ...command, attachments: [] });
+  f.data.set(`${cacheKey}:drafts`, "{");
+  const booted = new Controller(f.storage, async () => {
+    throw Error("offline");
+  });
+  await booted.boot();
+  assert.notEqual(booted.connection.kind, "revoked");
+  assert.equal(booted.local.queue.length, 1);
+  assert.equal(booted.local.queue[0]?.command.requestId, command.requestId);
+  assert.equal(f.data.has(`${cacheKey}:drafts`), false);
 });
