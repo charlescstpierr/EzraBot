@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { engineFailure, loadMascots, type EngineOutcome } from '../src/domain.js';
 import { openStore } from '../src/store.js';
@@ -128,6 +129,45 @@ test('mentions, retry offers and deletion counts in the view follow each message
     assert.deepEqual(after.works.filter(w => w.botId === 'nova').map(w => w.next.kind), ['none', 'none'], 'a deleted guest offers no retry');
     assert.deepEqual(after.works.filter(w => w.botId !== 'nova').map(w => w.next.kind), ['retry', 'retry']);
     assert.deepEqual(after.retiredBotIds, ['nova']);
+  } finally {
+    store.close();
+  }
+});
+
+test('each view gives its own copy of an attempt plan and usage, a new usage shows at once, and a corrupt plan fails every view', () => {
+  const path = tempPath();
+  let store = openStore({ path, mascots });
+  const counts = (total: number) => ({ input: total, cachedInput: 0, cacheWriteInput: 0, output: 0, reasoningOutput: 0, total });
+  const attemptOf = () => store.view().works[0]?.attempt;
+  try {
+    assert(store.dispatch({ type: 'message.send', requestId: randomUUID(), botId: 'mino', text: 'Bonjour', attachments: [] }).ok);
+    const claim = store.claimNextJob();
+    assert(claim);
+    store.bindThread(claim, 'thread-a');
+    store.bindTurn(claim, 'turn-a');
+    store.observeUsage({ threadId: 'thread-a', turnId: 'turn-a', usage: { last: counts(100), total: counts(100), modelContextWindow: 1000 } });
+    const first = attemptOf();
+    assert(first?.plan && first.usage);
+    assert.equal(first.usage.total.total, 100);
+    const stored = first.plan.contextSize;
+    first.plan.contextSize = stored === 'long' ? 'short' : 'long';
+    first.usage.total.total = -1;
+    const second = attemptOf();
+    assert.equal(second?.plan?.contextSize, stored, 'changing one view leaves the next one as stored');
+    assert.equal(second?.usage?.total.total, 100);
+
+    store.observeUsage({ threadId: 'thread-a', turnId: 'turn-a', usage: { last: counts(200), total: counts(300), modelContextWindow: 1000 } });
+    assert.deepEqual([attemptOf()?.usage?.total.total, attemptOf()?.usage?.last.total], [300, 200]);
+    store.finishJob(claim, { kind: 'succeeded', reply: { reply: 'Salut', deliverable: null }, used: { model: 'gpt-test', effort: 'low', speed: 'standard' }, threadId: 'thread-a', turnId: 'turn-a' });
+    const plan = attemptOf()?.plan;
+    store.close();
+
+    const db = new DatabaseSync(path);
+    db.prepare('UPDATE attempts SET context_plan = ?').run(JSON.stringify({ ...plan, policyVersion: 'altéré' }));
+    db.close();
+    store = openStore({ path, mascots });
+    assert.throws(() => store.view());
+    assert.throws(() => store.view(), 'a refused text is never kept as valid');
   } finally {
     store.close();
   }

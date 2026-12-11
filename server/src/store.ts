@@ -929,6 +929,29 @@ function parseJsonColumn<T>(row: Row, key: string, schema: { parse(value: unknow
   return value === null ? null : schema.parse(JSON.parse(value));
 }
 
+/**
+ * Reads one JSON column with its schema, and keeps each accepted text with its parsed form until the next rotation.
+ * A text read again is not validated again; each read still returns a fresh copy. A text the schema refuses throws every time.
+ */
+function validatedColumn<T>(key: string, schema: { parse(value: unknown): T }) {
+  let previous = new Map<string, string>();
+  let current = new Map<string, string>();
+  return {
+    read(row: Row): T | null {
+      const value = strOrNull(row, key);
+      if (value === null) return null;
+      const parsed = current.get(value) ?? previous.get(value) ?? JSON.stringify(schema.parse(JSON.parse(value)));
+      current.set(value, parsed);
+      return JSON.parse(parsed) as T;
+    },
+    /** Forgets the texts not read since the last rotation. */
+    rotate() {
+      previous = current;
+      current = new Map();
+    },
+  };
+}
+
 function stableStringify(value: unknown): string {
   if (Array.isArray(value)) return '[' + value.map(stableStringify).join(',') + ']';
   if (value !== null && typeof value === 'object') {
@@ -2728,6 +2751,8 @@ export function openStore(options: StoreOptions): Store {
     return recovered.interrupted;
   }
 
+  const attemptPlans = validatedColumn('context_plan', ContextPlanSchema);
+  const attemptUsages = validatedColumn('usage', UsageSnapshotSchema);
   function attemptView(row: Row): AttemptView {
     const model = strOrNull(row, 'model');
     const effort = strOrNull(row, 'effort');
@@ -2746,8 +2771,8 @@ export function openStore(options: StoreOptions): Store {
       error: strOrNull(row, 'error_text'),
       startedAt: str(row, 'started_at'),
       finishedAt: strOrNull(row, 'finished_at'),
-      plan: parseJsonColumn(row, 'context_plan', ContextPlanSchema),
-      usage: parseJsonColumn(row, 'usage', UsageSnapshotSchema),
+      plan: attemptPlans.read(row),
+      usage: attemptUsages.read(row),
     };
   }
 
@@ -2974,6 +2999,8 @@ export function openStore(options: StoreOptions): Store {
       workIds: ledger.flatMap(row => z.array(z.string()).parse(JSON.parse(str(row, 'work_ids')))),
     };
     const erasure = erasurePending() ? 'incomplete' as const : 'complete' as const;
+    attemptPlans.rotate();
+    attemptUsages.rotate();
     return { rev, spaceId, activeBotId, bots, retiredBotIds, purged, erasure, messages, works, tasks: taskViews(versionN), carnet, routines: routines.views(), events: events.view(), checkin: checkins.view(), profile: profileView(), preferences: readPreferences() };
   }
 
