@@ -398,7 +398,6 @@ export class Controller {
     };
     this.syncPhoto();
     await this.save();
-    this.emit();
   }
   private current(flight: RefreshFlight) {
     return this.secret === flight.secret && !flight.controller.signal.aborted;
@@ -529,8 +528,7 @@ export class Controller {
           await this.serial(async () => {
             if (!this.current(flight) || poll.controller.signal.aborted) return;
             await this.apply(snapshot);
-            if (!this.current(flight)) return;
-            this.connection = { kind: "online" };
+            if (this.current(flight)) this.connection = { kind: "online" };
             this.emit();
           });
         } catch (error) {
