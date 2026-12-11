@@ -1,0 +1,150 @@
+import assert from 'node:assert/strict';
+import { createServer, type Server } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { loadMascots } from '../src/domain.js';
+import type { Engine } from '../src/engine.js';
+import { createHttpServer } from '../src/http.js';
+import type { EngineStatus } from '../src/protocol.js';
+import { openStore, type Store } from '../src/store.js';
+import type { ActionDesk } from '../src/tool-desk.js';
+import type { PcView } from '../src/tools-protocol.js';
+import { createWorker } from '../src/worker.js';
+import { mkdtempSync } from './fixtures/temp.js';
+
+const root = resolve(fileURLToPath(new URL('../..', import.meta.url)));
+const TOKEN = 'v'.repeat(64);
+const READY: EngineStatus = { state: 'ready', account: 'chatgpt', models: [{ id: 'fake', displayName: 'Fake', isDefault: true, efforts: ['low'], defaultEffort: 'low', speeds: [] }] };
+
+async function freePort(): Promise<number> {
+  const probe = createServer();
+  await new Promise<void>(r => probe.listen(0, '127.0.0.1', r));
+  const address = probe.address();
+  await new Promise<void>(r => probe.close(() => r()));
+  return typeof address === 'object' && address ? address.port : 0;
+}
+
+/** A PC server whose engine status, tools status and clock the test moves without touching the store revision. */
+async function start() {
+  let clock = Date.parse('2026-12-11T15:00:00.000Z');
+  const store = openStore({ path: join(mkdtempSync(join(tmpdir(), 'mino-view-')), 'mino.sqlite'), mascots: loadMascots(join(root, 'assets/mascots.json')), now: () => new Date(clock).toISOString() });
+  let builds = 0;
+  let waiting = 0;
+  let failNext = false;
+  const observed = new Proxy(store, {
+    get(target, key) {
+      if (key === 'view') return () => {
+        builds += 1;
+        if (failNext) { failNext = false; throw new Error('view failed'); }
+        return target.view();
+      };
+      if (key === 'onChange') return (listener: () => void) => {
+        waiting += 1;
+        const off = target.onChange(listener);
+        return () => { waiting -= 1; off(); };
+      };
+      const value: unknown = Reflect.get(target, key);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  }) satisfies Store;
+  let status: EngineStatus = READY;
+  const engine: Engine = { status: () => status, catalog: async () => status, close: async () => {}, onUsage: () => () => {}, run: () => new Promise(() => {}) };
+  let configurable = false;
+  const actions = { view: () => store.tools.view({ state: 'missing_key', configurable }), route: async () => null } as unknown as ActionDesk;
+  const worker = createWorker({ store, engines: { chat: engine, doc: engine } });
+  const port = await freePort();
+  const server: Server = createHttpServer({ store: observed, worker, engine, actions, port, root, csrfToken: TOKEN, longPollMs: 10_000 });
+  await new Promise<void>(r => server.listen(port, '127.0.0.1', r));
+  const base = `http://127.0.0.1:${port}`;
+  const view = async (query = ''): Promise<PcView> => {
+    const response = await fetch(`${base}/api/view${query}`);
+    assert.equal(response.status, 200);
+    return await response.json() as PcView;
+  };
+  const command = async (body: unknown): Promise<{ status: number; body: { ok: boolean; view: PcView } }> => {
+    const response = await fetch(`${base}/api/commands`, { method: 'POST', headers: { 'content-type': 'application/json', origin: base, 'x-mino-csrf': TOKEN }, body: JSON.stringify(body) });
+    return { status: response.status, body: await response.json() as { ok: boolean; view: PcView } };
+  };
+  return {
+    base, store, view, command,
+    get builds() { return builds; },
+    get waiting() { return waiting; },
+    failView() { failNext = true; },
+    setEngine(next: EngineStatus) { status = next; },
+    setConfigurable(next: boolean) { configurable = next; },
+    advance(ms: number) { clock += ms; },
+    async stop() {
+      await worker.close();
+      server.closeAllConnections();
+      await new Promise<void>(r => server.close(() => r()));
+      store.close();
+    },
+  };
+}
+
+test('pages waiting on the next revision and the command that makes it share one built view', async () => {
+  const app = await start();
+  try {
+    const first = await app.view();
+    const pages = Array.from({ length: 10 }, () => app.view(`?after=${first.rev}`));
+    while (app.waiting < 10) await new Promise(r => setTimeout(r, 5));
+    const before = app.builds;
+    const echo = await app.command({ type: 'bot.select', requestId: 'select-shared-view', botId: first.bots[0]!.id });
+    const seen = await Promise.all(pages);
+    assert.equal(echo.status, 200);
+    assert.equal(echo.body.ok, true);
+    assert.equal(echo.body.view.rev, first.rev + 1);
+    for (const page of seen) assert.deepEqual(page, echo.body.view);
+    assert.equal(app.builds - before, 1);
+  } finally {
+    await app.stop();
+  }
+});
+
+test('a view asked after the engine, the tools, the store or the clock moved is built again', async () => {
+  const app = await start();
+  try {
+    const first = await app.view();
+    assert.equal(first.engine.state, 'ready');
+    assert.equal(first.checkin.quietUntil, null);
+
+    app.setEngine({ state: 'unavailable', message: 'Moteur arrêté.' });
+    const stopped = await app.view();
+    assert.equal(stopped.rev, first.rev);
+    assert.deepEqual(stopped.engine, { state: 'unavailable', message: 'Moteur arrêté.' });
+
+    app.setConfigurable(true);
+    const tools = await app.view();
+    assert.equal(tools.rev, first.rev);
+    assert.notDeepEqual(tools.tools, first.tools);
+
+    const botId = first.bots[0]!.id;
+    assert.equal(app.store.dispatch({ type: 'memory.create', requestId: 'memory-fresh-view', botId, text: 'Préfère les réponses courtes.' }).ok, true);
+    const remembered = await app.view();
+    assert.equal(remembered.rev, first.rev + 1);
+    assert.deepEqual(remembered.bots[0]!.memories.map(memory => memory.text), ['Préfère les réponses courtes.']);
+
+    assert.equal(app.store.dispatch({ type: 'message.send', requestId: 'message-fresh-view', botId, text: 'Bonjour', attachments: [] }).ok, true);
+    const quiet = await app.view();
+    assert.equal(quiet.checkin.quietUntil, '2026-12-11T15:15:00.000Z');
+    app.advance(16 * 60_000);
+    const later = await app.view();
+    assert.equal(later.rev, quiet.rev);
+    assert.equal(later.checkin.quietUntil, null);
+  } finally {
+    await app.stop();
+  }
+});
+
+test('a view that fails to build answers 500 once and the next request builds it again', async () => {
+  const app = await start();
+  try {
+    app.failView();
+    assert.equal((await fetch(`${app.base}/api/view`)).status, 500);
+    assert.equal((await app.view()).engine.state, 'ready');
+  } finally {
+    await app.stop();
+  }
+});
