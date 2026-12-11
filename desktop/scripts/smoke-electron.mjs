@@ -210,11 +210,11 @@ export async function smoke({ executable, appArgs, path }) {
   const serverExe = readlinkSync(`/proc/${ready.pid}/exe`);
   check(serverExe === readlinkSync(`/proc/${first.child.pid}/exe`), `le serveur tourne sur le runtime Electron embarqué (${serverExe})`);
   check(!readFileSync(`/proc/${ready.pid}/cmdline`, 'latin1').includes('/node\0'), 'aucun node externe dans la commande du serveur');
-  console.log(`# moteurs : ${JSON.stringify(first.events.find(e => e.event === 'engines' || e.event === 'engines-missing'))}`);
 
   let { browser, page } = await connect(first.cdpPort, origin);
   await page.waitForFunction(() => (document.getElementById('root')?.children.length ?? 0) > 0, null, { timeout: 30_000 });
   await page.waitForTimeout(1500);
+  console.log(`# moteurs : ${JSON.stringify(first.events.find(e => e.event === 'engines' || e.event === 'engines-missing'))}`);
   const rendered = await page.evaluate(() => ({ title: document.title, text: document.body.innerText.slice(0, 200), nodes: document.querySelectorAll('#root *').length }));
   check(rendered.nodes > 20, `l’application React est rendue dans la fenêtre (${rendered.nodes} éléments, titre « ${rendered.title} »)`);
 

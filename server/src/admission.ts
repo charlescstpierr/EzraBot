@@ -204,6 +204,14 @@ export type Admission = {
    * a rolling ceiling such as the check-ins' counts. `first`: the earliest of them.
    */
   departedSince(source: SourceKind, since: string): { calls: number; first: string | null };
+  /** The ceilings in force now. */
+  policy(): AdmissionPolicy;
+  /**
+   * Declares the chat and document calls of a direct API provider configured while the server runs, with the shipped budget
+   * unless the policy already names one. Declaring it again changes nothing. A removed provider keeps its declaration:
+   * its calls are refused before any reservation because no engine runs them.
+   */
+  enableApiProvider(provider: ApiEngineKind): void;
 };
 
 const revisionOf = (target: Target): string | null => (target.kind === 'chat' ? null : target.revision);
@@ -212,8 +220,9 @@ const dayOf = (instant: string): string => instant.slice(0, 10);
 const costColumns = (cost: Cost): [kind: Cost['kind'], micros: number | null, currency: string | null, note: string] =>
   cost.kind === 'unavailable' ? [cost.kind, null, null, cost.reason] : [cost.kind, cost.micros, cost.currency, cost.kind === 'estimated' ? cost.method : ''];
 
-export function createAdmission(kit: Pick<LedgerKit, 'get' | 'all' | 'run' | 'transaction' | 'now' | 'newId'>, policy: AdmissionPolicy): Admission {
+export function createAdmission(kit: Pick<LedgerKit, 'get' | 'all' | 'run' | 'transaction' | 'now' | 'newId'>, initial: AdmissionPolicy): Admission {
   const { get, all, run, now, newId } = kit;
+  let policy = initial;
   const denied = (code: DenialCode, message: string): Denied => ({ ok: false, code, message });
   const live = (capability: string, target: Pick<Target, 'kind' | 'id'>): Row | undefined =>
     get(`SELECT * FROM reservations WHERE capability = ? AND target_kind = ? AND target_id = ? AND state <> 'released'`, capability, target.kind, target.id);
@@ -323,6 +332,11 @@ export function createAdmission(kit: Pick<LedgerKit, 'get' | 'all' | 'run' | 'tr
       const row = get(`SELECT COUNT(*) AS n, MIN(started_at) AS first FROM reservations
         WHERE source_kind = ? AND state IN ('started','settled','unknown') AND started_at > ?`, source, since) ?? {};
       return { calls: int(row, 'n'), first: strOrNull(row, 'first') };
+    },
+    policy: () => policy,
+    enableApiProvider(provider) {
+      if (policy.capabilities[chatCapability(provider)] && policy.capabilities[docCapability(provider)]) return;
+      policy = withApiCapabilities(policy, [provider]);
     },
     usage() {
       const day = dayOf(now());

@@ -1,13 +1,15 @@
 import assert from 'node:assert/strict';
-import { chmodSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:net';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { spawn } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import { createInterface } from 'node:readline';
 import { BackendError, census, MARKER } from '../src/backend';
-import { serverEnvironment } from '../src/env';
-import { freePort, http, launch, tempDir } from './support';
+import { serverEnvironment, shouldWarnMissingEngines } from '../src/env';
+import { createSecretVault, vaultPath } from '../src/secret-vault';
+import { fakeSafeStorage, freePort, http, launch, tempDir } from './support';
 
 /** Kills whatever a failed test left with the marker of `dir`. */
 function killLeftovers(t: { after(fn: () => void): void }, dir: string): void {
@@ -198,4 +200,71 @@ test('a data folder with accents still finds and stops a leftover engine', async
   assert.deepEqual(census(dir), [backend.pid], 'the start stopped the leftover engine');
   await backend.stop();
   assert.deepEqual(census(dir), []);
+});
+
+test('the backend IPC keeps the Honcho key in its own slot: save, load and remove round-trip', async t => {
+  const root = tempDir(t);
+  const serverDir = join(root, 'server');
+  mkdirSync(serverDir, { recursive: true, mode: 0o700 });
+  const vault = createSecretVault(root, fakeSafeStorage());
+  const HONCHO = 'hch-test-backend-0123456789';
+  const out = join(serverDir, 'honcho-replies.json');
+  const entry = join(serverDir, 'honcho-probe.cjs');
+  writeFileSync(entry, `
+const { writeFileSync } = require('node:fs');
+let n = 0;
+const ask = message => new Promise(done => {
+  const id = 'honcho-' + (++n);
+  const on = reply => { if (reply && reply.id === id) { process.off('message', on); done(reply); } };
+  process.on('message', on);
+  process.send({ ...message, id });
+});
+(async () => {
+  const replies = [];
+  replies.push(await ask({ type: 'vault:save', slot: 'honcho', key: ${JSON.stringify(HONCHO)} }));
+  replies.push(await ask({ type: 'vault:load', slot: 'honcho' }));
+  replies.push(await ask({ type: 'vault:load' }));
+  replies.push(await ask({ type: 'vault:remove', slot: 'honcho' }));
+  replies.push(await ask({ type: 'vault:load', slot: 'honcho' }));
+  writeFileSync(${JSON.stringify(out)}, JSON.stringify(replies.map(({ id, ...rest }) => rest)));
+  process.stdout.write(JSON.stringify({ event: 'ready', url: 'http://127.0.0.1:' + process.env.MINO_PORT }) + '\\n');
+  process.on('SIGTERM', () => process.exit(0));
+  setInterval(() => {}, 1000);
+})();
+`);
+  const backend = await launch(serverDir, await freePort(), { vault, serverEntry: entry });
+  t.after(() => backend.stop());
+  assert.deepEqual(JSON.parse(readFileSync(out, 'utf8')), [
+    { type: 'vault:ack', ok: true, source: 'vault' },
+    { type: 'vault:loaded', persistent: true, key: HONCHO },
+    { type: 'vault:loaded', persistent: true, key: null },
+    { type: 'vault:ack', ok: true },
+    { type: 'vault:loaded', persistent: true, key: null },
+  ]);
+  assert.equal(vault.read('honcho'), null);
+  assert.equal(vault.read(), null, 'the Composio slot was never touched');
+});
+
+test('a key file the keyring cannot open restores no provider, so the missing-engine notice still shows', async t => {
+  const none = { codex: null, claude: null };
+  const root = tempDir(t);
+  const serverDir = join(root, 'server');
+  mkdirSync(serverDir, { recursive: true, mode: 0o700 });
+  writeFileSync(vaultPath(root, 'openai'), randomBytes(64), { mode: 0o600 });
+  writeFileSync(join(serverDir, 'providers.json'), '{ "local": "pas un réglage" }', { mode: 0o600 });
+  const port = await freePort();
+  const broken = await launch(serverDir, port, { vault: createSecretVault(root, fakeSafeStorage()) });
+  assert.equal(shouldWarnMissingEngines(none, await broken.diagnostics()), true, 'an unreadable key and invalid settings count as nothing');
+  await broken.stop();
+
+  const locked = createSecretVault(root, fakeSafeStorage({ available: false }));
+  const stillLocked = await launch(serverDir, port, { vault: locked });
+  assert.equal(shouldWarnMissingEngines(none, await stillLocked.diagnostics()), true, 'a locked keyring restores nothing');
+  await stillLocked.stop();
+
+  const vault = createSecretVault(root, fakeSafeStorage());
+  vault.save('sk-test-openai-restored-0123456789', 'openai');
+  const restored = await launch(serverDir, port, { vault });
+  t.after(() => restored.stop());
+  assert.equal(shouldWarnMissingEngines(none, await restored.diagnostics()), false, 'a restored provider answers without Codex or Claude');
 });

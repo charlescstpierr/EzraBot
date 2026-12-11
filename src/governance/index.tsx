@@ -25,6 +25,7 @@ import {
 } from "../api";
 import type { Port } from "../port";
 import { Channels } from "./channels";
+import { Providers } from "./providers";
 import { Skills } from "./skills";
 import { WhatIfPanel } from "./what-if";
 import "./style.css";
@@ -142,6 +143,7 @@ const TABS = [
   { id: "rules", label: "Règles d’approbation" },
   { id: "audit", label: "Journal d’audit" },
   { id: "usage", label: "Budgets, coûts et outils" },
+  { id: "providers", label: "Fournisseurs IA" },
   { id: "skills", label: "Compétences" },
   { id: "channels", label: "Canaux externes" },
 ] as const;
@@ -187,6 +189,8 @@ export function GovernancePage({
           <Skills />
         ) : tab === "channels" ? (
           <Channels bots={port.view.bots} />
+        ) : tab === "providers" ? (
+          <Providers port={port} />
         ) : (
           <Usage port={port} />
         )}
@@ -288,8 +292,7 @@ function Rules({ port }: { port: Port }) {
   const botName = (id: string | null) =>
     id === null
       ? "Tous les Bots"
-      : (port.view.bots.find((b) => b.id === id)?.name ??
-        "Bot supprimé");
+      : (port.view.bots.find((b) => b.id === id)?.name ?? "Bot supprimé");
   const scopeLabel = (rule: ApprovalRule) => {
     if (rule.scope === "always") return SCOPES.always;
     if (rule.scope === "legacy")
@@ -501,8 +504,8 @@ function Audit({ port }: { port: Port }) {
     <>
       <p className="ez-gov-lead">
         Chaque décision sur une action de service ajoute une ligne qui n’est
-        jamais modifiée. La suppression d’un Bot efface aussi les lignes
-        qui le concernent. Les {AUDIT_PAGE.max} plus récentes sont affichées.
+        jamais modifiée. La suppression d’un Bot efface aussi les lignes qui le
+        concernent. Les {AUDIT_PAGE.max} plus récentes sont affichées.
       </p>
       <div className="ez-gov-filters">
         <label>

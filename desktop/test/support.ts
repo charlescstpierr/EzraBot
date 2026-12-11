@@ -1,3 +1,4 @@
+import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { request } from 'node:http';
 import { createServer } from 'node:net';
@@ -5,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { startBackend, type BackendOptions } from '../src/backend';
 import { serverEnvironment } from '../src/env';
+import type { SafeStoragePort } from '../src/secret-vault';
 
 export const runtime = require('electron') as unknown as string;
 export const serverEntry = resolve(__dirname, '../../../server/dist/src/main.js');
@@ -51,4 +53,27 @@ export function http(port: number, path: string, options: { method?: string; hea
     req.on('error', fail);
     req.end(options.body);
   });
+}
+
+/** AES-256-GCM stand-in for Electron's OS-keyring safeStorage: ciphertext never exposes the plaintext. */
+export function fakeSafeStorage(options: { available?: boolean; backend?: string } = {}): SafeStoragePort {
+  const secret = randomBytes(32);
+  return {
+    isEncryptionAvailable: () => options.available ?? true,
+    getSelectedStorageBackend: () => options.backend ?? 'gnome_libsecret',
+    encryptString(plainText) {
+      const iv = randomBytes(12);
+      const cipher = createCipheriv('aes-256-gcm', secret, iv);
+      const body = Buffer.concat([cipher.update(plainText, 'utf8'), cipher.final()]);
+      return Buffer.concat([iv, cipher.getAuthTag(), body]);
+    },
+    decryptString(encrypted) {
+      const iv = encrypted.subarray(0, 12);
+      const tag = encrypted.subarray(12, 28);
+      const body = encrypted.subarray(28);
+      const decipher = createDecipheriv('aes-256-gcm', secret, iv);
+      decipher.setAuthTag(tag);
+      return Buffer.concat([decipher.update(body), decipher.final()]).toString('utf8');
+    },
+  };
 }
