@@ -538,7 +538,7 @@ export const ContextPlanSchema = z.union([
    * `profileChars`: the line naming the person, absent when the turn had none. A check-in never has one. Policy 14 has the
    * same fields; its instructions also describe inline visuals.
    */
-  LegacyContextPlanSchema.extend({ policyVersion: z.union([z.literal(13), z.literal(14)]), history: HistoryCoverageSchema, checkinFacts: count.optional(), profileChars: count.optional() }),
+  LegacyContextPlanSchema.extend({ policyVersion: z.union([z.literal(13), z.literal(14), z.literal(15)]), history: HistoryCoverageSchema, checkinFacts: count.optional(), profileChars: count.optional() }),
 ]);
 export type ContextPlan = z.infer<typeof ContextPlanSchema>;
 
