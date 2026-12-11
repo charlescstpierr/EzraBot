@@ -64,6 +64,7 @@ test('without Codex or Claude the notice points to Fournisseurs IA, and only a p
 test('the server environment is an allowlist', () => {
   const session = {
     HOME: '/home/ana', PATH: '/usr/bin', LANG: 'fr_CA.UTF-8', LC_TIME: 'fr_CA.UTF-8',
+    MINO_PODMAN_BIN: '/opt/podman/bin/podman',
     COMPOSIO_API_KEY: 'secret', HONCHO_API_KEY: 'secret', MINO_BUDGETS: '{}', MINO_DATA_DIR: '/repo/server/data', MINO_DEVICE_URL: 'https://x',
     NODE_OPTIONS: '--require /tmp/evil.js', LD_PRELOAD: '/tmp/evil.so', OPENAI_API_KEY: 'secret',
   };
@@ -72,6 +73,7 @@ test('the server environment is an allowlist', () => {
   });
   assert.deepEqual(env, {
     HOME: '/home/ana', LANG: 'fr_CA.UTF-8', LC_TIME: 'fr_CA.UTF-8',
+    MINO_PODMAN_BIN: '/opt/podman/bin/podman',
     PATH: '/usr/bin:/home/ana/.local/bin',
     ELECTRON_RUN_AS_NODE: '1',
     MINO_PORT: '4318',

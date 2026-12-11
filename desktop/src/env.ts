@@ -99,7 +99,7 @@ const SESSION = new Set([
   'HOME', 'USER', 'LOGNAME', 'SHELL', 'LANG', 'LANGUAGE', 'TZ',
   'XDG_RUNTIME_DIR', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_CACHE_HOME', 'XDG_STATE_HOME', 'TMPDIR',
   'HTTPS_PROXY', 'HTTP_PROXY', 'NO_PROXY', 'https_proxy', 'http_proxy', 'no_proxy',
-  'SSL_CERT_FILE', 'SSL_CERT_DIR', 'CODEX_HOME', 'CLAUDE_CONFIG_DIR',
+  'SSL_CERT_FILE', 'SSL_CERT_DIR', 'CODEX_HOME', 'CLAUDE_CONFIG_DIR', 'MINO_PODMAN_BIN',
 ]);
 
 export function preparePrivateDir(parent: string, child: string): string | undefined {

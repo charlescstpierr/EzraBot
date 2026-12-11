@@ -47,8 +47,8 @@ const SECRETS = {
 function fakeVault(persistent = true) {
   const kept = new Map<VaultSlot, string>();
   const calls = { load: [] as VaultSlot[], save: [] as VaultSlot[], remove: [] as VaultSlot[] };
-  const fails: Array<['save' | 'remove', VaultSlot]> = [];
-  const failing = (op: 'save' | 'remove', slot: VaultSlot) => {
+  const fails: Array<['load' | 'save' | 'remove', VaultSlot]> = [];
+  const failing = (op: 'load' | 'save' | 'remove', slot: VaultSlot) => {
     const index = fails.findIndex(([failOp, failSlot]) => failOp === op && failSlot === slot);
     if (index < 0) return false;
     fails.splice(index, 1);
@@ -58,6 +58,7 @@ function fakeVault(persistent = true) {
     persistent,
     async load(slot = 'composio') {
       calls.load.push(slot);
+      if (failing('load', slot)) throw new Error('keyring unreadable');
       return persistent ? kept.get(slot) ?? null : null;
     },
     async save(key, slot = 'composio') {
@@ -806,4 +807,41 @@ test('a turn that proposes and then fails announces no approval', async () => {
   } finally {
     await app.stop();
   }
+});
+
+test('Slack rotation and removal preserve stored tokens after a startup vault read failure', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'mino-integrations-'));
+  const vault = fakeVault(true);
+  const first = desk(dir, vault.store, fakeRuntime().runtime);
+  assert.equal((await first.save({ section: 'slack', appToken: SECRETS.slackApp, botToken: SECRETS.slackBot })).status, 200);
+  await first.close();
+
+  // Simulate a transient keyring read error at startup: active.slack stays null while integrations.json records keyed=true.
+  vault.fails.push(['load', 'slack-bot']);
+  const second = desk(dir, vault.store, fakeRuntime().runtime);
+  await second.restore();
+  assert.equal(second.view().channels.slack.configured, false);
+
+  // Rotation fails on the second write: rollback must restore the existing app token instead of erasing both slots.
+  vault.fails.push(['save', 'slack-bot']);
+  const rotated = await second.save({ section: 'slack', appToken: 'xapp-1-rotated-app-token-9999', botToken: 'xoxb-rotated-bot-token-9999' });
+  assert.equal(rotated.status, 503);
+  assert.equal(vault.kept.get('slack-app'), SECRETS.slackApp);
+  assert.equal(vault.kept.get('slack-bot'), SECRETS.slackBot);
+
+  // Removal fails on the second remove: rollback must restore the first slot instead of leaving it erased.
+  vault.fails.push(['remove', 'slack-bot']);
+  const removed = await second.remove({ section: 'slack' });
+  assert.equal(removed.status, 503);
+  assert.equal(vault.kept.get('slack-app'), SECRETS.slackApp);
+  assert.equal(vault.kept.get('slack-bot'), SECRETS.slackBot);
+
+  // When the keyring still refuses to read existing tokens, rotation refuses 503 before touching any slot.
+  vault.fails.push(['load', 'slack-bot']);
+  const blocked = await second.save({ section: 'slack', appToken: 'xapp-1-blocked-app-token-8888', botToken: 'xoxb-blocked-bot-token-8888' });
+  assert.equal(blocked.status, 503);
+  assert.equal(vault.kept.get('slack-app'), SECRETS.slackApp);
+  assert.equal(vault.kept.get('slack-bot'), SECRETS.slackBot);
+
+  await second.close();
 });

@@ -371,16 +371,56 @@ export function createIntegrationsDesk(options: IntegrationsDeskOptions): Integr
   }
 
   /**
+   * Builds the rollback list before mutating vault slots. When a section is recorded as keyed on disk
+   * but was not restored into `active` (for example after a transient keyring read error at startup),
+   * re-read each slot first so a failed rotation or removal never erases existing secrets.
+   */
+  async function vaultUndo(
+    slots: readonly VaultSlot[],
+    known: Partial<Record<VaultSlot, string>>,
+    mayExistInVault: boolean,
+  ): Promise<Undo> {
+    const entries: Array<readonly [VaultSlot, string | null]> = [];
+    for (const slot of slots) {
+      const value = known[slot];
+      if (value !== undefined) {
+        entries.push([slot, value]);
+        continue;
+      }
+      if (!mayExistInVault) {
+        entries.push([slot, null]);
+        continue;
+      }
+      let stored: string | null;
+      try {
+        stored = await keyStore.load(slot);
+      } catch {
+        throw new IntegrationRefused(503, 'Le trousseau du système n’a pas pu relire les secrets existants. Rien n’a été modifié. Réessayez.');
+      }
+      if (stored === null && !keyStore.persistent) {
+        throw new IntegrationRefused(503, 'Le trousseau du système n’est pas disponible pour vérifier les secrets existants. Rien n’a été modifié. Réessayez.');
+      }
+      entries.push([slot, stored]);
+    }
+    return entries;
+  }
+
+  /**
    * Keeps every secret in the keyring, or in session memory when it has none. The source is `vault` only when all went there.
-   * A failed write puts back `undo`, so the keyring never keeps half of a change, such as one new Slack token beside an old one.
+   * A failed write puts back only the slots already written, so the keyring never keeps half of a change or erases untouched slots.
    */
   async function keep(entries: ReadonlyArray<readonly [VaultSlot, string]>, undo: Undo): Promise<'vault' | 'session'> {
+    const undoBySlot = new Map(undo);
+    const written: Array<readonly [VaultSlot, string | null]> = [];
     try {
       const sources = [];
-      for (const [slot, value] of entries) sources.push(await keyStore.save(value, slot));
+      for (const [slot, value] of entries) {
+        sources.push(await keyStore.save(value, slot));
+        written.push([slot, undoBySlot.get(slot) ?? null]);
+      }
       return sources.every(source => source === 'vault') ? 'vault' : 'session';
     } catch {
-      await putBack(undo);
+      await putBack(written);
       throw new IntegrationRefused(503, 'Le trousseau du système n’a pas pu enregistrer le secret. Rien n’a été modifié. Réessayez.');
     }
   }
@@ -389,18 +429,22 @@ export function createIntegrationsDesk(options: IntegrationsDeskOptions): Integr
     for (const slot of slots) await keyStore.remove(slot);
   }
 
-  /** Takes a keyed section off: its keyring slots first, then the file. A failure at either step puts the slots back as they were. */
+  /** Takes a keyed section off: its keyring slots first, then the file. A failure at either step puts back only the removed slots. */
   async function removeKeyed(section: Section, undo: Undo): Promise<void> {
+    const removed: Array<readonly [VaultSlot, string | null]> = [];
     try {
-      await forget(undo.map(([slot]) => slot));
+      for (const entry of undo) {
+        await keyStore.remove(entry[0]);
+        removed.push(entry);
+      }
     } catch {
-      await putBack(undo);
+      await putBack(removed);
       throw new IntegrationRefused(503, 'Le trousseau du système n’a pas pu retirer le secret. Rien n’a été modifié. Réessayez.');
     }
     try {
       commit(section, undefined);
     } catch (error) {
-      await putBack(undo);
+      await putBack(removed);
       throw error;
     }
   }
@@ -485,7 +529,7 @@ export function createIntegrationsDesk(options: IntegrationsDeskOptions): Integr
     refuseEnv('telegram', fromEnv.telegram);
     const token = checkSecret(rawToken, 'Le jeton Telegram');
     const previous = active.telegram;
-    const undo: Undo = [['telegram', previous?.source === 'vault' ? previous.token : null]];
+    const undo = await vaultUndo(['telegram'], previous?.source === 'vault' ? { telegram: previous.token } : {}, Boolean(settings.telegram?.keyed));
     const source = await keep([['telegram', token]], undo);
     try {
       const status = await runtime.channels.setCredentials({ kind: 'telegram', token });
@@ -514,7 +558,11 @@ export function createIntegrationsDesk(options: IntegrationsDeskOptions): Integr
       ...(botToken !== previous?.botToken ? [['slack-bot', botToken] as const] : []),
     ];
     const vaulted = previous?.source === 'vault';
-    const undo: Undo = changed.map(([slot]) => [slot, vaulted ? (slot === 'slack-app' ? previous.appToken : previous.botToken) : null] as const);
+    const undo = await vaultUndo(
+      changed.map(([slot]) => slot),
+      vaulted ? { 'slack-app': previous.appToken, 'slack-bot': previous.botToken } : {},
+      Boolean(settings.slack?.keyed),
+    );
     const source = changed.length ? await keep(changed, undo) : previous?.source ?? 'session';
     const merged = changed.length && previous && previous.source !== source ? 'session' : source;
     const credentials = { kind: 'slack' as const, appToken, botToken, ...(botUserId ? { botUserId } : {}) };
@@ -542,7 +590,9 @@ export function createIntegrationsDesk(options: IntegrationsDeskOptions): Integr
     const apiKey = input.apiKey === undefined ? previous?.config.apiKey : checkSecret(input.apiKey, 'La clé Honcho');
     if (!apiKey) throw new IntegrationRefused(422, 'Une première configuration Honcho exige sa clé API.');
     const config: HonchoConfig = { baseUrl, apiKey, workspacePrefix: input.workspacePrefix, timeoutMs: input.timeoutMs ?? previous?.config.timeoutMs ?? HONCHO_TIMEOUT };
-    const undo: Undo = apiKey !== previous?.config.apiKey ? [['honcho', previous?.source === 'vault' ? previous.config.apiKey : null]] : [];
+    const undo = apiKey !== previous?.config.apiKey
+      ? await vaultUndo(['honcho'], previous?.source === 'vault' ? { honcho: previous.config.apiKey } : {}, Boolean(settings.honcho?.keyed))
+      : [];
     const source = undo.length ? await keep([['honcho', apiKey]], undo) : previous?.source ?? 'session';
     const saved = settings.honcho;
     // The file and the keyring hold the change before Honcho runs: a new address gets no call that a restart would not keep.
@@ -580,7 +630,12 @@ export function createIntegrationsDesk(options: IntegrationsDeskOptions): Integr
       config = { provider: input.provider, apiKey, timeoutMs: timeout };
       if (apiKey !== sameProvider?.apiKey) changed = [[input.provider, apiKey]];
     }
-    const undo: Undo = changed.map(([slot]) => [slot, previousKey?.provider === slot && previous?.kept?.source === 'vault' ? previousKey.apiKey : null] as const);
+    const savedSearch = settings.webSearch;
+    const undo = await vaultUndo(
+      changed.map(([slot]) => slot),
+      previousKey && previous?.kept?.source === 'vault' ? { [previousKey.provider]: previousKey.apiKey } : {},
+      Boolean(savedSearch && savedSearch.provider !== 'searxng' && savedSearch.keyed),
+    );
     const source = changed.length ? await keep(changed, undo) : config.provider === 'searxng' ? null : previous?.kept?.source ?? 'session';
     // The key of the other provider leaves the keyring once the new search runs.
     const stale: VaultSlot[] = previousKey && previousKey.provider !== config.provider ? [previousKey.provider] : [];
@@ -686,7 +741,8 @@ export function createIntegrationsDesk(options: IntegrationsDeskOptions): Integr
       case 'telegram': {
         refuseEnv('telegram', fromEnv.telegram);
         const previous = active.telegram;
-        await removeKeyed('telegram', [['telegram', previous?.source === 'vault' ? previous.token : null]]);
+        const undo = await vaultUndo(['telegram'], previous?.source === 'vault' ? { telegram: previous.token } : {}, Boolean(settings.telegram?.keyed));
+        await removeKeyed('telegram', undo);
         await runtime.channels.removeCredentials('telegram');
         active.telegram = null;
         return;
@@ -695,7 +751,12 @@ export function createIntegrationsDesk(options: IntegrationsDeskOptions): Integr
         refuseEnv('slack', fromEnv.slack !== null);
         const previous = active.slack;
         const vaulted = previous?.source === 'vault';
-        await removeKeyed('slack', [['slack-app', vaulted ? previous.appToken : null], ['slack-bot', vaulted ? previous.botToken : null]]);
+        const undo = await vaultUndo(
+          ['slack-app', 'slack-bot'],
+          vaulted ? { 'slack-app': previous.appToken, 'slack-bot': previous.botToken } : {},
+          Boolean(settings.slack?.keyed),
+        );
+        await removeKeyed('slack', undo);
         await runtime.channels.removeCredentials('slack');
         active.slack = null;
         return;
@@ -703,7 +764,8 @@ export function createIntegrationsDesk(options: IntegrationsDeskOptions): Integr
       case 'honcho': {
         refuseEnv('honcho', fromEnv.honcho !== null);
         const previous = active.honcho;
-        await removeKeyed('honcho', [['honcho', previous?.source === 'vault' ? previous.config.apiKey : null]]);
+        const undo = await vaultUndo(['honcho'], previous?.source === 'vault' ? { honcho: previous.config.apiKey } : {}, Boolean(settings.honcho?.keyed));
+        await removeKeyed('honcho', undo);
         await runtime.honcho(null);
         active.honcho = null;
         return;
@@ -712,7 +774,13 @@ export function createIntegrationsDesk(options: IntegrationsDeskOptions): Integr
         refuseEnv('webSearch', fromEnv.webSearch !== null);
         const previous = active.webSearch;
         const keyed = previous?.config.provider === 'brave' || previous?.config.provider === 'tavily' ? previous.config : null;
-        await removeKeyed('webSearch', keyed ? [[keyed.provider, previous?.kept?.source === 'vault' ? keyed.apiKey : null]] : []);
+        const savedSearch = settings.webSearch;
+        const savedSlot = savedSearch && savedSearch.provider !== 'searxng' && savedSearch.keyed ? savedSearch.provider : null;
+        const slot = keyed?.provider ?? savedSlot;
+        const undo = slot
+          ? await vaultUndo([slot], keyed && previous?.kept?.source === 'vault' ? { [keyed.provider]: keyed.apiKey } : {}, Boolean(savedSlot === slot))
+          : [];
+        await removeKeyed('webSearch', undo);
         runtime.webSearch(null);
         active.webSearch = null;
         return;

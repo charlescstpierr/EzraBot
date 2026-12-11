@@ -109,7 +109,7 @@ Aucun orphelin :
 - chaque processus du serveur hérite de `EZRABOT_DESKTOP_SERVER=<dossier>`. Au démarrage et à chaque fermeture de l'application, l'application recense ces processus et arrête les restes, même si le serveur est déjà mort. Ce recensement atteint aussi un moteur lancé dans son propre groupe. Il lit `/proc/<pid>/environ` en octets UTF-8 : un dossier avec accents est reconnu ;
 - chaque lancement hérite aussi de `EZRABOT_DESKTOP_RUN=<identifiant>`. Si le serveur meurt sans arrêt demandé, même par `SIGKILL`, l'application arrête aussitôt les moteurs de ce lancement, et eux seuls.
 
-L'environnement du serveur est une liste fermée : `HOME`, langue, dossiers XDG, mandataires, certificats, `CODEX_HOME`, `CLAUDE_CONFIG_DIR`. Les clés de fournisseur, budgets, réglages téléphone ou événements, `NODE_OPTIONS` et `LD_PRELOAD` de la session ne passent pas.
+L'environnement du serveur est une liste fermée : `HOME`, langue, dossiers XDG, mandataires, certificats, `CODEX_HOME`, `CLAUDE_CONFIG_DIR`, `MINO_PODMAN_BIN`. Les clés de fournisseur, budgets, réglages téléphone ou événements, `NODE_OPTIONS` et `LD_PRELOAD` de la session ne passent pas.
 
 ## Frontière de sécurité
 
