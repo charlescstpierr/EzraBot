@@ -11,12 +11,23 @@ import { mkdtempSync } from './fixtures/temp.js';
 const MAIN = fileURLToPath(new URL('../src/main.js', import.meta.url));
 const COMPOSIO = pathToFileURL(fileURLToPath(new URL('../src/composio.js', import.meta.url))).href;
 const TOOL_LEDGER = pathToFileURL(fileURLToPath(new URL('../src/tool-ledger.js', import.meta.url))).href;
-const MARK = 'composio-sdk-asked';
-const AJV_MARK = 'ajv-asked';
-/** Writes a line to stdout, in order with the program's own output, each time a module asks for the Composio SDK or for Ajv. */
+const LAZY_VISUALS = pathToFileURL(fileURLToPath(new URL('../src/lazy-visuals.js', import.meta.url))).href;
+const MARK = 'asked:@composio/core';
+const AJV_MARK = 'asked:ajv';
+/** Modules a server started with the default settings never loads: a phone, the bots' browser or a reply loads them. */
+const OPTIONAL = ['markdown-it', 'qrcode', 'inline-visuals.js', 'devices.js', 'device-http.js', 'browser-session.js', 'browser-session-tools.js', 'browser-session-http.js'];
+const asked = (name: string) => `asked:${name}`;
+/**
+ * Writes a line to stdout, in order with the program's own output, each time an `import` or a `require` asks for a
+ * watched package, or for a watched file of the server by its name.
+ */
 const WATCH = `data:text/javascript,${encodeURIComponent(`import { registerHooks } from 'node:module';
-const marks = { '@composio/core': '${MARK}', ajv: '${AJV_MARK}' };
-registerHooks({ resolve(specifier, context, next) { if (marks[specifier]) process.stdout.write(marks[specifier] + '\\n'); return next(specifier, context); } });`)}`;
+const watched = new Set(${JSON.stringify(['@composio/core', 'ajv', ...OPTIONAL])});
+registerHooks({ resolve(specifier, context, next) {
+  const name = /^(\\.|\\/|file:)/.test(specifier) ? specifier.slice(specifier.lastIndexOf('/') + 1) : specifier;
+  if (watched.has(name)) process.stdout.write('asked:' + name + '\\n');
+  return next(specifier, context);
+} });`)}`;
 
 const freePort = () => new Promise<number>(resolve => {
   const probe = createServer().listen(0, '127.0.0.1', () => {
@@ -43,7 +54,7 @@ async function run(args: string[], env: NodeJS.ProcessEnv, done: (out: string) =
   }
 }
 
-test('a server started without a Composio key never loads the Composio SDK nor Ajv', async () => {
+test('a server started with the default settings loads neither the Composio SDK, Ajv, markdown-it, the phone nor the bots’ browser', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'mino-composio-start-'));
   const { COMPOSIO_API_KEY: _key, ...env } = process.env;
   const out = await run([MAIN], {
@@ -52,6 +63,20 @@ test('a server started without a Composio key never loads the Composio SDK nor A
   }, text => text.includes('"event":"ready"'));
   assert.ok(!out.includes(MARK), out);
   assert.ok(!out.includes(AJV_MARK), out);
+  for (const name of OPTIONAL) assert.ok(!out.includes(asked(name)), `${name} loaded at start:\n${out}`);
+});
+
+test('the watch sees each optional module when it is loaded, markdown-it included through the server’s require', async () => {
+  const files = OPTIONAL.filter(name => name.endsWith('.js')).map(name => pathToFileURL(fileURLToPath(new URL(`../src/${name}`, import.meta.url))).href);
+  const code = `const { inlineVisuals } = await import(${JSON.stringify(LAZY_VISUALS)}); console.log('ready');
+console.log(inlineVisuals().parseInlineVisuals('a').segments.length, 'required');
+await import('qrcode'); for (const file of ${JSON.stringify(files)}) await import(file); console.log('imported');`;
+  const out = await run(['--input-type=module', '-e', code], process.env, text => text.includes('imported'));
+  const [before, rest] = out.split('ready');
+  const [required, imported] = rest!.split('required');
+  for (const name of OPTIONAL) assert.ok(!before!.includes(asked(name)), out);
+  for (const name of ['inline-visuals.js', 'markdown-it']) assert.ok(required!.includes(asked(name)), `${name} not seen through require:\n${out}`);
+  for (const name of OPTIONAL.filter(name => name !== 'inline-visuals.js' && name !== 'markdown-it')) assert.ok(imported!.includes(asked(name)), `${name} not seen:\n${out}`);
 });
 
 test('the watch sees Ajv as soon as a tool schema is compiled', async () => {

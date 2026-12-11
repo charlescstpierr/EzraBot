@@ -12,9 +12,9 @@ import { createLiveHub } from './live.js';
 import { createHttpServer } from './http.js';
 import { openStore, StoreLockedError, type Store } from './store.js';
 import { createWorker } from './worker.js';
-import { openDevices, type Devices } from './devices.js';
-import { createDeviceServer } from './device-http.js';
-import { createBrowserAdmission, type BrowserAdmission } from './web-admission.js';
+import type { Devices } from './devices.js';
+import type { createDeviceServer } from './device-http.js';
+import type { BrowserAdmission } from './web-admission.js';
 import { createAgentEngine } from './agent-engine.js';
 import { createAgentRoutes } from './agent-http.js';
 import { createAgentWorker } from './agent-worker.js';
@@ -33,8 +33,7 @@ import { EventIngressConfigError, createEventIngress, takeEventIngressConfig } f
 import { McpConfigError, createMcpHub, takeMcpConfig } from './mcp-client.js';
 import { WebSearchConfigError, createWebSearch, takeWebSearchConfig } from './web-search.js';
 import { browserFromEnv } from './browser-sandbox.js';
-import { createBrowserSessionRegistry, podmanSessionDriver } from './browser-session.js';
-import { createBrowserSessionTools, type BrowserSessionTools } from './browser-session-tools.js';
+import type { BrowserSessionTools } from './browser-session-tools.js';
 import { sandboxInstanceId } from './sandbox.js';
 import { builtinReads } from './builtin-reads.js';
 import { createSkillRegistry, skillsForTurn } from './skills.js';
@@ -225,10 +224,12 @@ await providerDesk.restore();
 const mcp = mcpServers ? createMcpHub(mcpServers, { clientVersion: VERSION }) : null;
 // The « Navigateur des Bots » sessions use the browser image under their own container label. A takeover waits for the chat bridge's steps on that session.
 const browserImage = process.env.MINO_BROWSER_IMAGE?.trim();
-const browserSessions = browserImage
-  ? createBrowserSessionRegistry({ driver: podmanSessionDriver({ image: browserImage, instanceId: sandboxInstanceId(dataDir) }), confirmAgentPause: input => sessionTools?.confirmAgentPause(input) ?? Promise.resolve(true) })
+// Its modules load only on a server that has the image.
+const [sessionModule, sessionToolsModule] = browserImage ? await Promise.all([import('./browser-session.js'), import('./browser-session-tools.js')]) : [];
+const browserSessions = browserImage && sessionModule
+  ? sessionModule.createBrowserSessionRegistry({ driver: sessionModule.podmanSessionDriver({ image: browserImage, instanceId: sandboxInstanceId(dataDir) }), confirmAgentPause: input => sessionTools?.confirmAgentPause(input) ?? Promise.resolve(true) })
   : undefined;
-const sessionTools: BrowserSessionTools | undefined = browserSessions ? createBrowserSessionTools({ registry: browserSessions }) : undefined;
+const sessionTools: BrowserSessionTools | undefined = browserSessions && sessionToolsModule ? sessionToolsModule.createBrowserSessionTools({ registry: browserSessions }) : undefined;
 // The Composio SDK loads at the provider's first call: a server without a key never pays for it at start.
 const composioProvider = (apiKey: string) => providerOnFirstCall(async () => {
   const { createComposioProvider, createComposioSdk } = await import('./composio.js');
@@ -275,6 +276,8 @@ if (deviceUrl) {
   const certPath = process.env.MINO_DEVICE_CERT;
   const keyPath = process.env.MINO_DEVICE_KEY;
   if (!certPath || !keyPath) fail('La connexion téléphone exige MINO_DEVICE_CERT et MINO_DEVICE_KEY, avec un certificat approuvé par le téléphone.');
+  // The phone modules load only on a server that has a phone connection.
+  const [{ openDevices }, { createDeviceServer }, { createBrowserAdmission }] = await Promise.all([import('./devices.js'), import('./device-http.js'), import('./web-admission.js')]);
   try {
     const url = new URL(deviceUrl);
     if (url.protocol !== 'https:' || url.username || url.password || url.pathname !== '/' || url.search || url.hash) fail('MINO_DEVICE_URL doit contenir uniquement une origine HTTPS.');

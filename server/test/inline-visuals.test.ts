@@ -11,9 +11,10 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { loadMascots } from '../src/domain.js';
 import {
-  INLINE_VISUAL_LIMITS, VISUAL_THEME_ALIASES, canRenderInlineVisuals, classifyVisualFence, condenseInlineVisualsForHistory,
-  parseInlineVisuals, parseStreamingInlineVisuals, replaceInlineVisualsForChannel, usesChartJs, type VisualProvenance,
+  INLINE_VISUAL_LIMITS, VISUAL_THEME_ALIASES, classifyVisualFence, condenseInlineVisualsForHistory,
+  parseInlineVisuals, parseStreamingInlineVisuals, replaceInlineVisualsForChannel, usesChartJs,
 } from '../src/inline-visuals.js';
+import { canRenderInlineVisuals, type VisualProvenance } from '../src/visual-provenance.js';
 import { MobileSnapshotSchema } from '../src/mobile-protocol.js';
 import { CommandSchema, ContextPlanSchema, type DispatchOutcome } from '../src/protocol.js';
 import { openStore, type Store } from '../src/store.js';

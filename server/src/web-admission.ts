@@ -1,5 +1,6 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import { DeviceError, type Devices } from './devices.js';
+import { DeviceError } from './device-error.js';
+import type { Devices } from './devices.js';
 
 export type BrowserAdmission = ReturnType<typeof createBrowserAdmission>;
 

@@ -4,7 +4,7 @@ import { IMAGE_MEDIA_TYPES, LIMITS, PROFILE_LIMITS, PROFILE_NAME_FORBIDDEN, type
 import type { MissionChatContext } from './mission-context.js';
 import type { AutomaticOrigin } from './admission-protocol.js';
 import { MAX_READ_TOOL_CALLS_PER_TURN } from './tools-protocol.js';
-import { INLINE_VISUAL_LIMITS } from './inline-visuals.js';
+import { inlineVisuals } from './lazy-visuals.js';
 import { VISUAL_ICON_IDS } from './visual-kit.js';
 
 /** Bump whenever the rendered text or the budgets change, so equal hashes always mean equal policies. */
@@ -260,26 +260,35 @@ const FIXED_RULES = (toolNames: readonly string[], readNames: readonly string[])
   'Ce qui est marqué « omis » ou « non inclus » t’est inconnu : ne l’invente pas, demande-le si besoin.',
 ];
 
-const VISUAL_FORMAT_RULE = [
-  `Visuel intégré : dans \`reply\`, au fil du texte, un bloc \`\`\`mermaid Titre court\`\`\` pour un diagramme, ou \`\`\`visual Titre court\`\`\` en HTML, CSS et JS autonomes, sans réseau ni CDN. Au plus ${INLINE_VISUAL_LIMITS.maxCharsPerBlock} caractères par bloc et ${INLINE_VISUAL_LIMITS.maxPerMessage} blocs par message. Un visuel intégré ne crée pas de livrable.`,
-  'Choix du format : `visual` avec le kit pour une architecture en couches, une comparaison, une carte de synthèse ou un petit outil interactif (curseur, calcul « et si ») ; `visual` avec Chart.js pour des chiffres (`Chart` est déjà chargé, couleurs du thème par défaut) ; `mermaid` pour un organigramme ou une séquence rapide ; texte simple quand un visuel n’aide pas.',
-  'Kit de `visual`, déjà chargé : classes ez-stack, ez-row, ez-grid (colonnes adaptées à la largeur), ez-layer, ez-layer--accent, ez-card, ez-card--accent, ez-node, ez-arrow avec ez-arrow--both, --down, --up ou --right (la classe dessine la flèche, le texte est son étiquette), ez-title, ez-muted, ez-icon-box (pastille d’icône), ez-tone-blue, ez-tone-green, ez-tone-amber, ez-tone-purple (teintes douces par couche), ez-stat, ez-chip, ez-callout, ez-table, ez-kv, ez-control ; input range, button et output déjà stylés.'
-    + ` Icônes : <svg class="ez-i" aria-hidden="true"><use href="#i-ID"/></svg>, ID parmi ${VISUAL_ICON_IDS.join(', ')}.`
-    + ' Couleurs : var(--ez-ink), var(--ez-ink-soft), var(--ez-surface), var(--ez-surface-hover), var(--ez-border), var(--ez-accent), var(--ez-accent-surface) ; aucune couleur fixe, aucune largeur fixe en px.',
-  'Exemple de couches : <div class="ez-stack"><div class="ez-layer ez-tone-blue"><div class="ez-title"><span class="ez-icon-box"><svg class="ez-i" aria-hidden="true"><use href="#i-app"/></svg></span> Applications</div></div><div class="ez-arrow ez-arrow--both">appels système</div><div class="ez-layer ez-tone-purple"><div class="ez-title"><span class="ez-icon-box"><svg class="ez-i" aria-hidden="true"><use href="#i-cpu"/></svg></span> Noyau</div><div class="ez-grid"><div class="ez-card">Processus</div><div class="ez-card">Mémoire</div><div class="ez-card">Pilotes</div></div></div><div class="ez-arrow ez-arrow--both">interruptions</div><div class="ez-layer ez-tone-green"><div class="ez-title"><span class="ez-icon-box"><svg class="ez-i" aria-hidden="true"><use href="#i-gpu"/></svg></span> Matériel</div></div></div>',
-];
-const VISUAL_RULES = {
-  auto: [...VISUAL_FORMAT_RULE, 'Ajoute spontanément un visuel intégré quand un schéma, un graphique ou une synthèse visuelle rend la réponse plus claire.'],
-  on_request: [...VISUAL_FORMAT_RULE, 'Ajoute un visuel intégré seulement si la personne en demande un.'],
-  channel: ['Cette demande arrive par Telegram ou Slack, qui n’affichent pas les visuels : réponds en texte simple, sans bloc `visual` ni `mermaid`.'],
-  none: [],
-} as const;
+type VisualRuleSet = Record<'auto' | 'on_request' | 'channel' | 'none', readonly string[]>;
+let visualRuleSet: VisualRuleSet | undefined;
+
+/** Built at the first turn: its limits come from the visual parser, which loads then and not at start. */
+function visualRuleSets(): VisualRuleSet {
+  if (visualRuleSet) return visualRuleSet;
+  const { INLINE_VISUAL_LIMITS } = inlineVisuals();
+  const format = [
+    `Visuel intégré : dans \`reply\`, au fil du texte, un bloc \`\`\`mermaid Titre court\`\`\` pour un diagramme, ou \`\`\`visual Titre court\`\`\` en HTML, CSS et JS autonomes, sans réseau ni CDN. Au plus ${INLINE_VISUAL_LIMITS.maxCharsPerBlock} caractères par bloc et ${INLINE_VISUAL_LIMITS.maxPerMessage} blocs par message. Un visuel intégré ne crée pas de livrable.`,
+    'Choix du format : `visual` avec le kit pour une architecture en couches, une comparaison, une carte de synthèse ou un petit outil interactif (curseur, calcul « et si ») ; `visual` avec Chart.js pour des chiffres (`Chart` est déjà chargé, couleurs du thème par défaut) ; `mermaid` pour un organigramme ou une séquence rapide ; texte simple quand un visuel n’aide pas.',
+    'Kit de `visual`, déjà chargé : classes ez-stack, ez-row, ez-grid (colonnes adaptées à la largeur), ez-layer, ez-layer--accent, ez-card, ez-card--accent, ez-node, ez-arrow avec ez-arrow--both, --down, --up ou --right (la classe dessine la flèche, le texte est son étiquette), ez-title, ez-muted, ez-icon-box (pastille d’icône), ez-tone-blue, ez-tone-green, ez-tone-amber, ez-tone-purple (teintes douces par couche), ez-stat, ez-chip, ez-callout, ez-table, ez-kv, ez-control ; input range, button et output déjà stylés.'
+      + ` Icônes : <svg class="ez-i" aria-hidden="true"><use href="#i-ID"/></svg>, ID parmi ${VISUAL_ICON_IDS.join(', ')}.`
+      + ' Couleurs : var(--ez-ink), var(--ez-ink-soft), var(--ez-surface), var(--ez-surface-hover), var(--ez-border), var(--ez-accent), var(--ez-accent-surface) ; aucune couleur fixe, aucune largeur fixe en px.',
+    'Exemple de couches : <div class="ez-stack"><div class="ez-layer ez-tone-blue"><div class="ez-title"><span class="ez-icon-box"><svg class="ez-i" aria-hidden="true"><use href="#i-app"/></svg></span> Applications</div></div><div class="ez-arrow ez-arrow--both">appels système</div><div class="ez-layer ez-tone-purple"><div class="ez-title"><span class="ez-icon-box"><svg class="ez-i" aria-hidden="true"><use href="#i-cpu"/></svg></span> Noyau</div><div class="ez-grid"><div class="ez-card">Processus</div><div class="ez-card">Mémoire</div><div class="ez-card">Pilotes</div></div></div><div class="ez-arrow ez-arrow--both">interruptions</div><div class="ez-layer ez-tone-green"><div class="ez-title"><span class="ez-icon-box"><svg class="ez-i" aria-hidden="true"><use href="#i-gpu"/></svg></span> Matériel</div></div></div>',
+  ];
+  return visualRuleSet = {
+    auto: [...format, 'Ajoute spontanément un visuel intégré quand un schéma, un graphique ou une synthèse visuelle rend la réponse plus claire.'],
+    on_request: [...format, 'Ajoute un visuel intégré seulement si la personne en demande un.'],
+    channel: ['Cette demande arrive par Telegram ou Slack, qui n’affichent pas les visuels : réponds en texte simple, sans bloc `visual` ni `mermaid`.'],
+    none: [],
+  };
+}
 
 /** A chat reply read in Mino may draw visuals. A document step, a receipt or an event never renders them, so they hear nothing of them. */
 function visualRules(source: ContextSource, receipt: ReceiptContext | undefined): readonly string[] {
-  if (source.task || receipt || source.request.trigger === 'event') return VISUAL_RULES.none;
-  if (source.fromExternalChannel) return VISUAL_RULES.channel;
-  return source.autoVisuals === false ? VISUAL_RULES.on_request : VISUAL_RULES.auto;
+  const rules = visualRuleSets();
+  if (source.task || receipt || source.request.trigger === 'event') return rules.none;
+  if (source.fromExternalChannel) return rules.channel;
+  return source.autoVisuals === false ? rules.on_request : rules.auto;
 }
 
 const RECALL_LABELS = { declaration: 'Déclaration', message: 'Message antérieur' } as const;

@@ -63,7 +63,7 @@ import {
   DEFAULT_PREFERENCES,
   type PreferencesView,
 } from './protocol.js';
-import { canRenderInlineVisuals, type VisualProvenanceVerdict } from './inline-visuals.js';
+import { canRenderInlineVisuals, type VisualProvenanceVerdict } from './visual-provenance.js';
 import type { ChannelKind } from './channel-adapter.js';
 import {
   engineFailure,

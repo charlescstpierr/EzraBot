@@ -8,7 +8,8 @@ import { choiceEngine, isRouter } from './engine-pool.js';
 import { ATTACHMENT_LIMITS, CommandSchema, ENGINE_KINDS, IMAGE_MEDIA_TYPES, LIMITS, PROFILE_LIMITS, RICH_MEDIA_TYPES, type DispatchOutcome, type EngineKind, type ProviderView, type ReadsView, type RefusalCode } from './protocol.js';
 import type { DownloadFile, Store } from './store.js';
 import type { Worker } from './worker.js';
-import { DeviceError, type Devices } from './devices.js';
+import { DeviceError } from './device-error.js';
+import type { Devices } from './devices.js';
 import { z } from 'zod';
 import type { BrowserAdmission } from './web-admission.js';
 import type { AgentRoutes } from './agent-http.js';
@@ -22,12 +23,11 @@ import { buildSkillDraftFromThread } from './skill-draft-from-thread.js';
 import { handleChannelRoute } from './channel-http.js';
 import type { ChannelRuntime } from './channel-runtime.js';
 import type { BrowserSessionRegistry } from './browser-session.js';
-import { createBrowserSessionHttpHandler, type BrowserSessionLogEntry } from './browser-session-http.js';
+import type { BrowserSessionLogEntry } from './browser-session-http.js';
 import { createFileCache } from './browser-static.js';
 import { BROWSER_SESSIONS_PATH } from './browser-session-protocol.js';
 import type { ProviderDesk } from './provider-config-protocol.js';
-import { parseInlineVisuals } from './inline-visuals.js';
-import { VISUAL_THEMES, renderInlineVisualHtml } from './visual-renderer.js';
+import { inlineVisuals } from './lazy-visuals.js';
 
 export type HttpOptions = {
   store: Store;
@@ -342,11 +342,18 @@ export function createHttpServer(options: HttpOptions): Server {
     if (!sameSecret(typeof token === 'string' ? token : undefined, csrfToken)) throw new HttpRefusal(403, 'Session expirée. Rechargez la page.');
   }
 
-  const browserSessions = options.browserSessions
-    ? createBrowserSessionHttpHandler({
-      registry: options.browserSessions, checkLocalGet: requireLocalGet, checkLocalPost: requireLocalCaller, ...(options.browserSessionLog ? { logger: options.browserSessionLog } : {}),
-    })
-    : null;
+  type BrowserSessionHandler = ReturnType<typeof import('./browser-session-http.js')['createBrowserSessionHttpHandler']>;
+  let browserSessionHandler: Promise<BrowserSessionHandler> | undefined;
+  /** The « Navigateur des Bots » routes load at their first request, and only on a server that has the sessions. */
+  function browserSessions(registry: BrowserSessionRegistry): Promise<BrowserSessionHandler> {
+    browserSessionHandler ??= import('./browser-session-http.js').then(({ createBrowserSessionHttpHandler }) => createBrowserSessionHttpHandler({
+      registry, checkLocalGet: requireLocalGet, checkLocalPost: requireLocalCaller, ...(options.browserSessionLog ? { logger: options.browserSessionLog } : {}),
+    }), error => {
+      browserSessionHandler = undefined;
+      throw error;
+    });
+    return browserSessionHandler;
+  }
 
   /** Raw bytes, the declared type in `Content-Type` and the UTF-8 name percent-encoded in `X-Mino-Filename`. */
   async function upload(req: IncomingMessage, res: ServerResponse): Promise<void> {
@@ -491,16 +498,18 @@ export function createHttpServer(options: HttpOptions): Server {
    * One visual block of a stored reply, as its own document. Only a frame of this same origin may ask, and only a chat
    * reply whose provenance allows visuals is served: being an assistant message is never enough.
    */
-  function sendInlineVisual(req: IncomingMessage, res: ServerResponse, url: URL, messageId: string, index: number): void {
+  async function sendInlineVisual(req: IncomingMessage, res: ServerResponse, url: URL, messageId: string, index: number): Promise<void> {
     if (req.headers['sec-fetch-dest'] !== 'iframe') throw new HttpRefusal(403, 'Ouvrez ce visuel depuis Mino.');
     if (req.headers['sec-fetch-site'] !== 'same-origin') throw new HttpRefusal(403, 'Visuel refusé depuis une autre origine.');
     const themes = url.searchParams.getAll('theme');
+    // The renderer loads with the first visual served.
+    const { VISUAL_THEMES, renderInlineVisualHtml } = await import('./visual-renderer.js');
     const theme = themes.length === 1 ? VISUAL_THEMES.find(name => name === themes[0]) : undefined;
     if (!theme) throw new HttpRefusal(400, 'Thème attendu : light ou dark.');
     const source = store.messageVisualSource(messageId);
     if (!source.found) throw new HttpRefusal(404, 'Ce message n’existe pas.');
     if (!source.verdict.allowed) throw new HttpRefusal(403, 'Les visuels de ce message ne s’affichent pas.');
-    const block = parseInlineVisuals(source.text).blocks.find(candidate => candidate.index === index);
+    const block = inlineVisuals().parseInlineVisuals(source.text).blocks.find(candidate => candidate.index === index);
     if (!block) throw new HttpRefusal(404, 'Ce visuel n’existe pas.');
     if (block.status !== 'ready') throw new HttpRefusal(422, block.status === 'incomplete' ? 'Ce visuel est incomplet.' : 'Ce visuel dépasse les limites d’affichage.');
     send(res, 200, 'text/html; charset=utf-8', renderInlineVisualHtml({ block, theme, root }), FRAME_HEADERS);
@@ -535,7 +544,7 @@ export function createHttpServer(options: HttpOptions): Server {
       throw new HttpRefusal(404, 'Introuvable.');
     }
     if (await handleChannelRoute({ req, res, path, runtime: options.channels, checkLocalGet: requireLocalRead, checkLocalPost: requireLocalPost, sendJson, readJson })) return;
-    if (browserSessions && await browserSessions(req, res, url)) return;
+    if (options.browserSessions && await (await browserSessions(options.browserSessions))(req, res, url)) return;
     if (path === BROWSER_SESSIONS_PATH || path.startsWith(`${BROWSER_SESSIONS_PATH}/`)) {
       // The same guards as a configured server, then a reply the panel can show.
       if (req.method === 'GET') requireLocalGet(req);
