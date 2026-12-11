@@ -436,36 +436,32 @@ main > header {
   height: 100%;
   display: block;
 }
-/* The new Bot preview sways and breathes. The compositor runs it: no script runs per frame. */
-.mascot[data-mascot-state="idle"] > svg {
-  animation:
-    ez-mascot-sway 7.85s ease-in-out infinite,
-    ez-mascot-breathe 3.93s ease-in-out infinite;
-  will-change: rotate, scale;
+/* The new Bot preview sways and breathes on a single composited layer: no SVG re-rasterization or JS loop. */
+.mascot[data-mascot-state="idle"] {
+  animation: ez-mascot-idle 7.85s ease-in-out infinite;
+  will-change: transform;
+  contain: layout style paint;
 }
-.mascot[data-paused] > svg {
+.mascot[data-paused] {
   animation-play-state: paused;
 }
-@keyframes ez-mascot-sway {
+@keyframes ez-mascot-idle {
   0%,
   100% {
-    rotate: 1.4deg;
+    transform: rotate(1.4deg) scale(1.012);
+  }
+  25% {
+    transform: rotate(0deg) scale(0.988);
   }
   50% {
-    rotate: -1.4deg;
+    transform: rotate(-1.4deg) scale(1.012);
   }
-}
-@keyframes ez-mascot-breathe {
-  0%,
-  100% {
-    scale: 1.012;
-  }
-  50% {
-    scale: 0.988;
+  75% {
+    transform: rotate(0deg) scale(0.988);
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  .mascot > svg {
+  .mascot {
     animation: none;
   }
 }

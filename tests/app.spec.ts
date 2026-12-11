@@ -68,7 +68,7 @@ test("drafts stay separate and mobile fits the screen", async ({ page }) => {
   await preview.scrollIntoViewIfNeeded();
   await expect(preview).not.toHaveAttribute("data-paused");
   const turns = () =>
-    preview.locator("svg").evaluate((svg) => getComputedStyle(svg).rotate);
+    preview.evaluate((el) => getComputedStyle(el).transform);
   const first = await turns();
   await page.waitForTimeout(400);
   expect(await turns()).not.toBe(first);
@@ -86,7 +86,7 @@ test("drafts stay separate and mobile fits the screen", async ({ page }) => {
   await page.emulateMedia({ reducedMotion: "reduce" });
   await expect(preview).toHaveCount(0);
   await expect(
-    page.locator('.mascot[data-mascot-state="static"] svg').first(),
+    page.locator('.mascot[data-mascot-state="static"]').first(),
   ).toHaveCSS("animation-name", "none");
 });
 test("a failed or uncertain send preserves the text and retry identity", async ({
