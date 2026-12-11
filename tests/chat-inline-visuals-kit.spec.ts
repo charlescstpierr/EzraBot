@@ -26,16 +26,16 @@ type Theme = (typeof THEMES)[number];
 const fence = (info: string, code: string) => `\`\`\`${info}\n${code}\n\`\`\``;
 
 const LAYERS = `<div class="ez-stack">
-<div class="ez-layer"><div class="ez-title"><svg class="ez-i"><use href="#i-user"/></svg> Utilisateur</div>
-<div class="ez-row"><span class="ez-chip"><svg class="ez-i"><use href="#i-app"/></svg> Applications</span><span class="ez-chip"><svg class="ez-i"><use href="#i-laptop"/></svg> Bureau</span></div></div>
+<div class="ez-layer ez-tone-blue"><div class="ez-title"><span class="ez-icon-box"><svg class="ez-i" aria-hidden="true"><use href="#i-user"/></svg></span> Utilisateur</div>
+<div class="ez-row"><span class="ez-chip"><svg class="ez-i" aria-hidden="true"><use href="#i-app"/></svg> Applications</span><span class="ez-chip"><svg class="ez-i" aria-hidden="true"><use href="#i-laptop"/></svg> Bureau</span></div></div>
 <div class="ez-arrow ez-arrow--both">appels système</div>
-<div class="ez-layer ez-layer--accent"><div class="ez-title"><svg class="ez-i"><use href="#i-gear"/></svg> Système d’exploitation</div><p class="ez-muted">Services, fichiers et réseau au-dessus du noyau.</p></div>
+<div class="ez-layer ez-tone-purple"><div class="ez-title"><span class="ez-icon-box"><svg class="ez-i" aria-hidden="true"><use href="#i-gear"/></svg></span> Système d’exploitation</div><p class="ez-muted">Services, fichiers et réseau au-dessus du noyau.</p></div>
 <div class="ez-arrow ez-arrow--both">interface du noyau</div>
-<div class="ez-layer"><div class="ez-title"><svg class="ez-i"><use href="#i-cpu"/></svg> Kernel</div>
+<div class="ez-layer ez-tone-amber"><div class="ez-title"><span class="ez-icon-box"><svg class="ez-i" aria-hidden="true"><use href="#i-cpu"/></svg></span> Kernel</div>
 <div class="ez-grid"><div class="ez-card"><strong>Ordonnanceur</strong><span class="ez-muted">processus et threads</span></div><div class="ez-card"><strong>Mémoire virtuelle</strong><span class="ez-muted">pages et protections</span></div><div class="ez-card"><strong>Pilotes</strong><span class="ez-muted">périphériques</span></div></div></div>
 <div class="ez-arrow ez-arrow--both">interruptions</div>
-<div class="ez-layer"><div class="ez-title"><svg class="ez-i"><use href="#i-gpu"/></svg> Matériel</div>
-<div class="ez-row"><span class="ez-node"><svg class="ez-i"><use href="#i-cpu"/></svg> Processeur</span><span class="ez-node"><svg class="ez-i"><use href="#i-memory"/></svg> RAM</span><span class="ez-node"><svg class="ez-i"><use href="#i-disk"/></svg> Disque</span></div></div>
+<div class="ez-layer ez-tone-green"><div class="ez-title"><span class="ez-icon-box"><svg class="ez-i" aria-hidden="true"><use href="#i-gpu"/></svg></span> Matériel</div>
+<div class="ez-row"><span class="ez-node"><svg class="ez-i" aria-hidden="true"><use href="#i-cpu"/></svg> Processeur</span><span class="ez-node"><svg class="ez-i" aria-hidden="true"><use href="#i-memory"/></svg> RAM</span><span class="ez-node"><svg class="ez-i" aria-hidden="true"><use href="#i-disk"/></svg> Disque</span></div></div>
 </div>`;
 
 const BUDGET = `<div class="ez-card ez-stack"><h2>Budget mensuel</h2>
@@ -101,11 +101,22 @@ const SVG_QUERY_WHOLE = `<!doctype html><html lang="fr"><head><title>Doc complet
 <script>document.getElementById('found').textContent = document.querySelector('svg').id;</script>
 </body></html>`;
 
+const PLAIN_HTML = `<h2>Titre libre</h2><h3>Sous-titre</h3><p>Premier paragraphe.</p><p>Second paragraphe.</p>`;
+
+const KV_NARROW = `<dl class="ez-kv"><dt>Authentification utilisateur</dt><dd>Renouvellement automatique obligatoire</dd></dl>`;
+
+const GIT_GRAPH = `gitGraph
+  commit id: "init"
+  branch feat
+  checkout feat
+  commit id: "kit"`;
+
 const REPLIES = {
   kit: [
     "Voici les couches et un calculateur.",
     fence("visual Couches du système", LAYERS),
     fence("visual Budget mensuel", BUDGET),
+    fence("visual Liste étroite", KV_NARROW),
   ].join("\n\n"),
   themed: [
     "Voici un flux et des chiffres.",
@@ -114,20 +125,28 @@ const REPLIES = {
     fence("visual Couleurs personnalisées", CHART_CUSTOM),
   ].join("\n\n"),
   compat: [
-    "Compatibilité SVG et spécificité.",
+    "Compatibilité SVG, spécificité et HTML libre.",
     fence("visual Fragment SVG", SVG_QUERY_FRAGMENT),
     fence("visual Document SVG", SVG_QUERY_WHOLE),
+    fence("visual HTML libre", PLAIN_HTML),
+  ].join("\n\n"),
+  git: [
+    "Branches.",
+    fence("mermaid Historique Git", GIT_GRAPH),
   ].join("\n\n"),
 };
 /** Each visual: the reply that holds it and its block index. A reply renders at most three. */
 const VISUALS = {
   layers: ["kit", 0],
   budget: ["kit", 1],
+  kvNarrow: ["kit", 2],
   mermaid: ["themed", 0],
   chart: ["themed", 1],
   chartCustom: ["themed", 2],
   svgFragment: ["compat", 0],
   svgWhole: ["compat", 1],
+  plainHtml: ["compat", 2],
+  gitGraph: ["git", 0],
 } as const;
 
 /** Loopback, or a document the browser made itself. Anything else is a request the kit must never make. */
@@ -208,6 +227,7 @@ async function openKitLab(page: Page) {
     kit: seed(REPLIES.kit),
     themed: seed(REPLIES.themed),
     compat: seed(REPLIES.compat),
+    git: seed(REPLIES.git),
   };
 
   return {
@@ -275,7 +295,9 @@ function measureLayout(fallback: string): Layout {
     const parts = color.match(/[\d.]+/g)?.map(Number);
     if (!parts || parts.length < 3) return null;
     if (parts.length > 3 && parts[3] === 0) return null;
-    return parts.slice(0, 3);
+    return color.startsWith("color(srgb ")
+      ? parts.slice(0, 3).map((v) => v * 255)
+      : parts.slice(0, 3);
   };
   const hex = (value: string) =>
     [1, 3, 5].map((i) => parseInt(value.slice(i, i + 2), 16));
@@ -449,6 +471,18 @@ test("l’export HTML du schéma en couches s’ouvre en file:// avec le kit et 
       });
     }
   }
+  const budgetFile = resolve(EVIDENCE, "export-budget-light.html");
+  writeFileSync(
+    budgetFile,
+    buildStaticVisualExportHtml({
+      kind: "visual",
+      title: "Budget mensuel",
+      code: BUDGET,
+      theme: "light",
+    }),
+  );
+  await page.goto(pathToFileURL(budgetFile).href);
+  await expect(page.locator("output")).toHaveCount(2);
   expect(responses).toEqual([]);
   expect(lab.requests.filter((url) => !url.startsWith("file:"))).toEqual([]);
 });
@@ -515,6 +549,29 @@ test("le sprite ne détourne pas querySelector('svg') et la spécificité du kit
       ).toBe("rgb(17, 102, 51)");
     }
   }
+
+  // Plain HTML without kit classes keeps browser heading hierarchy and paragraph margins.
+  const plain = await lab.frame("plainHtml", "light");
+  const typo = await plain.evaluate(() => {
+    const h3 = parseFloat(getComputedStyle(document.querySelector("h3")!).fontSize);
+    const p = document.querySelectorAll("p");
+    const pSize = parseFloat(getComputedStyle(p[0]!).fontSize);
+    const pGap =
+      p[1]!.getBoundingClientRect().top - p[0]!.getBoundingClientRect().bottom;
+    return { h3, pSize, pGap };
+  });
+  expect(typo.h3).toBeGreaterThan(typo.pSize);
+  expect(typo.pGap).toBeGreaterThan(8);
+
+  // Narrow .ez-kv wraps cleanly at 280px without breaking words mid-word.
+  await page.setViewportSize({ width: 280, height: 600 });
+  const kv = await lab.frame("kvNarrow", "light");
+  const kvLayout = await kv.evaluate(
+    measureLayout,
+    VISUAL_THEME_TOKENS.light.bg,
+  );
+  expect(kvLayout.scrollWidth).toBeLessThanOrEqual(kvLayout.clientWidth);
+  expect(kvLayout.brokenWords).toEqual([]);
 });
 
 test("Chart.js et Mermaid prennent les jetons du thème, en clair et en sombre", async ({
@@ -586,5 +643,33 @@ test("Chart.js et Mermaid prennent les jetons du thème, en clair et en sombre",
       path: `${EVIDENCE}/mermaid-${theme}.png`,
       fullPage: true,
     });
+
+    const gitDiagram = await lab.frame("gitGraph", theme);
+    await expect(gitDiagram.locator("#root svg")).toBeVisible();
+    await expect(gitDiagram.locator(".ez-error")).toHaveCount(0);
+    const branchContrast = await gitDiagram.evaluate(() => {
+      const rgb = (c: string) =>
+        (c.match(/[\d.]+/g) ?? []).slice(0, 3).map(Number);
+      const lum = (ch: number[]) => {
+        const [r, g, b] = ch.map((v) => {
+          const n = v / 255;
+          return n <= 0.03928 ? n / 12.92 : ((n + 0.055) / 1.055) ** 2.4;
+        }) as [number, number, number];
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+      };
+      const ratio = (a: number[], b: number[]) => {
+        const [hi, lo] = [lum(a), lum(b)].sort((x, y) => y - x) as [number, number];
+        return (hi + 0.05) / (lo + 0.05);
+      };
+      const rects = [...document.querySelectorAll("#root svg rect.branchLabelBkg")];
+      const labels = [...document.querySelectorAll("#root svg .branchLabel text")];
+      return labels.map((label, i) => {
+        const bg = rects[i] ? getComputedStyle(rects[i]!).fill : "rgb(0,0,0)";
+        const fg = getComputedStyle(label).fill;
+        return ratio(rgb(fg), rgb(bg));
+      });
+    });
+    expect(branchContrast.length).toBeGreaterThanOrEqual(2);
+    for (const r of branchContrast) expect(r, `gitGraph ${theme}`).toBeGreaterThanOrEqual(4.5);
   }
 });

@@ -255,10 +255,10 @@ test('le fichier exporté porte le kit et ses icônes, et garde <use href="#i-cp
       "a snapshot draws no icon, so it gets no sprite",
     ).not.toContain("ez-sprite");
   expect(exported).not.toContain("evil.example");
-  expect(exported).toContain("Budget 500");
+  expect(exported).toContain("Budget <output>500</output>");
   expect(exported).toContain("Calculer");
   expect(exported.toLowerCase()).not.toMatch(
-    /<(?:input|button|output|script)\b|\son\w+=/,
+    /<(?:input|button|script)\b|\son\w+=/,
   );
 });
 

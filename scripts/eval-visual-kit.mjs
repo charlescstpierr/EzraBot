@@ -72,13 +72,13 @@ const CORPUS = [
     prompt: 'Explique la différence entre le noyau et le système d’exploitation, avec un schéma en couches.',
     expect: { kind: 'visual', kit: ['ez-layer', 'ez-arrow'], icons: true },
     reference: `Le noyau est la partie du système qui parle au matériel ; le système d’exploitation l’entoure de services.\n\n${fence('visual Couches du système', `<div class="ez-stack">
-<div class="ez-layer"><div class="ez-title"><svg class="ez-i"><use href="#i-user"/></svg> Utilisateur</div><div class="ez-row"><span class="ez-chip"><svg class="ez-i"><use href="#i-app"/></svg> Applications</span><span class="ez-chip"><svg class="ez-i"><use href="#i-laptop"/></svg> Bureau</span></div></div>
+<div class="ez-layer ez-tone-blue"><div class="ez-title"><span class="ez-icon-box"><svg class="ez-i" aria-hidden="true"><use href="#i-user"/></svg></span> Utilisateur</div><div class="ez-row"><span class="ez-chip"><svg class="ez-i" aria-hidden="true"><use href="#i-app"/></svg> Applications</span><span class="ez-chip"><svg class="ez-i" aria-hidden="true"><use href="#i-laptop"/></svg> Bureau</span></div></div>
 <div class="ez-arrow ez-arrow--both">appels système</div>
-<div class="ez-layer ez-layer--accent"><div class="ez-title"><svg class="ez-i"><use href="#i-gear"/></svg> Système d’exploitation</div><p class="ez-muted">Services, fichiers et réseau au-dessus du noyau.</p></div>
+<div class="ez-layer ez-tone-purple"><div class="ez-title"><span class="ez-icon-box"><svg class="ez-i" aria-hidden="true"><use href="#i-gear"/></svg></span> Système d’exploitation</div><p class="ez-muted">Services, fichiers et réseau au-dessus du noyau.</p></div>
 <div class="ez-arrow ez-arrow--both">interface du noyau</div>
-<div class="ez-layer"><div class="ez-title"><svg class="ez-i"><use href="#i-cpu"/></svg> Noyau</div><div class="ez-grid"><div class="ez-card"><strong>Ordonnanceur</strong><span class="ez-muted">processus</span></div><div class="ez-card"><strong>Mémoire</strong><span class="ez-muted">pages</span></div><div class="ez-card"><strong>Pilotes</strong><span class="ez-muted">périphériques</span></div></div></div>
+<div class="ez-layer ez-tone-amber"><div class="ez-title"><span class="ez-icon-box"><svg class="ez-i" aria-hidden="true"><use href="#i-cpu"/></svg></span> Noyau</div><div class="ez-grid"><div class="ez-card"><strong>Ordonnanceur</strong><span class="ez-muted">processus</span></div><div class="ez-card"><strong>Mémoire</strong><span class="ez-muted">pages</span></div><div class="ez-card"><strong>Pilotes</strong><span class="ez-muted">périphériques</span></div></div></div>
 <div class="ez-arrow ez-arrow--both">interruptions</div>
-<div class="ez-layer"><div class="ez-title"><svg class="ez-i"><use href="#i-gpu"/></svg> Matériel</div><div class="ez-row"><span class="ez-node"><svg class="ez-i"><use href="#i-cpu"/></svg> Processeur</span><span class="ez-node"><svg class="ez-i"><use href="#i-memory"/></svg> RAM</span><span class="ez-node"><svg class="ez-i"><use href="#i-disk"/></svg> Disque</span></div></div>
+<div class="ez-layer ez-tone-green"><div class="ez-title"><span class="ez-icon-box"><svg class="ez-i" aria-hidden="true"><use href="#i-gpu"/></svg></span> Matériel</div><div class="ez-row"><span class="ez-node"><svg class="ez-i" aria-hidden="true"><use href="#i-cpu"/></svg> Processeur</span><span class="ez-node"><svg class="ez-i" aria-hidden="true"><use href="#i-memory"/></svg> RAM</span><span class="ez-node"><svg class="ez-i" aria-hidden="true"><use href="#i-disk"/></svg> Disque</span></div></div>
 </div>`)}`,
   },
   {
@@ -150,7 +150,7 @@ function staticChecks(entry, reply) {
   const code = blocks.map(block => block.code).join('\n');
   add('hors ligne', !NETWORK.test(code), NETWORK.exec(code)?.[0] ?? '');
   for (const name of entry.expect.kit ?? []) add(`kit ${name}`, new RegExp(`\\b${name}\\b`).test(code));
-  const icons = [...code.matchAll(/href="#i-([a-z]+)"/g)].map(match => match[1]);
+  const icons = [...code.matchAll(/href=["']#i-([^"']+)["']/g)].map(match => match[1]);
   const unknown = icons.filter(id => !VISUAL_ICON_IDS.includes(id));
   if (entry.expect.icons) add('icônes', icons.length > 0 && unknown.length === 0, unknown.length ? `inconnues : ${unknown.join(', ')}` : `${icons.length}`);
   if (entry.expect.interactive) add('interactif', /<input[^>]*type=["']?range/i.test(code) && /<output\b/i.test(code) && /<script>/i.test(code));
@@ -232,8 +232,19 @@ async function openBrowser() {
                 interactiveFailed = true;
               } else {
                 const snapshotTexts = () => frame.evaluate(() => [...document.body.querySelectorAll('*')]
-                  .filter(el => !el.closest('.ez-sprite, script, style') && el.children.length === 0 && el.tagName !== 'INPUT')
-                  .map(el => (el.tagName === 'OUTPUT' ? (el.value || el.textContent || '') : (el.textContent || '')).trim()));
+                  .filter(el => {
+                    if (el.tagName === 'INPUT' || el.closest('[hidden], .ez-sprite, script, style')) return false;
+                    const style = getComputedStyle(el);
+                    if (style.display === 'none' || style.visibility === 'hidden') return false;
+                    const box = el.getBoundingClientRect();
+                    return box.width > 0 || box.height > 0;
+                  })
+                  .map(el => {
+                    if (el.tagName === 'OUTPUT') return (el.value || el.textContent || '').trim();
+                    let text = '';
+                    for (const child of el.childNodes) if (child.nodeType === Node.TEXT_NODE) text += child.textContent || '';
+                    return text.trim();
+                  }));
                 const nudge = async (locator) => {
                   const beforeVal = await locator.inputValue();
                   await locator.focus();

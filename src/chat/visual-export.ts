@@ -13,7 +13,7 @@ export const STATIC_EXPORT_CSP =
   "default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; connect-src 'none'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none';";
 
 const HTML_TAGS = new Set(
-  "div span p h1 h2 h3 h4 h5 h6 section article header footer main nav aside ul ol li dl dt dd table thead tbody tfoot tr th td caption colgroup col figure figcaption blockquote pre code strong b em i u s small sub sup mark br hr img details summary label progress meter time abbr style".split(
+  "div span p h1 h2 h3 h4 h5 h6 section article header footer main nav aside ul ol li dl dt dd table thead tbody tfoot tr th td caption colgroup col figure figcaption blockquote pre code strong b em i u s small sub sup mark br hr img details summary label output progress meter time abbr style".split(
     " ",
   ),
 );

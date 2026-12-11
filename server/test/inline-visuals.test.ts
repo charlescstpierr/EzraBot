@@ -673,8 +673,8 @@ const repoRoot = join(root, '..');
 test('the kit is versioned, offline, and wraps words whole', () => {
   assert.equal(VISUAL_KIT_VERSION, 1);
   assert.equal(VISUAL_KIT_STYLE, `<style data-ez-kit="1">${VISUAL_KIT_CSS}</style>`);
-  for (const name of ['stack', 'row', 'grid', 'layer', 'layer--accent', 'card', 'card--accent', 'node', 'arrow', 'arrow--both', 'arrow--down', 'arrow--up', 'arrow--right', 'stat', 'chip', 'callout', 'table', 'kv', 'control', 'i']) {
-    assert.ok(new RegExp(`\\.ez-${name}[{,\\s>:)]`).test(VISUAL_KIT_CSS), `.ez-${name}`);
+  for (const name of ['stack', 'row', 'grid', 'layer', 'layer--accent', 'card', 'card--accent', 'node', 'arrow', 'arrow--both', 'arrow--down', 'arrow--up', 'arrow--right', 'stat', 'chip', 'callout', 'table', 'kv', 'control', 'icon-box', 'tone-blue', 'tone-green', 'tone-amber', 'tone-purple', 'i']) {
+    assert.ok(new RegExp(`\\.ez-${name}[{,\\s>:).\\]]`).test(VISUAL_KIT_CSS), `.ez-${name}`);
   }
   assert.ok(VISUAL_KIT_CSS.includes(':where(.ez-grid){display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,9rem),1fr))'));
   assert.ok(VISUAL_KIT_CSS.includes(':where(.ez-i){width:1.125em;height:1.125em;stroke:currentColor;fill:none;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round;flex:none'));
@@ -685,7 +685,7 @@ test('the kit is versioned, offline, and wraps words whole', () => {
   assert.ok(/:where\(input\[type="range"\]\)\{[^}]*accent-color:var\(--ez-accent\)/.test(VISUAL_KIT_CSS));
   assert.ok(/:where\(button\)/.test(VISUAL_KIT_CSS) && /:where\(output\)/.test(VISUAL_KIT_CSS));
   assert.ok(!/url\(|@import|https?:|<\//i.test(VISUAL_KIT_CSS), 'the kit loads nothing and cannot close its style element');
-  assert.ok(VISUAL_KIT_CSS.length > 3_000 && VISUAL_KIT_CSS.length < 6_500, `${VISUAL_KIT_CSS.length} characters`);
+  assert.ok(VISUAL_KIT_CSS.length > 3_500 && VISUAL_KIT_CSS.length < 6_500, `${VISUAL_KIT_CSS.length} characters`);
 });
 
 test('the sprite holds the 24 official Lucide icons, hidden, and nothing that runs or loads', () => {
@@ -733,6 +733,8 @@ test('Mermaid draws with the base theme and the tokens, its strict settings unch
     assert.equal(variables.primaryTextColor, tokens.ink);
     assert.equal(variables.primaryColor, tokens['accent-surface']);
     assert.equal(variables.lineColor, tokens['ink-soft']);
+    assert.equal(variables.gitBranchLabel0, theme === 'dark' ? '#0b0b0c' : '#ffffff');
+    assert.equal(variables.git0, VISUAL_CHART_PALETTE[theme][0]);
     for (const [name, value] of Object.entries(variables)) {
       if (typeof value === 'string' && name !== 'fontFamily') assert.match(value, /^#[0-9a-f]{6}$/, name);
     }
@@ -802,13 +804,13 @@ test('Chart.js takes the theme: text, grid and tooltip colors, and a palette for
 test('a chat turn learns when to use each format, the kit, its icons and tokens, from one short layered example', () => {
   const { baseInstructions } = composeContext(contextSource()).turn;
   assert.match(baseInstructions, /Choix du format : `visual` avec le kit pour une architecture en couches[^\n]*`mermaid` pour un organigramme[^\n]*texte simple quand un visuel n’aide pas/);
-  for (const name of ['ez-stack', 'ez-row', 'ez-grid', 'ez-layer', 'ez-card', 'ez-node', 'ez-arrow', 'ez-arrow--both', 'ez-stat', 'ez-chip', 'ez-callout', 'ez-table', 'ez-kv', 'ez-control']) assert.ok(baseInstructions.includes(name), name);
+  for (const name of ['ez-stack', 'ez-row', 'ez-grid', 'ez-layer', 'ez-card', 'ez-node', 'ez-arrow', 'ez-arrow--both', 'ez-icon-box', 'ez-tone-blue', 'ez-tone-green', 'ez-tone-amber', 'ez-tone-purple', 'ez-stat', 'ez-chip', 'ez-callout', 'ez-table', 'ez-kv', 'ez-control']) assert.ok(baseInstructions.includes(name), name);
   assert.ok(baseInstructions.includes(VISUAL_ICON_IDS.join(', ')), 'every icon id');
   for (const token of ['ink', 'ink-soft', 'surface', 'surface-hover', 'border', 'accent', 'accent-surface']) assert.ok(baseInstructions.includes(`var(--ez-${token})`), token);
   const example = /Exemple de couches : (<div class="ez-stack">.*<\/div>)$/m.exec(baseInstructions)?.[1] ?? '';
   assert.equal(example.match(/ez-arrow--both/g)?.length, 2);
-  assert.equal(example.match(/<svg class="ez-i"><use href="#i-(?:app|cpu|gpu)"\/><\/svg>/g)?.length, 3);
+  assert.equal(example.match(/<svg class="ez-i" aria-hidden="true"><use href="#i-(?:app|cpu|gpu)"\/><\/svg>/g)?.length, 3);
   assert.equal(example.match(/<div/g)?.length, example.match(/<\/div>/g)?.length, 'the example is balanced');
   const visualPart = baseInstructions.slice(baseInstructions.indexOf('Visuel intégré'), baseInstructions.indexOf('Ajoute spontanément'));
-  assert.ok(visualPart.length < 2_400, `the visual guidance stays short: ${visualPart.length} characters`);
+  assert.ok(visualPart.length < 2_700, `the visual guidance stays short: ${visualPart.length} characters`);
 });
