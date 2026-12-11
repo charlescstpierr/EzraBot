@@ -1,6 +1,6 @@
 import { BrowserWindow, shell, type Session } from 'electron';
 import { join } from 'node:path';
-import { navigationVerdict, windowOpenVerdict, type PageAction } from './policy';
+import { navigationVerdict, subFrameNavigationVerdict, windowOpenVerdict, type PageAction } from './policy';
 
 export type WindowOptions = {
   icon: string;
@@ -54,6 +54,10 @@ export function createMainWindow(options: WindowOptions): BrowserWindow {
   };
   contents.on('will-navigate', (event, url) => guard(event, url));
   contents.on('will-redirect', (event, url) => guard(event, url));
+  // `will-navigate` above governs the main frame.
+  contents.on('will-frame-navigate', details => {
+    if (!details.isMainFrame && subFrameNavigationVerdict(details.url, options.appOrigin()) === 'deny') details.preventDefault();
+  });
   contents.on('will-attach-webview', event => event.preventDefault());
   contents.setWindowOpenHandler(({ url }) => {
     if (windowOpenVerdict(url, options.appOrigin()) === 'external') void shell.openExternal(url);

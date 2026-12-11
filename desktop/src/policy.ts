@@ -38,6 +38,19 @@ export function navigationVerdict(raw: string, appOrigin: string | null): Naviga
   return isAppUrl(raw, appOrigin) ? { kind: 'allow' } : { kind: 'deny' };
 }
 
+/** The isolated iframe routes of the server: an embedded visual and a document preview. */
+const SUB_FRAME_ROUTES = [
+  /^\/api\/messages\/[A-Za-z0-9_-]{1,80}\/visuals\/[0-9]{1,3}$/,
+  /^\/api\/(versions|publications|messages)\/[A-Za-z0-9_-]{1,80}\/preview$/,
+];
+
+/** `will-frame-navigate` for a subframe: only those routes, on the server origin, without credentials. */
+export function subFrameNavigationVerdict(raw: string, appOrigin: string | null): 'allow' | 'deny' {
+  const url = parse(raw);
+  if (!url || !isAppUrl(raw, appOrigin) || url.username || url.password) return 'deny';
+  return SUB_FRAME_ROUTES.some(route => route.test(url.pathname)) ? 'allow' : 'deny';
+}
+
 /** `setWindowOpenHandler`: no new Electron window, ever. A web link may go to the system browser. */
 export function windowOpenVerdict(raw: string, appOrigin: string | null): 'external' | 'deny' {
   if (isAppUrl(raw, appOrigin)) return 'deny';
