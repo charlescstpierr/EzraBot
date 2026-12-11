@@ -1,4 +1,4 @@
-import { accessSync, constants, statSync } from 'node:fs';
+import { accessSync, chmodSync, constants, lstatSync, mkdirSync, statSync } from 'node:fs';
 import { delimiter, isAbsolute, join, resolve } from 'node:path';
 
 export const DEFAULT_PORT = 4318;
@@ -19,10 +19,11 @@ export function dataRoot(session: NodeJS.ProcessEnv, home: string): string {
   return join(xdg && isAbsolute(xdg) ? xdg : join(home, '.local/share'), 'ezrabot');
 }
 
-export type DataLayout = { root: string; server: string; profile: string };
+/** `compileCache` holds Node's compiled server code, reused on the next launch. */
+export type DataLayout = { root: string; server: string; profile: string; compileCache: string };
 
 export function dataLayout(root: string): DataLayout {
-  return { root, server: join(root, 'server'), profile: join(root, 'profile') };
+  return { root, server: join(root, 'server'), profile: join(root, 'profile'), compileCache: join(root, 'compile-cache') };
 }
 
 export function desktopPort(session: NodeJS.ProcessEnv): number {
@@ -91,7 +92,28 @@ const SESSION = new Set([
   'SSL_CERT_FILE', 'SSL_CERT_DIR', 'CODEX_HOME', 'CLAUDE_CONFIG_DIR',
 ]);
 
-export type ServerLaunch = { dataDir: string; port: number; engines: Engines; searchPath: readonly string[] };
+export function preparePrivateDir(parent: string, child: string): string | undefined {
+  let parentStat;
+  try {
+    parentStat = lstatSync(parent);
+  } catch {
+    return undefined;
+  }
+  if (parentStat.isSymbolicLink() || !parentStat.isDirectory()) return undefined;
+  if ((parentStat.mode & 0o777) !== 0o700) chmodSync(parent, 0o700);
+  try {
+    const childStat = lstatSync(child);
+    if (childStat.isSymbolicLink() || !childStat.isDirectory()) return undefined;
+    if ((childStat.mode & 0o777) !== 0o700) chmodSync(child, 0o700);
+  } catch (error) {
+    if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) return undefined;
+    mkdirSync(child, { mode: 0o700 });
+    chmodSync(child, 0o700);
+  }
+  return child;
+}
+
+export type ServerLaunch = { dataDir: string; port: number; engines: Engines; searchPath: readonly string[]; compileCache?: string };
 
 export function serverEnvironment(session: NodeJS.ProcessEnv, launch: ServerLaunch): Record<string, string> {
   const env: Record<string, string> = {};
@@ -105,6 +127,7 @@ export function serverEnvironment(session: NodeJS.ProcessEnv, launch: ServerLaun
     ELECTRON_RUN_AS_NODE: '1',
     MINO_PORT: String(launch.port),
     MINO_DATA_DIR: launch.dataDir,
+    ...(launch.compileCache ? { NODE_COMPILE_CACHE: launch.compileCache } : {}),
     ...(codex ? { MINO_CODEX_BIN: codex } : {}),
     ...(claude ? { MINO_CLAUDE_BIN: claude } : {}),
     ...(!codex && claude ? { MINO_CHAT_ENGINE: 'claude' } : {}),

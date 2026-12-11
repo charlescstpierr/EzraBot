@@ -22,8 +22,10 @@ export type BackendOptions = {
   env: Record<string, string>;
   port: number;
   dataDir: string;
-  /** Encrypted OS-keyring vault served to the backend over private parent-child IPC. */
-  vault?: SecretVault;
+  /** Encrypted OS-keyring vault served to the backend over private parent-child IPC. Requests wait until it resolves. */
+  vault?: Promise<SecretVault>;
+  /** Maximum time a startup vault request may wait for `vault` before restarting once the vault is ready. Defaults below the server's 5 s IPC timeout. */
+  vaultGraceMs?: number;
   readyTimeoutMs?: number;
   stopTimeoutMs?: number;
 };
@@ -81,51 +83,58 @@ export async function startBackend(options: BackendOptions): Promise<Backend> {
   });
   const pid = child.pid;
   if (pid === undefined) throw new BackendError('crashed', 'Le serveur d’EzraBot n’a pas pu être lancé.', options.runtime);
-  if (options.vault) {
-    const vault = options.vault;
-    const reply = (message: Record<string, unknown>) => { if (child.connected) child.send(message); };
+  const vaultGraceMs = options.vaultGraceMs ?? 4_000;
+  let resolvedVault: SecretVault | null = null;
+  let vaultSettled = false;
+  let vaultTimedOut = false;
+  let vaultTimer: ReturnType<typeof setTimeout> | null = null;
+  let onVaultLate: (() => void) | null = null;
+  const clearVaultTimer = () => {
+    if (vaultTimer !== null) {
+      clearTimeout(vaultTimer);
+      vaultTimer = null;
+    }
+  };
+  const opened = options.vault?.then(
+    vault => {
+      resolvedVault = vault;
+      vaultSettled = true;
+      clearVaultTimer();
+      return vault;
+    },
+    error => {
+      vaultSettled = true;
+      clearVaultTimer();
+      throw error;
+    },
+  );
+  opened?.catch(() => undefined);
+
+  if (opened) {
+    const reply: Reply = message => { if (child.connected) child.send(message); };
     child.on('message', raw => {
       if (!raw || typeof raw !== 'object') return;
       const msg = raw as Record<string, unknown>;
       const id = typeof msg.id === 'string' ? msg.id : null;
       if (!id) return;
-      const slot = parseSlot(msg.slot);
-      if (msg.type === 'vault:load') {
-        if (!slot) return reply({ type: 'vault:loaded', id, persistent: false, key: null });
-        try {
-          const persistent = vault.available();
-          const key = persistent ? vault.read(slot) : null;
-          reply({ type: 'vault:loaded', id, persistent, key });
-        } catch {
-          reply({ type: 'vault:loaded', id, persistent: false, key: null });
-        }
+      if (resolvedVault) {
+        serveVault(resolvedVault, msg, id, reply);
         return;
       }
-      if (msg.type === 'vault:save' && typeof msg.key === 'string') {
-        if (!slot) return reply({ type: 'vault:ack', id, ok: false });
-        try {
-          if (!vault.available()) {
-            // Clear any stale encrypted file from an earlier unlocked session so an old key can never reappear on restart.
-            vault.remove(slot);
-            reply({ type: 'vault:ack', id, ok: true, source: 'session' });
-            return;
+      if (!vaultSettled && vaultTimer === null) {
+        vaultTimer = setTimeout(() => {
+          vaultTimer = null;
+          if (!vaultSettled) {
+            vaultTimedOut = true;
+            onVaultLate?.();
           }
-          vault.save(msg.key, slot);
-          reply({ type: 'vault:ack', id, ok: true, source: 'vault' });
-        } catch {
-          reply({ type: 'vault:ack', id, ok: false });
-        }
-        return;
+        }, vaultGraceMs);
+        vaultTimer.unref();
       }
-      if (msg.type === 'vault:remove') {
-        if (!slot) return reply({ type: 'vault:ack', id, ok: false });
-        try {
-          vault.remove(slot);
-          reply({ type: 'vault:ack', id, ok: true });
-        } catch {
-          reply({ type: 'vault:ack', id, ok: false });
-        }
-      }
+      void opened.then(
+        vault => { if (!vaultTimedOut) serveVault(vault, msg, id, reply); },
+        () => undefined,
+      );
     });
   }
 
@@ -144,6 +153,10 @@ export async function startBackend(options: BackendOptions): Promise<Backend> {
   const ready = new Promise<string>((resolve, reject) => {
     const timer = setTimeout(() => reject(new BackendError('timeout',
       'Le serveur d’EzraBot ne répond pas. Réessayez ; si le problème continue, redémarrez l’ordinateur.', stderr)), options.readyTimeoutMs ?? 30_000);
+    onVaultLate = () => {
+      clearTimeout(timer);
+      resolve('');
+    };
     createInterface({ input: child.stdout! }).on('line', line => {
       const event = parseEvent(line);
       if (event?.event === 'ready' && typeof event.url === 'string') {
@@ -168,10 +181,23 @@ export async function startBackend(options: BackendOptions): Promise<Backend> {
   try {
     url = await ready;
   } catch (error) {
+    clearVaultTimer();
     await terminate();
     throw error;
   }
+  if (opened && vaultTimedOut) {
+    clearVaultTimer();
+    await terminate();
+    let vault: SecretVault;
+    try {
+      vault = await opened;
+    } catch (error) {
+      throw new BackendError('crashed', 'Le coffre de secrets d’EzraBot est indisponible.', String(error));
+    }
+    return startBackend({ ...options, vault: Promise.resolve(vault) });
+  }
   if (url !== `http://127.0.0.1:${options.port}`) {
+    clearVaultTimer();
     await terminate();
     throw new BackendError('crashed', 'Le serveur d’EzraBot a annoncé une adresse inattendue.', url);
   }
@@ -194,6 +220,48 @@ export async function startBackend(options: BackendOptions): Promise<Backend> {
 function parseSlot(value: unknown): VaultSlot | null {
   if (value === undefined) return DEFAULT_SLOT;
   return isVaultSlot(value) ? value : null;
+}
+
+type Reply = (message: Record<string, unknown>) => void;
+
+function serveVault(vault: SecretVault, msg: Record<string, unknown>, id: string, reply: Reply): void {
+  const slot = parseSlot(msg.slot);
+  if (msg.type === 'vault:load') {
+    if (!slot) return reply({ type: 'vault:loaded', id, persistent: false, key: null });
+    try {
+      const persistent = vault.available();
+      const key = persistent ? vault.read(slot) : null;
+      reply({ type: 'vault:loaded', id, persistent, key });
+    } catch {
+      reply({ type: 'vault:loaded', id, persistent: false, key: null });
+    }
+    return;
+  }
+  if (msg.type === 'vault:save' && typeof msg.key === 'string') {
+    if (!slot) return reply({ type: 'vault:ack', id, ok: false });
+    try {
+      if (!vault.available()) {
+        // Clear any stale encrypted file from an earlier unlocked session so an old key can never reappear on restart.
+        vault.remove(slot);
+        reply({ type: 'vault:ack', id, ok: true, source: 'session' });
+        return;
+      }
+      vault.save(msg.key, slot);
+      reply({ type: 'vault:ack', id, ok: true, source: 'vault' });
+    } catch {
+      reply({ type: 'vault:ack', id, ok: false });
+    }
+    return;
+  }
+  if (msg.type === 'vault:remove') {
+    if (!slot) return reply({ type: 'vault:ack', id, ok: false });
+    try {
+      vault.remove(slot);
+      reply({ type: 'vault:ack', id, ok: true });
+    } catch {
+      reply({ type: 'vault:ack', id, ok: false });
+    }
+  }
 }
 
 async function readJson(url: string): Promise<unknown> {

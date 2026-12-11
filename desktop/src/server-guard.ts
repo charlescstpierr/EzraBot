@@ -8,8 +8,9 @@ import { Socket } from 'node:net';
 const LIFELINE_FD = 3;
 const GRACE_MS = 15_000;
 
-// Engines started by the server must not inherit Electron's Node mode.
+// Engines started by the server must not inherit Electron's Node mode or the server's compile cache.
 delete process.env.ELECTRON_RUN_AS_NODE;
+delete process.env.NODE_COMPILE_CACHE;
 
 function hasLifeline(): boolean {
   try {
