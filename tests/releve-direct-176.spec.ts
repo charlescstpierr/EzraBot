@@ -36,23 +36,39 @@ async function command(
   return (await response.json()).result as { botId: string; workId: string };
 }
 
+const view = async (request: APIRequestContext, base: string) =>
+  (await (await request.get(`${base}/api/view`)).json()) as PcView;
+
+/** The QA servers are shared and cap a space at 20 Bots: each test deletes the Bots it made. */
+const created: { base: string; botId: string }[] = [];
+test.afterEach(async ({ request }) => {
+  for (const { base, botId } of created.splice(0)) {
+    const bot = (await view(request, base)).bots.find((b) => b.id === botId);
+    if (!bot) continue;
+    await command(request, base, {
+      type: "bot.delete",
+      botId,
+      confirmName: bot.name,
+      expected: bot.deletion,
+    });
+  }
+});
+
 async function createBot(
   request: APIRequestContext,
   name: string,
   base = BASE,
 ) {
-  const model = (
-    (await (await request.get(`${base}/api/view`)).json()) as PcView
-  ).bots[0];
-  return (
-    await command(request, base, {
-      type: "bot.create",
-      name,
-      title: "relevé",
-      shape: model?.shape,
-      color: model?.color,
-    })
-  ).botId;
+  const model = (await view(request, base)).bots[0];
+  const { botId } = await command(request, base, {
+    type: "bot.create",
+    name,
+    title: "relevé",
+    shape: model?.shape,
+    color: model?.color,
+  });
+  created.push({ base, botId });
+  return botId;
 }
 
 const ready = (page: Page) =>
@@ -73,8 +89,12 @@ test("avec le flux direct, la page lit la vue une fois au démarrage, puis seule
   await ready(page);
   await page.waitForTimeout(1000);
   expect(readings.count, "one reading at start, none more for hello").toBe(1);
-  await page.waitForTimeout(4000);
-  expect(readings.count, "an idle page reads nothing").toBe(1);
+  // The 1.2 s poll read the view 5 times in 6 s. Only a change on the shared server may add one.
+  await page.waitForTimeout(6000);
+  expect(
+    readings.count,
+    "an idle page reads almost nothing",
+  ).toBeLessThanOrEqual(2);
 
   const name = `Relevé ${Date.now().toString(36)}`;
   await createBot(request, name);
