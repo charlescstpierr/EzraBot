@@ -376,8 +376,12 @@ export function ArtifactPreview({
   );
 }
 
-export function downloadText(filename: string, text: string, mimeType: string) {
-  const url = URL.createObjectURL(new Blob([text], { type: mimeType }));
+export function downloadFile(
+  filename: string,
+  data: BlobPart,
+  mimeType: string,
+) {
+  const url = URL.createObjectURL(new Blob([data], { type: mimeType }));
   const link = document.createElement("a");
   link.href = url;
   link.download = filename;
