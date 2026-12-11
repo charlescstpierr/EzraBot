@@ -7,7 +7,12 @@ import {
 import type { PcView } from "../server/src/tools-protocol";
 
 const BASE = "http://127.0.0.1:4399";
-const HEADERS = { origin: BASE, "x-mino-csrf": "test-only-token" };
+// Its fake App Server streams a request that says « réponse lente » in 16 pieces, one every 200 ms.
+const SLOW = "http://127.0.0.1:4398";
+const headers = (base: string) => ({
+  origin: base,
+  "x-mino-csrf": "test-only-token",
+});
 
 /** Counts the page's readings of `/api/view`. */
 function viewReadings(page: Page) {
@@ -18,22 +23,36 @@ function viewReadings(page: Page) {
   return seen;
 }
 
-async function createBot(request: APIRequestContext, name: string) {
+async function command(
+  request: APIRequestContext,
+  base: string,
+  data: Record<string, unknown>,
+) {
+  const response = await request.post(`${base}/api/commands`, {
+    headers: headers(base),
+    data: { requestId: crypto.randomUUID(), ...data },
+  });
+  expect(response.status(), await response.text()).toBe(200);
+  return (await response.json()).result as { botId: string; workId: string };
+}
+
+async function createBot(
+  request: APIRequestContext,
+  name: string,
+  base = BASE,
+) {
   const model = (
-    (await (await request.get(`${BASE}/api/view`)).json()) as PcView
+    (await (await request.get(`${base}/api/view`)).json()) as PcView
   ).bots[0];
-  const response = await request.post(`${BASE}/api/commands`, {
-    headers: HEADERS,
-    data: {
+  return (
+    await command(request, base, {
       type: "bot.create",
-      requestId: crypto.randomUUID(),
       name,
       title: "relevé",
       shape: model?.shape,
       color: model?.color,
-    },
-  });
-  expect(response.status(), await response.text()).toBe(200);
+    })
+  ).botId;
 }
 
 const ready = (page: Page) =>
@@ -84,4 +103,63 @@ test("quand le flux direct se coupe, la page relit la vue toute seule et montre 
   const name = `Repli ${Date.now().toString(36)}`;
   await createBot(request, name);
   await expect(botButton(page, name)).toBeVisible({ timeout: 3000 });
+});
+
+/** `<time>` texts that differ from the browser's own format of their `dateTime`. */
+const wrongTimes = (page: Page) =>
+  page.evaluate(
+    () =>
+      [...document.querySelectorAll(".ez-chat-message time")].filter(
+        (time) =>
+          time.textContent !==
+          new Date((time as HTMLTimeElement).dateTime).toLocaleTimeString(
+            "fr-CA",
+            { hour: "2-digit", minute: "2-digit" },
+          ),
+      ).length,
+  );
+
+test("pendant une réponse en direct, les messages enregistrés gardent leur heure et la carte du travail suit la vue", async ({
+  page,
+  request,
+}) => {
+  const name = `Direct ${Date.now().toString(36)}`;
+  const botId = await createBot(request, name, SLOW);
+  await command(request, SLOW, {
+    type: "message.send",
+    botId,
+    text: "Bonjour",
+    attachments: [],
+  });
+  await page.goto(SLOW);
+  await botButton(page, name).click();
+  await ready(page);
+  const saved = page.locator(".ez-chat-assistant:not(.ez-chat-live)");
+  await expect(saved).toHaveCount(1);
+
+  const { workId } = await command(request, SLOW, {
+    type: "message.send",
+    botId,
+    text: `réponse lente pour ${name}`,
+    attachments: [],
+  });
+  const card = page.locator(`[data-work-id="${workId}"]`);
+  const live = page.locator(".ez-chat-live");
+  await expect(card).toHaveAttribute("data-state", "running");
+  await expect
+    .poll(
+      async () =>
+        ((await live.locator(".markdown").textContent()) ?? "").length,
+    )
+    .toBeGreaterThan(40);
+  expect(await wrongTimes(page), "times while the reply is written").toBe(0);
+
+  await expect(
+    saved.filter({ hasText: "Phrase 8 écrite pas à pas." }),
+  ).toHaveCount(1, { timeout: 15_000 });
+  await expect(live).toHaveCount(0);
+  await expect(card).toHaveCount(0);
+  await expect(saved).toHaveCount(2);
+  await expect(page.locator(".ez-chat-user")).toHaveCount(2);
+  expect(await wrongTimes(page), "times after the reply is saved").toBe(0);
 });

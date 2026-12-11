@@ -25,7 +25,7 @@ import {
   SquareCheck,
   LayoutGrid,
 } from "lucide-react";
-import type { CommandOf } from "../server/src/protocol";
+import type { CommandOf, MessageView } from "../server/src/protocol";
 import type { PcView } from "../server/src/tools-protocol";
 import type { AgentsView, MissionStatus } from "../server/src/agent-protocol";
 import { openDrafts, type KeyValueStorage } from "../server/web/drafts";
@@ -454,10 +454,35 @@ function App() {
     if (next.page === "chat" && next.botId && next.botId !== view?.activeBotId)
       void select({ type: "bot.select", requestId: uid(), botId: next.botId });
   }
-  const port: Port | null =
-    view && run
-      ? { view, agents, run, go, refresh: () => refresh.current() }
-      : null;
+  const latestGo = useRef(go);
+  latestGo.current = go;
+  const navigate = useCallback((next: Route) => latestGo.current(next), []);
+  /** The same object while the views stay the same, so the chat rows skip each piece of a reply being written. */
+  const port = useMemo<Port | null>(
+    () =>
+      view && run
+        ? { view, agents, run, go: navigate, refresh: () => refresh.current() }
+        : null,
+    [view, agents, run, navigate],
+  );
+  const slots = useMemo(
+    () =>
+      port && {
+        task: (message: MessageView) => (
+          <TaskCard port={port} message={message} />
+        ),
+        mission: (message: MessageView) => (
+          <MissionProposal port={port} message={message} />
+        ),
+        tools: (message: MessageView) => (
+          <ToolCards port={port} message={message} />
+        ),
+        memory: (message: MessageView) => (
+          <MemoryTrace port={port} message={message} />
+        ),
+      },
+    [port],
+  );
   const profileName = view?.profile.name ?? null;
   const profilePhoto = profilePhotoUrl(view?.profile.photo ?? null);
   const selectedBot = view?.bots.find(
@@ -713,7 +738,8 @@ function App() {
             </p>
           </div>
         ) : route.page === "chat" ? (
-          book && (
+          book &&
+          slots && (
             <ChatPage
               port={port}
               botId={route.botId}
@@ -733,16 +759,7 @@ function App() {
                   onOpen={(sessionId) => go({ page: "browser", sessionId })}
                 />
               }
-              slots={{
-                task: (message) => <TaskCard port={port} message={message} />,
-                mission: (message) => (
-                  <MissionProposal port={port} message={message} />
-                ),
-                tools: (message) => <ToolCards port={port} message={message} />,
-                memory: (message) => (
-                  <MemoryTrace port={port} message={message} />
-                ),
-              }}
+              slots={slots}
             />
           )
         ) : (
