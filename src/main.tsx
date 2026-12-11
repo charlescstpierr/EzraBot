@@ -535,6 +535,19 @@ function App() {
     return () => window.removeEventListener("storage", changed);
   }, [outbox]);
   useEffect(() => {
+    // Typed drafts reach storage after a short pause. A page that closes or hides writes them now.
+    const flush = () => drafts.flush();
+    const hidden = () => {
+      if (document.visibilityState === "hidden") drafts.flush();
+    };
+    window.addEventListener("pagehide", flush);
+    document.addEventListener("visibilitychange", hidden);
+    return () => {
+      window.removeEventListener("pagehide", flush);
+      document.removeEventListener("visibilitychange", hidden);
+    };
+  }, [drafts]);
+  useEffect(() => {
     if (!view) return;
     drafts.useSpace(view.spaceId);
     setRoute(

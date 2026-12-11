@@ -123,7 +123,10 @@ export function BrowserSessionPanel({
   const [address, setAddress] = useState("");
   const stream = useRef<AbortController | null>(null);
   const errorSink = useRef(onError);
-  const controllerId = useRef(crypto.randomUUID()).current;
+  // Made once per mount: `useRef(crypto.randomUUID())` would draw a new id on every render and throw it away.
+  const controllerIdRef = useRef<string | null>(null);
+  controllerIdRef.current ??= crypto.randomUUID();
+  const controllerId = controllerIdRef.current;
   /** The live lease. Written with the state but at once, so a queued input or a late reply reads the truth. */
   const heldRef = useRef<Held | null>(null);
   /** Moves on each session switch and on unmount, so a takeover reply that comes back late knows it lost its viewer. */
