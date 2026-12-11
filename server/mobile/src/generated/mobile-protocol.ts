@@ -29,7 +29,9 @@ export const MobileSnapshotSchema = z.object({
     handoff: z.object({ goal: id, coordinated: z.boolean(), why: id }).nullable().optional(),
     /** What asked when the person did not type the request. Optional so older PCs keep answering newer phones. */
     trigger: z.discriminatedUnion('kind', [z.object({ kind: z.literal('routine'), routineId: id, date: id }), z.object({ kind: z.literal('event'), subscriptionId: id }),
-      z.object({ kind: z.literal('voice') }), z.object({ kind: z.literal('checkin') })]).nullable().optional() })),
+      z.object({ kind: z.literal('voice') }), z.object({ kind: z.literal('checkin') })]).nullable().optional(),
+    /** True when the PC renders this reply's visual blocks. Optional so older PCs keep answering newer phones. */
+    visualsAllowed: z.boolean().optional() })),
   works: z.array(z.object({ next: WorkNextSchema, lastFact: WorkFactSchema, id, threadBotId: id, threadId: id.optional(), botId: id, taskId: id.nullable(), requestMessageId: id, state: z.enum(WORK_STATES), title: id, createdAt: id, updatedAt: id,
     attempt: z.object({ n: z.number(), state: id, stage: id.nullable(), error: id.nullable(), used: choice.nullable() }).nullable(),
     versions: z.array(version), proposals: z.array(proposal) })),
@@ -62,6 +64,8 @@ export const MobileSnapshotSchema = z.object({
   }).optional(),
   /** The person of the space. Edited on the PC only; the photo bytes come from `GET /m/profile/photo`. */
   profile: z.object({ name: id.nullable(), photo: z.object({ sha256: id, mediaType: z.enum(IMAGE_MEDIA_TYPES) }).nullable() }).optional(),
+  /** Edited on the PC only. */
+  preferences: z.object({ autoVisuals: z.boolean() }).optional(),
   engine: z.discriminatedUnion('state', [z.object({ state: z.literal('starting') }), z.object({ state: z.literal('unavailable'), message: id }),
     z.object({ state: z.literal('ready'), account: z.literal('chatgpt'), models: z.array(z.object({ id, displayName: id, isDefault: z.boolean(), efforts: z.array(id), defaultEffort: id, speeds: z.array(z.object({ id, name: id, description: id })) })) })]),
 });

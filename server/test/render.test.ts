@@ -55,13 +55,13 @@ test('lists, tables and emphasis render as structure', () => {
 });
 
 const message = (patch: Partial<MessageView> & Pick<MessageView, 'id' | 'text'>): MessageView => ({
-  threadBotId: 'mino', mentions: [], role: 'user', botId: 'mino', workId: 'w', attachments: [], createdAt: '2026-11-01T10:00:00Z', stamp: null, taskStep: null, handoff: null, trigger: null, ...patch,
+  threadBotId: 'mino', mentions: [], role: 'user', botId: 'mino', workId: 'w', attachments: [], createdAt: '2026-11-01T10:00:00Z', stamp: null, taskStep: null, handoff: null, trigger: null, visualsAllowed: false, ...patch,
 });
 
 function viewWith(messages: MessageView[], works: WorkView[] = []): AppView {
   return { rev: 1, spaceId: 's', activeBotId: 'mino', bots: [], retiredBotIds: [], purged: { botIds: [], workIds: [] }, erasure: 'complete', messages, works, tasks: [], carnet: [], routines: [], events: { reception: { state: 'off' }, receipts: 0, ignored: { n: 0, lastAt: null }, unavailable: { n: 0, lastAt: null }, subscriptions: [] },
     checkin: { revision: 1, state: 'off', held: null, nextAt: null, intervalMinutes: 30, silentStreak: 0, quietUntil: null, departures: { used: 0, max: 2 }, budget: null, model: null, last: null, recent: [] },
-    profile: { name: null, photo: null }, engine: { state: 'starting' } };
+    profile: { name: null, photo: null }, preferences: { autoVisuals: true }, engine: { state: 'starting' } };
 }
 
 test('search ignores accents and case, needs every term, and points back to the right bot and message', () => {

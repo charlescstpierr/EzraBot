@@ -21,6 +21,8 @@ export {
   writeThemePreference,
 };
 
+const preferenceListeners = new Set<(next: ThemePreference) => void>();
+
 export function useTheme(): {
   preference: ThemePreference;
   resolved: ThemeMode;
@@ -31,6 +33,17 @@ export function useTheme(): {
   const resolved = resolveTheme(preference, dark);
 
   useEffect(() => applyTheme(resolved), [resolved]);
+
+  useEffect(() => {
+    const onLocalChange = (next: ThemePreference) => {
+      if (next === "system") setDark(systemDark());
+      setPreferenceState(next);
+    };
+    preferenceListeners.add(onLocalChange);
+    return () => {
+      preferenceListeners.delete(onLocalChange);
+    };
+  }, []);
 
   useEffect(() => {
     const query = matchDark();
@@ -71,8 +84,7 @@ export function useTheme(): {
 
   const setPreference = useCallback((next: ThemePreference) => {
     writeThemePreference(next);
-    if (next === "system") setDark(systemDark());
-    setPreferenceState(next);
+    for (const listener of preferenceListeners) listener(next);
   }, []);
 
   return { preference, resolved, setPreference };

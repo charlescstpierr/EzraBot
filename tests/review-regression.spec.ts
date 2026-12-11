@@ -38,6 +38,7 @@ test("le Markdown ne crée aucune image réseau dans la page parente", async ({
       taskStep: null,
       trigger: null,
       handoff: null,
+      visualsAllowed: false,
     },
   ];
   await page.route("**/api/view*", (route) => route.fulfill({ json: view }));

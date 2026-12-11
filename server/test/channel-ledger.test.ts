@@ -136,7 +136,7 @@ test('v23 vers v24 : les tables de canaux arrivent vides, et supprimer un Bot vi
   }
   const db = new DatabaseSync(path);
   try {
-    assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, 26);
+    assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, 27);
     assert.equal(db.prepare('SELECT COUNT(*) AS n FROM bots WHERE deleted_at IS NOT NULL').get()?.n, 1, 'le Bot mentionné reste comme témoin');
     assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
     assert.deepEqual(db.prepare(`SELECT name FROM sqlite_schema WHERE type = 'table' AND name LIKE 'channel_%' ORDER BY name`).all().map((r) => r.name),

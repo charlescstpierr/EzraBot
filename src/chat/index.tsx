@@ -46,6 +46,8 @@ import {
 } from "./pending";
 import type { FrozenSend, SendAttempt, SendBook } from "./send-book";
 import { PROVIDER, useDictation, useSpeechPlayback } from "./voice";
+import { InlineVisualMessage, StreamingVisualMessage } from "./inline-visual";
+import { useTheme } from "../theme";
 import { useDismiss } from "./dismiss";
 import { ThreadBar } from "./threads";
 import { SkillDraftModal } from "./skill-draft-modal";
@@ -290,6 +292,7 @@ function Thread({
   const [, refreshForeign] = useState(0);
   const [teaching, setTeaching] = useState(false);
   const photo = profilePhotoUrl(port.view.profile.photo);
+  const theme = useTheme().resolved;
   const messages = port.view.messages.filter(
     (m) => m.threadBotId === botId && (m.threadId ?? botId) === threadId,
   );
@@ -919,7 +922,16 @@ function Thread({
                     </button>
                   )}
                 </div>
-                <Markdown text={m.text} />
+                {m.role === "assistant" ? (
+                  <InlineVisualMessage
+                    messageId={m.id}
+                    text={m.text}
+                    visualsAllowed={m.visualsAllowed}
+                    theme={theme}
+                  />
+                ) : (
+                  <Markdown text={m.text} />
+                )}
                 {m.trigger?.kind === "routine" && (
                   <button
                     className="ez-chat-trigger"
@@ -1016,7 +1028,11 @@ function Thread({
                   <strong>{author?.name ?? "Bot supprimé"}</strong>
                   <small>écrit…</small>
                 </div>
-                {p.reply ? <Markdown text={p.reply} /> : <p>…</p>}
+                {p.reply ? (
+                  <StreamingVisualMessage text={p.reply} final={p.final} />
+                ) : (
+                  <p>…</p>
+                )}
               </article>
             </div>
           );

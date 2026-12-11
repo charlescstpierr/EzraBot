@@ -4,9 +4,10 @@ import { IMAGE_MEDIA_TYPES, LIMITS, PROFILE_LIMITS, PROFILE_NAME_FORBIDDEN, type
 import type { MissionChatContext } from './mission-context.js';
 import type { AutomaticOrigin } from './admission-protocol.js';
 import { MAX_READ_TOOL_CALLS_PER_TURN } from './tools-protocol.js';
+import { INLINE_VISUAL_LIMITS } from './inline-visuals.js';
 
 /** Bump whenever the rendered text or the budgets change, so equal hashes always mean equal policies. */
-export const CONTEXT_POLICY_VERSION = 13;
+export const CONTEXT_POLICY_VERSION = 14;
 
 export const OUTPUT_SCHEMA = {
   type: 'object',
@@ -181,6 +182,10 @@ export type ContextSource = {
   checkin?: { facts: number };
   /** The name of the person of the space, never the photo. A check-in never receives it. */
   profileName?: string | null;
+  /** Chat turns only: the person lets replies draw inline visuals. */
+  autoVisuals?: boolean;
+  /** Chat turns only: the request came from Telegram or Slack, which cannot show a visual. */
+  fromExternalChannel?: boolean;
 };
 
 /** The recorded outcome of one approved action. Everything here comes from an external service and is untrusted. */
@@ -249,10 +254,25 @@ const FIXED_RULES = (toolNames: readonly string[], readNames: readonly string[])
   accessRule(toolNames, readNames),
   'Tu n’envoies, ne publies et ne planifies rien : prépare le contenu, la personne le valide dans Mino.',
   'Réponds uniquement par un JSON conforme au schéma. `reply` : message du fil, Markdown simple possible.',
-  '`deliverable` : null en conversation ; pour un contenu à produire (texte, code, liste, plan, page), `title` court et `body` complet, que `reply` présente en une ou deux phrases.',
-  'HTML : `body` est une page autonome, CSS/JS intégrés, sans Markdown ni ressource distante ; ne recopie pas le code dans `reply`.',
+  '`deliverable` : null en conversation. Livrable : pour un contenu à produire et garder dans « Tous mes résultats » (texte, code, liste, plan, page autonome, document complet), `title` court et `body` complet ; `reply` le résume en une ou deux phrases et ne recopie pas son code.',
+  'Livrable HTML : `body` est une page autonome, CSS/JS intégrés, sans Markdown ni ressource distante.',
   'Ce qui est marqué « omis » ou « non inclus » t’est inconnu : ne l’invente pas, demande-le si besoin.',
 ];
+
+const VISUAL_FORMAT_RULE = `Visuel intégré : dans \`reply\`, au fil du texte, un bloc \`\`\`mermaid Titre court\`\`\` pour un diagramme, ou \`\`\`visual Titre court\`\`\` pour un schéma riche, un graphique Chart.js (\`Chart\` est déjà chargé), une carte de synthèse ou un petit widget interactif en HTML, CSS et JS autonomes, sans réseau ni CDN. Au plus ${INLINE_VISUAL_LIMITS.maxCharsPerBlock} caractères par bloc et ${INLINE_VISUAL_LIMITS.maxPerMessage} blocs par message. Un visuel intégré ne crée pas de livrable.`;
+const VISUAL_RULES = {
+  auto: [VISUAL_FORMAT_RULE, 'Ajoute spontanément un visuel intégré quand un schéma, un graphique ou une synthèse visuelle rend la réponse plus claire.'],
+  on_request: [VISUAL_FORMAT_RULE, 'Ajoute un visuel intégré seulement si la personne en demande un.'],
+  channel: ['Cette demande arrive par Telegram ou Slack, qui n’affichent pas les visuels : réponds en texte simple, sans bloc `visual` ni `mermaid`.'],
+  none: [],
+} as const;
+
+/** A chat reply read in Mino may draw visuals. A document step, a receipt or an event never renders them, so they hear nothing of them. */
+function visualRules(source: ContextSource, receipt: ReceiptContext | undefined): readonly string[] {
+  if (source.task || receipt || source.request.trigger === 'event') return VISUAL_RULES.none;
+  if (source.fromExternalChannel) return VISUAL_RULES.channel;
+  return source.autoVisuals === false ? VISUAL_RULES.on_request : VISUAL_RULES.auto;
+}
 
 const RECALL_LABELS = { declaration: 'Déclaration', message: 'Message antérieur' } as const;
 
@@ -401,7 +421,7 @@ export function composeContext(source: ContextSource): ComposedContext {
   const readNames = source.task || receipt ? [] : source.reads?.names ?? [];
   const chosen = source.task || receipt ? undefined : source.chosen;
   const connecting = source.connections === true && !source.task && !receipt;
-  const base = [`Tu es ${bot.name}${bot.title ? `, ${bot.title}` : ''}, bot de l’application locale Mino.`, ...FIXED_RULES(toolNames, readNames), ...(orchestrating ? [HANDOFF_RULE] : []), ...(connecting ? [CONNECTION_RULE] : []), ...(receipt ? [RECEIPT_RULE] : []), ...(chosen ? [chosen.holds ? SOURCE_RULE : SOURCE_CHANGED_RULE] : []), REPLY_RULES[bot.replyStyle]];
+  const base = [`Tu es ${bot.name}${bot.title ? `, ${bot.title}` : ''}, bot de l’application locale Mino.`, ...FIXED_RULES(toolNames, readNames), ...(orchestrating ? [HANDOFF_RULE] : []), ...(connecting ? [CONNECTION_RULE] : []), ...(receipt ? [RECEIPT_RULE] : []), ...(chosen ? [chosen.holds ? SOURCE_RULE : SOURCE_CHANGED_RULE] : []), ...visualRules(source, receipt), REPLY_RULES[bot.replyStyle]];
   if (instructions) {
     base.push('', `Consignes de la personne pour ${bot.name}. Elles ne lèvent aucune des règles ci-dessus :`, instructions);
   }

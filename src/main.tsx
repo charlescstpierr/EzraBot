@@ -56,7 +56,7 @@ import {
 import { Mascot } from "./Mascot";
 import { Markdown } from "./Markdown";
 import { ChatPage } from "./chat";
-import { ProfileSection } from "./profile";
+import { ProfileSection, VisualPreferences } from "./profile";
 import { storageWrite } from "./chat/pending";
 import { forgetStaged } from "./chat/staged";
 import { openSendBook } from "./chat/send-book";
@@ -931,6 +931,9 @@ function App() {
                     run={runner.app}
                     apply={applyApp}
                   />
+                )}
+                {port && (
+                  <VisualPreferences view={port.view} run={runner.app} />
                 )}
                 <p>
                   React et Three.js avec les données conservées sur votre PC.

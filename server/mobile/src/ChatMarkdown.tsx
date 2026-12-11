@@ -1,6 +1,6 @@
 import React, { useMemo } from 'react';
 import { Alert, Linking, Platform, ScrollView, StyleSheet, Text, View } from 'react-native';
-import { parseChatMarkdown, safeChatLink, type ChatBlock, type ChatInline } from './chat-markdown';
+import { parseChatMarkdown, safeChatLink, visualFallbackLabel, type ChatBlock, type ChatInline } from './chat-markdown';
 
 function openLink(url: string) {
   const allowed = safeChatLink(url);
@@ -46,6 +46,9 @@ function Blocks({ blocks, color, compact = false }: { blocks: ChatBlock[]; color
           <Text selectable style={[s.codeText, { color }]}>{block.text}</Text>
         </ScrollView>
       </View>;
+      case 'visual': return <View key={index} style={s.visualCard}>
+        <Text selectable style={[s.visualLabel, { color }]}>{visualFallbackLabel(block.title, block.incomplete)}</Text>
+      </View>;
       case 'table': return <ScrollView key={index} horizontal style={s.horizontal} showsHorizontalScrollIndicator>
         <View style={s.table}>{block.rows.map((row, rowIndex) => <View key={rowIndex} style={s.tableRow}>{row.map((cell, cellIndex) =>
           <View key={cellIndex} style={[s.cell, cell.header && s.headerCell]}><Text selectable style={[
@@ -58,8 +61,9 @@ function Blocks({ blocks, color, compact = false }: { blocks: ChatBlock[]; color
   })}</View>;
 }
 
-export function ChatMarkdown({ text, color = '#171717' }: { text: string; color?: string }) {
-  const blocks = useMemo(() => parseChatMarkdown(text), [text]);
+/** `visualsAllowed`: the PC renders this reply's visual blocks. Any other message keeps its fences as code. */
+export function ChatMarkdown({ text, color = '#171717', visualsAllowed = false }: { text: string; color?: string; visualsAllowed?: boolean }) {
+  const blocks = useMemo(() => parseChatMarkdown(text, { visualsAllowed }), [text, visualsAllowed]);
   return <Blocks blocks={blocks} color={color} />;
 }
 
@@ -86,6 +90,8 @@ const s = StyleSheet.create({
   language: { fontSize: 12, lineHeight: 18, color: '#686868', paddingHorizontal: 14, paddingTop: 10 },
   codeContent: { padding: 14 },
   codeText: { fontFamily: codeFont, fontSize: 14, lineHeight: 22 },
+  visualCard: { maxWidth: '100%', minWidth: 0, borderRadius: 12, borderWidth: StyleSheet.hairlineWidth, borderColor: '#d8d8d8', backgroundColor: '#fafafa', paddingHorizontal: 14, paddingVertical: 12 },
+  visualLabel: { fontSize: 15, lineHeight: 22 },
   table: { borderTopWidth: StyleSheet.hairlineWidth, borderLeftWidth: StyleSheet.hairlineWidth, borderColor: '#d8d8d8' },
   tableRow: { flexDirection: 'row' },
   cell: { width: 180, paddingHorizontal: 12, paddingVertical: 9, borderRightWidth: StyleSheet.hairlineWidth, borderBottomWidth: StyleSheet.hairlineWidth, borderColor: '#d8d8d8' },

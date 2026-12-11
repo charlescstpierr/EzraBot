@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { isAppUrl, navigationVerdict, pageAction, windowOpenVerdict } from '../src/policy';
+import { frameNavigationVerdict, isAppUrl, navigationVerdict, pageAction, subFrameNavigationVerdict, windowOpenVerdict } from '../src/policy';
 
 const origin = 'http://127.0.0.1:4318';
 
@@ -35,5 +35,35 @@ test('window.open never makes an Electron window; only web links go to the brows
   for (const url of ['http://127.0.0.1:4318/', 'about:blank', 'file:///etc/passwd', 'javascript:alert(1)', 'data:text/html,x',
     'mailto:a@example.com', 'ssh://example.com', 'https://user:secret@example.com/', 'vscode://file/etc']) {
     assert.equal(windowOpenVerdict(url, origin), 'deny', url);
+  }
+});
+
+test('a subframe may only load an embedded visual or a document preview from the server', () => {
+  for (const path of ['/api/messages/m_123/visuals/0?theme=light', '/api/messages/m-1/visuals/2?theme=dark',
+    '/api/messages/m1/visuals/999', '/api/messages/m1/preview', '/api/versions/v1/preview', '/api/publications/p1/preview']) {
+    assert.equal(subFrameNavigationVerdict(`${origin}${path}`, origin), 'allow', path);
+  }
+  for (const url of ['https://example.com/', 'https://example.com/api/messages/m1/visuals/0', 'http://localhost:4318/api/messages/m1/preview',
+    'http://127.0.0.1:4317/api/messages/m1/visuals/0', 'https://127.0.0.1:4318/api/messages/m1/visuals/0',
+    'http://user:secret@127.0.0.1:4318/api/messages/m1/visuals/0', 'javascript:alert(1)', 'data:text/html,<script>1</script>',
+    'blob:http://127.0.0.1:4318/0b8f', 'blob:http://127.0.0.1:4318/api/messages/m1/preview', 'file:///etc/passwd', 'about:blank', 'about:srcdoc', 'ezrabot:retry', 'not a url']) {
+    assert.equal(subFrameNavigationVerdict(url, origin), 'deny', url);
+  }
+  for (const path of ['/', '/api/view', '/api/commands', '/api/messages/m1/download', '/api/messages/m1/visuals/abc',
+    '/api/messages/m1/visuals/1000', '/api/messages/m1/visuals/', '/api/messages/m1/visuals/0/', '/api/threads/t1/preview',
+    '/api/messages/m1/visuals/../../api/view', '/api/messages/../view', '/api/messages/%2e%2e/view/visuals/0',
+    '/api/messages/m1%2f..%2fview/visuals/0', '/api/messages/m%252f1/visuals/0', '/api/messages/m.1/preview',
+    `/api/messages/${'a'.repeat(81)}/visuals/0`]) {
+    assert.equal(subFrameNavigationVerdict(`${origin}${path}`, origin), 'deny', path);
+  }
+  assert.equal(subFrameNavigationVerdict(`${origin}/api/messages/m1/visuals/0`, null), 'deny', 'nothing is allowed while no server runs');
+});
+
+test('a redirect follows the rule of its frame: a sub-frame never lands outside the isolated routes', () => {
+  assert.deepEqual(frameNavigationVerdict(`${origin}/api/view`, true, origin), { kind: 'allow' });
+  assert.deepEqual(frameNavigationVerdict('ezrabot:retry', true, origin), { kind: 'action', action: 'retry' });
+  assert.deepEqual(frameNavigationVerdict(`${origin}/api/messages/m1/visuals/0?theme=dark`, false, origin), { kind: 'allow' });
+  for (const url of [`${origin}/api/view`, `${origin}/`, 'https://example.com/', 'ezrabot:retry']) {
+    assert.deepEqual(frameNavigationVerdict(url, false, origin), { kind: 'deny' }, url);
   }
 });

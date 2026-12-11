@@ -221,6 +221,11 @@ export const PROFILE_LIMITS = { nameChars: 60, photoBytes: 512 * 1024, photoMaxD
 export const ProfilePhotoSchema = z.strictObject({ sha256: z.string().regex(/^[0-9a-f]{64}$/), mediaType: z.enum(IMAGE_MEDIA_TYPES) });
 export const ProfileViewSchema = z.strictObject({ name: z.string().nullable(), photo: ProfilePhotoSchema.nullable() });
 export type ProfileView = z.infer<typeof ProfileViewSchema>;
+
+/** Settings of the person that change how replies are written. `autoVisuals`: chat replies may draw inline visuals. */
+export const PreferencesViewSchema = z.strictObject({ autoVisuals: z.boolean() });
+export type PreferencesView = z.infer<typeof PreferencesViewSchema>;
+export const DEFAULT_PREFERENCES: PreferencesView = { autoVisuals: true };
 /** Line breaks and control characters, refused in a profile name. */
 export const PROFILE_NAME_FORBIDDEN = /[\x00-\x1f\x7f-\x9f\u2028\u2029]/;
 /** One line of at most 60 characters, without control characters. Blank means no name. */
@@ -391,6 +396,7 @@ export const CommandSchema = z.discriminatedUnion('type', [
   /** PC only. A new photo goes through `POST /api/profile/photo`; this command renames or removes it. */
   z.strictObject({ type: z.literal('profile.update'), requestId, name: profileName.nullable().optional(), removePhoto: z.boolean().optional() })
     .refine(command => command.name !== undefined || command.removePhoto === true, 'Rien à changer dans le profil.'),
+  z.strictObject({ type: z.literal('preferences.update'), requestId, autoVisuals: z.boolean() }),
 ]);
 
 export type Command = z.infer<typeof CommandSchema>;
@@ -448,6 +454,7 @@ export const CommandResultSchema = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('checkin'), revision: z.number(), state: z.enum(CHECKIN_STATES), held: z.boolean() }),
   z.strictObject({ kind: z.literal('subscription'), subscriptionId: z.string(), revision: z.number(), state: z.enum(SUBSCRIPTION_STATES) }),
   z.strictObject({ kind: z.literal('profile'), profile: ProfileViewSchema }),
+  z.strictObject({ kind: z.literal('preferences'), preferences: PreferencesViewSchema }),
 ]);
 export type CommandResult = z.infer<typeof CommandResultSchema>;
 
@@ -527,8 +534,11 @@ export const HistoryCoverageSchema = z.strictObject({
 export const ContextPlanSchema = z.union([
   LegacyContextPlanSchema,
   LegacyContextPlanSchema.extend({ policyVersion: z.literal(12), history: HistoryCoverageSchema, checkinFacts: count.optional() }),
-  /** `profileChars`: the line naming the person, absent when the turn had none. A check-in never has one. */
-  LegacyContextPlanSchema.extend({ policyVersion: z.literal(13), history: HistoryCoverageSchema, checkinFacts: count.optional(), profileChars: count.optional() }),
+  /**
+   * `profileChars`: the line naming the person, absent when the turn had none. A check-in never has one. Policy 14 has the
+   * same fields; its instructions also describe inline visuals.
+   */
+  LegacyContextPlanSchema.extend({ policyVersion: z.union([z.literal(13), z.literal(14)]), history: HistoryCoverageSchema, checkinFacts: count.optional(), profileChars: count.optional() }),
 ]);
 export type ContextPlan = z.infer<typeof ContextPlanSchema>;
 
@@ -711,6 +721,8 @@ export type MessageView = {
   handoff: Handoff | null;
   /** Set on a request the person did not type. It names what asked, never who approved. */
   trigger: { kind: 'routine'; routineId: string; date: string } | { kind: 'event'; subscriptionId: string } | { kind: 'voice' | 'checkin' } | null;
+  /** True when this reply's `mermaid` and `visual` blocks may be rendered: a chat reply of EzraBot, never an event, a receipt or a channel. */
+  visualsAllowed: boolean;
 };
 
 /** A routine, an event or a check-in asked, not the person of the profile. A dictated request is the person's. */
@@ -1022,6 +1034,7 @@ export type StoreView = {
   events: EventsView;
   checkin: CheckinView;
   profile: ProfileView;
+  preferences: PreferencesView;
 };
 
 export type CatalogModel = {

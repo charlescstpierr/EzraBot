@@ -1,5 +1,6 @@
 import type { Exchange } from './context.js';
 import type { ContextPlan } from './protocol.js';
+import { condenseInlineVisualsForHistory } from './inline-visuals.js';
 
 type Coverage = Extract<ContextPlan, { policyVersion: 12 }>['history'];
 type Component = { by: string; text: string };
@@ -47,7 +48,9 @@ export function composeHistory(input: { exchanges: readonly Exchange[]; budgetCh
   const { exchanges, budgetChars, olderChars, deliverableIndex } = input;
   const entries: Entry[] = exchanges.map((exchange, index) => ({
     index, kind: index >= exchanges.length - 2 ? 'recent' : 'older', quota: Infinity,
-    components: [{ by: exchange.request.trigger ? { routine: 'Routine', event: 'Événement', voice: 'Voix', checkin: 'Bilan' }[exchange.request.trigger] : 'Personne', text: exchange.request.text }, ...exchange.replies],
+    // A visual block is read again as one line naming it: its code would fill the history and teaches nothing later.
+    components: [{ by: exchange.request.trigger ? { routine: 'Routine', event: 'Événement', voice: 'Voix', checkin: 'Bilan' }[exchange.request.trigger] : 'Personne', text: exchange.request.text },
+      ...exchange.replies.map(reply => ({ by: reply.by, text: condenseInlineVisualsForHistory(reply.text) }))],
     attachments: exchange.request.attachments.map(file => `(fichier joint : ${file.name}, ${file.chars} caractères, non renvoyé)`),
     suffix: [
       ...(exchange.deliverable ? [index === deliverableIndex
