@@ -30,20 +30,20 @@ async function longThread(page: Page, view: AppView) {
 const rows = (page: Page) => page.locator(".ez-chat-scroll [data-message-id]");
 const scrollBox = (page: Page) => page.locator(".ez-chat-scroll");
 
-test("un long fil ne monte que ses 50 derniers messages et s’ouvre en bas", async ({
+test("un long fil ne monte que ses 24 derniers messages et s’ouvre en bas", async ({
   page,
   request,
 }) => {
   await longThread(page, await (await request.get("/api/view")).json());
-  await expect(rows(page)).toHaveCount(50);
-  await expect(rows(page).first()).toHaveAttribute("data-message-id", "win-30");
+  await expect(rows(page)).toHaveCount(24);
+  await expect(rows(page).first()).toHaveAttribute("data-message-id", "win-56");
   await expect(page.locator('[data-message-id="win-79"]')).toBeInViewport();
   await expect(
     page.getByRole("button", { name: "↓ Derniers messages" }),
   ).toHaveCount(0);
   await expect(
     page.getByRole("button", {
-      name: "Afficher les 30 messages précédents (30 masqués)",
+      name: "Afficher les 50 messages précédents (56 masqués)",
     }),
   ).toBeVisible();
 });
@@ -53,9 +53,9 @@ test("afficher les messages précédents garde la place de lecture", async ({
   request,
 }) => {
   await longThread(page, await (await request.get("/api/view")).json());
-  await expect(rows(page)).toHaveCount(50);
+  await expect(rows(page)).toHaveCount(24);
   await scrollBox(page).evaluate((el) => (el.scrollTop = 0));
-  const anchor = page.locator('[data-message-id="win-30"]');
+  const anchor = page.locator('[data-message-id="win-56"]');
   const offset = () =>
     anchor.evaluate(
       (el) =>
@@ -65,15 +65,22 @@ test("afficher les messages précédents garde la place de lecture", async ({
   await expect.poll(offset).toBeGreaterThan(0);
   const before = await offset();
   await page
-    .getByRole("button", { name: /^Afficher les 30 messages précédents/ })
+    .getByRole("button", { name: /^Afficher les 50 messages précédents/ })
+    .click();
+  await expect(rows(page)).toHaveCount(74);
+  await expect(rows(page).first()).toHaveAttribute("data-message-id", "win-6");
+  expect(Math.abs((await offset()) - before)).toBeLessThan(2);
+  await expect(anchor).toBeInViewport();
+  await page
+    .getByRole("button", {
+      name: "Afficher les 6 messages précédents (6 masqués)",
+    })
     .click();
   await expect(rows(page)).toHaveCount(TOTAL);
   await expect(rows(page).first()).toHaveAttribute("data-message-id", "win-0");
   await expect(
     page.getByRole("button", { name: /^Afficher les? .*précédents?/ }),
   ).toHaveCount(0);
-  expect(Math.abs((await offset()) - before)).toBeLessThan(2);
-  await expect(anchor).toBeInViewport();
 });
 
 test("la recherche atteint un ancien message masqué et le cible", async ({
@@ -81,7 +88,7 @@ test("la recherche atteint un ancien message masqué et le cible", async ({
   request,
 }) => {
   await longThread(page, await (await request.get("/api/view")).json());
-  await expect(rows(page)).toHaveCount(50);
+  await expect(rows(page)).toHaveCount(24);
   await expect(page.locator('[data-message-id="win-20"]')).toHaveCount(0);
   await page
     .getByRole("textbox", { name: "Rechercher", exact: true })

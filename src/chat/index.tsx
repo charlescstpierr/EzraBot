@@ -12,6 +12,7 @@ import { Square, Volume2 } from "lucide-react";
 import {
   LIMITS,
   isAutomaticTrigger,
+  type BotView,
   type MessageView,
 } from "../../server/src/protocol";
 import type { DraftBook } from "../../server/web/drafts";
@@ -76,8 +77,11 @@ const TIME = new Intl.DateTimeFormat("fr-CA", {
   hour: "2-digit",
   minute: "2-digit",
 });
-/** A thread mounts only its latest messages. Older ones load by steps, on request or to reach a focused message. */
-const INITIAL_WINDOW = 50;
+/**
+ * A thread mounts only its latest messages: enough to fill a tall window, few enough that opening a thread lays out
+ * little. Older ones load by steps, on request or to reach a focused message.
+ */
+const INITIAL_WINDOW = 24;
 const WINDOW_STEP = 50;
 /** How many latest messages to mount so the focused one shows, with a few before it for context. */
 function windowFor(
@@ -110,6 +114,7 @@ export function ChatPage(props: Props) {
 /** One saved message of the thread. It renders again only when its own inputs change, not for each piece of a reply being written. */
 const MessageRow = memo(function MessageRow({
   m,
+  author,
   port,
   slots,
   theme,
@@ -120,6 +125,8 @@ const MessageRow = memo(function MessageRow({
   speak,
 }: {
   m: MessageView;
+  /** The Bot that wrote `m`, if it still exists. */
+  author: BotView | undefined;
   port: Port;
   slots: Props["slots"];
   theme: ThemeMode;
@@ -129,7 +136,6 @@ const MessageRow = memo(function MessageRow({
   listening: boolean;
   speak(id: string, text: string): void;
 }) {
-  const author = port.view.bots.find((b) => b.id === m.botId);
   // A routine, an event or a check-in asked, not the person: their request keeps its system label.
   const automatic =
     m.role === "user" && m.trigger && isAutomaticTrigger(m.trigger)
@@ -435,12 +441,18 @@ function Thread({
     (id: string, text: string) => latestSpeak.current(id, text),
     [],
   );
+  /** Each Bot by id, once per view: the rows find their author without scanning the list. */
+  const botsById = useMemo(
+    () => new Map(port.view.bots.map((b) => [b.id, b])),
+    [port.view.bots],
+  );
   const rows = useMemo(
     () =>
       visibleMessages.map((m) => (
         <MessageRow
           key={m.id}
           m={m}
+          author={botsById.get(m.botId)}
           port={port}
           slots={slots}
           theme={theme}
@@ -453,6 +465,7 @@ function Thread({
       )),
     [
       visibleMessages,
+      botsById,
       port,
       slots,
       theme,
@@ -558,7 +571,7 @@ function Thread({
         )}
         {rows}
         {replies.map((p, i) => {
-          const author = port.view.bots.find((b) => b.id === p.botId);
+          const author = botsById.get(p.botId);
           return (
             <div key={p.workId} className="ez-chat-row ez-chat-row-assistant">
               {author && (
