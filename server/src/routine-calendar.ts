@@ -56,7 +56,7 @@ function formatter(zone: string): Intl.DateTimeFormat {
 
 type Wall = { year: number; month: number; day: number; hour: number; minute: number; second: number };
 
-/** What the formatter writes: read from its text, three times cheaper than building its parts. */
+/** The formatter's text, read without building its parts. */
 const WALL_TEXT = /^(\d{2})\/(\d{2})\/(\d+), (\d{2}):(\d{2}):(\d{2})$/;
 
 function wall(at: number, zone: Zone): Wall {
@@ -130,25 +130,25 @@ const wallInstant = (date: LocalDate, time: ClockTime) => civil(date) + Number(t
 /** The offset of an instant `instantsOf` found: its wall clock is known to read `date` at `time`. */
 const foundOffset = (date: LocalDate, time: ClockTime, at: number) => (wallInstant(date, time) - at) / 60_000;
 
+const instants = new Map<string, readonly number[]>();
+const INSTANTS_LIMIT = 20_000;
+
 /**
  * Every instant whose wall clock in `zone` reads `date` at `time`, earliest first: none in a gap, two in a fold.
  * Offsets stay within ±15 hours and a zone changes its offset at most once in 30 hours, so the offsets at both ends
  * of ±15 hours are every offset an answer can have.
  */
-const resolved = new Map<string, readonly number[]>();
-const RESOLVED_LIMIT = 20_000;
-
 export function instantsOf(date: LocalDate, time: ClockTime, zone: Zone): readonly number[] {
   const key = `${zone} ${date} ${time}`;
-  const known = resolved.get(key);
+  const known = instants.get(key);
   if (known) return known;
-  if (resolved.size >= RESOLVED_LIMIT) resolved.clear();
-  const found = Object.freeze(resolve(date, time, zone));
-  resolved.set(key, found);
+  if (instants.size >= INSTANTS_LIMIT) instants.clear();
+  const found = Object.freeze(findInstants(date, time, zone));
+  instants.set(key, found);
   return found;
 }
 
-function resolve(date: LocalDate, time: ClockTime, zone: Zone): number[] {
+function findInstants(date: LocalDate, time: ClockTime, zone: Zone): number[] {
   const guess = wallInstant(date, time);
   const offsets = new Set([offsetAt(guess - 15 * HOUR, zone), offsetAt(guess + 15 * HOUR, zone)]);
   const reads = (at: number) => {
