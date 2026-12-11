@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto';
+import type { DesktopIpcRequest } from './desktop-bridge.js';
 import { PROVIDER_KEY_PATTERN, type ProviderKeySource } from './tools-protocol.js';
 
 /** The named secrets of the desktop vault. A request without a slot names the Composio key. */
-export const VAULT_SLOTS = ['composio', 'openai', 'anthropic', 'gemini', 'local', 'honcho'] as const;
+export const VAULT_SLOTS = ['composio', 'openai', 'anthropic', 'gemini', 'local', 'honcho', 'telegram', 'slack-app', 'slack-bot', 'brave', 'tavily'] as const;
 export type VaultSlot = (typeof VAULT_SLOTS)[number];
 
 const invalidKey = (slot: VaultSlot) => new RangeError(slot === 'composio' ? 'Clé Composio invalide.' : 'Clé API invalide.');
@@ -34,8 +35,9 @@ export type VaultIpcReply =
   | { type: 'vault:loaded'; id: string; persistent: boolean; key: string | null }
   | { type: 'vault:ack'; id: string; ok: boolean; source?: 'vault' | 'session' };
 
+/** The private parent-child Node IPC channel. Vault and desktop messages share it, each matched to its reply by `id`. */
 export type IpcChannel = {
-  send(message: VaultIpcRequest): boolean;
+  send(message: VaultIpcRequest | DesktopIpcRequest): boolean;
   on(event: 'message', listener: (message: unknown) => void): void;
   off(event: 'message', listener: (message: unknown) => void): void;
 };
@@ -55,36 +57,47 @@ export function createSessionKeyStore(): ProviderKeyStore {
   };
 }
 
-function isVaultReply(value: unknown, id: string): value is VaultIpcReply {
+function isVaultReply(value: unknown): value is VaultIpcReply {
   if (!value || typeof value !== 'object') return false;
   const record = value as Record<string, unknown>;
-  return record.id === id && (record.type === 'vault:loaded' || record.type === 'vault:ack');
+  return typeof record.id === 'string' && (record.type === 'vault:loaded' || record.type === 'vault:ack');
+}
+
+/**
+ * Sends one request over the shared channel and resolves with the first reply of the same `id` that `isReply` accepts.
+ * Rejects with `<prefix>:timeout` or `<prefix>:closed`.
+ */
+export function requestOverIpc<Reply extends { id: string }>(
+  channel: IpcChannel,
+  message: VaultIpcRequest | DesktopIpcRequest,
+  isReply: (value: unknown) => value is Reply,
+  timeoutMs: number,
+  prefix: string,
+): Promise<Reply> {
+  return new Promise((resolve, reject) => {
+    const onMessage = (raw: unknown) => {
+      if (!isReply(raw) || raw.id !== message.id) return;
+      clearTimeout(timer);
+      channel.off('message', onMessage);
+      resolve(raw);
+    };
+    const timer = setTimeout(() => {
+      channel.off('message', onMessage);
+      reject(new Error(`${prefix}:timeout`));
+    }, timeoutMs);
+    channel.on('message', onMessage);
+    if (!channel.send(message)) {
+      clearTimeout(timer);
+      channel.off('message', onMessage);
+      reject(new Error(`${prefix}:closed`));
+    }
+  });
 }
 
 /** Talks to the Electron parent process over the private Node IPC channel (never inherited by Codex/Claude). */
 export function createIpcKeyStore(channel: IpcChannel, timeoutMs = 5000): ProviderKeyStore {
   let persistent = false;
-
-  function request(message: VaultIpcRequest): Promise<VaultIpcReply> {
-    return new Promise((resolve, reject) => {
-      const onMessage = (raw: unknown) => {
-        if (!isVaultReply(raw, message.id)) return;
-        clearTimeout(timer);
-        channel.off('message', onMessage);
-        resolve(raw);
-      };
-      const timer = setTimeout(() => {
-        channel.off('message', onMessage);
-        reject(new Error('vault:timeout'));
-      }, timeoutMs);
-      channel.on('message', onMessage);
-      if (!channel.send(message)) {
-        clearTimeout(timer);
-        channel.off('message', onMessage);
-        reject(new Error('vault:closed'));
-      }
-    });
-  }
+  const request = (message: VaultIpcRequest) => requestOverIpc(channel, message, isVaultReply, timeoutMs, 'vault');
 
   /** The Composio key travels without a slot, so an older desktop parent still understands it. */
   const named = (slot: VaultSlot) => (slot === 'composio' ? {} : { slot });

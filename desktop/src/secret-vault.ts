@@ -29,7 +29,7 @@ export type SafeStoragePort = {
 };
 
 /** The named secrets the vault may hold, one `<slot>.key.enc` file each. Any other name is refused: a slot never becomes a path chosen by the server. */
-export const VAULT_SLOTS = ['composio', 'openai', 'anthropic', 'gemini', 'local', 'honcho'] as const;
+export const VAULT_SLOTS = ['composio', 'openai', 'anthropic', 'gemini', 'local', 'honcho', 'telegram', 'slack-app', 'slack-bot', 'brave', 'tavily'] as const;
 export type VaultSlot = (typeof VAULT_SLOTS)[number];
 export const DEFAULT_SLOT: VaultSlot = 'composio';
 
