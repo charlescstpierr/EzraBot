@@ -2,6 +2,7 @@ import {
   memo,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -128,6 +129,21 @@ const picked = (files: ArrayLike<File>): Picked[] =>
 const tooMany = `Maximum ${LIMITS.attachments} fichiers par message, fichiers texte compris. Retirez-en avant d’en ajouter.`;
 /** The thread of each work this page sent, known from the send receipt before the view lists the work. */
 const sentWorks = new Map<string, string>();
+/** A thread mounts only its latest messages. Older ones load by steps, on request or to reach a focused message. */
+const INITIAL_WINDOW = 50;
+const WINDOW_STEP = 50;
+/** How many latest messages to mount so the focused one shows, with a few before it for context. */
+function windowFor(
+  messages: readonly { id: string }[],
+  focusMessageId: string | undefined,
+  count: number,
+): number {
+  const index = focusMessageId
+    ? messages.findIndex((m) => m.id === focusMessageId)
+    : -1;
+  if (index < 0 || messages.length - index <= count) return count;
+  return messages.length - Math.max(0, index - 5);
+}
 /** The composer sizes itself in CSS (`field-sizing: content`) where the browser can. Elsewhere script measures it. */
 const NATIVE_FIELD_SIZING =
   typeof CSS !== "undefined" &&
@@ -145,6 +161,14 @@ const composers = new Map<
     fail: (message: string) => void;
   }
 >();
+function earlierLabel(hidden: number): string {
+  const next = Math.min(WINDOW_STEP, hidden);
+  const load =
+    next === 1
+      ? "Afficher le message précédent"
+      : `Afficher les ${next} messages précédents`;
+  return `${load} (${hidden} masqué${hidden > 1 ? "s" : ""})`;
+}
 export function ChatPage(props: Props) {
   return (
     <Conversation
@@ -463,6 +487,19 @@ function Thread({
       ),
     [port.view.messages, botId, threadId],
   );
+  const [visibleCount, setVisibleCount] = useState(() =>
+    windowFor(messages, focusMessageId, INITIAL_WINDOW),
+  );
+  // A focus on a hidden message widens the window in this render, before the focus effect looks for its row.
+  const focusWindow = windowFor(messages, focusMessageId, visibleCount);
+  if (focusWindow !== visibleCount) setVisibleCount(focusWindow);
+  const hiddenCount = Math.max(0, messages.length - focusWindow);
+  const visibleMessages = useMemo(
+    () => (hiddenCount > 0 ? messages.slice(hiddenCount) : messages),
+    [messages, hiddenCount],
+  );
+  /** The scroll box before « Afficher les messages précédents », so the rows added above leave the reading place still. */
+  const beforeEarlier = useRef<{ height: number; top: number } | null>(null);
   const running = useMemo(() => {
     const asked = new Set(messages.map((m) => m.id));
     return port.view.works.filter(
@@ -630,7 +667,7 @@ function Thread({
   );
   const rows = useMemo(
     () =>
-      messages.map((m) => (
+      visibleMessages.map((m) => (
         <MessageRow
           key={m.id}
           m={m}
@@ -645,7 +682,7 @@ function Thread({
         />
       )),
     [
-      messages,
+      visibleMessages,
       port,
       slots,
       theme,
@@ -706,6 +743,13 @@ function Thread({
         ? scroll.current.scrollHeight
         : 0;
   }, [messages.length, port.view.rev, writtenChars, threadId]);
+  useLayoutEffect(() => {
+    const node = scroll.current;
+    const before = beforeEarlier.current;
+    if (!node || !before) return;
+    beforeEarlier.current = null;
+    node.scrollTop = before.top + node.scrollHeight - before.height;
+  }, [visibleCount]);
   useEffect(() => {
     if (!focusMessageId) return;
     const node = scroll.current?.querySelector(
@@ -1102,6 +1146,23 @@ function Thread({
           setAtBottom(follow.current);
         }}
       >
+        {hiddenCount > 0 && (
+          <button
+            type="button"
+            className="ez-chat-latest"
+            onClick={() => {
+              const node = scroll.current;
+              if (node)
+                beforeEarlier.current = {
+                  height: node.scrollHeight,
+                  top: node.scrollTop,
+                };
+              setVisibleCount(focusWindow + WINDOW_STEP);
+            }}
+          >
+            {earlierLabel(hiddenCount)}
+          </button>
+        )}
         {rows}
         {replies.map((p, i) => {
           const author = port.view.bots.find((b) => b.id === p.botId);
