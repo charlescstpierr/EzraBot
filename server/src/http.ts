@@ -71,6 +71,9 @@ const STATIC_FILES: Record<string, { file: string; type: string }> = {
   '/device-admin.js': { file: 'dist/web/device-admin.js', type: 'text/javascript; charset=utf-8' },
 };
 
+/** A page of the React app loaded at its first visit. The name holds no slash, so it never leaves `dist/web/chunks`. */
+const CHUNK_PATH = /^\/chunks\/([A-Za-z0-9._-]+\.js)$/;
+
 const SECURITY_HEADERS = {
   'content-security-policy': "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; frame-src 'self'",
   'x-content-type-options': 'nosniff',
@@ -224,6 +227,14 @@ export function createHttpServer(options: HttpOptions): Server {
   const origins = new Set([`http://127.0.0.1:${port}`, `http://localhost:${port}`]);
   const indexHtml = readFileSync(join(root, 'web/react.html'), 'utf8').replace('__MINO_CSRF__', csrfToken);
   const readStatic = createFileCache();
+  function readChunk(file: string): Buffer {
+    try {
+      return readStatic(file).bytes;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') throw new HttpRefusal(404, 'Introuvable.');
+      throw error;
+    }
+  }
   let nextView: Promise<Buffer> | null = null;
   /**
    * The last PC view encoded: `head` holds every field that only a new revision changes, and ends with a comma. `tail`
@@ -576,6 +587,8 @@ export function createHttpServer(options: HttpOptions): Server {
     if (path === '/') return send(res, 200, 'text/html; charset=utf-8', indexHtml);
     const asset = STATIC_FILES[path];
     if (asset) return send(res, 200, asset.type, readStatic(join(root, asset.file)).bytes);
+    const chunk = CHUNK_PATH.exec(path)?.[1];
+    if (chunk) return send(res, 200, 'text/javascript; charset=utf-8', readChunk(join(root, 'dist/web/chunks', chunk)));
     if (path === STREAM_PATH && options.live) {
       if (options.live.full) throw new HttpRefusal(503, 'Trop de flux en direct sont ouverts. La page se met à jour sans eux.');
       res.writeHead(200, { ...SECURITY_HEADERS, 'content-type': 'text/event-stream; charset=utf-8' });

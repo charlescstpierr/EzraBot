@@ -4,7 +4,8 @@ import { createRunner, getAppView } from "../../src/api";
 import type { PcView } from "../../server/src/tools-protocol";
 import type { Port, Route } from "../../src/port";
 import { openDrafts } from "../../server/web/drafts";
-import { DocumentPanel, TaskCard } from "../../src/documents";
+import { TaskCard } from "../../src/documents/card";
+import { DocumentPanel } from "../../src/documents/panel";
 
 const routeOf = (): Route => {
   const query = new URLSearchParams(location.search);

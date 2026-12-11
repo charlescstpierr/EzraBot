@@ -18,11 +18,7 @@ import {
 import { Markdown } from "../Markdown";
 import { CopyButton, downloadFile } from "../documents/preview";
 import type { ThemeMode } from "../theme";
-import {
-  buildStaticVisualExportHtml,
-  visualExportFilename,
-  type VisualSnapshot,
-} from "./visual-export";
+import type { VisualSnapshot } from "./visual-export";
 
 /** A card's height before its frame reports one, shared by the streaming skeleton and the saved card. */
 const INITIAL_HEIGHT_BY_KIND: Record<InlineVisualKind, number> = {
@@ -644,7 +640,11 @@ function VisualCard({
           <IconAction
             label="Télécharger HTML"
             icon={<Download size={15} aria-hidden="true" />}
-            onClick={() =>
+            onClick={async () => {
+              const snapshot = currentSnapshot();
+              // The export kit loads at the first download: it stays out of the chat bundle.
+              const { buildStaticVisualExportHtml, visualExportFilename } =
+                await import("./visual-export");
               downloadFile(
                 visualExportFilename(block.title, block.index),
                 buildStaticVisualExportHtml({
@@ -652,11 +652,11 @@ function VisualCard({
                   title: block.title,
                   code: block.code,
                   theme,
-                  snapshot: currentSnapshot(),
+                  snapshot,
                 }),
                 "text/html;charset=utf-8",
-              )
-            }
+              );
+            }}
           />
           <CodeToggle open={code} toggle={() => setCode(!code)} />
         </Caption>

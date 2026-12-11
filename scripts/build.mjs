@@ -1,6 +1,7 @@
 import { build } from "esbuild";
-import { copyFile, mkdir } from "node:fs/promises";
-import { fileURLToPath } from "node:url";
+import { copyFile, mkdir, readdir, rm } from "node:fs/promises";
+import { isAbsolute, join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const absWorkingDir = fileURLToPath(new URL("..", import.meta.url));
 const fromRoot = (path) => fileURLToPath(new URL(`../${path}`, import.meta.url));
@@ -22,6 +23,38 @@ const noZodLocales = {
     build.onLoad({ filter: /.*/, namespace: "no-zod-locales" }, () => ({ contents: "export {};", loader: "js" }));
   },
 };
+/**
+ * The app never converts a schema to or from JSON Schema, nor compiles one (`toJSONSchema`, `fromJSONSchema`, `compile`).
+ * Each of these Zod modules becomes stubs with its export names, read from the real module, that throw when called.
+ * Schemas reach them only from methods called later (`toJSONSchema()`, `~standard.jsonSchema`), so building and
+ * parsing a schema never does. `aggregateChecks` serves the `minLength`-style getters of schemas: it keeps its code.
+ */
+const UNUSED_ZOD = /[\\/]zod[\\/]v4[\\/](core[\\/](compile|to-json-schema|json-schema-processors)|classic[\\/]from-json-schema)\.js$/;
+const KEPT_ZOD = new Set(["aggregateChecks"]);
+const noZodJsonSchema = {
+  name: "no-zod-json-schema",
+  setup(build) {
+    build.onResolve({ filter: /(compile|to-json-schema|json-schema-processors|from-json-schema)\.js$/ }, async (args) => {
+      // The lookup below, and the stub's import of the real module by its absolute path.
+      if (args.pluginData === "real") return isAbsolute(args.path) ? { path: args.path } : undefined;
+      const { path } = await build.resolve(args.path, { kind: args.kind, importer: args.importer, resolveDir: args.resolveDir, pluginData: "real" });
+      return UNUSED_ZOD.test(path) ? { path, namespace: "no-zod-json-schema" } : undefined;
+    });
+    build.onLoad({ filter: /.*/, namespace: "no-zod-json-schema" }, async ({ path }) => {
+      const lines = ['function unused() { throw new Error("zod : JSON Schema et compilation absents de l’app web"); }'];
+      for (const name of Object.keys(await import(pathToFileURL(path).href))) {
+        if (KEPT_ZOD.has(name)) lines.push(`export { ${name} } from ${JSON.stringify(path)};`);
+        // A schema calls `createToJSONSchemaMethod(schema)` when the method is read, and only the returned method throws.
+        else if (/^create\w*Method$/.test(name)) lines.push(`export const ${name} = () => unused;`);
+        else lines.push(`export { unused as ${name} };`);
+      }
+      return { contents: lines.join("\n"), loader: "js", pluginData: "real" };
+    });
+  },
+};
+const chunks = fromRoot("server/dist/web/chunks");
+// Chunk names carry a hash: without this, each build would leave the previous ones behind.
+await rm(chunks, { recursive: true, force: true });
 await mkdir(fromRoot("server/dist/web/vendor"), { recursive: true });
 await Promise.all([
   build({
@@ -32,11 +65,14 @@ await Promise.all([
     target: "es2022",
     outdir: "server/dist/web",
     entryNames: "react-app",
+    // The pages outside the chat load on their first visit, from `/chunks/`.
+    splitting: true,
+    chunkNames: "chunks/[name]-[hash]",
     minify: true,
     sourcemap: true,
     // The app and server/ each install markdown-it. One copy, the same version as the server's, is enough.
     alias: { "markdown-it": "./node_modules/markdown-it" },
-    plugins: [noZodLocales],
+    plugins: [noZodLocales, noZodJsonSchema],
   }),
   build({
     absWorkingDir,
@@ -50,3 +86,6 @@ await Promise.all([
   }),
   ...Object.entries(VENDOR).map(([name, source]) => copyFile(fromRoot(source), fromRoot(`server/dist/web/vendor/${name}`))),
 ]);
+// react-app.css holds the stylesheets of every page, lazy ones included. esbuild also writes copies beside some chunks:
+// the page never loads them.
+for (const name of await readdir(chunks)) if (/\.css(\.map)?$/.test(name)) await rm(join(chunks, name));

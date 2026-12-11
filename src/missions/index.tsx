@@ -9,7 +9,6 @@ import type { AgentsOutcome, Port } from "../port";
 import { Mascot } from "../Mascot";
 import { CommandFeedback, useMissionCommand } from "./command";
 import "./missions.css";
-export { MissionPanel } from "./panel";
 
 function MissionForm({
   port,

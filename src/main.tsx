@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 // Global rules first: each view's own stylesheet comes after them in the bundle, so it wins every tie.
 import "./style.css";
@@ -56,26 +56,41 @@ import {
 import { Mascot } from "./Mascot";
 import { Markdown } from "./Markdown";
 import { ChatPage } from "./chat";
-import { ProfileSection, VisualPreferences } from "./profile";
 import { storageWrite } from "./chat/pending";
 import { forgetStaged } from "./chat/staged";
 import { openSendBook } from "./chat/send-book";
 import { SearchBox } from "./search";
-import { TaskCard, DocumentPanel } from "./documents";
+import { TaskCard } from "./documents/card";
 import { sourceChoice } from "./documents/source";
-import { MissionProposal, MissionList, MissionPanel } from "./missions";
-import { ProjectsPage } from "./projects";
-import { CharacterPanel, CharacterCreate } from "./characters";
+import { MissionProposal, MissionList } from "./missions";
 import { ToolCards, ToolConnections } from "./tools";
 import { MemoryTrace } from "./memory";
-import { ResultsPage } from "./results";
-import { NeedsYouPage } from "./needs-you";
 import { buildNeedsYou } from "./needs-you/model";
-import { RoutinesPage } from "./routines";
-import { EventsPage } from "./events";
-import { ENGINE_LABELS, GovernancePage } from "./governance";
+import { ENGINE_LABELS } from "./governance/engines";
+// The pages loaded at first visit bring their stylesheets into react-app.css too, but after every static import.
+// Imported here, they keep their place before the browser's, as when these pages were static.
+import "./governance/style.css";
+import "./characters/style.css";
+import "./results/style.css";
+import "./needs-you/style.css";
+import "./routines/style.css";
+import "./events/style.css";
 import { BrowserSessionCard, BrowserSessionPanel } from "./browser-session";
 import { initTheme, useTheme, type ThemePreference } from "./theme";
+/** Pages outside the chat: each loads from `/chunks/` at its first visit. */
+const ProfileSection = lazy(() => import("./profile").then((m) => ({ default: m.ProfileSection })));
+const VisualPreferences = lazy(() => import("./profile").then((m) => ({ default: m.VisualPreferences })));
+const DocumentPanel = lazy(() => import("./documents/panel").then((m) => ({ default: m.DocumentPanel })));
+const MissionPanel = lazy(() => import("./missions/panel").then((m) => ({ default: m.MissionPanel })));
+const ProjectsPage = lazy(() => import("./projects").then((m) => ({ default: m.ProjectsPage })));
+const CharacterPanel = lazy(() => import("./characters").then((m) => ({ default: m.CharacterPanel })));
+const CharacterCreate = lazy(() => import("./characters").then((m) => ({ default: m.CharacterCreate })));
+const ResultsPage = lazy(() => import("./results").then((m) => ({ default: m.ResultsPage })));
+const NeedsYouPage = lazy(() => import("./needs-you").then((m) => ({ default: m.NeedsYouPage })));
+const RoutinesPage = lazy(() => import("./routines").then((m) => ({ default: m.RoutinesPage })));
+const EventsPage = lazy(() => import("./events").then((m) => ({ default: m.EventsPage })));
+const GovernancePage = lazy(() => import("./governance").then((m) => ({ default: m.GovernancePage })));
+const loading = <div className="empty">Chargement…</div>;
 /** The tabs at the foot of the phone screen. Change this list to change them: every page also stays in the ☰ menu. */
 const PHONE_TABS = [
   { id: "chat", label: "Conversation", Icon: MessageCircle },
@@ -905,134 +920,136 @@ function App() {
           )
         ) : (
           <div className="app-page">
-            {route.page === "document" ? (
-              <DocumentPanel
-                key={`${port.view.spaceId}:${route.workId}`}
-                port={port}
-                workId={route.workId}
-                drafts={drafts}
-                versionId={route.versionId}
-              />
-            ) : route.page === "results" ? (
-              <ResultsPage port={port} unavailable={Boolean(offline)} />
-            ) : route.page === "inbox" ? (
-              <NeedsYouPage port={port} unavailable={Boolean(offline)} />
-            ) : route.page === "routines" ? (
-              <RoutinesPage port={port} routineId={route.routineId} />
-            ) : route.page === "events" ? (
-              <EventsPage port={port} subscriptionId={route.subscriptionId} />
-            ) : route.page === "governance" ? (
-              <GovernancePage
-                key={route.tab ?? "rules"}
-                port={port}
-                tab={route.tab}
-              />
-            ) : route.page === "browser" ? (
-              <BrowserSessionPanel
-                key={route.sessionId}
-                csrfToken={csrfToken()}
-                watch={route.sessionId}
-              />
-            ) : route.page === "projects" ? (
-              <ProjectsPage port={port} />
-            ) : route.page === "missions" ? (
-              route.missionId ? (
-                <MissionPanel port={port} missionId={route.missionId} />
-              ) : (
-                <MissionList port={port} />
-              )
-            ) : route.page === "characters" ? (
-              <>
-                <div className="character-tabs">
-                  {port.view.bots.map((bot) => (
-                    <button
-                      className="outline"
-                      key={bot.id}
-                      onClick={() => go({ page: "characters", botId: bot.id })}
-                    >
-                      <Mascot shape={bot.shape} color={bot.color} size={25} />
-                      {bot.name}
-                      <span
-                        className="badge"
-                        aria-hidden="true"
-                        title="Moteur de réponse"
-                      >
-                        {bot.engine ? ENGINE_LABELS[bot.engine] : "Défaut"}
-                      </span>
-                    </button>
-                  ))}
-                  <button
-                    className="outline"
-                    onClick={() => go({ page: "characters" })}
-                  >
-                    <Plus size={16} />
-                    Nouveau Bot
-                  </button>
-                </div>
-                {route.botId ? (
-                  <CharacterPanel
-                    key={route.botId}
-                    port={port}
-                    botId={route.botId}
-                  />
+            <Suspense fallback={loading}>
+              {route.page === "document" ? (
+                <DocumentPanel
+                  key={`${port.view.spaceId}:${route.workId}`}
+                  port={port}
+                  workId={route.workId}
+                  drafts={drafts}
+                  versionId={route.versionId}
+                />
+              ) : route.page === "results" ? (
+                <ResultsPage port={port} unavailable={Boolean(offline)} />
+              ) : route.page === "inbox" ? (
+                <NeedsYouPage port={port} unavailable={Boolean(offline)} />
+              ) : route.page === "routines" ? (
+                <RoutinesPage port={port} routineId={route.routineId} />
+              ) : route.page === "events" ? (
+                <EventsPage port={port} subscriptionId={route.subscriptionId} />
+              ) : route.page === "governance" ? (
+                <GovernancePage
+                  key={route.tab ?? "rules"}
+                  port={port}
+                  tab={route.tab}
+                />
+              ) : route.page === "browser" ? (
+                <BrowserSessionPanel
+                  key={route.sessionId}
+                  csrfToken={csrfToken()}
+                  watch={route.sessionId}
+                />
+              ) : route.page === "projects" ? (
+                <ProjectsPage port={port} />
+              ) : route.page === "missions" ? (
+                route.missionId ? (
+                  <MissionPanel port={port} missionId={route.missionId} />
                 ) : (
-                  <CharacterCreate
-                    key={port.view.spaceId}
-                    port={port}
-                    showPageError={setError}
-                  />
-                )}
-              </>
-            ) : (
-              <div className="content-page">
-                <div className="eyebrow">VOTRE CARNET LOCAL</div>
-                <h1>Les idées à garder.</h1>
-                {port.view.carnet.map((publication) => (
-                  <article key={publication.id} className="publication">
-                    <span className="card-label">
-                      PUBLIÉ · VERSION {publication.versionN} ·{" "}
-                      {new Date(publication.createdAt).toLocaleDateString(
-                        "fr-CA",
-                      )}
-                    </span>
-                    <h2>{publication.title}</h2>
-                    <Markdown text={publication.body} />
-                    <div className="actions">
-                      <a
-                        className="outline"
-                        href={`/api/publications/${publication.id}/download`}
-                      >
-                        <Download size={16} />
-                        Télécharger
-                      </a>
+                  <MissionList port={port} />
+                )
+              ) : route.page === "characters" ? (
+                <>
+                  <div className="character-tabs">
+                    {port.view.bots.map((bot) => (
                       <button
                         className="outline"
-                        onClick={() =>
-                          go({
-                            page: "document",
-                            workId: publication.workId,
-                            versionId: publication.versionId,
-                          })
-                        }
+                        key={bot.id}
+                        onClick={() => go({ page: "characters", botId: bot.id })}
                       >
-                        Ouvrir la version publiée
-                        <ArrowRight size={16} />
+                        <Mascot shape={bot.shape} color={bot.color} size={25} />
+                        {bot.name}
+                        <span
+                          className="badge"
+                          aria-hidden="true"
+                          title="Moteur de réponse"
+                        >
+                          {bot.engine ? ENGINE_LABELS[bot.engine] : "Défaut"}
+                        </span>
                       </button>
-                    </div>
-                  </article>
-                ))}
-                {!port.view.carnet.length && (
-                  <div className="empty">
-                    <BookOpen size={38} />
-                    <h3>Votre carnet attend ses premières idées.</h3>
-                    <p>
-                      Un document doit être confirmé avant sa publication
-                      locale.
-                    </p>
+                    ))}
+                    <button
+                      className="outline"
+                      onClick={() => go({ page: "characters" })}
+                    >
+                      <Plus size={16} />
+                      Nouveau Bot
+                    </button>
                   </div>
-                )}
-              </div>
-            )}
+                  {route.botId ? (
+                    <CharacterPanel
+                      key={route.botId}
+                      port={port}
+                      botId={route.botId}
+                    />
+                  ) : (
+                    <CharacterCreate
+                      key={port.view.spaceId}
+                      port={port}
+                      showPageError={setError}
+                    />
+                  )}
+                </>
+              ) : (
+                <div className="content-page">
+                  <div className="eyebrow">VOTRE CARNET LOCAL</div>
+                  <h1>Les idées à garder.</h1>
+                  {port.view.carnet.map((publication) => (
+                    <article key={publication.id} className="publication">
+                      <span className="card-label">
+                        PUBLIÉ · VERSION {publication.versionN} ·{" "}
+                        {new Date(publication.createdAt).toLocaleDateString(
+                          "fr-CA",
+                        )}
+                      </span>
+                      <h2>{publication.title}</h2>
+                      <Markdown text={publication.body} />
+                      <div className="actions">
+                        <a
+                          className="outline"
+                          href={`/api/publications/${publication.id}/download`}
+                        >
+                          <Download size={16} />
+                          Télécharger
+                        </a>
+                        <button
+                          className="outline"
+                          onClick={() =>
+                            go({
+                              page: "document",
+                              workId: publication.workId,
+                              versionId: publication.versionId,
+                            })
+                          }
+                        >
+                          Ouvrir la version publiée
+                          <ArrowRight size={16} />
+                        </button>
+                      </div>
+                    </article>
+                  ))}
+                  {!port.view.carnet.length && (
+                    <div className="empty">
+                      <BookOpen size={38} />
+                      <h3>Votre carnet attend ses premières idées.</h3>
+                      <p>
+                        Un document doit être confirmé avant sa publication
+                        locale.
+                      </p>
+                    </div>
+                  )}
+                </div>
+              )}
+            </Suspense>
           </div>
         )}
         <nav className="tab-bar" aria-label="Onglets">
@@ -1119,14 +1136,14 @@ function App() {
                 <Settings size={28} />
                 <h2>Votre espace personnel</h2>
                 {port && (
-                  <ProfileSection
-                    view={port.view}
-                    run={runner.app}
-                    apply={applyApp}
-                  />
-                )}
-                {port && (
-                  <VisualPreferences view={port.view} run={runner.app} />
+                  <Suspense fallback={loading}>
+                    <ProfileSection
+                      view={port.view}
+                      run={runner.app}
+                      apply={applyApp}
+                    />
+                    <VisualPreferences view={port.view} run={runner.app} />
+                  </Suspense>
                 )}
                 <p>
                   React et Three.js avec les données conservées sur votre PC.
