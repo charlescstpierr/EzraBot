@@ -57,6 +57,12 @@ const LocalSchema = z.object({
   lastSeen: z.number().nullable(),
 });
 type Local = z.infer<typeof LocalSchema>;
+/** `draftSeq` orders the snapshot record against the separate drafts record: the higher one holds the latest drafts. */
+const StoredSchema = LocalSchema.extend({ draftSeq: z.number().int().nonnegative().default(0) });
+const DraftsRecordSchema = z.object({
+  seq: z.number().int().nonnegative(),
+  drafts: LocalSchema.shape.drafts,
+});
 const SecretSchema = z.object({
   session: z.union([DeviceSessionSchema, BrowserSessionSchema]),
   claim: PairClaimSchema.nullable(),
@@ -134,6 +140,7 @@ const blank = (): Local => ({
   lastSeen: null,
 });
 export const scope = (s: Session) => `mino:${s.spaceId}:${s.deviceId}`;
+const draftsScope = (s: Session) => `${scope(s)}:drafts`;
 function targetsPurged(command: Command, snapshot: MobileSnapshot): boolean {
   if ("botId" in command && snapshot.purged.botIds.includes(command.botId))
     return true;
@@ -181,6 +188,7 @@ export class Controller {
   private listeners = new Set<() => void>();
   private writer: Promise<unknown> = Promise.resolve();
   private refreshFlight: RefreshFlight | null = null;
+  private draftSeq = 0;
   /** Memory only: the bytes never reach the local cache. */
   private photo: { sha256: string; url: string | null; abort: AbortController } | null = null;
   constructor(
@@ -236,7 +244,15 @@ export class Controller {
     if (this.secret)
       await this.storage.write(
         scope(this.secret.session),
-        JSON.stringify(this.local),
+        JSON.stringify({ ...this.local, draftSeq: ++this.draftSeq }),
+      );
+  }
+  /** Writes only the drafts, so a keystroke does not rewrite the cached snapshot. */
+  private async saveDrafts() {
+    if (this.secret)
+      await this.storage.write(
+        draftsScope(this.secret.session),
+        JSON.stringify({ seq: ++this.draftSeq, drafts: this.local.drafts }),
       );
   }
   private async reset(message: string) {
@@ -246,10 +262,14 @@ export class Controller {
     this.secret = null;
     this.newMessageIds = new Set();
     this.local = blank();
+    this.draftSeq = 0;
     this.connection = { kind: "revoked", message };
     this.emit();
     await this.storage.writeSecret(null);
-    if (old) await this.storage.remove(scope(old.session));
+    if (old) {
+      await this.storage.remove(scope(old.session));
+      await this.storage.remove(draftsScope(old.session));
+    }
   }
   private async fail(error: unknown) {
     if (error instanceof RemoteError && this.secret?.claim && error.status >= 400 && error.status < 500 && error.status !== 429) {
@@ -281,7 +301,9 @@ export class Controller {
         safeBase(this.secret.session.url, this.allowDevWeb);
         const cached = await this.storage.read(scope(this.secret.session));
         if (cached) {
-          this.local = LocalSchema.parse(JSON.parse(cached));
+          const { draftSeq, ...local } = StoredSchema.parse(JSON.parse(cached));
+          this.local = local;
+          this.draftSeq = draftSeq;
           if (
             this.local.snapshot &&
             this.local.snapshot.spaceId !== this.secret.session.spaceId
@@ -291,6 +313,14 @@ export class Controller {
             ...p,
             state: p.state === "refused" ? "refused" : "unknown",
           }));
+        }
+        const typed = await this.storage.read(draftsScope(this.secret.session));
+        if (typed) {
+          const saved = DraftsRecordSchema.parse(JSON.parse(typed));
+          if (saved.seq > this.draftSeq) {
+            this.local.drafts = saved.drafts;
+            this.draftSeq = saved.seq;
+          }
         }
         this.connection = this.secret.claim || 'kind' in this.secret.session
           ? { kind: "pairing", confirmCode: "" }
@@ -361,7 +391,7 @@ export class Controller {
       drafts: { ...this.local.drafts, [botId]: draft },
     };
     this.emit();
-    return this.serial(() => this.save());
+    return this.serial(() => this.saveDrafts());
   }
   select(botId: string) {
     this.local = { ...this.local, selected: botId };

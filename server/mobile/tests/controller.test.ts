@@ -47,6 +47,13 @@ function fixture() {
   });
   return { storage, data, snapshot, getSecret: () => secret };
 }
+async function reload(storage: Storage) {
+  const c = new Controller(storage, async () => {
+    throw Error("offline");
+  });
+  await c.boot();
+  return c.local;
+}
 const command = {
   type: "message.say",
   requestId: "request-1234",
@@ -424,8 +431,7 @@ test("draft is durable while the snapshot long poll is still held", { timeout: 1
   const refreshing = c.refresh();
   await started.promise;
   await c.setDraft("bot", { text: "Conservé immédiatement", mentions: [] });
-  const cached = JSON.parse(f.data.get(`mino:space:${deviceId}`) ?? "null");
-  assert.equal(cached.drafts.bot.text, "Conservé immédiatement");
+  assert.equal((await reload(f.storage)).drafts.bot?.text, "Conservé immédiatement");
   await c.forget();
   await refreshing;
   held.resolve(f.snapshot);
@@ -467,8 +473,9 @@ test("durable enqueue preempts a held poll and delivers once without waiting for
   assert.equal(cached.queue[0].bytes, bodies[0]);
   assert.equal(cached.queue[0].state, "unknown");
   assert.equal(cached.drafts.bot.text, "");
+  assert.equal((await reload(f.storage)).drafts.bot?.text, "");
   await c.setDraft("bot", { text: "La suite", mentions: [] });
-  assert.ok(f.data.get(`mino:space:${deviceId}`)?.includes("La suite"));
+  assert.equal((await reload(f.storage)).drafts.bot?.text, "La suite");
   reply.resolve({
     ok: true,
     replayed: false,
