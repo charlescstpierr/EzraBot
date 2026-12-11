@@ -60,7 +60,11 @@ import {
   type WorkView,
   type ImageMediaType,
   type ProfileView,
+  DEFAULT_PREFERENCES,
+  type PreferencesView,
 } from './protocol.js';
+import { canRenderInlineVisuals, type VisualProvenanceVerdict } from './inline-visuals.js';
+import type { ChannelKind } from './channel-adapter.js';
 import {
   engineFailure,
   checkMentions,
@@ -127,6 +131,10 @@ export type AdmitOutcome =
 export type DownloadFile = { filename: string; content: string; mediaType: 'text/markdown' | 'text/html' };
 export type UploadOutcome = { ok: true; file: FileView } | { ok: false; code: 'invalid_command' | 'limit_reached'; message: string };
 export type ProfilePhotoOutcome = { ok: true; profile: ProfileView } | { ok: false; code: 'invalid_command'; message: string };
+/** The external channel a request arrived through. Set by the server only, never by a command. */
+export type ExternalChannelKind = ChannelKind;
+/** What the inline visuals route needs: the stored reply and whether its provenance lets it render. */
+export type MessageVisualSource = { found: false } | { found: true; verdict: VisualProvenanceVerdict; text: string };
 export type DiscardOutcome = { ok: true; removed: boolean } | { ok: false; code: 'invalid_transition'; message: string };
 
 /** What the HTTP layer knows about both lanes at the instant it dispatches, in the same synchronous tick: calls not returned yet. */
@@ -139,6 +147,8 @@ export type DispatchContext = {
   checkedEngine?: EngineKind | null;
   /** For `subscription.create`: the received transport a new subscription listens on, a pull connector's for example. The first one without it. */
   transport?: string;
+  /** For `message.send`: the external channel the request arrived through. Recorded on its origin; its reply never renders visuals. */
+  channelKind?: ExternalChannelKind;
 };
 
 export type Store = {
@@ -238,6 +248,9 @@ export type Store = {
   setProfilePhoto(input: { mediaType: string; bytes: Buffer }): ProfilePhotoOutcome;
   /** The exact bytes of the profile photo, with the type its bytes proved. */
   profilePhoto(): { mediaType: ImageMediaType; sha256: string; bytes: Buffer } | null;
+  preferences(): PreferencesView;
+  /** A stored message and whether its visual blocks may render, read from the database for each request. */
+  messageVisualSource(messageId: string): MessageVisualSource;
   onChange(listener: () => void): () => void;
   /** Moves the view to a new revision without a data change: a setting kept outside this database changed, such as an AI provider. */
   touch(): void;
@@ -528,6 +541,16 @@ CREATE TABLE profile (
   updated_at TEXT NOT NULL,
   CHECK((photo_media_type IS NULL) = (photo_sha256 IS NULL) AND (photo_sha256 IS NULL) = (photo_bytes IS NULL))
 );
+`;
+
+/** The channel a request arrived through, and the person's settings: one row at most. */
+const INLINE_VISUALS_MIGRATION = `
+ALTER TABLE origins ADD COLUMN channel_kind TEXT CHECK(channel_kind IS NULL OR channel_kind IN ('telegram', 'slack'));
+CREATE TABLE preferences(
+  id INTEGER PRIMARY KEY CHECK(id = 1),
+  auto_visuals INTEGER NOT NULL DEFAULT 1 CHECK(auto_visuals IN (0, 1)),
+  updated_at TEXT NOT NULL
+) STRICT;
 `;
 
 /** Migration backups Mino writes next to the database. Each holds the whole space at that time. */
@@ -847,6 +870,7 @@ CREATE TRIGGER works_admitted BEFORE INSERT ON works
   { sql: CHANNEL_MIGRATION },
   { rebuild: true, sql: LOCAL_ENGINE_MIGRATION },
   { sql: PROFILE_MIGRATION },
+  { sql: INLINE_VISUALS_MIGRATION },
 ];
 const SQLITE_COMPANIONS = ['', '-wal', '-shm', '-journal'] as const;
 export const managedBackupPaths = (path: string): string[] =>
@@ -1444,11 +1468,12 @@ export function openStore(options: StoreOptions): Store {
         const { type: _type, reviewerBotId, ...message } = command;
         if (reviewerBotId && message.mentions?.length) throw new Refusal('invalid_command', 'Choisissez une invitation dans le fil ou une relecture.');
         const background = !message.mentions?.length && (reviewerBotId !== undefined || requestsBackgroundResult(message.text));
-        return sendMessage({ ...message, type: 'message.send', ...(background ? { document: { reviewerBotId: reviewerBotId ?? null } } : {}) });
+        return sendMessage({ ...message, type: 'message.send', ...(background ? { document: { reviewerBotId: reviewerBotId ?? null } } : {}) }, context);
       }
-      case 'message.send': return sendMessage(command);
+      case 'message.send': return sendMessage(command, context);
       case 'bot.delete': return deleteBot(command, context);
       case 'profile.update': return updateProfile(command);
+      case 'preferences.update': return updatePreferences(command);
       case 'task.intent': return taskIntent(command);
       case 'task.continue': return continueTask(command);
       case 'task.edit': return editTask(command);
@@ -1661,13 +1686,14 @@ export function openStore(options: StoreOptions): Store {
     }
   }
 
-  function sendMessage(command: CommandOf<'message.send'>): CommandResult {
+  function sendMessage(command: CommandOf<'message.send'>, context: DispatchContext): CommandResult {
     const { type: _type, requestId, ...content } = command;
-    const { messageId, workId, taskId } = admitWork({ ...content, origin: { kind: 'human', requestId } });
+    const channel = context.channelKind === undefined ? {} : { channelKind: context.channelKind };
+    const { messageId, workId, taskId } = admitWork({ ...content, ...channel, origin: { kind: 'human', requestId } });
     return { kind: 'message', messageId, workId, ...(taskId === null ? {} : { taskId }) };
   }
 
-  type WorkRequest = Omit<CommandOf<'message.send'>, 'type' | 'requestId'> & { origin: Origin };
+  type WorkRequest = Omit<CommandOf<'message.send'>, 'type' | 'requestId'> & { origin: Origin; channelKind?: ExternalChannelKind };
 
   /**
    * The only place that creates a request and its works. One occurrence of an origin creates them once per thread bot:
@@ -1677,7 +1703,8 @@ export function openStore(options: StoreOptions): Store {
     requireBot(request.botId);
     const mentions = checkMentions(request.text, request.mentions ?? []);
     if (!mentions) throw new Refusal('invalid_command', 'Mentions invalides.');
-    const { origin, ...content } = request;
+    // The channel is not part of the content: the same request replayed keeps its fingerprint.
+    const { origin, channelKind, ...content } = request;
     const occurrence = occurrenceOf(origin);
     const print = sign(content);
     const prior = get('SELECT message_id, fingerprint FROM origins WHERE bot_id = ? AND kind = ? AND occurrence = ?', request.botId, origin.kind, occurrence);
@@ -1716,7 +1743,8 @@ export function openStore(options: StoreOptions): Store {
     const at = now();
     run(`INSERT INTO messages(id, bot_id, role, text, attempt_id, created_at, chat_thread_id) VALUES (?, ?, 'user', ?, NULL, ?, ?)`,
       messageId, request.botId, request.text, at, chatThreadId);
-    run('INSERT INTO origins(message_id, bot_id, kind, occurrence, fingerprint, created_at) VALUES (?, ?, ?, ?, ?, ?)', messageId, request.botId, origin.kind, occurrence, print, at);
+    run('INSERT INTO origins(message_id, bot_id, kind, occurrence, fingerprint, created_at, channel_kind) VALUES (?, ?, ?, ?, ?, ?, ?)',
+      messageId, request.botId, origin.kind, occurrence, print, at, channelKind ?? null);
     if (origin.kind === 'human') memory.observe({ id: messageId, threadBotId: request.botId });
     for (const file of request.attachments) {
       run('INSERT INTO attachments(message_id, name, text) VALUES (?, ?, ?)', messageId, file.name, file.text);
@@ -2158,6 +2186,7 @@ export function openStore(options: StoreOptions): Store {
     // Only human or dictated turns receive the profile name; automatic triggers never do, and the photo never reaches a model.
     const automaticTrigger = trigger === 'routine' || trigger === 'event' || trigger === 'checkin';
     const profileName = automaticTrigger ? null : profileView().name;
+    const fromExternalChannel = strOrNull(get('SELECT channel_kind FROM origins WHERE message_id = ?', prepared.requestMessageId) ?? {}, 'channel_kind') !== null;
     const files = prepared.source.request.files?.map(file => seesImages && IMAGE_MEDIA_TYPES.some(type => type === file.mediaType)
       ? { ...file, data: Buffer.from(blob(get('SELECT bytes FROM uploads WHERE id = ?', file.id) ?? {}, 'bytes')).toString('base64') } : file);
     const source: ContextSource = {
@@ -2170,6 +2199,7 @@ export function openStore(options: StoreOptions): Store {
       ...(skills ? { skills } : {}),
       ...(toolsAccepted && serviceTools() && lane === 'chat' && purpose.kind === 'request' && !fromEvent ? { connections: true as const } : {}),
       ...(profileName ? { profileName } : {}),
+      ...(lane === 'chat' ? { autoVisuals: readPreferences().autoVisuals, fromExternalChannel } : {}),
     };
     const composed = composeContext(source);
     const bot = prepared.bot;
@@ -2792,9 +2822,12 @@ export function openStore(options: StoreOptions): Store {
     const messages: MessageView[] = all(
       `SELECT m.*, COALESCE(request.bot_id, m.bot_id) AS thread_bot_id,
          COALESCE(request.chat_thread_id, request.bot_id, m.chat_thread_id, m.bot_id) AS conversation_id, COALESCE(a.work_id, w.id) AS work_id, a.model, a.effort, a.speed, a.thread_id, a.turn_id, a.step,
-         o.kind AS origin_kind, o.occurrence AS origin_occurrence
+         o.kind AS origin_kind, o.occurrence AS origin_occurrence,
+         a.lane AS visual_lane, actor.task_id AS visual_task_id, a.tool_execution_id AS visual_tool_execution_id,
+         actor_origin.kind AS visual_origin_kind, actor_origin.channel_kind AS visual_channel_kind
        FROM messages m LEFT JOIN origins o ON o.message_id = m.id LEFT JOIN attempts a ON a.id = m.attempt_id LEFT JOIN works w ON w.id = (SELECT first.id FROM works first WHERE first.request_message_id=m.id ORDER BY first.rowid LIMIT 1)
        LEFT JOIN works actor ON actor.id=a.work_id LEFT JOIN messages request ON request.id=actor.request_message_id
+       LEFT JOIN origins actor_origin ON actor_origin.message_id=actor.request_message_id
        ORDER BY m.seq`,
     ).map(row => {
       const model = strOrNull(row, 'model');
@@ -2818,6 +2851,7 @@ export function openStore(options: StoreOptions): Store {
         taskStep: oneOfOrNull(row, 'step', TASK_STEPS),
         handoff: parseJsonColumn(row, 'handoff', HandoffSchema),
         trigger: triggerView(row),
+        visualsAllowed: canRenderInlineVisuals(visualProvenance(row)).allowed,
       };
     });
     const versionsByWork = new Map<string, VersionView[]>();
@@ -2907,7 +2941,7 @@ export function openStore(options: StoreOptions): Store {
       workIds: ledger.flatMap(row => z.array(z.string()).parse(JSON.parse(str(row, 'work_ids')))),
     };
     const erasure = erasurePending() ? 'incomplete' as const : 'complete' as const;
-    return { rev, spaceId, activeBotId, bots, retiredBotIds, purged, erasure, messages, works, tasks: taskViews(versionN), carnet, routines: routines.views(), events: events.view(), checkin: checkins.view(), profile: profileView() };
+    return { rev, spaceId, activeBotId, bots, retiredBotIds, purged, erasure, messages, works, tasks: taskViews(versionN), carnet, routines: routines.views(), events: events.view(), checkin: checkins.view(), profile: profileView(), preferences: readPreferences() };
   }
 
   function taskViews(versionN: ReadonlyMap<string, number>): TaskView[] {
@@ -3003,6 +3037,35 @@ export function openStore(options: StoreOptions): Store {
       if (prior.photo) run('INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)', 'erasure_pending', '1');
     }
     return profileView();
+  }
+
+  function readPreferences(): PreferencesView {
+    const row = get('SELECT auto_visuals FROM preferences WHERE id = 1');
+    return row ? { autoVisuals: int(row, 'auto_visuals') === 1 } : { ...DEFAULT_PREFERENCES };
+  }
+
+  function updatePreferences(command: CommandOf<'preferences.update'>): CommandResult {
+    run(`INSERT INTO preferences(id, auto_visuals, updated_at) VALUES (1, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET auto_visuals = excluded.auto_visuals, updated_at = excluded.updated_at`, command.autoVisuals ? 1 : 0, now());
+    return { kind: 'preferences', preferences: readPreferences() };
+  }
+
+  /** A row with the `visual_*` columns of a message, its attempt, the attempt's work and that work's request origin. */
+  const visualProvenance = (row: Row) => ({
+    role: oneOf(row, 'role', ['user', 'assistant'] as const),
+    lane: strOrNull(row, 'visual_lane'),
+    taskId: strOrNull(row, 'visual_task_id'),
+    toolExecutionId: strOrNull(row, 'visual_tool_execution_id'),
+    originKind: strOrNull(row, 'visual_origin_kind'),
+    channelKind: strOrNull(row, 'visual_channel_kind'),
+  });
+
+  function messageVisualSource(messageId: string): MessageVisualSource {
+    const row = get(`SELECT m.role, m.text, a.lane AS visual_lane, w.task_id AS visual_task_id, a.tool_execution_id AS visual_tool_execution_id,
+        o.kind AS visual_origin_kind, o.channel_kind AS visual_channel_kind
+      FROM messages m LEFT JOIN attempts a ON a.id = m.attempt_id LEFT JOIN works w ON w.id = a.work_id
+      LEFT JOIN origins o ON o.message_id = w.request_message_id WHERE m.id = ?`, messageId);
+    return row ? { found: true, verdict: canRenderInlineVisuals(visualProvenance(row)), text: str(row, 'text') } : { found: false };
   }
 
   function updateProfile(command: CommandOf<'profile.update'>): CommandResult {
@@ -3138,6 +3201,8 @@ export function openStore(options: StoreOptions): Store {
     upload,
     discardUpload,
     setProfilePhoto,
+    preferences: readPreferences,
+    messageVisualSource,
     profilePhoto() {
       const row = get('SELECT photo_media_type, photo_sha256, photo_bytes FROM profile WHERE id = 1 AND photo_bytes IS NOT NULL');
       return row ? { mediaType: oneOf(row, 'photo_media_type', IMAGE_MEDIA_TYPES), sha256: str(row, 'photo_sha256'), bytes: Buffer.from(blob(row, 'photo_bytes')) } : null;

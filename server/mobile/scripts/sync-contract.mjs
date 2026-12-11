@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 const mobile = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const repo = process.env.MINO_REPO_ROOT || resolve(mobile, "..");
 await mkdir(resolve(mobile, "src/generated"), { recursive: true });
-const files = ["mobile-protocol.ts", "protocol.ts", "constants.ts", "agent-protocol.ts"];
+const files = ["mobile-protocol.ts", "protocol.ts", "constants.ts", "agent-protocol.ts", "inline-visuals.ts"];
 for (const file of files) {
   const source = await readFile(resolve(repo, "src", file));
   const target = resolve(mobile, "src/generated", file);

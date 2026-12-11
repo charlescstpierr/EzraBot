@@ -184,6 +184,7 @@ export function createDeviceHandler(options: Options) {
       if (!parsed.success) throw new DeviceError(422, 'invalid_command', 'Cette commande est invalide.');
       const command = parsed.data;
       if (command.type === 'profile.update') throw new DeviceError(403, 'command_refused', 'Le profil se modifie sur l’ordinateur.');
+      if (command.type === 'preferences.update') throw new DeviceError(403, 'command_refused', 'Les préférences se modifient sur l’ordinateur.');
       if (command.type === 'storage.purge' || command.type === 'bot.select') throw new DeviceError(403, 'command_refused', 'Cette commande se fait sur l’ordinateur.');
       if (command.type === 'message.send' && command.source) throw new DeviceError(403, 'command_refused', 'Une action depuis une version de document se prépare sur l’ordinateur.');
       if (command.type === 'routine.create' || command.type === 'routine.update' || command.type === 'routine.activate' || command.type === 'routine.delete') {

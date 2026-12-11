@@ -181,6 +181,10 @@ export type ContextSource = {
   checkin?: { facts: number };
   /** The name of the person of the space, never the photo. A check-in never receives it. */
   profileName?: string | null;
+  /** Chat turns only: the person lets replies draw inline visuals. */
+  autoVisuals?: boolean;
+  /** Chat turns only: the request came from Telegram or Slack, which cannot show a visual. */
+  fromExternalChannel?: boolean;
 };
 
 /** The recorded outcome of one approved action. Everything here comes from an external service and is untrusted. */
