@@ -436,9 +436,38 @@ main > header {
   height: 100%;
   display: block;
 }
-.mascot > canvas {
-  position: absolute;
-  inset: 0;
+/* The new Bot preview sways and breathes. The compositor runs it: no script runs per frame. */
+.mascot[data-mascot-state="idle"] > svg {
+  animation:
+    ez-mascot-sway 7.85s ease-in-out infinite,
+    ez-mascot-breathe 3.93s ease-in-out infinite;
+  will-change: rotate, scale;
+}
+.mascot[data-paused] > svg {
+  animation-play-state: paused;
+}
+@keyframes ez-mascot-sway {
+  0%,
+  100% {
+    rotate: 1.4deg;
+  }
+  50% {
+    rotate: -1.4deg;
+  }
+}
+@keyframes ez-mascot-breathe {
+  0%,
+  100% {
+    scale: 1.012;
+  }
+  50% {
+    scale: 0.988;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .mascot > svg {
+    animation: none;
+  }
 }
 .welcome h1 {
   font-size: 37px;

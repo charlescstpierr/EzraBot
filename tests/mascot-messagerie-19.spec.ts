@@ -256,8 +256,8 @@ async function expectFaceDrawsOnlyItsSymbol(page: Page) {
   const [drawn, symbol] = await page
     .locator(`${LIVE_ROW} > .mascot svg`)
     .evaluate(async (svg, href) => {
-      const [url, id] = href.split("#");
-      const raw = await (await fetch(url!)).text();
+      const id = href.split("#")[1];
+      const raw = await (await fetch("/assets/symbols.svg")).text();
       const sheet = new DOMParser().parseFromString(raw, "image/svg+xml");
       return [
         svg.querySelectorAll("*").length,
