@@ -13,6 +13,7 @@ import {
   type RoutineDecisionView,
   type RoutineRepeat,
   type RoutineSkipReason,
+  type RoutineSlotView,
   type RoutineView,
 } from './protocol.js';
 import {
@@ -463,22 +464,26 @@ export function createRoutines(kit: Pick<LedgerKit, 'get' | 'all' | 'run' | 'tra
     return { ...base, outcome, reason: oneOf(row, 'reason', ROUTINE_SKIP_REASONS), blocker: strOrNull(row, 'blocker') };
   }
 
-  const previews = new Map<string, { key: string; slots: Slot[] }>();
+  const previews = new Map<string, { key: string; slots: RoutineSlotView[] }>();
 
   /**
    * The next undecided slots of a routine. Every slot and every local midnight falls on a whole minute, so the
    * preview changes only with the minute of `after`, the revision, the room left and the decided dates.
    */
-  function preview(routineId: string, revision: Revision, after: number, remaining: number, decided: readonly string[]): Slot[] {
+  function preview(routineId: string, revision: Revision, after: number, remaining: number, decided: readonly string[]): RoutineSlotView[] {
     const key = `${revision.n}|${Math.floor(after / MINUTE)}|${remaining}|${decided.join(',')}`;
     const cached = previews.get(routineId);
-    if (cached?.key === key) return cached.slots;
+    if (cached?.key === key) return cached.slots.map(slot => ({ ...slot }));
     const decidedSet = new Set(decided);
     const today = localDateAt(after, revision.zone);
     const ahead = [...decidedSet].filter(date => date >= today).length;
-    const slots = upcoming(revision, after, remaining + ahead).filter(slot => !decidedSet.has(slot.date)).slice(0, remaining);
+    const named = (date: string) => (date.length > 10 ? { key: date, date: date.slice(0, 10) } : { date });
+    const slots = upcoming(revision, after, remaining + ahead).filter(slot => !decidedSet.has(slot.date)).slice(0, remaining)
+      .map((slot): RoutineSlotView => slot.kind === 'due'
+        ? { kind: 'due', ...named(slot.date), at: new Date(slot.at).toISOString(), offsetMinutes: slot.offsetMinutes, repeated: slot.repeated }
+        : { kind: 'missing', ...named(slot.date) });
     previews.set(routineId, { key, slots });
-    return slots;
+    return slots.map(slot => ({ ...slot }));
   }
 
   function views(): RoutineView[] {
@@ -509,7 +514,6 @@ export function createRoutines(kit: Pick<LedgerKit, 'get' | 'all' | 'run' | 'tra
       const anchor = strOrNull(row, 'anchor');
       const remaining = state === 'ended' ? 0 : Math.min(ROUTINE_LIMITS.previewSlots, revision.cap - int(row, 'admitted'));
       const slots = remaining > 0 ? preview(id, revision, Date.parse(anchor === null ? at : later(anchor, at)), remaining, decided.get(id) ?? []) : [];
-      const named = (key: string) => (key.length > 10 ? { key, date: key.slice(0, 10) } : { date: key });
       const last = lasts.get(id);
       return {
         id, botId: str(row, 'bot_id'), revision: revision.n, text: revision.text, time: revision.time, weekdays: [...revision.weekdays], ...(revision.spec ? { repeat: { ...revision.spec } } : {}),
@@ -517,9 +521,7 @@ export function createRoutines(kit: Pick<LedgerKit, 'get' | 'all' | 'run' | 'tra
         endedBecause: oneOfOrNull(row, 'ended_because', ['cap', 'end_date'] as const),
         heldOn: heldOn === null ? null : blockers(id).find(blocker => blocker.key === heldOn)
           ?? { key: heldOn, state: 'uncertain', kind: heldOn.startsWith('action:') ? 'action' : heldOn.startsWith('mission:') ? 'mission' : 'call', workId: null, label: 'Un effet précédent reste incertain.' },
-        upcoming: slots.map(slot => slot.kind === 'due'
-          ? { kind: 'due', ...named(slot.date), at: new Date(slot.at).toISOString(), offsetMinutes: slot.offsetMinutes, repeated: slot.repeated }
-          : { kind: 'missing', ...named(slot.date) }),
+        upcoming: slots,
         last: last ? decisionView(last) : null,
         createdAt: str(row, 'created_at'), updatedAt: str(row, 'updated_at'),
       };
