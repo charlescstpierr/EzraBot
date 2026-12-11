@@ -36,6 +36,17 @@ test('a named zone or UTC is accepted under its formatter identity; fixed offset
   }
 });
 
+test('a zone read again gets the same answer, whichever spelling came first', () => {
+  for (let round = 0; round < 3; round++) {
+    assert.equal(parseZone('America/Toronto'), 'America/Toronto');
+    assert.equal(parseZone('america/toronto'), 'America/Toronto');
+    assert.equal(parseZone('US/Eastern'), 'America/New_York');
+    assert.equal(parseZone('Asia/Kolkata'), parseZone('Asia/Calcutta'));
+    assert.equal(parseZone('utc'), 'UTC');
+    for (const refused of ['Etc/GMT+5', '+05:00', 'Nope/Zone', 'America/Toronto ']) assert.equal(parseZone(refused), null, refused);
+  }
+});
+
 test('dates and times are real calendar values', () => {
   assert.equal(parseLocalDate('2026-02-30'), null);
   assert.equal(parseLocalDate('2026-2-3'), null);

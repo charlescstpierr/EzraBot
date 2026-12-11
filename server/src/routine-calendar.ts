@@ -65,15 +65,23 @@ function wall(at: number, zone: Zone): Wall {
 const pad = (value: number, size = 2) => String(value).padStart(size, '0');
 const dateOf = (year: number, month: number, day: number) => `${pad(year, 4)}-${pad(month)}-${pad(day)}` as LocalDate;
 
+const supportedZones = new Set(Intl.supportedValuesOf('timeZone'));
+/** Only canonical names are kept, so the cache never grows past the zones the formatter knows. */
+const canonicalZones = new Map<string, Zone>();
+
 /** A named zone the formatter knows, or UTC. Fixed offsets, `Etc/GMT±N` included, are refused: they ignore civil time. */
 export function parseZone(raw: string): Zone | null {
+  const known = canonicalZones.get(raw);
+  if (known) return known;
   let resolved: string;
   try {
     resolved = new Intl.DateTimeFormat('en-US', { timeZone: raw }).resolvedOptions().timeZone;
   } catch {
     return null;
   }
-  return resolved === 'UTC' || Intl.supportedValuesOf('timeZone').includes(resolved) ? resolved as Zone : null;
+  if (resolved !== 'UTC' && !supportedZones.has(resolved)) return null;
+  if (resolved === raw) canonicalZones.set(raw, resolved as Zone);
+  return resolved as Zone;
 }
 
 export function parseLocalDate(raw: string): LocalDate | null {
