@@ -135,7 +135,20 @@ const foundOffset = (date: LocalDate, time: ClockTime, at: number) => (wallInsta
  * Offsets stay within ±15 hours and a zone changes its offset at most once in 30 hours, so the offsets at both ends
  * of ±15 hours are every offset an answer can have.
  */
-export function instantsOf(date: LocalDate, time: ClockTime, zone: Zone): number[] {
+const resolved = new Map<string, readonly number[]>();
+const RESOLVED_LIMIT = 20_000;
+
+export function instantsOf(date: LocalDate, time: ClockTime, zone: Zone): readonly number[] {
+  const key = `${zone} ${date} ${time}`;
+  const known = resolved.get(key);
+  if (known) return known;
+  if (resolved.size >= RESOLVED_LIMIT) resolved.clear();
+  const found = Object.freeze(resolve(date, time, zone));
+  resolved.set(key, found);
+  return found;
+}
+
+function resolve(date: LocalDate, time: ClockTime, zone: Zone): number[] {
   const guess = wallInstant(date, time);
   const offsets = new Set([offsetAt(guess - 15 * HOUR, zone), offsetAt(guess + 15 * HOUR, zone)]);
   const reads = (at: number) => {
