@@ -116,6 +116,10 @@ const BLOCKED: Record<
   saturated:
     "Trop d’envois attendent encore leur confirmation. Le message n’est pas parti : réessayez plus tard.",
 };
+const TIME = new Intl.DateTimeFormat("fr-CA", {
+  hour: "2-digit",
+  minute: "2-digit",
+});
 const empty = (): PromptContent => ({ text: "", files: [], mentions: [] });
 const picked = (files: ArrayLike<File>): Picked[] =>
   Array.from(files, (file) => ({ file, name: file.name }));
@@ -892,10 +896,7 @@ function Thread({
                     <span className="ez-chat-voice">{TRIGGERS.voice}</span>
                   )}
                   <time dateTime={m.createdAt}>
-                    {new Date(m.createdAt).toLocaleTimeString("fr-CA", {
-                      hour: "2-digit",
-                      minute: "2-digit",
-                    })}
+                    {TIME.format(new Date(m.createdAt))}
                   </time>
                   {m.role === "assistant" && m.text.trim() && (
                     <button
