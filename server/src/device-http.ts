@@ -13,7 +13,7 @@ import type { Engine } from './engine.js';
 import { choiceEngine } from './engine-pool.js';
 import { CommandSchema, LIMITS, type AppView, type EngineKind } from './protocol.js';
 import { MobileSnapshotSchema } from './mobile-protocol.js';
-import { PHOTO_HEADERS } from './http.js';
+import { PHOTO_HEADERS, storeViewSoon } from './http.js';
 import { MEMORY_COMMAND_TYPES } from './memory-protocol.js';
 import type { Store } from './store.js';
 import type { Worker } from './worker.js';
@@ -94,17 +94,16 @@ export function createDeviceHandler(options: Options) {
     try { return JSON.parse(Buffer.concat(parts).toString('utf8')); } catch { throw new DeviceError(400, 'invalid_json', 'Contenu JSON invalide.'); }
   }
   let nextSnapshot: Promise<string> | null = null;
-  /** The snapshot as JSON, built once for every phone that asks before the build starts: none gets state older than its request. */
+  /** The snapshot as JSON, serialized once per store view for every phone waiting on it. */
   function snapshotJson(): Promise<string> {
-    nextSnapshot ??= new Promise<string>((resolve, reject) => setImmediate(() => {
+    nextSnapshot ??= storeViewSoon(options.store).then(base => {
       nextSnapshot = null;
-      try {
-        const view: AppView = { ...options.store.view(), engine: options.engine.status() };
-        resolve(JSON.stringify(MobileSnapshotSchema.parse({ ...view, schemaVersion: 1 })));
-      } catch (error) {
-        reject(error);
-      }
-    }));
+      const view: AppView = { ...base, engine: options.engine.status() };
+      return JSON.stringify(MobileSnapshotSchema.parse({ ...view, schemaVersion: 1 }));
+    }, (error: unknown) => {
+      nextSnapshot = null;
+      throw error;
+    });
     return nextSnapshot;
   }
   function limitClaim(req: IncomingMessage): void {

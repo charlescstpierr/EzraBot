@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { loadMascots } from '../src/domain.js';
 import type { Engine } from '../src/engine.js';
-import { createHttpServer } from '../src/http.js';
+import { createHttpServer, storeViewSoon } from '../src/http.js';
 import type { EngineStatus } from '../src/protocol.js';
 import { openStore, type Store } from '../src/store.js';
 import type { ActionDesk } from '../src/tool-desk.js';
@@ -146,5 +146,29 @@ test('a view that fails to build answers 500 once and the next request builds it
     assert.equal((await app.view()).engine.state, 'ready');
   } finally {
     await app.stop();
+  }
+});
+
+test('callers on the PC and the phone that ask before a build share one store view, and a later caller gets a new one', async () => {
+  const store = openStore({ path: join(mkdtempSync(join(tmpdir(), 'mino-shared-view-')), 'mino.sqlite'), mascots: loadMascots(join(root, 'assets/mascots.json')) });
+  let builds = 0;
+  const observed = new Proxy(store, {
+    get(target, key) {
+      if (key === 'view') return () => { builds += 1; return target.view(); };
+      const value: unknown = Reflect.get(target, key);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  }) satisfies Store;
+  try {
+    const [pc, phone] = await Promise.all([storeViewSoon(observed), storeViewSoon(observed)]);
+    assert.equal(builds, 1);
+    assert.equal(pc, phone);
+    const botId = pc.bots[0]!.id;
+    assert.equal(store.dispatch({ type: 'thread.create', requestId: 'thread-after-shared-view', botId, title: 'Fil' }).ok, true);
+    const later = await storeViewSoon(observed);
+    assert.equal(builds, 2);
+    assert.equal(later.rev, pc.rev + 1);
+  } finally {
+    store.close();
   }
 });

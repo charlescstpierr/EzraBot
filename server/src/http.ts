@@ -128,6 +128,27 @@ const ThreadCaptureSchema = z.strictObject({
 
 const CLOSE = Buffer.from('}');
 
+const pendingViews = new WeakMap<Store, Promise<ReturnType<Store['view']>>>();
+/**
+ * The store view, built once for every caller of the PC or the phone server that asks before the build starts. Each
+ * caller asked before the build, so none gets state older than its request.
+ */
+export function storeViewSoon(store: Store): Promise<ReturnType<Store['view']>> {
+  let next = pendingViews.get(store);
+  if (!next) {
+    next = new Promise((resolve, reject) => setImmediate(() => {
+      pendingViews.delete(store);
+      try {
+        resolve(store.view());
+      } catch (error) {
+        reject(error);
+      }
+    }));
+    pendingViews.set(store, next);
+  }
+  return next;
+}
+
 class HttpRefusal extends Error {
   constructor(readonly status: number, message: string) {
     super(message);
@@ -203,23 +224,16 @@ export function createHttpServer(options: HttpOptions): Server {
   const indexHtml = readFileSync(join(root, 'web/react.html'), 'utf8').replace('__MINO_CSRF__', csrfToken);
   const readStatic = createFileCache();
   let nextView: Promise<Buffer> | null = null;
-  /**
-   * The PC view as UTF-8 JSON, built and encoded once for every request that asks before the build starts. Paired
-   * devices get their own projection, which has no tools field. Each caller asked before the build, so none gets state
-   * older than its request.
-   */
+  /** The PC view as UTF-8 JSON, encoded once per store view. Paired devices get their own projection, which has no tools field. */
   function viewJson(): Promise<Buffer> {
-    nextView ??= new Promise<Buffer>((resolve, reject) => setImmediate(() => {
+    nextView ??= storeViewSoon(store).then(base => {
       nextView = null;
-      try {
-        const view: PcView = {
-          ...store.view(), engine: engine.status(), tools: options.actions?.view() ?? store.tools.view({ state: 'missing_key' }), memory: store.memory.view(),
-        };
-        resolve(Buffer.from(JSON.stringify(view)));
-      } catch (error) {
-        reject(error);
-      }
-    }));
+      const view: PcView = { ...base, engine: engine.status(), tools: options.actions?.view() ?? store.tools.view({ state: 'missing_key' }), memory: store.memory.view() };
+      return Buffer.from(JSON.stringify(view));
+    }, (error: unknown) => {
+      nextView = null;
+      throw error;
+    });
     return nextView;
   }
 
