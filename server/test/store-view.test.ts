@@ -173,6 +173,50 @@ test('each view gives its own copy of an attempt plan and usage, a new usage sho
   }
 });
 
+test('a failing view does not retain stale attempt JSON across repeated failures and recovers once repaired', () => {
+  const path = tempPath();
+  let store = openStore({ path, mascots });
+  const counts = (total: number) => ({ input: total, cachedInput: 0, cacheWriteInput: 0, output: 0, reasoningOutput: 0, total });
+  try {
+    assert(store.dispatch({ type: 'message.send', requestId: randomUUID(), botId: 'mino', text: 'Un', attachments: [] }).ok);
+    const firstClaim = store.claimNextJob();
+    assert(firstClaim);
+    store.bindThread(firstClaim, 'thread-1');
+    store.bindTurn(firstClaim, 'turn-1');
+    store.observeUsage({ threadId: 'thread-1', turnId: 'turn-1', usage: { last: counts(10), total: counts(10), modelContextWindow: 1000 } });
+    store.finishJob(firstClaim, { kind: 'succeeded', reply: { reply: 'OK', deliverable: null }, used: { model: 'gpt-test', effort: 'low', speed: 'standard' }, threadId: 'thread-1', turnId: 'turn-1' });
+
+    assert(store.dispatch({ type: 'message.send', requestId: randomUUID(), botId: 'nova', text: 'Deux', attachments: [] }).ok);
+    const secondClaim = store.claimNextJob();
+    assert(secondClaim);
+    const validPlan = store.view().works.find(w => w.id === secondClaim.workId)?.attempt?.plan;
+    assert(validPlan);
+    store.close();
+
+    const db = new DatabaseSync(path);
+    db.prepare('UPDATE attempts SET context_plan = ? WHERE work_id = ?').run(JSON.stringify({ ...validPlan, policyVersion: 'altéré' }), secondClaim.workId);
+    db.close();
+
+    store = openStore({ path, mascots });
+    for (let i = 1; i <= 25; i += 1) {
+      store.observeUsage({ threadId: 'thread-1', turnId: 'turn-1', usage: { last: counts(i), total: counts(i * 10), modelContextWindow: 1000 } });
+      assert.throws(() => store.view());
+    }
+    store.close();
+
+    const repair = new DatabaseSync(path);
+    repair.prepare('UPDATE attempts SET context_plan = ? WHERE work_id = ?').run(JSON.stringify(validPlan), secondClaim.workId);
+    repair.close();
+
+    store = openStore({ path, mascots });
+    const recovered = store.view();
+    const firstWork = recovered.works.find(w => w.id === firstClaim.workId);
+    assert.equal(firstWork?.attempt?.usage?.total.total, 250);
+  } finally {
+    store.close();
+  }
+});
+
 test('a command moves the revision once and tells views after its commit; a refusal or a replay moves nothing; the disk keeps the last one', () => {
   const path = tempPath();
   let store = openStore({ path, mascots });
