@@ -223,6 +223,40 @@ function share<T>(prev: unknown, next: T): T {
   }
   return out as T;
 }
+const rowText = new WeakMap<object, string>();
+/** Snapshot rows are never mutated, so the text of a row kept by share() can be reused. */
+function rowsJson(rows: readonly Record<string, unknown>[]) {
+  return `[${rows
+    .map((row) => {
+      let text = rowText.get(row);
+      if (text === undefined) rowText.set(row, (text = JSON.stringify(row)));
+      return text;
+    })
+    .join(",")}]`;
+}
+function objectJson(
+  value: Record<string, unknown>,
+  json: (key: string, item: unknown) => string | undefined,
+) {
+  const fields: string[] = [];
+  for (const [key, item] of Object.entries(value)) {
+    const text = json(key, item);
+    if (text !== undefined) fields.push(`${JSON.stringify(key)}:${text}`);
+  }
+  return `{${fields.join(",")}}`;
+}
+/** The same text as `JSON.stringify(stored)`. */
+function storedJson(stored: Local & { draftSeq: number }) {
+  return objectJson(stored, (key, item) =>
+    key === "snapshot" && isRecord(item)
+      ? objectJson(item, (_, field) =>
+          Array.isArray(field) && field.every(isRecord)
+            ? rowsJson(field)
+            : JSON.stringify(field),
+        )
+      : JSON.stringify(item),
+  );
+}
 type RefreshFlight = {
   secret: Secret;
   controller: AbortController;
@@ -293,7 +327,7 @@ export class Controller {
     if (this.secret)
       await this.storage.write(
         scope(this.secret.session),
-        JSON.stringify({ ...this.local, draftSeq: ++this.draftSeq }),
+        storedJson({ ...this.local, draftSeq: ++this.draftSeq }),
       );
   }
   /** Writes only the drafts, so a keystroke does not rewrite the cached snapshot. */
