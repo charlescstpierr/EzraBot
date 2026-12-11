@@ -14,13 +14,12 @@
   },
   "dependencies": {
     "lucide-react": "^0.468.0",
-    "markdown-it": "^14.1.0",
+    "markdown-it": "15.0.3",
     "react": "^19.2.0",
     "react-dom": "^19.2.0"
   },
   "devDependencies": {
     "@playwright/test": "^1.65.0",
-    "@types/markdown-it": "^14.1.0",
     "@types/react": "^19.2.0",
     "@types/react-dom": "^19.2.0",
     "chart.js": "4.6.3",
