@@ -693,3 +693,176 @@
   background: var(--ez-accent);
   color: var(--ez-primary-foreground);
 }
+
+/* Visuels intégrés : un cadre distinct, avec son badge, pour qu’un visuel ne puisse pas se faire passer pour l’interface. */
+.ez-visual-card {
+  margin: 12px 0;
+  border: 1px solid var(--ez-accent);
+  border-radius: 12px;
+  background: var(--ez-surface);
+  color: var(--ez-foreground);
+  overflow: hidden;
+}
+.ez-visual-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--ez-border);
+  background: var(--ez-surface-subtle);
+  font-size: 13px;
+}
+.ez-visual-badge {
+  flex: none;
+  padding: 2px 8px;
+  border: 1px solid var(--ez-accent);
+  border-radius: 999px;
+  background: var(--ez-accent-surface);
+  color: var(--ez-accent-foreground);
+  font-size: 11px;
+  font-weight: 600;
+}
+.ez-visual-title {
+  flex: 1 1 160px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ez-visual-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.ez-visual-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 28px;
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--ez-muted-foreground);
+  font-size: 12px;
+  cursor: pointer;
+}
+.ez-visual-action:hover {
+  background: var(--ez-surface-hover);
+  color: var(--ez-foreground);
+}
+.ez-visual-action:focus-visible {
+  outline: 2px solid var(--ez-ring);
+  outline-offset: 1px;
+}
+.ez-visual-frame {
+  display: block;
+  width: 100%;
+  border: 0;
+  background: var(--ez-background);
+  transition: height 0.2s ease;
+}
+.ez-visual-placeholder {
+  display: grid;
+  place-items: center;
+  min-height: 80px;
+  max-height: 1200px;
+  background: var(--ez-surface-subtle);
+  color: var(--ez-muted-foreground);
+  font-size: 13px;
+}
+.ez-visual-placeholder .ez-visual-action {
+  border-color: var(--ez-border-strong);
+  color: var(--ez-foreground);
+}
+.ez-visual-code {
+  border-top: 1px solid var(--ez-border);
+  background: var(--ez-code-bg);
+}
+.ez-visual-code-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px 0;
+  font-size: 12px;
+}
+.ez-chat-message .ez-visual-code pre {
+  max-height: 360px;
+  margin: 0;
+  padding: 10px;
+  background: transparent;
+  color: var(--ez-foreground);
+  font-size: 12px;
+}
+.ez-visual-note {
+  margin: 0;
+  padding: 10px 12px;
+  background: var(--ez-warning-surface);
+  color: var(--ez-warning-foreground);
+  font-size: 13px;
+}
+.ez-visual-degraded {
+  border-color: var(--ez-border-strong);
+}
+.ez-visual-streaming {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 12px 0;
+  padding: 12px;
+  border: 1px dashed var(--ez-accent);
+  border-radius: 12px;
+  background: var(--ez-surface-subtle);
+  color: var(--ez-foreground);
+  font-size: 13px;
+}
+.ez-visual-streaming-incomplete {
+  border-color: var(--ez-warning);
+}
+.ez-visual-streaming-incomplete .ez-visual-badge {
+  border-color: var(--ez-warning);
+  background: var(--ez-warning-surface);
+  color: var(--ez-warning-foreground);
+}
+.ez-visual-modal {
+  box-sizing: border-box;
+  width: min(calc(100% - 32px), 1100px);
+  height: 90dvh;
+  padding: 0;
+  border: 1px solid var(--ez-accent);
+  border-radius: 14px;
+  background: var(--ez-surface);
+  color: var(--ez-foreground);
+  overflow: hidden;
+}
+.ez-visual-modal[open] {
+  display: flex;
+  flex-direction: column;
+}
+.ez-visual-modal::backdrop {
+  background: var(--ez-scrim);
+}
+.ez-visual-modal .ez-visual-frame {
+  flex: 1;
+  height: auto;
+}
+.ez-visual-preference {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 12px 0 8px;
+  font-weight: 550;
+}
+.ez-visual-preference input {
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  accent-color: var(--ez-accent);
+}
+@media (prefers-reduced-motion: reduce) {
+  .ez-visual-frame {
+    transition: none;
+  }
+}

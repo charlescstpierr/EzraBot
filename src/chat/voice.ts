@@ -1,5 +1,6 @@
 import MarkdownIt, { type Token } from "markdown-it";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { parseInlineVisuals } from "../../server/src/inline-visuals";
 
 /** The part of the Web Speech API that dictation uses. */
 export type Recognition = {
@@ -279,9 +280,19 @@ function spokenInline(children: readonly Token[]): string {
   return text;
 }
 
+/** A `mermaid` or `visual` block is read as its title, never as its source. */
 export function stripMarkdownForSpeech(source: string): string {
+  const spoken = parseInlineVisuals(source)
+    .segments.map((segment) =>
+      segment.kind === "visual"
+        ? `\n\nVisuel : ${segment.block.title}\n\n`
+        : segment.kind === "markdown"
+          ? segment.text
+          : "",
+    )
+    .join("");
   let text = "";
-  for (const token of markdown.parse(source, {})) {
+  for (const token of markdown.parse(spoken, {})) {
     if (token.type === "fence" || token.type === "code_block")
       text += "\nBloc de code.\n";
     else if (token.type === "inline")

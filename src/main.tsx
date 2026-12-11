@@ -128,6 +128,82 @@ function bookStorage(): KeyValueStorage {
   }
   return pageStorage();
 }
+/** Whether Bots may add inline visuals on their own. Explicit requests and saved visuals keep working either way. */
+function VisualPreferences({
+  view,
+  run,
+}: {
+  view: PcView;
+  run: CommandRunner["app"];
+}) {
+  const saved = view.preferences.autoVisuals;
+  const [shown, setShown] = useState(saved);
+  const [busy, setBusy] = useState(false);
+  const [feedback, setFeedback] = useState<{
+    tone: "ok" | "error";
+    text: string;
+  } | null>(null);
+  useEffect(() => setShown(saved), [saved]);
+
+  async function toggle(next: boolean) {
+    setShown(next);
+    setBusy(true);
+    setFeedback(null);
+    const outcome = await run({
+      type: "preferences.update",
+      requestId: uid(),
+      autoVisuals: next,
+    });
+    setBusy(false);
+    if (outcome.kind === "accepted" && outcome.result.kind === "preferences") {
+      setShown(outcome.result.preferences.autoVisuals);
+      setFeedback({
+        tone: "ok",
+        text: outcome.result.preferences.autoVisuals
+          ? "Visuels automatiques activés."
+          : "Visuels automatiques désactivés.",
+      });
+      return;
+    }
+    setShown(!next);
+    setFeedback({
+      tone: "error",
+      text:
+        outcome.kind === "accepted"
+          ? "Réponse inattendue du service."
+          : outcome.message,
+    });
+  }
+
+  return (
+    <section className="profile-section" aria-labelledby="visuals-title">
+      <h3 id="visuals-title">Visuels intégrés</h3>
+      <label className="ez-visual-preference">
+        <input
+          type="checkbox"
+          checked={shown}
+          disabled={busy}
+          onChange={(event) => void toggle(event.currentTarget.checked)}
+        />
+        Visuels automatiques
+      </label>
+      {feedback && (
+        <p
+          className={`profile-feedback profile-feedback-${feedback.tone}`}
+          role={feedback.tone === "error" ? "alert" : "status"}
+        >
+          {feedback.text}
+        </p>
+      )}
+      <small>
+        Désactivés, les Bots n’ajoutent plus de schéma ou de graphique de leur
+        propre initiative. Les visuels déjà reçus restent affichés, et un Bot en
+        dessine toujours un si vous le demandez.
+      </small>
+    </section>
+  );
+}
+
 const THEME_CHOICES: [ThemePreference, string][] = [
   ["system", "Système"],
   ["light", "Clair"],
@@ -931,6 +1007,9 @@ function App() {
                     run={runner.app}
                     apply={applyApp}
                   />
+                )}
+                {port && (
+                  <VisualPreferences view={port.view} run={runner.app} />
                 )}
                 <p>
                   React et Three.js avec les données conservées sur votre PC.
