@@ -4,6 +4,7 @@ import {
   Animated,
   AppState,
   FlatList,
+  Image,
   KeyboardAvoidingView,
   Platform,
   Pressable,
@@ -22,6 +23,8 @@ import {
   type MobileSnapshot,
 } from "./src/generated/mobile-protocol";
 import { editDraft, insertMention } from "./src/mentions";
+import { fetchProfilePhoto } from "./src/network";
+import { userMessageAuthor } from "./src/profile";
 import { Button, Code, Field, Mascot, Sheet, s, useMotion } from "./src/ui";
 import { CreateBot, Profile, Work, type Dispatch } from "./src/details";
 import { BotFan } from "./src/BotFan";
@@ -34,7 +37,7 @@ import { MissionsSheet, useMissionsView } from './src/missions/Missions';
 import { HandoffCard, MissionChatCard } from './src/missions/HandoffCard';
 import type { AgentsView } from './src/generated/agent-protocol';
 import type { MissionDrafts } from './src/missions/client';
-const controller = new Controller(storage, transport, allowDevWeb);
+const controller = new Controller(storage, transport, allowDevWeb, (session, photo, signal) => fetchProfilePhoto(session, photo, { allowDevWeb, signal }));
 const missionsClient = createMissionsClient(storage, transport, () => Crypto.randomUUID());
 type Panel =
   | "fan"
@@ -333,6 +336,7 @@ function Main() {
                   motion={motion}
                   item={item}
                   snapshot={snapshot}
+                  photo={controller.profilePhoto}
                   openWork={(id) => openPanel({ kind: "work", workId: id })}
                   missions={{ view: missionsView, error: missionsError, drafts, expandedId: expandedMissionId, expand: setExpandedMissionId, details: id => openPanel({ kind: 'mission', missionId: id }) }}
                 />
@@ -377,7 +381,7 @@ function Main() {
         {panel === "fan" && snapshot && <BotFan bots={snapshot.bots} close={closePanel} choose={id => { if (id === 'mino') goToChat(); else openPanel({ kind: 'botThread', botId: id }); }} />}
         {detailBot && snapshot && <Sheet title={`Conversation avec ${detailBot.name}`} close={closePanel}>
           <Text style={s.muted}>Ce fil est conservé dans les détails. Pour poursuivre une demande, parle à Mino dans le chat principal.</Text>
-          {snapshot.messages.filter(m => m.threadBotId === detailBot.id).map(item => <Message key={item.id} enter={false} motion={false} item={item} snapshot={snapshot} openWork={id => openPanel({ kind: 'work', workId: id })} />)}
+          {snapshot.messages.filter(m => m.threadBotId === detailBot.id).map(item => <Message key={item.id} enter={false} motion={false} item={item} snapshot={snapshot} photo={controller.profilePhoto} openWork={id => openPanel({ kind: 'work', workId: id })} />)}
         </Sheet>}
         {panel && panel !== "fan" && panel !== "threads" && panel !== "missions" && !(typeof panel === "object" && (panel.kind === "mission" || panel.kind === "botThread")) && (
           <Sheet
@@ -386,7 +390,7 @@ function Main() {
                 ? "Résultat"
                 : {
                     guests: "Inviter un bot",
-                    profile: "Profil",
+                    profile: "Profil du Bot",
                     create: "Nouveau bot",
                     activity: "Activité",
                     carnet: "Carnet local",
@@ -676,6 +680,7 @@ function Pairing({
 function Message({
   item,
   snapshot,
+  photo,
   openWork,
   missions,
   enter,
@@ -685,6 +690,8 @@ function Message({
   motion: boolean;
   item: MobileSnapshot["messages"][number];
   snapshot: MobileSnapshot;
+  /** The profile photo as a `data:` URL, once loaded. */
+  photo: string | null;
   openWork(id: string): void;
   missions?: { view: AgentsView | null; error: string; drafts: MissionDrafts; expandedId: string | null; expand(id: string | null): void; details(id: string): void };
 }) {
@@ -707,6 +714,7 @@ function Message({
     }
   }, [enter, motion, opacity, lift]);
   const user = item.role === 'user';
+  const author = user ? userMessageAuthor(item, snapshot.profile) : null;
   const related = user ? snapshot.works.filter(w => w.requestMessageId === item.id && (w.taskId || w.versions.length || w.state === 'failed' || w.state === 'cancelled')) : [];
   const labels = { pending: 'En attente', running: 'En cours', review: 'À valider', done: 'Terminé', failed: 'Échoué', cancelled: 'Annulé' };
   return (
@@ -714,7 +722,13 @@ function Message({
       testID="chat-message"
       style={[user ? chatStyles.userMessage : chatStyles.assistantMessage, { opacity, transform: [{ translateY: lift }] }]}
     >
-      {user ? <View style={chatStyles.userBubble}><Text selectable style={chatStyles.userText}>{item.text}</Text></View> : <>
+      {author ? <>
+        <Text style={[chatStyles.assistantName, { marginBottom: 6 }]}>{author.label}{author.voice ? ' · Voix' : ''}</Text>
+        <View style={{ width: '100%', flexDirection: 'row', justifyContent: 'flex-end', alignItems: 'flex-end', gap: 8 }}>
+          <View style={[chatStyles.userBubble, { flexShrink: 1 }]}><Text selectable style={chatStyles.userText}>{item.text}</Text></View>
+          {author.showPhoto && photo && <Image source={{ uri: photo }} resizeMode="cover" style={{ width: 28, height: 28, borderRadius: 14 }} />}
+        </View>
+      </> : <>
         <View style={chatStyles.assistantHeader}>
           {actor && <Mascot shape={actor.shape} color={actor.color} size={23} />}
           <Text style={chatStyles.assistantName}>{actor?.name ?? 'Bot supprimé'}{item.botId !== item.threadBotId ? ' · invité' : ''}</Text>

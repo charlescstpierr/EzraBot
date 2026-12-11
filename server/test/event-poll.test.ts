@@ -94,7 +94,7 @@ test('v22 to v23: existing subscriptions read nothing, the cursor table is new, 
   store.close();
   const db = new DatabaseSync(path);
   try {
-    assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, 25);
+    assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, 26);
     assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
     assert.deepEqual({ ...db.prepare('SELECT reads, revision FROM event_subscriptions WHERE id = ?').get(subscriptionId) }, { reads: '[]', revision: 2 });
     assert.deepEqual(db.prepare('SELECT * FROM event_cursors').all(), []);

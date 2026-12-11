@@ -1,5 +1,5 @@
 import { crc32, inflateRawSync, inflateSync } from 'node:zlib';
-import { ATTACHMENT_LIMITS, IMAGE_MEDIA_TYPES, type RichMediaType } from './protocol.js';
+import { ATTACHMENT_LIMITS, IMAGE_MEDIA_TYPES, PROFILE_LIMITS, type ImageMediaType, type RichMediaType } from './protocol.js';
 
 /**
  * Reads an uploaded file and decides what it is from its bytes alone. The declared type must name what the bytes are.
@@ -38,6 +38,66 @@ export function inspectAttachment(bytes: Buffer, declared: string): Inspected {
   }
   if (bytes.length > ATTACHMENT_LIMITS.documentBytes) refuse(`Un document dépasse ${ATTACHMENT_LIMITS.documentBytes / MiB} Mio.`);
   return detected === 'application/pdf' ? extractPdf(bytes) : extractDocx(bytes);
+}
+
+/**
+ * A profile photo: one complete PNG, JPEG or WebP image of the declared type, at most 512 KiB and 1024 pixels a side.
+ * The size is read from the image header, the one a decoder uses, never from the client.
+ */
+export function inspectProfilePhoto(bytes: Buffer, declared: string): { mediaType: ImageMediaType; width: number; height: number } {
+  if (!bytes.length) refuse('Cette photo est vide.');
+  const detected = detect(bytes);
+  const mediaType = IMAGE_MEDIA_TYPES.find(type => type === detected);
+  if (!mediaType) refuse('Cette photo n’est pas acceptée. Formats acceptés : PNG, JPEG et WebP.');
+  if (mediaType !== declared) refuse(`Le contenu de cette photo ne correspond pas au type annoncé (${declared}). Rien n’a été enregistré.`);
+  if (bytes.length > PROFILE_LIMITS.photoBytes) refuse(`Une photo de profil dépasse ${PROFILE_LIMITS.photoBytes / 1024} Kio.`);
+  checkImage(bytes, mediaType);
+  const sizes = mediaType === 'image/png' ? [pngSize(bytes)] : mediaType === 'image/jpeg' ? [jpegSize(bytes)] : webpSizes(bytes);
+  const max = PROFILE_LIMITS.photoMaxDimension;
+  if (!sizes.length || sizes.some(size => size.width < 1 || size.height < 1 || size.width > max || size.height > max)) {
+    refuse(`Une photo de profil mesure au plus ${max} × ${max} pixels.`);
+  }
+  return { mediaType, ...sizes[0]! };
+}
+
+type Size = { width: number; height: number };
+
+/** IHDR, which `validPng` requires first. */
+function pngSize(bytes: Buffer): Size {
+  return { width: bytes.readUInt32BE(16), height: bytes.readUInt32BE(20) };
+}
+
+/** The frame header (SOF0, SOF1 or SOF2) that `validJpeg` requires before the first scan. */
+function jpegSize(bytes: Buffer): Size {
+  let at = 2;
+  for (;;) {
+    while (bytes[at + 1] === 0xff) at += 1;
+    const marker = bytes[at + 1] ?? 0;
+    if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) { at += 2; continue; }
+    if (marker >= 0xc0 && marker <= 0xc2) return { width: bytes.readUInt16BE(at + 7), height: bytes.readUInt16BE(at + 5) };
+    at += 2 + bytes.readUInt16BE(at + 2);
+  }
+}
+
+/**
+ * Every size a decoder may use: the VP8X canvas and each top-level VP8 or VP8L bitstream. Animation frames sit
+ * inside the canvas by the format's rule.
+ */
+function webpSizes(bytes: Buffer): Size[] {
+  const sizes: Size[] = [];
+  for (let at = 12; at + 8 <= bytes.length;) {
+    const kind = bytes.toString('latin1', at, at + 4);
+    const size = bytes.readUInt32LE(at + 4);
+    const data = at + 8;
+    if (kind === 'VP8X') sizes.push({ width: bytes.readUIntLE(data + 4, 3) + 1, height: bytes.readUIntLE(data + 7, 3) + 1 });
+    else if (kind === 'VP8 ') sizes.push({ width: bytes.readUInt16LE(data + 6) & 0x3fff, height: bytes.readUInt16LE(data + 8) & 0x3fff });
+    else if (kind === 'VP8L') {
+      const bits = bytes.readUInt32LE(data + 1);
+      sizes.push({ width: (bits & 0x3fff) + 1, height: ((bits >>> 14) & 0x3fff) + 1 });
+    }
+    at = data + size + (size & 1);
+  }
+  return sizes;
 }
 
 function detect(bytes: Buffer): RichMediaType | null {
@@ -156,10 +216,14 @@ function validWebp(bytes: Buffer): boolean {
   return at === bytes.length && images > 0;
 }
 
-/** A VP8 frame with its start code and a non-zero size, or a VP8L stream with its signature byte. */
+/** A VP8 keyframe with its start code, non-zero first partition and size, or a VP8L v0 stream with image data after its header. */
 function bitstream(bytes: Buffer, kind: string, data: number, size: number): boolean {
-  if (kind === 'VP8L') return size >= 5 && bytes[data] === 0x2f;
-  if (size < 10 || bytes[data + 3] !== 0x9d || bytes[data + 4] !== 0x01 || bytes[data + 5] !== 0x2a) return false;
+  if (kind === 'VP8L') return size >= 8 && bytes[data] === 0x2f && (bytes.readUInt32LE(data + 1) >>> 29) === 0;
+  if (size <= 10) return false;
+  const tag = bytes.readUIntLE(data, 3);
+  const firstPart = tag >>> 5;
+  if ((tag & 1) !== 0 || firstPart === 0 || 10 + firstPart > size) return false;
+  if (bytes[data + 3] !== 0x9d || bytes[data + 4] !== 0x01 || bytes[data + 5] !== 0x2a) return false;
   return (bytes.readUInt16LE(data + 6) & 0x3fff) !== 0 && (bytes.readUInt16LE(data + 8) & 0x3fff) !== 0;
 }
 

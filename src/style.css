@@ -1558,3 +1558,89 @@ pre {
   background: var(--ez-primary);
   color: var(--ez-primary-foreground);
 }
+/* « Votre profil » en tête des Préférences, et son raccourci au pied de la barre latérale. */
+.profile-section {
+  margin: 8px 0 24px;
+  padding-bottom: 20px;
+  border-bottom: 1px solid var(--ez-border);
+}
+.profile-section h3 {
+  margin-top: 20px;
+}
+.profile-row {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  margin-top: 14px;
+}
+.profile-preview {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 64px;
+  height: 64px;
+  border-radius: 50%;
+  overflow: hidden;
+  color: var(--ez-muted-foreground);
+  background: var(--ez-surface-hover);
+  box-shadow: 0 0 0 1px var(--ez-border);
+}
+.profile-preview img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.profile-photo-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.profile-name {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+}
+.profile-name label {
+  flex: 1;
+  min-width: 0;
+  margin-bottom: 0;
+}
+.profile-name .outline {
+  flex: none;
+}
+.modal .profile-feedback {
+  margin-top: 12px;
+  font-size: 12px;
+  color: var(--ez-muted-foreground);
+}
+.modal .profile-feedback-error {
+  color: var(--ez-danger-foreground);
+}
+.profile-photo {
+  flex: none;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  object-fit: cover;
+  box-shadow: 0 0 0 1px var(--ez-border);
+}
+.profile-label {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  text-align: left;
+}
+.profile-label strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ez-foreground);
+  font-size: 13px;
+  font-weight: 550;
+}
+@media (max-width: 700px) {
+  .profile-name {
+    flex-direction: column;
+    align-items: stretch;
+  }
+}

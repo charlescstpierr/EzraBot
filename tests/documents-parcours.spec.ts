@@ -947,7 +947,7 @@ test("continuité29 garde le travail après rechargement et attribue les coupes 
     page.getByRole("button", { name: "Relancer", exact: true }),
   ).toBeVisible();
   await page.getByText("Diagnostic du dernier appel", { exact: true }).click();
-  await expect(page.getByText(/politique (11|12)/)).toBeVisible();
+  await expect(page.getByText(/politique (11|12|13)/)).toBeVisible();
   if (!process.env.CONTINUITY_BASELINE) {
     for (const name of ["Ana", "Bob", "Cyd"])
       await expect(page.locator("dl.ez-doc-facts")).toContainText(name);

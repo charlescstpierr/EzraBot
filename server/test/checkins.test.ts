@@ -556,7 +556,7 @@ test('the check-in turn carries kinds and opaque references only, has no tool, a
     assert.equal(work?.state, 'done');
     assert.deepEqual(work?.versions, []);
     assert.deepEqual(work?.proposals, []);
-    assert.equal(work?.attempt?.plan?.policyVersion, 12, 'the context policy of the other turns is unchanged');
+    assert.equal(work?.attempt?.plan?.policyVersion, 13, 'the context policy of the other turns is unchanged');
     assert.deepEqual([work?.attempt?.plan?.exchanges, work?.attempt?.plan?.memory.count], [{ full: 0, brief: 0, omitted: 0 }, 0]);
   } finally { await s.close(); }
 });
@@ -589,7 +589,7 @@ test('check-in commands never touch proposals, rights, approvals or permits, and
     raw.exec(`INSERT INTO messages(id, bot_id, role, text, created_at) VALUES ('m_raw', 'mino', 'user', 'x', '2026-11-16T12:00:00.000Z')`);
     assert.throws(() => raw.exec(`INSERT INTO origins(message_id, bot_id, kind, occurrence, fingerprint, created_at) VALUES ('m_raw', 'mino', 'checkin', 'w99', '', 'now')`), /comes only from its decision/);
     assert.throws(() => raw.exec('DELETE FROM checkin_windows'), /check-in decisions are kept/);
-    assert.equal(raw.prepare('PRAGMA user_version').get()?.user_version, 25);
+    assert.equal(raw.prepare('PRAGMA user_version').get()?.user_version, 26);
   } finally { raw.close(); }
 });
 
@@ -687,7 +687,7 @@ test('a v20 database migrates to v21: its data stays, routines keep their daily 
   } finally { await s.close(); }
   const after = new DatabaseSync(path, { readOnly: true });
   try {
-    assert.equal(after.prepare('PRAGMA user_version').get()?.user_version, 25);
+    assert.equal(after.prepare('PRAGMA user_version').get()?.user_version, 26);
     assert.deepEqual(after.prepare('PRAGMA foreign_key_check').all(), []);
     assert.equal(after.prepare('SELECT repeat FROM routine_revisions').get()?.repeat, null);
   } finally { after.close(); }

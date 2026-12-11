@@ -4,6 +4,8 @@ import {
   type Command,
   type DiagnosticsSnapshot,
   type FileView,
+  type ImageMediaType,
+  type ProfileView,
   type RefusalCode,
   type RichMediaType,
 } from "../server/src/protocol";
@@ -196,6 +198,51 @@ export async function uploadAttachment(
         : `Le fichier n’a pas été joint (${response.status}).`,
   };
 }
+export type ProfilePhotoOutcome =
+  | { ok: true; profile: ProfileView; view: PcView }
+  | { ok: false; message: string };
+/** Replaces the profile photo. The server reads its bytes to decide its type; `mediaType` must agree. */
+export async function uploadProfilePhoto(
+  file: Blob,
+  mediaType: ImageMediaType,
+): Promise<ProfilePhotoOutcome> {
+  let response: Response;
+  try {
+    response = await fetch("/api/profile/photo", {
+      method: "POST",
+      cache: "no-store",
+      headers: { "content-type": mediaType, "x-mino-csrf": csrfToken() },
+      body: file,
+    });
+  } catch {
+    return {
+      ok: false,
+      message: "Connexion interrompue. La photo n’a pas été enregistrée.",
+    };
+  }
+  const data: unknown = await response.json().catch(() => null);
+  if (
+    isRecord(data) &&
+    data.ok === true &&
+    isRecord(data.profile) &&
+    isRecord(data.view)
+  )
+    return {
+      ok: true,
+      profile: data.profile as ProfileView,
+      view: data.view as PcView,
+    };
+  return {
+    ok: false,
+    message:
+      isRecord(data) && typeof data.message === "string"
+        ? data.message
+        : `La photo n’a pas été enregistrée (${response.status}).`,
+  };
+}
+/** The version in the address makes each new photo a new image for the page. */
+export const profilePhotoUrl = (photo: ProfileView["photo"]) =>
+  photo ? `/api/profile/photo?v=${photo.sha256}` : null;
 /** Erases a staged file on the server, which frees its place at once. Best effort: a failure leaves it to expire after 24 hours. */
 export async function discardAttachment(fileId: string): Promise<void> {
   await fetch(`/api/attachments/${encodeURIComponent(fileId)}`, {
