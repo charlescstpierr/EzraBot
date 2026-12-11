@@ -241,6 +241,20 @@ test('le fichier exporté porte le kit et ses icônes, et garde <use href="#i-cp
     '<svg class="ez-i"><use href="#i-cpu" /></svg> Noyau',
   );
   expect(exported).toContain('<use xlink:href="#i-bot" />');
+  for (const snapshot of [
+    { format: "svg" as const, data: "<svg><g></g></svg>" },
+    { format: "png" as const, data: PNG },
+  ])
+    expect(
+      buildStaticVisualExportHtml({
+        kind: "mermaid",
+        title: "Flux",
+        code: "graph TD",
+        theme: "light",
+        snapshot,
+      }),
+      "a snapshot draws no icon, so it gets no sprite",
+    ).not.toContain("ez-sprite");
   expect(exported).not.toContain("evil.example");
   expect(exported).toContain("Budget 500");
   expect(exported).toContain("Calculer");

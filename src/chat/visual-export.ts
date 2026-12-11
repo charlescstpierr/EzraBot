@@ -314,8 +314,8 @@ export type VisualSnapshot = { format: "svg" | "png"; data: string };
 
 /**
  * A standalone page that shows the visual without running anything: the rendered snapshot when there is one, else the
- * filtered source. It carries the palette, the `--ez-*` names, the kit and its icons the live frame gives a visual, so
- * both look the same.
+ * filtered source. It carries the palette, the `--ez-*` names and the kit the live frame gives a visual, so both look
+ * the same; the filtered source also gets the icons its `<use href="#i-…">` draw.
  */
 export function buildStaticVisualExportHtml(input: {
   kind: InlineVisualKind;
@@ -341,7 +341,7 @@ export function buildStaticVisualExportHtml(input: {
       : snapshot?.format === "png" && PNG_DATA_URL.test(snapshot.data)
         ? `<figure><img src="${snapshot.data}" alt="${title}"></figure>`
         : input.kind === "visual"
-          ? sanitizeStaticVisualMarkup(input.code)
+          ? `${VISUAL_ICON_SPRITE}\n${sanitizeStaticVisualMarkup(input.code)}`
           : `<pre><code>${escapeHtml(input.code)}</code></pre>`;
   return `<!doctype html>
 <html lang="fr">
@@ -355,7 +355,6 @@ export function buildStaticVisualExportHtml(input: {
 ${VISUAL_KIT_STYLE}
 </head>
 <body>
-${VISUAL_ICON_SPRITE}
 ${body}
 </body>
 </html>
