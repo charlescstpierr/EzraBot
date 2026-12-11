@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parseChatMarkdown, safeChatLink, type ChatBlock, type ChatInline } from '../src/chat-markdown';
+import { parseChatMarkdown, safeChatLink, visualFallbackLabel, type ChatBlock, type ChatInline } from '../src/chat-markdown';
+import { parseInlineVisuals } from '../src/generated/inline-visuals';
 
 function inlineText(nodes: ChatInline[]): string {
   return nodes.map((node): string => {
@@ -22,6 +23,7 @@ function textOf(blocks: ChatBlock[]): string {
       case 'quote': return textOf(block.children);
       case 'list': return block.items.map(textOf).join('\n');
       case 'code': return block.text;
+      case 'visual': return visualFallbackLabel(block.title);
       case 'table': return block.rows.map((row) => row.map((cell) => inlineText(cell.children)).join('\t')).join('\n');
       case 'rule': return '';
     }
@@ -110,4 +112,47 @@ test('incomplete streaming Markdown retains the unfinished reply', () => {
 test('the parser nesting limit cannot silently remove deeply nested source text', () => {
   const text = `${'> '.repeat(25)}Le détail complet doit rester visible.\n\nFin de la réponse.`;
   assert.equal(textOf(parseChatMarkdown(text)), text);
+});
+
+test('a mermaid block becomes a titled visual card and its code never reaches the phone', () => {
+  const blocks = parseChatMarkdown('```mermaid Architecture réseau\ngraph TD\n  Routeur --> Serveur\n```');
+  assert.deepEqual(blocks, [{ kind: 'visual', visualKind: 'mermaid', title: 'Architecture réseau' }]);
+  assert.equal(textOf(blocks), 'Visuel : Architecture réseau (visible sur l’application ordinateur)');
+  assert.ok(!textOf(blocks).includes('Routeur'));
+  assert.deepEqual(parseChatMarkdown('```mermaid Flux\ngraph TD\n  A -->'), [{ kind: 'visual', visualKind: 'mermaid', title: 'Flux' }]);
+});
+
+test('visual titles match the shared parser, with the same fallbacks', () => {
+  const cases: [string, string][] = [
+    ['```visual\n<html><head><title>Budget mensuel</title></head><body><script>new Chart()</script></body></html>\n```', 'Budget mensuel'],
+    ['```visual\n<section><h1>Synthèse</h1><p>Détail</p></section>\n```', 'Synthèse'],
+    ['```visual\n<div>Sans titre</div>\n```', 'Visuel intégré'],
+    ['```mermaid\ngraph LR\n  A --> B\n```', 'Diagramme'],
+  ];
+  for (const [source, title] of cases) {
+    const [block] = parseChatMarkdown(source);
+    assert.ok(block?.kind === 'visual', source);
+    assert.equal(block.title, title);
+    assert.equal(block.title, parseInlineVisuals(source).blocks[0]?.title);
+    assert.ok(!textOf([block]).includes('<'), source);
+  }
+});
+
+test('Markdown before and after a visual block stays intact', () => {
+  const blocks = parseChatMarkdown('Voici le **plan** :\n\n```visual Plan\n<p>secret</p>\n```\n\n- Étape 1\n- Étape 2');
+  assert.equal(blocks.length, 3);
+  assert.ok(blocks[0]?.kind === 'paragraph');
+  assert.ok(blocks[0].children.some((node) => node.kind === 'strong'));
+  assert.deepEqual(blocks[1], { kind: 'visual', visualKind: 'visual', title: 'Plan' });
+  assert.ok(blocks[2]?.kind === 'list');
+  assert.ok(!textOf(blocks).includes('secret'));
+  assert.equal(textOf(blocks), 'Voici le plan :\nVisuel : Plan (visible sur l’application ordinateur)\nÉtape 1\nÉtape 2');
+});
+
+test('other code fences stay code blocks with their language and text', () => {
+  for (const language of ['ts', 'json', 'html', '']) {
+    const code = '<b>{"mermaid": true}</b>\n';
+    assert.deepEqual(parseChatMarkdown(`\`\`\`${language}\n${code}\`\`\``), [{ kind: 'code', language, text: code }], language);
+  }
+  assert.deepEqual(parseChatMarkdown('    graph TD\n'), [{ kind: 'code', language: '', text: 'graph TD\n' }]);
 });

@@ -1,4 +1,5 @@
 import MarkdownIt from 'markdown-it';
+import { classifyVisualFence, type InlineVisualKind } from './generated/inline-visuals';
 
 type Token = ReturnType<typeof markdown.parse>[number];
 type TokenNode = { token: Token; children: TokenNode[] };
@@ -22,6 +23,7 @@ export type ChatBlock =
   | { kind: 'quote'; children: ChatBlock[] }
   | { kind: 'list'; start: number | null; items: ChatBlock[][] }
   | { kind: 'code'; language: string; text: string }
+  | { kind: 'visual'; visualKind: InlineVisualKind; title: string }
   | { kind: 'table'; rows: ChatCell[][] }
   | { kind: 'rule' };
 
@@ -112,7 +114,11 @@ function blockNodes(nodes: TokenNode[]): ChatBlock[] {
         start: token.type === 'ordered_list_open' ? Number(token.attrGet('start') ?? '1') : null,
         items: children.map((item) => blockNodes(item.children)),
       }];
-      case 'fence':
+      case 'fence': {
+        const visual = classifyVisualFence(token.info, token.content);
+        return visual ? [{ kind: 'visual', visualKind: visual.kind, title: visual.title }]
+          : [{ kind: 'code', language: token.info.trim(), text: token.content }];
+      }
       case 'code_block': return [{ kind: 'code', language: token.info.trim(), text: token.content }];
       case 'table_open': return [{ kind: 'table', rows: tableRows(children) }];
       case 'hr': return [{ kind: 'rule' }];
@@ -121,6 +127,11 @@ function blockNodes(nodes: TokenNode[]): ChatBlock[] {
         : token.content ? [{ kind: 'paragraph', children: [{ kind: 'text', text: token.content }] }] : [];
     }
   });
+}
+
+/** The phone never runs a visual block: it names it and points to the PC. */
+export function visualFallbackLabel(title: string): string {
+  return `Visuel : ${title} (visible sur l’application ordinateur)`;
 }
 
 export function parseChatMarkdown(text: string): ChatBlock[] {
