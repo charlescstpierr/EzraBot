@@ -2,6 +2,7 @@ import {
   memo,
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
   type ReactNode,
@@ -445,13 +446,27 @@ function Thread({
   const follow = useRef(true);
   const [atBottom, setAtBottom] = useState(true);
   const [focused, setFocused] = useState<string>();
-  const [, refreshForeign] = useState(0);
+  const [foreignTick, refreshForeign] = useState(0);
   const [teaching, setTeaching] = useState(false);
   const photo = profilePhotoUrl(port.view.profile.photo);
   const theme = useTheme().resolved;
-  const messages = port.view.messages.filter(
-    (m) => m.threadBotId === botId && (m.threadId ?? botId) === threadId,
+  // Typing re-renders this thread on every key: what depends only on the view is computed once per view.
+  const messages = useMemo(
+    () =>
+      port.view.messages.filter(
+        (m) => m.threadBotId === botId && (m.threadId ?? botId) === threadId,
+      ),
+    [port.view.messages, botId, threadId],
   );
+  const running = useMemo(() => {
+    const asked = new Set(messages.map((m) => m.id));
+    return port.view.works.filter(
+      (w) =>
+        w.attempt?.lane === "chat" &&
+        w.attempt.state === "running" &&
+        asked.has(w.requestMessageId),
+    );
+  }, [port.view.works, messages]);
   /** A reply shows only in the thread its work is known to belong to. Until then it waits, hidden. */
   function threadOf(workId: string): string | undefined {
     const work = port.view.works.find((w) => w.id === workId);
@@ -472,22 +487,15 @@ function Thread({
       stillWriting(p, port.view.works),
   );
   const writtenChars = writing.reduce((n, p) => n + p.reply.length, 0);
-  const answering = port.view.works
-    .filter(
-      (w) =>
-        w.attempt?.lane === "chat" &&
-        w.attempt.state === "running" &&
-        messages.some((m) => m.id === w.requestMessageId),
-    )
-    .map(
-      (w) =>
-        writing.find((p) => p.workId === w.id) ?? {
-          workId: w.id,
-          botId: w.botId,
-          reply: "",
-          final: false,
-        },
-    );
+  const answering = running.map(
+    (w) =>
+      writing.find((p) => p.workId === w.id) ?? {
+        workId: w.id,
+        botId: w.botId,
+        reply: "",
+        final: false,
+      },
+  );
   const replies = [
     ...answering,
     ...writing.filter((p) => !answering.some((a) => a.workId === p.workId)),
@@ -516,7 +524,11 @@ function Thread({
       (!query ||
         b.name.toLocaleLowerCase().includes(query.query.toLocaleLowerCase())),
   );
-  const foreign = drafts.others(scope);
+  // Reading other pages' drafts walks every storage key. It changes only on a storage event, an adopt or a dismiss.
+  const foreign = useMemo(
+    () => drafts.others(scope),
+    [drafts, scope.botId, port.view.spaceId, foreignTick],
+  );
 
   function change(next: PromptContent) {
     current.current = next;
@@ -611,6 +623,34 @@ function Thread({
     (id: string, text: string) => latestSpeak.current(id, text),
     [],
   );
+  const rows = useMemo(
+    () =>
+      messages.map((m) => (
+        <MessageRow
+          key={m.id}
+          m={m}
+          port={port}
+          slots={slots}
+          theme={theme}
+          photo={photo}
+          focused={focused === m.id}
+          speaking={speech.speakingId === m.id}
+          listening={dictation.listening}
+          speak={speak}
+        />
+      )),
+    [
+      messages,
+      port,
+      slots,
+      theme,
+      photo,
+      focused,
+      speech.speakingId,
+      dictation.listening,
+      speak,
+    ],
+  );
   function startDictationWithoutPlayback() {
     speech.stop();
     dictation.start();
@@ -620,10 +660,21 @@ function Thread({
     window.addEventListener("storage", update);
     return () => window.removeEventListener("storage", update);
   }, []);
+  const sizedText = useRef<string | null>(null);
   useEffect(() => {
-    if (!textarea.current) return;
-    textarea.current.style.height = "auto";
-    textarea.current.style.height = `${Math.min(160, textarea.current.scrollHeight)}px`;
+    const node = textarea.current;
+    if (!node) return;
+    const before = sizedText.current;
+    sizedText.current = content.text;
+    // Text added at the end never removes a line. The box only grows, so it is not collapsed first:
+    // collapsing it lays out the whole page again on each key.
+    if (before !== null && content.text.startsWith(before)) {
+      if (node.scrollHeight > node.clientHeight)
+        node.style.height = `${Math.min(160, node.scrollHeight)}px`;
+      return;
+    }
+    node.style.height = "auto";
+    node.style.height = `${Math.min(160, node.scrollHeight)}px`;
   }, [content.text]);
   useEffect(() => {
     if (follow.current && scroll.current)
@@ -1027,20 +1078,7 @@ function Thread({
           setAtBottom(follow.current);
         }}
       >
-        {messages.map((m) => (
-          <MessageRow
-            key={m.id}
-            m={m}
-            port={port}
-            slots={slots}
-            theme={theme}
-            photo={photo}
-            focused={focused === m.id}
-            speaking={speech.speakingId === m.id}
-            listening={dictation.listening}
-            speak={speak}
-          />
-        ))}
+        {rows}
         {replies.map((p, i) => {
           const author = port.view.bots.find((b) => b.id === p.botId);
           return (
