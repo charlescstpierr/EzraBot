@@ -95,43 +95,90 @@ const nativeScrollAnchoring =
 type ScrollerAnchorState = {
   lastScrollTop: number;
   lastMaxScroll: number;
-  refs: number;
+  heights: Map<HTMLElement, number>;
+  observer: ResizeObserver;
   onScroll: () => void;
 };
 
 const scrollerStates = new WeakMap<HTMLElement, ScrollerAnchorState>();
 
-function acquireScrollerState(scroller: HTMLElement): ScrollerAnchorState {
-  const existing = scrollerStates.get(scroller);
-  if (existing) {
-    existing.refs += 1;
-    return existing;
-  }
-  const state: ScrollerAnchorState = {
-    lastScrollTop: scroller.scrollTop,
-    lastMaxScroll: Math.max(0, scroller.scrollHeight - scroller.clientHeight),
-    refs: 1,
-    onScroll() {
-      state.lastScrollTop = scroller.scrollTop;
-      state.lastMaxScroll = Math.max(
-        0,
-        scroller.scrollHeight - scroller.clientHeight,
-      );
-    },
-  };
-  scroller.addEventListener("scroll", state.onScroll, { passive: true });
-  scrollerStates.set(scroller, state);
-  return state;
+function domOrder(a: HTMLElement, b: HTMLElement): number {
+  if (a === b) return 0;
+  return a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING
+    ? -1
+    : 1;
 }
 
-function releaseScrollerState(scroller: HTMLElement) {
-  const state = scrollerStates.get(scroller);
-  if (!state) return;
-  state.refs -= 1;
-  if (state.refs <= 0) {
-    scroller.removeEventListener("scroll", state.onScroll);
-    scrollerStates.delete(scroller);
+function observeCardInScroller(
+  scroller: HTMLElement,
+  element: HTMLElement,
+): () => void {
+  let state = scrollerStates.get(scroller);
+  if (!state) {
+    const created: ScrollerAnchorState = {
+      lastScrollTop: scroller.scrollTop,
+      lastMaxScroll: Math.max(0, scroller.scrollHeight - scroller.clientHeight),
+      heights: new Map(),
+      onScroll() {
+        created.lastScrollTop = scroller.scrollTop;
+        created.lastMaxScroll = Math.max(
+          0,
+          scroller.scrollHeight - scroller.clientHeight,
+        );
+      },
+      observer: new ResizeObserver(() => {
+        const maxScroll = Math.max(
+          0,
+          scroller.scrollHeight - scroller.clientHeight,
+        );
+        const wasAtBottom = created.lastMaxScroll - created.lastScrollTop <= 2;
+        const clamped = created.lastScrollTop - scroller.scrollTop;
+        const scrollerTop = scroller.getBoundingClientRect().top;
+        const cards = [...created.heights.keys()].sort(domOrder);
+        let cumulativeShift = 0;
+        let aboveDelta = 0;
+        let anyChanged = false;
+        for (const card of cards) {
+          const prev = created.heights.get(card)!;
+          const next = card.offsetHeight;
+          const delta = next - prev;
+          created.heights.set(card, next);
+          if (delta !== 0) anyChanged = true;
+          const oldBottom =
+            card.getBoundingClientRect().bottom -
+            (cumulativeShift + delta) -
+            clamped;
+          cumulativeShift += delta;
+          if (delta !== 0 && oldBottom <= scrollerTop) aboveDelta += delta;
+        }
+        if (!anyChanged) return;
+        if (wasAtBottom) {
+          scroller.scrollTop = maxScroll;
+        } else if (aboveDelta !== 0) {
+          scroller.scrollTop = Math.max(
+            0,
+            Math.min(maxScroll, created.lastScrollTop + aboveDelta),
+          );
+        }
+        created.lastScrollTop = scroller.scrollTop;
+        created.lastMaxScroll = maxScroll;
+      }),
+    };
+    scroller.addEventListener("scroll", created.onScroll, { passive: true });
+    scrollerStates.set(scroller, created);
+    state = created;
   }
+  state.heights.set(element, element.offsetHeight);
+  state.observer.observe(element);
+  return () => {
+    state.observer.unobserve(element);
+    state.heights.delete(element);
+    if (state.heights.size === 0) {
+      state.observer.disconnect();
+      scroller.removeEventListener("scroll", state.onScroll);
+      scrollerStates.delete(scroller);
+    }
+  };
 }
 
 function useScrollAnchor(card: RefObject<HTMLElement | null>) {
@@ -141,39 +188,7 @@ function useScrollAnchor(card: RefObject<HTMLElement | null>) {
       return;
     const scroller = element.closest<HTMLElement>(".ez-chat-scroll");
     if (!scroller) return;
-    const state = acquireScrollerState(scroller);
-    let lastHeight = element.offsetHeight;
-    const observer = new ResizeObserver(() => {
-      const nextHeight = element.offsetHeight;
-      const delta = nextHeight - lastHeight;
-      lastHeight = nextHeight;
-      if (!delta) return;
-      const maxScroll = Math.max(
-        0,
-        scroller.scrollHeight - scroller.clientHeight,
-      );
-      const wasAtBottom = state.lastMaxScroll - state.lastScrollTop <= 2;
-      if (wasAtBottom) {
-        scroller.scrollTop = maxScroll;
-      } else {
-        const clamped = state.lastScrollTop - scroller.scrollTop;
-        const wasAbove =
-          element.getBoundingClientRect().bottom - delta - clamped <=
-          scroller.getBoundingClientRect().top;
-        if (wasAbove)
-          scroller.scrollTop = Math.max(
-            0,
-            Math.min(maxScroll, state.lastScrollTop + delta),
-          );
-      }
-      state.lastScrollTop = scroller.scrollTop;
-      state.lastMaxScroll = maxScroll;
-    });
-    observer.observe(element);
-    return () => {
-      observer.disconnect();
-      releaseScrollerState(scroller);
-    };
+    return observeCardInScroller(scroller, element);
   }, [card]);
 }
 

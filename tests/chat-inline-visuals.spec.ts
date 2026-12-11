@@ -1652,6 +1652,33 @@ test("un visuel qui change de hauteur au-dessus de la lecture ne déplace pas le
         expect(Math.abs((await thirdTop()) - beforeBoth)).toBeLessThanOrEqual(
           2,
         );
+
+        // One card growing and another shrinking above the viewport near the bottom must keep exact distance to bottom.
+        await scroller.evaluate((el) => {
+          el.scrollTop = Math.max(0, el.scrollHeight - el.clientHeight - 20);
+        });
+        const beforeMixed = await thirdTop();
+        await Promise.all([
+          diagram.evaluate(() =>
+            window.parent.postMessage(
+              { type: "ezrabot:visual-height", height: 600 },
+              "*",
+            ),
+          ),
+          chart.evaluate(() =>
+            window.parent.postMessage(
+              { type: "ezrabot:visual-height", height: 340 },
+              "*",
+            ),
+          ),
+        ]);
+        await expect.poll(() => styleHeight(firstFrame)).toBe("600px");
+        await expect.poll(() => styleHeight(secondFrame)).toBe("340px");
+        await settled(firstFrame);
+        await settled(secondFrame);
+        expect(Math.abs((await thirdTop()) - beforeMixed)).toBeLessThanOrEqual(
+          2,
+        );
       } else {
         expect(await drift(scenario)).toBeGreaterThan(300);
       }
