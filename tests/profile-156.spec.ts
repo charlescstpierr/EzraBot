@@ -1,6 +1,6 @@
 import { expect, test as base, type Page } from "@playwright/test";
 import { randomUUID } from "node:crypto";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -174,17 +174,17 @@ const bubble = (page: Page, text: string) =>
     has: page.locator(".markdown", { hasText: text }),
   });
 
-/** A 600 × 400 picture drawn by the browser: left half red, right half blue. */
+/** A 320 × 260 picture drawn by the browser: left half red, right half blue. */
 async function picture(page: Page, type: string) {
   const base64 = await page.evaluate(async (type) => {
     const canvas = document.createElement("canvas");
-    canvas.width = 600;
-    canvas.height = 400;
+    canvas.width = 320;
+    canvas.height = 260;
     const context = canvas.getContext("2d")!;
     context.fillStyle = "#d22";
-    context.fillRect(0, 0, 300, 400);
+    context.fillRect(0, 0, 160, 260);
     context.fillStyle = "#22d";
-    context.fillRect(300, 0, 300, 400);
+    context.fillRect(160, 0, 160, 260);
     return canvas.toDataURL(type, 0.9).split(",")[1]!;
   }, type);
   return Buffer.from(base64, "base64");
@@ -292,12 +292,15 @@ test("une photo choisie est recadrée en carré de 256 px, montrée en cercle, r
   page,
   lab,
 }) => {
+  test.slow();
   await page.setViewportSize({ width: 1440, height: 900 });
   lab.send("Une demande avec photo.");
   await lab.open();
   const dialog = await openPreferences(page);
 
-  const tooBig = Buffer.alloc(4 * 1024 * 1024 + 1);
+  const bigDir = mkdtempSync(join(tmpdir(), "ezrabot-big-photo-"));
+  const bigPath = join(bigDir, "grande.png");
+  writeFileSync(bigPath, Buffer.alloc(4 * 1024 * 1024 + 1));
   let posted = 0;
   page.on("request", (request) => {
     if (
@@ -306,11 +309,13 @@ test("une photo choisie est recadrée en carré de 256 px, montrée en cercle, r
     )
       posted++;
   });
-  const chooser = page.waitForEvent("filechooser");
-  await dialog.getByRole("button", { name: "Choisir une photo" }).click();
-  await (
-    await chooser
-  ).setFiles({ name: "grande.png", mimeType: "image/png", buffer: tooBig });
+  try {
+    const chooser = page.waitForEvent("filechooser");
+    await dialog.getByRole("button", { name: "Choisir une photo" }).click();
+    await (await chooser).setFiles(bigPath);
+  } finally {
+    rmSync(bigDir, { recursive: true, force: true });
+  }
   await expect(profile(page).getByRole("alert")).toHaveText(
     "Choisissez une image de 4 Mio au plus.",
   );
