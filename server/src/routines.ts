@@ -13,6 +13,7 @@ import {
   type RoutineDecisionView,
   type RoutineRepeat,
   type RoutineSkipReason,
+  type RoutineSlotView,
   type RoutineView,
 } from './protocol.js';
 import {
@@ -224,7 +225,17 @@ export function createRoutines(kit: Pick<LedgerKit, 'get' | 'all' | 'run' | 'tra
       weekdays: days.filter((day): day is Weekday => typeof day === 'number' && isWeekday(day)),
     };
   }
-  const currentRevision = (row: Row) => revisionOf(str(row, 'id'), int(row, 'revision'));
+  /** A revision never changes once written, so each routine's current one is read once. */
+  const revisions = new Map<string, Revision>();
+  function currentRevision(row: Row): Revision {
+    const id = str(row, 'id');
+    const n = int(row, 'revision');
+    const known = revisions.get(id);
+    if (known?.n === n) return known;
+    const revision = revisionOf(id, n);
+    revisions.set(id, revision);
+    return revision;
+  }
   const insertRevision = (routineId: string, n: number, revision: Omit<Revision, 'n'>, at: string) =>
     run(`INSERT INTO routine_revisions(routine_id, n, text, zone, time, weekdays, ends_on, cap, created_at, repeat) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       routineId, n, revision.text, revision.zone, revision.time, JSON.stringify(revision.weekdays), revision.endsOn, revision.cap, at,
@@ -297,6 +308,8 @@ export function createRoutines(kit: Pick<LedgerKit, 'get' | 'all' | 'run' | 'tra
         const row = routineRow(command.routineId);
         run("UPDATE commands SET fingerprint = '' WHERE type LIKE 'routine.%' AND json_extract(result, '$.routineId') = ?", command.routineId);
         for (const [table] of ROUTINE_PURGE_ORDER) run(`DELETE FROM ${table} WHERE ${table === 'routines' ? 'id' : 'routine_id'} = ?`, command.routineId);
+        previews.delete(command.routineId);
+        revisions.delete(command.routineId);
         return { kind: 'routine', routineId: command.routineId, revision: int(row, 'revision'), state: stateOf(row) };
       }
       default: {
@@ -453,30 +466,64 @@ export function createRoutines(kit: Pick<LedgerKit, 'get' | 'all' | 'run' | 'tra
     return { ...base, outcome, reason: oneOf(row, 'reason', ROUTINE_SKIP_REASONS), blocker: strOrNull(row, 'blocker') };
   }
 
+  const previews = new Map<string, { key: string; slots: RoutineSlotView[] }>();
+
+  /**
+   * The next undecided slots of a routine. Every slot and every local midnight falls on a whole minute, so the
+   * preview changes only with the minute of `after`, the revision, the room left and the decided dates.
+   */
+  function preview(routineId: string, revision: Revision, after: number, remaining: number, decided: readonly string[]): RoutineSlotView[] {
+    const key = `${revision.n}|${Math.floor(after / MINUTE)}|${remaining}|${decided.join(',')}`;
+    const cached = previews.get(routineId);
+    if (cached?.key === key) return cached.slots.map(slot => ({ ...slot }));
+    const decidedSet = new Set(decided);
+    const today = localDateAt(after, revision.zone);
+    const ahead = [...decidedSet].filter(date => date >= today).length;
+    const named = (date: string) => (date.length > 10 ? { key: date, date: date.slice(0, 10) } : { date });
+    const slots = upcoming(revision, after, remaining + ahead).filter(slot => !decidedSet.has(slot.date)).slice(0, remaining)
+      .map((slot): RoutineSlotView => slot.kind === 'due'
+        ? { kind: 'due', ...named(slot.date), at: new Date(slot.at).toISOString(), offsetMinutes: slot.offsetMinutes, repeated: slot.repeated }
+        : { kind: 'missing', ...named(slot.date) });
+    previews.set(routineId, { key, slots });
+    return slots.map(slot => ({ ...slot }));
+  }
+
   function views(): RoutineView[] {
     const at = now();
-    return all('SELECT * FROM routines ORDER BY created_at, id').map(row => {
+    const rows = all('SELECT * FROM routines ORDER BY created_at, id');
+    const listed = new Set(rows.map(row => str(row, 'id')));
+    for (const cache of [previews, revisions]) for (const id of cache.keys()) if (!listed.has(id)) cache.delete(id);
+    /**
+     * A date decided before the day before yesterday in UTC can neither match a slot nor count as ahead: offsets stay
+     * within a day of UTC, and a clock set back across midnight moves the local date back by one day at most.
+     */
+    const recent = new Date(Date.parse(at) - 2 * 24 * 60 * MINUTE).toISOString().slice(0, 10);
+    const decided = new Map<string, string[]>();
+    for (const row of all(`SELECT routine_id, local_date FROM routine_occurrences
+      WHERE routine_id IN (SELECT id FROM routines WHERE state <> 'ended') AND local_date >= ? ORDER BY routine_id, local_date`, recent)) {
+      const id = str(row, 'routine_id');
+      const dates = decided.get(id) ?? [];
+      dates.push(str(row, 'local_date'));
+      decided.set(id, dates);
+    }
+    const lasts = new Map(all(`SELECT o.* FROM routines r JOIN routine_occurrences o
+      ON o.rowid = (SELECT rowid FROM routine_occurrences WHERE routine_id = r.id ORDER BY decided_at DESC, rowid DESC LIMIT 1)`).map(row => [str(row, 'routine_id'), row]));
+    return rows.map(row => {
       const id = str(row, 'id');
       const revision = currentRevision(row);
       const state = stateOf(row);
       const heldOn = strOrNull(row, 'held_on');
-      const decided = new Set(all('SELECT local_date FROM routine_occurrences WHERE routine_id = ?', id).map(r => str(r, 'local_date')));
       const anchor = strOrNull(row, 'anchor');
       const remaining = state === 'ended' ? 0 : Math.min(ROUTINE_LIMITS.previewSlots, revision.cap - int(row, 'admitted'));
-      const after = Date.parse(anchor === null ? at : later(anchor, at));
-      const ahead = [...decided].filter(date => date >= localDateAt(after, revision.zone)).length;
-      const slots = remaining > 0 ? upcoming(revision, after, remaining + ahead).filter(slot => !decided.has(slot.date)).slice(0, remaining) : [];
-      const named = (key: string) => (key.length > 10 ? { key, date: key.slice(0, 10) } : { date: key });
-      const last = get('SELECT * FROM routine_occurrences WHERE routine_id = ? ORDER BY decided_at DESC, rowid DESC LIMIT 1', id);
+      const slots = remaining > 0 ? preview(id, revision, Date.parse(anchor === null ? at : later(anchor, at)), remaining, decided.get(id) ?? []) : [];
+      const last = lasts.get(id);
       return {
-        id, botId: str(row, 'bot_id'), revision: revision.n, text: revision.text, time: revision.time, weekdays: [...revision.weekdays], ...(revision.spec ? { repeat: revision.spec } : {}),
+        id, botId: str(row, 'bot_id'), revision: revision.n, text: revision.text, time: revision.time, weekdays: [...revision.weekdays], ...(revision.spec ? { repeat: { ...revision.spec } } : {}),
         zone: revision.zone, endsOn: revision.endsOn, cap: revision.cap, admitted: int(row, 'admitted'), state,
         endedBecause: oneOfOrNull(row, 'ended_because', ['cap', 'end_date'] as const),
         heldOn: heldOn === null ? null : blockers(id).find(blocker => blocker.key === heldOn)
           ?? { key: heldOn, state: 'uncertain', kind: heldOn.startsWith('action:') ? 'action' : heldOn.startsWith('mission:') ? 'mission' : 'call', workId: null, label: 'Un effet précédent reste incertain.' },
-        upcoming: slots.map(slot => slot.kind === 'due'
-          ? { kind: 'due', ...named(slot.date), at: new Date(slot.at).toISOString(), offsetMinutes: slot.offsetMinutes, repeated: slot.repeated }
-          : { kind: 'missing', ...named(slot.date) }),
+        upcoming: slots,
         last: last ? decisionView(last) : null,
         createdAt: str(row, 'created_at'), updatedAt: str(row, 'updated_at'),
       };
@@ -489,6 +536,11 @@ export function createRoutines(kit: Pick<LedgerKit, 'get' | 'all' | 'run' | 'tra
     views,
     count: botId => int(get('SELECT COUNT(*) AS n FROM routines WHERE bot_id = ?', botId) ?? {}, 'n'),
     markPurge(botId) {
+      for (const row of all('SELECT id FROM routines WHERE bot_id = ?', botId)) {
+        const id = str(row, 'id');
+        previews.delete(id);
+        revisions.delete(id);
+      }
       run(`INSERT OR IGNORE INTO purge_target(tbl, id) SELECT 'routines', id FROM routines WHERE bot_id = ?`, botId);
       const erased = `SELECT id FROM purge_target WHERE tbl = 'routines'`;
       run(`INSERT OR IGNORE INTO purge_target(tbl, id) SELECT 'routine_revisions', routine_id || ':' || n FROM routine_revisions WHERE routine_id IN (${erased})`);
