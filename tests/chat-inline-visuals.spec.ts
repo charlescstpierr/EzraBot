@@ -1383,12 +1383,15 @@ test("ouvrir en grand n’écrase pas la hauteur mémorisée du fil et réinitia
   lab,
 }) => {
   const message = await seedReply(lab, page);
-  const diagramCard = card(page, 0);
+  const diagramCard = cards(page).first();
+  const diagramInlineFrame = diagramCard.locator(
+    "> figure.ez-visual-figure > .ez-visual-surface > iframe.ez-visual-frame",
+  );
   const surface = diagramCard.locator(".ez-visual-surface");
   await expect(
-    inlineFrame(page, 0).contentFrame().locator("#root svg"),
+    diagramInlineFrame.contentFrame().locator("#root svg"),
   ).toBeVisible({ timeout: 20_000 });
-  await settled(inlineFrame(page, 0));
+  await settled(diagramInlineFrame);
   const diagram = await visualFrame(page, message.id, 0);
   await diagram.evaluate(() =>
     window.parent.postMessage(
@@ -1396,7 +1399,7 @@ test("ouvrir en grand n’écrase pas la hauteur mémorisée du fil et réinitia
       "*",
     ),
   );
-  await expect.poll(() => styleHeight(inlineFrame(page, 0))).toBe("180px");
+  await expect.poll(() => styleHeight(diagramInlineFrame)).toBe("180px");
   await expect.poll(() => rememberedHeight(page, message.id, 0)).toBe(180);
 
   // Opening the modal reports a much larger viewport height; the inline height and cache must stay 180px.
@@ -1423,6 +1426,19 @@ test("ouvrir en grand n’écrase pas la hauteur mémorisée du fil et réinitia
       .evaluate((el: HTMLElement) => el.style.height),
   ).toBe("180px");
 
+  // Opening the modal keeps its iframe pinned even when 3 other visual cards enter the viewport.
+  const firstTurn = await lab.ask("Trois autres visuels");
+  await firstTurn.finish(
+    [
+      fence("visual Autre 1", '<div style="height:120px">1</div>'),
+      fence("visual Autre 2", '<div style="height:120px">2</div>'),
+      fence("visual Autre 3", '<div style="height:120px">3</div>'),
+    ].join("\n\n"),
+  );
+  await expect(cards(page)).toHaveCount(5);
+  await expect(modal).toBeVisible();
+  await expect(modal.locator("iframe.ez-visual-frame")).toHaveCount(1);
+
   // Delay the remounted inline frame after Escape: data-ready must return to false until the new iframe loads.
   let releaseFrame: (() => void) | null = null;
   const routePattern = `**/api/messages/${message.id}/visuals/0?theme=light`;
@@ -1439,7 +1455,7 @@ test("ouvrir en grand n’écrase pas la hauteur mémorisée du fil et réinitia
   await page.keyboard.press("Escape");
   await expect(modal).toHaveCount(0);
   await expect(surface).toHaveAttribute("data-ready", "false");
-  expect(await styleHeight(inlineFrame(page, 0))).toBe("180px");
+  expect(await styleHeight(diagramInlineFrame)).toBe("180px");
   await expect.poll(() => releaseFrame !== null).toBe(true);
   releaseFrame!();
   await expect(surface).toHaveAttribute("data-ready", "true", {
@@ -1679,6 +1695,32 @@ test("un visuel qui change de hauteur au-dessus de la lecture ne déplace pas le
         expect(Math.abs((await thirdTop()) - beforeMixed)).toBeLessThanOrEqual(
           2,
         );
+
+        // When content grows below while the reader had been at the bottom without scrolling, opening code on a card
+        // must not teleport the viewport to the bottom.
+        await scroller.evaluate((el) => {
+          el.scrollTop = el.scrollHeight - el.clientHeight;
+        });
+        await scenario.waitForTimeout(100);
+        await scroller.evaluate((el) => {
+          const filler = document.createElement("div");
+          filler.style.height = "900px";
+          el.append(filler);
+        });
+        const beforeCodeTop = await scroller.evaluate((el) => el.scrollTop);
+        await cards(scenario)
+          .nth(2)
+          .getByRole("button", { name: "Voir le code" })
+          .click();
+        await expect(cards(scenario).nth(2).locator(".ez-visual-code")).toBeVisible();
+        await scenario.waitForTimeout(150);
+        const afterCodeDist = await scroller.evaluate(
+          (el) => el.scrollHeight - el.clientHeight - el.scrollTop,
+        );
+        expect(afterCodeDist).toBeGreaterThan(700);
+        expect(
+          Math.abs((await scroller.evaluate((el) => el.scrollTop)) - beforeCodeTop),
+        ).toBeLessThanOrEqual(5);
       } else {
         expect(await drift(scenario)).toBeGreaterThan(300);
       }

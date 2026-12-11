@@ -131,7 +131,6 @@ function observeCardInScroller(
           0,
           scroller.scrollHeight - scroller.clientHeight,
         );
-        const wasAtBottom = created.lastMaxScroll - created.lastScrollTop <= 2;
         const clamped = created.lastScrollTop - scroller.scrollTop;
         const scrollerTop = scroller.getBoundingClientRect().top;
         const cards = [...created.heights.keys()].sort(domOrder);
@@ -152,6 +151,10 @@ function observeCardInScroller(
           if (delta !== 0 && oldBottom <= scrollerTop) aboveDelta += delta;
         }
         if (!anyChanged) return;
+        const prevMaxScroll = Math.max(0, maxScroll - cumulativeShift);
+        const wasAtBottom =
+          prevMaxScroll - created.lastScrollTop <= 2 ||
+          (cumulativeShift < 0 && maxScroll - scroller.scrollTop <= 2);
         if (wasAtBottom) {
           scroller.scrollTop = maxScroll;
         } else if (aboveDelta !== 0) {
@@ -193,23 +196,44 @@ function useScrollAnchor(card: RefObject<HTMLElement | null>) {
 }
 
 /**
- * At most `maxConcurrentIframes` frames across the page. The most recently seen or asked-for cards hold the slots; a
- * card that scrolls out keeps its frame until another card needs the slot, so scrolling back does not reload it.
+ * At most `maxConcurrentIframes` frames across the page. Pinned cards (an open modal) stay mounted first; the most
+ * recently seen or asked-for cards hold the remaining slots so scrolling back does not reload them.
  */
-const slots: Array<(mounted: boolean) => void> = [];
+type SlotEntry = { notify: (mounted: boolean) => void; pinned: boolean };
+const slots: SlotEntry[] = [];
 function grant() {
-  slots.forEach((notify, i) =>
-    notify(i < INLINE_VISUAL_LIMITS.maxConcurrentIframes),
-  );
+  let remaining: number = INLINE_VISUAL_LIMITS.maxConcurrentIframes;
+  for (const entry of slots) {
+    if (!entry.pinned) continue;
+    entry.notify(true);
+    remaining = Math.max(0, remaining - 1);
+  }
+  for (const entry of slots) {
+    if (entry.pinned) continue;
+    entry.notify(remaining > 0);
+    if (remaining > 0) remaining -= 1;
+  }
 }
-function promote(notify: (mounted: boolean) => void) {
-  const at = slots.indexOf(notify);
-  if (at !== -1) slots.splice(at, 1);
-  slots.unshift(notify);
+function promote(notify: (mounted: boolean) => void, pinned = false) {
+  const at = slots.findIndex((entry) => entry.notify === notify);
+  const existing = at === -1 ? { notify, pinned } : slots.splice(at, 1)[0]!;
+  existing.pinned = pinned || existing.pinned;
+  slots.unshift(existing);
   grant();
 }
+function setPinned(notify: (mounted: boolean) => void, pinned: boolean) {
+  const entry = slots.find((item) => item.notify === notify);
+  if (entry) {
+    const wasPinned = entry.pinned;
+    entry.pinned = pinned;
+    if (pinned || wasPinned) promote(notify, pinned);
+    else grant();
+  } else if (pinned) {
+    promote(notify, true);
+  }
+}
 function release(notify: (mounted: boolean) => void) {
-  const at = slots.indexOf(notify);
+  const at = slots.findIndex((entry) => entry.notify === notify);
   if (at === -1) return;
   slots.splice(at, 1);
   grant();
@@ -237,7 +261,7 @@ function observe(element: Element, visible: () => void): () => void {
   };
 }
 
-function useFrameSlot(card: RefObject<HTMLElement | null>) {
+function useFrameSlot(card: RefObject<HTMLElement | null>, pinned = false) {
   const [mounted, setMounted] = useState(false);
   useEffect(() => {
     const element = card.current;
@@ -247,7 +271,10 @@ function useFrameSlot(card: RefObject<HTMLElement | null>) {
       release(setMounted);
     };
   }, [card]);
-  return { mounted, request: () => promote(setMounted) };
+  useEffect(() => {
+    setPinned(setMounted, pinned);
+  }, [pinned]);
+  return { mounted, request: () => promote(setMounted, pinned) };
 }
 
 function parseSnapshot(data: Record<string, unknown>): VisualSnapshot | null {
@@ -500,7 +527,7 @@ function VisualCard({
     null,
   );
   const labelId = useId();
-  const { mounted, request } = useFrameSlot(card);
+  const { mounted, request } = useFrameSlot(card, expanded);
   const inlineActive = mounted && !expanded;
   const src = `/api/messages/${encodeURIComponent(messageId)}/visuals/${block.index}?theme=${theme}`;
   const inlineKey = inlineActive ? src : null;
