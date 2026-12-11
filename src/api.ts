@@ -108,12 +108,26 @@ export async function getAppView(
   lastView = etag ? { etag, view } : null;
   return view;
 }
-export const getAgentsView = async (signal?: AbortSignal) =>
-  (await getJson(
+/** The last missions view read and its tag, as for the app view. The early read's tag counts too. */
+let lastAgentsView: { etag: string; view: AgentsView } | null = null;
+export async function getAgentsView(signal?: AbortSignal): Promise<AgentsView> {
+  const known = lastAgentsView;
+  const response =
+    (await bootRead("agents", signal)) ??
+    (await fetch("/api/agents/view", {
+      signal,
+      headers: known ? { "if-none-match": known.etag } : {},
+    }));
+  if (response.status === 304 && known) return known.view;
+  const view = (await getJson(
     "/api/agents/view",
     signal,
-    await bootRead("agents", signal),
+    response,
   )) as AgentsView;
+  const etag = response.headers.get("etag");
+  lastAgentsView = etag ? { etag, view } : null;
+  return view;
+}
 export const getMission = async (id: string, signal?: AbortSignal) =>
   (await getJson(
     `/api/agents/missions/${encodeURIComponent(id)}`,

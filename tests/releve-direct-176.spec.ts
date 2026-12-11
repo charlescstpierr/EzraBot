@@ -260,7 +260,9 @@ test("l'onglet Missions suit les missions créées ailleurs sans recharger /api/
   let agentsPolls = 0;
   await page.route("**/api/agents/view", async (route) => {
     agentsPolls++;
-    const response = await route.fetch();
+    // The mock changes the view the server sends, so the page's tag must not get a 304 from the real server.
+    const { "if-none-match": _known, ...headers } = route.request().headers();
+    const response = await route.fetch({ headers });
     const body = (await response.json()) as {
       rev: number;
       missions: unknown[];

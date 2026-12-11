@@ -25,6 +25,7 @@ import type { ChannelRuntime } from './channel-runtime.js';
 import type { BrowserSessionRegistry } from './browser-session.js';
 import type { BrowserSessionLogEntry } from './browser-session-http.js';
 import { createFileCache } from './browser-static.js';
+import { matchesEtag } from './etag.js';
 import { BROWSER_SESSIONS_PATH } from './browser-session-protocol.js';
 import type { ProviderDesk } from './provider-config-protocol.js';
 import { inlineVisuals } from './lazy-visuals.js';
@@ -151,15 +152,6 @@ export function storeViewSoon(store: Store, schedule: 'immediate' | 'microtask' 
     pendingViews.set(store, next);
   }
   return next;
-}
-
-/** `If-None-Match` lists entity tags separated by commas; a weak match is enough for a GET. */
-function matchesEtag(header: string | undefined, etag: string): boolean {
-  if (!header) return false;
-  if (header.trim() === '*') return true;
-  const bare = (tag: string) => tag.trim().replace(/^W\//, '');
-  const wanted = bare(etag);
-  return header.split(',').some(tag => bare(tag) === wanted);
 }
 
 class HttpRefusal extends Error {
