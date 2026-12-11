@@ -779,12 +779,18 @@ function Thread({
     beforeEarlier.current = null;
     node.scrollTop = before.top + node.scrollHeight - before.height;
   }, [effectiveWindow]);
+  const scrolledFocus = useRef<string | undefined>(undefined);
   useEffect(() => {
-    if (!focusMessageId) return;
+    if (!focusMessageId) {
+      scrolledFocus.current = undefined;
+      return;
+    }
+    if (scrolledFocus.current === focusMessageId) return;
     const node = scroll.current?.querySelector(
       `[data-message-id="${CSS.escape(focusMessageId)}"]`,
     );
     if (!node) return;
+    scrolledFocus.current = focusMessageId;
     follow.current = false;
     node.scrollIntoView({ block: "center", behavior: "smooth" });
     setFocused(focusMessageId);
