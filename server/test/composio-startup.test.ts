@@ -36,9 +36,11 @@ const freePort = () => new Promise<number>(resolve => {
   });
 });
 
+const SERVER_DIR = fileURLToPath(new URL('../..', import.meta.url));
+
 /** Runs node with the watch until `done` sees the output, then stops it. */
 async function run(args: string[], env: NodeJS.ProcessEnv, done: (out: string) => boolean): Promise<string> {
-  const child = spawn(process.execPath, ['--import', WATCH, ...args], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+  const child = spawn(process.execPath, ['--import', WATCH, ...args], { cwd: SERVER_DIR, env, stdio: ['ignore', 'pipe', 'pipe'] });
   let out = '';
   const exited = new Promise(resolve => child.once('exit', resolve));
   child.stdout.on('data', chunk => { out += chunk; });
