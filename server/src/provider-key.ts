@@ -1,8 +1,14 @@
 import { randomUUID } from 'node:crypto';
 import { PROVIDER_KEY_PATTERN, type ProviderKeySource } from './tools-protocol.js';
 
+/** The named secrets of the desktop vault. A request without a slot names the Composio key. */
+export const VAULT_SLOTS = ['composio', 'openai', 'anthropic', 'gemini', 'local', 'honcho'] as const;
+export type VaultSlot = (typeof VAULT_SLOTS)[number];
+
+const invalidKey = (slot: VaultSlot) => new RangeError(slot === 'composio' ? 'Clé Composio invalide.' : 'Clé API invalide.');
+
 /**
- * Keeps the Composio key off disk in plaintext.
+ * Keeps provider keys (Composio and the AI providers) off disk in plaintext.
  * - Under the Electron desktop app with an encrypted OS keyring (`safeStorage`), the parent process
  *   holds the encrypted blob and talks to this server over the private parent-child IPC channel.
  * - Without an encrypted OS vault (CLI server or headless desktop), the key lives in this process's
@@ -11,18 +17,18 @@ import { PROVIDER_KEY_PATTERN, type ProviderKeySource } from './tools-protocol.j
 export type ProviderKeyStore = {
   /** True only when an encrypted OS vault persists the key across restarts. */
   readonly persistent: boolean;
-  /** Loads the persisted key once at startup, or null when absent or session-only. */
-  load(): Promise<string | null>;
+  /** Loads the persisted key of `slot` (Composio by default), or null when absent or session-only. */
+  load(slot?: VaultSlot): Promise<string | null>;
   /** Saves the key and returns where it lives (`vault` or `session`). */
-  save(key: string): Promise<Exclude<ProviderKeySource, 'env'>>;
+  save(key: string, slot?: VaultSlot): Promise<Exclude<ProviderKeySource, 'env'>>;
   /** Removes the persisted key, if any. */
-  remove(): Promise<void>;
+  remove(slot?: VaultSlot): Promise<void>;
 };
 
 export type VaultIpcRequest =
-  | { type: 'vault:load'; id: string }
-  | { type: 'vault:save'; id: string; key: string }
-  | { type: 'vault:remove'; id: string };
+  | { type: 'vault:load'; id: string; slot?: VaultSlot }
+  | { type: 'vault:save'; id: string; key: string; slot?: VaultSlot }
+  | { type: 'vault:remove'; id: string; slot?: VaultSlot };
 
 export type VaultIpcReply =
   | { type: 'vault:loaded'; id: string; persistent: boolean; key: string | null }
@@ -41,8 +47,8 @@ export function createSessionKeyStore(): ProviderKeyStore {
   return {
     persistent: false,
     async load() { return null; },
-    async save(key: string) {
-      if (!isValidProviderKey(key)) throw new RangeError('Clé Composio invalide.');
+    async save(key: string, slot: VaultSlot = 'composio') {
+      if (!isValidProviderKey(key)) throw invalidKey(slot);
       return 'session';
     },
     async remove() {},
@@ -80,11 +86,14 @@ export function createIpcKeyStore(channel: IpcChannel, timeoutMs = 5000): Provid
     });
   }
 
+  /** The Composio key travels without a slot, so an older desktop parent still understands it. */
+  const named = (slot: VaultSlot) => (slot === 'composio' ? {} : { slot });
+
   return {
     get persistent() { return persistent; },
-    async load() {
+    async load(slot: VaultSlot = 'composio') {
       try {
-        const reply = await request({ type: 'vault:load', id: randomUUID() });
+        const reply = await request({ type: 'vault:load', id: randomUUID(), ...named(slot) });
         if (reply.type !== 'vault:loaded') return null;
         persistent = reply.persistent;
         if (typeof reply.key !== 'string') return null;
@@ -95,17 +104,17 @@ export function createIpcKeyStore(channel: IpcChannel, timeoutMs = 5000): Provid
         return null;
       }
     },
-    async save(key: string) {
+    async save(key: string, slot: VaultSlot = 'composio') {
       const value = key.trim();
-      if (!isValidProviderKey(value)) throw new RangeError('Clé Composio invalide.');
-      const reply = await request({ type: 'vault:save', id: randomUUID(), key: value });
+      if (!isValidProviderKey(value)) throw invalidKey(slot);
+      const reply = await request({ type: 'vault:save', id: randomUUID(), key: value, ...named(slot) });
       if (reply.type !== 'vault:ack' || !reply.ok) throw new Error('vault:save_failed');
       const source = reply.source ?? 'vault';
       persistent = source === 'vault';
       return source;
     },
-    async remove() {
-      const reply = await request({ type: 'vault:remove', id: randomUUID() });
+    async remove(slot: VaultSlot = 'composio') {
+      const reply = await request({ type: 'vault:remove', id: randomUUID(), ...named(slot) });
       if (reply.type !== 'vault:ack' || !reply.ok) throw new Error('vault:remove_failed');
     },
   };

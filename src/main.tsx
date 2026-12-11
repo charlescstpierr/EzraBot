@@ -16,6 +16,7 @@ import {
   Sparkles,
   Users,
   CalendarClock,
+  KeyRound,
   ShieldCheck,
   Globe,
   Bell,
@@ -701,7 +702,11 @@ function App() {
             ) : route.page === "events" ? (
               <EventsPage port={port} subscriptionId={route.subscriptionId} />
             ) : route.page === "governance" ? (
-              <GovernancePage port={port} tab={route.tab} />
+              <GovernancePage
+                key={route.tab ?? "rules"}
+                port={port}
+                tab={route.tab}
+              />
             ) : route.page === "browser" ? (
               <BrowserSessionPanel
                 key={route.sessionId}
@@ -938,13 +943,22 @@ function App() {
                   className="outline"
                   onClick={() => setDialog("computer")}
                 >
-                  <Monitor size={17} aria-hidden="true" /> Ordinateur et connexion téléphone
+                  <Monitor size={17} aria-hidden="true" /> Ordinateur et
+                  connexion téléphone
                 </button>
                 <button
                   className="outline"
                   onClick={() => go({ page: "governance" })}
                 >
-                  <ShieldCheck size={17} aria-hidden="true" /> Gouvernance : droits, journal et coûts
+                  <ShieldCheck size={17} aria-hidden="true" /> Gouvernance :
+                  droits, journal et coûts
+                </button>
+                <button
+                  className="outline"
+                  onClick={() => go({ page: "governance", tab: "providers" })}
+                >
+                  <KeyRound size={17} aria-hidden="true" /> Fournisseurs IA :
+                  OpenAI, Anthropic, Gemini, Ollama
                 </button>
                 <button
                   className="outline"

@@ -8,7 +8,8 @@ import { fileURLToPath } from 'node:url';
 import { composeContext } from '../src/context.js';
 import type { EngineOutcome, UsageObservation } from '../src/domain.js';
 import { createCodexEngine, type RunInput } from '../src/engine.js';
-import { ChatEngineConfigError, ConcurrencyConfigError, chatConcurrency, chatEngineKind, chatEngineSlots, claudeSlots, createEnginePool, type EngineAdapter } from '../src/engine-pool.js';
+import { ChatEngineConfigError, ConcurrencyConfigError, chatConcurrency, chatEngineKind, chatEngineSlots, claudeSlots, createEnginePool, createEngineRouter, type EngineAdapter } from '../src/engine-pool.js';
+import type { Engine } from '../src/engine.js';
 
 const fixture = fileURLToPath(new URL('./fixtures/fake-app-server.js', import.meta.url));
 const claudeFixture = fileURLToPath(new URL('./fixtures/fake-claude.js', import.meta.url));
@@ -157,4 +158,85 @@ test('stopping a call on one slot leaves the other slot’s call and App Server 
     delete process.env.MINO_TEST_RPC_PROBE;
     await pool.close();
   }
+});
+
+const COUNTS = { input: 1, cachedInput: 0, cacheWriteInput: 0, output: 1, reasoningOutput: 0, total: 2 };
+
+/** A scripted engine: each run waits for `release`, then succeeds. It counts its closes and lets the test emit usage. */
+function scripted(name: string) {
+  const models = [{ id: name, displayName: name, isDefault: true, efforts: ['medium'], defaultEffort: 'medium', speeds: [] }];
+  const usage = new Set<(observation: UsageObservation) => void>();
+  let release: () => void = () => {};
+  const engine: Engine & { closes: number; runs: number; emit(turnId: string): void; release(): void } = {
+    closes: 0,
+    runs: 0,
+    status: () => ({ state: 'ready', account: 'api', models }),
+    catalog: async () => ({ state: 'ready', account: 'api', models }),
+    async run(): Promise<EngineOutcome> {
+      engine.runs += 1;
+      await new Promise<void>(done => { release = done; });
+      return { kind: 'succeeded', reply: { reply: name, deliverable: null }, used: { model: name, effort: 'medium', speed: 'standard' }, threadId: 't', turnId: name };
+    },
+    onUsage(listener) {
+      usage.add(listener);
+      return () => usage.delete(listener);
+    },
+    async close() { engine.closes += 1; },
+    emit: turnId => { for (const listener of usage) listener({ threadId: 't', turnId, usage: { last: COUNTS, total: COUNTS, modelContextWindow: null } }); },
+    release: () => release(),
+  };
+  return engine;
+}
+
+test('a router adds, replaces and removes an API engine while it runs: lists, usage and calls follow at once', async () => {
+  const codexEngine = scripted('codex');
+  const router = createEngineRouter({ defaultKind: 'codex', capacity: 2, engines: { codex: codexEngine } });
+  const seen: string[] = [];
+  router.onUsage(observation => seen.push(observation.turnId));
+  assert.deepEqual(router.kinds, ['codex']);
+
+  const first = scripted('openai-1');
+  await router.setEngine('openai', first);
+  assert.deepEqual(router.kinds, ['codex', 'openai']);
+  assert.deepEqual(router.providers().find(provider => provider.engine === 'openai')?.models, ['openai-1']);
+  first.emit('usage-from-added-engine');
+  assert.deepEqual(seen, ['usage-from-added-engine'], 'a listener added before the engine still hears it');
+
+  const running = router.run({ ...input(), engine: 'openai' });
+  await new Promise(done => setImmediate(done));
+  const second = scripted('openai-2');
+  await router.setEngine('openai', second);
+  assert.equal(first.closes, 0, 'the replaced engine is not closed under a running turn');
+  first.release();
+  const outcome = await running;
+  assert.equal(outcome.kind === 'succeeded' && outcome.turnId, 'openai-1');
+  await new Promise(done => setImmediate(done));
+  assert.equal(first.closes, 1, 'the replaced engine closes once its turn ended');
+  first.emit('late-usage');
+  assert.deepEqual(seen, ['usage-from-added-engine'], 'a closed engine is no longer followed');
+
+  await router.removeEngine('openai');
+  assert.deepEqual(router.kinds, ['codex']);
+  assert.equal(second.closes, 1);
+  const refused = await router.run({ ...input(), engine: 'openai' });
+  assert.equal(refused.kind === 'failed' && refused.code, 'provider_unavailable');
+  assert.equal(codexEngine.runs, 0, 'no other engine answered');
+  await assert.rejects(router.removeEngine('codex'), /par défaut/);
+  await router.close();
+  assert.equal(codexEngine.closes, 1);
+});
+
+test('a retired engine still running its last turn closes once, even when the router closes at the same time', async () => {
+  const router = createEngineRouter({ defaultKind: 'codex', capacity: 2, engines: { codex: scripted('codex'), openai: scripted('openai') } });
+  const openai = router.engineFor('openai') as ReturnType<typeof scripted>;
+  const running = router.run({ ...input(), engine: 'openai' });
+  await new Promise(done => setImmediate(done));
+  await router.removeEngine('openai');
+  assert.equal(openai.closes, 0, 'the removed engine waits for its turn');
+  const closed = router.close();
+  openai.release();
+  await running;
+  await closed;
+  await new Promise(done => setImmediate(done));
+  assert.equal(openai.closes, 1);
 });

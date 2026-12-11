@@ -3,7 +3,7 @@ import { mkdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { BackendError, reapServerTree, startBackend, type Backend } from './backend';
-import { dataLayout, dataRoot, type DataLayout, DesktopConfigError, desktopPort, enginesNotice, findEngines, searchDirs, serverEnvironment } from './env';
+import { dataLayout, dataRoot, type DataLayout, DesktopConfigError, desktopPort, ENGINES_NOTICE, findEngines, searchDirs, serverEnvironment, shouldWarnMissingEngines } from './env';
 import { errorPage, startingPage } from './pages';
 import type { PageAction } from './policy';
 import { createSecretVault } from './secret-vault';
@@ -57,6 +57,7 @@ function run(): void {
   let closeConfirmed = false;
   let quitting = false;
   let signalled = false;
+  let enginesChecked = false;
   const engines = findEngines(env, home);
 
   app.on('second-instance', () => {
@@ -94,6 +95,22 @@ function run(): void {
       if (!quitting) void show(window, errorPage('Le serveur d’EzraBot s’est arrêté de façon inattendue.', `code ${code ?? 'signal'}`));
     });
     await show(window, current.url);
+    if (!enginesChecked) {
+      enginesChecked = true;
+      void warnMissingEngines(current);
+    }
+  }
+
+  /** Warns once per launch when no engine can answer: no Codex, no Claude, and the server restored no AI provider. */
+  async function warnMissingEngines(current: Backend): Promise<void> {
+    if (!shouldWarnMissingEngines(engines, await current.diagnostics())) {
+      log({ event: 'engines', codex: engines.codex !== null, claude: engines.claude !== null });
+      return;
+    }
+    log({ event: 'engines-missing' });
+    if (window && !window.isDestroyed() && !quitting) {
+      void dialog.showMessageBox(window, { type: 'warning', title: 'EzraBot', message: 'Moteur de réponse introuvable', detail: ENGINES_NOTICE });
+    }
   }
 
   function restart(): void {
@@ -191,15 +208,6 @@ function run(): void {
     });
     window.on('closed', () => { window = null; });
 
-    const notice = enginesNotice(engines);
-    if (notice) {
-      log({ event: 'engines-missing' });
-      window.once('ready-to-show', () => {
-        if (window) void dialog.showMessageBox(window, { type: 'warning', title: 'EzraBot', message: 'Moteur de réponse introuvable', detail: notice });
-      });
-    } else {
-      log({ event: 'engines', codex: engines.codex !== null, claude: engines.claude !== null });
-    }
     restart();
   });
 }

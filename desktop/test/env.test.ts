@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { chmodSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { dataLayout, dataRoot, DEFAULT_PORT, desktopPort, enginesNotice, findEngines, serverEnvironment } from '../src/env';
+import { dataLayout, dataRoot, DEFAULT_PORT, desktopPort, ENGINES_NOTICE, findEngines, serverEnvironment, shouldWarnMissingEngines } from '../src/env';
 import { tempDir } from './support';
 
 test('the data folder is explicit and never follows MINO_DATA_DIR', () => {
@@ -26,13 +26,30 @@ test('engines are found in the user folders a menu launch leaves out of PATH', t
   const bin = join(home, '.local/bin');
   mkdirSync(bin, { recursive: true });
   assert.deepEqual(findEngines({ PATH: '/nonexistent' }, home), { codex: null, claude: null });
-  assert.match(enginesNotice({ codex: null, claude: null }) ?? '', /Ni Codex ni Claude/);
+  assert.equal(shouldWarnMissingEngines({ codex: null, claude: null }, null), true);
 
   writeFileSync(join(bin, 'claude'), '#!/bin/sh\n');
   assert.equal(findEngines({ PATH: '/nonexistent' }, home).claude, null, 'a file that cannot run is not an engine');
   chmodSync(join(bin, 'claude'), 0o755);
   assert.deepEqual(findEngines({ PATH: '/nonexistent' }, home), { codex: null, claude: join(bin, 'claude') });
-  assert.equal(enginesNotice({ codex: null, claude: join(bin, 'claude') }), null);
+  assert.equal(shouldWarnMissingEngines({ codex: null, claude: join(bin, 'claude') }, null), false);
+});
+
+test('without Codex or Claude the notice points to Fournisseurs IA, and only a provider the server restored silences it', () => {
+  const none = { codex: null, claude: null };
+  assert.match(ENGINES_NOTICE, /Ni Codex ni Claude/);
+  assert.match(ENGINES_NOTICE, /Préférences → Gouvernance → Fournisseurs IA/);
+  assert.match(ENGINES_NOTICE, /OpenAI, Anthropic ou Gemini/);
+  assert.match(ENGINES_NOTICE, /Ollama ou de vLLM/);
+  const diagnostics = (configured: string[]) => ({
+    providers: ['codex', 'claude', 'openai', 'anthropic', 'gemini', 'local'].map(engine => ({ engine, configured: engine === 'codex' || configured.includes(engine) })),
+  });
+  assert.equal(shouldWarnMissingEngines(none, diagnostics(['openai'])), false);
+  assert.equal(shouldWarnMissingEngines(none, diagnostics(['local'])), false);
+  assert.equal(shouldWarnMissingEngines(none, diagnostics([])), true, 'Codex alone is the default slot, not an installed engine');
+  assert.equal(shouldWarnMissingEngines(none, null), true, 'a server that does not answer restored nothing known');
+  assert.equal(shouldWarnMissingEngines(none, { providers: 'broken' }), true);
+  assert.equal(shouldWarnMissingEngines({ codex: '/usr/bin/codex', claude: null }, diagnostics([])), false);
 });
 
 test('the server environment is an allowlist', () => {

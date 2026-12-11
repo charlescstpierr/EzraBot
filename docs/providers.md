@@ -25,6 +25,21 @@ MINO_CHAT_ENGINE=local MINO_LOCAL_BASE_URL=http://127.0.0.1:11434/v1 npm start
 - Claude Code existe quand il est le moteur par défaut ou quand `MINO_CLAUDE_BIN` le nomme.
 - `MINO_OPENAI_BASE_URL`, `MINO_ANTHROPIC_BASE_URL` et `MINO_GEMINI_BASE_URL` remplacent l’adresse du fournisseur, par exemple pour un proxy ou un test local. L’adresse doit être https, ou http sur la boucle locale (`127.0.0.1`, `localhost`, `[::1]`). Elle ne contient ni identifiant, ni `?`, ni `#`, même vides. Les `/` de fin sont retirés. Une adresse refusée, ou une adresse sans sa clé, arrête le démarrage.
 
+## Configuration dans l’application
+
+**Préférences → Gouvernance → Fournisseurs IA** configure OpenAI, Anthropic, Gemini et le serveur local sans variable d’environnement et sans redémarrage.
+
+- OpenAI, Anthropic et Gemini demandent leur clé API. Le serveur local demande son adresse (IP de bouclage littérale), un modèle facultatif et une clé facultative.
+- Le fournisseur est actif dès l’enregistrement : pour le chat, pour les documents, dans la création d’un Bot et dans ses réglages de modèle.
+- Dans l’application de bureau, chaque clé est chiffrée par le trousseau du système (`safeStorage`) dans `<slot>.key.enc` du dossier de données. Sans trousseau chiffré, la clé reste en mémoire pour la session seulement. Aucune clé n’est écrite en clair sur disque, ni placée dans l’environnement d’un processus enfant.
+- L’adresse et le modèle du serveur local, qui ne sont pas des secrets, vont dans `providers.json` (mode 0600) du dossier de données du serveur.
+- Un fournisseur réglé par une variable d’environnement s’affiche « Environnement ». La page ne peut ni le remplacer ni le retirer.
+- **Vérifier**, sur la carte du serveur local, lui redemande son état et ses modèles : un serveur démarré après son réglage passe à « Prêt » sans redémarrage.
+- Si `providers.json` ou le trousseau refuse une écriture, l’autre est remis dans son état précédent : au redémarrage, l’ancienne adresse ne reçoit jamais la nouvelle clé.
+- Un nom de modèle qui contient la clé du fournisseur est ignoré : il n’apparaît ni dans le catalogue, ni dans le diagnostic, ni dans le registre d’usage.
+- **Retirer** efface la clé et arrête le fournisseur. Un Bot épinglé sur lui reçoit ensuite `provider_unavailable` ; aucun autre fournisseur ne prend le relais.
+- Les routes `GET /api/providers/config`, `POST /api/providers/config`, `POST /api/providers/config/remove` et `POST /api/providers/config/refresh` exigent le jeton de la page, comme les autres routes du PC. Aucune réponse ne contient de clé.
+
 ## Modèle local (Ollama, vLLM)
 
 ```bash
