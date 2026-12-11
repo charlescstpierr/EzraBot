@@ -1,0 +1,255 @@
+import {
+  expect,
+  test,
+  type APIRequestContext,
+  type Page,
+} from "@playwright/test";
+import type { PcView } from "../server/src/tools-protocol";
+
+const BASE = "http://127.0.0.1:4399";
+// Its fake App Server streams a request that says « réponse lente » in 16 pieces, one every 200 ms.
+const SLOW = "http://127.0.0.1:4398";
+const headers = (base: string) => ({
+  origin: base,
+  "x-mino-csrf": "test-only-token",
+});
+
+/** Counts the page's readings of `/api/view`. */
+function viewReadings(page: Page) {
+  const seen = { count: 0 };
+  page.on("request", (request) => {
+    if (new URL(request.url()).pathname === "/api/view") seen.count++;
+  });
+  return seen;
+}
+
+async function command(
+  request: APIRequestContext,
+  base: string,
+  data: Record<string, unknown>,
+) {
+  const response = await request.post(`${base}/api/commands`, {
+    headers: headers(base),
+    data: { requestId: crypto.randomUUID(), ...data },
+  });
+  expect(response.status(), await response.text()).toBe(200);
+  return (await response.json()).result as { botId: string; workId: string };
+}
+
+const view = async (request: APIRequestContext, base: string) =>
+  (await (await request.get(`${base}/api/view`)).json()) as PcView;
+
+/** The QA servers are shared and cap a space at 20 Bots: each test deletes the Bots it made. */
+const created: { base: string; botId: string }[] = [];
+test.afterEach(async ({ request }) => {
+  for (const { base, botId } of created.splice(0)) {
+    const bot = (await view(request, base)).bots.find((b) => b.id === botId);
+    if (!bot) continue;
+    await command(request, base, {
+      type: "bot.delete",
+      botId,
+      confirmName: bot.name,
+      expected: bot.deletion,
+    });
+  }
+});
+
+async function createBot(
+  request: APIRequestContext,
+  name: string,
+  base = BASE,
+) {
+  const model = (await view(request, base)).bots[0];
+  const { botId } = await command(request, base, {
+    type: "bot.create",
+    name,
+    title: "relevé",
+    shape: model?.shape,
+    color: model?.color,
+  });
+  created.push({ base, botId });
+  return botId;
+}
+
+const ready = (page: Page) =>
+  expect(
+    page.getByRole("textbox", { name: "Message", exact: true }),
+  ).toBeEnabled();
+const botButton = (page: Page, name: string) =>
+  page
+    .locator(".threads")
+    .getByRole("button", { name: new RegExp(`^${name}`) });
+
+test("avec le flux direct, la page lit la vue une fois au démarrage, puis seulement quand le serveur annonce un changement", async ({
+  page,
+  request,
+}) => {
+  const readings = viewReadings(page);
+  await page.goto("/");
+  await ready(page);
+  await page.waitForTimeout(1000);
+  expect(readings.count, "one reading at start, none more for hello").toBe(1);
+  // The 1.2 s poll read the view 5 times in 6 s. Only a change on the shared server may add one.
+  await page.waitForTimeout(6000);
+  expect(
+    readings.count,
+    "an idle page reads almost nothing",
+  ).toBeLessThanOrEqual(2);
+
+  const name = `Relevé ${Date.now().toString(36)}`;
+  await createBot(request, name);
+  await expect(botButton(page, name)).toBeVisible({ timeout: 3000 });
+  expect(readings.count).toBeGreaterThan(1);
+});
+
+test("quand le flux direct se coupe, la page relit la vue toute seule et montre les changements", async ({
+  page,
+  request,
+}) => {
+  await page.route("**/api/stream", (route) =>
+    route.fulfill({
+      status: 200,
+      headers: { "content-type": "text/event-stream; charset=utf-8" },
+      body: `retry: 600000\n\nevent: hello\ndata: ${JSON.stringify({ rev: 0, partials: [] })}\n\n`,
+    }),
+  );
+  const readings = viewReadings(page);
+  await page.goto("/");
+  await ready(page);
+  const before = readings.count;
+  await page.waitForTimeout(3000);
+  expect(readings.count - before).toBeGreaterThanOrEqual(2);
+
+  const name = `Repli ${Date.now().toString(36)}`;
+  await createBot(request, name);
+  await expect(botButton(page, name)).toBeVisible({ timeout: 3000 });
+});
+
+/** `<time>` texts that differ from the browser's own format of their `dateTime`. */
+const wrongTimes = (page: Page) =>
+  page.evaluate(
+    () =>
+      [...document.querySelectorAll(".ez-chat-message time")].filter(
+        (time) =>
+          time.textContent !==
+          new Date((time as HTMLTimeElement).dateTime).toLocaleTimeString(
+            "fr-CA",
+            { hour: "2-digit", minute: "2-digit" },
+          ),
+      ).length,
+  );
+
+test("pendant une réponse en direct, les messages enregistrés gardent leur heure et la carte du travail suit la vue", async ({
+  page,
+  request,
+}) => {
+  const name = `Direct ${Date.now().toString(36)}`;
+  const botId = await createBot(request, name, SLOW);
+  await command(request, SLOW, {
+    type: "message.send",
+    botId,
+    text: "Bonjour",
+    attachments: [],
+  });
+  await page.goto(SLOW);
+  await botButton(page, name).click();
+  await ready(page);
+  const saved = page.locator(".ez-chat-assistant:not(.ez-chat-live)");
+  await expect(saved).toHaveCount(1);
+
+  const { workId } = await command(request, SLOW, {
+    type: "message.send",
+    botId,
+    text: `réponse lente pour ${name}`,
+    attachments: [],
+  });
+  const card = page.locator(`[data-work-id="${workId}"]`);
+  const live = page.locator(".ez-chat-live");
+  await expect(card).toHaveAttribute("data-state", "running");
+  await expect
+    .poll(
+      async () =>
+        ((await live.locator(".markdown").textContent()) ?? "").length,
+    )
+    .toBeGreaterThan(40);
+  expect(await wrongTimes(page), "times while the reply is written").toBe(0);
+
+  await expect(
+    saved.filter({ hasText: "Phrase 8 écrite pas à pas." }),
+  ).toHaveCount(1, { timeout: 15_000 });
+  await expect(live).toHaveCount(0);
+  await expect(card).toHaveCount(0);
+  await expect(saved).toHaveCount(2);
+  await expect(page.locator(".ez-chat-user")).toHaveCount(2);
+  expect(await wrongTimes(page), "times after the reply is saved").toBe(0);
+});
+
+test("l'onglet Missions suit les missions créées ailleurs sans recharger /api/view", async ({
+  page,
+}) => {
+  const title = `Mission externe ${Date.now().toString(36)}`;
+  let externalCreated = false;
+  let agentsPolls = 0;
+  await page.route("**/api/agents/view", async (route) => {
+    agentsPolls++;
+    const response = await route.fetch();
+    const body = (await response.json()) as {
+      rev: number;
+      missions: unknown[];
+      projects: unknown[];
+      queue: string[];
+      engine: { state: string };
+    };
+    if (externalCreated) {
+      body.rev += 1;
+      body.missions = [
+        {
+          id: "msn-ext-176",
+          projectId: "prj-ext-176",
+          title,
+          originMessageId: null,
+          status: "running",
+          goalRev: 1,
+          attemptsUsed: 1,
+          maxAttempts: 3,
+          threadId: null,
+          acceptedAttemptId: null,
+          createdAt: "2026-12-01T10:00:00Z",
+          updatedAt: "2026-12-01T10:00:01Z",
+          mode: "solo",
+          parentId: null,
+          lead: null,
+          waiting: null,
+          tree: { used: 1, max: 8 },
+        },
+        ...body.missions,
+      ];
+      body.projects = [
+        {
+          id: "prj-ext-176",
+          name: "Projet externe",
+          path: "/tmp/prj-ext-176",
+          git: false,
+          checkCommand: null,
+          archived: false,
+          createdAt: "2026-12-01T10:00:00Z",
+          leadBotId: null,
+        },
+        ...body.projects,
+      ];
+    }
+    await route.fulfill({ response, json: body });
+  });
+
+  await page.goto("/");
+  await ready(page);
+  await page.waitForTimeout(1000);
+  const readings = viewReadings(page);
+  const pollsBeforeMissions = agentsPolls;
+  await page.getByRole("button", { name: /^Missions/ }).click();
+  externalCreated = true;
+
+  await expect(page.getByText(title)).toBeVisible({ timeout: 4000 });
+  expect(agentsPolls).toBeGreaterThan(pollsBeforeMissions);
+  expect(readings.count, "opening Missions does not poll /api/view").toBe(0);
+});

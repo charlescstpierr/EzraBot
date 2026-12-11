@@ -25,9 +25,9 @@ import {
   SquareCheck,
   LayoutGrid,
 } from "lucide-react";
-import type { CommandOf } from "../server/src/protocol";
+import type { CommandOf, MessageView } from "../server/src/protocol";
 import type { PcView } from "../server/src/tools-protocol";
-import type { AgentsView } from "../server/src/agent-protocol";
+import type { AgentsView, MissionStatus } from "../server/src/agent-protocol";
 import { openDrafts, type KeyValueStorage } from "../server/web/drafts";
 import { forgetSearch } from "../server/web/search";
 import {
@@ -84,6 +84,16 @@ const PHONE_TABS = [
   { id: "inbox", label: "À votre tour", Icon: SquareCheck },
   { id: "characters", label: "Bots", Icon: LayoutGrid },
 ] as const;
+
+/** Without the live stream, or while something moves without a new revision, the page reads the view this often. */
+const POLL_MS = 1200;
+/** With the live stream, a slow reading still catches a change that sends no revision. */
+const SLOW_POLL_MS = 15_000;
+const ACTIVE_MISSION: ReadonlySet<MissionStatus> = new Set([
+  "queued",
+  "running",
+  "stopping",
+]);
 
 function browserStorage(
   kind: "localStorage" | "sessionStorage",
@@ -147,6 +157,8 @@ function App() {
   /** Replies being written, by work. Each stays until the view shows its attempt ended. */
   const [live, setLive] = useState<LiveReplies>(() => new Map());
   const refresh = useRef<() => void>(() => {});
+  const wakeAgents = useRef<() => void>(() => {});
+  const watchingMissions = useRef(false);
   const drafts = useMemo(
     () =>
       openDrafts({
@@ -175,22 +187,76 @@ function App() {
     },
     [drafts],
   );
-  const applyAgents = useCallback(
+  const isAgentsMoving = useCallback(
     (next: AgentsView) =>
+      next.engine.state === "starting" ||
+      next.queue.length > 0 ||
+      next.missions.some((m) => ACTIVE_MISSION.has(m.status)),
+    [],
+  );
+  const applyAgents = useCallback(
+    (next: AgentsView) => {
       setAgents((previous) =>
         previous && previous.rev > next.rev ? previous : next,
-      ),
-    [],
+      );
+      if (isAgentsMoving(next)) wakeAgents.current();
+    },
+    [isAgentsMoving],
   );
   const runner = useMemo(
     () => createRunner({ app: applyApp, agents: applyAgents }),
     [applyApp, applyAgents],
   );
   useEffect(() => {
+    const watching = route.page === "missions" || route.page === "inbox";
+    watchingMissions.current = watching;
+    if (watching) wakeAgents.current();
+  }, [route.page]);
+  useEffect(() => {
     const abort = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
+    let agentsTimer: ReturnType<typeof setTimeout>;
     let polling = false;
+    let pollingAgents = false;
     let again = false;
+    let streaming = false;
+    let seenHello = false;
+    let appMoving = true;
+    let agentsMoving = false;
+    let shownRev = -1;
+    let awaitedRev = -1;
+    let pollStartedAt = 0;
+
+    function scheduleApp() {
+      clearTimeout(timer);
+      timer = setTimeout(poll, streaming && !appMoving ? SLOW_POLL_MS : POLL_MS);
+    }
+
+    function scheduleAgents() {
+      clearTimeout(agentsTimer);
+      if (!streaming || appMoving) return;
+      if (!agentsMoving && !watchingMissions.current) return;
+      agentsTimer = setTimeout(pollAgents, POLL_MS);
+    }
+
+    async function pollAgents() {
+      if (abort.signal.aborted || polling || pollingAgents) return;
+      if (!streaming || appMoving) return;
+      if (!agentsMoving && !watchingMissions.current) return;
+      pollingAgents = true;
+      try {
+        const next = await getAgentsView(abort.signal);
+        if (abort.signal.aborted) return;
+        agentsMoving = isAgentsMoving(next);
+        applyAgents(next);
+      } catch {
+        agentsMoving = true;
+      } finally {
+        pollingAgents = false;
+      }
+      scheduleAgents();
+    }
+
     async function poll() {
       if (abort.signal.aborted) return;
       if (polling) {
@@ -199,6 +265,7 @@ function App() {
       }
       polling = true;
       again = false;
+      pollStartedAt = Date.now();
       const responses = await Promise.allSettled([
         getAppView(abort.signal),
         getAgentsView(abort.signal),
@@ -208,8 +275,20 @@ function App() {
         return;
       }
       const [app, agent] = responses;
-      if (app.status === "fulfilled") applyApp(app.value);
-      if (agent.status === "fulfilled") applyAgents(agent.value);
+      if (app.status === "fulfilled") {
+        applyApp(app.value);
+        shownRev = app.value.rev;
+        if (awaitedRev > shownRev) again = true;
+      }
+      awaitedRev = -1;
+      if (agent.status === "fulfilled") {
+        agentsMoving = isAgentsMoving(agent.value);
+        applyAgents(agent.value);
+      } else {
+        agentsMoving = true;
+      }
+      appMoving =
+        app.status !== "fulfilled" || app.value.engine.state === "starting";
       const failure = responses.find((r) => r.status === "rejected");
       setOffline(
         failure?.status === "rejected"
@@ -221,40 +300,63 @@ function App() {
       polling = false;
       clearTimeout(timer);
       if (again) void poll();
-      else timer = setTimeout(poll, 1200);
+      else {
+        scheduleApp();
+        scheduleAgents();
+      }
     }
     refresh.current = () => {
       clearTimeout(timer);
       void poll();
+    };
+    wakeAgents.current = () => {
+      agentsMoving = true;
+      scheduleAgents();
     };
     void poll();
     const foreground = () => {
       if (!document.hidden) refresh.current();
     };
     document.addEventListener("visibilitychange", foreground);
+    const closeLive = openLive({
+      hello(rev, partials) {
+        const reconnected = seenHello;
+        seenHello = true;
+        setLive(new Map(partials.map((p) => [p.workId, p])));
+        streaming = true;
+        if (polling) {
+          if (reconnected || Date.now() - pollStartedAt > 150) again = true;
+          else awaitedRev = Math.max(awaitedRev, rev);
+        } else if (reconnected || rev !== shownRev) {
+          refresh.current();
+        } else {
+          scheduleApp();
+          scheduleAgents();
+        }
+      },
+      rev(rev) {
+        if (rev >= shownRev) refresh.current();
+      },
+      reply(partial) {
+        setLive((previous) => mergeReply(previous, partial));
+      },
+      down() {
+        if (!streaming) return;
+        streaming = false;
+        clearTimeout(agentsTimer);
+        refresh.current();
+      },
+    });
     return () => {
+      closeLive();
       abort.abort();
       clearTimeout(timer);
+      clearTimeout(agentsTimer);
       refresh.current = () => {};
+      wakeAgents.current = () => {};
       document.removeEventListener("visibilitychange", foreground);
     };
-  }, [applyApp, applyAgents]);
-  useEffect(
-    () =>
-      openLive({
-        hello(partials) {
-          setLive(new Map(partials.map((p) => [p.workId, p])));
-          refresh.current();
-        },
-        rev() {
-          refresh.current();
-        },
-        reply(partial) {
-          setLive((previous) => mergeReply(previous, partial));
-        },
-      }),
-    [],
-  );
+  }, [applyApp, applyAgents, isAgentsMoving]);
   useEffect(() => {
     if (!view) return;
     setLive((previous) => pruneReplies(previous, view.works));
@@ -419,10 +521,35 @@ function App() {
     if (next.page === "chat" && next.botId && next.botId !== view?.activeBotId)
       void select({ type: "bot.select", requestId: uid(), botId: next.botId });
   }
-  const port: Port | null =
-    view && run
-      ? { view, agents, run, go, refresh: () => refresh.current() }
-      : null;
+  const latestGo = useRef(go);
+  latestGo.current = go;
+  const navigate = useCallback((next: Route) => latestGo.current(next), []);
+  /** The same object while the views stay the same, so the chat rows skip each piece of a reply being written. */
+  const port = useMemo<Port | null>(
+    () =>
+      view && run
+        ? { view, agents, run, go: navigate, refresh: () => refresh.current() }
+        : null,
+    [view, agents, run, navigate],
+  );
+  const slots = useMemo(
+    () =>
+      port && {
+        task: (message: MessageView) => (
+          <TaskCard port={port} message={message} />
+        ),
+        mission: (message: MessageView) => (
+          <MissionProposal port={port} message={message} />
+        ),
+        tools: (message: MessageView) => (
+          <ToolCards port={port} message={message} />
+        ),
+        memory: (message: MessageView) => (
+          <MemoryTrace port={port} message={message} />
+        ),
+      },
+    [port],
+  );
   const profileName = view?.profile.name ?? null;
   const profilePhoto = profilePhotoUrl(view?.profile.photo ?? null);
   const selectedBot = view?.bots.find(
@@ -678,7 +805,8 @@ function App() {
             </p>
           </div>
         ) : route.page === "chat" ? (
-          book && (
+          book &&
+          slots && (
             <ChatPage
               port={port}
               botId={route.botId}
@@ -698,16 +826,7 @@ function App() {
                   onOpen={(sessionId) => go({ page: "browser", sessionId })}
                 />
               }
-              slots={{
-                task: (message) => <TaskCard port={port} message={message} />,
-                mission: (message) => (
-                  <MissionProposal port={port} message={message} />
-                ),
-                tools: (message) => <ToolCards port={port} message={message} />,
-                memory: (message) => (
-                  <MemoryTrace port={port} message={message} />
-                ),
-              }}
+              slots={slots}
             />
           )
         ) : (

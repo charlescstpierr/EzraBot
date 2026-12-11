@@ -138,6 +138,28 @@ function WorkSummary({ port, work }: { port: Port; work: WorkView }) {
   );
 }
 
+type Requested = {
+  tasks: Map<string, TaskView>;
+  works: Map<string, WorkView[]>;
+};
+/** Tasks and works by the message that asked for them, built once per view. */
+const requestedIn = new WeakMap<Port["view"], Requested>();
+function requested(view: Port["view"]): Requested {
+  let index = requestedIn.get(view);
+  if (index) return index;
+  index = { tasks: new Map(), works: new Map() };
+  for (const task of view.tasks)
+    if (!index.tasks.has(task.requestMessageId))
+      index.tasks.set(task.requestMessageId, task);
+  for (const work of view.works) {
+    const same = index.works.get(work.requestMessageId);
+    if (same) same.push(work);
+    else index.works.set(work.requestMessageId, [work]);
+  }
+  requestedIn.set(view, index);
+  return index;
+}
+
 export function TaskCard({
   port,
   message,
@@ -145,15 +167,14 @@ export function TaskCard({
   port: Port;
   message: MessageView;
 }) {
-  const task = port.view.tasks.find((t) => t.requestMessageId === message.id);
+  const { tasks, works } = requested(port.view);
+  const task = tasks.get(message.id);
   if (task) return <TaskSummary port={port} task={task} />;
   return (
     <>
-      {port.view.works
-        .filter((work) => work.requestMessageId === message.id)
-        .map((work) => (
-          <WorkSummary key={work.id} port={port} work={work} />
-        ))}
+      {works.get(message.id)?.map((work) => (
+        <WorkSummary key={work.id} port={port} work={work} />
+      ))}
     </>
   );
 }
