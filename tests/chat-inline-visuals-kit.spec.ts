@@ -68,7 +68,7 @@ new Chart(document.getElementById('ventes'), {
 });
 </script>`;
 
-const CHART_CUSTOM = `<div style="height:200px"><canvas id="opt" aria-label="Option"></canvas><canvas id="el" aria-label="Élément"></canvas></div>
+const CHART_CUSTOM = `<div style="height:200px"><canvas id="opt" aria-label="Option"></canvas><canvas id="el" aria-label="Élément"></canvas><canvas id="ds" aria-label="Jeu"></canvas></div>
 <script>
 new Chart(document.getElementById('opt'), {
   type: 'bar',
@@ -79,6 +79,11 @@ new Chart(document.getElementById('el'), {
   type: 'bar',
   data: { labels: ['B'], datasets: [{ label: 'B', data: [5] }] },
   options: { maintainAspectRatio: false, animation: false, elements: { bar: { backgroundColor: '#cc1122' } } }
+});
+new Chart(document.getElementById('ds'), {
+  type: 'bar',
+  data: { labels: ['C'], datasets: [{ label: 'C', data: [5] }] },
+  options: { maintainAspectRatio: false, animation: false, datasets: { bar: { backgroundColor: '#cc1122' } } }
 });
 </script>`;
 
@@ -365,6 +370,8 @@ function expectReadable(layout: Layout, label: string) {
   for (const icon of layout.icons) {
     expect(icon.width, label).toBeGreaterThan(0);
     expect(icon.height, label).toBeGreaterThan(0);
+    expect(Math.abs(icon.width - icon.height), `${label}: square icon`).toBeLessThan(2);
+    expect(icon.height, `${label}: compact icon height`).toBeLessThan(32);
     expect(
       icon.drawn,
       `${label}: the <use> draws its Lucide symbol`,
@@ -547,12 +554,12 @@ test("Chart.js et Mermaid prennent les jetons du thème, en clair et en sombre",
     await expect(customChart.locator("canvas#opt")).toBeVisible();
     const customColors = await customChart.evaluate(() => {
       const Chart = (window as unknown as { Chart: any }).Chart;
-      return ["opt", "el"].map((id) => {
+      return ["opt", "el", "ds"].map((id) => {
         const c = Chart.getChart(document.getElementById(id));
         return c.getDatasetMeta(0).data[0].options.backgroundColor;
       });
     });
-    expect(customColors).toEqual(["#cc1122", "#cc1122"]);
+    expect(customColors).toEqual(["#cc1122", "#cc1122", "#cc1122"]);
 
     const diagram = await lab.frame("mermaid", theme);
     await expect(diagram.locator("#root svg")).toBeVisible();

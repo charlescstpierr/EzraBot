@@ -790,6 +790,9 @@ test('Chart.js takes the theme: text, grid and tooltip colors, and a palette for
     const elOptBar = { config: { type: 'bar', options: { elements: { bar: { backgroundColor: '#cc1122' } } }, data: { datasets: [{ data: [1] }] } } };
     plugins[0]?.beforeUpdate(elOptBar);
     assert.equal((elOptBar.config.data.datasets[0] as Record<string, unknown>).backgroundColor, undefined, 'options.elements.bar.backgroundColor is not overwritten');
+    const dsOptBar = { config: { type: 'bar', options: { datasets: { bar: { backgroundColor: '#cc1122' } } }, data: { datasets: [{ data: [1] }] } } };
+    plugins[0]?.beforeUpdate(dsOptBar);
+    assert.equal((dsOptBar.config.data.datasets[0] as Record<string, unknown>).backgroundColor, undefined, 'options.datasets.bar.backgroundColor is not overwritten');
     const pie = { config: { type: 'doughnut', data: { datasets: [{ data: [1, 2, 3] }] } } };
     plugins[0]?.beforeUpdate(pie);
     assert.deepEqual(JSON.parse(JSON.stringify(pie.config.data.datasets[0])), { data: [1, 2, 3], backgroundColor: palette.slice(0, 3), borderColor: tokens.surface });

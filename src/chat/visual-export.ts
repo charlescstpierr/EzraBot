@@ -351,7 +351,7 @@ export function buildStaticVisualExportHtml(input: {
 <meta name="referrer" content="no-referrer">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${title}</title>
-<style>:root{color-scheme:${input.theme};${tokens}}body{margin:0;padding:24px;background:var(--ez-background);color:var(--ez-foreground);font:15px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}figure{margin:0}img,svg{max-width:100%;height:auto}pre{overflow:auto;padding:16px;border-radius:8px;background:var(--ez-code-bg)}table{border-collapse:collapse}th,td{padding:6px 10px;border:1px solid var(--ez-border)}</style>
+<style>:root{color-scheme:${input.theme};${tokens}}body{margin:0;padding:24px;background:var(--ez-background);color:var(--ez-foreground);font:15px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}:where(figure){margin:0}:where(img,svg){max-width:100%;height:auto}:where(pre){overflow:auto;padding:16px;border-radius:8px;background:var(--ez-code-bg)}:where(table){border-collapse:collapse}:where(th,td){padding:6px 10px;border:1px solid var(--ez-border)}</style>
 ${VISUAL_KIT_STYLE}
 </head>
 <body>

@@ -117,11 +117,11 @@ if(d.plugins.colors)d.plugins.colors.enabled=false;
 var slices={pie:1,doughnut:1,polarArea:1};
 var elKey={bar:'bar',line:'line',radar:'line',pie:'arc',doughnut:'arc',polarArea:'arc',scatter:'point',bubble:'point'};
 Chart.register({id:'ezPalette',beforeUpdate:function(chart){var cfg=chart.config||{},data=cfg.data;if(!data||!data.datasets)return;
-var opts=cfg.options||{},els=opts.elements||{};
-data.datasets.forEach(function(s,i){var type=s.type||cfg.type,eo=(elKey[type]&&els[elKey[type]])||{};
-var hasBg=s.backgroundColor!==undefined||opts.backgroundColor!==undefined||eo.backgroundColor!==undefined;
-var hasBorder=s.borderColor!==undefined||opts.borderColor!==undefined||eo.borderColor!==undefined;
-var hasPointBg=s.pointBackgroundColor!==undefined||opts.backgroundColor!==undefined||(els.point&&els.point.backgroundColor!==undefined);
+var opts=cfg.options||{},els=opts.elements||{},dsMap=opts.datasets||{};
+data.datasets.forEach(function(s,i){var type=s.type||cfg.type,eo=(elKey[type]&&els[elKey[type]])||{},dso=dsMap[type]||{};
+var hasBg=s.backgroundColor!==undefined||opts.backgroundColor!==undefined||eo.backgroundColor!==undefined||dso.backgroundColor!==undefined;
+var hasBorder=s.borderColor!==undefined||opts.borderColor!==undefined||eo.borderColor!==undefined||dso.borderColor!==undefined;
+var hasPointBg=s.pointBackgroundColor!==undefined||opts.backgroundColor!==undefined||(els.point&&els.point.backgroundColor!==undefined)||dso.pointBackgroundColor!==undefined;
 if(slices[type]){var n=(s.data&&s.data.length)||1,c=[];for(var k=0;k<n;k++)c.push(p[k%p.length]);if(!hasBg)s.backgroundColor=c;if(!hasBorder)s.borderColor=${value('surface')};}
 else{var color=p[i%p.length];if(!hasBorder)s.borderColor=color;if(!hasBg)s.backgroundColor=type==='line'||type==='radar'?color+'33':color;if(!hasPointBg&&(type==='line'||type==='radar'))s.pointBackgroundColor=color;}});}});
 })();`;

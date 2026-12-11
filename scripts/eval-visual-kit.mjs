@@ -230,18 +230,35 @@ async function openBrowser() {
               if (await slider.count() === 0) {
                 interactiveFailed = true;
               } else {
-                const readOutputs = () => frame.evaluate(() => ({
-                  outputs: [...document.querySelectorAll('output')].map(el => (el.value || el.textContent || '').trim()),
-                  text: document.body.innerText.trim(),
-                }));
-                const before = await readOutputs();
+                const readResult = () => frame.evaluate(() => {
+                  const input = document.querySelector('input[type="range"]');
+                  const stats = [...document.querySelectorAll('.ez-stat')];
+                  if (stats.length > 0) return stats.map(el => el.textContent.trim()).join('|');
+                  const skip = new Set();
+                  if (input) {
+                    const parentLabel = input.closest('label');
+                    if (parentLabel) skip.add(parentLabel);
+                    if (input.id) document.querySelectorAll(`label[for="${CSS.escape(input.id)}"]`).forEach(l => skip.add(l));
+                  }
+                  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+                  const parts = [];
+                  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+                    const parent = node.parentElement;
+                    if (!parent || parent.closest('.ez-sprite, script, style')) continue;
+                    if ([...skip].some(label => label.contains(parent))) continue;
+                    const text = (node.textContent || '').trim();
+                    if (text) parts.push(text);
+                  }
+                  return parts.join('|');
+                });
+                const before = await readResult();
                 await slider.focus();
                 await slider.press('End');
-                const afterEnd = await readOutputs();
-                if (JSON.stringify(afterEnd) === JSON.stringify(before)) {
+                const afterEnd = await readResult();
+                if (afterEnd === before) {
                   await slider.press('Home');
-                  const afterHome = await readOutputs();
-                  interactiveFailed = JSON.stringify(afterHome) === JSON.stringify(before);
+                  const afterHome = await readResult();
+                  interactiveFailed = afterHome === before;
                 }
               }
             }
