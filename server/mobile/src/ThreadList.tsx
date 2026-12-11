@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { AppState, Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import type { MobileSnapshot } from './generated/mobile-protocol';
@@ -51,7 +51,12 @@ export function ThreadList({ visible, snapshot, online, client, choose, close, a
     void read();
     return () => { controller.abort(); clearTimeout(timer); };
   }, [client, visible, online, active, retry]);
-  const rows = useMemo(() => filterThreads(projectThreads(snapshot, view), query, filter), [snapshot, view, query, filter]);
+  const shownRows = useRef<ThreadRow[]>([]);
+  const rows = useMemo(
+    () => visible ? filterThreads(projectThreads(snapshot, view), query, filter) : shownRows.current,
+    [visible, snapshot, view, query, filter],
+  );
+  useLayoutEffect(() => { shownRows.current = rows; }, [rows]);
   const sections = [
     { title: 'Votre fil principal', rows: rows.filter(r => r.kind === 'conversation' && r.primary) },
     { title: 'Conversations des bots', rows: rows.filter(r => r.kind === 'conversation' && !r.primary) },
