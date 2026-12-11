@@ -1,5 +1,5 @@
 import { readableError } from "./src/errors";
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   Animated,
   AppState,
@@ -20,7 +20,9 @@ import { Controller, parseGrant, type Draft } from "./src/controller";
 import { allowDevWeb, storage, transport, browserAccess } from "./src/platform";
 import {
   CommandSchema,
+  type MobileBot,
   type MobileSnapshot,
+  type MobileWork,
 } from "./src/generated/mobile-protocol";
 import { editDraft, insertMention } from "./src/mentions";
 import { fetchProfilePhoto } from "./src/network";
@@ -68,8 +70,12 @@ function Main() {
   const connectNonce = useRef(0);
   const sendingDraft = useRef<Draft | null>(null);
   const [panel, setPanel] = useState<Panel>(null);
+  const shownPanel = useRef(panel);
+  useLayoutEffect(() => { shownPanel.current = panel; }, [panel]);
   const panelParents = useRef<Panel[]>([]);
-  const openPanel = (next: Panel) => { panelParents.current.push(panel); setPanel(next); };
+  const openPanel = useCallback((next: Panel) => { panelParents.current.push(shownPanel.current); setPanel(next); }, []);
+  const openWork = useCallback((id: string) => openPanel({ kind: "work", workId: id }), [openPanel]);
+  const openMission = useCallback((id: string) => openPanel({ kind: 'mission', missionId: id }), [openPanel]);
   const closePanel = () => setPanel(panelParents.current.pop() ?? null);
   const goToChat = () => { panelParents.current = []; setPanel(null); };
   const [error, setError] = useState("");
@@ -169,8 +175,16 @@ function Main() {
   useEffect(() => {
     if (ready && connectRequest && (snapshot || online)) setConnectRequest(0);
   }, [ready, connectRequest, snapshot, online]);
-  const messages =
-    snapshot?.messages.filter((m) => m.threadBotId === bot?.id) ?? [];
+  const messages = useMemo(
+    () => snapshot?.messages.filter((m) => m.threadBotId === bot?.id) ?? [],
+    [snapshot?.messages, bot?.id],
+  );
+  const relatedWorks = useMemo(() => worksByRequest(snapshot?.works ?? []), [snapshot?.works]);
+  const leads = useMemo(() => snapshot?.bots.filter(b => b.id !== 'mino') ?? [], [snapshot?.bots]);
+  const missions = useMemo<MessageMissions>(
+    () => ({ view: missionsView, error: missionsError, drafts, leads, expandedId: expandedMissionId, expand: setExpandedMissionId, details: openMission }),
+    [missionsView, missionsError, drafts, leads, expandedMissionId, openMission],
+  );
   const canApprove =
     online &&
     !local.queue.length &&
@@ -237,6 +251,18 @@ function Main() {
   const chatWorks = snapshot?.works.filter(w => w.threadBotId === bot?.id && !w.taskId) ?? [];
   const activeChat = chatWorks.find(w => w.state === 'running') ?? chatWorks.find(w => w.state === 'pending');
   const activeActor = snapshot?.bots.find(b => b.id === activeChat?.botId);
+  const photo = controller.profilePhoto;
+  const renderMessage = useCallback(({ item }: { item: ChatMessage }) => snapshot && (
+    <Message
+      enter={controller.newMessageIds.has(item.id)}
+      motion={motion}
+      item={item}
+      {...messageContext(snapshot, relatedWorks, item)}
+      photo={photo}
+      openWork={openWork}
+      missions={isHandoff(item) ? missions : undefined}
+    />
+  ), [snapshot, relatedWorks, motion, photo, openWork, missions]);
   return (
     <SafeAreaView edges={['top','left','right']} style={[s.page, viewport.kind === 'web' && { position: 'absolute', height: viewport.height, top: viewport.top, left: 0, right: 0 }]}>
       <StatusBar style="dark" />
@@ -330,17 +356,7 @@ function Main() {
                   {!bot && <><Text style={s.muted}>Les autres bots et leurs conversations sont conservés dans les détails.</Text><Button title="Voir les conversations" onPress={() => openPanel('threads')} /></>}
                 </View>
               }
-              renderItem={({ item }) => (
-                <Message
-                  enter={controller.newMessageIds.has(item.id)}
-                  motion={motion}
-                  item={item}
-                  snapshot={snapshot}
-                  photo={controller.profilePhoto}
-                  openWork={(id) => openPanel({ kind: "work", workId: id })}
-                  missions={{ view: missionsView, error: missionsError, drafts, expandedId: expandedMissionId, expand: setExpandedMissionId, details: id => openPanel({ kind: 'mission', missionId: id }) }}
-                />
-              )}
+              renderItem={renderMessage}
             />
             {showLatest && <View style={chatStyles.latest}><ChatIconButton icon="arrowDown" label="Aller en bas" onPress={()=>{followBottom.current=true;setShowLatest(false);list.current?.scrollToEnd({animated:motion});}} /></View>}
             </View>
@@ -381,7 +397,7 @@ function Main() {
         {panel === "fan" && snapshot && <BotFan bots={snapshot.bots} close={closePanel} choose={id => { if (id === 'mino') goToChat(); else openPanel({ kind: 'botThread', botId: id }); }} />}
         {detailBot && snapshot && <Sheet title={`Conversation avec ${detailBot.name}`} close={closePanel}>
           <Text style={s.muted}>Ce fil est conservé dans les détails. Pour poursuivre une demande, parle à Mino dans le chat principal.</Text>
-          {snapshot.messages.filter(m => m.threadBotId === detailBot.id).map(item => <Message key={item.id} enter={false} motion={false} item={item} snapshot={snapshot} photo={controller.profilePhoto} openWork={id => openPanel({ kind: 'work', workId: id })} />)}
+          {snapshot.messages.filter(m => m.threadBotId === detailBot.id).map(item => <Message key={item.id} enter={false} motion={false} item={item} {...messageContext(snapshot, relatedWorks, item)} photo={controller.profilePhoto} openWork={openWork} />)}
         </Sheet>}
         {panel && panel !== "fan" && panel !== "threads" && panel !== "missions" && !(typeof panel === "object" && (panel.kind === "mission" || panel.kind === "botThread")) && (
           <Sheet
@@ -677,25 +693,60 @@ function Pairing({
     </View>
   );
 }
-function Message({
+type ChatMessage = MobileSnapshot["messages"][number];
+type MessageMissions = { view: AgentsView | null; error: string; drafts: MissionDrafts; leads: MobileBot[]; expandedId: string | null; expand(id: string | null): void; details(id: string): void };
+type MessageProps = {
+  enter: boolean;
+  motion: boolean;
+  item: ChatMessage;
+  actor: MobileBot | undefined;
+  profile: MobileSnapshot["profile"];
+  related: MobileWork[];
+  handoffOrigin: string;
+  /** The profile photo as a `data:` URL, once loaded. */
+  photo: string | null;
+  openWork(id: string): void;
+  missions?: MessageMissions;
+};
+const noWorks: MobileWork[] = [];
+const isHandoff = (item: ChatMessage) => !!item.handoff && item.botId === 'mino' && item.threadBotId === 'mino';
+function worksByRequest(works: MobileWork[]) {
+  const byMessage = new Map<string, MobileWork[]>();
+  for (const w of works) {
+    if (!(w.taskId || w.versions.length || w.state === 'failed' || w.state === 'cancelled')) continue;
+    const list = byMessage.get(w.requestMessageId);
+    if (list) list.push(w);
+    else byMessage.set(w.requestMessageId, [w]);
+  }
+  return byMessage;
+}
+function messageContext(snapshot: MobileSnapshot, relatedWorks: Map<string, MobileWork[]>, item: ChatMessage) {
+  return {
+    actor: snapshot.bots.find((b) => b.id === item.botId),
+    profile: snapshot.profile,
+    related: item.role === 'user' ? relatedWorks.get(item.id) ?? noWorks : noWorks,
+    handoffOrigin: isHandoff(item) ? snapshot.messages.find(m => m.id === snapshot.works.find(w => w.id === item.workId)?.requestMessageId)?.text ?? '' : '',
+  };
+}
+const sameMessageProps = (a: MessageProps, b: MessageProps) =>
+  [...new Set([...Object.keys(a), ...Object.keys(b)])].every((key) => {
+    const k = key as keyof MessageProps;
+    return k === 'related'
+      ? a.related.length === b.related.length && a.related.every((w, i) => w === b.related[i])
+      : a[k] === b[k];
+  });
+const Message = memo(function Message({
   item,
-  snapshot,
+  actor,
+  profile,
+  related,
+  handoffOrigin,
   photo,
   openWork,
   missions,
   enter,
   motion,
-}: {
-  enter: boolean;
-  motion: boolean;
-  item: MobileSnapshot["messages"][number];
-  snapshot: MobileSnapshot;
-  /** The profile photo as a `data:` URL, once loaded. */
-  photo: string | null;
-  openWork(id: string): void;
-  missions?: { view: AgentsView | null; error: string; drafts: MissionDrafts; expandedId: string | null; expand(id: string | null): void; details(id: string): void };
-}) {
-  const actor = snapshot.bots.find((b) => b.id === item.botId);
+}: MessageProps) {
   const opacity = useRef(new Animated.Value(1)).current;
   const lift = useRef(new Animated.Value(0)).current;
   const entered = useRef(false);
@@ -714,8 +765,7 @@ function Message({
     }
   }, [enter, motion, opacity, lift]);
   const user = item.role === 'user';
-  const author = user ? userMessageAuthor(item, snapshot.profile) : null;
-  const related = user ? snapshot.works.filter(w => w.requestMessageId === item.id && (w.taskId || w.versions.length || w.state === 'failed' || w.state === 'cancelled')) : [];
+  const author = user ? userMessageAuthor(item, profile) : null;
   const labels = { pending: 'En attente', running: 'En cours', review: 'À valider', done: 'Terminé', failed: 'Échoué', cancelled: 'Annulé' };
   return (
     <Animated.View
@@ -734,9 +784,9 @@ function Message({
           <Text style={chatStyles.assistantName}>{actor?.name ?? 'Bot supprimé'}{item.botId !== item.threadBotId ? ' · invité' : ''}</Text>
         </View>
         <ChatMarkdown text={item.text} color="#000" visualsAllowed={item.visualsAllowed === true} />
-        {missions && item.handoff && item.botId === 'mino' && item.threadBotId === 'mino' && <HandoffCard handoff={item.handoff}
-          origin={{ messageId: item.id, text: snapshot.messages.find(m => m.id === snapshot.works.find(w => w.id === item.workId)?.requestMessageId)?.text ?? '' }}
-          view={missions.view} error={missions.error} drafts={missions.drafts} client={missionsClient} leads={snapshot.bots.filter(b => b.id !== 'mino')}
+        {missions && item.handoff && isHandoff(item) && <HandoffCard handoff={item.handoff}
+          origin={{ messageId: item.id, text: handoffOrigin }}
+          view={missions.view} error={missions.error} drafts={missions.drafts} client={missionsClient} leads={missions.leads}
           voice={{ name: actor?.name ?? 'Mino', shape: actor?.shape ?? 'sprout', color: actor?.color ?? '#8de343' }}
           expandedId={missions.expandedId} expand={missions.expand} details={missions.details} />}
       </>}
@@ -755,4 +805,4 @@ function Message({
       </View>)}
     </Animated.View>
   );
-}
+}, sameMessageProps);

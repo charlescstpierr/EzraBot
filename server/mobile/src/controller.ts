@@ -57,6 +57,7 @@ const LocalSchema = z.object({
   lastSeen: z.number().nullable(),
 });
 type Local = z.infer<typeof LocalSchema>;
+const DraftsSchema = LocalSchema.shape.drafts;
 const SecretSchema = z.object({
   session: z.union([DeviceSessionSchema, BrowserSessionSchema]),
   claim: PairClaimSchema.nullable(),
@@ -134,6 +135,7 @@ const blank = (): Local => ({
   lastSeen: null,
 });
 export const scope = (s: Session) => `mino:${s.spaceId}:${s.deviceId}`;
+export const draftsScope = (s: Session) => `${scope(s)}:drafts`;
 function targetsPurged(command: Command, snapshot: MobileSnapshot): boolean {
   if ("botId" in command && snapshot.purged.botIds.includes(command.botId))
     return true;
@@ -166,6 +168,88 @@ function targetsPurged(command: Command, snapshot: MobileSnapshot): boolean {
   )
     return true;
   return false;
+}
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+const idOf = (value: unknown) =>
+  isRecord(value) && typeof value.id === "string" ? value.id : undefined;
+/**
+ * Returns a value deeply equal to `next` that reuses every equal part of `prev`, so memoized rows
+ * skip rendering. Array items with an `id` are matched by id, other items by position.
+ */
+function share<T>(prev: unknown, next: T): T {
+  if (Object.is(prev, next)) return prev as T;
+  if (typeof next !== "object" || next === null) return next;
+  if (Array.isArray(next)) {
+    if (!Array.isArray(prev)) return next;
+    let byId: Map<string | undefined, unknown> | undefined;
+    let same = prev.length === next.length;
+    const out = next.map((item, i) => {
+      const id = idOf(item);
+      let match = prev[i];
+      if (id !== undefined && idOf(match) !== id)
+        match = (byId ??= new Map(prev.map((old) => [idOf(old), old]))).get(id);
+      const kept = share(match, item);
+      if (kept !== prev[i]) same = false;
+      return kept;
+    });
+    return (same ? prev : out) as T;
+  }
+  if (!isRecord(next) || !isRecord(prev)) return next;
+  let count = 0;
+  let out: Record<string, unknown> | undefined;
+  for (const key in next) {
+    count++;
+    const kept = share(prev[key], next[key]);
+    if (!out && (kept !== prev[key] || !(key in prev))) {
+      out = {};
+      for (const done in next) {
+        if (done === key) break;
+        out[done] = prev[done];
+      }
+    }
+    if (out) out[key] = kept;
+  }
+  if (!out) {
+    if (count === Object.keys(prev).length) return prev as T;
+    out = {};
+    for (const key in next) out[key] = prev[key];
+  }
+  return out as T;
+}
+const rowText = new WeakMap<object, string>();
+/** Snapshot rows are never mutated, so the text of a row kept by share() can be reused. */
+function rowsJson(rows: readonly Record<string, unknown>[]) {
+  return `[${rows
+    .map((row) => {
+      let text = rowText.get(row);
+      if (text === undefined) rowText.set(row, (text = JSON.stringify(row)));
+      return text;
+    })
+    .join(",")}]`;
+}
+function objectJson(
+  value: Record<string, unknown>,
+  json: (key: string, item: unknown) => string | undefined,
+) {
+  const fields: string[] = [];
+  for (const [key, item] of Object.entries(value)) {
+    const text = json(key, item);
+    if (text !== undefined) fields.push(`${JSON.stringify(key)}:${text}`);
+  }
+  return `{${fields.join(",")}}`;
+}
+/** The same text as `JSON.stringify(stored)`. */
+function storedJson(stored: Local) {
+  return objectJson(stored, (key, item) =>
+    key === "snapshot" && isRecord(item)
+      ? objectJson(item, (_, field) =>
+          Array.isArray(field) && field.every(isRecord)
+            ? rowsJson(field)
+            : JSON.stringify(field),
+        )
+      : JSON.stringify(item),
+  );
 }
 type RefreshFlight = {
   secret: Secret;
@@ -236,8 +320,38 @@ export class Controller {
     if (this.secret)
       await this.storage.write(
         scope(this.secret.session),
-        JSON.stringify(this.local),
+        storedJson(this.local),
       );
+  }
+  private async saveDrafts(changedBotIds: readonly string[]) {
+    if (!this.secret || !changedBotIds.length) return;
+    const key = draftsScope(this.secret.session);
+    const raw = await this.storage.read(key);
+    let base: Record<string, Draft> | null = null;
+    if (raw) {
+      try {
+        base = DraftsSchema.parse(JSON.parse(raw));
+      } catch {
+        base = null;
+      }
+    }
+    const merged: Record<string, Draft> = base
+      ? { ...base }
+      : { ...this.local.drafts };
+    let dirty = base === null;
+    for (const id of changedBotIds) {
+      const next = this.local.drafts[id];
+      if (next === undefined) {
+        if (id in merged) {
+          delete merged[id];
+          dirty = true;
+        }
+      } else {
+        merged[id] = next;
+        dirty = true;
+      }
+    }
+    if (dirty) await this.storage.write(key, JSON.stringify(merged));
   }
   private async reset(message: string) {
     const old = this.secret;
@@ -249,7 +363,10 @@ export class Controller {
     this.connection = { kind: "revoked", message };
     this.emit();
     await this.storage.writeSecret(null);
-    if (old) await this.storage.remove(scope(old.session));
+    if (old) {
+      await this.storage.remove(scope(old.session));
+      await this.storage.remove(draftsScope(old.session));
+    }
   }
   private async fail(error: unknown) {
     if (error instanceof RemoteError && this.secret?.claim && error.status >= 400 && error.status < 500 && error.status !== 429) {
@@ -291,6 +408,16 @@ export class Controller {
             ...p,
             state: p.state === "refused" ? "refused" : "unknown",
           }));
+        }
+        const typed = await this.storage.read(draftsScope(this.secret.session));
+        if (typed) {
+          try {
+            this.local.drafts = DraftsSchema.parse(JSON.parse(typed));
+            for (const id of this.local.snapshot?.purged.botIds ?? [])
+              delete this.local.drafts[id];
+          } catch {
+            await this.storage.remove(draftsScope(this.secret.session));
+          }
         }
         this.connection = this.secret.claim || 'kind' in this.secret.session
           ? { kind: "pairing", confirmCode: "" }
@@ -361,7 +488,7 @@ export class Controller {
       drafts: { ...this.local.drafts, [botId]: draft },
     };
     this.emit();
-    return this.serial(() => this.save());
+    return this.serial(() => this.saveDrafts([botId]));
   }
   select(botId: string) {
     this.local = { ...this.local, selected: botId };
@@ -375,21 +502,24 @@ export class Controller {
       this.syncPhoto();
       return;
     }
+    const previous = this.local.snapshot;
+    const known = new Set(previous?.messages.map((m) => m.id));
     this.newMessageIds = new Set(
-      this.local.snapshot
-        ? snapshot.messages
-            .filter(
-              (m) =>
-                !this.local.snapshot?.messages.some((old) => old.id === m.id),
-            )
-            .map((m) => m.id)
+      previous
+        ? snapshot.messages.filter((m) => !known.has(m.id)).map((m) => m.id)
         : [],
     );
     const drafts = { ...this.local.drafts };
-    for (const id of snapshot.purged.botIds) delete drafts[id];
+    const purgedDraftIds: string[] = [];
+    for (const id of snapshot.purged.botIds) {
+      if (id in drafts) {
+        delete drafts[id];
+        purgedDraftIds.push(id);
+      }
+    }
     this.local = {
       ...this.local,
-      snapshot,
+      snapshot: previous ? share(previous, snapshot) : snapshot,
       drafts,
       queue: this.local.queue.filter(
         (p) => !targetsPurged(p.command, snapshot),
@@ -401,7 +531,7 @@ export class Controller {
     };
     this.syncPhoto();
     await this.save();
-    this.emit();
+    if (purgedDraftIds.length) await this.saveDrafts(purgedDraftIds);
   }
   private current(flight: RefreshFlight) {
     return this.secret === flight.secret && !flight.controller.signal.aborted;
@@ -532,8 +662,7 @@ export class Controller {
           await this.serial(async () => {
             if (!this.current(flight) || poll.controller.signal.aborted) return;
             await this.apply(snapshot);
-            if (!this.current(flight)) return;
-            this.connection = { kind: "online" };
+            if (this.current(flight)) this.connection = { kind: "online" };
             this.emit();
           });
         } catch (error) {
@@ -588,15 +717,19 @@ export class Controller {
         bytes: JSON.stringify(command),
         state: "queued",
       });
-      if (
+      const cleared = Boolean(
         sentDraft &&
-        "botId" in command &&
-        JSON.stringify(this.local.drafts[command.botId]) ===
-          JSON.stringify(sentDraft)
-      )
+          "botId" in command &&
+          JSON.stringify(this.local.drafts[command.botId]) ===
+            JSON.stringify(sentDraft),
+      );
+      if (cleared && "botId" in command)
         this.local.drafts[command.botId] = clearedDraft;
+      let savedMain = false;
       try {
         await this.save();
+        savedMain = true;
+        if (cleared && "botId" in command) await this.saveDrafts([command.botId]);
       } catch (error) {
         this.local.queue = this.local.queue.filter(
           (p) => p.command.requestId !== command.requestId,
@@ -607,6 +740,7 @@ export class Controller {
           this.local.drafts[command.botId] === clearedDraft
         )
           this.local.drafts[command.botId] = previousDraft;
+        if (savedMain) await this.save().catch(() => {});
         this.emit();
         throw error;
       }

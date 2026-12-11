@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { BrowserSessionSchema, BrowserSessionStatusSchema } from './generated/mobile-protocol';
-import { RemoteError, safeBase, scope, type Storage } from './controller';
+import { RemoteError, draftsScope, safeBase, scope, type Storage } from './controller';
 
 const key = 'mino-browser-identity-v1';
 const savedSchema = z.strictObject({ session: BrowserSessionSchema, claim: z.null() });
@@ -49,11 +49,17 @@ export function createBrowserAccess(cache: Cache, origin: string, fetcher: typeo
       }
       const status = checked(value);
       if (status.state === 'unpaired') {
-        if (prior) await cache.remove(scope(prior.session));
+        if (prior) {
+          await cache.remove(scope(prior.session));
+          await cache.remove(draftsScope(prior.session));
+        }
         await cache.remove(key);
         return null;
       }
-      if (prior && scope(prior.session) !== scope(status.session)) await cache.remove(scope(prior.session));
+      if (prior && scope(prior.session) !== scope(status.session)) {
+        await cache.remove(scope(prior.session));
+        await cache.remove(draftsScope(prior.session));
+      }
       const raw = JSON.stringify({ session: status.session, claim: null });
       await cache.write(key, raw);
       return raw;
