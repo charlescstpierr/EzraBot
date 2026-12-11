@@ -2,6 +2,10 @@ import {
   VISUAL_THEME_ALIASES,
   type InlineVisualKind,
 } from "../../server/src/inline-visuals";
+import {
+  VISUAL_ICON_SPRITE,
+  VISUAL_KIT_STYLE,
+} from "../../server/src/visual-kit";
 import { THEME_PALETTES, type ThemeMode } from "../theme/scheme";
 
 /** The file runs no script and loads nothing: only its own styles and `data:` images and fonts. */
@@ -9,7 +13,7 @@ export const STATIC_EXPORT_CSP =
   "default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; connect-src 'none'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none';";
 
 const HTML_TAGS = new Set(
-  "div span p h1 h2 h3 h4 h5 h6 section article header footer main nav aside ul ol li dl dt dd table thead tbody tfoot tr th td caption colgroup col figure figcaption blockquote pre code strong b em i u s small sub sup mark br hr img details summary label progress meter time abbr style".split(
+  "div span p h1 h2 h3 h4 h5 h6 section article header footer main nav aside ul ol li dl dt dd table thead tbody tfoot tr th td caption colgroup col figure figcaption blockquote pre code strong b em i u s small sub sup mark br hr img details summary label output progress meter time abbr style".split(
     " ",
   ),
 );
@@ -310,7 +314,8 @@ export type VisualSnapshot = { format: "svg" | "png"; data: string };
 
 /**
  * A standalone page that shows the visual without running anything: the rendered snapshot when there is one, else the
- * filtered source. It carries the palette and the `--ez-*` names the live frame gives a visual, so both show the same colors.
+ * filtered source. It carries the palette, the `--ez-*` names and the kit the live frame gives a visual, so both look
+ * the same; the filtered source also gets the icons its `<use href="#i-…">` draw.
  */
 export function buildStaticVisualExportHtml(input: {
   kind: InlineVisualKind;
@@ -336,7 +341,7 @@ export function buildStaticVisualExportHtml(input: {
       : snapshot?.format === "png" && PNG_DATA_URL.test(snapshot.data)
         ? `<figure><img src="${snapshot.data}" alt="${title}"></figure>`
         : input.kind === "visual"
-          ? sanitizeStaticVisualMarkup(input.code)
+          ? `${sanitizeStaticVisualMarkup(input.code)}\n${VISUAL_ICON_SPRITE}`
           : `<pre><code>${escapeHtml(input.code)}</code></pre>`;
   return `<!doctype html>
 <html lang="fr">
@@ -346,7 +351,8 @@ export function buildStaticVisualExportHtml(input: {
 <meta name="referrer" content="no-referrer">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${title}</title>
-<style>:root{color-scheme:${input.theme};${tokens}}body{margin:0;padding:24px;background:var(--ez-background);color:var(--ez-foreground);font:15px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}figure{margin:0}img,svg{max-width:100%;height:auto}pre{overflow:auto;padding:16px;border-radius:8px;background:var(--ez-code-bg)}table{border-collapse:collapse}th,td{padding:6px 10px;border:1px solid var(--ez-border)}</style>
+<style>:root{color-scheme:${input.theme};${tokens}}body{margin:0;padding:24px;background:var(--ez-background);color:var(--ez-foreground);font:15px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}:where(figure){margin:0}:where(img,svg){max-width:100%;height:auto}:where(pre){overflow:auto;padding:16px;border-radius:8px;background:var(--ez-code-bg)}:where(table){border-collapse:collapse}:where(th,td){padding:6px 10px;border:1px solid var(--ez-border)}</style>
+${VISUAL_KIT_STYLE}
 </head>
 <body>
 ${body}

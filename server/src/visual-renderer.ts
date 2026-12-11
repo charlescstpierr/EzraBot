@@ -1,15 +1,18 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { INLINE_VISUAL_LIMITS, usesChartJs, type InlineVisualBlock, type VISUAL_THEME_ALIASES } from './inline-visuals.js';
+import { INLINE_VISUAL_LIMITS, usesChartJs, type InlineVisualBlock } from './inline-visuals.js';
+import {
+  VISUAL_FONT_FAMILY, VISUAL_ICON_SPRITE, VISUAL_KIT_STYLE, chartThemeDefaultsScript, mermaidThemeVariables,
+  type VisualTheme, type VisualThemeTokens,
+} from './visual-kit.js';
+
+export { VISUAL_THEMES, type VisualTheme } from './visual-kit.js';
 
 /**
  * The document of one inline visual, served alone in a sandboxed frame. The libraries come from `dist/web/vendor`,
  * inlined, so the frame loads nothing from the network. Its only output is `postMessage` to the page: its height and,
  * once drawn, a static snapshot for the HTML export.
  */
-export const VISUAL_THEMES = ['light', 'dark'] as const;
-export type VisualTheme = (typeof VISUAL_THEMES)[number];
-
 const VENDOR = { mermaid: 'dist/web/vendor/mermaid.min.js', chart: 'dist/web/vendor/chart.umd.min.js' } as const;
 type VendorName = keyof typeof VENDOR;
 
@@ -42,7 +45,7 @@ function scriptString(value: string): string {
 }
 
 /** The tokens of `src/theme/scheme.ts`, under the names visuals use: `VISUAL_THEME_ALIASES` maps one to the other. */
-export const VISUAL_THEME_TOKENS: Record<VisualTheme, Record<keyof typeof VISUAL_THEME_ALIASES, string>> = {
+export const VISUAL_THEME_TOKENS: Record<VisualTheme, VisualThemeTokens> = {
   light: {
     bg: '#ffffff', surface: '#ffffff', 'surface-hover': '#f4f4f5', border: '#e4e4e7', 'border-strong': '#8e8e93',
     ink: '#18181b', 'ink-soft': '#5c5c63', 'ink-muted': '#68686f', accent: '#5e6ad2', 'accent-surface': '#ececee',
@@ -58,7 +61,7 @@ export const VISUAL_THEME_TOKENS: Record<VisualTheme, Record<keyof typeof VISUAL
 function themeStyle(theme: VisualTheme): string {
   const tokens = Object.entries(VISUAL_THEME_TOKENS[theme]).map(([name, value]) => `--ez-${name}:${value}`).join(';');
   return `<style>:root{color-scheme:${theme};${tokens}}`
-    + 'html,body{margin:0;background:transparent;color:var(--ez-ink);font:14px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif}'
+    + `html,body{margin:0;background:transparent;color:var(--ez-ink);font:14px/1.5 ${VISUAL_FONT_FAMILY}}`
     + 'body{padding:8px;box-sizing:border-box}'
     + 'a[href]{pointer-events:none;cursor:default}'
     + '#root svg{display:block;max-width:100%;height:auto;margin:0 auto}'
@@ -123,7 +126,7 @@ export function mermaidDiagramSource(code: string): string {
 function mermaidProgram(source: string, theme: VisualTheme): string {
   const config = {
     startOnLoad: false, securityLevel: 'strict', htmlLabels: false, maxTextSize: INLINE_VISUAL_LIMITS.maxCharsPerBlock,
-    theme: theme === 'dark' ? 'dark' : 'default', flowchart: { htmlLabels: false },
+    theme: 'base', themeVariables: mermaidThemeVariables(theme, VISUAL_THEME_TOKENS[theme]), flowchart: { htmlLabels: false },
     secure: ['secure', 'securityLevel', 'startOnLoad', 'maxTextSize', 'maxEdges', 'suppressErrorRendering', 'htmlLabels', 'flowchart'],
   };
   return `(async function(){
@@ -177,19 +180,26 @@ function documentInsertOffset(code: string): { kind: 'after-doctype'; offset: nu
   return null;
 }
 
+/** A whole document's body does not exist yet where the prelude runs: the sprite appends after the person's content once parsed. */
+const SPRITE_INTO_BODY = `document.addEventListener('DOMContentLoaded',function(){if(document.body)document.body.insertAdjacentHTML('beforeend',${scriptString(VISUAL_ICON_SPRITE)});});`;
+
 /**
  * The person's markup stays as written: a fragment is wrapped, and a whole document receives the prelude once right
- * after its doctype (never scanning inside user scripts for `</body>` or `</html>`).
+ * after its doctype (never scanning inside user scripts for `</body>` or `</html>`). Both get the kit and its icons
+ * appended after the visual's own nodes so `document.querySelector('svg')` selects the visual's SVG first.
  */
 function htmlVisualDocument(block: InlineVisualBlock, theme: VisualTheme, root: string): string {
-  const chart = usesChartJs(block.code);
-  const prelude = `<meta charset="utf-8">${script(LOCKDOWN)}${themeStyle(theme)}${script(BRIDGE)}${chart ? `<script>${vendorScript(root, 'chart')}</script>${script(CANVAS_SNAPSHOT)}` : ''}`;
+  const chart = usesChartJs(block.code)
+    ? `<script>${vendorScript(root, 'chart')}</script>${script(chartThemeDefaultsScript(theme, VISUAL_THEME_TOKENS[theme]))}${script(CANVAS_SNAPSHOT)}`
+    : '';
+  const prelude = `<meta charset="utf-8">${script(LOCKDOWN)}${themeStyle(theme)}${VISUAL_KIT_STYLE}${script(BRIDGE)}${chart}`;
   const code = block.code;
   const found = documentInsertOffset(code);
-  if (!found) return `<!doctype html><html lang="fr"><head>${prelude}</head><body>${code}</body></html>`;
+  if (!found) return `<!doctype html><html lang="fr"><head>${prelude}</head><body>${code}${VISUAL_ICON_SPRITE}</body></html>`;
+  const documentPrelude = prelude + script(SPRITE_INTO_BODY);
   return found.kind === 'after-doctype'
-    ? insertAt(code, found.offset, prelude)
-    : `<!doctype html>${prelude}${code}`;
+    ? insertAt(code, found.offset, documentPrelude)
+    : `<!doctype html>${documentPrelude}${code}`;
 }
 
 function insertAt(text: string, index: number, insert: string): string {

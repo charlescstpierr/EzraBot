@@ -354,13 +354,13 @@ test('--live --max-usd refuses to launch a request whose worst-case cost bound w
     assert.match(tooTight.stdout, /Budget atteint/);
     assert.equal(fake.seen.length, 0, 'no request leaves when even one worst-case bound passes --max-usd');
 
-    const result = await runLive({ OPENAI_API_KEY: SECRET, MINO_OPENAI_BASE_URL: fake.baseUrl }, '--provider', 'openai', '--model', 'gpt-5.1', '--max-usd', '0.028');
+    const result = await runLive({ OPENAI_API_KEY: SECRET, MINO_OPENAI_BASE_URL: fake.baseUrl }, '--provider', 'openai', '--model', 'gpt-5.1', '--max-usd', '0.029');
     assert.equal(result.status, 1, result.stderr);
     assert.match(result.stdout, /PASS {2}live-structured-reply/);
     assert.match(result.stdout, /PASS {2}live-instruction-following/);
     assert.match(result.stdout, /FAIL {2}live-context-recall/);
     assert.match(result.stdout, /Budget --max-usd atteint/);
-    assert.equal(fake.seen.length, 3, 'stops mid-case before turn 2 of live-context-recall once spent + next bound would cross 0.028');
+    assert.equal(fake.seen.length, 3, 'stops mid-case before turn 2 of live-context-recall once spent + next bound would cross 0.029');
     assert(!result.stdout.includes(SECRET) && !result.stderr.includes(SECRET));
     assert.deepEqual(result.leftovers, []);
   } finally {

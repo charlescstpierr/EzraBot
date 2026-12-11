@@ -315,22 +315,26 @@ test('a cleanup failure is reported, retried on request, and resumed before serv
   const first = ok(store.dispatch(deleteCommand(store.view(), 'pixel')));
   assert.deepEqual(first, { kind: 'botDeleted', botId: 'pixel', nextBotId: 'mino', erased: false }, 'never reported as erased before the cleanup');
   assert.equal(store.view().erasure, 'incomplete');
+  assert.equal(store.erasurePending(), true);
   assert.deepEqual(store.view().bots.map(b => b.id), ['mino', 'atlas', 'nova'], 'the logical deletion is committed');
   assert.deepEqual(ok(store.dispatch({ type: 'storage.purge', requestId: rid() })), { kind: 'purge', erased: false });
   rmSync(backup, { recursive: true });
   assert.deepEqual(ok(store.dispatch({ type: 'storage.purge', requestId: rid() })), { kind: 'purge', erased: true });
   assert.equal(store.view().erasure, 'complete');
+  assert.equal(store.erasurePending(), false);
   assert.doesNotMatch(fileText(path), /PRIVATE_PIXEL/);
 
   block();
   ok(store.dispatch(deleteCommand(store.view(), 'atlas')));
   assert.equal(store.view().erasure, 'incomplete');
+  assert.equal(store.erasurePending(), true);
   store.close();
   rmSync(backup, { recursive: true });
   writeFileSync(backup, 'ancienne sauvegarde');
   store = open(path);
   try {
     assert.equal(store.view().erasure, 'complete', 'the pending cleanup ran while opening');
+    assert.equal(store.erasurePending(), false);
     assert.equal(existsSync(backup), false);
     assert.deepEqual(ok(store.dispatch({ type: 'storage.purge', requestId: rid() })), { kind: 'purge', erased: true }, 'nothing left to do');
   } finally {
