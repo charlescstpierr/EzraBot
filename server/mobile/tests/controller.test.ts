@@ -712,3 +712,92 @@ test('cookie transport stays on the current origin and never sends a bearer', as
   const reply = await network(cookie, '/m/commands', '{}');
   assert.deepEqual(reply, { ok: false, code: 'stale_base', message: 'Version modifiée.' });
 });
+
+const zeroCounts = { messages: 0, files: 0, deliverables: 0, publications: 0, memories: 0, waiting: 0, keptReplies: 0, keptDeliverables: 0, keptMentions: 0, tasks: 0, routines: 0, subscriptions: 0 };
+const bot = (id: string, name: string) => ({ id, name, title: "", shape: "sprout", color: "#8de343", instructions: "", replyStyle: "", contextSize: "", choice: { model: null, effort: null, speed: "standard" }, memories: [], memoryChars: 0, deletion: zeroCounts });
+const message = (id: string, text: string, role: "user" | "assistant" = "assistant") => ({ id, threadBotId: "bot", botId: "bot", role, text, workId: "", createdAt: "2026-12-01T00:00:00Z", mentions: [], attachments: [] });
+const work = (id: string, requestMessageId: string, state: "running" | "done") => ({ next: { kind: "none", reason: "" }, lastFact: { kind: "none" }, id, threadBotId: "bot", botId: "bot", taskId: null, requestMessageId, state, title: "Travail", createdAt: "2026-12-01T00:00:00Z", updatedAt: "2026-12-01T00:00:00Z", attempt: null, versions: [], proposals: [] });
+const cacheKey = `mino:space:${deviceId}`;
+
+test("a refresh keeps unchanged rows, replaces changed rows, flags only new messages and notifies once", async () => {
+  const f = fixture();
+  const first = { ...f.snapshot, rev: 1, bots: [bot("bot", "Nova")], messages: [message("m1", "Bonjour", "user"), message("m2", "Réponse")], works: [work("w1", "m1", "running")] };
+  const second = { ...first, rev: 2, messages: [message("m1", "Bonjour", "user"), message("m2", "Réponse corrigée"), message("m3", "Suite")], works: [work("w1", "m1", "done")] };
+  const replies = [first, second];
+  const c = new Controller(f.storage, async () => JSON.parse(JSON.stringify(replies.shift())));
+  await c.boot();
+  await c.refresh();
+  const before = c.local.snapshot;
+  let emits = 0;
+  c.subscribe(() => emits++);
+  await c.refresh();
+  const after = c.local.snapshot;
+  assert.ok(before && after);
+  assert.equal(emits, 1);
+  assert.deepEqual([...c.newMessageIds], ["m3"]);
+  assert.equal(after.messages[0], before.messages[0]);
+  assert.notEqual(after.messages[1], before.messages[1]);
+  assert.notEqual(after.works[0], before.works[0]);
+  assert.equal(after.bots, before.bots);
+  assert.deepEqual(after, MobileSnapshotSchema.parse(second));
+});
+
+test("the cache text is exactly the JSON of the controller state after each refresh", async () => {
+  const f = fixture();
+  const first = { ...f.snapshot, rev: 1, bots: [bot("bot", "Nova")], messages: [message("m1", "Ligne\n« Été » — \"guillemets\" \\ 🎉", "user")], works: [work("w1", "m1", "running")] };
+  const second = { ...first, rev: 2, messages: [...first.messages, message("m2", "Réponse\tsuivante")], works: [work("w1", "m1", "done")] };
+  const replies = [first, second];
+  const c = new Controller(f.storage, async () => JSON.parse(JSON.stringify(replies.shift())));
+  await c.boot();
+  await c.setDraft("bot", { text: "Brouillon", mentions: [] });
+  for (let i = 0; i < 2; i++) {
+    await c.refresh();
+    const text = f.data.get(cacheKey) ?? "";
+    assert.equal(text, JSON.stringify({ ...c.local, draftSeq: JSON.parse(text).draftSeq }));
+  }
+});
+
+test("keystrokes leave the snapshot cache untouched and the last draft survives a restart", async () => {
+  const f = fixture();
+  const c = new Controller(f.storage, async () => f.snapshot);
+  await c.boot();
+  await c.refresh();
+  const cache = f.data.get(cacheKey);
+  const sizes: number[] = [];
+  const write = f.storage.write;
+  f.storage.write = async (k, v) => {
+    sizes.push(v.length);
+    await write(k, v);
+  };
+  for (const text of ["B", "Bo", "Bon"]) await c.setDraft("bot", { text, mentions: [] });
+  assert.equal(f.data.get(cacheKey), cache);
+  assert.ok(sizes.length === 3 && sizes.every((size) => size < 200));
+  assert.equal((await reload(f.storage)).drafts.bot?.text, "Bon");
+});
+
+test("a cache written before the separate drafts record keeps its drafts", async () => {
+  const f = fixture();
+  f.data.set(cacheKey, JSON.stringify({ drafts: { bot: { text: "Ancien brouillon", mentions: [] } }, selected: "bot", queue: [], snapshot: f.snapshot, lastSeen: 1 }));
+  const c = new Controller(f.storage, async () => f.snapshot);
+  await c.boot();
+  assert.equal(c.local.drafts.bot?.text, "Ancien brouillon");
+  assert.equal(c.local.snapshot?.rev, 1);
+  await c.setDraft("bot", { text: "Nouveau", mentions: [] });
+  assert.equal((await reload(f.storage)).drafts.bot?.text, "Nouveau");
+});
+
+test("an older drafts record cannot restore a sent draft or a purged bot draft after a restart", async () => {
+  const f = fixture();
+  const c = new Controller(f.storage, async () => ({ ...f.snapshot, rev: 2, purged: { botIds: ["gone"], workIds: [] } }));
+  await c.boot();
+  const draft = { text: "Bonjour", mentions: [] };
+  await c.setDraft("bot", draft);
+  await c.setDraft("gone", { text: "Privé", mentions: [] });
+  await c.enqueue({ ...command, attachments: [] }, draft);
+  let restored = await reload(f.storage);
+  assert.equal(restored.drafts.bot?.text, "");
+  assert.equal(restored.queue[0]?.command.requestId, command.requestId);
+  await c.refresh();
+  restored = await reload(f.storage);
+  assert.equal(restored.drafts.gone, undefined);
+});
