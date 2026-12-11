@@ -10,10 +10,13 @@ import { mkdtempSync } from './fixtures/temp.js';
 
 const MAIN = fileURLToPath(new URL('../src/main.js', import.meta.url));
 const COMPOSIO = pathToFileURL(fileURLToPath(new URL('../src/composio.js', import.meta.url))).href;
+const TOOL_LEDGER = pathToFileURL(fileURLToPath(new URL('../src/tool-ledger.js', import.meta.url))).href;
 const MARK = 'composio-sdk-asked';
-/** Writes a line to stderr each time a module asks for the Composio SDK. */
+const AJV_MARK = 'ajv-asked';
+/** Writes a line to stdout, in order with the program's own output, each time a module asks for the Composio SDK or for Ajv. */
 const WATCH = `data:text/javascript,${encodeURIComponent(`import { registerHooks } from 'node:module';
-registerHooks({ resolve(specifier, context, next) { if (specifier === '@composio/core') process.stderr.write('${MARK}\\n'); return next(specifier, context); } });`)}`;
+const marks = { '@composio/core': '${MARK}', ajv: '${AJV_MARK}' };
+registerHooks({ resolve(specifier, context, next) { if (marks[specifier]) process.stdout.write(marks[specifier] + '\\n'); return next(specifier, context); } });`)}`;
 
 const freePort = () => new Promise<number>(resolve => {
   const probe = createServer().listen(0, '127.0.0.1', () => {
@@ -40,7 +43,7 @@ async function run(args: string[], env: NodeJS.ProcessEnv, done: (out: string) =
   }
 }
 
-test('a server started without a Composio key never loads the Composio SDK', async () => {
+test('a server started without a Composio key never loads the Composio SDK nor Ajv', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'mino-composio-start-'));
   const { COMPOSIO_API_KEY: _key, ...env } = process.env;
   const out = await run([MAIN], {
@@ -48,6 +51,16 @@ test('a server started without a Composio key never loads the Composio SDK', asy
     MINO_CHAT_ENGINE: 'codex', MINO_CODEX_BIN: join(dir, 'no-codex'), MINO_DEVICE_URL: '',
   }, text => text.includes('"event":"ready"'));
   assert.ok(!out.includes(MARK), out);
+  assert.ok(!out.includes(AJV_MARK), out);
+});
+
+test('the watch sees Ajv as soon as a tool schema is compiled', async () => {
+  const code = `const { compileValidator } = await import(${JSON.stringify(TOOL_LEDGER)}); console.log('ready'); console.log(compileValidator({ type: 'object', required: ['a'] })({}) ? 'refused' : 'accepted');`;
+  const out = await run(['--input-type=module', '-e', code], process.env, text => /refused|accepted/.test(text));
+  const [before, after] = out.split('ready');
+  assert.ok(!before!.includes(AJV_MARK), out);
+  assert.ok(after!.includes(AJV_MARK), out);
+  assert.ok(after!.includes('refused'), out);
 });
 
 test('the watch sees the Composio SDK as soon as the adapter is loaded', async () => {

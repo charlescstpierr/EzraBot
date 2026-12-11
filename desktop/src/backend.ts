@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { existsSync, lstatSync, readdirSync, readFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { createInterface } from 'node:readline';
 import { DEFAULT_SLOT, isVaultSlot, type SecretVault, type VaultSlot } from './secret-vault';
@@ -340,9 +340,12 @@ export function census(dataDir: string): number[] {
 function tagged(variable: string): number[] {
   const tag = Buffer.from(variable, 'utf8');
   const found: number[] = [];
+  // Only our own processes can carry the tag, and only their `environ` is readable: skip the others without reading it.
+  const uid = process.getuid?.();
   for (const name of readdirSync('/proc')) {
     if (!/^\d+$/.test(name) || Number(name) === process.pid) continue;
     try {
+      if (uid !== undefined && lstatSync(`/proc/${name}`).uid !== uid) continue;
       if (!entries(readFileSync(`/proc/${name}/environ`)).some(entry => entry.equals(tag))) continue;
       const stat = readFileSync(`/proc/${name}/stat`, 'latin1');
       if (stat[stat.lastIndexOf(')') + 2] !== 'Z') found.push(Number(name));

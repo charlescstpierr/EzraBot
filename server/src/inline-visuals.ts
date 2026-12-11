@@ -80,7 +80,7 @@ export function classifyVisualFence(info: string, code: string): { kind: InlineV
   return { kind: language, title: found || FALLBACK_TITLES[language] };
 }
 
-const markdown = new MarkdownIt({ html: false, linkify: false });
+let markdown: ReturnType<typeof MarkdownIt> | undefined;
 
 type Line = { start: number; end: number };
 /** A top-level fence, located in the source by its lines. `end` excludes the line break after its last line. */
@@ -101,7 +101,7 @@ function linesOf(text: string): Line[] {
 
 function topLevelFences(text: string): Fence[] {
   const lines = linesOf(text);
-  return markdown.parse(text, {}).flatMap(token => {
+  return (markdown ??= new MarkdownIt({ html: false, linkify: false })).parse(text, {}).flatMap(token => {
     if (token.type !== 'fence' || token.level !== 0 || !token.map) return [];
     const [first, after] = token.map;
     const last = lines[after - 1];
