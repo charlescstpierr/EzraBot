@@ -157,6 +157,8 @@ function App() {
   /** Replies being written, by work. Each stays until the view shows its attempt ended. */
   const [live, setLive] = useState<LiveReplies>(() => new Map());
   const refresh = useRef<() => void>(() => {});
+  const wakeAgents = useRef<() => void>(() => {});
+  const watchingMissions = useRef(false);
   const drafts = useMemo(
     () =>
       openDrafts({
@@ -185,29 +187,76 @@ function App() {
     },
     [drafts],
   );
-  const applyAgents = useCallback(
+  const isAgentsMoving = useCallback(
     (next: AgentsView) =>
+      next.engine.state === "starting" ||
+      next.queue.length > 0 ||
+      next.missions.some((m) => ACTIVE_MISSION.has(m.status)),
+    [],
+  );
+  const applyAgents = useCallback(
+    (next: AgentsView) => {
       setAgents((previous) =>
         previous && previous.rev > next.rev ? previous : next,
-      ),
-    [],
+      );
+      if (isAgentsMoving(next)) wakeAgents.current();
+    },
+    [isAgentsMoving],
   );
   const runner = useMemo(
     () => createRunner({ app: applyApp, agents: applyAgents }),
     [applyApp, applyAgents],
   );
   useEffect(() => {
+    const watching = route.page === "missions" || route.page === "inbox";
+    watchingMissions.current = watching;
+    if (watching) wakeAgents.current();
+  }, [route.page]);
+  useEffect(() => {
     const abort = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
+    let agentsTimer: ReturnType<typeof setTimeout>;
     let polling = false;
+    let pollingAgents = false;
     let again = false;
-    /** The stream sends a `rev` for each change, so the page reads the view again only then. */
     let streaming = false;
-    /** Something still moves without a new revision: an engine that starts, or a mission at work. */
-    let moving = true;
+    let seenHello = false;
+    let appMoving = true;
+    let agentsMoving = false;
     let shownRev = -1;
-    /** A revision that `hello` announced while a reading was in flight. */
     let awaitedRev = -1;
+    let pollStartedAt = 0;
+
+    function scheduleApp() {
+      clearTimeout(timer);
+      timer = setTimeout(poll, streaming && !appMoving ? SLOW_POLL_MS : POLL_MS);
+    }
+
+    function scheduleAgents() {
+      clearTimeout(agentsTimer);
+      if (!streaming || appMoving) return;
+      if (!agentsMoving && !watchingMissions.current) return;
+      agentsTimer = setTimeout(pollAgents, POLL_MS);
+    }
+
+    async function pollAgents() {
+      if (abort.signal.aborted || polling || pollingAgents) return;
+      if (!streaming || appMoving) return;
+      if (!agentsMoving && !watchingMissions.current) return;
+      pollingAgents = true;
+      try {
+        const next = await getAgentsView(abort.signal);
+        if (abort.signal.aborted) return;
+        agentsMoving = isAgentsMoving(next);
+        applyAgents(next);
+      } catch {
+        agentsMoving = true;
+      } finally {
+        pollingAgents = false;
+      }
+      scheduleAgents();
+    }
+
     async function poll() {
       if (abort.signal.aborted) return;
       if (polling) {
@@ -216,6 +265,7 @@ function App() {
       }
       polling = true;
       again = false;
+      pollStartedAt = Date.now();
       const responses = await Promise.allSettled([
         getAppView(abort.signal),
         getAgentsView(abort.signal),
@@ -231,14 +281,14 @@ function App() {
         if (awaitedRev > shownRev) again = true;
       }
       awaitedRev = -1;
-      if (agent.status === "fulfilled") applyAgents(agent.value);
-      moving =
-        app.status !== "fulfilled" ||
-        app.value.engine.state === "starting" ||
-        agent.status !== "fulfilled" ||
-        agent.value.engine.state === "starting" ||
-        agent.value.queue.length > 0 ||
-        agent.value.missions.some((m) => ACTIVE_MISSION.has(m.status));
+      if (agent.status === "fulfilled") {
+        agentsMoving = isAgentsMoving(agent.value);
+        applyAgents(agent.value);
+      } else {
+        agentsMoving = true;
+      }
+      appMoving =
+        app.status !== "fulfilled" || app.value.engine.state === "starting";
       const failure = responses.find((r) => r.status === "rejected");
       setOffline(
         failure?.status === "rejected"
@@ -250,12 +300,18 @@ function App() {
       polling = false;
       clearTimeout(timer);
       if (again) void poll();
-      else
-        timer = setTimeout(poll, streaming && !moving ? SLOW_POLL_MS : POLL_MS);
+      else {
+        scheduleApp();
+        scheduleAgents();
+      }
     }
     refresh.current = () => {
       clearTimeout(timer);
       void poll();
+    };
+    wakeAgents.current = () => {
+      agentsMoving = true;
+      scheduleAgents();
     };
     void poll();
     const foreground = () => {
@@ -264,13 +320,21 @@ function App() {
     document.addEventListener("visibilitychange", foreground);
     const closeLive = openLive({
       hello(rev, partials) {
+        const reconnected = seenHello;
+        seenHello = true;
         setLive(new Map(partials.map((p) => [p.workId, p])));
         streaming = true;
-        if (polling) awaitedRev = Math.max(awaitedRev, rev);
-        else if (rev !== shownRev) refresh.current();
+        if (polling) {
+          if (reconnected || Date.now() - pollStartedAt > 150) again = true;
+          else awaitedRev = Math.max(awaitedRev, rev);
+        } else if (reconnected || rev !== shownRev) {
+          refresh.current();
+        } else {
+          scheduleApp();
+          scheduleAgents();
+        }
       },
       rev(rev) {
-        // The same revision again means a change outside the store, such as a new service key.
         if (rev >= shownRev) refresh.current();
       },
       reply(partial) {
@@ -279,6 +343,7 @@ function App() {
       down() {
         if (!streaming) return;
         streaming = false;
+        clearTimeout(agentsTimer);
         refresh.current();
       },
     });
@@ -286,10 +351,12 @@ function App() {
       closeLive();
       abort.abort();
       clearTimeout(timer);
+      clearTimeout(agentsTimer);
       refresh.current = () => {};
+      wakeAgents.current = () => {};
       document.removeEventListener("visibilitychange", foreground);
     };
-  }, [applyApp, applyAgents]);
+  }, [applyApp, applyAgents, isAgentsMoving]);
   useEffect(() => {
     if (!view) return;
     setLive((previous) => pruneReplies(previous, view.works));

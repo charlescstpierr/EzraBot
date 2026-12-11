@@ -183,3 +183,73 @@ test("pendant une réponse en direct, les messages enregistrés gardent leur heu
   await expect(page.locator(".ez-chat-user")).toHaveCount(2);
   expect(await wrongTimes(page), "times after the reply is saved").toBe(0);
 });
+
+test("l'onglet Missions suit les missions créées ailleurs sans recharger /api/view", async ({
+  page,
+}) => {
+  const title = `Mission externe ${Date.now().toString(36)}`;
+  let externalCreated = false;
+  let agentsPolls = 0;
+  await page.route("**/api/agents/view", async (route) => {
+    agentsPolls++;
+    const response = await route.fetch();
+    const body = (await response.json()) as {
+      rev: number;
+      missions: unknown[];
+      projects: unknown[];
+      queue: string[];
+      engine: { state: string };
+    };
+    if (externalCreated) {
+      body.rev += 1;
+      body.missions = [
+        {
+          id: "msn-ext-176",
+          projectId: "prj-ext-176",
+          title,
+          originMessageId: null,
+          status: "running",
+          goalRev: 1,
+          attemptsUsed: 1,
+          maxAttempts: 3,
+          threadId: null,
+          acceptedAttemptId: null,
+          createdAt: "2026-12-01T10:00:00Z",
+          updatedAt: "2026-12-01T10:00:01Z",
+          mode: "solo",
+          parentId: null,
+          lead: null,
+          waiting: null,
+          tree: { used: 1, max: 8 },
+        },
+        ...body.missions,
+      ];
+      body.projects = [
+        {
+          id: "prj-ext-176",
+          name: "Projet externe",
+          path: "/tmp/prj-ext-176",
+          git: false,
+          checkCommand: null,
+          archived: false,
+          createdAt: "2026-12-01T10:00:00Z",
+          leadBotId: null,
+        },
+        ...body.projects,
+      ];
+    }
+    await route.fulfill({ response, json: body });
+  });
+
+  await page.goto("/");
+  await ready(page);
+  await page.waitForTimeout(1000);
+  const readings = viewReadings(page);
+  const pollsBeforeMissions = agentsPolls;
+  await page.getByRole("button", { name: /^Missions/ }).click();
+  externalCreated = true;
+
+  await expect(page.getByText(title)).toBeVisible({ timeout: 4000 });
+  expect(agentsPolls).toBeGreaterThan(pollsBeforeMissions);
+  expect(readings.count, "opening Missions does not poll /api/view").toBe(0);
+});
