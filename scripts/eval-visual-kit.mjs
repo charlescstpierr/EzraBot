@@ -226,39 +226,42 @@ async function openBrowser() {
             const seen = await frame.evaluate(measureFrame);
             let interactiveFailed = false;
             if (expect.interactive) {
-              const slider = frame.locator('input[type="range"]').first();
-              if (await slider.count() === 0) {
+              const sliders = frame.locator('input[type="range"]');
+              const count = await sliders.count();
+              if (count === 0) {
                 interactiveFailed = true;
               } else {
-                const readResult = () => frame.evaluate(() => {
-                  const input = document.querySelector('input[type="range"]');
-                  const stats = [...document.querySelectorAll('.ez-stat')];
-                  if (stats.length > 0) return stats.map(el => el.textContent.trim()).join('|');
-                  const skip = new Set();
-                  if (input) {
-                    const parentLabel = input.closest('label');
-                    if (parentLabel) skip.add(parentLabel);
-                    if (input.id) document.querySelectorAll(`label[for="${CSS.escape(input.id)}"]`).forEach(l => skip.add(l));
-                  }
-                  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
-                  const parts = [];
-                  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-                    const parent = node.parentElement;
-                    if (!parent || parent.closest('.ez-sprite, script, style')) continue;
-                    if ([...skip].some(label => label.contains(parent))) continue;
-                    const text = (node.textContent || '').trim();
-                    if (text) parts.push(text);
-                  }
-                  return parts.join('|');
-                });
-                const before = await readResult();
-                await slider.focus();
-                await slider.press('End');
-                const afterEnd = await readResult();
-                if (afterEnd === before) {
-                  await slider.press('Home');
-                  const afterHome = await readResult();
-                  interactiveFailed = afterHome === before;
+                const snapshotTexts = () => frame.evaluate(() => [...document.body.querySelectorAll('*')]
+                  .filter(el => !el.closest('.ez-sprite, script, style') && el.children.length === 0 && el.tagName !== 'INPUT')
+                  .map(el => (el.tagName === 'OUTPUT' ? (el.value || el.textContent || '') : (el.textContent || '')).trim()));
+                const nudge = async (locator) => {
+                  const beforeVal = await locator.inputValue();
+                  await locator.focus();
+                  await locator.press('End');
+                  if (await locator.inputValue() === beforeVal) await locator.press('Home');
+                  return locator.inputValue();
+                };
+                const changedIndices = (a, b) => {
+                  const set = new Set();
+                  const len = Math.max(a.length, b.length);
+                  for (let i = 0; i < len; i += 1) if (a[i] !== b[i]) set.add(i);
+                  return set;
+                };
+                const t0 = await snapshotTexts();
+                const val0 = await nudge(sliders.nth(0));
+                const t1 = await snapshotTexts();
+                const diff0 = changedIndices(t0, t1);
+                if (count >= 2) {
+                  await nudge(sliders.nth(1));
+                  const t2 = await snapshotTexts();
+                  const diff1 = changedIndices(t1, t2);
+                  interactiveFailed = ![...diff0].some(i => diff1.has(i));
+                } else {
+                  const raw = Number(val0);
+                  interactiveFailed = ![...diff0].some(i => {
+                    const nums = (t1[i] || '').replace(/\s+/g, '').match(/-?\d+(?:[.,]\d+)?/g) || [];
+                    return nums.some(n => Number(n.replace(',', '.')) !== raw);
+                  });
                 }
               }
             }
