@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import { loadMascots, type EngineOutcome } from '../src/domain.js';
 import type { CommandOf, DispatchOutcome, RoutineView } from '../src/protocol.js';
 import {
-  cronMinimumGap, cronRealGap, nextSlot, parseClockTime, parseCron, parseLocalDate, parseZone, upcoming,
+  cronMinimumGap, cronRealGap, localDateAt, nextSlot, offsetAt, parseClockTime, parseCron, parseLocalDate, parseZone, upcoming,
   type Cron, type Schedule, type Weekday,
 } from '../src/routine-calendar.js';
 import { openStore, type Store } from '../src/store.js';
@@ -173,6 +173,27 @@ const decisions = (path: string) => {
     return db.prepare('SELECT local_date, outcome, reason FROM routine_occurrences ORDER BY decided_at, rowid').all().map(row => [row.local_date, row.outcome, row.reason]);
   } finally { db.close(); }
 };
+
+test('every slot of two years carries the offset and the key its zone reads at its instant, across each clock change', () => {
+  const pad = (n: number) => String(n).padStart(2, '0');
+  for (const zone of ['America/Toronto', 'Europe/Paris', 'Australia/Lord_Howe', 'America/Santiago']) {
+    const start = Date.parse('2026-01-01T00:00:00Z');
+    for (const repeat of [undefined, { kind: 'interval', everyMinutes: 90, origin: start } as const, { kind: 'cron', cron: cron('15,45 0-3 * * *') } as const]) {
+      const s = schedule({ zone, time: '01:45', endsOn: '2027-12-31', ...(repeat ? { repeat } : {}) });
+      const slots = upcoming(s, start, repeat ? 20_000 : 800);
+      assert(slots.length > 500, `${zone} ${repeat?.kind ?? 'daily'} has slots`);
+      for (const slot of slots) {
+        if (slot.kind !== 'due') continue;
+        const offset = offsetAt(slot.at, s.zone);
+        assert.equal(slot.offsetMinutes, offset, `${zone} ${slot.date}`);
+        if (!repeat) continue;
+        const local = new Date(slot.at + offset * 60_000);
+        const sign = offset < 0 ? '-' : '+';
+        assert.equal(slot.date, `${localDateAt(slot.at, s.zone)}T${pad(local.getUTCHours())}:${pad(local.getUTCMinutes())}${sign}${pad(Math.floor(Math.abs(offset) / 60))}:${pad(Math.abs(offset) % 60)}`);
+      }
+    }
+  }
+});
 
 test('the server refuses a cron or an interval closer than sixty minutes, and a malformed cron, before anything is stored', () => {
   const s = space();

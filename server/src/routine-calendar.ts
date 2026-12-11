@@ -113,13 +113,17 @@ export function localDateAt(at: number, zone: Zone): LocalDate {
   return dateOf(year, month, day);
 }
 
+const offsetOf = (at: number, seen: Wall) =>
+  Math.round((Date.UTC(seen.year, seen.month - 1, seen.day, seen.hour, seen.minute, seen.second) - (at - (at % 1000))) / 60_000);
+
 /** Minutes east of UTC at this instant. */
 export function offsetAt(at: number, zone: Zone): number {
-  const seen = wall(at, zone);
-  return Math.round((Date.UTC(seen.year, seen.month - 1, seen.day, seen.hour, seen.minute, seen.second) - (at - (at % 1000))) / 60_000);
+  return offsetOf(at, wall(at, zone));
 }
 
 const wallInstant = (date: LocalDate, time: ClockTime) => civil(date) + Number(time.slice(0, 2)) * HOUR + Number(time.slice(3, 5)) * 60_000;
+/** The offset of an instant `instantsOf` found: its wall clock is known to read `date` at `time`. */
+const foundOffset = (date: LocalDate, time: ClockTime, at: number) => (wallInstant(date, time) - at) / 60_000;
 
 /**
  * Every instant whose wall clock in `zone` reads `date` at `time`, earliest first: none in a gap, two in a fold.
@@ -139,17 +143,13 @@ export function instantsOf(date: LocalDate, time: ClockTime, zone: Zone): number
 export function slotOn(date: LocalDate, schedule: Pick<Schedule, 'zone' | 'time'>): Slot {
   const [first, ...later] = instantsOf(date, schedule.time, schedule.zone);
   if (first === undefined) return { kind: 'missing', date };
-  return { kind: 'due', date, at: first, offsetMinutes: offsetAt(first, schedule.zone), repeated: later.length > 0 };
+  return { kind: 'due', date, at: first, offsetMinutes: foundOffset(date, schedule.time, first), repeated: later.length > 0 };
 }
 
 const missingAt = (date: LocalDate, time: ClockTime, zone: Zone) => wallInstant(date, time) - offsetAt(wallInstant(date, time) - 15 * HOUR, zone) * 60_000;
 
-function slotKey(at: number, zone: Zone): string {
-  const seen = wall(at, zone);
-  const offset = offsetAt(at, zone);
-  const sign = offset < 0 ? '-' : '+';
-  return `${dateOf(seen.year, seen.month, seen.day)}T${pad(seen.hour)}:${pad(seen.minute)}${sign}${pad(Math.floor(Math.abs(offset) / 60))}:${pad(Math.abs(offset) % 60)}`;
-}
+const slotKey = (date: LocalDate, time: string, offset: number) =>
+  `${date}T${time}${offset < 0 ? '-' : '+'}${pad(Math.floor(Math.abs(offset) / 60))}:${pad(Math.abs(offset) % 60)}` as LocalDate;
 
 function* intervalSlotsAfter(schedule: Schedule, repeat: Extract<Repeat, { kind: 'interval' }>, after: number): Generator<Slot> {
   const step = repeat.everyMinutes * 60_000;
@@ -157,10 +157,12 @@ function* intervalSlotsAfter(schedule: Schedule, repeat: Extract<Repeat, { kind:
   const origin = instantsOf(day, schedule.time, schedule.zone)[0] ?? missingAt(day, schedule.time, schedule.zone);
   for (let k = after < origin ? 0 : Math.floor((after - origin) / step) + 1; ; k++) {
     const at = origin + k * step;
-    const date = localDateAt(at, schedule.zone);
+    const seen = wall(at, schedule.zone);
+    const date = dateOf(seen.year, seen.month, seen.day);
     if (date > schedule.endsOn) return;
     if (at > after && schedule.weekdays.includes(weekdayOf(date))) {
-      yield { kind: 'due', date: slotKey(at, schedule.zone) as LocalDate, at, offsetMinutes: offsetAt(at, schedule.zone), repeated: false };
+      const offset = offsetOf(at, seen);
+      yield { kind: 'due', date: slotKey(date, `${pad(seen.hour)}:${pad(seen.minute)}`, offset), at, offsetMinutes: offset, repeated: false };
     }
   }
 }
@@ -175,7 +177,8 @@ function* cronSlotsAfter(schedule: Schedule, cron: Cron, after: number): Generat
         if (first === undefined) {
           if (missingAt(date, time, schedule.zone) > after) yield { kind: 'missing', date: `${date}T${time}` as LocalDate };
         } else if (first > after) {
-          yield { kind: 'due', date: slotKey(first, schedule.zone) as LocalDate, at: first, offsetMinutes: offsetAt(first, schedule.zone), repeated: later.length > 0 };
+          const offset = foundOffset(date, time, first);
+          yield { kind: 'due', date: slotKey(date, time, offset), at: first, offsetMinutes: offset, repeated: later.length > 0 };
         }
       }
     }
