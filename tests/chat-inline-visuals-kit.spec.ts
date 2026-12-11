@@ -68,6 +68,34 @@ new Chart(document.getElementById('ventes'), {
 });
 </script>`;
 
+const CHART_CUSTOM = `<div style="height:200px"><canvas id="opt" aria-label="Option"></canvas><canvas id="el" aria-label="Élément"></canvas></div>
+<script>
+new Chart(document.getElementById('opt'), {
+  type: 'bar',
+  data: { labels: ['A'], datasets: [{ label: 'A', data: [5] }] },
+  options: { maintainAspectRatio: false, animation: false, backgroundColor: '#cc1122' }
+});
+new Chart(document.getElementById('el'), {
+  type: 'bar',
+  data: { labels: ['B'], datasets: [{ label: 'B', data: [5] }] },
+  options: { maintainAspectRatio: false, animation: false, elements: { bar: { backgroundColor: '#cc1122' } } }
+});
+</script>`;
+
+const SVG_QUERY_FRAGMENT = `<style>.montant{color:#116633}</style>
+<div class="ez-stat"><strong class="montant">42 $</strong></div>
+<svg id="own-svg" width="80" height="40"><rect width="80" height="40" fill="currentColor"/></svg>
+<svg class="ez-i"><use href="#i-cpu"/></svg>
+<output id="found"></output>
+<script>document.getElementById('found').textContent = document.querySelector('svg').id;</script>`;
+
+const SVG_QUERY_WHOLE = `<!doctype html><html lang="fr"><head><title>Doc complet</title></head><body>
+<svg id="whole-svg" width="80" height="40"><rect width="80" height="40" fill="currentColor"/></svg>
+<svg class="ez-i"><use href="#i-bot"/></svg>
+<output id="found"></output>
+<script>document.getElementById('found').textContent = document.querySelector('svg').id;</script>
+</body></html>`;
+
 const REPLIES = {
   kit: [
     "Voici les couches et un calculateur.",
@@ -78,6 +106,12 @@ const REPLIES = {
     "Voici un flux et des chiffres.",
     fence("mermaid Flux OAuth", MERMAID),
     fence("visual Ventes", CHART),
+    fence("visual Couleurs personnalisées", CHART_CUSTOM),
+  ].join("\n\n"),
+  compat: [
+    "Compatibilité SVG et spécificité.",
+    fence("visual Fragment SVG", SVG_QUERY_FRAGMENT),
+    fence("visual Document SVG", SVG_QUERY_WHOLE),
   ].join("\n\n"),
 };
 /** Each visual: the reply that holds it and its block index. A reply renders at most three. */
@@ -86,6 +120,9 @@ const VISUALS = {
   budget: ["kit", 1],
   mermaid: ["themed", 0],
   chart: ["themed", 1],
+  chartCustom: ["themed", 2],
+  svgFragment: ["compat", 0],
+  svgWhole: ["compat", 1],
 } as const;
 
 /** Loopback, or a document the browser made itself. Anything else is a request the kit must never make. */
@@ -162,7 +199,11 @@ async function openKitLab(page: Page) {
       throw new Error("La réponse ne rend pas ses visuels.");
     return message.id;
   };
-  const messageIds = { kit: seed(REPLIES.kit), themed: seed(REPLIES.themed) };
+  const messageIds = {
+    kit: seed(REPLIES.kit),
+    themed: seed(REPLIES.themed),
+    compat: seed(REPLIES.compat),
+  };
 
   return {
     requests,
@@ -405,37 +446,67 @@ test("l’export HTML du schéma en couches s’ouvre en file:// avec le kit et 
   expect(lab.requests.filter((url) => !url.startsWith("file:"))).toEqual([]);
 });
 
-test("le calculateur de budget suit son curseur dans le cadre isolé, sans débordement", async ({
+test("le calculateur de budget suit son curseur à 360 et 760 px, en clair et en sombre, sans débordement", async ({
   page,
   lab,
 }) => {
-  await page.setViewportSize({ width: 360, height: 1100 });
+  mkdirSync(EVIDENCE, { recursive: true });
   for (const theme of THEMES) {
-    const frame = await lab.frame("budget", theme);
-    const revenu = frame.locator("#revenu");
-    await expect(revenu).toBeVisible();
-    expect(
-      await revenu.evaluate((el) => getComputedStyle(el).accentColor),
-    ).not.toBe("auto");
-    await revenu.focus();
-    await revenu.press("End");
-    await expect(frame.locator("#revenu-out")).toHaveText("8000 $");
-    await expect(frame.locator("#reste")).toHaveText("6800 $");
-    await revenu.press("ArrowLeft");
-    await expect(frame.locator("#revenu-out")).toHaveText("7900 $");
-    await frame.locator("#loyer").focus();
-    await frame.locator("#loyer").press("Home");
-    await expect(frame.locator("#loyer-out")).toHaveText("0 $");
-    await expect(frame.locator("#reste")).toHaveText("7900 $");
-    const width = await frame.evaluate(() => [
-      document.documentElement.scrollWidth,
-      document.documentElement.clientWidth,
-    ]);
-    expect(width[0]).toBeLessThanOrEqual(width[1]!);
-    await page.screenshot({
-      path: `${EVIDENCE}/budget-${theme}.png`,
-      fullPage: true,
+    for (const width of WIDTHS) {
+      await page.setViewportSize({ width, height: 1100 });
+      const frame = await lab.frame("budget", theme);
+      const revenu = frame.locator("#revenu");
+      await expect(revenu).toBeVisible();
+      expect(
+        await revenu.evaluate((el) => getComputedStyle(el).accentColor),
+      ).not.toBe("auto");
+      await revenu.focus();
+      await revenu.press("End");
+      await expect(frame.locator("#revenu-out")).toHaveText("8000 $");
+      await expect(frame.locator("#reste")).toHaveText("6800 $");
+      await revenu.press("ArrowLeft");
+      await expect(frame.locator("#revenu-out")).toHaveText("7900 $");
+      await frame.locator("#loyer").focus();
+      await frame.locator("#loyer").press("Home");
+      await expect(frame.locator("#loyer-out")).toHaveText("0 $");
+      await expect(frame.locator("#reste")).toHaveText("7900 $");
+      const dims = await frame.evaluate(() => [
+        document.documentElement.scrollWidth,
+        document.documentElement.clientWidth,
+      ]);
+      expect(dims[0]).toBeLessThanOrEqual(dims[1]!);
+      if (width === 360)
+        await page.screenshot({
+          path: `${EVIDENCE}/budget-${theme}.png`,
+          fullPage: true,
+        });
+    }
+  }
+});
+
+test("le sprite ne détourne pas querySelector('svg') et la spécificité du kit cède devant une classe du visuel", async ({
+  page,
+  lab,
+}) => {
+  await page.setViewportSize({ width: 760, height: 900 });
+  for (const [visual, expectedId] of [
+    ["svgFragment", "own-svg"],
+    ["svgWhole", "whole-svg"],
+  ] as const) {
+    const frame = await lab.frame(visual, "light");
+    await expect(frame.locator("#found")).toHaveText(expectedId);
+    const drawn = await frame.evaluate(() => {
+      const use = document.querySelector("svg.ez-i use") as SVGGraphicsElement | null;
+      return use ? use.getBBox().width * use.getBBox().height : 0;
     });
+    expect(drawn, visual).toBeGreaterThan(0);
+    if (visual === "svgFragment") {
+      expect(
+        await frame.evaluate(
+          () => getComputedStyle(document.querySelector(".montant")!).color,
+        ),
+      ).toBe("rgb(17, 102, 51)");
+    }
   }
 });
 
@@ -455,6 +526,7 @@ test("Chart.js et Mermaid prennent les jetons du thème, en clair et en sombre",
       const Chart = (window as unknown as { Chart: any }).Chart;
       const instance = Chart.getChart(document.getElementById("ventes"));
       return {
+        paletteGlobal: "ezChartPalette" in window,
         color: Chart.defaults.color,
         border: Chart.defaults.borderColor,
         tick: instance.options.scales.x.ticks.color,
@@ -463,12 +535,24 @@ test("Chart.js et Mermaid prennent les jetons du thème, en clair et en sombre",
       };
     });
     expect(state).toEqual({
+      paletteGlobal: false,
       color: tokens.ink,
       border: tokens.border,
       tick: tokens["ink-soft"],
       grid: tokens.border,
       datasets: VISUAL_CHART_PALETTE[theme].slice(0, 2),
     });
+
+    const customChart = await lab.frame("chartCustom", theme);
+    await expect(customChart.locator("canvas#opt")).toBeVisible();
+    const customColors = await customChart.evaluate(() => {
+      const Chart = (window as unknown as { Chart: any }).Chart;
+      return ["opt", "el"].map((id) => {
+        const c = Chart.getChart(document.getElementById(id));
+        return c.getDatasetMeta(0).data[0].options.backgroundColor;
+      });
+    });
+    expect(customColors).toEqual(["#cc1122", "#cc1122"]);
 
     const diagram = await lab.frame("mermaid", theme);
     await expect(diagram.locator("#root svg")).toBeVisible();

@@ -234,9 +234,8 @@ test('le fichier exporté porte le kit et ses icônes, et garde <use href="#i-cp
   expect(exported.indexOf(VISUAL_KIT_STYLE)).toBeLessThan(
     exported.indexOf("</head>"),
   );
-  expect(exported).toContain(
-    `<body>\n${VISUAL_ICON_SPRITE}\n<div class="ez-stack">`,
-  );
+  expect(exported).toContain(`<body>\n<div class="ez-stack">`);
+  expect(exported).toContain(`\n${VISUAL_ICON_SPRITE}\n</body>`);
   expect(exported).toContain(
     '<svg class="ez-i"><use href="#i-cpu" /></svg> Noyau',
   );

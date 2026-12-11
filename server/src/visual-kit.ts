@@ -13,8 +13,8 @@ export type VisualThemeTokens = Record<keyof typeof VISUAL_THEME_ALIASES, string
 export const VISUAL_FONT_FAMILY = 'system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif';
 
 /**
- * Element rules sit inside `:where()`, so any class of the visual's own CSS wins. Words wrap whole: a word breaks only
- * when it alone is wider than its box, never `anywhere` or `break-all`.
+ * All kit defaults sit inside `:where()`, giving zero specificity so any class of the visual's own CSS wins. Words
+ * wrap whole: a word breaks only when it alone is wider than its box, never `anywhere` or `break-all`.
  */
 export const VISUAL_KIT_CSS = [
   ':where(*,*::before,*::after){box-sizing:border-box}',
@@ -23,32 +23,32 @@ export const VISUAL_KIT_CSS = [
   ':where(h1){font-size:1.25rem}:where(h2){font-size:1.125rem}:where(h3,h4){font-size:1rem}',
   ':where(p){margin:0}',
   ':where(img,canvas,video){max-width:100%}',
-  '.ez-muted{color:var(--ez-ink-soft)}',
-  '.ez-stack,.ez-layer,.ez-card,.ez-stat,.ez-control{display:flex;flex-direction:column;gap:.5rem;min-width:0}',
-  '.ez-row{display:flex;flex-wrap:wrap;align-items:center;gap:.5rem;min-width:0}',
-  '.ez-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,9rem),1fr));gap:.5rem;min-width:0}',
-  '.ez-stack>*,.ez-row>*,.ez-grid>*,.ez-layer>*,.ez-card>*{min-width:0}',
-  '.ez-layer{padding:.75rem;border:1px solid var(--ez-border);border-radius:12px;background:var(--ez-surface)}',
-  '.ez-card{gap:.25rem;padding:.625rem .75rem;border:1px solid var(--ez-border);border-radius:8px;background:var(--ez-surface-hover)}',
-  '.ez-layer--accent,.ez-card--accent{border-color:var(--ez-accent);background:var(--ez-accent-surface)}',
-  '.ez-node{display:inline-flex;align-items:center;gap:.375rem;max-width:100%;padding:.375rem .75rem;border:1px solid var(--ez-border-strong);border-radius:999px;background:var(--ez-surface)}',
-  '.ez-arrow{display:flex;align-items:center;justify-content:center;gap:.375rem;min-height:1.5rem;color:var(--ez-ink-soft);font-size:.8125rem;line-height:1.3;text-align:center}',
-  '.ez-arrow::before{content:"\\2193";font-size:1.125rem;line-height:1;color:var(--ez-ink-soft)}',
-  '.ez-arrow--up::before{content:"\\2191"}.ez-arrow--both::before{content:"\\2195"}.ez-arrow--right::before{content:"\\2192"}.ez-arrow--down::before{content:"\\2193"}',
-  '.ez-stat{gap:.125rem}.ez-stat>strong,.ez-stat>b{font-size:1.5rem;line-height:1.2;font-variant-numeric:tabular-nums;color:var(--ez-ink)}.ez-stat>small,.ez-stat>span{color:var(--ez-ink-soft)}',
-  '.ez-chip{display:inline-flex;align-items:center;gap:.25rem;max-width:100%;padding:.125rem .5rem;border:1px solid var(--ez-border);border-radius:999px;background:var(--ez-accent-surface);color:var(--ez-ink);font-size:.8125rem;line-height:1.4}',
-  '.ez-callout{display:flex;align-items:flex-start;gap:.5rem;padding:.625rem .75rem;border:1px solid var(--ez-border);border-left:3px solid var(--ez-accent);border-radius:8px;background:var(--ez-accent-surface)}',
-  '.ez-table{width:100%;border-collapse:collapse;font-size:.875rem}',
-  '.ez-table th,.ez-table td{padding:.375rem .5rem;border:0;border-bottom:1px solid var(--ez-border);text-align:left;vertical-align:top}',
-  '.ez-table th{color:var(--ez-ink-soft);font-weight:600}',
-  '.ez-kv{display:grid;grid-template-columns:minmax(0,max-content) minmax(0,1fr);gap:.25rem .75rem;margin:0}.ez-kv>dt{color:var(--ez-ink-soft)}.ez-kv>dd{margin:0}',
-  '.ez-control{gap:.25rem;padding:.5rem 0}.ez-control>label{display:flex;flex-wrap:wrap;justify-content:space-between;gap:.5rem;color:var(--ez-ink-soft)}',
+  ':where(.ez-muted){color:var(--ez-ink-soft)}',
+  ':where(.ez-stack,.ez-layer,.ez-card,.ez-stat,.ez-control){display:flex;flex-direction:column;gap:.5rem;min-width:0}',
+  ':where(.ez-row){display:flex;flex-wrap:wrap;align-items:center;gap:.5rem;min-width:0}',
+  ':where(.ez-grid){display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,9rem),1fr));gap:.5rem;min-width:0}',
+  ':where(.ez-stack>*,.ez-row>*,.ez-grid>*,.ez-layer>*,.ez-card>*){min-width:0}',
+  ':where(.ez-layer){padding:.75rem;border:1px solid var(--ez-border);border-radius:12px;background:var(--ez-surface)}',
+  ':where(.ez-card){gap:.25rem;padding:.625rem .75rem;border:1px solid var(--ez-border);border-radius:8px;background:var(--ez-surface-hover)}',
+  ':where(.ez-layer--accent,.ez-card--accent){border-color:var(--ez-accent);background:var(--ez-accent-surface)}',
+  ':where(.ez-node){display:inline-flex;align-items:center;gap:.375rem;max-width:100%;padding:.375rem .75rem;border:1px solid var(--ez-border-strong);border-radius:999px;background:var(--ez-surface)}',
+  ':where(.ez-arrow){display:flex;align-items:center;justify-content:center;gap:.375rem;min-height:1.5rem;color:var(--ez-ink-soft);font-size:.8125rem;line-height:1.3;text-align:center}',
+  ':where(.ez-arrow)::before{content:"\\2193";font-size:1.125rem;line-height:1;color:var(--ez-ink-soft)}',
+  ':where(.ez-arrow--up)::before{content:"\\2191"}:where(.ez-arrow--both)::before{content:"\\2195"}:where(.ez-arrow--right)::before{content:"\\2192"}:where(.ez-arrow--down)::before{content:"\\2193"}',
+  ':where(.ez-stat){gap:.125rem}:where(.ez-stat>strong,.ez-stat>b){font-size:1.5rem;line-height:1.2;font-variant-numeric:tabular-nums;color:var(--ez-ink)}:where(.ez-stat>small,.ez-stat>span){color:var(--ez-ink-soft)}',
+  ':where(.ez-chip){display:inline-flex;align-items:center;gap:.25rem;max-width:100%;padding:.125rem .5rem;border:1px solid var(--ez-border);border-radius:999px;background:var(--ez-accent-surface);color:var(--ez-ink);font-size:.8125rem;line-height:1.4}',
+  ':where(.ez-callout){display:flex;align-items:flex-start;gap:.5rem;padding:.625rem .75rem;border:1px solid var(--ez-border);border-left:3px solid var(--ez-accent);border-radius:8px;background:var(--ez-accent-surface)}',
+  ':where(.ez-table){width:100%;border-collapse:collapse;font-size:.875rem}',
+  ':where(.ez-table th,.ez-table td){padding:.375rem .5rem;border:0;border-bottom:1px solid var(--ez-border);text-align:left;vertical-align:top}',
+  ':where(.ez-table th){color:var(--ez-ink-soft);font-weight:600}',
+  ':where(.ez-kv){display:grid;grid-template-columns:minmax(0,max-content) minmax(0,1fr);gap:.25rem .75rem;margin:0}:where(.ez-kv>dt){color:var(--ez-ink-soft)}:where(.ez-kv>dd){margin:0}',
+  ':where(.ez-control){gap:.25rem;padding:.5rem 0}:where(.ez-control>label){display:flex;flex-wrap:wrap;justify-content:space-between;gap:.5rem;color:var(--ez-ink-soft)}',
   ':where(input[type="range"]){width:100%;margin:.25rem 0;accent-color:var(--ez-accent)}',
   ':where(button){font:inherit;color:var(--ez-ink);background:var(--ez-surface-hover);border:1px solid var(--ez-border-strong);border-radius:8px;padding:.375rem .75rem;cursor:pointer;accent-color:var(--ez-accent)}',
-  ':where(button):hover{background:var(--ez-accent-surface)}',
+  ':where(button:hover){background:var(--ez-accent-surface)}',
   ':where(button,input,select,summary):focus-visible{outline:2px solid var(--ez-accent);outline-offset:2px}',
   ':where(output){font-weight:600;font-variant-numeric:tabular-nums;color:var(--ez-ink);accent-color:var(--ez-accent)}',
-  '.ez-i{width:1.125em;height:1.125em;stroke:currentColor;fill:none;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round;flex:none;vertical-align:-.2em}',
+  ':where(.ez-i){width:1.125em;height:1.125em;stroke:currentColor;fill:none;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round;flex:none;vertical-align:-.2em}',
 ].join('');
 
 export const VISUAL_KIT_STYLE = `<style data-ez-kit="${VISUAL_KIT_VERSION}">${VISUAL_KIT_CSS}</style>`;
@@ -87,7 +87,7 @@ const ICON_SHAPES: Record<VisualIconId, string> = {
 };
 // END GENERATED ICONS
 
-/** Hidden symbols, one per icon, placed first in the body so `<svg class="ez-i"><use href="#i-cpu"/></svg>` finds them. */
+/** Hidden symbols, one per icon, appended after the visual's markup so `document.querySelector('svg')` hits the visual's own SVG first. */
 export const VISUAL_ICON_SPRITE = '<svg class="ez-sprite" aria-hidden="true" focusable="false" style="position:absolute;width:0;height:0;overflow:hidden"><defs>'
   + VISUAL_ICON_IDS.map(id => `<symbol id="i-${id}" viewBox="0 0 24 24">${ICON_SHAPES[id]}</symbol>`).join('')
   + '</defs></svg>';
@@ -99,14 +99,15 @@ export const VISUAL_CHART_PALETTE: Record<VisualTheme, readonly string[]> = {
 };
 
 /**
- * Runs right after Chart.js: text, grid, tooltip and legend follow the theme, and a dataset without colors takes the
- * palette, one color per dataset, or one per slice for pie, doughnut and polar area charts.
+ * Runs right after Chart.js: text, grid, tooltip and legend follow the theme, and a dataset without colors (neither on
+ * the dataset nor on chart or element options) takes the palette, one color per dataset, or one per slice for pie,
+ * doughnut and polar area charts.
  */
 export function chartThemeDefaultsScript(theme: VisualTheme, tokens: VisualThemeTokens): string {
   const palette = JSON.stringify(VISUAL_CHART_PALETTE[theme]);
   const value = (name: keyof VisualThemeTokens) => JSON.stringify(tokens[name]);
   return `(function(){if(typeof Chart==='undefined')return;
-var d=Chart.defaults,p=${palette};window.ezChartPalette=p.slice();
+var d=Chart.defaults,p=${palette};
 d.color=${value('ink')};d.borderColor=${value('border')};d.backgroundColor=p[0];d.font.family=${JSON.stringify(VISUAL_FONT_FAMILY)};
 d.scale.grid.color=${value('border')};d.scale.ticks.color=${value('ink-soft')};
 if(d.scales&&d.scales.radialLinear){d.scales.radialLinear.angleLines.color=${value('border')};d.scales.radialLinear.pointLabels.color=${value('ink')};d.scales.radialLinear.ticks.backdropColor='transparent';}
@@ -114,10 +115,15 @@ var t=d.plugins.tooltip;t.backgroundColor=${value('surface-hover')};t.titleColor
 d.plugins.legend.labels.color=${value('ink')};d.plugins.title.color=${value('ink')};d.plugins.subtitle.color=${value('ink-soft')};
 if(d.plugins.colors)d.plugins.colors.enabled=false;
 var slices={pie:1,doughnut:1,polarArea:1};
-Chart.register({id:'ezPalette',beforeUpdate:function(chart){var data=chart.config.data;if(!data||!data.datasets)return;
-data.datasets.forEach(function(s,i){var type=s.type||chart.config.type;
-if(slices[type]){var n=(s.data&&s.data.length)||1,c=[];for(var k=0;k<n;k++)c.push(p[k%p.length]);if(s.backgroundColor===undefined)s.backgroundColor=c;if(s.borderColor===undefined)s.borderColor=${value('surface')};}
-else{var color=p[i%p.length];if(s.borderColor===undefined)s.borderColor=color;if(s.backgroundColor===undefined)s.backgroundColor=type==='line'||type==='radar'?color+'33':color;if(s.pointBackgroundColor===undefined&&(type==='line'||type==='radar'))s.pointBackgroundColor=color;}});}});
+var elKey={bar:'bar',line:'line',radar:'line',pie:'arc',doughnut:'arc',polarArea:'arc',scatter:'point',bubble:'point'};
+Chart.register({id:'ezPalette',beforeUpdate:function(chart){var cfg=chart.config||{},data=cfg.data;if(!data||!data.datasets)return;
+var opts=cfg.options||{},els=opts.elements||{};
+data.datasets.forEach(function(s,i){var type=s.type||cfg.type,eo=(elKey[type]&&els[elKey[type]])||{};
+var hasBg=s.backgroundColor!==undefined||opts.backgroundColor!==undefined||eo.backgroundColor!==undefined;
+var hasBorder=s.borderColor!==undefined||opts.borderColor!==undefined||eo.borderColor!==undefined;
+var hasPointBg=s.pointBackgroundColor!==undefined||opts.backgroundColor!==undefined||(els.point&&els.point.backgroundColor!==undefined);
+if(slices[type]){var n=(s.data&&s.data.length)||1,c=[];for(var k=0;k<n;k++)c.push(p[k%p.length]);if(!hasBg)s.backgroundColor=c;if(!hasBorder)s.borderColor=${value('surface')};}
+else{var color=p[i%p.length];if(!hasBorder)s.borderColor=color;if(!hasBg)s.backgroundColor=type==='line'||type==='radar'?color+'33':color;if(!hasPointBg&&(type==='line'||type==='radar'))s.pointBackgroundColor=color;}});}});
 })();`;
 }
 

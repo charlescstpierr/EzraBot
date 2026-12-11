@@ -7,21 +7,23 @@
 //     it in Chromium at 360 and 760 px inside a sandboxed frame under the route's CSP, and checks overflow, words cut
 //     across lines, icons drawn, script errors and network requests. Sends nothing outside the machine.
 //
-//   node scripts/eval-visual-kit.mjs --live --provider <openai|anthropic|gemini|local>[,<…>] [--model <id>] [--json] [--no-browser]
+//   node scripts/eval-visual-kit.mjs --live --provider <codex|claude|openai|anthropic|gemini|local>[,<…>] [--model <id>] [--json] [--no-browser]
 //     Sends the 5 requests to each named engine with the real chat context (policy, kit guidance, example), then
-//     grades each reply with the same rubric. Calls the provider's API and costs money: 5 turns per engine, at most
-//     4 000 output tokens each. Reads the key from the environment, as the server does (OPENAI_API_KEY,
-//     ANTHROPIC_API_KEY, GEMINI_API_KEY, MINO_LOCAL_BASE_URL).
+//     grades each reply with the same rubric. Calls the provider's CLI or API and may cost money: 5 turns per engine,
+//     at most 4 000 output tokens each for API providers. Reads binaries/keys from the environment, as the server does
+//     (MINO_CODEX_BIN, MINO_CLAUDE_BIN, OPENAI_API_KEY, ANTHROPIC_API_KEY, GEMINI_API_KEY, MINO_LOCAL_BASE_URL).
 //
 // Exit code: 0 when every check passes, 1 when one fails, 2 for a usage or setup error.
-import { existsSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const LIVE_PROVIDERS = ['codex', 'claude', 'openai', 'anthropic', 'gemini', 'local'];
 const USAGE = 'Usage : node scripts/eval-visual-kit.mjs [--json] [--no-browser]\n'
-  + '        node scripts/eval-visual-kit.mjs --live --provider <openai|anthropic|gemini|local>[,…] [--model <id>] [--json] [--no-browser]';
+  + `        node scripts/eval-visual-kit.mjs --live --provider <${LIVE_PROVIDERS.join('|')}>[,…] [--model <id>] [--json] [--no-browser]`;
 
 function fail(message) {
   process.stderr.write(`${message}\n`);
@@ -41,7 +43,14 @@ try {
   fail(`${error.message}\n${USAGE}`);
 }
 if (!args.live && (args.provider || args.model)) fail(`--provider et --model exigent --live.\n${USAGE}`);
-if (args.live && !args.provider?.trim()) fail(`Le mode --live exige --provider.\n${USAGE}`);
+let liveProviders = [];
+if (args.live) {
+  if (!args.provider?.trim()) fail(`Le mode --live exige --provider.\n${USAGE}`);
+  liveProviders = args.provider.split(',').map(name => name.trim()).filter(Boolean);
+  if (liveProviders.length === 0) fail(`Liste --provider vide.\n${USAGE}`);
+  const unknown = liveProviders.filter(name => !LIVE_PROVIDERS.includes(name));
+  if (unknown.length > 0) fail(`Fournisseur(s) inconnu(s) : ${unknown.join(', ')}. Fournisseurs : ${LIVE_PROVIDERS.join(', ')}.`);
+}
 if (!existsSync(join(root, 'server/dist/src/visual-renderer.js'))) fail('Le serveur compilé est absent. Lancez d’abord : npm run build');
 
 const dist = path => import(join(root, 'server/dist/src', path));
@@ -201,7 +210,7 @@ async function openBrowser() {
   });
   return {
     /** Every ready block of a reply, in each theme and width. */
-    async checks(blocks) {
+    async checks(blocks, expect = {}) {
       const results = [];
       for (const block of blocks.filter(candidate => candidate.status === 'ready')) {
         for (const theme of THEMES) {
@@ -215,12 +224,34 @@ async function openBrowser() {
             await frame.waitForLoadState('load');
             if (block.kind === 'mermaid') await frame.waitForSelector('#root svg, .ez-error', { timeout: 10_000 }).catch(() => {});
             const seen = await frame.evaluate(measureFrame);
+            let interactiveFailed = false;
+            if (expect.interactive) {
+              const slider = frame.locator('input[type="range"]').first();
+              if (await slider.count() === 0) {
+                interactiveFailed = true;
+              } else {
+                const readOutputs = () => frame.evaluate(() => ({
+                  outputs: [...document.querySelectorAll('output')].map(el => (el.value || el.textContent || '').trim()),
+                  text: document.body.innerText.trim(),
+                }));
+                const before = await readOutputs();
+                await slider.focus();
+                await slider.press('End');
+                const afterEnd = await readOutputs();
+                if (JSON.stringify(afterEnd) === JSON.stringify(before)) {
+                  await slider.press('Home');
+                  const afterHome = await readOutputs();
+                  interactiveFailed = JSON.stringify(afterHome) === JSON.stringify(before);
+                }
+              }
+            }
             const label = `${block.kind} ${theme} ${width}px`;
             const problems = [
               seen.overflow > 0 && `déborde de ${seen.overflow} px`,
               seen.brokenWords.length && `mots coupés : ${seen.brokenWords.slice(0, 3).join(', ')}`,
               seen.blankIcons && `${seen.blankIcons} icône(s) vide(s)`,
               block.kind === 'mermaid' && (seen.mermaidError || !seen.mermaidDrawn) && 'diagramme non dessiné',
+              interactiveFailed && 'curseur inerte (aucun changement de valeur)',
               errors.length && `erreurs : ${errors.slice(0, 2).join(' | ')}`,
               external.length && `réseau : ${external.slice(0, 2).join(', ')}`,
             ].filter(Boolean);
@@ -234,18 +265,36 @@ async function openBrowser() {
   };
 }
 
-/** One turn per request on a real engine, with the chat context a person's message gets. */
+/** One turn per request on a real engine (CLI or API), with the chat context a person's message gets. */
 async function liveReplies(provider, model) {
   const { composeContext } = await dist('context.js');
-  const { apiModels, createApiEngine } = await dist('api-engine.js');
-  const { takeApiProviderConfig } = await dist('child-env.js');
-  const config = takeApiProviderConfig({ ...process.env })[provider];
-  if (!config) fail(`Le fournisseur « ${provider} » n’est pas configuré : définissez sa clé dans l’environnement. Aucun appel n’est parti.`);
-  const chosen = model ?? (provider === 'local' ? config.model ?? null : apiModels(provider).find(entry => entry.isDefault)?.id ?? null);
-  if (!chosen) fail(`Aucun modèle par défaut pour « ${provider} » : précisez --model.`);
-  const engine = createApiEngine({ provider, ...config, turnTimeoutMs: 180_000, maxOutputTokens: 4_000 });
-  const replies = [];
+  let engine;
+  let chosen = model;
+  let tempDir = null;
   try {
+    if (provider === 'codex' || provider === 'claude') {
+      tempDir = mkdtempSync(join(tmpdir(), `ezrabot-visual-eval-${provider}-`));
+      if (provider === 'codex') {
+        const { createCodexEngine } = await dist('engine.js');
+        engine = createCodexEngine({ command: process.env.MINO_CODEX_BIN ?? 'codex', workDir: tempDir, clientVersion: '0.1.0-eval', turnTimeoutMs: 180_000 });
+      } else {
+        const { createClaudeEngine } = await dist('claude-engine.js');
+        engine = createClaudeEngine({ command: process.env.MINO_CLAUDE_BIN ?? 'claude', workDir: tempDir, turnTimeoutMs: 180_000 });
+      }
+      const catalog = await engine.catalog();
+      if (catalog.state !== 'ready') fail(`Le moteur « ${provider} » n’est pas prêt : ${catalog.message ?? catalog.state}. Aucun appel n’est parti.`);
+      chosen ??= catalog.models.find(entry => entry.isDefault)?.id ?? catalog.models[0]?.id ?? null;
+      if (!chosen) fail(`Aucun modèle disponible pour « ${provider} » : précisez --model.`);
+    } else {
+      const { apiModels, createApiEngine } = await dist('api-engine.js');
+      const { takeApiProviderConfig } = await dist('child-env.js');
+      const config = takeApiProviderConfig({ ...process.env })[provider];
+      if (!config) fail(`Le fournisseur « ${provider} » n’est pas configuré : définissez sa clé dans l’environnement. Aucun appel n’est parti.`);
+      chosen ??= provider === 'local' ? config.model ?? null : apiModels(provider).find(entry => entry.isDefault)?.id ?? null;
+      if (!chosen) fail(`Aucun modèle par défaut pour « ${provider} » : précisez --model.`);
+      engine = createApiEngine({ provider, ...config, turnTimeoutMs: 180_000, maxOutputTokens: 4_000 });
+    }
+    const replies = [];
     for (const entry of CORPUS) {
       const { turn } = composeContext({
         bot: { name: 'Mino', title: '', instructions: '', replyStyle: 'normal', contextSize: 'standard' },
@@ -257,16 +306,17 @@ async function liveReplies(provider, model) {
       });
       replies.push(outcome.kind === 'succeeded' ? { reply: outcome.reply.reply } : { error: outcome.message ?? outcome.kind });
     }
+    return { engine: `${provider}/${chosen}`, replies };
   } finally {
-    await engine.close();
+    await engine?.close();
+    if (tempDir) rmSync(tempDir, { recursive: true, force: true });
   }
-  return { engine: `${provider}/${chosen}`, replies };
 }
 
 const runs = args.live
   ? await (async () => {
     const out = [];
-    for (const provider of args.provider.split(',').map(name => name.trim()).filter(Boolean)) out.push(await liveReplies(provider, args.model?.trim() || null));
+    for (const provider of liveProviders) out.push(await liveReplies(provider, args.model?.trim() || null));
     return out;
   })()
   : [{ engine: 'référence', replies: CORPUS.map(entry => ({ reply: entry.reference })) }];
@@ -282,7 +332,7 @@ try {
         continue;
       }
       const { checks, blocks } = staticChecks(entry, answer.reply);
-      if (browser) checks.push(...await browser.checks(blocks));
+      if (browser) checks.push(...await browser.checks(blocks, entry.expect));
       report.push({ engine: run.engine, case: entry.id, checks });
     }
   }
@@ -290,15 +340,22 @@ try {
   await browser?.close();
 }
 
+const byEngine = runs.map(run => {
+  const rows = report.filter(row => row.engine === run.engine);
+  const usable = rows.filter(row => row.checks.every(check => check.passed)).length;
+  return { engine: run.engine, usable, total: rows.length };
+});
 const failed = report.flatMap(row => row.checks.filter(check => !check.passed).map(check => ({ ...row, check })));
 if (args.json) {
-  process.stdout.write(`${JSON.stringify({ report, passed: failed.length === 0 }, null, 2)}\n`);
+  process.stdout.write(`${JSON.stringify({ report, summary: byEngine, passed: failed.length === 0 }, null, 2)}\n`);
 } else {
   for (const row of report) {
     const ok = row.checks.filter(check => check.passed).length;
     process.stdout.write(`${row.engine.padEnd(28)} ${row.case.padEnd(12)} ${ok}/${row.checks.length}\n`);
     for (const check of row.checks.filter(item => !item.passed)) process.stdout.write(`    ✗ ${check.name}${check.detail ? ` : ${check.detail}` : ''}\n`);
   }
+  process.stdout.write('\n');
+  for (const entry of byEngine) process.stdout.write(`${entry.engine.padEnd(28)} ${entry.usable}/${entry.total} réponses exploitables\n`);
   const total = report.reduce((sum, row) => sum + row.checks.length, 0);
   process.stdout.write(`\n${total - failed.length}/${total} contrôles réussis.\n`);
 }

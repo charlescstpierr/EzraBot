@@ -180,12 +180,13 @@ function documentInsertOffset(code: string): { kind: 'after-doctype'; offset: nu
   return null;
 }
 
-/** A whole document's body does not exist yet where the prelude runs: the sprite joins it once parsed. */
-const SPRITE_INTO_BODY = `document.addEventListener('DOMContentLoaded',function(){if(document.body)document.body.insertAdjacentHTML('afterbegin',${scriptString(VISUAL_ICON_SPRITE)});});`;
+/** A whole document's body does not exist yet where the prelude runs: the sprite appends after the person's content once parsed. */
+const SPRITE_INTO_BODY = `document.addEventListener('DOMContentLoaded',function(){if(document.body)document.body.insertAdjacentHTML('beforeend',${scriptString(VISUAL_ICON_SPRITE)});});`;
 
 /**
  * The person's markup stays as written: a fragment is wrapped, and a whole document receives the prelude once right
- * after its doctype (never scanning inside user scripts for `</body>` or `</html>`). Both get the kit and its icons.
+ * after its doctype (never scanning inside user scripts for `</body>` or `</html>`). Both get the kit and its icons
+ * appended after the visual's own nodes so `document.querySelector('svg')` selects the visual's SVG first.
  */
 function htmlVisualDocument(block: InlineVisualBlock, theme: VisualTheme, root: string): string {
   const chart = usesChartJs(block.code)
@@ -194,7 +195,7 @@ function htmlVisualDocument(block: InlineVisualBlock, theme: VisualTheme, root: 
   const prelude = `<meta charset="utf-8">${script(LOCKDOWN)}${themeStyle(theme)}${VISUAL_KIT_STYLE}${script(BRIDGE)}${chart}`;
   const code = block.code;
   const found = documentInsertOffset(code);
-  if (!found) return `<!doctype html><html lang="fr"><head>${prelude}</head><body>${VISUAL_ICON_SPRITE}${code}</body></html>`;
+  if (!found) return `<!doctype html><html lang="fr"><head>${prelude}</head><body>${code}${VISUAL_ICON_SPRITE}</body></html>`;
   const documentPrelude = prelude + script(SPRITE_INTO_BODY);
   return found.kind === 'after-doctype'
     ? insertAt(code, found.offset, documentPrelude)

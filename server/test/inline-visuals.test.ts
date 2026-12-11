@@ -350,7 +350,7 @@ test('the route serves a chat reply’s mermaid and visual blocks alone, in a sa
 
       const visual = await (await get(`/api/messages/${id}/visuals/1?theme=${theme}`)).text();
       assert.ok(visual.indexOf('RTCPeerConnection') < visual.indexOf('<div class="carte">'), 'WebRTC is locked before the person’s markup');
-      assert.ok(visual.includes(`<body>${VISUAL_ICON_SPRITE}<div class="carte">Synthèse</div>\n</body>`), 'the icons open the body, before the person’s markup');
+      assert.ok(visual.includes(`<body><div class="carte">Synthèse</div>\n${VISUAL_ICON_SPRITE}</body>`), 'the icons append after the person’s markup');
       assert.ok(visual.indexOf('--ez-ink') < visual.indexOf(VISUAL_KIT_STYLE), 'the kit follows the theme tokens it reads');
       assert.ok(!visual.includes('globalThis["mermaid"]') && !visual.includes('Chart.js v'), 'a visual without a chart gets no library');
       assert.match(visual, /a\[href\]\{pointer-events:none;cursor:default\}/);
@@ -462,7 +462,7 @@ test('the document of a block: front matter and directives never reach Mermaid, 
   const fragment = parseInlineVisuals(fence('visual', literal)).blocks[0];
   assert.ok(fragment);
   const wrapped = renderInlineVisualHtml({ block: fragment, theme: 'light', root });
-  assert.ok(wrapped.includes(`<body>${VISUAL_ICON_SPRITE}${literal}\n</body>`), 'a fragment whose script names <head> stays a fragment, its script intact');
+  assert.ok(wrapped.includes(`<body>${literal}\n${VISUAL_ICON_SPRITE}</body>`), 'a fragment whose script names <head> stays a fragment, its script intact');
   assert.equal(wrapped.match(/<head>/g)?.length, 2, 'the wrapper’s head and the one inside the string, nothing inserted into it');
 });
 
@@ -674,10 +674,11 @@ test('the kit is versioned, offline, and wraps words whole', () => {
   assert.equal(VISUAL_KIT_VERSION, 1);
   assert.equal(VISUAL_KIT_STYLE, `<style data-ez-kit="1">${VISUAL_KIT_CSS}</style>`);
   for (const name of ['stack', 'row', 'grid', 'layer', 'layer--accent', 'card', 'card--accent', 'node', 'arrow', 'arrow--both', 'arrow--down', 'arrow--up', 'arrow--right', 'stat', 'chip', 'callout', 'table', 'kv', 'control', 'i']) {
-    assert.ok(new RegExp(`\\.ez-${name}[{,\\s>:]`).test(VISUAL_KIT_CSS), `.ez-${name}`);
+    assert.ok(new RegExp(`\\.ez-${name}[{,\\s>:)]`).test(VISUAL_KIT_CSS), `.ez-${name}`);
   }
-  assert.ok(VISUAL_KIT_CSS.includes('.ez-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,9rem),1fr))'));
-  assert.ok(VISUAL_KIT_CSS.includes('.ez-i{width:1.125em;height:1.125em;stroke:currentColor;fill:none;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round;flex:none'));
+  assert.ok(VISUAL_KIT_CSS.includes(':where(.ez-grid){display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,9rem),1fr))'));
+  assert.ok(VISUAL_KIT_CSS.includes(':where(.ez-i){width:1.125em;height:1.125em;stroke:currentColor;fill:none;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round;flex:none'));
+  assert.ok(VISUAL_KIT_CSS.includes(':where(.ez-stat>strong,.ez-stat>b)'));
   assert.ok(VISUAL_KIT_CSS.includes('hyphens:auto') && VISUAL_KIT_CSS.includes('overflow-wrap:break-word') && VISUAL_KIT_CSS.includes('word-break:normal'));
   assert.ok(VISUAL_KIT_CSS.includes('text-wrap:balance'));
   assert.ok(!/anywhere|break-all/.test(VISUAL_KIT_CSS), 'a word is never cut at any letter');
@@ -704,14 +705,14 @@ test('a visual fragment and a whole document both receive the kit and the icons,
   const page = renderInlineVisualHtml({ block: fragment, theme: 'light', root });
   assert.equal(page.split(VISUAL_KIT_STYLE).length, 2, 'the kit once');
   assert.ok(page.indexOf('</style>') < page.indexOf(VISUAL_KIT_STYLE) && page.indexOf(VISUAL_KIT_STYLE) < page.indexOf('</head>'), 'right after the theme, in the head');
-  assert.ok(page.includes(`<body>${VISUAL_ICON_SPRITE}<div class="ez-stack"><svg class="ez-i"><use href="#i-cpu"/></svg></div>\n</body>`));
+  assert.ok(page.includes(`<body><div class="ez-stack"><svg class="ez-i"><use href="#i-cpu"/></svg></div>\n${VISUAL_ICON_SPRITE}</body>`), 'sprite appended after user markup');
 
   const code = `<!DOCTYPE html><html><head><style>.x{color:red}</style></head><body class="b"><script>var s = '<body>';</script><svg class="ez-i"><use href="#i-bot"/></svg></body></html>`;
   const whole = renderInlineVisualHtml({ block: { ...fragment, code, charCount: code.length }, theme: 'dark', root });
   assert.ok(whole.startsWith(`<!DOCTYPE html><meta charset="utf-8">`));
   assert.ok(whole.endsWith(code.slice('<!DOCTYPE html>'.length)), 'the document after the prelude is the person’s, byte for byte');
   assert.ok(whole.indexOf(VISUAL_KIT_STYLE) < whole.indexOf('.x{color:red}'), 'the person’s style comes after the kit and wins');
-  assert.ok(whole.includes(`document.body.insertAdjacentHTML('afterbegin',${JSON.stringify(VISUAL_ICON_SPRITE).replace(/</g, '\\u003c')})`), 'the sprite joins the parsed body, with no scan of the person’s scripts');
+  assert.ok(whole.includes(`document.body.insertAdjacentHTML('beforeend',${JSON.stringify(VISUAL_ICON_SPRITE).replace(/</g, '\\u003c')})`), 'the sprite appends to the parsed body, with no scan of the person’s scripts');
 });
 
 test('Mermaid draws with the base theme and the tokens, its strict settings unchanged', () => {
@@ -774,7 +775,7 @@ test('Chart.js takes the theme: text, grid and tooltip colors, and a palette for
     assert.equal(defaults.plugins.tooltip.bodyColor, tokens.ink);
     assert.equal(defaults.plugins.legend.labels.color, tokens.ink);
     assert.equal(defaults.plugins.colors.enabled, false);
-    assert.deepEqual([...(window.ezChartPalette as string[])], VISUAL_CHART_PALETTE[theme]);
+    assert.equal('ezChartPalette' in window, false, 'palette stays private to the plugin');
 
     const palette = VISUAL_CHART_PALETTE[theme];
     const bar = { config: { type: 'bar', data: { datasets: [{ data: [1] }, { data: [2], backgroundColor: '#123456' }] } } };
@@ -783,6 +784,12 @@ test('Chart.js takes the theme: text, grid and tooltip colors, and a palette for
       { data: [1], borderColor: palette[0], backgroundColor: palette[0] },
       { data: [2], backgroundColor: '#123456', borderColor: palette[1] },
     ], 'a color the person chose stays');
+    const chartOptBar = { config: { type: 'bar', options: { backgroundColor: '#cc1122' }, data: { datasets: [{ data: [1] }] } } };
+    plugins[0]?.beforeUpdate(chartOptBar);
+    assert.equal((chartOptBar.config.data.datasets[0] as Record<string, unknown>).backgroundColor, undefined, 'chart options.backgroundColor is not overwritten');
+    const elOptBar = { config: { type: 'bar', options: { elements: { bar: { backgroundColor: '#cc1122' } } }, data: { datasets: [{ data: [1] }] } } };
+    plugins[0]?.beforeUpdate(elOptBar);
+    assert.equal((elOptBar.config.data.datasets[0] as Record<string, unknown>).backgroundColor, undefined, 'options.elements.bar.backgroundColor is not overwritten');
     const pie = { config: { type: 'doughnut', data: { datasets: [{ data: [1, 2, 3] }] } } };
     plugins[0]?.beforeUpdate(pie);
     assert.deepEqual(JSON.parse(JSON.stringify(pie.config.data.datasets[0])), { data: [1, 2, 3], backgroundColor: palette.slice(0, 3), borderColor: tokens.surface });

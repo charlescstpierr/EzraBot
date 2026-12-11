@@ -341,7 +341,7 @@ export function buildStaticVisualExportHtml(input: {
       : snapshot?.format === "png" && PNG_DATA_URL.test(snapshot.data)
         ? `<figure><img src="${snapshot.data}" alt="${title}"></figure>`
         : input.kind === "visual"
-          ? `${VISUAL_ICON_SPRITE}\n${sanitizeStaticVisualMarkup(input.code)}`
+          ? `${sanitizeStaticVisualMarkup(input.code)}\n${VISUAL_ICON_SPRITE}`
           : `<pre><code>${escapeHtml(input.code)}</code></pre>`;
   return `<!doctype html>
 <html lang="fr">
