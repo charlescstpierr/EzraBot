@@ -138,10 +138,15 @@ export function podmanAt(command: string): Podman {
 
 export const runPodman: Podman = podmanAt('podman');
 
+/** The Podman binary the host trusts: `MINO_PODMAN_BIN`, else `podman` in `PATH`. Never a path from the PC page or a settings file. */
+export function hostPodmanBin(env: NodeJS.ProcessEnv): string {
+  return env.MINO_PODMAN_BIN?.trim() || 'podman';
+}
+
 const PODMAN_CHECK_MS = 3_000;
 
 /** True when the binary answers `--version` within 3 s. Run only when the person asks, never at start-up. */
-export async function checkPodmanBinary(podmanBin = 'podman', podman: Podman = podmanBin === 'podman' ? runPodman : podmanAt(podmanBin)): Promise<boolean> {
+export async function checkPodmanBinary(podman: Podman): Promise<boolean> {
   const result = await podman(['--version'], { timeoutMs: PODMAN_CHECK_MS, outputCap: 1024 });
   return result.exitCode === 0 && /podman/i.test(result.stdout);
 }
@@ -267,11 +272,11 @@ export async function containerFreezeState(
 }
 
 /** The Podman sandbox when `MINO_SANDBOX_IMAGE` names an image; null keeps the Codex sandbox. The data folder defaults like `main.ts`. */
-export function sandboxFromEnv(env: NodeJS.ProcessEnv): SandboxRuntime | null {
+export function sandboxFromEnv(env: NodeJS.ProcessEnv, podman: Podman = podmanAt(hostPodmanBin(env))): SandboxRuntime | null {
   const image = env.MINO_SANDBOX_IMAGE?.trim();
   if (!image) return null;
   const dataDir = env.MINO_DATA_DIR ?? fileURLToPath(new URL('../../data', import.meta.url));
-  return createPodmanSandbox({ image, instanceId: sandboxInstanceId(dataDir) });
+  return createPodmanSandbox({ image, instanceId: sandboxInstanceId(dataDir), podman });
 }
 
 function settles(promise: Promise<unknown>, ms: number): Promise<boolean> {

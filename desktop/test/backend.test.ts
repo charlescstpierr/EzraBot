@@ -453,3 +453,33 @@ setInterval(() => {}, 1000);
   t.after(() => backend.stop());
   assert.deepEqual(JSON.parse(readFileSync(out, 'utf8')), { type: 'desktop:ack', id: 'only', ok: false, message: 'L’application de bureau ne gère pas ces réglages.' });
 });
+
+test('a setting changed from the tray reaches the real server, whose new revision tells an open page to read it again', async t => {
+  const root = tempDir(t);
+  const serverDir = join(root, 'server');
+  mkdirSync(serverDir, { recursive: true, mode: 0o700 });
+  const view = { settings: { keepInBackground: true, notifications: true, startAtLogin: false }, logsDir: join(root, 'logs') };
+  const backend = await launch(serverDir, await freePort(), {
+    vault: Promise.resolve(createSecretVault(root, fakeSafeStorage())),
+    desktopControl: { getSettings: () => view, updateSettings: () => view, openLogs: () => true },
+  });
+  t.after(() => backend.stop());
+  const rev = async () => (JSON.parse((await http(backend.port, '/api/view')).body) as { rev: number }).rev;
+  const before = await rev();
+  await new Promise(done => setTimeout(done, 300));
+  assert.equal(await rev(), before, 'nothing else moves the revision meanwhile');
+  backend.notifyDesktopSettingsChanged();
+  let after = before;
+  for (const deadline = Date.now() + 5000; after === before && Date.now() < deadline; await new Promise(done => setTimeout(done, 50))) after = await rev();
+  assert.ok(after > before, `the revision moved: ${before} → ${after}`);
+});
+
+test('without the private channel, a tray change has nowhere to go and changes nothing', async t => {
+  const dir = tempDir(t);
+  const backend = await launch(dir, await freePort());
+  t.after(() => backend.stop());
+  const before = (JSON.parse((await http(backend.port, '/api/view')).body) as { rev: number }).rev;
+  assert.doesNotThrow(() => backend.notifyDesktopSettingsChanged());
+  await new Promise(done => setTimeout(done, 200));
+  assert.equal((JSON.parse((await http(backend.port, '/api/view')).body) as { rev: number }).rev, before);
+});

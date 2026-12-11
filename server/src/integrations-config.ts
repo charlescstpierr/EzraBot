@@ -1,4 +1,4 @@
-import { closeSync, constants, fsyncSync, lstatSync, openSync, readFileSync, renameSync, unlinkSync, writeSync } from 'node:fs';
+import { closeSync, constants, fstatSync, fsyncSync, lstatSync, openSync, readFileSync, renameSync, unlinkSync, writeSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { isIP } from 'node:net';
 import { isAbsolute, join, normalize } from 'node:path';
@@ -17,7 +17,7 @@ import {
   type IntegrationsDeskReply,
   type IntegrationSaveInput,
 } from './integrations-config-protocol.js';
-import type { ProviderKeyStore, VaultSlot } from './provider-key.js';
+import { bindKey, KEY_BINDING, matchesKeyBinding, type ProviderKeyStore, type VaultSlot } from './provider-key.js';
 import { PROVIDER_KEY_PATTERN } from './tools-protocol.js';
 import { searxngBase, type WebSearchConfig } from './web-search.js';
 
@@ -39,23 +39,25 @@ const SLACK_APP_TOKEN = /^xapp-[A-Za-z0-9-]{1,250}$/;
 const SLACK_BOT_TOKEN = /^xoxb-[A-Za-z0-9-]{1,250}$/;
 const PREFIX = /^[a-zA-Z0-9_-]{1,40}$/;
 const IMAGE = /^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,511}$/;
-const BIN_NAME = /^[A-Za-z0-9._-]+$/;
 const BUDGET_NAME = /^[a-z][a-z0-9]*(\.[a-z][a-z0-9]*)*$/;
 const SEARCH_TIMEOUT = { min: 1_000, max: 30_000, fallback: 10_000 } as const;
 const HONCHO_TIMEOUT = 8_000;
+const MAX_PEM_BYTES = 256 * 1024;
 
 const count = z.number().int().nonnegative();
 const timeoutMs = z.number().int().min(1).max(120_000);
 const SettingsSchema = z.strictObject({
   telegram: z.strictObject({ keyed: z.literal(true) }).optional(),
   slack: z.strictObject({ keyed: z.literal(true), botUserId: z.string().regex(SLACK_USER).optional() }).optional(),
-  honcho: z.strictObject({ keyed: z.literal(true), baseUrl: z.string().max(2048), workspacePrefix: z.string().regex(PREFIX), timeoutMs }).optional(),
+  /** `keyBinding` ties the kept key to `baseUrl`: a file whose address changed never sends the key there. */
+  honcho: z.strictObject({ keyed: z.literal(true), keyBinding: z.string().regex(KEY_BINDING), baseUrl: z.string().max(2048), workspacePrefix: z.string().regex(PREFIX), timeoutMs }).optional(),
   webSearch: z.discriminatedUnion('provider', [
     z.strictObject({ provider: z.literal('searxng'), baseUrl: z.string().max(2048), local: z.boolean(), timeoutMs }),
     z.strictObject({ provider: z.enum(['brave', 'tavily']), keyed: z.literal(true), timeoutMs }),
   ]).optional(),
   budgets: z.record(z.string().max(60).regex(BUDGET_NAME), z.strictObject({ callsPerDay: count.max(1_000_000), spendPerDayUsdMicros: count.nullable() })).optional(),
-  podman: z.strictObject({ browserImage: z.string().regex(IMAGE).optional(), sandboxImage: z.string().regex(IMAGE).optional(), podmanBin: z.string().max(4096).optional() }).optional(),
+  /** No binary: the server runs only the Podman of `MINO_PODMAN_BIN` or `PATH`, never a path from this file. */
+  podman: z.strictObject({ browserImage: z.string().regex(IMAGE).optional(), sandboxImage: z.string().regex(IMAGE).optional() }).optional(),
   mobile: z.strictObject({
     url: z.string().max(2048), certPath: z.string().max(4096), keyPath: z.string().max(4096), bind: z.string().max(256), allowedOrigins: z.array(z.string().max(2048)).max(32),
   }).optional(),
@@ -65,6 +67,8 @@ type Section = keyof IntegrationsSettings;
 
 export type PodmanSettings = NonNullable<IntegrationsSettings['podman']>;
 export type MobileSettings = { url: string; certPath: string; keyPath: string; bind: string; allowedOrigins: string[] };
+/** The settings with the certificate and its key read once from their files: the phone server uses these bytes, never the paths. */
+export type MobilePhone = { settings: MobileSettings; tls: { cert: string; key: string } };
 type Budget = AdmissionPolicy['budgets'][string];
 
 /** A refusal the page shows as is. */
@@ -83,6 +87,8 @@ export type IntegrationsEnv = {
   /** The budgets `MINO_BUDGETS` names. */
   budgets: ReadonlySet<string>;
   podman: PodmanSettings | null;
+  /** The Podman binary the host trusts: `MINO_PODMAN_BIN`, else `podman`. Shown, never changed from the page. */
+  podmanBin: string;
   mobile: MobileSettings | null;
   /** Every secret of the environment, so the file guard refuses any of them too. */
   secrets: readonly string[];
@@ -98,9 +104,10 @@ export type IntegrationsRuntime = {
   shippedBudget(budget: string): Budget | null;
   /** Applies the browser image; the sandbox image applies at the next start. */
   podman(settings: PodmanSettings | null): Promise<void>;
-  checkPodman(podmanBin: string | undefined): Promise<boolean>;
+  /** Runs the host's Podman binary once. */
+  checkPodman(): Promise<boolean>;
   /** Starts, restarts or stops the phone server. Throws `IntegrationRefused` when it cannot listen. */
-  mobile(settings: MobileSettings | null): Promise<void>;
+  mobile(phone: MobilePhone | null): Promise<void>;
   mobileRunning(): boolean;
   close(): Promise<void>;
 };
@@ -120,6 +127,8 @@ export type IntegrationsDeskOptions = {
 };
 
 type Kept = { source: 'vault' | 'session'; persistent: boolean };
+/** Keyring slots as they were before a change: the previous secret, or null for an empty slot. */
+type Undo = ReadonlyArray<readonly [VaultSlot, string | null]>;
 type Active = {
   telegram: (Kept & { token: string }) | null;
   slack: (Kept & { appToken: string; botToken: string; botUserId?: string }) | null;
@@ -202,15 +211,6 @@ function checkImage(raw: string | undefined, label: string): string | undefined 
   return value;
 }
 
-function checkPodmanBin(raw: string | undefined): string | undefined {
-  if (raw === undefined) return undefined;
-  const value = raw.trim();
-  const absolute = isAbsolute(value) && normalize(value) === value && !/[\0\s]/.test(value);
-  if (!absolute && !BIN_NAME.test(value)) throw new IntegrationRefused(422, 'Le binaire Podman doit être un chemin absolu ou un nom simple, comme podman.');
-  if (value.startsWith('-')) throw new IntegrationRefused(422, 'Le binaire Podman ne peut pas commencer par un tiret.');
-  return value;
-}
-
 function checkOrigin(raw: string): string {
   let url: URL;
   try {
@@ -224,20 +224,30 @@ function checkOrigin(raw: string): string {
   return url.origin;
 }
 
-function checkFile(raw: string, label: string): string {
+/** Reads a certificate file once, through one descriptor: the bytes checked are the bytes the phone server gets. */
+function readPem(raw: string, label: string): { path: string; text: string } {
   const path = raw.trim();
   if (!isAbsolute(path) || normalize(path) !== path || /\0/.test(path)) throw new IntegrationRefused(422, `${label} doit être un chemin absolu, sans « .. ».`);
-  const found = statOrNull(path);
-  if (!found?.isFile()) throw new IntegrationRefused(422, `${label} doit désigner un fichier ordinaire existant.`);
+  let fd: number;
   try {
-    closeSync(openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW));
-  } catch {
-    throw new IntegrationRefused(422, `${label} n’est pas lisible par EzraBot.`);
+    // O_NONBLOCK: a FIFO in place of the file never holds the server.
+    fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  } catch (error) {
+    const missing = error instanceof Error && 'code' in error && error.code === 'ENOENT';
+    throw new IntegrationRefused(422, missing ? `${label} doit désigner un fichier ordinaire existant.` : `${label} n’est pas lisible par EzraBot.`);
   }
-  return path;
+  try {
+    const found = fstatSync(fd);
+    if (!found.isFile() || found.size < 1 || found.size > MAX_PEM_BYTES) throw new IntegrationRefused(422, `${label} doit désigner un fichier ordinaire existant, de 256 Kio au plus.`);
+    return { path, text: readFileSync(fd, 'utf8') };
+  } catch (error) {
+    throw error instanceof IntegrationRefused ? error : new IntegrationRefused(422, `${label} n’est pas lisible par EzraBot.`);
+  } finally {
+    closeSync(fd);
+  }
 }
 
-function checkMobile(input: { url: string; certPath: string; keyPath: string; bind?: string | undefined; allowedOrigins?: readonly string[] | undefined }, reserved: readonly number[]): MobileSettings {
+function checkMobile(input: { url: string; certPath: string; keyPath: string; bind?: string | undefined; allowedOrigins?: readonly string[] | undefined }, reserved: readonly number[]): MobilePhone {
   let url: URL;
   try {
     url = new URL(input.url.trim());
@@ -253,13 +263,10 @@ function checkMobile(input: { url: string; certPath: string; keyPath: string; bi
   }
   const bind = input.bind?.trim() || '127.0.0.1';
   if (!isIP(bind)) throw new IntegrationRefused(422, 'L’adresse d’écoute doit être une adresse IP, par exemple 127.0.0.1 ou 0.0.0.0.');
-  return {
-    url: url.origin,
-    certPath: checkFile(input.certPath, 'Le certificat'),
-    keyPath: checkFile(input.keyPath, 'La clé du certificat'),
-    bind,
-    allowedOrigins: [...new Set((input.allowedOrigins ?? []).map(checkOrigin))],
-  };
+  const allowedOrigins = [...new Set((input.allowedOrigins ?? []).map(checkOrigin))];
+  const cert = readPem(input.certPath, 'Le certificat');
+  const key = readPem(input.keyPath, 'La clé du certificat');
+  return { settings: { url: url.origin, certPath: cert.path, keyPath: key.path, bind, allowedOrigins }, tls: { cert: cert.text, key: key.text } };
 }
 
 const ENV_MESSAGE: Record<Section | 'budget', string> = {
@@ -342,34 +349,59 @@ export function createIntegrationsDesk(options: IntegrationsDeskOptions): Integr
     }
   }
 
-  /** Keeps every secret in the keyring, or in session memory when it has none. The source is `vault` only when all went there. */
-  async function keep(entries: ReadonlyArray<readonly [VaultSlot, string]>): Promise<'vault' | 'session'> {
-    try {
-      const sources = [];
-      for (const [slot, value] of entries) sources.push(await keyStore.save(value, slot));
-      return sources.every(source => source === 'vault') ? 'vault' : 'session';
-    } catch {
-      throw new IntegrationRefused(503, 'Le trousseau du système n’a pas pu enregistrer le secret. Rien n’a été modifié. Réessayez.');
-    }
-  }
-
-  async function forget(slots: readonly VaultSlot[]): Promise<void> {
-    try {
-      for (const slot of slots) await keyStore.remove(slot);
-    } catch {
-      throw new IntegrationRefused(503, 'Le trousseau du système n’a pas pu retirer le secret. Réessayez.');
-    }
-  }
-
   /** Puts the keyring back as it was before a failed change: the previous secrets, or nothing. Best effort. */
-  async function putBack(entries: ReadonlyArray<readonly [VaultSlot, string | null]>): Promise<void> {
-    for (const [slot, value] of entries) {
+  async function putBack(undo: Undo): Promise<void> {
+    for (const [slot, value] of undo) {
       try {
         if (value) await keyStore.save(value, slot);
         else await keyStore.remove(slot);
       } catch {
         log({ event: 'integrations', action: 'rollback', slot, ok: false });
       }
+    }
+  }
+
+  /** Puts a section of the file back after a later step failed. Best effort, like `putBack`. */
+  function restoreSettings<K extends Section>(section: K, value: IntegrationsSettings[K] | undefined): void {
+    try {
+      writeSettings({ ...settings, [section]: value }, []);
+    } catch {
+      log({ event: 'integrations', action: 'rollback', section, ok: false });
+    }
+  }
+
+  /**
+   * Keeps every secret in the keyring, or in session memory when it has none. The source is `vault` only when all went there.
+   * A failed write puts back `undo`, so the keyring never keeps half of a change, such as one new Slack token beside an old one.
+   */
+  async function keep(entries: ReadonlyArray<readonly [VaultSlot, string]>, undo: Undo): Promise<'vault' | 'session'> {
+    try {
+      const sources = [];
+      for (const [slot, value] of entries) sources.push(await keyStore.save(value, slot));
+      return sources.every(source => source === 'vault') ? 'vault' : 'session';
+    } catch {
+      await putBack(undo);
+      throw new IntegrationRefused(503, 'Le trousseau du système n’a pas pu enregistrer le secret. Rien n’a été modifié. Réessayez.');
+    }
+  }
+
+  async function forget(slots: readonly VaultSlot[]): Promise<void> {
+    for (const slot of slots) await keyStore.remove(slot);
+  }
+
+  /** Takes a keyed section off: its keyring slots first, then the file. A failure at either step puts the slots back as they were. */
+  async function removeKeyed(section: Section, undo: Undo): Promise<void> {
+    try {
+      await forget(undo.map(([slot]) => slot));
+    } catch {
+      await putBack(undo);
+      throw new IntegrationRefused(503, 'Le trousseau du système n’a pas pu retirer le secret. Rien n’a été modifié. Réessayez.');
+    }
+    try {
+      commit(section, undefined);
+    } catch (error) {
+      await putBack(undo);
+      throw error;
     }
   }
 
@@ -434,7 +466,7 @@ export function createIntegrationsDesk(options: IntegrationsDeskOptions): Integr
         configured: Boolean(podman), source: settingsSource(fromEnv.podman, settings.podman),
         ...(podman?.browserImage ? { browserImage: podman.browserImage } : {}),
         ...(podman?.sandboxImage ? { sandboxImage: podman.sandboxImage } : {}),
-        ...(podman?.podmanBin ? { podmanBin: podman.podmanBin } : {}),
+        podmanBin: fromEnv.podmanBin,
         podmanAvailable,
       },
       mobile: {
@@ -453,14 +485,15 @@ export function createIntegrationsDesk(options: IntegrationsDeskOptions): Integr
     refuseEnv('telegram', fromEnv.telegram);
     const token = checkSecret(rawToken, 'Le jeton Telegram');
     const previous = active.telegram;
-    const source = await keep([['telegram', token]]);
+    const undo: Undo = [['telegram', previous?.source === 'vault' ? previous.token : null]];
+    const source = await keep([['telegram', token]], undo);
     try {
       const status = await runtime.channels.setCredentials({ kind: 'telegram', token });
       if (status.reason?.startsWith('Configuration refusée')) throw new IntegrationRefused(422, `Telegram a refusé ce jeton. ${status.reason}`);
       commit('telegram', source === 'vault' ? { keyed: true } : undefined, [token]);
     } catch (error) {
       await (previous ? runtime.channels.setCredentials({ kind: 'telegram', token: previous.token }) : runtime.channels.removeCredentials('telegram')).catch(() => undefined);
-      await putBack([['telegram', previous?.source === 'vault' ? previous.token : null]]);
+      await putBack(undo);
       throw error;
     }
     active.telegram = { token, ...kept(source) };
@@ -480,7 +513,9 @@ export function createIntegrationsDesk(options: IntegrationsDeskOptions): Integr
       ...(appToken !== previous?.appToken ? [['slack-app', appToken] as const] : []),
       ...(botToken !== previous?.botToken ? [['slack-bot', botToken] as const] : []),
     ];
-    const source = changed.length ? await keep(changed) : previous?.source ?? 'session';
+    const vaulted = previous?.source === 'vault';
+    const undo: Undo = changed.map(([slot]) => [slot, vaulted ? (slot === 'slack-app' ? previous.appToken : previous.botToken) : null] as const);
+    const source = changed.length ? await keep(changed, undo) : previous?.source ?? 'session';
     const merged = changed.length && previous && previous.source !== source ? 'session' : source;
     const credentials = { kind: 'slack' as const, appToken, botToken, ...(botUserId ? { botUserId } : {}) };
     try {
@@ -490,8 +525,7 @@ export function createIntegrationsDesk(options: IntegrationsDeskOptions): Integr
     } catch (error) {
       await (previous ? runtime.channels.setCredentials({ kind: 'slack', appToken: previous.appToken, botToken: previous.botToken, ...(previous.botUserId ? { botUserId: previous.botUserId } : {}) })
         : runtime.channels.removeCredentials('slack')).catch(() => undefined);
-      const vaulted = previous?.source === 'vault';
-      await putBack(changed.map(([slot]) => [slot, vaulted ? (slot === 'slack-app' ? previous.appToken : previous.botToken) : null] as const));
+      await putBack(undo);
       throw error;
     }
     active.slack = { appToken, botToken, ...(botUserId ? { botUserId } : {}), ...kept(merged) };
@@ -501,17 +535,29 @@ export function createIntegrationsDesk(options: IntegrationsDeskOptions): Integr
     refuseEnv('honcho', fromEnv.honcho !== null);
     const previous = active.honcho;
     const baseUrl = checkHonchoUrl(input.baseUrl);
+    // A kept key goes only to the address it was saved for.
+    if (input.apiKey === undefined && previous && previous.config.baseUrl !== baseUrl) {
+      throw new IntegrationRefused(422, 'Une nouvelle adresse Honcho exige de saisir de nouveau sa clé API. Rien n’a été modifié.');
+    }
     const apiKey = input.apiKey === undefined ? previous?.config.apiKey : checkSecret(input.apiKey, 'La clé Honcho');
     if (!apiKey) throw new IntegrationRefused(422, 'Une première configuration Honcho exige sa clé API.');
     const config: HonchoConfig = { baseUrl, apiKey, workspacePrefix: input.workspacePrefix, timeoutMs: input.timeoutMs ?? previous?.config.timeoutMs ?? HONCHO_TIMEOUT };
-    const newKey = apiKey !== previous?.config.apiKey;
-    const source = newKey ? await keep([['honcho', apiKey]]) : previous?.source ?? 'session';
+    const undo: Undo = apiKey !== previous?.config.apiKey ? [['honcho', previous?.source === 'vault' ? previous.config.apiKey : null]] : [];
+    const source = undo.length ? await keep([['honcho', apiKey]], undo) : previous?.source ?? 'session';
+    const saved = settings.honcho;
+    // The file and the keyring hold the change before Honcho runs: a new address gets no call that a restart would not keep.
+    try {
+      commit('honcho', source === 'vault' ? { keyed: true, keyBinding: bindKey(apiKey, baseUrl), baseUrl, workspacePrefix: config.workspacePrefix, timeoutMs: config.timeoutMs } : undefined, [apiKey]);
+    } catch (error) {
+      await putBack(undo);
+      throw error;
+    }
     try {
       await runtime.honcho(config);
-      commit('honcho', source === 'vault' ? { keyed: true, baseUrl, workspacePrefix: config.workspacePrefix, timeoutMs: config.timeoutMs } : undefined, [apiKey]);
     } catch (error) {
+      restoreSettings('honcho', saved);
       await runtime.honcho(previous?.config ?? null).catch(() => undefined);
-      if (newKey) await putBack([['honcho', previous?.source === 'vault' ? previous.config.apiKey : null]]);
+      await putBack(undo);
       throw error instanceof IntegrationRefused ? error : new IntegrationRefused(422, 'Honcho n’a pas pu être activé avec ces réglages. Rien n’a été modifié.');
     }
     active.honcho = { config, ...kept(source) };
@@ -534,7 +580,8 @@ export function createIntegrationsDesk(options: IntegrationsDeskOptions): Integr
       config = { provider: input.provider, apiKey, timeoutMs: timeout };
       if (apiKey !== sameProvider?.apiKey) changed = [[input.provider, apiKey]];
     }
-    const source = changed.length ? await keep(changed) : config.provider === 'searxng' ? null : previous?.kept?.source ?? 'session';
+    const undo: Undo = changed.map(([slot]) => [slot, previousKey?.provider === slot && previous?.kept?.source === 'vault' ? previousKey.apiKey : null] as const);
+    const source = changed.length ? await keep(changed, undo) : config.provider === 'searxng' ? null : previous?.kept?.source ?? 'session';
     // The key of the other provider leaves the keyring once the new search runs.
     const stale: VaultSlot[] = previousKey && previousKey.provider !== config.provider ? [previousKey.provider] : [];
     try {
@@ -546,7 +593,7 @@ export function createIntegrationsDesk(options: IntegrationsDeskOptions): Integr
       try {
         runtime.webSearch(previous?.config ?? null);
       } catch {}
-      if (changed.length) await putBack(changed.map(([slot]) => [slot, previousKey?.provider === slot && previous?.kept?.source === 'vault' ? previousKey.apiKey : null] as const));
+      await putBack(undo);
       throw error instanceof IntegrationRefused ? error : new IntegrationRefused(422, 'La recherche web n’a pas pu être activée avec ces réglages. Rien n’a été modifié.');
     }
     active.webSearch = { config, kept: source ? kept(source) : null };
@@ -568,23 +615,30 @@ export function createIntegrationsDesk(options: IntegrationsDeskOptions): Integr
     runtime.budgets.setBudget(input.budget, ceiling);
   }
 
-  async function savePodman(input: { browserImage?: string | undefined; sandboxImage?: string | undefined; podmanBin?: string | undefined }): Promise<void> {
+  async function savePodman(input: { browserImage?: string | undefined; sandboxImage?: string | undefined }): Promise<void> {
     refuseEnv('podman', fromEnv.podman !== null);
     const browserImage = checkImage(input.browserImage, 'L’image du navigateur');
     const sandboxImage = checkImage(input.sandboxImage, 'L’image du bac à sable');
-    const podmanBin = checkPodmanBin(input.podmanBin);
-    if (!browserImage && !sandboxImage && !podmanBin) throw new IntegrationRefused(422, 'Indiquez au moins une image ou le binaire Podman.');
-    const next: PodmanSettings = { ...(browserImage ? { browserImage } : {}), ...(sandboxImage ? { sandboxImage } : {}), ...(podmanBin ? { podmanBin } : {}) };
+    if (!browserImage && !sandboxImage) throw new IntegrationRefused(422, 'Indiquez au moins une image.');
+    const next: PodmanSettings = { ...(browserImage ? { browserImage } : {}), ...(sandboxImage ? { sandboxImage } : {}) };
     const previous = settings.podman;
     commit('podman', next);
     try {
       await runtime.podman(next);
     } catch {
-      commit('podman', previous);
+      restoreSettings('podman', previous);
       await runtime.podman(previous ?? null).catch(() => undefined);
       throw new IntegrationRefused(422, 'Le navigateur Podman n’a pas pu démarrer avec ces réglages. Rien n’a été modifié.');
     }
-    if (previous?.podmanBin !== next.podmanBin) podmanAvailable = null;
+  }
+
+  /** Starts the phone server again on the saved settings, reading their files anew, or stops it. Best effort. */
+  async function restartMobile(saved: MobileSettings | undefined): Promise<void> {
+    try {
+      await runtime.mobile(saved ? checkMobile(saved, options.reservedPorts) : null);
+    } catch {
+      log({ event: 'integrations', action: 'rollback', section: 'mobile', ok: false });
+    }
   }
 
   async function saveMobile(input: Extract<IntegrationSaveInput, { section: 'mobile' }>): Promise<void> {
@@ -594,13 +648,13 @@ export function createIntegrationsDesk(options: IntegrationsDeskOptions): Integr
     try {
       await runtime.mobile(next);
     } catch (error) {
-      if (previous) await runtime.mobile(previous).catch(() => undefined);
+      await restartMobile(previous);
       throw error instanceof IntegrationRefused ? error : new IntegrationRefused(422, 'La connexion téléphone n’a pas pu démarrer. Vérifiez le certificat, sa clé et le port.');
     }
     try {
-      commit('mobile', next);
+      commit('mobile', next.settings);
     } catch (error) {
-      await runtime.mobile(previous ?? null).catch(() => undefined);
+      await restartMobile(previous);
       throw error;
     }
     mobileError = null;
@@ -629,32 +683,36 @@ export function createIntegrationsDesk(options: IntegrationsDeskOptions): Integr
         runtime.budgets.resetBudget(input.budget, runtime.shippedBudget(input.budget));
         return;
       }
-      case 'telegram':
+      case 'telegram': {
         refuseEnv('telegram', fromEnv.telegram);
-        commit('telegram', undefined);
-        await forget(['telegram']);
+        const previous = active.telegram;
+        await removeKeyed('telegram', [['telegram', previous?.source === 'vault' ? previous.token : null]]);
         await runtime.channels.removeCredentials('telegram');
         active.telegram = null;
         return;
-      case 'slack':
+      }
+      case 'slack': {
         refuseEnv('slack', fromEnv.slack !== null);
-        commit('slack', undefined);
-        await forget(['slack-app', 'slack-bot']);
+        const previous = active.slack;
+        const vaulted = previous?.source === 'vault';
+        await removeKeyed('slack', [['slack-app', vaulted ? previous.appToken : null], ['slack-bot', vaulted ? previous.botToken : null]]);
         await runtime.channels.removeCredentials('slack');
         active.slack = null;
         return;
-      case 'honcho':
+      }
+      case 'honcho': {
         refuseEnv('honcho', fromEnv.honcho !== null);
-        commit('honcho', undefined);
-        await forget(['honcho']);
+        const previous = active.honcho;
+        await removeKeyed('honcho', [['honcho', previous?.source === 'vault' ? previous.config.apiKey : null]]);
         await runtime.honcho(null);
         active.honcho = null;
         return;
+      }
       case 'webSearch': {
         refuseEnv('webSearch', fromEnv.webSearch !== null);
-        const provider = active.webSearch?.config.provider;
-        commit('webSearch', undefined);
-        if (provider === 'brave' || provider === 'tavily') await forget([provider]);
+        const previous = active.webSearch;
+        const keyed = previous?.config.provider === 'brave' || previous?.config.provider === 'tavily' ? previous.config : null;
+        await removeKeyed('webSearch', keyed ? [[keyed.provider, previous?.kept?.source === 'vault' ? keyed.apiKey : null]] : []);
         runtime.webSearch(null);
         active.webSearch = null;
         return;
@@ -731,7 +789,10 @@ export function createIntegrationsDesk(options: IntegrationsDeskOptions): Integr
       restoreSection('honcho', async () => {
         const apiKey = saved.honcho && !fromEnv.honcho ? key('honcho') : null;
         if (!apiKey || !saved.honcho) return false;
-        const config: HonchoConfig = { baseUrl: checkHonchoUrl(saved.honcho.baseUrl), apiKey, workspacePrefix: saved.honcho.workspacePrefix, timeoutMs: saved.honcho.timeoutMs };
+        const baseUrl = checkHonchoUrl(saved.honcho.baseUrl);
+        // A file whose address changed after the save never sends the kept key there.
+        if (!matchesKeyBinding(apiKey, baseUrl, saved.honcho.keyBinding)) throw new IntegrationRefused(422, 'La clé Honcho ne correspond pas à cette adresse.');
+        const config: HonchoConfig = { baseUrl, apiKey, workspacePrefix: saved.honcho.workspacePrefix, timeoutMs: saved.honcho.timeoutMs };
         await runtime.honcho(config);
         active.honcho = { config, ...vault };
       }),
@@ -752,7 +813,6 @@ export function createIntegrationsDesk(options: IntegrationsDeskOptions): Integr
       restoreSection('podman', async () => {
         if (!saved.podman || fromEnv.podman) return false;
         checkImage(saved.podman.browserImage, 'L’image du navigateur');
-        checkPodmanBin(saved.podman.podmanBin);
         await runtime.podman(saved.podman);
       }),
       restoreSection('mobile', async () => {
@@ -797,7 +857,7 @@ export function createIntegrationsDesk(options: IntegrationsDeskOptions): Integr
       return guarded('remove', parsed.data.section, () => remove(parsed.data));
     }),
     checkPodman: () => serial(() => guarded('check', 'podman', async () => {
-      podmanAvailable = await runtime.checkPodman((fromEnv.podman ?? settings.podman)?.podmanBin).catch(() => false);
+      podmanAvailable = await runtime.checkPodman().catch(() => false);
     })),
     close: () => serial(async () => {
       closed = true;

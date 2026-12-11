@@ -5,7 +5,7 @@ import { notificationForEvent, type NoticeState } from '../src/notifications';
 const away: NoticeState = { windowFocused: false, notificationsEnabled: true, now: 0 };
 
 test('an approval while the window is away names the tool, or says an action waits', () => {
-  assert.deepEqual(notificationForEvent({ event: 'approval-needed', action: 'propose', ok: true, code: 'GMAIL_SEND_EMAIL' }, away, new Map()), {
+  assert.deepEqual(notificationForEvent({ event: 'approval-needed', action: 'judge', ok: true, code: 'GMAIL_SEND_EMAIL' }, away, new Map()), {
     key: 'approval:GMAIL_SEND_EMAIL', title: 'EzraBot — Approbation requise', body: 'L’outil « GMAIL_SEND_EMAIL » attend votre accord sur cet ordinateur.',
   });
   assert.deepEqual(notificationForEvent({ event: 'approval-needed', tool: 'shell' }, away, new Map()), {

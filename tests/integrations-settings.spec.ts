@@ -86,6 +86,10 @@ test("les Préférences ouvrent les Intégrations, qui activent puis retirent un
       .getByRole("status")
       .first(),
   ).toHaveText("Non vérifié");
+  const podman = page.getByRole("article", { name: /^Podman/ });
+  await expect(podman.getByText("Binaire Podman")).toBeVisible();
+  await expect(podman.locator("code", { hasText: /^podman$/ })).toBeVisible();
+  await expect(podman.getByLabel(/binaire/i)).toHaveCount(0);
 
   const search = page.getByRole("article", { name: "Recherche web" });
   await expect(search.getByText("Non configurée")).toBeVisible();

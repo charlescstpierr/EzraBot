@@ -68,6 +68,21 @@ test('the IPC bridge reads, changes the desktop settings and opens the logs thro
   assert.deepEqual(sent.map(request => request.type), ['desktop:settings:get', 'desktop:settings:set', 'desktop:logs:open']);
 });
 
+test('a setting changed from the tray reaches the server unasked, and only that message calls the listener', () => {
+  const { channel, emitter } = fakeParent(() => null);
+  const bridge = createIpcDesktopBridge(channel);
+  let changes = 0;
+  bridge.onSettingsChanged(() => { changes += 1; });
+  emitter.emit('message', { type: 'vault:loaded', id: 'x', persistent: true, key: null });
+  emitter.emit('message', { type: 'desktop:settings', id: 'y', ok: true, settings: SETTINGS });
+  emitter.emit('message', null);
+  assert.equal(changes, 0, 'replies to requests are not changes');
+  emitter.emit('message', { type: 'desktop:settings:changed' });
+  assert.equal(changes, 1);
+  createNoopDesktopBridge().onSettingsChanged(() => { changes += 1; });
+  assert.equal(changes, 1, 'outside the desktop app nothing ever calls it');
+});
+
 test('a refusal, a malformed reply, a silent parent or a closed channel each reject with a clear error', async () => {
   const refused = createIpcDesktopBridge(fakeParent(request => ({ type: 'desktop:ack', id: request.id, ok: false, message: 'Dossier introuvable.' })).channel);
   await assert.rejects(refused.openLogs(), { name: 'Error', message: 'Dossier introuvable.' });
@@ -148,7 +163,7 @@ test('save inputs accept each section and reject unknown fields or the wrong pro
     { section: 'webSearch', provider: 'tavily' },
     { section: 'budget', budget: 'web', callsPerDay: 50 },
     { section: 'budget', budget: 'local', callsPerDay: 10, spendPerDayUsdMicros: null },
-    { section: 'podman', browserImage: 'localhost/ezrabot-browser:1', podmanBin: '/usr/bin/podman' },
+    { section: 'podman', browserImage: 'localhost/ezrabot-browser:1' },
     { section: 'mobile', url: 'https://ezra.local:8443', certPath: '/etc/ezra/cert.pem', keyPath: '/etc/ezra/key.pem', allowedOrigins: ['https://ezra.local:8443'] },
   ];
   for (const input of valid) assert.equal(IntegrationSaveInputSchema.safeParse(input).success, true, JSON.stringify(input));
@@ -168,6 +183,8 @@ test('save inputs accept each section and reject unknown fields or the wrong pro
     { section: 'budget', budget: 'web', callsPerDay: -1 },
     { section: 'budget', budget: 'web', callsPerDay: 1.5 },
     { section: 'podman', sandboxImage: '' },
+    // The page never names the binary the server runs.
+    { section: 'podman', browserImage: 'localhost/ezrabot-browser:1', podmanBin: '/usr/bin/podman' },
     { section: 'mobile', url: 'https://ezra.local', certPath: '/c.pem' },
     { section: 'desktop', keepInBackground: true },
   ];
@@ -213,7 +230,7 @@ test('the integrations and desktop views can never carry a secret back', () => {
     honcho: { configured: true, source: 'env', persistent: true, baseUrl: 'https://api.honcho.dev', workspacePrefix: 'ezra', timeoutMs: 10_000 },
     webSearch: { configured: true, source: 'settings', persistent: true, provider: 'searxng', baseUrl: 'http://127.0.0.1:8888', local: true },
     budgets: [{ budget: 'web', callsPerDay: 100, spendPerDayUsdMicros: null, source: 'default', editable: true, capabilities: ['web.search'] }],
-    podman: { configured: false, source: null, podmanAvailable: null },
+    podman: { configured: false, source: null, podmanBin: 'podman', podmanAvailable: null },
     mobile: { configured: false, source: null, running: false, allowedOrigins: [], lastError: null },
   };
   assert.equal(IntegrationsConfigReplySchema.safeParse({ ok: true, ...view }).success, true);

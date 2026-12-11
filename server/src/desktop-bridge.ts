@@ -16,6 +16,9 @@ export type DesktopIpcReply =
   | { type: 'desktop:settings'; id: string; ok: boolean; settings?: unknown; logsDir?: unknown; message?: unknown }
   | { type: 'desktop:ack'; id: string; ok: boolean; message?: unknown };
 
+/** Sent by the desktop app, unasked, when a setting changed from the tray. */
+export const DESKTOP_SETTINGS_CHANGED = 'desktop:settings:changed';
+
 /** True for a desktop reply only, so vault replies on the shared channel never match. Fields beyond `type`, `id` and `ok` are parsed by the caller. */
 export function isDesktopIpcReply(value: unknown): value is DesktopIpcReply {
   if (!value || typeof value !== 'object') return false;
@@ -29,6 +32,8 @@ export type DesktopBridge = {
   getSettings(): Promise<DesktopSettingsView>;
   updateSettings(patch: DesktopSettingsPatch): Promise<DesktopSettingsView>;
   openLogs(): Promise<void>;
+  /** Calls `listener` each time a setting changes from the tray, so an open page reads the settings again. */
+  onSettingsChanged(listener: () => void): void;
 };
 
 export class DesktopBridgeError extends Error {}
@@ -43,6 +48,7 @@ export function createNoopDesktopBridge(): DesktopBridge {
     async getSettings() { return UNAVAILABLE; },
     updateSettings: refuse,
     openLogs: refuse,
+    onSettingsChanged() {},
   };
 }
 
@@ -71,6 +77,11 @@ export function createIpcDesktopBridge(channel: IpcChannel, timeoutMs = 5000): D
     async openLogs() {
       const reply = await request({ type: 'desktop:logs:open', id: randomUUID() });
       if (!reply.ok) throw failure(reply);
+    },
+    onSettingsChanged(listener) {
+      channel.on('message', message => {
+        if (message && typeof message === 'object' && (message as { type?: unknown }).type === DESKTOP_SETTINGS_CHANGED) listener();
+      });
     },
   };
 }

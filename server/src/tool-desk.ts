@@ -57,7 +57,7 @@ export type ActionDesk = {
   close(): Promise<void>;
 };
 
-/** `approval-needed` tells the desktop app, over stdout, that a new proposal waits on the PC; `code` names the tool. Logs carry categories only. */
+/** `approval-needed` tells the desktop app, over stdout, that a proposal now waits for a person on the PC; `code` names the tool. Logs carry categories only. */
 export type DeskEvent = { event: 'tools' | 'approval-needed'; action: string; ok: boolean; code?: string };
 
 /** Saves, removes and opens the key typed on the PC. The desk holds no key itself: only the provider built from it. */
@@ -634,6 +634,9 @@ export function createActionDesk(options: {
 
   async function callBuiltin(source: ReadSource, read: BuiltinRead | SessionTool, call: ToolCall, signal: AbortSignal | undefined, takeRead: () => boolean): Promise<ToolReply> {
     if (stopping) return { success: false, text: 'Lecture refusée : Mino s’arrête.' };
+    // A turn keeps the tools it started with: one removed or replaced from the PC since then never runs.
+    const live = 'mutating' in read ? sessionTools.get(read.spec.name) : builtins.get(read.spec.name);
+    if (live !== read) return { success: false, text: 'Lecture refusée : cet outil a été désactivé ou modifié. Rien n’a été envoyé.' };
     if (!takeRead()) {
       if (auditable(read)) ledger.recordBuiltinAudit({ toolkit: read.toolkit, toolName: read.spec.name, decision: 'blocked_policy', reason: capped.text, sourceKind: source.kind });
       return capped;
@@ -693,27 +696,47 @@ export function createActionDesk(options: {
         }
         if (untrusted) return { success: false, text: 'Action refusée : un événement ne peut faire que les lectures publiques activées sur son abonnement. Rien n’a été enregistré.' };
         if (provider && !stopping && ledger.inlineRule(claim, call)) return takeRead() ? readByRule(claim, call, provider, providerEpoch, providerAbort.signal) : capped;
-        return ledger.propose(claim, call, () => log({ event: 'approval-needed', action: 'propose', ok: true, code: call.tool }));
+        return ledger.propose(claim, call);
       },
     };
   }
 
   function missionTools(claim: Pick<AttemptClaim, 'missionId' | 'queuedBy'>): TurnTools | undefined {
-    const natives = [...builtins.values()];
-    if (!natives.length) return undefined;
+    const natives = new Map(builtins);
+    if (!natives.size) return undefined;
     const takeRead = readSlots();
     const source: ReadSource = { kind: claim.queuedBy, id: claim.missionId };
     return {
-      specs: natives.map(read => read.spec),
+      specs: [...natives.values()].map(read => read.spec),
       call: async (call, signal) => {
-        const native = builtins.get(call.tool);
+        const native = natives.get(call.tool);
         return native ? callBuiltin(source, native, call, signal, takeRead) : { success: false, text: 'Lecture refusée : cet outil n’existe pas pour une mission. Rien n’a été lu.' };
       },
     };
   }
 
-  // A proposal opens when its turn ends, inside the store. Each change is a chance that one is now covered by a rule.
-  const unsubscribe = provider || options.keyManager ? store.onChange(() => queueMicrotask(judge)) : () => {};
+  /** The proposals already announced as waiting for a person: each is announced once, and those waiting at start-up never. */
+  let announced = new Set(ledger.awaitingPerson().map(proposal => proposal.proposalId));
+
+  /** Announces each proposal that now waits for a person: shown on the PC, and with no rule left to judge it. A failed or cancelled turn never opens one. */
+  function announce(): void {
+    if (stopping) return;
+    try {
+      const waiting = ledger.awaitingPerson();
+      for (const proposal of waiting) {
+        if (!announced.has(proposal.proposalId)) log({ event: 'approval-needed', action: 'judge', ok: true, code: proposal.toolSlug });
+      }
+      announced = new Set(waiting.map(proposal => proposal.proposalId));
+    } catch {
+      log({ event: 'tools', action: 'policy', ok: false, code: 'error' });
+    }
+  }
+
+  // A proposal opens when its turn ends, inside the store. Each change is a chance that one is now covered by a rule, or waits for a person.
+  const unsubscribe = store.onChange(() => queueMicrotask(() => {
+    judge();
+    announce();
+  }));
 
   return {
     view,

@@ -21,6 +21,7 @@ import { createLiveHub } from "../../server/dist/src/live.js";
 import { openMissions } from "../../server/dist/src/missions.js";
 import { createSessionKeyStore } from "../../server/dist/src/provider-key.js";
 import { missionOrigins } from "../../server/dist/src/routines.js";
+import { runPodman } from "../../server/dist/src/sandbox.js";
 import { openStore } from "../../server/dist/src/store.js";
 import { createActionDesk } from "../../server/dist/src/tool-desk.js";
 import { createWorker } from "../../server/dist/src/worker.js";
@@ -114,6 +115,7 @@ const runtime = createIntegrationsRuntime({
   dataDir: data,
   log,
   phone: { worker, engine, agents },
+  podman: runPodman,
 });
 const integrations = createIntegrationsDesk({
   dataDir: data,
@@ -129,6 +131,7 @@ const integrations = createIntegrationsDesk({
     webSearch: null,
     budgets: new Set(),
     podman: null,
+    podmanBin: "podman",
     mobile: null,
     secrets: [],
   },

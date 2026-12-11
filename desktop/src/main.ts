@@ -167,7 +167,6 @@ function run(): void {
     }
     const current = backend;
     recovering = false;
-    restartPolicy.recordReady(Date.now());
     setStatus({ kind: 'ready', port: current.port });
     log({ event: 'backend-ready', url: current.url, pid: current.pid, dataDir: current.dataDir });
     void current.exited.then(code => {
@@ -278,6 +277,8 @@ function run(): void {
         onToggle: (key, value) => {
           try {
             updateSettings({ [key]: value });
+            // An open Préférences window shows the change at once.
+            backend?.notifyDesktopSettingsChanged();
           } catch (error) {
             log({ event: 'desktop-settings-failed', key, error: String(error) });
             tray?.update({ status, settings });

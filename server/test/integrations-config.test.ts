@@ -1,7 +1,7 @@
 import { mkdtempSync } from './fixtures/temp.js';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { chmodSync, existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import { request } from 'node:https';
 import type { AddressInfo } from 'node:net';
@@ -17,10 +17,11 @@ import { loadMascots, type EngineOutcome } from '../src/domain.js';
 import { createEngineRouter } from '../src/engine-pool.js';
 import type { Engine } from '../src/engine.js';
 import { createHttpServer } from '../src/http.js';
-import { createIntegrationsDesk, INTEGRATIONS_FILE, type IntegrationsEnv, type IntegrationsRuntime, type IntegrationsSettings } from '../src/integrations-config.js';
+import { createIntegrationsDesk, INTEGRATIONS_FILE, readIntegrationsSettings, type IntegrationsEnv, type IntegrationsRuntime, type IntegrationsSettings, type MobilePhone } from '../src/integrations-config.js';
 import { IntegrationsConfigReplySchema, type IntegrationsConfigView, type IntegrationsDesk } from '../src/integrations-config-protocol.js';
 import { createIntegrationsRuntime } from '../src/integrations-runtime.js';
 import type { ProviderKeyStore, VaultSlot } from '../src/provider-key.js';
+import { podmanAt, type Podman } from '../src/sandbox.js';
 import { openStore, type Store } from '../src/store.js';
 import { createActionDesk } from '../src/tool-desk.js';
 import { createWorker } from '../src/worker.js';
@@ -39,10 +40,20 @@ const SECRETS = {
   tavily: 'tavily-synthetic-key-0123456789',
 };
 
-/** A keyring that outlives each simulated restart and counts every call. `persistent: false` keeps secrets for the session only. */
+/**
+ * A keyring that outlives each simulated restart and counts every call. `persistent: false` keeps secrets for the session only.
+ * `fails` makes the next writes of a slot throw, once each, before they change anything.
+ */
 function fakeVault(persistent = true) {
   const kept = new Map<VaultSlot, string>();
   const calls = { load: [] as VaultSlot[], save: [] as VaultSlot[], remove: [] as VaultSlot[] };
+  const fails: Array<['save' | 'remove', VaultSlot]> = [];
+  const failing = (op: 'save' | 'remove', slot: VaultSlot) => {
+    const index = fails.findIndex(([failOp, failSlot]) => failOp === op && failSlot === slot);
+    if (index < 0) return false;
+    fails.splice(index, 1);
+    return true;
+  };
   const store: ProviderKeyStore = {
     persistent,
     async load(slot = 'composio') {
@@ -51,23 +62,26 @@ function fakeVault(persistent = true) {
     },
     async save(key, slot = 'composio') {
       calls.save.push(slot);
+      if (failing('save', slot)) throw new Error('keyring refused');
       if (!persistent) return 'session';
       kept.set(slot, key);
       return 'vault';
     },
     async remove(slot = 'composio') {
       calls.remove.push(slot);
+      if (failing('remove', slot)) throw new Error('keyring refused');
       kept.delete(slot);
     },
   };
-  return { store, kept, calls };
+  return { store, kept, calls, fails };
 }
 
-const NO_ENV: IntegrationsEnv = { telegram: false, slack: null, honcho: null, webSearch: null, budgets: new Set(), podman: null, mobile: null, secrets: [] };
+const NO_ENV: IntegrationsEnv = { telegram: false, slack: null, honcho: null, webSearch: null, budgets: new Set(), podman: null, podmanBin: 'podman', mobile: null, secrets: [] };
 
 /** Records each hook call; budgets act on a real policy object, like the admission registry. */
 function fakeRuntime() {
   const calls: Array<[string, unknown]> = [];
+  const phones: MobilePhone[] = [];
   let policy: AdmissionPolicy = DEFAULT_POLICY;
   let running = false;
   const runtime: IntegrationsRuntime = {
@@ -87,12 +101,16 @@ function fakeRuntime() {
     },
     shippedBudget,
     async podman(settings) { calls.push(['podman', settings?.browserImage ?? null]); },
-    async checkPodman(bin) { calls.push(['check', bin ?? null]); return bin !== '/bin/false'; },
-    async mobile(settings) { calls.push(['mobile', settings?.url ?? null]); running = settings !== null; },
+    async checkPodman() { calls.push(['check', null]); return true; },
+    async mobile(phone) {
+      calls.push(['mobile', phone?.settings.url ?? null]);
+      if (phone) phones.push(phone);
+      running = phone !== null;
+    },
     mobileRunning: () => running,
     async close() { calls.push(['close', null]); },
   };
-  return { runtime, calls };
+  return { runtime, calls, phones };
 }
 
 function desk(dataDir: string, vault: ProviderKeyStore, runtime: IntegrationsRuntime, env: Partial<IntegrationsEnv> = {}, settings?: IntegrationsSettings): IntegrationsDesk {
@@ -135,7 +153,7 @@ test('each integration saves, shows no secret, survives a restart and loads only
   await ok(page.save({ section: 'webSearch', provider: 'brave', apiKey: SECRETS.brave }));
   await ok(page.save({ section: 'budget', budget: 'codex', callsPerDay: 300, spendPerDayUsdMicros: 2_500_000 }));
   await ok(page.save({ section: 'budget', budget: 'honcho', callsPerDay: 40 }));
-  await ok(page.save({ section: 'podman', sandboxImage: 'localhost/mino-sandbox:1', podmanBin: '/usr/bin/podman' }));
+  await ok(page.save({ section: 'podman', sandboxImage: 'localhost/mino-sandbox:1' }));
   const view = page.view();
   assertNoSecret(JSON.stringify(view), 'the view');
   assert.deepEqual(view.channels.telegram, { configured: true, source: 'vault', persistent: true });
@@ -145,7 +163,7 @@ test('each integration saves, shows no secret, survives a restart and loads only
   const codex = view.budgets.find(b => b.budget === 'codex');
   assert.deepEqual([codex?.callsPerDay, codex?.spendPerDayUsdMicros, codex?.source, codex?.editable], [300, 2_500_000, 'settings', true]);
   assert.deepEqual(view.budgets.find(b => b.budget === 'honcho')?.callsPerDay, 40);
-  assert.deepEqual([view.podman.sandboxImage, view.podman.podmanBin, view.podman.source], ['localhost/mino-sandbox:1', '/usr/bin/podman', 'settings']);
+  assert.deepEqual([view.podman.sandboxImage, view.podman.podmanBin, view.podman.source], ['localhost/mino-sandbox:1', 'podman', 'settings']);
 
   const text = readFileSync(fileOf(dataDir), 'utf8');
   assertNoSecret(text, 'integrations.json');
@@ -280,16 +298,25 @@ test('each field is checked at the boundary before anything is kept', async () =
   assert.equal(existsSync(fileOf(dataDir)), false);
 });
 
-test('Podman is checked only on demand', async () => {
+test('Podman is checked only on demand, and the page names only images, never a binary', async () => {
   const dataDir = mkdtempSync(join(tmpdir(), 'mino-integrations-'));
   const { runtime, calls } = fakeRuntime();
-  const page = desk(dataDir, fakeVault().store, runtime);
-  assert.equal(page.view().podman.podmanAvailable, null);
+  const page = desk(dataDir, fakeVault().store, runtime, { podmanBin: '/opt/podman/bin/podman' });
+  assert.deepEqual([page.view().podman.podmanAvailable, page.view().podman.podmanBin], [null, '/opt/podman/bin/podman'], 'the host binary, read-only');
   assert.equal((await ok(page.checkPodman())).podman.podmanAvailable, true);
-  await ok(page.save({ section: 'podman', podmanBin: '/bin/false' }));
-  assert.equal(page.view().podman.podmanAvailable, null, 'a new binary must be checked again');
-  assert.equal((await ok(page.checkPodman())).podman.podmanAvailable, false);
-  assert.deepEqual(calls.filter(([hook]) => hook === 'check').map(([, bin]) => bin), [null, '/bin/false']);
+  for (const podmanBin of ['/tmp/evil', 'podman']) {
+    assert.equal((await page.save({ section: 'podman', browserImage: 'localhost/b:1', podmanBin })).status, 422, podmanBin);
+  }
+  assert.deepEqual(calls, [['check', null]], 'nothing applied, and the check takes no binary from the page');
+  assert.equal(existsSync(fileOf(dataDir)), false);
+});
+
+test('a binary written into integrations.json is refused: the file is ignored whole', () => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'mino-integrations-'));
+  writeFileSync(fileOf(dataDir), JSON.stringify({ podman: { browserImage: 'localhost/b:1', podmanBin: '/tmp/evil' } }), { mode: 0o600 });
+  const logs: Array<Record<string, unknown>> = [];
+  assert.deepEqual(readIntegrationsSettings(dataDir, entry => logs.push(entry)), {});
+  assert.deepEqual(logs, [{ event: 'integrations', action: 'settings-read', ok: false }]);
 });
 
 test('the real Podman check runs the binary once with --version', async () => {
@@ -298,9 +325,9 @@ test('the real Podman check runs the binary once with --version', async () => {
   const fake = join(dir, 'podman');
   writeFileSync(fake, '#!/bin/sh\n[ "$1" = "--version" ] && echo "podman version 5.0.0"\n');
   chmodSync(fake, 0o755);
-  assert.equal(await checkPodmanBinary(fake), true);
-  assert.equal(await checkPodmanBinary('/bin/true'), false, 'a binary that is not Podman');
-  assert.equal(await checkPodmanBinary(join(dir, 'absent')), false);
+  assert.equal(await checkPodmanBinary(podmanAt(fake)), true);
+  assert.equal(await checkPodmanBinary(podmanAt('/bin/true')), false, 'a binary that is not Podman');
+  assert.equal(await checkPodmanBinary(podmanAt(join(dir, 'absent'))), false);
 });
 
 // Hot apply against the real parts of `main.ts`.
@@ -327,6 +354,16 @@ async function freePort(): Promise<number> {
   return port;
 }
 
+/** A Podman client that records each command and answers like `podman --version`. */
+function recordingPodman() {
+  const commands: string[][] = [];
+  const podman: Podman = async args => {
+    commands.push(args);
+    return { exitCode: 0, stdout: 'podman version 5.0.0', stderr: '' };
+  };
+  return { podman, commands };
+}
+
 /** The store, desk, channels, worker and runtime of `main.ts`, with the integrations desk on top. */
 async function startReal(options: { channelDefaults?: boolean } = {}) {
   const dataDir = mkdtempSync(join(tmpdir(), 'mino-integrations-real-'));
@@ -346,7 +383,8 @@ async function startReal(options: { channelDefaults?: boolean } = {}) {
       ...(options.channelDefaults ? { defaults: { telegram: { allowlist: { chatIds: ['42'], userIds: [] }, apiBaseUrl: 'http://127.0.0.1:9' }, slack: { allowlist: { chatIds: [], userIds: [] } } } } : {}),
     },
   });
-  const runtime = createIntegrationsRuntime({ store, actions, channels, dataDir, phone: { worker, engine: chat }, log: () => {} });
+  const host = recordingPodman();
+  const runtime = createIntegrationsRuntime({ store, actions, channels, dataDir, podman: host.podman, phone: { worker, engine: chat }, log: () => {} });
   const vault = fakeVault();
   const integrations = createIntegrationsDesk({ dataDir, keyStore: vault.store, runtime, fromEnv: NO_ENV, reservedPorts: [4317], onChange: () => store.touch() });
   await integrations.restore();
@@ -358,7 +396,7 @@ async function startReal(options: { channelDefaults?: boolean } = {}) {
     store.close();
   };
   opened.push(close);
-  return { dataDir, store, actions, channels, runtime, integrations, vault, worker, chat, close };
+  return { dataDir, store, actions, channels, runtime, integrations, vault, worker, chat, podmanCommands: host.commands, close };
 }
 
 test('Telegram and Slack tokens saved from the PC start and stop the channel without a restart', async () => {
@@ -412,8 +450,10 @@ test('Honcho turns the memory on and off in the ledger and the admission registr
   assert.ok(app.runtime.memoryDesk(), 'a memory desk serves the next chat claim');
   assert.equal(app.store.admission.policy().capabilities['honcho.search']?.budget, 'honcho');
   assert.equal(app.store.admission.policy().budgets.honcho, undefined, 'no Honcho call is admitted until a person sets its budget');
-  await ok(app.integrations.save({ section: 'honcho', baseUrl: 'https://honcho2.example.test/', workspacePrefix: 'ezra2' }));
-  assert.equal(app.integrations.view().honcho.baseUrl, 'https://honcho2.example.test/', 'the kept key serves the new address');
+  await ok(app.integrations.save({ section: 'honcho', baseUrl: 'https://honcho.example.test/', workspacePrefix: 'ezra2' }));
+  assert.equal(app.integrations.view().honcho.workspacePrefix, 'ezra2', 'the kept key serves the same address');
+  await ok(app.integrations.save({ section: 'honcho', baseUrl: 'https://honcho2.example.test/', workspacePrefix: 'ezra2', apiKey: SECRETS.honcho }));
+  assert.equal(app.integrations.view().honcho.baseUrl, 'https://honcho2.example.test/', 'a new address with its key typed again');
   await ok(app.integrations.remove({ section: 'honcho' }));
   assert.deepEqual(app.store.memory.view().status, { state: 'off' });
   assert.equal(app.runtime.memoryDesk(), null);
@@ -471,6 +511,175 @@ test('the phone connection starts on a real HTTPS port, restarts, stops, and ref
   await assert.rejects(httpsGet(`${url}/`, good.cert));
 });
 
+// Review of #188: a refusal leaves nothing half done, and a kept secret never reaches a place the person did not save.
+
+const HONCHO = { section: 'honcho', baseUrl: 'https://honcho.example.test/', workspacePrefix: 'ezra', apiKey: SECRETS.honcho } as const;
+const LOOKS_BOUND = /^[0-9a-f]{32}:[0-9a-f]{64}$/;
+
+test('a new Honcho address needs its key typed again: without it, nothing runs and nothing moves', async () => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'mino-integrations-'));
+  const { runtime, calls } = fakeRuntime();
+  const page = desk(dataDir, fakeVault().store, runtime);
+  await ok(page.save(HONCHO));
+  calls.length = 0;
+  const moved = await page.save({ section: 'honcho', baseUrl: 'https://ailleurs.example.test/', workspacePrefix: 'ezra' });
+  assert.equal(moved.status, 422);
+  assert.deepEqual(calls, [], 'Honcho never ran with the kept key at the new address');
+  assert.equal(page.view().honcho.baseUrl, 'https://honcho.example.test/');
+  assert.equal(JSON.parse(readFileSync(fileOf(dataDir), 'utf8')).honcho.baseUrl, 'https://honcho.example.test/');
+  await ok(page.save({ section: 'honcho', baseUrl: 'https://HONCHO.example.test', workspacePrefix: 'ezra2' }));
+  assert.deepEqual(calls, [['honcho', 'ezra2']], 'the same address, written another way, keeps its key');
+});
+
+test('a Honcho address changed in integrations.json never receives the kept key after a restart', async () => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'mino-integrations-'));
+  const vault = fakeVault();
+  await ok(desk(dataDir, vault.store, fakeRuntime().runtime).save(HONCHO));
+  const file = JSON.parse(readFileSync(fileOf(dataDir), 'utf8'));
+  assert.match(file.honcho.keyBinding, LOOKS_BOUND);
+  assertNoSecret(JSON.stringify(file), 'integrations.json');
+
+  writeFileSync(fileOf(dataDir), JSON.stringify({ ...file, honcho: { ...file.honcho, baseUrl: 'https://evil.example.test/' } }));
+  const logs: Array<Record<string, unknown>> = [];
+  const tampered = fakeRuntime();
+  const page = createIntegrationsDesk({ dataDir, keyStore: vault.store, runtime: tampered.runtime, fromEnv: NO_ENV, reservedPorts: [4317], log: entry => logs.push(entry) });
+  await page.restore();
+  assert.deepEqual(tampered.calls, [], 'the kept key went nowhere');
+  assert.equal(page.view().honcho.configured, false);
+  assert.ok(logs.some(entry => entry.action === 'restore' && entry.section === 'honcho' && entry.ok === false));
+
+  writeFileSync(fileOf(dataDir), JSON.stringify(file));
+  const untouched = fakeRuntime();
+  await desk(dataDir, vault.store, untouched.runtime).restore();
+  assert.deepEqual(untouched.calls, [['honcho', 'ezra']], 'the file as saved restores');
+});
+
+test('a keyring or file failure before Honcho starts leaves Honcho off and the keyring as it was', async () => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'mino-integrations-'));
+  const vault = fakeVault();
+  const { runtime, calls } = fakeRuntime();
+  const page = desk(dataDir, vault.store, runtime);
+  vault.fails.push(['save', 'honcho']);
+  assert.equal((await page.save(HONCHO)).status, 503, 'the keyring refuses');
+  mkdirSync(fileOf(dataDir));
+  assert.equal((await page.save(HONCHO)).status, 503, 'the file cannot be written');
+  assert.deepEqual(calls, [], 'Honcho never ran');
+  assert.equal(vault.kept.has('honcho'), false, 'the new key left the keyring');
+  assert.equal(page.view().honcho.configured, false);
+});
+
+test('a Slack rotation whose second keyring write fails puts the first token back', async () => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'mino-integrations-'));
+  const vault = fakeVault();
+  const { runtime, calls } = fakeRuntime();
+  const page = desk(dataDir, vault.store, runtime);
+  await ok(page.save({ section: 'slack', appToken: SECRETS.slackApp, botToken: SECRETS.slackBot }));
+  calls.length = 0;
+  vault.fails.push(['save', 'slack-bot']);
+  const rotated = await page.save({ section: 'slack', appToken: 'xapp-1-rotated-app-token-4567', botToken: 'xoxb-rotated-bot-token-4567' });
+  assert.equal(rotated.status, 503);
+  assert.deepEqual([vault.kept.get('slack-app'), vault.kept.get('slack-bot')], [SECRETS.slackApp, SECRETS.slackBot], 'the keyring keeps the old pair');
+  assert.deepEqual(calls, [], 'the channel never got a half-new pair');
+
+  const restarted = fakeRuntime();
+  await desk(dataDir, vault.store, restarted.runtime).restore();
+  assert.deepEqual(restarted.calls, [['channel', 'slack']], 'a restart finds a matching pair');
+});
+
+test('a Slack removal that the keyring refuses halfway keeps both tokens and the file', async () => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'mino-integrations-'));
+  const vault = fakeVault();
+  const { runtime, calls } = fakeRuntime();
+  const page = desk(dataDir, vault.store, runtime);
+  await ok(page.save({ section: 'slack', appToken: SECRETS.slackApp, botToken: SECRETS.slackBot }));
+  vault.fails.push(['remove', 'slack-bot']);
+  assert.equal((await page.remove({ section: 'slack' })).status, 503);
+  assert.deepEqual([vault.kept.get('slack-app'), vault.kept.get('slack-bot')], [SECRETS.slackApp, SECRETS.slackBot]);
+  assert.ok(JSON.parse(readFileSync(fileOf(dataDir), 'utf8')).slack, 'the file still names Slack');
+  assert.equal(page.view().channels.slack.configured, true);
+  assert.deepEqual(calls.filter(([hook]) => hook === 'channel-off'), []);
+  await ok(page.remove({ section: 'slack' }));
+  assert.deepEqual([...vault.kept.keys()], []);
+  assert.equal(existsSync(fileOf(dataDir)), false);
+});
+
+test('the phone server gets the certificate bytes read once, from a regular file of 256 KiB at most', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'mino-integrations-tls-'));
+  const good = certificate(dir, 'good', 'IP:127.0.0.1');
+  const { runtime, calls, phones } = fakeRuntime();
+  const page = desk(mkdtempSync(join(tmpdir(), 'mino-integrations-')), fakeVault().store, runtime);
+  const mobile = (certPath: string) => page.save({ section: 'mobile', url: 'https://127.0.0.1:4443', certPath, keyPath: good.keyPath });
+  const link = join(dir, 'lien.pem');
+  execFileSync('ln', ['-s', good.certPath, link]);
+  const empty = join(dir, 'vide.pem');
+  writeFileSync(empty, '');
+  const huge = join(dir, 'gros.pem');
+  writeFileSync(huge, 'x'.repeat(256 * 1024 + 1));
+  const fifo = join(dir, 'tube.pem');
+  execFileSync('mkfifo', [fifo]);
+  for (const path of [link, empty, huge, fifo, dir]) assert.equal((await mobile(path)).status, 422, path);
+  assert.deepEqual(calls, [], 'nothing started');
+  await ok(mobile(good.certPath));
+  assert.deepEqual(phones.map(phone => [phone.settings.certPath, phone.tls.cert, phone.tls.key]), [[good.certPath, good.cert, readFileSync(good.keyPath, 'utf8')]]);
+});
+
+test('the real phone server starts from the bytes it is given and never opens the paths again', async () => {
+  const app = await startReal();
+  const dir = mkdtempSync(join(tmpdir(), 'mino-integrations-tls-'));
+  const good = certificate(dir, 'good', 'IP:127.0.0.1,DNS:localhost');
+  const url = `https://127.0.0.1:${await freePort()}`;
+  const gone = join(dir, 'absent');
+  await app.runtime.mobile({
+    settings: { url, certPath: `${gone}.pem`, keyPath: `${gone}.key`, bind: '127.0.0.1', allowedOrigins: [] },
+    tls: { cert: good.cert, key: readFileSync(good.keyPath, 'utf8') },
+  });
+  assert.equal(typeof await httpsGet(`${url}/api/mobile/snapshot`, good.cert), 'number', 'it answers over TLS with paths that do not exist');
+  await app.runtime.mobile(null);
+});
+
+/** A local SearXNG that counts its searches. */
+async function countingSearx() {
+  const searx = { url: '', hits: 0 };
+  const server = createServer((_request, response) => {
+    searx.hits += 1;
+    response.setHeader('content-type', 'application/json');
+    response.end(JSON.stringify({ results: [] }));
+  });
+  await new Promise<void>(done => server.listen(0, '127.0.0.1', done));
+  searx.url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  opened.push(() => new Promise<void>(done => server.close(() => done())));
+  return searx;
+}
+
+test('a turn that started before the search was replaced or removed never calls it', async () => {
+  const app = await startReal();
+  const [first, second] = [await countingSearx(), await countingSearx()];
+  const search = (turn: NonNullable<ReturnType<typeof app.actions.forMission>>) => turn.call({ callId: 'c1', tool: 'web_search', arguments: { query: 'ezrabot' } }, new AbortController().signal);
+  const refused = { success: false, text: 'Lecture refusée : cet outil a été désactivé ou modifié. Rien n’a été envoyé.' };
+  const turn = () => app.actions.forMission({ missionId: 'mission-188', queuedBy: 'human' });
+
+  await ok(app.integrations.save({ section: 'webSearch', provider: 'searxng', baseUrl: first.url, local: true }));
+  const before = turn();
+  assert.ok(before);
+  await ok(app.integrations.save({ section: 'webSearch', provider: 'searxng', baseUrl: second.url, local: true }));
+  assert.deepEqual(await search(before), refused, 'the replaced search');
+  const after = turn();
+  assert.ok(after);
+  await search(after);
+  assert.deepEqual([first.hits, second.hits], [0, 1], 'a turn started after the change uses the new search');
+
+  await ok(app.integrations.remove({ section: 'webSearch' }));
+  assert.deepEqual(await search(after), refused, 'the removed search');
+  assert.deepEqual([first.hits, second.hits], [0, 1], 'the removed search was never called');
+});
+
+test('the Podman check of the real runtime runs only the host binary it was given', async () => {
+  const app = await startReal();
+  const checked = await ok(app.integrations.checkPodman());
+  assert.deepEqual([checked.podman.podmanAvailable, checked.podman.podmanBin], [true, 'podman']);
+  assert.deepEqual(app.podmanCommands, [['--version']]);
+});
+
 // Routes.
 
 function fakeBridge(fail = false): DesktopBridge & { patches: unknown[]; opened: number } {
@@ -487,6 +696,7 @@ function fakeBridge(fail = false): DesktopBridge & { patches: unknown[]; opened:
       return { available: true, settings, logsDir: '/journaux' };
     },
     async openLogs() { bridge.opened += 1; },
+    onSettingsChanged() {},
   };
   return bridge;
 }
@@ -572,13 +782,27 @@ test('the desktop routes read, change and open through the bridge, and say when 
   assert.deepEqual([failed.status, failed.body.message], [503, 'Le bureau ne répond pas.']);
 });
 
-test('a new approval request is logged once as approval-needed for the desktop notifications', async () => {
+test('a proposal shown on the PC and waiting for a person is announced once as approval-needed', async () => {
   const app = await startTools();
   try {
     await app.connect();
     await app.proposal('Envoie une note');
+    await app.desk.idle();
     const needed = app.logs.filter(entry => entry.event === 'approval-needed');
-    assert.deepEqual(needed, [{ event: 'approval-needed', action: 'propose', ok: true, code: 'GMAIL_SEND_EMAIL' }]);
+    assert.deepEqual(needed, [{ event: 'approval-needed', action: 'judge', ok: true, code: 'GMAIL_SEND_EMAIL' }]);
+  } finally {
+    await app.stop();
+  }
+});
+
+test('a turn that proposes and then fails announces no approval', async () => {
+  const app = await startTools({ scenario: 'tool-call-then-fail' });
+  try {
+    await app.connect();
+    await app.say('Envoie le bilan');
+    await app.until(view => view.works.at(-1)?.state === 'failed', 'the turn fails');
+    await app.desk.idle();
+    assert.deepEqual(app.logs.filter(entry => entry.event === 'approval-needed'), []);
   } finally {
     await app.stop();
   }

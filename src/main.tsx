@@ -18,7 +18,6 @@ import {
   MessageCircle,
   Folder,
   BookOpen,
-  Monitor,
   Settings,
   PanelLeft,
   X,
@@ -26,9 +25,6 @@ import {
   Sparkles,
   Users,
   CalendarClock,
-  KeyRound,
-  ShieldCheck,
-  Globe,
   Bell,
   FileText,
   Lightbulb,
@@ -86,7 +82,7 @@ import "./needs-you/style.css";
 import "./routines/style.css";
 import "./events/style.css";
 import { BrowserSessionCard } from "./browser-session";
-import { initTheme, useTheme, type ThemePreference } from "./theme";
+import { initTheme, useTheme } from "./theme";
 type SecondaryPages = typeof import("./secondary-pages");
 /** The module of the pages outside the chat, once it has loaded. */
 let secondaryPages: SecondaryPages | null = null;
@@ -109,8 +105,6 @@ function secondaryPage<K extends keyof SecondaryPages>(name: K) {
     });
   });
 }
-const ProfileSection = secondaryPage("ProfileSection");
-const VisualPreferences = secondaryPage("VisualPreferences");
 const DocumentPanel = secondaryPage("DocumentPanel");
 const MissionPanel = secondaryPage("MissionPanel");
 const ProjectsPage = secondaryPage("ProjectsPage");
@@ -123,8 +117,7 @@ const EventsPage = secondaryPage("EventsPage");
 const GovernancePage = secondaryPage("GovernancePage");
 const MissionList = secondaryPage("MissionList");
 const BrowserSessionPanel = secondaryPage("BrowserSessionPanel");
-const ToolConnections = secondaryPage("ToolConnections");
-const DesktopSettingsPanel = secondaryPage("DesktopSettingsPanel");
+const PreferencesModalContent = secondaryPage("PreferencesModalContent");
 const loading = <div className="empty">Chargement…</div>;
 /** The tabs at the foot of the phone screen. Change this list to change them: every page also stays in the ☰ menu. */
 const PHONE_TABS = [
@@ -188,12 +181,6 @@ function bookStorage(): KeyValueStorage {
   }
   return pageStorage();
 }
-const THEME_CHOICES: [ThemePreference, string][] = [
-  ["system", "Système"],
-  ["light", "Clair"],
-  ["dark", "Sombre"],
-];
-
 class PageBoundary extends Component<
   { resetKey: string; children: ReactNode },
   { failed: boolean }
@@ -1173,155 +1160,22 @@ function App() {
             >
               <X size={20} />
             </button>
-            {dialog === "computer" ? (
-              <>
-                <Monitor size={32} />
-                <h2>Votre ordinateur, votre espace.</h2>
-                <p>
-                  Le PC conserve les échanges et exécute les missions acceptées.
-                  Il doit rester allumé pendant le travail.
-                </p>
-                <div className="info-row">
-                  <span>Service PC</span>
-                  <strong>
-                    {offline ? "Déconnecté" : "Connecté en local"}
-                  </strong>
-                </div>
-                <div className="info-row">
-                  <span>Moteur Codex</span>
-                  <strong>
-                    {view?.engine.state === "ready"
-                      ? "Disponible"
-                      : "Indisponible"}
-                  </strong>
-                </div>
-                {view?.engine.state === "unavailable" && (
-                  <p className="notice">{view.engine.message}</p>
-                )}
-                <a className="black" href="/devices">
-                  Connecter mon téléphone
-                  <ArrowRight size={16} />
-                </a>
-                <small>
-                  Connexion privée HTTPS et Tailscale requise. L’association
-                  doit être approuvée sur le PC.
-                </small>
-                <button
-                  className="outline"
-                  onClick={() => go({ page: "governance", tab: "integrations" })}
-                >
-                  <KeyRound size={17} aria-hidden="true" /> Configurer l’accès
-                  HTTPS téléphone
-                </button>
-                <PageBoundary resetKey={dialog}>
-                  <Suspense fallback={null}>
-                    <DesktopSettingsPanel />
-                  </Suspense>
-                </PageBoundary>
-              </>
-            ) : (
-              <>
-                <Settings size={28} />
-                <h2>Votre espace personnel</h2>
-                {port && (
-                  <PageBoundary resetKey={dialog}>
-                    <Suspense fallback={loading}>
-                      <ProfileSection
-                        view={port.view}
-                        run={runner.app}
-                        apply={applyApp}
-                      />
-                      <VisualPreferences view={port.view} run={runner.app} />
-                    </Suspense>
-                  </PageBoundary>
-                )}
-                <p>
-                  React et Three.js avec les données conservées sur votre PC.
-                </p>
-                <div
-                  className="theme-switch"
-                  role="group"
-                  aria-label="Apparence"
-                >
-                  {THEME_CHOICES.map(([choice, label]) => (
-                    <button
-                      key={choice}
-                      aria-pressed={theme.preference === choice}
-                      onClick={() => theme.setPreference(choice)}
-                    >
-                      {label}
-                    </button>
-                  ))}
-                </div>
-                <a
-                  className="outline"
-                  href={`/api/export?threadBotId=${encodeURIComponent(view?.activeBotId ?? "")}`}
-                >
-                  <Download size={16} />
-                  Exporter la conversation
-                </a>
-                {selectedBot && (
-                  <button
-                    className="outline"
-                    onClick={() =>
-                      go({ page: "characters", botId: selectedBot.id })
-                    }
-                  >
-                    Personnaliser {selectedBot.name}
-                    <ArrowRight size={16} />
-                  </button>
-                )}
-                <a className="outline" href="/advanced">
-                  Client de référence
-                  <ArrowRight size={16} />
-                </a>
-                {port && (
-                  <PageBoundary resetKey={dialog}>
-                    <Suspense fallback={loading}>
-                      <ToolConnections port={port} />
-                    </Suspense>
-                  </PageBoundary>
-                )}
-                <button
-                  className="outline"
-                  onClick={() => setDialog("computer")}
-                >
-                  <Monitor size={17} aria-hidden="true" /> Ordinateur et
-                  connexion téléphone
-                </button>
-                <button
-                  className="outline"
-                  onClick={() => go({ page: "governance" })}
-                >
-                  <ShieldCheck size={17} aria-hidden="true" /> Gouvernance :
-                  droits, journal et coûts
-                </button>
-                <button
-                  className="outline"
-                  onClick={() => go({ page: "governance", tab: "providers" })}
-                >
-                  <KeyRound size={17} aria-hidden="true" /> Fournisseurs IA :
-                  OpenAI, Anthropic, Gemini, Ollama
-                </button>
-                <button
-                  className="outline"
-                  onClick={() => go({ page: "governance", tab: "integrations" })}
-                >
-                  <LayoutGrid size={17} aria-hidden="true" /> Intégrations : Honcho,
-                  recherche web, Podman, téléphone
-                </button>
-                <button
-                  className="outline"
-                  onClick={() => go({ page: "browser" })}
-                >
-                  <Globe size={17} aria-hidden="true" /> Navigateur des Bots
-                </button>
-                <p className="notice">
-                  Les animations suivent le mouvement réduit du système. Aucun
-                  secret n’est stocké dans le client.
-                </p>
-              </>
-            )}
+            <PageBoundary resetKey={dialog}>
+              <Suspense fallback={loading}>
+                <PreferencesModalContent
+                  dialog={dialog}
+                  view={view}
+                  port={port}
+                  offline={Boolean(offline)}
+                  run={runner.app}
+                  apply={applyApp}
+                  theme={theme}
+                  selectedBot={selectedBot}
+                  go={go}
+                  openComputer={() => setDialog("computer")}
+                />
+              </Suspense>
+            </PageBoundary>
           </section>
         </div>
       )}

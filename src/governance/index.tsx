@@ -33,6 +33,7 @@ import { Providers } from "./providers";
 import { Skills } from "./skills";
 import { WhatIfPanel } from "./what-if";
 import { ENGINE_LABELS } from "./engines";
+import { usdMicros, usdText } from "./usd";
 import "./style.css";
 
 const DECISIONS: Record<AuditDecision, string> = {
@@ -700,17 +701,6 @@ const BUDGET_SOURCES: Record<BudgetConfigView["source"], string> = {
   env: "Environnement",
 };
 
-/** « 2.50 » or « 2,50 » dollars, as whole micro-dollars. Blank: no ceiling. */
-function usdMicros(raw: string): number | null {
-  if (!raw) return null;
-  const value = Number(raw.replace(",", "."));
-  if (!Number.isFinite(value) || value < 0)
-    throw Error(
-      "Le plafond en dollars doit être un nombre positif, par exemple 5.00.",
-    );
-  return Math.round(value * 1_000_000);
-}
-
 function BudgetForm({
   budget,
   config,
@@ -772,7 +762,7 @@ function BudgetForm({
           autoComplete="off"
           pattern="[0-9]+([.,][0-9]{1,6})?"
           placeholder="5.00"
-          defaultValue={ceiling == null ? "" : String(ceiling / 1_000_000)}
+          defaultValue={ceiling == null ? "" : usdText(ceiling)}
         />
       </label>
     </ConfigForm>

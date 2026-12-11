@@ -56,13 +56,13 @@ Un second lancement d'`ezrabot` ramène la fenêtre cachée. **Quitter EzraBot**
 
 Sur Ubuntu, l'extension « Ubuntu AppIndicators » affiche l'icône. Sans elle, relancez `ezrabot` pour retrouver la fenêtre.
 
-Réglages par défaut : arrière-plan oui, notifications oui, démarrage à la connexion non. La page les lit et les change par le même canal privé que le coffre (`desktop:settings:get`, `desktop:settings:set`, `desktop:logs:open`). Un fichier de réglages corrompu, trop grand ou lié ailleurs redonne les valeurs par défaut.
+Réglages par défaut : arrière-plan oui, notifications oui, démarrage à la connexion non. La page les lit et les change par le même canal privé que le coffre (`desktop:settings:get`, `desktop:settings:set`, `desktop:logs:open`). Une case changée dans la zone de notification envoie `desktop:settings:changed` au serveur. Le serveur passe à une nouvelle révision, et la fenêtre Préférences ouverte relit les réglages, sans sondage. Un fichier de réglages corrompu, trop grand ou lié ailleurs redonne les valeurs par défaut.
 
 **Démarrer à la connexion** écrit `$XDG_CONFIG_HOME/autostart/ezrabot.desktop` (sinon `~/.config/autostart/`), avec `Exec=… --hidden`. Ce lancement garde la fenêtre cachée dans la zone de notification. Décocher la case supprime le fichier.
 
 ## Redémarrage automatique
 
-Si le serveur s'arrête sans qu'on le demande, l'application le relance après 1 s, puis 3 s, puis 10 s. Un échec au démarrage pendant cette reprise compte comme un nouvel arrêt. Après trois essais, la page d'erreur s'affiche avec **Réessayer**, qui remet le compte à zéro. Un serveur resté prêt 60 s remet aussi le compte à zéro. Le journal note `backend-restarting` (essai et délai) puis `backend-failed`.
+Si le serveur s'arrête sans qu'on le demande, l'application le relance après 1 s, puis 3 s, puis 10 s. Un échec au démarrage pendant cette reprise compte comme un nouvel arrêt. Après trois relances en moins de 60 s, la page d'erreur s'affiche avec **Réessayer**, qui remet le compte à zéro. La fenêtre glisse : seules les relances des 60 dernières secondes comptent, et une relance plus ancienne sort du compte. Le journal note `backend-restarting` (essai et délai) puis `backend-failed`.
 
 ## Notifications système
 
@@ -75,7 +75,7 @@ Quand la fenêtre n'est pas au premier plan et que **Notifications système** es
 | serveur relancé | EzraBot — Redémarrage du serveur | 30 s |
 | serveur abandonné | EzraBot — Serveur arrêté | 30 s |
 
-L'avis d'un canal nomme le canal, jamais la raison : elle peut contenir un jeton. Un clic sur l'avis ramène la fenêtre. Ces avis viennent du processus principal ; la page n'a toujours aucune permission de notification.
+L'avis d'approbation part quand une proposition s'affiche sur le PC et attend une personne. Un tour qui échoue ou s'annule après sa proposition n'en donne aucun, ni une proposition qu'une règle approuve. L'avis d'un canal nomme le canal, jamais la raison : elle peut contenir un jeton. Un clic sur l'avis ramène la fenêtre. Ces avis viennent du processus principal ; la page n'a toujours aucune permission de notification.
 
 ## Journaux
 

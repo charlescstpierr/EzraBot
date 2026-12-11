@@ -7,7 +7,7 @@ import { isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
 import { cdpPipe, type CdpPipe } from './cdp-pipe.js';
-import { podmanAt, runPodman, sandboxInstanceId, type Podman, type PodmanChannel, type PodmanResult } from './sandbox.js';
+import { hostPodmanBin, podmanAt, runPodman, sandboxInstanceId, type Podman, type PodmanChannel, type PodmanResult } from './sandbox.js';
 
 export const BROWSER_LABEL = 'mino.browser';
 const ADMIN_TIMEOUT_MS = 30_000;
@@ -294,8 +294,6 @@ export type BrowserSandboxOptions = {
   command?: readonly string[];
   relabel?: boolean;
   podman?: Podman;
-  /** The Podman binary when `podman` is absent: a name in `PATH` or an absolute path. `podman` by default. */
-  podmanBin?: string;
   lookup?: Lookup;
   stopGraceMs?: number;
   adminTimeoutMs?: number;
@@ -376,7 +374,7 @@ function pageSnapshot(read: PageRead, target: Destination, maxBytes: number): Br
 
 export function createBrowserSandbox(options: BrowserSandboxOptions): BrowserRuntime {
   const {
-    image, instanceId, command = ['chromium'], relabel = false, podman = options.podmanBin ? podmanAt(options.podmanBin) : runPodman, lookup = systemLookup, stopGraceMs = 5_000, adminTimeoutMs = ADMIN_TIMEOUT_MS,
+    image, instanceId, command = ['chromium'], relabel = false, podman = runPodman, lookup = systemLookup, stopGraceMs = 5_000, adminTimeoutMs = ADMIN_TIMEOUT_MS,
     maxScreenshotBytes = SCREENSHOT_MAX_BYTES,
   } = options;
   if (!/^[A-Za-z0-9_.-]+$/.test(instanceId)) throw new Error('L’identifiant du navigateur ne peut contenir que des lettres, chiffres, « _ », « . » ou « - ».');
@@ -533,13 +531,12 @@ export function createBrowserSandbox(options: BrowserSandboxOptions): BrowserRun
   };
 }
 
-/** The browser when `MINO_BROWSER_IMAGE` names an image, labelled per data folder like the sandbox; null otherwise. `MINO_PODMAN_BIN` names another binary. */
-export function browserFromEnv(env: NodeJS.ProcessEnv): BrowserRuntime | null {
+/** The browser when `MINO_BROWSER_IMAGE` names an image, labelled per data folder like the sandbox; null otherwise. */
+export function browserFromEnv(env: NodeJS.ProcessEnv, podman: Podman = podmanAt(hostPodmanBin(env))): BrowserRuntime | null {
   const image = env.MINO_BROWSER_IMAGE?.trim();
   if (!image) return null;
   const dataDir = env.MINO_DATA_DIR ?? fileURLToPath(new URL('../../data', import.meta.url));
-  const podmanBin = env.MINO_PODMAN_BIN?.trim();
-  return createBrowserSandbox({ image, instanceId: sandboxInstanceId(dataDir), ...(podmanBin ? { podmanBin } : {}) });
+  return createBrowserSandbox({ image, instanceId: sandboxInstanceId(dataDir), podman });
 }
 
 /** Creates `path` and writes `png` into it, never over an existing file; a failed write removes the file it created. */

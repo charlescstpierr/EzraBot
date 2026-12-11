@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID, scryptSync, timingSafeEqual } from 'node:crypto';
 import type { DesktopIpcRequest } from './desktop-bridge.js';
 import { PROVIDER_KEY_PATTERN, type ProviderKeySource } from './tools-protocol.js';
 
@@ -43,6 +43,22 @@ export type IpcChannel = {
 };
 
 export const isValidProviderKey = (value: string): boolean => PROVIDER_KEY_PATTERN.test(value.trim());
+
+/** A salted scrypt of a kept key and the address it may reach, saved beside that address in a settings file. */
+export const KEY_BINDING = /^[0-9a-f]{32}:[0-9a-f]{64}$/;
+
+export function bindKey(apiKey: string, baseUrl: string): string {
+  const salt = randomBytes(16).toString('hex');
+  return `${salt}:${scryptSync(apiKey, `${salt}\0${baseUrl}`, 32).toString('hex')}`;
+}
+
+/** False when the settings file names another address than the one the key was saved for: the key never goes there. */
+export function matchesKeyBinding(apiKey: string, baseUrl: string, binding: string | undefined): boolean {
+  if (!binding || !KEY_BINDING.test(binding)) return false;
+  const [salt, expected] = binding.split(':');
+  if (!salt || !expected) return false;
+  return timingSafeEqual(scryptSync(apiKey, `${salt}\0${baseUrl}`, 32), Buffer.from(expected, 'hex'));
+}
 
 /** Session-only key store: never writes any file to disk. */
 export function createSessionKeyStore(): ProviderKeyStore {

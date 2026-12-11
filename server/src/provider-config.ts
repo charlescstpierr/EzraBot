@@ -1,13 +1,13 @@
 import { closeSync, constants, fsyncSync, lstatSync, openSync, readFileSync, renameSync, unlinkSync, writeSync } from 'node:fs';
 import { join } from 'node:path';
-import { randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 import { z } from 'zod';
 import type { Admission } from './admission.js';
 import { createApiEngine } from './api-engine.js';
 import { API_PROVIDER_ENV, ApiProviderConfigError, localProviderConfig, type ApiProviderConfig, type ApiProviders } from './child-env.js';
 import type { Engine } from './engine.js';
 import type { EngineRouter } from './engine-pool.js';
-import type { ProviderKeyStore } from './provider-key.js';
+import { bindKey, KEY_BINDING, matchesKeyBinding, type ProviderKeyStore } from './provider-key.js';
 import { API_ENGINE_KINDS, MODEL_ID, type ApiEngineKind } from './protocol.js';
 import { ProviderConfigInputSchema, ProviderRemoveSchema, type ProviderConfigSource, type ProviderConfigView, type ProviderDesk, type ProviderDeskReply, type ProvidersConfigView } from './provider-config-protocol.js';
 import { PROVIDER_KEY_PATTERN } from './tools-protocol.js';
@@ -29,7 +29,6 @@ const LOCAL_FIELDS = { url: 'L’adresse du serveur local', key: 'La clé du ser
 
 export const PROVIDERS_FILE = 'providers.json';
 const MAX_FILE_BYTES = 16 * 1024;
-const KEY_BINDING = /^[0-9a-f]{32}:[0-9a-f]{64}$/;
 const SettingsFileSchema = z.strictObject({
   local: z.strictObject({
     baseUrl: z.string().max(2048),
@@ -39,18 +38,6 @@ const SettingsFileSchema = z.strictObject({
   }).refine(local => !local.keyed || Boolean(local.keyBinding)).optional(),
 });
 type SettingsFile = z.infer<typeof SettingsFileSchema>;
-
-function bindLocalKey(apiKey: string, baseUrl: string): string {
-  const salt = randomBytes(16).toString('hex');
-  return `${salt}:${scryptSync(apiKey, `${salt}\0${baseUrl}`, 32).toString('hex')}`;
-}
-
-function matchesLocalKey(apiKey: string, baseUrl: string, binding: string | undefined): boolean {
-  if (!binding || !KEY_BINDING.test(binding)) return false;
-  const [salt, expected] = binding.split(':');
-  if (!salt || !expected) return false;
-  return timingSafeEqual(scryptSync(apiKey, `${salt}\0${baseUrl}`, 32), Buffer.from(expected, 'hex'));
-}
 
 type Active = { config: ApiProviderConfig; source: Exclude<ProviderConfigSource, 'env'>; persistent: boolean };
 
@@ -274,7 +261,7 @@ export function createProviderDesk(options: ProviderDeskOptions): ProviderDesk {
     }
     await keyStore.load('local');
     const hadVault = keyStore.persistent;
-    const binding = bindLocalKey(key, config.baseUrl);
+    const binding = bindKey(key, config.baseUrl);
     writeSettingsOrRefuse(hadVault ? localSettings(binding) : {}, key);
     let source: 'vault' | 'session';
     try {
@@ -324,7 +311,7 @@ export function createProviderDesk(options: ProviderDeskOptions): ProviderDesk {
     }
     const saved = settings.local;
     if (!saved) return false;
-    if (saved.keyed && (!loadedKey || !matchesLocalKey(loadedKey, saved.baseUrl, saved.keyBinding))) return false;
+    if (saved.keyed && (!loadedKey || !matchesKeyBinding(loadedKey, saved.baseUrl, saved.keyBinding))) return false;
     const config = localProviderConfig({ url: saved.baseUrl, ...(loadedKey ? { key: loadedKey } : {}), ...(saved.model ? { model: saved.model } : {}) }, LOCAL_FIELDS);
     await options.apply('local', config);
     active.set('local', { config, source: loadedKey ? 'vault' : 'settings', persistent: true });

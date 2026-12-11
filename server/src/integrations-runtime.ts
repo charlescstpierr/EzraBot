@@ -1,4 +1,3 @@
-import { readFileSync } from 'node:fs';
 import type { Server } from 'node:https';
 import { join, resolve } from 'node:path';
 import { shippedBudget } from './admission.js';
@@ -10,9 +9,9 @@ import type { ChannelRuntime } from './channel-runtime.js';
 import type { HonchoConfig } from './child-env.js';
 import type { Devices } from './devices.js';
 import type { Engine } from './engine.js';
-import { IntegrationRefused, type IntegrationsRuntime, type MobileSettings, type PodmanSettings } from './integrations-config.js';
+import { IntegrationRefused, type IntegrationsRuntime, type MobilePhone, type PodmanSettings } from './integrations-config.js';
 import { createMemoryDesk, type MemoryDesk } from './memory-desk.js';
-import { checkPodmanBinary, podmanAt, sandboxInstanceId } from './sandbox.js';
+import { checkPodmanBinary, sandboxInstanceId, type Podman } from './sandbox.js';
 import type { Store } from './store.js';
 import type { ActionDesk } from './tool-desk.js';
 import type { BrowserAdmission } from './web-admission.js';
@@ -40,6 +39,8 @@ export type IntegrationsRuntimeOptions = {
   actions: Pick<ActionDesk, 'setBuiltinRead' | 'removeBuiltinRead' | 'setSessionTools'>;
   channels: Pick<ChannelRuntime, 'setCredentials' | 'removeCredentials'>;
   dataDir: string;
+  /** The client of the Podman binary the host trusts, the same one `main.ts` gives the mission sandbox. */
+  podman: Podman;
   /** What the phone server serves, as `main.ts` gives it. */
   phone: { worker: Worker; engine: Engine; agents?: AgentRoutes; browserClientDir?: string };
   log(entry: Record<string, unknown>): void;
@@ -59,7 +60,7 @@ function closeServer(server: Server): Promise<void> {
  * state it is given, and closes what it replaces. The browser and phone modules load only when one is configured.
  */
 export function createIntegrationsRuntime(options: IntegrationsRuntimeOptions): IntegrationsRuntime & IntegrationsParts {
-  const { store, actions, dataDir, log } = options;
+  const { store, actions, dataDir, podman: hostPodman, log } = options;
   let memory: MemoryDesk | null = null;
   let searching = false;
   let browsing: Browsing | null = null;
@@ -103,12 +104,11 @@ export function createIntegrationsRuntime(options: IntegrationsRuntimeOptions): 
     if (previous) await closeBrowsing(previous);
     if (image) {
       const instanceId = sandboxInstanceId(dataDir);
-      const bin = settings.podmanBin;
       const [sessionModule, toolsModule] = await Promise.all([import('./browser-session.js'), import('./browser-session-tools.js')]);
-      const browser = createBrowserSandbox({ image, instanceId, ...(bin ? { podmanBin: bin } : {}) });
+      const browser = createBrowserSandbox({ image, instanceId, podman: hostPodman });
       let tools: ReturnType<typeof toolsModule.createBrowserSessionTools> | undefined;
       const sessions = sessionModule.createBrowserSessionRegistry({
-        driver: sessionModule.podmanSessionDriver({ image, instanceId, ...(bin ? { podman: podmanAt(bin) } : {}) }),
+        driver: sessionModule.podmanSessionDriver({ image, instanceId, podman: hostPodman }),
         confirmAgentPause: input => tools?.confirmAgentPause(input) ?? Promise.resolve(true),
       });
       tools = toolsModule.createBrowserSessionTools({ registry: sessions });
@@ -132,18 +132,11 @@ export function createIntegrationsRuntime(options: IntegrationsRuntimeOptions): 
     current.devices.close();
   }
 
-  async function mobile(settings: MobileSettings | null): Promise<void> {
+  async function mobile(next: MobilePhone | null): Promise<void> {
     await stopPhone();
-    if (!settings) return;
+    if (!next) return;
+    const { settings, tls: { cert, key } } = next;
     const [{ openDevices }, { createDeviceServer }, { createBrowserAdmission }] = await Promise.all([import('./devices.js'), import('./device-http.js'), import('./web-admission.js')]);
-    let cert: string;
-    let key: string;
-    try {
-      cert = readFileSync(settings.certPath, 'utf8');
-      key = readFileSync(settings.keyPath, 'utf8');
-    } catch {
-      throw new IntegrationRefused(422, 'Le certificat ou sa clé n’a pas pu être lu. Rien n’a démarré.');
-    }
     const devices = openDevices({ path: join(dataDir, 'devices.sqlite'), spaceId: store.spaceId, publicUrl: settings.url });
     const { browserClientDir, worker, engine, agents } = options.phone;
     const admission = browserClientDir ? createBrowserAdmission(devices) : undefined;
@@ -188,7 +181,7 @@ export function createIntegrationsRuntime(options: IntegrationsRuntimeOptions): 
     budgets: store.admission,
     shippedBudget,
     podman,
-    checkPodman: bin => checkPodmanBinary(bin),
+    checkPodman: () => checkPodmanBinary(hostPodman),
     mobile,
     mobileRunning: () => phone !== null,
     async close() {

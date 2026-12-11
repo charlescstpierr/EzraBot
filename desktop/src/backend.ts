@@ -63,6 +63,8 @@ export type Backend = {
   diagnostics(): Promise<unknown>;
   /** True when the server announced its orderly `stopped` event before it exited. */
   stop(): Promise<boolean>;
+  /** Tells the server, unasked, that a setting changed from the tray. Nothing without the private IPC channel. */
+  notifyDesktopSettingsChanged(): void;
 };
 
 /**
@@ -245,6 +247,9 @@ export async function startBackend(options: BackendOptions): Promise<Backend> {
     stop() {
       stopping ??= terminate().then(() => stoppedCleanly);
       return stopping;
+    },
+    notifyDesktopSettingsChanged() {
+      if (child.connected) child.send({ type: 'desktop:settings:changed' });
     },
   };
 }

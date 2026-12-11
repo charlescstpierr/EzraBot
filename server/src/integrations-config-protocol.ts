@@ -87,7 +87,8 @@ export const PodmanConfigViewSchema = z.strictObject({
   source,
   browserImage: z.string().optional(),
   sandboxImage: z.string().optional(),
-  podmanBin: z.string().optional(),
+  /** The binary the server runs: `MINO_PODMAN_BIN`, else `podman`. Read-only: the page never names one. */
+  podmanBin: z.string(),
   /** Null until a check ran. */
   podmanAvailable: z.boolean().nullable(),
 });
@@ -120,7 +121,7 @@ export type IntegrationsConfigView = z.infer<typeof IntegrationsConfigViewSchema
 
 export const IntegrationsConfigReplySchema = z.strictObject({ ok: z.literal(true), ...IntegrationsConfigViewSchema.shape });
 
-// Inputs. Lengths are bounded here; the desk checks the meaning (key pattern, https, reachable binary).
+// Inputs. Lengths are bounded here; the desk checks the meaning (key pattern, https, readable file).
 
 const secret = z.string().max(1024);
 const url = z.string().max(2048);
@@ -150,7 +151,7 @@ export const IntegrationSaveInputSchema = z.discriminatedUnion('section', [
   }),
   WebSearchSaveSchema,
   z.strictObject({ section: z.literal('budget'), budget: budgetName, callsPerDay: count.max(1_000_000), spendPerDayUsdMicros: count.nullable().optional() }),
-  z.strictObject({ section: z.literal('podman'), browserImage: image.optional(), sandboxImage: image.optional(), podmanBin: path.optional() }),
+  z.strictObject({ section: z.literal('podman'), browserImage: image.optional(), sandboxImage: image.optional() }),
   z.strictObject({ section: z.literal('mobile'), url, certPath: path, keyPath: path, bind: z.string().max(256).optional(), allowedOrigins: z.array(url).max(32).optional() }),
 ]);
 export type IntegrationSaveInput = z.infer<typeof IntegrationSaveInputSchema>;

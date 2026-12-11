@@ -137,8 +137,7 @@ export type ToolLedger = {
   observeAccount(account: AccountFacts): void;
   account(accountId: string): AccountFacts | null;
   grantsFor(botId: string): GrantSnapshot[];
-  /** `onDrafted` runs once the transaction recorded a new proposal: never for a refusal or a replay. */
-  propose(turn: TurnIdentity, call: ToolCall, onDrafted?: () => void): ToolReply;
+  propose(turn: TurnIdentity, call: ToolCall): ToolReply;
   /** True when an active rule may let this read run inside its own turn. False sends the call the ordinary way, to `propose`. */
   inlineRule(turn: TurnIdentity, call: ToolCall): boolean;
   /**
@@ -185,6 +184,8 @@ export type ToolLedger = {
   ruleCandidates(): Pin[];
   /** Judges one proposal once: approves it by rule with the same checks as a PC click, or records why it waits for the PC. */
   approveByRule(proposalId: string, live: LiveFacts | null): AuditEntry | null;
+  /** Open proposals shown on the PC that no rule is left to judge: each one waits for a person. */
+  awaitingPerson(): Array<{ proposalId: string; toolSlug: string }>;
 };
 
 export const TOOL_MIGRATION = `
@@ -1021,6 +1022,17 @@ export function createToolLedger(kit: LedgerKit, receipts: {
     return entry;
   }
 
+  function ruleCandidates(): Pin[] {
+    return all(`SELECT p.* FROM tool_proposals p JOIN works w ON w.id = p.work_id JOIN tool_proposal_order o ON o.proposal_id = p.id
+      WHERE p.state = 'open' AND w.state IN ('review','done') AND NOT EXISTS(SELECT 1 FROM tool_audit_log a WHERE a.proposal_id = p.id)
+        AND EXISTS(SELECT 1 FROM tool_approval_rules r WHERE r.revoked_at IS NULL AND r.toolkit = p.toolkit AND r.tool_slug = p.tool_slug
+          AND r.account_id = p.account_id AND r.tool_version = p.version AND r.schema_sha256 = p.schema_sha256 AND o.seq > r.after_proposal_seq)
+      ORDER BY o.seq`).filter(proposal => {
+      const target = targetOf(proposal);
+      return activeRules(target.toolkit, target.toolSlug).some(rule => ruleCovers(rule, target));
+    }).map(pinOf);
+  }
+
   function inlineRule(turn: TurnIdentity, call: ToolCall): boolean {
     const snapshot = turn.toolGrants.find(candidate => candidate.toolSlug === call.tool);
     if (!snapshot || classifyToolAction(snapshot.toolSlug, snapshot.description) !== 'read') return false;
@@ -1250,15 +1262,11 @@ export function createToolLedger(kit: LedgerKit, receipts: {
     return { ok: true, proposal: get('SELECT * FROM tool_proposals WHERE id = ?', proposalId) ?? {} };
   }
 
-  function propose(turn: TurnIdentity, call: ToolCall, onDrafted?: () => void): ToolReply {
-    let created = false;
-    const reply = kit.transaction((): ToolReply => {
+  function propose(turn: TurnIdentity, call: ToolCall): ToolReply {
+    return kit.transaction((): ToolReply => {
       const drafted = draft(turn, call);
-      created = drafted.ok;
       return drafted.ok ? recorded(str(drafted.proposal, 'id')) : drafted.reply;
     });
-    if (created) onDrafted?.();
-    return reply;
   }
 
   function claimDispatch(executionId: string, reading: AccountReading): DispatchPermit | null {
@@ -1553,17 +1561,14 @@ export function createToolLedger(kit: LedgerKit, receipts: {
     listAudit(limit) {
       return all('SELECT * FROM tool_audit_log ORDER BY rowid DESC LIMIT ?', limit).map(auditOf);
     },
-    ruleCandidates() {
-      return all(`SELECT p.* FROM tool_proposals p JOIN works w ON w.id = p.work_id JOIN tool_proposal_order o ON o.proposal_id = p.id
-        WHERE p.state = 'open' AND w.state IN ('review','done') AND NOT EXISTS(SELECT 1 FROM tool_audit_log a WHERE a.proposal_id = p.id)
-          AND EXISTS(SELECT 1 FROM tool_approval_rules r WHERE r.revoked_at IS NULL AND r.toolkit = p.toolkit AND r.tool_slug = p.tool_slug
-            AND r.account_id = p.account_id AND r.tool_version = p.version AND r.schema_sha256 = p.schema_sha256 AND o.seq > r.after_proposal_seq)
-        ORDER BY o.seq`).filter(proposal => {
-        const target = targetOf(proposal);
-        return activeRules(target.toolkit, target.toolSlug).some(rule => ruleCovers(rule, target));
-      }).map(pinOf);
-    },
+    ruleCandidates,
     whatIf,
     approveByRule,
+    awaitingPerson() {
+      const judged = new Set(ruleCandidates().map(pin => pin.proposalId));
+      return all(`SELECT p.id, p.tool_slug FROM tool_proposals p JOIN works w ON w.id = p.work_id
+        WHERE p.state = 'open' AND w.state IN ('review','done') ORDER BY p.rowid`)
+        .filter(row => !judged.has(str(row, 'id'))).map(row => ({ proposalId: str(row, 'id'), toolSlug: str(row, 'tool_slug') }));
+    },
   };
 }

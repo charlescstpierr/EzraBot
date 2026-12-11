@@ -352,6 +352,14 @@ function PodmanCard({ view, onView }: CardProps) {
           <RefreshCw size={14} aria-hidden="true" /> Vérifier Podman
         </button>
       </p>
+      <div className="info-row">
+        <span>Binaire Podman</span>
+        <code>{podman.podmanBin}</code>
+      </div>
+      <p className="ez-gov-hint">
+        Le binaire se règle sur le serveur avec MINO_PODMAN_BIN, jamais depuis
+        cette page.
+      </p>
       {error && (
         <p className="notice" role="alert">
           {error}
@@ -374,9 +382,7 @@ function PodmanCard({ view, onView }: CardProps) {
             : null
         }
         build={(form) => {
-          const optional = (
-            name: "browserImage" | "sandboxImage" | "podmanBin",
-          ) => {
+          const optional = (name: "browserImage" | "sandboxImage") => {
             const value = field(form, name);
             return value ? { [name]: value } : {};
           };
@@ -384,7 +390,6 @@ function PodmanCard({ view, onView }: CardProps) {
             section: "podman",
             ...optional("browserImage"),
             ...optional("sandboxImage"),
-            ...optional("podmanBin"),
           };
         }}
         onView={onView}
@@ -402,13 +407,6 @@ function PodmanCard({ view, onView }: CardProps) {
           maxLength={512}
           placeholder="localhost/ezrabot-sandbox:latest"
           defaultValue={podman.sandboxImage ?? ""}
-        />
-        <Input
-          label="Binaire Podman (facultatif)"
-          name="podmanBin"
-          maxLength={4096}
-          placeholder="/usr/bin/podman"
-          defaultValue={podman.podmanBin ?? ""}
         />
         <p className="ez-gov-hint">
           L’image du navigateur s’applique tout de suite. L’image du bac à sable

@@ -37,7 +37,7 @@ import { McpConfigError, createMcpHub, takeMcpConfig } from './mcp-client.js';
 import { WebSearchConfigError, createWebSearch, takeWebSearchConfig } from './web-search.js';
 import { browserFromEnv } from './browser-sandbox.js';
 import type { BrowserSessionTools } from './browser-session-tools.js';
-import { createPodmanSandbox, podmanAt, sandboxInstanceId } from './sandbox.js';
+import { createPodmanSandbox, hostPodmanBin, podmanAt, sandboxFromEnv, sandboxInstanceId } from './sandbox.js';
 import { builtinReads } from './builtin-reads.js';
 import { createSkillRegistry, skillsForTurn } from './skills.js';
 import { providerOnFirstCall } from './tool-provider.js';
@@ -107,7 +107,10 @@ const channelConfig = (() => {
     throw error;
   }
 })();
-const browser = browserFromEnv(process.env);
+// The one Podman binary the host trusts. The browser, the « Navigateur des Bots » sessions and the mission sandbox all run it.
+const podmanBin = hostPodmanBin(process.env);
+const podman = podmanAt(podmanBin);
+const browser = browserFromEnv(process.env, podman);
 const port = Number(process.env.MINO_PORT ?? 4317);
 if (!Number.isInteger(port) || port < 1024 || port > 65535) fail('MINO_PORT doit être un numéro de port entre 1024 et 65535.');
 if (eventConfig && eventConfig.port === port) fail('Utilisez pour MINO_EVENTS_PORT un port distinct de MINO_PORT.');
@@ -215,16 +218,17 @@ if (recovered) log({ event: 'recovery', interruptedAttempts: recovered });
 
 // Read tools are always accepted: a search or a browser saved from the PC reaches the missions without restarting the engine.
 const agentEngine = createAgentEngine({ command: engineOptions.command, tmpDir: join(dataDir, 'agent-tmp'), clientVersion: VERSION, dynamicTools: true });
-// A sandbox image saved from the PC applies at start, unless the environment sets the Podman settings.
-const savedPodman = process.env.MINO_SANDBOX_IMAGE?.trim() || process.env.MINO_BROWSER_IMAGE?.trim() || process.env.MINO_PODMAN_BIN?.trim() ? undefined : integrationSettings.podman;
-const savedSandbox = savedPodman?.sandboxImage
-  ? createPodmanSandbox({ image: savedPodman.sandboxImage, instanceId: sandboxInstanceId(dataDir), ...(savedPodman.podmanBin ? { podman: podmanAt(savedPodman.podmanBin) } : {}) })
-  : undefined;
-const agentWorker = createAgentWorker({ missions, engine: agentEngine, log, ...(savedSandbox ? { sandbox: savedSandbox } : {}), tools: claim => desk.forMission(claim), onFatal: () => fail('Le registre des missions a échoué. Mino est arrêté; redémarrez-le pour reprendre depuis les données enregistrées.') });
+const [envBrowserImage, envSandboxImage] = [process.env.MINO_BROWSER_IMAGE, process.env.MINO_SANDBOX_IMAGE].map(value => value?.trim());
+// A sandbox image saved from the PC applies at start, unless the environment sets the Podman images.
+const savedSandboxImage = envBrowserImage || envSandboxImage ? undefined : integrationSettings.podman?.sandboxImage;
+const sandbox = savedSandboxImage ? createPodmanSandbox({ image: savedSandboxImage, instanceId: sandboxInstanceId(dataDir), podman }) : sandboxFromEnv(process.env, podman);
+const agentWorker = createAgentWorker({ missions, engine: agentEngine, log, sandbox, tools: claim => desk.forMission(claim), onFatal: () => fail('Le registre des missions a échoué. Mino est arrêté; redémarrez-le pour reprendre depuis les données enregistrées.') });
 const agents = createAgentRoutes({ missions, worker: agentWorker, engine: agentEngine,
   coordination: { bot: botId => store.leadCandidate(botId), origin: messageId => store.missionOrigin(messageId) } });
 const live = createLiveHub({ rev: store.rev });
 store.onChange(() => live.publishRev(store.rev));
+// A setting changed from the tray: the next revision tells an open page to read the desktop settings again.
+desktopBridge.onSettingsChanged(() => store.touch());
 const providerDesk = createProviderDesk({
   dataDir, keyStore, fromEnv: apiProviders, log,
   ...providerSwitch({ routers: [engine, docEngine], admission: store.admission }),
@@ -235,11 +239,10 @@ const providerKey = envProviderKey ?? vaultProviderKey;
 const providerKeySource = envProviderKey ? 'env' as const : vaultProviderKey ? 'vault' as const : null;
 const mcp = mcpServers ? createMcpHub(mcpServers, { clientVersion: VERSION }) : null;
 // The « Navigateur des Bots » sessions use the browser image under their own container label. A takeover waits for the chat bridge's steps on that session.
-const browserImage = process.env.MINO_BROWSER_IMAGE?.trim();
 // Its modules load only on a server that has the image.
-const [sessionModule, sessionToolsModule] = browserImage ? await Promise.all([import('./browser-session.js'), import('./browser-session-tools.js')]) : [];
-const browserSessions = browserImage && sessionModule
-  ? sessionModule.createBrowserSessionRegistry({ driver: sessionModule.podmanSessionDriver({ image: browserImage, instanceId: sandboxInstanceId(dataDir) }), confirmAgentPause: input => sessionTools?.confirmAgentPause(input) ?? Promise.resolve(true) })
+const [sessionModule, sessionToolsModule] = envBrowserImage ? await Promise.all([import('./browser-session.js'), import('./browser-session-tools.js')]) : [];
+const browserSessions = envBrowserImage && sessionModule
+  ? sessionModule.createBrowserSessionRegistry({ driver: sessionModule.podmanSessionDriver({ image: envBrowserImage, instanceId: sandboxInstanceId(dataDir), podman }), confirmAgentPause: input => sessionTools?.confirmAgentPause(input) ?? Promise.resolve(true) })
   : undefined;
 const sessionTools: BrowserSessionTools | undefined = browserSessions && sessionToolsModule ? sessionToolsModule.createBrowserSessionTools({ registry: browserSessions }) : undefined;
 // The Composio SDK loads at the provider's first call: a server without a key never pays for it at start.
@@ -312,11 +315,10 @@ const channels = createChannelRuntime({
   onMessage: createThreadReplyHandler({ store, worker, log, botFor: (kind) => store.channels.settings(kind)?.botId ?? null }),
 });
 const integrationsRuntime = createIntegrationsRuntime({
-  store, actions: desk, channels, dataDir, log,
+  store, actions: desk, channels, dataDir, podman, log,
   phone: { worker, engine, agents, ...(process.env.MINO_BROWSER_CLIENT_DIR ? { browserClientDir: process.env.MINO_BROWSER_CLIENT_DIR } : {}) },
 });
 integrationParts = integrationsRuntime;
-const [envBrowserImage, envSandboxImage, envPodmanBin] = [process.env.MINO_BROWSER_IMAGE, process.env.MINO_SANDBOX_IMAGE, process.env.MINO_PODMAN_BIN].map(value => value?.trim());
 const integrationsDesk = createIntegrationsDesk({
   dataDir, keyStore, log, settings: integrationSettings, runtime: integrationsRuntime,
   reservedPorts: [port, ...(eventConfig ? [eventConfig.port] : [])],
@@ -327,9 +329,10 @@ const integrationsDesk = createIntegrationsDesk({
     honcho,
     webSearch,
     budgets: envBudgetNames(process.env.MINO_BUDGETS),
-    podman: envBrowserImage || envSandboxImage || envPodmanBin
-      ? { ...(envBrowserImage ? { browserImage: envBrowserImage } : {}), ...(envSandboxImage ? { sandboxImage: envSandboxImage } : {}), ...(envPodmanBin ? { podmanBin: envPodmanBin } : {}) }
+    podman: envBrowserImage || envSandboxImage
+      ? { ...(envBrowserImage ? { browserImage: envBrowserImage } : {}), ...(envSandboxImage ? { sandboxImage: envSandboxImage } : {}) }
       : null,
+    podmanBin,
     mobile: deviceUrl && process.env.MINO_DEVICE_CERT && process.env.MINO_DEVICE_KEY
       ? { url: new URL(deviceUrl).origin, certPath: process.env.MINO_DEVICE_CERT, keyPath: process.env.MINO_DEVICE_KEY, bind: process.env.MINO_DEVICE_BIND ?? '127.0.0.1',
         allowedOrigins: (process.env.MINO_DEVICE_WEB_ORIGINS ?? '').split(',').map(s => s.trim()).filter(Boolean) }

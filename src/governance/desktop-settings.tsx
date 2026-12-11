@@ -16,8 +16,11 @@ const CHOICES: readonly [keyof DesktopSettings, string][] = [
   ["startAtLogin", "Démarrer à la connexion"],
 ];
 
-/** The desktop app's window, tray and log settings. Outside the desktop app it renders nothing. */
-export function DesktopSettingsPanel() {
+/**
+ * The desktop app's window, tray and log settings. Outside the desktop app it renders nothing.
+ * `rev` is the view's revision: a change from the tray bumps it, and the panel reads the settings again.
+ */
+export function DesktopSettingsPanel({ rev }: { rev: number }) {
   const [view, setView] = useState<DesktopSettingsView | null>(null),
     [busy, setBusy] = useState(false),
     [error, setError] = useState(""),
@@ -26,7 +29,7 @@ export function DesktopSettingsPanel() {
     const controller = new AbortController();
     fetchDesktopSettings(controller.signal).then(setView, () => {});
     return () => controller.abort();
-  }, []);
+  }, [rev]);
   async function act(work: () => Promise<unknown>, message: string) {
     setBusy(true);
     setError("");
