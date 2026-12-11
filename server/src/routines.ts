@@ -469,8 +469,7 @@ export function createRoutines(kit: Pick<LedgerKit, 'get' | 'all' | 'run' | 'tra
    * The next undecided slots of a routine. Every slot and every local midnight falls on a whole minute, so the
    * preview changes only with the minute of `after`, the revision, the room left and the decided dates.
    */
-  function preview(routineId: string, revision: Revision, after: number, remaining: number): Slot[] {
-    const decided = all('SELECT local_date FROM routine_occurrences WHERE routine_id = ?', routineId).map(r => str(r, 'local_date'));
+  function preview(routineId: string, revision: Revision, after: number, remaining: number, decided: readonly string[]): Slot[] {
     const key = `${revision.n}|${Math.floor(after / MINUTE)}|${remaining}|${decided.join(',')}`;
     const cached = previews.get(routineId);
     if (cached?.key === key) return cached.slots;
@@ -487,6 +486,21 @@ export function createRoutines(kit: Pick<LedgerKit, 'get' | 'all' | 'run' | 'tra
     const rows = all('SELECT * FROM routines ORDER BY created_at, id');
     const listed = new Set(rows.map(row => str(row, 'id')));
     for (const cache of [previews, revisions]) for (const id of cache.keys()) if (!listed.has(id)) cache.delete(id);
+    /**
+     * A date decided before the day before yesterday in UTC can neither match a slot nor count as ahead: offsets stay
+     * within a day of UTC, and a clock set back across midnight moves the local date back by one day at most.
+     */
+    const recent = new Date(Date.parse(at) - 2 * 24 * 60 * MINUTE).toISOString().slice(0, 10);
+    const decided = new Map<string, string[]>();
+    for (const row of all(`SELECT routine_id, local_date FROM routine_occurrences
+      WHERE routine_id IN (SELECT id FROM routines WHERE state <> 'ended') AND local_date >= ? ORDER BY routine_id, local_date`, recent)) {
+      const id = str(row, 'routine_id');
+      const dates = decided.get(id) ?? [];
+      dates.push(str(row, 'local_date'));
+      decided.set(id, dates);
+    }
+    const lasts = new Map(all(`SELECT o.* FROM routines r JOIN routine_occurrences o
+      ON o.rowid = (SELECT rowid FROM routine_occurrences WHERE routine_id = r.id ORDER BY decided_at DESC, rowid DESC LIMIT 1)`).map(row => [str(row, 'routine_id'), row]));
     return rows.map(row => {
       const id = str(row, 'id');
       const revision = currentRevision(row);
@@ -494,9 +508,9 @@ export function createRoutines(kit: Pick<LedgerKit, 'get' | 'all' | 'run' | 'tra
       const heldOn = strOrNull(row, 'held_on');
       const anchor = strOrNull(row, 'anchor');
       const remaining = state === 'ended' ? 0 : Math.min(ROUTINE_LIMITS.previewSlots, revision.cap - int(row, 'admitted'));
-      const slots = remaining > 0 ? preview(id, revision, Date.parse(anchor === null ? at : later(anchor, at)), remaining) : [];
+      const slots = remaining > 0 ? preview(id, revision, Date.parse(anchor === null ? at : later(anchor, at)), remaining, decided.get(id) ?? []) : [];
       const named = (key: string) => (key.length > 10 ? { key, date: key.slice(0, 10) } : { date: key });
-      const last = get('SELECT * FROM routine_occurrences WHERE routine_id = ? ORDER BY decided_at DESC, rowid DESC LIMIT 1', id);
+      const last = lasts.get(id);
       return {
         id, botId: str(row, 'bot_id'), revision: revision.n, text: revision.text, time: revision.time, weekdays: [...revision.weekdays], ...(revision.spec ? { repeat: { ...revision.spec } } : {}),
         zone: revision.zone, endsOn: revision.endsOn, cap: revision.cap, admitted: int(row, 'admitted'), state,

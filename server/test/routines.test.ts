@@ -151,6 +151,22 @@ test('a reader that changes a routine view it was given leaves the next view as 
   }
 });
 
+test('a date decided today in a zone a day behind UTC stays decided when an edit brings its time back ahead', () => {
+  const s = space({ at: '2026-11-17T06:00:00Z' });
+  try {
+    const routineId = create(s.store, { zone: 'Pacific/Pago_Pago', time: '20:00' });
+    activate(s.store, routineId);
+    s.set('2026-11-17T07:01:00Z');
+    assert.equal(s.store.tickRoutines('2026-11-17T00:00:00Z'), 1);
+    assert.equal(routineOf(s.store, routineId).last?.date, '2026-11-16');
+    ok(s.store.dispatch({ type: 'routine.update', requestId: rid(), routineId, expectedRevision: 1, ...SCHEDULE, zone: 'Pacific/Pago_Pago', time: '21:00' }));
+    const [next] = routineOf(s.store, routineId).upcoming;
+    assert.deepEqual(next && next.kind === 'due' && [next.date, next.at], ['2026-11-17', '2026-11-18T08:00:00.000Z']);
+  } finally {
+    s.store.close();
+  }
+});
+
 test('reopening the data after a committed admission finds the same work and never admits that date again', () => {
   const s = space({ at: '2026-11-16T12:00:00Z' });
   const routineId = create(s.store);
