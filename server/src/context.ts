@@ -5,9 +5,10 @@ import type { MissionChatContext } from './mission-context.js';
 import type { AutomaticOrigin } from './admission-protocol.js';
 import { MAX_READ_TOOL_CALLS_PER_TURN } from './tools-protocol.js';
 import { INLINE_VISUAL_LIMITS } from './inline-visuals.js';
+import { VISUAL_ICON_IDS } from './visual-kit.js';
 
 /** Bump whenever the rendered text or the budgets change, so equal hashes always mean equal policies. */
-export const CONTEXT_POLICY_VERSION = 14;
+export const CONTEXT_POLICY_VERSION = 15;
 
 export const OUTPUT_SCHEMA = {
   type: 'object',
@@ -259,10 +260,17 @@ const FIXED_RULES = (toolNames: readonly string[], readNames: readonly string[])
   'Ce qui est marqué « omis » ou « non inclus » t’est inconnu : ne l’invente pas, demande-le si besoin.',
 ];
 
-const VISUAL_FORMAT_RULE = `Visuel intégré : dans \`reply\`, au fil du texte, un bloc \`\`\`mermaid Titre court\`\`\` pour un diagramme, ou \`\`\`visual Titre court\`\`\` pour un schéma riche, un graphique Chart.js (\`Chart\` est déjà chargé), une carte de synthèse ou un petit widget interactif en HTML, CSS et JS autonomes, sans réseau ni CDN. Au plus ${INLINE_VISUAL_LIMITS.maxCharsPerBlock} caractères par bloc et ${INLINE_VISUAL_LIMITS.maxPerMessage} blocs par message. Un visuel intégré ne crée pas de livrable.`;
+const VISUAL_FORMAT_RULE = [
+  `Visuel intégré : dans \`reply\`, au fil du texte, un bloc \`\`\`mermaid Titre court\`\`\` pour un diagramme, ou \`\`\`visual Titre court\`\`\` en HTML, CSS et JS autonomes, sans réseau ni CDN. Au plus ${INLINE_VISUAL_LIMITS.maxCharsPerBlock} caractères par bloc et ${INLINE_VISUAL_LIMITS.maxPerMessage} blocs par message. Un visuel intégré ne crée pas de livrable.`,
+  'Choix du format : `visual` avec le kit pour une architecture en couches, une comparaison, une carte de synthèse ou un petit outil interactif (curseur, calcul « et si ») ; `visual` avec Chart.js pour des chiffres (`Chart` est déjà chargé, couleurs du thème par défaut) ; `mermaid` pour un organigramme ou une séquence rapide ; texte simple quand un visuel n’aide pas.',
+  'Kit de `visual`, déjà chargé : classes ez-stack, ez-row, ez-grid (colonnes adaptées à la largeur), ez-layer, ez-layer--accent, ez-card, ez-card--accent, ez-node, ez-arrow avec ez-arrow--both, --down, --up ou --right (la classe dessine la flèche, le texte est son étiquette), ez-title, ez-muted, ez-stat, ez-chip, ez-callout, ez-table, ez-kv, ez-control ; input range, button et output déjà stylés.'
+    + ` Icônes : <svg class="ez-i"><use href="#i-ID"/></svg>, ID parmi ${VISUAL_ICON_IDS.join(', ')}.`
+    + ' Couleurs : var(--ez-ink), var(--ez-ink-soft), var(--ez-surface), var(--ez-surface-hover), var(--ez-border), var(--ez-accent), var(--ez-accent-surface) ; aucune couleur fixe, aucune largeur fixe en px.',
+  'Exemple de couches : <div class="ez-stack"><div class="ez-layer"><div class="ez-title"><svg class="ez-i"><use href="#i-app"/></svg> Applications</div></div><div class="ez-arrow ez-arrow--both">appels système</div><div class="ez-layer ez-layer--accent"><div class="ez-title"><svg class="ez-i"><use href="#i-cpu"/></svg> Noyau</div><div class="ez-grid"><div class="ez-card">Processus</div><div class="ez-card">Mémoire</div><div class="ez-card">Pilotes</div></div></div><div class="ez-arrow ez-arrow--both">interruptions</div><div class="ez-layer"><div class="ez-title"><svg class="ez-i"><use href="#i-gpu"/></svg> Matériel</div></div></div>',
+];
 const VISUAL_RULES = {
-  auto: [VISUAL_FORMAT_RULE, 'Ajoute spontanément un visuel intégré quand un schéma, un graphique ou une synthèse visuelle rend la réponse plus claire.'],
-  on_request: [VISUAL_FORMAT_RULE, 'Ajoute un visuel intégré seulement si la personne en demande un.'],
+  auto: [...VISUAL_FORMAT_RULE, 'Ajoute spontanément un visuel intégré quand un schéma, un graphique ou une synthèse visuelle rend la réponse plus claire.'],
+  on_request: [...VISUAL_FORMAT_RULE, 'Ajoute un visuel intégré seulement si la personne en demande un.'],
   channel: ['Cette demande arrive par Telegram ou Slack, qui n’affichent pas les visuels : réponds en texte simple, sans bloc `visual` ni `mermaid`.'],
   none: [],
 } as const;
