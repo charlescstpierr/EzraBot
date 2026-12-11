@@ -374,14 +374,16 @@ export function createIntegrationsDesk(options: IntegrationsDeskOptions): Integr
 
   /**
    * Builds the rollback list before mutating vault slots. When a section is recorded as keyed on disk
-   * but was not restored into `active`, re-read each slot first. A `null` read on a keyed slot can mean
-   * a decryption failure in `secret-vault.ts` (even with `persistent: true`), so rollback marks it `keep`
-   * instead of deleting it.
+   * but was not restored into `active`, re-read each slot first. On save/rotation (`allowUnreadable: false`),
+   * a `null` read on a keyed slot refuses with 503 before touching any slot so an unreadable token is never
+   * overwritten without a rollback value. On explicit removal (`allowUnreadable: true`), unreadable slots are
+   * marked `keep` and deleted only after `integrations.json` commits cleanly.
    */
   async function vaultUndo(
     slots: readonly VaultSlot[],
     known: Partial<Record<VaultSlot, string>>,
     mayExistInVault: boolean,
+    allowUnreadable = false,
   ): Promise<Undo> {
     const entries: Array<readonly [VaultSlot, UndoValue]> = [];
     for (const slot of slots) {
@@ -401,8 +403,8 @@ export function createIntegrationsDesk(options: IntegrationsDeskOptions): Integr
         throw new IntegrationRefused(503, 'Le trousseau du système n’a pas pu relire les secrets existants. Rien n’a été modifié. Réessayez.');
       }
       if (stored !== null) entries.push([slot, { kind: 'restore', value: stored }]);
-      else if (!keyStore.persistent) {
-        throw new IntegrationRefused(503, 'Le trousseau du système n’est pas disponible pour vérifier les secrets existants. Rien n’a été modifié. Réessayez.');
+      else if (!allowUnreadable) {
+        throw new IntegrationRefused(503, 'Un secret existant n’a pas pu être relu dans le trousseau. Retirez d’abord cette intégration avant d’enregistrer de nouveaux secrets.');
       } else entries.push([slot, { kind: 'keep' }]);
     }
     return entries;
@@ -410,16 +412,14 @@ export function createIntegrationsDesk(options: IntegrationsDeskOptions): Integr
 
   /**
    * Keeps every secret in the keyring, or in session memory when it has none. The source is `vault` only when all went there.
-   * Restorable slots are written before unreadable (`keep`) ones, so a failure on the unreadable slot leaves it untouched
-   * while rolling back the restorable slot to its exact previous secret.
+   * A failed write puts back only the slots already written, so the keyring never keeps half of a change.
    */
   async function keep(entries: ReadonlyArray<readonly [VaultSlot, string]>, undo: Undo): Promise<'vault' | 'session'> {
     const undoBySlot = new Map(undo);
-    const ordered = [...entries].sort(([a], [b]) => Number(undoBySlot.get(a)?.kind === 'keep') - Number(undoBySlot.get(b)?.kind === 'keep'));
     const written: Array<readonly [VaultSlot, UndoValue]> = [];
     try {
       const sources = [];
-      for (const [slot, value] of ordered) {
+      for (const [slot, value] of entries) {
         sources.push(await keyStore.save(value, slot));
         written.push([slot, undoBySlot.get(slot) ?? { kind: 'remove' }]);
       }
@@ -434,12 +434,17 @@ export function createIntegrationsDesk(options: IntegrationsDeskOptions): Integr
     for (const slot of slots) await keyStore.remove(slot);
   }
 
-  /** Takes a keyed section off: restorable slots first, unreadable (`keep`) slots last, then the file. */
+  /**
+   * Takes a keyed section off: removes restorable slots first, commits `integrations.json`, and only then
+   * cleans up any unreadable (`keep`) slots. Any failure before commit restores every removed slot and never
+   * touches an unreadable slot.
+   */
   async function removeKeyed(section: Section, undo: Undo): Promise<void> {
-    const ordered = [...undo].sort(([, a], [, b]) => Number(a.kind === 'keep') - Number(b.kind === 'keep'));
+    const restorable = undo.filter(([, entry]) => entry.kind !== 'keep');
+    const unreadable = undo.filter(([, entry]) => entry.kind === 'keep').map(([slot]) => slot);
     const removed: Array<readonly [VaultSlot, UndoValue]> = [];
     try {
-      for (const entry of ordered) {
+      for (const entry of restorable) {
         await keyStore.remove(entry[0]);
         removed.push(entry);
       }
@@ -452,6 +457,9 @@ export function createIntegrationsDesk(options: IntegrationsDeskOptions): Integr
     } catch (error) {
       await putBack(removed);
       throw error;
+    }
+    for (const slot of unreadable) {
+      await keyStore.remove(slot).catch(() => log({ event: 'integrations', action: 'forget', section, slot, ok: false }));
     }
   }
 
@@ -640,7 +648,7 @@ export function createIntegrationsDesk(options: IntegrationsDeskOptions): Integr
     const undo = await vaultUndo(
       changed.map(([slot]) => slot),
       previousKey && previous?.kept?.source === 'vault' ? { [previousKey.provider]: previousKey.apiKey } : {},
-      Boolean(savedSearch && savedSearch.provider !== 'searxng' && savedSearch.keyed),
+      Boolean(savedSearch && savedSearch.provider !== 'searxng' && savedSearch.provider === input.provider && savedSearch.keyed),
     );
     const source = changed.length ? await keep(changed, undo) : config.provider === 'searxng' ? null : previous?.kept?.source ?? 'session';
     // The key of the other provider leaves the keyring once the new search runs.
@@ -747,7 +755,7 @@ export function createIntegrationsDesk(options: IntegrationsDeskOptions): Integr
       case 'telegram': {
         refuseEnv('telegram', fromEnv.telegram);
         const previous = active.telegram;
-        const undo = await vaultUndo(['telegram'], previous?.source === 'vault' ? { telegram: previous.token } : {}, Boolean(settings.telegram?.keyed));
+        const undo = await vaultUndo(['telegram'], previous?.source === 'vault' ? { telegram: previous.token } : {}, Boolean(settings.telegram?.keyed), true);
         await removeKeyed('telegram', undo);
         await runtime.channels.removeCredentials('telegram');
         active.telegram = null;
@@ -761,6 +769,7 @@ export function createIntegrationsDesk(options: IntegrationsDeskOptions): Integr
           ['slack-app', 'slack-bot'],
           vaulted ? { 'slack-app': previous.appToken, 'slack-bot': previous.botToken } : {},
           Boolean(settings.slack?.keyed),
+          true,
         );
         await removeKeyed('slack', undo);
         await runtime.channels.removeCredentials('slack');
@@ -770,7 +779,7 @@ export function createIntegrationsDesk(options: IntegrationsDeskOptions): Integr
       case 'honcho': {
         refuseEnv('honcho', fromEnv.honcho !== null);
         const previous = active.honcho;
-        const undo = await vaultUndo(['honcho'], previous?.source === 'vault' ? { honcho: previous.config.apiKey } : {}, Boolean(settings.honcho?.keyed));
+        const undo = await vaultUndo(['honcho'], previous?.source === 'vault' ? { honcho: previous.config.apiKey } : {}, Boolean(settings.honcho?.keyed), true);
         await removeKeyed('honcho', undo);
         await runtime.honcho(null);
         active.honcho = null;
@@ -784,7 +793,7 @@ export function createIntegrationsDesk(options: IntegrationsDeskOptions): Integr
         const savedSlot = savedSearch && savedSearch.provider !== 'searxng' && savedSearch.keyed ? savedSearch.provider : null;
         const slot = keyed?.provider ?? savedSlot;
         const undo = slot
-          ? await vaultUndo([slot], keyed && previous?.kept?.source === 'vault' ? { [keyed.provider]: keyed.apiKey } : {}, Boolean(savedSlot === slot))
+          ? await vaultUndo([slot], keyed && previous?.kept?.source === 'vault' ? { [keyed.provider]: keyed.apiKey } : {}, Boolean(savedSlot === slot), true)
           : [];
         await removeKeyed('webSearch', undo);
         runtime.webSearch(null);
