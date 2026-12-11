@@ -56,7 +56,12 @@ function formatter(zone: string): Intl.DateTimeFormat {
 
 type Wall = { year: number; month: number; day: number; hour: number; minute: number; second: number };
 
+/** The formatter's text, read without building its parts. */
+const WALL_TEXT = /^(\d{2})\/(\d{2})\/(\d+), (\d{2}):(\d{2}):(\d{2})$/;
+
 function wall(at: number, zone: Zone): Wall {
+  const read = WALL_TEXT.exec(formatter(zone).format(at));
+  if (read) return { year: Number(read[3]), month: Number(read[1]), day: Number(read[2]), hour: Number(read[4]), minute: Number(read[5]), second: Number(read[6]) };
   const parts: Record<string, number> = {};
   for (const part of formatter(zone).formatToParts(at)) if (part.type !== 'literal') parts[part.type] = Number(part.value);
   return { year: parts.year ?? NaN, month: parts.month ?? NaN, day: parts.day ?? NaN, hour: parts.hour ?? NaN, minute: parts.minute ?? NaN, second: parts.second ?? NaN };
@@ -65,15 +70,23 @@ function wall(at: number, zone: Zone): Wall {
 const pad = (value: number, size = 2) => String(value).padStart(size, '0');
 const dateOf = (year: number, month: number, day: number) => `${pad(year, 4)}-${pad(month)}-${pad(day)}` as LocalDate;
 
+const supportedZones = new Set(Intl.supportedValuesOf('timeZone'));
+/** Only canonical names are kept, so the cache never grows past the zones the formatter knows. */
+const canonicalZones = new Map<string, Zone>();
+
 /** A named zone the formatter knows, or UTC. Fixed offsets, `Etc/GMT±N` included, are refused: they ignore civil time. */
 export function parseZone(raw: string): Zone | null {
+  const known = canonicalZones.get(raw);
+  if (known) return known;
   let resolved: string;
   try {
     resolved = new Intl.DateTimeFormat('en-US', { timeZone: raw }).resolvedOptions().timeZone;
   } catch {
     return null;
   }
-  return resolved === 'UTC' || Intl.supportedValuesOf('timeZone').includes(resolved) ? resolved as Zone : null;
+  if (resolved !== 'UTC' && !supportedZones.has(resolved)) return null;
+  if (resolved === raw) canonicalZones.set(raw, resolved as Zone);
+  return resolved as Zone;
 }
 
 export function parseLocalDate(raw: string): LocalDate | null {
@@ -105,23 +118,39 @@ export function localDateAt(at: number, zone: Zone): LocalDate {
   return dateOf(year, month, day);
 }
 
+const offsetOf = (at: number, seen: Wall) =>
+  Math.round((Date.UTC(seen.year, seen.month - 1, seen.day, seen.hour, seen.minute, seen.second) - (at - (at % 1000))) / 60_000);
+
 /** Minutes east of UTC at this instant. */
 export function offsetAt(at: number, zone: Zone): number {
-  const seen = wall(at, zone);
-  return Math.round((Date.UTC(seen.year, seen.month - 1, seen.day, seen.hour, seen.minute, seen.second) - (at - (at % 1000))) / 60_000);
+  return offsetOf(at, wall(at, zone));
 }
 
 const wallInstant = (date: LocalDate, time: ClockTime) => civil(date) + Number(time.slice(0, 2)) * HOUR + Number(time.slice(3, 5)) * 60_000;
+/** The offset of an instant `instantsOf` found: its wall clock is known to read `date` at `time`. */
+const foundOffset = (date: LocalDate, time: ClockTime, at: number) => (wallInstant(date, time) - at) / 60_000;
+
+const instants = new Map<string, readonly number[]>();
+const INSTANTS_LIMIT = 20_000;
 
 /**
  * Every instant whose wall clock in `zone` reads `date` at `time`, earliest first: none in a gap, two in a fold.
- * Offsets stay within ±15 hours and no offset lasts under an hour, so hourly samples over ±15 hours meet every
- * offset an answer can have.
+ * Offsets stay within ±15 hours and a zone changes its offset at most once in 30 hours, so the offsets at both ends
+ * of ±15 hours are every offset an answer can have.
  */
-export function instantsOf(date: LocalDate, time: ClockTime, zone: Zone): number[] {
+export function instantsOf(date: LocalDate, time: ClockTime, zone: Zone): readonly number[] {
+  const key = `${zone} ${date} ${time}`;
+  const known = instants.get(key);
+  if (known) return known;
+  if (instants.size >= INSTANTS_LIMIT) instants.clear();
+  const found = Object.freeze(findInstants(date, time, zone));
+  instants.set(key, found);
+  return found;
+}
+
+function findInstants(date: LocalDate, time: ClockTime, zone: Zone): number[] {
   const guess = wallInstant(date, time);
-  const offsets = new Set<number>();
-  for (let hour = -15; hour <= 15; hour++) offsets.add(offsetAt(guess + hour * HOUR, zone));
+  const offsets = new Set([offsetAt(guess - 15 * HOUR, zone), offsetAt(guess + 15 * HOUR, zone)]);
   const reads = (at: number) => {
     const seen = wall(at, zone);
     return dateOf(seen.year, seen.month, seen.day) === date && pad(seen.hour) + ':' + pad(seen.minute) === time && seen.second === 0;
@@ -132,17 +161,13 @@ export function instantsOf(date: LocalDate, time: ClockTime, zone: Zone): number
 export function slotOn(date: LocalDate, schedule: Pick<Schedule, 'zone' | 'time'>): Slot {
   const [first, ...later] = instantsOf(date, schedule.time, schedule.zone);
   if (first === undefined) return { kind: 'missing', date };
-  return { kind: 'due', date, at: first, offsetMinutes: offsetAt(first, schedule.zone), repeated: later.length > 0 };
+  return { kind: 'due', date, at: first, offsetMinutes: foundOffset(date, schedule.time, first), repeated: later.length > 0 };
 }
 
 const missingAt = (date: LocalDate, time: ClockTime, zone: Zone) => wallInstant(date, time) - offsetAt(wallInstant(date, time) - 15 * HOUR, zone) * 60_000;
 
-function slotKey(at: number, zone: Zone): string {
-  const seen = wall(at, zone);
-  const offset = offsetAt(at, zone);
-  const sign = offset < 0 ? '-' : '+';
-  return `${dateOf(seen.year, seen.month, seen.day)}T${pad(seen.hour)}:${pad(seen.minute)}${sign}${pad(Math.floor(Math.abs(offset) / 60))}:${pad(Math.abs(offset) % 60)}`;
-}
+const slotKey = (date: LocalDate, time: string, offset: number) =>
+  `${date}T${time}${offset < 0 ? '-' : '+'}${pad(Math.floor(Math.abs(offset) / 60))}:${pad(Math.abs(offset) % 60)}` as LocalDate;
 
 function* intervalSlotsAfter(schedule: Schedule, repeat: Extract<Repeat, { kind: 'interval' }>, after: number): Generator<Slot> {
   const step = repeat.everyMinutes * 60_000;
@@ -150,10 +175,12 @@ function* intervalSlotsAfter(schedule: Schedule, repeat: Extract<Repeat, { kind:
   const origin = instantsOf(day, schedule.time, schedule.zone)[0] ?? missingAt(day, schedule.time, schedule.zone);
   for (let k = after < origin ? 0 : Math.floor((after - origin) / step) + 1; ; k++) {
     const at = origin + k * step;
-    const date = localDateAt(at, schedule.zone);
+    const seen = wall(at, schedule.zone);
+    const date = dateOf(seen.year, seen.month, seen.day);
     if (date > schedule.endsOn) return;
     if (at > after && schedule.weekdays.includes(weekdayOf(date))) {
-      yield { kind: 'due', date: slotKey(at, schedule.zone) as LocalDate, at, offsetMinutes: offsetAt(at, schedule.zone), repeated: false };
+      const offset = offsetOf(at, seen);
+      yield { kind: 'due', date: slotKey(date, `${pad(seen.hour)}:${pad(seen.minute)}`, offset), at, offsetMinutes: offset, repeated: false };
     }
   }
 }
@@ -168,7 +195,8 @@ function* cronSlotsAfter(schedule: Schedule, cron: Cron, after: number): Generat
         if (first === undefined) {
           if (missingAt(date, time, schedule.zone) > after) yield { kind: 'missing', date: `${date}T${time}` as LocalDate };
         } else if (first > after) {
-          yield { kind: 'due', date: slotKey(first, schedule.zone) as LocalDate, at: first, offsetMinutes: offsetAt(first, schedule.zone), repeated: later.length > 0 };
+          const offset = foundOffset(date, time, first);
+          yield { kind: 'due', date: slotKey(date, time, offset), at: first, offsetMinutes: offset, repeated: later.length > 0 };
         }
       }
     }
