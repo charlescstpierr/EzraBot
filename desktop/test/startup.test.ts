@@ -14,11 +14,11 @@ const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
 type DesktopEvent = { event: string; [key: string]: unknown };
 
 /** The real desktop application, without a display: Ozone headless, synthetic HOME and PATH. Killed with its server if a test fails. */
-async function launchApp(t: { after(fn: () => void): void }, root: string, port: number) {
+async function launchApp(t: { after(fn: () => void): void }, root: string, port: number, platform = 'headless') {
   const home = join(root, 'home');
   mkdirSync(home, { recursive: true });
   const cdp = await freePort();
-  const child = spawn(runtime, [app, '--no-sandbox', '--ozone-platform=headless', `--remote-debugging-port=${cdp}`], {
+  const child = spawn(runtime, [app, '--no-sandbox', `--ozone-platform=${platform}`, `--remote-debugging-port=${cdp}`], {
     env: { HOME: home, PATH: '/usr/bin:/bin', LANG: 'C.UTF-8', EZRABOT_DESKTOP_DATA_DIR: root, EZRABOT_DESKTOP_PORT: String(port) },
     stdio: ['ignore', 'pipe', 'ignore'],
   });
@@ -120,4 +120,13 @@ test('quitting while the server is still starting leaves no process behind', asy
   assert.equal(census(serverDir).length, 1, 'the server was started');
   assert.equal(desktop.events.some(entry => entry.event === 'backend-ready'), false, 'the server is not ready yet');
   await quit(desktop, serverDir);
+});
+
+test('Electron that cannot open its display after the server started leaves no server behind', async t => {
+  const root = tempDir(t);
+  const desktop = await launchApp(t, root, await freePort(), 'x11');
+  assert.notEqual(await desktop.exited, 0, 'no display: Electron stops');
+  const deadline = Date.now() + 20_000;
+  while (census(join(root, 'server')).length > 0 && Date.now() < deadline) await sleep(100);
+  assert.deepEqual(census(join(root, 'server')), []);
 });
