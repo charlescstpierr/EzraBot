@@ -133,10 +133,11 @@ const pendingViews = new WeakMap<Store, Promise<ReturnType<Store['view']>>>();
  * The store view, built once for every caller of the PC or the phone server that asks before the build starts. Each
  * caller asked before the build, so none gets state older than its request.
  */
-export function storeViewSoon(store: Store): Promise<ReturnType<Store['view']>> {
+export function storeViewSoon(store: Store, schedule: 'immediate' | 'microtask' = 'immediate'): Promise<ReturnType<Store['view']>> {
   let next = pendingViews.get(store);
   if (!next) {
-    next = new Promise((resolve, reject) => setImmediate(() => {
+    const enqueue = schedule === 'microtask' ? queueMicrotask : setImmediate;
+    next = new Promise((resolve, reject) => enqueue(() => {
       pendingViews.delete(store);
       try {
         resolve(store.view());
@@ -225,8 +226,8 @@ export function createHttpServer(options: HttpOptions): Server {
   const readStatic = createFileCache();
   let nextView: Promise<Buffer> | null = null;
   /** The PC view as UTF-8 JSON, encoded once per store view. Paired devices get their own projection, which has no tools field. */
-  function viewJson(): Promise<Buffer> {
-    nextView ??= storeViewSoon(store).then(base => {
+  function viewJson(schedule: 'immediate' | 'microtask' = 'immediate'): Promise<Buffer> {
+    nextView ??= storeViewSoon(store, schedule).then(base => {
       nextView = null;
       const view: PcView = { ...base, engine: engine.status(), tools: options.actions?.view() ?? store.tools.view({ state: 'missing_key' }), memory: store.memory.view() };
       return Buffer.from(JSON.stringify(view));
@@ -240,7 +241,7 @@ export function createHttpServer(options: HttpOptions): Server {
   /** Sends `{ ...outcome, view }` without serializing the view again for each caller. */
   async function sendWithView<T extends { ok: boolean }>(res: ServerResponse, status: number, outcome: T): Promise<void> {
     const head = JSON.stringify(outcome).slice(0, -1);
-    const view = await viewJson();
+    const view = await viewJson('microtask');
     send(res, status, 'application/json; charset=utf-8', Buffer.concat([Buffer.from(`${head},"view":`), view, CLOSE]));
   }
 
