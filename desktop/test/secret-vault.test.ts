@@ -85,7 +85,7 @@ test('the real desktop backend loads a vaulted key over private IPC without writ
   vault.save(KEY);
 
   const port = await freePort();
-  const backend = await launch(serverDir, port, { vault });
+  const backend = await launch(serverDir, port, { vault: Promise.resolve(vault) });
   t.after(() => backend.stop());
   const view = JSON.parse((await http(port, '/api/view')).body) as { tools: { status: { state: string; source?: string } } };
   assert.deepEqual(view.tools.status, { state: 'ready', source: 'vault' });
@@ -112,7 +112,7 @@ test('removing a key while the OS keyring is unavailable deletes the stale encry
   // Boot with keyring locked/unavailable, then remove the key through the HTTP route.
   unlocked = false;
   const port1 = await freePort();
-  const first = await launch(serverDir, port1, { vault });
+  const first = await launch(serverDir, port1, { vault: Promise.resolve(vault) });
   try {
     const page = await http(port1, '/');
     const csrf = /name="mino-csrf" content="([0-9a-f]{64})"/.exec(page.body)?.[1];
@@ -131,7 +131,7 @@ test('removing a key while the OS keyring is unavailable deletes the stale encry
   // Unlock keyring and restart: the removed key must NOT reappear.
   unlocked = true;
   const port2 = await freePort();
-  const second = await launch(serverDir, port2, { vault });
+  const second = await launch(serverDir, port2, { vault: Promise.resolve(vault) });
   t.after(() => second.stop());
   const view = JSON.parse((await http(port2, '/api/view')).body) as { tools: { status: { state: string } } };
   assert.equal(view.tools.status.state, 'missing_key');
@@ -148,7 +148,7 @@ test('a vault read error during IPC vault:load never crashes the desktop backend
     remove() {},
   };
   const port = await freePort();
-  const backend = await launch(serverDir, port, { vault: throwingVault });
+  const backend = await launch(serverDir, port, { vault: Promise.resolve(throwingVault) });
   t.after(() => backend.stop());
   const view = JSON.parse((await http(port, '/api/view')).body) as { tools: { status: { state: string; configurable?: boolean } } };
   assert.equal(view.tools.status.state, 'missing_key');
@@ -233,7 +233,7 @@ const ask = message => new Promise(done => {
   setInterval(() => {}, 1000);
 })();
 `);
-  const backend = await launch(serverDir, await freePort(), { vault, serverEntry: entry });
+  const backend = await launch(serverDir, await freePort(), { vault: Promise.resolve(vault), serverEntry: entry });
   t.after(() => backend.stop());
   assert.deepEqual(JSON.parse(readFileSync(out, 'utf8')), [
     { type: 'vault:loaded', persistent: true, key: KEY },
@@ -264,7 +264,7 @@ test('the real server restores a vaulted AI provider, saves and removes others o
   vault.save(OPENAI, 'openai');
 
   const port = await freePort();
-  const backend = await launch(serverDir, port, { vault });
+  const backend = await launch(serverDir, port, { vault: Promise.resolve(vault) });
   t.after(() => backend.stop());
   const page = await http(port, '/');
   const csrf = /name="mino-csrf" content="([0-9a-f]{64})"/.exec(page.body)?.[1];

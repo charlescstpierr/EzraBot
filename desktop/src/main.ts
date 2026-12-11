@@ -24,10 +24,6 @@ function fatal(message: string): never {
   process.exit(1);
 }
 
-function show(window: BrowserWindow | null, url: string): Promise<void> {
-  return window ? window.loadURL(url).catch(() => undefined) : Promise.resolve();
-}
-
 const env = process.env;
 const home = homedir();
 let layout: DataLayout;
@@ -52,6 +48,8 @@ if (!app.requestSingleInstanceLock()) {
 
 function run(): void {
   let window: BrowserWindow | null = null;
+  /** The page the window shows, kept while the window does not exist yet: a startup error waits for it. */
+  let page = startingPage();
   let backend: Backend | null = null;
   let starting: Promise<void> | null = null;
   let closeConfirmed = false;
@@ -67,9 +65,13 @@ function run(): void {
     window.focus();
   });
 
+  function show(url: string): Promise<void> {
+    page = url;
+    return window ? window.loadURL(url).catch(() => undefined) : Promise.resolve();
+  }
+
   async function start(): Promise<void> {
-    if (!window) return;
-    void show(window, startingPage());
+    void show(startingPage());
     try {
       backend = await startBackend({
         runtime: process.execPath,
@@ -78,12 +80,13 @@ function run(): void {
         env: serverEnvironment(env, { dataDir: layout.server, port, engines, searchPath: searchDirs(env, home) }),
         port,
         dataDir: layout.server,
-        vault: createSecretVault(layout.root, safeStorage),
+        // safeStorage reads the OS keyring only once Electron is ready.
+        vault: app.whenReady().then(() => createSecretVault(layout.root, safeStorage)),
       });
     } catch (error) {
       const failure = error instanceof BackendError ? error : new BackendError('crashed', 'Le serveur d’EzraBot n’a pas pu démarrer.', String(error));
       log({ event: 'backend-failed', code: failure.code });
-      if (!quitting) void show(window, errorPage(failure.message, failure.detail));
+      if (!quitting) void show(errorPage(failure.message, failure.detail));
       return;
     }
     const current = backend;
@@ -92,9 +95,9 @@ function run(): void {
       if (backend !== current) return;
       backend = null;
       log({ event: 'backend-exited', code });
-      if (!quitting) void show(window, errorPage('Le serveur d’EzraBot s’est arrêté de façon inattendue.', `code ${code ?? 'signal'}`));
+      if (!quitting) void show(errorPage('Le serveur d’EzraBot s’est arrêté de façon inattendue.', `code ${code ?? 'signal'}`));
     });
-    await show(window, current.url);
+    await show(current.url);
     if (!enginesChecked) {
       enginesChecked = true;
       void warnMissingEngines(current);
@@ -103,6 +106,7 @@ function run(): void {
 
   /** Warns once per launch when no engine can answer: no Codex, no Claude, and the server restored no AI provider. */
   async function warnMissingEngines(current: Backend): Promise<void> {
+    await opened;
     if (!shouldWarnMissingEngines(engines, await current.diagnostics())) {
       log({ event: 'engines', codex: engines.codex !== null, claude: engines.claude !== null });
       return;
@@ -188,7 +192,7 @@ function run(): void {
     void stopAndExit();
   });
 
-  void app.whenReady().then(() => {
+  const opened = app.whenReady().then(() => {
     // Chromium installs its own SIGTERM and SIGINT handlers during start-up. They quit through the
     // window close, which asks the question while work runs. Listening only now puts Node's handler last.
     process.on('SIGTERM', onSignal);
@@ -207,7 +211,7 @@ function run(): void {
       void confirmClose(window);
     });
     window.on('closed', () => { window = null; });
-
-    restart();
+    void show(page);
   });
+  restart();
 }

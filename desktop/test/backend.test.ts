@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:net';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -8,7 +8,7 @@ import { randomBytes } from 'node:crypto';
 import { createInterface } from 'node:readline';
 import { BackendError, census, MARKER } from '../src/backend';
 import { serverEnvironment, shouldWarnMissingEngines } from '../src/env';
-import { createSecretVault, vaultPath } from '../src/secret-vault';
+import { createSecretVault, vaultPath, type SecretVault } from '../src/secret-vault';
 import { fakeSafeStorage, freePort, http, launch, tempDir } from './support';
 
 /** Kills whatever a failed test left with the marker of `dir`. */
@@ -232,7 +232,7 @@ const ask = message => new Promise(done => {
   setInterval(() => {}, 1000);
 })();
 `);
-  const backend = await launch(serverDir, await freePort(), { vault, serverEntry: entry });
+  const backend = await launch(serverDir, await freePort(), { vault: Promise.resolve(vault), serverEntry: entry });
   t.after(() => backend.stop());
   assert.deepEqual(JSON.parse(readFileSync(out, 'utf8')), [
     { type: 'vault:ack', ok: true, source: 'vault' },
@@ -253,18 +253,61 @@ test('a key file the keyring cannot open restores no provider, so the missing-en
   writeFileSync(vaultPath(root, 'openai'), randomBytes(64), { mode: 0o600 });
   writeFileSync(join(serverDir, 'providers.json'), '{ "local": "pas un réglage" }', { mode: 0o600 });
   const port = await freePort();
-  const broken = await launch(serverDir, port, { vault: createSecretVault(root, fakeSafeStorage()) });
+  const broken = await launch(serverDir, port, { vault: Promise.resolve(createSecretVault(root, fakeSafeStorage())) });
   assert.equal(shouldWarnMissingEngines(none, await broken.diagnostics()), true, 'an unreadable key and invalid settings count as nothing');
   await broken.stop();
 
   const locked = createSecretVault(root, fakeSafeStorage({ available: false }));
-  const stillLocked = await launch(serverDir, port, { vault: locked });
+  const stillLocked = await launch(serverDir, port, { vault: Promise.resolve(locked) });
   assert.equal(shouldWarnMissingEngines(none, await stillLocked.diagnostics()), true, 'a locked keyring restores nothing');
   await stillLocked.stop();
 
   const vault = createSecretVault(root, fakeSafeStorage());
   vault.save('sk-test-openai-restored-0123456789', 'openai');
-  const restored = await launch(serverDir, port, { vault });
+  const restored = await launch(serverDir, port, { vault: Promise.resolve(vault) });
   t.after(() => restored.stop());
   assert.equal(shouldWarnMissingEngines(none, await restored.diagnostics()), false, 'a restored provider answers without Codex or Claude');
+});
+
+test('vault requests sent before the keyring is ready wait for it, keep their order, and then succeed', async t => {
+  const root = tempDir(t);
+  const serverDir = join(root, 'server');
+  mkdirSync(serverDir, { recursive: true, mode: 0o700 });
+  const KEY = 'sk-test-early-vault-0123456789';
+  const asked = join(serverDir, 'asked');
+  const out = join(serverDir, 'early-replies.json');
+  const entry = join(serverDir, 'early-probe.cjs');
+  writeFileSync(entry, `
+const { writeFileSync } = require('node:fs');
+const replies = {};
+process.on('message', reply => {
+  replies[reply.id] = reply;
+  if (Object.keys(replies).length < 2) return;
+  writeFileSync(${JSON.stringify(out)}, JSON.stringify([replies.save, replies.load].map(({ id, ...rest }) => rest)));
+  process.stdout.write(JSON.stringify({ event: 'ready', url: 'http://127.0.0.1:' + process.env.MINO_PORT }) + '\\n');
+});
+process.send({ type: 'vault:save', id: 'save', slot: 'openai', key: ${JSON.stringify(KEY)} });
+process.send({ type: 'vault:load', id: 'load', slot: 'openai' });
+writeFileSync(${JSON.stringify(asked)}, '');
+process.on('SIGTERM', () => process.exit(0));
+setInterval(() => {}, 1000);
+`);
+  let calls = 0;
+  const storage = fakeSafeStorage();
+  const counted = { ...storage, isEncryptionAvailable: () => { calls++; return storage.isEncryptionAvailable(); } };
+  let ready!: () => void;
+  const vault = new Promise<SecretVault>(done => { ready = () => done(createSecretVault(root, counted)); });
+  const starting = launch(serverDir, await freePort(), { vault, serverEntry: entry });
+
+  await until(() => existsSync(asked), 10_000);
+  await new Promise(r => setTimeout(r, 200));
+  assert.equal(calls, 0, 'the keyring is not touched before it is ready');
+  assert.equal(existsSync(out), false, 'no reply before the keyring is ready');
+  ready();
+  const backend = await starting;
+  t.after(() => backend.stop());
+  assert.deepEqual(JSON.parse(readFileSync(out, 'utf8')), [
+    { type: 'vault:ack', ok: true, source: 'vault' },
+    { type: 'vault:loaded', persistent: true, key: KEY },
+  ]);
 });
