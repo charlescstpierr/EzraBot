@@ -231,20 +231,21 @@ async function openBrowser() {
               if (count === 0) {
                 interactiveFailed = true;
               } else {
-                const snapshotTexts = () => frame.evaluate(() => [...document.body.querySelectorAll('*')]
-                  .filter(el => {
-                    if (el.tagName === 'INPUT' || el.closest('[hidden], .ez-sprite, script, style')) return false;
+                const captureStep = (slot) => frame.evaluate((step) => {
+                  const store = (document.__ezCalcSnapshots ??= new Map());
+                  const map = new Map();
+                  for (const el of document.body.querySelectorAll('*')) {
+                    if (el.tagName === 'INPUT' || el.closest('[hidden], .ez-sprite, script, style')) continue;
                     const style = getComputedStyle(el);
-                    if (style.display === 'none' || style.visibility === 'hidden') return false;
+                    if (style.display === 'none' || style.visibility === 'hidden') continue;
                     const box = el.getBoundingClientRect();
-                    return box.width > 0 || box.height > 0;
-                  })
-                  .map(el => {
-                    if (el.tagName === 'OUTPUT') return (el.value || el.textContent || '').trim();
+                    if (box.width === 0 && box.height === 0) continue;
                     let text = '';
                     for (const child of el.childNodes) if (child.nodeType === Node.TEXT_NODE) text += child.textContent || '';
-                    return text.trim();
-                  }));
+                    map.set(el, text.trim());
+                  }
+                  store.set(step, map);
+                }, slot);
                 const nudge = async (locator) => {
                   const beforeVal = await locator.inputValue();
                   await locator.focus();
@@ -252,27 +253,32 @@ async function openBrowser() {
                   if (await locator.inputValue() === beforeVal) await locator.press('Home');
                   return locator.inputValue();
                 };
-                const changedIndices = (a, b) => {
-                  const set = new Set();
-                  const len = Math.max(a.length, b.length);
-                  for (let i = 0; i < len; i += 1) if (a[i] !== b[i]) set.add(i);
-                  return set;
-                };
-                const t0 = await snapshotTexts();
+                await captureStep(0);
                 const val0 = await nudge(sliders.nth(0));
-                const t1 = await snapshotTexts();
-                const diff0 = changedIndices(t0, t1);
+                await captureStep(1);
                 if (count >= 2) {
                   await nudge(sliders.nth(1));
-                  const t2 = await snapshotTexts();
-                  const diff1 = changedIndices(t1, t2);
-                  interactiveFailed = ![...diff0].some(i => diff1.has(i));
+                  await captureStep(2);
+                  interactiveFailed = await frame.evaluate(() => {
+                    const store = document.__ezCalcSnapshots;
+                    const s0 = store.get(0), s1 = store.get(1), s2 = store.get(2);
+                    for (const [el, v1] of s1.entries()) {
+                      if (s0.has(el) && s2.has(el) && s0.get(el) !== v1 && v1 !== s2.get(el)) return false;
+                    }
+                    return true;
+                  });
                 } else {
                   const raw = Number(val0);
-                  interactiveFailed = ![...diff0].some(i => {
-                    const nums = (t1[i] || '').replace(/\s+/g, '').match(/-?\d+(?:[.,]\d+)?/g) || [];
-                    return nums.some(n => Number(n.replace(',', '.')) !== raw);
-                  });
+                  interactiveFailed = await frame.evaluate((rawVal) => {
+                    const store = document.__ezCalcSnapshots;
+                    const s0 = store.get(0), s1 = store.get(1);
+                    for (const [el, v1] of s1.entries()) {
+                      if (!s0.has(el) || s0.get(el) === v1) continue;
+                      const nums = v1.replace(/\s+/g, '').match(/-?\d+(?:[.,]\d+)?/g) || [];
+                      if (nums.some(n => Number(n.replace(',', '.')) !== rawVal)) return false;
+                    }
+                    return true;
+                  }, raw);
                 }
               }
             }

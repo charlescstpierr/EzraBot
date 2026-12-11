@@ -563,9 +563,15 @@ test("le sprite ne détourne pas querySelector('svg') et la spécificité du kit
   expect(typo.h3).toBeGreaterThan(typo.pSize);
   expect(typo.pGap).toBeGreaterThan(8);
 
-  // Narrow .ez-kv wraps cleanly at 280px without breaking words mid-word.
+  // Narrow .ez-kv stays two-column (term and definition on the same row) at 280px without breaking words mid-word.
   await page.setViewportSize({ width: 280, height: 600 });
   const kv = await lab.frame("kvNarrow", "light");
+  const kvRow = await kv.evaluate(() => {
+    const dt = document.querySelector(".ez-kv dt")!.getBoundingClientRect();
+    const dd = document.querySelector(".ez-kv dd")!.getBoundingClientRect();
+    return { sameRow: Math.abs(dt.top - dd.top) <= 2, sideBySide: dd.left >= dt.right };
+  });
+  expect(kvRow).toEqual({ sameRow: true, sideBySide: true });
   const kvLayout = await kv.evaluate(
     measureLayout,
     VISUAL_THEME_TOKENS.light.bg,

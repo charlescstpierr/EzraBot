@@ -52,7 +52,7 @@ export const VISUAL_KIT_CSS = [
   ':where(.ez-table){width:100%;border-collapse:collapse;font-size:.875em}',
   ':where(.ez-table th,.ez-table td){padding:.4rem .55rem;border:0;border-bottom:1px solid var(--ez-border);text-align:left;vertical-align:top}',
   ':where(.ez-table th){color:var(--ez-ink-soft);font-weight:600}',
-  ':where(.ez-kv){display:grid;grid-template-columns:minmax(0,min(42%,max-content)) minmax(0,1fr);gap:.35rem .75rem;margin:0}:where(.ez-kv>dt){color:var(--ez-ink-soft);overflow-wrap:break-word}:where(.ez-kv>dd){margin:0}',
+  ':where(.ez-kv){display:grid;grid-template-columns:fit-content(42%) minmax(0,1fr);gap:.35rem .75rem;margin:0}:where(.ez-kv>dt){color:var(--ez-ink-soft);overflow-wrap:break-word}:where(.ez-kv>dd){margin:0}',
   ':where(.ez-control){gap:.3rem;padding:.5rem 0}:where(.ez-control>label){display:flex;flex-wrap:wrap;justify-content:space-between;gap:.5rem;color:var(--ez-ink-soft)}',
   ':where(input[type="range"]){width:100%;margin:.25rem 0;accent-color:var(--ez-accent)}',
   ':where(button){font:inherit;color:var(--ez-ink);background:var(--ez-surface-hover);border:1px solid var(--ez-border-strong);border-radius:8px;padding:.375rem .75rem;cursor:pointer;accent-color:var(--ez-accent)}',
