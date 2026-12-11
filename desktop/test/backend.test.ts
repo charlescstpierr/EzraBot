@@ -311,3 +311,31 @@ setInterval(() => {}, 1000);
     { type: 'vault:loaded', persistent: true, key: KEY },
   ]);
 });
+
+test('the server compiles through the private cache, and its engines do not inherit the setting', async t => {
+  const root = tempDir(t);
+  const serverDir = join(root, 'server');
+  const cache = join(root, 'compile-cache');
+  mkdirSync(serverDir, { recursive: true, mode: 0o700 });
+  mkdirSync(cache, { mode: 0o700 });
+  const out = join(serverDir, 'cache.json');
+  const entry = join(serverDir, 'cache-probe.cjs');
+  writeFileSync(entry, `
+const { execFileSync } = require('node:child_process');
+const engine = execFileSync('/bin/sh', ['-c', 'printf %s "$NODE_COMPILE_CACHE"'], { encoding: 'utf8' });
+require('node:fs').writeFileSync(${JSON.stringify(out)}, JSON.stringify({ dir: require('node:module').getCompileCacheDir(), engine }));
+process.stdout.write(JSON.stringify({ event: 'ready', url: 'http://127.0.0.1:' + process.env.MINO_PORT }) + '\\n');
+process.on('SIGTERM', () => process.exit(0));
+setInterval(() => {}, 1000);
+`);
+  const port = await freePort();
+  const session = { HOME: root, PATH: '/usr/bin:/bin', LANG: 'C.UTF-8' };
+  const backend = await launch(serverDir, port, {
+    serverEntry: entry,
+    env: serverEnvironment(session, { dataDir: serverDir, port, engines: { codex: null, claude: null }, searchPath: ['/usr/bin', '/bin'], compileCache: cache }),
+  });
+  await backend.stop();
+  const seen = JSON.parse(readFileSync(out, 'utf8')) as { dir: string; engine: string };
+  assert.ok(seen.dir.startsWith(`${cache}/`), seen.dir);
+  assert.equal(seen.engine, '', 'an engine started by the server sees no NODE_COMPILE_CACHE');
+});

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, readdirSync, statSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -99,6 +99,16 @@ test('a second launch on the same data starts no server and hands over to the fi
   assert.deepEqual(second.events.map(entry => entry.event), ['second-instance']);
   assert.deepEqual(census(join(root, 'server')), [ready.pid], 'only the first server runs');
   assert.equal(await quit(first, join(root, 'server')), 0);
+});
+
+test('the server leaves its compile cache in a private folder of the data folder', async t => {
+  const root = tempDir(t);
+  const desktop = await launchApp(t, root, await freePort());
+  await desktop.waitFor('backend-ready');
+  assert.equal(await quit(desktop, join(root, 'server')), 0);
+  const cache = join(root, 'compile-cache');
+  assert.equal(statSync(cache).mode & 0o777, 0o700);
+  assert.ok(readdirSync(cache).length > 0, 'the server wrote its compile cache');
 });
 
 test('quitting while the server is still starting leaves no process behind', async t => {

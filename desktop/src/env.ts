@@ -19,10 +19,11 @@ export function dataRoot(session: NodeJS.ProcessEnv, home: string): string {
   return join(xdg && isAbsolute(xdg) ? xdg : join(home, '.local/share'), 'ezrabot');
 }
 
-export type DataLayout = { root: string; server: string; profile: string };
+/** `compileCache` holds Node's compiled server code, reused on the next launch. */
+export type DataLayout = { root: string; server: string; profile: string; compileCache: string };
 
 export function dataLayout(root: string): DataLayout {
-  return { root, server: join(root, 'server'), profile: join(root, 'profile') };
+  return { root, server: join(root, 'server'), profile: join(root, 'profile'), compileCache: join(root, 'compile-cache') };
 }
 
 export function desktopPort(session: NodeJS.ProcessEnv): number {
@@ -91,7 +92,7 @@ const SESSION = new Set([
   'SSL_CERT_FILE', 'SSL_CERT_DIR', 'CODEX_HOME', 'CLAUDE_CONFIG_DIR',
 ]);
 
-export type ServerLaunch = { dataDir: string; port: number; engines: Engines; searchPath: readonly string[] };
+export type ServerLaunch = { dataDir: string; port: number; engines: Engines; searchPath: readonly string[]; compileCache?: string };
 
 export function serverEnvironment(session: NodeJS.ProcessEnv, launch: ServerLaunch): Record<string, string> {
   const env: Record<string, string> = {};
@@ -105,6 +106,7 @@ export function serverEnvironment(session: NodeJS.ProcessEnv, launch: ServerLaun
     ELECTRON_RUN_AS_NODE: '1',
     MINO_PORT: String(launch.port),
     MINO_DATA_DIR: launch.dataDir,
+    ...(launch.compileCache ? { NODE_COMPILE_CACHE: launch.compileCache } : {}),
     ...(codex ? { MINO_CODEX_BIN: codex } : {}),
     ...(claude ? { MINO_CLAUDE_BIN: claude } : {}),
     ...(!codex && claude ? { MINO_CHAT_ENGINE: 'claude' } : {}),

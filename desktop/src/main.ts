@@ -35,7 +35,7 @@ try {
   if (error instanceof DesktopConfigError) fatal(error.message);
   throw error;
 }
-for (const dir of [layout.root, layout.server, layout.profile]) mkdirSync(dir, { recursive: true, mode: 0o700 });
+for (const dir of [layout.root, layout.server, layout.profile, layout.compileCache]) mkdirSync(dir, { recursive: true, mode: 0o700 });
 app.setName('EzraBot');
 app.setPath('userData', layout.profile);
 
@@ -77,7 +77,7 @@ function run(): void {
         runtime: process.execPath,
         serverEntry: serverEntry(),
         guard: join(__dirname, 'server-guard.js'),
-        env: serverEnvironment(env, { dataDir: layout.server, port, engines, searchPath: searchDirs(env, home) }),
+        env: serverEnvironment(env, { dataDir: layout.server, port, engines, searchPath: searchDirs(env, home), compileCache: layout.compileCache }),
         port,
         dataDir: layout.server,
         // safeStorage reads the OS keyring only once Electron is ready.

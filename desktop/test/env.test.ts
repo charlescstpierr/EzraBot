@@ -12,7 +12,7 @@ test('the data folder is explicit and never follows MINO_DATA_DIR', () => {
   assert.equal(dataRoot({ MINO_DATA_DIR: '/repo/server/data' }, '/home/ana'), '/home/ana/.local/share/ezrabot');
   assert.equal(dataRoot({ EZRABOT_DESKTOP_DATA_DIR: '/tmp/synthetic' }, '/home/ana'), '/tmp/synthetic');
   assert.throws(() => dataRoot({ EZRABOT_DESKTOP_DATA_DIR: 'synthetic' }, '/home/ana'), /chemin absolu/);
-  assert.deepEqual(dataLayout('/d'), { root: '/d', server: '/d/server', profile: '/d/profile' });
+  assert.deepEqual(dataLayout('/d'), { root: '/d', server: '/d/server', profile: '/d/profile', compileCache: '/d/compile-cache' });
 });
 
 test('the port is stable by default and checked when set', () => {
@@ -70,4 +70,11 @@ test('the server environment is an allowlist', () => {
     MINO_CLAUDE_BIN: '/home/ana/.local/bin/claude',
     MINO_CHAT_ENGINE: 'claude',
   });
+});
+
+test('only the desktop chooses the compile cache folder, never the session', () => {
+  const session = { HOME: '/home/ana', NODE_COMPILE_CACHE: '/tmp/elsewhere' };
+  const launch = { dataDir: '/d/server', port: 4318, engines: { codex: null, claude: null }, searchPath: ['/usr/bin'] };
+  assert.equal(serverEnvironment(session, launch).NODE_COMPILE_CACHE, undefined);
+  assert.equal(serverEnvironment(session, { ...launch, compileCache: '/d/compile-cache' }).NODE_COMPILE_CACHE, '/d/compile-cache');
 });
