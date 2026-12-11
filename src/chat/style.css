@@ -848,14 +848,14 @@
   flex: 1;
   height: auto;
 }
-.ez-visual-preference {
+.profile-section .ez-visual-preference {
   display: flex;
   align-items: center;
   gap: 8px;
   margin: 12px 0 8px;
   font-weight: 550;
 }
-.ez-visual-preference input {
+.profile-section .ez-visual-preference input {
   width: 18px;
   height: 18px;
   margin: 0;
