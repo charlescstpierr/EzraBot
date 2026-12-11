@@ -308,6 +308,8 @@ export function createRoutines(kit: Pick<LedgerKit, 'get' | 'all' | 'run' | 'tra
         const row = routineRow(command.routineId);
         run("UPDATE commands SET fingerprint = '' WHERE type LIKE 'routine.%' AND json_extract(result, '$.routineId') = ?", command.routineId);
         for (const [table] of ROUTINE_PURGE_ORDER) run(`DELETE FROM ${table} WHERE ${table === 'routines' ? 'id' : 'routine_id'} = ?`, command.routineId);
+        previews.delete(command.routineId);
+        revisions.delete(command.routineId);
         return { kind: 'routine', routineId: command.routineId, revision: int(row, 'revision'), state: stateOf(row) };
       }
       default: {
@@ -534,6 +536,11 @@ export function createRoutines(kit: Pick<LedgerKit, 'get' | 'all' | 'run' | 'tra
     views,
     count: botId => int(get('SELECT COUNT(*) AS n FROM routines WHERE bot_id = ?', botId) ?? {}, 'n'),
     markPurge(botId) {
+      for (const row of all('SELECT id FROM routines WHERE bot_id = ?', botId)) {
+        const id = str(row, 'id');
+        previews.delete(id);
+        revisions.delete(id);
+      }
       run(`INSERT OR IGNORE INTO purge_target(tbl, id) SELECT 'routines', id FROM routines WHERE bot_id = ?`, botId);
       const erased = `SELECT id FROM purge_target WHERE tbl = 'routines'`;
       run(`INSERT OR IGNORE INTO purge_target(tbl, id) SELECT 'routine_revisions', routine_id || ':' || n FROM routine_revisions WHERE routine_id IN (${erased})`);

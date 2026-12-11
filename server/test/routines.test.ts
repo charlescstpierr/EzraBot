@@ -14,7 +14,7 @@ import type { AdmissionPolicy } from '../src/admission-protocol.js';
 import { loadMascots, type EngineOutcome } from '../src/domain.js';
 import type { Engine, RunInput } from '../src/engine.js';
 import type { CommandOf, DispatchOutcome, EngineStatus, RoutineView } from '../src/protocol.js';
-import type { MissionOrigin } from '../src/routines.js';
+import { createRoutines, ROUTINE_MIGRATION, ROUTINE_REPEAT_MIGRATION, type MissionOrigin } from '../src/routines.js';
 import { openStore, type Store } from '../src/store.js';
 import { createWorker } from '../src/worker.js';
 import { startFakeHoncho } from './fixtures/fake-honcho.js';
@@ -770,6 +770,45 @@ test('deleting a routine also erases its private command fingerprints', () => {
       .prepare("SELECT fingerprint FROM commands WHERE type = 'routine.create' AND json_extract(result,'$.routineId') = ?")
       .get(other);
     assert(kept?.fingerprint);
+  } finally {
+    db.close();
+  }
+});
+
+test('deleting a routine drops its cached revision and preview at once, before the next views() call', () => {
+  const db = new DatabaseSync(':memory:');
+  db.exec(`
+    CREATE TABLE bots(id TEXT PRIMARY KEY, deleted_at TEXT) STRICT;
+    CREATE TABLE messages(id TEXT PRIMARY KEY) STRICT;
+    CREATE TABLE commands(type TEXT, fingerprint TEXT, result TEXT) STRICT;
+    CREATE TABLE purge_target(tbl TEXT, id TEXT, PRIMARY KEY(tbl, id)) STRICT;
+    INSERT INTO bots(id, deleted_at) VALUES ('nova', NULL);
+    ${ROUTINE_MIGRATION}
+    ${ROUTINE_REPEAT_MIGRATION}
+  `);
+  const routines = createRoutines(
+    {
+      get: (sql, ...params) => db.prepare(sql).get(...params) as Record<string, unknown> | undefined,
+      all: (sql, ...params) => db.prepare(sql).all(...params) as Record<string, unknown>[],
+      run: (sql, ...params) => Number(db.prepare(sql).run(...params).changes),
+      transaction: <T>(fn: () => T) => fn(),
+      now: () => '2026-11-16T12:00:00Z',
+      newId: () => 'rtn_reused',
+    },
+    {
+      admit: () => ({ ok: false, message: 'unused' }),
+      refuse: (code, message) => { throw new Error(`${code}: ${message}`); },
+      missions: () => [],
+    },
+  );
+  try {
+    routines.apply({ type: 'routine.create', requestId: rid(), ...DAILY, text: 'Ancienne consigne', time: '08:30' });
+    assert.equal(routines.views()[0]?.text, 'Ancienne consigne');
+    routines.apply({ type: 'routine.delete', requestId: rid(), routineId: 'rtn_reused' });
+    routines.apply({ type: 'routine.create', requestId: rid(), ...DAILY, text: 'Nouvelle consigne', time: '09:45' });
+    const recreated = routines.views()[0];
+    assert.equal(recreated?.text, 'Nouvelle consigne');
+    assert.equal(recreated?.time, '09:45');
   } finally {
     db.close();
   }
