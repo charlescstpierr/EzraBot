@@ -1,0 +1,499 @@
+import { expect, test as base, type Frame, type Page } from "@playwright/test";
+import { randomUUID } from "node:crypto";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { buildStaticVisualExportHtml } from "../src/chat/visual-export";
+import { loadMascots } from "../server/src/domain";
+import type { Engine } from "../server/src/engine";
+import { createHttpServer } from "../server/src/http";
+import { openStore, type Store } from "../server/src/store";
+import { VISUAL_CHART_PALETTE } from "../server/src/visual-kit";
+import { VISUAL_THEME_TOKENS } from "../server/src/visual-renderer";
+import type { Worker } from "../server/src/worker";
+
+// The real visuals route of the server, framed by a page of the same origin exactly as the chat frames it:
+// `sandbox="allow-scripts"`, the route's own CSP, and no request outside 127.0.0.1.
+const root = fileURLToPath(new URL("..", import.meta.url));
+const EVIDENCE = "test-results/inline-visual-kit";
+const THEMES = ["light", "dark"] as const;
+const WIDTHS = [360, 760] as const;
+type Theme = (typeof THEMES)[number];
+
+const fence = (info: string, code: string) => `\`\`\`${info}\n${code}\n\`\`\``;
+
+const LAYERS = `<div class="ez-stack">
+<div class="ez-layer"><div class="ez-title"><svg class="ez-i"><use href="#i-user"/></svg> Utilisateur</div>
+<div class="ez-row"><span class="ez-chip"><svg class="ez-i"><use href="#i-app"/></svg> Applications</span><span class="ez-chip"><svg class="ez-i"><use href="#i-laptop"/></svg> Bureau</span></div></div>
+<div class="ez-arrow ez-arrow--both">appels système</div>
+<div class="ez-layer ez-layer--accent"><div class="ez-title"><svg class="ez-i"><use href="#i-gear"/></svg> Système d’exploitation</div><p class="ez-muted">Services, fichiers et réseau au-dessus du noyau.</p></div>
+<div class="ez-arrow ez-arrow--both">interface du noyau</div>
+<div class="ez-layer"><div class="ez-title"><svg class="ez-i"><use href="#i-cpu"/></svg> Kernel</div>
+<div class="ez-grid"><div class="ez-card"><strong>Ordonnanceur</strong><span class="ez-muted">processus et threads</span></div><div class="ez-card"><strong>Mémoire virtuelle</strong><span class="ez-muted">pages et protections</span></div><div class="ez-card"><strong>Pilotes</strong><span class="ez-muted">périphériques</span></div></div></div>
+<div class="ez-arrow ez-arrow--both">interruptions</div>
+<div class="ez-layer"><div class="ez-title"><svg class="ez-i"><use href="#i-gpu"/></svg> Matériel</div>
+<div class="ez-row"><span class="ez-node"><svg class="ez-i"><use href="#i-cpu"/></svg> Processeur</span><span class="ez-node"><svg class="ez-i"><use href="#i-memory"/></svg> RAM</span><span class="ez-node"><svg class="ez-i"><use href="#i-disk"/></svg> Disque</span></div></div>
+</div>`;
+
+const BUDGET = `<div class="ez-card ez-stack"><h2>Budget mensuel</h2>
+<div class="ez-control"><label for="revenu">Revenu <output id="revenu-out">3000 $</output></label><input id="revenu" type="range" min="1000" max="8000" step="100" value="3000"></div>
+<div class="ez-control"><label for="loyer">Loyer <output id="loyer-out">1200 $</output></label><input id="loyer" type="range" min="0" max="4000" step="50" value="1200"></div>
+<div class="ez-stat"><strong id="reste">1800 $</strong><span>reste chaque mois</span></div></div>
+<script>
+var revenu = document.getElementById('revenu'), loyer = document.getElementById('loyer');
+function update() {
+  document.getElementById('revenu-out').value = revenu.value + ' $';
+  document.getElementById('loyer-out').value = loyer.value + ' $';
+  document.getElementById('reste').textContent = (revenu.value - loyer.value) + ' $';
+}
+revenu.addEventListener('input', update);
+loyer.addEventListener('input', update);
+</script>`;
+
+const MERMAID = `flowchart TD
+  A[Navigateur] -->|code| B(Serveur OAuth)
+  B --> C{Jeton valide ?}
+  C -->|Oui| D[API]
+  C -->|Non| A`;
+
+const CHART = `<div style="height:240px"><canvas id="ventes" aria-label="Ventes"></canvas></div>
+<script>
+new Chart(document.getElementById('ventes'), {
+  type: 'bar',
+  data: { labels: ['Jan', 'Fév', 'Mar'], datasets: [{ label: 'Ventes', data: [12, 19, 7] }, { label: 'Coûts', data: [8, 11, 6] }] },
+  options: { maintainAspectRatio: false, animation: false }
+});
+</script>`;
+
+const REPLIES = {
+  kit: [
+    "Voici les couches et un calculateur.",
+    fence("visual Couches du système", LAYERS),
+    fence("visual Budget mensuel", BUDGET),
+  ].join("\n\n"),
+  themed: [
+    "Voici un flux et des chiffres.",
+    fence("mermaid Flux OAuth", MERMAID),
+    fence("visual Ventes", CHART),
+  ].join("\n\n"),
+};
+/** Each visual: the reply that holds it and its block index. A reply renders at most three. */
+const VISUALS = {
+  layers: ["kit", 0],
+  budget: ["kit", 1],
+  mermaid: ["themed", 0],
+  chart: ["themed", 1],
+} as const;
+
+/** Loopback, or a document the browser made itself. Anything else is a request the kit must never make. */
+function isLocal(url: string): boolean {
+  const { protocol, hostname } = new URL(url);
+  if (["data:", "blob:", "about:", "file:"].includes(protocol)) return true;
+  return protocol === "http:" && hostname === "127.0.0.1";
+}
+
+async function openKitLab(page: Page) {
+  const dir = mkdtempSync(join(tmpdir(), "ezrabot-visual-kit-"));
+  const store: Store = openStore({
+    path: join(dir, "mino.sqlite"),
+    mascots: loadMascots(join(root, "server/assets/mascots.json")),
+  });
+  const outer = createServer();
+  await new Promise<void>((done) => outer.listen(0, "127.0.0.1", done));
+  const port = (outer.address() as AddressInfo).port;
+  // The route reads the store only: no turn runs, so the worker and the engine are never called.
+  const app = createHttpServer({
+    store,
+    worker: {} as Worker,
+    engine: {} as Engine,
+    port,
+    root: join(root, "server"),
+    csrfToken: "kit-test-token",
+  });
+  outer.on("request", (req, res) => {
+    const url = new URL(req.url ?? "/", `http://127.0.0.1:${port}`);
+    if (url.pathname !== "/kit-host") return void app.emit("request", req, res);
+    const src = url.searchParams.get("src") ?? "";
+    const background = url.searchParams.get("bg") ?? "#ffffff";
+    res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+    res.end(
+      `<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><style>body{margin:0;background:${background}}iframe{display:block;width:100%;height:1100px;border:0}</style></head>` +
+        `<body><iframe sandbox="allow-scripts" title="Visuel" src="${src.replace(/"/g, "&quot;")}"></iframe></body></html>`,
+    );
+  });
+
+  const requests: string[] = [];
+  const errors: string[] = [];
+  page.on("request", (request) => requests.push(request.url()));
+  page.on("pageerror", (error) => errors.push(error.message));
+  page.on("console", (message) => {
+    if (message.type() === "error") errors.push(message.text());
+  });
+  await page.context().route(
+    (url) => !isLocal(url.href),
+    (route) => route.abort("blockedbyclient"),
+  );
+
+  const seed = (reply: string) => {
+    const outcome = store.dispatch({
+      type: "message.send",
+      requestId: randomUUID(),
+      botId: store.view().activeBotId,
+      text: "Montre-moi le kit.",
+      attachments: [],
+    });
+    if (!outcome.ok) throw new Error(outcome.message);
+    const claim = store.claimNext("chat");
+    if (!claim) throw new Error("Aucun tour à répondre.");
+    store.finishJob(claim, {
+      kind: "succeeded",
+      reply: { reply, deliverable: null },
+      used: { model: "m", effort: "low", speed: "standard" },
+      threadId: "t",
+      turnId: randomUUID(),
+    });
+    const message = store
+      .view()
+      .messages.find((m) => m.role === "assistant" && m.text === reply);
+    if (!message?.visualsAllowed)
+      throw new Error("La réponse ne rend pas ses visuels.");
+    return message.id;
+  };
+  const messageIds = { kit: seed(REPLIES.kit), themed: seed(REPLIES.themed) };
+
+  return {
+    requests,
+    errors,
+    external: () => requests.filter((url) => !isLocal(url)),
+    /** The sandboxed document of one block, framed at the page's width on the theme's background. */
+    async frame(visual: keyof typeof VISUALS, theme: Theme): Promise<Frame> {
+      const [reply, index] = VISUALS[visual];
+      const path = `/api/messages/${messageIds[reply]}/visuals/${index}`;
+      const host = new URL(`http://127.0.0.1:${port}/kit-host`);
+      host.searchParams.set("src", `${path}?theme=${theme}`);
+      host.searchParams.set("bg", VISUAL_THEME_TOKENS[theme].bg);
+      await page.goto(host.href);
+      await expect
+        .poll(() => page.frames().some((f) => f.url().includes(path)))
+        .toBe(true);
+      const frame = page.frames().find((f) => f.url().includes(path))!;
+      await frame.waitForLoadState("load");
+      return frame;
+    },
+    async close() {
+      await new Promise<void>((done) => {
+        outer.closeAllConnections();
+        outer.close(() => done());
+      });
+      store.close();
+      rmSync(dir, { recursive: true, force: true });
+    },
+  };
+}
+
+type KitLab = Awaited<ReturnType<typeof openKitLab>>;
+
+const test = base.extend<{ lab: KitLab }>({
+  lab: async ({ page }, use) => {
+    const lab = await openKitLab(page);
+    try {
+      await use(lab);
+      expect(lab.errors).toEqual([]);
+      expect(lab.external()).toEqual([]);
+    } finally {
+      await lab.close();
+    }
+  },
+});
+
+type Layout = {
+  scrollWidth: number;
+  clientWidth: number;
+  outside: string[];
+  brokenWords: string[];
+  lowContrast: string[];
+  icons: { width: number; height: number; drawn: number }[];
+  kit: boolean;
+  scripts: number;
+};
+
+/**
+ * What the page shows: horizontal overflow, words cut because they are wider than their box, text under 4.5:1 against the first opaque
+ * background behind it (`fallback` past the document), and the size of each icon and of the symbol it draws.
+ */
+function measureLayout(fallback: string): Layout {
+  const rgb = (color: string): number[] | null => {
+    const parts = color.match(/[\d.]+/g)?.map(Number);
+    if (!parts || parts.length < 3) return null;
+    if (parts.length > 3 && parts[3] === 0) return null;
+    return parts.slice(0, 3);
+  };
+  const hex = (value: string) =>
+    [1, 3, 5].map((i) => parseInt(value.slice(i, i + 2), 16));
+  const luminance = (channels: number[]) => {
+    const [r, g, b] = channels.map((c) => {
+      const v = c / 255;
+      return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+    }) as [number, number, number];
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  const backgroundOf = (element: Element | null): number[] => {
+    for (let node = element; node; node = node.parentElement) {
+      const found = rgb(getComputedStyle(node).backgroundColor);
+      if (found) return found;
+    }
+    return hex(fallback);
+  };
+  const doc = document.documentElement;
+  const clientWidth = doc.clientWidth;
+  const visible = [...document.body.querySelectorAll("*")].filter(
+    (element) => !element.closest(".ez-sprite, script, style"),
+  );
+  const outside = visible
+    .filter(
+      (element) => element.getBoundingClientRect().right > clientWidth + 0.5,
+    )
+    .map((element) => element.outerHTML.slice(0, 80));
+
+  const texts: Text[] = [];
+  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    if (!node.parentElement?.closest(".ez-sprite, script, style"))
+      texts.push(node as Text);
+  }
+  const lowContrast: string[] = [];
+  for (const node of texts) {
+    const text = node.textContent ?? "";
+    if (!text.trim()) continue;
+    const ink = rgb(getComputedStyle(node.parentElement!).color)!;
+    const [hi, lo] = [
+      luminance(ink),
+      luminance(backgroundOf(node.parentElement)),
+    ].sort((a, b) => b - a) as [number, number];
+    const ratio = (hi + 0.05) / (lo + 0.05);
+    if (ratio < 4.5) lowContrast.push(`${text.trim()} ${ratio.toFixed(2)}`);
+  }
+  // A hyphenated word shows its hyphen and is fine. With hyphenation off, a word still on two lines is wider than its box.
+  const noHyphens = document.createElement("style");
+  noHyphens.textContent =
+    "*{hyphens:manual!important;-webkit-hyphens:manual!important}";
+  document.head.append(noHyphens);
+  const brokenWords: string[] = [];
+  for (const node of texts) {
+    for (const word of (node.textContent ?? "").matchAll(/\S+/g)) {
+      const range = document.createRange();
+      range.setStart(node, word.index!);
+      range.setEnd(node, word.index! + word[0].length);
+      const lines = new Set(
+        [...range.getClientRects()]
+          .filter((r) => r.width > 0)
+          .map((r) => Math.round(r.top)),
+      );
+      if (lines.size > 1) brokenWords.push(word[0]);
+    }
+  }
+  noHyphens.remove();
+  const icons = [...document.querySelectorAll("svg.ez-i")].map((svg) => {
+    const box = svg.getBoundingClientRect();
+    const use = svg.querySelector("use") as SVGGraphicsElement | null;
+    const drawn = use ? use.getBBox().width * use.getBBox().height : 0;
+    return { width: box.width, height: box.height, drawn };
+  });
+  return {
+    scrollWidth: doc.scrollWidth,
+    clientWidth,
+    outside,
+    brokenWords,
+    lowContrast,
+    icons,
+    kit: document.querySelector('style[data-ez-kit="1"]') !== null,
+    scripts: document.querySelectorAll("script").length,
+  };
+}
+
+function expectReadable(layout: Layout, label: string) {
+  expect(layout.kit, label).toBe(true);
+  expect(layout.scrollWidth, label).toBeLessThanOrEqual(layout.clientWidth);
+  expect(layout.outside, label).toEqual([]);
+  expect(layout.brokenWords, label).toEqual([]);
+  expect(layout.lowContrast, label).toEqual([]);
+  expect(layout.icons.length, label).toBe(9);
+  for (const icon of layout.icons) {
+    expect(icon.width, label).toBeGreaterThan(0);
+    expect(icon.height, label).toBeGreaterThan(0);
+    expect(
+      icon.drawn,
+      `${label}: the <use> draws its Lucide symbol`,
+    ).toBeGreaterThan(0);
+  }
+}
+
+test("le schéma en couches reste lisible à 360 et 760 px, en clair et en sombre, avec ses icônes Lucide", async ({
+  page,
+  lab,
+}) => {
+  mkdirSync(EVIDENCE, { recursive: true });
+  for (const theme of THEMES) {
+    for (const width of WIDTHS) {
+      await page.setViewportSize({ width, height: 1100 });
+      const frame = await lab.frame("layers", theme);
+      await expect(frame.locator(".ez-stack")).toBeVisible();
+      expect(
+        await frame.evaluate(
+          () => getComputedStyle(document.querySelector(".ez-grid")!).display,
+        ),
+      ).toBe("grid");
+      expect(
+        await frame.evaluate(
+          () =>
+            getComputedStyle(document.querySelector(".ez-arrow")!, "::before")
+              .content,
+        ),
+      ).toBe('"↕"');
+      expectReadable(
+        await frame.evaluate(measureLayout, VISUAL_THEME_TOKENS[theme].bg),
+        `${theme} ${width}px`,
+      );
+      await page.screenshot({
+        path: `${EVIDENCE}/couches-${theme}-${width}.png`,
+        fullPage: true,
+      });
+    }
+  }
+});
+
+test("l’export HTML du schéma en couches s’ouvre en file:// avec le kit et les icônes, sans script ni réseau", async ({
+  page,
+  lab,
+}) => {
+  mkdirSync(EVIDENCE, { recursive: true });
+  const responses: string[] = [];
+  page.on("response", (response) => {
+    if (!/^(?:file|data):/.test(response.url())) responses.push(response.url());
+  });
+  for (const theme of THEMES) {
+    const file = resolve(EVIDENCE, `couches-${theme}.html`);
+    writeFileSync(
+      file,
+      buildStaticVisualExportHtml({
+        kind: "visual",
+        title: "Couches du système",
+        code: LAYERS,
+        theme,
+      }),
+    );
+    for (const width of WIDTHS) {
+      await page.setViewportSize({ width, height: 1100 });
+      await page.goto(pathToFileURL(file).href);
+      await expect(page.locator(".ez-stack")).toBeVisible();
+      const layout = await page.evaluate(
+        measureLayout,
+        VISUAL_THEME_TOKENS[theme].bg,
+      );
+      expect(layout.scripts).toBe(0);
+      expectReadable(layout, `export ${theme} ${width}px`);
+      await page.screenshot({
+        path: `${EVIDENCE}/export-couches-${theme}-${width}.png`,
+        fullPage: true,
+      });
+    }
+  }
+  expect(responses).toEqual([]);
+  expect(lab.requests.filter((url) => !url.startsWith("file:"))).toEqual([]);
+});
+
+test("le calculateur de budget suit son curseur dans le cadre isolé, sans débordement", async ({
+  page,
+  lab,
+}) => {
+  await page.setViewportSize({ width: 360, height: 1100 });
+  for (const theme of THEMES) {
+    const frame = await lab.frame("budget", theme);
+    const revenu = frame.locator("#revenu");
+    await expect(revenu).toBeVisible();
+    expect(
+      await revenu.evaluate((el) => getComputedStyle(el).accentColor),
+    ).not.toBe("auto");
+    await revenu.focus();
+    await revenu.press("End");
+    await expect(frame.locator("#revenu-out")).toHaveText("8000 $");
+    await expect(frame.locator("#reste")).toHaveText("6800 $");
+    await revenu.press("ArrowLeft");
+    await expect(frame.locator("#revenu-out")).toHaveText("7900 $");
+    await frame.locator("#loyer").focus();
+    await frame.locator("#loyer").press("Home");
+    await expect(frame.locator("#loyer-out")).toHaveText("0 $");
+    await expect(frame.locator("#reste")).toHaveText("7900 $");
+    const width = await frame.evaluate(() => [
+      document.documentElement.scrollWidth,
+      document.documentElement.clientWidth,
+    ]);
+    expect(width[0]).toBeLessThanOrEqual(width[1]!);
+    await page.screenshot({
+      path: `${EVIDENCE}/budget-${theme}.png`,
+      fullPage: true,
+    });
+  }
+});
+
+test("Chart.js et Mermaid prennent les jetons du thème, en clair et en sombre", async ({
+  page,
+  lab,
+}) => {
+  await page.setViewportSize({ width: 760, height: 1100 });
+  for (const theme of THEMES) {
+    const tokens = VISUAL_THEME_TOKENS[theme];
+    const toRgb = (hex: string) =>
+      `rgb(${[1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16)).join(", ")})`;
+
+    const chart = await lab.frame("chart", theme);
+    await expect(chart.locator("canvas#ventes")).toBeVisible();
+    const state = await chart.evaluate(() => {
+      const Chart = (window as unknown as { Chart: any }).Chart;
+      const instance = Chart.getChart(document.getElementById("ventes"));
+      return {
+        color: Chart.defaults.color,
+        border: Chart.defaults.borderColor,
+        tick: instance.options.scales.x.ticks.color,
+        grid: instance.options.scales.y.grid.color,
+        datasets: instance.data.datasets.map((d: any) => d.backgroundColor),
+      };
+    });
+    expect(state).toEqual({
+      color: tokens.ink,
+      border: tokens.border,
+      tick: tokens["ink-soft"],
+      grid: tokens.border,
+      datasets: VISUAL_CHART_PALETTE[theme].slice(0, 2),
+    });
+
+    const diagram = await lab.frame("mermaid", theme);
+    await expect(diagram.locator("#root svg")).toBeVisible();
+    await expect(diagram.locator(".ez-error")).toHaveCount(0);
+    const colors = await diagram.evaluate(() => {
+      const shape = document.querySelector(
+        "#root svg .node rect, #root svg .node polygon, #root svg .node path",
+      )!;
+      const label = document.querySelector(
+        "#root svg .node text, #root svg .node tspan",
+      )!;
+      return {
+        fill: getComputedStyle(shape).fill,
+        stroke: getComputedStyle(shape).stroke,
+        text: getComputedStyle(label).fill,
+      };
+    });
+    expect(colors).toEqual({
+      fill: toRgb(tokens["accent-surface"]),
+      stroke: toRgb(tokens.accent),
+      text: toRgb(tokens.ink),
+    });
+    await page.screenshot({
+      path: `${EVIDENCE}/mermaid-${theme}.png`,
+      fullPage: true,
+    });
+  }
+});

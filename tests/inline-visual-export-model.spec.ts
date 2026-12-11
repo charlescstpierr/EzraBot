@@ -11,6 +11,7 @@ import {
 } from "../src/chat/visual-export";
 import { stripMarkdownForSpeech } from "../src/chat/voice";
 import { VISUAL_THEME_TOKENS } from "../server/src/visual-renderer";
+import { VISUAL_ICON_SPRITE, VISUAL_KIT_STYLE } from "../server/src/visual-kit";
 
 const EVIDENCE = "test-results/inline-visual-export";
 const PNG =
@@ -217,6 +218,35 @@ test("le fichier exporté porte les mêmes jetons --ez-* que le cadre en direct"
     expect(exported).toContain(`--ez-bg:${tokens.bg};`);
     expect(exported).toContain("--ez-foreground:");
   }
+});
+
+test('le fichier exporté porte le kit et ses icônes, et garde <use href="#i-cpu"/> inerte', () => {
+  const code = `<div class="ez-stack"><div class="ez-layer"><div class="ez-title"><svg class="ez-i"><use href="#i-cpu"/></svg> Noyau</div></div>
+<div class="ez-control"><label>Budget <output>500</output></label><input type="range" min="0" max="1000" oninput="x()"><button onclick="x()">Calculer</button></div>
+<svg class="ez-i"><use href="https://evil.example/s.svg#i-cpu"/><use xlink:href="#i-bot"/></svg></div>`;
+  const exported = buildStaticVisualExportHtml({
+    kind: "visual",
+    title: "Couches",
+    code,
+    theme: "light",
+  });
+  expect(exported.split(VISUAL_KIT_STYLE)).toHaveLength(2);
+  expect(exported.indexOf(VISUAL_KIT_STYLE)).toBeLessThan(
+    exported.indexOf("</head>"),
+  );
+  expect(exported).toContain(
+    `<body>\n${VISUAL_ICON_SPRITE}\n<div class="ez-stack">`,
+  );
+  expect(exported).toContain(
+    '<svg class="ez-i"><use href="#i-cpu" /></svg> Noyau',
+  );
+  expect(exported).toContain('<use xlink:href="#i-bot" />');
+  expect(exported).not.toContain("evil.example");
+  expect(exported).toContain("Budget 500");
+  expect(exported).toContain("Calculer");
+  expect(exported.toLowerCase()).not.toMatch(
+    /<(?:input|button|output|script)\b|\son\w+=/,
+  );
 });
 
 test("le fichier exporté s’ouvre en file:// sans exécuter de script ni appeler le réseau", async ({

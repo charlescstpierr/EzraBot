@@ -1,6 +1,7 @@
 import { mkdtempSync } from './fixtures/temp.js';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { DatabaseSync } from 'node:sqlite';
@@ -23,6 +24,10 @@ import type { Engine } from '../src/engine.js';
 import { composeHistory } from '../src/history.js';
 import { createHttpServer } from '../src/http.js';
 import { VISUAL_THEME_TOKENS, mermaidDiagramSource, renderInlineVisualHtml } from '../src/visual-renderer.js';
+import {
+  VISUAL_CHART_PALETTE, VISUAL_ICON_IDS, VISUAL_ICON_SPRITE, VISUAL_KIT_CSS, VISUAL_KIT_STYLE, VISUAL_KIT_VERSION,
+  chartThemeDefaultsScript, mermaidThemeVariables,
+} from '../src/visual-kit.js';
 import type { Worker } from '../src/worker.js';
 import { UNDO_V27 } from './fixtures/undo-v27.js';
 
@@ -140,14 +145,14 @@ test('only a chat reply to a known, internal request may render visuals', () => 
   for (const [patch, reason] of refused) assert.deepEqual(canRenderInlineVisuals({ ...allowed, ...patch }), { allowed: false, reason }, reason);
 });
 
-test('stored plans of policy 14 are readable next to 12 and 13', () => {
+test('stored plans of policy 15 are readable next to 12, 13 and 14', () => {
   const plan = {
-    policyVersion: 14, contextSize: 'short', replyStyle: 'concise', exchanges: { full: 0, brief: 0, omitted: 0 }, clippedChars: 0,
+    policyVersion: 15, contextSize: 'short', replyStyle: 'concise', exchanges: { full: 0, brief: 0, omitted: 0 }, clippedChars: 0,
     deliverable: { kind: 'none' }, memory: { count: 0, chars: 0, overBudget: false }, attachments: { count: 0, chars: 0 },
     instructionsChars: 1, baseChars: 1, inputChars: 1, utf8Bytes: 1, history: { budgetChars: 1, usedChars: 0, entries: [] },
   };
-  for (const policyVersion of [12, 13, 14]) assert(ContextPlanSchema.safeParse({ ...plan, policyVersion }).success, String(policyVersion));
-  assert.equal(ContextPlanSchema.safeParse({ ...plan, policyVersion: 15 }).success, false);
+  for (const policyVersion of [12, 13, 14, 15]) assert(ContextPlanSchema.safeParse({ ...plan, policyVersion }).success, String(policyVersion));
+  assert.equal(ContextPlanSchema.safeParse({ ...plan, policyVersion: 16 }).success, false);
 });
 
 function ok(outcome: DispatchOutcome) {
@@ -330,7 +335,8 @@ test('the route serves a chat reply’s mermaid and visual blocks alone, in a sa
       const page = await mermaid.text();
       assert.match(page, new RegExp(`color-scheme:${theme};`));
       assert.match(page, new RegExp(`--ez-ink:${VISUAL_THEME_TOKENS[theme].ink};`));
-      assert.match(page, new RegExp(`"theme":"${theme === 'dark' ? 'dark' : 'default'}"`));
+      assert.ok(page.includes(`"theme":"base","themeVariables":${JSON.stringify(mermaidThemeVariables(theme, VISUAL_THEME_TOKENS[theme]))}`), 'Mermaid draws with the theme tokens');
+      assert.ok(!page.includes('data-ez-kit') && !page.includes('ez-sprite'), 'a diagram gets neither the kit nor the icons');
       assert.match(page, /"securityLevel":"strict","htmlLabels":false,"maxTextSize":8000/);
       assert.ok(page.includes('globalThis["mermaid"]'), 'Mermaid is inlined for a mermaid block');
       assert.ok(!page.includes('Chart.js v'), 'Chart.js is not');
@@ -344,7 +350,8 @@ test('the route serves a chat reply’s mermaid and visual blocks alone, in a sa
 
       const visual = await (await get(`/api/messages/${id}/visuals/1?theme=${theme}`)).text();
       assert.ok(visual.indexOf('RTCPeerConnection') < visual.indexOf('<div class="carte">'), 'WebRTC is locked before the person’s markup');
-      assert.match(visual, /<body><div class="carte">Synthèse<\/div>\n<\/body>/);
+      assert.ok(visual.includes(`<body>${VISUAL_ICON_SPRITE}<div class="carte">Synthèse</div>\n</body>`), 'the icons open the body, before the person’s markup');
+      assert.ok(visual.indexOf('--ez-ink') < visual.indexOf(VISUAL_KIT_STYLE), 'the kit follows the theme tokens it reads');
       assert.ok(!visual.includes('globalThis["mermaid"]') && !visual.includes('Chart.js v'), 'a visual without a chart gets no library');
       assert.match(visual, /a\[href\]\{pointer-events:none;cursor:default\}/);
       assert.match(visual, /ezrabot:visual-height/);
@@ -352,6 +359,8 @@ test('the route serves a chat reply’s mermaid and visual blocks alone, in a sa
       const chart = await (await get(`/api/messages/${id}/visuals/2?theme=${theme}`)).text();
       assert.ok(chart.includes('Chart.js v4.6.3') && !chart.includes('globalThis["mermaid"]'), 'Chart.js is inlined only where the code uses it');
       assert.ok(chart.indexOf('Chart.js v4.6.3') < chart.indexOf('new Chart('), 'the library loads before the person’s script');
+      const defaults = chart.indexOf(`<script>${chartThemeDefaultsScript(theme, VISUAL_THEME_TOKENS[theme])}</script>`);
+      assert.ok(chart.indexOf('Chart.js v4.6.3') < defaults && defaults < chart.indexOf('new Chart('), 'the theme defaults run between the library and the person’s chart');
       assert.match(chart, /ezrabot:visual-snapshot/);
     }
   });
@@ -453,7 +462,7 @@ test('the document of a block: front matter and directives never reach Mermaid, 
   const fragment = parseInlineVisuals(fence('visual', literal)).blocks[0];
   assert.ok(fragment);
   const wrapped = renderInlineVisualHtml({ block: fragment, theme: 'light', root });
-  assert.ok(wrapped.includes(`<body>${literal}\n</body>`), 'a fragment whose script names <head> stays a fragment, its script intact');
+  assert.ok(wrapped.includes(`<body>${VISUAL_ICON_SPRITE}${literal}\n</body>`), 'a fragment whose script names <head> stays a fragment, its script intact');
   assert.equal(wrapped.match(/<head>/g)?.length, 2, 'the wrapper’s head and the one inside the string, nothing inserted into it');
 });
 
@@ -502,7 +511,7 @@ const AUTO = /Ajoute spontanément un visuel intégré/;
 
 test('a chat turn learns the visual format, proposes visuals unless the person turned them off, and keeps deliverables apart', () => {
   const auto = composeContext(contextSource());
-  assert.equal(auto.plan.policyVersion, 14);
+  assert.equal(auto.plan.policyVersion, 15);
   assert.deepEqual(ContextPlanSchema.parse(JSON.parse(JSON.stringify(auto.plan))), auto.plan);
   assert.match(auto.turn.baseInstructions, FORMAT);
   assert.match(auto.turn.baseInstructions, AUTO);
@@ -657,4 +666,139 @@ test('a full HTML visual without closing </body> keeps literal </body> inside <s
   });
   assert.ok(performance.now() - started < 100, 'leading comment scan must stay linear');
   assert.ok(rendered.includes('<p>Fragment</p>'));
+});
+
+const repoRoot = join(root, '..');
+
+test('the kit is versioned, offline, and wraps words whole', () => {
+  assert.equal(VISUAL_KIT_VERSION, 1);
+  assert.equal(VISUAL_KIT_STYLE, `<style data-ez-kit="1">${VISUAL_KIT_CSS}</style>`);
+  for (const name of ['stack', 'row', 'grid', 'layer', 'layer--accent', 'card', 'card--accent', 'node', 'arrow', 'arrow--both', 'arrow--down', 'arrow--up', 'arrow--right', 'stat', 'chip', 'callout', 'table', 'kv', 'control', 'i']) {
+    assert.ok(new RegExp(`\\.ez-${name}[{,\\s>:]`).test(VISUAL_KIT_CSS), `.ez-${name}`);
+  }
+  assert.ok(VISUAL_KIT_CSS.includes('.ez-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,9rem),1fr))'));
+  assert.ok(VISUAL_KIT_CSS.includes('.ez-i{width:1.125em;height:1.125em;stroke:currentColor;fill:none;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round;flex:none'));
+  assert.ok(VISUAL_KIT_CSS.includes('hyphens:auto') && VISUAL_KIT_CSS.includes('overflow-wrap:break-word') && VISUAL_KIT_CSS.includes('word-break:normal'));
+  assert.ok(VISUAL_KIT_CSS.includes('text-wrap:balance'));
+  assert.ok(!/anywhere|break-all/.test(VISUAL_KIT_CSS), 'a word is never cut at any letter');
+  assert.ok(/:where\(input\[type="range"\]\)\{[^}]*accent-color:var\(--ez-accent\)/.test(VISUAL_KIT_CSS));
+  assert.ok(/:where\(button\)/.test(VISUAL_KIT_CSS) && /:where\(output\)/.test(VISUAL_KIT_CSS));
+  assert.ok(!/url\(|@import|https?:|<\//i.test(VISUAL_KIT_CSS), 'the kit loads nothing and cannot close its style element');
+  assert.ok(VISUAL_KIT_CSS.length > 3_000 && VISUAL_KIT_CSS.length < 6_500, `${VISUAL_KIT_CSS.length} characters`);
+});
+
+test('the sprite holds the 24 official Lucide icons, hidden, and nothing that runs or loads', () => {
+  assert.deepEqual([...VISUAL_ICON_IDS], ['user', 'cpu', 'memory', 'disk', 'gpu', 'server', 'database', 'cloud', 'lock', 'key', 'app', 'phone', 'laptop', 'network', 'file', 'folder', 'gear', 'bolt', 'clock', 'chart', 'check', 'warn', 'arrow', 'bot']);
+  assert.ok(VISUAL_ICON_SPRITE.startsWith('<svg class="ez-sprite" aria-hidden="true" focusable="false" style="position:absolute;width:0;height:0;overflow:hidden"><defs>'));
+  const symbols = [...VISUAL_ICON_SPRITE.matchAll(/<symbol id="i-([a-z]+)" viewBox="0 0 24 24">(.*?)<\/symbol>/g)];
+  assert.deepEqual(symbols.map(symbol => symbol[1]), [...VISUAL_ICON_IDS]);
+  for (const [, id, shapes] of symbols) assert.match(shapes ?? '', /^(?:<(?:path|circle|rect|line|polyline|ellipse) [^<>]*\/>)+$/, id);
+  assert.ok(!/<script|\son\w+=|href|https?:/i.test(VISUAL_ICON_SPRITE));
+  const output = execFileSync(process.execPath, ['scripts/generate-visual-icons.mjs', '--check'], { cwd: repoRoot, encoding: 'utf8' });
+  assert.match(output, /conformes à lucide-react \(24\)/, 'the geometries are byte for byte those of lucide-react');
+});
+
+test('a visual fragment and a whole document both receive the kit and the icons, the person’s markup intact', () => {
+  const fragment = parseInlineVisuals(fence('visual Couches', '<div class="ez-stack"><svg class="ez-i"><use href="#i-cpu"/></svg></div>')).blocks[0];
+  assert.ok(fragment);
+  const page = renderInlineVisualHtml({ block: fragment, theme: 'light', root });
+  assert.equal(page.split(VISUAL_KIT_STYLE).length, 2, 'the kit once');
+  assert.ok(page.indexOf('</style>') < page.indexOf(VISUAL_KIT_STYLE) && page.indexOf(VISUAL_KIT_STYLE) < page.indexOf('</head>'), 'right after the theme, in the head');
+  assert.ok(page.includes(`<body>${VISUAL_ICON_SPRITE}<div class="ez-stack"><svg class="ez-i"><use href="#i-cpu"/></svg></div>\n</body>`));
+
+  const code = `<!DOCTYPE html><html><head><style>.x{color:red}</style></head><body class="b"><script>var s = '<body>';</script><svg class="ez-i"><use href="#i-bot"/></svg></body></html>`;
+  const whole = renderInlineVisualHtml({ block: { ...fragment, code, charCount: code.length }, theme: 'dark', root });
+  assert.ok(whole.startsWith(`<!DOCTYPE html><meta charset="utf-8">`));
+  assert.ok(whole.endsWith(code.slice('<!DOCTYPE html>'.length)), 'the document after the prelude is the person’s, byte for byte');
+  assert.ok(whole.indexOf(VISUAL_KIT_STYLE) < whole.indexOf('.x{color:red}'), 'the person’s style comes after the kit and wins');
+  assert.ok(whole.includes(`document.body.insertAdjacentHTML('afterbegin',${JSON.stringify(VISUAL_ICON_SPRITE).replace(/</g, '\\u003c')})`), 'the sprite joins the parsed body, with no scan of the person’s scripts');
+});
+
+test('Mermaid draws with the base theme and the tokens, its strict settings unchanged', () => {
+  const diagram = parseInlineVisuals(fence('mermaid', 'graph TD\n  A --> B')).blocks[0];
+  assert.ok(diagram);
+  for (const theme of ['light', 'dark'] as const) {
+    const page = renderInlineVisualHtml({ block: diagram, theme, root });
+    const config = JSON.parse(/mermaid\.initialize\((\{[\s\S]*?\})\);\n/.exec(page)?.[1] ?? 'null') as Record<string, unknown>;
+    assert.equal(config.securityLevel, 'strict');
+    assert.equal(config.htmlLabels, false);
+    assert.deepEqual(config.flowchart, { htmlLabels: false });
+    assert.equal(config.startOnLoad, false);
+    assert.deepEqual(config.secure, ['secure', 'securityLevel', 'startOnLoad', 'maxTextSize', 'maxEdges', 'suppressErrorRendering', 'htmlLabels', 'flowchart']);
+    assert.equal(config.theme, 'base');
+    const variables = config.themeVariables as Record<string, unknown>;
+    const tokens = VISUAL_THEME_TOKENS[theme];
+    assert.equal(variables.darkMode, theme === 'dark');
+    assert.equal(variables.primaryTextColor, tokens.ink);
+    assert.equal(variables.primaryColor, tokens['accent-surface']);
+    assert.equal(variables.lineColor, tokens['ink-soft']);
+    for (const [name, value] of Object.entries(variables)) {
+      if (typeof value === 'string' && name !== 'fontFamily') assert.match(value, /^#[0-9a-f]{6}$/, name);
+    }
+  }
+});
+
+/** WCAG relative luminance of a `#rrggbb` color. */
+function luminance(hex: string): number {
+  const channel = (offset: number) => {
+    const c = Number.parseInt(hex.slice(offset, offset + 2), 16) / 255;
+    return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+  };
+  return 0.2126 * channel(1) + 0.7152 * channel(3) + 0.0722 * channel(5);
+}
+const contrast = (a: string, b: string) => {
+  const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x) as [number, number];
+  return (hi + 0.05) / (lo + 0.05);
+};
+
+test('Chart.js takes the theme: text, grid and tooltip colors, and a palette for datasets without colors', async () => {
+  const { runInNewContext } = await import('node:vm');
+  for (const theme of ['light', 'dark'] as const) {
+    const tokens = VISUAL_THEME_TOKENS[theme];
+    assert.equal(VISUAL_CHART_PALETTE[theme].length, 5);
+    for (const color of VISUAL_CHART_PALETTE[theme]) assert.ok(contrast(color, tokens.bg) >= 4.5 && contrast(color, tokens.surface) >= 4.5, `${theme} ${color}`);
+
+    const plugins: { id: string; beforeUpdate(chart: unknown): void }[] = [];
+    const defaults = {
+      font: { family: '' }, scale: { grid: {}, ticks: {} }, scales: {},
+      plugins: { tooltip: {}, legend: { labels: {} }, title: {}, subtitle: {}, colors: { enabled: true } },
+    } as Record<string, any>;
+    const window: Record<string, unknown> = {};
+    runInNewContext(chartThemeDefaultsScript(theme, tokens), { Chart: { defaults, register: (plugin: (typeof plugins)[number]) => plugins.push(plugin) }, window });
+    assert.equal(defaults.color, tokens.ink);
+    assert.equal(defaults.borderColor, tokens.border);
+    assert.match(defaults.font.family, /^system-ui/);
+    assert.equal(defaults.scale.grid.color, tokens.border);
+    assert.equal(defaults.scale.ticks.color, tokens['ink-soft']);
+    assert.equal(defaults.plugins.tooltip.backgroundColor, tokens['surface-hover']);
+    assert.equal(defaults.plugins.tooltip.bodyColor, tokens.ink);
+    assert.equal(defaults.plugins.legend.labels.color, tokens.ink);
+    assert.equal(defaults.plugins.colors.enabled, false);
+    assert.deepEqual([...(window.ezChartPalette as string[])], VISUAL_CHART_PALETTE[theme]);
+
+    const palette = VISUAL_CHART_PALETTE[theme];
+    const bar = { config: { type: 'bar', data: { datasets: [{ data: [1] }, { data: [2], backgroundColor: '#123456' }] } } };
+    plugins[0]?.beforeUpdate(bar);
+    assert.deepEqual(bar.config.data.datasets, [
+      { data: [1], borderColor: palette[0], backgroundColor: palette[0] },
+      { data: [2], backgroundColor: '#123456', borderColor: palette[1] },
+    ], 'a color the person chose stays');
+    const pie = { config: { type: 'doughnut', data: { datasets: [{ data: [1, 2, 3] }] } } };
+    plugins[0]?.beforeUpdate(pie);
+    assert.deepEqual(JSON.parse(JSON.stringify(pie.config.data.datasets[0])), { data: [1, 2, 3], backgroundColor: palette.slice(0, 3), borderColor: tokens.surface });
+  }
+});
+
+test('a chat turn learns when to use each format, the kit, its icons and tokens, from one short layered example', () => {
+  const { baseInstructions } = composeContext(contextSource()).turn;
+  assert.match(baseInstructions, /Choix du format : `visual` avec le kit pour une architecture en couches[^\n]*`mermaid` pour un organigramme[^\n]*texte simple quand un visuel n’aide pas/);
+  for (const name of ['ez-stack', 'ez-row', 'ez-grid', 'ez-layer', 'ez-card', 'ez-node', 'ez-arrow', 'ez-arrow--both', 'ez-stat', 'ez-chip', 'ez-callout', 'ez-table', 'ez-kv', 'ez-control']) assert.ok(baseInstructions.includes(name), name);
+  assert.ok(baseInstructions.includes(VISUAL_ICON_IDS.join(', ')), 'every icon id');
+  for (const token of ['ink', 'ink-soft', 'surface', 'surface-hover', 'border', 'accent', 'accent-surface']) assert.ok(baseInstructions.includes(`var(--ez-${token})`), token);
+  const example = /Exemple de couches : (<div class="ez-stack">.*<\/div>)$/m.exec(baseInstructions)?.[1] ?? '';
+  assert.equal(example.match(/ez-arrow--both/g)?.length, 2);
+  assert.equal(example.match(/<svg class="ez-i"><use href="#i-(?:app|cpu|gpu)"\/><\/svg>/g)?.length, 3);
+  assert.equal(example.match(/<div/g)?.length, example.match(/<\/div>/g)?.length, 'the example is balanced');
+  const visualPart = baseInstructions.slice(baseInstructions.indexOf('Visuel intégré'), baseInstructions.indexOf('Ajoute spontanément'));
+  assert.ok(visualPart.length < 2_400, `the visual guidance stays short: ${visualPart.length} characters`);
 });
