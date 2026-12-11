@@ -92,6 +92,48 @@ const VisualHeightCache = {
 const nativeScrollAnchoring =
   typeof CSS !== "undefined" && CSS.supports("overflow-anchor", "auto");
 
+type ScrollerAnchorState = {
+  lastScrollTop: number;
+  lastMaxScroll: number;
+  refs: number;
+  onScroll: () => void;
+};
+
+const scrollerStates = new WeakMap<HTMLElement, ScrollerAnchorState>();
+
+function acquireScrollerState(scroller: HTMLElement): ScrollerAnchorState {
+  const existing = scrollerStates.get(scroller);
+  if (existing) {
+    existing.refs += 1;
+    return existing;
+  }
+  const state: ScrollerAnchorState = {
+    lastScrollTop: scroller.scrollTop,
+    lastMaxScroll: Math.max(0, scroller.scrollHeight - scroller.clientHeight),
+    refs: 1,
+    onScroll() {
+      state.lastScrollTop = scroller.scrollTop;
+      state.lastMaxScroll = Math.max(
+        0,
+        scroller.scrollHeight - scroller.clientHeight,
+      );
+    },
+  };
+  scroller.addEventListener("scroll", state.onScroll, { passive: true });
+  scrollerStates.set(scroller, state);
+  return state;
+}
+
+function releaseScrollerState(scroller: HTMLElement) {
+  const state = scrollerStates.get(scroller);
+  if (!state) return;
+  state.refs -= 1;
+  if (state.refs <= 0) {
+    scroller.removeEventListener("scroll", state.onScroll);
+    scrollerStates.delete(scroller);
+  }
+}
+
 function useScrollAnchor(card: RefObject<HTMLElement | null>) {
   useEffect(() => {
     const element = card.current;
@@ -99,20 +141,8 @@ function useScrollAnchor(card: RefObject<HTMLElement | null>) {
       return;
     const scroller = element.closest<HTMLElement>(".ez-chat-scroll");
     if (!scroller) return;
+    const state = acquireScrollerState(scroller);
     let lastHeight = element.offsetHeight;
-    let lastScrollTop = scroller.scrollTop;
-    let lastMaxScroll = Math.max(
-      0,
-      scroller.scrollHeight - scroller.clientHeight,
-    );
-    const onScroll = () => {
-      lastScrollTop = scroller.scrollTop;
-      lastMaxScroll = Math.max(
-        0,
-        scroller.scrollHeight - scroller.clientHeight,
-      );
-    };
-    scroller.addEventListener("scroll", onScroll, { passive: true });
     const observer = new ResizeObserver(() => {
       const nextHeight = element.offsetHeight;
       const delta = nextHeight - lastHeight;
@@ -122,27 +152,27 @@ function useScrollAnchor(card: RefObject<HTMLElement | null>) {
         0,
         scroller.scrollHeight - scroller.clientHeight,
       );
-      const wasAtBottom = lastMaxScroll - lastScrollTop <= 2;
+      const wasAtBottom = state.lastMaxScroll - state.lastScrollTop <= 2;
       if (wasAtBottom) {
         scroller.scrollTop = maxScroll;
       } else {
-        const clamped = lastScrollTop - scroller.scrollTop;
+        const clamped = state.lastScrollTop - scroller.scrollTop;
         const wasAbove =
           element.getBoundingClientRect().bottom - delta - clamped <=
           scroller.getBoundingClientRect().top;
         if (wasAbove)
           scroller.scrollTop = Math.max(
             0,
-            Math.min(maxScroll, lastScrollTop + delta),
+            Math.min(maxScroll, state.lastScrollTop + delta),
           );
       }
-      lastScrollTop = scroller.scrollTop;
-      lastMaxScroll = maxScroll;
+      state.lastScrollTop = scroller.scrollTop;
+      state.lastMaxScroll = maxScroll;
     });
     observer.observe(element);
     return () => {
       observer.disconnect();
-      scroller.removeEventListener("scroll", onScroll);
+      releaseScrollerState(scroller);
     };
   }, [card]);
 }
@@ -414,8 +444,7 @@ function DegradedCard({
   const [code, setCode] = useState(false);
   const labelId = useId();
   return (
-    <figure
-      aria-labelledby={labelId}
+    <div
       className="ez-visual-card ez-visual-degraded"
       data-visual-card=""
       data-visual-kind={block.kind}
@@ -423,16 +452,18 @@ function DegradedCard({
       data-visual-status={status}
       data-code-open={code}
     >
-      <p className="ez-visual-note">{DEGRADED[status].note}</p>
-      <Caption
-        id={labelId}
-        badge={DEGRADED[status].badge}
-        title={block.title}
-      >
-        <CodeToggle open={code} toggle={() => setCode(!code)} />
-      </Caption>
+      <figure aria-labelledby={labelId} className="ez-visual-figure">
+        <p className="ez-visual-note">{DEGRADED[status].note}</p>
+        <Caption
+          id={labelId}
+          badge={DEGRADED[status].badge}
+          title={block.title}
+        >
+          <CodeToggle open={code} toggle={() => setCode(!code)} />
+        </Caption>
+      </figure>
       {code && <CodePanel block={block} />}
-    </figure>
+    </div>
   );
 }
 
@@ -445,7 +476,7 @@ function VisualCard({
   block: InlineVisualBlock;
   theme: ThemeMode;
 }) {
-  const card = useRef<HTMLElement>(null);
+  const card = useRef<HTMLDivElement>(null);
   const frame = useRef<HTMLIFrameElement>(null);
   const dialog = useRef<HTMLDialogElement>(null);
   const [code, setCode] = useState(false);
@@ -456,14 +487,15 @@ function VisualCard({
   const labelId = useId();
   const { mounted, request } = useFrameSlot(card);
   const inlineActive = mounted && !expanded;
+  const src = `/api/messages/${encodeURIComponent(messageId)}/visuals/${block.index}?theme=${theme}`;
+  const inlineKey = inlineActive ? src : null;
   const [mountSeq, setMountSeq] = useState(0);
-  const [wasInlineActive, setWasInlineActive] = useState(inlineActive);
-  if (inlineActive !== wasInlineActive) {
-    setWasInlineActive(inlineActive);
-    if (inlineActive) setMountSeq((n) => n + 1);
+  const [prevInlineKey, setPrevInlineKey] = useState<string | null>(inlineKey);
+  if (inlineKey !== prevInlineKey) {
+    setPrevInlineKey(inlineKey);
+    if (inlineKey !== null) setMountSeq((n) => n + 1);
   }
   useScrollAnchor(card);
-  const src = `/api/messages/${encodeURIComponent(messageId)}/visuals/${block.index}?theme=${theme}`;
   const heightKey = `${messageId}:${block.index}:${theme}`;
   const instanceKey = `${mountSeq}:${src}`;
   const { measuredHeight, measuredForInstance, lastHeight, currentSnapshot } =
@@ -504,85 +536,86 @@ function VisualCard({
   );
 
   return (
-    <figure
+    <div
       ref={card}
-      aria-labelledby={labelId}
       className="ez-visual-card"
       data-visual-card=""
       data-visual-kind={block.kind}
       data-visual-index={block.index}
       data-code-open={code}
     >
-      <div
-        className="ez-visual-surface"
-        data-ready={inlineActive ? ready : undefined}
-      >
-        {inlineActive ? (
-          iframe
-        ) : (
-          <div className="ez-visual-placeholder" style={{ height }}>
-            {expanded ? (
-              <span>Visuel ouvert en grand.</span>
-            ) : (
-              <button
-                type="button"
-                className="ez-visual-show"
-                onClick={request}
-              >
-                Afficher le visuel
-              </button>
-            )}
-          </div>
-        )}
-        {expanded && (
-          <dialog
-            ref={dialog}
-            className="ez-visual-modal"
-            aria-label={`Visuel généré : ${block.title}`}
-            onClose={() => setExpanded(false)}
-          >
-            <header className="ez-visual-header">
-              <Attribution badge="Visuel généré" title={block.title} />
-              <IconAction
-                label="Fermer"
-                icon={<X size={16} aria-hidden="true" />}
-                onClick={() => dialog.current?.close()}
-              />
-            </header>
-            {mounted && iframe}
-          </dialog>
-        )}
-      </div>
-      <Caption id={labelId} badge="Visuel généré" title={block.title}>
-        <IconAction
-          label="Agrandir"
-          icon={<Maximize2 size={15} aria-hidden="true" />}
-          onClick={() => {
-            request();
-            setExpanded(true);
-          }}
-        />
-        <IconAction
-          label="Télécharger HTML"
-          icon={<Download size={15} aria-hidden="true" />}
-          onClick={() =>
-            downloadFile(
-              visualExportFilename(block.title, block.index),
-              buildStaticVisualExportHtml({
-                kind: block.kind,
-                title: block.title,
-                code: block.code,
-                theme,
-                snapshot: currentSnapshot(),
-              }),
-              "text/html;charset=utf-8",
-            )
-          }
-        />
-        <CodeToggle open={code} toggle={() => setCode(!code)} />
-      </Caption>
+      <figure aria-labelledby={labelId} className="ez-visual-figure">
+        <div
+          className="ez-visual-surface"
+          data-ready={inlineActive ? ready : undefined}
+        >
+          {inlineActive ? (
+            iframe
+          ) : (
+            <div className="ez-visual-placeholder" style={{ height }}>
+              {expanded ? (
+                <span>Visuel ouvert en grand.</span>
+              ) : (
+                <button
+                  type="button"
+                  className="ez-visual-show"
+                  onClick={request}
+                >
+                  Afficher le visuel
+                </button>
+              )}
+            </div>
+          )}
+          {expanded && (
+            <dialog
+              ref={dialog}
+              className="ez-visual-modal"
+              aria-label={`Visuel généré : ${block.title}`}
+              onClose={() => setExpanded(false)}
+            >
+              <header className="ez-visual-header">
+                <Attribution badge="Visuel généré" title={block.title} />
+                <IconAction
+                  label="Fermer"
+                  icon={<X size={16} aria-hidden="true" />}
+                  onClick={() => dialog.current?.close()}
+                />
+              </header>
+              {mounted && iframe}
+            </dialog>
+          )}
+        </div>
+        <Caption id={labelId} badge="Visuel généré" title={block.title}>
+          <IconAction
+            label="Agrandir"
+            icon={<Maximize2 size={15} aria-hidden="true" />}
+            onClick={() => {
+              request();
+              setExpanded(true);
+            }}
+          />
+          <IconAction
+            label="Télécharger HTML"
+            icon={<Download size={15} aria-hidden="true" />}
+            onClick={() =>
+              downloadFile(
+                visualExportFilename(block.title, block.index),
+                buildStaticVisualExportHtml({
+                  kind: block.kind,
+                  title: block.title,
+                  code: block.code,
+                  theme,
+                  snapshot: currentSnapshot(),
+                }),
+                "text/html;charset=utf-8",
+              )
+            }
+          />
+          <CodeToggle open={code} toggle={() => setCode(!code)} />
+        </Caption>
+      </figure>
       {code && <CodePanel block={block} />}
-    </figure>
+    </div>
   );
 }
 
@@ -643,22 +676,25 @@ function StreamingCard({
 }) {
   const labelId = useId();
   return (
-    <figure
-      aria-labelledby={labelId}
+    <div
       className={`ez-visual-card ez-visual-streaming${incomplete ? " ez-visual-streaming-incomplete" : ""}`}
       data-visual-streaming={incomplete ? "incomplete" : "writing"}
       role="status"
     >
-      <div
-        className="ez-visual-skeleton"
-        style={{ height: INITIAL_HEIGHT_BY_KIND[kind] }}
-      />
-      <Caption
-        id={labelId}
-        badge={incomplete ? "Visuel incomplet" : "Création du visuel…"}
-        title={title}
-      />
-    </figure>
+      <figure aria-labelledby={labelId} className="ez-visual-figure">
+        <div
+          className="ez-visual-skeleton"
+          style={{ height: INITIAL_HEIGHT_BY_KIND[kind] }}
+        />
+        <Caption
+          id={labelId}
+          badge={incomplete ? "Visuel incomplet" : "Création du visuel…"}
+          title={title}
+        >
+          <span className="ez-visual-actions-spacer" aria-hidden="true" />
+        </Caption>
+      </figure>
+    </div>
   );
 }
 

@@ -706,6 +706,9 @@
   color: var(--ez-foreground);
   overflow: hidden;
 }
+.ez-visual-figure {
+  margin: 0;
+}
 .ez-visual-surface {
   background: var(--ez-surface);
 }
@@ -802,6 +805,11 @@
   gap: 2px;
   margin-left: auto;
 }
+.ez-visual-actions-spacer {
+  display: block;
+  width: 94px;
+  height: 30px;
+}
 .ez-visual-action {
   display: inline-grid;
   place-items: center;
@@ -842,6 +850,10 @@
   }
   .ez-visual-action {
     width: 40px;
+    height: 40px;
+  }
+  .ez-visual-actions-spacer {
+    width: 124px;
     height: 40px;
   }
 }
