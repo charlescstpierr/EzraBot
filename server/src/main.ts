@@ -24,7 +24,6 @@ import { buildMissionChatContext } from './mission-context.js';
 import { ApiProviderConfigError, HonchoConfigError, takeApiProviderConfig, takeHonchoConfig, takeProviderKey } from './child-env.js';
 import { withMemoryCapabilities } from './memory-ledger.js';
 import { createMemoryDesk } from './memory-desk.js';
-import { createComposioProvider, createComposioSdk } from './composio.js';
 import { takeKeyStore, type IpcChannel } from './provider-key.js';
 import { createProviderDesk, providerSwitch } from './provider-config.js';
 import { createActionDesk } from './tool-desk.js';
@@ -39,6 +38,7 @@ import { createBrowserSessionTools, type BrowserSessionTools } from './browser-s
 import { sandboxInstanceId } from './sandbox.js';
 import { builtinReads } from './builtin-reads.js';
 import { createSkillRegistry, skillsForTurn } from './skills.js';
+import { providerOnFirstCall } from './tool-provider.js';
 import { ChannelConfigError } from './channel-adapter.js';
 import { createChannelRuntime, createThreadReplyHandler, takeChannelConfig } from './channel-runtime.js';
 
@@ -229,15 +229,20 @@ const browserSessions = browserImage
   ? createBrowserSessionRegistry({ driver: podmanSessionDriver({ image: browserImage, instanceId: sandboxInstanceId(dataDir) }), confirmAgentPause: input => sessionTools?.confirmAgentPause(input) ?? Promise.resolve(true) })
   : undefined;
 const sessionTools: BrowserSessionTools | undefined = browserSessions ? createBrowserSessionTools({ registry: browserSessions }) : undefined;
+// The Composio SDK loads at the provider's first call: a server without a key never pays for it at start.
+const composioProvider = (apiKey: string) => providerOnFirstCall(async () => {
+  const { createComposioProvider, createComposioSdk } = await import('./composio.js');
+  return createComposioProvider({ sdk: createComposioSdk(apiKey), ownerId: store.tools.ownerId });
+});
 const desk = createActionDesk({
   store, port, log, mcp,
   reads: builtinReads({ webSearch: webSearch ? createWebSearch(webSearch) : null, browser }),
   ...(sessionTools ? { sessionTools: sessionTools.tools } : {}),
-  provider: providerKey ? createComposioProvider({ sdk: createComposioSdk(providerKey), ownerId: store.tools.ownerId }) : null,
+  provider: providerKey ? composioProvider(providerKey) : null,
   keySource: providerKeySource,
   keyManager: {
     get persistent() { return keyStore.persistent; },
-    createProvider: apiKey => createComposioProvider({ sdk: createComposioSdk(apiKey), ownerId: store.tools.ownerId }),
+    createProvider: composioProvider,
     save: apiKey => keyStore.save(apiKey),
     remove: () => keyStore.remove(),
     // The pages read the key state with the view: a new revision tells them to read it again.

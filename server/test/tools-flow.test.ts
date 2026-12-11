@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { ProviderError, type ProviderErrorCategory } from '../src/composio.js';
+import { ProviderError, type ProviderErrorCategory } from '../src/tool-provider.js';
 import { MobileSnapshotSchema } from '../src/mobile-protocol.js';
 import { CommandSchema } from '../src/protocol.js';
 import { openStore } from '../src/store.js';

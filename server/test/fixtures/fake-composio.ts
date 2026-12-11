@@ -1,5 +1,5 @@
 import { classifyToolAction } from '../../src/approval-policy.js';
-import { ProviderError, type Provider, type ProviderErrorCategory } from '../../src/composio.js';
+import { ProviderError, type Provider, type ProviderErrorCategory } from '../../src/tool-provider.js';
 import { schemaSha256, type AccountFacts, type Pin, type RawToolFacts, type SendResult } from '../../src/tool-ledger.js';
 import type { ServiceOption } from '../../src/tools-protocol.js';
 

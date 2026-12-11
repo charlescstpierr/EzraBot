@@ -4,7 +4,7 @@ import type { SourceKind } from './admission-protocol.js';
 import { AUDIT_PAGE, RuleCreateSchema, RuleRevokeSchema, WhatIfSchema, classifyToolAction, type PolicyReply } from './approval-policy.js';
 import type { BuiltinRead, BuiltinRun, Prepared } from './builtin-reads.js';
 import type { SessionTool } from './browser-session-tools.js';
-import { ProviderError, type Provider, type ProviderErrorCategory } from './composio.js';
+import { ProviderError, type Provider, type ProviderErrorCategory } from './tool-provider.js';
 import type { ToolCall, ToolReply, TurnTools } from './engine.js';
 import { externalData, type McpHub, type McpTool } from './mcp-client.js';
 import type { AttemptClaim } from './missions.js';

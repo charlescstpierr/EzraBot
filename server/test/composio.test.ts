@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { ComposioToolInputRequiredError, ComposioRequestCancelledError } from '@composio/core';
-import { ProviderError, createComposioProvider, createComposioSdk, type SdkPort, type SessionPort } from '../src/composio.js';
+import { createComposioProvider, createComposioSdk, type SdkPort, type SessionPort } from '../src/composio.js';
+import { ProviderError, providerOnFirstCall } from '../src/tool-provider.js';
 import { schemaSha256, type Pin } from '../src/tool-ledger.js';
 import { SEND_EMAIL } from './fixtures/fake-composio.js';
 
@@ -192,6 +193,23 @@ test('the catalogue is the project’s own: OAuth 2 is connectable, other method
   assert.match(services[1]?.reason ?? '', /API_KEY.*OAuth 2/);
   assert.equal(calls.authConfigLists.length, 2);
   assert.doesNotMatch(JSON.stringify(services), /jeton-synthetique|client_secret/, 'auth config credentials never leave the adapter');
+});
+
+test('a provider built at its first call builds the adapter once, then answers and fails like it', async () => {
+  const page = { items: [authConfig('ac_gmail', 'gmail', 'OAUTH2')], nextCursor: null, totalPages: 1 };
+  // The fake answers each list call with the next page: one page for each of the two catalogue reads.
+  const pages = [page, page];
+  let loads = 0;
+  const provider = providerOnFirstCall(async () => {
+    loads += 1;
+    return fakeSdk({ authConfigPages: pages }).provider;
+  });
+  assert.equal(loads, 0);
+  const [first, second] = await Promise.all([provider.catalog(), provider.catalog()]);
+  assert.deepEqual(first.map(service => [service.id, service.connectable]), [['ac_gmail', true]]);
+  assert.deepEqual(second, first);
+  await assert.rejects(provider.startLink('ac_inconnu', 'X', 'http://127.0.0.1:4317/x'), ProviderError);
+  assert.equal(loads, 1);
 });
 
 test('a connection starts from a catalogue entry, with the owner, the alias and the callback, and returns the address once', async () => {
