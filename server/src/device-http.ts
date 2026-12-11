@@ -5,7 +5,7 @@ import { isIP } from 'node:net';
 import { promisify } from 'node:util';
 import { brotliCompress, constants, gzip } from 'node:zlib';
 import { z } from 'zod';
-import { createBrowserStatic } from './browser-static.js';
+import { acceptedCoding, createBrowserStatic } from './browser-static.js';
 import type { BrowserAdmission } from './web-admission.js';
 import { DeviceError, type Devices } from './devices.js';
 import { resolveChoice } from './domain.js';
@@ -30,17 +30,6 @@ const ENCODERS = {
   gzip: (body: string) => gzipAsync(body, { level: 1 }),
 };
 const COMPRESS_FROM = 1024;
-/** The coding the client accepts, brotli first. Without `Accept-Encoding` the body stays as it is. */
-function acceptedCoding(req: IncomingMessage): keyof typeof ENCODERS | null {
-  const weights = new Map<string, number>();
-  for (const part of (req.headers['accept-encoding'] ?? '').toLowerCase().split(',')) {
-    const [name = '', ...params] = part.split(';').map(item => item.trim());
-    const q = params.find(param => param.startsWith('q='));
-    weights.set(name, q === undefined ? 1 : Number(q.slice(2)));
-  }
-  const accepts = (name: string) => (weights.get(name) ?? weights.get('*') ?? 0) > 0;
-  return accepts('br') ? 'br' : accepts('gzip') ? 'gzip' : null;
-}
 type Credentials = { kind: 'none' } | { kind: 'bearer'; token: string } | { kind: 'cookie'; token: string };
 function headerCount(req: IncomingMessage, name: string): number {
   let count = 0;

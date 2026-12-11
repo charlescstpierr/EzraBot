@@ -538,7 +538,7 @@ export function createHttpServer(options: HttpOptions): Server {
     if (path === '/advanced') return send(res, 200, 'text/html; charset=utf-8', readFileSync(join(root, 'web/index.html'), 'utf8').replace('__MINO_CSRF__', csrfToken));
     if (path === '/') return send(res, 200, 'text/html; charset=utf-8', indexHtml);
     const asset = STATIC_FILES[path];
-    if (asset) return send(res, 200, asset.type, readStatic(join(root, asset.file)));
+    if (asset) return send(res, 200, asset.type, readStatic(join(root, asset.file)).bytes);
     if (path === STREAM_PATH && options.live) {
       if (options.live.full) throw new HttpRefusal(503, 'Trop de flux en direct sont ouverts. La page se met à jour sans eux.');
       res.writeHead(200, { ...SECURITY_HEADERS, 'content-type': 'text/event-stream; charset=utf-8' });

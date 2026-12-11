@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import { mkdirSync, writeFileSync, utimesSync } from 'node:fs';
-import { createServer, type RequestListener, type Server } from 'node:http';
+import { createServer, request, type IncomingHttpHeaders, type RequestListener, type Server } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { brotliDecompressSync, gunzipSync } from 'node:zlib';
 import { createBrowserStatic } from '../src/browser-static.js';
 import { loadMascots } from '../src/domain.js';
 import type { Engine } from '../src/engine.js';
@@ -90,6 +91,54 @@ test('a phone browser file shows its new bytes after a new export and keeps no-s
     assert.deepEqual(await get(), { status: 200, cache: 'no-store', text: 'export const v = 2;' });
     rewrite(script, 'export const version = 3;', 3_000);
     assert.equal((await get()).text, 'export const version = 3;');
+  } finally {
+    await close(server);
+  }
+});
+
+test('a phone browser script is compressed when the client accepts it, and a new export is compressed again', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'mino-static-coding-'));
+  mkdirSync(join(root, '_expo/static/js/web'), { recursive: true });
+  mkdirSync(join(root, 'assets'), { recursive: true });
+  const script = join(root, '_expo/static/js/web/entry-abc.js');
+  const v1 = 'export const message = "bonjour";\n'.repeat(200);
+  rewrite(script, v1, 1_000);
+  writeFileSync(join(root, 'assets/logo.png'), Buffer.alloc(4096, 7));
+  const serve = createBrowserStatic(root);
+  const server = createServer((req, res) => { if (!serve(req, res)) { res.writeHead(404); res.end(); } });
+  const port = await listen(server);
+  const get = (path: string, headers: Record<string, string> = {}): Promise<{ headers: IncomingHttpHeaders; body: Buffer }> => new Promise((done, fail) => {
+    request({ host: '127.0.0.1', port, path, headers }, res => {
+      const chunks: Buffer[] = [];
+      res.on('data', (chunk: Buffer) => chunks.push(chunk));
+      res.on('end', () => done({ headers: res.headers, body: Buffer.concat(chunks) }));
+    }).on('error', fail).end();
+  });
+  const path = '/_expo/static/js/web/entry-abc.js';
+  try {
+    const plain = await get(path);
+    assert.equal(plain.headers['content-encoding'], undefined);
+    assert.equal(plain.headers.vary, 'Accept-Encoding');
+    assert.equal(plain.body.toString(), v1);
+
+    const brotli = await get(path, { 'accept-encoding': 'gzip, br' });
+    assert.equal(brotli.headers['content-encoding'], 'br');
+    assert.equal(brotli.headers['cache-control'], 'no-store');
+    assert.equal(Number(brotli.headers['content-length']), brotli.body.length);
+    assert.equal(brotliDecompressSync(brotli.body).toString(), v1);
+
+    const gzip = await get(path, { 'accept-encoding': 'gzip' });
+    assert.equal(gzip.headers['content-encoding'], 'gzip');
+    assert.equal(gunzipSync(gzip.body).toString(), v1);
+
+    const v2 = 'export const message = "salut";\n'.repeat(200);
+    rewrite(script, v2, 2_000);
+    assert.equal(brotliDecompressSync((await get(path, { 'accept-encoding': 'br' })).body).toString(), v2);
+
+    const image = await get('/assets/logo.png', { 'accept-encoding': 'br' });
+    assert.equal(image.headers['content-encoding'], undefined);
+    assert.equal(image.headers.vary, undefined);
+    assert.equal(image.body.length, 4096);
   } finally {
     await close(server);
   }
