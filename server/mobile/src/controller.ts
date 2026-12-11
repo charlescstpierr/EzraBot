@@ -375,14 +375,11 @@ export class Controller {
       this.syncPhoto();
       return;
     }
+    const previous = this.local.snapshot;
+    const known = new Set(previous?.messages.map((m) => m.id));
     this.newMessageIds = new Set(
-      this.local.snapshot
-        ? snapshot.messages
-            .filter(
-              (m) =>
-                !this.local.snapshot?.messages.some((old) => old.id === m.id),
-            )
-            .map((m) => m.id)
+      previous
+        ? snapshot.messages.filter((m) => !known.has(m.id)).map((m) => m.id)
         : [],
     );
     const drafts = { ...this.local.drafts };
