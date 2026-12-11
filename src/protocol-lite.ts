@@ -368,36 +368,48 @@ export function parseSendableCommand(
   const attachments = parseAttachments(v.attachments);
   if (!attachments) return fail;
 
-  const out: Record<string, unknown> = {
-    type,
-    requestId: v.requestId,
-    botId: v.botId,
-    text,
-    attachments,
-  };
-
-  if (Object.hasOwn(v, "threadId")) {
-    if (v.threadId === undefined) out.threadId = undefined;
-    else if (isId(v.threadId)) out.threadId = v.threadId;
-    else return fail;
-  }
-  if (Object.hasOwn(v, "files")) {
-    if (v.files === undefined) out.files = undefined;
-    else {
-      const files = parseFiles(v.files);
-      if (!files) return fail;
-      out.files = files;
-    }
-  }
+  let hasMentions = false;
+  let mentions: MentionSpan[] | undefined;
   if (Object.hasOwn(v, "mentions")) {
-    if (v.mentions === undefined) out.mentions = undefined;
-    else {
-      const mentions = parseMentions(v.mentions);
-      if (!mentions) return fail;
-      out.mentions = mentions;
+    hasMentions = true;
+    if (v.mentions !== undefined) {
+      const parsed = parseMentions(v.mentions);
+      if (!parsed) return fail;
+      mentions = parsed;
     }
   }
+  let hasThreadId = false;
+  let threadId: string | undefined;
+  if (Object.hasOwn(v, "threadId")) {
+    hasThreadId = true;
+    if (v.threadId !== undefined) {
+      if (!isId(v.threadId)) return fail;
+      threadId = v.threadId;
+    }
+  }
+  let hasFiles = false;
+  let files: string[] | undefined;
+  if (Object.hasOwn(v, "files")) {
+    hasFiles = true;
+    if (v.files !== undefined) {
+      const parsed = parseFiles(v.files);
+      if (!parsed) return fail;
+      files = parsed;
+    }
+  }
+
+  // Match Zod's exact key order (`message.send` defines `mentions` before `requestId`),
+  // because `send-book` compares commands via `JSON.stringify`.
+  const out: Record<string, unknown> = { type };
+  if (type === "message.send" && hasMentions) out.mentions = mentions;
+  out.requestId = v.requestId;
+  out.botId = v.botId;
+  out.text = text;
+  out.attachments = attachments;
+  if (hasThreadId) out.threadId = threadId;
+  if (hasFiles) out.files = files;
   if (type === "message.say") {
+    if (hasMentions) out.mentions = mentions;
     if (Object.hasOwn(v, "reviewerBotId")) {
       if (v.reviewerBotId === undefined) out.reviewerBotId = undefined;
       else if (isId(v.reviewerBotId)) out.reviewerBotId = v.reviewerBotId;

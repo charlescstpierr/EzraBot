@@ -51,17 +51,53 @@ import {
 } from "./protocol-lite";
 
 let schemasPromise: Promise<typeof import("./api-schemas")> | null = null;
-const loadSchemas = () => (schemasPromise ??= import("./api-schemas"));
+const loadSchemas = () =>
+  (schemasPromise ??= import("./api-schemas").catch((error) => {
+    schemasPromise = null;
+    throw error;
+  }));
+
+function raceAbort<T>(
+  promise: Promise<T>,
+  signal?: AbortSignal,
+): Promise<T> {
+  if (!signal) return promise;
+  if (signal.aborted) {
+    return Promise.reject(
+      signal.reason ?? new DOMException("The operation was aborted.", "AbortError"),
+    );
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () =>
+      reject(
+        signal.reason ??
+          new DOMException("The operation was aborted.", "AbortError"),
+      );
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(value);
+      },
+      (error) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(error);
+      },
+    );
+  });
+}
 
 /** The page's early read of `name`, unless `signal` already ended. Null when it failed: the caller reads again. */
 async function bootRead(
   name: "view" | "agents",
   signal?: AbortSignal,
 ): Promise<Response | null> {
-  if (signal?.aborted) return null;
-  const response = await takeBootRead(name);
-  signal?.throwIfAborted();
-  return response ?? null;
+  if (signal?.aborted) {
+    signal.throwIfAborted();
+  }
+  const pending = takeBootRead(name);
+  if (!pending) return null;
+  return (await raceAbort(pending, signal)) ?? null;
 }
 async function getJson(
   url: string,
@@ -73,7 +109,7 @@ async function getJson(
     throw Error(
       `Service indisponible (${response.status}). Vos données restent sur le PC.`,
     );
-  return response.json();
+  return raceAbort(response.json(), signal);
 }
 /** The last view read and the tag the server gave it. A `304` answer means the view is still this one. */
 let lastView: { etag: string; view: PcView } | null = null;
@@ -97,7 +133,7 @@ export async function getAppView(
     throw Error(
       `Service indisponible (${response.status}). Vos données restent sur le PC.`,
     );
-  const view = (await response.json()) as PcView;
+  const view = (await raceAbort(response.json(), signal)) as PcView;
   const etag = response.headers.get("etag");
   lastView = etag ? { etag, view } : null;
   return view;
@@ -669,13 +705,22 @@ export function createRunner(
       };
     },
     async tools(input) {
+      let ToolResultSchema: (typeof import("./api-schemas"))["ToolResultSchema"];
+      try {
+        ({ ToolResultSchema } = await loadSchemas());
+      } catch {
+        return {
+          kind: "unknown",
+          message:
+            "Le module de validation de la page n’a pas pu se charger. Rechargez la page puis réessayez.",
+        };
+      }
       const received = await post(input, "/api/tools/commands");
       if (received.kind === "unknown") return received;
       const { data, status } = received;
       const view = isRecord(data.view) ? (data.view as PcView) : null;
       if (view) apply.app(view);
       if (data.ok === true && view) {
-        const { ToolResultSchema } = await loadSchemas();
         const result = ToolResultSchema.safeParse(data.result);
         if (result.success)
           return {
@@ -703,13 +748,22 @@ export function createRunner(
       };
     },
     async memory(input) {
+      let MemoryResultSchema: (typeof import("./api-schemas"))["MemoryResultSchema"];
+      try {
+        ({ MemoryResultSchema } = await loadSchemas());
+      } catch {
+        return {
+          kind: "unknown",
+          message:
+            "Le module de validation de la page n’a pas pu se charger. Rechargez la page puis réessayez.",
+        };
+      }
       const received = await post(input, "/api/memory/commands");
       if (received.kind === "unknown") return received;
       const { data, status } = received;
       const view = isRecord(data.view) ? (data.view as PcView) : null;
       if (view) apply.app(view);
       if (data.ok === true && view) {
-        const { MemoryResultSchema } = await loadSchemas();
         const result = MemoryResultSchema.safeParse(data.result);
         if (result.success)
           return {

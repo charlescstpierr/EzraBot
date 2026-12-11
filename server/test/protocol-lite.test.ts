@@ -84,6 +84,7 @@ function assertSameOutcome(actual: ParseOutcome, zodResult: { success: boolean; 
   assert.equal(actual.success, zodResult.success, `success mismatch for ${label}`);
   if (actual.success && zodResult.success) {
     assert.deepEqual(actual.data, zodResult.data, `data mismatch for ${label}`);
+    assert.equal(JSON.stringify(actual.data), JSON.stringify(zodResult.data), `key-order JSON mismatch for ${label}`);
   }
 }
 

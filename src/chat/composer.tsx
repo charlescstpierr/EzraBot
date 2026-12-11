@@ -4,6 +4,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type ReactNode,
 } from "react";
 import { Mic, Plus, Square, X } from "lucide-react";
@@ -301,6 +302,11 @@ export function ChatComposer({
     () => drafts.others(scope),
     [drafts, scope.botId, port.view.spaceId, foreignTick],
   );
+  const draftStatus = useSyncExternalStore(
+    drafts.onStatus,
+    drafts.status,
+    () => "durable" as const,
+  );
 
   const widthRef = useRef(0);
   const grownRef = useRef(false);
@@ -312,12 +318,8 @@ export function ChatComposer({
     const node = textarea.current;
     if (!node) return;
     const width = widthRef.current;
-    const safeChars =
-      width > 0
-        ? Math.max(12, Math.floor((width - 16) / 12.5))
-        : typeof window !== "undefined" && window.innerWidth >= 700
-          ? 48
-          : 12;
+    // Use an upper bound for wide glyphs (`W`, emoji) with no artificial floor so narrow screens never clip line 2.
+    const safeChars = width > 24 ? Math.floor((width - 24) / 16) : 0;
     const definitelyOneLine =
       !value.includes("\n") && value.length <= safeChars;
     // Fast path: already 1 line and guaranteed to fit on 1 line -> zero layout reads or style writes, even on ResizeObserver mount.
@@ -874,7 +876,7 @@ export function ChatComposer({
           </button>
         </div>
       ))}
-      {(storageError || drafts.status() !== "durable") && (
+      {(storageError || draftStatus !== "durable") && (
         <p role="status">
           Le stockage local est indisponible ou plein. Gardez cette page ouverte
           pour conserver votre envoi.

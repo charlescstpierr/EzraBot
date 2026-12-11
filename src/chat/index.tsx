@@ -768,6 +768,7 @@ function Thread({
             type="button"
             className="ez-chat-latest"
             onClick={() => {
+              follow.current = false;
               const node = scroll.current;
               if (node)
                 beforeEarlier.current = {

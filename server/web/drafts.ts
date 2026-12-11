@@ -33,6 +33,8 @@ export type DraftStatus = 'durable' | 'unavailable' | 'full';
 export type DraftBook = {
   readonly writerId: string;
   status(): DraftStatus;
+  /** Calls `listener` whenever `status()` changes, including after a deferred `writeSoon` flush fails. */
+  onStatus(listener: () => void): () => void;
   read<S extends DraftScope>(scope: S): ContentOf<S> | null;
   write<S extends DraftScope>(scope: S, content: ContentOf<S>): Capture;
   /**
@@ -148,12 +150,23 @@ export function openDrafts(options: {
   // A per-writer counter avoids calling crypto.randomUUID() on every keystroke while staying unique across tabs.
   const nextNonce = options.randomId ?? (() => `${writerId}:${++nonceSeq}`);
   const failedDrafts = new Map<string, Exclude<DraftStatus, 'durable'>>();
+  const statusListeners = new Set<() => void>();
+  let lastReportedStatus: DraftStatus = status;
+  const currentStatus = (): DraftStatus =>
+    [...failedDrafts.values()].includes('unavailable') ? 'unavailable' : failedDrafts.size ? 'full' : status;
+  const notifyStatus = (): void => {
+    const next = currentStatus();
+    if (next === lastReportedStatus) return;
+    lastReportedStatus = next;
+    for (const listener of [...statusListeners]) listener();
+  };
 
   const get = (key: string): string | null => {
     try {
       return local?.getItem(key) ?? null;
     } catch {
       status = 'unavailable';
+      notifyStatus();
       return null;
     }
   };
@@ -164,11 +177,13 @@ export function openDrafts(options: {
       if (draft) {
         failedDrafts.delete(key);
         status = 'durable';
+        notifyStatus();
       }
       return true;
     } catch (error) {
       status = isQuota(error) ? 'full' : 'unavailable';
       if (draft) failedDrafts.set(key, status);
+      notifyStatus();
       return false;
     }
   };
@@ -176,8 +191,10 @@ export function openDrafts(options: {
     try {
       local?.removeItem(key);
       failedDrafts.delete(key);
+      notifyStatus();
     } catch {
       status = 'unavailable';
+      notifyStatus();
     }
   };
   const keys = (): string[] => {
@@ -186,6 +203,7 @@ export function openDrafts(options: {
       return Array.from({ length: local.length }, (_, i) => local.key(i)).filter((key): key is string => key !== null);
     } catch {
       status = 'unavailable';
+      notifyStatus();
       return [];
     }
   };
@@ -236,6 +254,7 @@ export function openDrafts(options: {
     own.clear();
     seen.clear();
     failedDrafts.clear();
+    notifyStatus();
     const encodedSpace = encodeURIComponent(spaceId);
     draftPrefix = `${DRAFT}${encodedSpace}|`;
     const seenRoot = `${SEEN}${encodedSpace}|`;
@@ -370,7 +389,11 @@ export function openDrafts(options: {
 
   return {
     writerId,
-    status: () => [...failedDrafts.values()].includes('unavailable') ? 'unavailable' : failedDrafts.size ? 'full' : status,
+    status: currentStatus,
+    onStatus(listener) {
+      statusListeners.add(listener);
+      return () => { statusListeners.delete(listener); };
+    },
     read,
     write,
     writeSoon,
@@ -401,6 +424,7 @@ export function openDrafts(options: {
         if (targeted(key.slice(key.lastIndexOf('|') + 1))) remove(key);
       }
       for (const [id] of seen) if (targeted(id.slice(id.lastIndexOf('|') + 1))) seen.delete(id);
+      notifyStatus();
     },
   };
 }

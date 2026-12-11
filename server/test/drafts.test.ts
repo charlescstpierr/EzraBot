@@ -558,3 +558,27 @@ test('a send, a clear or a purge settles a typed draft that storage has not rece
   assert.equal(book.read(pixel), null);
   assert.doesNotMatch([...local.map.values()].join(''), /Bot supprimé/);
 });
+
+test('onStatus notifies listeners when a deferred writeSoon flush hits quota and when storage recovers', () => {
+  const opts: { quotaChars?: number } = { quotaChars: 10 };
+  const local = new MemoryStorage(opts);
+  const session = new MemoryStorage();
+  const timer = manualTimer();
+  const book = openDrafts({ local, session, now, schedule: timer.schedule });
+  book.useSpace('space-a');
+  const seen: string[] = [];
+  const off = book.onStatus(() => seen.push(book.status()));
+
+  book.writeSoon('space-a', mino, prompt('Brouillon plein'));
+  assert.deepEqual(seen, []);
+  timer.fire();
+  assert.equal(book.status(), 'full');
+  assert.deepEqual(seen, ['full']);
+
+  delete opts.quotaChars;
+  book.writeSoon('space-a', mino, prompt('Brouillon sauvé'));
+  timer.fire();
+  assert.equal(book.status(), 'durable');
+  assert.deepEqual(seen, ['full', 'durable']);
+  off();
+});
