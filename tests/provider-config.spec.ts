@@ -1,0 +1,234 @@
+import { spawn, type ChildProcess } from "node:child_process";
+import { mkdirSync, readdirSync, renameSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import { expect, test, type Page } from "@playwright/test";
+
+// The real compiled store, routers, admission and provider desk, started by tests/fixtures/providers-server.mjs.
+// The keyring is an in-memory stand-in for the desktop's encrypted vault; the local server is a fake Ollama on 127.0.0.1.
+// Every key here is synthetic. Screenshots and the video go outside the repository, to /tmp/ezrabot-proof-152/.
+
+const QA = "http://127.0.0.1:4388";
+const OLLAMA = "http://127.0.0.1:4387/v1";
+const KEY = "sk-test-ui-vault-123456";
+const LOCAL_KEY = "vllm-test-ui-local-123456";
+const PROOF = process.env.EZRABOT_PROOF_DIR ?? "/tmp/ezrabot-proof-152";
+
+let server: ChildProcess;
+test.beforeAll(async () => {
+  server = spawn(process.execPath, ["tests/fixtures/providers-server.mjs"], {
+    stdio: "inherit",
+  });
+  await expect
+    .poll(
+      () =>
+        fetch(`${QA}/api/view`).then(
+          (r) => r.ok,
+          () => false,
+        ),
+      { timeout: 30_000 },
+    )
+    .toBe(true);
+});
+test.afterAll(async () => {
+  if (!server || server.exitCode !== null || server.signalCode !== null) return;
+  const exited = new Promise((done) => server.once("exit", done));
+  server.kill("SIGTERM");
+  const timer = setTimeout(() => server.kill("SIGKILL"), 10_000);
+  await exited;
+  clearTimeout(timer);
+});
+
+async function shots(page: Page, name: string) {
+  mkdirSync(PROOF, { recursive: true });
+  for (const colorScheme of ["light", "dark"] as const) {
+    await page.emulateMedia({ colorScheme });
+    await page.screenshot({
+      path: `${PROOF}/${name}-${colorScheme}.png`,
+      fullPage: true,
+    });
+  }
+  await page.emulateMedia({ colorScheme: "light" });
+}
+
+async function openProviders(page: Page) {
+  await page.getByRole("button", { name: "Préférences", exact: true }).click();
+  await page
+    .getByRole("button", { name: /Fournisseurs IA : OpenAI, Anthropic/ })
+    .click();
+  await expect(
+    page.getByRole("tab", { name: "Fournisseurs IA", selected: true }),
+  ).toBeVisible();
+}
+
+const card = (page: Page, label: string) =>
+  page.getByRole("article", { name: `Fournisseur ${label}` });
+
+/** No key in the DOM, in any input's value, nor in any file of the server's data folder. */
+async function expectNoKey(page: Page, key: string) {
+  expect(await page.content()).not.toContain(key);
+  const values = await page
+    .locator("input")
+    .evaluateAll((inputs) => inputs.map((i) => (i as HTMLInputElement).value));
+  expect(values).not.toContain(key);
+  const files = (await (
+    await fetch(`${QA}/qa/key-in-files?key=${encodeURIComponent(key)}`)
+  ).json()) as { files: string[]; found: string[] };
+  expect(files.found).toEqual([]);
+}
+
+test("Préférences → Fournisseurs IA : OpenAI puis Ollama activés à chaud, visibles dans les réglages du Bot, retirés sans trace", async ({
+  browser,
+}) => {
+  test.setTimeout(90_000);
+  rmSync(join(PROOF, "video"), { recursive: true, force: true });
+  const context = await browser.newContext({
+    viewport: { width: 1280, height: 1500 },
+    recordVideo: {
+      dir: join(PROOF, "video"),
+      size: { width: 1280, height: 1500 },
+    },
+  });
+  const page = await context.newPage();
+  const keyBodies: string[] = [];
+  page.on("response", async (response) => {
+    if (
+      response.url().includes("/api/") &&
+      !response.url().includes("/api/stream")
+    ) {
+      const text = await response.text().catch(() => "");
+      keyBodies.push(text);
+    }
+  });
+
+  await page.goto(QA);
+  await openProviders(page);
+  await expect(
+    page.getByRole("note", { name: "Stockage des clés" }),
+  ).toContainText("Trousseau chiffré du système.");
+  for (const label of [
+    "OpenAI",
+    "Anthropic",
+    "Gemini",
+    "Local (Ollama / vLLM)",
+  ])
+    await expect(card(page, label)).toContainText("Non configuré");
+  await shots(page, "01-avant");
+
+  const openai = card(page, "OpenAI");
+  await openai.getByLabel("Clé API OpenAI").fill("court");
+  await openai.getByRole("button", { name: "Activer" }).click();
+  await expect(openai.getByRole("alert")).toContainText(
+    "La clé OpenAI est invalide",
+  );
+  await expect(openai.getByLabel("Clé API OpenAI")).toHaveValue("");
+  const local = card(page, "Local (Ollama / vLLM)");
+  await local
+    .getByLabel("Adresse du serveur (IP de bouclage)")
+    .fill("http://localhost:11434/v1");
+  await local.getByRole("button", { name: "Activer" }).click();
+  await expect(local.getByRole("alert")).toContainText(
+    "Le nom localhost est refusé",
+  );
+  await shots(page, "02-erreurs");
+
+  await openai.getByLabel("Clé API OpenAI").fill(KEY);
+  await openai.getByRole("button", { name: "Activer" }).click();
+  await expect(openai.getByRole("status")).toHaveText("OpenAI activé.");
+  await expect(openai).toContainText("Prêt");
+  await expect(openai).toContainText("Trousseau chiffré");
+  await expect(openai.getByLabel("Nouvelle clé API OpenAI")).toHaveValue("");
+  await expectNoKey(page, KEY);
+  await shots(page, "03-openai-actif");
+
+  await page.getByRole("button", { name: /^Nova / }).click();
+  await page
+    .getByRole("button", { name: /^Ouvrir les réglages (et le modèle )?de / })
+    .click();
+  const engine = page
+    .getByRole("region", { name: "Moteur de réponse" })
+    .getByRole("combobox", { name: "Moteur", exact: true });
+  await expect(engine.locator('option[value="openai"]')).toBeEnabled();
+  await expect(engine.locator('option[value="openai"]')).toHaveText("OpenAI");
+  await expect(engine.locator('option[value="anthropic"]')).toBeDisabled();
+  await engine.selectOption("openai");
+  await expect(
+    page.getByRole("region", { name: "Moteur de réponse" }),
+  ).toContainText("gpt-5.1");
+  await page
+    .getByRole("region", { name: "Moteur de réponse" })
+    .scrollIntoViewIfNeeded();
+  await shots(page, "04-reglages-bot-openai");
+
+  await openProviders(page);
+  const localCard = card(page, "Local (Ollama / vLLM)");
+  await localCard
+    .getByLabel("Adresse du serveur (IP de bouclage)")
+    .fill(OLLAMA);
+  await localCard
+    .getByLabel("Modèle par défaut (facultatif)")
+    .fill("qwen2.5:14b");
+  await localCard.getByLabel("Clé du serveur (facultatif)").fill(LOCAL_KEY);
+  await localCard.getByRole("button", { name: "Activer" }).click();
+  await expect(localCard.getByRole("status")).toHaveText(
+    "Local (Ollama / vLLM) activé.",
+  );
+  await expect(localCard).toContainText("Prêt");
+  await expect(localCard).toContainText("qwen2.5:14b, llama3.2:latest");
+  await expect(localCard.getByLabel("Clé du serveur (facultatif)")).toHaveValue(
+    "",
+  );
+  await expectNoKey(page, LOCAL_KEY);
+  await shots(page, "05-local-actif");
+
+  await fetch(`${QA}/qa/ollama?up=0`);
+  await localCard.getByRole("button", { name: "Vérifier" }).click();
+  await expect(localCard.getByRole("status")).toHaveText(
+    "Local (Ollama / vLLM) vérifié.",
+  );
+  await expect(localCard).toContainText("Indisponible");
+  await shots(page, "05b-local-hors-ligne");
+  await fetch(`${QA}/qa/ollama?up=1`);
+  await localCard.getByRole("button", { name: "Vérifier" }).click();
+  await expect(localCard).toContainText("Prêt");
+  await expect(localCard).toContainText("qwen2.5:14b, llama3.2:latest");
+  await shots(page, "05c-local-pret");
+
+  const openaiAgain = card(page, "OpenAI");
+  await openaiAgain.getByRole("button", { name: "Retirer" }).click();
+  await expect(
+    openaiAgain.getByRole("group", { name: "Retrait de OpenAI" }),
+  ).toContainText("Aucun autre fournisseur ne prendra le relais.");
+  await openaiAgain
+    .getByRole("button", { name: "Confirmer le retrait" })
+    .click();
+  await expect(openaiAgain.getByRole("status")).toHaveText("OpenAI retiré.");
+  await expect(openaiAgain).toContainText("Non configuré");
+  await expect(openaiAgain.getByLabel("Clé API OpenAI")).toHaveValue("");
+  await shots(page, "06-apres-retrait");
+
+  const diagnostics = (await (await fetch(`${QA}/api/diagnostics`)).json()) as {
+    providers: { engine: string; configured: boolean }[];
+  };
+  expect(
+    diagnostics.providers.find((p) => p.engine === "openai")?.configured,
+  ).toBe(false);
+  expect(
+    diagnostics.providers.find((p) => p.engine === "local")?.configured,
+  ).toBe(true);
+  await expectNoKey(page, KEY);
+  for (const body of keyBodies) {
+    expect(body).not.toContain(KEY);
+    expect(body).not.toContain(LOCAL_KEY);
+  }
+
+  await context.close();
+  const recorded = readdirSync(join(PROOF, "video")).filter((name) =>
+    name.endsWith(".webm"),
+  );
+  expect(recorded.length).toBe(1);
+  renameSync(
+    join(PROOF, "video", recorded[0]!),
+    join(PROOF, "provider-config-flow.webm"),
+  );
+  rmSync(join(PROOF, "video"), { recursive: true, force: true });
+});

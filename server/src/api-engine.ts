@@ -173,8 +173,10 @@ const parseJson = (text: string): unknown => {
   }
 };
 const parseArguments = (text: string): unknown => (text.trim() === '' ? {} : parseJson(text) ?? text);
-const servedModel = (value: unknown): string | null =>
-  typeof value === 'string' && value.length > 0 && value.length <= 200 ? value.replace(/^models\//, '') : null;
+/** True when `value` carries the provider's own key: such a name is never shown, stored or billed. */
+const holdsKey = (value: string, apiKey: string): boolean => apiKey.trim() !== '' && value.includes(apiKey.trim());
+const servedModel = (value: unknown, apiKey: string): string | null =>
+  typeof value === 'string' && value.length > 0 && value.length <= 200 && !holdsKey(value, apiKey) ? value.replace(/^models\//, '') : null;
 
 const failures = (provider: ApiEngineKind) => {
   const { name } = LABELS[provider];
@@ -249,7 +251,7 @@ function openai(options: ApiEngineOptions): Provider {
       }
       const chunk = frame(event, round, fail.malformed);
       if (!chunk) return;
-      round.served ??= servedModel(chunk.model);
+      round.served ??= servedModel(chunk.model, options.apiKey);
       if (chunk.error !== undefined) {
         round.failure = engineFailure('turn_failed', `${LABELS[options.provider].name} a signalé une erreur pendant la réponse.`);
         return;
@@ -339,7 +341,7 @@ function anthropic(options: ApiEngineOptions): Provider {
       switch (payload.type) {
         case 'message_start': {
           const message = record(payload.message);
-          round.served ??= servedModel(message.model);
+          round.served ??= servedModel(message.model, options.apiKey);
           const usage = record(message.usage);
           const read = tokens(usage.cache_read_input_tokens) ?? 0;
           const written = tokens(usage.cache_creation_input_tokens) ?? 0;
@@ -443,7 +445,7 @@ function gemini(options: ApiEngineOptions): Provider {
     accept(event, round, input) {
       const chunk = frame(event, round, fail.malformed);
       if (!chunk) return;
-      round.served ??= servedModel(chunk.modelVersion);
+      round.served ??= servedModel(chunk.modelVersion, options.apiKey);
       const own = parts.get(round) ?? [];
       parts.set(round, own);
       if (record(chunk.promptFeedback).blockReason !== undefined) {
@@ -565,7 +567,7 @@ async function localCatalog(options: ApiEngineOptions, signal?: AbortSignal): Pr
   }
   if (body === null) return { state: 'unavailable', message: `Le catalogue local dépasse la taille maximale autorisée (${MAX_CATALOG_BYTES >> 20} Mio). Ollama / vLLM annonce trop de modèles.` };
   const ids = [...new Set(list(record(parseJson(body)).data).map(model => record(model).id))]
-    .filter((id): id is string => typeof id === 'string' && MODEL_ID.test(id)).slice(0, MAX_LOCAL_MODELS);
+    .filter((id): id is string => typeof id === 'string' && MODEL_ID.test(id) && !holdsKey(id, options.apiKey)).slice(0, MAX_LOCAL_MODELS);
   if (!ids.length) return { state: 'unavailable', message: 'Ollama / vLLM n’annonce aucun modèle. Téléchargez-en un, par exemple avec « ollama pull qwen2.5:14b ».' };
   const preferred = options.model !== undefined && ids.includes(options.model) ? options.model : ids[0];
   return { state: 'ready', account: 'api', models: ids.map(id => ({ id, displayName: id, isDefault: id === preferred, ...EFFORTS.local, speeds: [] })) };

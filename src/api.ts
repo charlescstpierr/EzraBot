@@ -45,6 +45,12 @@ import {
   type ReplyPartial,
 } from "../server/src/live-protocol";
 import {
+  ProvidersConfigReplySchema,
+  type ProviderConfigInput,
+  type ProvidersConfigView,
+} from "../server/src/provider-config-protocol";
+import type { ApiEngineKind } from "../server/src/protocol";
+import {
   ChannelsReplySchema,
   type ChannelStatus,
 } from "../server/src/channel-protocol";
@@ -396,6 +402,46 @@ export const configureChannel = (
 /** The operator action: each send whose outcome is uncertain may be tried once more. */
 export const releaseUnknownSends = (kind: ChannelStatus["kind"]) =>
   channelsFetch(`/api/channels/${kind}/release-unknown`, {});
+/**
+ * The AI providers configured on this PC. A key leaves only in the body of a save request:
+ * nothing here keeps it, and no answer ever contains it.
+ */
+async function providersFetch(
+  url: string,
+  body?: object,
+  signal?: AbortSignal,
+): Promise<ProvidersConfigView> {
+  const response = await fetch(url, {
+    signal,
+    cache: "no-store",
+    headers: {
+      "x-mino-csrf": csrfToken(),
+      ...(body === undefined ? {} : { "content-type": "application/json" }),
+    },
+    ...(body === undefined
+      ? {}
+      : { method: "POST", body: JSON.stringify(body) }),
+  });
+  const data: unknown = await response.json().catch(() => null);
+  const parsed = ProvidersConfigReplySchema.safeParse(data);
+  if (parsed.success) {
+    const { ok: _ok, ...view } = parsed.data;
+    return view;
+  }
+  throw Error(
+    isRecord(data) && typeof data.message === "string"
+      ? data.message
+      : `Service indisponible (${response.status}).`,
+  );
+}
+export const fetchProviderConfig = (signal?: AbortSignal) =>
+  providersFetch("/api/providers/config", undefined, signal);
+export const saveProviderConfig = (input: ProviderConfigInput) =>
+  providersFetch("/api/providers/config", input);
+export const removeProviderConfig = (provider: ApiEngineKind) =>
+  providersFetch("/api/providers/config/remove", { provider });
+export const refreshProviderConfig = () =>
+  providersFetch("/api/providers/config/refresh", {});
 async function channelsFetch(
   url: string,
   body?: object,
