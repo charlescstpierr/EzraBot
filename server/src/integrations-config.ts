@@ -128,7 +128,8 @@ export type IntegrationsDeskOptions = {
 
 type Kept = { source: 'vault' | 'session'; persistent: boolean };
 /** Keyring slots as they were before a change: the previous secret, or null for an empty slot. */
-type Undo = ReadonlyArray<readonly [VaultSlot, string | null]>;
+type UndoValue = { kind: 'restore'; value: string } | { kind: 'remove' } | { kind: 'keep' };
+type Undo = ReadonlyArray<readonly [VaultSlot, UndoValue]>;
 type Active = {
   telegram: (Kept & { token: string }) | null;
   slack: (Kept & { appToken: string; botToken: string; botUserId?: string }) | null;
@@ -349,11 +350,12 @@ export function createIntegrationsDesk(options: IntegrationsDeskOptions): Integr
     }
   }
 
-  /** Puts the keyring back as it was before a failed change: the previous secrets, or nothing. Best effort. */
+  /** Puts the keyring back as it was before a failed change: restores known secrets, removes fresh ones, leaves unreadable ones untouched. */
   async function putBack(undo: Undo): Promise<void> {
-    for (const [slot, value] of undo) {
+    for (const [slot, entry] of undo) {
+      if (entry.kind === 'keep') continue;
       try {
-        if (value) await keyStore.save(value, slot);
+        if (entry.kind === 'restore') await keyStore.save(entry.value, slot);
         else await keyStore.remove(slot);
       } catch {
         log({ event: 'integrations', action: 'rollback', slot, ok: false });
@@ -372,23 +374,24 @@ export function createIntegrationsDesk(options: IntegrationsDeskOptions): Integr
 
   /**
    * Builds the rollback list before mutating vault slots. When a section is recorded as keyed on disk
-   * but was not restored into `active` (for example after a transient keyring read error at startup),
-   * re-read each slot first so a failed rotation or removal never erases existing secrets.
+   * but was not restored into `active`, re-read each slot first. A `null` read on a keyed slot can mean
+   * a decryption failure in `secret-vault.ts` (even with `persistent: true`), so rollback marks it `keep`
+   * instead of deleting it.
    */
   async function vaultUndo(
     slots: readonly VaultSlot[],
     known: Partial<Record<VaultSlot, string>>,
     mayExistInVault: boolean,
   ): Promise<Undo> {
-    const entries: Array<readonly [VaultSlot, string | null]> = [];
+    const entries: Array<readonly [VaultSlot, UndoValue]> = [];
     for (const slot of slots) {
       const value = known[slot];
       if (value !== undefined) {
-        entries.push([slot, value]);
+        entries.push([slot, { kind: 'restore', value }]);
         continue;
       }
       if (!mayExistInVault) {
-        entries.push([slot, null]);
+        entries.push([slot, { kind: 'remove' }]);
         continue;
       }
       let stored: string | null;
@@ -397,26 +400,27 @@ export function createIntegrationsDesk(options: IntegrationsDeskOptions): Integr
       } catch {
         throw new IntegrationRefused(503, 'Le trousseau du système n’a pas pu relire les secrets existants. Rien n’a été modifié. Réessayez.');
       }
-      if (stored === null && !keyStore.persistent) {
+      if (stored !== null) entries.push([slot, { kind: 'restore', value: stored }]);
+      else if (!keyStore.persistent) {
         throw new IntegrationRefused(503, 'Le trousseau du système n’est pas disponible pour vérifier les secrets existants. Rien n’a été modifié. Réessayez.');
-      }
-      entries.push([slot, stored]);
+      } else entries.push([slot, { kind: 'keep' }]);
     }
     return entries;
   }
 
   /**
    * Keeps every secret in the keyring, or in session memory when it has none. The source is `vault` only when all went there.
-   * A failed write puts back only the slots already written, so the keyring never keeps half of a change or erases untouched slots.
+   * Unreadable (`keep`) slots are written before readable ones, and a failed write puts back only the slots already written.
    */
   async function keep(entries: ReadonlyArray<readonly [VaultSlot, string]>, undo: Undo): Promise<'vault' | 'session'> {
     const undoBySlot = new Map(undo);
-    const written: Array<readonly [VaultSlot, string | null]> = [];
+    const ordered = [...entries].sort(([a], [b]) => Number(undoBySlot.get(a)?.kind !== 'keep') - Number(undoBySlot.get(b)?.kind !== 'keep'));
+    const written: Array<readonly [VaultSlot, UndoValue]> = [];
     try {
       const sources = [];
-      for (const [slot, value] of entries) {
+      for (const [slot, value] of ordered) {
         sources.push(await keyStore.save(value, slot));
-        written.push([slot, undoBySlot.get(slot) ?? null]);
+        written.push([slot, undoBySlot.get(slot) ?? { kind: 'remove' }]);
       }
       return sources.every(source => source === 'vault') ? 'vault' : 'session';
     } catch {
@@ -429,11 +433,12 @@ export function createIntegrationsDesk(options: IntegrationsDeskOptions): Integr
     for (const slot of slots) await keyStore.remove(slot);
   }
 
-  /** Takes a keyed section off: its keyring slots first, then the file. A failure at either step puts back only the removed slots. */
+  /** Takes a keyed section off: unreadable slots first, then readable ones, then the file. A failure puts back only removed slots. */
   async function removeKeyed(section: Section, undo: Undo): Promise<void> {
-    const removed: Array<readonly [VaultSlot, string | null]> = [];
+    const ordered = [...undo].sort(([, a], [, b]) => Number(a.kind !== 'keep') - Number(b.kind !== 'keep'));
+    const removed: Array<readonly [VaultSlot, UndoValue]> = [];
     try {
-      for (const entry of undo) {
+      for (const entry of ordered) {
         await keyStore.remove(entry[0]);
         removed.push(entry);
       }

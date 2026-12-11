@@ -845,3 +845,39 @@ test('Slack rotation and removal preserve stored tokens after a startup vault re
 
   await second.close();
 });
+
+test('Slack rotation rollback never erases a slot whose decryption returned null with persistent=true', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'mino-integrations-'));
+  const kept = new Map<VaultSlot, string>();
+  let unreadableApp = false;
+  let failBotSave = false;
+  const store: ProviderKeyStore = {
+    persistent: true,
+    async load(slot = 'composio') {
+      if (slot === 'slack-app' && unreadableApp) return null;
+      return kept.get(slot) ?? null;
+    },
+    async save(key, slot = 'composio') {
+      if (slot === 'slack-bot' && failBotSave) throw new Error('keyring refused');
+      kept.set(slot, key);
+      return 'vault';
+    },
+    async remove(slot = 'composio') { kept.delete(slot); },
+  };
+  const first = desk(dir, store, fakeRuntime().runtime);
+  assert.equal((await first.save({ section: 'slack', appToken: SECRETS.slackApp, botToken: SECRETS.slackBot })).status, 200);
+  await first.close();
+
+  // Simulates secret-vault.ts returning null on decryption failure while persistent remains true.
+  unreadableApp = true;
+  const second = desk(dir, store, fakeRuntime().runtime);
+  await second.restore();
+  assert.equal(second.view().channels.slack.configured, false);
+
+  failBotSave = true;
+  const rotated = await second.save({ section: 'slack', appToken: 'xapp-1-new-app-token-7777', botToken: 'xoxb-new-bot-token-7777' });
+  assert.equal(rotated.status, 503);
+  assert.equal(kept.get('slack-bot'), SECRETS.slackBot, 'the readable bot token is never touched or erased');
+  assert.equal(kept.has('slack-app'), true, 'rollback never deletes an unreadable keyed slot');
+  await second.close();
+});
