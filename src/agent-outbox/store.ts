@@ -1,9 +1,7 @@
-import {
-  AgentCommandSchema,
-  type AgentCommand,
-} from "../../server/src/agent-protocol";
+import type { AgentCommand } from "../../server/src/agent-protocol";
 import type { KeyValueStorage } from "../../server/web/drafts";
 import type { AgentsOutcome } from "../port";
+import { parseAgentCommand } from "../protocol-lite";
 
 export type OutboxEntry = {
   spaceId: string;
@@ -62,7 +60,7 @@ function parseEntry(
     command,
     ownerBotIds,
   } = value as Record<string, unknown>;
-  const parsed = AgentCommandSchema.safeParse(command);
+  const parsed = parseAgentCommand(command);
   if (
     space !== spaceId ||
     !parsed.success ||

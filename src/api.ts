@@ -1,13 +1,13 @@
-import {
-  CommandResultSchema,
-  DiagnosticsSchema,
-  type Command,
-  type DiagnosticsSnapshot,
-  type FileView,
-  type ImageMediaType,
-  type ProfileView,
-  type RefusalCode,
-  type RichMediaType,
+import { takeBootRead } from "./boot-reads";
+import type {
+  ApiEngineKind,
+  Command,
+  DiagnosticsSnapshot,
+  FileView,
+  ImageMediaType,
+  ProfileView,
+  RefusalCode,
+  RichMediaType,
 } from "../server/src/protocol";
 import type {
   ApprovalRule,
@@ -16,63 +16,153 @@ import type {
   WhatIf,
   WhatIfRequest,
 } from "../server/src/approval-policy";
-import {
-  TOOL_REFUSALS,
-  ToolResultSchema,
-  ToolsReplySchema,
-  type PcView,
-  type ToolCommand,
-  type ToolRefusalCode,
-  type ToolsReply,
-  type ToolsReplyOf,
+import type {
+  PcView,
+  ToolCommand,
+  ToolRefusalCode,
+  ToolsReply,
+  ToolsReplyOf,
 } from "../server/src/tools-protocol";
-import {
-  MEMORY_REFUSALS,
-  MemoryResultSchema,
-  ProvenanceSchema,
-  type MemoryCommand,
-  type MemoryRefusalCode,
-  type Provenance,
+import type {
+  MemoryCommand,
+  MemoryRefusalCode,
+  Provenance,
 } from "../server/src/memory-protocol";
 import type {
   AgentsView,
   AgentCommand,
   AgentRefusalCode,
 } from "../server/src/agent-protocol";
-import {
-  HelloSchema,
-  ReplyPartialSchema,
-  RevSchema,
-  STREAM_PATH,
-  type ReplyPartial,
-} from "../server/src/live-protocol";
-import {
-  ProvidersConfigReplySchema,
-  type ProviderConfigInput,
-  type ProvidersConfigView,
+import type { ReplyPartial } from "../server/src/live-protocol";
+import type {
+  ProviderConfigInput,
+  ProvidersConfigView,
 } from "../server/src/provider-config-protocol";
-import type { ApiEngineKind } from "../server/src/protocol";
-import {
-  ChannelsReplySchema,
-  type ChannelStatus,
-} from "../server/src/channel-protocol";
+import type { ChannelStatus } from "../server/src/channel-protocol";
 import type { CommandRunner, MissionResponse } from "./port";
+import {
+  MEMORY_REFUSALS,
+  STREAM_PATH,
+  TOOL_REFUSALS,
+  parseCommandResult,
+  parseHello,
+  parseReplyPartial,
+  parseRev,
+} from "./protocol-lite";
 
-async function getJson(url: string, signal?: AbortSignal): Promise<unknown> {
-  const response = await fetch(url, { signal });
+let schemasPromise: Promise<typeof import("./api-schemas")> | null = null;
+const loadSchemas = () =>
+  (schemasPromise ??= import("./api-schemas").catch((error) => {
+    schemasPromise = null;
+    throw error;
+  }));
+
+function raceAbort<T>(
+  promise: Promise<T>,
+  signal?: AbortSignal,
+): Promise<T> {
+  if (!signal) return promise;
+  if (signal.aborted) {
+    promise.catch(() => {});
+    return Promise.reject(
+      signal.reason ?? new DOMException("The operation was aborted.", "AbortError"),
+    );
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => {
+      promise.catch(() => {});
+      reject(
+        signal.reason ??
+          new DOMException("The operation was aborted.", "AbortError"),
+      );
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(value);
+      },
+      (error) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(error);
+      },
+    );
+  });
+}
+
+/** The page's early read of `name`, unless `signal` already ended. Null when it failed: the caller reads again. */
+async function bootRead(
+  name: "view" | "agents",
+  signal?: AbortSignal,
+): Promise<Response | null> {
+  if (signal?.aborted) {
+    signal.throwIfAborted();
+  }
+  const pending = takeBootRead(name);
+  if (!pending) return null;
+  return (await raceAbort(pending, signal)) ?? null;
+}
+async function getJson(
+  url: string,
+  signal?: AbortSignal,
+  early: Response | null = null,
+): Promise<unknown> {
+  const response = early ?? (await fetch(url, { signal }));
+  signal?.throwIfAborted();
   if (!response.ok)
     throw Error(
       `Service indisponible (${response.status}). Vos données restent sur le PC.`,
     );
-  return response.json();
+  return raceAbort(response.json(), signal);
 }
-export const getAppView = async (signal?: AbortSignal, after?: number) =>
-  (await getJson(
-    after === undefined ? "/api/view" : `/api/view?after=${after}`,
+/** The last view read and the tag the server gave it. A `304` answer means the view is still this one. */
+let lastView: { etag: string; view: PcView } | null = null;
+export async function getAppView(
+  signal?: AbortSignal,
+  after?: number,
+): Promise<PcView> {
+  const known = lastView;
+  const early =
+    after === undefined && known === null
+      ? await bootRead("view", signal)
+      : null;
+  const response =
+    early ??
+    (await fetch(
+      after === undefined ? "/api/view" : `/api/view?after=${after}`,
+      { signal, headers: known ? { "if-none-match": known.etag } : {} },
+    ));
+  signal?.throwIfAborted();
+  if (response.status === 304 && known) return known.view;
+  if (!response.ok)
+    throw Error(
+      `Service indisponible (${response.status}). Vos données restent sur le PC.`,
+    );
+  const view = (await raceAbort(response.json(), signal)) as PcView;
+  const etag = response.headers.get("etag");
+  lastView = etag ? { etag, view } : null;
+  return view;
+}
+/** The last missions view read and its tag, as for the app view. The early read's tag counts too. */
+let lastAgentsView: { etag: string; view: AgentsView } | null = null;
+export async function getAgentsView(signal?: AbortSignal): Promise<AgentsView> {
+  const known = lastAgentsView;
+  const response =
+    (await bootRead("agents", signal)) ??
+    (await fetch("/api/agents/view", {
+      signal,
+      headers: known ? { "if-none-match": known.etag } : {},
+    }));
+  if (response.status === 304 && known) return known.view;
+  const view = (await getJson(
+    "/api/agents/view",
     signal,
-  )) as PcView;
-export const getAgentsView = async (signal?: AbortSignal) =>
-  (await getJson("/api/agents/view", signal)) as AgentsView;
+    response,
+  )) as AgentsView;
+  const etag = response.headers.get("etag");
+  lastAgentsView = etag ? { etag, view } : null;
+  return view;
+}
 export const getMission = async (id: string, signal?: AbortSignal) =>
   (await getJson(
     `/api/agents/missions/${encodeURIComponent(id)}`,
@@ -100,11 +190,7 @@ export function openLive(on: LiveHandlers): () => void {
   source.addEventListener("error", () => on.down());
   const listen = <T>(
     name: string,
-    schema: {
-      safeParse(
-        value: unknown,
-      ): { success: true; data: T } | { success: false };
-    },
+    parse: (value: unknown) => { success: true; data: T } | { success: false },
     use: (value: T) => void,
   ) =>
     source.addEventListener(name, (event) => {
@@ -114,12 +200,12 @@ export function openLive(on: LiveHandlers): () => void {
       } catch {
         return;
       }
-      const parsed = schema.safeParse(value);
+      const parsed = parse(value);
       if (parsed.success) use(parsed.data);
     });
-  listen("hello", HelloSchema, (hello) => on.hello(hello.rev, hello.partials));
-  listen("rev", RevSchema, (event) => on.rev(event.rev));
-  listen("reply", ReplyPartialSchema, on.reply);
+  listen("hello", parseHello, (hello) => on.hello(hello.rev, hello.partials));
+  listen("rev", parseRev, (event) => on.rev(event.rev));
+  listen("reply", parseReplyPartial, on.reply);
   return () => source.close();
 }
 const appCodes = {
@@ -163,6 +249,7 @@ export async function getProvenance(
   );
   if (!isRecord(data)) throw Error("Réponse inattendue du service.");
   const { ok: _ok, ...provenance } = data;
+  const { ProvenanceSchema } = await loadSchemas();
   const parsed = ProvenanceSchema.safeParse(provenance);
   if (!parsed.success) throw Error("Réponse inattendue du service.");
   return parsed.data;
@@ -303,9 +390,11 @@ export async function toolsRequest<K extends ToolsReply["kind"]>(
   body?: unknown,
   signal?: AbortSignal,
 ): Promise<ToolsReplyOf<K>> {
-  const parsed = ToolsReplySchema.safeParse(
-    await toolsFetch(route, body, signal),
-  );
+  const [reply, { ToolsReplySchema }] = await Promise.all([
+    toolsFetch(route, body, signal),
+    loadSchemas(),
+  ]);
+  const parsed = ToolsReplySchema.safeParse(reply);
   if (!parsed.success || parsed.data.kind !== kind)
     throw Error("Réponse inattendue du service.");
   return parsed.data as ToolsReplyOf<K>;
@@ -431,9 +520,11 @@ export const revokeSkill = async (slug: string) =>
 export async function fetchDiagnostics(
   signal?: AbortSignal,
 ): Promise<DiagnosticsSnapshot> {
-  const parsed = DiagnosticsSchema.safeParse(
-    await getJson("/api/diagnostics", signal),
-  );
+  const [data, { DiagnosticsSchema }] = await Promise.all([
+    getJson("/api/diagnostics", signal),
+    loadSchemas(),
+  ]);
+  const parsed = DiagnosticsSchema.safeParse(data);
   if (!parsed.success) throw Error("Réponse inattendue du service.");
   return parsed.data;
 }
@@ -476,6 +567,7 @@ async function providersFetch(
       : { method: "POST", body: JSON.stringify(body) }),
   });
   const data: unknown = await response.json().catch(() => null);
+  const { ProvidersConfigReplySchema } = await loadSchemas();
   const parsed = ProvidersConfigReplySchema.safeParse(data);
   if (parsed.success) {
     const { ok: _ok, ...view } = parsed.data;
@@ -512,6 +604,7 @@ async function channelsFetch(
       : { method: "POST", body: JSON.stringify(body) }),
   });
   const data: unknown = await response.json().catch(() => null);
+  const { ChannelsReplySchema } = await loadSchemas();
   const parsed = ChannelsReplySchema.safeParse(data);
   if (parsed.success) return parsed.data.channels;
   throw Error(
@@ -590,7 +683,7 @@ export function createRunner(
       const view = isRecord(data.view) ? (data.view as PcView) : null;
       if (view) apply.app(view);
       if (data.ok === true && view) {
-        const result = CommandResultSchema.safeParse(data.result);
+        const result = parseCommandResult(data.result);
         if (result.success)
           return {
             kind: "accepted",
@@ -617,6 +710,16 @@ export function createRunner(
       };
     },
     async tools(input) {
+      let ToolResultSchema: (typeof import("./api-schemas"))["ToolResultSchema"];
+      try {
+        ({ ToolResultSchema } = await loadSchemas());
+      } catch {
+        return {
+          kind: "unknown",
+          message:
+            "Le module de validation de la page n’a pas pu se charger. Rechargez la page puis réessayez.",
+        };
+      }
       const received = await post(input, "/api/tools/commands");
       if (received.kind === "unknown") return received;
       const { data, status } = received;
@@ -650,6 +753,16 @@ export function createRunner(
       };
     },
     async memory(input) {
+      let MemoryResultSchema: (typeof import("./api-schemas"))["MemoryResultSchema"];
+      try {
+        ({ MemoryResultSchema } = await loadSchemas());
+      } catch {
+        return {
+          kind: "unknown",
+          message:
+            "Le module de validation de la page n’a pas pu se charger. Rechargez la page puis réessayez.",
+        };
+      }
       const received = await post(input, "/api/memory/commands");
       if (received.kind === "unknown") return received;
       const { data, status } = received;

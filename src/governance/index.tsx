@@ -11,10 +11,7 @@ import {
   type AuditActor,
   type AuditDecision,
 } from "../../server/src/approval-policy";
-import type {
-  DiagnosticsSnapshot,
-  EngineKind,
-} from "../../server/src/protocol";
+import type { DiagnosticsSnapshot } from "../../server/src/protocol";
 import { TOOL_SLUG } from "../../server/src/tools-protocol";
 import {
   createToolRule,
@@ -28,16 +25,9 @@ import { Channels } from "./channels";
 import { Providers } from "./providers";
 import { Skills } from "./skills";
 import { WhatIfPanel } from "./what-if";
+import { ENGINE_LABELS } from "./engines";
 import "./style.css";
 
-export const ENGINE_LABELS: Record<EngineKind, string> = {
-  codex: "Codex",
-  claude: "Claude (CLI)",
-  openai: "OpenAI",
-  anthropic: "Anthropic",
-  gemini: "Gemini",
-  local: "Local (Ollama / vLLM)",
-};
 const DECISIONS: Record<AuditDecision, string> = {
   approved_rule: "Approuvée par règle",
   approved_manual: "Approuvée sur le PC",

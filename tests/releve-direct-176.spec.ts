@@ -102,6 +102,40 @@ test("avec le flux direct, la page lit la vue une fois au démarrage, puis seule
   expect(readings.count).toBeGreaterThan(1);
 });
 
+test("changer de Bot ne relit pas la vue : la réponse de la commande la montre, et son annonce est ignorée une fois", async ({
+  page,
+  request,
+}) => {
+  const stamp = Date.now().toString(36);
+  const names = [`Écho A ${stamp}`, `Écho B ${stamp}`];
+  const ids = [
+    await createBot(request, names[0]!),
+    await createBot(request, names[1]!),
+  ];
+  const readings = viewReadings(page);
+  await page.goto("/");
+  await ready(page);
+  await page.waitForTimeout(1000);
+  // Each press must change the active Bot, so that the server answers with a new revision.
+  const start = ids.indexOf((await view(request, BASE)).activeBotId) === 0 ? 1 : 0;
+  for (const i of [start, 1 - start, start]) {
+    const before = readings.count;
+    const answered = page.waitForResponse(
+      (r) =>
+        new URL(r.url()).pathname === "/api/commands" &&
+        r.request().postDataJSON().type === "bot.select",
+    );
+    await botButton(page, names[i]!).click();
+    expect((await answered).ok()).toBe(true);
+    await page.waitForTimeout(800);
+    expect(readings.count - before, `vers ${names[i]}`).toBe(0);
+  }
+  // A change made elsewhere is still read.
+  const other = `Écho C ${stamp}`;
+  await createBot(request, other);
+  await expect(botButton(page, other)).toBeVisible({ timeout: 3000 });
+});
+
 test("quand le flux direct se coupe, la page relit la vue toute seule et montre les changements", async ({
   page,
   request,
@@ -123,6 +157,40 @@ test("quand le flux direct se coupe, la page relit la vue toute seule et montre 
   const name = `Repli ${Date.now().toString(36)}`;
   await createBot(request, name);
   await expect(botButton(page, name)).toBeVisible({ timeout: 3000 });
+});
+
+test("sans changement, la page relit la vue en 304 sans corps et la garde ; un changement ailleurs revient en 200", async ({
+  page,
+  request,
+}) => {
+  await page.route("**/api/stream", (route) =>
+    route.fulfill({
+      status: 200,
+      headers: { "content-type": "text/event-stream; charset=utf-8" },
+      body: `retry: 600000\n\nevent: hello\ndata: ${JSON.stringify({ rev: 0, partials: [] })}\n\n`,
+    }),
+  );
+  const statuses: number[] = [];
+  page.on("response", (response) => {
+    if (new URL(response.url()).pathname === "/api/view")
+      statuses.push(response.status());
+  });
+  await page.goto("/");
+  await ready(page);
+  const bots = await page.locator(".threads").getByRole("button").count();
+  await expect.poll(() => statuses.filter((s) => s === 304).length).toBeGreaterThanOrEqual(2);
+  expect(statuses[0]).toBe(200);
+  await page.evaluate(() =>
+    document.dispatchEvent(new Event("visibilitychange")),
+  );
+  await ready(page);
+  expect(await page.locator(".threads").getByRole("button").count()).toBe(bots);
+
+  const before = statuses.length;
+  const name = `Étiquette ${Date.now().toString(36)}`;
+  await createBot(request, name);
+  await expect(botButton(page, name)).toBeVisible({ timeout: 3000 });
+  expect(statuses.slice(before)).toContain(200);
 });
 
 /** `<time>` texts that differ from the browser's own format of their `dateTime`. */
@@ -192,7 +260,9 @@ test("l'onglet Missions suit les missions créées ailleurs sans recharger /api/
   let agentsPolls = 0;
   await page.route("**/api/agents/view", async (route) => {
     agentsPolls++;
-    const response = await route.fetch();
+    // The mock changes the view the server sends, so the page's tag must not get a 304 from the real server.
+    const { "if-none-match": _known, ...headers } = route.request().headers();
+    const response = await route.fetch({ headers });
     const body = (await response.json()) as {
       rev: number;
       missions: unknown[];

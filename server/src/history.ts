@@ -1,12 +1,13 @@
 import type { Exchange } from './context.js';
 import type { ContextPlan } from './protocol.js';
-import { condenseInlineVisualsForHistory } from './inline-visuals.js';
+import { inlineVisuals } from './lazy-visuals.js';
 
 type Coverage = Extract<ContextPlan, { policyVersion: 12 }>['history'];
 type Component = { by: string; text: string };
 type Entry = { index: number; components: Component[]; attachments: string[]; suffix: string[]; quota: number; kind: 'recent' | 'older' };
 const points = (text: string) => Array.from(text).length;
-const segmenter = new Intl.Segmenter('fr', { granularity: 'grapheme' });
+/** Built on first use: building it costs more at start than every excerpt of a session. */
+let segmenter: Intl.Segmenter | undefined;
 
 function excerpt(text: string, quota: number): { text: string; omittedChars: number } {
   const length = points(text);
@@ -14,7 +15,7 @@ function excerpt(text: string, quota: number): { text: string; omittedChars: num
   let head = '';
   let tail = '';
   let used = 0;
-  const segments = Array.from(segmenter.segment(text), part => part.segment);
+  const segments = Array.from((segmenter ??= new Intl.Segmenter('fr', { granularity: 'grapheme' })).segment(text), part => part.segment);
   let start = 0;
   while (start < segments.length) {
     const part = segments[start];
@@ -50,7 +51,7 @@ export function composeHistory(input: { exchanges: readonly Exchange[]; budgetCh
     index, kind: index >= exchanges.length - 2 ? 'recent' : 'older', quota: Infinity,
     // A visual block is read again as one line naming it: its code would fill the history and teaches nothing later.
     components: [{ by: exchange.request.trigger ? { routine: 'Routine', event: 'Événement', voice: 'Voix', checkin: 'Bilan' }[exchange.request.trigger] : 'Personne', text: exchange.request.text },
-      ...exchange.replies.map(reply => ({ by: reply.by, text: condenseInlineVisualsForHistory(reply.text) }))],
+      ...exchange.replies.map(reply => ({ by: reply.by, text: inlineVisuals().condenseInlineVisualsForHistory(reply.text) }))],
     attachments: exchange.request.attachments.map(file => `(fichier joint : ${file.name}, ${file.chars} caractères, non renvoyé)`),
     suffix: [
       ...(exchange.deliverable ? [index === deliverableIndex

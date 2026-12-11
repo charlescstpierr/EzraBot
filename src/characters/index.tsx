@@ -18,9 +18,10 @@ import {
 import type { AppOutcome, Port } from "../port";
 import { uid } from "../api";
 import { Mascot } from "../Mascot";
-import { ToolGrants } from "../tools";
-import { HonchoMemory } from "../memory";
-import { ENGINE_LABELS, useDiagnostics } from "../governance";
+import { ToolGrants } from "../tools/settings";
+import { HonchoMemory } from "../memory/honcho";
+import { useDiagnostics } from "../governance";
+import { ENGINE_LABELS } from "../governance/engines";
 import { CHARACTER_TEMPLATES, type CharacterTemplate } from "./templates";
 import "./style.css";
 const deletionLabels: Record<string, string> = {

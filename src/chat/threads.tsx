@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { MoreHorizontal } from "lucide-react";
-import {
-  THREAD_LIMITS,
-  type BotView,
-  type Command,
-  type ThreadView,
+import type {
+  BotView,
+  Command,
+  ThreadView,
 } from "../../server/src/protocol";
+import { THREAD_LIMITS } from "../protocol-lite";
 import { uid } from "../api";
 import { useDismiss } from "./dismiss";
 import type { Port } from "../port";

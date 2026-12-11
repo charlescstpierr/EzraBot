@@ -1,4 +1,14 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  Component,
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { createRoot } from "react-dom/client";
 // Global rules first: each view's own stylesheet comes after them in the bundle, so it wins every tie.
 import "./style.css";
@@ -56,26 +66,65 @@ import {
 import { Mascot } from "./Mascot";
 import { Markdown } from "./Markdown";
 import { ChatPage } from "./chat";
-import { ProfileSection, VisualPreferences } from "./profile";
 import { storageWrite } from "./chat/pending";
 import { forgetStaged } from "./chat/staged";
 import { openSendBook } from "./chat/send-book";
 import { SearchBox } from "./search";
-import { TaskCard, DocumentPanel } from "./documents";
+import { TaskCard } from "./documents/card";
 import { sourceChoice } from "./documents/source";
-import { MissionProposal, MissionList, MissionPanel } from "./missions";
-import { ProjectsPage } from "./projects";
-import { CharacterPanel, CharacterCreate } from "./characters";
-import { ToolCards, ToolConnections } from "./tools";
+import { MissionProposal } from "./missions";
+import { ToolCards } from "./tools";
 import { MemoryTrace } from "./memory";
-import { ResultsPage } from "./results";
-import { NeedsYouPage } from "./needs-you";
 import { buildNeedsYou } from "./needs-you/model";
-import { RoutinesPage } from "./routines";
-import { EventsPage } from "./events";
-import { ENGINE_LABELS, GovernancePage } from "./governance";
-import { BrowserSessionCard, BrowserSessionPanel } from "./browser-session";
+import { ENGINE_LABELS } from "./governance/engines";
+// The pages loaded at first visit bring their stylesheets into react-app.css too, but after every static import.
+// Imported here, they keep their place before the browser's, as when these pages were static.
+import "./governance/style.css";
+import "./characters/style.css";
+import "./results/style.css";
+import "./needs-you/style.css";
+import "./routines/style.css";
+import "./events/style.css";
+import { BrowserSessionCard } from "./browser-session";
 import { initTheme, useTheme, type ThemePreference } from "./theme";
+type SecondaryPages = typeof import("./secondary-pages");
+/** The module of the pages outside the chat, once it has loaded. */
+let secondaryPages: SecondaryPages | null = null;
+/**
+ * A page outside the chat. They all load together from `/chunks/` at the first visit of any of them. Once that module
+ * is in, every other page renders at once: a page that suspended would hide the previous page instead of closing it.
+ */
+function secondaryPage<K extends keyof SecondaryPages>(name: K) {
+  return lazy(() => {
+    const loaded = secondaryPages;
+    if (loaded)
+      // React reads a thenable that settles at once in the same render, with no fallback.
+      return {
+        then: (done: (page: { default: SecondaryPages[K] }) => void) =>
+          done({ default: loaded[name] }),
+      } as Promise<{ default: SecondaryPages[K] }>;
+    return import("./secondary-pages").then((module) => {
+      secondaryPages = module;
+      return { default: module[name] };
+    });
+  });
+}
+const ProfileSection = secondaryPage("ProfileSection");
+const VisualPreferences = secondaryPage("VisualPreferences");
+const DocumentPanel = secondaryPage("DocumentPanel");
+const MissionPanel = secondaryPage("MissionPanel");
+const ProjectsPage = secondaryPage("ProjectsPage");
+const CharacterPanel = secondaryPage("CharacterPanel");
+const CharacterCreate = secondaryPage("CharacterCreate");
+const ResultsPage = secondaryPage("ResultsPage");
+const NeedsYouPage = secondaryPage("NeedsYouPage");
+const RoutinesPage = secondaryPage("RoutinesPage");
+const EventsPage = secondaryPage("EventsPage");
+const GovernancePage = secondaryPage("GovernancePage");
+const MissionList = secondaryPage("MissionList");
+const BrowserSessionPanel = secondaryPage("BrowserSessionPanel");
+const ToolConnections = secondaryPage("ToolConnections");
+const loading = <div className="empty">Chargement…</div>;
 /** The tabs at the foot of the phone screen. Change this list to change them: every page also stays in the ☰ menu. */
 const PHONE_TABS = [
   { id: "chat", label: "Conversation", Icon: MessageCircle },
@@ -143,6 +192,32 @@ const THEME_CHOICES: [ThemePreference, string][] = [
   ["light", "Clair"],
   ["dark", "Sombre"],
 ];
+
+class PageBoundary extends Component<
+  { resetKey: string; children: ReactNode },
+  { failed: boolean }
+> {
+  state = { failed: false };
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+  componentDidUpdate(prev: { resetKey: string }) {
+    if (this.state.failed && prev.resetKey !== this.props.resetKey)
+      this.setState({ failed: false });
+  }
+  render() {
+    if (!this.state.failed) return this.props.children;
+    return (
+      <div className="empty" role="alert">
+        <h2>Impossible de charger cette vue.</h2>
+        <p>L’application a peut-être été mise à jour. Rechargez la page.</p>
+        <button className="black" onClick={() => location.reload()}>
+          Recharger la page
+        </button>
+      </div>
+    );
+  }
+}
 function App() {
   const theme = useTheme();
   const [view, setView] = useState<PcView | null>(null),
@@ -169,6 +244,20 @@ function App() {
   );
   const retiredSpaces = useRef(new Set<string>()),
     currentSpace = useRef<string | null>(null);
+  /** The newest app view shown. A live announcement older than it brings nothing. */
+  const shownApp = useRef<{ spaceId: string; rev: number } | null>(null);
+  /**
+   * The server announces a command's revision on the live stream before it answers the command. While a command of
+   * this page waits, announcements wait too (`held`). The revision its answer showed (`echo`) is then not read
+   * again, once. Any other announcement, the same revision after a key change included, still reads the view.
+   */
+  const announcements = useRef({
+    waiting: 0,
+    streamId: 0,
+    held: null as { rev: number; count: number } | null,
+    echo: null as { rev: number; streamId: number } | null,
+  });
+  const settleAnnouncements = useRef<() => void>(() => {});
   const applyApp = useCallback(
     (next: PcView) => {
       if (retiredSpaces.current.has(next.spaceId)) return;
@@ -179,6 +268,9 @@ function App() {
         retiredSpaces.current.add(currentSpace.current);
       currentSpace.current = next.spaceId;
       drafts.useSpace(next.spaceId);
+      const shown = shownApp.current;
+      if (shown?.spaceId !== next.spaceId || next.rev >= shown.rev)
+        shownApp.current = { spaceId: next.spaceId, rev: next.rev };
       setView((previous) =>
         previous?.spaceId === next.spaceId && previous.rev > next.rev
           ? previous
@@ -203,10 +295,33 @@ function App() {
     },
     [isAgentsMoving],
   );
-  const runner = useMemo(
-    () => createRunner({ app: applyApp, agents: applyAgents }),
-    [applyApp, applyAgents],
-  );
+  const runner = useMemo<CommandRunner>(() => {
+    const inner = createRunner({ app: applyApp, agents: applyAgents });
+    return {
+      ...inner,
+      async app(command) {
+        const live = announcements.current;
+        const before = shownApp.current;
+        const startStream = live.streamId;
+        live.waiting++;
+        try {
+          const result = await inner.app(command);
+          if (
+            live.streamId === startStream &&
+            result.kind === "accepted" &&
+            !result.replayed &&
+            result.view.spaceId === before?.spaceId &&
+            result.view.rev > before.rev
+          )
+            live.echo = { rev: result.view.rev, streamId: startStream };
+          return result;
+        } finally {
+          live.waiting--;
+          if (!live.waiting) settleAnnouncements.current();
+        }
+      },
+    };
+  }, [applyApp, applyAgents]);
   useEffect(() => {
     const watching = route.page === "missions" || route.page === "inbox";
     watchingMissions.current = watching;
@@ -223,7 +338,6 @@ function App() {
     let seenHello = false;
     let appMoving = true;
     let agentsMoving = false;
-    let shownRev = -1;
     let awaitedRev = -1;
     let pollStartedAt = 0;
 
@@ -277,8 +391,7 @@ function App() {
       const [app, agent] = responses;
       if (app.status === "fulfilled") {
         applyApp(app.value);
-        shownRev = app.value.rev;
-        if (awaitedRev > shownRev) again = true;
+        if (awaitedRev > app.value.rev) again = true;
       }
       awaitedRev = -1;
       if (agent.status === "fulfilled") {
@@ -318,8 +431,27 @@ function App() {
       if (!document.hidden) refresh.current();
     };
     document.addEventListener("visibilitychange", foreground);
+    const live = announcements.current;
+    function announce(rev: number, count = 1) {
+      const echo = live.echo;
+      live.echo = null;
+      const skipped =
+        echo !== null && echo.streamId === live.streamId && rev === echo.rev
+          ? 1
+          : 0;
+      if (count > skipped && rev >= (shownApp.current?.rev ?? -1))
+        refresh.current();
+    }
+    settleAnnouncements.current = () => {
+      const held = live.held;
+      live.held = null;
+      if (held !== null) announce(held.rev, held.count);
+    };
     const closeLive = openLive({
       hello(rev, partials) {
+        live.streamId++;
+        live.echo = null;
+        live.held = null;
         const reconnected = seenHello;
         seenHello = true;
         setLive(new Map(partials.map((p) => [p.workId, p])));
@@ -327,7 +459,7 @@ function App() {
         if (polling) {
           if (reconnected || Date.now() - pollStartedAt > 150) again = true;
           else awaitedRev = Math.max(awaitedRev, rev);
-        } else if (reconnected || rev !== shownRev) {
+        } else if (reconnected || rev !== shownApp.current?.rev) {
           refresh.current();
         } else {
           scheduleApp();
@@ -335,12 +467,21 @@ function App() {
         }
       },
       rev(rev) {
-        if (rev >= shownRev) refresh.current();
+        if (live.waiting) {
+          if (live.held === null || rev > live.held.rev)
+            live.held = { rev, count: 1 };
+          else if (rev === live.held.rev) live.held.count++;
+        } else {
+          announce(rev);
+        }
       },
       reply(partial) {
         setLive((previous) => mergeReply(previous, partial));
       },
       down() {
+        live.streamId++;
+        live.echo = null;
+        live.held = null;
         if (!streaming) return;
         streaming = false;
         clearTimeout(agentsTimer);
@@ -354,6 +495,7 @@ function App() {
       clearTimeout(agentsTimer);
       refresh.current = () => {};
       wakeAgents.current = () => {};
+      settleAnnouncements.current = () => {};
       document.removeEventListener("visibilitychange", foreground);
     };
   }, [applyApp, applyAgents, isAgentsMoving]);
@@ -416,6 +558,19 @@ function App() {
     window.addEventListener("storage", changed);
     return () => window.removeEventListener("storage", changed);
   }, [outbox]);
+  useEffect(() => {
+    // Typed drafts reach storage after a short pause. A page that closes or hides writes them now.
+    const flush = () => drafts.flush();
+    const hidden = () => {
+      if (document.visibilityState === "hidden") drafts.flush();
+    };
+    window.addEventListener("pagehide", flush);
+    document.addEventListener("visibilitychange", hidden);
+    return () => {
+      window.removeEventListener("pagehide", flush);
+      document.removeEventListener("visibilitychange", hidden);
+    };
+  }, [drafts]);
   useEffect(() => {
     if (!view) return;
     drafts.useSpace(view.spaceId);
@@ -568,7 +723,16 @@ function App() {
       view?.engine.state === "ready" &&
       view.engine.models.find((m) => m.id === model)?.displayName) ||
       model);
-  const actionable = view ? buildNeedsYou(view, agents).actionableCount : 0;
+  const actionable = useMemo(
+    () => (view ? buildNeedsYou(view, agents).actionableCount : 0),
+    [view, agents],
+  );
+  /** The last message text of each Bot's threads, read in one pass over the messages. */
+  const lastText = useMemo(() => {
+    const last = new Map<string, string>();
+    for (const m of view?.messages ?? []) last.set(m.threadBotId, m.text);
+    return last;
+  }, [view?.messages]);
   const nav = [
     { id: "chat", label: "Conversation", Icon: MessageCircle },
     { id: "inbox", label: "À votre tour", Icon: Bell },
@@ -657,9 +821,7 @@ function App() {
                 <span>
                   <strong>{bot.name}</strong>
                   <small>
-                    {view.messages
-                      .filter((m) => m.threadBotId === bot.id)
-                      .at(-1)?.text ?? bot.title}
+                    {lastText.get(bot.id) ?? bot.title}
                   </small>
                 </span>
                 {route.page === "chat" && route.botId === bot.id && (
@@ -831,134 +993,138 @@ function App() {
           )
         ) : (
           <div className="app-page">
-            {route.page === "document" ? (
-              <DocumentPanel
-                key={`${port.view.spaceId}:${route.workId}`}
-                port={port}
-                workId={route.workId}
-                drafts={drafts}
-                versionId={route.versionId}
-              />
-            ) : route.page === "results" ? (
-              <ResultsPage port={port} unavailable={Boolean(offline)} />
-            ) : route.page === "inbox" ? (
-              <NeedsYouPage port={port} unavailable={Boolean(offline)} />
-            ) : route.page === "routines" ? (
-              <RoutinesPage port={port} routineId={route.routineId} />
-            ) : route.page === "events" ? (
-              <EventsPage port={port} subscriptionId={route.subscriptionId} />
-            ) : route.page === "governance" ? (
-              <GovernancePage
-                key={route.tab ?? "rules"}
-                port={port}
-                tab={route.tab}
-              />
-            ) : route.page === "browser" ? (
-              <BrowserSessionPanel
-                key={route.sessionId}
-                csrfToken={csrfToken()}
-                watch={route.sessionId}
-              />
-            ) : route.page === "projects" ? (
-              <ProjectsPage port={port} />
-            ) : route.page === "missions" ? (
-              route.missionId ? (
-                <MissionPanel port={port} missionId={route.missionId} />
-              ) : (
-                <MissionList port={port} />
-              )
-            ) : route.page === "characters" ? (
-              <>
-                <div className="character-tabs">
-                  {port.view.bots.map((bot) => (
-                    <button
-                      className="outline"
-                      key={bot.id}
-                      onClick={() => go({ page: "characters", botId: bot.id })}
-                    >
-                      <Mascot shape={bot.shape} color={bot.color} size={25} />
-                      {bot.name}
-                      <span
-                        className="badge"
-                        aria-hidden="true"
-                        title="Moteur de réponse"
-                      >
-                        {bot.engine ? ENGINE_LABELS[bot.engine] : "Défaut"}
-                      </span>
-                    </button>
-                  ))}
-                  <button
-                    className="outline"
-                    onClick={() => go({ page: "characters" })}
-                  >
-                    <Plus size={16} />
-                    Nouveau Bot
-                  </button>
-                </div>
-                {route.botId ? (
-                  <CharacterPanel
-                    key={route.botId}
-                    port={port}
-                    botId={route.botId}
-                  />
+            <PageBoundary resetKey={route.page}>
+              <Suspense fallback={loading}>
+              {route.page === "document" ? (
+                <DocumentPanel
+                  key={`${port.view.spaceId}:${route.workId}`}
+                  port={port}
+                  workId={route.workId}
+                  drafts={drafts}
+                  versionId={route.versionId}
+                />
+              ) : route.page === "results" ? (
+                <ResultsPage port={port} unavailable={Boolean(offline)} />
+              ) : route.page === "inbox" ? (
+                <NeedsYouPage port={port} unavailable={Boolean(offline)} />
+              ) : route.page === "routines" ? (
+                <RoutinesPage port={port} routineId={route.routineId} />
+              ) : route.page === "events" ? (
+                <EventsPage port={port} subscriptionId={route.subscriptionId} />
+              ) : route.page === "governance" ? (
+                <GovernancePage
+                  key={route.tab ?? "rules"}
+                  port={port}
+                  tab={route.tab}
+                />
+              ) : route.page === "browser" ? (
+                <BrowserSessionPanel
+                  key={route.sessionId}
+                  csrfToken={csrfToken()}
+                  watch={route.sessionId}
+                />
+              ) : route.page === "projects" ? (
+                <ProjectsPage port={port} />
+              ) : route.page === "missions" ? (
+                route.missionId ? (
+                  <MissionPanel port={port} missionId={route.missionId} />
                 ) : (
-                  <CharacterCreate
-                    key={port.view.spaceId}
-                    port={port}
-                    showPageError={setError}
-                  />
-                )}
-              </>
-            ) : (
-              <div className="content-page">
-                <div className="eyebrow">VOTRE CARNET LOCAL</div>
-                <h1>Les idées à garder.</h1>
-                {port.view.carnet.map((publication) => (
-                  <article key={publication.id} className="publication">
-                    <span className="card-label">
-                      PUBLIÉ · VERSION {publication.versionN} ·{" "}
-                      {new Date(publication.createdAt).toLocaleDateString(
-                        "fr-CA",
-                      )}
-                    </span>
-                    <h2>{publication.title}</h2>
-                    <Markdown text={publication.body} />
-                    <div className="actions">
-                      <a
-                        className="outline"
-                        href={`/api/publications/${publication.id}/download`}
-                      >
-                        <Download size={16} />
-                        Télécharger
-                      </a>
+                  <MissionList port={port} />
+                )
+              ) : route.page === "characters" ? (
+                <>
+                  <div className="character-tabs">
+                    {port.view.bots.map((bot) => (
                       <button
                         className="outline"
-                        onClick={() =>
-                          go({
-                            page: "document",
-                            workId: publication.workId,
-                            versionId: publication.versionId,
-                          })
-                        }
+                        key={bot.id}
+                        onClick={() => go({ page: "characters", botId: bot.id })}
                       >
-                        Ouvrir la version publiée
-                        <ArrowRight size={16} />
+                        <Mascot shape={bot.shape} color={bot.color} size={25} />
+                        {bot.name}
+                        <span
+                          className="badge"
+                          aria-hidden="true"
+                          title="Moteur de réponse"
+                        >
+                          {bot.engine ? ENGINE_LABELS[bot.engine] : "Défaut"}
+                        </span>
                       </button>
-                    </div>
-                  </article>
-                ))}
-                {!port.view.carnet.length && (
-                  <div className="empty">
-                    <BookOpen size={38} />
-                    <h3>Votre carnet attend ses premières idées.</h3>
-                    <p>
-                      Un document doit être confirmé avant sa publication
-                      locale.
-                    </p>
+                    ))}
+                    <button
+                      className="outline"
+                      onClick={() => go({ page: "characters" })}
+                    >
+                      <Plus size={16} />
+                      Nouveau Bot
+                    </button>
                   </div>
-                )}
-              </div>
-            )}
+                  {route.botId ? (
+                    <CharacterPanel
+                      key={route.botId}
+                      port={port}
+                      botId={route.botId}
+                    />
+                  ) : (
+                    <CharacterCreate
+                      key={port.view.spaceId}
+                      port={port}
+                      showPageError={setError}
+                    />
+                  )}
+                </>
+              ) : (
+                <div className="content-page">
+                  <div className="eyebrow">VOTRE CARNET LOCAL</div>
+                  <h1>Les idées à garder.</h1>
+                  {port.view.carnet.map((publication) => (
+                    <article key={publication.id} className="publication">
+                      <span className="card-label">
+                        PUBLIÉ · VERSION {publication.versionN} ·{" "}
+                        {new Date(publication.createdAt).toLocaleDateString(
+                          "fr-CA",
+                        )}
+                      </span>
+                      <h2>{publication.title}</h2>
+                      <Markdown text={publication.body} />
+                      <div className="actions">
+                        <a
+                          className="outline"
+                          href={`/api/publications/${publication.id}/download`}
+                        >
+                          <Download size={16} />
+                          Télécharger
+                        </a>
+                        <button
+                          className="outline"
+                          onClick={() =>
+                            go({
+                              page: "document",
+                              workId: publication.workId,
+                              versionId: publication.versionId,
+                            })
+                          }
+                        >
+                          Ouvrir la version publiée
+                          <ArrowRight size={16} />
+                        </button>
+                      </div>
+                    </article>
+                  ))}
+                  {!port.view.carnet.length && (
+                    <div className="empty">
+                      <BookOpen size={38} />
+                      <h3>Votre carnet attend ses premières idées.</h3>
+                      <p>
+                        Un document doit être confirmé avant sa publication
+                        locale.
+                      </p>
+                    </div>
+                  )}
+                </div>
+              )}
+            </Suspense>
+            </PageBoundary>
           </div>
         )}
         <nav className="tab-bar" aria-label="Onglets">
@@ -1045,14 +1211,16 @@ function App() {
                 <Settings size={28} />
                 <h2>Votre espace personnel</h2>
                 {port && (
-                  <ProfileSection
-                    view={port.view}
-                    run={runner.app}
-                    apply={applyApp}
-                  />
-                )}
-                {port && (
-                  <VisualPreferences view={port.view} run={runner.app} />
+                  <PageBoundary resetKey={dialog}>
+                    <Suspense fallback={loading}>
+                      <ProfileSection
+                        view={port.view}
+                        run={runner.app}
+                        apply={applyApp}
+                      />
+                      <VisualPreferences view={port.view} run={runner.app} />
+                    </Suspense>
+                  </PageBoundary>
                 )}
                 <p>
                   React et Three.js avec les données conservées sur votre PC.
@@ -1094,7 +1262,13 @@ function App() {
                   Client de référence
                   <ArrowRight size={16} />
                 </a>
-                {port && <ToolConnections port={port} />}
+                {port && (
+                  <PageBoundary resetKey={dialog}>
+                    <Suspense fallback={loading}>
+                      <ToolConnections port={port} />
+                    </Suspense>
+                  </PageBoundary>
+                )}
                 <button
                   className="outline"
                   onClick={() => setDialog("computer")}

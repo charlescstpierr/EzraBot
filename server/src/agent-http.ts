@@ -1,8 +1,10 @@
+import { randomBytes } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { AgentCommandSchema, type AgentsView, type MissionResponse } from './agent-protocol.js';
 import type { AgentEngine } from './agent-engine.js';
 import type { AgentWorker } from './agent-worker.js';
 import type { CoordinationDeps, Missions } from './missions.js';
+import { matchesEtag } from './etag.js';
 
 /** Where a request comes from once its caller has authenticated it: the PC page, or a paired device. */
 export type AgentScope = 'pc' | 'device';
@@ -10,7 +12,8 @@ export type AgentScope = 'pc' | 'device';
 const PREFIX: Record<AgentScope, string> = { pc: '/api/agents/', device: '/m/agents/' };
 const PC_ONLY = new Set(['project.add', 'project.update', 'project.archive']);
 const BODY_LIMIT = 64 * 1024;
-const HEADERS = { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer' };
+const SECURITY = { 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer' };
+const HEADERS = { 'content-type': 'application/json; charset=utf-8', ...SECURITY };
 
 export type AgentRoutes = ReturnType<typeof createAgentRoutes>;
 
@@ -28,6 +31,22 @@ export function createAgentRoutes(options: { missions: Missions; worker: AgentWo
     const current = missions.view();
     const projects = scope === 'pc' ? current.projects : current.projects.filter(p => !p.archived);
     return { ...current, projects, engine: engine.status() };
+  };
+
+  type EncodedView = { text: string; json: Buffer; etag: string };
+  /**
+   * The last view sent to each scope. The same text keeps its bytes and its tag, so a poll that finds nothing new
+   * answers `304`. The tag takes a new number for each new text, and a word drawn at start, so a page open before a
+   * restart never matches. The text is compared, not the revision: a project's `git` comes from its folder.
+   */
+  const encoded: Partial<Record<AgentScope, EncodedView>> = {};
+  const etagPrefix = `W/"${randomBytes(9).toString('base64url')}-`;
+  let encodings = 0;
+  const encodedView = (scope: AgentScope): EncodedView => {
+    const text = JSON.stringify(view(scope));
+    const last = encoded[scope];
+    if (last?.text === text) return last;
+    return encoded[scope] = { text, json: Buffer.from(text), etag: `${etagPrefix}${++encodings}"` };
   };
 
   function waitForChange(after: string | null, res: ServerResponse): Promise<void> {
@@ -65,7 +84,14 @@ export function createAgentRoutes(options: { missions: Missions; worker: AgentWo
       await waitForChange(url.searchParams.get('after'), res);
       if (res.destroyed) return true;
       recheck();
-      send(res, 200, view(scope));
+      const current = encodedView(scope);
+      if (matchesEtag(req.headers['if-none-match'], current.etag)) {
+        res.writeHead(304, { ...SECURITY, etag: current.etag });
+        res.end();
+      } else {
+        res.writeHead(200, { ...HEADERS, etag: current.etag });
+        res.end(current.json);
+      }
       return true;
     }
     const detail = /^missions\/([A-Za-z0-9_-]{1,80})$/.exec(route);

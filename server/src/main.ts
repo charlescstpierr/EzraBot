@@ -12,9 +12,9 @@ import { createLiveHub } from './live.js';
 import { createHttpServer } from './http.js';
 import { openStore, StoreLockedError, type Store } from './store.js';
 import { createWorker } from './worker.js';
-import { openDevices, type Devices } from './devices.js';
-import { createDeviceServer } from './device-http.js';
-import { createBrowserAdmission, type BrowserAdmission } from './web-admission.js';
+import type { Devices } from './devices.js';
+import type { createDeviceServer } from './device-http.js';
+import type { BrowserAdmission } from './web-admission.js';
 import { createAgentEngine } from './agent-engine.js';
 import { createAgentRoutes } from './agent-http.js';
 import { createAgentWorker } from './agent-worker.js';
@@ -24,7 +24,6 @@ import { buildMissionChatContext } from './mission-context.js';
 import { ApiProviderConfigError, HonchoConfigError, takeApiProviderConfig, takeHonchoConfig, takeProviderKey } from './child-env.js';
 import { withMemoryCapabilities } from './memory-ledger.js';
 import { createMemoryDesk } from './memory-desk.js';
-import { createComposioProvider, createComposioSdk } from './composio.js';
 import { takeKeyStore, type IpcChannel } from './provider-key.js';
 import { createProviderDesk, providerSwitch } from './provider-config.js';
 import { createActionDesk } from './tool-desk.js';
@@ -34,11 +33,11 @@ import { EventIngressConfigError, createEventIngress, takeEventIngressConfig } f
 import { McpConfigError, createMcpHub, takeMcpConfig } from './mcp-client.js';
 import { WebSearchConfigError, createWebSearch, takeWebSearchConfig } from './web-search.js';
 import { browserFromEnv } from './browser-sandbox.js';
-import { createBrowserSessionRegistry, podmanSessionDriver } from './browser-session.js';
-import { createBrowserSessionTools, type BrowserSessionTools } from './browser-session-tools.js';
+import type { BrowserSessionTools } from './browser-session-tools.js';
 import { sandboxInstanceId } from './sandbox.js';
 import { builtinReads } from './builtin-reads.js';
 import { createSkillRegistry, skillsForTurn } from './skills.js';
+import { providerOnFirstCall } from './tool-provider.js';
 import { ChannelConfigError } from './channel-adapter.js';
 import { createChannelRuntime, createThreadReplyHandler, takeChannelConfig } from './channel-runtime.js';
 
@@ -140,9 +139,8 @@ const ipcChannel: IpcChannel | undefined = typeof process.send === 'function'
   ? { send: msg => process.send!(msg), on: (ev, fn) => { process.on(ev, fn); }, off: (ev, fn) => { process.off(ev, fn); } }
   : undefined;
 const keyStore = takeKeyStore(process.env, ipcChannel);
-const vaultProviderKey = envProviderKey ? null : await keyStore.load();
-const providerKey = envProviderKey ?? vaultProviderKey;
-const providerKeySource = envProviderKey ? 'env' as const : vaultProviderKey ? 'vault' as const : null;
+// Kick off the keyring IPC read immediately so it overlaps with SQLite open and recovery below.
+const vaultProviderKeyPromise = envProviderKey ? Promise.resolve(null) : keyStore.load();
 
 const policy = (() => {
   try {
@@ -221,23 +219,32 @@ const providerDesk = createProviderDesk({
   ...providerSwitch({ routers: [engine, docEngine], admission: store.admission }),
   onChange: () => store.touch(),
 });
-await providerDesk.restore();
+const [vaultProviderKey] = await Promise.all([vaultProviderKeyPromise, providerDesk.restore()]);
+const providerKey = envProviderKey ?? vaultProviderKey;
+const providerKeySource = envProviderKey ? 'env' as const : vaultProviderKey ? 'vault' as const : null;
 const mcp = mcpServers ? createMcpHub(mcpServers, { clientVersion: VERSION }) : null;
 // The « Navigateur des Bots » sessions use the browser image under their own container label. A takeover waits for the chat bridge's steps on that session.
 const browserImage = process.env.MINO_BROWSER_IMAGE?.trim();
-const browserSessions = browserImage
-  ? createBrowserSessionRegistry({ driver: podmanSessionDriver({ image: browserImage, instanceId: sandboxInstanceId(dataDir) }), confirmAgentPause: input => sessionTools?.confirmAgentPause(input) ?? Promise.resolve(true) })
+// Its modules load only on a server that has the image.
+const [sessionModule, sessionToolsModule] = browserImage ? await Promise.all([import('./browser-session.js'), import('./browser-session-tools.js')]) : [];
+const browserSessions = browserImage && sessionModule
+  ? sessionModule.createBrowserSessionRegistry({ driver: sessionModule.podmanSessionDriver({ image: browserImage, instanceId: sandboxInstanceId(dataDir) }), confirmAgentPause: input => sessionTools?.confirmAgentPause(input) ?? Promise.resolve(true) })
   : undefined;
-const sessionTools: BrowserSessionTools | undefined = browserSessions ? createBrowserSessionTools({ registry: browserSessions }) : undefined;
+const sessionTools: BrowserSessionTools | undefined = browserSessions && sessionToolsModule ? sessionToolsModule.createBrowserSessionTools({ registry: browserSessions }) : undefined;
+// The Composio SDK loads at the provider's first call: a server without a key never pays for it at start.
+const composioProvider = (apiKey: string) => providerOnFirstCall(async () => {
+  const { createComposioProvider, createComposioSdk } = await import('./composio.js');
+  return createComposioProvider({ sdk: createComposioSdk(apiKey), ownerId: store.tools.ownerId });
+});
 const desk = createActionDesk({
   store, port, log, mcp,
   reads: builtinReads({ webSearch: webSearch ? createWebSearch(webSearch) : null, browser }),
   ...(sessionTools ? { sessionTools: sessionTools.tools } : {}),
-  provider: providerKey ? createComposioProvider({ sdk: createComposioSdk(providerKey), ownerId: store.tools.ownerId }) : null,
+  provider: providerKey ? composioProvider(providerKey) : null,
   keySource: providerKeySource,
   keyManager: {
     get persistent() { return keyStore.persistent; },
-    createProvider: apiKey => createComposioProvider({ sdk: createComposioSdk(apiKey), ownerId: store.tools.ownerId }),
+    createProvider: composioProvider,
     save: apiKey => keyStore.save(apiKey),
     remove: () => keyStore.remove(),
     // The pages read the key state with the view: a new revision tells them to read it again.
@@ -270,6 +277,8 @@ if (deviceUrl) {
   const certPath = process.env.MINO_DEVICE_CERT;
   const keyPath = process.env.MINO_DEVICE_KEY;
   if (!certPath || !keyPath) fail('La connexion téléphone exige MINO_DEVICE_CERT et MINO_DEVICE_KEY, avec un certificat approuvé par le téléphone.');
+  // The phone modules load only on a server that has a phone connection.
+  const [{ openDevices }, { createDeviceServer }, { createBrowserAdmission }] = await Promise.all([import('./devices.js'), import('./device-http.js'), import('./web-admission.js')]);
   try {
     const url = new URL(deviceUrl);
     if (url.protocol !== 'https:' || url.username || url.password || url.pathname !== '/' || url.search || url.hash) fail('MINO_DEVICE_URL doit contenir uniquement une origine HTTPS.');

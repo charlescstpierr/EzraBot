@@ -69,6 +69,59 @@ test('a PC static file shows its new bytes after a rebuild and keeps no-store', 
   }
 });
 
+test('a page chunk of the PC app is served from dist/web/chunks only, with no-store', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'mino-static-chunks-'));
+  mkdirSync(join(root, 'web'), { recursive: true });
+  mkdirSync(join(root, 'dist/web/chunks'), { recursive: true });
+  writeFileSync(join(root, 'web/react.html'), '<!doctype html><meta name="csrf" content="__MINO_CSRF__">');
+  writeFileSync(join(root, 'dist/web/react-app.js'), 'import("./chunks/panel-AB12.js");');
+  rewrite(join(root, 'dist/web/chunks/panel-AB12.js'), 'export const panel = 1;', 1_000);
+  writeFileSync(join(root, 'secret.js'), 'export const secret = 1;');
+  const store = openStore({ path: join(root, 'mino.sqlite'), mascots: loadMascots(join(repo, 'assets/mascots.json')) });
+  const engine: Engine = { status: () => READY, catalog: async () => READY, close: async () => {}, onUsage: () => () => {}, run: () => new Promise(() => {}) };
+  const worker = createWorker({ store, engines: { chat: engine, doc: engine } });
+  const probe = createServer();
+  const port = await listen(probe);
+  await close(probe);
+  const server = createHttpServer({ store, worker, engine, port, root, csrfToken: 's'.repeat(64) });
+  await new Promise<void>(r => server.listen(port, '127.0.0.1', r));
+  // Raw request paths: fetch would resolve `..` before sending.
+  const get = (path: string): Promise<{ status: number; headers: IncomingHttpHeaders; text: string }> => new Promise((done, fail) => {
+    request({ host: '127.0.0.1', port, path }, res => {
+      const chunks: Buffer[] = [];
+      res.on('data', (chunk: Buffer) => chunks.push(chunk));
+      res.on('end', () => done({ status: res.statusCode ?? 0, headers: res.headers, text: Buffer.concat(chunks).toString() }));
+    }).on('error', fail).end();
+  });
+  try {
+    const chunk = await get('/chunks/panel-AB12.js');
+    assert.deepEqual(
+      { status: chunk.status, cache: chunk.headers['cache-control'], type: chunk.headers['content-type'], text: chunk.text },
+      { status: 200, cache: 'no-store', type: 'text/javascript; charset=utf-8', text: 'export const panel = 1;' },
+    );
+    assert.equal(chunk.headers['x-content-type-options'], 'nosniff');
+    rewrite(join(root, 'dist/web/chunks/panel-AB12.js'), 'export const panel = 2;', 2_000);
+    assert.equal((await get('/chunks/panel-AB12.js')).text, 'export const panel = 2;');
+    for (const path of [
+      '/chunks/missing-ZZ99.js',
+      '/chunks/../../secret.js',
+      '/chunks/..%2F..%2Fsecret.js',
+      '/chunks/%2e%2e/%2e%2e/secret.js',
+      '/chunks/sub/panel-AB12.js',
+      '/chunks/panel-AB12.js.map',
+      '/chunks/',
+    ]) {
+      const refused = await get(path);
+      assert.equal(refused.status, 404, path);
+      assert.doesNotMatch(refused.text, /secret|panel = /, path);
+    }
+  } finally {
+    await close(server);
+    await worker.close();
+    store.close();
+  }
+});
+
 test('a phone browser file shows its new bytes after a new export and keeps no-store', async () => {
   const root = mkdtempSync(join(tmpdir(), 'mino-static-phone-'));
   mkdirSync(join(root, '_expo/static/js/web'), { recursive: true });
@@ -141,5 +194,37 @@ test('a phone browser script is compressed when the client accepts it, and a new
     assert.equal(image.body.length, 4096);
   } finally {
     await close(server);
+  }
+});
+
+test('the PC index prefers built dist/web/react.html with modulepreload links and falls back to web/react.html', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'mino-static-html-'));
+  mkdirSync(join(root, 'web'), { recursive: true });
+  mkdirSync(join(root, 'dist/web'), { recursive: true });
+  writeFileSync(join(root, 'web/react.html'), '<!doctype html><head><meta name="mino-csrf" content="__MINO_CSRF__"></head><body>source</body>');
+  writeFileSync(
+    join(root, 'dist/web/react.html'),
+    '<!doctype html><head><meta name="mino-csrf" content="__MINO_CSRF__"><link rel="modulepreload" href="/chunks/a.js"></head><body>built</body>',
+  );
+  const store = openStore({ path: join(root, 'mino.sqlite'), mascots: loadMascots(join(repo, 'assets/mascots.json')) });
+  const engine: Engine = { status: () => READY, catalog: async () => READY, close: async () => {}, onUsage: () => () => {}, run: () => new Promise(() => {}) };
+  const worker = createWorker({ store, engines: { chat: engine, doc: engine } });
+  const probe = createServer();
+  const port = await listen(probe);
+  await close(probe);
+  const csrf = 'c'.repeat(64);
+  const server = createHttpServer({ store, worker, engine, port, root, csrfToken: csrf });
+  await new Promise<void>(r => server.listen(port, '127.0.0.1', r));
+  try {
+    const res = await fetch(`http://127.0.0.1:${port}/`);
+    assert.equal(res.status, 200);
+    const body = await res.text();
+    assert.match(body, /<link rel="modulepreload" href="\/chunks\/a\.js">/);
+    assert.match(body, new RegExp(`content="${csrf}"`));
+    assert.match(body, /built/);
+  } finally {
+    await close(server);
+    await worker.close();
+    store.close();
   }
 });

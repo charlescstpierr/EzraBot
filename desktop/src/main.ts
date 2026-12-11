@@ -19,6 +19,9 @@ function serverEntry(): string {
     : resolve(__dirname, '../../../server/dist/src/main.js');
 }
 
+/** A warm server is ready before the starting page would paint: the hidden window waits this long before showing it. */
+const STARTING_PAGE_DELAY_MS = 400;
+
 function fatal(message: string): never {
   dialog.showErrorBox('EzraBot', message);
   process.exit(1);
@@ -51,6 +54,8 @@ function run(): void {
   let window: BrowserWindow | null = null;
   /** The page the window shows, kept while the window does not exist yet: a startup error waits for it. */
   let page = startingPage();
+  /** Shows the starting page of the first launch, unless another page comes first. */
+  let startingTimer: NodeJS.Timeout | undefined;
   let backend: Backend | null = null;
   let starting: Promise<void> | null = null;
   let closeConfirmed = false;
@@ -67,6 +72,7 @@ function run(): void {
   });
 
   function show(url: string): Promise<void> {
+    clearTimeout(startingTimer);
     page = url;
     return window ? window.loadURL(url).catch(() => undefined) : Promise.resolve();
   }
@@ -113,7 +119,8 @@ function run(): void {
       return;
     }
     log({ event: 'engines-missing' });
-    if (window && !window.isDestroyed() && !quitting) {
+    // Native GTK dialogs abort Electron with SIGTRAP under Ozone headless (no display).
+    if (window && !window.isDestroyed() && !quitting && app.commandLine.getSwitchValue('ozone-platform') !== 'headless') {
       void dialog.showMessageBox(window, { type: 'warning', title: 'EzraBot', message: 'Moteur de réponse introuvable', detail: ENGINES_NOTICE });
     }
   }
@@ -155,6 +162,7 @@ function run(): void {
 
   /** Stops the server if it still runs, then every process left with its marker, even after a crash. */
   async function shutdown(): Promise<void> {
+    clearTimeout(startingTimer);
     await starting?.catch(() => undefined);
     const running = backend;
     backend = null;
@@ -211,8 +219,13 @@ function run(): void {
       event.preventDefault();
       void confirmClose(window);
     });
-    window.on('closed', () => { window = null; });
-    void show(page);
+    window.on('closed', () => {
+      clearTimeout(startingTimer);
+      window = null;
+    });
+    // At launch the window stays hidden until its first page: the app itself, when the server is ready in time.
+    if (page === startingPage()) startingTimer = setTimeout(() => void show(page), STARTING_PAGE_DELAY_MS);
+    else void show(page);
   });
   restart();
 }

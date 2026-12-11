@@ -80,7 +80,7 @@ export function classifyVisualFence(info: string, code: string): { kind: InlineV
   return { kind: language, title: found || FALLBACK_TITLES[language] };
 }
 
-const markdown = new MarkdownIt({ html: false, linkify: false });
+let markdown: ReturnType<typeof MarkdownIt> | undefined;
 
 type Line = { start: number; end: number };
 /** A top-level fence, located in the source by its lines. `end` excludes the line break after its last line. */
@@ -101,7 +101,7 @@ function linesOf(text: string): Line[] {
 
 function topLevelFences(text: string): Fence[] {
   const lines = linesOf(text);
-  return markdown.parse(text, {}).flatMap(token => {
+  return (markdown ??= new MarkdownIt({ html: false, linkify: false })).parse(text, {}).flatMap(token => {
     if (token.type !== 'fence' || token.level !== 0 || !token.map) return [];
     const [first, after] = token.map;
     const last = lines[after - 1];
@@ -114,8 +114,18 @@ function topLevelFences(text: string): Fence[] {
   });
 }
 
+/**
+ * True for every text with a top-level `mermaid` or `visual` fence, and for a few others. A top-level fence opens a
+ * line with at most 3 spaces, then 3 or more backticks or tildes; its info string, trimmed, starts with the language,
+ * which ends at a space or at the end of the line. markdown-it keeps the info string raw: no escape or entity can
+ * spell the language. Indented code, quotes and lists never hold a top-level fence, and this test may still match them.
+ */
+const MAY_HAVE_VISUAL = /^ {0,3}(?:`{3,}|~{3,})\s*(?:mermaid|visual)(?:$|\s)/im;
+
 /** Splits a reply into Markdown and visual blocks. Text around the blocks is kept verbatim. */
 export function parseInlineVisuals(text: string): { segments: InlineVisualSegment[]; blocks: InlineVisualBlock[] } {
+  // Most replies hold no visual: they skip the Markdown parse.
+  if (!MAY_HAVE_VISUAL.test(text)) return { segments: text ? [{ kind: 'markdown', text }] : [], blocks: [] };
   const segments: InlineVisualSegment[] = [];
   const blocks: InlineVisualBlock[] = [];
   let cursor = 0;
@@ -168,31 +178,4 @@ export function replaceInlineVisualsForChannel(text: string): string {
 /** True when a `visual` block names Chart.js, so its frame receives the library. */
 export function usesChartJs(code: string): boolean {
   return /\bChart\b/.test(code);
-}
-
-/** Where a message came from, as the store recorded it. */
-export type VisualProvenance = {
-  role: 'user' | 'assistant';
-  lane: string | null;
-  taskId: string | null;
-  toolExecutionId: string | null;
-  originKind: string | null;
-  channelKind: string | null;
-};
-
-export type VisualProvenanceVerdict =
-  | { allowed: true }
-  | { allowed: false; reason: 'not_assistant' | 'not_chat' | 'receipt' | 'event' | 'external_channel' | 'unknown_origin' };
-
-const RENDERED_ORIGINS: readonly string[] = ['human', 'voice', 'routine', 'checkin'];
-
-/** Only a chat reply to a request of the person, their voice, a routine or a check-in, read on EzraBot itself, renders its visuals. */
-export function canRenderInlineVisuals(p: VisualProvenance): VisualProvenanceVerdict {
-  if (p.role !== 'assistant') return { allowed: false, reason: 'not_assistant' };
-  if (p.lane !== 'chat' || p.taskId !== null) return { allowed: false, reason: 'not_chat' };
-  if (p.toolExecutionId !== null) return { allowed: false, reason: 'receipt' };
-  if (p.channelKind !== null) return { allowed: false, reason: 'external_channel' };
-  if (p.originKind === 'event') return { allowed: false, reason: 'event' };
-  if (p.originKind === null || !RENDERED_ORIGINS.includes(p.originKind)) return { allowed: false, reason: 'unknown_origin' };
-  return { allowed: true };
 }

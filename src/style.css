@@ -436,9 +436,34 @@ main > header {
   height: 100%;
   display: block;
 }
-.mascot > canvas {
-  position: absolute;
-  inset: 0;
+/* The new Bot preview sways and breathes on a single composited layer: no SVG re-rasterization or JS loop. */
+.mascot[data-mascot-state="idle"] {
+  animation: ez-mascot-idle 7.85s ease-in-out infinite;
+  will-change: transform;
+  contain: layout style paint;
+}
+.mascot[data-paused] {
+  animation-play-state: paused;
+}
+@keyframes ez-mascot-idle {
+  0%,
+  100% {
+    transform: rotate(1.4deg) scale(1.012);
+  }
+  25% {
+    transform: rotate(0deg) scale(0.988);
+  }
+  50% {
+    transform: rotate(-1.4deg) scale(1.012);
+  }
+  75% {
+    transform: rotate(0deg) scale(0.988);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .mascot {
+    animation: none;
+  }
 }
 .welcome h1 {
   font-size: 37px;

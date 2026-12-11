@@ -30,7 +30,7 @@ import {
   QA_VALID_KEY,
   SEND_EMAIL,
 } from "../server/dist/test/fixtures/fake-composio.js";
-import { ProviderError } from "../server/dist/src/composio.js";
+import { ProviderError } from "../server/dist/src/tool-provider.js";
 import { createSessionKeyStore } from "../server/dist/src/provider-key.js";
 import { startFakeHoncho } from "../server/dist/test/fixtures/fake-honcho.js";
 import { DEFAULT_POLICY } from "../server/dist/src/admission.js";

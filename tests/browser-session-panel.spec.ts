@@ -10,7 +10,7 @@ const root = join(import.meta.dirname, "..");
 const ENTRY = `
 import { createElement } from "react";
 import { createRoot } from "react-dom/client";
-import { BrowserSessionPanel } from "./src/browser-session/index.tsx";
+import { BrowserSessionPanel } from "./src/browser-session/panel.tsx";
 
 const calls = [];
 const held = [];

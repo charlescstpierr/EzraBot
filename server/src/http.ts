@@ -1,14 +1,15 @@
-import { timingSafeEqual } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
-import { join } from 'node:path';
+import { join, sep } from 'node:path';
 import { resolveChoice } from './domain.js';
 import type { Engine } from './engine.js';
 import { choiceEngine, isRouter } from './engine-pool.js';
 import { ATTACHMENT_LIMITS, CommandSchema, ENGINE_KINDS, IMAGE_MEDIA_TYPES, LIMITS, PROFILE_LIMITS, RICH_MEDIA_TYPES, type DispatchOutcome, type EngineKind, type ProviderView, type ReadsView, type RefusalCode } from './protocol.js';
 import type { DownloadFile, Store } from './store.js';
 import type { Worker } from './worker.js';
-import { DeviceError, type Devices } from './devices.js';
+import { DeviceError } from './device-error.js';
+import type { Devices } from './devices.js';
 import { z } from 'zod';
 import type { BrowserAdmission } from './web-admission.js';
 import type { AgentRoutes } from './agent-http.js';
@@ -22,12 +23,12 @@ import { buildSkillDraftFromThread } from './skill-draft-from-thread.js';
 import { handleChannelRoute } from './channel-http.js';
 import type { ChannelRuntime } from './channel-runtime.js';
 import type { BrowserSessionRegistry } from './browser-session.js';
-import { createBrowserSessionHttpHandler, type BrowserSessionLogEntry } from './browser-session-http.js';
+import type { BrowserSessionLogEntry } from './browser-session-http.js';
 import { createFileCache } from './browser-static.js';
+import { matchesEtag } from './etag.js';
 import { BROWSER_SESSIONS_PATH } from './browser-session-protocol.js';
 import type { ProviderDesk } from './provider-config-protocol.js';
-import { parseInlineVisuals } from './inline-visuals.js';
-import { VISUAL_THEMES, renderInlineVisualHtml } from './visual-renderer.js';
+import { inlineVisuals } from './lazy-visuals.js';
 
 export type HttpOptions = {
   store: Store;
@@ -70,6 +71,9 @@ const STATIC_FILES: Record<string, { file: string; type: string }> = {
   '/app.js': { file: 'dist/web/app.js', type: 'text/javascript; charset=utf-8' },
   '/device-admin.js': { file: 'dist/web/device-admin.js', type: 'text/javascript; charset=utf-8' },
 };
+
+/** A page of the React app loaded at its first visit. The name holds no slash, so it never leaves `dist/web/chunks`. */
+const CHUNK_PATH = /^\/chunks\/([A-Za-z0-9._-]+\.js)$/;
 
 const SECURITY_HEADERS = {
   'content-security-policy': "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; frame-src 'self'",
@@ -222,15 +226,58 @@ export function createHttpServer(options: HttpOptions): Server {
   const longPoll = options.longPollMs ?? 25_000;
   const hosts = new Set([`127.0.0.1:${port}`, `localhost:${port}`]);
   const origins = new Set([`http://127.0.0.1:${port}`, `http://localhost:${port}`]);
-  const indexHtml = readFileSync(join(root, 'web/react.html'), 'utf8').replace('__MINO_CSRF__', csrfToken);
+  const builtIndex = join(root, 'dist/web/react.html');
+  const indexHtml = readFileSync(existsSync(builtIndex) ? builtIndex : join(root, 'web/react.html'), 'utf8').replace('__MINO_CSRF__', csrfToken);
   const readStatic = createFileCache();
-  let nextView: Promise<Buffer> | null = null;
-  /** The PC view as UTF-8 JSON, encoded once per store view. Paired devices get their own projection, which has no tools field. */
-  function viewJson(schedule: 'immediate' | 'microtask' = 'immediate'): Promise<Buffer> {
+  const chunksRoot = join(root, 'dist/web/chunks');
+  function readChunk(file: string): Buffer {
+    try {
+      const base = realpathSync(chunksRoot);
+      const target = realpathSync(file);
+      if (!target.startsWith(`${base}${sep}`) || !statSync(target).isFile())
+        throw new HttpRefusal(404, 'Introuvable.');
+      return readStatic(target).bytes;
+    } catch (error) {
+      if (error instanceof HttpRefusal) throw error;
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT' || (error as NodeJS.ErrnoException).code === 'ENOTDIR')
+        throw new HttpRefusal(404, 'Introuvable.');
+      throw error;
+    }
+  }
+  type EncodedView = { rev: number; head: Buffer; tail: string; json: Buffer; etag: string };
+  let nextView: Promise<EncodedView> | null = null;
+  /**
+   * The last PC view encoded: `head` holds every field that only a new revision changes, and ends with a comma. `tail`
+   * holds the fields that move without one; it is small, so each request reads it again. `etag` names `json`: it takes
+   * a new number each time `json` is replaced, and a word drawn at start, so a page open before a restart never matches.
+   */
+  let encoded: EncodedView | null = null;
+  const etagPrefix = `W/"${randomBytes(9).toString('base64url')}-`;
+  let encodings = 0;
+  const encode = (rev: number, head: Buffer, tail: string): EncodedView =>
+    ({ rev, head, tail, json: Buffer.concat([head, Buffer.from(tail)]), etag: `${etagPrefix}${++encodings}"` });
+  function tailJson(clock: ReturnType<Store['clockView']>): string {
+    const tail: Pick<PcView, keyof typeof clock | 'engine' | 'tools' | 'memory'> = {
+      ...clock, engine: engine.status(), tools: options.actions?.view() ?? store.tools.view({ state: 'missing_key' }), memory: store.memory.view(),
+    };
+    return JSON.stringify(tail).slice(1);
+  }
+  /**
+   * The PC view as UTF-8 JSON. The store view is built again only for a new revision. Paired devices get their own
+   * projection, which has no tools field.
+   */
+  function viewJson(schedule: 'immediate' | 'microtask' = 'immediate'): Promise<EncodedView> {
+    if (encoded?.rev === store.rev) {
+      const tail = tailJson(store.clockView());
+      if (tail !== encoded.tail) encoded = encode(encoded.rev, encoded.head, tail);
+      return Promise.resolve(encoded);
+    }
     nextView ??= storeViewSoon(store, schedule).then(base => {
       nextView = null;
-      const view: PcView = { ...base, engine: engine.status(), tools: options.actions?.view() ?? store.tools.view({ state: 'missing_key' }), memory: store.memory.view() };
-      return Buffer.from(JSON.stringify(view));
+      const { routines, events, checkin, ...rest } = base;
+      const tail = tailJson({ routines, events, checkin });
+      encoded = encode(base.rev, Buffer.from(`${JSON.stringify(rest).slice(0, -1)},`), tail);
+      return encoded;
     }, (error: unknown) => {
       nextView = null;
       throw error;
@@ -242,7 +289,7 @@ export function createHttpServer(options: HttpOptions): Server {
   async function sendWithView<T extends { ok: boolean }>(res: ServerResponse, status: number, outcome: T): Promise<void> {
     const head = JSON.stringify(outcome).slice(0, -1);
     const view = await viewJson('microtask');
-    send(res, status, 'application/json; charset=utf-8', Buffer.concat([Buffer.from(`${head},"view":`), view, CLOSE]));
+    send(res, status, 'application/json; charset=utf-8', Buffer.concat([Buffer.from(`${head},"view":`), view.json, CLOSE]));
   }
 
   function waitForChange(after: number, req: IncomingMessage): Promise<void> {
@@ -288,11 +335,18 @@ export function createHttpServer(options: HttpOptions): Server {
     if (!sameSecret(typeof token === 'string' ? token : undefined, csrfToken)) throw new HttpRefusal(403, 'Session expirée. Rechargez la page.');
   }
 
-  const browserSessions = options.browserSessions
-    ? createBrowserSessionHttpHandler({
-      registry: options.browserSessions, checkLocalGet: requireLocalGet, checkLocalPost: requireLocalCaller, ...(options.browserSessionLog ? { logger: options.browserSessionLog } : {}),
-    })
-    : null;
+  type BrowserSessionHandler = ReturnType<typeof import('./browser-session-http.js')['createBrowserSessionHttpHandler']>;
+  let browserSessionHandler: Promise<BrowserSessionHandler> | undefined;
+  /** The « Navigateur des Bots » routes load at their first request, and only on a server that has the sessions. */
+  function browserSessions(registry: BrowserSessionRegistry): Promise<BrowserSessionHandler> {
+    browserSessionHandler ??= import('./browser-session-http.js').then(({ createBrowserSessionHttpHandler }) => createBrowserSessionHttpHandler({
+      registry, checkLocalGet: requireLocalGet, checkLocalPost: requireLocalCaller, ...(options.browserSessionLog ? { logger: options.browserSessionLog } : {}),
+    }), error => {
+      browserSessionHandler = undefined;
+      throw error;
+    });
+    return browserSessionHandler;
+  }
 
   /** Raw bytes, the declared type in `Content-Type` and the UTF-8 name percent-encoded in `X-Mino-Filename`. */
   async function upload(req: IncomingMessage, res: ServerResponse): Promise<void> {
@@ -437,16 +491,18 @@ export function createHttpServer(options: HttpOptions): Server {
    * One visual block of a stored reply, as its own document. Only a frame of this same origin may ask, and only a chat
    * reply whose provenance allows visuals is served: being an assistant message is never enough.
    */
-  function sendInlineVisual(req: IncomingMessage, res: ServerResponse, url: URL, messageId: string, index: number): void {
+  async function sendInlineVisual(req: IncomingMessage, res: ServerResponse, url: URL, messageId: string, index: number): Promise<void> {
     if (req.headers['sec-fetch-dest'] !== 'iframe') throw new HttpRefusal(403, 'Ouvrez ce visuel depuis Mino.');
     if (req.headers['sec-fetch-site'] !== 'same-origin') throw new HttpRefusal(403, 'Visuel refusé depuis une autre origine.');
     const themes = url.searchParams.getAll('theme');
+    // The renderer loads with the first visual served.
+    const { VISUAL_THEMES, renderInlineVisualHtml } = await import('./visual-renderer.js');
     const theme = themes.length === 1 ? VISUAL_THEMES.find(name => name === themes[0]) : undefined;
     if (!theme) throw new HttpRefusal(400, 'Thème attendu : light ou dark.');
     const source = store.messageVisualSource(messageId);
     if (!source.found) throw new HttpRefusal(404, 'Ce message n’existe pas.');
     if (!source.verdict.allowed) throw new HttpRefusal(403, 'Les visuels de ce message ne s’affichent pas.');
-    const block = parseInlineVisuals(source.text).blocks.find(candidate => candidate.index === index);
+    const block = inlineVisuals().parseInlineVisuals(source.text).blocks.find(candidate => candidate.index === index);
     if (!block) throw new HttpRefusal(404, 'Ce visuel n’existe pas.');
     if (block.status !== 'ready') throw new HttpRefusal(422, block.status === 'incomplete' ? 'Ce visuel est incomplet.' : 'Ce visuel dépasse les limites d’affichage.');
     send(res, 200, 'text/html; charset=utf-8', renderInlineVisualHtml({ block, theme, root }), FRAME_HEADERS);
@@ -481,7 +537,7 @@ export function createHttpServer(options: HttpOptions): Server {
       throw new HttpRefusal(404, 'Introuvable.');
     }
     if (await handleChannelRoute({ req, res, path, runtime: options.channels, checkLocalGet: requireLocalRead, checkLocalPost: requireLocalPost, sendJson, readJson })) return;
-    if (browserSessions && await browserSessions(req, res, url)) return;
+    if (options.browserSessions && await (await browserSessions(options.browserSessions))(req, res, url)) return;
     if (path === BROWSER_SESSIONS_PATH || path.startsWith(`${BROWSER_SESSIONS_PATH}/`)) {
       // The same guards as a configured server, then a reply the panel can show.
       if (req.method === 'GET') requireLocalGet(req);
@@ -554,6 +610,8 @@ export function createHttpServer(options: HttpOptions): Server {
     if (path === '/') return send(res, 200, 'text/html; charset=utf-8', indexHtml);
     const asset = STATIC_FILES[path];
     if (asset) return send(res, 200, asset.type, readStatic(join(root, asset.file)).bytes);
+    const chunk = CHUNK_PATH.exec(path)?.[1];
+    if (chunk) return send(res, 200, 'text/javascript; charset=utf-8', readChunk(join(root, 'dist/web/chunks', chunk)));
     if (path === STREAM_PATH && options.live) {
       if (options.live.full) throw new HttpRefusal(503, 'Trop de flux en direct sont ouverts. La page se met à jour sans eux.');
       res.writeHead(200, { ...SECURITY_HEADERS, 'content-type': 'text/event-stream; charset=utf-8' });
@@ -564,7 +622,12 @@ export function createHttpServer(options: HttpOptions): Server {
       const afterValue = url.searchParams.get('after');
       const after = Number(afterValue);
       if (afterValue !== null && Number.isInteger(after)) await waitForChange(after, req);
-      return send(res, 200, 'application/json; charset=utf-8', await viewJson());
+      const view = await viewJson();
+      if (matchesEtag(req.headers['if-none-match'], view.etag)) {
+        res.writeHead(304, { ...SECURITY_HEADERS, etag: view.etag });
+        return void res.end();
+      }
+      return send(res, 200, 'application/json; charset=utf-8', view.json, { etag: view.etag });
     }
     if (path === '/api/diagnostics') {
       const afterValue = url.searchParams.get('after');

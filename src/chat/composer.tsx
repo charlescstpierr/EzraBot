@@ -1,0 +1,1194 @@
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from "react";
+import { Mic, Plus, Square, X } from "lucide-react";
+import { ATTACHMENT_LIMITS, CommandSchema, LIMITS } from "../protocol-lite";
+import type {
+  BotView,
+  RichMediaType,
+  ThreadView,
+} from "../../server/src/protocol";
+import type {
+  Capture,
+  DraftBook,
+  PromptContent,
+} from "../../server/web/drafts";
+import {
+  inCode,
+  insertMention,
+  mentionQuery,
+  rebase,
+  trimForSend,
+} from "../../server/web/mentions";
+import { discardAttachment, uid, uploadAttachment } from "../api";
+import type { Port } from "../port";
+import { Mascot } from "../Mascot";
+import {
+  forgetPending,
+  isSendable,
+  readPending,
+  storageRead,
+  storageWrite,
+} from "./pending";
+import type { FrozenSend, SendAttempt, SendBook } from "./send-book";
+import { PROVIDER, type useDictation, type useSpeechPlayback } from "./voice";
+import { useDismiss } from "./dismiss";
+import {
+  RICH_ACCEPT,
+  StagedFiles,
+  isImage,
+  isText,
+  pickFolder,
+  readPreview,
+  richType,
+  type Picked,
+} from "./files";
+import { readStaged, updateStaged, useStaged } from "./staged";
+import type { SourceChoice } from ".";
+
+const BLOCKED: Record<
+  Extract<SendAttempt, { kind: "blocked" }>["reason"],
+  string
+> = {
+  invalid:
+    "Cet envoi en attente est illisible. Écrivez à nouveau votre message.",
+  conflict:
+    "Un autre onglet a gardé une version différente de cet envoi. Rechargez la page avant de réessayer.",
+  purged: "Ce Bot a été supprimé. Le message n’est pas parti.",
+  durable: "Le message n’est pas parti. Réessayez.",
+  unavailable:
+    "Le stockage local est indisponible : le message n’est pas parti. Réessayez.",
+  "storage-error":
+    "Le stockage local est plein ou en erreur : le message n’est pas parti. Libérez de l’espace puis réessayez.",
+  saturated:
+    "Trop d’envois attendent encore leur confirmation. Le message n’est pas parti : réessayez plus tard.",
+};
+const empty = (): PromptContent => ({ text: "", files: [], mentions: [] });
+export const picked = (files: ArrayLike<File>): Picked[] =>
+  Array.from(files, (file) => ({ file, name: file.name }));
+const tooMany = `Maximum ${LIMITS.attachments} fichiers par message, fichiers texte compris. Retirez-en avant d’en ajouter.`;
+/** The thread of each work this page sent, known from the send receipt before the view lists the work. */
+export const sentWorks = new Map<string, string>();
+/** Single-line height (matches `.ez-chat-composer textarea`) and growth ceiling in CSS pixels. */
+const ONE_LINE_HEIGHT = 40;
+const MAX_COMPOSER_HEIGHT = 160;
+export type DraftEdit = (draft: PromptContent) => PromptContent;
+/**
+ * The composer shown now for each draft. A file read or a send can end after a thread switch:
+ * its change then goes to this composer, never to the stale copy of the composer that started it.
+ */
+export const composers = new Map<
+  string,
+  {
+    apply: (edit: DraftEdit, save: boolean) => void;
+    fail: (message: string) => void;
+  }
+>();
+/** The key of a thread's draft in `composers`. */
+export function draftIdOf(spaceId: string, botId: string, threadId: string) {
+  const key = `mimobot:${spaceId}:${botId}`;
+  return `${key}|${threadId === botId ? botId : `${botId}::${threadId}`}`;
+}
+/** The draft with new text: its mentions follow the characters they named. */
+export function withText(draft: PromptContent, value: string): PromptContent {
+  return {
+    ...draft,
+    text: value,
+    mentions: rebase(draft.text, value, draft.mentions ?? []),
+  };
+}
+// The same element each render, so typing never draws these icons again.
+const PLUS_ICON = <Plus size={18} aria-hidden="true" />;
+const CLOSE_ICON = <X size={18} aria-hidden="true" />;
+const MIC_ICON = <Mic size={17} aria-hidden="true" />;
+const STOP_ICON = <Square size={14} aria-hidden="true" />;
+/**
+ * The writing area of one thread: draft, files, mentions, pending send and errors. Typing renders only this part,
+ * never the messages of the thread above it.
+ */
+export function ChatComposer({
+  port,
+  bot,
+  botId,
+  threadId,
+  thread,
+  source,
+  drafts,
+  book,
+  aside,
+  pickThread,
+  dictation,
+  speech,
+  latest,
+}: {
+  port: Port;
+  bot: BotView;
+  botId: string;
+  threadId: string;
+  thread: ThreadView | undefined;
+  source: SourceChoice | undefined;
+  drafts: DraftBook;
+  book: SendBook;
+  aside: ReactNode;
+  pickThread(id: string): void;
+  dictation: ReturnType<typeof useDictation>;
+  speech: ReturnType<typeof useSpeechPlayback>;
+  /** « ↓ Derniers messages », shown while the person reads above the bottom. */
+  latest: ReactNode;
+}) {
+  const isDefault = threadId === botId;
+  // The default thread keeps the draft key it had before threads.
+  const scope = {
+    kind: "prompt",
+    botId: isDefault ? botId : `${botId}::${threadId}`,
+  } as const;
+  const key = `mimobot:${port.view.spaceId}:${botId}`;
+  const pendingKey = `${key}:pending`;
+  const stagedKey = `${key}:files:${threadId}`;
+  const ownThread = (command: { threadId?: string }) =>
+    (command.threadId ?? botId) === threadId;
+  const [initial] = useState<PromptContent>(() => {
+    const saved = drafts.read(scope);
+    const legacy = isDefault ? storageRead(`${key}:draft`) : null;
+    if (saved) return saved;
+    if (legacy !== null) {
+      const migrated = { ...empty(), text: legacy };
+      drafts.write(scope, migrated);
+      if (drafts.status() === "durable") storageWrite(`${key}:draft`, null);
+      return migrated;
+    }
+    return empty();
+  });
+  const current = useRef<PromptContent>(initial);
+  const [hasText, setHasText] = useState(() => initial.text.trim().length > 0);
+  const hasTextRef = useRef(hasText);
+  const [files, setFiles] = useState<PromptContent["files"]>(initial.files);
+  const filesRef = useRef(files);
+  const draftId = draftIdOf(port.view.spaceId, botId, threadId);
+  const waitingIn = () =>
+    book
+      .snapshot(botId)
+      .filter(
+        (entry) =>
+          !entry.conflict &&
+          !ownThread(entry.command) &&
+          (entry.fact.kind === "queued" || entry.fact.kind === "unknown"),
+      )
+      .map((entry) => entry.command.threadId ?? botId)
+      .filter((id, i, all) => all.indexOf(id) === i);
+  const [waitingElsewhere, setWaitingElsewhere] = useState(waitingIn);
+  const [pending, setPending] = useState<FrozenSend | null>(() => {
+    // A send waits in its own thread: Enter in another thread never resends it.
+    const waiting = book
+      .snapshot(botId)
+      .find(
+        (entry) =>
+          !entry.conflict &&
+          ownThread(entry.command) &&
+          (entry.fact.kind === "queued" || entry.fact.kind === "unknown"),
+      );
+    if (waiting)
+      return {
+        command: waiting.command,
+        raw: waiting.raw,
+        draftNonce: waiting.draftNonce,
+      };
+    // A send saved before the book: it joins the book at its next retry, with the same requestId.
+    const saved = readPending(pendingKey, botId);
+    if (!saved || !ownThread(saved.command)) return null;
+    const legacy = { ...saved, draftNonce: saved.command.requestId };
+    const trimmed = trimForSend(initial.text, initial.mentions ?? []);
+    if (
+      trimmed.text === saved.command.text &&
+      JSON.stringify(initial.files) ===
+        JSON.stringify(saved.command.attachments) &&
+      JSON.stringify(trimmed.spans) ===
+        JSON.stringify(saved.command.mentions ?? [])
+    ) {
+      return { ...legacy, raw: initial };
+    }
+    return legacy;
+  });
+  const pendingRef = useRef(pending);
+  const captureRef = useRef<Capture | null>(null);
+  const sending = useRef(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  /** Offered only when this bot has service rights. On by default; every action still waits for the person's approval. */
+  const canUseServices =
+    port.view.tools.status.state === "ready" &&
+    (port.view.tools.grants[botId]?.length ?? 0) > 0;
+  const [useServices, setUseServices] = useState(true);
+  const [storageError, setStorageError] = useState(false);
+  const [fan, setFan] = useState(false);
+  const [plus, setPlus] = useState(false);
+  const plusBox = useRef<HTMLDivElement>(null);
+  const plusButton = useRef<HTMLButtonElement>(null);
+  const fanBox = useRef<HTMLDivElement>(null);
+  /** Counts each « Inviter un Bot » choice: every one moves the focus to the first character, even when the list is already open. */
+  const [fanFocus, setFanFocus] = useState(0);
+  const closePlus = useCallback(() => setPlus(false), []);
+  useDismiss(plusBox, plus, closePlus);
+  useEffect(() => {
+    if (fanFocus) fanBox.current?.querySelector<HTMLElement>("button")?.focus();
+  }, [fanFocus]);
+  const composer = useRef<HTMLFormElement>(null);
+  const textarea = useRef<HTMLTextAreaElement>(null);
+  const caretRef = useRef(0);
+  const hideQueryRef = useRef(false);
+  const [query, setQuery] = useState<{ start: number; query: string } | null>(
+    null,
+  );
+  const queryRef = useRef<{ start: number; query: string } | null>(null);
+  const [foreignTick, refreshForeign] = useState(0);
+  const listOpen = Boolean(fan || query);
+  function updateQuery(nextText: string, nextCaret: number, unhide = false) {
+    if (unhide) hideQueryRef.current = false;
+    const prev = queryRef.current;
+    if (hideQueryRef.current || !nextText.includes("@")) {
+      if (prev !== null) {
+        queryRef.current = null;
+        setQuery(null);
+      }
+      return;
+    }
+    const next = mentionQuery(nextText, nextCaret);
+    if (prev?.start !== next?.start || prev?.query !== next?.query) {
+      queryRef.current = next;
+      setQuery(next);
+    }
+  }
+  function dismissQuery() {
+    hideQueryRef.current = true;
+    if (queryRef.current !== null) {
+      queryRef.current = null;
+      setQuery(null);
+    }
+  }
+  useEffect(() => {
+    if (!listOpen) return;
+    // A press or focus outside the composer, such as on « ··· », closes the list of Bots: two menus are never open together.
+    const away = (event: Event) => {
+      const target = event.target as Node;
+      if (
+        composer.current?.contains(target) ||
+        fanBox.current?.contains(target)
+      )
+        return;
+      setFan(false);
+      dismissQuery();
+    };
+    document.addEventListener("pointerdown", away);
+    document.addEventListener("focusin", away);
+    return () => {
+      document.removeEventListener("pointerdown", away);
+      document.removeEventListener("focusin", away);
+    };
+  }, [listOpen]);
+  const choices = port.view.bots.filter(
+    (b) =>
+      b.id !== botId &&
+      (!query ||
+        b.name.toLocaleLowerCase().includes(query.query.toLocaleLowerCase())),
+  );
+  // Reading other pages' drafts walks every storage key. It changes only on a storage event, an adopt or a dismiss.
+  const foreign = useMemo(
+    () => drafts.others(scope),
+    [drafts, scope.botId, port.view.spaceId, foreignTick],
+  );
+  const draftStatus = useSyncExternalStore(
+    drafts.onStatus,
+    drafts.status,
+    () => "durable" as const,
+  );
+
+  const widthRef = useRef(0);
+  const grownRef = useRef(false);
+  const atCeilingRef = useRef(false);
+  const lastSizedTextRef = useRef("");
+  const lastSizedWidthRef = useRef(0);
+
+  function resizeTextarea(value: string, force = false) {
+    const node = textarea.current;
+    if (!node) return;
+    const width = widthRef.current;
+    // Use an upper bound for wide glyphs (`W`, emoji) with no artificial floor so narrow screens never clip line 2.
+    const safeChars = width > 24 ? Math.floor((width - 24) / 16) : 0;
+    const definitelyOneLine =
+      !value.includes("\n") && value.length <= safeChars;
+    // Fast path: already 1 line and guaranteed to fit on 1 line -> zero layout reads or style writes, even on ResizeObserver mount.
+    if (!grownRef.current && definitelyOneLine) return;
+    if (!force && grownRef.current && definitelyOneLine) {
+      node.style.height = "";
+      node.style.overflowY = "";
+      grownRef.current = false;
+      atCeilingRef.current = false;
+      lastSizedTextRef.current = value;
+      return;
+    }
+    if (
+      !force &&
+      value.startsWith(lastSizedTextRef.current) &&
+      lastSizedWidthRef.current === width
+    ) {
+      lastSizedTextRef.current = value;
+      if (atCeilingRef.current) return;
+      const scrollHeight = node.scrollHeight;
+      if (scrollHeight > ONE_LINE_HEIGHT) {
+        const capped = Math.min(MAX_COMPOSER_HEIGHT, scrollHeight);
+        const nextHeight = `${capped}px`;
+        if (node.style.height !== nextHeight) node.style.height = nextHeight;
+        const overflow = scrollHeight > MAX_COMPOSER_HEIGHT;
+        const nextOverflow = overflow ? "auto" : "hidden";
+        if (node.style.overflowY !== nextOverflow)
+          node.style.overflowY = nextOverflow;
+        grownRef.current = true;
+        atCeilingRef.current = overflow;
+      }
+      return;
+    }
+    lastSizedTextRef.current = value;
+    lastSizedWidthRef.current = width;
+    node.style.height = `${ONE_LINE_HEIGHT}px`;
+    const scrollHeight = node.scrollHeight;
+    if (scrollHeight <= ONE_LINE_HEIGHT) {
+      node.style.height = "";
+      node.style.overflowY = "";
+      grownRef.current = false;
+      atCeilingRef.current = false;
+    } else {
+      const capped = Math.min(MAX_COMPOSER_HEIGHT, scrollHeight);
+      node.style.height = `${capped}px`;
+      const overflow = scrollHeight > MAX_COMPOSER_HEIGHT;
+      node.style.overflowY = overflow ? "auto" : "hidden";
+      grownRef.current = true;
+      atCeilingRef.current = overflow;
+    }
+  }
+  function syncTextarea(nextText: string) {
+    const node = textarea.current;
+    if (node && node.value !== nextText) node.value = nextText;
+    resizeTextarea(nextText);
+  }
+  function syncDraftUi(next: PromptContent, fromDom: boolean) {
+    current.current = next;
+    const nextHasText = next.text.trim().length > 0;
+    if (nextHasText !== hasTextRef.current) {
+      hasTextRef.current = nextHasText;
+      setHasText(nextHasText);
+    }
+    if (next.files !== filesRef.current) {
+      filesRef.current = next.files;
+      setFiles(next.files);
+    }
+    if (!fromDom) {
+      syncTextarea(next.text);
+      const pos = Math.min(caretRef.current, next.text.length);
+      caretRef.current = pos;
+      updateQuery(next.text, pos, false);
+    }
+  }
+  /** Programmatic edit: writes storage at once and updates the DOM textarea if its value changed. */
+  function change(next: PromptContent) {
+    drafts.write(scope, next);
+    syncDraftUi(next, false);
+  }
+  function hold(next: FrozenSend | null) {
+    pendingRef.current = next;
+    setPending(next);
+  }
+  /** Changes this thread's draft in the composer shown now, or in storage when no composer shows it. */
+  function reach(edit: DraftEdit, save = true) {
+    const live = composers.get(draftId);
+    if (live) live.apply(edit, save);
+    else if (save) drafts.write(scope, edit(drafts.read(scope) ?? empty()));
+  }
+  /** Shows an error that ends after a thread switch in this thread's composer shown now; none when the thread is closed. */
+  function report(message: string) {
+    composers.get(draftId)?.fail(message);
+  }
+  useEffect(() => {
+    const apply = (edit: DraftEdit, save: boolean) => {
+      const next = edit(current.current);
+      if (save) change(next);
+      else syncDraftUi(next, false);
+    };
+    const entry = { apply, fail: setError };
+    composers.set(draftId, entry);
+    return () => {
+      if (composers.get(draftId) === entry) composers.delete(draftId);
+    };
+  }, [draftId]);
+  // A send started by an earlier composer of this thread ends here: its notice follows the book.
+  useEffect(
+    () =>
+      book.subscribe(() => {
+        setWaitingElsewhere(waitingIn());
+        const held = pendingRef.current;
+        if (!held || sending.current) return;
+        const same = book
+          .snapshot(botId)
+          .filter((e) => e.command.requestId === held.command.requestId);
+        if (
+          !same.length ||
+          same.some(
+            (e) =>
+              e.conflict ||
+              e.fact.kind === "queued" ||
+              e.fact.kind === "unknown",
+          )
+        )
+          return;
+        hold(null);
+        captureRef.current = null;
+        if (same.some((e) => e.fact.kind === "refused"))
+          setError("Le message n’est pas parti : le serveur l’a refusé.");
+      }),
+    [book, botId],
+  );
+  function startDictationWithoutPlayback() {
+    speech.stop();
+    dictation.start();
+  }
+  // Typing waits a moment before reaching storage. A composer that leaves writes its draft first.
+  useEffect(() => () => drafts.flush(), [drafts]);
+  useEffect(() => {
+    const update = () => refreshForeign((n) => n + 1);
+    window.addEventListener("storage", update);
+    return () => window.removeEventListener("storage", update);
+  }, []);
+  // Resize on mount only when a non-empty saved draft is restored; an empty composer does zero layout work.
+  useEffect(() => {
+    if (current.current.text) resizeTextarea(current.current.text, true);
+  }, []);
+  useEffect(() => {
+    const node = textarea.current;
+    if (!node || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver((entries) => {
+      const width = entries[0]?.contentRect.width ?? 0;
+      if (!width || width === widthRef.current) return;
+      const prevWidth = widthRef.current;
+      widthRef.current = width;
+      if (
+        prevWidth !== 0 &&
+        (grownRef.current || current.current.text.length > 12)
+      ) {
+        resizeTextarea(current.current.text, true);
+      }
+    });
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, []);
+  async function send() {
+    if (sending.current || loadingFiles.current || !bot) return;
+    if (staged.some((s) => !s.file)) {
+      setError("Attendez la fin de l’envoi des fichiers joints.");
+      return;
+    }
+    // Late words of an open dictation must not change the draft that leaves.
+    dictation.cancel();
+    let saved = pendingRef.current;
+    if (!saved) {
+      const raw = current.current;
+      const trimmed = trimForSend(raw.text, raw.mentions ?? []);
+      if (!trimmed.text) return;
+      if (thread?.archivedAt) {
+        setError("Ce fil est archivé. Désarchivez-le pour y écrire.");
+        return;
+      }
+      const files = staged.flatMap((s) => (s.file ? [s.file.id] : []));
+      const place = {
+        ...(threadId === botId ? {} : { threadId }),
+        ...(files.length ? { files } : {}),
+      };
+      if (source && (source.blocked || trimmed.spans.length)) {
+        setError(
+          source.blocked ??
+            "Retirez les @ : une action depuis une version se prépare avec ce Bot seulement.",
+        );
+        return;
+      }
+      sending.current = true;
+      try {
+        const command = CommandSchema.safeParse(
+          source
+            ? {
+                type: "message.send",
+                requestId: uid(),
+                botId,
+                text: trimmed.text,
+                attachments: raw.files,
+                source: source.ref,
+                ...place,
+              }
+            : {
+                type:
+                  canUseServices && useServices
+                    ? "message.send"
+                    : "message.say",
+                requestId: uid(),
+                botId,
+                text: trimmed.text,
+                attachments: raw.files,
+                mentions: trimmed.spans,
+                ...place,
+              },
+        );
+        if (!command.success || !isSendable(command.data)) {
+          setError(
+            "Le message ou les pièces jointes dépassent les limites autorisées.",
+          );
+          sending.current = false;
+          return;
+        }
+        captureRef.current = drafts.write(scope, raw);
+        saved = {
+          command: command.data,
+          raw,
+          draftNonce: captureRef.current.nonce,
+        };
+        hold(saved);
+      } catch (reason) {
+        sending.current = false;
+        setError(failure(reason));
+        return;
+      }
+    } else {
+      if (
+        !captureRef.current &&
+        JSON.stringify(current.current) === JSON.stringify(saved.raw)
+      ) {
+        captureRef.current = drafts.write(scope, current.current);
+      }
+      sending.current = true;
+    }
+    setBusy(true);
+    setError("");
+    try {
+      const attempt = await book.run(saved);
+      setStorageError(book.status() === "storage-error");
+      if (attempt.kind === "blocked") {
+        setError(BLOCKED[attempt.reason]);
+        // Only a storage failure keeps a frozen copy to retry with the same requestId.
+        if (
+          attempt.reason !== "storage-error" &&
+          attempt.reason !== "unavailable"
+        ) {
+          hold(null);
+          captureRef.current = null;
+        }
+        return;
+      }
+      forgetPending(pendingKey, botId, saved.command.requestId);
+      const outcome = attempt.outcome;
+      if (outcome.kind === "accepted" && outcome.result.kind === "message")
+        sentWorks.set(outcome.result.workId, threadId);
+      if (outcome.kind === "accepted") {
+        // The draft was already removed from storage: only the composer shown now clears.
+        if (captureRef.current && drafts.acknowledge(captureRef.current))
+          reach(empty, false);
+        hold(null);
+        captureRef.current = null;
+        const sent = new Set(saved.command.files ?? []);
+        updateStaged(stagedKey, (all) =>
+          all.filter((s) => !s.file || !sent.has(s.file.id)),
+        );
+        if (saved.command.type === "message.send" && saved.command.source)
+          source?.clear();
+      } else {
+        setError(
+          outcome.kind === "refused"
+            ? `${outcome.message} (${outcome.code})`
+            : outcome.kind === "rejected"
+              ? `${outcome.message} (${outcome.status})`
+              : outcome.message,
+        );
+        if (outcome.kind !== "unknown") {
+          hold(null);
+          captureRef.current = null;
+        }
+      }
+    } finally {
+      sending.current = false;
+      setBusy(false);
+    }
+  }
+  function invite(id: string) {
+    const selected = port.view.bots.find((b) => b.id === id);
+    if (!selected) return;
+    const before = current.current;
+    const caret = caretRef.current;
+    const insertion = mentionQuery(before.text, caret);
+    const at = insertion
+      ? { start: insertion.start, caret }
+      : { start: before.text.length, caret: before.text.length };
+    const source =
+      insertion || !before.text || /\s$/.test(before.text)
+        ? before.text
+        : before.text + " ";
+    if (source !== before.text) {
+      at.start++;
+      at.caret++;
+    }
+    if (inCode(source, at.start)) {
+      setError("Sortez du bloc de code pour inviter un Bot.");
+      return;
+    }
+    const inserted = insertMention(source, at, selected);
+    caretRef.current = inserted.caret;
+    change({
+      ...before,
+      text: inserted.text,
+      mentions: [
+        ...rebase(before.text, inserted.text, before.mentions ?? []),
+        inserted.span,
+      ],
+    });
+    setFan(false);
+    requestAnimationFrame(() => {
+      textarea.current?.focus();
+      textarea.current?.setSelectionRange(inserted.caret, inserted.caret);
+    });
+  }
+  const loadingFiles = useRef(false);
+  const [readingFiles, setReadingFiles] = useState(false);
+  const staged = useStaged(stagedKey);
+  const attached = () =>
+    current.current.files.length + readStaged(stagedKey).length;
+  /** Reads text files for the composer. Throws the message of the first file it refuses. */
+  async function readTexts(files: readonly Picked[]) {
+    const additions: PromptContent["files"] = [];
+    for (const { file, name: picked } of files) {
+      const name = picked.trim();
+      if (
+        !name ||
+        name.length > LIMITS.attachmentNameChars ||
+        /[\x00-\x1f\x7f\\]/.test(name) ||
+        name.split("/").some((part) => !part || part === "." || part === "..")
+      )
+        throw Error("Nom de fichier invalide.");
+      if (!isText(file)) throw Error("Choisissez un fichier texte.");
+      if (file.size > LIMITS.attachmentChars * 4)
+        throw Error(`${name} dépasse la taille autorisée.`);
+      const value = new TextDecoder("utf-8", { fatal: true }).decode(
+        await file.arrayBuffer(),
+      );
+      if (value.includes("\0") || value.length > LIMITS.attachmentChars)
+        throw Error(
+          `${name} est trop long ou contient des données non textuelles.`,
+        );
+      additions.push({ name, text: value });
+    }
+    return additions;
+  }
+  /** Adds read texts to this thread's draft. Binary files may have joined while they were read, and the thread may have a newer composer. */
+  function joinTexts(additions: PromptContent["files"]) {
+    reach((draft) => {
+      if (
+        draft.files.length + readStaged(stagedKey).length + additions.length >
+        LIMITS.attachments
+      )
+        throw Error(tooMany);
+      return { ...draft, files: [...draft.files, ...additions] };
+    });
+  }
+  const failure = (reason: unknown) =>
+    reason instanceof Error ? reason.message : "Lecture du fichier impossible.";
+  async function addFiles(files: readonly Picked[]) {
+    if (!files.length || loadingFiles.current) return;
+    loadingFiles.current = true;
+    setReadingFiles(true);
+    setError("");
+    try {
+      if (attached() + files.length > LIMITS.attachments) throw Error(tooMany);
+      joinTexts(await readTexts(files));
+    } catch (reason) {
+      report(failure(reason));
+    } finally {
+      loadingFiles.current = false;
+      setReadingFiles(false);
+    }
+  }
+  /** Shows a chip for a binary file, then sends its bytes to the server. The chip stays busy until `keep` or `drop`. */
+  async function upload({ file, name }: Picked, mediaType: RichMediaType) {
+    const key = uid();
+    updateStaged(stagedKey, (all) => [
+      ...all,
+      { key, name, size: file.size, mediaType, preview: null, file: null },
+    ]);
+    const [outcome, preview] = await Promise.all([
+      uploadAttachment(file, name, mediaType),
+      isImage(mediaType) ? readPreview(file) : Promise.resolve(null),
+    ]);
+    return { key, name, outcome, preview };
+  }
+  type Upload = Awaited<ReturnType<typeof upload>>;
+  function keep({ key, outcome, preview }: Upload) {
+    if (!outcome.ok) return;
+    // The chip was removed while its bytes travelled: free the server's place now, not in 24 hours.
+    if (!readStaged(stagedKey).some((s) => s.key === key)) {
+      void discardAttachment(outcome.file.id);
+      return;
+    }
+    updateStaged(stagedKey, (all) =>
+      all.map((s) =>
+        s.key === key ? { ...s, preview, file: outcome.file } : s,
+      ),
+    );
+  }
+  function drop(uploads: readonly Upload[]) {
+    const keys = new Set<string>(uploads.map((u) => u.key));
+    updateStaged(stagedKey, (all) => all.filter((s) => !keys.has(s.key)));
+    for (const { outcome } of uploads)
+      if (outcome.ok) void discardAttachment(outcome.file.id);
+  }
+  /** Each file is staged on the server, which reads its bytes; a refusal names the file and keeps the draft. */
+  async function addRich(files: readonly Picked[]) {
+    if (!files.length) return;
+    setError("");
+    if (attached() + files.length > LIMITS.attachments) {
+      setError(tooMany);
+      return;
+    }
+    const unknown = files.find(({ file }) => !richType(file));
+    if (unknown) {
+      setError(
+        `${unknown.name} : format refusé. Formats acceptés : PNG, JPEG, WebP, PDF et DOCX.`,
+      );
+      return;
+    }
+    await Promise.all(
+      files.map(async (picked) => {
+        const mediaType = richType(picked.file);
+        if (!mediaType) return;
+        const done = await upload(picked, mediaType);
+        if (done.outcome.ok) keep(done);
+        else {
+          drop([done]);
+          report(`${done.name} : ${done.outcome.message}`);
+        }
+      }),
+    );
+  }
+  /** A drop or a paste: binary formats go to the server, every other file is read as text. The limit counts both. */
+  function addAny(files: readonly Picked[]) {
+    if (attached() + files.length > LIMITS.attachments) {
+      setError(tooMany);
+      return;
+    }
+    const rich = files.filter(({ file }) => richType(file));
+    void addRich(rich);
+    void addFiles(files.filter((entry) => !rich.includes(entry)));
+  }
+  /** A folder joins whole or not at all: one refused file, read or upload, removes every file of the folder and frees the server's places. */
+  async function addFolder(files: readonly File[]) {
+    if (!files.length || loadingFiles.current) return;
+    const waiting = readStaged(stagedKey).reduce((sum, s) => sum + s.size, 0);
+    const folder = pickFolder(
+      files,
+      LIMITS.attachments - attached(),
+      ATTACHMENT_LIMITS.stagedBytes - waiting,
+    );
+    if (!folder.ok) {
+      setError(folder.message);
+      return;
+    }
+    loadingFiles.current = true;
+    setReadingFiles(true);
+    setError("");
+    const binaries = folder.files.flatMap((picked) => {
+      const mediaType = richType(picked.file);
+      return mediaType ? [{ picked, mediaType }] : [];
+    });
+    const texts = folder.files.filter(
+      (picked) => !binaries.some((b) => b.picked === picked),
+    );
+    const [read, uploads] = await Promise.all([
+      readTexts(texts).then(
+        (additions) => ({ ok: true as const, additions }),
+        (reason: unknown) => ({ ok: false as const, message: failure(reason) }),
+      ),
+      Promise.all(binaries.map((b) => upload(b.picked, b.mediaType))),
+    ]);
+    const refused = uploads.find((u) => !u.outcome.ok);
+    let message = !read.ok
+      ? read.message
+      : refused && !refused.outcome.ok
+        ? `${refused.name} : ${refused.outcome.message}`
+        : "";
+    if (read.ok && !message)
+      try {
+        joinTexts(read.additions);
+      } catch (reason) {
+        message = failure(reason);
+      }
+    if (message) {
+      drop(uploads);
+      report(`Dossier non joint. ${message}`);
+    } else uploads.forEach(keep);
+    loadingFiles.current = false;
+    setReadingFiles(false);
+  }
+  function removeStaged(key: string) {
+    const removed = readStaged(stagedKey).find((s) => s.key === key);
+    updateStaged(stagedKey, (all) => all.filter((s) => s.key !== key));
+    if (removed?.file) void discardAttachment(removed.file.id);
+  }
+  const uploading = staged.some((s) => !s.file);
+  return (
+    <div
+      className="ez-chat-compose-area"
+      onDragOver={(e) => {
+        if (e.dataTransfer.types.includes("Files")) e.preventDefault();
+      }}
+      onDrop={(e) => {
+        if (!e.dataTransfer.files.length) return;
+        e.preventDefault();
+        addAny(picked(e.dataTransfer.files));
+      }}
+    >
+      {latest}
+      {foreign.map((d) => (
+        <div className="ez-chat-foreign" key={d.id}>
+          <p>Brouillon d’une autre page · {d.content.text.slice(0, 100)}</p>
+          <button
+            onClick={() => {
+              const adopted = drafts.adopt(scope, d.id);
+              if (adopted) syncDraftUi(adopted, false);
+              refreshForeign((n) => n + 1);
+            }}
+          >
+            Reprendre ce brouillon
+          </button>
+          <button
+            onClick={() => {
+              drafts.dismiss(scope, d.id);
+              refreshForeign((n) => n + 1);
+            }}
+          >
+            Masquer
+          </button>
+        </div>
+      ))}
+      {(storageError || draftStatus !== "durable") && (
+        <p role="status">
+          Le stockage local est indisponible ou plein. Gardez cette page ouverte
+          pour conserver votre envoi.
+        </p>
+      )}
+      {thread?.archivedAt && (
+        <p role="status">Ce fil est archivé. Désarchivez-le pour y écrire.</p>
+      )}
+      {error && (
+        <p className="ez-chat-error" role="alert">
+          {error}
+        </p>
+      )}
+      {pending && !busy && (
+        <p role="status">
+          Un envoi attend sa confirmation. Réessayez avec la même commande.
+          {pending.command.type === "message.send" &&
+            pending.command.source &&
+            " Il cite la version de document choisie."}
+        </p>
+      )}
+      {waitingElsewhere.map((id) => (
+        <p role="status" key={id}>
+          Un message du fil «{" "}
+          {bot.threads.find((t) => t.id === id)?.title ?? "d’origine"} » attend
+          sa confirmation. Il ne part pas d’ici.{" "}
+          <button type="button" onClick={() => pickThread(id)}>
+            Ouvrir ce fil
+          </button>
+        </p>
+      ))}
+      {source && !pending && (
+        <div className="ez-chat-source" role="status">
+          <p>
+            <strong>Version source</strong> {source.label}
+          </p>
+          <small>
+            {source.blocked ??
+              `Seule cette version enregistrée sera transmise à ${bot?.name ?? "ce Bot"}. Précisez votre demande : l’action exacte attendra votre approbation.`}
+          </small>
+          <button type="button" onClick={source.clear}>
+            Retirer la version source
+          </button>
+        </div>
+      )}
+      <ul className="ez-chat-files">
+        {files.map((file, i) => (
+          <li key={i}>
+            {file.name}
+            <button
+              type="button"
+              aria-label={`Retirer ${file.name}`}
+              onClick={() =>
+                change({
+                  ...current.current,
+                  files: current.current.files.filter(
+                    (_, index) => index !== i,
+                  ),
+                })
+              }
+            >
+              ×
+            </button>
+          </li>
+        ))}
+      </ul>
+      <StagedFiles
+        files={staged}
+        locked={pending !== null}
+        remove={removeStaged}
+      />
+      {aside}
+      <div
+        className={
+          dictation.listening
+            ? "ez-chat-dictation ez-chat-listening"
+            : "ez-chat-dictation"
+        }
+        aria-live="polite"
+      >
+        {dictation.announce && <p>{dictation.announce}</p>}
+        {speech.announce && <p className="ez-chat-spoken">{speech.announce}</p>}
+        {dictation.interim && (
+          <p className="ez-chat-interim">
+            <span>Transcription provisoire :</span> {dictation.interim}
+          </p>
+        )}
+      </div>
+      <form
+        ref={composer}
+        className="ez-chat-composer"
+        onSubmit={(e) => {
+          e.preventDefault();
+          void send();
+        }}
+      >
+        <div className="ez-chat-plus" ref={plusBox}>
+          <button
+            ref={plusButton}
+            type="button"
+            aria-label="Ajouter"
+            aria-expanded={plus}
+            onClick={() => {
+              setFan(false);
+              dismissQuery();
+              setPlus(!plus);
+            }}
+          >
+            {plus ? CLOSE_ICON : PLUS_ICON}
+          </button>
+          <div
+            className="ez-chat-plus-menu"
+            hidden={!plus}
+            onChange={() => {
+              // Un fichier choisi ferme le menu ; le focus revient sur « + », pas en haut de la page.
+              setPlus(false);
+              plusButton.current?.focus();
+            }}
+          >
+            <label className="ez-chat-attachment">
+              Joindre des fichiers texte
+              <input
+                aria-label="Joindre des fichiers texte"
+                type="file"
+                multiple
+                accept="text/*,.txt,.md,.json,.csv,.html,.css,.js,.ts,.xml,.yaml,.yml"
+                disabled={readingFiles}
+                onChange={(e) => {
+                  void addFiles(picked(e.target.files ?? []));
+                  e.target.value = "";
+                }}
+              />
+            </label>
+            <label className="ez-chat-attachment">
+              Joindre une image, un PDF ou un DOCX
+              <input
+                aria-label="Joindre une image, un PDF ou un DOCX"
+                type="file"
+                multiple
+                accept={RICH_ACCEPT}
+                onChange={(e) => {
+                  void addRich(picked(e.target.files ?? []));
+                  e.target.value = "";
+                }}
+              />
+            </label>
+            <label className="ez-chat-attachment">
+              Joindre un dossier
+              <input
+                aria-label="Joindre un dossier"
+                type="file"
+                ref={(input) => input?.setAttribute("webkitdirectory", "")}
+                onChange={(e) => {
+                  void addFolder(Array.from(e.target.files ?? []));
+                  e.target.value = "";
+                }}
+              />
+            </label>
+            <button
+              type="button"
+              aria-label="Inviter un Bot"
+              aria-expanded={fan}
+              onClick={() => {
+                setPlus(false);
+                setFan(true);
+                setFanFocus((n) => n + 1);
+              }}
+            >
+              Inviter un Bot
+            </button>
+          </div>
+        </div>
+        <textarea
+          ref={textarea}
+          rows={1}
+          aria-label="Message"
+          placeholder={`Demander à ${bot.name}…`}
+          maxLength={LIMITS.messageChars}
+          defaultValue={initial.text}
+          onChange={(e) => {
+            const node = e.currentTarget;
+            const value = node.value;
+            const pos = node.selectionStart;
+            caretRef.current = pos;
+            const prev = current.current;
+            const next: PromptContent =
+              prev.mentions && prev.mentions.length > 0
+                ? withText(prev, value)
+                : { ...prev, text: value };
+            current.current = next;
+            drafts.writeSoon(port.view.spaceId, scope, next);
+            const nextHasText = value.trim().length > 0;
+            if (nextHasText !== hasTextRef.current) {
+              hasTextRef.current = nextHasText;
+              setHasText(nextHasText);
+            }
+            updateQuery(value, pos, true);
+            resizeTextarea(value);
+          }}
+          onSelect={(e) => {
+            const pos = e.currentTarget.selectionStart;
+            caretRef.current = pos;
+            if (current.current.text.includes("@") || queryRef.current !== null)
+              updateQuery(current.current.text, pos, false);
+          }}
+          onBlur={() => drafts.flush()}
+          onPaste={(e) => {
+            const files = picked(e.clipboardData.files);
+            if (!files.length) return;
+            e.preventDefault();
+            addAny(files);
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "Escape") {
+              setFan(false);
+              dismissQuery();
+            }
+            if (
+              e.key === "Enter" &&
+              !e.shiftKey &&
+              !e.nativeEvent.isComposing
+            ) {
+              e.preventDefault();
+              void send();
+            }
+          }}
+        />
+        <button
+          type="button"
+          className="ez-chat-mic"
+          aria-label={dictation.listening ? "Arrêter la dictée" : "Dicter"}
+          title={
+            dictation.listening
+              ? `Arrêter la dictée : le micro se coupe, rien d’autre ne s’arrête. ${PROVIDER}.`
+              : `Dicter : le texte arrive dans le message, à relire avant l’envoi. ${PROVIDER}.`
+          }
+          onClick={() =>
+            dictation.listening
+              ? dictation.stop()
+              : startDictationWithoutPlayback()
+          }
+        >
+          {dictation.listening ? STOP_ICON : MIC_ICON}
+        </button>
+        <button
+          type="submit"
+          aria-label="Envoyer le message"
+          disabled={
+            busy || readingFiles || uploading || (!hasText && !pending)
+          }
+        >
+          {busy ? "Envoi…" : pending ? "Réessayer" : "↑"}
+        </button>
+      </form>
+      {(fan || query) && (
+        <div
+          ref={fanBox}
+          className="ez-chat-fan bot-fan"
+          aria-label="Bots à inviter"
+          onKeyDown={(e) => {
+            if (e.key !== "Escape") return;
+            setFan(false);
+            dismissQuery();
+            textarea.current?.focus();
+          }}
+        >
+          <strong>Inviter dans ce fil</strong>
+          {choices.map((b) => (
+            <button
+              key={b.id}
+              type="button"
+              aria-label={b.name}
+              onClick={() => invite(b.id)}
+            >
+              <Mascot shape={b.shape} color={b.color} size={30} />
+              <span>
+                {b.name}
+                <small>{b.title}</small>
+              </span>
+            </button>
+          ))}
+          {!choices.length && <p>Aucun Bot correspondant.</p>}
+          <button
+            type="button"
+            onClick={() => {
+              setFan(false);
+              dismissQuery();
+              textarea.current?.focus();
+            }}
+          >
+            Fermer
+          </button>
+        </div>
+      )}
+      {canUseServices && !source && (
+        <label className="ez-chat-services">
+          <input
+            type="checkbox"
+            checked={useServices}
+            disabled={busy || pending !== null}
+            onChange={(e) => setUseServices(e.target.checked)}
+          />
+          <span>
+            Utiliser les services connectés
+            <small>
+              {useServices
+                ? ` Ce message reste dans la conversation : ${bot.name} peut proposer une action, que vous confirmez.`
+                : " Une demande de document part en mode document, sans service."}
+            </small>
+          </span>
+        </label>
+      )}
+    </div>
+  );
+}

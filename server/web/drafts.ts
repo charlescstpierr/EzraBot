@@ -33,8 +33,17 @@ export type DraftStatus = 'durable' | 'unavailable' | 'full';
 export type DraftBook = {
   readonly writerId: string;
   status(): DraftStatus;
+  /** Calls `listener` whenever `status()` changes, including after a deferred `writeSoon` flush fails. */
+  onStatus(listener: () => void): () => void;
   read<S extends DraftScope>(scope: S): ContentOf<S> | null;
   write<S extends DraftScope>(scope: S, content: ContentOf<S>): Capture;
+  /**
+   * Like `write`, for typing: this page reads the new content at once, and storage gets it within `TYPING_WRITE_MS`.
+   * It is written into `spaceId`, the space of the edit. It is dropped when the page already left that space.
+   */
+  writeSoon<S extends DraftScope>(spaceId: string, scope: S, content: ContentOf<S>): void;
+  /** Writes now every draft that `writeSoon` still holds. */
+  flush(): void;
   acknowledge(capture: Capture): boolean;
   discard(scope: DraftScope): void;
   others<S extends DraftScope>(scope: S): ForeignDraft<S>[];
@@ -117,24 +126,47 @@ function isQuota(error: unknown): boolean {
   return isRecord(error) && (error.name === 'QuotaExceededError' || error.name === 'NS_ERROR_DOM_QUOTA_REACHED');
 }
 
+/** `writeSoon` writes to storage at most this often, so fast typing costs one write per pause, not one per key. */
+export const TYPING_WRITE_MS = 150;
+
 export function openDrafts(options: {
   local: KeyValueStorage | null;
   session: KeyValueStorage | null;
   now?: () => number;
   randomId?: () => string;
+  /** Runs `run` after `ms`; returns what cancels it. */
+  schedule?: (run: () => void, ms: number) => () => void;
 }): DraftBook {
   const now = options.now ?? (() => Date.now());
+  const schedule = options.schedule ?? ((run, ms) => {
+    const timer = setTimeout(run, ms);
+    return () => clearTimeout(timer);
+  });
   const randomId = options.randomId ?? (() => crypto.randomUUID());
   const local = options.local;
   let status: DraftStatus = local ? 'durable' : 'unavailable';
   const writerId = randomId();
+  let nonceSeq = 0;
+  // A per-writer counter avoids calling crypto.randomUUID() on every keystroke while staying unique across tabs.
+  const nextNonce = options.randomId ?? (() => `${writerId}:${++nonceSeq}`);
   const failedDrafts = new Map<string, Exclude<DraftStatus, 'durable'>>();
+  const statusListeners = new Set<() => void>();
+  let lastReportedStatus: DraftStatus = status;
+  const currentStatus = (): DraftStatus =>
+    [...failedDrafts.values()].includes('unavailable') ? 'unavailable' : failedDrafts.size ? 'full' : status;
+  const notifyStatus = (): void => {
+    const next = currentStatus();
+    if (next === lastReportedStatus) return;
+    lastReportedStatus = next;
+    for (const listener of [...statusListeners]) listener();
+  };
 
   const get = (key: string): string | null => {
     try {
       return local?.getItem(key) ?? null;
     } catch {
       status = 'unavailable';
+      notifyStatus();
       return null;
     }
   };
@@ -145,11 +177,13 @@ export function openDrafts(options: {
       if (draft) {
         failedDrafts.delete(key);
         status = 'durable';
+        notifyStatus();
       }
       return true;
     } catch (error) {
       status = isQuota(error) ? 'full' : 'unavailable';
       if (draft) failedDrafts.set(key, status);
+      notifyStatus();
       return false;
     }
   };
@@ -157,8 +191,10 @@ export function openDrafts(options: {
     try {
       local?.removeItem(key);
       failedDrafts.delete(key);
+      notifyStatus();
     } catch {
       status = 'unavailable';
+      notifyStatus();
     }
   };
   const keys = (): string[] => {
@@ -167,6 +203,7 @@ export function openDrafts(options: {
       return Array.from({ length: local.length }, (_, i) => local.key(i)).filter((key): key is string => key !== null);
     } catch {
       status = 'unavailable';
+      notifyStatus();
       return [];
     }
   };
@@ -183,6 +220,26 @@ export function openDrafts(options: {
   };
   const seen = new Map<string, string>();
   const own = new Map<string, { nonce: string; content: unknown; persisted: boolean }>();
+  /** Typed drafts that storage has not received yet, by storage key. They all belong to the space in use: `useSpace` writes them first. */
+  const unwritten = new Map<string, { scope: string; stored: Stored }>();
+  let cancelWrite: (() => void) | null = null;
+
+  function flush(): void {
+    cancelWrite?.();
+    cancelWrite = null;
+    const pending = [...unwritten];
+    unwritten.clear();
+    for (const [storageKey, { scope, stored }] of pending) {
+      if (isGone(scope)) {
+        own.delete(scope);
+        remove(storageKey);
+        continue;
+      }
+      const persisted = set(storageKey, JSON.stringify(stored), true);
+      const entry = own.get(scope);
+      if (entry?.nonce === stored.nonce) own.set(scope, { ...entry, persisted });
+    }
+  }
 
   function markSeen(id: string, nonce: string, persist = true): void {
     seen.set(id, nonce);
@@ -191,11 +248,13 @@ export function openDrafts(options: {
 
   function useSpace(spaceId: string): void {
     if (space === spaceId) return;
+    flush();
     space = spaceId;
     goneHere.clear();
     own.clear();
     seen.clear();
     failedDrafts.clear();
+    notifyStatus();
     const encodedSpace = encodeURIComponent(spaceId);
     draftPrefix = `${DRAFT}${encodedSpace}|`;
     const seenRoot = `${SEEN}${encodedSpace}|`;
@@ -260,6 +319,7 @@ export function openDrafts(options: {
 
   function write<S extends DraftScope>(scope: S, content: ContentOf<S>): Capture {
     const key = scopeKey(scope);
+    unwritten.delete(ownPrefix + key);
     const nonce = randomId();
     if (isEmpty(content) || isGone(key)) {
       own.delete(key);
@@ -271,9 +331,23 @@ export function openDrafts(options: {
     return { scopeKey: key, nonce };
   }
 
+  function writeSoon<S extends DraftScope>(spaceId: string, scope: S, content: ContentOf<S>): void {
+    if (spaceId !== space) return;
+    const key = scopeKey(scope);
+    if (isEmpty(content) || isGone(key)) {
+      write(scope, content);
+      return;
+    }
+    const stored = { nonce: nextNonce(), savedAt: now(), content };
+    own.set(key, { nonce: stored.nonce, content, persisted: false });
+    unwritten.set(ownPrefix + key, { scope: key, stored });
+    cancelWrite ??= schedule(flush, TYPING_WRITE_MS);
+  }
+
   function acknowledge(capture: Capture): boolean {
     const entry = own.get(capture.scopeKey);
     if (!entry || entry.nonce !== capture.nonce) return false;
+    unwritten.delete(ownPrefix + capture.scopeKey);
     own.delete(capture.scopeKey);
     remove(ownPrefix + capture.scopeKey);
     return true;
@@ -315,11 +389,18 @@ export function openDrafts(options: {
 
   return {
     writerId,
-    status: () => [...failedDrafts.values()].includes('unavailable') ? 'unavailable' : failedDrafts.size ? 'full' : status,
+    status: currentStatus,
+    onStatus(listener) {
+      statusListeners.add(listener);
+      return () => { statusListeners.delete(listener); };
+    },
     read,
     write,
+    writeSoon,
+    flush,
     acknowledge,
     discard(scope) {
+      unwritten.delete(ownPrefix + scopeKey(scope));
       own.delete(scopeKey(scope));
       remove(ownPrefix + scopeKey(scope));
     },
@@ -336,12 +417,14 @@ export function openDrafts(options: {
         set(`${GONE}${encodeURIComponent(spaceId)}|${key}`, '1');
       }
       for (const key of [...own.keys()]) if (targeted(key)) own.delete(key);
+      for (const [key, { scope }] of unwritten) if (targeted(scope)) unwritten.delete(key);
       for (const key of [...failedDrafts.keys()]) if (key.startsWith(ownPrefix) && targeted(key.slice(ownPrefix.length))) failedDrafts.delete(key);
       for (const key of keys()) {
         if (!key.startsWith(draftPrefix) && !key.startsWith(`${SEEN}${encodeURIComponent(spaceId)}|`)) continue;
         if (targeted(key.slice(key.lastIndexOf('|') + 1))) remove(key);
       }
       for (const [id] of seen) if (targeted(id.slice(id.lastIndexOf('|') + 1))) seen.delete(id);
+      notifyStatus();
     },
   };
 }

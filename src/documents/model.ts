@@ -1,12 +1,12 @@
-import {
-  PLAN_STEPS,
-  type AppView,
-  type AttemptView,
-  type TaskStep,
-  type TaskView,
-  type VersionView,
-  type WorkView,
+import type {
+  AppView,
+  AttemptView,
+  TaskStep,
+  TaskView,
+  VersionView,
+  WorkView,
 } from "../../server/src/protocol";
+import { PLAN_STEPS } from "../protocol-lite";
 
 export const currentVersion = (work: WorkView): VersionView | undefined =>
   work.versions.at(-1);

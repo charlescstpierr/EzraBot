@@ -2,6 +2,7 @@ import { createHash, randomBytes, randomInt, randomUUID, timingSafeEqual } from 
 import { chmodSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
+import { DeviceError } from './device-error.js';
 import { PairClaimSchema, type PairGrant, type PairStatus } from './mobile-protocol.js';
 
 const rowSchema = z.object({ id: z.string(), space: z.string(), name: z.string(), token_hash: z.string(), pairing_id: z.string(), state: z.enum(['pending', 'active', 'revoked']), code: z.string(), created: z.number(), expires: z.number() });
@@ -9,9 +10,6 @@ const grantSchema = z.object({ id: z.string(), space: z.string(), secret_hash: z
 type Row = z.infer<typeof rowSchema>;
 const sha = (text: string) => createHash('sha256').update(text).digest('hex');
 
-export class DeviceError extends Error {
-  constructor(readonly status: number, readonly code: string, message: string) { super(message); }
-}
 export type Devices = ReturnType<typeof openDevices>;
 
 export function openDevices(options: { path: string; spaceId: string; publicUrl: string; now?: () => number }) {

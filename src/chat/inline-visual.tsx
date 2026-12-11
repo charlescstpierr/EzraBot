@@ -16,13 +16,37 @@ import {
   type InlineVisualKind,
 } from "../../server/src/inline-visuals";
 import { Markdown } from "../Markdown";
-import { CopyButton, downloadFile } from "../documents/preview";
+import { CopyButton, downloadFile } from "../ui/file-actions";
 import type { ThemeMode } from "../theme";
-import {
-  buildStaticVisualExportHtml,
-  visualExportFilename,
-  type VisualSnapshot,
-} from "./visual-export";
+import type { VisualSnapshot } from "./visual-export";
+
+type Parsed = ReturnType<typeof parseInlineVisuals>;
+const PARSE_CACHE_ENTRIES = 500;
+const PARSE_CACHE_CHARS = 2_000_000;
+/** Parsed replies by source text, least recently used first. A thread shown again is not parsed again. Never mutated. */
+const parsedReplies = new Map<string, Parsed>();
+let parsedChars = 0;
+function parsedReply(text: string): Parsed {
+  const hit = parsedReplies.get(text);
+  if (hit !== undefined) {
+    parsedReplies.delete(text);
+    parsedReplies.set(text, hit);
+    return hit;
+  }
+  const parsed = parseInlineVisuals(text);
+  parsedReplies.set(text, parsed);
+  parsedChars += text.length;
+  for (const oldest of parsedReplies.keys()) {
+    if (
+      parsedReplies.size <= PARSE_CACHE_ENTRIES &&
+      parsedChars <= PARSE_CACHE_CHARS
+    )
+      break;
+    parsedReplies.delete(oldest);
+    parsedChars -= oldest.length;
+  }
+  return parsed;
+}
 
 /** A card's height before its frame reports one, shared by the streaming skeleton and the saved card. */
 const INITIAL_HEIGHT_BY_KIND: Record<InlineVisualKind, number> = {
@@ -528,6 +552,7 @@ function VisualCard({
   const dialog = useRef<HTMLDialogElement>(null);
   const [code, setCode] = useState(false);
   const [expanded, setExpanded] = useState(false);
+  const [exportError, setExportError] = useState("");
   const [loadedInstanceKey, setLoadedInstanceKey] = useState<string | null>(
     null,
   );
@@ -644,23 +669,39 @@ function VisualCard({
           <IconAction
             label="Télécharger HTML"
             icon={<Download size={15} aria-hidden="true" />}
-            onClick={() =>
-              downloadFile(
-                visualExportFilename(block.title, block.index),
-                buildStaticVisualExportHtml({
-                  kind: block.kind,
-                  title: block.title,
-                  code: block.code,
-                  theme,
-                  snapshot: currentSnapshot(),
-                }),
-                "text/html;charset=utf-8",
-              )
-            }
+            onClick={async () => {
+              setExportError("");
+              const snapshot = currentSnapshot();
+              try {
+                // The export kit loads at the first download: it stays out of the chat bundle.
+                const { buildStaticVisualExportHtml, visualExportFilename } =
+                  await import("./visual-export");
+                downloadFile(
+                  visualExportFilename(block.title, block.index),
+                  buildStaticVisualExportHtml({
+                    kind: block.kind,
+                    title: block.title,
+                    code: block.code,
+                    theme,
+                    snapshot,
+                  }),
+                  "text/html;charset=utf-8",
+                );
+              } catch {
+                setExportError(
+                  "Le téléchargement a échoué. Rechargez la page puis réessayez.",
+                );
+              }
+            }}
           />
           <CodeToggle open={code} toggle={() => setCode(!code)} />
         </Caption>
       </figure>
+      {exportError && (
+        <p className="ez-chat-error" role="alert">
+          {exportError}
+        </p>
+      )}
       {code && <CodePanel block={block} />}
     </div>
   );
@@ -682,7 +723,7 @@ export function InlineVisualMessage({
   theme: ThemeMode;
 }) {
   const parsed = useMemo(
-    () => (visualsAllowed ? parseInlineVisuals(text) : null),
+    () => (visualsAllowed ? parsedReply(text) : null),
     [text, visualsAllowed],
   );
   if (!parsed || parsed.blocks.length === 0) return <Markdown text={text} />;

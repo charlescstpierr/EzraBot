@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { Ajv } from 'ajv';
+import { createRequire } from 'node:module';
+import type { Ajv as AjvClass } from 'ajv';
 import type { Admission } from './admission.js';
 import { ORIGIN_KINDS, SOURCE_KINDS, type OriginKind, type SourceKind } from './admission-protocol.js';
 import {
@@ -673,11 +674,15 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 
 export type Validator = (value: unknown) => string | null;
 
+/** Loaded on the first schema: a server without connected services never loads it. */
+let Ajv: typeof AjvClass | undefined;
+
 /**
  * Real JSON Schema validation that never changes the value: no coercion, no defaults, no removal.
  * A schema that needs anything outside itself does not compile, so nothing is ever fetched.
  */
 export function compileValidator(schema: Record<string, unknown>): Validator | null {
+  Ajv ??= (createRequire(import.meta.url)('ajv') as { Ajv: typeof AjvClass }).Ajv;
   try {
     const validate = new Ajv({ strict: false, validateFormats: false, coerceTypes: false, useDefaults: false, removeAdditional: false }).compile(schema);
     return value => {

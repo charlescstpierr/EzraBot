@@ -1,11 +1,10 @@
+import type { FileView, RichMediaType } from "../../server/src/protocol";
 import {
   ATTACHMENT_LIMITS,
   IMAGE_MEDIA_TYPES,
   LIMITS,
   RICH_MEDIA_TYPES,
-  type FileView,
-  type RichMediaType,
-} from "../../server/src/protocol";
+} from "../protocol-lite";
 import { attachmentUrl } from "../api";
 
 /** A binary file of the composer: sent with the next message once the server has staged it. */

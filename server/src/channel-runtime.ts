@@ -14,7 +14,7 @@ import { channelReplyKey, type ChannelLedger } from './channel-ledger.js';
 import type { ChannelState, ChannelStatus } from './channel-protocol.js';
 import { createSlackAdapter, type SlackAdapter } from './channel-slack.js';
 import { createTelegramAdapter, runTelegramPollingLoop, type TelegramAdapter } from './channel-telegram.js';
-import { replaceInlineVisualsForChannel } from './inline-visuals.js';
+import { inlineVisuals } from './lazy-visuals.js';
 import { LIMITS, type CommandResult, type DispatchOutcome, type StoreView } from './protocol.js';
 import type { DispatchContext } from './store.js';
 
@@ -393,7 +393,7 @@ function waitForReply(store: ReplyStore, workId: string, signal: AbortSignal, ti
     if (work.state !== 'done' && work.state !== 'review') return 'La réponse n’a pas pu être produite. Réessayez depuis le PC.';
     const answer = view.messages.filter((m) => m.workId === workId && m.role === 'assistant').at(-1);
     // The turn was told to answer in plain text; a visual block it wrote anyway becomes a line naming it.
-    return answer?.text.trim() ? replaceInlineVisualsForChannel(answer.text) : null;
+    return answer?.text.trim() ? inlineVisuals().replaceInlineVisualsForChannel(answer.text) : null;
   };
   return new Promise((resolve) => {
     let unsubscribe = () => {};

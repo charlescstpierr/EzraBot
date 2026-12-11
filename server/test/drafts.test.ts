@@ -463,3 +463,122 @@ test('an old page rewriting a legacy draft after deletion is cleaned on the next
   assert.deepEqual(updated.others(mino), []);
   assert.doesNotMatch([...local.map.values()].join(''), /STALE_REWRITE/);
 });
+
+/** A clock for `writeSoon`: nothing runs until the test calls `fire`. */
+function manualTimer() {
+  let due: (() => void) | null = null;
+  return {
+    schedule: (run: () => void) => {
+      due = run;
+      return () => { due = null; };
+    },
+    fire() {
+      const run = due;
+      due = null;
+      run?.();
+    },
+    get waiting() { return due !== null; },
+  };
+}
+
+class CountingStorage extends MemoryStorage {
+  draftWrites = 0;
+  override setItem(key: string, value: string) {
+    if (key.startsWith('mino.draft.v2|')) this.draftWrites++;
+    super.setItem(key, value);
+  }
+}
+
+test('typing quickly writes storage once after the pause, while the page reads every key at once', () => {
+  const local = new CountingStorage();
+  const session = new MemoryStorage();
+  const timer = manualTimer();
+  const book = openDrafts({ local, session, now, schedule: timer.schedule });
+  book.useSpace('space-a');
+  let typed = '';
+  for (const char of 'Bonjour, peux-tu préparer la liste de courses ?') {
+    typed += char;
+    book.writeSoon('space-a', mino, prompt(typed));
+    assert.deepEqual(book.read(mino), prompt(typed));
+  }
+  assert.equal(local.draftWrites, 0);
+  assert.equal(timer.waiting, true);
+  timer.fire();
+  assert.equal(local.draftWrites, 1);
+  const reloaded = openDrafts({ local, session, now });
+  reloaded.useSpace('space-a');
+  assert.deepEqual(reloaded.read(mino), prompt(typed));
+});
+
+test('a typed draft still waiting when the page changes space is written in its own space, never in the new one', () => {
+  const local = new MemoryStorage();
+  const session = new MemoryStorage();
+  const timer = manualTimer();
+  const book = openDrafts({ local, session, now, schedule: timer.schedule });
+  book.useSpace('space-a');
+  book.writeSoon('space-a', mino, prompt('Brouillon de A'));
+  book.useSpace('space-b');
+  // The old composer unmounts after the switch: its last edit and its flush never reach space B.
+  book.writeSoon('space-a', mino, prompt('Brouillon de A, suite'));
+  book.flush();
+  timer.fire();
+  const keys = [...local.map.keys()].filter(key => key.startsWith('mino.draft.v2|'));
+  assert.equal(keys.length, 1);
+  assert.match(keys[0]!, /^mino\.draft\.v2\|space-a\|/);
+  assert.equal(book.read(mino), null);
+  const inA = openDrafts({ local, session, now });
+  inA.useSpace('space-a');
+  assert.deepEqual(inA.read(mino), prompt('Brouillon de A'));
+});
+
+test('a send, a clear or a purge settles a typed draft that storage has not received yet', () => {
+  const local = new MemoryStorage();
+  const session = new MemoryStorage();
+  const timer = manualTimer();
+  const book = openDrafts({ local, session, now, schedule: timer.schedule });
+  book.useSpace('space-a');
+
+  book.writeSoon('space-a', mino, prompt('Envoyé'));
+  const sent = book.write(mino, prompt('Envoyé'));
+  assert.equal(book.acknowledge(sent), true);
+  timer.fire();
+  assert.equal(openDrafts({ local, session: new MemoryStorage(), now }).read(mino), null);
+  assert.deepEqual([...local.map.keys()].filter(key => key.startsWith('mino.draft.v2|')), []);
+
+  book.writeSoon('space-a', mino, prompt('Effacé'));
+  book.writeSoon('space-a', mino, prompt(''));
+  timer.fire();
+  assert.equal(book.read(mino), null);
+  assert.deepEqual([...local.map.keys()].filter(key => key.startsWith('mino.draft.v2|')), []);
+
+  book.writeSoon('space-a', pixel, prompt('Bot supprimé'));
+  book.purge('space-a', [pixel]);
+  timer.fire();
+  book.flush();
+  assert.equal(book.read(pixel), null);
+  assert.doesNotMatch([...local.map.values()].join(''), /Bot supprimé/);
+});
+
+test('onStatus notifies listeners when a deferred writeSoon flush hits quota and when storage recovers', () => {
+  const opts: { quotaChars?: number } = { quotaChars: 10 };
+  const local = new MemoryStorage(opts);
+  const session = new MemoryStorage();
+  const timer = manualTimer();
+  const book = openDrafts({ local, session, now, schedule: timer.schedule });
+  book.useSpace('space-a');
+  const seen: string[] = [];
+  const off = book.onStatus(() => seen.push(book.status()));
+
+  book.writeSoon('space-a', mino, prompt('Brouillon plein'));
+  assert.deepEqual(seen, []);
+  timer.fire();
+  assert.equal(book.status(), 'full');
+  assert.deepEqual(seen, ['full']);
+
+  delete opts.quotaChars;
+  book.writeSoon('space-a', mino, prompt('Brouillon sauvé'));
+  timer.fire();
+  assert.equal(book.status(), 'durable');
+  assert.deepEqual(seen, ['full', 'durable']);
+  off();
+});
