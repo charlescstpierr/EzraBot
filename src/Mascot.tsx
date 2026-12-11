@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 
 export type MascotLive = "thinking" | "writing";
 
@@ -50,6 +50,36 @@ function faceMarkup(doc: Document, shape: string): string | null {
   return face.innerHTML;
 }
 
+/** One query for the whole page. Only a mascot that can move subscribes to it. */
+let motionQuery: MediaQueryList | null | undefined;
+function reducedMotionQuery(): MediaQueryList | null {
+  motionQuery ??=
+    typeof window !== "undefined" && typeof window.matchMedia === "function"
+      ? window.matchMedia("(prefers-reduced-motion: reduce)")
+      : null;
+  return motionQuery;
+}
+function subscribeReducedMotion(onChange: () => void) {
+  const query = reducedMotionQuery();
+  if (!query) return () => {};
+  if (typeof query.addEventListener === "function") {
+    query.addEventListener("change", onChange);
+    return () => query.removeEventListener("change", onChange);
+  }
+  query.addListener?.(onChange);
+  return () => query.removeListener?.(onChange);
+}
+const reducedMotionNow = () => reducedMotionQuery()?.matches ?? false;
+const noSubscription = () => () => {};
+const notReduced = () => false;
+/** A still mascot reads no media query and keeps no listener. */
+function useReducedMotion(canMove: boolean): boolean {
+  return useSyncExternalStore(
+    canMove ? subscribeReducedMotion : noSubscription,
+    canMove ? reducedMotionNow : notReduced,
+  );
+}
+
 export function Mascot({
   shape = "sprout",
   color = "#8de343",
@@ -63,28 +93,7 @@ export function Mascot({
   animated?: boolean;
   live?: MascotLive;
 }) {
-  const [reduced, setReduced] = useState(() =>
-    typeof window !== "undefined" && typeof window.matchMedia === "function"
-      ? window.matchMedia("(prefers-reduced-motion: reduce)").matches
-      : false,
-  );
-  useEffect(() => {
-    if (
-      typeof window === "undefined" ||
-      typeof window.matchMedia !== "function"
-    )
-      return;
-    const mq = window.matchMedia("(prefers-reduced-motion: reduce)");
-    const onChange = () => setReduced(mq.matches);
-    if (typeof mq.addEventListener === "function") {
-      mq.addEventListener("change", onChange);
-      return () => mq.removeEventListener("change", onChange);
-    }
-    if (typeof mq.addListener === "function") {
-      mq.addListener(onChange);
-      return () => mq.removeListener?.(onChange);
-    }
-  }, []);
+  const reduced = useReducedMotion(animated || Boolean(live));
   const host = useRef<HTMLSpanElement>(null);
   const [inPage, setInPage] = useState(spriteInPage);
   const state = reduced ? "static" : (live ?? (animated ? "idle" : "static"));

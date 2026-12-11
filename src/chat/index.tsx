@@ -128,6 +128,11 @@ const picked = (files: ArrayLike<File>): Picked[] =>
 const tooMany = `Maximum ${LIMITS.attachments} fichiers par message, fichiers texte compris. Retirez-en avant d’en ajouter.`;
 /** The thread of each work this page sent, known from the send receipt before the view lists the work. */
 const sentWorks = new Map<string, string>();
+/** The composer sizes itself in CSS (`field-sizing: content`) where the browser can. Elsewhere script measures it. */
+const NATIVE_FIELD_SIZING =
+  typeof CSS !== "undefined" &&
+  typeof CSS.supports === "function" &&
+  CSS.supports("field-sizing", "content");
 type DraftEdit = (draft: PromptContent) => PromptContent;
 /**
  * The composer shown now for each draft. A file read or a send can end after a thread switch:
@@ -663,7 +668,7 @@ function Thread({
   const sized = useRef<{ text: string; width: number } | null>(null);
   useEffect(() => {
     const node = textarea.current;
-    if (!node) return;
+    if (NATIVE_FIELD_SIZING || !node) return;
     const width = node.clientWidth;
     const before = sized.current;
     sized.current = { text: content.text, width };
@@ -683,7 +688,8 @@ function Thread({
   }, [content.text]);
   useEffect(() => {
     const node = textarea.current;
-    if (!node || typeof ResizeObserver === "undefined") return;
+    if (NATIVE_FIELD_SIZING || !node || typeof ResizeObserver === "undefined")
+      return;
     const observer = new ResizeObserver(() => {
       const width = node.clientWidth;
       if (sized.current && sized.current.width === width) return;
