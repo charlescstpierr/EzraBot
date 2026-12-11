@@ -9,12 +9,8 @@ import {
   type ReactNode,
 } from "react";
 import { Square, Volume2 } from "lucide-react";
-import {
-  LIMITS,
-  isAutomaticTrigger,
-  type BotView,
-  type MessageView,
-} from "../../server/src/protocol";
+import { LIMITS } from "../../server/src/constants";
+import type { BotView, MessageView } from "../../server/src/protocol";
 import type { DraftBook } from "../../server/web/drafts";
 import { profilePhotoUrl } from "../api";
 import type { ReplyPartial } from "../../server/src/live-protocol";
@@ -81,8 +77,86 @@ const TIME = new Intl.DateTimeFormat("fr-CA", {
  * A thread mounts only its latest messages: enough to fill a tall window, few enough that opening a thread lays out
  * little. Older ones load by steps, on request or to reach a focused message.
  */
-const INITIAL_WINDOW = 24;
+const INITIAL_WINDOW = 18;
 const WINDOW_STEP = 50;
+
+function isAutomaticTrigger(
+  trigger: MessageView["trigger"] | undefined,
+): boolean {
+  return (
+    trigger?.kind === "routine" ||
+    trigger?.kind === "event" ||
+    trigger?.kind === "checkin"
+  );
+}
+
+function sameAttachments(
+  a: MessageView["attachments"],
+  b: MessageView["attachments"],
+): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++)
+    if (a[i]!.name !== b[i]!.name || a[i]!.chars !== b[i]!.chars) return false;
+  return true;
+}
+
+function sameFiles(a: MessageView["files"], b: MessageView["files"]): boolean {
+  if (a === b) return true;
+  if (!a || !b || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    const x = a[i]!,
+      y = b[i]!;
+    if (
+      x.id !== y.id ||
+      x.name !== y.name ||
+      x.mediaType !== y.mediaType ||
+      x.byteLength !== y.byteLength ||
+      x.pageCount !== y.pageCount ||
+      x.truncated !== y.truncated ||
+      x.chars !== y.chars ||
+      x.note !== y.note
+    )
+      return false;
+  }
+  return true;
+}
+
+function sameTrigger(
+  a: MessageView["trigger"],
+  b: MessageView["trigger"],
+): boolean {
+  if (a === b) return true;
+  if (!a || !b || a.kind !== b.kind) return false;
+  if (a.kind === "routine" && b.kind === "routine")
+    return a.routineId === b.routineId && a.date === b.date;
+  if (a.kind === "event" && b.kind === "event")
+    return a.subscriptionId === b.subscriptionId;
+  return true;
+}
+
+function sameStamp(a: MessageView["stamp"], b: MessageView["stamp"]): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return a.model === b.model && a.effort === b.effort && a.speed === b.speed;
+}
+
+function sameMessage(a: MessageView, b: MessageView): boolean {
+  if (a === b) return true;
+  return (
+    a.id === b.id &&
+    a.role === b.role &&
+    a.botId === b.botId &&
+    a.text === b.text &&
+    a.createdAt === b.createdAt &&
+    a.visualsAllowed === b.visualsAllowed &&
+    Boolean(a.handoff) === Boolean(b.handoff) &&
+    sameTrigger(a.trigger, b.trigger) &&
+    sameAttachments(a.attachments, b.attachments) &&
+    sameFiles(a.files, b.files) &&
+    sameStamp(a.stamp, b.stamp)
+  );
+}
 /** How many latest messages to mount so the focused one shows, with a few before it for context. */
 function windowFor(
   messages: readonly { id: string }[],
@@ -111,159 +185,207 @@ export function ChatPage(props: Props) {
     />
   );
 }
-/** One saved message of the thread. It renders again only when its own inputs change, not for each piece of a reply being written. */
-const MessageRow = memo(function MessageRow({
-  m,
-  author,
-  port,
-  slots,
-  theme,
-  photo,
-  focused,
-  speaking,
-  listening,
-  speak,
-}: {
+type MessageRowProps = {
   m: MessageView;
-  /** The Bot that wrote `m`, if it still exists. */
-  author: BotView | undefined;
-  port: Port;
+  authorName: string | undefined;
+  authorShape: BotView["shape"] | undefined;
+  authorColor: string | undefined;
+  profileName: string | null;
+  eventSubSlug: string | undefined;
+  eventSubAlias: string | undefined;
+  go: Port["go"];
   slots: Props["slots"];
+  hasTask: boolean;
+  hasMission: boolean;
+  hasTools: boolean;
+  hasMemory: boolean;
   theme: ThemeMode;
   photo: string | null;
   focused: boolean;
   speaking: boolean;
   listening: boolean;
   speak(id: string, text: string): void;
-}) {
-  // A routine, an event or a check-in asked, not the person: their request keeps its system label.
-  const automatic =
-    m.role === "user" && m.trigger && isAutomaticTrigger(m.trigger)
-      ? TRIGGERS[m.trigger.kind]
-      : null;
-  const person = m.role === "user" && !automatic;
-  return (
-    <div className={`ez-chat-row ez-chat-row-${m.role}`}>
-      {m.role === "assistant" && author && (
-        <Mascot shape={author.shape} color={author.color} size={32} />
-      )}
-      <article
-        data-message-id={m.id}
-        className={`ez-chat-message ez-chat-${m.role}${focused ? " ez-chat-focused" : ""}`}
-      >
-        <div className="ez-chat-author">
-          <strong>
-            {m.role === "assistant"
-              ? (author?.name ?? "Bot supprimé")
-              : (automatic ?? port.view.profile.name ?? "Vous")}
-          </strong>
-          {m.trigger?.kind === "voice" && (
-            <span className="ez-chat-voice">{TRIGGERS.voice}</span>
+};
+/** One saved message of the thread. It renders again only when its own inputs change, not for unrelated view updates or live reply chunks. */
+const MessageRow = memo(
+  function MessageRow({
+    m,
+    authorName,
+    authorShape,
+    authorColor,
+    profileName,
+    eventSubSlug,
+    eventSubAlias,
+    go,
+    slots,
+    hasTask,
+    hasMission,
+    hasTools,
+    hasMemory,
+    theme,
+    photo,
+    focused,
+    speaking,
+    listening,
+    speak,
+  }: MessageRowProps) {
+    // A routine, an event or a check-in asked, not the person: their request keeps its system label.
+    const automatic =
+      m.role === "user" && m.trigger && isAutomaticTrigger(m.trigger)
+        ? TRIGGERS[m.trigger.kind]
+        : null;
+    const person = m.role === "user" && !automatic;
+    return (
+      <div className={`ez-chat-row ez-chat-row-${m.role}`}>
+        {m.role === "assistant" && authorShape && authorColor && (
+          <Mascot shape={authorShape} color={authorColor} size={32} />
+        )}
+        <article
+          data-message-id={m.id}
+          className={`ez-chat-message ez-chat-${m.role}${focused ? " ez-chat-focused" : ""}`}
+        >
+          <div className="ez-chat-author">
+            <strong>
+              {m.role === "assistant"
+                ? (authorName ?? "Bot supprimé")
+                : (automatic ?? profileName ?? "Vous")}
+            </strong>
+            {m.trigger?.kind === "voice" && (
+              <span className="ez-chat-voice">{TRIGGERS.voice}</span>
+            )}
+            <time dateTime={m.createdAt}>
+              {TIME.format(new Date(m.createdAt))}
+            </time>
+            {m.role === "assistant" && m.text.trim() && (
+              <button
+                type="button"
+                className="ez-chat-speak"
+                data-tts-message={m.id}
+                aria-pressed={speaking}
+                aria-label="Lecture de la réponse"
+                disabled={listening}
+                title={
+                  listening
+                    ? "Arrêtez la dictée pour écouter la réponse"
+                    : speaking
+                      ? "Arrêter la lecture"
+                      : "Écouter la réponse avec la voix du navigateur"
+                }
+                onClick={() => speak(m.id, m.text)}
+              >
+                {speaking ? (
+                  <Square size={12} aria-hidden="true" />
+                ) : (
+                  <Volume2 size={14} aria-hidden="true" />
+                )}
+              </button>
+            )}
+          </div>
+          {m.role === "assistant" ? (
+            <InlineVisualMessage
+              messageId={m.id}
+              text={m.text}
+              visualsAllowed={m.visualsAllowed}
+              theme={theme}
+            />
+          ) : (
+            <Markdown text={m.text} />
           )}
-          <time dateTime={m.createdAt}>
-            {TIME.format(new Date(m.createdAt))}
-          </time>
-          {m.role === "assistant" && m.text.trim() && (
+          {m.trigger?.kind === "routine" && (
             <button
-              type="button"
-              className="ez-chat-speak"
-              data-tts-message={m.id}
-              aria-pressed={speaking}
-              aria-label="Lecture de la réponse"
-              disabled={listening}
-              title={
-                listening
-                  ? "Arrêtez la dictée pour écouter la réponse"
-                  : speaking
-                    ? "Arrêter la lecture"
-                    : "Écouter la réponse avec la voix du navigateur"
+              className="ez-chat-trigger"
+              onClick={() =>
+                m.trigger?.kind === "routine" &&
+                go({
+                  page: "routines",
+                  routineId: m.trigger.routineId,
+                })
               }
-              onClick={() => speak(m.id, m.text)}
             >
-              {speaking ? (
-                <Square size={12} aria-hidden="true" />
-              ) : (
-                <Volume2 size={14} aria-hidden="true" />
-              )}
+              Demande programmée du {m.trigger.date}, que personne n’a tapée.
+              Elle n’accorde aucun droit. Voir la routine
             </button>
           )}
-        </div>
-        {m.role === "assistant" ? (
-          <InlineVisualMessage
-            messageId={m.id}
-            text={m.text}
-            visualsAllowed={m.visualsAllowed}
-            theme={theme}
+          {m.trigger?.kind === "event" &&
+            (() => {
+              const subscriptionId = m.trigger.subscriptionId;
+              return (
+                <button
+                  className="ez-chat-trigger"
+                  onClick={() => go({ page: "events", subscriptionId })}
+                >
+                  Demande créée par l’événement{" "}
+                  {eventSubSlug !== undefined
+                    ? eventSubSlug
+                    : "d’un abonnement"}
+                  {eventSubAlias !== undefined
+                    ? `, compte « ${eventSubAlias} »`
+                    : ""}
+                  , que personne n’a tapée. Elle n’accorde aucun droit. Voir
+                  l’abonnement
+                </button>
+              );
+            })()}
+          {!!m.attachments.length && (
+            <ul className="ez-chat-files">
+              {m.attachments.map((f, i) => (
+                <li key={i}>
+                  {f.name} · {f.chars} caractères
+                </li>
+              ))}
+            </ul>
+          )}
+          {m.files && <MessageFiles files={m.files} />}
+          {m.stamp && (
+            <small className="ez-chat-stamp">
+              {m.stamp.model} · {m.stamp.effort} · {m.stamp.speed}
+            </small>
+          )}
+          {hasTask && slots.task(m)}
+          {hasMission && slots.mission(m)}
+          {hasTools && slots.tools(m)}
+          {hasMemory && slots.memory(m)}
+        </article>
+        {person && photo && (
+          <img
+            className="ez-chat-photo"
+            src={photo}
+            alt=""
+            width={32}
+            height={32}
           />
-        ) : (
-          <Markdown text={m.text} />
         )}
-        {m.trigger?.kind === "routine" && (
-          <button
-            className="ez-chat-trigger"
-            onClick={() =>
-              m.trigger?.kind === "routine" &&
-              port.go({
-                page: "routines",
-                routineId: m.trigger.routineId,
-              })
-            }
-          >
-            Demande programmée du {m.trigger.date}, que personne n’a tapée. Elle
-            n’accorde aucun droit. Voir la routine
-          </button>
-        )}
-        {m.trigger?.kind === "event" &&
-          (() => {
-            const subscriptionId = m.trigger.subscriptionId;
-            const sub = port.view.events.subscriptions.find(
-              (candidate) => candidate.id === subscriptionId,
-            );
-            return (
-              <button
-                className="ez-chat-trigger"
-                onClick={() => port.go({ page: "events", subscriptionId })}
-              >
-                Demande créée par l’événement{" "}
-                {sub ? sub.triggerSlug : "d’un abonnement"}
-                {sub?.account ? `, compte « ${sub.account.alias} »` : ""}, que
-                personne n’a tapée. Elle n’accorde aucun droit. Voir
-                l’abonnement
-              </button>
-            );
-          })()}
-        {!!m.attachments.length && (
-          <ul className="ez-chat-files">
-            {m.attachments.map((f, i) => (
-              <li key={i}>
-                {f.name} · {f.chars} caractères
-              </li>
-            ))}
-          </ul>
-        )}
-        {m.files && <MessageFiles files={m.files} />}
-        {m.stamp && (
-          <small className="ez-chat-stamp">
-            {m.stamp.model} · {m.stamp.effort} · {m.stamp.speed}
-          </small>
-        )}
-        {slots.task(m)}
-        {slots.mission(m)}
-        {slots.tools(m)}
-        {slots.memory(m)}
-      </article>
-      {person && photo && (
-        <img
-          className="ez-chat-photo"
-          src={photo}
-          alt=""
-          width={32}
-          height={32}
-        />
-      )}
-    </div>
-  );
-});
+      </div>
+    );
+  },
+  (prev, next) => {
+    const prevDynamic =
+      prev.hasTask || prev.hasMission || prev.hasTools || prev.hasMemory;
+    const nextDynamic =
+      next.hasTask || next.hasMission || next.hasTools || next.hasMemory;
+    if ((prevDynamic || nextDynamic) && prev.slots !== next.slots) return false;
+    return (
+      prev.hasTask === next.hasTask &&
+      prev.hasMission === next.hasMission &&
+      prev.hasTools === next.hasTools &&
+      prev.hasMemory === next.hasMemory &&
+      prev.authorName === next.authorName &&
+      prev.authorShape === next.authorShape &&
+      prev.authorColor === next.authorColor &&
+      prev.profileName === next.profileName &&
+      prev.eventSubSlug === next.eventSubSlug &&
+      prev.eventSubAlias === next.eventSubAlias &&
+      prev.go === next.go &&
+      prev.theme === next.theme &&
+      prev.photo === next.photo &&
+      prev.focused === next.focused &&
+      prev.speaking === next.speaking &&
+      prev.listening === next.listening &&
+      prev.speak === next.speak &&
+      sameMessage(prev.m, next.m)
+    );
+  },
+);
 /** Picks the thread. Each thread gets its own composer: draft, files, pending send and errors never cross threads. */
 function Conversation(props: Props) {
   const { port, botId, focusMessageId } = props;
@@ -320,6 +442,9 @@ function Thread({
   const scroll = useRef<HTMLDivElement>(null);
   const follow = useRef(true);
   const atBottomRef = useRef(true);
+  /** True while our own bottom-pin `scrollTop = 1e9` write is awaiting its scroll event, so `onScroll` skips reading layout. */
+  const programmaticBottom = useRef(false);
+  const programmaticReset = useRef<number | null>(null);
   const [atBottom, setAtBottom] = useState(true);
   const [focused, setFocused] = useState<string>();
   const [teaching, setTeaching] = useState(false);
@@ -446,28 +571,88 @@ function Thread({
     () => new Map(port.view.bots.map((b) => [b.id, b])),
     [port.view.bots],
   );
+  const subscriptionsById = useMemo(
+    () => new Map(port.view.events.subscriptions.map((s) => [s.id, s])),
+    [port.view.events.subscriptions],
+  );
+  /** Message ids that actually render a document task/work card, built once per view. */
+  const taskMessageIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const task of port.view.tasks) ids.add(task.requestMessageId);
+    for (const work of port.view.works)
+      if (work.state !== "done" || work.versions.length > 0)
+        ids.add(work.requestMessageId);
+    return ids;
+  }, [port.view.tasks, port.view.works]);
+  /** Message ids that actually render a tool proposal, source note or connection card. */
+  const toolMessageIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const proposal of port.view.tools.proposals)
+      ids.add(proposal.messageId);
+    for (const src of port.view.tools.sources) ids.add(src.messageId);
+    for (const connection of port.view.tools.connections)
+      ids.add(connection.messageId);
+    return ids;
+  }, [port.view.tools]);
+  /** User message ids in this thread that render a Honcho memory exclusion control or label. */
+  const memoryUserIds = useMemo(() => {
+    const ids = new Set<string>();
+    const scope = port.view.memory.scopes.find((s) => s.botId === botId);
+    if (!scope) return ids;
+    for (const id of scope.excludedMessageIds) ids.add(id);
+    if (scope.state === "preparing" || scope.state === "active")
+      for (const id of scope.authorizedMessageIds) ids.add(id);
+    return ids;
+  }, [port.view.memory.scopes, botId]);
+  const profileName = port.view.profile.name;
   const rows = useMemo(
     () =>
-      visibleMessages.map((m) => (
-        <MessageRow
-          key={m.id}
-          m={m}
-          author={botsById.get(m.botId)}
-          port={port}
-          slots={slots}
-          theme={theme}
-          photo={photo}
-          focused={focused === m.id}
-          speaking={speech.speakingId === m.id}
-          listening={dictation.listening}
-          speak={speak}
-        />
-      )),
+      visibleMessages.map((m) => {
+        const author = m.role === "assistant" ? botsById.get(m.botId) : undefined;
+        const eventSub =
+          m.trigger?.kind === "event"
+            ? subscriptionsById.get(m.trigger.subscriptionId)
+            : undefined;
+        return (
+          <MessageRow
+            key={m.id}
+            m={m}
+            authorName={author?.name}
+            authorShape={author?.shape}
+            authorColor={author?.color}
+            profileName={m.role === "user" ? profileName : null}
+            eventSubSlug={eventSub?.triggerSlug}
+            eventSubAlias={eventSub?.account?.alias}
+            go={port.go}
+            slots={slots}
+            hasTask={taskMessageIds.has(m.id)}
+            hasMission={Boolean(m.handoff)}
+            hasTools={toolMessageIds.has(m.id)}
+            hasMemory={
+              m.role === "user"
+                ? memoryUserIds.has(m.id)
+                : Boolean(port.view.memory.recalls[m.id])
+            }
+            theme={theme}
+            photo={m.role === "user" ? photo : null}
+            focused={focused === m.id}
+            speaking={speech.speakingId === m.id}
+            listening={m.role === "assistant" ? dictation.listening : false}
+            speak={speak}
+          />
+        );
+      }),
     [
       visibleMessages,
       botsById,
-      port,
+      subscriptionsById,
+      profileName,
+      port.go,
+      port.view.memory.recalls,
       slots,
+      taskMessageIds,
+      toolMessageIds,
+      memoryUserIds,
       theme,
       photo,
       focused,
@@ -476,12 +661,28 @@ function Thread({
       speak,
     ],
   );
+  useEffect(
+    () => () => {
+      if (programmaticReset.current !== null) {
+        cancelAnimationFrame(programmaticReset.current);
+        programmaticReset.current = null;
+      }
+    },
+    [],
+  );
   useEffect(() => {
-    if (follow.current && scroll.current)
-      scroll.current.scrollTop = messages.length
-        ? scroll.current.scrollHeight
-        : 0;
-  }, [messages.length, port.view.rev, writtenChars, threadId]);
+    const node = scroll.current;
+    if (!follow.current || !node) return;
+    programmaticBottom.current = true;
+    if (programmaticReset.current !== null)
+      cancelAnimationFrame(programmaticReset.current);
+    programmaticReset.current = requestAnimationFrame(() => {
+      programmaticReset.current = null;
+      programmaticBottom.current = false;
+    });
+    // Pure write: avoids reading `scrollHeight` (which forces a synchronous layout on startup and bot switch).
+    node.scrollTop = visibleMessages.length ? 1e9 : 0;
+  }, [visibleMessages.length, port.view.rev, writtenChars, threadId]);
   useLayoutEffect(() => {
     const node = scroll.current;
     const before = beforeEarlier.current;
@@ -542,6 +743,16 @@ function Thread({
         onScroll={() => {
           const node = scroll.current;
           if (!node) return;
+          if (programmaticBottom.current) {
+            programmaticBottom.current = false;
+            if (programmaticReset.current !== null) {
+              cancelAnimationFrame(programmaticReset.current);
+              programmaticReset.current = null;
+            }
+            atBottomRef.current = true;
+            follow.current = true;
+            return;
+          }
           const nearBottom =
             node.scrollHeight - node.scrollTop - node.clientHeight < 100;
           const wasAtBottom = atBottomRef.current;

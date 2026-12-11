@@ -7,13 +7,11 @@ import {
   type ReactNode,
 } from "react";
 import { Mic, Plus, Square, X } from "lucide-react";
-import {
-  ATTACHMENT_LIMITS,
-  CommandSchema,
-  LIMITS,
-  type BotView,
-  type RichMediaType,
-  type ThreadView,
+import { ATTACHMENT_LIMITS, CommandSchema, LIMITS } from "../protocol-lite";
+import type {
+  BotView,
+  RichMediaType,
+  ThreadView,
 } from "../../server/src/protocol";
 import type {
   Capture,
@@ -76,11 +74,9 @@ export const picked = (files: ArrayLike<File>): Picked[] =>
 const tooMany = `Maximum ${LIMITS.attachments} fichiers par message, fichiers texte compris. Retirez-en avant d’en ajouter.`;
 /** The thread of each work this page sent, known from the send receipt before the view lists the work. */
 export const sentWorks = new Map<string, string>();
-/** The composer sizes itself in CSS (`field-sizing: content`) where the browser can. Elsewhere script measures it. */
-const NATIVE_FIELD_SIZING =
-  typeof CSS !== "undefined" &&
-  typeof CSS.supports === "function" &&
-  CSS.supports("field-sizing", "content");
+/** Single-line height (matches `.ez-chat-composer textarea`) and growth ceiling in CSS pixels. */
+const ONE_LINE_HEIGHT = 40;
+const MAX_COMPOSER_HEIGHT = 160;
 export type DraftEdit = (draft: PromptContent) => PromptContent;
 /**
  * The composer shown now for each draft. A file read or a send can end after a thread switch:
@@ -156,7 +152,7 @@ export function ChatComposer({
   const stagedKey = `${key}:files:${threadId}`;
   const ownThread = (command: { threadId?: string }) =>
     (command.threadId ?? botId) === threadId;
-  const [content, setContent] = useState<PromptContent>(() => {
+  const [initial] = useState<PromptContent>(() => {
     const saved = drafts.read(scope);
     const legacy = isDefault ? storageRead(`${key}:draft`) : null;
     if (saved) return saved;
@@ -168,7 +164,11 @@ export function ChatComposer({
     }
     return empty();
   });
-  const current = useRef(content);
+  const current = useRef<PromptContent>(initial);
+  const [hasText, setHasText] = useState(() => initial.text.trim().length > 0);
+  const hasTextRef = useRef(hasText);
+  const [files, setFiles] = useState<PromptContent["files"]>(initial.files);
+  const filesRef = useRef(files);
   const draftId = draftIdOf(port.view.spaceId, botId, threadId);
   const waitingIn = () =>
     book
@@ -202,15 +202,15 @@ export function ChatComposer({
     const saved = readPending(pendingKey, botId);
     if (!saved || !ownThread(saved.command)) return null;
     const legacy = { ...saved, draftNonce: saved.command.requestId };
-    const trimmed = trimForSend(content.text, content.mentions ?? []);
+    const trimmed = trimForSend(initial.text, initial.mentions ?? []);
     if (
       trimmed.text === saved.command.text &&
-      JSON.stringify(content.files) ===
+      JSON.stringify(initial.files) ===
         JSON.stringify(saved.command.attachments) &&
       JSON.stringify(trimmed.spans) ===
         JSON.stringify(saved.command.mentions ?? [])
     ) {
-      return { ...legacy, raw: content };
+      return { ...legacy, raw: initial };
     }
     return legacy;
   });
@@ -238,12 +238,38 @@ export function ChatComposer({
     if (fanFocus) fanBox.current?.querySelector<HTMLElement>("button")?.focus();
   }, [fanFocus]);
   const composer = useRef<HTMLFormElement>(null);
-  const [hideQuery, setHideQuery] = useState(false);
-  const [caret, setCaret] = useState(0);
   const textarea = useRef<HTMLTextAreaElement>(null);
+  const caretRef = useRef(0);
+  const hideQueryRef = useRef(false);
+  const [query, setQuery] = useState<{ start: number; query: string } | null>(
+    null,
+  );
+  const queryRef = useRef<{ start: number; query: string } | null>(null);
   const [foreignTick, refreshForeign] = useState(0);
-  const query = hideQuery ? null : mentionQuery(content.text, caret);
   const listOpen = Boolean(fan || query);
+  function updateQuery(nextText: string, nextCaret: number, unhide = false) {
+    if (unhide) hideQueryRef.current = false;
+    const prev = queryRef.current;
+    if (hideQueryRef.current || !nextText.includes("@")) {
+      if (prev !== null) {
+        queryRef.current = null;
+        setQuery(null);
+      }
+      return;
+    }
+    const next = mentionQuery(nextText, nextCaret);
+    if (prev?.start !== next?.start || prev?.query !== next?.query) {
+      queryRef.current = next;
+      setQuery(next);
+    }
+  }
+  function dismissQuery() {
+    hideQueryRef.current = true;
+    if (queryRef.current !== null) {
+      queryRef.current = null;
+      setQuery(null);
+    }
+  }
   useEffect(() => {
     if (!listOpen) return;
     // A press or focus outside the composer, such as on « ··· », closes the list of Bots: two menus are never open together.
@@ -255,7 +281,7 @@ export function ChatComposer({
       )
         return;
       setFan(false);
-      setHideQuery(true);
+      dismissQuery();
     };
     document.addEventListener("pointerdown", away);
     document.addEventListener("focusin", away);
@@ -276,15 +302,100 @@ export function ChatComposer({
     [drafts, scope.botId, port.view.spaceId, foreignTick],
   );
 
-  /** `typing`: storage gets the draft within a moment (`TYPING_WRITE_MS`). Every other change writes it at once. */
-  function change(next: PromptContent, typing = false) {
-    current.current = next;
-    if (typing) drafts.writeSoon(port.view.spaceId, scope, next);
-    else drafts.write(scope, next);
-    setContent(next);
+  const widthRef = useRef(0);
+  const grownRef = useRef(false);
+  const atCeilingRef = useRef(false);
+  const lastSizedTextRef = useRef("");
+  const lastSizedWidthRef = useRef(0);
+
+  function resizeTextarea(value: string, force = false) {
+    const node = textarea.current;
+    if (!node) return;
+    const width = widthRef.current;
+    const safeChars =
+      width > 0
+        ? Math.max(12, Math.floor((width - 16) / 12.5))
+        : typeof window !== "undefined" && window.innerWidth >= 700
+          ? 48
+          : 12;
+    const definitelyOneLine =
+      !value.includes("\n") && value.length <= safeChars;
+    // Fast path: already 1 line and guaranteed to fit on 1 line -> zero layout reads or style writes, even on ResizeObserver mount.
+    if (!grownRef.current && definitelyOneLine) return;
+    if (!force && grownRef.current && definitelyOneLine) {
+      node.style.height = "";
+      node.style.overflowY = "";
+      grownRef.current = false;
+      atCeilingRef.current = false;
+      lastSizedTextRef.current = value;
+      return;
+    }
+    if (
+      !force &&
+      value.startsWith(lastSizedTextRef.current) &&
+      lastSizedWidthRef.current === width
+    ) {
+      lastSizedTextRef.current = value;
+      if (atCeilingRef.current) return;
+      const scrollHeight = node.scrollHeight;
+      if (scrollHeight > ONE_LINE_HEIGHT) {
+        const capped = Math.min(MAX_COMPOSER_HEIGHT, scrollHeight);
+        const nextHeight = `${capped}px`;
+        if (node.style.height !== nextHeight) node.style.height = nextHeight;
+        const overflow = scrollHeight > MAX_COMPOSER_HEIGHT;
+        const nextOverflow = overflow ? "auto" : "hidden";
+        if (node.style.overflowY !== nextOverflow)
+          node.style.overflowY = nextOverflow;
+        grownRef.current = true;
+        atCeilingRef.current = overflow;
+      }
+      return;
+    }
+    lastSizedTextRef.current = value;
+    lastSizedWidthRef.current = width;
+    node.style.height = `${ONE_LINE_HEIGHT}px`;
+    const scrollHeight = node.scrollHeight;
+    if (scrollHeight <= ONE_LINE_HEIGHT) {
+      node.style.height = "";
+      node.style.overflowY = "";
+      grownRef.current = false;
+      atCeilingRef.current = false;
+    } else {
+      const capped = Math.min(MAX_COMPOSER_HEIGHT, scrollHeight);
+      node.style.height = `${capped}px`;
+      const overflow = scrollHeight > MAX_COMPOSER_HEIGHT;
+      node.style.overflowY = overflow ? "auto" : "hidden";
+      grownRef.current = true;
+      atCeilingRef.current = overflow;
+    }
   }
-  function text(value: string) {
-    change(withText(current.current, value), true);
+  function syncTextarea(nextText: string) {
+    const node = textarea.current;
+    if (node && node.value !== nextText) node.value = nextText;
+    resizeTextarea(nextText);
+  }
+  function syncDraftUi(next: PromptContent, fromDom: boolean) {
+    current.current = next;
+    const nextHasText = next.text.trim().length > 0;
+    if (nextHasText !== hasTextRef.current) {
+      hasTextRef.current = nextHasText;
+      setHasText(nextHasText);
+    }
+    if (next.files !== filesRef.current) {
+      filesRef.current = next.files;
+      setFiles(next.files);
+    }
+    if (!fromDom) {
+      syncTextarea(next.text);
+      const pos = Math.min(caretRef.current, next.text.length);
+      caretRef.current = pos;
+      updateQuery(next.text, pos, false);
+    }
+  }
+  /** Programmatic edit: writes storage at once and updates the DOM textarea if its value changed. */
+  function change(next: PromptContent) {
+    drafts.write(scope, next);
+    syncDraftUi(next, false);
   }
   function hold(next: FrozenSend | null) {
     pendingRef.current = next;
@@ -304,10 +415,7 @@ export function ChatComposer({
     const apply = (edit: DraftEdit, save: boolean) => {
       const next = edit(current.current);
       if (save) change(next);
-      else {
-        current.current = next;
-        setContent(next);
-      }
+      else syncDraftUi(next, false);
     };
     const entry = { apply, fail: setError };
     composers.set(draftId, entry);
@@ -353,37 +461,24 @@ export function ChatComposer({
     window.addEventListener("storage", update);
     return () => window.removeEventListener("storage", update);
   }, []);
-  const sized = useRef<{ text: string; width: number } | null>(null);
+  // Resize on mount only when a non-empty saved draft is restored; an empty composer does zero layout work.
+  useEffect(() => {
+    if (current.current.text) resizeTextarea(current.current.text, true);
+  }, []);
   useEffect(() => {
     const node = textarea.current;
-    if (NATIVE_FIELD_SIZING || !node) return;
-    const width = node.clientWidth;
-    const before = sized.current;
-    sized.current = { text: content.text, width };
-    // Text added at the end at the same width never removes a line. The box only grows, so it is not collapsed first:
-    // collapsing it lays out the whole page again on each key.
-    if (
-      before !== null &&
-      before.width === width &&
-      content.text.startsWith(before.text)
-    ) {
-      if (node.scrollHeight > node.clientHeight)
-        node.style.height = `${Math.min(160, node.scrollHeight)}px`;
-      return;
-    }
-    node.style.height = "auto";
-    node.style.height = `${Math.min(160, node.scrollHeight)}px`;
-  }, [content.text]);
-  useEffect(() => {
-    const node = textarea.current;
-    if (NATIVE_FIELD_SIZING || !node || typeof ResizeObserver === "undefined")
-      return;
-    const observer = new ResizeObserver(() => {
-      const width = node.clientWidth;
-      if (sized.current && sized.current.width === width) return;
-      sized.current = { text: current.current.text, width };
-      node.style.height = "auto";
-      node.style.height = `${Math.min(160, node.scrollHeight)}px`;
+    if (!node || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver((entries) => {
+      const width = entries[0]?.contentRect.width ?? 0;
+      if (!width || width === widthRef.current) return;
+      const prevWidth = widthRef.current;
+      widthRef.current = width;
+      if (
+        prevWidth !== 0 &&
+        (grownRef.current || current.current.text.length > 12)
+      ) {
+        resizeTextarea(current.current.text, true);
+      }
     });
     observer.observe(node);
     return () => observer.disconnect();
@@ -417,48 +512,60 @@ export function ChatComposer({
         );
         return;
       }
-      const command = CommandSchema.safeParse(
-        source
-          ? {
-              type: "message.send",
-              requestId: uid(),
-              botId,
-              text: trimmed.text,
-              attachments: raw.files,
-              source: source.ref,
-              ...place,
-            }
-          : {
-              type:
-                canUseServices && useServices ? "message.send" : "message.say",
-              requestId: uid(),
-              botId,
-              text: trimmed.text,
-              attachments: raw.files,
-              mentions: trimmed.spans,
-              ...place,
-            },
-      );
-      if (!command.success || !isSendable(command.data)) {
-        setError(
-          "Le message ou les pièces jointes dépassent les limites autorisées.",
+      sending.current = true;
+      try {
+        const command = CommandSchema.safeParse(
+          source
+            ? {
+                type: "message.send",
+                requestId: uid(),
+                botId,
+                text: trimmed.text,
+                attachments: raw.files,
+                source: source.ref,
+                ...place,
+              }
+            : {
+                type:
+                  canUseServices && useServices
+                    ? "message.send"
+                    : "message.say",
+                requestId: uid(),
+                botId,
+                text: trimmed.text,
+                attachments: raw.files,
+                mentions: trimmed.spans,
+                ...place,
+              },
         );
+        if (!command.success || !isSendable(command.data)) {
+          setError(
+            "Le message ou les pièces jointes dépassent les limites autorisées.",
+          );
+          sending.current = false;
+          return;
+        }
+        captureRef.current = drafts.write(scope, raw);
+        saved = {
+          command: command.data,
+          raw,
+          draftNonce: captureRef.current.nonce,
+        };
+        hold(saved);
+      } catch (reason) {
+        sending.current = false;
+        setError(failure(reason));
         return;
       }
-      captureRef.current = drafts.write(scope, raw);
-      saved = {
-        command: command.data,
-        raw,
-        draftNonce: captureRef.current.nonce,
-      };
-      hold(saved);
-    } else if (
-      !captureRef.current &&
-      JSON.stringify(current.current) === JSON.stringify(saved.raw)
-    ) {
-      captureRef.current = drafts.write(scope, current.current);
+    } else {
+      if (
+        !captureRef.current &&
+        JSON.stringify(current.current) === JSON.stringify(saved.raw)
+      ) {
+        captureRef.current = drafts.write(scope, current.current);
+      }
+      sending.current = true;
     }
-    sending.current = true;
     setBusy(true);
     setError("");
     try {
@@ -514,6 +621,7 @@ export function ChatComposer({
     const selected = port.view.bots.find((b) => b.id === id);
     if (!selected) return;
     const before = current.current;
+    const caret = caretRef.current;
     const insertion = mentionQuery(before.text, caret);
     const at = insertion
       ? { start: insertion.start, caret }
@@ -531,6 +639,7 @@ export function ChatComposer({
       return;
     }
     const inserted = insertMention(source, at, selected);
+    caretRef.current = inserted.caret;
     change({
       ...before,
       text: inserted.text,
@@ -539,7 +648,6 @@ export function ChatComposer({
         inserted.span,
       ],
     });
-    setCaret(inserted.caret);
     setFan(false);
     requestAnimationFrame(() => {
       textarea.current?.focus();
@@ -750,10 +858,7 @@ export function ChatComposer({
           <button
             onClick={() => {
               const adopted = drafts.adopt(scope, d.id);
-              if (adopted) {
-                current.current = adopted;
-                setContent(adopted);
-              }
+              if (adopted) syncDraftUi(adopted, false);
               refreshForeign((n) => n + 1);
             }}
           >
@@ -816,7 +921,7 @@ export function ChatComposer({
         </div>
       )}
       <ul className="ez-chat-files">
-        {content.files.map((file, i) => (
+        {files.map((file, i) => (
           <li key={i}>
             {file.name}
             <button
@@ -874,7 +979,7 @@ export function ChatComposer({
             aria-expanded={plus}
             onClick={() => {
               setFan(false);
-              setHideQuery(true);
+              dismissQuery();
               setPlus(!plus);
             }}
           >
@@ -948,13 +1053,33 @@ export function ChatComposer({
           aria-label="Message"
           placeholder={`Demander à ${bot.name}…`}
           maxLength={LIMITS.messageChars}
-          value={content.text}
+          defaultValue={initial.text}
           onChange={(e) => {
-            setHideQuery(false);
-            text(e.target.value);
-            setCaret(e.target.selectionStart);
+            const node = e.currentTarget;
+            const value = node.value;
+            const pos = node.selectionStart;
+            caretRef.current = pos;
+            const prev = current.current;
+            const next: PromptContent =
+              prev.mentions && prev.mentions.length > 0
+                ? withText(prev, value)
+                : { ...prev, text: value };
+            current.current = next;
+            drafts.writeSoon(port.view.spaceId, scope, next);
+            const nextHasText = value.trim().length > 0;
+            if (nextHasText !== hasTextRef.current) {
+              hasTextRef.current = nextHasText;
+              setHasText(nextHasText);
+            }
+            updateQuery(value, pos, true);
+            resizeTextarea(value);
           }}
-          onSelect={(e) => setCaret(e.currentTarget.selectionStart)}
+          onSelect={(e) => {
+            const pos = e.currentTarget.selectionStart;
+            caretRef.current = pos;
+            if (current.current.text.includes("@") || queryRef.current !== null)
+              updateQuery(current.current.text, pos, false);
+          }}
           onBlur={() => drafts.flush()}
           onPaste={(e) => {
             const files = picked(e.clipboardData.files);
@@ -965,7 +1090,7 @@ export function ChatComposer({
           onKeyDown={(e) => {
             if (e.key === "Escape") {
               setFan(false);
-              setHideQuery(true);
+              dismissQuery();
             }
             if (
               e.key === "Enter" &&
@@ -998,10 +1123,7 @@ export function ChatComposer({
           type="submit"
           aria-label="Envoyer le message"
           disabled={
-            busy ||
-            readingFiles ||
-            uploading ||
-            (!content.text.trim() && !pending)
+            busy || readingFiles || uploading || (!hasText && !pending)
           }
         >
           {busy ? "Envoi…" : pending ? "Réessayer" : "↑"}
@@ -1015,7 +1137,7 @@ export function ChatComposer({
           onKeyDown={(e) => {
             if (e.key !== "Escape") return;
             setFan(false);
-            setHideQuery(true);
+            dismissQuery();
             textarea.current?.focus();
           }}
         >
@@ -1039,7 +1161,7 @@ export function ChatComposer({
             type="button"
             onClick={() => {
               setFan(false);
-              setHideQuery(true);
+              dismissQuery();
               textarea.current?.focus();
             }}
           >

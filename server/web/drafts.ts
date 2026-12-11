@@ -144,6 +144,9 @@ export function openDrafts(options: {
   const local = options.local;
   let status: DraftStatus = local ? 'durable' : 'unavailable';
   const writerId = randomId();
+  let nonceSeq = 0;
+  // A per-writer counter avoids calling crypto.randomUUID() on every keystroke while staying unique across tabs.
+  const nextNonce = options.randomId ?? (() => `${writerId}:${++nonceSeq}`);
   const failedDrafts = new Map<string, Exclude<DraftStatus, 'durable'>>();
 
   const get = (key: string): string | null => {
@@ -316,7 +319,7 @@ export function openDrafts(options: {
       write(scope, content);
       return;
     }
-    const stored = { nonce: randomId(), savedAt: now(), content };
+    const stored = { nonce: nextNonce(), savedAt: now(), content };
     own.set(key, { nonce: stored.nonce, content, persisted: false });
     unwritten.set(ownPrefix + key, { scope: key, stored });
     cancelWrite ??= schedule(flush, TYPING_WRITE_MS);

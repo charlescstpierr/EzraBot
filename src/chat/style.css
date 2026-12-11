@@ -72,9 +72,10 @@
 .ez-chat-composer textarea {
   flex: 1;
   min-width: 0;
+  height: 40px;
   min-height: 40px;
   max-height: 160px;
-  field-sizing: content;
+  overflow-y: hidden;
   border: 0 !important;
   outline: 0;
   resize: none;
