@@ -102,6 +102,40 @@ test("avec le flux direct, la page lit la vue une fois au démarrage, puis seule
   expect(readings.count).toBeGreaterThan(1);
 });
 
+test("changer de Bot ne relit pas la vue : la réponse de la commande la montre, et son annonce est ignorée une fois", async ({
+  page,
+  request,
+}) => {
+  const stamp = Date.now().toString(36);
+  const names = [`Écho A ${stamp}`, `Écho B ${stamp}`];
+  const ids = [
+    await createBot(request, names[0]!),
+    await createBot(request, names[1]!),
+  ];
+  const readings = viewReadings(page);
+  await page.goto("/");
+  await ready(page);
+  await page.waitForTimeout(1000);
+  // Each press must change the active Bot, so that the server answers with a new revision.
+  const start = ids.indexOf((await view(request, BASE)).activeBotId) === 0 ? 1 : 0;
+  for (const i of [start, 1 - start, start]) {
+    const before = readings.count;
+    const answered = page.waitForResponse(
+      (r) =>
+        new URL(r.url()).pathname === "/api/commands" &&
+        r.request().postDataJSON().type === "bot.select",
+    );
+    await botButton(page, names[i]!).click();
+    expect((await answered).ok()).toBe(true);
+    await page.waitForTimeout(800);
+    expect(readings.count - before, `vers ${names[i]}`).toBe(0);
+  }
+  // A change made elsewhere is still read.
+  const other = `Écho C ${stamp}`;
+  await createBot(request, other);
+  await expect(botButton(page, other)).toBeVisible({ timeout: 3000 });
+});
+
 test("quand le flux direct se coupe, la page relit la vue toute seule et montre les changements", async ({
   page,
   request,

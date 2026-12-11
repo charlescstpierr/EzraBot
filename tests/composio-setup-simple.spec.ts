@@ -453,3 +453,51 @@ test("clé tapée dans la page : refus, activation à chaud, service géré, lec
     .click();
   await expect(connections(page)).toContainText("Clé Composio retirée.");
 });
+
+test("une clé activée hors de la page s’affiche sans recharger, même juste après une commande de la page", async ({
+  page,
+  request,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.goto(BASE);
+  await expect(
+    page.getByRole("textbox", { name: "Message", exact: true }),
+  ).toBeEnabled();
+  // A command of the page: its own announcement is skipped once. The key's announcement keeps the same revision.
+  const selected = page.waitForResponse(
+    (r) =>
+      new URL(r.url()).pathname === "/api/commands" &&
+      r.request().postDataJSON().type === "bot.select",
+  );
+  const view = await pcView(request);
+  const target = view.bots.find((b) => b.id !== view.activeBotId)!;
+  await page
+    .locator(".threads")
+    .getByRole("button", { name: new RegExp(`^${target.name}`) })
+    .click();
+  expect((await selected).ok()).toBe(true);
+  await page.waitForTimeout(500);
+  await openPreferences(page);
+  await expect(connections(page)).toContainText(
+    "Aucune clé Composio n’est configurée sur ce serveur.",
+  );
+  const rev = (await pcView(request)).rev;
+  const headers = { origin: BASE, "x-mino-csrf": "test-only-token" };
+  const saved = await request.post(`${BASE}/api/tools/provider-key`, {
+    headers,
+    data: { apiKey: VALID_KEY },
+  });
+  expect(saved.ok(), await saved.text()).toBe(true);
+  expect((await pcView(request)).rev).toBe(rev);
+  await expect(connections(page)).toContainText(
+    "Clé Composio active (session)",
+  );
+  const removed = await request.post(`${BASE}/api/tools/provider-key/remove`, {
+    headers,
+    data: {},
+  });
+  expect(removed.ok(), await removed.text()).toBe(true);
+  await expect(connections(page)).toContainText(
+    "Aucune clé Composio n’est configurée sur ce serveur.",
+  );
+});

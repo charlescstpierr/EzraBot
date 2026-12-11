@@ -324,3 +324,30 @@ test("sans navigateur configuré (503), la carte arrête de relire la liste", as
   expect(reads).toBe(1);
   await expect(page.locator(".ez-bss-card")).toHaveCount(0);
 });
+
+test("un serveur sans navigateur n’est plus interrogé à chaque changement de Bot", async ({
+  page,
+}) => {
+  let reads = 0;
+  await page.route(LIST, (route) => {
+    reads++;
+    return route.fulfill({
+      status: 503,
+      json: { ok: false, error: "Le navigateur des Bots n’est pas disponible." },
+    });
+  });
+  await page.goto("/");
+  const input = page.getByRole("textbox", { name: "Message", exact: true });
+  await expect(input).toBeEnabled();
+  await expect.poll(() => reads).toBe(1);
+  for (const name of ["Nova", "Mino"]) {
+    await page
+      .locator(".threads")
+      .getByRole("button", { name: new RegExp(`^${name}`) })
+      .click();
+    await expect(input).toHaveAttribute("placeholder", `Demander à ${name}…`);
+  }
+  await page.waitForTimeout(500);
+  expect(reads).toBe(1);
+  await expect(page.locator(".ez-bss-card")).toHaveCount(0);
+});

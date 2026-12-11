@@ -657,6 +657,12 @@ export function BrowserSessionPanel({
   );
 }
 
+/**
+ * Servers that answered 503: they run without a browser for as long as they run. A card mounted again, at each change
+ * of Bot, does not ask them again.
+ */
+const unavailableBases = new Set<string>();
+
 /** The Bots' browser inside a conversation: shown only while a session is open, with the step that waits for an answer. */
 export function BrowserSessionCard({
   csrfToken,
@@ -671,7 +677,9 @@ export function BrowserSessionCard({
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<{ approvalId: string; text: string } | null>(null);
   /** A server without a browser answers 503: the card stops asking. */
-  const [unavailable, setUnavailable] = useState(false);
+  const [unavailable, setUnavailable] = useState(() =>
+    unavailableBases.has(baseUrl),
+  );
   const watchButton = useRef<HTMLButtonElement>(null);
   const detailBox = useRef<HTMLParagraphElement>(null);
   /** True from a press on « Approuver » or « Refuser » until that request leaves the card. */
@@ -689,7 +697,10 @@ export function BrowserSessionCard({
         credentials: "same-origin",
         ...(payload === undefined ? {} : { body: JSON.stringify(payload) }),
       });
-      if (res.status === 503) setUnavailable(true);
+      if (res.status === 503) {
+        unavailableBases.add(baseUrl);
+        setUnavailable(true);
+      }
       return (await res.json()) as BrowserSessionReply;
     },
     [baseUrl, csrfToken],

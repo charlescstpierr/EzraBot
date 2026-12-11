@@ -169,6 +169,19 @@ function App() {
   );
   const retiredSpaces = useRef(new Set<string>()),
     currentSpace = useRef<string | null>(null);
+  /** The newest app view shown. A live announcement older than it brings nothing. */
+  const shownApp = useRef<{ spaceId: string; rev: number } | null>(null);
+  /**
+   * The server announces a command's revision on the live stream before it answers the command. While a command of
+   * this page waits, announcements wait too (`held`). The revision its answer showed (`echo`) is then not read
+   * again, once. Any other announcement, the same revision after a key change included, still reads the view.
+   */
+  const announcements = useRef({
+    waiting: 0,
+    held: null as number | null,
+    echo: null as number | null,
+  });
+  const settleAnnouncements = useRef<() => void>(() => {});
   const applyApp = useCallback(
     (next: PcView) => {
       if (retiredSpaces.current.has(next.spaceId)) return;
@@ -179,6 +192,9 @@ function App() {
         retiredSpaces.current.add(currentSpace.current);
       currentSpace.current = next.spaceId;
       drafts.useSpace(next.spaceId);
+      const shown = shownApp.current;
+      if (shown?.spaceId !== next.spaceId || next.rev >= shown.rev)
+        shownApp.current = { spaceId: next.spaceId, rev: next.rev };
       setView((previous) =>
         previous?.spaceId === next.spaceId && previous.rev > next.rev
           ? previous
@@ -203,10 +219,30 @@ function App() {
     },
     [isAgentsMoving],
   );
-  const runner = useMemo(
-    () => createRunner({ app: applyApp, agents: applyAgents }),
-    [applyApp, applyAgents],
-  );
+  const runner = useMemo<CommandRunner>(() => {
+    const inner = createRunner({ app: applyApp, agents: applyAgents });
+    return {
+      ...inner,
+      async app(command) {
+        const live = announcements.current;
+        const before = shownApp.current;
+        live.waiting++;
+        try {
+          const result = await inner.app(command);
+          if (
+            "view" in result &&
+            result.view.spaceId === before?.spaceId &&
+            result.view.rev > before.rev
+          )
+            live.echo = result.view.rev;
+          return result;
+        } finally {
+          live.waiting--;
+          if (!live.waiting) settleAnnouncements.current();
+        }
+      },
+    };
+  }, [applyApp, applyAgents]);
   useEffect(() => {
     const watching = route.page === "missions" || route.page === "inbox";
     watchingMissions.current = watching;
@@ -223,7 +259,6 @@ function App() {
     let seenHello = false;
     let appMoving = true;
     let agentsMoving = false;
-    let shownRev = -1;
     let awaitedRev = -1;
     let pollStartedAt = 0;
 
@@ -277,8 +312,7 @@ function App() {
       const [app, agent] = responses;
       if (app.status === "fulfilled") {
         applyApp(app.value);
-        shownRev = app.value.rev;
-        if (awaitedRev > shownRev) again = true;
+        if (awaitedRev > app.value.rev) again = true;
       }
       awaitedRev = -1;
       if (agent.status === "fulfilled") {
@@ -318,8 +352,21 @@ function App() {
       if (!document.hidden) refresh.current();
     };
     document.addEventListener("visibilitychange", foreground);
+    const live = announcements.current;
+    function announce(rev: number) {
+      const echo = live.echo;
+      live.echo = null;
+      if (rev !== echo && rev >= (shownApp.current?.rev ?? -1))
+        refresh.current();
+    }
+    settleAnnouncements.current = () => {
+      const held = live.held;
+      live.held = null;
+      if (held !== null) announce(held);
+    };
     const closeLive = openLive({
       hello(rev, partials) {
+        live.echo = null;
         const reconnected = seenHello;
         seenHello = true;
         setLive(new Map(partials.map((p) => [p.workId, p])));
@@ -327,7 +374,7 @@ function App() {
         if (polling) {
           if (reconnected || Date.now() - pollStartedAt > 150) again = true;
           else awaitedRev = Math.max(awaitedRev, rev);
-        } else if (reconnected || rev !== shownRev) {
+        } else if (reconnected || rev !== shownApp.current?.rev) {
           refresh.current();
         } else {
           scheduleApp();
@@ -335,12 +382,14 @@ function App() {
         }
       },
       rev(rev) {
-        if (rev >= shownRev) refresh.current();
+        if (live.waiting) live.held = Math.max(live.held ?? -1, rev);
+        else announce(rev);
       },
       reply(partial) {
         setLive((previous) => mergeReply(previous, partial));
       },
       down() {
+        live.echo = null;
         if (!streaming) return;
         streaming = false;
         clearTimeout(agentsTimer);
@@ -354,6 +403,7 @@ function App() {
       clearTimeout(agentsTimer);
       refresh.current = () => {};
       wakeAgents.current = () => {};
+      settleAnnouncements.current = () => {};
       document.removeEventListener("visibilitychange", foreground);
     };
   }, [applyApp, applyAgents, isAgentsMoving]);
@@ -568,7 +618,16 @@ function App() {
       view?.engine.state === "ready" &&
       view.engine.models.find((m) => m.id === model)?.displayName) ||
       model);
-  const actionable = view ? buildNeedsYou(view, agents).actionableCount : 0;
+  const actionable = useMemo(
+    () => (view ? buildNeedsYou(view, agents).actionableCount : 0),
+    [view, agents],
+  );
+  /** The last message text of each Bot's threads, read in one pass over the messages. */
+  const lastText = useMemo(() => {
+    const last = new Map<string, string>();
+    for (const m of view?.messages ?? []) last.set(m.threadBotId, m.text);
+    return last;
+  }, [view?.messages]);
   const nav = [
     { id: "chat", label: "Conversation", Icon: MessageCircle },
     { id: "inbox", label: "À votre tour", Icon: Bell },
@@ -657,9 +716,7 @@ function App() {
                 <span>
                   <strong>{bot.name}</strong>
                   <small>
-                    {view.messages
-                      .filter((m) => m.threadBotId === bot.id)
-                      .at(-1)?.text ?? bot.title}
+                    {lastText.get(bot.id) ?? bot.title}
                   </small>
                 </span>
                 {route.page === "chat" && route.botId === bot.id && (
