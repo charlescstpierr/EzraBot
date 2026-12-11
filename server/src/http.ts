@@ -225,12 +225,34 @@ export function createHttpServer(options: HttpOptions): Server {
   const indexHtml = readFileSync(join(root, 'web/react.html'), 'utf8').replace('__MINO_CSRF__', csrfToken);
   const readStatic = createFileCache();
   let nextView: Promise<Buffer> | null = null;
-  /** The PC view as UTF-8 JSON, encoded once per store view. Paired devices get their own projection, which has no tools field. */
+  /**
+   * The last PC view encoded: `head` holds every field that only a new revision changes, and ends with a comma. `tail`
+   * holds the fields that move without one; it is small, so each request reads it again.
+   */
+  let encoded: { rev: number; head: Buffer; tail: string; json: Buffer } | null = null;
+  function tailJson(clock: ReturnType<Store['clockView']>): string {
+    const tail: Pick<PcView, keyof typeof clock | 'engine' | 'tools' | 'memory'> = {
+      ...clock, engine: engine.status(), tools: options.actions?.view() ?? store.tools.view({ state: 'missing_key' }), memory: store.memory.view(),
+    };
+    return JSON.stringify(tail).slice(1);
+  }
+  /**
+   * The PC view as UTF-8 JSON. The store view is built again only for a new revision. Paired devices get their own
+   * projection, which has no tools field.
+   */
   function viewJson(schedule: 'immediate' | 'microtask' = 'immediate'): Promise<Buffer> {
+    if (encoded?.rev === store.rev) {
+      const tail = tailJson(store.clockView());
+      if (tail !== encoded.tail) encoded = { ...encoded, tail, json: Buffer.concat([encoded.head, Buffer.from(tail)]) };
+      return Promise.resolve(encoded.json);
+    }
     nextView ??= storeViewSoon(store, schedule).then(base => {
       nextView = null;
-      const view: PcView = { ...base, engine: engine.status(), tools: options.actions?.view() ?? store.tools.view({ state: 'missing_key' }), memory: store.memory.view() };
-      return Buffer.from(JSON.stringify(view));
+      const { routines, events, checkin, ...rest } = base;
+      const tail = tailJson({ routines, events, checkin });
+      const head = Buffer.from(`${JSON.stringify(rest).slice(0, -1)},`);
+      encoded = { rev: base.rev, head, tail, json: Buffer.concat([head, Buffer.from(tail)]) };
+      return encoded.json;
     }, (error: unknown) => {
       nextView = null;
       throw error;

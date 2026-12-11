@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { loadMascots } from '../src/domain.js';
 import type { Engine } from '../src/engine.js';
 import { createHttpServer, storeViewSoon } from '../src/http.js';
+import type { MemoryView } from '../src/memory-protocol.js';
 import type { EngineStatus } from '../src/protocol.js';
 import { openStore, type Store } from '../src/store.js';
 import type { ActionDesk } from '../src/tool-desk.js';
@@ -26,13 +27,14 @@ async function freePort(): Promise<number> {
   return typeof address === 'object' && address ? address.port : 0;
 }
 
-/** A PC server whose engine status, tools status and clock the test moves without touching the store revision. */
+/** A PC server whose engine status, tools status, memory status and clock the test moves without touching the store revision. */
 async function start() {
   let clock = Date.parse('2026-12-11T15:00:00.000Z');
   const store = openStore({ path: join(mkdtempSync(join(tmpdir(), 'mino-view-')), 'mino.sqlite'), mascots: loadMascots(join(root, 'assets/mascots.json')), now: () => new Date(clock).toISOString() });
   let builds = 0;
   let waiting = 0;
   let failNext = false;
+  let memory: MemoryView | null = null;
   const observed = new Proxy(store, {
     get(target, key) {
       if (key === 'view') return () => {
@@ -40,6 +42,7 @@ async function start() {
         if (failNext) { failNext = false; throw new Error('view failed'); }
         return target.view();
       };
+      if (key === 'memory') return new Proxy(target.memory, { get: (ledger, name) => name === 'view' ? () => memory ?? ledger.view() : Reflect.get(ledger, name) });
       if (key === 'onChange') return (listener: () => void) => {
         waiting += 1;
         const off = target.onChange(listener);
@@ -74,6 +77,11 @@ async function start() {
     failView() { failNext = true; },
     setEngine(next: EngineStatus) { status = next; },
     setConfigurable(next: boolean) { configurable = next; },
+    setMemory(next: MemoryView) { memory = next; },
+    /** The PC view as the store, the engine and the desks give it now, built without the server. */
+    expected(): PcView {
+      return { ...store.view(), engine: status, tools: actions.view(), memory: memory ?? store.memory.view() };
+    },
     advance(ms: number) { clock += ms; },
     async stop() {
       await worker.close();
@@ -103,36 +111,69 @@ test('pages waiting on the next revision and the command that makes it share one
   }
 });
 
-test('a view asked after the engine, the tools, the store or the clock moved is built again', async () => {
+test('reads in a row without a change send the same bytes and build the store view once', async () => {
+  const app = await start();
+  try {
+    const first = await fetch(`${app.base}/api/view`);
+    assert.equal(first.headers.get('cache-control'), 'no-store');
+    const body = await first.text();
+    const builds = app.builds;
+    for (let i = 0; i < 5; i += 1) assert.equal(await (await fetch(`${app.base}/api/view`)).text(), body);
+    assert.equal(app.builds, builds);
+    assert.deepEqual(JSON.parse(body), app.expected());
+  } finally {
+    await app.stop();
+  }
+});
+
+test('a view asked after the engine, the tools, the memory, the store or the clock moved shows the change', async () => {
   const app = await start();
   try {
     const first = await app.view();
     assert.equal(first.engine.state, 'ready');
     assert.equal(first.checkin.quietUntil, null);
+    const builds = app.builds;
 
     app.setEngine({ state: 'unavailable', message: 'Moteur arrêté.' });
     const stopped = await app.view();
     assert.equal(stopped.rev, first.rev);
     assert.deepEqual(stopped.engine, { state: 'unavailable', message: 'Moteur arrêté.' });
+    assert.deepEqual(stopped, app.expected());
 
     app.setConfigurable(true);
     const tools = await app.view();
     assert.equal(tools.rev, first.rev);
     assert.notDeepEqual(tools.tools, first.tools);
+    assert.deepEqual(tools, app.expected());
+
+    app.setMemory({ ...first.memory, status: { state: 'ready', budget: { calls: 1, callsPerDay: 10 } } });
+    const memory = await app.view();
+    assert.equal(memory.rev, first.rev);
+    assert.deepEqual(memory.memory.status, { state: 'ready', budget: { calls: 1, callsPerDay: 10 } });
+    assert.deepEqual(memory, app.expected());
+    // The engine, the tools and the memory move without a new revision: the store view is not built again for them.
+    assert.equal(app.builds, builds);
 
     const botId = first.bots[0]!.id;
     assert.equal(app.store.dispatch({ type: 'memory.create', requestId: 'memory-fresh-view', botId, text: 'Préfère les réponses courtes.' }).ok, true);
     const remembered = await app.view();
     assert.equal(remembered.rev, first.rev + 1);
     assert.deepEqual(remembered.bots[0]!.memories.map(memory => memory.text), ['Préfère les réponses courtes.']);
+    assert.equal(app.builds, builds + 1);
 
     assert.equal(app.store.dispatch({ type: 'message.send', requestId: 'message-fresh-view', botId, text: 'Bonjour', attachments: [] }).ok, true);
     const quiet = await app.view();
     assert.equal(quiet.checkin.quietUntil, '2026-12-11T15:15:00.000Z');
-    app.advance(16 * 60_000);
+    const quietBuilds = app.builds;
+    app.advance(15 * 60_000 - 1);
+    const almost = await app.view();
+    assert.equal(almost.checkin.quietUntil, '2026-12-11T15:15:00.000Z');
+    app.advance(1);
     const later = await app.view();
     assert.equal(later.rev, quiet.rev);
     assert.equal(later.checkin.quietUntil, null);
+    assert.deepEqual(later, app.expected());
+    assert.equal(app.builds, quietBuilds);
   } finally {
     await app.stop();
   }

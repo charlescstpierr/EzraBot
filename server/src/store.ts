@@ -193,6 +193,8 @@ export type Store = {
   /** False once this attempt's memory sources changed or, for an event, once its subscription moved: it must neither leave nor publish. */
   holds(attemptId: string): boolean;
   view(): StoreView;
+  /** The parts of `view()` that the clock moves without a new `rev`: routine slots, today's event counts and the check-in. */
+  clockView(): Pick<StoreView, 'routines' | 'events' | 'checkin'>;
   diagnostics(): StoreDiagnostics;
   claimNextJob(): Claim | null;
   /**
@@ -3009,7 +3011,11 @@ export function openStore(options: StoreOptions): Store {
     const erasure = erasurePending() ? 'incomplete' as const : 'complete' as const;
     plans.commit();
     usages.commit();
-    return { rev, spaceId, activeBotId, bots, retiredBotIds, purged, erasure, messages, works, tasks: taskViews(versionN), carnet, routines: routines.views(), events: events.view(), checkin: checkins.view(), profile: profileView(), preferences: readPreferences() };
+    return { rev, spaceId, activeBotId, bots, retiredBotIds, purged, erasure, messages, works, tasks: taskViews(versionN), carnet, ...clockView(), profile: profileView(), preferences: readPreferences() };
+  }
+
+  function clockView(): Pick<StoreView, 'routines' | 'events' | 'checkin'> {
+    return { routines: routines.views(), events: events.view(), checkin: checkins.view() };
   }
 
   function taskViews(versionN: ReadonlyMap<string, number>): TaskView[] {
@@ -3226,6 +3232,7 @@ export function openStore(options: StoreOptions): Store {
     commitPolledEvents: page => events.commitPoll(page),
     holds: attemptId => holdOf(attemptId) === null,
     view,
+    clockView,
     diagnostics,
     claimNextJob: () => claimNext('chat'),
     planRecall,
