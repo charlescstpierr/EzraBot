@@ -13,5 +13,6 @@ export { NeedsYouPage } from "./needs-you";
 export { RoutinesPage } from "./routines";
 export { EventsPage } from "./events";
 export { GovernancePage } from "./governance";
+export { DesktopSettingsPanel } from "./governance/desktop-settings";
 export { BrowserSessionPanel } from "./browser-session/panel";
 export { ToolConnections } from "./tools/settings";

@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { Check, RefreshCw, Undo2 } from "lucide-react";
 import {
   AUDIT_ACTORS,
@@ -11,6 +11,10 @@ import {
   type AuditActor,
   type AuditDecision,
 } from "../../server/src/approval-policy";
+import type {
+  BudgetConfigView,
+  IntegrationsConfigView,
+} from "../../server/src/integrations-config-protocol";
 import type { DiagnosticsSnapshot } from "../../server/src/protocol";
 import { TOOL_SLUG } from "../../server/src/tools-protocol";
 import {
@@ -22,6 +26,9 @@ import {
 } from "../api";
 import type { Port } from "../port";
 import { Channels } from "./channels";
+import { ConfigForm, field, useRemote } from "./config-kit";
+import { Integrations } from "./integrations";
+import { fetchIntegrationsConfig } from "./integrations-api";
 import { Providers } from "./providers";
 import { Skills } from "./skills";
 import { WhatIfPanel } from "./what-if";
@@ -83,31 +90,6 @@ const LOCAL_COST = "Local (0,00 $)";
 const plural = (n: number, one: string, many: string) =>
   `${number.format(n)} ${n > 1 ? many : one}`;
 
-/** Loads again whenever `key` changes. A failed reload keeps the last data next to its error. */
-function useRemote<T>(load: (signal: AbortSignal) => Promise<T>, key: unknown) {
-  const [state, setState] = useState<{ data: T | null; error: string }>({
-    data: null,
-    error: "",
-  });
-  const [nonce, setNonce] = useState(0);
-  useEffect(() => {
-    const controller = new AbortController();
-    load(controller.signal).then(
-      (data) => setState({ data, error: "" }),
-      (error: unknown) => {
-        if (controller.signal.aborted) return;
-        setState((previous) => ({
-          data: previous.data,
-          error:
-            error instanceof Error ? error.message : "Service indisponible.",
-        }));
-      },
-    );
-    return () => controller.abort();
-  }, [key, nonce]);
-  return { ...state, reload: () => setNonce((n) => n + 1) };
-}
-
 /** `/api/diagnostics`, read again after each change of the store. */
 export const useDiagnostics = (port: Port) =>
   useRemote(fetchDiagnostics, port.view.rev);
@@ -136,6 +118,7 @@ const TABS = [
   { id: "providers", label: "Fournisseurs IA" },
   { id: "skills", label: "Compétences" },
   { id: "channels", label: "Canaux externes" },
+  { id: "integrations", label: "Intégrations" },
 ] as const;
 type Tab = (typeof TABS)[number]["id"];
 
@@ -181,6 +164,8 @@ export function GovernancePage({
           <Channels bots={port.view.bots} />
         ) : tab === "providers" ? (
           <Providers port={port} />
+        ) : tab === "integrations" ? (
+          <Integrations port={port} />
         ) : (
           <Usage port={port} />
         )}
@@ -608,10 +593,18 @@ function Card({ title, children }: { title: string; children: ReactNode }) {
 
 function Usage({ port }: { port: Port }) {
   const diagnostics = useDiagnostics(port);
+  const integrations = useRemote(fetchIntegrationsConfig, port.view.rev);
   const data = diagnostics.data;
+  const configs = integrations.data?.budgets ?? [];
+  /** A save answers with the whole view; the counters are read again for the new ceiling. */
+  function saved(view: IntegrationsConfigView) {
+    integrations.set(view);
+    diagnostics.reload();
+  }
   return (
     <>
       <Failure error={diagnostics.error} />
+      <Failure error={integrations.error} />
       {!data ? (
         <p className="ez-gov-empty">Lecture des compteurs…</p>
       ) : (
@@ -619,8 +612,26 @@ function Usage({ port }: { port: Port }) {
           <h2>Budgets du jour</h2>
           <div className="ez-gov-grid">
             {data.budgets.map((budget) => (
-              <Budget key={budget.budget} budget={budget} />
+              <Budget
+                key={budget.budget}
+                budget={budget}
+                config={configs.find((c) => c.budget === budget.budget)}
+                onView={saved}
+              />
             ))}
+            {integrations.data?.honcho.configured &&
+              !configs.some((c) => c.budget === "honcho") && (
+                <Card title="Activer le budget Honcho">
+                  <p className="ez-gov-hint">
+                    Limitez le nombre d’appels de mémoire longue par jour.
+                  </p>
+                  <BudgetForm
+                    budget="honcho"
+                    config={undefined}
+                    onView={saved}
+                  />
+                </Card>
+              )}
           </div>
           <Spend usage={data.usageToday} />
           <h2>Moteurs et lectures</h2>
@@ -683,16 +694,113 @@ function Usage({ port }: { port: Port }) {
   );
 }
 
+const BUDGET_SOURCES: Record<BudgetConfigView["source"], string> = {
+  default: "Par défaut",
+  settings: "Réglages",
+  env: "Environnement",
+};
+
+/** « 2.50 » or « 2,50 » dollars, as whole micro-dollars. Blank: no ceiling. */
+function usdMicros(raw: string): number | null {
+  if (!raw) return null;
+  const value = Number(raw.replace(",", "."));
+  if (!Number.isFinite(value) || value < 0)
+    throw Error(
+      "Le plafond en dollars doit être un nombre positif, par exemple 5.00.",
+    );
+  return Math.round(value * 1_000_000);
+}
+
+function BudgetForm({
+  budget,
+  config,
+  onView,
+}: {
+  budget: string;
+  config: BudgetConfigView | undefined;
+  onView(view: IntegrationsConfigView): void;
+}) {
+  const ceiling = config?.spendPerDayUsdMicros;
+  // Keyed on the saved values: a reset shows the default again, not the numbers typed before it.
+  return (
+    <ConfigForm
+      label={`Modifier le budget ${budget}`}
+      locked={
+        config && !config.editable
+          ? "MINO_BUDGETS fixe ce budget sur le serveur : il ne se change pas ici."
+          : null
+      }
+      submit="Enregistrer"
+      done={`Budget ${budget} enregistré.`}
+      removal={
+        config?.source === "settings"
+          ? {
+              input: { section: "budget", budget },
+              label: "Réinitialiser",
+              done: `Budget ${budget} remis par défaut.`,
+              warning: null,
+            }
+          : null
+      }
+      build={(form) => ({
+        section: "budget",
+        budget,
+        callsPerDay: Number(field(form, "callsPerDay")),
+        spendPerDayUsdMicros: usdMicros(field(form, "usd")),
+      })}
+      onView={onView}
+    >
+      <label className="ez-gov-hint ez-gov-field">
+        Appels par jour
+        <input
+          key={config?.callsPerDay}
+          name="callsPerDay"
+          type="number"
+          required
+          min={0}
+          max={1000000}
+          step={1}
+          defaultValue={config?.callsPerDay ?? ""}
+        />
+      </label>
+      <label className="ez-gov-hint ez-gov-field">
+        Plafond USD / jour (facultatif)
+        <input
+          key={ceiling}
+          name="usd"
+          inputMode="decimal"
+          autoComplete="off"
+          pattern="[0-9]+([.,][0-9]{1,6})?"
+          placeholder="5.00"
+          defaultValue={ceiling == null ? "" : String(ceiling / 1_000_000)}
+        />
+      </label>
+    </ConfigForm>
+  );
+}
+
 function Budget({
   budget,
+  config,
+  onView,
 }: {
   budget: DiagnosticsSnapshot["budgets"][number];
+  config: BudgetConfigView | undefined;
+  onView(view: IntegrationsConfigView): void;
 }) {
   const share = budget.callsPerDay
     ? Math.min(100, (budget.calls / budget.callsPerDay) * 100)
     : 100;
   return (
     <Card title={`Budget ${budget.budget}`}>
+      {config && (
+        <p className="ez-gov-costs">
+          <span className="badge">{BUDGET_SOURCES[config.source]}</span>
+          {config.spendPerDayUsdMicros !== null && (
+            <span>Plafond : {dollars(config.spendPerDayUsdMicros)} / jour</span>
+          )}
+        </p>
+      )}
       <p className="ez-gov-figure">
         <strong>{number.format(budget.calls)}</strong> /{" "}
         {plural(budget.callsPerDay, "appel", "appels")}
@@ -722,6 +830,9 @@ function Budget({
         )}
         <UnknownCost count={budget.unpricedCalls} />
       </p>
+      {config && (
+        <BudgetForm budget={budget.budget} config={config} onView={onView} />
+      )}
     </Card>
   );
 }

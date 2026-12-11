@@ -1,0 +1,100 @@
+import { useEffect, useState } from "react";
+import { FolderOpen } from "lucide-react";
+import type {
+  DesktopSettings,
+  DesktopSettingsView,
+} from "../../server/src/integrations-config-protocol";
+import {
+  fetchDesktopSettings,
+  openDesktopLogs,
+  saveDesktopSettings,
+} from "./integrations-api";
+
+const CHOICES: readonly [keyof DesktopSettings, string][] = [
+  ["keepInBackground", "Rester en arrière-plan à la fermeture"],
+  ["notifications", "Notifications système"],
+  ["startAtLogin", "Démarrer à la connexion"],
+];
+
+/** The desktop app's window, tray and log settings. Outside the desktop app it renders nothing. */
+export function DesktopSettingsPanel() {
+  const [view, setView] = useState<DesktopSettingsView | null>(null),
+    [busy, setBusy] = useState(false),
+    [error, setError] = useState(""),
+    [done, setDone] = useState("");
+  useEffect(() => {
+    const controller = new AbortController();
+    fetchDesktopSettings(controller.signal).then(setView, () => {});
+    return () => controller.abort();
+  }, []);
+  async function act(work: () => Promise<unknown>, message: string) {
+    setBusy(true);
+    setError("");
+    setDone("");
+    try {
+      await work();
+      setDone(message);
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : "Échec.");
+    } finally {
+      setBusy(false);
+    }
+  }
+  if (!view?.available || !view.settings) return null;
+  const settings = view.settings;
+  return (
+    <section className="ez-desktop" aria-label="Application de bureau">
+      <h3>Application de bureau</h3>
+      {CHOICES.map(([key, label]) => (
+        <label key={key} className="ez-gov-check">
+          <input
+            type="checkbox"
+            checked={settings[key]}
+            disabled={busy}
+            onChange={(event) => {
+              const value = event.currentTarget.checked;
+              // The box follows the click at once; a refusal puts it back.
+              setView({ ...view, settings: { ...settings, [key]: value } });
+              void act(async () => {
+                try {
+                  setView(await saveDesktopSettings({ [key]: value }));
+                } catch (failure) {
+                  setView(view);
+                  throw failure;
+                }
+              }, "Réglage enregistré.");
+            }}
+          />
+          {label}
+        </label>
+      ))}
+      {view.logsDir && (
+        <div className="info-row">
+          <span>Journaux</span>
+          <code>{view.logsDir}</code>
+        </div>
+      )}
+      <button
+        type="button"
+        className="outline"
+        disabled={busy}
+        onClick={() =>
+          void act(openDesktopLogs, "Dossier des journaux ouvert.")
+        }
+      >
+        <FolderOpen size={16} aria-hidden="true" /> Ouvrir le dossier des
+        journaux
+      </button>
+      {error && (
+        <p className="notice" role="alert">
+          {error}
+        </p>
+      )}
+      {done && (
+        <p className="ez-desktop-status" role="status">
+          {done}
+        </p>
+      )}
+    </section>
+  );
+}

@@ -124,6 +124,7 @@ const GovernancePage = secondaryPage("GovernancePage");
 const MissionList = secondaryPage("MissionList");
 const BrowserSessionPanel = secondaryPage("BrowserSessionPanel");
 const ToolConnections = secondaryPage("ToolConnections");
+const DesktopSettingsPanel = secondaryPage("DesktopSettingsPanel");
 const loading = <div className="empty">Chargement…</div>;
 /** The tabs at the foot of the phone screen. Change this list to change them: every page also stays in the ☰ menu. */
 const PHONE_TABS = [
@@ -1205,6 +1206,18 @@ function App() {
                   Connexion privée HTTPS et Tailscale requise. L’association
                   doit être approuvée sur le PC.
                 </small>
+                <button
+                  className="outline"
+                  onClick={() => go({ page: "governance", tab: "integrations" })}
+                >
+                  <KeyRound size={17} aria-hidden="true" /> Configurer l’accès
+                  HTTPS téléphone
+                </button>
+                <PageBoundary resetKey={dialog}>
+                  <Suspense fallback={null}>
+                    <DesktopSettingsPanel />
+                  </Suspense>
+                </PageBoundary>
               </>
             ) : (
               <>
@@ -1289,6 +1302,13 @@ function App() {
                 >
                   <KeyRound size={17} aria-hidden="true" /> Fournisseurs IA :
                   OpenAI, Anthropic, Gemini, Ollama
+                </button>
+                <button
+                  className="outline"
+                  onClick={() => go({ page: "governance", tab: "integrations" })}
+                >
+                  <LayoutGrid size={17} aria-hidden="true" /> Intégrations : Honcho,
+                  recherche web, Podman, téléphone
                 </button>
                 <button
                   className="outline"

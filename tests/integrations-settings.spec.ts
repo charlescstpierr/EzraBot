@@ -1,0 +1,273 @@
+import { spawn, type ChildProcess } from "node:child_process";
+import { expect, test, type Page } from "@playwright/test";
+
+// The real compiled store, channel runtime, integrations desk and HTTP server, started by
+// tests/fixtures/integrations-server.mjs. Secrets stay in session memory; every value is synthetic.
+
+const QA = "http://127.0.0.1:4385";
+const HEADERS = { "x-mino-csrf": "test-only-token" };
+const TOKEN = "123456789:QA-synthetic-integrations-token";
+
+test.use({ viewport: { width: 1440, height: 1000 } });
+
+let server: ChildProcess;
+test.beforeAll(async () => {
+  server = spawn(process.execPath, ["tests/fixtures/integrations-server.mjs"], {
+    stdio: "inherit",
+  });
+  await expect
+    .poll(
+      () =>
+        fetch(`${QA}/api/view`).then(
+          (r) => r.ok,
+          () => false,
+        ),
+      { timeout: 30_000 },
+    )
+    .toBe(true);
+});
+test.afterAll(async () => {
+  if (!server || server.exitCode !== null || server.signalCode !== null) return;
+  const exited = new Promise((done) => server.once("exit", done));
+  server.kill("SIGTERM");
+  const timer = setTimeout(() => server.kill("SIGKILL"), 10_000);
+  await exited;
+  clearTimeout(timer);
+});
+
+const errors: string[] = [];
+test.beforeEach(({ page }) => {
+  errors.length = 0;
+  page.on("pageerror", (error) => errors.push(`pageerror: ${error.message}`));
+  page.on("console", (message) => {
+    if (message.type() === "error")
+      errors.push(`console: ${message.text()} ${message.location().url}`);
+  });
+});
+test.afterEach(() => expect(errors).toEqual([]));
+
+async function governance(page: Page, tab: string) {
+  await page.goto(QA);
+  await page.getByRole("button", { name: /^Préférences/ }).click();
+  await page.getByRole("button", { name: /^Gouvernance/ }).click();
+  await page.getByRole("tab", { name: tab }).click();
+}
+
+const reads = async () => {
+  const response = await fetch(`${QA}/api/diagnostics`, { headers: HEADERS });
+  return ((await response.json()) as { reads: { webSearch: boolean } }).reads;
+};
+
+test("les Préférences ouvrent les Intégrations, qui activent puis retirent une recherche SearXNG locale", async ({
+  page,
+}) => {
+  await page.goto(QA);
+  await page.getByRole("button", { name: /^Préférences/ }).click();
+  await page
+    .getByRole("button", { name: /^Intégrations : Honcho, recherche web/ })
+    .click();
+  await expect(page.locator("#ez-gov-tab-integrations")).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
+  for (const name of [
+    "Mémoire longue (Honcho)",
+    "Recherche web",
+    "Podman (Navigateur isolé et bac à sable)",
+    "Connexion téléphone (HTTPS / Tailscale)",
+  ])
+    await expect(page.getByRole("article", { name })).toBeVisible();
+  await expect(
+    page.getByRole("note", { name: "Stockage des clés" }),
+  ).toContainText("Mémoire de session uniquement");
+  await expect(
+    page
+      .getByRole("article", { name: /^Podman/ })
+      .getByRole("status")
+      .first(),
+  ).toHaveText("Non vérifié");
+
+  const search = page.getByRole("article", { name: "Recherche web" });
+  await expect(search.getByText("Non configurée")).toBeVisible();
+  expect((await reads()).webSearch).toBe(false);
+  await search
+    .getByLabel("Adresse de l’instance SearXNG")
+    .fill("http://127.0.0.1:8888");
+  await search.getByLabel(/Instance locale/).check();
+  await search.getByRole("button", { name: "Enregistrer" }).click();
+  await expect(search.getByText("Active : SearXNG")).toBeVisible();
+  await expect(search.getByText("Réglages locaux")).toBeVisible();
+  await expect(search.getByRole("status")).toHaveText("Recherche web activée.");
+  expect((await reads()).webSearch).toBe(true);
+
+  await search
+    .getByRole("button", { name: "Retirer la recherche web" })
+    .click();
+  await search.getByRole("button", { name: "Confirmer" }).click();
+  await expect(search.getByText("Non configurée")).toBeVisible();
+  expect((await reads()).webSearch).toBe(false);
+});
+
+test("un budget prend un nombre d’appels et un plafond en dollars, les garde au rechargement, puis revient par défaut", async ({
+  page,
+}) => {
+  await governance(page, "Budgets, coûts et outils");
+  const codex = () => page.getByRole("article", { name: "Budget codex" });
+  await expect(codex().getByText("Par défaut", { exact: true })).toBeVisible();
+  await codex().getByLabel("Appels par jour").fill("750");
+  await codex()
+    .getByLabel(/Plafond USD/)
+    .fill("2.50");
+  await codex().getByRole("button", { name: "Enregistrer" }).click();
+  await expect(codex().getByText("Réglages", { exact: true })).toBeVisible();
+  await expect(
+    codex().getByText(/Plafond : 2,50\s\$\sUS \/ jour/),
+  ).toBeVisible();
+  await expect(codex().getByText(/\/ 750 appels/)).toBeVisible();
+
+  await governance(page, "Budgets, coûts et outils");
+  await expect(
+    codex().getByText(/Plafond : 2,50\s\$\sUS \/ jour/),
+  ).toBeVisible();
+  await expect(codex().getByLabel("Appels par jour")).toHaveValue("750");
+  await expect(codex().getByLabel(/Plafond USD/)).toHaveValue("2.5");
+
+  await codex().getByRole("button", { name: "Réinitialiser" }).click();
+  await expect(codex().getByText("Par défaut", { exact: true })).toBeVisible();
+  await expect(codex().getByText(/Plafond :/)).toHaveCount(0);
+  await expect(codex().getByText(/\/ 1\s000 appels/)).toBeVisible();
+  await expect(codex().getByLabel("Appels par jour")).toHaveValue("1000");
+  await expect(codex().getByLabel(/Plafond USD/)).toHaveValue("");
+});
+
+test("un jeton Telegram saisi dans les Canaux s’efface aussitôt, n’est jamais réaffiché, puis se retire", async ({
+  page,
+}) => {
+  await governance(page, "Canaux externes");
+  const telegram = page.getByRole("article", { name: "Canal Telegram" });
+  await expect(telegram.getByText("Non configuré")).toBeVisible();
+  const field = telegram.getByLabel("Jeton du bot");
+  await field.fill(TOKEN);
+  // The save is held in flight: the field must already be empty before the server answers.
+  let release = () => {};
+  const held = new Promise<void>((done) => (release = done));
+  let sent = "";
+  await page.route(`${QA}/api/integrations/config`, async (route) => {
+    if (route.request().method() === "POST") {
+      sent = route.request().postData() ?? "";
+      await held;
+    }
+    await route.continue();
+  });
+  await telegram.getByRole("button", { name: "Enregistrer le jeton" }).click();
+  await expect(
+    telegram.getByRole("button", { name: "Enregistrement…" }),
+  ).toBeVisible();
+  await expect(field).toHaveValue("");
+  expect(sent).toContain(TOKEN);
+  release();
+  await expect(telegram.getByText("Session", { exact: true })).toBeVisible();
+  await expect(telegram.getByRole("status")).toHaveText(
+    "Jeton Telegram enregistré.",
+  );
+  await expect(
+    telegram.getByRole("button", { name: "Mettre à jour le jeton" }),
+  ).toBeVisible();
+  await expect(telegram.getByText("Non configuré")).toHaveCount(0);
+
+  expect(await page.content()).not.toContain(TOKEN);
+  expect(await page.evaluate(() => document.body.innerText)).not.toContain(
+    TOKEN,
+  );
+  const inputs = await page
+    .locator("input")
+    .evaluateAll((all) =>
+      all.map((input) => (input as HTMLInputElement).value),
+    );
+  expect(inputs).not.toContain(TOKEN);
+  const config = await fetch(`${QA}/api/integrations/config`, {
+    headers: HEADERS,
+  }).then((r) => r.text());
+  expect(config).toContain('"telegram":{"configured":true,"source":"session"');
+  expect(config).not.toContain(TOKEN);
+
+  await telegram.getByRole("button", { name: "Retirer le jeton" }).click();
+  await telegram.getByRole("button", { name: "Confirmer" }).click();
+  await expect(telegram.getByText("Non configuré")).toBeVisible();
+  await expect(telegram.getByText("Session", { exact: true })).toHaveCount(0);
+});
+
+test("la fenêtre Ordinateur cache les réglages de bureau hors de l’application, les montre sous l’application de bureau, et mène à l’accès HTTPS", async ({
+  page,
+}) => {
+  const computer = async () => {
+    await page.getByRole("button", { name: /^Préférences/ }).click();
+    await page
+      .getByRole("button", { name: "Ordinateur et connexion téléphone" })
+      .click();
+  };
+  // This server runs alone: no desktop parent, so the section stays out of the page.
+  await page.goto(QA);
+  await computer();
+  await expect(
+    page.getByRole("button", { name: "Configurer l’accès HTTPS téléphone" }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("region", { name: "Application de bureau" }),
+  ).toHaveCount(0);
+
+  // The desktop parent's replies are simulated here; the desktop tests cover the parent itself.
+  let settings = {
+    keepInBackground: true,
+    notifications: true,
+    startAtLogin: false,
+  };
+  const patches: unknown[] = [];
+  let opened = 0;
+  await page.route(`${QA}/api/desktop/**`, async (route) => {
+    const request = route.request();
+    if (request.url().endsWith("/logs/open")) opened += 1;
+    else if (request.method() === "POST") {
+      const patch = request.postDataJSON() as Partial<typeof settings>;
+      patches.push(patch);
+      settings = { ...settings, ...patch };
+    }
+    await route.fulfill({
+      json: request.url().endsWith("/logs/open")
+        ? { ok: true }
+        : { ok: true, available: true, settings, logsDir: "/qa/ezrabot/logs" },
+    });
+  });
+  await page.goto(QA);
+  await computer();
+  const desktop = page.getByRole("region", { name: "Application de bureau" });
+  await expect(
+    desktop.getByLabel("Rester en arrière-plan à la fermeture"),
+  ).toBeChecked();
+  await expect(desktop.getByLabel("Démarrer à la connexion")).not.toBeChecked();
+  await expect(desktop.getByText("/qa/ezrabot/logs")).toBeVisible();
+  await desktop.getByLabel("Notifications système").uncheck();
+  await expect(desktop.getByLabel("Notifications système")).not.toBeChecked();
+  await expect(desktop.getByRole("status")).toHaveText("Réglage enregistré.");
+  expect(patches).toEqual([{ notifications: false }]);
+  await desktop
+    .getByRole("button", { name: "Ouvrir le dossier des journaux" })
+    .click();
+  await expect(desktop.getByRole("status")).toHaveText(
+    "Dossier des journaux ouvert.",
+  );
+  expect(opened).toBe(1);
+
+  await page
+    .getByRole("button", { name: "Configurer l’accès HTTPS téléphone" })
+    .click();
+  await expect(page.locator("#ez-gov-tab-integrations")).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
+  await expect(
+    page.getByRole("article", {
+      name: "Connexion téléphone (HTTPS / Tailscale)",
+    }),
+  ).toBeVisible();
+});
