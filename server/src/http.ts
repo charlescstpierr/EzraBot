@@ -23,6 +23,7 @@ import { handleChannelRoute } from './channel-http.js';
 import type { ChannelRuntime } from './channel-runtime.js';
 import type { BrowserSessionRegistry } from './browser-session.js';
 import { createBrowserSessionHttpHandler, type BrowserSessionLogEntry } from './browser-session-http.js';
+import { createFileCache } from './browser-static.js';
 import { BROWSER_SESSIONS_PATH } from './browser-session-protocol.js';
 import type { ProviderDesk } from './provider-config-protocol.js';
 import { parseInlineVisuals } from './inline-visuals.js';
@@ -198,6 +199,7 @@ export function createHttpServer(options: HttpOptions): Server {
   const hosts = new Set([`127.0.0.1:${port}`, `localhost:${port}`]);
   const origins = new Set([`http://127.0.0.1:${port}`, `http://localhost:${port}`]);
   const indexHtml = readFileSync(join(root, 'web/react.html'), 'utf8').replace('__MINO_CSRF__', csrfToken);
+  const readStatic = createFileCache();
   let nextView: Promise<string> | null = null;
   /**
    * The PC view as JSON, built once for every request that asks before the build starts. Paired devices get their own
@@ -533,7 +535,7 @@ export function createHttpServer(options: HttpOptions): Server {
     if (path === '/advanced') return send(res, 200, 'text/html; charset=utf-8', readFileSync(join(root, 'web/index.html'), 'utf8').replace('__MINO_CSRF__', csrfToken));
     if (path === '/') return send(res, 200, 'text/html; charset=utf-8', indexHtml);
     const asset = STATIC_FILES[path];
-    if (asset) return send(res, 200, asset.type, readFileSync(join(root, asset.file)));
+    if (asset) return send(res, 200, asset.type, readStatic(join(root, asset.file)));
     if (path === STREAM_PATH && options.live) {
       if (options.live.full) throw new HttpRefusal(503, 'Trop de flux en direct sont ouverts. La page se met à jour sans eux.');
       res.writeHead(200, { ...SECURITY_HEADERS, 'content-type': 'text/event-stream; charset=utf-8' });

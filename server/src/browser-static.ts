@@ -1,4 +1,4 @@
-import { lstatSync, readFileSync, realpathSync } from 'node:fs';
+import { lstatSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { join, resolve } from 'node:path';
 
@@ -14,9 +14,24 @@ const securityHeaders = {
   'referrer-policy': 'no-referrer', 'cache-control': 'no-store',
 };
 
+/** Reads each file once per version: a new inode, size or time reads it again, so a rebuilt file shows at the next request. */
+export function createFileCache(): (path: string) => Buffer {
+  const files = new Map<string, { version: string; bytes: Buffer }>();
+  return path => {
+    const stat = statSync(path);
+    const version = `${stat.ino}:${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}`;
+    const known = files.get(path);
+    if (known?.version === version) return known.bytes;
+    const bytes = readFileSync(path);
+    files.set(path, { version, bytes });
+    return bytes;
+  };
+}
+
 export function createBrowserStatic(directory: string) {
   const root = resolve(directory);
   if (!lstatSync(root).isDirectory() || realpathSync(root) !== root) throw new Error('MINO_BROWSER_CLIENT_DIR doit être un dossier exporté sans lien symbolique.');
+  const read = createFileCache();
   return (req: IncomingMessage, res: ServerResponse): boolean => {
     if (req.method !== 'GET' && req.method !== 'HEAD') return false;
     const target = (req.url ?? '/').split('?')[0] ?? '/';
@@ -39,7 +54,7 @@ export function createBrowserStatic(directory: string) {
         if (lstatSync(path).isSymbolicLink()) return false;
       }
       if (!lstatSync(path).isFile()) return false;
-      const body = readFileSync(path);
+      const body = read(path);
       res.writeHead(200, { ...securityHeaders, 'content-type': type, 'content-length': body.length });
       res.end(req.method === 'HEAD' ? undefined : body);
       return true;
