@@ -660,15 +660,20 @@ function Thread({
     window.addEventListener("storage", update);
     return () => window.removeEventListener("storage", update);
   }, []);
-  const sizedText = useRef<string | null>(null);
+  const sized = useRef<{ text: string; width: number } | null>(null);
   useEffect(() => {
     const node = textarea.current;
     if (!node) return;
-    const before = sizedText.current;
-    sizedText.current = content.text;
-    // Text added at the end never removes a line. The box only grows, so it is not collapsed first:
+    const width = node.clientWidth;
+    const before = sized.current;
+    sized.current = { text: content.text, width };
+    // Text added at the end at the same width never removes a line. The box only grows, so it is not collapsed first:
     // collapsing it lays out the whole page again on each key.
-    if (before !== null && content.text.startsWith(before)) {
+    if (
+      before !== null &&
+      before.width === width &&
+      content.text.startsWith(before.text)
+    ) {
       if (node.scrollHeight > node.clientHeight)
         node.style.height = `${Math.min(160, node.scrollHeight)}px`;
       return;
@@ -676,6 +681,19 @@ function Thread({
     node.style.height = "auto";
     node.style.height = `${Math.min(160, node.scrollHeight)}px`;
   }, [content.text]);
+  useEffect(() => {
+    const node = textarea.current;
+    if (!node || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => {
+      const width = node.clientWidth;
+      if (sized.current && sized.current.width === width) return;
+      sized.current = { text: current.current.text, width };
+      node.style.height = "auto";
+      node.style.height = `${Math.min(160, node.scrollHeight)}px`;
+    });
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, []);
   useEffect(() => {
     if (follow.current && scroll.current)
       scroll.current.scrollTop = messages.length

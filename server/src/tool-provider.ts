@@ -26,7 +26,16 @@ export type Provider = {
 /** A provider built at its first call, so a server that has no key never loads the provider's SDK. */
 export function providerOnFirstCall(load: () => Promise<Provider>): Provider {
   let loaded: Promise<Provider> | undefined;
-  const provider = () => (loaded ??= load());
+  const provider = () => {
+    if (!loaded) {
+      const attempt = load();
+      loaded = attempt;
+      void attempt.catch(() => {
+        if (loaded === attempt) loaded = undefined;
+      });
+    }
+    return loaded;
+  };
   return {
     catalog: async signal => (await provider()).catalog(signal),
     startLink: async (serviceId, alias, callbackUrl, signal) => (await provider()).startLink(serviceId, alias, callbackUrl, signal),

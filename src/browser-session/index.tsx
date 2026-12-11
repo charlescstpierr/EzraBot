@@ -680,6 +680,9 @@ export function BrowserSessionCard({
   const [unavailable, setUnavailable] = useState(() =>
     unavailableBases.has(baseUrl),
   );
+  useEffect(() => {
+    setUnavailable(unavailableBases.has(baseUrl));
+  }, [baseUrl]);
   const watchButton = useRef<HTMLButtonElement>(null);
   const detailBox = useRef<HTMLParagraphElement>(null);
   /** True from a press on « Approuver » or « Refuser » until that request leaves the card. */
@@ -697,11 +700,19 @@ export function BrowserSessionCard({
         credentials: "same-origin",
         ...(payload === undefined ? {} : { body: JSON.stringify(payload) }),
       });
-      if (res.status === 503) {
+      const reply = (await res.json()) as BrowserSessionReply;
+      if (
+        res.status === 503 &&
+        !reply.ok &&
+        typeof reply.error === "string" &&
+        /navigateur des Bots n['’]est pas (configuré|disponible)/i.test(
+          reply.error,
+        )
+      ) {
         unavailableBases.add(baseUrl);
         setUnavailable(true);
       }
-      return (await res.json()) as BrowserSessionReply;
+      return reply;
     },
     [baseUrl, csrfToken],
   );

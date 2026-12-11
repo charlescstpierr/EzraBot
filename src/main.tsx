@@ -178,8 +178,9 @@ function App() {
    */
   const announcements = useRef({
     waiting: 0,
-    held: null as number | null,
-    echo: null as number | null,
+    streamId: 0,
+    held: null as { rev: number; count: number } | null,
+    echo: null as { rev: number; streamId: number } | null,
   });
   const settleAnnouncements = useRef<() => void>(() => {});
   const applyApp = useCallback(
@@ -226,15 +227,17 @@ function App() {
       async app(command) {
         const live = announcements.current;
         const before = shownApp.current;
+        const startStream = live.streamId;
         live.waiting++;
         try {
           const result = await inner.app(command);
           if (
+            live.streamId === startStream &&
             "view" in result &&
             result.view.spaceId === before?.spaceId &&
             result.view.rev > before.rev
           )
-            live.echo = result.view.rev;
+            live.echo = { rev: result.view.rev, streamId: startStream };
           return result;
         } finally {
           live.waiting--;
@@ -353,20 +356,26 @@ function App() {
     };
     document.addEventListener("visibilitychange", foreground);
     const live = announcements.current;
-    function announce(rev: number) {
+    function announce(rev: number, count = 1) {
       const echo = live.echo;
       live.echo = null;
-      if (rev !== echo && rev >= (shownApp.current?.rev ?? -1))
+      const skipped =
+        echo !== null && echo.streamId === live.streamId && rev === echo.rev
+          ? 1
+          : 0;
+      if (count > skipped && rev >= (shownApp.current?.rev ?? -1))
         refresh.current();
     }
     settleAnnouncements.current = () => {
       const held = live.held;
       live.held = null;
-      if (held !== null) announce(held);
+      if (held !== null) announce(held.rev, held.count);
     };
     const closeLive = openLive({
       hello(rev, partials) {
+        live.streamId++;
         live.echo = null;
+        live.held = null;
         const reconnected = seenHello;
         seenHello = true;
         setLive(new Map(partials.map((p) => [p.workId, p])));
@@ -382,14 +391,21 @@ function App() {
         }
       },
       rev(rev) {
-        if (live.waiting) live.held = Math.max(live.held ?? -1, rev);
-        else announce(rev);
+        if (live.waiting) {
+          if (live.held === null || rev > live.held.rev)
+            live.held = { rev, count: 1 };
+          else if (rev === live.held.rev) live.held.count++;
+        } else {
+          announce(rev);
+        }
       },
       reply(partial) {
         setLive((previous) => mergeReply(previous, partial));
       },
       down() {
+        live.streamId++;
         live.echo = null;
+        live.held = null;
         if (!streaming) return;
         streaming = false;
         clearTimeout(agentsTimer);

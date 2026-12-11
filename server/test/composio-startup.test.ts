@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { providerOnFirstCall, type Provider } from '../src/tool-provider.js';
 import { mkdtempSync } from './fixtures/temp.js';
 
 const MAIN = fileURLToPath(new URL('../src/main.js', import.meta.url));
@@ -52,4 +53,33 @@ test('a server started without a Composio key never loads the Composio SDK', asy
 test('the watch sees the Composio SDK as soon as the adapter is loaded', async () => {
   const out = await run(['--input-type=module', '-e', `await import(${JSON.stringify(COMPOSIO)}); console.log('loaded');`], process.env, text => text.includes('loaded'));
   assert.ok(out.includes(MARK), out);
+});
+
+test('providerOnFirstCall clears a rejected load so a retry succeeds while concurrent calls share one load', async () => {
+  let loads = 0;
+  let release = () => {};
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const stub: Provider = {
+    catalog: async () => [],
+    startLink: async () => ({ accountId: 'a', toolkit: 't', redirectUrl: 'https://example.invalid' }),
+    account: async () => null,
+    toolsFor: async () => [],
+    send: async () => ({ kind: 'not_sent', reason: 'session' }),
+  };
+  const provider = providerOnFirstCall(async () => {
+    loads++;
+    if (loads === 1) {
+      await gate;
+      throw new Error('transient import failure');
+    }
+    return stub;
+  });
+  const first = provider.catalog();
+  const second = provider.catalog();
+  release();
+  await assert.rejects(first, /transient import failure/);
+  await assert.rejects(second, /transient import failure/);
+  assert.equal(loads, 1);
+  assert.deepEqual(await provider.catalog(), []);
+  assert.equal(loads, 2);
 });

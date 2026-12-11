@@ -28,13 +28,15 @@ function symbolSheet(): Promise<Document> {
 /** Copies the profile symbols into one hidden `<svg>` of the page. The other symbols stay out: their ids could clash with the page. */
 function putSpriteInPage(doc: Document) {
   if (spriteInPage) return;
+  const symbols = doc.querySelectorAll('symbol[id^="profile-"]');
+  if (!symbols.length) throw new Error("symbols.svg: aucun profil");
   const sprite = document.createElementNS("http://www.w3.org/2000/svg", "svg");
   sprite.setAttribute("aria-hidden", "true");
   sprite.setAttribute(
     "style",
     "position:absolute;width:0;height:0;overflow:hidden",
   );
-  for (const symbol of doc.querySelectorAll('symbol[id^="profile-"]'))
+  for (const symbol of symbols)
     sprite.appendChild(document.importNode(symbol, true));
   document.body.appendChild(sprite);
   spriteInPage = true;
