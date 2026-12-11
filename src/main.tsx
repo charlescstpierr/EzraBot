@@ -27,7 +27,7 @@ import {
 } from "lucide-react";
 import type { CommandOf } from "../server/src/protocol";
 import type { PcView } from "../server/src/tools-protocol";
-import type { AgentsView } from "../server/src/agent-protocol";
+import type { AgentsView, MissionStatus } from "../server/src/agent-protocol";
 import { openDrafts, type KeyValueStorage } from "../server/web/drafts";
 import { forgetSearch } from "../server/web/search";
 import {
@@ -84,6 +84,16 @@ const PHONE_TABS = [
   { id: "inbox", label: "À votre tour", Icon: SquareCheck },
   { id: "characters", label: "Bots", Icon: LayoutGrid },
 ] as const;
+
+/** Without the live stream, or while something moves without a new revision, the page reads the view this often. */
+const POLL_MS = 1200;
+/** With the live stream, a slow reading still catches a change that sends no revision. */
+const SLOW_POLL_MS = 15_000;
+const ACTIVE_MISSION: ReadonlySet<MissionStatus> = new Set([
+  "queued",
+  "running",
+  "stopping",
+]);
 
 function browserStorage(
   kind: "localStorage" | "sessionStorage",
@@ -191,6 +201,13 @@ function App() {
     let timer: ReturnType<typeof setTimeout>;
     let polling = false;
     let again = false;
+    /** The stream sends a `rev` for each change, so the page reads the view again only then. */
+    let streaming = false;
+    /** Something still moves without a new revision: an engine that starts, or a mission at work. */
+    let moving = true;
+    let shownRev = -1;
+    /** A revision that `hello` announced while a reading was in flight. */
+    let awaitedRev = -1;
     async function poll() {
       if (abort.signal.aborted) return;
       if (polling) {
@@ -208,8 +225,20 @@ function App() {
         return;
       }
       const [app, agent] = responses;
-      if (app.status === "fulfilled") applyApp(app.value);
+      if (app.status === "fulfilled") {
+        applyApp(app.value);
+        shownRev = app.value.rev;
+        if (awaitedRev > shownRev) again = true;
+      }
+      awaitedRev = -1;
       if (agent.status === "fulfilled") applyAgents(agent.value);
+      moving =
+        app.status !== "fulfilled" ||
+        app.value.engine.state === "starting" ||
+        agent.status !== "fulfilled" ||
+        agent.value.engine.state === "starting" ||
+        agent.value.queue.length > 0 ||
+        agent.value.missions.some((m) => ACTIVE_MISSION.has(m.status));
       const failure = responses.find((r) => r.status === "rejected");
       setOffline(
         failure?.status === "rejected"
@@ -221,7 +250,8 @@ function App() {
       polling = false;
       clearTimeout(timer);
       if (again) void poll();
-      else timer = setTimeout(poll, 1200);
+      else
+        timer = setTimeout(poll, streaming && !moving ? SLOW_POLL_MS : POLL_MS);
     }
     refresh.current = () => {
       clearTimeout(timer);
@@ -232,29 +262,34 @@ function App() {
       if (!document.hidden) refresh.current();
     };
     document.addEventListener("visibilitychange", foreground);
+    const closeLive = openLive({
+      hello(rev, partials) {
+        setLive(new Map(partials.map((p) => [p.workId, p])));
+        streaming = true;
+        if (polling) awaitedRev = Math.max(awaitedRev, rev);
+        else if (rev !== shownRev) refresh.current();
+      },
+      rev(rev) {
+        // The same revision again means a change outside the store, such as a new service key.
+        if (rev >= shownRev) refresh.current();
+      },
+      reply(partial) {
+        setLive((previous) => mergeReply(previous, partial));
+      },
+      down() {
+        if (!streaming) return;
+        streaming = false;
+        refresh.current();
+      },
+    });
     return () => {
+      closeLive();
       abort.abort();
       clearTimeout(timer);
       refresh.current = () => {};
       document.removeEventListener("visibilitychange", foreground);
     };
   }, [applyApp, applyAgents]);
-  useEffect(
-    () =>
-      openLive({
-        hello(partials) {
-          setLive(new Map(partials.map((p) => [p.workId, p])));
-          refresh.current();
-        },
-        rev() {
-          refresh.current();
-        },
-        reply(partial) {
-          setLive((previous) => mergeReply(previous, partial));
-        },
-      }),
-    [],
-  );
   useEffect(() => {
     if (!view) return;
     setLive((previous) => pruneReplies(previous, view.works));

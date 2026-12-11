@@ -81,17 +81,23 @@ export const getMission = async (id: string, signal?: AbortSignal) =>
 export const uid = () => crypto.randomUUID();
 
 export type LiveHandlers = {
-  hello(partials: ReplyPartial[]): void;
-  rev(): void;
+  hello(rev: number, partials: ReplyPartial[]): void;
+  rev(rev: number): void;
   reply(partial: ReplyPartial): void;
+  /** The stream is cut or refused. The browser may retry; a new `hello` says it is back. */
+  down(): void;
 };
 /**
  * Listens to `GET /api/stream`. The browser reconnects by itself after a cut, and each reconnection starts with `hello`.
  * Without the stream the page still polls `/api/view`.
  */
 export function openLive(on: LiveHandlers): () => void {
-  if (typeof EventSource === "undefined") return () => {};
+  if (typeof EventSource === "undefined") {
+    on.down();
+    return () => {};
+  }
   const source = new EventSource(STREAM_PATH);
+  source.addEventListener("error", () => on.down());
   const listen = <T>(
     name: string,
     schema: {
@@ -111,8 +117,8 @@ export function openLive(on: LiveHandlers): () => void {
       const parsed = schema.safeParse(value);
       if (parsed.success) use(parsed.data);
     });
-  listen("hello", HelloSchema, (hello) => on.hello(hello.partials));
-  listen("rev", RevSchema, () => on.rev());
+  listen("hello", HelloSchema, (hello) => on.hello(hello.rev, hello.partials));
+  listen("rev", RevSchema, (event) => on.rev(event.rev));
   listen("reply", ReplyPartialSchema, on.reply);
   return () => source.close();
 }
