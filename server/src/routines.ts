@@ -453,19 +453,38 @@ export function createRoutines(kit: Pick<LedgerKit, 'get' | 'all' | 'run' | 'tra
     return { ...base, outcome, reason: oneOf(row, 'reason', ROUTINE_SKIP_REASONS), blocker: strOrNull(row, 'blocker') };
   }
 
+  const previews = new Map<string, { key: string; slots: Slot[] }>();
+
+  /**
+   * The next undecided slots of a routine. Every slot and every local midnight falls on a whole minute, so the
+   * preview changes only with the minute of `after`, the revision, the room left and the decided dates.
+   */
+  function preview(routineId: string, revision: Revision, after: number, remaining: number): Slot[] {
+    const decided = all('SELECT local_date FROM routine_occurrences WHERE routine_id = ?', routineId).map(r => str(r, 'local_date'));
+    const key = `${revision.n}|${Math.floor(after / MINUTE)}|${remaining}|${decided.join(',')}`;
+    const cached = previews.get(routineId);
+    if (cached?.key === key) return cached.slots;
+    const decidedSet = new Set(decided);
+    const today = localDateAt(after, revision.zone);
+    const ahead = [...decidedSet].filter(date => date >= today).length;
+    const slots = upcoming(revision, after, remaining + ahead).filter(slot => !decidedSet.has(slot.date)).slice(0, remaining);
+    previews.set(routineId, { key, slots });
+    return slots;
+  }
+
   function views(): RoutineView[] {
     const at = now();
-    return all('SELECT * FROM routines ORDER BY created_at, id').map(row => {
+    const rows = all('SELECT * FROM routines ORDER BY created_at, id');
+    const listed = new Set(rows.map(row => str(row, 'id')));
+    for (const id of previews.keys()) if (!listed.has(id)) previews.delete(id);
+    return rows.map(row => {
       const id = str(row, 'id');
       const revision = currentRevision(row);
       const state = stateOf(row);
       const heldOn = strOrNull(row, 'held_on');
-      const decided = new Set(all('SELECT local_date FROM routine_occurrences WHERE routine_id = ?', id).map(r => str(r, 'local_date')));
       const anchor = strOrNull(row, 'anchor');
       const remaining = state === 'ended' ? 0 : Math.min(ROUTINE_LIMITS.previewSlots, revision.cap - int(row, 'admitted'));
-      const after = Date.parse(anchor === null ? at : later(anchor, at));
-      const ahead = [...decided].filter(date => date >= localDateAt(after, revision.zone)).length;
-      const slots = remaining > 0 ? upcoming(revision, after, remaining + ahead).filter(slot => !decided.has(slot.date)).slice(0, remaining) : [];
+      const slots = remaining > 0 ? preview(id, revision, Date.parse(anchor === null ? at : later(anchor, at)), remaining) : [];
       const named = (key: string) => (key.length > 10 ? { key, date: key.slice(0, 10) } : { date: key });
       const last = get('SELECT * FROM routine_occurrences WHERE routine_id = ? ORDER BY decided_at DESC, rowid DESC LIMIT 1', id);
       return {

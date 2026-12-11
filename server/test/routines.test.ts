@@ -99,6 +99,43 @@ test('a new routine is inactive; activation asks nothing for a slot already pass
   }
 });
 
+test('a preview read again in the same minute follows each edit, decision and minute at once, a clock change included', () => {
+  const s = space({ at: '2026-11-16T13:29:00Z' });
+  try {
+    const routineId = create(s.store);
+    const first = () => routineOf(s.store, routineId).upcoming[0];
+    assert.equal(first()?.date, '2026-11-16');
+    s.set('2026-11-16T13:29:59.999Z');
+    assert.equal(first()?.date, '2026-11-16', 'one millisecond before its instant, the slot is still ahead');
+    s.set('2026-11-16T13:30:00.000Z');
+    assert.equal(first()?.date, '2026-11-17', 'at its instant, the slot is no longer ahead');
+
+    s.set('2026-11-16T13:00:00Z');
+    activate(s.store, routineId);
+    s.set('2026-11-16T13:31:00Z');
+    assert.equal(first()?.date, '2026-11-17');
+    assert.equal(s.store.tickRoutines('2026-11-16T00:00:00Z'), 1);
+    ok(s.store.dispatch({ type: 'routine.update', requestId: rid(), routineId, expectedRevision: 1, ...SCHEDULE, time: '10:00' }));
+    assert.deepEqual(routineOf(s.store, routineId).upcoming.slice(0, 2).map(slot => slot.kind === 'due' && slot.at), ['2026-11-17T15:00:00.000Z', '2026-11-18T15:00:00.000Z'], 'the new time applies at once and the decided date stays out');
+    ok(s.store.dispatch({ type: 'routine.update', requestId: rid(), routineId, expectedRevision: 2, ...SCHEDULE, time: '11:00' }));
+    const edited = routineOf(s.store, routineId).upcoming[0];
+    assert.equal(edited?.kind === 'due' && edited.at, '2026-11-17T16:00:00.000Z', 'an edit alone, in the same minute');
+    ok(s.store.dispatch({ type: 'routine.update', requestId: rid(), routineId, expectedRevision: 3, ...SCHEDULE, time: '11:00', cap: 2 }));
+    assert.equal(routineOf(s.store, routineId).upcoming.length, 1, 'one admission left, one slot shown');
+    ok(s.store.dispatch({ type: 'routine.delete', requestId: rid(), routineId }));
+    assert.equal(s.store.view().routines.length, 0);
+
+    s.set('2026-10-31T12:00:00Z');
+    const fold = create(s.store, { time: '01:30' });
+    s.set('2026-11-01T05:29:59.999Z');
+    assert.deepEqual(routineOf(s.store, fold).upcoming[0], { kind: 'due', date: '2026-11-01', at: '2026-11-01T05:30:00.000Z', offsetMinutes: -240, repeated: true });
+    s.set('2026-11-01T05:30:00.000Z');
+    assert.deepEqual(routineOf(s.store, fold).upcoming[0], { kind: 'due', date: '2026-11-02', at: '2026-11-02T06:30:00.000Z', offsetMinutes: -300, repeated: false }, 'the repeated 01:30 is never a slot');
+  } finally {
+    s.store.close();
+  }
+});
+
 test('reopening the data after a committed admission finds the same work and never admits that date again', () => {
   const s = space({ at: '2026-11-16T12:00:00Z' });
   const routineId = create(s.store);
