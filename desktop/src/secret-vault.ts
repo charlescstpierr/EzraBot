@@ -82,7 +82,7 @@ export function createSecretVault(
   }
 
   function read(slot: VaultSlot = DEFAULT_SLOT): string | null {
-    if (!available() || !isVaultSlot(slot)) return null;
+    if (!isVaultSlot(slot)) return null;
     const path = vaultPath(rootDir, slot);
     let found: Stats | null;
     try {
@@ -91,6 +91,7 @@ export function createSecretVault(
       return null;
     }
     if (!found?.isFile() || found.size === 0 || found.size > MAX_BYTES) return null;
+    if (!available()) return null;
     let fd: number;
     try {
       fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW);

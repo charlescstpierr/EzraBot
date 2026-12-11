@@ -119,7 +119,8 @@ function run(): void {
       return;
     }
     log({ event: 'engines-missing' });
-    if (window && !window.isDestroyed() && !quitting) {
+    // Native GTK dialogs abort Electron with SIGTRAP under Ozone headless (no display).
+    if (window && !window.isDestroyed() && !quitting && app.commandLine.getSwitchValue('ozone-platform') !== 'headless') {
       void dialog.showMessageBox(window, { type: 'warning', title: 'EzraBot', message: 'Moteur de réponse introuvable', detail: ENGINES_NOTICE });
     }
   }

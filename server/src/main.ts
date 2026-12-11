@@ -139,9 +139,8 @@ const ipcChannel: IpcChannel | undefined = typeof process.send === 'function'
   ? { send: msg => process.send!(msg), on: (ev, fn) => { process.on(ev, fn); }, off: (ev, fn) => { process.off(ev, fn); } }
   : undefined;
 const keyStore = takeKeyStore(process.env, ipcChannel);
-const vaultProviderKey = envProviderKey ? null : await keyStore.load();
-const providerKey = envProviderKey ?? vaultProviderKey;
-const providerKeySource = envProviderKey ? 'env' as const : vaultProviderKey ? 'vault' as const : null;
+// Kick off the keyring IPC read immediately so it overlaps with SQLite open and recovery below.
+const vaultProviderKeyPromise = envProviderKey ? Promise.resolve(null) : keyStore.load();
 
 const policy = (() => {
   try {
@@ -220,7 +219,9 @@ const providerDesk = createProviderDesk({
   ...providerSwitch({ routers: [engine, docEngine], admission: store.admission }),
   onChange: () => store.touch(),
 });
-await providerDesk.restore();
+const [vaultProviderKey] = await Promise.all([vaultProviderKeyPromise, providerDesk.restore()]);
+const providerKey = envProviderKey ?? vaultProviderKey;
+const providerKeySource = envProviderKey ? 'env' as const : vaultProviderKey ? 'vault' as const : null;
 const mcp = mcpServers ? createMcpHub(mcpServers, { clientVersion: VERSION }) : null;
 // The « Navigateur des Bots » sessions use the browser image under their own container label. A takeover waits for the chat bridge's steps on that session.
 const browserImage = process.env.MINO_BROWSER_IMAGE?.trim();

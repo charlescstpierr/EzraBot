@@ -314,22 +314,20 @@ export function createProviderDesk(options: ProviderDeskOptions): ProviderDesk {
     }
   }
 
-  async function restoreOne(kind: ApiEngineKind, settings: SettingsFile): Promise<boolean> {
+  async function restoreOne(kind: ApiEngineKind, settings: SettingsFile, loadedKey: string | null): Promise<boolean> {
     if (kind !== 'local') {
-      const apiKey = await keyStore.load(kind);
-      if (!apiKey || !PROVIDER_KEY_PATTERN.test(apiKey)) return false;
-      const config = { apiKey, baseUrl: API_PROVIDER_ENV[kind].base };
+      if (!loadedKey || !PROVIDER_KEY_PATTERN.test(loadedKey)) return false;
+      const config = { apiKey: loadedKey, baseUrl: API_PROVIDER_ENV[kind].base };
       await options.apply(kind, config);
       active.set(kind, { config, source: 'vault', persistent: true });
       return true;
     }
     const saved = settings.local;
     if (!saved) return false;
-    const key = saved.keyed ? await keyStore.load('local') : null;
-    if (saved.keyed && (!key || !matchesLocalKey(key, saved.baseUrl, saved.keyBinding))) return false;
-    const config = localProviderConfig({ url: saved.baseUrl, ...(key ? { key } : {}), ...(saved.model ? { model: saved.model } : {}) }, LOCAL_FIELDS);
+    if (saved.keyed && (!loadedKey || !matchesLocalKey(loadedKey, saved.baseUrl, saved.keyBinding))) return false;
+    const config = localProviderConfig({ url: saved.baseUrl, ...(loadedKey ? { key: loadedKey } : {}), ...(saved.model ? { model: saved.model } : {}) }, LOCAL_FIELDS);
     await options.apply('local', config);
-    active.set('local', { config, source: key ? 'vault' : 'settings', persistent: true });
+    active.set('local', { config, source: loadedKey ? 'vault' : 'settings', persistent: true });
     return true;
   }
 
@@ -351,13 +349,25 @@ export function createProviderDesk(options: ProviderDeskOptions): ProviderDesk {
   return {
     restore: () => serial(async () => {
       const settings = readSettings();
-      const restored: ApiEngineKind[] = [];
-      for (const kind of API_ENGINE_KINDS) {
-        if (fromEnv[kind]) continue;
+      const candidates = API_ENGINE_KINDS.filter(kind => !fromEnv[kind]);
+      const loaded = await Promise.all(candidates.map(async kind => {
+        if (kind === 'local' && !settings.local?.keyed) return { kind, ok: true as const, key: null };
         try {
-          if (await restoreOne(kind, settings)) restored.push(kind);
+          return { kind, ok: true as const, key: await keyStore.load(kind) };
         } catch {
-          log({ event: 'providers', action: 'restore', provider: kind, ok: false });
+          return { kind, ok: false as const, key: null };
+        }
+      }));
+      const restored: ApiEngineKind[] = [];
+      for (const entry of loaded) {
+        if (!entry.ok) {
+          log({ event: 'providers', action: 'restore', provider: entry.kind, ok: false });
+          continue;
+        }
+        try {
+          if (await restoreOne(entry.kind, settings, entry.key)) restored.push(entry.kind);
+        } catch {
+          log({ event: 'providers', action: 'restore', provider: entry.kind, ok: false });
         }
       }
       if (restored.length) log({ event: 'providers', action: 'restore', restored });

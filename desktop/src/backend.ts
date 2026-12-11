@@ -112,13 +112,22 @@ export async function startBackend(options: BackendOptions): Promise<Backend> {
 
   if (opened) {
     const reply: Reply = message => { if (child.connected) child.send(message); };
+    // Concurrent startup `vault:load` requests arrive in one burst: share `vault.available()` within a single microtask turn.
+    let tickAvailable: boolean | null = null;
+    const checkAvailable = (vault: SecretVault): boolean => {
+      if (tickAvailable === null) {
+        tickAvailable = vault.available();
+        queueMicrotask(() => { tickAvailable = null; });
+      }
+      return tickAvailable;
+    };
     child.on('message', raw => {
       if (!raw || typeof raw !== 'object') return;
       const msg = raw as Record<string, unknown>;
       const id = typeof msg.id === 'string' ? msg.id : null;
       if (!id) return;
       if (resolvedVault) {
-        serveVault(resolvedVault, msg, id, reply);
+        serveVault(resolvedVault, msg, id, reply, checkAvailable);
         return;
       }
       if (!vaultSettled && vaultTimer === null) {
@@ -132,7 +141,7 @@ export async function startBackend(options: BackendOptions): Promise<Backend> {
         vaultTimer.unref();
       }
       void opened.then(
-        vault => { if (!vaultTimedOut) serveVault(vault, msg, id, reply); },
+        vault => { if (!vaultTimedOut) serveVault(vault, msg, id, reply, checkAvailable); },
         () => undefined,
       );
     });
@@ -224,12 +233,18 @@ function parseSlot(value: unknown): VaultSlot | null {
 
 type Reply = (message: Record<string, unknown>) => void;
 
-function serveVault(vault: SecretVault, msg: Record<string, unknown>, id: string, reply: Reply): void {
+function serveVault(
+  vault: SecretVault,
+  msg: Record<string, unknown>,
+  id: string,
+  reply: Reply,
+  checkAvailable: (vault: SecretVault) => boolean = target => target.available(),
+): void {
   const slot = parseSlot(msg.slot);
   if (msg.type === 'vault:load') {
     if (!slot) return reply({ type: 'vault:loaded', id, persistent: false, key: null });
     try {
-      const persistent = vault.available();
+      const persistent = checkAvailable(vault);
       const key = persistent ? vault.read(slot) : null;
       reply({ type: 'vault:loaded', id, persistent, key });
     } catch {
