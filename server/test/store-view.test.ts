@@ -172,3 +172,35 @@ test('each view gives its own copy of an attempt plan and usage, a new usage sho
     store.close();
   }
 });
+
+test('a command moves the revision once and tells views after its commit; a refusal or a replay moves nothing; the disk keeps the last one', () => {
+  const path = tempPath();
+  let store = openStore({ path, mascots });
+  const seen: { rev: number; viewRev: number; memories: number }[] = [];
+  const memoriesOf = () => store.view().bots.find(b => b.id === 'mino')?.memories.length ?? -1;
+  store.onChange(() => seen.push({ rev: store.rev, viewRev: store.view().rev, memories: memoriesOf() }));
+  const remember = (requestId: string, botId = 'mino') => store.dispatch({ type: 'memory.create', requestId, botId, text: 'Préfère les résumés courts.' });
+  try {
+    const start = store.rev;
+    const first = randomUUID();
+    assert(remember(first).ok);
+    assert(remember(randomUUID()).ok);
+    assert.deepEqual(seen, [{ rev: start + 1, viewRev: start + 1, memories: 1 }, { rev: start + 2, viewRev: start + 2, memories: 2 }]);
+
+    const replay = remember(first);
+    assert(replay.ok && replay.replayed);
+    assert.equal(remember(randomUUID(), 'personne').ok, false);
+    assert.equal(store.rev, start + 2, 'a replay and a refusal leave the revision');
+    assert.equal(seen.length, 2);
+    store.close();
+
+    const db = new DatabaseSync(path, { readOnly: true });
+    const stored = db.prepare(`SELECT value FROM meta WHERE key = 'view_revision'`).get();
+    db.close();
+    assert.equal(Number(stored?.value), start + 2, 'the disk holds the revision of the last committed command');
+    store = openStore({ path, mascots });
+    assert.equal(store.rev, start + 3, 'a restart moves past every revision a view may have seen');
+  } finally {
+    store.close();
+  }
+});

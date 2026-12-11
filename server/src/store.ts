@@ -1099,6 +1099,13 @@ export function openStore(options: StoreOptions): Store {
     run('UPDATE meta SET value = ? WHERE key = ?', String(rev), 'view_revision');
     for (const listener of listeners) listener();
   };
+  /** Writes the next revision in the caller's transaction, so it reaches the disk with the change in a single sync. */
+  const writeNextRevision = () => run('UPDATE meta SET value = ? WHERE key = ?', String(rev + 1), 'view_revision');
+  /** Moves to the revision that `writeNextRevision` wrote, once its transaction committed. */
+  const nextRevisionCommitted = () => {
+    rev += 1;
+    for (const listener of listeners) listener();
+  };
 
   /** A body that runs inside another one joins its transaction: both commit or roll back together. */
   function transaction<T>(body: () => T): T {
@@ -2092,9 +2099,10 @@ export function openStore(options: StoreOptions): Store {
         tools.syncDrafts();
         run('INSERT INTO commands(request_id, type, fingerprint, result, created_at) VALUES (?, ?, ?, ?, ?)',
           command.requestId, command.type, print, JSON.stringify(result), now());
+        writeNextRevision();
         return { ok: true, replayed: false, result };
       });
-      if (!outcome.replayed) changed();
+      if (!outcome.replayed) nextRevisionCommitted();
       if (outcome.result.kind === 'botDeleted') return { ...outcome, result: { ...outcome.result, erased: completeErasure() } };
       if (outcome.result.kind === 'profile') completeErasure();
       return outcome;
