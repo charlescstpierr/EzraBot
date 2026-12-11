@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { takeBootRead } from "./boot-reads";
 
 export type MascotLive = "thinking" | "writing";
 
@@ -8,7 +9,9 @@ const SHEET_URL = "/assets/symbols.svg";
 let spriteInPage = false;
 let sheet: Promise<Document> | undefined;
 function symbolSheet(): Promise<Document> {
-  sheet ??= fetch(SHEET_URL)
+  // The page head may have begun this read before the app loaded. A failed early read is made again here.
+  sheet ??= (takeBootRead("symbols") ?? Promise.resolve(null))
+    .then((read) => read ?? fetch(SHEET_URL))
     .then((r) => {
       if (!r.ok) throw new Error(`symbols.svg: ${r.status}`);
       return r.text();
@@ -97,6 +100,8 @@ export function Mascot({
   const reduced = useReducedMotion(animated || Boolean(live));
   const host = useRef<HTMLSpanElement>(null);
   const [inPage, setInPage] = useState(spriteInPage);
+  /** The sheet could not come into the page: each `<use>` then asks the browser for the file itself. */
+  const [sheetFailed, setSheetFailed] = useState(false);
   const state = reduced ? "static" : (live ?? (animated ? "idle" : "static"));
   const moving = state !== "static";
   const eyes = state === "thinking" || state === "writing";
@@ -109,7 +114,7 @@ export function Mascot({
     let current = true;
     symbolSheet().then(
       () => current && setInPage(true),
-      () => {},
+      () => current && setSheetFailed(true),
     );
     return () => {
       current = false;
@@ -161,8 +166,11 @@ export function Mascot({
           dangerouslySetInnerHTML={{ __html: face.markup }}
         />
       ) : (
+        // Until the sheet is in the page, the face stays empty: a `<use>` of the file would read it once more.
         <svg viewBox="0 0 100 90" style={style}>
-          <use href={`${inPage ? "" : SHEET_URL}#profile-${shape}`} />
+          {(inPage || sheetFailed) && (
+            <use href={`${inPage ? "" : SHEET_URL}#profile-${shape}`} />
+          )}
         </svg>
       )}
     </span>

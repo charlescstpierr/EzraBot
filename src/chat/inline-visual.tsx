@@ -16,7 +16,7 @@ import {
   type InlineVisualKind,
 } from "../../server/src/inline-visuals";
 import { Markdown } from "../Markdown";
-import { CopyButton, downloadFile } from "../documents/preview";
+import { CopyButton, downloadFile } from "../ui/file-actions";
 import type { ThemeMode } from "../theme";
 import type { VisualSnapshot } from "./visual-export";
 

@@ -20,12 +20,8 @@ import {
   PPTX_MIME,
   XLSX_MIME,
 } from "./ooxml";
-import {
-  ArtifactPreview,
-  CopyButton,
-  PrintHtml,
-  downloadFile,
-} from "./preview";
+import { ArtifactPreview, PrintHtml } from "./preview";
+import { CopyButton, downloadFile } from "../ui/file-actions";
 
 type ReaderMode = "render" | "code" | "preview";
 

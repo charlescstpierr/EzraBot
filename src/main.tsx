@@ -72,8 +72,8 @@ import { openSendBook } from "./chat/send-book";
 import { SearchBox } from "./search";
 import { TaskCard } from "./documents/card";
 import { sourceChoice } from "./documents/source";
-import { MissionProposal, MissionList } from "./missions";
-import { ToolCards, ToolConnections } from "./tools";
+import { MissionProposal } from "./missions";
+import { ToolCards } from "./tools";
 import { MemoryTrace } from "./memory";
 import { buildNeedsYou } from "./needs-you/model";
 import { ENGINE_LABELS } from "./governance/engines";
@@ -85,21 +85,45 @@ import "./results/style.css";
 import "./needs-you/style.css";
 import "./routines/style.css";
 import "./events/style.css";
-import { BrowserSessionCard, BrowserSessionPanel } from "./browser-session";
+import { BrowserSessionCard } from "./browser-session";
 import { initTheme, useTheme, type ThemePreference } from "./theme";
-/** Pages outside the chat: each loads from `/chunks/` at its first visit. */
-const ProfileSection = lazy(() => import("./profile").then((m) => ({ default: m.ProfileSection })));
-const VisualPreferences = lazy(() => import("./profile").then((m) => ({ default: m.VisualPreferences })));
-const DocumentPanel = lazy(() => import("./documents/panel").then((m) => ({ default: m.DocumentPanel })));
-const MissionPanel = lazy(() => import("./missions/panel").then((m) => ({ default: m.MissionPanel })));
-const ProjectsPage = lazy(() => import("./projects").then((m) => ({ default: m.ProjectsPage })));
-const CharacterPanel = lazy(() => import("./characters").then((m) => ({ default: m.CharacterPanel })));
-const CharacterCreate = lazy(() => import("./characters").then((m) => ({ default: m.CharacterCreate })));
-const ResultsPage = lazy(() => import("./results").then((m) => ({ default: m.ResultsPage })));
-const NeedsYouPage = lazy(() => import("./needs-you").then((m) => ({ default: m.NeedsYouPage })));
-const RoutinesPage = lazy(() => import("./routines").then((m) => ({ default: m.RoutinesPage })));
-const EventsPage = lazy(() => import("./events").then((m) => ({ default: m.EventsPage })));
-const GovernancePage = lazy(() => import("./governance").then((m) => ({ default: m.GovernancePage })));
+type SecondaryPages = typeof import("./secondary-pages");
+/** The module of the pages outside the chat, once it has loaded. */
+let secondaryPages: SecondaryPages | null = null;
+/**
+ * A page outside the chat. They all load together from `/chunks/` at the first visit of any of them. Once that module
+ * is in, every other page renders at once: a page that suspended would hide the previous page instead of closing it.
+ */
+function secondaryPage<K extends keyof SecondaryPages>(name: K) {
+  return lazy(() => {
+    const loaded = secondaryPages;
+    if (loaded)
+      // React reads a thenable that settles at once in the same render, with no fallback.
+      return {
+        then: (done: (page: { default: SecondaryPages[K] }) => void) =>
+          done({ default: loaded[name] }),
+      } as Promise<{ default: SecondaryPages[K] }>;
+    return import("./secondary-pages").then((module) => {
+      secondaryPages = module;
+      return { default: module[name] };
+    });
+  });
+}
+const ProfileSection = secondaryPage("ProfileSection");
+const VisualPreferences = secondaryPage("VisualPreferences");
+const DocumentPanel = secondaryPage("DocumentPanel");
+const MissionPanel = secondaryPage("MissionPanel");
+const ProjectsPage = secondaryPage("ProjectsPage");
+const CharacterPanel = secondaryPage("CharacterPanel");
+const CharacterCreate = secondaryPage("CharacterCreate");
+const ResultsPage = secondaryPage("ResultsPage");
+const NeedsYouPage = secondaryPage("NeedsYouPage");
+const RoutinesPage = secondaryPage("RoutinesPage");
+const EventsPage = secondaryPage("EventsPage");
+const GovernancePage = secondaryPage("GovernancePage");
+const MissionList = secondaryPage("MissionList");
+const BrowserSessionPanel = secondaryPage("BrowserSessionPanel");
+const ToolConnections = secondaryPage("ToolConnections");
 const loading = <div className="empty">Chargement…</div>;
 /** The tabs at the foot of the phone screen. Change this list to change them: every page also stays in the ☰ menu. */
 const PHONE_TABS = [
@@ -1238,7 +1262,13 @@ function App() {
                   Client de référence
                   <ArrowRight size={16} />
                 </a>
-                {port && <ToolConnections port={port} />}
+                {port && (
+                  <PageBoundary resetKey={dialog}>
+                    <Suspense fallback={loading}>
+                      <ToolConnections port={port} />
+                    </Suspense>
+                  </PageBoundary>
+                )}
                 <button
                   className="outline"
                   onClick={() => setDialog("computer")}

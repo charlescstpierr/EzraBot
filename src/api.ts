@@ -1,3 +1,4 @@
+import { takeBootRead } from "./boot-reads";
 import {
   CommandResultSchema,
   DiagnosticsSchema,
@@ -58,8 +59,22 @@ import {
 } from "../server/src/channel-protocol";
 import type { CommandRunner, MissionResponse } from "./port";
 
-async function getJson(url: string, signal?: AbortSignal): Promise<unknown> {
-  const response = await fetch(url, { signal });
+/** The page's early read of `name`, unless `signal` already ended. Null when it failed: the caller reads again. */
+async function bootRead(
+  name: "view" | "agents",
+  signal?: AbortSignal,
+): Promise<Response | null> {
+  if (signal?.aborted) return null;
+  const response = await takeBootRead(name);
+  signal?.throwIfAborted();
+  return response ?? null;
+}
+async function getJson(
+  url: string,
+  signal?: AbortSignal,
+  early: Response | null = null,
+): Promise<unknown> {
+  const response = early ?? (await fetch(url, { signal }));
   if (!response.ok)
     throw Error(
       `Service indisponible (${response.status}). Vos données restent sur le PC.`,
@@ -73,10 +88,16 @@ export async function getAppView(
   after?: number,
 ): Promise<PcView> {
   const known = lastView;
-  const response = await fetch(
-    after === undefined ? "/api/view" : `/api/view?after=${after}`,
-    { signal, headers: known ? { "if-none-match": known.etag } : {} },
-  );
+  const early =
+    after === undefined && known === null
+      ? await bootRead("view", signal)
+      : null;
+  const response =
+    early ??
+    (await fetch(
+      after === undefined ? "/api/view" : `/api/view?after=${after}`,
+      { signal, headers: known ? { "if-none-match": known.etag } : {} },
+    ));
   if (response.status === 304 && known) return known.view;
   if (!response.ok)
     throw Error(
@@ -88,7 +109,11 @@ export async function getAppView(
   return view;
 }
 export const getAgentsView = async (signal?: AbortSignal) =>
-  (await getJson("/api/agents/view", signal)) as AgentsView;
+  (await getJson(
+    "/api/agents/view",
+    signal,
+    await bootRead("agents", signal),
+  )) as AgentsView;
 export const getMission = async (id: string, signal?: AbortSignal) =>
   (await getJson(
     `/api/agents/missions/${encodeURIComponent(id)}`,
