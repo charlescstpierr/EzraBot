@@ -85,7 +85,7 @@ import { blob, int, oneOf, oneOfOrNull, str, strOrNull, type Row } from './sql-r
 import { APPROVAL_POLICY_MIGRATION, BUILTIN_AUDIT_MIGRATION, MCP_AUDIT_MIGRATION, SCOPED_RULES_MIGRATION, TOOL_MIGRATION, TOOL_PURGE_ORDER, TOOL_SOURCE_MIGRATION, createToolLedger, type GrantSnapshot, type ReportClaim, type ToolLedger } from './tool-ledger.js';
 import { SOURCE_MIGRATION, createSources } from './source.js';
 import { CONNECTION_MIGRATION, createConnections } from './connection.js';
-import { ADMISSION_MIGRATION, DEFAULT_POLICY, chatCapability, createAdmission, type Admission, type Departure, type Target } from './admission.js';
+import { ADMISSION_MIGRATION, DEFAULT_POLICY, chatCapability, createAdmission, docCapability, type Admission, type Departure, type Target } from './admission.js';
 import { LOCAL_ENGINE_MIGRATION, USAGE_LEDGER_MIGRATION, USAGE_PURGE_ORDER, createUsageLedger, type BilledRequest, type UsageLedger } from './usage-ledger.js';
 import { AdmitSchema, ORIGIN_KINDS, occurrenceOf, type AdmissionPolicy, type AutomaticOrigin, type Origin } from './admission-protocol.js';
 import { createMemoryLedger, type Candidate, type MemoryLedger, type RecallOutcome, type RecallPlan } from './memory-ledger.js';
@@ -2101,7 +2101,6 @@ export function openStore(options: StoreOptions): Store {
     // An event never gets a right, an MCP read, a connection or a skill; a check-in gets nothing beyond its fact list.
     const fromEvent = trigger === 'event' || trigger === 'checkin';
     const pinned = oneOfOrNull(prepared.bot, 'engine', ENGINE_KINDS);
-    // Documents run on Codex. A character pinned elsewhere keeps its pin: the call is refused at claim, never moved.
     const engine: EngineKind = pinned ?? (lane === 'chat' ? engines.default : 'codex');
     const toolsAccepted = engines.tools.includes(engine);
     const toolGrants = toolsAccepted && serviceTools() && lane === 'chat' && purpose.kind === 'request' && !fromEvent && prepared.source.chosen?.holds !== false
@@ -2334,16 +2333,9 @@ export function openStore(options: StoreOptions): Store {
     return null;
   }
 
-  const capabilityOf = (claim: Pick<Claim, 'lane' | 'engine'>): string => (claim.lane === 'chat' ? chatCapability(claim.engine) : 'codex.document');
-  /** Why this claim's engine cannot run it here. Nothing was reserved or sent. */
-  const engineRefusal = (claim: Claim): EngineOutcome | null => {
-    if (claim.lane === 'doc') {
-      return claim.engine === 'codex' ? null : engineFailure('provider_unavailable',
-        `Les documents passent seulement par Codex. Ce Bot est épinglé sur « ${claim.engine} » : Mino n’a rien envoyé et n’a pas utilisé Codex à sa place.`);
-    }
-    return engines.configured.includes(claim.engine) ? null : engineFailure('provider_unavailable',
-      `Ce Bot est épinglé sur « ${claim.engine} », qui n’est pas configuré sur ce serveur. Mino n’a rien envoyé et n’a essayé aucun autre fournisseur.`);
-  };
+  const capabilityOf = (claim: Pick<Claim, 'lane' | 'engine'>): string => (claim.lane === 'chat' ? chatCapability : docCapability)(claim.engine);
+  const engineRefusal = (claim: Claim): EngineOutcome | null => (engines.configured.includes(claim.engine) ? null : engineFailure('provider_unavailable',
+    `Ce Bot est épinglé sur « ${claim.engine} », qui n’est pas configuré sur ce serveur. Mino n’a rien envoyé et n’a essayé aucun autre fournisseur.`));
   /** The call of a claim, as the admission registry names it. A document call is reserved against the goal revision it was composed for. */
   const targetOf = (claim: Claim, revision: number | null): Target =>
     revision === null ? { kind: 'chat', id: claim.attemptId } : { kind: 'document', id: claim.attemptId, revision: String(revision) };

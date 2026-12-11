@@ -122,7 +122,7 @@ test('a pinned character runs on its provider, the ledger keeps its tokens and c
     assert.equal(today.pricingVersion, PRICING_VERSION);
     const diagnostics = store.diagnostics();
     const openaiBudget = diagnostics.budgets.find(budget => budget.budget === 'openai');
-    assert.deepEqual([openaiBudget?.capabilities, openaiBudget?.calls, openaiBudget?.remaining], [['openai.chat'], 1, 199]);
+    assert.deepEqual([openaiBudget?.capabilities, openaiBudget?.calls, openaiBudget?.remaining], [['openai.chat', 'openai.document'], 1, 199]);
     assert.equal(diagnostics.budgets.find(budget => budget.budget === 'codex')?.calls, 1);
   } finally {
     await worker.close();

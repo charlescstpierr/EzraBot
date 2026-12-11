@@ -6,6 +6,7 @@ import { loadMascots } from './domain.js';
 import { createCodexEngine } from './engine.js';
 import { ChatEngineConfigError, ConcurrencyConfigError, chatConcurrency, chatEngineKind, claudeSlots, codexSlots, createEngineRouter, createEnginePool } from './engine-pool.js';
 import { createApiEngine } from './api-engine.js';
+import { createClaudeEngine } from './claude-engine.js';
 import { API_ENGINE_KINDS, type EngineKind } from './protocol.js';
 import { createLiveHub } from './live.js';
 import { createHttpServer } from './http.js';
@@ -188,22 +189,32 @@ const agentEngine = createAgentEngine({ command: engineOptions.command, tmpDir: 
 const agentWorker = createAgentWorker({ missions, engine: agentEngine, log, tools: claim => desk.forMission(claim), onFatal: () => fail('Le registre des missions a échoué. Mino est arrêté; redémarrez-le pour reprendre depuis les données enregistrées.') });
 const agents = createAgentRoutes({ missions, worker: agentWorker, engine: agentEngine,
   coordination: { bot: botId => store.leadCandidate(botId), origin: messageId => store.missionOrigin(messageId) } });
+const claudeOptions = { command: process.env.MINO_CLAUDE_BIN ?? 'claude', workDir };
+const createApiEngines = () => Object.fromEntries(apiKinds.flatMap(kind => {
+  const config = apiProviders[kind];
+  return config ? [[kind, createApiEngine({ provider: kind, ...config })]] : [];
+}));
 const engine = createEngineRouter({
   defaultKind: chatEngine,
   capacity: chatCapacity,
   engines: {
     // Service tools are always accepted: a key saved from the PC turns them on without restarting the engine.
     codex: createEnginePool(codexSlots({ ...engineOptions, dynamicTools: true as const }, chatCapacity)),
-    ...(claudeOffered ? { claude: createEnginePool(claudeSlots({ command: process.env.MINO_CLAUDE_BIN ?? 'claude', workDir }, chatCapacity)) } : {}),
-    ...Object.fromEntries(apiKinds.flatMap(kind => {
-      const config = apiProviders[kind];
-      return config ? [[kind, createApiEngine({ provider: kind, ...config })]] : [];
-    })),
+    ...(claudeOffered ? { claude: createEnginePool(claudeSlots(claudeOptions, chatCapacity)) } : {}),
+    ...createApiEngines(),
   },
 });
 const live = createLiveHub({ rev: store.rev });
 store.onChange(() => live.publishRev(store.rev));
-const docEngine = createCodexEngine(engineOptions);
+const docEngine = createEngineRouter({
+  defaultKind: 'codex',
+  capacity: 1,
+  engines: {
+    codex: createCodexEngine(engineOptions),
+    ...(claudeOffered ? { claude: createClaudeEngine(claudeOptions) } : {}),
+    ...createApiEngines(),
+  },
+});
 const mcp = mcpServers ? createMcpHub(mcpServers, { clientVersion: VERSION }) : null;
 // The « Navigateur des Bots » sessions use the browser image under their own container label. A takeover waits for the chat bridge's steps on that session.
 const browserImage = process.env.MINO_BROWSER_IMAGE?.trim();

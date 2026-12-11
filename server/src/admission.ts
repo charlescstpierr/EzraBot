@@ -103,19 +103,17 @@ export function withReadCapabilities(policy: AdmissionPolicy, offered: { webSear
   };
 }
 
-/** A chat call on a provider's API reserves on that provider's own budget. Both CLIs share `codex.chat`. */
 export function chatCapability(engine: EngineKind): string {
   return engine === 'codex' || engine === 'claude' ? 'codex.chat' : `${engine}.chat`;
+}
+
+export function docCapability(engine: EngineKind): string {
+  return engine === 'codex' || engine === 'claude' ? 'codex.document' : `${engine}.document`;
 }
 
 const API_BUDGET = { callsPerDay: 200 } as const;
 const LOCAL_COST = { currency: 'USD', micros: 0 } as const;
 
-/**
- * Declares the chat capability of each configured API provider, on a budget named after it. The reservation has no price:
- * the real cost depends on the tokens and is written to the usage ledger after the reply. A budget that `MINO_BUDGETS`
- * already names keeps its ceiling.
- */
 export function withApiCapabilities(policy: AdmissionPolicy, providers: readonly ApiEngineKind[]): AdmissionPolicy {
   if (!providers.length) return policy;
   const budgets = { ...Object.fromEntries(providers.map(provider => [provider, API_BUDGET])), ...policy.budgets };
@@ -124,11 +122,14 @@ export function withApiCapabilities(policy: AdmissionPolicy, providers: readonly
     budgets: providers.includes('local') ? { ...budgets, local: { ...API_BUDGET, ...budgets.local, spendPerDay: LOCAL_COST } } : budgets,
     capabilities: {
       ...policy.capabilities,
-      ...Object.fromEntries(providers.map(provider => [chatCapability(provider), {
-        budget: provider,
-        cost: provider === 'local' ? { kind: 'known' as const, ...LOCAL_COST }
-          : { kind: 'unavailable' as const, reason: 'Le prix dépend des jetons de la réponse : il est inscrit après coup dans le registre d’usage.' },
-      }])),
+      ...Object.fromEntries(providers.flatMap(provider => {
+        const declared = {
+          budget: provider,
+          cost: provider === 'local' ? { kind: 'known' as const, ...LOCAL_COST }
+            : { kind: 'unavailable' as const, reason: 'Le prix dépend des jetons de la réponse : il est inscrit après coup dans le registre d’usage.' },
+        };
+        return [[chatCapability(provider), declared], [docCapability(provider), declared]];
+      })),
     },
   };
 }
