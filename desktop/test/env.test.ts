@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { chmodSync, mkdirSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { dataLayout, dataRoot, DEFAULT_PORT, desktopPort, ENGINES_NOTICE, findEngines, preparePrivateDir, serverEnvironment, shouldWarnMissingEngines } from '../src/env';
+import { backgroundAllowed, dataLayout, dataRoot, DEFAULT_PORT, desktopPort, ENGINES_NOTICE, findEngines, preparePrivateDir, serverEnvironment, shouldWarnMissingEngines, xdgConfigHome } from '../src/env';
 import { tempDir } from './support';
 
 test('the data folder is explicit and never follows MINO_DATA_DIR', () => {
@@ -12,7 +12,16 @@ test('the data folder is explicit and never follows MINO_DATA_DIR', () => {
   assert.equal(dataRoot({ MINO_DATA_DIR: '/repo/server/data' }, '/home/ana'), '/home/ana/.local/share/ezrabot');
   assert.equal(dataRoot({ EZRABOT_DESKTOP_DATA_DIR: '/tmp/synthetic' }, '/home/ana'), '/tmp/synthetic');
   assert.throws(() => dataRoot({ EZRABOT_DESKTOP_DATA_DIR: 'synthetic' }, '/home/ana'), /chemin absolu/);
-  assert.deepEqual(dataLayout('/d'), { root: '/d', server: '/d/server', profile: '/d/profile', compileCache: '/d/compile-cache' });
+  assert.deepEqual(dataLayout('/d'), { root: '/d', server: '/d/server', profile: '/d/profile', compileCache: '/d/compile-cache', logs: '/d/logs' });
+});
+
+test('the tray is on unless EZRABOT_DESKTOP_BACKGROUND=0, and autostart follows XDG_CONFIG_HOME', () => {
+  assert.equal(backgroundAllowed({}), true);
+  assert.equal(backgroundAllowed({ EZRABOT_DESKTOP_BACKGROUND: '1' }), true);
+  assert.equal(backgroundAllowed({ EZRABOT_DESKTOP_BACKGROUND: '0' }), false);
+  assert.equal(xdgConfigHome({}, '/home/ana'), '/home/ana/.config');
+  assert.equal(xdgConfigHome({ XDG_CONFIG_HOME: '/cfg/ana' }, '/home/ana'), '/cfg/ana');
+  assert.equal(xdgConfigHome({ XDG_CONFIG_HOME: 'relative' }, '/home/ana'), '/home/ana/.config');
 });
 
 test('the port is stable by default and checked when set', () => {

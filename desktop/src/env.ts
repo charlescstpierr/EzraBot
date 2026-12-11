@@ -19,11 +19,21 @@ export function dataRoot(session: NodeJS.ProcessEnv, home: string): string {
   return join(xdg && isAbsolute(xdg) ? xdg : join(home, '.local/share'), 'ezrabot');
 }
 
-/** `compileCache` holds Node's compiled server code, reused on the next launch. */
-export type DataLayout = { root: string; server: string; profile: string; compileCache: string };
+/** `compileCache` holds Node's compiled server code, reused on the next launch. `logs` holds the rotating desktop and server log. */
+export type DataLayout = { root: string; server: string; profile: string; compileCache: string; logs: string };
 
 export function dataLayout(root: string): DataLayout {
-  return { root, server: join(root, 'server'), profile: join(root, 'profile'), compileCache: join(root, 'compile-cache') };
+  return { root, server: join(root, 'server'), profile: join(root, 'profile'), compileCache: join(root, 'compile-cache'), logs: join(root, 'logs') };
+}
+
+/** `EZRABOT_DESKTOP_BACKGROUND=0` turns off the tray: closing the window quits, as before. */
+export function backgroundAllowed(session: NodeJS.ProcessEnv): boolean {
+  return session.EZRABOT_DESKTOP_BACKGROUND !== '0';
+}
+
+export function xdgConfigHome(session: NodeJS.ProcessEnv, home: string): string {
+  const xdg = session.XDG_CONFIG_HOME;
+  return xdg && isAbsolute(xdg) ? xdg : join(home, '.config');
 }
 
 export function desktopPort(session: NodeJS.ProcessEnv): number {

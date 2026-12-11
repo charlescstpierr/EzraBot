@@ -95,6 +95,16 @@ function launch({ executable, appArgs, env, cdpPort }) {
   const exited = new Promise(resolve => child.once('exit', (code, signal) => resolve({ code, signal })));
   return {
     child, cdpPort, events, exited, stderr: () => stderr,
+    /** The `count`-th event called `name`, waiting for it if needed. */
+    async waitForNth(name, count, ms = 30_000) {
+      const deadline = Date.now() + ms;
+      for (;;) {
+        const seen = events.filter(event => event.event === name);
+        if (seen.length >= count) return seen[count - 1];
+        if (Date.now() > deadline || child.exitCode !== null) throw new Error(`pas de ${count}e événement ${name} en ${ms} ms\n${stderr}`);
+        await sleep(50);
+      }
+    },
     waitFor(name, ms = 30_000) {
       const seen = events.find(event => event.event === name);
       if (seen) return Promise.resolve(seen);
@@ -132,16 +142,30 @@ async function waitGone(dataDir, ms = 20_000) {
   return census(dataDir);
 }
 
-/** Runs an expression in the Electron main process through the Node inspector (`--inspect`). */
+/** Runs an expression in the Electron main process through the Node inspector (`--inspect`) and returns its value. */
 async function mainEval(inspectPort, expression) {
   const [target] = await (await fetch(`http://127.0.0.1:${inspectPort}/json/list`)).json();
   const socket = new WebSocket(target.webSocketDebuggerUrl);
   await new Promise((resolve, reject) => { socket.onopen = resolve; socket.onerror = reject; });
   const reply = new Promise(resolve => { socket.onmessage = message => resolve(JSON.parse(message.data)); });
-  socket.send(JSON.stringify({ id: 1, method: 'Runtime.evaluate', params: { expression } }));
+  socket.send(JSON.stringify({ id: 1, method: 'Runtime.evaluate', params: { expression, returnByValue: true } }));
   const answer = await reply;
   socket.close();
   if (answer.result?.exceptionDetails) throw new Error(`évaluation refusée : ${JSON.stringify(answer.result.exceptionDetails)}`);
+  return answer.result?.result?.value;
+}
+
+const ELECTRON = "process.mainModule.require('electron')";
+const closeWindow = inspectPort => mainEval(inspectPort, `${ELECTRON}.BrowserWindow.getAllWindows().forEach(w => w.close())`);
+const windowVisible = inspectPort => mainEval(inspectPort, `${ELECTRON}.BrowserWindow.getAllWindows()[0]?.isVisible() ?? null`);
+
+/** The JSON lines of the rotating log file. */
+function logLines(dataDir) {
+  return readFileSync(join(dataDir, 'logs', 'ezrabot.log'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
+}
+
+function serverPids(dataDir) {
+  return census(dataDir).filter(pid => readFileSync(`/proc/${pid}/cmdline`, 'latin1').includes('server/dist/src/main.js'));
 }
 
 /**
@@ -269,22 +293,55 @@ export async function smoke({ executable, appArgs, path }) {
   const second = launch({ executable, appArgs, env, cdpPort: await freePort() });
   const secondExit = await Promise.race([second.exited, timeLimit(15_000).then(() => null)]);
   check(secondExit?.code === 0 && second.events.some(e => e.event === 'second-instance'), 'le second lancement rend la main à la fenêtre existante');
-  const servers = census(dataDir).filter(pid => readFileSync(`/proc/${pid}/cmdline`, 'latin1').includes('server/dist/src/main.js'));
+  const servers = serverPids(dataDir);
   check(servers.length === 1 && servers[0] === ready.pid, `un seul serveur (${servers.join(', ')})`);
 
-  // 3. Closing the window stops the server and every Electron process.
-  await page.evaluate(() => { setTimeout(() => window.close(), 0); });
+  // 3. Background mode: closing the window hides it in the tray and the server keeps running.
+  //    The title bar X is a close request from the main process; a page's own window.close() bypasses it.
+  check(!first.events.some(e => e.event === 'tray-failed'), 'la zone de notification est créée');
+  await closeWindow(firstInspect);
+  await first.waitFor('window-hidden', 10_000);
+  check(await windowVisible(firstInspect) === false, 'fermer la fenêtre la cache sans quitter');
+  await sleep(500);
+  check(first.child.exitCode === null && serverPids(dataDir).join() === String(ready.pid), `le serveur tourne toujours en arrière-plan (${serverPids(dataDir).join(', ')})`);
+  check((await fetch(`${origin}/api/view`)).ok, 'le serveur répond pendant que la fenêtre est cachée');
+  const restorer = launch({ executable, appArgs, env, cdpPort: await freePort() });
+  const restorerExit = await Promise.race([restorer.exited, timeLimit(15_000).then(() => null)]);
+  const shown = await first.waitForNth('window-shown', 2, 10_000);
+  check(restorerExit?.code === 0 && shown.via === 'second-instance', 'un second lancement ramène la fenêtre cachée');
+  check(await windowVisible(firstInspect) === true, 'la fenêtre est de nouveau visible');
+
+  // 4. A server crash restarts the server automatically, once ready again the window shows the application.
+  process.kill(ready.pid, 'SIGKILL');
+  const restarting = await first.waitFor('backend-restarting', 10_000);
+  check(restarting.attempt === 1 && restarting.delayMs === 1000, `panne du serveur : redémarrage automatique ${JSON.stringify(restarting)}`);
+  const again = await first.waitForNth('backend-ready', 2, 30_000);
+  check(again.pid !== ready.pid && serverPids(dataDir).join() === String(again.pid), `nouveau serveur ${again.pid} après la panne, aucun doublon`);
+  await page.waitForURL(url => url.href.startsWith(origin), { timeout: 20_000 });
+  check(page.url().startsWith(origin), 'la fenêtre recharge l’application après le redémarrage');
+
+  // 5. Quit (tray « Quitter EzraBot », same path as app.quit()) stops the server and every Electron process.
   await browser.close();
+  await mainEval(firstInspect, `${ELECTRON}.app.quit()`);
   const firstExit = await Promise.race([first.exited, timeLimit(30_000).then(() => null)]);
-  check(firstExit?.code === 0, `fermeture de la fenêtre : sortie ${JSON.stringify(firstExit)}`);
+  check(firstExit?.code === 0, `quitter : sortie ${JSON.stringify(firstExit)}`);
   check(first.events.some(e => e.event === 'backend-stopped' && e.clean === true), 'le serveur a confirmé son arrêt ordonné');
   let left = await waitGone(dataDir);
   check(left.length === 0, `aucun processus restant après fermeture (${left.join(', ') || 'aucun'})`);
 
-  // 4. Relaunch: the conversation is still there. An occupied port shows the error page, Retry recovers.
+  const logFile = join(dataDir, 'logs', 'ezrabot.log');
+  check((statSync(logFile).mode & 0o777) === 0o600 && (statSync(dirname(logFile)).mode & 0o777) === 0o700, 'journal privé : fichier 0600, dossier 0700');
+  const logged = logLines(dataDir);
+  check(logged.some(line => line.source === 'desktop' && line.event === 'backend-ready'), 'le journal reçoit les événements du bureau');
+  check(logged.some(line => line.event === 'ready' && line.url === origin && line.source !== 'desktop'), 'le journal reçoit les lignes du serveur');
+  check(logged.some(line => line.source === 'desktop' && line.event === 'backend-stopped'), 'le journal reçoit les dernières lignes avant la sortie');
+
+  // 6. Relaunch: the conversation is still there. An occupied port shows the error page, Retry recovers.
+  //    Without background mode, closing the window quits as it did before the tray.
+  const foreground = { ...env, EZRABOT_DESKTOP_BACKGROUND: '0' };
   const holder = createServer();
   await new Promise(resolve => holder.listen(port, '127.0.0.1', resolve));
-  const third = launch({ executable, appArgs, env, cdpPort: await freePort() });
+  const third = launch({ executable, appArgs, env: foreground, cdpPort: await freePort() });
   const failed = await third.waitFor('backend-failed');
   check(failed.code === 'port_busy', 'port occupé : échec lisible signalé');
   ({ browser, page } = await connect(third.cdpPort, 'data:'));
@@ -309,14 +366,25 @@ export async function smoke({ executable, appArgs, path }) {
   check(kept, 'la conversation synthétique a survécu à la fermeture et à la relance');
   await browser.close();
 
-  // 5. SIGTERM (session logout, systemd) quits without asking and still stops everything.
+  // 7. SIGTERM (session logout, systemd) quits without asking and still stops everything.
   third.child.kill('SIGTERM');
   const thirdExit = await Promise.race([third.exited, timeLimit(30_000).then(() => null)]);
   check(thirdExit?.code === 0, `SIGTERM : sortie ${JSON.stringify(thirdExit)}`);
   left = await waitGone(dataDir);
   check(left.length === 0, `aucun processus restant après SIGTERM (${left.join(', ') || 'aucun'})`);
-  // 6. SIGTERM with a mission `running` quits at once without the close question, and also when the
+
+  const fourthInspect = await freePort();
+  const fourth = launch({ executable, appArgs: [`--inspect=${fourthInspect}`, ...appArgs], env: foreground, cdpPort: await freePort() });
+  await fourth.waitFor('backend-ready');
+  await closeWindow(fourthInspect);
+  const fourthExit = await Promise.race([fourth.exited, timeLimit(30_000).then(() => null)]);
+  check(fourthExit?.code === 0 && !fourth.events.some(e => e.event === 'window-hidden'), `EZRABOT_DESKTOP_BACKGROUND=0 : fermer la fenêtre quitte (${JSON.stringify(fourthExit)})`);
+  left = await waitGone(dataDir);
+  check(left.length === 0, `EZRABOT_DESKTOP_BACKGROUND=0 : aucun processus restant (${left.join(', ') || 'aucun'})`);
+
+  // 8. SIGTERM with a mission `running` quits at once without the close question, and also when the
   //    question is already open. Chromium's own SIGTERM handler went through the window close and hung there.
+  //    In background mode the window close only hides it; Quitter from the tray (app.quit()) asks, window shown again.
   const engine = hangingEngine(dataDir, executable);
   const busyEnv = { ...env, PATH: `${engine.bin}:${path}` };
   for (const questionOpen of [false, true]) {
@@ -326,9 +394,13 @@ export async function smoke({ executable, appArgs, path }) {
     await busy.waitFor('backend-ready');
     await runningMission(origin, engine.project);
     if (questionOpen) {
-      await mainEval(inspectPort, "process.mainModule.require('electron').BrowserWindow.getAllWindows().forEach(w => w.close())");
+      await closeWindow(inspectPort);
+      await busy.waitFor('window-hidden', 10_000);
+      check(!busy.events.some(e => e.event === 'close-asked'), 'fermer la fenêtre avec une mission running la cache sans question');
+      await mainEval(inspectPort, `${ELECTRON}.app.quit()`);
       const asked = await busy.waitFor('close-asked', 10_000);
-      check(asked.active >= 1, `fermeture avec mission running : la question s’ouvre (${asked.active} travail en cours)`);
+      check(asked.active >= 1, `quitter avec mission running : la question s’ouvre (${asked.active} travail en cours)`);
+      check(await windowVisible(inspectPort) === true, 'quitter avec mission running : la fenêtre cachée revient pour la question');
     }
     const sentAt = Date.now();
     busy.child.kill('SIGTERM');

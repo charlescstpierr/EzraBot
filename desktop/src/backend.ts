@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, lstatSync, readdirSync, readFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { createInterface } from 'node:readline';
+import { parseSettingsPatch, type DesktopSettings, type DesktopSettingsPatch } from './desktop-settings';
 import { DEFAULT_SLOT, isVaultSlot, type SecretVault, type VaultSlot } from './secret-vault';
 
 export type BackendFailure = 'missing_server' | 'port_busy' | 'locked' | 'crashed' | 'timeout';
@@ -12,6 +13,16 @@ export class BackendError extends Error {
     super(message);
   }
 }
+
+export type DesktopSettingsView = { settings: DesktopSettings; logsDir: string };
+
+/** What the server may ask of the desktop app: the shape `server/src/desktop-bridge.ts` expects back. */
+export type DesktopControl = {
+  getSettings(): DesktopSettingsView;
+  /** Throws when the settings cannot be saved; the message reaches the page. */
+  updateSettings(patch: DesktopSettingsPatch): DesktopSettingsView;
+  openLogs(): boolean | Promise<boolean>;
+};
 
 export type BackendOptions = {
   /** A Node-capable runtime: Electron's own binary, run with ELECTRON_RUN_AS_NODE=1 in `env`. */
@@ -26,6 +37,12 @@ export type BackendOptions = {
   vault?: Promise<SecretVault>;
   /** Maximum time a startup vault request may wait for `vault` before restarting once the vault is ready. Defaults below the server's 5 s IPC timeout. */
   vaultGraceMs?: number;
+  /** Served on the vault's IPC channel, so it needs `vault` too. */
+  desktopControl?: DesktopControl;
+  /** Every stdout and stderr line of the server. */
+  onServerLog?: (line: string) => void;
+  /** Every stdout line of the server that is a JSON object. */
+  onServerEvent?: (event: Record<string, unknown>) => void;
   readyTimeoutMs?: number;
   stopTimeoutMs?: number;
 };
@@ -126,6 +143,10 @@ export async function startBackend(options: BackendOptions): Promise<Backend> {
       const msg = raw as Record<string, unknown>;
       const id = typeof msg.id === 'string' ? msg.id : null;
       if (!id) return;
+      if (typeof msg.type === 'string' && msg.type.startsWith('desktop:')) {
+        void serveDesktop(options.desktopControl, msg, id, reply);
+        return;
+      }
       if (resolvedVault) {
         serveVault(resolvedVault, msg, id, reply, checkAvailable);
         return;
@@ -150,6 +171,7 @@ export async function startBackend(options: BackendOptions): Promise<Backend> {
   let stderr = '';
   child.stderr?.setEncoding('utf8');
   child.stderr?.on('data', (chunk: string) => { stderr = (stderr + chunk).slice(-STDERR_TAIL); });
+  if (options.onServerLog) createInterface({ input: child.stderr! }).on('line', options.onServerLog);
 
   let stoppedCleanly = false;
   const exited = new Promise<number | null>(resolve => child.once('exit', code => resolve(code)));
@@ -167,7 +189,9 @@ export async function startBackend(options: BackendOptions): Promise<Backend> {
       resolve('');
     };
     createInterface({ input: child.stdout! }).on('line', line => {
+      options.onServerLog?.(line);
       const event = parseEvent(line);
+      if (event) options.onServerEvent?.(event);
       if (event?.event === 'ready' && typeof event.url === 'string') {
         clearTimeout(timer);
         resolve(event.url);
@@ -276,6 +300,29 @@ function serveVault(
     } catch {
       reply({ type: 'vault:ack', id, ok: false });
     }
+  }
+}
+
+const DESKTOP_UNAVAILABLE = 'L’application de bureau ne gère pas ces réglages.';
+
+/** Answers `desktop:*` requests with the replies `server/src/desktop-bridge.ts` parses. */
+async function serveDesktop(control: DesktopControl | undefined, msg: Record<string, unknown>, id: string, reply: Reply): Promise<void> {
+  const settingsReply = (view: DesktopSettingsView) => reply({ type: 'desktop:settings', id, ok: true, settings: view.settings, logsDir: view.logsDir });
+  const refuse = (type: 'desktop:settings' | 'desktop:ack', message: string) => reply({ type, id, ok: false, message });
+  const replyType = msg.type === 'desktop:logs:open' ? 'desktop:ack' : 'desktop:settings';
+  if (!control) return refuse(replyType, DESKTOP_UNAVAILABLE);
+  try {
+    if (msg.type === 'desktop:settings:get') return settingsReply(control.getSettings());
+    if (msg.type === 'desktop:settings:set') {
+      const parsed = parseSettingsPatch(msg.patch);
+      return parsed.ok ? settingsReply(control.updateSettings(parsed.patch)) : refuse(replyType, parsed.message);
+    }
+    if (msg.type === 'desktop:logs:open') {
+      return await control.openLogs() ? reply({ type: 'desktop:ack', id, ok: true }) : refuse(replyType, 'Le dossier des journaux n’a pas pu être ouvert.');
+    }
+    refuse('desktop:ack', 'Demande inconnue de l’application de bureau.');
+  } catch (error) {
+    refuse(replyType, error instanceof Error && error.message ? error.message : 'L’application de bureau a refusé la demande.');
   }
 }
 

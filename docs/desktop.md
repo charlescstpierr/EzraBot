@@ -34,16 +34,63 @@ Pour que les bots répondent, installez la commande `codex` (ou `claude`) et con
 | `$XDG_DATA_HOME/ezrabot` (sinon `~/.local/share/ezrabot`) | racine, mode 0700 |
 | `…/server` | `MINO_DATA_DIR` du serveur : bases SQLite, projets |
 | `…/profile` | profil Chromium et verrou d'instance unique |
+| `…/logs` | journal rotatif `ezrabot.log`, `.1`, `.2` (dossier 0700, fichiers 0600) |
+| `…/desktop-settings.json` | réglages du bureau, mode 0600 |
+
+Un seul dossier de données, un seul serveur : la fenêtre, la zone de notification et le démarrage à la connexion parlent au même processus.
 
 `MINO_DATA_DIR` de la session est ignoré : un shell de développement peut pointer vers une base personnelle. Seul `EZRABOT_DESKTOP_DATA_DIR` (chemin absolu) change la racine. Les tests s'en servent avec des données synthétiques.
 
 Le serveur écoute sur `127.0.0.1:4318`. Ce port est distinct du `4317` de `npm start`, pour que les deux puissent tourner ensemble. `EZRABOT_DESKTOP_PORT` le change.
 
+## Arrière-plan et zone de notification
+
+Fermer la fenêtre la cache : le serveur continue, les canaux et les missions aussi. L'icône EzraBot de la zone de notification propose :
+
+- **Ouvrir EzraBot** (un clic sur l'icône fait de même) ;
+- l'état du serveur : `Serveur prêt (port 4318)`, `Démarrage…`, `Redémarrage…` ou `Serveur arrêté` ;
+- trois cases : **Rester en arrière-plan à la fermeture**, **Notifications système**, **Démarrer à la connexion** ;
+- **Ouvrir le dossier des journaux** et **Quitter EzraBot**.
+
+Un second lancement d'`ezrabot` ramène la fenêtre cachée. **Quitter EzraBot** pose la question du travail en cours, comme avant, et ramène la fenêtre pour la poser. `EZRABOT_DESKTOP_BACKGROUND=0` retire l'icône : fermer la fenêtre quitte. Sans affichage (`--ozone-platform=headless`), il n'y a pas d'icône non plus.
+
+Sur Ubuntu, l'extension « Ubuntu AppIndicators » affiche l'icône. Sans elle, relancez `ezrabot` pour retrouver la fenêtre.
+
+Réglages par défaut : arrière-plan oui, notifications oui, démarrage à la connexion non. La page les lit et les change par le même canal privé que le coffre (`desktop:settings:get`, `desktop:settings:set`, `desktop:logs:open`). Un fichier de réglages corrompu, trop grand ou lié ailleurs redonne les valeurs par défaut.
+
+**Démarrer à la connexion** écrit `$XDG_CONFIG_HOME/autostart/ezrabot.desktop` (sinon `~/.config/autostart/`), avec `Exec=… --hidden`. Ce lancement garde la fenêtre cachée dans la zone de notification. Décocher la case supprime le fichier.
+
+## Redémarrage automatique
+
+Si le serveur s'arrête sans qu'on le demande, l'application le relance après 1 s, puis 3 s, puis 10 s. Un échec au démarrage pendant cette reprise compte comme un nouvel arrêt. Après trois essais, la page d'erreur s'affiche avec **Réessayer**, qui remet le compte à zéro. Un serveur resté prêt 60 s remet aussi le compte à zéro. Le journal note `backend-restarting` (essai et délai) puis `backend-failed`.
+
+## Notifications système
+
+Quand la fenêtre n'est pas au premier plan et que **Notifications système** est cochée, l'application avertit :
+
+| Événement | Titre | Silence après un avis |
+| --- | --- | --- |
+| approbation requise (`approval-needed`) | EzraBot — Approbation requise | 15 s par outil |
+| canal en erreur (`channel`, `state: error`) | EzraBot — Erreur de canal | 60 s par canal |
+| serveur relancé | EzraBot — Redémarrage du serveur | 30 s |
+| serveur abandonné | EzraBot — Serveur arrêté | 30 s |
+
+L'avis d'un canal nomme le canal, jamais la raison : elle peut contenir un jeton. Un clic sur l'avis ramène la fenêtre. Ces avis viennent du processus principal ; la page n'a toujours aucune permission de notification.
+
+## Journaux
+
+Le bureau et le serveur écrivent dans `…/logs/ezrabot.log`, une ligne JSON par événement. Les lignes du bureau portent `source: "desktop"` et vont aussi sur la sortie standard. Les lignes JSON du serveur sont gardées telles quelles ; son texte libre devient `{ at, source: "server", text }`. Au-delà de 2 Mo, `ezrabot.log` devient `.1`, `.1` devient `.2`, l'ancien `.2` disparaît. L'écriture passe par une file en mémoire : elle ne bloque jamais la fenêtre. La file est vidée avant la sortie, 1 s au plus.
+
 ## Architecture
 
 ```
-desktop/src/main.ts      cycle de vie : verrou d'instance, fenêtre, démarrage et arrêt du serveur
-desktop/src/backend.ts   lance server/dist/src/main.js, lit ses événements JSON, l'arrête
+desktop/src/main.ts      cycle de vie : verrou d'instance, fenêtre, zone de notification, démarrage, reprise et arrêt du serveur
+desktop/src/backend.ts   lance server/dist/src/main.js, lit ses événements JSON, sert le coffre et les réglages du bureau, l'arrête
+desktop/src/tray.ts      icône et menu de la zone de notification
+desktop/src/logger.ts    journal NDJSON rotatif, sans Electron
+desktop/src/desktop-settings.ts  réglages du bureau et entrée autostart XDG, sans Electron
+desktop/src/restart-policy.ts    délais de reprise après un arrêt inattendu, sans Electron
+desktop/src/notifications.ts     choix et anti-répétition des avis système, puis leur affichage
 desktop/src/server-guard.ts  chargé dans le serveur par --require
 desktop/src/env.ts       dossier de données, port, moteurs, environnement du serveur
 desktop/src/window.ts    BrowserWindow et ses garde-fous
@@ -54,7 +101,7 @@ desktop/src/pages.ts     pages de démarrage et d'erreur (URL data:)
 
 Démarrage : `backend.ts` lance le serveur dans son propre groupe de processus. Il attend l'événement `ready` sur la sortie standard et vérifie l'adresse annoncée. La fenêtre charge ensuite cette adresse.
 
-Arrêt : à la fermeture, s'il y a du travail en cours, une question s'affiche avant de fermer. Le travail en cours compte les conversations et documents actifs (`activeWorkIds` de `/api/diagnostics`) et les missions `queued` ou `running` (`/api/agents/view`). Ensuite, `SIGTERM` au serveur, qui ferme ses moteurs et écrit `stopped`. Après 15 s, `SIGKILL` au groupe. `SIGTERM` ou `SIGINT` reçu par l'application ferme sans question, même si la question est déjà ouverte. Le gestionnaire Node s'installe après le démarrage d'Electron : sinon celui de Chromium passe par la fermeture de la fenêtre et pose la question.
+Arrêt : en arrière-plan, fermer la fenêtre ne l'arrête pas (voir plus haut). En quittant, ou en fermant la fenêtre sans arrière-plan, s'il y a du travail en cours, une question s'affiche avant de fermer. Le travail en cours compte les conversations et documents actifs (`activeWorkIds` de `/api/diagnostics`) et les missions `queued` ou `running` (`/api/agents/view`). Ensuite, `SIGTERM` au serveur, qui ferme ses moteurs et écrit `stopped`. Après 15 s, `SIGKILL` au groupe. `SIGTERM` ou `SIGINT` reçu par l'application ferme sans question, même si la question est déjà ouverte. Le gestionnaire Node s'installe après le démarrage d'Electron : sinon celui de Chromium passe par la fermeture de la fenêtre et pose la question.
 
 Aucun orphelin :
 
@@ -70,7 +117,7 @@ L'environnement du serveur est une liste fermée : `HOME`, langue, dossiers XDG,
 - Le rendu n'a ni `require`, ni `process`, ni IPC. Le préchargement expose un seul objet gelé, sans fonction.
 - `will-navigate` et `will-redirect` refusent toute origine autre que `http://127.0.0.1:<port>` exact.
 - `setWindowOpenHandler` refuse toute nouvelle fenêtre Electron. Un lien `https:` ou `http:` sans identifiants s'ouvre dans le navigateur du système. `file:`, `javascript:`, `data:` et les autres schémas sont refusés.
-- Toute demande de permission (caméra, micro, notifications…) est refusée.
+- Toute demande de permission de la page (caméra, micro, notifications…) est refusée. Les avis système viennent du processus principal.
 - Le serveur garde ses contrôles Host (421), Origin (403) et CSRF.
 
 ## Dépannage
@@ -82,15 +129,16 @@ L'environnement du serveur est une liste fermée : `HOME`, langue, dossiers XDG,
 | « Le serveur d'EzraBot s'est arrêté au démarrage » | panne du serveur | ouvrez « Détails techniques », puis « Réessayer » |
 | « Moteur de réponse introuvable » | ni `codex` ni `claude`, aucun fournisseur rétabli | installez-en un puis relancez, ou ajoutez un fournisseur dans Préférences → Gouvernance → Fournisseurs IA |
 | `SUID sandbox helper … 4755` | `chrome-sandbox` sans setuid | réinstallez le paquet |
+| la fenêtre fermée, pas d'icône | pas d'extension AppIndicators | relancez `ezrabot`, ou `EZRABOT_DESKTOP_BACKGROUND=0 ezrabot` |
 
-Journal : lancez `ezrabot` dans un terminal. L'application et le serveur écrivent des lignes JSON.
+Journal : menu de l'icône → **Ouvrir le dossier des journaux**, ou `~/.local/share/ezrabot/logs/ezrabot.log`. Lancé dans un terminal, `ezrabot` écrit aussi les lignes du bureau sur la sortie standard.
 
 ## Vérifier
 
 ```sh
 npm run typecheck --prefix desktop
 npm test --prefix desktop          # politique, environnement, préchargement, vrai serveur sous Electron
-npm run smoke --prefix desktop     # vraie fenêtre sous xvfb-run, capture /tmp/ezrabot-desktop-smoke.png
+npm run smoke --prefix desktop     # vraie fenêtre sous xvfb-run : arrière-plan, reprise après panne, journal, capture /tmp/ezrabot-desktop-smoke.png
 npm run package:deb --prefix desktop
 npm run verify:deb --prefix desktop  # dpkg-deb -I/-c, puis la vraie fenêtre depuis le paquet extrait, PATH=/usr/bin:/bin
 ```

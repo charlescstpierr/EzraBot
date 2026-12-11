@@ -1,17 +1,21 @@
-import { app, dialog, Menu, safeStorage, session, type BrowserWindow } from 'electron';
+import { app, dialog, Menu, safeStorage, session, shell, type BrowserWindow } from 'electron';
 import { mkdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { BackendError, reapServerTree, startBackend, type Backend } from './backend';
-import { dataLayout, dataRoot, type DataLayout, DesktopConfigError, desktopPort, ENGINES_NOTICE, findEngines, preparePrivateDir, searchDirs, serverEnvironment, shouldWarnMissingEngines } from './env';
+import { readSettings, syncAutostart, writeSettings, execArg, type DesktopSettings, type DesktopSettingsPatch } from './desktop-settings';
+import {
+  backgroundAllowed, dataLayout, dataRoot, type DataLayout, DesktopConfigError, desktopPort, ENGINES_NOTICE, findEngines,
+  preparePrivateDir, searchDirs, serverEnvironment, shouldWarnMissingEngines, xdgConfigHome,
+} from './env';
+import { createLogger } from './logger';
+import { notificationForEvent, showDesktopNotification } from './notifications';
 import { errorPage, startingPage } from './pages';
 import type { PageAction } from './policy';
+import { createRestartPolicy } from './restart-policy';
 import { createSecretVault } from './secret-vault';
+import { createTray, type DesktopTray, type ServerStatus } from './tray';
 import { createMainWindow, lockSession } from './window';
-
-function log(entry: Record<string, unknown>): void {
-  process.stdout.write(JSON.stringify({ at: new Date().toISOString(), source: 'desktop', ...entry }) + '\n');
-}
 
 function serverEntry(): string {
   return app.isPackaged
@@ -21,6 +25,13 @@ function serverEntry(): string {
 
 /** A warm server is ready before the starting page would paint: the hidden window waits this long before showing it. */
 const STARTING_PAGE_DELAY_MS = 400;
+/** Exit waits this long at most for the log file to take its last lines. */
+const LOG_FLUSH_MS = 1000;
+
+/** The command the XDG autostart entry runs: the packaged binary, or Electron with this app folder in development. */
+function launchCommand(): string {
+  return (app.isPackaged ? [process.execPath] : [process.execPath, resolve(__dirname, '../..')]).map(execArg).join(' ');
+}
 
 function fatal(message: string): never {
   dialog.showErrorBox('EzraBot', message);
@@ -43,7 +54,8 @@ app.setName('EzraBot');
 app.setPath('userData', layout.profile);
 
 if (!app.requestSingleInstanceLock()) {
-  log({ event: 'second-instance' });
+  // Only the first instance writes the log file: two writers would race on its rotation.
+  createLogger(null).writeDesktop({ event: 'second-instance' });
   app.exit(0);
 } else {
   run();
@@ -51,6 +63,19 @@ if (!app.requestSingleInstanceLock()) {
 
 function run(): void {
   const compileCache = preparePrivateDir(layout.root, layout.compileCache);
+  const logger = createLogger(preparePrivateDir(layout.root, layout.logs) ?? null);
+  const log = logger.writeDesktop;
+  let settings = readSettings(layout.root);
+  const restartPolicy = createRestartPolicy();
+  /** Shown notices by key, so a repeated event does not flood the desktop. */
+  const shownNotices = new Map<string, number>();
+  /** `--hidden` comes from the autostart entry: the window waits in the tray until asked for. */
+  const launchedHidden = process.argv.includes('--hidden');
+  let tray: DesktopTray | null = null;
+  let status: ServerStatus = { kind: 'starting' };
+  /** True from an automatic restart until the server is ready again: a failed start then counts as one more crash. */
+  let recovering = false;
+  let restartTimer: NodeJS.Timeout | undefined;
   let window: BrowserWindow | null = null;
   /** The page the window shows, kept while the window does not exist yet: a startup error waits for it. */
   let page = startingPage();
@@ -64,12 +89,48 @@ function run(): void {
   let enginesChecked = false;
   const engines = findEngines(env, home);
 
-  app.on('second-instance', () => {
-    if (!window) return;
+  function showWindow(via: string): void {
+    if (!window || window.isDestroyed()) return;
     if (window.isMinimized()) window.restore();
     window.show();
     window.focus();
+    log({ event: 'window-shown', via });
+  }
+
+  // An autostart launch while EzraBot already runs leaves the window where it is.
+  app.on('second-instance', (_event, argv) => {
+    if (!argv.includes('--hidden')) showWindow('second-instance');
   });
+
+  function setStatus(next: ServerStatus): void {
+    status = next;
+    tray?.update({ status, settings });
+  }
+
+  /** Before the window exists, the window itself is about to say what happened. */
+  function notify(event: Record<string, unknown>): void {
+    if (!window || window.isDestroyed()) return;
+    const focused = window.isFocused();
+    const notice = notificationForEvent(event, { windowFocused: focused, notificationsEnabled: settings.notifications, now: Date.now() }, shownNotices);
+    if (notice) showDesktopNotification(notice, () => showWindow('notification'));
+  }
+
+  /** The autostart entry changes before the file is saved, so a refused autostart change leaves the saved settings as they were. */
+  function updateSettings(patch: DesktopSettingsPatch): DesktopSettings {
+    const next = { ...settings, ...patch };
+    if (next.startAtLogin !== settings.startAtLogin) syncAutostart(next.startAtLogin, xdgConfigHome(env, home), launchCommand());
+    writeSettings(layout.root, next);
+    settings = next;
+    tray?.update({ status, settings });
+    log({ event: 'desktop-settings', ...settings });
+    return settings;
+  }
+
+  async function openLogs(): Promise<boolean> {
+    const error = await shell.openPath(layout.logs);
+    if (error) log({ event: 'logs-open-failed', error });
+    return error === '';
+  }
 
   function show(url: string): Promise<void> {
     clearTimeout(startingTimer);
@@ -79,6 +140,7 @@ function run(): void {
 
   async function start(): Promise<void> {
     void show(startingPage());
+    setStatus(recovering ? { kind: 'restarting' } : { kind: 'starting' });
     try {
       backend = await startBackend({
         runtime: process.execPath,
@@ -89,20 +151,30 @@ function run(): void {
         dataDir: layout.server,
         // safeStorage reads the OS keyring only once Electron is ready.
         vault: app.whenReady().then(() => createSecretVault(layout.root, safeStorage)),
+        desktopControl: {
+          getSettings: () => ({ settings, logsDir: layout.logs }),
+          updateSettings: patch => ({ settings: updateSettings(patch), logsDir: layout.logs }),
+          openLogs,
+        },
+        onServerLog: line => logger.writeServer(line),
+        onServerEvent: notify,
       });
     } catch (error) {
       const failure = error instanceof BackendError ? error : new BackendError('crashed', 'Le serveur d’EzraBot n’a pas pu démarrer.', String(error));
-      log({ event: 'backend-failed', code: failure.code });
-      if (!quitting) void show(errorPage(failure.message, failure.detail));
+      if (recovering && (failure.code === 'crashed' || failure.code === 'timeout')) backendDown(failure.message, failure.detail);
+      else serverStopped(failure.code, failure.message, failure.detail);
       return;
     }
     const current = backend;
+    recovering = false;
+    restartPolicy.recordReady(Date.now());
+    setStatus({ kind: 'ready', port: current.port });
     log({ event: 'backend-ready', url: current.url, pid: current.pid, dataDir: current.dataDir });
     void current.exited.then(code => {
       if (backend !== current) return;
       backend = null;
       log({ event: 'backend-exited', code });
-      if (!quitting) void show(errorPage('Le serveur d’EzraBot s’est arrêté de façon inattendue.', `code ${code ?? 'signal'}`));
+      backendDown('Le serveur d’EzraBot s’est arrêté de façon inattendue.', `code ${code ?? 'signal'}`);
     });
     await show(current.url);
     if (!enginesChecked) {
@@ -120,9 +192,40 @@ function run(): void {
     }
     log({ event: 'engines-missing' });
     // Native GTK dialogs abort Electron with SIGTRAP under Ozone headless (no display).
-    if (window && !window.isDestroyed() && !quitting && app.commandLine.getSwitchValue('ozone-platform') !== 'headless') {
+    // A launch at login stays quiet until the person opens the window.
+    if (window && !window.isDestroyed() && window.isVisible() && !quitting && app.commandLine.getSwitchValue('ozone-platform') !== 'headless') {
       void dialog.showMessageBox(window, { type: 'warning', title: 'EzraBot', message: 'Moteur de réponse introuvable', detail: ENGINES_NOTICE });
     }
+  }
+
+  /** The server is gone without being asked: a bounded number of automatic restarts, then the error page. */
+  function backendDown(message: string, detail: string): void {
+    if (quitting) return;
+    const decision = restartPolicy.nextRestart(Date.now());
+    if (decision.action === 'give_up') {
+      recovering = false;
+      serverStopped('crashed', message, detail);
+      return;
+    }
+    recovering = true;
+    setStatus({ kind: 'restarting' });
+    const event = { event: 'backend-restarting', attempt: decision.attempt, delayMs: decision.delayMs };
+    log(event);
+    notify(event);
+    restartTimer = setTimeout(() => {
+      restartTimer = undefined;
+      restart();
+    }, decision.delayMs);
+  }
+
+  /** The server stays stopped until the person presses Réessayer. */
+  function serverStopped(code: string, message: string, detail: string): void {
+    const event = { event: 'backend-failed', code };
+    log(event);
+    if (quitting) return;
+    setStatus({ kind: 'stopped' });
+    void show(errorPage(message, detail));
+    notify(event);
   }
 
   function restart(): void {
@@ -131,8 +234,14 @@ function run(): void {
   }
 
   function onAction(action: PageAction): void {
-    if (action === 'retry') restart();
-    else app.quit();
+    if (action === 'retry') {
+      clearTimeout(restartTimer);
+      restartPolicy.reset();
+      recovering = false;
+      restart();
+    } else {
+      app.quit();
+    }
   }
 
   /** Asks before closing while chats, documents or missions are working. A signal skips the question. */
@@ -140,6 +249,8 @@ function run(): void {
     const active = backend ? await backend.activeWork().catch(() => 0) : 0;
     if (signalled || target.isDestroyed()) return;
     if (active > 0) {
+      // A quit from the tray can find the window hidden: the question needs it in front.
+      if (!target.isVisible()) target.show();
       log({ event: 'close-asked', active });
       const { response } = await dialog.showMessageBox(target, {
         type: 'warning',
@@ -160,9 +271,33 @@ function run(): void {
     target.close();
   }
 
+  function openTray(icon: string): DesktopTray | null {
+    try {
+      return createTray(icon, {
+        onOpen: () => showWindow('tray'),
+        onToggle: (key, value) => {
+          try {
+            updateSettings({ [key]: value });
+          } catch (error) {
+            log({ event: 'desktop-settings-failed', key, error: String(error) });
+            tray?.update({ status, settings });
+          }
+        },
+        onOpenLogs: () => void openLogs(),
+        onQuit: () => app.quit(),
+      }, { status, settings });
+    } catch (error) {
+      log({ event: 'tray-failed', error: String(error) });
+      return null;
+    }
+  }
+
   /** Stops the server if it still runs, then every process left with its marker, even after a crash. */
   async function shutdown(): Promise<void> {
     clearTimeout(startingTimer);
+    clearTimeout(restartTimer);
+    tray?.destroy();
+    tray = null;
     await starting?.catch(() => undefined);
     const running = backend;
     backend = null;
@@ -175,7 +310,9 @@ function run(): void {
 
   let stopping: Promise<void> | null = null;
   function stopAndExit(): Promise<void> {
-    stopping ??= shutdown().finally(() => app.exit(0));
+    stopping ??= shutdown()
+      .finally(() => Promise.race([logger.flush(), new Promise(done => setTimeout(done, LOG_FLUSH_MS))]))
+      .finally(() => app.exit(0));
     return stopping;
   }
 
@@ -190,6 +327,8 @@ function run(): void {
     closeConfirmed = true;
     log({ event: 'signal', signal });
     if (window && !window.isDestroyed()) window.destroy();
+    tray?.destroy();
+    tray = null;
     void stopAndExit();
   }
 
@@ -208,15 +347,28 @@ function run(): void {
     process.on('SIGINT', onSignal);
     Menu.setApplicationMenu(null);
     lockSession(session.defaultSession);
+    const icon = join(__dirname, '../assets/ezrabot.png');
     window = createMainWindow({
-      icon: join(__dirname, '../assets/ezrabot.png'),
+      icon,
       version: app.getVersion(),
       appOrigin: () => backend?.url ?? null,
       onAction,
     });
+    // Ozone headless has no tray to come back from, so closing the window still quits there.
+    if (backgroundAllowed(env) && app.commandLine.getSwitchValue('ozone-platform') !== 'headless') {
+      tray = openTray(icon);
+      // createMainWindow shows the window on its first paint; a launch at login skips that.
+      if (tray && launchedHidden) window.removeAllListeners('ready-to-show');
+    }
     window.on('close', event => {
       if (closeConfirmed || !window) return;
       event.preventDefault();
+      if (!quitting && tray && settings.keepInBackground) {
+        // The server keeps running; the tray, a second launch or a notification brings the window back.
+        window.hide();
+        log({ event: 'window-hidden' });
+        return;
+      }
       void confirmClose(window);
     });
     window.on('closed', () => {
