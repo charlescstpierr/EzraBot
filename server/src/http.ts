@@ -126,6 +126,8 @@ const ThreadCaptureSchema = z.strictObject({
   description: z.string().max(SKILL_LIMITS.descriptionChars).optional(),
 });
 
+const CLOSE = Buffer.from('}');
+
 class HttpRefusal extends Error {
   constructor(readonly status: number, message: string) {
     super(message);
@@ -200,19 +202,20 @@ export function createHttpServer(options: HttpOptions): Server {
   const origins = new Set([`http://127.0.0.1:${port}`, `http://localhost:${port}`]);
   const indexHtml = readFileSync(join(root, 'web/react.html'), 'utf8').replace('__MINO_CSRF__', csrfToken);
   const readStatic = createFileCache();
-  let nextView: Promise<string> | null = null;
+  let nextView: Promise<Buffer> | null = null;
   /**
-   * The PC view as JSON, built once for every request that asks before the build starts. Paired devices get their own
-   * projection, which has no tools field. Each caller asked before the build, so none gets state older than its request.
+   * The PC view as UTF-8 JSON, built and encoded once for every request that asks before the build starts. Paired
+   * devices get their own projection, which has no tools field. Each caller asked before the build, so none gets state
+   * older than its request.
    */
-  function viewJson(): Promise<string> {
-    nextView ??= new Promise<string>((resolve, reject) => setImmediate(() => {
+  function viewJson(): Promise<Buffer> {
+    nextView ??= new Promise<Buffer>((resolve, reject) => setImmediate(() => {
       nextView = null;
       try {
         const view: PcView = {
           ...store.view(), engine: engine.status(), tools: options.actions?.view() ?? store.tools.view({ state: 'missing_key' }), memory: store.memory.view(),
         };
-        resolve(JSON.stringify(view));
+        resolve(Buffer.from(JSON.stringify(view)));
       } catch (error) {
         reject(error);
       }
@@ -224,7 +227,7 @@ export function createHttpServer(options: HttpOptions): Server {
   async function sendWithView(res: ServerResponse, status: number, outcome: object): Promise<void> {
     const head = JSON.stringify(outcome);
     const view = await viewJson();
-    send(res, status, 'application/json; charset=utf-8', `${head === '{}' ? '{' : `${head.slice(0, -1)},`}"view":${view}}`);
+    send(res, status, 'application/json; charset=utf-8', Buffer.concat([Buffer.from(`${head === '{}' ? '{' : `${head.slice(0, -1)},`}"view":`), view, CLOSE]));
   }
 
   function waitForChange(after: number, req: IncomingMessage): Promise<void> {
