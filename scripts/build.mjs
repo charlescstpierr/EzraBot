@@ -1,6 +1,6 @@
 import { build } from "esbuild";
-import { copyFile, mkdir, readdir, rm } from "node:fs/promises";
-import { isAbsolute, join } from "node:path";
+import { copyFile, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { isAbsolute, join, relative } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const absWorkingDir = fileURLToPath(new URL("..", import.meta.url));
@@ -56,7 +56,7 @@ const chunks = fromRoot("server/dist/web/chunks");
 // Chunk names carry a hash: without this, each build would leave the previous ones behind.
 await rm(chunks, { recursive: true, force: true });
 await mkdir(fromRoot("server/dist/web/vendor"), { recursive: true });
-await Promise.all([
+const [appBuild] = await Promise.all([
   build({
     absWorkingDir,
     entryPoints: ["src/main.tsx"],
@@ -70,6 +70,7 @@ await Promise.all([
     chunkNames: "chunks/[name]-[hash]",
     minify: true,
     sourcemap: true,
+    metafile: true,
     // The app and server/ each install markdown-it. One copy, the same version as the server's, is enough.
     alias: { "markdown-it": "./node_modules/markdown-it" },
     plugins: [noZodLocales, noZodJsonSchema],
@@ -86,6 +87,32 @@ await Promise.all([
   }),
   ...Object.entries(VENDOR).map(([name, source]) => copyFile(fromRoot(source), fromRoot(`server/dist/web/vendor/${name}`))),
 ]);
+// Preload static startup chunks from HTML so the browser fetches them in parallel with `/react-app.js`.
+const outputs = appBuild.metafile.outputs;
+const entryKey = Object.keys(outputs).find((key) => key === "server/dist/web/react-app.js" || key.endsWith("/server/dist/web/react-app.js"));
+const startupChunks = [];
+if (entryKey) {
+  const seen = new Set();
+  const walk = (key) => {
+    if (seen.has(key)) return;
+    seen.add(key);
+    const meta = outputs[key];
+    if (!meta) return;
+    for (const imp of meta.imports) {
+      if (imp.kind === "import-statement") walk(imp.path);
+    }
+  };
+  walk(entryKey);
+  seen.delete(entryKey);
+  for (const key of seen) {
+    const rel = relative("server/dist/web", key).replaceAll("\\", "/");
+    if (rel.startsWith("chunks/") && rel.endsWith(".js")) startupChunks.push(`/${rel}`);
+  }
+}
+const htmlTemplate = await readFile(fromRoot("server/web/react.html"), "utf8");
+const preloads = startupChunks.map((href) => `<link rel="modulepreload" href="${href}">`).join("");
+const builtHtml = htmlTemplate.replace("</head>", `${preloads}</head>`);
+await writeFile(fromRoot("server/dist/web/react.html"), builtHtml, "utf8");
 // react-app.css holds the stylesheets of every page, lazy ones included. esbuild also writes copies beside some chunks:
 // the page never loads them.
 for (const name of await readdir(chunks)) if (/\.css(\.map)?$/.test(name)) await rm(join(chunks, name));

@@ -1,14 +1,13 @@
 import { takeBootRead } from "./boot-reads";
-import {
-  CommandResultSchema,
-  DiagnosticsSchema,
-  type Command,
-  type DiagnosticsSnapshot,
-  type FileView,
-  type ImageMediaType,
-  type ProfileView,
-  type RefusalCode,
-  type RichMediaType,
+import type {
+  ApiEngineKind,
+  Command,
+  DiagnosticsSnapshot,
+  FileView,
+  ImageMediaType,
+  ProfileView,
+  RefusalCode,
+  RichMediaType,
 } from "../server/src/protocol";
 import type {
   ApprovalRule,
@@ -17,47 +16,42 @@ import type {
   WhatIf,
   WhatIfRequest,
 } from "../server/src/approval-policy";
-import {
-  TOOL_REFUSALS,
-  ToolResultSchema,
-  ToolsReplySchema,
-  type PcView,
-  type ToolCommand,
-  type ToolRefusalCode,
-  type ToolsReply,
-  type ToolsReplyOf,
+import type {
+  PcView,
+  ToolCommand,
+  ToolRefusalCode,
+  ToolsReply,
+  ToolsReplyOf,
 } from "../server/src/tools-protocol";
-import {
-  MEMORY_REFUSALS,
-  MemoryResultSchema,
-  ProvenanceSchema,
-  type MemoryCommand,
-  type MemoryRefusalCode,
-  type Provenance,
+import type {
+  MemoryCommand,
+  MemoryRefusalCode,
+  Provenance,
 } from "../server/src/memory-protocol";
 import type {
   AgentsView,
   AgentCommand,
   AgentRefusalCode,
 } from "../server/src/agent-protocol";
-import {
-  HelloSchema,
-  ReplyPartialSchema,
-  RevSchema,
-  STREAM_PATH,
-  type ReplyPartial,
-} from "../server/src/live-protocol";
-import {
-  ProvidersConfigReplySchema,
-  type ProviderConfigInput,
-  type ProvidersConfigView,
+import type { ReplyPartial } from "../server/src/live-protocol";
+import type {
+  ProviderConfigInput,
+  ProvidersConfigView,
 } from "../server/src/provider-config-protocol";
-import type { ApiEngineKind } from "../server/src/protocol";
-import {
-  ChannelsReplySchema,
-  type ChannelStatus,
-} from "../server/src/channel-protocol";
+import type { ChannelStatus } from "../server/src/channel-protocol";
 import type { CommandRunner, MissionResponse } from "./port";
+import {
+  MEMORY_REFUSALS,
+  STREAM_PATH,
+  TOOL_REFUSALS,
+  parseCommandResult,
+  parseHello,
+  parseReplyPartial,
+  parseRev,
+} from "./protocol-lite";
+
+let schemasPromise: Promise<typeof import("./api-schemas")> | null = null;
+const loadSchemas = () => (schemasPromise ??= import("./api-schemas"));
 
 /** The page's early read of `name`, unless `signal` already ended. Null when it failed: the caller reads again. */
 async function bootRead(
@@ -155,11 +149,7 @@ export function openLive(on: LiveHandlers): () => void {
   source.addEventListener("error", () => on.down());
   const listen = <T>(
     name: string,
-    schema: {
-      safeParse(
-        value: unknown,
-      ): { success: true; data: T } | { success: false };
-    },
+    parse: (value: unknown) => { success: true; data: T } | { success: false },
     use: (value: T) => void,
   ) =>
     source.addEventListener(name, (event) => {
@@ -169,12 +159,12 @@ export function openLive(on: LiveHandlers): () => void {
       } catch {
         return;
       }
-      const parsed = schema.safeParse(value);
+      const parsed = parse(value);
       if (parsed.success) use(parsed.data);
     });
-  listen("hello", HelloSchema, (hello) => on.hello(hello.rev, hello.partials));
-  listen("rev", RevSchema, (event) => on.rev(event.rev));
-  listen("reply", ReplyPartialSchema, on.reply);
+  listen("hello", parseHello, (hello) => on.hello(hello.rev, hello.partials));
+  listen("rev", parseRev, (event) => on.rev(event.rev));
+  listen("reply", parseReplyPartial, on.reply);
   return () => source.close();
 }
 const appCodes = {
@@ -218,6 +208,7 @@ export async function getProvenance(
   );
   if (!isRecord(data)) throw Error("Réponse inattendue du service.");
   const { ok: _ok, ...provenance } = data;
+  const { ProvenanceSchema } = await loadSchemas();
   const parsed = ProvenanceSchema.safeParse(provenance);
   if (!parsed.success) throw Error("Réponse inattendue du service.");
   return parsed.data;
@@ -358,9 +349,11 @@ export async function toolsRequest<K extends ToolsReply["kind"]>(
   body?: unknown,
   signal?: AbortSignal,
 ): Promise<ToolsReplyOf<K>> {
-  const parsed = ToolsReplySchema.safeParse(
-    await toolsFetch(route, body, signal),
-  );
+  const [reply, { ToolsReplySchema }] = await Promise.all([
+    toolsFetch(route, body, signal),
+    loadSchemas(),
+  ]);
+  const parsed = ToolsReplySchema.safeParse(reply);
   if (!parsed.success || parsed.data.kind !== kind)
     throw Error("Réponse inattendue du service.");
   return parsed.data as ToolsReplyOf<K>;
@@ -486,9 +479,11 @@ export const revokeSkill = async (slug: string) =>
 export async function fetchDiagnostics(
   signal?: AbortSignal,
 ): Promise<DiagnosticsSnapshot> {
-  const parsed = DiagnosticsSchema.safeParse(
-    await getJson("/api/diagnostics", signal),
-  );
+  const [data, { DiagnosticsSchema }] = await Promise.all([
+    getJson("/api/diagnostics", signal),
+    loadSchemas(),
+  ]);
+  const parsed = DiagnosticsSchema.safeParse(data);
   if (!parsed.success) throw Error("Réponse inattendue du service.");
   return parsed.data;
 }
@@ -531,6 +526,7 @@ async function providersFetch(
       : { method: "POST", body: JSON.stringify(body) }),
   });
   const data: unknown = await response.json().catch(() => null);
+  const { ProvidersConfigReplySchema } = await loadSchemas();
   const parsed = ProvidersConfigReplySchema.safeParse(data);
   if (parsed.success) {
     const { ok: _ok, ...view } = parsed.data;
@@ -567,6 +563,7 @@ async function channelsFetch(
       : { method: "POST", body: JSON.stringify(body) }),
   });
   const data: unknown = await response.json().catch(() => null);
+  const { ChannelsReplySchema } = await loadSchemas();
   const parsed = ChannelsReplySchema.safeParse(data);
   if (parsed.success) return parsed.data.channels;
   throw Error(
@@ -645,7 +642,7 @@ export function createRunner(
       const view = isRecord(data.view) ? (data.view as PcView) : null;
       if (view) apply.app(view);
       if (data.ok === true && view) {
-        const result = CommandResultSchema.safeParse(data.result);
+        const result = parseCommandResult(data.result);
         if (result.success)
           return {
             kind: "accepted",
@@ -678,6 +675,7 @@ export function createRunner(
       const view = isRecord(data.view) ? (data.view as PcView) : null;
       if (view) apply.app(view);
       if (data.ok === true && view) {
+        const { ToolResultSchema } = await loadSchemas();
         const result = ToolResultSchema.safeParse(data.result);
         if (result.success)
           return {
@@ -711,6 +709,7 @@ export function createRunner(
       const view = isRecord(data.view) ? (data.view as PcView) : null;
       if (view) apply.app(view);
       if (data.ok === true && view) {
+        const { MemoryResultSchema } = await loadSchemas();
         const result = MemoryResultSchema.safeParse(data.result);
         if (result.success)
           return {

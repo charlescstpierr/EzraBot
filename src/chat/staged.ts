@@ -1,5 +1,6 @@
 import { useCallback, useSyncExternalStore } from "react";
-import { RICH_MEDIA_TYPES, type FileView } from "../../server/src/protocol";
+import type { FileView } from "../../server/src/protocol";
+import { RICH_MEDIA_TYPES } from "../protocol-lite";
 import type { Staged } from "./files";
 
 /**

@@ -1,8 +1,6 @@
 import { useState } from "react";
-import {
-  AGENT_LIMITS,
-  type MissionMode,
-} from "../../server/src/agent-protocol";
+import type { MissionMode } from "../../server/src/agent-protocol";
+import { AGENT_LIMITS } from "../protocol-lite";
 import type { MessageView } from "../../server/src/protocol";
 import { statuses, uid } from "../api";
 import type { AgentsOutcome, Port } from "../port";

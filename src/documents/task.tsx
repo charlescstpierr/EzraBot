@@ -1,13 +1,12 @@
 import { useState } from "react";
-import {
-  LIMITS,
-  MAX_CONTINUATIONS,
-  type AppView,
-  type DocProposalView,
-  type TaskEventView,
-  type TaskView,
-  type VersionView,
+import type {
+  AppView,
+  DocProposalView,
+  TaskEventView,
+  TaskView,
+  VersionView,
 } from "../../server/src/protocol";
+import { LIMITS, MAX_CONTINUATIONS } from "../protocol-lite";
 import {
   CONTINUE_LABELS,
   STEP_LABELS,

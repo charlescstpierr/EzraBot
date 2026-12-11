@@ -196,3 +196,35 @@ test('a phone browser script is compressed when the client accepts it, and a new
     await close(server);
   }
 });
+
+test('the PC index prefers built dist/web/react.html with modulepreload links and falls back to web/react.html', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'mino-static-html-'));
+  mkdirSync(join(root, 'web'), { recursive: true });
+  mkdirSync(join(root, 'dist/web'), { recursive: true });
+  writeFileSync(join(root, 'web/react.html'), '<!doctype html><head><meta name="mino-csrf" content="__MINO_CSRF__"></head><body>source</body>');
+  writeFileSync(
+    join(root, 'dist/web/react.html'),
+    '<!doctype html><head><meta name="mino-csrf" content="__MINO_CSRF__"><link rel="modulepreload" href="/chunks/a.js"></head><body>built</body>',
+  );
+  const store = openStore({ path: join(root, 'mino.sqlite'), mascots: loadMascots(join(repo, 'assets/mascots.json')) });
+  const engine: Engine = { status: () => READY, catalog: async () => READY, close: async () => {}, onUsage: () => () => {}, run: () => new Promise(() => {}) };
+  const worker = createWorker({ store, engines: { chat: engine, doc: engine } });
+  const probe = createServer();
+  const port = await listen(probe);
+  await close(probe);
+  const csrf = 'c'.repeat(64);
+  const server = createHttpServer({ store, worker, engine, port, root, csrfToken: csrf });
+  await new Promise<void>(r => server.listen(port, '127.0.0.1', r));
+  try {
+    const res = await fetch(`http://127.0.0.1:${port}/`);
+    assert.equal(res.status, 200);
+    const body = await res.text();
+    assert.match(body, /<link rel="modulepreload" href="\/chunks\/a\.js">/);
+    assert.match(body, new RegExp(`content="${csrf}"`));
+    assert.match(body, /built/);
+  } finally {
+    await close(server);
+    await worker.close();
+    store.close();
+  }
+});

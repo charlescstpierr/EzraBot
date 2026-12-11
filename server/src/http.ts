@@ -1,5 +1,5 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto';
-import { readFileSync, realpathSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { join, sep } from 'node:path';
 import { resolveChoice } from './domain.js';
@@ -226,7 +226,8 @@ export function createHttpServer(options: HttpOptions): Server {
   const longPoll = options.longPollMs ?? 25_000;
   const hosts = new Set([`127.0.0.1:${port}`, `localhost:${port}`]);
   const origins = new Set([`http://127.0.0.1:${port}`, `http://localhost:${port}`]);
-  const indexHtml = readFileSync(join(root, 'web/react.html'), 'utf8').replace('__MINO_CSRF__', csrfToken);
+  const builtIndex = join(root, 'dist/web/react.html');
+  const indexHtml = readFileSync(existsSync(builtIndex) ? builtIndex : join(root, 'web/react.html'), 'utf8').replace('__MINO_CSRF__', csrfToken);
   const readStatic = createFileCache();
   const chunksRoot = join(root, 'dist/web/chunks');
   function readChunk(file: string): Buffer {

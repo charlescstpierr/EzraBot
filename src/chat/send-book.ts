@@ -1,10 +1,7 @@
-import {
-  CommandSchema,
-  CommandResultSchema,
-  type CommandResult,
-} from "../../server/src/protocol";
+import type { CommandResult } from "../../server/src/protocol";
 import type { KeyValueStorage, PromptContent } from "../../server/web/drafts";
 import type { AppOutcome } from "../port";
+import { parseCommandResult, parseSendableCommand } from "../protocol-lite";
 import { isSendable, type SavedSend, type Sendable } from "./pending";
 
 export type SendFact =
@@ -110,12 +107,12 @@ function frozen(value: unknown): FrozenSend | null {
     !value.draftNonce
   )
     return null;
-  const c = CommandSchema.safeParse(value.command);
+  const c = parseSendableCommand(value.command);
   if (!c.success || !isSendable(c.data) || !record(value.raw)) return null;
   const raw = value.raw;
   if (typeof raw.text !== "string" || !Array.isArray(raw.files)) return null;
   // Reuse command validators for attachments and draft mentions, without trimming the saved draft.
-  const checked = CommandSchema.safeParse({
+  const checked = parseSendableCommand({
     type: "message.say",
     requestId: c.data.requestId,
     botId: c.data.botId,
@@ -186,7 +183,7 @@ function parseFinal(raw: string): Final | null {
           ? { kind: "refused", reason: v.reason }
           : null;
       case "accepted": {
-        const receipt = CommandResultSchema.safeParse(v.receipt);
+        const receipt = parseCommandResult(v.receipt);
         return receipt.success && receipt.data.kind === "message"
           ? { kind: "accepted", receipt: receipt.data }
           : null;
