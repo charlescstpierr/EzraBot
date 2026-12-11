@@ -653,3 +653,33 @@
     transform: translate(0, 0) scaleY(1.08);
   }
 }
+
+.ez-chat-speak {
+  display: inline-grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  margin: -4px -6px -4px 0;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--ez-muted-foreground);
+  cursor: pointer;
+}
+.ez-chat-speak:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+.ez-chat-speak:hover:not(:disabled) {
+  background: var(--ez-surface-active);
+  color: var(--ez-foreground);
+}
+.ez-chat-speak:focus-visible {
+  outline: 2px solid var(--ez-primary);
+  outline-offset: 1px;
+}
+.ez-chat-speak[aria-pressed="true"] {
+  background: var(--ez-accent);
+  color: var(--ez-primary-foreground);
+}
