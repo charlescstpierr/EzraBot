@@ -1696,6 +1696,29 @@ test("un visuel qui change de hauteur au-dessus de la lecture ne déplace pas le
           2,
         );
 
+        // Starting 20px above the bottom and shrinking a card above by 60px must keep the exact reading position
+        // (and 20px distance to bottom), never snapping to the bottom due to browser clamping.
+        await scroller.evaluate((el) => {
+          el.scrollTop = Math.max(0, el.scrollHeight - el.clientHeight - 20);
+        });
+        await scenario.waitForTimeout(100);
+        const beforeClampShrink = await thirdTop();
+        await diagram.evaluate(() =>
+          window.parent.postMessage(
+            { type: "ezrabot:visual-height", height: 540 },
+            "*",
+          ),
+        );
+        await expect.poll(() => styleHeight(firstFrame)).toBe("540px");
+        await settled(firstFrame);
+        expect(
+          Math.abs((await thirdTop()) - beforeClampShrink),
+        ).toBeLessThanOrEqual(2);
+        const distAfterClampShrink = await scroller.evaluate(
+          (el) => el.scrollHeight - el.clientHeight - el.scrollTop,
+        );
+        expect(Math.abs(distAfterClampShrink - 20)).toBeLessThanOrEqual(2);
+
         // When content grows below while the reader had been at the bottom without scrolling, opening code on a card
         // must not teleport the viewport to the bottom.
         await scroller.evaluate((el) => {

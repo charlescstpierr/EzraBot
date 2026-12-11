@@ -120,11 +120,14 @@ function observeCardInScroller(
       lastMaxScroll: Math.max(0, scroller.scrollHeight - scroller.clientHeight),
       heights: new Map(),
       onScroll() {
-        created.lastScrollTop = scroller.scrollTop;
-        created.lastMaxScroll = Math.max(
+        const nextMax = Math.max(
           0,
           scroller.scrollHeight - scroller.clientHeight,
         );
+        if (nextMax < created.lastMaxScroll && scroller.scrollTop === nextMax)
+          return;
+        created.lastScrollTop = scroller.scrollTop;
+        created.lastMaxScroll = nextMax;
       },
       observer: new ResizeObserver(() => {
         const maxScroll = Math.max(
@@ -152,9 +155,7 @@ function observeCardInScroller(
         }
         if (!anyChanged) return;
         const prevMaxScroll = Math.max(0, maxScroll - cumulativeShift);
-        const wasAtBottom =
-          prevMaxScroll - created.lastScrollTop <= 2 ||
-          (cumulativeShift < 0 && maxScroll - scroller.scrollTop <= 2);
+        const wasAtBottom = prevMaxScroll - created.lastScrollTop <= 2;
         if (wasAtBottom) {
           scroller.scrollTop = maxScroll;
         } else if (aboveDelta !== 0) {
