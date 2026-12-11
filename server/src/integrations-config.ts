@@ -410,11 +410,12 @@ export function createIntegrationsDesk(options: IntegrationsDeskOptions): Integr
 
   /**
    * Keeps every secret in the keyring, or in session memory when it has none. The source is `vault` only when all went there.
-   * Unreadable (`keep`) slots are written before readable ones, and a failed write puts back only the slots already written.
+   * Restorable slots are written before unreadable (`keep`) ones, so a failure on the unreadable slot leaves it untouched
+   * while rolling back the restorable slot to its exact previous secret.
    */
   async function keep(entries: ReadonlyArray<readonly [VaultSlot, string]>, undo: Undo): Promise<'vault' | 'session'> {
     const undoBySlot = new Map(undo);
-    const ordered = [...entries].sort(([a], [b]) => Number(undoBySlot.get(a)?.kind !== 'keep') - Number(undoBySlot.get(b)?.kind !== 'keep'));
+    const ordered = [...entries].sort(([a], [b]) => Number(undoBySlot.get(a)?.kind === 'keep') - Number(undoBySlot.get(b)?.kind === 'keep'));
     const written: Array<readonly [VaultSlot, UndoValue]> = [];
     try {
       const sources = [];
@@ -433,9 +434,9 @@ export function createIntegrationsDesk(options: IntegrationsDeskOptions): Integr
     for (const slot of slots) await keyStore.remove(slot);
   }
 
-  /** Takes a keyed section off: unreadable slots first, then readable ones, then the file. A failure puts back only removed slots. */
+  /** Takes a keyed section off: restorable slots first, unreadable (`keep`) slots last, then the file. */
   async function removeKeyed(section: Section, undo: Undo): Promise<void> {
-    const ordered = [...undo].sort(([, a], [, b]) => Number(a.kind !== 'keep') - Number(b.kind !== 'keep'));
+    const ordered = [...undo].sort(([, a], [, b]) => Number(a.kind === 'keep') - Number(b.kind === 'keep'));
     const removed: Array<readonly [VaultSlot, UndoValue]> = [];
     try {
       for (const entry of ordered) {

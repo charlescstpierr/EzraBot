@@ -846,11 +846,12 @@ test('Slack rotation and removal preserve stored tokens after a startup vault re
   await second.close();
 });
 
-test('Slack rotation rollback never erases a slot whose decryption returned null with persistent=true', async () => {
+test('Slack rotation and removal preserve both original tokens when one slot decryption returned null with persistent=true', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'mino-integrations-'));
   const kept = new Map<VaultSlot, string>();
   let unreadableApp = false;
-  let failBotSave = false;
+  let failSave: VaultSlot | null = null;
+  let failRemove: VaultSlot | null = null;
   const store: ProviderKeyStore = {
     persistent: true,
     async load(slot = 'composio') {
@@ -858,11 +859,14 @@ test('Slack rotation rollback never erases a slot whose decryption returned null
       return kept.get(slot) ?? null;
     },
     async save(key, slot = 'composio') {
-      if (slot === 'slack-bot' && failBotSave) throw new Error('keyring refused');
+      if (slot === failSave) throw new Error('keyring refused');
       kept.set(slot, key);
       return 'vault';
     },
-    async remove(slot = 'composio') { kept.delete(slot); },
+    async remove(slot = 'composio') {
+      if (slot === failRemove) throw new Error('keyring refused');
+      kept.delete(slot);
+    },
   };
   const first = desk(dir, store, fakeRuntime().runtime);
   assert.equal((await first.save({ section: 'slack', appToken: SECRETS.slackApp, botToken: SECRETS.slackBot })).status, 200);
@@ -874,10 +878,23 @@ test('Slack rotation rollback never erases a slot whose decryption returned null
   await second.restore();
   assert.equal(second.view().channels.slack.configured, false);
 
-  failBotSave = true;
-  const rotated = await second.save({ section: 'slack', appToken: 'xapp-1-new-app-token-7777', botToken: 'xoxb-new-bot-token-7777' });
-  assert.equal(rotated.status, 503);
-  assert.equal(kept.get('slack-bot'), SECRETS.slackBot, 'the readable bot token is never touched or erased');
-  assert.equal(kept.has('slack-app'), true, 'rollback never deletes an unreadable keyed slot');
+  // Failure on either slot during rotation preserves BOTH exact original values.
+  for (const failing of ['slack-bot', 'slack-app'] as const) {
+    failSave = failing;
+    const rotated = await second.save({ section: 'slack', appToken: 'xapp-1-new-app-token-7777', botToken: 'xoxb-new-bot-token-7777' });
+    assert.equal(rotated.status, 503);
+    assert.equal(kept.get('slack-app'), SECRETS.slackApp, `original slack-app preserved when ${failing} save fails`);
+    assert.equal(kept.get('slack-bot'), SECRETS.slackBot, `original slack-bot preserved when ${failing} save fails`);
+  }
+  failSave = null;
+
+  // Failure on either slot during removal preserves BOTH exact original values.
+  for (const failing of ['slack-bot', 'slack-app'] as const) {
+    failRemove = failing;
+    const removed = await second.remove({ section: 'slack' });
+    assert.equal(removed.status, 503);
+    assert.equal(kept.get('slack-app'), SECRETS.slackApp, `original slack-app preserved when ${failing} remove fails`);
+    assert.equal(kept.get('slack-bot'), SECRETS.slackBot, `original slack-bot preserved when ${failing} remove fails`);
+  }
   await second.close();
 });
