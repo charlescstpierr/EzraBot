@@ -1264,13 +1264,10 @@ export function openStore(options: StoreOptions): Store {
     state: workState(work),
     checkin: checkins.isCheckin(str(work, 'request_message_id')),
   });
-  function lastFactOf(workId: string): import('./protocol.js').WorkFact {
-    const execution = get(`SELECT e.* FROM tool_executions e JOIN tool_proposals p ON p.id=e.proposal_id
-      WHERE p.work_id=? AND e.state IS NOT 'voided' ORDER BY e.rowid DESC LIMIT 1`, workId);
+  /** The newest live service execution, else the newest of the current version and the last successful reply. */
+  function lastFact(execution: Row | undefined, version: VersionView | undefined, reply: Row | undefined): import('./protocol.js').WorkFact {
     if (execution) return { kind: 'execution', id: str(execution, 'id'), state: str(execution, 'state'), logId: strOrNull(execution, 'log_id'), at: str(execution, 'updated_at') };
-    const version = currentVersion(workId);
-    const reply = get(`SELECT m.* FROM messages m JOIN attempts a ON a.id=m.attempt_id WHERE a.work_id=? AND a.state='succeeded' ORDER BY m.seq DESC LIMIT 1`, workId);
-    if (version && (!reply || str(version, 'created_at') >= str(reply, 'created_at'))) return { kind: 'version', id: str(version, 'id'), n: int(version, 'n'), at: str(version, 'created_at') };
+    if (version && (!reply || version.createdAt >= str(reply, 'created_at'))) return { kind: 'version', id: version.id, n: version.n, at: version.createdAt };
     if (reply) return { kind: 'reply', id: str(reply, 'id'), at: str(reply, 'created_at') };
     return { kind: 'none' };
   }
@@ -2908,6 +2905,12 @@ export function openStore(options: StoreOptions): Store {
       });
       proposalsByWork.set(str(row, 'work_id'), list);
     }
+    const lastExecutions = new Map<string, Row>();
+    for (const row of all(`SELECT p.work_id, e.id, e.state, e.log_id, e.updated_at FROM tool_executions e JOIN tool_proposals p ON p.id=e.proposal_id
+      WHERE e.state IS NOT 'voided' ORDER BY e.rowid`)) lastExecutions.set(str(row, 'work_id'), row);
+    const lastReplies = new Map<string, Row>();
+    for (const row of all(`SELECT a.work_id, m.id, m.created_at FROM messages m JOIN attempts a ON a.id=m.attempt_id
+      WHERE a.state='succeeded' ORDER BY m.seq`)) lastReplies.set(str(row, 'work_id'), row);
     const latestAttempts = new Map<string, Row>();
     const attemptCounts = new Map<string, number>();
     for (const row of all('SELECT * FROM attempts ORDER BY work_id, n')) {
@@ -2921,7 +2924,7 @@ export function openStore(options: StoreOptions): Store {
       return {
         id,
         next: nextOf(row),
-        lastFact: lastFactOf(id),
+        lastFact: lastFact(lastExecutions.get(id), versionsByWork.get(id)?.at(-1), lastReplies.get(id)),
         taskId: strOrNull(row, 'task_id'),
         botId: str(row, 'bot_id'),
         threadBotId: str(row, 'thread_bot_id'),
