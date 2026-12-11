@@ -174,6 +174,39 @@ function targetsPurged(command: Command, snapshot: MobileSnapshot): boolean {
     return true;
   return false;
 }
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+const idOf = (value: unknown) =>
+  isRecord(value) && typeof value.id === "string" ? value.id : undefined;
+/**
+ * Returns a value deeply equal to `next` that reuses every part of `prev` with the same content,
+ * so unchanged messages, works and bots keep their identity and memoized rows skip rendering.
+ * Array items with an `id` are matched by id, other items by position.
+ */
+function share<T>(prev: unknown, next: T): T {
+  if (Object.is(prev, next)) return prev as T;
+  if (Array.isArray(next)) {
+    if (!Array.isArray(prev)) return next;
+    const byId = new Map(prev.map((item) => [idOf(item), item]));
+    let same = prev.length === next.length;
+    const out = next.map((item, i) => {
+      const id = idOf(item);
+      const kept = share(id === undefined ? prev[i] : byId.get(id), item);
+      if (kept !== prev[i]) same = false;
+      return kept;
+    });
+    return (same ? prev : out) as T;
+  }
+  if (!isRecord(next) || !isRecord(prev)) return next;
+  const keys = Object.keys(next);
+  let same = keys.length === Object.keys(prev).length;
+  const out: Record<string, unknown> = {};
+  for (const key of keys) {
+    out[key] = share(prev[key], next[key]);
+    if (out[key] !== prev[key] || !(key in prev)) same = false;
+  }
+  return (same ? prev : out) as T;
+}
 type RefreshFlight = {
   secret: Secret;
   controller: AbortController;
@@ -416,7 +449,7 @@ export class Controller {
     for (const id of snapshot.purged.botIds) delete drafts[id];
     this.local = {
       ...this.local,
-      snapshot,
+      snapshot: previous ? share(previous, snapshot) : snapshot,
       drafts,
       queue: this.local.queue.filter(
         (p) => !targetsPurged(p.command, snapshot),
