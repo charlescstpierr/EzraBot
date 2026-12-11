@@ -235,14 +235,18 @@ async function openBrowser() {
                   const store = (document.__ezCalcSnapshots ??= new Map());
                   const map = new Map();
                   for (const el of document.body.querySelectorAll('*')) {
-                    if (el.tagName === 'INPUT' || el.closest('[hidden], .ez-sprite, script, style')) continue;
+                    if (el.tagName === 'INPUT' || el.tagName === 'LABEL' || el.closest('[hidden], .ez-sprite, script, style')) continue;
                     const style = getComputedStyle(el);
                     if (style.display === 'none' || style.visibility === 'hidden') continue;
                     const box = el.getBoundingClientRect();
                     if (box.width === 0 && box.height === 0) continue;
                     let text = '';
                     for (const child of el.childNodes) if (child.nodeType === Node.TEXT_NODE) text += child.textContent || '';
-                    map.set(el, text.trim());
+                    text = text.trim();
+                    if (!text && el.matches('output, .ez-stat') && !el.querySelector('input, label') && el.querySelectorAll('output').length <= 1) {
+                      text = (el.innerText || '').trim();
+                    }
+                    map.set(el, text);
                   }
                   store.set(step, map);
                 }, slot);
