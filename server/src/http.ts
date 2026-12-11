@@ -1,4 +1,4 @@
-import { timingSafeEqual } from 'node:crypto';
+import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { join } from 'node:path';
@@ -153,6 +153,14 @@ export function storeViewSoon(store: Store, schedule: 'immediate' | 'microtask' 
   return next;
 }
 
+/** `If-None-Match` lists entity tags separated by commas; a weak match is enough for a GET. */
+function matchesEtag(header: string | undefined, etag: string): boolean {
+  if (!header) return false;
+  const bare = (tag: string) => tag.trim().replace(/^W\//, '');
+  const wanted = bare(etag);
+  return header.split(',').some(tag => bare(tag) === wanted);
+}
+
 class HttpRefusal extends Error {
   constructor(readonly status: number, message: string) {
     super(message);
@@ -235,12 +243,18 @@ export function createHttpServer(options: HttpOptions): Server {
       throw error;
     }
   }
-  let nextView: Promise<Buffer> | null = null;
+  type EncodedView = { rev: number; head: Buffer; tail: string; json: Buffer; etag: string };
+  let nextView: Promise<EncodedView> | null = null;
   /**
    * The last PC view encoded: `head` holds every field that only a new revision changes, and ends with a comma. `tail`
-   * holds the fields that move without one; it is small, so each request reads it again.
+   * holds the fields that move without one; it is small, so each request reads it again. `etag` names `json`: it takes
+   * a new number each time `json` is replaced, and a word drawn at start, so a page open before a restart never matches.
    */
-  let encoded: { rev: number; head: Buffer; tail: string; json: Buffer } | null = null;
+  let encoded: EncodedView | null = null;
+  const etagPrefix = `W/"${randomBytes(9).toString('base64url')}-`;
+  let encodings = 0;
+  const encode = (rev: number, head: Buffer, tail: string): EncodedView =>
+    ({ rev, head, tail, json: Buffer.concat([head, Buffer.from(tail)]), etag: `${etagPrefix}${++encodings}"` });
   function tailJson(clock: ReturnType<Store['clockView']>): string {
     const tail: Pick<PcView, keyof typeof clock | 'engine' | 'tools' | 'memory'> = {
       ...clock, engine: engine.status(), tools: options.actions?.view() ?? store.tools.view({ state: 'missing_key' }), memory: store.memory.view(),
@@ -251,19 +265,18 @@ export function createHttpServer(options: HttpOptions): Server {
    * The PC view as UTF-8 JSON. The store view is built again only for a new revision. Paired devices get their own
    * projection, which has no tools field.
    */
-  function viewJson(schedule: 'immediate' | 'microtask' = 'immediate'): Promise<Buffer> {
+  function viewJson(schedule: 'immediate' | 'microtask' = 'immediate'): Promise<EncodedView> {
     if (encoded?.rev === store.rev) {
       const tail = tailJson(store.clockView());
-      if (tail !== encoded.tail) encoded = { ...encoded, tail, json: Buffer.concat([encoded.head, Buffer.from(tail)]) };
-      return Promise.resolve(encoded.json);
+      if (tail !== encoded.tail) encoded = encode(encoded.rev, encoded.head, tail);
+      return Promise.resolve(encoded);
     }
     nextView ??= storeViewSoon(store, schedule).then(base => {
       nextView = null;
       const { routines, events, checkin, ...rest } = base;
       const tail = tailJson({ routines, events, checkin });
-      const head = Buffer.from(`${JSON.stringify(rest).slice(0, -1)},`);
-      encoded = { rev: base.rev, head, tail, json: Buffer.concat([head, Buffer.from(tail)]) };
-      return encoded.json;
+      encoded = encode(base.rev, Buffer.from(`${JSON.stringify(rest).slice(0, -1)},`), tail);
+      return encoded;
     }, (error: unknown) => {
       nextView = null;
       throw error;
@@ -275,7 +288,7 @@ export function createHttpServer(options: HttpOptions): Server {
   async function sendWithView<T extends { ok: boolean }>(res: ServerResponse, status: number, outcome: T): Promise<void> {
     const head = JSON.stringify(outcome).slice(0, -1);
     const view = await viewJson('microtask');
-    send(res, status, 'application/json; charset=utf-8', Buffer.concat([Buffer.from(`${head},"view":`), view, CLOSE]));
+    send(res, status, 'application/json; charset=utf-8', Buffer.concat([Buffer.from(`${head},"view":`), view.json, CLOSE]));
   }
 
   function waitForChange(after: number, req: IncomingMessage): Promise<void> {
@@ -599,7 +612,12 @@ export function createHttpServer(options: HttpOptions): Server {
       const afterValue = url.searchParams.get('after');
       const after = Number(afterValue);
       if (afterValue !== null && Number.isInteger(after)) await waitForChange(after, req);
-      return send(res, 200, 'application/json; charset=utf-8', await viewJson());
+      const view = await viewJson();
+      if (matchesEtag(req.headers['if-none-match'], view.etag)) {
+        res.writeHead(304, { ...SECURITY_HEADERS, etag: view.etag });
+        return void res.end();
+      }
+      return send(res, 200, 'application/json; charset=utf-8', view.json, { etag: view.etag });
     }
     if (path === '/api/diagnostics') {
       const afterValue = url.searchParams.get('after');

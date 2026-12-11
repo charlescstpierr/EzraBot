@@ -213,3 +213,93 @@ test('callers on the PC and the phone that ask before a build share one store vi
     store.close();
   }
 });
+
+test('a read that names the current tag gets 304 with no body, and keeps the security headers', async () => {
+  const app = await start();
+  try {
+    const first = await fetch(`${app.base}/api/view`);
+    const etag = first.headers.get('etag');
+    assert.match(etag ?? '', /^W\/".+"$/);
+    assert.equal(first.headers.get('cache-control'), 'no-store');
+    await first.arrayBuffer();
+    for (const header of [etag!, `"other", ${etag!}`, ` ${etag!.slice(2)} `]) {
+      const again = await fetch(`${app.base}/api/view`, { headers: { 'if-none-match': header } });
+      assert.equal(again.status, 304, header);
+      assert.equal(again.headers.get('etag'), etag);
+      assert.equal(again.headers.get('cache-control'), 'no-store');
+      assert.equal(again.headers.get('x-content-type-options'), 'nosniff');
+      assert.equal((await again.arrayBuffer()).byteLength, 0);
+    }
+    const other = await fetch(`${app.base}/api/view`, { headers: { 'if-none-match': 'W/"other"' } });
+    assert.equal(other.status, 200);
+    assert.equal(other.headers.get('etag'), etag);
+  } finally {
+    await app.stop();
+  }
+});
+
+test('after the engine, the tools, the memory, the store or the clock moved, an old tag gets the fresh view and a new tag', async () => {
+  const app = await start();
+  try {
+    const read = async (tag: string) => {
+      const response = await fetch(`${app.base}/api/view`, { headers: { 'if-none-match': tag } });
+      assert.equal(response.status, 200);
+      const etag = response.headers.get('etag')!;
+      assert.notEqual(etag, tag);
+      assert.deepEqual(await response.json(), app.expected());
+      return etag;
+    };
+    const first = await fetch(`${app.base}/api/view`);
+    const view = await first.json() as PcView;
+    let tag = first.headers.get('etag')!;
+    const seen = new Set([tag]);
+    const moves = [
+      () => app.setEngine({ state: 'unavailable', message: 'Moteur arrêté.' }),
+      () => app.setConfigurable(true),
+      () => app.setMemory({ ...view.memory, status: { state: 'ready', budget: { calls: 1, callsPerDay: 10 } } }),
+      () => assert.equal(app.store.dispatch({ type: 'message.send', requestId: 'message-new-tag', botId: view.bots[0]!.id, text: 'Bonjour', attachments: [] }).ok, true),
+      () => app.advance(15 * 60_000),
+    ];
+    for (const move of moves) {
+      move();
+      tag = await read(tag);
+      assert.equal(seen.has(tag), false);
+      seen.add(tag);
+    }
+  } finally {
+    await app.stop();
+  }
+});
+
+test('a tag from a server that started before never gets 304 from a new one', async () => {
+  const before = await start();
+  let tag: string;
+  try {
+    tag = (await fetch(`${before.base}/api/view`)).headers.get('etag')!;
+  } finally {
+    await before.stop();
+  }
+  const after = await start();
+  try {
+    const response = await fetch(`${after.base}/api/view`, { headers: { 'if-none-match': tag } });
+    assert.equal(response.status, 200);
+    assert.notEqual(response.headers.get('etag'), tag);
+    assert.deepEqual(await response.json(), after.expected());
+  } finally {
+    await after.stop();
+  }
+});
+
+test('a command answers with the same view body as before, with no tag of its own', async () => {
+  const app = await start();
+  try {
+    const first = await app.view();
+    const response = await fetch(`${app.base}/api/commands`, { method: 'POST', headers: { 'content-type': 'application/json', origin: app.base, 'x-mino-csrf': TOKEN }, body: JSON.stringify({ type: 'bot.select', requestId: 'select-no-tag', botId: first.bots[0]!.id }) });
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get('etag'), null);
+    const body = await response.json() as { ok: boolean; view: PcView };
+    assert.deepEqual(body.view, await app.view());
+  } finally {
+    await app.stop();
+  }
+});

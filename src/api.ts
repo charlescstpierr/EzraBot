@@ -66,11 +66,27 @@ async function getJson(url: string, signal?: AbortSignal): Promise<unknown> {
     );
   return response.json();
 }
-export const getAppView = async (signal?: AbortSignal, after?: number) =>
-  (await getJson(
+/** The last view read and the tag the server gave it. A `304` answer means the view is still this one. */
+let lastView: { etag: string; view: PcView } | null = null;
+export async function getAppView(
+  signal?: AbortSignal,
+  after?: number,
+): Promise<PcView> {
+  const known = lastView;
+  const response = await fetch(
     after === undefined ? "/api/view" : `/api/view?after=${after}`,
-    signal,
-  )) as PcView;
+    { signal, headers: known ? { "if-none-match": known.etag } : {} },
+  );
+  if (response.status === 304 && known) return known.view;
+  if (!response.ok)
+    throw Error(
+      `Service indisponible (${response.status}). Vos données restent sur le PC.`,
+    );
+  const view = (await response.json()) as PcView;
+  const etag = response.headers.get("etag");
+  lastView = etag ? { etag, view } : null;
+  return view;
+}
 export const getAgentsView = async (signal?: AbortSignal) =>
   (await getJson("/api/agents/view", signal)) as AgentsView;
 export const getMission = async (id: string, signal?: AbortSignal) =>

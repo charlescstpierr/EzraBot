@@ -159,6 +159,40 @@ test("quand le flux direct se coupe, la page relit la vue toute seule et montre 
   await expect(botButton(page, name)).toBeVisible({ timeout: 3000 });
 });
 
+test("sans changement, la page relit la vue en 304 sans corps et la garde ; un changement ailleurs revient en 200", async ({
+  page,
+  request,
+}) => {
+  await page.route("**/api/stream", (route) =>
+    route.fulfill({
+      status: 200,
+      headers: { "content-type": "text/event-stream; charset=utf-8" },
+      body: `retry: 600000\n\nevent: hello\ndata: ${JSON.stringify({ rev: 0, partials: [] })}\n\n`,
+    }),
+  );
+  const statuses: number[] = [];
+  page.on("response", (response) => {
+    if (new URL(response.url()).pathname === "/api/view")
+      statuses.push(response.status());
+  });
+  await page.goto("/");
+  await ready(page);
+  const bots = await page.locator(".threads").getByRole("button").count();
+  await expect.poll(() => statuses.filter((s) => s === 304).length).toBeGreaterThanOrEqual(2);
+  expect(statuses[0]).toBe(200);
+  await page.evaluate(() =>
+    document.dispatchEvent(new Event("visibilitychange")),
+  );
+  await ready(page);
+  expect(await page.locator(".threads").getByRole("button").count()).toBe(bots);
+
+  const before = statuses.length;
+  const name = `Étiquette ${Date.now().toString(36)}`;
+  await createBot(request, name);
+  await expect(botButton(page, name)).toBeVisible({ timeout: 3000 });
+  expect(statuses.slice(before)).toContain(200);
+});
+
 /** `<time>` texts that differ from the browser's own format of their `dateTime`. */
 const wrongTimes = (page: Page) =>
   page.evaluate(
