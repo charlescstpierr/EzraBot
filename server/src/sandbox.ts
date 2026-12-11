@@ -129,9 +129,22 @@ export function podmanClient(start: StartPodman, killGraceMs = 500): Podman {
   });
 }
 
-export const runPodman: Podman = podmanClient((args, channel) => spawn('podman', args, {
-  stdio: channel ? ['ignore', 'pipe', 'pipe', 'pipe', 'pipe'] : ['ignore', 'pipe', 'pipe'], env: childEnv(process.env),
-}) as ChildProcessByStdio<null, Readable, Readable>);
+/** The Podman client of the binary `command`: a name looked up in `PATH`, or an absolute path. */
+export function podmanAt(command: string): Podman {
+  return podmanClient((args, channel) => spawn(command, args, {
+    stdio: channel ? ['ignore', 'pipe', 'pipe', 'pipe', 'pipe'] : ['ignore', 'pipe', 'pipe'], env: childEnv(process.env),
+  }) as ChildProcessByStdio<null, Readable, Readable>);
+}
+
+export const runPodman: Podman = podmanAt('podman');
+
+const PODMAN_CHECK_MS = 3_000;
+
+/** True when the binary answers `--version` within 3 s. Run only when the person asks, never at start-up. */
+export async function checkPodmanBinary(podmanBin = 'podman', podman: Podman = podmanBin === 'podman' ? runPodman : podmanAt(podmanBin)): Promise<boolean> {
+  const result = await podman(['--version'], { timeoutMs: PODMAN_CHECK_MS, outputCap: 1024 });
+  return result.exitCode === 0 && /podman/i.test(result.stdout);
+}
 
 export type PodmanSandboxOptions = {
   image: string;

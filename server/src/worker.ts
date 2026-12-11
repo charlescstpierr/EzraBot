@@ -47,8 +47,11 @@ export function createWorker(options: {
   engines: { chat: Engine | EnginePool; doc: Engine | EnginePool };
   /** Service tools for a chat turn. The document lane never asks. */
   tools?: { forClaim(claim: Claim): TurnTools | undefined };
-  /** Honcho recall for a chat turn. Without it a character with a Honcho project answers without memory. */
-  memory?: Pick<MemoryDesk, 'recall'>;
+  /**
+   * Honcho recall for a chat turn. Without it a character with a Honcho project answers without memory.
+   * A function is read at each claim, so Honcho saved or removed from the PC applies to the next turn.
+   */
+  memory?: Pick<MemoryDesk, 'recall'> | (() => Pick<MemoryDesk, 'recall'> | null);
   /** Receives the chat reply text while it is written. Nothing of it is stored. */
   live?: Pick<LiveHub, 'publishReply' | 'endReply' | 'retire'>;
   log?: (entry: WorkerEvent) => void;
@@ -155,7 +158,7 @@ export function createWorker(options: {
     }
 
     async function claimNext(): Promise<Claim | null> {
-      const memory = name === 'chat' ? options.memory : undefined;
+      const memory = name !== 'chat' ? undefined : typeof options.memory === 'function' ? options.memory() : options.memory;
       if (!memory) return store.claimNext(name);
       for (let plans = 0; plans < RECALL_PLANS; plans += 1) {
         const plan = store.planRecall();

@@ -137,7 +137,8 @@ export type ToolLedger = {
   observeAccount(account: AccountFacts): void;
   account(accountId: string): AccountFacts | null;
   grantsFor(botId: string): GrantSnapshot[];
-  propose(turn: TurnIdentity, call: ToolCall): ToolReply;
+  /** `onDrafted` runs once the transaction recorded a new proposal: never for a refusal or a replay. */
+  propose(turn: TurnIdentity, call: ToolCall, onDrafted?: () => void): ToolReply;
   /** True when an active rule may let this read run inside its own turn. False sends the call the ordinary way, to `propose`. */
   inlineRule(turn: TurnIdentity, call: ToolCall): boolean;
   /**
@@ -1249,11 +1250,15 @@ export function createToolLedger(kit: LedgerKit, receipts: {
     return { ok: true, proposal: get('SELECT * FROM tool_proposals WHERE id = ?', proposalId) ?? {} };
   }
 
-  function propose(turn: TurnIdentity, call: ToolCall): ToolReply {
-    return kit.transaction((): ToolReply => {
+  function propose(turn: TurnIdentity, call: ToolCall, onDrafted?: () => void): ToolReply {
+    let created = false;
+    const reply = kit.transaction((): ToolReply => {
       const drafted = draft(turn, call);
+      created = drafted.ok;
       return drafted.ok ? recorded(str(drafted.proposal, 'id')) : drafted.reply;
     });
+    if (created) onDrafted?.();
+    return reply;
   }
 
   function claimDispatch(executionId: string, reading: AccountReading): DispatchPermit | null {

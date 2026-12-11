@@ -45,6 +45,11 @@ export type ActionDesk = {
   forClaim(claim: Claim): TurnTools | undefined;
   /** The built-in reads of a mission turn, under the same gate as a chat turn. Undefined when none is configured. */
   forMission(claim: Pick<AttemptClaim, 'missionId' | 'queuedBy'>): TurnTools | undefined;
+  /** Offers or replaces a built-in read while the server runs. A name the approval policy does not class as a read is ignored. */
+  setBuiltinRead(read: BuiltinRead): void;
+  removeBuiltinRead(name: 'web_search' | 'browser_read'): void;
+  /** Replaces the « Navigateur des Bots » tools, or removes them with null. */
+  setSessionTools(tools: readonly SessionTool[] | null): void;
   /** Null when the route does not exist. */
   route(request: DeskRequest): Promise<DeskResponse | null>;
   kick(): void;
@@ -52,7 +57,8 @@ export type ActionDesk = {
   close(): Promise<void>;
 };
 
-export type DeskEvent = { event: 'tools'; action: string; ok: boolean; code?: string };
+/** `approval-needed` tells the desktop app, over stdout, that a new proposal waits on the PC; `code` names the tool. Logs carry categories only. */
+export type DeskEvent = { event: 'tools' | 'approval-needed'; action: string; ok: boolean; code?: string };
 
 /** Saves, removes and opens the key typed on the PC. The desk holds no key itself: only the provider built from it. */
 export type ProviderKeyManager = {
@@ -137,8 +143,9 @@ export function createActionDesk(options: {
   let providerEpoch = 0;
   let providerAbort = new AbortController();
   let configuringKey = false;
-  const builtins = new Map((options.reads ?? []).filter(read => classifyToolAction(read.spec.name.toUpperCase()) === 'read').map(read => [read.spec.name, read]));
-  const sessionTools = new Map((options.sessionTools ?? []).map(tool => [tool.spec.name, tool]));
+  const isRead = (read: BuiltinRead) => classifyToolAction(read.spec.name.toUpperCase()) === 'read';
+  const builtins = new Map((options.reads ?? []).filter(isRead).map(read => [read.spec.name, read]));
+  let sessionTools = new Map((options.sessionTools ?? []).map(tool => [tool.spec.name, tool]));
   const ledger = store.tools;
   const log = options.log ?? (() => {});
   let stopping = false;
@@ -686,7 +693,7 @@ export function createActionDesk(options: {
         }
         if (untrusted) return { success: false, text: 'Action refusée : un événement ne peut faire que les lectures publiques activées sur son abonnement. Rien n’a été enregistré.' };
         if (provider && !stopping && ledger.inlineRule(claim, call)) return takeRead() ? readByRule(claim, call, provider, providerEpoch, providerAbort.signal) : capped;
-        return ledger.propose(claim, call);
+        return ledger.propose(claim, call, () => log({ event: 'approval-needed', action: 'propose', ok: true, code: call.tool }));
       },
     };
   }
@@ -714,6 +721,15 @@ export function createActionDesk(options: {
     readTools,
     forClaim: turnTools,
     forMission: missionTools,
+    setBuiltinRead(read) {
+      if (isRead(read)) builtins.set(read.spec.name, read);
+    },
+    removeBuiltinRead(name) {
+      builtins.delete(name);
+    },
+    setSessionTools(tools) {
+      sessionTools = new Map((tools ?? []).map(tool => [tool.spec.name, tool]));
+    },
     route,
     kick,
     async idle() {

@@ -28,6 +28,8 @@ import { createFileCache } from './browser-static.js';
 import { matchesEtag } from './etag.js';
 import { BROWSER_SESSIONS_PATH } from './browser-session-protocol.js';
 import type { ProviderDesk } from './provider-config-protocol.js';
+import { DesktopSettingsPatchSchema, type IntegrationsDesk } from './integrations-config-protocol.js';
+import { DesktopBridgeError, type DesktopBridge } from './desktop-bridge.js';
 import { inlineVisuals } from './lazy-visuals.js';
 
 export type HttpOptions = {
@@ -37,15 +39,16 @@ export type HttpOptions = {
   port: number;
   root: string;
   csrfToken: string;
-  devices?: Devices;
-  browserAdmission?: BrowserAdmission;
+  /** A function is read at each request: the phone connection can start or stop while the server runs. */
+  devices?: Devices | (() => Devices | undefined);
+  browserAdmission?: BrowserAdmission | (() => BrowserAdmission | undefined);
   agents?: AgentRoutes;
   /** Connected services. Without it the PC view says the provider key is missing and the tools routes are closed. */
   actions?: ActionDesk;
   /** Serves `GET /api/stream`. Without it the page keeps polling `/api/view`. */
   live?: LiveHub;
   /** Serves `/api/browser-sessions*` for the « Navigateur des Bots » view. Without it these routes answer `503`. */
-  browserSessions?: BrowserSessionRegistry;
+  browserSessions?: BrowserSessionRegistry | (() => BrowserSessionRegistry | undefined);
   /** The governed reads and services this server offers, for diagnostics. All off without it. A function is read at each request. */
   reads?: ReadsView | (() => ReadsView);
   /** Serves `/api/skills*` on the PC. Without it those routes answer 503. */
@@ -54,6 +57,10 @@ export type HttpOptions = {
   channels?: ChannelRuntime;
   /** Serves `/api/providers/config*`. Without it those routes answer 503. */
   providerConfig?: ProviderDesk;
+  /** Serves `/api/integrations/config*`. Without it those routes answer 503. */
+  integrationsConfig?: IntegrationsDesk;
+  /** Serves `/api/desktop/*`. Without it the settings read as unavailable. */
+  desktopBridge?: DesktopBridge;
   longPollMs?: number;
   log?: (entry: { event: 'command'; type: string; ok: boolean; code?: RefusalCode | MemoryRefusalCode }) => void;
   /** Server-side log of the « Navigateur des Bots » routes. Its detail never reaches the page. */
@@ -214,6 +221,13 @@ async function readJson(req: IncomingMessage): Promise<unknown> {
   }
 }
 
+/** An option given as is, or as a function read at each request. */
+function resolveOpt<T extends object>(option: T | (() => T | undefined) | undefined): T | undefined {
+  return typeof option === 'function' ? (option as () => T | undefined)() : option;
+}
+
+const DESKTOP_UNAVAILABLE = { available: false, settings: null, logsDir: null } as const;
+
 function sameSecret(given: string | undefined, expected: string): boolean {
   if (!given) return false;
   const a = Buffer.from(given);
@@ -336,16 +350,18 @@ export function createHttpServer(options: HttpOptions): Server {
   }
 
   type BrowserSessionHandler = ReturnType<typeof import('./browser-session-http.js')['createBrowserSessionHttpHandler']>;
-  let browserSessionHandler: Promise<BrowserSessionHandler> | undefined;
-  /** The « Navigateur des Bots » routes load at their first request, and only on a server that has the sessions. */
+  let browserSessionHandler: { registry: BrowserSessionRegistry; handler: Promise<BrowserSessionHandler> } | undefined;
+  /** The « Navigateur des Bots » routes load at their first request, and only on a server that has the sessions. A new registry gets a new handler. */
   function browserSessions(registry: BrowserSessionRegistry): Promise<BrowserSessionHandler> {
-    browserSessionHandler ??= import('./browser-session-http.js').then(({ createBrowserSessionHttpHandler }) => createBrowserSessionHttpHandler({
+    if (browserSessionHandler?.registry === registry) return browserSessionHandler.handler;
+    const handler = import('./browser-session-http.js').then(({ createBrowserSessionHttpHandler }) => createBrowserSessionHttpHandler({
       registry, checkLocalGet: requireLocalGet, checkLocalPost: requireLocalCaller, ...(options.browserSessionLog ? { logger: options.browserSessionLog } : {}),
     }), error => {
-      browserSessionHandler = undefined;
+      if (browserSessionHandler?.handler === handler) browserSessionHandler = undefined;
       throw error;
     });
-    return browserSessionHandler;
+    browserSessionHandler = { registry, handler };
+    return handler;
   }
 
   /** Raw bytes, the declared type in `Content-Type` and the UTF-8 name percent-encoded in `X-Mino-Filename`. */
@@ -514,30 +530,33 @@ export function createHttpServer(options: HttpOptions): Server {
     const path = url.pathname;
     if (path === '/devices' && req.method === 'GET') return send(res, 200, 'text/html; charset=utf-8', readFileSync(join(root, 'web/devices.html'), 'utf8').replace('__MINO_CSRF__', csrfToken));
     if (path.startsWith('/api/devices')) {
-      if (!options.devices) return sendJson(res, 503, { ok: false, message: 'La connexion téléphone n’est pas configurée. Consultez le guide de démarrage mobile.' });
-      if (req.method === 'GET' && path === '/api/devices') return sendJson(res, 200, { url: options.devices.publicUrl, devices: options.devices.list(), browserEnabled: Boolean(options.browserAdmission), browserWindowExpiresAt: options.browserAdmission?.expiresAt() ?? null });
+      const devices = resolveOpt(options.devices);
+      const browserAdmission = resolveOpt(options.browserAdmission);
+      if (!devices) return sendJson(res, 503, { ok: false, message: 'La connexion téléphone n’est pas configurée. Consultez le guide de démarrage mobile.' });
+      if (req.method === 'GET' && path === '/api/devices') return sendJson(res, 200, { url: devices.publicUrl, devices: devices.list(), browserEnabled: Boolean(browserAdmission), browserWindowExpiresAt: browserAdmission?.expiresAt() ?? null });
       if (req.method !== 'POST' || !origins.has(req.headers.origin ?? '') || !sameSecret(typeof req.headers['x-mino-csrf'] === 'string' ? req.headers['x-mino-csrf'] : undefined, csrfToken)) throw new HttpRefusal(403, 'Confirmation locale refusée.');
       const input = await readJson(req);
       if (path === '/api/devices/browser-window') {
-        if (!options.browserAdmission) throw new HttpRefusal(503, 'La connexion Safari n’est pas configurée.');
-        return sendJson(res, 200, options.browserAdmission.open());
+        if (!browserAdmission) throw new HttpRefusal(503, 'La connexion Safari n’est pas configurée.');
+        return sendJson(res, 200, browserAdmission.open());
       }
-      if (path === '/api/devices/pairings') return sendJson(res, 200, options.devices.createGrant());
+      if (path === '/api/devices/pairings') return sendJson(res, 200, devices.createGrant());
       if (path === '/api/devices/approve') {
         const c = z.strictObject({ pairingId: z.string().uuid(), deviceId: z.string().uuid(), confirmCode: z.string().regex(/^\d{6}$/) }).safeParse(input);
         if (!c.success) throw new HttpRefusal(422, 'Confirmation incomplète.');
-        options.devices.approve(c.data.pairingId, c.data.deviceId, c.data.confirmCode);
+        devices.approve(c.data.pairingId, c.data.deviceId, c.data.confirmCode);
         return sendJson(res, 200, { ok: true });
       }
       if (path === '/api/devices/revoke') {
         const c = z.strictObject({ deviceId: z.string().uuid() }).safeParse(input);
         if (!c.success) throw new HttpRefusal(422, 'Appareil invalide.');
-        options.devices.revoke(c.data.deviceId); return sendJson(res, 200, { ok: true });
+        devices.revoke(c.data.deviceId); return sendJson(res, 200, { ok: true });
       }
       throw new HttpRefusal(404, 'Introuvable.');
     }
     if (await handleChannelRoute({ req, res, path, runtime: options.channels, checkLocalGet: requireLocalRead, checkLocalPost: requireLocalPost, sendJson, readJson })) return;
-    if (options.browserSessions && await (await browserSessions(options.browserSessions))(req, res, url)) return;
+    const sessions = resolveOpt(options.browserSessions);
+    if (sessions && await (await browserSessions(sessions))(req, res, url)) return;
     if (path === BROWSER_SESSIONS_PATH || path.startsWith(`${BROWSER_SESSIONS_PATH}/`)) {
       // The same guards as a configured server, then a reply the panel can show.
       if (req.method === 'GET') requireLocalGet(req);
@@ -576,6 +595,39 @@ export function createHttpServer(options: HttpOptions): Server {
       const reply = path === '/api/providers/config' ? await desk.save(body)
         : path === '/api/providers/config/remove' ? await desk.remove(body) : await desk.refresh();
       return sendJson(res, reply.status, reply.body);
+    }
+    if (path === '/api/integrations/config' || path === '/api/integrations/config/remove' || path === '/api/integrations/config/podman/check') {
+      if (req.method === 'GET' && path === '/api/integrations/config') requireLocalGet(req);
+      else if (req.method === 'POST') requireLocalPost(req);
+      else throw new HttpRefusal(405, 'Méthode refusée.');
+      const desk = options.integrationsConfig;
+      if (!desk) throw new HttpRefusal(503, 'La configuration des intégrations n’est pas disponible sur ce serveur.');
+      if (req.method === 'GET') return sendJson(res, 200, { ok: true, ...desk.view() });
+      const body = await readJson(req);
+      const reply = path === '/api/integrations/config' ? await desk.save(body)
+        : path === '/api/integrations/config/remove' ? await desk.remove(body) : await desk.checkPodman();
+      return sendJson(res, reply.status, reply.body);
+    }
+    if (path === '/api/desktop/settings' || path === '/api/desktop/logs/open') {
+      if (req.method === 'GET' && path === '/api/desktop/settings') requireLocalGet(req);
+      else if (req.method === 'POST') requireLocalPost(req);
+      else throw new HttpRefusal(405, 'Méthode refusée.');
+      const bridge = options.desktopBridge;
+      try {
+        if (req.method === 'GET') return sendJson(res, 200, { ok: true, ...(bridge ? await bridge.getSettings() : DESKTOP_UNAVAILABLE) });
+        const body = await readJson(req);
+        const parsed = path === '/api/desktop/settings' ? DesktopSettingsPatchSchema.safeParse(body) : null;
+        if (parsed && !parsed.success) throw new HttpRefusal(400, 'Ces réglages sont incomplets ou invalides. Rien n’a été modifié.');
+        if (!bridge?.available) throw new HttpRefusal(503, 'L’application de bureau n’est pas lancée.');
+        if (!parsed) {
+          await bridge.openLogs();
+          return sendJson(res, 200, { ok: true });
+        }
+        return sendJson(res, 200, { ok: true, ...(await bridge.updateSettings(parsed.data)) });
+      } catch (error) {
+        if (error instanceof DesktopBridgeError) throw new HttpRefusal(503, error.message);
+        throw error;
+      }
     }
     if (path === '/api/skills' || path.startsWith('/api/skills/')) return skillRoute(req, res, path);
     if (path === '/api/memory/commands' && req.method === 'POST') {

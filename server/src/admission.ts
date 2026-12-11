@@ -1,5 +1,6 @@
 import {
   BudgetsSchema,
+  type Budgets,
   RESERVATION_STATES,
   SOURCE_KINDS,
   TARGET_KINDS,
@@ -9,9 +10,10 @@ import {
   type SourceKind,
   type TargetKind,
 } from './admission-protocol.js';
-import type { ApiEngineKind, EngineKind } from './protocol.js';
+import { API_ENGINE_KINDS, type ApiEngineKind, type EngineKind } from './protocol.js';
 import { int, oneOf, str, strOrNull, type Row } from './sql-rows.js';
 import type { LedgerKit } from './tool-ledger.js';
+import { withMemoryCapabilities } from './memory-ledger.js';
 
 const sqlList = (values: readonly string[]) => values.map(value => `'${value}'`).join(',');
 
@@ -154,6 +156,28 @@ export function policyFromEnv(raw: string | undefined): AdmissionPolicy {
   return { ...DEFAULT_POLICY, budgets: { ...DEFAULT_POLICY.budgets, ...parsed.data } };
 }
 
+/** The budgets `MINO_BUDGETS` names. The environment wins over the page: these ceilings stay locked. */
+export function envBudgetNames(raw: string | undefined): Set<string> {
+  if (raw === undefined || raw.trim() === '') return new Set();
+  try {
+    const parsed = BudgetsSchema.safeParse(JSON.parse(raw));
+    return new Set(parsed.success ? Object.keys(parsed.data) : []);
+  } catch {
+    return new Set();
+  }
+}
+
+type Budget = Budgets[string];
+
+/** The ceiling EzraBot ships for a budget, or null for a budget only a person declares (such as `honcho`). */
+export function shippedBudget(budget: string): Budget | null {
+  const shipped = DEFAULT_POLICY.budgets[budget];
+  if (shipped) return shipped;
+  if (budget === 'web' || budget === 'browser') return READ_BUDGETS[budget];
+  if (budget === 'local') return { ...API_BUDGET, spendPerDay: LOCAL_COST };
+  return API_ENGINE_KINDS.some(kind => kind === budget) ? API_BUDGET : null;
+}
+
 /** What will be called. `id` is the only identity a departure has; `revision` is what the call was reserved against. */
 export type Target = { kind: 'chat'; id: string } | { kind: Exclude<TargetKind, 'chat'>; id: string; revision: string };
 
@@ -212,6 +236,14 @@ export type Admission = {
    * its calls are refused before any reservation because no engine runs them.
    */
   enableApiProvider(provider: ApiEngineKind): void;
+  /** Replaces the ceilings of one budget, declared or not, while the server runs. */
+  setBudget(budget: string, ceiling: Budget): void;
+  /** Puts back the given ceiling, or removes the budget when there is none: its calls are then refused again. */
+  resetBudget(budget: string, fallback: Budget | null): void;
+  /** Declares a built-in read configured while the server runs. A budget already set keeps its ceiling. */
+  enableReadCapability(kind: 'web' | 'browser'): void;
+  /** Declares the Honcho capabilities. Their budget stays absent until a person names it: no call is admitted by default. */
+  enableMemoryCapabilities(): void;
 };
 
 const revisionOf = (target: Target): string | null => (target.kind === 'chat' ? null : target.revision);
@@ -353,6 +385,21 @@ export function createAdmission(
     enableApiProvider(provider) {
       if (policy.capabilities[chatCapability(provider)] && policy.capabilities[docCapability(provider)]) return;
       policy = withApiCapabilities(policy, [provider]);
+    },
+    setBudget(budget, ceiling) {
+      policy = { ...policy, budgets: { ...policy.budgets, [budget]: ceiling } };
+    },
+    resetBudget(budget, fallback) {
+      const { [budget]: _removed, ...rest } = policy.budgets;
+      policy = { ...policy, budgets: fallback ? { ...rest, [budget]: fallback } : rest };
+    },
+    enableReadCapability(kind) {
+      if (policy.capabilities[kind === 'web' ? WEB_SEARCH : BROWSER_READ]) return;
+      policy = withReadCapabilities(policy, { webSearch: kind === 'web', browser: kind === 'browser' });
+    },
+    enableMemoryCapabilities() {
+      if (Object.keys(policy.capabilities).some(name => name.startsWith('honcho.'))) return;
+      policy = withMemoryCapabilities(policy);
     },
     usage() {
       const day = dayOf(now());
