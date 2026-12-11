@@ -238,10 +238,10 @@ export function createHttpServer(options: HttpOptions): Server {
   }
 
   /** Sends `{ ...outcome, view }` without serializing the view again for each caller. */
-  async function sendWithView(res: ServerResponse, status: number, outcome: object): Promise<void> {
-    const head = JSON.stringify(outcome);
+  async function sendWithView<T extends { ok: boolean }>(res: ServerResponse, status: number, outcome: T): Promise<void> {
+    const head = JSON.stringify(outcome).slice(0, -1);
     const view = await viewJson();
-    send(res, status, 'application/json; charset=utf-8', Buffer.concat([Buffer.from(`${head === '{}' ? '{' : `${head.slice(0, -1)},`}"view":`), view, CLOSE]));
+    send(res, status, 'application/json; charset=utf-8', Buffer.concat([Buffer.from(`${head},"view":`), view, CLOSE]));
   }
 
   function waitForChange(after: number, req: IncomingMessage): Promise<void> {
