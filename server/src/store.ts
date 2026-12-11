@@ -1257,13 +1257,12 @@ export function openStore(options: StoreOptions): Store {
     }
     run('UPDATE works SET state = ?, title = ?, updated_at = ? WHERE id = ?', to, title ?? str(work, 'title'), now(), str(work, 'id'));
   };
-  const nextOf = (work: Row) => workNext({
-    task: strOrNull(work, 'task_id') !== null,
+  type WorkFacts = { botPresent: boolean; hasExecution: boolean; checkin: boolean };
+  const nextOf = (work: Row, facts: WorkFacts = {
     botPresent: get('SELECT id FROM bots WHERE id = ? AND deleted_at IS NULL', str(work, 'bot_id')) !== undefined,
     hasExecution: tools.hasLiveExecution(str(work, 'id')),
-    state: workState(work),
     checkin: checkins.isCheckin(str(work, 'request_message_id')),
-  });
+  }) => workNext({ task: strOrNull(work, 'task_id') !== null, state: workState(work), ...facts });
   /** The newest live service execution, else the newest of the current version and the last successful reply. */
   function lastFact(execution: Row | undefined, version: VersionView | undefined, reply: Row | undefined): import('./protocol.js').WorkFact {
     if (execution) return { kind: 'execution', id: str(execution, 'id'), state: str(execution, 'state'), logId: strOrNull(execution, 'log_id'), at: str(execution, 'updated_at') };
@@ -2836,6 +2835,12 @@ export function openStore(options: StoreOptions): Store {
       list.push({ name: str(row, 'name'), chars: int(row, 'chars') });
       attachmentsByMessage.set(str(row, 'message_id'), list);
     }
+    const mentionsByMessage = new Map<string, MessageView['mentions']>();
+    for (const row of all('SELECT message_id, bot_id, start, "end" FROM message_mentions ORDER BY message_id, position')) {
+      const list = mentionsByMessage.get(str(row, 'message_id')) ?? [];
+      list.push({ botId: str(row, 'bot_id'), start: int(row, 'start'), end: int(row, 'end') });
+      mentionsByMessage.set(str(row, 'message_id'), list);
+    }
     const messages: MessageView[] = all(
       `SELECT m.*, COALESCE(request.bot_id, m.bot_id) AS thread_bot_id,
          COALESCE(request.chat_thread_id, request.bot_id, m.chat_thread_id, m.bot_id) AS conversation_id, COALESCE(a.work_id, w.id) AS work_id, a.model, a.effort, a.speed, a.thread_id, a.turn_id, a.step,
@@ -2855,7 +2860,7 @@ export function openStore(options: StoreOptions): Store {
         id: str(row, 'id'),
         threadBotId: str(row, 'thread_bot_id'),
         threadId: str(row, 'conversation_id'),
-        mentions: all('SELECT bot_id, start, "end" FROM message_mentions WHERE message_id=? ORDER BY position', str(row, 'id')).map(m => ({ botId: str(m, 'bot_id'), start: int(m, 'start'), end: int(m, 'end') })),
+        mentions: mentionsByMessage.get(str(row, 'id')) ?? [],
         role: oneOf(row, 'role', ['user', 'assistant'] as const),
         botId: str(row, 'bot_id'),
         text: str(row, 'text'),
@@ -2911,6 +2916,8 @@ export function openStore(options: StoreOptions): Store {
     const lastReplies = new Map<string, Row>();
     for (const row of all(`SELECT a.work_id, m.id, m.created_at FROM messages m JOIN attempts a ON a.id=m.attempt_id
       WHERE a.state='succeeded' ORDER BY m.seq`)) lastReplies.set(str(row, 'work_id'), row);
+    const liveBotIds = new Set(bots.map(bot => bot.id));
+    const checkinMessageIds = new Set(all('SELECT message_id FROM checkin_windows WHERE message_id IS NOT NULL').map(row => str(row, 'message_id')));
     const latestAttempts = new Map<string, Row>();
     const attemptCounts = new Map<string, number>();
     for (const row of all('SELECT * FROM attempts ORDER BY work_id, n')) {
@@ -2923,7 +2930,11 @@ export function openStore(options: StoreOptions): Store {
       const attempt = latestAttempts.get(id);
       return {
         id,
-        next: nextOf(row),
+        next: nextOf(row, {
+          botPresent: liveBotIds.has(str(row, 'bot_id')),
+          hasExecution: lastExecutions.has(id),
+          checkin: checkinMessageIds.has(str(row, 'request_message_id')),
+        }),
         lastFact: lastFact(lastExecutions.get(id), versionsByWork.get(id)?.at(-1), lastReplies.get(id)),
         taskId: strOrNull(row, 'task_id'),
         botId: str(row, 'bot_id'),

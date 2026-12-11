@@ -90,3 +90,45 @@ test('the last fact of each work is its newest successful reply or its newest ve
     store.close();
   }
 });
+
+test('mentions, retry offers and deletion counts in the view follow each message, work and bot after a guest is deleted', () => {
+  const store = openStore({ path: tempPath(), mascots });
+  const send = (botId: string, text: string, mentions: { botId: string; tag: string }[] = []) => {
+    const spans = mentions.map(({ botId: id, tag }) => ({ botId: id, start: text.indexOf(tag), end: text.indexOf(tag) + tag.length }));
+    const outcome = store.dispatch({ type: 'message.send', requestId: randomUUID(), botId, text, attachments: [], ...(spans.length ? { mentions: spans } : {}) });
+    assert(outcome.ok && outcome.result.kind === 'message');
+    return outcome.result;
+  };
+  const fail = () => {
+    const claim = store.claimNextJob();
+    assert(claim);
+    store.finishJob(claim, engineFailure('turn_failed'));
+  };
+  try {
+    const both = send('mino', '@Nova et @Atlas, lisez ceci', [{ botId: 'nova', tag: '@Nova' }, { botId: 'atlas', tag: '@Atlas' }]);
+    const plain = send('mino', 'Sans mention');
+    const one = send('atlas', 'Pour @Nova seulement', [{ botId: 'nova', tag: '@Nova' }]);
+    for (let i = 0; i < 4; i += 1) fail();
+    const before = store.view();
+    const mentionsOf = (view: typeof before, id: string) => view.messages.find(m => m.id === id)?.mentions;
+    assert.deepEqual(mentionsOf(before, both.messageId), [{ botId: 'nova', start: 0, end: 5 }, { botId: 'atlas', start: 9, end: 15 }]);
+    assert.deepEqual(mentionsOf(before, plain.messageId), []);
+    assert.deepEqual(mentionsOf(before, one.messageId), [{ botId: 'nova', start: 5, end: 10 }]);
+    const novaWorks = before.works.filter(w => w.botId === 'nova');
+    assert.equal(novaWorks.length, 2);
+    assert(before.works.every(w => w.state === 'failed' && w.next.kind === 'retry'));
+    const nova = before.bots.find(b => b.id === 'nova');
+    assert(nova);
+    assert.equal(nova.deletion.keptMentions, 2);
+
+    const deleted = store.dispatch({ type: 'bot.delete', requestId: randomUUID(), botId: 'nova', confirmName: nova.name, expected: nova.deletion });
+    assert(deleted.ok, deleted.ok ? '' : deleted.message);
+    const after = store.view();
+    assert.deepEqual(mentionsOf(after, both.messageId), mentionsOf(before, both.messageId), 'a mention of a deleted guest stays on the message');
+    assert.deepEqual(after.works.filter(w => w.botId === 'nova').map(w => w.next.kind), ['none', 'none'], 'a deleted guest offers no retry');
+    assert.deepEqual(after.works.filter(w => w.botId !== 'nova').map(w => w.next.kind), ['retry', 'retry']);
+    assert.deepEqual(after.retiredBotIds, ['nova']);
+  } finally {
+    store.close();
+  }
+});
