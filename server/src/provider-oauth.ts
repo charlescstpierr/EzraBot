@@ -195,6 +195,8 @@ export function createXaiOAuthDesk(options: {
   const log = options.log ?? (() => {});
   let state: XaiOAuthState = { state: 'idle' };
   let attempt: Attempt | null = null;
+  let generation = 0;
+  let cancelling: Promise<XaiOAuthReply> | null = null;
 
   const reply = (status = 200): XaiOAuthReply => ({ status, body: { ok: true, oauth: state } });
   const refuse = (status: number, message: string): XaiOAuthReply => ({ status, body: { ok: false, message } });
@@ -253,6 +255,8 @@ export function createXaiOAuthDesk(options: {
     async start() {
       if (host.locked()) return refuse(409, LOCKED);
       stop();
+      generation += 1;
+      cancelling = null;
       const owner: Attempt = { id: randomUUID(), controller: new AbortController() };
       attempt = owner;
       let answer: OAuthAnswer;
@@ -280,29 +284,40 @@ export function createXaiOAuthDesk(options: {
       return reply();
     },
     status: () => reply(),
-    async cancel() {
+    cancel() {
+      if (cancelling) return cancelling;
       const activeAttempt = attempt;
-      if (!activeAttempt) return reply();
+      if (!activeAttempt) return Promise.resolve(reply());
+      const myGen = generation;
       stop();
-      if (activeAttempt.committing) {
-        const result = await activeAttempt.committing;
-        if (!result.body.ok) {
-          if (attempt === null) {
-            state = { state: 'failed', message: result.body.message };
-            log({ event: 'providers', action: 'xai-oauth', state: 'failed' });
+      const work = (async (): Promise<XaiOAuthReply> => {
+        if (activeAttempt.committing) {
+          const result = await activeAttempt.committing;
+          if (!result.body.ok) {
+            if (generation === myGen) {
+              state = { state: 'failed', message: result.body.message };
+              log({ event: 'providers', action: 'xai-oauth', state: 'failed' });
+            }
+            return refuse(result.status, result.body.message);
           }
-          return refuse(result.status, result.body.message);
         }
-      }
-      if (attempt === null) {
-        state = { state: 'cancelled' };
-        log({ event: 'providers', action: 'xai-oauth', state: 'cancelled' });
-      }
-      return reply();
+        if (generation === myGen) {
+          state = { state: 'cancelled' };
+          log({ event: 'providers', action: 'xai-oauth', state: 'cancelled' });
+          return reply();
+        }
+        return { status: 200, body: { ok: true, oauth: { state: 'cancelled' } } };
+      })().finally(() => {
+        if (cancelling === work) cancelling = null;
+      });
+      cancelling = work;
+      return work;
     },
     async disconnect() {
       if (host.locked()) return refuse(409, LOCKED);
       stop();
+      generation += 1;
+      cancelling = null;
       const result = await host.disconnect();
       if (!result.body.ok) return refuse(result.status, result.body.message);
       state = { state: 'idle' };

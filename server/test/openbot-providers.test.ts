@@ -666,16 +666,51 @@ test('switching xAI between API key and OAuth is one atomic slot write: failures
       assert.equal((await third.save({ provider: 'xai', apiKey: 'xai-secret-key-1234' })).status, 200);
       assert.equal((await thirdOAuth.start()).status, 200);
       await suspended;
-      const cancelPromise = thirdOAuth.cancel();
+      // Two concurrent cancel calls share the same rollback outcome (both receive 503).
+      const cancelOne = thirdOAuth.cancel();
+      const cancelTwo = thirdOAuth.cancel();
       releaseSuspend!();
-      const cancelReply = await cancelPromise;
-      assert.equal(cancelReply.status, 503);
+      const [replyOne, replyTwo] = await Promise.all([cancelOne, cancelTwo]);
+      assert.equal(replyOne.status, 503);
+      assert.equal(replyTwo.status, 503);
       assert.equal(third.view().providers.find(entry => entry.provider === 'xai')?.persistent, false);
       const statusAfter = thirdOAuth.status().body;
       assert.equal(statusAfter.ok && statusAfter.oauth.state, 'failed');
     } finally {
       thirdOAuth.close();
       await oauthCancel.close();
+    }
+
+    // Case 3b: a newer start() that fails with 502 while an older cancel() awaits rollback keeps its failed state.
+    const oauthGen = await startOAuth([{ status: 200, body: { access_token: 'acc-g', refresh_token: 'ref-g', expires_in: 3600 } }]);
+    let releaseConnect: (() => void) | null = null;
+    let enteredConnect: (() => void) | null = null;
+    const inConnect = new Promise<void>(resolve => { enteredConnect = resolve; });
+    const genDesk = createXaiOAuthDesk({
+      config: { oauthBase: oauthGen.origin, clientId: 'c' },
+      host: {
+        locked: () => false,
+        connect: async () => {
+          enteredConnect?.();
+          await new Promise<void>(resolve => { releaseConnect = resolve; });
+          return { status: 200, body: { ok: true, vaultPersistent: false, providers: [] } };
+        },
+        disconnect: async () => ({ status: 200, body: { ok: true, vaultPersistent: false, providers: [] } }),
+      },
+      pollUnitMs: 2,
+    });
+    try {
+      assert.equal((await genDesk.start()).status, 200);
+      await inConnect;
+      const oldCancel = genDesk.cancel();
+      await oauthGen.close();
+      assert.equal((await genDesk.start()).status, 502);
+      releaseConnect!();
+      await oldCancel;
+      const finalStatus = genDesk.status().body;
+      assert.equal(finalStatus.ok && finalStatus.oauth.state, 'failed', 'older cancel must not clobber newer failed start');
+    } finally {
+      genDesk.close();
     }
 
     // Case 4: rollback write degrades to session-only RAM -> saveKeyed returns 503 and marks persistent false.
