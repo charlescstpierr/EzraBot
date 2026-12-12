@@ -77,7 +77,7 @@ export const ENGINES_NOTICE = 'Ni Codex ni Claude n’a été trouvé. EzraBot s
   + 'ou ouvrez Préférences → Gouvernance → Fournisseurs IA et ajoutez une clé OpenAI, Anthropic ou Gemini, '
   + 'ou l’adresse d’Ollama ou de vLLM sur cet ordinateur. Aucun redémarrage n’est nécessaire.';
 
-const API_ENGINES = new Set(['openai', 'anthropic', 'gemini', 'local']);
+const API_ENGINES = new Set(['openai', 'anthropic', 'gemini', 'local', 'xai', 'compatible']);
 
 /**
  * True when neither Codex nor Claude is installed and the running server answers with no AI provider configured

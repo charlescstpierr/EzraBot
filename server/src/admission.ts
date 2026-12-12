@@ -313,6 +313,8 @@ export function createAdmission(
         if (daySpend + BigInt(cost.micros) > BigInt(ceiling.micros)) {
           return denied('spend_exhausted', `Plafond de dépense du jour atteint pour « ${declared.budget} ». Aucun appel n’est parti. Le compteur repart à minuit UTC ; le plafond se règle avec MINO_BUDGETS.`);
         }
+      } else if (ceiling && declared.budget === 'compatible') {
+        return denied('not_configured', 'Le budget « compatible » n’a pas de grille de prix connue : retirez spendPerDay et utilisez uniquement callsPerDay.');
       } else if (ledgerSpend !== null && ceiling?.currency === 'USD' && daySpend >= BigInt(ceiling.micros)) {
         return denied('spend_exhausted', `Plafond de dépense du jour atteint pour « ${declared.budget} » : ${dollars(daySpend)} dépensés sur ${dollars(BigInt(ceiling.micros))}. Aucun appel n’est parti. Le compteur repart à minuit UTC ; le plafond se règle avec MINO_BUDGETS.`);
       }

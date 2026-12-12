@@ -92,7 +92,7 @@ import { APPROVAL_POLICY_MIGRATION, BUILTIN_AUDIT_MIGRATION, MCP_AUDIT_MIGRATION
 import { SOURCE_MIGRATION, createSources } from './source.js';
 import { CONNECTION_MIGRATION, createConnections } from './connection.js';
 import { ADMISSION_MIGRATION, DEFAULT_POLICY, chatCapability, createAdmission, docCapability, type Admission, type Departure, type Target } from './admission.js';
-import { LOCAL_ENGINE_MIGRATION, RATES, USAGE_LEDGER_MIGRATION, USAGE_PURGE_ORDER, createUsageLedger, type BilledRequest, type PricedEngineKind, type UsageLedger } from './usage-ledger.js';
+import { LOCAL_ENGINE_MIGRATION, OPENBOT_PROVIDERS_MIGRATION, RATES, USAGE_LEDGER_MIGRATION, USAGE_PURGE_ORDER, createUsageLedger, type BilledRequest, type PricedEngineKind, type UsageLedger } from './usage-ledger.js';
 import { AdmitSchema, ORIGIN_KINDS, occurrenceOf, type AdmissionPolicy, type AutomaticOrigin, type Origin } from './admission-protocol.js';
 import { createMemoryLedger, type Candidate, type MemoryLedger, type RecallOutcome, type RecallPlan } from './memory-ledger.js';
 import { MEMORY_MIGRATION, MEMORY_PURGE_ORDER } from './memory-schema.js';
@@ -886,6 +886,7 @@ CREATE TRIGGER works_admitted BEFORE INSERT ON works
   { rebuild: true, sql: LOCAL_ENGINE_MIGRATION },
   { sql: PROFILE_MIGRATION },
   { sql: INLINE_VISUALS_MIGRATION },
+  { rebuild: true, sql: OPENBOT_PROVIDERS_MIGRATION },
 ];
 const SQLITE_COMPANIONS = ['', '-wal', '-shm', '-journal'] as const;
 export const managedBackupPaths = (path: string): string[] =>
@@ -2228,8 +2229,8 @@ export function openStore(options: StoreOptions): Store {
       : [...offered];
     // Procedures the person approved: text for a chat request only, never a right, and never for an event or a check-in.
     const skills = lane === 'chat' && purpose.kind === 'request' && !fromEvent ? options.skills?.() ?? '' : '';
-    // Only a cloud provider's API receives image bytes; a local CLI or a local model gets their description.
-    const seesImages = engine !== 'local' && API_ENGINE_KINDS.some(kind => kind === engine);
+    // Only a known cloud provider's API receives image bytes; a local CLI, a local server or a gateway gets their description.
+    const seesImages = engine !== 'local' && engine !== 'compatible' && API_ENGINE_KINDS.some(kind => kind === engine);
     // Only human or dictated turns receive the profile name; automatic triggers never do, and the photo never reaches a model.
     const automaticTrigger = trigger === 'routine' || trigger === 'event' || trigger === 'checkin';
     const profileName = automaticTrigger ? null : profileView().name;

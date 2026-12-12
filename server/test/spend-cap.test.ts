@@ -24,7 +24,7 @@ const REPLY = JSON.stringify({ reply: 'Réponse API', deliverable: null });
 const usd = (dollars: number) => dollars * 1_000_000;
 const CAP = { currency: 'USD', micros: usd(4) } as const;
 
-type Provider = Exclude<ApiEngineKind, 'local'>;
+type Provider = Exclude<ApiEngineKind, 'local' | 'xai' | 'compatible'>;
 
 const REPLY_BILLING_2_25_USD: Record<Provider, Scripted> = {
   openai: {

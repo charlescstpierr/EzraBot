@@ -674,6 +674,9 @@ export function createIntegrationsDesk(options: IntegrationsDeskOptions): Integr
     const current = runtime.budgets.policy().budgets[input.budget];
     const currentUsd = current?.spendPerDay?.currency === 'USD' ? current.spendPerDay.micros : null;
     const spend = input.spendPerDayUsdMicros === undefined ? currentUsd : input.spendPerDayUsdMicros;
+    if (input.budget === 'compatible' && spend !== null) {
+      throw new IntegrationRefused(422, 'La passerelle compatible OpenAI n’a pas de grille de prix connue : réglez uniquement son plafond d’appels par jour.');
+    }
     if (spend !== null && !Number.isSafeInteger(spend)) throw new IntegrationRefused(422, 'Le plafond de dépense doit être un nombre entier de micro-dollars.');
     const keepsOtherCurrency = input.spendPerDayUsdMicros === undefined && current?.spendPerDay && current.spendPerDay.currency !== 'USD';
     const ceiling: Budget = {

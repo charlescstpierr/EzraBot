@@ -1,6 +1,6 @@
 # Fournisseurs de chat
 
-Un tour de chat part vers un seul moteur. Six moteurs existent :
+Un tour de chat part vers un seul moteur. Huit moteurs existent :
 
 | Moteur | Type | Connexion |
 | --- | --- | --- |
@@ -10,6 +10,8 @@ Un tour de chat part vers un seul moteur. Six moteurs existent :
 | `anthropic` | API HTTP | `ANTHROPIC_API_KEY` |
 | `gemini` | API HTTP | `GEMINI_API_KEY` |
 | `local` | API HTTP sur cet ordinateur (Ollama, vLLM) | `MINO_LOCAL_BASE_URL` |
+| `xai` | API HTTP (Grok) | `XAI_API_KEY`, ou connexion xAI dans l’application |
+| `compatible` | API HTTP d’une passerelle compatible OpenAI (OpenRouter, LiteLLM, TrustedRouter, Privatemode AI, Amazon Bedrock, adresse personnalisée) | `MINO_COMPATIBLE_BASE_URL` |
 
 ## Configuration
 
@@ -17,28 +19,102 @@ Un tour de chat part vers un seul moteur. Six moteurs existent :
 OPENAI_API_KEY=… ANTHROPIC_API_KEY=… GEMINI_API_KEY=… npm start
 MINO_CHAT_ENGINE=anthropic ANTHROPIC_API_KEY=… npm start
 MINO_CHAT_ENGINE=local MINO_LOCAL_BASE_URL=http://127.0.0.1:11434/v1 npm start
+MINO_CHAT_ENGINE=xai XAI_API_KEY=… npm start
+MINO_CHAT_ENGINE=compatible MINO_COMPATIBLE_BASE_URL=https://openrouter.ai/api/v1 MINO_COMPATIBLE_API_KEY=… npm start
 ```
 
-- `MINO_CHAT_ENGINE` choisit le moteur par défaut : `codex` (par défaut), `claude`, `openai`, `anthropic`, `gemini` ou `local`. Un moteur API par défaut exige sa clé (ou `MINO_LOCAL_BASE_URL` pour `local`), sinon le serveur refuse de démarrer.
-- Un moteur API du cloud existe seulement quand sa clé est donnée. Le moteur `local` existe quand `MINO_LOCAL_BASE_URL` est donnée.
+- `MINO_CHAT_ENGINE` choisit le moteur par défaut : `codex` (par défaut), `claude`, `openai`, `anthropic`, `gemini`, `local`, `xai` ou `compatible`. Un moteur API par défaut exige sa clé (ou `MINO_LOCAL_BASE_URL` pour `local`, `MINO_COMPATIBLE_BASE_URL` pour `compatible`), sinon le serveur refuse de démarrer.
+- Un moteur API du cloud existe seulement quand sa clé est donnée. Le moteur `local` existe quand `MINO_LOCAL_BASE_URL` est donnée, et le moteur `compatible` quand `MINO_COMPATIBLE_BASE_URL` est donnée.
 - Codex existe toujours. Il rédige les documents d’un personnage sans moteur épinglé.
 - Claude Code existe quand il est le moteur par défaut ou quand `MINO_CLAUDE_BIN` le nomme.
-- `MINO_OPENAI_BASE_URL`, `MINO_ANTHROPIC_BASE_URL` et `MINO_GEMINI_BASE_URL` remplacent l’adresse du fournisseur, par exemple pour un proxy ou un test local. L’adresse doit être https, ou http sur la boucle locale (`127.0.0.1`, `localhost`, `[::1]`). Elle ne contient ni identifiant, ni `?`, ni `#`, même vides. Les `/` de fin sont retirés. Une adresse refusée, ou une adresse sans sa clé, arrête le démarrage.
+- `MINO_OPENAI_BASE_URL`, `MINO_ANTHROPIC_BASE_URL`, `MINO_GEMINI_BASE_URL` et `MINO_XAI_BASE_URL` remplacent l’adresse du fournisseur, par exemple pour un proxy ou un test local. L’adresse doit être https, ou http sur la boucle locale (`127.0.0.1`, `localhost`, `[::1]`). Elle ne contient ni identifiant, ni `?`, ni `#`, même vides. Les `/` de fin sont retirés. Une adresse refusée, ou une adresse sans sa clé, arrête le démarrage.
 
 ## Configuration dans l’application
 
-**Préférences → Gouvernance → Fournisseurs IA** configure OpenAI, Anthropic, Gemini et le serveur local sans variable d’environnement et sans redémarrage.
+**Préférences → Gouvernance → Fournisseurs IA** configure OpenAI, Anthropic, Gemini, xAI (Grok), la passerelle API (compatible OpenAI) et le serveur local sans variable d’environnement et sans redémarrage.
 
 - OpenAI, Anthropic et Gemini demandent leur clé API. Le serveur local demande son adresse (IP de bouclage littérale), un modèle facultatif et une clé facultative.
 - Le fournisseur est actif dès l’enregistrement : pour le chat, pour les documents, dans la création d’un Bot et dans ses réglages de modèle.
 - Dans l’application de bureau, chaque clé est chiffrée par le trousseau du système (`safeStorage`) dans `<slot>.key.enc` du dossier de données. Sans trousseau chiffré, la clé reste en mémoire pour la session seulement. Aucune clé n’est écrite en clair sur disque, ni placée dans l’environnement d’un processus enfant.
 - L’adresse et le modèle du serveur local, qui ne sont pas des secrets, vont dans `providers.json` (mode 0600) du dossier de données du serveur.
 - Un fournisseur réglé par une variable d’environnement s’affiche « Environnement ». La page ne peut ni le remplacer ni le retirer.
-- **Vérifier**, sur la carte du serveur local, lui redemande son état et ses modèles : un serveur démarré après son réglage passe à « Prêt » sans redémarrage.
+- **Vérifier**, sur les cartes du serveur local, de xAI et de la passerelle, redemande l’état et les modèles du fournisseur, sans attendre la fin du cache : un serveur démarré après son réglage passe à « Prêt » sans redémarrage.
 - Si `providers.json` ou le trousseau refuse une écriture, l’autre est remis dans son état précédent : au redémarrage, l’ancienne adresse ne reçoit jamais la nouvelle clé.
 - Un nom de modèle qui contient la clé du fournisseur est ignoré : il n’apparaît ni dans le catalogue, ni dans le diagnostic, ni dans le registre d’usage.
 - **Retirer** efface la clé et arrête le fournisseur. Un Bot épinglé sur lui reçoit ensuite `provider_unavailable` ; aucun autre fournisseur ne prend le relais.
 - Les routes `GET /api/providers/config`, `POST /api/providers/config`, `POST /api/providers/config/remove` et `POST /api/providers/config/refresh` exigent le jeton de la page, comme les autres routes du PC. Aucune réponse ne contient de clé.
+
+## xAI (Grok)
+
+```bash
+XAI_API_KEY=… npm start
+```
+
+xAI se connecte de deux façons :
+
+- **Clé API** : `XAI_API_KEY`, ou le champ de clé de la carte xAI. La clé part en `Bearer` vers `https://api.x.ai/v1`.
+- **Connexion xAI** (OAuth Device Flow, RFC 8628) : **Se connecter avec xAI (Grok)** affiche un code et le lien de la page xAI. La personne ouvre la page dans son navigateur, se connecte à son compte xAI et valide le code. La carte passe ensuite à « OAuth ».
+
+Pendant une connexion :
+
+- Le serveur interroge xAI seulement tant que la connexion attend la validation, au rythme demandé par xAI (`slow_down` ajoute 5 secondes). Aucune minuterie ne reste active au repos.
+- **Annuler** arrête l’attente. Un refus, un code expiré ou une réponse inconnue arrête aussi l’attente, avec la raison.
+- La page de validation doit être `https://accounts.x.ai`. Une autre adresse est refusée.
+
+Après la connexion :
+
+- Le jeton d’accès, le jeton de renouvellement et leur date d’expiration vont dans le trousseau (`xai.key.enc`, partagé atomiquement avec la clé API xAI), jamais dans `providers.json`, ni dans une réponse HTTP, ni dans les journaux.
+- Le jeton est renouvelé seulement quand une requête en a besoin, 60 secondes avant son expiration. Plusieurs requêtes simultanées partagent un seul renouvellement. Un renouvellement refusé fait échouer le tour avec `unauthorized`.
+- Une clé API enregistrée ensuite remplace la connexion : les jetons sont effacés. **Déconnecter** efface les jetons et arrête le fournisseur.
+- Si `XAI_API_KEY` est donnée, la carte affiche « Environnement » et les routes de connexion répondent HTTP 409.
+
+Le modèle par défaut est `grok-4.7`. Le catalogue ajoute les modèles que `GET /models` annonce (voir « Catalogue des passerelles »). Les requêtes ne contiennent pas de `reasoning_effort` et gardent le format `json_schema` strict. Les outils gouvernés sont acceptés.
+
+Variables facultatives :
+
+- `MINO_XAI_BASE_URL` remplace l’adresse de l’API, avec les mêmes règles que les autres adresses du cloud.
+- `MINO_XAI_OAUTH_URL` remplace l’adresse du serveur de connexion (`https://auth.x.ai` par défaut), pour un test local.
+- `MINO_XAI_OAUTH_CLIENT_ID` remplace l’identifiant public du client OAuth.
+
+Les routes `GET /api/providers/oauth/xai/status`, `POST /api/providers/oauth/xai/start`, `POST /api/providers/oauth/xai/cancel` et `POST /api/providers/oauth/xai/disconnect` exigent le jeton de la page, comme les autres routes du PC.
+
+## Passerelle API (compatible OpenAI)
+
+La carte **Passerelle API** propose un préréglage par service :
+
+| Préréglage | Adresse | Modèle par défaut |
+| --- | --- | --- |
+| OpenRouter | `https://openrouter.ai/api/v1` (fixe) | `anthropic/claude-sonnet-5.5` |
+| TrustedRouter | `https://api.trustedrouter.com/v1` (fixe) | `anthropic/claude-sonnet-5.5` |
+| Privatemode AI | `https://proxyless-api.privatemode.ai/v1` (fixe) | `glm-latest` |
+| Amazon Bedrock | `https://bedrock-runtime.<région>.amazonaws.com/openai/v1`, selon la **Région AWS** choisie | `global.anthropic.claude-sonnet-5-5` |
+| LiteLLM | `http://127.0.0.1:4000/v1`, modifiable | aucun |
+| Personnalisé | à saisir | aucun |
+
+- Une adresse fixe ne peut pas être changée : le serveur refuse une autre adresse pour ce préréglage (HTTP 422). Une région n’est acceptée que pour Amazon Bedrock.
+- L’adresse doit être https, ou http sur une IP de bouclage littérale (`127.0.0.0/8`, `[::1]`). Elle ne contient ni identifiant, ni `?`, ni `#`.
+- La clé est facultative. Elle va dans le trousseau (`compatible.key.enc`). Modifier le modèle sur la même adresse sans ressaisir de clé conserve la clé enregistrée ; changer d’adresse sans clé oublie l’ancienne clé. Le modèle est facultatif quand le préréglage a un modèle par défaut.
+- L’adresse, le modèle et le préréglage vont dans `providers.json`, avec la même liaison à la clé que le serveur local : au redémarrage, une ancienne adresse ne reçoit jamais la nouvelle clé.
+
+Par variables d’environnement :
+
+```bash
+MINO_COMPATIBLE_BASE_URL=https://openrouter.ai/api/v1 MINO_COMPATIBLE_API_KEY=… MINO_COMPATIBLE_MODEL=anthropic/claude-sonnet-5.5 npm start
+```
+
+`MINO_COMPATIBLE_API_KEY` et `MINO_COMPATIBLE_MODEL` sont facultatives et exigent `MINO_COMPATIBLE_BASE_URL`. Les trois variables quittent `process.env` au démarrage. La requête suit les mêmes règles que le serveur local : pas de `reasoning_effort`, `max_tokens`, `response_format: { "type": "json_object" }`, le schéma dans les consignes, et les images partent par leur description.
+
+Une requête de la passerelle n’a pas de prix connu : son coût reste `NULL` (**Coût inconnu**), jamais zéro. Le service facture selon ses propres tarifs.
+
+## Catalogue des passerelles
+
+Pour xAI et la passerelle, le catalogue se lit avec `GET <adresse>/models` :
+
+- Aucune lecture au démarrage, sauf si la passerelle est le moteur par défaut du serveur (`MINO_CHAT_ENGINE=compatible`) sans `MINO_COMPATIBLE_MODEL` : dans ce cas précis, une seule lecture partagée a lieu au démarrage pour sortir de l’état `starting`. En mode secondaire, une passerelle sans modèle par défaut reste à `starting` jusqu’à la première lecture, ce qui permet d’enregistrer le choix sur un Bot avant la découverte. La lecture a lieu à l’enregistrement depuis **Fournisseurs IA** si aucun modèle par défaut n’est saisi, sur **Vérifier**, ou quand un tour demande un modèle non connu. Un tour sur le modèle par défaut ou sur un modèle déjà connu part sans lecture.
+- Le résultat est gardé 5 minutes, échec compris. Plusieurs demandes simultanées partagent une seule lecture.
+- La lecture dure 3 secondes au plus et garde 1 Mio au plus. Un identifiant invalide, ou qui contient la clé, est ignoré.
+- Si la lecture échoue, le catalogue retombe sur les seuls modèles connus (le modèle configuré, et `grok-4.7` pour xAI). Sans modèle connu, le moteur passe à `unavailable`.
+- **Vérifier** et `POST /api/providers/config/refresh` avec `{ "provider": "xai" }` ou `{ "provider": "compatible" }` relisent le catalogue une fois et mettent à jour les moteurs chat et document. Sans corps, la route relit le serveur local, comme avant.
 
 ## Modèle local (Ollama, vLLM)
 
@@ -93,7 +169,7 @@ Un appel part seulement vers son moteur figé :
 - Si le fournisseur refuse ou échoue (clé refusée, modèle absent, plafond, panne, délai), l’appel échoue avec la raison. Aucun autre moteur n’est essayé.
 - Un document suit la même règle qu’un message : il part vers le moteur figé de son personnage. Un personnage épinglé sur un moteur absent reçoit un refus clair, et Codex ne rédige pas à sa place.
 
-Les documents passent un à la fois, sans outil de service. Chaque moteur du serveur a sa propre instance pour les documents : un document ne prend jamais une place du chat. Un document réserve sa place dans le budget de son moteur, comme un message : `openai.document` dans `openai`, `anthropic.document` dans `anthropic`, `gemini.document` dans `gemini`, `local.document` dans `local`. Codex et Claude Code gardent `codex.document`, dans le budget `codex`. Une requête API d’un document est inscrite au registre d’usage, comme celle d’un message.
+Les documents passent un à la fois, sans outil de service. Chaque moteur du serveur a sa propre instance pour les documents : un document ne prend jamais une place du chat. Un document réserve sa place dans le budget de son moteur, comme un message : `openai.document` dans `openai`, `anthropic.document` dans `anthropic`, `gemini.document` dans `gemini`, `local.document` dans `local`, `xai.document` dans `xai`, `compatible.document` dans `compatible`. Codex et Claude Code gardent `codex.document`, dans le budget `codex`. Une requête API d’un document est inscrite au registre d’usage, comme celle d’un message.
 
 ## Requêtes et outils
 
@@ -119,13 +195,13 @@ Les lectures gouvernées (`web_search`, `browser_read`, lectures MCP, actions Co
 
 ## Budgets
 
-Chaque fournisseur API a sa capacité (`openai.chat`, `anthropic.chat`, `gemini.chat`, `local.chat`) et son budget du même nom : 200 appels par jour par défaut, réglable avec `MINO_BUDGETS`. Un appel local ne prend jamais de place dans le budget d’OpenAI. Chaque requête payante réserve sa place avant de partir. La première requête d’un tour utilise la place réservée à la prise de l’appel. Après un tour d’outils, chaque requête suivante réserve et prend une nouvelle place dans le même budget. Si le budget du jour est épuisé, le tour échoue avec la raison et la requête ne part pas. Un tour avec 5 tours d’outils prend donc 6 places. Codex et Claude Code gardent `codex.chat` : une place par tour.
+Chaque fournisseur API a sa capacité (`openai.chat`, `anthropic.chat`, `gemini.chat`, `local.chat`, `xai.chat`, `compatible.chat`) et son budget du même nom : 200 appels par jour par défaut, réglable avec `MINO_BUDGETS`. Un appel local ne prend jamais de place dans le budget d’OpenAI. Chaque requête payante réserve sa place avant de partir. La première requête d’un tour utilise la place réservée à la prise de l’appel. Après un tour d’outils, chaque requête suivante réserve et prend une nouvelle place dans le même budget. Si le budget du jour est épuisé, le tour échoue avec la raison et la requête ne part pas. Un tour avec 5 tours d’outils prend donc 6 places. Codex et Claude Code gardent `codex.chat` : une place par tour.
 
-Le prix réel dépend des jetons. La réservation n’a donc pas de prix : le coût est inscrit après coup dans le registre d’usage. Un budget API (`openai`, `anthropic` ou `gemini`) peut recevoir un plafond de dépense quotidien en dollars US avec `spendPerDay`, par exemple `MINO_BUDGETS='{"openai":{"callsPerDay":200,"spendPerDay":{"currency":"USD","micros":5000000}}}'` pour 5 $ par jour. Avant chaque requête (prise de l’appel ou tour d’outils), Mino additionne les `cost_usd_micros` du fournisseur encore présents pour ce jour UTC dans `usage_ledger`. Si la somme atteint le plafond, aucune nouvelle réservation n’est accordée et le tour échoue avec `spend_exhausted`. Un permis déjà réservé avant l’atteinte du plafond peut encore partir, et la suppression d’un personnage retire ses lignes du registre, ce qui peut rouvrir le budget du jour. Le compteur repart à minuit UTC. Un coût inconnu ne compte pas dans cette somme. La requête en cours n’a pas encore de coût : la dernière requête admise peut donc dépasser le plafond. Un plafond de 0 USD refuse tout appel API payant, sans bloquer `codex`. Sans `spendPerDay`, aucun plafond de dépense ne bloque un appel API. Un appel local a un prix connu de zéro : son budget reçoit un plafond de dépense de 0 USD, qu’il ne peut pas dépasser.
+Le prix réel dépend des jetons. La réservation n’a donc pas de prix : le coût est inscrit après coup dans le registre d’usage. Un budget API (`openai`, `anthropic`, `gemini` ou `xai`) peut recevoir un plafond de dépense quotidien en dollars US avec `spendPerDay`, par exemple `MINO_BUDGETS='{"openai":{"callsPerDay":200,"spendPerDay":{"currency":"USD","micros":5000000}}}'` pour 5 $ par jour. Avant chaque requête (prise de l’appel ou tour d’outils), Mino additionne les `cost_usd_micros` du fournisseur encore présents pour ce jour UTC dans `usage_ledger`. Si la somme atteint le plafond, aucune nouvelle réservation n’est accordée et le tour échoue avec `spend_exhausted`. Un permis déjà réservé avant l’atteinte du plafond peut encore partir, et la suppression d’un personnage retire ses lignes du registre, ce qui peut rouvrir le budget du jour. Le compteur repart à minuit UTC. Un coût inconnu ne compte pas dans cette somme. La requête en cours n’a pas encore de coût : la dernière requête admise peut donc dépasser le plafond. Un plafond de 0 USD refuse tout appel API payant, sans bloquer `codex`. Sans `spendPerDay`, aucun plafond de dépense ne bloque un appel API. Un appel local a un prix connu de zéro : son budget reçoit un plafond de dépense de 0 USD, qu’il ne peut pas dépasser.
 
 ## Registre d’usage
 
-La table `usage_ledger` (schéma v19, `local` accepté depuis v25) grandit seulement. Elle reçoit une ligne par requête acceptée (réponse HTTP 2xx) :
+La table `usage_ledger` (schéma v19, `local` accepté depuis v25, `xai` et `compatible` depuis v28) grandit seulement. Elle reçoit une ligne par requête acceptée (réponse HTTP 2xx) :
 
 - appel (`attempt_id`), personnage (`bot_id`), fournisseur ;
 - modèle servi : celui que la réponse annonce (`model` chez OpenAI et Anthropic, `modelVersion` chez Gemini), sinon le modèle demandé ;
@@ -141,7 +217,7 @@ Une requête `local` coûte zéro : `cost_usd_micros` vaut `0` quand les deux no
 
 ## Table de prix
 
-Version `2026-12-01`. Dollars US par million de jetons, entrée / sortie :
+Version `2026-12-11`. Dollars US par million de jetons, entrée / sortie :
 
 | Fournisseur | Modèle | Prix |
 | --- | --- | --- |
@@ -155,8 +231,10 @@ Version `2026-12-01`. Dollars US par million de jetons, entrée / sortie :
 | Gemini | `gemini-2.5-flash` (défaut) | 0,30 / 2,50 |
 | Gemini | `gemini-2.5-pro` | 1,25 / 10 ; au-delà de 200 000 : 2,50 / 15 |
 | Gemini | `gemini-2.5-flash-lite` | 0,10 / 0,40 |
+| Gemini | `gemini-3.8-flash` | 0,75 / 3,75 |
+| xAI | `grok-4.7` (défaut) | 2 / 6 ; au-delà de 200 000 jetons d’entrée : 4 / 12 |
 
-Seuls ces modèles sont proposés. Le calcul est entier : chaque côté est arrondi au microdollar supérieur. L’entrée en cache compte au prix plein : le coût est un plafond. La sortie compte le raisonnement.
+Seuls ces modèles sont proposés, sauf pour xAI : un modèle annoncé par `GET /models` hors de cette table reste sans coût. La passerelle n’a aucun prix. Le calcul est entier : chaque côté est arrondi au microdollar supérieur. L’entrée en cache compte au prix plein : le coût est un plafond. La sortie compte le raisonnement.
 
 ## Diagnostics
 
@@ -171,9 +249,10 @@ Ces champs ne contiennent ni clé ni adresse de fournisseur.
 
 ## Limites connues
 
-- Les prix d’OpenAI et de Gemini viennent des grilles publiques connues à cette date. Vérifiez-les avant de vous fier aux coûts.
+- Les prix d’OpenAI et de Gemini viennent des grilles publiques connues à cette date. Ceux de `grok-4.7` et de `gemini-3.8-flash` viennent en partie de sources tierces. Vérifiez-les avant de vous fier aux coûts.
 - OpenAI annonce souvent un nom de modèle daté (par exemple `gpt-5.1-2026-11-13`). Ce nom n’est pas dans la table : ces requêtes ont un coût inconnu.
 - Les trois API sont vérifiées avec des serveurs SSE factices, pas avec les vrais fournisseurs.
+- La connexion xAI et les préréglages de passerelle sont vérifiés avec des serveurs factices. Aucun vrai compte xAI ni aucune vraie passerelle n’a servi aux tests automatiques.
 - Le moteur `local` est vérifié avec un faux serveur compatible Ollama (liste des modèles, HTTP 400 sur `reasoning_effort`, appel d’outil en un seul morceau, compteur de jetons tardif ou absent). Aucun vrai Ollama ni vLLM ne tournait sur la machine pendant les tests automatiques.
 - Gemini avec outils reçoit le schéma dans ses consignes, sans contrainte de format : une réponse hors format échoue.
 - Aucun écran n’affiche encore le choix du moteur ni les coûts.

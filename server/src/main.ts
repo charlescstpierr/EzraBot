@@ -21,7 +21,7 @@ import { createAgentWorker } from './agent-worker.js';
 import { MissionsLockedError, openMissions } from './missions.js';
 import { missionOrigins } from './routines.js';
 import { buildMissionChatContext } from './mission-context.js';
-import { ApiProviderConfigError, HonchoConfigError, takeApiProviderConfig, takeHonchoConfig, takeProviderKey } from './child-env.js';
+import { ApiProviderConfigError, HonchoConfigError, takeApiProviderConfig, takeHonchoConfig, takeProviderKey, takeXaiOAuthConfig } from './child-env.js';
 import { withMemoryCapabilities } from './memory-ledger.js';
 import { createMemoryDesk } from './memory-desk.js';
 import type { IpcChannel } from './provider-key.js';
@@ -29,6 +29,7 @@ import { takeDesktopBridges } from './desktop-bridge.js';
 import { createIntegrationsDesk, readIntegrationsSettings } from './integrations-config.js';
 import { createIntegrationsRuntime, type IntegrationsParts } from './integrations-runtime.js';
 import { createProviderDesk, providerSwitch } from './provider-config.js';
+import { createXaiOAuthDesk } from './provider-oauth.js';
 import { createActionDesk } from './tool-desk.js';
 import { BudgetConfigError, envBudgetNames, policyFromEnv, withApiCapabilities, withReadCapabilities } from './admission.js';
 import { ROUTINE_LIMITS } from './protocol.js';
@@ -67,6 +68,14 @@ const apiProviders = (() => {
   }
 })();
 const apiKinds = API_ENGINE_KINDS.filter(kind => apiProviders[kind]);
+const xaiOAuthConfig = (() => {
+  try {
+    return takeXaiOAuthConfig(process.env);
+  } catch (error) {
+    if (error instanceof ApiProviderConfigError) fail(error.message);
+    throw error;
+  }
+})();
 const honcho = (() => {
   try {
     return takeHonchoConfig(process.env);
@@ -131,9 +140,10 @@ const chatEngine = (() => {
   }
 })();
 // The Claude engine refuses every service tool: a turn offered a read tool would always fail.
-if ((mcpServers || webSearch || browser) && chatEngine === 'claude') fail('MINO_MCP_SERVERS, MINO_WEB_SEARCH et MINO_BROWSER_IMAGE exigent un moteur de chat qui accepte les outils : codex, openai, anthropic, gemini ou local.');
+if ((mcpServers || webSearch || browser) && chatEngine === 'claude') fail('MINO_MCP_SERVERS, MINO_WEB_SEARCH et MINO_BROWSER_IMAGE exigent un moteur de chat qui accepte les outils : codex, openai, anthropic, gemini, local, xai ou compatible.');
 const apiDefault = apiKinds.find(kind => kind === chatEngine);
 if (chatEngine === 'local' && !apiDefault) fail('MINO_CHAT_ENGINE=local exige MINO_LOCAL_BASE_URL. Voir docs/providers.md.');
+if (chatEngine === 'compatible' && !apiDefault) fail('MINO_CHAT_ENGINE=compatible exige MINO_COMPATIBLE_BASE_URL. Voir docs/providers.md.');
 if (chatEngine !== 'codex' && chatEngine !== 'claude' && !apiDefault) fail(`MINO_CHAT_ENGINE=${chatEngine} exige la clé API de ce fournisseur. Voir docs/providers.md.`);
 // Codex is always offered: documents run on it. Claude Code is offered when it is the default or MINO_CLAUDE_BIN names it.
 const claudeOffered = chatEngine === 'claude' || Boolean(process.env.MINO_CLAUDE_BIN);
@@ -230,10 +240,11 @@ store.onChange(() => live.publishRev(store.rev));
 // A setting changed from the tray: the next revision tells an open page to read the desktop settings again.
 desktopBridge.onSettingsChanged(() => store.touch());
 const providerDesk = createProviderDesk({
-  dataDir, keyStore, fromEnv: apiProviders, log,
+  dataDir, keyStore, fromEnv: apiProviders, xaiOAuth: xaiOAuthConfig, log,
   ...providerSwitch({ routers: [engine, docEngine], admission: store.admission }),
   onChange: () => store.touch(),
 });
+const xaiOAuth = createXaiOAuthDesk({ config: xaiOAuthConfig, host: providerDesk.xai, log });
 const [vaultProviderKey] = await Promise.all([vaultProviderKeyPromise, providerDesk.restore()]);
 const providerKey = envProviderKey ?? vaultProviderKey;
 const providerKeySource = envProviderKey ? 'env' as const : vaultProviderKey ? 'vault' as const : null;
@@ -360,6 +371,7 @@ const server = createHttpServer({
   reads: () => ({ mcp: mcpServers !== null, webSearch: webSearch !== null || integrationsRuntime.searchOffered(), browser: browser !== null || integrationsRuntime.browserOffered(), composio: desk.hasProvider() }),
   channels,
   providerConfig: providerDesk,
+  xaiOAuth,
   integrationsConfig: integrationsDesk,
   desktopBridge,
   csrfToken: randomBytes(32).toString('hex'),
@@ -389,7 +401,8 @@ const browserIdleClock = browserSessions ? setInterval(() => void browserSession
 server.on('error', error => fail(`Le serveur n’a pas pu démarrer sur 127.0.0.1:${port} (${'code' in error ? String(error.code) : 'erreur'}).`));
 server.listen(port, '127.0.0.1', () => {
   log({ event: 'ready', url: `http://127.0.0.1:${port}`, dataDir, chatCapacity, chatEngine, chatEngines: engine.kinds });
-  void engine.catalog().then(status => log({ event: 'engine', state: status.state }));
+  if (chatEngine === 'xai' || (chatEngine === 'compatible' && engine.status().state === 'ready')) log({ event: 'engine', state: engine.status().state });
+  else void engine.catalog().then(status => log({ event: 'engine', state: status.state }));
   // The local server is asked for its models now, so Governance shows them; a stopped one is only `unavailable`.
   if (chatEngine !== 'local') void engine.engineFor('local')?.catalog().then(status => log({ event: 'engine', engine: 'local', state: status.state }));
   worker.kick();
@@ -414,6 +427,7 @@ async function shutdown(): Promise<void> {
   stopping = true;
   clearInterval(routineClock);
   clearInterval(browserIdleClock);
+  xaiOAuth.close();
   ingress?.closeAllConnections();
   ingress?.close();
   live.close();

@@ -1,14 +1,26 @@
 import { useEffect, useState, type FormEvent } from "react";
-import { KeyRound, RefreshCw, Trash2 } from "lucide-react";
+import { ExternalLink, KeyRound, RefreshCw, Trash2 } from "lucide-react";
 import type {
+  ProviderConfigInput,
   ProviderConfigView,
   ProvidersConfigView,
+  RefreshableProvider,
+  XaiOAuthState,
 } from "../../server/src/provider-config-protocol";
+import {
+  BEDROCK_REGIONS,
+  COMPATIBLE_PRESET_IDS,
+  COMPATIBLE_PRESETS,
+  presetAddress,
+  type BedrockRegion,
+  type CompatiblePresetId,
+} from "../../server/src/provider-presets";
 import type {
   ApiEngineKind,
   DiagnosticsSnapshot,
 } from "../../server/src/protocol";
 import {
+  csrfToken,
   fetchDiagnostics,
   fetchProviderConfig,
   refreshProviderConfig,
@@ -23,6 +35,8 @@ const LABELS: Record<ApiEngineKind, string> = {
   anthropic: "Anthropic",
   gemini: "Gemini",
   local: "Local (Ollama / vLLM)",
+  xai: "xAI (Grok)",
+  compatible: "Passerelle API",
 };
 const HINTS: Record<ApiEngineKind, string> = {
   openai:
@@ -33,6 +47,9 @@ const HINTS: Record<ApiEngineKind, string> = {
     "Modèles Gemini par l’API de Google. Facturé par Google selon les jetons.",
   local:
     "Un serveur compatible OpenAI sur cet ordinateur, par exemple Ollama ou vLLM. Gratuit, rien ne quitte le PC.",
+  xai: "Modèles Grok par l’API de xAI, avec votre compte xAI ou une clé API. Facturé par xAI selon les jetons.",
+  compatible:
+    "OpenRouter, TrustedRouter, Privatemode AI, Amazon Bedrock, LiteLLM ou un autre serveur compatible OpenAI, comme dans OpenBot. Facturé par la passerelle.",
 };
 const STATES = {
   ready: "Prêt",
@@ -40,11 +57,45 @@ const STATES = {
   unavailable: "Indisponible",
 } as const;
 const LOCAL_EXAMPLE = "http://127.0.0.1:11434/v1";
+/** The providers whose models « Vérifier » asks for again. */
+const refreshable = (kind: ApiEngineKind): kind is RefreshableProvider =>
+  kind === "local" || kind === "xai" || kind === "compatible";
+/** How often the page reads the xAI sign-in while it waits for its approval, and only then. */
+const OAUTH_POLL_MS = 2000;
 
 type Diagnostic = DiagnosticsSnapshot["providers"][number];
+type OAuthAction = "status" | "start" | "cancel" | "disconnect";
+
+/** One call to `/api/providers/oauth/xai/*`. No token ever comes back. */
+async function xaiOAuth(
+  action: OAuthAction,
+  signal?: AbortSignal,
+): Promise<XaiOAuthState> {
+  const post = action !== "status";
+  const response = await fetch(`/api/providers/oauth/xai/${action}`, {
+    signal,
+    cache: "no-store",
+    headers: {
+      "x-mino-csrf": csrfToken(),
+      ...(post ? { "content-type": "application/json" } : {}),
+    },
+    ...(post ? { method: "POST", body: "{}" } : {}),
+  });
+  const data: unknown = await response.json().catch(() => null);
+  const { XaiOAuthReplySchema } = await import("../api-schemas");
+  const parsed = XaiOAuthReplySchema.safeParse(data);
+  if (parsed.success) return parsed.data.oauth;
+  const message =
+    data !== null &&
+    typeof data === "object" &&
+    typeof (data as { message?: unknown }).message === "string"
+      ? (data as { message: string }).message
+      : `Service indisponible (${response.status}).`;
+  throw Error(message);
+}
 
 /**
- * OpenAI, Anthropic, Gemini and the local server, configured from the PC without a restart.
+ * The AI providers, configured from the PC without a restart.
  * A key is typed in a password field that is emptied as soon as it is sent; no answer ever returns it.
  */
 export function Providers({ port }: { port: Port }) {
@@ -123,7 +174,18 @@ function ProviderCard({
     [error, setError] = useState(""),
     [done, setDone] = useState(""),
     [confirming, setConfirming] = useState(false),
-    [typed, setTyped] = useState(false);
+    [typed, setTyped] = useState(false),
+    [keyGen, setKeyGen] = useState(0),
+    [xaiSync, setXaiSync] = useState(0);
+  const destination =
+    provider === "compatible"
+      ? `${entry.preset ?? ""}:${entry.region ?? ""}:${entry.baseUrl ?? ""}`
+      : provider === "local"
+        ? (entry.baseUrl ?? "")
+        : "";
+  useEffect(() => {
+    setTyped(false);
+  }, [destination, keyGen]);
   const fromEnv = entry.source === "env";
   const status = !entry.configured
     ? "Non configuré"
@@ -139,6 +201,7 @@ function ProviderCard({
     setDone("");
     try {
       onView(await work());
+      if (provider === "xai") setXaiSync((n) => n + 1);
       setDone(message);
       setConfirming(false);
     } catch (failure) {
@@ -155,15 +218,28 @@ function ProviderCard({
         form.elements.namedItem(name) as HTMLInputElement | null
       )?.value.trim() ?? "";
     const apiKey = field("apiKey");
-    const input =
+    const optional = (name: string) =>
+      field(name) ? { [name]: field(name) } : {};
+    const input: ProviderConfigInput =
       provider === "local"
         ? {
             provider,
             baseUrl: field("baseUrl"),
-            ...(field("model") ? { model: field("model") } : {}),
+            ...optional("model"),
             ...(apiKey ? { apiKey } : {}),
           }
-        : { provider, apiKey };
+        : provider === "compatible"
+          ? {
+              provider,
+              preset: COMPATIBLE_PRESET_IDS.find((id) => id === field("preset")) ?? "custom",
+              ...optional("baseUrl"),
+              ...(field("region")
+                ? { region: BEDROCK_REGIONS.find((r) => r.code === field("region"))?.code }
+                : {}),
+              ...optional("model"),
+              ...(apiKey ? { apiKey } : {}),
+            }
+          : { provider, apiKey };
     // The key field is emptied before the answer, even on a refusal: a key never stays in the page.
     const secret = form.elements.namedItem("apiKey") as HTMLInputElement | null;
     if (secret) secret.value = "";
@@ -173,7 +249,8 @@ function ProviderCard({
       entry.configured ? `${label} mis à jour.` : `${label} activé.`,
     );
   }
-  const ready = provider === "local" || typed;
+  const keyOptional = provider === "local" || provider === "compatible";
+  const ready = keyOptional || typed;
   return (
     <article className="ez-gov-card" aria-label={`Fournisseur ${label}`}>
       <h3>
@@ -188,10 +265,21 @@ function ProviderCard({
           {status}
         </span>{" "}
         <SourceBadge source={entry.source} />
+        {entry.authMode && (
+          <>
+            {" "}
+            <span className="badge">
+              {entry.authMode === "oauth" ? "OAuth" : "Clé API"}
+            </span>
+          </>
+        )}
       </h3>
       <p className="ez-gov-hint">{HINTS[provider]}</p>
       {entry.baseUrl && (
         <p className="ez-gov-figure">
+          {entry.preset && entry.preset !== "custom" && (
+            <>{COMPATIBLE_PRESETS[entry.preset].label} · </>
+          )}
           Adresse : <code>{entry.baseUrl}</code>
           {entry.model && (
             <>
@@ -204,16 +292,21 @@ function ProviderCard({
       {entry.configured && diagnostic && diagnostic.models.length > 0 && (
         <p className="ez-gov-hint">Modèles : {diagnostic.models.join(", ")}</p>
       )}
-      {provider === "local" && entry.configured && (
+      {refreshable(provider) && entry.configured && (
         <button
           type="button"
           className="outline"
           disabled={busy}
-          title="Demander de nouveau au serveur local son état et ses modèles"
-          onClick={() => void act(refreshProviderConfig, `${label} vérifié.`)}
+          title={`Demander de nouveau à ${label} son état et ses modèles`}
+          onClick={() =>
+            void act(() => refreshProviderConfig(provider), `${label} vérifié.`)
+          }
         >
           <RefreshCw size={14} aria-hidden="true" /> Vérifier
         </button>
+      )}
+      {provider === "xai" && !fromEnv && (
+        <XaiSignIn entry={entry} sync={xaiSync} />
       )}
       {fromEnv ? (
         <p className="ez-gov-hint">
@@ -241,6 +334,7 @@ function ProviderCard({
                   placeholder={LOCAL_EXAMPLE}
                   defaultValue={entry.baseUrl ?? ""}
                   disabled={busy}
+                  onInput={() => setKeyGen((n) => n + 1)}
                 />
               </label>
               <label className="ez-gov-hint ez-gov-field">
@@ -258,13 +352,23 @@ function ProviderCard({
               </label>
             </>
           )}
+          {provider === "compatible" && (
+            <CompatibleFields
+              entry={entry}
+              busy={busy}
+              onDestinationChange={() => setKeyGen((n) => n + 1)}
+            />
+          )}
           <label className="ez-gov-hint ez-gov-field">
-            {provider === "local"
-              ? "Clé du serveur (facultatif)"
+            {keyOptional
+              ? provider === "local"
+                ? "Clé du serveur (facultatif)"
+                : "Clé API de la passerelle (facultatif)"
               : entry.configured
                 ? `Nouvelle clé API ${label}`
                 : `Clé API ${label}`}
             <input
+              key={`${destination}:${keyGen}`}
               name="apiKey"
               type="password"
               autoComplete="off"
@@ -277,6 +381,13 @@ function ProviderCard({
               }
             />
           </label>
+          {provider === "compatible" &&
+            entry.configured &&
+            entry.source !== "settings" && (
+              <p className="ez-gov-hint">
+                Laissez vide pour garder la clé enregistrée avec cette adresse.
+              </p>
+            )}
           <button className="black" disabled={busy || !ready}>
             {busy
               ? "Enregistrement…"
@@ -355,5 +466,251 @@ function ProviderCard({
         </p>
       )}
     </article>
+  );
+}
+
+/**
+ * The gateway's preset, its AWS Region for Bedrock, its address and its default model. A locked preset shows its own
+ * address read-only; LiteLLM and « Personnalisé » take the address the person types.
+ */
+function CompatibleFields({
+  entry,
+  busy,
+  onDestinationChange,
+}: {
+  entry: ProviderConfigView;
+  busy: boolean;
+  onDestinationChange(): void;
+}) {
+  const [preset, setPreset] = useState<CompatiblePresetId>(
+      entry.preset ?? "openrouter",
+    ),
+    [region, setRegion] = useState<BedrockRegion>(entry.region ?? "us-east-1");
+  useEffect(() => {
+    if (entry.preset) setPreset(entry.preset);
+    if (entry.region) setRegion(entry.region);
+  }, [entry.preset, entry.region]);
+  const chosen = COMPATIBLE_PRESETS[preset];
+  const locked = presetAddress(preset, region);
+  const saved = entry.preset === preset;
+  return (
+    <>
+      <label className="ez-gov-hint ez-gov-field">
+        Préréglage
+        <select
+          name="preset"
+          value={preset}
+          disabled={busy}
+          onChange={(event) => {
+            setPreset(
+              COMPATIBLE_PRESET_IDS.find((id) => id === event.target.value) ??
+                "custom",
+            );
+            onDestinationChange();
+          }}
+        >
+          {COMPATIBLE_PRESET_IDS.map((id) => (
+            <option key={id} value={id}>
+              {id === "custom" ? "Personnalisé" : COMPATIBLE_PRESETS[id].label}
+            </option>
+          ))}
+        </select>
+      </label>
+      {chosen.regions && (
+        <label className="ez-gov-hint ez-gov-field">
+          Région AWS
+          <select
+            name="region"
+            value={region}
+            disabled={busy}
+            onChange={(event) => {
+              setRegion(
+                BEDROCK_REGIONS.find((r) => r.code === event.target.value)
+                  ?.code ?? "us-east-1",
+              );
+              onDestinationChange();
+            }}
+          >
+            {BEDROCK_REGIONS.map((r) => (
+              <option key={r.code} value={r.code}>
+                {r.name} ({r.code})
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
+      <label className="ez-gov-hint ez-gov-field">
+        Adresse de la passerelle
+        {locked ? (
+          <input
+            name="baseUrl"
+            type="text"
+            readOnly
+            value={locked}
+            disabled={busy}
+          />
+        ) : (
+          <input
+            key={`${preset}:${entry.baseUrl ?? ""}`}
+            name="baseUrl"
+            type="text"
+            inputMode="url"
+            autoComplete="off"
+            spellCheck={false}
+            required
+            maxLength={2048}
+            placeholder={chosen.baseUrl || "https://passerelle.example/v1"}
+            defaultValue={saved ? (entry.baseUrl ?? "") : chosen.baseUrl}
+            disabled={busy}
+            onInput={onDestinationChange}
+          />
+        )}
+      </label>
+      <label className="ez-gov-hint ez-gov-field">
+        Modèle par défaut{chosen.defaultModel ? "" : " (facultatif)"}
+        <input
+          key={`${preset}:${entry.model ?? ""}`}
+          name="model"
+          type="text"
+          autoComplete="off"
+          spellCheck={false}
+          maxLength={200}
+          placeholder={chosen.defaultModel || "nom du modèle"}
+          defaultValue={saved ? (entry.model ?? "") : chosen.defaultModel}
+          disabled={busy}
+        />
+      </label>
+    </>
+  );
+}
+
+/**
+ * « Se connecter avec xAI (Grok) »: the device sign-in. The page reads its state every two seconds only while a code
+ * waits for its approval; a connection turns xAI on at once, and the next revision shows it.
+ */
+function XaiSignIn({
+  entry,
+  sync,
+}: {
+  entry: ProviderConfigView;
+  sync: number;
+}) {
+  const [oauth, setOauth] = useState<XaiOAuthState>({ state: "idle" }),
+    [pollTick, setPollTick] = useState(0),
+    [busy, setBusy] = useState(false),
+    [error, setError] = useState("");
+  useEffect(() => {
+    // One read when the card opens or xAI's mode changes, to show a code waiting or clear a reset sign-in.
+    const controller = new AbortController();
+    xaiOAuth("status", controller.signal).then(setOauth, () => {});
+    return () => controller.abort();
+  }, [entry.configured, entry.authMode, sync]);
+  useEffect(() => {
+    if (oauth.state !== "pending") return;
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+      xaiOAuth("status", controller.signal).then(
+        (next) => {
+          setError("");
+          setOauth(next);
+        },
+        (failure) => {
+          if (controller.signal.aborted) return;
+          setError(failure instanceof Error ? failure.message : "Échec.");
+          setPollTick((tick) => tick + 1);
+        },
+      );
+    }, OAUTH_POLL_MS);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [oauth, pollTick]);
+  async function run(action: OAuthAction) {
+    setBusy(true);
+    setError("");
+    try {
+      setOauth(await xaiOAuth(action));
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : "Échec.");
+    } finally {
+      setBusy(false);
+    }
+  }
+  const signedIn = entry.authMode === "oauth";
+  return (
+    <div
+      className="ez-gov-field"
+      role="group"
+      aria-label="Connexion xAI (Grok)"
+    >
+      {oauth.state === "pending" ? (
+        <div className="notice">
+          <p>
+            Ouvrez la page de xAI et approuvez le code{" "}
+            <code aria-label="Code xAI">{oauth.userCode}</code>.
+          </p>
+          <div className="actions">
+            <a
+              className="button black"
+              href={oauth.verificationUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              Ouvrir la page xAI <ExternalLink size={14} aria-hidden="true" />
+            </a>
+            <button
+              type="button"
+              className="outline"
+              disabled={busy}
+              onClick={() => void run("cancel")}
+            >
+              Annuler
+            </button>
+          </div>
+        </div>
+      ) : signedIn ? (
+        <button
+          type="button"
+          className="outline"
+          disabled={busy}
+          onClick={() => void run("disconnect")}
+        >
+          Déconnecter
+        </button>
+      ) : (
+        <button
+          type="button"
+          className="black"
+          disabled={busy}
+          onClick={() => void run("start")}
+        >
+          <KeyRound size={15} aria-hidden="true" /> Se connecter avec xAI (Grok)
+        </button>
+      )}
+      {oauth.state === "connected" && signedIn && (
+        <p className="ez-gov-hint" role="status">
+          xAI connecté.
+        </p>
+      )}
+      {oauth.state === "cancelled" && (
+        <p className="ez-gov-hint" role="status">
+          Connexion xAI annulée.
+        </p>
+      )}
+      {oauth.state === "failed" && (
+        <p className="notice" role="alert">
+          {oauth.message}
+        </p>
+      )}
+      {error && (
+        <p className="notice" role="alert">
+          {error}
+        </p>
+      )}
+      {!signedIn && oauth.state !== "pending" && (
+        <p className="ez-gov-hint">Ou collez une clé API xAI ci-dessous.</p>
+      )}
+    </div>
   );
 }

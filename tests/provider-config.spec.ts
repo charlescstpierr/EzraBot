@@ -232,3 +232,124 @@ test("Préférences → Fournisseurs IA : OpenAI puis Ollama activés à chaud, 
   );
   rmSync(join(PROOF, "video"), { recursive: true, force: true });
 });
+
+test("Fournisseurs IA : xAI (Grok) par connexion à code, puis la Passerelle API par préréglage OpenBot, sans laisser de secret", async ({
+  browser,
+}) => {
+  test.setTimeout(90_000);
+  const GATEWAY_KEY = "aws-bedrock-qa-ui-key-123456";
+  const context = await browser.newContext({
+    viewport: { width: 1280, height: 1600 },
+  });
+  const page = await context.newPage();
+  const bodies: string[] = [];
+  page.on("response", async (response) => {
+    if (response.url().includes("/api/") && !response.url().includes("/api/stream"))
+      bodies.push(await response.text().catch(() => ""));
+  });
+  await page.goto(QA);
+  await openProviders(page);
+
+  const xai = card(page, "xAI (Grok)");
+  await expect(xai).toContainText("Non configuré");
+  await expect(xai.getByLabel("Clé API xAI (Grok)")).toBeVisible();
+  await xai.getByRole("button", { name: "Se connecter avec xAI (Grok)" }).click();
+  await expect(xai.getByLabel("Code xAI")).toHaveText("ABCD-EFGH");
+  const link = xai.getByRole("link", { name: /Ouvrir la page xAI/ });
+  await expect(link).toHaveAttribute("href", "http://127.0.0.1:4386/device");
+  await expect(link).toHaveAttribute("target", "_blank");
+  await expect(link).toHaveAttribute("rel", "noopener noreferrer");
+  await shots(page, "07-xai-code");
+  await xai.getByRole("button", { name: "Annuler" }).click();
+  await expect(xai.getByRole("status")).toHaveText("Connexion xAI annulée.");
+
+  await xai.getByRole("button", { name: "Se connecter avec xAI (Grok)" }).click();
+  await expect(xai.getByLabel("Code xAI")).toHaveText("ABCD-EFGH");
+  await fetch(`${QA}/qa/xai?approve=1`);
+  await expect(xai.getByRole("status")).toHaveText("xAI connecté.");
+  await expect(xai).toContainText("OAuth");
+  await expect(xai).toContainText("Prêt");
+  await expect(xai).toContainText("grok-4.7");
+  await shots(page, "08-xai-connecte");
+  await expectNoKey(page, "qa-xai-access-token");
+  await expectNoKey(page, "qa-xai-refresh-token");
+  await xai.getByRole("button", { name: "Déconnecter" }).click();
+  await expect(xai).toContainText("Non configuré");
+
+  const gateway = card(page, "Passerelle API");
+  await expect(gateway).toContainText("Non configuré");
+  const address = gateway.getByLabel("Adresse de la passerelle");
+  await expect(address).toHaveValue("https://openrouter.ai/api/v1");
+  await expect(address).toHaveAttribute("readonly", "");
+  await gateway.getByLabel("Préréglage").selectOption("litellm");
+  await expect(address).toHaveValue("http://127.0.0.1:4000/v1");
+  await expect(address).not.toHaveAttribute("readonly", "");
+  // Typing a key then editing baseUrl or changing destination clears the typed key so it can never be sent to another gateway.
+  await gateway
+    .getByLabel("Clé API de la passerelle (facultatif)")
+    .fill("temp-litellm-key-12345");
+  await address.fill("http://127.0.0.1:4001/v1");
+  await expect(
+    gateway.getByLabel("Clé API de la passerelle (facultatif)"),
+  ).toHaveValue("");
+  await gateway
+    .getByLabel("Clé API de la passerelle (facultatif)")
+    .fill("temp-litellm-key-67890");
+  await gateway.getByLabel("Préréglage").selectOption("bedrock");
+  await expect(
+    gateway.getByLabel("Clé API de la passerelle (facultatif)"),
+  ).toHaveValue("");
+  await gateway.getByLabel("Région AWS").selectOption("eu-west-3");
+  await expect(address).toHaveValue(
+    "https://bedrock-runtime.eu-west-3.amazonaws.com/openai/v1",
+  );
+  await expect(gateway.getByLabel("Modèle par défaut")).toHaveValue(
+    "global.anthropic.claude-sonnet-5-5",
+  );
+  await gateway
+    .getByLabel("Clé API de la passerelle (facultatif)")
+    .fill(GATEWAY_KEY);
+  await gateway.getByRole("button", { name: "Activer" }).click();
+  await expect(gateway.getByRole("status")).toHaveText(
+    "Passerelle API activé.",
+  );
+  await expect(gateway).toContainText("Prêt");
+  await expect(gateway).toContainText("Amazon Bedrock");
+  await expect(gateway).toContainText(
+    "https://bedrock-runtime.eu-west-3.amazonaws.com/openai/v1",
+  );
+  await expect(
+    gateway.getByLabel("Clé API de la passerelle (facultatif)"),
+  ).toHaveValue("");
+  await shots(page, "09-passerelle-bedrock");
+  await expectNoKey(page, GATEWAY_KEY);
+
+  // If another tab switches the gateway destination, an unsaved key typed in this tab is cleared immediately.
+  const UNSAVED_KEY = "unsaved-bedrock-key-012345";
+  await gateway
+    .getByLabel("Clé API de la passerelle (facultatif)")
+    .fill(UNSAVED_KEY);
+  const other = await context.newPage();
+  await other.goto(QA);
+  await openProviders(other);
+  const otherGateway = card(other, "Passerelle API");
+  await otherGateway.getByLabel("Préréglage").selectOption("openrouter");
+  await otherGateway.getByRole("button", { name: "Mettre à jour" }).click();
+  await expect(otherGateway.getByRole("status")).toHaveText(
+    "Passerelle API mis à jour.",
+  );
+  await other.close();
+  await expect(gateway.getByLabel("Adresse de la passerelle")).toHaveValue(
+    "https://openrouter.ai/api/v1",
+  );
+  await expect(
+    gateway.getByLabel("Clé API de la passerelle (facultatif)"),
+  ).toHaveValue("");
+  await expectNoKey(page, UNSAVED_KEY);
+
+  for (const body of bodies) {
+    expect(body).not.toContain(GATEWAY_KEY);
+    expect(body).not.toContain("qa-xai-access-token");
+  }
+  await context.close();
+});

@@ -1,12 +1,40 @@
 import { randomBytes, randomUUID, scryptSync, timingSafeEqual } from 'node:crypto';
+import { z } from 'zod';
 import type { DesktopIpcRequest } from './desktop-bridge.js';
 import { PROVIDER_KEY_PATTERN, type ProviderKeySource } from './tools-protocol.js';
 
 /** The named secrets of the desktop vault. A request without a slot names the Composio key. */
-export const VAULT_SLOTS = ['composio', 'openai', 'anthropic', 'gemini', 'local', 'honcho', 'telegram', 'slack-app', 'slack-bot', 'brave', 'tavily'] as const;
+export const VAULT_SLOTS = ['composio', 'openai', 'anthropic', 'gemini', 'local', 'honcho', 'telegram', 'slack-app', 'slack-bot', 'brave', 'tavily', 'xai', 'compatible'] as const;
 export type VaultSlot = (typeof VAULT_SLOTS)[number];
 
 const invalidKey = (slot: VaultSlot) => new RangeError(slot === 'composio' ? 'Clé Composio invalide.' : 'Clé API invalide.');
+
+/** A token of the xAI sign-in: visible ASCII without the quote or backslash, so its JSON needs no escape. */
+const OAUTH_TOKEN = /^[\x21\x23-\x5b\x5d-\x7e]{1,8000}$/;
+/** The xAI sign-in kept in the `xai` slot, serialized whole. No other field is accepted. */
+export const XaiOAuthSecretSchema = z.strictObject({
+  accessToken: z.string().regex(OAUTH_TOKEN),
+  refreshToken: z.string().regex(OAUTH_TOKEN),
+  /** Milliseconds since the epoch. */
+  expiresAt: z.number().int().positive(),
+  clientId: z.string().regex(/^[A-Za-z0-9._-]{1,200}$/),
+});
+export type XaiOAuthSecret = z.infer<typeof XaiOAuthSecretSchema>;
+export const MAX_OAUTH_SECRET_BYTES = 16 * 1024;
+
+export function parseXaiOAuthSecret(value: string): XaiOAuthSecret | null {
+  if (value.length > MAX_OAUTH_SECRET_BYTES || !/^[\x20-\x7e]+$/.test(value)) return null;
+  try {
+    const parsed = XaiOAuthSecretSchema.safeParse(JSON.parse(value));
+    return parsed.success ? parsed.data : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Each slot holds an API key; `xai` holds either an API key or the serialized xAI sign-in so switching modes is atomic. */
+export const isValidSecret = (value: string, slot: VaultSlot): boolean =>
+  slot === 'xai' ? parseXaiOAuthSecret(value.trim()) !== null || isValidProviderKey(value) : isValidProviderKey(value);
 
 /**
  * Keeps provider keys (Composio and the AI providers) off disk in plaintext.
@@ -66,7 +94,7 @@ export function createSessionKeyStore(): ProviderKeyStore {
     persistent: false,
     async load() { return null; },
     async save(key: string, slot: VaultSlot = 'composio') {
-      if (!isValidProviderKey(key)) throw invalidKey(slot);
+      if (!isValidSecret(key, slot)) throw invalidKey(slot);
       return 'session';
     },
     async remove() {},
@@ -127,7 +155,7 @@ export function createIpcKeyStore(channel: IpcChannel, timeoutMs = 5000): Provid
         persistent = reply.persistent;
         if (typeof reply.key !== 'string') return null;
         const trimmed = reply.key.trim();
-        return isValidProviderKey(trimmed) ? trimmed : null;
+        return isValidSecret(trimmed, slot) ? trimmed : null;
       } catch {
         persistent = false;
         return null;
@@ -135,7 +163,7 @@ export function createIpcKeyStore(channel: IpcChannel, timeoutMs = 5000): Provid
     },
     async save(key: string, slot: VaultSlot = 'composio') {
       const value = key.trim();
-      if (!isValidProviderKey(value)) throw invalidKey(slot);
+      if (!isValidSecret(value, slot)) throw invalidKey(slot);
       const reply = await request({ type: 'vault:save', id: randomUUID(), key: value, ...named(slot) });
       if (reply.type !== 'vault:ack' || !reply.ok) throw new Error('vault:save_failed');
       const source = reply.source ?? 'vault';

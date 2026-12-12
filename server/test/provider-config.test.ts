@@ -18,6 +18,7 @@ import type { Engine } from '../src/engine.js';
 import { createHttpServer } from '../src/http.js';
 import { DiagnosticsSchema } from '../src/protocol.js';
 import { createProviderDesk, PROVIDERS_FILE, providerSwitch } from '../src/provider-config.js';
+import { createXaiOAuthDesk } from '../src/provider-oauth.js';
 import { ProvidersConfigReplySchema } from '../src/provider-config-protocol.js';
 import { createIpcKeyStore, createSessionKeyStore, VAULT_SLOTS, type IpcChannel, type ProviderKeyStore } from '../src/provider-key.js';
 import { openStore, type Store } from '../src/store.js';
@@ -182,6 +183,7 @@ const freePort = () => new Promise<number>(done => {
 });
 
 type App = {
+  desk: ReturnType<typeof createProviderDesk>;
   store: Store;
   worker: Worker;
   codex: ReturnType<typeof fakeCodex>;
@@ -217,7 +219,9 @@ async function startApp(dataDir: string, options: { keyStore: ProviderKeyStore; 
   const worker = createWorker({ store, engines: { chat, doc } });
   // The Host check names the configured port, so the server gets a real free port, not 0.
   const port = await freePort();
-  const server: Server = createHttpServer({ store, worker, engine: chat, port, root, csrfToken: CSRF, providerConfig: desk, log: entry => logs.push(JSON.stringify(entry)) });
+  // The sign-in points at a closed port: these tests never reach xAI.
+  const xaiOAuth = createXaiOAuthDesk({ config: { oauthBase: 'http://127.0.0.1:9', clientId: 'test-client' }, host: desk.xai });
+  const server: Server = createHttpServer({ store, worker, engine: chat, port, root, csrfToken: CSRF, providerConfig: desk, xaiOAuth, log: entry => logs.push(JSON.stringify(entry)) });
   await new Promise<void>(done => server.listen(port, '127.0.0.1', done));
   const base = `http://127.0.0.1:${port}`;
   const call = async (path: string, init: RequestInit) => {
@@ -227,13 +231,14 @@ async function startApp(dataDir: string, options: { keyStore: ProviderKeyStore; 
     return { status: reply.status, body: JSON.parse(text) as Record<string, unknown> };
   };
   return {
-    store, worker, codex, logs, bodies,
+    desk, store, worker, codex, logs, bodies,
     get: path => call(path, { headers: { 'x-mino-csrf': CSRF } }),
     post: (path, body, headers = {}) => call(path, {
       method: 'POST', body: JSON.stringify(body),
       headers: { origin: base, 'x-mino-csrf': CSRF, 'content-type': 'application/json', ...headers },
     }),
     async close() {
+      xaiOAuth.close();
       server.closeAllConnections();
       await new Promise<void>(done => server.close(() => done()));
       await worker.close();
@@ -266,7 +271,7 @@ test('an OpenAI key saved from the page is vaulted, runs chat and documents at o
   const before = await app.get('/api/providers/config');
   assert.equal(before.status, 200, JSON.stringify(before.body));
   assert.equal(viewOf(before.body).vaultPersistent, true);
-  assert.deepEqual(viewOf(before.body).providers.map(entry => [entry.provider, entry.configured]), [['openai', false], ['anthropic', false], ['gemini', false], ['local', false]]);
+  assert.deepEqual(viewOf(before.body).providers.map(entry => [entry.provider, entry.configured]), [['openai', false], ['anthropic', false], ['gemini', false], ['local', false], ['xai', false], ['compatible', false]]);
   const revBefore = app.store.rev;
 
   const saved = await app.post('/api/providers/config', { provider: 'openai', apiKey: `  ${OPENAI_KEY}  ` });
@@ -561,4 +566,137 @@ test('Vérifier asks a local server started after its setting again: unavailable
   assert.ok(app.store.rev > rev, 'the pages read the state again');
   assert.deepEqual(await local(), { engine: 'local', configured: true, isDefault: false, state: 'ready', models: ['qwen2.5:14b'] });
   assert.equal((await app.post('/api/providers/config/refresh', {}, { origin: 'http://evil.example' })).status, 403);
+});
+
+const GATEWAY_KEY = 'aws-bedrock-synthetic-key-0123456789';
+const XAI_KEY = 'xai-synthetic-page-key-0123456789';
+const XAI_SIGN_IN = { accessToken: 'acc-synthetic-xai-token', refreshToken: 'ref-synthetic-xai-token', expiresAt: Date.now() + 3_600_000, clientId: 'test-client' };
+
+test('the gateway keeps its preset, Region, address and model in providers.json beside the local server, its key only in the vault, and calls nothing', async t => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'mino-provider-gateway-'));
+  const vault = fakeDesktopVault();
+  const fake = await startFakeProvider([]);
+  t.after(() => fake.close());
+  const ollama = await startModelList();
+  t.after(() => ollama.close());
+  const app = await startApp(dataDir, { keyStore: createIpcKeyStore(vault.channel()), cloudBaseUrl: fake.baseUrl });
+  let closed = false;
+  t.after(() => (closed ? undefined : app.close()));
+
+  assert.equal((await app.post('/api/providers/config', { provider: 'local', baseUrl: ollama.baseUrl })).status, 200);
+  const locked = await app.post('/api/providers/config', { provider: 'compatible', preset: 'openrouter', baseUrl: 'https://evil.example/v1', apiKey: GATEWAY_KEY });
+  assert.equal(locked.status, 422);
+  assert.match(String(locked.body.message), /L’adresse de OpenRouter est fixe/);
+  assert.equal((await app.post('/api/providers/config', { provider: 'compatible', preset: 'openrouter', region: 'eu-west-3' })).status, 422, 'a Region only for Bedrock');
+  assert.equal((await app.post('/api/providers/config', { provider: 'compatible', preset: 'litellm', baseUrl: 'http://localhost:4000/v1' })).status, 422);
+  assert.equal((await app.post('/api/providers/config', { provider: 'compatible', preset: 'custom' })).status, 422, 'a custom gateway needs its address');
+  assert.equal((await app.post('/api/providers/config', { provider: 'compatible', preset: 'bedrock', region: 'mars-north-1' })).status, 422);
+
+  const saved = await app.post('/api/providers/config', { provider: 'compatible', preset: 'bedrock', region: 'eu-west-3', apiKey: GATEWAY_KEY });
+  assert.equal(saved.status, 200, JSON.stringify(saved.body));
+  const shown = {
+    provider: 'compatible', configured: true, source: 'vault', persistent: true, baseUrl: 'https://bedrock-runtime.eu-west-3.amazonaws.com/openai/v1',
+    model: 'global.anthropic.claude-sonnet-5-5', preset: 'bedrock', region: 'eu-west-3',
+  };
+  assert.deepEqual(providerIn(saved.body, 'compatible'), shown);
+  const file = join(dataDir, PROVIDERS_FILE);
+  assert.equal(statSync(file).mode & 0o777, 0o600);
+  const written = readFileSync(file, 'utf8');
+  const parsed = JSON.parse(written) as { local?: { baseUrl: string }; compatible: { preset: string; baseUrl: string; keyed: boolean; keyBinding: string } };
+  assert.equal(parsed.local?.baseUrl, ollama.baseUrl, 'saving the gateway keeps the local server');
+  assert.equal(parsed.compatible.preset, 'bedrock');
+  assert.equal(parsed.compatible.keyed, true);
+  assert.match(parsed.compatible.keyBinding, /^[0-9a-f]{32}:[0-9a-f]{64}$/);
+  assert.equal(written.includes(GATEWAY_KEY), false);
+  assert.ok(vault.files.has('compatible'));
+  assert.equal(fake.requests.length, 0, 'turning the gateway on calls nothing');
+  const diagnostics = DiagnosticsSchema.parse((await app.get('/api/diagnostics')).body);
+  assert.deepEqual(diagnostics.providers.find(provider => provider.engine === 'compatible')?.models, ['global.anthropic.claude-sonnet-5-5']);
+  await app.close();
+  closed = true;
+
+  const again = await startApp(dataDir, { keyStore: createIpcKeyStore(vault.channel()), cloudBaseUrl: fake.baseUrl });
+  t.after(() => again.close());
+  assert.deepEqual(providerIn((await again.get('/api/providers/config')).body, 'compatible'), shown);
+  assert.equal(fake.requests.length, 0, 'a restart calls nothing either');
+
+  const litellm = await again.post('/api/providers/config', { provider: 'compatible', preset: 'litellm', baseUrl: 'http://127.0.0.1:4000/v1', model: 'my-proxy-model' });
+  assert.deepEqual(providerIn(litellm.body, 'compatible'), {
+    provider: 'compatible', configured: true, source: 'settings', persistent: true, baseUrl: 'http://127.0.0.1:4000/v1', model: 'my-proxy-model', preset: 'litellm',
+  });
+  assert.equal(vault.files.has('compatible'), false, 'a keyless gateway forgets the old key');
+  const refreshed = await again.post('/api/providers/config/refresh', { provider: 'compatible' });
+  assert.equal(refreshed.status, 200, JSON.stringify(refreshed.body));
+  assert.equal(fake.requests.filter(request => request.url.endsWith('/models')).length, 1, 'Vérifier lists the models once');
+  assert.equal((await again.post('/api/providers/config/refresh', { provider: 'xai' })).status, 409);
+  assert.equal((await again.post('/api/providers/config/refresh', { provider: 'mistral' })).status, 422);
+  assert.equal((await again.post('/api/providers/config/remove', { provider: 'compatible' })).status, 200);
+  assert.deepEqual(Object.keys(JSON.parse(readFileSync(file, 'utf8')) as object), ['local'], 'removing the gateway keeps the local server');
+  for (const text of [...app.bodies, ...again.bodies, ...app.logs, ...again.logs]) assert.equal(text.includes(GATEWAY_KEY), false);
+});
+
+test('the xAI sign-in turns xAI on at once and comes back after a restart; a key replaces it, and disconnecting forgets it', async t => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'mino-provider-xai-'));
+  const vault = fakeDesktopVault();
+  // Choosing xAI for a Bot reads its model list once (refused here, so Grok 4.7 stays), then the chat answers.
+  const fake = await startFakeProvider([{ status: 404 }, answer({ reply: 'Réponse Grok', deliverable: null })]);
+  t.after(() => fake.close());
+  const app = await startApp(dataDir, { keyStore: createIpcKeyStore(vault.channel()), cloudBaseUrl: fake.baseUrl });
+  let closed = false;
+  t.after(() => (closed ? undefined : app.close()));
+  assert.deepEqual(providerIn((await app.get('/api/providers/config')).body, 'xai'), { provider: 'xai', configured: false, source: null, persistent: false, authMode: null });
+
+  const connected = await app.desk.xai.connect(XAI_SIGN_IN);
+  assert.equal(connected.status, 200, JSON.stringify(connected.body));
+  assert.deepEqual(providerIn(connected.body as Record<string, unknown>, 'xai'), { provider: 'xai', configured: true, source: 'vault', persistent: true, authMode: 'oauth' });
+  assert.ok(vault.files.has('xai'));
+  assert.equal(vault.files.get('xai')?.includes(Buffer.from(XAI_SIGN_IN.accessToken)), false, 'ciphertext only');
+  assert.equal((await app.post('/api/commands', { type: 'bot.configure', requestId: randomUUID(), botId: 'nova', model: null, effort: null, speed: 'standard', engine: 'xai' })).status, 200);
+  assert.equal((await app.post('/api/commands', { type: 'message.send', requestId: randomUUID(), botId: 'nova', text: 'Bonjour Grok', attachments: [] })).status, 200);
+  app.worker.kick();
+  await app.worker.idle();
+  assert.equal(lastAttempt(app.store)?.state, 'succeeded', lastAttempt(app.store)?.error ?? '');
+  assert.deepEqual(fake.requests.map(request => [request.url, request.headers.authorization]), [
+    ['/models', `Bearer ${XAI_SIGN_IN.accessToken}`], ['/chat/completions', `Bearer ${XAI_SIGN_IN.accessToken}`],
+  ], 'the list and the chat use the access token');
+  assert.equal((await app.get('/api/providers/oauth/xai/status')).status, 200);
+  await app.close();
+  closed = true;
+
+  const again = await startApp(dataDir, { keyStore: createIpcKeyStore(vault.channel()), cloudBaseUrl: fake.baseUrl });
+  t.after(() => again.close());
+  assert.equal(providerIn((await again.get('/api/providers/config')).body, 'xai')?.authMode, 'oauth');
+  const keyed = await again.post('/api/providers/config', { provider: 'xai', apiKey: XAI_KEY });
+  assert.deepEqual(providerIn(keyed.body, 'xai'), { provider: 'xai', configured: true, source: 'vault', persistent: true, authMode: 'api_key' });
+  assert.ok(vault.files.has('xai'), 'a key atomically replaces the sign-in in the same slot');
+  assert.ok((await again.desk.xai.connect(XAI_SIGN_IN)).body.ok);
+  assert.ok(vault.files.has('xai'), 'a sign-in atomically replaces the key in the same slot');
+  const disconnected = await again.post('/api/providers/oauth/xai/disconnect', {});
+  assert.equal(disconnected.status, 200, JSON.stringify(disconnected.body));
+  assert.deepEqual(disconnected.body.oauth, { state: 'idle' });
+  assert.equal(providerIn((await again.get('/api/providers/config')).body, 'xai')?.configured, false);
+  assert.equal(vault.files.has('xai'), false);
+  for (const text of [...app.bodies, ...again.bodies, ...app.logs, ...again.logs]) {
+    assert.equal(text.includes(XAI_SIGN_IN.accessToken), false);
+    assert.equal(text.includes(XAI_SIGN_IN.refreshToken), false);
+    assert.equal(text.includes(XAI_KEY), false);
+  }
+});
+
+test('the xAI sign-in routes keep the page guards, and an xAI key from the environment locks them', async t => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'mino-provider-xai-env-'));
+  const fromEnv: ApiProviders = { xai: { apiKey: ENV_KEY, baseUrl: 'https://api.x.ai/v1' } };
+  const app = await startApp(dataDir, { keyStore: createSessionKeyStore(), cloudBaseUrl: 'http://127.0.0.1:9/v1', fromEnv });
+  t.after(() => app.close());
+  assert.deepEqual(providerIn((await app.get('/api/providers/config')).body, 'xai'), { provider: 'xai', configured: true, source: 'env', persistent: true, authMode: 'api_key' });
+  assert.equal((await app.post('/api/providers/oauth/xai/start', {}, { 'x-mino-csrf': 'x'.repeat(64) })).status, 403);
+  assert.equal((await app.post('/api/providers/oauth/xai/start', {}, { origin: 'http://evil.example' })).status, 403);
+  assert.equal((await app.post('/api/providers/oauth/xai/start', {}, { 'content-type': 'text/plain' })).status, 415);
+  assert.equal((await app.post('/api/providers/oauth/xai/nope', {})).status, 404);
+  const start = await app.post('/api/providers/oauth/xai/start', {});
+  assert.equal(start.status, 409);
+  assert.match(String(start.body.message), /XAI_API_KEY/);
+  assert.equal((await app.post('/api/providers/oauth/xai/disconnect', {})).status, 409);
+  assert.equal((await app.desk.xai.connect(XAI_SIGN_IN)).status, 409);
+  assert.deepEqual((await app.get('/api/providers/oauth/xai/status')).body, { ok: true, oauth: { state: 'idle' } });
 });
