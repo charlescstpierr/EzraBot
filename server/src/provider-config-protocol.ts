@@ -91,6 +91,8 @@ export type XaiOAuthDesk = {
   status(): XaiOAuthReply;
   cancel(): Promise<XaiOAuthReply>;
   disconnect(): Promise<XaiOAuthReply>;
+  /** Stops any waiting sign-in and clears the OAuth state when xAI is changed or removed directly. */
+  reset(): void;
   /** Stops a sign-in still waiting for its approval. */
   close(): void;
 };

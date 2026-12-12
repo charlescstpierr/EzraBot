@@ -36,7 +36,7 @@ const LABELS: Record<ApiEngineKind, string> = {
   gemini: "Gemini",
   local: "Local (Ollama / vLLM)",
   xai: "xAI (Grok)",
-  compatible: "Passerelle OpenAI",
+  compatible: "Passerelle API",
 };
 const HINTS: Record<ApiEngineKind, string> = {
   openai:
@@ -361,6 +361,13 @@ function ProviderCard({
               }
             />
           </label>
+          {provider === "compatible" &&
+            entry.configured &&
+            entry.source !== "settings" && (
+              <p className="ez-gov-hint">
+                Laissez vide pour garder la clé enregistrée avec cette adresse.
+              </p>
+            )}
           <button className="black" disabled={busy || !ready}>
             {busy
               ? "Enregistrement…"
@@ -457,6 +464,10 @@ function CompatibleFields({
       entry.preset ?? "openrouter",
     ),
     [region, setRegion] = useState<BedrockRegion>(entry.region ?? "us-east-1");
+  useEffect(() => {
+    if (entry.preset) setPreset(entry.preset);
+    if (entry.region) setRegion(entry.region);
+  }, [entry.preset, entry.region]);
   const chosen = COMPATIBLE_PRESETS[preset];
   const locked = presetAddress(preset, region);
   const saved = entry.preset === preset;
@@ -516,7 +527,7 @@ function CompatibleFields({
           />
         ) : (
           <input
-            key={preset}
+            key={`${preset}:${entry.baseUrl ?? ""}`}
             name="baseUrl"
             type="text"
             inputMode="url"
@@ -533,7 +544,7 @@ function CompatibleFields({
       <label className="ez-gov-hint ez-gov-field">
         Modèle par défaut{chosen.defaultModel ? "" : " (facultatif)"}
         <input
-          key={preset}
+          key={`${preset}:${entry.model ?? ""}`}
           name="model"
           type="text"
           autoComplete="off"
@@ -558,11 +569,11 @@ function XaiSignIn({ entry }: { entry: ProviderConfigView }) {
     [busy, setBusy] = useState(false),
     [error, setError] = useState("");
   useEffect(() => {
-    // One read when the card opens, to show a code still waiting from an earlier visit.
+    // One read when the card opens or xAI's mode changes, to show a code waiting or clear a reset sign-in.
     const controller = new AbortController();
     xaiOAuth("status", controller.signal).then(setOauth, () => {});
     return () => controller.abort();
-  }, []);
+  }, [entry.configured, entry.authMode]);
   useEffect(() => {
     if (oauth.state !== "pending") return;
     const controller = new AbortController();
@@ -646,7 +657,7 @@ function XaiSignIn({ entry }: { entry: ProviderConfigView }) {
           <KeyRound size={15} aria-hidden="true" /> Se connecter avec xAI (Grok)
         </button>
       )}
-      {oauth.state === "connected" && (
+      {oauth.state === "connected" && signedIn && (
         <p className="ez-gov-hint" role="status">
           xAI connecté.
         </p>

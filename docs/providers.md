@@ -31,7 +31,7 @@ MINO_CHAT_ENGINE=compatible MINO_COMPATIBLE_BASE_URL=https://openrouter.ai/api/v
 
 ## Configuration dans l’application
 
-**Préférences → Gouvernance → Fournisseurs IA** configure OpenAI, Anthropic, Gemini, xAI (Grok), la passerelle OpenAI et le serveur local sans variable d’environnement et sans redémarrage.
+**Préférences → Gouvernance → Fournisseurs IA** configure OpenAI, Anthropic, Gemini, xAI (Grok), la passerelle API (compatible OpenAI) et le serveur local sans variable d’environnement et sans redémarrage.
 
 - OpenAI, Anthropic et Gemini demandent leur clé API. Le serveur local demande son adresse (IP de bouclage littérale), un modèle facultatif et une clé facultative.
 - Le fournisseur est actif dès l’enregistrement : pour le chat, pour les documents, dans la création d’un Bot et dans ses réglages de modèle.
@@ -78,9 +78,9 @@ Variables facultatives :
 
 Les routes `GET /api/providers/oauth/xai/status`, `POST /api/providers/oauth/xai/start`, `POST /api/providers/oauth/xai/cancel` et `POST /api/providers/oauth/xai/disconnect` exigent le jeton de la page, comme les autres routes du PC.
 
-## Passerelle OpenAI
+## Passerelle API (compatible OpenAI)
 
-La carte **Passerelle OpenAI** propose un préréglage par service :
+La carte **Passerelle API** propose un préréglage par service :
 
 | Préréglage | Adresse | Modèle par défaut |
 | --- | --- | --- |
@@ -93,7 +93,7 @@ La carte **Passerelle OpenAI** propose un préréglage par service :
 
 - Une adresse fixe ne peut pas être changée : le serveur refuse une autre adresse pour ce préréglage (HTTP 422). Une région n’est acceptée que pour Amazon Bedrock.
 - L’adresse doit être https, ou http sur une IP de bouclage littérale (`127.0.0.0/8`, `[::1]`). Elle ne contient ni identifiant, ni `?`, ni `#`.
-- La clé est facultative. Elle va dans le trousseau (`compatible.key.enc`). Le modèle est facultatif quand le préréglage a un modèle par défaut.
+- La clé est facultative. Elle va dans le trousseau (`compatible.key.enc`). Modifier le modèle sur la même adresse sans ressaisir de clé conserve la clé enregistrée ; changer d’adresse sans clé oublie l’ancienne clé. Le modèle est facultatif quand le préréglage a un modèle par défaut.
 - L’adresse, le modèle et le préréglage vont dans `providers.json`, avec la même liaison à la clé que le serveur local : au redémarrage, une ancienne adresse ne reçoit jamais la nouvelle clé.
 
 Par variables d’environnement :
@@ -102,7 +102,7 @@ Par variables d’environnement :
 MINO_COMPATIBLE_BASE_URL=https://openrouter.ai/api/v1 MINO_COMPATIBLE_API_KEY=… MINO_COMPATIBLE_MODEL=anthropic/claude-sonnet-5.5 npm start
 ```
 
-`MINO_COMPATIBLE_API_KEY` et `MINO_COMPATIBLE_MODEL` sont facultatives et exigent `MINO_COMPATIBLE_BASE_URL`. Les trois variables quittent `process.env` au démarrage. La requête suit les mêmes règles que le serveur local : pas de `reasoning_effort`, `max_tokens`, `response_format: { "type": "json_object" }` et le schéma dans les consignes.
+`MINO_COMPATIBLE_API_KEY` et `MINO_COMPATIBLE_MODEL` sont facultatives et exigent `MINO_COMPATIBLE_BASE_URL`. Les trois variables quittent `process.env` au démarrage. La requête suit les mêmes règles que le serveur local : pas de `reasoning_effort`, `max_tokens`, `response_format: { "type": "json_object" }`, le schéma dans les consignes, et les images partent par leur description.
 
 Une requête de la passerelle n’a pas de prix connu : son coût reste `NULL` (**Coût inconnu**), jamais zéro. Le service facture selon ses propres tarifs.
 
@@ -110,11 +110,11 @@ Une requête de la passerelle n’a pas de prix connu : son coût reste `NULL` (
 
 Pour xAI et la passerelle, le catalogue se lit avec `GET <adresse>/models` :
 
-- Aucune lecture au démarrage. La première lecture a lieu quand un catalogue est demandé (réglage d’un Bot) ou quand un tour demande un modèle inconnu. Un tour sur le modèle par défaut ou sur un modèle déjà connu part sans lecture.
+- Aucune lecture au démarrage. Une passerelle sans modèle par défaut démarre à l’état `starting` jusqu’à la première lecture, ce qui permet d’enregistrer le choix sur un Bot avant la découverte. La lecture a lieu à l’enregistrement depuis **Fournisseurs IA** si aucun modèle par défaut n’est saisi, sur **Vérifier**, ou quand un tour demande un modèle non connu. Un tour sur le modèle par défaut ou sur un modèle déjà connu part sans lecture.
 - Le résultat est gardé 5 minutes, échec compris. Plusieurs demandes simultanées partagent une seule lecture.
 - La lecture dure 3 secondes au plus et garde 1 Mio au plus. Un identifiant invalide, ou qui contient la clé, est ignoré.
-- Si la lecture échoue, le catalogue garde les modèles connus (le modèle configuré, et `grok-4.7` pour xAI). Sans modèle connu, le moteur passe à `unavailable`.
-- **Vérifier** et `POST /api/providers/config/refresh` avec `{ "provider": "xai" }` ou `{ "provider": "compatible" }` relisent le catalogue tout de suite. Sans corps, la route relit le serveur local, comme avant.
+- Si la lecture échoue, le catalogue retombe sur les seuls modèles connus (le modèle configuré, et `grok-4.7` pour xAI). Sans modèle connu, le moteur passe à `unavailable`.
+- **Vérifier** et `POST /api/providers/config/refresh` avec `{ "provider": "xai" }` ou `{ "provider": "compatible" }` relisent le catalogue une fois et mettent à jour les moteurs chat et document. Sans corps, la route relit le serveur local, comme avant.
 
 ## Modèle local (Ollama, vLLM)
 

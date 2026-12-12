@@ -95,6 +95,8 @@ export type Engine = {
   catalog(): Promise<EngineStatus>;
   /** Asks the provider again for its models, past any cache. Only the engines that read a model list have it. */
   refreshCatalog?(): Promise<EngineStatus>;
+  /** Adopts a fresh catalog already read by another router for the same provider, without a second network call. */
+  syncCatalog?(status: EngineStatus): void;
   run(input: RunInput): Promise<EngineOutcome>;
   /**
    * Usage notifications for any thread on the connection, including ones that arrive after a turn ended.

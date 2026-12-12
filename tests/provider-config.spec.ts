@@ -233,7 +233,7 @@ test("Préférences → Fournisseurs IA : OpenAI puis Ollama activés à chaud, 
   rmSync(join(PROOF, "video"), { recursive: true, force: true });
 });
 
-test("Fournisseurs IA : xAI (Grok) par connexion à code, puis la Passerelle OpenAI par préréglage OpenBot, sans laisser de secret", async ({
+test("Fournisseurs IA : xAI (Grok) par connexion à code, puis la Passerelle API par préréglage OpenBot, sans laisser de secret", async ({
   browser,
 }) => {
   test.setTimeout(90_000);
@@ -276,7 +276,7 @@ test("Fournisseurs IA : xAI (Grok) par connexion à code, puis la Passerelle Ope
   await xai.getByRole("button", { name: "Déconnecter" }).click();
   await expect(xai).toContainText("Non configuré");
 
-  const gateway = card(page, "Passerelle OpenAI");
+  const gateway = card(page, "Passerelle API");
   await expect(gateway).toContainText("Non configuré");
   const address = gateway.getByLabel("Adresse de la passerelle");
   await expect(address).toHaveValue("https://openrouter.ai/api/v1");
@@ -297,7 +297,7 @@ test("Fournisseurs IA : xAI (Grok) par connexion à code, puis la Passerelle Ope
     .fill(GATEWAY_KEY);
   await gateway.getByRole("button", { name: "Activer" }).click();
   await expect(gateway.getByRole("status")).toHaveText(
-    "Passerelle OpenAI activé.",
+    "Passerelle API activé.",
   );
   await expect(gateway).toContainText("Prêt");
   await expect(gateway).toContainText("Amazon Bedrock");

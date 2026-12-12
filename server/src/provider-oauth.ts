@@ -161,6 +161,8 @@ export type XaiOAuthHost = {
   connect(secret: XaiOAuthSecret, shouldCommit?: () => boolean): Promise<ProviderDeskReply>;
   /** Forgets the sign-in and turns xAI off when it used it. */
   disconnect(): Promise<ProviderDeskReply>;
+  /** Registers the OAuth desk's reset hook so saving an API key or removing xAI cancels any pending sign-in. */
+  bindReset?(reset: () => void): void;
 };
 
 type Attempt = { id: string; controller: AbortController; timer?: NodeJS.Timeout; committing?: Promise<ProviderDeskReply> };
@@ -208,6 +210,15 @@ export function createXaiOAuthDesk(options: {
     attempt.controller.abort();
     attempt = null;
   }
+
+  function reset(): void {
+    stop();
+    generation += 1;
+    cancelling = null;
+    state = { state: 'idle' };
+  }
+
+  host.bindReset?.(reset);
 
   function settle(owner: Attempt, next: XaiOAuthState): void {
     if (attempt !== owner) return;
@@ -323,6 +334,7 @@ export function createXaiOAuthDesk(options: {
       state = { state: 'idle' };
       return reply();
     },
+    reset,
     close: stop,
   };
 }

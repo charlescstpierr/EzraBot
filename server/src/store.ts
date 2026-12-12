@@ -2229,8 +2229,8 @@ export function openStore(options: StoreOptions): Store {
       : [...offered];
     // Procedures the person approved: text for a chat request only, never a right, and never for an event or a check-in.
     const skills = lane === 'chat' && purpose.kind === 'request' && !fromEvent ? options.skills?.() ?? '' : '';
-    // Only a cloud provider's API receives image bytes; a local CLI or a local model gets their description.
-    const seesImages = engine !== 'local' && API_ENGINE_KINDS.some(kind => kind === engine);
+    // Only a known cloud provider's API receives image bytes; a local CLI, a local server or a gateway gets their description.
+    const seesImages = engine !== 'local' && engine !== 'compatible' && API_ENGINE_KINDS.some(kind => kind === engine);
     // Only human or dictated turns receive the profile name; automatic triggers never do, and the photo never reaches a model.
     const automaticTrigger = trigger === 'routine' || trigger === 'event' || trigger === 'checkin';
     const profileName = automaticTrigger ? null : profileView().name;

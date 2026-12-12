@@ -33,7 +33,7 @@ import { PROVIDER_KEY_PATTERN } from './tools-protocol.js';
 
 export const PROVIDER_LABELS: Record<ApiEngineKind, string> = {
   openai: 'OpenAI', anthropic: 'Anthropic', gemini: 'Gemini', local: 'Le serveur local (Ollama / vLLM)',
-  xai: 'xAI (Grok)', compatible: 'La passerelle OpenAI',
+  xai: 'xAI (Grok)', compatible: 'La passerelle API',
 };
 
 /** The two providers reached at an address of the person's choosing: a key is optional, the address is kept in `providers.json`. */
@@ -98,9 +98,12 @@ export function providerSwitch(options: {
   createEngine?: (kind: ApiEngineKind, config: ApiProviderConfig) => Engine;
 }): Pick<ProviderDeskOptions, 'apply' | 'probe'> {
   const createEngine = options.createEngine ?? ((kind, config) => createApiEngine({ provider: kind, ...config }));
-  // Every router builds its own engine from the same settings, so the first one speaks for the state shown on the page.
+  // Every router builds its own engine from the same settings: one probe reads `/models` once and shares the result with the others.
   const probe = async (kind: RefreshableProvider) => {
-    await options.routers[0]?.engineFor(kind)?.refreshCatalog?.();
+    const fresh = await options.routers[0]?.engineFor(kind)?.refreshCatalog?.();
+    if (fresh) {
+      for (const router of options.routers.slice(1)) router.engineFor(kind)?.syncCatalog?.(fresh);
+    }
   };
   return {
     probe,
@@ -139,6 +142,8 @@ export function createProviderDesk(options: ProviderDeskOptions): ProviderDesk &
   const active = new Map<ApiEngineKind, Active>();
   /** The token source of the xAI sign-in that is on, if any. Retired as soon as another one or a key replaces it. */
   let xaiTokens: XaiTokenSource | null = null;
+  /** Bound by `createXaiOAuthDesk` so direct xAI saves/removals cancel pending OAuth polls and clear stale OAuth status. */
+  let resetXaiOAuth: () => void = () => {};
   /** One change at a time: two pages saving at once never interleave a keyring write and an engine switch. */
   let queue: Promise<unknown> = Promise.resolve();
   const serial = <T>(work: () => Promise<T>): Promise<T> => {
@@ -276,7 +281,21 @@ export function createProviderDesk(options: ProviderDeskOptions): ProviderDesk &
       secret, oauthBase,
       // Saved in turn with the page's changes: a renewal never brings back a sign-in removed meanwhile.
       persist: next => serial(async () => {
-        if (xaiTokens === tokens) await keyStore.save(JSON.stringify(next), 'xai');
+        if (xaiTokens !== tokens) return;
+        let stored: 'vault' | 'session' = 'session';
+        try {
+          stored = await keyStore.save(JSON.stringify(next), 'xai');
+        } catch {
+          log({ event: 'providers', action: 'xai-refresh-persist', ok: false });
+        }
+        const current = active.get('xai');
+        if (current && current.authMode === 'oauth') {
+          const persistent = stored === 'vault';
+          if (current.source !== stored || current.persistent !== persistent) {
+            active.set('xai', { ...current, source: stored, persistent });
+            options.onChange?.();
+          }
+        }
       }),
     });
     return { config: { apiKey: '', baseUrl: API_PROVIDER_ENV.xai.base, getApiKey: tokens.getAuthToken }, tokens };
@@ -306,6 +325,7 @@ export function createProviderDesk(options: ProviderDeskOptions): ProviderDesk &
     }
     if (kind === 'xai') retireXaiTokens();
     active.set(kind, { config, source, persistent: source === 'vault', ...(kind === 'xai' ? { authMode: 'api_key' as const } : {}) });
+    if (kind === 'xai') resetXaiOAuth();
   }
 
   function restoreSettings(previous: SettingsFile, kind: ServerKind): void {
@@ -334,7 +354,7 @@ export function createProviderDesk(options: ProviderDeskOptions): ProviderDesk &
    * A kept key is bound to its address by a salted hash, and every failure rolls `providers.json` back, so a restart
    * never pairs an address with a key saved for another one.
    */
-  async function saveServer(kind: ServerKind, config: ApiProviderConfig, key: string | undefined, preset?: CompatiblePresetId): Promise<void> {
+  async function saveServer(kind: ServerKind, config: ApiProviderConfig, key: string | undefined, preset?: CompatiblePresetId, reuseExistingKey = false): Promise<void> {
     const previous = readSettings();
     const withEntry = (keyBinding?: string | null): SettingsFile => {
       const next: SettingsFile = { ...previous };
@@ -350,6 +370,24 @@ export function createProviderDesk(options: ProviderDeskOptions): ProviderDesk &
     const done = (source: Active['source']) => {
       active.set(kind, { config, source, persistent: source !== 'session', ...(preset ? { preset } : {}) });
     };
+    if (reuseExistingKey && key) {
+      const previousActive = active.get(kind);
+      if (previousActive?.source === 'vault') {
+        const binding = previous[kind]?.keyBinding ?? bindKey(key, config.baseUrl);
+        writeSettingsOrRefuse(kind, withEntry(binding), key);
+        try {
+          await options.apply(kind, config);
+        } catch (error) {
+          restoreSettings(previous, kind);
+          throw error;
+        }
+        done('vault');
+        return;
+      }
+      await options.apply(kind, config);
+      done('session');
+      return;
+    }
     if (!key) {
       writeSettingsOrRefuse(kind, withEntry());
       try {
@@ -420,10 +458,16 @@ export function createProviderDesk(options: ProviderDeskOptions): ProviderDesk &
     if (locked && given && given !== locked) throw new Refused(422, `L’adresse de ${preset.label} est fixe : ${locked}. Choisissez « Personnalisé » pour une autre adresse.`);
     const url = locked ?? given;
     if (!url) throw new Refused(422, `Indiquez l’adresse de ${preset.label}, par exemple ${preset.baseUrl || 'https://passerelle.example/v1'}.`);
-    const key = input.apiKey?.trim();
+    const typedKey = checkedKey('compatible', input.apiKey);
     const model = input.model?.trim() || preset.defaultModel;
-    const config = checked('compatible', { url, key, model });
-    await saveServer('compatible', config, checkedKey('compatible', key), input.preset);
+    const baseConfig = checked('compatible', { url, ...(typedKey ? { key: typedKey } : {}), model });
+    // Updating the model or preset on the exact same gateway address keeps the saved key instead of wiping it.
+    const previousActive = active.get('compatible');
+    const reuseExistingKey = !typedKey && Boolean(previousActive?.config.apiKey) && previousActive?.config.baseUrl === baseConfig.baseUrl;
+    const effectiveKey = reuseExistingKey ? previousActive!.config.apiKey : typedKey;
+    const config = reuseExistingKey ? checked('compatible', { url, key: effectiveKey, model }) : baseConfig;
+    await saveServer('compatible', config, effectiveKey, input.preset, reuseExistingKey);
+    if (!config.model) await options.probe?.('compatible');
   }
 
   async function removeServer(kind: ServerKind): Promise<void> {
@@ -558,6 +602,9 @@ export function createProviderDesk(options: ProviderDeskOptions): ProviderDesk &
       await options.apply('xai', null);
       log({ event: 'providers', action: 'remove', provider: 'xai', ok: true, authMode: 'oauth' });
     })),
+    bindReset: fn => {
+      resetXaiOAuth = fn;
+    },
   };
 
   return {
@@ -612,6 +659,7 @@ export function createProviderDesk(options: ProviderDeskOptions): ProviderDesk &
         if (kind === 'xai') retireXaiTokens();
         active.delete(kind);
         await options.apply(kind, null);
+        if (kind === 'xai') resetXaiOAuth();
         log({ event: 'providers', action: 'remove', provider: kind, ok: true });
       });
     }),

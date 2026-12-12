@@ -6,18 +6,21 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { DEFAULT_POLICY, withApiCapabilities } from '../src/admission.js';
 import { MODELS_CACHE_TTL_MS, createApiEngine } from '../src/api-engine.js';
 import { ApiProviderConfigError, childEnv, compatibleProviderConfig, takeApiProviderConfig, takeXaiOAuthConfig, XAI_OAUTH_DEFAULTS, type ApiProviderConfig } from '../src/child-env.js';
 import { composeContext } from '../src/context.js';
 import { loadMascots, type EngineOutcome } from '../src/domain.js';
 import type { Engine, RunInput } from '../src/engine.js';
+import { createEngineRouter } from '../src/engine-pool.js';
 import { createIntegrationsDesk } from '../src/integrations-config.js';
 import { COMPATIBLE_PRESETS, presetAddress, presetOf } from '../src/provider-config-protocol.js';
-import { createProviderDesk } from '../src/provider-config.js';
+import { createProviderDesk, providerSwitch } from '../src/provider-config.js';
 import { isValidSecret, parseXaiOAuthSecret, type ProviderKeyStore, type VaultSlot } from '../src/provider-key.js';
 import { createXaiOAuthDesk, REFRESH_MARGIN_MS, verificationUrl, xaiTokenSource, type XaiOAuthHost } from '../src/provider-oauth.js';
 import { openStore } from '../src/store.js';
 import { costUsdMicros } from '../src/usage-ledger.js';
+import { png } from './fixtures/documents.js';
 import { sse } from './fixtures/fake-provider.js';
 
 const REPLY = JSON.stringify({ reply: 'Bonjour depuis la passerelle', deliverable: null });
@@ -884,5 +887,258 @@ test('catalogModel uses own DISPLAY_NAMES only so prototype names like construct
   } finally {
     await engine.close();
     await gateway.close();
+  }
+});
+
+test('saving an xAI API key or removing xAI cancels pending OAuth and resets OAuth status to idle', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'mino-xai-sync-'));
+  let approve = false;
+  const oauth = await startGateway({
+    extra: (seen, res) => {
+      res.setHeader('content-type', 'application/json');
+      if (seen.url === '/oauth2/device/code') {
+        res.end(JSON.stringify({ device_code: 'd', user_code: 'ABCD-EFGH', verification_uri: `${oauth.origin}/device`, interval: 1, expires_in: 600 }));
+        return;
+      }
+      if (approve) {
+        approve = false;
+        res.end(JSON.stringify({ access_token: 'acc-late', refresh_token: 'ref-late', expires_in: 3600 }));
+        return;
+      }
+      res.writeHead(400).end(JSON.stringify({ error: 'authorization_pending' }));
+    },
+  });
+  const vault = memoryVault();
+  const desk = createProviderDesk({ dataDir: dir, keyStore: vault.store, fromEnv: {}, xaiOAuth: { oauthBase: oauth.origin, clientId: 'c' }, apply: async () => {} });
+  const oauthDesk = createXaiOAuthDesk({ config: { oauthBase: oauth.origin, clientId: 'c' }, host: desk.xai, pollUnitMs: 5 });
+  try {
+    // Case A: remove('xai') while OAuth is pending cancels the poll and keeps xAI removed.
+    assert.equal((await desk.save({ provider: 'xai', apiKey: 'xai-initial-key-1234' })).status, 200);
+    assert.equal((await oauthDesk.start()).status, 200);
+    assert.equal((await desk.remove({ provider: 'xai' })).status, 200);
+    approve = true;
+    await new Promise(done => setTimeout(done, 40));
+    assert.equal(desk.view().providers.find(p => p.provider === 'xai')?.configured, false);
+    assert.equal(vault.slots.has('xai'), false);
+    const afterRemove = oauthDesk.status().body;
+    assert.deepEqual(afterRemove.ok ? afterRemove.oauth : null, { state: 'idle' });
+
+    // Case B: save({ provider: 'xai', apiKey }) while OAuth is pending prevents late poll overwrite.
+    approve = false;
+    assert.equal((await oauthDesk.start()).status, 200);
+    assert.equal((await desk.save({ provider: 'xai', apiKey: 'xai-manual-key-5678' })).status, 200);
+    approve = true;
+    await new Promise(done => setTimeout(done, 40));
+    assert.equal(desk.view().providers.find(p => p.provider === 'xai')?.authMode, 'api_key');
+    assert.equal(vault.slots.get('xai'), 'xai-manual-key-5678');
+    const afterKey = oauthDesk.status().body;
+    assert.deepEqual(afterKey.ok ? afterKey.oauth : null, { state: 'idle' });
+
+    // Case C: after connected OAuth, removing xAI via desk clears OAuth status from connected to idle.
+    approve = true;
+    assert.equal((await oauthDesk.start()).status, 200);
+    await until(() => { const b = oauthDesk.status().body; return b.ok && b.oauth.state === 'connected'; });
+    assert.equal((await desk.remove({ provider: 'xai' })).status, 200);
+    const afterDisconnectViaRemove = oauthDesk.status().body;
+    assert.deepEqual(afterDisconnectViaRemove.ok ? afterDisconnectViaRemove.oauth : null, { state: 'idle' });
+  } finally {
+    oauthDesk.close();
+    await oauth.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('updating a compatible gateway model on the same address keeps its saved key, while changing address forgets it', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'mino-compat-keep-key-'));
+  const vault = memoryVault();
+  let lastConfig: ApiProviderConfig | null = null;
+  const makeDesk = () => createProviderDesk({
+    dataDir: dir, keyStore: vault.store, fromEnv: {},
+    apply: async (kind, config) => { if (kind === 'compatible') lastConfig = config; },
+  });
+  try {
+    const desk = makeDesk();
+    assert.equal((await desk.save({ provider: 'compatible', preset: 'openrouter', model: 'anthropic/claude-sonnet-5.5', apiKey: 'or-keep-this-key-1234' })).status, 200);
+    assert.equal(vault.slots.get('compatible'), 'or-keep-this-key-1234');
+
+    // Update only the model on the exact same OpenRouter URL without retyping the key.
+    const updated = await desk.save({ provider: 'compatible', preset: 'openrouter', model: 'openai/gpt-5' });
+    assert.equal(updated.status, 200);
+    assert.equal(vault.slots.get('compatible'), 'or-keep-this-key-1234', 'key kept in vault');
+    assert.equal((lastConfig as ApiProviderConfig | null)?.apiKey, 'or-keep-this-key-1234');
+    assert.equal((lastConfig as ApiProviderConfig | null)?.model, 'openai/gpt-5');
+    assert.equal(desk.view().providers.find(p => p.provider === 'compatible')?.source, 'vault');
+
+    // Restart restores the kept key with the updated model.
+    const restarted = makeDesk();
+    await restarted.restore();
+    assert.equal((lastConfig as ApiProviderConfig | null)?.apiKey, 'or-keep-this-key-1234');
+    assert.equal((lastConfig as ApiProviderConfig | null)?.model, 'openai/gpt-5');
+
+    // Changing address to LiteLLM without a key forgets the old key.
+    assert.equal((await restarted.save({ provider: 'compatible', preset: 'litellm', baseUrl: 'http://127.0.0.1:4000/v1', model: 'local-model' })).status, 200);
+    assert.equal(vault.slots.has('compatible'), false);
+    assert.equal(restarted.view().providers.find(p => p.provider === 'compatible')?.source, 'settings');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('compatible without default model starts as starting, probes once on save, syncs doc router and drops stale models on failure', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'mino-compat-starting-'));
+  let online = true;
+  const gateway = await startGateway({
+    models: res => {
+      if (!online) {
+        res.writeHead(503).end();
+        return;
+      }
+      listing(['llama-3-70b'])(res);
+    },
+  });
+  const idle = createApiEngine({ provider: 'compatible', apiKey: '', baseUrl: gateway.baseUrl });
+  const dummyCodex: Engine = {
+    status: () => ({ state: 'ready', account: 'chatgpt', models: [] }),
+    catalog: async () => ({ state: 'ready', account: 'chatgpt', models: [] }),
+    onUsage: () => () => {},
+    run: async () => ({ kind: 'cancelled' }),
+    close: async () => {},
+  };
+  const chat = createEngineRouter({ defaultKind: 'codex', capacity: 2, engines: { codex: dummyCodex } });
+  const doc = createEngineRouter({ defaultKind: 'codex', capacity: 1, engines: { codex: dummyCodex } });
+  const desk = createProviderDesk({
+    dataDir: dir, keyStore: memoryVault().store, fromEnv: {},
+    ...providerSwitch({ routers: [chat, doc], admission: { enableApiProvider: () => {} } }),
+  });
+  try {
+    // Before any /models read, a gateway without default model reports `starting` (not `unavailable`) and makes 0 calls.
+    assert.equal(idle.status().state, 'starting');
+    assert.equal(models(gateway.seen), 0);
+
+    // Explicit UI save without default model probes once and updates BOTH chat and doc routers.
+    assert.equal((await desk.save({ provider: 'compatible', preset: 'litellm', baseUrl: gateway.baseUrl })).status, 200);
+    assert.equal(models(gateway.seen), 1, 'single /models call shared across chat and doc');
+    assert.equal(chat.engineFor('compatible')?.status().state, 'ready');
+    assert.equal(doc.engineFor('compatible')?.status().state, 'ready');
+
+    // When /models later fails, Vérifier resets stale discovered models back to unavailable on BOTH routers.
+    online = false;
+    assert.equal((await desk.refresh({ provider: 'compatible' })).status, 200);
+    assert.equal(models(gateway.seen), 2);
+    assert.equal(chat.engineFor('compatible')?.status().state, 'unavailable');
+    assert.equal(doc.engineFor('compatible')?.status().state, 'unavailable');
+  } finally {
+    await Promise.all([idle.close(), chat.close(), doc.close()]);
+    await gateway.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('SSE delta text echoing the active credential fails the turn and never streams the secret to onText', async () => {
+  const oauthToken = 'oauth-secret-bearer-token-987654321';
+  const server = createServer((_req, res) => {
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    res.write(sse({ choices: [{ index: 0, delta: { content: `{"reply":"secret ${oauthToken}"` } }] }));
+    res.write(sse({ choices: [{ index: 0, delta: { content: ',"deliverable":null}' }, finish_reason: 'stop' }] }));
+    res.end(sse('[DONE]'));
+  });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const streamed: string[] = [];
+  const engine = createApiEngine({ provider: 'xai', apiKey: '', baseUrl: origin, getApiKey: async () => oauthToken });
+  try {
+    const outcome = await engine.run({ ...input('grok-4.7'), onText: chunk => streamed.push(chunk.text) });
+    assert.equal(outcome.kind, 'failed');
+    if (outcome.kind === 'failed') assert.equal(outcome.code, 'invalid_output');
+    assert.equal(streamed.some(text => text.includes(oauthToken)), false, 'secret never streamed to onText');
+  } finally {
+    await engine.close();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+  }
+});
+
+test('OAuth token renewal falling back to session memory updates persistent to false in view()', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'mino-xai-session-renew-'));
+  const oauth = await startOAuth([{ status: 200, body: { access_token: 'acc-renewed', refresh_token: 'ref-renewed', expires_in: 3600 } }]);
+  let degrade = false;
+  let changes = 0;
+  const store: ProviderKeyStore = {
+    persistent: true,
+    load: async () => null,
+    save: async () => (degrade ? 'session' : 'vault'),
+    remove: async () => {},
+  };
+  let applied: ApiProviderConfig | null = null;
+  const desk = createProviderDesk({
+    dataDir: dir, keyStore: store, fromEnv: {}, xaiOAuth: { oauthBase: oauth.origin, clientId: 'c' },
+    apply: async (kind, config) => { if (kind === 'xai') applied = config; },
+    onChange: () => { changes += 1; },
+  });
+  try {
+    assert.equal((await desk.xai.connect({ accessToken: 'acc-old', refreshToken: 'ref-old', expiresAt: 1, clientId: 'c' })).status, 200);
+    assert.equal(desk.view().providers.find(p => p.provider === 'xai')?.persistent, true);
+    degrade = true;
+    const beforeChanges = changes;
+    const token = await (applied as ApiProviderConfig | null)?.getApiKey?.();
+    assert.equal(token, 'acc-renewed');
+    const viewAfter = desk.view().providers.find(p => p.provider === 'xai');
+    assert.equal(viewAfter?.source, 'session');
+    assert.equal(viewAfter?.persistent, false);
+    assert.ok(changes > beforeChanges, 'UI notified of persistence downgrade');
+  } finally {
+    await oauth.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('aborting a turn while /models discovery is in flight cancels immediately without aborting other callers', async () => {
+  const gate: { release?: () => void } = {};
+  let enteredModels: (() => void) | null = null;
+  const modelsStarted = new Promise<void>(resolve => { enteredModels = resolve; });
+  const gateway = await startGateway({
+    models: res => {
+      enteredModels?.();
+      void new Promise<void>(resolve => { gate.release = resolve; }).then(() => listing(['discovered-model'])(res));
+    },
+  });
+  const engine = createApiEngine({ provider: 'compatible', apiKey: '', baseUrl: gateway.baseUrl });
+  try {
+    const controller = new AbortController();
+    const cancelledTurn = engine.run({ ...input(), signal: controller.signal });
+    const waitingTurn = engine.run(input());
+    await modelsStarted;
+    controller.abort();
+    const outcome1 = await cancelledTurn;
+    assert.equal(outcome1.kind, 'cancelled', 'aborted turn does not wait for /models');
+    gate.release?.();
+    succeeded(await waitingTurn);
+    assert.equal(models(gateway.seen), 1, 'shared /models read completed cleanly for the other caller');
+  } finally {
+    gate.release?.();
+    await engine.close();
+    await gateway.close();
+  }
+});
+
+test('compatible gateway receives image descriptions rather than raw image bytes, matching local server rules', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'mino-compat-images-'));
+  const mascots = loadMascots(resolve(fileURLToPath(new URL('../..', import.meta.url)), 'assets/mascots.json'));
+  const store = openStore({
+    path: join(dir, 'mino.sqlite'), mascots,
+    policy: withApiCapabilities(DEFAULT_POLICY, ['compatible']),
+    engines: { default: 'compatible', configured: ['compatible'], tools: ['compatible'] },
+  });
+  try {
+    const uploaded = store.upload({ name: 'capture.png', mediaType: 'image/png', bytes: png() });
+    assert.equal(uploaded.ok, true);
+    const sent = store.dispatch({ type: 'message.send', requestId: 'req-img-compat', botId: 'nova', text: 'Décris cette image', attachments: [], files: [uploaded.file.id] });
+    assert.equal(sent.ok, true);
+    const claim = store.claimNext('chat');
+    assert.ok(claim);
+    assert.deepEqual(claim.turn.images ?? [], [], 'compatible gateway must not receive raw base64 image bytes');
+    assert.match(claim.turn.input, /capture\.png/);
+  } finally {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
   }
 });

@@ -31,7 +31,7 @@ const LABELS: Record<ApiEngineKind, { name: string; key: string; offline: string
   gemini: { name: 'Gemini', key: 'GEMINI_API_KEY', offline: ONLINE },
   local: { name: 'Ollama / vLLM', key: 'MINO_LOCAL_API_KEY', offline: 'Vérifiez qu’Ollama ou vLLM tourne à l’adresse de MINO_LOCAL_BASE_URL.' },
   xai: { name: 'xAI (Grok)', key: 'XAI_API_KEY ou la connexion xAI', offline: ONLINE },
-  compatible: { name: 'La passerelle OpenAI', key: 'la clé de la passerelle', offline: 'Vérifiez l’adresse de la passerelle et votre accès à Internet.' },
+  compatible: { name: 'La passerelle API', key: 'la clé de la passerelle', offline: 'Vérifiez l’adresse de la passerelle et votre accès à Internet.' },
 };
 
 const DISPLAY_NAMES: Record<string, string> = {
@@ -193,10 +193,21 @@ const failures = (provider: ApiEngineKind) => {
     cutOff: engineFailure('invalid_output', `La réponse de ${name} s’est arrêtée avant sa fin. Aucune réponse n’a été enregistrée et aucun outil n’a été appelé.`),
     tooLong: engineFailure('invalid_output', `La réponse de ${name} a atteint sa longueur maximale. Aucune réponse n’a été enregistrée.`),
     malformed: engineFailure('invalid_output', `${name} a envoyé un fragment de réponse illisible. Aucune réponse n’a été enregistrée.`),
+    secretLeak: engineFailure('invalid_output', `${name} a renvoyé un secret dans sa réponse. Aucune réponse n’a été enregistrée et aucun outil n’a été appelé.`),
     filtered: engineFailure('turn_failed', `${name} a arrêté sa réponse pour une raison de sécurité.`),
     refused: engineFailure('turn_failed', `${name} a refusé de répondre à cette demande.`),
   };
 };
+
+/** Appends a streamed text fragment and stops before forwarding if the accumulated text echoes the active credential. */
+function appendText(round: Round, piece: string, input: RoundInput, apiKey: string, secretLeak: EngineOutcome): void {
+  round.text += piece;
+  if (apiKey.trim().length >= 8 && holdsKey(round.text, apiKey)) {
+    round.failure = secretLeak;
+    return;
+  }
+  input.onText(round.text);
+}
 
 /** Reads one JSON data frame. A frame that is not a JSON object fails the round: nothing in it is guessed. */
 const frame = (event: SseEvent, round: Round, malformed: EngineOutcome): Record<string, unknown> | null => {
@@ -285,8 +296,8 @@ function openai(options: ApiEngineOptions & { provider: OpenAiKind }): Provider 
       const delta = record(choice.delta);
       if (typeof delta.refusal === 'string' && delta.refusal) round.failure = fail.refused;
       if (typeof delta.content === 'string' && delta.content) {
-        round.text += delta.content;
-        input.onText(round.text);
+        appendText(round, delta.content, input, apiKey, fail.secretLeak);
+        if (round.failure) return;
       }
       const calls = pending.get(round) ?? [];
       pending.set(round, calls);
@@ -379,8 +390,8 @@ function anthropic(options: ApiEngineOptions): Provider {
           if (!block) return;
           if (delta.type === 'text_delta' && typeof delta.text === 'string') {
             block.text = `${typeof block.text === 'string' ? block.text : ''}${delta.text}`;
-            round.text += delta.text;
-            input.onText(round.text);
+            appendText(round, delta.text, input, apiKey, fail.secretLeak);
+            if (round.failure) return;
           } else if (delta.type === 'thinking_delta' && typeof delta.thinking === 'string') {
             block.thinking = `${typeof block.thinking === 'string' ? block.thinking : ''}${delta.thinking}`;
           } else if (delta.type === 'signature_delta' && typeof delta.signature === 'string') {
@@ -488,8 +499,8 @@ function gemini(options: ApiEngineOptions): Provider {
         own.push(part);
         if (part.thought === true) input.onThinking();
         else if (typeof part.text === 'string') {
-          round.text += part.text;
-          input.onText(round.text);
+          appendText(round, part.text, input, apiKey, fail.secretLeak);
+          if (round.failure) return;
         }
       }
     },
@@ -619,7 +630,19 @@ type CatalogSource = {
   status(): EngineStatus;
   /** The models, read again when the last read is older than the cache, or always with `force`. */
   catalog(force?: boolean): Promise<Catalog>;
+  /** Adopts a fresh catalog read by another router for the same provider. */
+  sync?(next: EngineStatus): void;
 };
+
+/** Waits for `work`, or rejects as soon as `signal` aborts without cancelling `work` for other callers. */
+function untilAborted<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) return Promise.reject(signal.reason);
+  return new Promise((resolve, reject) => {
+    const onAbort = () => reject(signal.reason);
+    signal.addEventListener('abort', onAbort, { once: true });
+    work.then(resolve, reject).finally(() => signal.removeEventListener('abort', onAbort));
+  });
+}
 
 type ProbedSource = CatalogSource & { probe?(signal?: AbortSignal): Promise<Catalog> };
 
@@ -646,13 +669,21 @@ function probedCatalog(options: ApiEngineOptions): ProbedSource {
     if (!signal?.aborted) status = read;
     return read;
   };
-  return { status: () => status, catalog: () => probe(), probe };
+  return {
+    status: () => status,
+    catalog: () => probe(),
+    probe,
+    sync(next) {
+      if (next.state !== 'starting') status = next;
+    },
+  };
 }
 
 /**
  * xAI and the gateways: ready at once with the models already known (Grok 4.7, or the gateway's model), without any call.
+ * A gateway without a default model starts as `starting` until `/models` is read once.
  * `GET /models` adds the provider's other models: one read at a time, shared by every caller, kept for five minutes.
- * A failed read keeps the known models, so a gateway without `/models` still answers with its model.
+ * A failed read falls back to the known models only (or `unavailable` when none is known).
  */
 function discoveredCatalog(options: ApiEngineOptions & { provider: 'xai' | 'compatible' }, keyOf: (signal?: AbortSignal) => Promise<string>, now: () => number): CatalogSource {
   const label = LABELS[options.provider];
@@ -660,24 +691,30 @@ function discoveredCatalog(options: ApiEngineOptions & { provider: 'xai' | 'comp
   let ids = known;
   let readAt = -Infinity;
   let reading: Promise<Catalog> | null = null;
-  const current = (): Catalog => (ids.length
+  const catalogResult = (): Catalog => (ids.length
     ? { state: 'ready', account: 'api', models: ids.map((id, index) => catalogModel(options.provider, id, index === 0)) }
     : { state: 'unavailable', message: `${label.name} n’a annoncé aucun modèle. Indiquez un modèle par défaut dans Fournisseurs IA. ${label.offline}` });
+  const currentStatus = (): EngineStatus => (ids.length === 0 && readAt === -Infinity ? { state: 'starting' } : catalogResult());
   const read = async (): Promise<Catalog> => {
     const apiKey = await keyOf().catch(() => null);
     const listed = apiKey === null ? null : await listModels(options.baseUrl, apiKey);
     readAt = now();
-    if (listed?.ok) ids = [...new Set([...known, ...listed.ids])];
-    return current();
+    ids = listed?.ok ? [...new Set([...known, ...listed.ids])] : known;
+    return catalogResult();
   };
   return {
-    status: current,
+    status: currentStatus,
     catalog(force = false) {
-      if (!force && now() - readAt < MODELS_CACHE_TTL_MS) return Promise.resolve(current());
+      if (!force && now() - readAt < MODELS_CACHE_TTL_MS) return Promise.resolve(catalogResult());
       reading ??= read().finally(() => {
         reading = null;
       });
       return reading;
+    },
+    sync(next) {
+      if (next.state === 'starting') return;
+      readAt = now();
+      ids = next.state === 'ready' ? [...new Set([...known, ...next.models.map(model => model.id)])] : known;
     },
   };
 }
@@ -695,7 +732,7 @@ export function createApiEngine(options: ApiEngineOptions, now: () => number = D
     if (source.probe) return source.probe(signal);
     const known = source.status();
     if (known.state === 'ready' && resolveChoice(known.models, choice).ok) return known;
-    return source.catalog();
+    return untilAborted(source.catalog(), signal);
   };
   const turnTimeout = options.turnTimeoutMs ?? 5 * 60_000;
   const maxTokens = options.maxOutputTokens ?? 32_000;
@@ -859,6 +896,7 @@ export function createApiEngine(options: ApiEngineOptions, now: () => number = D
     status: () => source.status(),
     catalog: () => source.catalog(),
     refreshCatalog: () => source.catalog(true),
+    syncCatalog: status => source.sync?.(status),
     run,
     onUsage(listener) {
       usageListeners.add(listener);
