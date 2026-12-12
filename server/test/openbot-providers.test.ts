@@ -286,11 +286,12 @@ test('a gateway has no known price: its cost is unknown, never zero; Grok 4.7 an
 
 const SECRET = { accessToken: 'acc.eyJ-synthetic', refreshToken: 'ref-synthetic-0123', expiresAt: 1_900_000_000_000, clientId: 'b1a00492-073a-47ea-816f-4c329264a828' };
 
-test('the xai-oauth slot takes only the strict sign-in object; every other slot keeps the strict key pattern', () => {
+test('the xai slot takes either a strict sign-in object or an API key; every other slot keeps the strict key pattern', () => {
   assert.deepEqual(parseXaiOAuthSecret(JSON.stringify(SECRET)), SECRET);
-  assert.equal(isValidSecret(JSON.stringify(SECRET), 'xai-oauth'), true);
-  assert.equal(isValidSecret(JSON.stringify({ ...SECRET, accessToken: 'a'.repeat(300) }), 'xai'), false, 'an API key slot keeps its 256-character cap');
-  assert.equal(isValidSecret('xai-key-synthetic-0123', 'xai-oauth'), false);
+  assert.equal(isValidSecret(JSON.stringify(SECRET), 'xai'), true);
+  assert.equal(isValidSecret(JSON.stringify({ ...SECRET, accessToken: 'a'.repeat(300) }), 'xai'), true, 'xai slot holds large OAuth tokens');
+  assert.equal(isValidSecret(JSON.stringify({ ...SECRET, accessToken: 'a'.repeat(300) }), 'openai'), false, 'other API key slots keep the 256-character cap');
+  assert.equal(isValidSecret('xai-key-synthetic-0123', 'xai'), true);
   for (const bad of [
     { ...SECRET, extra: 1 }, { ...SECRET, accessToken: '' }, { ...SECRET, accessToken: 'has space' }, { ...SECRET, refreshToken: 'quo"te' },
     { ...SECRET, expiresAt: '1' }, { ...SECRET, expiresAt: -1 }, { ...SECRET, clientId: 'a b' }, { accessToken: 'a', refreshToken: 'b', expiresAt: 1 },
@@ -555,10 +556,10 @@ test('refreshing xAI when the OAuth token must renew never deadlocks the provide
     assert.equal(connected.status, 200);
     const refreshed = await desk.refresh({ provider: 'xai' });
     assert.equal(refreshed.status, 200);
-    assert.match(vault.slots.get('xai-oauth') ?? '', /acc-fresh/);
+    assert.match(vault.slots.get('xai') ?? '', /acc-fresh/);
     const disconnected = await desk.xai.disconnect();
     assert.equal(disconnected.status, 200);
-    assert.equal(vault.slots.has('xai-oauth'), false);
+    assert.equal(vault.slots.has('xai'), false);
   } finally {
     await oauth.close();
     await gateway.close();
@@ -574,7 +575,7 @@ test('cancelling xAI OAuth while the vault write is in flight rolls back and lea
   const enteredSave = new Promise<void>(resolve => { saveStarted = resolve; });
   const vault = memoryVault({
     onSave: async slot => {
-      if (slot !== 'xai-oauth' || releaseSave) return;
+      if (slot !== 'xai' || releaseSave) return;
       saveStarted?.();
       await new Promise<void>(resolve => { releaseSave = resolve; });
     },
@@ -593,7 +594,7 @@ test('cancelling xAI OAuth while the vault write is in flight rolls back and lea
     releaseSave!();
     await new Promise(done => setTimeout(done, 40));
     assert.equal(applied, null, 'xAI must stay inactive after cancel');
-    assert.equal(vault.slots.has('xai-oauth'), false, 'vault slot rolled back');
+    assert.equal(vault.slots.has('xai'), false, 'vault slot rolled back');
     assert.equal(providers.view().providers.find(entry => entry.provider === 'xai')?.configured, false);
   } finally {
     oauthDesk.close();
@@ -602,31 +603,70 @@ test('cancelling xAI OAuth while the vault write is in flight rolls back and lea
   }
 });
 
-test('switching xAI from API key to OAuth rolls back cleanly when removing the old key fails', async () => {
+test('switching xAI between API key and OAuth is one atomic slot write: failures never erase or split the keyring', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'mino-xai-switch-'));
-  let failRemoveXai = false;
-  const vault = memoryVault({
-    onRemove: slot => {
-      if (slot === 'xai' && failRemoveXai) throw new Error('keyring locked');
+  let failSave = false;
+  let forceNullLoad = false;
+  let failApply = false;
+  const rawVault = memoryVault({
+    onSave: slot => {
+      if (slot === 'xai' && failSave) throw new Error('keyring locked');
     },
   });
+  const store: ProviderKeyStore = {
+    ...rawVault.store,
+    load: async slot => (forceNullLoad ? null : rawVault.store.load(slot)),
+  };
   const makeDesk = () => createProviderDesk({
-    dataDir: dir, keyStore: vault.store, fromEnv: {},
-    apply: async () => {},
+    dataDir: dir, keyStore: store, fromEnv: {},
+    apply: async () => {
+      if (failApply) throw new Error('apply failed');
+    },
   });
   try {
     const first = makeDesk();
-    assert.equal((await first.save({ provider: 'xai', apiKey: 'xai-secret-key-1234' })).status, 200);
-    failRemoveXai = true;
-    const switched = await first.xai.connect({ accessToken: 'acc-new', refreshToken: 'ref-new', expiresAt: Date.now() + 3_600_000, clientId: 'c' });
-    assert.equal(switched.status, 503);
-    assert.equal(vault.slots.has('xai-oauth'), false, 'new oauth slot rolled back');
-    assert.equal(vault.slots.get('xai'), 'xai-secret-key-1234', 'old API key kept');
-    assert.equal(first.view().providers.find(entry => entry.provider === 'xai')?.authMode, 'api_key');
+    assert.equal((await first.xai.connect({ accessToken: 'acc-live', refreshToken: 'ref-live', expiresAt: Date.now() + 3_600_000, clientId: 'c' })).status, 200);
 
-    const second = makeDesk();
-    await second.restore();
-    assert.equal(second.view().providers.find(entry => entry.provider === 'xai')?.authMode, 'api_key');
+    // Case 1: load returns null and save fails -> single atomic slot was never deleted, OAuth survives restart.
+    forceNullLoad = true;
+    failSave = true;
+    assert.equal((await first.save({ provider: 'xai', apiKey: 'xai-secret-key-1234' })).status, 503);
+    failSave = false;
+    forceNullLoad = false;
+    assert.match(rawVault.slots.get('xai') ?? '', /acc-live/, 'existing OAuth slot untouched on failed save');
+
+    // Case 2: save succeeds then apply() fails -> in-memory secret restores OAuth cleanly so restart matches view.
+    failApply = true;
+    const applyFailed = await first.save({ provider: 'xai', apiKey: 'xai-secret-key-1234' });
+    assert.equal(applyFailed.status, 500);
+    failApply = false;
+    assert.match(rawVault.slots.get('xai') ?? '', /acc-live/, 'OAuth restored in vault after apply failure');
+    assert.equal(first.view().providers.find(entry => entry.provider === 'xai')?.authMode, 'oauth');
+
+    // Case 3: cancel after save when rollback write fails -> connect reports 503 and marks persistent false instead of returning 200.
+    assert.equal((await first.save({ provider: 'xai', apiKey: 'xai-secret-key-1234' })).status, 200);
+    let saves = 0;
+    const brokenRollbackVault = memoryVault({
+      onSave: slot => {
+        if (slot !== 'xai') return;
+        saves += 1;
+        if (saves === 3) throw new Error('rollback write refused');
+      },
+    });
+    const third = createProviderDesk({ dataDir: dir, keyStore: brokenRollbackVault.store, fromEnv: {}, apply: async () => {} });
+    assert.equal((await third.save({ provider: 'xai', apiKey: 'xai-secret-key-1234' })).status, 200);
+    let checks = 0;
+    const cancelFailed = await third.xai.connect(
+      { accessToken: 'acc-cancel', refreshToken: 'ref-cancel', expiresAt: Date.now() + 3_600_000, clientId: 'c' },
+      () => ++checks <= 2,
+    );
+    assert.equal(cancelFailed.status, 503);
+    assert.equal(third.view().providers.find(entry => entry.provider === 'xai')?.persistent, false);
+
+    // Restart still restores OAuth from `first`'s vault cleanly.
+    const restarted = makeDesk();
+    await restarted.restore();
+    assert.equal(restarted.view().providers.find(entry => entry.provider === 'xai')?.authMode, 'api_key');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -723,14 +763,14 @@ test('cancelling an xAI OAuth reconnect during apply keeps the previous token so
     assert.ok(applied.config?.getApiKey, 'previous OAuth config restored');
     const token = await applied.config.getApiKey();
     assert.equal(token, 'acc-rotated');
-    assert.match(vault.slots.get('xai-oauth') ?? '', /ref-rotated/, 'previous token source stayed unretired and persisted renewal');
+    assert.match(vault.slots.get('xai') ?? '', /ref-rotated/, 'previous token source stayed unretired and persisted renewal');
   } finally {
     await oauth.close();
     rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test('switching xAI from OAuth to API key when all vault deletes fail leaves OAuth intact across restart', async () => {
+test('switching xAI from OAuth to API key when all vault deletes fail still succeeds atomically in one slot', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'mino-xai-oauth-to-key-'));
   let blockAllDeletes = false;
   const vault = memoryVault({
@@ -743,14 +783,14 @@ test('switching xAI from OAuth to API key when all vault deletes fail leaves OAu
     const first = makeDesk();
     assert.equal((await first.xai.connect({ accessToken: 'acc-live', refreshToken: 'ref-live', expiresAt: Date.now() + 3_600_000, clientId: 'c' })).status, 200);
     blockAllDeletes = true;
-    const failed = await first.save({ provider: 'xai', apiKey: 'xai-new-key-12345678' });
-    assert.equal(failed.status, 503);
-    assert.equal(vault.slots.has('xai'), false, 'new API key was never written');
-    assert.equal(first.view().providers.find(entry => entry.provider === 'xai')?.authMode, 'oauth');
+    const switched = await first.save({ provider: 'xai', apiKey: 'xai-new-key-12345678' });
+    assert.equal(switched.status, 200);
+    assert.equal(vault.slots.get('xai'), 'xai-new-key-12345678');
+    assert.equal(first.view().providers.find(entry => entry.provider === 'xai')?.authMode, 'api_key');
 
     const second = makeDesk();
     await second.restore();
-    assert.equal(second.view().providers.find(entry => entry.provider === 'xai')?.authMode, 'oauth');
+    assert.equal(second.view().providers.find(entry => entry.provider === 'xai')?.authMode, 'api_key');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

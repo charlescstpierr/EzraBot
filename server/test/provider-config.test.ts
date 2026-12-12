@@ -649,8 +649,8 @@ test('the xAI sign-in turns xAI on at once and comes back after a restart; a key
   const connected = await app.desk.xai.connect(XAI_SIGN_IN);
   assert.equal(connected.status, 200, JSON.stringify(connected.body));
   assert.deepEqual(providerIn(connected.body as Record<string, unknown>, 'xai'), { provider: 'xai', configured: true, source: 'vault', persistent: true, authMode: 'oauth' });
-  assert.ok(vault.files.has('xai-oauth'));
-  assert.equal(vault.files.get('xai-oauth')?.includes(Buffer.from(XAI_SIGN_IN.accessToken)), false, 'ciphertext only');
+  assert.ok(vault.files.has('xai'));
+  assert.equal(vault.files.get('xai')?.includes(Buffer.from(XAI_SIGN_IN.accessToken)), false, 'ciphertext only');
   assert.equal((await app.post('/api/commands', { type: 'bot.configure', requestId: randomUUID(), botId: 'nova', model: null, effort: null, speed: 'standard', engine: 'xai' })).status, 200);
   assert.equal((await app.post('/api/commands', { type: 'message.send', requestId: randomUUID(), botId: 'nova', text: 'Bonjour Grok', attachments: [] })).status, 200);
   app.worker.kick();
@@ -668,14 +668,14 @@ test('the xAI sign-in turns xAI on at once and comes back after a restart; a key
   assert.equal(providerIn((await again.get('/api/providers/config')).body, 'xai')?.authMode, 'oauth');
   const keyed = await again.post('/api/providers/config', { provider: 'xai', apiKey: XAI_KEY });
   assert.deepEqual(providerIn(keyed.body, 'xai'), { provider: 'xai', configured: true, source: 'vault', persistent: true, authMode: 'api_key' });
-  assert.equal(vault.files.has('xai-oauth'), false, 'a key replaces the sign-in');
+  assert.ok(vault.files.has('xai'), 'a key atomically replaces the sign-in in the same slot');
   assert.ok((await again.desk.xai.connect(XAI_SIGN_IN)).body.ok);
-  assert.equal(vault.files.has('xai'), false, 'a sign-in replaces the key');
+  assert.ok(vault.files.has('xai'), 'a sign-in atomically replaces the key in the same slot');
   const disconnected = await again.post('/api/providers/oauth/xai/disconnect', {});
   assert.equal(disconnected.status, 200, JSON.stringify(disconnected.body));
   assert.deepEqual(disconnected.body.oauth, { state: 'idle' });
   assert.equal(providerIn((await again.get('/api/providers/config')).body, 'xai')?.configured, false);
-  assert.equal(vault.files.has('xai-oauth'), false);
+  assert.equal(vault.files.has('xai'), false);
   for (const text of [...app.bodies, ...again.bodies, ...app.logs, ...again.logs]) {
     assert.equal(text.includes(XAI_SIGN_IN.accessToken), false);
     assert.equal(text.includes(XAI_SIGN_IN.refreshToken), false);

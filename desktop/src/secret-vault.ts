@@ -29,7 +29,7 @@ export type SafeStoragePort = {
 };
 
 /** The named secrets the vault may hold, one `<slot>.key.enc` file each. Any other name is refused: a slot never becomes a path chosen by the server. */
-export const VAULT_SLOTS = ['composio', 'openai', 'anthropic', 'gemini', 'local', 'honcho', 'telegram', 'slack-app', 'slack-bot', 'brave', 'tavily', 'xai', 'xai-oauth', 'compatible'] as const;
+export const VAULT_SLOTS = ['composio', 'openai', 'anthropic', 'gemini', 'local', 'honcho', 'telegram', 'slack-app', 'slack-bot', 'brave', 'tavily', 'xai', 'compatible'] as const;
 export type VaultSlot = (typeof VAULT_SLOTS)[number];
 export const DEFAULT_SLOT: VaultSlot = 'composio';
 
@@ -66,9 +66,9 @@ function isOAuthSecret(plain: string): boolean {
     && Number.isSafeInteger(record.expiresAt) && (record.expiresAt as number) > 0;
 }
 
-/** Each slot holds an API key, except `xai-oauth`, which holds the serialized xAI sign-in. */
-const validSecret = (plain: string, slot: VaultSlot): boolean => (slot === 'xai-oauth' ? isOAuthSecret(plain) : KEY_PATTERN.test(plain));
-const maxCipherBytes = (slot: VaultSlot): number => (slot === 'xai-oauth' ? 2 * MAX_OAUTH_BYTES : MAX_BYTES);
+/** Each slot holds an API key; `xai` holds either an API key or the serialized xAI sign-in so switching modes is one atomic rename. */
+const validSecret = (plain: string, slot: VaultSlot): boolean => (slot === 'xai' ? isOAuthSecret(plain) || KEY_PATTERN.test(plain) : KEY_PATTERN.test(plain));
+const maxCipherBytes = (slot: VaultSlot): number => (slot === 'xai' ? 2 * MAX_OAUTH_BYTES : MAX_BYTES);
 
 export class SecretVaultError extends Error {}
 

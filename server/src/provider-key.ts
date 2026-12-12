@@ -4,14 +4,14 @@ import type { DesktopIpcRequest } from './desktop-bridge.js';
 import { PROVIDER_KEY_PATTERN, type ProviderKeySource } from './tools-protocol.js';
 
 /** The named secrets of the desktop vault. A request without a slot names the Composio key. */
-export const VAULT_SLOTS = ['composio', 'openai', 'anthropic', 'gemini', 'local', 'honcho', 'telegram', 'slack-app', 'slack-bot', 'brave', 'tavily', 'xai', 'xai-oauth', 'compatible'] as const;
+export const VAULT_SLOTS = ['composio', 'openai', 'anthropic', 'gemini', 'local', 'honcho', 'telegram', 'slack-app', 'slack-bot', 'brave', 'tavily', 'xai', 'compatible'] as const;
 export type VaultSlot = (typeof VAULT_SLOTS)[number];
 
 const invalidKey = (slot: VaultSlot) => new RangeError(slot === 'composio' ? 'Clé Composio invalide.' : 'Clé API invalide.');
 
 /** A token of the xAI sign-in: visible ASCII without the quote or backslash, so its JSON needs no escape. */
 const OAUTH_TOKEN = /^[\x21\x23-\x5b\x5d-\x7e]{1,8000}$/;
-/** The xAI sign-in kept in the `xai-oauth` slot, serialized whole. No other field is accepted. */
+/** The xAI sign-in kept in the `xai` slot, serialized whole. No other field is accepted. */
 export const XaiOAuthSecretSchema = z.strictObject({
   accessToken: z.string().regex(OAUTH_TOKEN),
   refreshToken: z.string().regex(OAUTH_TOKEN),
@@ -32,9 +32,9 @@ export function parseXaiOAuthSecret(value: string): XaiOAuthSecret | null {
   }
 }
 
-/** Each slot holds an API key, except `xai-oauth`, which holds the serialized xAI sign-in. */
+/** Each slot holds an API key; `xai` holds either an API key or the serialized xAI sign-in so switching modes is atomic. */
 export const isValidSecret = (value: string, slot: VaultSlot): boolean =>
-  slot === 'xai-oauth' ? parseXaiOAuthSecret(value.trim()) !== null : isValidProviderKey(value);
+  slot === 'xai' ? parseXaiOAuthSecret(value.trim()) !== null || isValidProviderKey(value) : isValidProviderKey(value);
 
 /**
  * Keeps provider keys (Composio and the AI providers) off disk in plaintext.

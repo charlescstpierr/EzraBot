@@ -63,7 +63,7 @@ Pendant une connexion :
 
 Après la connexion :
 
-- Le jeton d’accès, le jeton de renouvellement et leur date d’expiration vont dans le trousseau (`xai-oauth.key.enc`), jamais dans `providers.json`, ni dans une réponse HTTP, ni dans les journaux.
+- Le jeton d’accès, le jeton de renouvellement et leur date d’expiration vont dans le trousseau (`xai.key.enc`, partagé atomiquement avec la clé API xAI), jamais dans `providers.json`, ni dans une réponse HTTP, ni dans les journaux.
 - Le jeton est renouvelé seulement quand une requête en a besoin, 60 secondes avant son expiration. Plusieurs requêtes simultanées partagent un seul renouvellement. Un renouvellement refusé fait échouer le tour avec `unauthorized`.
 - Une clé API enregistrée ensuite remplace la connexion : les jetons sont effacés. **Déconnecter** efface les jetons et arrête le fournisseur.
 - Si `XAI_API_KEY` est donnée, la carte affiche « Environnement » et les routes de connexion répondent HTTP 409.

@@ -261,13 +261,21 @@ export function createProviderDesk(options: ProviderDeskOptions): ProviderDesk &
     xaiTokens = null;
   }
 
+  /** The exact xAI credential currently persisted in memory, so rollback never depends on re-reading the keyring. */
+  function currentXaiVaultValue(): string | null {
+    const entry = active.get('xai');
+    if (!entry?.persistent) return null;
+    if (entry.authMode === 'oauth') return xaiTokens ? JSON.stringify(xaiTokens.currentSecret()) : null;
+    return entry.config.apiKey || null;
+  }
+
   /** Builds a fresh xAI OAuth config without retiring the previous token source until the switch commits. */
   function buildXaiOAuthConfig(secret: XaiOAuthSecret): { config: ApiProviderConfig; tokens: XaiTokenSource } {
     const tokens = xaiTokenSource({
       secret, oauthBase,
       // Saved in turn with the page's changes: a renewal never brings back a sign-in removed meanwhile.
       persist: next => serial(async () => {
-        if (xaiTokens === tokens) await keyStore.save(JSON.stringify(next), 'xai-oauth');
+        if (xaiTokens === tokens) await keyStore.save(JSON.stringify(next), 'xai');
       }),
     });
     return { config: { apiKey: '', baseUrl: API_PROVIDER_ENV.xai.base, getApiKey: tokens.getAuthToken }, tokens };
@@ -275,37 +283,28 @@ export function createProviderDesk(options: ProviderDeskOptions): ProviderDesk &
 
   async function saveKeyed(kind: KeyedProviderKind, rawKey: string): Promise<void> {
     const apiKey = rawKey.trim();
-    if (!PROVIDER_KEY_PATTERN.test(apiKey)) {
+    if (!PROVIDER_KEY_PATTERN.test(apiKey) || (kind === 'xai' && parseXaiOAuthSecret(apiKey) !== null)) {
       throw new Refused(422, `La clé ${PROVIDER_LABELS[kind]} est invalide : collez la clé entière, de 8 à 256 caractères visibles, sans espace.`);
     }
-    if (kind === 'xai') {
-      const previousOAuth = await keyStore.load('xai-oauth').catch(() => null);
-      if (previousOAuth !== null || active.get('xai')?.authMode === 'oauth') {
-        // Remove the opposite slot before writing the new key: a failing delete never leaves both slots in the vault.
-        try {
-          await keyStore.remove('xai-oauth');
-        } catch {
-          throw new Refused(503, 'Le trousseau du système n’a pas pu retirer l’ancienne connexion xAI. Rien n’a été modifié. Réessayez.');
-        }
-      }
-      let source: 'vault' | 'session';
-      try {
-        source = await keep('xai', apiKey);
-      } catch (error) {
-        const restored = previousOAuth === null ? true : await restoreVaultSlot('xai-oauth', previousOAuth);
-        if (!restored) throw new Refused(503, 'Le trousseau du système n’a pas pu enregistrer la clé xAI ni rétablir l’ancienne connexion. Vérifiez xAI puis réessayez.');
-        throw error;
-      }
-      const config: ApiProviderConfig = { apiKey, baseUrl: API_PROVIDER_ENV.xai.base };
-      await options.apply('xai', config);
-      retireXaiTokens();
-      active.set('xai', { config, source, persistent: source === 'vault', authMode: 'api_key' });
-      return;
-    }
+    const previousVault = kind === 'xai' ? currentXaiVaultValue() : null;
+    // One atomic vault write replaces any previous key or xAI OAuth sign-in in the same slot.
     const source = await keep(kind, apiKey);
     const config: ApiProviderConfig = { apiKey, baseUrl: API_PROVIDER_ENV[kind].base };
-    await options.apply(kind, config);
-    active.set(kind, { config, source, persistent: source === 'vault' });
+    try {
+      await options.apply(kind, config);
+    } catch (error) {
+      if (kind === 'xai') {
+        const restored = await restoreVaultSlot('xai', previousVault);
+        if (!restored) {
+          const previousActive = active.get('xai');
+          if (previousActive) active.set('xai', { ...previousActive, persistent: false });
+          throw new Refused(503, 'xAI n’a pas pu être activé et le trousseau n’a pas pu être rétabli. Vérifiez xAI puis réessayez.');
+        }
+      }
+      throw error;
+    }
+    if (kind === 'xai') retireXaiTokens();
+    active.set(kind, { config, source, persistent: source === 'vault', ...(kind === 'xai' ? { authMode: 'api_key' as const } : {}) });
   }
 
   function restoreSettings(previous: SettingsFile, kind: ServerKind): void {
@@ -454,21 +453,22 @@ export function createProviderDesk(options: ProviderDeskOptions): ProviderDesk &
     return true;
   }
 
-  /** xAI comes back by its key, or else by its sign-in. Neither makes any network call. */
-  async function restoreXai(loadedKey: string | null): Promise<boolean> {
-    if (loadedKey && PROVIDER_KEY_PATTERN.test(loadedKey)) {
-      const config = { apiKey: loadedKey, baseUrl: API_PROVIDER_ENV.xai.base };
-      await options.apply('xai', config);
-      active.set('xai', { config, source: 'vault', persistent: true, authMode: 'api_key' });
+  /** xAI comes back from its single `xai` slot, as either a sign-in or an API key. Makes no network call. */
+  async function restoreXai(loaded: string | null): Promise<boolean> {
+    if (!loaded) return false;
+    const secret = parseXaiOAuthSecret(loaded);
+    if (secret) {
+      const built = buildXaiOAuthConfig(secret);
+      await options.apply('xai', built.config);
+      retireXaiTokens();
+      xaiTokens = built.tokens;
+      active.set('xai', { config: built.config, source: 'vault', persistent: true, authMode: 'oauth' });
       return true;
     }
-    const secret = parseXaiOAuthSecret((await keyStore.load('xai-oauth')) ?? '');
-    if (!secret) return false;
-    const built = buildXaiOAuthConfig(secret);
-    await options.apply('xai', built.config);
-    retireXaiTokens();
-    xaiTokens = built.tokens;
-    active.set('xai', { config: built.config, source: 'vault', persistent: true, authMode: 'oauth' });
+    if (!PROVIDER_KEY_PATTERN.test(loaded)) return false;
+    const config = { apiKey: loaded, baseUrl: API_PROVIDER_ENV.xai.base };
+    await options.apply('xai', config);
+    active.set('xai', { config, source: 'vault', persistent: true, authMode: 'api_key' });
     return true;
   }
 
@@ -507,53 +507,36 @@ export function createProviderDesk(options: ProviderDeskOptions): ProviderDesk &
       const reply = await guarded('xai-oauth-connect', async () => {
         refuseEnv('xai');
         const previousActive = active.get('xai');
-        const previousOAuth = await keyStore.load('xai-oauth').catch(() => null);
-        const previousKey = await keyStore.load('xai').catch(() => null);
-        let removedOldKey = false;
-        let wroteOAuth = false;
+        const previousVault = currentXaiVaultValue();
         const rollback = async (nextTokens: XaiTokenSource | null, restoreEngine: boolean): Promise<boolean> => {
           nextTokens?.retire();
-          const okOAuth = wroteOAuth ? await restoreVaultSlot('xai-oauth', previousOAuth) : true;
-          const okKey = removedOldKey && previousKey !== null ? await restoreVaultSlot('xai', previousKey) : true;
+          const restored = await restoreVaultSlot('xai', previousVault);
+          if (!restored && previousActive) active.set('xai', { ...previousActive, persistent: false });
           if (restoreEngine) await options.apply('xai', previousActive ? previousActive.config : null).catch(() => {});
-          return okOAuth && okKey;
+          return restored;
         };
         if (shouldCommit && !shouldCommit()) return;
-        // Remove the opposite slot before writing the new one: a failing delete never leaves both slots in the vault.
-        if (previousKey !== null || previousActive?.authMode === 'api_key') {
-          try {
-            await keyStore.remove('xai');
-            removedOldKey = true;
-          } catch {
-            throw new Refused(503, 'Le trousseau du système n’a pas pu retirer l’ancienne clé xAI. Rien n’a été modifié. Réessayez.');
+        // One atomic vault write replaces any previous API key or OAuth sign-in in the same slot.
+        const source = await keep('xai', JSON.stringify(secret));
+        if (shouldCommit && !shouldCommit()) {
+          if (!(await rollback(null, false))) {
+            throw new Refused(503, 'L’annulation n’a pas pu rétablir l’ancien état xAI dans le trousseau. Vérifiez xAI puis réessayez.');
           }
-        }
-        if (shouldCommit && !shouldCommit()) {
-          await rollback(null, false);
-          return;
-        }
-        let source: 'vault' | 'session';
-        try {
-          source = await keep('xai-oauth', JSON.stringify(secret));
-          wroteOAuth = true;
-        } catch (error) {
-          const restored = await rollback(null, false);
-          if (!restored) throw new Refused(503, 'Le trousseau du système n’a pas pu enregistrer la connexion xAI ni rétablir l’ancienne clé. Vérifiez xAI puis réessayez.');
-          throw error;
-        }
-        if (shouldCommit && !shouldCommit()) {
-          await rollback(null, false);
           return;
         }
         const built = buildXaiOAuthConfig(secret);
         try {
           await options.apply('xai', built.config);
         } catch (error) {
-          await rollback(built.tokens, true);
+          if (!(await rollback(built.tokens, true))) {
+            throw new Refused(503, 'xAI n’a pas pu être activé et le trousseau n’a pas pu être rétabli. Vérifiez xAI puis réessayez.');
+          }
           throw error;
         }
         if (shouldCommit && !shouldCommit()) {
-          await rollback(built.tokens, true);
+          if (!(await rollback(built.tokens, true))) {
+            throw new Refused(503, 'L’annulation n’a pas pu rétablir l’ancien état xAI dans le trousseau. Vérifiez xAI puis réessayez.');
+          }
           return;
         }
         // Only retire the previous token source after the new engine commits, so a rollback keeps it alive.
@@ -567,9 +550,9 @@ export function createProviderDesk(options: ProviderDeskOptions): ProviderDesk &
     }),
     disconnect: () => serial(() => guarded('xai-oauth-disconnect', async () => {
       refuseEnv('xai');
-      await forget('xai-oauth');
-      retireXaiTokens();
       if (active.get('xai')?.authMode !== 'oauth') return;
+      await forget('xai');
+      retireXaiTokens();
       active.delete('xai');
       await options.apply('xai', null);
       log({ event: 'providers', action: 'remove', provider: 'xai', ok: true, authMode: 'oauth' });
@@ -625,10 +608,7 @@ export function createProviderDesk(options: ProviderDeskOptions): ProviderDesk &
         refuseEnv(kind);
         if (kind === 'local' || kind === 'compatible') await removeServer(kind);
         else await forget(kind);
-        if (kind === 'xai') {
-          await forget('xai-oauth');
-          retireXaiTokens();
-        }
+        if (kind === 'xai') retireXaiTokens();
         active.delete(kind);
         await options.apply(kind, null);
         log({ event: 'providers', action: 'remove', provider: kind, ok: true });

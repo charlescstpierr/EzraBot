@@ -110,6 +110,8 @@ function untilAborted<T>(work: Promise<T>, signal?: AbortSignal): Promise<T> {
 export type XaiTokenSource = {
   /** The access token, renewed first when it has less than a minute left. One renewal at a time, shared by every caller. */
   getAuthToken(signal?: AbortSignal): Promise<string>;
+  /** The latest in-memory sign-in, for atomic rollback without reading the keyring. */
+  currentSecret(): XaiOAuthSecret;
   /** Stops saving renewed tokens: the sign-in was replaced or removed. */
   retire(): void;
 };
@@ -144,6 +146,7 @@ export function xaiTokenSource(options: {
       });
       return untilAborted(renewing, signal);
     },
+    currentSecret: () => secret,
     retire() {
       retired = true;
     },
