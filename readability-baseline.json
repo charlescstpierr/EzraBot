@@ -1,0 +1,5933 @@
+{
+  "schema": 1,
+  "roots": [
+    "src",
+    "server/src",
+    "desktop/src"
+  ],
+  "tools": {
+    "eslint": "10.17.0",
+    "eslint-plugin-sonarjs": "4.2.3",
+    "@typescript-eslint/parser": "8.75.0",
+    "jscpd": "5.4.3",
+    "knip": "6.55.0",
+    "dependency-cruiser": "18.9.1",
+    "c8": "12.0.0"
+  },
+  "limits": {
+    "fileLines": [
+      300,
+      500,
+      800
+    ],
+    "functionLines": [
+      50,
+      100
+    ],
+    "cognitive": [
+      10,
+      15,
+      25
+    ]
+  },
+  "summary": {
+    "files": 190,
+    "lines": 58018,
+    "codeLines": 52211,
+    "functions": 5255,
+    "filesByLines": {
+      ">300": 61,
+      ">500": 38,
+      ">800": 18
+    },
+    "functionsByLines": {
+      ">50": 223,
+      ">100": 118
+    },
+    "cognitive": {
+      "total": 10807,
+      "max": 228,
+      "functionsOver": {
+        ">10": 215,
+        ">15": 124,
+        ">25": 59
+      }
+    },
+    "duplication": {
+      "clones": 57,
+      "duplicatedLines": 654,
+      "percentage": 1.13
+    },
+    "deadCode": {
+      "files": 0,
+      "exports": 131,
+      "nsExports": 0,
+      "types": 98,
+      "nsTypes": 0,
+      "enumMembers": 0,
+      "duplicates": 0
+    },
+    "cycles": {
+      "runtime": 0,
+      "withTypeImports": 4
+    }
+  },
+  "runtime": {
+    "environment": {
+      "node": "v24.22.3",
+      "platform": "linux-x64"
+    },
+    "bundles": {
+      "web": {
+        "scope": "server/dist/web after `npm run build --prefix server`, *.map excluded",
+        "bytes": 9053289,
+        "gzip": 2434496,
+        "files": {
+          "app.js": {
+            "count": 1,
+            "bytes": 1146932,
+            "gzip": 224005
+          },
+          "chunks/api-schemas-[hash].js": {
+            "count": 1,
+            "bytes": 5507,
+            "gzip": 1617
+          },
+          "chunks/chunk-[hash].js": {
+            "count": 6,
+            "bytes": 356354,
+            "gzip": 117720
+          },
+          "chunks/secondary-pages-[hash].js": {
+            "count": 1,
+            "bytes": 233612,
+            "gzip": 68198
+          },
+          "chunks/visual-export-[hash].js": {
+            "count": 1,
+            "bytes": 18167,
+            "gzip": 6790
+          },
+          "device-admin.js": {
+            "count": 1,
+            "bytes": 869032,
+            "gzip": 140174
+          },
+          "drafts.js": {
+            "count": 1,
+            "bytes": 15282,
+            "gzip": 3868
+          },
+          "live-replies.js": {
+            "count": 1,
+            "bytes": 1149,
+            "gzip": 532
+          },
+          "markdown.js": {
+            "count": 1,
+            "bytes": 1628,
+            "gzip": 686
+          },
+          "mentions.js": {
+            "count": 1,
+            "bytes": 2539,
+            "gzip": 950
+          },
+          "react-app.css": {
+            "count": 1,
+            "bytes": 82202,
+            "gzip": 14776
+          },
+          "react-app.js": {
+            "count": 1,
+            "bytes": 329911,
+            "gzip": 104448
+          },
+          "react.html": {
+            "count": 1,
+            "bytes": 872,
+            "gzip": 445
+          },
+          "search.js": {
+            "count": 1,
+            "bytes": 2851,
+            "gzip": 1103
+          },
+          "tasks.js": {
+            "count": 1,
+            "bytes": 4256,
+            "gzip": 1870
+          },
+          "theme-init.js": {
+            "count": 1,
+            "bytes": 3069,
+            "gzip": 1130
+          },
+          "vendor/chart.umd.min.js": {
+            "count": 1,
+            "bytes": 222343,
+            "gzip": 75146
+          },
+          "vendor/mermaid.min.js": {
+            "count": 1,
+            "bytes": 5757583,
+            "gzip": 1671038
+          }
+        }
+      },
+      "desktop": {
+        "scope": "desktop/dist/src after `npm run build --prefix desktop` (tsc, no bundler)",
+        "bytes": 72469,
+        "gzip": 25699,
+        "files": {
+          "backend.js": {
+            "count": 1,
+            "bytes": 16724,
+            "gzip": 5184
+          },
+          "desktop-settings.js": {
+            "count": 1,
+            "bytes": 5524,
+            "gzip": 2035
+          },
+          "env.js": {
+            "count": 1,
+            "bytes": 7078,
+            "gzip": 2739
+          },
+          "logger.js": {
+            "count": 1,
+            "bytes": 3276,
+            "gzip": 1298
+          },
+          "main.js": {
+            "count": 1,
+            "bytes": 17080,
+            "gzip": 5259
+          },
+          "notifications.js": {
+            "count": 1,
+            "bytes": 3780,
+            "gzip": 1488
+          },
+          "pages.js": {
+            "count": 1,
+            "bytes": 2013,
+            "gzip": 1100
+          },
+          "policy.js": {
+            "count": 1,
+            "bytes": 2974,
+            "gzip": 1087
+          },
+          "preload.js": {
+            "count": 1,
+            "bytes": 389,
+            "gzip": 277
+          },
+          "restart-policy.js": {
+            "count": 1,
+            "bytes": 1066,
+            "gzip": 502
+          },
+          "secret-vault.js": {
+            "count": 1,
+            "bytes": 6862,
+            "gzip": 2179
+          },
+          "server-guard.js": {
+            "count": 1,
+            "bytes": 1163,
+            "gzip": 625
+          },
+          "tray.js": {
+            "count": 1,
+            "bytes": 1767,
+            "gzip": 779
+          },
+          "window.js": {
+            "count": 1,
+            "bytes": 2773,
+            "gzip": 1147
+          }
+        }
+      }
+    },
+    "tests": {
+      "result": "pass",
+      "tests": 1153,
+      "suites": 0,
+      "pass": 1144,
+      "fail": 0,
+      "skipped": 9,
+      "todo": 0,
+      "cancelled": 0
+    },
+    "coverage": {
+      "scope": "server/dist/src/**/*.js (tsc output; server/tsconfig.json emits no source maps), all files included",
+      "command": "c8 --all node --test --test-concurrency=1 --test-global-setup=dist/test/global-setup.js dist/test/*.test.js (in server/)",
+      "lines": {
+        "covered": 27330,
+        "total": 28321,
+        "pct": 96.5
+      },
+      "statements": {
+        "covered": 27330,
+        "total": 28321,
+        "pct": 96.5
+      },
+      "functions": {
+        "covered": 1923,
+        "total": 1989,
+        "pct": 96.68
+      },
+      "branches": {
+        "covered": 11993,
+        "total": 13719,
+        "pct": 87.41
+      }
+    },
+    "startup": {
+      "probe": "node server/dist/src/main.js, empty MINO_DATA_DIR, MINO_CODEX_BIN=/bin/false; time from spawn to the {\"event\":\"ready\"} log line; 1 warm-up run then 7 measured runs, one after another",
+      "unit": "ms",
+      "median": 328,
+      "min": 326,
+      "max": 337,
+      "samples": [
+        328,
+        326,
+        328,
+        328,
+        330,
+        327,
+        337
+      ]
+    }
+  },
+  "hotspots": {
+    "method": "churn = lines added + deleted per file in `git log --no-merges --no-renames --numstat HEAD`; score = churn × the file's total sonarjs cognitive complexity; fix commits = subjects matching ^fix(scope)?:",
+    "commits": 67,
+    "fixCommits": 3,
+    "byScore": [
+      {
+        "path": "server/src/store.ts",
+        "churn": 4101,
+        "cognitive": 580,
+        "score": 2378580
+      },
+      {
+        "path": "src/main.tsx",
+        "churn": 4793,
+        "cognitive": 267,
+        "score": 1279731
+      },
+      {
+        "path": "server/src/missions.ts",
+        "churn": 1175,
+        "cognitive": 494,
+        "score": 580450
+      },
+      {
+        "path": "server/src/attachments.ts",
+        "churn": 915,
+        "cognitive": 516,
+        "score": 472140
+      },
+      {
+        "path": "src/chat/index.tsx",
+        "churn": 4306,
+        "cognitive": 106,
+        "score": 456436
+      },
+      {
+        "path": "server/src/tool-ledger.ts",
+        "churn": 1990,
+        "cognitive": 221,
+        "score": 439790
+      },
+      {
+        "path": "server/src/api-engine.ts",
+        "churn": 1130,
+        "cognitive": 299,
+        "score": 337870
+      },
+      {
+        "path": "server/src/http.ts",
+        "churn": 940,
+        "cognitive": 349,
+        "score": 328060
+      },
+      {
+        "path": "server/src/integrations-config.ts",
+        "churn": 953,
+        "cognitive": 279,
+        "score": 265887
+      },
+      {
+        "path": "server/src/tool-desk.ts",
+        "churn": 1008,
+        "cognitive": 237,
+        "score": 238896
+      },
+      {
+        "path": "src/chat/composer.tsx",
+        "churn": 1194,
+        "cognitive": 190,
+        "score": 226860
+      },
+      {
+        "path": "server/src/memory-ledger.ts",
+        "churn": 833,
+        "cognitive": 268,
+        "score": 223244
+      },
+      {
+        "path": "src/protocol-lite.ts",
+        "churn": 871,
+        "cognitive": 229,
+        "score": 199459
+      },
+      {
+        "path": "server/src/agent-engine.ts",
+        "churn": 875,
+        "cognitive": 221,
+        "score": 193375
+      },
+      {
+        "path": "server/src/browser-session.ts",
+        "churn": 992,
+        "cognitive": 193,
+        "score": 191456
+      }
+    ],
+    "byFixCommits": [
+      {
+        "path": "src/chat/index.tsx",
+        "fixCommits": 2,
+        "cognitive": 106
+      },
+      {
+        "path": "server/src/engine.ts",
+        "fixCommits": 1,
+        "cognitive": 159
+      },
+      {
+        "path": "src/Mascot.tsx",
+        "fixCommits": 1,
+        "cognitive": 29
+      },
+      {
+        "path": "src/documents/card.tsx",
+        "fixCommits": 1,
+        "cognitive": 16
+      }
+    ]
+  },
+  "cycles": {
+    "modules": 187,
+    "imports": 719,
+    "runtime": 0,
+    "withTypeImports": 4,
+    "list": {
+      "runtime": [],
+      "withTypeImports": [
+        [
+          "server/src/admission.ts",
+          "server/src/agent-engine.ts",
+          "server/src/context.ts",
+          "server/src/engine.ts",
+          "server/src/history.ts",
+          "server/src/memory-ledger.ts",
+          "server/src/mission-context.ts",
+          "server/src/missions.ts",
+          "server/src/project-guard.ts",
+          "server/src/tool-ledger.ts",
+          "server/src/usage-ledger.ts"
+        ],
+        [
+          "server/src/desktop-bridge.ts",
+          "server/src/provider-key.ts"
+        ],
+        [
+          "server/src/event-ingress.ts",
+          "server/src/events.ts"
+        ],
+        [
+          "src/chat/composer.tsx",
+          "src/chat/index.tsx"
+        ]
+      ]
+    }
+  },
+  "duplication": {
+    "settings": {
+      "minTokens": 50,
+      "minLines": 5
+    },
+    "clones": 57,
+    "duplicatedLines": 654,
+    "percentage": 1.13,
+    "list": [
+      {
+        "a": "desktop/src/desktop-settings.ts:63-72",
+        "b": "server/src/integrations-config.ts:326-335",
+        "lines": 10,
+        "tokens": 68
+      },
+      {
+        "a": "desktop/src/desktop-settings.ts:63-72",
+        "b": "server/src/provider-config.ts:188-197",
+        "lines": 10,
+        "tokens": 68
+      },
+      {
+        "a": "server/src/agent-engine.ts:134-148",
+        "b": "server/src/engine.ts:107-122",
+        "lines": 15,
+        "tokens": 160
+      },
+      {
+        "a": "server/src/agent-engine.ts:148-156",
+        "b": "server/src/engine.ts:124-137",
+        "lines": 9,
+        "tokens": 120
+      },
+      {
+        "a": "server/src/agent-engine.ts:249-254",
+        "b": "server/src/engine.ts:235-240",
+        "lines": 6,
+        "tokens": 70
+      },
+      {
+        "a": "server/src/agent-engine.ts:257-266",
+        "b": "server/src/engine.ts:248-258",
+        "lines": 10,
+        "tokens": 75
+      },
+      {
+        "a": "server/src/agent-engine.ts:266-275",
+        "b": "server/src/engine.ts:258-267",
+        "lines": 10,
+        "tokens": 76
+      },
+      {
+        "a": "server/src/agent-engine.ts:282-291",
+        "b": "server/src/engine.ts:266-279",
+        "lines": 10,
+        "tokens": 76
+      },
+      {
+        "a": "server/src/agent-engine.ts:292-304",
+        "b": "server/src/engine.ts:294-306",
+        "lines": 13,
+        "tokens": 109
+      },
+      {
+        "a": "server/src/agent-engine.ts:320-337",
+        "b": "server/src/engine.ts:310-327",
+        "lines": 18,
+        "tokens": 150
+      },
+      {
+        "a": "server/src/agent-engine.ts:381-387",
+        "b": "server/src/engine.ts:386-392",
+        "lines": 7,
+        "tokens": 61
+      },
+      {
+        "a": "server/src/agent-engine.ts:431-446",
+        "b": "server/src/engine.ts:429-444",
+        "lines": 16,
+        "tokens": 112
+      },
+      {
+        "a": "server/src/agent-engine.ts:456-466",
+        "b": "server/src/engine.ts:454-468",
+        "lines": 11,
+        "tokens": 185
+      },
+      {
+        "a": "server/src/agent-protocol.ts:1-29",
+        "b": "src/protocol-lite.ts:133-157",
+        "lines": 29,
+        "tokens": 90
+      },
+      {
+        "a": "server/src/api-engine.ts:582-588",
+        "b": "server/src/provider-oauth.ts:31-37",
+        "lines": 7,
+        "tokens": 57
+      },
+      {
+        "a": "server/src/api-engine.ts:660-666",
+        "b": "server/src/provider-oauth.ts:102-108",
+        "lines": 7,
+        "tokens": 83
+      },
+      {
+        "a": "server/src/browser-sandbox.ts:385-394",
+        "b": "server/src/sandbox.ts:171-180",
+        "lines": 10,
+        "tokens": 73
+      },
+      {
+        "a": "server/src/browser-sandbox.ts:408-414",
+        "b": "server/src/browser-session.ts:781-787",
+        "lines": 7,
+        "tokens": 126
+      },
+      {
+        "a": "server/src/browser-sandbox.ts:597-606",
+        "b": "server/src/sandbox.ts:279-288",
+        "lines": 10,
+        "tokens": 91
+      },
+      {
+        "a": "server/src/browser-session-http.ts:61-66",
+        "b": "server/src/http.ts:206-211",
+        "lines": 6,
+        "tokens": 56
+      },
+      {
+        "a": "server/src/channel-adapter.ts:258-268",
+        "b": "server/src/event-poll.ts:48-58",
+        "lines": 11,
+        "tokens": 69
+      },
+      {
+        "a": "server/src/channel-slack.ts:262-273",
+        "b": "server/src/channel-telegram.ts:141-152",
+        "lines": 12,
+        "tokens": 85
+      },
+      {
+        "a": "server/src/channel-slack.ts:283-292",
+        "b": "server/src/channel-telegram.ts:167-176",
+        "lines": 10,
+        "tokens": 71
+      },
+      {
+        "a": "server/src/checkins.ts:18-23",
+        "b": "server/src/events.ts:16-27",
+        "lines": 6,
+        "tokens": 55
+      },
+      {
+        "a": "server/src/claude-engine.ts:387-401",
+        "b": "server/src/engine.ts:737-751",
+        "lines": 15,
+        "tokens": 58
+      },
+      {
+        "a": "server/src/connection.ts:6-11",
+        "b": "server/src/source.ts:24-29",
+        "lines": 6,
+        "tokens": 60
+      },
+      {
+        "a": "server/src/context.ts:342-348",
+        "b": "server/src/tool-ledger.ts:664-670",
+        "lines": 7,
+        "tokens": 72
+      },
+      {
+        "a": "server/src/devices.ts:50-56",
+        "b": "server/src/devices.ts:64-70",
+        "lines": 7,
+        "tokens": 69
+      },
+      {
+        "a": "server/src/integrations-config.ts:153-159",
+        "b": "server/src/provider-config.ts:159-165",
+        "lines": 7,
+        "tokens": 62
+      },
+      {
+        "a": "server/src/integrations-config.ts:159-166",
+        "b": "server/src/provider-config.ts:165-172",
+        "lines": 8,
+        "tokens": 52
+      },
+      {
+        "a": "server/src/integrations-config.ts:292-299",
+        "b": "server/src/provider-config.ts:149-156",
+        "lines": 8,
+        "tokens": 68
+      },
+      {
+        "a": "server/src/integrations-config.ts:327-341",
+        "b": "server/src/provider-config.ts:189-203",
+        "lines": 15,
+        "tokens": 73
+      },
+      {
+        "a": "server/src/memory-desk.ts:111-120",
+        "b": "server/src/tool-desk.ts:765-774",
+        "lines": 10,
+        "tokens": 65
+      },
+      {
+        "a": "server/src/memory-ledger.ts:348-353",
+        "b": "server/src/tool-ledger.ts:1201-1206",
+        "lines": 6,
+        "tokens": 60
+      },
+      {
+        "a": "server/src/memory-ledger.ts:357-364",
+        "b": "server/src/tool-ledger.ts:1211-1218",
+        "lines": 8,
+        "tokens": 64
+      },
+      {
+        "a": "server/src/missions.ts:923-931",
+        "b": "server/src/store.ts:2130-2138",
+        "lines": 9,
+        "tokens": 55
+      },
+      {
+        "a": "server/src/protocol.ts:329-335",
+        "b": "server/src/protocol.ts:342-347",
+        "lines": 7,
+        "tokens": 64
+      },
+      {
+        "a": "server/src/protocol.ts:56-81",
+        "b": "src/protocol-lite.ts:71-91",
+        "lines": 26,
+        "tokens": 103
+      },
+      {
+        "a": "src/api.ts:362-373",
+        "b": "src/api.ts:559-570",
+        "lines": 12,
+        "tokens": 83
+      },
+      {
+        "a": "src/api.ts:362-374",
+        "b": "src/api.ts:476-488",
+        "lines": 13,
+        "tokens": 99
+      },
+      {
+        "a": "src/api.ts:558-571",
+        "b": "src/api.ts:596-609",
+        "lines": 14,
+        "tokens": 94
+      },
+      {
+        "a": "src/api.ts:559-569",
+        "b": "src/governance/integrations-api.ts:28-38",
+        "lines": 11,
+        "tokens": 69
+      },
+      {
+        "a": "src/api.ts:682-688",
+        "b": "src/api.ts:725-731",
+        "lines": 7,
+        "tokens": 67
+      },
+      {
+        "a": "src/api.ts:682-688",
+        "b": "src/api.ts:768-774",
+        "lines": 7,
+        "tokens": 67
+      },
+      {
+        "a": "src/api.ts:688-698",
+        "b": "src/api.ts:731-741",
+        "lines": 11,
+        "tokens": 57
+      },
+      {
+        "a": "src/api.ts:698-710",
+        "b": "src/api.ts:741-753",
+        "lines": 13,
+        "tokens": 58
+      },
+      {
+        "a": "src/api.ts:698-710",
+        "b": "src/api.ts:784-796",
+        "lines": 13,
+        "tokens": 58
+      },
+      {
+        "a": "src/api.ts:698-713",
+        "b": "src/api.ts:814-829",
+        "lines": 16,
+        "tokens": 64
+      },
+      {
+        "a": "src/api.ts:700-714",
+        "b": "src/api.ts:816-830",
+        "lines": 15,
+        "tokens": 55
+      },
+      {
+        "a": "src/api.ts:731-741",
+        "b": "src/api.ts:774-784",
+        "lines": 11,
+        "tokens": 59
+      },
+      {
+        "a": "src/characters/index.tsx:357-380",
+        "b": "src/characters/index.tsx:466-489",
+        "lines": 24,
+        "tokens": 50
+      },
+      {
+        "a": "src/governance/config-kit.tsx:199-215",
+        "b": "src/governance/providers.tsx:436-452",
+        "lines": 17,
+        "tokens": 67
+      },
+      {
+        "a": "src/memory/index.tsx:17-28",
+        "b": "src/tools/command.tsx:14-25",
+        "lines": 12,
+        "tokens": 97
+      },
+      {
+        "a": "src/memory/index.tsx:28-36",
+        "b": "src/tools/command.tsx:25-33",
+        "lines": 9,
+        "tokens": 54
+      },
+      {
+        "a": "src/memory/index.tsx:46-72",
+        "b": "src/tools/command.tsx:43-69",
+        "lines": 27,
+        "tokens": 111
+      },
+      {
+        "a": "src/needs-you/index.tsx:66-77",
+        "b": "src/results/index.tsx:41-52",
+        "lines": 12,
+        "tokens": 89
+      },
+      {
+        "a": "src/preferences.tsx:192-202",
+        "b": "src/preferences.tsx:212-222",
+        "lines": 11,
+        "tokens": 51
+      }
+    ]
+  },
+  "deadCode": {
+    "counts": {
+      "files": 0,
+      "exports": 131,
+      "nsExports": 0,
+      "types": 98,
+      "nsTypes": 0,
+      "enumMembers": 0,
+      "duplicates": 0
+    },
+    "list": {
+      "files": [],
+      "exports": [
+        "desktop/src/backend.ts:344 countActiveWork",
+        "desktop/src/backend.ts:76 RUN_MARKER",
+        "desktop/src/desktop-settings.ts:11 SETTINGS_FILE",
+        "desktop/src/env.ts:54 findExecutable",
+        "desktop/src/logger.ts:6 MAX_LOG_BYTES",
+        "desktop/src/policy.ts:21 isExternalWebUrl",
+        "desktop/src/policy.ts:3 ACTION_SCHEME",
+        "desktop/src/restart-policy.ts:3 RESTART_WINDOW_MS",
+        "server/src/admission-protocol.ts:13 AutomaticOriginSchema",
+        "server/src/admission-protocol.ts:41 CostSchema",
+        "server/src/admission-protocol.ts:51 BudgetSchema",
+        "server/src/admission-protocol.ts:59 PolicySchema",
+        "server/src/agent-engine.ts:23 AGENT_DISABLED_FEATURES",
+        "server/src/agent-engine.ts:28 AGENT_CONFIG_ARGS",
+        "server/src/agent-engine.ts:394 sandboxPolicy",
+        "server/src/agent-engine.ts:401 confirmsSandbox",
+        "server/src/agent-engine.ts:81 AGENT_ERRORS",
+        "server/src/agent-protocol.ts:41 MISSION_STATUSES",
+        "server/src/api-engine.ts:554 LOCAL_PROBE_TIMEOUT_MS",
+        "server/src/api-engine.ts:63 MAX_SSE_BODY_BYTES",
+        "server/src/approval-policy.ts:185 WHAT_IF_MODES",
+        "server/src/channel-adapter.ts:270 receiptKey",
+        "server/src/channel-protocol.ts:4 ChannelStatusSchema",
+        "server/src/channel-runtime.ts:104 maskChannelId",
+        "server/src/channel-runtime.ts:379 channelRequestId",
+        "server/src/checkins.ts:130 checkinText",
+        "server/src/claude-engine.ts:31 CLAUDE_MODELS",
+        "server/src/desktop-bridge.ts:20 DESKTOP_SETTINGS_CHANGED",
+        "server/src/engine-pool.ts:12 DEFAULT_CHAT_CONCURRENCY",
+        "server/src/engine-pool.ts:13 MAX_CHAT_CONCURRENCY",
+        "server/src/event-poll.ts:8 POLL_BACKOFF_MAX_MS",
+        "server/src/event-poll.ts:9 POLL_PAGE_ITEMS",
+        "server/src/events.ts:104 EVENT_READS",
+        "server/src/honcho-contract.ts:11 HonchoBindingSchema",
+        "server/src/honcho-contract.ts:13 HonchoOriginSchema",
+        "server/src/honcho-contract.ts:33 HonchoRecallRequestSchema",
+        "server/src/honcho-contract.ts:40 HonchoRecallResponseSchema",
+        "server/src/integrations-config-protocol.ts:10 INTEGRATION_CONFIG_SOURCES",
+        "server/src/integrations-config-protocol.ts:110 IntegrationsConfigViewSchema",
+        "server/src/integrations-config-protocol.ts:159 INTEGRATION_SECTIONS",
+        "server/src/integrations-config-protocol.ts:29 DesktopSettingsViewSchema",
+        "server/src/integrations-config-protocol.ts:44 ChannelsCredentialsViewSchema",
+        "server/src/integrations-config-protocol.ts:50 HonchoConfigViewSchema",
+        "server/src/integrations-config-protocol.ts:61 WebSearchConfigViewSchema",
+        "server/src/integrations-config-protocol.ts:71 BUDGET_SOURCES",
+        "server/src/integrations-config-protocol.ts:74 BudgetConfigViewSchema",
+        "server/src/integrations-config-protocol.ts:85 PodmanConfigViewSchema",
+        "server/src/integrations-config-protocol.ts:97 MobileConfigViewSchema",
+        "server/src/live.ts:31 HEARTBEAT_MS",
+        "server/src/live.ts:32 MAX_STREAM_CLIENTS",
+        "server/src/live.ts:34 MAX_BUFFERED_BYTES",
+        "server/src/memory-ledger.ts:25 MEMORY_PEER",
+        "server/src/memory-ledger.ts:35 MEMORY_BUDGET",
+        "server/src/memory-protocol.ts:52 SYNC_STATES",
+        "server/src/memory-protocol.ts:57 ScopeViewSchema",
+        "server/src/memory-protocol.ts:77 MemoryViewSchema",
+        "server/src/mobile-protocol.ts:103 DeviceSessionSchema",
+        "server/src/mobile-protocol.ts:105 BrowserSessionSchema",
+        "server/src/mobile-protocol.ts:107 BrowserSessionStatusSchema",
+        "server/src/mobile-protocol.ts:111 CommandSchema",
+        "server/src/mobile-protocol.ts:90 phoneCheckinActions",
+        "server/src/protocol.ts:224 ProfilePhotoSchema",
+        "server/src/protocol.ts:225 ProfileViewSchema",
+        "server/src/protocol.ts:229 PreferencesViewSchema",
+        "server/src/protocol.ts:409 DeliverableSchema",
+        "server/src/protocol.ts:423 ConnectionOfferSchema",
+        "server/src/protocol.ts:485 TokenCountsSchema",
+        "server/src/protocol.ts:529 HistoryCoverageSchema",
+        "server/src/protocol.ts:9 RUN_STAGES",
+        "server/src/provider-config-protocol.ts:13 XAI_AUTH_MODES",
+        "server/src/provider-config-protocol.ts:15 ProviderConfigViewSchema",
+        "server/src/provider-config-protocol.ts:39 CLOUD_PROVIDERS",
+        "server/src/provider-config-protocol.ts:63 REFRESHABLE_PROVIDERS",
+        "server/src/provider-config-protocol.ts:70 XaiOAuthStateSchema",
+        "server/src/provider-config-protocol.ts:8 PROVIDER_CONFIG_SOURCES",
+        "server/src/provider-config.ts:34 PROVIDER_LABELS",
+        "server/src/provider-key.ts:15 XaiOAuthSecretSchema",
+        "server/src/provider-key.ts:23 MAX_OAUTH_SECRET_BYTES",
+        "server/src/provider-oauth.ts:15 XAI_SCOPE",
+        "server/src/provider-oauth.ts:68 secretFromTokens",
+        "server/src/provider-presets.ts:32 bedrockAddress",
+        "server/src/routine-calendar.ts:111 weekdayOf",
+        "server/src/store.ts:462 DEFAULT_THREAD_TITLE",
+        "server/src/tools-protocol.ts:103 ConnectionViewSchema",
+        "server/src/tools-protocol.ts:115 GrantViewSchema",
+        "server/src/tools-protocol.ts:124 ExecutionViewSchema",
+        "server/src/tools-protocol.ts:138 SourceViewSchema",
+        "server/src/tools-protocol.ts:153 ToolProposalViewSchema",
+        "server/src/tools-protocol.ts:179 ToolsViewSchema",
+        "server/src/tools-protocol.ts:195 ServiceOptionSchema",
+        "server/src/tools-protocol.ts:204 AvailableToolSchema",
+        "server/src/tools-protocol.ts:72 PROVIDER_KEY_SOURCES",
+        "server/src/tools-protocol.ts:75 ToolsStatusSchema",
+        "server/src/tools-protocol.ts:90 AccountViewSchema",
+        "server/src/tools-protocol.ts:94 LinkViewSchema",
+        "server/src/web-search.ts:23 WEB_SEARCH_VARIABLES",
+        "server/src/worker.ts:30 PROGRESS_INTERVAL_MS",
+        "src/browser-session/panel.tsx:43 OBSERVE_ONLY_NOTICE",
+        "src/browser-session/panel.tsx:45 CONTROL_NOTICE",
+        "src/chat/composer.tsx:73 picked",
+        "src/chat/files.tsx:155 size",
+        "src/chat/voice.ts:213 TTS_UNSUPPORTED",
+        "src/chat/voice.ts:215 TTS_NO_VOICE",
+        "src/chat/voice.ts:217 TTS_NO_FRENCH_VOICE",
+        "src/chat/voice.ts:33 UNSUPPORTED",
+        "src/documents/artifacts.ts:94 parseDelimited",
+        "src/documents/model.ts:14 DELETED_BOT_NAME",
+        "src/documents/ooxml.ts:198 numericCell",
+        "src/documents/ooxml.ts:206 looksLikeFormula",
+        "src/documents/source.tsx:16 sourceBlocker",
+        "src/documents/source.tsx:8 sourceAge",
+        "src/events/index.tsx:43 RULES",
+        "src/governance/config-kit.tsx:47 SOURCE_LABELS",
+        "src/protocol-lite.ts:109 BROWSER_SESSIONS_PATH",
+        "src/protocol-lite.ts:157 MISSION_MODES",
+        "src/protocol-lite.ts:159 isAutomaticTrigger",
+        "src/protocol-lite.ts:22 CONTEXT_SIZES",
+        "src/protocol-lite.ts:23 DEFAULT_CONTEXT_SIZE",
+        "src/protocol-lite.ts:24 DEFAULT_REPLY_STYLE",
+        "src/protocol-lite.ts:26 REPLY_STYLES",
+        "src/protocol-lite.ts:35 WORK_STATES",
+        "src/protocol-lite.ts:44 ROUTINE_STATES",
+        "src/protocol-lite.ts:52 CHECKIN_STATES",
+        "src/protocol-lite.ts:54 SUBSCRIPTION_STATES",
+        "src/protocol-lite.ts:93 PROFILE_LIMITS",
+        "src/routines/index.tsx:50 RULES",
+        "src/theme/contrast.ts:22 relativeLuminance",
+        "src/theme/contrast.ts:5 hexToRgb",
+        "src/theme/index.ts:17 applyTheme",
+        "src/theme/index.ts:19 readThemePreference",
+        "src/theme/index.ts:21 writeThemePreference"
+      ],
+      "nsExports": [],
+      "types": [
+        "desktop/src/backend.ts:17 DesktopSettingsView",
+        "desktop/src/backend.ts:20 DesktopControl",
+        "desktop/src/restart-policy.ts:5 RestartDecision",
+        "server/src/admission-protocol.ts:36 AdmitInput",
+        "server/src/admission.ts:191 DenialCode",
+        "server/src/admission.ts:192 Reserved",
+        "server/src/admission.ts:193 Denied",
+        "server/src/admission.ts:199 BudgetUsage",
+        "server/src/agent-engine.ts:49 AgentRunInput",
+        "server/src/agent-engine.ts:99 AgentErrorCode",
+        "server/src/approval-policy.ts:14 RuleScope",
+        "server/src/approval-policy.ts:17 LegacyScope",
+        "server/src/approval-policy.ts:186 WhatIfMode",
+        "server/src/approval-policy.ts:30 RulePin",
+        "server/src/browser-sandbox.ts:256 BrowserStatus",
+        "server/src/browser-sandbox.ts:273 ScreenshotInput",
+        "server/src/browser-sandbox.ts:276 Screenshot",
+        "server/src/browser-sandbox.ts:49 BrowserUrl",
+        "server/src/browser-session-http.ts:14 LocalCheck",
+        "server/src/browser-session-protocol.ts:17 BrowserSessionApproval",
+        "server/src/browser-session-protocol.ts:29 BrowserSessionSnapshot",
+        "server/src/browser-session-protocol.ts:30 BrowserSessionUncertainAction",
+        "server/src/channel-ledger.ts:47 ChannelSettings",
+        "server/src/channel-protocol.ts:35 ChannelConfigBody",
+        "server/src/channel-runtime.ts:21 ChannelState",
+        "server/src/channel-runtime.ts:21 ChannelStatus",
+        "server/src/channel-runtime.ts:29 ChannelReply",
+        "server/src/checkins.ts:137 CheckinHold",
+        "server/src/context.ts:99 OutputSchema",
+        "server/src/coordination.ts:138 Effect",
+        "server/src/coordination.ts:33 Evidence",
+        "server/src/event-poll.ts:25 PollStore",
+        "server/src/events.ts:143 EventCommand",
+        "server/src/events.ts:160 EventHold",
+        "server/src/honcho-contract.ts:45 HonchoSource",
+        "server/src/honcho-contract.ts:46 HonchoScope",
+        "server/src/honcho-http.ts:3 HonchoHttpFailure",
+        "server/src/integrations-config-protocol.ts:108 MobileConfigView",
+        "server/src/integrations-config-protocol.ts:160 IntegrationSection",
+        "server/src/integrations-config-protocol.ts:56 HonchoConfigView",
+        "server/src/integrations-config-protocol.ts:69 WebSearchConfigView",
+        "server/src/integrations-config-protocol.ts:95 PodmanConfigView",
+        "server/src/integrations-config.ts:69 MobileSettings",
+        "server/src/mcp-client.ts:184 McpOutcome",
+        "server/src/mcp-client.ts:189 McpDepart",
+        "server/src/memory-ledger.ts:44 RecallFailure",
+        "server/src/memory-ledger.ts:75 Hold",
+        "server/src/memory-ledger.ts:81 Manifest",
+        "server/src/mobile-protocol.ts:104 DeviceSession",
+        "server/src/mobile-protocol.ts:106 BrowserSession",
+        "server/src/mobile-protocol.ts:112 Command",
+        "server/src/mobile-protocol.ts:72 MobileSnapshot",
+        "server/src/mobile-protocol.ts:73 MobileBot",
+        "server/src/mobile-protocol.ts:74 MobileWork",
+        "server/src/mobile-protocol.ts:75 MobileTask",
+        "server/src/mobile-protocol.ts:88 MobileCheckin",
+        "server/src/partial-json.ts:12 PartialText",
+        "server/src/protocol.ts:194 CheckinState",
+        "server/src/protocol.ts:219 CheckinDelivery",
+        "server/src/protocol.ts:32 TaskIntentKind",
+        "server/src/protocol.ts:406 CommandType",
+        "server/src/protocol.ts:420 Handoff",
+        "server/src/sandbox.ts:13 SandboxLiveness",
+        "server/src/skills.ts:136 SkillApproval",
+        "server/src/skills.ts:153 SkillStatus",
+        "server/src/skills.ts:155 SkillState",
+        "server/src/skills.ts:157 SkillLoad",
+        "server/src/skills.ts:158 SkillCommand",
+        "server/src/skills.ts:160 SkillReview",
+        "server/src/skills.ts:161 SkillDraft",
+        "server/src/skills.ts:33 SkillFrontmatter",
+        "server/src/skills.ts:34 ParsedSkill",
+        "server/src/source.ts:20 SourceRefusal",
+        "server/src/source.ts:5 SourceRef",
+        "server/src/store.ts:125 FinishResult",
+        "server/src/store.ts:127 AdmitOutcome",
+        "server/src/store.ts:132 UploadOutcome",
+        "server/src/store.ts:133 ProfilePhotoOutcome",
+        "server/src/store.ts:135 MessageVisualSource",
+        "server/src/store.ts:136 DiscardOutcome",
+        "server/src/task.ts:3 StepAttempt",
+        "server/src/tool-desk.ts:31 DeskRequest",
+        "server/src/tool-desk.ts:33 DeskFailure",
+        "server/src/tool-desk.ts:34 DeskResponse",
+        "server/src/visual-kit.ts:70 VisualIconId",
+        "server/src/web-search.ts:97 WebSearchOutcome",
+        "src/agent-outbox/store.ts:12 PendingCommand",
+        "src/chat/send-book.ts:7 SendFact",
+        "src/chat/voice.ts:196 Utterance",
+        "src/chat/voice.ts:6 Recognition",
+        "src/documents/artifacts.ts:3 ArtifactKind",
+        "src/documents/command.tsx:5 Failure",
+        "src/documents/ooxml.ts:314 SlideLine",
+        "src/needs-you/model.ts:11 AttentionKind",
+        "src/port.ts:23 Outcome",
+        "src/port.ts:30 MemoryOutcome",
+        "src/theme/contrast.ts:3 Rgb",
+        "src/theme/scheme.ts:38 ThemeToken"
+      ],
+      "nsTypes": [],
+      "enumMembers": [],
+      "duplicates": []
+    }
+  },
+  "files": [
+    {
+      "path": "desktop/src/backend.ts",
+      "lines": 473,
+      "codeLines": 397,
+      "functions": 61,
+      "cognitive": 109,
+      "maxCognitive": 20,
+      "maxFunctionLines": 174,
+      "churn": 587,
+      "fixCommits": 0,
+      "hotspot": 63983
+    },
+    {
+      "path": "desktop/src/desktop-settings.ts",
+      "lines": 120,
+      "codeLines": 98,
+      "functions": 11,
+      "cognitive": 21,
+      "maxCognitive": 8,
+      "maxFunctionLines": 26,
+      "churn": 120,
+      "fixCommits": 0,
+      "hotspot": 2520
+    },
+    {
+      "path": "desktop/src/env.ts",
+      "lines": 145,
+      "codeLines": 111,
+      "functions": 14,
+      "cognitive": 37,
+      "maxCognitive": 9,
+      "maxFunctionLines": 20,
+      "churn": 171,
+      "fixCommits": 0,
+      "hotspot": 6327
+    },
+    {
+      "path": "desktop/src/logger.ts",
+      "lines": 96,
+      "codeLines": 77,
+      "functions": 12,
+      "cognitive": 17,
+      "maxCognitive": 8,
+      "maxFunctionLines": 60,
+      "churn": 96,
+      "fixCommits": 0,
+      "hotspot": 1632
+    },
+    {
+      "path": "desktop/src/main.ts",
+      "lines": 384,
+      "codeLines": 324,
+      "functions": 49,
+      "cognitive": 57,
+      "maxCognitive": 11,
+      "maxFunctionLines": 321,
+      "churn": 476,
+      "fixCommits": 0,
+      "hotspot": 27132
+    },
+    {
+      "path": "desktop/src/notifications.ts",
+      "lines": 78,
+      "codeLines": 61,
+      "functions": 6,
+      "cognitive": 14,
+      "maxCognitive": 5,
+      "maxFunctionLines": 30,
+      "churn": 78,
+      "fixCommits": 0,
+      "hotspot": 1092
+    },
+    {
+      "path": "desktop/src/pages.ts",
+      "lines": 33,
+      "codeLines": 28,
+      "functions": 5,
+      "cognitive": 1,
+      "maxCognitive": 1,
+      "maxFunctionLines": 6,
+      "churn": 33,
+      "fixCommits": 0,
+      "hotspot": 33
+    },
+    {
+      "path": "desktop/src/policy.ts",
+      "lines": 67,
+      "codeLines": 46,
+      "functions": 9,
+      "cognitive": 14,
+      "maxCognitive": 2,
+      "maxFunctionLines": 7,
+      "churn": 67,
+      "fixCommits": 0,
+      "hotspot": 938
+    },
+    {
+      "path": "desktop/src/preload.ts",
+      "lines": 7,
+      "codeLines": 4,
+      "functions": 1,
+      "cognitive": 0,
+      "maxCognitive": 0,
+      "maxFunctionLines": 1,
+      "churn": 7,
+      "fixCommits": 0,
+      "hotspot": 0
+    },
+    {
+      "path": "desktop/src/restart-policy.ts",
+      "lines": 28,
+      "codeLines": 21,
+      "functions": 4,
+      "cognitive": 1,
+      "maxCognitive": 1,
+      "maxFunctionLines": 14,
+      "churn": 28,
+      "fixCommits": 0,
+      "hotspot": 28
+    },
+    {
+      "path": "desktop/src/secret-vault.ts",
+      "lines": 178,
+      "codeLines": 151,
+      "functions": 13,
+      "cognitive": 35,
+      "maxCognitive": 10,
+      "maxFunctionLines": 88,
+      "churn": 218,
+      "fixCommits": 0,
+      "hotspot": 7630
+    },
+    {
+      "path": "desktop/src/server-guard.ts",
+      "lines": 33,
+      "codeLines": 24,
+      "functions": 4,
+      "cognitive": 1,
+      "maxCognitive": 1,
+      "maxFunctionLines": 8,
+      "churn": 35,
+      "fixCommits": 0,
+      "hotspot": 35
+    },
+    {
+      "path": "desktop/src/tray.ts",
+      "lines": 60,
+      "codeLines": 52,
+      "functions": 10,
+      "cognitive": 2,
+      "maxCognitive": 1,
+      "maxFunctionLines": 30,
+      "churn": 60,
+      "fixCommits": 0,
+      "hotspot": 120
+    },
+    {
+      "path": "desktop/src/window.ts",
+      "lines": 69,
+      "codeLines": 59,
+      "functions": 11,
+      "cognitive": 4,
+      "maxCognitive": 2,
+      "maxFunctionLines": 51,
+      "churn": 81,
+      "fixCommits": 0,
+      "hotspot": 324
+    },
+    {
+      "path": "server/src/admission-protocol.ts",
+      "lines": 71,
+      "codeLines": 50,
+      "functions": 1,
+      "cognitive": 1,
+      "maxCognitive": 1,
+      "maxFunctionLines": 9,
+      "churn": 71,
+      "fixCommits": 0,
+      "hotspot": 71
+    },
+    {
+      "path": "server/src/admission.ts",
+      "lines": 417,
+      "codeLines": 340,
+      "functions": 45,
+      "cognitive": 69,
+      "maxCognitive": 19,
+      "maxFunctionLines": 155,
+      "churn": 453,
+      "fixCommits": 0,
+      "hotspot": 31257
+    },
+    {
+      "path": "server/src/agent-engine.ts",
+      "lines": 853,
+      "codeLines": 766,
+      "functions": 93,
+      "cognitive": 221,
+      "maxCognitive": 60,
+      "maxFunctionLines": 443,
+      "churn": 875,
+      "fixCommits": 0,
+      "hotspot": 193375
+    },
+    {
+      "path": "server/src/agent-http.ts",
+      "lines": 135,
+      "codeLines": 113,
+      "functions": 13,
+      "cognitive": 45,
+      "maxCognitive": 35,
+      "maxFunctionLines": 115,
+      "churn": 143,
+      "fixCommits": 0,
+      "hotspot": 6435
+    },
+    {
+      "path": "server/src/agent-protocol.ts",
+      "lines": 239,
+      "codeLines": 181,
+      "functions": 1,
+      "cognitive": 0,
+      "maxCognitive": 0,
+      "maxFunctionLines": 1,
+      "churn": 239,
+      "fixCommits": 0,
+      "hotspot": 0
+    },
+    {
+      "path": "server/src/agent-worker.ts",
+      "lines": 243,
+      "codeLines": 217,
+      "functions": 41,
+      "cognitive": 75,
+      "maxCognitive": 17,
+      "maxFunctionLines": 218,
+      "churn": 251,
+      "fixCommits": 0,
+      "hotspot": 18825
+    },
+    {
+      "path": "server/src/api-engine.ts",
+      "lines": 932,
+      "codeLines": 818,
+      "functions": 108,
+      "cognitive": 299,
+      "maxCognitive": 67,
+      "maxFunctionLines": 190,
+      "churn": 1130,
+      "fixCommits": 0,
+      "hotspot": 337870
+    },
+    {
+      "path": "server/src/approval-policy.ts",
+      "lines": 216,
+      "codeLines": 151,
+      "functions": 15,
+      "cognitive": 20,
+      "maxCognitive": 6,
+      "maxFunctionLines": 11,
+      "churn": 266,
+      "fixCommits": 0,
+      "hotspot": 5320
+    },
+    {
+      "path": "server/src/attachments.ts",
+      "lines": 907,
+      "codeLines": 797,
+      "functions": 68,
+      "cognitive": 516,
+      "maxCognitive": 59,
+      "maxFunctionLines": 154,
+      "churn": 915,
+      "fixCommits": 0,
+      "hotspot": 472140
+    },
+    {
+      "path": "server/src/browser-sandbox.ts",
+      "lines": 606,
+      "codeLines": 494,
+      "functions": 62,
+      "cognitive": 199,
+      "maxCognitive": 89,
+      "maxFunctionLines": 158,
+      "churn": 762,
+      "fixCommits": 0,
+      "hotspot": 151638
+    },
+    {
+      "path": "server/src/browser-session-http.ts",
+      "lines": 268,
+      "codeLines": 232,
+      "functions": 23,
+      "cognitive": 119,
+      "maxCognitive": 92,
+      "maxFunctionLines": 191,
+      "churn": 306,
+      "fixCommits": 0,
+      "hotspot": 36414
+    },
+    {
+      "path": "server/src/browser-session-protocol.ts",
+      "lines": 36,
+      "codeLines": 27,
+      "functions": 0,
+      "cognitive": 0,
+      "maxCognitive": 0,
+      "maxFunctionLines": 0,
+      "churn": 44,
+      "fixCommits": 0,
+      "hotspot": 0
+    },
+    {
+      "path": "server/src/browser-session-tools.ts",
+      "lines": 200,
+      "codeLines": 166,
+      "functions": 23,
+      "cognitive": 30,
+      "maxCognitive": 7,
+      "maxFunctionLines": 134,
+      "churn": 204,
+      "fixCommits": 0,
+      "hotspot": 6120
+    },
+    {
+      "path": "server/src/browser-session.ts",
+      "lines": 842,
+      "codeLines": 730,
+      "functions": 126,
+      "cognitive": 193,
+      "maxCognitive": 18,
+      "maxFunctionLines": 487,
+      "churn": 992,
+      "fixCommits": 0,
+      "hotspot": 191456
+    },
+    {
+      "path": "server/src/browser-static.ts",
+      "lines": 108,
+      "codeLines": 98,
+      "functions": 10,
+      "cognitive": 42,
+      "maxCognitive": 23,
+      "maxFunctionLines": 43,
+      "churn": 114,
+      "fixCommits": 0,
+      "hotspot": 4788
+    },
+    {
+      "path": "server/src/builtin-reads.ts",
+      "lines": 120,
+      "codeLines": 106,
+      "functions": 8,
+      "cognitive": 12,
+      "maxCognitive": 4,
+      "maxFunctionLines": 43,
+      "churn": 120,
+      "fixCommits": 0,
+      "hotspot": 1440
+    },
+    {
+      "path": "server/src/cdp-pipe.ts",
+      "lines": 104,
+      "codeLines": 91,
+      "functions": 17,
+      "cognitive": 27,
+      "maxCognitive": 12,
+      "maxFunctionLines": 86,
+      "churn": 104,
+      "fixCommits": 0,
+      "hotspot": 2808
+    },
+    {
+      "path": "server/src/channel-adapter.ts",
+      "lines": 336,
+      "codeLines": 276,
+      "functions": 34,
+      "cognitive": 71,
+      "maxCognitive": 10,
+      "maxFunctionLines": 29,
+      "churn": 336,
+      "fixCommits": 0,
+      "hotspot": 23856
+    },
+    {
+      "path": "server/src/channel-http.ts",
+      "lines": 69,
+      "codeLines": 56,
+      "functions": 4,
+      "cognitive": 30,
+      "maxCognitive": 30,
+      "maxFunctionLines": 38,
+      "churn": 79,
+      "fixCommits": 0,
+      "hotspot": 2370
+    },
+    {
+      "path": "server/src/channel-ledger.ts",
+      "lines": 170,
+      "codeLines": 145,
+      "functions": 18,
+      "cognitive": 19,
+      "maxCognitive": 5,
+      "maxFunctionLines": 85,
+      "churn": 170,
+      "fixCommits": 0,
+      "hotspot": 3230
+    },
+    {
+      "path": "server/src/channel-protocol.ts",
+      "lines": 35,
+      "codeLines": 22,
+      "functions": 1,
+      "cognitive": 0,
+      "maxCognitive": 0,
+      "maxFunctionLines": 1,
+      "churn": 35,
+      "fixCommits": 0,
+      "hotspot": 0
+    },
+    {
+      "path": "server/src/channel-runtime.ts",
+      "lines": 458,
+      "codeLines": 367,
+      "functions": 64,
+      "cognitive": 93,
+      "maxCognitive": 14,
+      "maxFunctionLines": 201,
+      "churn": 568,
+      "fixCommits": 0,
+      "hotspot": 52824
+    },
+    {
+      "path": "server/src/channel-slack.ts",
+      "lines": 314,
+      "codeLines": 286,
+      "functions": 32,
+      "cognitive": 74,
+      "maxCognitive": 15,
+      "maxFunctionLines": 202,
+      "churn": 314,
+      "fixCommits": 0,
+      "hotspot": 23236
+    },
+    {
+      "path": "server/src/channel-telegram.ts",
+      "lines": 235,
+      "codeLines": 214,
+      "functions": 12,
+      "cognitive": 65,
+      "maxCognitive": 19,
+      "maxFunctionLines": 124,
+      "churn": 235,
+      "fixCommits": 0,
+      "hotspot": 15275
+    },
+    {
+      "path": "server/src/checkins.ts",
+      "lines": 582,
+      "codeLines": 517,
+      "functions": 69,
+      "cognitive": 142,
+      "maxCognitive": 35,
+      "maxFunctionLines": 393,
+      "churn": 592,
+      "fixCommits": 0,
+      "hotspot": 84064
+    },
+    {
+      "path": "server/src/child-env.ts",
+      "lines": 204,
+      "codeLines": 146,
+      "functions": 14,
+      "cognitive": 50,
+      "maxCognitive": 12,
+      "maxFunctionLines": 18,
+      "churn": 258,
+      "fixCommits": 0,
+      "hotspot": 12900
+    },
+    {
+      "path": "server/src/claude-engine.ts",
+      "lines": 408,
+      "codeLines": 363,
+      "functions": 48,
+      "cognitive": 95,
+      "maxCognitive": 41,
+      "maxFunctionLines": 238,
+      "churn": 408,
+      "fixCommits": 0,
+      "hotspot": 38760
+    },
+    {
+      "path": "server/src/codex-mcp.ts",
+      "lines": 37,
+      "codeLines": 24,
+      "functions": 9,
+      "cognitive": 4,
+      "maxCognitive": 2,
+      "maxFunctionLines": 7,
+      "churn": 37,
+      "fixCommits": 0,
+      "hotspot": 148
+    },
+    {
+      "path": "server/src/composio.ts",
+      "lines": 328,
+      "codeLines": 292,
+      "functions": 43,
+      "cognitive": 120,
+      "maxCognitive": 21,
+      "maxFunctionLines": 220,
+      "churn": 446,
+      "fixCommits": 0,
+      "hotspot": 53520
+    },
+    {
+      "path": "server/src/connection.ts",
+      "lines": 91,
+      "codeLines": 78,
+      "functions": 7,
+      "cognitive": 5,
+      "maxCognitive": 2,
+      "maxFunctionLines": 33,
+      "churn": 91,
+      "fixCommits": 0,
+      "hotspot": 455
+    },
+    {
+      "path": "server/src/constants.ts",
+      "lines": 23,
+      "codeLines": 21,
+      "functions": 0,
+      "cognitive": 0,
+      "maxCognitive": 0,
+      "maxFunctionLines": 0,
+      "churn": 23,
+      "fixCommits": 0,
+      "hotspot": 0
+    },
+    {
+      "path": "server/src/context.ts",
+      "lines": 568,
+      "codeLines": 471,
+      "functions": 33,
+      "cognitive": 147,
+      "maxCognitive": 98,
+      "maxFunctionLines": 140,
+      "churn": 810,
+      "fixCommits": 0,
+      "hotspot": 119070
+    },
+    {
+      "path": "server/src/coordination.ts",
+      "lines": 272,
+      "codeLines": 240,
+      "functions": 16,
+      "cognitive": 109,
+      "maxCognitive": 47,
+      "maxFunctionLines": 48,
+      "churn": 272,
+      "fixCommits": 0,
+      "hotspot": 29648
+    },
+    {
+      "path": "server/src/desktop-bridge.ts",
+      "lines": 94,
+      "codeLines": 75,
+      "functions": 15,
+      "cognitive": 13,
+      "maxCognitive": 4,
+      "maxFunctionLines": 21,
+      "churn": 94,
+      "fixCommits": 0,
+      "hotspot": 1222
+    },
+    {
+      "path": "server/src/device-error.ts",
+      "lines": 4,
+      "codeLines": 3,
+      "functions": 1,
+      "cognitive": 0,
+      "maxCognitive": 0,
+      "maxFunctionLines": 1,
+      "churn": 4,
+      "fixCommits": 0,
+      "hotspot": 0
+    },
+    {
+      "path": "server/src/device-http.ts",
+      "lines": 284,
+      "codeLines": 278,
+      "functions": 27,
+      "cognitive": 187,
+      "maxCognitive": 124,
+      "maxFunctionLines": 205,
+      "churn": 312,
+      "fixCommits": 0,
+      "hotspot": 58344
+    },
+    {
+      "path": "server/src/devices.ts",
+      "lines": 126,
+      "codeLines": 123,
+      "functions": 22,
+      "cognitive": 26,
+      "maxCognitive": 8,
+      "maxFunctionLines": 112,
+      "churn": 132,
+      "fixCommits": 0,
+      "hotspot": 3432
+    },
+    {
+      "path": "server/src/domain.ts",
+      "lines": 165,
+      "codeLines": 145,
+      "functions": 15,
+      "cognitive": 14,
+      "maxCognitive": 7,
+      "maxFunctionLines": 19,
+      "churn": 167,
+      "fixCommits": 0,
+      "hotspot": 2338
+    },
+    {
+      "path": "server/src/engine-pool.ts",
+      "lines": 232,
+      "codeLines": 192,
+      "functions": 51,
+      "cognitive": 29,
+      "maxCognitive": 5,
+      "maxFunctionLines": 120,
+      "churn": 270,
+      "fixCommits": 0,
+      "hotspot": 7830
+    },
+    {
+      "path": "server/src/engine.ts",
+      "lines": 757,
+      "codeLines": 678,
+      "functions": 73,
+      "cognitive": 159,
+      "maxCognitive": 45,
+      "maxFunctionLines": 366,
+      "churn": 841,
+      "fixCommits": 1,
+      "hotspot": 133719
+    },
+    {
+      "path": "server/src/etag.ts",
+      "lines": 8,
+      "codeLines": 7,
+      "functions": 3,
+      "cognitive": 2,
+      "maxCognitive": 2,
+      "maxFunctionLines": 7,
+      "churn": 8,
+      "fixCommits": 0,
+      "hotspot": 16
+    },
+    {
+      "path": "server/src/event-ingress.ts",
+      "lines": 223,
+      "codeLines": 179,
+      "functions": 24,
+      "cognitive": 39,
+      "maxCognitive": 14,
+      "maxFunctionLines": 58,
+      "churn": 229,
+      "fixCommits": 0,
+      "hotspot": 8931
+    },
+    {
+      "path": "server/src/event-poll.ts",
+      "lines": 106,
+      "codeLines": 79,
+      "functions": 14,
+      "cognitive": 17,
+      "maxCognitive": 14,
+      "maxFunctionLines": 28,
+      "churn": 106,
+      "fixCommits": 0,
+      "hotspot": 1802
+    },
+    {
+      "path": "server/src/events.ts",
+      "lines": 540,
+      "codeLines": 464,
+      "functions": 48,
+      "cognitive": 96,
+      "maxCognitive": 25,
+      "maxFunctionLines": 312,
+      "churn": 594,
+      "fixCommits": 0,
+      "hotspot": 57024
+    },
+    {
+      "path": "server/src/history.ts",
+      "lines": 108,
+      "codeLines": 102,
+      "functions": 23,
+      "cognitive": 42,
+      "maxCognitive": 25,
+      "maxFunctionLines": 61,
+      "churn": 118,
+      "fixCommits": 0,
+      "hotspot": 4956
+    },
+    {
+      "path": "server/src/honcho-contract.ts",
+      "lines": 104,
+      "codeLines": 94,
+      "functions": 5,
+      "cognitive": 20,
+      "maxCognitive": 20,
+      "maxFunctionLines": 36,
+      "churn": 134,
+      "fixCommits": 0,
+      "hotspot": 2680
+    },
+    {
+      "path": "server/src/honcho-http.ts",
+      "lines": 202,
+      "codeLines": 186,
+      "functions": 25,
+      "cognitive": 83,
+      "maxCognitive": 63,
+      "maxFunctionLines": 48,
+      "churn": 202,
+      "fixCommits": 0,
+      "hotspot": 16766
+    },
+    {
+      "path": "server/src/html-artifact.ts",
+      "lines": 8,
+      "codeLines": 7,
+      "functions": 1,
+      "cognitive": 2,
+      "maxCognitive": 2,
+      "maxFunctionLines": 7,
+      "churn": 8,
+      "fixCommits": 0,
+      "hotspot": 16
+    },
+    {
+      "path": "server/src/http.ts",
+      "lines": 758,
+      "codeLines": 670,
+      "functions": 53,
+      "cognitive": 349,
+      "maxCognitive": 228,
+      "maxFunctionLines": 519,
+      "churn": 940,
+      "fixCommits": 0,
+      "hotspot": 328060
+    },
+    {
+      "path": "server/src/inline-visuals.ts",
+      "lines": 181,
+      "codeLines": 128,
+      "functions": 18,
+      "cognitive": 35,
+      "maxCognitive": 14,
+      "maxFunctionLines": 25,
+      "churn": 239,
+      "fixCommits": 0,
+      "hotspot": 8365
+    },
+    {
+      "path": "server/src/integrations-config-protocol.ts",
+      "lines": 181,
+      "codeLines": 130,
+      "functions": 2,
+      "cognitive": 0,
+      "maxCognitive": 0,
+      "maxFunctionLines": 1,
+      "churn": 181,
+      "fixCommits": 0,
+      "hotspot": 0
+    },
+    {
+      "path": "server/src/integrations-config.ts",
+      "lines": 953,
+      "codeLines": 835,
+      "functions": 88,
+      "cognitive": 279,
+      "maxCognitive": 35,
+      "maxFunctionLines": 670,
+      "churn": 953,
+      "fixCommits": 0,
+      "hotspot": 265887
+    },
+    {
+      "path": "server/src/integrations-runtime.ts",
+      "lines": 200,
+      "codeLines": 177,
+      "functions": 30,
+      "cognitive": 27,
+      "maxCognitive": 13,
+      "maxFunctionLines": 139,
+      "churn": 200,
+      "fixCommits": 0,
+      "hotspot": 5400
+    },
+    {
+      "path": "server/src/lazy-visuals.ts",
+      "lines": 18,
+      "codeLines": 10,
+      "functions": 1,
+      "cognitive": 2,
+      "maxCognitive": 2,
+      "maxFunctionLines": 6,
+      "churn": 18,
+      "fixCommits": 0,
+      "hotspot": 36
+    },
+    {
+      "path": "server/src/live-protocol.ts",
+      "lines": 30,
+      "codeLines": 20,
+      "functions": 0,
+      "cognitive": 0,
+      "maxCognitive": 0,
+      "maxFunctionLines": 0,
+      "churn": 30,
+      "fixCommits": 0,
+      "hotspot": 0
+    },
+    {
+      "path": "server/src/live.ts",
+      "lines": 154,
+      "codeLines": 128,
+      "functions": 19,
+      "cognitive": 26,
+      "maxCognitive": 9,
+      "maxFunctionLines": 115,
+      "churn": 154,
+      "fixCommits": 0,
+      "hotspot": 4004
+    },
+    {
+      "path": "server/src/main.ts",
+      "lines": 452,
+      "codeLines": 417,
+      "functions": 77,
+      "cognitive": 58,
+      "maxCognitive": 8,
+      "maxFunctionLines": 26,
+      "churn": 714,
+      "fixCommits": 0,
+      "hotspot": 41412
+    },
+    {
+      "path": "server/src/mcp-client.ts",
+      "lines": 520,
+      "codeLines": 445,
+      "functions": 58,
+      "cognitive": 123,
+      "maxCognitive": 23,
+      "maxFunctionLines": 264,
+      "churn": 522,
+      "fixCommits": 0,
+      "hotspot": 64206
+    },
+    {
+      "path": "server/src/memory-desk.ts",
+      "lines": 120,
+      "codeLines": 105,
+      "functions": 13,
+      "cognitive": 27,
+      "maxCognitive": 10,
+      "maxFunctionLines": 98,
+      "churn": 120,
+      "fixCommits": 0,
+      "hotspot": 3240
+    },
+    {
+      "path": "server/src/memory-ledger.ts",
+      "lines": 815,
+      "codeLines": 742,
+      "functions": 96,
+      "cognitive": 268,
+      "maxCognitive": 37,
+      "maxFunctionLines": 671,
+      "churn": 833,
+      "fixCommits": 0,
+      "hotspot": 223244
+    },
+    {
+      "path": "server/src/memory-protocol.ts",
+      "lines": 103,
+      "codeLines": 78,
+      "functions": 1,
+      "cognitive": 0,
+      "maxCognitive": 0,
+      "maxFunctionLines": 1,
+      "churn": 103,
+      "fixCommits": 0,
+      "hotspot": 0
+    },
+    {
+      "path": "server/src/memory-schema.ts",
+      "lines": 166,
+      "codeLines": 158,
+      "functions": 2,
+      "cognitive": 0,
+      "maxCognitive": 0,
+      "maxFunctionLines": 1,
+      "churn": 166,
+      "fixCommits": 0,
+      "hotspot": 0
+    },
+    {
+      "path": "server/src/message-intent.ts",
+      "lines": 7,
+      "codeLines": 7,
+      "functions": 1,
+      "cognitive": 2,
+      "maxCognitive": 2,
+      "maxFunctionLines": 7,
+      "churn": 7,
+      "fixCommits": 0,
+      "hotspot": 14
+    },
+    {
+      "path": "server/src/mission-context.ts",
+      "lines": 40,
+      "codeLines": 36,
+      "functions": 11,
+      "cognitive": 7,
+      "maxCognitive": 4,
+      "maxFunctionLines": 33,
+      "churn": 40,
+      "fixCommits": 0,
+      "hotspot": 280
+    },
+    {
+      "path": "server/src/missions.ts",
+      "lines": 1165,
+      "codeLines": 1051,
+      "functions": 125,
+      "cognitive": 494,
+      "maxCognitive": 135,
+      "maxFunctionLines": 991,
+      "churn": 1175,
+      "fixCommits": 0,
+      "hotspot": 580450
+    },
+    {
+      "path": "server/src/mobile-protocol.ts",
+      "lines": 112,
+      "codeLines": 92,
+      "functions": 3,
+      "cognitive": 5,
+      "maxCognitive": 3,
+      "maxFunctionLines": 3,
+      "churn": 142,
+      "fixCommits": 0,
+      "hotspot": 710
+    },
+    {
+      "path": "server/src/partial-json.ts",
+      "lines": 210,
+      "codeLines": 189,
+      "functions": 10,
+      "cognitive": 106,
+      "maxCognitive": 26,
+      "maxFunctionLines": 156,
+      "churn": 210,
+      "fixCommits": 0,
+      "hotspot": 22260
+    },
+    {
+      "path": "server/src/process-tree.ts",
+      "lines": 78,
+      "codeLines": 56,
+      "functions": 10,
+      "cognitive": 36,
+      "maxCognitive": 17,
+      "maxFunctionLines": 19,
+      "churn": 78,
+      "fixCommits": 0,
+      "hotspot": 2808
+    },
+    {
+      "path": "server/src/project-guard.ts",
+      "lines": 99,
+      "codeLines": 79,
+      "functions": 8,
+      "cognitive": 24,
+      "maxCognitive": 12,
+      "maxFunctionLines": 29,
+      "churn": 99,
+      "fixCommits": 0,
+      "hotspot": 2376
+    },
+    {
+      "path": "server/src/protocol.ts",
+      "lines": 1057,
+      "codeLines": 824,
+      "functions": 8,
+      "cognitive": 0,
+      "maxCognitive": 0,
+      "maxFunctionLines": 3,
+      "churn": 1099,
+      "fixCommits": 0,
+      "hotspot": 0
+    },
+    {
+      "path": "server/src/provider-config-protocol.ts",
+      "lines": 109,
+      "codeLines": 80,
+      "functions": 0,
+      "cognitive": 0,
+      "maxCognitive": 0,
+      "maxFunctionLines": 0,
+      "churn": 119,
+      "fixCommits": 0,
+      "hotspot": 0
+    },
+    {
+      "path": "server/src/provider-config.ts",
+      "lines": 683,
+      "codeLines": 597,
+      "functions": 74,
+      "cognitive": 182,
+      "maxCognitive": 21,
+      "maxFunctionLines": 544,
+      "churn": 957,
+      "fixCommits": 0,
+      "hotspot": 174174
+    },
+    {
+      "path": "server/src/provider-key.ts",
+      "lines": 186,
+      "codeLines": 139,
+      "functions": 23,
+      "cognitive": 22,
+      "maxCognitive": 4,
+      "maxFunctionLines": 37,
+      "churn": 280,
+      "fixCommits": 0,
+      "hotspot": 6160
+    },
+    {
+      "path": "server/src/provider-oauth.ts",
+      "lines": 344,
+      "codeLines": 286,
+      "functions": 39,
+      "cognitive": 72,
+      "maxCognitive": 16,
+      "maxFunctionLines": 158,
+      "churn": 344,
+      "fixCommits": 0,
+      "hotspot": 24768
+    },
+    {
+      "path": "server/src/provider-presets.ts",
+      "lines": 65,
+      "codeLines": 46,
+      "functions": 6,
+      "cognitive": 4,
+      "maxCognitive": 2,
+      "maxFunctionLines": 6,
+      "churn": 65,
+      "fixCommits": 0,
+      "hotspot": 260
+    },
+    {
+      "path": "server/src/resume.ts",
+      "lines": 11,
+      "codeLines": 10,
+      "functions": 1,
+      "cognitive": 6,
+      "maxCognitive": 6,
+      "maxFunctionLines": 9,
+      "churn": 13,
+      "fixCommits": 0,
+      "hotspot": 78
+    },
+    {
+      "path": "server/src/routine-calendar.ts",
+      "lines": 363,
+      "codeLines": 272,
+      "functions": 42,
+      "cognitive": 114,
+      "maxCognitive": 18,
+      "maxFunctionLines": 22,
+      "churn": 409,
+      "fixCommits": 0,
+      "hotspot": 46626
+    },
+    {
+      "path": "server/src/routines.ts",
+      "lines": 552,
+      "codeLines": 496,
+      "functions": 49,
+      "cognitive": 148,
+      "maxCognitive": 32,
+      "maxFunctionLines": 376,
+      "churn": 606,
+      "fixCommits": 0,
+      "hotspot": 89688
+    },
+    {
+      "path": "server/src/sandbox.ts",
+      "lines": 288,
+      "codeLines": 232,
+      "functions": 45,
+      "cognitive": 57,
+      "maxCognitive": 15,
+      "maxFunctionLines": 89,
+      "churn": 348,
+      "fixCommits": 0,
+      "hotspot": 19836
+    },
+    {
+      "path": "server/src/skill-draft-from-thread.ts",
+      "lines": 120,
+      "codeLines": 97,
+      "functions": 9,
+      "cognitive": 13,
+      "maxCognitive": 9,
+      "maxFunctionLines": 54,
+      "churn": 122,
+      "fixCommits": 0,
+      "hotspot": 1586
+    },
+    {
+      "path": "server/src/skills.ts",
+      "lines": 493,
+      "codeLines": 423,
+      "functions": 39,
+      "cognitive": 133,
+      "maxCognitive": 30,
+      "maxFunctionLines": 237,
+      "churn": 523,
+      "fixCommits": 0,
+      "hotspot": 69559
+    },
+    {
+      "path": "server/src/source.ts",
+      "lines": 114,
+      "codeLines": 97,
+      "functions": 9,
+      "cognitive": 5,
+      "maxCognitive": 3,
+      "maxFunctionLines": 43,
+      "churn": 114,
+      "fixCommits": 0,
+      "hotspot": 570
+    },
+    {
+      "path": "server/src/sql-rows.ts",
+      "lines": 38,
+      "codeLines": 32,
+      "functions": 7,
+      "cognitive": 8,
+      "maxCognitive": 2,
+      "maxFunctionLines": 6,
+      "churn": 38,
+      "fixCommits": 0,
+      "hotspot": 304
+    },
+    {
+      "path": "server/src/store.ts",
+      "lines": 3329,
+      "codeLines": 3047,
+      "functions": 277,
+      "cognitive": 580,
+      "maxCognitive": 76,
+      "maxFunctionLines": 2304,
+      "churn": 4101,
+      "fixCommits": 0,
+      "hotspot": 2378580
+    },
+    {
+      "path": "server/src/task.ts",
+      "lines": 71,
+      "codeLines": 52,
+      "functions": 11,
+      "cognitive": 23,
+      "maxCognitive": 20,
+      "maxFunctionLines": 21,
+      "churn": 71,
+      "fixCommits": 0,
+      "hotspot": 1633
+    },
+    {
+      "path": "server/src/tool-desk.ts",
+      "lines": 774,
+      "codeLines": 678,
+      "functions": 92,
+      "cognitive": 237,
+      "maxCognitive": 27,
+      "maxFunctionLines": 655,
+      "churn": 1008,
+      "fixCommits": 0,
+      "hotspot": 238896
+    },
+    {
+      "path": "server/src/tool-ledger.ts",
+      "lines": 1574,
+      "codeLines": 1402,
+      "functions": 133,
+      "cognitive": 221,
+      "maxCognitive": 40,
+      "maxFunctionLines": 830,
+      "churn": 1990,
+      "fixCommits": 0,
+      "hotspot": 439790
+    },
+    {
+      "path": "server/src/tool-provider.ts",
+      "lines": 46,
+      "codeLines": 35,
+      "functions": 9,
+      "cognitive": 2,
+      "maxCognitive": 1,
+      "maxFunctionLines": 20,
+      "churn": 46,
+      "fixCommits": 0,
+      "hotspot": 92
+    },
+    {
+      "path": "server/src/tools-protocol.ts",
+      "lines": 236,
+      "codeLines": 172,
+      "functions": 1,
+      "cognitive": 0,
+      "maxCognitive": 0,
+      "maxFunctionLines": 1,
+      "churn": 250,
+      "fixCommits": 0,
+      "hotspot": 0
+    },
+    {
+      "path": "server/src/usage-ledger.ts",
+      "lines": 205,
+      "codeLines": 155,
+      "functions": 15,
+      "cognitive": 11,
+      "maxCognitive": 9,
+      "maxFunctionLines": 46,
+      "churn": 251,
+      "fixCommits": 0,
+      "hotspot": 2761
+    },
+    {
+      "path": "server/src/visual-kit.ts",
+      "lines": 192,
+      "codeLines": 160,
+      "functions": 4,
+      "cognitive": 2,
+      "maxCognitive": 2,
+      "maxFunctionLines": 51,
+      "churn": 192,
+      "fixCommits": 0,
+      "hotspot": 384
+    },
+    {
+      "path": "server/src/visual-provenance.ts",
+      "lines": 26,
+      "codeLines": 21,
+      "functions": 1,
+      "cognitive": 6,
+      "maxCognitive": 6,
+      "maxFunctionLines": 9,
+      "churn": 26,
+      "fixCommits": 0,
+      "hotspot": 156
+    },
+    {
+      "path": "server/src/visual-renderer.ts",
+      "lines": 214,
+      "codeLines": 157,
+      "functions": 13,
+      "cognitive": 23,
+      "maxCognitive": 11,
+      "maxFunctionLines": 22,
+      "churn": 240,
+      "fixCommits": 0,
+      "hotspot": 5520
+    },
+    {
+      "path": "server/src/web-admission.ts",
+      "lines": 27,
+      "codeLines": 25,
+      "functions": 4,
+      "cognitive": 2,
+      "maxCognitive": 1,
+      "maxFunctionLines": 21,
+      "churn": 29,
+      "fixCommits": 0,
+      "hotspot": 58
+    },
+    {
+      "path": "server/src/web-search.ts",
+      "lines": 324,
+      "codeLines": 270,
+      "functions": 30,
+      "cognitive": 78,
+      "maxCognitive": 10,
+      "maxFunctionLines": 93,
+      "churn": 324,
+      "fixCommits": 0,
+      "hotspot": 25272
+    },
+    {
+      "path": "server/src/worker.ts",
+      "lines": 267,
+      "codeLines": 227,
+      "functions": 54,
+      "cognitive": 57,
+      "maxCognitive": 12,
+      "maxFunctionLines": 223,
+      "churn": 413,
+      "fixCommits": 0,
+      "hotspot": 23541
+    },
+    {
+      "path": "src/Markdown.tsx",
+      "lines": 53,
+      "codeLines": 50,
+      "functions": 5,
+      "cognitive": 8,
+      "maxCognitive": 5,
+      "maxFunctionLines": 27,
+      "churn": 59,
+      "fixCommits": 0,
+      "hotspot": 472
+    },
+    {
+      "path": "src/Mascot.tsx",
+      "lines": 196,
+      "codeLines": 180,
+      "functions": 34,
+      "cognitive": 29,
+      "maxCognitive": 10,
+      "maxFunctionLines": 110,
+      "churn": 470,
+      "fixCommits": 1,
+      "hotspot": 13630
+    },
+    {
+      "path": "src/agent-outbox/describe.ts",
+      "lines": 71,
+      "codeLines": 66,
+      "functions": 6,
+      "cognitive": 13,
+      "maxCognitive": 12,
+      "maxFunctionLines": 29,
+      "churn": 71,
+      "fixCommits": 0,
+      "hotspot": 923
+    },
+    {
+      "path": "src/agent-outbox/index.tsx",
+      "lines": 213,
+      "codeLines": 208,
+      "functions": 17,
+      "cognitive": 24,
+      "maxCognitive": 6,
+      "maxFunctionLines": 90,
+      "churn": 213,
+      "fixCommits": 0,
+      "hotspot": 5112
+    },
+    {
+      "path": "src/agent-outbox/store.ts",
+      "lines": 278,
+      "codeLines": 266,
+      "functions": 32,
+      "cognitive": 53,
+      "maxCognitive": 14,
+      "maxFunctionLines": 180,
+      "churn": 288,
+      "fixCommits": 0,
+      "hotspot": 15264
+    },
+    {
+      "path": "src/api-schemas.ts",
+      "lines": 12,
+      "codeLines": 8,
+      "functions": 0,
+      "cognitive": 0,
+      "maxCognitive": 0,
+      "maxFunctionLines": 0,
+      "churn": 14,
+      "fixCommits": 0,
+      "hotspot": 0
+    },
+    {
+      "path": "src/api.ts",
+      "lines": 846,
+      "codeLines": 800,
+      "functions": 78,
+      "cognitive": 128,
+      "maxCognitive": 15,
+      "maxFunctionLines": 208,
+      "churn": 1114,
+      "fixCommits": 0,
+      "hotspot": 142592
+    },
+    {
+      "path": "src/boot-reads.ts",
+      "lines": 36,
+      "codeLines": 28,
+      "functions": 4,
+      "cognitive": 4,
+      "maxCognitive": 2,
+      "maxFunctionLines": 10,
+      "churn": 36,
+      "fixCommits": 0,
+      "hotspot": 144
+    },
+    {
+      "path": "src/browser-session/index.tsx",
+      "lines": 212,
+      "codeLines": 192,
+      "functions": 16,
+      "cognitive": 20,
+      "maxCognitive": 6,
+      "maxFunctionLines": 186,
+      "churn": 1550,
+      "fixCommits": 0,
+      "hotspot": 31000
+    },
+    {
+      "path": "src/browser-session/panel.tsx",
+      "lines": 658,
+      "codeLines": 619,
+      "functions": 57,
+      "cognitive": 103,
+      "maxCognitive": 23,
+      "maxFunctionLines": 554,
+      "churn": 658,
+      "fixCommits": 0,
+      "hotspot": 67774
+    },
+    {
+      "path": "src/characters/index.tsx",
+      "lines": 1042,
+      "codeLines": 1038,
+      "functions": 87,
+      "cognitive": 68,
+      "maxCognitive": 28,
+      "maxFunctionLines": 225,
+      "churn": 1456,
+      "fixCommits": 0,
+      "hotspot": 99008
+    },
+    {
+      "path": "src/characters/templates.ts",
+      "lines": 87,
+      "codeLines": 80,
+      "functions": 0,
+      "cognitive": 0,
+      "maxCognitive": 0,
+      "maxFunctionLines": 0,
+      "churn": 139,
+      "fixCommits": 0,
+      "hotspot": 0
+    },
+    {
+      "path": "src/chat/composer.tsx",
+      "lines": 1194,
+      "codeLines": 1151,
+      "functions": 129,
+      "cognitive": 190,
+      "maxCognitive": 49,
+      "maxFunctionLines": 1080,
+      "churn": 1194,
+      "fixCommits": 0,
+      "hotspot": 226860
+    },
+    {
+      "path": "src/chat/dismiss.ts",
+      "lines": 30,
+      "codeLines": 27,
+      "functions": 5,
+      "cognitive": 4,
+      "maxCognitive": 2,
+      "maxFunctionLines": 27,
+      "churn": 30,
+      "fixCommits": 0,
+      "hotspot": 120
+    },
+    {
+      "path": "src/chat/files.tsx",
+      "lines": 232,
+      "codeLines": 208,
+      "functions": 26,
+      "cognitive": 27,
+      "maxCognitive": 9,
+      "maxFunctionLines": 67,
+      "churn": 240,
+      "fixCommits": 0,
+      "hotspot": 6480
+    },
+    {
+      "path": "src/chat/index.tsx",
+      "lines": 878,
+      "codeLines": 844,
+      "functions": 76,
+      "cognitive": 106,
+      "maxCognitive": 10,
+      "maxFunctionLines": 458,
+      "churn": 4306,
+      "fixCommits": 2,
+      "hotspot": 456436
+    },
+    {
+      "path": "src/chat/inline-visual.tsx",
+      "lines": 822,
+      "codeLines": 760,
+      "functions": 62,
+      "cognitive": 112,
+      "maxCognitive": 11,
+      "maxFunctionLines": 168,
+      "churn": 1106,
+      "fixCommits": 0,
+      "hotspot": 123872
+    },
+    {
+      "path": "src/chat/pending.ts",
+      "lines": 85,
+      "codeLines": 77,
+      "functions": 6,
+      "cognitive": 15,
+      "maxCognitive": 8,
+      "maxFunctionLines": 45,
+      "churn": 101,
+      "fixCommits": 0,
+      "hotspot": 1515
+    },
+    {
+      "path": "src/chat/send-book.ts",
+      "lines": 743,
+      "codeLines": 709,
+      "functions": 79,
+      "cognitive": 187,
+      "maxCognitive": 40,
+      "maxFunctionLines": 483,
+      "churn": 763,
+      "fixCommits": 0,
+      "hotspot": 142681
+    },
+    {
+      "path": "src/chat/skill-draft-modal.tsx",
+      "lines": 135,
+      "codeLines": 129,
+      "functions": 11,
+      "cognitive": 7,
+      "maxCognitive": 3,
+      "maxFunctionLines": 120,
+      "churn": 137,
+      "fixCommits": 0,
+      "hotspot": 959
+    },
+    {
+      "path": "src/chat/staged.ts",
+      "lines": 131,
+      "codeLines": 112,
+      "functions": 16,
+      "cognitive": 31,
+      "maxCognitive": 21,
+      "maxFunctionLines": 25,
+      "churn": 143,
+      "fixCommits": 0,
+      "hotspot": 4433
+    },
+    {
+      "path": "src/chat/threads.tsx",
+      "lines": 241,
+      "codeLines": 231,
+      "functions": 22,
+      "cognitive": 19,
+      "maxCognitive": 7,
+      "maxFunctionLines": 217,
+      "churn": 265,
+      "fixCommits": 0,
+      "hotspot": 5035
+    },
+    {
+      "path": "src/chat/visual-export.ts",
+      "lines": 375,
+      "codeLines": 332,
+      "functions": 21,
+      "cognitive": 135,
+      "maxCognitive": 72,
+      "maxFunctionLines": 93,
+      "churn": 383,
+      "fixCommits": 0,
+      "hotspot": 51705
+    },
+    {
+      "path": "src/chat/voice.ts",
+      "lines": 413,
+      "codeLines": 374,
+      "functions": 41,
+      "cognitive": 63,
+      "maxCognitive": 6,
+      "maxFunctionLines": 122,
+      "churn": 415,
+      "fixCommits": 0,
+      "hotspot": 26145
+    },
+    {
+      "path": "src/documents/artifacts.ts",
+      "lines": 344,
+      "codeLines": 314,
+      "functions": 16,
+      "cognitive": 95,
+      "maxCognitive": 29,
+      "maxFunctionLines": 44,
+      "churn": 344,
+      "fixCommits": 0,
+      "hotspot": 32680
+    },
+    {
+      "path": "src/documents/card.tsx",
+      "lines": 181,
+      "codeLines": 176,
+      "functions": 13,
+      "cognitive": 16,
+      "maxCognitive": 8,
+      "maxFunctionLines": 67,
+      "churn": 205,
+      "fixCommits": 1,
+      "hotspot": 3280
+    },
+    {
+      "path": "src/documents/command.tsx",
+      "lines": 142,
+      "codeLines": 134,
+      "functions": 9,
+      "cognitive": 13,
+      "maxCognitive": 6,
+      "maxFunctionLines": 43,
+      "churn": 142,
+      "fixCommits": 0,
+      "hotspot": 1846
+    },
+    {
+      "path": "src/documents/diagnostics.tsx",
+      "lines": 162,
+      "codeLines": 155,
+      "functions": 8,
+      "cognitive": 29,
+      "maxCognitive": 21,
+      "maxFunctionLines": 57,
+      "churn": 174,
+      "fixCommits": 0,
+      "hotspot": 5046
+    },
+    {
+      "path": "src/documents/editor.tsx",
+      "lines": 361,
+      "codeLines": 350,
+      "functions": 26,
+      "cognitive": 30,
+      "maxCognitive": 7,
+      "maxFunctionLines": 146,
+      "churn": 361,
+      "fixCommits": 0,
+      "hotspot": 10830
+    },
+    {
+      "path": "src/documents/model.ts",
+      "lines": 69,
+      "codeLines": 63,
+      "functions": 12,
+      "cognitive": 12,
+      "maxCognitive": 7,
+      "maxFunctionLines": 17,
+      "churn": 85,
+      "fixCommits": 0,
+      "hotspot": 1020
+    },
+    {
+      "path": "src/documents/ooxml.ts",
+      "lines": 731,
+      "codeLines": 655,
+      "functions": 59,
+      "cognitive": 140,
+      "maxCognitive": 45,
+      "maxFunctionLines": 91,
+      "churn": 735,
+      "fixCommits": 0,
+      "hotspot": 102900
+    },
+    {
+      "path": "src/documents/panel.tsx",
+      "lines": 238,
+      "codeLines": 235,
+      "functions": 12,
+      "cognitive": 24,
+      "maxCognitive": 19,
+      "maxFunctionLines": 168,
+      "churn": 240,
+      "fixCommits": 0,
+      "hotspot": 5760
+    },
+    {
+      "path": "src/documents/preview.tsx",
+      "lines": 371,
+      "codeLines": 357,
+      "functions": 25,
+      "cognitive": 45,
+      "maxCognitive": 26,
+      "maxFunctionLines": 90,
+      "churn": 483,
+      "fixCommits": 0,
+      "hotspot": 21735
+    },
+    {
+      "path": "src/documents/source.tsx",
+      "lines": 113,
+      "codeLines": 104,
+      "functions": 9,
+      "cognitive": 8,
+      "maxCognitive": 5,
+      "maxFunctionLines": 41,
+      "churn": 115,
+      "fixCommits": 0,
+      "hotspot": 920
+    },
+    {
+      "path": "src/documents/task.tsx",
+      "lines": 409,
+      "codeLines": 398,
+      "functions": 30,
+      "cognitive": 25,
+      "maxCognitive": 4,
+      "maxFunctionLines": 68,
+      "churn": 425,
+      "fixCommits": 0,
+      "hotspot": 10625
+    },
+    {
+      "path": "src/documents/versions.tsx",
+      "lines": 466,
+      "codeLines": 460,
+      "functions": 31,
+      "cognitive": 27,
+      "maxCognitive": 13,
+      "maxFunctionLines": 180,
+      "churn": 588,
+      "fixCommits": 0,
+      "hotspot": 15876
+    },
+    {
+      "path": "src/documents/work.tsx",
+      "lines": 186,
+      "codeLines": 181,
+      "functions": 13,
+      "cognitive": 23,
+      "maxCognitive": 9,
+      "maxFunctionLines": 98,
+      "churn": 202,
+      "fixCommits": 0,
+      "hotspot": 4646
+    },
+    {
+      "path": "src/events/index.tsx",
+      "lines": 536,
+      "codeLines": 529,
+      "functions": 41,
+      "cognitive": 37,
+      "maxCognitive": 14,
+      "maxFunctionLines": 197,
+      "churn": 552,
+      "fixCommits": 0,
+      "hotspot": 20424
+    },
+    {
+      "path": "src/governance/channels.tsx",
+      "lines": 371,
+      "codeLines": 361,
+      "functions": 23,
+      "cognitive": 29,
+      "maxCognitive": 11,
+      "maxFunctionLines": 210,
+      "churn": 415,
+      "fixCommits": 0,
+      "hotspot": 12035
+    },
+    {
+      "path": "src/governance/config-kit.tsx",
+      "lines": 239,
+      "codeLines": 218,
+      "functions": 23,
+      "cognitive": 18,
+      "maxCognitive": 5,
+      "maxFunctionLines": 117,
+      "churn": 239,
+      "fixCommits": 0,
+      "hotspot": 4302
+    },
+    {
+      "path": "src/governance/desktop-settings.tsx",
+      "lines": 110,
+      "codeLines": 103,
+      "functions": 9,
+      "cognitive": 5,
+      "maxCognitive": 3,
+      "maxFunctionLines": 88,
+      "churn": 110,
+      "fixCommits": 0,
+      "hotspot": 550
+    },
+    {
+      "path": "src/governance/engines.ts",
+      "lines": 13,
+      "codeLines": 11,
+      "functions": 0,
+      "cognitive": 0,
+      "maxCognitive": 0,
+      "maxFunctionLines": 0,
+      "churn": 13,
+      "fixCommits": 0,
+      "hotspot": 0
+    },
+    {
+      "path": "src/governance/index.tsx",
+      "lines": 912,
+      "codeLines": 887,
+      "functions": 63,
+      "cognitive": 94,
+      "maxCognitive": 29,
+      "maxFunctionLines": 267,
+      "churn": 1098,
+      "fixCommits": 0,
+      "hotspot": 103212
+    },
+    {
+      "path": "src/governance/integrations-api.ts",
+      "lines": 104,
+      "codeLines": 93,
+      "functions": 12,
+      "cognitive": 11,
+      "maxCognitive": 9,
+      "maxFunctionLines": 34,
+      "churn": 104,
+      "fixCommits": 0,
+      "hotspot": 1144
+    },
+    {
+      "path": "src/governance/integrations.tsx",
+      "lines": 521,
+      "codeLines": 507,
+      "functions": 19,
+      "cognitive": 43,
+      "maxCognitive": 11,
+      "maxFunctionLines": 116,
+      "churn": 521,
+      "fixCommits": 0,
+      "hotspot": 22403
+    },
+    {
+      "path": "src/governance/providers.tsx",
+      "lines": 716,
+      "codeLines": 692,
+      "functions": 55,
+      "cognitive": 72,
+      "maxCognitive": 27,
+      "maxFunctionLines": 309,
+      "churn": 806,
+      "fixCommits": 0,
+      "hotspot": 58032
+    },
+    {
+      "path": "src/governance/skills.tsx",
+      "lines": 309,
+      "codeLines": 298,
+      "functions": 21,
+      "cognitive": 17,
+      "maxCognitive": 6,
+      "maxFunctionLines": 260,
+      "churn": 313,
+      "fixCommits": 0,
+      "hotspot": 5321
+    },
+    {
+      "path": "src/governance/usd.ts",
+      "lines": 30,
+      "codeLines": 24,
+      "functions": 2,
+      "cognitive": 4,
+      "maxCognitive": 3,
+      "maxFunctionLines": 15,
+      "churn": 30,
+      "fixCommits": 0,
+      "hotspot": 120
+    },
+    {
+      "path": "src/governance/what-if.tsx",
+      "lines": 158,
+      "codeLines": 148,
+      "functions": 15,
+      "cognitive": 6,
+      "maxCognitive": 2,
+      "maxFunctionLines": 62,
+      "churn": 162,
+      "fixCommits": 0,
+      "hotspot": 972
+    },
+    {
+      "path": "src/main.tsx",
+      "lines": 1187,
+      "codeLines": 1152,
+      "functions": 118,
+      "cognitive": 267,
+      "maxCognitive": 128,
+      "maxFunctionLines": 977,
+      "churn": 4793,
+      "fixCommits": 0,
+      "hotspot": 1279731
+    },
+    {
+      "path": "src/memory/honcho.tsx",
+      "lines": 528,
+      "codeLines": 515,
+      "functions": 49,
+      "cognitive": 9,
+      "maxCognitive": 2,
+      "maxFunctionLines": 165,
+      "churn": 528,
+      "fixCommits": 0,
+      "hotspot": 4752
+    },
+    {
+      "path": "src/memory/index.tsx",
+      "lines": 299,
+      "codeLines": 290,
+      "functions": 22,
+      "cognitive": 26,
+      "maxCognitive": 5,
+      "maxFunctionLines": 127,
+      "churn": 1371,
+      "fixCommits": 0,
+      "hotspot": 35646
+    },
+    {
+      "path": "src/missions/command.tsx",
+      "lines": 11,
+      "codeLines": 9,
+      "functions": 1,
+      "cognitive": 0,
+      "maxCognitive": 0,
+      "maxFunctionLines": 6,
+      "churn": 11,
+      "fixCommits": 0,
+      "hotspot": 0
+    },
+    {
+      "path": "src/missions/index.tsx",
+      "lines": 195,
+      "codeLines": 193,
+      "functions": 19,
+      "cognitive": 13,
+      "maxCognitive": 4,
+      "maxFunctionLines": 149,
+      "churn": 341,
+      "fixCommits": 0,
+      "hotspot": 4433
+    },
+    {
+      "path": "src/missions/list.tsx",
+      "lines": 69,
+      "codeLines": 68,
+      "functions": 8,
+      "cognitive": 2,
+      "maxCognitive": 1,
+      "maxFunctionLines": 64,
+      "churn": 69,
+      "fixCommits": 0,
+      "hotspot": 138
+    },
+    {
+      "path": "src/missions/panel.tsx",
+      "lines": 575,
+      "codeLines": 571,
+      "functions": 39,
+      "cognitive": 41,
+      "maxCognitive": 15,
+      "maxFunctionLines": 465,
+      "churn": 575,
+      "fixCommits": 0,
+      "hotspot": 23575
+    },
+    {
+      "path": "src/needs-you/index.tsx",
+      "lines": 104,
+      "codeLines": 103,
+      "functions": 8,
+      "cognitive": 3,
+      "maxCognitive": 3,
+      "maxFunctionLines": 98,
+      "churn": 108,
+      "fixCommits": 0,
+      "hotspot": 324
+    },
+    {
+      "path": "src/needs-you/model.ts",
+      "lines": 280,
+      "codeLines": 262,
+      "functions": 39,
+      "cognitive": 5,
+      "maxCognitive": 3,
+      "maxFunctionLines": 22,
+      "churn": 282,
+      "fixCommits": 0,
+      "hotspot": 1410
+    },
+    {
+      "path": "src/port.ts",
+      "lines": 71,
+      "codeLines": 66,
+      "functions": 0,
+      "cognitive": 0,
+      "maxCognitive": 0,
+      "maxFunctionLines": 0,
+      "churn": 93,
+      "fixCommits": 0,
+      "hotspot": 0
+    },
+    {
+      "path": "src/preferences.tsx",
+      "lines": 261,
+      "codeLines": 258,
+      "functions": 9,
+      "cognitive": 5,
+      "maxCognitive": 5,
+      "maxFunctionLines": 234,
+      "churn": 261,
+      "fixCommits": 0,
+      "hotspot": 1305
+    },
+    {
+      "path": "src/profile.tsx",
+      "lines": 335,
+      "codeLines": 315,
+      "functions": 22,
+      "cognitive": 27,
+      "maxCognitive": 6,
+      "maxFunctionLines": 172,
+      "churn": 337,
+      "fixCommits": 0,
+      "hotspot": 9099
+    },
+    {
+      "path": "src/projects/index.tsx",
+      "lines": 285,
+      "codeLines": 283,
+      "functions": 27,
+      "cognitive": 8,
+      "maxCognitive": 2,
+      "maxFunctionLines": 269,
+      "churn": 285,
+      "fixCommits": 0,
+      "hotspot": 2280
+    },
+    {
+      "path": "src/protocol-lite.ts",
+      "lines": 871,
+      "codeLines": 812,
+      "functions": 21,
+      "cognitive": 229,
+      "maxCognitive": 81,
+      "maxFunctionLines": 186,
+      "churn": 871,
+      "fixCommits": 0,
+      "hotspot": 199459
+    },
+    {
+      "path": "src/results/index.tsx",
+      "lines": 135,
+      "codeLines": 134,
+      "functions": 11,
+      "cognitive": 7,
+      "maxCognitive": 5,
+      "maxFunctionLines": 129,
+      "churn": 145,
+      "fixCommits": 0,
+      "hotspot": 1015
+    },
+    {
+      "path": "src/results/model.ts",
+      "lines": 94,
+      "codeLines": 91,
+      "functions": 5,
+      "cognitive": 12,
+      "maxCognitive": 7,
+      "maxFunctionLines": 48,
+      "churn": 94,
+      "fixCommits": 0,
+      "hotspot": 1128
+    },
+    {
+      "path": "src/routines/index.tsx",
+      "lines": 523,
+      "codeLines": 515,
+      "functions": 45,
+      "cognitive": 17,
+      "maxCognitive": 4,
+      "maxFunctionLines": 211,
+      "churn": 529,
+      "fixCommits": 0,
+      "hotspot": 8993
+    },
+    {
+      "path": "src/search/index.tsx",
+      "lines": 150,
+      "codeLines": 149,
+      "functions": 15,
+      "cognitive": 17,
+      "maxCognitive": 7,
+      "maxFunctionLines": 145,
+      "churn": 152,
+      "fixCommits": 0,
+      "hotspot": 2584
+    },
+    {
+      "path": "src/secondary-pages.tsx",
+      "lines": 16,
+      "codeLines": 12,
+      "functions": 0,
+      "cognitive": 0,
+      "maxCognitive": 0,
+      "maxFunctionLines": 0,
+      "churn": 20,
+      "fixCommits": 0,
+      "hotspot": 0
+    },
+    {
+      "path": "src/theme/boot.ts",
+      "lines": 5,
+      "codeLines": 4,
+      "functions": 0,
+      "cognitive": 0,
+      "maxCognitive": 0,
+      "maxFunctionLines": 0,
+      "churn": 5,
+      "fixCommits": 0,
+      "hotspot": 0
+    },
+    {
+      "path": "src/theme/contrast.ts",
+      "lines": 33,
+      "codeLines": 25,
+      "functions": 5,
+      "cognitive": 2,
+      "maxCognitive": 1,
+      "maxFunctionLines": 10,
+      "churn": 33,
+      "fixCommits": 0,
+      "hotspot": 66
+    },
+    {
+      "path": "src/theme/index.ts",
+      "lines": 91,
+      "codeLines": 82,
+      "functions": 13,
+      "cognitive": 12,
+      "maxCognitive": 7,
+      "maxFunctionLines": 66,
+      "churn": 95,
+      "fixCommits": 0,
+      "hotspot": 1140
+    },
+    {
+      "path": "src/theme/runtime.ts",
+      "lines": 53,
+      "codeLines": 40,
+      "functions": 8,
+      "cognitive": 9,
+      "maxCognitive": 3,
+      "maxFunctionLines": 8,
+      "churn": 53,
+      "fixCommits": 0,
+      "hotspot": 477
+    },
+    {
+      "path": "src/theme/scheme.ts",
+      "lines": 148,
+      "codeLines": 138,
+      "functions": 4,
+      "cognitive": 0,
+      "maxCognitive": 0,
+      "maxFunctionLines": 2,
+      "churn": 240,
+      "fixCommits": 0,
+      "hotspot": 0
+    },
+    {
+      "path": "src/tools/command.tsx",
+      "lines": 69,
+      "codeLines": 66,
+      "functions": 4,
+      "cognitive": 6,
+      "maxCognitive": 4,
+      "maxFunctionLines": 61,
+      "churn": 69,
+      "fixCommits": 0,
+      "hotspot": 414
+    },
+    {
+      "path": "src/tools/connection.tsx",
+      "lines": 177,
+      "codeLines": 171,
+      "functions": 13,
+      "cognitive": 12,
+      "maxCognitive": 11,
+      "maxFunctionLines": 161,
+      "churn": 179,
+      "fixCommits": 0,
+      "hotspot": 2148
+    },
+    {
+      "path": "src/tools/index.tsx",
+      "lines": 245,
+      "codeLines": 237,
+      "functions": 13,
+      "cognitive": 11,
+      "maxCognitive": 6,
+      "maxFunctionLines": 124,
+      "churn": 2337,
+      "fixCommits": 0,
+      "hotspot": 25707
+    },
+    {
+      "path": "src/tools/key-setup.tsx",
+      "lines": 176,
+      "codeLines": 168,
+      "functions": 10,
+      "cognitive": 9,
+      "maxCognitive": 3,
+      "maxFunctionLines": 84,
+      "churn": 176,
+      "fixCommits": 0,
+      "hotspot": 1584
+    },
+    {
+      "path": "src/tools/link-flow.ts",
+      "lines": 188,
+      "codeLines": 175,
+      "functions": 20,
+      "cognitive": 29,
+      "maxCognitive": 10,
+      "maxFunctionLines": 156,
+      "churn": 188,
+      "fixCommits": 0,
+      "hotspot": 5452
+    },
+    {
+      "path": "src/tools/settings.tsx",
+      "lines": 791,
+      "codeLines": 774,
+      "functions": 87,
+      "cognitive": 47,
+      "maxCognitive": 12,
+      "maxFunctionLines": 336,
+      "churn": 791,
+      "fixCommits": 0,
+      "hotspot": 37177
+    },
+    {
+      "path": "src/ui/file-actions.tsx",
+      "lines": 49,
+      "codeLines": 46,
+      "functions": 8,
+      "cognitive": 5,
+      "maxCognitive": 3,
+      "maxFunctionLines": 33,
+      "churn": 49,
+      "fixCommits": 0,
+      "hotspot": 245
+    }
+  ],
+  "largeFunctions": [
+    {
+      "file": "desktop/src/backend.ts",
+      "line": 82,
+      "name": "startBackend",
+      "lines": 174,
+      "cognitive": 15
+    },
+    {
+      "file": "desktop/src/backend.ts",
+      "line": 265,
+      "name": "serveVault",
+      "lines": 45,
+      "cognitive": 20
+    },
+    {
+      "file": "desktop/src/backend.ts",
+      "line": 314,
+      "name": "serveDesktop",
+      "lines": 19,
+      "cognitive": 13
+    },
+    {
+      "file": "desktop/src/backend.ts",
+      "line": 407,
+      "name": "tagged",
+      "lines": 18,
+      "cognitive": 12
+    },
+    {
+      "file": "desktop/src/logger.ts",
+      "line": 27,
+      "name": "createLogger",
+      "lines": 60,
+      "cognitive": 1
+    },
+    {
+      "file": "desktop/src/main.ts",
+      "line": 64,
+      "name": "run",
+      "lines": 321,
+      "cognitive": 0
+    },
+    {
+      "file": "desktop/src/main.ts",
+      "line": 247,
+      "name": "confirmClose",
+      "lines": 25,
+      "cognitive": 11
+    },
+    {
+      "file": "desktop/src/secret-vault.ts",
+      "line": 91,
+      "name": "createSecretVault",
+      "lines": 88,
+      "cognitive": 0
+    },
+    {
+      "file": "desktop/src/window.ts",
+      "line": 19,
+      "name": "createMainWindow",
+      "lines": 51,
+      "cognitive": 0
+    },
+    {
+      "file": "server/src/admission.ts",
+      "line": 263,
+      "name": "createAdmission",
+      "lines": 155,
+      "cognitive": 0
+    },
+    {
+      "file": "server/src/admission.ts",
+      "line": 286,
+      "name": "kit.transaction callback",
+      "lines": 41,
+      "cognitive": 19
+    },
+    {
+      "file": "server/src/agent-engine.ts",
+      "line": 285,
+      "name": "Connection.receive",
+      "lines": 21,
+      "cognitive": 13
+    },
+    {
+      "file": "server/src/agent-engine.ts",
+      "line": 411,
+      "name": "createAgentEngine",
+      "lines": 443,
+      "cognitive": 0
+    },
+    {
+      "file": "server/src/agent-engine.ts",
+      "line": 445,
+      "name": "open",
+      "lines": 34,
+      "cognitive": 24
+    },
+    {
+      "file": "server/src/agent-engine.ts",
+      "line": 517,
+      "name": "runTurn",
+      "lines": 273,
+      "cognitive": 13
+    },
+    {
+      "file": "server/src/agent-engine.ts",
+      "line": 554,
+      "name": "Promise callback",
+      "lines": 235,
+      "cognitive": 4
+    },
+    {
+      "file": "server/src/agent-engine.ts",
+      "line": 614,
+      "name": "handle",
+      "lines": 86,
+      "cognitive": 60
+    },
+    {
+      "file": "server/src/agent-engine.ts",
+      "line": 802,
+      "name": "exec",
+      "lines": 45,
+      "cognitive": 14
+    },
+    {
+      "file": "server/src/agent-http.ts",
+      "line": 21,
+      "name": "createAgentRoutes",
+      "lines": 115,
+      "cognitive": 0
+    },
+    {
+      "file": "server/src/agent-http.ts",
+      "line": 79,
+      "name": "handle",
+      "lines": 54,
+      "cognitive": 35
+    },
+    {
+      "file": "server/src/agent-worker.ts",
+      "line": 22,
+      "name": "createAgentWorker",
+      "lines": 218,
+      "cognitive": 1
+    },
+    {
+      "file": "server/src/agent-worker.ts",
+      "line": 107,
+      "name": "verify",
+      "lines": 34,
+      "cognitive": 17
+    },
+    {
+      "file": "server/src/agent-worker.ts",
+      "line": 142,
+      "name": "runClaim",
+      "lines": 52,
+      "cognitive": 15
+    },
+    {
+      "file": "server/src/agent-worker.ts",
+      "line": 195,
+      "name": "drain",
+      "lines": 13,
+      "cognitive": 15
+    },
+    {
+      "file": "server/src/api-engine.ts",
+      "line": 76,
+      "name": "sseEvents",
+      "lines": 58,
+      "cognitive": 30
+    },
+    {
+      "file": "server/src/api-engine.ts",
+      "line": 85,
+      "name": "line",
+      "lines": 16,
+      "cognitive": 11
+    },
+    {
+      "file": "server/src/api-engine.ts",
+      "line": 260,
+      "name": "openai",
+      "lines": 91,
+      "cognitive": 0
+    },
+    {
+      "file": "server/src/api-engine.ts",
+      "line": 290,
+      "name": "accept",
+      "lines": 45,
+      "cognitive": 21
+    },
+    {
+      "file": "server/src/api-engine.ts",
+      "line": 352,
+      "name": "anthropic",
+      "lines": 115,
+      "cognitive": 0
+    },
+    {
+      "file": "server/src/api-engine.ts",
+      "line": 379,
+      "name": "accept",
+      "lines": 70,
+      "cognitive": 42
+    },
+    {
+      "file": "server/src/api-engine.ts",
+      "line": 470,
+      "name": "gemini",
+      "lines": 78,
+      "cognitive": 0
+    },
+    {
+      "file": "server/src/api-engine.ts",
+      "line": 493,
+      "name": "accept",
+      "lines": 35,
+      "cognitive": 16
+    },
+    {
+      "file": "server/src/api-engine.ts",
+      "line": 629,
+      "name": "localCatalog",
+      "lines": 16,
+      "cognitive": 11
+    },
+    {
+      "file": "server/src/api-engine.ts",
+      "line": 743,
+      "name": "createApiEngine",
+      "lines": 190,
+      "cognitive": 0
+    },
+    {
+      "file": "server/src/api-engine.ts",
+      "line": 801,
+      "name": "runTurn",
+      "lines": 114,
+      "cognitive": 67
+    },
+    {
+      "file": "server/src/attachments.ts",
+      "line": 122,
+      "name": "validPng",
+      "lines": 16,
+      "cognitive": 13
+    },
+    {
+      "file": "server/src/attachments.ts",
+      "line": 144,
+      "name": "validJpeg",
+      "lines": 42,
+      "cognitive": 40
+    },
+    {
+      "file": "server/src/attachments.ts",
+      "line": 192,
+      "name": "validWebp",
+      "lines": 26,
+      "cognitive": 28
+    },
+    {
+      "file": "server/src/attachments.ts",
+      "line": 280,
+      "name": "PdfLexer.value",
+      "lines": 79,
+      "cognitive": 57
+    },
+    {
+      "file": "server/src/attachments.ts",
+      "line": 359,
+      "name": "PdfLexer.literal",
+      "lines": 29,
+      "cognitive": 25
+    },
+    {
+      "file": "server/src/attachments.ts",
+      "line": 432,
+      "name": "extractPdf",
+      "lines": 154,
+      "cognitive": 33
+    },
+    {
+      "file": "server/src/attachments.ts",
+      "line": 452,
+      "name": "direct",
+      "lines": 17,
+      "cognitive": 13
+    },
+    {
+      "file": "server/src/attachments.ts",
+      "line": 496,
+      "name": "unpackObjectStreams",
+      "lines": 24,
+      "cognitive": 12
+    },
+    {
+      "file": "server/src/attachments.ts",
+      "line": 656,
+      "name": "PageText.feed",
+      "lines": 43,
+      "cognitive": 59
+    },
+    {
+      "file": "server/src/attachments.ts",
+      "line": 707,
+      "name": "zipEntries",
+      "lines": 46,
+      "cognitive": 24
+    },
+    {
+      "file": "server/src/attachments.ts",
+      "line": 792,
+      "name": "wordParagraphs",
+      "lines": 83,
+      "cognitive": 53
+    },
+    {
+      "file": "server/src/browser-sandbox.ts",
+      "line": 155,
+      "name": "htmlTokens",
+      "lines": 63,
+      "cognitive": 89
+    },
+    {
+      "file": "server/src/browser-sandbox.ts",
+      "line": 224,
+      "name": "domText",
+      "lines": 24,
+      "cognitive": 25
+    },
+    {
+      "file": "server/src/browser-sandbox.ts",
+      "line": 375,
+      "name": "createBrowserSandbox",
+      "lines": 158,
+      "cognitive": 1
+    },
+    {
+      "file": "server/src/browser-sandbox.ts",
+      "line": 454,
+      "name": "async (): Promise<BrowserOutcome<T>> => { const checking: Pr callback",
+      "lines": 17,
+      "cognitive": 11
+    },
+    {
+      "file": "server/src/browser-session-http.ts",
+      "line": 78,
+      "name": "createBrowserSessionHttpHandler",
+      "lines": 191,
+      "cognitive": 0
+    },
+    {
+      "file": "server/src/browser-session-http.ts",
+      "line": 81,
+      "name": "handle",
+      "lines": 108,
+      "cognitive": 92
+    },
+    {
+      "file": "server/src/browser-session-http.ts",
+      "line": 196,
+      "name": "stream",
+      "lines": 72,
+      "cognitive": 3
+    },
+    {
+      "file": "server/src/browser-session-tools.ts",
+      "line": 67,
+      "name": "createBrowserSessionTools",
+      "lines": 134,
+      "cognitive": 0
+    },
+    {
+      "file": "server/src/browser-session.ts",
+      "line": 163,
+      "name": "createBrowserSessionRegistry",
+      "lines": 487,
+      "cognitive": 0
+    },
+    {
+      "file": "server/src/browser-session.ts",
+      "line": 235,
+      "name": "askApproval",
+      "lines": 35,
+      "cognitive": 14
+    },
+    {
+      "file": "server/src/browser-session.ts",
+      "line": 405,
+      "name": "serial callback",
+      "lines": 26,
+      "cognitive": 13
+    },
+    {
+      "file": "server/src/browser-session.ts",
+      "line": 478,
+      "name": "requestTakeover",
+      "lines": 38,
+      "cognitive": 15
+    },
+    {
+      "file": "server/src/browser-session.ts",
+      "line": 703,
+      "name": "podmanSessionDriver",
+      "lines": 140,
+      "cognitive": 1
+    },
+    {
+      "file": "server/src/browser-session.ts",
+      "line": 714,
+      "name": "pageOver",
+      "lines": 64,
+      "cognitive": 0
+    },
+    {
+      "file": "server/src/browser-session.ts",
+      "line": 741,
+      "name": "guarded callback",
+      "lines": 16,
+      "cognitive": 18
+    },
+    {
+      "file": "server/src/browser-static.ts",
+      "line": 20,
+      "name": "acceptedCoding",
+      "lines": 20,
+      "cognitive": 16
+    },
+    {
+      "file": "server/src/browser-static.ts",
+      "line": 70,
+      "name": "<anonymous>",
+      "lines": 38,
+      "cognitive": 23
+    },
+    {
+      "file": "server/src/cdp-pipe.ts",
+      "line": 19,
+      "name": "cdpPipe",
+      "lines": 86,
+      "cognitive": 0
+    },
+    {
+      "file": "server/src/cdp-pipe.ts",
+      "line": 42,
+      "name": "dispatch",
+      "lines": 17,
+      "cognitive": 12
+    },
+    {
+      "file": "server/src/channel-http.ts",
+      "line": 27,
+      "name": "handleChannelRoute",
+      "lines": 38,
+      "cognitive": 30
+    },
+    {
+      "file": "server/src/channel-ledger.ts",
+      "line": 86,
+      "name": "createChannelLedger",
+      "lines": 85,
+      "cognitive": 0
+    },
+    {
+      "file": "server/src/channel-runtime.ts",
+      "line": 56,
+      "name": "parseChannelAllowlist",
+      "lines": 17,
+      "cognitive": 14
+    },
+    {
+      "file": "server/src/channel-runtime.ts",
+      "line": 166,
+      "name": "createChannelRuntime",
+      "lines": 201,
+      "cognitive": 0
+    },
+    {
+      "file": "server/src/channel-runtime.ts",
+      "line": 246,
+      "name": "launch",
+      "lines": 41,
+      "cognitive": 14
+    },
+    {
+      "file": "server/src/channel-runtime.ts",
+      "line": 397,
+      "name": "<anonymous>",
+      "lines": 29,
+      "cognitive": 12
+    },
+    {
+      "file": "server/src/channel-slack.ts",
+      "line": 108,
+      "name": "createSlackAdapter",
+      "lines": 202,
+      "cognitive": 2
+    },
+    {
+      "file": "server/src/channel-slack.ts",
+      "line": 240,
+      "name": "reconnectUntilStopped",
+      "lines": 23,
+      "cognitive": 14
+    },
+    {
+      "file": "server/src/channel-slack.ts",
+      "line": 272,
+      "name": "sendChunks",
+      "lines": 24,
+      "cognitive": 15
+    },
+    {
+      "file": "server/src/channel-telegram.ts",
+      "line": 68,
+      "name": "createTelegramAdapter",
+      "lines": 124,
+      "cognitive": 2
+    },
+    {
+      "file": "server/src/channel-telegram.ts",
+      "line": 118,
+      "name": "pollOnce",
+      "lines": 24,
+      "cognitive": 14
+    },
+    {
+      "file": "server/src/channel-telegram.ts",
+      "line": 151,
+      "name": "sendChunks",
+      "lines": 29,
+      "cognitive": 19
+    },
+    {
+      "file": "server/src/channel-telegram.ts",
+      "line": 208,
+      "name": "runTelegramPollingLoop",
+      "lines": 28,
+      "cognitive": 17
+    },
+    {
+      "file": "server/src/checkins.ts",
+      "line": 190,
+      "name": "createCheckins",
+      "lines": 393,
+      "cognitive": 0
+    },
+    {
+      "file": "server/src/checkins.ts",
+      "line": 235,
+      "name": "discover",
+      "lines": 61,
+      "cognitive": 35
+    },
+    {
+      "file": "server/src/checkins.ts",
+      "line": 376,
+      "name": "decide",
+      "lines": 51,
+      "cognitive": 10
+    },
+    {
+      "file": "server/src/checkins.ts",
+      "line": 449,
+      "name": "apply",
+      "lines": 51,
+      "cognitive": 34
+    },
+    {
+      "file": "server/src/child-env.ts",
+      "line": 187,
+      "name": "takeApiProviderConfig",
+      "lines": 18,
+      "cognitive": 12
+    },
+    {
+      "file": "server/src/claude-engine.ts",
+      "line": 171,
+      "name": "createClaudeEngine",
+      "lines": 238,
+      "cognitive": 0
+    },
+    {
+      "file": "server/src/claude-engine.ts",
+      "line": 265,
+      "name": "runTurn",
+      "lines": 124,
+      "cognitive": 2
+    },
+    {
+      "file": "server/src/claude-engine.ts",
+      "line": 319,
+      "name": "receive",
+      "lines": 41,
+      "cognitive": 41
+    },
+    {
+      "file": "server/src/composio.ts",
+      "line": 54,
+      "name": "categoryOf",
+      "lines": 19,
+      "cognitive": 21
+    },
+    {
+      "file": "server/src/composio.ts",
+      "line": 109,
+      "name": "createComposioProvider",
+      "lines": 220,
+      "cognitive": 0
+    },
+    {
+      "file": "server/src/composio.ts",
+      "line": 178,
+      "name": "guarded callback",
+      "lines": 18,
+      "cognitive": 20
+    },
+    {
+      "file": "server/src/composio.ts",
+      "line": 217,
+      "name": "async () => { let cursor: string | undefined; let complete = callback",
+      "lines": 24,
+      "cognitive": 11
+    },
+    {
+      "file": "server/src/composio.ts",
+      "line": 280,
+      "name": "guarded callback",
+      "lines": 15,
+      "cognitive": 13
+    },
+    {
+      "file": "server/src/composio.ts",
+      "line": 299,
+      "name": "send",
+      "lines": 28,
+      "cognitive": 17
+    },
+    {
+      "file": "server/src/context.ts",
+      "line": 348,
+      "name": "fileLines",
+      "lines": 13,
+      "cognitive": 11
+    },
+    {
+      "file": "server/src/context.ts",
+      "line": 369,
+      "name": "taskLines",
+      "lines": 23,
+      "cognitive": 15
+    },
+    {
+      "file": "server/src/context.ts",
+      "line": 429,
+      "name": "composeContext",
+      "lines": 140,
+      "cognitive": 98
+    },
+    {
+      "file": "server/src/coordination.ts",
+      "line": 63,
+      "name": "parseDecision",
+      "lines": 48,
+      "cognitive": 27
+    },
+    {
+      "file": "server/src/coordination.ts",
+      "line": 150,
+      "name": "judge",
+      "lines": 44,
+      "cognitive": 47
+    },
+    {
+      "file": "server/src/coordination.ts",
+      "line": 241,
+      "name": "leadPrompt",
+      "lines": 32,
+      "cognitive": 21
+    },
+    {
+      "file": "server/src/device-http.ts",
+      "line": 40,
+      "name": "credentials",
+      "lines": 17,
+      "cognitive": 21
+    },
+    {
+      "file": "server/src/device-http.ts",
+      "line": 68,
+      "name": "createDeviceHandler",
+      "lines": 205,
+      "cognitive": 1
+    },
+    {
+      "file": "server/src/device-http.ts",
+      "line": 79,
+      "name": "sendSnapshot",
+      "lines": 19,
+      "cognitive": 11
+    },
+    {
+      "file": "server/src/device-http.ts",
+      "line": 138,
+      "name": "handle",
+      "lines": 126,
+      "cognitive": 124
+    },
+    {
+      "file": "server/src/devices.ts",
+      "line": 15,
+      "name": "openDevices",
+      "lines": 112,
+      "cognitive": 0
+    },
+    {
+      "file": "server/src/engine-pool.ts",
+      "line": 106,
+      "name": "createEngineRouter",
+      "lines": 120,
+      "cognitive": 1
+    },
+    {
+      "file": "server/src/engine.ts",
+      "line": 269,
+      "name": "Connection.receive",
+      "lines": 42,
+      "cognitive": 16
+    },
+    {
+      "file": "server/src/engine.ts",
+      "line": 392,
+      "name": "createCodexEngine",
+      "lines": 366,
+      "cognitive": 0
+    },
+    {
+      "file": "server/src/engine.ts",
+      "line": 443,
+      "name": "open",
+      "lines": 41,
+      "cognitive": 18
+    },
+    {
+      "file": "server/src/engine.ts",
+      "line": 513,
+      "name": "runTurn",
+      "lines": 226,
+      "cognitive": 12
+    },
+    {
+      "file": "server/src/engine.ts",
+      "line": 546,
+      "name": "Promise callback",
+      "lines": 192,
+      "cognitive": 3
+    },
+    {
+      "file": "server/src/engine.ts",
+      "line": 573,
+      "name": "acceptItem",
+      "lines": 18,
+      "cognitive": 12
+    },
+    {
+      "file": "server/src/engine.ts",
+      "line": 640,
+      "name": "notification",
+      "lines": 57,
+      "cognitive": 45
+    },
+    {
+      "file": "server/src/event-ingress.ts",
+      "line": 95,
+      "name": "verifyDelivery",
+      "lines": 38,
+      "cognitive": 14
+    },
+    {
+      "file": "server/src/event-ingress.ts",
+      "line": 166,
+      "name": "createEventIngress",
+      "lines": 58,
+      "cognitive": 0
+    },
+    {
+      "file": "server/src/event-poll.ts",
+      "line": 79,
+      "name": "runEventPoller",
+      "lines": 28,
+      "cognitive": 14
+    },
+    {
+      "file": "server/src/events.ts",
+      "line": 209,
+      "name": "composeEventRequest",
+      "lines": 17,
+      "cognitive": 17
+    },
+    {
+      "file": "server/src/events.ts",
+      "line": 229,
+      "name": "createEvents",
+      "lines": 312,
+      "cognitive": 0
+    },
+    {
+      "file": "server/src/events.ts",
+      "line": 278,
+      "name": "apply",
+      "lines": 55,
+      "cognitive": 25
+    },
+    {
+      "file": "server/src/history.ts",
+      "line": 48,
+      "name": "composeHistory",
+      "lines": 61,
+      "cognitive": 25
+    },
+    {
+      "file": "server/src/honcho-contract.ts",
+      "line": 69,
+      "name": "selectHonchoRecall",
+      "lines": 36,
+      "cognitive": 20
+    },
+    {
+      "file": "server/src/honcho-http.ts",
+      "line": 154,
+      "name": "HonchoHttpClient.#request",
+      "lines": 48,
+      "cognitive": 63
+    },
+    {
+      "file": "server/src/http.ts",
+      "line": 240,
+      "name": "createHttpServer",
+      "lines": 519,
+      "cognitive": 1
+    },
+    {
+      "file": "server/src/http.ts",
+      "line": 429,
+      "name": "checkConfigure",
+      "lines": 22,
+      "cognitive": 12
+    },
+    {
+      "file": "server/src/http.ts",
+      "line": 453,
+      "name": "skillRoute",
+      "lines": 38,
+      "cognitive": 22
+    },
+    {
+      "file": "server/src/http.ts",
+      "line": 529,
+      "name": "handle",
+      "lines": 217,
+      "cognitive": 228
+    },
+    {
+      "file": "server/src/inline-visuals.ts",
+      "line": 126,
+      "name": "parseInlineVisuals",
+      "lines": 25,
+      "cognitive": 14
+    },
+    {
+      "file": "server/src/integrations-config.ts",
+      "line": 284,
+      "name": "createIntegrationsDesk",
+      "lines": 670,
+      "cognitive": 0
+    },
+    {
+      "file": "server/src/integrations-config.ts",
+      "line": 382,
+      "name": "vaultUndo",
+      "lines": 30,
+      "cognitive": 11
+    },
+    {
+      "file": "server/src/integrations-config.ts",
+      "line": 495,
+      "name": "view",
+      "lines": 44,
+      "cognitive": 13
+    },
+    {
+      "file": "server/src/integrations-config.ts",
+      "line": 560,
+      "name": "saveSlack",
+      "lines": 35,
+      "cognitive": 26
+    },
+    {
+      "file": "server/src/integrations-config.ts",
+      "line": 596,
+      "name": "saveHoncho",
+      "lines": 33,
+      "cognitive": 13
+    },
+    {
+      "file": "server/src/integrations-config.ts",
+      "line": 630,
+      "name": "saveWebSearch",
+      "lines": 41,
+      "cognitive": 35
+    },
+    {
+      "file": "server/src/integrations-config.ts",
+      "line": 672,
+      "name": "saveBudget",
+      "lines": 17,
+      "cognitive": 11
+    },
+    {
+      "file": "server/src/integrations-config.ts",
+      "line": 749,
+      "name": "remove",
+      "lines": 71,
+      "cognitive": 18
+    },
+    {
+      "file": "server/src/integrations-config.ts",
+      "line": 843,
+      "name": "restore",
+      "lines": 69,
+      "cognitive": 3
+    },
+    {
+      "file": "server/src/integrations-runtime.ts",
+      "line": 62,
+      "name": "createIntegrationsRuntime",
+      "lines": 139,
+      "cognitive": 0
+    },
+    {
+      "file": "server/src/integrations-runtime.ts",
+      "line": 135,
+      "name": "mobile",
+      "lines": 41,
+      "cognitive": 13
+    },
+    {
+      "file": "server/src/live.ts",
+      "line": 40,
+      "name": "createLiveHub",
+      "lines": 115,
+      "cognitive": 0
+    },
+    {
+      "file": "server/src/mcp-client.ts",
+      "line": 210,
+      "name": "createMcpClient",
+      "lines": 264,
+      "cognitive": 0
+    },
+    {
+      "file": "server/src/mcp-client.ts",
+      "line": 258,
+      "name": "receive",
+      "lines": 26,
+      "cognitive": 12
+    },
+    {
+      "file": "server/src/mcp-client.ts",
+      "line": 355,
+      "name": "list",
+      "lines": 17,
+      "cognitive": 15
+    },
+    {
+      "file": "server/src/mcp-client.ts",
+      "line": 401,
+      "name": "failure",
+      "lines": 8,
+      "cognitive": 11
+    },
+    {
+      "file": "server/src/mcp-client.ts",
+      "line": 410,
+      "name": "call",
+      "lines": 35,
+      "cognitive": 23
+    },
+    {
+      "file": "server/src/memory-desk.ts",
+      "line": 23,
+      "name": "createMemoryDesk",
+      "lines": 98,
+      "cognitive": 1
+    },
+    {
+      "file": "server/src/memory-ledger.ts",
+      "line": 145,
+      "name": "createMemoryLedger",
+      "lines": 671,
+      "cognitive": 0
+    },
+    {
+      "file": "server/src/memory-ledger.ts",
+      "line": 254,
+      "name": "execute",
+      "lines": 91,
+      "cognitive": 30
+    },
+    {
+      "file": "server/src/memory-ledger.ts",
+      "line": 390,
+      "name": "nextFor",
+      "lines": 28,
+      "cognitive": 24
+    },
+    {
+      "file": "server/src/memory-ledger.ts",
+      "line": 442,
+      "name": "permitFor",
+      "lines": 38,
+      "cognitive": 37
+    },
+    {
+      "file": "server/src/memory-ledger.ts",
+      "line": 520,
+      "name": "settleExport",
+      "lines": 25,
+      "cognitive": 21
+    },
+    {
+      "file": "server/src/memory-ledger.ts",
+      "line": 547,
+      "name": "kit.transaction callback",
+      "lines": 41,
+      "cognitive": 35
+    },
+    {
+      "file": "server/src/memory-ledger.ts",
+      "line": 632,
+      "name": "recall",
+      "lines": 59,
+      "cognitive": 24
+    },
+    {
+      "file": "server/src/missions.ts",
+      "line": 175,
+      "name": "openMissions",
+      "lines": 991,
+      "cognitive": 9
+    },
+    {
+      "file": "server/src/missions.ts",
+      "line": 272,
+      "name": "status",
+      "lines": 14,
+      "cognitive": 12
+    },
+    {
+      "file": "server/src/missions.ts",
+      "line": 288,
+      "name": "rootState",
+      "lines": 16,
+      "cognitive": 11
+    },
+    {
+      "file": "server/src/missions.ts",
+      "line": 305,
+      "name": "waitingReason",
+      "lines": 26,
+      "cognitive": 19
+    },
+    {
+      "file": "server/src/missions.ts",
+      "line": 361,
+      "name": "admission",
+      "lines": 31,
+      "cognitive": 42
+    },
+    {
+      "file": "server/src/missions.ts",
+      "line": 425,
+      "name": "acceptable",
+      "lines": 21,
+      "cognitive": 12
+    },
+    {
+      "file": "server/src/missions.ts",
+      "line": 572,
+      "name": "decide",
+      "lines": 26,
+      "cognitive": 14
+    },
+    {
+      "file": "server/src/missions.ts",
+      "line": 608,
+      "name": "execute",
+      "lines": 160,
+      "cognitive": 135
+    },
+    {
+      "file": "server/src/missions.ts",
+      "line": 794,
+      "name": "promptFor",
+      "lines": 31,
+      "cognitive": 17
+    },
+    {
+      "file": "server/src/missions.ts",
+      "line": 940,
+      "name": "detail",
+      "lines": 40,
+      "cognitive": 22
+    },
+    {
+      "file": "server/src/missions.ts",
+      "line": 984,
+      "name": "claimNext",
+      "lines": 58,
+      "cognitive": 1
+    },
+    {
+      "file": "server/src/missions.ts",
+      "line": 986,
+      "name": "tx callback",
+      "lines": 53,
+      "cognitive": 42
+    },
+    {
+      "file": "server/src/missions.ts",
+      "line": 1099,
+      "name": "tx callback",
+      "lines": 10,
+      "cognitive": 11
+    },
+    {
+      "file": "server/src/missions.ts",
+      "line": 1119,
+      "name": "tx callback",
+      "lines": 14,
+      "cognitive": 11
+    },
+    {
+      "file": "server/src/partial-json.ts",
+      "line": 33,
+      "name": "parsePartialJson",
+      "lines": 156,
+      "cognitive": 6
+    },
+    {
+      "file": "server/src/partial-json.ts",
+      "line": 39,
+      "name": "string",
+      "lines": 34,
+      "cognitive": 25
+    },
+    {
+      "file": "server/src/partial-json.ts",
+      "line": 79,
+      "name": "value",
+      "lines": 25,
+      "cognitive": 16
+    },
+    {
+      "file": "server/src/partial-json.ts",
+      "line": 105,
+      "name": "object",
+      "lines": 40,
+      "cognitive": 26
+    },
+    {
+      "file": "server/src/partial-json.ts",
+      "line": 146,
+      "name": "array",
+      "lines": 31,
+      "cognitive": 16
+    },
+    {
+      "file": "server/src/partial-json.ts",
+      "line": 195,
+      "name": "decodeReplyProgress",
+      "lines": 16,
+      "cognitive": 11
+    },
+    {
+      "file": "server/src/process-tree.ts",
+      "line": 34,
+      "name": "census",
+      "lines": 19,
+      "cognitive": 11
+    },
+    {
+      "file": "server/src/process-tree.ts",
+      "line": 65,
+      "name": "reap",
+      "lines": 14,
+      "cognitive": 17
+    },
+    {
+      "file": "server/src/project-guard.ts",
+      "line": 15,
+      "name": "checkProjectPath",
+      "lines": 29,
+      "cognitive": 12
+    },
+    {
+      "file": "server/src/provider-config.ts",
+      "line": 140,
+      "name": "createProviderDesk",
+      "lines": 544,
+      "cognitive": 0
+    },
+    {
+      "file": "server/src/provider-config.ts",
+      "line": 307,
+      "name": "saveKeyed",
+      "lines": 26,
+      "cognitive": 16
+    },
+    {
+      "file": "server/src/provider-config.ts",
+      "line": 360,
+      "name": "saveServer",
+      "lines": 72,
+      "cognitive": 21
+    },
+    {
+      "file": "server/src/provider-config.ts",
+      "line": 555,
+      "name": "guarded callback",
+      "lines": 42,
+      "cognitive": 13
+    },
+    {
+      "file": "server/src/provider-oauth.ts",
+      "line": 187,
+      "name": "createXaiOAuthDesk",
+      "lines": 158,
+      "cognitive": 0
+    },
+    {
+      "file": "server/src/provider-oauth.ts",
+      "line": 237,
+      "name": "poll",
+      "lines": 27,
+      "cognitive": 16
+    },
+    {
+      "file": "server/src/routine-calendar.ts",
+      "line": 188,
+      "name": "cronSlotsAfter",
+      "lines": 17,
+      "cognitive": 18
+    },
+    {
+      "file": "server/src/routine-calendar.ts",
+      "line": 256,
+      "name": "cronField",
+      "lines": 14,
+      "cognitive": 17
+    },
+    {
+      "file": "server/src/routine-calendar.ts",
+      "line": 342,
+      "name": "cronRealGap",
+      "lines": 22,
+      "cognitive": 18
+    },
+    {
+      "file": "server/src/routines.ts",
+      "line": 133,
+      "name": "registry.view().missions.flatMap callback",
+      "lines": 21,
+      "cognitive": 15
+    },
+    {
+      "file": "server/src/routines.ts",
+      "line": 177,
+      "name": "createRoutines",
+      "lines": 376,
+      "cognitive": 0
+    },
+    {
+      "file": "server/src/routines.ts",
+      "line": 251,
+      "name": "apply",
+      "lines": 70,
+      "cognitive": 32
+    },
+    {
+      "file": "server/src/routines.ts",
+      "line": 329,
+      "name": "blockers",
+      "lines": 39,
+      "cognitive": 11
+    },
+    {
+      "file": "server/src/routines.ts",
+      "line": 393,
+      "name": "transaction callback",
+      "lines": 48,
+      "cognitive": 30
+    },
+    {
+      "file": "server/src/routines.ts",
+      "line": 511,
+      "name": "rows.map callback",
+      "lines": 20,
+      "cognitive": 12
+    },
+    {
+      "file": "server/src/sandbox.ts",
+      "line": 167,
+      "name": "createPodmanSandbox",
+      "lines": 89,
+      "cognitive": 1
+    },
+    {
+      "file": "server/src/sandbox.ts",
+      "line": 217,
+      "name": "exec",
+      "lines": 32,
+      "cognitive": 15
+    },
+    {
+      "file": "server/src/skill-draft-from-thread.ts",
+      "line": 67,
+      "name": "buildSkillDraftFromThread",
+      "lines": 54,
+      "cognitive": 9
+    },
+    {
+      "file": "server/src/skills.ts",
+      "line": 67,
+      "name": "parseSkill",
+      "lines": 53,
+      "cognitive": 30
+    },
+    {
+      "file": "server/src/skills.ts",
+      "line": 189,
+      "name": "createSkillRegistry",
+      "lines": 237,
+      "cognitive": 0
+    },
+    {
+      "file": "server/src/skills.ts",
+      "line": 206,
+      "name": "readSkill",
+      "lines": 52,
+      "cognitive": 20
+    },
+    {
+      "file": "server/src/skills.ts",
+      "line": 459,
+      "name": "formatApprovedSkillsForContext",
+      "lines": 35,
+      "cognitive": 16
+    },
+    {
+      "file": "server/src/store.ts",
+      "line": 1026,
+      "name": "openStore",
+      "lines": 2304,
+      "cognitive": 7
+    },
+    {
+      "file": "server/src/store.ts",
+      "line": 1512,
+      "name": "execute",
+      "lines": 223,
+      "cognitive": 76
+    },
+    {
+      "file": "server/src/store.ts",
+      "line": 1749,
+      "name": "admitWork",
+      "lines": 81,
+      "cognitive": 34
+    },
+    {
+      "file": "server/src/store.ts",
+      "line": 1880,
+      "name": "deleteBot",
+      "lines": 113,
+      "cognitive": 22
+    },
+    {
+      "file": "server/src/store.ts",
+      "line": 2214,
+      "name": "startAttempt",
+      "lines": 62,
+      "cognitive": 22
+    },
+    {
+      "file": "server/src/store.ts",
+      "line": 2346,
+      "name": "claimChat",
+      "lines": 41,
+      "cognitive": 16
+    },
+    {
+      "file": "server/src/store.ts",
+      "line": 2405,
+      "name": "claimDoc",
+      "lines": 53,
+      "cognitive": 37
+    },
+    {
+      "file": "server/src/store.ts",
+      "line": 2474,
+      "name": "transaction callback",
+      "lines": 39,
+      "cognitive": 26
+    },
+    {
+      "file": "server/src/store.ts",
+      "line": 2549,
+      "name": "recordProgress",
+      "lines": 17,
+      "cognitive": 14
+    },
+    {
+      "file": "server/src/store.ts",
+      "line": 2612,
+      "name": "finishAttempt",
+      "lines": 71,
+      "cognitive": 23
+    },
+    {
+      "file": "server/src/store.ts",
+      "line": 2684,
+      "name": "finishTaskStep",
+      "lines": 59,
+      "cognitive": 18
+    },
+    {
+      "file": "server/src/store.ts",
+      "line": 2824,
+      "name": "view",
+      "lines": 193,
+      "cognitive": 16
+    },
+    {
+      "file": "server/src/store.ts",
+      "line": 3022,
+      "name": "taskViews",
+      "lines": 68,
+      "cognitive": 0
+    },
+    {
+      "file": "server/src/store.ts",
+      "line": 3024,
+      "name": "all(`SELECT t.*, m.bot_id AS thread_bot_id, ${THREAD_OF('m') callback",
+      "lines": 65,
+      "cognitive": 5
+    },
+    {
+      "file": "server/src/task.ts",
+      "line": 39,
+      "name": "nextStep",
+      "lines": 21,
+      "cognitive": 20
+    },
+    {
+      "file": "server/src/tool-desk.ts",
+      "line": 120,
+      "name": "createActionDesk",
+      "lines": 655,
+      "cognitive": 1
+    },
+    {
+      "file": "server/src/tool-desk.ts",
+      "line": 198,
+      "name": "drain",
+      "lines": 9,
+      "cognitive": 11
+    },
+    {
+      "file": "server/src/tool-desk.ts",
+      "line": 295,
+      "name": "policy",
+      "lines": 31,
+      "cognitive": 26
+    },
+    {
+      "file": "server/src/tool-desk.ts",
+      "line": 327,
+      "name": "command",
+      "lines": 28,
+      "cognitive": 14
+    },
+    {
+      "file": "server/src/tool-desk.ts",
+      "line": 418,
+      "name": "saveKey",
+      "lines": 37,
+      "cognitive": 11
+    },
+    {
+      "file": "server/src/tool-desk.ts",
+      "line": 475,
+      "name": "route",
+      "lines": 46,
+      "cognitive": 27
+    },
+    {
+      "file": "server/src/tool-desk.ts",
+      "line": 680,
+      "name": "call",
+      "lines": 21,
+      "cognitive": 16
+    },
+    {
+      "file": "server/src/tool-ledger.ts",
+      "line": 745,
+      "name": "createToolLedger",
+      "lines": 830,
+      "cognitive": 0
+    },
+    {
+      "file": "server/src/tool-ledger.ts",
+      "line": 827,
+      "name": "grant",
+      "lines": 42,
+      "cognitive": 13
+    },
+    {
+      "file": "server/src/tool-ledger.ts",
+      "line": 1126,
+      "name": "whatIf",
+      "lines": 26,
+      "cognitive": 16
+    },
+    {
+      "file": "server/src/tool-ledger.ts",
+      "line": 1167,
+      "name": "execute",
+      "lines": 31,
+      "cognitive": 11
+    },
+    {
+      "file": "server/src/tool-ledger.ts",
+      "line": 1229,
+      "name": "draft",
+      "lines": 35,
+      "cognitive": 14
+    },
+    {
+      "file": "server/src/tool-ledger.ts",
+      "line": 1274,
+      "name": "kit.transaction callback",
+      "lines": 32,
+      "cognitive": 40
+    },
+    {
+      "file": "server/src/visual-kit.ts",
+      "line": 142,
+      "name": "mermaidThemeVariables",
+      "lines": 51,
+      "cognitive": 2
+    },
+    {
+      "file": "server/src/visual-renderer.ts",
+      "line": 163,
+      "name": "documentInsertOffset",
+      "lines": 19,
+      "cognitive": 11
+    },
+    {
+      "file": "server/src/web-search.ts",
+      "line": 232,
+      "name": "createWebSearch",
+      "lines": 93,
+      "cognitive": 0
+    },
+    {
+      "file": "server/src/worker.ts",
+      "line": 45,
+      "name": "createWorker",
+      "lines": 223,
+      "cognitive": 0
+    },
+    {
+      "file": "server/src/worker.ts",
+      "line": 87,
+      "name": "lane",
+      "lines": 142,
+      "cognitive": 0
+    },
+    {
+      "file": "server/src/worker.ts",
+      "line": 160,
+      "name": "claimNext",
+      "lines": 13,
+      "cognitive": 12
+    },
+    {
+      "file": "src/Mascot.tsx",
+      "line": 87,
+      "name": "Mascot",
+      "lines": 110,
+      "cognitive": 10
+    },
+    {
+      "file": "src/agent-outbox/describe.ts",
+      "line": 48,
+      "name": "read",
+      "lines": 14,
+      "cognitive": 12
+    },
+    {
+      "file": "src/agent-outbox/index.tsx",
+      "line": 124,
+      "name": "AgentRecovery",
+      "lines": 90,
+      "cognitive": 2
+    },
+    {
+      "file": "src/agent-outbox/store.ts",
+      "line": 75,
+      "name": "openAgentOutbox",
+      "lines": 180,
+      "cognitive": 0
+    },
+    {
+      "file": "src/agent-outbox/store.ts",
+      "line": 168,
+      "name": "run",
+      "lines": 64,
+      "cognitive": 14
+    },
+    {
+      "file": "src/api.ts",
+      "line": 624,
+      "name": "createRunner",
+      "lines": 208,
+      "cognitive": 0
+    },
+    {
+      "file": "src/api.ts",
+      "line": 629,
+      "name": "post",
+      "lines": 51,
+      "cognitive": 7
+    },
+    {
+      "file": "src/api.ts",
+      "line": 681,
+      "name": "app",
+      "lines": 33,
+      "cognitive": 14
+    },
+    {
+      "file": "src/api.ts",
+      "line": 714,
+      "name": "tools",
+      "lines": 43,
+      "cognitive": 15
+    },
+    {
+      "file": "src/api.ts",
+      "line": 757,
+      "name": "memory",
+      "lines": 43,
+      "cognitive": 15
+    },
+    {
+      "file": "src/api.ts",
+      "line": 800,
+      "name": "agents",
+      "lines": 30,
+      "cognitive": 12
+    },
+    {
+      "file": "src/browser-session/index.tsx",
+      "line": 27,
+      "name": "BrowserSessionCard",
+      "lines": 186,
+      "cognitive": 4
+    },
+    {
+      "file": "src/browser-session/panel.tsx",
+      "line": 105,
+      "name": "BrowserSessionPanel",
+      "lines": 554,
+      "cognitive": 23
+    },
+    {
+      "file": "src/characters/index.tsx",
+      "line": 41,
+      "name": "useAction",
+      "lines": 64,
+      "cognitive": 0
+    },
+    {
+      "file": "src/characters/index.tsx",
+      "line": 105,
+      "name": "Appearance",
+      "lines": 60,
+      "cognitive": 0
+    },
+    {
+      "file": "src/characters/index.tsx",
+      "line": 175,
+      "name": "Behavior",
+      "lines": 62,
+      "cognitive": 0
+    },
+    {
+      "file": "src/characters/index.tsx",
+      "line": 246,
+      "name": "CharacterCreate",
+      "lines": 157,
+      "cognitive": 1
+    },
+    {
+      "file": "src/characters/index.tsx",
+      "line": 293,
+      "name": "action.perform callback",
+      "lines": 26,
+      "cognitive": 11
+    },
+    {
+      "file": "src/characters/index.tsx",
+      "line": 420,
+      "name": "Profile",
+      "lines": 156,
+      "cognitive": 0
+    },
+    {
+      "file": "src/characters/index.tsx",
+      "line": 576,
+      "name": "MemoryEditor",
+      "lines": 125,
+      "cognitive": 1
+    },
+    {
+      "file": "src/characters/index.tsx",
+      "line": 705,
+      "name": "EngineSettings",
+      "lines": 225,
+      "cognitive": 28
+    },
+    {
+      "file": "src/characters/index.tsx",
+      "line": 930,
+      "name": "DeleteCharacter",
+      "lines": 113,
+      "cognitive": 1
+    },
+    {
+      "file": "src/chat/composer.tsx",
+      "line": 115,
+      "name": "ChatComposer",
+      "lines": 1080,
+      "cognitive": 14
+    },
+    {
+      "file": "src/chat/composer.tsx",
+      "line": 317,
+      "name": "resizeTextarea",
+      "lines": 57,
+      "cognitive": 26
+    },
+    {
+      "file": "src/chat/composer.tsx",
+      "line": 488,
+      "name": "send",
+      "lines": 134,
+      "cognitive": 49
+    },
+    {
+      "file": "src/chat/composer.tsx",
+      "line": 790,
+      "name": "addFolder",
+      "lines": 48,
+      "cognitive": 12
+    },
+    {
+      "file": "src/chat/files.tsx",
+      "line": 73,
+      "name": "pickFolder",
+      "lines": 67,
+      "cognitive": 9
+    },
+    {
+      "file": "src/chat/index.tsx",
+      "line": 211,
+      "name": "MessageRow",
+      "lines": 150,
+      "cognitive": 10
+    },
+    {
+      "file": "src/chat/index.tsx",
+      "line": 421,
+      "name": "Thread",
+      "lines": 458,
+      "cognitive": 7
+    },
+    {
+      "file": "src/chat/inline-visual.tsx",
+      "line": 135,
+      "name": "observeCardInScroller",
+      "lines": 80,
+      "cognitive": 1
+    },
+    {
+      "file": "src/chat/inline-visual.tsx",
+      "line": 329,
+      "name": "useFrameBridge",
+      "lines": 71,
+      "cognitive": 1
+    },
+    {
+      "file": "src/chat/inline-visual.tsx",
+      "line": 362,
+      "name": "onMessage",
+      "lines": 23,
+      "cognitive": 11
+    },
+    {
+      "file": "src/chat/inline-visual.tsx",
+      "line": 541,
+      "name": "VisualCard",
+      "lines": 168,
+      "cognitive": 11
+    },
+    {
+      "file": "src/chat/send-book.ts",
+      "line": 260,
+      "name": "openSendBook",
+      "lines": 483,
+      "cognitive": 1
+    },
+    {
+      "file": "src/chat/send-book.ts",
+      "line": 314,
+      "name": "load",
+      "lines": 66,
+      "cognitive": 40
+    },
+    {
+      "file": "src/chat/send-book.ts",
+      "line": 416,
+      "name": "purgeable",
+      "lines": 25,
+      "cognitive": 11
+    },
+    {
+      "file": "src/chat/send-book.ts",
+      "line": 451,
+      "name": "start",
+      "lines": 67,
+      "cognitive": 20
+    },
+    {
+      "file": "src/chat/send-book.ts",
+      "line": 622,
+      "name": "collect",
+      "lines": 67,
+      "cognitive": 28
+    },
+    {
+      "file": "src/chat/send-book.ts",
+      "line": 717,
+      "name": "purge",
+      "lines": 24,
+      "cognitive": 15
+    },
+    {
+      "file": "src/chat/skill-draft-modal.tsx",
+      "line": 16,
+      "name": "SkillDraftModal",
+      "lines": 120,
+      "cognitive": 3
+    },
+    {
+      "file": "src/chat/staged.ts",
+      "line": 96,
+      "name": "forgetStaged",
+      "lines": 21,
+      "cognitive": 21
+    },
+    {
+      "file": "src/chat/threads.tsx",
+      "line": 25,
+      "name": "ThreadBar",
+      "lines": 217,
+      "cognitive": 7
+    },
+    {
+      "file": "src/chat/visual-export.ts",
+      "line": 123,
+      "name": "cleanAttribute",
+      "lines": 19,
+      "cognitive": 19
+    },
+    {
+      "file": "src/chat/visual-export.ts",
+      "line": 159,
+      "name": "readAttributes",
+      "lines": 43,
+      "cognitive": 24
+    },
+    {
+      "file": "src/chat/visual-export.ts",
+      "line": 208,
+      "name": "sanitizeStaticVisualMarkup",
+      "lines": 93,
+      "cognitive": 72
+    },
+    {
+      "file": "src/chat/voice.ts",
+      "line": 73,
+      "name": "useDictation",
+      "lines": 122,
+      "cognitive": 0
+    },
+    {
+      "file": "src/chat/voice.ts",
+      "line": 115,
+      "name": "start",
+      "lines": 60,
+      "cognitive": 4
+    },
+    {
+      "file": "src/chat/voice.ts",
+      "line": 323,
+      "name": "useSpeechPlayback",
+      "lines": 91,
+      "cognitive": 0
+    },
+    {
+      "file": "src/documents/artifacts.ts",
+      "line": 94,
+      "name": "parseDelimited",
+      "lines": 44,
+      "cognitive": 21
+    },
+    {
+      "file": "src/documents/artifacts.ts",
+      "line": 140,
+      "name": "extractArtifacts",
+      "lines": 36,
+      "cognitive": 29
+    },
+    {
+      "file": "src/documents/artifacts.ts",
+      "line": 205,
+      "name": "disarmLinksFallback",
+      "lines": 37,
+      "cognitive": 14
+    },
+    {
+      "file": "src/documents/card.tsx",
+      "line": 27,
+      "name": "TaskSummary",
+      "lines": 67,
+      "cognitive": 2
+    },
+    {
+      "file": "src/documents/diagnostics.tsx",
+      "line": 77,
+      "name": "attemptFacts",
+      "lines": 57,
+      "cognitive": 21
+    },
+    {
+      "file": "src/documents/editor.tsx",
+      "line": 67,
+      "name": "useEditor",
+      "lines": 146,
+      "cognitive": 6
+    },
+    {
+      "file": "src/documents/editor.tsx",
+      "line": 221,
+      "name": "EditorForm",
+      "lines": 141,
+      "cognitive": 7
+    },
+    {
+      "file": "src/documents/ooxml.ts",
+      "line": 33,
+      "name": "buildZip",
+      "lines": 57,
+      "cognitive": 2
+    },
+    {
+      "file": "src/documents/ooxml.ts",
+      "line": 250,
+      "name": "buildXlsx",
+      "lines": 63,
+      "cognitive": 4
+    },
+    {
+      "file": "src/documents/ooxml.ts",
+      "line": 407,
+      "name": "blocks",
+      "lines": 71,
+      "cognitive": 37
+    },
+    {
+      "file": "src/documents/ooxml.ts",
+      "line": 484,
+      "name": "parseMarkdownSlides",
+      "lines": 73,
+      "cognitive": 45
+    },
+    {
+      "file": "src/documents/ooxml.ts",
+      "line": 641,
+      "name": "buildPptx",
+      "lines": 91,
+      "cognitive": 0
+    },
+    {
+      "file": "src/documents/panel.tsx",
+      "line": 33,
+      "name": "Panel",
+      "lines": 168,
+      "cognitive": 19
+    },
+    {
+      "file": "src/documents/preview.tsx",
+      "line": 96,
+      "name": "renderSafePrintNodes",
+      "lines": 87,
+      "cognitive": 3
+    },
+    {
+      "file": "src/documents/preview.tsx",
+      "line": 105,
+      "name": "walk",
+      "lines": 55,
+      "cognitive": 26
+    },
+    {
+      "file": "src/documents/preview.tsx",
+      "line": 224,
+      "name": "ArtifactTable",
+      "lines": 90,
+      "cognitive": 1
+    },
+    {
+      "file": "src/documents/preview.tsx",
+      "line": 315,
+      "name": "ArtifactPreview",
+      "lines": 57,
+      "cognitive": 4
+    },
+    {
+      "file": "src/documents/task.tsx",
+      "line": 112,
+      "name": "OpenProposal",
+      "lines": 68,
+      "cognitive": 4
+    },
+    {
+      "file": "src/documents/task.tsx",
+      "line": 249,
+      "name": "Intents",
+      "lines": 67,
+      "cognitive": 0
+    },
+    {
+      "file": "src/documents/task.tsx",
+      "line": 317,
+      "name": "Exchanges",
+      "lines": 61,
+      "cognitive": 3
+    },
+    {
+      "file": "src/documents/versions.tsx",
+      "line": 28,
+      "name": "Reader",
+      "lines": 180,
+      "cognitive": 13
+    },
+    {
+      "file": "src/documents/versions.tsx",
+      "line": 209,
+      "name": "History",
+      "lines": 79,
+      "cognitive": 0
+    },
+    {
+      "file": "src/documents/versions.tsx",
+      "line": 306,
+      "name": "Approval",
+      "lines": 92,
+      "cognitive": 0
+    },
+    {
+      "file": "src/documents/versions.tsx",
+      "line": 399,
+      "name": "Publication",
+      "lines": 68,
+      "cognitive": 5
+    },
+    {
+      "file": "src/documents/work.tsx",
+      "line": 89,
+      "name": "WorkContinuity",
+      "lines": 98,
+      "cognitive": 9
+    },
+    {
+      "file": "src/events/index.tsx",
+      "line": 74,
+      "name": "SubscriptionForm",
+      "lines": 183,
+      "cognitive": 2
+    },
+    {
+      "file": "src/events/index.tsx",
+      "line": 258,
+      "name": "SubscriptionCard",
+      "lines": 197,
+      "cognitive": 6
+    },
+    {
+      "file": "src/events/index.tsx",
+      "line": 456,
+      "name": "EventsPage",
+      "lines": 81,
+      "cognitive": 14
+    },
+    {
+      "file": "src/governance/channels.tsx",
+      "line": 46,
+      "name": "Channels",
+      "lines": 210,
+      "cognitive": 2
+    },
+    {
+      "file": "src/governance/channels.tsx",
+      "line": 123,
+      "name": "channels.map callback",
+      "lines": 128,
+      "cognitive": 4
+    },
+    {
+      "file": "src/governance/channels.tsx",
+      "line": 257,
+      "name": "Credentials",
+      "lines": 115,
+      "cognitive": 11
+    },
+    {
+      "file": "src/governance/config-kit.tsx",
+      "line": 123,
+      "name": "ConfigForm",
+      "lines": 117,
+      "cognitive": 5
+    },
+    {
+      "file": "src/governance/desktop-settings.tsx",
+      "line": 23,
+      "name": "DesktopSettingsPanel",
+      "lines": 88,
+      "cognitive": 1
+    },
+    {
+      "file": "src/governance/index.tsx",
+      "line": 126,
+      "name": "GovernancePage",
+      "lines": 51,
+      "cognitive": 21
+    },
+    {
+      "file": "src/governance/index.tsx",
+      "line": 193,
+      "name": "Rules",
+      "lines": 267,
+      "cognitive": 29
+    },
+    {
+      "file": "src/governance/index.tsx",
+      "line": 461,
+      "name": "Audit",
+      "lines": 124,
+      "cognitive": 4
+    },
+    {
+      "file": "src/governance/index.tsx",
+      "line": 595,
+      "name": "Usage",
+      "lines": 102,
+      "cognitive": 1
+    },
+    {
+      "file": "src/governance/index.tsx",
+      "line": 704,
+      "name": "BudgetForm",
+      "lines": 75,
+      "cognitive": 6
+    },
+    {
+      "file": "src/governance/index.tsx",
+      "line": 780,
+      "name": "Budget",
+      "lines": 57,
+      "cognitive": 3
+    },
+    {
+      "file": "src/governance/index.tsx",
+      "line": 838,
+      "name": "Spend",
+      "lines": 75,
+      "cognitive": 3
+    },
+    {
+      "file": "src/governance/integrations.tsx",
+      "line": 127,
+      "name": "HonchoCard",
+      "lines": 70,
+      "cognitive": 6
+    },
+    {
+      "file": "src/governance/integrations.tsx",
+      "line": 198,
+      "name": "WebSearchCard",
+      "lines": 116,
+      "cognitive": 11
+    },
+    {
+      "file": "src/governance/integrations.tsx",
+      "line": 315,
+      "name": "PodmanCard",
+      "lines": 104,
+      "cognitive": 9
+    },
+    {
+      "file": "src/governance/integrations.tsx",
+      "line": 420,
+      "name": "MobileCard",
+      "lines": 102,
+      "cognitive": 7
+    },
+    {
+      "file": "src/governance/providers.tsx",
+      "line": 101,
+      "name": "Providers",
+      "lines": 60,
+      "cognitive": 2
+    },
+    {
+      "file": "src/governance/providers.tsx",
+      "line": 162,
+      "name": "ProviderCard",
+      "lines": 309,
+      "cognitive": 27
+    },
+    {
+      "file": "src/governance/providers.tsx",
+      "line": 213,
+      "name": "submit",
+      "lines": 39,
+      "cognitive": 13
+    },
+    {
+      "file": "src/governance/providers.tsx",
+      "line": 476,
+      "name": "CompatibleFields",
+      "lines": 110,
+      "cognitive": 5
+    },
+    {
+      "file": "src/governance/providers.tsx",
+      "line": 591,
+      "name": "XaiSignIn",
+      "lines": 126,
+      "cognitive": 3
+    },
+    {
+      "file": "src/governance/skills.tsx",
+      "line": 50,
+      "name": "Skills",
+      "lines": 260,
+      "cognitive": 6
+    },
+    {
+      "file": "src/governance/what-if.tsx",
+      "line": 97,
+      "name": "WhatIfPanel",
+      "lines": 62,
+      "cognitive": 1
+    },
+    {
+      "file": "src/main.tsx",
+      "line": 209,
+      "name": "App",
+      "lines": 977,
+      "cognitive": 128
+    },
+    {
+      "file": "src/main.tsx",
+      "line": 318,
+      "name": "useEffect callback",
+      "lines": 172,
+      "cognitive": 0
+    },
+    {
+      "file": "src/main.tsx",
+      "line": 362,
+      "name": "poll",
+      "lines": 47,
+      "cognitive": 13
+    },
+    {
+      "file": "src/main.tsx",
+      "line": 573,
+      "name": "useEffect callback",
+      "lines": 38,
+      "cognitive": 16
+    },
+    {
+      "file": "src/memory/honcho.tsx",
+      "line": 85,
+      "name": "Consent",
+      "lines": 56,
+      "cognitive": 1
+    },
+    {
+      "file": "src/memory/honcho.tsx",
+      "line": 142,
+      "name": "Declaration",
+      "lines": 103,
+      "cognitive": 0
+    },
+    {
+      "file": "src/memory/honcho.tsx",
+      "line": 296,
+      "name": "Confirmed",
+      "lines": 57,
+      "cognitive": 0
+    },
+    {
+      "file": "src/memory/honcho.tsx",
+      "line": 354,
+      "name": "Project",
+      "lines": 165,
+      "cognitive": 2
+    },
+    {
+      "file": "src/memory/index.tsx",
+      "line": 15,
+      "name": "useMemoryCommand",
+      "lines": 58,
+      "cognitive": 0
+    },
+    {
+      "file": "src/memory/index.tsx",
+      "line": 88,
+      "name": "Sources",
+      "lines": 127,
+      "cognitive": 0
+    },
+    {
+      "file": "src/memory/index.tsx",
+      "line": 126,
+      "name": "shown.sources.map callback",
+      "lines": 73,
+      "cognitive": 5
+    },
+    {
+      "file": "src/memory/index.tsx",
+      "line": 216,
+      "name": "Exclusion",
+      "lines": 59,
+      "cognitive": 4
+    },
+    {
+      "file": "src/missions/index.tsx",
+      "line": 11,
+      "name": "MissionForm",
+      "lines": 149,
+      "cognitive": 1
+    },
+    {
+      "file": "src/missions/list.tsx",
+      "line": 6,
+      "name": "MissionList",
+      "lines": 64,
+      "cognitive": 1
+    },
+    {
+      "file": "src/missions/panel.tsx",
+      "line": 111,
+      "name": "MissionContent",
+      "lines": 465,
+      "cognitive": 15
+    },
+    {
+      "file": "src/needs-you/index.tsx",
+      "line": 7,
+      "name": "NeedsYouPage",
+      "lines": 98,
+      "cognitive": 3
+    },
+    {
+      "file": "src/preferences.tsx",
+      "line": 28,
+      "name": "PreferencesModalContent",
+      "lines": 234,
+      "cognitive": 5
+    },
+    {
+      "file": "src/profile.tsx",
+      "line": 88,
+      "name": "ProfileSection",
+      "lines": 172,
+      "cognitive": 3
+    },
+    {
+      "file": "src/profile.tsx",
+      "line": 262,
+      "name": "VisualPreferences",
+      "lines": 74,
+      "cognitive": 1
+    },
+    {
+      "file": "src/projects/index.tsx",
+      "line": 17,
+      "name": "ProjectsPage",
+      "lines": 269,
+      "cognitive": 1
+    },
+    {
+      "file": "src/projects/index.tsx",
+      "line": 80,
+      "name": "active.map callback",
+      "lines": 121,
+      "cognitive": 2
+    },
+    {
+      "file": "src/protocol-lite.ts",
+      "line": 356,
+      "name": "parseSendableCommand",
+      "lines": 83,
+      "cognitive": 50
+    },
+    {
+      "file": "src/protocol-lite.ts",
+      "line": 501,
+      "name": "parseCommandResult",
+      "lines": 186,
+      "cognitive": 54
+    },
+    {
+      "file": "src/protocol-lite.ts",
+      "line": 716,
+      "name": "parseAgentCommand",
+      "lines": 156,
+      "cognitive": 81
+    },
+    {
+      "file": "src/results/index.tsx",
+      "line": 7,
+      "name": "ResultsPage",
+      "lines": 129,
+      "cognitive": 1
+    },
+    {
+      "file": "src/routines/index.tsx",
+      "line": 100,
+      "name": "RoutineForm",
+      "lines": 159,
+      "cognitive": 2
+    },
+    {
+      "file": "src/routines/index.tsx",
+      "line": 260,
+      "name": "RoutineCard",
+      "lines": 211,
+      "cognitive": 4
+    },
+    {
+      "file": "src/routines/index.tsx",
+      "line": 472,
+      "name": "RoutinesPage",
+      "lines": 52,
+      "cognitive": 1
+    },
+    {
+      "file": "src/search/index.tsx",
+      "line": 6,
+      "name": "SearchBox",
+      "lines": 145,
+      "cognitive": 2
+    },
+    {
+      "file": "src/theme/index.ts",
+      "line": 26,
+      "name": "useTheme",
+      "lines": 66,
+      "cognitive": 0
+    },
+    {
+      "file": "src/tools/command.tsx",
+      "line": 9,
+      "name": "useToolCommand",
+      "lines": 61,
+      "cognitive": 0
+    },
+    {
+      "file": "src/tools/connection.tsx",
+      "line": 17,
+      "name": "ConnectionCard",
+      "lines": 161,
+      "cognitive": 11
+    },
+    {
+      "file": "src/tools/index.tsx",
+      "line": 76,
+      "name": "ToolCard",
+      "lines": 124,
+      "cognitive": 1
+    },
+    {
+      "file": "src/tools/key-setup.tsx",
+      "line": 12,
+      "name": "KeySetup",
+      "lines": 79,
+      "cognitive": 3
+    },
+    {
+      "file": "src/tools/key-setup.tsx",
+      "line": 93,
+      "name": "KeySaved",
+      "lines": 84,
+      "cognitive": 3
+    },
+    {
+      "file": "src/tools/link-flow.ts",
+      "line": 33,
+      "name": "useLinkFlow",
+      "lines": 156,
+      "cognitive": 2
+    },
+    {
+      "file": "src/tools/link-flow.ts",
+      "line": 61,
+      "name": "useEffect callback",
+      "lines": 71,
+      "cognitive": 1
+    },
+    {
+      "file": "src/tools/settings.tsx",
+      "line": 51,
+      "name": "ToolConnections",
+      "lines": 336,
+      "cognitive": 12
+    },
+    {
+      "file": "src/tools/settings.tsx",
+      "line": 389,
+      "name": "QuickGrant",
+      "lines": 172,
+      "cognitive": 1
+    },
+    {
+      "file": "src/tools/settings.tsx",
+      "line": 424,
+      "name": "grant",
+      "lines": 60,
+      "cognitive": 7
+    },
+    {
+      "file": "src/tools/settings.tsx",
+      "line": 562,
+      "name": "ToolGrants",
+      "lines": 230,
+      "cognitive": 2
+    }
+  ]
+}

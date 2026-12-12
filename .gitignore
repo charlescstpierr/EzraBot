@@ -7,3 +7,7 @@ playwright-report/
 test-results/
 *.log
 references/
+
+# Readability report output (scripts/readability-report.mjs); the committed reference is readability-baseline.json
+readability-report.json
+readability-report.md
