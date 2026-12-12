@@ -284,7 +284,14 @@ test("Fournisseurs IA : xAI (Grok) par connexion à code, puis la Passerelle API
   await gateway.getByLabel("Préréglage").selectOption("litellm");
   await expect(address).toHaveValue("http://127.0.0.1:4000/v1");
   await expect(address).not.toHaveAttribute("readonly", "");
+  // Typing a key then changing destination clears the typed key so it can never be sent to another gateway.
+  await gateway
+    .getByLabel("Clé API de la passerelle (facultatif)")
+    .fill("temp-litellm-key-12345");
   await gateway.getByLabel("Préréglage").selectOption("bedrock");
+  await expect(
+    gateway.getByLabel("Clé API de la passerelle (facultatif)"),
+  ).toHaveValue("");
   await gateway.getByLabel("Région AWS").selectOption("eu-west-3");
   await expect(address).toHaveValue(
     "https://bedrock-runtime.eu-west-3.amazonaws.com/openai/v1",
@@ -309,6 +316,30 @@ test("Fournisseurs IA : xAI (Grok) par connexion à code, puis la Passerelle API
   ).toHaveValue("");
   await shots(page, "09-passerelle-bedrock");
   await expectNoKey(page, GATEWAY_KEY);
+
+  // If another tab switches the gateway destination, an unsaved key typed in this tab is cleared immediately.
+  const UNSAVED_KEY = "unsaved-bedrock-key-012345";
+  await gateway
+    .getByLabel("Clé API de la passerelle (facultatif)")
+    .fill(UNSAVED_KEY);
+  const other = await context.newPage();
+  await other.goto(QA);
+  await openProviders(other);
+  const otherGateway = card(other, "Passerelle API");
+  await otherGateway.getByLabel("Préréglage").selectOption("openrouter");
+  await otherGateway.getByRole("button", { name: "Mettre à jour" }).click();
+  await expect(otherGateway.getByRole("status")).toHaveText(
+    "Passerelle API mis à jour.",
+  );
+  await other.close();
+  await expect(gateway.getByLabel("Adresse de la passerelle")).toHaveValue(
+    "https://openrouter.ai/api/v1",
+  );
+  await expect(
+    gateway.getByLabel("Clé API de la passerelle (facultatif)"),
+  ).toHaveValue("");
+  await expectNoKey(page, UNSAVED_KEY);
+
   for (const body of bodies) {
     expect(body).not.toContain(GATEWAY_KEY);
     expect(body).not.toContain("qa-xai-access-token");

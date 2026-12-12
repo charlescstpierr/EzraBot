@@ -98,11 +98,14 @@ export function providerSwitch(options: {
   createEngine?: (kind: ApiEngineKind, config: ApiProviderConfig) => Engine;
 }): Pick<ProviderDeskOptions, 'apply' | 'probe'> {
   const createEngine = options.createEngine ?? ((kind, config) => createApiEngine({ provider: kind, ...config }));
-  // Every router builds its own engine from the same settings: one probe reads `/models` once and shares the result with the others.
+  // Every router builds its own engine from the same settings: one probe reads `/models` once and shares the result only if the engines were not replaced meanwhile.
   const probe = async (kind: RefreshableProvider) => {
-    const fresh = await options.routers[0]?.engineFor(kind)?.refreshCatalog?.();
-    if (fresh) {
-      for (const router of options.routers.slice(1)) router.engineFor(kind)?.syncCatalog?.(fresh);
+    const primary = options.routers[0]?.engineFor(kind);
+    const peers = options.routers.slice(1).map(router => [router, router.engineFor(kind)] as const);
+    const fresh = await primary?.refreshCatalog?.();
+    if (!fresh || options.routers[0]?.engineFor(kind) !== primary) return;
+    for (const [router, peer] of peers) {
+      if (peer && router.engineFor(kind) === peer) peer.syncCatalog?.(fresh);
     }
   };
   return {

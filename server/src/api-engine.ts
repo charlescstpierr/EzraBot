@@ -199,14 +199,34 @@ const failures = (provider: ApiEngineKind) => {
   };
 };
 
-/** Appends a streamed text fragment and stops before forwarding if the accumulated text echoes the active credential. */
+/**
+ * Appends a streamed text fragment, fails immediately if the active credential appears in the newly covered window,
+ * and holds back any trailing suffix that matches a prefix of that credential so split chunks never leak to `onText`.
+ */
 function appendText(round: Round, piece: string, input: RoundInput, apiKey: string, secretLeak: EngineOutcome): void {
+  const secret = apiKey.trim();
+  const prevLen = round.text.length;
   round.text += piece;
-  if (apiKey.trim().length >= 8 && holdsKey(round.text, apiKey)) {
+  if (secret.length < 8) {
+    input.onText(round.text);
+    return;
+  }
+  const scanFrom = Math.max(0, prevLen - secret.length + 1);
+  if (round.text.indexOf(secret, scanFrom) !== -1) {
     round.failure = secretLeak;
     return;
   }
-  input.onText(round.text);
+  const tailStart = Math.max(0, round.text.length - secret.length + 1);
+  let hold = 0;
+  for (let idx = round.text.indexOf(secret[0]!, tailStart); idx !== -1; idx = round.text.indexOf(secret[0]!, idx + 1)) {
+    const len = round.text.length - idx;
+    if (round.text.endsWith(secret.slice(0, len))) {
+      hold = len;
+      break;
+    }
+  }
+  const safe = hold > 0 ? round.text.slice(0, -hold) : round.text;
+  if (safe.length > 0) input.onText(safe);
 }
 
 /** Reads one JSON data frame. A frame that is not a JSON object fails the round: nothing in it is guessed. */

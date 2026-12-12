@@ -174,7 +174,18 @@ function ProviderCard({
     [error, setError] = useState(""),
     [done, setDone] = useState(""),
     [confirming, setConfirming] = useState(false),
-    [typed, setTyped] = useState(false);
+    [typed, setTyped] = useState(false),
+    [keyGen, setKeyGen] = useState(0),
+    [xaiSync, setXaiSync] = useState(0);
+  const destination =
+    provider === "compatible"
+      ? `${entry.preset ?? ""}:${entry.region ?? ""}:${entry.baseUrl ?? ""}`
+      : provider === "local"
+        ? (entry.baseUrl ?? "")
+        : "";
+  useEffect(() => {
+    setTyped(false);
+  }, [destination, keyGen]);
   const fromEnv = entry.source === "env";
   const status = !entry.configured
     ? "Non configuré"
@@ -190,6 +201,7 @@ function ProviderCard({
     setDone("");
     try {
       onView(await work());
+      if (provider === "xai") setXaiSync((n) => n + 1);
       setDone(message);
       setConfirming(false);
     } catch (failure) {
@@ -293,7 +305,9 @@ function ProviderCard({
           <RefreshCw size={14} aria-hidden="true" /> Vérifier
         </button>
       )}
-      {provider === "xai" && !fromEnv && <XaiSignIn entry={entry} />}
+      {provider === "xai" && !fromEnv && (
+        <XaiSignIn entry={entry} sync={xaiSync} />
+      )}
       {fromEnv ? (
         <p className="ez-gov-hint">
           Réglé par une variable d’environnement du serveur. Changez-la à cet
@@ -338,7 +352,11 @@ function ProviderCard({
             </>
           )}
           {provider === "compatible" && (
-            <CompatibleFields entry={entry} busy={busy} />
+            <CompatibleFields
+              entry={entry}
+              busy={busy}
+              onDestinationChange={() => setKeyGen((n) => n + 1)}
+            />
           )}
           <label className="ez-gov-hint ez-gov-field">
             {keyOptional
@@ -349,6 +367,7 @@ function ProviderCard({
                 ? `Nouvelle clé API ${label}`
                 : `Clé API ${label}`}
             <input
+              key={`${destination}:${keyGen}`}
               name="apiKey"
               type="password"
               autoComplete="off"
@@ -456,9 +475,11 @@ function ProviderCard({
 function CompatibleFields({
   entry,
   busy,
+  onDestinationChange,
 }: {
   entry: ProviderConfigView;
   busy: boolean;
+  onDestinationChange(): void;
 }) {
   const [preset, setPreset] = useState<CompatiblePresetId>(
       entry.preset ?? "openrouter",
@@ -479,12 +500,13 @@ function CompatibleFields({
           name="preset"
           value={preset}
           disabled={busy}
-          onChange={(event) =>
+          onChange={(event) => {
             setPreset(
               COMPATIBLE_PRESET_IDS.find((id) => id === event.target.value) ??
                 "custom",
-            )
-          }
+            );
+            onDestinationChange();
+          }}
         >
           {COMPATIBLE_PRESET_IDS.map((id) => (
             <option key={id} value={id}>
@@ -500,12 +522,13 @@ function CompatibleFields({
             name="region"
             value={region}
             disabled={busy}
-            onChange={(event) =>
+            onChange={(event) => {
               setRegion(
                 BEDROCK_REGIONS.find((r) => r.code === event.target.value)
                   ?.code ?? "us-east-1",
-              )
-            }
+              );
+              onDestinationChange();
+            }}
           >
             {BEDROCK_REGIONS.map((r) => (
               <option key={r.code} value={r.code}>
@@ -563,7 +586,13 @@ function CompatibleFields({
  * « Se connecter avec xAI (Grok) »: the device sign-in. The page reads its state every two seconds only while a code
  * waits for its approval; a connection turns xAI on at once, and the next revision shows it.
  */
-function XaiSignIn({ entry }: { entry: ProviderConfigView }) {
+function XaiSignIn({
+  entry,
+  sync,
+}: {
+  entry: ProviderConfigView;
+  sync: number;
+}) {
   const [oauth, setOauth] = useState<XaiOAuthState>({ state: "idle" }),
     [pollTick, setPollTick] = useState(0),
     [busy, setBusy] = useState(false),
@@ -573,7 +602,7 @@ function XaiSignIn({ entry }: { entry: ProviderConfigView }) {
     const controller = new AbortController();
     xaiOAuth("status", controller.signal).then(setOauth, () => {});
     return () => controller.abort();
-  }, [entry.configured, entry.authMode]);
+  }, [entry.configured, entry.authMode, sync]);
   useEffect(() => {
     if (oauth.state !== "pending") return;
     const controller = new AbortController();

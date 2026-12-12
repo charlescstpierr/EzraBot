@@ -110,7 +110,7 @@ Une requête de la passerelle n’a pas de prix connu : son coût reste `NULL` (
 
 Pour xAI et la passerelle, le catalogue se lit avec `GET <adresse>/models` :
 
-- Aucune lecture au démarrage. Une passerelle sans modèle par défaut démarre à l’état `starting` jusqu’à la première lecture, ce qui permet d’enregistrer le choix sur un Bot avant la découverte. La lecture a lieu à l’enregistrement depuis **Fournisseurs IA** si aucun modèle par défaut n’est saisi, sur **Vérifier**, ou quand un tour demande un modèle non connu. Un tour sur le modèle par défaut ou sur un modèle déjà connu part sans lecture.
+- Aucune lecture au démarrage, sauf si la passerelle est le moteur par défaut du serveur (`MINO_CHAT_ENGINE=compatible`) sans `MINO_COMPATIBLE_MODEL` : dans ce cas précis, une seule lecture partagée a lieu au démarrage pour sortir de l’état `starting`. En mode secondaire, une passerelle sans modèle par défaut reste à `starting` jusqu’à la première lecture, ce qui permet d’enregistrer le choix sur un Bot avant la découverte. La lecture a lieu à l’enregistrement depuis **Fournisseurs IA** si aucun modèle par défaut n’est saisi, sur **Vérifier**, ou quand un tour demande un modèle non connu. Un tour sur le modèle par défaut ou sur un modèle déjà connu part sans lecture.
 - Le résultat est gardé 5 minutes, échec compris. Plusieurs demandes simultanées partagent une seule lecture.
 - La lecture dure 3 secondes au plus et garde 1 Mio au plus. Un identifiant invalide, ou qui contient la clé, est ignoré.
 - Si la lecture échoue, le catalogue retombe sur les seuls modèles connus (le modèle configuré, et `grok-4.7` pour xAI). Sans modèle connu, le moteur passe à `unavailable`.

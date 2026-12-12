@@ -328,11 +328,15 @@ export function createXaiOAuthDesk(options: {
       if (host.locked()) return refuse(409, LOCKED);
       stop();
       generation += 1;
+      const myGen = generation;
       cancelling = null;
       const result = await host.disconnect();
       if (!result.body.ok) return refuse(result.status, result.body.message);
-      state = { state: 'idle' };
-      return reply();
+      if (generation === myGen) {
+        state = { state: 'idle' };
+        return reply();
+      }
+      return { status: 200, body: { ok: true, oauth: { state: 'idle' } } };
     },
     reset,
     close: stop,

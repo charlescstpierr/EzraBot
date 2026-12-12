@@ -1034,12 +1034,12 @@ test('compatible without default model starts as starting, probes once on save, 
   }
 });
 
-test('SSE delta text echoing the active credential fails the turn and never streams the secret to onText', async () => {
+test('SSE delta text echoing the active credential fails the turn and holds back split prefixes from onText', async () => {
   const oauthToken = 'oauth-secret-bearer-token-987654321';
   const server = createServer((_req, res) => {
     res.writeHead(200, { 'content-type': 'text/event-stream' });
-    res.write(sse({ choices: [{ index: 0, delta: { content: `{"reply":"secret ${oauthToken}"` } }] }));
-    res.write(sse({ choices: [{ index: 0, delta: { content: ',"deliverable":null}' }, finish_reason: 'stop' }] }));
+    res.write(sse({ choices: [{ index: 0, delta: { content: `{"reply":"secret ${oauthToken.slice(0, 14)}` } }] }));
+    res.write(sse({ choices: [{ index: 0, delta: { content: `${oauthToken.slice(14)}","deliverable":null}` }, finish_reason: 'stop' }] }));
     res.end(sse('[DONE]'));
   });
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -1050,7 +1050,7 @@ test('SSE delta text echoing the active credential fails the turn and never stre
     const outcome = await engine.run({ ...input('grok-4.7'), onText: chunk => streamed.push(chunk.text) });
     assert.equal(outcome.kind, 'failed');
     if (outcome.kind === 'failed') assert.equal(outcome.code, 'invalid_output');
-    assert.equal(streamed.some(text => text.includes(oauthToken)), false, 'secret never streamed to onText');
+    assert.equal(streamed.some(text => text.includes(oauthToken.slice(0, 6))), false, 'not even a split prefix of the secret reaches onText');
   } finally {
     await engine.close();
     await new Promise<void>(resolve => server.close(() => resolve()));
@@ -1140,5 +1140,82 @@ test('compatible gateway receives image descriptions rather than raw image bytes
   } finally {
     store.close();
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a stale /models probe never overwrites a newly replaced doc router engine', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'mino-stale-probe-'));
+  const gate: { release?: () => void } = {};
+  let enteredA: (() => void) | null = null;
+  const aStarted = new Promise<void>(resolve => { enteredA = resolve; });
+  const gatewayA = await startGateway({
+    models: res => {
+      enteredA?.();
+      void new Promise<void>(resolve => { gate.release = resolve; }).then(() => listing(['a-old'])(res));
+    },
+  });
+  const gatewayB = await startGateway({ models: listing(['b-new']) });
+  const dummyCodex: Engine = {
+    status: () => ({ state: 'ready', account: 'chatgpt', models: [] }),
+    catalog: async () => ({ state: 'ready', account: 'chatgpt', models: [] }),
+    onUsage: () => () => {},
+    run: async () => ({ kind: 'cancelled' }),
+    close: async () => {},
+  };
+  const chat = createEngineRouter({ defaultKind: 'codex', capacity: 2, engines: { codex: dummyCodex } });
+  const doc = createEngineRouter({ defaultKind: 'codex', capacity: 1, engines: { codex: dummyCodex } });
+  const desk = createProviderDesk({
+    dataDir: dir, keyStore: memoryVault().store, fromEnv: {},
+    ...providerSwitch({ routers: [chat, doc], admission: { enableApiProvider: () => {} } }),
+  });
+  try {
+    assert.equal((await desk.save({ provider: 'compatible', preset: 'litellm', baseUrl: gatewayA.baseUrl, model: 'a-default' })).status, 200);
+    const staleRefresh = desk.refresh({ provider: 'compatible' });
+    await aStarted;
+    assert.equal((await desk.save({ provider: 'compatible', preset: 'litellm', baseUrl: gatewayB.baseUrl })).status, 200);
+    gate.release?.();
+    await staleRefresh;
+    const chatModels = chat.engineFor('compatible')?.status();
+    const docModels = doc.engineFor('compatible')?.status();
+    assert.deepEqual(chatModels?.state === 'ready' ? chatModels.models.map(m => m.id) : chatModels, ['b-new']);
+    assert.deepEqual(docModels?.state === 'ready' ? docModels.models.map(m => m.id) : docModels, ['b-new']);
+  } finally {
+    gate.release?.();
+    await Promise.all([chat.close(), doc.close(), gatewayA.close(), gatewayB.close()]);
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a late xAI disconnect never clobbers a newer pending OAuth start', async () => {
+  const oauth = await startOAuth([]);
+  const gate: { release?: () => void } = {};
+  let enteredDisconnect: (() => void) | null = null;
+  const inDisconnect = new Promise<void>(resolve => { enteredDisconnect = resolve; });
+  const desk = createXaiOAuthDesk({
+    config: { oauthBase: oauth.origin, clientId: 'c' },
+    host: {
+      locked: () => false,
+      connect: async () => ({ status: 200, body: { ok: true, vaultPersistent: true, providers: [] } }),
+      disconnect: async () => {
+        enteredDisconnect?.();
+        await new Promise<void>(resolve => { gate.release = resolve; });
+        return { status: 200, body: { ok: true, vaultPersistent: true, providers: [] } };
+      },
+    },
+    pollUnitMs: 5,
+  });
+  try {
+    const pendingDisconnect = desk.disconnect();
+    await inDisconnect;
+    const started = await desk.start();
+    assert.equal(started.status, 200);
+    gate.release?.();
+    await pendingDisconnect;
+    const after = desk.status().body;
+    assert.equal(after.ok && after.oauth.state, 'pending', 'late disconnect must not clobber newer pending start');
+  } finally {
+    gate.release?.();
+    desk.close();
+    await oauth.close();
   }
 });

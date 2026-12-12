@@ -401,7 +401,7 @@ const browserIdleClock = browserSessions ? setInterval(() => void browserSession
 server.on('error', error => fail(`Le serveur n’a pas pu démarrer sur 127.0.0.1:${port} (${'code' in error ? String(error.code) : 'erreur'}).`));
 server.listen(port, '127.0.0.1', () => {
   log({ event: 'ready', url: `http://127.0.0.1:${port}`, dataDir, chatCapacity, chatEngine, chatEngines: engine.kinds });
-  if (chatEngine === 'xai' || chatEngine === 'compatible') log({ event: 'engine', state: engine.status().state });
+  if (chatEngine === 'xai' || (chatEngine === 'compatible' && engine.status().state === 'ready')) log({ event: 'engine', state: engine.status().state });
   else void engine.catalog().then(status => log({ event: 'engine', state: status.state }));
   // The local server is asked for its models now, so Governance shows them; a stopped one is only `unavailable`.
   if (chatEngine !== 'local') void engine.engineFor('local')?.catalog().then(status => log({ event: 'engine', engine: 'local', state: status.state }));
