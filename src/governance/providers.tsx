@@ -334,6 +334,7 @@ function ProviderCard({
                   placeholder={LOCAL_EXAMPLE}
                   defaultValue={entry.baseUrl ?? ""}
                   disabled={busy}
+                  onInput={() => setKeyGen((n) => n + 1)}
                 />
               </label>
               <label className="ez-gov-hint ez-gov-field">
@@ -561,6 +562,7 @@ function CompatibleFields({
             placeholder={chosen.baseUrl || "https://passerelle.example/v1"}
             defaultValue={saved ? (entry.baseUrl ?? "") : chosen.baseUrl}
             disabled={busy}
+            onInput={onDestinationChange}
           />
         )}
       </label>

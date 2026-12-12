@@ -207,6 +207,7 @@ function appendText(round: Round, piece: string, input: RoundInput, apiKey: stri
   const secret = apiKey.trim();
   const prevLen = round.text.length;
   round.text += piece;
+  // Keys under 8 characters (only possible via env vars, never UI/vault) would false-positive on normal prose.
   if (secret.length < 8) {
     input.onText(round.text);
     return;

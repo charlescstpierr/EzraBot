@@ -284,10 +284,17 @@ test("Fournisseurs IA : xAI (Grok) par connexion à code, puis la Passerelle API
   await gateway.getByLabel("Préréglage").selectOption("litellm");
   await expect(address).toHaveValue("http://127.0.0.1:4000/v1");
   await expect(address).not.toHaveAttribute("readonly", "");
-  // Typing a key then changing destination clears the typed key so it can never be sent to another gateway.
+  // Typing a key then editing baseUrl or changing destination clears the typed key so it can never be sent to another gateway.
   await gateway
     .getByLabel("Clé API de la passerelle (facultatif)")
     .fill("temp-litellm-key-12345");
+  await address.fill("http://127.0.0.1:4001/v1");
+  await expect(
+    gateway.getByLabel("Clé API de la passerelle (facultatif)"),
+  ).toHaveValue("");
+  await gateway
+    .getByLabel("Clé API de la passerelle (facultatif)")
+    .fill("temp-litellm-key-67890");
   await gateway.getByLabel("Préréglage").selectOption("bedrock");
   await expect(
     gateway.getByLabel("Clé API de la passerelle (facultatif)"),
