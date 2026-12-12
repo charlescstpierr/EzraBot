@@ -4,7 +4,9 @@
 //   node scripts/readability-report.mjs [--runtime] [--json FILE] [--markdown FILE] [--baseline FILE]
 //
 // The static report (sizes, cognitive complexity, duplication, dead code, import cycles, hot spots) depends
-// only on the files and the git history at HEAD: two runs on one commit give the same JSON, byte for byte.
+// only on the source files and the git history at HEAD, never on build output such as server/dist: two runs on
+// one commit give the same JSON, byte for byte. knip and dependency-cruiser also read untracked source files,
+// so measure a clean checkout.
 // --runtime also builds and measures server test coverage, the test count, bundle sizes and server startup.
 // Startup time is noisy: it is reported as the median, minimum and maximum of several runs, never as one number.
 import { execFileSync, spawn } from "node:child_process";
@@ -149,10 +151,11 @@ async function measureFunctions(files) {
 
 // ---- Duplication, dead code, import cycles -----------------------------------------------------------------
 
-function measureDuplication(tmp) {
+/** Only the tracked files are scanned: an untracked file in a root never counts. */
+function measureDuplication(tmp, files) {
   const out = join(tmp, "jscpd");
   run(bin("jscpd"), ["--silent", "--absolute", "--reporters", "json", "--output", out, "--format", "typescript,tsx",
-    "--min-tokens", String(JSCPD.minTokens), "--min-lines", String(JSCPD.minLines), ...ROOTS]);
+    "--min-tokens", String(JSCPD.minTokens), "--min-lines", String(JSCPD.minLines), ...files]);
   const report = JSON.parse(readFileSync(join(out, "jscpd-report.json"), "utf8"));
   const where = (f) => `${rel(f.name)}:${f.start}-${f.end}`;
   const clones = report.duplicates
@@ -175,6 +178,23 @@ const KNIP_CONFIG = {
     desktop: { entry: ["src/main.ts", "src/preload.ts", "src/server-guard.ts", "test/**/*.ts"], project: ["src/**/*.ts"] },
   },
 };
+
+/**
+ * server/tools imports the server's tsc output: `import { x } from "../dist/src/engine.js"`. knip maps a dist file back
+ * to its source only when the file exists, so these exports would be dead on a clean clone and alive after a build.
+ * A knip `paths` entry per import prefix sends `<prefix>dist/src/x.js` to server/src/x.ts whether server/dist exists or not.
+ */
+function serverDistPaths() {
+  const paths = {};
+  for (const file of run("git", ["ls-files", "server/tools"]).split("\n").filter((path) => /\.m?js$/.test(path))) {
+    for (const [, prefix] of readFileSync(join(ROOT, file), "utf8").matchAll(/\bfrom\s+["']((?:\.\.\/)+)dist\/src\//g)) {
+      if (resolve(ROOT, file, "..", prefix, "dist/src") !== join(ROOT, "server/dist/src")) throw new Error(`${file}: ${prefix}dist/src is not server/dist/src`);
+      paths[`${prefix}dist/src/*`] = ["src/*"];
+    }
+  }
+  return paths;
+}
+
 const KNIP_KINDS = ["files", "exports", "nsExports", "types", "nsTypes", "enumMembers", "duplicates"];
 
 /**
@@ -225,7 +245,8 @@ function dynamicImportNames() {
  */
 function measureDeadCode(tmp) {
   const config = join(tmp, "knip.json");
-  writeFileSync(config, JSON.stringify(KNIP_CONFIG));
+  const { server, ...workspaces } = KNIP_CONFIG.workspaces;
+  writeFileSync(config, JSON.stringify({ workspaces: { ...workspaces, server: { ...server, paths: serverDistPaths() } } }));
   let stdout;
   try {
     stdout = run(bin("knip"), ["--config", config, "--reporter", "json", "--no-progress", "--include", KNIP_KINDS.join(",")]);
@@ -298,28 +319,38 @@ function cyclesOf(edges) {
   return components.sort(byKey((c) => c[0]));
 }
 
-function measureCycles() {
+/**
+ * Import edges [from, to] between source files. With `types`, dependency-cruiser reads the TypeScript source and
+ * also sees `import type` and `typeof import("…")`. Without it, it reads the JavaScript that TypeScript emits, so
+ * only imports that run are left. A file that has both `typeof import("x")` and `import("x")` keeps its runtime edge.
+ */
+function importEdges({ types }) {
   const inScope = (path) => inRoots(path) && SOURCE.test(path);
-  const edges = new Map();
+  const edges = new Set();
   for (const { root, tsConfig } of CRUISES) {
-    const report = JSON.parse(run(bin("depcruise"), ["--no-config", "--ts-pre-compilation-deps", "--output-type", "json",
+    const report = JSON.parse(run(bin("depcruise"), ["--no-config", ...(types ? ["--ts-pre-compilation-deps"] : []), "--output-type", "json",
       "--ts-config", tsConfig, "--do-not-follow", "node_modules", "--exclude", "node_modules", root]));
     for (const module of report.modules) {
       if (!inScope(module.source)) continue;
-      for (const dep of module.dependencies) {
-        if (!inScope(dep.resolved)) continue;
-        const key = `${module.source}\0${dep.resolved}`;
-        // `import type` is "type-only"; a `typeof import("…")` type is "type-import". Neither runs.
-        const typeOnly = dep.dependencyTypes.some((type) => type === "type-only" || type === "type-import");
-        edges.set(key, (edges.get(key) ?? true) && typeOnly);
-      }
+      for (const dep of module.dependencies) if (inScope(dep.resolved)) edges.add(`${module.source}\0${dep.resolved}`);
     }
   }
-  const all = [...edges.keys()].map((key) => key.split("\0"));
-  const runtime = [...edges].filter(([, typeOnly]) => !typeOnly).map(([key]) => key.split("\0"));
+  return [...edges].sort().map((key) => key.split("\0"));
+}
+
+function measureCycles() {
+  const all = importEdges({ types: true });
+  const runtime = importEdges({ types: false });
   const withTypes = cyclesOf(all);
   const atRuntime = cyclesOf(runtime);
-  return { modules: new Set(all.flat()).size, imports: all.length, runtime: atRuntime.length, withTypeImports: withTypes.length, list: { runtime: atRuntime, withTypeImports: withTypes } };
+  return {
+    modules: new Set(all.flat()).size,
+    imports: all.length,
+    runtimeImports: runtime.length,
+    runtime: atRuntime.length,
+    withTypeImports: withTypes.length,
+    list: { runtime: atRuntime, withTypeImports: withTypes },
+  };
 }
 
 // ---- Hot spots ---------------------------------------------------------------------------------------------
@@ -588,7 +619,7 @@ const tmp = mkdtempSync(join(tmpdir(), "readability-"));
 try {
   const files = sourceFiles();
   const measured = await measureFunctions(files);
-  const duplication = measureDuplication(tmp);
+  const duplication = measureDuplication(tmp, files);
   const deadCode = measureDeadCode(tmp);
   const cycles = measureCycles();
   const hotspots = measureHotspots(measured.files);

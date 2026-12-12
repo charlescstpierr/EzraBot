@@ -77,7 +77,8 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
-  # Reports readability measures next to `build`, without lengthening it. No threshold yet: see issue #192.
+  # Reports readability measures and never fails `build`. No threshold yet: see issue #192.
+  # Both jobs ask for the runner `charles-ubuntu`: with one runner they run one after the other, so CI takes longer.
   readability:
     runs-on: charles-ubuntu
     timeout-minutes: 20
