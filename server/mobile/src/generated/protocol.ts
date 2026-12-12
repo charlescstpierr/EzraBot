@@ -13,10 +13,13 @@ export const LANES = ['chat', 'doc'] as const;
 export type Lane = (typeof LANES)[number];
 
 /** Who answers a chat turn: a local CLI signed in by the person, or a provider's HTTP API with a server key. */
-export const ENGINE_KINDS = ['codex', 'claude', 'openai', 'anthropic', 'gemini', 'local'] as const;
+export const ENGINE_KINDS = ['codex', 'claude', 'openai', 'anthropic', 'gemini', 'local', 'xai', 'compatible'] as const;
 export type EngineKind = (typeof ENGINE_KINDS)[number];
-/** `local` is an OpenAI-compatible server on this computer (Ollama, vLLM): no key required, no price. */
-export const API_ENGINE_KINDS = ['openai', 'anthropic', 'gemini', 'local'] as const;
+/**
+ * `local` is an OpenAI-compatible server on this computer (Ollama, vLLM): no key required, no price.
+ * `xai` is Grok, by an API key or an xAI sign-in. `compatible` is an OpenAI-compatible gateway (OpenRouter, LiteLLM, Bedrock…).
+ */
+export const API_ENGINE_KINDS = ['openai', 'anthropic', 'gemini', 'local', 'xai', 'compatible'] as const;
 export type ApiEngineKind = (typeof API_ENGINE_KINDS)[number];
 
 export const TASK_PLANS = ['solo', 'relay'] as const;

@@ -92,7 +92,7 @@ import { APPROVAL_POLICY_MIGRATION, BUILTIN_AUDIT_MIGRATION, MCP_AUDIT_MIGRATION
 import { SOURCE_MIGRATION, createSources } from './source.js';
 import { CONNECTION_MIGRATION, createConnections } from './connection.js';
 import { ADMISSION_MIGRATION, DEFAULT_POLICY, chatCapability, createAdmission, docCapability, type Admission, type Departure, type Target } from './admission.js';
-import { LOCAL_ENGINE_MIGRATION, RATES, USAGE_LEDGER_MIGRATION, USAGE_PURGE_ORDER, createUsageLedger, type BilledRequest, type PricedEngineKind, type UsageLedger } from './usage-ledger.js';
+import { LOCAL_ENGINE_MIGRATION, OPENBOT_PROVIDERS_MIGRATION, RATES, USAGE_LEDGER_MIGRATION, USAGE_PURGE_ORDER, createUsageLedger, type BilledRequest, type PricedEngineKind, type UsageLedger } from './usage-ledger.js';
 import { AdmitSchema, ORIGIN_KINDS, occurrenceOf, type AdmissionPolicy, type AutomaticOrigin, type Origin } from './admission-protocol.js';
 import { createMemoryLedger, type Candidate, type MemoryLedger, type RecallOutcome, type RecallPlan } from './memory-ledger.js';
 import { MEMORY_MIGRATION, MEMORY_PURGE_ORDER } from './memory-schema.js';
@@ -886,6 +886,7 @@ CREATE TRIGGER works_admitted BEFORE INSERT ON works
   { rebuild: true, sql: LOCAL_ENGINE_MIGRATION },
   { sql: PROFILE_MIGRATION },
   { sql: INLINE_VISUALS_MIGRATION },
+  { rebuild: true, sql: OPENBOT_PROVIDERS_MIGRATION },
 ];
 const SQLITE_COMPANIONS = ['', '-wal', '-shm', '-journal'] as const;
 export const managedBackupPaths = (path: string): string[] =>

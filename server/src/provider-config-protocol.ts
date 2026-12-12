@@ -1,11 +1,16 @@
 import { z } from 'zod';
 import { API_ENGINE_KINDS, type ApiEngineKind } from './protocol.js';
+import { BEDROCK_REGION_CODES, COMPATIBLE_PRESET_IDS } from './provider-presets.js';
 
-/** The contract of `/api/providers/config*`, shared by the server and the PC page. It never carries a key back. */
+/** The contract of `/api/providers/config*` and `/api/providers/oauth/xai/*`, shared by the server and the PC page. It never carries a key or a token back. */
 
-/** Where a provider's settings come from. `settings`: a local server without a key, kept in `providers.json`. */
+/** Where a provider's settings come from. `settings`: a server without a key, kept in `providers.json`. */
 export const PROVIDER_CONFIG_SOURCES = ['env', 'vault', 'session', 'settings'] as const;
 export type ProviderConfigSource = (typeof PROVIDER_CONFIG_SOURCES)[number];
+
+export * from './provider-presets.js';
+
+export const XAI_AUTH_MODES = ['api_key', 'oauth'] as const;
 
 export const ProviderConfigViewSchema = z.strictObject({
   provider: z.enum(API_ENGINE_KINDS),
@@ -15,6 +20,11 @@ export const ProviderConfigViewSchema = z.strictObject({
   persistent: z.boolean(),
   baseUrl: z.string().optional(),
   model: z.string().optional(),
+  /** xAI only: an API key or the xAI sign-in. Null while xAI is off. */
+  authMode: z.enum(XAI_AUTH_MODES).nullable().optional(),
+  /** The gateway only. */
+  preset: z.enum(COMPATIBLE_PRESET_IDS).optional(),
+  region: z.enum(BEDROCK_REGION_CODES).optional(),
 });
 export type ProviderConfigView = z.infer<typeof ProviderConfigViewSchema>;
 
@@ -26,7 +36,7 @@ export const ProvidersConfigReplySchema = z.strictObject({
 });
 export type ProvidersConfigView = Omit<z.infer<typeof ProvidersConfigReplySchema>, 'ok'>;
 
-export const CLOUD_PROVIDERS = ['openai', 'anthropic', 'gemini'] as const;
+export const CLOUD_PROVIDERS = ['openai', 'anthropic', 'gemini', 'xai'] as const;
 
 export const ProviderConfigInputSchema = z.discriminatedUnion('provider', [
   z.strictObject({ provider: z.enum(CLOUD_PROVIDERS), apiKey: z.string().max(1024) }),
@@ -36,11 +46,54 @@ export const ProviderConfigInputSchema = z.discriminatedUnion('provider', [
     model: z.string().max(200).optional(),
     apiKey: z.string().max(1024).optional(),
   }),
+  z.strictObject({
+    provider: z.literal('compatible'),
+    preset: z.enum(COMPATIBLE_PRESET_IDS),
+    /** Required by an editable preset. A locked preset may repeat its own address, never another. */
+    baseUrl: z.string().max(2048).optional(),
+    region: z.enum(BEDROCK_REGION_CODES).optional(),
+    model: z.string().max(200).optional(),
+    apiKey: z.string().max(1024).optional(),
+  }),
 ]);
 export type ProviderConfigInput = z.infer<typeof ProviderConfigInputSchema>;
 export const ProviderRemoveSchema = z.strictObject({ provider: z.enum(API_ENGINE_KINDS) });
 
+/** The providers whose models the server asks for again. An empty body means the local server. */
+export const REFRESHABLE_PROVIDERS = ['local', 'xai', 'compatible'] as const;
+export type RefreshableProvider = (typeof REFRESHABLE_PROVIDERS)[number];
+export const ProviderRefreshSchema = z.strictObject({ provider: z.enum(REFRESHABLE_PROVIDERS).optional() });
+
 export type ProviderDeskReply = { status: number; body: ({ ok: true } & ProvidersConfigView) | { ok: false; message: string } };
+
+/** The xAI sign-in, as `/api/providers/oauth/xai/*` shows it. No token ever appears here. */
+export const XaiOAuthStateSchema = z.discriminatedUnion('state', [
+  z.strictObject({ state: z.literal('idle') }),
+  z.strictObject({
+    state: z.literal('pending'),
+    attemptId: z.string(),
+    verificationUrl: z.string(),
+    userCode: z.string(),
+    /** Milliseconds since the epoch. */
+    expiresAt: z.number(),
+  }),
+  z.strictObject({ state: z.literal('connected'), connectedAt: z.number() }),
+  z.strictObject({ state: z.literal('failed'), message: z.string() }),
+  z.strictObject({ state: z.literal('cancelled') }),
+]);
+export type XaiOAuthState = z.infer<typeof XaiOAuthStateSchema>;
+export const XaiOAuthReplySchema = z.strictObject({ ok: z.literal(true), oauth: XaiOAuthStateSchema });
+export type XaiOAuthReply = { status: number; body: z.infer<typeof XaiOAuthReplySchema> | { ok: false; message: string } };
+
+/** What `/api/providers/oauth/xai/*` serves. Built by `createXaiOAuthDesk` in `provider-oauth.ts`. */
+export type XaiOAuthDesk = {
+  start(): Promise<XaiOAuthReply>;
+  status(): XaiOAuthReply;
+  cancel(): XaiOAuthReply;
+  disconnect(): Promise<XaiOAuthReply>;
+  /** Stops a sign-in still waiting for its approval. */
+  close(): void;
+};
 
 /** What `/api/providers/config*` serves. Built by `createProviderDesk` in `provider-config.ts`. */
 export type ProviderDesk = {
@@ -49,6 +102,6 @@ export type ProviderDesk = {
   view(): ProvidersConfigView;
   save(body: unknown): Promise<ProviderDeskReply>;
   remove(body: unknown): Promise<ProviderDeskReply>;
-  /** Asks the local server again for its state and models, so the page shows a server started after its setting. */
-  refresh(): Promise<ProviderDeskReply>;
+  /** Asks the local server, xAI or the gateway again for its models, so the page shows a server started after its setting. */
+  refresh(body?: unknown): Promise<ProviderDeskReply>;
 };

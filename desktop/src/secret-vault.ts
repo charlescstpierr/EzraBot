@@ -29,7 +29,7 @@ export type SafeStoragePort = {
 };
 
 /** The named secrets the vault may hold, one `<slot>.key.enc` file each. Any other name is refused: a slot never becomes a path chosen by the server. */
-export const VAULT_SLOTS = ['composio', 'openai', 'anthropic', 'gemini', 'local', 'honcho', 'telegram', 'slack-app', 'slack-bot', 'brave', 'tavily'] as const;
+export const VAULT_SLOTS = ['composio', 'openai', 'anthropic', 'gemini', 'local', 'honcho', 'telegram', 'slack-app', 'slack-bot', 'brave', 'tavily', 'xai', 'xai-oauth', 'compatible'] as const;
 export type VaultSlot = (typeof VAULT_SLOTS)[number];
 export const DEFAULT_SLOT: VaultSlot = 'composio';
 
@@ -44,6 +44,31 @@ export type SecretVault = {
 
 const MAX_BYTES = 4096;
 const KEY_PATTERN = /^[\x21-\x7e]{8,256}$/;
+/** The xAI sign-in: a JSON object of exactly these four fields, at most 16 KiB. Its ciphertext may reach 32 KiB. */
+const MAX_OAUTH_BYTES = 16 * 1024;
+const OAUTH_TOKEN = /^[\x21\x23-\x5b\x5d-\x7e]{1,8000}$/;
+const OAUTH_FIELDS = ['accessToken', 'clientId', 'expiresAt', 'refreshToken'];
+
+function isOAuthSecret(plain: string): boolean {
+  if (plain.length > MAX_OAUTH_BYTES || !/^[\x20-\x7e]+$/.test(plain)) return false;
+  let value: unknown;
+  try {
+    value = JSON.parse(plain);
+  } catch {
+    return false;
+  }
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return false;
+  const record = value as Record<string, unknown>;
+  if (Object.keys(record).sort().join() !== OAUTH_FIELDS.join()) return false;
+  return typeof record.accessToken === 'string' && OAUTH_TOKEN.test(record.accessToken)
+    && typeof record.refreshToken === 'string' && OAUTH_TOKEN.test(record.refreshToken)
+    && typeof record.clientId === 'string' && /^[A-Za-z0-9._-]{1,200}$/.test(record.clientId)
+    && Number.isSafeInteger(record.expiresAt) && (record.expiresAt as number) > 0;
+}
+
+/** Each slot holds an API key, except `xai-oauth`, which holds the serialized xAI sign-in. */
+const validSecret = (plain: string, slot: VaultSlot): boolean => (slot === 'xai-oauth' ? isOAuthSecret(plain) : KEY_PATTERN.test(plain));
+const maxCipherBytes = (slot: VaultSlot): number => (slot === 'xai-oauth' ? 2 * MAX_OAUTH_BYTES : MAX_BYTES);
 
 export class SecretVaultError extends Error {}
 
@@ -90,7 +115,7 @@ export function createSecretVault(
     } catch {
       return null;
     }
-    if (!found?.isFile() || found.size === 0 || found.size > MAX_BYTES) return null;
+    if (!found?.isFile() || found.size === 0 || found.size > maxCipherBytes(slot)) return null;
     if (!available()) return null;
     let fd: number;
     try {
@@ -100,10 +125,10 @@ export function createSecretVault(
     }
     try {
       const opened = fstatSync(fd);
-      if (!opened.isFile() || opened.size === 0 || opened.size > MAX_BYTES) return null;
+      if (!opened.isFile() || opened.size === 0 || opened.size > maxCipherBytes(slot)) return null;
       const cipher = readFileSync(fd);
       const plain = storage.decryptString(cipher).trim();
-      return KEY_PATTERN.test(plain) ? plain : null;
+      return validSecret(plain, slot) ? plain : null;
     } catch {
       return null;
     } finally {
@@ -116,11 +141,11 @@ export function createSecretVault(
     const path = join(rootDir, file);
     if (!available()) throw new SecretVaultError('Le trousseau chiffré du système n’est pas disponible.');
     const trimmed = value.trim();
-    if (!KEY_PATTERN.test(trimmed)) throw new RangeError(slot === 'composio' ? 'Clé Composio invalide.' : 'Clé API invalide.');
+    if (!validSecret(trimmed, slot)) throw new RangeError(slot === 'composio' ? 'Clé Composio invalide.' : 'Clé API invalide.');
     const found = statPath(path);
     if (found && !found.isFile()) throw new SecretVaultError('Le fichier de clé chiffré n’est pas un fichier ordinaire.');
     const cipher = storage.encryptString(trimmed);
-    if (cipher.length === 0 || cipher.length > MAX_BYTES) throw new SecretVaultError('Le chiffrement de la clé a échoué.');
+    if (cipher.length === 0 || cipher.length > maxCipherBytes(slot)) throw new SecretVaultError('Le chiffrement de la clé a échoué.');
     const temp = join(rootDir, `.${file}.${randomBytes(8).toString('hex')}.tmp`);
     const fd = openSync(temp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
     try {

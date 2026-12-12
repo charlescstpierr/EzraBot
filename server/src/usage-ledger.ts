@@ -5,15 +5,18 @@ import type { LedgerKit } from './tool-ledger.js';
 const sqlList = (values: readonly string[]) => values.map(value => `'${value}'`).join(',');
 
 /** The date of the rate table below. Each ledger row keeps the version its cost was computed with. */
-export const PRICING_VERSION = '2026-12-01';
+export const PRICING_VERSION = '2026-12-11';
 
 /** Microdollars per million tokens. `over` applies to the whole request once its input passes `inputTokens`. */
 type Rate = { input: number; output: number; over?: { inputTokens: number; input: number; output: number } };
 
 const usd = (dollars: number) => Math.round(dollars * 1_000_000);
 
-/** The API providers with a price list. `local` runs on this computer and costs nothing per request. */
-export type PricedEngineKind = Exclude<ApiEngineKind, 'local'>;
+/**
+ * The API providers with a price list. `local` runs on this computer and costs nothing per request.
+ * A `compatible` gateway sets its own prices: its cost stays unknown, never zero.
+ */
+export type PricedEngineKind = Exclude<ApiEngineKind, 'local' | 'compatible'>;
 
 /** Public list prices on the date above, in USD per million tokens. A model missing here has no known cost. */
 export const RATES: Record<PricedEngineKind, Record<string, Rate>> = {
@@ -33,6 +36,10 @@ export const RATES: Record<PricedEngineKind, Record<string, Rate>> = {
     'gemini-2.5-flash': { input: usd(0.3), output: usd(2.5) },
     'gemini-2.5-pro': { input: usd(1.25), output: usd(10), over: { inputTokens: 200_000, input: usd(2.5), output: usd(15) } },
     'gemini-2.5-flash-lite': { input: usd(0.1), output: usd(0.4) },
+    'gemini-3.8-flash': { input: usd(0.75), output: usd(3.75) },
+  },
+  xai: {
+    'grok-4.7': { input: usd(2), output: usd(6), over: { inputTokens: 200_000, input: usd(4), output: usd(12) } },
   },
 };
 
@@ -122,8 +129,14 @@ ALTER TABLE usage_ledger_next RENAME TO usage_ledger;
 ${USAGE_LEDGER_GUARDS}
 `;
 
+/** The engines schema v25 knew. Its migration keeps this list, so a new database replays the same history as an old one. */
+export const V25_ENGINE_KINDS = ['codex', 'claude', 'openai', 'anthropic', 'gemini', 'local'] as const;
+
 /** Schema v25: the `local` engine, an OpenAI-compatible server on this computer. */
-export const LOCAL_ENGINE_MIGRATION = engineListMigration(ENGINE_KINDS);
+export const LOCAL_ENGINE_MIGRATION = engineListMigration(V25_ENGINE_KINDS);
+
+/** Schema v28: the `xai` engine (Grok) and the `compatible` engine, an OpenAI-compatible gateway. */
+export const OPENBOT_PROVIDERS_MIGRATION = engineListMigration(ENGINE_KINDS);
 
 /** Erased before the attempts they name. */
 export const USAGE_PURGE_ORDER = [['usage_ledger', 'id']] as const;

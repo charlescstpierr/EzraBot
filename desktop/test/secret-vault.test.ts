@@ -155,6 +155,8 @@ test('a vault read error during IPC vault:load never crashes the desktop backend
   assert.equal(view.tools.status.configurable, true);
 });
 
+const OAUTH = JSON.stringify({ accessToken: 'acc.test-token', refreshToken: 'ref-test-token', expiresAt: 1_900_000_000_000, clientId: 'b1a00492-073a-47ea-816f-4c329264a828' });
+
 test('named slots keep one encrypted file each, Composio keeps its historical file, and removing one leaves the others', t => {
   const dir = tempDir(t);
   const vault = createSecretVault(dir, fakeSafeStorage());
@@ -162,11 +164,12 @@ test('named slots keep one encrypted file each, Composio keeps its historical fi
     composio: KEY, openai: 'sk-test-openai-0123456789', anthropic: 'sk-ant-test-0123456789', gemini: 'AIza-test-gemini-0123456789', local: 'vllm-test-local-0123456789',
     honcho: 'hch-test-honcho-0123456789', telegram: '123456789:AAH-test-telegram_0123456789', 'slack-app': 'xapp-1-A0TEST-0123456789-abcdef',
     'slack-bot': 'xoxb-0123456789-0123456789-test', brave: 'BSAtest-brave-0123456789', tavily: 'tvly-test-tavily-0123456789',
+    xai: 'xai-test-grok-0123456789', 'xai-oauth': OAUTH, compatible: 'sk-or-test-gateway-0123456789',
   };
   for (const slot of VAULT_SLOTS) vault.save(keys[slot], slot);
   assert.deepEqual(readdirSync(dir).sort(), [
-    'anthropic.key.enc', 'brave.key.enc', 'composio.key.enc', 'gemini.key.enc', 'honcho.key.enc', 'local.key.enc', 'openai.key.enc',
-    'slack-app.key.enc', 'slack-bot.key.enc', 'tavily.key.enc', 'telegram.key.enc',
+    'anthropic.key.enc', 'brave.key.enc', 'compatible.key.enc', 'composio.key.enc', 'gemini.key.enc', 'honcho.key.enc', 'local.key.enc', 'openai.key.enc',
+    'slack-app.key.enc', 'slack-bot.key.enc', 'tavily.key.enc', 'telegram.key.enc', 'xai-oauth.key.enc', 'xai.key.enc',
   ]);
   assert.equal(vaultPath(dir), join(dir, 'composio.key.enc'), 'no slot still means the Composio file');
   for (const slot of VAULT_SLOTS) {
@@ -188,6 +191,24 @@ test('named slots keep one encrypted file each, Composio keeps its historical fi
   vault.remove();
   assert.equal(vault.read(), null);
   assert.equal(vault.read('gemini'), keys.gemini);
+});
+
+test('the xai-oauth slot keeps the strict xAI sign-in object up to 16 KiB, and no other slot takes it', t => {
+  const dir = tempDir(t);
+  const vault = createSecretVault(dir, fakeSafeStorage());
+  const big = JSON.stringify({ accessToken: 'a'.repeat(8000), refreshToken: 'r'.repeat(8000), expiresAt: 1_900_000_000_000, clientId: 'client' });
+  vault.save(big, 'xai-oauth');
+  assert.equal(vault.read('xai-oauth'), big, 'a sign-in larger than an API key still fits');
+  for (const bad of [
+    JSON.stringify({ accessToken: 'a', refreshToken: 'r', expiresAt: 1 }),
+    JSON.stringify({ accessToken: 'a', refreshToken: 'r', expiresAt: 1, clientId: 'c', extra: true }),
+    JSON.stringify({ accessToken: 'has space', refreshToken: 'r', expiresAt: 1, clientId: 'c' }),
+    JSON.stringify({ accessToken: 'a', refreshToken: 'r', expiresAt: '1', clientId: 'c' }),
+    JSON.stringify({ accessToken: 'a'.repeat(8001), refreshToken: 'r', expiresAt: 1, clientId: 'c' }),
+    'xai-plain-api-key-0123456789',
+  ]) assert.throws(() => vault.save(bad, 'xai-oauth'), RangeError, bad.slice(0, 60));
+  assert.throws(() => vault.save(big, 'xai'), RangeError, 'an API key slot keeps the key pattern');
+  assert.throws(() => vault.save('a'.repeat(300), 'compatible'), RangeError);
 });
 
 test('an unknown or path-like slot is refused: nothing is read, written or removed', t => {
