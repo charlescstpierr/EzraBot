@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { FolderOpen } from "lucide-react";
+import { ChevronRight, FolderOpen } from "lucide-react";
 import type {
   DesktopSettings,
   DesktopSettingsView,
@@ -79,14 +79,21 @@ export function DesktopSettingsPanel({ rev }: { rev: number }) {
       )}
       <button
         type="button"
-        className="outline"
+        className="outline ez-pref-row"
         disabled={busy}
         onClick={() =>
           void act(openDesktopLogs, "Dossier des journaux ouvert.")
         }
       >
-        <FolderOpen size={16} aria-hidden="true" /> Ouvrir le dossier des
-        journaux
+        <span className="ez-pref-icon" aria-hidden="true">
+          <FolderOpen size={16} />
+        </span>
+        <span className="ez-pref-label">Ouvrir le dossier des journaux</span>
+        <ChevronRight
+          size={15}
+          className="ez-pref-chevron"
+          aria-hidden="true"
+        />
       </button>
       {error && (
         <p className="notice" role="alert">

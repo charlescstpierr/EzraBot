@@ -1,12 +1,15 @@
 import {
   ArrowRight,
+  ChevronRight,
   Download,
+  ExternalLink,
   Globe,
   KeyRound,
   LayoutGrid,
   Monitor,
   Settings,
   ShieldCheck,
+  SlidersHorizontal,
 } from "lucide-react";
 import type { PcView } from "../server/src/tools-protocol";
 import { DesktopSettingsPanel } from "./governance/desktop-settings";
@@ -79,11 +82,18 @@ export function PreferencesModalContent({
           approuvée sur le PC.
         </small>
         <button
-          className="outline"
+          className="outline ez-pref-row"
           onClick={() => go({ page: "governance", tab: "integrations" })}
         >
-          <KeyRound size={17} aria-hidden="true" /> Configurer l’accès HTTPS
-          téléphone
+          <span className="ez-pref-icon" aria-hidden="true">
+            <KeyRound size={17} />
+          </span>
+          <span className="ez-pref-label">Configurer l’accès HTTPS téléphone</span>
+          <ChevronRight
+            size={15}
+            className="ez-pref-chevron"
+            aria-hidden="true"
+          />
         </button>
         <DesktopSettingsPanel rev={view?.rev ?? 0} />
       </>
@@ -110,52 +120,138 @@ export function PreferencesModalContent({
           </button>
         ))}
       </div>
-      <a
-        className="outline"
-        href={`/api/export?threadBotId=${encodeURIComponent(view?.activeBotId ?? "")}`}
-      >
-        <Download size={16} />
-        Exporter la conversation
-      </a>
-      {selectedBot && (
-        <button
-          className="outline"
-          onClick={() => go({ page: "characters", botId: selectedBot.id })}
+      <div className="ez-pref-list">
+        <a
+          className="outline ez-pref-row"
+          href={`/api/export?threadBotId=${encodeURIComponent(view?.activeBotId ?? "")}`}
         >
-          Personnaliser {selectedBot.name}
-          <ArrowRight size={16} />
-        </button>
-      )}
-      <a className="outline" href="/advanced">
-        Client de référence
-        <ArrowRight size={16} />
-      </a>
+          <span className="ez-pref-icon" aria-hidden="true">
+            <Download size={16} />
+          </span>
+          <span className="ez-pref-label">Exporter la conversation</span>
+          <ChevronRight
+            size={15}
+            className="ez-pref-chevron"
+            aria-hidden="true"
+          />
+        </a>
+        {selectedBot && (
+          <button
+            className="outline ez-pref-row"
+            onClick={() => go({ page: "characters", botId: selectedBot.id })}
+          >
+            <span className="ez-pref-icon" aria-hidden="true">
+              <SlidersHorizontal size={16} />
+            </span>
+            <span className="ez-pref-label">
+              Personnaliser {selectedBot.name}
+            </span>
+            <ChevronRight
+              size={15}
+              className="ez-pref-chevron"
+              aria-hidden="true"
+            />
+          </button>
+        )}
+        <a className="outline ez-pref-row" href="/advanced">
+          <span className="ez-pref-icon" aria-hidden="true">
+            <ExternalLink size={16} />
+          </span>
+          <span className="ez-pref-label">Client de référence</span>
+          <ChevronRight
+            size={15}
+            className="ez-pref-chevron"
+            aria-hidden="true"
+          />
+        </a>
+      </div>
       {port && <ToolConnections port={port} />}
-      <button className="outline" onClick={openComputer}>
-        <Monitor size={17} aria-hidden="true" /> Ordinateur et connexion
-        téléphone
-      </button>
-      <button className="outline" onClick={() => go({ page: "governance" })}>
-        <ShieldCheck size={17} aria-hidden="true" /> Gouvernance : droits,
-        journal et coûts
-      </button>
-      <button
-        className="outline"
-        onClick={() => go({ page: "governance", tab: "providers" })}
-      >
-        <KeyRound size={17} aria-hidden="true" /> Fournisseurs IA : OpenAI,
-        Anthropic, Gemini, Ollama
-      </button>
-      <button
-        className="outline"
-        onClick={() => go({ page: "governance", tab: "integrations" })}
-      >
-        <LayoutGrid size={17} aria-hidden="true" /> Intégrations : Honcho,
-        recherche web, Podman, téléphone
-      </button>
-      <button className="outline" onClick={() => go({ page: "browser" })}>
-        <Globe size={17} aria-hidden="true" /> Navigateur des Bots
-      </button>
+      <div className="ez-pref-list">
+        <button className="outline ez-pref-row" onClick={openComputer}>
+          <span className="ez-pref-icon" aria-hidden="true">
+            <Monitor size={17} />
+          </span>
+          <span className="ez-pref-label">
+            Ordinateur et connexion téléphone
+          </span>
+          <ChevronRight
+            size={15}
+            className="ez-pref-chevron"
+            aria-hidden="true"
+          />
+        </button>
+        <button
+          className="outline ez-pref-row"
+          onClick={() => go({ page: "governance" })}
+        >
+          <span className="ez-pref-icon" aria-hidden="true">
+            <ShieldCheck size={17} />
+          </span>
+          <span className="ez-pref-label">
+            Gouvernance
+            <span className="ez-pref-sub"> : droits, journal et coûts</span>
+          </span>
+          <ChevronRight
+            size={15}
+            className="ez-pref-chevron"
+            aria-hidden="true"
+          />
+        </button>
+        <button
+          className="outline ez-pref-row"
+          onClick={() => go({ page: "governance", tab: "providers" })}
+        >
+          <span className="ez-pref-icon" aria-hidden="true">
+            <KeyRound size={17} />
+          </span>
+          <span className="ez-pref-label">
+            Fournisseurs IA
+            <span className="ez-pref-sub">
+              {" "}
+              : OpenAI, Anthropic, Gemini, Ollama
+            </span>
+          </span>
+          <ChevronRight
+            size={15}
+            className="ez-pref-chevron"
+            aria-hidden="true"
+          />
+        </button>
+        <button
+          className="outline ez-pref-row"
+          onClick={() => go({ page: "governance", tab: "integrations" })}
+        >
+          <span className="ez-pref-icon" aria-hidden="true">
+            <LayoutGrid size={17} />
+          </span>
+          <span className="ez-pref-label">
+            Intégrations
+            <span className="ez-pref-sub">
+              {" "}
+              : Honcho, recherche web, Podman, téléphone
+            </span>
+          </span>
+          <ChevronRight
+            size={15}
+            className="ez-pref-chevron"
+            aria-hidden="true"
+          />
+        </button>
+        <button
+          className="outline ez-pref-row"
+          onClick={() => go({ page: "browser" })}
+        >
+          <span className="ez-pref-icon" aria-hidden="true">
+            <Globe size={17} />
+          </span>
+          <span className="ez-pref-label">Navigateur des Bots</span>
+          <ChevronRight
+            size={15}
+            className="ez-pref-chevron"
+            aria-hidden="true"
+          />
+        </button>
+      </div>
       <p className="notice">
         Les animations suivent le mouvement réduit du système. Aucun secret
         n’est stocké dans le client.
