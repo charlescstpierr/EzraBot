@@ -37,6 +37,7 @@ import type { ReplyPartial } from "../server/src/live-protocol";
 import type {
   ProviderConfigInput,
   ProvidersConfigView,
+  RefreshableProvider,
 } from "../server/src/provider-config-protocol";
 import type { ChannelStatus } from "../server/src/channel-protocol";
 import type { CommandRunner, MissionResponse } from "./port";
@@ -585,8 +586,9 @@ export const saveProviderConfig = (input: ProviderConfigInput) =>
   providersFetch("/api/providers/config", input);
 export const removeProviderConfig = (provider: ApiEngineKind) =>
   providersFetch("/api/providers/config/remove", { provider });
-export const refreshProviderConfig = () =>
-  providersFetch("/api/providers/config/refresh", {});
+/** Asks the local server (by default), xAI or the gateway again for its models. */
+export const refreshProviderConfig = (provider?: RefreshableProvider) =>
+  providersFetch("/api/providers/config/refresh", { provider });
 async function channelsFetch(
   url: string,
   body?: object,

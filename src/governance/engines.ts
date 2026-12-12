@@ -8,4 +8,6 @@ export const ENGINE_LABELS: Record<EngineKind, string> = {
   anthropic: "Anthropic",
   gemini: "Gemini",
   local: "Local (Ollama / vLLM)",
+  xai: "xAI (Grok)",
+  compatible: "Passerelle OpenAI",
 };
