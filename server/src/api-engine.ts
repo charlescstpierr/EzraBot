@@ -162,8 +162,8 @@ type Request = { url: string; headers: Record<string, string>; body: unknown };
 type Provider = {
   /** `apiKey` is the key of this request: empty sends no authorization. */
   request(input: RoundInput, maxTokens: number, apiKey: string): Request;
-  /** Reads one event into the round. */
-  accept(event: SseEvent, round: Round, input: RoundInput): void;
+  /** Reads one event into the round. `apiKey` is the active secret of this request (static key or OAuth token). */
+  accept(event: SseEvent, round: Round, input: RoundInput, apiKey: string): void;
   /** Builds the calls and the replay of a complete round, or sets its failure when the stream did not end cleanly. */
   finish(round: Round): void;
   /** The messages that carry the tool results back. */
@@ -255,7 +255,7 @@ function openai(options: ApiEngineOptions & { provider: OpenAiKind }): Provider 
         },
       };
     },
-    accept(event, round, input) {
+    accept(event, round, input, apiKey) {
       // `[DONE]` ends the stream only after a finish reason, and nothing may follow it.
       if (round.ended || (event.data === '[DONE]' && round.stop === null)) {
         round.failure = fail.cutOff;
@@ -267,7 +267,7 @@ function openai(options: ApiEngineOptions & { provider: OpenAiKind }): Provider 
       }
       const chunk = frame(event, round, fail.malformed);
       if (!chunk) return;
-      round.served ??= servedModel(chunk.model, options.apiKey);
+      round.served ??= servedModel(chunk.model, apiKey);
       if (chunk.error !== undefined) {
         round.failure = engineFailure('turn_failed', `${LABELS[options.provider].name} a signalé une erreur pendant la réponse.`);
         return;
@@ -344,7 +344,7 @@ function anthropic(options: ApiEngineOptions): Provider {
         },
       };
     },
-    accept(event, round, input) {
+    accept(event, round, input, apiKey) {
       // `message_stop` ends the stream only after a stop reason, and nothing may follow it.
       if (round.ended) {
         round.failure = fail.cutOff;
@@ -357,7 +357,7 @@ function anthropic(options: ApiEngineOptions): Provider {
       switch (payload.type) {
         case 'message_start': {
           const message = record(payload.message);
-          round.served ??= servedModel(message.model, options.apiKey);
+          round.served ??= servedModel(message.model, apiKey);
           const usage = record(message.usage);
           const read = tokens(usage.cache_read_input_tokens) ?? 0;
           const written = tokens(usage.cache_creation_input_tokens) ?? 0;
@@ -458,10 +458,10 @@ function gemini(options: ApiEngineOptions): Provider {
         },
       };
     },
-    accept(event, round, input) {
+    accept(event, round, input, apiKey) {
       const chunk = frame(event, round, fail.malformed);
       if (!chunk) return;
-      round.served ??= servedModel(chunk.modelVersion, options.apiKey);
+      round.served ??= servedModel(chunk.modelVersion, apiKey);
       const own = parts.get(round) ?? [];
       parts.set(round, own);
       if (record(chunk.promptFeedback).blockReason !== undefined) {
@@ -809,7 +809,7 @@ export function createApiEngine(options: ApiEngineOptions, now: () => number = D
       const round: Round = { text: '', calls: [], usage: emptyUsage(), replay: null, failure: null, ended: false, stop: null, served: null };
       try {
         for await (const event of sseEvents(response.body)) {
-          provider.accept(event, round, roundInput);
+          provider.accept(event, round, roundInput, apiKey);
           if (round.failure) break;
         }
       } catch (error) {

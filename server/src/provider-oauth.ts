@@ -154,8 +154,8 @@ export function xaiTokenSource(options: {
 export type XaiOAuthHost = {
   /** True when `XAI_API_KEY` comes from the environment: the page changes nothing. */
   locked(): boolean;
-  /** Saves the sign-in in the keyring and turns xAI on with it, at once. */
-  connect(secret: XaiOAuthSecret): Promise<ProviderDeskReply>;
+  /** Saves the sign-in in the keyring and turns xAI on with it, at once. Aborts and rolls back if `shouldCommit` turns false. */
+  connect(secret: XaiOAuthSecret, shouldCommit?: () => boolean): Promise<ProviderDeskReply>;
   /** Forgets the sign-in and turns xAI off when it used it. */
   disconnect(): Promise<ProviderDeskReply>;
 };
@@ -233,7 +233,9 @@ export function createXaiOAuthDesk(options: {
     if (answer.status >= 200 && answer.status < 300) {
       const secret = secretFromTokens(answer.body, config.clientId, now());
       if (!secret) return settle(owner, { state: 'failed', message: 'xAI a envoyé une connexion illisible. Recommencez.' });
-      const connected = await host.connect(secret);
+      const stillActive = () => attempt === owner;
+      const connected = await host.connect(secret, stillActive);
+      if (!stillActive()) return;
       return settle(owner, connected.body.ok ? { state: 'connected', connectedAt: now() } : { state: 'failed', message: connected.body.message });
     }
     const verdict = pollVerdict(answer.body.error);

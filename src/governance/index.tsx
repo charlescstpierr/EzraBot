@@ -711,6 +711,7 @@ function BudgetForm({
   onView(view: IntegrationsConfigView): void;
 }) {
   const ceiling = config?.spendPerDayUsdMicros;
+  const unpriced = budget === "compatible";
   // Keyed on the saved values: a reset shows the default again, not the numbers typed before it.
   return (
     <ConfigForm
@@ -736,7 +737,7 @@ function BudgetForm({
         section: "budget",
         budget,
         callsPerDay: Number(field(form, "callsPerDay")),
-        spendPerDayUsdMicros: usdMicros(field(form, "usd")),
+        spendPerDayUsdMicros: unpriced ? null : usdMicros(field(form, "usd")),
       })}
       onView={onView}
     >
@@ -753,18 +754,25 @@ function BudgetForm({
           defaultValue={config?.callsPerDay ?? ""}
         />
       </label>
-      <label className="ez-gov-hint ez-gov-field">
-        Plafond USD / jour (facultatif)
-        <input
-          key={ceiling}
-          name="usd"
-          inputMode="decimal"
-          autoComplete="off"
-          pattern="[0-9]+([.,][0-9]{1,6})?"
-          placeholder="5.00"
-          defaultValue={ceiling == null ? "" : usdText(ceiling)}
-        />
-      </label>
+      {unpriced ? (
+        <p className="ez-gov-hint">
+          Tarif inconnu pour les passerelles externes : plafond en appels par
+          jour uniquement.
+        </p>
+      ) : (
+        <label className="ez-gov-hint ez-gov-field">
+          Plafond USD / jour (facultatif)
+          <input
+            key={ceiling}
+            name="usd"
+            inputMode="decimal"
+            autoComplete="off"
+            pattern="[0-9]+([.,][0-9]{1,6})?"
+            placeholder="5.00"
+            defaultValue={ceiling == null ? "" : usdText(ceiling)}
+          />
+        </label>
+      )}
     </ConfigForm>
   );
 }

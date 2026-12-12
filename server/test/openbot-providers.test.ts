@@ -1,15 +1,22 @@
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { MODELS_CACHE_TTL_MS, createApiEngine } from '../src/api-engine.js';
-import { ApiProviderConfigError, childEnv, compatibleProviderConfig, takeApiProviderConfig, takeXaiOAuthConfig, XAI_OAUTH_DEFAULTS } from '../src/child-env.js';
+import { ApiProviderConfigError, childEnv, compatibleProviderConfig, takeApiProviderConfig, takeXaiOAuthConfig, XAI_OAUTH_DEFAULTS, type ApiProviderConfig } from '../src/child-env.js';
 import { composeContext } from '../src/context.js';
-import type { EngineOutcome } from '../src/domain.js';
-import type { RunInput } from '../src/engine.js';
+import { loadMascots, type EngineOutcome } from '../src/domain.js';
+import type { Engine, RunInput } from '../src/engine.js';
+import { createIntegrationsDesk } from '../src/integrations-config.js';
 import { COMPATIBLE_PRESETS, presetAddress, presetOf } from '../src/provider-config-protocol.js';
-import { isValidSecret, parseXaiOAuthSecret } from '../src/provider-key.js';
+import { createProviderDesk } from '../src/provider-config.js';
+import { isValidSecret, parseXaiOAuthSecret, type ProviderKeyStore, type VaultSlot } from '../src/provider-key.js';
 import { createXaiOAuthDesk, REFRESH_MARGIN_MS, verificationUrl, xaiTokenSource, type XaiOAuthHost } from '../src/provider-oauth.js';
+import { openStore } from '../src/store.js';
 import { costUsdMicros } from '../src/usage-ledger.js';
 import { sse } from './fixtures/fake-provider.js';
 
@@ -498,5 +505,197 @@ test('a retired token source renews for its callers but never saves again', asyn
     assert.deepEqual(saved, []);
   } finally {
     await oauth.close();
+  }
+});
+
+function memoryVault(hooks: {
+  onSave?: (slot: VaultSlot, value: string) => Promise<void> | void;
+  onRemove?: (slot: VaultSlot) => Promise<void> | void;
+} = {}) {
+  const slots = new Map<VaultSlot, string>();
+  const store: ProviderKeyStore = {
+    persistent: true,
+    load: async (slot = 'composio') => slots.get(slot) ?? null,
+    save: async (key, slot = 'composio') => {
+      await hooks.onSave?.(slot, key);
+      slots.set(slot, key);
+      return 'vault';
+    },
+    remove: async (slot = 'composio') => {
+      await hooks.onRemove?.(slot);
+      slots.delete(slot);
+    },
+  };
+  return { slots, store };
+}
+
+test('refreshing xAI when the OAuth token must renew never deadlocks the provider queue', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'mino-xai-refresh-'));
+  const oauth = await startOAuth([{ status: 200, body: { access_token: 'acc-fresh', refresh_token: 'ref-fresh', expires_in: 3600 } }]);
+  const gateway = await startGateway({
+    models: res => {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ data: [{ id: 'grok-4.7' }] }));
+    },
+  });
+  const vault = memoryVault();
+  let xaiEngine: Engine | null = null;
+  const desk = createProviderDesk({
+    dataDir: dir, keyStore: vault.store, fromEnv: {}, xaiOAuth: { oauthBase: oauth.origin, clientId: 'c' },
+    apply: async (kind, config) => {
+      if (kind !== 'xai') return;
+      xaiEngine = config ? createApiEngine({ provider: 'xai', apiKey: config.apiKey, baseUrl: gateway.origin, ...(config.getApiKey ? { getApiKey: config.getApiKey } : {}) }) : null;
+    },
+    probe: async kind => {
+      if (kind === 'xai') await xaiEngine?.refreshCatalog?.();
+    },
+  });
+  try {
+    const connected = await desk.xai.connect({ accessToken: 'acc-expired', refreshToken: 'ref-old', expiresAt: 1, clientId: 'c' });
+    assert.equal(connected.status, 200);
+    const refreshed = await desk.refresh({ provider: 'xai' });
+    assert.equal(refreshed.status, 200);
+    assert.match(vault.slots.get('xai-oauth') ?? '', /acc-fresh/);
+    const disconnected = await desk.xai.disconnect();
+    assert.equal(disconnected.status, 200);
+    assert.equal(vault.slots.has('xai-oauth'), false);
+  } finally {
+    await oauth.close();
+    await gateway.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('cancelling xAI OAuth while the vault write is in flight rolls back and leaves xAI inactive', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'mino-xai-cancel-race-'));
+  const oauth = await startOAuth([{ status: 200, body: { access_token: 'acc-race', refresh_token: 'ref-race', expires_in: 3600 } }]);
+  let releaseSave: (() => void) | null = null;
+  let saveStarted: (() => void) | null = null;
+  const enteredSave = new Promise<void>(resolve => { saveStarted = resolve; });
+  const vault = memoryVault({
+    onSave: async slot => {
+      if (slot !== 'xai-oauth' || releaseSave) return;
+      saveStarted?.();
+      await new Promise<void>(resolve => { releaseSave = resolve; });
+    },
+  });
+  let applied: ApiProviderConfig | null = null;
+  const providers = createProviderDesk({
+    dataDir: dir, keyStore: vault.store, fromEnv: {}, xaiOAuth: { oauthBase: oauth.origin, clientId: 'c' },
+    apply: async (kind, config) => { if (kind === 'xai') applied = config; },
+  });
+  const oauthDesk = createXaiOAuthDesk({ config: { oauthBase: oauth.origin, clientId: 'c' }, host: providers.xai, pollUnitMs: 2 });
+  try {
+    assert.equal((await oauthDesk.start()).status, 200);
+    await enteredSave;
+    const cancelled = oauthDesk.cancel().body;
+    assert.deepEqual(cancelled.ok ? cancelled.oauth : null, { state: 'cancelled' });
+    releaseSave!();
+    await new Promise(done => setTimeout(done, 40));
+    assert.equal(applied, null, 'xAI must stay inactive after cancel');
+    assert.equal(vault.slots.has('xai-oauth'), false, 'vault slot rolled back');
+    assert.equal(providers.view().providers.find(entry => entry.provider === 'xai')?.configured, false);
+  } finally {
+    oauthDesk.close();
+    await oauth.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('switching xAI from API key to OAuth rolls back cleanly when removing the old key fails', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'mino-xai-switch-'));
+  let failRemoveXai = false;
+  const vault = memoryVault({
+    onRemove: slot => {
+      if (slot === 'xai' && failRemoveXai) throw new Error('keyring locked');
+    },
+  });
+  const makeDesk = () => createProviderDesk({
+    dataDir: dir, keyStore: vault.store, fromEnv: {},
+    apply: async () => {},
+  });
+  try {
+    const first = makeDesk();
+    assert.equal((await first.save({ provider: 'xai', apiKey: 'xai-secret-key-1234' })).status, 200);
+    failRemoveXai = true;
+    const switched = await first.xai.connect({ accessToken: 'acc-new', refreshToken: 'ref-new', expiresAt: Date.now() + 3_600_000, clientId: 'c' });
+    assert.equal(switched.status, 503);
+    assert.equal(vault.slots.has('xai-oauth'), false, 'new oauth slot rolled back');
+    assert.equal(vault.slots.get('xai'), 'xai-secret-key-1234', 'old API key kept');
+    assert.equal(first.view().providers.find(entry => entry.provider === 'xai')?.authMode, 'api_key');
+
+    const second = makeDesk();
+    await second.restore();
+    assert.equal(second.view().providers.find(entry => entry.provider === 'xai')?.authMode, 'api_key');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('SSE served model echoing an OAuth Bearer token is filtered out before billing', async () => {
+  const oauthToken = 'oauth-secret-bearer-token-987654321';
+  const server = createServer((_req, res) => {
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    res.write(sse({ model: `leaked-${oauthToken}`, choices: [{ index: 0, delta: { content: REPLY } }] }));
+    res.write(sse({ choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] }));
+    res.write(sse({ choices: [], usage: { prompt_tokens: 10, completion_tokens: 5 } }));
+    res.end(sse('[DONE]'));
+  });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const billed: string[] = [];
+  const engine = createApiEngine({
+    provider: 'xai', apiKey: '', baseUrl: origin, getApiKey: async () => oauthToken,
+  });
+  try {
+    const outcome = await engine.run({ ...input('grok-4.7'), onBilled: request => billed.push(request.model) });
+    succeeded(outcome);
+    assert.deepEqual(billed, ['grok-4.7']);
+    assert.doesNotMatch(billed.join(' '), new RegExp(oauthToken));
+  } finally {
+    await engine.close();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+  }
+});
+
+test('compatible rejects USD spend caps in Governance and admission, and costUsdMicros ignores prototype keys', async () => {
+  assert.equal(costUsdMicros('xai', 'constructor', 1, 1), null);
+  assert.equal(costUsdMicros('xai', 'toString', 1, 1), null);
+
+  const dir = mkdtempSync(join(tmpdir(), 'mino-compat-budget-'));
+  const mascots = loadMascots(resolve(fileURLToPath(new URL('../..', import.meta.url)), 'assets/mascots.json'));
+  const store = openStore({ path: join(dir, 'mino.sqlite'), mascots, engines: { default: 'codex', configured: ['codex', 'compatible'], tools: ['codex', 'compatible'] } });
+  const desk = createIntegrationsDesk({
+    dataDir: dir,
+    keyStore: memoryVault().store,
+    fromEnv: { telegram: false, slack: null, honcho: null, webSearch: null, budgets: new Set(), podman: null, podmanBin: 'podman', mobile: null, secrets: [] },
+    reservedPorts: [4317],
+    runtime: {
+      budgets: store.admission,
+      shippedBudget: () => null,
+      channels: { setCredentials: async () => ({ reason: null }), removeCredentials: async () => {} },
+      honcho: async () => {},
+      webSearch: () => {},
+      podman: async () => {},
+      checkPodman: async () => false,
+      mobile: async () => {},
+      mobileRunning: () => false,
+      close: async () => {},
+    },
+  });
+  try {
+    store.admission.enableApiProvider('compatible');
+    const refused = await desk.save({ section: 'budget', budget: 'compatible', callsPerDay: 100, spendPerDayUsdMicros: 0 });
+    assert.equal(refused.status, 422);
+    const allowed = await desk.save({ section: 'budget', budget: 'compatible', callsPerDay: 100, spendPerDayUsdMicros: null });
+    assert.equal(allowed.status, 200);
+
+    // Even if spendPerDay arrives directly on the admission policy, compatible refuses rather than bypassing the cap.
+    store.admission.setBudget('compatible', { callsPerDay: 100, spendPerDay: { currency: 'USD', micros: 0 } });
+    const reservation = store.admission.reserve({ capability: 'compatible.chat', source: { kind: 'lead', id: 'm1' }, target: { kind: 'chat', id: 'a1' } });
+    assert.equal(reservation.ok, false);
+  } finally {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
   }
 });

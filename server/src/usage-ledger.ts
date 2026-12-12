@@ -53,7 +53,8 @@ const ceilDiv = (value: bigint, by: bigint) => (value + by - 1n) / by;
 export function costUsdMicros(provider: EngineKind, model: string, inputTokens: number | null, outputTokens: number | null): number | null {
   if (inputTokens === null || outputTokens === null) return null;
   if (provider === 'local') return 0;
-  const rate = provider in RATES ? RATES[provider as PricedEngineKind][model] : undefined;
+  const rates = Object.hasOwn(RATES, provider) ? RATES[provider as PricedEngineKind] : undefined;
+  const rate = rates && Object.hasOwn(rates, model) ? rates[model] : undefined;
   if (!rate) return null;
   const tier = rate.over && inputTokens > rate.over.inputTokens ? rate.over : rate;
   const micros = ceilDiv(BigInt(inputTokens) * BigInt(tier.input), MILLION) + ceilDiv(BigInt(outputTokens) * BigInt(tier.output), MILLION);

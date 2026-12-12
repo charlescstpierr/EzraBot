@@ -554,6 +554,7 @@ function CompatibleFields({
  */
 function XaiSignIn({ entry }: { entry: ProviderConfigView }) {
   const [oauth, setOauth] = useState<XaiOAuthState>({ state: "idle" }),
+    [pollTick, setPollTick] = useState(0),
     [busy, setBusy] = useState(false),
     [error, setError] = useState("");
   useEffect(() => {
@@ -566,16 +567,23 @@ function XaiSignIn({ entry }: { entry: ProviderConfigView }) {
     if (oauth.state !== "pending") return;
     const controller = new AbortController();
     const timer = setTimeout(() => {
-      xaiOAuth("status", controller.signal).then(setOauth, (failure) => {
-        if (!controller.signal.aborted)
+      xaiOAuth("status", controller.signal).then(
+        (next) => {
+          setError("");
+          setOauth(next);
+        },
+        (failure) => {
+          if (controller.signal.aborted) return;
           setError(failure instanceof Error ? failure.message : "Échec.");
-      });
+          setPollTick((tick) => tick + 1);
+        },
+      );
     }, OAUTH_POLL_MS);
     return () => {
       clearTimeout(timer);
       controller.abort();
     };
-  }, [oauth]);
+  }, [oauth, pollTick]);
   async function run(action: OAuthAction) {
     setBusy(true);
     setError("");
