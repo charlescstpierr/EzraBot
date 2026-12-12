@@ -102,6 +102,8 @@ export type MemoryLedger = {
   settle(requestId: string, settlement: Settlement): void;
   /** False once a source of this attempt was withdrawn or its scope moved: the attempt must neither leave nor publish. */
   holds(attemptId: string): Hold;
+  /** Turns Honcho on with its workspace prefix, or off with null, while the server runs. */
+  setConfig(next: { workspacePrefix: string } | null): void;
 };
 
 /** What only the store calls, inside its own transactions. */
@@ -143,8 +145,9 @@ const SUSPENDED = 'La mémoire de ce Bot est suspendue. Aucune déclaration ne p
 export function createMemoryLedger(kit: LedgerKit, receipts: {
   find(requestId: string): { type: string; fingerprint: string; result: string } | null;
   save(requestId: string, type: string, fingerprint: string, result: string): void;
-}, admission: Admission, config: { workspacePrefix: string } | null, onMoved: () => void): MemoryInternals {
+}, admission: Admission, initial: { workspacePrefix: string } | null, onMoved: () => void): MemoryInternals {
   const { get, all, run, now, newId } = kit;
+  let config = initial;
 
   const scopeOf = (botId: string): Row | undefined => get('SELECT * FROM memory_scopes WHERE bot_id = ?', botId);
   const scopeById = (scopeId: string): Row | undefined => get('SELECT * FROM memory_scopes WHERE id = ?', scopeId);
@@ -766,6 +769,11 @@ export function createMemoryLedger(kit: LedgerKit, receipts: {
 
   return {
     view, apply, provenance, next, begin, settle, holds, plan, recall, freeze, recover,
+    setConfig(next) {
+      const moved = (config === null) !== (next === null);
+      config = next;
+      if (moved) kit.changed();
+    },
     scoped: botId => scopeOf(botId) !== undefined,
     scopeView(botId) {
       const scope = scopeOf(botId);

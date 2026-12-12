@@ -58,7 +58,7 @@ export type Route =
   | { page: "events"; subscriptionId?: string }
   | { page: "results" }
   | { page: "inbox" }
-  | { page: "governance"; tab?: "skills" | "providers" }
+  | { page: "governance"; tab?: "skills" | "providers" | "integrations" }
   | { page: "browser"; sessionId?: string };
 export type Port = {
   view: PcView;

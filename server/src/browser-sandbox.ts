@@ -7,7 +7,7 @@ import { isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
 import { cdpPipe, type CdpPipe } from './cdp-pipe.js';
-import { runPodman, sandboxInstanceId, type Podman, type PodmanChannel, type PodmanResult } from './sandbox.js';
+import { hostPodmanBin, podmanAt, runPodman, sandboxInstanceId, type Podman, type PodmanChannel, type PodmanResult } from './sandbox.js';
 
 export const BROWSER_LABEL = 'mino.browser';
 const ADMIN_TIMEOUT_MS = 30_000;
@@ -532,11 +532,11 @@ export function createBrowserSandbox(options: BrowserSandboxOptions): BrowserRun
 }
 
 /** The browser when `MINO_BROWSER_IMAGE` names an image, labelled per data folder like the sandbox; null otherwise. */
-export function browserFromEnv(env: NodeJS.ProcessEnv): BrowserRuntime | null {
+export function browserFromEnv(env: NodeJS.ProcessEnv, podman: Podman = podmanAt(hostPodmanBin(env))): BrowserRuntime | null {
   const image = env.MINO_BROWSER_IMAGE?.trim();
   if (!image) return null;
   const dataDir = env.MINO_DATA_DIR ?? fileURLToPath(new URL('../../data', import.meta.url));
-  return createBrowserSandbox({ image, instanceId: sandboxInstanceId(dataDir) });
+  return createBrowserSandbox({ image, instanceId: sandboxInstanceId(dataDir), podman });
 }
 
 /** Creates `path` and writes `png` into it, never over an existing file; a failed write removes the file it created. */

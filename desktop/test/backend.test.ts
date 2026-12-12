@@ -358,3 +358,128 @@ test('a vault that resolves past the IPC grace window restarts the server cleanl
   const none = { codex: null, claude: null };
   assert.equal(shouldWarnMissingEngines(none, await backend.diagnostics()), false, 'the restored OpenAI key survives a late vault');
 });
+
+test('desktop requests share the vault channel: settings read and update, strict patches, logs opening, and server lines reach the hooks', async t => {
+  const root = tempDir(t);
+  const serverDir = join(root, 'server');
+  mkdirSync(serverDir, { recursive: true, mode: 0o700 });
+  const out = join(serverDir, 'desktop-replies.json');
+  const entry = join(serverDir, 'desktop-probe.cjs');
+  writeFileSync(entry, `
+const { writeFileSync } = require('node:fs');
+let n = 0;
+const ask = message => new Promise(done => {
+  const id = 'desktop-' + (++n);
+  const on = reply => { if (reply && reply.id === id) { process.off('message', on); done(reply); } };
+  process.on('message', on);
+  process.send({ ...message, id });
+});
+(async () => {
+  const replies = [];
+  replies.push(await ask({ type: 'desktop:settings:get' }));
+  replies.push(await ask({ type: 'desktop:settings:set', patch: { notifications: false, startAtLogin: undefined } }));
+  replies.push(await ask({ type: 'desktop:settings:set', patch: { notifications: 'off' } }));
+  replies.push(await ask({ type: 'desktop:settings:set', patch: { theme: true } }));
+  replies.push(await ask({ type: 'desktop:settings:set', patch: { startAtLogin: true } }));
+  replies.push(await ask({ type: 'desktop:logs:open' }));
+  replies.push(await ask({ type: 'desktop:logs:open' }));
+  replies.push(await ask({ type: 'vault:load', slot: 'openai' }));
+  writeFileSync(${JSON.stringify(out)}, JSON.stringify(replies.map(({ id, ...rest }) => rest)));
+  process.stderr.write('avertissement synthétique\\n');
+  process.stdout.write(JSON.stringify({ event: 'channel', kind: 'telegram', state: 'error' }) + '\\n');
+  process.stdout.write('texte libre\\n');
+  process.stdout.write(JSON.stringify({ event: 'ready', url: 'http://127.0.0.1:' + process.env.MINO_PORT }) + '\\n');
+  process.on('SIGTERM', () => process.exit(0));
+  setInterval(() => {}, 1000);
+})();
+`);
+  let settings = { keepInBackground: true, notifications: true, startAtLogin: false };
+  const opened: boolean[] = [];
+  const logs: string[] = [];
+  const events: Record<string, unknown>[] = [];
+  const backend = await launch(serverDir, await freePort(), {
+    vault: Promise.resolve(createSecretVault(root, fakeSafeStorage())),
+    serverEntry: entry,
+    desktopControl: {
+      getSettings: () => ({ settings, logsDir: join(root, 'logs') }),
+      updateSettings: patch => {
+        if (patch.startAtLogin) throw new Error('Démarrage à la connexion refusé.');
+        settings = { ...settings, ...patch };
+        return { settings, logsDir: join(root, 'logs') };
+      },
+      openLogs: async () => {
+        opened.push(true);
+        return opened.length === 1;
+      },
+    },
+    onServerLog: line => logs.push(line),
+    onServerEvent: event => events.push(event),
+  });
+  t.after(() => backend.stop());
+  const logsDir = join(root, 'logs');
+  assert.deepEqual(JSON.parse(readFileSync(out, 'utf8')), [
+    { type: 'desktop:settings', ok: true, settings: { keepInBackground: true, notifications: true, startAtLogin: false }, logsDir },
+    { type: 'desktop:settings', ok: true, settings: { keepInBackground: true, notifications: false, startAtLogin: false }, logsDir },
+    { type: 'desktop:settings', ok: false, message: 'Le réglage notifications doit être vrai ou faux.' },
+    { type: 'desktop:settings', ok: false, message: 'Réglage du bureau inconnu : theme.' },
+    { type: 'desktop:settings', ok: false, message: 'Démarrage à la connexion refusé.' },
+    { type: 'desktop:ack', ok: true },
+    { type: 'desktop:ack', ok: false, message: 'Le dossier des journaux n’a pas pu être ouvert.' },
+    { type: 'vault:loaded', persistent: true, key: null },
+  ]);
+  assert.deepEqual(settings, { keepInBackground: true, notifications: false, startAtLogin: false });
+  await until(() => logs.length >= 4, 2000);
+  assert.deepEqual([...logs].sort(), ['avertissement synthétique', JSON.stringify({ event: 'channel', kind: 'telegram', state: 'error' }), 'texte libre',
+    JSON.stringify({ event: 'ready', url: backend.url })].sort());
+  assert.deepEqual(events, [{ event: 'channel', kind: 'telegram', state: 'error' }, { event: 'ready', url: backend.url }]);
+});
+
+test('without desktop control, a desktop request is refused instead of left to time out', async t => {
+  const root = tempDir(t);
+  const serverDir = join(root, 'server');
+  mkdirSync(serverDir, { recursive: true, mode: 0o700 });
+  const out = join(serverDir, 'refused.json');
+  const entry = join(serverDir, 'refused-probe.cjs');
+  writeFileSync(entry, `
+process.on('message', reply => {
+  require('node:fs').writeFileSync(${JSON.stringify(out)}, JSON.stringify(reply));
+  process.stdout.write(JSON.stringify({ event: 'ready', url: 'http://127.0.0.1:' + process.env.MINO_PORT }) + '\\n');
+});
+process.send({ type: 'desktop:logs:open', id: 'only' });
+process.on('SIGTERM', () => process.exit(0));
+setInterval(() => {}, 1000);
+`);
+  const backend = await launch(serverDir, await freePort(), { vault: Promise.resolve(createSecretVault(root, fakeSafeStorage())), serverEntry: entry });
+  t.after(() => backend.stop());
+  assert.deepEqual(JSON.parse(readFileSync(out, 'utf8')), { type: 'desktop:ack', id: 'only', ok: false, message: 'L’application de bureau ne gère pas ces réglages.' });
+});
+
+test('a setting changed from the tray reaches the real server, whose new revision tells an open page to read it again', async t => {
+  const root = tempDir(t);
+  const serverDir = join(root, 'server');
+  mkdirSync(serverDir, { recursive: true, mode: 0o700 });
+  const view = { settings: { keepInBackground: true, notifications: true, startAtLogin: false }, logsDir: join(root, 'logs') };
+  const backend = await launch(serverDir, await freePort(), {
+    vault: Promise.resolve(createSecretVault(root, fakeSafeStorage())),
+    desktopControl: { getSettings: () => view, updateSettings: () => view, openLogs: () => true },
+  });
+  t.after(() => backend.stop());
+  const rev = async () => (JSON.parse((await http(backend.port, '/api/view')).body) as { rev: number }).rev;
+  const before = await rev();
+  await new Promise(done => setTimeout(done, 300));
+  assert.equal(await rev(), before, 'nothing else moves the revision meanwhile');
+  backend.notifyDesktopSettingsChanged();
+  let after = before;
+  for (const deadline = Date.now() + 5000; after === before && Date.now() < deadline; await new Promise(done => setTimeout(done, 50))) after = await rev();
+  assert.ok(after > before, `the revision moved: ${before} → ${after}`);
+});
+
+test('without the private channel, a tray change has nowhere to go and changes nothing', async t => {
+  const dir = tempDir(t);
+  const backend = await launch(dir, await freePort());
+  t.after(() => backend.stop());
+  const before = (JSON.parse((await http(backend.port, '/api/view')).body) as { rev: number }).rev;
+  assert.doesNotThrow(() => backend.notifyDesktopSettingsChanged());
+  await new Promise(done => setTimeout(done, 200));
+  assert.equal((JSON.parse((await http(backend.port, '/api/view')).body) as { rev: number }).rev, before);
+});

@@ -1,12 +1,26 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { Play, Square } from "lucide-react";
 import type { ChannelStatus } from "../../server/src/channel-protocol";
+import type {
+  ChannelsCredentialsView,
+  IntegrationSaveInput,
+  IntegrationsConfigView,
+} from "../../server/src/integrations-config-protocol";
 import {
   configureChannel,
   fetchChannels,
   releaseUnknownSends,
   setChannelRunning,
 } from "../api";
+import {
+  ConfigForm,
+  ENV_LOCK,
+  SourceBadge,
+  VaultNotice,
+  field,
+  takeSecret,
+} from "./config-kit";
+import { fetchIntegrationsConfig } from "./integrations-api";
 
 const LABELS: Record<ChannelStatus["kind"], string> = {
   telegram: "Telegram",
@@ -25,8 +39,9 @@ const STATES: Record<ChannelStatus["state"], string> = {
 };
 
 /**
- * Telegram and Slack, read from `/api/channels`. The page never receives a token or a full identifier: it can only
- * replace the whole allowlist, aim the channel at a character, and release the sends whose outcome is uncertain.
+ * Telegram and Slack, read from `/api/channels`. The page never receives a token or a full identifier: it can save or
+ * remove the tokens, replace the whole allowlist, aim the channel at a character, and release the sends whose outcome
+ * is uncertain. A token field is emptied as soon as it is sent.
  */
 export function Channels({
   bots,
@@ -34,16 +49,27 @@ export function Channels({
   bots: readonly { id: string; name: string }[];
 }) {
   const [channels, setChannels] = useState<ChannelStatus[] | null>(null);
+  const [integrations, setIntegrations] =
+    useState<IntegrationsConfigView | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState<ChannelStatus["kind"] | null>(null);
   useEffect(() => {
     const controller = new AbortController();
-    fetchChannels(controller.signal).then(setChannels, (failure: unknown) => {
+    const failed = (failure: unknown) => {
       if (!controller.signal.aborted)
         setError(failure instanceof Error ? failure.message : "Échec.");
-    });
+    };
+    fetchChannels(controller.signal).then(setChannels, failed);
+    fetchIntegrationsConfig(controller.signal).then(setIntegrations, failed);
     return () => controller.abort();
   }, []);
+  /** New tokens start or stop a channel: its status is read again at once. */
+  function credentialsSaved(view: IntegrationsConfigView) {
+    setIntegrations(view);
+    fetchChannels().then(setChannels, (failure: unknown) =>
+      setError(failure instanceof Error ? failure.message : "Échec."),
+    );
+  }
   async function act(
     kind: ChannelStatus["kind"],
     request: () => Promise<ChannelStatus[]>,
@@ -76,14 +102,19 @@ export function Channels({
     <>
       <p className="ez-gov-lead">
         Telegram et Slack reçoivent des messages seulement des comptes de la
-        liste autorisée. Les jetons restent dans les variables d’environnement
-        du serveur, jamais dans la base ni dans cette page. Un canal ne peut
-        jamais approuver une action.
+        liste autorisée. Les jetons saisis ici sont chiffrés par le trousseau du
+        système (safeStorage), ou gardés en mémoire jusqu’à l’arrêt d’EzraBot si
+        le trousseau manque. Une variable d’environnement du serveur reste
+        prioritaire. Aucun jeton n’est écrit dans la base ni réaffiché. Un canal
+        ne peut jamais approuver une action.
       </p>
       {error && (
         <p className="notice" role="alert">
           {error}
         </p>
+      )}
+      {integrations && (
+        <VaultNotice persistent={integrations.vaultPersistent} />
       )}
       {!channels ? (
         !error && <p className="ez-gov-empty">Lecture des canaux…</p>
@@ -99,9 +130,19 @@ export function Channels({
                 {LABELS[channel.kind]}{" "}
                 <span className={channel.running ? "badge running" : "badge"}>
                   {STATES[channel.state]}
-                </span>
+                </span>{" "}
+                <SourceBadge
+                  source={integrations?.channels[channel.kind].source ?? null}
+                />
               </h3>
               <p className="ez-gov-hint">{TRANSPORT[channel.kind]}</p>
+              {integrations && (
+                <Credentials
+                  kind={channel.kind}
+                  view={integrations.channels}
+                  onView={credentialsSaved}
+                />
+              )}
               <p className="ez-gov-figure">
                 <strong>{channel.allowlistCount}</strong>{" "}
                 {channel.allowlistCount > 1
@@ -210,5 +251,121 @@ export function Channels({
         </div>
       )}
     </>
+  );
+}
+
+function Credentials({
+  kind,
+  view,
+  onView,
+}: {
+  kind: ChannelStatus["kind"];
+  view: ChannelsCredentialsView;
+  onView(view: IntegrationsConfigView): void;
+}) {
+  const credential = view[kind];
+  const locked = credential.source === "env" ? ENV_LOCK : null;
+  const removable =
+    credential.configured &&
+    (credential.source === "vault" || credential.source === "session");
+  const secret = (name: string, label: string, placeholder: string) => (
+    <label className="ez-gov-hint ez-gov-field">
+      {label}
+      <input
+        name={name}
+        type="password"
+        autoComplete="off"
+        spellCheck={false}
+        autoCapitalize="off"
+        maxLength={1024}
+        placeholder={placeholder}
+        required={!credential.configured}
+      />
+    </label>
+  );
+  if (kind === "telegram")
+    return (
+      <ConfigForm
+        label="Jeton Telegram"
+        locked={locked}
+        submit={
+          credential.configured
+            ? "Mettre à jour le jeton"
+            : "Enregistrer le jeton"
+        }
+        done="Jeton Telegram enregistré."
+        removal={
+          removable
+            ? {
+                input: { section: "telegram" },
+                label: "Retirer le jeton",
+                done: "Jeton Telegram retiré.",
+                warning:
+                  "Telegram s’arrête tout de suite et ne reçoit plus de message jusqu’à un nouveau jeton.",
+              }
+            : null
+        }
+        build={(form) => ({
+          section: "telegram",
+          token: takeSecret(form, "token"),
+        })}
+        onView={onView}
+      >
+        {secret(
+          "token",
+          credential.configured ? "Nouveau jeton du bot" : "Jeton du bot",
+          "123456:ABC…",
+        )}
+      </ConfigForm>
+    );
+  return (
+    <ConfigForm
+      label="Jetons Slack"
+      locked={locked}
+      submit={
+        credential.configured ? "Mettre à jour Slack" : "Enregistrer Slack"
+      }
+      done="Jetons Slack enregistrés."
+      removal={
+        removable
+          ? {
+              input: { section: "slack" },
+              label: "Retirer les jetons",
+              done: "Jetons Slack retirés.",
+              warning:
+                "Slack s’arrête tout de suite et ne reçoit plus de message jusqu’à de nouveaux jetons.",
+            }
+          : null
+      }
+      build={(form) => {
+        const appToken = takeSecret(form, "appToken");
+        const botToken = takeSecret(form, "botToken");
+        const botUserId = field(form, "botUserId");
+        const input: IntegrationSaveInput = {
+          section: "slack",
+          ...(appToken ? { appToken } : {}),
+          ...(botToken ? { botToken } : {}),
+          ...(botUserId !== (view.slack.botUserId ?? "") ? { botUserId } : {}),
+        };
+        if (!appToken && !botToken && input.botUserId === undefined)
+          throw Error("Indiquez au moins un champ Slack.");
+        return input;
+      }}
+      onView={onView}
+    >
+      {secret("appToken", "Jeton d’application", "xapp-…")}
+      {secret("botToken", "Jeton du bot", "xoxb-…")}
+      <label className="ez-gov-hint ez-gov-field">
+        Identifiant du bot (facultatif)
+        <input
+          name="botUserId"
+          autoComplete="off"
+          spellCheck={false}
+          maxLength={64}
+          placeholder="U012ABCDEF"
+          defaultValue={view.slack.botUserId ?? ""}
+        />
+      </label>
+    </ConfigForm>
   );
 }

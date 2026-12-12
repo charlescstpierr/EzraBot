@@ -24,17 +24,20 @@ import { buildMissionChatContext } from './mission-context.js';
 import { ApiProviderConfigError, HonchoConfigError, takeApiProviderConfig, takeHonchoConfig, takeProviderKey } from './child-env.js';
 import { withMemoryCapabilities } from './memory-ledger.js';
 import { createMemoryDesk } from './memory-desk.js';
-import { takeKeyStore, type IpcChannel } from './provider-key.js';
+import type { IpcChannel } from './provider-key.js';
+import { takeDesktopBridges } from './desktop-bridge.js';
+import { createIntegrationsDesk, readIntegrationsSettings } from './integrations-config.js';
+import { createIntegrationsRuntime, type IntegrationsParts } from './integrations-runtime.js';
 import { createProviderDesk, providerSwitch } from './provider-config.js';
 import { createActionDesk } from './tool-desk.js';
-import { BudgetConfigError, policyFromEnv, withApiCapabilities, withReadCapabilities } from './admission.js';
+import { BudgetConfigError, envBudgetNames, policyFromEnv, withApiCapabilities, withReadCapabilities } from './admission.js';
 import { ROUTINE_LIMITS } from './protocol.js';
 import { EventIngressConfigError, createEventIngress, takeEventIngressConfig } from './event-ingress.js';
 import { McpConfigError, createMcpHub, takeMcpConfig } from './mcp-client.js';
 import { WebSearchConfigError, createWebSearch, takeWebSearchConfig } from './web-search.js';
 import { browserFromEnv } from './browser-sandbox.js';
 import type { BrowserSessionTools } from './browser-session-tools.js';
-import { sandboxInstanceId } from './sandbox.js';
+import { createPodmanSandbox, hostPodmanBin, podmanAt, sandboxFromEnv, sandboxInstanceId } from './sandbox.js';
 import { builtinReads } from './builtin-reads.js';
 import { createSkillRegistry, skillsForTurn } from './skills.js';
 import { providerOnFirstCall } from './tool-provider.js';
@@ -104,7 +107,10 @@ const channelConfig = (() => {
     throw error;
   }
 })();
-const browser = browserFromEnv(process.env);
+// The one Podman binary the host trusts. The browser, the « Navigateur des Bots » sessions and the mission sandbox all run it.
+const podmanBin = hostPodmanBin(process.env);
+const podman = podmanAt(podmanBin);
+const browser = browserFromEnv(process.env, podman);
 const port = Number(process.env.MINO_PORT ?? 4317);
 if (!Number.isInteger(port) || port < 1024 || port > 65535) fail('MINO_PORT doit être un numéro de port entre 1024 et 65535.');
 if (eventConfig && eventConfig.port === port) fail('Utilisez pour MINO_EVENTS_PORT un port distinct de MINO_PORT.');
@@ -138,7 +144,9 @@ mkdirSync(workDir, { recursive: true });
 const ipcChannel: IpcChannel | undefined = typeof process.send === 'function'
   ? { send: msg => process.send!(msg), on: (ev, fn) => { process.on(ev, fn); }, off: (ev, fn) => { process.off(ev, fn); } }
   : undefined;
-const keyStore = takeKeyStore(process.env, ipcChannel);
+const { keyStore, desktop: desktopBridge } = takeDesktopBridges(process.env, ipcChannel);
+// The integrations saved from the PC page: one `lstat` when there is none, and no keyring read, no module loaded.
+const integrationSettings = readIntegrationsSettings(dataDir, log);
 // Kick off the keyring IPC read immediately so it overlaps with SQLite open and recovery below.
 const vaultProviderKeyPromise = envProviderKey ? Promise.resolve(null) : keyStore.load();
 
@@ -208,12 +216,19 @@ if (store.erasurePending()) log({ event: 'erasure', state: 'incomplete' });
 const recovered = store.recoverInterrupted();
 if (recovered) log({ event: 'recovery', interruptedAttempts: recovered });
 
-const agentEngine = createAgentEngine({ command: engineOptions.command, tmpDir: join(dataDir, 'agent-tmp'), clientVersion: VERSION, ...(webSearch || browser ? { dynamicTools: true as const } : {}) });
-const agentWorker = createAgentWorker({ missions, engine: agentEngine, log, tools: claim => desk.forMission(claim), onFatal: () => fail('Le registre des missions a échoué. Mino est arrêté; redémarrez-le pour reprendre depuis les données enregistrées.') });
+// Read tools are always accepted: a search or a browser saved from the PC reaches the missions without restarting the engine.
+const agentEngine = createAgentEngine({ command: engineOptions.command, tmpDir: join(dataDir, 'agent-tmp'), clientVersion: VERSION, dynamicTools: true });
+const [envBrowserImage, envSandboxImage] = [process.env.MINO_BROWSER_IMAGE, process.env.MINO_SANDBOX_IMAGE].map(value => value?.trim());
+// A sandbox image saved from the PC applies at start, unless the environment sets the Podman images.
+const savedSandboxImage = envBrowserImage || envSandboxImage ? undefined : integrationSettings.podman?.sandboxImage;
+const sandbox = savedSandboxImage ? createPodmanSandbox({ image: savedSandboxImage, instanceId: sandboxInstanceId(dataDir), podman }) : sandboxFromEnv(process.env, podman);
+const agentWorker = createAgentWorker({ missions, engine: agentEngine, log, sandbox, tools: claim => desk.forMission(claim), onFatal: () => fail('Le registre des missions a échoué. Mino est arrêté; redémarrez-le pour reprendre depuis les données enregistrées.') });
 const agents = createAgentRoutes({ missions, worker: agentWorker, engine: agentEngine,
   coordination: { bot: botId => store.leadCandidate(botId), origin: messageId => store.missionOrigin(messageId) } });
 const live = createLiveHub({ rev: store.rev });
 store.onChange(() => live.publishRev(store.rev));
+// A setting changed from the tray: the next revision tells an open page to read the desktop settings again.
+desktopBridge.onSettingsChanged(() => store.touch());
 const providerDesk = createProviderDesk({
   dataDir, keyStore, fromEnv: apiProviders, log,
   ...providerSwitch({ routers: [engine, docEngine], admission: store.admission }),
@@ -224,11 +239,10 @@ const providerKey = envProviderKey ?? vaultProviderKey;
 const providerKeySource = envProviderKey ? 'env' as const : vaultProviderKey ? 'vault' as const : null;
 const mcp = mcpServers ? createMcpHub(mcpServers, { clientVersion: VERSION }) : null;
 // The « Navigateur des Bots » sessions use the browser image under their own container label. A takeover waits for the chat bridge's steps on that session.
-const browserImage = process.env.MINO_BROWSER_IMAGE?.trim();
 // Its modules load only on a server that has the image.
-const [sessionModule, sessionToolsModule] = browserImage ? await Promise.all([import('./browser-session.js'), import('./browser-session-tools.js')]) : [];
-const browserSessions = browserImage && sessionModule
-  ? sessionModule.createBrowserSessionRegistry({ driver: sessionModule.podmanSessionDriver({ image: browserImage, instanceId: sandboxInstanceId(dataDir) }), confirmAgentPause: input => sessionTools?.confirmAgentPause(input) ?? Promise.resolve(true) })
+const [sessionModule, sessionToolsModule] = envBrowserImage ? await Promise.all([import('./browser-session.js'), import('./browser-session-tools.js')]) : [];
+const browserSessions = envBrowserImage && sessionModule
+  ? sessionModule.createBrowserSessionRegistry({ driver: sessionModule.podmanSessionDriver({ image: envBrowserImage, instanceId: sandboxInstanceId(dataDir), podman }), confirmAgentPause: input => sessionTools?.confirmAgentPause(input) ?? Promise.resolve(true) })
   : undefined;
 const sessionTools: BrowserSessionTools | undefined = browserSessions && sessionToolsModule ? sessionToolsModule.createBrowserSessionTools({ registry: browserSessions }) : undefined;
 // The Composio SDK loads at the provider's first call: a server without a key never pays for it at start.
@@ -263,7 +277,9 @@ const memoryDesk = (() => {
     fail(new HonchoConfigError().message);
   }
 })();
-const worker = createWorker({ store, engines: { chat: engine, doc: docEngine }, tools: desk, live, ...(memoryDesk ? { memory: memoryDesk } : {}), log, onFatal: () => fail('Le stockage du travail a échoué. Mino est arrêté; redémarrez-le pour reprendre depuis les données enregistrées.') });
+/** The parts an integration saved from the PC created: Honcho, the browser, the phone connection. Set before any port opens. */
+let integrationParts: IntegrationsParts | null = null;
+const worker = createWorker({ store, engines: { chat: engine, doc: docEngine }, tools: desk, live, memory: () => memoryDesk ?? integrationParts?.memoryDesk() ?? null, log, onFatal: () => fail('Le stockage du travail a échoué. Mino est arrêté; redémarrez-le pour reprendre depuis les données enregistrées.') });
 // The leftovers of an earlier run go before any port opens: no request, routine, event or worker can start a turn that opens a page
 // while this sweep runs. A sweep never removes a page this process runs. A Podman that fails or is missing leaves the result
 // `unknown` and Mino starts anyway; each later read then checks Podman again.
@@ -298,18 +314,54 @@ const channels = createChannelRuntime({
   config: channelConfig, ledger: store.channels, log,
   onMessage: createThreadReplyHandler({ store, worker, log, botFor: (kind) => store.channels.settings(kind)?.botId ?? null }),
 });
+const integrationsRuntime = createIntegrationsRuntime({
+  store, actions: desk, channels, dataDir, podman, log,
+  phone: { worker, engine, agents, ...(process.env.MINO_BROWSER_CLIENT_DIR ? { browserClientDir: process.env.MINO_BROWSER_CLIENT_DIR } : {}) },
+});
+integrationParts = integrationsRuntime;
+const integrationsDesk = createIntegrationsDesk({
+  dataDir, keyStore, log, settings: integrationSettings, runtime: integrationsRuntime,
+  reservedPorts: [port, ...(eventConfig ? [eventConfig.port] : [])],
+  onChange: () => store.touch(),
+  fromEnv: {
+    telegram: channelConfig.telegram !== null,
+    slack: channelConfig.slack ? { ...(channelConfig.slack.botUserId ? { botUserId: channelConfig.slack.botUserId } : {}) } : null,
+    honcho,
+    webSearch,
+    budgets: envBudgetNames(process.env.MINO_BUDGETS),
+    podman: envBrowserImage || envSandboxImage
+      ? { ...(envBrowserImage ? { browserImage: envBrowserImage } : {}), ...(envSandboxImage ? { sandboxImage: envSandboxImage } : {}) }
+      : null,
+    podmanBin,
+    mobile: deviceUrl && process.env.MINO_DEVICE_CERT && process.env.MINO_DEVICE_KEY
+      ? { url: new URL(deviceUrl).origin, certPath: process.env.MINO_DEVICE_CERT, keyPath: process.env.MINO_DEVICE_KEY, bind: process.env.MINO_DEVICE_BIND ?? '127.0.0.1',
+        allowedOrigins: (process.env.MINO_DEVICE_WEB_ORIGINS ?? '').split(',').map(s => s.trim()).filter(Boolean) }
+      : null,
+    secrets: [
+      ...(channelConfig.telegram ? [channelConfig.telegram.token] : []),
+      ...(channelConfig.slack ? [channelConfig.slack.appToken, channelConfig.slack.botToken] : []),
+      ...(honcho ? [honcho.apiKey] : []),
+      ...(webSearch && webSearch.provider !== 'searxng' ? [webSearch.apiKey] : []),
+    ],
+  },
+});
+// Before any port opens: a request never sees an integration half restored.
+await integrationsDesk.restore();
 const server = createHttpServer({
   store, worker, engine, port, root, log,
-  ...(devices ? { devices } : {}),
-  ...(browserAdmission ? { browserAdmission } : {}),
+  devices: () => devices ?? integrationsRuntime.devices(),
+  browserAdmission: () => browserAdmission ?? integrationsRuntime.browserAdmission(),
   agents,
   actions: desk,
   live,
   skills,
-  ...(browserSessions ? { browserSessions, browserSessionLog: log } : {}),
-  reads: () => ({ mcp: mcpServers !== null, webSearch: webSearch !== null, browser: browser !== null, composio: desk.hasProvider() }),
+  browserSessions: () => browserSessions ?? integrationsRuntime.browserSessions(),
+  browserSessionLog: log,
+  reads: () => ({ mcp: mcpServers !== null, webSearch: webSearch !== null || integrationsRuntime.searchOffered(), browser: browser !== null || integrationsRuntime.browserOffered(), composio: desk.hasProvider() }),
   channels,
   providerConfig: providerDesk,
+  integrationsConfig: integrationsDesk,
+  desktopBridge,
   csrfToken: randomBytes(32).toString('hex'),
 });
 
@@ -370,7 +422,7 @@ async function shutdown(): Promise<void> {
   deviceServer?.closeAllConnections();
   deviceServer?.close();
   await channels.stop();
-  await Promise.all([worker.close(), agentWorker.close(), desk.close(), memoryDesk?.close()]);
+  await Promise.all([worker.close(), agentWorker.close(), desk.close(), memoryDesk?.close(), integrationsDesk.close()]);
   await mcp?.close();
   await browser?.close();
   if (browserSessions) log({ event: 'browser-sessions-closed', state: await browserSessions.closeAll().catch(() => 'unknown' as const) });

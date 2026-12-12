@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { chmodSync, mkdirSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { dataLayout, dataRoot, DEFAULT_PORT, desktopPort, ENGINES_NOTICE, findEngines, preparePrivateDir, serverEnvironment, shouldWarnMissingEngines } from '../src/env';
+import { backgroundAllowed, dataLayout, dataRoot, DEFAULT_PORT, desktopPort, ENGINES_NOTICE, findEngines, preparePrivateDir, serverEnvironment, shouldWarnMissingEngines, xdgConfigHome } from '../src/env';
 import { tempDir } from './support';
 
 test('the data folder is explicit and never follows MINO_DATA_DIR', () => {
@@ -12,7 +12,16 @@ test('the data folder is explicit and never follows MINO_DATA_DIR', () => {
   assert.equal(dataRoot({ MINO_DATA_DIR: '/repo/server/data' }, '/home/ana'), '/home/ana/.local/share/ezrabot');
   assert.equal(dataRoot({ EZRABOT_DESKTOP_DATA_DIR: '/tmp/synthetic' }, '/home/ana'), '/tmp/synthetic');
   assert.throws(() => dataRoot({ EZRABOT_DESKTOP_DATA_DIR: 'synthetic' }, '/home/ana'), /chemin absolu/);
-  assert.deepEqual(dataLayout('/d'), { root: '/d', server: '/d/server', profile: '/d/profile', compileCache: '/d/compile-cache' });
+  assert.deepEqual(dataLayout('/d'), { root: '/d', server: '/d/server', profile: '/d/profile', compileCache: '/d/compile-cache', logs: '/d/logs' });
+});
+
+test('the tray is on unless EZRABOT_DESKTOP_BACKGROUND=0, and autostart follows XDG_CONFIG_HOME', () => {
+  assert.equal(backgroundAllowed({}), true);
+  assert.equal(backgroundAllowed({ EZRABOT_DESKTOP_BACKGROUND: '1' }), true);
+  assert.equal(backgroundAllowed({ EZRABOT_DESKTOP_BACKGROUND: '0' }), false);
+  assert.equal(xdgConfigHome({}, '/home/ana'), '/home/ana/.config');
+  assert.equal(xdgConfigHome({ XDG_CONFIG_HOME: '/cfg/ana' }, '/home/ana'), '/cfg/ana');
+  assert.equal(xdgConfigHome({ XDG_CONFIG_HOME: 'relative' }, '/home/ana'), '/home/ana/.config');
 });
 
 test('the port is stable by default and checked when set', () => {
@@ -55,6 +64,7 @@ test('without Codex or Claude the notice points to Fournisseurs IA, and only a p
 test('the server environment is an allowlist', () => {
   const session = {
     HOME: '/home/ana', PATH: '/usr/bin', LANG: 'fr_CA.UTF-8', LC_TIME: 'fr_CA.UTF-8',
+    MINO_PODMAN_BIN: '/opt/podman/bin/podman',
     COMPOSIO_API_KEY: 'secret', HONCHO_API_KEY: 'secret', MINO_BUDGETS: '{}', MINO_DATA_DIR: '/repo/server/data', MINO_DEVICE_URL: 'https://x',
     NODE_OPTIONS: '--require /tmp/evil.js', LD_PRELOAD: '/tmp/evil.so', OPENAI_API_KEY: 'secret',
   };
@@ -63,6 +73,7 @@ test('the server environment is an allowlist', () => {
   });
   assert.deepEqual(env, {
     HOME: '/home/ana', LANG: 'fr_CA.UTF-8', LC_TIME: 'fr_CA.UTF-8',
+    MINO_PODMAN_BIN: '/opt/podman/bin/podman',
     PATH: '/usr/bin:/home/ana/.local/bin',
     ELECTRON_RUN_AS_NODE: '1',
     MINO_PORT: '4318',

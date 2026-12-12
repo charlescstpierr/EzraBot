@@ -33,11 +33,20 @@ type TelegramConfig = { kind: 'telegram'; token: string; allowlist: ChannelAllow
 type SlackConfig = { kind: 'slack'; appToken: string; botToken: string; botUserId?: string; allowlist: ChannelAllowlist; apiBaseUrl?: string };
 type ChannelConfig = TelegramConfig | SlackConfig;
 
+/** What the environment gives a channel besides its tokens. Tokens saved from the PC reuse it. */
+type ChannelDefaults = { allowlist: ChannelAllowlist; apiBaseUrl?: string };
+
 export type ChannelEnvConfig = {
   telegram: TelegramConfig | null;
   slack: SlackConfig | null;
   allowInsecureLoopbackForTest: boolean;
+  /** The allowlist and API base of each channel, read even without a token. */
+  defaults?: Record<ChannelKind, ChannelDefaults>;
 };
+
+export type ChannelCredentials =
+  | { kind: 'telegram'; token: string }
+  | { kind: 'slack'; appToken: string; botToken: string; botUserId?: string };
 
 /**
  * `chat:<id>` and `user:<id>` entries, comma or space separated. A bare entry is a user. Telegram chats are
@@ -79,13 +88,15 @@ export function takeChannelConfig(env: NodeJS.ProcessEnv): ChannelEnvConfig {
   const telegramBase = blank(env.EZRABOT_TELEGRAM_API_BASE);
   const slackBase = blank(env.EZRABOT_SLACK_API_BASE);
   const slackBotUser = blank(env.EZRABOT_SLACK_BOT_USER_ID);
+  const defaults: Record<ChannelKind, ChannelDefaults> = {
+    telegram: { allowlist: parseChannelAllowlist(env.EZRABOT_TELEGRAM_ALLOWLIST), ...(telegramBase ? { apiBaseUrl: telegramBase } : {}) },
+    slack: { allowlist: parseChannelAllowlist(env.EZRABOT_SLACK_ALLOWLIST), ...(slackBase ? { apiBaseUrl: slackBase } : {}) },
+  };
   return {
-    telegram: telegramToken ? { kind: 'telegram', token: telegramToken, allowlist: parseChannelAllowlist(env.EZRABOT_TELEGRAM_ALLOWLIST), ...(telegramBase ? { apiBaseUrl: telegramBase } : {}) } : null,
-    slack: slackApp
-      ? { kind: 'slack', appToken: slackApp, botToken: slackBot, allowlist: parseChannelAllowlist(env.EZRABOT_SLACK_ALLOWLIST),
-        ...(slackBotUser ? { botUserId: slackBotUser } : {}), ...(slackBase ? { apiBaseUrl: slackBase } : {}) }
-      : null,
+    telegram: telegramToken ? { kind: 'telegram', token: telegramToken, ...defaults.telegram } : null,
+    slack: slackApp ? { kind: 'slack', appToken: slackApp, botToken: slackBot, ...(slackBotUser ? { botUserId: slackBotUser } : {}), ...defaults.slack } : null,
     allowInsecureLoopbackForTest: env.EZRABOT_CHANNELS_INSECURE_LOOPBACK_FOR_TEST === '1',
+    ...(Object.values(defaults).some(given => given.apiBaseUrl || given.allowlist.chatIds.length + given.allowlist.userIds.length) ? { defaults } : {}),
   };
 }
 
@@ -138,6 +149,13 @@ export type ChannelRuntime = {
   configure(kind: ChannelKind, change: { allowlist?: ChannelAllowlist; botId?: string | null }): Promise<ChannelStatus | null>;
   /** The operator action: each send that ended `unknown` on this channel may be tried once more. */
   releaseUnknown(kind: ChannelKind): ChannelStatus;
+  /**
+   * Replaces the tokens saved from the PC: stops the running adapter, then starts it again with the new tokens when the
+   * channel is enabled and its allowlist is not empty. The allowlist stays the saved one, else the environment's.
+   */
+  setCredentials(credentials: ChannelCredentials): Promise<ChannelStatus>;
+  /** Stops the channel and forgets its tokens. */
+  removeCredentials(kind: ChannelKind): Promise<ChannelStatus>;
 };
 
 /**
@@ -151,7 +169,7 @@ export function createChannelRuntime(options: ChannelRuntimeOptions): ChannelRun
     slack: { config: options.config.slack, running: null, lastError: null, failed: false, refused: null, chain: Promise.resolve() },
   };
   const { ledger } = options;
-  /** The environment seeds the allowlist; once saved from the PC, the saved list wins. Tokens only ever come from the environment. */
+  /** The environment seeds the allowlist; once saved from the PC, the saved list wins. Tokens come from the environment or from the PC's vault. */
   const configOf = (kind: ChannelKind): ChannelConfig | null => {
     const config = slots[kind].config;
     const saved = ledger.settings(kind)?.allowlist;
@@ -321,6 +339,29 @@ export function createChannelRuntime(options: ChannelRuntimeOptions): ChannelRun
       ledger.releaseUnknown(kind);
       return statusOf(kind);
     },
+    setCredentials: (credentials) => serial(credentials.kind, async () => {
+      const { kind } = credentials;
+      await stopNow(kind);
+      const slot = slots[kind];
+      const base = slot.config ?? options.config.defaults?.[kind] ?? { allowlist: { chatIds: [], userIds: [] } };
+      const shared = { allowlist: base.allowlist, ...(base.apiBaseUrl ? { apiBaseUrl: base.apiBaseUrl } : {}) };
+      slot.config = credentials.kind === 'telegram'
+        ? { kind: 'telegram', token: credentials.token, ...shared }
+        : { kind: 'slack', appToken: credentials.appToken, botToken: credentials.botToken, ...(credentials.botUserId ? { botUserId: credentials.botUserId } : {}), ...shared };
+      slot.refused = null;
+      slot.failed = false;
+      slot.lastError = null;
+      return settingsOf(kind).enabled ? startNow(kind) : statusOf(kind);
+    }),
+    removeCredentials: (kind) => serial(kind, async () => {
+      await stopNow(kind);
+      const slot = slots[kind];
+      slot.config = null;
+      slot.refused = null;
+      slot.failed = false;
+      slot.lastError = null;
+      return statusOf(kind);
+    }),
   };
 }
 

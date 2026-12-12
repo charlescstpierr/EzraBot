@@ -160,10 +160,14 @@ test('named slots keep one encrypted file each, Composio keeps its historical fi
   const vault = createSecretVault(dir, fakeSafeStorage());
   const keys: Record<VaultSlot, string> = {
     composio: KEY, openai: 'sk-test-openai-0123456789', anthropic: 'sk-ant-test-0123456789', gemini: 'AIza-test-gemini-0123456789', local: 'vllm-test-local-0123456789',
-    honcho: 'hch-test-honcho-0123456789',
+    honcho: 'hch-test-honcho-0123456789', telegram: '123456789:AAH-test-telegram_0123456789', 'slack-app': 'xapp-1-A0TEST-0123456789-abcdef',
+    'slack-bot': 'xoxb-0123456789-0123456789-test', brave: 'BSAtest-brave-0123456789', tavily: 'tvly-test-tavily-0123456789',
   };
   for (const slot of VAULT_SLOTS) vault.save(keys[slot], slot);
-  assert.deepEqual(readdirSync(dir).sort(), ['anthropic.key.enc', 'composio.key.enc', 'gemini.key.enc', 'honcho.key.enc', 'local.key.enc', 'openai.key.enc']);
+  assert.deepEqual(readdirSync(dir).sort(), [
+    'anthropic.key.enc', 'brave.key.enc', 'composio.key.enc', 'gemini.key.enc', 'honcho.key.enc', 'local.key.enc', 'openai.key.enc',
+    'slack-app.key.enc', 'slack-bot.key.enc', 'tavily.key.enc', 'telegram.key.enc',
+  ]);
   assert.equal(vaultPath(dir), join(dir, 'composio.key.enc'), 'no slot still means the Composio file');
   for (const slot of VAULT_SLOTS) {
     const path = vaultPath(dir, slot);
@@ -177,6 +181,10 @@ test('named slots keep one encrypted file each, Composio keeps its historical fi
   assert.equal(vault.read('openai'), null);
   assert.equal(vault.read('anthropic'), keys.anthropic);
   assert.equal(vault.read(), KEY);
+  vault.remove('slack-bot');
+  assert.equal(vault.read('slack-bot'), null);
+  assert.equal(vault.read('slack-app'), keys['slack-app']);
+  assert.equal(vault.read('telegram'), keys.telegram);
   vault.remove();
   assert.equal(vault.read(), null);
   assert.equal(vault.read('gemini'), keys.gemini);
@@ -188,7 +196,7 @@ test('an unknown or path-like slot is refused: nothing is read, written or remov
   mkdirSync(dir);
   writeFileSync(join(parent, 'victim.key.enc'), 'intact');
   const vault = createSecretVault(dir, fakeSafeStorage());
-  for (const slot of ['../victim', 'composio.key', 'mistral', '', 'OPENAI', '/tmp/x'] as unknown as VaultSlot[]) {
+  for (const slot of ['../victim', 'composio.key', 'mistral', '', 'OPENAI', '/tmp/x', 'slack', 'slack_bot', 'Telegram', 'slack-bot/../x'] as unknown as VaultSlot[]) {
     assert.equal(vault.read(slot), null, String(slot));
     assert.throws(() => vault.save(KEY, slot), SecretVaultError, String(slot));
     assert.throws(() => vault.remove(slot), SecretVaultError, String(slot));
@@ -227,6 +235,9 @@ const ask = message => new Promise(done => {
   replies.push(await ask({ type: 'vault:remove', slot: 42 }));
   replies.push(await ask({ type: 'vault:save', slot: 'honcho', key: 'hch-test-honcho-0123456789' }));
   replies.push(await ask({ type: 'vault:load', slot: 'honcho' }));
+  replies.push(await ask({ type: 'vault:save', slot: 'telegram', key: '123456789:AAH-test-telegram_0123456789' }));
+  replies.push(await ask({ type: 'vault:load', slot: 'telegram' }));
+  replies.push(await ask({ type: 'vault:save', slot: 'slack', key: 'xoxb-0123456789-0123456789-test' }));
   writeFileSync(${JSON.stringify(out)}, JSON.stringify(replies.map(({ id, ...rest }) => rest)));
   process.stdout.write(JSON.stringify({ event: 'ready', url: 'http://127.0.0.1:' + process.env.MINO_PORT }) + '\\n');
   process.on('SIGTERM', () => process.exit(0));
@@ -245,7 +256,12 @@ const ask = message => new Promise(done => {
     { type: 'vault:ack', ok: false },
     { type: 'vault:ack', ok: true, source: 'vault' },
     { type: 'vault:loaded', persistent: true, key: 'hch-test-honcho-0123456789' },
+    { type: 'vault:ack', ok: true, source: 'vault' },
+    { type: 'vault:loaded', persistent: true, key: '123456789:AAH-test-telegram_0123456789' },
+    { type: 'vault:ack', ok: false },
   ]);
+  assert.equal(readFileSync(vaultPath(root, 'telegram')).includes(Buffer.from('123456789:AAH-test-telegram_0123456789')), false);
+  assert.equal(existsSync(join(root, 'slack.key.enc')), false);
   assert.equal(vault.read('honcho'), 'hch-test-honcho-0123456789');
   assert.equal(readFileSync(vaultPath(root, 'honcho')).includes(Buffer.from('hch-test-honcho-0123456789')), false);
   assert.equal(vault.read('gemini'), 'AIza-test-gemini-0123456789');

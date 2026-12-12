@@ -1,7 +1,6 @@
 import { useEffect, useState, type FormEvent } from "react";
-import { KeyRound, RefreshCw, ShieldCheck, Trash2 } from "lucide-react";
+import { KeyRound, RefreshCw, Trash2 } from "lucide-react";
 import type {
-  ProviderConfigSource,
   ProviderConfigView,
   ProvidersConfigView,
 } from "../../server/src/provider-config-protocol";
@@ -17,6 +16,7 @@ import {
   saveProviderConfig,
 } from "../api";
 import type { Port } from "../port";
+import { SourceBadge, VaultNotice } from "./config-kit";
 
 const LABELS: Record<ApiEngineKind, string> = {
   openai: "OpenAI",
@@ -33,12 +33,6 @@ const HINTS: Record<ApiEngineKind, string> = {
     "Modèles Gemini par l’API de Google. Facturé par Google selon les jetons.",
   local:
     "Un serveur compatible OpenAI sur cet ordinateur, par exemple Ollama ou vLLM. Gratuit, rien ne quitte le PC.",
-};
-const STORAGE: Record<ProviderConfigSource, string> = {
-  vault: "Trousseau chiffré",
-  session: "Session",
-  env: "Environnement",
-  settings: "Réglages locaux",
 };
 const STATES = {
   ready: "Prêt",
@@ -95,30 +89,7 @@ export function Providers({ port }: { port: Port }) {
           {error}
         </p>
       )}
-      {view && (
-        <p
-          className="notice ez-gov-storage"
-          role="note"
-          aria-label="Stockage des clés"
-        >
-          <ShieldCheck size={16} aria-hidden="true" />
-          {view.vaultPersistent ? (
-            <span>
-              <strong>Trousseau chiffré du système.</strong> Les clés sont
-              chiffrées par le trousseau de ce PC et reviennent au prochain
-              démarrage. Aucune clé n’est écrite en clair sur disque.
-            </span>
-          ) : (
-            <span>
-              <strong>
-                Mémoire de session uniquement, rien en clair sur disque.
-              </strong>{" "}
-              Le trousseau chiffré du système n’est pas disponible : les clés
-              restent en mémoire jusqu’à l’arrêt d’EzraBot.
-            </span>
-          )}
-        </p>
-      )}
+      {view && <VaultNotice persistent={view.vaultPersistent} />}
       {!view ? (
         !error && <p className="ez-gov-empty">Lecture des fournisseurs…</p>
       ) : (
@@ -216,7 +187,7 @@ function ProviderCard({
         >
           {status}
         </span>{" "}
-        {entry.source && <span className="badge">{STORAGE[entry.source]}</span>}
+        <SourceBadge source={entry.source} />
       </h3>
       <p className="ez-gov-hint">{HINTS[provider]}</p>
       {entry.baseUrl && (
