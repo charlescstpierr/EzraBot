@@ -1,5 +1,5 @@
 {
-  "schema": 1,
+  "schema": 2,
   "roots": [
     "src",
     "server/src",
@@ -60,12 +60,16 @@
     },
     "deadCode": {
       "files": 0,
-      "exports": 131,
+      "exports": 113,
       "nsExports": 0,
-      "types": 98,
+      "types": 92,
       "nsTypes": 0,
       "enumMembers": 0,
-      "duplicates": 0
+      "duplicates": 0,
+      "usedOutsideImportGraph": {
+        "mobileCopy": 10,
+        "dynamicImport": 14
+      }
     },
     "cycles": {
       "runtime": 0,
@@ -79,104 +83,134 @@
     },
     "bundles": {
       "web": {
-        "scope": "server/dist/web after `npm run build --prefix server`, *.map excluded",
-        "bytes": 9053289,
-        "gzip": 2434496,
-        "files": {
-          "app.js": {
-            "count": 1,
-            "bytes": 1146932,
-            "gzip": 224005
-          },
-          "chunks/api-schemas-[hash].js": {
-            "count": 1,
-            "bytes": 5507,
-            "gzip": 1617
-          },
-          "chunks/chunk-[hash].js": {
-            "count": 6,
-            "bytes": 356354,
-            "gzip": 117720
-          },
-          "chunks/secondary-pages-[hash].js": {
-            "count": 1,
-            "bytes": 233612,
-            "gzip": 68198
-          },
-          "chunks/visual-export-[hash].js": {
-            "count": 1,
-            "bytes": 18167,
-            "gzip": 6790
-          },
-          "device-admin.js": {
-            "count": 1,
-            "bytes": 869032,
-            "gzip": 140174
-          },
-          "drafts.js": {
-            "count": 1,
-            "bytes": 15282,
-            "gzip": 3868
-          },
-          "live-replies.js": {
-            "count": 1,
-            "bytes": 1149,
-            "gzip": 532
-          },
-          "markdown.js": {
-            "count": 1,
-            "bytes": 1628,
-            "gzip": 686
-          },
-          "mentions.js": {
-            "count": 1,
-            "bytes": 2539,
-            "gzip": 950
-          },
-          "react-app.css": {
-            "count": 1,
-            "bytes": 82202,
-            "gzip": 14776
-          },
-          "react-app.js": {
-            "count": 1,
-            "bytes": 329911,
-            "gzip": 104448
-          },
-          "react.html": {
-            "count": 1,
-            "bytes": 872,
-            "gzip": 445
-          },
-          "search.js": {
-            "count": 1,
-            "bytes": 2851,
-            "gzip": 1103
-          },
-          "tasks.js": {
-            "count": 1,
-            "bytes": 4256,
-            "gzip": 1870
-          },
-          "theme-init.js": {
-            "count": 1,
-            "bytes": 3069,
-            "gzip": 1130
-          },
-          "vendor/chart.umd.min.js": {
-            "count": 1,
-            "bytes": 222343,
-            "gzip": 75146
-          },
-          "vendor/mermaid.min.js": {
-            "count": 1,
-            "bytes": 5757583,
-            "gzip": 1671038
+        "scope": "server/dist/web after removing it and running `npm run build --prefix server`, *.map excluded",
+        "react": {
+          "scope": "react-app.*, chunks/*, theme-init.js, react.html (scripts/build.mjs)",
+          "bytes": 1029694,
+          "gzip": 315124,
+          "files": {
+            "chunks/api-schemas-[hash].js": {
+              "count": 1,
+              "bytes": 5507,
+              "gzip": 1617
+            },
+            "chunks/chunk-[hash].js": {
+              "count": 6,
+              "bytes": 356354,
+              "gzip": 117720
+            },
+            "chunks/secondary-pages-[hash].js": {
+              "count": 1,
+              "bytes": 233612,
+              "gzip": 68198
+            },
+            "chunks/visual-export-[hash].js": {
+              "count": 1,
+              "bytes": 18167,
+              "gzip": 6790
+            },
+            "react-app.css": {
+              "count": 1,
+              "bytes": 82202,
+              "gzip": 14776
+            },
+            "react-app.js": {
+              "count": 1,
+              "bytes": 329911,
+              "gzip": 104448
+            },
+            "react.html": {
+              "count": 1,
+              "bytes": 872,
+              "gzip": 445
+            },
+            "theme-init.js": {
+              "count": 1,
+              "bytes": 3069,
+              "gzip": 1130
+            }
+          }
+        },
+        "legacy": {
+          "scope": "app.js, device-admin.js (esbuild entries of server/web in the server build)",
+          "bytes": 2015964,
+          "gzip": 364179,
+          "files": {
+            "app.js": {
+              "count": 1,
+              "bytes": 1146932,
+              "gzip": 224005
+            },
+            "device-admin.js": {
+              "count": 1,
+              "bytes": 869032,
+              "gzip": 140174
+            }
+          }
+        },
+        "vendor": {
+          "scope": "vendor/* (copied whole by scripts/build.mjs, never bundled)",
+          "bytes": 5979926,
+          "gzip": 1746184,
+          "files": {
+            "vendor/chart.umd.min.js": {
+              "count": 1,
+              "bytes": 222343,
+              "gzip": 75146
+            },
+            "vendor/mermaid.min.js": {
+              "count": 1,
+              "bytes": 5757583,
+              "gzip": 1671038
+            }
+          }
+        },
+        "total": {
+          "bytes": 9025584,
+          "gzip": 2425487
+        },
+        "excluded": {
+          "testArtifacts": {
+            "scope": "server/web modules emitted by the server tsc step because server/test imports them",
+            "bytes": 27705,
+            "gzip": 9009,
+            "files": {
+              "drafts.js": {
+                "count": 1,
+                "bytes": 15282,
+                "gzip": 3868
+              },
+              "live-replies.js": {
+                "count": 1,
+                "bytes": 1149,
+                "gzip": 532
+              },
+              "markdown.js": {
+                "count": 1,
+                "bytes": 1628,
+                "gzip": 686
+              },
+              "mentions.js": {
+                "count": 1,
+                "bytes": 2539,
+                "gzip": 950
+              },
+              "search.js": {
+                "count": 1,
+                "bytes": 2851,
+                "gzip": 1103
+              },
+              "tasks.js": {
+                "count": 1,
+                "bytes": 4256,
+                "gzip": 1870
+              }
+            }
           }
         }
       },
       "desktop": {
-        "scope": "desktop/dist/src after `npm run build --prefix desktop` (tsc, no bundler)",
+        "scope": "desktop/dist/src after `npm run build --prefix desktop` (tsc, no bundler), *.map excluded",
         "bytes": 72469,
         "gzip": 25699,
         "files": {
@@ -282,25 +316,1179 @@
         "pct": 96.68
       },
       "branches": {
-        "covered": 11993,
-        "total": 13719,
-        "pct": 87.41
+        "covered": 11995,
+        "total": 13720,
+        "pct": 87.42
+      },
+      "files": {
+        "server/src/admission-protocol.ts": {
+          "lines": {
+            "covered": 50,
+            "total": 50,
+            "pct": 100
+          },
+          "branches": {
+            "covered": 7,
+            "total": 7,
+            "pct": 100
+          }
+        },
+        "server/src/admission.ts": {
+          "lines": {
+            "covered": 318,
+            "total": 322,
+            "pct": 98.75
+          },
+          "branches": {
+            "covered": 148,
+            "total": 160,
+            "pct": 92.5
+          }
+        },
+        "server/src/agent-engine.ts": {
+          "lines": {
+            "covered": 773,
+            "total": 847,
+            "pct": 91.26
+          },
+          "branches": {
+            "covered": 217,
+            "total": 304,
+            "pct": 71.38
+          }
+        },
+        "server/src/agent-http.ts": {
+          "lines": {
+            "covered": 122,
+            "total": 132,
+            "pct": 92.42
+          },
+          "branches": {
+            "covered": 37,
+            "total": 56,
+            "pct": 66.07
+          }
+        },
+        "server/src/agent-protocol.ts": {
+          "lines": {
+            "covered": 67,
+            "total": 67,
+            "pct": 100
+          },
+          "branches": {
+            "covered": 2,
+            "total": 2,
+            "pct": 100
+          }
+        },
+        "server/src/agent-worker.ts": {
+          "lines": {
+            "covered": 227,
+            "total": 243,
+            "pct": 93.41
+          },
+          "branches": {
+            "covered": 110,
+            "total": 122,
+            "pct": 90.16
+          }
+        },
+        "server/src/api-engine.ts": {
+          "lines": {
+            "covered": 880,
+            "total": 903,
+            "pct": 97.45
+          },
+          "branches": {
+            "covered": 424,
+            "total": 491,
+            "pct": 86.35
+          }
+        },
+        "server/src/approval-policy.ts": {
+          "lines": {
+            "covered": 119,
+            "total": 119,
+            "pct": 100
+          },
+          "branches": {
+            "covered": 58,
+            "total": 58,
+            "pct": 100
+          }
+        },
+        "server/src/attachments.ts": {
+          "lines": {
+            "covered": 943,
+            "total": 1032,
+            "pct": 91.37
+          },
+          "branches": {
+            "covered": 499,
+            "total": 602,
+            "pct": 82.89
+          }
+        },
+        "server/src/browser-sandbox.ts": {
+          "lines": {
+            "covered": 559,
+            "total": 578,
+            "pct": 96.71
+          },
+          "branches": {
+            "covered": 305,
+            "total": 325,
+            "pct": 93.84
+          }
+        },
+        "server/src/browser-session-http.ts": {
+          "lines": {
+            "covered": 275,
+            "total": 280,
+            "pct": 98.21
+          },
+          "branches": {
+            "covered": 161,
+            "total": 183,
+            "pct": 87.97
+          }
+        },
+        "server/src/browser-session-protocol.ts": {
+          "lines": {
+            "covered": 8,
+            "total": 8,
+            "pct": 100
+          },
+          "branches": {
+            "covered": 1,
+            "total": 1,
+            "pct": 100
+          }
+        },
+        "server/src/browser-session-tools.ts": {
+          "lines": {
+            "covered": 164,
+            "total": 164,
+            "pct": 100
+          },
+          "branches": {
+            "covered": 57,
+            "total": 69,
+            "pct": 82.6
+          }
+        },
+        "server/src/browser-session.ts": {
+          "lines": {
+            "covered": 743,
+            "total": 775,
+            "pct": 95.87
+          },
+          "branches": {
+            "covered": 319,
+            "total": 374,
+            "pct": 85.29
+          }
+        },
+        "server/src/browser-static.ts": {
+          "lines": {
+            "covered": 110,
+            "total": 112,
+            "pct": 98.21
+          },
+          "branches": {
+            "covered": 77,
+            "total": 89,
+            "pct": 86.51
+          }
+        },
+        "server/src/builtin-reads.ts": {
+          "lines": {
+            "covered": 101,
+            "total": 101,
+            "pct": 100
+          },
+          "branches": {
+            "covered": 28,
+            "total": 35,
+            "pct": 80
+          }
+        },
+        "server/src/cdp-pipe.ts": {
+          "lines": {
+            "covered": 102,
+            "total": 104,
+            "pct": 98.07
+          },
+          "branches": {
+            "covered": 36,
+            "total": 46,
+            "pct": 78.26
+          }
+        },
+        "server/src/channel-adapter.ts": {
+          "lines": {
+            "covered": 276,
+            "total": 287,
+            "pct": 96.16
+          },
+          "branches": {
+            "covered": 136,
+            "total": 155,
+            "pct": 87.74
+          }
+        },
+        "server/src/channel-http.ts": {
+          "lines": {
+            "covered": 63,
+            "total": 65,
+            "pct": 96.92
+          },
+          "branches": {
+            "covered": 37,
+            "total": 41,
+            "pct": 90.24
+          }
+        },
+        "server/src/channel-ledger.ts": {
+          "lines": {
+            "covered": 134,
+            "total": 137,
+            "pct": 97.81
+          },
+          "branches": {
+            "covered": 48,
+            "total": 53,
+            "pct": 90.56
+          }
+        },
+        "server/src/channel-protocol.ts": {
+          "lines": {
+            "covered": 29,
+            "total": 29,
+            "pct": 100
+          },
+          "branches": {
+            "covered": 3,
+            "total": 3,
+            "pct": 100
+          }
+        },
+        "server/src/channel-runtime.ts": {
+          "lines": {
+            "covered": 350,
+            "total": 353,
+            "pct": 99.15
+          },
+          "branches": {
+            "covered": 171,
+            "total": 193,
+            "pct": 88.6
+          }
+        },
+        "server/src/channel-slack.ts": {
+          "lines": {
+            "covered": 279,
+            "total": 286,
+            "pct": 97.55
+          },
+          "branches": {
+            "covered": 114,
+            "total": 139,
+            "pct": 82.01
+          }
+        },
+        "server/src/channel-telegram.ts": {
+          "lines": {
+            "covered": 188,
+            "total": 190,
+            "pct": 98.94
+          },
+          "branches": {
+            "covered": 110,
+            "total": 119,
+            "pct": 92.43
+          }
+        },
+        "server/src/checkins.ts": {
+          "lines": {
+            "covered": 481,
+            "total": 506,
+            "pct": 95.05
+          },
+          "branches": {
+            "covered": 189,
+            "total": 228,
+            "pct": 82.89
+          }
+        },
+        "server/src/child-env.ts": {
+          "lines": {
+            "covered": 175,
+            "total": 177,
+            "pct": 98.87
+          },
+          "branches": {
+            "covered": 115,
+            "total": 120,
+            "pct": 95.83
+          }
+        },
+        "server/src/claude-engine.ts": {
+          "lines": {
+            "covered": 416,
+            "total": 423,
+            "pct": 98.34
+          },
+          "branches": {
+            "covered": 148,
+            "total": 182,
+            "pct": 81.31
+          }
+        },
+        "server/src/codex-mcp.ts": {
+          "lines": {
+            "covered": 33,
+            "total": 33,
+            "pct": 100
+          },
+          "branches": {
+            "covered": 13,
+            "total": 15,
+            "pct": 86.66
+          }
+        },
+        "server/src/composio.ts": {
+          "lines": {
+            "covered": 326,
+            "total": 329,
+            "pct": 99.08
+          },
+          "branches": {
+            "covered": 198,
+            "total": 224,
+            "pct": 88.39
+          }
+        },
+        "server/src/connection.ts": {
+          "lines": {
+            "covered": 65,
+            "total": 65,
+            "pct": 100
+          },
+          "branches": {
+            "covered": 17,
+            "total": 17,
+            "pct": 100
+          }
+        },
+        "server/src/constants.ts": {
+          "lines": {
+            "covered": 19,
+            "total": 19,
+            "pct": 100
+          },
+          "branches": {
+            "covered": 1,
+            "total": 1,
+            "pct": 100
+          }
+        },
+        "server/src/context.ts": {
+          "lines": {
+            "covered": 430,
+            "total": 430,
+            "pct": 100
+          },
+          "branches": {
+            "covered": 232,
+            "total": 239,
+            "pct": 97.07
+          }
+        },
+        "server/src/coordination.ts": {
+          "lines": {
+            "covered": 213,
+            "total": 225,
+            "pct": 94.66
+          },
+          "branches": {
+            "covered": 97,
+            "total": 119,
+            "pct": 81.51
+          }
+        },
+        "server/src/desktop-bridge.ts": {
+          "lines": {
+            "covered": 68,
+            "total": 68,
+            "pct": 100
+          },
+          "branches": {
+            "covered": 38,
+            "total": 40,
+            "pct": 95
+          }
+        },
+        "server/src/device-error.ts": {
+          "lines": {
+            "covered": 10,
+            "total": 10,
+            "pct": 100
+          },
+          "branches": {
+            "covered": 3,
+            "total": 3,
+            "pct": 100
+          }
+        },
+        "server/src/device-http.ts": {
+          "lines": {
+            "covered": 330,
+            "total": 371,
+            "pct": 88.94
+          },
+          "branches": {
+            "covered": 212,
+            "total": 248,
+            "pct": 85.48
+          }
+        },
+        "server/src/devices.ts": {
+          "lines": {
+            "covered": 144,
+            "total": 144,
+            "pct": 100
+          },
+          "branches": {
+            "covered": 67,
+            "total": 77,
+            "pct": 87.01
+          }
+        },
+        "server/src/domain.ts": {
+          "lines": {
+            "covered": 127,
+            "total": 127,
+            "pct": 100
+          },
+          "branches": {
+            "covered": 43,
+            "total": 45,
+            "pct": 95.55
+          }
+        },
+        "server/src/engine-pool.ts": {
+          "lines": {
+            "covered": 205,
+            "total": 206,
+            "pct": 99.51
+          },
+          "branches": {
+            "covered": 91,
+            "total": 101,
+            "pct": 90.09
+          }
+        },
+        "server/src/engine.ts": {
+          "lines": {
+            "covered": 666,
+            "total": 702,
+            "pct": 94.87
+          },
+          "branches": {
+            "covered": 259,
+            "total": 295,
+            "pct": 87.79
+          }
+        },
+        "server/src/etag.ts": {
+          "lines": {
+            "covered": 10,
+            "total": 10,
+            "pct": 100
+          },
+          "branches": {
+            "covered": 9,
+            "total": 9,
+            "pct": 100
+          }
+        },
+        "server/src/event-ingress.ts": {
+          "lines": {
+            "covered": 186,
+            "total": 192,
+            "pct": 96.87
+          },
+          "branches": {
+            "covered": 118,
+            "total": 126,
+            "pct": 93.65
+          }
+        },
+        "server/src/event-poll.ts": {
+          "lines": {
+            "covered": 77,
+            "total": 77,
+            "pct": 100
+          },
+          "branches": {
+            "covered": 34,
+            "total": 37,
+            "pct": 91.89
+          }
+        },
+        "server/src/events.ts": {
+          "lines": {
+            "covered": 458,
+            "total": 471,
+            "pct": 97.23
+          },
+          "branches": {
+            "covered": 165,
+            "total": 192,
+            "pct": 85.93
+          }
+        },
+        "server/src/history.ts": {
+          "lines": {
+            "covered": 112,
+            "total": 112,
+            "pct": 100
+          },
+          "branches": {
+            "covered": 64,
+            "total": 67,
+            "pct": 95.52
+          }
+        },
+        "server/src/honcho-contract.ts": {
+          "lines": {
+            "covered": 100,
+            "total": 100,
+            "pct": 100
+          },
+          "branches": {
+            "covered": 40,
+            "total": 40,
+            "pct": 100
+          }
+        },
+        "server/src/honcho-http.ts": {
+          "lines": {
+            "covered": 175,
+            "total": 177,
+            "pct": 98.87
+          },
+          "branches": {
+            "covered": 123,
+            "total": 129,
+            "pct": 95.34
+          }
+        },
+        "server/src/html-artifact.ts": {
+          "lines": {
+            "covered": 9,
+            "total": 9,
+            "pct": 100
+          },
+          "branches": {
+            "covered": 8,
+            "total": 8,
+            "pct": 100
+          }
+        },
+        "server/src/http.ts": {
+          "lines": {
+            "covered": 732,
+            "total": 785,
+            "pct": 93.24
+          },
+          "branches": {
+            "covered": 478,
+            "total": 543,
+            "pct": 88.02
+          }
+        },
+        "server/src/inline-visuals.ts": {
+          "lines": {
+            "covered": 151,
+            "total": 151,
+            "pct": 100
+          },
+          "branches": {
+            "covered": 73,
+            "total": 78,
+            "pct": 93.58
+          }
+        },
+        "server/src/integrations-config-protocol.ts": {
+          "lines": {
+            "covered": 127,
+            "total": 127,
+            "pct": 100
+          },
+          "branches": {
+            "covered": 5,
+            "total": 5,
+            "pct": 100
+          }
+        },
+        "server/src/integrations-config.ts": {
+          "lines": {
+            "covered": 825,
+            "total": 889,
+            "pct": 92.8
+          },
+          "branches": {
+            "covered": 503,
+            "total": 574,
+            "pct": 87.63
+          }
+        },
+        "server/src/integrations-runtime.ts": {
+          "lines": {
+            "covered": 124,
+            "total": 159,
+            "pct": 77.98
+          },
+          "branches": {
+            "covered": 42,
+            "total": 54,
+            "pct": 77.77
+          }
+        },
+        "server/src/lazy-visuals.ts": {
+          "lines": {
+            "covered": 15,
+            "total": 15,
+            "pct": 100
+          },
+          "branches": {
+            "covered": 6,
+            "total": 7,
+            "pct": 85.71
+          }
+        },
+        "server/src/live-protocol.ts": {
+          "lines": {
+            "covered": 21,
+            "total": 21,
+            "pct": 100
+          },
+          "branches": {
+            "covered": 1,
+            "total": 1,
+            "pct": 100
+          }
+        },
+        "server/src/live.ts": {
+          "lines": {
+            "covered": 130,
+            "total": 130,
+            "pct": 100
+          },
+          "branches": {
+            "covered": 62,
+            "total": 66,
+            "pct": 93.93
+          }
+        },
+        "server/src/main.ts": {
+          "lines": {
+            "covered": 402,
+            "total": 490,
+            "pct": 82.04
+          },
+          "branches": {
+            "covered": 112,
+            "total": 181,
+            "pct": 61.87
+          }
+        },
+        "server/src/mcp-client.ts": {
+          "lines": {
+            "covered": 461,
+            "total": 478,
+            "pct": 96.44
+          },
+          "branches": {
+            "covered": 169,
+            "total": 209,
+            "pct": 80.86
+          }
+        },
+        "server/src/memory-desk.ts": {
+          "lines": {
+            "covered": 100,
+            "total": 100,
+            "pct": 100
+          },
+          "branches": {
+            "covered": 49,
+            "total": 53,
+            "pct": 92.45
+          }
+        },
+        "server/src/memory-ledger.ts": {
+          "lines": {
+            "covered": 708,
+            "total": 739,
+            "pct": 95.8
+          },
+          "branches": {
+            "covered": 382,
+            "total": 447,
+            "pct": 85.45
+          }
+        },
+        "server/src/memory-protocol.ts": {
+          "lines": {
+            "covered": 82,
+            "total": 82,
+            "pct": 100
+          },
+          "branches": {
+            "covered": 2,
+            "total": 2,
+            "pct": 100
+          }
+        },
+        "server/src/memory-schema.ts": {
+          "lines": {
+            "covered": 162,
+            "total": 162,
+            "pct": 100
+          },
+          "branches": {
+            "covered": 3,
+            "total": 3,
+            "pct": 100
+          }
+        },
+        "server/src/message-intent.ts": {
+          "lines": {
+            "covered": 8,
+            "total": 8,
+            "pct": 100
+          },
+          "branches": {
+            "covered": 4,
+            "total": 4,
+            "pct": 100
+          }
+        },
+        "server/src/mission-context.ts": {
+          "lines": {
+            "covered": 37,
+            "total": 37,
+            "pct": 100
+          },
+          "branches": {
+            "covered": 15,
+            "total": 19,
+            "pct": 78.94
+          }
+        },
+        "server/src/missions.ts": {
+          "lines": {
+            "covered": 1189,
+            "total": 1219,
+            "pct": 97.53
+          },
+          "branches": {
+            "covered": 655,
+            "total": 786,
+            "pct": 83.33
+          }
+        },
+        "server/src/mobile-protocol.ts": {
+          "lines": {
+            "covered": 93,
+            "total": 95,
+            "pct": 97.89
+          },
+          "branches": {
+            "covered": 8,
+            "total": 9,
+            "pct": 88.88
+          }
+        },
+        "server/src/partial-json.ts": {
+          "lines": {
+            "covered": 212,
+            "total": 218,
+            "pct": 97.24
+          },
+          "branches": {
+            "covered": 144,
+            "total": 150,
+            "pct": 96
+          }
+        },
+        "server/src/process-tree.ts": {
+          "lines": {
+            "covered": 84,
+            "total": 84,
+            "pct": 100
+          },
+          "branches": {
+            "covered": 57,
+            "total": 59,
+            "pct": 96.61
+          }
+        },
+        "server/src/project-guard.ts": {
+          "lines": {
+            "covered": 99,
+            "total": 103,
+            "pct": 96.11
+          },
+          "branches": {
+            "covered": 47,
+            "total": 54,
+            "pct": 87.03
+          }
+        },
+        "server/src/protocol.ts": {
+          "lines": {
+            "covered": 519,
+            "total": 519,
+            "pct": 100
+          },
+          "branches": {
+            "covered": 16,
+            "total": 16,
+            "pct": 100
+          }
+        },
+        "server/src/provider-config-protocol.ts": {
+          "lines": {
+            "covered": 67,
+            "total": 67,
+            "pct": 100
+          },
+          "branches": {
+            "covered": 1,
+            "total": 1,
+            "pct": 100
+          }
+        },
+        "server/src/provider-config.ts": {
+          "lines": {
+            "covered": 629,
+            "total": 685,
+            "pct": 91.82
+          },
+          "branches": {
+            "covered": 309,
+            "total": 346,
+            "pct": 89.3
+          }
+        },
+        "server/src/provider-key.ts": {
+          "lines": {
+            "covered": 137,
+            "total": 140,
+            "pct": 97.85
+          },
+          "branches": {
+            "covered": 48,
+            "total": 59,
+            "pct": 81.35
+          }
+        },
+        "server/src/provider-oauth.ts": {
+          "lines": {
+            "covered": 307,
+            "total": 321,
+            "pct": 95.63
+          },
+          "branches": {
+            "covered": 121,
+            "total": 142,
+            "pct": 85.21
+          }
+        },
+        "server/src/provider-presets.ts": {
+          "lines": {
+            "covered": 53,
+            "total": 53,
+            "pct": 100
+          },
+          "branches": {
+            "covered": 18,
+            "total": 18,
+            "pct": 100
+          }
+        },
+        "server/src/resume.ts": {
+          "lines": {
+            "covered": 15,
+            "total": 15,
+            "pct": 100
+          },
+          "branches": {
+            "covered": 22,
+            "total": 22,
+            "pct": 100
+          }
+        },
+        "server/src/routine-calendar.ts": {
+          "lines": {
+            "covered": 309,
+            "total": 313,
+            "pct": 98.72
+          },
+          "branches": {
+            "covered": 170,
+            "total": 185,
+            "pct": 91.89
+          }
+        },
+        "server/src/routines.ts": {
+          "lines": {
+            "covered": 493,
+            "total": 503,
+            "pct": 98.01
+          },
+          "branches": {
+            "covered": 211,
+            "total": 237,
+            "pct": 89.02
+          }
+        },
+        "server/src/sandbox.ts": {
+          "lines": {
+            "covered": 248,
+            "total": 251,
+            "pct": 98.8
+          },
+          "branches": {
+            "covered": 133,
+            "total": 144,
+            "pct": 92.36
+          }
+        },
+        "server/src/skill-draft-from-thread.ts": {
+          "lines": {
+            "covered": 99,
+            "total": 99,
+            "pct": 100
+          },
+          "branches": {
+            "covered": 32,
+            "total": 35,
+            "pct": 91.42
+          }
+        },
+        "server/src/skills.ts": {
+          "lines": {
+            "covered": 500,
+            "total": 513,
+            "pct": 97.46
+          },
+          "branches": {
+            "covered": 217,
+            "total": 255,
+            "pct": 85.09
+          }
+        },
+        "server/src/source.ts": {
+          "lines": {
+            "covered": 69,
+            "total": 69,
+            "pct": 100
+          },
+          "branches": {
+            "covered": 19,
+            "total": 21,
+            "pct": 90.47
+          }
+        },
+        "server/src/sql-rows.ts": {
+          "lines": {
+            "covered": 35,
+            "total": 38,
+            "pct": 92.1
+          },
+          "branches": {
+            "covered": 14,
+            "total": 19,
+            "pct": 73.68
+          }
+        },
+        "server/src/store.ts": {
+          "lines": {
+            "covered": 2967,
+            "total": 3008,
+            "pct": 98.63
+          },
+          "branches": {
+            "covered": 1202,
+            "total": 1320,
+            "pct": 91.06
+          }
+        },
+        "server/src/task.ts": {
+          "lines": {
+            "covered": 51,
+            "total": 51,
+            "pct": 100
+          },
+          "branches": {
+            "covered": 47,
+            "total": 48,
+            "pct": 97.91
+          }
+        },
+        "server/src/tool-desk.ts": {
+          "lines": {
+            "covered": 702,
+            "total": 729,
+            "pct": 96.29
+          },
+          "branches": {
+            "covered": 395,
+            "total": 449,
+            "pct": 87.97
+          }
+        },
+        "server/src/tool-ledger.ts": {
+          "lines": {
+            "covered": 1330,
+            "total": 1354,
+            "pct": 98.22
+          },
+          "branches": {
+            "covered": 414,
+            "total": 477,
+            "pct": 86.79
+          }
+        },
+        "server/src/tool-provider.ts": {
+          "lines": {
+            "covered": 29,
+            "total": 29,
+            "pct": 100
+          },
+          "branches": {
+            "covered": 10,
+            "total": 10,
+            "pct": 100
+          }
+        },
+        "server/src/tools-protocol.ts": {
+          "lines": {
+            "covered": 184,
+            "total": 184,
+            "pct": 100
+          },
+          "branches": {
+            "covered": 2,
+            "total": 2,
+            "pct": 100
+          }
+        },
+        "server/src/usage-ledger.ts": {
+          "lines": {
+            "covered": 163,
+            "total": 163,
+            "pct": 100
+          },
+          "branches": {
+            "covered": 36,
+            "total": 38,
+            "pct": 94.73
+          }
+        },
+        "server/src/visual-kit.ts": {
+          "lines": {
+            "covered": 177,
+            "total": 177,
+            "pct": 100
+          },
+          "branches": {
+            "covered": 8,
+            "total": 8,
+            "pct": 100
+          }
+        },
+        "server/src/visual-provenance.ts": {
+          "lines": {
+            "covered": 17,
+            "total": 17,
+            "pct": 100
+          },
+          "branches": {
+            "covered": 25,
+            "total": 25,
+            "pct": 100
+          }
+        },
+        "server/src/visual-renderer.ts": {
+          "lines": {
+            "covered": 197,
+            "total": 197,
+            "pct": 100
+          },
+          "branches": {
+            "covered": 45,
+            "total": 46,
+            "pct": 97.82
+          }
+        },
+        "server/src/web-admission.ts": {
+          "lines": {
+            "covered": 24,
+            "total": 24,
+            "pct": 100
+          },
+          "branches": {
+            "covered": 7,
+            "total": 8,
+            "pct": 87.5
+          }
+        },
+        "server/src/web-search.ts": {
+          "lines": {
+            "covered": 308,
+            "total": 316,
+            "pct": 97.46
+          },
+          "branches": {
+            "covered": 147,
+            "total": 169,
+            "pct": 86.98
+          }
+        },
+        "server/src/worker.ts": {
+          "lines": {
+            "covered": 224,
+            "total": 227,
+            "pct": 98.67
+          },
+          "branches": {
+            "covered": 120,
+            "total": 127,
+            "pct": 94.48
+          }
+        }
       }
     },
     "startup": {
       "probe": "node server/dist/src/main.js, empty MINO_DATA_DIR, MINO_CODEX_BIN=/bin/false; time from spawn to the {\"event\":\"ready\"} log line; 1 warm-up run then 7 measured runs, one after another",
       "unit": "ms",
-      "median": 328,
-      "min": 326,
-      "max": 337,
+      "median": 346,
+      "min": 324,
+      "max": 406,
       "samples": [
-        328,
-        326,
-        328,
-        328,
+        324,
+        329,
         330,
-        327,
-        337
+        346,
+        348,
+        370,
+        406
       ]
     }
   },
@@ -815,9 +2003,9 @@
   "deadCode": {
     "counts": {
       "files": 0,
-      "exports": 131,
+      "exports": 113,
       "nsExports": 0,
-      "types": 98,
+      "types": 92,
       "nsTypes": 0,
       "enumMembers": 0,
       "duplicates": 0
@@ -837,8 +2025,6 @@
         "server/src/admission-protocol.ts:41 CostSchema",
         "server/src/admission-protocol.ts:51 BudgetSchema",
         "server/src/admission-protocol.ts:59 PolicySchema",
-        "server/src/agent-engine.ts:23 AGENT_DISABLED_FEATURES",
-        "server/src/agent-engine.ts:28 AGENT_CONFIG_ARGS",
         "server/src/agent-engine.ts:394 sandboxPolicy",
         "server/src/agent-engine.ts:401 confirmsSandbox",
         "server/src/agent-engine.ts:81 AGENT_ERRORS",
@@ -881,10 +2067,6 @@
         "server/src/memory-protocol.ts:52 SYNC_STATES",
         "server/src/memory-protocol.ts:57 ScopeViewSchema",
         "server/src/memory-protocol.ts:77 MemoryViewSchema",
-        "server/src/mobile-protocol.ts:103 DeviceSessionSchema",
-        "server/src/mobile-protocol.ts:105 BrowserSessionSchema",
-        "server/src/mobile-protocol.ts:107 BrowserSessionStatusSchema",
-        "server/src/mobile-protocol.ts:111 CommandSchema",
         "server/src/mobile-protocol.ts:90 phoneCheckinActions",
         "server/src/protocol.ts:224 ProfilePhotoSchema",
         "server/src/protocol.ts:225 ProfileViewSchema",
@@ -938,18 +2120,6 @@
         "src/documents/source.tsx:8 sourceAge",
         "src/events/index.tsx:43 RULES",
         "src/governance/config-kit.tsx:47 SOURCE_LABELS",
-        "src/protocol-lite.ts:109 BROWSER_SESSIONS_PATH",
-        "src/protocol-lite.ts:157 MISSION_MODES",
-        "src/protocol-lite.ts:159 isAutomaticTrigger",
-        "src/protocol-lite.ts:22 CONTEXT_SIZES",
-        "src/protocol-lite.ts:23 DEFAULT_CONTEXT_SIZE",
-        "src/protocol-lite.ts:24 DEFAULT_REPLY_STYLE",
-        "src/protocol-lite.ts:26 REPLY_STYLES",
-        "src/protocol-lite.ts:35 WORK_STATES",
-        "src/protocol-lite.ts:44 ROUTINE_STATES",
-        "src/protocol-lite.ts:52 CHECKIN_STATES",
-        "src/protocol-lite.ts:54 SUBSCRIPTION_STATES",
-        "src/protocol-lite.ts:93 PROFILE_LIMITS",
         "src/routines/index.tsx:50 RULES",
         "src/theme/contrast.ts:22 relativeLuminance",
         "src/theme/contrast.ts:5 hexToRgb",
@@ -1008,12 +2178,6 @@
         "server/src/memory-ledger.ts:75 Hold",
         "server/src/memory-ledger.ts:81 Manifest",
         "server/src/mobile-protocol.ts:104 DeviceSession",
-        "server/src/mobile-protocol.ts:106 BrowserSession",
-        "server/src/mobile-protocol.ts:112 Command",
-        "server/src/mobile-protocol.ts:72 MobileSnapshot",
-        "server/src/mobile-protocol.ts:73 MobileBot",
-        "server/src/mobile-protocol.ts:74 MobileWork",
-        "server/src/mobile-protocol.ts:75 MobileTask",
         "server/src/mobile-protocol.ts:88 MobileCheckin",
         "server/src/partial-json.ts:12 PartialText",
         "server/src/protocol.ts:194 CheckinState",
@@ -1061,6 +2225,42 @@
       "nsTypes": [],
       "enumMembers": [],
       "duplicates": []
+    },
+    "usedOutsideImportGraph": {
+      "counts": {
+        "mobileCopy": 10,
+        "dynamicImport": 14
+      },
+      "list": {
+        "mobileCopy": [
+          "server/src/mobile-protocol.ts:103 DeviceSessionSchema (used by server/mobile through server/mobile/src/generated/mobile-protocol.ts)",
+          "server/src/mobile-protocol.ts:105 BrowserSessionSchema (used by server/mobile through server/mobile/src/generated/mobile-protocol.ts)",
+          "server/src/mobile-protocol.ts:106 BrowserSession (used by server/mobile through server/mobile/src/generated/mobile-protocol.ts)",
+          "server/src/mobile-protocol.ts:107 BrowserSessionStatusSchema (used by server/mobile through server/mobile/src/generated/mobile-protocol.ts)",
+          "server/src/mobile-protocol.ts:111 CommandSchema (used by server/mobile through server/mobile/src/generated/mobile-protocol.ts)",
+          "server/src/mobile-protocol.ts:112 Command (used by server/mobile through server/mobile/src/generated/mobile-protocol.ts)",
+          "server/src/mobile-protocol.ts:72 MobileSnapshot (used by server/mobile through server/mobile/src/generated/mobile-protocol.ts)",
+          "server/src/mobile-protocol.ts:73 MobileBot (used by server/mobile through server/mobile/src/generated/mobile-protocol.ts)",
+          "server/src/mobile-protocol.ts:74 MobileWork (used by server/mobile through server/mobile/src/generated/mobile-protocol.ts)",
+          "server/src/mobile-protocol.ts:75 MobileTask (used by server/mobile through server/mobile/src/generated/mobile-protocol.ts)"
+        ],
+        "dynamicImport": [
+          "server/src/agent-engine.ts:23 AGENT_DISABLED_FEATURES (read by server/tools/verify-coordination-real.mjs)",
+          "server/src/agent-engine.ts:28 AGENT_CONFIG_ARGS (read by server/tools/verify-coordination-real.mjs)",
+          "src/protocol-lite.ts:109 BROWSER_SESSIONS_PATH (read by server/test/protocol-lite.test.ts)",
+          "src/protocol-lite.ts:157 MISSION_MODES (read by server/test/protocol-lite.test.ts)",
+          "src/protocol-lite.ts:159 isAutomaticTrigger (read by server/test/protocol-lite.test.ts)",
+          "src/protocol-lite.ts:22 CONTEXT_SIZES (read by server/test/protocol-lite.test.ts)",
+          "src/protocol-lite.ts:23 DEFAULT_CONTEXT_SIZE (read by server/test/protocol-lite.test.ts)",
+          "src/protocol-lite.ts:24 DEFAULT_REPLY_STYLE (read by server/test/protocol-lite.test.ts)",
+          "src/protocol-lite.ts:26 REPLY_STYLES (read by server/test/protocol-lite.test.ts)",
+          "src/protocol-lite.ts:35 WORK_STATES (read by server/test/protocol-lite.test.ts)",
+          "src/protocol-lite.ts:44 ROUTINE_STATES (read by server/test/protocol-lite.test.ts)",
+          "src/protocol-lite.ts:52 CHECKIN_STATES (read by server/test/protocol-lite.test.ts)",
+          "src/protocol-lite.ts:54 SUBSCRIPTION_STATES (read by server/test/protocol-lite.test.ts)",
+          "src/protocol-lite.ts:93 PROFILE_LIMITS (read by server/test/protocol-lite.test.ts)"
+        ]
+      }
     }
   },
   "files": [

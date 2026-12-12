@@ -8,10 +8,10 @@
 // --runtime also builds and measures server test coverage, the test count, bundle sizes and server startup.
 // Startup time is noisy: it is reported as the median, minimum and maximum of several runs, never as one number.
 import { execFileSync, spawn } from "node:child_process";
-import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
-import { join, relative, resolve } from "node:path";
+import { basename, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { gzipSync } from "node:zlib";
 import tsParser from "@typescript-eslint/parser";
@@ -32,6 +32,7 @@ const rel = (path) => relative(ROOT, path).split("\\").join("/");
 const run = (cmd, argv, options = {}) =>
   execFileSync(cmd, argv, { cwd: ROOT, encoding: "utf8", maxBuffer: 256 << 20, stdio: ["ignore", "pipe", "pipe"], ...options });
 const bin = (name) => join(ROOT, "node_modules/.bin", name);
+const inRoots = (path) => ROOTS.some((root) => path.startsWith(`${root}/`));
 const round = (n, digits = 2) => Math.round(n * 10 ** digits) / 10 ** digits;
 const byKey = (key) => (a, b) => (key(a) < key(b) ? -1 : key(a) > key(b) ? 1 : 0);
 
@@ -162,16 +163,66 @@ function measureDuplication(tmp) {
   return { settings: JSCPD, clones: clones.length, duplicatedLines: total.duplicatedLines, percentage: round(total.percentage), list: clones };
 }
 
-/** Entry points of every consumer of the three roots, so code used only by tests or tools is not counted as dead. */
+/**
+ * Entry points of every consumer of the three roots, so code used only by tests or tools is not counted as dead.
+ * server/mobile is a workspace only to see its use of the contract files it copies (see mobileCopies).
+ */
 const KNIP_CONFIG = {
   workspaces: {
     ".": { entry: ["src/main.tsx", "src/theme/boot.ts", "tests/**/*.ts"], project: ["src/**/*.{ts,tsx}"] },
     server: { entry: ["src/main.ts", "test/**/*.ts", "web/*.ts", "tools/*.mjs"], project: ["src/**/*.ts"] },
+    "server/mobile": { entry: ["index.ts", "App.tsx", "tests/**/*.ts"], project: ["src/**/*.{ts,tsx}"], expo: false, metro: false },
     desktop: { entry: ["src/main.ts", "src/preload.ts", "src/server-guard.ts", "test/**/*.ts"], project: ["src/**/*.ts"] },
   },
 };
 const KNIP_KINDS = ["files", "exports", "nsExports", "types", "nsTypes", "enumMembers", "duplicates"];
 
+/**
+ * Imports knip cannot follow: a computed path to a source file, or to its tsc output in dist/.
+ * `via` must appear in the consumer, and `names` captures the export names the consumer reads.
+ */
+const DYNAMIC_IMPORTS = [
+  { target: "src/protocol-lite.ts", consumer: "server/test/protocol-lite.test.ts", via: "src/protocol-lite.ts", names: /\blite\.(\w+)/g },
+  {
+    target: "server/src/agent-engine.ts",
+    consumer: "server/tools/verify-coordination-real.mjs",
+    via: "dist/src/agent-engine.js",
+    names: /\{([^}]+)\} = await import\(join\(build, 'dist\/src\/agent-engine\.js'\)\)/g,
+  },
+];
+
+/** server/mobile/scripts/sync-contract.mjs copies these server/src files byte for byte into server/mobile/src/generated/. */
+function mobileCopies() {
+  const script = readFileSync(join(ROOT, "server/mobile/scripts/sync-contract.mjs"), "utf8");
+  const list = /const files = \[([^\]]+)\]/.exec(script);
+  if (!list) throw new Error("server/mobile/scripts/sync-contract.mjs: the list of copied files is not found");
+  const copies = new Map();
+  for (const name of [...list[1].matchAll(/"([^"]+)"/g)].map((m) => m[1])) {
+    const [source, copy] = [`server/src/${name}`, `server/mobile/src/generated/${name}`];
+    if (!readFileSync(join(ROOT, source)).equals(readFileSync(join(ROOT, copy)))) throw new Error(`${copy} differs from ${source}`);
+    copies.set(source, copy);
+  }
+  return copies;
+}
+
+/** target file -> export name -> the consumer that reads it. */
+function dynamicImportNames() {
+  const byTarget = new Map();
+  for (const { target, consumer, via, names } of DYNAMIC_IMPORTS) {
+    const code = readFileSync(join(ROOT, consumer), "utf8");
+    const found = [...code.matchAll(names)].flatMap((m) => m[1].split(/[\s,]+/)).filter(Boolean);
+    if (!code.includes(via) || found.length === 0) throw new Error(`${consumer}: the dynamic import of ${target} is not found`);
+    const used = byTarget.get(target) ?? new Map();
+    for (const name of found) used.set(name, consumer);
+    byTarget.set(target, used);
+  }
+  return byTarget;
+}
+
+/**
+ * Exports knip calls unused, minus two kinds it cannot see: use by the mobile copy of a contract file, and use through
+ * a dynamic import. Those are listed apart, never dropped. Findings inside server/mobile itself are out of scope.
+ */
 function measureDeadCode(tmp) {
   const config = join(tmp, "knip.json");
   writeFileSync(config, JSON.stringify(KNIP_CONFIG));
@@ -183,17 +234,28 @@ function measureDeadCode(tmp) {
     if (error.status !== 1 || !error.stdout) throw error;
     stdout = error.stdout;
   }
-  const items = Object.fromEntries(KNIP_KINDS.map((kind) => [kind, []]));
-  for (const issue of JSON.parse(stdout).issues) {
-    for (const kind of KNIP_KINDS) {
-      for (const item of issue[kind]) {
+  const findings = JSON.parse(stdout).issues.flatMap((issue) =>
+    KNIP_KINDS.flatMap((kind) =>
+      issue[kind].map((item) => {
         const name = Array.isArray(item) ? item.map((i) => i.name).join(" = ") : item.name;
-        items[kind].push(kind === "files" ? issue.file : `${issue.file}:${item.line ?? (item[0]?.line ?? 0)} ${name}`);
-      }
-    }
+        return { kind, file: issue.file, name, at: kind === "files" ? "" : `:${item.line ?? (item[0]?.line ?? 0)} ${name}` };
+      })));
+  const copies = mobileCopies();
+  const deadInCopy = new Set(findings.map((f) => `${f.kind} ${f.file}${f.at}`));
+  const dynamic = dynamicImportNames();
+  const items = Object.fromEntries(KNIP_KINDS.map((kind) => [kind, []]));
+  const usedOutsideImportGraph = { mobileCopy: [], dynamicImport: [] };
+  for (const { kind, file, name, at } of findings) {
+    if (!inRoots(file)) continue;
+    const copy = copies.get(file);
+    const consumer = dynamic.get(file)?.get(name);
+    if (copy && !deadInCopy.has(`${kind} ${copy}${at}`)) usedOutsideImportGraph.mobileCopy.push(`${file}${at} (used by server/mobile through ${copy})`);
+    else if (consumer) usedOutsideImportGraph.dynamicImport.push(`${file}${at} (read by ${consumer})`);
+    else items[kind].push(`${file}${at}`);
   }
-  for (const kind of KNIP_KINDS) items[kind].sort();
-  return { counts: Object.fromEntries(KNIP_KINDS.map((kind) => [kind, items[kind].length])), list: items };
+  for (const list of [...Object.values(items), ...Object.values(usedOutsideImportGraph)]) list.sort();
+  const count = (lists) => Object.fromEntries(Object.entries(lists).map(([key, list]) => [key, list.length]));
+  return { counts: count(items), list: items, usedOutsideImportGraph: { counts: count(usedOutsideImportGraph), list: usedOutsideImportGraph } };
 }
 
 const CRUISES = [
@@ -237,7 +299,7 @@ function cyclesOf(edges) {
 }
 
 function measureCycles() {
-  const inScope = (path) => ROOTS.some((root) => path.startsWith(`${root}/`)) && SOURCE.test(path);
+  const inScope = (path) => inRoots(path) && SOURCE.test(path);
   const edges = new Map();
   for (const { root, tsConfig } of CRUISES) {
     const report = JSON.parse(run(bin("depcruise"), ["--no-config", "--ts-pre-compilation-deps", "--output-type", "json",
@@ -247,7 +309,8 @@ function measureCycles() {
       for (const dep of module.dependencies) {
         if (!inScope(dep.resolved)) continue;
         const key = `${module.source}\0${dep.resolved}`;
-        const typeOnly = dep.dependencyTypes.includes("type-only");
+        // `import type` is "type-only"; a `typeof import("…")` type is "type-import". Neither runs.
+        const typeOnly = dep.dependencyTypes.some((type) => type === "type-only" || type === "type-import");
         edges.set(key, (edges.get(key) ?? true) && typeOnly);
       }
     }
@@ -300,10 +363,10 @@ function filesUnder(dir) {
     .sort();
 }
 
-/** Bytes of what ships, source maps excluded. Hashed chunk names lose their hash so two builds compare. */
-function bundleSize(dir) {
+/** Bytes of these files, raw and gzip. Hashed chunk names lose their hash so two builds compare. */
+function bundleSize(dir, paths) {
   const files = {};
-  for (const path of filesUnder(dir).filter((p) => !p.endsWith(".map"))) {
+  for (const path of paths) {
     const name = relative(dir, path).split("\\").join("/").replace(/-[A-Z0-9]{8}(\.\w+)$/, "-[hash]$1");
     const bytes = readFileSync(path);
     const row = (files[name] ??= { count: 0, bytes: 0, gzip: 0 });
@@ -313,6 +376,38 @@ function bundleSize(dir) {
   }
   const rows = Object.values(files);
   return { bytes: rows.reduce((s, r) => s + r.bytes, 0), gzip: rows.reduce((s, r) => s + r.gzip, 0), files };
+}
+
+/**
+ * server/dist/web holds three things that change for different reasons, so each is measured alone: the React app
+ * (scripts/build.mjs), the older server/web scripts (the esbuild step of the server build) and the vendor copies that
+ * scripts/build.mjs copies whole. The server tsc step also emits there the server/web modules that server/test
+ * imports: they never ship, so they are listed apart. A file no part claims stops the report.
+ */
+function webBundles() {
+  const dir = join(ROOT, "server/dist/web");
+  const build = JSON.parse(readFileSync(join(ROOT, "server/package.json"), "utf8")).scripts.build;
+  const entries = /esbuild ((?:web\/[\w-]+\.ts )+)/.exec(build);
+  if (!entries) throw new Error("server/package.json: the esbuild entries of the build script are not found");
+  const legacyEntries = new Set(entries[1].trim().split(/\s+/).map((path) => `${basename(path, ".ts")}.js`));
+  const partOf = (name) => {
+    if (name.startsWith("vendor/")) return "vendor";
+    if (/^(react-app\.|chunks\/)/.test(name) || name === "theme-init.js" || name === "react.html") return "react";
+    if (legacyEntries.has(name)) return "legacy";
+    if (/^[\w-]+\.js$/.test(name) && existsSync(join(ROOT, "server/web", name.replace(/\.js$/, ".ts")))) return "testArtifacts";
+    throw new Error(`server/dist/web/${name}: no bundle part claims this file`);
+  };
+  const paths = { react: [], legacy: [], vendor: [], testArtifacts: [] };
+  for (const path of filesUnder(dir).filter((p) => !p.endsWith(".map"))) paths[partOf(relative(dir, path).split("\\").join("/"))].push(path);
+  const size = Object.fromEntries(Object.entries(paths).map(([part, list]) => [part, bundleSize(dir, list)]));
+  return {
+    scope: "server/dist/web after removing it and running `npm run build --prefix server`, *.map excluded",
+    react: { scope: "react-app.*, chunks/*, theme-init.js, react.html (scripts/build.mjs)", ...size.react },
+    legacy: { scope: `${[...legacyEntries].sort().join(", ")} (esbuild entries of server/web in the server build)`, ...size.legacy },
+    vendor: { scope: "vendor/* (copied whole by scripts/build.mjs, never bundled)", ...size.vendor },
+    total: { bytes: size.react.bytes + size.legacy.bytes + size.vendor.bytes, gzip: size.react.gzip + size.legacy.gzip + size.vendor.gzip },
+    excluded: { testArtifacts: { scope: "server/web modules emitted by the server tsc step because server/test imports them", ...size.testArtifacts } },
+  };
 }
 
 function measureCoverage(tmp) {
@@ -330,14 +425,19 @@ function measureCoverage(tmp) {
   })();
   const summary = readFileSync(tap, "utf8");
   const count = (key) => Number(new RegExp(`^# ${key} (\\d+)$`, "m").exec(summary)?.[1] ?? NaN);
-  const total = JSON.parse(readFileSync(join(reportDir, "coverage-summary.json"), "utf8")).total;
-  const pct = (k) => ({ covered: total[k].covered, total: total[k].total, pct: round(total[k].pct) });
+  const { total, ...byFile } = JSON.parse(readFileSync(join(reportDir, "coverage-summary.json"), "utf8"));
+  const pct = (row) => ({ covered: row.covered, total: row.total, pct: round(row.pct) });
+  // Keyed by the source file, so a later step can compare the modules it touches with this baseline.
+  const files = Object.entries(byFile)
+    .map(([path, row]) => [rel(path).replace(/^server\/dist\/src\/(.*)\.js$/, "server/src/$1.ts"), { lines: pct(row.lines), branches: pct(row.branches) }])
+    .sort(byKey(([path]) => path));
   return {
     tests: { result, tests: count("tests"), suites: count("suites"), pass: count("pass"), fail: count("fail"), skipped: count("skipped"), todo: count("todo"), cancelled: count("cancelled") },
     coverage: {
       scope: "server/dist/src/**/*.js (tsc output; server/tsconfig.json emits no source maps), all files included",
       command: "c8 --all node --test --test-concurrency=1 --test-global-setup=dist/test/global-setup.js dist/test/*.test.js (in server/)",
-      lines: pct("lines"), statements: pct("statements"), functions: pct("functions"), branches: pct("branches"),
+      lines: pct(total.lines), statements: pct(total.statements), functions: pct(total.functions), branches: pct(total.branches),
+      files: Object.fromEntries(files),
     },
   };
 }
@@ -394,13 +494,18 @@ async function measureStartup(tmp) {
 }
 
 async function measureRuntime(tmp) {
+  // A clean output: files left by an earlier build would count as shipped.
+  rmSync(join(ROOT, "server/dist/web"), { recursive: true, force: true });
   run("npm", ["run", "build", "--prefix", "server"], { stdio: ["ignore", "pipe", "inherit"] });
   run("npm", ["run", "build", "--prefix", "desktop"], { stdio: ["ignore", "pipe", "inherit"] });
   return {
     environment: { node: process.version, platform: `${process.platform}-${process.arch}` },
     bundles: {
-      web: { scope: "server/dist/web after `npm run build --prefix server`, *.map excluded", ...bundleSize(join(ROOT, "server/dist/web")) },
-      desktop: { scope: "desktop/dist/src after `npm run build --prefix desktop` (tsc, no bundler)", ...bundleSize(join(ROOT, "desktop/dist/src")) },
+      web: webBundles(),
+      desktop: {
+        scope: "desktop/dist/src after `npm run build --prefix desktop` (tsc, no bundler), *.map excluded",
+        ...bundleSize(join(ROOT, "desktop/dist/src"), filesUnder(join(ROOT, "desktop/dist/src")).filter((p) => !p.endsWith(".map"))),
+      },
     },
     ...measureCoverage(tmp),
     startup: await measureStartup(tmp),
@@ -420,7 +525,7 @@ function summarize({ files, functions }, duplication, deadCode, cycles) {
     functionsByLines: over(functions, "lines", LIMITS.functionLines),
     cognitive: { total: functions.reduce((s, f) => s + f.cognitive, 0), max: Math.max(0, ...functions.map((f) => f.cognitive)), functionsOver: over(functions, "cognitive", LIMITS.cognitive) },
     duplication: { clones: duplication.clones, duplicatedLines: duplication.duplicatedLines, percentage: duplication.percentage },
-    deadCode: deadCode.counts,
+    deadCode: { ...deadCode.counts, usedOutsideImportGraph: deadCode.usedOutsideImportGraph.counts },
     cycles: { runtime: cycles.runtime, withTypeImports: cycles.withTypeImports },
   };
 }
@@ -435,9 +540,12 @@ function headline(report) {
   const r = report.runtime;
   if (r) {
     rows.runtime = {
-      tests: r.tests.tests, testsFailed: r.tests.fail,
+      testsResult: r.tests.result, tests: r.tests.tests, testsFailed: r.tests.fail, testsSkipped: r.tests.skipped,
       coverageLinesPct: r.coverage.lines.pct, coverageBranchesPct: r.coverage.branches.pct, coverageFunctionsPct: r.coverage.functions.pct,
-      webBundleBytes: r.bundles.web.bytes, webBundleGzip: r.bundles.web.gzip, desktopBundleBytes: r.bundles.desktop.bytes,
+      webReactBytes: r.bundles.web.react.bytes, webReactGzip: r.bundles.web.react.gzip,
+      webLegacyBytes: r.bundles.web.legacy.bytes, webLegacyGzip: r.bundles.web.legacy.gzip,
+      webVendorBytes: r.bundles.web.vendor.bytes, webVendorGzip: r.bundles.web.vendor.gzip,
+      desktopBundleBytes: r.bundles.desktop.bytes,
       startupMedianMs: r.startup.median,
     };
   }
@@ -446,7 +554,9 @@ function headline(report) {
 
 function markdown(report, baseline) {
   const now = headline(report);
-  const before = baseline ? headline(baseline) : {};
+  // A baseline of another schema has other keys and shapes: no delta is computed against it.
+  const comparable = baseline?.schema === report.schema;
+  const before = comparable ? headline(baseline) : {};
   const delta = (key) => {
     if (!(key in before) || typeof now[key] !== "number") return "";
     const d = round(now[key] - before[key]);
@@ -454,7 +564,8 @@ function markdown(report, baseline) {
   };
   const table = (head, rows) => [`| ${head.join(" | ")} |`, `|${head.map(() => " --- ").join("|")}|`, ...rows.map((r) => `| ${r.join(" | ")} |`)].join("\n");
   const out = ["# Rapport de lisibilité", "", `Racines : ${ROOTS.map((r) => `\`${r}/\``).join(", ")}. Aucun seuil n'est appliqué (étape 0 du ticket #192).`, ""];
-  out.push(table(["Mesure", "Valeur", baseline ? "Écart / référence" : "—"], Object.keys(now).map((k) => [k, String(now[k]), delta(k)])), "");
+  if (baseline && !comparable) out.push(`Référence au schéma ${baseline.schema}, rapport au schéma ${report.schema} : aucun écart calculé.`, "");
+  out.push(table(["Mesure", "Valeur", comparable ? "Écart / référence" : "—"], Object.keys(now).map((k) => [k, String(now[k]), delta(k)])), "");
   out.push(`## Fichiers les plus longs`, "", table(["Fichier", "Lignes", "Fonctions", "Complexité"],
     [...report.files].sort((a, b) => b.lines - a.lines || byKey((f) => f.path)(a, b)).slice(0, TOP).map((f) => [`\`${f.path}\``, f.lines, f.functions, f.cognitive])), "");
   out.push(`## Fonctions les plus complexes (cognitive, sonarjs)`, "", table(["Fonction", "Emplacement", "Complexité", "Lignes"],
@@ -462,6 +573,8 @@ function markdown(report, baseline) {
   out.push(`## Points chauds (churn × complexité)`, "", table(["Fichier", "Churn", "Complexité", "Score"],
     report.hotspots.byScore.map((h) => [`\`${h.path}\``, h.churn, h.cognitive, h.score])), "");
   out.push(`Fichiers touchés par des commits \`fix\` : ${report.hotspots.byFixCommits.map((h) => `\`${h.path}\` (${h.fixCommits})`).join(", ") || "aucun"}.`, "");
+  const outside = report.deadCode.usedOutsideImportGraph.counts;
+  out.push(`## Code mort`, "", `Exports et types que knip croit inutilisés mais qui ont un vrai consommateur hors de son graphe : ${outside.mobileCopy} par la copie mobile des contrats, ${outside.dynamicImport} par un import dynamique. Ils ne comptent pas comme morts ; la liste est dans \`deadCode.usedOutsideImportGraph\`.`, "");
   out.push(`## Cycles d'imports`, "", `${report.cycles.runtime} à l'exécution, ${report.cycles.withTypeImports} en comptant les imports de type.`, "");
   for (const cycle of report.cycles.list.withTypeImports) out.push(`- ${cycle.map((f) => `\`${f}\``).join(" ↔ ")}`);
   if (report.runtime) {
@@ -480,7 +593,7 @@ try {
   const cycles = measureCycles();
   const hotspots = measureHotspots(measured.files);
   const report = {
-    schema: 1,
+    schema: 2,
     roots: ROOTS,
     tools: toolVersions(),
     limits: LIMITS,
