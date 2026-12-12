@@ -856,8 +856,7 @@ export function createIntegrationsDesk(options: IntegrationsDeskOptions): Integr
         if (!saved.budgets) return false;
         for (const [budget, ceiling] of Object.entries(saved.budgets)) {
           if (fromEnv.budgets.has(budget)) continue;
-          const spendMicros = budget === 'compatible' ? null : ceiling.spendPerDayUsdMicros;
-          runtime.budgets.setBudget(budget, { callsPerDay: ceiling.callsPerDay, ...(spendMicros === null ? {} : { spendPerDay: { currency: 'USD', micros: spendMicros } }) });
+          runtime.budgets.setBudget(budget, { callsPerDay: ceiling.callsPerDay, ...(ceiling.spendPerDayUsdMicros === null ? {} : { spendPerDay: { currency: 'USD', micros: ceiling.spendPerDayUsdMicros } }) });
         }
       }),
       restoreSection('telegram', async () => {

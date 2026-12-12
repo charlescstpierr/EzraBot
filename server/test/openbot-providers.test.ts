@@ -690,12 +690,88 @@ test('compatible rejects USD spend caps in Governance and admission, and costUsd
     const allowed = await desk.save({ section: 'budget', budget: 'compatible', callsPerDay: 100, spendPerDayUsdMicros: null });
     assert.equal(allowed.status, 200);
 
-    // Even if spendPerDay arrives directly on the admission policy, compatible refuses rather than bypassing the cap.
+    // Even if spendPerDay arrives directly on the admission policy (USD or another currency), compatible refuses rather than bypassing the cap.
     store.admission.setBudget('compatible', { callsPerDay: 100, spendPerDay: { currency: 'USD', micros: 0 } });
-    const reservation = store.admission.reserve({ capability: 'compatible.chat', source: { kind: 'lead', id: 'm1' }, target: { kind: 'chat', id: 'a1' } });
-    assert.equal(reservation.ok, false);
+    assert.equal(store.admission.reserve({ capability: 'compatible.chat', source: { kind: 'lead', id: 'm1' }, target: { kind: 'chat', id: 'a1' } }).ok, false);
+    store.admission.setBudget('compatible', { callsPerDay: 100, spendPerDay: { currency: 'EUR', micros: 0 } });
+    assert.equal(store.admission.reserve({ capability: 'compatible.chat', source: { kind: 'lead', id: 'm2' }, target: { kind: 'chat', id: 'a2' } }).ok, false);
   } finally {
     store.close();
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('cancelling an xAI OAuth reconnect during apply keeps the previous token source alive and persistent', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'mino-xai-reconnect-'));
+  const oauth = await startOAuth([{ status: 200, body: { access_token: 'acc-rotated', refresh_token: 'ref-rotated', expires_in: 3600 } }]);
+  const vault = memoryVault();
+  const applied: { config: ApiProviderConfig | null } = { config: null };
+  let applyCount = 0;
+  let cancelled = false;
+  const desk = createProviderDesk({
+    dataDir: dir, keyStore: vault.store, fromEnv: {}, xaiOAuth: { oauthBase: oauth.origin, clientId: 'c' },
+    apply: async (kind, config) => {
+      if (kind !== 'xai') return;
+      applyCount += 1;
+      if (applyCount === 2) cancelled = true;
+      applied.config = config;
+    },
+  });
+  try {
+    assert.equal((await desk.xai.connect({ accessToken: 'acc-1', refreshToken: 'ref-1', expiresAt: 1, clientId: 'c' })).status, 200);
+    await desk.xai.connect({ accessToken: 'acc-2', refreshToken: 'ref-2', expiresAt: 9_999_999_999_999, clientId: 'c' }, () => !cancelled);
+    assert.ok(applied.config?.getApiKey, 'previous OAuth config restored');
+    const token = await applied.config.getApiKey();
+    assert.equal(token, 'acc-rotated');
+    assert.match(vault.slots.get('xai-oauth') ?? '', /ref-rotated/, 'previous token source stayed unretired and persisted renewal');
+  } finally {
+    await oauth.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('switching xAI from OAuth to API key when all vault deletes fail leaves OAuth intact across restart', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'mino-xai-oauth-to-key-'));
+  let blockAllDeletes = false;
+  const vault = memoryVault({
+    onRemove: () => {
+      if (blockAllDeletes) throw new Error('keyring delete refused');
+    },
+  });
+  const makeDesk = () => createProviderDesk({ dataDir: dir, keyStore: vault.store, fromEnv: {}, apply: async () => {} });
+  try {
+    const first = makeDesk();
+    assert.equal((await first.xai.connect({ accessToken: 'acc-live', refreshToken: 'ref-live', expiresAt: Date.now() + 3_600_000, clientId: 'c' })).status, 200);
+    blockAllDeletes = true;
+    const failed = await first.save({ provider: 'xai', apiKey: 'xai-new-key-12345678' });
+    assert.equal(failed.status, 503);
+    assert.equal(vault.slots.has('xai'), false, 'new API key was never written');
+    assert.equal(first.view().providers.find(entry => entry.provider === 'xai')?.authMode, 'oauth');
+
+    const second = makeDesk();
+    await second.restore();
+    assert.equal(second.view().providers.find(entry => entry.provider === 'xai')?.authMode, 'oauth');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('catalogModel uses own DISPLAY_NAMES only so prototype names like constructor keep a string displayName', async () => {
+  const gateway = await startGateway({
+    models: res => {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ data: [{ id: 'constructor' }] }));
+    },
+  });
+  const engine = createApiEngine({ provider: 'local', apiKey: '', baseUrl: gateway.origin });
+  try {
+    const status = await engine.catalog();
+    assert.equal(status.state, 'ready');
+    const serialized = JSON.parse(JSON.stringify(status.models)) as Array<{ id: string; displayName?: string }>;
+    assert.equal(serialized[0]?.id, 'constructor');
+    assert.equal(serialized[0]?.displayName, 'constructor');
+  } finally {
+    await engine.close();
+    await gateway.close();
   }
 });

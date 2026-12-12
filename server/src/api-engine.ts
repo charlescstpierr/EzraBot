@@ -591,7 +591,7 @@ async function listModels(baseUrl: string, apiKey: string, signal?: AbortSignal)
 }
 
 const catalogModel = (provider: ApiEngineKind, id: string, isDefault: boolean): CatalogModel =>
-  ({ id, displayName: DISPLAY_NAMES[id] ?? id, isDefault, ...EFFORTS[provider], speeds: [] });
+  ({ id, displayName: (Object.hasOwn(DISPLAY_NAMES, id) ? DISPLAY_NAMES[id] : undefined) ?? id, isDefault, ...EFFORTS[provider], speeds: [] });
 
 /** Asks the local server which models it holds. A stopped server is `unavailable`. */
 async function localCatalog(options: ApiEngineOptions, signal?: AbortSignal): Promise<Catalog> {
