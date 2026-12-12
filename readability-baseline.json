@@ -78,7 +78,7 @@
   },
   "runtime": {
     "environment": {
-      "node": "v24.22.3",
+      "node": "v24.24.0",
       "platform": "linux-x64"
     },
     "bundles": {
@@ -87,12 +87,12 @@
         "react": {
           "scope": "react-app.*, chunks/*, theme-init.js, react.html (scripts/build.mjs)",
           "bytes": 1029694,
-          "gzip": 315124,
+          "gzip": 315130,
           "files": {
             "chunks/api-schemas-[hash].js": {
               "count": 1,
               "bytes": 5507,
-              "gzip": 1617
+              "gzip": 1618
             },
             "chunks/chunk-[hash].js": {
               "count": 6,
@@ -102,7 +102,7 @@
             "chunks/secondary-pages-[hash].js": {
               "count": 1,
               "bytes": 233612,
-              "gzip": 68198
+              "gzip": 68201
             },
             "chunks/visual-export-[hash].js": {
               "count": 1,
@@ -117,12 +117,12 @@
             "react-app.js": {
               "count": 1,
               "bytes": 329911,
-              "gzip": 104448
+              "gzip": 104449
             },
             "react.html": {
               "count": 1,
               "bytes": 872,
-              "gzip": 445
+              "gzip": 446
             },
             "theme-init.js": {
               "count": 1,
@@ -167,7 +167,7 @@
         },
         "total": {
           "bytes": 9025584,
-          "gzip": 2425487
+          "gzip": 2425493
         },
         "excluded": {
           "testArtifacts": {
@@ -291,9 +291,9 @@
       "result": "pass",
       "tests": 1153,
       "suites": 0,
-      "pass": 1144,
+      "pass": 1124,
       "fail": 0,
-      "skipped": 9,
+      "skipped": 29,
       "todo": 0,
       "cancelled": 0
     },
@@ -301,24 +301,24 @@
       "scope": "server/dist/src/**/*.js (tsc output; server/tsconfig.json emits no source maps), all files included",
       "command": "c8 --all node --test --test-concurrency=1 --test-global-setup=dist/test/global-setup.js dist/test/*.test.js (in server/)",
       "lines": {
-        "covered": 27330,
+        "covered": 27326,
         "total": 28321,
-        "pct": 96.5
+        "pct": 96.48
       },
       "statements": {
-        "covered": 27330,
+        "covered": 27326,
         "total": 28321,
-        "pct": 96.5
+        "pct": 96.48
       },
       "functions": {
-        "covered": 1923,
+        "covered": 1922,
         "total": 1989,
-        "pct": 96.68
+        "pct": 96.63
       },
       "branches": {
-        "covered": 11995,
-        "total": 13720,
-        "pct": 87.42
+        "covered": 11976,
+        "total": 13711,
+        "pct": 87.34
       },
       "files": {
         "server/src/admission-protocol.ts": {
@@ -431,14 +431,14 @@
         },
         "server/src/browser-sandbox.ts": {
           "lines": {
-            "covered": 559,
+            "covered": 557,
             "total": 578,
-            "pct": 96.71
+            "pct": 96.36
           },
           "branches": {
-            "covered": 305,
-            "total": 325,
-            "pct": 93.84
+            "covered": 292,
+            "total": 317,
+            "pct": 92.11
           }
         },
         "server/src/browser-session-http.ts": {
@@ -520,9 +520,9 @@
             "pct": 98.07
           },
           "branches": {
-            "covered": 36,
+            "covered": 34,
             "total": 46,
-            "pct": 78.26
+            "pct": 73.91
           }
         },
         "server/src/channel-adapter.ts": {
@@ -604,9 +604,9 @@
             "pct": 98.94
           },
           "branches": {
-            "covered": 110,
-            "total": 119,
-            "pct": 92.43
+            "covered": 111,
+            "total": 120,
+            "pct": 92.5
           }
         },
         "server/src/checkins.ts": {
@@ -616,9 +616,9 @@
             "pct": 95.05
           },
           "branches": {
-            "covered": 189,
-            "total": 228,
-            "pct": 82.89
+            "covered": 191,
+            "total": 229,
+            "pct": 83.4
           }
         },
         "server/src/child-env.ts": {
@@ -796,9 +796,9 @@
             "pct": 94.87
           },
           "branches": {
-            "covered": 259,
-            "total": 295,
-            "pct": 87.79
+            "covered": 265,
+            "total": 301,
+            "pct": 88.03
           }
         },
         "server/src/etag.ts": {
@@ -1132,9 +1132,9 @@
             "pct": 100
           },
           "branches": {
-            "covered": 57,
-            "total": 59,
-            "pct": 96.61
+            "covered": 58,
+            "total": 60,
+            "pct": 96.66
           }
         },
         "server/src/project-guard.ts": {
@@ -1259,14 +1259,14 @@
         },
         "server/src/sandbox.ts": {
           "lines": {
-            "covered": 248,
+            "covered": 246,
             "total": 251,
-            "pct": 98.8
+            "pct": 98
           },
           "branches": {
-            "covered": 133,
-            "total": 144,
-            "pct": 92.36
+            "covered": 118,
+            "total": 133,
+            "pct": 88.72
           }
         },
         "server/src/skill-draft-from-thread.ts": {
@@ -1336,9 +1336,9 @@
             "pct": 100
           },
           "branches": {
-            "covered": 47,
-            "total": 48,
-            "pct": 97.91
+            "covered": 48,
+            "total": 49,
+            "pct": 97.95
           }
         },
         "server/src/tool-desk.ts": {
@@ -1478,17 +1478,17 @@
     "startup": {
       "probe": "node server/dist/src/main.js, empty MINO_DATA_DIR, MINO_CODEX_BIN=/bin/false; time from spawn to the {\"event\":\"ready\"} log line; 1 warm-up run then 7 measured runs, one after another",
       "unit": "ms",
-      "median": 346,
-      "min": 324,
-      "max": 406,
+      "median": 326,
+      "min": 320,
+      "max": 333,
       "samples": [
+        333,
+        327,
+        321,
+        326,
+        320,
         324,
-        329,
-        330,
-        346,
-        348,
-        370,
-        406
+        328
       ]
     }
   },
@@ -1614,6 +1614,7 @@
   "cycles": {
     "modules": 187,
     "imports": 719,
+    "runtimeImports": 485,
     "runtime": 0,
     "withTypeImports": 4,
     "list": {
