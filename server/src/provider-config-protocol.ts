@@ -89,7 +89,7 @@ export type XaiOAuthReply = { status: number; body: z.infer<typeof XaiOAuthReply
 export type XaiOAuthDesk = {
   start(): Promise<XaiOAuthReply>;
   status(): XaiOAuthReply;
-  cancel(): XaiOAuthReply;
+  cancel(): Promise<XaiOAuthReply>;
   disconnect(): Promise<XaiOAuthReply>;
   /** Stops a sign-in still waiting for its approval. */
   close(): void;

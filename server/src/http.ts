@@ -608,7 +608,7 @@ export function createHttpServer(options: HttpOptions): Server {
       const oauth = options.xaiOAuth;
       if (!oauth) throw new HttpRefusal(503, 'La connexion xAI n’est pas disponible sur ce serveur.');
       if (req.method === 'POST') await readJson(req);
-      const reply = action === 'status' ? oauth.status() : action === 'start' ? await oauth.start() : action === 'cancel' ? oauth.cancel() : await oauth.disconnect();
+      const reply = action === 'status' ? oauth.status() : action === 'start' ? await oauth.start() : action === 'cancel' ? await oauth.cancel() : await oauth.disconnect();
       return sendJson(res, reply.status, reply.body);
     }
     if (path === '/api/integrations/config' || path === '/api/integrations/config/remove' || path === '/api/integrations/config/podman/check') {

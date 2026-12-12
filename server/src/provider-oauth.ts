@@ -163,7 +163,7 @@ export type XaiOAuthHost = {
   disconnect(): Promise<ProviderDeskReply>;
 };
 
-type Attempt = { id: string; controller: AbortController; timer?: NodeJS.Timeout };
+type Attempt = { id: string; controller: AbortController; timer?: NodeJS.Timeout; committing?: Promise<ProviderDeskReply> };
 
 const LOCKED = 'xAI est réglé par XAI_API_KEY dans l’environnement du serveur. Changez-la à cet endroit, puis redémarrez EzraBot. Rien n’a été modifié.';
 const STOPPED = 'xAI a arrêté la connexion. Recommencez.';
@@ -237,7 +237,9 @@ export function createXaiOAuthDesk(options: {
       const secret = secretFromTokens(answer.body, config.clientId, now());
       if (!secret) return settle(owner, { state: 'failed', message: 'xAI a envoyé une connexion illisible. Recommencez.' });
       const stillActive = () => attempt === owner;
-      const connected = await host.connect(secret, stillActive);
+      const connecting = host.connect(secret, stillActive);
+      owner.committing = connecting;
+      const connected = await connecting;
       if (!stillActive()) return;
       return settle(owner, connected.body.ok ? { state: 'connected', connectedAt: now() } : { state: 'failed', message: connected.body.message });
     }
@@ -278,9 +280,21 @@ export function createXaiOAuthDesk(options: {
       return reply();
     },
     status: () => reply(),
-    cancel() {
-      if (attempt) {
-        stop();
+    async cancel() {
+      const activeAttempt = attempt;
+      if (!activeAttempt) return reply();
+      stop();
+      if (activeAttempt.committing) {
+        const result = await activeAttempt.committing;
+        if (!result.body.ok) {
+          if (attempt === null) {
+            state = { state: 'failed', message: result.body.message };
+            log({ event: 'providers', action: 'xai-oauth', state: 'failed' });
+          }
+          return refuse(result.status, result.body.message);
+        }
+      }
+      if (attempt === null) {
         state = { state: 'cancelled' };
         log({ event: 'providers', action: 'xai-oauth', state: 'cancelled' });
       }

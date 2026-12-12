@@ -415,7 +415,7 @@ test('a denied, expired or unknown answer ends the sign-in in EzraBot’s words;
   try {
     await desk.start();
     await until(() => oauth.requests.length >= 3);
-    const cancelled = desk.cancel().body;
+    const cancelled = (await desk.cancel()).body;
     assert.deepEqual(cancelled.ok ? cancelled.oauth : null, { state: 'cancelled' });
     const after = oauth.requests.length;
     await new Promise(done => setTimeout(done, 60));
@@ -589,10 +589,10 @@ test('cancelling xAI OAuth while the vault write is in flight rolls back and lea
   try {
     assert.equal((await oauthDesk.start()).status, 200);
     await enteredSave;
-    const cancelled = oauthDesk.cancel().body;
-    assert.deepEqual(cancelled.ok ? cancelled.oauth : null, { state: 'cancelled' });
+    const cancelPending = oauthDesk.cancel();
     releaseSave!();
-    await new Promise(done => setTimeout(done, 40));
+    const cancelled = (await cancelPending).body;
+    assert.deepEqual(cancelled.ok ? cancelled.oauth : null, { state: 'cancelled' });
     assert.equal(applied, null, 'xAI must stay inactive after cancel');
     assert.equal(vault.slots.has('xai'), false, 'vault slot rolled back');
     assert.equal(providers.view().providers.find(entry => entry.provider === 'xai')?.configured, false);
@@ -643,27 +643,63 @@ test('switching xAI between API key and OAuth is one atomic slot write: failures
     assert.match(rawVault.slots.get('xai') ?? '', /acc-live/, 'OAuth restored in vault after apply failure');
     assert.equal(first.view().providers.find(entry => entry.provider === 'xai')?.authMode, 'oauth');
 
-    // Case 3: cancel after save when rollback write fails -> connect reports 503 and marks persistent false instead of returning 200.
-    assert.equal((await first.save({ provider: 'xai', apiKey: 'xai-secret-key-1234' })).status, 200);
+    // Case 3: cancel through the OAuth desk handler while save is suspended and rollback fails -> cancel returns 503 and status reports failed.
+    const oauthCancel = await startOAuth([{ status: 200, body: { access_token: 'acc-cancel', refresh_token: 'ref-cancel', expires_in: 3600 } }]);
+    let releaseSuspend: (() => void) | null = null;
+    let enteredSuspend: (() => void) | null = null;
+    const suspended = new Promise<void>(resolve => { enteredSuspend = resolve; });
     let saves = 0;
     const brokenRollbackVault = memoryVault({
-      onSave: slot => {
+      onSave: async slot => {
         if (slot !== 'xai') return;
         saves += 1;
+        if (saves === 2) {
+          enteredSuspend?.();
+          await new Promise<void>(resolve => { releaseSuspend = resolve; });
+        }
         if (saves === 3) throw new Error('rollback write refused');
       },
     });
-    const third = createProviderDesk({ dataDir: dir, keyStore: brokenRollbackVault.store, fromEnv: {}, apply: async () => {} });
-    assert.equal((await third.save({ provider: 'xai', apiKey: 'xai-secret-key-1234' })).status, 200);
-    let checks = 0;
-    const cancelFailed = await third.xai.connect(
-      { accessToken: 'acc-cancel', refreshToken: 'ref-cancel', expiresAt: Date.now() + 3_600_000, clientId: 'c' },
-      () => ++checks <= 2,
-    );
-    assert.equal(cancelFailed.status, 503);
-    assert.equal(third.view().providers.find(entry => entry.provider === 'xai')?.persistent, false);
+    const third = createProviderDesk({ dataDir: dir, keyStore: brokenRollbackVault.store, fromEnv: {}, xaiOAuth: { oauthBase: oauthCancel.origin, clientId: 'c' }, apply: async () => {} });
+    const thirdOAuth = createXaiOAuthDesk({ config: { oauthBase: oauthCancel.origin, clientId: 'c' }, host: third.xai, pollUnitMs: 2 });
+    try {
+      assert.equal((await third.save({ provider: 'xai', apiKey: 'xai-secret-key-1234' })).status, 200);
+      assert.equal((await thirdOAuth.start()).status, 200);
+      await suspended;
+      const cancelPromise = thirdOAuth.cancel();
+      releaseSuspend!();
+      const cancelReply = await cancelPromise;
+      assert.equal(cancelReply.status, 503);
+      assert.equal(third.view().providers.find(entry => entry.provider === 'xai')?.persistent, false);
+      const statusAfter = thirdOAuth.status().body;
+      assert.equal(statusAfter.ok && statusAfter.oauth.state, 'failed');
+    } finally {
+      thirdOAuth.close();
+      await oauthCancel.close();
+    }
 
-    // Restart still restores OAuth from `first`'s vault cleanly.
+    // Case 4: rollback write degrades to session-only RAM -> saveKeyed returns 503 and marks persistent false.
+    let degradeToSession = false;
+    let failSecondApply = false;
+    const degradingStore: ProviderKeyStore = {
+      persistent: true,
+      load: async () => null,
+      save: async () => (degradeToSession ? 'session' : 'vault'),
+      remove: async () => {},
+    };
+    const fourth = createProviderDesk({
+      dataDir: dir, keyStore: degradingStore, fromEnv: {},
+      apply: async () => { if (failSecondApply) throw new Error('apply refused'); },
+    });
+    assert.equal((await fourth.xai.connect({ accessToken: 'acc-p', refreshToken: 'ref-p', expiresAt: Date.now() + 3_600_000, clientId: 'c' })).status, 200);
+    failSecondApply = true;
+    degradeToSession = true;
+    const degraded = await fourth.save({ provider: 'xai', apiKey: 'xai-secret-key-9999' });
+    assert.equal(degraded.status, 503);
+    assert.equal(fourth.view().providers.find(entry => entry.provider === 'xai')?.persistent, false);
+
+    // Restart still restores API key from `first`'s vault cleanly after a valid save.
+    assert.equal((await first.save({ provider: 'xai', apiKey: 'xai-secret-key-1234' })).status, 200);
     const restarted = makeDesk();
     await restarted.restore();
     assert.equal(restarted.view().providers.find(entry => entry.provider === 'xai')?.authMode, 'api_key');

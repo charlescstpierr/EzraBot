@@ -247,8 +247,9 @@ export function createProviderDesk(options: ProviderDeskOptions): ProviderDesk &
 
   async function restoreVaultSlot(slot: VaultSlot, previous: string | null): Promise<boolean> {
     try {
-      if (previous !== null) await keyStore.save(previous, slot);
-      else await keyStore.remove(slot);
+      // Restoring a previously persistent secret counts as restored only when the OS keyring keeps it again (not a RAM fallback).
+      if (previous !== null) return (await keyStore.save(previous, slot)) === 'vault';
+      await keyStore.remove(slot);
       return true;
     } catch {
       log({ event: 'providers', action: 'rollback', slot, ok: false });
