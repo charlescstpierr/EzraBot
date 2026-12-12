@@ -27,7 +27,7 @@ import type { BrowserSessionLogEntry } from './browser-session-http.js';
 import { createFileCache } from './browser-static.js';
 import { matchesEtag } from './etag.js';
 import { BROWSER_SESSIONS_PATH } from './browser-session-protocol.js';
-import type { ProviderDesk } from './provider-config-protocol.js';
+import type { ProviderDesk, XaiOAuthDesk } from './provider-config-protocol.js';
 import { DesktopSettingsPatchSchema, type IntegrationsDesk } from './integrations-config-protocol.js';
 import { DesktopBridgeError, type DesktopBridge } from './desktop-bridge.js';
 import { inlineVisuals } from './lazy-visuals.js';
@@ -55,6 +55,8 @@ export type HttpOptions = {
   skills?: SkillRegistry;
   /** Serves `/api/channels`. Without it those routes answer 503. */
   channels?: ChannelRuntime;
+  /** Serves `/api/providers/oauth/xai/*`. Without it those routes answer 503. */
+  xaiOAuth?: XaiOAuthDesk;
   /** Serves `/api/providers/config*`. Without it those routes answer 503. */
   providerConfig?: ProviderDesk;
   /** Serves `/api/integrations/config*`. Without it those routes answer 503. */
@@ -593,7 +595,20 @@ export function createHttpServer(options: HttpOptions): Server {
       if (req.method === 'GET') return sendJson(res, 200, { ok: true, ...desk.view() });
       const body = await readJson(req);
       const reply = path === '/api/providers/config' ? await desk.save(body)
-        : path === '/api/providers/config/remove' ? await desk.remove(body) : await desk.refresh();
+        : path === '/api/providers/config/remove' ? await desk.remove(body) : await desk.refresh(body);
+      return sendJson(res, reply.status, reply.body);
+    }
+    if (path.startsWith('/api/providers/oauth/xai/')) {
+      const action = path.slice('/api/providers/oauth/xai/'.length);
+      const method = action === 'status' ? 'GET' : action === 'start' || action === 'cancel' || action === 'disconnect' ? 'POST' : null;
+      if (!method) throw new HttpRefusal(404, 'Introuvable.');
+      if (req.method !== method) throw new HttpRefusal(405, 'Méthode refusée.');
+      if (method === 'GET') requireLocalGet(req);
+      else requireLocalPost(req);
+      const oauth = options.xaiOAuth;
+      if (!oauth) throw new HttpRefusal(503, 'La connexion xAI n’est pas disponible sur ce serveur.');
+      if (req.method === 'POST') await readJson(req);
+      const reply = action === 'status' ? oauth.status() : action === 'start' ? await oauth.start() : action === 'cancel' ? oauth.cancel() : await oauth.disconnect();
       return sendJson(res, reply.status, reply.body);
     }
     if (path === '/api/integrations/config' || path === '/api/integrations/config/remove' || path === '/api/integrations/config/podman/check') {

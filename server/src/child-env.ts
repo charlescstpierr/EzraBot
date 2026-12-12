@@ -2,7 +2,7 @@ import { isIP } from 'node:net';
 import { z } from 'zod';
 import { MODEL_ID, type ApiEngineKind } from './protocol.js';
 
-const PROVIDER_VARIABLE = /^(COMPOSIO_|HONCHO_|EZRABOT_(TELEGRAM|SLACK)_|EZRABOT_SECRET_BRIDGE$|DBUS_SESSION_BUS_ADDRESS$|GNOME_KEYRING_|NODE_CHANNEL_|MINO_WEB_SEARCH$|BRAVE_API_KEY$|TAVILY_API_KEY$|OPENAI_API_KEY$|ANTHROPIC_API_KEY$|GEMINI_API_KEY$|MINO_(OPENAI|ANTHROPIC|GEMINI|LOCAL)_BASE_URL$|MINO_LOCAL_(API_KEY|MODEL)$)/i;
+const PROVIDER_VARIABLE = /^(COMPOSIO_|HONCHO_|EZRABOT_(TELEGRAM|SLACK)_|EZRABOT_SECRET_BRIDGE$|DBUS_SESSION_BUS_ADDRESS$|GNOME_KEYRING_|NODE_CHANNEL_|MINO_WEB_SEARCH$|BRAVE_API_KEY$|TAVILY_API_KEY$|OPENAI_API_KEY$|ANTHROPIC_API_KEY$|GEMINI_API_KEY$|XAI_API_KEY$|MINO_(OPENAI|ANTHROPIC|GEMINI|LOCAL|XAI|COMPATIBLE)_BASE_URL$|MINO_(LOCAL|COMPATIBLE)_(API_KEY|MODEL)$|MINO_XAI_OAUTH_(URL|CLIENT_ID)$)/i;
 
 export function childEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   return Object.fromEntries(Object.entries(env).filter(([name]) => !PROVIDER_VARIABLE.test(name)));
@@ -43,14 +43,27 @@ export function takeHonchoConfig(env: NodeJS.ProcessEnv): HonchoConfig | null {
   return parsed.data;
 }
 
-/** `apiKey` is empty only for `local`, which may run without one. `model` is the preferred local model. */
-export type ApiProviderConfig = { apiKey: string; baseUrl: string; model?: string };
+/**
+ * `apiKey` is empty for `local` and `compatible` without a key, and for `xai` signed in, whose token comes from `getApiKey`.
+ * `model` is the preferred model of `local` and `compatible`.
+ */
+export type ApiProviderConfig = {
+  apiKey: string;
+  baseUrl: string;
+  model?: string;
+  /** The xAI sign-in's access token, renewed when it is about to expire. */
+  getApiKey?: (signal?: AbortSignal) => Promise<string>;
+};
 export type ApiProviders = Partial<Record<ApiEngineKind, ApiProviderConfig>>;
 
-export const API_PROVIDER_ENV: Record<Exclude<ApiEngineKind, 'local'>, { key: string; url: string; base: string }> = {
+/** The providers configured by one key and an optional address. */
+export type KeyedProviderKind = Exclude<ApiEngineKind, 'local' | 'compatible'>;
+
+export const API_PROVIDER_ENV: Record<KeyedProviderKind, { key: string; url: string; base: string }> = {
   openai: { key: 'OPENAI_API_KEY', url: 'MINO_OPENAI_BASE_URL', base: 'https://api.openai.com/v1' },
   anthropic: { key: 'ANTHROPIC_API_KEY', url: 'MINO_ANTHROPIC_BASE_URL', base: 'https://api.anthropic.com/v1' },
   gemini: { key: 'GEMINI_API_KEY', url: 'MINO_GEMINI_BASE_URL', base: 'https://generativelanguage.googleapis.com/v1beta' },
+  xai: { key: 'XAI_API_KEY', url: 'MINO_XAI_BASE_URL', base: 'https://api.x.ai/v1' },
 };
 
 export class ApiProviderConfigError extends Error {}
@@ -101,6 +114,56 @@ export function localProviderConfig(given: { url: string; key?: string; model?: 
   return { apiKey: key ?? '', baseUrl, ...(model ? { model } : {}) };
 }
 
+/** How a gateway error names each field: the variables of the environment, or the fields of the PC page. */
+const COMPATIBLE_ENV_NAMES: LocalFieldNames = { url: 'MINO_COMPATIBLE_BASE_URL', key: 'MINO_COMPATIBLE_API_KEY', model: 'MINO_COMPATIBLE_MODEL' };
+
+/**
+ * Checks the address, the optional key and the optional model of an OpenAI-compatible gateway (OpenRouter, LiteLLM, Bedrock…).
+ * The address is https, or http on a literal loopback IP (a LiteLLM proxy on this computer): no `localhost`, no identifier,
+ * no query, no fragment. A proxy without a master key takes no key.
+ */
+export function compatibleProviderConfig(given: { url: string; key?: string; model?: string }, names: LocalFieldNames = COMPATIBLE_ENV_NAMES): ApiProviderConfig {
+  const { url, key, model } = given;
+  if (/^http:/i.test(url) && !LOOPBACK_AUTHORITY.test(url)) {
+    throw new ApiProviderConfigError(`${names.url} doit être une adresse https, ou http sur une IP de bouclage littérale (127.0.0.1 ou [::1]). Le nom localhost est refusé.`);
+  }
+  const baseUrl = baseUrlOf(url, names.url, isLiteralLoopback);
+  if (key && !ApiKeySchema.safeParse(key).success) throw new ApiProviderConfigError(`${names.key} contient des caractères invalides.`);
+  if (model && !MODEL_ID.test(model)) throw new ApiProviderConfigError(`${names.model} n’est pas un identifiant de modèle valide, par exemple anthropic/claude-sonnet-5.5.`);
+  return { apiKey: key ?? '', baseUrl, ...(model ? { model } : {}) };
+}
+
+function compatibleConfig(env: NodeJS.ProcessEnv): ApiProviderConfig | null {
+  const url = env.MINO_COMPATIBLE_BASE_URL?.trim();
+  const key = env.MINO_COMPATIBLE_API_KEY?.trim();
+  const model = env.MINO_COMPATIBLE_MODEL?.trim();
+  delete env.MINO_COMPATIBLE_BASE_URL;
+  delete env.MINO_COMPATIBLE_API_KEY;
+  delete env.MINO_COMPATIBLE_MODEL;
+  if (!url) {
+    if (key || model) throw new ApiProviderConfigError('MINO_COMPATIBLE_API_KEY et MINO_COMPATIBLE_MODEL exigent MINO_COMPATIBLE_BASE_URL.');
+    return null;
+  }
+  return compatibleProviderConfig({ url, ...(key ? { key } : {}), ...(model ? { model } : {}) });
+}
+
+/** Where the xAI sign-in goes, and the OAuth client it names. */
+export type XaiOAuthConfig = { oauthBase: string; clientId: string };
+export const XAI_OAUTH_DEFAULTS: XaiOAuthConfig = { oauthBase: 'https://auth.x.ai', clientId: 'b1a00492-073a-47ea-816f-4c329264a828' };
+
+/** Reads `MINO_XAI_OAUTH_URL` and `MINO_XAI_OAUTH_CLIENT_ID`, then removes them. Both are optional. */
+export function takeXaiOAuthConfig(env: NodeJS.ProcessEnv): XaiOAuthConfig {
+  const url = env.MINO_XAI_OAUTH_URL?.trim();
+  const clientId = env.MINO_XAI_OAUTH_CLIENT_ID?.trim();
+  delete env.MINO_XAI_OAUTH_URL;
+  delete env.MINO_XAI_OAUTH_CLIENT_ID;
+  if (clientId && !/^[A-Za-z0-9._-]{1,200}$/.test(clientId)) throw new ApiProviderConfigError('MINO_XAI_OAUTH_CLIENT_ID n’est pas un identifiant de client OAuth valide.');
+  return {
+    oauthBase: url ? baseUrlOf(url, 'MINO_XAI_OAUTH_URL', isLiteralLoopback) : XAI_OAUTH_DEFAULTS.oauthBase,
+    clientId: clientId || XAI_OAUTH_DEFAULTS.clientId,
+  };
+}
+
 /** The OpenAI-compatible server on this computer: configured by its address, the key and the model are optional. */
 function localConfig(env: NodeJS.ProcessEnv): ApiProviderConfig | null {
   const url = env.MINO_LOCAL_BASE_URL?.trim();
@@ -119,11 +182,12 @@ function localConfig(env: NodeJS.ProcessEnv): ApiProviderConfig | null {
 /**
  * Reads the key and optional base URL of each direct API provider, then removes them from the environment,
  * so no engine, MCP server, container or browser ever inherits them. A cloud provider without a key is not configured;
- * the local one is configured by its address alone.
+ * the local server and the compatible gateway are configured by their address alone.
  */
 export function takeApiProviderConfig(env: NodeJS.ProcessEnv): ApiProviders {
   const local = localConfig(env);
-  const providers: ApiProviders = local ? { local } : {};
+  const compatible = compatibleConfig(env);
+  const providers: ApiProviders = { ...(local ? { local } : {}), ...(compatible ? { compatible } : {}) };
   for (const [kind, names] of Object.entries(API_PROVIDER_ENV) as [keyof typeof API_PROVIDER_ENV, (typeof API_PROVIDER_ENV)[keyof typeof API_PROVIDER_ENV]][]) {
     const key = env[names.key]?.trim();
     const url = env[names.url]?.trim();

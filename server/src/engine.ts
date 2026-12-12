@@ -93,6 +93,8 @@ export type AgentText = { threadId: string; turnId: string; itemId: string; text
 export type Engine = {
   status(): EngineStatus;
   catalog(): Promise<EngineStatus>;
+  /** Asks the provider again for its models, past any cache. Only the engines that read a model list have it. */
+  refreshCatalog?(): Promise<EngineStatus>;
   run(input: RunInput): Promise<EngineOutcome>;
   /**
    * Usage notifications for any thread on the connection, including ones that arrive after a turn ended.
