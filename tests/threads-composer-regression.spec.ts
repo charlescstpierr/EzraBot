@@ -419,26 +419,42 @@ test("un nom de fichier texte sans espaces revient à la ligne à 320, 390 et 12
 
   for (const width of [320, 390, 1280]) {
     await page.setViewportSize({ width, height: 720 });
+    if (width === 320) {
+      await rich(page).setInputFiles({
+        name: "photo.png",
+        mimeType: "image/png",
+        buffer: png({ color: 0x61 }),
+      });
+      await uploaded(page, 1);
+    }
     await attach();
     await expect(tray.getByRole("listitem")).toHaveText(`${name}×`);
     const layout = await tray.evaluate((node) => ({
       scroll: node.scrollWidth,
       client: node.clientWidth,
-      box: node.getBoundingClientRect().toJSON(),
+      scrollHeight: node.scrollHeight,
+      height: node.clientHeight,
+      right: node.getBoundingClientRect().right,
     }));
     expect(layout.scroll, `${width} px`).toBeLessThanOrEqual(layout.client);
-    expect(layout.box.height, `${width} px`).toBeLessThanOrEqual(112);
+    expect(layout.scrollHeight, `${width} px`).toBeLessThanOrEqual(
+      layout.height,
+    );
     const button = (await remove(page, name).boundingBox())!;
     expect(button.width, `${width} px`).toBeGreaterThanOrEqual(32);
     expect(button.height, `${width} px`).toBeGreaterThanOrEqual(32);
     expect(button.x + button.width, `${width} px`).toBeLessThanOrEqual(
-      layout.box.right,
+      layout.right,
     );
     expect(
       await page.evaluate(() => document.documentElement.scrollWidth),
     ).toBeLessThanOrEqual(width);
     await remove(page, name).click();
     await expect(tray.getByRole("listitem")).toHaveCount(0);
+    if (width === 320) {
+      await remove(page, "photo.png").click();
+      await expect(staged(page).getByRole("listitem")).toHaveCount(0);
+    }
   }
 
   await page.setViewportSize({ width: 390, height: 720 });
