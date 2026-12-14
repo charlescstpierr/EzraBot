@@ -12,7 +12,7 @@ La dictée remplit le message du chat. Elle n’envoie rien seule. Chaque envoi,
 - La personne relit et corrige le texte, puis clique sur Envoyer. Un envoi coupe d’abord la dictée, pour que des mots tardifs ne changent pas le texte qui part.
 - « Arrêter la dictée », une erreur, un envoi ou la fin de la reconnaissance ferment la session. Une session fermée n’écoute plus rien : des mots livrés en retard par le navigateur sont ignorés. Ils n’entrent jamais dans le message suivant. Limite : un mot final livré juste après le clic sur « Arrêter » est perdu.
 - Une erreur coupe la dictée tout de suite (`abort`), même si le navigateur n’envoie pas d’événement de fin.
-- La voix ne décide rien. Une carte d’action sensible garde son bouton « Approuver cette action exacte », à cliquer sur le PC. Dire « j’approuve » met seulement ces mots dans le message.
+- La voix ne décide rien. Une action sensible garde son bouton « Autoriser une fois », à cliquer sur le PC. Dire « j’approuve » met seulement ces mots dans le message.
 
 ## Reconnaissance et limites
 

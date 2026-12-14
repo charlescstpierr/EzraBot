@@ -7,7 +7,6 @@ import {
 import type { Command } from "../server/src/protocol";
 import type { PcView, ToolsReplyOf } from "../server/src/tools-protocol";
 
-
 const TOOLS = "http://127.0.0.1:4398";
 const HEADERS = { origin: TOOLS, "x-mino-csrf": "test-only-token" };
 const V1 = "Première version de la note synthétique.";
@@ -108,7 +107,7 @@ async function openNote(page: Page, name: string) {
 const action = (page: Page) =>
   page.getByRole("region", { name: "Action sur un service" });
 const card = (page: Page) =>
-  page.getByRole("region", { name: "Action proposée GMAIL_SEND_EMAIL" });
+  page.getByRole("region", { name: /^Action .* GMAIL_SEND_EMAIL$/ });
 
 async function sendMessage(page: Page, text: string): Promise<Command> {
   const sent = page.waitForRequest(
@@ -205,9 +204,8 @@ test("depuis une ancienne version enregistrée : état sans droit, saisie non en
   await expect(card(page)).toContainText(
     "« Note synthétique », version 1 · ancienne version : la version actuelle était la 2",
   );
-  await expect(card(page).locator(".ez-tools-arguments").first()).toContainText(
-    `"body": "${V1}"`,
-  );
+  await expect(card(page).getByText(V1, { exact: true })).toBeVisible();
+  await expect(card(page).locator("pre")).toBeHidden();
   await expect(page.locator(".ez-source-note")).toContainText(
     "Version source : « Note synthétique », version 1",
   );
@@ -225,9 +223,7 @@ test("depuis une ancienne version enregistrée : état sans droit, saisie non en
     path: testInfo.outputPath("apres-4-carte-version-source.png"),
   });
 
-  await card(page)
-    .getByRole("button", { name: "Approuver cette action exacte" })
-    .click();
+  await card(page).getByRole("button", { name: "Autoriser une fois" }).click();
   await expect(card(page)).toContainText("Le service confirme l’exécution.");
   const [done] = await proposalsOf(request, botId);
   expect([done?.id, done?.execution?.state]).toEqual([open?.id, "completed"]);
@@ -236,6 +232,7 @@ test("depuis une ancienne version enregistrée : état sans droit, saisie non en
     path: testInfo.outputPath("apres-5-carte-envoyee.png"),
   });
 
+  await card(page).getByText("Courriel envoyé", { exact: true }).click();
   await card(page).getByRole("button", { name: "Lire la version 1" }).click();
   await expect(page.locator(".ez-doc-reader")).toContainText(V1);
   await expect(
@@ -270,12 +267,17 @@ test("une nouvelle version après la préparation périme la carte : plus d’ap
     title: "Note synthétique",
     body: "Troisième version, écrite après la préparation.",
   });
-  await expect(card(page)).toContainText(
-    "Périmée : le document source a changé depuis votre demande. Rien n’a été envoyé.",
-  );
+  await expect(
+    card(page).getByText("Demande périmée", { exact: true }),
+  ).toBeVisible();
+  await expect(
+    card(page).getByText(
+      "Le document source a changé depuis votre demande. Rien n’a été envoyé.",
+    ),
+  ).toBeVisible();
   await expect(card(page)).toContainText("le document a changé depuis");
   await expect(
-    card(page).getByRole("button", { name: "Approuver cette action exacte" }),
+    card(page).getByRole("button", { name: "Autoriser une fois" }),
   ).toHaveCount(0);
   const [stale] = await proposalsOf(request, botId);
   expect([stale?.state, stale?.staleReason, stale?.execution]).toEqual([
