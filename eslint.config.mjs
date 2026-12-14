@@ -52,9 +52,6 @@ export default defineConfig(
       "sonarjs/no-control-regex": "off",
       // No component mutates its props; the rule asks for Readonly<> on all 124 of them.
       "sonarjs/prefer-read-only-props": "off",
-      // Hits are the private-address blocklist of the browser sandbox and the cgroup v2 line prefix "0::" in server/src/sandbox.ts.
-      // None is a configured address.
-      "sonarjs/no-hardcoded-ip": "off",
     },
   },
   {

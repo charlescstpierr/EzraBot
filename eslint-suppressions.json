@@ -234,6 +234,9 @@
     "sonarjs/concise-regex": {
       "count": 1
     },
+    "sonarjs/no-hardcoded-ip": {
+      "count": 19
+    },
     "sonarjs/no-nested-template-literals": {
       "count": 1
     },
@@ -1061,6 +1064,9 @@
       "count": 8
     },
     "max-lines-per-function": {
+      "count": 1
+    },
+    "sonarjs/no-hardcoded-ip": {
       "count": 1
     },
     "sonarjs/no-nested-conditional": {

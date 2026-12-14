@@ -78,7 +78,7 @@ jobs:
           retention-days: 14
 
   # Fails on a new ESLint violation (exit 1), on a suppression added or raised against main (exit 1)
-  # and on a suppression that no longer matches a violation or a file (exit 2): see issue #196.
+  # and on a suppression that no longer matches a violation or a linted file, or on an unreadable base (exit 2): see issue #196.
   lint:
     runs-on: charles-ubuntu
     timeout-minutes: 15
@@ -103,6 +103,8 @@ jobs:
           npm ci
           npm ci --prefix server
           npm ci --prefix desktop
+      - name: Test the suppressions check
+        run: npm run test:suppressions
       # No --cache: the cache does not re-check the files that import a changed file.
       - name: Lint
         run: npm run lint

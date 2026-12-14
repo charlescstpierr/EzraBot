@@ -1,17 +1,19 @@
 #!/usr/bin/env node
 // Keeps eslint-suppressions.json from growing (issue #196). ESLint accepts any count written in the file,
 // so this compares it with the base branch:
+//   exit 0: no pair is new or raised, or the base commit has no suppressions file (this branch introduces it);
 //   exit 1: a file/rule pair is new, or its count went up;
-//   exit 2: a path no longer exists or lies outside the linted roots (ESLint's code for a stale suppression),
-//           or the base cannot be read.
+//   exit 2: the file is missing or invalid, a key is not a linted file under the three roots,
+//           or the base is not a commit or holds an unreadable suppressions file.
 // The base is SUPPRESSIONS_BASE when set, else `git merge-base HEAD origin/main`.
 // A renamed file (`git mv`) may keep the entries of its old path, never more than they were.
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { readFileSync, statSync } from "node:fs";
+import { join, relative, resolve } from "node:path";
 
 const FILE = "eslint-suppressions.json";
 const ROOTS = ["src/", "server/src/", "desktop/src/"];
+const LINTED = /\.(?:[cm]?[jt]s|[jt]sx)$/;
 const root = join(import.meta.dirname, "..");
 
 const git = (...args) => execFileSync("git", args, { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
@@ -19,6 +21,49 @@ const git = (...args) => execFileSync("git", args, { cwd: root, encoding: "utf8"
 function fail(code, lines) {
   console.error([...lines, "", "Voir README, section « Lisibilité »."].join("\n"));
   process.exit(code);
+}
+
+/** Counts by "path\0rule", or null when the text is not a suppressions file. */
+function parseCounts(text) {
+  let data;
+  try {
+    data = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  const isMap = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
+  if (!isMap(data)) return null;
+  const map = new Map();
+  for (const [path, rules] of Object.entries(data)) {
+    if (!isMap(rules)) return null;
+    for (const [rule, entry] of Object.entries(rules)) {
+      const count = entry?.count;
+      if (!Number.isInteger(count) || count <= 0) return null;
+      map.set(`${path}\0${rule}`, count);
+    }
+  }
+  return map;
+}
+
+function readCurrent() {
+  let text;
+  try {
+    text = readFileSync(join(root, FILE), "utf8");
+  } catch {
+    fail(2, [`${FILE} : fichier absent ou illisible.`]);
+  }
+  const map = parseCounts(text);
+  if (!map) fail(2, [`${FILE} : contenu invalide. Attendu : { chemin: { règle: { count: entier > 0 } } }.`]);
+  return map;
+}
+
+/** Why a key cannot name a linted file, or null when it can. */
+function badPath(path) {
+  if (!ROOTS.some((r) => path.startsWith(r))) return "hors de src/, server/src/ et desktop/src/";
+  if (relative(root, resolve(root, path)) !== path) return "chemin non normalisé";
+  if (!statSync(join(root, path), { throwIfNoEntry: false })?.isFile()) return "fichier absent";
+  if (!LINTED.test(path)) return "extension non vérifiée par ESLint";
+  return null;
 }
 
 function baseRef() {
@@ -30,50 +75,66 @@ function baseRef() {
   }
 }
 
-/** Counts by "path\0rule". */
-function counts(suppressions) {
-  const map = new Map();
-  for (const [path, rules] of Object.entries(suppressions)) {
-    for (const [rule, { count }] of Object.entries(rules)) map.set(`${path}\0${rule}`, count);
+/** Counts of the base, or null when the base commit has no suppressions file. */
+function readBase(base) {
+  try {
+    git("rev-parse", "--verify", "--quiet", `${base}^{commit}`);
+  } catch {
+    fail(2, [`${FILE} : la base « ${base} » n’est pas un commit.`]);
   }
+  try {
+    git("cat-file", "-e", `${base}:${FILE}`);
+  } catch {
+    return null;
+  }
+  let map = null;
+  try {
+    map = parseCounts(git("show", `${base}:${FILE}`));
+  } catch {
+    // git show failed: reported below.
+  }
+  if (!map) fail(2, [`${FILE} : le fichier de la base ${base.slice(0, 12)} est illisible ou invalide.`]);
   return map;
 }
 
 /** New path → old path, for the renames between the base and the working tree. */
 function renames(base) {
+  const fields = git("-c", "core.quotePath=false", "diff", "-z", "--find-renames", "--name-status", base, "--").split("\0");
   const map = new Map();
-  for (const line of git("diff", "--find-renames", "--name-status", base, "--").split("\n")) {
-    const [status, from, to] = line.split("\t");
-    if (status?.startsWith("R")) map.set(to, from);
+  for (let i = 0; i < fields.length && fields[i]; ) {
+    const status = fields[i];
+    if (status.startsWith("R") || status.startsWith("C")) {
+      if (status.startsWith("R")) map.set(fields[i + 2], fields[i + 1]);
+      i += 3;
+    } else {
+      i += 2;
+    }
   }
   return map;
 }
 
-const current = JSON.parse(readFileSync(join(root, FILE), "utf8"));
+const current = readCurrent();
 
-const stale = Object.keys(current)
-  .filter((path) => !ROOTS.some((r) => path.startsWith(r)) || !existsSync(join(root, path)))
-  .map((path) => `  ${path}`);
-if (stale.length > 0) {
-  fail(2, [`${FILE} : chemin absent ou hors de src/, server/src/ et desktop/src/. Retirer son entrée :`, ...stale]);
-}
+const paths = new Set([...current.keys()].map((key) => key.split("\0")[0]));
+const stale = [...paths].flatMap((path) => {
+  const why = badPath(path);
+  return why ? [`  ${path}  (${why})`] : [];
+});
+if (stale.length > 0) fail(2, [`${FILE} : entrée qui ne désigne aucun fichier vérifié. Retirer ou renommer sa clé :`, ...stale]);
 
 const base = baseRef();
-let previous;
-try {
-  previous = JSON.parse(git("show", `${base}:${FILE}`));
-} catch {
-  // The base predates the ratchet: this branch introduces the file.
+const before = readBase(base);
+if (!before) {
   console.log(`${FILE} : absent de la base ${base.slice(0, 12)}, rien à comparer.`);
   process.exit(0);
 }
 
-const before = counts(previous);
 const moved = renames(base);
 const raised = [];
-for (const [key, count] of counts(current)) {
+for (const [key, count] of current) {
   const [path, rule] = key.split("\0");
-  const old = before.get(key) ?? before.get(`${moved.get(path)}\0${rule}`) ?? 0;
+  const from = moved.get(path);
+  const old = before.get(key) ?? (from ? before.get(`${from}\0${rule}`) : undefined) ?? 0;
   if (count > old) raised.push(`  ${path}  ${rule}  ${old} → ${count}`);
 }
 if (raised.length > 0) {

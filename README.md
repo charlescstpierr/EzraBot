@@ -47,13 +47,17 @@ Les tests navigateur démarrent un service temporaire sur 127.0.0.1:4399 avec de
 - une nouvelle violation fait échouer la commande (code 1) ;
 - une entrée ajoutée ou un nombre augmenté dans ce fichier, par rapport à `git merge-base HEAD origin/main`, fait échouer la commande (code 1). `scripts/check-suppressions.mjs` fait ce contrôle. Il donne le fichier, la règle et l’ancien et le nouveau nombre ;
 - une violation corrigée dont la suppression reste dans le fichier fait échouer la commande (code 2). Lancer alors `npm run lint:prune`, puis commiter le fichier réduit ;
-- une entrée dont le fichier n’existe plus, ou se trouve hors des trois dossiers, fait échouer la commande (code 2). Retirer cette entrée à la main : `lint:prune` ne la retire pas.
+- une entrée dont le fichier n’existe plus, se trouve hors des trois dossiers, n’a pas un chemin normalisé (par exemple `src/../a.ts`) ou n’a pas une extension vérifiée par ESLint fait échouer la commande (code 2). Retirer ou renommer cette entrée à la main : `lint:prune` ne la retire pas ;
+- un fichier `eslint-suppressions.json` absent ou invalide, ou un nombre qui n’est pas un entier positif, fait échouer la commande (code 2) ;
+- une base qui n’est pas un commit, ou dont le fichier de suppressions est illisible, fait échouer la commande (code 2). Le contrôle passe seulement quand la base existe et ne contient pas ce fichier.
 
-Après un `git mv`, renommer la clé du fichier dans `eslint-suppressions.json` : le contrôle accepte les entrées de l’ancien chemin, sans hausse. Pour un fichier découpé, les violations déplacées dans un nouveau fichier comptent comme nouvelles : il faut les corriger.
+`npm run lint` et `npm run lint:prune` imposent `--config eslint.config.mjs` : un autre fichier `eslint.config.*` placé dans un sous-dossier ne change pas les règles. `npm run test:suppressions` vérifie le contrôle dans des dépôts git temporaires.
+
+Après un `git mv`, renommer la clé du fichier dans `eslint-suppressions.json` : le contrôle accepte les entrées de l’ancien chemin, sans hausse. Faux rouge connu : git ne voit pas de renommage quand un fichier est découpé, ou quand un `git mv` change plus de 50 % du fichier. Les violations déplacées comptent alors comme nouvelles. Le contrôle compare la base à l’état final, et non commit par commit. Corriger ces violations, ou fusionner d’abord le renommage seul dans une PR, puis la modification dans une autre.
 
 Les commentaires `eslint-disable` et toute autre configuration dans le code sont ignorés et signalés (`noInlineConfig`). Un cycle d’import fait échouer la commande, même s’il ne passe que par des `import type`. Les cycles de types déjà présents restent figés dans les suppressions.
 
-Limite connue : une fonction ou un fichier déjà au-dessus d’un seuil peut encore grossir sans faire échouer la commande, car le nombre de violations ne change pas. Un contrôle séparé est prévu dans un ticket à venir.
+Limite connue : une fonction ou un fichier déjà au-dessus d’un seuil peut encore grossir sans faire échouer la commande, car le nombre de violations ne change pas. Un contrôle séparé est suivi dans le ticket #210.
 
 Le CI lance ESLint sans `--cache`, car le cache ne revérifie pas les fichiers qui importent un fichier modifié. Il récupère tout l’historique pour lire la base.
 
