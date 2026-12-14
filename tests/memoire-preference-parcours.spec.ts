@@ -293,3 +293,65 @@ test("Honcho : après un oubli puis un nouvel espace vide, la proposition ouvert
   expect((await botOf(request, botId))?.memories).toEqual([]);
   await asked.screenshot({ path: `${EVIDENCE}/apres-06-oubli.png` });
 });
+
+for (const mode of ["local", "Honcho"]) {
+  test(`deux onglets qui confirment la même correction en mode ${mode} ne créent qu’une préférence`, async ({
+    page,
+    context,
+    request,
+  }) => {
+    const name = mode === "local" ? "Sauge" : "Menthe";
+    const botId = await newCharacter(request, name);
+    if (mode === "Honcho") await enable(request, botId, "Projet Menthe");
+    await openThread(page, name);
+    const text = "Non, je préfère les réponses courtes.";
+    const send = { name: "Envoyer le message" };
+    const save = { name: "Retenir pour ce personnage" };
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let accepted!: () => void;
+    const sent = new Promise<void>((resolve) => {
+      accepted = resolve;
+    });
+    await page.route("**/api/commands", async (route) => {
+      if (route.request().postDataJSON().text !== text) return route.continue();
+      const response = await route.fetch();
+      accepted();
+      await held;
+      await route.fulfill({ response });
+    });
+    const other = await context.newPage();
+    try {
+      await page
+        .getByRole("textbox", { name: "Message", exact: true })
+        .fill(text);
+      await page.getByRole("button", send).click();
+      await sent;
+      await other.goto(BASE);
+      await other
+        .locator(".threads")
+        .getByRole("button", { name: new RegExp(`^${name}`) })
+        .click();
+      await expect(other.getByRole("button", send)).toHaveText("Réessayer");
+      await other.getByRole("button", send).click();
+      await expect(other.getByRole("button", save)).toBeEnabled();
+    } finally {
+      release();
+    }
+    for (const tab of [page, other]) {
+      await tab.getByRole("button", save).click();
+      await expect(
+        tab.getByText(`Retenu pour ${name}`, { exact: false }),
+      ).toBeVisible();
+    }
+    const entries =
+      mode === "local"
+        ? (await botOf(request, botId))?.memories
+        : (await scopeOf(request, botId))?.declarations;
+    expect(entries?.map((m) => m.text)).toEqual([
+      "Je préfère les réponses courtes.",
+    ]);
+  });
+}

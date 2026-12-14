@@ -590,11 +590,12 @@ export function ChatComposer({
       const outcome = attempt.outcome;
       if (outcome.kind === "accepted" && outcome.result.kind === "message") {
         sentWorks.set(outcome.result.workId, threadId);
-        proposeFrom(outcome.view, {
-          messageId: outcome.result.messageId,
-          threadId,
-          command: saved.command,
-        });
+        if (!outcome.result.taskId)
+          proposeFrom(outcome.view, {
+            messageId: outcome.result.messageId,
+            threadId,
+            command: saved.command,
+          });
       }
       if (outcome.kind === "accepted") {
         // The draft was already removed from storage: only the composer shown now clears.

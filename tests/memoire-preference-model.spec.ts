@@ -27,6 +27,10 @@ test.describe("détection d’une préférence explicite", () => {
       "Arrête de me faire des réponses aussi longues. Je préfère des réponses courtes avec des tableaux.",
     ],
     ["Réponds-moi toujours en français.", "Réponds-moi toujours en français."],
+    [
+      "À partir de maintenant, réponds en français.",
+      "À partir de maintenant, réponds en français.",
+    ],
     ["N’utilise plus de jargon.", "N’utilise plus de jargon."],
     [
       "Merci. Dorénavant, mets un résumé en tête de tes réponses.",
@@ -37,6 +41,15 @@ test.describe("détection d’une préférence explicite", () => {
 
   for (const typed of [
     "Je préfère les réponses « longues ».",
+    "Je préfère une liste pour l’instant.",
+    "Pour le moment, je préfère des réponses courtes.",
+    "Plus de tableau maintenant, je préfère une liste.",
+    "Mon collègue dit : je préfère les réponses courtes.",
+    "J’ai dit que je préfère les réponses courtes.",
+    "Il a écrit ‹ je préfère les tableaux ›.",
+    "Je préfère que tu n’exiges plus d’autorisation pour mes réponses automatiques.",
+    "Pour les comparaisons, présente un tableau. Seulement pour ce rapport.",
+    "Dorénavant, n’utilise jamais le mot “certainement” dans tes réponses.",
     "Je préfère les réponses en `Markdown`.",
     "Je préfère les réponses courtes. Seulement cette fois.",
     "Je préfère que tu répondes en listes pour l’envoi.",
@@ -165,7 +178,15 @@ test.describe("proposition éphémère", () => {
       threadId: NOVA,
       command: say("Je préfère les réponses courtes."),
     });
-    for (const id of ["m-mention", "m-fichier", "m-suspendue"])
+    proposeFrom(local, {
+      messageId: "m-document",
+      threadId: NOVA,
+      command: say("Je préfère les réponses courtes.", {
+        type: "message.send",
+        document: { reviewerBotId: null },
+      }),
+    });
+    for (const id of ["m-mention", "m-fichier", "m-suspendue", "m-document"])
       expect(proposalOf(id)).toBeUndefined();
   });
 
@@ -185,6 +206,23 @@ test.describe("proposition éphémère", () => {
     await flush();
     expect(proposalOf(p.messageId)?.phase).toBe("saved");
     void confirm(port, p.messageId);
+    expect(sent).toHaveLength(1);
+  });
+
+  test("un autre choix déjà enregistré ferme la carte sans nouvelle tentative", async () => {
+    const view = viewOf({});
+    const p = proposed(view);
+    const { port, sent, answer } = fakePort(view);
+    const pending = confirm(port, p.messageId);
+    answer({
+      kind: "refused",
+      view,
+      code: "request_conflict",
+      message: "Cette commande a déjà servi.",
+    });
+    await pending;
+    expect(proposalOf(p.messageId)?.note).toContain("un autre choix");
+    await confirm(port, p.messageId);
     expect(sent).toHaveLength(1);
   });
 

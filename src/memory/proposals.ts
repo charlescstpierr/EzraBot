@@ -3,7 +3,6 @@ import type { Command } from "../../server/src/protocol";
 import type { MemoryCommand } from "../../server/src/memory-protocol";
 import type { PcView } from "../../server/src/tools-protocol";
 import type { Sendable } from "../chat/pending";
-import { uid } from "../api";
 import type { Port } from "../port";
 import { preferenceIn } from "./preference";
 
@@ -82,7 +81,7 @@ export function proposeFrom(
     command.mentions?.length ||
     command.attachments.length ||
     command.files?.length ||
-    (command.type === "message.send" && command.source)
+    (command.type === "message.send" && (command.document || command.source))
   )
     return;
   const text = preferenceIn(command.text);
@@ -139,7 +138,11 @@ export function replaceable(view: PcView, proposal: Proposal): Replacement[] {
 }
 
 function build(p: Proposal): Write {
-  const base = { requestId: uid(), botId: p.botId, text: p.text.trim() };
+  const base = {
+    requestId: `preference_${p.messageId}`,
+    botId: p.botId,
+    text: p.text.trim(),
+  };
   if (p.target.kind === "local")
     return p.replace?.kind === "local"
       ? {
@@ -177,6 +180,12 @@ export async function confirm(port: Port, messageId: string) {
   if (outcome.kind === "accepted") return finish(p, "saved");
   if (outcome.kind === "unknown")
     return save({ ...p, phase: "unknown", command, note: outcome.message });
+  if (outcome.kind === "refused" && outcome.code === "request_conflict")
+    return finish(
+      p,
+      "void",
+      "Cette correction a déjà été enregistrée avec un autre choix. Consultez la mémoire du personnage.",
+    );
   const view = outcome.kind === "refused" ? outcome.view : port.view;
   const moved = movedFrom(view, p);
   if (moved) return finish(p, "void", moved);

@@ -107,9 +107,9 @@ Sur le PC, écrivez par exemple « Non, je préfère les réponses courtes » ou
 - **Retenir pour ce personnage** enregistre la préférence dans ses souvenirs locaux ou dans son projet Honcho, selon votre choix de mémoire. Vous pouvez ensuite la corriger ou la supprimer depuis la page du personnage.
 - **Juste cette fois** ferme la proposition sans enregistrer de préférence. Si vous avez activé Honcho, le message d’origine suit toujours le traitement habituel. Vous pouvez l’exclure séparément.
 
-Le navigateur repère certaines formulations françaises sur le style des réponses, sans appel supplémentaire à un fournisseur. Les règles privilégient les corrections explicites et peuvent en manquer. Une citation, une pièce jointe, une mention ou une source documentaire écarte la demande. Les routines et les messages automatiques ne déclenchent aucune proposition.
+Le navigateur repère certaines formulations françaises sur le style des réponses, sans appel supplémentaire à un fournisseur. Les règles privilégient les corrections explicites et peuvent en manquer. Le navigateur écarte les citations qu’il reconnaît, les pièces jointes, les mentions et les demandes de document. Les routines et les messages automatiques ne déclenchent aucune proposition.
 
-La confirmation conserve son `requestId` en cas de réponse incertaine. Une correction utilise la version affichée, `baseUpdatedAt` en local et `baseRevision` pour Honcho. Si la version a changé, la carte invite à relire le texte avant un nouvel essai.
+Le message d’origine détermine le `requestId` de la confirmation. Si deux onglets reprennent le même envoi ou si la réponse se perd, le serveur n’enregistre qu’une préférence. En cas de choix différents, il conserve le premier choix confirmé. Une correction utilise la version affichée, `baseUpdatedAt` en local et `baseRevision` pour Honcho. Si la version a changé, la carte invite à relire le texte avant un nouvel essai.
 
 Les commandes Honcho issues de la carte portent aussi `sourceMessageId`. Dans la même transaction, le serveur vérifie que le projet de ce personnage autorise encore le message. Une exclusion, un oubli ou une réinitialisation invalide la proposition. Elle ne bascule jamais vers les souvenirs locaux.
 

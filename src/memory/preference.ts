@@ -3,7 +3,8 @@ import { LIMITS } from "../../server/src/constants";
 export function preferenceIn(text: string): string | null {
   if (text.length > LIMITS.memoryChars || /^\s*\//.test(text)) return null;
   if (
-    /[`«»“”"]|^\s*>/m.test(text) ||
+    /[`«»‹›„“”"]|^\s*>/m.test(text) ||
+    REPORTED_SPEECH.test(text) ||
     ONE_TIME.test(text) ||
     RIGHTS_OR_ACTIONS.test(text)
   )
@@ -51,8 +52,12 @@ const REPLY_STYLE = word(
   "réponses?|répond\\p{L}*|tableaux?|tableau|listes?|puces?|résumés?|courte?s?|longue?s?|longs?|brefs?|brèves?|brève|concise?s?|détaillée?s?|titres?|intertitres?|exemples?|[eé]mojis?|tutoi\\p{L}*|vouvoi\\p{L}*|français|anglais|jargon|phrases?|paragraphes?|format\\p{L}*|markdown|étapes?|formel\\p{L}*|familier\\p{L}*|explications?",
 );
 
+const REPORTED_SPEECH = word(
+  "(?:dit|écrit|disait|écrivait|répond|précise)(?:\\s+que|(?=\\s*:))",
+);
+
 const ONE_TIME = word(
-  "cet|cette|ces|ce (?!soit|sera|que|qui|qu'|n')\\p{L}+|ici|celui-ci|celle-ci|aujourd'hui|demain|hier|tu auras|tu seras|janvier|février|mars|avril|mai|juin|juillet|août|septembre|octobre|novembre|décembre",
+  "pour l'instant|pour le moment|là|(?<!à partir de )maintenant|cet|cette|ces|ce (?!soit|sera|que|qui|qu'|n')\\p{L}+|ici|celui-ci|celle-ci|aujourd'hui|demain|hier|tu auras|tu seras|janvier|février|mars|avril|mai|juin|juillet|août|septembre|octobre|novembre|décembre",
 );
 
 const RIGHTS_OR_ACTIONS = word(
