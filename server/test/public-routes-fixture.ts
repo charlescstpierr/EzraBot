@@ -4,20 +4,33 @@
  */
 import { randomBytes, randomUUID } from 'node:crypto';
 import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { AgentEngine } from '../src/agent-engine.js';
+import { createAgentRoutes } from '../src/agent-http.js';
+import type { AgentWorker } from '../src/agent-worker.js';
+import { createBrowserSessionRegistry, type BrowserSessionRegistry } from '../src/browser-session.js';
+import { createChannelRuntime } from '../src/channel-runtime.js';
+import { createDeviceHandler } from '../src/device-http.js';
 import { openDevices, type Devices } from '../src/devices.js';
 import { loadMascots } from '../src/domain.js';
 import type { Engine } from '../src/engine.js';
+import { createHttpServer } from '../src/http.js';
 import type { IntegrationsDesk } from '../src/integrations-config-protocol.js';
+import { createLiveHub } from '../src/live.js';
 import { openMissions, type Missions } from '../src/missions.js';
 import type { Command as StoreCommand, CommandResult, EngineReply, EngineStatus } from '../src/protocol.js';
 import type { ProviderDesk, XaiOAuthDesk } from '../src/provider-config-protocol.js';
+import { createSkillRegistry, type SkillRegistry } from '../src/skills.js';
 import { openStore, type Store } from '../src/store.js';
-import { createBrowserAdmission } from '../src/web-admission.js';
+import { createActionDesk } from '../src/tool-desk.js';
+import { createBrowserAdmission, type BrowserAdmission } from '../src/web-admission.js';
+import { createWorker } from '../src/worker.js';
 import { png } from './fixtures/documents.js';
+import { PUBLIC_LOOKUP, fakeSessionDriver } from './fixtures/fake-session-driver.js';
+import { closeServer, listen } from './public-routes-raw.js';
 
 /** The `server` folder: the static files and the mascots that the servers read come from there. */
 export const root = resolve(fileURLToPath(new URL('../..', import.meta.url)));
@@ -40,6 +53,11 @@ export const ENGINE = {
   run: async () => ({ kind: 'failed', code: 'engine_unavailable', message: 'Moteur absent.' }),
 } as unknown as Engine;
 export const AGENT_ENGINE = { status: () => ({ state: 'unavailable' }), catalog: async () => ({ ok: false, message: 'Moteur absent.' }) } as unknown as AgentEngine;
+/** A mission engine with a catalog of one model: only the successful answers of `public-routes-replies.ts` use it. */
+const MODEL = { id: 'sonde', displayName: 'Modèle de sonde', isDefault: true, efforts: ['low'], defaultEffort: 'low' };
+export const READY_AGENT_ENGINE = {
+  status: () => ({ state: 'ready' }), catalog: async () => ({ ok: true, models: [MODEL] }),
+} as unknown as AgentEngine;
 
 /**
  * The desks whose work calls a provider, Podman or the desktop app. Each method names itself in its reply, so the probe
@@ -65,7 +83,8 @@ export type Caller = { name: string; headers(): Record<string, string> };
 /**
  * The PC page, the page served from `localhost`, the page with another `Host`, the page token sent from another site
  * and sent without `Origin`, the page sending text instead of JSON, a frame of the page and a frame of another site, a
- * page of another site, a page without the token, and a call without a page.
+ * page of another site, a page without the token, an address typed in the browser (`sec-fetch-site: none`), and a call
+ * without a page.
  */
 export function pcCallers(port: number, csrf: string): Caller[] {
   const origin = `http://127.0.0.1:${port}`;
@@ -80,6 +99,7 @@ export function pcCallers(port: number, csrf: string): Caller[] {
     { name: 'cadre-autre-site', headers: () => ({ 'sec-fetch-dest': 'iframe', 'sec-fetch-site': 'cross-site' }) },
     { name: 'autre-site', headers: () => ({ origin: 'https://autre.invalid', 'sec-fetch-site': 'cross-site' }) },
     { name: 'sans-jeton', headers: () => ({ origin }) },
+    { name: 'navigation', headers: () => ({ 'sec-fetch-site': 'none' }) },
     { name: 'anonyme', headers: () => ({}) },
   ];
 }
@@ -155,6 +175,73 @@ export function phoneCallers(devices: Devices, publicOrigin: string, webOrigin: 
 
 /** Everything the probes write and the samples of the records it holds. Removed by `stop`. */
 export type Fixture = { dir: string; store: Store; devices: Devices; missions: Missions; samples: Record<string, string>; stop(): Promise<void> };
+
+function agentRoutes(fixture: Fixture, engine: AgentEngine) {
+  return createAgentRoutes({ missions: fixture.missions, worker: { sync: () => {} } as unknown as AgentWorker, engine });
+}
+
+/** A PC server and what the probes reach through it. */
+export type PcServer = { port: number; csrf: string; skills: SkillRegistry; browserSessions: BrowserSessionRegistry; close(): Promise<void> };
+
+/**
+ * A PC server with the stand-in desks, `devices` and the mission engine `agentEngine`. `createHttpServer` checks `Host`
+ * against the port it is given: a plain server takes a free port first and hands each request to it, so no other
+ * process can take the port in between.
+ */
+export async function startPc(fixture: Fixture, devices: Devices, agentEngine: AgentEngine): Promise<PcServer> {
+  const { dir, store } = fixture;
+  const csrf = 'p'.repeat(64);
+  const worker = createWorker({ store, engines: { chat: ENGINE, doc: ENGINE } });
+  const actions = createActionDesk({ store, provider: null, port: 0, wake: () => {} });
+  const live = createLiveHub({ rev: store.rev });
+  const browserSessions = createBrowserSessionRegistry({ driver: fakeSessionDriver().driver, lookup: PUBLIC_LOOKUP });
+  const channels = createChannelRuntime({
+    config: { telegram: null, slack: null, allowInsecureLoopbackForTest: false }, ledger: store.channels, onMessage: () => {},
+  });
+  const skills = createSkillRegistry({ dataDir: dir });
+  must(skills.createDraft(SKILL, SKILL_TEXT), 'La compétence');
+  const listening = createServer();
+  const port = await listen(listening);
+  const handler = createHttpServer({
+    store, worker, engine: ENGINE, port, root, csrfToken: csrf, longPollMs: 10, devices, browserAdmission: createBrowserAdmission(devices),
+    agents: agentRoutes(fixture, agentEngine), actions, live, browserSessions, skills, channels,
+    providerConfig: PROVIDER_DESK, xaiOAuth: XAI_DESK, integrationsConfig: INTEGRATIONS_DESK,
+  });
+  listening.on('request', (req, res) => handler.emit('request', req, res));
+  return {
+    port, csrf, skills, browserSessions,
+    async close() {
+      await closeServer(listening);
+      live.close();
+      await Promise.all([worker.close(), actions.close(), channels.stop(), browserSessions.closeAll()]);
+    },
+  };
+}
+
+/** A phone server and what the probes reach through it. */
+export type PhoneServer = { port: number; publicUrl: string; webOrigin: string; admission: BrowserAdmission; close(): Promise<void> };
+
+/** A phone server on the devices of the fixture, with the mission engine `agentEngine`. */
+export async function startPhone(fixture: Fixture, agentEngine: AgentEngine): Promise<PhoneServer> {
+  const { store, devices } = fixture;
+  const worker = createWorker({ store, engines: { chat: ENGINE, doc: ENGINE } });
+  const listening = createServer();
+  const port = await listen(listening);
+  const publicUrl = `https://127.0.0.1:${port}`;
+  const webOrigin = 'https://web.invalid';
+  const admission = createBrowserAdmission(devices);
+  listening.on('request', createDeviceHandler({
+    store, worker, engine: ENGINE, devices, agents: agentRoutes(fixture, agentEngine), publicUrl, longPollMs: 10, allowedOrigins: [webOrigin],
+    browserAdmission: admission,
+  }));
+  return {
+    port, publicUrl, webOrigin, admission,
+    async close() {
+      await closeServer(listening);
+      await worker.close();
+    },
+  };
+}
 
 export function must<T extends { ok: boolean }>(outcome: T, what: string): Extract<T, { ok: true }> {
   if (!outcome.ok) throw new Error(`${what} refusé pendant la préparation de la sonde : ${JSON.stringify(outcome)}`);

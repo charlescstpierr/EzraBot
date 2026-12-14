@@ -3,8 +3,8 @@
  * express: a body at and past a size limit, a body that is not JSON, a request with two `Host` lines, which `node:http`
  * cannot send, and a request with two `Authorization` lines or two Safari cookies.
  */
-import { request, type IncomingHttpHeaders } from 'node:http';
-import { connect } from 'node:net';
+import { request, type IncomingHttpHeaders, type Server } from 'node:http';
+import { connect, type AddressInfo } from 'node:net';
 
 export type Reply = { status: number; headers: IncomingHttpHeaders; body: string };
 
@@ -17,12 +17,24 @@ function deadline(socket: { destroy(error: Error): void }, what: string): () => 
   return () => clearTimeout(timer);
 }
 
+/** Listens on a free port of 127.0.0.1 and returns it. */
+export async function listen(listening: Server): Promise<number> {
+  await new Promise<void>(done => listening.listen(0, '127.0.0.1', done));
+  return (listening.address() as AddressInfo).port;
+}
+
+export async function closeServer(listening: Server): Promise<void> {
+  listening.closeAllConnections();
+  await new Promise<void>(done => listening.close(() => done()));
+}
+
 /**
  * A raw request, so the probe sets `Host`, `Origin` and `Cookie` itself. A header given as an array is sent once per value.
  * An event stream is closed once its headers arrive.
  */
 export function send(
-  port: number, method: string, path: string, headers: Record<string, string | string[]>, json = '{}', contentType = 'application/json',
+  port: number, method: string, path: string, headers: Record<string, string | string[]>,
+  json: string | Buffer = '{}', contentType = 'application/json',
 ): Promise<Reply> {
   const body = method === 'GET' || method === 'OPTIONS' ? undefined : json;
   const typed = body ? { 'content-type': contentType, 'content-length': String(Buffer.byteLength(body)) } : {};

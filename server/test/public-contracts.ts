@@ -158,8 +158,8 @@ export async function buildSnapshot(): Promise<unknown> {
     contracts[name] = { types: exportedTypes(program, source), values: describeModule(module, ids) };
   }
   const protocolLite = describeModule(await importModule(join(repo, 'src/protocol-lite.ts')), ids);
-  const { routes, commands, views, phoneCors, raw } = await probeRoutes();
-  return sortKeys({ commands, contracts, phoneCors, protocolLite, raw, routes, schemas, views });
+  const { routes, commands, views, replies, phoneCors, raw } = await probeRoutes();
+  return sortKeys({ commands, contracts, phoneCors, protocolLite, raw, replies, routes, schemas, views });
 }
 
 export function serialize(snapshot: unknown): string {

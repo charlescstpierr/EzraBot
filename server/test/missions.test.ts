@@ -288,10 +288,14 @@ test('approvals are declined and recorded, and a tool outside the allowed set st
 test('a paired device can follow and steer missions but cannot hand a folder to Mino', async () => {
   const h = harness('edit');
   const routes = createAgentRoutes({ missions: h.missions, worker: h.worker, engine: h.engine, longPollMs: 50 });
+  // As the phone server does, the caller checks the device again after a wait: a revoked device gets 401.
+  let revoked = false;
+  const recheck = () => { if (revoked) throw new Error('Appareil retiré.'); };
   const server: Server = createServer((req, res) => {
     const url = new URL(req.url ?? '/', 'http://x');
     const scope = url.pathname.startsWith('/m/') ? 'device' : 'pc';
-    void routes.handle(req, res, url, scope).then(handled => { if (!handled) { res.writeHead(404); res.end(); } });
+    const answer = (status: number) => { res.writeHead(status); res.end(); };
+    void routes.handle(req, res, url, scope, recheck).then(handled => { if (!handled) answer(404); }, () => answer(401));
   });
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
   const address = server.address();
@@ -314,6 +318,10 @@ test('a paired device can follow and steer missions but cannot hand a folder to 
     assert.equal(detail.project.name, 'site');
     const invalid = await post('/m/agents/commands', { type: 'shell', command: 'rm -rf /' });
     assert.equal(invalid.status, 422);
+    const waiting = fetch(`${base}/m/agents/missions/${createdMission.id}?after=${h.missions.rev}`);
+    await new Promise(resolve => setTimeout(resolve, 10));
+    revoked = true;
+    assert.equal((await waiting).status, 401, 'a device revoked during the wait gets no mission');
   } finally {
     server.close();
     await h.close();

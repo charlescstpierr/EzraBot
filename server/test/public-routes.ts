@@ -5,34 +5,31 @@
  * origin that CORS allows, so a method, a path, a guard or a refusal that changes shows in the diff. The answers of one
  * method are sorted by caller name, so the order of the caller list is no contract. The fixture of
  * `public-routes-fixture.ts` holds one record of each kind that a route reads, so a read reaches its handler instead of a 404.
- * Each command dispatcher also gets valid commands that hit known refusals, and each view is checked against its shape.
+ * Each command dispatcher also gets valid commands that hit known refusals; their answers keep the types of their
+ * top-level fields. Each view and each read that a client reads keeps the shape of its JSON (`public-routes-replies.ts`),
+ * and so does each successful write, on a fixture of its own.
  * The phone server also gets the raw probes of `public-routes-raw.ts`: bodies at and past a size limit, a body that is not
  * JSON, two `Host` lines, two `Authorization` lines and two Safari cookies.
  * Every server runs on a temporary folder, with fake engines and no provider: no probe reaches the network.
  */
 import { randomBytes, randomUUID } from 'node:crypto';
-import { createServer, type Server } from 'node:http';
-import type { AddressInfo } from 'node:net';
-import type { z } from 'zod';
-import { createAgentRoutes } from '../src/agent-http.js';
-import type { AgentWorker } from '../src/agent-worker.js';
-import { createBrowserSessionRegistry, type BrowserSessionRegistry } from '../src/browser-session.js';
-import { createChannelRuntime } from '../src/channel-runtime.js';
-import { createDeviceHandler } from '../src/device-http.js';
+import { createServer } from 'node:http';
+import { join } from 'node:path';
+import type { BrowserSessionRegistry } from '../src/browser-session.js';
+import { ChannelsReplySchema } from '../src/channel-protocol.js';
+import { openDevices } from '../src/devices.js';
 import { createEventIngress } from '../src/event-ingress.js';
 import { createHttpServer } from '../src/http.js';
-import { createLiveHub } from '../src/live.js';
-import { MobileSnapshotSchema, PairGrantSchema } from '../src/mobile-protocol.js';
-import { createSkillRegistry } from '../src/skills.js';
-import { createActionDesk } from '../src/tool-desk.js';
-import { createBrowserAdmission } from '../src/web-admission.js';
+import { DesktopSettingsReplySchema } from '../src/integrations-config-protocol.js';
+import { ProvenanceSchema } from '../src/memory-protocol.js';
+import { BrowserSessionStatusSchema, MobileSnapshotSchema, PairGrantSchema, PairStatusSchema } from '../src/mobile-protocol.js';
+import { DiagnosticsSchema } from '../src/protocol.js';
 import { createWorker } from '../src/worker.js';
-import { PUBLIC_LOOKUP, fakeSessionDriver } from './fixtures/fake-session-driver.js';
 import {
-  AGENT_ENGINE, ENGINE, INTEGRATIONS_DESK, PROVIDER_DESK, SESSION, SKILL, SKILL_TEXT, XAI_DESK, callerNamed, must, openFixture, pcCallers, phoneCallers, root,
-  type Caller, type Fixture,
+  AGENT_ENGINE, ENGINE, SESSION, callerNamed, openFixture, pcCallers, phoneCallers, root, startPc, startPhone, type Caller, type Fixture,
 } from './public-routes-fixture.js';
-import { outcome, probePhoneRaw, send } from './public-routes-raw.js';
+import { closeServer, listen, outcome, probePhoneRaw, send } from './public-routes-raw.js';
+import { fieldsOf, fill, probeReplies, probeViews, type Target, type View } from './public-routes-replies.js';
 
 const METHODS = ['DELETE', 'GET', 'PATCH', 'POST', 'PUT'] as const;
 type Method = (typeof METHODS)[number];
@@ -225,35 +222,27 @@ const PHONE_COMMANDS: readonly Command[] = [
 ];
 
 /**
- * The view routes. A view with an exported schema is parsed by it; every view keeps the shape of its JSON.
- * A key that starts with `POST ` is sent as a POST with the body `{}`: the QR payload of a new pairing, read by `device-admin.ts`.
+ * The views and the reads that a client reads, from the records of the fixture. A view read with the client's schema is
+ * parsed by it; every view keeps the shape of its JSON. A key that starts with `POST ` is sent as a POST with the body
+ * `{}`: the QR payload of a new pairing, read by `device-admin.ts`. The desks of the providers and of the integrations
+ * are stand-ins: their views keep what `http.ts` adds, `ok`, and the name of the stand-in.
  */
-const PC_VIEWS: Record<string, z.ZodType | null> = {
-  '/api/view': null, '/api/agents/view': null, '/api/devices': null, 'POST /api/devices/pairings': PairGrantSchema,
+const PC_VIEWS: Record<string, View> = {
+  '/api/view': {}, '/api/agents/view': {}, '/api/devices': {}, 'POST /api/devices/pairings': { schema: PairGrantSchema },
+  '/api/agents/missions/:mission': {},
+  '/api/memory/provenance?messageId=:reply': { schema: ProvenanceSchema, withoutOk: true },
+  '/api/diagnostics': { schema: DiagnosticsSchema },
+  '/api/channels': { schema: ChannelsReplySchema },
+  '/api/skills': {}, '/api/skills/:skill': {},
+  '/api/browser-sessions': {},
+  '/api/tools/rules': {}, '/api/tools/audit': {},
+  '/api/desktop/settings': { schema: DesktopSettingsReplySchema },
+  '/api/providers/config': {}, '/api/integrations/config': {},
 };
-const PHONE_VIEWS: Record<string, z.ZodType | null> = { '/m/view': MobileSnapshotSchema, '/m/agents/view': null };
-
-/** A listening server, the values of its samples, and what runs before each probe. */
-type Target = { port: number; samples: Record<string, string>; prepare(): Promise<void> };
-
-function fill(text: string, samples: Record<string, string>): string {
-  return text.replace(/(?<=[/=]|^):[a-z][\w-]*/g, name => {
-    const value = samples[name];
-    if (value === undefined) throw new Error(`Échantillon inconnu : ${name}`);
-    return value;
-  });
-}
-
-/** Listens on a free port of 127.0.0.1 and returns it. */
-async function listen(listening: Server): Promise<number> {
-  await new Promise<void>(done => listening.listen(0, '127.0.0.1', done));
-  return (listening.address() as AddressInfo).port;
-}
-
-async function closeServer(listening: Server): Promise<void> {
-  listening.closeAllConnections();
-  await new Promise<void>(done => listening.close(() => done()));
-}
+const PHONE_VIEWS: Record<string, View> = {
+  '/m/view': { schema: MobileSnapshotSchema }, '/m/agents/view': {}, '/m/agents/missions/:mission': {},
+  '/m/pair/status': { schema: PairStatusSchema }, '/m/browser/session': { schema: BrowserSessionStatusSchema, caller: 'safari' },
+};
 
 /** The answers of one route, by method. The answers of one method are sorted by caller name. */
 async function probeRoute(target: Target, route: string, callers: readonly Caller[]): Promise<Record<Method, string>> {
@@ -275,7 +264,10 @@ async function probeAll(target: Target, routes: readonly string[], callers: read
   return results;
 }
 
-/** Each command once, by `caller`. The key is the route, the command type and its note; the value is what `caller` got. */
+/**
+ * Each command once, by `caller`. The key is the route, the command type and its note; the value is what `caller` got,
+ * then the types of the top-level fields of the answer: a client reads `view` from a refusal too.
+ */
 async function probeCommands(target: Target, commands: readonly Command[], caller: Caller): Promise<Record<string, string>> {
   const results: Record<string, string> = {};
   for (const [index, { route, body, contentType, note = contentType }] of commands.entries()) {
@@ -285,7 +277,8 @@ async function probeCommands(target: Target, commands: readonly Command[], calle
     const filled = Object.fromEntries(Object.entries(body).map(([field, value]) => [field, fillValue(value, target.samples)]));
     const json = JSON.stringify('type' in body ? { requestId: `sonde-commande-${index}`, ...filled } : filled);
     await target.prepare();
-    results[key] = `${caller.name} ${outcome(await send(target.port, 'POST', fill(route, target.samples), caller.headers(), json, contentType))}`;
+    const reply = await send(target.port, 'POST', fill(route, target.samples), caller.headers(), json, contentType);
+    results[key] = `${caller.name} ${outcome(reply)}${fieldsOf(reply)}`;
   }
   return results;
 }
@@ -299,49 +292,6 @@ function fillValue(value: unknown, samples: Record<string, string>): unknown {
   return value;
 }
 
-/** Each path of a JSON value, with `[]` for the items of an array, and the types found there. */
-function shapeOf(value: unknown, path = '', shape = new Map<string, Set<string>>()): Map<string, Set<string>> {
-  const type = value === null ? 'null' : Array.isArray(value) ? 'array' : typeof value;
-  shape.set(path || '.', (shape.get(path || '.') ?? new Set()).add(type));
-  if (Array.isArray(value)) value.forEach(item => shapeOf(item, `${path}[]`, shape));
-  else if (value && typeof value === 'object') for (const [key, item] of Object.entries(value)) shapeOf(item, `${path}.${key}`, shape);
-  return shape;
-}
-
-/** The sorted names of the projects of a view, or nothing for a view without projects. */
-function projectNames(body: unknown): { projects?: string[] } {
-  const projects = (body as { projects?: unknown }).projects;
-  if (!Array.isArray(projects)) return {};
-  return { projects: projects.map(project => String((project as { name?: unknown }).name)).sort() };
-}
-
-/**
- * The status of each view, whether its schema parses it, the shape of its JSON, the number of items of each array at
- * its top level, and the names of its projects: a record that a view should hide changes a count or a name, not a shape.
- */
-async function probeViews(target: Target, views: Record<string, z.ZodType | null>, caller: Caller): Promise<Record<string, unknown>> {
-  const results: Record<string, unknown> = {};
-  for (const [route, schema] of Object.entries(views)) {
-    const [method, path] = route.startsWith('POST ') ? ['POST', route.slice('POST '.length)] : ['GET', route];
-    const answer = await send(target.port, method, path, caller.headers());
-    const body: unknown = JSON.parse(answer.body);
-    const parsed = schema?.safeParse(body);
-    const shape = Object.fromEntries([...shapeOf(body)].map(([path, types]) => [path, [...types].sort().join(' | ')]));
-    results[route] = {
-      status: answer.status,
-      ...(parsed ? { schema: parsed.success ? 'valide' : parsed.error.issues.map(issue => `${issue.path.join('.')}: ${issue.message}`) } : {}),
-      shape,
-      items: Object.fromEntries(Object.entries(body as object).flatMap(([key, item]) => Array.isArray(item) ? [[key, item.length]] : [])),
-      ...projectNames(body),
-    };
-  }
-  return results;
-}
-
-function agentRoutes(fixture: Fixture) {
-  return createAgentRoutes({ missions: fixture.missions, worker: { sync: () => {} } as unknown as AgentWorker, engine: AGENT_ENGINE });
-}
-
 /** Puts the sample session back in `observing` mode before each probe: a probe may close, suspend or take it. */
 async function keepSession(registry: BrowserSessionRegistry): Promise<void> {
   const mode = registry.info(SESSION)?.mode;
@@ -352,44 +302,28 @@ async function keepSession(registry: BrowserSessionRegistry): Promise<void> {
 }
 
 /**
- * `createHttpServer` checks `Host` against the port it is given. A plain server takes a free port first and hands each
- * request to it, so no other process can take the port in between.
+ * The PC has devices of its own: the phone probes pair devices too, so the list of `/api/devices` does not depend on
+ * which server the probe runs first.
  */
 async function probePc(fixture: Fixture): Promise<{ routes: Answers; commands: Record<string, string>; views: Record<string, unknown> }> {
-  const { dir, store, devices } = fixture;
-  const csrf = 'p'.repeat(64);
-  const worker = createWorker({ store, engines: { chat: ENGINE, doc: ENGINE } });
-  const actions = createActionDesk({ store, provider: null, port: 0, wake: () => {} });
-  const live = createLiveHub({ rev: store.rev });
-  const browserSessions = createBrowserSessionRegistry({ driver: fakeSessionDriver().driver, lookup: PUBLIC_LOOKUP });
-  const channels = createChannelRuntime({
-    config: { telegram: null, slack: null, allowInsecureLoopbackForTest: false }, ledger: store.channels, onMessage: () => {},
-  });
-  const skills = createSkillRegistry({ dataDir: dir });
-  must(skills.createDraft(SKILL, SKILL_TEXT), 'La compétence');
-  const listening = createServer();
-  const port = await listen(listening);
-  const handler = createHttpServer({
-    store, worker, engine: ENGINE, port, root, csrfToken: csrf, longPollMs: 10, devices, browserAdmission: createBrowserAdmission(devices),
-    agents: agentRoutes(fixture), actions, live, browserSessions, skills, channels,
-    providerConfig: PROVIDER_DESK, xaiOAuth: XAI_DESK, integrationsConfig: INTEGRATIONS_DESK,
-  });
-  listening.on('request', (req, res) => handler.emit('request', req, res));
+  const devices = openDevices({ path: join(fixture.dir, 'pc-devices.sqlite'), spaceId: fixture.store.spaceId, publicUrl: 'https://127.0.0.1:1' });
   try {
-    const target = { port, samples: fixture.samples, prepare: () => keepSession(browserSessions) };
-    const callers = pcCallers(port, csrf);
-    const routes = await probeAll(target, PC_ROUTES, callers);
-    const page = callerNamed(callers, 'page');
-    const commands = await probeCommands(target, PC_COMMANDS, page);
-    // A phone that waits for confirmation, so the list of `/api/devices` has an item whose shape is kept.
-    const grant = devices.createGrant();
-    const deviceToken = randomBytes(32).toString('hex');
-    devices.claim({ pairingId: grant.pairingId, secret: grant.secret, deviceId: randomUUID(), deviceName: 'Téléphone de sonde', deviceToken });
-    return { routes, commands, views: await probeViews(target, PC_VIEWS, page) };
+    const pc = await startPc(fixture, devices, AGENT_ENGINE);
+    try {
+      const target = { port: pc.port, samples: fixture.samples, prepare: () => keepSession(pc.browserSessions) };
+      const callers = pcCallers(pc.port, pc.csrf);
+      const routes = await probeAll(target, PC_ROUTES, callers);
+      const commands = await probeCommands(target, PC_COMMANDS, callerNamed(callers, 'page'));
+      // A phone that waits for confirmation, so the list of `/api/devices` has an item whose shape is kept.
+      const grant = devices.createGrant();
+      const deviceToken = randomBytes(32).toString('hex');
+      devices.claim({ pairingId: grant.pairingId, secret: grant.secret, deviceId: randomUUID(), deviceName: 'Téléphone de sonde', deviceToken });
+      return { routes, commands, views: await probeViews(target, PC_VIEWS, callers, 'page') };
+    } finally {
+      await pc.close();
+    }
   } finally {
-    await closeServer(listening);
-    live.close();
-    await Promise.all([worker.close(), actions.close(), channels.stop(), browserSessions.closeAll()]);
+    devices.close();
   }
 }
 
@@ -417,30 +351,21 @@ async function probePcWithoutBrowser(fixture: Fixture): Promise<Answers> {
 type PhoneAnswers = { routes: Answers; commands: Record<string, string>; views: Record<string, unknown>; cors: string; raw: Record<string, string> };
 
 async function probePhone(fixture: Fixture): Promise<PhoneAnswers> {
-  const { store, devices } = fixture;
-  const worker = createWorker({ store, engines: { chat: ENGINE, doc: ENGINE } });
-  const listening = createServer();
-  const port = await listen(listening);
-  const publicUrl = `https://127.0.0.1:${port}`;
-  const webOrigin = 'https://web.invalid';
-  listening.on('request', createDeviceHandler({
-    store, worker, engine: ENGINE, devices, agents: agentRoutes(fixture), publicUrl, longPollMs: 10, allowedOrigins: [webOrigin],
-    browserAdmission: createBrowserAdmission(devices),
-  }));
+  const phone = await startPhone(fixture, AGENT_ENGINE);
+  const { port } = phone;
   try {
     const target = { port, samples: fixture.samples, prepare: async () => {} };
-    const callers = phoneCallers(devices, publicUrl, webOrigin);
+    const callers = phoneCallers(fixture.devices, phone.publicUrl, phone.webOrigin);
     const routes = await probeAll(target, PHONE_ROUTES, callers);
     const device = callerNamed(callers, 'appareil');
     const commands = await probeCommands(target, PHONE_COMMANDS, device);
-    const views = await probeViews(target, PHONE_VIEWS, device);
-    const preflight = await send(port, 'OPTIONS', '/m/view', { origin: webOrigin });
+    const views = await probeViews(target, PHONE_VIEWS, callers, 'appareil');
+    const preflight = await send(port, 'OPTIONS', '/m/view', { origin: phone.webOrigin });
     const allowed = ['origin', 'methods', 'headers'].map(name => preflight.headers[`access-control-allow-${name}`]);
     const cors = [preflight.status, ...allowed].join(' · ');
     return { routes, commands, views, cors, raw: await probePhoneRaw(port, device, callerNamed(callers, 'safari')) };
   } finally {
-    await closeServer(listening);
-    await worker.close();
+    await phone.close();
   }
 }
 
@@ -457,8 +382,16 @@ async function probeEvents(fixture: Fixture): Promise<Answers> {
   }
 }
 
-/** The answer of every route of the table, of every refused command, of every view and of every raw probe, and the phone CORS preflight. */
-export async function probeRoutes(): Promise<{ routes: Answers; commands: Record<string, string>; views: Record<string, unknown>; phoneCors: string; raw: Record<string, string> }> {
+type Probed = {
+  routes: Answers; commands: Record<string, string>; views: Record<string, unknown>; replies: Record<string, unknown>;
+  phoneCors: string; raw: Record<string, string>;
+};
+
+/**
+ * The answer of every route of the table, of every refused command, of every view and of every raw probe, the phone
+ * CORS preflight, and, on a fixture of their own, the successful writes.
+ */
+export async function probeRoutes(): Promise<Probed> {
   const fixture = openFixture();
   try {
     const pc = await probePc(fixture);
@@ -469,6 +402,7 @@ export async function probeRoutes(): Promise<{ routes: Answers; commands: Record
       routes: { ...pc.routes, ...withoutBrowser, ...phone.routes, ...events },
       commands: { ...pc.commands, ...phone.commands },
       views: { ...pc.views, ...phone.views },
+      replies: await probeReplies(),
       phoneCors: phone.cors,
       raw: phone.raw,
     };

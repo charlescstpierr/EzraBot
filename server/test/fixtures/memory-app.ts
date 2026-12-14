@@ -12,7 +12,7 @@ import { createCodexEngine } from '../../src/engine.js';
 import { createHttpServer } from '../../src/http.js';
 import { createMemoryDesk, type MemoryDesk, type MemoryEvent } from '../../src/memory-desk.js';
 import { withMemoryCapabilities } from '../../src/memory-ledger.js';
-import { MemoryCommandSchema, type ScopeView } from '../../src/memory-protocol.js';
+import { MemoryCommandSchema, MemoryResultSchema, type ScopeView } from '../../src/memory-protocol.js';
 import { openStore } from '../../src/store.js';
 import { createActionDesk } from '../../src/tool-desk.js';
 import type { PcView } from '../../src/tools-protocol.js';
@@ -110,9 +110,14 @@ export async function startMemory(options: Options) {
     const response = await post('/api/memory/commands', { requestId: randomUUID(), botId: BOT, ...command });
     return { status: response.status, body: (await response.json()) as { ok: boolean; code?: string; message?: string } };
   };
+  /** The page reads `ok`, `result` with its schema and `view` from each accepted command (`src/api.ts`). */
   const accepted = async (command: Record<string, unknown>) => {
     const sent = await memory(command);
     assert.equal(sent.status, 200, JSON.stringify(sent.body));
+    const body = sent.body as { ok: unknown; result?: unknown; view?: unknown };
+    assert.equal(body.ok, true);
+    assert.equal(MemoryResultSchema.safeParse(body.result).success, true, JSON.stringify(body.result));
+    assert.equal(typeof body.view === 'object' && body.view !== null, true, 'an accepted command carries the view');
   };
   /** Enables the project of a character and waits until its new workspace and both sessions are confirmed. */
   const enable = async (botId = BOT, label = 'Projet synthétique') => {

@@ -7,6 +7,7 @@ import { test } from 'node:test';
 import { ProviderError, type ProviderErrorCategory } from '../src/tool-provider.js';
 import { MobileSnapshotSchema } from '../src/mobile-protocol.js';
 import { CommandSchema } from '../src/protocol.js';
+import { ToolResultSchema } from '../src/tools-protocol.js';
 import { openStore } from '../src/store.js';
 import type { ProviderKeyManager } from '../src/tool-desk.js';
 import type { LiveFacts } from '../src/tool-ledger.js';
@@ -55,7 +56,11 @@ test('from a chat message to a real bot report: connect, grant, propose, approve
     assert.match(available.tools[2]?.reason ?? '', /version/);
     assert.deepEqual((await app.view()).tools.grants, {}, 'listing actions grants nothing');
 
-    assert.equal((await app.command({ type: 'tools.grant', botId: 'nova', accountId, toolSlugs: ['GMAIL_SEND_EMAIL'] })).status, 200);
+    const granted = await app.command({ type: 'tools.grant', botId: 'nova', accountId, toolSlugs: ['GMAIL_SEND_EMAIL'] });
+    // The page reads `ok`, `result` with its schema and `view` from an accepted command (`src/api.ts`).
+    const accepted = await granted.json() as { ok: unknown; result: unknown; view: unknown };
+    const read = [granted.status, accepted.ok, ToolResultSchema.safeParse(accepted.result).success, typeof accepted.view];
+    assert.deepEqual(read, [200, true, true, 'object']);
     assert.deepEqual((await app.view()).tools.grants.nova?.map(g => [g.toolSlug, g.accountAlias, g.version]), [['GMAIL_SEND_EMAIL', 'Courriel en attente', SEND_EMAIL.version]]);
 
     const open = await app.proposal('Envoie le bilan du mois');
@@ -629,6 +634,7 @@ test('each refusal of the tools desk keeps its HTTP status and its code', async 
     assert.deepEqual(await code(await app.post('/api/tools/link', {})), [422, 'invalid_command']);
     assert.deepEqual(await code(await app.post('/api/tools/link', { serviceId: 'ac_absent', alias: 'Compte absent' })), [404, 'not_found']);
     assert.deepEqual(await code(await app.post('/api/tools/links/lien-absent/check', {})), [404, 'not_found']);
+    assert.deepEqual(await code(await app.read('available?accountId=ca_absent')), [404, 'not_found']);
     const grant = { type: 'tools.grant', botId: 'nova', accountId: 'ca_absent', toolSlugs: ['GMAIL_SEND_EMAIL'] };
     assert.deepEqual(await code(await app.command(grant)), [404, 'not_found']);
   } finally {
@@ -679,6 +685,42 @@ test('a grant whose live check outlives a key change answers 503 provider_unavai
     release();
     const reply = await granting;
     assert.deepEqual([reply.status, (await reply.json() as { code?: unknown }).code], [503, 'provider_unavailable']);
+  } finally {
+    await app.stop();
+  }
+});
+
+/** The status and the code of a reply of the desk itself. */
+const deskCode = (reply: Awaited<ReturnType<Awaited<ReturnType<typeof start>>['desk']['route']>>) =>
+  [reply?.status, reply && 'body' in reply ? (reply.body as { code?: unknown }).code : null];
+
+test('a catalog read that outlives the removal of the key answers 503 provider_unavailable, whether the read succeeds or fails', async () => {
+  for (const failing of [null, 'not_found'] as const) {
+    const keys = keyFolder();
+    const app = await start({ provider: null, keyManager: keys.keyManager });
+    try {
+      assert.equal((await app.post('/api/tools/provider-key', { apiKey: VALID_KEY })).status, 200);
+      const release = keys.hold();
+      keys.fail(failing);
+      // `route` reaches the provider's catalog before its first wait: the read is held at the gate.
+      const reading = app.desk.route({ method: 'GET', route: 'catalog', query: new URLSearchParams(), body: null });
+      assert.equal((await app.post('/api/tools/provider-key/remove', {})).status, 200);
+      release();
+      assert.deepEqual(deskCode(await reading), [503, 'provider_unavailable'], `read ${failing ?? 'succeeds'}`);
+    } finally {
+      await app.stop();
+    }
+  }
+});
+
+test('a catalog read asked after the desk closed answers 503 provider_unavailable and calls no provider', async () => {
+  const app = await start();
+  try {
+    assert(app.provider);
+    await app.desk.close();
+    const before = app.provider.reads;
+    const reply = await app.desk.route({ method: 'GET', route: 'catalog', query: new URLSearchParams(), body: null });
+    assert.deepEqual([...deskCode(reply), app.provider.reads - before], [503, 'provider_unavailable', 0]);
   } finally {
     await app.stop();
   }

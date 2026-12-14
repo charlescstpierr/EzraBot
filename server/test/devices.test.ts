@@ -44,7 +44,10 @@ async function fixture(memory?: { workspacePrefix: string }, events?: { transpor
   const served = routed ? createEngineRouter({ defaultKind: 'codex', engines: { codex: engine }, capacity: 1 }) : engine;
   const server = createDeviceServer({ store, worker, engine: served, devices, publicUrl: url, cert, key, longPollMs: 300 });
   const localServer = createHttpServer({ store, worker, engine, devices, port: localPort, root, csrfToken: 'local-test-token' });
-  await Promise.all([new Promise<void>(r => server.listen(devicePort, '127.0.0.1', r)), new Promise<void>(r => localServer.listen(localPort, '127.0.0.1', r))]);
+  await Promise.all([
+    new Promise<void>(r => server.listen(devicePort, '127.0.0.1', r)),
+    new Promise<void>(r => localServer.listen(localPort, '127.0.0.1', r)),
+  ]);
   const credential = { deviceId: randomUUID(), deviceName: 'Téléphone de test', deviceToken: randomBytes(32).toString('hex') };
   const auth = { authorization: `Bearer ${credential.deviceToken}`, 'x-mino-space': store.view().spaceId };
   function call(path: string, body?: unknown, headers: Record<string, string> = {}): Promise<{ status: number; body: unknown; headers: import('node:http').IncomingHttpHeaders }> {
@@ -70,7 +73,17 @@ async function fixture(memory?: { workspacePrefix: string }, events?: { transpor
     devices.approve(grant.pairingId, credential.deviceId, pending.confirmCode);
     return { grant, claim, pending };
   }
-  return { dir, store, engine, worker, devices, call, local, auth, credential, pair, localUrl, cert, key, url, async close() { await closeServer(server); await closeServer(localServer); await worker.close(); store.close(); devices.close(); rmSync(dir, { recursive: true, force: true }); } };
+  return {
+    dir, store, engine, worker, devices, call, local, auth, credential, pair, localUrl, cert, key, url,
+    async close() {
+      await closeServer(server);
+      await closeServer(localServer);
+      await worker.close();
+      store.close();
+      devices.close();
+      rmSync(dir, { recursive: true, force: true });
+    },
+  };
 }
 
 /** The status and the `code` of a refused reply. */
