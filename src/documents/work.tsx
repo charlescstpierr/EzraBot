@@ -1,4 +1,5 @@
 import type { RunStage, WorkView } from "../../server/src/protocol";
+import type { ToolProposalView } from "../../server/src/tools-protocol";
 import { statuses, uid } from "../api";
 import type { Port } from "../port";
 import { CommandButton } from "./command";
@@ -30,12 +31,25 @@ export function AcceptButton({
   );
 }
 
-export function answeringInChat(work: WorkView): boolean {
+/**
+ * A plain message still answering in the bot's bubble. A read a rule ran inside this same turn keeps it there:
+ * its report is still `none` because the reply of the turn will be that report. A report turn is not an answer.
+ */
+export function answeringInChat(
+  work: WorkView,
+  proposals: readonly ToolProposalView[],
+): boolean {
+  if (work.state !== "pending" && work.state !== "running") return false;
+  if (work.taskId !== null || work.versions.length > 0) return false;
+  const fact = work.lastFact;
   return (
-    (work.state === "pending" || work.state === "running") &&
-    work.taskId === null &&
-    work.versions.length === 0 &&
-    work.lastFact.kind === "none"
+    fact.kind === "none" ||
+    (fact.kind === "execution" &&
+      proposals.some(
+        (proposal) =>
+          proposal.execution?.id === fact.id &&
+          proposal.execution.report === "none",
+      ))
   );
 }
 
@@ -95,31 +109,93 @@ export function workNote(work: WorkView, busyElsewhere: boolean): string {
   }
 }
 
-export function WorkContinuity({ port, work }: { port: Port; work: WorkView }) {
+/** A short, single-line quote of the request a history entry points to. */
+function excerpt(text: string): string {
+  const line = text.replace(/\s+/g, " ").trim();
+  return line.length > 48 ? `${line.slice(0, 47)}…` : line;
+}
+
+/** The earlier exchanges the last call carried, each named by its kind, its rank and its request. */
+function HistoryLinks({ port, work }: { port: Port; work: WorkView }) {
+  const plan = work.attempt?.plan;
+  if (!plan || !("history" in plan)) return null;
+  const seen = { recent: 0, older: 0 };
+  const asked = plan.history.entries.flatMap(({ kind, requestMessageId }) =>
+    requestMessageId === null
+      ? []
+      : [{ kind, messageId: requestMessageId, rank: ++seen[kind] }],
+  );
+  if (asked.length === 0) return null;
+  return (
+    <ul className="ez-doc-history">
+      {asked.map(({ kind, messageId, rank }) => {
+        const text = port.view.messages.find((m) => m.id === messageId)?.text;
+        return (
+          <li key={messageId}>
+            <button
+              type="button"
+              className="ez-doc-link"
+              onClick={() =>
+                port.go({ page: "chat", botId: work.threadBotId, messageId })
+              }
+            >
+              Ouvrir{" "}
+              {kind === "recent"
+                ? "l’échange récent"
+                : "la source de l’extrait"}{" "}
+              {rank}
+              {text ? ` : « ${excerpt(text)} »` : ""}
+            </button>
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
+/**
+ * What the last call left: its attempt, its confirmed fact and the exchanges it carried.
+ * `folded` is the chat card: the facts the card already shows are left out, and the rest opens on demand.
+ */
+export function WorkContinuity({
+  port,
+  work,
+  folded = false,
+}: {
+  port: Port;
+  work: WorkView;
+  folded?: boolean;
+}) {
   const fact = work.lastFact;
   const receipt = port.view.tools.proposals.find(
     (proposal) =>
       proposal.workId === work.id &&
       proposal.execution?.id === (fact.kind === "execution" ? fact.id : null),
   );
-  return (
-    <div className="ez-doc-continuity" data-continuity-work={work.id}>
-      <p>
-        Dernière tentative {work.attempt?.n ?? 0} · {statuses[work.state]}. Même
-        travail dans ce fil.
-      </p>
-      <p>
-        {fact.kind === "none"
-          ? "Aucun résultat confirmé."
-          : fact.kind === "execution"
-            ? fact.state === "unknown"
-              ? "Résultat inconnu. Action non renvoyée."
-              : `Action enregistrée · ${fact.state}`
-            : fact.kind === "version"
-              ? `Version ${fact.n} enregistrée.`
-              : "Réponse enregistrée."}
-      </p>
-      {fact.kind === "version" && (
+  const shownFact =
+    !folded || (fact.kind !== "none" && fact.kind !== "version");
+  const facts = (
+    <>
+      {work.attempt && (
+        <p>
+          Dernière tentative {work.attempt.n} · {statuses[work.state]}. Même
+          travail dans ce fil.
+        </p>
+      )}
+      {shownFact && (
+        <p>
+          {fact.kind === "none"
+            ? "Aucun résultat confirmé."
+            : fact.kind === "execution"
+              ? fact.state === "unknown"
+                ? "Résultat inconnu. Action non renvoyée."
+                : `Action enregistrée · ${fact.state}`
+              : fact.kind === "version"
+                ? `Version ${fact.n} enregistrée.`
+                : "Réponse enregistrée."}
+        </p>
+      )}
+      {!folded && fact.kind === "version" && (
         <button
           type="button"
           className="ez-doc-btn"
@@ -163,33 +239,27 @@ export function WorkContinuity({ port, work }: { port: Port; work: WorkView }) {
       {work.next.kind === "new_request" && (
         <p>Le compte rendu se gère dans la carte de l’action.</p>
       )}
-      {work.attempt?.plan &&
-        "history" in work.attempt.plan &&
-        work.attempt.plan.history.entries.map(
-          (entry) =>
-            entry.requestMessageId && (
-              <button
-                key={entry.requestMessageId}
-                type="button"
-                className="ez-doc-btn"
-                onClick={() =>
-                  port.go({
-                    page: "chat",
-                    botId: work.threadBotId,
-                    messageId: entry.requestMessageId ?? work.requestMessageId,
-                  })
-                }
-              >
-                Ouvrir{" "}
-                {entry.kind === "recent"
-                  ? "l’échange récent"
-                  : "la source de l’extrait"}
-              </button>
-            ),
-        )}
+      <HistoryLinks port={port} work={work} />
       {work.state === "running" && (
         <p>Le texte reçu en cours de rédaction ne confirme aucun résultat.</p>
       )}
-    </div>
+    </>
+  );
+  if (!folded)
+    return (
+      <div className="ez-doc-continuity" data-continuity-work={work.id}>
+        {!work.attempt && <p>Aucun appel lancé · {statuses[work.state]}.</p>}
+        {facts}
+      </div>
+    );
+  if (!work.attempt && !shownFact) return null;
+  return (
+    <details
+      className="ez-doc-details ez-doc-continuity"
+      data-continuity-work={work.id}
+    >
+      <summary>Détails et historique</summary>
+      {facts}
+    </details>
   );
 }

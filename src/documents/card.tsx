@@ -100,7 +100,11 @@ function TaskSummary({ port, task }: { port: Port; task: TaskView }) {
 
 function WorkSummary({ port, work }: { port: Port; work: WorkView }) {
   const current = currentVersion(work);
-  if ((work.state === "done" && !current) || answeringInChat(work)) return null;
+  if (
+    (work.state === "done" && !current) ||
+    answeringInChat(work, port.view.tools.proposals)
+  )
+    return null;
   const bot = port.view.bots.find((each) => each.id === work.botId);
   const busyElsewhere = port.view.works.some(
     (other) => other.state === "running" && other.id !== work.id,
@@ -120,7 +124,6 @@ function WorkSummary({ port, work }: { port: Port; work: WorkView }) {
           {statuses[work.state]}
         </span>
       </header>
-      <WorkContinuity port={port} work={work} />
       {current && <strong className="ez-doc-card-title">{work.title}</strong>}
       <p className={work.state === "failed" ? "ez-doc-error" : undefined}>
         {workNote(work, busyElsewhere)}
@@ -141,6 +144,7 @@ function WorkSummary({ port, work }: { port: Port; work: WorkView }) {
         {work.state === "review" && <AcceptButton port={port} work={work} />}
         <NonTaskWorkControls port={port} work={work} />
       </div>
+      <WorkContinuity port={port} work={work} folded />
     </article>
   );
 }

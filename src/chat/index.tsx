@@ -510,12 +510,12 @@ function Thread({
       if (!asked.has(work.requestMessageId)) continue;
       if (
         (work.attempt?.lane === "chat" && work.attempt.state === "running") ||
-        answeringInChat(work)
+        answeringInChat(work, port.view.tools.proposals)
       )
         works.set(work.id, work);
     }
     return works;
-  }, [port.view.works, messages]);
+  }, [port.view.works, port.view.tools.proposals, messages]);
   /** A reply shows only in the thread its work is known to belong to. Until then it waits, hidden. */
   function threadOf(workId: string): string | undefined {
     const work = port.view.works.find((w) => w.id === workId);
@@ -596,11 +596,11 @@ function Thread({
     for (const work of port.view.works)
       if (
         (work.state !== "done" || work.versions.length > 0) &&
-        !answeringInChat(work)
+        !answeringInChat(work, port.view.tools.proposals)
       )
         ids.add(work.requestMessageId);
     return ids;
-  }, [port.view.tasks, port.view.works]);
+  }, [port.view.tasks, port.view.works, port.view.tools.proposals]);
   /** Message ids that actually render a tool proposal, source note or connection card. */
   const toolMessageIds = useMemo(() => {
     const ids = new Set<string>();
@@ -846,7 +846,7 @@ function Thread({
                   <small>
                     {work?.state === "pending" ? "en attente…" : "écrit…"}
                   </small>
-                  {work && answeringInChat(work) && (
+                  {work && answeringInChat(work, port.view.tools.proposals) && (
                     <NonTaskWorkControls port={port} work={work} />
                   )}
                 </div>

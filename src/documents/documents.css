@@ -334,6 +334,29 @@ pre.ez-doc-stream {
   display: grid;
   gap: 8px;
 }
+.ez-doc-history {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 2px;
+}
+.ez-doc-link {
+  min-height: 32px;
+  padding: 4px 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+.ez-doc-link:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+}
 .ez-doc-facts {
   margin: 0;
   display: grid;
