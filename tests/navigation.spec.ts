@@ -29,22 +29,6 @@ async function serveList(page: Page, session: BrowserSessionView) {
   return tokens;
 }
 
-test("le menu nomme les Bots, et Gouvernance s’ouvre depuis les Préférences", async ({
-  page,
-}) => {
-  await page.goto("/");
-  const sidebar = page.locator(".sidebar");
-  await expect(sidebar.getByRole("button", { name: "Bots", exact: true })).toBeVisible();
-  for (const gone of ["Personnages", "Gouvernance", "Poste isolé"])
-    await expect(sidebar.getByRole("button", { name: gone, exact: true })).toHaveCount(0);
-  await page.getByRole("button", { name: /^Préférences/ }).click();
-  await page.getByRole("button", { name: /^Gouvernance/ }).click();
-  await expect(page.locator("header strong")).toHaveText("Gouvernance");
-  await expect(
-    page.getByRole("heading", { name: "Ce que vos Bots peuvent faire, et ce que cela coûte." }),
-  ).toBeVisible();
-});
-
 test("dans la conversation, la carte montre la demande d’un Bot et envoie « Approuver » avec le jeton", async ({
   page,
 }) => {
@@ -116,11 +100,13 @@ test("sur téléphone, une demande longue se lit en entier et l’adresse reste 
   await expect(page.locator(".ez-bss-card-url")).toHaveText("https://example.com/");
 });
 
-test("sur un petit écran, une demande très longue défile dans la carte et laisse lire la conversation", async ({
+test("sur un petit écran, une demande très longue défile dans la carte, laisse lire la conversation, et la suivante s’affiche depuis son début", async ({
   page,
 }) => {
+  await page.clock.install();
   await page.setViewportSize({ width: 320, height: 480 });
-  await serveList(page, qaSession(`Taper « ${"mot ".repeat(200)}»`));
+  const session = qaSession(`Taper « ${"mot ".repeat(200)}»`);
+  await serveList(page, session);
   await page.goto("/");
   const shown = page.locator(".ez-bss-card-detail");
   await expect(shown).toBeVisible();
@@ -135,17 +121,7 @@ test("sur un petit écran, une demande très longue défile dans la carte et lai
   const history = await page.locator(".ez-chat-scroll").evaluate((el) => el.clientHeight);
   expect(history).toBeGreaterThanOrEqual(100);
   await expect(page.locator(".ez-bss-card").getByRole("button", { name: "Approuver" })).toBeInViewport();
-});
-
-test("une nouvelle demande s’affiche depuis son début, même si la précédente était défilée", async ({
-  page,
-}) => {
-  await page.clock.install();
-  await page.setViewportSize({ width: 320, height: 480 });
-  const session = qaSession(`Taper « ${"mot ".repeat(200)}»`);
-  await serveList(page, session);
-  await page.goto("/");
-  const shown = page.locator(".ez-bss-card-detail");
+  // A new request starts from its top, even when the previous one was scrolled.
   await shown.evaluate((el) => (el.scrollTop = el.scrollHeight));
   expect(await shown.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
   session.approval = { ...session.approval!, id: "ap_2", detail: `Cliquer sur « ${"Payer ".repeat(150)}»` };
@@ -210,7 +186,7 @@ test("deux demandes de suite avec le même texte sont annoncées toutes les deux
   await expect(status).toHaveText("Un Bot attend votre accord : Cliquer sur « + »");
 });
 
-test("une ancienne réponse qui arrive en retard ne ramène pas une demande réglée", async ({
+test("sans session, aucune carte ; une ancienne réponse qui arrive en retard ne ramène pas une demande réglée", async ({
   page,
 }) => {
   await page.clock.install();
@@ -233,8 +209,12 @@ test("une ancienne réponse qui arrive en retard ne ramène pas une demande rég
     await route.fulfill({ json: { ok: true, sessions: [] } });
     if (held) fresh += 1;
   });
+  const read = page.waitForResponse((res) => res.url().endsWith("/api/browser-sessions"));
   await page.goto("/");
+  await read;
   await expect(page.getByRole("textbox", { name: "Message", exact: true })).toBeEnabled();
+  // Without an open session, the conversation shows no card.
+  await expect(page.locator(".ez-bss-card")).toHaveCount(0);
   hold = true;
   await page.clock.runFor(5_000);
   await expect.poll(() => held).toBe(true);
@@ -295,18 +275,7 @@ test("une réponse acceptée ne prend pas le focus d’un message en cours d’�
   await expect(message).toHaveValue("bonjour");
 });
 
-test("sans session ouverte, la conversation n’affiche pas de carte", async ({
-  page,
-}) => {
-  await page.route(LIST, (route) => route.fulfill({ json: { ok: true, sessions: [] } }));
-  const read = page.waitForResponse((res) => res.url().endsWith("/api/browser-sessions"));
-  await page.goto("/");
-  await read;
-  await expect(page.getByRole("textbox", { name: "Message", exact: true })).toBeEnabled();
-  await expect(page.locator(".ez-bss-card")).toHaveCount(0);
-});
-
-test("sans navigateur configuré (503), la carte arrête de relire la liste", async ({
+test("sans navigateur configuré (503), la carte arrête de relire la liste, même quand le Bot change", async ({
   page,
 }) => {
   await page.clock.install();
@@ -316,24 +285,6 @@ test("sans navigateur configuré (503), la carte arrête de relire la liste", as
     return route.fulfill({
       status: 503,
       json: { ok: false, code: "failed", error: "Le navigateur des Bots n’est pas configuré." },
-    });
-  });
-  await page.goto("/");
-  await expect.poll(() => reads).toBe(1);
-  await page.clock.runFor(20_000);
-  expect(reads).toBe(1);
-  await expect(page.locator(".ez-bss-card")).toHaveCount(0);
-});
-
-test("un serveur sans navigateur n’est plus interrogé à chaque changement de Bot", async ({
-  page,
-}) => {
-  let reads = 0;
-  await page.route(LIST, (route) => {
-    reads++;
-    return route.fulfill({
-      status: 503,
-      json: { ok: false, error: "Le navigateur des Bots n’est pas disponible." },
     });
   });
   await page.goto("/");
@@ -347,7 +298,7 @@ test("un serveur sans navigateur n’est plus interrogé à chaque changement de
       .click();
     await expect(input).toHaveAttribute("placeholder", `Demander à ${name}…`);
   }
-  await page.waitForTimeout(500);
+  await page.clock.runFor(20_000);
   expect(reads).toBe(1);
   await expect(page.locator(".ez-bss-card")).toHaveCount(0);
 });

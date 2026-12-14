@@ -93,7 +93,7 @@ async function expectAppearanceControlsContrast(page: Page) {
   }
 }
 
-test("Préférences switches between Système, Clair and Sombre and keeps the choice", async ({
+test("Préférences switches between Système, Clair and Sombre, keeps the choice, and never flashes light from Sombre to a dark Système", async ({
   page,
 }) => {
   const errors: string[] = [];
@@ -144,6 +144,29 @@ test("Préférences switches between Système, Clair and Sombre and keeps the ch
   await expectPainted(page, "dark");
   await page.emulateMedia({ colorScheme: "light" });
   await expectPainted(page, "light");
+
+  // Switching from Sombre to Système never flashes light when the OS is already dark.
+  const appearance2 = page.getByRole("group", { name: "Apparence" });
+  await appearance2.getByRole("button", { name: "Sombre" }).click();
+  await expectPainted(page, "dark");
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.evaluate(() => {
+    const seen: string[] = [];
+    (window as unknown as { __themeHistory?: string[] }).__themeHistory = seen;
+    new MutationObserver(() => {
+      seen.push(document.documentElement.dataset.theme ?? "");
+    }).observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["data-theme"],
+    });
+  });
+  await appearance2.getByRole("button", { name: "Système" }).click();
+  await expectPainted(page, "dark");
+  const history = await page.evaluate(
+    () =>
+      (window as unknown as { __themeHistory?: string[] }).__themeHistory ?? [],
+  );
+  expect(history).not.toContain("light");
   expect(errors).toEqual([]);
 });
 
@@ -173,36 +196,6 @@ test("a saved dark theme paints dark before /react-app.js finishes loading", asy
   releaseApp();
   await nav;
   await expectPainted(page, "dark");
-});
-
-test("switching from Sombre to Système never flashes light when the OS is already dark", async ({
-  page,
-}) => {
-  await page.emulateMedia({ colorScheme: "light" });
-  await page.goto("/");
-  const appearance = await openAppearance(page);
-  await appearance.getByRole("button", { name: "Sombre" }).click();
-  await expectPainted(page, "dark");
-
-  await page.emulateMedia({ colorScheme: "dark" });
-  await page.evaluate(() => {
-    const seen: string[] = [];
-    (window as unknown as { __themeHistory?: string[] }).__themeHistory = seen;
-    new MutationObserver(() => {
-      seen.push(document.documentElement.dataset.theme ?? "");
-    }).observe(document.documentElement, {
-      attributes: true,
-      attributeFilter: ["data-theme"],
-    });
-  });
-
-  await appearance.getByRole("button", { name: "Système" }).click();
-  await expectPainted(page, "dark");
-  const history = await page.evaluate(
-    () =>
-      (window as unknown as { __themeHistory?: string[] }).__themeHistory ?? [],
-  );
-  expect(history).not.toContain("light");
 });
 
 test("legacy matchMedia without addEventListener still renders and follows system changes", async ({

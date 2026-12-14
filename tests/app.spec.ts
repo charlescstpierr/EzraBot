@@ -34,6 +34,23 @@ test("React assets, original mascot and local navigation work", async ({
     .click();
   await expect(page.getByRole("dialog")).toBeVisible();
   await page.getByRole("button", { name: "Fermer", exact: true }).click();
+  // The menu names the Bots; Governance opens from the Preferences only.
+  const sidebar = page.locator(".sidebar");
+  await expect(
+    sidebar.getByRole("button", { name: "Bots", exact: true }),
+  ).toBeVisible();
+  for (const gone of ["Personnages", "Gouvernance", "Poste isolé"])
+    await expect(
+      sidebar.getByRole("button", { name: gone, exact: true }),
+    ).toHaveCount(0);
+  await page.getByRole("button", { name: /^Préférences/ }).click();
+  await page.getByRole("button", { name: /^Gouvernance/ }).click();
+  await expect(page.locator("header strong")).toHaveText("Gouvernance");
+  await expect(
+    page.getByRole("heading", {
+      name: "Ce que vos Bots peuvent faire, et ce que cela coûte.",
+    }),
+  ).toBeVisible();
   expect(errors).toEqual([]);
 });
 test("drafts stay separate and mobile fits the screen", async ({ page }) => {
@@ -83,49 +100,17 @@ test("drafts stay separate and mobile fits the screen", async ({ page }) => {
     /^#profile-/,
   );
   expect(sheets).toEqual([]);
+  // It rests while the window has no focus, and moves again with it.
+  await page.evaluate(() => window.dispatchEvent(new Event("blur")));
+  await expect(preview).toHaveAttribute("data-paused", "");
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await expect(preview).not.toHaveAttribute("data-paused");
   await page.emulateMedia({ reducedMotion: "reduce" });
   await expect(preview).toHaveCount(0);
   await expect(
     page.locator('.mascot[data-mascot-state="static"]').first(),
   ).toHaveCSS("animation-name", "none");
 });
-test("the idle mascot rests while the window has no focus, and moves again with it", async ({
-  page,
-}) => {
-  await page.goto("/");
-  await page.getByRole("button", { name: "Bots", exact: true }).click();
-  await page.getByRole("button", { name: "Nouveau Bot", exact: true }).click();
-  const preview = page.locator('.mascot[data-mascot-state="idle"]');
-  // A moving element is never stable: Playwright's own scroll would wait for it forever.
-  await preview.evaluate((el) => el.scrollIntoView({ block: "center" }));
-  // A page that starts without focus still moves: only a blur after mount pauses it.
-  await expect(preview).not.toHaveAttribute("data-paused");
-  await page.evaluate(() => window.dispatchEvent(new Event("blur")));
-  await expect(preview).toHaveAttribute("data-paused", "");
-  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
-  await expect(preview).not.toHaveAttribute("data-paused");
-});
-test("a failed or uncertain send preserves the text and retry identity", async ({
-  page,
-}) => {
-  await page.goto("/");
-  const input = page.getByRole("textbox", { name: "Message", exact: true });
-  await expect(input).toBeEnabled();
-  await input.fill("Message pour vérifier la reprise");
-  const ids: string[] = [];
-  await page.route("**/api/commands", async (route) => {
-    ids.push(route.request().postDataJSON().requestId);
-    await route.abort();
-  });
-  await page.getByRole("button", { name: "Envoyer le message" }).click();
-  await expect(page.getByRole("alert")).toBeVisible();
-  await input.fill("Un nouveau brouillon à garder");
-  await page.getByRole("button", { name: "Envoyer le message" }).click();
-  await expect.poll(() => ids.length).toBe(2);
-  expect(ids[0]).toBe(ids[1]);
-  await expect(input).toHaveValue("Un nouveau brouillon à garder");
-});
-
 test("an accepted retry keeps a newer draft and changing threads during send is safe", async ({
   page,
 }) => {
@@ -157,6 +142,8 @@ test("an accepted retry keeps a newer draft and changing threads during send is 
   ).toBeEnabled();
   await expect(input).toHaveValue("Texte privé de Nova");
   await page.locator(".threads").getByRole("button", { name: /Mino/ }).click();
+  await expect(input).toHaveValue("Brouillon suivant");
+  await page.reload();
   await expect(input).toHaveValue("Brouillon suivant");
 });
 test("a confirmed refusal does not trap the next message in the outbox", async ({

@@ -274,7 +274,17 @@ async function expectFaceDrawsOnlyItsSymbol(page: Page) {
   expect(drawn).toBe(symbol);
 }
 
-test("la mascotte se tient à gauche des réponses, en bas de la bulle, et seuls les yeux de la réponse en cours bougent", async ({
+/** Horizontal overflow of the page and of the thread, in pixels. */
+const overflow = (page: Page) =>
+  page.evaluate(() => {
+    const scroll = document.querySelector(".ez-chat-scroll")!;
+    return {
+      page: document.documentElement.scrollWidth - window.innerWidth,
+      thread: scroll.scrollWidth - scroll.clientWidth,
+    };
+  });
+
+test("la mascotte se tient à gauche des réponses, en bas de la bulle, seuls les yeux de la réponse en cours bougent, et à 390 px rien ne déborde", async ({
   page,
   lab,
 }) => {
@@ -325,6 +335,29 @@ test("la mascotte se tient à gauche des réponses, en bas de la bulle, et seuls
   expect(new Set(samples).size).toBeGreaterThan(2);
   await expectFaceDrawsOnlyItsSymbol(page);
 
+  // At 390 px the conversation does not overflow and the mascot keeps its size.
+  await page.setViewportSize({ width: 390, height: 844 });
+  second.stream(
+    '{"reply":"Voici une liste : pain, lait, pommes. Une réponse plus longue, pour voir la bulle se replier sur plusieurs lignes à côté de la mascotte',
+  );
+  await expect(liveMascot).toHaveAttribute("data-mascot-state", "writing");
+  await expect(page.locator(`${LIVE_ROW} .markdown`)).toContainText(
+    "plusieurs lignes",
+  );
+  const sizes = await page
+    .locator(".ez-chat-row-assistant > .mascot")
+    .evaluateAll((all) =>
+      all.map((each) => {
+        const box = each.getBoundingClientRect();
+        return { width: box.width, height: Math.round(box.height) };
+      }),
+    );
+  expect(sizes).toEqual([
+    { width: 32, height: 29 },
+    { width: 32, height: 29 },
+  ]);
+  expect(await overflow(page)).toEqual({ page: 0, thread: 0 });
+
   second.finish("Voici une liste : pain, lait, pommes.");
   await expect(page.locator(".ez-chat-live")).toHaveCount(0);
   await expect(page.locator(".ez-chat-row-assistant")).toHaveCount(2);
@@ -360,43 +393,6 @@ test("sous mouvement réduit, la mascotte de la réponse en cours reste immobile
   await expect(page.locator(".ez-chat-live")).toHaveCount(0);
 });
 
-test("à 390 px, la conversation ne déborde pas et la mascotte garde sa taille", async ({
-  page,
-  lab,
-}) => {
-  await page.setViewportSize({ width: 390, height: 844 });
-  const second = await historyThenAsk(lab);
-  second.stream(
-    '{"reply":"Une réponse plus longue, pour voir la bulle se replier sur plusieurs lignes à côté de la mascotte',
-  );
-  await expect(page.locator(`${LIVE_ROW} > .mascot`)).toHaveAttribute(
-    "data-mascot-state",
-    "writing",
-  );
-  const sizes = await page
-    .locator(".ez-chat-row-assistant > .mascot")
-    .evaluateAll((all) =>
-      all.map((each) => {
-        const box = each.getBoundingClientRect();
-        return { width: box.width, height: Math.round(box.height) };
-      }),
-    );
-  expect(sizes).toEqual([
-    { width: 32, height: 29 },
-    { width: 32, height: 29 },
-  ]);
-  const overflow = await page.evaluate(() => {
-    const scroll = document.querySelector(".ez-chat-scroll")!;
-    return {
-      page: document.documentElement.scrollWidth - window.innerWidth,
-      thread: scroll.scrollWidth - scroll.clientWidth,
-    };
-  });
-  expect(overflow).toEqual({ page: 0, thread: 0 });
-  second.finish("Une réponse plus longue.");
-  await expect(page.locator(".ez-chat-live")).toHaveCount(0);
-});
-
 const rgbToHex = (rgb: string) =>
   "#" +
   rgb
@@ -406,7 +402,7 @@ const rgbToHex = (rgb: string) =>
     .join("");
 
 for (const theme of ["light", "dark"] as const) {
-  test(`variante B en thème ${theme} : votre message dans une bulle contrastée, la réponse en texte libre, le réglage replié`, async ({
+  test(`variante B en thème ${theme} : votre message dans une bulle contrastée, la réponse en texte libre, le réglage replié, le titre du document lisible`, async ({
     page,
     lab,
   }) => {
@@ -478,28 +474,11 @@ for (const theme of ["light", "dark"] as const) {
     await expect(
       reply.getByRole("button", { name: "Lecture de la réponse" }),
     ).toBeVisible();
-    expect(
-      await page.evaluate(() => {
-        const scroll = document.querySelector(".ez-chat-scroll")!;
-        return {
-          page: document.documentElement.scrollWidth - window.innerWidth,
-          thread: scroll.scrollWidth - scroll.clientWidth,
-        };
-      }),
-    ).toEqual({ page: 0, thread: 0 });
-  });
+    expect(await overflow(page)).toEqual({ page: 0, thread: 0 });
 
-  test(`le titre du document reste lisible sous le message en thème ${theme}`, async ({
-    page,
-    lab,
-  }) => {
-    await page.addInitScript(
-      (mode) => localStorage.setItem("ezrabot.theme", mode),
-      theme,
-    );
-    await page.setViewportSize({ width: 320, height: 800 });
-    const turn = await lab.ask("Prépare une invitation.");
-    turn.finish("Voici le texte.", {
+    // A document title under the message stays readable.
+    const invitation = await lab.ask("Prépare une invitation.");
+    invitation.finish("Voici le texte.", {
       title: "Invitation",
       body: "Viens samedi.",
     });
@@ -508,7 +487,7 @@ for (const theme of ["light", "dark"] as const) {
       .locator(".ez-chat-user")
       .getByText("Invitation", { exact: true });
     await expect(title).toBeVisible();
-    const [text, background] = await title.evaluate((node) => {
+    const [titleColor, titleBackground] = await title.evaluate((node) => {
       for (let el: Element | null = node; el; el = el.parentElement) {
         const bg = getComputedStyle(el).backgroundColor;
         if (bg !== "rgba(0, 0, 0, 0)")
@@ -517,7 +496,7 @@ for (const theme of ["light", "dark"] as const) {
       throw new Error("Aucun fond opaque derrière le titre");
     });
     expect(
-      contrastRatio(rgbToHex(text), rgbToHex(background)),
+      contrastRatio(rgbToHex(titleColor), rgbToHex(titleBackground)),
     ).toBeGreaterThanOrEqual(4.5);
   });
 }

@@ -554,45 +554,6 @@ test("un moteur secondaire encore froid s’enregistre avec son modèle par déf
   expect([atlas?.engine, atlas?.choice.model]).toEqual(["claude", null]);
 });
 
-test("un coût connu nul à côté d’appels au coût inconnu s’affiche « Coût inconnu », jamais 0,00 $", async ({
-  page,
-  request,
-}) => {
-  const real = await diagnostics(request);
-  await page.route(`${QA}/api/diagnostics`, (route) =>
-    route.fulfill({
-      json: {
-        ...real,
-        usageToday: {
-          ...real.usageToday,
-          providers: [
-            {
-              provider: "anthropic",
-              requests: 3,
-              inputTokens: 0,
-              outputTokens: 0,
-              unknownUsageCount: 0,
-              knownCostUsdMicros: 0,
-              unknownCostCount: 2,
-            },
-          ],
-        },
-      },
-    }),
-  );
-  await openGovernance(page, "Budgets, coûts et outils");
-  const usage = page.getByRole("article", { name: "Usage Anthropic" });
-  await expect(usage).toContainText(/Coût connu\s*Coût inconnu/);
-  await expect(usage).toContainText("+ 2 appels au coût inconnu");
-  const total = page.getByLabel("Total du jour");
-  await expect(total).toContainText(
-    /Coût inconnu\s*\+ 2 appels au coût inconnu/,
-  );
-  await expect(total).not.toContainText("Total connu");
-  await expect(page.locator(".ez-gov")).not.toContainText(/0,00\s\$/);
-  await shot(page, "apres-cout-inconnu-seul");
-});
-
 test("un modèle local s’affiche « Local (0,00 $) » et ne change pas le coût inconnu du cloud", async ({
   page,
   request,
@@ -637,9 +598,14 @@ test("un modèle local s’affiche « Local (0,00 $) » et ne change pas le coû
   const cloud = page.getByRole("article", { name: "Usage Anthropic" });
   await expect(cloud).toContainText(/Coût connu\s*Coût inconnu/);
   await expect(cloud).toContainText("+ 2 appels au coût inconnu");
-  await expect(page.getByLabel("Total du jour")).toContainText(
+  const total = page.getByLabel("Total du jour");
+  await expect(total).toContainText(
     /Coût inconnu\s*\+ 2 appels au coût inconnu/,
   );
+  // A known cost of zero next to unknown cloud costs never reads as 0,00 $.
+  await expect(total).not.toContainText("Total connu");
+  await expect(total).not.toContainText(/0,00\s\$/);
+  await expect(cloud).not.toContainText(/0,00\s\$/);
   await shot(page, "apres-cout-local");
 });
 

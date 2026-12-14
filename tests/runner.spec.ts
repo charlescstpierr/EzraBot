@@ -2,10 +2,9 @@ import { test, expect } from "@playwright/test";
 import { createRunner } from "../src/api";
 import type { AppView } from "../server/src/protocol";
 
-test("une acceptation conserve le résultat exact et un refus applique sa vue", async ({
-  request,
-}) => {
-  const view: AppView = await (await request.get("/api/view")).json();
+test("une acceptation conserve le résultat exact, un refus applique sa vue, et un refus HTTP sans vue reste distinct d’un résultat inconnu", async () => {
+  // The runner only carries the view: a synthetic one is enough.
+  const view = { rev: 7, activeBotId: "mino", bots: [] } as unknown as AppView;
   const applied: AppView[] = [];
   const input = {
     type: "bot.select" as const,
@@ -47,15 +46,8 @@ test("une acceptation conserve le résultat exact et un refus applique sa vue", 
   );
   expect((await refusal.app(input)).kind).toBe("refused");
   expect(applied).toEqual([view, view]);
-});
 
-test("un refus HTTP sans vue reste distinct d’un résultat inconnu", async () => {
   const apply = { app() {}, agents() {} };
-  const input = {
-    type: "bot.select" as const,
-    requestId: crypto.randomUUID(),
-    botId: "mino",
-  };
   const rejected = createRunner(
     apply,
     async () =>

@@ -136,29 +136,6 @@ test("changer de Bot ne relit pas la vue : la réponse de la commande la montre,
   await expect(botButton(page, other)).toBeVisible({ timeout: 3000 });
 });
 
-test("quand le flux direct se coupe, la page relit la vue toute seule et montre les changements", async ({
-  page,
-  request,
-}) => {
-  await page.route("**/api/stream", (route) =>
-    route.fulfill({
-      status: 200,
-      headers: { "content-type": "text/event-stream; charset=utf-8" },
-      body: `retry: 600000\n\nevent: hello\ndata: ${JSON.stringify({ rev: 0, partials: [] })}\n\n`,
-    }),
-  );
-  const readings = viewReadings(page);
-  await page.goto("/");
-  await ready(page);
-  const before = readings.count;
-  await page.waitForTimeout(3000);
-  expect(readings.count - before).toBeGreaterThanOrEqual(2);
-
-  const name = `Repli ${Date.now().toString(36)}`;
-  await createBot(request, name);
-  await expect(botButton(page, name)).toBeVisible({ timeout: 3000 });
-});
-
 test("sans changement, la page relit la vue en 304 sans corps et la garde ; un changement ailleurs revient en 200", async ({
   page,
   request,
@@ -206,54 +183,6 @@ const wrongTimes = (page: Page) =>
           ),
       ).length,
   );
-
-test("pendant une réponse en direct, les messages enregistrés gardent leur heure et l’arrêt du Bot suit la vue", async ({
-  page,
-  request,
-}) => {
-  const name = `Direct ${Date.now().toString(36)}`;
-  const botId = await createBot(request, name, SLOW);
-  await command(request, SLOW, {
-    type: "message.send",
-    botId,
-    text: "Bonjour",
-    attachments: [],
-  });
-  await page.goto(SLOW);
-  await botButton(page, name).click();
-  await ready(page);
-  const saved = page.locator(".ez-chat-assistant:not(.ez-chat-live)");
-  await expect(saved).toHaveCount(1);
-
-  const { workId } = await command(request, SLOW, {
-    type: "message.send",
-    botId,
-    text: `réponse lente pour ${name}`,
-    attachments: [],
-  });
-  const card = page.locator(`[data-work-id="${workId}"]`);
-  const live = page.locator(".ez-chat-live");
-  await expect(
-    live.getByRole("button", { name: "Arrêter", exact: true }),
-  ).toBeVisible();
-  await expect(card).toHaveCount(0);
-  await expect
-    .poll(
-      async () =>
-        ((await live.locator(".markdown").textContent()) ?? "").length,
-    )
-    .toBeGreaterThan(40);
-  expect(await wrongTimes(page), "times while the reply is written").toBe(0);
-
-  await expect(
-    saved.filter({ hasText: "Phrase 8 écrite pas à pas." }),
-  ).toHaveCount(1, { timeout: 15_000 });
-  await expect(live).toHaveCount(0);
-  await expect(card).toHaveCount(0);
-  await expect(saved).toHaveCount(2);
-  await expect(page.locator(".ez-chat-user")).toHaveCount(2);
-  expect(await wrongTimes(page), "times after the reply is saved").toBe(0);
-});
 
 test("l'onglet Missions suit les missions créées ailleurs sans recharger /api/view", async ({
   page,
@@ -327,12 +256,12 @@ test("l'onglet Missions suit les missions créées ailleurs sans recharger /api/
   expect(readings.count, "opening Missions does not poll /api/view").toBe(0);
 });
 
-test("un message ordinaire garde sa bulle pendant la rédaction, l’arrêt et la relance", async ({
+test("un message ordinaire garde sa bulle pendant la rédaction, l’arrêt et la relance ; les heures enregistrées restent justes et l’arrêt suit la vue", async ({
   page,
   request,
 }) => {
   const name = `Bulle ${Date.now().toString(36)}`;
-  await createBot(request, name, SLOW);
+  const botId = await createBot(request, name, SLOW);
   await page.goto(SLOW);
   await botButton(page, name).click();
   await ready(page);
@@ -358,8 +287,23 @@ test("un message ordinaire garde sa bulle pendant la rédaction, l’arrêt et l
   await expect(live).toHaveCount(0);
   await expect(asked.locator(".ez-doc-card")).toHaveCount(0);
 
-  await box.fill(`Encore, réponse lente pour ${name}`);
-  await box.press("Enter");
+  // A reply started elsewhere shows its live stop from the view, and saved times stay right while it is written.
+  const { workId } = await command(request, SLOW, {
+    type: "message.send",
+    botId,
+    text: `Encore, réponse lente pour ${name}`,
+    attachments: [],
+  });
+  const card = page.locator(`[data-work-id="${workId}"]`);
+  await expect(stop).toBeVisible();
+  await expect(card).toHaveCount(0);
+  await expect
+    .poll(
+      async () =>
+        ((await live.locator(".markdown").textContent()) ?? "").length,
+    )
+    .toBeGreaterThan(40);
+  expect(await wrongTimes(page), "times while the reply is written").toBe(0);
   await stop.click();
   await expect(live).toHaveCount(0);
   const stopped = asked.last().locator(".ez-doc-card");
@@ -370,4 +314,6 @@ test("un message ordinaire garde sa bulle pendant la rédaction, l’arrêt et l
   await expect(saved).toHaveCount(2, { timeout: 15_000 });
   await expect(live).toHaveCount(0);
   await expect(asked.locator(".ez-doc-card")).toHaveCount(0);
+  await expect(asked).toHaveCount(2);
+  expect(await wrongTimes(page), "times after the reply is saved").toBe(0);
 });

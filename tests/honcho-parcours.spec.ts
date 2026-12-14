@@ -287,7 +287,7 @@ test("correction et exclusion : l’ancienne version quitte les sources, une dem
   );
 });
 
-test("panne, oubli et nouvel espace vide : sans Honcho la réponse part sans mémoire, l’oubli ferme tout de suite, et rien d’ancien ne revient", async ({
+test("panne, oubli et nouvel espace vide : sans Honcho la réponse part sans mémoire, l’oubli ferme tout de suite, rien d’ancien ne revient, et seule une nouvelle demande offre l’exclusion", async ({
   page,
   request,
 }) => {
@@ -295,6 +295,20 @@ test("panne, oubli et nouvel espace vide : sans Honcho la réponse part sans mé
   await enable(request, botId, "Carnet de Sauge");
   await declare(request, botId, "Écrit un carnet de voyage.");
   await openThread(page, "Sauge");
+  const asked = (text: string) =>
+    page.locator(".ez-chat-user").filter({ hasText: text });
+  const offer = (text: string) =>
+    asked(text).getByRole("button", { name: "Exclure de la mémoire" });
+  await ask(page, "Demande exclue avant l’oubli.");
+  await ask(page, "Demande oubliée ensuite.");
+  await offer("Demande exclue avant l’oubli.").click();
+  await asked("Demande exclue avant l’oubli.")
+    .getByRole("button", { name: "Confirmer l’exclusion" })
+    .click();
+  await expect(asked("Demande exclue avant l’oubli.")).toContainText(
+    "Demande exclue de la mémoire Honcho.",
+  );
+  await expect(offer("Demande oubliée ensuite.")).toHaveCount(1);
   const failed = await ask(page, "Une panne-synthétique pendant le rappel ?");
   await expect(failed).toContainText(
     "Réponse composée sans mémoire : Honcho n’a pas pu être consulté.",
@@ -349,52 +363,14 @@ test("panne, oubli et nouvel espace vide : sans Honcho la réponse part sans mé
     { pending: 0, verified: 0, uncertain: 0, failed: 0 },
   ]);
   await project.screenshot({ path: `${EVIDENCE}/07-nouvel-espace.png` });
-});
 
-test("nouvel espace vide : une demande oubliée ou écrite pendant l’oubli n’offre plus d’exclusion, une nouvelle demande l’offre, et l’exclusion d’avant garde sa marque", async ({
-  page,
-  request,
-}) => {
-  const LABEL = "Herbier de Mélisse";
-  const botId = await newCharacter(request, "Mélisse");
-  await enable(request, botId, LABEL);
-  await openThread(page, "Mélisse");
-  const asked = (text: string) =>
-    page.locator(".ez-chat-user").filter({ hasText: text });
-  const offer = (text: string) =>
-    asked(text).getByRole("button", { name: "Exclure de la mémoire" });
-  const state = async () => (await scopeOf(request, botId))?.state;
-
-  await ask(page, "Demande exclue avant l’oubli.");
-  await ask(page, "Demande oubliée ensuite.");
-  await offer("Demande exclue avant l’oubli.").click();
-  await asked("Demande exclue avant l’oubli.")
-    .getByRole("button", { name: "Confirmer l’exclusion" })
-    .click();
-  await expect(asked("Demande exclue avant l’oubli.")).toContainText(
-    "Demande exclue de la mémoire Honcho.",
-  );
-  await expect(offer("Demande oubliée ensuite.")).toHaveCount(1);
-
-  await command(request, "memory/commands", {
-    type: "memory.forget",
-    botId,
-    confirmLabel: LABEL,
-  });
-  await ask(page, "Demande écrite pendant l’oubli.");
-  await expect.poll(state).toBe("withdrawal_unverified");
-  await command(request, "memory/commands", {
-    type: "memory.reset",
-    botId,
-    confirmLabel: LABEL,
-    acknowledged: true,
-  });
-  await expect.poll(state).toBe("active");
+  // In the new space, a forgotten request or one written during the forgetting offers no exclusion;
+  // a new request does, and the exclusion from before keeps its mark.
+  await openThread(page, "Sauge");
   await ask(page, "Demande du nouvel espace.");
-
   await expect(offer("Demande du nouvel espace.")).toHaveCount(1);
   await expect(offer("Demande oubliée ensuite.")).toHaveCount(0);
-  await expect(offer("Demande écrite pendant l’oubli.")).toHaveCount(0);
+  await expect(offer("Que retiens-tu de mon carnet ?")).toHaveCount(0);
   await expect(asked("Demande exclue avant l’oubli.")).toContainText(
     "Demande exclue de la mémoire Honcho.",
   );

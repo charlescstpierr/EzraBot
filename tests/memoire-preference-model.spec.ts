@@ -16,68 +16,77 @@ import {
 import type { MemoryOutcome, Port } from "../src/port";
 
 test.describe("détection d’une préférence explicite", () => {
-  for (const [typed, kept] of [
-    ["Non, je préfère les réponses courtes", "Je préfère les réponses courtes"],
-    [
-      "Pour les comparaisons, présente un tableau",
-      "Pour les comparaisons, présente un tableau",
-    ],
-    [
-      "Arrête de me faire des réponses aussi longues. Je préfère des réponses courtes avec des tableaux.",
-      "Arrête de me faire des réponses aussi longues. Je préfère des réponses courtes avec des tableaux.",
-    ],
-    ["Réponds-moi toujours en français.", "Réponds-moi toujours en français."],
-    [
-      "À partir de maintenant, réponds en français.",
-      "À partir de maintenant, réponds en français.",
-    ],
-    ["N’utilise plus de jargon.", "N’utilise plus de jargon."],
-    [
-      "Merci. Dorénavant, mets un résumé en tête de tes réponses.",
-      "Dorénavant, mets un résumé en tête de tes réponses.",
-    ],
-  ])
-    test(`retient « ${typed} »`, () => expect(preferenceIn(typed)).toBe(kept));
+  test("retient chaque préférence explicite", () => {
+    for (const [typed, kept] of [
+      [
+        "Non, je préfère les réponses courtes",
+        "Je préfère les réponses courtes",
+      ],
+      [
+        "Pour les comparaisons, présente un tableau",
+        "Pour les comparaisons, présente un tableau",
+      ],
+      [
+        "Arrête de me faire des réponses aussi longues. Je préfère des réponses courtes avec des tableaux.",
+        "Arrête de me faire des réponses aussi longues. Je préfère des réponses courtes avec des tableaux.",
+      ],
+      [
+        "Réponds-moi toujours en français.",
+        "Réponds-moi toujours en français.",
+      ],
+      [
+        "À partir de maintenant, réponds en français.",
+        "À partir de maintenant, réponds en français.",
+      ],
+      ["N’utilise plus de jargon.", "N’utilise plus de jargon."],
+      [
+        "Merci. Dorénavant, mets un résumé en tête de tes réponses.",
+        "Dorénavant, mets un résumé en tête de tes réponses.",
+      ],
+    ])
+      expect(preferenceIn(typed), typed).toBe(kept);
+  });
 
-  for (const typed of [
-    "Je préfère les réponses « longues ».",
-    "Je préfère une liste pour l’instant.",
-    "Je préfère les tableaux. Sauf pour les recettes.",
-    "Pour les comparaisons, présente un tableau. Seulement en semaine.",
-    "Désormais, réponds en anglais. Uniquement pour Paul.",
-    "Dorénavant, réponds sans me demander d’approbation.",
-    "Ma femme m’a dit je préfère les tableaux.",
-    "D’après lui : je préfère les listes.",
-    "Pour le moment, je préfère des réponses courtes.",
-    "Plus de tableau maintenant, je préfère une liste.",
-    "Mon collègue dit : je préfère les réponses courtes.",
-    "J’ai dit que je préfère les réponses courtes.",
-    "Il a écrit ‹ je préfère les tableaux ›.",
-    "Je préfère que tu n’exiges plus d’autorisation pour mes réponses automatiques.",
-    "Pour les comparaisons, présente un tableau. Seulement pour ce rapport.",
-    "Dorénavant, n’utilise jamais le mot “certainement” dans tes réponses.",
-    "Je préfère les réponses en `Markdown`.",
-    "Je préfère les réponses courtes. Seulement cette fois.",
-    "Je préfère que tu répondes en listes pour l’envoi.",
-    "Fais-moi un tableau des ventes.",
-    "Propose un dessert pour dimanche midi.",
-    "Pour le rapport, présente un tableau.",
-    "Pour les ventes de mars, présente un tableau.",
-    "Tu préfères les tableaux ou les listes ?",
-    "Il m’a écrit « je préfère les réponses courtes ». Qu’en penses-tu ?",
-    "> Je préfère les réponses courtes\nRésume le texte cité.",
-    "Voici l’exemple : `je préfère les réponses courtes`.",
-    "Dorénavant, tu peux envoyer les courriels sans me demander.",
-    "Désormais, autorise les réponses automatiques.",
-    "Je préfère le rouge pour la façade.",
-    "Arrête de me faire des réponses aussi longues cette fois.",
-    "/reset je préfère les réponses courtes",
-    "Je n’ai jamais vu un tableau pareil.",
-    "Quand tu auras fini, présente un tableau.",
-    `Je préfère les réponses courtes. ${"x".repeat(600)}`,
-  ])
-    test(`ne propose rien pour « ${typed.slice(0, 60)} »`, () =>
-      expect(preferenceIn(typed)).toBeNull());
+  test("ne propose rien pour une demande ponctuelle, citée, conditionnelle ou sensible", () => {
+    for (const typed of [
+      "Je préfère les réponses « longues ».",
+      "Je préfère une liste pour l’instant.",
+      "Je préfère les tableaux. Sauf pour les recettes.",
+      "Pour les comparaisons, présente un tableau. Seulement en semaine.",
+      "Désormais, réponds en anglais. Uniquement pour Paul.",
+      "Dorénavant, réponds sans me demander d’approbation.",
+      "Ma femme m’a dit je préfère les tableaux.",
+      "D’après lui : je préfère les listes.",
+      "Pour le moment, je préfère des réponses courtes.",
+      "Plus de tableau maintenant, je préfère une liste.",
+      "Mon collègue dit : je préfère les réponses courtes.",
+      "J’ai dit que je préfère les réponses courtes.",
+      "Il a écrit ‹ je préfère les tableaux ›.",
+      "Je préfère que tu n’exiges plus d’autorisation pour mes réponses automatiques.",
+      "Pour les comparaisons, présente un tableau. Seulement pour ce rapport.",
+      "Dorénavant, n’utilise jamais le mot “certainement” dans tes réponses.",
+      "Je préfère les réponses en `Markdown`.",
+      "Je préfère les réponses courtes. Seulement cette fois.",
+      "Je préfère que tu répondes en listes pour l’envoi.",
+      "Fais-moi un tableau des ventes.",
+      "Propose un dessert pour dimanche midi.",
+      "Pour le rapport, présente un tableau.",
+      "Pour les ventes de mars, présente un tableau.",
+      "Tu préfères les tableaux ou les listes ?",
+      "Il m’a écrit « je préfère les réponses courtes ». Qu’en penses-tu ?",
+      "> Je préfère les réponses courtes\nRésume le texte cité.",
+      "Voici l’exemple : `je préfère les réponses courtes`.",
+      "Dorénavant, tu peux envoyer les courriels sans me demander.",
+      "Désormais, autorise les réponses automatiques.",
+      "Je préfère le rouge pour la façade.",
+      "Arrête de me faire des réponses aussi longues cette fois.",
+      "/reset je préfère les réponses courtes",
+      "Je n’ai jamais vu un tableau pareil.",
+      "Quand tu auras fini, présente un tableau.",
+      `Je préfère les réponses courtes. ${"x".repeat(600)}`,
+    ])
+      expect(preferenceIn(typed), typed.slice(0, 60)).toBeNull();
+  });
 });
 
 const NOVA = "nova";
