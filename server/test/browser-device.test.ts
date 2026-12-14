@@ -130,7 +130,8 @@ test('Safari admission is PC gated, single use, cookie only and retryable before
   const f = await fixture();
   try {
     assert.deepEqual((await f.call('/m/browser/session', undefined, f.web())).body, { state: 'unpaired' });
-    assert.equal((await f.call('/m/browser/claim', { deviceName: 'Safari' }, f.web())).status, 403);
+    const closed = await f.call('/m/browser/claim', { deviceName: 'Safari' }, f.web());
+    assert.deepEqual([closed.status, (closed.body as { code?: unknown }).code], [403, 'browser_window_closed']);
     assert.equal((await f.admin('/api/devices/browser-window', {}, { origin: 'https://foreign.invalid' })).status, 403);
     assert.equal((await f.admin('/api/devices/browser-window', {}, { 'x-mino-csrf': 'wrong' })).status, 403);
     const opened = await f.admin('/api/devices/browser-window');
@@ -159,7 +160,7 @@ test('Safari admission is PC gated, single use, cookie only and retryable before
       assert.ok(!pending.text.includes('spaceId'));
     }
     const invalidApproval = await f.admin('/api/devices/approve', { pairingId: f.devices.list()[0]?.pairingId, deviceId: session.session.deviceId, confirmCode: session.confirmCode === '000000' ? '000001' : '000000' });
-    assert.equal(invalidApproval.status, 409);
+    assert.deepEqual([invalidApproval.status, ((await invalidApproval.json()) as { code?: unknown }).code], [409, 'pairing_stale']);
     const listed = f.devices.list()[0]; assert.ok(listed);
     assert.equal((await f.admin('/api/devices/approve', { pairingId: listed.pairingId, deviceId: listed.id, confirmCode: listed.confirmCode })).status, 200);
     const status = await f.call('/m/pair/status', undefined, f.web(cookie));
@@ -202,7 +203,8 @@ test('Safari window expiry, stale cookies and logout do not require a fresh gran
   const f = await fixture();
   try {
     await f.admin('/api/devices/browser-window'); f.advance(120_001);
-    assert.equal((await f.call('/m/browser/claim', { deviceName: 'Late' }, f.web())).status, 403);
+    const late = await f.call('/m/browser/claim', { deviceName: 'Late' }, f.web());
+    assert.deepEqual([late.status, (late.body as { code?: unknown }).code], [403, 'browser_window_closed'], 'an expired window refuses with the same code');
     const first = await f.claim();
     f.advance(300_001);
     const expired = await f.call('/m/browser/session', undefined, f.web(first.cookie));

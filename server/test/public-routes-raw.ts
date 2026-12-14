@@ -36,7 +36,7 @@ export function send(
       }
       const chunks: Buffer[] = [];
       res.on('data', (chunk: Buffer) => chunks.push(chunk));
-      res.on('error', fail);
+      res.on('error', error => { clear(); fail(error); });
       res.on('end', () => {
         clear();
         done({ status: res.statusCode ?? 0, headers: res.headers, body: Buffer.concat(chunks).toString('utf8') });

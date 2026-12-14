@@ -82,6 +82,24 @@ test('TLS device routes require PC confirmation, refuse foreign browser origins 
   } finally { await f.close(); }
 });
 
+test('pairing refusals keep their public status and code on the phone and PC routes', async () => {
+  const f = await fixture();
+  const refusal = (reply: { status: number; body: unknown }) => [reply.status, z.object({ code: z.string() }).parse(reply.body).code];
+  const approve = async (body: unknown) => { const res = await fetch(f.localUrl + '/api/devices/approve', { method: 'POST', headers: { 'content-type': 'application/json', origin: f.localUrl, 'x-mino-csrf': 'local-test-token' }, body: JSON.stringify(body) }); return { status: res.status, body: await res.json() as unknown }; };
+  try {
+    const grant = f.devices.createGrant(); const claim = { pairingId: grant.pairingId, secret: grant.secret, ...f.credential };
+    assert.deepEqual(refusal(await f.call('/m/pair/claim', { ...claim, secret: randomBytes(32).toString('hex') })), [403, 'pairing_expired']);
+    const pending = PairStatusSchema.parse((await f.call('/m/pair/claim', claim)).body);
+    assert.deepEqual(refusal(await f.call('/m/pair/claim', { ...claim, deviceId: randomUUID() })), [409, 'pairing_claimed']);
+    const other = f.devices.createGrant();
+    assert.deepEqual(refusal(await f.call('/m/pair/claim', { ...claim, pairingId: other.pairingId, secret: other.secret })), [409, 'device_conflict']);
+    assert.deepEqual(refusal(await approve({ pairingId: grant.pairingId, deviceId: f.credential.deviceId, confirmCode: pending.confirmCode === '000000' ? '000001' : '000000' })), [409, 'pairing_stale']);
+    for (let n = f.devices.list().length; n < 16; n++) { const next = f.devices.createGrant(); f.devices.claim({ pairingId: next.pairingId, secret: next.secret, deviceId: randomUUID(), deviceName: `Téléphone ${n}`, deviceToken: randomBytes(32).toString('hex') }); }
+    const full = await fetch(f.localUrl + '/api/devices/pairings', { method: 'POST', headers: { 'content-type': 'application/json', origin: f.localUrl, 'x-mino-csrf': 'local-test-token' }, body: '{}' });
+    assert.deepEqual(refusal({ status: full.status, body: await full.json() as unknown }), [409, 'device_limit']);
+  } finally { await f.close(); }
+});
+
 test('native commands keep receipts, natural tasks, exact approval, and revocation stops an already open poll', async () => {
   const f = await fixture();
   try {
