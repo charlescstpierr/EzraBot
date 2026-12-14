@@ -110,15 +110,17 @@ export async function startMemory(options: Options) {
     const response = await post('/api/memory/commands', { requestId: randomUUID(), botId: BOT, ...command });
     return { status: response.status, body: (await response.json()) as { ok: boolean; code?: string; message?: string } };
   };
-  /** The page reads `ok`, `result` with its schema and `view`, a record (`isRecord`), from each accepted command (`src/api.ts`). */
+  /**
+   * The page reads `ok`, `result` with its schema and `view` from each accepted command (`src/api.ts`), and shows that view
+   * as the PC view: it has the keys of `/api/view`.
+   */
   const accepted = async (command: Record<string, unknown>) => {
     const sent = await memory(command);
     assert.equal(sent.status, 200, JSON.stringify(sent.body));
     const body = sent.body as { ok: unknown; result?: unknown; view?: unknown };
     assert.equal(body.ok, true);
     assert.equal(MemoryResultSchema.safeParse(body.result).success, true, JSON.stringify(body.result));
-    const record = typeof body.view === 'object' && body.view !== null && !Array.isArray(body.view);
-    assert.equal(record, true, 'an accepted command carries the view, a record');
+    assert.deepEqual(Object.keys(body.view ?? {}).sort(), Object.keys(await view()).sort(), 'an accepted command carries the whole PC view');
   };
   /** Enables the project of a character and waits until its new workspace and both sessions are confirmed. */
   const enable = async (botId = BOT, label = 'Projet synthétique') => {

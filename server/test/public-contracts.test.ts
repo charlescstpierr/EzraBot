@@ -28,14 +28,15 @@ function keyPath(lines: readonly string[], index: number): string {
 
 /**
  * Changed lines with a little context, in the style of `diff -u`. Each changed key path gets its own `@@ path @@` header.
- * `util.diff` marks lines of its first argument 1.
+ * `util.diff` marks lines of its first argument 1. Sections whose changed lines are the same, as when one change reaches
+ * every caller of many routes, are shown once: the first in full, then the header of each other one.
  */
 function unifiedDiff(expected: string, actual: string): string {
   const ops = diff(expected.split('\n'), actual.split('\n'));
   const lines = ops.map(([, line]) => line);
   const changed = ops.flatMap(([op], index) => op === 0 ? [] : [index]);
   const shown = new Set(changed.flatMap(index => Array.from({ length: 2 * CONTEXT + 1 }, (_, k) => index - CONTEXT + k)));
-  const out: string[] = [];
+  const sections: string[][] = [];
   let header = '';
   ops.forEach(([op, line], index) => {
     if (!shown.has(index)) return;
@@ -43,11 +44,18 @@ function unifiedDiff(expected: string, actual: string): string {
     const path = next === undefined ? header : keyPath(lines, next);
     if (!shown.has(index - 1) || (op !== 0 && path !== header)) {
       header = path;
-      out.push(`@@ ${header} @@`);
+      sections.push([`@@ ${header} @@`]);
     }
-    out.push(`${op === 0 ? ' ' : op === 1 ? '-' : '+'} ${line}`);
+    sections.at(-1)!.push(`${op === 0 ? ' ' : op === 1 ? '-' : '+'} ${line}`);
   });
-  return out.join('\n');
+  const grouped = new Map<string, { section: string[]; others: string[] }>();
+  sections.forEach((section, index) => {
+    const changes = section.filter(line => /^[-+] /.test(line)).join('\n') || `contexte ${index}`;
+    const known = grouped.get(changes);
+    if (known) known.others.push(section[0]!);
+    else grouped.set(changes, { section, others: [] });
+  });
+  return [...grouped.values()].flatMap(({ section, others }) => [...section, ...others.map(other => `  même changement : ${other}`)]).join('\n');
 }
 
 test('public contracts match public-contracts.snapshot.json', async () => {

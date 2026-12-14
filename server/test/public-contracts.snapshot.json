@@ -20173,6 +20173,7 @@
       "items": {
         "devices": 1
       },
+      "schema": "valide",
       "shape": {
         ".": "object",
         ".browserEnabled": "boolean",

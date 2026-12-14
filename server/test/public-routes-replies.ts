@@ -68,13 +68,21 @@ function shapeOf(value: unknown, path = '', shape = new Map<string, Set<string>>
 
 /**
  * The top-level fields of a JSON answer and their types, as ` {name: type, …}`; nothing for an answer that is not a JSON
- * object. A boolean `ok` keeps its value: a client reads a refusal only when `ok` is false.
+ * object. A boolean `ok` keeps its value: a client reads a refusal only when `ok` is false. A `view` object is compared
+ * with `viewKeys`, the keys of the view that the client reads: the keys it lacks and the keys it adds follow its type.
  */
-export function fieldsOf(reply: Reply): string {
+export function fieldsOf(reply: Reply, viewKeys: readonly string[]): string {
   let value: unknown;
   try { value = JSON.parse(reply.body); } catch { return ''; }
   if (typeOf(value) !== 'object') return '';
-  const field = ([key, item]: [string, unknown]) => `${key}: ${key === 'ok' && typeof item === 'boolean' ? item : typeOf(item)}`;
+  const field = ([key, item]: [string, unknown]) => {
+    if (key === 'ok' && typeof item === 'boolean') return `${key}: ${item}`;
+    if (key !== 'view' || typeOf(item) !== 'object') return `${key}: ${typeOf(item)}`;
+    const keys = Object.keys(item as object);
+    const lacks = viewKeys.filter(name => !keys.includes(name));
+    const adds = keys.filter(name => !viewKeys.includes(name));
+    return `${key}: object${lacks.length ? ` sans ${lacks.join(' ')}` : ''}${adds.length ? ` avec ${adds.join(' ')}` : ''}`;
+  };
   return ` {${Object.entries(value as object).map(field).sort().join(', ')}}`;
 }
 

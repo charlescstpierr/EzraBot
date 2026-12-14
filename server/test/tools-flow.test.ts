@@ -57,10 +57,11 @@ test('from a chat message to a real bot report: connect, grant, propose, approve
     assert.deepEqual((await app.view()).tools.grants, {}, 'listing actions grants nothing');
 
     const granted = await app.command({ type: 'tools.grant', botId: 'nova', accountId, toolSlugs: ['GMAIL_SEND_EMAIL'] });
-    // The page reads `ok`, `result` with its schema and `view`, a record (`isRecord`), from an accepted command (`src/api.ts`).
-    const accepted = await granted.json() as { ok: unknown; result: unknown; view: unknown };
-    const record = typeof accepted.view === 'object' && accepted.view !== null && !Array.isArray(accepted.view);
-    assert.deepEqual([granted.status, accepted.ok, ToolResultSchema.safeParse(accepted.result).success, record], [200, true, true, true]);
+    // The page reads `ok`, `result` with its schema and `view` from an accepted command (`src/api.ts`), and shows that view
+    // as the PC view: it has the keys of `/api/view`.
+    const accepted = await granted.json() as { ok: unknown; result: unknown; view?: object };
+    assert.deepEqual([granted.status, accepted.ok, ToolResultSchema.safeParse(accepted.result).success], [200, true, true]);
+    assert.deepEqual(Object.keys(accepted.view ?? {}).sort(), Object.keys(await app.view()).sort(), 'an accepted command carries the whole PC view');
     assert.deepEqual((await app.view()).tools.grants.nova?.map(g => [g.toolSlug, g.accountAlias, g.version]), [['GMAIL_SEND_EMAIL', 'Courriel en attente', SEND_EMAIL.version]]);
 
     const open = await app.proposal('Envoie le bilan du mois');

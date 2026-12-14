@@ -56,7 +56,9 @@ function syncedContracts(): string[] {
 
 /** Sorts object keys, and the `required` lists of JSON Schema: the order of the fields in a Zod object is no contract. */
 function sortKeys(value: unknown, key?: string): unknown {
-  if (Array.isArray(value)) return key === 'required' && value.every(item => typeof item === 'string') ? [...value].sort() : value.map(item => sortKeys(item));
+  if (Array.isArray(value)) {
+    return key === 'required' && value.every(item => typeof item === 'string') ? [...value].sort() : value.map(item => sortKeys(item));
+  }
   if (value && typeof value === 'object') {
     return Object.fromEntries(Object.keys(value).sort().map(name => [name, sortKeys((value as Record<string, unknown>)[name], name)]));
   }
@@ -72,7 +74,9 @@ function describeValue(value: unknown, schemaIds: ReadonlyMap<z.ZodType, string>
   if (typeof value === 'function') return `[function ${value.name}/${value.length}]`;
   if (value instanceof RegExp) return `[regexp ${String(value)}]`;
   if (Array.isArray(value)) return value.map(item => describeValue(item, schemaIds));
-  if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, describeValue(item, schemaIds)]));
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, describeValue(item, schemaIds)]));
+  }
   return value;
 }
 

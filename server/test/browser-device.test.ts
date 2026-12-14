@@ -77,7 +77,10 @@ async function fixture(options: { safari?: boolean } = {}) {
   let admission = createBrowserAdmission(devices, () => now);
   const safari = () => (options.safari === false ? {} : { browserAdmission: admission });
   const servers = () => ({
-    server: createDeviceServer({ store, engine, worker, devices, publicUrl: url, cert, key, browserClientDir: staticDir, ...safari(), longPollMs: 1000, allowedOrigins: ['https://allowed.invalid'] }),
+    server: createDeviceServer({
+      store, engine, worker, devices, publicUrl: url, cert, key, browserClientDir: staticDir, ...safari(), longPollMs: 1000,
+      allowedOrigins: ['https://allowed.invalid'],
+    }),
     local: createHttpServer({ store, engine, worker, devices, port: localPort, root, csrfToken: 'browser-csrf', ...safari() }),
   });
   let { server, local } = servers();
@@ -233,7 +236,8 @@ test('Safari window expiry, stale cookies and logout do not require a fresh gran
   try {
     await f.admin('/api/devices/browser-window'); f.advance(120_001);
     const late = await f.call('/m/browser/claim', { deviceName: 'Late' }, f.web());
-    assert.deepEqual([late.status, (late.body as { code?: unknown }).code], [403, 'browser_window_closed'], 'an expired window refuses with the same code');
+    const lateCode = (late.body as { code?: unknown }).code;
+    assert.deepEqual([late.status, lateCode], [403, 'browser_window_closed'], 'an expired window refuses with the same code');
     const first = await f.claim();
     f.advance(300_001);
     const expired = await f.call('/m/browser/session', undefined, f.web(first.cookie));

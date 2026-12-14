@@ -52,7 +52,9 @@ export const ENGINE = {
   status: () => STATUS, catalog: async () => STATUS, close: async () => {}, onUsage: () => () => {},
   run: async () => ({ kind: 'failed', code: 'engine_unavailable', message: 'Moteur absent.' }),
 } as unknown as Engine;
-export const AGENT_ENGINE = { status: () => ({ state: 'unavailable' }), catalog: async () => ({ ok: false, message: 'Moteur absent.' }) } as unknown as AgentEngine;
+export const AGENT_ENGINE = {
+  status: () => ({ state: 'unavailable' }), catalog: async () => ({ ok: false, message: 'Moteur absent.' }),
+} as unknown as AgentEngine;
 /**
  * A mission engine with a catalog of one model, of the type the real engine returns: a field that the catalog route
  * would pass on, or a projection that changes, shows in the snapshot. Only the successful answers of
@@ -170,13 +172,19 @@ export function phoneCallers(devices: Devices, publicOrigin: string, webOrigin: 
     { name: 'web', headers: () => ({ authorization: bearer(), 'x-mino-space': space, origin: webOrigin }) },
     {
       name: 'en-attente',
-      headers: () => ({ authorization: `Bearer ${waiting = liveToken(devices, waiting, each => pairApp(each, false), true)}`, 'x-mino-space': space }),
+      headers: () => {
+        waiting = liveToken(devices, waiting, each => pairApp(each, false), true);
+        return { authorization: `Bearer ${waiting}`, 'x-mino-space': space };
+      },
     },
     { name: 'safari', headers: () => ({ cookie: cookie(), 'x-mino-web': '1', origin: publicOrigin }) },
     { name: 'safari-sans-origine', headers: () => ({ cookie: cookie(), 'x-mino-web': '1' }) },
     { name: 'safari-autre-origine', headers: () => ({ cookie: cookie(), 'x-mino-web': '1', origin: 'https://autre.invalid' }) },
     { name: 'safari-cross-site', headers: () => ({ cookie: cookie(), 'x-mino-web': '1', origin: publicOrigin, 'sec-fetch-site': 'cross-site' }) },
-    { name: 'safari-et-jeton', headers: () => ({ cookie: cookie(), authorization: bearer(), 'x-mino-space': space, 'x-mino-web': '1', origin: publicOrigin }) },
+    {
+      name: 'safari-et-jeton',
+      headers: () => ({ cookie: cookie(), authorization: bearer(), 'x-mino-space': space, 'x-mino-web': '1', origin: publicOrigin }),
+    },
     { name: 'anonyme', headers: () => ({}) },
   ];
 }
@@ -262,7 +270,9 @@ export function must<T extends { ok: boolean }>(outcome: T, what: string): Extra
  */
 function seedMission(missions: Missions, project: string, archived: string): { project: string; mission: string } {
   const added = must(missions.dispatch({ type: 'project.add', requestId: 'sonde-projet-1', path: project }, null), 'Le projet');
-  const mission = { type: 'mission.create', requestId: 'sonde-mission-1', projectId: added.id, goal: 'Sonde des routes', model: null, effort: null } as const;
+  const mission = {
+    type: 'mission.create', requestId: 'sonde-mission-1', projectId: added.id, goal: 'Sonde des routes', model: null, effort: null,
+  } as const;
   const created = must(missions.dispatch(mission, null), 'La mission');
   const retired = must(missions.dispatch({ type: 'project.add', requestId: 'sonde-projet-2', path: archived }, null), 'Le projet archivé');
   must(missions.dispatch({ type: 'project.archive', requestId: 'sonde-archive-1', projectId: retired.id }, null), 'L’archivage');
@@ -274,7 +284,8 @@ function exchange(store: Store, requestId: string, reply: EngineReply): string {
   must(store.dispatch({ type: 'message.send', requestId, botId: 'nova', text: 'Demande de sonde', attachments: [] }), 'Le message');
   const claim = store.claimNext('chat');
   if (!claim) throw new Error('La demande de sonde n’a pas été prise.');
-  store.finishJob(claim, { kind: 'succeeded', reply, used: { model: 'sonde', effort: 'low', speed: 'standard' }, threadId: 'sonde', turnId: requestId });
+  const used = { model: 'sonde', effort: 'low', speed: 'standard' } as const;
+  store.finishJob(claim, { kind: 'succeeded', reply, used, threadId: 'sonde', turnId: requestId });
   return claim.workId;
 }
 
@@ -290,7 +301,8 @@ function seedStore(store: Store): Record<string, string> {
   const workId = exchange(store, 'sonde-page-1', { reply: 'Voici ta page.', deliverable: { title: 'Page de sonde', body: HTML_PAGE } });
   const version = store.view().works.find(work => work.id === workId)?.versions[0]?.id;
   if (!version) throw new Error('La version de sonde manque.');
-  const proposal = result(store, { type: 'publication.propose', requestId: 'sonde-proposition-1', workId, versionId: version, destination: 'carnet' });
+  const propose = { type: 'publication.propose', requestId: 'sonde-proposition-1', workId, versionId: version, destination: 'carnet' } as const;
+  const proposal = result(store, propose);
   if (proposal.kind !== 'proposal') throw new Error('La proposition de sonde manque.');
   const decision = result(store, {
     type: 'publication.approve', requestId: 'sonde-publication-1', proposalId: proposal.proposalId, action: 'publish', destination: 'carnet',
@@ -303,7 +315,8 @@ function seedStore(store: Store): Record<string, string> {
   const upload = (name: string, color: number) => must(store.upload({ name, mediaType: 'image/png', bytes: png({ color }) }), 'Le fichier').file.id;
   must(store.setProfilePhoto({ mediaType: 'image/png', bytes: png() }), 'La photo');
   return {
-    ':version': version, ':publication': decision.publicationId, ':reply': replyId, ':attachment': upload('garde.png', 1), ':upload': upload('jete.png', 2),
+    ':version': version, ':publication': decision.publicationId, ':reply': replyId,
+    ':attachment': upload('garde.png', 1), ':upload': upload('jete.png', 2),
   };
 }
 

@@ -14,6 +14,7 @@
  * Every server runs on a temporary folder, with fake engines and no provider: no probe reaches the network.
  */
 import { randomBytes, randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
 import type { BrowserSessionRegistry } from '../src/browser-session.js';
@@ -26,6 +27,7 @@ import { ProvenanceSchema } from '../src/memory-protocol.js';
 import { BrowserSessionStatusSchema, MobileSnapshotSchema, PairGrantSchema, PairStatusSchema } from '../src/mobile-protocol.js';
 import { DiagnosticsSchema } from '../src/protocol.js';
 import { createWorker } from '../src/worker.js';
+import { z } from 'zod';
 import {
   AGENT_ENGINE, ENGINE, SESSION, callerNamed, openFixture, pcCallers, phoneCallers, root, startPc, startPhone, type Caller, type Fixture,
 } from './public-routes-fixture.js';
@@ -197,12 +199,18 @@ const PHONE_COMMANDS: readonly Command[] = [
   { route: '/m/commands', body: { type: 'preferences.update', autoVisuals: true } },
   { route: '/m/commands', body: { type: 'storage.purge' } },
   { route: '/m/commands', body: { type: 'bot.select', botId: 'nova' } },
-  { route: '/m/commands', body: { type: 'message.send', botId: 'nova', text: 'Sonde', attachments: [], source: { workId: ':id80', versionId: ':id80' } } },
+  {
+    route: '/m/commands',
+    body: { type: 'message.send', botId: 'nova', text: 'Sonde', attachments: [], source: { workId: ':id80', versionId: ':id80' } },
+  },
   { route: '/m/commands', body: { type: 'routine.create', botId: 'nova', ...SCHEDULE } },
   { route: '/m/commands', body: { type: 'routine.update', routineId: ':id80', expectedRevision: 1, ...SCHEDULE } },
   { route: '/m/commands', body: { type: 'routine.activate', routineId: ':id80', expectedRevision: 1 } },
   { route: '/m/commands', body: { type: 'routine.delete', routineId: ':id80' } },
-  { route: '/m/commands', body: { type: 'subscription.create', botId: 'nova', accountId: 'sonde', triggerId: 'sonde', triggerSlug: 'SONDE', ...SCOPE } },
+  {
+    route: '/m/commands',
+    body: { type: 'subscription.create', botId: 'nova', accountId: 'sonde', triggerId: 'sonde', triggerSlug: 'SONDE', ...SCOPE },
+  },
   { route: '/m/commands', body: { type: 'subscription.update', subscriptionId: ':id80', expectedRevision: 1, ...SCOPE } },
   { route: '/m/commands', body: { type: 'subscription.activate', subscriptionId: ':id80', expectedRevision: 1 } },
   { route: '/m/commands', body: { type: 'subscription.resume', subscriptionId: ':id80', expectedRevision: 1 } },
@@ -224,13 +232,24 @@ const PHONE_COMMANDS: readonly Command[] = [
 ];
 
 /**
+ * The schema with which the devices page reads `/api/devices`, taken from the page's own source: `web/device-admin.ts`
+ * runs in a browser and cannot be imported here. A schema that is no longer one plain line there stops the probe.
+ */
+function deviceListSchema(): z.ZodType {
+  const source = readFileSync(join(root, 'web/device-admin.ts'), 'utf8');
+  const text = /^const listSchema = (z\.object\(.*\));$/m.exec(source)?.[1];
+  if (!text) throw new Error('Le schéma `listSchema` de web/device-admin.ts est introuvable.');
+  return new Function('z', `return ${text};`)(z) as z.ZodType;
+}
+
+/**
  * The views and the reads that a client reads, from the records of the fixture. A view read with the client's schema is
  * parsed by it; every view keeps the shape of its JSON. A key that starts with `POST ` is sent as a POST with the body
  * `{}`: the QR payload of a new pairing, read by `device-admin.ts`. The desks of the providers and of the integrations
  * are stand-ins: their views keep what `http.ts` adds, `ok`, and the name of the stand-in.
  */
 const PC_VIEWS: Record<string, View> = {
-  '/api/view': {}, '/api/agents/view': {}, '/api/devices': {}, 'POST /api/devices/pairings': { schema: PairGrantSchema },
+  '/api/view': {}, '/api/agents/view': {}, '/api/devices': { schema: deviceListSchema() }, 'POST /api/devices/pairings': { schema: PairGrantSchema },
   '/api/agents/missions/:mission': {},
   '/api/memory/provenance?messageId=:reply': { schema: ProvenanceSchema, withoutOk: true },
   '/api/diagnostics': { schema: DiagnosticsSchema },
@@ -267,12 +286,27 @@ async function probeAll(target: Target, routes: readonly string[], callers: read
   return results;
 }
 
+/** The read whose view a command dispatcher sends back: a client shows the `view` of a command as the view of that read. */
+function viewRead(route: string): string {
+  if (route.startsWith('/m/')) return route.startsWith('/m/agents/') ? '/m/agents/view' : '/m/view';
+  return route.startsWith('/api/agents/') ? '/api/agents/view' : '/api/view';
+}
+
 /**
  * Each command once, by `caller`. The key is the route, the command type and its note; the value is what `caller` got,
- * then the types of the top-level fields of the answer: a client reads `view` from a refusal too.
+ * then the types of the top-level fields of the answer: a client reads `view` from a refusal too, as a whole view, so a
+ * `view` without the keys of its read shows them.
  */
 async function probeCommands(target: Target, commands: readonly Command[], caller: Caller): Promise<Record<string, string>> {
   const results: Record<string, string> = {};
+  const viewKeys = new Map<string, string[]>();
+  const keysOf = async (path: string) => {
+    const known = viewKeys.get(path);
+    if (known) return known;
+    const keys = Object.keys(JSON.parse((await send(target.port, 'GET', path, caller.headers())).body) as object);
+    viewKeys.set(path, keys);
+    return keys;
+  };
   for (const [index, { route, body, contentType, note = contentType }] of commands.entries()) {
     const name = typeof body.type === 'string' ? body.type : `{${Object.keys(body).join(', ')}}`;
     const key = `POST ${route} ${name}${note ? ` (${note})` : ''}`;
@@ -280,8 +314,9 @@ async function probeCommands(target: Target, commands: readonly Command[], calle
     const filled = Object.fromEntries(Object.entries(body).map(([field, value]) => [field, fillValue(value, target.samples)]));
     const json = JSON.stringify('type' in body ? { requestId: `sonde-commande-${index}`, ...filled } : filled);
     await target.prepare();
+    const keys = await keysOf(viewRead(route));
     const reply = await send(target.port, 'POST', fill(route, target.samples), caller.headers(), json, contentType);
-    results[key] = `${caller.name} ${outcome(reply)}${fieldsOf(reply)}`;
+    results[key] = `${caller.name} ${outcome(reply)}${fieldsOf(reply, keys)}`;
   }
   return results;
 }

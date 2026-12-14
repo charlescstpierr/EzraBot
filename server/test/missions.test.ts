@@ -308,7 +308,13 @@ test('a paired device can follow and steer missions but cannot hand a folder to 
     const added = await pcAdd.json() as { ok: boolean; id: string };
     assert.ok(added.ok);
     const reused = await post('/api/agents/commands', { type: 'project.add', requestId: 'req-pc-add-1', path: `${h.box.project}-autre` });
-    assert.deepEqual([reused.status, (await reused.json() as { code?: unknown }).code], [409, 'duplicate'], 'a refusal other than not_found answers 409');
+    // The page reads a refusal as `refused` only when it carries `ok`, `code`, `message` and the view (`src/api.ts`).
+    const refusal = await reused.json() as { ok?: unknown; code?: unknown; message?: unknown; view?: object };
+    const message = 'Cet identifiant de demande a déjà servi pour une autre commande.';
+    const answered = [reused.status, refusal.ok, refusal.code, refusal.message];
+    assert.deepEqual(answered, [409, false, 'duplicate', message], 'a refusal other than not_found answers 409');
+    const agentsView = await (await fetch(`${base}/api/agents/view`)).json() as object;
+    assert.deepEqual(Object.keys(refusal.view ?? {}).sort(), Object.keys(agentsView).sort(), 'a 409 refusal carries the whole missions view');
     const phoneMission = await post('/m/agents/commands', { type: 'mission.create', requestId: 'req-phone-msn', projectId: added.id, goal: 'Depuis le téléphone', model: null, effort: null });
     const createdMission = await phoneMission.json() as { ok: boolean; id: string; view: { missions: unknown[] } };
     assert.ok(createdMission.ok);

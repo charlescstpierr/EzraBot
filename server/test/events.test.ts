@@ -796,7 +796,9 @@ test('POST /api/events/commands answers 409 with the code of a refusal that has 
   const s = space();
   account(s.store);
   const id = subscribe(s.store);
-  const engine: Engine = { status: () => READY, catalog: async () => READY, close: async () => {}, onUsage: () => () => {}, run: async () => answered('') };
+  const engine: Engine = {
+    status: () => READY, catalog: async () => READY, close: async () => {}, onUsage: () => () => {}, run: async () => answered(''),
+  };
   const worker = createWorker({ store: s.store, engines: { chat: engine, doc: engine } });
   const port = await freePort();
   const base = `http://127.0.0.1:${port}`;
@@ -805,7 +807,8 @@ test('POST /api/events/commands answers 409 with the code of a refusal that has 
   const server = createHttpServer({ store: s.store, worker, engine, port, root, csrfToken: csrf });
   await new Promise<void>(done => server.listen(port, '127.0.0.1', done));
   try {
-    const stale = { type: 'subscription.reads', requestId: rid(), subscriptionId: id, expectedRevision: subscriptionOf(s.store, id).revision - 1, reads: [] };
+    const expectedRevision = subscriptionOf(s.store, id).revision - 1;
+    const stale = { type: 'subscription.reads', requestId: rid(), subscriptionId: id, expectedRevision, reads: [] };
     const res = await fetch(`${base}/api/events/commands`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', origin: base, 'x-mino-csrf': csrf },

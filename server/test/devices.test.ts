@@ -128,7 +128,8 @@ test('pairing refusals keep their public status and code on the phone and PC rou
     const pending = PairStatusSchema.parse((await f.call('/m/pair/claim', claim)).body);
     assert.deepEqual(refusal(await f.call('/m/pair/claim', { ...claim, deviceId: randomUUID() })), [409, 'pairing_claimed']);
     const other = f.devices.createGrant();
-    assert.deepEqual(refusal(await f.call('/m/pair/claim', { ...claim, pairingId: other.pairingId, secret: other.secret })), [409, 'device_conflict']);
+    const conflicting = { ...claim, pairingId: other.pairingId, secret: other.secret };
+    assert.deepEqual(refusal(await f.call('/m/pair/claim', conflicting)), [409, 'device_conflict']);
     const wrongCode = pending.confirmCode === '000000' ? '000001' : '000000';
     const stale = { pairingId: grant.pairingId, deviceId: f.credential.deviceId, confirmCode: wrongCode };
     assert.deepEqual(refusal(await f.local('/api/devices/approve', stale)), [409, 'pairing_stale']);

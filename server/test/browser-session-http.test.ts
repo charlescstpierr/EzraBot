@@ -6,7 +6,8 @@ import type { AddressInfo } from 'node:net';
 import { after, test } from 'node:test';
 import type { Lookup } from '../src/browser-sandbox.js';
 import {
-  BROWSER_SESSION_LABEL, createBrowserSessionRegistry, podmanSessionDriver, type BrowserSessionRegistry, type SessionCode, type SessionDriver, type SessionPage,
+  BROWSER_SESSION_LABEL, createBrowserSessionRegistry, podmanSessionDriver,
+  type BrowserSessionRegistry, type SessionCode, type SessionDriver, type SessionPage,
 } from '../src/browser-session.js';
 import { createBrowserSessionHttpHandler, FAILED_MESSAGE, type BrowserSessionHttpOptions } from '../src/browser-session-http.js';
 import { MAX_STREAM_VIEWERS, type BrowserSessionView } from '../src/browser-session-protocol.js';
