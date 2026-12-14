@@ -216,8 +216,8 @@ test('cancel stops a download, even one that just completed, and goes back to th
   assert.deepEqual(late.opened, [], 'no installer after a cancel');
 });
 
-test('once the installer has the file, Annuler is gone and a second click opens nothing', async t => {
-  const { updater, opened, settle, events } = await setup(t, { installs: false, limits: { installerMs: 300 } });
+test('once the installer has the file, Annuler is gone, a second click opens nothing, and an unconfirmed install ends in an error to retry', async t => {
+  const { updater, opened, settle, events, system } = await setup(t, { installs: false, limits: { installerMs: 300 } });
   await updater.check();
   updater.act('install');
   const waiting = await settle(['installer']);
@@ -227,7 +227,9 @@ test('once the installer has the file, Annuler is gone and a second click opens 
   updater.act('install');
   assert.equal(updater.state().kind, 'installer', 'Ubuntu’s window cannot be closed from here: no false cancel');
   assert.equal(events.filter(event => event.event === 'update-action-ignored').length, 2);
-  await settle(['error']);
+  const timeout = await settle(['error']);
+  assert.match(timeout.kind === 'error' ? timeout.message : '', /n’a pas été confirmée/);
+  assert.equal(system.installed, '0.1.0', 'the installed version did not move');
   assert.equal(opened.length, 1, 'no duplicate handoff while waiting');
 });
 
@@ -279,19 +281,12 @@ test('the installed version is asked again before each handoff: no downgrade, no
   assert.equal(opened.length, 1, 'a retry after the install completed elsewhere opens nothing');
 });
 
-test('an installer that does not open, a refused password or a closed installer ends in an error to retry', async t => {
+test('an installer that does not open ends in an error to retry', async t => {
   const failing = await setup(t, { installerFails: true });
   await failing.updater.check();
   failing.updater.act('install');
   const error = await failing.settle(['error']);
   assert.match(error.kind === 'error' ? error.message : '', /ne s’est pas ouvert/);
-
-  const refused = await setup(t, { installs: false, limits: { installerMs: 100 } });
-  await refused.updater.check();
-  refused.updater.act('install');
-  const timeout = await refused.settle(['error']);
-  assert.match(timeout.kind === 'error' ? timeout.message : '', /n’a pas été confirmée/);
-  assert.equal(refused.system.installed, '0.1.0', 'the installed version did not move');
 });
 
 test('the restart is offered only while dpkg reports the new version', async t => {

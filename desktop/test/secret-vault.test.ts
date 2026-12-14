@@ -155,8 +155,6 @@ test('a vault read error during IPC vault:load never crashes the desktop backend
   assert.equal(view.tools.status.configurable, true);
 });
 
-const OAUTH = JSON.stringify({ accessToken: 'acc.test-token', refreshToken: 'ref-test-token', expiresAt: 1_900_000_000_000, clientId: 'b1a00492-073a-47ea-816f-4c329264a828' });
-
 test('named slots keep one encrypted file each, Composio keeps its historical file, and removing one leaves the others', t => {
   const dir = tempDir(t);
   const vault = createSecretVault(dir, fakeSafeStorage());
@@ -253,6 +251,7 @@ const ask = message => new Promise(done => {
   replies.push(await ask({ type: 'vault:save', slot: 'gemini', key: 'AIza-test-gemini-0123456789' }));
   replies.push(await ask({ type: 'vault:save', slot: 'evil', key: 'AIza-test-gemini-0123456789' }));
   replies.push(await ask({ type: 'vault:remove', slot: 'openai' }));
+  replies.push(await ask({ type: 'vault:load', slot: 'openai' }));
   replies.push(await ask({ type: 'vault:remove', slot: 42 }));
   replies.push(await ask({ type: 'vault:save', slot: 'honcho', key: 'hch-test-honcho-0123456789' }));
   replies.push(await ask({ type: 'vault:load', slot: 'honcho' }));
@@ -274,6 +273,7 @@ const ask = message => new Promise(done => {
     { type: 'vault:ack', ok: true, source: 'vault' },
     { type: 'vault:ack', ok: false },
     { type: 'vault:ack', ok: true },
+    { type: 'vault:loaded', persistent: true, key: null },
     { type: 'vault:ack', ok: false },
     { type: 'vault:ack', ok: true, source: 'vault' },
     { type: 'vault:loaded', persistent: true, key: 'hch-test-honcho-0123456789' },
