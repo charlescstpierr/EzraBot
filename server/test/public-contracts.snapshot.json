@@ -7247,6 +7247,10 @@
               "pattern": "^[A-Za-z0-9_-]{8,80}$",
               "type": "string"
             },
+            "sourceMessageId": {
+              "pattern": "^[A-Za-z0-9_-]{1,80}$",
+              "type": "string"
+            },
             "text": {
               "maxLength": 500,
               "minLength": 1,
@@ -7283,6 +7287,10 @@
             },
             "requestId": {
               "pattern": "^[A-Za-z0-9_-]{8,80}$",
+              "type": "string"
+            },
+            "sourceMessageId": {
+              "pattern": "^[A-Za-z0-9_-]{1,80}$",
               "type": "string"
             },
             "text": {
