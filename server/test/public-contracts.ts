@@ -4,7 +4,7 @@
  * `public-contracts.test.ts` compares it with `public-contracts.snapshot.json`.
  * After a wanted contract change: `npm run contracts:update --prefix server`.
  */
-import { readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import ts from 'typescript';
@@ -17,16 +17,41 @@ export const SNAPSHOT_PATH = join(server, 'test/public-contracts.snapshot.json')
 
 /** The contracts that the PC client (`src/`, `desktop/src`) imports from the server, apart from those copied to the phone. */
 const PC_CONTRACTS = [
-  'browser-session-protocol.ts', 'channel-protocol.ts', 'integrations-config-protocol.ts', 'live-protocol.ts', 'memory-protocol.ts',
-  'provider-config-protocol.ts', 'tools-protocol.ts',
+  'approval-policy.ts',
+  'browser-session-protocol.ts',
+  'channel-protocol.ts',
+  'integrations-config-protocol.ts',
+  'live-protocol.ts',
+  'memory-protocol.ts',
+  'provider-config-protocol.ts',
+  'tools-protocol.ts',
 ];
 
-/** The contracts that `server/mobile/scripts/sync-contract.mjs` copies to the phone. */
+/**
+ * The contracts that `server/mobile/scripts/sync-contract.mjs` copies to the phone: the string array `files`, read with
+ * the TypeScript parser, so the quotes and the layout of the script do not count. Fails on an empty list and on a file
+ * that `server/src` does not hold.
+ */
 function syncedContracts(): string[] {
-  const script = readFileSync(join(server, 'mobile/scripts/sync-contract.mjs'), 'utf8');
-  const list = /const files = \[([^\]]*)\]/.exec(script)?.[1];
-  if (!list) throw new Error('sync-contract.mjs ne déclare plus `const files = [...]`.');
-  return [...list.matchAll(/"([^"]+)"/g)].map(match => match[1]!).sort();
+  const path = join(server, 'mobile/scripts/sync-contract.mjs');
+  const script = ts.createSourceFile(path, readFileSync(path, 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
+  const lists: string[][] = [];
+  const visit = (node: ts.Node): void => {
+    const named = ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.name.text === 'files';
+    if (named && node.initializer && ts.isArrayLiteralExpression(node.initializer)) {
+      lists.push(node.initializer.elements.map(element => {
+        if (ts.isStringLiteralLike(element)) return element.text;
+        throw new Error(`sync-contract.mjs : « ${element.getText(script)} » n’est pas un nom de fichier écrit en clair.`);
+      }));
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(script);
+  if (lists.length !== 1 || !lists[0]!.length) throw new Error('sync-contract.mjs doit déclarer un seul tableau `files` non vide.');
+  const list = lists[0]!;
+  const missing = list.filter(name => !existsSync(join(server, 'src', name)));
+  if (missing.length) throw new Error(`sync-contract.mjs copie des fichiers absents de server/src : ${missing.join(', ')}`);
+  return [...list].sort();
 }
 
 /** Sorts object keys, and the `required` lists of JSON Schema: the order of the fields in a Zod object is no contract. */
@@ -57,7 +82,8 @@ function describeModule(module: Record<string, unknown>, schemaIds: ReadonlyMap<
 
 /** Every exported schema as JSON Schema. A schema keeps its export name, or `file#name` when two schemas share a name. */
 function jsonSchemas(modules: ReadonlyMap<string, Record<string, unknown>>): { schemas: Record<string, unknown>; ids: Map<z.ZodType, string> } {
-  const exports = [...modules].flatMap(([file, module]) => Object.entries(module).flatMap(([name, value]) => value instanceof z.ZodType ? [{ file, name, value }] : []));
+  const exports = [...modules].flatMap(([file, module]) =>
+    Object.entries(module).flatMap(([name, value]) => value instanceof z.ZodType ? [{ file, name, value }] : []));
   const ids = new Map<z.ZodType, string>();
   for (const { file, name, value } of exports) {
     if (ids.has(value)) continue;
@@ -85,7 +111,10 @@ function exportedTypes(program: ts.Program, file: ts.SourceFile): Record<string,
   const types: Record<string, string> = {};
   for (const statement of file.statements) {
     if (ts.isExportDeclaration(statement) && statement.moduleSpecifier && ts.isStringLiteral(statement.moduleSpecifier)) {
-      if (statement.exportClause) types[`export from ${statement.moduleSpecifier.text}`] = printed(statement, file);
+      if (statement.exportClause) {
+        const names = statement.exportClause.getText(file).replace(/\s+/g, ' ');
+        types[`export ${statement.isTypeOnly ? 'type ' : ''}${names} from ${statement.moduleSpecifier.text}`] = printed(statement, file);
+      }
       else Object.assign(types, exportedTypes(program, reExported(program, file, statement.moduleSpecifier.text)));
       continue;
     }
@@ -110,7 +139,10 @@ async function importModule(path: string): Promise<Record<string, unknown>> {
 export async function buildSnapshot(): Promise<unknown> {
   const sourceDir = join(server, 'src');
   const names = [...new Set([...syncedContracts(), ...PC_CONTRACTS])].sort();
-  const program = ts.createProgram(names.map(name => join(sourceDir, name)), { target: ts.ScriptTarget.ES2023, module: ts.ModuleKind.NodeNext, moduleResolution: ts.ModuleResolutionKind.NodeNext, strict: true, noEmit: true, skipLibCheck: true });
+  const program = ts.createProgram(names.map(name => join(sourceDir, name)), {
+    target: ts.ScriptTarget.ES2023, module: ts.ModuleKind.NodeNext, moduleResolution: ts.ModuleResolutionKind.NodeNext,
+    strict: true, noEmit: true, skipLibCheck: true,
+  });
   const modules = new Map<string, Record<string, unknown>>();
   for (const name of names) modules.set(name, await importModule(join(server, 'dist/src', name.replace(/\.ts$/, '.js'))));
   const { schemas, ids } = jsonSchemas(modules);
@@ -121,8 +153,8 @@ export async function buildSnapshot(): Promise<unknown> {
     contracts[name] = { types: exportedTypes(program, source), values: describeModule(module, ids) };
   }
   const protocolLite = describeModule(await importModule(join(repo, 'src/protocol-lite.ts')), ids);
-  const { routes, phoneCors } = await probeRoutes();
-  return sortKeys({ contracts, phoneCors, protocolLite, routes, schemas });
+  const { routes, commands, views, phoneCors } = await probeRoutes();
+  return sortKeys({ commands, contracts, phoneCors, protocolLite, routes, schemas, views });
 }
 
 export function serialize(snapshot: unknown): string {

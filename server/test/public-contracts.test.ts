@@ -2,11 +2,14 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { diff } from 'node:util';
 import { SNAPSHOT_PATH, buildSnapshot, serialize } from './public-contracts.js';
-import { uncoveredRouteLiterals } from './public-routes.js';
+import { uncoveredRoutePaths } from './route-coverage.js';
 
 const CONTEXT = 3;
 
-/** The keys that enclose a line of the pretty-printed snapshot, found by indentation. */
+/**
+ * The key path of a line of the pretty-printed snapshot: the keys that enclose it, found by indentation. A line at the top
+ * level has its own key as path.
+ */
 function keyPath(lines: readonly string[], index: number): string {
   const keys: string[] = [];
   let indent = /^ */.exec(lines[index] ?? '')![0].length;
@@ -18,19 +21,29 @@ function keyPath(lines: readonly string[], index: number): string {
     const key = /^ *"([^"]+)": [[{]$/.exec(line)?.[1];
     if (key) keys.unshift(key);
   }
+  if (!keys.length) keys.push(/^ *"([^"]+)":/.exec(lines[index] ?? '')?.[1] ?? '(racine)');
   return keys.join(' › ');
 }
 
-/** Changed lines with a little context, in the style of `diff -u`. `util.diff` marks lines of its first argument 1. */
+/**
+ * Changed lines with a little context, in the style of `diff -u`. Each changed key path gets its own `@@ path @@` header.
+ * `util.diff` marks lines of its first argument 1.
+ */
 function unifiedDiff(expected: string, actual: string): string {
   const ops = diff(expected.split('\n'), actual.split('\n'));
   const lines = ops.map(([, line]) => line);
   const changed = ops.flatMap(([op], index) => op === 0 ? [] : [index]);
   const shown = new Set(changed.flatMap(index => Array.from({ length: 2 * CONTEXT + 1 }, (_, k) => index - CONTEXT + k)));
   const out: string[] = [];
+  let header = '';
   ops.forEach(([op, line], index) => {
     if (!shown.has(index)) return;
-    if (!shown.has(index - 1)) out.push(`@@ ${keyPath(lines, changed.find(at => at >= index) ?? index)} @@`);
+    const next = changed.find(at => at >= index);
+    const path = next === undefined ? header : keyPath(lines, next);
+    if (!shown.has(index - 1) || (op !== 0 && path !== header)) {
+      header = path;
+      out.push(`@@ ${header} @@`);
+    }
     out.push(`${op === 0 ? ' ' : op === 1 ? '-' : '+'} ${line}`);
   });
   return out.join('\n');
@@ -47,12 +60,13 @@ test('public contracts match public-contracts.snapshot.json', async () => {
   ].join('\n'));
 });
 
-test('every route-shaped literal of server/src is a probed route', () => {
-  const uncovered = uncoveredRouteLiterals();
+test('every route path written in server/src is a probed route', () => {
+  const uncovered = uncoveredRoutePaths();
   if (!uncovered.length) return;
   throw new Error([
     'Ces chemins de server/src ne sont pas dans la table des routes sondées :',
     ...uncovered.map(line => `  ${line}`),
-    'Ajouter la route à PC_ROUTES, PHONE_ROUTES ou EVENT_ROUTES de test/public-routes.ts, ou expliquer dans NOT_ROUTES pourquoi ce n’est pas une route.',
+    'Ajouter la route à PC_ROUTES, PHONE_ROUTES ou EVENT_ROUTES de test/public-routes.ts,',
+    'ou expliquer dans NOT_ROUTES de test/route-coverage.ts pourquoi ce n’est pas une route.',
   ].join('\n'));
 });

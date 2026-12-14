@@ -1,4 +1,23 @@
 {
+  "commands": {
+    "POST /api/agents/commands mission.stop": "page 404 not_found « Cette mission n’existe pas. »",
+    "POST /api/agents/commands project.archive": "page 404 not_found « Ce projet n’existe pas. »",
+    "POST /api/browser-sessions {url, sessionId}": "page 409 exists",
+    "POST /api/browser-sessions/:absent-session/suspend {}": "page 404 not_found « Aucune session de navigateur « session-absente ». »",
+    "POST /api/browser-sessions/:session/approval {approvalId, approve}": "page 404 not_found « Cette demande du Bot n’attend plus de réponse. »",
+    "POST /api/browser-sessions/:session/input {kind, text}": "page 403 observe_only",
+    "POST /api/browser-sessions/:session/release {leaseId}": "page 409 stale_lease",
+    "POST /api/commands bot.configure": "page 422 choice_unavailable",
+    "POST /api/commands work.cancel": "page 404 not_found « Ce travail n’existe pas. »",
+    "POST /api/events/commands subscription.reads": "page 404 not_found « Cet abonnement n’existe pas. »",
+    "POST /api/memory/commands memory.declare": "page 404 not_found « Ce Bot n’existe pas ou a été supprimé. »",
+    "POST /api/tools/commands tools.refuse": "page 404 not_found « Cette proposition n’existe pas. »",
+    "POST /m/agents/commands mission.stop": "appareil 404 not_found « Cette mission n’existe pas. »",
+    "POST /m/agents/commands project.archive": "appareil 403 pc_only",
+    "POST /m/commands memory.declare": "appareil 403 command_refused",
+    "POST /m/commands profile.update": "appareil 403 command_refused",
+    "POST /m/commands work.cancel": "appareil 409 not_found"
+  },
   "contracts": {
     "agent-protocol.ts": {
       "types": {
@@ -91,6 +110,79 @@
           "interrupted",
           "waiting"
         ]
+      }
+    },
+    "approval-policy.ts": {
+      "types": {
+        "ActionClass": "export type ActionClass = (typeof ACTION_CLASSES)[number];",
+        "ApprovalRule": "export type ApprovalRule = RuleBase & (({ scope: \"thread\"; botId: string; threadId: string; legacyScope: null; } & RulePin) | ({ scope: \"always\"; botId: null; threadId: null; legacyScope: null; } & RulePin) | { scope: \"legacy\"; botId: string | null; threadId: null; legacyScope: LegacyScope; accountId: null; toolVersion: null; schemaSha256: null; });",
+        "AuditActor": "export type AuditActor = (typeof AUDIT_ACTORS)[number];",
+        "AuditDecision": "export type AuditDecision = (typeof AUDIT_DECISIONS)[number];",
+        "AuditEntry": "export type AuditEntry = { id: string; proposalId: string | null; executionId: string | null; toolkit: string; toolSlug: string; actionClass: ActionClass; decision: AuditDecision; actor: AuditActor; ruleId: string | null; reason: string; sourceKind: SourceKind | null; createdAt: string; };",
+        "LegacyScope": "export type LegacyScope = (typeof LEGACY_SCOPES)[number];",
+        "LiveCheck": "export type LiveCheck = (typeof LIVE_CHECKS)[number];",
+        "PolicyDecision": "export type PolicyDecision = { decision: \"auto_approve\"; rule: ApprovalRule; actionClass: \"read\"; reason: string; } | { decision: \"require_pc_approval\"; rule: ApprovalRule | null; actionClass: ActionClass; reason: string; };",
+        "PolicyInput": "export type PolicyInput = { target: PolicyTarget; actionClass: ActionClass; rules: readonly ApprovalRule[]; };",
+        "PolicyReply": "export type PolicyReply = { ok: true; kind: \"rules\"; rules: ApprovalRule[]; } | { ok: true; kind: \"rule\"; rule: ApprovalRule; } | { ok: true; kind: \"audit\"; entries: AuditEntry[]; } | { ok: true; kind: \"what-if\"; whatIf: WhatIf; };",
+        "PolicyTarget": "export type PolicyTarget = { toolkit: string; toolSlug: string; botId: string; threadId: string; accountId: string; toolVersion: string; schemaSha256: string; seq: number; };",
+        "RuleCreate": "export type RuleCreate = z.infer<typeof RuleCreateSchema>;",
+        "RulePin": "export type RulePin = { accountId: string; toolVersion: string; schemaSha256: string; };",
+        "RuleScope": "export type RuleScope = (typeof RULE_SCOPES)[number];",
+        "WhatIf": "export type WhatIf = { mode: WhatIfMode; decision: PolicyDecision[\"decision\"]; reason: string; matchedRule: ApprovalRule | null; pendingLiveChecks: LiveCheck[]; };",
+        "WhatIfMode": "export type WhatIfMode = (typeof WHAT_IF_MODES)[number];",
+        "WhatIfRequest": "export type WhatIfRequest = z.infer<typeof WhatIfSchema>;"
+      },
+      "values": {
+        "ACTION_CLASSES": [
+          "read",
+          "write",
+          "delete",
+          "send",
+          "pay",
+          "credentials",
+          "unknown"
+        ],
+        "AUDIT_ACTORS": [
+          "pc",
+          "policy",
+          "mcp-policy",
+          "builtin-policy"
+        ],
+        "AUDIT_DECISIONS": [
+          "approved_manual",
+          "approved_rule",
+          "refused_manual",
+          "blocked_policy"
+        ],
+        "AUDIT_PAGE": {
+          "default": 100,
+          "max": 500
+        },
+        "LEGACY_SCOPES": [
+          "conversation",
+          "always"
+        ],
+        "LIVE_CHECKS": [
+          "account_active",
+          "tool_listed",
+          "version_and_schema",
+          "live_class"
+        ],
+        "RULE_SCOPES": [
+          "thread",
+          "always",
+          "legacy"
+        ],
+        "RuleCreateSchema": "[zod RuleCreateSchema]",
+        "RuleRevokeSchema": "[zod RuleRevokeSchema]",
+        "WHAT_IF_MODES": [
+          "as-is",
+          "next-equivalent"
+        ],
+        "WhatIfSchema": "[zod WhatIfSchema]",
+        "classifyToolAction": "[function classifyToolAction/1]",
+        "evaluateApprovalPolicy": "[function evaluateApprovalPolicy/1]",
+        "ruleCovers": "[function ruleCovers/2]"
       }
     },
     "browser-session-protocol.ts": {
@@ -359,7 +451,7 @@
         "MobileWork": "export type MobileWork = MobileSnapshot[\"works\"][number];",
         "PairGrant": "export type PairGrant = z.infer<typeof PairGrantSchema>;",
         "PairStatus": "export type PairStatus = z.infer<typeof PairStatusSchema>;",
-        "export from ./protocol.js": "export type { Command } from './protocol.js';"
+        "export type { Command } from ./protocol.js": "export type { Command } from './protocol.js';"
       },
       "values": {
         "BrowserSessionSchema": "[zod BrowserSessionSchema]",
@@ -1198,529 +1290,606 @@
   },
   "routes": {
     "/api/agents/catalog": {
-      "DELETE": "page 405 · sans-jeton 405 · anonyme 405",
-      "GET": "page 503 unavailable · sans-jeton 503 unavailable · anonyme 503 unavailable",
-      "PATCH": "page 405 · sans-jeton 405 · anonyme 405",
-      "POST": "page 404 not_found · sans-jeton 403 · anonyme 403",
-      "PUT": "page 405 · sans-jeton 405 · anonyme 405"
+      "DELETE": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "GET": "page 503 unavailable · cadre 503 unavailable · autre-site 503 unavailable · sans-jeton 503 unavailable · anonyme 503 unavailable",
+      "PATCH": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "POST": "page 404 not_found « Introuvable. » · cadre 403 · autre-site 403 · sans-jeton 403 · anonyme 403",
+      "PUT": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405"
     },
     "/api/agents/commands": {
-      "DELETE": "page 405 · sans-jeton 405 · anonyme 405",
-      "GET": "page 404 not_found · sans-jeton 404 not_found · anonyme 404 not_found",
-      "PATCH": "page 405 · sans-jeton 405 · anonyme 405",
-      "POST": "page 422 invalid_command · sans-jeton 403 · anonyme 403",
-      "PUT": "page 405 · sans-jeton 405 · anonyme 405"
+      "DELETE": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "GET": "page 404 not_found « Introuvable. » · cadre 404 not_found « Introuvable. » · autre-site 404 not_found « Introuvable. » · sans-jeton 404 not_found « Introuvable. » · anonyme 404 not_found « Introuvable. »",
+      "PATCH": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "POST": "page 422 invalid_command · cadre 403 · autre-site 403 · sans-jeton 403 · anonyme 403",
+      "PUT": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405"
+    },
+    "/api/agents/missions/:id80": {
+      "DELETE": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "GET": "page 404 not_found « Cette mission n’existe pas. » · cadre 404 not_found « Cette mission n’existe pas. » · autre-site 404 not_found « Cette mission n’existe pas. » · sans-jeton 404 not_found « Cette mission n’existe pas. » · anonyme 404 not_found « Cette mission n’existe pas. »",
+      "PATCH": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "POST": "page 404 not_found « Introuvable. » · cadre 403 · autre-site 403 · sans-jeton 403 · anonyme 403",
+      "PUT": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405"
     },
     "/api/agents/missions/:mission": {
-      "DELETE": "page 405 · sans-jeton 405 · anonyme 405",
-      "GET": "page 200 · sans-jeton 200 · anonyme 200",
-      "PATCH": "page 405 · sans-jeton 405 · anonyme 405",
-      "POST": "page 404 not_found · sans-jeton 403 · anonyme 403",
-      "PUT": "page 405 · sans-jeton 405 · anonyme 405"
+      "DELETE": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "GET": "page 200 · cadre 200 · autre-site 200 · sans-jeton 200 · anonyme 200",
+      "PATCH": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "POST": "page 404 not_found « Introuvable. » · cadre 403 · autre-site 403 · sans-jeton 403 · anonyme 403",
+      "PUT": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405"
     },
     "/api/agents/view": {
-      "DELETE": "page 405 · sans-jeton 405 · anonyme 405",
-      "GET": "page 200 · sans-jeton 200 · anonyme 200",
-      "PATCH": "page 405 · sans-jeton 405 · anonyme 405",
-      "POST": "page 404 not_found · sans-jeton 403 · anonyme 403",
-      "PUT": "page 405 · sans-jeton 405 · anonyme 405"
+      "DELETE": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "GET": "page 200 · cadre 200 · autre-site 200 · sans-jeton 200 · anonyme 200",
+      "PATCH": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "POST": "page 404 not_found « Introuvable. » · cadre 403 · autre-site 403 · sans-jeton 403 · anonyme 403",
+      "PUT": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405"
     },
     "/api/attachments": {
-      "DELETE": "page 405 · sans-jeton 405 · anonyme 405",
-      "GET": "page 404 · sans-jeton 404 · anonyme 404",
-      "PATCH": "page 405 · sans-jeton 405 · anonyme 405",
-      "POST": "page 415 · sans-jeton 403 · anonyme 403",
-      "PUT": "page 405 · sans-jeton 405 · anonyme 405"
+      "DELETE": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "GET": "page 404 « Introuvable. » · cadre 404 « Introuvable. » · autre-site 404 « Introuvable. » · sans-jeton 404 « Introuvable. » · anonyme 404 « Introuvable. »",
+      "PATCH": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "POST": "page 415 · cadre 403 · autre-site 403 · sans-jeton 403 · anonyme 403",
+      "PUT": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405"
     },
-    "/api/attachments/:id": {
-      "DELETE": "page 200 · sans-jeton 403 · anonyme 403",
-      "GET": "page 404 · sans-jeton 404 · anonyme 404",
-      "PATCH": "page 405 · sans-jeton 405 · anonyme 405",
-      "POST": "page 405 · sans-jeton 405 · anonyme 405",
-      "PUT": "page 405 · sans-jeton 405 · anonyme 405"
+    "/api/attachments/:attachment/download": {
+      "DELETE": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "GET": "page 200 · cadre 200 · autre-site 403 · sans-jeton 200 · anonyme 200",
+      "PATCH": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "POST": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "PUT": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405"
     },
-    "/api/attachments/:id/download": {
-      "DELETE": "page 405 · sans-jeton 405 · anonyme 405",
-      "GET": "page 404 · sans-jeton 404 · anonyme 404",
-      "PATCH": "page 405 · sans-jeton 405 · anonyme 405",
-      "POST": "page 405 · sans-jeton 405 · anonyme 405",
-      "PUT": "page 405 · sans-jeton 405 · anonyme 405"
+    "/api/attachments/:id80": {
+      "DELETE": "page 200 · cadre 403 · autre-site 403 · sans-jeton 403 · anonyme 403",
+      "GET": "page 404 « Introuvable. » · cadre 404 « Introuvable. » · autre-site 404 « Introuvable. » · sans-jeton 404 « Introuvable. » · anonyme 404 « Introuvable. »",
+      "PATCH": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "POST": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "PUT": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405"
+    },
+    "/api/attachments/:id80/download": {
+      "DELETE": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "GET": "page 404 « Ce fichier n’existe pas. » · cadre 404 « Ce fichier n’existe pas. » · autre-site 403 · sans-jeton 404 « Ce fichier n’existe pas. » · anonyme 404 « Ce fichier n’existe pas. »",
+      "PATCH": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "POST": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "PUT": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405"
+    },
+    "/api/attachments/:upload": {
+      "DELETE": "page 200 · cadre 403 · autre-site 403 · sans-jeton 403 · anonyme 403",
+      "GET": "page 404 « Introuvable. » · cadre 404 « Introuvable. » · autre-site 404 « Introuvable. » · sans-jeton 404 « Introuvable. » · anonyme 404 « Introuvable. »",
+      "PATCH": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "POST": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "PUT": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405"
     },
     "/api/browser-sessions": {
-      "DELETE": "page 405 method · sans-jeton 403 forbidden · anonyme 403 forbidden",
-      "GET": "page 200 · sans-jeton 403 forbidden · anonyme 403 forbidden",
-      "PATCH": "page 405 method · sans-jeton 405 method · anonyme 405 method",
-      "POST": "page 400 bad_input · sans-jeton 403 forbidden · anonyme 403 forbidden",
-      "PUT": "page 405 method · sans-jeton 405 method · anonyme 405 method"
+      "DELETE": "page 405 method · cadre 403 forbidden · autre-site 403 forbidden · sans-jeton 403 forbidden · anonyme 403 forbidden",
+      "GET": "page 200 · cadre 403 forbidden · autre-site 403 forbidden · sans-jeton 403 forbidden · anonyme 403 forbidden",
+      "PATCH": "page 405 method · cadre 405 method · autre-site 405 method · sans-jeton 405 method · anonyme 405 method",
+      "POST": "page 400 bad_input · cadre 403 forbidden · autre-site 403 forbidden · sans-jeton 403 forbidden · anonyme 403 forbidden",
+      "PUT": "page 405 method · cadre 405 method · autre-site 405 method · sans-jeton 405 method · anonyme 405 method"
     },
     "/api/browser-sessions/:session": {
-      "DELETE": "page 200 · sans-jeton 403 forbidden · anonyme 403 forbidden",
-      "GET": "page 405 method · sans-jeton 403 forbidden · anonyme 403 forbidden",
-      "PATCH": "page 405 method · sans-jeton 405 method · anonyme 405 method",
-      "POST": "page 405 method · sans-jeton 403 forbidden · anonyme 403 forbidden",
-      "PUT": "page 405 method · sans-jeton 405 method · anonyme 405 method"
+      "DELETE": "page 200 · cadre 403 forbidden · autre-site 403 forbidden · sans-jeton 403 forbidden · anonyme 403 forbidden",
+      "GET": "page 405 method · cadre 403 forbidden · autre-site 403 forbidden · sans-jeton 403 forbidden · anonyme 403 forbidden",
+      "PATCH": "page 405 method · cadre 405 method · autre-site 405 method · sans-jeton 405 method · anonyme 405 method",
+      "POST": "page 405 method · cadre 403 forbidden · autre-site 403 forbidden · sans-jeton 403 forbidden · anonyme 403 forbidden",
+      "PUT": "page 405 method · cadre 405 method · autre-site 405 method · sans-jeton 405 method · anonyme 405 method"
     },
     "/api/browser-sessions/:session/approval": {
-      "DELETE": "page 404 not_found · sans-jeton 403 forbidden · anonyme 403 forbidden",
-      "GET": "page 404 not_found · sans-jeton 403 forbidden · anonyme 403 forbidden",
-      "PATCH": "page 405 method · sans-jeton 405 method · anonyme 405 method",
-      "POST": "page 400 bad_input · sans-jeton 403 forbidden · anonyme 403 forbidden",
-      "PUT": "page 405 method · sans-jeton 405 method · anonyme 405 method"
+      "DELETE": "page 404 not_found « Route de session inconnue. » · cadre 403 forbidden · autre-site 403 forbidden · sans-jeton 403 forbidden · anonyme 403 forbidden",
+      "GET": "page 404 not_found « Route de session inconnue. » · cadre 403 forbidden · autre-site 403 forbidden · sans-jeton 403 forbidden · anonyme 403 forbidden",
+      "PATCH": "page 405 method · cadre 405 method · autre-site 405 method · sans-jeton 405 method · anonyme 405 method",
+      "POST": "page 400 bad_input · cadre 403 forbidden · autre-site 403 forbidden · sans-jeton 403 forbidden · anonyme 403 forbidden",
+      "PUT": "page 405 method · cadre 405 method · autre-site 405 method · sans-jeton 405 method · anonyme 405 method"
     },
     "/api/browser-sessions/:session/frame": {
-      "DELETE": "page 404 not_found · sans-jeton 403 forbidden · anonyme 403 forbidden",
-      "GET": "page 200 · sans-jeton 403 forbidden · anonyme 403 forbidden",
-      "PATCH": "page 405 method · sans-jeton 405 method · anonyme 405 method",
-      "POST": "page 404 not_found · sans-jeton 403 forbidden · anonyme 403 forbidden",
-      "PUT": "page 405 method · sans-jeton 405 method · anonyme 405 method"
+      "DELETE": "page 404 not_found « Route de session inconnue. » · cadre 403 forbidden · autre-site 403 forbidden · sans-jeton 403 forbidden · anonyme 403 forbidden",
+      "GET": "page 200 · cadre 403 forbidden · autre-site 403 forbidden · sans-jeton 403 forbidden · anonyme 403 forbidden",
+      "PATCH": "page 405 method · cadre 405 method · autre-site 405 method · sans-jeton 405 method · anonyme 405 method",
+      "POST": "page 404 not_found « Route de session inconnue. » · cadre 403 forbidden · autre-site 403 forbidden · sans-jeton 403 forbidden · anonyme 403 forbidden",
+      "PUT": "page 405 method · cadre 405 method · autre-site 405 method · sans-jeton 405 method · anonyme 405 method"
     },
     "/api/browser-sessions/:session/input": {
-      "DELETE": "page 404 not_found · sans-jeton 403 forbidden · anonyme 403 forbidden",
-      "GET": "page 404 not_found · sans-jeton 403 forbidden · anonyme 403 forbidden",
-      "PATCH": "page 405 method · sans-jeton 405 method · anonyme 405 method",
-      "POST": "page 400 bad_input · sans-jeton 403 forbidden · anonyme 403 forbidden",
-      "PUT": "page 405 method · sans-jeton 405 method · anonyme 405 method"
+      "DELETE": "page 404 not_found « Route de session inconnue. » · cadre 403 forbidden · autre-site 403 forbidden · sans-jeton 403 forbidden · anonyme 403 forbidden",
+      "GET": "page 404 not_found « Route de session inconnue. » · cadre 403 forbidden · autre-site 403 forbidden · sans-jeton 403 forbidden · anonyme 403 forbidden",
+      "PATCH": "page 405 method · cadre 405 method · autre-site 405 method · sans-jeton 405 method · anonyme 405 method",
+      "POST": "page 400 bad_input · cadre 403 forbidden · autre-site 403 forbidden · sans-jeton 403 forbidden · anonyme 403 forbidden",
+      "PUT": "page 405 method · cadre 405 method · autre-site 405 method · sans-jeton 405 method · anonyme 405 method"
     },
     "/api/browser-sessions/:session/release": {
-      "DELETE": "page 404 not_found · sans-jeton 403 forbidden · anonyme 403 forbidden",
-      "GET": "page 404 not_found · sans-jeton 403 forbidden · anonyme 403 forbidden",
-      "PATCH": "page 405 method · sans-jeton 405 method · anonyme 405 method",
-      "POST": "page 200 · sans-jeton 403 forbidden · anonyme 403 forbidden",
-      "PUT": "page 405 method · sans-jeton 405 method · anonyme 405 method"
+      "DELETE": "page 404 not_found « Route de session inconnue. » · cadre 403 forbidden · autre-site 403 forbidden · sans-jeton 403 forbidden · anonyme 403 forbidden",
+      "GET": "page 404 not_found « Route de session inconnue. » · cadre 403 forbidden · autre-site 403 forbidden · sans-jeton 403 forbidden · anonyme 403 forbidden",
+      "PATCH": "page 405 method · cadre 405 method · autre-site 405 method · sans-jeton 405 method · anonyme 405 method",
+      "POST": "page 200 · cadre 403 forbidden · autre-site 403 forbidden · sans-jeton 403 forbidden · anonyme 403 forbidden",
+      "PUT": "page 405 method · cadre 405 method · autre-site 405 method · sans-jeton 405 method · anonyme 405 method"
     },
     "/api/browser-sessions/:session/resume": {
-      "DELETE": "page 404 not_found · sans-jeton 403 forbidden · anonyme 403 forbidden",
-      "GET": "page 404 not_found · sans-jeton 403 forbidden · anonyme 403 forbidden",
-      "PATCH": "page 405 method · sans-jeton 405 method · anonyme 405 method",
-      "POST": "page 200 · sans-jeton 403 forbidden · anonyme 403 forbidden",
-      "PUT": "page 405 method · sans-jeton 405 method · anonyme 405 method"
+      "DELETE": "page 404 not_found « Route de session inconnue. » · cadre 403 forbidden · autre-site 403 forbidden · sans-jeton 403 forbidden · anonyme 403 forbidden",
+      "GET": "page 404 not_found « Route de session inconnue. » · cadre 403 forbidden · autre-site 403 forbidden · sans-jeton 403 forbidden · anonyme 403 forbidden",
+      "PATCH": "page 405 method · cadre 405 method · autre-site 405 method · sans-jeton 405 method · anonyme 405 method",
+      "POST": "page 200 · cadre 403 forbidden · autre-site 403 forbidden · sans-jeton 403 forbidden · anonyme 403 forbidden",
+      "PUT": "page 405 method · cadre 405 method · autre-site 405 method · sans-jeton 405 method · anonyme 405 method"
     },
     "/api/browser-sessions/:session/stream": {
-      "DELETE": "page 404 not_found · sans-jeton 403 forbidden · anonyme 403 forbidden",
-      "GET": "page 200 · sans-jeton 403 forbidden · anonyme 403 forbidden",
-      "PATCH": "page 405 method · sans-jeton 405 method · anonyme 405 method",
-      "POST": "page 404 not_found · sans-jeton 403 forbidden · anonyme 403 forbidden",
-      "PUT": "page 405 method · sans-jeton 405 method · anonyme 405 method"
+      "DELETE": "page 404 not_found « Route de session inconnue. » · cadre 403 forbidden · autre-site 403 forbidden · sans-jeton 403 forbidden · anonyme 403 forbidden",
+      "GET": "page 200 · cadre 403 forbidden · autre-site 403 forbidden · sans-jeton 403 forbidden · anonyme 403 forbidden",
+      "PATCH": "page 405 method · cadre 405 method · autre-site 405 method · sans-jeton 405 method · anonyme 405 method",
+      "POST": "page 404 not_found « Route de session inconnue. » · cadre 403 forbidden · autre-site 403 forbidden · sans-jeton 403 forbidden · anonyme 403 forbidden",
+      "PUT": "page 405 method · cadre 405 method · autre-site 405 method · sans-jeton 405 method · anonyme 405 method"
     },
     "/api/browser-sessions/:session/suspend": {
-      "DELETE": "page 404 not_found · sans-jeton 403 forbidden · anonyme 403 forbidden",
-      "GET": "page 404 not_found · sans-jeton 403 forbidden · anonyme 403 forbidden",
-      "PATCH": "page 405 method · sans-jeton 405 method · anonyme 405 method",
-      "POST": "page 200 · sans-jeton 403 forbidden · anonyme 403 forbidden",
-      "PUT": "page 405 method · sans-jeton 405 method · anonyme 405 method"
+      "DELETE": "page 404 not_found « Route de session inconnue. » · cadre 403 forbidden · autre-site 403 forbidden · sans-jeton 403 forbidden · anonyme 403 forbidden",
+      "GET": "page 404 not_found « Route de session inconnue. » · cadre 403 forbidden · autre-site 403 forbidden · sans-jeton 403 forbidden · anonyme 403 forbidden",
+      "PATCH": "page 405 method · cadre 405 method · autre-site 405 method · sans-jeton 405 method · anonyme 405 method",
+      "POST": "page 200 · cadre 403 forbidden · autre-site 403 forbidden · sans-jeton 403 forbidden · anonyme 403 forbidden",
+      "PUT": "page 405 method · cadre 405 method · autre-site 405 method · sans-jeton 405 method · anonyme 405 method"
     },
     "/api/browser-sessions/:session/takeover": {
-      "DELETE": "page 404 not_found · sans-jeton 403 forbidden · anonyme 403 forbidden",
-      "GET": "page 404 not_found · sans-jeton 403 forbidden · anonyme 403 forbidden",
-      "PATCH": "page 405 method · sans-jeton 405 method · anonyme 405 method",
-      "POST": "page 400 bad_input · sans-jeton 403 forbidden · anonyme 403 forbidden",
-      "PUT": "page 405 method · sans-jeton 405 method · anonyme 405 method"
+      "DELETE": "page 404 not_found « Route de session inconnue. » · cadre 403 forbidden · autre-site 403 forbidden · sans-jeton 403 forbidden · anonyme 403 forbidden",
+      "GET": "page 404 not_found « Route de session inconnue. » · cadre 403 forbidden · autre-site 403 forbidden · sans-jeton 403 forbidden · anonyme 403 forbidden",
+      "PATCH": "page 405 method · cadre 405 method · autre-site 405 method · sans-jeton 405 method · anonyme 405 method",
+      "POST": "page 400 bad_input · cadre 403 forbidden · autre-site 403 forbidden · sans-jeton 403 forbidden · anonyme 403 forbidden",
+      "PUT": "page 405 method · cadre 405 method · autre-site 405 method · sans-jeton 405 method · anonyme 405 method"
     },
     "/api/catalog": {
-      "DELETE": "page 405 · sans-jeton 405 · anonyme 405",
-      "GET": "page 200 · sans-jeton 200 · anonyme 200",
-      "PATCH": "page 405 · sans-jeton 405 · anonyme 405",
-      "POST": "page 405 · sans-jeton 405 · anonyme 405",
-      "PUT": "page 405 · sans-jeton 405 · anonyme 405"
+      "DELETE": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "GET": "page 200 · cadre 200 · autre-site 200 · sans-jeton 200 · anonyme 200",
+      "PATCH": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "POST": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "PUT": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405"
     },
     "/api/channels": {
-      "DELETE": "page 405 · sans-jeton 405 · anonyme 405",
-      "GET": "page 200 · sans-jeton 403 · anonyme 403",
-      "PATCH": "page 405 · sans-jeton 405 · anonyme 405",
-      "POST": "page 405 · sans-jeton 405 · anonyme 405",
-      "PUT": "page 405 · sans-jeton 405 · anonyme 405"
+      "DELETE": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "GET": "page 200 · cadre 403 · autre-site 403 · sans-jeton 403 · anonyme 403",
+      "PATCH": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "POST": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "PUT": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405"
     },
-    "/api/channels/:channel/config": {
-      "DELETE": "page 405 · sans-jeton 405 · anonyme 405",
-      "GET": "page 405 · sans-jeton 405 · anonyme 405",
-      "PATCH": "page 405 · sans-jeton 405 · anonyme 405",
-      "POST": "page 400 · sans-jeton 403 · anonyme 403",
-      "PUT": "page 405 · sans-jeton 405 · anonyme 405"
+    "/api/channels/slack/config": {
+      "DELETE": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "GET": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "PATCH": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "POST": "page 400 · cadre 403 · autre-site 403 · sans-jeton 403 · anonyme 403",
+      "PUT": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405"
     },
-    "/api/channels/:channel/release-unknown": {
-      "DELETE": "page 405 · sans-jeton 405 · anonyme 405",
-      "GET": "page 405 · sans-jeton 405 · anonyme 405",
-      "PATCH": "page 405 · sans-jeton 405 · anonyme 405",
-      "POST": "page 200 · sans-jeton 403 · anonyme 403",
-      "PUT": "page 405 · sans-jeton 405 · anonyme 405"
+    "/api/channels/slack/release-unknown": {
+      "DELETE": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "GET": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "PATCH": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "POST": "page 200 · cadre 403 · autre-site 403 · sans-jeton 403 · anonyme 403",
+      "PUT": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405"
     },
-    "/api/channels/:channel/start": {
-      "DELETE": "page 405 · sans-jeton 405 · anonyme 405",
-      "GET": "page 405 · sans-jeton 405 · anonyme 405",
-      "PATCH": "page 405 · sans-jeton 405 · anonyme 405",
-      "POST": "page 200 · sans-jeton 403 · anonyme 403",
-      "PUT": "page 405 · sans-jeton 405 · anonyme 405"
+    "/api/channels/slack/start": {
+      "DELETE": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "GET": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "PATCH": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "POST": "page 200 · cadre 403 · autre-site 403 · sans-jeton 403 · anonyme 403",
+      "PUT": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405"
     },
-    "/api/channels/:channel/stop": {
-      "DELETE": "page 405 · sans-jeton 405 · anonyme 405",
-      "GET": "page 405 · sans-jeton 405 · anonyme 405",
-      "PATCH": "page 405 · sans-jeton 405 · anonyme 405",
-      "POST": "page 200 · sans-jeton 403 · anonyme 403",
-      "PUT": "page 405 · sans-jeton 405 · anonyme 405"
+    "/api/channels/slack/stop": {
+      "DELETE": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "GET": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "PATCH": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "POST": "page 200 · cadre 403 · autre-site 403 · sans-jeton 403 · anonyme 403",
+      "PUT": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405"
+    },
+    "/api/channels/telegram/config": {
+      "DELETE": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "GET": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "PATCH": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "POST": "page 400 · cadre 403 · autre-site 403 · sans-jeton 403 · anonyme 403",
+      "PUT": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405"
+    },
+    "/api/channels/telegram/release-unknown": {
+      "DELETE": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "GET": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "PATCH": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "POST": "page 200 · cadre 403 · autre-site 403 · sans-jeton 403 · anonyme 403",
+      "PUT": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405"
+    },
+    "/api/channels/telegram/start": {
+      "DELETE": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "GET": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "PATCH": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "POST": "page 200 · cadre 403 · autre-site 403 · sans-jeton 403 · anonyme 403",
+      "PUT": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405"
+    },
+    "/api/channels/telegram/stop": {
+      "DELETE": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "GET": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "PATCH": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "POST": "page 200 · cadre 403 · autre-site 403 · sans-jeton 403 · anonyme 403",
+      "PUT": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405"
     },
     "/api/commands": {
-      "DELETE": "page 405 · sans-jeton 405 · anonyme 405",
-      "GET": "page 404 · sans-jeton 404 · anonyme 404",
-      "PATCH": "page 405 · sans-jeton 405 · anonyme 405",
-      "POST": "page 422 invalid_command · sans-jeton 403 · anonyme 403",
-      "PUT": "page 405 · sans-jeton 405 · anonyme 405"
+      "DELETE": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "GET": "page 404 « Introuvable. » · cadre 404 « Introuvable. » · autre-site 404 « Introuvable. » · sans-jeton 404 « Introuvable. » · anonyme 404 « Introuvable. »",
+      "PATCH": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "POST": "page 422 invalid_command · cadre 403 · autre-site 403 · sans-jeton 403 · anonyme 403",
+      "PUT": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405"
     },
     "/api/desktop/logs/open": {
-      "DELETE": "page 405 · sans-jeton 405 · anonyme 405",
-      "GET": "page 405 · sans-jeton 405 · anonyme 405",
-      "PATCH": "page 405 · sans-jeton 405 · anonyme 405",
-      "POST": "page 503 · sans-jeton 403 · anonyme 403",
-      "PUT": "page 405 · sans-jeton 405 · anonyme 405"
+      "DELETE": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "GET": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "PATCH": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "POST": "page 503 · cadre 403 · autre-site 403 · sans-jeton 403 · anonyme 403",
+      "PUT": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405"
     },
     "/api/desktop/settings": {
-      "DELETE": "page 405 · sans-jeton 405 · anonyme 405",
-      "GET": "page 200 · sans-jeton 403 · anonyme 403",
-      "PATCH": "page 405 · sans-jeton 405 · anonyme 405",
-      "POST": "page 400 · sans-jeton 403 · anonyme 403",
-      "PUT": "page 405 · sans-jeton 405 · anonyme 405"
+      "DELETE": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "GET": "page 200 · cadre 403 · autre-site 403 · sans-jeton 403 · anonyme 403",
+      "PATCH": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "POST": "page 400 · cadre 403 · autre-site 403 · sans-jeton 403 · anonyme 403",
+      "PUT": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405"
     },
     "/api/devices": {
-      "DELETE": "page 403 · sans-jeton 403 · anonyme 403",
-      "GET": "page 200 · sans-jeton 200 · anonyme 200",
-      "PATCH": "page 403 · sans-jeton 403 · anonyme 403",
-      "POST": "page 404 · sans-jeton 403 · anonyme 403",
-      "PUT": "page 403 · sans-jeton 403 · anonyme 403"
+      "DELETE": "page 403 · cadre 403 · autre-site 403 · sans-jeton 403 · anonyme 403",
+      "GET": "page 200 · cadre 200 · autre-site 200 · sans-jeton 200 · anonyme 200",
+      "PATCH": "page 403 · cadre 403 · autre-site 403 · sans-jeton 403 · anonyme 403",
+      "POST": "page 404 « Introuvable. » · cadre 403 · autre-site 403 · sans-jeton 403 · anonyme 403",
+      "PUT": "page 403 · cadre 403 · autre-site 403 · sans-jeton 403 · anonyme 403"
     },
     "/api/devices/approve": {
-      "DELETE": "page 403 · sans-jeton 403 · anonyme 403",
-      "GET": "page 403 · sans-jeton 403 · anonyme 403",
-      "PATCH": "page 403 · sans-jeton 403 · anonyme 403",
-      "POST": "page 422 · sans-jeton 403 · anonyme 403",
-      "PUT": "page 403 · sans-jeton 403 · anonyme 403"
+      "DELETE": "page 403 · cadre 403 · autre-site 403 · sans-jeton 403 · anonyme 403",
+      "GET": "page 403 · cadre 403 · autre-site 403 · sans-jeton 403 · anonyme 403",
+      "PATCH": "page 403 · cadre 403 · autre-site 403 · sans-jeton 403 · anonyme 403",
+      "POST": "page 422 · cadre 403 · autre-site 403 · sans-jeton 403 · anonyme 403",
+      "PUT": "page 403 · cadre 403 · autre-site 403 · sans-jeton 403 · anonyme 403"
     },
     "/api/devices/browser-window": {
-      "DELETE": "page 403 · sans-jeton 403 · anonyme 403",
-      "GET": "page 403 · sans-jeton 403 · anonyme 403",
-      "PATCH": "page 403 · sans-jeton 403 · anonyme 403",
-      "POST": "page 200 · sans-jeton 403 · anonyme 403",
-      "PUT": "page 403 · sans-jeton 403 · anonyme 403"
+      "DELETE": "page 403 · cadre 403 · autre-site 403 · sans-jeton 403 · anonyme 403",
+      "GET": "page 403 · cadre 403 · autre-site 403 · sans-jeton 403 · anonyme 403",
+      "PATCH": "page 403 · cadre 403 · autre-site 403 · sans-jeton 403 · anonyme 403",
+      "POST": "page 200 · cadre 403 · autre-site 403 · sans-jeton 403 · anonyme 403",
+      "PUT": "page 403 · cadre 403 · autre-site 403 · sans-jeton 403 · anonyme 403"
     },
     "/api/devices/pairings": {
-      "DELETE": "page 403 · sans-jeton 403 · anonyme 403",
-      "GET": "page 403 · sans-jeton 403 · anonyme 403",
-      "PATCH": "page 403 · sans-jeton 403 · anonyme 403",
-      "POST": "page 200 · sans-jeton 403 · anonyme 403",
-      "PUT": "page 403 · sans-jeton 403 · anonyme 403"
+      "DELETE": "page 403 · cadre 403 · autre-site 403 · sans-jeton 403 · anonyme 403",
+      "GET": "page 403 · cadre 403 · autre-site 403 · sans-jeton 403 · anonyme 403",
+      "PATCH": "page 403 · cadre 403 · autre-site 403 · sans-jeton 403 · anonyme 403",
+      "POST": "page 200 · cadre 403 · autre-site 403 · sans-jeton 403 · anonyme 403",
+      "PUT": "page 403 · cadre 403 · autre-site 403 · sans-jeton 403 · anonyme 403"
     },
     "/api/devices/revoke": {
-      "DELETE": "page 403 · sans-jeton 403 · anonyme 403",
-      "GET": "page 403 · sans-jeton 403 · anonyme 403",
-      "PATCH": "page 403 · sans-jeton 403 · anonyme 403",
-      "POST": "page 422 · sans-jeton 403 · anonyme 403",
-      "PUT": "page 403 · sans-jeton 403 · anonyme 403"
+      "DELETE": "page 403 · cadre 403 · autre-site 403 · sans-jeton 403 · anonyme 403",
+      "GET": "page 403 · cadre 403 · autre-site 403 · sans-jeton 403 · anonyme 403",
+      "PATCH": "page 403 · cadre 403 · autre-site 403 · sans-jeton 403 · anonyme 403",
+      "POST": "page 422 · cadre 403 · autre-site 403 · sans-jeton 403 · anonyme 403",
+      "PUT": "page 403 · cadre 403 · autre-site 403 · sans-jeton 403 · anonyme 403"
     },
     "/api/diagnostics": {
-      "DELETE": "page 405 · sans-jeton 405 · anonyme 405",
-      "GET": "page 200 · sans-jeton 200 · anonyme 200",
-      "PATCH": "page 405 · sans-jeton 405 · anonyme 405",
-      "POST": "page 405 · sans-jeton 405 · anonyme 405",
-      "PUT": "page 405 · sans-jeton 405 · anonyme 405"
+      "DELETE": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "GET": "page 200 · cadre 200 · autre-site 200 · sans-jeton 200 · anonyme 200",
+      "PATCH": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "POST": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "PUT": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405"
     },
     "/api/events/commands": {
-      "DELETE": "page 405 · sans-jeton 405 · anonyme 405",
-      "GET": "page 404 · sans-jeton 404 · anonyme 404",
-      "PATCH": "page 405 · sans-jeton 405 · anonyme 405",
-      "POST": "page 422 invalid_command · sans-jeton 403 · anonyme 403",
-      "PUT": "page 405 · sans-jeton 405 · anonyme 405"
+      "DELETE": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "GET": "page 404 « Introuvable. » · cadre 404 « Introuvable. » · autre-site 404 « Introuvable. » · sans-jeton 404 « Introuvable. » · anonyme 404 « Introuvable. »",
+      "PATCH": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "POST": "page 422 invalid_command · cadre 403 · autre-site 403 · sans-jeton 403 · anonyme 403",
+      "PUT": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405"
     },
     "/api/export": {
-      "DELETE": "page 405 · sans-jeton 405 · anonyme 405",
-      "GET": "page 200 · sans-jeton 200 · anonyme 200",
-      "PATCH": "page 405 · sans-jeton 405 · anonyme 405",
-      "POST": "page 405 · sans-jeton 405 · anonyme 405",
-      "PUT": "page 405 · sans-jeton 405 · anonyme 405"
+      "DELETE": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "GET": "page 200 · cadre 200 · autre-site 200 · sans-jeton 200 · anonyme 200",
+      "PATCH": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "POST": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "PUT": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405"
     },
     "/api/integrations/config": {
-      "DELETE": "page 405 · sans-jeton 405 · anonyme 405",
-      "GET": "page 200 · sans-jeton 403 · anonyme 403",
-      "PATCH": "page 405 · sans-jeton 405 · anonyme 405",
-      "POST": "page 200 · sans-jeton 403 · anonyme 403",
-      "PUT": "page 405 · sans-jeton 405 · anonyme 405"
+      "DELETE": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "GET": "page 200 ⇒ integrations.view · cadre 403 · autre-site 403 · sans-jeton 403 · anonyme 403",
+      "PATCH": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "POST": "page 200 ⇒ integrations.save · cadre 403 · autre-site 403 · sans-jeton 403 · anonyme 403",
+      "PUT": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405"
     },
     "/api/integrations/config/podman/check": {
-      "DELETE": "page 405 · sans-jeton 405 · anonyme 405",
-      "GET": "page 405 · sans-jeton 405 · anonyme 405",
-      "PATCH": "page 405 · sans-jeton 405 · anonyme 405",
-      "POST": "page 200 · sans-jeton 403 · anonyme 403",
-      "PUT": "page 405 · sans-jeton 405 · anonyme 405"
+      "DELETE": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "GET": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "PATCH": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "POST": "page 200 ⇒ integrations.checkPodman · cadre 403 · autre-site 403 · sans-jeton 403 · anonyme 403",
+      "PUT": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405"
     },
     "/api/integrations/config/remove": {
-      "DELETE": "page 405 · sans-jeton 405 · anonyme 405",
-      "GET": "page 405 · sans-jeton 405 · anonyme 405",
-      "PATCH": "page 405 · sans-jeton 405 · anonyme 405",
-      "POST": "page 200 · sans-jeton 403 · anonyme 403",
-      "PUT": "page 405 · sans-jeton 405 · anonyme 405"
+      "DELETE": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "GET": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "PATCH": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "POST": "page 200 ⇒ integrations.remove · cadre 403 · autre-site 403 · sans-jeton 403 · anonyme 403",
+      "PUT": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405"
     },
     "/api/memory/commands": {
-      "DELETE": "page 405 · sans-jeton 405 · anonyme 405",
-      "GET": "page 404 · sans-jeton 404 · anonyme 404",
-      "PATCH": "page 405 · sans-jeton 405 · anonyme 405",
-      "POST": "page 422 invalid_command · sans-jeton 403 · anonyme 403",
-      "PUT": "page 405 · sans-jeton 405 · anonyme 405"
+      "DELETE": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "GET": "page 404 « Introuvable. » · cadre 404 « Introuvable. » · autre-site 404 « Introuvable. » · sans-jeton 404 « Introuvable. » · anonyme 404 « Introuvable. »",
+      "PATCH": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "POST": "page 422 invalid_command · cadre 403 · autre-site 403 · sans-jeton 403 · anonyme 403",
+      "PUT": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405"
     },
-    "/api/memory/provenance": {
-      "DELETE": "page 405 · sans-jeton 405 · anonyme 405",
-      "GET": "page 404 · sans-jeton 404 · anonyme 404",
-      "PATCH": "page 405 · sans-jeton 405 · anonyme 405",
-      "POST": "page 405 · sans-jeton 405 · anonyme 405",
-      "PUT": "page 405 · sans-jeton 405 · anonyme 405"
+    "/api/memory/provenance?messageId=:reply": {
+      "DELETE": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "GET": "page 200 · cadre 200 · autre-site 200 · sans-jeton 200 · anonyme 200",
+      "PATCH": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "POST": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "PUT": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405"
     },
-    "/api/messages/:id/download": {
-      "DELETE": "page 405 · sans-jeton 405 · anonyme 405",
-      "GET": "page 404 · sans-jeton 404 · anonyme 404",
-      "PATCH": "page 405 · sans-jeton 405 · anonyme 405",
-      "POST": "page 405 · sans-jeton 405 · anonyme 405",
-      "PUT": "page 405 · sans-jeton 405 · anonyme 405"
+    "/api/messages/:id80/download": {
+      "DELETE": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "GET": "page 404 « Ce fichier n’existe pas. » · cadre 404 « Ce fichier n’existe pas. » · autre-site 404 « Ce fichier n’existe pas. » · sans-jeton 404 « Ce fichier n’existe pas. » · anonyme 404 « Ce fichier n’existe pas. »",
+      "PATCH": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "POST": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "PUT": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405"
     },
-    "/api/messages/:id/preview": {
-      "DELETE": "page 405 · sans-jeton 405 · anonyme 405",
-      "GET": "page 404 · sans-jeton 404 · anonyme 404",
-      "PATCH": "page 405 · sans-jeton 405 · anonyme 405",
-      "POST": "page 405 · sans-jeton 405 · anonyme 405",
-      "PUT": "page 405 · sans-jeton 405 · anonyme 405"
+    "/api/messages/:id80/visuals/999?theme=light": {
+      "DELETE": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "GET": "page 403 · cadre 404 « Ce message n’existe pas. » · autre-site 403 · sans-jeton 403 · anonyme 403",
+      "PATCH": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "POST": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "PUT": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405"
     },
-    "/api/messages/:id/visuals/:index": {
-      "DELETE": "page 405 · sans-jeton 405 · anonyme 405",
-      "GET": "page 403 · sans-jeton 403 · anonyme 403",
-      "PATCH": "page 405 · sans-jeton 405 · anonyme 405",
-      "POST": "page 405 · sans-jeton 405 · anonyme 405",
-      "PUT": "page 405 · sans-jeton 405 · anonyme 405"
+    "/api/messages/:reply/download": {
+      "DELETE": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "GET": "page 200 · cadre 200 · autre-site 200 · sans-jeton 200 · anonyme 200",
+      "PATCH": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "POST": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "PUT": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405"
+    },
+    "/api/messages/:reply/preview": {
+      "DELETE": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "GET": "page 403 · cadre 200 · autre-site 403 · sans-jeton 403 · anonyme 403",
+      "PATCH": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "POST": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "PUT": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405"
+    },
+    "/api/messages/:reply/visuals/0?theme=light": {
+      "DELETE": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "GET": "page 403 · cadre 200 · autre-site 403 · sans-jeton 403 · anonyme 403",
+      "PATCH": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "POST": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "PUT": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405"
     },
     "/api/profile/photo": {
-      "DELETE": "page 405 · sans-jeton 405 · anonyme 405",
-      "GET": "page 404 · sans-jeton 404 · anonyme 404",
-      "PATCH": "page 405 · sans-jeton 405 · anonyme 405",
-      "POST": "page 415 · sans-jeton 403 · anonyme 403",
-      "PUT": "page 405 · sans-jeton 405 · anonyme 405"
+      "DELETE": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "GET": "page 200 · cadre 200 · autre-site 403 · sans-jeton 200 · anonyme 200",
+      "PATCH": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "POST": "page 415 · cadre 403 · autre-site 403 · sans-jeton 403 · anonyme 403",
+      "PUT": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405"
     },
     "/api/providers/config": {
-      "DELETE": "page 405 · sans-jeton 405 · anonyme 405",
-      "GET": "page 200 · sans-jeton 403 · anonyme 403",
-      "PATCH": "page 405 · sans-jeton 405 · anonyme 405",
-      "POST": "page 200 · sans-jeton 403 · anonyme 403",
-      "PUT": "page 405 · sans-jeton 405 · anonyme 405"
+      "DELETE": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "GET": "page 200 ⇒ providers.view · cadre 403 · autre-site 403 · sans-jeton 403 · anonyme 403",
+      "PATCH": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "POST": "page 200 ⇒ providers.save · cadre 403 · autre-site 403 · sans-jeton 403 · anonyme 403",
+      "PUT": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405"
     },
     "/api/providers/config/refresh": {
-      "DELETE": "page 405 · sans-jeton 405 · anonyme 405",
-      "GET": "page 405 · sans-jeton 405 · anonyme 405",
-      "PATCH": "page 405 · sans-jeton 405 · anonyme 405",
-      "POST": "page 200 · sans-jeton 403 · anonyme 403",
-      "PUT": "page 405 · sans-jeton 405 · anonyme 405"
+      "DELETE": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "GET": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "PATCH": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "POST": "page 200 ⇒ providers.refresh · cadre 403 · autre-site 403 · sans-jeton 403 · anonyme 403",
+      "PUT": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405"
     },
     "/api/providers/config/remove": {
-      "DELETE": "page 405 · sans-jeton 405 · anonyme 405",
-      "GET": "page 405 · sans-jeton 405 · anonyme 405",
-      "PATCH": "page 405 · sans-jeton 405 · anonyme 405",
-      "POST": "page 200 · sans-jeton 403 · anonyme 403",
-      "PUT": "page 405 · sans-jeton 405 · anonyme 405"
+      "DELETE": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "GET": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "PATCH": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "POST": "page 200 ⇒ providers.remove · cadre 403 · autre-site 403 · sans-jeton 403 · anonyme 403",
+      "PUT": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405"
     },
     "/api/providers/oauth/xai/cancel": {
-      "DELETE": "page 405 · sans-jeton 405 · anonyme 405",
-      "GET": "page 405 · sans-jeton 405 · anonyme 405",
-      "PATCH": "page 405 · sans-jeton 405 · anonyme 405",
-      "POST": "page 200 · sans-jeton 403 · anonyme 403",
-      "PUT": "page 405 · sans-jeton 405 · anonyme 405"
+      "DELETE": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "GET": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "PATCH": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "POST": "page 200 ⇒ xai.cancel · cadre 403 · autre-site 403 · sans-jeton 403 · anonyme 403",
+      "PUT": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405"
     },
     "/api/providers/oauth/xai/disconnect": {
-      "DELETE": "page 405 · sans-jeton 405 · anonyme 405",
-      "GET": "page 405 · sans-jeton 405 · anonyme 405",
-      "PATCH": "page 405 · sans-jeton 405 · anonyme 405",
-      "POST": "page 200 · sans-jeton 403 · anonyme 403",
-      "PUT": "page 405 · sans-jeton 405 · anonyme 405"
+      "DELETE": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "GET": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "PATCH": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "POST": "page 200 ⇒ xai.disconnect · cadre 403 · autre-site 403 · sans-jeton 403 · anonyme 403",
+      "PUT": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405"
     },
     "/api/providers/oauth/xai/start": {
-      "DELETE": "page 405 · sans-jeton 405 · anonyme 405",
-      "GET": "page 405 · sans-jeton 405 · anonyme 405",
-      "PATCH": "page 405 · sans-jeton 405 · anonyme 405",
-      "POST": "page 200 · sans-jeton 403 · anonyme 403",
-      "PUT": "page 405 · sans-jeton 405 · anonyme 405"
+      "DELETE": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "GET": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "PATCH": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "POST": "page 200 ⇒ xai.start · cadre 403 · autre-site 403 · sans-jeton 403 · anonyme 403",
+      "PUT": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405"
     },
     "/api/providers/oauth/xai/status": {
-      "DELETE": "page 405 · sans-jeton 405 · anonyme 405",
-      "GET": "page 200 · sans-jeton 403 · anonyme 403",
-      "PATCH": "page 405 · sans-jeton 405 · anonyme 405",
-      "POST": "page 405 · sans-jeton 405 · anonyme 405",
-      "PUT": "page 405 · sans-jeton 405 · anonyme 405"
+      "DELETE": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "GET": "page 200 ⇒ xai.status · cadre 403 · autre-site 403 · sans-jeton 403 · anonyme 403",
+      "PATCH": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "POST": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "PUT": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405"
     },
-    "/api/publications/:id/download": {
-      "DELETE": "page 405 · sans-jeton 405 · anonyme 405",
-      "GET": "page 404 · sans-jeton 404 · anonyme 404",
-      "PATCH": "page 405 · sans-jeton 405 · anonyme 405",
-      "POST": "page 405 · sans-jeton 405 · anonyme 405",
-      "PUT": "page 405 · sans-jeton 405 · anonyme 405"
+    "/api/publications/:id80/download": {
+      "DELETE": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "GET": "page 404 « Ce fichier n’existe pas. » · cadre 404 « Ce fichier n’existe pas. » · autre-site 404 « Ce fichier n’existe pas. » · sans-jeton 404 « Ce fichier n’existe pas. » · anonyme 404 « Ce fichier n’existe pas. »",
+      "PATCH": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "POST": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "PUT": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405"
     },
-    "/api/publications/:id/preview": {
-      "DELETE": "page 405 · sans-jeton 405 · anonyme 405",
-      "GET": "page 404 · sans-jeton 404 · anonyme 404",
-      "PATCH": "page 405 · sans-jeton 405 · anonyme 405",
-      "POST": "page 405 · sans-jeton 405 · anonyme 405",
-      "PUT": "page 405 · sans-jeton 405 · anonyme 405"
+    "/api/publications/:publication/download": {
+      "DELETE": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "GET": "page 200 · cadre 200 · autre-site 200 · sans-jeton 200 · anonyme 200",
+      "PATCH": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "POST": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "PUT": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405"
+    },
+    "/api/publications/:publication/preview": {
+      "DELETE": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "GET": "page 403 · cadre 200 · autre-site 403 · sans-jeton 403 · anonyme 403",
+      "PATCH": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "POST": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "PUT": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405"
     },
     "/api/skills": {
-      "DELETE": "page 405 · sans-jeton 405 · anonyme 405",
-      "GET": "page 200 · sans-jeton 403 · anonyme 403",
-      "PATCH": "page 405 · sans-jeton 405 · anonyme 405",
-      "POST": "page 404 · sans-jeton 403 · anonyme 403",
-      "PUT": "page 405 · sans-jeton 405 · anonyme 405"
+      "DELETE": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "GET": "page 200 · cadre 403 · autre-site 403 · sans-jeton 403 · anonyme 403",
+      "PATCH": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "POST": "page 404 « Introuvable. » · cadre 403 · autre-site 403 · sans-jeton 403 · anonyme 403",
+      "PUT": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405"
     },
-    "/api/skills/:slug": {
-      "DELETE": "page 405 · sans-jeton 405 · anonyme 405",
-      "GET": "page 404 · sans-jeton 403 · anonyme 403",
-      "PATCH": "page 405 · sans-jeton 405 · anonyme 405",
-      "POST": "page 404 · sans-jeton 403 · anonyme 403",
-      "PUT": "page 405 · sans-jeton 405 · anonyme 405"
+    "/api/skills/:skill": {
+      "DELETE": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "GET": "page 200 · cadre 403 · autre-site 403 · sans-jeton 403 · anonyme 403",
+      "PATCH": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "POST": "page 404 « Introuvable. » · cadre 403 · autre-site 403 · sans-jeton 403 · anonyme 403",
+      "PUT": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405"
     },
     "/api/skills/approve": {
-      "DELETE": "page 405 · sans-jeton 405 · anonyme 405",
-      "GET": "page 404 · sans-jeton 403 · anonyme 403",
-      "PATCH": "page 405 · sans-jeton 405 · anonyme 405",
-      "POST": "page 422 · sans-jeton 403 · anonyme 403",
-      "PUT": "page 405 · sans-jeton 405 · anonyme 405"
+      "DELETE": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "GET": "page 404 « Cette compétence n’existe pas. » · cadre 403 · autre-site 403 · sans-jeton 403 · anonyme 403",
+      "PATCH": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "POST": "page 422 · cadre 403 · autre-site 403 · sans-jeton 403 · anonyme 403",
+      "PUT": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405"
     },
     "/api/skills/drafts": {
-      "DELETE": "page 405 · sans-jeton 405 · anonyme 405",
-      "GET": "page 404 · sans-jeton 403 · anonyme 403",
-      "PATCH": "page 405 · sans-jeton 405 · anonyme 405",
-      "POST": "page 422 · sans-jeton 403 · anonyme 403",
-      "PUT": "page 405 · sans-jeton 405 · anonyme 405"
+      "DELETE": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "GET": "page 404 « Cette compétence n’existe pas. » · cadre 403 · autre-site 403 · sans-jeton 403 · anonyme 403",
+      "PATCH": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "POST": "page 422 · cadre 403 · autre-site 403 · sans-jeton 403 · anonyme 403",
+      "PUT": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405"
     },
     "/api/skills/drafts/from-thread": {
-      "DELETE": "page 405 · sans-jeton 405 · anonyme 405",
-      "GET": "page 404 · sans-jeton 403 · anonyme 403",
-      "PATCH": "page 405 · sans-jeton 405 · anonyme 405",
-      "POST": "page 422 · sans-jeton 403 · anonyme 403",
-      "PUT": "page 405 · sans-jeton 405 · anonyme 405"
+      "DELETE": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "GET": "page 404 « Cette compétence n’existe pas. » · cadre 403 · autre-site 403 · sans-jeton 403 · anonyme 403",
+      "PATCH": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "POST": "page 422 · cadre 403 · autre-site 403 · sans-jeton 403 · anonyme 403",
+      "PUT": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405"
     },
     "/api/skills/revoke": {
-      "DELETE": "page 405 · sans-jeton 405 · anonyme 405",
-      "GET": "page 404 · sans-jeton 403 · anonyme 403",
-      "PATCH": "page 405 · sans-jeton 405 · anonyme 405",
-      "POST": "page 422 · sans-jeton 403 · anonyme 403",
-      "PUT": "page 405 · sans-jeton 405 · anonyme 405"
+      "DELETE": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "GET": "page 404 « Cette compétence n’existe pas. » · cadre 403 · autre-site 403 · sans-jeton 403 · anonyme 403",
+      "PATCH": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "POST": "page 422 · cadre 403 · autre-site 403 · sans-jeton 403 · anonyme 403",
+      "PUT": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405"
     },
     "/api/stream": {
-      "DELETE": "page 405 · sans-jeton 405 · anonyme 405",
-      "GET": "page 200 · sans-jeton 200 · anonyme 200",
-      "PATCH": "page 405 · sans-jeton 405 · anonyme 405",
-      "POST": "page 405 · sans-jeton 405 · anonyme 405",
-      "PUT": "page 405 · sans-jeton 405 · anonyme 405"
+      "DELETE": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "GET": "page 200 · cadre 200 · autre-site 200 · sans-jeton 200 · anonyme 200",
+      "PATCH": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "POST": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "PUT": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405"
     },
     "/api/tools/audit": {
-      "DELETE": "page 405 · sans-jeton 405 · anonyme 405",
-      "GET": "page 200 · sans-jeton 403 · anonyme 403",
-      "PATCH": "page 405 · sans-jeton 405 · anonyme 405",
-      "POST": "page 404 · sans-jeton 403 · anonyme 403",
-      "PUT": "page 405 · sans-jeton 405 · anonyme 405"
+      "DELETE": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "GET": "page 200 · cadre 403 · autre-site 403 · sans-jeton 403 · anonyme 403",
+      "PATCH": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "POST": "page 404 « Introuvable. » · cadre 403 · autre-site 403 · sans-jeton 403 · anonyme 403",
+      "PUT": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405"
     },
     "/api/tools/available": {
-      "DELETE": "page 405 · sans-jeton 405 · anonyme 405",
-      "GET": "page 503 provider_unavailable · sans-jeton 403 · anonyme 403",
-      "PATCH": "page 405 · sans-jeton 405 · anonyme 405",
-      "POST": "page 404 · sans-jeton 403 · anonyme 403",
-      "PUT": "page 405 · sans-jeton 405 · anonyme 405"
+      "DELETE": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "GET": "page 503 provider_unavailable · cadre 403 · autre-site 403 · sans-jeton 403 · anonyme 403",
+      "PATCH": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "POST": "page 404 « Introuvable. » · cadre 403 · autre-site 403 · sans-jeton 403 · anonyme 403",
+      "PUT": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405"
     },
     "/api/tools/callback": {
-      "DELETE": "page 405 · sans-jeton 405 · anonyme 405",
-      "GET": "page 200 · sans-jeton 200 · anonyme 200",
-      "PATCH": "page 405 · sans-jeton 405 · anonyme 405",
-      "POST": "page 404 · sans-jeton 403 · anonyme 403",
-      "PUT": "page 405 · sans-jeton 405 · anonyme 405"
+      "DELETE": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "GET": "page 200 · cadre 200 · autre-site 200 · sans-jeton 200 · anonyme 200",
+      "PATCH": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "POST": "page 404 « Introuvable. » · cadre 403 · autre-site 403 · sans-jeton 403 · anonyme 403",
+      "PUT": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405"
     },
     "/api/tools/catalog": {
-      "DELETE": "page 405 · sans-jeton 405 · anonyme 405",
-      "GET": "page 503 provider_unavailable · sans-jeton 403 · anonyme 403",
-      "PATCH": "page 405 · sans-jeton 405 · anonyme 405",
-      "POST": "page 404 · sans-jeton 403 · anonyme 403",
-      "PUT": "page 405 · sans-jeton 405 · anonyme 405"
+      "DELETE": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "GET": "page 503 provider_unavailable · cadre 403 · autre-site 403 · sans-jeton 403 · anonyme 403",
+      "PATCH": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "POST": "page 404 « Introuvable. » · cadre 403 · autre-site 403 · sans-jeton 403 · anonyme 403",
+      "PUT": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405"
     },
     "/api/tools/commands": {
-      "DELETE": "page 405 · sans-jeton 405 · anonyme 405",
-      "GET": "page 404 · sans-jeton 403 · anonyme 403",
-      "PATCH": "page 405 · sans-jeton 405 · anonyme 405",
-      "POST": "page 422 invalid_command · sans-jeton 403 · anonyme 403",
-      "PUT": "page 405 · sans-jeton 405 · anonyme 405"
+      "DELETE": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "GET": "page 404 « Introuvable. » · cadre 403 · autre-site 403 · sans-jeton 403 · anonyme 403",
+      "PATCH": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "POST": "page 422 invalid_command · cadre 403 · autre-site 403 · sans-jeton 403 · anonyme 403",
+      "PUT": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405"
     },
-    "/api/tools/connections/:id/link": {
-      "DELETE": "page 405 · sans-jeton 405 · anonyme 405",
-      "GET": "page 404 · sans-jeton 403 · anonyme 403",
-      "PATCH": "page 405 · sans-jeton 405 · anonyme 405",
-      "POST": "page 503 provider_unavailable · sans-jeton 403 · anonyme 403",
-      "PUT": "page 405 · sans-jeton 405 · anonyme 405"
+    "/api/tools/connections/:id80/link": {
+      "DELETE": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "GET": "page 404 « Introuvable. » · cadre 403 · autre-site 403 · sans-jeton 403 · anonyme 403",
+      "PATCH": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "POST": "page 503 provider_unavailable · cadre 403 · autre-site 403 · sans-jeton 403 · anonyme 403",
+      "PUT": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405"
     },
     "/api/tools/link": {
-      "DELETE": "page 405 · sans-jeton 405 · anonyme 405",
-      "GET": "page 404 · sans-jeton 403 · anonyme 403",
-      "PATCH": "page 405 · sans-jeton 405 · anonyme 405",
-      "POST": "page 503 provider_unavailable · sans-jeton 403 · anonyme 403",
-      "PUT": "page 405 · sans-jeton 405 · anonyme 405"
+      "DELETE": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "GET": "page 404 « Introuvable. » · cadre 403 · autre-site 403 · sans-jeton 403 · anonyme 403",
+      "PATCH": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "POST": "page 503 provider_unavailable · cadre 403 · autre-site 403 · sans-jeton 403 · anonyme 403",
+      "PUT": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405"
     },
-    "/api/tools/links/:id/check": {
-      "DELETE": "page 405 · sans-jeton 405 · anonyme 405",
-      "GET": "page 404 · sans-jeton 403 · anonyme 403",
-      "PATCH": "page 405 · sans-jeton 405 · anonyme 405",
-      "POST": "page 503 provider_unavailable · sans-jeton 403 · anonyme 403",
-      "PUT": "page 405 · sans-jeton 405 · anonyme 405"
+    "/api/tools/links/:id80/check": {
+      "DELETE": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "GET": "page 404 « Introuvable. » · cadre 403 · autre-site 403 · sans-jeton 403 · anonyme 403",
+      "PATCH": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "POST": "page 503 provider_unavailable · cadre 403 · autre-site 403 · sans-jeton 403 · anonyme 403",
+      "PUT": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405"
     },
     "/api/tools/provider-key": {
-      "DELETE": "page 405 · sans-jeton 405 · anonyme 405",
-      "GET": "page 404 · sans-jeton 403 · anonyme 403",
-      "PATCH": "page 405 · sans-jeton 405 · anonyme 405",
-      "POST": "page 409 invalid_transition · sans-jeton 403 · anonyme 403",
-      "PUT": "page 405 · sans-jeton 405 · anonyme 405"
+      "DELETE": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "GET": "page 404 « Introuvable. » · cadre 403 · autre-site 403 · sans-jeton 403 · anonyme 403",
+      "PATCH": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "POST": "page 409 invalid_transition · cadre 403 · autre-site 403 · sans-jeton 403 · anonyme 403",
+      "PUT": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405"
     },
     "/api/tools/provider-key/remove": {
-      "DELETE": "page 405 · sans-jeton 405 · anonyme 405",
-      "GET": "page 404 · sans-jeton 403 · anonyme 403",
-      "PATCH": "page 405 · sans-jeton 405 · anonyme 405",
-      "POST": "page 409 invalid_transition · sans-jeton 403 · anonyme 403",
-      "PUT": "page 405 · sans-jeton 405 · anonyme 405"
+      "DELETE": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "GET": "page 404 « Introuvable. » · cadre 403 · autre-site 403 · sans-jeton 403 · anonyme 403",
+      "PATCH": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "POST": "page 409 invalid_transition · cadre 403 · autre-site 403 · sans-jeton 403 · anonyme 403",
+      "PUT": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405"
     },
     "/api/tools/rules": {
-      "DELETE": "page 405 · sans-jeton 405 · anonyme 405",
-      "GET": "page 200 · sans-jeton 403 · anonyme 403",
-      "PATCH": "page 405 · sans-jeton 405 · anonyme 405",
-      "POST": "page 400 invalid_command · sans-jeton 403 · anonyme 403",
-      "PUT": "page 405 · sans-jeton 405 · anonyme 405"
+      "DELETE": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "GET": "page 200 · cadre 403 · autre-site 403 · sans-jeton 403 · anonyme 403",
+      "PATCH": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "POST": "page 400 invalid_command · cadre 403 · autre-site 403 · sans-jeton 403 · anonyme 403",
+      "PUT": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405"
     },
     "/api/tools/rules/revoke": {
-      "DELETE": "page 405 · sans-jeton 405 · anonyme 405",
-      "GET": "page 404 · sans-jeton 403 · anonyme 403",
-      "PATCH": "page 405 · sans-jeton 405 · anonyme 405",
-      "POST": "page 400 invalid_command · sans-jeton 403 · anonyme 403",
-      "PUT": "page 405 · sans-jeton 405 · anonyme 405"
+      "DELETE": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "GET": "page 404 « Introuvable. » · cadre 403 · autre-site 403 · sans-jeton 403 · anonyme 403",
+      "PATCH": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "POST": "page 400 invalid_command · cadre 403 · autre-site 403 · sans-jeton 403 · anonyme 403",
+      "PUT": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405"
     },
     "/api/tools/rules/what-if": {
-      "DELETE": "page 405 · sans-jeton 405 · anonyme 405",
-      "GET": "page 404 · sans-jeton 403 · anonyme 403",
-      "PATCH": "page 405 · sans-jeton 405 · anonyme 405",
-      "POST": "page 400 invalid_command · sans-jeton 403 · anonyme 403",
-      "PUT": "page 405 · sans-jeton 405 · anonyme 405"
+      "DELETE": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "GET": "page 404 « Introuvable. » · cadre 403 · autre-site 403 · sans-jeton 403 · anonyme 403",
+      "PATCH": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "POST": "page 400 invalid_command · cadre 403 · autre-site 403 · sans-jeton 403 · anonyme 403",
+      "PUT": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405"
     },
-    "/api/versions/:id/download": {
-      "DELETE": "page 405 · sans-jeton 405 · anonyme 405",
-      "GET": "page 404 · sans-jeton 404 · anonyme 404",
-      "PATCH": "page 405 · sans-jeton 405 · anonyme 405",
-      "POST": "page 405 · sans-jeton 405 · anonyme 405",
-      "PUT": "page 405 · sans-jeton 405 · anonyme 405"
+    "/api/versions/:id80/download": {
+      "DELETE": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "GET": "page 404 « Ce fichier n’existe pas. » · cadre 404 « Ce fichier n’existe pas. » · autre-site 404 « Ce fichier n’existe pas. » · sans-jeton 404 « Ce fichier n’existe pas. » · anonyme 404 « Ce fichier n’existe pas. »",
+      "PATCH": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "POST": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "PUT": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405"
     },
-    "/api/versions/:id/preview": {
-      "DELETE": "page 405 · sans-jeton 405 · anonyme 405",
-      "GET": "page 404 · sans-jeton 404 · anonyme 404",
-      "PATCH": "page 405 · sans-jeton 405 · anonyme 405",
-      "POST": "page 405 · sans-jeton 405 · anonyme 405",
-      "PUT": "page 405 · sans-jeton 405 · anonyme 405"
+    "/api/versions/:version/download": {
+      "DELETE": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "GET": "page 200 · cadre 200 · autre-site 200 · sans-jeton 200 · anonyme 200",
+      "PATCH": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "POST": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "PUT": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405"
+    },
+    "/api/versions/:version/preview": {
+      "DELETE": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "GET": "page 403 · cadre 200 · autre-site 403 · sans-jeton 403 · anonyme 403",
+      "PATCH": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "POST": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "PUT": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405"
     },
     "/api/view": {
-      "DELETE": "page 405 · sans-jeton 405 · anonyme 405",
-      "GET": "page 200 · sans-jeton 200 · anonyme 200",
-      "PATCH": "page 405 · sans-jeton 405 · anonyme 405",
-      "POST": "page 405 · sans-jeton 405 · anonyme 405",
-      "PUT": "page 405 · sans-jeton 405 · anonyme 405"
+      "DELETE": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "GET": "page 200 · cadre 200 · autre-site 200 · sans-jeton 200 · anonyme 200",
+      "PATCH": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "POST": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405",
+      "PUT": "page 405 · cadre 405 · autre-site 405 · sans-jeton 405 · anonyme 405"
     },
     "/events/composio": {
       "DELETE": "non-signé 405",
@@ -1730,95 +1899,102 @@
       "PUT": "non-signé 405"
     },
     "/m/agents/catalog": {
-      "DELETE": "appareil 404 not_found · sans-espace 409 space_mismatch · safari 404 not_found · anonyme 401 device_unauthorized",
+      "DELETE": "appareil 404 not_found « Introuvable. » · sans-espace 409 space_mismatch · safari 404 not_found « Introuvable. » · anonyme 401 device_unauthorized",
       "GET": "appareil 503 unavailable · sans-espace 409 space_mismatch · safari 503 unavailable · anonyme 401 device_unauthorized",
-      "PATCH": "appareil 404 not_found · sans-espace 409 space_mismatch · safari 404 not_found · anonyme 401 device_unauthorized",
-      "POST": "appareil 404 not_found · sans-espace 409 space_mismatch · safari 404 not_found · anonyme 401 device_unauthorized",
-      "PUT": "appareil 404 not_found · sans-espace 409 space_mismatch · safari 404 not_found · anonyme 401 device_unauthorized"
+      "PATCH": "appareil 404 not_found « Introuvable. » · sans-espace 409 space_mismatch · safari 404 not_found « Introuvable. » · anonyme 401 device_unauthorized",
+      "POST": "appareil 404 not_found « Introuvable. » · sans-espace 409 space_mismatch · safari 404 not_found « Introuvable. » · anonyme 401 device_unauthorized",
+      "PUT": "appareil 404 not_found « Introuvable. » · sans-espace 409 space_mismatch · safari 404 not_found « Introuvable. » · anonyme 401 device_unauthorized"
     },
     "/m/agents/commands": {
-      "DELETE": "appareil 404 not_found · sans-espace 409 space_mismatch · safari 404 not_found · anonyme 401 device_unauthorized",
-      "GET": "appareil 404 not_found · sans-espace 409 space_mismatch · safari 404 not_found · anonyme 401 device_unauthorized",
-      "PATCH": "appareil 404 not_found · sans-espace 409 space_mismatch · safari 404 not_found · anonyme 401 device_unauthorized",
+      "DELETE": "appareil 404 not_found « Introuvable. » · sans-espace 409 space_mismatch · safari 404 not_found « Introuvable. » · anonyme 401 device_unauthorized",
+      "GET": "appareil 404 not_found « Introuvable. » · sans-espace 409 space_mismatch · safari 404 not_found « Introuvable. » · anonyme 401 device_unauthorized",
+      "PATCH": "appareil 404 not_found « Introuvable. » · sans-espace 409 space_mismatch · safari 404 not_found « Introuvable. » · anonyme 401 device_unauthorized",
       "POST": "appareil 422 invalid_command · sans-espace 409 space_mismatch · safari 422 invalid_command · anonyme 401 device_unauthorized",
-      "PUT": "appareil 404 not_found · sans-espace 409 space_mismatch · safari 404 not_found · anonyme 401 device_unauthorized"
+      "PUT": "appareil 404 not_found « Introuvable. » · sans-espace 409 space_mismatch · safari 404 not_found « Introuvable. » · anonyme 401 device_unauthorized"
+    },
+    "/m/agents/missions/:id80": {
+      "DELETE": "appareil 404 not_found « Introuvable. » · sans-espace 409 space_mismatch · safari 404 not_found « Introuvable. » · anonyme 401 device_unauthorized",
+      "GET": "appareil 404 not_found « Cette mission n’existe pas. » · sans-espace 409 space_mismatch · safari 404 not_found « Cette mission n’existe pas. » · anonyme 401 device_unauthorized",
+      "PATCH": "appareil 404 not_found « Introuvable. » · sans-espace 409 space_mismatch · safari 404 not_found « Introuvable. » · anonyme 401 device_unauthorized",
+      "POST": "appareil 404 not_found « Introuvable. » · sans-espace 409 space_mismatch · safari 404 not_found « Introuvable. » · anonyme 401 device_unauthorized",
+      "PUT": "appareil 404 not_found « Introuvable. » · sans-espace 409 space_mismatch · safari 404 not_found « Introuvable. » · anonyme 401 device_unauthorized"
     },
     "/m/agents/missions/:mission": {
-      "DELETE": "appareil 404 not_found · sans-espace 409 space_mismatch · safari 404 not_found · anonyme 401 device_unauthorized",
+      "DELETE": "appareil 404 not_found « Introuvable. » · sans-espace 409 space_mismatch · safari 404 not_found « Introuvable. » · anonyme 401 device_unauthorized",
       "GET": "appareil 200 · sans-espace 409 space_mismatch · safari 200 · anonyme 401 device_unauthorized",
-      "PATCH": "appareil 404 not_found · sans-espace 409 space_mismatch · safari 404 not_found · anonyme 401 device_unauthorized",
-      "POST": "appareil 404 not_found · sans-espace 409 space_mismatch · safari 404 not_found · anonyme 401 device_unauthorized",
-      "PUT": "appareil 404 not_found · sans-espace 409 space_mismatch · safari 404 not_found · anonyme 401 device_unauthorized"
+      "PATCH": "appareil 404 not_found « Introuvable. » · sans-espace 409 space_mismatch · safari 404 not_found « Introuvable. » · anonyme 401 device_unauthorized",
+      "POST": "appareil 404 not_found « Introuvable. » · sans-espace 409 space_mismatch · safari 404 not_found « Introuvable. » · anonyme 401 device_unauthorized",
+      "PUT": "appareil 404 not_found « Introuvable. » · sans-espace 409 space_mismatch · safari 404 not_found « Introuvable. » · anonyme 401 device_unauthorized"
     },
     "/m/agents/view": {
-      "DELETE": "appareil 404 not_found · sans-espace 409 space_mismatch · safari 404 not_found · anonyme 401 device_unauthorized",
+      "DELETE": "appareil 404 not_found « Introuvable. » · sans-espace 409 space_mismatch · safari 404 not_found « Introuvable. » · anonyme 401 device_unauthorized",
       "GET": "appareil 200 · sans-espace 409 space_mismatch · safari 200 · anonyme 401 device_unauthorized",
-      "PATCH": "appareil 404 not_found · sans-espace 409 space_mismatch · safari 404 not_found · anonyme 401 device_unauthorized",
-      "POST": "appareil 404 not_found · sans-espace 409 space_mismatch · safari 404 not_found · anonyme 401 device_unauthorized",
-      "PUT": "appareil 404 not_found · sans-espace 409 space_mismatch · safari 404 not_found · anonyme 401 device_unauthorized"
+      "PATCH": "appareil 404 not_found « Introuvable. » · sans-espace 409 space_mismatch · safari 404 not_found « Introuvable. » · anonyme 401 device_unauthorized",
+      "POST": "appareil 404 not_found « Introuvable. » · sans-espace 409 space_mismatch · safari 404 not_found « Introuvable. » · anonyme 401 device_unauthorized",
+      "PUT": "appareil 404 not_found « Introuvable. » · sans-espace 409 space_mismatch · safari 404 not_found « Introuvable. » · anonyme 401 device_unauthorized"
     },
     "/m/browser/claim": {
-      "DELETE": "appareil 400 ambiguous_credentials · sans-espace 400 ambiguous_credentials · safari 404 not_found · anonyme 403 browser_request_refused",
-      "GET": "appareil 400 ambiguous_credentials · sans-espace 400 ambiguous_credentials · safari 404 not_found · anonyme 403 browser_request_refused",
-      "PATCH": "appareil 400 ambiguous_credentials · sans-espace 400 ambiguous_credentials · safari 404 not_found · anonyme 403 browser_request_refused",
+      "DELETE": "appareil 400 ambiguous_credentials · sans-espace 400 ambiguous_credentials · safari 404 not_found « Introuvable. » · anonyme 403 browser_request_refused",
+      "GET": "appareil 400 ambiguous_credentials · sans-espace 400 ambiguous_credentials · safari 404 not_found « Introuvable. » · anonyme 403 browser_request_refused",
+      "PATCH": "appareil 400 ambiguous_credentials · sans-espace 400 ambiguous_credentials · safari 404 not_found « Introuvable. » · anonyme 403 browser_request_refused",
       "POST": "appareil 400 ambiguous_credentials · sans-espace 400 ambiguous_credentials · safari 422 invalid_pairing · anonyme 403 browser_request_refused",
-      "PUT": "appareil 400 ambiguous_credentials · sans-espace 400 ambiguous_credentials · safari 404 not_found · anonyme 403 browser_request_refused"
+      "PUT": "appareil 400 ambiguous_credentials · sans-espace 400 ambiguous_credentials · safari 404 not_found « Introuvable. » · anonyme 403 browser_request_refused"
     },
     "/m/browser/logout": {
-      "DELETE": "appareil 400 ambiguous_credentials · sans-espace 400 ambiguous_credentials · safari 404 not_found · anonyme 403 browser_request_refused",
-      "GET": "appareil 400 ambiguous_credentials · sans-espace 400 ambiguous_credentials · safari 404 not_found · anonyme 403 browser_request_refused",
-      "PATCH": "appareil 400 ambiguous_credentials · sans-espace 400 ambiguous_credentials · safari 404 not_found · anonyme 403 browser_request_refused",
+      "DELETE": "appareil 400 ambiguous_credentials · sans-espace 400 ambiguous_credentials · safari 404 not_found « Introuvable. » · anonyme 403 browser_request_refused",
+      "GET": "appareil 400 ambiguous_credentials · sans-espace 400 ambiguous_credentials · safari 404 not_found « Introuvable. » · anonyme 403 browser_request_refused",
+      "PATCH": "appareil 400 ambiguous_credentials · sans-espace 400 ambiguous_credentials · safari 404 not_found « Introuvable. » · anonyme 403 browser_request_refused",
       "POST": "appareil 400 ambiguous_credentials · sans-espace 400 ambiguous_credentials · safari 200 · anonyme 403 browser_request_refused",
-      "PUT": "appareil 400 ambiguous_credentials · sans-espace 400 ambiguous_credentials · safari 404 not_found · anonyme 403 browser_request_refused"
+      "PUT": "appareil 400 ambiguous_credentials · sans-espace 400 ambiguous_credentials · safari 404 not_found « Introuvable. » · anonyme 403 browser_request_refused"
     },
     "/m/browser/session": {
-      "DELETE": "appareil 400 ambiguous_credentials · sans-espace 400 ambiguous_credentials · safari 404 not_found · anonyme 403 browser_request_refused",
+      "DELETE": "appareil 400 ambiguous_credentials · sans-espace 400 ambiguous_credentials · safari 404 not_found « Introuvable. » · anonyme 403 browser_request_refused",
       "GET": "appareil 400 ambiguous_credentials · sans-espace 400 ambiguous_credentials · safari 200 · anonyme 403 browser_request_refused",
-      "PATCH": "appareil 400 ambiguous_credentials · sans-espace 400 ambiguous_credentials · safari 404 not_found · anonyme 403 browser_request_refused",
-      "POST": "appareil 400 ambiguous_credentials · sans-espace 400 ambiguous_credentials · safari 404 not_found · anonyme 403 browser_request_refused",
-      "PUT": "appareil 400 ambiguous_credentials · sans-espace 400 ambiguous_credentials · safari 404 not_found · anonyme 403 browser_request_refused"
+      "PATCH": "appareil 400 ambiguous_credentials · sans-espace 400 ambiguous_credentials · safari 404 not_found « Introuvable. » · anonyme 403 browser_request_refused",
+      "POST": "appareil 400 ambiguous_credentials · sans-espace 400 ambiguous_credentials · safari 404 not_found « Introuvable. » · anonyme 403 browser_request_refused",
+      "PUT": "appareil 400 ambiguous_credentials · sans-espace 400 ambiguous_credentials · safari 404 not_found « Introuvable. » · anonyme 403 browser_request_refused"
     },
     "/m/catalog": {
-      "DELETE": "appareil 404 not_found · sans-espace 409 space_mismatch · safari 404 not_found · anonyme 401 device_unauthorized",
+      "DELETE": "appareil 404 not_found « Introuvable. » · sans-espace 409 space_mismatch · safari 404 not_found « Introuvable. » · anonyme 401 device_unauthorized",
       "GET": "appareil 200 · sans-espace 409 space_mismatch · safari 200 · anonyme 401 device_unauthorized",
-      "PATCH": "appareil 404 not_found · sans-espace 409 space_mismatch · safari 404 not_found · anonyme 401 device_unauthorized",
-      "POST": "appareil 404 not_found · sans-espace 409 space_mismatch · safari 404 not_found · anonyme 401 device_unauthorized",
-      "PUT": "appareil 404 not_found · sans-espace 409 space_mismatch · safari 404 not_found · anonyme 401 device_unauthorized"
+      "PATCH": "appareil 404 not_found « Introuvable. » · sans-espace 409 space_mismatch · safari 404 not_found « Introuvable. » · anonyme 401 device_unauthorized",
+      "POST": "appareil 404 not_found « Introuvable. » · sans-espace 409 space_mismatch · safari 404 not_found « Introuvable. » · anonyme 401 device_unauthorized",
+      "PUT": "appareil 404 not_found « Introuvable. » · sans-espace 409 space_mismatch · safari 404 not_found « Introuvable. » · anonyme 401 device_unauthorized"
     },
     "/m/commands": {
-      "DELETE": "appareil 404 not_found · sans-espace 409 space_mismatch · safari 404 not_found · anonyme 401 device_unauthorized",
-      "GET": "appareil 404 not_found · sans-espace 409 space_mismatch · safari 404 not_found · anonyme 401 device_unauthorized",
-      "PATCH": "appareil 404 not_found · sans-espace 409 space_mismatch · safari 404 not_found · anonyme 401 device_unauthorized",
+      "DELETE": "appareil 404 not_found « Introuvable. » · sans-espace 409 space_mismatch · safari 404 not_found « Introuvable. » · anonyme 401 device_unauthorized",
+      "GET": "appareil 404 not_found « Introuvable. » · sans-espace 409 space_mismatch · safari 404 not_found « Introuvable. » · anonyme 401 device_unauthorized",
+      "PATCH": "appareil 404 not_found « Introuvable. » · sans-espace 409 space_mismatch · safari 404 not_found « Introuvable. » · anonyme 401 device_unauthorized",
       "POST": "appareil 422 invalid_command · sans-espace 409 space_mismatch · safari 422 invalid_command · anonyme 401 device_unauthorized",
-      "PUT": "appareil 404 not_found · sans-espace 409 space_mismatch · safari 404 not_found · anonyme 401 device_unauthorized"
+      "PUT": "appareil 404 not_found « Introuvable. » · sans-espace 409 space_mismatch · safari 404 not_found « Introuvable. » · anonyme 401 device_unauthorized"
     },
     "/m/pair/claim": {
-      "DELETE": "appareil 404 not_found · sans-espace 409 space_mismatch · safari 404 not_found · anonyme 401 device_unauthorized",
-      "GET": "appareil 404 not_found · sans-espace 409 space_mismatch · safari 404 not_found · anonyme 401 device_unauthorized",
-      "PATCH": "appareil 404 not_found · sans-espace 409 space_mismatch · safari 404 not_found · anonyme 401 device_unauthorized",
+      "DELETE": "appareil 404 not_found « Introuvable. » · sans-espace 409 space_mismatch · safari 404 not_found « Introuvable. » · anonyme 401 device_unauthorized",
+      "GET": "appareil 404 not_found « Introuvable. » · sans-espace 409 space_mismatch · safari 404 not_found « Introuvable. » · anonyme 401 device_unauthorized",
+      "PATCH": "appareil 404 not_found « Introuvable. » · sans-espace 409 space_mismatch · safari 404 not_found « Introuvable. » · anonyme 401 device_unauthorized",
       "POST": "appareil 422 invalid_pairing · sans-espace 422 invalid_pairing · safari 400 ambiguous_credentials · anonyme 422 invalid_pairing",
-      "PUT": "appareil 404 not_found · sans-espace 409 space_mismatch · safari 404 not_found · anonyme 401 device_unauthorized"
+      "PUT": "appareil 404 not_found « Introuvable. » · sans-espace 409 space_mismatch · safari 404 not_found « Introuvable. » · anonyme 401 device_unauthorized"
     },
     "/m/pair/status": {
-      "DELETE": "appareil 404 not_found · sans-espace 409 space_mismatch · safari 404 not_found · anonyme 401 device_unauthorized",
+      "DELETE": "appareil 404 not_found « Introuvable. » · sans-espace 409 space_mismatch · safari 404 not_found « Introuvable. » · anonyme 401 device_unauthorized",
       "GET": "appareil 200 · sans-espace 409 space_mismatch · safari 200 · anonyme 401 device_unauthorized",
-      "PATCH": "appareil 404 not_found · sans-espace 409 space_mismatch · safari 404 not_found · anonyme 401 device_unauthorized",
-      "POST": "appareil 404 not_found · sans-espace 409 space_mismatch · safari 404 not_found · anonyme 401 device_unauthorized",
-      "PUT": "appareil 404 not_found · sans-espace 409 space_mismatch · safari 404 not_found · anonyme 401 device_unauthorized"
+      "PATCH": "appareil 404 not_found « Introuvable. » · sans-espace 409 space_mismatch · safari 404 not_found « Introuvable. » · anonyme 401 device_unauthorized",
+      "POST": "appareil 404 not_found « Introuvable. » · sans-espace 409 space_mismatch · safari 404 not_found « Introuvable. » · anonyme 401 device_unauthorized",
+      "PUT": "appareil 404 not_found « Introuvable. » · sans-espace 409 space_mismatch · safari 404 not_found « Introuvable. » · anonyme 401 device_unauthorized"
     },
     "/m/profile/photo": {
-      "DELETE": "appareil 404 not_found · sans-espace 409 space_mismatch · safari 404 not_found · anonyme 401 device_unauthorized",
-      "GET": "appareil 404 not_found · sans-espace 409 space_mismatch · safari 404 not_found · anonyme 401 device_unauthorized",
-      "PATCH": "appareil 404 not_found · sans-espace 409 space_mismatch · safari 404 not_found · anonyme 401 device_unauthorized",
-      "POST": "appareil 404 not_found · sans-espace 409 space_mismatch · safari 404 not_found · anonyme 401 device_unauthorized",
-      "PUT": "appareil 404 not_found · sans-espace 409 space_mismatch · safari 404 not_found · anonyme 401 device_unauthorized"
+      "DELETE": "appareil 404 not_found « Introuvable. » · sans-espace 409 space_mismatch · safari 404 not_found « Introuvable. » · anonyme 401 device_unauthorized",
+      "GET": "appareil 200 · sans-espace 409 space_mismatch · safari 200 · anonyme 401 device_unauthorized",
+      "PATCH": "appareil 404 not_found « Introuvable. » · sans-espace 409 space_mismatch · safari 404 not_found « Introuvable. » · anonyme 401 device_unauthorized",
+      "POST": "appareil 404 not_found « Introuvable. » · sans-espace 409 space_mismatch · safari 404 not_found « Introuvable. » · anonyme 401 device_unauthorized",
+      "PUT": "appareil 404 not_found « Introuvable. » · sans-espace 409 space_mismatch · safari 404 not_found « Introuvable. » · anonyme 401 device_unauthorized"
     },
     "/m/view": {
-      "DELETE": "appareil 404 not_found · sans-espace 409 space_mismatch · safari 404 not_found · anonyme 401 device_unauthorized",
+      "DELETE": "appareil 404 not_found « Introuvable. » · sans-espace 409 space_mismatch · safari 404 not_found « Introuvable. » · anonyme 401 device_unauthorized",
       "GET": "appareil 200 · sans-espace 409 space_mismatch · safari 200 · anonyme 401 device_unauthorized",
-      "PATCH": "appareil 404 not_found · sans-espace 409 space_mismatch · safari 404 not_found · anonyme 401 device_unauthorized",
-      "POST": "appareil 404 not_found · sans-espace 409 space_mismatch · safari 404 not_found · anonyme 401 device_unauthorized",
-      "PUT": "appareil 404 not_found · sans-espace 409 space_mismatch · safari 404 not_found · anonyme 401 device_unauthorized"
+      "PATCH": "appareil 404 not_found « Introuvable. » · sans-espace 409 space_mismatch · safari 404 not_found « Introuvable. » · anonyme 401 device_unauthorized",
+      "POST": "appareil 404 not_found « Introuvable. » · sans-espace 409 space_mismatch · safari 404 not_found « Introuvable. » · anonyme 401 device_unauthorized",
+      "PUT": "appareil 404 not_found « Introuvable. » · sans-espace 409 space_mismatch · safari 404 not_found « Introuvable. » · anonyme 401 device_unauthorized"
     }
   },
   "schemas": {
@@ -10079,6 +10255,111 @@
         }
       ]
     },
+    "RuleCreateSchema": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "accountId": {
+              "pattern": "^[A-Za-z0-9_-]{1,80}$",
+              "type": "string"
+            },
+            "botId": {
+              "pattern": "^[A-Za-z0-9_-]{1,80}$",
+              "type": "string"
+            },
+            "schemaSha256": {
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            },
+            "scope": {
+              "const": "thread",
+              "type": "string"
+            },
+            "threadId": {
+              "pattern": "^[A-Za-z0-9_-]{1,80}$",
+              "type": "string"
+            },
+            "toolSlug": {
+              "pattern": "^[A-Z][A-Z0-9_]{1,62}$",
+              "type": "string"
+            },
+            "toolVersion": {
+              "maxLength": 80,
+              "minLength": 1,
+              "type": "string"
+            },
+            "toolkit": {
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,79}$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "accountId",
+            "botId",
+            "schemaSha256",
+            "scope",
+            "threadId",
+            "toolSlug",
+            "toolVersion",
+            "toolkit"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "accountId": {
+              "pattern": "^[A-Za-z0-9_-]{1,80}$",
+              "type": "string"
+            },
+            "schemaSha256": {
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            },
+            "scope": {
+              "const": "always",
+              "type": "string"
+            },
+            "toolSlug": {
+              "pattern": "^[A-Z][A-Z0-9_]{1,62}$",
+              "type": "string"
+            },
+            "toolVersion": {
+              "maxLength": 80,
+              "minLength": 1,
+              "type": "string"
+            },
+            "toolkit": {
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,79}$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "accountId",
+            "schemaSha256",
+            "scope",
+            "toolSlug",
+            "toolVersion",
+            "toolkit"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "RuleRevokeSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "ruleId": {
+          "pattern": "^[A-Za-z0-9_-]{1,80}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "ruleId"
+      ],
+      "type": "object"
+    },
     "ScopeViewSchema": {
       "additionalProperties": false,
       "properties": {
@@ -11031,6 +11312,35 @@
       ],
       "type": "object"
     },
+    "WhatIfSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "draftRule": {
+          "$ref": "RuleCreateSchema"
+        },
+        "fingerprint": {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        },
+        "mode": {
+          "enum": [
+            "as-is",
+            "next-equivalent"
+          ],
+          "type": "string"
+        },
+        "proposalId": {
+          "pattern": "^[A-Za-z0-9_-]{1,80}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "fingerprint",
+        "mode",
+        "proposalId"
+      ],
+      "type": "object"
+    },
     "WorkFactSchema": {
       "oneOf": [
         {
@@ -11322,6 +11632,492 @@
           "type": "object"
         }
       ]
+    }
+  },
+  "views": {
+    "/api/agents/view": {
+      "shape": {
+        ".": "object",
+        ".engine": "object",
+        ".engine.state": "string",
+        ".missions": "array",
+        ".missions[]": "object",
+        ".missions[].acceptedAttemptId": "null",
+        ".missions[].attemptsUsed": "number",
+        ".missions[].createdAt": "string",
+        ".missions[].goalRev": "number",
+        ".missions[].id": "string",
+        ".missions[].lead": "null",
+        ".missions[].maxAttempts": "number",
+        ".missions[].mode": "string",
+        ".missions[].originMessageId": "null",
+        ".missions[].parentId": "null",
+        ".missions[].projectId": "string",
+        ".missions[].status": "string",
+        ".missions[].threadId": "null",
+        ".missions[].title": "string",
+        ".missions[].tree": "null",
+        ".missions[].updatedAt": "string",
+        ".missions[].waiting": "null",
+        ".projects": "array",
+        ".projects[]": "object",
+        ".projects[].archived": "boolean",
+        ".projects[].checkCommand": "null",
+        ".projects[].createdAt": "string",
+        ".projects[].git": "boolean",
+        ".projects[].id": "string",
+        ".projects[].leadBotId": "null",
+        ".projects[].name": "string",
+        ".projects[].path": "string",
+        ".queue": "array",
+        ".queue[]": "string",
+        ".rev": "number"
+      },
+      "status": 200
+    },
+    "/api/view": {
+      "shape": {
+        ".": "object",
+        ".activeBotId": "string",
+        ".bots": "array",
+        ".bots[]": "object",
+        ".bots[].choice": "object",
+        ".bots[].choice.effort": "null",
+        ".bots[].choice.model": "null",
+        ".bots[].choice.speed": "string",
+        ".bots[].color": "string",
+        ".bots[].contextSize": "string",
+        ".bots[].defaultColor": "string",
+        ".bots[].defaultShape": "string",
+        ".bots[].deletion": "object",
+        ".bots[].deletion.deliverables": "number",
+        ".bots[].deletion.files": "number",
+        ".bots[].deletion.keptDeliverables": "number",
+        ".bots[].deletion.keptMentions": "number",
+        ".bots[].deletion.keptReplies": "number",
+        ".bots[].deletion.memories": "number",
+        ".bots[].deletion.messages": "number",
+        ".bots[].deletion.publications": "number",
+        ".bots[].deletion.routines": "number",
+        ".bots[].deletion.subscriptions": "number",
+        ".bots[].deletion.tasks": "number",
+        ".bots[].deletion.waiting": "number",
+        ".bots[].engine": "null",
+        ".bots[].id": "string",
+        ".bots[].instructions": "string",
+        ".bots[].memories": "array",
+        ".bots[].memoryChars": "number",
+        ".bots[].memoryScope": "null",
+        ".bots[].name": "string",
+        ".bots[].replyStyle": "string",
+        ".bots[].shape": "string",
+        ".bots[].threads": "array",
+        ".bots[].threads[]": "object",
+        ".bots[].threads[].archivedAt": "null",
+        ".bots[].threads[].botId": "string",
+        ".bots[].threads[].createdAt": "string",
+        ".bots[].threads[].id": "string",
+        ".bots[].threads[].isDefault": "boolean",
+        ".bots[].threads[].title": "string",
+        ".bots[].threads[].updatedAt": "string",
+        ".bots[].title": "string",
+        ".carnet": "array",
+        ".carnet[]": "object",
+        ".carnet[].body": "string",
+        ".carnet[].botId": "string",
+        ".carnet[].createdAt": "string",
+        ".carnet[].id": "string",
+        ".carnet[].payloadSha256": "string",
+        ".carnet[].threadBotId": "string",
+        ".carnet[].title": "string",
+        ".carnet[].versionId": "string",
+        ".carnet[].versionN": "number",
+        ".carnet[].workId": "string",
+        ".checkin": "object",
+        ".checkin.budget": "object",
+        ".checkin.budget.budget": "string",
+        ".checkin.budget.callsPerDay": "number",
+        ".checkin.budget.capability": "string",
+        ".checkin.departures": "object",
+        ".checkin.departures.max": "number",
+        ".checkin.departures.used": "number",
+        ".checkin.held": "null",
+        ".checkin.intervalMinutes": "number",
+        ".checkin.last": "null",
+        ".checkin.model": "object",
+        ".checkin.model.effort": "null",
+        ".checkin.model.model": "null",
+        ".checkin.model.speed": "string",
+        ".checkin.nextAt": "null",
+        ".checkin.quietUntil": "string",
+        ".checkin.recent": "array",
+        ".checkin.revision": "number",
+        ".checkin.silentStreak": "number",
+        ".checkin.state": "string",
+        ".engine": "object",
+        ".engine.message": "string",
+        ".engine.state": "string",
+        ".erasure": "string",
+        ".events": "object",
+        ".events.ignored": "object",
+        ".events.ignored.lastAt": "null",
+        ".events.ignored.n": "number",
+        ".events.receipts": "number",
+        ".events.reception": "object",
+        ".events.reception.state": "string",
+        ".events.subscriptions": "array",
+        ".events.unavailable": "object",
+        ".events.unavailable.lastAt": "null",
+        ".events.unavailable.n": "number",
+        ".memory": "object",
+        ".memory.recalls": "object",
+        ".memory.scopes": "array",
+        ".memory.status": "object",
+        ".memory.status.state": "string",
+        ".messages": "array",
+        ".messages[]": "object",
+        ".messages[].attachments": "array",
+        ".messages[].botId": "string",
+        ".messages[].createdAt": "string",
+        ".messages[].files": "array",
+        ".messages[].handoff": "null",
+        ".messages[].id": "string",
+        ".messages[].mentions": "array",
+        ".messages[].role": "string",
+        ".messages[].stamp": "null | object",
+        ".messages[].stamp.effort": "string",
+        ".messages[].stamp.model": "string",
+        ".messages[].stamp.speed": "string",
+        ".messages[].stamp.threadId": "string",
+        ".messages[].stamp.turnId": "string",
+        ".messages[].taskStep": "null",
+        ".messages[].text": "string",
+        ".messages[].threadBotId": "string",
+        ".messages[].threadId": "string",
+        ".messages[].trigger": "null",
+        ".messages[].visualsAllowed": "boolean",
+        ".messages[].workId": "string",
+        ".preferences": "object",
+        ".preferences.autoVisuals": "boolean",
+        ".profile": "object",
+        ".profile.name": "null",
+        ".profile.photo": "object",
+        ".profile.photo.mediaType": "string",
+        ".profile.photo.sha256": "string",
+        ".purged": "object",
+        ".purged.botIds": "array",
+        ".purged.workIds": "array",
+        ".retiredBotIds": "array",
+        ".rev": "number",
+        ".routines": "array",
+        ".spaceId": "string",
+        ".tasks": "array",
+        ".tools": "object",
+        ".tools.accounts": "array",
+        ".tools.connections": "array",
+        ".tools.grants": "object",
+        ".tools.links": "array",
+        ".tools.proposals": "array",
+        ".tools.sources": "array",
+        ".tools.status": "object",
+        ".tools.status.state": "string",
+        ".works": "array",
+        ".works[]": "object",
+        ".works[].attempt": "object",
+        ".works[].attempt.engine": "string",
+        ".works[].attempt.error": "null",
+        ".works[].attempt.finishedAt": "string",
+        ".works[].attempt.lane": "string",
+        ".works[].attempt.n": "number",
+        ".works[].attempt.plan": "object",
+        ".works[].attempt.plan.attachments": "object",
+        ".works[].attempt.plan.attachments.chars": "number",
+        ".works[].attempt.plan.attachments.count": "number",
+        ".works[].attempt.plan.baseChars": "number",
+        ".works[].attempt.plan.clippedChars": "number",
+        ".works[].attempt.plan.contextSize": "string",
+        ".works[].attempt.plan.deliverable": "object",
+        ".works[].attempt.plan.deliverable.chars": "number",
+        ".works[].attempt.plan.deliverable.kind": "string",
+        ".works[].attempt.plan.exchanges": "object",
+        ".works[].attempt.plan.exchanges.brief": "number",
+        ".works[].attempt.plan.exchanges.full": "number",
+        ".works[].attempt.plan.exchanges.omitted": "number",
+        ".works[].attempt.plan.history": "object",
+        ".works[].attempt.plan.history.budgetChars": "number",
+        ".works[].attempt.plan.history.entries": "array",
+        ".works[].attempt.plan.history.entries[]": "object",
+        ".works[].attempt.plan.history.entries[].components": "array",
+        ".works[].attempt.plan.history.entries[].components[]": "object",
+        ".works[].attempt.plan.history.entries[].components[].by": "string",
+        ".works[].attempt.plan.history.entries[].components[].omittedChars": "number",
+        ".works[].attempt.plan.history.entries[].components[].sourceChars": "number",
+        ".works[].attempt.plan.history.entries[].kind": "string",
+        ".works[].attempt.plan.history.entries[].requestMessageId": "string",
+        ".works[].attempt.plan.history.usedChars": "number",
+        ".works[].attempt.plan.inputChars": "number",
+        ".works[].attempt.plan.instructionsChars": "number",
+        ".works[].attempt.plan.memory": "object",
+        ".works[].attempt.plan.memory.chars": "number",
+        ".works[].attempt.plan.memory.count": "number",
+        ".works[].attempt.plan.memory.overBudget": "boolean",
+        ".works[].attempt.plan.policyVersion": "number",
+        ".works[].attempt.plan.replyStyle": "string",
+        ".works[].attempt.plan.utf8Bytes": "number",
+        ".works[].attempt.requested": "object",
+        ".works[].attempt.requested.effort": "null",
+        ".works[].attempt.requested.model": "null",
+        ".works[].attempt.requested.speed": "string",
+        ".works[].attempt.stage": "null",
+        ".works[].attempt.startedAt": "string",
+        ".works[].attempt.state": "string",
+        ".works[].attempt.step": "null",
+        ".works[].attempt.threadId": "string",
+        ".works[].attempt.turnId": "string",
+        ".works[].attempt.usage": "null",
+        ".works[].attempt.used": "object",
+        ".works[].attempt.used.effort": "string",
+        ".works[].attempt.used.model": "string",
+        ".works[].attempt.used.speed": "string",
+        ".works[].attempts": "number",
+        ".works[].botId": "string",
+        ".works[].createdAt": "string",
+        ".works[].id": "string",
+        ".works[].lastFact": "object",
+        ".works[].lastFact.at": "string",
+        ".works[].lastFact.id": "string",
+        ".works[].lastFact.kind": "string",
+        ".works[].lastFact.n": "number",
+        ".works[].next": "object",
+        ".works[].next.kind": "string",
+        ".works[].next.reason": "string",
+        ".works[].proposals": "array",
+        ".works[].proposals[]": "object",
+        ".works[].proposals[].action": "string",
+        ".works[].proposals[].body": "string",
+        ".works[].proposals[].createdAt": "string",
+        ".works[].proposals[].destination": "string",
+        ".works[].proposals[].id": "string",
+        ".works[].proposals[].payloadSha256": "string",
+        ".works[].proposals[].staleReason": "null",
+        ".works[].proposals[].state": "string",
+        ".works[].proposals[].title": "string",
+        ".works[].proposals[].versionId": "string",
+        ".works[].proposals[].versionN": "number",
+        ".works[].requestMessageId": "string",
+        ".works[].state": "string",
+        ".works[].taskId": "null",
+        ".works[].threadBotId": "string",
+        ".works[].threadId": "string",
+        ".works[].title": "string",
+        ".works[].updatedAt": "string",
+        ".works[].versions": "array",
+        ".works[].versions[]": "object",
+        ".works[].versions[].body": "string",
+        ".works[].versions[].createdAt": "string",
+        ".works[].versions[].id": "string",
+        ".works[].versions[].n": "number",
+        ".works[].versions[].restoredFromN": "null",
+        ".works[].versions[].source": "string",
+        ".works[].versions[].title": "string"
+      },
+      "status": 200
+    },
+    "/m/agents/view": {
+      "shape": {
+        ".": "object",
+        ".engine": "object",
+        ".engine.state": "string",
+        ".missions": "array",
+        ".missions[]": "object",
+        ".missions[].acceptedAttemptId": "null",
+        ".missions[].attemptsUsed": "number",
+        ".missions[].createdAt": "string",
+        ".missions[].goalRev": "number",
+        ".missions[].id": "string",
+        ".missions[].lead": "null",
+        ".missions[].maxAttempts": "number",
+        ".missions[].mode": "string",
+        ".missions[].originMessageId": "null",
+        ".missions[].parentId": "null",
+        ".missions[].projectId": "string",
+        ".missions[].status": "string",
+        ".missions[].threadId": "null",
+        ".missions[].title": "string",
+        ".missions[].tree": "null",
+        ".missions[].updatedAt": "string",
+        ".missions[].waiting": "null",
+        ".projects": "array",
+        ".projects[]": "object",
+        ".projects[].archived": "boolean",
+        ".projects[].checkCommand": "null",
+        ".projects[].createdAt": "string",
+        ".projects[].git": "boolean",
+        ".projects[].id": "string",
+        ".projects[].leadBotId": "null",
+        ".projects[].name": "string",
+        ".projects[].path": "string",
+        ".queue": "array",
+        ".queue[]": "string",
+        ".rev": "number"
+      },
+      "status": 200
+    },
+    "/m/view": {
+      "schema": "valide",
+      "shape": {
+        ".": "object",
+        ".bots": "array",
+        ".bots[]": "object",
+        ".bots[].choice": "object",
+        ".bots[].choice.effort": "null",
+        ".bots[].choice.model": "null",
+        ".bots[].choice.speed": "string",
+        ".bots[].color": "string",
+        ".bots[].contextSize": "string",
+        ".bots[].deletion": "object",
+        ".bots[].deletion.deliverables": "number",
+        ".bots[].deletion.files": "number",
+        ".bots[].deletion.keptDeliverables": "number",
+        ".bots[].deletion.keptMentions": "number",
+        ".bots[].deletion.keptReplies": "number",
+        ".bots[].deletion.memories": "number",
+        ".bots[].deletion.messages": "number",
+        ".bots[].deletion.publications": "number",
+        ".bots[].deletion.routines": "number",
+        ".bots[].deletion.subscriptions": "number",
+        ".bots[].deletion.tasks": "number",
+        ".bots[].deletion.waiting": "number",
+        ".bots[].id": "string",
+        ".bots[].instructions": "string",
+        ".bots[].memories": "array",
+        ".bots[].memoryChars": "number",
+        ".bots[].memoryScope": "null",
+        ".bots[].name": "string",
+        ".bots[].replyStyle": "string",
+        ".bots[].shape": "string",
+        ".bots[].threads": "array",
+        ".bots[].threads[]": "object",
+        ".bots[].threads[].archivedAt": "null",
+        ".bots[].threads[].botId": "string",
+        ".bots[].threads[].createdAt": "string",
+        ".bots[].threads[].id": "string",
+        ".bots[].threads[].isDefault": "boolean",
+        ".bots[].threads[].title": "string",
+        ".bots[].threads[].updatedAt": "string",
+        ".bots[].title": "string",
+        ".carnet": "array",
+        ".carnet[]": "object",
+        ".carnet[].body": "string",
+        ".carnet[].botId": "string",
+        ".carnet[].createdAt": "string",
+        ".carnet[].id": "string",
+        ".carnet[].payloadSha256": "string",
+        ".carnet[].threadBotId": "string",
+        ".carnet[].title": "string",
+        ".carnet[].versionId": "string",
+        ".carnet[].versionN": "number",
+        ".carnet[].workId": "string",
+        ".checkin": "object",
+        ".checkin.departures": "object",
+        ".checkin.departures.max": "number",
+        ".checkin.departures.used": "number",
+        ".checkin.held": "null",
+        ".checkin.intervalMinutes": "number",
+        ".checkin.last": "null",
+        ".checkin.nextAt": "null",
+        ".checkin.quietUntil": "string",
+        ".checkin.state": "string",
+        ".engine": "object",
+        ".engine.message": "string",
+        ".engine.state": "string",
+        ".erasure": "string",
+        ".events": "object",
+        ".events.reception": "object",
+        ".events.reception.state": "string",
+        ".events.subscriptions": "array",
+        ".messages": "array",
+        ".messages[]": "object",
+        ".messages[].attachments": "array",
+        ".messages[].botId": "string",
+        ".messages[].createdAt": "string",
+        ".messages[].files": "array",
+        ".messages[].handoff": "null",
+        ".messages[].id": "string",
+        ".messages[].mentions": "array",
+        ".messages[].role": "string",
+        ".messages[].text": "string",
+        ".messages[].threadBotId": "string",
+        ".messages[].threadId": "string",
+        ".messages[].trigger": "null",
+        ".messages[].visualsAllowed": "boolean",
+        ".messages[].workId": "string",
+        ".preferences": "object",
+        ".preferences.autoVisuals": "boolean",
+        ".profile": "object",
+        ".profile.name": "null",
+        ".profile.photo": "object",
+        ".profile.photo.mediaType": "string",
+        ".profile.photo.sha256": "string",
+        ".purged": "object",
+        ".purged.botIds": "array",
+        ".purged.workIds": "array",
+        ".rev": "number",
+        ".routines": "array",
+        ".schemaVersion": "number",
+        ".spaceId": "string",
+        ".tasks": "array",
+        ".works": "array",
+        ".works[]": "object",
+        ".works[].attempt": "object",
+        ".works[].attempt.error": "null",
+        ".works[].attempt.n": "number",
+        ".works[].attempt.stage": "null",
+        ".works[].attempt.state": "string",
+        ".works[].attempt.used": "object",
+        ".works[].attempt.used.effort": "string",
+        ".works[].attempt.used.model": "string",
+        ".works[].attempt.used.speed": "string",
+        ".works[].botId": "string",
+        ".works[].createdAt": "string",
+        ".works[].id": "string",
+        ".works[].lastFact": "object",
+        ".works[].lastFact.at": "string",
+        ".works[].lastFact.id": "string",
+        ".works[].lastFact.kind": "string",
+        ".works[].lastFact.n": "number",
+        ".works[].next": "object",
+        ".works[].next.kind": "string",
+        ".works[].next.reason": "string",
+        ".works[].proposals": "array",
+        ".works[].proposals[]": "object",
+        ".works[].proposals[].action": "string",
+        ".works[].proposals[].body": "string",
+        ".works[].proposals[].destination": "string",
+        ".works[].proposals[].id": "string",
+        ".works[].proposals[].payloadSha256": "string",
+        ".works[].proposals[].state": "string",
+        ".works[].proposals[].title": "string",
+        ".works[].proposals[].versionId": "string",
+        ".works[].proposals[].versionN": "number",
+        ".works[].requestMessageId": "string",
+        ".works[].state": "string",
+        ".works[].taskId": "null",
+        ".works[].threadBotId": "string",
+        ".works[].threadId": "string",
+        ".works[].title": "string",
+        ".works[].updatedAt": "string",
+        ".works[].versions": "array",
+        ".works[].versions[]": "object",
+        ".works[].versions[].body": "string",
+        ".works[].versions[].createdAt": "string",
+        ".works[].versions[].id": "string",
+        ".works[].versions[].n": "number",
+        ".works[].versions[].restoredFromN": "null",
+        ".works[].versions[].source": "string",
+        ".works[].versions[].title": "string"
+      },
+      "status": 200
     }
   }
 }
