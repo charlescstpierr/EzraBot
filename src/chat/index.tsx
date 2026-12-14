@@ -345,7 +345,6 @@ const MessageRow = memo(
           )}
           {hasTask && slots.task(m)}
           {hasMission && slots.mission(m)}
-          {hasTools && slots.tools(m)}
           {hasMemory && slots.memory(m)}
         </article>
         {person && photo && (
@@ -357,6 +356,8 @@ const MessageRow = memo(
             height={32}
           />
         )}
+        {/* Service actions sit on the thread under their message, never inside its bubble. */}
+        {hasTools && <div className="ez-chat-tools">{slots.tools(m)}</div>}
       </div>
     );
   },

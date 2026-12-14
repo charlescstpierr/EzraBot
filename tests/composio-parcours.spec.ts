@@ -75,6 +75,16 @@ async function sendMessage(page: Page, text: string): Promise<Command> {
 
 const card = (page: Page) =>
   page.getByRole("region", { name: /^Action .* GMAIL_SEND_EMAIL$/ });
+const allow = (page: Page) =>
+  card(page).getByRole("button", { name: "Autoriser une fois" });
+
+/** The facts row the person reads before approving: its readable label and its exact value. */
+const fact = (page: Page, label: string) =>
+  card(page)
+    .locator(".ez-tools-facts > div")
+    .filter({
+      has: page.getByRole("term").getByText(label, { exact: true }),
+    });
 
 test.beforeAll(() => mkdirSync(EVIDENCE, { recursive: true }));
 
@@ -191,16 +201,33 @@ test("parcours complet : relier un compte, donner un droit, proposer, approuver 
   expect(command.type).toBe("message.send");
   expect(command).not.toHaveProperty("document");
 
-  await expect(card(page)).toBeVisible();
-  await expect(card(page)).toContainText("gmail");
-  await expect(card(page)).toContainText("Courriel de recette");
-  await expect(card(page)).toContainText(
-    "GMAIL_SEND_EMAIL · version 20260101_00",
+  await expect(
+    card(page).getByText("Je peux envoyer ce courriel depuis Gmail ?"),
+  ).toBeVisible();
+  await expect(fact(page, "Compte")).toHaveText(
+    "CompteCourriel de recette · Gmail",
   );
-  await expect(card(page)).toContainText(
-    '"subject": "Envoie le bilan du mois à l’équipe"',
+  await expect(fact(page, "À")).toHaveText("Àpersonne@exemple.invalid");
+  await expect(fact(page, "Objet")).toHaveText(
+    "ObjetEnvoie le bilan du mois à l’équipe",
   );
-  await expect(card(page)).toContainText('"to": "personne@exemple.invalid"');
+  await expect(fact(page, "Message")).toBeVisible();
+  await expect(fact(page, "Outil")).toHaveText(
+    "OutilGMAIL_SEND_EMAIL · version 20260101_00",
+  );
+  // Plain text on the thread: no JSON, no technical header, no box inside the bot bubble.
+  await expect(card(page)).not.toContainText('"subject"');
+  await expect(card(page)).not.toContainText(/confirmation est requise/i);
+  await expect(
+    page.locator(".ez-chat-message").filter({ has: card(page) }),
+  ).toHaveCount(0);
+  const refuse = card(page).getByRole("button", { name: "Refuser" });
+  const [allowBox, refuseBox] = await Promise.all([
+    allow(page).boundingBox(),
+    refuse.boundingBox(),
+  ]);
+  expect(allowBox?.y).toBe(refuseBox?.y);
+  expect(refuseBox!.x).toBeGreaterThan(allowBox!.x + allowBox!.width);
   await expect(card(page)).toContainText("En attente de votre décision");
   const before = (await pcView(request)).tools.proposals.at(-1);
   expect(before?.execution).toBeNull();
@@ -209,16 +236,17 @@ test("parcours complet : relier un compte, donner un droit, proposer, approuver 
     fullPage: true,
   });
 
-  await card(page)
-    .getByRole("button", { name: "Approuver cette action exacte" })
-    .click();
+  await allow(page).click();
   await expect(card(page)).toContainText("Le service confirme l’exécution.");
-  await expect(card(page)).toContainText(
+  const sent = card(page).getByText("Courriel envoyé", { exact: true });
+  await expect(sent).toBeVisible();
+  const journal = card(page).getByText(
     "Journal du service : log_synthetique_1",
   );
-  await expect(
-    card(page).getByRole("button", { name: "Approuver cette action exacte" }),
-  ).toHaveCount(0);
+  await expect(journal).toBeHidden();
+  await sent.click();
+  await expect(journal).toBeVisible();
+  await expect(allow(page)).toHaveCount(0);
   await expect(
     page
       .getByRole("main")
@@ -251,12 +279,15 @@ test("un résultat inconnu reste visible et n’offre aucun nouvel envoi ; un co
   await openThread(page, "Pixel");
 
   await sendMessage(page, "Envoi au résultat inconnu");
-  await card(page)
-    .getByRole("button", { name: "Approuver cette action exacte" })
-    .click();
-  await expect(card(page)).toContainText(
-    "Résultat inconnu : le service n’a pas confirmé. L’action a peut-être eu lieu. EzraBot ne la renvoie pas.",
-  );
+  await allow(page).click();
+  await expect(
+    card(page).getByText("Résultat inconnu", { exact: true }),
+  ).toBeVisible();
+  await expect(
+    card(page).getByText(
+      "Le service n’a pas confirmé. L’action a peut-être eu lieu. EzraBot ne la renvoie pas.",
+    ),
+  ).toBeVisible();
   await expect(
     page
       .getByRole("main")
@@ -270,12 +301,12 @@ test("un résultat inconnu reste visible et n’offre aucun nouvel envoi ; un co
 
   await sendMessage(page, "Envoi avec rapport fragile");
   const second = card(page).last();
-  await second
-    .getByRole("button", { name: "Approuver cette action exacte" })
-    .click();
-  await expect(second).toContainText(
-    "Le compte rendu du Bot a échoué. Le relancer ne renvoie pas l’action.",
-  );
+  await second.getByRole("button", { name: "Autoriser une fois" }).click();
+  await expect(
+    second.getByText(
+      "Le compte rendu du Bot a échoué. Le relancer ne renvoie pas l’action.",
+    ),
+  ).toBeVisible();
   const executions = async () =>
     (await pcView(request)).tools.proposals
       .filter((proposal) => proposal.botId === "pixel")
@@ -295,42 +326,45 @@ test("un résultat inconnu reste visible et n’offre aucun nouvel envoi ; un co
   expect(await executions()).toEqual(["unknown", "completed"]);
 });
 
-test("la carte ne réclame une confirmation que tant que la proposition reste ouverte", async ({
+test("la demande se pose en question tant qu’elle est ouverte, puis se replie en une ligne qui garde le détail exact", async ({
   page,
   request,
 }) => {
   await grantByRoutes(request, "mino");
   await openThread(page, "Mino");
-  const confirmation = /confirmation est requise/i;
+  const question = "Je peux envoyer ce courriel depuis Gmail ?";
 
   await sendMessage(page, "Envoie la note à refuser");
   const refused = card(page).first();
-  await expect(refused).toContainText("En attente de votre décision");
-  await expect(refused).toContainText(confirmation);
-  const content = refused.getByText("Contenu exact", { exact: true });
-  await expect(content).toBeVisible();
+  await expect(refused.getByText(question)).toBeVisible();
+  const subject = refused.getByText("Envoie la note à refuser", {
+    exact: true,
+  });
+  await expect(subject).toBeVisible();
   await refused.getByRole("button", { name: "Refuser" }).click();
   await expect(refused).toContainText("Refusée. Rien n’a été envoyé.");
-  await expect(refused).not.toContainText(confirmation);
   await expect(refused).toHaveAccessibleName("Action refusée GMAIL_SEND_EMAIL");
-  await expect(content).toBeHidden();
-  await refused.getByText("Détails", { exact: true }).click();
-  await expect(content).toBeVisible();
-  await expect(refused).toContainText('"subject": "Envoie la note à refuser"');
+  await expect(refused.getByText(question)).toHaveCount(0);
+  await expect(refused.getByRole("button")).toHaveCount(0);
+  await expect(subject).toBeHidden();
+  await refused.getByText("Accès refusé", { exact: true }).click();
+  await expect(subject).toBeVisible();
+  await expect(refused.getByText("Courriel de recette · Gmail")).toBeHidden();
 
   await sendMessage(page, "Envoie la note à approuver");
   const completed = card(page).last();
-  await expect(completed).toContainText(confirmation);
-  await completed
-    .getByRole("button", { name: "Approuver cette action exacte" })
-    .click();
+  await expect(completed.getByText(question)).toBeVisible();
+  await completed.getByRole("button", { name: "Autoriser une fois" }).click();
   await expect(completed).toContainText("Le service confirme l’exécution.");
-  await expect(completed).not.toContainText(confirmation);
+  await expect(completed.getByText(question)).toHaveCount(0);
   await expect(completed).toHaveAccessibleName(
     "Action terminée GMAIL_SEND_EMAIL",
   );
-  await completed.getByText("Voir le reçu", { exact: true }).click();
+  await completed.getByText("Courriel envoyé", { exact: true }).click();
   await expect(completed.getByText(/Journal du service/)).toBeVisible();
+  await expect(
+    completed.getByText("Envoie la note à approuver", { exact: true }),
+  ).toBeVisible();
 });
 
 test("une lecture approuvée par règle dont le tour échoue reste visible sous la demande, sans compte rendu", async ({
@@ -362,9 +396,14 @@ test("une lecture approuvée par règle dont le tour échoue reste visible sous 
     const read = page.getByRole("region", {
       name: "Action terminée GMAIL_FETCH_EMAILS",
     });
-    await expect(read).toBeVisible();
-    await read.getByText("Voir le reçu", { exact: true }).click();
+    const line = read.getByText("Courriels consultés", { exact: true });
+    await expect(line).toBeVisible();
+    await expect(read.getByText(/Résultat reçu du service/)).toBeHidden();
+    await line.click();
     await expect(read.getByText(/Résultat reçu du service/)).toBeVisible();
+    await expect(
+      read.getByText("Cherche les relevés puis échoue", { exact: true }),
+    ).toBeVisible();
     await expect(read).not.toContainText(/confirmation est requise/i);
     const proposal = (await pcView(request)).tools.proposals.find(
       (candidate) =>
@@ -393,6 +432,73 @@ test("une lecture approuvée par règle dont le tour échoue reste visible sous 
         type: "tools.revoke",
         requestId: crypto.randomUUID(),
         botId: "pixel",
+        grantId: grant?.id,
+      },
+    });
+  }
+});
+
+test("une lecture Gmail ouverte se lit comme une question avec le compte et la recherche exacte, et ses choix tiennent sur mobile", async ({
+  page,
+  request,
+}) => {
+  await grantByRoutes(request, "nova", "GMAIL_FETCH_EMAILS");
+  try {
+    await openThread(page, "Nova");
+    await page.setViewportSize({ width: 360, height: 760 });
+    await sendMessage(page, "Courriels de ce matin");
+    const read = page.getByRole("region", {
+      name: /^Action .* GMAIL_FETCH_EMAILS$/,
+    });
+    await expect(read).toHaveAccessibleName(
+      "Action proposée GMAIL_FETCH_EMAILS",
+    );
+    await expect(
+      read.getByText("Je peux consulter tes courriels dans Gmail ?"),
+    ).toBeVisible();
+    await expect(read.getByText("Compte de nova · Gmail")).toBeVisible();
+    await expect(read.getByRole("term")).toContainText([
+      "Compte",
+      "Recherche",
+      "Outil",
+    ]);
+    await expect(
+      read.getByText("Courriels de ce matin", { exact: true }),
+    ).toBeVisible();
+    await expect(read).not.toContainText('"query"');
+    const allowRead = read.getByRole("button", { name: "Autoriser une fois" });
+    const refuseRead = read.getByRole("button", { name: "Refuser" });
+    await expect(allowRead).toBeVisible();
+    await expect(refuseRead).toBeVisible();
+    const overflow = await page.evaluate(
+      () =>
+        document.documentElement.scrollWidth >
+        document.documentElement.clientWidth,
+    );
+    expect(overflow).toBe(false);
+    for (const button of [allowRead, refuseRead]) {
+      const box = await button.boundingBox();
+      expect(box!.x + box!.width).toBeLessThanOrEqual(360);
+    }
+    await read.scrollIntoViewIfNeeded();
+    await page.screenshot({
+      path: `${EVIDENCE}/apres-lecture-question-mobile.png`,
+    });
+    await refuseRead.click();
+    await expect(read.getByText("Accès refusé", { exact: true })).toBeVisible();
+    await expect(read).toHaveAccessibleName(
+      "Action refusée GMAIL_FETCH_EMAILS",
+    );
+  } finally {
+    const grant = (await pcView(request)).tools.grants.nova?.find(
+      (candidate) => candidate.toolSlug === "GMAIL_FETCH_EMAILS",
+    );
+    await request.post(`${TOOLS}/api/tools/commands`, {
+      headers: HEADERS,
+      data: {
+        type: "tools.revoke",
+        requestId: crypto.randomUUID(),
+        botId: "nova",
         grantId: grant?.id,
       },
     });
@@ -433,8 +539,8 @@ test("un envoi vers les services garde sa commande exacte après un rechargement
   expect(commands[0]).toMatchObject({ text: "Envoie le rappel de demain" });
   expect(commands[0]).not.toHaveProperty("document");
   expect(commands[1]).toEqual(commands[0]);
-  await expect(card(page)).toContainText(
-    '"subject": "Envoie le rappel de demain"',
+  await expect(fact(page, "Objet")).toHaveText(
+    "ObjetEnvoie le rappel de demain",
   );
   await expect(input).toHaveValue("Brouillon plus récent");
 

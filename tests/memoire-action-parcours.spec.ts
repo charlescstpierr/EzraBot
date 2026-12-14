@@ -109,7 +109,7 @@ test("une demande exclue de la mémoire périme l’action préparée dans son t
   await page.getByRole("button", { name: "Envoyer le message" }).click();
   await expect(card(page)).toContainText("En attente de votre décision");
   await expect(
-    card(page).getByRole("button", { name: "Approuver cette action exacte" }),
+    card(page).getByRole("button", { name: "Autoriser une fois" }),
   ).toBeVisible();
   await card(page).scrollIntoViewIfNeeded();
   await page.screenshot({ path: `${EVIDENCE}/01-action-en-attente.png` });
@@ -119,12 +119,17 @@ test("une demande exclue de la mémoire périme l’action préparée dans son t
   await asked.getByRole("button", { name: "Confirmer l’exclusion" }).click();
   await expect(asked).toContainText("Demande exclue de la mémoire Honcho.");
 
-  await expect(card(page)).toContainText(
-    "Périmée : une source de la mémoire de cette conversation a été corrigée, exclue ou oubliée depuis votre demande. Rien n’a été envoyé.",
-  );
+  await expect(
+    card(page).getByText("Demande périmée", { exact: true }),
+  ).toBeVisible();
+  await expect(
+    card(page).getByText(
+      "Une source de la mémoire de cette conversation a été corrigée, exclue ou oubliée depuis votre demande. Rien n’a été envoyé.",
+    ),
+  ).toBeVisible();
   await expect(card(page)).not.toContainText("document");
   await expect(
-    card(page).getByRole("button", { name: "Approuver cette action exacte" }),
+    card(page).getByRole("button", { name: "Autoriser une fois" }),
   ).toHaveCount(0);
   const [closed] = (await pcView(request)).tools.proposals.filter(
     (proposal) => proposal.botId === botId,

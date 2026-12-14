@@ -1,4 +1,12 @@
-import { Check, RefreshCw, ShieldCheck, X } from "lucide-react";
+import {
+  Check,
+  ChevronRight,
+  Mail,
+  RefreshCw,
+  Send,
+  Wrench,
+  type LucideIcon,
+} from "lucide-react";
 import type { MessageView } from "../../server/src/protocol";
 import type {
   ExecutionView,
@@ -45,12 +53,16 @@ const VOID_LABELS: Record<string, string> = {
   schema_changed: "le service a changé cet outil depuis l’approbation",
 };
 
+const upperFirst = (text: string) =>
+  text.charAt(0).toUpperCase() + text.slice(1);
+
+/** The full outcome. A warning reads under its line, so it does not repeat the line’s words. */
 function outcomeText(proposal: ToolProposalView): string {
   if (proposal.state === "open")
     return "En attente de votre décision. Rien n’est envoyé sans elle.";
   if (proposal.state === "refused") return "Refusée. Rien n’a été envoyé.";
   if (proposal.state === "stale")
-    return `Périmée : ${staleLabel(proposal)}. Rien n’a été envoyé.`;
+    return `${upperFirst(staleLabel(proposal))}. Rien n’a été envoyé.`;
   const execution = proposal.execution;
   switch (execution?.state) {
     case "approved":
@@ -63,21 +75,20 @@ function outcomeText(proposal: ToolProposalView): string {
       return "Le service signale un échec.";
     case "blocked":
       return execution.category === "input_required"
-        ? "Bloquée : le service demande une saisie supplémentaire. Rien n’a été renvoyé."
-        : "Bloquée par le service.";
+        ? "Le service demande une saisie supplémentaire. Rien n’a été renvoyé."
+        : "Le service a bloqué l’action.";
     case "unknown":
-      return "Résultat inconnu : le service n’a pas confirmé. L’action a peut-être eu lieu. EzraBot ne la renvoie pas.";
+      return "Le service n’a pas confirmé. L’action a peut-être eu lieu. EzraBot ne la renvoie pas.";
     case "voided":
-      return `Annulée avant l’envoi : ${VOID_LABELS[execution.category ?? ""] ?? "une vérification a échoué"}. Rien n’a été envoyé.`;
+      return `${upperFirst(VOID_LABELS[execution.category ?? ""] ?? "une vérification a échoué")}. Rien n’a été envoyé.`;
     default:
       return "Approuvée.";
   }
 }
 
-const ACTION_TITLES: Record<
-  ToolProposalView["state"] | ExecutionView["state"],
-  string
-> = {
+type ActionState = ToolProposalView["state"] | ExecutionView["state"];
+
+const ACTION_TITLES: Record<ActionState, string> = {
   open: "Action proposée",
   refused: "Action refusée",
   stale: "Action périmée",
@@ -90,6 +101,127 @@ const ACTION_TITLES: Record<
   voided: "Action annulée",
 };
 
+/** The one line a decided action folds into. A warning keeps its full outcome visible under it. */
+const DECIDED: Record<
+  Exclude<ActionState, "open">,
+  { line: string; warn: boolean }
+> = {
+  refused: { line: "Accès refusé", warn: false },
+  approved: { line: "Autorisé, envoi en préparation…", warn: false },
+  dispatching: { line: "Autorisé, envoi en cours…", warn: false },
+  completed: { line: "Action terminée", warn: false },
+  stale: { line: "Demande périmée", warn: true },
+  failed: { line: "Action en échec", warn: true },
+  blocked: { line: "Action bloquée", warn: true },
+  unknown: { line: "Résultat inconnu", warn: true },
+  voided: { line: "Annulée avant l’envoi", warn: true },
+};
+
+/** Plain words for the tools EzraBot knows. Any other tool keeps its exact name. */
+const KNOWN_TOOLS: Partial<
+  Record<
+    string,
+    { service: string; question: string; done: string; icon: LucideIcon }
+  >
+> = {
+  GMAIL_FETCH_EMAILS: {
+    service: "Gmail",
+    question: "Je peux consulter tes courriels dans Gmail ?",
+    done: "Courriels consultés",
+    icon: Mail,
+  },
+  GMAIL_SEND_EMAIL: {
+    service: "Gmail",
+    question: "Je peux envoyer ce courriel depuis Gmail ?",
+    done: "Courriel envoyé",
+    icon: Send,
+  },
+};
+
+/** Readable names for common parameters, in reading order. Any other parameter keeps its exact key and comes after them. */
+const PARAMETER_LABELS: ReadonlyArray<readonly [key: string, label: string]> = [
+  ["to", "À"],
+  ["recipient_email", "À"],
+  ["cc", "Cc"],
+  ["bcc", "Cci"],
+  ["subject", "Objet"],
+  ["body", "Message"],
+  ["query", "Recherche"],
+  ["max_results", "Nombre maximal"],
+];
+const LABEL_OF = new Map(PARAMETER_LABELS);
+const RANK_OF = new Map(PARAMETER_LABELS.map(([key], rank) => [key, rank]));
+const rank = (key: string) => RANK_OF.get(key) ?? PARAMETER_LABELS.length;
+
+/** A parameter value as plain text: strings and numbers as they are, a list one item per line, anything else as indented data. */
+function plainValue(value: unknown): string {
+  if (value === null || value === "" || (Array.isArray(value) && !value.length))
+    return "(vide)";
+  if (typeof value === "string") return value;
+  if (typeof value === "number" || typeof value === "boolean")
+    return String(value);
+  if (
+    Array.isArray(value) &&
+    value.every(
+      (item) =>
+        typeof item === "string" && /\S/.test(item) && !item.includes("\n"),
+    )
+  )
+    return value.join("\n");
+  return JSON.stringify(value, null, 2);
+}
+
+/** Everything the person approves: account, source, each exact parameter and the pinned tool version. */
+function ActionFacts({
+  port,
+  proposal,
+  service,
+}: {
+  port: Port;
+  proposal: ToolProposalView;
+  service: string;
+}) {
+  const entries = Object.entries(proposal.arguments).sort(
+    ([a], [b]) => rank(a) - rank(b),
+  );
+  return (
+    <dl className="ez-tools-facts">
+      <div>
+        <dt>Compte</dt>
+        <dd>
+          {proposal.accountAlias} · {service}
+        </dd>
+      </div>
+      {proposal.source && (
+        <div>
+          <dt>Source</dt>
+          <dd>
+            <SourceLine port={port} source={proposal.source} />
+          </dd>
+        </div>
+      )}
+      {entries.map(([key, value]) => (
+        <div key={key}>
+          <dt>{LABEL_OF.get(key) ?? key}</dt>
+          <dd className="ez-tools-value">{plainValue(value)}</dd>
+        </div>
+      ))}
+      {!entries.length && (
+        <div>
+          <dt>Contenu</dt>
+          <dd>Aucun paramètre</dd>
+        </div>
+      )}
+      <div>
+        <dt>Outil</dt>
+        <dd>
+          {proposal.toolSlug} · version {proposal.version}
+        </dd>
+      </div>
+    </dl>
+  );
+}
+
 function ToolCard({
   port,
   proposal,
@@ -100,70 +232,67 @@ function ToolCard({
   const action = useToolCommand(port);
   const execution = proposal.execution;
   const state = execution?.state ?? proposal.state;
-  const title = ACTION_TITLES[state];
-  const open = proposal.state === "open";
-  const details = (
-    <>
-      <dl>
-        <div>
-          <dt>Action</dt>
-          <dd>
-            {proposal.toolSlug} · version {proposal.version}
-          </dd>
-        </div>
-      </dl>
-      <p className="ez-tools-arguments-title">Contenu exact</p>
-      <pre className="ez-tools-arguments">
-        {JSON.stringify(proposal.arguments, null, 2)}
-      </pre>
-      {execution?.logId && (
-        <small>Journal du service : {execution.logId}</small>
-      )}
-      {execution?.summary && (
-        <details>
-          <summary>Résultat reçu du service (donnée externe)</summary>
-          <pre className="ez-tools-arguments">{execution.summary}</pre>
-        </details>
-      )}
-    </>
+  const known = KNOWN_TOOLS[proposal.toolSlug];
+  const service = known?.service ?? proposal.toolkit;
+  const Icon = known?.icon ?? Wrench;
+  const facts = (
+    <ActionFacts port={port} proposal={proposal} service={service} />
   );
+  const decided = state === "open" ? null : DECIDED[state];
   return (
     <section
-      className="ez-tools-card ez-tools-action"
-      aria-label={`${title} ${proposal.toolSlug}`}
+      className="ez-tools-action"
+      aria-label={`${ACTION_TITLES[state]} ${proposal.toolSlug}`}
       data-state={state}
     >
-      <span className="card-label">
-        <ShieldCheck size={14} /> {title}
-        {open && " · Votre confirmation est requise"}
-      </span>
-      <dl>
-        <div>
-          <dt>Service</dt>
-          <dd>{proposal.toolkit}</dd>
-        </div>
-        <div>
-          <dt>Compte</dt>
-          <dd>{proposal.accountAlias}</dd>
-        </div>
-        {proposal.source && (
-          <div>
-            <dt>Source</dt>
-            <dd>
-              <SourceLine port={port} source={proposal.source} />
-            </dd>
+      {decided ? (
+        <details className="ez-tools-receipt">
+          <summary data-warn={decided.warn || undefined}>
+            <Icon size={15} aria-hidden="true" />
+            <span>
+              {state === "completed" && known ? known.done : decided.line}
+            </span>
+            <ChevronRight
+              className="ez-tools-chevron"
+              size={13}
+              aria-hidden="true"
+            />
+          </summary>
+          <div className="ez-tools-receipt-body">
+            {facts}
+            {execution?.logId && (
+              <small>Journal du service : {execution.logId}</small>
+            )}
+            {execution?.summary && (
+              <details>
+                <summary>Résultat reçu du service (donnée externe)</summary>
+                <pre className="ez-tools-arguments">{execution.summary}</pre>
+              </details>
+            )}
           </div>
-        )}
-      </dl>
-      {open && details}
-      <p role="status" className="ez-tools-outcome">
+        </details>
+      ) : (
+        <>
+          <p className="ez-tools-question">
+            {known?.question ??
+              `Je peux utiliser l’outil ${proposal.toolSlug} de ${proposal.toolkit} ?`}
+          </p>
+          {facts}
+        </>
+      )}
+      <p
+        role="status"
+        className={
+          decided?.warn ? "ez-tools-outcome" : "ez-tools-outcome ez-tools-sr"
+        }
+      >
         {outcomeText(proposal)}
       </p>
-      {open && (
-        <div className="actions">
+      {!decided && (
+        <div className="ez-tools-choices">
           <button
             type="button"
-            className="black"
+            className="ez-tools-allow"
             disabled={action.locked}
             onClick={() =>
               void action.send({
@@ -174,12 +303,11 @@ function ToolCard({
               })
             }
           >
-            Approuver cette action exacte
-            <Check size={16} />
+            Autoriser une fois
+            <Check size={16} aria-hidden="true" />
           </button>
           <button
             type="button"
-            className="outline"
             disabled={action.locked}
             onClick={() =>
               void action.send({
@@ -190,15 +318,8 @@ function ToolCard({
             }
           >
             Refuser
-            <X size={15} />
           </button>
         </div>
-      )}
-      {!open && (
-        <details>
-          <summary>{execution ? "Voir le reçu" : "Détails"}</summary>
-          {details}
-        </details>
       )}
       {(execution?.report === "queued" || execution?.report === "running") && (
         <small>Le Bot prépare son compte rendu…</small>

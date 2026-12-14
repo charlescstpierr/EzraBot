@@ -513,7 +513,7 @@ test("la voix ne décide pas une action sensible : la carte reste à approuver d
   expect(posted).toEqual([]);
   await expect(card).toContainText("En attente de votre décision");
   await expect(
-    card.getByRole("button", { name: "Approuver cette action exacte" }),
+    card.getByRole("button", { name: "Autoriser une fois" }),
   ).toBeEnabled();
   const proposal = (await pcView(request)).tools.proposals.find(
     (p) => p.botId === botId,
