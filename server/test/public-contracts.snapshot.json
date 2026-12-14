@@ -1315,7 +1315,9 @@
     "parseSendableCommand": "[function parseSendableCommand/1]"
   },
   "raw": {
+    "GET /m/view (deux Authorization)": "appareil 400 ambiguous_credentials",
     "GET /m/view (deux Host)": "appareil 421 host_refused",
+    "GET /m/view (deux cookies Safari)": "safari 400 ambiguous_credentials",
     "POST /m/agents/commands (65 536 octets)": "appareil 404 not_found « Cette mission n’existe pas. »",
     "POST /m/agents/commands (65 537 octets)": "appareil 422 invalid_command",
     "POST /m/commands (262 144 octets)": "appareil 409 not_found",
@@ -1925,6 +1927,13 @@
       "POST": "anonyme 403 « Origine refusée. » · autre-site 403 « Origine refusée. » · cadre 403 « Origine refusée. » · cadre-autre-site 403 « Origine refusée. » · hôte-étranger 421 · jeton-autre-site 403 « Origine refusée. » · jeton-sans-origine 403 « Origine refusée. » · page 404 « Introuvable. » · page-localhost 404 « Introuvable. » · page-texte 415 · sans-jeton 403 « Session expirée. Rechargez la page. »",
       "PUT": "anonyme 405 · autre-site 405 · cadre 405 · cadre-autre-site 405 · hôte-étranger 421 · jeton-autre-site 405 · jeton-sans-origine 405 · page 405 · page-localhost 405 · page-texte 405 · sans-jeton 405"
     },
+    "/api/tools/audit?limit=0": {
+      "DELETE": "anonyme 405 · autre-site 405 · cadre 405 · cadre-autre-site 405 · hôte-étranger 421 · jeton-autre-site 405 · jeton-sans-origine 405 · page 405 · page-localhost 405 · page-texte 405 · sans-jeton 405",
+      "GET": "anonyme 403 « Session expirée. Rechargez la page. » · autre-site 403 « Session expirée. Rechargez la page. » · cadre 403 « Session expirée. Rechargez la page. » · cadre-autre-site 403 « Session expirée. Rechargez la page. » · hôte-étranger 421 · jeton-autre-site 400 invalid_command · jeton-sans-origine 400 invalid_command · page 400 invalid_command · page-localhost 400 invalid_command · page-texte 400 invalid_command · sans-jeton 403 « Session expirée. Rechargez la page. »",
+      "PATCH": "anonyme 405 · autre-site 405 · cadre 405 · cadre-autre-site 405 · hôte-étranger 421 · jeton-autre-site 405 · jeton-sans-origine 405 · page 405 · page-localhost 405 · page-texte 405 · sans-jeton 405",
+      "POST": "anonyme 403 « Origine refusée. » · autre-site 403 « Origine refusée. » · cadre 403 « Origine refusée. » · cadre-autre-site 403 « Origine refusée. » · hôte-étranger 421 · jeton-autre-site 403 « Origine refusée. » · jeton-sans-origine 403 « Origine refusée. » · page 404 « Introuvable. » · page-localhost 404 « Introuvable. » · page-texte 415 · sans-jeton 403 « Session expirée. Rechargez la page. »",
+      "PUT": "anonyme 405 · autre-site 405 · cadre 405 · cadre-autre-site 405 · hôte-étranger 421 · jeton-autre-site 405 · jeton-sans-origine 405 · page 405 · page-localhost 405 · page-texte 405 · sans-jeton 405"
+    },
     "/api/tools/available": {
       "DELETE": "anonyme 405 · autre-site 405 · cadre 405 · cadre-autre-site 405 · hôte-étranger 421 · jeton-autre-site 405 · jeton-sans-origine 405 · page 405 · page-localhost 405 · page-texte 405 · sans-jeton 405",
       "GET": "anonyme 403 « Session expirée. Rechargez la page. » · autre-site 403 « Session expirée. Rechargez la page. » · cadre 403 « Session expirée. Rechargez la page. » · cadre-autre-site 403 « Session expirée. Rechargez la page. » · hôte-étranger 421 · jeton-autre-site 503 provider_unavailable · jeton-sans-origine 503 provider_unavailable · page 503 provider_unavailable · page-localhost 503 provider_unavailable · page-texte 503 provider_unavailable · sans-jeton 403 « Session expirée. Rechargez la page. »",
@@ -2131,6 +2140,13 @@
     "/m/profile/photo": {
       "DELETE": "anonyme 401 device_unauthorized · appareil 404 not_found « Introuvable. » · autre-origine 403 origin_refused · en-attente 403 pairing_pending · hôte-étranger 421 host_refused · même-origine 404 not_found « Introuvable. » · safari 404 not_found « Introuvable. » · safari-autre-origine 403 origin_refused · safari-cross-site 403 browser_request_refused · safari-et-jeton 400 ambiguous_credentials · safari-sans-origine 404 not_found « Introuvable. » · sans-espace 409 space_mismatch · web 404 not_found « Introuvable. » CORS https://web.invalid",
       "GET": "anonyme 401 device_unauthorized · appareil 200 · autre-origine 403 origin_refused · en-attente 403 pairing_pending · hôte-étranger 421 host_refused · même-origine 200 · safari 200 · safari-autre-origine 403 origin_refused · safari-cross-site 403 browser_request_refused · safari-et-jeton 400 ambiguous_credentials · safari-sans-origine 200 · sans-espace 409 space_mismatch · web 200 CORS https://web.invalid",
+      "PATCH": "anonyme 401 device_unauthorized · appareil 404 not_found « Introuvable. » · autre-origine 403 origin_refused · en-attente 403 pairing_pending · hôte-étranger 421 host_refused · même-origine 404 not_found « Introuvable. » · safari 404 not_found « Introuvable. » · safari-autre-origine 403 origin_refused · safari-cross-site 403 browser_request_refused · safari-et-jeton 400 ambiguous_credentials · safari-sans-origine 404 not_found « Introuvable. » · sans-espace 409 space_mismatch · web 404 not_found « Introuvable. » CORS https://web.invalid",
+      "POST": "anonyme 401 device_unauthorized · appareil 404 not_found « Introuvable. » · autre-origine 403 origin_refused · en-attente 403 pairing_pending · hôte-étranger 421 host_refused · même-origine 404 not_found « Introuvable. » · safari 404 not_found « Introuvable. » · safari-autre-origine 403 origin_refused · safari-cross-site 403 browser_request_refused · safari-et-jeton 400 ambiguous_credentials · safari-sans-origine 403 origin_refused · sans-espace 409 space_mismatch · web 404 not_found « Introuvable. » CORS https://web.invalid",
+      "PUT": "anonyme 401 device_unauthorized · appareil 404 not_found « Introuvable. » · autre-origine 403 origin_refused · en-attente 403 pairing_pending · hôte-étranger 421 host_refused · même-origine 404 not_found « Introuvable. » · safari 404 not_found « Introuvable. » · safari-autre-origine 403 origin_refused · safari-cross-site 403 browser_request_refused · safari-et-jeton 400 ambiguous_credentials · safari-sans-origine 404 not_found « Introuvable. » · sans-espace 409 space_mismatch · web 404 not_found « Introuvable. » CORS https://web.invalid"
+    },
+    "/m/profile/photo?v=obsolete": {
+      "DELETE": "anonyme 401 device_unauthorized · appareil 404 not_found « Introuvable. » · autre-origine 403 origin_refused · en-attente 403 pairing_pending · hôte-étranger 421 host_refused · même-origine 404 not_found « Introuvable. » · safari 404 not_found « Introuvable. » · safari-autre-origine 403 origin_refused · safari-cross-site 403 browser_request_refused · safari-et-jeton 400 ambiguous_credentials · safari-sans-origine 404 not_found « Introuvable. » · sans-espace 409 space_mismatch · web 404 not_found « Introuvable. » CORS https://web.invalid",
+      "GET": "anonyme 401 device_unauthorized · appareil 404 not_found « Aucune photo de profil. » · autre-origine 403 origin_refused · en-attente 403 pairing_pending · hôte-étranger 421 host_refused · même-origine 404 not_found « Aucune photo de profil. » · safari 404 not_found « Aucune photo de profil. » · safari-autre-origine 403 origin_refused · safari-cross-site 403 browser_request_refused · safari-et-jeton 400 ambiguous_credentials · safari-sans-origine 404 not_found « Aucune photo de profil. » · sans-espace 409 space_mismatch · web 404 not_found « Aucune photo de profil. » CORS https://web.invalid",
       "PATCH": "anonyme 401 device_unauthorized · appareil 404 not_found « Introuvable. » · autre-origine 403 origin_refused · en-attente 403 pairing_pending · hôte-étranger 421 host_refused · même-origine 404 not_found « Introuvable. » · safari 404 not_found « Introuvable. » · safari-autre-origine 403 origin_refused · safari-cross-site 403 browser_request_refused · safari-et-jeton 400 ambiguous_credentials · safari-sans-origine 404 not_found « Introuvable. » · sans-espace 409 space_mismatch · web 404 not_found « Introuvable. » CORS https://web.invalid",
       "POST": "anonyme 401 device_unauthorized · appareil 404 not_found « Introuvable. » · autre-origine 403 origin_refused · en-attente 403 pairing_pending · hôte-étranger 421 host_refused · même-origine 404 not_found « Introuvable. » · safari 404 not_found « Introuvable. » · safari-autre-origine 403 origin_refused · safari-cross-site 403 browser_request_refused · safari-et-jeton 400 ambiguous_credentials · safari-sans-origine 403 origin_refused · sans-espace 409 space_mismatch · web 404 not_found « Introuvable. » CORS https://web.invalid",
       "PUT": "anonyme 401 device_unauthorized · appareil 404 not_found « Introuvable. » · autre-origine 403 origin_refused · en-attente 403 pairing_pending · hôte-étranger 421 host_refused · même-origine 404 not_found « Introuvable. » · safari 404 not_found « Introuvable. » · safari-autre-origine 403 origin_refused · safari-cross-site 403 browser_request_refused · safari-et-jeton 400 ambiguous_credentials · safari-sans-origine 404 not_found « Introuvable. » · sans-espace 409 space_mismatch · web 404 not_found « Introuvable. » CORS https://web.invalid"
@@ -11795,6 +11811,10 @@
         "projects": 2,
         "queue": 1
       },
+      "projects": [
+        "projet",
+        "projet-archive"
+      ],
       "shape": {
         ".": "object",
         ".engine": "object",
@@ -12097,6 +12117,9 @@
         "projects": 1,
         "queue": 1
       },
+      "projects": [
+        "projet"
+      ],
       "shape": {
         ".": "object",
         ".engine": "object",

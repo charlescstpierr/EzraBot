@@ -148,7 +148,9 @@ test('gateway rejects insecure TLS configuration and limits pairing attempts wit
     assert.throws(() => createDeviceServer({ ...options, cert: '' }));
     assert.throws(() => createDeviceServer({ ...options, key: '' }));
     for (let n = 0; n < 30; n++) assert.equal((await f.call('/m/pair/claim', {})).status, 422);
-    assert.equal((await f.call('/m/pair/claim', {})).status, 429);
+    const limited = await f.call('/m/pair/claim', {});
+    assert.equal(limited.status, 429);
+    assert.equal((limited.body as { code?: unknown }).code, 'rate_limit');
     assert.equal(f.store.view().messages.length, 0);
   } finally { await f.close(); }
 });

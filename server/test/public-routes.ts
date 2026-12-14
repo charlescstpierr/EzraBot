@@ -7,7 +7,7 @@
  * `public-routes-fixture.ts` holds one record of each kind that a route reads, so a read reaches its handler instead of a 404.
  * Each command dispatcher also gets valid commands that hit known refusals, and each view is checked against its shape.
  * The phone server also gets the raw probes of `public-routes-raw.ts`: bodies at and past a size limit, a body that is not
- * JSON, and two `Host` lines.
+ * JSON, two `Host` lines, two `Authorization` lines and two Safari cookies.
  * Every server runs on a temporary folder, with fake engines and no provider: no probe reaches the network.
  */
 import { createServer, type Server } from 'node:http';
@@ -115,6 +115,7 @@ const PC_ROUTES = [
   '/api/skills/revoke',
   '/api/stream',
   '/api/tools/audit',
+  '/api/tools/audit?limit=0',
   '/api/tools/available',
   '/api/tools/callback',
   '/api/tools/catalog',
@@ -148,6 +149,7 @@ const PHONE_ROUTES = [
   '/m/pair/claim',
   '/m/pair/status',
   '/m/profile/photo',
+  '/m/profile/photo?v=obsolete',
   '/m/view',
 ] as const;
 
@@ -299,9 +301,16 @@ function shapeOf(value: unknown, path = '', shape = new Map<string, Set<string>>
   return shape;
 }
 
+/** The sorted names of the projects of a view, or nothing for a view without projects. */
+function projectNames(body: unknown): { projects?: string[] } {
+  const projects = (body as { projects?: unknown }).projects;
+  if (!Array.isArray(projects)) return {};
+  return { projects: projects.map(project => String((project as { name?: unknown }).name)).sort() };
+}
+
 /**
- * The status of each view, whether its schema parses it, the shape of its JSON, and the number of items of each array at
- * its top level: a record that a view should hide changes a count, not a shape.
+ * The status of each view, whether its schema parses it, the shape of its JSON, the number of items of each array at
+ * its top level, and the names of its projects: a record that a view should hide changes a count or a name, not a shape.
  */
 async function probeViews(target: Target, views: Record<string, z.ZodType | null>, caller: Caller): Promise<Record<string, unknown>> {
   const results: Record<string, unknown> = {};
@@ -315,6 +324,7 @@ async function probeViews(target: Target, views: Record<string, z.ZodType | null
       ...(parsed ? { schema: parsed.success ? 'valide' : parsed.error.issues.map(issue => `${issue.path.join('.')}: ${issue.message}`) } : {}),
       shape,
       items: Object.fromEntries(Object.entries(body as object).flatMap(([key, item]) => Array.isArray(item) ? [[key, item.length]] : [])),
+      ...projectNames(body),
     };
   }
   return results;
@@ -415,7 +425,7 @@ async function probePhone(fixture: Fixture): Promise<PhoneAnswers> {
     const preflight = await send(port, 'OPTIONS', '/m/view', { origin: webOrigin });
     const allowed = ['origin', 'methods', 'headers'].map(name => preflight.headers[`access-control-allow-${name}`]);
     const cors = [preflight.status, ...allowed].join(' · ');
-    return { routes, commands, views, cors, raw: await probePhoneRaw(port, device) };
+    return { routes, commands, views, cors, raw: await probePhoneRaw(port, device, callerNamed(callers, 'safari')) };
   } finally {
     await closeServer(listening);
     await worker.close();

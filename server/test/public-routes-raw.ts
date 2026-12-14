@@ -1,29 +1,49 @@
 /**
  * How `public-routes.ts` sends a probe and what it keeps of the answer, with the raw probes that a JSON command cannot
- * express: a body at and past a size limit, a body that is not JSON, and a request with two `Host` lines, which
- * `node:http` cannot send.
+ * express: a body at and past a size limit, a body that is not JSON, a request with two `Host` lines, which `node:http`
+ * cannot send, and a request with two `Authorization` lines or two Safari cookies.
  */
 import { request, type IncomingHttpHeaders } from 'node:http';
 import { connect } from 'node:net';
 
 export type Reply = { status: number; headers: IncomingHttpHeaders; body: string };
 
-/** A raw request, so the probe sets `Host`, `Origin` and `Cookie` itself. An event stream is closed once its headers arrive. */
-export function send(port: number, method: string, path: string, headers: Record<string, string>, json = '{}', contentType = 'application/json'): Promise<Reply> {
+/** A probe without an answer after this time fails, so a server that hangs fails the test instead of blocking it. */
+const PROBE_TIMEOUT_MS = 5_000;
+
+/** Destroys `socket` with a clear error when no answer to `what` came within `PROBE_TIMEOUT_MS`. Returns the clear function. */
+function deadline(socket: { destroy(error: Error): void }, what: string): () => void {
+  const timer = setTimeout(() => socket.destroy(new Error(`Pas de réponse en ${PROBE_TIMEOUT_MS} ms : ${what}`)), PROBE_TIMEOUT_MS);
+  return () => clearTimeout(timer);
+}
+
+/**
+ * A raw request, so the probe sets `Host`, `Origin` and `Cookie` itself. A header given as an array is sent once per value.
+ * An event stream is closed once its headers arrive.
+ */
+export function send(
+  port: number, method: string, path: string, headers: Record<string, string | string[]>, json = '{}', contentType = 'application/json',
+): Promise<Reply> {
   const body = method === 'GET' || method === 'OPTIONS' ? undefined : json;
   const typed = body ? { 'content-type': contentType, 'content-length': String(Buffer.byteLength(body)) } : {};
   const all = { host: `127.0.0.1:${port}`, ...typed, ...headers };
   return new Promise((done, fail) => {
     const req = request({ host: '127.0.0.1', port, method, path, headers: all }, res => {
       if (String(res.headers['content-type']).startsWith('text/event-stream')) {
+        clear();
         res.destroy();
         return done({ status: res.statusCode ?? 0, headers: res.headers, body: '' });
       }
       const chunks: Buffer[] = [];
       res.on('data', (chunk: Buffer) => chunks.push(chunk));
-      res.on('end', () => done({ status: res.statusCode ?? 0, headers: res.headers, body: Buffer.concat(chunks).toString('utf8') }));
+      res.on('error', fail);
+      res.on('end', () => {
+        clear();
+        done({ status: res.statusCode ?? 0, headers: res.headers, body: Buffer.concat(chunks).toString('utf8') });
+      });
     });
-    req.on('error', fail);
+    const clear = deadline(req, `${method} ${path}`);
+    req.on('error', error => { clear(); fail(error); });
     req.end(body);
   });
 }
@@ -48,10 +68,11 @@ export function outcome(reply: Reply): string {
   ].join(' ');
 }
 
-/** `json` followed by spaces up to exactly `bytes` bytes: `JSON.parse` accepts spaces after the value. */
+/** `json` followed by spaces up to exactly `bytes` bytes: `JSON.parse` accepts spaces after the value. A space is one byte. */
 function padded(json: string, bytes: number): string {
-  if (Buffer.byteLength(json) > bytes) throw new Error(`Corps de sonde plus long que ${bytes} octets.`);
-  return json.padEnd(bytes, ' ');
+  const size = Buffer.byteLength(json);
+  if (size > bytes) throw new Error(`Corps de sonde plus long que ${bytes} octets.`);
+  return json + ' '.repeat(bytes - size);
 }
 
 const WORK_CANCEL = JSON.stringify({ type: 'work.cancel', requestId: 'sonde-brute-1', workId: 'travail-absent' });
@@ -88,22 +109,33 @@ function sendTwoHosts(port: number, path: string, headers: Record<string, string
   const lines = [`GET ${path} HTTP/1.0`, `Host: ${host}`, `Host: ${host}`, ...Object.entries(headers).map(([name, value]) => `${name}: ${value}`)];
   return new Promise((done, fail) => {
     const socket = connect({ host: '127.0.0.1', port }, () => socket.end(`${lines.join('\r\n')}\r\n\r\n`));
+    const clear = deadline(socket, `GET ${path} (deux Host)`);
     const chunks: Buffer[] = [];
     socket.on('data', (chunk: Buffer) => chunks.push(chunk));
-    socket.on('end', () => done(parseAnswer(Buffer.concat(chunks).toString('utf8'))));
-    socket.on('error', fail);
+    socket.on('end', () => { clear(); done(parseAnswer(Buffer.concat(chunks).toString('utf8'))); });
+    socket.on('error', error => { clear(); fail(error); });
   });
 }
 
+type Caller = { name: string; headers(): Record<string, string> };
+
 /**
- * The raw probes of the phone server, by `caller`: the bodies of `PHONE_BODIES`, then `/m/view` with two `Host` lines.
- * The key is the request and its note; the value is what `caller` got.
+ * The raw probes of the phone server: the bodies of `PHONE_BODIES` and `/m/view` with two `Host` lines, by `app`; then
+ * `/m/view` with its `Authorization` line twice, by `app`, and with its Safari cookie twice in one `Cookie` line, by
+ * `safari`. Each duplicate carries the same valid credential. The key is the request and its note; the value is who sent
+ * it and what came back.
  */
-export async function probePhoneRaw(port: number, caller: { name: string; headers(): Record<string, string> }): Promise<Record<string, string>> {
+export async function probePhoneRaw(port: number, app: Caller, safari: Caller): Promise<Record<string, string>> {
   const results: Record<string, string> = {};
   for (const { route, note, body } of PHONE_BODIES) {
-    results[`POST ${route} (${note})`] = `${caller.name} ${outcome(await send(port, 'POST', route, caller.headers(), body))}`;
+    results[`POST ${route} (${note})`] = `${app.name} ${outcome(await send(port, 'POST', route, app.headers(), body))}`;
   }
-  results['GET /m/view (deux Host)'] = `${caller.name} ${outcome(await sendTwoHosts(port, '/m/view', caller.headers()))}`;
+  results['GET /m/view (deux Host)'] = `${app.name} ${outcome(await sendTwoHosts(port, '/m/view', app.headers()))}`;
+  const bearer = app.headers();
+  const twoBearers = { ...bearer, authorization: [bearer.authorization ?? '', bearer.authorization ?? ''] };
+  results['GET /m/view (deux Authorization)'] = `${app.name} ${outcome(await send(port, 'GET', '/m/view', twoBearers))}`;
+  const cookie = safari.headers();
+  const twoCookies = { ...cookie, cookie: `${cookie.cookie}; ${cookie.cookie}` };
+  results['GET /m/view (deux cookies Safari)'] = `${safari.name} ${outcome(await send(port, 'GET', '/m/view', twoCookies))}`;
   return results;
 }
