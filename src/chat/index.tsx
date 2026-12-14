@@ -10,7 +10,7 @@ import {
 } from "react";
 import { Square, Volume2 } from "lucide-react";
 import { LIMITS } from "../../server/src/constants";
-import type { BotView, MessageView } from "../../server/src/protocol";
+import type { BotView, MessageView, WorkView } from "../../server/src/protocol";
 import type { DraftBook } from "../../server/web/drafts";
 import { profilePhotoUrl } from "../api";
 import type { ReplyPartial } from "../../server/src/live-protocol";
@@ -26,6 +26,7 @@ import { useTheme, type ThemeMode } from "../theme";
 import { ThreadBar } from "./threads";
 import { SkillDraftModal } from "./skill-draft-modal";
 import { MessageFiles } from "./files";
+import { NonTaskWorkControls, answeringInChat } from "../documents/work";
 import {
   ChatComposer,
   composers,
@@ -501,14 +502,18 @@ function Thread({
   const beforeEarlier = useRef<{ height: number; top: number } | null>(null);
   const restoringEarlier = useRef(false);
   const restoringReset = useRef<number | null>(null);
-  const running = useMemo(() => {
+  const liveWorks = useMemo(() => {
     const asked = new Set(messages.map((m) => m.id));
-    return port.view.works.filter(
-      (w) =>
-        w.attempt?.lane === "chat" &&
-        w.attempt.state === "running" &&
-        asked.has(w.requestMessageId),
-    );
+    const works = new Map<string, WorkView>();
+    for (const work of port.view.works) {
+      if (!asked.has(work.requestMessageId)) continue;
+      if (
+        (work.attempt?.lane === "chat" && work.attempt.state === "running") ||
+        answeringInChat(work)
+      )
+        works.set(work.id, work);
+    }
+    return works;
   }, [port.view.works, messages]);
   /** A reply shows only in the thread its work is known to belong to. Until then it waits, hidden. */
   function threadOf(workId: string): string | undefined {
@@ -530,7 +535,8 @@ function Thread({
       stillWriting(p, port.view.works),
   );
   const writtenChars = writing.reduce((n, p) => n + p.reply.length, 0);
-  const answering = running.map(
+  const answering = Array.from(
+    liveWorks.values(),
     (w) =>
       writing.find((p) => p.workId === w.id) ?? {
         workId: w.id,
@@ -541,8 +547,13 @@ function Thread({
   );
   const replies = [
     ...answering,
-    ...writing.filter((p) => !answering.some((a) => a.workId === p.workId)),
+    ...writing.filter((p) => !liveWorks.has(p.workId)),
   ];
+  const animatedReply = replies.reduce<string | undefined>(
+    (last, p) =>
+      liveWorks.get(p.workId)?.state === "pending" ? last : p.workId,
+    undefined,
+  );
   const dictation = useDictation({
     append(words) {
       const spoken = words.trim();
@@ -582,7 +593,10 @@ function Thread({
     const ids = new Set<string>();
     for (const task of port.view.tasks) ids.add(task.requestMessageId);
     for (const work of port.view.works)
-      if (work.state !== "done" || work.versions.length > 0)
+      if (
+        (work.state !== "done" || work.versions.length > 0) &&
+        !answeringInChat(work)
+      )
         ids.add(work.requestMessageId);
     return ids;
   }, [port.view.tasks, port.view.works]);
@@ -803,8 +817,9 @@ function Thread({
           </button>
         )}
         {rows}
-        {replies.map((p, i) => {
+        {replies.map((p) => {
           const author = botsById.get(p.botId);
+          const work = liveWorks.get(p.workId);
           return (
             <div key={p.workId} className="ez-chat-row ez-chat-row-assistant">
               {author && (
@@ -813,7 +828,7 @@ function Thread({
                   color={author.color}
                   size={32}
                   live={
-                    i < replies.length - 1
+                    p.workId !== animatedReply
                       ? undefined
                       : p.reply
                         ? "writing"
@@ -827,12 +842,15 @@ function Thread({
               >
                 <div className="ez-chat-author">
                   <strong>{author?.name ?? "Bot supprimé"}</strong>
-                  <small>écrit…</small>
+                  <small>
+                    {work?.state === "pending" ? "en attente…" : "écrit…"}
+                  </small>
+                  {work && answeringInChat(work) && (
+                    <NonTaskWorkControls port={port} work={work} />
+                  )}
                 </div>
-                {p.reply ? (
+                {p.reply && (
                   <StreamingVisualMessage text={p.reply} final={p.final} />
-                ) : (
-                  <p>…</p>
                 )}
               </article>
             </div>
