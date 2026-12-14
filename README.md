@@ -63,7 +63,7 @@ Faux rouges connus. Dans ces cas, les violations déplacées comptent comme nouv
 
 - un fichier est découpé, ou un `git mv` change plus de 50 % du fichier : git peut ne pas voir de renommage ;
 - un fichier est déplacé et un autre fichier prend son ancien chemin, par exemple `a.ts` passe à `a/index.ts` et `a.ts` reste avec une réexportation : git peut voir l’ancien chemin modifié et le nouveau copié. Le contrôle ignore les copies ;
-- un fichier en remplace un autre (`git rm b.ts && git mv a.ts b.ts`) et les deux fichiers sont petits (moins de 400 octets environ) : git peut voir `b.ts` modifié, sans renommage. `b.ts` garde alors ses propres nombres de la base : le contrôle passe si les nouveaux nombres ne les dépassent pas, et échoue sinon.
+- un fichier en remplace un autre (`git rm b.ts && git mv a.ts b.ts`) : git peut voir `b.ts` modifié, sans renommage, par exemple quand les deux fichiers sont petits (moins de 400 octets environ) ou que leurs contenus se ressemblent. `b.ts` garde alors ses propres nombres de la base : le contrôle passe si les nouveaux nombres ne les dépassent pas, et échoue sinon.
 
 Dans ces cas, corriger les violations, ou fusionner d’abord le déplacement seul dans une PR, puis la modification dans une autre.
 
