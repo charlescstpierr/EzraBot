@@ -287,11 +287,11 @@
   flex-wrap: wrap;
 }
 .ez-chat-live .ez-chat-author .ez-doc-btn {
+  margin-left: auto;
   min-height: 32px;
   padding: 4px 10px;
 }
 .ez-chat-live .ez-chat-author small {
-  margin-left: auto;
   color: var(--ez-muted-foreground);
   font-size: 11px;
 }
@@ -479,7 +479,7 @@
 .ez-chat-composer {
   position: relative;
   align-items: center;
-  border-radius: 999px;
+  border-radius: 24px;
   padding: 4px 6px;
 }
 .ez-chat-composer button {
@@ -660,7 +660,10 @@
   margin-left: 4px;
   font-size: inherit;
 }
-/* La photo du profil répond à la mascotte : même taille, en bas de la bulle, mais à droite. */
+.ez-chat-user:has(> .ez-chat-bubble:not(:last-child)) + .ez-chat-photo {
+  align-self: flex-start;
+  margin-top: 10px;
+}
 .ez-chat-photo {
   flex: none;
   width: 32px;
