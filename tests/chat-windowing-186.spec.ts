@@ -30,7 +30,7 @@ async function longThread(page: Page, view: AppView) {
 const rows = (page: Page) => page.locator(".ez-chat-scroll [data-message-id]");
 const scrollBox = (page: Page) => page.locator(".ez-chat-scroll");
 
-test("un long fil ne monte que ses 18 derniers messages et s’ouvre en bas", async ({
+test("un long fil ne monte que ses 18 derniers messages, s’ouvre en bas, et afficher les précédents garde la place de lecture", async ({
   page,
   request,
 }) => {
@@ -46,14 +46,6 @@ test("un long fil ne monte que ses 18 derniers messages et s’ouvre en bas", as
       name: "Afficher les 50 messages précédents (62 masqués)",
     }),
   ).toBeVisible();
-});
-
-test("afficher les messages précédents garde la place de lecture", async ({
-  page,
-  request,
-}) => {
-  await longThread(page, await (await request.get("/api/view")).json());
-  await expect(rows(page)).toHaveCount(18);
   await scrollBox(page).evaluate((el) => (el.scrollTop = 0));
   const anchor = page.locator('[data-message-id="win-62"]');
   const offset = () =>

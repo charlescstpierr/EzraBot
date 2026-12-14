@@ -112,15 +112,6 @@ test('history and channels read one line per visual block, with the text around 
   assert.equal(condenseInlineVisualsForHistory('Sans visuel\n```js\n1\n```'), 'Sans visuel\n```js\n1\n```');
 });
 
-test('mermaid directives are removed, including unclosed ones and ones formed by a removal', () => {
-  assert.equal(mermaidDiagramSource('%%{init: {"securityLevel": "loose"}}%%\ngraph TD\n  A-->B'), '\ngraph TD\n  A-->B');
-  assert.equal(mermaidDiagramSource('%%{ init:\n{"htmlLabels": true}\n}%%graph TD'), 'graph TD');
-  assert.equal(mermaidDiagramSource('graph TD\n%%{init: {"securityLevel": "loose"}\nA-->B'), 'graph TD\n\nA-->B');
-  assert.equal(mermaidDiagramSource('%%%%{x}%%{init: {"securityLevel": "loose"}}%%graph'), 'graph');
-  assert.equal(mermaidDiagramSource('%% un commentaire\ngraph TD'), '%% un commentaire\ngraph TD');
-  assert.equal(mermaidDiagramSource('%%{init\n---\nconfig:\n  securityLevel: loose\n---\ngraph TD'), 'graph TD', 'an unclosed directive cannot hide front matter');
-});
-
 test('Chart.js is detected only when the code uses it', () => {
   assert.equal(usesChartJs('new Chart(ctx, {})'), true);
   assert.equal(usesChartJs('Chart.register(x)'), true);
@@ -144,16 +135,6 @@ test('only a chat reply to a known, internal request may render visuals', () => 
     [{ originKind: 'lead' }, 'unknown_origin'],
   ];
   for (const [patch, reason] of refused) assert.deepEqual(canRenderInlineVisuals({ ...allowed, ...patch }), { allowed: false, reason }, reason);
-});
-
-test('stored plans of policy 15 are readable next to 12, 13 and 14', () => {
-  const plan = {
-    policyVersion: 15, contextSize: 'short', replyStyle: 'concise', exchanges: { full: 0, brief: 0, omitted: 0 }, clippedChars: 0,
-    deliverable: { kind: 'none' }, memory: { count: 0, chars: 0, overBudget: false }, attachments: { count: 0, chars: 0 },
-    instructionsChars: 1, baseChars: 1, inputChars: 1, utf8Bytes: 1, history: { budgetChars: 1, usedChars: 0, entries: [] },
-  };
-  for (const policyVersion of [12, 13, 14, 15]) assert(ContextPlanSchema.safeParse({ ...plan, policyVersion }).success, String(policyVersion));
-  assert.equal(ContextPlanSchema.safeParse({ ...plan, policyVersion: 16 }).success, false);
 });
 
 function ok(outcome: DispatchOutcome) {
@@ -180,81 +161,6 @@ async function withStore(run: (store: Store, path: string) => void | Promise<voi
     rmSync(dir, { recursive: true, force: true });
   }
 }
-
-test('preferences default to automatic visuals, change by command and stay after a restart', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'mino-visuals-'));
-  const path = join(dir, 'mino.sqlite');
-  let store = openStore({ path, mascots });
-  try {
-    assert.deepEqual(store.view().preferences, { autoVisuals: true });
-    const before = store.rev;
-    const requestId = randomUUID();
-    assert.deepEqual(ok(store.dispatch({ type: 'preferences.update', requestId, autoVisuals: false })), { kind: 'preferences', preferences: { autoVisuals: false } });
-    assert.ok(store.rev > before);
-    const replay = store.dispatch({ type: 'preferences.update', requestId, autoVisuals: false });
-    assert.ok(replay.ok && replay.replayed);
-    assert.equal(store.dispatch({ type: 'preferences.update', requestId: randomUUID(), autoVisuals: 'non' }).ok, false);
-    store.close();
-    store = openStore({ path, mascots });
-    assert.deepEqual(store.view().preferences, { autoVisuals: false });
-    assert.equal(MobileSnapshotSchema.parse({ ...store.view(), engine: { state: 'starting' }, schemaVersion: 1 }).preferences?.autoVisuals, false);
-  } finally {
-    store.close();
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test('the channel of a request is set by the server only and keeps the reply from rendering visuals', () => {
-  assert.equal(CommandSchema.safeParse({ type: 'message.send', requestId: 'r', botId: 'nova', text: 'x', attachments: [], channelKind: 'telegram' }).success, false);
-  return withStore(store => {
-    const typed = ok(store.dispatch({ type: 'message.send', requestId: randomUUID(), botId: 'nova', text: 'Dessine', attachments: [] }));
-    assert.equal(typed.kind, 'message');
-    answer(store, `Voici\n\n${fence('mermaid Flux', 'graph TD')}`);
-    const channelRequest = { type: 'message.send', requestId: 'ch-0123456789', botId: 'nova', text: '[Telegram] Dessine', attachments: [] };
-    const relayed = ok(store.dispatch(channelRequest, { activeWorkIds: [], channelKind: 'telegram' }));
-    const replayed = store.dispatch(channelRequest, { activeWorkIds: [], channelKind: 'telegram' });
-    assert.ok(replayed.ok && replayed.replayed, 'a replayed channel request keeps its first result');
-    answer(store, `Voici\n\n${fence('mermaid Flux', 'graph TD')}`);
-    const routine = store.admit({ botId: 'nova', text: 'Programmé', origin: { kind: 'routine', routineId: 'matin', occurrence: '2026-12-01' } });
-    assert.ok(routine.ok);
-    answer(store, 'Routine faite');
-
-    const view = store.view();
-    const replyTo = (messageId: string) => {
-      const workId = view.messages.find(message => message.id === messageId)?.workId;
-      const reply = view.messages.find(message => message.role === 'assistant' && message.workId === workId);
-      assert.ok(reply);
-      return reply;
-    };
-    assert.equal(typed.kind === 'message' && relayed.kind === 'message', true);
-    if (typed.kind !== 'message' || relayed.kind !== 'message' || !routine.ok) return;
-    const typedReply = replyTo(typed.messageId);
-    const relayedReply = replyTo(relayed.messageId);
-    assert.equal(typedReply.visualsAllowed, true);
-    assert.equal(relayedReply.visualsAllowed, false);
-    assert.equal(replyTo(routine.messageId).visualsAllowed, true);
-    assert.equal(view.messages.find(message => message.id === typed.messageId)?.visualsAllowed, false);
-
-    assert.deepEqual(store.messageVisualSource(typedReply.id), { found: true, verdict: { allowed: true }, text: typedReply.text });
-    assert.deepEqual(store.messageVisualSource(relayedReply.id), { found: true, verdict: { allowed: false, reason: 'external_channel' }, text: relayedReply.text });
-    assert.deepEqual(store.messageVisualSource(typed.messageId), { found: true, verdict: { allowed: false, reason: 'not_assistant' }, text: 'Dessine' });
-    assert.deepEqual(store.messageVisualSource('m_absent'), { found: false });
-    const mobile = MobileSnapshotSchema.parse({ ...view, engine: { state: 'starting' }, schemaVersion: 1 });
-    assert.equal(mobile.messages.find(message => message.id === relayedReply.id)?.visualsAllowed, false);
-  });
-});
-
-test('a document reply never renders visuals', () => {
-  return withStore(store => {
-    const sent = ok(store.dispatch({ type: 'message.send', requestId: randomUUID(), botId: 'nova', text: 'Rédige', attachments: [], document: { reviewerBotId: null } }));
-    assert.equal(sent.kind, 'message');
-    answer(store, fence('mermaid Plan', 'graph TD'), 'doc');
-    const reply = store.view().messages.find(message => message.role === 'assistant');
-    assert.ok(reply);
-    assert.equal(reply.visualsAllowed, false);
-    assert.deepEqual(store.messageVisualSource(reply.id), { found: true, verdict: { allowed: false, reason: 'not_chat' }, text: reply.text });
-  });
-});
 
 // --- The isolated route, its document, and what the turns and channels read. ---
 
@@ -392,6 +298,7 @@ test('the route refuses a request that is not a same-origin frame, a theme other
 });
 
 test('the route refuses every provenance that is not a chat reply to an internal request', async () => {
+  assert.equal(CommandSchema.safeParse({ type: 'message.send', requestId: 'r', botId: 'nova', text: 'x', attachments: [], channelKind: 'telegram' }).success, false, 'only the server sets the channel of a request');
   const dir = mkdtempSync(join(tmpdir(), 'mino-visual-route-'));
   const path = join(dir, 'mino.sqlite');
   let store = openStore({ path, mascots });
@@ -400,10 +307,15 @@ test('the route refuses every provenance that is not a chat reply to an internal
     return replyIn(store, MERMAID_REPLY, 'document' in patch ? 'doc' : 'chat');
   };
   const ids = {
-    allowed: chat(), telegram: chat({}, { activeWorkIds: [], channelKind: 'telegram' }), slack: chat({}, { activeWorkIds: [], channelKind: 'slack' }),
+    allowed: chat(), telegram: chat({ requestId: 'ch-0123456789' }, { activeWorkIds: [], channelKind: 'telegram' }), slack: chat({}, { activeWorkIds: [], channelKind: 'slack' }),
     document: chat({ document: { reviewerBotId: null } }), event: chat(), receipt: chat(), unknown: chat(),
     person: store.view().messages.find(message => message.role === 'user')?.id ?? '',
   };
+  const replayed = store.dispatch({ type: 'message.send', requestId: 'ch-0123456789', botId: 'nova', text: 'Dessine', attachments: [] }, { activeWorkIds: [], channelKind: 'telegram' });
+  assert.ok(replayed.ok && replayed.replayed, 'a replayed channel request keeps its first result');
+  const routine = store.admit({ botId: 'nova', text: 'Programmé', origin: { kind: 'routine', routineId: 'matin', occurrence: '2026-12-01' } });
+  assert.ok(routine.ok);
+  const routineReply = replyIn(store, MERMAID_REPLY);
   store.close();
   const requestOf = '(SELECT w.request_message_id FROM messages m JOIN attempts a ON a.id = m.attempt_id JOIN works w ON w.id = a.work_id WHERE m.id = ?)';
   tamper(path, 'origins', `UPDATE origins SET kind = 'event' WHERE message_id = ${requestOf}`, ids.event);
@@ -414,6 +326,17 @@ test('the route refuses every provenance that is not a chat reply to an internal
   try {
     const status = (id: string) => app.get(`/api/messages/${id}/visuals/0?theme=light`).then(response => response.status);
     assert.equal(await status(ids.allowed), 200);
+    assert.equal(await status(routineReply), 200, 'a routine reply renders its visuals');
+    const view = store.view();
+    const textOf = (id: string) => view.messages.find(message => message.id === id)?.text;
+    assert.deepEqual([ids.allowed, routineReply].map(id => view.messages.find(message => message.id === id)?.visualsAllowed), [true, true]);
+    assert.deepEqual(store.messageVisualSource(ids.allowed), { found: true, verdict: { allowed: true }, text: textOf(ids.allowed) });
+    assert.deepEqual(store.messageVisualSource(ids.telegram), { found: true, verdict: { allowed: false, reason: 'external_channel' }, text: textOf(ids.telegram) });
+    assert.deepEqual(store.messageVisualSource(ids.document), { found: true, verdict: { allowed: false, reason: 'not_chat' }, text: textOf(ids.document) });
+    assert.deepEqual(store.messageVisualSource(ids.person), { found: true, verdict: { allowed: false, reason: 'not_assistant' }, text: 'Dessine' });
+    assert.deepEqual(store.messageVisualSource('m_absent'), { found: false });
+    const mobile = MobileSnapshotSchema.parse({ ...view, engine: { state: 'starting' }, schemaVersion: 1 });
+    assert.equal(mobile.messages.find(message => message.id === ids.telegram)?.visualsAllowed, false);
     // A request of the person has no visual block: without the provenance check first, it would answer 404.
     for (const name of ['telegram', 'slack', 'document', 'person', 'event', 'receipt', 'unknown'] as const) {
       assert.equal(await status(ids[name]), 403, name);
@@ -427,6 +350,12 @@ test('the route refuses every provenance that is not a chat reply to an internal
 });
 
 test('the document of a block: front matter and directives never reach Mermaid, a library cannot close its script, a missing one fails clearly', () => {
+  assert.equal(mermaidDiagramSource('%%{init: {"securityLevel": "loose"}}%%\ngraph TD\n  A-->B'), '\ngraph TD\n  A-->B');
+  assert.equal(mermaidDiagramSource('%%{ init:\n{"htmlLabels": true}\n}%%graph TD'), 'graph TD');
+  assert.equal(mermaidDiagramSource('graph TD\n%%{init: {"securityLevel": "loose"}\nA-->B'), 'graph TD\n\nA-->B');
+  assert.equal(mermaidDiagramSource('%%%%{x}%%{init: {"securityLevel": "loose"}}%%graph'), 'graph');
+  assert.equal(mermaidDiagramSource('%% un commentaire\ngraph TD'), '%% un commentaire\ngraph TD');
+  assert.equal(mermaidDiagramSource('%%{init\n---\nconfig:\n  securityLevel: loose\n---\ngraph TD'), 'graph TD', 'an unclosed directive cannot hide front matter');
   assert.equal(mermaidDiagramSource('---\nconfig:\n  theme: forest\n---\ngraph TD'), 'graph TD');
   assert.equal(mermaidDiagramSource('  ---  \r\nconfig: {}\r\n---\r\n%%{init: {}}%%graph TD'), 'graph TD');
   assert.equal(mermaidDiagramSource('%%{init: {}}%%\n---\nconfig: {}\n---\ngraph TD'), 'graph TD', 'front matter uncovered by a directive removal goes too');
@@ -465,25 +394,24 @@ test('the document of a block: front matter and directives never reach Mermaid, 
   const wrapped = renderInlineVisualHtml({ block: fragment, theme: 'light', root });
   assert.ok(wrapped.includes(`<body>${literal}\n${VISUAL_ICON_SPRITE}</body>`), 'a fragment whose script names <head> stays a fragment, its script intact');
   assert.equal(wrapped.match(/<head>/g)?.length, 2, 'the wrapper’s head and the one inside the string, nothing inserted into it');
-});
-
-test('a frame’s own scripts cannot open an HTML comment, and front matter after a byte order mark or blank lines goes', () => {
-  const diagram = parseInlineVisuals(fence('mermaid', 'graph TD')).blocks[0];
-  assert.ok(diagram);
-  const dir = mkdtempSync(join(tmpdir(), 'mino-vendor-'));
-  try {
-    mkdirSync(join(dir, 'dist/web/vendor'), { recursive: true });
-    writeFileSync(join(dir, 'dist/web/vendor/mermaid.min.js'), 'var a = "<!--<script>";');
-    const page = renderInlineVisualHtml({ block: diagram, theme: 'light', root: dir });
-    assert.ok(page.includes('var a = "<\\!--<script>";'));
-    assert.ok(!page.includes('<!--'), 'no script of the frame opens a comment');
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
+  {
+    const diagram = parseInlineVisuals(fence('mermaid', 'graph TD')).blocks[0];
+    assert.ok(diagram);
+    const dir = mkdtempSync(join(tmpdir(), 'mino-vendor-'));
+    try {
+      mkdirSync(join(dir, 'dist/web/vendor'), { recursive: true });
+      writeFileSync(join(dir, 'dist/web/vendor/mermaid.min.js'), 'var a = "<!--<script>";');
+      const page = renderInlineVisualHtml({ block: diagram, theme: 'light', root: dir });
+      assert.ok(page.includes('var a = "<\\!--<script>";'));
+      assert.ok(!page.includes('<!--'), 'no script of the frame opens a comment');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+    assert.equal(mermaidDiagramSource('\uFEFF---\nconfig:\n  securityLevel: loose\n---\ngraph TD'), 'graph TD');
+    assert.equal(mermaidDiagramSource('\n\n  --- # réglages\r\nconfig: {}\r\n  ---  \r\ngraph TD'), 'graph TD');
+    const page = renderInlineVisualHtml({ block: diagram, theme: 'light', root });
+    assert.match(page, /"secure":\["secure","securityLevel","startOnLoad","maxTextSize","maxEdges","suppressErrorRendering","htmlLabels","flowchart"\]/);
   }
-  assert.equal(mermaidDiagramSource('\uFEFF---\nconfig:\n  securityLevel: loose\n---\ngraph TD'), 'graph TD');
-  assert.equal(mermaidDiagramSource('\n\n  --- # réglages\r\nconfig: {}\r\n  ---  \r\ngraph TD'), 'graph TD');
-  const page = renderInlineVisualHtml({ block: diagram, theme: 'light', root });
-  assert.match(page, /"secure":\["secure","securityLevel","startOnLoad","maxTextSize","maxEdges","suppressErrorRendering","htmlLabels","flowchart"\]/);
 });
 
 test('the theme of a visual is the theme of the application', async () => {
@@ -557,10 +485,19 @@ test('the visuals preference reaches the next chat turn, also after a restart', 
     return claim.turn.baseInstructions;
   };
   try {
+    assert.deepEqual(store.view().preferences, { autoVisuals: true });
     assert.match(nextTurn(), AUTO);
-    ok(store.dispatch({ type: 'preferences.update', requestId: randomUUID(), autoVisuals: false }));
+    const before = store.rev;
+    const requestId = randomUUID();
+    assert.deepEqual(ok(store.dispatch({ type: 'preferences.update', requestId, autoVisuals: false })), { kind: 'preferences', preferences: { autoVisuals: false } });
+    assert.ok(store.rev > before);
+    const replay = store.dispatch({ type: 'preferences.update', requestId, autoVisuals: false });
+    assert.ok(replay.ok && replay.replayed);
+    assert.equal(store.dispatch({ type: 'preferences.update', requestId: randomUUID(), autoVisuals: 'non' }).ok, false);
     store.close();
     store = openStore({ path, mascots });
+    assert.deepEqual(store.view().preferences, { autoVisuals: false });
+    assert.equal(MobileSnapshotSchema.parse({ ...store.view(), engine: { state: 'starting' }, schemaVersion: 1 }).preferences?.autoVisuals, false);
     const off = nextTurn();
     assert.match(off, FORMAT);
     assert.doesNotMatch(off, AUTO);

@@ -69,8 +69,9 @@ async function deleteCharacter(page: Page, name: string) {
   ).toHaveCount(0);
 }
 
-test("À votre tour classe les missions, filtre par Bot et ouvre la mission", async ({
+test("À votre tour classe les missions, filtre par Bot, revient à tous les Bots quand le Bot filtré est supprimé, et ouvre la mission", async ({
   page,
+  context,
 }) => {
   await page.route("**/api/agents/view*", (route) =>
     route.fulfill({ json: missionsView }),
@@ -118,13 +119,28 @@ test("À votre tour classe les missions, filtre par Bot et ouvre la mission", as
   await page
     .getByRole("combobox", { name: "Bot", exact: true })
     .selectOption({ label: "Tous les Bots" });
+  await expect(attention).toContainText("Mission synthétique en attente");
+
+  // Deleting the filtered Bot elsewhere brings the list back to all Bots.
+  await page
+    .getByRole("combobox", { name: "Bot", exact: true })
+    .selectOption({ label: name });
+  await expect(
+    page.getByRole("heading", { name: "Tout est à jour.", exact: true }),
+  ).toBeVisible();
+  const other = await context.newPage();
+  await other.goto("/");
+  await deleteCharacter(other, name);
+  await other.close();
+  await expect(attention).toContainText("Mission synthétique en attente");
+  await expect(
+    page.getByRole("combobox", { name: "Bot", exact: true }),
+  ).toHaveValue("");
 
   await attention
     .getByRole("button", { name: /Mission synthétique en attente/ })
     .click();
   await expect(page.locator("header strong")).toHaveText("Missions");
-
-  await deleteCharacter(page, name);
 });
 
 test("À votre tour signale des missions indisponibles", async ({ page }) => {
@@ -254,43 +270,4 @@ test("une réponse perdue de bot.create rejoue le même identifiant sans doublon
   ).toBe(false);
 
   await deleteCharacter(page, name);
-});
-
-test("supprimer le Bot filtré dans À votre tour revient à tous les Bots", async ({
-  page,
-  context,
-}) => {
-  await page.route("**/api/agents/view*", (route) =>
-    route.fulfill({ json: missionsView }),
-  );
-  await page.goto("/");
-  const name = "Filtre Éphémère";
-  await openNewCharacter(page);
-  await page.getByLabel("Son petit nom", { exact: true }).fill(name);
-  await page
-    .getByRole("button", { name: "Créer le Bot", exact: true })
-    .click();
-  await expect(
-    page.getByRole("button", { name: "Ouvrir son fil", exact: true }),
-  ).toBeVisible();
-
-  await page.getByRole("button", { name: /^À votre tour/ }).click();
-  await page
-    .getByRole("combobox", { name: "Bot", exact: true })
-    .selectOption({ label: name });
-  await expect(
-    page.getByRole("heading", { name: "Tout est à jour.", exact: true }),
-  ).toBeVisible();
-
-  const other = await context.newPage();
-  await other.goto("/");
-  await deleteCharacter(other, name);
-  await other.close();
-
-  await expect(page.getByRole("list", { name: "À traiter" })).toContainText(
-    "Mission synthétique en attente",
-  );
-  await expect(
-    page.getByRole("combobox", { name: "Bot", exact: true }),
-  ).toHaveValue("");
 });

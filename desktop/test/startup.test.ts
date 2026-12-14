@@ -88,7 +88,7 @@ test('a server failure before the window opens is shown in the window once it op
   assert.equal(await quit(desktop, join(root, 'server')), 0);
 });
 
-test('a second launch on the same data starts no server and hands over to the first window', async t => {
+test('a second launch on the same data starts no server and hands over to the first window; the server keeps its compile cache private', async t => {
   const root = tempDir(t);
   const port = await freePort();
   const first = await launchApp(t, root, port);
@@ -99,15 +99,8 @@ test('a second launch on the same data starts no server and hands over to the fi
   assert.deepEqual(second.events.map(entry => entry.event), ['second-instance']);
   assert.deepEqual(census(join(root, 'server')), [ready.pid], 'only the first server runs');
   assert.equal(await quit(first, join(root, 'server')), 0);
-});
-
-test('the server leaves its compile cache in a private folder of the data folder', async t => {
-  const root = tempDir(t);
-  const desktop = await launchApp(t, root, await freePort());
-  await desktop.waitFor('backend-ready');
-  assert.equal(await quit(desktop, join(root, 'server')), 0);
   const cache = join(root, 'compile-cache');
-  assert.equal(statSync(cache).mode & 0o777, 0o700);
+  assert.equal(statSync(cache).mode & 0o777, 0o700, 'the server leaves its compile cache in a private folder of the data folder');
   assert.ok(readdirSync(cache).length > 0, 'the server wrote its compile cache');
 });
 

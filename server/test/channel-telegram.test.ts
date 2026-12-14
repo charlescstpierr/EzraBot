@@ -110,7 +110,7 @@ test('redaction removes the raw and URL-encoded token, with percent escapes in e
   assert.equal(redactSecret('a.b*c (a.b*c) axbyc', ['a.b*c']), '[secret] ([secret]) axbyc', 'regex characters in a secret match literally');
 });
 
-test('redactError strips the token from the message, the stack and every Error.cause', () => {
+test('redactError strips the token from the message, the stack, the name and every Error.cause', () => {
   const lower = encodeURIComponent(TOKEN).replace('%3A', '%3a');
   const original = new ChannelRequestError(`haut ${TOKEN}`, true, 5);
   original.cause = new Error(`milieu ${lower}`, { cause: { toString: () => `bas ${TOKEN}` } });
@@ -121,6 +121,11 @@ test('redactError strips the token from the message, the stack and every Error.c
   assert.deepEqual(texts.filter((_, i) => i % 2 === 0), ['haut [secret]', 'milieu [secret]', 'bas [secret]']);
   assert.ok(texts.every((text) => !text.includes(TOKEN) && !text.includes(lower)));
   assert.equal(redactError(null, [TOKEN]).message, 'null');
+  const named = new Error('x');
+  named.name = `Nom ${TOKEN}`;
+  const redactedName = redactError(named, [TOKEN]);
+  assert.equal(redactedName.name, 'Nom [secret]');
+  assert.ok(!String(redactedName).includes(TOKEN) && !(redactedName.stack ?? '').includes(TOKEN));
 });
 
 test('the API base must be HTTPS unless the test flag allows plain HTTP on a loopback literal', () => {
@@ -180,20 +185,12 @@ test('a poll advances the cursor past bot, non-text, refused and malformed updat
   }
 });
 
-test('an empty allowlist drops every message but still advances the cursor', async () => {
-  const mock = await mockTelegram({ getUpdates: (_call, res) => reply(res, 200, { ok: true, result: [message(7), message(8)] }) });
-  try {
-    const result = await adapter(mock.url, { allowedChatIds: [], allowedUserIds: [] }).poll(null, signal());
-    assert.deepEqual(result, { items: [], nextCursor: '9' });
-  } finally {
-    await mock.close();
-  }
-});
-
-test('an empty batch keeps the cursor and long inbound text is bounded with a marker', async () => {
-  let batch: unknown[] = [];
+test('an empty allowlist drops every message but still advances the cursor; an empty batch keeps it, and long inbound text is bounded with a marker', async () => {
+  let batch: unknown[] = [message(7), message(8)];
   const mock = await mockTelegram({ getUpdates: (_call, res) => reply(res, 200, { ok: true, result: batch }) });
   try {
+    assert.deepEqual(await adapter(mock.url, { allowedChatIds: [], allowedUserIds: [] }).poll(null, signal()), { items: [], nextCursor: '9' });
+    batch = [];
     assert.deepEqual(await adapter(mock.url).poll('55', signal()), { items: [], nextCursor: '55' });
     batch = [message(55, { text: 'x'.repeat(CHANNEL_LIMITS.maxInboundChars * 2) })];
     const [item] = (await adapter(mock.url).poll('55', signal())).items;
@@ -284,7 +281,8 @@ test('an invalid target, empty text, refused connection or pre-aborted signal fa
 
 test('a refused or unreadable poll throws a redacted error that says whether to retry', async () => {
   let status = 401;
-  const mock = await mockTelegram({ getUpdates: (_call, res) => reply(res, status, { ok: false, description: `Unauthorized ${TOKEN}`, parameters: { retry_after: 3 } }) });
+  let retryAfter = 3;
+  const mock = await mockTelegram({ getUpdates: (_call, res) => reply(res, status, { ok: false, description: `Unauthorized ${TOKEN}`, parameters: { retry_after: retryAfter } }) });
   try {
     const telegram = adapter(mock.url);
     for (const [code, retryable, retryAfterMs] of [[401, false, null], [429, true, 3_000], [503, true, 3_000]] as const) {
@@ -298,6 +296,12 @@ test('a refused or unreadable poll throws a redacted error that says whether to 
       });
     }
     await assert.rejects(telegram.poll('pas-un-nombre', signal()), (error: unknown) => error instanceof ChannelRequestError && !error.retryable);
+    status = 429;
+    for (const [seconds, expected] of [[90, 90_000], [7_200, CHANNEL_LIMITS.maxRetryAfterMs]] as const) {
+      retryAfter = seconds;
+      await assert.rejects(telegram.poll(null, signal()), (error: unknown) => error instanceof ChannelRequestError && error.retryable && error.retryAfterMs === expected, 'a retry_after past the backoff ceiling is honored exactly, and only capped at one hour');
+    }
+    assert.equal(CHANNEL_LIMITS.maxRetryAfterMs, 3_600_000);
   } finally {
     await mock.close();
   }
@@ -387,52 +391,17 @@ test('the outbox guard never resends an unknown or sent key until an operator re
   }
 });
 
-test('a 429 retry_after longer than the backoff ceiling is honored exactly, and only capped at one hour', async () => {
-  let retryAfter = 90;
-  const mock = await mockTelegram({ getUpdates: (_call, res) => reply(res, 429, { ok: false, description: 'Too Many Requests', parameters: { retry_after: retryAfter } }) });
+test('an abort after the request is sent is unknown, whether its reason looks like a refused connection or is null', async () => {
+  const mock = await mockTelegram({ sendMessage: () => {} });
   try {
-    const telegram = adapter(mock.url);
-    for (const [seconds, expected] of [[90, 90_000], [7_200, CHANNEL_LIMITS.maxRetryAfterMs]] as const) {
-      retryAfter = seconds;
-      await assert.rejects(telegram.poll(null, signal()), (error: unknown) => error instanceof ChannelRequestError && error.retryable && error.retryAfterMs === expected);
+    for (const reason of [Object.assign(new Error('x'), { cause: { code: 'ECONNREFUSED' } }), null]) {
+      const controller = new AbortController();
+      const sent = mock.calls.length;
+      const pending = adapter(mock.url).send(target, 'bonjour', 'k', controller.signal);
+      while (mock.calls.length === sent) await new Promise((resolve) => setTimeout(resolve, 5));
+      controller.abort(reason);
+      assert.deepEqual(await pending, { ok: false, outcome: 'unknown', reason: 'annulé après l’envoi' }, String(reason));
     }
-    assert.equal(CHANNEL_LIMITS.maxRetryAfterMs, 3_600_000);
-  } finally {
-    await mock.close();
-  }
-});
-
-test('redactError strips the token from Error.name too', () => {
-  const original = new Error('x');
-  original.name = `Nom ${TOKEN}`;
-  const redacted = redactError(original, [TOKEN]);
-  assert.equal(redacted.name, 'Nom [secret]');
-  assert.ok(!String(redacted).includes(TOKEN) && !(redacted.stack ?? '').includes(TOKEN));
-});
-
-test('an abort whose reason looks like a refused connection, after the request is sent, is unknown', async () => {
-  const mock = await mockTelegram({ sendMessage: () => {} });
-  try {
-    const controller = new AbortController();
-    const pending = adapter(mock.url).send(target, 'bonjour', 'k', controller.signal);
-    while (mock.calls.length === 0) await new Promise((resolve) => setTimeout(resolve, 5));
-    controller.abort(Object.assign(new Error('x'), { cause: { code: 'ECONNREFUSED' } }));
-    const result = await pending;
-    assert.deepEqual(result, { ok: false, outcome: 'unknown', reason: 'annulé après l’envoi' });
-  } finally {
-    await mock.close();
-  }
-});
-
-test('abort(null) after the request is sent returns unknown instead of rejecting', async () => {
-  const mock = await mockTelegram({ sendMessage: () => {} });
-  try {
-    const controller = new AbortController();
-    const pending = adapter(mock.url).send(target, 'bonjour', 'k', controller.signal);
-    while (mock.calls.length === 0) await new Promise((resolve) => setTimeout(resolve, 5));
-    controller.abort(null);
-    const result = await pending;
-    assert.deepEqual(result, { ok: false, outcome: 'unknown', reason: 'annulé après l’envoi' });
   } finally {
     await mock.close();
   }

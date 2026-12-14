@@ -20,19 +20,20 @@ test("contrastRatio follows the WCAG 2.1 formula", () => {
   expect(() => contrastRatio("#fff", "#000000")).toThrow();
 });
 
-for (const mode of MODES)
-  test(`every ${mode} pair meets its WCAG AA minimum`, () => {
-    const failures = CONTRAST_PAIRS.flatMap(([fg, bg, min]) => {
+test("every light and dark pair meets its WCAG AA minimum", () => {
+  const failures = MODES.flatMap((mode) =>
+    CONTRAST_PAIRS.flatMap(([fg, bg, min]) => {
       const ratio = contrastRatio(
         THEME_PALETTES[mode][fg],
         THEME_PALETTES[mode][bg],
       );
       return ratio >= min
         ? []
-        : [`${fg} on ${bg}: ${ratio.toFixed(2)} < ${min}`];
-    });
-    expect(failures).toEqual([]);
-  });
+        : [`${mode} ${fg} on ${bg}: ${ratio.toFixed(2)} < ${min}`];
+    }),
+  );
+  expect(failures).toEqual([]);
+});
 
 test("the pairs cover text, focus ring and status marks", () => {
   const covered = (fg: string, bg: string, min: number) =>

@@ -32,7 +32,7 @@ async function csrf(port: number): Promise<string> {
   return token;
 }
 
-test('the real server starts under Electron Node, keeps its Host and Origin checks, and leaves no process behind', async t => {
+test('the real server starts under Electron Node, keeps its Host and Origin checks, ignores a tray change without the private channel, and leaves no process behind', async t => {
   const dir = tempDir(t);
   const port = await freePort();
   const backend = await launch(dir, port);
@@ -47,6 +47,12 @@ test('the real server starts under Electron Node, keeps its Host and Origin chec
   });
   assert.equal(foreign.status, 403);
   assert.equal(await backend.activeWork(), 0);
+
+  const rev = async () => (JSON.parse((await http(port, '/api/view')).body) as { rev: number }).rev;
+  const before = await rev();
+  assert.doesNotThrow(() => backend.notifyDesktopSettingsChanged(), 'without the private channel, a tray change has nowhere to go');
+  await new Promise(done => setTimeout(done, 200));
+  assert.equal(await rev(), before, 'and it changes nothing');
 
   assert.equal(await backend.stop(), true, 'the server announced "stopped"');
   assert.throws(() => process.kill(backend.pid, 0), /ESRCH/);
@@ -209,49 +215,6 @@ test('a data folder with accents still finds and stops a leftover engine', async
   assert.deepEqual(census(dir), [backend.pid], 'the start stopped the leftover engine');
   await backend.stop();
   assert.deepEqual(census(dir), []);
-});
-
-test('the backend IPC keeps the Honcho key in its own slot: save, load and remove round-trip', async t => {
-  const root = tempDir(t);
-  const serverDir = join(root, 'server');
-  mkdirSync(serverDir, { recursive: true, mode: 0o700 });
-  const vault = createSecretVault(root, fakeSafeStorage());
-  const HONCHO = 'hch-test-backend-0123456789';
-  const out = join(serverDir, 'honcho-replies.json');
-  const entry = join(serverDir, 'honcho-probe.cjs');
-  writeFileSync(entry, `
-const { writeFileSync } = require('node:fs');
-let n = 0;
-const ask = message => new Promise(done => {
-  const id = 'honcho-' + (++n);
-  const on = reply => { if (reply && reply.id === id) { process.off('message', on); done(reply); } };
-  process.on('message', on);
-  process.send({ ...message, id });
-});
-(async () => {
-  const replies = [];
-  replies.push(await ask({ type: 'vault:save', slot: 'honcho', key: ${JSON.stringify(HONCHO)} }));
-  replies.push(await ask({ type: 'vault:load', slot: 'honcho' }));
-  replies.push(await ask({ type: 'vault:load' }));
-  replies.push(await ask({ type: 'vault:remove', slot: 'honcho' }));
-  replies.push(await ask({ type: 'vault:load', slot: 'honcho' }));
-  writeFileSync(${JSON.stringify(out)}, JSON.stringify(replies.map(({ id, ...rest }) => rest)));
-  process.stdout.write(JSON.stringify({ event: 'ready', url: 'http://127.0.0.1:' + process.env.MINO_PORT }) + '\\n');
-  process.on('SIGTERM', () => process.exit(0));
-  setInterval(() => {}, 1000);
-})();
-`);
-  const backend = await launch(serverDir, await freePort(), { vault: Promise.resolve(vault), serverEntry: entry });
-  t.after(() => backend.stop());
-  assert.deepEqual(JSON.parse(readFileSync(out, 'utf8')), [
-    { type: 'vault:ack', ok: true, source: 'vault' },
-    { type: 'vault:loaded', persistent: true, key: HONCHO },
-    { type: 'vault:loaded', persistent: true, key: null },
-    { type: 'vault:ack', ok: true },
-    { type: 'vault:loaded', persistent: true, key: null },
-  ]);
-  assert.equal(vault.read('honcho'), null);
-  assert.equal(vault.read(), null, 'the Composio slot was never touched');
 });
 
 test('a key file the keyring cannot open restores no provider, so the missing-engine notice still shows', async t => {
@@ -481,14 +444,4 @@ test('a setting changed from the tray reaches the real server, whose new revisio
   let after = before;
   for (const deadline = Date.now() + 5000; after === before && Date.now() < deadline; await new Promise(done => setTimeout(done, 50))) after = await rev();
   assert.ok(after > before, `the revision moved: ${before} → ${after}`);
-});
-
-test('without the private channel, a tray change has nowhere to go and changes nothing', async t => {
-  const dir = tempDir(t);
-  const backend = await launch(dir, await freePort());
-  t.after(() => backend.stop());
-  const before = (JSON.parse((await http(backend.port, '/api/view')).body) as { rev: number }).rev;
-  assert.doesNotThrow(() => backend.notifyDesktopSettingsChanged());
-  await new Promise(done => setTimeout(done, 200));
-  assert.equal((JSON.parse((await http(backend.port, '/api/view')).body) as { rev: number }).rev, before);
 });

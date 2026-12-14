@@ -592,6 +592,7 @@ async function command(request: APIRequestContext, data: object) {
 const createdBots: string[] = [];
 
 test.afterEach(async ({ request }) => {
+  if (!createdBots.length) return;
   const bots = (await pcView(request)).bots;
   for (const botId of createdBots.splice(0)) {
     const bot = bots.find((entry) => entry.id === botId);

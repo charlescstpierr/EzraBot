@@ -244,6 +244,13 @@ test("parcours complet : relier un compte, donner un droit, proposer, approuver 
 
   await allow(page).click();
   await expect(card(page)).toContainText("Le service confirme l’exécution.");
+  // Once settled, the question folds into one line that keeps the exact detail.
+  await expect(
+    card(page).getByText("Je peux envoyer ce courriel depuis Gmail ?"),
+  ).toHaveCount(0);
+  await expect(card(page)).toHaveAccessibleName(
+    "Action terminée GMAIL_SEND_EMAIL",
+  );
   const sent = card(page).getByText("Courriel envoyé", { exact: true });
   await expect(sent).toBeVisible();
   const journal = card(page).getByText(
@@ -252,6 +259,9 @@ test("parcours complet : relier un compte, donner un droit, proposer, approuver 
   await expect(journal).toBeHidden();
   await sent.click();
   await expect(journal).toBeVisible();
+  await expect(
+    card(page).getByText("Envoie le bilan du mois à l’équipe", { exact: true }),
+  ).toBeVisible();
   await expect(allow(page)).toHaveCount(0);
   await expect(
     page
@@ -356,21 +366,6 @@ test("la demande se pose en question tant qu’elle est ouverte, puis se replie 
   await refused.getByText("Action refusée", { exact: true }).click();
   await expect(subject).toBeVisible();
   await expect(refused.getByText("Courriel de recette · Gmail")).toBeHidden();
-
-  await sendMessage(page, "Envoie la note à approuver");
-  const completed = card(page).last();
-  await expect(completed.getByText(question)).toBeVisible();
-  await completed.getByRole("button", { name: "Autoriser une fois" }).click();
-  await expect(completed).toContainText("Le service confirme l’exécution.");
-  await expect(completed.getByText(question)).toHaveCount(0);
-  await expect(completed).toHaveAccessibleName(
-    "Action terminée GMAIL_SEND_EMAIL",
-  );
-  await completed.getByText("Courriel envoyé", { exact: true }).click();
-  await expect(completed.getByText(/Journal du service/)).toBeVisible();
-  await expect(
-    completed.getByText("Envoie la note à approuver", { exact: true }),
-  ).toBeVisible();
 });
 
 test("une lecture approuvée par règle dont le tour échoue reste visible sous la demande, sans compte rendu", async ({
@@ -564,6 +559,89 @@ test("un envoi vers les services garde sa commande exacte après un rechargement
   expect(
     view.tools.proposals.filter((proposal) => proposal.botId === "atlas"),
   ).toHaveLength(1);
+});
+
+test("un outil sans phrase connue garde son nom exact et montre chaque paramètre tel quel", async ({
+  page,
+  request,
+}) => {
+  // On 4396, not 4398: no route disconnects an account, so this Slack account must not reach the shared tools server.
+  const SLACK = "http://127.0.0.1:4396";
+  const headers = { origin: SLACK, "x-mino-csrf": "test-only-token" };
+  const created = await request.post(`${SLACK}/api/commands`, {
+    headers,
+    data: {
+      type: "bot.create",
+      requestId: crypto.randomUUID(),
+      name: "Sauge",
+      title: "Bot de recette",
+      shape: "radish",
+      color: "#8de343",
+    },
+  });
+  expect(created.status(), await created.text()).toBe(200);
+  const botId: string = (await created.json()).result.botId;
+  const alias = "Équipe de Sauge";
+  const link: ToolsReplyOf<"link"> = await (
+    await request.post(`${SLACK}/api/tools/link`, {
+      headers,
+      data: { serviceId: "ac_synthetique_slack", alias },
+    })
+  ).json();
+  await request.post(`${SLACK}/api/tools/links/${link.linkId}/check`, {
+    headers,
+    data: {},
+  });
+  const view: PcView = await (await request.get(`${SLACK}/api/view`)).json();
+  const account = view.tools.accounts.find(
+    (candidate) => candidate.alias === alias,
+  );
+  const granted = await request.post(`${SLACK}/api/tools/commands`, {
+    headers,
+    data: {
+      type: "tools.grant",
+      requestId: crypto.randomUUID(),
+      botId,
+      accountId: account?.id,
+      toolSlugs: ["SLACK_SEND_MESSAGE"],
+    },
+  });
+  expect(granted.status(), await granted.text()).toBe(200);
+  await page.goto(SLACK);
+  await page
+    .locator(".threads")
+    .getByRole("button", { name: /^Sauge/ })
+    .click();
+  await expect(
+    page.getByRole("textbox", { name: "Message", exact: true }),
+  ).toBeEnabled();
+  await sendMessage(page, "Annonce la réunion de lundi");
+
+  const other = page.getByRole("region", {
+    name: /^Action .* SLACK_SEND_MESSAGE$/,
+  });
+  await expect(
+    other.getByText("Je peux utiliser l’outil SLACK_SEND_MESSAGE de slack ?"),
+  ).toBeVisible();
+  await expect(other.getByText("Équipe de Sauge · slack")).toBeVisible();
+  await expect(other.getByRole("term")).toHaveText([
+    "Compte",
+    "channel",
+    "text",
+  ]);
+  const channel = other.getByText("#synthetique", { exact: true });
+  await expect(channel).toBeVisible();
+  await expect(
+    other.getByText("Annonce la réunion de lundi", { exact: true }),
+  ).toBeVisible();
+  await expect(other.locator("pre")).toBeHidden();
+
+  await other.getByRole("button", { name: "Refuser" }).click();
+  const line = other.getByText("Action refusée", { exact: true });
+  await expect(line).toBeVisible();
+  await expect(channel).toBeHidden();
+  await line.click();
+  await expect(channel).toBeVisible();
 });
 
 test("sans clé Composio, les préférences et la page du Bot l’indiquent, et le composeur garde son envoi habituel", async ({

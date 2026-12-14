@@ -1130,57 +1130,6 @@ base(
   },
 );
 
-test("continuité29 une validation possible ne porte pas un refus de relance", async ({
-  page,
-  lab,
-}, info) => {
-  const errors: string[] = [];
-  page.on("pageerror", (error) => errors.push(error.message));
-  const sent = lab.dispatch({
-    type: "message.send",
-    botId: "mino",
-    text: "Document synthétique à valider",
-    attachments: [],
-  });
-  if (sent.kind !== "message") throw Error("Travail absent");
-  (await lab.chat.next()).finish({
-    kind: "succeeded",
-    reply: {
-      reply: "Prêt à relire",
-      deliverable: { title: "Validation synthétique", body: "Document prêt." },
-    },
-    used: USED,
-    threadId: "qa-validation",
-    turnId: "qa-validation",
-  });
-  await expect.poll(() => lab.work(sent.workId).state).toBe("review");
-  await lab.open(`?workId=${sent.workId}`);
-  await expect(
-    page.getByRole("button", { name: "Valider le document", exact: true }),
-  ).toBeEnabled();
-  await page.screenshot({
-    path: info.outputPath("validation-possible-pc.png"),
-    fullPage: true,
-  });
-  await expect(
-    page.getByText(/Ce travail ne peut pas changer d’état de cette façon/),
-  ).toHaveCount(0);
-  if (process.env.CONTINUITY_MOBILE) {
-    await page.goto(`${lab.origin}/__continuity-mobile?workId=${sent.workId}`);
-    await expect(
-      page.getByRole("button", { name: "Valider le résultat", exact: true }),
-    ).toBeEnabled();
-    await page.screenshot({
-      path: info.outputPath("validation-possible-mobile.png"),
-      fullPage: true,
-    });
-    await expect(
-      page.getByText(/Ce travail ne peut pas changer d’état de cette façon/),
-    ).toHaveCount(0);
-  }
-  expect(errors).toEqual([]);
-});
-
 test("continuité29 le téléphone indique les commandes documentaires présentes", async ({
   page,
   lab,
@@ -1228,7 +1177,9 @@ test("continuité29 le téléphone indique les commandes documentaires présente
 test("le fil garde un suivi compact : arrêt sans appel, échec, relance, version unique et historique à la demande", async ({
   page,
   lab,
-}) => {
+}, info) => {
+  const errors: string[] = [];
+  page.on("pageerror", (error) => errors.push(error.message));
   for (let i = 1; i <= 6; i += 1) {
     const seeded = lab.store.dispatch({
       type: "message.send",
@@ -1314,6 +1265,7 @@ test("le fil garde un suivi compact : arrêt sans appel, échec, relance, versio
     turnId: "qa-note",
   });
   await expect(card.locator(".ez-doc-status")).toHaveText("À examiner");
+  await expect(card.locator(".ez-doc-label")).toHaveText("Document");
   await expect(
     card.getByText("Version 1 enregistrée.", { exact: true }),
   ).toHaveCount(1);
@@ -1323,6 +1275,31 @@ test("le fil garde un suivi compact : arrêt sans appel, échec, relance, versio
   await expect(
     card.getByRole("button", { name: "Ouvrir la preuve" }),
   ).toHaveCount(0);
+  // A possible validation never carries a retry refusal, including when opened via ?workId=.
+  await lab.open(`?workId=${sent.workId}`);
+  await expect(
+    page.getByRole("button", { name: "Valider le document", exact: true }),
+  ).toBeEnabled();
+  await expect(
+    page.getByText(/Ce travail ne peut pas changer d’état de cette façon/),
+  ).toHaveCount(0);
+  if (process.env.CONTINUITY_MOBILE) {
+    await page.goto(`${lab.origin}/__continuity-mobile?workId=${sent.workId}`);
+    await expect(
+      page.getByRole("button", { name: "Valider le résultat", exact: true }),
+    ).toBeEnabled();
+    await page.screenshot({
+      path: info.outputPath("validation-possible-mobile.png"),
+      fullPage: true,
+    });
+    await expect(
+      page.getByText(/Ce travail ne peut pas changer d’état de cette façon/),
+    ).toHaveCount(0);
+  }
+  await lab.open();
+  await expect(
+    card.getByRole("button", { name: "Valider le document", exact: true }),
+  ).toBeEnabled();
   await card
     .getByRole("button", { name: "Valider le document", exact: true })
     .click();
@@ -1340,6 +1317,7 @@ test("le fil garde un suivi compact : arrêt sans appel, échec, relance, versio
       name: /^Ouvrir (l’échange récent|la source de l’extrait)/,
     }),
   ).toHaveCount(asked.length);
+  expect(errors).toEqual([]);
 });
 
 base(

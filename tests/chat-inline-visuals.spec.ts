@@ -554,7 +554,7 @@ test("Mermaid et Chart.js s’affichent dans des cadres isolés, sans aucune req
   expect(lab.network.external()).toEqual([]);
 });
 
-test("la hauteur suit le postMessage du cadre lui-même, bornée à [80, 1200], et refuse toute autre source", async ({
+test("la hauteur suit le postMessage du cadre lui-même, bornée à [80, 1200], refuse toute autre source, et revient aussitôt après rechargement, même sans sessionStorage", async ({
   page,
   lab,
 }) => {
@@ -637,6 +637,59 @@ test("la hauteur suit le postMessage du cadre lui-même, bornée à [80, 1200], 
   // Only heights the frames really sent are remembered for the next visit.
   expect(await rememberedHeight(page, message.id, 0)).toBe(432);
   expect(await rememberedHeight(page, message.id, 1)).toBe(1199);
+
+  // After a reload, each card takes back at once the height this tab remembers.
+  await page.addInitScript(recordFirstHeights);
+  await page.reload();
+  await expect(cards(page)).toHaveCount(2);
+  expect(await firstHeights(page)).toEqual({ "0": "432px", "1": "1199px" });
+
+  // A value tampered with in storage is still held to [80, 1200].
+  await page.evaluate(
+    ([storageKey, id]) =>
+      sessionStorage.setItem(
+        storageKey,
+        JSON.stringify([
+          [`${id}:0:light`, 99_999],
+          [`${id}:1:light`, -5],
+        ]),
+      ),
+    [HEIGHTS_KEY, message.id] as const,
+  );
+  await page.reload();
+  await expect(cards(page)).toHaveCount(2);
+  expect(await firstHeights(page)).toEqual({ "0": "1200px", "1": "80px" });
+
+  // Unreadable storage falls back to each kind's first estimate.
+  await page.evaluate(
+    (storageKey) => sessionStorage.setItem(storageKey, "{pas du JSON"),
+    HEIGHTS_KEY,
+  );
+  await page.reload();
+  await expect(cards(page)).toHaveCount(2);
+  expect(await firstHeights(page)).toEqual({ "0": "280px", "1": "320px" });
+  await expect.poll(() => styleHeight(inlineFrame(page, 1))).toBe("316px");
+
+  // Without sessionStorage at all, the visuals still show and follow their height, with no error.
+  const blocked = await page.context().newPage();
+  const blockedErrors: string[] = [];
+  blocked.on("pageerror", (error) => blockedErrors.push(error.message));
+  blocked.on("console", (m) => {
+    if (m.type() === "error") blockedErrors.push(m.text());
+  });
+  await blocked.addInitScript(() => {
+    Object.defineProperty(window, "sessionStorage", {
+      get() {
+        throw new DOMException("Storage is blocked", "SecurityError");
+      },
+    });
+  });
+  await blocked.setViewportSize({ width: 1280, height: 1600 });
+  await blocked.goto(`${lab.base}/`);
+  await expect(cards(blocked)).toHaveCount(2);
+  await expect.poll(() => styleHeight(inlineFrame(blocked, 1))).toBe("316px");
+  expect(blockedErrors).toEqual([]);
+  await blocked.close();
 });
 
 test("le thème Sombre recharge chaque visuel en ?theme=dark avec les jetons sombres", async ({
@@ -703,7 +756,7 @@ test("le thème Sombre recharge chaque visuel en ?theme=dark avec les jetons som
   ).toBeGreaterThanOrEqual(2);
 });
 
-test("Voir le code, Agrandir et Télécharger HTML : le code se déplie, la fenêtre se ferme à Échap, l’export reste inerte", async ({
+test("Agrandir et Télécharger HTML : la fenêtre se ferme à Échap, l’export reste inerte", async ({
   page,
   lab,
 }, testInfo) => {
@@ -713,22 +766,6 @@ test("Voir le code, Agrandir et Télécharger HTML : le code se déplie, la fen�
     inlineFrame(page, 0).contentFrame().locator("#root svg"),
   ).toBeVisible({ timeout: 20_000 });
   await settled(inlineFrame(page, 0));
-
-  // Voir le code.
-  const toggle = diagramCard.getByRole("button", { name: "Voir le code" });
-  await expect(toggle).toHaveAttribute("aria-expanded", "false");
-  await expect(diagramCard.locator(".ez-visual-code")).toHaveCount(0);
-  await toggle.click();
-  const hide = diagramCard.getByRole("button", { name: "Masquer le code" });
-  await expect(hide).toHaveAttribute("aria-expanded", "true");
-  await expect(diagramCard.locator(".ez-visual-code pre code")).toHaveText(
-    MERMAID,
-  );
-  await hide.click();
-  await expect(diagramCard.locator(".ez-visual-code")).toHaveCount(0);
-  await expect(
-    diagramCard.getByRole("button", { name: "Voir le code" }),
-  ).toHaveAttribute("aria-expanded", "false");
 
   // Agrandir.
   await diagramCard.getByRole("button", { name: "Agrandir" }).click();
@@ -999,13 +1036,17 @@ test("limites : au plus 3 cadres, les blocs en trop ou trop gros deviennent des 
     ).toBe(false);
 });
 
-test("un message de la personne n’est jamais rendu : le bloc visual reste du code Markdown", async ({
+test("ni un message de la personne ni une réponse relayée par Telegram ne sont rendus : les blocs restent du Markdown, sans cadre", async ({
   page,
   lab,
 }) => {
   const html = '<h2 id="intrus">Injecté</h2>';
   const text = `Peux-tu afficher ceci ?\n\n${fence("visual Faux visuel", html)}`;
   await (await lab.ask(text)).finish("Je ne l’affiche pas.");
+  const turn = await lab.ask("Envoie le diagramme", "telegram");
+  const reply = `Diagramme pour Telegram.\n\n${fence("mermaid Flux Telegram", MERMAID)}`;
+  const message = await turn.finish(reply);
+  expect(message.visualsAllowed).toBe(false);
   await lab.open();
 
   const sent = page
@@ -1013,24 +1054,7 @@ test("un message de la personne n’est jamais rendu : le bloc visual reste du c
     .filter({ hasText: "Peux-tu afficher ceci ?" });
   await expect(sent).toBeVisible();
   await expect(sent.locator("pre code")).toHaveText(html);
-  await expect(page.locator("[data-visual-card]")).toHaveCount(0);
-  await expect(page.locator("iframe")).toHaveCount(0);
   await expect(page.locator("#intrus")).toHaveCount(0);
-  expect(lab.network.requests.some((url) => url.includes("/visuals/"))).toBe(
-    false,
-  );
-});
-
-test("une réponse relayée par Telegram reste du Markdown, sans cadre", async ({
-  page,
-  lab,
-}) => {
-  const turn = await lab.ask("Envoie le diagramme", "telegram");
-  const reply = `Diagramme pour Telegram.\n\n${fence("mermaid Flux Telegram", MERMAID)}`;
-  const message = await turn.finish(reply);
-  expect(message.visualsAllowed).toBe(false);
-  await lab.open();
-
   const bubble = page
     .locator(".ez-chat-assistant")
     .filter({ hasText: "Diagramme pour Telegram." });
@@ -1091,7 +1115,7 @@ async function useTheme(page: Page, theme: "light" | "dark") {
   await expect(cards(page)).toHaveCount(2);
 }
 
-test("la légende « Visuel généré » est écrite sous le visuel, hors du cadre, dans une carte au fond uni", async ({
+test("dans les deux thèmes, la légende « Visuel généré » est sous le visuel dans une carte au fond uni, et les trois actions compactes sont nommées, atteignables au clavier et lisibles", async ({
   page,
   lab,
 }) => {
@@ -1174,17 +1198,8 @@ test("la légende « Visuel généré » est écrite sous le visuel, hors du cad
     expect(
       contrastRatio(hex(paint.captionColor), hex(paint.cardBackground)),
     ).toBeGreaterThanOrEqual(4.5);
-  }
-});
 
-test("les trois actions compactes sont nommées, atteignables au clavier et lisibles dans les deux thèmes", async ({
-  page,
-  lab,
-}) => {
-  await seedReply(lab, page);
-  for (const theme of ["light", "dark"] as const) {
-    await useTheme(page, theme);
-    const item = card(page, 0);
+    // The three compact actions.
     const actions = item.locator(".ez-visual-actions");
     const grow = item.getByRole("button", { name: "Agrandir", exact: true });
     const download = item.getByRole("button", {
@@ -1201,6 +1216,7 @@ test("les trois actions compactes sont nommées, atteignables au clavier et lisi
       await expect(button).toHaveText("");
     }
     await expect(code).toHaveAttribute("aria-expanded", "false");
+    await expect(item.locator(".ez-visual-code")).toHaveCount(0);
 
     // At rest, with a mouse elsewhere: subdued, still visible enough to find (3:1 for a control).
     await page.mouse.move(0, 0);
@@ -1274,6 +1290,7 @@ test("les trois actions compactes sont nommées, atteignables au clavier et lisi
     await hide.focus();
     await page.keyboard.press("Enter");
     await expect(item.locator(".ez-visual-code")).toHaveCount(0);
+    await expect(code).toHaveAttribute("aria-expanded", "false");
 
     await grow.focus();
     await page.keyboard.press("Enter");
@@ -1461,73 +1478,6 @@ test("ouvrir en grand n’écrase pas la hauteur mémorisée du fil et réinitia
   await expect(surface).toHaveAttribute("data-ready", "true", {
     timeout: 20_000,
   });
-});
-
-test("après rechargement, chaque carte reprend aussitôt la hauteur mesurée retenue par l’onglet", async ({
-  page,
-  lab,
-}) => {
-  const message = await seedReply(lab, page);
-  await expect(
-    inlineFrame(page, 0).contentFrame().locator("#root svg"),
-  ).toBeVisible({ timeout: 20_000 });
-  await settled(inlineFrame(page, 0));
-  const diagram = await visualFrame(page, message.id, 0);
-  await diagram.evaluate(() =>
-    window.parent.postMessage(
-      { type: "ezrabot:visual-height", height: 640 },
-      "*",
-    ),
-  );
-  await expect.poll(() => styleHeight(inlineFrame(page, 0))).toBe("640px");
-  await expect.poll(() => rememberedHeight(page, message.id, 0)).toBe(640);
-  await expect.poll(() => rememberedHeight(page, message.id, 1)).toBe(316);
-
-  await page.addInitScript(recordFirstHeights);
-  await page.reload();
-  await expect(cards(page)).toHaveCount(2);
-  expect(await firstHeights(page)).toEqual({ "0": "640px", "1": "316px" });
-
-  // A value tampered with in storage is still held to [80, 1200].
-  await page.evaluate(
-    ([storageKey, id]) =>
-      sessionStorage.setItem(
-        storageKey,
-        JSON.stringify([
-          [`${id}:0:light`, 99_999],
-          [`${id}:1:light`, -5],
-        ]),
-      ),
-    [HEIGHTS_KEY, message.id] as const,
-  );
-  await page.reload();
-  await expect(cards(page)).toHaveCount(2);
-  expect(await firstHeights(page)).toEqual({ "0": "1200px", "1": "80px" });
-
-  // Unreadable storage falls back to each kind's first estimate.
-  await page.evaluate(
-    (storageKey) => sessionStorage.setItem(storageKey, "{pas du JSON"),
-    HEIGHTS_KEY,
-  );
-  await page.reload();
-  await expect(cards(page)).toHaveCount(2);
-  expect(await firstHeights(page)).toEqual({ "0": "280px", "1": "320px" });
-  await expect.poll(() => styleHeight(inlineFrame(page, 1))).toBe("316px");
-});
-
-test("sans sessionStorage, les visuels s’affichent et suivent leur hauteur sans erreur", async ({
-  page,
-  lab,
-}) => {
-  await page.addInitScript(() => {
-    Object.defineProperty(window, "sessionStorage", {
-      get() {
-        throw new DOMException("Storage is blocked", "SecurityError");
-      },
-    });
-  });
-  await seedReply(lab, page);
-  await expect.poll(() => styleHeight(inlineFrame(page, 1))).toBe("316px");
 });
 
 test("un visuel qui change de hauteur au-dessus de la lecture ne déplace pas le texte lu", async ({

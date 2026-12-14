@@ -61,7 +61,7 @@ test('without Codex or Claude the notice points to Fournisseurs IA, and only a p
   assert.equal(shouldWarnMissingEngines({ codex: '/usr/bin/codex', claude: null }, diagnostics([])), false);
 });
 
-test('the server environment is an allowlist', () => {
+test('the server environment is an allowlist, and only the desktop chooses its compile cache folder', () => {
   const session = {
     HOME: '/home/ana', PATH: '/usr/bin', LANG: 'fr_CA.UTF-8', LC_TIME: 'fr_CA.UTF-8',
     MINO_PODMAN_BIN: '/opt/podman/bin/podman',
@@ -81,13 +81,10 @@ test('the server environment is an allowlist', () => {
     MINO_CLAUDE_BIN: '/home/ana/.local/bin/claude',
     MINO_CHAT_ENGINE: 'claude',
   });
-});
-
-test('only the desktop chooses the compile cache folder, never the session', () => {
-  const session = { HOME: '/home/ana', NODE_COMPILE_CACHE: '/tmp/elsewhere' };
-  const launch = { dataDir: '/d/server', port: 4318, engines: { codex: null, claude: null }, searchPath: ['/usr/bin'] };
-  assert.equal(serverEnvironment(session, launch).NODE_COMPILE_CACHE, undefined);
-  assert.equal(serverEnvironment(session, { ...launch, compileCache: '/d/compile-cache' }).NODE_COMPILE_CACHE, '/d/compile-cache');
+  const cacheSession = { HOME: '/home/ana', NODE_COMPILE_CACHE: '/tmp/elsewhere' };
+  const cacheLaunch = { dataDir: '/d/server', port: 4318, engines: { codex: null, claude: null }, searchPath: ['/usr/bin'] };
+  assert.equal(serverEnvironment(cacheSession, cacheLaunch).NODE_COMPILE_CACHE, undefined, 'only the desktop chooses the compile cache folder, never the session');
+  assert.equal(serverEnvironment(cacheSession, { ...cacheLaunch, compileCache: '/d/compile-cache' }).NODE_COMPILE_CACHE, '/d/compile-cache');
 });
 
 test('preparePrivateDir tightens pre-existing 0755 directories to 0700 and refuses symlinks', t => {

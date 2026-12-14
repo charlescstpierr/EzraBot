@@ -214,6 +214,9 @@ test("la fenêtre Ordinateur cache les réglages de bureau hors de l’applicati
   await page.goto(QA);
   await computer();
   await expect(
+    page.getByRole("heading", { name: "Votre ordinateur, votre espace." }),
+  ).toBeVisible();
+  await expect(
     page.getByRole("button", { name: "Configurer l’accès HTTPS téléphone" }),
   ).toBeVisible();
   await expect(

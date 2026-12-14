@@ -165,7 +165,7 @@ test.afterEach(async ({ request }) => {
     }
 });
 
-test("le texte lu à voix haute n’a ni code, ni adresse de lien, ni marque Markdown", () => {
+test("le texte lu à voix haute n’a ni code, ni adresse de lien, ni marque Markdown, et suit l’analyse Markdown", () => {
   expect(
     stripMarkdownForSpeech(
       [
@@ -193,9 +193,8 @@ test("le texte lu à voix haute n’a ni code, ni adresse de lien, ni marque Mar
   );
   expect(stripMarkdownForSpeech("```\ncode sans fin")).toBe("Bloc de code.");
   expect(stripMarkdownForSpeech("  \n\n ")).toBe("");
-});
 
-test("la lecture vocale suit l’analyse Markdown : blocs de code imbriqués, liens à parenthèses et HTML ouvert", () => {
+  // The speech follows the Markdown parse: nested code blocks, links with parentheses and open HTML.
   expect(
     stripMarkdownForSpeech(
       ["Avant", "", "````md", "```", "secret", "```", "````", "", "Après"].join(
@@ -281,12 +280,12 @@ test("Écouter lit la réponse en français sans Markdown, puis le bouton revien
   expect((await tts(page)).cancels).toBe(0);
 });
 
-test("Arrêter la lecture coupe la voix tout de suite, et cacher la page aussi", async ({
+test("Arrêter la lecture coupe la voix tout de suite, et changer de Bot ou cacher la page aussi", async ({
   page,
   request,
 }) => {
   await fakeSynthesis(page);
-  await botWithReplies(page, request, "Arrêt", 1);
+  const name = await botWithReplies(page, request, "Arrêt", 1);
   await listen(page, 0).click();
   await expect(stopReading(page)).toBeVisible();
   await stopReading(page).click();
@@ -301,6 +300,16 @@ test("Arrêter la lecture coupe la voix tout de suite, et cacher la page aussi",
   await settle(page);
   await expect(page.getByRole("alert")).toHaveCount(0);
 
+  // Changing Bot stops the reading too.
+  await listen(page, 0).click();
+  await expect(stopReading(page)).toBeVisible();
+  await openThread(page, "Mino");
+  await expect(stopReading(page)).toHaveCount(0);
+  expect(await tts(page)).toMatchObject({ cancels: 2 });
+  await settle(page);
+  await expect(page.getByRole("alert")).toHaveCount(0);
+
+  await openThread(page, name);
   await listen(page, 0).click();
   await expect(stopReading(page)).toBeVisible();
   await page.evaluate(() => {
@@ -311,10 +320,10 @@ test("Arrêter la lecture coupe la voix tout de suite, et cacher la page aussi",
     document.dispatchEvent(new Event("visibilitychange"));
   });
   await expect(listen(page, 0)).toBeVisible();
-  expect(await tts(page)).toMatchObject({ cancels: 2 });
+  expect(await tts(page)).toMatchObject({ cancels: 3 });
 });
 
-test("ouvrir le micro coupe la lecture, pour que la dictée n’entende pas la réponse", async ({
+test("ouvrir le micro coupe la lecture, et pendant la dictée la lecture reste désactivée, pour que le micro n’entende pas la voix", async ({
   page,
   request,
 }) => {
@@ -343,30 +352,8 @@ test("ouvrir le micro coupe la lecture, pour que la dictée n’entende pas la r
   ).toBeVisible();
   await expect(listen(page, 0)).toBeVisible();
   expect(await tts(page)).toMatchObject({ cancels: 1 });
-});
 
-test("pendant la dictée, la lecture est désactivée pour que le micro n’entende pas la voix", async ({
-  page,
-  request,
-}) => {
-  await fakeSynthesis(page);
-  await page.addInitScript(() => {
-    class SilentRecognition {
-      lang = "";
-      continuous = false;
-      interimResults = false;
-      onstart = null;
-      onresult = null;
-      onerror = null;
-      onend = null;
-      start() {}
-      stop() {}
-      abort() {}
-    }
-    Object.assign(window, { __minoSpeechRecognition: SilentRecognition });
-  });
-  await botWithReplies(page, request, "Dictée", 1);
-  await page.getByRole("button", { name: "Dicter", exact: true }).click();
+  // While dictating, reading is disabled so the microphone does not hear the voice.
   const button = replies(page).nth(0).locator("[data-tts-message]");
   await expect(button).toBeDisabled();
   await expect(button).toHaveAttribute(
@@ -375,7 +362,7 @@ test("pendant la dictée, la lecture est désactivée pour que le micro n’ente
   );
   await button.click({ force: true });
   await settle(page);
-  expect((await tts(page)).spoken).toHaveLength(0);
+  expect((await tts(page)).spoken).toHaveLength(1);
 
   await page
     .getByRole("button", { name: "Arrêter la dictée", exact: true })
@@ -383,7 +370,7 @@ test("pendant la dictée, la lecture est désactivée pour que le micro n’ente
   await expect(button).toBeEnabled();
   await listen(page, 0).click();
   await expect(stopReading(page)).toBeVisible();
-  expect((await tts(page)).spoken).toHaveLength(1);
+  expect((await tts(page)).spoken).toHaveLength(2);
 });
 
 test("lire une autre réponse coupe la première, et la fin tardive de la première ne touche pas la seconde", async ({
@@ -415,19 +402,6 @@ test("lire une autre réponse coupe la première, et la fin tardive de la premi�
 
   await endSpeech(page, 1);
   await expect(second).toHaveAttribute("aria-pressed", "false");
-});
-
-test("changer de Bot coupe la lecture en cours", async ({ page, request }) => {
-  await fakeSynthesis(page);
-  await botWithReplies(page, request, "Changement", 1);
-  await listen(page, 0).click();
-  await expect(stopReading(page)).toBeVisible();
-
-  await openThread(page, "Mino");
-  await expect(stopReading(page)).toHaveCount(0);
-  expect(await tts(page)).toMatchObject({ cancels: 1 });
-  await settle(page);
-  await expect(page.getByRole("alert")).toHaveCount(0);
 });
 
 test("sans synthèse vocale, Écouter le dit en français et le chat reste utilisable", async ({

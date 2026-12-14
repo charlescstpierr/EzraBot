@@ -283,6 +283,23 @@ test("un transport levé garde l’identité incertaine malgré le refus d’un 
       .snapshot()
       .find((row) => row.command.requestId === b.command.requestId),
   ).toMatchObject({ fact: { kind: "refused", reason: "rejected" } });
+
+  // A replay refusal on the same page does not settle a lost answer either, even after a collection.
+  const fresh = browser().storage;
+  const lost = input();
+  let n = 0;
+  const book = page(
+    fresh,
+    async () =>
+      ++n === 1 ? unknown : { kind: "rejected", status: 403, message: "refus" },
+    { capacity: 1, ttlMs: 0 },
+  );
+  await book.run(lost);
+  await book.run(lost);
+  book.collect([]);
+  expect(page(fresh).snapshot()).toMatchObject([
+    { command: lost.command, fact: { kind: "unknown" } },
+  ]);
 });
 
 test("les snapshots et le runner ne peuvent pas modifier la commande figée", async () => {
@@ -382,21 +399,6 @@ test("deux gestes simultanés identiques partagent le même départ", async () =
   expect(sent).toEqual([a.command]);
   result.resolve(accepted("a"));
   expect(await first).toEqual(await second);
-});
-
-test("une collecte ne révèle pas un ancien inconnu d’un autre écrivain", async () => {
-  const { storage } = browser();
-  const a = input();
-  await page(storage).run(a);
-  const owner = page(storage, async () => accepted("a"), {
-    now: () => 100,
-    ttlMs: 0,
-  });
-  await owner.run(a);
-  owner.collect([a.command.requestId]);
-  expect(page(storage).snapshot()).toMatchObject([
-    { fact: { kind: "accepted" } },
-  ]);
 });
 
 test("une panne après un résultat inconnu conserve les octets pour le rejeu", async () => {
@@ -557,24 +559,6 @@ test("une purge vide ne touche rien et une purge nommée retire les octets incla
   expect(state.items.get(otherV2)).toBe("{texte privé incomplet");
 });
 
-test("un refus précédent ne masque pas une reprise dont la réponse est perdue", async () => {
-  const { storage } = browser();
-  const a = input();
-  let n = 0;
-  const book = page(storage, async () =>
-    ++n === 1
-      ? { kind: "rejected", status: 503, message: "indisponible" }
-      : unknown,
-  );
-  await book.run(a);
-  expect(await book.run(a)).toMatchObject({
-    entry: { fact: { kind: "unknown" } },
-  });
-  expect(page(storage).snapshot()).toMatchObject([
-    { command: a.command, fact: { kind: "unknown" } },
-  ]);
-});
-
 test("la collecte ne retire pas une reprise après refus arrivée au serveur sans reçu", async () => {
   const { storage } = browser();
   const a = input();
@@ -588,7 +572,13 @@ test("la collecte ne retire pas une reprise après refus arrivée au serveur san
     { capacity: 1, ttlMs: 0 },
   );
   await book.run(a);
-  await book.run(a);
+  // A previous refusal does not hide a retry whose answer is lost.
+  expect(await book.run(a)).toMatchObject({
+    entry: { fact: { kind: "unknown" } },
+  });
+  expect(page(storage).snapshot()).toMatchObject([
+    { command: a.command, fact: { kind: "unknown" } },
+  ]);
   book.collect([]);
   expect(page(storage).snapshot()).toMatchObject([
     { command: a.command, fact: { kind: "unknown" } },
@@ -615,24 +605,6 @@ test("un ancien écrivain refusé ne masque pas le départ d’une reprise dans 
     { command: a.command, fact: { kind: "queued" } },
   ]);
   expect(afterCollect).toHaveLength(1);
-  expect(page(storage).snapshot()).toMatchObject([
-    { command: a.command, fact: { kind: "unknown" } },
-  ]);
-});
-
-test("un refus du rejeu ne résout pas une ancienne incertitude sans reçu serveur", async () => {
-  const { storage } = browser();
-  const a = input();
-  let n = 0;
-  const book = page(
-    storage,
-    async () =>
-      ++n === 1 ? unknown : { kind: "rejected", status: 403, message: "refus" },
-    { capacity: 1, ttlMs: 0 },
-  );
-  await book.run(a);
-  await book.run(a);
-  book.collect([]);
   expect(page(storage).snapshot()).toMatchObject([
     { command: a.command, fact: { kind: "unknown" } },
   ]);
@@ -676,82 +648,10 @@ test("la purge échouée n’efface rien avant une réponse tardive d’un autre
   expect(after).toEqual(before);
   expect(local).toHaveLength(1);
 });
-test("une collecte concurrente ne retire pas la nouvelle reprise d’un ancien refus", async () => {
-  const { storage } = browser();
-  const a = input();
-  const result = deferred();
-  let sent = 0;
-  const writer = page(storage, async () =>
-    ++sent === 1
-      ? { kind: "rejected", status: 503, message: "occupé" }
-      : result.promise,
-  );
-  await writer.run(a);
-  let injected = false;
-  let pending: Promise<unknown> | undefined;
-  const reader: KeyValueStorage = {
-    get length() {
-      return storage.length;
-    },
-    key: (i) => storage.key(i),
-    getItem(k) {
-      const old = storage.getItem(k);
-      if (!injected && old?.includes('"kind":"refused"')) {
-        injected = true;
-        pending = writer.run(a);
-      }
-      return old;
-    },
-    setItem: (k, v) => storage.setItem(k, v),
-    removeItem: (k) => storage.removeItem(k),
-  };
-  page(reader, undefined, { capacity: 1, ttlMs: 0 }).collect([]);
-  const during = page(storage).snapshot();
-  result.resolve(unknown);
-  if (pending) await pending;
-  expect(injected).toBe(true);
-  expect(sent).toBe(2);
-  expect(during).toMatchObject([
-    { command: a.command, fact: { kind: "queued" } },
-  ]);
-});
-
 const acceptedA = {
   kind: "accepted",
   receipt: { kind: "message", messageId: "message-a", workId: "work-a" },
 };
-
-test("une collecte d’acceptation garde son reçu face à une reprise qu’elle n’a pas vue", async () => {
-  const { storage } = browser();
-  const a = input();
-  const retry = deferred();
-  let sent = 0;
-  const writer = page(storage, async () =>
-    ++sent === 1 ? accepted("a") : retry.promise,
-  );
-  await writer.run(a);
-  let pending: Promise<unknown> | undefined;
-  const reader = relay(storage, (op, key) => {
-    if (
-      !pending &&
-      op === "getItem" &&
-      key &&
-      storage.getItem(key)?.includes('"kind":"accepted"')
-    )
-      pending = writer.run(a);
-  });
-  page(reader, undefined, { capacity: 1, ttlMs: 0 }).collect([
-    a.command.requestId,
-  ]);
-  const during = page(storage).snapshot();
-  retry.resolve(refusal);
-  await pending;
-  expect(sent).toBe(2);
-  expect(during).toMatchObject([{ command: a.command, fact: acceptedA }]);
-  expect(page(storage).snapshot()).toMatchObject([
-    { command: a.command, fact: acceptedA },
-  ]);
-});
 
 test("une reprise injectée avant chaque opération de la collecte garde l’identité et le reçu", async () => {
   const cases = [
@@ -971,6 +871,10 @@ test("limite : une acceptation et une incertitude du même envoi restent protég
   );
   reader.collect([a.command.requestId]);
   expect(reader.snapshot()).toMatchObject([
+    { command: a.command, fact: acceptedA },
+  ]);
+  // The collection never reveals the older unknown from another writer.
+  expect(page(storage).snapshot()).toMatchObject([
     { command: a.command, fact: acceptedA },
   ]);
   expect(await reader.run(input("Nouvelle"))).toEqual({
@@ -1279,8 +1183,8 @@ test("vingt envois confirmés et terminés ne bloquent pas les nouveaux envois",
     expect((await book.run(next)).kind).toBe("settled");
 });
 
-for (const version of ["v1", "v2"]) {
-  test(`la purge retire le texte caché sous une fausse barrière ${version}`, () => {
+test("la purge retire le texte caché sous une fausse barrière v1 ou v2", () => {
+  for (const version of ["v1", "v2"]) {
     const { storage, state } = browser();
     const prefix = `mino.send-book.${version}|space-a|gone|`;
     const privateKeys =
@@ -1304,8 +1208,8 @@ for (const version of ["v1", "v2"]) {
       expect(state.items.get(key), key).toBe(value);
     expect(holding(state.items, "Texte privé à purger")).toEqual([]);
     expect(state.items.get("mino.send-book.v2|space-a|gone|nova")).toBe("1");
-  });
-}
+  }
+});
 
 test("la réconciliation de production efface le texte d’un envoi retiré après 7 jours", async () => {
   const { storage } = browser();

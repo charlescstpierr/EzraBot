@@ -229,7 +229,7 @@ const receipts = (page: Page) =>
 
 test.beforeAll(() => mkdirSync(EVIDENCE, { recursive: true }));
 
-test("le micro s’ouvre seulement au clic, la dictée est relue avant l’envoi, et l’arrêter n’arrête pas la réponse en cours", async ({
+test("le micro s’ouvre seulement au clic, nomme le fournisseur du navigateur, la dictée est relue avant l’envoi, et l’arrêter n’arrête pas la réponse en cours", async ({
   page,
   request,
 }) => {
@@ -242,10 +242,16 @@ test("le micro s’ouvre seulement au clic, la dictée est relue avant l’envoi
   await message(page).fill("Texte tapé au clavier");
   await message(page).fill("");
   expect(await voiceOf(page)).toMatchObject({ starts: 0, microphone: 0 });
+  // The control and the state name the browser's provider.
+  await expect(dictate(page)).toHaveAttribute(
+    "title",
+    /Dictée vocale du navigateur \(Web Speech\)/,
+  );
   await page.screenshot({ path: `${EVIDENCE}/1-avant.png` });
 
   await dictate(page).click();
   await expect(stopDictation(page)).toBeVisible();
+  await expect(stopDictation(page)).toHaveAttribute("title", /Web Speech/);
   // While it listens, the microphone button turns red.
   const danger = await page.evaluate(() => {
     const probe = document.createElement("i");
@@ -256,7 +262,9 @@ test("le micro s’ouvre seulement au clic, la dictée est relue avant l’envoi
     return color;
   });
   await expect(stopDictation(page)).toHaveCSS("background-color", danger);
-  await expect(page.locator(".ez-chat-dictation")).toContainText("Micro actif");
+  await expect(page.locator(".ez-chat-dictation")).toContainText(
+    "Micro actif — Dictée vocale du navigateur (Web Speech)",
+  );
   expect(await voiceOf(page)).toMatchObject({ starts: 1, lang: "fr-FR" });
   await hear(page, "réponse lente pour", false);
   await expect(page.locator(".ez-chat-interim")).toContainText(
@@ -421,12 +429,33 @@ test("sans reconnaissance vocale, le chat le dit en français et l’envoi au cl
   await expect(message(page)).toHaveValue("");
 });
 
-test("un micro refusé donne une erreur claire, et quitter la page ou le fil coupe la dictée", async ({
+test("une erreur sans événement de fin coupe tout de suite la dictée, un micro refusé donne une erreur claire, et quitter la page ou le fil coupe la dictée", async ({
   page,
 }) => {
   await fakeRecognizer(page);
   await page.goto("/");
   await expect(message(page)).toBeEnabled();
+  await dictate(page).click();
+  await expect(page.locator(".ez-chat-dictation")).toContainText("Micro actif");
+  await page.evaluate(() =>
+    (
+      window as unknown as { __synthetic: Synthetic }
+    ).__synthetic.failWithoutEnd("network"),
+  );
+  await expect(page.getByRole("alert")).toContainText(
+    "Le service de reconnaissance vocale est injoignable.",
+  );
+  await expect(dictate(page)).toBeVisible();
+  await expect(page.locator(".ez-chat-listening")).toHaveCount(0);
+  expect(await voiceOf(page)).toMatchObject({
+    starts: 1,
+    aborts: 1,
+    live: false,
+  });
+  await late(page, "mots après erreur");
+  await settle(page);
+  await expect(message(page)).toHaveValue("");
+
   await dictate(page).click();
   await fail(page, "not-allowed");
   await expect(page.getByRole("alert")).toContainText("Le micro est refusé.");
@@ -443,17 +472,17 @@ test("un micro refusé donne une erreur claire, et quitter la page ou le fil cou
   await expect(page.locator(".ez-chat-dictation")).toContainText("Micro actif");
   await page.evaluate(() => window.dispatchEvent(new Event("blur")));
   await expect(dictate(page)).toBeVisible();
-  expect(await voiceOf(page)).toMatchObject({ starts: 2, live: false });
+  expect(await voiceOf(page)).toMatchObject({ starts: 3, live: false });
 
   await dictate(page).click();
   await expect(stopDictation(page)).toBeVisible();
   await page.getByRole("button", { name: /^Préférences/ }).click();
   await page.getByRole("button", { name: /^Gouvernance/ }).click();
   await expect(message(page)).toHaveCount(0);
-  // One abort at the refused microphone error, one when leaving the thread.
+  // One abort at the network error, one at the refused microphone error, one when leaving the thread.
   expect(await voiceOf(page)).toMatchObject({
-    starts: 3,
-    aborts: 2,
+    starts: 4,
+    aborts: 3,
     live: false,
   });
 });
@@ -548,52 +577,6 @@ test("des mots tardifs après Arrêter puis Envoyer n’entrent jamais dans le b
   await settle(page);
   await expect(message(page)).toHaveValue("");
   expect(await voiceOf(page)).toMatchObject({ starts: 1, stops: 1 });
-});
-
-test("le contrôle et l’état de la dictée nomment le fournisseur du navigateur", async ({
-  page,
-}) => {
-  await fakeRecognizer(page);
-  await page.goto("/");
-  await expect(message(page)).toBeEnabled();
-  await expect(dictate(page)).toHaveAttribute(
-    "title",
-    /Dictée vocale du navigateur \(Web Speech\)/,
-  );
-  await dictate(page).click();
-  await expect(page.locator(".ez-chat-dictation")).toContainText(
-    "Micro actif — Dictée vocale du navigateur (Web Speech)",
-  );
-  await expect(stopDictation(page)).toHaveAttribute("title", /Web Speech/);
-  await stopDictation(page).click();
-});
-
-test("une erreur sans événement de fin coupe tout de suite la dictée", async ({
-  page,
-}) => {
-  await fakeRecognizer(page);
-  await page.goto("/");
-  await expect(message(page)).toBeEnabled();
-  await dictate(page).click();
-  await expect(page.locator(".ez-chat-dictation")).toContainText("Micro actif");
-  await page.evaluate(() =>
-    (
-      window as unknown as { __synthetic: Synthetic }
-    ).__synthetic.failWithoutEnd("network"),
-  );
-  await expect(page.getByRole("alert")).toContainText(
-    "Le service de reconnaissance vocale est injoignable.",
-  );
-  await expect(dictate(page)).toBeVisible();
-  await expect(page.locator(".ez-chat-listening")).toHaveCount(0);
-  expect(await voiceOf(page)).toMatchObject({
-    starts: 1,
-    aborts: 1,
-    live: false,
-  });
-  await late(page, "mots après erreur");
-  await settle(page);
-  await expect(message(page)).toHaveValue("");
 });
 
 test("un envoi ne supprime pas la clé « :pending » héritée d’une autre demande", async ({

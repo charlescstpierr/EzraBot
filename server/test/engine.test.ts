@@ -85,15 +85,11 @@ test('protocol failures become explicit failures, never replies', async () => {
   assert.equal(failureCode(await runOnce('tool')), 'tool_blocked');
   assert.equal(failureCode(await runOnce('approval')), 'request_refused');
   assert.equal(failureCode(await runOnce('token-refresh')), 'request_refused');
-  assert.equal(failureCode(await runOnce('turn-failed')), 'usage_limit');
+  const turnFailed = await runOnce('turn-failed');
+  assert.equal(failureCode(turnFailed), 'usage_limit');
+  if (turnFailed.kind === 'failed') assert.doesNotMatch(turnFailed.message, /raw upstream/, 'the failure text shown to the person carries no raw upstream message');
   assert.equal(failureCode(await runOnce('exit-mid-turn')), 'engine_exited');
   assert.equal(failureCode(await runOnce('hang', { turnTimeoutMs: 200 })), 'timeout');
-});
-
-test('the failure text shown to the person carries no raw upstream message', async () => {
-  const outcome = await runOnce('turn-failed');
-  assert.equal(outcome.kind, 'failed');
-  if (outcome.kind === 'failed') assert.doesNotMatch(outcome.message, /raw upstream/);
 });
 
 test('startup refuses an API-key account, unconfirmed tool settings and a missing binary', async () => {

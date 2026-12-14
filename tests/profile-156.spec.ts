@@ -222,29 +222,24 @@ const storedSize = (page: Page) =>
     return { width: image.width, height: image.height };
   });
 
-test("sans profil, vos demandes affichent « Vous » et aucune photo", async ({
-  page,
-  lab,
-}) => {
-  lab.send("Bonjour, première demande.");
-  await lab.open();
-  const row = bubble(page, "Bonjour, première demande.");
-  await expect(row.locator(".ez-chat-author strong")).toHaveText("Vous");
-  await expect(row.locator(".ez-chat-author strong")).toBeVisible();
-  await expect(page.locator(".ez-chat-photo")).toHaveCount(0);
-  await expect(page.locator(".sidebar .profile-photo")).toHaveCount(0);
-  await expect(
-    page.getByRole("button", { name: "Préférences", exact: true }),
-  ).toBeVisible();
-});
-
-test("le nom enregistré dans les Préférences remplace « Vous », historique compris, puis s’efface", async ({
+test("sans profil « Vous » et aucune photo ; le nom enregistré dans les Préférences remplace « Vous », historique compris, puis s’efface", async ({
   page,
   lab,
 }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   lab.send("Une demande de l’historique.");
   await lab.open();
+  // Without a profile, requests show « Vous » and no photo.
+  const author = bubble(page, "Une demande de l’historique.").locator(
+    ".ez-chat-author strong",
+  );
+  await expect(author).toHaveText("Vous");
+  await expect(author).toBeVisible();
+  await expect(page.locator(".ez-chat-photo")).toHaveCount(0);
+  await expect(page.locator(".sidebar .profile-photo")).toHaveCount(0);
+  await expect(
+    page.getByRole("button", { name: "Préférences", exact: true }),
+  ).toBeVisible();
   const dialog = await openPreferences(page);
   await expect(
     dialog.getByRole("heading", { name: "Votre profil" }),
@@ -498,44 +493,48 @@ test("une demande dictée porte le nom, la photo et « Voix » ; une routine, un
   }
 });
 
-for (const theme of ["light", "dark"] as const)
-  test(`à 390 px en thème ${theme === "light" ? "clair" : "sombre"}, la bulle avec photo ne déborde pas`, async ({
-    page,
-    lab,
-  }) => {
+test("à 390 px en thème clair et sombre, la bulle avec photo ne déborde pas", async ({
+  page,
+  lab,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  lab.store.dispatch(
+    {
+      type: "profile.update",
+      requestId: randomUUID(),
+      name: "Ana avec un nom assez long pour tester",
+    },
+    { activeWorkIds: [] },
+  );
+  lab.send(
+    "Une demande assez longue pour se replier sur plusieurs lignes à côté de la photo du profil.",
+  );
+  await lab.open();
+  const status = await page.evaluate(async (csrf) => {
+    const canvas = document.createElement("canvas");
+    canvas.width = canvas.height = 64;
+    canvas.getContext("2d")!.fillRect(0, 0, 64, 64);
+    const blob = await new Promise<Blob>((resolve) =>
+      canvas.toBlob((b) => resolve(b!), "image/png"),
+    );
+    return (
+      await fetch("/api/profile/photo", {
+        method: "POST",
+        headers: { "content-type": "image/png", "x-mino-csrf": csrf },
+        body: blob,
+      })
+    ).status;
+  }, CSRF);
+  expect(status).toBe(200);
+  const photo = page.locator(".ez-chat-row-user > .ez-chat-photo");
+  for (const theme of ["light", "dark"] as const) {
     await page.emulateMedia({ colorScheme: theme });
-    await page.setViewportSize({ width: 390, height: 844 });
-    lab.store.dispatch(
-      {
-        type: "profile.update",
-        requestId: randomUUID(),
-        name: "Ana avec un nom assez long pour tester",
-      },
-      { activeWorkIds: [] },
-    );
-    lab.send(
-      "Une demande assez longue pour se replier sur plusieurs lignes à côté de la photo du profil.",
-    );
-    await lab.open();
-    const status = await page.evaluate(async (csrf) => {
-      const canvas = document.createElement("canvas");
-      canvas.width = canvas.height = 64;
-      canvas.getContext("2d")!.fillRect(0, 0, 64, 64);
-      const blob = await new Promise<Blob>((resolve) =>
-        canvas.toBlob((b) => resolve(b!), "image/png"),
-      );
-      return (
-        await fetch("/api/profile/photo", {
-          method: "POST",
-          headers: { "content-type": "image/png", "x-mino-csrf": csrf },
-          body: blob,
-        })
-      ).status;
-    }, CSRF);
-    expect(status).toBe(200);
-    const photo = page.locator(".ez-chat-row-user > .ez-chat-photo");
+    await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
     await expect(photo).toHaveCount(1);
-    expect(await photo.boundingBox()).toMatchObject({ width: 32, height: 32 });
+    expect(await photo.boundingBox(), theme).toMatchObject({
+      width: 32,
+      height: 32,
+    });
     const overflow = await page.evaluate(() => {
       const scroll = document.querySelector(".ez-chat-scroll")!;
       return {
@@ -543,8 +542,9 @@ for (const theme of ["light", "dark"] as const)
         thread: scroll.scrollWidth - scroll.clientWidth,
       };
     });
-    expect(overflow).toEqual({ page: 0, thread: 0 });
+    expect(overflow, theme).toEqual({ page: 0, thread: 0 });
     await page.screenshot({
       path: test.info().outputPath(`profil-390-${theme}.png`),
     });
-  });
+  }
+});

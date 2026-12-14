@@ -186,38 +186,7 @@ test("un modèle refusé après la création ouvre le Bot créé et affiche le r
   expect(bot.map((b) => b.choice.model)).toEqual([null]);
 });
 
-test("une connexion coupée pendant le réglage du modèle ouvre le Bot créé et dit que le résultat est incertain", async ({
-  page,
-  request,
-}) => {
-  const name = "Modèle incertain";
-  created.push(name);
-  await openCreate(page, request);
-  await page.route(`${FAKE_ENGINE_QA}/api/commands`, (route) =>
-    route.request().postDataJSON().type === "bot.configure"
-      ? route.abort("connectionreset")
-      : route.continue(),
-  );
-  await page.getByLabel("Son petit nom", { exact: true }).fill(name);
-  await page
-    .getByRole("combobox", { name: "Modèle", exact: true })
-    .selectOption(FAKE_MODEL.id);
-  await page.getByRole("button", { name: "Créer le Bot", exact: true }).click();
-  await expect(settings(page)).toBeVisible();
-
-  await expect(page.getByLabel("Son petit nom", { exact: true })).toHaveValue(
-    name,
-  );
-  await expect(page.locator(".error[role=alert]")).toHaveText(
-    new RegExp(
-      `^${name} est créé, mais la confirmation du modèle est incertaine. Vérifiez son choix sous « Moteur de réponse ».`,
-    ),
-  );
-  const bots = (await view(request)).bots.filter((b) => b.name === name);
-  expect(bots).toHaveLength(1);
-});
-
-test("un modèle enregistré dont la réponse se perd apparaît dans les réglages du Bot et n’est pas effacé à l’enregistrement", async ({
+test("un modèle enregistré dont la réponse se perd ouvre le Bot créé, dit que le résultat est incertain, apparaît dans ses réglages et n’est pas effacé à l’enregistrement", async ({
   page,
   request,
 }) => {
@@ -237,6 +206,18 @@ test("un modèle enregistré dont la réponse se perd apparaît dans les réglag
     .selectOption(FAKE_MODEL.id);
   await page.getByRole("button", { name: "Créer le Bot", exact: true }).click();
   await expect(settings(page)).toBeVisible();
+  // A cut connection opens the created Bot and says the result is uncertain.
+  await expect(page.getByLabel("Son petit nom", { exact: true })).toHaveValue(
+    name,
+  );
+  await expect(page.locator(".error[role=alert]")).toHaveText(
+    new RegExp(
+      `^${name} est créé, mais la confirmation du modèle est incertaine. Vérifiez son choix sous « Moteur de réponse ».`,
+    ),
+  );
+  expect(
+    (await view(request)).bots.filter((b) => b.name === name),
+  ).toHaveLength(1);
   const engine = page.getByRole("region", { name: "Moteur de réponse" });
   const model = engine.getByRole("combobox", { name: "Modèle", exact: true });
   const effort = engine.getByRole("combobox", { name: "Effort", exact: true });

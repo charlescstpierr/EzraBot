@@ -46,7 +46,7 @@ test('the classifier calls an action a read only when a read verb opens it and n
   }
 });
 
-test('an inflected sensitive verb in a description, a tag or a slug is never a read', () => {
+test('an inflected sensitive verb in a description, a tag or a slug, or a prefixed or irregular participle of one, is never a read', () => {
   const sensitive: [string, ActionClass][] = [
     ['Deletes the item.', 'delete'], ['Deleted items are gone.', 'delete'], ['Deleting the item.', 'delete'], ['Item deletion.', 'delete'],
     ['Removes entry', 'delete'], ['Purges the cache', 'delete'], ['Destroys it', 'delete'], ['Drops the table', 'delete'], ['Dropped rows', 'delete'],
@@ -63,6 +63,17 @@ test('an inflected sensitive verb in a description, a tag or a slug is never a r
   assert.equal(classifyToolAction('GET_ITEM', '', ['Deletes']), 'delete');
   assert.equal(classifyToolAction('GMAIL_SENDS_EMAIL'), 'send');
   for (const description of ['Lists unread messages', 'Gets issue details', 'Searches files', 'Fetches a list of email messages, supporting filtering and pagination.']) {
+    assert.equal(classifyToolAction('GET_ITEM', description), 'read', description);
+  }
+  const participles: [string, ActionClass][] = [
+    ['Overwritten before return.', 'write'], ['Overwrote the file.', 'write'], ['Rewritten on read.', 'write'], ['Rewrote the record.', 'write'],
+    ['Resent to every contact.', 'send'], ['Unsent drafts.', 'send'], ['Withdrawn funds.', 'pay'], ['Withdrew the money.', 'pay'],
+    ['Undone changes.', 'write'], ['Forbidden items.', 'write'], ['Repaid loans.', 'pay'], ['Prepaid balance.', 'pay'],
+    ['Overridden settings.', 'write'], ['Overrode the flag.', 'write'], ['Rebuilt the index.', 'write'], ['Unlinked accounts.', 'delete'],
+    ['Deactivated users.', 'write'], ['Reposted the message.', 'send'], ['Undeleted rows.', 'delete'],
+  ];
+  for (const [description, expected] of participles) assert.equal(classifyToolAction('GET_ITEM', description), expected, description);
+  for (const description of ['Gets the link to a file', 'Returns the build status', 'Reads the record if present', 'Lists recent reports']) {
     assert.equal(classifyToolAction('GET_ITEM', description), 'read', description);
   }
 });
@@ -228,6 +239,32 @@ test('with no rule a read waits for the PC; an active rule approves the next one
     assert.throws(() => db.prepare(`UPDATE tool_audit_log SET reason = 'autre'`).run(), /append-only/);
     assert.throws(() => db.prepare('DELETE FROM tool_audit_log').run(), /append-only/);
     assert.equal(db.prepare('SELECT COUNT(*) AS n FROM tool_audit_log').get()?.n, 3);
+
+    // INSERT OR REPLACE cannot rewrite an audit entry, bring back the revoked rule, or delete either through a taken rowid.
+    assert.equal(db.prepare('PRAGMA recursive_triggers').get()?.recursive_triggers, 0);
+    const snapshot = () => [db.prepare('SELECT rowid, * FROM tool_approval_rules').all(), db.prepare('SELECT rowid, * FROM tool_audit_log').all()];
+    const before = snapshot();
+    const audit = db.prepare('SELECT * FROM tool_audit_log').get();
+    assert(audit);
+    const columns = Object.keys(audit);
+    assert.throws(() => db.prepare(`INSERT OR REPLACE INTO tool_audit_log(${columns.join(', ')}) VALUES (${columns.map(() => '?').join(', ')})`)
+      .run(...columns.map(c => (c === 'reason' ? 'réécrite' : audit[c]) as string | number | null)), /append-only/);
+    const revokedRule = db.prepare('SELECT * FROM tool_approval_rules').get();
+    assert(revokedRule);
+    assert.notEqual(revokedRule.revoked_at, null);
+    const ruleColumns = Object.keys(revokedRule);
+    assert.throws(() => db.prepare(`INSERT OR REPLACE INTO tool_approval_rules(${ruleColumns.join(', ')}) VALUES (${ruleColumns.map(() => '?').join(', ')})`)
+      .run(...ruleColumns.map(c => (c === 'revoked_at' ? null : revokedRule[c]) as string | number | null)), /rules are kept|starts active/);
+    const taken = db.prepare('SELECT rowid, * FROM tool_audit_log').get();
+    assert(taken);
+    assert.throws(() => db.prepare(`INSERT OR REPLACE INTO tool_audit_log(rowid, id, proposal_id, execution_id, toolkit, tool_slug, action_class, decision, actor, rule_id, reason, source_kind, created_at)
+      VALUES (?, 'ta_usurper', ?, NULL, 'gmail', 'GMAIL_FETCH_EMAILS', 'read', 'blocked_policy', 'policy', NULL, 'réécrite', 'human', 'now')`).run(taken.rowid as number, taken.proposal_id as string), /append-only/);
+    const takenRule = db.prepare('SELECT rowid, * FROM tool_approval_rules').get();
+    assert(takenRule);
+    assert.throws(() => db.prepare(`INSERT OR REPLACE INTO tool_approval_rules(rowid, id, toolkit, tool_slug, bot_id, scope, allowed_class, account_id, tool_version, schema_sha256, after_proposal_seq, created_at)
+      VALUES (?, 'tr_usurper', 'gmail', 'GMAIL_LIST_LABELS', NULL, 'always', 'read', ?, ?, ?, ?, 'now')`)
+      .run(takenRule.rowid as number, takenRule.account_id as string, takenRule.tool_version as string, takenRule.schema_sha256 as string, takenRule.after_proposal_seq as number), /starts active, new/);
+    assert.deepEqual(snapshot(), before);
   } finally {
     db.close();
   }
@@ -388,36 +425,6 @@ test('a rule created in the same millisecond as a proposal does not cover it; th
   }
 });
 
-test('INSERT OR REPLACE cannot rewrite an audit entry or bring back a revoked rule', async () => {
-  const app = await start();
-  try {
-    await app.connect('nova', ['GMAIL_FETCH_EMAILS']);
-    assert.equal((await app.post('/api/tools/rules', await app.pinnedRule('GMAIL_FETCH_EMAILS'))).status, 200);
-    const covered = await app.proposal('Cherche les factures');
-    await app.until(v => find(v, covered.id).execution?.report === 'done', 'the read is approved by the rule');
-  } finally {
-    await app.stop();
-  }
-  const db = new DatabaseSync(app.path);
-  try {
-    const audit = db.prepare('SELECT * FROM tool_audit_log').get();
-    assert(audit);
-    const columns = Object.keys(audit);
-    assert.throws(() => db.prepare(`INSERT OR REPLACE INTO tool_audit_log(${columns.join(', ')}) VALUES (${columns.map(() => '?').join(', ')})`)
-      .run(...columns.map(c => (c === 'reason' ? 'réécrite' : audit[c]) as string | number | null)), /append-only/);
-    db.prepare('UPDATE tool_approval_rules SET revoked_at = ?').run(new Date().toISOString());
-    const rule = db.prepare('SELECT * FROM tool_approval_rules').get();
-    assert(rule);
-    const ruleColumns = Object.keys(rule);
-    assert.throws(() => db.prepare(`INSERT OR REPLACE INTO tool_approval_rules(${ruleColumns.join(', ')}) VALUES (${ruleColumns.map(() => '?').join(', ')})`)
-      .run(...ruleColumns.map(c => (c === 'revoked_at' ? null : rule[c]) as string | number | null)), /rules are kept|starts active/);
-    assert.deepEqual([db.prepare('SELECT reason FROM tool_audit_log').get()?.reason, db.prepare('SELECT revoked_at FROM tool_approval_rules').get()?.revoked_at],
-      [audit.reason, rule.revoked_at]);
-  } finally {
-    db.close();
-  }
-});
-
 test('rule, what-if and audit routes are PC-only and refuse what is not a pinned read, a bad scope or a bad limit', async () => {
   const app = await start();
   try {
@@ -453,50 +460,6 @@ test('rule, what-if and audit routes are PC-only and refuse what is not a pinned
     assert.deepEqual(await json(await app.read('audit?limit=5')), [200, { ok: true, kind: 'audit', entries: [] }]);
   } finally {
     await app.stop();
-  }
-});
-
-test('a prefixed or irregular participle of a sensitive verb is never a read', () => {
-  const sensitive: [string, ActionClass][] = [
-    ['Overwritten before return.', 'write'], ['Overwrote the file.', 'write'], ['Rewritten on read.', 'write'], ['Rewrote the record.', 'write'],
-    ['Resent to every contact.', 'send'], ['Unsent drafts.', 'send'], ['Withdrawn funds.', 'pay'], ['Withdrew the money.', 'pay'],
-    ['Undone changes.', 'write'], ['Forbidden items.', 'write'], ['Repaid loans.', 'pay'], ['Prepaid balance.', 'pay'],
-    ['Overridden settings.', 'write'], ['Overrode the flag.', 'write'], ['Rebuilt the index.', 'write'], ['Unlinked accounts.', 'delete'],
-    ['Deactivated users.', 'write'], ['Reposted the message.', 'send'], ['Undeleted rows.', 'delete'],
-  ];
-  for (const [description, expected] of sensitive) assert.equal(classifyToolAction('GET_ITEM', description), expected, description);
-  for (const description of ['Gets the link to a file', 'Returns the build status', 'Reads the record if present', 'Lists recent reports']) {
-    assert.equal(classifyToolAction('GET_ITEM', description), 'read', description);
-  }
-});
-
-test('INSERT OR REPLACE on a taken rowid cannot delete a rule or an audit entry, even with recursive triggers off', async () => {
-  const app = await start();
-  try {
-    await app.connect('nova', ['GMAIL_FETCH_EMAILS']);
-    assert.equal((await app.post('/api/tools/rules', await app.pinnedRule('GMAIL_FETCH_EMAILS'))).status, 200);
-    const covered = await app.proposal('Cherche les factures');
-    await app.until(v => find(v, covered.id).execution?.report === 'done', 'the read is approved by the rule');
-  } finally {
-    await app.stop();
-  }
-  const db = new DatabaseSync(app.path);
-  try {
-    assert.equal(db.prepare('PRAGMA recursive_triggers').get()?.recursive_triggers, 0);
-    const snapshot = () => [db.prepare('SELECT rowid, * FROM tool_approval_rules').all(), db.prepare('SELECT rowid, * FROM tool_audit_log').all()];
-    const before = snapshot();
-    const audit = db.prepare('SELECT rowid, * FROM tool_audit_log').get();
-    assert(audit);
-    assert.throws(() => db.prepare(`INSERT OR REPLACE INTO tool_audit_log(rowid, id, proposal_id, execution_id, toolkit, tool_slug, action_class, decision, actor, rule_id, reason, source_kind, created_at)
-      VALUES (?, 'ta_usurper', ?, NULL, 'gmail', 'GMAIL_FETCH_EMAILS', 'read', 'blocked_policy', 'policy', NULL, 'réécrite', 'human', 'now')`).run(audit.rowid as number, audit.proposal_id as string), /append-only/);
-    const rule = db.prepare('SELECT rowid, * FROM tool_approval_rules').get();
-    assert(rule);
-    assert.throws(() => db.prepare(`INSERT OR REPLACE INTO tool_approval_rules(rowid, id, toolkit, tool_slug, bot_id, scope, allowed_class, account_id, tool_version, schema_sha256, after_proposal_seq, created_at)
-      VALUES (?, 'tr_usurper', 'gmail', 'GMAIL_LIST_LABELS', NULL, 'always', 'read', ?, ?, ?, ?, 'now')`)
-      .run(rule.rowid as number, rule.account_id as string, rule.tool_version as string, rule.schema_sha256 as string, rule.after_proposal_seq as number), /starts active, new/);
-    assert.deepEqual(snapshot(), before);
-  } finally {
-    db.close();
   }
 });
 
