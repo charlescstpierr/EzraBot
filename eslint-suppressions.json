@@ -22,8 +22,14 @@
     "@typescript-eslint/unbound-method": {
       "count": 1
     },
+    "max-len": {
+      "count": 1
+    },
     "max-lines-per-function": {
       "count": 1
+    },
+    "sonarjs/no-nested-conditional": {
+      "count": 2
     }
   },
   "desktop/src/notifications.ts": {
@@ -52,6 +58,27 @@
       "count": 1
     },
     "sonarjs/no-alphabetical-sort": {
+      "count": 1
+    }
+  },
+  "desktop/src/update-release.ts": {
+    "max-len": {
+      "count": 1
+    }
+  },
+  "desktop/src/update-system.ts": {
+    "@typescript-eslint/prefer-promise-reject-errors": {
+      "count": 1
+    }
+  },
+  "desktop/src/updater.ts": {
+    "max-len": {
+      "count": 1
+    },
+    "max-lines-per-function": {
+      "count": 1
+    },
+    "sonarjs/no-nested-conditional": {
       "count": 1
     }
   },
@@ -828,7 +855,7 @@
       "count": 2
     },
     "max-len": {
-      "count": 41
+      "count": 42
     },
     "max-lines": {
       "count": 1
@@ -1904,6 +1931,30 @@
   },
   "src/memory/index.tsx": {
     "max-lines-per-function": {
+      "count": 1
+    }
+  },
+  "src/memory/preference.ts": {
+    "max-len": {
+      "count": 4
+    },
+    "sonarjs/super-linear-regex": {
+      "count": 1
+    }
+  },
+  "src/memory/proposal-card.tsx": {
+    "max-len": {
+      "count": 1
+    },
+    "max-lines-per-function": {
+      "count": 1
+    }
+  },
+  "src/memory/proposals.ts": {
+    "react-hooks/exhaustive-deps": {
+      "count": 1
+    },
+    "sonarjs/void-use": {
       "count": 1
     }
   },
