@@ -905,6 +905,8 @@ function App() {
             )}
           </div>
           <div className="header-right">
+            {/* Filled by the desktop app only: its update button (desktop/src/preload.ts). */}
+            <div id="ez-desktop-update" />
             <div id="ez-header-slot" />
           </div>
         </header>

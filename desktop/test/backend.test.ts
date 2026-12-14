@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { createInterface } from 'node:readline';
-import { BackendError, census, MARKER } from '../src/backend';
+import { BackendError, census, countActiveWork, MARKER } from '../src/backend';
 import { serverEnvironment, shouldWarnMissingEngines } from '../src/env';
 import { createSecretVault, vaultPath, type SecretVault } from '../src/secret-vault';
 import { fakeSafeStorage, freePort, http, launch, tempDir } from './support';
@@ -51,6 +51,15 @@ test('the real server starts under Electron Node, keeps its Host and Origin chec
   assert.equal(await backend.stop(), true, 'the server announced "stopped"');
   assert.throws(() => process.kill(backend.pid, 0), /ESRCH/);
   assert.deepEqual(census(dir), []);
+});
+
+test('active work counts chats, documents and live missions; an unanswered or malformed reply is unknown, not zero', () => {
+  const missions = [{ status: 'running' }, { status: 'queued' }, { status: 'done' }, { status: 'failed' }];
+  assert.equal(countActiveWork({ activeWorkIds: ['a'] }, { missions }), 3);
+  assert.equal(countActiveWork({ activeWorkIds: [] }, { missions: [] }), 0);
+  assert.equal(countActiveWork(null, { missions: [] }), null, 'diagnostics did not answer');
+  assert.equal(countActiveWork({ activeWorkIds: [] }, null), null, 'the missions view did not answer');
+  assert.equal(countActiveWork({ error: 'x' }, { missions: 'x' }), null);
 });
 
 test('a synthetic conversation survives a stop and a restart', async t => {

@@ -14,7 +14,9 @@
     "start": "npm run build && electron .",
     "smoke": "npm run build && xvfb-run -a node scripts/smoke-electron.mjs",
     "package:deb": "npm run build && node scripts/build-deb.mjs",
-    "verify:deb": "xvfb-run -a node scripts/verify-deb.mjs"
+    "verify:deb": "xvfb-run -a node scripts/verify-deb.mjs",
+    "smoke:update": "npm run build && xvfb-run -a -s '-screen 0 1280x900x24' node scripts/smoke-update.mjs",
+    "sign:update": "npm run build && node scripts/sign-update.mjs"
   },
   "devDependencies": {
     "@types/node": "24.19.2",
