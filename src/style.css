@@ -393,6 +393,9 @@ main > header {
 .header-right .icon {
   color: var(--ez-muted-foreground);
 }
+#ez-desktop-update {
+  display: contents;
+}
 .menu {
   display: none;
 }

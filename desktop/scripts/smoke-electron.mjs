@@ -26,12 +26,12 @@ function option(name) {
   return index === -1 ? null : process.argv[index + 1];
 }
 
-function check(condition, message) {
+export function check(condition, message) {
   if (!condition) throw new Error(`ÉCHEC : ${message}`);
   console.log(`ok - ${message}`);
 }
 
-function freePort() {
+export function freePort() {
   return new Promise((resolve, reject) => {
     const probe = createServer();
     probe.once('error', reject);
@@ -42,15 +42,15 @@ function freePort() {
   });
 }
 
-const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+export const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 /** A time limit for Promise.race that does not keep the process alive once the race is won. */
-const timeLimit = ms => new Promise(resolve => setTimeout(resolve, ms).unref());
+export const timeLimit = ms => new Promise(resolve => setTimeout(resolve, ms).unref());
 
 /**
  * Processes of this run: Electron and its helpers inherit EZRABOT_DESKTOP_DATA_DIR, the server tree
  * inherits the EZRABOT_DESKTOP_SERVER marker that backend.ts sets.
  */
-function census(dataDir) {
+export function census(dataDir) {
   const needles = [`\0EZRABOT_DESKTOP_DATA_DIR=${dataDir}\0`, `\0EZRABOT_DESKTOP_SERVER=${join(dataDir, 'server')}\0`];
   const found = [];
   for (const name of readdirSync('/proc')) {
@@ -68,7 +68,7 @@ function census(dataDir) {
 }
 
 /** The unpacked chrome-sandbox is not setuid root and this host restricts user namespaces. */
-function sandboxArgs(executable) {
+export function sandboxArgs(executable) {
   try {
     const helper = statSync(join(dirname(executable), 'chrome-sandbox'));
     if (helper.uid === 0 && (helper.mode & 0o4000) !== 0) return [];
@@ -78,7 +78,7 @@ function sandboxArgs(executable) {
   return ['--no-sandbox'];
 }
 
-function launch({ executable, appArgs, env, cdpPort }) {
+export function launch({ executable, appArgs, env, cdpPort }) {
   const args = [...appArgs, ...sandboxArgs(executable), '--ozone-platform=x11', `--remote-debugging-port=${cdpPort}`];
   const child = spawn(executable, args, { env, stdio: ['ignore', 'pipe', 'pipe'] });
   const events = [];
@@ -117,7 +117,7 @@ function launch({ executable, appArgs, env, cdpPort }) {
   };
 }
 
-async function connect(cdpPort, origin) {
+export async function connect(cdpPort, origin) {
   let browser;
   for (let attempt = 0; attempt < 100 && !browser; attempt++) {
     try {
@@ -136,14 +136,14 @@ async function connect(cdpPort, origin) {
   throw new Error(`aucune page ${origin}`);
 }
 
-async function waitGone(dataDir, ms = 20_000) {
+export async function waitGone(dataDir, ms = 20_000) {
   const deadline = Date.now() + ms;
   while (census(dataDir).length > 0 && Date.now() < deadline) await sleep(100);
   return census(dataDir);
 }
 
 /** Runs an expression in the Electron main process through the Node inspector (`--inspect`) and returns its value. */
-async function mainEval(inspectPort, expression) {
+export async function mainEval(inspectPort, expression) {
   const [target] = await (await fetch(`http://127.0.0.1:${inspectPort}/json/list`)).json();
   const socket = new WebSocket(target.webSocketDebuggerUrl);
   await new Promise((resolve, reject) => { socket.onopen = resolve; socket.onerror = reject; });
@@ -172,7 +172,7 @@ function serverPids(dataDir) {
  * A `codex` that runs the server's test stand-in in its `hang` scenario: a mission starts and stays
  * `running`, as with a real engine at work. It runs on the Electron runtime, so no external node.
  */
-function hangingEngine(dataDir, executable) {
+export function hangingEngine(dataDir, executable) {
   const fixture = join(here, '../server/dist/test/fixtures/fake-agent-server.js');
   if (!existsSync(fixture)) throw new Error(`banc d’essai absent : ${fixture} (lancez npm run build à la racine)`);
   const bin = join(dataDir, 'bin');
@@ -194,7 +194,7 @@ function hangingEngine(dataDir, executable) {
  * Starts a mission in the synthetic project, as the page would (same Origin, CSRF token of the page),
  * and waits until the server shows it `running`.
  */
-async function runningMission(origin, project) {
+export async function runningMission(origin, project) {
   const html = await (await fetch(`${origin}/`)).text();
   const token = /name="mino-csrf" content="([^"]+)"/.exec(html)?.[1];
   if (!token) throw new Error('jeton CSRF absent de la page');

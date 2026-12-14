@@ -57,8 +57,8 @@ export type Backend = {
    * left with its marker has been stopped too: an engine in its own group does not outlive a crash.
    */
   exited: Promise<number | null>;
-  /** Chat and document work (`/api/diagnostics`) plus queued or running missions (`/api/agents/view`). */
-  activeWork(): Promise<number>;
+  /** Chat and document work (`/api/diagnostics`) plus queued or running missions (`/api/agents/view`); null when the server does not say. */
+  activeWork(): Promise<number | null>;
   /** `/api/diagnostics` as JSON, or null when the server does not answer. */
   diagnostics(): Promise<unknown>;
   /** True when the server announced its orderly `stopped` event before it exited. */
@@ -340,12 +340,15 @@ async function readJson(url: string): Promise<unknown> {
   }
 }
 
-/** Counts `activeWorkIds` of `/api/diagnostics` and the queued or running missions of `/api/agents/view`. */
-export function countActiveWork(diagnostics: unknown, agents: unknown): number {
+/**
+ * Counts `activeWorkIds` of `/api/diagnostics` and the queued or running missions of `/api/agents/view`.
+ * Null when either reply is missing or malformed: unknown work is not zero work.
+ */
+export function countActiveWork(diagnostics: unknown, agents: unknown): number | null {
   const work = field(diagnostics, 'activeWorkIds');
   const missions = field(agents, 'missions');
-  return (Array.isArray(work) ? work.length : 0)
-    + (Array.isArray(missions) ? missions.filter(mission => ACTIVE_MISSIONS.has(String(field(mission, 'status')))).length : 0);
+  if (!Array.isArray(work) || !Array.isArray(missions)) return null;
+  return work.length + missions.filter(mission => ACTIVE_MISSIONS.has(String(field(mission, 'status')))).length;
 }
 
 function field(value: unknown, key: string): unknown {

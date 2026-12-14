@@ -14,8 +14,15 @@ export const MemoryCommandSchema = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('memory.enable'), requestId, botId: id, label, acknowledged: z.literal(true) }),
   /** Chosen local memories become declarations. Each one leaves the local list in the same transaction. */
   z.strictObject({ type: z.literal('memory.import'), requestId, botId: id, memoryIds: z.array(id).min(1).max(LIMITS.memoriesPerBot) }),
-  z.strictObject({ type: z.literal('memory.declare'), requestId, botId: id, text: declaration }),
-  z.strictObject({ type: z.literal('memory.correct'), requestId, botId: id, declarationId: id, baseRevision: z.number().int().positive(), text: declaration }),
+  /**
+   * `sourceMessageId`: the request of the person this declaration comes from, proposed in the conversation. It must still be
+   * a source of this project when the command is applied: after an exclusion, a forget or a new empty workspace nothing is written.
+   */
+  z.strictObject({ type: z.literal('memory.declare'), requestId, botId: id, text: declaration, sourceMessageId: id.optional() }),
+  z.strictObject({
+    type: z.literal('memory.correct'), requestId, botId: id, declarationId: id, baseRevision: z.number().int().positive(), text: declaration,
+    sourceMessageId: id.optional(),
+  }),
   z.strictObject({
     type: z.literal('memory.exclude'), requestId, botId: id,
     target: z.discriminatedUnion('kind', [

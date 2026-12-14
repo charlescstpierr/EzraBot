@@ -905,6 +905,7 @@ function App() {
             )}
           </div>
           <div className="header-right">
+            <div id="ez-desktop-update" />
             <div id="ez-header-slot" />
           </div>
         </header>

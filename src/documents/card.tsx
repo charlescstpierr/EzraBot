@@ -22,7 +22,13 @@ import {
   Progress,
   StepChain,
 } from "./task";
-import { AcceptButton, NonTaskWorkControls, WorkContinuity, workNote } from "./work";
+import {
+  AcceptButton,
+  NonTaskWorkControls,
+  WorkContinuity,
+  answeringInChat,
+  workNote,
+} from "./work";
 
 function TaskSummary({ port, task }: { port: Port; task: TaskView }) {
   const name = botNamer(port.view);
@@ -94,7 +100,7 @@ function TaskSummary({ port, task }: { port: Port; task: TaskView }) {
 
 function WorkSummary({ port, work }: { port: Port; work: WorkView }) {
   const current = currentVersion(work);
-  if (work.state === "done" && !current) return null;
+  if ((work.state === "done" && !current) || answeringInChat(work)) return null;
   const bot = port.view.bots.find((each) => each.id === work.botId);
   const busyElsewhere = port.view.works.some(
     (other) => other.state === "running" && other.id !== work.id,
