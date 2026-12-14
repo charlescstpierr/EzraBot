@@ -1411,13 +1411,16 @@ base(
       expect(lab.work(workId).state).toBe("running");
       expect(lab.work(workId).lastFact.kind).toBe("execution");
 
-      await lab.open();
-      await expect(
-        page.getByText("Résume mes derniers courriels synthétiques", {
-          exact: true,
-        }),
-      ).toBeVisible();
-      await expect(page.locator(`[data-work-id="${workId}"]`)).toHaveCount(0);
+      await page.goto(lab.origin);
+      const message = page.locator(".ez-chat-user").filter({
+        hasText: "Résume mes derniers courriels synthétiques",
+      });
+      await expect(message.locator(".ez-tools-card")).toBeVisible();
+      await expect(message.locator(".ez-doc-card")).toHaveCount(0);
+      const reply = page.locator(".ez-chat-live");
+      await reply.getByRole("button", { name: "Arrêter", exact: true }).click();
+      await expect.poll(() => lab.work(workId).state).toBe("cancelled");
+      await expect(reply).toHaveCount(0);
       expect(lab.errors).toEqual([]);
     } finally {
       await lab.close();
