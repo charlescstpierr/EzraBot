@@ -34,6 +34,8 @@ npx playwright install chromium
 npm run test:ui
 ```
 
+Le test `server/test/public-contracts.test.ts` fige les contrats publics partagés par le serveur, le PC et le téléphone. Il compare le code à `server/test/public-contracts.snapshot.json` : schémas Zod en JSON Schema, types et constantes des contrats copiés vers le mobile, exports de `src/protocol-lite.ts` et routes HTTP lues dans le code. Après un changement de contrat voulu, régénérer l’instantané avec `npm run contracts:update --prefix server`, puis relire son diff dans la PR.
+
 La compilation produit `server/dist/` et inclut le bundle React et son CSS. `npm start --prefix server` reconstruit également React ; installer les dépendances racine et serveur avant d’utiliser cette commande.
 
 Les tests navigateur démarrent un service temporaire sur 127.0.0.1:4399 avec de nouvelles bases SQLite et un moteur volontairement indisponible. Aucun appel fournisseur n’est effectué. Les tests serveur emploient leurs moteurs contrôlés. Le workflow GitHub Actions compile et exécute les tests serveur sur chaque push et pull request. Les essais navigateur et les copies de protocoles mobiles sont aussi vérifiés dans GitHub Actions. Les captures et vidéos restent dans ses artefacts.
