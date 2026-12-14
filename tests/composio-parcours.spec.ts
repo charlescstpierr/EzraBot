@@ -295,6 +295,35 @@ test("un résultat inconnu reste visible et n’offre aucun nouvel envoi ; un co
   expect(await executions()).toEqual(["unknown", "completed"]);
 });
 
+test("la carte ne réclame une confirmation que tant que la proposition reste ouverte", async ({
+  page,
+  request,
+}) => {
+  await grantByRoutes(request, "mino");
+  await openThread(page, "Mino");
+  const confirmation = /confirmation est requise/i;
+
+  await sendMessage(page, "Envoie la note à refuser");
+  const refused = card(page).first();
+  await expect(refused).toContainText("En attente de votre décision");
+  await expect(refused).toContainText(confirmation);
+  await refused.getByRole("button", { name: "Refuser" }).click();
+  await expect(refused).toContainText("Refusée. Rien n’a été envoyé.");
+  await expect(refused).not.toContainText(confirmation);
+  await expect(refused).toContainText(
+    '"subject": "Envoie la note à refuser"',
+  );
+
+  await sendMessage(page, "Envoie la note à approuver");
+  const completed = card(page).last();
+  await expect(completed).toContainText(confirmation);
+  await completed
+    .getByRole("button", { name: "Approuver cette action exacte" })
+    .click();
+  await expect(completed).toContainText("Le service confirme l’exécution.");
+  await expect(completed).not.toContainText(confirmation);
+});
+
 test("une lecture approuvée par règle dont le tour échoue reste visible sous la demande, sans compte rendu", async ({
   page,
   request,
@@ -326,6 +355,7 @@ test("une lecture approuvée par règle dont le tour échoue reste visible sous 
     });
     await expect(read).toBeVisible();
     await expect(read).toContainText("Résultat reçu du service");
+    await expect(read).not.toContainText(/confirmation est requise/i);
     const proposal = (await pcView(request)).tools.proposals.find(
       (candidate) =>
         candidate.botId === "pixel" &&
