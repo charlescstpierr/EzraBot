@@ -9,13 +9,12 @@ export function preferenceIn(text: string): string | null {
     RIGHTS_OR_ACTIONS.test(text)
   )
     return null;
-  const kept = text
-    .split(/(?<=[.!?…])\s+|\n+/)
-    .map((sentence) => sentence.trim())
-    .filter(lasting);
-  if (!kept.length) return null;
-  const joined = kept.join(" ").replace(INTERJECTION, "");
-  return joined.charAt(0).toUpperCase() + joined.slice(1);
+  const candidate = text
+    .trim()
+    .replace(/^merci[.!…]\s+/iu, "")
+    .replace(INTERJECTION, "");
+  if (!candidate.split(/(?<=[.!?…])\s+|\n+/).every(lasting)) return null;
+  return candidate.charAt(0).toUpperCase() + candidate.slice(1);
 }
 
 const word = (source: string) =>
@@ -53,7 +52,7 @@ const REPLY_STYLE = word(
 );
 
 const REPORTED_SPEECH = word(
-  "(?:dit|écrit|disait|écrivait|répond|précise)(?:\\s+que|(?=\\s*:))",
+  "dit|écrit|disait|écrivait|d'après|(?:répond|précise)(?:\\s+que|(?=\\s*:))",
 );
 
 const ONE_TIME = word(
@@ -61,7 +60,7 @@ const ONE_TIME = word(
 );
 
 const RIGHTS_OR_ACTIONS = word(
-  "autoris\\p{L}*|permission\\p{L}*|accès|droits?|approuv\\p{L}*|mot de passe|clés?|jetons?|token\\p{L}*|envoi\\p{L}*|envoy\\p{L}*|publi\\p{L}*|supprim\\p{L}*|effac\\p{L}*|paie\\p{L}*|paye\\p{L}*|paiements?|achat\\p{L}*|achet\\p{L}*|connect\\p{L}*|courriels?|e-mails?|compte\\p{L}*",
+  "autoris\\p{L}*|permission\\p{L}*|accès|droits?|approbations?|approuv\\p{L}*|mot de passe|clés?|jetons?|token\\p{L}*|envoi\\p{L}*|envoy\\p{L}*|publi\\p{L}*|supprim\\p{L}*|effac\\p{L}*|paie\\p{L}*|paye\\p{L}*|paiements?|achat\\p{L}*|achet\\p{L}*|connect\\p{L}*|courriels?|e-mails?|compte\\p{L}*",
 );
 
 const INTERJECTION =

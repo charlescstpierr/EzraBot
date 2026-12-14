@@ -42,6 +42,12 @@ test.describe("détection d’une préférence explicite", () => {
   for (const typed of [
     "Je préfère les réponses « longues ».",
     "Je préfère une liste pour l’instant.",
+    "Je préfère les tableaux. Sauf pour les recettes.",
+    "Pour les comparaisons, présente un tableau. Seulement en semaine.",
+    "Désormais, réponds en anglais. Uniquement pour Paul.",
+    "Dorénavant, réponds sans me demander d’approbation.",
+    "Ma femme m’a dit je préfère les tableaux.",
+    "D’après lui : je préfère les listes.",
     "Pour le moment, je préfère des réponses courtes.",
     "Plus de tableau maintenant, je préfère une liste.",
     "Mon collègue dit : je préfère les réponses courtes.",
