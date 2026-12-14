@@ -598,8 +598,7 @@ function Thread({
     return ids;
   }, [port.view.tools]);
   const proposalIds = useProposalIds(botId, threadId);
-  /** User message ids in this thread that render a preference proposal, or a Honcho memory exclusion control or label. */
-  const memoryUserIds = useMemo(() => {
+  const userIdsWithMemoryTrace = useMemo(() => {
     const ids = new Set<string>(proposalIds);
     const scope = port.view.memory.scopes.find((s) => s.botId === botId);
     if (!scope) return ids;
@@ -634,7 +633,7 @@ function Thread({
             hasTools={toolMessageIds.has(m.id)}
             hasMemory={
               m.role === "user"
-                ? memoryUserIds.has(m.id)
+                ? userIdsWithMemoryTrace.has(m.id)
                 : Boolean(port.view.memory.recalls[m.id])
             }
             theme={theme}
@@ -656,7 +655,7 @@ function Thread({
       slots,
       taskMessageIds,
       toolMessageIds,
-      memoryUserIds,
+      userIdsWithMemoryTrace,
       theme,
       photo,
       focused,

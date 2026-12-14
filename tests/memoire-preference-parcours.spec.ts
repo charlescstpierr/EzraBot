@@ -8,7 +8,6 @@ import {
 } from "@playwright/test";
 import type { PcView } from "../server/src/tools-protocol";
 
-// The Honcho QA server of playwright.config.ts. A local run may point at its own server.
 const BASE = process.env.MINO_QA_PREFERENCE_URL ?? "http://127.0.0.1:4397";
 const EVIDENCE =
   process.env.MINO_QA_EVIDENCE ?? "test-results/memoire-preference";
@@ -62,7 +61,6 @@ async function enable(
     .toBe("active");
 }
 
-/** Opens a character's thread from the side bar, without a reload: the proposals of the page stay. */
 async function switchTo(page: Page, name: string) {
   await page
     .locator(".threads")
@@ -77,7 +75,6 @@ async function openThread(page: Page, name: string) {
   await switchTo(page, name);
 }
 
-/** Sends one request from the composer and returns its bubble once the reply came. */
 async function ask(page: Page, text: string): Promise<Locator> {
   const replies = page.locator(".ez-chat-assistant");
   const before = await replies.count();
@@ -109,7 +106,7 @@ test("mémoire locale : une correction propose une préférence modifiable, écr
   const asked = await ask(page, "Non, je préfère les réponses courtes");
   const card = cardOf(asked);
   await expect(card).toContainText("Je préfère les réponses courtes");
-  await expect(card).toContainText("Rien n’est écrit sans votre confirmation.");
+  await expect(card).toContainText("après votre confirmation.");
   for (const name of [
     "Retenir pour ce personnage",
     "Modifier",
@@ -213,11 +210,11 @@ test("Honcho : le refus n’écrit rien, la confirmation crée une déclaration 
   const declined = await ask(page, "Je préfère les réponses détaillées.");
   const declinedCard = cardOf(declined);
   await expect(declinedCard).toContainText(
-    "Votre message suit déjà le traitement habituel",
+    "Même si vous refusez, votre message suit le traitement habituel de Honcho.",
   );
   await declinedCard.getByRole("button", { name: "Juste cette fois" }).click();
   await expect(declined.getByRole("status")).toContainText(
-    "Votre message reste une demande de cette conversation : Honcho le traite comme d’habitude",
+    "Honcho traite toujours votre message.",
   );
   expect((await scopeOf(request, botId))?.declarations).toEqual([]);
 

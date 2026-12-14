@@ -247,7 +247,6 @@ export function createMemoryLedger(kit: LedgerKit, receipts: {
     return row;
   };
 
-  /** A declaration proposed from a request of the person is written only while that request is still a source of this project. */
   function requireSourceRequest(scope: Row, messageId: string | undefined): void {
     if (messageId !== undefined && !sharedRequest(scope, messageId)) {
       throw new MemoryRefusal('stale_base', 'Ce message ne fait plus partie de la mémoire de ce Bot : il a été exclu, oublié, ou la mémoire a changé d’espace. Rien n’a été retenu.');

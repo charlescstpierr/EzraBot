@@ -13,7 +13,6 @@ import {
 
 const NEW = "";
 
-/** Under a request of the person that states a lasting preference: keep it for this character, edit it, or not. */
 export function PreferenceProposal({
   port,
   proposal,
@@ -30,9 +29,9 @@ export function PreferenceProposal({
   if (p.phase === "declined")
     return (
       <p className="ez-preference-done" role="status">
-        Préférence non retenue. Rien n’a été écrit dans la mémoire de {name}.
+        Préférence non ajoutée pour {name}.
         {honcho &&
-          " Votre message reste une demande de cette conversation : Honcho le traite comme d’habitude, et vous pouvez l’exclure de la mémoire."}
+          " Honcho traite toujours votre message. Vous pouvez l’exclure de la mémoire."}
       </p>
     );
   if (p.phase === "saved")
@@ -107,10 +106,9 @@ export function PreferenceProposal({
         </dl>
       )}
       <p className="ez-preference-where">
-        {honcho
-          ? `Elle deviendra une déclaration de la mémoire Honcho « ${p.target.kind === "honcho" ? p.target.label : ""} », pour ${name} seulement. Votre message suit déjà le traitement habituel : comme toute demande de cette conversation, il est envoyé à Honcho, que vous reteniez cette préférence ou non.`
-          : `Elle rejoindra les souvenirs locaux de ${name}, pour ce Bot seulement.`}{" "}
-        Rien n’est écrit sans votre confirmation.
+        {p.target.kind === "honcho"
+          ? `Votre confirmation ajoutera cette préférence à la mémoire Honcho « ${p.target.label} » de ${name}. Même si vous refusez, votre message suit le traitement habituel de Honcho.`
+          : `Seul ${name} retiendra cette préférence dans ses souvenirs locaux, après votre confirmation.`}
       </p>
       {p.note && (
         <p className="notice" role="alert">

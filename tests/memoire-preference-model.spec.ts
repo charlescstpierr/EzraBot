@@ -36,6 +36,10 @@ test.describe("détection d’une préférence explicite", () => {
     test(`retient « ${typed} »`, () => expect(preferenceIn(typed)).toBe(kept));
 
   for (const typed of [
+    "Je préfère les réponses « longues ».",
+    "Je préfère les réponses en `Markdown`.",
+    "Je préfère les réponses courtes. Seulement cette fois.",
+    "Je préfère que tu répondes en listes pour l’envoi.",
     "Fais-moi un tableau des ventes.",
     "Propose un dessert pour dimanche midi.",
     "Pour le rapport, présente un tableau.",
@@ -92,7 +96,6 @@ function viewOf(options: {
   } as unknown as PcView;
 }
 
-/** A port whose commands wait until the test answers them, so double clicks and replays can be observed. */
 function fakePort(view: PcView) {
   const sent: (Command | MemoryCommand)[] = [];
   let answer: (outcome: MemoryOutcome) => void = () => {};
@@ -127,7 +130,9 @@ function proposed(
 ): Proposal {
   const messageId = `m-qa-${++n}`;
   proposeFrom(view, { messageId, threadId: NOVA, command: say(text) });
-  return { messageId } as Proposal;
+  const proposal = proposalOf(messageId);
+  if (!proposal) throw new Error("Proposition attendue");
+  return proposal;
 }
 const accepted = (view: PcView) =>
   ({
@@ -203,7 +208,12 @@ test.describe("proposition éphémère", () => {
     decline(p.messageId);
     void confirm(port, p.messageId);
     expect(sent).toHaveLength(0);
-    expect(proposalOf(p.messageId)?.phase).toBe("declined");
+    expect(proposalOf(p.messageId)).toMatchObject({
+      phase: "declined",
+      text: "",
+      command: null,
+      replace: null,
+    });
   });
 
   test("une cible locale devenue Honcho, ou une demande oubliée, n’écrit rien ailleurs", async () => {

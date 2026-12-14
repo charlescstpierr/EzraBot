@@ -290,10 +290,6 @@ function Request({ port, message }: { port: Port; message: MessageView }) {
   );
 }
 
-/**
- * Under a message of a thread: for a request, the preference it proposes to keep and its exclusion from a Honcho project;
- * for a reply, how its recall ended.
- */
 export function MemoryTrace({
   port,
   message,

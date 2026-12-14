@@ -4,8 +4,6 @@ import { test } from 'node:test';
 import { startFakeHoncho } from './fixtures/fake-honcho.js';
 import { startMemory } from './fixtures/memory-app.js';
 
-// A preference proposed under a request of the person is written only while that request is still a source of the project.
-
 type App = Awaited<ReturnType<typeof startMemory>>;
 const LABEL = 'Projet synthétique';
 const PREFERENCE = 'Pour les comparaisons, présente un tableau.';
