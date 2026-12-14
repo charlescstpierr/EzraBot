@@ -123,7 +123,8 @@ function liveToken(devices: Devices, current: string, pair: (devices: Devices) =
 /**
  * The paired app, the app with another `Host`, without its space, from another site, from the public origin of the phone
  * server and from the allowed web origin, a device that waits for its confirmation on the PC, Safari from its address,
- * without `Origin`, from another origin and from another site, and a call without a device.
+ * without `Origin`, from another origin and from another site, Safari that also sends the app token, and a call without
+ * a device.
  */
 export function phoneCallers(devices: Devices, publicOrigin: string, webOrigin: string): Caller[] {
   let app = pairApp(devices);
@@ -147,6 +148,7 @@ export function phoneCallers(devices: Devices, publicOrigin: string, webOrigin: 
     { name: 'safari-sans-origine', headers: () => ({ cookie: cookie(), 'x-mino-web': '1' }) },
     { name: 'safari-autre-origine', headers: () => ({ cookie: cookie(), 'x-mino-web': '1', origin: 'https://autre.invalid' }) },
     { name: 'safari-cross-site', headers: () => ({ cookie: cookie(), 'x-mino-web': '1', origin: publicOrigin, 'sec-fetch-site': 'cross-site' }) },
+    { name: 'safari-et-jeton', headers: () => ({ cookie: cookie(), authorization: bearer(), 'x-mino-space': space, 'x-mino-web': '1', origin: publicOrigin }) },
     { name: 'anonyme', headers: () => ({}) },
   ];
 }
@@ -159,11 +161,16 @@ export function must<T extends { ok: boolean }>(outcome: T, what: string): Extra
   return outcome as Extract<T, { ok: true }>;
 }
 
-/** A project folder and one mission in it. The probe worker never runs it, so it stays queued. */
-function seedMission(missions: Missions, project: string): { project: string; mission: string } {
+/**
+ * A project folder with one mission in it, and a second project, archived: the phone views hide it, the PC views keep it.
+ * The probe worker never runs the mission, so it stays queued.
+ */
+function seedMission(missions: Missions, project: string, archived: string): { project: string; mission: string } {
   const added = must(missions.dispatch({ type: 'project.add', requestId: 'sonde-projet-1', path: project }, null), 'Le projet');
   const mission = { type: 'mission.create', requestId: 'sonde-mission-1', projectId: added.id, goal: 'Sonde des routes', model: null, effort: null } as const;
   const created = must(missions.dispatch(mission, null), 'La mission');
+  const retired = must(missions.dispatch({ type: 'project.add', requestId: 'sonde-projet-2', path: archived }, null), 'Le projet archivé');
+  must(missions.dispatch({ type: 'project.archive', requestId: 'sonde-archive-1', projectId: retired.id }, null), 'L’archivage');
   return { project: added.id, mission: created.id };
 }
 
@@ -222,13 +229,14 @@ export function openFixture(): Fixture {
     const home = join(dir, 'home');
     mkdirSync(data, { recursive: true });
     mkdirSync(join(home, 'projet'), { recursive: true });
+    mkdirSync(join(home, 'projet-archive'), { recursive: true });
     const store = openStore({ path: join(dir, 'mino.sqlite'), mascots: loadMascots(join(root, 'assets/mascots.json')) });
     opened.push(store);
     const devices = openDevices({ path: join(dir, 'devices.sqlite'), spaceId: store.spaceId, publicUrl: 'https://127.0.0.1:1' });
     opened.push(devices);
     const missions = openMissions({ path: join(data, 'missions.sqlite'), minoRoot, dataDir: data, home, admission: store.admission });
     opened.push(missions);
-    const { project, mission } = seedMission(missions, join(home, 'projet'));
+    const { project, mission } = seedMission(missions, join(home, 'projet'), join(home, 'projet-archive'));
     const samples = { ...FIXED_SAMPLES, ':project': project, ':mission': mission, ...seedStore(store) };
     return { dir, store, devices, missions, samples, stop: async () => remove() };
   } catch (error) {

@@ -6,9 +6,11 @@
  * method are sorted by caller name, so the order of the caller list is no contract. The fixture of
  * `public-routes-fixture.ts` holds one record of each kind that a route reads, so a read reaches its handler instead of a 404.
  * Each command dispatcher also gets valid commands that hit known refusals, and each view is checked against its shape.
+ * The phone server also gets the raw probes of `public-routes-raw.ts`: bodies at and past a size limit, a body that is not
+ * JSON, and two `Host` lines.
  * Every server runs on a temporary folder, with fake engines and no provider: no probe reaches the network.
  */
-import { createServer, request, type IncomingHttpHeaders, type Server } from 'node:http';
+import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import type { z } from 'zod';
 import { createAgentRoutes } from '../src/agent-http.js';
@@ -29,6 +31,7 @@ import {
   AGENT_ENGINE, ENGINE, INTEGRATIONS_DESK, PROVIDER_DESK, SESSION, SKILL, SKILL_TEXT, XAI_DESK, callerNamed, must, openFixture, pcCallers, phoneCallers, root,
   type Caller, type Fixture,
 } from './public-routes-fixture.js';
+import { outcome, probePhoneRaw, send } from './public-routes-raw.js';
 
 const METHODS = ['DELETE', 'GET', 'PATCH', 'POST', 'PUT'] as const;
 type Method = (typeof METHODS)[number];
@@ -52,12 +55,14 @@ const PC_ROUTES = [
   '/api/browser-sessions',
   '/api/browser-sessions/:session',
   '/api/browser-sessions/:session/approval',
+  '/api/browser-sessions/:absent-session/frame',
   '/api/browser-sessions/:session/frame',
   '/api/browser-sessions/:session/frame/x',
   '/api/browser-sessions/:session/input',
   '/api/browser-sessions/:session/release',
   '/api/browser-sessions/:session/resume',
   '/api/browser-sessions/:session/stream',
+  '/api/browser-sessions/:session/stream?controllerId=!',
   '/api/browser-sessions/:session/suspend',
   '/api/browser-sessions/:session/takeover',
   '/api/catalog',
@@ -219,7 +224,6 @@ const PHONE_COMMANDS: readonly Command[] = [
 const PC_VIEWS: Record<string, z.ZodType | null> = { '/api/view': null, '/api/agents/view': null };
 const PHONE_VIEWS: Record<string, z.ZodType | null> = { '/m/view': MobileSnapshotSchema, '/m/agents/view': null };
 
-type Reply = { status: number; headers: IncomingHttpHeaders; body: string };
 /** A listening server, the values of its samples, and what runs before each probe. */
 type Target = { port: number; samples: Record<string, string>; prepare(): Promise<void> };
 
@@ -240,46 +244,6 @@ async function listen(listening: Server): Promise<number> {
 async function closeServer(listening: Server): Promise<void> {
   listening.closeAllConnections();
   await new Promise<void>(done => listening.close(() => done()));
-}
-
-/** A raw request, so the probe sets `Host`, `Origin` and `Cookie` itself. An event stream is closed once its headers arrive. */
-function send(port: number, method: string, path: string, headers: Record<string, string>, json = '{}', contentType = 'application/json'): Promise<Reply> {
-  const body = method === 'GET' || method === 'OPTIONS' ? undefined : json;
-  const typed = body ? { 'content-type': contentType, 'content-length': String(Buffer.byteLength(body)) } : {};
-  const all = { host: `127.0.0.1:${port}`, ...typed, ...headers };
-  return new Promise((done, fail) => {
-    const req = request({ host: '127.0.0.1', port, method, path, headers: all }, res => {
-      if (String(res.headers['content-type']).startsWith('text/event-stream')) {
-        res.destroy();
-        return done({ status: res.statusCode ?? 0, headers: res.headers, body: '' });
-      }
-      const chunks: Buffer[] = [];
-      res.on('data', (chunk: Buffer) => chunks.push(chunk));
-      res.on('end', () => done({ status: res.statusCode ?? 0, headers: res.headers, body: Buffer.concat(chunks).toString('utf8') }));
-    });
-    req.on('error', fail);
-    req.end(body);
-  });
-}
-
-/**
- * The status, then the refusal `code`, then the stand-in desk that answered, then the origin that CORS allows. A 404 also
- * keeps its message: it is the only thing that tells a record that is missing from a route that is missing. A 403
- * without `code` keeps its message too: it tells « Origine refusée » from « Session expirée ».
- */
-function outcome(reply: Reply): string {
-  let parsed: { code?: unknown; message?: unknown; error?: unknown; standIn?: unknown } = {};
-  try { parsed = JSON.parse(reply.body) as typeof parsed; } catch { /* Not JSON: a page, a file or a stream. */ }
-  const message = parsed.message ?? parsed.error;
-  const coded = typeof parsed.code === 'string';
-  const allowed = reply.headers['access-control-allow-origin'];
-  return [
-    String(reply.status),
-    ...(coded ? [parsed.code] : []),
-    ...((reply.status === 404 || (reply.status === 403 && !coded)) && typeof message === 'string' ? [`« ${message} »`] : []),
-    ...(typeof parsed.standIn === 'string' ? [`⇒ ${parsed.standIn}`] : []),
-    ...(allowed === undefined ? [] : [`CORS ${String(allowed)}`]),
-  ].join(' ');
 }
 
 /** The answers of one route, by method. The answers of one method are sorted by caller name. */
@@ -335,7 +299,10 @@ function shapeOf(value: unknown, path = '', shape = new Map<string, Set<string>>
   return shape;
 }
 
-/** The status of each view, whether its schema parses it, and the shape of its JSON. */
+/**
+ * The status of each view, whether its schema parses it, the shape of its JSON, and the number of items of each array at
+ * its top level: a record that a view should hide changes a count, not a shape.
+ */
 async function probeViews(target: Target, views: Record<string, z.ZodType | null>, caller: Caller): Promise<Record<string, unknown>> {
   const results: Record<string, unknown> = {};
   for (const [route, schema] of Object.entries(views)) {
@@ -347,6 +314,7 @@ async function probeViews(target: Target, views: Record<string, z.ZodType | null
       status: answer.status,
       ...(parsed ? { schema: parsed.success ? 'valide' : parsed.error.issues.map(issue => `${issue.path.join('.')}: ${issue.message}`) } : {}),
       shape,
+      items: Object.fromEntries(Object.entries(body as object).flatMap(([key, item]) => Array.isArray(item) ? [[key, item.length]] : [])),
     };
   }
   return results;
@@ -424,7 +392,9 @@ async function probePcWithoutBrowser(fixture: Fixture): Promise<Answers> {
   }
 }
 
-async function probePhone(fixture: Fixture): Promise<{ routes: Answers; commands: Record<string, string>; views: Record<string, unknown>; cors: string }> {
+type PhoneAnswers = { routes: Answers; commands: Record<string, string>; views: Record<string, unknown>; cors: string; raw: Record<string, string> };
+
+async function probePhone(fixture: Fixture): Promise<PhoneAnswers> {
   const { store, devices } = fixture;
   const worker = createWorker({ store, engines: { chat: ENGINE, doc: ENGINE } });
   const listening = createServer();
@@ -445,7 +415,7 @@ async function probePhone(fixture: Fixture): Promise<{ routes: Answers; commands
     const preflight = await send(port, 'OPTIONS', '/m/view', { origin: webOrigin });
     const allowed = ['origin', 'methods', 'headers'].map(name => preflight.headers[`access-control-allow-${name}`]);
     const cors = [preflight.status, ...allowed].join(' · ');
-    return { routes, commands, views, cors };
+    return { routes, commands, views, cors, raw: await probePhoneRaw(port, device) };
   } finally {
     await closeServer(listening);
     await worker.close();
@@ -465,8 +435,8 @@ async function probeEvents(fixture: Fixture): Promise<Answers> {
   }
 }
 
-/** The answer of every route of the table, of every refused command and of every view, and the phone CORS preflight. */
-export async function probeRoutes(): Promise<{ routes: Answers; commands: Record<string, string>; views: Record<string, unknown>; phoneCors: string }> {
+/** The answer of every route of the table, of every refused command, of every view and of every raw probe, and the phone CORS preflight. */
+export async function probeRoutes(): Promise<{ routes: Answers; commands: Record<string, string>; views: Record<string, unknown>; phoneCors: string; raw: Record<string, string> }> {
   const fixture = openFixture();
   try {
     const pc = await probePc(fixture);
@@ -478,6 +448,7 @@ export async function probeRoutes(): Promise<{ routes: Answers; commands: Record
       commands: { ...pc.commands, ...phone.commands },
       views: { ...pc.views, ...phone.views },
       phoneCors: phone.cors,
+      raw: phone.raw,
     };
   } finally {
     await fixture.stop();
