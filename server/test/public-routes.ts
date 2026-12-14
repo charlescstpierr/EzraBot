@@ -181,8 +181,8 @@ const SCOPE = { text: 'Abonnement de sonde.', fields: [], perDay: 1 };
 
 /**
  * Sent by a paired phone: one command for each type that `/m/commands` keeps for the PC, and for each type of `PC_ONLY`
- * in agent-http.ts; a pause that the phone may send, a catalog that is not ready, a body that is not JSON, and a missing
- * record. The allowed pauses are a sample: `checkin.pause` is not sent, so a probe never pauses the check-ins of the store.
+ * in agent-http.ts; a pause that the phone may send, a catalog that is not ready, a body that is not JSON on each
+ * dispatcher, and a missing record. The allowed pauses are a sample: `checkin.pause` is not sent, so a probe never pauses the check-ins of the store.
  */
 const PHONE_COMMANDS: readonly Command[] = [
   { route: '/m/commands', body: { type: 'memory.declare', botId: 'nova', text: 'Une déclaration de sonde.' } },
@@ -212,6 +212,7 @@ const PHONE_COMMANDS: readonly Command[] = [
   { route: '/m/agents/commands', body: { type: 'project.update', projectId: ':project', checkCommand: '' } },
   { route: '/m/agents/commands', body: { type: 'project.archive', projectId: ':project' } },
   { route: '/m/agents/commands', body: { type: 'mission.stop', missionId: ':id80' } },
+  { route: '/m/agents/commands', body: { type: 'mission.stop', missionId: ':id80' }, contentType: 'text/plain' },
 ];
 
 /** The view routes. A view with an exported schema is parsed by it; every view keeps the shape of its JSON. */

@@ -63,17 +63,21 @@ export const XAI_DESK = {
 export type Caller = { name: string; headers(): Record<string, string> };
 
 /**
- * The PC page, the page with another `Host`, the page token sent from another site, the page sending text instead of
- * JSON, a frame of the page, a page of another site, a page without the token, and a call without a page.
+ * The PC page, the page served from `localhost`, the page with another `Host`, the page token sent from another site
+ * and sent without `Origin`, the page sending text instead of JSON, a frame of the page and a frame of another site, a
+ * page of another site, a page without the token, and a call without a page.
  */
 export function pcCallers(port: number, csrf: string): Caller[] {
   const origin = `http://127.0.0.1:${port}`;
   return [
     { name: 'page', headers: () => ({ origin, 'x-mino-csrf': csrf }) },
+    { name: 'page-localhost', headers: () => ({ host: `localhost:${port}`, origin: `http://localhost:${port}`, 'x-mino-csrf': csrf }) },
     { name: 'hôte-étranger', headers: () => ({ host: 'mino.invalid', origin, 'x-mino-csrf': csrf }) },
     { name: 'jeton-autre-site', headers: () => ({ origin: 'https://autre.invalid', 'x-mino-csrf': csrf }) },
+    { name: 'jeton-sans-origine', headers: () => ({ 'x-mino-csrf': csrf }) },
     { name: 'page-texte', headers: () => ({ origin, 'x-mino-csrf': csrf, 'content-type': 'text/plain' }) },
     { name: 'cadre', headers: () => ({ 'sec-fetch-dest': 'iframe', 'sec-fetch-site': 'same-origin' }) },
+    { name: 'cadre-autre-site', headers: () => ({ 'sec-fetch-dest': 'iframe', 'sec-fetch-site': 'cross-site' }) },
     { name: 'autre-site', headers: () => ({ origin: 'https://autre.invalid', 'sec-fetch-site': 'cross-site' }) },
     { name: 'sans-jeton', headers: () => ({ origin }) },
     { name: 'anonyme', headers: () => ({}) },
@@ -119,7 +123,7 @@ function liveToken(devices: Devices, current: string, pair: (devices: Devices) =
 /**
  * The paired app, the app with another `Host`, without its space, from another site, from the public origin of the phone
  * server and from the allowed web origin, a device that waits for its confirmation on the PC, Safari from its address,
- * from another origin and from another site, and a call without a device.
+ * without `Origin`, from another origin and from another site, and a call without a device.
  */
 export function phoneCallers(devices: Devices, publicOrigin: string, webOrigin: string): Caller[] {
   let app = pairApp(devices);
@@ -140,6 +144,7 @@ export function phoneCallers(devices: Devices, publicOrigin: string, webOrigin: 
       headers: () => ({ authorization: `Bearer ${waiting = liveToken(devices, waiting, each => pairApp(each, false), true)}`, 'x-mino-space': space }),
     },
     { name: 'safari', headers: () => ({ cookie: cookie(), 'x-mino-web': '1', origin: publicOrigin }) },
+    { name: 'safari-sans-origine', headers: () => ({ cookie: cookie(), 'x-mino-web': '1' }) },
     { name: 'safari-autre-origine', headers: () => ({ cookie: cookie(), 'x-mino-web': '1', origin: 'https://autre.invalid' }) },
     { name: 'safari-cross-site', headers: () => ({ cookie: cookie(), 'x-mino-web': '1', origin: publicOrigin, 'sec-fetch-site': 'cross-site' }) },
     { name: 'anonyme', headers: () => ({}) },
