@@ -2,7 +2,7 @@
 // Each test commits a base, changes the working tree, then checks the exit code.
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { cpSync, mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
@@ -54,7 +54,8 @@ function repo(t, files = { [FILE]: suppressions(BASE) }) {
 
 function check({ dir }, base = "base") {
   const env = base ? { ...ENV, SUPPRESSIONS_BASE: base } : ENV;
-  const run = spawnSync(process.execPath, [join(dir, "scripts/check-suppressions.mjs")], { cwd: dir, env, encoding: "utf8" });
+  // The timeout turns a blocked read into a failed test instead of a hung run.
+  const run = spawnSync(process.execPath, [join(dir, "scripts/check-suppressions.mjs")], { cwd: dir, env, encoding: "utf8", timeout: 20_000 });
   return { code: run.status, output: run.stdout + run.stderr };
 }
 
@@ -161,6 +162,13 @@ for (const [name, change] of [
       r.git("update-index", "--add", "--cacheinfo", `160000,${r.git("rev-parse", "HEAD").trim()},server/src`);
     },
   ],
+  [
+    "tracked submodule above a root",
+    (r) => {
+      r.git("rm", "-q", "-r", "--cached", "server");
+      r.git("update-index", "--add", "--cacheinfo", `160000,${r.git("rev-parse", "HEAD").trim()},server`);
+    },
+  ],
   ["key with a NUL character", (r) => r.write({ [FILE]: JSON.stringify({ ...JSON.parse(suppressions(BASE)), "src/a.ts\0x": { "max-len": { count: 1 } } }) })],
   ["rule with a NUL character", (r) => r.write({ [FILE]: JSON.stringify({ ...JSON.parse(suppressions(BASE)), "src/b.ts": { "max-len\0x": { count: 1 } } }) })],
   ["key below a file (ENOTDIR)", (r) => r.write({ [FILE]: suppressions({ ...BASE, "src/a.ts/foo.ts": { "max-len": 1 } }) })],
@@ -171,6 +179,21 @@ for (const [name, change] of [
       symlinkSync("real.json", join(r.dir, FILE));
     },
   ],
+  [
+    "suppressions file linked to a FIFO with no writer",
+    (r) => {
+      unlinkSync(join(r.dir, FILE));
+      execFileSync("mkfifo", [join(r.dir, "pipe")]);
+      symlinkSync("pipe", join(r.dir, FILE));
+    },
+  ],
+  [
+    "suppressions file that is a FIFO",
+    (r) => {
+      unlinkSync(join(r.dir, FILE));
+      execFileSync("mkfifo", [join(r.dir, FILE)]);
+    },
+  ],
   ["unreadable git index", (r) => writeFileSync(join(r.dir, ".git/index"), "not an index")],
 ]) {
   test(`${name} → 2`, (t) => {
@@ -179,6 +202,22 @@ for (const [name, change] of [
     expectCode(check(r), 2);
   });
 }
+
+// root bypasses file modes, so the case only means something for another user.
+test("key in an unreadable directory → 2", { skip: process.getuid?.() === 0 }, (t) => {
+  const r = repo(t);
+  r.write({ "src/locked/x.ts": SOURCE, [FILE]: suppressions({ ...BASE, "src/locked/x.ts": { "max-len": 1 } }) });
+  // Restore the mode before the repository's own cleanup runs, or rmSync cannot delete it.
+  chmodSync(join(r.dir, "src/locked"), 0o000);
+  let result;
+  try {
+    result = check(r);
+  } finally {
+    chmodSync(join(r.dir, "src/locked"), 0o755);
+  }
+  expectCode(result, 2);
+  assert.match(result.output, /chemin illisible : EACCES/);
+});
 
 test("default base ignores a tag named origin/main", (t) => {
   const r = repo(t, {});

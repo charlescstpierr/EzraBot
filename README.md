@@ -51,13 +51,13 @@ Les tests navigateur démarrent un service temporaire sur 127.0.0.1:4399 avec de
 - un lien symbolique ou un sous-module suivi par git dans `src/`, `server/src/` ou `desktop/src/`, ou à la place d’un de ces dossiers, fait échouer la commande (code 2). ESLint ne suit ni l’un ni l’autre : les fichiers derrière eux échapperaient au contrôle ;
 - un fichier suivi par git dont le chemin, dans ces trois dossiers, contient un dossier `node_modules` fait échouer la commande (code 2). ESLint ignore toujours `node_modules` ;
 - une entrée sous `node_modules`, ou dont le chemin passe par un fichier (par exemple `src/a.ts/b.ts`), fait échouer la commande (code 2) ;
-- un fichier `eslint-suppressions.json` absent, invalide ou qui est un lien symbolique, un nombre qui n’est pas un entier positif, une entrée sans règle ou un caractère nul dans un chemin ou une règle fait échouer la commande (code 2) ;
+- un fichier `eslint-suppressions.json` absent, invalide, qui est un lien symbolique ou qui n’est pas un fichier ordinaire, un nombre qui n’est pas un entier positif, une entrée sans règle ou un caractère nul dans un chemin ou une règle fait échouer la commande (code 2) ;
 - un échec de git quand il liste les fichiers suivis ou compare la base à la copie de travail fait échouer la commande (code 2) ;
 - une base qui n’est pas un commit, ou dont l’arbre ou le fichier de suppressions est illisible (objet git manquant compris), fait échouer la commande (code 2). Le contrôle passe seulement quand la base existe et ne contient pas ce fichier.
 
 `npm run lint` et `npm run lint:prune` imposent `--config eslint.config.mjs` : un autre fichier `eslint.config.*` placé dans un sous-dossier ne change pas les règles. `npm run test:suppressions` vérifie le contrôle dans des dépôts git temporaires.
 
-Après un `git mv`, renommer la clé du fichier dans `eslint-suppressions.json` : le contrôle accepte les entrées de l’ancien chemin, sans hausse. Il prend ces entrées même si le nouveau chemin existait dans la base (`git rm b.ts && git mv a.ts b.ts`). Le contrôle demande à git de chercher les renommages sans limite de nombre (`-l0`). Il compare la base à l’état final, et non commit par commit.
+Après un `git mv`, renommer la clé du fichier dans `eslint-suppressions.json` : le contrôle accepte les entrées de l’ancien chemin, sans hausse. Il prend ces entrées même si le nouveau chemin existait dans la base (`git rm b.ts && git mv a.ts b.ts`). Le contrôle demande à git de chercher les renommages sans limite de nombre (`-l0`). Il compare la base à l’état final, et non commit par commit. Il ne voit que les fichiers suivis par git : après un déplacement fait dans un éditeur ou avec `mv`, lancer `git add` sur le nouveau chemin avant le contrôle local.
 
 Faux rouges connus. Dans ces cas, les violations déplacées comptent comme nouvelles (code 1) :
 

@@ -55,15 +55,17 @@ function parseCounts(text) {
 }
 
 function readCurrent() {
+  // Check the kind of entry before reading it: reading a FIFO, or the target of a link, can block.
+  const stat = lstatSync(join(root, FILE), { throwIfNoEntry: false });
+  if (!stat) fail(2, [`${FILE} : fichier absent.`]);
+  if (stat.isSymbolicLink()) fail(2, [`${FILE} : lien symbolique. Ce fichier doit être un fichier ordinaire.`]);
+  if (!stat.isFile()) fail(2, [`${FILE} : ce n’est pas un fichier ordinaire.`]);
   let text;
-  let link;
   try {
-    link = lstatSync(join(root, FILE)).isSymbolicLink();
     text = readFileSync(join(root, FILE), "utf8");
   } catch {
-    fail(2, [`${FILE} : fichier absent ou illisible.`]);
+    fail(2, [`${FILE} : fichier illisible.`]);
   }
-  if (link) fail(2, [`${FILE} : lien symbolique. Ce fichier doit être un fichier ordinaire.`]);
   const map = parseCounts(text);
   if (!map) fail(2, [`${FILE} : contenu invalide. Attendu : { chemin: { règle: { count: entier > 0 } } }, sans caractère nul.`]);
   return map;
