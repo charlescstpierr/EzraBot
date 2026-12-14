@@ -401,6 +401,60 @@ test("à 390 × 720, huit images aux noms longs et un brouillon de plusieurs lig
   ).toBeLessThanOrEqual(390);
 });
 
+test("un nom de fichier texte sans espaces revient à la ligne à 320, 390 et 1280 px, se retire puis part avec le message", async ({
+  page,
+}) => {
+  const name =
+    "Compte_rendu_de_la_reunion_de_preparation_du_projet_de_renovation_du_quartier_2026-12-01.txt";
+  const texts = page.getByLabel("Joindre des fichiers texte", { exact: true });
+  const tray = page.locator(".ez-chat-compose-area .ez-chat-files");
+  const attach = () =>
+    texts.setInputFiles({
+      name,
+      mimeType: "text/plain",
+      buffer: Buffer.from("Ordre du jour"),
+    });
+  await page.goto("/");
+  await expect(input(page)).toBeEnabled();
+
+  for (const width of [320, 390, 1280]) {
+    await page.setViewportSize({ width, height: 720 });
+    await attach();
+    await expect(tray.getByRole("listitem")).toHaveText(`${name}×`);
+    const layout = await tray.evaluate((node) => ({
+      scroll: node.scrollWidth,
+      client: node.clientWidth,
+      box: node.getBoundingClientRect().toJSON(),
+    }));
+    expect(layout.scroll, `${width} px`).toBeLessThanOrEqual(layout.client);
+    expect(layout.box.height, `${width} px`).toBeLessThanOrEqual(112);
+    const button = (await remove(page, name).boundingBox())!;
+    expect(button.width, `${width} px`).toBeGreaterThanOrEqual(32);
+    expect(button.height, `${width} px`).toBeGreaterThanOrEqual(32);
+    expect(button.x + button.width, `${width} px`).toBeLessThanOrEqual(
+      layout.box.right,
+    );
+    expect(
+      await page.evaluate(() => document.documentElement.scrollWidth),
+    ).toBeLessThanOrEqual(width);
+    await remove(page, name).click();
+    await expect(tray.getByRole("listitem")).toHaveCount(0);
+  }
+
+  await page.setViewportSize({ width: 390, height: 720 });
+  await attach();
+  const draft = `Compte rendu ${Date.now().toString(36)}`;
+  const command = await send(page, draft);
+  expect(command.attachments).toEqual([{ name, text: "Ordre du jour" }]);
+  await expect(tray.getByRole("listitem")).toHaveCount(0);
+  await expect(
+    page
+      .locator("article")
+      .filter({ hasText: draft })
+      .locator(".ez-chat-files li"),
+  ).toHaveText(`${name} · 13 caractères`);
+});
+
 test("un fichier texte lu après un aller-retour entre fils rejoint le brouillon récent sans remettre l’ancien texte", async ({
   page,
 }) => {
