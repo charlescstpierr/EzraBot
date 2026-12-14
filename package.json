@@ -12,7 +12,7 @@
     "lint:prune": "eslint --config eslint.config.mjs --max-warnings 0 --prune-suppressions src server/src desktop/src",
     "test": "npm test --prefix server",
     "test:ci-runners": "node --test scripts/test-ci-runners.mjs",
-    "test:suppressions": "node --test scripts/test-check-suppressions.mjs",
+    "test:suppressions": "node --test scripts/test-check-suppressions.mjs scripts/test-eslint-config.mjs",
     "test:ui": "npm run build && playwright test"
   },
   "dependencies": {

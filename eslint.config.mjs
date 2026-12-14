@@ -11,6 +11,8 @@ import sonarjs from "eslint-plugin-sonarjs";
 import tseslint from "typescript-eslint";
 
 const root = import.meta.dirname;
+// The three projects the CI type-checks. A tsconfig.json added under a root does not change how ESLint types a file.
+const projects = ["tsconfig.json", "server/tsconfig.json", "desktop/tsconfig.json"].map((p) => `${root}/${p}`);
 
 // Every script extension: a file outside a tsconfig then fails with a parsing error instead of escaping the lint.
 const sources = "{ts,tsx,mts,cts,js,jsx,mjs,cjs}";
@@ -23,14 +25,14 @@ export default defineConfig(
   {
     files: [`src/**/*.${sources}`, `server/src/**/*.${sources}`, `desktop/src/**/*.${sources}`],
     extends: [js.configs.recommended, tseslint.configs.recommendedTypeChecked, sonarjs.configs.recommended],
-    languageOptions: { parserOptions: { projectService: true, tsconfigRootDir: root } },
+    languageOptions: { parserOptions: { project: projects, tsconfigRootDir: root } },
     plugins: { "import-x": importX },
     settings: {
       // Without import-x/parsers, import-x/no-cycle parses no TypeScript file and reports nothing.
       ...importX.flatConfigs.typescript.settings,
       "import-x/resolver-next": [
         createTypeScriptImportResolver({
-          project: ["tsconfig.json", "server/tsconfig.json", "desktop/tsconfig.json"].map((p) => `${root}/${p}`),
+          project: projects,
           noWarnOnMultipleProjects: true,
         }),
       ],
