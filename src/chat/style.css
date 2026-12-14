@@ -276,6 +276,13 @@
   color: var(--ez-muted-foreground);
 }
 
+.ez-chat-live .ez-chat-author {
+  flex-wrap: wrap;
+}
+.ez-chat-live .ez-chat-author .ez-doc-btn {
+  min-height: 32px;
+  padding: 4px 10px;
+}
 .ez-chat-live .ez-chat-author small {
   margin-left: auto;
   color: var(--ez-muted-foreground);
