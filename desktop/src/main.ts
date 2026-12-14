@@ -1,4 +1,4 @@
-import { app, dialog, Menu, safeStorage, session, shell, type BrowserWindow } from 'electron';
+import { app, dialog, ipcMain, Menu, net, safeStorage, session, shell, type BrowserWindow, type IpcMainEvent, type IpcMainInvokeEvent } from 'electron';
 import { mkdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -11,10 +11,12 @@ import {
 import { createLogger } from './logger';
 import { notificationForEvent, showDesktopNotification } from './notifications';
 import { errorPage, startingPage } from './pages';
-import type { PageAction } from './policy';
+import { isAppUrl, type PageAction } from './policy';
 import { createRestartPolicy } from './restart-policy';
 import { createSecretVault } from './secret-vault';
 import { createTray, type DesktopTray, type ServerStatus } from './tray';
+import { debControl, installedVersion, openInstaller, updateSupport } from './update-system';
+import { createUpdater, isUpdateAction, updateView, type Updater, type UpdateView } from './updater';
 import { createMainWindow, lockSession } from './window';
 
 function serverEntry(): string {
@@ -27,6 +29,9 @@ function serverEntry(): string {
 const STARTING_PAGE_DELAY_MS = 400;
 /** Exit waits this long at most for the log file to take its last lines. */
 const LOG_FLUSH_MS = 1000;
+/** Repeated in preload.ts, which cannot load another file under the sandbox. */
+const UPDATE_VIEW_CHANNEL = 'desktop:update:view';
+const UPDATE_ACTION_CHANNEL = 'desktop:update:action';
 
 /** The command the XDG autostart entry runs: the packaged binary, or Electron with this app folder in development. */
 function launchCommand(): string {
@@ -88,6 +93,8 @@ function run(): void {
   let signalled = false;
   let enginesChecked = false;
   const engines = findEngines(env, home);
+  let updater: Updater | null = null;
+  let updateShown: UpdateView = { visible: false };
 
   function showWindow(via: string): void {
     if (!window || window.isDestroyed()) return;
@@ -179,7 +186,72 @@ function run(): void {
     if (!enginesChecked) {
       enginesChecked = true;
       void warnMissingEngines(current);
+      void startUpdater();
     }
+  }
+
+  /** The packaged app on Ubuntu amd64, installed by dpkg, with its release key: checks begin in the background. */
+  async function startUpdater(): Promise<void> {
+    const support = updateSupport({
+      isPackaged: app.isPackaged, platform: process.platform, arch: process.arch, env,
+      packagedKeyFile: join(__dirname, '../../update-public-key.pem'),
+      execPath: process.execPath, installedExecutable: '/opt/ezrabot/ezrabot',
+    });
+    if (!support.enabled) {
+      log({ event: 'update-disabled', reason: support.reason });
+      return;
+    }
+    const { tools } = support;
+    if (await installedVersion(tools.dpkgQuery) === null) {
+      log({ event: 'update-disabled', reason: 'not-installed' });
+      return;
+    }
+    let shownKind = 'hidden';
+    updater = createUpdater({
+      currentVersion: app.getVersion(),
+      publicKey: support.publicKey,
+      feed: support.feed,
+      fetch: (url, init) => net.fetch(url, init),
+      dir: join(layout.root, 'updates'),
+      installedVersion: () => installedVersion(tools.dpkgQuery),
+      inspectPackage: file => debControl(tools.dpkgDeb, file),
+      openInstaller: file => openInstaller(tools.xdgOpen, file),
+      restart: restartForUpdate,
+      onState: state => {
+        updateShown = updateView(state, app.getVersion());
+        if (window && !window.isDestroyed()) window.webContents.send(UPDATE_VIEW_CHANNEL, updateShown);
+        if (state.kind !== shownKind) log({ event: 'update-state', kind: state.kind, version: state.kind === 'hidden' ? null : state.release.version });
+        shownKind = state.kind;
+      },
+      log,
+    });
+    updater.start();
+  }
+
+  /** Only the main frame of the window, showing the application, may read or press the update button. */
+  function trustedUpdateSender(event: IpcMainEvent | IpcMainInvokeEvent): boolean {
+    const frame = event.senderFrame;
+    if (!window || window.isDestroyed() || event.sender !== window.webContents || !frame || frame.parent !== null) return false;
+    const main = window.webContents.mainFrame;
+    return frame.processId === main.processId && frame.routingId === main.routingId && isAppUrl(frame.url, backend?.url ?? null);
+  }
+
+  /** The new version is installed: relaunch only once the person agrees, even with no work running now. */
+  async function restartForUpdate(): Promise<void> {
+    const target = window;
+    if (!target || target.isDestroyed() || quitting) return;
+    const active = backend ? await backend.activeWork() : 0;
+    if (quitting || target.isDestroyed()) return;
+    const agreed = await mayInterrupt(target, active, 'restart');
+    if (quitting || target.isDestroyed()) return;
+    if (!agreed) {
+      log({ event: 'update-restart-deferred' });
+      return;
+    }
+    log({ event: 'update-restart' });
+    app.relaunch({ args: process.argv.slice(1).filter(arg => arg !== '--hidden') });
+    closeConfirmed = true;
+    app.quit();
   }
 
   /** Warns once per launch when no engine can answer: no Codex, no Claude, and the server restored no AI provider. */
@@ -243,28 +315,40 @@ function run(): void {
     }
   }
 
+  /**
+   * Asks before chats, documents or missions are cut. `active` is null when the server did not say: that
+   * counts as work. A close with nothing running goes on; a restart always asks, since work may start
+   * before it happens. True when the person agrees; the safe button is the default.
+   */
+  async function mayInterrupt(target: BrowserWindow, active: number | null, purpose: 'close' | 'restart'): Promise<boolean> {
+    if (active === 0 && purpose === 'close') return true;
+    // A quit from the tray can find the window hidden: the question needs it in front.
+    if (!target.isVisible()) target.show();
+    log({ event: purpose === 'close' ? 'close-asked' : 'restart-asked', active });
+    const { response } = await dialog.showMessageBox(target, {
+      type: 'warning',
+      buttons: purpose === 'close' ? ['Annuler', 'Fermer quand même'] : ['Plus tard', 'Redémarrer maintenant'],
+      defaultId: 0,
+      cancelId: 0,
+      title: 'EzraBot',
+      message: active === null ? 'EzraBot ne peut pas vérifier le travail en cours.'
+        : active === 0 ? 'Redémarrer EzraBot maintenant ?' : active === 1 ? 'Un travail est en cours.' : `${active} travaux sont en cours.`,
+      detail: purpose === 'close'
+        ? 'Si vous fermez EzraBot, le travail en cours est interrompu. Il pourra être relancé à la prochaine ouverture.'
+        : 'Redémarrer maintenant interrompt tout travail en cours, y compris un travail lancé depuis un autre appareil. Avec « Plus tard », le bouton Redémarrer reste dans l’en-tête.',
+    });
+    return response === 1;
+  }
+
   /** Asks before closing while chats, documents or missions are working. A signal skips the question. */
   async function confirmClose(target: BrowserWindow): Promise<void> {
-    const active = backend ? await backend.activeWork().catch(() => 0) : 0;
+    const active = backend ? await backend.activeWork() : 0;
     if (signalled || target.isDestroyed()) return;
-    if (active > 0) {
-      // A quit from the tray can find the window hidden: the question needs it in front.
-      if (!target.isVisible()) target.show();
-      log({ event: 'close-asked', active });
-      const { response } = await dialog.showMessageBox(target, {
-        type: 'warning',
-        buttons: ['Annuler', 'Fermer quand même'],
-        defaultId: 0,
-        cancelId: 0,
-        title: 'EzraBot',
-        message: active === 1 ? 'Un travail est en cours.' : `${active} travaux sont en cours.`,
-        detail: 'Si vous fermez EzraBot, le travail en cours est interrompu. Il pourra être relancé à la prochaine ouverture.',
-      });
-      if (signalled || target.isDestroyed()) return;
-      if (response === 0) {
-        quitting = false;
-        return;
-      }
+    const agreed = await mayInterrupt(target, active, 'close');
+    if (signalled || target.isDestroyed()) return;
+    if (!agreed) {
+      quitting = false;
+      return;
     }
     closeConfirmed = true;
     target.close();
@@ -297,6 +381,7 @@ function run(): void {
   async function shutdown(): Promise<void> {
     clearTimeout(startingTimer);
     clearTimeout(restartTimer);
+    updater?.dispose();
     tray?.destroy();
     tray = null;
     await starting?.catch(() => undefined);
@@ -348,6 +433,11 @@ function run(): void {
     process.on('SIGINT', onSignal);
     Menu.setApplicationMenu(null);
     lockSession(session.defaultSession);
+    ipcMain.handle(UPDATE_VIEW_CHANNEL, event => (trustedUpdateSender(event) ? updateShown : { visible: false }));
+    ipcMain.on(UPDATE_ACTION_CHANNEL, (event, action: unknown) => {
+      if (trustedUpdateSender(event) && isUpdateAction(action)) updater?.act(action);
+      else log({ event: 'update-action-refused' });
+    });
     const icon = join(__dirname, '../assets/ezrabot.png');
     window = createMainWindow({
       icon,

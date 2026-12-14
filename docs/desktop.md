@@ -81,6 +81,49 @@ L'avis d'approbation part quand une proposition s'affiche sur le PC et attend un
 
 Le bureau et le serveur écrivent dans `…/logs/ezrabot.log`, une ligne JSON par événement. Les lignes du bureau portent `source: "desktop"` et vont aussi sur la sortie standard. Les lignes JSON du serveur sont gardées telles quelles ; son texte libre devient `{ at, source: "server", text }`. Au-delà de 2 Mo, `ezrabot.log` devient `.1`, `.1` devient `.2`, l'ancien `.2` disparaît. L'écriture passe par une file en mémoire : elle ne bloque jamais la fenêtre. La file est vidée avant la sortie, 1 s au plus.
 
+## Mise à jour depuis l'application
+
+Le bouton **Mettre à jour** apparaît dans l’en-tête, près de « ··· ». Survolez-le ou utilisez Tab pour lire la version proposée. Échap masque la bulle. Entrée et Espace activent le bouton.
+
+1. **Téléchargement.** Cliquez pour télécharger le paquet. Le bouton affiche la progression. **Annuler** arrête le téléchargement.
+2. **Vérification.** EzraBot vérifie à nouveau la signature Ed25519 et compare la taille et l’empreinte SHA-256 du fichier aux valeurs signées. Il contrôle ensuite le nom, la version et l’architecture du paquet avec `dpkg-deb --field`.
+3. **Installation.** EzraBot relit la version installée avec `dpkg-query`. Il retire l’offre si une version plus récente a pris sa place. Si une mise à jour reste nécessaire, `xdg-open` ouvre l’application associée aux fichiers `.deb`. Confirmez l’installation ou annulez-la dans cette fenêtre. Ubuntu gère les autorisations. EzraBot ne lance jamais `sudo`.
+4. **Redémarrage.** Dès que `dpkg-query` confirme la version attendue, le bouton devient **Redémarrer**. Un clic demande toujours votre accord, car un travail peut démarrer entre-temps, notamment depuis le téléphone. La fenêtre indique le nombre de travaux actifs ou signale que le serveur ne répond pas. **Plus tard** est le choix par défaut. Le bouton reste disponible. Après la relance sur la nouvelle version, il disparaît.
+
+Une panne réseau ou un échec d’ouverture de l’installateur affiche **Réessayer**. Si Ubuntu ne signale pas la fermeture ou l’annulation de l’installation, l’attente peut durer 30 minutes. Un nouvel essai vérifie de nouveau le paquet et la version installée. Les conversations, les réglages et le coffre restent dans `~/.local/share/ezrabot`.
+
+### Comment EzraBot choisit la version
+
+- L’application doit provenir du paquet Ubuntu amd64 et contenir la [clé publique de publication](release.md). Une fois les liens résolus, le chemin de l’exécutable doit être `/opt/ezrabot/ezrabot`. Une copie extraite ailleurs reste exclue.
+- Quinze secondes après le démarrage, puis toutes les six heures, EzraBot consulte les 30 dernières [publications GitHub](https://api.github.com/repos/charlescstpierr/EzraBot/releases) en arrière-plan. Il ignore les brouillons, les préversions et les archives de preuves.
+- Il cherche la version stable la plus récente au format `vX.Y.Z`, avec `ezrabot_X.Y.Z_amd64.deb` et sa signature `.sig`. Le processus principal construit les adresses et les chemins. Avant de proposer le téléchargement, il vérifie la signature du manifeste qui indique la version et le nom du fichier. Les champs internes du paquet ne sont accessibles qu’après le téléchargement.
+- Chaque demande de liste ou de signature expire après 15 secondes. Le téléchargement du paquet dure au plus 20 minutes et s’arrête après 60 secondes sans données.
+- Chaque tentative utilise un dossier privé distinct dans `…/updates` (0700, fichier 0400 une fois complet). EzraBot supprime le téléchargement annulé ou refusé. Au premier téléchargement après une relance, il vide ce répertoire.
+
+Le journal note `update-checked`, `update-state`, `update-install`, `update-control-refused`, `update-failed`, `update-cancelled`, `restart-asked`, `update-restart-deferred` et `update-restart`.
+
+### Essayer avec des versions de test
+
+Sans release officielle, une clé jetable et un faux GitHub local suffisent. Ne faites jamais cet essai avec la clé de release.
+
+```sh
+cd desktop
+keydir=$(mktemp -d)
+npm run sign:update -- keygen "$keydir"
+export EZRABOT_UPDATE_PUBLIC_KEY_FILE="$keydir/ezrabot-update.pub.pem"
+npm run package:deb
+sudo apt install ./dist-pkg/ezrabot_0.1.0_amd64.deb            # version de départ, sur une machine de test
+# Passer "version" à 0.1.1 dans desktop/package.json dans une copie de test
+npm run package:deb
+node scripts/sign-update.mjs sign --key "$keydir/ezrabot-update.key" dist-pkg/ezrabot_0.1.1_amd64.deb
+node scripts/update-feed.mjs --deb dist-pkg/ezrabot_0.1.1_amd64.deb --port 8765
+
+# Dans un second terminal, après avoir quitté la version de départ
+EZRABOT_UPDATE_FEED=http://127.0.0.1:8765 ezrabot
+```
+
+`EZRABOT_UPDATE_FEED` n'accepte qu'une origine `http://127.0.0.1:<port>`. Toute autre valeur coupe le bouton. Le faux GitHub liste aussi les leurres à ignorer. `--tamper` change un octet du paquet servi, `--none` ne sert que les leurres. Seul le mode de développement lit la clé dans l’environnement au démarrage.
+
 ## Architecture
 
 ```
@@ -95,13 +138,16 @@ desktop/src/server-guard.ts  chargé dans le serveur par --require
 desktop/src/env.ts       dossier de données, port, moteurs, environnement du serveur
 desktop/src/window.ts    BrowserWindow et ses garde-fous
 desktop/src/policy.ts    règles de navigation, sans Electron, testées seules
-desktop/src/preload.ts   expose window.ezrabotDesktop = { version, platform }, gelé
+desktop/src/preload.ts   expose window.ezrabotDesktop = { version, platform }, gelé et dessine le bouton de mise à jour
+desktop/src/updater.ts         machine à états de la mise à jour, sans Electron
+desktop/src/update-release.ts  choix de la release et signature Ed25519, sans Electron
+desktop/src/update-system.ts   conditions d'activation, dpkg-query, dpkg-deb et xdg-open
 desktop/src/pages.ts     pages de démarrage et d'erreur (URL data:)
 ```
 
 Démarrage : `backend.ts` lance le serveur dans son propre groupe de processus. Il attend l'événement `ready` sur la sortie standard et vérifie l'adresse annoncée. La fenêtre charge ensuite cette adresse.
 
-Arrêt : en arrière-plan, fermer la fenêtre ne l'arrête pas (voir plus haut). En quittant, ou en fermant la fenêtre sans arrière-plan, s'il y a du travail en cours, une question s'affiche avant de fermer. Le travail en cours compte les conversations et documents actifs (`activeWorkIds` de `/api/diagnostics`) et les missions `queued` ou `running` (`/api/agents/view`). Ensuite, `SIGTERM` au serveur, qui ferme ses moteurs et écrit `stopped`. Après 15 s, `SIGKILL` au groupe. `SIGTERM` ou `SIGINT` reçu par l'application ferme sans question, même si la question est déjà ouverte. Le gestionnaire Node s'installe après le démarrage d'Electron : sinon celui de Chromium passe par la fermeture de la fenêtre et pose la question.
+Arrêt : en arrière-plan, fermer la fenêtre ne l'arrête pas (voir plus haut). En quittant, ou en fermant la fenêtre sans arrière-plan, s'il y a du travail en cours, une question s'affiche avant de fermer. Le travail en cours compte les conversations et documents actifs (`activeWorkIds` de `/api/diagnostics`) et les missions `queued` ou `running` (`/api/agents/view`). Si le serveur ne répond pas, le travail est inconnu, et la question s'affiche aussi. Ensuite, `SIGTERM` au serveur, qui ferme ses moteurs et écrit `stopped`. Après 15 s, `SIGKILL` au groupe. `SIGTERM` ou `SIGINT` reçu par l'application ferme sans question, même si la question est déjà ouverte. Le gestionnaire Node s'installe après le démarrage d'Electron : sinon celui de Chromium passe par la fermeture de la fenêtre et pose la question.
 
 Aucun orphelin :
 
@@ -115,6 +161,7 @@ L'environnement du serveur est une liste fermée : `HOME`, langue, dossiers XDG,
 
 - `contextIsolation`, `sandbox` et `webSecurity` actifs. `nodeIntegration` et `webviewTag` désactivés. `allowRunningInsecureContent` refusé.
 - Le rendu n'a ni `require`, ni `process`, ni IPC. Le préchargement expose un seul objet gelé, sans fonction.
+- Le bouton de mise à jour vit dans le monde isolé du préchargement, dans une racine fantôme fermée de `#ez-desktop-update`. La page ne peut ni le lire ni le presser : seul un vrai clic ou une vraie touche (`isTrusted`) envoie `install`, `cancel` ou `restart` sur `desktop:update:action`. Le processus principal n'accepte ces messages que du cadre principal de la fenêtre, à l'origine du serveur.
 - `will-navigate` et `will-redirect` refusent toute origine autre que `http://127.0.0.1:<port>` exact.
 - `setWindowOpenHandler` refuse toute nouvelle fenêtre Electron. Un lien `https:` ou `http:` sans identifiants s'ouvre dans le navigateur du système. `file:`, `javascript:`, `data:` et les autres schémas sont refusés.
 - Toute demande de permission de la page (caméra, micro, notifications…) est refusée. Les avis système viennent du processus principal.
@@ -139,6 +186,7 @@ Journal : menu de l'icône → **Ouvrir le dossier des journaux**, ou `~/.local/
 npm run typecheck --prefix desktop
 npm test --prefix desktop          # politique, environnement, préchargement, vrai serveur sous Electron
 npm run smoke --prefix desktop     # vraie fenêtre sous xvfb-run : arrière-plan, reprise après panne, journal, capture /tmp/ezrabot-desktop-smoke.png
+npm run smoke:update --prefix desktop  # bouton de mise à jour sous xvfb-run, faux GitHub, petits vrais .deb, faux dpkg-query et xdg-open, touches XTest dans la question : captures et vidéo dans /tmp (ou -- --out <dossier>)
 npm run package:deb --prefix desktop
 npm run verify:deb --prefix desktop  # dpkg-deb -I/-c, puis la vraie fenêtre depuis le paquet extrait, PATH=/usr/bin:/bin
 ```

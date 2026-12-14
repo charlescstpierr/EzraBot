@@ -1,3 +1,5 @@
 node_modules/
 dist/
 dist-pkg/
+# Release signing keys stay out of the repository (docs/release.md).
+*.key
