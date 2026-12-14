@@ -3,12 +3,13 @@
 // so this compares it with the base branch:
 //   exit 0: no pair is new or raised, or the base commit has no suppressions file (this branch introduces it);
 //   exit 1: a file/rule pair is new, or its count went up;
-//   exit 2: the file is missing or invalid, a key is not a linted regular file under the three roots,
-//           a tracked symlink sits in or above a root (ESLint does not follow it, so its files escape the lint),
+//   exit 2: the file is missing, invalid or a symlink, a key is not a linted regular file under the three roots,
+//           a tracked symlink or submodule sits in or above a root, or a tracked file sits under node_modules in a root
+//           (ESLint skips all three, so their files escape the lint), git cannot list or compare the files,
 //           or the base is not a commit or holds an unreadable suppressions file.
 // The base is SUPPRESSIONS_BASE when set, else `git merge-base HEAD refs/remotes/origin/main`.
 // A renamed file (`git mv`) keeps the entries of its old path, never more than they were.
-import { execFileSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 
@@ -17,7 +18,13 @@ const ROOTS = ["src/", "server/src/", "desktop/src/"];
 const LINTED = /\.(?:[cm]?[jt]s|[jt]sx)$/;
 const root = join(import.meta.dirname, "..");
 
-const git = (...args) => execFileSync("git", args, { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+/** stdout and stderr of a git command; throws when git fails. */
+function gitRun(args) {
+  const run = spawnSync("git", args, { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 1 << 28 });
+  if (run.status !== 0) throw new Error(run.stderr || String(run.error));
+  return run;
+}
+const git = (...args) => gitRun(args).stdout;
 
 function fail(code, lines) {
   console.error([...lines, "", "Voir README, section « Lisibilité »."].join("\n"));
@@ -36,10 +43,11 @@ function parseCounts(text) {
   if (!isMap(data)) return null;
   const map = new Map();
   for (const [path, rules] of Object.entries(data)) {
-    if (!isMap(rules) || Object.keys(rules).length === 0) return null;
+    if (!isMap(rules) || Object.keys(rules).length === 0 || path.includes("\0")) return null;
     for (const [rule, entry] of Object.entries(rules)) {
       const count = entry?.count;
-      if (!Number.isInteger(count) || count <= 0) return null;
+      // "\0" separates path and rule in the map keys.
+      if (!Number.isInteger(count) || count <= 0 || rule.includes("\0")) return null;
       map.set(`${path}\0${rule}`, count);
     }
   }
@@ -48,24 +56,34 @@ function parseCounts(text) {
 
 function readCurrent() {
   let text;
+  let link;
   try {
+    link = lstatSync(join(root, FILE)).isSymbolicLink();
     text = readFileSync(join(root, FILE), "utf8");
   } catch {
     fail(2, [`${FILE} : fichier absent ou illisible.`]);
   }
+  if (link) fail(2, [`${FILE} : lien symbolique. Ce fichier doit être un fichier ordinaire.`]);
   const map = parseCounts(text);
-  if (!map) fail(2, [`${FILE} : contenu invalide. Attendu : { chemin: { règle: { count: entier > 0 } } }.`]);
+  if (!map) fail(2, [`${FILE} : contenu invalide. Attendu : { chemin: { règle: { count: entier > 0 } } }, sans caractère nul.`]);
   return map;
 }
+
+const underNodeModules = (path) => path.split("/").includes("node_modules");
 
 /** Why a key cannot name a linted file, or null when it can. */
 function badPath(path) {
   if (!ROOTS.some((r) => path.startsWith(r))) return "hors de src/, server/src/ et desktop/src/";
   if (relative(root, resolve(root, path)) !== path) return "chemin non normalisé";
-  const stat = lstatSync(join(root, path), { throwIfNoEntry: false });
-  if (stat?.isSymbolicLink()) return "lien symbolique";
-  if (!stat?.isFile()) return "fichier absent";
-  if (realpathSync(join(root, path)) !== join(realpathSync(root), path)) return "chemin qui passe par un lien symbolique";
+  if (underNodeModules(path)) return "sous node_modules, ignoré par ESLint";
+  try {
+    const stat = lstatSync(join(root, path), { throwIfNoEntry: false });
+    if (stat?.isSymbolicLink()) return "lien symbolique";
+    if (!stat?.isFile()) return "fichier absent";
+    if (realpathSync(join(root, path)) !== join(realpathSync(root), path)) return "chemin qui passe par un lien symbolique";
+  } catch (error) {
+    return `chemin illisible : ${error.code ?? error.message}`;
+  }
   if (!LINTED.test(path)) return "extension non vérifiée par ESLint";
   return null;
 }
@@ -105,46 +123,59 @@ function readBase(base) {
   return map;
 }
 
-/** Tracked symlinks in or above a root, as `git ls-files -s -z` lists them. */
-function trackedLinks() {
+/** Tracked entries ESLint skips, as `git ls-files -s -z` lists them: symlinks and submodules in or above a root, files under node_modules. */
+function trackedEscapes() {
+  let listed;
+  try {
+    listed = git("ls-files", "-s", "-z");
+  } catch {
+    fail(2, [`${FILE} : git ne peut pas lister les fichiers suivis.`]);
+  }
   const roots = ROOTS.map((r) => r.slice(0, -1));
-  return git("ls-files", "-s", "-z")
-    .split("\0")
-    .filter((line) => line.startsWith("120000 "))
-    .map((line) => line.slice(line.indexOf("\t") + 1))
-    .filter((path) => roots.some((r) => path === r || r.startsWith(`${path}/`) || path.startsWith(`${r}/`)));
+  const escapes = [];
+  for (const line of listed.split("\0").filter(Boolean)) {
+    const path = line.slice(line.indexOf("\t") + 1);
+    if (!roots.some((r) => path === r || r.startsWith(`${path}/`) || path.startsWith(`${r}/`))) continue;
+    if (line.startsWith("120000 ")) escapes.push(`  ${path}  (lien symbolique)`);
+    else if (line.startsWith("160000 ")) escapes.push(`  ${path}  (sous-module)`);
+    else if (underNodeModules(path)) escapes.push(`  ${path}  (sous node_modules)`);
+  }
+  return escapes;
 }
 
-/** New path → old path, for the renames between the base and the working tree. */
+/** New path → old path for the renames between the base and the working tree, and git's warning if any. */
 function renames(base) {
   // -B breaks a full rewrite, so `git rm b && git mv a b` reads as a rename of a, not as a change of b.
-  const args = ["-c", "core.quotePath=false", "diff", "-z", "-B", "--find-renames", "--name-status", base, "--"];
-  let fields;
+  // -l0 lifts diff.renameLimit: past it, git would skip the renames and every moved suppression would look new.
+  const args = ["-c", "core.quotePath=false", "diff", "-z", "--no-color", "-B", "--find-renames", "-l0", "--name-status", base, "--"];
+  let run;
   try {
-    fields = git(...args).split("\0");
+    run = gitRun(args);
   } catch {
     fail(2, [`${FILE} : git ne peut pas comparer la base ${base.slice(0, 12)} à la copie de travail.`]);
   }
-  const map = new Map();
+  const fields = run.stdout.split("\0");
+  const moved = new Map();
   for (let i = 0; i < fields.length && fields[i]; ) {
     const status = fields[i];
     if (status.startsWith("R") || status.startsWith("C")) {
-      if (status.startsWith("R")) map.set(fields[i + 2], fields[i + 1]);
+      if (status.startsWith("R")) moved.set(fields[i + 2], fields[i + 1]);
       i += 3;
     } else {
       i += 2;
     }
   }
-  return map;
+  return { moved, warning: run.stderr.trim() };
 }
 
 const current = readCurrent();
 
-const links = trackedLinks();
-if (links.length > 0) {
+const escapes = trackedEscapes();
+if (escapes.length > 0) {
   fail(2, [
-    "Lien symbolique suivi dans src/, server/src/ ou desktop/src/. ESLint ne le suit pas, donc ses fichiers échappent au contrôle :",
-    ...links.map((path) => `  ${path}`),
+    "Fichier suivi que ESLint ne vérifie pas, dans ou au-dessus de src/, server/src/ ou desktop/src/ :",
+    ...escapes,
+    "ESLint ne suit ni les liens symboliques ni les sous-modules, et ignore node_modules : ces fichiers échapperaient au contrôle.",
   ]);
 }
 
@@ -162,7 +193,7 @@ if (!before) {
   process.exit(0);
 }
 
-const moved = renames(base);
+const { moved, warning } = renames(base);
 const raised = [];
 for (const [key, count] of current) {
   const [path, rule] = key.split("\0");
@@ -176,6 +207,7 @@ if (raised.length > 0) {
     `${FILE} : suppression ajoutée ou augmentée par rapport à la base ${base.slice(0, 12)}.`,
     "Corriger la violation au lieu de la figer :",
     ...raised,
+    ...(warning ? ["", "git a signalé, ce qui peut cacher un renommage :", warning] : []),
   ]);
 }
 console.log(`${FILE} : aucune suppression ajoutée par rapport à la base ${base.slice(0, 12)}.`);

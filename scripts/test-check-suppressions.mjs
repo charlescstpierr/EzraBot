@@ -2,7 +2,7 @@
 // Each test commits a base, changes the working tree, then checks the exit code.
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { cpSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
@@ -144,6 +144,34 @@ for (const [name, change] of [
       symlinkSync("../lib", join(r.dir, "src/lib"));
     },
   ],
+  [
+    "tracked file under node_modules in a root",
+    (r) => {
+      r.git("rm", "-q", "src/b.ts");
+      r.write({ "src/node_modules/pages/index.ts": `${SOURCE}export const long = "${"x".repeat(220)}";\n` });
+      r.git("add", "-A");
+    },
+  ],
+  ["key under node_modules", (r) => r.write({ "src/node_modules/x.ts": SOURCE, [FILE]: suppressions({ ...BASE, "src/node_modules/x.ts": { "max-len": 1 } }) })],
+  ["tracked submodule in a root", (r) => r.git("update-index", "--add", "--cacheinfo", `160000,${r.git("rev-parse", "HEAD").trim()},src/sub`)],
+  [
+    "tracked submodule in place of a root",
+    (r) => {
+      r.git("rm", "-q", "-r", "--cached", "server/src");
+      r.git("update-index", "--add", "--cacheinfo", `160000,${r.git("rev-parse", "HEAD").trim()},server/src`);
+    },
+  ],
+  ["key with a NUL character", (r) => r.write({ [FILE]: JSON.stringify({ ...JSON.parse(suppressions(BASE)), "src/a.ts\0x": { "max-len": { count: 1 } } }) })],
+  ["rule with a NUL character", (r) => r.write({ [FILE]: JSON.stringify({ ...JSON.parse(suppressions(BASE)), "src/b.ts": { "max-len\0x": { count: 1 } } }) })],
+  ["key below a file (ENOTDIR)", (r) => r.write({ [FILE]: suppressions({ ...BASE, "src/a.ts/foo.ts": { "max-len": 1 } }) })],
+  [
+    "suppressions file that is a symlink",
+    (r) => {
+      renameSync(join(r.dir, FILE), join(r.dir, "real.json"));
+      symlinkSync("real.json", join(r.dir, FILE));
+    },
+  ],
+  ["unreadable git index", (r) => writeFileSync(join(r.dir, ".git/index"), "not an index")],
 ]) {
   test(`${name} → 2`, (t) => {
     const r = repo(t);
@@ -231,3 +259,16 @@ for (const [counts, code] of [
     expectCode(check(r), code);
   });
 }
+
+test("1,100 modified renames, past git's default rename limit → 0", (t) => {
+  const many = Object.fromEntries(
+    Array.from({ length: 1100 }, (_, n) => [`src/m/f${n}.ts`, Array.from({ length: 8 }, (_, i) => `export const v${n}_${i} = ${n * 8 + i};\n`).join("")]),
+  );
+  const r = repo(t, { ...many, [FILE]: suppressions({ ...BASE, "src/m/f7.ts": { "max-len": 1 } }) });
+  // New basenames: git pairs same-name files before it applies the limit.
+  r.git("rm", "-q", "-r", "src/m");
+  r.write(Object.fromEntries(Object.entries(many).map(([path, text]) => [path.replace("src/m/f", "src/n/g"), `${text}export const added = 1;\n`])));
+  r.write({ [FILE]: suppressions({ ...BASE, "src/n/g7.ts": { "max-len": 1 } }) });
+  r.git("add", "-A");
+  expectCode(check(r), 0);
+});

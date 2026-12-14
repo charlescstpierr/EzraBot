@@ -42,19 +42,32 @@ Les tests navigateur démarrent un service temporaire sur 127.0.0.1:4399 avec de
 
 ### Lisibilité
 
-`npm run lint` vérifie `src/`, `server/src/` et `desktop/src/` avec ESLint (`eslint.config.mjs`). `server/test/**`, `desktop/test/**` et `scripts/` restent hors de ce contrôle, volontairement. Installer d’abord les dépendances racine, `server/` et `desktop/` : sans elles, les règles avec types signalent de fausses erreurs. Les violations déjà présentes sont figées dans `eslint-suppressions.json`. Ce fichier peut seulement diminuer :
+`npm run lint` vérifie `src/`, `server/src/` et `desktop/src/` avec ESLint (`eslint.config.mjs`). Ces fichiers restent hors de ce contrôle, volontairement : `tests/`, `server/test/`, `desktop/test/`, `server/mobile/`, `server/web/`, `server/tools/`, `desktop/scripts/`, `evals/`, `scripts/`, `.agents/` et les fichiers de configuration à la racine (`eslint.config.mjs`, `playwright.config.ts`). Installer d’abord les dépendances racine, `server/` et `desktop/` : sans elles, les règles avec types signalent de fausses erreurs. Les violations déjà présentes sont figées dans `eslint-suppressions.json`. Ce fichier peut seulement diminuer :
 
 - une nouvelle violation fait échouer la commande (code 1) ;
 - une entrée ajoutée ou un nombre augmenté dans ce fichier, par rapport à `git merge-base HEAD refs/remotes/origin/main`, fait échouer la commande (code 1). `scripts/check-suppressions.mjs` fait ce contrôle. Il donne le fichier, la règle et l’ancien et le nouveau nombre ;
 - une violation corrigée dont la suppression reste dans le fichier fait échouer la commande (code 2). Lancer alors `npm run lint:prune`, puis commiter le fichier réduit ;
 - une entrée dont le fichier n’existe plus, se trouve hors des trois dossiers, n’a pas un chemin normalisé (par exemple `src/../a.ts`), est un lien symbolique, passe par un lien symbolique ou n’a pas une extension vérifiée par ESLint fait échouer la commande (code 2). Retirer ou renommer cette entrée à la main : `lint:prune` ne la retire pas ;
-- un lien symbolique suivi par git dans `src/`, `server/src/` ou `desktop/src/`, ou à la place d’un de ces dossiers, fait échouer la commande (code 2). ESLint ne suit pas ce lien : les fichiers derrière lui échapperaient au contrôle ;
-- un fichier `eslint-suppressions.json` absent ou invalide, un nombre qui n’est pas un entier positif ou une entrée sans règle fait échouer la commande (code 2) ;
+- un lien symbolique ou un sous-module suivi par git dans `src/`, `server/src/` ou `desktop/src/`, ou à la place d’un de ces dossiers, fait échouer la commande (code 2). ESLint ne suit ni l’un ni l’autre : les fichiers derrière eux échapperaient au contrôle ;
+- un fichier suivi par git dont le chemin, dans ces trois dossiers, contient un dossier `node_modules` fait échouer la commande (code 2). ESLint ignore toujours `node_modules` ;
+- une entrée sous `node_modules`, ou dont le chemin passe par un fichier (par exemple `src/a.ts/b.ts`), fait échouer la commande (code 2) ;
+- un fichier `eslint-suppressions.json` absent, invalide ou qui est un lien symbolique, un nombre qui n’est pas un entier positif, une entrée sans règle ou un caractère nul dans un chemin ou une règle fait échouer la commande (code 2) ;
+- un échec de git quand il liste les fichiers suivis ou compare la base à la copie de travail fait échouer la commande (code 2) ;
 - une base qui n’est pas un commit, ou dont l’arbre ou le fichier de suppressions est illisible (objet git manquant compris), fait échouer la commande (code 2). Le contrôle passe seulement quand la base existe et ne contient pas ce fichier.
 
 `npm run lint` et `npm run lint:prune` imposent `--config eslint.config.mjs` : un autre fichier `eslint.config.*` placé dans un sous-dossier ne change pas les règles. `npm run test:suppressions` vérifie le contrôle dans des dépôts git temporaires.
 
-Après un `git mv`, renommer la clé du fichier dans `eslint-suppressions.json` : le contrôle accepte les entrées de l’ancien chemin, sans hausse. Il prend ces entrées même si le nouveau chemin existait dans la base (`git rm b.ts && git mv a.ts b.ts`). Faux rouge connu : git ne voit pas de renommage quand un fichier est découpé, ou quand un `git mv` change plus de 50 % du fichier. Les violations déplacées comptent alors comme nouvelles. Le contrôle compare la base à l’état final, et non commit par commit. Corriger ces violations, ou fusionner d’abord le renommage seul dans une PR, puis la modification dans une autre.
+Après un `git mv`, renommer la clé du fichier dans `eslint-suppressions.json` : le contrôle accepte les entrées de l’ancien chemin, sans hausse. Il prend ces entrées même si le nouveau chemin existait dans la base (`git rm b.ts && git mv a.ts b.ts`). Le contrôle demande à git de chercher les renommages sans limite de nombre (`-l0`). Il compare la base à l’état final, et non commit par commit.
+
+Faux rouges connus. Dans ces cas, les violations déplacées comptent comme nouvelles (code 1) :
+
+- un fichier est découpé, ou un `git mv` change plus de 50 % du fichier : git ne voit pas de renommage ;
+- `a.ts` passe à `a/index.ts` et `a.ts` reste avec une réexportation : git voit `a.ts` modifié et `a/index.ts` copié. Le contrôle ignore les copies ;
+- un petit fichier (moins de 400 octets environ) en remplace un autre (`git rm b.ts && git mv a.ts b.ts`) : git ne découpe pas ce remplacement et voit `b.ts` modifié. `b.ts` garde alors ses propres nombres de la base : le contrôle passe si les nouveaux nombres ne les dépassent pas, et échoue sinon.
+
+Dans ces cas, corriger les violations, ou fusionner d’abord le déplacement seul dans une PR, puis la modification dans une autre.
+
+Un nouveau fichier qui garde au moins 50 % d’un fichier supprimé reprend les nombres de ce fichier, car git y voit un renommage. Le total ne monte jamais : un fichier supprimé ne donne ses nombres qu’à un seul fichier. ESLint refuse aussi toute suppression qui ne sert plus.
 
 Les commentaires `eslint-disable` et toute autre configuration dans le code sont ignorés et signalés (`noInlineConfig`). Un cycle d’import fait échouer la commande, même s’il ne passe que par des `import type`. Les cycles de types déjà présents restent figés dans les suppressions.
 
