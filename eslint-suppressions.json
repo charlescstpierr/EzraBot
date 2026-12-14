@@ -19,6 +19,9 @@
     }
   },
   "desktop/src/main.ts": {
+    "@typescript-eslint/unbound-method": {
+      "count": 1
+    },
     "max-lines-per-function": {
       "count": 1
     }
@@ -53,6 +56,9 @@
     }
   },
   "server/src/admission.ts": {
+    "import-x/no-cycle": {
+      "count": 2
+    },
     "max-len": {
       "count": 6
     },
@@ -70,6 +76,9 @@
     }
   },
   "server/src/agent-engine.ts": {
+    "import-x/no-cycle": {
+      "count": 1
+    },
     "max-len": {
       "count": 20
     },
@@ -184,6 +193,9 @@
     "max-lines-per-function": {
       "count": 2
     },
+    "no-control-regex": {
+      "count": 1
+    },
     "no-useless-assignment": {
       "count": 1
     },
@@ -277,6 +289,9 @@
   "server/src/browser-session.ts": {
     "@typescript-eslint/require-await": {
       "count": 2
+    },
+    "@typescript-eslint/unbound-method": {
+      "count": 1
     },
     "max-len": {
       "count": 16
@@ -464,7 +479,15 @@
       "count": 1
     }
   },
+  "server/src/connection.ts": {
+    "@typescript-eslint/unbound-method": {
+      "count": 2
+    }
+  },
   "server/src/context.ts": {
+    "import-x/no-cycle": {
+      "count": 2
+    },
     "max-len": {
       "count": 31
     },
@@ -504,6 +527,9 @@
   "server/src/desktop-bridge.ts": {
     "@typescript-eslint/require-await": {
       "count": 2
+    },
+    "import-x/no-cycle": {
+      "count": 1
     }
   },
   "server/src/device-http.ts": {
@@ -548,6 +574,9 @@
     }
   },
   "server/src/engine.ts": {
+    "import-x/no-cycle": {
+      "count": 2
+    },
     "max-len": {
       "count": 4
     },
@@ -565,6 +594,9 @@
     }
   },
   "server/src/event-ingress.ts": {
+    "import-x/no-cycle": {
+      "count": 1
+    },
     "max-len": {
       "count": 2
     },
@@ -581,6 +613,9 @@
     }
   },
   "server/src/events.ts": {
+    "import-x/no-cycle": {
+      "count": 1
+    },
     "max-len": {
       "count": 24
     },
@@ -598,6 +633,9 @@
     }
   },
   "server/src/history.ts": {
+    "import-x/no-cycle": {
+      "count": 1
+    },
     "max-len": {
       "count": 1
     },
@@ -668,6 +706,9 @@
     "max-len": {
       "count": 1
     },
+    "no-control-regex": {
+      "count": 1
+    },
     "sonarjs/concise-regex": {
       "count": 1
     },
@@ -691,6 +732,9 @@
   },
   "server/src/integrations-config.ts": {
     "@typescript-eslint/no-unnecessary-type-assertion": {
+      "count": 1
+    },
+    "@typescript-eslint/unbound-method": {
       "count": 1
     },
     "max-len": {
@@ -719,6 +763,9 @@
     }
   },
   "server/src/integrations-runtime.ts": {
+    "@typescript-eslint/unbound-method": {
+      "count": 1
+    },
     "max-len": {
       "count": 1
     },
@@ -771,6 +818,12 @@
     }
   },
   "server/src/memory-ledger.ts": {
+    "@typescript-eslint/unbound-method": {
+      "count": 5
+    },
+    "import-x/no-cycle": {
+      "count": 2
+    },
     "max-len": {
       "count": 41
     },
@@ -801,7 +854,15 @@
       "count": 3
     }
   },
+  "server/src/mission-context.ts": {
+    "import-x/no-cycle": {
+      "count": 1
+    }
+  },
   "server/src/missions.ts": {
+    "import-x/no-cycle": {
+      "count": 1
+    },
     "max-len": {
       "count": 69
     },
@@ -861,6 +922,9 @@
     }
   },
   "server/src/project-guard.ts": {
+    "import-x/no-cycle": {
+      "count": 1
+    },
     "max-len": {
       "count": 7
     }
@@ -870,6 +934,9 @@
       "count": 7
     },
     "max-lines": {
+      "count": 1
+    },
+    "no-control-regex": {
       "count": 1
     },
     "sonarjs/concise-regex": {
@@ -882,6 +949,9 @@
     },
     "@typescript-eslint/require-await": {
       "count": 1
+    },
+    "@typescript-eslint/unbound-method": {
+      "count": 2
     },
     "max-len": {
       "count": 6
@@ -909,6 +979,9 @@
     "@typescript-eslint/require-await": {
       "count": 2
     },
+    "import-x/no-cycle": {
+      "count": 1
+    },
     "max-len": {
       "count": 1
     },
@@ -925,6 +998,9 @@
     },
     "@typescript-eslint/prefer-promise-reject-errors": {
       "count": 2
+    },
+    "@typescript-eslint/unbound-method": {
+      "count": 1
     },
     "max-len": {
       "count": 3
@@ -995,6 +1071,9 @@
     "max-len": {
       "count": 1
     },
+    "no-control-regex": {
+      "count": 1
+    },
     "sonarjs/super-linear-regex": {
       "count": 2
     }
@@ -1004,6 +1083,9 @@
       "count": 11
     },
     "max-lines-per-function": {
+      "count": 1
+    },
+    "no-control-regex": {
       "count": 1
     },
     "sonarjs/cognitive-complexity": {
@@ -1020,11 +1102,17 @@
     }
   },
   "server/src/source.ts": {
+    "@typescript-eslint/unbound-method": {
+      "count": 2
+    },
     "max-len": {
       "count": 2
     }
   },
   "server/src/store.ts": {
+    "@typescript-eslint/unbound-method": {
+      "count": 1
+    },
     "max-len": {
       "count": 79
     },
@@ -1033,6 +1121,9 @@
     },
     "max-lines-per-function": {
       "count": 5
+    },
+    "no-control-regex": {
+      "count": 1
     },
     "sonarjs/cognitive-complexity": {
       "count": 10
@@ -1079,6 +1170,12 @@
     }
   },
   "server/src/tool-ledger.ts": {
+    "@typescript-eslint/unbound-method": {
+      "count": 6
+    },
+    "import-x/no-cycle": {
+      "count": 3
+    },
     "max-len": {
       "count": 63
     },
@@ -1103,6 +1200,11 @@
   },
   "server/src/tools-protocol.ts": {
     "max-len": {
+      "count": 1
+    }
+  },
+  "server/src/usage-ledger.ts": {
+    "import-x/no-cycle": {
       "count": 1
     }
   },
@@ -1149,6 +1251,9 @@
     }
   },
   "server/src/worker.ts": {
+    "@typescript-eslint/unbound-method": {
+      "count": 1
+    },
     "max-len": {
       "count": 2
     },
@@ -1179,6 +1284,9 @@
     }
   },
   "src/agent-outbox/index.tsx": {
+    "@typescript-eslint/unbound-method": {
+      "count": 3
+    },
     "max-lines-per-function": {
       "count": 1
     },
@@ -1187,6 +1295,9 @@
     }
   },
   "src/agent-outbox/store.ts": {
+    "@typescript-eslint/unbound-method": {
+      "count": 1
+    },
     "max-lines-per-function": {
       "count": 1
     },
@@ -1197,6 +1308,9 @@
   "src/api.ts": {
     "@typescript-eslint/prefer-promise-reject-errors": {
       "count": 3
+    },
+    "@typescript-eslint/unbound-method": {
+      "count": 1
     },
     "max-lines": {
       "count": 1
@@ -1265,11 +1379,20 @@
     }
   },
   "src/chat/composer.tsx": {
+    "@typescript-eslint/unbound-method": {
+      "count": 4
+    },
+    "import-x/no-cycle": {
+      "count": 1
+    },
     "max-lines": {
       "count": 1
     },
     "max-lines-per-function": {
       "count": 2
+    },
+    "no-control-regex": {
+      "count": 1
     },
     "react-hooks/exhaustive-deps": {
       "count": 3
@@ -1285,13 +1408,25 @@
     }
   },
   "src/chat/files.tsx": {
+    "@typescript-eslint/unbound-method": {
+      "count": 1
+    },
     "max-len": {
       "count": 2
+    },
+    "no-control-regex": {
+      "count": 1
     }
   },
   "src/chat/index.tsx": {
     "@typescript-eslint/no-unnecessary-type-assertion": {
       "count": 6
+    },
+    "@typescript-eslint/unbound-method": {
+      "count": 4
+    },
+    "import-x/no-cycle": {
+      "count": 1
     },
     "max-lines": {
       "count": 1
@@ -1344,6 +1479,9 @@
     }
   },
   "src/chat/skill-draft-modal.tsx": {
+    "@typescript-eslint/unbound-method": {
+      "count": 1
+    },
     "max-lines-per-function": {
       "count": 1
     },
@@ -1360,6 +1498,9 @@
     }
   },
   "src/chat/threads.tsx": {
+    "@typescript-eslint/unbound-method": {
+      "count": 2
+    },
     "max-lines-per-function": {
       "count": 1
     },
@@ -1379,6 +1520,9 @@
     },
     "max-lines-per-function": {
       "count": 1
+    },
+    "no-control-regex": {
+      "count": 2
     },
     "sonarjs/cognitive-complexity": {
       "count": 3
@@ -1431,6 +1575,9 @@
     }
   },
   "src/documents/command.tsx": {
+    "@typescript-eslint/unbound-method": {
+      "count": 1
+    },
     "react-hooks/refs": {
       "count": 1
     },
@@ -1453,6 +1600,9 @@
     }
   },
   "src/documents/editor.tsx": {
+    "@typescript-eslint/unbound-method": {
+      "count": 2
+    },
     "max-lines-per-function": {
       "count": 2
     },
@@ -1479,6 +1629,9 @@
       "count": 1
     },
     "max-lines-per-function": {
+      "count": 1
+    },
+    "no-control-regex": {
       "count": 1
     },
     "no-irregular-whitespace": {
@@ -1509,6 +1662,9 @@
     }
   },
   "src/documents/preview.tsx": {
+    "@typescript-eslint/unbound-method": {
+      "count": 1
+    },
     "max-lines-per-function": {
       "count": 2
     },
@@ -1572,6 +1728,9 @@
     }
   },
   "src/governance/channels.tsx": {
+    "@typescript-eslint/unbound-method": {
+      "count": 1
+    },
     "max-lines-per-function": {
       "count": 3
     },
@@ -1580,6 +1739,9 @@
     }
   },
   "src/governance/config-kit.tsx": {
+    "@typescript-eslint/unbound-method": {
+      "count": 2
+    },
     "max-lines-per-function": {
       "count": 1
     },
@@ -1599,6 +1761,9 @@
     }
   },
   "src/governance/index.tsx": {
+    "@typescript-eslint/unbound-method": {
+      "count": 2
+    },
     "max-len": {
       "count": 1
     },
@@ -1630,6 +1795,9 @@
     }
   },
   "src/governance/integrations.tsx": {
+    "@typescript-eslint/unbound-method": {
+      "count": 4
+    },
     "max-lines": {
       "count": 1
     },
@@ -1641,6 +1809,9 @@
     }
   },
   "src/governance/providers.tsx": {
+    "@typescript-eslint/unbound-method": {
+      "count": 2
+    },
     "max-lines": {
       "count": 1
     },
@@ -1677,6 +1848,9 @@
     "@typescript-eslint/no-misused-promises": {
       "count": 1
     },
+    "@typescript-eslint/unbound-method": {
+      "count": 6
+    },
     "max-lines": {
       "count": 1
     },
@@ -1709,6 +1883,9 @@
     }
   },
   "src/memory/honcho.tsx": {
+    "@typescript-eslint/unbound-method": {
+      "count": 1
+    },
     "max-len": {
       "count": 1
     },
@@ -1745,13 +1922,24 @@
       "count": 1
     }
   },
+  "src/needs-you/model.ts": {
+    "@typescript-eslint/unbound-method": {
+      "count": 1
+    }
+  },
   "src/preferences.tsx": {
+    "@typescript-eslint/unbound-method": {
+      "count": 3
+    },
     "max-lines-per-function": {
       "count": 1
     }
   },
   "src/profile.tsx": {
     "@typescript-eslint/no-base-to-string": {
+      "count": 1
+    },
+    "@typescript-eslint/unbound-method": {
       "count": 1
     },
     "max-lines-per-function": {
@@ -1831,6 +2019,9 @@
     }
   },
   "src/tools/key-setup.tsx": {
+    "@typescript-eslint/unbound-method": {
+      "count": 2
+    },
     "max-len": {
       "count": 2
     },

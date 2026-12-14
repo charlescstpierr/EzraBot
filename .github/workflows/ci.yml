@@ -77,7 +77,8 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
-  # Fails on a new ESLint violation (exit 1) and on a suppression that no longer matches one (exit 2): see issue #196.
+  # Fails on a new ESLint violation (exit 1), on a suppression added or raised against main (exit 1)
+  # and on a suppression that no longer matches a violation or a file (exit 2): see issue #196.
   lint:
     runs-on: charles-ubuntu
     timeout-minutes: 15
@@ -85,6 +86,9 @@ jobs:
       ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
     steps:
       - uses: actions/checkout@v4
+        with:
+          # scripts/check-suppressions.mjs compares eslint-suppressions.json with `git merge-base HEAD origin/main`.
+          fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
           node-version: 24
@@ -104,7 +108,7 @@ jobs:
         run: npm run lint
 
   # Reports readability measures and never fails `build`. No threshold yet: see issue #192.
-  # Both jobs ask for the runner `charles-ubuntu`: with one runner they run one after the other, so CI takes longer.
+  # All three jobs ask for the runner `charles-ubuntu`: with one runner they run one after the other, so CI takes longer.
   readability:
     runs-on: charles-ubuntu
     timeout-minutes: 20

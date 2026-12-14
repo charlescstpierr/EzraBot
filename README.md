@@ -27,6 +27,7 @@ Pour utiliser un autre port : `MINO_PORT=4328 npm start`. Ne pas exposer ce port
 ## Compilation et validation locales
 
 ```bash
+npm ci --prefix desktop
 npm run typecheck
 npm run lint
 npm run build
@@ -44,9 +45,17 @@ Les tests navigateur démarrent un service temporaire sur 127.0.0.1:4399 avec de
 `npm run lint` vérifie `src/`, `server/src/` et `desktop/src/` avec ESLint (`eslint.config.mjs`). Installer d’abord les dépendances racine, `server/` et `desktop/` : sans elles, les règles avec types signalent de fausses erreurs. Les violations déjà présentes sont figées dans `eslint-suppressions.json`. Ce fichier peut seulement diminuer :
 
 - une nouvelle violation fait échouer la commande (code 1) ;
-- une violation corrigée dont la suppression reste dans le fichier fait aussi échouer la commande (code 2). Lancer alors `npm run lint:prune`, puis commiter le fichier réduit.
+- une entrée ajoutée ou un nombre augmenté dans ce fichier, par rapport à `git merge-base HEAD origin/main`, fait échouer la commande (code 1). `scripts/check-suppressions.mjs` fait ce contrôle. Il donne le fichier, la règle et l’ancien et le nouveau nombre ;
+- une violation corrigée dont la suppression reste dans le fichier fait échouer la commande (code 2). Lancer alors `npm run lint:prune`, puis commiter le fichier réduit ;
+- une entrée dont le fichier n’existe plus, ou se trouve hors des trois dossiers, fait échouer la commande (code 2). Retirer cette entrée à la main : `lint:prune` ne la retire pas.
 
-Ne jamais ajouter d’entrée à la main dans ce fichier. Le CI lance ESLint sans `--cache`, car le cache ne revérifie pas les fichiers qui importent un fichier modifié.
+Après un `git mv`, renommer la clé du fichier dans `eslint-suppressions.json` : le contrôle accepte les entrées de l’ancien chemin, sans hausse. Pour un fichier découpé, les violations déplacées dans un nouveau fichier comptent comme nouvelles : il faut les corriger.
+
+Les commentaires `eslint-disable` et toute autre configuration dans le code sont ignorés et signalés (`noInlineConfig`). Un cycle d’import fait échouer la commande, même s’il ne passe que par des `import type`. Les cycles de types déjà présents restent figés dans les suppressions.
+
+Limite connue : une fonction ou un fichier déjà au-dessus d’un seuil peut encore grossir sans faire échouer la commande, car le nombre de violations ne change pas. Un contrôle séparé est prévu dans un ticket à venir.
+
+Le CI lance ESLint sans `--cache`, car le cache ne revérifie pas les fichiers qui importent un fichier modifié. Il récupère tout l’historique pour lire la base.
 
 ## Routines
 

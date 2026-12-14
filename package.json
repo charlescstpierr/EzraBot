@@ -8,7 +8,7 @@
     "build": "npm run build --prefix server",
     "start": "npm run build && node server/dist/src/main.js",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.tests.json --noEmit && npm run typecheck --prefix server",
-    "lint": "eslint --max-warnings 0 src server/src desktop/src",
+    "lint": "node scripts/check-suppressions.mjs && eslint --max-warnings 0 src server/src desktop/src",
     "lint:prune": "eslint --max-warnings 0 --prune-suppressions src server/src desktop/src",
     "test": "npm test --prefix server",
     "test:ci-runners": "node --test scripts/test-ci-runners.mjs",
