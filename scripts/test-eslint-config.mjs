@@ -16,7 +16,7 @@ function lint(t, files, target) {
   for (const file of ["eslint.config.mjs", "tsconfig.json", "server/tsconfig.json", "desktop/tsconfig.json"]) {
     cpSync(join(root, file), join(dir, file));
   }
-  for (const modules of ["node_modules", "server/node_modules"]) symlinkSync(join(root, modules), join(dir, modules));
+  for (const modules of ["node_modules", "server/node_modules", "desktop/node_modules"]) symlinkSync(join(root, modules), join(dir, modules));
   for (const [path, text] of Object.entries(files)) {
     mkdirSync(dirname(join(dir, path)), { recursive: true });
     writeFileSync(join(dir, path), text);
