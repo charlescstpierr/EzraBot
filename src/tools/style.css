@@ -75,6 +75,18 @@
   border-color: var(--ez-border);
   background: var(--ez-warning-surface);
 }
+.ez-tools-card .card-label {
+  color: var(--ez-foreground);
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: normal;
+}
+.ez-tools-card summary {
+  cursor: pointer;
+  color: var(--ez-muted-foreground);
+  font-size: 13px;
+  padding: 10px 0;
+}
 .ez-tools-card dl {
   display: grid;
   gap: 4px;

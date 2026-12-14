@@ -326,7 +326,9 @@ test("la carte ne réclame une confirmation que tant que la proposition reste ou
     .click();
   await expect(completed).toContainText("Le service confirme l’exécution.");
   await expect(completed).not.toContainText(confirmation);
-  await expect(completed).toHaveAccessibleName("Action terminée GMAIL_SEND_EMAIL");
+  await expect(completed).toHaveAccessibleName(
+    "Action terminée GMAIL_SEND_EMAIL",
+  );
   await completed.getByText("Voir le reçu", { exact: true }).click();
   await expect(completed.getByText(/Journal du service/)).toBeVisible();
 });

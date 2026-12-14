@@ -1,6 +1,7 @@
 import { Check, RefreshCw, ShieldCheck, X } from "lucide-react";
 import type { MessageView } from "../../server/src/protocol";
 import type {
+  ExecutionView,
   StaleReason,
   ToolProposalView,
 } from "../../server/src/tools-protocol";
@@ -73,6 +74,22 @@ function outcomeText(proposal: ToolProposalView): string {
   }
 }
 
+const ACTION_TITLES: Record<
+  ToolProposalView["state"] | ExecutionView["state"],
+  string
+> = {
+  open: "Action proposée",
+  refused: "Action refusée",
+  stale: "Action périmée",
+  approved: "Action approuvée",
+  dispatching: "Action en cours",
+  completed: "Action terminée",
+  failed: "Action en échec",
+  blocked: "Action bloquée",
+  unknown: "Action au résultat inconnu",
+  voided: "Action annulée",
+};
+
 function ToolCard({
   port,
   proposal,
@@ -82,15 +99,43 @@ function ToolCard({
 }) {
   const action = useToolCommand(port);
   const execution = proposal.execution;
+  const state = execution?.state ?? proposal.state;
+  const title = ACTION_TITLES[state];
+  const open = proposal.state === "open";
+  const details = (
+    <>
+      <dl>
+        <div>
+          <dt>Action</dt>
+          <dd>
+            {proposal.toolSlug} · version {proposal.version}
+          </dd>
+        </div>
+      </dl>
+      <p className="ez-tools-arguments-title">Contenu exact</p>
+      <pre className="ez-tools-arguments">
+        {JSON.stringify(proposal.arguments, null, 2)}
+      </pre>
+      {execution?.logId && (
+        <small>Journal du service : {execution.logId}</small>
+      )}
+      {execution?.summary && (
+        <details>
+          <summary>Résultat reçu du service (donnée externe)</summary>
+          <pre className="ez-tools-arguments">{execution.summary}</pre>
+        </details>
+      )}
+    </>
+  );
   return (
     <section
       className="ez-tools-card"
-      aria-label={`Action proposée ${proposal.toolSlug}`}
-      data-state={execution?.state ?? proposal.state}
+      aria-label={`${title} ${proposal.toolSlug}`}
+      data-state={state}
     >
       <span className="card-label">
-        <ShieldCheck size={14} /> ACTION PROPOSÉE
-        {proposal.state === "open" && " · VOTRE CONFIRMATION EST REQUISE"}
+        <ShieldCheck size={14} /> {title}
+        {open && " · Votre confirmation est requise"}
       </span>
       <dl>
         <div>
@@ -101,12 +146,6 @@ function ToolCard({
           <dt>Compte</dt>
           <dd>{proposal.accountAlias}</dd>
         </div>
-        <div>
-          <dt>Action</dt>
-          <dd>
-            {proposal.toolSlug} · version {proposal.version}
-          </dd>
-        </div>
         {proposal.source && (
           <div>
             <dt>Source</dt>
@@ -116,14 +155,11 @@ function ToolCard({
           </div>
         )}
       </dl>
-      <p className="ez-tools-arguments-title">Contenu exact</p>
-      <pre className="ez-tools-arguments">
-        {JSON.stringify(proposal.arguments, null, 2)}
-      </pre>
+      {open && details}
       <p role="status" className="ez-tools-outcome">
         {outcomeText(proposal)}
       </p>
-      {proposal.state === "open" && (
+      {open && (
         <div className="actions">
           <button
             type="button"
@@ -158,13 +194,10 @@ function ToolCard({
           </button>
         </div>
       )}
-      {execution?.logId && (
-        <small>Journal du service : {execution.logId}</small>
-      )}
-      {execution?.summary && (
+      {!open && (
         <details>
-          <summary>Résultat reçu du service (donnée externe)</summary>
-          <pre className="ez-tools-arguments">{execution.summary}</pre>
+          <summary>{execution ? "Voir le reçu" : "Détails"}</summary>
+          {details}
         </details>
       )}
       {(execution?.report === "queued" || execution?.report === "running") && (
