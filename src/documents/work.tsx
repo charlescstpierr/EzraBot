@@ -30,6 +30,15 @@ export function AcceptButton({
   );
 }
 
+export function answeringInChat(work: WorkView): boolean {
+  return (
+    (work.state === "pending" || work.state === "running") &&
+    work.taskId === null &&
+    work.versions.length === 0 &&
+    work.lastFact.kind === "none"
+  );
+}
+
 export function NonTaskWorkControls({
   port,
   work,

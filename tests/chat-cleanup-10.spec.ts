@@ -156,10 +156,9 @@ test("une réponse de chat sans document ne parle pas de version, un vrai docume
     const second = thread.send("Rédige une note courte");
     await thread.open();
 
-    await expect(first).toHaveAttribute("data-state", "running");
-    await expect(second).toHaveAttribute("data-state", "pending");
-    await expect(first).not.toContainText("version enregistrée");
-    await expect(second).not.toContainText("version enregistrée");
+    await expect(page.getByText(/^Bonjour$/)).toBeVisible();
+    await expect(first).toHaveCount(0);
+    await expect(second).toHaveCount(0);
 
     call.finish({
       kind: "failed",

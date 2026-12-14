@@ -2,6 +2,7 @@
 // server with its production modules and the React client, all under /opt/ezrabot. No node or npm is
 // needed to run it. Run `npm run build` at the repository root first.
 import { execFileSync } from 'node:child_process';
+import { createPublicKey } from 'node:crypto';
 import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
@@ -44,6 +45,15 @@ const app = join(opt, 'resources/app');
 mkdirSync(join(app, 'dist/src'), { recursive: true });
 for (const file of readdirSync(join(desktop, 'dist/src'))) copyFileSync(join(desktop, 'dist/src', file), join(app, 'dist/src', file));
 cpSync(join(desktop, 'dist/assets'), join(app, 'dist/assets'), { recursive: true });
+// The update button trusts only packages signed by this key (docs/release.md). Without it, the button stays off.
+const updateKey = process.env.EZRABOT_UPDATE_PUBLIC_KEY_FILE;
+if (updateKey) {
+  const pem = readFileSync(updateKey, 'utf8');
+  if (/PRIVATE KEY/.test(pem) || createPublicKey(pem).asymmetricKeyType !== 'ed25519') throw new Error(`${updateKey} : clé publique Ed25519 attendue (PEM SPKI).`);
+  writeFileSync(join(app, 'update-public-key.pem'), pem);
+} else {
+  console.warn('EZRABOT_UPDATE_PUBLIC_KEY_FILE absent : le paquet n’aura pas de bouton de mise à jour.');
+}
 writeFileSync(join(app, 'package.json'), JSON.stringify({
   name: 'ezrabot', productName: 'EzraBot', version, description, license: 'MIT', type: 'commonjs',
   main: 'dist/src/main.js', desktopName: 'ezrabot.desktop',

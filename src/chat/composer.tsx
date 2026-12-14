@@ -39,6 +39,7 @@ import {
 import type { FrozenSend, SendAttempt, SendBook } from "./send-book";
 import { PROVIDER, type useDictation, type useSpeechPlayback } from "./voice";
 import { useDismiss } from "./dismiss";
+import { proposeFrom } from "../memory/proposals";
 import {
   RICH_ACCEPT,
   StagedFiles,
@@ -587,8 +588,15 @@ export function ChatComposer({
       }
       forgetPending(pendingKey, botId, saved.command.requestId);
       const outcome = attempt.outcome;
-      if (outcome.kind === "accepted" && outcome.result.kind === "message")
+      if (outcome.kind === "accepted" && outcome.result.kind === "message") {
         sentWorks.set(outcome.result.workId, threadId);
+        if (!outcome.result.taskId)
+          proposeFrom(outcome.view, {
+            messageId: outcome.result.messageId,
+            threadId,
+            command: saved.command,
+          });
+      }
       if (outcome.kind === "accepted") {
         // The draft was already removed from storage: only the composer shown now clears.
         if (captureRef.current && drafts.acknowledge(captureRef.current))

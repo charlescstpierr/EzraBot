@@ -207,7 +207,7 @@ const wrongTimes = (page: Page) =>
       ).length,
   );
 
-test("pendant une réponse en direct, les messages enregistrés gardent leur heure et la carte du travail suit la vue", async ({
+test("pendant une réponse en direct, les messages enregistrés gardent leur heure et l’arrêt du Bot suit la vue", async ({
   page,
   request,
 }) => {
@@ -233,7 +233,10 @@ test("pendant une réponse en direct, les messages enregistrés gardent leur heu
   });
   const card = page.locator(`[data-work-id="${workId}"]`);
   const live = page.locator(".ez-chat-live");
-  await expect(card).toHaveAttribute("data-state", "running");
+  await expect(
+    live.getByRole("button", { name: "Arrêter", exact: true }),
+  ).toBeVisible();
+  await expect(card).toHaveCount(0);
   await expect
     .poll(
       async () =>
@@ -322,4 +325,49 @@ test("l'onglet Missions suit les missions créées ailleurs sans recharger /api/
   await expect(page.getByText(title)).toBeVisible({ timeout: 4000 });
   expect(agentsPolls).toBeGreaterThan(pollsBeforeMissions);
   expect(readings.count, "opening Missions does not poll /api/view").toBe(0);
+});
+
+test("un message ordinaire garde sa bulle pendant la rédaction, l’arrêt et la relance", async ({
+  page,
+  request,
+}) => {
+  const name = `Bulle ${Date.now().toString(36)}`;
+  await createBot(request, name, SLOW);
+  await page.goto(SLOW);
+  await botButton(page, name).click();
+  await ready(page);
+  const box = page.getByRole("textbox", { name: "Message", exact: true });
+  const live = page.locator(".ez-chat-live");
+  const asked = page.locator(".ez-chat-user");
+  const stop = live.getByRole("button", { name: "Arrêter", exact: true });
+  const saved = page
+    .locator(".ez-chat-assistant:not(.ez-chat-live)")
+    .filter({ hasText: "Phrase 8 écrite pas à pas." });
+
+  await box.fill(`Bonjour, réponse lente pour ${name}`);
+  await box.press("Enter");
+  await expect(live).toHaveCount(1);
+  const cardsWhileWaiting = await asked.locator(".ez-doc-card").count();
+  await expect(live.locator(".markdown")).toContainText("Phrase 1");
+  const cardsWhileWriting = await asked.locator(".ez-doc-card").count();
+  const canStop = await stop.isVisible();
+  await expect(saved).toHaveCount(1, { timeout: 15_000 });
+  expect(cardsWhileWaiting).toBe(0);
+  expect(cardsWhileWriting).toBe(0);
+  expect(canStop).toBe(true);
+  await expect(live).toHaveCount(0);
+  await expect(asked.locator(".ez-doc-card")).toHaveCount(0);
+
+  await box.fill(`Encore, réponse lente pour ${name}`);
+  await box.press("Enter");
+  await stop.click();
+  await expect(live).toHaveCount(0);
+  const stopped = asked.last().locator(".ez-doc-card");
+  await expect(stopped.locator(".ez-doc-status")).toHaveText("Annulé");
+  await stopped.getByRole("button", { name: "Relancer" }).click();
+  await expect(stop).toBeVisible();
+  expect(await asked.locator(".ez-doc-card").count()).toBe(0);
+  await expect(saved).toHaveCount(2, { timeout: 15_000 });
+  await expect(live).toHaveCount(0);
+  await expect(asked.locator(".ez-doc-card")).toHaveCount(0);
 });

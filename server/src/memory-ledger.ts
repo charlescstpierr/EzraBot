@@ -247,6 +247,12 @@ export function createMemoryLedger(kit: LedgerKit, receipts: {
     return row;
   };
 
+  function requireSourceRequest(scope: Row, messageId: string | undefined): void {
+    if (messageId !== undefined && !sharedRequest(scope, messageId)) {
+      throw new MemoryRefusal('stale_base', 'Ce message ne fait plus partie de la mémoire de ce Bot : il a été exclu, oublié, ou la mémoire a changé d’espace. Rien n’a été retenu.');
+    }
+  }
+
   function confirmLabel(scope: Row, typed: string): void {
     if (typed.trim() !== str(scope, 'label')) throw new MemoryRefusal('stale_base', 'Le nom saisi ne correspond pas exactement au nom du projet. Rien n’a changé.');
   }
@@ -274,10 +280,14 @@ export function createMemoryLedger(kit: LedgerKit, receipts: {
         });
         return { kind: 'declarations', botId, declarationIds };
       }
-      case 'memory.declare':
-        return { kind: 'declarations', botId, declarationIds: [declare(requireOpen(botId), command.text)] };
+      case 'memory.declare': {
+        const scope = requireOpen(botId);
+        requireSourceRequest(scope, command.sourceMessageId);
+        return { kind: 'declarations', botId, declarationIds: [declare(scope, command.text)] };
+      }
       case 'memory.correct': {
         const scope = requireOpen(botId);
+        requireSourceRequest(scope, command.sourceMessageId);
         const current = currentDeclaration(scope, command.declarationId);
         if (int(current, 'revision') !== command.baseRevision) throw new MemoryRefusal('stale_base', 'Cette déclaration a changé entre-temps. Rien n’a été écrasé.');
         if (str(current, 'text') === command.text) throw new MemoryRefusal('invalid_command', 'Le texte corrigé est identique au texte actuel.');
