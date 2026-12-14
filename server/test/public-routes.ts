@@ -403,6 +403,27 @@ async function probePc(fixture: Fixture): Promise<{ routes: Answers; commands: R
   }
 }
 
+/**
+ * The browser-session routes of a PC without « Navigateur des Bots » (no `MINO_BROWSER_IMAGE`): `http.ts` answers them
+ * with its own guards. Their keys end with « (sans navigateur) ».
+ */
+async function probePcWithoutBrowser(fixture: Fixture): Promise<Answers> {
+  const csrf = 'p'.repeat(64);
+  const worker = createWorker({ store: fixture.store, engines: { chat: ENGINE, doc: ENGINE } });
+  const listening = createServer();
+  const port = await listen(listening);
+  const handler = createHttpServer({ store: fixture.store, worker, engine: ENGINE, port, root, csrfToken: csrf, longPollMs: 10 });
+  listening.on('request', (req, res) => handler.emit('request', req, res));
+  try {
+    const routes = PC_ROUTES.filter(route => route.startsWith('/api/browser-sessions'));
+    const answers = await probeAll({ port, samples: fixture.samples, prepare: async () => {} }, routes, pcCallers(port, csrf));
+    return Object.fromEntries(Object.entries(answers).map(([route, byMethod]) => [`${route} (sans navigateur)`, byMethod]));
+  } finally {
+    await closeServer(listening);
+    await worker.close();
+  }
+}
+
 async function probePhone(fixture: Fixture): Promise<{ routes: Answers; commands: Record<string, string>; views: Record<string, unknown>; cors: string }> {
   const { store, devices } = fixture;
   const worker = createWorker({ store, engines: { chat: ENGINE, doc: ENGINE } });
@@ -449,10 +470,11 @@ export async function probeRoutes(): Promise<{ routes: Answers; commands: Record
   const fixture = openFixture();
   try {
     const pc = await probePc(fixture);
+    const withoutBrowser = await probePcWithoutBrowser(fixture);
     const phone = await probePhone(fixture);
     const events = await probeEvents(fixture);
     return {
-      routes: { ...pc.routes, ...phone.routes, ...events },
+      routes: { ...pc.routes, ...withoutBrowser, ...phone.routes, ...events },
       commands: { ...pc.commands, ...phone.commands },
       views: { ...pc.views, ...phone.views },
       phoneCors: phone.cors,
