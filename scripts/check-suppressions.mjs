@@ -3,12 +3,13 @@
 // so this compares it with the base branch:
 //   exit 0: no pair is new or raised, or the base commit has no suppressions file (this branch introduces it);
 //   exit 1: a file/rule pair is new, or its count went up;
-//   exit 2: the file is missing or invalid, a key is not a linted file under the three roots,
+//   exit 2: the file is missing or invalid, a key is not a linted regular file under the three roots,
+//           a tracked symlink sits in or above a root (ESLint does not follow it, so its files escape the lint),
 //           or the base is not a commit or holds an unreadable suppressions file.
-// The base is SUPPRESSIONS_BASE when set, else `git merge-base HEAD origin/main`.
-// A renamed file (`git mv`) may keep the entries of its old path, never more than they were.
+// The base is SUPPRESSIONS_BASE when set, else `git merge-base HEAD refs/remotes/origin/main`.
+// A renamed file (`git mv`) keeps the entries of its old path, never more than they were.
 import { execFileSync } from "node:child_process";
-import { readFileSync, statSync } from "node:fs";
+import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 
 const FILE = "eslint-suppressions.json";
@@ -35,7 +36,7 @@ function parseCounts(text) {
   if (!isMap(data)) return null;
   const map = new Map();
   for (const [path, rules] of Object.entries(data)) {
-    if (!isMap(rules)) return null;
+    if (!isMap(rules) || Object.keys(rules).length === 0) return null;
     for (const [rule, entry] of Object.entries(rules)) {
       const count = entry?.count;
       if (!Number.isInteger(count) || count <= 0) return null;
@@ -61,7 +62,10 @@ function readCurrent() {
 function badPath(path) {
   if (!ROOTS.some((r) => path.startsWith(r))) return "hors de src/, server/src/ et desktop/src/";
   if (relative(root, resolve(root, path)) !== path) return "chemin non normalisé";
-  if (!statSync(join(root, path), { throwIfNoEntry: false })?.isFile()) return "fichier absent";
+  const stat = lstatSync(join(root, path), { throwIfNoEntry: false });
+  if (stat?.isSymbolicLink()) return "lien symbolique";
+  if (!stat?.isFile()) return "fichier absent";
+  if (realpathSync(join(root, path)) !== join(realpathSync(root), path)) return "chemin qui passe par un lien symbolique";
   if (!LINTED.test(path)) return "extension non vérifiée par ESLint";
   return null;
 }
@@ -69,7 +73,8 @@ function badPath(path) {
 function baseRef() {
   if (process.env.SUPPRESSIONS_BASE) return process.env.SUPPRESSIONS_BASE;
   try {
-    return git("merge-base", "HEAD", "origin/main").trim();
+    // The full ref: a tag named origin/main would win over the short name.
+    return git("merge-base", "HEAD", "refs/remotes/origin/main").trim();
   } catch {
     fail(2, [`${FILE} : base introuvable. Lancer \`git fetch origin main\` ou donner SUPPRESSIONS_BASE.`]);
   }
@@ -82,11 +87,14 @@ function readBase(base) {
   } catch {
     fail(2, [`${FILE} : la base « ${base} » n’est pas un commit.`]);
   }
+  // Presence comes from the tree alone: a listed file whose blob is missing must fail, not pass as absent.
+  let listed;
   try {
-    git("cat-file", "-e", `${base}:${FILE}`);
+    listed = git("ls-tree", "-z", base, "--", FILE);
   } catch {
-    return null;
+    fail(2, [`${FILE} : l’arbre de la base ${base.slice(0, 12)} est illisible.`]);
   }
+  if (listed === "") return null;
   let map = null;
   try {
     map = parseCounts(git("show", `${base}:${FILE}`));
@@ -97,9 +105,26 @@ function readBase(base) {
   return map;
 }
 
+/** Tracked symlinks in or above a root, as `git ls-files -s -z` lists them. */
+function trackedLinks() {
+  const roots = ROOTS.map((r) => r.slice(0, -1));
+  return git("ls-files", "-s", "-z")
+    .split("\0")
+    .filter((line) => line.startsWith("120000 "))
+    .map((line) => line.slice(line.indexOf("\t") + 1))
+    .filter((path) => roots.some((r) => path === r || r.startsWith(`${path}/`) || path.startsWith(`${r}/`)));
+}
+
 /** New path → old path, for the renames between the base and the working tree. */
 function renames(base) {
-  const fields = git("-c", "core.quotePath=false", "diff", "-z", "--find-renames", "--name-status", base, "--").split("\0");
+  // -B breaks a full rewrite, so `git rm b && git mv a b` reads as a rename of a, not as a change of b.
+  const args = ["-c", "core.quotePath=false", "diff", "-z", "-B", "--find-renames", "--name-status", base, "--"];
+  let fields;
+  try {
+    fields = git(...args).split("\0");
+  } catch {
+    fail(2, [`${FILE} : git ne peut pas comparer la base ${base.slice(0, 12)} à la copie de travail.`]);
+  }
   const map = new Map();
   for (let i = 0; i < fields.length && fields[i]; ) {
     const status = fields[i];
@@ -114,6 +139,14 @@ function renames(base) {
 }
 
 const current = readCurrent();
+
+const links = trackedLinks();
+if (links.length > 0) {
+  fail(2, [
+    "Lien symbolique suivi dans src/, server/src/ ou desktop/src/. ESLint ne le suit pas, donc ses fichiers échappent au contrôle :",
+    ...links.map((path) => `  ${path}`),
+  ]);
+}
 
 const paths = new Set([...current.keys()].map((key) => key.split("\0")[0]));
 const stale = [...paths].flatMap((path) => {
@@ -134,7 +167,8 @@ const raised = [];
 for (const [key, count] of current) {
   const [path, rule] = key.split("\0");
   const from = moved.get(path);
-  const old = before.get(key) ?? (from ? before.get(`${from}\0${rule}`) : undefined) ?? 0;
+  // A renamed file brings the counts of its source, even when its new path existed in the base.
+  const old = before.get(from ? `${from}\0${rule}` : key) ?? 0;
   if (count > old) raised.push(`  ${path}  ${rule}  ${old} → ${count}`);
 }
 if (raised.length > 0) {

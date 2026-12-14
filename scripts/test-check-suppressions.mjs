@@ -2,7 +2,7 @@
 // Each test commits a base, changes the working tree, then checks the exit code.
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
@@ -23,6 +23,10 @@ const suppressions = (entries) =>
     2,
   );
 
+// No GIT_* variable, global or system config reaches git: a gpg-signed tag, a failing hook or GIT_DIR would break every test.
+const ENV = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("GIT_") && name !== "SUPPRESSIONS_BASE"));
+Object.assign(ENV, { GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" });
+
 const BASE = { "src/a.ts": { "max-len": 2, complexity: 1 }, "server/src/c.ts": { "max-lines": 1 } };
 
 function write(dir, files) {
@@ -36,11 +40,10 @@ function write(dir, files) {
 function repo(t, files = { [FILE]: suppressions(BASE) }) {
   const dir = mkdtempSync(join(tmpdir(), "check-suppressions-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const git = (...args) => execFileSync("git", args, { cwd: dir, stdio: "pipe", encoding: "utf8" });
+  const git = (...args) => execFileSync("git", args, { cwd: dir, env: ENV, stdio: "pipe", encoding: "utf8" });
   git("init", "-q", "-b", "main");
   git("config", "user.name", "test");
   git("config", "user.email", "test@example.invalid");
-  git("config", "commit.gpgsign", "false");
   cpSync(script, join(dir, "scripts/check-suppressions.mjs"));
   write(dir, { "src/a.ts": SOURCE, "src/b.ts": SOURCE.replace("1", "2"), "server/src/c.ts": SOURCE.replace("1", "3"), ...files });
   git("add", "-A");
@@ -50,9 +53,7 @@ function repo(t, files = { [FILE]: suppressions(BASE) }) {
 }
 
 function check({ dir }, base = "base") {
-  const env = { ...process.env, GIT_CONFIG_NOSYSTEM: "1" };
-  delete env.SUPPRESSIONS_BASE;
-  if (base) env.SUPPRESSIONS_BASE = base;
+  const env = base ? { ...ENV, SUPPRESSIONS_BASE: base } : ENV;
   const run = spawnSync(process.execPath, [join(dir, "scripts/check-suppressions.mjs")], { cwd: dir, env, encoding: "utf8" });
   return { code: run.status, output: run.stdout + run.stderr };
 }
@@ -112,6 +113,37 @@ for (const [name, change] of [
   ["count 1.5", (r) => r.write({ [FILE]: suppressions({ ...BASE, "src/a.ts": { "max-len": 1.5 } }) })],
   ["count 0", (r) => r.write({ [FILE]: suppressions({ ...BASE, "src/a.ts": { "max-len": 0 } }) })],
   ["count as text", (r) => r.write({ [FILE]: suppressions({ ...BASE, "src/a.ts": { "max-len": "2" } }) })],
+  ["empty rules object outside the roots", (r) => r.write({ [FILE]: JSON.stringify({ ...JSON.parse(suppressions(BASE)), "outside/evil.txt": {} }) })],
+  [
+    "tracked symlinked directory in a root",
+    (r) => {
+      r.write({ "shared-ui/x.ts": SOURCE });
+      symlinkSync("../shared-ui", join(r.dir, "src/ui"));
+      r.git("add", "-A");
+    },
+  ],
+  [
+    "tracked symlinked root",
+    (r) => {
+      r.git("mv", "server/src", "server/real");
+      symlinkSync("real", join(r.dir, "server/src"));
+      r.git("add", "-A");
+    },
+  ],
+  [
+    "key that is a symlink",
+    (r) => {
+      symlinkSync("/etc/hosts", join(r.dir, "src/sym-etc.ts"));
+      r.write({ [FILE]: suppressions({ ...BASE, "src/sym-etc.ts": { "max-len": 1 } }) });
+    },
+  ],
+  [
+    "key behind an untracked symlinked directory",
+    (r) => {
+      r.write({ "lib/x.ts": SOURCE, [FILE]: suppressions({ ...BASE, "src/lib/x.ts": { "max-len": 1 } }) });
+      symlinkSync("../lib", join(r.dir, "src/lib"));
+    },
+  ],
 ]) {
   test(`${name} → 2`, (t) => {
     const r = repo(t);
@@ -119,6 +151,27 @@ for (const [name, change] of [
     expectCode(check(r), 2);
   });
 }
+
+test("default base ignores a tag named origin/main", (t) => {
+  const r = repo(t, {});
+  r.write({ [FILE]: suppressions(BASE) });
+  r.git("add", "-A");
+  r.git("commit", "-q", "-m", "adopt");
+  r.git("update-ref", "refs/remotes/origin/main", "HEAD");
+  r.git("tag", "origin/main", "base");
+  r.write({ [FILE]: suppressions({ ...BASE, "src/a.ts": { "max-len": 9, complexity: 1 } }) });
+  expectCode(check(r, null), 1);
+});
+
+test("base whose suppressions blob is missing → 2", (t) => {
+  const r = repo(t);
+  const blob = r.git("rev-parse", `base:${FILE}`).trim();
+  unlinkSync(join(r.dir, ".git/objects", blob.slice(0, 2), blob.slice(2)));
+  r.write({ [FILE]: suppressions({ ...BASE, "src/a.ts": { "max-len": 50, complexity: 1 } }) });
+  const result = check(r);
+  expectCode(result, 2);
+  assert.match(result.output, /illisible/);
+});
 
 test("base that is not a commit → 2", (t) => {
   const r = repo(t);
@@ -159,5 +212,22 @@ for (const target of ["src/renamed.ts", "src/événements.ts"]) {
     r.git("mv", "src/a.ts", target);
     r.write({ [FILE]: suppressions({ [target]: { "max-len": 3, complexity: 1 }, "server/src/c.ts": BASE["server/src/c.ts"] }) });
     expectCode(check(r), 1);
+  });
+}
+
+/** Lines unlike SOURCE, long enough for git -B to see a full rewrite. */
+const OTHER = Array.from({ length: 30 }, (_, i) => `import { b${i} } from "./mod${i}";\nconsole.info(b${i});\n`).join("");
+const LONG = Array.from({ length: 30 }, (_, i) => `export const a${i} = ${i} * 2; // line ${i}\n`).join("");
+
+for (const [counts, code] of [
+  [BASE["src/a.ts"], 0],
+  [{ "max-len": 3, complexity: 1 }, 1],
+]) {
+  test(`git mv onto an existing file, counts ${JSON.stringify(counts)} → ${code}`, (t) => {
+    const r = repo(t, { "src/a.ts": LONG, "src/b.ts": OTHER, [FILE]: suppressions({ ...BASE, "src/b.ts": { "max-len": 1 } }) });
+    r.git("rm", "-q", "src/b.ts");
+    r.git("mv", "src/a.ts", "src/b.ts");
+    r.write({ [FILE]: suppressions({ "src/b.ts": counts, "server/src/c.ts": BASE["server/src/c.ts"] }) });
+    expectCode(check(r), code);
   });
 }

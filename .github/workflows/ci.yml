@@ -87,7 +87,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          # scripts/check-suppressions.mjs compares eslint-suppressions.json with `git merge-base HEAD origin/main`.
+          # scripts/check-suppressions.mjs compares eslint-suppressions.json with `git merge-base HEAD refs/remotes/origin/main`.
           fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
