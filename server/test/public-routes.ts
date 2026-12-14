@@ -14,7 +14,6 @@
  * Every server runs on a temporary folder, with fake engines and no provider: no probe reaches the network.
  */
 import { randomBytes, randomUUID } from 'node:crypto';
-import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
 import type { BrowserSessionRegistry } from '../src/browser-session.js';
@@ -32,7 +31,7 @@ import {
   AGENT_ENGINE, ENGINE, SESSION, callerNamed, openFixture, pcCallers, phoneCallers, root, startPc, startPhone, type Caller, type Fixture,
 } from './public-routes-fixture.js';
 import { closeServer, listen, outcome, probePhoneRaw, send } from './public-routes-raw.js';
-import { fieldsOf, fill, probeReplies, probeViews, type Target, type View } from './public-routes-replies.js';
+import { fieldsOf, fill, probeReplies, probeViews, viewTypes, type Target, type View } from './public-routes-replies.js';
 
 const METHODS = ['DELETE', 'GET', 'PATCH', 'POST', 'PUT'] as const;
 type Method = (typeof METHODS)[number];
@@ -231,16 +230,18 @@ const PHONE_COMMANDS: readonly Command[] = [
   { route: '/m/agents/commands', body: { type: 'mission.stop', missionId: ':id80' }, contentType: 'text/plain' },
 ];
 
-/**
- * The schema with which the devices page reads `/api/devices`, taken from the page's own source: `web/device-admin.ts`
- * runs in a browser and cannot be imported here. A schema that is no longer one plain line there stops the probe.
- */
-function deviceListSchema(): z.ZodType {
-  const source = readFileSync(join(root, 'web/device-admin.ts'), 'utf8');
-  const text = /^const listSchema = (z\.object\(.*\));$/m.exec(source)?.[1];
-  if (!text) throw new Error('Le schéma `listSchema` de web/device-admin.ts est introuvable.');
-  return new Function('z', `return ${text};`)(z) as z.ZodType;
-}
+/** A copy of `listSchema` of `web/device-admin.ts`, the schema of the devices page: a page script cannot be imported here. */
+const DEVICE_LIST_SCHEMA = z.object({
+  url: z.url(),
+  browserEnabled: z.boolean(),
+  browserWindowExpiresAt: z.string().nullable(),
+  devices: z.array(z.object({
+    id: z.string(), name: z.string(), pairingId: z.string(), confirmCode: z.string(), state: z.string(), expiresAt: z.string(),
+  })),
+});
+
+/** What `web/device-admin.ts` reads in a refusal: its `message`, shown as is. */
+const DEVICE_REFUSAL_SCHEMA = z.object({ message: z.string() });
 
 /**
  * The views and the reads that a client reads, from the records of the fixture. A view read with the client's schema is
@@ -249,7 +250,7 @@ function deviceListSchema(): z.ZodType {
  * are stand-ins: their views keep what `http.ts` adds, `ok`, and the name of the stand-in.
  */
 const PC_VIEWS: Record<string, View> = {
-  '/api/view': {}, '/api/agents/view': {}, '/api/devices': { schema: deviceListSchema() }, 'POST /api/devices/pairings': { schema: PairGrantSchema },
+  '/api/view': {}, '/api/agents/view': {}, '/api/devices': { schema: DEVICE_LIST_SCHEMA }, 'POST /api/devices/pairings': { schema: PairGrantSchema },
   '/api/agents/missions/:mission': {},
   '/api/memory/provenance?messageId=:reply': { schema: ProvenanceSchema, withoutOk: true },
   '/api/diagnostics': { schema: DiagnosticsSchema },
@@ -295,17 +296,17 @@ function viewRead(route: string): string {
 /**
  * Each command once, by `caller`. The key is the route, the command type and its note; the value is what `caller` got,
  * then the types of the top-level fields of the answer: a client reads `view` from a refusal too, as a whole view, so a
- * `view` without the keys of its read shows them.
+ * `view` without the keys of its read, or with a field of another type, shows them.
  */
 async function probeCommands(target: Target, commands: readonly Command[], caller: Caller): Promise<Record<string, string>> {
   const results: Record<string, string> = {};
-  const viewKeys = new Map<string, string[]>();
-  const keysOf = async (path: string) => {
-    const known = viewKeys.get(path);
+  const readTypes = new Map<string, Record<string, string>>();
+  const typesOf = async (path: string) => {
+    const known = readTypes.get(path);
     if (known) return known;
-    const keys = Object.keys(JSON.parse((await send(target.port, 'GET', path, caller.headers())).body) as object);
-    viewKeys.set(path, keys);
-    return keys;
+    const types = viewTypes(JSON.parse((await send(target.port, 'GET', path, caller.headers())).body) as object);
+    readTypes.set(path, types);
+    return types;
   };
   for (const [index, { route, body, contentType, note = contentType }] of commands.entries()) {
     const name = typeof body.type === 'string' ? body.type : `{${Object.keys(body).join(', ')}}`;
@@ -314,9 +315,9 @@ async function probeCommands(target: Target, commands: readonly Command[], calle
     const filled = Object.fromEntries(Object.entries(body).map(([field, value]) => [field, fillValue(value, target.samples)]));
     const json = JSON.stringify('type' in body ? { requestId: `sonde-commande-${index}`, ...filled } : filled);
     await target.prepare();
-    const keys = await keysOf(viewRead(route));
+    const types = await typesOf(viewRead(route));
     const reply = await send(target.port, 'POST', fill(route, target.samples), caller.headers(), json, contentType);
-    results[key] = `${caller.name} ${outcome(reply)}${fieldsOf(reply, keys)}`;
+    results[key] = `${caller.name} ${outcome(reply)}${fieldsOf(reply, types)}`;
   }
   return results;
 }
@@ -341,7 +342,8 @@ async function keepSession(registry: BrowserSessionRegistry): Promise<void> {
 
 /**
  * The PC has devices of its own: the phone probes pair devices too, so the list of `/api/devices` does not depend on
- * which server the probe runs first.
+ * which server the probe runs first. The devices page reads `/api/devices` once before the probes, as it finds it at
+ * start: no device, and no Safari window (`browserWindowExpiresAt: null`).
  */
 async function probePc(fixture: Fixture): Promise<{ routes: Answers; commands: Record<string, string>; views: Record<string, unknown> }> {
   const devices = openDevices({ path: join(fixture.dir, 'pc-devices.sqlite'), spaceId: fixture.store.spaceId, publicUrl: 'https://127.0.0.1:1' });
@@ -350,13 +352,14 @@ async function probePc(fixture: Fixture): Promise<{ routes: Answers; commands: R
     try {
       const target = { port: pc.port, samples: fixture.samples, prepare: () => keepSession(pc.browserSessions) };
       const callers = pcCallers(pc.port, pc.csrf);
+      const initial = await probeViews(target, { 'GET /api/devices (au départ)': { schema: DEVICE_LIST_SCHEMA } }, callers, 'page');
       const routes = await probeAll(target, PC_ROUTES, callers);
       const commands = await probeCommands(target, PC_COMMANDS, callerNamed(callers, 'page'));
       // A phone that waits for confirmation, so the list of `/api/devices` has an item whose shape is kept.
       const grant = devices.createGrant();
       const deviceToken = randomBytes(32).toString('hex');
       devices.claim({ pairingId: grant.pairingId, secret: grant.secret, deviceId: randomUUID(), deviceName: 'Téléphone de sonde', deviceToken });
-      return { routes, commands, views: await probeViews(target, PC_VIEWS, callers, 'page') };
+      return { routes, commands, views: { ...initial, ...await probeViews(target, PC_VIEWS, callers, 'page') } };
     } finally {
       await pc.close();
     }
@@ -367,9 +370,10 @@ async function probePc(fixture: Fixture): Promise<{ routes: Answers; commands: R
 
 /**
  * The browser-session routes of a PC without « Navigateur des Bots » (no `MINO_BROWSER_IMAGE`): `http.ts` answers them
- * with its own guards. Their keys end with « (sans navigateur) ».
+ * with its own guards. Their keys end with « (sans navigateur) ». This PC has no phone connection either: the devices
+ * page shows the `message` of its `/api/devices`.
  */
-async function probePcWithoutBrowser(fixture: Fixture): Promise<Answers> {
+async function probePcWithoutBrowser(fixture: Fixture): Promise<{ routes: Answers; views: Record<string, unknown> }> {
   const csrf = 'p'.repeat(64);
   const worker = createWorker({ store: fixture.store, engines: { chat: ENGINE, doc: ENGINE } });
   const listening = createServer();
@@ -377,9 +381,11 @@ async function probePcWithoutBrowser(fixture: Fixture): Promise<Answers> {
   const handler = createHttpServer({ store: fixture.store, worker, engine: ENGINE, port, root, csrfToken: csrf, longPollMs: 10 });
   listening.on('request', (req, res) => handler.emit('request', req, res));
   try {
-    const routes = PC_ROUTES.filter(route => route.startsWith('/api/browser-sessions'));
-    const answers = await probeAll({ port, samples: fixture.samples, prepare: async () => {} }, routes, pcCallers(port, csrf));
-    return Object.fromEntries(Object.entries(answers).map(([route, byMethod]) => [`${route} (sans navigateur)`, byMethod]));
+    const target = { port, samples: fixture.samples, prepare: async () => {} };
+    const callers = pcCallers(port, csrf);
+    const answers = await probeAll(target, PC_ROUTES.filter(route => route.startsWith('/api/browser-sessions')), callers);
+    const views = await probeViews(target, { 'GET /api/devices (sans téléphone)': { schema: DEVICE_REFUSAL_SCHEMA } }, callers, 'page');
+    return { routes: Object.fromEntries(Object.entries(answers).map(([route, byMethod]) => [`${route} (sans navigateur)`, byMethod])), views };
   } finally {
     await closeServer(listening);
     await worker.close();
@@ -437,9 +443,9 @@ export async function probeRoutes(): Promise<Probed> {
     const phone = await probePhone(fixture);
     const events = await probeEvents(fixture);
     return {
-      routes: { ...pc.routes, ...withoutBrowser, ...phone.routes, ...events },
+      routes: { ...pc.routes, ...withoutBrowser.routes, ...phone.routes, ...events },
       commands: { ...pc.commands, ...phone.commands },
-      views: { ...pc.views, ...phone.views },
+      views: { ...pc.views, ...withoutBrowser.views, ...phone.views },
       replies: await probeReplies(),
       phoneCors: phone.cors,
       raw: phone.raw,

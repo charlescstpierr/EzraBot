@@ -46,17 +46,23 @@ function typeOf(value: unknown): string {
   return value === null ? 'null' : Array.isArray(value) ? 'array' : typeof value;
 }
 
+/** The type of each top-level field of a view: a client reads a `null` where it expects a list as a crash. */
+export function viewTypes(view: object): Record<string, string> {
+  return Object.fromEntries(Object.entries(view).map(([key, item]) => [key, typeOf(item)]));
+}
+
 /**
  * Each path of a JSON value, with `[]` for the items of an array, and the types found there. A top-level `view` keeps
- * only its keys: the view itself is kept by the view probes, and its records move while a command runs. A top-level
- * `kind` or `ok` keeps its value too: a client compares it before it reads the answer.
+ * only its keys and their types: the view itself is kept by the view probes, and its records move while a command runs.
+ * A top-level `kind` or `ok` keeps its value too: a client compares it before it reads the answer.
  */
 function shapeOf(value: unknown, path = '', shape = new Map<string, Set<string>>()): Map<string, Set<string>> {
   const type = typeOf(value);
   const at = shape.get(path || '.') ?? new Set<string>();
   shape.set(path || '.', at);
   if (path === '.view' && type === 'object') {
-    at.add(`object {${Object.keys(value as object).sort().join(', ')}}`);
+    const fields = Object.entries(viewTypes(value as object)).sort(([a], [b]) => a.localeCompare(b));
+    at.add(`object {${fields.map(([key, item]) => `${key}: ${item}`).join(', ')}}`);
     return shape;
   }
   const compared = (path === '.kind' && type === 'string') || (path === '.ok' && type === 'boolean');
@@ -69,19 +75,25 @@ function shapeOf(value: unknown, path = '', shape = new Map<string, Set<string>>
 /**
  * The top-level fields of a JSON answer and their types, as ` {name: type, …}`; nothing for an answer that is not a JSON
  * object. A boolean `ok` keeps its value: a client reads a refusal only when `ok` is false. A `view` object is compared
- * with `viewKeys`, the keys of the view that the client reads: the keys it lacks and the keys it adds follow its type.
+ * with `expected`, the types of the fields of the view that the client reads: only the gaps follow its type, the keys it
+ * lacks, the keys it adds, and each field of another type.
  */
-export function fieldsOf(reply: Reply, viewKeys: readonly string[]): string {
+export function fieldsOf(reply: Reply, expected: Record<string, string>): string {
   let value: unknown;
   try { value = JSON.parse(reply.body); } catch { return ''; }
   if (typeOf(value) !== 'object') return '';
   const field = ([key, item]: [string, unknown]) => {
     if (key === 'ok' && typeof item === 'boolean') return `${key}: ${item}`;
     if (key !== 'view' || typeOf(item) !== 'object') return `${key}: ${typeOf(item)}`;
-    const keys = Object.keys(item as object);
-    const lacks = viewKeys.filter(name => !keys.includes(name));
-    const adds = keys.filter(name => !viewKeys.includes(name));
-    return `${key}: object${lacks.length ? ` sans ${lacks.join(' ')}` : ''}${adds.length ? ` avec ${adds.join(' ')}` : ''}`;
+    const types = viewTypes(item as object);
+    const lacks = Object.keys(expected).filter(name => !(name in types));
+    const adds = Object.keys(types).filter(name => !(name in expected));
+    const moved = Object.entries(types).filter(([name, type]) => name in expected && expected[name] !== type);
+    const gaps = [
+      ...lacks.length ? [`sans ${lacks.join(' ')}`] : [], ...adds.length ? [`avec ${adds.join(' ')}`] : [],
+      ...moved.map(([name, type]) => `${name} en ${type} au lieu de ${expected[name]}`),
+    ];
+    return `${key}: object${gaps.map(gap => ` ${gap}`).join('')}`;
   };
   return ` {${Object.entries(value as object).map(field).sort().join(', ')}}`;
 }

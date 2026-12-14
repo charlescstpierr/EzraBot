@@ -1387,7 +1387,7 @@
         ".id": "string",
         ".ok": "boolean true",
         ".replayed": "boolean",
-        ".view": "object {engine, missions, projects, queue, rev}"
+        ".view": "object {engine: object, missions: array, projects: array, queue: array, rev: number}"
       },
       "status": 200
     },
@@ -1600,7 +1600,7 @@
         ".result.kind": "string",
         ".result.preferences": "object",
         ".result.preferences.autoVisuals": "boolean",
-        ".view": "object {activeBotId, bots, carnet, checkin, engine, erasure, events, memory, messages, preferences, profile, purged, retiredBotIds, rev, routines, spaceId, tasks, tools, works}"
+        ".view": "object {activeBotId: string, bots: array, carnet: array, checkin: object, engine: object, erasure: string, events: object, memory: object, messages: array, preferences: object, profile: object, purged: object, retiredBotIds: array, rev: number, routines: array, spaceId: string, tasks: array, tools: object, works: array}"
       },
       "status": 200
     },
@@ -1622,7 +1622,7 @@
         ".profile.photo": "object",
         ".profile.photo.mediaType": "string",
         ".profile.photo.sha256": "string",
-        ".view": "object {activeBotId, bots, carnet, checkin, engine, erasure, events, memory, messages, preferences, profile, purged, retiredBotIds, rev, routines, spaceId, tasks, tools, works}"
+        ".view": "object {activeBotId: string, bots: array, carnet: array, checkin: object, engine: object, erasure: string, events: object, memory: object, messages: array, preferences: object, profile: object, purged: object, retiredBotIds: array, rev: number, routines: array, spaceId: string, tasks: array, tools: object, works: array}"
       },
       "status": 200
     },
@@ -1692,7 +1692,7 @@
         ".id": "string",
         ".ok": "boolean true",
         ".replayed": "boolean",
-        ".view": "object {engine, missions, projects, queue, rev}"
+        ".view": "object {engine: object, missions: array, projects: array, queue: array, rev: number}"
       },
       "status": 200
     },
@@ -1723,7 +1723,7 @@
         ".result.kind": "string",
         ".result.messageId": "string",
         ".result.workId": "string",
-        ".view": "object {bots, carnet, checkin, engine, erasure, events, messages, preferences, profile, purged, rev, routines, schemaVersion, spaceId, tasks, works}"
+        ".view": "object {bots: array, carnet: array, checkin: object, engine: object, erasure: string, events: object, messages: array, preferences: object, profile: object, purged: object, rev: number, routines: array, schemaVersion: number, spaceId: string, tasks: array, works: array}"
       },
       "status": 200
     },
@@ -20983,6 +20983,30 @@
         ".works[].versions[].title": "string"
       },
       "status": 200
+    },
+    "GET /api/devices (au départ)": {
+      "items": {
+        "devices": 0
+      },
+      "schema": "valide",
+      "shape": {
+        ".": "object",
+        ".browserEnabled": "boolean",
+        ".browserWindowExpiresAt": "null",
+        ".devices": "array",
+        ".url": "string"
+      },
+      "status": 200
+    },
+    "GET /api/devices (sans téléphone)": {
+      "items": {},
+      "schema": "valide",
+      "shape": {
+        ".": "object",
+        ".message": "string",
+        ".ok": "boolean false"
+      },
+      "status": 503
     },
     "POST /api/devices/pairings": {
       "items": {},
