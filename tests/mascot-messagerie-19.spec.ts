@@ -200,10 +200,13 @@ async function openLab(page: Page) {
               text: received,
               final: false,
             }),
-          finish: (reply: string) =>
+          finish: (
+            reply: string,
+            deliverable: { title: string; body: string } | null = null,
+          ) =>
             call.finish({
               kind: "succeeded",
-              reply: { reply, deliverable: null },
+              reply: { reply, deliverable },
               used: USED,
               ...ids,
             }),
@@ -394,8 +397,7 @@ test("à 390 px, la conversation ne déborde pas et la mascotte garde sa taille"
   await expect(page.locator(".ez-chat-live")).toHaveCount(0);
 });
 
-/** A computed `rgb()` color as `#rrggbb`, for the theme's WCAG formula. */
-const hex = (rgb: string) =>
+const rgbToHex = (rgb: string) =>
   "#" +
   rgb
     .match(/\d+/g)!
@@ -403,7 +405,7 @@ const hex = (rgb: string) =>
     .map((n) => Number(n).toString(16).padStart(2, "0"))
     .join("");
 
-for (const theme of ["light", "dark"] as const)
+for (const theme of ["light", "dark"] as const) {
   test(`variante B en thème ${theme} : votre message dans une bulle contrastée, la réponse en texte libre, le réglage replié`, async ({
     page,
     lab,
@@ -426,7 +428,8 @@ for (const theme of ["light", "dark"] as const)
         getComputedStyle(node.querySelector(selector)!).color;
       return {
         page: getComputedStyle(node.closest(".ez-chat")!).backgroundColor,
-        bubble: getComputedStyle(node).backgroundColor,
+        bubble: getComputedStyle(node.querySelector(".ez-chat-bubble") ?? node)
+          .backgroundColor,
         text: color(".markdown p"),
         link: color(".markdown a"),
         author: color(".ez-chat-author strong"),
@@ -434,13 +437,13 @@ for (const theme of ["light", "dark"] as const)
         file: color(".ez-chat-files li"),
       };
     });
-    const bubble = hex(colors.bubble);
-    expect(contrastRatio(bubble, hex(colors.page))).toBeGreaterThan(15);
+    const bubble = rgbToHex(colors.bubble);
+    expect(contrastRatio(bubble, rgbToHex(colors.page))).toBeGreaterThan(15);
     const [r, g, b] = colors.bubble.match(/\d+/g)!.map(Number);
     expect(Math.max(r!, g!, b!) - Math.min(r!, g!, b!)).toBeLessThanOrEqual(8);
     for (const part of ["text", "link", "author", "time", "file"] as const)
       expect(
-        contrastRatio(hex(colors[part]), bubble),
+        contrastRatio(rgbToHex(colors[part]), bubble),
         part,
       ).toBeGreaterThanOrEqual(4.5);
     await expect(sent.locator(".ez-chat-author strong")).toHaveText("Vous");
@@ -485,3 +488,36 @@ for (const theme of ["light", "dark"] as const)
       }),
     ).toEqual({ page: 0, thread: 0 });
   });
+
+  test(`le titre du document reste lisible sous le message en thème ${theme}`, async ({
+    page,
+    lab,
+  }) => {
+    await page.addInitScript(
+      (mode) => localStorage.setItem("ezrabot.theme", mode),
+      theme,
+    );
+    await page.setViewportSize({ width: 320, height: 800 });
+    const turn = await lab.ask("Prépare une invitation.");
+    turn.finish("Voici le texte.", {
+      title: "Invitation",
+      body: "Viens samedi.",
+    });
+    await lab.open();
+    const title = page
+      .locator(".ez-chat-user")
+      .getByText("Invitation", { exact: true });
+    await expect(title).toBeVisible();
+    const [text, background] = await title.evaluate((node) => {
+      for (let el: Element | null = node; el; el = el.parentElement) {
+        const bg = getComputedStyle(el).backgroundColor;
+        if (bg !== "rgba(0, 0, 0, 0)")
+          return [getComputedStyle(node).color, bg] as const;
+      }
+      throw new Error("Aucun fond opaque derrière le titre");
+    });
+    expect(
+      contrastRatio(rgbToHex(text), rgbToHex(background)),
+    ).toBeGreaterThanOrEqual(4.5);
+  });
+}

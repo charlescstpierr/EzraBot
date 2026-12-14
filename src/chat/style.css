@@ -95,8 +95,8 @@
   min-height: 38px;
   font: inherit;
 }
-/* Sans augmenter la priorité : le micro reste rouge pendant la dictée. */
-.ez-chat-composer button:not([type="submit"]):where(:hover) {
+.ez-chat-plus > button:hover,
+.ez-chat-composer .ez-chat-mic:hover {
   background: var(--ez-surface-active);
 }
 .ez-chat-composer button[type="submit"] {
@@ -476,7 +476,6 @@
   }
 }
 
-/* Barre d’écriture en pilule pleine : « + » à gauche, micro et envoi à droite. */
 .ez-chat-composer {
   position: relative;
   align-items: center;
@@ -541,12 +540,14 @@
   opacity: 0;
 }
 
-/* Messagerie : vos messages dans une bulle contrastée à droite, les réponses du personnage en texte libre à gauche. */
 .ez-chat-row {
   display: flex;
   align-items: flex-end;
   gap: 10px;
-  margin: 18px 0;
+  margin-top: 18px;
+}
+.ez-chat-row:last-child {
+  margin-bottom: 18px;
 }
 .ez-chat-row-user + .ez-chat-row-user {
   margin-top: 8px;
@@ -569,7 +570,6 @@
 .ez-chat-message .markdown p:last-child {
   margin-bottom: 0;
 }
-/* Le texte du personnage repose sur le fond du fil, sans cadre. */
 .ez-chat-assistant {
   flex: 1 1 auto;
   padding: 0;
@@ -599,61 +599,14 @@
   width: fit-content;
   max-width: min(84%, 640px);
   margin-left: auto;
+  padding: 0;
+}
+.ez-chat-bubble {
+  width: fit-content;
+  max-width: 100%;
+  margin-left: auto;
   padding: 10px 14px;
   border-radius: 19px;
-  background: var(--ez-inverse-background);
-  color: var(--ez-inverse-foreground);
-}
-/* Le texte, l’en-tête et les fichiers de la bulle prennent les couleurs du thème opposé. */
-.ez-chat-user
-  > :is(
-    .ez-chat-author,
-    .markdown,
-    .ez-chat-trigger,
-    .ez-chat-files,
-    .ez-chat-rich
-  ) {
-  --ez-background: var(--ez-inverse-background);
-  --ez-foreground: var(--ez-inverse-foreground);
-  --ez-surface: var(--ez-inverse-surface);
-  --ez-surface-subtle: var(--ez-inverse-surface-subtle);
-  --ez-surface-hover: var(--ez-inverse-surface-hover);
-  --ez-surface-active: var(--ez-inverse-surface-active);
-  --ez-border: var(--ez-inverse-border);
-  --ez-border-strong: var(--ez-inverse-border-strong);
-  --ez-muted-foreground: var(--ez-inverse-muted-foreground);
-  --ez-subtle-foreground: var(--ez-inverse-subtle-foreground);
-  --ez-primary: var(--ez-inverse-primary);
-  --ez-primary-foreground: var(--ez-inverse-primary-foreground);
-  --ez-accent: var(--ez-inverse-accent);
-  --ez-accent-surface: var(--ez-inverse-accent-surface);
-  --ez-accent-foreground: var(--ez-inverse-accent-foreground);
-  --ez-ring: var(--ez-inverse-ring);
-  --ez-danger: var(--ez-inverse-danger);
-  --ez-danger-surface: var(--ez-inverse-danger-surface);
-  --ez-danger-foreground: var(--ez-inverse-danger-foreground);
-  --ez-warning: var(--ez-inverse-warning);
-  --ez-warning-surface: var(--ez-inverse-warning-surface);
-  --ez-warning-foreground: var(--ez-inverse-warning-foreground);
-  --ez-success: var(--ez-inverse-success);
-  --ez-success-surface: var(--ez-inverse-success-surface);
-  --ez-success-foreground: var(--ez-inverse-success-foreground);
-  --ez-code-bg: var(--ez-inverse-code-bg);
-  color-scheme: var(--ez-inverse-scheme);
-}
-/* Les cartes de travail gardent les couleurs de la page, posées sur la bulle. */
-:where(
-  .ez-chat-user
-    > :not(
-      .ez-chat-author,
-      .markdown,
-      .ez-chat-trigger,
-      .ez-chat-files,
-      .ez-chat-rich
-    )
-) {
-  padding: 8px 10px;
-  border-radius: 12px;
   background: var(--ez-background);
   color: var(--ez-foreground);
 }
@@ -669,10 +622,9 @@
   font-size: inherit;
 }
 .ez-chat-user.ez-chat-focused {
-  background: var(--ez-inverse-background);
+  background: transparent;
   outline-offset: 3px;
 }
-/* Le réglage du moteur reste à un clic, derrière une petite icône. */
 .ez-chat-stamp {
   display: inline-block;
   color: var(--ez-muted-foreground);

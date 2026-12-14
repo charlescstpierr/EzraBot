@@ -6,6 +6,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type CSSProperties,
   type ReactNode,
 } from "react";
 import { Info, Square, Volume2 } from "lucide-react";
@@ -24,6 +25,7 @@ import type { SendBook } from "./send-book";
 import { useDictation, useSpeechPlayback } from "./voice";
 import { InlineVisualMessage, StreamingVisualMessage } from "./inline-visual";
 import { useTheme, type ThemeMode } from "../theme";
+import { THEME_PALETTES } from "../theme/scheme";
 import { ThreadBar } from "./threads";
 import { SkillDraftModal } from "./skill-draft-modal";
 import { MessageFiles } from "./files";
@@ -187,6 +189,20 @@ export function ChatPage(props: Props) {
     />
   );
 }
+function bubbleColors(mode: ThemeMode): CSSProperties {
+  return {
+    colorScheme: mode,
+    ...Object.fromEntries(
+      Object.entries(THEME_PALETTES[mode]).map(([name, value]) => [
+        `--ez-${name}`,
+        value,
+      ]),
+    ),
+  };
+}
+
+const sentBubble = { light: bubbleColors("dark"), dark: bubbleColors("light") };
+
 type MessageRowProps = {
   m: MessageView;
   authorName: string | undefined;
@@ -237,6 +253,110 @@ const MessageRow = memo(
         ? TRIGGERS[m.trigger.kind]
         : null;
     const person = m.role === "user" && !automatic;
+    const content = (
+      <>
+        <div className="ez-chat-author">
+          <strong>
+            {m.role === "assistant"
+              ? (authorName ?? "Bot supprimé")
+              : (automatic ?? profileName ?? "Vous")}
+          </strong>
+          {m.trigger?.kind === "voice" && (
+            <span className="ez-chat-voice">{TRIGGERS.voice}</span>
+          )}
+          <time dateTime={m.createdAt}>
+            {TIME.format(new Date(m.createdAt))}
+          </time>
+          {m.role === "assistant" && m.text.trim() && (
+            <button
+              type="button"
+              className="ez-chat-speak"
+              data-tts-message={m.id}
+              aria-pressed={speaking}
+              aria-label="Lecture de la réponse"
+              disabled={listening}
+              title={
+                listening
+                  ? "Arrêtez la dictée pour écouter la réponse"
+                  : speaking
+                    ? "Arrêter la lecture"
+                    : "Écouter la réponse avec la voix du navigateur"
+              }
+              onClick={() => speak(m.id, m.text)}
+            >
+              {speaking ? (
+                <Square size={12} aria-hidden="true" />
+              ) : (
+                <Volume2 size={14} aria-hidden="true" />
+              )}
+            </button>
+          )}
+          {m.stamp && (
+            <details className="ez-chat-stamp">
+              <summary aria-label="Réglage utilisé" title="Réglage utilisé">
+                <Info size={14} aria-hidden="true" />
+              </summary>
+              <small>
+                {m.stamp.model} · {m.stamp.effort} · {m.stamp.speed}
+              </small>
+            </details>
+          )}
+        </div>
+        {m.role === "assistant" ? (
+          <InlineVisualMessage
+            messageId={m.id}
+            text={m.text}
+            visualsAllowed={m.visualsAllowed}
+            theme={theme}
+          />
+        ) : (
+          <Markdown text={m.text} />
+        )}
+        {m.trigger?.kind === "routine" && (
+          <button
+            className="ez-chat-trigger"
+            onClick={() =>
+              m.trigger?.kind === "routine" &&
+              go({
+                page: "routines",
+                routineId: m.trigger.routineId,
+              })
+            }
+          >
+            Demande programmée du {m.trigger.date}, que personne n’a tapée. Elle
+            n’accorde aucun droit. Voir la routine
+          </button>
+        )}
+        {m.trigger?.kind === "event" &&
+          (() => {
+            const subscriptionId = m.trigger.subscriptionId;
+            return (
+              <button
+                className="ez-chat-trigger"
+                onClick={() => go({ page: "events", subscriptionId })}
+              >
+                Demande créée par l’événement{" "}
+                {eventSubSlug !== undefined ? eventSubSlug : "d’un abonnement"}
+                {eventSubAlias !== undefined
+                  ? `, compte « ${eventSubAlias} »`
+                  : ""}
+                , que personne n’a tapée. Elle n’accorde aucun droit. Voir
+                l’abonnement
+              </button>
+            );
+          })()}
+        {!!m.attachments.length && (
+          <ul className="ez-chat-files">
+            {m.attachments.map((f, i) => (
+              <li key={i}>
+                {f.name} · {f.chars} caractères
+              </li>
+            ))}
+          </ul>
+        )}
+        {m.files && <MessageFiles files={m.files} />}
+      </>
+    );
     return (
       <div className={`ez-chat-row ez-chat-row-${m.role}`}>
         {m.role === "assistant" && authorShape && authorColor && (
@@ -246,108 +366,13 @@ const MessageRow = memo(
           data-message-id={m.id}
           className={`ez-chat-message ez-chat-${m.role}${focused ? " ez-chat-focused" : ""}`}
         >
-          <div className="ez-chat-author">
-            <strong>
-              {m.role === "assistant"
-                ? (authorName ?? "Bot supprimé")
-                : (automatic ?? profileName ?? "Vous")}
-            </strong>
-            {m.trigger?.kind === "voice" && (
-              <span className="ez-chat-voice">{TRIGGERS.voice}</span>
-            )}
-            <time dateTime={m.createdAt}>
-              {TIME.format(new Date(m.createdAt))}
-            </time>
-            {m.role === "assistant" && m.text.trim() && (
-              <button
-                type="button"
-                className="ez-chat-speak"
-                data-tts-message={m.id}
-                aria-pressed={speaking}
-                aria-label="Lecture de la réponse"
-                disabled={listening}
-                title={
-                  listening
-                    ? "Arrêtez la dictée pour écouter la réponse"
-                    : speaking
-                      ? "Arrêter la lecture"
-                      : "Écouter la réponse avec la voix du navigateur"
-                }
-                onClick={() => speak(m.id, m.text)}
-              >
-                {speaking ? (
-                  <Square size={12} aria-hidden="true" />
-                ) : (
-                  <Volume2 size={14} aria-hidden="true" />
-                )}
-              </button>
-            )}
-            {m.stamp && (
-              <details className="ez-chat-stamp">
-                <summary aria-label="Réglage utilisé" title="Réglage utilisé">
-                  <Info size={14} aria-hidden="true" />
-                </summary>
-                <small>
-                  {m.stamp.model} · {m.stamp.effort} · {m.stamp.speed}
-                </small>
-              </details>
-            )}
-          </div>
-          {m.role === "assistant" ? (
-            <InlineVisualMessage
-              messageId={m.id}
-              text={m.text}
-              visualsAllowed={m.visualsAllowed}
-              theme={theme}
-            />
+          {m.role === "user" ? (
+            <div className="ez-chat-bubble" style={sentBubble[theme]}>
+              {content}
+            </div>
           ) : (
-            <Markdown text={m.text} />
+            content
           )}
-          {m.trigger?.kind === "routine" && (
-            <button
-              className="ez-chat-trigger"
-              onClick={() =>
-                m.trigger?.kind === "routine" &&
-                go({
-                  page: "routines",
-                  routineId: m.trigger.routineId,
-                })
-              }
-            >
-              Demande programmée du {m.trigger.date}, que personne n’a tapée.
-              Elle n’accorde aucun droit. Voir la routine
-            </button>
-          )}
-          {m.trigger?.kind === "event" &&
-            (() => {
-              const subscriptionId = m.trigger.subscriptionId;
-              return (
-                <button
-                  className="ez-chat-trigger"
-                  onClick={() => go({ page: "events", subscriptionId })}
-                >
-                  Demande créée par l’événement{" "}
-                  {eventSubSlug !== undefined
-                    ? eventSubSlug
-                    : "d’un abonnement"}
-                  {eventSubAlias !== undefined
-                    ? `, compte « ${eventSubAlias} »`
-                    : ""}
-                  , que personne n’a tapée. Elle n’accorde aucun droit. Voir
-                  l’abonnement
-                </button>
-              );
-            })()}
-          {!!m.attachments.length && (
-            <ul className="ez-chat-files">
-              {m.attachments.map((f, i) => (
-                <li key={i}>
-                  {f.name} · {f.chars} caractères
-                </li>
-              ))}
-            </ul>
-          )}
-          {m.files && <MessageFiles files={m.files} />}
           {hasTask && slots.task(m)}
           {hasMission && slots.mission(m)}
           {hasTools && slots.tools(m)}
