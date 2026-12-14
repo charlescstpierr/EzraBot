@@ -1412,10 +1412,12 @@ base(
       expect(lab.work(workId).lastFact.kind).toBe("execution");
 
       await page.goto(lab.origin);
-      const message = page.locator(".ez-chat-user").filter({
+      const message = page.locator(".ez-chat-row-user").filter({
         hasText: "Résume mes derniers courriels synthétiques",
       });
-      await expect(message.locator(".ez-tools-card")).toBeVisible();
+      await expect(
+        message.getByRole("region", { name: /Action .* GMAIL_FETCH_EMAILS$/ }),
+      ).toBeVisible();
       await expect(message.locator(".ez-doc-card")).toHaveCount(0);
       const reply = page.locator(".ez-chat-live");
       await reply.getByRole("button", { name: "Arrêter", exact: true }).click();
