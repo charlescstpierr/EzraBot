@@ -300,7 +300,7 @@ for (const mode of ["local", "Honcho"]) {
     context,
     request,
   }) => {
-    const name = mode === "local" ? "Sauge" : "Menthe";
+    const name = mode === "local" ? "Bourrache" : "Menthe";
     const botId = await newCharacter(request, name);
     if (mode === "Honcho") await enable(request, botId, "Projet Menthe");
     await openThread(page, name);
