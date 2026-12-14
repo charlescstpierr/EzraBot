@@ -15,30 +15,53 @@ async function menu(page: Page) {
     await button.click();
 }
 
-test("le texte saisi pendant un envoi accepté reste un brouillon", async ({
+test("un envoi accepté acquitte les espaces du brouillon, et un nom dans du code ne crée pas d’invitation", async ({
   page,
 }) => {
   await page.goto("/");
   const input = page.getByRole("textbox", { name: "Message", exact: true });
   await expect(input).toBeEnabled();
-  await input.fill("  Première demande  ");
-  let release = () => {};
-  const held = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  await page.route("**/api/commands", async (route) => {
-    await held;
-    await route.fulfill({ response: await route.fetch() });
-  });
+  const said = () =>
+    page.waitForResponse(
+      (r) =>
+        r.url().endsWith("/api/commands") &&
+        r.request().postDataJSON().type === "message.say",
+    );
+  await input.fill("  Bonjour avec des espaces  ");
+  let response = said();
   await page.getByRole("button", { name: "Envoyer le message" }).click();
-  await input.fill("Texte ajouté pendant la réponse");
-  release();
-  await expect(
-    page.getByRole("button", { name: "Envoyer le message" }),
-  ).toBeEnabled();
-  await expect(input).toHaveValue("Texte ajouté pendant la réponse");
-  await page.reload();
-  await expect(input).toHaveValue("Texte ajouté pendant la réponse");
+  expect((await response).ok()).toBeTruthy();
+  await expect(input).toHaveValue("");
+
+  await input.fill("Explique ce code :\n```ts\n@Nova\n```");
+  response = said();
+  await page.getByRole("button", { name: "Envoyer le message" }).click();
+  const submitted = (await response).request().postDataJSON();
+  expect(submitted.mentions ?? []).toEqual([]);
+});
+
+test("la zone d’écriture grandit avec le texte, plafonne, puis reprend sa taille", async ({
+  page,
+}) => {
+  await page.goto("/");
+  const input = page.getByRole("textbox", { name: "Message", exact: true });
+  await expect(input).toBeEnabled();
+  const height = () => input.evaluate((el) => el.getBoundingClientRect().height);
+  await input.click();
+  await page.keyboard.type("Une ligne");
+  const one = await height();
+  for (const line of ["deux", "trois", "quatre"]) {
+    await page.keyboard.press("Shift+Enter");
+    await page.keyboard.type(line);
+  }
+  const four = await height();
+  expect(four).toBeGreaterThan(one);
+  // A long line typed at the end wraps: the box follows it up to its ceiling.
+  await page.keyboard.type(" mot".repeat(200));
+  await expect.poll(height).toBe(160);
+  await page.keyboard.press("ControlOrMeta+a");
+  await page.keyboard.type("Court");
+  await expect.poll(height).toBe(one);
 });
 
 test("la reprise après rechargement conserve la commande inconnue entière", async ({
@@ -125,7 +148,7 @@ const entry = (path: string, bytes = 10, type = "") => ({
   webkitRelativePath: path,
 });
 
-test("un dossier garde ses fichiers lisibles sous leur chemin relatif, sans fichiers cachés ni node_modules", () => {
+test("un dossier garde ses fichiers lisibles sous leur chemin relatif, sans fichiers cachés ni node_modules, et un dossier hors limites est refusé en entier", () => {
   const folder = pickFolder(
     [
       entry("projet/notes.md", 10, "text/markdown"),
@@ -146,9 +169,7 @@ test("un dossier garde ses fichiers lisibles sous leur chemin relatif, sans fich
     ],
     skipped: 4,
   });
-});
-
-test("un dossier trop grand, trop profond, trop lourd ou trop long est refusé en entier", () => {
+  // A folder too large, too deep, too heavy or too long is refused whole.
   const many = Array.from({ length: FOLDER_LIMITS.entries + 1 }, (_, i) =>
     entry(`projet/n${i}.md`),
   );

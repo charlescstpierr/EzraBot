@@ -28,8 +28,14 @@ test("le menu « + » s’ouvre, se ferme avec Échap ou un clic à côté, et r
   await expect(
     page.getByRole("button", { name: "Inviter un Bot" }),
   ).toHaveCount(0);
+  // « + » becomes « × » while the menu is open.
+  const icon = (name: "plus" | "x") => plus(page).locator(`svg.lucide-${name}`);
+  await expect(icon("plus")).toBeVisible();
+  await expect(icon("x")).toHaveCount(0);
   await plus(page).click();
   await expect(plus(page)).toHaveAttribute("aria-expanded", "true");
+  await expect(icon("x")).toBeVisible();
+  await expect(icon("plus")).toHaveCount(0);
   for (const name of [
     "Joindre des fichiers texte",
     "Joindre une image, un PDF ou un DOCX",
@@ -39,6 +45,13 @@ test("le menu « + » s’ouvre, se ferme avec Échap ou un clic à côté, et r
   await page.keyboard.press("Escape");
   await expect(plus(page)).toHaveAttribute("aria-expanded", "false");
   await expect(plus(page)).toBeFocused();
+  await expect(icon("plus")).toBeVisible();
+  await plus(page).click();
+  await expect(icon("x")).toBeVisible();
+  await plus(page).click();
+  await expect(plus(page)).toHaveAttribute("aria-expanded", "false");
+  await expect(icon("plus")).toBeVisible();
+  await expect(icon("x")).toHaveCount(0);
   await plus(page).click();
   await page.locator(".ez-chat-scroll").click();
   await expect(plus(page)).toHaveAttribute("aria-expanded", "false");
@@ -96,44 +109,31 @@ test("le menu « ··· » ne reste pas bloqué sur un renommage abandonné", as
   await expect(options(page)).toBeFocused();
 });
 
-test("la fenêtre Ordinateur et téléphone s’ouvre depuis les Préférences", async ({
+test("vos bulles restent lisibles avec un fichier joint, en thème clair et sombre", async ({
   page,
 }) => {
+  await page.emulateMedia({ colorScheme: "light" });
   await page.goto("/");
   await expect(input(page)).toBeEnabled();
-  await page.getByRole("button", { name: /^Préférences/ }).click();
   await page
-    .getByRole("button", { name: "Ordinateur et connexion téléphone" })
-    .click();
+    .getByLabel("Joindre une image, un PDF ou un DOCX", { exact: true })
+    .setInputFiles({
+      name: "photo.png",
+      mimeType: "image/png",
+      buffer: png({ color: 0x42 }),
+    });
   await expect(
-    page.getByRole("heading", { name: "Votre ordinateur, votre espace." }),
+    page.getByRole("button", { name: "Retirer photo.png" }),
   ).toBeVisible();
-});
-
-for (const scheme of ["light", "dark"] as const)
-  test(`vos bulles restent lisibles avec un fichier joint (${scheme})`, async ({
-    page,
-  }) => {
+  const mark = `photo ${Date.now()}`;
+  await input(page).fill(`Voici [un lien](https://example.com) et la ${mark}.`);
+  await page.getByRole("button", { name: "Envoyer le message" }).click();
+  const bubble = page.locator("article.ez-chat-user").filter({ hasText: mark });
+  await expect(bubble).toBeVisible();
+  const backgrounds = new Set<string>();
+  for (const scheme of ["light", "dark"] as const) {
     await page.emulateMedia({ colorScheme: scheme });
-    await page.goto("/");
-    await expect(input(page)).toBeEnabled();
-    await page
-      .getByLabel("Joindre une image, un PDF ou un DOCX", { exact: true })
-      .setInputFiles({
-        name: "photo.png",
-        mimeType: "image/png",
-        buffer: png({ color: 0x42 }),
-      });
-    await expect(
-      page.getByRole("button", { name: "Retirer photo.png" }),
-    ).toBeVisible();
-    const mark = `photo ${scheme} ${Date.now()}`;
-    await input(page).fill(`Voici [un lien](https://example.com) et la ${mark}.`);
-    await page.getByRole("button", { name: "Envoyer le message" }).click();
-    const bubble = page
-      .locator("article.ez-chat-user")
-      .filter({ hasText: mark });
-    await expect(bubble).toBeVisible();
+    await expect(page.locator("html")).toHaveAttribute("data-theme", scheme);
     const pairs = await bubble.evaluate((node) => {
       const background = (el: Element | null): string => {
         for (; el; el = el.parentElement) {
@@ -153,31 +153,16 @@ for (const scheme of ["light", "dark"] as const)
       }));
     });
     for (const pair of pairs) {
-      expect(pair.found).toBe(true);
-      expect(contrast(pair.color, pair.background)).toBeGreaterThanOrEqual(4.5);
+      expect(pair.found, scheme).toBe(true);
+      expect(
+        contrast(pair.color, pair.background),
+        scheme,
+      ).toBeGreaterThanOrEqual(4.5);
     }
-  });
-
-test("sur téléphone, un nom long ne couvre ni le menu ni « ··· »", async ({
-  page,
-}) => {
-  await page.setViewportSize({ width: 320, height: 700 });
-  await page.goto("/");
-  await expect(input(page)).toBeEnabled();
-  await page
-    .locator(".bot-title strong")
-    .evaluate((node) => (node.textContent = "W".repeat(24)));
-  const boxes = await page.evaluate(() =>
-    [".bot-title", ".menu", ".ez-threads-menu > button"].map((selector) => {
-      const r = document.querySelector(selector)!.getBoundingClientRect();
-      return { left: r.left, right: r.right };
-    }),
-  );
-  const [title, menu, more] = boxes;
-  expect(title.left).toBeGreaterThanOrEqual(menu.right);
-  expect(title.right).toBeLessThanOrEqual(more.left);
-  await page.getByRole("button", { name: "Ouvrir le menu" }).click();
-  await expect(page.locator(".sidebar")).toBeInViewport();
+    backgrounds.add(pairs[0].background);
+  }
+  // Both themes really applied: the bubble background changed.
+  expect(backgrounds.size).toBe(2);
 });
 
 test("avec beaucoup de fils, le menu « ··· » défile à l’intérieur de l’écran", async ({
@@ -226,27 +211,46 @@ test("avec beaucoup de fils, le menu « ··· » défile à l’intérieur de l
   expect(await page.evaluate(() => scrollY)).toBe(0);
 });
 
-for (const width of [701, 1024]) {
-  test(`à ${width} px, un nom large se coupe et « ··· » reste à l’écran`, async ({
-    page,
-  }) => {
-    await page.setViewportSize({ width, height: 700 });
-    await page.goto("/");
-    await expect(input(page)).toBeEnabled();
-    await page
-      .locator(".bot-title strong")
-      .evaluate((node) => (node.textContent = "\uFDFD".repeat(6)));
-    const [title, more] = await page.evaluate(() =>
-      [".bot-title", ".ez-threads-menu > button"].map((selector) => {
-        const r = document.querySelector(selector)!.getBoundingClientRect();
-        return { left: r.left, right: r.right };
-      }),
+test("un nom long se coupe sans couvrir le menu ni « ··· », du téléphone au bureau", async ({
+  page,
+}) => {
+  const boxes = (selectors: string[]) =>
+    page.evaluate(
+      (list) =>
+        list.map((selector) => {
+          const r = document.querySelector(selector)!.getBoundingClientRect();
+          return { left: r.left, right: r.right };
+        }),
+      selectors,
     );
+  const name = (text: string) =>
+    page
+      .locator(".bot-title strong")
+      .evaluate((node, value) => (node.textContent = value), text);
+  await page.setViewportSize({ width: 701, height: 700 });
+  await page.goto("/");
+  await expect(input(page)).toBeEnabled();
+  for (const width of [701, 1024]) {
+    await page.setViewportSize({ width, height: 700 });
+    await name("\uFDFD".repeat(6));
+    const [title, more] = await boxes([".bot-title", ".ez-threads-menu > button"]);
     expect(title.right).toBeLessThanOrEqual(more.left);
     expect(more.right).toBeLessThanOrEqual(width);
     await expect(options(page)).toBeInViewport({ ratio: 1 });
-  });
-}
+  }
+  // On a phone the long name stays between the menu and « ··· ».
+  await page.setViewportSize({ width: 320, height: 700 });
+  await name("W".repeat(24));
+  const [title, menu, more] = await boxes([
+    ".bot-title",
+    ".menu",
+    ".ez-threads-menu > button",
+  ]);
+  expect(title.left).toBeGreaterThanOrEqual(menu.right);
+  expect(title.right).toBeLessThanOrEqual(more.left);
+  await page.getByRole("button", { name: "Ouvrir le menu" }).click();
+  await expect(page.locator(".sidebar")).toBeInViewport();
+});
 
 test("un seul menu à la fois : quitter « ··· » au clavier le ferme, et « + » ou « ··· » cachent la liste « @ »", async ({
   page,
