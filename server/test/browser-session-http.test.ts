@@ -364,7 +364,9 @@ test('POST /:id/approval answers the agent step shown on the page; the session v
     assert.equal(foreign.status, 403);
     const answered = await http.call('POST', '/api/browser-sessions/s1/approval', { body: { approvalId: approval.id, approve: true } });
     assert.equal(answered.status, 200);
-    assert.equal((await body(answered)).session?.approval, null);
+    // The page reads the session of an approval only from a reply with `ok: true` (`src/browser-session/panel.tsx`).
+    const reply = await body(answered);
+    assert.deepEqual([reply.ok, reply.session?.approval], [true, null]);
     assert.deepEqual(await waiting, { ok: true, value: undefined });
     await stream.next('session', data => data.approval === null);
     const again = await http.call('POST', '/api/browser-sessions/s1/approval', { body: { approvalId: approval.id, approve: true } });

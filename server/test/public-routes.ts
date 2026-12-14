@@ -2,8 +2,9 @@
  * The HTTP routes of the PC, phone and event servers, as their real handlers answer them.
  * Each route of the table gets each method, from each kind of caller, with an empty JSON body. The snapshot keeps the
  * status, the refusal `code`, the message of a 404 and of a 403 without `code`, the stand-in desk that answered and the
- * origin that CORS allows, so a method, a path, a guard or a refusal that changes shows in the diff. The answers of one
- * method are sorted by caller name, so the order of the caller list is no contract. The fixture of
+ * origin that CORS allows, so a method, a path, a guard or a refusal that changes shows in the diff. Each caller has its
+ * own line under its name: the snapshot sorts the names, so the order of the caller list is no contract, and a change
+ * for one caller is a one-line diff. The fixture of
  * `public-routes-fixture.ts` holds one record of each kind that a route reads, so a read reaches its handler instead of a 404.
  * Each command dispatcher also gets valid commands that hit known refusals; their answers keep the types of their
  * top-level fields. Each view and each read that a client reads keeps the shape of its JSON (`public-routes-replies.ts`),
@@ -33,7 +34,7 @@ import { fieldsOf, fill, probeReplies, probeViews, type Target, type View } from
 
 const METHODS = ['DELETE', 'GET', 'PATCH', 'POST', 'PUT'] as const;
 type Method = (typeof METHODS)[number];
-type Answers = Record<string, Record<Method, string>>;
+type Answers = Record<string, Record<Method, Record<string, string>>>;
 
 /**
  * The routes of `createHttpServer`, with the routes it hands to the agents, tools, channels and browser sessions modules.
@@ -187,8 +188,8 @@ const SCOPE = { text: 'Abonnement de sonde.', fields: [], perDay: 1 };
 
 /**
  * Sent by a paired phone: one command for each type that `/m/commands` keeps for the PC, and for each type of `PC_ONLY`
- * in agent-http.ts; a pause that the phone may send, a catalog that is not ready, a body that is not JSON on each
- * dispatcher, and a missing record. The allowed pauses are a sample: `checkin.pause` is not sent, so a probe never pauses the check-ins of the store.
+ * in agent-http.ts; the pauses that the phone may send, a catalog that is not ready, a body that is not JSON on each
+ * dispatcher, and a missing record. The check-ins of the fixture are off: `checkin.pause` is refused and changes nothing.
  */
 const PHONE_COMMANDS: readonly Command[] = [
   { route: '/m/commands', body: { type: 'memory.declare', botId: 'nova', text: 'Une déclaration de sonde.' } },
@@ -208,6 +209,7 @@ const PHONE_COMMANDS: readonly Command[] = [
   { route: '/m/commands', body: { type: 'subscription.revoke', subscriptionId: ':id80' } },
   { route: '/m/commands', body: { type: 'subscription.pause', subscriptionId: ':id80' } },
   { route: '/m/commands', body: { type: 'checkin.activate', expectedRevision: 1 } },
+  { route: '/m/commands', body: { type: 'checkin.pause' } },
   { route: '/m/commands', body: { type: 'checkin.resume', expectedRevision: 1 } },
   { route: '/m/commands', body: { type: 'routine.resume', routineId: ':id80', confirmBlocker: 'sonde' }, note: 'confirmBlocker' },
   { route: '/m/commands', body: { type: 'routine.resume', routineId: ':id80' } },
@@ -244,16 +246,17 @@ const PHONE_VIEWS: Record<string, View> = {
   '/m/pair/status': { schema: PairStatusSchema }, '/m/browser/session': { schema: BrowserSessionStatusSchema, caller: 'safari' },
 };
 
-/** The answers of one route, by method. The answers of one method are sorted by caller name. */
-async function probeRoute(target: Target, route: string, callers: readonly Caller[]): Promise<Record<Method, string>> {
-  const results = {} as Record<Method, string>;
+/** The answers of one route, by method, then by caller name. */
+async function probeRoute(target: Target, route: string, callers: readonly Caller[]): Promise<Record<Method, Record<string, string>>> {
+  const results = {} as Record<Method, Record<string, string>>;
   for (const method of METHODS) {
-    const answers: string[] = [];
+    const answers: Record<string, string> = {};
     for (const caller of callers) {
+      if (caller.name in answers) throw new Error(`Appelant de sonde en double : ${caller.name}`);
       await target.prepare();
-      answers.push(`${caller.name} ${outcome(await send(target.port, method, fill(route, target.samples), caller.headers()))}`);
+      answers[caller.name] = outcome(await send(target.port, method, fill(route, target.samples), caller.headers()));
     }
-    results[method] = answers.sort().join(' · ');
+    results[method] = answers;
   }
   return results;
 }

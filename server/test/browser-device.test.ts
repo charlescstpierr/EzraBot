@@ -195,6 +195,15 @@ test('a Safari claim keeps its refusal code when Safari access is off or the dev
   } finally { await f.close(); }
 });
 
+test('a Safari claim answers 429 rate_limit after thirty claims from one address', async () => {
+  const code = (reply: Reply) => [reply.status, z.object({ code: z.string() }).parse(reply.body).code];
+  const f = await fixture();
+  try {
+    for (let n = 0; n < 30; n++) assert.deepEqual(code(await f.call('/m/browser/claim', { deviceName: '' }, f.web())), [422, 'invalid_pairing']);
+    assert.deepEqual(code(await f.call('/m/browser/claim', { deviceName: '' }, f.web())), [429, 'rate_limit']);
+  } finally { await f.close(); }
+});
+
 test('Safari sessions survive reload and DB reopen, while restart closes the admission window', async () => {
   const f = await fixture();
   try {

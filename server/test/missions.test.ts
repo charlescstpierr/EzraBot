@@ -318,10 +318,12 @@ test('a paired device can follow and steer missions but cannot hand a folder to 
     assert.equal(detail.project.name, 'site');
     const invalid = await post('/m/agents/commands', { type: 'shell', command: 'rm -rf /' });
     assert.equal(invalid.status, 422);
-    const waiting = fetch(`${base}/m/agents/missions/${createdMission.id}?after=${h.missions.rev}`);
+    const waitingMission = fetch(`${base}/m/agents/missions/${createdMission.id}?after=${h.missions.rev}`);
+    const waitingView = fetch(`${base}/m/agents/view?after=${h.missions.rev}`);
     await new Promise(resolve => setTimeout(resolve, 10));
     revoked = true;
-    assert.equal((await waiting).status, 401, 'a device revoked during the wait gets no mission');
+    assert.equal((await waitingMission).status, 401, 'a device revoked during the wait gets no mission');
+    assert.equal((await waitingView).status, 401, 'a device revoked during the wait gets no view');
   } finally {
     server.close();
     await h.close();

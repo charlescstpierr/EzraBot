@@ -49,7 +49,7 @@ function typeOf(value: unknown): string {
 /**
  * Each path of a JSON value, with `[]` for the items of an array, and the types found there. A top-level `view` keeps
  * only its keys: the view itself is kept by the view probes, and its records move while a command runs. A top-level
- * `kind` keeps its value too: a client compares it before it reads the answer.
+ * `kind` or `ok` keeps its value too: a client compares it before it reads the answer.
  */
 function shapeOf(value: unknown, path = '', shape = new Map<string, Set<string>>()): Map<string, Set<string>> {
   const type = typeOf(value);
@@ -59,18 +59,23 @@ function shapeOf(value: unknown, path = '', shape = new Map<string, Set<string>>
     at.add(`object {${Object.keys(value as object).sort().join(', ')}}`);
     return shape;
   }
-  at.add(path === '.kind' && type === 'string' ? `string ${JSON.stringify(value)}` : type);
+  const compared = (path === '.kind' && type === 'string') || (path === '.ok' && type === 'boolean');
+  at.add(compared ? `${type} ${JSON.stringify(value)}` : type);
   if (Array.isArray(value)) value.forEach(item => shapeOf(item, `${path}[]`, shape));
   else if (value && typeof value === 'object') for (const [key, item] of Object.entries(value)) shapeOf(item, `${path}.${key}`, shape);
   return shape;
 }
 
-/** The top-level fields of a JSON answer and their types, as ` {name: type, …}`; nothing for an answer that is not a JSON object. */
+/**
+ * The top-level fields of a JSON answer and their types, as ` {name: type, …}`; nothing for an answer that is not a JSON
+ * object. A boolean `ok` keeps its value: a client reads a refusal only when `ok` is false.
+ */
 export function fieldsOf(reply: Reply): string {
   let value: unknown;
   try { value = JSON.parse(reply.body); } catch { return ''; }
   if (typeOf(value) !== 'object') return '';
-  return ` {${Object.entries(value as object).map(([key, item]) => `${key}: ${typeOf(item)}`).sort().join(', ')}}`;
+  const field = ([key, item]: [string, unknown]) => `${key}: ${key === 'ok' && typeof item === 'boolean' ? item : typeOf(item)}`;
+  return ` {${Object.entries(value as object).map(field).sort().join(', ')}}`;
 }
 
 /** The sorted names of the projects of a view, or nothing for a view without projects. */
@@ -127,7 +132,7 @@ const SESSION = '/api/browser-sessions/reponse-session';
 /**
  * The successful writes of the PC page and of the devices page: a mission, a store command, a file, a profile photo,
  * the Safari window, a skill from draft to revocation, a channel, and a browser session from
- * opening to closing. A write that needs the reply of another reads it from that reply.
+ * opening to closing. A write that needs the reply of another reads it from that reply, or from a read that is not kept.
  */
 async function pcReplies(target: Target, callers: readonly Caller[], project: string, threadId: string): Promise<Record<string, unknown>> {
   const results: Record<string, unknown> = {};
@@ -136,6 +141,8 @@ async function pcReplies(target: Target, callers: readonly Caller[], project: st
     results[key] = described;
     return body;
   };
+  // A read that a write needs, already kept by the views: its answer is not kept twice.
+  const read = async (key: string) => (await ask(target, callers, 'page', key, {})).body;
   await write('GET /api/agents/catalog');
   await write('POST /api/agents/commands mission.create', {
     body: json({ type: 'mission.create', requestId: 'reponse-mission-1', projectId: project, goal: 'Réponse de sonde', model: null, effort: null }),
@@ -149,7 +156,7 @@ async function pcReplies(target: Target, callers: readonly Caller[], project: st
   const skill = { slug: 'reponse-sonde' };
   await write('POST /api/skills/drafts', { body: json({ ...skill, text: SKILL_TEXT }) });
   await write('POST /api/skills/drafts/from-thread', { body: json({ botId: 'nova', threadId }) });
-  const review = (await write('GET /api/skills/reponse-sonde')).skill as { skill?: { sha256?: string } } | undefined;
+  const review = (await read('GET /api/skills/reponse-sonde')).skill as { skill?: { sha256?: string } } | undefined;
   await write('POST /api/skills/approve', { body: json({ ...skill, allowedTools: [], sha256: review?.skill?.sha256 }) });
   await write('POST /api/skills/revoke', { body: json(skill) });
   await write('POST /api/channels/telegram/config', { body: json({ allowlist: [] }), schema: ChannelsReplySchema });

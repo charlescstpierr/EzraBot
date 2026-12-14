@@ -179,7 +179,7 @@ test('with no rule a read waits for the PC; an active rule approves the next one
     assert.deepEqual([find(await app.view(), waiting.id).state, app.provider.sent.length, await audit()], ['open', 0, []], 'no rule, no change: the read waits for the PC');
 
     const [status, created] = await json(await app.post('/api/tools/rules', await app.pinnedRule('GMAIL_FETCH_EMAILS')));
-    assert.deepEqual([status, created.kind], [200, 'rule'], created.message);
+    assert.deepEqual([status, created.ok, created.kind], [200, true, 'rule'], created.message);
     const rule = created.rule;
     assert(rule);
     assert.deepEqual([rule.scope, rule.botId, rule.allowedClass, rule.revokedAt], ['always', null, 'read', null]);
@@ -204,7 +204,7 @@ test('with no rule a read waits for the PC; an active rule approves the next one
     assert.deepEqual([(await app.approve(covered)).status, app.provider.sent.length], [409, 1], 'a PC click after the rule sends nothing more');
 
     const [revokedStatus, revoked] = await json(await app.post('/api/tools/rules/revoke', { ruleId: rule.id }));
-    assert.deepEqual([revokedStatus, revoked.kind], [200, 'rule']);
+    assert.deepEqual([revokedStatus, revoked.ok, revoked.kind], [200, true, 'rule']);
     assert.notEqual(revoked.rule?.revokedAt, null);
     assert.equal((await app.post('/api/tools/rules/revoke', { ruleId: rule.id })).status, 409);
     const after = await app.proposal('Cherche les contrats');
@@ -650,8 +650,8 @@ test('what-if answers with the dispatch evaluator, never retroactively, and writ
   const asker = (app: Awaited<ReturnType<typeof start>>, proposal: { id: string; fingerprint: string }): Ask => async body => {
     const response = await app.post('/api/tools/rules/what-if', { proposalId: proposal.id, fingerprint: proposal.fingerprint, ...body });
     const reply = (await response.json()) as Json & { whatIf?: WhatIf };
-    // The page reads `whatIf` only from a reply of kind `what-if` (`src/api.ts`).
-    if (response.status === 200) assert.equal(reply.kind, 'what-if');
+    // The page reads `whatIf` only from a reply with `ok: true` and of kind `what-if` (`src/api.ts`).
+    if (response.status === 200) assert.deepEqual([reply.ok, reply.kind], [true, 'what-if']);
     return [response.status, reply.whatIf, reply];
   };
 

@@ -18,7 +18,9 @@ import { createEngineRouter } from '../src/engine-pool.js';
 import type { Engine } from '../src/engine.js';
 import { createHttpServer } from '../src/http.js';
 import { createIntegrationsDesk, INTEGRATIONS_FILE, readIntegrationsSettings, type IntegrationsEnv, type IntegrationsRuntime, type IntegrationsSettings, type MobilePhone } from '../src/integrations-config.js';
-import { IntegrationsConfigReplySchema, type IntegrationsConfigView, type IntegrationsDesk } from '../src/integrations-config-protocol.js';
+import {
+  DesktopSettingsReplySchema, IntegrationsConfigReplySchema, type IntegrationsConfigView, type IntegrationsDesk,
+} from '../src/integrations-config-protocol.js';
 import { createIntegrationsRuntime } from '../src/integrations-runtime.js';
 import type { ProviderKeyStore, VaultSlot } from '../src/provider-key.js';
 import { podmanAt, type Podman } from '../src/sandbox.js';
@@ -773,7 +775,8 @@ test('the desktop routes read, change and open through the bridge, and say when 
   assert.equal((await app.post('/api/desktop/settings', { autre: true })).status, 400);
   assert.equal((await app.post('/api/desktop/settings', { notifications: false }, { origin: 'http://evil.example' })).status, 403);
   const changed = await app.post('/api/desktop/settings', { notifications: false });
-  assert.deepEqual([changed.status, (changed.body.settings as { notifications: boolean }).notifications], [200, false]);
+  // The page reads the reply with `DesktopSettingsReplySchema`, `ok: true` included (`src/governance/integrations-api.ts`).
+  assert.deepEqual([changed.status, DesktopSettingsReplySchema.parse(changed.body).settings?.notifications], [200, false]);
   assert.deepEqual(bridge.patches, [{ notifications: false }]);
   assert.deepEqual((await app.post('/api/desktop/logs/open', {})).body, { ok: true });
   assert.equal(bridge.opened, 1);

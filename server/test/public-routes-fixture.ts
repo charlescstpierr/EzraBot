@@ -21,7 +21,7 @@ import { createHttpServer } from '../src/http.js';
 import type { IntegrationsDesk } from '../src/integrations-config-protocol.js';
 import { createLiveHub } from '../src/live.js';
 import { openMissions, type Missions } from '../src/missions.js';
-import type { Command as StoreCommand, CommandResult, EngineReply, EngineStatus } from '../src/protocol.js';
+import type { CatalogModel, Command as StoreCommand, CommandResult, EngineReply, EngineStatus } from '../src/protocol.js';
 import type { ProviderDesk, XaiOAuthDesk } from '../src/provider-config-protocol.js';
 import { createSkillRegistry, type SkillRegistry } from '../src/skills.js';
 import { openStore, type Store } from '../src/store.js';
@@ -53,11 +53,19 @@ export const ENGINE = {
   run: async () => ({ kind: 'failed', code: 'engine_unavailable', message: 'Moteur absent.' }),
 } as unknown as Engine;
 export const AGENT_ENGINE = { status: () => ({ state: 'unavailable' }), catalog: async () => ({ ok: false, message: 'Moteur absent.' }) } as unknown as AgentEngine;
-/** A mission engine with a catalog of one model: only the successful answers of `public-routes-replies.ts` use it. */
-const MODEL = { id: 'sonde', displayName: 'Modèle de sonde', isDefault: true, efforts: ['low'], defaultEffort: 'low' };
-export const READY_AGENT_ENGINE = {
+/**
+ * A mission engine with a catalog of one model, of the type the real engine returns: a field that the catalog route
+ * would pass on, or a projection that changes, shows in the snapshot. Only the successful answers of
+ * `public-routes-replies.ts` use it.
+ */
+const MODEL: CatalogModel = {
+  id: 'sonde', displayName: 'Modèle de sonde', isDefault: true, efforts: ['low'], defaultEffort: 'low',
+  speeds: [{ id: 'sonde-rapide', name: 'Rapide', description: 'Vitesse de sonde.' }],
+};
+const READY = {
   status: () => ({ state: 'ready' }), catalog: async () => ({ ok: true, models: [MODEL] }),
-} as unknown as AgentEngine;
+} satisfies Pick<AgentEngine, 'status' | 'catalog'>;
+export const READY_AGENT_ENGINE = READY as unknown as AgentEngine;
 
 /**
  * The desks whose work calls a provider, Podman or the desktop app. Each method names itself in its reply, so the probe
