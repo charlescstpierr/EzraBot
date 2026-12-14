@@ -1,9 +1,6 @@
 import { expect, test, type APIRequestContext } from "@playwright/test";
 import type { PcView, ToolsReplyOf } from "../server/src/tools-protocol";
 
-// Runs on the second services server: the Slack account it links would change what tests/connexion-fil-parcours.spec.ts sees.
-// Every account, action and result is synthetic.
-
 const BOTH = "http://127.0.0.1:4396";
 const HEADERS = { origin: BOTH, "x-mino-csrf": "test-only-token" };
 
@@ -23,7 +20,6 @@ async function command(
   return response.json();
 }
 
-/** A new Bot whose only right is the synthetic Slack action, which has no plain-words entry in the chat. */
 async function botWithSlackRight(request: APIRequestContext, name: string) {
   const created = await command(request, "commands", {
     type: "bot.create",
@@ -81,14 +77,13 @@ test("un outil sans phrase connue garde son nom exact et montre chaque paramètr
     "Compte",
     "channel",
     "text",
-    "Outil",
   ]);
   const channel = other.getByText("#synthetique", { exact: true });
   await expect(channel).toBeVisible();
   await expect(
     other.getByText("Annonce la réunion de lundi", { exact: true }),
   ).toBeVisible();
-  await expect(other).not.toContainText("{");
+  await expect(other.locator("pre")).toBeHidden();
 
   await other.getByRole("button", { name: "Refuser" }).click();
   const line = other.getByText("Accès refusé", { exact: true });

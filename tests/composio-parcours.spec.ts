@@ -78,7 +78,6 @@ const card = (page: Page) =>
 const allow = (page: Page) =>
   card(page).getByRole("button", { name: "Autoriser une fois" });
 
-/** The facts row the person reads before approving: its readable label and its exact value. */
 const fact = (page: Page, label: string) =>
   card(page)
     .locator(".ez-tools-facts > div")
@@ -212,11 +211,18 @@ test("parcours complet : relier un compte, donner un droit, proposer, approuver 
     "ObjetEnvoie le bilan du mois à l’équipe",
   );
   await expect(fact(page, "Message")).toBeVisible();
-  await expect(fact(page, "Outil")).toHaveText(
-    "OutilGMAIL_SEND_EMAIL · version 20260101_00",
+  const technical = card(page).getByText("Détails techniques", { exact: true });
+  const exact = card(page).locator("pre");
+  await expect(exact).toBeHidden();
+  await technical.click();
+  await expect(
+    card(page).getByText("GMAIL_SEND_EMAIL · version 20260101_00"),
+  ).toBeVisible();
+  await expect(exact).toBeVisible();
+  expect(JSON.parse(await exact.innerText())).toEqual(
+    (await pcView(request)).tools.proposals.at(-1)?.arguments,
   );
-  // Plain text on the thread: no JSON, no technical header, no box inside the bot bubble.
-  await expect(card(page)).not.toContainText('"subject"');
+  await technical.click();
   await expect(card(page)).not.toContainText(/confirmation est requise/i);
   await expect(
     page.locator(".ez-chat-message").filter({ has: card(page) }),
@@ -457,28 +463,29 @@ test("une lecture Gmail ouverte se lit comme une question avec le compte et la r
       read.getByText("Je peux consulter tes courriels dans Gmail ?"),
     ).toBeVisible();
     await expect(read.getByText("Compte de nova · Gmail")).toBeVisible();
-    await expect(read.getByRole("term")).toContainText([
-      "Compte",
-      "Recherche",
-      "Outil",
-    ]);
+    await expect(read.getByRole("term")).toContainText(["Compte", "Recherche"]);
     await expect(
       read.getByText("Courriels de ce matin", { exact: true }),
     ).toBeVisible();
-    await expect(read).not.toContainText('"query"');
+    await expect(read.locator("pre")).toBeHidden();
     const allowRead = read.getByRole("button", { name: "Autoriser une fois" });
     const refuseRead = read.getByRole("button", { name: "Refuser" });
     await expect(allowRead).toBeVisible();
     await expect(refuseRead).toBeVisible();
-    const overflow = await page.evaluate(
-      () =>
-        document.documentElement.scrollWidth >
-        document.documentElement.clientWidth,
-    );
-    expect(overflow).toBe(false);
-    for (const button of [allowRead, refuseRead]) {
-      const box = await button.boundingBox();
-      expect(box!.x + box!.width).toBeLessThanOrEqual(360);
+    for (const width of [320, 360, 390]) {
+      await page.setViewportSize({ width, height: 760 });
+      const [yes, no] = await Promise.all([
+        allowRead.boundingBox(),
+        refuseRead.boundingBox(),
+      ]);
+      expect(yes!.y).toBe(no!.y);
+      expect(no!.x).toBeGreaterThan(yes!.x + yes!.width);
+      expect(no!.x + no!.width).toBeLessThanOrEqual(width);
+      expect(
+        await page
+          .locator(".ez-chat-scroll")
+          .evaluate((el) => el.scrollWidth - el.clientWidth),
+      ).toBe(0);
     }
     await read.scrollIntoViewIfNeeded();
     await page.screenshot({

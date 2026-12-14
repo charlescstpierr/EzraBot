@@ -56,7 +56,6 @@ const VOID_LABELS: Record<string, string> = {
 const upperFirst = (text: string) =>
   text.charAt(0).toUpperCase() + text.slice(1);
 
-/** The full outcome. A warning reads under its line, so it does not repeat the line’s words. */
 function outcomeText(proposal: ToolProposalView): string {
   if (proposal.state === "open")
     return "En attente de votre décision. Rien n’est envoyé sans elle.";
@@ -66,9 +65,9 @@ function outcomeText(proposal: ToolProposalView): string {
   const execution = proposal.execution;
   switch (execution?.state) {
     case "approved":
-      return "Approuvée. Envoi en préparation…";
+      return "Action autorisée. Préparation en cours…";
     case "dispatching":
-      return "Approuvée. Envoi en cours…";
+      return "Action autorisée. Exécution en cours…";
     case "completed":
       return "Le service confirme l’exécution.";
     case "failed":
@@ -101,14 +100,13 @@ const ACTION_TITLES: Record<ActionState, string> = {
   voided: "Action annulée",
 };
 
-/** The one line a decided action folds into. A warning keeps its full outcome visible under it. */
 const DECIDED: Record<
   Exclude<ActionState, "open">,
   { line: string; warn: boolean }
 > = {
   refused: { line: "Accès refusé", warn: false },
-  approved: { line: "Autorisé, envoi en préparation…", warn: false },
-  dispatching: { line: "Autorisé, envoi en cours…", warn: false },
+  approved: { line: "Action autorisée…", warn: false },
+  dispatching: { line: "Action en cours…", warn: false },
   completed: { line: "Action terminée", warn: false },
   stale: { line: "Demande périmée", warn: true },
   failed: { line: "Action en échec", warn: true },
@@ -117,7 +115,6 @@ const DECIDED: Record<
   voided: { line: "Annulée avant l’envoi", warn: true },
 };
 
-/** Plain words for the tools EzraBot knows. Any other tool keeps its exact name. */
 const KNOWN_TOOLS: Partial<
   Record<
     string,
@@ -138,7 +135,6 @@ const KNOWN_TOOLS: Partial<
   },
 };
 
-/** Readable names for common parameters, in reading order. Any other parameter keeps its exact key and comes after them. */
 const PARAMETER_LABELS: ReadonlyArray<readonly [key: string, label: string]> = [
   ["to", "À"],
   ["recipient_email", "À"],
@@ -153,15 +149,13 @@ const LABEL_OF = new Map(PARAMETER_LABELS);
 const RANK_OF = new Map(PARAMETER_LABELS.map(([key], rank) => [key, rank]));
 const rank = (key: string) => RANK_OF.get(key) ?? PARAMETER_LABELS.length;
 
-/** A parameter value as plain text: strings and numbers as they are, a list one item per line, anything else as indented data. */
 function plainValue(value: unknown): string {
-  if (value === null || value === "" || (Array.isArray(value) && !value.length))
-    return "(vide)";
-  if (typeof value === "string") return value;
+  if (typeof value === "string" && value.trim()) return value;
   if (typeof value === "number" || typeof value === "boolean")
     return String(value);
   if (
     Array.isArray(value) &&
+    value.length > 0 &&
     value.every(
       (item) =>
         typeof item === "string" && /\S/.test(item) && !item.includes("\n"),
@@ -171,54 +165,57 @@ function plainValue(value: unknown): string {
   return JSON.stringify(value, null, 2);
 }
 
-/** Everything the person approves: account, source, each exact parameter and the pinned tool version. */
 function ActionFacts({
   port,
   proposal,
-  service,
+  known,
 }: {
   port: Port;
   proposal: ToolProposalView;
-  service: string;
+  known: (typeof KNOWN_TOOLS)[string];
 }) {
-  const entries = Object.entries(proposal.arguments).sort(
-    ([a], [b]) => rank(a) - rank(b),
-  );
+  const entries = Object.entries(proposal.arguments);
+  if (known) entries.sort(([a], [b]) => rank(a) - rank(b));
   return (
-    <dl className="ez-tools-facts">
-      <div>
-        <dt>Compte</dt>
-        <dd>
-          {proposal.accountAlias} · {service}
-        </dd>
-      </div>
-      {proposal.source && (
+    <>
+      <dl className="ez-tools-facts">
         <div>
-          <dt>Source</dt>
+          <dt>Compte</dt>
           <dd>
-            <SourceLine port={port} source={proposal.source} />
+            {proposal.accountAlias} · {known?.service ?? proposal.toolkit}
           </dd>
         </div>
-      )}
-      {entries.map(([key, value]) => (
-        <div key={key}>
-          <dt>{LABEL_OF.get(key) ?? key}</dt>
-          <dd className="ez-tools-value">{plainValue(value)}</dd>
-        </div>
-      ))}
-      {!entries.length && (
+        {proposal.source && (
+          <div>
+            <dt>Source</dt>
+            <dd>
+              <SourceLine port={port} source={proposal.source} />
+            </dd>
+          </div>
+        )}
+        {entries.map(([key, value]) => (
+          <div key={key}>
+            <dt>{known ? (LABEL_OF.get(key) ?? key) : key}</dt>
+            <dd className="ez-tools-value">{plainValue(value)}</dd>
+          </div>
+        ))}
+        {!entries.length && (
+          <div>
+            <dt>Contenu</dt>
+            <dd>Aucun paramètre</dd>
+          </div>
+        )}
+      </dl>
+      <details className="ez-tools-technical">
+        <summary>Détails techniques</summary>
         <div>
-          <dt>Contenu</dt>
-          <dd>Aucun paramètre</dd>
-        </div>
-      )}
-      <div>
-        <dt>Outil</dt>
-        <dd>
           {proposal.toolSlug} · version {proposal.version}
-        </dd>
-      </div>
-    </dl>
+        </div>
+        <pre className="ez-tools-arguments">
+          {JSON.stringify(proposal.arguments, null, 2)}
+        </pre>
+      </details>
+    </>
   );
 }
 
@@ -233,11 +230,8 @@ function ToolCard({
   const execution = proposal.execution;
   const state = execution?.state ?? proposal.state;
   const known = KNOWN_TOOLS[proposal.toolSlug];
-  const service = known?.service ?? proposal.toolkit;
   const Icon = known?.icon ?? Wrench;
-  const facts = (
-    <ActionFacts port={port} proposal={proposal} service={service} />
-  );
+  const facts = <ActionFacts port={port} proposal={proposal} known={known} />;
   const decided = state === "open" ? null : DECIDED[state];
   return (
     <section

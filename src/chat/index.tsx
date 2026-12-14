@@ -356,7 +356,6 @@ const MessageRow = memo(
             height={32}
           />
         )}
-        {/* Service actions sit on the thread under their message, never inside its bubble. */}
         {hasTools && <div className="ez-chat-tools">{slots.tools(m)}</div>}
       </div>
     );

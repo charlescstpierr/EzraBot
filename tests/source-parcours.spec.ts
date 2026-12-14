@@ -7,7 +7,6 @@ import {
 import type { Command } from "../server/src/protocol";
 import type { PcView, ToolsReplyOf } from "../server/src/tools-protocol";
 
-
 const TOOLS = "http://127.0.0.1:4398";
 const HEADERS = { origin: TOOLS, "x-mino-csrf": "test-only-token" };
 const V1 = "Première version de la note synthétique.";
@@ -206,7 +205,7 @@ test("depuis une ancienne version enregistrée : état sans droit, saisie non en
     "« Note synthétique », version 1 · ancienne version : la version actuelle était la 2",
   );
   await expect(card(page).getByText(V1, { exact: true })).toBeVisible();
-  await expect(card(page)).not.toContainText('"body"');
+  await expect(card(page).locator("pre")).toBeHidden();
   await expect(page.locator(".ez-source-note")).toContainText(
     "Version source : « Note synthétique », version 1",
   );
