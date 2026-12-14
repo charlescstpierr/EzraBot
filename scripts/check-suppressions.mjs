@@ -196,12 +196,15 @@ if (!before) {
 }
 
 const { moved, warning } = renames(base);
+const sources = new Set(moved.values());
 const raised = [];
 for (const [key, count] of current) {
   const [path, rule] = key.split("\0");
   const from = moved.get(path);
   // A renamed file brings the counts of its source, even when its new path existed in the base.
-  const old = before.get(from ? `${from}\0${rule}` : key) ?? 0;
+  // A path whose file was renamed away gave its counts to the new path: a new file there starts at 0.
+  const source = from ?? (sources.has(path) ? null : path);
+  const old = source ? (before.get(`${source}\0${rule}`) ?? 0) : 0;
   if (count > old) raised.push(`  ${path}  ${rule}  ${old} → ${count}`);
 }
 if (raised.length > 0) {

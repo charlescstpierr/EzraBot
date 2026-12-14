@@ -299,6 +299,20 @@ for (const [counts, code] of [
   });
 }
 
+/** Lines unlike LONG and OTHER, so git pairs them with nothing. */
+const FRESH = Array.from({ length: 30 }, (_, i) => `export function f${i}(x: string) {\n  return x.repeat(${i + 2});\n}\n`).join("");
+
+// git mv a moved, then src/a.ts rebuilt from another file: git reads a rename of a and a copy of b.
+// The counts of a go to moved only, so the total cannot double.
+test("git mv, then a copy of another file at the old path with the same counts → 1", (t) => {
+  const r = repo(t, { "src/a.ts": LONG, "src/b.ts": OTHER, [FILE]: suppressions(BASE) });
+  r.git("mv", "src/a.ts", "src/moved.ts");
+  r.write({ "src/a.ts": `${OTHER}export const extra = 1;\n`, "src/b.ts": FRESH });
+  r.write({ [FILE]: suppressions({ ...BASE, "src/moved.ts": BASE["src/a.ts"] }) });
+  r.git("add", "-A");
+  expectCode(check(r), 1);
+});
+
 test("1,100 modified renames, past git's default rename limit → 0", (t) => {
   const many = Object.fromEntries(
     Array.from({ length: 1100 }, (_, n) => [`src/m/f${n}.ts`, Array.from({ length: 8 }, (_, i) => `export const v${n}_${i} = ${n * 8 + i};\n`).join("")]),

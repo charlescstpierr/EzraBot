@@ -62,7 +62,7 @@ Après un `git mv`, renommer la clé du fichier dans `eslint-suppressions.json` 
 Faux rouges connus. Dans ces cas, les violations déplacées comptent comme nouvelles (code 1) :
 
 - un fichier est découpé, ou un `git mv` change plus de 50 % du fichier : git ne voit pas de renommage ;
-- `a.ts` passe à `a/index.ts` et `a.ts` reste avec une réexportation : git voit `a.ts` modifié et `a/index.ts` copié. Le contrôle ignore les copies ;
+- un fichier est déplacé et un autre fichier prend son ancien chemin, par exemple `a.ts` passe à `a/index.ts` et `a.ts` reste avec une réexportation : git peut voir l’ancien chemin modifié et le nouveau copié. Le contrôle ignore les copies ;
 - un petit fichier (moins de 400 octets environ) en remplace un autre (`git rm b.ts && git mv a.ts b.ts`) : git ne découpe pas ce remplacement et voit `b.ts` modifié. `b.ts` garde alors ses propres nombres de la base : le contrôle passe si les nouveaux nombres ne les dépassent pas, et échoue sinon.
 
 Dans ces cas, corriger les violations, ou fusionner d’abord le déplacement seul dans une PR, puis la modification dans une autre.
