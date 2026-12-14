@@ -15,7 +15,7 @@ import { isAppUrl, type PageAction } from './policy';
 import { createRestartPolicy } from './restart-policy';
 import { createSecretVault } from './secret-vault';
 import { createTray, type DesktopTray, type ServerStatus } from './tray';
-import { installedVersion, openInstaller, updateSupport } from './update-system';
+import { debControl, installedVersion, openInstaller, updateSupport } from './update-system';
 import { createUpdater, isUpdateAction, updateView, type Updater, type UpdateView } from './updater';
 import { createMainWindow, lockSession } from './window';
 
@@ -195,6 +195,7 @@ function run(): void {
     const support = updateSupport({
       isPackaged: app.isPackaged, platform: process.platform, arch: process.arch, env,
       packagedKeyFile: join(__dirname, '../../update-public-key.pem'),
+      execPath: process.execPath, installedExecutable: '/opt/ezrabot/ezrabot',
     });
     if (!support.enabled) {
       log({ event: 'update-disabled', reason: support.reason });
@@ -213,6 +214,7 @@ function run(): void {
       fetch: (url, init) => net.fetch(url, init),
       dir: join(layout.root, 'updates'),
       installedVersion: () => installedVersion(tools.dpkgQuery),
+      inspectPackage: file => debControl(tools.dpkgDeb, file),
       openInstaller: file => openInstaller(tools.xdgOpen, file),
       restart: restartForUpdate,
       onState: state => {
@@ -234,14 +236,18 @@ function run(): void {
     return frame.processId === main.processId && frame.routingId === main.routingId && isAppUrl(frame.url, backend?.url ?? null);
   }
 
-  /** The new version is installed: relaunch once no work would be cut, or the person agrees. */
+  /** The new version is installed: relaunch only once the person agrees, even with no work running now. */
   async function restartForUpdate(): Promise<void> {
     const target = window;
     if (!target || target.isDestroyed() || quitting) return;
     const active = backend ? await backend.activeWork() : 0;
     if (quitting || target.isDestroyed()) return;
     const agreed = await mayInterrupt(target, active, 'restart');
-    if (!agreed || quitting || target.isDestroyed()) return;
+    if (quitting || target.isDestroyed()) return;
+    if (!agreed) {
+      log({ event: 'update-restart-deferred' });
+      return;
+    }
     log({ event: 'update-restart' });
     app.relaunch({ args: process.argv.slice(1).filter(arg => arg !== '--hidden') });
     closeConfirmed = true;
@@ -311,10 +317,11 @@ function run(): void {
 
   /**
    * Asks before chats, documents or missions are cut. `active` is null when the server did not say: that
-   * counts as work. True when nothing runs or the person agrees; the safe button is the default.
+   * counts as work. A close with nothing running goes on; a restart always asks, since work may start
+   * before it happens. True when the person agrees; the safe button is the default.
    */
   async function mayInterrupt(target: BrowserWindow, active: number | null, purpose: 'close' | 'restart'): Promise<boolean> {
-    if (active === 0) return true;
+    if (active === 0 && purpose === 'close') return true;
     // A quit from the tray can find the window hidden: the question needs it in front.
     if (!target.isVisible()) target.show();
     log({ event: purpose === 'close' ? 'close-asked' : 'restart-asked', active });
@@ -324,10 +331,11 @@ function run(): void {
       defaultId: 0,
       cancelId: 0,
       title: 'EzraBot',
-      message: active === null ? 'EzraBot ne peut pas vérifier le travail en cours.' : active === 1 ? 'Un travail est en cours.' : `${active} travaux sont en cours.`,
+      message: active === null ? 'EzraBot ne peut pas vérifier le travail en cours.'
+        : active === 0 ? 'Redémarrer EzraBot maintenant ?' : active === 1 ? 'Un travail est en cours.' : `${active} travaux sont en cours.`,
       detail: purpose === 'close'
         ? 'Si vous fermez EzraBot, le travail en cours est interrompu. Il pourra être relancé à la prochaine ouverture.'
-        : 'Redémarrer maintenant interrompt le travail en cours. Avec « Plus tard », le bouton Redémarrer reste dans l’en-tête.',
+        : 'Redémarrer maintenant interrompt tout travail en cours, y compris un travail lancé depuis un autre appareil. Avec « Plus tard », le bouton Redémarrer reste dans l’en-tête.',
     });
     return response === 1;
   }

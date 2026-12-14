@@ -4,15 +4,16 @@
  * dpkg and the system installer come in as ports, so the tests drive it with a local feed and fakes.
  *
  *   hidden → available → downloading → verifying → installer → restart (once dpkg shows the version)
- *   cancel: downloading or installer → available
- *   failure (network, signature, size, hash, installer, timeout) → error; install from error retries
+ *   cancel: downloading → available. Once Ubuntu's installer has the file, only Ubuntu can stop it.
+ *   failure (network, signature, size, hash, control fields, installed version, installer, timeout) → error;
+ *   install from error retries with a new download.
  */
 import { createHash, type KeyObject } from 'node:crypto';
 import { createReadStream } from 'node:fs';
-import { chmod, mkdir, open, rename, rm } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, open, rename, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import {
-  MAX_SIGNATURE_BYTES, selectRelease, UPDATE_REPOSITORY, UpdateRefused, verifySignature, type Release, type SignedManifest,
+  compareVersions, MAX_SIGNATURE_BYTES, parseVersion, selectRelease, UPDATE_REPOSITORY, UpdateRefused, verifySignature, type Release, type SignedManifest,
 } from './update-release';
 
 export type UpdateState =
@@ -30,6 +31,8 @@ type UpdateAction = 'install' | 'cancel' | 'restart';
 export function isUpdateAction(value: unknown): value is UpdateAction {
   return value === 'install' || value === 'cancel' || value === 'restart';
 }
+
+export type DebControl = { package: string; version: string; architecture: string };
 
 /** Where releases are listed and downloaded from: GitHub, or a loopback stand-in in tests. */
 export type UpdateFeed = { api: string; downloads: string };
@@ -71,10 +74,12 @@ type UpdaterPorts = {
   publicKey: KeyObject;
   feed: UpdateFeed;
   fetch: FetchPort;
-  /** A private folder for the download; emptied before each one. */
+  /** A private folder for downloads, emptied once per launch. Each download gets a new subfolder. */
   dir: string;
   /** The `ezrabot` version dpkg reports as installed, or null. */
   installedVersion(): Promise<string | null>;
+  /** The control fields of a downloaded package. Throws when they cannot be read. */
+  inspectPackage(file: string): Promise<DebControl>;
   /** Opens the verified package in Ubuntu's installer. Throws when it cannot. */
   openInstaller(file: string): Promise<void>;
   /** The new version is installed and the person asked to restart. */
@@ -86,7 +91,6 @@ type UpdaterPorts = {
 
 export type Updater = {
   state(): UpdateState;
-  /** Starts the background checks. */
   start(): void;
   /** One check now; skipped while an update runs. */
   check(): Promise<void>;
@@ -114,6 +118,14 @@ class UpdateFailed extends Error {}
 
 const NETWORK_FAILURE = 'Le téléchargement a échoué. Vérifiez la connexion, puis réessayez.';
 
+/** How the installed `ezrabot` stands against a release; `unknown` when dpkg gives no stable version. */
+function installedAgainst(installed: string | null, release: Release): 'unknown' | 'older' | 'same' | 'newer' {
+  const version = installed === null ? null : parseVersion(installed);
+  if (!version) return 'unknown';
+  const order = compareVersions(version, parseVersion(release.version)!);
+  return order < 0 ? 'older' : order === 0 ? 'same' : 'newer';
+}
+
 export function createUpdater(ports: UpdaterPorts): Updater {
   const limits = { ...DEFAULT_LIMITS, ...ports.limits };
   let state: UpdateState = { kind: 'hidden' };
@@ -122,11 +134,14 @@ export function createUpdater(ports: UpdaterPorts): Updater {
   let restarting = false;
   let timer: NodeJS.Timeout | undefined;
   let disposed = false;
+  let staleRemoved = false;
 
   function set(next: UpdateState): void {
     state = next;
     ports.onState(next);
   }
+
+  const idle = () => !disposed && !running && (state.kind === 'hidden' || state.kind === 'available');
 
   const assetUrl = (release: Release, name: string) =>
     `${ports.feed.downloads}/${UPDATE_REPOSITORY}/releases/download/${encodeURIComponent(release.tag)}/${encodeURIComponent(name)}`;
@@ -146,11 +161,12 @@ export function createUpdater(ports: UpdaterPorts): Updater {
     return Buffer.concat(chunks).toString('utf8');
   }
 
-  /** Writes exactly `manifest.size` bytes to `<dir>/<file>`, read-only once complete. */
-  async function download(release: Release, manifest: SignedManifest, signal: AbortSignal): Promise<string> {
-    await rm(ports.dir, { recursive: true, force: true });
-    await mkdir(ports.dir, { recursive: true, mode: 0o700 });
-    const target = join(ports.dir, manifest.file);
+  /**
+   * Writes exactly `manifest.size` bytes to `<folder>/<file>`, read-only once complete. The folder is new:
+   * a file an earlier installer may still read is never replaced.
+   */
+  async function download(release: Release, manifest: SignedManifest, folder: string, signal: AbortSignal): Promise<string> {
+    const target = join(folder, manifest.file);
     const partial = `${target}.part`;
     const stall = new AbortController();
     let stallTimer = setTimeout(() => stall.abort(), limits.stallMs);
@@ -189,17 +205,22 @@ export function createUpdater(ports: UpdaterPorts): Updater {
     return target;
   }
 
-  /** Hashes the file the installer will read, after it is closed and read-only. */
-  async function verifyFile(file: string, manifest: SignedManifest): Promise<void> {
+  /** Hashes the file the installer will read, after it is closed and read-only, then reads its control fields. */
+  async function verifyFile(file: string, manifest: SignedManifest, release: Release): Promise<void> {
     const hash = createHash('sha256');
     let size = 0;
     for await (const chunk of createReadStream(file) as AsyncIterable<Buffer>) {
       size += chunk.length;
       hash.update(chunk);
     }
-    if (size !== manifest.size || hash.digest('hex') !== manifest.sha256) {
-      await rm(file, { force: true });
-      throw new UpdateRefused('Le paquet téléchargé est altéré : il est refusé.');
+    if (size !== manifest.size || hash.digest('hex') !== manifest.sha256) throw new UpdateRefused('Le paquet téléchargé est altéré : il est refusé.');
+    const control = await ports.inspectPackage(file).catch((error: unknown) => {
+      ports.log({ event: 'update-control-unreadable', error: String(error) });
+      return null;
+    });
+    if (control?.package !== 'ezrabot' || control.version !== release.version || control.architecture !== 'amd64') {
+      ports.log({ event: 'update-control-refused', expected: release.version, control });
+      throw new UpdateRefused(`Le paquet n’est pas EzraBot ${release.version} pour amd64 : il est refusé.`);
     }
   }
 
@@ -221,29 +242,50 @@ export function createUpdater(ports: UpdaterPorts): Updater {
     throw new UpdateFailed('L’installation n’a pas été confirmée. Réessayez quand vous voulez.');
   }
 
+  /** A new private subfolder of `dir`; leftovers of an earlier launch go first. */
+  async function newFolder(): Promise<string> {
+    if (!staleRemoved) {
+      await rm(ports.dir, { recursive: true, force: true });
+      staleRemoved = true;
+    }
+    await mkdir(ports.dir, { recursive: true, mode: 0o700 });
+    return mkdtemp(join(ports.dir, 'download-'));
+  }
+
   async function install(release: Release, run: NonNullable<typeof running>): Promise<void> {
     const { signal } = run.abort;
     ports.log({ event: 'update-install', version: release.version });
+    let folder: string | null = null;
+    let handedOff = false;
     try {
       set({ kind: 'downloading', release, received: 0, total: 0 });
       const manifest = verifySignature(await readBounded(assetUrl(release, release.signatureName), MAX_SIGNATURE_BYTES, signal), release, ports.publicKey);
-      const file = await download(release, manifest, signal);
+      folder = await newFolder();
+      const file = await download(release, manifest, folder, signal);
       set({ kind: 'verifying', release });
-      await verifyFile(file, manifest);
-      signal.throwIfAborted();
-      if (await ports.installedVersion() !== release.version) {
+      await verifyFile(file, manifest, release);
+      // Asked again on every try: the person may have installed this version, or a newer one, meanwhile.
+      const installed = await ports.installedVersion();
+      const standing = installedAgainst(installed, release);
+      if (standing === 'unknown') throw new UpdateFailed('EzraBot ne lit pas sa version installée : la mise à jour est arrêtée.');
+      if (standing === 'newer') throw new UpdateRefused(`EzraBot ${installed} est déjà installé : la version ${release.version} est plus ancienne et n’est pas installée.`);
+      if (standing === 'older') {
+        signal.throwIfAborted();
+        // Set before the handoff: once the installer has the file, Annuler must be gone.
+        set({ kind: 'installer', release });
+        handedOff = true;
         try {
           await ports.openInstaller(file);
         } catch (error) {
           ports.log({ event: 'update-installer-failed', error: String(error) });
           throw new UpdateFailed('Le programme d’installation d’Ubuntu ne s’est pas ouvert.');
         }
-        set({ kind: 'installer', release });
         await waitInstalled(release, signal);
       }
       ports.log({ event: 'update-installed', version: release.version });
       set({ kind: 'restart', release });
     } catch (error) {
+      if (folder && !handedOff) await rm(folder, { recursive: true, force: true }).catch(() => undefined);
       if (disposed) return;
       if (run.cancelled) {
         ports.log({ event: 'update-cancelled', version: release.version, during: state.kind });
@@ -272,23 +314,23 @@ export function createUpdater(ports: UpdaterPorts): Updater {
   }
 
   async function check(): Promise<void> {
-    if (disposed || running || (state.kind !== 'hidden' && state.kind !== 'available')) return;
+    if (!idle()) return;
     try {
       const releases: unknown = JSON.parse(await readBounded(`${ports.feed.api}/repos/${UPDATE_REPOSITORY}/releases?per_page=30`, MAX_RELEASES_BYTES));
       const release = selectRelease(releases, ports.currentVersion);
-      const installed = release ? await ports.installedVersion() : null;
+      const standing = release ? installedAgainst(await ports.installedVersion(), release) : null;
       // The person may have pressed the button while the list was loading.
-      if (disposed || running || (state.kind !== 'hidden' && state.kind !== 'available')) return;
-      if (!release) {
+      if (!idle()) return;
+      if (!release || standing === 'newer') {
         if (state.kind !== 'hidden') set({ kind: 'hidden' });
-      } else if (installed === release.version) {
+      } else if (standing === 'same') {
         set({ kind: 'restart', release });
       } else if (state.kind !== 'available' || state.release.version !== release.version) {
         set({ kind: 'available', release });
       }
       ports.log({ event: 'update-checked', available: release?.version ?? null });
     } catch (error) {
-      // A background check stays silent: the button simply does not appear.
+      // A background check stays silent: the button does not appear.
       ports.log({ event: 'update-check-failed', error: String(error) });
     }
   }
@@ -313,7 +355,7 @@ export function createUpdater(ports: UpdaterPorts): Updater {
         const run = { abort: new AbortController(), cancelled: false };
         running = run;
         void install(state.release, run).finally(() => { running = null; });
-      } else if (action === 'cancel' && running && (state.kind === 'downloading' || state.kind === 'installer')) {
+      } else if (action === 'cancel' && running && state.kind === 'downloading') {
         running.cancelled = true;
         running.abort.abort();
       } else if (action === 'restart' && state.kind === 'restart') {
@@ -336,7 +378,6 @@ export type UpdateView =
   | {
     visible: true;
     kind: Exclude<UpdateState['kind'], 'hidden'>;
-    /** The button text. */
     label: string;
     /** Shown on hover and keyboard focus, and read by screen readers. */
     detail: string;
@@ -362,11 +403,10 @@ export function updateView(state: UpdateState, currentVersion: string): UpdateVi
     case 'verifying':
       return { ...base, label: 'Vérification…', detail: `Vérification de la signature et de l’intégrité d’EzraBot ${target}.` };
     case 'installer':
-      return { ...base, label: 'Installation…', cancel: true, detail: `Confirmez l’installation d’EzraBot ${target} dans la fenêtre d’Ubuntu.` };
+      return { ...base, label: 'Installation…', detail: `Confirmez l’installation d’EzraBot ${target} dans la fenêtre d’Ubuntu, ou fermez-la pour renoncer.` };
     case 'restart':
       return { ...base, label: 'Redémarrer', action: 'restart', detail: `EzraBot ${target} est installé. Redémarrer EzraBot pour l’utiliser.` };
     case 'error':
       return { ...base, label: 'Réessayer', action: 'install', detail: `${state.message} La version ${currentVersion} reste utilisable.` };
   }
 }
-

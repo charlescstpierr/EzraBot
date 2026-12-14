@@ -1,7 +1,27 @@
-// Synthetic releases for the updater tests: an ephemeral Ed25519 key and a loopback GitHub stand-in.
-import { createHash, sign, type KeyObject } from 'node:crypto';
+// Synthetic releases for the updater tests: real small .deb files, an ephemeral Ed25519 key and a loopback GitHub stand-in.
+import { execFileSync } from 'node:child_process';
+import { createHash, randomBytes, sign, type KeyObject } from 'node:crypto';
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer, type ServerResponse } from 'node:http';
+import { join } from 'node:path';
 import { packageName, SIGNATURE_FORMAT, signedMessage } from '../src/update-release';
+
+type Control = { package?: string; version: string; architecture?: string };
+
+/** A real `.deb` built by dpkg-deb, with `payload` random bytes so a download takes a few chunks. */
+export function buildDeb(dir: string, control: Control, payload = 64 * 1024): Buffer {
+  const root = mkdtempSync(join(dir, 'deb-'));
+  mkdirSync(join(root, 'DEBIAN'));
+  mkdirSync(join(root, 'opt/ezrabot'), { recursive: true });
+  writeFileSync(join(root, 'DEBIAN/control'), [
+    `Package: ${control.package ?? 'ezrabot'}`, `Version: ${control.version}`, `Architecture: ${control.architecture ?? 'amd64'}`,
+    'Maintainer: Test <test@example.invalid>', 'Description: synthetic test package', '',
+  ].join('\n'));
+  writeFileSync(join(root, 'opt/ezrabot/payload'), randomBytes(payload));
+  const out = `${root}.deb`;
+  execFileSync('dpkg-deb', ['--root-owner-group', '-Znone', '--build', root, out], { stdio: 'ignore' });
+  return readFileSync(out);
+}
 
 /** A `.sig` file for `bytes` published as `version`. */
 export function signFile(privateKey: KeyObject, version: string, bytes: Buffer): string {

@@ -6,7 +6,8 @@
 //   node scripts/update-feed.mjs --deb dist-pkg/ezrabot_0.1.1_amd64.deb [--port 8765] [--tamper] [--none] [--kbps 400]
 //   EZRABOT_UPDATE_FEED=http://127.0.0.1:8765 ezrabot
 //
-// The package is served from memory; --tamper flips one byte of it, as a corrupted mirror would.
+// The package and its signature are read on each request, so a test can replace them on disk; --tamper
+// flips one byte of the package, as a corrupted mirror would.
 import { createServer } from 'node:http';
 import { readFileSync } from 'node:fs';
 import { basename } from 'node:path';
@@ -42,8 +43,6 @@ export function startFeed({ deb, port = 0, mode = 'release', kbps = 0 }) {
   const name = basename(deb);
   const version = /^ezrabot_(.+)_amd64\.deb$/.exec(name)?.[1];
   if (!version) throw new Error(`Nom de paquet inattendu : ${name}`);
-  const bytes = readFileSync(deb);
-  const signature = readFileSync(`${deb}.sig`);
   const state = { mode, kbps, requests: [] };
   const server = createServer((req, res) => {
     state.requests.push(req.url);
@@ -60,6 +59,7 @@ export function startFeed({ deb, port = 0, mode = 'release', kbps = 0 }) {
     }
     const file = path.slice(prefix.length);
     if (file === `${name}.sig`) {
+      const signature = readFileSync(`${deb}.sig`);
       res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': signature.length }).end(signature);
       return;
     }
@@ -67,14 +67,13 @@ export function startFeed({ deb, port = 0, mode = 'release', kbps = 0 }) {
       res.writeHead(404).end();
       return;
     }
-    const body = Buffer.from(bytes);
+    const body = readFileSync(deb);
     if (state.mode === 'tamper') body[body.length >> 1] ^= 0xff;
     res.writeHead(200, { 'content-type': 'application/vnd.debian.binary-package', 'content-length': body.length });
     if (!state.kbps) {
       res.end(body);
       return;
     }
-    // Slow mirror: one slice every 100 ms.
     const slice = Math.max(1, Math.floor((state.kbps * 1024) / 10));
     let offset = 0;
     const timer = setInterval(() => {

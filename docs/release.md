@@ -21,4 +21,5 @@ Le bouton **Mettre à jour** (voir [desktop.md](desktop.md)) n'installe qu'un pa
 - Ne jamais commiter la clé privée, ni la joindre à une release ou à une preuve. Seule la clé publique entre dans le paquet, par `EZRABOT_UPDATE_PUBLIC_KEY_FILE`.
 - Chaque paquet publié doit porter la même clé publique ; sinon, les versions installées refusent la suivante.
 - Le tag est exactement `vX.Y.Z`. La signature lie la version, le nom du fichier, sa taille et son SHA-256. Une signature d'une autre version est refusée.
+- Le champ `Version` du paquet doit être exactement `X.Y.Z`, sans époque ni suffixe, avec `Package: ezrabot` et `Architecture: amd64`. Sinon l'application refuse le paquet même bien signé. Vérifier avec `dpkg-deb --field desktop/dist-pkg/ezrabot_X.Y.Z_amd64.deb Package Version Architecture`.
 - Une clé perdue ou exposée oblige une installation manuelle d'un paquet portant la nouvelle clé publique.

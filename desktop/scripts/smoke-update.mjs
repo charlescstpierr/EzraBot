@@ -1,11 +1,12 @@
 // Real window check of the update button: the development build under Xvfb, synthetic data, a loopback
-// GitHub (update-feed.mjs) signed with a throwaway Ed25519 key, and stand-ins for dpkg-query and xdg-open
-// on PATH. Nothing is installed on this computer. Captures and a video go to --out (default /tmp).
+// GitHub (update-feed.mjs) serving small real .deb files signed with a throwaway Ed25519 key, the real
+// dpkg-deb, and stand-ins for dpkg-query and xdg-open on PATH. Nothing is installed on this computer.
+// Native dialogs are answered with real key presses (XTest). Captures and a video go to --out (default /tmp).
 //
 //   npm run build && xvfb-run -a node scripts/smoke-update.mjs [--out <folder>]
-import { spawn, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { generateKeyPairSync, randomBytes } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createRequire } from 'node:module';
@@ -38,6 +39,44 @@ exit 0
 `);
   for (const name of ['dpkg-query', 'xdg-open']) chmodSync(join(bin, name), 0o755);
   return { bin, state, opened: () => (existsSync(`${state}.opened`) ? readFileSync(`${state}.opened`, 'utf8').trim().split('\n') : []) };
+}
+
+/** A real .deb: `payload` bytes of noise under /opt/ezrabot, stored uncompressed so the download shows progress. */
+function buildDeb(root, file, version, payload) {
+  const stage = mkdtempSync(join(root, 'deb-'));
+  mkdirSync(join(stage, 'DEBIAN'));
+  mkdirSync(join(stage, 'opt/ezrabot'), { recursive: true });
+  writeFileSync(join(stage, 'DEBIAN/control'),
+    `Package: ezrabot\nVersion: ${version}\nArchitecture: amd64\nMaintainer: Test <test@example.invalid>\nDescription: synthetic test package\n`);
+  writeFileSync(join(stage, 'opt/ezrabot/payload'), randomBytes(payload));
+  mkdirSync(join(file, '..'), { recursive: true });
+  execFileSync('dpkg-deb', ['--root-owner-group', '-Znone', '--build', stage, file], { stdio: 'ignore' });
+}
+
+const XTEST = `
+import ctypes, sys, time
+x = ctypes.cdll.LoadLibrary('libX11.so.6')
+t = ctypes.cdll.LoadLibrary('libXtst.so.6')
+x.XOpenDisplay.restype = ctypes.c_void_p
+x.XStringToKeysym.argtypes = [ctypes.c_char_p]
+x.XStringToKeysym.restype = ctypes.c_ulong
+x.XKeysymToKeycode.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
+t.XTestFakeKeyEvent.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_int, ctypes.c_ulong]
+x.XFlush.argtypes = [ctypes.c_void_p]
+display = x.XOpenDisplay(None)
+if not display: sys.exit('no display')
+for name in sys.argv[1:]:
+    code = x.XKeysymToKeycode(display, x.XStringToKeysym(name.encode()))
+    t.XTestFakeKeyEvent(display, code, 1, 0)
+    t.XTestFakeKeyEvent(display, code, 0, 0)
+    x.XFlush(display)
+    time.sleep(0.2)
+`;
+
+/** Key presses from the X server's test device, as from a keyboard: they reach a native dialog too. */
+function pressKeys(...names) {
+  const result = spawnSync('python3', ['-I', '-c', XTEST, ...names], { encoding: 'utf8' });
+  if (result.status !== 0) throw new Error(`XTest : ${result.stderr}`);
 }
 
 /** The button lives in a closed shadow root: only DevTools (pierce) reaches it, the page cannot. */
@@ -128,13 +167,22 @@ async function main() {
   const origin = `http://127.0.0.1:${port}`;
   check(Boolean(process.env.DISPLAY), `affichage Xvfb ${process.env.DISPLAY}`);
 
-  // A throwaway release key and a synthetic package: random bytes, never a real .deb.
+  // A throwaway release key and two signed packages named for 0.2.0: the real one, and one whose
+  // control file says 0.0.9. The feed serves whichever was copied last to `deb`.
   const keys = generateKeyPairSync('ed25519');
   const publicKey = join(root, 'test-update.pub.pem');
   writeFileSync(publicKey, keys.publicKey.export({ type: 'spki', format: 'pem' }));
-  const deb = join(root, `ezrabot_${TARGET}_amd64.deb`);
-  writeFileSync(deb, randomBytes(3 * 1024 * 1024));
-  writeFileSync(`${deb}.sig`, signatureFor(deb, keys.privateKey.export({ type: 'pkcs8', format: 'pem' })));
+  const name = `ezrabot_${TARGET}_amd64.deb`;
+  const deb = join(root, name);
+  const variants = { good: join(root, 'good', name), older: join(root, 'older', name) };
+  buildDeb(root, variants.good, TARGET, 3 * 1024 * 1024);
+  buildDeb(root, variants.older, '0.0.9', 64 * 1024);
+  for (const file of Object.values(variants)) writeFileSync(`${file}.sig`, signatureFor(file, keys.privateKey.export({ type: 'pkcs8', format: 'pem' })));
+  const serve = variant => {
+    copyFileSync(variants[variant], deb);
+    copyFileSync(`${variants[variant]}.sig`, `${deb}.sig`);
+  };
+  serve('good');
   const feed = await startFeed({ deb, mode: 'none' });
   const system = fakeSystem(root);
   const engine = hangingEngine(dataDir, executable);
@@ -153,15 +201,16 @@ async function main() {
     await page.waitForFunction(() => document.querySelector('header .header-right') !== null, null, { timeout: 30_000 });
     return { app, inspect, browser, page, cdp: await page.context().newCDPSession(page) };
   };
-  const stateEvent = async (app, kind, after = 0) => {
+  const eventAfter = async (app, name, after, test = () => true) => {
     const deadline = Date.now() + 60_000;
     for (;;) {
-      const found = app.events.slice(after).find(event => event.event === 'update-state' && event.kind === kind);
+      const found = app.events.slice(after).find(event => event.event === name && test(event));
       if (found) return found;
-      if (Date.now() > deadline) throw new Error(`pas d’état ${kind}: ${JSON.stringify(app.events.filter(e => e.event?.startsWith('update')))}`);
+      if (Date.now() > deadline) throw new Error(`pas de ${name}: ${JSON.stringify(app.events.filter(e => /update|restart/.test(e.event ?? '')))}`);
       await sleep(50);
     }
   };
+  const stateEvent = (app, kind, after = 0) => eventAfter(app, 'update-state', after, event => event.kind === kind);
 
   // 1. Only decoys on the feed: a newer proof archive, a draft, a pre-release, no signature, arm64. No button.
   let run = await start();
@@ -233,6 +282,20 @@ async function main() {
   await sleep(300);
   await run.page.screenshot({ path: shot('altere') });
 
+  // 3b. A signed file named for 0.2.0 whose control file says 0.0.9: dpkg-deb reads it, it is refused.
+  serve('older');
+  feed.state.mode = 'release';
+  mark = run.app.events.length;
+  await run.page.mouse.click(centre.x, centre.y);
+  await stateEvent(run.app, 'error', mark);
+  await sleep(300);
+  ui = await button(run.cdp);
+  const control = run.app.events.slice(mark).find(event => event.event === 'update-control-refused');
+  check(control?.control?.version === '0.0.9' && /n’est pas EzraBot 0\.2\.0 pour amd64/.test(ui.tip.text),
+    `paquet signé 0.2.0 mais Version 0.0.9 refusé : « ${ui.tip.text} »`);
+  check(system.opened().length === 0, 'aucun installateur ouvert pour ce paquet');
+  serve('good');
+
   // 4. Retry, then cancel during the download: back to « Mettre à jour ».
   feed.state.mode = 'release';
   feed.state.kbps = 512;
@@ -254,6 +317,8 @@ async function main() {
   await run.page.mouse.dblclick(centre.x, centre.y);
   await stateEvent(run.app, 'installer', mark);
   await sleep(300);
+  ui = await button(run.cdp);
+  check(!ui.cancelShown && ui.disabled === 'true', 'installateur ouvert : plus d’« Annuler », le bouton attend Ubuntu');
   await run.page.screenshot({ path: shot('installateur') });
   await stateEvent(run.app, 'restart', mark);
   await sleep(300);
@@ -269,12 +334,19 @@ async function main() {
   ui = await button(run.cdp);
   const restartAt = await ui.centre(ui.main);
   await run.page.mouse.click(restartAt.x, restartAt.y);
-  const asked = await run.app.waitFor('restart-asked', 15_000);
+  const asked = await eventAfter(run.app, 'restart-asked', mark);
   check(asked.active >= 1, `mission en cours : la question s’ouvre (${asked.active} travail en cours)`);
   await sleep(1500);
   if (screen(shot('question'))) console.log(`# capture de l’écran avec la question : ${shot('question')}`);
-  const missions = await (await fetch(`${origin}/api/agents/view`)).json();
+  let missions = await (await fetch(`${origin}/api/agents/view`)).json();
   check(run.app.child.exitCode === null && missions.missions.some(mission => mission.status === 'running'), 'sans réponse, rien ne s’arrête : la mission tourne toujours');
+  pressKeys('Return');
+  await eventAfter(run.app, 'update-restart-deferred', mark);
+  await sleep(500);
+  ui = await button(run.cdp);
+  missions = await (await fetch(`${origin}/api/agents/view`)).json();
+  check(ui.label === 'Redémarrer' && missions.missions.some(mission => mission.status === 'running'),
+    'Entrée choisit « Plus tard » : la mission tourne, le bouton Redémarrer reste');
   check(!run.app.events.slice(mark).some(event => event.event === 'update-restart'), 'aucun redémarrage sans accord');
   const file = await video.stop();
   if (file) console.log(`# vidéo ${file}`);
@@ -282,14 +354,30 @@ async function main() {
   await Promise.race([run.app.exited, timeLimit(30_000)]);
   check((await waitGone(dataDir)).length === 0, 'SIGTERM ferme sans question, comme avant');
 
-  // 7. Without work, « Redémarrer » relaunches EzraBot. dpkg already shows 0.2.0: the button offers the restart at once.
+  // 7. No work now: « Redémarrer » still asks, since work may start before the restart. Échap defers;
+  // a second click and « Redémarrer maintenant » relaunch EzraBot. dpkg already shows 0.2.0: the button
+  // offers the restart at once.
   run = await start();
   await stateEvent(run.app, 'restart');
   ui = await button(run.cdp);
   const relaunchAt = await ui.centre(ui.main);
   const firstPid = run.app.child.pid;
+  mark = run.app.events.length;
   await run.page.mouse.click(relaunchAt.x, relaunchAt.y);
+  const idle = await eventAfter(run.app, 'restart-asked', mark);
+  check(idle.active === 0, 'aucun travail : la question s’ouvre quand même');
+  await sleep(1000);
+  if (screen(shot('question-sans-travail'))) console.log(`# capture de l’écran : ${shot('question-sans-travail')}`);
+  pressKeys('Escape');
+  await eventAfter(run.app, 'update-restart-deferred', mark);
+  check(run.app.child.exitCode === null && !run.app.events.slice(mark).some(event => event.event === 'update-restart'), 'Échap : « Plus tard », EzraBot reste ouvert');
+  mark = run.app.events.length;
+  await run.page.mouse.click(relaunchAt.x, relaunchAt.y);
+  await eventAfter(run.app, 'restart-asked', mark);
+  await sleep(1000);
+  pressKeys('Tab', 'Return');
   await run.app.waitFor('update-restart', 15_000);
+  check(true, 'reprise : second clic, Tab puis Entrée sur « Redémarrer maintenant »');
   const exit = await Promise.race([run.app.exited, timeLimit(30_000).then(() => null)]);
   check(exit?.code === 0, `l’ancienne instance se ferme proprement (${JSON.stringify(exit)})`);
   const deadline = Date.now() + 30_000;
