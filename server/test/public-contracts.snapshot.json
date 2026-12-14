@@ -93,6 +93,55 @@
         ]
       }
     },
+    "browser-session-protocol.ts": {
+      "types": {
+        "BrowserSessionApproval": "export type BrowserSessionApproval = { id: string; action: \"click\" | \"type\"; detail: string; requestedAt: number; };",
+        "BrowserSessionErrorCode": "export type BrowserSessionErrorCode = \"not_found\" | \"exists\" | \"closed\" | \"observe_only\" | \"busy\" | \"limit\" | \"bad_url\" | \"other_host\" | \"bad_input\" | \"failed\" | \"timeout\" | \"takeover_pending\" | \"human_control\" | \"conflict\" | \"pause_timeout\" | \"pause_failed\" | \"stale_lease\" | \"clipboard_disabled\" | \"forbidden\" | \"unsupported\" | \"method\" | \"viewers\" | \"denied\";",
+        "BrowserSessionFrameEvent": "export type BrowserSessionFrameEvent = { frameSeq: number; width: number; height: number; capturedAt: number; png: string; };",
+        "BrowserSessionLease": "export type BrowserSessionLease = { leaseId: string; generation: number; acquiredAt: string; };",
+        "BrowserSessionMode": "export type BrowserSessionMode = \"observing\" | \"pausing_agent\" | \"control\" | \"paused\" | \"closed\";",
+        "BrowserSessionReply": "export type BrowserSessionReply = { ok: true; session?: BrowserSessionView; sessions?: BrowserSessionView[]; lease?: BrowserSessionLease; snapshot?: BrowserSessionSnapshot | null; uncertainActions?: BrowserSessionUncertainAction[]; } | { ok: false; code: BrowserSessionErrorCode; error: string; };",
+        "BrowserSessionSnapshot": "export type BrowserSessionSnapshot = { url: string; text: string; truncated: boolean; };",
+        "BrowserSessionStreamState": "export type BrowserSessionStreamState = Pick<BrowserSessionView, \"id\" | \"mode\"> & Partial<BrowserSessionView> & { error?: string; code?: BrowserSessionErrorCode; };",
+        "BrowserSessionUncertainAction": "export type BrowserSessionUncertainAction = { action: \"navigate\" | \"click\" | \"type\"; at: number; generation: number; status: \"unknown\"; };",
+        "BrowserSessionView": "export type BrowserSessionView = { id: string; mode: BrowserSessionMode; generation: number; url: string; viewerCount: number; lastActivityAt: number; hasFrame: boolean; frameSeq: number; approval: BrowserSessionApproval | null; };"
+      },
+      "values": {
+        "BROWSER_KEYS": {
+          "ArrowDown": 40,
+          "ArrowLeft": 37,
+          "ArrowRight": 39,
+          "ArrowUp": 38,
+          "Backspace": 8,
+          "Delete": 46,
+          "End": 35,
+          "Enter": 13,
+          "Escape": 27,
+          "Home": 36,
+          "PageDown": 34,
+          "PageUp": 33,
+          "Tab": 9
+        },
+        "BROWSER_SESSIONS_PATH": "/api/browser-sessions",
+        "BROWSER_VIEWPORT": {
+          "height": 800,
+          "width": 1280
+        },
+        "MAX_STREAM_VIEWERS": 4
+      }
+    },
+    "channel-protocol.ts": {
+      "types": {
+        "ChannelConfigBody": "export type ChannelConfigBody = z.infer<typeof ChannelConfigBodySchema>;",
+        "ChannelState": "export type ChannelState = ChannelStatus[\"state\"];",
+        "ChannelStatus": "export type ChannelStatus = z.infer<typeof ChannelStatusSchema>;"
+      },
+      "values": {
+        "ChannelConfigBodySchema": "[zod ChannelConfigBodySchema]",
+        "ChannelStatusSchema": "[zod ChannelStatusSchema]",
+        "ChannelsReplySchema": "[zod ChannelsReplySchema]"
+      }
+    },
     "constants.ts": {
       "types": {
         "ContextSize": "export type ContextSize = (typeof CONTEXT_SIZES)[number];",
@@ -171,6 +220,132 @@
         "usesChartJs": "[function usesChartJs/1]"
       }
     },
+    "integrations-config-protocol.ts": {
+      "types": {
+        "BudgetConfigView": "export type BudgetConfigView = z.infer<typeof BudgetConfigViewSchema>;",
+        "ChannelsCredentialsView": "export type ChannelsCredentialsView = z.infer<typeof ChannelsCredentialsViewSchema>;",
+        "DesktopSettings": "export type DesktopSettings = z.infer<typeof DesktopSettingsSchema>;",
+        "DesktopSettingsPatch": "export type DesktopSettingsPatch = z.infer<typeof DesktopSettingsPatchSchema>;",
+        "DesktopSettingsView": "export type DesktopSettingsView = z.infer<typeof DesktopSettingsViewSchema>;",
+        "HonchoConfigView": "export type HonchoConfigView = z.infer<typeof HonchoConfigViewSchema>;",
+        "IntegrationConfigSource": "export type IntegrationConfigSource = (typeof INTEGRATION_CONFIG_SOURCES)[number];",
+        "IntegrationRemoveInput": "export type IntegrationRemoveInput = z.infer<typeof IntegrationRemoveInputSchema>;",
+        "IntegrationSaveInput": "export type IntegrationSaveInput = z.infer<typeof IntegrationSaveInputSchema>;",
+        "IntegrationSection": "export type IntegrationSection = (typeof INTEGRATION_SECTIONS)[number];",
+        "IntegrationsConfigView": "export type IntegrationsConfigView = z.infer<typeof IntegrationsConfigViewSchema>;",
+        "IntegrationsDesk": "export type IntegrationsDesk = { restore(): Promise<void>; view(): IntegrationsConfigView; save(body: unknown): Promise<IntegrationsDeskReply>; remove(body: unknown): Promise<IntegrationsDeskReply>; checkPodman(): Promise<IntegrationsDeskReply>; close(): Promise<void>; };",
+        "IntegrationsDeskReply": "export type IntegrationsDeskReply = { status: number; body: ({ ok: true; } & IntegrationsConfigView) | { ok: false; message: string; }; };",
+        "MobileConfigView": "export type MobileConfigView = z.infer<typeof MobileConfigViewSchema>;",
+        "PodmanConfigView": "export type PodmanConfigView = z.infer<typeof PodmanConfigViewSchema>;",
+        "WebSearchConfigView": "export type WebSearchConfigView = z.infer<typeof WebSearchConfigViewSchema>;",
+        "WebSearchProvider": "export type WebSearchProvider = (typeof WEB_SEARCH_PROVIDERS)[number];"
+      },
+      "values": {
+        "BUDGET_SOURCES": [
+          "default",
+          "settings",
+          "env"
+        ],
+        "BudgetConfigViewSchema": "[zod BudgetConfigViewSchema]",
+        "ChannelsCredentialsViewSchema": "[zod ChannelsCredentialsViewSchema]",
+        "DesktopSettingsPatchSchema": "[zod DesktopSettingsPatchSchema]",
+        "DesktopSettingsReplySchema": "[zod DesktopSettingsReplySchema]",
+        "DesktopSettingsSchema": "[zod DesktopSettingsSchema]",
+        "DesktopSettingsViewSchema": "[zod DesktopSettingsViewSchema]",
+        "HonchoConfigViewSchema": "[zod HonchoConfigViewSchema]",
+        "INTEGRATION_CONFIG_SOURCES": [
+          "env",
+          "vault",
+          "session",
+          "settings"
+        ],
+        "INTEGRATION_SECTIONS": [
+          "telegram",
+          "slack",
+          "honcho",
+          "webSearch",
+          "podman",
+          "mobile"
+        ],
+        "IntegrationRemoveInputSchema": "[zod IntegrationRemoveInputSchema]",
+        "IntegrationSaveInputSchema": "[zod IntegrationSaveInputSchema]",
+        "IntegrationsConfigReplySchema": "[zod IntegrationsConfigReplySchema]",
+        "IntegrationsConfigViewSchema": "[zod IntegrationsConfigViewSchema]",
+        "MobileConfigViewSchema": "[zod MobileConfigViewSchema]",
+        "PodmanConfigViewSchema": "[zod PodmanConfigViewSchema]",
+        "WEB_SEARCH_PROVIDERS": [
+          "searxng",
+          "brave",
+          "tavily"
+        ],
+        "WebSearchConfigViewSchema": "[zod WebSearchConfigViewSchema]"
+      }
+    },
+    "live-protocol.ts": {
+      "types": {
+        "LiveEvent": "export type LiveEvent = { event: \"hello\"; data: z.infer<typeof HelloSchema>; } | { event: \"rev\"; data: z.infer<typeof RevSchema>; } | { event: \"reply\"; data: ReplyPartial; };",
+        "ReplyPartial": "export type ReplyPartial = z.infer<typeof ReplyPartialSchema>;"
+      },
+      "values": {
+        "HelloSchema": "[zod HelloSchema]",
+        "ReplyPartialSchema": "[zod ReplyPartialSchema]",
+        "RevSchema": "[zod RevSchema]",
+        "STREAM_PATH": "/api/stream",
+        "STREAM_RETRY_MS": 1500
+      }
+    },
+    "memory-protocol.ts": {
+      "types": {
+        "MemoryCommand": "export type MemoryCommand = z.infer<typeof MemoryCommandSchema>;",
+        "MemoryOutcome": "export type MemoryOutcome = { ok: true; replayed: boolean; result: MemoryResult; } | { ok: false; code: MemoryRefusalCode; message: string; };",
+        "MemoryRefusalCode": "export type MemoryRefusalCode = (typeof MEMORY_REFUSALS)[number];",
+        "MemoryResult": "export type MemoryResult = z.infer<typeof MemoryResultSchema>;",
+        "MemoryView": "export type MemoryView = z.infer<typeof MemoryViewSchema>;",
+        "Provenance": "export type Provenance = z.infer<typeof ProvenanceSchema>;",
+        "ScopeView": "export type ScopeView = z.infer<typeof ScopeViewSchema>;",
+        "SyncState": "export type SyncState = (typeof SYNC_STATES)[number];"
+      },
+      "values": {
+        "MEMORY_COMMAND_TYPES": [
+          "memory.enable",
+          "memory.import",
+          "memory.declare",
+          "memory.correct",
+          "memory.exclude",
+          "memory.forget",
+          "memory.reset",
+          "memory.resume"
+        ],
+        "MEMORY_REFUSALS": [
+          "invalid_command",
+          "request_conflict",
+          "not_found",
+          "invalid_transition",
+          "stale_base",
+          "limit_reached",
+          "busy",
+          "memory_unavailable"
+        ],
+        "MemoryCommandSchema": "[zod MemoryCommandSchema]",
+        "MemoryResultSchema": "[zod MemoryResultSchema]",
+        "MemoryViewSchema": "[zod MemoryViewSchema]",
+        "ProvenanceSchema": "[zod ProvenanceSchema]",
+        "SCOPE_STATES": [
+          "preparing",
+          "active",
+          "withdrawal_pending",
+          "withdrawal_unverified",
+          "reset_pending"
+        ],
+        "SYNC_STATES": [
+          "pending",
+          "verified",
+          "uncertain",
+          "failed"
+        ],
+        "ScopeViewSchema": "[zod ScopeViewSchema]"
+      }
+    },
     "mobile-protocol.ts": {
       "types": {
         "BrowserSession": "export type BrowserSession = z.infer<typeof BrowserSessionSchema>;",
@@ -183,7 +358,8 @@
         "MobileTask": "export type MobileTask = MobileSnapshot[\"tasks\"][number];",
         "MobileWork": "export type MobileWork = MobileSnapshot[\"works\"][number];",
         "PairGrant": "export type PairGrant = z.infer<typeof PairGrantSchema>;",
-        "PairStatus": "export type PairStatus = z.infer<typeof PairStatusSchema>;"
+        "PairStatus": "export type PairStatus = z.infer<typeof PairStatusSchema>;",
+        "export from ./protocol.js": "export type { Command } from './protocol.js';"
       },
       "values": {
         "BrowserSessionSchema": "[zod BrowserSessionSchema]",
@@ -220,6 +396,7 @@
         "CommandResult": "export type CommandResult = z.infer<typeof CommandResultSchema>;",
         "CommandType": "export type CommandType = Command[\"type\"];",
         "ContextPlan": "export type ContextPlan = z.infer<typeof ContextPlanSchema>;",
+        "ContextSize": "export type ContextSize = (typeof CONTEXT_SIZES)[number];",
         "DeletionCounts": "export type DeletionCounts = z.infer<typeof DeletionCountsSchema>;",
         "DiagnosticsSnapshot": "export type DiagnosticsSnapshot = z.infer<typeof DiagnosticsSchema>;",
         "DispatchOutcome": "export type DispatchOutcome = { ok: true; replayed: boolean; result: CommandResult; } | { ok: false; code: RefusalCode; message: string; };",
@@ -245,6 +422,7 @@
         "PublicationView": "export type PublicationView = { threadBotId: string; id: string; workId: string; botId: string; versionId: string; versionN: number; title: string; body: string; payloadSha256: string; createdAt: string; };",
         "ReadsView": "export type ReadsView = DiagnosticsSnapshot[\"reads\"];",
         "RefusalCode": "export type RefusalCode = \"invalid_command\" | \"request_conflict\" | \"not_found\" | \"invalid_transition\" | \"stale_base\" | \"cross_work\" | \"not_current\" | \"proposal_closed\" | \"approval_mismatch\" | \"limit_reached\" | \"unknown_shape\" | \"choice_unavailable\" | \"busy\";",
+        "ReplyStyle": "export type ReplyStyle = (typeof REPLY_STYLES)[number];",
         "ResolvedChoice": "export type ResolvedChoice = { model: string; effort: string; speed: string; };",
         "RichMediaType": "export type RichMediaType = (typeof RICH_MEDIA_TYPES)[number];",
         "RoutineBlockerView": "export type RoutineBlockerView = { key: string; state: \"open\" | \"uncertain\"; kind: \"work\" | \"publication\" | \"action\" | \"call\" | \"mission\"; workId: string | null; label: string; };",
@@ -544,8 +722,316 @@
         "WorkNextSchema": "[zod WorkNextSchema]",
         "isAutomaticTrigger": "[function isAutomaticTrigger/1]"
       }
+    },
+    "provider-config-protocol.ts": {
+      "types": {
+        "BedrockRegion": "export type BedrockRegion = (typeof BEDROCK_REGIONS)[number][\"code\"];",
+        "CompatiblePreset": "export type CompatiblePreset = { label: string; baseUrl: string; defaultModel: string; editableUrl: boolean; regions: boolean; };",
+        "CompatiblePresetId": "export type CompatiblePresetId = (typeof COMPATIBLE_PRESET_IDS)[number];",
+        "ProviderConfigInput": "export type ProviderConfigInput = z.infer<typeof ProviderConfigInputSchema>;",
+        "ProviderConfigSource": "export type ProviderConfigSource = (typeof PROVIDER_CONFIG_SOURCES)[number];",
+        "ProviderConfigView": "export type ProviderConfigView = z.infer<typeof ProviderConfigViewSchema>;",
+        "ProviderDesk": "export type ProviderDesk = { restore(): Promise<ApiEngineKind[]>; view(): ProvidersConfigView; save(body: unknown): Promise<ProviderDeskReply>; remove(body: unknown): Promise<ProviderDeskReply>; refresh(body?: unknown): Promise<ProviderDeskReply>; };",
+        "ProviderDeskReply": "export type ProviderDeskReply = { status: number; body: ({ ok: true; } & ProvidersConfigView) | { ok: false; message: string; }; };",
+        "ProvidersConfigView": "export type ProvidersConfigView = Omit<z.infer<typeof ProvidersConfigReplySchema>, \"ok\">;",
+        "RefreshableProvider": "export type RefreshableProvider = (typeof REFRESHABLE_PROVIDERS)[number];",
+        "XaiOAuthDesk": "export type XaiOAuthDesk = { start(): Promise<XaiOAuthReply>; status(): XaiOAuthReply; cancel(): Promise<XaiOAuthReply>; disconnect(): Promise<XaiOAuthReply>; reset(): void; close(): void; };",
+        "XaiOAuthReply": "export type XaiOAuthReply = { status: number; body: z.infer<typeof XaiOAuthReplySchema> | { ok: false; message: string; }; };",
+        "XaiOAuthState": "export type XaiOAuthState = z.infer<typeof XaiOAuthStateSchema>;"
+      },
+      "values": {
+        "BEDROCK_REGIONS": [
+          {
+            "code": "us-east-1",
+            "name": "US East (N. Virginia)"
+          },
+          {
+            "code": "us-west-2",
+            "name": "US West (Oregon)"
+          },
+          {
+            "code": "ca-central-1",
+            "name": "Canada (Central)"
+          },
+          {
+            "code": "sa-east-1",
+            "name": "South America (São Paulo)"
+          },
+          {
+            "code": "eu-central-1",
+            "name": "Europe (Frankfurt)"
+          },
+          {
+            "code": "eu-central-2",
+            "name": "Europe (Zurich)"
+          },
+          {
+            "code": "eu-north-1",
+            "name": "Europe (Stockholm)"
+          },
+          {
+            "code": "eu-south-1",
+            "name": "Europe (Milan)"
+          },
+          {
+            "code": "eu-south-2",
+            "name": "Europe (Spain)"
+          },
+          {
+            "code": "eu-west-1",
+            "name": "Europe (Ireland)"
+          },
+          {
+            "code": "eu-west-2",
+            "name": "Europe (London)"
+          },
+          {
+            "code": "eu-west-3",
+            "name": "Europe (Paris)"
+          },
+          {
+            "code": "ap-northeast-1",
+            "name": "Asia Pacific (Tokyo)"
+          },
+          {
+            "code": "ap-northeast-2",
+            "name": "Asia Pacific (Seoul)"
+          },
+          {
+            "code": "ap-northeast-3",
+            "name": "Asia Pacific (Osaka)"
+          },
+          {
+            "code": "ap-south-1",
+            "name": "Asia Pacific (Mumbai)"
+          },
+          {
+            "code": "ap-south-2",
+            "name": "Asia Pacific (Hyderabad)"
+          },
+          {
+            "code": "ap-southeast-1",
+            "name": "Asia Pacific (Singapore)"
+          },
+          {
+            "code": "ap-southeast-2",
+            "name": "Asia Pacific (Sydney)"
+          }
+        ],
+        "BEDROCK_REGION_CODES": [
+          "us-east-1",
+          "us-west-2",
+          "ca-central-1",
+          "sa-east-1",
+          "eu-central-1",
+          "eu-central-2",
+          "eu-north-1",
+          "eu-south-1",
+          "eu-south-2",
+          "eu-west-1",
+          "eu-west-2",
+          "eu-west-3",
+          "ap-northeast-1",
+          "ap-northeast-2",
+          "ap-northeast-3",
+          "ap-south-1",
+          "ap-south-2",
+          "ap-southeast-1",
+          "ap-southeast-2"
+        ],
+        "CLOUD_PROVIDERS": [
+          "openai",
+          "anthropic",
+          "gemini",
+          "xai"
+        ],
+        "COMPATIBLE_PRESETS": {
+          "bedrock": {
+            "baseUrl": "https://bedrock-runtime.us-east-1.amazonaws.com/openai/v1",
+            "defaultModel": "global.anthropic.claude-sonnet-5-5",
+            "editableUrl": false,
+            "label": "Amazon Bedrock",
+            "regions": true
+          },
+          "custom": {
+            "baseUrl": "",
+            "defaultModel": "",
+            "editableUrl": true,
+            "label": "Serveur compatible OpenAI",
+            "regions": false
+          },
+          "litellm": {
+            "baseUrl": "http://127.0.0.1:4000/v1",
+            "defaultModel": "",
+            "editableUrl": true,
+            "label": "LiteLLM",
+            "regions": false
+          },
+          "openrouter": {
+            "baseUrl": "https://openrouter.ai/api/v1",
+            "defaultModel": "anthropic/claude-sonnet-5.5",
+            "editableUrl": false,
+            "label": "OpenRouter",
+            "regions": false
+          },
+          "privatemode": {
+            "baseUrl": "https://proxyless-api.privatemode.ai/v1",
+            "defaultModel": "glm-latest",
+            "editableUrl": false,
+            "label": "Privatemode AI",
+            "regions": false
+          },
+          "trustedrouter": {
+            "baseUrl": "https://api.trustedrouter.com/v1",
+            "defaultModel": "anthropic/claude-sonnet-5.5",
+            "editableUrl": false,
+            "label": "TrustedRouter",
+            "regions": false
+          }
+        },
+        "COMPATIBLE_PRESET_IDS": [
+          "openrouter",
+          "trustedrouter",
+          "privatemode",
+          "bedrock",
+          "litellm",
+          "custom"
+        ],
+        "PROVIDER_CONFIG_SOURCES": [
+          "env",
+          "vault",
+          "session",
+          "settings"
+        ],
+        "ProviderConfigInputSchema": "[zod ProviderConfigInputSchema]",
+        "ProviderConfigViewSchema": "[zod ProviderConfigViewSchema]",
+        "ProviderRefreshSchema": "[zod ProviderRefreshSchema]",
+        "ProviderRemoveSchema": "[zod ProviderRemoveSchema]",
+        "ProvidersConfigReplySchema": "[zod ProvidersConfigReplySchema]",
+        "REFRESHABLE_PROVIDERS": [
+          "local",
+          "xai",
+          "compatible"
+        ],
+        "XAI_AUTH_MODES": [
+          "api_key",
+          "oauth"
+        ],
+        "XaiOAuthReplySchema": "[zod XaiOAuthReplySchema]",
+        "XaiOAuthStateSchema": "[zod XaiOAuthStateSchema]",
+        "bedrockAddress": "[function bedrockAddress/1]",
+        "presetAddress": "[function presetAddress/2]",
+        "presetOf": "[function presetOf/1]"
+      }
+    },
+    "tools-protocol.ts": {
+      "types": {
+        "AccountStatus": "export type AccountStatus = (typeof ACCOUNT_STATUSES)[number];",
+        "AvailableTool": "export type AvailableTool = z.infer<typeof AvailableToolSchema>;",
+        "ConnectionView": "export type ConnectionView = z.infer<typeof ConnectionViewSchema>;",
+        "ExecutionView": "export type ExecutionView = z.infer<typeof ExecutionViewSchema>;",
+        "GrantView": "export type GrantView = z.infer<typeof GrantViewSchema>;",
+        "LinkView": "export type LinkView = z.infer<typeof LinkViewSchema>;",
+        "PcView": "export type PcView = AppView & { tools: ToolsView; memory: MemoryView; };",
+        "ProviderKeySource": "export type ProviderKeySource = (typeof PROVIDER_KEY_SOURCES)[number];",
+        "ServiceOption": "export type ServiceOption = z.infer<typeof ServiceOptionSchema>;",
+        "SourceView": "export type SourceView = z.infer<typeof SourceViewSchema>;",
+        "StaleReason": "export type StaleReason = (typeof STALE_REASONS)[number];",
+        "ToolCommand": "export type ToolCommand = z.infer<typeof ToolCommandSchema>;",
+        "ToolCommandOf": "export type ToolCommandOf<T extends ToolCommand[\"type\"]> = Extract<ToolCommand, { type: T; }>;",
+        "ToolOutcome": "export type ToolOutcome = { ok: true; replayed: boolean; result: ToolResult; } | { ok: false; code: ToolRefusalCode; message: string; };",
+        "ToolProposalView": "export type ToolProposalView = z.infer<typeof ToolProposalViewSchema>;",
+        "ToolRefusalCode": "export type ToolRefusalCode = (typeof TOOL_REFUSALS)[number];",
+        "ToolResult": "export type ToolResult = z.infer<typeof ToolResultSchema>;",
+        "ToolsReply": "export type ToolsReply = z.infer<typeof ToolsReplySchema>;",
+        "ToolsReplyOf": "export type ToolsReplyOf<K extends ToolsReply[\"kind\"]> = Extract<ToolsReply, { kind: K; }>;",
+        "ToolsStatus": "export type ToolsStatus = z.infer<typeof ToolsStatusSchema>;",
+        "ToolsView": "export type ToolsView = z.infer<typeof ToolsViewSchema>;"
+      },
+      "values": {
+        "ACCOUNT_STATUSES": [
+          "INITIALIZING",
+          "INITIATED",
+          "ACTIVE",
+          "FAILED",
+          "EXPIRED",
+          "INACTIVE",
+          "REVOKED"
+        ],
+        "AccountViewSchema": "[zod AccountViewSchema]",
+        "AvailableQuerySchema": "[zod AvailableQuerySchema]",
+        "AvailableToolSchema": "[zod AvailableToolSchema]",
+        "ConnectionLinkSchema": "[zod ConnectionLinkSchema]",
+        "ConnectionViewSchema": "[zod ConnectionViewSchema]",
+        "EXECUTION_STATES": [
+          "approved",
+          "dispatching",
+          "completed",
+          "failed",
+          "blocked",
+          "unknown",
+          "voided"
+        ],
+        "ExecutionViewSchema": "[zod ExecutionViewSchema]",
+        "GrantViewSchema": "[zod GrantViewSchema]",
+        "LinkRequestSchema": "[zod LinkRequestSchema]",
+        "LinkViewSchema": "[zod LinkViewSchema]",
+        "MAX_READ_TOOL_CALLS_PER_TURN": 5,
+        "PROVIDER_KEY_PATTERN": "[regexp /^[\\x21-\\x7e]{8,256}$/]",
+        "PROVIDER_KEY_SOURCES": [
+          "env",
+          "vault",
+          "session"
+        ],
+        "ProviderKeySchema": "[zod ProviderKeySchema]",
+        "REPORT_STATES": [
+          "none",
+          "queued",
+          "running",
+          "done",
+          "failed",
+          "suppressed"
+        ],
+        "STALE_REASONS": [
+          "turn_failed",
+          "grant_changed",
+          "account_inactive",
+          "schema_changed",
+          "source_changed"
+        ],
+        "ServiceOptionSchema": "[zod ServiceOptionSchema]",
+        "SourceViewSchema": "[zod SourceViewSchema]",
+        "TOOL_LIMITS": {
+          "argumentsBytes": 32768,
+          "descriptionChars": 1024,
+          "grantsPerBot": 20,
+          "schemaBytes": 65536,
+          "summaryBytes": 16384
+        },
+        "TOOL_REFUSALS": [
+          "invalid_command",
+          "request_conflict",
+          "not_found",
+          "invalid_transition",
+          "proposal_closed",
+          "approval_mismatch",
+          "limit_reached",
+          "busy",
+          "tool_unavailable",
+          "provider_unavailable"
+        ],
+        "TOOL_SLUG": "[regexp /^[A-Z][A-Z0-9_]{1,62}$/]",
+        "ToolCommandSchema": "[zod ToolCommandSchema]",
+        "ToolProposalViewSchema": "[zod ToolProposalViewSchema]",
+        "ToolResultSchema": "[zod ToolResultSchema]",
+        "ToolsReplySchema": "[zod ToolsReplySchema]",
+        "ToolsStatusSchema": "[zod ToolsStatusSchema]",
+        "ToolsViewSchema": "[zod ToolsViewSchema]",
+        "isMetaTool": "[function isMetaTool/1]"
+      }
     }
   },
+  "phoneCors": "204 · https://web.invalid · GET, POST · Content-Type, Authorization, X-Mino-Space",
   "protocolLite": {
     "AGENT_LIMITS": {
       "acceptedInDossier": 5,
@@ -710,135 +1196,669 @@
     "parseRev": "[function parseRev/1]",
     "parseSendableCommand": "[function parseSendableCommand/1]"
   },
-  "routes": [
-    "* != /",
-    "* != /api/browser-sessions",
-    "* != /api/channels",
-    "* != /api/tools/callback",
-    "* != /events/composio",
-    "* == /api/browser-sessions",
-    "* == /api/browser-sessions",
-    "* == /api/channels",
-    "* == /api/desktop/logs/open",
-    "* == /api/desktop/settings",
-    "* == /api/desktop/settings",
-    "* == /api/devices/approve",
-    "* == /api/devices/browser-window",
-    "* == /api/devices/pairings",
-    "* == /api/devices/revoke",
-    "* == /api/integrations/config",
-    "* == /api/integrations/config",
-    "* == /api/integrations/config/podman/check",
-    "* == /api/integrations/config/remove",
-    "* == /api/integrations/config/remove",
-    "* == /api/providers/config",
-    "* == /api/providers/config",
-    "* == /api/providers/config/refresh",
-    "* == /api/providers/config/remove",
-    "* == /api/providers/config/remove",
-    "* == /api/skills",
-    "* == approval",
-    "* == approve",
-    "* == callback",
-    "* == callback",
-    "* == cancel",
-    "* == cancel",
-    "* == catalog",
-    "* == disconnect",
-    "* == input",
-    "* == link",
-    "* == release",
-    "* == revoke",
-    "* == start",
-    "* == start",
-    "* == status",
-    "* == status",
-    "* == takeover",
-    "* matches /^\\/api\\/channels\\/([a-z]{1,20})\\/(start|stop|config|release-unknown)$/",
-    "* matches /^connections\\/([A-Za-z0-9_-]{1,80})\\/link$/",
-    "* matches /^links\\/([A-Za-z0-9_-]{1,80})\\/check$/",
-    "* matches /^missions\\/([A-Za-z0-9_-]{1,80})$/",
-    "* startsWith /api/agents/",
-    "* startsWith /api/browser-sessions/",
-    "* startsWith /api/browser-sessions/",
-    "* startsWith /api/channels/",
-    "* startsWith /api/devices",
-    "* startsWith /api/providers/oauth/xai/",
-    "* startsWith /api/skills/",
-    "* startsWith /api/tools/",
-    "* startsWith /m/",
-    "* startsWith /m/",
-    "* startsWith /m/browser/",
-    "DELETE matches /^\\/api\\/attachments\\/([A-Za-z0-9_-]{1,80})$/",
-    "GET == /",
-    "GET == /advanced",
-    "GET == /api/catalog",
-    "GET == /api/desktop/settings",
-    "GET == /api/devices",
-    "GET == /api/diagnostics",
-    "GET == /api/export",
-    "GET == /api/integrations/config",
-    "GET == /api/memory/provenance",
-    "GET == /api/profile/photo",
-    "GET == /api/providers/config",
-    "GET == /api/skills",
-    "GET == /api/stream",
-    "GET == /api/view",
-    "GET == /devices",
-    "GET == /m/browser/session",
-    "GET == /m/catalog",
-    "GET == /m/pair/status",
-    "GET == /m/profile/photo",
-    "GET == /m/view",
-    "GET == audit",
-    "GET == available",
-    "GET == callback",
-    "GET == catalog",
-    "GET == catalog",
-    "GET == frame",
-    "GET == rules",
-    "GET == stream",
-    "GET == view",
-    "GET matches /^\\/api\\/(versions|publications|messages)\\/([A-Za-z0-9_-]{1,80})\\/(download|preview)$/",
-    "GET matches /^\\/api\\/attachments\\/([A-Za-z0-9_-]{1,80})\\/download$/",
-    "GET matches /^\\/api\\/messages\\/([A-Za-z0-9_-]{1,80})\\/visuals\\/([0-9]{1,3})$/",
-    "GET matches /^\\/chunks\\/([A-Za-z0-9._-]+\\.js)$/",
-    "POST != approve",
-    "POST != drafts",
-    "POST != revoke",
-    "POST == /api/attachments",
-    "POST == /api/commands",
-    "POST == /api/events/commands",
-    "POST == /api/memory/commands",
-    "POST == /api/profile/photo",
-    "POST == /m/browser/claim",
-    "POST == /m/browser/logout",
-    "POST == /m/commands",
-    "POST == /m/pair/claim",
-    "POST == approval",
-    "POST == commands",
-    "POST == commands",
-    "POST == drafts",
-    "POST == drafts/from-thread",
-    "POST == input",
-    "POST == link",
-    "POST == provider-key",
-    "POST == provider-key/remove",
-    "POST == release",
-    "POST == resume",
-    "POST == rules",
-    "POST == rules/revoke",
-    "POST == rules/what-if",
-    "POST == suspend",
-    "POST == takeover",
-    "literal /api/agents/",
-    "literal /api/providers/oauth/xai/",
-    "literal /api/skills/",
-    "literal /api/skills/",
-    "literal /api/tools/",
-    "literal /m/agents/"
-  ],
+  "routes": {
+    "/api/agents/catalog": {
+      "DELETE": "page 405 · sans-jeton 405 · anonyme 405",
+      "GET": "page 503 unavailable · sans-jeton 503 unavailable · anonyme 503 unavailable",
+      "PATCH": "page 405 · sans-jeton 405 · anonyme 405",
+      "POST": "page 404 not_found · sans-jeton 403 · anonyme 403",
+      "PUT": "page 405 · sans-jeton 405 · anonyme 405"
+    },
+    "/api/agents/commands": {
+      "DELETE": "page 405 · sans-jeton 405 · anonyme 405",
+      "GET": "page 404 not_found · sans-jeton 404 not_found · anonyme 404 not_found",
+      "PATCH": "page 405 · sans-jeton 405 · anonyme 405",
+      "POST": "page 422 invalid_command · sans-jeton 403 · anonyme 403",
+      "PUT": "page 405 · sans-jeton 405 · anonyme 405"
+    },
+    "/api/agents/missions/:mission": {
+      "DELETE": "page 405 · sans-jeton 405 · anonyme 405",
+      "GET": "page 200 · sans-jeton 200 · anonyme 200",
+      "PATCH": "page 405 · sans-jeton 405 · anonyme 405",
+      "POST": "page 404 not_found · sans-jeton 403 · anonyme 403",
+      "PUT": "page 405 · sans-jeton 405 · anonyme 405"
+    },
+    "/api/agents/view": {
+      "DELETE": "page 405 · sans-jeton 405 · anonyme 405",
+      "GET": "page 200 · sans-jeton 200 · anonyme 200",
+      "PATCH": "page 405 · sans-jeton 405 · anonyme 405",
+      "POST": "page 404 not_found · sans-jeton 403 · anonyme 403",
+      "PUT": "page 405 · sans-jeton 405 · anonyme 405"
+    },
+    "/api/attachments": {
+      "DELETE": "page 405 · sans-jeton 405 · anonyme 405",
+      "GET": "page 404 · sans-jeton 404 · anonyme 404",
+      "PATCH": "page 405 · sans-jeton 405 · anonyme 405",
+      "POST": "page 415 · sans-jeton 403 · anonyme 403",
+      "PUT": "page 405 · sans-jeton 405 · anonyme 405"
+    },
+    "/api/attachments/:id": {
+      "DELETE": "page 200 · sans-jeton 403 · anonyme 403",
+      "GET": "page 404 · sans-jeton 404 · anonyme 404",
+      "PATCH": "page 405 · sans-jeton 405 · anonyme 405",
+      "POST": "page 405 · sans-jeton 405 · anonyme 405",
+      "PUT": "page 405 · sans-jeton 405 · anonyme 405"
+    },
+    "/api/attachments/:id/download": {
+      "DELETE": "page 405 · sans-jeton 405 · anonyme 405",
+      "GET": "page 404 · sans-jeton 404 · anonyme 404",
+      "PATCH": "page 405 · sans-jeton 405 · anonyme 405",
+      "POST": "page 405 · sans-jeton 405 · anonyme 405",
+      "PUT": "page 405 · sans-jeton 405 · anonyme 405"
+    },
+    "/api/browser-sessions": {
+      "DELETE": "page 405 method · sans-jeton 403 forbidden · anonyme 403 forbidden",
+      "GET": "page 200 · sans-jeton 403 forbidden · anonyme 403 forbidden",
+      "PATCH": "page 405 method · sans-jeton 405 method · anonyme 405 method",
+      "POST": "page 400 bad_input · sans-jeton 403 forbidden · anonyme 403 forbidden",
+      "PUT": "page 405 method · sans-jeton 405 method · anonyme 405 method"
+    },
+    "/api/browser-sessions/:session": {
+      "DELETE": "page 200 · sans-jeton 403 forbidden · anonyme 403 forbidden",
+      "GET": "page 405 method · sans-jeton 403 forbidden · anonyme 403 forbidden",
+      "PATCH": "page 405 method · sans-jeton 405 method · anonyme 405 method",
+      "POST": "page 405 method · sans-jeton 403 forbidden · anonyme 403 forbidden",
+      "PUT": "page 405 method · sans-jeton 405 method · anonyme 405 method"
+    },
+    "/api/browser-sessions/:session/approval": {
+      "DELETE": "page 404 not_found · sans-jeton 403 forbidden · anonyme 403 forbidden",
+      "GET": "page 404 not_found · sans-jeton 403 forbidden · anonyme 403 forbidden",
+      "PATCH": "page 405 method · sans-jeton 405 method · anonyme 405 method",
+      "POST": "page 400 bad_input · sans-jeton 403 forbidden · anonyme 403 forbidden",
+      "PUT": "page 405 method · sans-jeton 405 method · anonyme 405 method"
+    },
+    "/api/browser-sessions/:session/frame": {
+      "DELETE": "page 404 not_found · sans-jeton 403 forbidden · anonyme 403 forbidden",
+      "GET": "page 200 · sans-jeton 403 forbidden · anonyme 403 forbidden",
+      "PATCH": "page 405 method · sans-jeton 405 method · anonyme 405 method",
+      "POST": "page 404 not_found · sans-jeton 403 forbidden · anonyme 403 forbidden",
+      "PUT": "page 405 method · sans-jeton 405 method · anonyme 405 method"
+    },
+    "/api/browser-sessions/:session/input": {
+      "DELETE": "page 404 not_found · sans-jeton 403 forbidden · anonyme 403 forbidden",
+      "GET": "page 404 not_found · sans-jeton 403 forbidden · anonyme 403 forbidden",
+      "PATCH": "page 405 method · sans-jeton 405 method · anonyme 405 method",
+      "POST": "page 400 bad_input · sans-jeton 403 forbidden · anonyme 403 forbidden",
+      "PUT": "page 405 method · sans-jeton 405 method · anonyme 405 method"
+    },
+    "/api/browser-sessions/:session/release": {
+      "DELETE": "page 404 not_found · sans-jeton 403 forbidden · anonyme 403 forbidden",
+      "GET": "page 404 not_found · sans-jeton 403 forbidden · anonyme 403 forbidden",
+      "PATCH": "page 405 method · sans-jeton 405 method · anonyme 405 method",
+      "POST": "page 200 · sans-jeton 403 forbidden · anonyme 403 forbidden",
+      "PUT": "page 405 method · sans-jeton 405 method · anonyme 405 method"
+    },
+    "/api/browser-sessions/:session/resume": {
+      "DELETE": "page 404 not_found · sans-jeton 403 forbidden · anonyme 403 forbidden",
+      "GET": "page 404 not_found · sans-jeton 403 forbidden · anonyme 403 forbidden",
+      "PATCH": "page 405 method · sans-jeton 405 method · anonyme 405 method",
+      "POST": "page 200 · sans-jeton 403 forbidden · anonyme 403 forbidden",
+      "PUT": "page 405 method · sans-jeton 405 method · anonyme 405 method"
+    },
+    "/api/browser-sessions/:session/stream": {
+      "DELETE": "page 404 not_found · sans-jeton 403 forbidden · anonyme 403 forbidden",
+      "GET": "page 200 · sans-jeton 403 forbidden · anonyme 403 forbidden",
+      "PATCH": "page 405 method · sans-jeton 405 method · anonyme 405 method",
+      "POST": "page 404 not_found · sans-jeton 403 forbidden · anonyme 403 forbidden",
+      "PUT": "page 405 method · sans-jeton 405 method · anonyme 405 method"
+    },
+    "/api/browser-sessions/:session/suspend": {
+      "DELETE": "page 404 not_found · sans-jeton 403 forbidden · anonyme 403 forbidden",
+      "GET": "page 404 not_found · sans-jeton 403 forbidden · anonyme 403 forbidden",
+      "PATCH": "page 405 method · sans-jeton 405 method · anonyme 405 method",
+      "POST": "page 200 · sans-jeton 403 forbidden · anonyme 403 forbidden",
+      "PUT": "page 405 method · sans-jeton 405 method · anonyme 405 method"
+    },
+    "/api/browser-sessions/:session/takeover": {
+      "DELETE": "page 404 not_found · sans-jeton 403 forbidden · anonyme 403 forbidden",
+      "GET": "page 404 not_found · sans-jeton 403 forbidden · anonyme 403 forbidden",
+      "PATCH": "page 405 method · sans-jeton 405 method · anonyme 405 method",
+      "POST": "page 400 bad_input · sans-jeton 403 forbidden · anonyme 403 forbidden",
+      "PUT": "page 405 method · sans-jeton 405 method · anonyme 405 method"
+    },
+    "/api/catalog": {
+      "DELETE": "page 405 · sans-jeton 405 · anonyme 405",
+      "GET": "page 200 · sans-jeton 200 · anonyme 200",
+      "PATCH": "page 405 · sans-jeton 405 · anonyme 405",
+      "POST": "page 405 · sans-jeton 405 · anonyme 405",
+      "PUT": "page 405 · sans-jeton 405 · anonyme 405"
+    },
+    "/api/channels": {
+      "DELETE": "page 405 · sans-jeton 405 · anonyme 405",
+      "GET": "page 200 · sans-jeton 403 · anonyme 403",
+      "PATCH": "page 405 · sans-jeton 405 · anonyme 405",
+      "POST": "page 405 · sans-jeton 405 · anonyme 405",
+      "PUT": "page 405 · sans-jeton 405 · anonyme 405"
+    },
+    "/api/channels/:channel/config": {
+      "DELETE": "page 405 · sans-jeton 405 · anonyme 405",
+      "GET": "page 405 · sans-jeton 405 · anonyme 405",
+      "PATCH": "page 405 · sans-jeton 405 · anonyme 405",
+      "POST": "page 400 · sans-jeton 403 · anonyme 403",
+      "PUT": "page 405 · sans-jeton 405 · anonyme 405"
+    },
+    "/api/channels/:channel/release-unknown": {
+      "DELETE": "page 405 · sans-jeton 405 · anonyme 405",
+      "GET": "page 405 · sans-jeton 405 · anonyme 405",
+      "PATCH": "page 405 · sans-jeton 405 · anonyme 405",
+      "POST": "page 200 · sans-jeton 403 · anonyme 403",
+      "PUT": "page 405 · sans-jeton 405 · anonyme 405"
+    },
+    "/api/channels/:channel/start": {
+      "DELETE": "page 405 · sans-jeton 405 · anonyme 405",
+      "GET": "page 405 · sans-jeton 405 · anonyme 405",
+      "PATCH": "page 405 · sans-jeton 405 · anonyme 405",
+      "POST": "page 200 · sans-jeton 403 · anonyme 403",
+      "PUT": "page 405 · sans-jeton 405 · anonyme 405"
+    },
+    "/api/channels/:channel/stop": {
+      "DELETE": "page 405 · sans-jeton 405 · anonyme 405",
+      "GET": "page 405 · sans-jeton 405 · anonyme 405",
+      "PATCH": "page 405 · sans-jeton 405 · anonyme 405",
+      "POST": "page 200 · sans-jeton 403 · anonyme 403",
+      "PUT": "page 405 · sans-jeton 405 · anonyme 405"
+    },
+    "/api/commands": {
+      "DELETE": "page 405 · sans-jeton 405 · anonyme 405",
+      "GET": "page 404 · sans-jeton 404 · anonyme 404",
+      "PATCH": "page 405 · sans-jeton 405 · anonyme 405",
+      "POST": "page 422 invalid_command · sans-jeton 403 · anonyme 403",
+      "PUT": "page 405 · sans-jeton 405 · anonyme 405"
+    },
+    "/api/desktop/logs/open": {
+      "DELETE": "page 405 · sans-jeton 405 · anonyme 405",
+      "GET": "page 405 · sans-jeton 405 · anonyme 405",
+      "PATCH": "page 405 · sans-jeton 405 · anonyme 405",
+      "POST": "page 503 · sans-jeton 403 · anonyme 403",
+      "PUT": "page 405 · sans-jeton 405 · anonyme 405"
+    },
+    "/api/desktop/settings": {
+      "DELETE": "page 405 · sans-jeton 405 · anonyme 405",
+      "GET": "page 200 · sans-jeton 403 · anonyme 403",
+      "PATCH": "page 405 · sans-jeton 405 · anonyme 405",
+      "POST": "page 400 · sans-jeton 403 · anonyme 403",
+      "PUT": "page 405 · sans-jeton 405 · anonyme 405"
+    },
+    "/api/devices": {
+      "DELETE": "page 403 · sans-jeton 403 · anonyme 403",
+      "GET": "page 200 · sans-jeton 200 · anonyme 200",
+      "PATCH": "page 403 · sans-jeton 403 · anonyme 403",
+      "POST": "page 404 · sans-jeton 403 · anonyme 403",
+      "PUT": "page 403 · sans-jeton 403 · anonyme 403"
+    },
+    "/api/devices/approve": {
+      "DELETE": "page 403 · sans-jeton 403 · anonyme 403",
+      "GET": "page 403 · sans-jeton 403 · anonyme 403",
+      "PATCH": "page 403 · sans-jeton 403 · anonyme 403",
+      "POST": "page 422 · sans-jeton 403 · anonyme 403",
+      "PUT": "page 403 · sans-jeton 403 · anonyme 403"
+    },
+    "/api/devices/browser-window": {
+      "DELETE": "page 403 · sans-jeton 403 · anonyme 403",
+      "GET": "page 403 · sans-jeton 403 · anonyme 403",
+      "PATCH": "page 403 · sans-jeton 403 · anonyme 403",
+      "POST": "page 200 · sans-jeton 403 · anonyme 403",
+      "PUT": "page 403 · sans-jeton 403 · anonyme 403"
+    },
+    "/api/devices/pairings": {
+      "DELETE": "page 403 · sans-jeton 403 · anonyme 403",
+      "GET": "page 403 · sans-jeton 403 · anonyme 403",
+      "PATCH": "page 403 · sans-jeton 403 · anonyme 403",
+      "POST": "page 200 · sans-jeton 403 · anonyme 403",
+      "PUT": "page 403 · sans-jeton 403 · anonyme 403"
+    },
+    "/api/devices/revoke": {
+      "DELETE": "page 403 · sans-jeton 403 · anonyme 403",
+      "GET": "page 403 · sans-jeton 403 · anonyme 403",
+      "PATCH": "page 403 · sans-jeton 403 · anonyme 403",
+      "POST": "page 422 · sans-jeton 403 · anonyme 403",
+      "PUT": "page 403 · sans-jeton 403 · anonyme 403"
+    },
+    "/api/diagnostics": {
+      "DELETE": "page 405 · sans-jeton 405 · anonyme 405",
+      "GET": "page 200 · sans-jeton 200 · anonyme 200",
+      "PATCH": "page 405 · sans-jeton 405 · anonyme 405",
+      "POST": "page 405 · sans-jeton 405 · anonyme 405",
+      "PUT": "page 405 · sans-jeton 405 · anonyme 405"
+    },
+    "/api/events/commands": {
+      "DELETE": "page 405 · sans-jeton 405 · anonyme 405",
+      "GET": "page 404 · sans-jeton 404 · anonyme 404",
+      "PATCH": "page 405 · sans-jeton 405 · anonyme 405",
+      "POST": "page 422 invalid_command · sans-jeton 403 · anonyme 403",
+      "PUT": "page 405 · sans-jeton 405 · anonyme 405"
+    },
+    "/api/export": {
+      "DELETE": "page 405 · sans-jeton 405 · anonyme 405",
+      "GET": "page 200 · sans-jeton 200 · anonyme 200",
+      "PATCH": "page 405 · sans-jeton 405 · anonyme 405",
+      "POST": "page 405 · sans-jeton 405 · anonyme 405",
+      "PUT": "page 405 · sans-jeton 405 · anonyme 405"
+    },
+    "/api/integrations/config": {
+      "DELETE": "page 405 · sans-jeton 405 · anonyme 405",
+      "GET": "page 200 · sans-jeton 403 · anonyme 403",
+      "PATCH": "page 405 · sans-jeton 405 · anonyme 405",
+      "POST": "page 200 · sans-jeton 403 · anonyme 403",
+      "PUT": "page 405 · sans-jeton 405 · anonyme 405"
+    },
+    "/api/integrations/config/podman/check": {
+      "DELETE": "page 405 · sans-jeton 405 · anonyme 405",
+      "GET": "page 405 · sans-jeton 405 · anonyme 405",
+      "PATCH": "page 405 · sans-jeton 405 · anonyme 405",
+      "POST": "page 200 · sans-jeton 403 · anonyme 403",
+      "PUT": "page 405 · sans-jeton 405 · anonyme 405"
+    },
+    "/api/integrations/config/remove": {
+      "DELETE": "page 405 · sans-jeton 405 · anonyme 405",
+      "GET": "page 405 · sans-jeton 405 · anonyme 405",
+      "PATCH": "page 405 · sans-jeton 405 · anonyme 405",
+      "POST": "page 200 · sans-jeton 403 · anonyme 403",
+      "PUT": "page 405 · sans-jeton 405 · anonyme 405"
+    },
+    "/api/memory/commands": {
+      "DELETE": "page 405 · sans-jeton 405 · anonyme 405",
+      "GET": "page 404 · sans-jeton 404 · anonyme 404",
+      "PATCH": "page 405 · sans-jeton 405 · anonyme 405",
+      "POST": "page 422 invalid_command · sans-jeton 403 · anonyme 403",
+      "PUT": "page 405 · sans-jeton 405 · anonyme 405"
+    },
+    "/api/memory/provenance": {
+      "DELETE": "page 405 · sans-jeton 405 · anonyme 405",
+      "GET": "page 404 · sans-jeton 404 · anonyme 404",
+      "PATCH": "page 405 · sans-jeton 405 · anonyme 405",
+      "POST": "page 405 · sans-jeton 405 · anonyme 405",
+      "PUT": "page 405 · sans-jeton 405 · anonyme 405"
+    },
+    "/api/messages/:id/download": {
+      "DELETE": "page 405 · sans-jeton 405 · anonyme 405",
+      "GET": "page 404 · sans-jeton 404 · anonyme 404",
+      "PATCH": "page 405 · sans-jeton 405 · anonyme 405",
+      "POST": "page 405 · sans-jeton 405 · anonyme 405",
+      "PUT": "page 405 · sans-jeton 405 · anonyme 405"
+    },
+    "/api/messages/:id/preview": {
+      "DELETE": "page 405 · sans-jeton 405 · anonyme 405",
+      "GET": "page 404 · sans-jeton 404 · anonyme 404",
+      "PATCH": "page 405 · sans-jeton 405 · anonyme 405",
+      "POST": "page 405 · sans-jeton 405 · anonyme 405",
+      "PUT": "page 405 · sans-jeton 405 · anonyme 405"
+    },
+    "/api/messages/:id/visuals/:index": {
+      "DELETE": "page 405 · sans-jeton 405 · anonyme 405",
+      "GET": "page 403 · sans-jeton 403 · anonyme 403",
+      "PATCH": "page 405 · sans-jeton 405 · anonyme 405",
+      "POST": "page 405 · sans-jeton 405 · anonyme 405",
+      "PUT": "page 405 · sans-jeton 405 · anonyme 405"
+    },
+    "/api/profile/photo": {
+      "DELETE": "page 405 · sans-jeton 405 · anonyme 405",
+      "GET": "page 404 · sans-jeton 404 · anonyme 404",
+      "PATCH": "page 405 · sans-jeton 405 · anonyme 405",
+      "POST": "page 415 · sans-jeton 403 · anonyme 403",
+      "PUT": "page 405 · sans-jeton 405 · anonyme 405"
+    },
+    "/api/providers/config": {
+      "DELETE": "page 405 · sans-jeton 405 · anonyme 405",
+      "GET": "page 200 · sans-jeton 403 · anonyme 403",
+      "PATCH": "page 405 · sans-jeton 405 · anonyme 405",
+      "POST": "page 200 · sans-jeton 403 · anonyme 403",
+      "PUT": "page 405 · sans-jeton 405 · anonyme 405"
+    },
+    "/api/providers/config/refresh": {
+      "DELETE": "page 405 · sans-jeton 405 · anonyme 405",
+      "GET": "page 405 · sans-jeton 405 · anonyme 405",
+      "PATCH": "page 405 · sans-jeton 405 · anonyme 405",
+      "POST": "page 200 · sans-jeton 403 · anonyme 403",
+      "PUT": "page 405 · sans-jeton 405 · anonyme 405"
+    },
+    "/api/providers/config/remove": {
+      "DELETE": "page 405 · sans-jeton 405 · anonyme 405",
+      "GET": "page 405 · sans-jeton 405 · anonyme 405",
+      "PATCH": "page 405 · sans-jeton 405 · anonyme 405",
+      "POST": "page 200 · sans-jeton 403 · anonyme 403",
+      "PUT": "page 405 · sans-jeton 405 · anonyme 405"
+    },
+    "/api/providers/oauth/xai/cancel": {
+      "DELETE": "page 405 · sans-jeton 405 · anonyme 405",
+      "GET": "page 405 · sans-jeton 405 · anonyme 405",
+      "PATCH": "page 405 · sans-jeton 405 · anonyme 405",
+      "POST": "page 200 · sans-jeton 403 · anonyme 403",
+      "PUT": "page 405 · sans-jeton 405 · anonyme 405"
+    },
+    "/api/providers/oauth/xai/disconnect": {
+      "DELETE": "page 405 · sans-jeton 405 · anonyme 405",
+      "GET": "page 405 · sans-jeton 405 · anonyme 405",
+      "PATCH": "page 405 · sans-jeton 405 · anonyme 405",
+      "POST": "page 200 · sans-jeton 403 · anonyme 403",
+      "PUT": "page 405 · sans-jeton 405 · anonyme 405"
+    },
+    "/api/providers/oauth/xai/start": {
+      "DELETE": "page 405 · sans-jeton 405 · anonyme 405",
+      "GET": "page 405 · sans-jeton 405 · anonyme 405",
+      "PATCH": "page 405 · sans-jeton 405 · anonyme 405",
+      "POST": "page 200 · sans-jeton 403 · anonyme 403",
+      "PUT": "page 405 · sans-jeton 405 · anonyme 405"
+    },
+    "/api/providers/oauth/xai/status": {
+      "DELETE": "page 405 · sans-jeton 405 · anonyme 405",
+      "GET": "page 200 · sans-jeton 403 · anonyme 403",
+      "PATCH": "page 405 · sans-jeton 405 · anonyme 405",
+      "POST": "page 405 · sans-jeton 405 · anonyme 405",
+      "PUT": "page 405 · sans-jeton 405 · anonyme 405"
+    },
+    "/api/publications/:id/download": {
+      "DELETE": "page 405 · sans-jeton 405 · anonyme 405",
+      "GET": "page 404 · sans-jeton 404 · anonyme 404",
+      "PATCH": "page 405 · sans-jeton 405 · anonyme 405",
+      "POST": "page 405 · sans-jeton 405 · anonyme 405",
+      "PUT": "page 405 · sans-jeton 405 · anonyme 405"
+    },
+    "/api/publications/:id/preview": {
+      "DELETE": "page 405 · sans-jeton 405 · anonyme 405",
+      "GET": "page 404 · sans-jeton 404 · anonyme 404",
+      "PATCH": "page 405 · sans-jeton 405 · anonyme 405",
+      "POST": "page 405 · sans-jeton 405 · anonyme 405",
+      "PUT": "page 405 · sans-jeton 405 · anonyme 405"
+    },
+    "/api/skills": {
+      "DELETE": "page 405 · sans-jeton 405 · anonyme 405",
+      "GET": "page 200 · sans-jeton 403 · anonyme 403",
+      "PATCH": "page 405 · sans-jeton 405 · anonyme 405",
+      "POST": "page 404 · sans-jeton 403 · anonyme 403",
+      "PUT": "page 405 · sans-jeton 405 · anonyme 405"
+    },
+    "/api/skills/:slug": {
+      "DELETE": "page 405 · sans-jeton 405 · anonyme 405",
+      "GET": "page 404 · sans-jeton 403 · anonyme 403",
+      "PATCH": "page 405 · sans-jeton 405 · anonyme 405",
+      "POST": "page 404 · sans-jeton 403 · anonyme 403",
+      "PUT": "page 405 · sans-jeton 405 · anonyme 405"
+    },
+    "/api/skills/approve": {
+      "DELETE": "page 405 · sans-jeton 405 · anonyme 405",
+      "GET": "page 404 · sans-jeton 403 · anonyme 403",
+      "PATCH": "page 405 · sans-jeton 405 · anonyme 405",
+      "POST": "page 422 · sans-jeton 403 · anonyme 403",
+      "PUT": "page 405 · sans-jeton 405 · anonyme 405"
+    },
+    "/api/skills/drafts": {
+      "DELETE": "page 405 · sans-jeton 405 · anonyme 405",
+      "GET": "page 404 · sans-jeton 403 · anonyme 403",
+      "PATCH": "page 405 · sans-jeton 405 · anonyme 405",
+      "POST": "page 422 · sans-jeton 403 · anonyme 403",
+      "PUT": "page 405 · sans-jeton 405 · anonyme 405"
+    },
+    "/api/skills/drafts/from-thread": {
+      "DELETE": "page 405 · sans-jeton 405 · anonyme 405",
+      "GET": "page 404 · sans-jeton 403 · anonyme 403",
+      "PATCH": "page 405 · sans-jeton 405 · anonyme 405",
+      "POST": "page 422 · sans-jeton 403 · anonyme 403",
+      "PUT": "page 405 · sans-jeton 405 · anonyme 405"
+    },
+    "/api/skills/revoke": {
+      "DELETE": "page 405 · sans-jeton 405 · anonyme 405",
+      "GET": "page 404 · sans-jeton 403 · anonyme 403",
+      "PATCH": "page 405 · sans-jeton 405 · anonyme 405",
+      "POST": "page 422 · sans-jeton 403 · anonyme 403",
+      "PUT": "page 405 · sans-jeton 405 · anonyme 405"
+    },
+    "/api/stream": {
+      "DELETE": "page 405 · sans-jeton 405 · anonyme 405",
+      "GET": "page 200 · sans-jeton 200 · anonyme 200",
+      "PATCH": "page 405 · sans-jeton 405 · anonyme 405",
+      "POST": "page 405 · sans-jeton 405 · anonyme 405",
+      "PUT": "page 405 · sans-jeton 405 · anonyme 405"
+    },
+    "/api/tools/audit": {
+      "DELETE": "page 405 · sans-jeton 405 · anonyme 405",
+      "GET": "page 200 · sans-jeton 403 · anonyme 403",
+      "PATCH": "page 405 · sans-jeton 405 · anonyme 405",
+      "POST": "page 404 · sans-jeton 403 · anonyme 403",
+      "PUT": "page 405 · sans-jeton 405 · anonyme 405"
+    },
+    "/api/tools/available": {
+      "DELETE": "page 405 · sans-jeton 405 · anonyme 405",
+      "GET": "page 503 provider_unavailable · sans-jeton 403 · anonyme 403",
+      "PATCH": "page 405 · sans-jeton 405 · anonyme 405",
+      "POST": "page 404 · sans-jeton 403 · anonyme 403",
+      "PUT": "page 405 · sans-jeton 405 · anonyme 405"
+    },
+    "/api/tools/callback": {
+      "DELETE": "page 405 · sans-jeton 405 · anonyme 405",
+      "GET": "page 200 · sans-jeton 200 · anonyme 200",
+      "PATCH": "page 405 · sans-jeton 405 · anonyme 405",
+      "POST": "page 404 · sans-jeton 403 · anonyme 403",
+      "PUT": "page 405 · sans-jeton 405 · anonyme 405"
+    },
+    "/api/tools/catalog": {
+      "DELETE": "page 405 · sans-jeton 405 · anonyme 405",
+      "GET": "page 503 provider_unavailable · sans-jeton 403 · anonyme 403",
+      "PATCH": "page 405 · sans-jeton 405 · anonyme 405",
+      "POST": "page 404 · sans-jeton 403 · anonyme 403",
+      "PUT": "page 405 · sans-jeton 405 · anonyme 405"
+    },
+    "/api/tools/commands": {
+      "DELETE": "page 405 · sans-jeton 405 · anonyme 405",
+      "GET": "page 404 · sans-jeton 403 · anonyme 403",
+      "PATCH": "page 405 · sans-jeton 405 · anonyme 405",
+      "POST": "page 422 invalid_command · sans-jeton 403 · anonyme 403",
+      "PUT": "page 405 · sans-jeton 405 · anonyme 405"
+    },
+    "/api/tools/connections/:id/link": {
+      "DELETE": "page 405 · sans-jeton 405 · anonyme 405",
+      "GET": "page 404 · sans-jeton 403 · anonyme 403",
+      "PATCH": "page 405 · sans-jeton 405 · anonyme 405",
+      "POST": "page 503 provider_unavailable · sans-jeton 403 · anonyme 403",
+      "PUT": "page 405 · sans-jeton 405 · anonyme 405"
+    },
+    "/api/tools/link": {
+      "DELETE": "page 405 · sans-jeton 405 · anonyme 405",
+      "GET": "page 404 · sans-jeton 403 · anonyme 403",
+      "PATCH": "page 405 · sans-jeton 405 · anonyme 405",
+      "POST": "page 503 provider_unavailable · sans-jeton 403 · anonyme 403",
+      "PUT": "page 405 · sans-jeton 405 · anonyme 405"
+    },
+    "/api/tools/links/:id/check": {
+      "DELETE": "page 405 · sans-jeton 405 · anonyme 405",
+      "GET": "page 404 · sans-jeton 403 · anonyme 403",
+      "PATCH": "page 405 · sans-jeton 405 · anonyme 405",
+      "POST": "page 503 provider_unavailable · sans-jeton 403 · anonyme 403",
+      "PUT": "page 405 · sans-jeton 405 · anonyme 405"
+    },
+    "/api/tools/provider-key": {
+      "DELETE": "page 405 · sans-jeton 405 · anonyme 405",
+      "GET": "page 404 · sans-jeton 403 · anonyme 403",
+      "PATCH": "page 405 · sans-jeton 405 · anonyme 405",
+      "POST": "page 409 invalid_transition · sans-jeton 403 · anonyme 403",
+      "PUT": "page 405 · sans-jeton 405 · anonyme 405"
+    },
+    "/api/tools/provider-key/remove": {
+      "DELETE": "page 405 · sans-jeton 405 · anonyme 405",
+      "GET": "page 404 · sans-jeton 403 · anonyme 403",
+      "PATCH": "page 405 · sans-jeton 405 · anonyme 405",
+      "POST": "page 409 invalid_transition · sans-jeton 403 · anonyme 403",
+      "PUT": "page 405 · sans-jeton 405 · anonyme 405"
+    },
+    "/api/tools/rules": {
+      "DELETE": "page 405 · sans-jeton 405 · anonyme 405",
+      "GET": "page 200 · sans-jeton 403 · anonyme 403",
+      "PATCH": "page 405 · sans-jeton 405 · anonyme 405",
+      "POST": "page 400 invalid_command · sans-jeton 403 · anonyme 403",
+      "PUT": "page 405 · sans-jeton 405 · anonyme 405"
+    },
+    "/api/tools/rules/revoke": {
+      "DELETE": "page 405 · sans-jeton 405 · anonyme 405",
+      "GET": "page 404 · sans-jeton 403 · anonyme 403",
+      "PATCH": "page 405 · sans-jeton 405 · anonyme 405",
+      "POST": "page 400 invalid_command · sans-jeton 403 · anonyme 403",
+      "PUT": "page 405 · sans-jeton 405 · anonyme 405"
+    },
+    "/api/tools/rules/what-if": {
+      "DELETE": "page 405 · sans-jeton 405 · anonyme 405",
+      "GET": "page 404 · sans-jeton 403 · anonyme 403",
+      "PATCH": "page 405 · sans-jeton 405 · anonyme 405",
+      "POST": "page 400 invalid_command · sans-jeton 403 · anonyme 403",
+      "PUT": "page 405 · sans-jeton 405 · anonyme 405"
+    },
+    "/api/versions/:id/download": {
+      "DELETE": "page 405 · sans-jeton 405 · anonyme 405",
+      "GET": "page 404 · sans-jeton 404 · anonyme 404",
+      "PATCH": "page 405 · sans-jeton 405 · anonyme 405",
+      "POST": "page 405 · sans-jeton 405 · anonyme 405",
+      "PUT": "page 405 · sans-jeton 405 · anonyme 405"
+    },
+    "/api/versions/:id/preview": {
+      "DELETE": "page 405 · sans-jeton 405 · anonyme 405",
+      "GET": "page 404 · sans-jeton 404 · anonyme 404",
+      "PATCH": "page 405 · sans-jeton 405 · anonyme 405",
+      "POST": "page 405 · sans-jeton 405 · anonyme 405",
+      "PUT": "page 405 · sans-jeton 405 · anonyme 405"
+    },
+    "/api/view": {
+      "DELETE": "page 405 · sans-jeton 405 · anonyme 405",
+      "GET": "page 200 · sans-jeton 200 · anonyme 200",
+      "PATCH": "page 405 · sans-jeton 405 · anonyme 405",
+      "POST": "page 405 · sans-jeton 405 · anonyme 405",
+      "PUT": "page 405 · sans-jeton 405 · anonyme 405"
+    },
+    "/events/composio": {
+      "DELETE": "non-signé 405",
+      "GET": "non-signé 405",
+      "PATCH": "non-signé 405",
+      "POST": "non-signé 400",
+      "PUT": "non-signé 405"
+    },
+    "/m/agents/catalog": {
+      "DELETE": "appareil 404 not_found · sans-espace 409 space_mismatch · safari 404 not_found · anonyme 401 device_unauthorized",
+      "GET": "appareil 503 unavailable · sans-espace 409 space_mismatch · safari 503 unavailable · anonyme 401 device_unauthorized",
+      "PATCH": "appareil 404 not_found · sans-espace 409 space_mismatch · safari 404 not_found · anonyme 401 device_unauthorized",
+      "POST": "appareil 404 not_found · sans-espace 409 space_mismatch · safari 404 not_found · anonyme 401 device_unauthorized",
+      "PUT": "appareil 404 not_found · sans-espace 409 space_mismatch · safari 404 not_found · anonyme 401 device_unauthorized"
+    },
+    "/m/agents/commands": {
+      "DELETE": "appareil 404 not_found · sans-espace 409 space_mismatch · safari 404 not_found · anonyme 401 device_unauthorized",
+      "GET": "appareil 404 not_found · sans-espace 409 space_mismatch · safari 404 not_found · anonyme 401 device_unauthorized",
+      "PATCH": "appareil 404 not_found · sans-espace 409 space_mismatch · safari 404 not_found · anonyme 401 device_unauthorized",
+      "POST": "appareil 422 invalid_command · sans-espace 409 space_mismatch · safari 422 invalid_command · anonyme 401 device_unauthorized",
+      "PUT": "appareil 404 not_found · sans-espace 409 space_mismatch · safari 404 not_found · anonyme 401 device_unauthorized"
+    },
+    "/m/agents/missions/:mission": {
+      "DELETE": "appareil 404 not_found · sans-espace 409 space_mismatch · safari 404 not_found · anonyme 401 device_unauthorized",
+      "GET": "appareil 200 · sans-espace 409 space_mismatch · safari 200 · anonyme 401 device_unauthorized",
+      "PATCH": "appareil 404 not_found · sans-espace 409 space_mismatch · safari 404 not_found · anonyme 401 device_unauthorized",
+      "POST": "appareil 404 not_found · sans-espace 409 space_mismatch · safari 404 not_found · anonyme 401 device_unauthorized",
+      "PUT": "appareil 404 not_found · sans-espace 409 space_mismatch · safari 404 not_found · anonyme 401 device_unauthorized"
+    },
+    "/m/agents/view": {
+      "DELETE": "appareil 404 not_found · sans-espace 409 space_mismatch · safari 404 not_found · anonyme 401 device_unauthorized",
+      "GET": "appareil 200 · sans-espace 409 space_mismatch · safari 200 · anonyme 401 device_unauthorized",
+      "PATCH": "appareil 404 not_found · sans-espace 409 space_mismatch · safari 404 not_found · anonyme 401 device_unauthorized",
+      "POST": "appareil 404 not_found · sans-espace 409 space_mismatch · safari 404 not_found · anonyme 401 device_unauthorized",
+      "PUT": "appareil 404 not_found · sans-espace 409 space_mismatch · safari 404 not_found · anonyme 401 device_unauthorized"
+    },
+    "/m/browser/claim": {
+      "DELETE": "appareil 400 ambiguous_credentials · sans-espace 400 ambiguous_credentials · safari 404 not_found · anonyme 403 browser_request_refused",
+      "GET": "appareil 400 ambiguous_credentials · sans-espace 400 ambiguous_credentials · safari 404 not_found · anonyme 403 browser_request_refused",
+      "PATCH": "appareil 400 ambiguous_credentials · sans-espace 400 ambiguous_credentials · safari 404 not_found · anonyme 403 browser_request_refused",
+      "POST": "appareil 400 ambiguous_credentials · sans-espace 400 ambiguous_credentials · safari 422 invalid_pairing · anonyme 403 browser_request_refused",
+      "PUT": "appareil 400 ambiguous_credentials · sans-espace 400 ambiguous_credentials · safari 404 not_found · anonyme 403 browser_request_refused"
+    },
+    "/m/browser/logout": {
+      "DELETE": "appareil 400 ambiguous_credentials · sans-espace 400 ambiguous_credentials · safari 404 not_found · anonyme 403 browser_request_refused",
+      "GET": "appareil 400 ambiguous_credentials · sans-espace 400 ambiguous_credentials · safari 404 not_found · anonyme 403 browser_request_refused",
+      "PATCH": "appareil 400 ambiguous_credentials · sans-espace 400 ambiguous_credentials · safari 404 not_found · anonyme 403 browser_request_refused",
+      "POST": "appareil 400 ambiguous_credentials · sans-espace 400 ambiguous_credentials · safari 200 · anonyme 403 browser_request_refused",
+      "PUT": "appareil 400 ambiguous_credentials · sans-espace 400 ambiguous_credentials · safari 404 not_found · anonyme 403 browser_request_refused"
+    },
+    "/m/browser/session": {
+      "DELETE": "appareil 400 ambiguous_credentials · sans-espace 400 ambiguous_credentials · safari 404 not_found · anonyme 403 browser_request_refused",
+      "GET": "appareil 400 ambiguous_credentials · sans-espace 400 ambiguous_credentials · safari 200 · anonyme 403 browser_request_refused",
+      "PATCH": "appareil 400 ambiguous_credentials · sans-espace 400 ambiguous_credentials · safari 404 not_found · anonyme 403 browser_request_refused",
+      "POST": "appareil 400 ambiguous_credentials · sans-espace 400 ambiguous_credentials · safari 404 not_found · anonyme 403 browser_request_refused",
+      "PUT": "appareil 400 ambiguous_credentials · sans-espace 400 ambiguous_credentials · safari 404 not_found · anonyme 403 browser_request_refused"
+    },
+    "/m/catalog": {
+      "DELETE": "appareil 404 not_found · sans-espace 409 space_mismatch · safari 404 not_found · anonyme 401 device_unauthorized",
+      "GET": "appareil 200 · sans-espace 409 space_mismatch · safari 200 · anonyme 401 device_unauthorized",
+      "PATCH": "appareil 404 not_found · sans-espace 409 space_mismatch · safari 404 not_found · anonyme 401 device_unauthorized",
+      "POST": "appareil 404 not_found · sans-espace 409 space_mismatch · safari 404 not_found · anonyme 401 device_unauthorized",
+      "PUT": "appareil 404 not_found · sans-espace 409 space_mismatch · safari 404 not_found · anonyme 401 device_unauthorized"
+    },
+    "/m/commands": {
+      "DELETE": "appareil 404 not_found · sans-espace 409 space_mismatch · safari 404 not_found · anonyme 401 device_unauthorized",
+      "GET": "appareil 404 not_found · sans-espace 409 space_mismatch · safari 404 not_found · anonyme 401 device_unauthorized",
+      "PATCH": "appareil 404 not_found · sans-espace 409 space_mismatch · safari 404 not_found · anonyme 401 device_unauthorized",
+      "POST": "appareil 422 invalid_command · sans-espace 409 space_mismatch · safari 422 invalid_command · anonyme 401 device_unauthorized",
+      "PUT": "appareil 404 not_found · sans-espace 409 space_mismatch · safari 404 not_found · anonyme 401 device_unauthorized"
+    },
+    "/m/pair/claim": {
+      "DELETE": "appareil 404 not_found · sans-espace 409 space_mismatch · safari 404 not_found · anonyme 401 device_unauthorized",
+      "GET": "appareil 404 not_found · sans-espace 409 space_mismatch · safari 404 not_found · anonyme 401 device_unauthorized",
+      "PATCH": "appareil 404 not_found · sans-espace 409 space_mismatch · safari 404 not_found · anonyme 401 device_unauthorized",
+      "POST": "appareil 422 invalid_pairing · sans-espace 422 invalid_pairing · safari 400 ambiguous_credentials · anonyme 422 invalid_pairing",
+      "PUT": "appareil 404 not_found · sans-espace 409 space_mismatch · safari 404 not_found · anonyme 401 device_unauthorized"
+    },
+    "/m/pair/status": {
+      "DELETE": "appareil 404 not_found · sans-espace 409 space_mismatch · safari 404 not_found · anonyme 401 device_unauthorized",
+      "GET": "appareil 200 · sans-espace 409 space_mismatch · safari 200 · anonyme 401 device_unauthorized",
+      "PATCH": "appareil 404 not_found · sans-espace 409 space_mismatch · safari 404 not_found · anonyme 401 device_unauthorized",
+      "POST": "appareil 404 not_found · sans-espace 409 space_mismatch · safari 404 not_found · anonyme 401 device_unauthorized",
+      "PUT": "appareil 404 not_found · sans-espace 409 space_mismatch · safari 404 not_found · anonyme 401 device_unauthorized"
+    },
+    "/m/profile/photo": {
+      "DELETE": "appareil 404 not_found · sans-espace 409 space_mismatch · safari 404 not_found · anonyme 401 device_unauthorized",
+      "GET": "appareil 404 not_found · sans-espace 409 space_mismatch · safari 404 not_found · anonyme 401 device_unauthorized",
+      "PATCH": "appareil 404 not_found · sans-espace 409 space_mismatch · safari 404 not_found · anonyme 401 device_unauthorized",
+      "POST": "appareil 404 not_found · sans-espace 409 space_mismatch · safari 404 not_found · anonyme 401 device_unauthorized",
+      "PUT": "appareil 404 not_found · sans-espace 409 space_mismatch · safari 404 not_found · anonyme 401 device_unauthorized"
+    },
+    "/m/view": {
+      "DELETE": "appareil 404 not_found · sans-espace 409 space_mismatch · safari 404 not_found · anonyme 401 device_unauthorized",
+      "GET": "appareil 200 · sans-espace 409 space_mismatch · safari 200 · anonyme 401 device_unauthorized",
+      "PATCH": "appareil 404 not_found · sans-espace 409 space_mismatch · safari 404 not_found · anonyme 401 device_unauthorized",
+      "POST": "appareil 404 not_found · sans-espace 409 space_mismatch · safari 404 not_found · anonyme 401 device_unauthorized",
+      "PUT": "appareil 404 not_found · sans-espace 409 space_mismatch · safari 404 not_found · anonyme 401 device_unauthorized"
+    }
+  },
   "schemas": {
+    "AccountViewSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "alias": {
+          "type": "string"
+        },
+        "checkedAt": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "INITIALIZING",
+            "INITIATED",
+            "ACTIVE",
+            "FAILED",
+            "EXPIRED",
+            "INACTIVE",
+            "REVOKED"
+          ],
+          "type": "string"
+        },
+        "toolkit": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "alias",
+        "checkedAt",
+        "id",
+        "status",
+        "toolkit"
+      ],
+      "type": "object"
+    },
     "AgentCommandSchema": {
       "oneOf": [
         {
@@ -867,9 +1887,9 @@
             }
           },
           "required": [
-            "type",
+            "path",
             "requestId",
-            "path"
+            "type"
           ],
           "type": "object"
         },
@@ -894,10 +1914,10 @@
             }
           },
           "required": [
-            "type",
-            "requestId",
+            "checkCommand",
             "projectId",
-            "checkCommand"
+            "requestId",
+            "type"
           ],
           "type": "object"
         },
@@ -918,9 +1938,9 @@
             }
           },
           "required": [
-            "type",
+            "projectId",
             "requestId",
-            "projectId"
+            "type"
           ],
           "type": "object"
         },
@@ -994,12 +2014,12 @@
             }
           },
           "required": [
-            "type",
-            "requestId",
-            "projectId",
+            "effort",
             "goal",
             "model",
-            "effort"
+            "projectId",
+            "requestId",
+            "type"
           ],
           "type": "object"
         },
@@ -1020,9 +2040,9 @@
             }
           },
           "required": [
-            "type",
+            "missionId",
             "requestId",
-            "missionId"
+            "type"
           ],
           "type": "object"
         },
@@ -1043,9 +2063,9 @@
             }
           },
           "required": [
-            "type",
+            "missionId",
             "requestId",
-            "missionId"
+            "type"
           ],
           "type": "object"
         },
@@ -1070,10 +2090,10 @@
             }
           },
           "required": [
-            "type",
-            "requestId",
             "missionId",
-            "note"
+            "note",
+            "requestId",
+            "type"
           ],
           "type": "object"
         },
@@ -1102,11 +2122,11 @@
             }
           },
           "required": [
-            "type",
-            "requestId",
-            "missionId",
             "goal",
-            "start"
+            "missionId",
+            "requestId",
+            "start",
+            "type"
           ],
           "type": "object"
         },
@@ -1127,9 +2147,9 @@
             }
           },
           "required": [
-            "type",
+            "missionId",
             "requestId",
-            "missionId"
+            "type"
           ],
           "type": "object"
         },
@@ -1154,10 +2174,10 @@
             }
           },
           "required": [
-            "type",
-            "requestId",
+            "attemptId",
             "missionId",
-            "attemptId"
+            "requestId",
+            "type"
           ],
           "type": "object"
         },
@@ -1178,13 +2198,72 @@
             }
           },
           "required": [
-            "type",
+            "missionId",
             "requestId",
-            "missionId"
+            "type"
           ],
           "type": "object"
         }
       ]
+    },
+    "AvailableQuerySchema": {
+      "additionalProperties": false,
+      "properties": {
+        "accountId": {
+          "pattern": "^[A-Za-z0-9_.:-]{1,120}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "accountId"
+      ],
+      "type": "object"
+    },
+    "AvailableToolSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "actionClass": {
+          "enum": [
+            "read",
+            "write",
+            "unknown"
+          ],
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        },
+        "grantable": {
+          "type": "boolean"
+        },
+        "name": {
+          "type": "string"
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "slug": {
+          "type": "string"
+        },
+        "version": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "description",
+        "grantable",
+        "name",
+        "reason",
+        "slug",
+        "version"
+      ],
+      "type": "object"
     },
     "BrowserSessionSchema": {
       "additionalProperties": false,
@@ -1207,10 +2286,10 @@
         }
       },
       "required": [
+        "deviceId",
         "kind",
-        "url",
         "spaceId",
-        "deviceId"
+        "url"
       ],
       "type": "object"
     },
@@ -1250,14 +2329,286 @@
             }
           },
           "required": [
-            "state",
-            "session",
             "confirmCode",
-            "expiresAt"
+            "expiresAt",
+            "session",
+            "state"
           ],
           "type": "object"
         }
       ]
+    },
+    "BudgetConfigViewSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "budget": {
+          "type": "string"
+        },
+        "callsPerDay": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "capabilities": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "editable": {
+          "type": "boolean"
+        },
+        "source": {
+          "enum": [
+            "default",
+            "settings",
+            "env"
+          ],
+          "type": "string"
+        },
+        "spendPerDayUsdMicros": {
+          "anyOf": [
+            {
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "budget",
+        "callsPerDay",
+        "capabilities",
+        "editable",
+        "source",
+        "spendPerDayUsdMicros"
+      ],
+      "type": "object"
+    },
+    "ChannelConfigBodySchema": {
+      "additionalProperties": false,
+      "properties": {
+        "allowlist": {
+          "items": {
+            "maxLength": 140,
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 100,
+          "type": "array"
+        },
+        "botId": {
+          "anyOf": [
+            {
+              "maxLength": 200,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "ChannelStatusSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "allowlistCount": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "botId": {
+          "anyOf": [
+            {
+              "maxLength": 200,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "configured": {
+          "type": "boolean"
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "kind": {
+          "enum": [
+            "telegram",
+            "slack"
+          ],
+          "type": "string"
+        },
+        "lastError": {
+          "anyOf": [
+            {
+              "maxLength": 400,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "maskedAllowlist": {
+          "items": {
+            "maxLength": 80,
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "maxLength": 400,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "running": {
+          "type": "boolean"
+        },
+        "state": {
+          "enum": [
+            "unconfigured",
+            "disabled",
+            "stopped",
+            "running",
+            "error"
+          ],
+          "type": "string"
+        },
+        "unknownOutboxCount": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "allowlistCount",
+        "botId",
+        "configured",
+        "enabled",
+        "kind",
+        "lastError",
+        "maskedAllowlist",
+        "reason",
+        "running",
+        "state",
+        "unknownOutboxCount"
+      ],
+      "type": "object"
+    },
+    "ChannelsCredentialsViewSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "slack": {
+          "additionalProperties": false,
+          "properties": {
+            "botUserId": {
+              "type": "string"
+            },
+            "configured": {
+              "type": "boolean"
+            },
+            "persistent": {
+              "type": "boolean"
+            },
+            "source": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "env",
+                    "vault",
+                    "session",
+                    "settings"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "configured",
+            "persistent",
+            "source"
+          ],
+          "type": "object"
+        },
+        "telegram": {
+          "additionalProperties": false,
+          "properties": {
+            "configured": {
+              "type": "boolean"
+            },
+            "persistent": {
+              "type": "boolean"
+            },
+            "source": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "env",
+                    "vault",
+                    "session",
+                    "settings"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "configured",
+            "persistent",
+            "source"
+          ],
+          "type": "object"
+        }
+      },
+      "required": [
+        "slack",
+        "telegram"
+      ],
+      "type": "object"
+    },
+    "ChannelsReplySchema": {
+      "additionalProperties": false,
+      "properties": {
+        "channels": {
+          "items": {
+            "$ref": "ChannelStatusSchema"
+          },
+          "type": "array"
+        },
+        "ok": {
+          "const": true,
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "channels",
+        "ok"
+      ],
+      "type": "object"
     },
     "CommandResultSchema": {
       "oneOf": [
@@ -1306,10 +2657,10 @@
             }
           },
           "required": [
+            "eventId",
             "kind",
-            "taskId",
             "revision",
-            "eventId"
+            "taskId"
           ],
           "type": "object"
         },
@@ -1369,8 +2720,8 @@
           },
           "required": [
             "kind",
-            "workId",
-            "state"
+            "state",
+            "workId"
           ],
           "type": "object"
         },
@@ -1390,8 +2741,8 @@
           },
           "required": [
             "kind",
-            "versionId",
-            "n"
+            "n",
+            "versionId"
           ],
           "type": "object"
         },
@@ -1411,8 +2762,8 @@
           },
           "required": [
             "kind",
-            "proposalId",
-            "payloadSha256"
+            "payloadSha256",
+            "proposalId"
           ],
           "type": "object"
         },
@@ -1441,9 +2792,9 @@
             }
           },
           "required": [
+            "decision",
             "kind",
             "proposalId",
-            "decision",
             "publicationId"
           ],
           "type": "object"
@@ -1460,8 +2811,8 @@
             }
           },
           "required": [
-            "kind",
-            "botId"
+            "botId",
+            "kind"
           ],
           "type": "object"
         },
@@ -1480,9 +2831,9 @@
             }
           },
           "required": [
+            "botId",
             "kind",
-            "threadId",
-            "botId"
+            "threadId"
           ],
           "type": "object"
         },
@@ -1524,10 +2875,10 @@
             }
           },
           "required": [
-            "kind",
             "botId",
-            "nextBotId",
-            "erased"
+            "erased",
+            "kind",
+            "nextBotId"
           ],
           "type": "object"
         },
@@ -1543,8 +2894,8 @@
             }
           },
           "required": [
-            "kind",
-            "erased"
+            "erased",
+            "kind"
           ],
           "type": "object"
         },
@@ -1574,8 +2925,8 @@
           },
           "required": [
             "kind",
-            "routineId",
             "revision",
+            "routineId",
             "state"
           ],
           "type": "object"
@@ -1603,10 +2954,10 @@
             }
           },
           "required": [
+            "held",
             "kind",
             "revision",
-            "state",
-            "held"
+            "state"
           ],
           "type": "object"
         },
@@ -1635,9 +2986,9 @@
           },
           "required": [
             "kind",
-            "subscriptionId",
             "revision",
-            "state"
+            "state",
+            "subscriptionId"
           ],
           "type": "object"
         },
@@ -1747,11 +3098,11 @@
             }
           },
           "required": [
-            "type",
-            "requestId",
+            "attachments",
             "botId",
+            "requestId",
             "text",
-            "attachments"
+            "type"
           ],
           "type": "object"
         },
@@ -1837,8 +3188,8 @@
                 }
               },
               "required": [
-                "workId",
-                "versionId"
+                "versionId",
+                "workId"
               ],
               "type": "object"
             },
@@ -1857,11 +3208,11 @@
             }
           },
           "required": [
-            "type",
-            "requestId",
+            "attachments",
             "botId",
+            "requestId",
             "text",
-            "attachments"
+            "type"
           ],
           "type": "object"
         },
@@ -1937,10 +3288,10 @@
             }
           },
           "required": [
-            "type",
+            "intent",
             "requestId",
             "taskId",
-            "intent"
+            "type"
           ],
           "type": "object"
         },
@@ -1961,9 +3312,9 @@
             }
           },
           "required": [
-            "type",
             "requestId",
-            "taskId"
+            "taskId",
+            "type"
           ],
           "type": "object"
         },
@@ -2005,12 +3356,12 @@
             }
           },
           "required": [
-            "type",
+            "baseVersionId",
+            "body",
             "requestId",
             "taskId",
-            "baseVersionId",
             "title",
-            "body"
+            "type"
           ],
           "type": "object"
         },
@@ -2047,11 +3398,11 @@
             }
           },
           "required": [
-            "type",
-            "requestId",
             "proposalId",
+            "requestId",
+            "seenRevision",
             "seenVersionId",
-            "seenRevision"
+            "type"
           ],
           "type": "object"
         },
@@ -2072,9 +3423,9 @@
             }
           },
           "required": [
-            "type",
+            "proposalId",
             "requestId",
-            "proposalId"
+            "type"
           ],
           "type": "object"
         },
@@ -2095,8 +3446,8 @@
             }
           },
           "required": [
-            "type",
             "requestId",
+            "type",
             "workId"
           ],
           "type": "object"
@@ -2118,8 +3469,8 @@
             }
           },
           "required": [
-            "type",
             "requestId",
+            "type",
             "workId"
           ],
           "type": "object"
@@ -2141,8 +3492,8 @@
             }
           },
           "required": [
-            "type",
             "requestId",
+            "type",
             "workId"
           ],
           "type": "object"
@@ -2178,12 +3529,12 @@
             }
           },
           "required": [
-            "type",
-            "requestId",
-            "workId",
             "baseVersionId",
+            "body",
+            "requestId",
             "title",
-            "body"
+            "type",
+            "workId"
           ],
           "type": "object"
         },
@@ -2208,10 +3559,10 @@
             }
           },
           "required": [
-            "type",
             "requestId",
-            "workId",
-            "versionId"
+            "type",
+            "versionId",
+            "workId"
           ],
           "type": "object"
         },
@@ -2240,11 +3591,11 @@
             }
           },
           "required": [
-            "type",
+            "destination",
             "requestId",
-            "workId",
+            "type",
             "versionId",
-            "destination"
+            "workId"
           ],
           "type": "object"
         },
@@ -2281,13 +3632,13 @@
             }
           },
           "required": [
-            "type",
-            "requestId",
-            "proposalId",
             "action",
             "destination",
-            "versionId",
-            "payloadSha256"
+            "payloadSha256",
+            "proposalId",
+            "requestId",
+            "type",
+            "versionId"
           ],
           "type": "object"
         },
@@ -2308,9 +3659,9 @@
             }
           },
           "required": [
-            "type",
+            "proposalId",
             "requestId",
-            "proposalId"
+            "type"
           ],
           "type": "object"
         },
@@ -2364,12 +3715,12 @@
             }
           },
           "required": [
-            "type",
-            "requestId",
+            "color",
             "name",
-            "title",
+            "requestId",
             "shape",
-            "color"
+            "title",
+            "type"
           ],
           "type": "object"
         },
@@ -2431,9 +3782,9 @@
             }
           },
           "required": [
-            "type",
+            "botId",
             "requestId",
-            "botId"
+            "type"
           ],
           "type": "object"
         },
@@ -2454,9 +3805,9 @@
             }
           },
           "required": [
-            "type",
+            "botId",
             "requestId",
-            "botId"
+            "type"
           ],
           "type": "object"
         },
@@ -2482,9 +3833,9 @@
             }
           },
           "required": [
-            "type",
+            "botId",
             "requestId",
-            "botId"
+            "type"
           ],
           "type": "object"
         },
@@ -2510,10 +3861,10 @@
             }
           },
           "required": [
-            "type",
             "requestId",
             "threadId",
-            "title"
+            "title",
+            "type"
           ],
           "type": "object"
         },
@@ -2537,10 +3888,10 @@
             }
           },
           "required": [
-            "type",
+            "archived",
             "requestId",
             "threadId",
-            "archived"
+            "type"
           ],
           "type": "object"
         },
@@ -2568,11 +3919,11 @@
             }
           },
           "required": [
-            "type",
-            "requestId",
             "botId",
             "confirmName",
-            "expected"
+            "expected",
+            "requestId",
+            "type"
           ],
           "type": "object"
         },
@@ -2589,8 +3940,8 @@
             }
           },
           "required": [
-            "type",
-            "requestId"
+            "requestId",
+            "type"
           ],
           "type": "object"
         },
@@ -2657,12 +4008,12 @@
             }
           },
           "required": [
-            "type",
-            "requestId",
             "botId",
-            "model",
             "effort",
-            "speed"
+            "model",
+            "requestId",
+            "speed",
+            "type"
           ],
           "type": "object"
         },
@@ -2688,10 +4039,10 @@
             }
           },
           "required": [
-            "type",
-            "requestId",
             "botId",
-            "text"
+            "requestId",
+            "text",
+            "type"
           ],
           "type": "object"
         },
@@ -2726,11 +4077,11 @@
             }
           },
           "required": [
-            "type",
-            "requestId",
             "botId",
             "memoryId",
-            "text"
+            "requestId",
+            "text",
+            "type"
           ],
           "type": "object"
         },
@@ -2755,10 +4106,10 @@
             }
           },
           "required": [
-            "type",
-            "requestId",
             "botId",
-            "memoryId"
+            "memoryId",
+            "requestId",
+            "type"
           ],
           "type": "object"
         },
@@ -2815,15 +4166,15 @@
             }
           },
           "required": [
-            "type",
-            "requestId",
             "botId",
+            "cap",
+            "endsOn",
+            "requestId",
             "text",
             "time",
+            "type",
             "weekdays",
-            "zone",
-            "endsOn",
-            "cap"
+            "zone"
           ],
           "type": "object"
         },
@@ -2885,16 +4236,16 @@
             }
           },
           "required": [
-            "type",
+            "cap",
+            "endsOn",
+            "expectedRevision",
             "requestId",
             "routineId",
-            "expectedRevision",
             "text",
             "time",
+            "type",
             "weekdays",
-            "zone",
-            "endsOn",
-            "cap"
+            "zone"
           ],
           "type": "object"
         },
@@ -2920,10 +4271,10 @@
             }
           },
           "required": [
-            "type",
+            "expectedRevision",
             "requestId",
             "routineId",
-            "expectedRevision"
+            "type"
           ],
           "type": "object"
         },
@@ -2944,9 +4295,9 @@
             }
           },
           "required": [
-            "type",
             "requestId",
-            "routineId"
+            "routineId",
+            "type"
           ],
           "type": "object"
         },
@@ -2972,9 +4323,9 @@
             }
           },
           "required": [
-            "type",
             "requestId",
-            "routineId"
+            "routineId",
+            "type"
           ],
           "type": "object"
         },
@@ -2995,9 +4346,9 @@
             }
           },
           "required": [
-            "type",
             "requestId",
-            "routineId"
+            "routineId",
+            "type"
           ],
           "type": "object"
         },
@@ -3019,9 +4370,9 @@
             }
           },
           "required": [
-            "type",
+            "expectedRevision",
             "requestId",
-            "expectedRevision"
+            "type"
           ],
           "type": "object"
         },
@@ -3038,8 +4389,8 @@
             }
           },
           "required": [
-            "type",
-            "requestId"
+            "requestId",
+            "type"
           ],
           "type": "object"
         },
@@ -3065,9 +4416,9 @@
             }
           },
           "required": [
-            "type",
+            "expectedRevision",
             "requestId",
-            "expectedRevision"
+            "type"
           ],
           "type": "object"
         },
@@ -3118,15 +4469,15 @@
             }
           },
           "required": [
-            "type",
-            "requestId",
-            "botId",
             "accountId",
+            "botId",
+            "fields",
+            "perDay",
+            "requestId",
+            "text",
             "triggerId",
             "triggerSlug",
-            "text",
-            "fields",
-            "perDay"
+            "type"
           ],
           "type": "object"
         },
@@ -3170,13 +4521,13 @@
             }
           },
           "required": [
-            "type",
+            "expectedRevision",
+            "fields",
+            "perDay",
             "requestId",
             "subscriptionId",
-            "expectedRevision",
             "text",
-            "fields",
-            "perDay"
+            "type"
           ],
           "type": "object"
         },
@@ -3202,10 +4553,10 @@
             }
           },
           "required": [
-            "type",
+            "expectedRevision",
             "requestId",
             "subscriptionId",
-            "expectedRevision"
+            "type"
           ],
           "type": "object"
         },
@@ -3226,9 +4577,9 @@
             }
           },
           "required": [
-            "type",
             "requestId",
-            "subscriptionId"
+            "subscriptionId",
+            "type"
           ],
           "type": "object"
         },
@@ -3254,10 +4605,10 @@
             }
           },
           "required": [
-            "type",
+            "expectedRevision",
             "requestId",
             "subscriptionId",
-            "expectedRevision"
+            "type"
           ],
           "type": "object"
         },
@@ -3278,9 +4629,9 @@
             }
           },
           "required": [
-            "type",
             "requestId",
-            "subscriptionId"
+            "subscriptionId",
+            "type"
           ],
           "type": "object"
         },
@@ -3311,8 +4662,8 @@
             }
           },
           "required": [
-            "type",
-            "requestId"
+            "requestId",
+            "type"
           ],
           "type": "object"
         },
@@ -3332,13 +4683,39 @@
             }
           },
           "required": [
-            "type",
+            "autoVisuals",
             "requestId",
-            "autoVisuals"
+            "type"
           ],
           "type": "object"
         }
       ]
+    },
+    "ConnectionLinkSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "after": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z0-9_-]{1,80}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "alias": {
+          "maxLength": 40,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "after",
+        "alias"
+      ],
+      "type": "object"
     },
     "ConnectionOfferSchema": {
       "additionalProperties": false,
@@ -3350,6 +4727,45 @@
       },
       "required": [
         "service"
+      ],
+      "type": "object"
+    },
+    "ConnectionViewSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "botId": {
+          "type": "string"
+        },
+        "createdAt": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "link": {
+          "anyOf": [
+            {
+              "$ref": "LinkViewSchema"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "messageId": {
+          "type": "string"
+        },
+        "toolkit": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "botId",
+        "createdAt",
+        "id",
+        "link",
+        "messageId",
+        "toolkit"
       ],
       "type": "object"
     },
@@ -3373,8 +4789,8 @@
                 }
               },
               "required": [
-                "count",
-                "chars"
+                "chars",
+                "count"
               ],
               "type": "object"
             },
@@ -3425,8 +4841,8 @@
                     }
                   },
                   "required": [
-                    "kind",
-                    "chars"
+                    "chars",
+                    "kind"
                   ],
                   "type": "object"
                 },
@@ -3449,8 +4865,8 @@
                     }
                   },
                   "required": [
-                    "kind",
                     "chars",
+                    "kind",
                     "omittedChars"
                   ],
                   "type": "object"
@@ -3477,8 +4893,8 @@
                 }
               },
               "required": [
-                "full",
                 "brief",
+                "full",
                 "omitted"
               ],
               "type": "object"
@@ -3543,18 +4959,18 @@
                     }
                   },
                   "required": [
-                    "state",
-                    "items",
                     "chars",
-                    "truncated",
-                    "omitted"
+                    "items",
+                    "omitted",
+                    "state",
+                    "truncated"
                   ],
                   "type": "object"
                 }
               },
               "required": [
-                "count",
                 "chars",
+                "count",
                 "overBudget"
               ],
               "type": "object"
@@ -3579,17 +4995,17 @@
             }
           },
           "required": [
-            "policyVersion",
-            "contextSize",
-            "replyStyle",
-            "exchanges",
-            "clippedChars",
-            "deliverable",
-            "memory",
             "attachments",
-            "instructionsChars",
             "baseChars",
+            "clippedChars",
+            "contextSize",
+            "deliverable",
+            "exchanges",
             "inputChars",
+            "instructionsChars",
+            "memory",
+            "policyVersion",
+            "replyStyle",
             "utf8Bytes"
           ],
           "type": "object"
@@ -3612,8 +5028,8 @@
                 }
               },
               "required": [
-                "count",
-                "chars"
+                "chars",
+                "count"
               ],
               "type": "object"
             },
@@ -3669,8 +5085,8 @@
                     }
                   },
                   "required": [
-                    "kind",
-                    "chars"
+                    "chars",
+                    "kind"
                   ],
                   "type": "object"
                 },
@@ -3693,8 +5109,8 @@
                     }
                   },
                   "required": [
-                    "kind",
                     "chars",
+                    "kind",
                     "omittedChars"
                   ],
                   "type": "object"
@@ -3721,8 +5137,8 @@
                 }
               },
               "required": [
-                "full",
                 "brief",
+                "full",
                 "omitted"
               ],
               "type": "object"
@@ -3790,18 +5206,18 @@
                     }
                   },
                   "required": [
-                    "state",
-                    "items",
                     "chars",
-                    "truncated",
-                    "omitted"
+                    "items",
+                    "omitted",
+                    "state",
+                    "truncated"
                   ],
                   "type": "object"
                 }
               },
               "required": [
-                "count",
                 "chars",
+                "count",
                 "overBudget"
               ],
               "type": "object"
@@ -3825,19 +5241,19 @@
             }
           },
           "required": [
-            "policyVersion",
-            "contextSize",
-            "replyStyle",
-            "exchanges",
-            "clippedChars",
-            "deliverable",
-            "memory",
             "attachments",
-            "instructionsChars",
             "baseChars",
+            "clippedChars",
+            "contextSize",
+            "deliverable",
+            "exchanges",
+            "history",
             "inputChars",
-            "utf8Bytes",
-            "history"
+            "instructionsChars",
+            "memory",
+            "policyVersion",
+            "replyStyle",
+            "utf8Bytes"
           ],
           "type": "object"
         },
@@ -3859,8 +5275,8 @@
                 }
               },
               "required": [
-                "count",
-                "chars"
+                "chars",
+                "count"
               ],
               "type": "object"
             },
@@ -3916,8 +5332,8 @@
                     }
                   },
                   "required": [
-                    "kind",
-                    "chars"
+                    "chars",
+                    "kind"
                   ],
                   "type": "object"
                 },
@@ -3940,8 +5356,8 @@
                     }
                   },
                   "required": [
-                    "kind",
                     "chars",
+                    "kind",
                     "omittedChars"
                   ],
                   "type": "object"
@@ -3968,8 +5384,8 @@
                 }
               },
               "required": [
-                "full",
                 "brief",
+                "full",
                 "omitted"
               ],
               "type": "object"
@@ -4037,18 +5453,18 @@
                     }
                   },
                   "required": [
-                    "state",
-                    "items",
                     "chars",
-                    "truncated",
-                    "omitted"
+                    "items",
+                    "omitted",
+                    "state",
+                    "truncated"
                   ],
                   "type": "object"
                 }
               },
               "required": [
-                "count",
                 "chars",
+                "count",
                 "overBudget"
               ],
               "type": "object"
@@ -4089,19 +5505,19 @@
             }
           },
           "required": [
-            "policyVersion",
-            "contextSize",
-            "replyStyle",
-            "exchanges",
-            "clippedChars",
-            "deliverable",
-            "memory",
             "attachments",
-            "instructionsChars",
             "baseChars",
+            "clippedChars",
+            "contextSize",
+            "deliverable",
+            "exchanges",
+            "history",
             "inputChars",
-            "utf8Bytes",
-            "history"
+            "instructionsChars",
+            "memory",
+            "policyVersion",
+            "replyStyle",
+            "utf8Bytes"
           ],
           "type": "object"
         }
@@ -4172,18 +5588,18 @@
         }
       },
       "required": [
-        "messages",
-        "files",
         "deliverables",
-        "publications",
-        "memories",
-        "waiting",
-        "keptReplies",
+        "files",
         "keptDeliverables",
         "keptMentions",
-        "tasks",
+        "keptReplies",
+        "memories",
+        "messages",
+        "publications",
         "routines",
-        "subscriptions"
+        "subscriptions",
+        "tasks",
+        "waiting"
       ],
       "type": "object"
     },
@@ -4202,8 +5618,108 @@
         }
       },
       "required": [
-        "title",
-        "body"
+        "body",
+        "title"
+      ],
+      "type": "object"
+    },
+    "DesktopSettingsPatchSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "keepInBackground": {
+          "type": "boolean"
+        },
+        "notifications": {
+          "type": "boolean"
+        },
+        "startAtLogin": {
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "DesktopSettingsReplySchema": {
+      "additionalProperties": false,
+      "properties": {
+        "available": {
+          "type": "boolean"
+        },
+        "logsDir": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "ok": {
+          "const": true,
+          "type": "boolean"
+        },
+        "settings": {
+          "anyOf": [
+            {
+              "$ref": "DesktopSettingsSchema"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "available",
+        "logsDir",
+        "ok",
+        "settings"
+      ],
+      "type": "object"
+    },
+    "DesktopSettingsSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "keepInBackground": {
+          "type": "boolean"
+        },
+        "notifications": {
+          "type": "boolean"
+        },
+        "startAtLogin": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "keepInBackground",
+        "notifications",
+        "startAtLogin"
+      ],
+      "type": "object"
+    },
+    "DesktopSettingsViewSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "available": {
+          "type": "boolean"
+        },
+        "logsDir": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "settings": {
+          "anyOf": [
+            {
+              "$ref": "DesktopSettingsSchema"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "available",
+        "logsDir",
+        "settings"
       ],
       "type": "object"
     },
@@ -4228,10 +5744,10 @@
         }
       },
       "required": [
-        "url",
-        "spaceId",
         "deviceId",
-        "token"
+        "spaceId",
+        "token",
+        "url"
       ],
       "type": "object"
     },
@@ -4321,8 +5837,8 @@
                   }
                 },
                 "required": [
-                  "model",
                   "effort",
+                  "model",
                   "speed"
                 ],
                 "type": "object"
@@ -4396,8 +5912,8 @@
                       }
                     },
                     "required": [
-                      "model",
                       "effort",
+                      "model",
                       "speed"
                     ],
                     "type": "object"
@@ -4412,23 +5928,23 @@
               }
             },
             "required": [
-              "id",
-              "workId",
               "actorBotId",
-              "threadBotId",
+              "engine",
+              "errorCode",
+              "finishedAt",
+              "id",
               "n",
-              "state",
+              "plan",
+              "requested",
               "stage",
+              "startedAt",
+              "state",
+              "threadBotId",
               "threadId",
               "turnId",
-              "errorCode",
-              "requested",
-              "engine",
+              "usage",
               "used",
-              "plan",
-              "startedAt",
-              "finishedAt",
-              "usage"
+              "workId"
             ],
             "type": "object"
           },
@@ -4483,13 +5999,13 @@
             },
             "required": [
               "budget",
-              "day",
-              "capabilities",
               "calls",
               "callsPerDay",
-              "remaining",
-              "knownMicros",
+              "capabilities",
+              "day",
               "estimatedMicros",
+              "knownMicros",
+              "remaining",
               "unpricedCalls"
             ],
             "type": "object"
@@ -4545,11 +6061,11 @@
               }
             },
             "required": [
-              "engine",
               "configured",
+              "engine",
               "isDefault",
-              "state",
-              "models"
+              "models",
+              "state"
             ],
             "type": "object"
           },
@@ -4572,10 +6088,10 @@
             }
           },
           "required": [
-            "mcp",
-            "webSearch",
             "browser",
-            "composio"
+            "composio",
+            "mcp",
+            "webSearch"
           ],
           "type": "object"
         },
@@ -4649,13 +6165,13 @@
                   }
                 },
                 "required": [
+                  "inputTokens",
+                  "knownCostUsdMicros",
+                  "outputTokens",
                   "provider",
                   "requests",
-                  "inputTokens",
-                  "outputTokens",
-                  "unknownUsageCount",
-                  "knownCostUsdMicros",
-                  "unknownCostCount"
+                  "unknownCostCount",
+                  "unknownUsageCount"
                 ],
                 "type": "object"
               },
@@ -4704,12 +6220,12 @@
               }
             },
             "required": [
+              "actorBotId",
+              "createdAt",
               "id",
               "requestMessageId",
-              "actorBotId",
-              "threadBotId",
               "state",
-              "createdAt",
+              "threadBotId",
               "updatedAt"
             ],
             "type": "object"
@@ -4718,17 +6234,17 @@
         }
       },
       "required": [
+        "activeWorkIds",
+        "attempts",
+        "budgets",
+        "engineState",
+        "providers",
+        "reads",
+        "rev",
         "schemaVersion",
         "spaceId",
-        "rev",
-        "engineState",
-        "activeWorkIds",
-        "works",
-        "attempts",
-        "providers",
-        "budgets",
         "usageToday",
-        "reads"
+        "works"
       ],
       "type": "object"
     },
@@ -4772,8 +6288,118 @@
         }
       },
       "required": [
-        "reply",
-        "deliverable"
+        "deliverable",
+        "reply"
+      ],
+      "type": "object"
+    },
+    "ExecutionViewSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "category": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "logId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "report": {
+          "enum": [
+            "none",
+            "queued",
+            "running",
+            "done",
+            "failed",
+            "suppressed"
+          ],
+          "type": "string"
+        },
+        "state": {
+          "enum": [
+            "approved",
+            "dispatching",
+            "completed",
+            "failed",
+            "blocked",
+            "unknown",
+            "voided"
+          ],
+          "type": "string"
+        },
+        "summary": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "updatedAt": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "category",
+        "id",
+        "logId",
+        "report",
+        "state",
+        "summary",
+        "updatedAt"
+      ],
+      "type": "object"
+    },
+    "GrantViewSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "accountAlias": {
+          "type": "string"
+        },
+        "accountId": {
+          "type": "string"
+        },
+        "botId": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        },
+        "grantedAt": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "schemaSha256": {
+          "type": "string"
+        },
+        "toolSlug": {
+          "type": "string"
+        },
+        "toolkit": {
+          "type": "string"
+        },
+        "version": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "accountAlias",
+        "accountId",
+        "botId",
+        "description",
+        "grantedAt",
+        "id",
+        "schemaSha256",
+        "toolSlug",
+        "toolkit",
+        "version"
       ],
       "type": "object"
     },
@@ -4795,9 +6421,30 @@
         }
       },
       "required": [
-        "goal",
         "coordinated",
+        "goal",
         "why"
+      ],
+      "type": "object"
+    },
+    "HelloSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "partials": {
+          "items": {
+            "$ref": "ReplyPartialSchema"
+          },
+          "type": "array"
+        },
+        "rev": {
+          "maximum": 9007199254740991,
+          "minimum": -9007199254740991,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "partials",
+        "rev"
       ],
       "type": "object"
     },
@@ -4833,8 +6480,8 @@
                   },
                   "required": [
                     "by",
-                    "sourceChars",
-                    "omittedChars"
+                    "omittedChars",
+                    "sourceChars"
                   ],
                   "type": "object"
                 },
@@ -4855,9 +6502,9 @@
               }
             },
             "required": [
-              "requestMessageId",
+              "components",
               "kind",
-              "components"
+              "requestMessageId"
             ],
             "type": "object"
           },
@@ -4871,8 +6518,946 @@
       },
       "required": [
         "budgetChars",
-        "usedChars",
-        "entries"
+        "entries",
+        "usedChars"
+      ],
+      "type": "object"
+    },
+    "HonchoConfigViewSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "baseUrl": {
+          "type": "string"
+        },
+        "configured": {
+          "type": "boolean"
+        },
+        "persistent": {
+          "type": "boolean"
+        },
+        "source": {
+          "anyOf": [
+            {
+              "enum": [
+                "env",
+                "vault",
+                "session",
+                "settings"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "timeoutMs": {
+          "maximum": 120000,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "workspacePrefix": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "configured",
+        "persistent",
+        "source"
+      ],
+      "type": "object"
+    },
+    "IntegrationRemoveInputSchema": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "section": {
+              "enum": [
+                "telegram",
+                "slack",
+                "honcho",
+                "webSearch",
+                "podman",
+                "mobile"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "section"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "budget": {
+              "maxLength": 60,
+              "pattern": "^[a-z][a-z0-9]*(\\.[a-z][a-z0-9]*)*$",
+              "type": "string"
+            },
+            "section": {
+              "const": "budget",
+              "type": "string"
+            }
+          },
+          "required": [
+            "budget",
+            "section"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "IntegrationSaveInputSchema": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "section": {
+              "const": "telegram",
+              "type": "string"
+            },
+            "token": {
+              "maxLength": 1024,
+              "type": "string"
+            }
+          },
+          "required": [
+            "section",
+            "token"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "appToken": {
+              "maxLength": 1024,
+              "type": "string"
+            },
+            "botToken": {
+              "maxLength": 1024,
+              "type": "string"
+            },
+            "botUserId": {
+              "maxLength": 64,
+              "type": "string"
+            },
+            "section": {
+              "const": "slack",
+              "type": "string"
+            }
+          },
+          "required": [
+            "section"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "apiKey": {
+              "maxLength": 1024,
+              "type": "string"
+            },
+            "baseUrl": {
+              "maxLength": 2048,
+              "type": "string"
+            },
+            "section": {
+              "const": "honcho",
+              "type": "string"
+            },
+            "timeoutMs": {
+              "maximum": 120000,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "workspacePrefix": {
+              "pattern": "^[a-zA-Z0-9_-]{1,40}$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "baseUrl",
+            "section",
+            "workspacePrefix"
+          ],
+          "type": "object"
+        },
+        {
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "baseUrl": {
+                  "maxLength": 2048,
+                  "type": "string"
+                },
+                "local": {
+                  "type": "boolean"
+                },
+                "provider": {
+                  "const": "searxng",
+                  "type": "string"
+                },
+                "section": {
+                  "const": "webSearch",
+                  "type": "string"
+                },
+                "timeoutMs": {
+                  "maximum": 120000,
+                  "minimum": 1,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "baseUrl",
+                "provider",
+                "section"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "apiKey": {
+                  "maxLength": 1024,
+                  "type": "string"
+                },
+                "provider": {
+                  "enum": [
+                    "brave",
+                    "tavily"
+                  ],
+                  "type": "string"
+                },
+                "section": {
+                  "const": "webSearch",
+                  "type": "string"
+                },
+                "timeoutMs": {
+                  "maximum": 120000,
+                  "minimum": 1,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "provider",
+                "section"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "budget": {
+              "maxLength": 60,
+              "pattern": "^[a-z][a-z0-9]*(\\.[a-z][a-z0-9]*)*$",
+              "type": "string"
+            },
+            "callsPerDay": {
+              "maximum": 1000000,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "section": {
+              "const": "budget",
+              "type": "string"
+            },
+            "spendPerDayUsdMicros": {
+              "anyOf": [
+                {
+                  "maximum": 9007199254740991,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "budget",
+            "callsPerDay",
+            "section"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "browserImage": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            },
+            "sandboxImage": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            },
+            "section": {
+              "const": "podman",
+              "type": "string"
+            }
+          },
+          "required": [
+            "section"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "allowedOrigins": {
+              "items": {
+                "maxLength": 2048,
+                "type": "string"
+              },
+              "maxItems": 32,
+              "type": "array"
+            },
+            "bind": {
+              "maxLength": 256,
+              "type": "string"
+            },
+            "certPath": {
+              "maxLength": 4096,
+              "minLength": 1,
+              "type": "string"
+            },
+            "keyPath": {
+              "maxLength": 4096,
+              "minLength": 1,
+              "type": "string"
+            },
+            "section": {
+              "const": "mobile",
+              "type": "string"
+            },
+            "url": {
+              "maxLength": 2048,
+              "type": "string"
+            }
+          },
+          "required": [
+            "certPath",
+            "keyPath",
+            "section",
+            "url"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "IntegrationsConfigReplySchema": {
+      "additionalProperties": false,
+      "properties": {
+        "budgets": {
+          "items": {
+            "$ref": "BudgetConfigViewSchema"
+          },
+          "type": "array"
+        },
+        "channels": {
+          "$ref": "ChannelsCredentialsViewSchema"
+        },
+        "honcho": {
+          "$ref": "HonchoConfigViewSchema"
+        },
+        "mobile": {
+          "$ref": "MobileConfigViewSchema"
+        },
+        "ok": {
+          "const": true,
+          "type": "boolean"
+        },
+        "podman": {
+          "$ref": "PodmanConfigViewSchema"
+        },
+        "vaultPersistent": {
+          "type": "boolean"
+        },
+        "webSearch": {
+          "$ref": "WebSearchConfigViewSchema"
+        }
+      },
+      "required": [
+        "budgets",
+        "channels",
+        "honcho",
+        "mobile",
+        "ok",
+        "podman",
+        "vaultPersistent",
+        "webSearch"
+      ],
+      "type": "object"
+    },
+    "IntegrationsConfigViewSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "budgets": {
+          "items": {
+            "$ref": "BudgetConfigViewSchema"
+          },
+          "type": "array"
+        },
+        "channels": {
+          "$ref": "ChannelsCredentialsViewSchema"
+        },
+        "honcho": {
+          "$ref": "HonchoConfigViewSchema"
+        },
+        "mobile": {
+          "$ref": "MobileConfigViewSchema"
+        },
+        "podman": {
+          "$ref": "PodmanConfigViewSchema"
+        },
+        "vaultPersistent": {
+          "type": "boolean"
+        },
+        "webSearch": {
+          "$ref": "WebSearchConfigViewSchema"
+        }
+      },
+      "required": [
+        "budgets",
+        "channels",
+        "honcho",
+        "mobile",
+        "podman",
+        "vaultPersistent",
+        "webSearch"
+      ],
+      "type": "object"
+    },
+    "LinkRequestSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "alias": {
+          "maxLength": 40,
+          "minLength": 1,
+          "type": "string"
+        },
+        "serviceId": {
+          "pattern": "^[A-Za-z0-9_.:-]{1,120}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "alias",
+        "serviceId"
+      ],
+      "type": "object"
+    },
+    "LinkViewSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "accountId": {
+          "type": "string"
+        },
+        "createdAt": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "state": {
+          "enum": [
+            "pending",
+            "active",
+            "failed"
+          ],
+          "type": "string"
+        },
+        "toolkit": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "accountId",
+        "createdAt",
+        "id",
+        "state",
+        "toolkit"
+      ],
+      "type": "object"
+    },
+    "MemoryCommandSchema": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "acknowledged": {
+              "const": true,
+              "type": "boolean"
+            },
+            "botId": {
+              "pattern": "^[A-Za-z0-9_-]{1,80}$",
+              "type": "string"
+            },
+            "label": {
+              "maxLength": 60,
+              "minLength": 1,
+              "type": "string"
+            },
+            "requestId": {
+              "pattern": "^[A-Za-z0-9_-]{8,80}$",
+              "type": "string"
+            },
+            "type": {
+              "const": "memory.enable",
+              "type": "string"
+            }
+          },
+          "required": [
+            "acknowledged",
+            "botId",
+            "label",
+            "requestId",
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "botId": {
+              "pattern": "^[A-Za-z0-9_-]{1,80}$",
+              "type": "string"
+            },
+            "memoryIds": {
+              "items": {
+                "pattern": "^[A-Za-z0-9_-]{1,80}$",
+                "type": "string"
+              },
+              "maxItems": 50,
+              "minItems": 1,
+              "type": "array"
+            },
+            "requestId": {
+              "pattern": "^[A-Za-z0-9_-]{8,80}$",
+              "type": "string"
+            },
+            "type": {
+              "const": "memory.import",
+              "type": "string"
+            }
+          },
+          "required": [
+            "botId",
+            "memoryIds",
+            "requestId",
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "botId": {
+              "pattern": "^[A-Za-z0-9_-]{1,80}$",
+              "type": "string"
+            },
+            "requestId": {
+              "pattern": "^[A-Za-z0-9_-]{8,80}$",
+              "type": "string"
+            },
+            "text": {
+              "maxLength": 500,
+              "minLength": 1,
+              "type": "string"
+            },
+            "type": {
+              "const": "memory.declare",
+              "type": "string"
+            }
+          },
+          "required": [
+            "botId",
+            "requestId",
+            "text",
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "baseRevision": {
+              "exclusiveMinimum": 0,
+              "maximum": 9007199254740991,
+              "type": "integer"
+            },
+            "botId": {
+              "pattern": "^[A-Za-z0-9_-]{1,80}$",
+              "type": "string"
+            },
+            "declarationId": {
+              "pattern": "^[A-Za-z0-9_-]{1,80}$",
+              "type": "string"
+            },
+            "requestId": {
+              "pattern": "^[A-Za-z0-9_-]{8,80}$",
+              "type": "string"
+            },
+            "text": {
+              "maxLength": 500,
+              "minLength": 1,
+              "type": "string"
+            },
+            "type": {
+              "const": "memory.correct",
+              "type": "string"
+            }
+          },
+          "required": [
+            "baseRevision",
+            "botId",
+            "declarationId",
+            "requestId",
+            "text",
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "botId": {
+              "pattern": "^[A-Za-z0-9_-]{1,80}$",
+              "type": "string"
+            },
+            "requestId": {
+              "pattern": "^[A-Za-z0-9_-]{8,80}$",
+              "type": "string"
+            },
+            "target": {
+              "oneOf": [
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "declarationId": {
+                      "pattern": "^[A-Za-z0-9_-]{1,80}$",
+                      "type": "string"
+                    },
+                    "kind": {
+                      "const": "declaration",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "declarationId",
+                    "kind"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "kind": {
+                      "const": "message",
+                      "type": "string"
+                    },
+                    "messageId": {
+                      "pattern": "^[A-Za-z0-9_-]{1,80}$",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "messageId"
+                  ],
+                  "type": "object"
+                }
+              ]
+            },
+            "type": {
+              "const": "memory.exclude",
+              "type": "string"
+            }
+          },
+          "required": [
+            "botId",
+            "requestId",
+            "target",
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "botId": {
+              "pattern": "^[A-Za-z0-9_-]{1,80}$",
+              "type": "string"
+            },
+            "confirmLabel": {
+              "maxLength": 60,
+              "type": "string"
+            },
+            "requestId": {
+              "pattern": "^[A-Za-z0-9_-]{8,80}$",
+              "type": "string"
+            },
+            "type": {
+              "const": "memory.forget",
+              "type": "string"
+            }
+          },
+          "required": [
+            "botId",
+            "confirmLabel",
+            "requestId",
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "acknowledged": {
+              "const": true,
+              "type": "boolean"
+            },
+            "botId": {
+              "pattern": "^[A-Za-z0-9_-]{1,80}$",
+              "type": "string"
+            },
+            "confirmLabel": {
+              "maxLength": 60,
+              "type": "string"
+            },
+            "requestId": {
+              "pattern": "^[A-Za-z0-9_-]{8,80}$",
+              "type": "string"
+            },
+            "type": {
+              "const": "memory.reset",
+              "type": "string"
+            }
+          },
+          "required": [
+            "acknowledged",
+            "botId",
+            "confirmLabel",
+            "requestId",
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "botId": {
+              "pattern": "^[A-Za-z0-9_-]{1,80}$",
+              "type": "string"
+            },
+            "requestId": {
+              "pattern": "^[A-Za-z0-9_-]{8,80}$",
+              "type": "string"
+            },
+            "type": {
+              "const": "memory.resume",
+              "type": "string"
+            }
+          },
+          "required": [
+            "botId",
+            "requestId",
+            "type"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "MemoryResultSchema": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "botId": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "scope",
+              "type": "string"
+            },
+            "state": {
+              "enum": [
+                "preparing",
+                "active",
+                "withdrawal_pending",
+                "withdrawal_unverified",
+                "reset_pending"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "botId",
+            "kind",
+            "state"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "botId": {
+              "type": "string"
+            },
+            "declarationIds": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "kind": {
+              "const": "declarations",
+              "type": "string"
+            }
+          },
+          "required": [
+            "botId",
+            "declarationIds",
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "botId": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "excluded",
+              "type": "string"
+            },
+            "sourceId": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "botId",
+            "kind",
+            "sourceId"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "MemoryViewSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "recalls": {
+          "additionalProperties": {
+            "additionalProperties": false,
+            "properties": {
+              "sources": {
+                "maximum": 9007199254740991,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "state": {
+                "enum": [
+                  "used",
+                  "empty",
+                  "unavailable",
+                  "suspended"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "sources",
+              "state"
+            ],
+            "type": "object"
+          },
+          "propertyNames": {
+            "type": "string"
+          },
+          "type": "object"
+        },
+        "scopes": {
+          "items": {
+            "$ref": "ScopeViewSchema"
+          },
+          "type": "array"
+        },
+        "status": {
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "state": {
+                  "const": "off",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "state"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "budget": {
+                  "anyOf": [
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "calls": {
+                          "maximum": 9007199254740991,
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "callsPerDay": {
+                          "maximum": 9007199254740991,
+                          "minimum": 0,
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "calls",
+                        "callsPerDay"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "state": {
+                  "const": "ready",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "budget",
+                "state"
+              ],
+              "type": "object"
+            }
+          ]
+        }
+      },
+      "required": [
+        "recalls",
+        "scopes",
+        "status"
       ],
       "type": "object"
     },
@@ -4896,8 +7481,67 @@
       },
       "required": [
         "botId",
-        "start",
-        "end"
+        "end",
+        "start"
+      ],
+      "type": "object"
+    },
+    "MobileConfigViewSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "allowedOrigins": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "bind": {
+          "type": "string"
+        },
+        "certPath": {
+          "type": "string"
+        },
+        "configured": {
+          "type": "boolean"
+        },
+        "keyPath": {
+          "type": "string"
+        },
+        "lastError": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "running": {
+          "type": "boolean"
+        },
+        "source": {
+          "anyOf": [
+            {
+              "enum": [
+                "env",
+                "vault",
+                "session",
+                "settings"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "url": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "allowedOrigins",
+        "configured",
+        "lastError",
+        "running",
+        "source"
       ],
       "type": "object"
     },
@@ -4944,8 +7588,8 @@
             }
           },
           "required": [
-            "ok",
-            "message"
+            "message",
+            "ok"
           ],
           "type": "object"
         }
@@ -4975,8 +7619,8 @@
                   }
                 },
                 "required": [
-                  "model",
                   "effort",
+                  "model",
                   "speed"
                 ],
                 "type": "object"
@@ -5081,13 +7725,13 @@
                     }
                   },
                   "required": [
-                    "id",
+                    "archivedAt",
                     "botId",
-                    "title",
-                    "isDefault",
                     "createdAt",
-                    "updatedAt",
-                    "archivedAt"
+                    "id",
+                    "isDefault",
+                    "title",
+                    "updatedAt"
                   ],
                   "type": "object"
                 },
@@ -5098,18 +7742,18 @@
               }
             },
             "required": [
-              "id",
-              "name",
-              "title",
-              "shape",
-              "color",
-              "instructions",
-              "replyStyle",
-              "contextSize",
               "choice",
+              "color",
+              "contextSize",
+              "deletion",
+              "id",
+              "instructions",
               "memories",
               "memoryChars",
-              "deletion"
+              "name",
+              "replyStyle",
+              "shape",
+              "title"
             ],
             "type": "object"
           },
@@ -5150,16 +7794,16 @@
               }
             },
             "required": [
-              "id",
-              "threadBotId",
-              "workId",
+              "body",
               "botId",
+              "createdAt",
+              "id",
+              "payloadSha256",
+              "threadBotId",
+              "title",
               "versionId",
               "versionN",
-              "title",
-              "body",
-              "payloadSha256",
-              "createdAt"
+              "workId"
             ],
             "type": "object"
           },
@@ -5177,8 +7821,8 @@
                 }
               },
               "required": [
-                "used",
-                "max"
+                "max",
+                "used"
               ],
               "type": "object"
             },
@@ -5194,8 +7838,8 @@
                     }
                   },
                   "required": [
-                    "window",
-                    "departed"
+                    "departed",
+                    "window"
                   ],
                   "type": "object"
                 },
@@ -5246,10 +7890,10 @@
                     }
                   },
                   "required": [
-                    "window",
                     "decidedAt",
+                    "delivery",
                     "outcome",
-                    "delivery"
+                    "window"
                   ],
                   "type": "object"
                 },
@@ -5280,13 +7924,13 @@
             }
           },
           "required": [
-            "state",
-            "held",
-            "nextAt",
-            "intervalMinutes",
-            "quietUntil",
             "departures",
-            "last"
+            "held",
+            "intervalMinutes",
+            "last",
+            "nextAt",
+            "quietUntil",
+            "state"
           ],
           "type": "object"
         },
@@ -5315,8 +7959,8 @@
                 }
               },
               "required": [
-                "state",
-                "message"
+                "message",
+                "state"
               ],
               "type": "object"
             },
@@ -5361,9 +8005,9 @@
                             }
                           },
                           "required": [
+                            "description",
                             "id",
-                            "name",
-                            "description"
+                            "name"
                           ],
                           "type": "object"
                         },
@@ -5371,11 +8015,11 @@
                       }
                     },
                     "required": [
-                      "id",
-                      "displayName",
-                      "isDefault",
-                      "efforts",
                       "defaultEffort",
+                      "displayName",
+                      "efforts",
+                      "id",
+                      "isDefault",
                       "speeds"
                     ],
                     "type": "object"
@@ -5388,9 +8032,9 @@
                 }
               },
               "required": [
-                "state",
                 "account",
-                "models"
+                "models",
+                "state"
               ],
               "type": "object"
             }
@@ -5512,9 +8156,9 @@
                           }
                         },
                         "required": [
-                          "receivedAt",
                           "outcome",
                           "reason",
+                          "receivedAt",
                           "workId"
                         ],
                         "type": "object"
@@ -5559,15 +8203,15 @@
                   }
                 },
                 "required": [
-                  "id",
-                  "botId",
-                  "triggerSlug",
-                  "state",
-                  "revision",
-                  "perDay",
                   "account",
+                  "botId",
+                  "id",
+                  "last",
+                  "perDay",
+                  "revision",
+                  "state",
                   "today",
-                  "last"
+                  "triggerSlug"
                 ],
                 "type": "object"
               },
@@ -5594,8 +8238,8 @@
                     }
                   },
                   "required": [
-                    "name",
-                    "chars"
+                    "chars",
+                    "name"
                   ],
                   "type": "object"
                 },
@@ -5652,15 +8296,15 @@
                     }
                   },
                   "required": [
-                    "id",
-                    "name",
-                    "mediaType",
                     "byteLength",
-                    "sha256",
-                    "pageCount",
-                    "truncated",
                     "chars",
-                    "note"
+                    "id",
+                    "mediaType",
+                    "name",
+                    "note",
+                    "pageCount",
+                    "sha256",
+                    "truncated"
                   ],
                   "type": "object"
                 },
@@ -5681,8 +8325,8 @@
                       }
                     },
                     "required": [
-                      "goal",
                       "coordinated",
+                      "goal",
                       "why"
                     ],
                     "type": "object"
@@ -5735,9 +8379,9 @@
                           }
                         },
                         "required": [
+                          "date",
                           "kind",
-                          "routineId",
-                          "date"
+                          "routineId"
                         ],
                         "type": "object"
                       },
@@ -5796,15 +8440,15 @@
               }
             },
             "required": [
-              "id",
-              "threadBotId",
+              "attachments",
               "botId",
+              "createdAt",
+              "id",
+              "mentions",
               "role",
               "text",
-              "workId",
-              "createdAt",
-              "mentions",
-              "attachments"
+              "threadBotId",
+              "workId"
             ],
             "type": "object"
           },
@@ -5846,8 +8490,8 @@
                     }
                   },
                   "required": [
-                    "sha256",
-                    "mediaType"
+                    "mediaType",
+                    "sha256"
                   ],
                   "type": "object"
                 },
@@ -6009,9 +8653,9 @@
                         }
                       },
                       "required": [
-                        "kind",
-                        "date",
                         "at",
+                        "date",
+                        "kind",
                         "offsetMinutes",
                         "repeated"
                       ],
@@ -6028,8 +8672,8 @@
                         }
                       },
                       "required": [
-                        "kind",
-                        "date"
+                        "date",
+                        "kind"
                       ],
                       "type": "object"
                     }
@@ -6048,21 +8692,21 @@
               }
             },
             "required": [
-              "id",
+              "admitted",
               "botId",
+              "cap",
+              "endedBecause",
+              "endsOn",
+              "heldOn",
+              "id",
+              "last",
               "revision",
+              "state",
               "text",
               "time",
-              "weekdays",
-              "zone",
-              "endsOn",
-              "cap",
-              "admitted",
-              "state",
-              "endedBecause",
-              "heldOn",
               "upcoming",
-              "last"
+              "weekdays",
+              "zone"
             ],
             "type": "object"
           },
@@ -6111,11 +8755,11 @@
                   },
                   "required": [
                     "botId",
+                    "error",
                     "n",
-                    "step",
                     "state",
-                    "turnAccepted",
-                    "error"
+                    "step",
+                    "turnAccepted"
                   ],
                   "type": "object"
                 },
@@ -6155,10 +8799,10 @@
                             }
                           },
                           "required": [
-                            "state",
                             "attemptN",
-                            "step",
                             "botId",
+                            "state",
+                            "step",
                             "turnId"
                           ],
                           "type": "object"
@@ -6177,9 +8821,9 @@
                             }
                           },
                           "required": [
+                            "botId",
                             "state",
-                            "step",
-                            "botId"
+                            "step"
                           ],
                           "type": "object"
                         },
@@ -6194,8 +8838,8 @@
                             }
                           },
                           "required": [
-                            "state",
-                            "notSent"
+                            "notSent",
+                            "state"
                           ],
                           "type": "object"
                         },
@@ -6210,8 +8854,8 @@
                             }
                           },
                           "required": [
-                            "state",
-                            "byRevision"
+                            "byRevision",
+                            "state"
                           ],
                           "type": "object"
                         },
@@ -6243,12 +8887,12 @@
                     }
                   },
                   "required": [
+                    "createdAt",
+                    "delivery",
                     "id",
                     "kind",
-                    "text",
                     "revision",
-                    "createdAt",
-                    "delivery"
+                    "text"
                   ],
                   "type": "object"
                 },
@@ -6287,9 +8931,9 @@
                         },
                         "required": [
                           "botId",
-                          "step",
                           "n",
-                          "state"
+                          "state",
+                          "step"
                         ],
                         "type": "object"
                       },
@@ -6306,12 +8950,12 @@
                     }
                   },
                   "required": [
-                    "id",
                     "fromBotId",
                     "fromStep",
+                    "id",
+                    "readBy",
                     "toStep",
-                    "versionN",
-                    "readBy"
+                    "versionN"
                   ],
                   "type": "object"
                 },
@@ -6359,13 +9003,13 @@
                       }
                     },
                     "required": [
-                      "botId",
-                      "step",
-                      "reply",
-                      "title",
                       "body",
+                      "botId",
                       "complete",
                       "readable",
+                      "reply",
+                      "step",
+                      "title",
                       "updatedAt"
                     ],
                     "type": "object"
@@ -6404,13 +9048,13 @@
                     }
                   },
                   "required": [
-                    "id",
-                    "title",
-                    "body",
-                    "state",
-                    "reason",
                     "baseVersionN",
-                    "revision"
+                    "body",
+                    "id",
+                    "reason",
+                    "revision",
+                    "state",
+                    "title"
                   ],
                   "type": "object"
                 },
@@ -6454,23 +9098,23 @@
               }
             },
             "required": [
-              "id",
-              "threadBotId",
               "authorBotId",
-              "reviewerBotId",
               "authorWorkId",
-              "requestMessageId",
-              "revision",
-              "goal",
-              "status",
-              "canContinue",
-              "maxCalls",
               "calls",
-              "events",
-              "handoffs",
-              "proposals",
-              "progress",
+              "canContinue",
               "createdAt",
+              "events",
+              "goal",
+              "handoffs",
+              "id",
+              "maxCalls",
+              "progress",
+              "proposals",
+              "requestMessageId",
+              "reviewerBotId",
+              "revision",
+              "status",
+              "threadBotId",
               "updatedAt"
             ],
             "type": "object"
@@ -6523,8 +9167,8 @@
                               }
                             },
                             "required": [
-                              "model",
                               "effort",
+                              "model",
                               "speed"
                             ],
                             "type": "object"
@@ -6536,10 +9180,10 @@
                       }
                     },
                     "required": [
-                      "n",
-                      "state",
-                      "stage",
                       "error",
+                      "n",
+                      "stage",
+                      "state",
                       "used"
                     ],
                     "type": "object"
@@ -6604,15 +9248,15 @@
                     }
                   },
                   "required": [
-                    "id",
-                    "versionId",
-                    "versionN",
                     "action",
+                    "body",
                     "destination",
+                    "id",
                     "payloadSha256",
                     "state",
                     "title",
-                    "body"
+                    "versionId",
+                    "versionN"
                   ],
                   "type": "object"
                 },
@@ -6686,13 +9330,13 @@
                     }
                   },
                   "required": [
+                    "body",
+                    "createdAt",
                     "id",
                     "n",
-                    "title",
-                    "body",
-                    "source",
                     "restoredFromN",
-                    "createdAt"
+                    "source",
+                    "title"
                   ],
                   "type": "object"
                 },
@@ -6700,20 +9344,20 @@
               }
             },
             "required": [
-              "next",
-              "lastFact",
-              "id",
-              "threadBotId",
+              "attempt",
               "botId",
-              "taskId",
+              "createdAt",
+              "id",
+              "lastFact",
+              "next",
+              "proposals",
               "requestMessageId",
               "state",
+              "taskId",
+              "threadBotId",
               "title",
-              "createdAt",
               "updatedAt",
-              "attempt",
-              "versions",
-              "proposals"
+              "versions"
             ],
             "type": "object"
           },
@@ -6721,17 +9365,17 @@
         }
       },
       "required": [
-        "schemaVersion",
-        "rev",
-        "spaceId",
-        "erasure",
-        "purged",
         "bots",
-        "messages",
-        "works",
-        "tasks",
         "carnet",
-        "engine"
+        "engine",
+        "erasure",
+        "messages",
+        "purged",
+        "rev",
+        "schemaVersion",
+        "spaceId",
+        "tasks",
+        "works"
       ],
       "type": "object"
     },
@@ -6763,11 +9407,11 @@
         }
       },
       "required": [
-        "pairingId",
-        "secret",
         "deviceId",
         "deviceName",
-        "deviceToken"
+        "deviceToken",
+        "pairingId",
+        "secret"
       ],
       "type": "object"
     },
@@ -6799,12 +9443,12 @@
         }
       },
       "required": [
-        "version",
-        "url",
-        "spaceId",
+        "expiresAt",
         "pairingId",
         "secret",
-        "expiresAt"
+        "spaceId",
+        "url",
+        "version"
       ],
       "type": "object"
     },
@@ -6830,10 +9474,56 @@
         }
       },
       "required": [
-        "state",
+        "confirmCode",
         "deviceId",
         "spaceId",
-        "confirmCode"
+        "state"
+      ],
+      "type": "object"
+    },
+    "PodmanConfigViewSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "browserImage": {
+          "type": "string"
+        },
+        "configured": {
+          "type": "boolean"
+        },
+        "podmanAvailable": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "podmanBin": {
+          "type": "string"
+        },
+        "sandboxImage": {
+          "type": "string"
+        },
+        "source": {
+          "anyOf": [
+            {
+              "enum": [
+                "env",
+                "vault",
+                "session",
+                "settings"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "configured",
+        "podmanAvailable",
+        "podmanBin",
+        "source"
       ],
       "type": "object"
     },
@@ -6866,8 +9556,8 @@
         }
       },
       "required": [
-        "sha256",
-        "mediaType"
+        "mediaType",
+        "sha256"
       ],
       "type": "object"
     },
@@ -6897,6 +9587,456 @@
       ],
       "type": "object"
     },
+    "ProvenanceSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "messageId": {
+          "type": "string"
+        },
+        "omitted": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "recall": {
+          "enum": [
+            "none",
+            "used",
+            "empty",
+            "unavailable",
+            "suspended"
+          ],
+          "type": "string"
+        },
+        "sources": {
+          "items": {
+            "oneOf": [
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "createdAt": {
+                    "type": "string"
+                  },
+                  "declarationId": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "kind": {
+                    "enum": [
+                      "declaration",
+                      "message"
+                    ],
+                    "type": "string"
+                  },
+                  "messageId": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "revision": {
+                    "exclusiveMinimum": 0,
+                    "maximum": 9007199254740991,
+                    "type": "integer"
+                  },
+                  "state": {
+                    "const": "authorized",
+                    "type": "string"
+                  },
+                  "text": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "createdAt",
+                  "declarationId",
+                  "kind",
+                  "messageId",
+                  "revision",
+                  "state",
+                  "text"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "kind": {
+                    "enum": [
+                      "declaration",
+                      "message"
+                    ],
+                    "type": "string"
+                  },
+                  "state": {
+                    "const": "withdrawn",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "state"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "messageId",
+        "omitted",
+        "recall",
+        "sources"
+      ],
+      "type": "object"
+    },
+    "ProviderConfigInputSchema": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "apiKey": {
+              "maxLength": 1024,
+              "type": "string"
+            },
+            "provider": {
+              "enum": [
+                "openai",
+                "anthropic",
+                "gemini",
+                "xai"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "apiKey",
+            "provider"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "apiKey": {
+              "maxLength": 1024,
+              "type": "string"
+            },
+            "baseUrl": {
+              "maxLength": 2048,
+              "type": "string"
+            },
+            "model": {
+              "maxLength": 200,
+              "type": "string"
+            },
+            "provider": {
+              "const": "local",
+              "type": "string"
+            }
+          },
+          "required": [
+            "baseUrl",
+            "provider"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "apiKey": {
+              "maxLength": 1024,
+              "type": "string"
+            },
+            "baseUrl": {
+              "maxLength": 2048,
+              "type": "string"
+            },
+            "model": {
+              "maxLength": 200,
+              "type": "string"
+            },
+            "preset": {
+              "enum": [
+                "openrouter",
+                "trustedrouter",
+                "privatemode",
+                "bedrock",
+                "litellm",
+                "custom"
+              ],
+              "type": "string"
+            },
+            "provider": {
+              "const": "compatible",
+              "type": "string"
+            },
+            "region": {
+              "enum": [
+                "us-east-1",
+                "us-west-2",
+                "ca-central-1",
+                "sa-east-1",
+                "eu-central-1",
+                "eu-central-2",
+                "eu-north-1",
+                "eu-south-1",
+                "eu-south-2",
+                "eu-west-1",
+                "eu-west-2",
+                "eu-west-3",
+                "ap-northeast-1",
+                "ap-northeast-2",
+                "ap-northeast-3",
+                "ap-south-1",
+                "ap-south-2",
+                "ap-southeast-1",
+                "ap-southeast-2"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "preset",
+            "provider"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "ProviderConfigViewSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "authMode": {
+          "anyOf": [
+            {
+              "enum": [
+                "api_key",
+                "oauth"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "baseUrl": {
+          "type": "string"
+        },
+        "configured": {
+          "type": "boolean"
+        },
+        "model": {
+          "type": "string"
+        },
+        "persistent": {
+          "type": "boolean"
+        },
+        "preset": {
+          "enum": [
+            "openrouter",
+            "trustedrouter",
+            "privatemode",
+            "bedrock",
+            "litellm",
+            "custom"
+          ],
+          "type": "string"
+        },
+        "provider": {
+          "enum": [
+            "openai",
+            "anthropic",
+            "gemini",
+            "local",
+            "xai",
+            "compatible"
+          ],
+          "type": "string"
+        },
+        "region": {
+          "enum": [
+            "us-east-1",
+            "us-west-2",
+            "ca-central-1",
+            "sa-east-1",
+            "eu-central-1",
+            "eu-central-2",
+            "eu-north-1",
+            "eu-south-1",
+            "eu-south-2",
+            "eu-west-1",
+            "eu-west-2",
+            "eu-west-3",
+            "ap-northeast-1",
+            "ap-northeast-2",
+            "ap-northeast-3",
+            "ap-south-1",
+            "ap-south-2",
+            "ap-southeast-1",
+            "ap-southeast-2"
+          ],
+          "type": "string"
+        },
+        "source": {
+          "anyOf": [
+            {
+              "enum": [
+                "env",
+                "vault",
+                "session",
+                "settings"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "configured",
+        "persistent",
+        "provider",
+        "source"
+      ],
+      "type": "object"
+    },
+    "ProviderKeySchema": {
+      "additionalProperties": false,
+      "properties": {
+        "apiKey": {
+          "pattern": "^[\\x21-\\x7e]{8,256}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "apiKey"
+      ],
+      "type": "object"
+    },
+    "ProviderRefreshSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "provider": {
+          "enum": [
+            "local",
+            "xai",
+            "compatible"
+          ],
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "ProviderRemoveSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "provider": {
+          "enum": [
+            "openai",
+            "anthropic",
+            "gemini",
+            "local",
+            "xai",
+            "compatible"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "provider"
+      ],
+      "type": "object"
+    },
+    "ProvidersConfigReplySchema": {
+      "additionalProperties": false,
+      "properties": {
+        "ok": {
+          "const": true,
+          "type": "boolean"
+        },
+        "providers": {
+          "items": {
+            "$ref": "ProviderConfigViewSchema"
+          },
+          "type": "array"
+        },
+        "vaultPersistent": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "ok",
+        "providers",
+        "vaultPersistent"
+      ],
+      "type": "object"
+    },
+    "ReplyPartialSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "attemptId": {
+          "type": "string"
+        },
+        "botId": {
+          "type": "string"
+        },
+        "final": {
+          "type": "boolean"
+        },
+        "n": {
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991,
+          "type": "integer"
+        },
+        "reply": {
+          "type": "string"
+        },
+        "seq": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "threadBotId": {
+          "type": "string"
+        },
+        "workId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "attemptId",
+        "botId",
+        "final",
+        "n",
+        "reply",
+        "seq",
+        "threadBotId",
+        "workId"
+      ],
+      "type": "object"
+    },
+    "RevSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "rev": {
+          "maximum": 9007199254740991,
+          "minimum": -9007199254740991,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "rev"
+      ],
+      "type": "object"
+    },
     "RoutineRepeatSchema": {
       "oneOf": [
         {
@@ -6913,8 +10053,8 @@
             }
           },
           "required": [
-            "kind",
-            "everyMinutes"
+            "everyMinutes",
+            "kind"
           ],
           "type": "object"
         },
@@ -6932,12 +10072,216 @@
             }
           },
           "required": [
-            "kind",
-            "expression"
+            "expression",
+            "kind"
           ],
           "type": "object"
         }
       ]
+    },
+    "ScopeViewSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "authorizedMessageIds": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "botId": {
+          "type": "string"
+        },
+        "consentedAt": {
+          "type": "string"
+        },
+        "declarations": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "createdAt": {
+                "type": "string"
+              },
+              "declarationId": {
+                "type": "string"
+              },
+              "revision": {
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991,
+                "type": "integer"
+              },
+              "sync": {
+                "enum": [
+                  "pending",
+                  "verified",
+                  "uncertain",
+                  "failed"
+                ],
+                "type": "string"
+              },
+              "text": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "createdAt",
+              "declarationId",
+              "revision",
+              "sync",
+              "text"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "excludedMessageIds": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "label": {
+          "type": "string"
+        },
+        "messages": {
+          "additionalProperties": false,
+          "properties": {
+            "failed": {
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "pending": {
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "uncertain": {
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "verified": {
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "failed",
+            "pending",
+            "uncertain",
+            "verified"
+          ],
+          "type": "object"
+        },
+        "note": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "resumable": {
+          "type": "boolean"
+        },
+        "state": {
+          "enum": [
+            "preparing",
+            "active",
+            "withdrawal_pending",
+            "withdrawal_unverified",
+            "reset_pending"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "authorizedMessageIds",
+        "botId",
+        "consentedAt",
+        "declarations",
+        "excludedMessageIds",
+        "label",
+        "messages",
+        "note",
+        "resumable",
+        "state"
+      ],
+      "type": "object"
+    },
+    "ServiceOptionSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "connectable": {
+          "type": "boolean"
+        },
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "toolkit": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "connectable",
+        "id",
+        "name",
+        "reason",
+        "toolkit"
+      ],
+      "type": "object"
+    },
+    "SourceViewSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "contentSha256": {
+          "type": "string"
+        },
+        "headN": {
+          "type": "number"
+        },
+        "messageId": {
+          "type": "string"
+        },
+        "state": {
+          "enum": [
+            "holds",
+            "changed"
+          ],
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "versionId": {
+          "type": "string"
+        },
+        "versionN": {
+          "type": "number"
+        },
+        "workId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "contentSha256",
+        "headN",
+        "messageId",
+        "state",
+        "title",
+        "versionId",
+        "versionN",
+        "workId"
+      ],
+      "type": "object"
     },
     "TokenCountsSchema": {
       "additionalProperties": false,
@@ -6974,12 +10318,631 @@
         }
       },
       "required": [
-        "input",
-        "cachedInput",
         "cacheWriteInput",
+        "cachedInput",
+        "input",
         "output",
         "reasoningOutput",
         "total"
+      ],
+      "type": "object"
+    },
+    "ToolCommandSchema": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "accountId": {
+              "pattern": "^[A-Za-z0-9_.:-]{1,120}$",
+              "type": "string"
+            },
+            "botId": {
+              "pattern": "^[A-Za-z0-9_-]{1,80}$",
+              "type": "string"
+            },
+            "grantScope": {
+              "enum": [
+                "read_only",
+                "known"
+              ],
+              "type": "string"
+            },
+            "requestId": {
+              "pattern": "^[A-Za-z0-9_-]{8,80}$",
+              "type": "string"
+            },
+            "toolSlugs": {
+              "items": {
+                "pattern": "^[A-Z][A-Z0-9_]{1,62}$",
+                "type": "string"
+              },
+              "maxItems": 20,
+              "minItems": 1,
+              "type": "array"
+            },
+            "type": {
+              "const": "tools.grant",
+              "type": "string"
+            }
+          },
+          "required": [
+            "accountId",
+            "botId",
+            "requestId",
+            "toolSlugs",
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "botId": {
+              "pattern": "^[A-Za-z0-9_-]{1,80}$",
+              "type": "string"
+            },
+            "grantId": {
+              "pattern": "^[A-Za-z0-9_-]{1,80}$",
+              "type": "string"
+            },
+            "requestId": {
+              "pattern": "^[A-Za-z0-9_-]{8,80}$",
+              "type": "string"
+            },
+            "type": {
+              "const": "tools.revoke",
+              "type": "string"
+            }
+          },
+          "required": [
+            "botId",
+            "grantId",
+            "requestId",
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "fingerprint": {
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            },
+            "proposalId": {
+              "pattern": "^[A-Za-z0-9_-]{1,80}$",
+              "type": "string"
+            },
+            "requestId": {
+              "pattern": "^[A-Za-z0-9_-]{8,80}$",
+              "type": "string"
+            },
+            "type": {
+              "const": "tools.approve",
+              "type": "string"
+            }
+          },
+          "required": [
+            "fingerprint",
+            "proposalId",
+            "requestId",
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "proposalId": {
+              "pattern": "^[A-Za-z0-9_-]{1,80}$",
+              "type": "string"
+            },
+            "requestId": {
+              "pattern": "^[A-Za-z0-9_-]{8,80}$",
+              "type": "string"
+            },
+            "type": {
+              "const": "tools.refuse",
+              "type": "string"
+            }
+          },
+          "required": [
+            "proposalId",
+            "requestId",
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "executionId": {
+              "pattern": "^[A-Za-z0-9_-]{1,80}$",
+              "type": "string"
+            },
+            "requestId": {
+              "pattern": "^[A-Za-z0-9_-]{8,80}$",
+              "type": "string"
+            },
+            "type": {
+              "const": "tools.report.retry",
+              "type": "string"
+            }
+          },
+          "required": [
+            "executionId",
+            "requestId",
+            "type"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "ToolProposalViewSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "accountAlias": {
+          "type": "string"
+        },
+        "accountId": {
+          "type": "string"
+        },
+        "arguments": {
+          "additionalProperties": {},
+          "propertyNames": {
+            "type": "string"
+          },
+          "type": "object"
+        },
+        "botId": {
+          "type": "string"
+        },
+        "createdAt": {
+          "type": "string"
+        },
+        "execution": {
+          "anyOf": [
+            {
+              "$ref": "ExecutionViewSchema"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "fingerprint": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "messageId": {
+          "type": "string"
+        },
+        "schemaSha256": {
+          "type": "string"
+        },
+        "source": {
+          "anyOf": [
+            {
+              "$ref": "SourceViewSchema"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "staleReason": {
+          "anyOf": [
+            {
+              "enum": [
+                "turn_failed",
+                "grant_changed",
+                "account_inactive",
+                "schema_changed",
+                "source_changed"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "state": {
+          "enum": [
+            "open",
+            "approved",
+            "refused",
+            "stale"
+          ],
+          "type": "string"
+        },
+        "threadBotId": {
+          "type": "string"
+        },
+        "threadId": {
+          "type": "string"
+        },
+        "toolSlug": {
+          "type": "string"
+        },
+        "toolkit": {
+          "type": "string"
+        },
+        "version": {
+          "type": "string"
+        },
+        "workId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "accountAlias",
+        "accountId",
+        "arguments",
+        "botId",
+        "createdAt",
+        "execution",
+        "fingerprint",
+        "id",
+        "messageId",
+        "schemaSha256",
+        "source",
+        "staleReason",
+        "state",
+        "threadBotId",
+        "threadId",
+        "toolSlug",
+        "toolkit",
+        "version",
+        "workId"
+      ],
+      "type": "object"
+    },
+    "ToolResultSchema": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "botId": {
+              "type": "string"
+            },
+            "grantIds": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "kind": {
+              "const": "grants",
+              "type": "string"
+            },
+            "toolkit": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "botId",
+            "grantIds",
+            "kind",
+            "toolkit"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "botId": {
+              "type": "string"
+            },
+            "grantId": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "revoked",
+              "type": "string"
+            }
+          },
+          "required": [
+            "botId",
+            "grantId",
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "decision": {
+              "enum": [
+                "approved",
+                "refused",
+                "stale"
+              ],
+              "type": "string"
+            },
+            "executionId": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "kind": {
+              "const": "decision",
+              "type": "string"
+            },
+            "proposalId": {
+              "type": "string"
+            },
+            "staleReason": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "turn_failed",
+                    "grant_changed",
+                    "account_inactive",
+                    "schema_changed",
+                    "source_changed"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "decision",
+            "executionId",
+            "kind",
+            "proposalId",
+            "staleReason"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "executionId": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "report",
+              "type": "string"
+            }
+          },
+          "required": [
+            "executionId",
+            "kind"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "ToolsReplySchema": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "catalog",
+              "type": "string"
+            },
+            "services": {
+              "items": {
+                "$ref": "ServiceOptionSchema"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "kind",
+            "services"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "link",
+              "type": "string"
+            },
+            "linkId": {
+              "type": "string"
+            },
+            "redirectUrl": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "linkId",
+            "redirectUrl"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "checked",
+              "type": "string"
+            },
+            "link": {
+              "$ref": "LinkViewSchema"
+            }
+          },
+          "required": [
+            "kind",
+            "link"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "available",
+              "type": "string"
+            },
+            "tools": {
+              "items": {
+                "$ref": "AvailableToolSchema"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "kind",
+            "tools"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "configured": {
+              "type": "boolean"
+            },
+            "kind": {
+              "const": "provider-key",
+              "type": "string"
+            },
+            "services": {
+              "items": {
+                "$ref": "ServiceOptionSchema"
+              },
+              "type": "array"
+            },
+            "source": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "env",
+                    "vault",
+                    "session"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "configured",
+            "kind",
+            "source"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "ToolsStatusSchema": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "source": {
+              "enum": [
+                "env",
+                "vault",
+                "session"
+              ],
+              "type": "string"
+            },
+            "state": {
+              "const": "ready",
+              "type": "string"
+            }
+          },
+          "required": [
+            "state"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "configurable": {
+              "type": "boolean"
+            },
+            "persistent": {
+              "type": "boolean"
+            },
+            "state": {
+              "const": "missing_key",
+              "type": "string"
+            }
+          },
+          "required": [
+            "state"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "ToolsViewSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "accounts": {
+          "items": {
+            "$ref": "AccountViewSchema"
+          },
+          "type": "array"
+        },
+        "connections": {
+          "items": {
+            "$ref": "ConnectionViewSchema"
+          },
+          "type": "array"
+        },
+        "grants": {
+          "additionalProperties": {
+            "items": {
+              "$ref": "GrantViewSchema"
+            },
+            "type": "array"
+          },
+          "propertyNames": {
+            "type": "string"
+          },
+          "type": "object"
+        },
+        "links": {
+          "items": {
+            "$ref": "LinkViewSchema"
+          },
+          "type": "array"
+        },
+        "proposals": {
+          "items": {
+            "$ref": "ToolProposalViewSchema"
+          },
+          "type": "array"
+        },
+        "sources": {
+          "items": {
+            "$ref": "SourceViewSchema"
+          },
+          "type": "array"
+        },
+        "status": {
+          "$ref": "ToolsStatusSchema"
+        }
+      },
+      "required": [
+        "accounts",
+        "connections",
+        "grants",
+        "links",
+        "proposals",
+        "sources",
+        "status"
       ],
       "type": "object"
     },
@@ -7010,9 +10973,61 @@
       },
       "required": [
         "last",
-        "total",
         "modelContextWindow",
-        "receivedAt"
+        "receivedAt",
+        "total"
+      ],
+      "type": "object"
+    },
+    "WebSearchConfigViewSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "baseUrl": {
+          "type": "string"
+        },
+        "configured": {
+          "type": "boolean"
+        },
+        "local": {
+          "type": "boolean"
+        },
+        "persistent": {
+          "type": "boolean"
+        },
+        "provider": {
+          "enum": [
+            "searxng",
+            "brave",
+            "tavily"
+          ],
+          "type": "string"
+        },
+        "source": {
+          "anyOf": [
+            {
+              "enum": [
+                "env",
+                "vault",
+                "session",
+                "settings"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "timeoutMs": {
+          "maximum": 120000,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "configured",
+        "persistent",
+        "source"
       ],
       "type": "object"
     },
@@ -7046,9 +11061,9 @@
             }
           },
           "required": [
-            "kind",
+            "at",
             "id",
-            "at"
+            "kind"
           ],
           "type": "object"
         },
@@ -7072,10 +11087,10 @@
             }
           },
           "required": [
-            "kind",
+            "at",
             "id",
-            "n",
-            "at"
+            "kind",
+            "n"
           ],
           "type": "object"
         },
@@ -7103,11 +11118,11 @@
             }
           },
           "required": [
-            "kind",
+            "at",
             "id",
-            "state",
+            "kind",
             "logId",
-            "at"
+            "state"
           ],
           "type": "object"
         }
@@ -7193,6 +11208,116 @@
           "required": [
             "kind",
             "reason"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "XaiOAuthReplySchema": {
+      "additionalProperties": false,
+      "properties": {
+        "oauth": {
+          "$ref": "XaiOAuthStateSchema"
+        },
+        "ok": {
+          "const": true,
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "oauth",
+        "ok"
+      ],
+      "type": "object"
+    },
+    "XaiOAuthStateSchema": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "state": {
+              "const": "idle",
+              "type": "string"
+            }
+          },
+          "required": [
+            "state"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "attemptId": {
+              "type": "string"
+            },
+            "expiresAt": {
+              "type": "number"
+            },
+            "state": {
+              "const": "pending",
+              "type": "string"
+            },
+            "userCode": {
+              "type": "string"
+            },
+            "verificationUrl": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "attemptId",
+            "expiresAt",
+            "state",
+            "userCode",
+            "verificationUrl"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "connectedAt": {
+              "type": "number"
+            },
+            "state": {
+              "const": "connected",
+              "type": "string"
+            }
+          },
+          "required": [
+            "connectedAt",
+            "state"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "message": {
+              "type": "string"
+            },
+            "state": {
+              "const": "failed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "message",
+            "state"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "state": {
+              "const": "cancelled",
+              "type": "string"
+            }
+          },
+          "required": [
+            "state"
           ],
           "type": "object"
         }

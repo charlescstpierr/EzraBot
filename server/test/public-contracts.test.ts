@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { diff } from 'node:util';
 import { SNAPSHOT_PATH, buildSnapshot, serialize } from './public-contracts.js';
+import { uncoveredRouteLiterals } from './public-routes.js';
 
 const CONTEXT = 3;
 
@@ -43,5 +44,15 @@ test('public contracts match public-contracts.snapshot.json', async () => {
     'Un contrat public a changé (« - » instantané, « + » code) :',
     unifiedDiff(expected, actual),
     'Si ce changement est voulu : npm run contracts:update --prefix server, puis commiter test/public-contracts.snapshot.json.',
+  ].join('\n'));
+});
+
+test('every route-shaped literal of server/src is a probed route', () => {
+  const uncovered = uncoveredRouteLiterals();
+  if (!uncovered.length) return;
+  throw new Error([
+    'Ces chemins de server/src ne sont pas dans la table des routes sondées :',
+    ...uncovered.map(line => `  ${line}`),
+    'Ajouter la route à PC_ROUTES, PHONE_ROUTES ou EVENT_ROUTES de test/public-routes.ts, ou expliquer dans NOT_ROUTES pourquoi ce n’est pas une route.',
   ].join('\n'));
 });

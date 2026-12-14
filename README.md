@@ -34,7 +34,14 @@ npx playwright install chromium
 npm run test:ui
 ```
 
-Le test `server/test/public-contracts.test.ts` fige les contrats publics partagés par le serveur, le PC et le téléphone. Il compare le code à `server/test/public-contracts.snapshot.json` : schémas Zod en JSON Schema, types et constantes des contrats copiés vers le mobile, exports de `src/protocol-lite.ts` et routes HTTP lues dans le code. Après un changement de contrat voulu, régénérer l’instantané avec `npm run contracts:update --prefix server`, puis relire son diff dans la PR.
+Le test `server/test/public-contracts.test.ts` fige les contrats publics partagés par le serveur, le PC et le téléphone. Il compare le code à `server/test/public-contracts.snapshot.json`. L’instantané contient :
+
+- les schémas Zod en JSON Schema, les types et les constantes des contrats copiés vers le mobile et des fichiers `server/src/*-protocol.ts` importés par le PC ;
+- les exports de `src/protocol-lite.ts` ;
+- la réponse réelle de chaque route HTTP du PC, du téléphone et de la réception d’événements. Le test démarre ces serveurs sur un dossier temporaire, sans réseau. Il envoie GET, POST, PUT, PATCH et DELETE à chaque route de la table de `server/test/public-routes.ts`, depuis chaque type d’appelant (page PC, appareil associé, Safari, sans jeton, sans espace, anonyme). Il garde le statut et le `code` de refus ;
+- la réponse CORS du téléphone pour une origine web autorisée.
+
+Un second test échoue si un chemin `/api/…`, `/m/…` ou `/events/…` de `server/src` n’est pas dans la table des routes. Les bureaux des fournisseurs IA, des intégrations et de xAI sont remplacés par des doublures, et l’application de bureau est absente : le test fige le chemin vers ces bureaux, pas leurs propres refus. Les modules `approval-policy.ts`, `visual-kit.ts` et `html-artifact.ts`, aussi importés par le PC, ne sont pas figés. Les pages et les fichiers statiques (`/`, `/advanced`, `/devices`, `/chunks/…`) ne sont pas sondés. Après un changement de contrat voulu, régénérer l’instantané avec `npm run contracts:update --prefix server`, puis relire son diff dans la PR.
 
 La compilation produit `server/dist/` et inclut le bundle React et son CSS. `npm start --prefix server` reconstruit également React ; installer les dépendances racine et serveur avant d’utiliser cette commande.
 
