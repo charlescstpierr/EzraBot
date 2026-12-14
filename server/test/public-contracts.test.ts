@@ -35,7 +35,8 @@ function unifiedDiff(expected: string, actual: string): string {
   const ops = diff(expected.split('\n'), actual.split('\n'));
   const lines = ops.map(([, line]) => line);
   const changed = ops.flatMap(([op], index) => op === 0 ? [] : [index]);
-  const shown = new Set(changed.flatMap(index => Array.from({ length: 2 * CONTEXT + 1 }, (_, k) => index - CONTEXT + k)));
+  const near = (index: number) => Array.from({ length: 2 * CONTEXT + 1 }, (_, k) => index - CONTEXT + k).filter(at => at >= 0);
+  const shown = new Set(changed.flatMap(near));
   const sections: string[][] = [];
   let header = '';
   ops.forEach(([op, line], index) => {
@@ -67,6 +68,10 @@ test('public contracts match public-contracts.snapshot.json', async () => {
     unifiedDiff(expected, actual),
     'Si ce changement est voulu : npm run contracts:update --prefix server, puis commiter test/public-contracts.snapshot.json.',
   ].join('\n'));
+});
+
+test('the diff of the snapshot shows a change on its first lines', () => {
+  assert.equal(unifiedDiff('a\nb\nc\nd\ne\nf', 'A\nb\nC\nd\ne\nf'), '@@ (racine) @@\n- a\n+ A\n  b\n- c\n+ C\n  d\n  e\n  f');
 });
 
 test('every route path written in server/src is a probed route', () => {

@@ -141,6 +141,9 @@ test('Safari admission is PC gated, single use, cookie only and retryable before
     assert.equal((await f.admin('/api/devices/browser-window', {}, { 'x-mino-csrf': 'wrong' })).status, 403);
     const opened = await f.admin('/api/devices/browser-window');
     assert.equal(opened.status, 200);
+    const page = await (await fetch(`${f.localUrl}/devices`)).text();
+    const marks = [page.includes('__MINO_CSRF__'), page.includes('content="browser-csrf"')];
+    assert.deepEqual(marks, [false, true], 'the devices page carries its CSRF token');
     for (const deviceName of ['', '   ', 'x'.repeat(51)]) assert.equal((await f.call('/m/browser/claim', { deviceName }, f.web())).status, 422);
     assert.notEqual(f.admission.expiresAt(), null);
     const { reply, cookie, session } = await f.claim();
@@ -185,6 +188,7 @@ test('a Safari claim keeps its refusal code when Safari access is off or the dev
   const off = await fixture({ safari: false });
   try {
     assert.deepEqual(code(await off.call('/m/browser/claim', { deviceName: 'Safari' }, off.web())), [503, 'browser_unavailable']);
+    assert.equal((await off.admin('/api/devices/browser-window')).status, 503, 'the devices page cannot open a Safari window');
   } finally { await off.close(); }
   const f = await fixture();
   try {

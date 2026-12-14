@@ -9,6 +9,7 @@ import { ChannelsReplySchema } from '../src/channel-protocol.js';
 import { BrowserSessionStatusSchema, MobileReplySchema, PairStatusSchema } from '../src/mobile-protocol.js';
 import { CommandResultSchema } from '../src/protocol.js';
 import { png } from './fixtures/documents.js';
+import { typeOf, viewTypes } from './fixtures/view-types.js';
 import {
   READY_AGENT_ENGINE, SKILL_TEXT, callerNamed, openFixture, pcCallers, phoneCallers, startPc, startPhone, type Caller,
 } from './public-routes-fixture.js';
@@ -42,15 +43,6 @@ function parseKey(key: string): { method: string; path: string } {
   return { method, path };
 }
 
-function typeOf(value: unknown): string {
-  return value === null ? 'null' : Array.isArray(value) ? 'array' : typeof value;
-}
-
-/** The type of each top-level field of a view: a client reads a `null` where it expects a list as a crash. */
-export function viewTypes(view: object): Record<string, string> {
-  return Object.fromEntries(Object.entries(view).map(([key, item]) => [key, typeOf(item)]));
-}
-
 /**
  * Each path of a JSON value, with `[]` for the items of an array, and the types found there. A top-level `view` keeps
  * only its keys and their types: the view itself is kept by the view probes, and its records move while a command runs.
@@ -61,7 +53,7 @@ function shapeOf(value: unknown, path = '', shape = new Map<string, Set<string>>
   const at = shape.get(path || '.') ?? new Set<string>();
   shape.set(path || '.', at);
   if (path === '.view' && type === 'object') {
-    const fields = Object.entries(viewTypes(value as object)).sort(([a], [b]) => a.localeCompare(b));
+    const fields = Object.entries(viewTypes(value as object)).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
     at.add(`object {${fields.map(([key, item]) => `${key}: ${item}`).join(', ')}}`);
     return shape;
   }

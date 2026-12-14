@@ -31,7 +31,8 @@ import {
   AGENT_ENGINE, ENGINE, SESSION, callerNamed, openFixture, pcCallers, phoneCallers, root, startPc, startPhone, type Caller, type Fixture,
 } from './public-routes-fixture.js';
 import { closeServer, listen, outcome, probePhoneRaw, send } from './public-routes-raw.js';
-import { fieldsOf, fill, probeReplies, probeViews, viewTypes, type Target, type View } from './public-routes-replies.js';
+import { viewTypes } from './fixtures/view-types.js';
+import { fieldsOf, fill, probeReplies, probeViews, type Target, type View } from './public-routes-replies.js';
 
 const METHODS = ['DELETE', 'GET', 'PATCH', 'POST', 'PUT'] as const;
 type Method = (typeof METHODS)[number];
@@ -230,7 +231,10 @@ const PHONE_COMMANDS: readonly Command[] = [
   { route: '/m/agents/commands', body: { type: 'mission.stop', missionId: ':id80' }, contentType: 'text/plain' },
 ];
 
-/** A copy of `listSchema` of `web/device-admin.ts`, the schema of the devices page: a page script cannot be imported here. */
+/**
+ * A copy of `listSchema` of `web/device-admin.ts`, the schema of the devices page: a page script cannot be imported here.
+ * If `listSchema` of `server/web/device-admin.ts` changes, copy this schema again: the test does not see it.
+ */
 const DEVICE_LIST_SCHEMA = z.object({
   url: z.url(),
   browserEnabled: z.boolean(),

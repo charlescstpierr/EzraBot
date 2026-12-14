@@ -19,6 +19,7 @@ import type { PcView } from '../../src/tools-protocol.js';
 import { createWorker } from '../../src/worker.js';
 import type { FakeProvider } from './fake-composio.js';
 import type { FakeHoncho } from './fake-honcho.js';
+import { viewTypes } from './view-types.js';
 
 const root = resolve(fileURLToPath(new URL('../../..', import.meta.url)));
 const fixture = fileURLToPath(new URL('./fake-app-server.js', import.meta.url));
@@ -112,15 +113,15 @@ export async function startMemory(options: Options) {
   };
   /**
    * The page reads `ok`, `result` with its schema and `view` from each accepted command (`src/api.ts`), and shows that view
-   * as the PC view: it has the keys of `/api/view`.
+   * as the PC view: it has the keys of `/api/view`, with their types.
    */
   const accepted = async (command: Record<string, unknown>) => {
     const sent = await memory(command);
     assert.equal(sent.status, 200, JSON.stringify(sent.body));
-    const body = sent.body as { ok: unknown; result?: unknown; view?: unknown };
+    const body = sent.body as { ok: unknown; result?: unknown; view?: object };
     assert.equal(body.ok, true);
     assert.equal(MemoryResultSchema.safeParse(body.result).success, true, JSON.stringify(body.result));
-    assert.deepEqual(Object.keys(body.view ?? {}).sort(), Object.keys(await view()).sort(), 'an accepted command carries the whole PC view');
+    assert.deepEqual(viewTypes(body.view ?? {}), viewTypes(await view()), 'an accepted command carries the whole PC view');
   };
   /** Enables the project of a character and waits until its new workspace and both sessions are confirmed. */
   const enable = async (botId = BOT, label = 'Projet synthétique') => {

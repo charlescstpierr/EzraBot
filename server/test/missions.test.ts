@@ -14,6 +14,7 @@ import { missionOrigins } from '../src/routines.js';
 import { openMissions, titleOf } from '../src/missions.js';
 import { checkProjectPath, parseCheckCommand } from '../src/project-guard.js';
 import { admissionIn } from './fixtures/admission.js';
+import { viewTypes } from './fixtures/view-types.js';
 
 const fixture = fileURLToPath(new URL('./fixtures/fake-agent-server.js', import.meta.url));
 
@@ -315,9 +316,7 @@ test('a paired device can follow and steer missions but cannot hand a folder to 
     assert.deepEqual(answered, [409, false, 'duplicate', message], 'a refusal other than not_found answers 409');
     const agentsView = await (await fetch(`${base}/api/agents/view`)).json() as object;
     // The page reads the lists of this view: a field of another type, such as a `null` queue, breaks it.
-    const typeOf = (item: unknown) => item === null ? 'null' : Array.isArray(item) ? 'array' : typeof item;
-    const types = (view: object) => Object.fromEntries(Object.entries(view).map(([key, item]) => [key, typeOf(item)]));
-    assert.deepEqual(types(refusal.view ?? {}), types(agentsView), 'a 409 refusal carries the whole missions view, with its field types');
+    assert.deepEqual(viewTypes(refusal.view ?? {}), viewTypes(agentsView), 'a 409 refusal carries the whole missions view, with its field types');
     const phoneMission = await post('/m/agents/commands', { type: 'mission.create', requestId: 'req-phone-msn', projectId: added.id, goal: 'Depuis le téléphone', model: null, effort: null });
     const createdMission = await phoneMission.json() as { ok: boolean; id: string; view: { missions: unknown[] } };
     assert.ok(createdMission.ok);

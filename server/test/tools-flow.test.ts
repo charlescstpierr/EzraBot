@@ -13,6 +13,7 @@ import type { ProviderKeyManager } from '../src/tool-desk.js';
 import type { LiveFacts } from '../src/tool-ledger.js';
 import { ACCOUNT_A, FETCH_EMAILS, SEND_EMAIL, createFakeProvider } from './fixtures/fake-composio.js';
 import { find, mascots, rid, start } from './fixtures/tools-app.js';
+import { viewTypes } from './fixtures/view-types.js';
 
 test('from a chat message to a real bot report: connect, grant, propose, approve exactly, send once, report in the same thread', async () => {
   const app = await start();
@@ -58,10 +59,10 @@ test('from a chat message to a real bot report: connect, grant, propose, approve
 
     const granted = await app.command({ type: 'tools.grant', botId: 'nova', accountId, toolSlugs: ['GMAIL_SEND_EMAIL'] });
     // The page reads `ok`, `result` with its schema and `view` from an accepted command (`src/api.ts`), and shows that view
-    // as the PC view: it has the keys of `/api/view`.
+    // as the PC view: it has the keys of `/api/view`, with their types.
     const accepted = await granted.json() as { ok: unknown; result: unknown; view?: object };
     assert.deepEqual([granted.status, accepted.ok, ToolResultSchema.safeParse(accepted.result).success], [200, true, true]);
-    assert.deepEqual(Object.keys(accepted.view ?? {}).sort(), Object.keys(await app.view()).sort(), 'an accepted command carries the whole PC view');
+    assert.deepEqual(viewTypes(accepted.view ?? {}), viewTypes(await app.view()), 'an accepted command carries the whole PC view');
     assert.deepEqual((await app.view()).tools.grants.nova?.map(g => [g.toolSlug, g.accountAlias, g.version]), [['GMAIL_SEND_EMAIL', 'Courriel en attente', SEND_EMAIL.version]]);
 
     const open = await app.proposal('Envoie le bilan du mois');
