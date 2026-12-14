@@ -416,6 +416,30 @@
 .ez-chat-compose-area:has(.ez-chat-rich li) .ez-chat-files {
   max-height: 64px;
 }
+/* A long text file name wraps inside the tray, so the tray never scrolls sideways. */
+.ez-chat-compose-area .ez-chat-files li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  box-sizing: border-box;
+  padding: 6px 6px 6px 12px;
+  border-radius: 12px;
+  overflow-wrap: anywhere;
+}
+.ez-chat-compose-area .ez-chat-files button {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  margin-left: auto;
+  padding: 0;
+  border-radius: 50%;
+  background: var(--ez-surface-hover);
+  color: var(--ez-foreground);
+  font-size: 16px;
+}
 .ez-chat-rich li {
   display: flex;
   align-items: center;
