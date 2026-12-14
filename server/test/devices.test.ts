@@ -14,6 +14,7 @@ import { openDevices } from '../src/devices.js';
 import { createDeviceServer } from '../src/device-http.js';
 import { createHttpServer } from '../src/http.js';
 import { loadMascots } from '../src/domain.js';
+import { createEngineRouter } from '../src/engine-pool.js';
 import type { Engine } from '../src/engine.js';
 import { MobileSnapshotSchema, MobileReplySchema, PairStatusSchema, phoneRoutineActions, phoneSubscriptionActions } from '../src/mobile-protocol.js';
 import { openStore } from '../src/store.js';
@@ -25,7 +26,8 @@ async function port(): Promise<number> {
   await new Promise<void>(r => probe.close(() => r())); if (!address || typeof address === 'string') throw new Error('Missing port'); return address.port;
 }
 const closeServer = async (server: Server) => { server.closeAllConnections(); await new Promise<void>(r => server.close(() => r())); };
-async function fixture(memory?: { workspacePrefix: string }, events?: { transport: string }) {
+/** `routed` puts the engine behind a router that knows only `codex`, as a server with one configured engine. */
+async function fixture(memory?: { workspacePrefix: string }, events?: { transport: string }, routed = false) {
   const dir = mkdtempSync(join(tmpdir(), 'mino-device-'));
   execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', join(dir, 'key.pem'), '-out', join(dir, 'cert.pem'), '-days', '1', '-subj', '/CN=127.0.0.1', '-addext', 'subjectAltName=IP:127.0.0.1,DNS:localhost'], { stdio: 'ignore' });
   const cert = readFileSync(join(dir, 'cert.pem'), 'utf8'); const key = readFileSync(join(dir, 'key.pem'), 'utf8');
@@ -39,9 +41,10 @@ async function fixture(memory?: { workspacePrefix: string }, events?: { transpor
   const devicePort = await port(); const localPort = await port();
   const url = `https://127.0.0.1:${devicePort}`; const localUrl = `http://127.0.0.1:${localPort}`;
   const devices = openDevices({ path: join(dir, 'devices.sqlite'), spaceId: store.view().spaceId, publicUrl: url });
-  const server = createDeviceServer({ store, worker, engine, devices, publicUrl: url, cert, key, longPollMs: 300 });
-  const local = createHttpServer({ store, worker, engine, devices, port: localPort, root, csrfToken: 'local-test-token' });
-  await Promise.all([new Promise<void>(r => server.listen(devicePort, '127.0.0.1', r)), new Promise<void>(r => local.listen(localPort, '127.0.0.1', r))]);
+  const served = routed ? createEngineRouter({ defaultKind: 'codex', engines: { codex: engine }, capacity: 1 }) : engine;
+  const server = createDeviceServer({ store, worker, engine: served, devices, publicUrl: url, cert, key, longPollMs: 300 });
+  const localServer = createHttpServer({ store, worker, engine, devices, port: localPort, root, csrfToken: 'local-test-token' });
+  await Promise.all([new Promise<void>(r => server.listen(devicePort, '127.0.0.1', r)), new Promise<void>(r => localServer.listen(localPort, '127.0.0.1', r))]);
   const credential = { deviceId: randomUUID(), deviceName: 'Téléphone de test', deviceToken: randomBytes(32).toString('hex') };
   const auth = { authorization: `Bearer ${credential.deviceToken}`, 'x-mino-space': store.view().spaceId };
   function call(path: string, body?: unknown, headers: Record<string, string> = {}): Promise<{ status: number; body: unknown; headers: import('node:http').IncomingHttpHeaders }> {
@@ -51,6 +54,15 @@ async function fixture(memory?: { workspacePrefix: string }, events?: { transpor
       }); req.on('error', reject); req.on('timeout', () => req.destroy(new Error('TLS request timed out'))); if (body !== undefined) req.write(JSON.stringify(body)); req.end();
     });
   }
+  /** A POST from the local PC page, with its origin and its CSRF token. */
+  async function local(path: string, body: unknown): Promise<{ status: number; body: unknown }> {
+    const res = await fetch(localUrl + path, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', origin: localUrl, 'x-mino-csrf': 'local-test-token' },
+      body: JSON.stringify(body),
+    });
+    return { status: res.status, body: await res.json() as unknown };
+  }
   async function pair() {
     const grant = devices.createGrant();
     const claim = { pairingId: grant.pairingId, secret: grant.secret, ...credential };
@@ -58,20 +70,33 @@ async function fixture(memory?: { workspacePrefix: string }, events?: { transpor
     devices.approve(grant.pairingId, credential.deviceId, pending.confirmCode);
     return { grant, claim, pending };
   }
-  return { dir, store, engine, worker, devices, call, auth, credential, pair, localUrl, cert, key, url, async close() { await closeServer(server); await closeServer(local); await worker.close(); store.close(); devices.close(); rmSync(dir, { recursive: true, force: true }); } };
+  return { dir, store, engine, worker, devices, call, local, auth, credential, pair, localUrl, cert, key, url, async close() { await closeServer(server); await closeServer(localServer); await worker.close(); store.close(); devices.close(); rmSync(dir, { recursive: true, force: true }); } };
 }
+
+/** The status and the `code` of a refused reply. */
+const refusal = (reply: { status: number; body: unknown }) => [reply.status, z.object({ code: z.string() }).parse(reply.body).code];
+
+/** A new phone identity for a grant. */
+const phone = (grant: { pairingId: string; secret: string }, deviceName: string) => ({
+  pairingId: grant.pairingId,
+  secret: grant.secret,
+  deviceId: randomUUID(),
+  deviceName,
+  deviceToken: randomBytes(32).toString('hex'),
+});
 
 test('TLS device routes require PC confirmation, refuse foreign browser origins and preserve the local CSRF boundary', async () => {
   const f = await fixture();
   try {
     for (const path of ['/m/view', '/m/catalog', '/m/pair/status', '/m/not-a-route']) assert.equal((await f.call(path)).status, 401);
-    assert.equal((await f.call('/api/view')).status, 404);
+    assert.deepEqual(refusal(await f.call('/api/view')), [404, 'not_found']);
     const grant = f.devices.createGrant(); const claim = { pairingId: grant.pairingId, secret: grant.secret, ...f.credential };
     const pending = PairStatusSchema.parse((await f.call('/m/pair/claim', claim)).body);
     assert.equal(pending.state, 'pending');
     assert.equal((await f.call('/m/view', undefined, f.auth)).status, 403);
     assert.equal((await fetch(f.localUrl + '/api/devices/approve', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ pairingId: grant.pairingId, deviceId: f.credential.deviceId, confirmCode: pending.confirmCode }) })).status, 403);
-    assert.equal((await fetch(f.localUrl + '/api/devices/approve', { method: 'POST', headers: { 'content-type': 'application/json', origin: f.localUrl, 'x-mino-csrf': 'local-test-token' }, body: JSON.stringify({ pairingId: grant.pairingId, deviceId: f.credential.deviceId, confirmCode: pending.confirmCode }) })).status, 200);
+    const approval = { pairingId: grant.pairingId, deviceId: f.credential.deviceId, confirmCode: pending.confirmCode };
+    assert.equal((await f.local('/api/devices/approve', approval)).status, 200);
     assert.equal(PairStatusSchema.parse((await f.call('/m/pair/status', undefined, f.auth)).body).state, 'active');
     assert.equal(PairStatusSchema.parse((await f.call('/m/pair/claim', claim)).body).state, 'active');
     assert.equal((await f.call('/m/view', undefined, { ...f.auth, origin: 'https://untrusted.invalid' })).status, 403);
@@ -84,8 +109,6 @@ test('TLS device routes require PC confirmation, refuse foreign browser origins 
 
 test('pairing refusals keep their public status and code on the phone and PC routes', async () => {
   const f = await fixture();
-  const refusal = (reply: { status: number; body: unknown }) => [reply.status, z.object({ code: z.string() }).parse(reply.body).code];
-  const approve = async (body: unknown) => { const res = await fetch(f.localUrl + '/api/devices/approve', { method: 'POST', headers: { 'content-type': 'application/json', origin: f.localUrl, 'x-mino-csrf': 'local-test-token' }, body: JSON.stringify(body) }); return { status: res.status, body: await res.json() as unknown }; };
   try {
     const grant = f.devices.createGrant(); const claim = { pairingId: grant.pairingId, secret: grant.secret, ...f.credential };
     assert.deepEqual(refusal(await f.call('/m/pair/claim', { ...claim, secret: randomBytes(32).toString('hex') })), [403, 'pairing_expired']);
@@ -93,10 +116,40 @@ test('pairing refusals keep their public status and code on the phone and PC rou
     assert.deepEqual(refusal(await f.call('/m/pair/claim', { ...claim, deviceId: randomUUID() })), [409, 'pairing_claimed']);
     const other = f.devices.createGrant();
     assert.deepEqual(refusal(await f.call('/m/pair/claim', { ...claim, pairingId: other.pairingId, secret: other.secret })), [409, 'device_conflict']);
-    assert.deepEqual(refusal(await approve({ pairingId: grant.pairingId, deviceId: f.credential.deviceId, confirmCode: pending.confirmCode === '000000' ? '000001' : '000000' })), [409, 'pairing_stale']);
-    for (let n = f.devices.list().length; n < 16; n++) { const next = f.devices.createGrant(); f.devices.claim({ pairingId: next.pairingId, secret: next.secret, deviceId: randomUUID(), deviceName: `Téléphone ${n}`, deviceToken: randomBytes(32).toString('hex') }); }
-    const full = await fetch(f.localUrl + '/api/devices/pairings', { method: 'POST', headers: { 'content-type': 'application/json', origin: f.localUrl, 'x-mino-csrf': 'local-test-token' }, body: '{}' });
-    assert.deepEqual(refusal({ status: full.status, body: await full.json() as unknown }), [409, 'device_limit']);
+    const wrongCode = pending.confirmCode === '000000' ? '000001' : '000000';
+    const stale = { pairingId: grant.pairingId, deviceId: f.credential.deviceId, confirmCode: wrongCode };
+    assert.deepEqual(refusal(await f.local('/api/devices/approve', stale)), [409, 'pairing_stale']);
+    assert.deepEqual(refusal(await f.call('/m/view', undefined, f.auth)), [403, 'pairing_pending']);
+    // A browser grant does not remove the older grants, so `early` stays valid while the list fills up.
+    const early = f.devices.createGrant();
+    for (let n = f.devices.list().length; n < 16; n++) {
+      f.devices.claim(phone(f.devices.createBrowserGrant(), `Téléphone ${n}`));
+    }
+    assert.deepEqual(refusal(await f.local('/api/devices/pairings', {})), [409, 'device_limit']);
+    assert.deepEqual(refusal(await f.call('/m/pair/claim', phone(early, 'Téléphone en trop'))), [409, 'device_limit']);
+    f.devices.revoke(f.credential.deviceId);
+    assert.deepEqual(refusal(await f.call('/m/view', undefined, f.auth)), [401, 'device_unauthorized']);
+  } finally { await f.close(); }
+});
+
+test('the phone refuses a bot choice this server cannot run with 422 choice_unavailable', async () => {
+  const f = await fixture(undefined, undefined, true);
+  try {
+    await f.pair();
+    const configure = { type: 'bot.configure', botId: 'nova', effort: null, speed: 'standard' };
+    const unknownModel = { ...configure, requestId: 'phone-configure-model', model: 'modele-inconnu' };
+    assert.deepEqual(refusal(await f.call('/m/commands', unknownModel, f.auth)), [422, 'choice_unavailable']);
+    const missingEngine = { ...configure, requestId: 'phone-configure-engine', model: null, engine: 'claude' };
+    assert.deepEqual(refusal(await f.call('/m/commands', missingEngine, f.auth)), [422, 'choice_unavailable']);
+  } finally { await f.close(); }
+});
+
+test('an unexpected error on a phone route answers 500 internal', async () => {
+  const f = await fixture();
+  try {
+    await f.pair();
+    f.engine.catalog = async () => { throw new Error('Panne du catalogue'); };
+    assert.deepEqual(refusal(await f.call('/m/catalog', undefined, f.auth)), [500, 'internal']);
   } finally { await f.close(); }
 });
 
@@ -132,6 +185,24 @@ test('native commands keep receipts, natural tasks, exact approval, and revocati
     assert.equal(bytes.includes(Buffer.from(f.credential.deviceToken)), false);
     assert.equal(bytes.includes(Buffer.from(grant.secret)), false);
   } finally { await f.close(); }
+});
+
+test('an approval when the code expires between the device check and the grant check answers 409 pairing_expired', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'mino-auth-'));
+  const ticks: number[] = [];
+  const now = () => ticks.shift() ?? 1_800_000_000_000;
+  const devices = openDevices({ path: join(dir, 'devices.sqlite'), spaceId: 'space-a', publicUrl: 'https://mino.example:4319', now });
+  try {
+    const grant = devices.createGrant();
+    const claim = phone(grant, 'iPhone');
+    const pending = devices.claim(claim);
+    const expires = Date.parse(grant.expiresAt);
+    // `approve` reads the clock twice: one millisecond before the expiry for the device, at the expiry for the grant.
+    ticks.push(expires - 1, expires);
+    const expired = (error: unknown) =>
+      error instanceof Error && 'status' in error && error.status === 409 && 'code' in error && error.code === 'pairing_expired';
+    assert.throws(() => devices.approve(grant.pairingId, claim.deviceId, pending.confirmCode), expired);
+  } finally { devices.close(); rmSync(dir, { recursive: true, force: true }); }
 });
 
 test('pair expiry, single claimant, persistent revocation and database identity are enforced', () => {

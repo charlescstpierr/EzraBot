@@ -19,6 +19,7 @@ import { loadMascots, type EngineOutcome } from '../src/domain.js';
 import { createCodexEngine, type Engine, type RunInput } from '../src/engine.js';
 import { EventIngressConfigError, createEventIngress, takeEventIngressConfig, verifyDelivery, type VerifiedDelivery } from '../src/event-ingress.js';
 import { RECEIPT_KEEP_DAYS, composeEventRequest } from '../src/events.js';
+import { createHttpServer } from '../src/http.js';
 import type { CommandOf, DispatchOutcome, EngineStatus, SubscriptionView } from '../src/protocol.js';
 import { openStore, type Claim, type Store } from '../src/store.js';
 import { createActionDesk } from '../src/tool-desk.js';
@@ -790,6 +791,34 @@ async function startCompiled(dataDir: string, env: Record<string, string>) {
     },
   };
 }
+
+test('POST /api/events/commands answers 409 with the code of a refusal that has no status of its own', async () => {
+  const s = space();
+  account(s.store);
+  const id = subscribe(s.store);
+  const engine: Engine = { status: () => READY, catalog: async () => READY, close: async () => {}, onUsage: () => () => {}, run: async () => answered('') };
+  const worker = createWorker({ store: s.store, engines: { chat: engine, doc: engine } });
+  const port = await freePort();
+  const base = `http://127.0.0.1:${port}`;
+  const csrf = 'e'.repeat(64);
+  const root = fileURLToPath(new URL('../..', import.meta.url));
+  const server = createHttpServer({ store: s.store, worker, engine, port, root, csrfToken: csrf });
+  await new Promise<void>(done => server.listen(port, '127.0.0.1', done));
+  try {
+    const stale = { type: 'subscription.reads', requestId: rid(), subscriptionId: id, expectedRevision: subscriptionOf(s.store, id).revision - 1, reads: [] };
+    const res = await fetch(`${base}/api/events/commands`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', origin: base, 'x-mino-csrf': csrf },
+      body: JSON.stringify(stale),
+    });
+    assert.deepEqual([res.status, (await res.json() as { code?: unknown }).code], [409, 'stale_base']);
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>(done => server.close(() => done()));
+    await worker.close();
+    s.store.close();
+  }
+});
 
 test('the compiled server restarts with active, paused and revoked subscriptions, with reception on and then off', async () => {
   const s = space();

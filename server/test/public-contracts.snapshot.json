@@ -10,6 +10,7 @@
     "POST /api/browser-sessions/:session/input {kind, text}": "page 403 observe_only",
     "POST /api/browser-sessions/:session/input {kind, text} (text/plain)": "page 415 unsupported",
     "POST /api/browser-sessions/:session/release {leaseId}": "page 409 stale_lease",
+    "POST /api/browser-sessions/:session/release {leaseId} (bail vide)": "page 400 bad_input",
     "POST /api/commands bot.configure": "page 422 choice_unavailable",
     "POST /api/commands work.cancel": "page 404 not_found « Ce travail n’existe pas. »",
     "POST /api/events/commands subscription.reads": "page 404 not_found « Cet abonnement n’existe pas. »",
@@ -11854,6 +11855,27 @@
       },
       "status": 200
     },
+    "/api/devices": {
+      "items": {
+        "devices": 1
+      },
+      "shape": {
+        ".": "object",
+        ".browserEnabled": "boolean",
+        ".browserWindowExpiresAt": "string",
+        ".devices": "array",
+        ".devices[]": "object",
+        ".devices[].confirmCode": "string",
+        ".devices[].createdAt": "string",
+        ".devices[].expiresAt": "string",
+        ".devices[].id": "string",
+        ".devices[].name": "string",
+        ".devices[].pairingId": "string",
+        ".devices[].state": "string",
+        ".url": "string"
+      },
+      "status": 200
+    },
     "/api/view": {
       "items": {
         "bots": 4,
@@ -12320,6 +12342,20 @@
         ".works[].versions[].restoredFromN": "null",
         ".works[].versions[].source": "string",
         ".works[].versions[].title": "string"
+      },
+      "status": 200
+    },
+    "POST /api/devices/pairings": {
+      "items": {},
+      "schema": "valide",
+      "shape": {
+        ".": "object",
+        ".expiresAt": "string",
+        ".pairingId": "string",
+        ".secret": "string",
+        ".spaceId": "string",
+        ".url": "string",
+        ".version": "number"
       },
       "status": 200
     }

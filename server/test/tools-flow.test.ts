@@ -621,3 +621,65 @@ test('the actions of an account carry the class the approval policy reads in the
     await app.stop();
   }
 });
+
+test('each refusal of the tools desk keeps its HTTP status and its code', async () => {
+  const code = async (response: Response) => [response.status, (await response.json() as { code?: unknown }).code];
+  const app = await start();
+  try {
+    assert.deepEqual(await code(await app.post('/api/tools/link', {})), [422, 'invalid_command']);
+    assert.deepEqual(await code(await app.post('/api/tools/link', { serviceId: 'ac_absent', alias: 'Compte absent' })), [404, 'not_found']);
+    assert.deepEqual(await code(await app.post('/api/tools/links/lien-absent/check', {})), [404, 'not_found']);
+    const grant = { type: 'tools.grant', botId: 'nova', accountId: 'ca_absent', toolSlugs: ['GMAIL_SEND_EMAIL'] };
+    assert.deepEqual(await code(await app.command(grant)), [404, 'not_found']);
+  } finally {
+    await app.stop();
+  }
+  const vault = keyFolder();
+  const failing: ProviderKeyManager = {
+    ...vault.keyManager,
+    save: async () => { throw new Error('Coffre plein'); },
+    remove: async () => { throw new Error('Coffre fermé'); },
+  };
+  const broken = await start({ provider: null, keyManager: failing });
+  try {
+    assert.deepEqual(await code(await broken.post('/api/tools/provider-key', { apiKey: VALID_KEY })), [409, 'invalid_transition']);
+    assert.deepEqual(await code(await broken.post('/api/tools/provider-key/remove', {})), [409, 'invalid_transition']);
+  } finally {
+    await broken.stop();
+  }
+  // A key still under test when the server stops is not saved. The desk answers before the page connection closes.
+  const held = keyFolder();
+  const closing = await start({ provider: null, keyManager: held.keyManager });
+  try {
+    const release = held.hold();
+    const saving = closing.desk.route({ method: 'POST', route: 'provider-key', query: new URLSearchParams(), body: { apiKey: VALID_KEY } });
+    const closed = closing.desk.close();
+    release();
+    const reply = await saving;
+    assert.deepEqual([reply?.status, reply && 'body' in reply ? (reply.body as { code?: unknown }).code : null], [409, 'busy']);
+    await closed;
+    assert.equal(held.savedKey(), null);
+  } finally {
+    await closing.stop();
+  }
+});
+
+test('a grant whose live check outlives a key change answers 503 provider_unavailable', async () => {
+  const keys = keyFolder();
+  const app = await start({ keyManager: keys.keyManager });
+  try {
+    assert(app.provider);
+    const accountId = await app.connect();
+    let release = () => {};
+    app.provider.accountGate = new Promise<void>(resolve => { release = resolve; });
+    const before = app.provider.reads;
+    const granting = app.command({ type: 'tools.grant', botId: 'nova', accountId, toolSlugs: [FETCH_EMAILS.slug] });
+    for (let n = 0; n < 200 && app.provider.reads === before; n++) await new Promise(resolve => setTimeout(resolve, 5));
+    assert.equal((await app.post('/api/tools/provider-key', { apiKey: VALID_KEY })).status, 200);
+    release();
+    const reply = await granting;
+    assert.deepEqual([reply.status, (await reply.json() as { code?: unknown }).code], [503, 'provider_unavailable']);
+  } finally {
+    await app.stop();
+  }
+});

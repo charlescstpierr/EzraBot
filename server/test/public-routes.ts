@@ -10,6 +10,7 @@
  * JSON, two `Host` lines, two `Authorization` lines and two Safari cookies.
  * Every server runs on a temporary folder, with fake engines and no provider: no probe reaches the network.
  */
+import { randomBytes, randomUUID } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import type { z } from 'zod';
@@ -21,7 +22,7 @@ import { createDeviceHandler } from '../src/device-http.js';
 import { createEventIngress } from '../src/event-ingress.js';
 import { createHttpServer } from '../src/http.js';
 import { createLiveHub } from '../src/live.js';
-import { MobileSnapshotSchema } from '../src/mobile-protocol.js';
+import { MobileSnapshotSchema, PairGrantSchema } from '../src/mobile-protocol.js';
 import { createSkillRegistry } from '../src/skills.js';
 import { createActionDesk } from '../src/tool-desk.js';
 import { createBrowserAdmission } from '../src/web-admission.js';
@@ -164,7 +165,7 @@ export const PROBED_ROUTES: readonly string[] = [...PC_ROUTES, ...PHONE_ROUTES, 
  */
 type Command = { route: string; body: Record<string, unknown>; contentType?: string; note?: string };
 
-/** Sent by the PC page: a missing record, an engine without catalog, a lease the page does not hold, a session that exists. */
+/** Sent by the PC page: a missing record, an engine without catalog, a lease the page does not hold, an empty lease, a session that exists. */
 const PC_COMMANDS: readonly Command[] = [
   { route: '/api/commands', body: { type: 'work.cancel', workId: ':id80' } },
   { route: '/api/commands', body: { type: 'bot.configure', botId: 'nova', model: null, effort: null, speed: 'standard' } },
@@ -178,6 +179,7 @@ const PC_COMMANDS: readonly Command[] = [
   { route: '/api/browser-sessions/:session/input', body: { kind: 'text', text: 'a' }, contentType: 'text/plain' },
   { route: '/api/browser-sessions/:session/approval', body: { approvalId: 'approbation-absente', approve: true } },
   { route: '/api/browser-sessions/:session/release', body: { leaseId: 'bail-absent' } },
+  { route: '/api/browser-sessions/:session/release', body: { leaseId: '' }, note: 'bail vide' },
   { route: '/api/browser-sessions/:absent-session/suspend', body: {} },
   { route: '/api/browser-sessions/:absent-session/resume', body: {} },
   { route: '/api/browser-sessions/:absent-session/takeover', body: { controllerId: 'sonde' } },
@@ -222,8 +224,13 @@ const PHONE_COMMANDS: readonly Command[] = [
   { route: '/m/agents/commands', body: { type: 'mission.stop', missionId: ':id80' }, contentType: 'text/plain' },
 ];
 
-/** The view routes. A view with an exported schema is parsed by it; every view keeps the shape of its JSON. */
-const PC_VIEWS: Record<string, z.ZodType | null> = { '/api/view': null, '/api/agents/view': null };
+/**
+ * The view routes. A view with an exported schema is parsed by it; every view keeps the shape of its JSON.
+ * A key that starts with `POST ` is sent as a POST with the body `{}`: the QR payload of a new pairing, read by `device-admin.ts`.
+ */
+const PC_VIEWS: Record<string, z.ZodType | null> = {
+  '/api/view': null, '/api/agents/view': null, '/api/devices': null, 'POST /api/devices/pairings': PairGrantSchema,
+};
 const PHONE_VIEWS: Record<string, z.ZodType | null> = { '/m/view': MobileSnapshotSchema, '/m/agents/view': null };
 
 /** A listening server, the values of its samples, and what runs before each probe. */
@@ -315,7 +322,8 @@ function projectNames(body: unknown): { projects?: string[] } {
 async function probeViews(target: Target, views: Record<string, z.ZodType | null>, caller: Caller): Promise<Record<string, unknown>> {
   const results: Record<string, unknown> = {};
   for (const [route, schema] of Object.entries(views)) {
-    const answer = await send(target.port, 'GET', route, caller.headers());
+    const [method, path] = route.startsWith('POST ') ? ['POST', route.slice('POST '.length)] : ['GET', route];
+    const answer = await send(target.port, method, path, caller.headers());
     const body: unknown = JSON.parse(answer.body);
     const parsed = schema?.safeParse(body);
     const shape = Object.fromEntries([...shapeOf(body)].map(([path, types]) => [path, [...types].sort().join(' | ')]));
@@ -373,6 +381,10 @@ async function probePc(fixture: Fixture): Promise<{ routes: Answers; commands: R
     const routes = await probeAll(target, PC_ROUTES, callers);
     const page = callerNamed(callers, 'page');
     const commands = await probeCommands(target, PC_COMMANDS, page);
+    // A phone that waits for confirmation, so the list of `/api/devices` has an item whose shape is kept.
+    const grant = devices.createGrant();
+    const deviceToken = randomBytes(32).toString('hex');
+    devices.claim({ pairingId: grant.pairingId, secret: grant.secret, deviceId: randomUUID(), deviceName: 'Téléphone de sonde', deviceToken });
     return { routes, commands, views: await probeViews(target, PC_VIEWS, page) };
   } finally {
     await closeServer(listening);

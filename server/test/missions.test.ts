@@ -303,6 +303,8 @@ test('a paired device can follow and steer missions but cannot hand a folder to 
     const pcAdd = await post('/api/agents/commands', { type: 'project.add', requestId: 'req-pc-add-1', path: h.box.project });
     const added = await pcAdd.json() as { ok: boolean; id: string };
     assert.ok(added.ok);
+    const reused = await post('/api/agents/commands', { type: 'project.add', requestId: 'req-pc-add-1', path: `${h.box.project}-autre` });
+    assert.deepEqual([reused.status, (await reused.json() as { code?: unknown }).code], [409, 'duplicate'], 'a refusal other than not_found answers 409');
     const phoneMission = await post('/m/agents/commands', { type: 'mission.create', requestId: 'req-phone-msn', projectId: added.id, goal: 'Depuis le téléphone', model: null, effort: null });
     const createdMission = await phoneMission.json() as { ok: boolean; id: string; view: { missions: unknown[] } };
     assert.ok(createdMission.ok);

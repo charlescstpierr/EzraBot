@@ -41,7 +41,8 @@ function cookieFrom(reply: Reply): string {
   assert.ok(cookie);
   return cookie;
 }
-async function fixture() {
+/** `safari: false` starts both servers without Safari access, as when it is not configured. */
+async function fixture(options: { safari?: boolean } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'mino-browser-'));
   const staticDir = join(dir, 'client');
   mkdirSync(join(staticDir, '_expo/static/js/web'), { recursive: true });
@@ -74,9 +75,10 @@ async function fixture() {
   const devicePath = join(dir, 'devices.sqlite');
   let devices = openDevices({ path: devicePath, spaceId: store.view().spaceId, publicUrl: url, now: () => now });
   let admission = createBrowserAdmission(devices, () => now);
+  const safari = () => (options.safari === false ? {} : { browserAdmission: admission });
   const servers = () => ({
-    server: createDeviceServer({ store, engine, worker, devices, publicUrl: url, cert, key, browserClientDir: staticDir, browserAdmission: admission, longPollMs: 1000, allowedOrigins: ['https://allowed.invalid'] }),
-    local: createHttpServer({ store, engine, worker, devices, port: localPort, root, csrfToken: 'browser-csrf', browserAdmission: admission }),
+    server: createDeviceServer({ store, engine, worker, devices, publicUrl: url, cert, key, browserClientDir: staticDir, ...safari(), longPollMs: 1000, allowedOrigins: ['https://allowed.invalid'] }),
+    local: createHttpServer({ store, engine, worker, devices, port: localPort, root, csrfToken: 'browser-csrf', ...safari() }),
   });
   let { server, local } = servers();
   async function listen() {
@@ -172,6 +174,24 @@ test('Safari admission is PC gated, single use, cookie only and retryable before
     assert.equal(bytes.includes(Buffer.from(token)), false);
     assert.equal((await f.call('/m/commands', { type: 'storage.purge', requestId: 'browser-purge-1' }, f.web(cookie))).status, 403);
     assert.equal((await f.call('/m/commands', { type: 'bot.select', requestId: 'browser-select-1', botId: 'mino' }, f.web(cookie))).status, 403);
+  } finally { await f.close(); }
+});
+
+test('a Safari claim keeps its refusal code when Safari access is off or the device list is full', async () => {
+  const code = (reply: Reply) => [reply.status, z.object({ code: z.string() }).parse(reply.body).code];
+  const off = await fixture({ safari: false });
+  try {
+    assert.deepEqual(code(await off.call('/m/browser/claim', { deviceName: 'Safari' }, off.web())), [503, 'browser_unavailable']);
+  } finally { await off.close(); }
+  const f = await fixture();
+  try {
+    for (let n = 0; n < 16; n++) {
+      const grant = f.devices.createGrant();
+      const deviceToken = randomBytes(32).toString('hex');
+      f.devices.claim({ pairingId: grant.pairingId, secret: grant.secret, deviceId: randomUUID(), deviceName: `Téléphone ${n}`, deviceToken });
+    }
+    assert.equal((await f.admin('/api/devices/browser-window')).status, 200);
+    assert.deepEqual(code(await f.call('/m/browser/claim', { deviceName: 'Safari' }, f.web())), [409, 'device_limit']);
   } finally { await f.close(); }
 });
 

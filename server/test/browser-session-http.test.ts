@@ -6,7 +6,7 @@ import type { AddressInfo } from 'node:net';
 import { after, test } from 'node:test';
 import type { Lookup } from '../src/browser-sandbox.js';
 import {
-  BROWSER_SESSION_LABEL, createBrowserSessionRegistry, podmanSessionDriver, type BrowserSessionRegistry, type SessionDriver, type SessionPage,
+  BROWSER_SESSION_LABEL, createBrowserSessionRegistry, podmanSessionDriver, type BrowserSessionRegistry, type SessionCode, type SessionDriver, type SessionPage,
 } from '../src/browser-session.js';
 import { createBrowserSessionHttpHandler, FAILED_MESSAGE, type BrowserSessionHttpOptions } from '../src/browser-session-http.js';
 import { MAX_STREAM_VIEWERS, type BrowserSessionView } from '../src/browser-session-protocol.js';
@@ -277,7 +277,7 @@ test('a session takes at most four streams; the fifth gets 429 until one leaves'
     assert.deepEqual(streams.map(stream => stream.res.status), [200, 200, 200, 200]);
     await until(() => registry.info('s1')?.viewers.length === MAX_STREAM_VIEWERS);
     const extra = await openStream(http.base, 's1');
-    assert.equal(extra.res.status, 429);
+    assert.deepEqual([extra.res.status, (await body(extra.res)).code], [429, 'viewers']);
     assert.equal(registry.info('s1')?.viewers.length, MAX_STREAM_VIEWERS);
     streams[0]!.close();
     await until(() => registry.info('s1')?.viewers.length === MAX_STREAM_VIEWERS - 1);
@@ -492,6 +492,48 @@ test('a failed message from the registry, whatever it holds, never reaches the p
       const text = await res.text();
       assert.ok(!text.includes(SECRET) && !text.includes('/home/'), text);
       assert.equal((JSON.parse(text) as Reply).error, FAILED_MESSAGE);
+    }
+  } finally {
+    await http.close();
+  }
+});
+
+/** The HTTP status of each refusal the registry can return. `satisfies` makes a new registry code fail the build until it is listed here. */
+const REGISTRY_REFUSALS = {
+  not_found: 404, exists: 409, closed: 409, observe_only: 403, busy: 409, limit: 429, bad_url: 400, other_host: 409, bad_input: 400,
+  failed: 502, timeout: 504, takeover_pending: 409, human_control: 409, conflict: 409, pause_timeout: 504, pause_failed: 409,
+  stale_lease: 409, clipboard_disabled: 403, denied: 403,
+} satisfies Record<SessionCode, number>;
+
+test('a stream of a session in closed mode answers 409 closed', async () => {
+  const { registry, open, http: plain } = await setup();
+  await plain.close();
+  const closed: BrowserSessionRegistry['info'] = id => {
+    const found = registry.info(id);
+    return found && { ...found, mode: 'closed' };
+  };
+  const http = await serve({ ...registry, info: closed });
+  try {
+    await open('s1');
+    const { res } = await openStream(http.base, 's1');
+    assert.deepEqual([res.status, (await body(res)).code], [409, 'closed']);
+  } finally {
+    await http.close();
+  }
+});
+
+test('each refusal of the registry keeps its HTTP status and its code', async () => {
+  const { registry, open, http: plain } = await setup();
+  await plain.close();
+  let code: SessionCode = 'not_found';
+  const refuse = async () => ({ ok: false as const, code, message: 'Refus du registre.' });
+  const http = await serve({ ...registry, suspend: refuse });
+  try {
+    await open('s1');
+    for (const [name, status] of Object.entries(REGISTRY_REFUSALS)) {
+      code = name as SessionCode;
+      const res = await http.call('POST', '/api/browser-sessions/s1/suspend');
+      assert.deepEqual([res.status, (await body(res)).code], [status, name]);
     }
   } finally {
     await http.close();
