@@ -50,6 +50,7 @@ function Harness() {
     agents: null,
     run,
     go(next) {
+      document.body.dataset.route = JSON.stringify(next);
       setRoute(next);
       history.replaceState(
         null,

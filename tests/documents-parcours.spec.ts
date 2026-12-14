@@ -1224,3 +1224,203 @@ test("continuité29 le téléphone indique les commandes documentaires présente
   call.finish(lab.failure("turn_failed"));
   expect(errors).toEqual([]);
 });
+
+test("le fil garde un suivi compact : arrêt sans appel, échec, relance, version unique et historique à la demande", async ({
+  page,
+  lab,
+}) => {
+  for (let i = 1; i <= 6; i += 1) {
+    const seeded = lab.store.dispatch({
+      type: "message.send",
+      requestId: randomUUID(),
+      botId: "mino",
+      text: `Échange synthétique ${i}`,
+      attachments: [],
+    });
+    expect(seeded.ok).toBe(true);
+    const claim = lab.store.claimNext("chat");
+    if (!claim) throw Error("Tentative synthétique absente");
+    lab.store.finishJob(claim, {
+      kind: "succeeded",
+      reply: { reply: `Réponse synthétique ${i}`, deliverable: null },
+      used: USED,
+      threadId: "qa-historique",
+      turnId: `qa-historique-${i}`,
+    });
+  }
+  const sent = lab.dispatch({
+    type: "message.send",
+    botId: "mino",
+    text: "Prépare la note synthétique",
+    attachments: [],
+  });
+  if (sent.kind !== "message") throw Error("Travail absent");
+  const waiting = lab.dispatch({
+    type: "message.send",
+    botId: "mino",
+    text: "Et pour demain ?",
+    attachments: [],
+  });
+  if (waiting.kind !== "message") throw Error("Travail absent");
+  lab.dispatch({ type: "work.cancel", workId: waiting.workId });
+  expect(lab.work(waiting.workId).attempt).toBeNull();
+  await lab.open();
+
+  const stopped = page.locator(`[data-work-id="${waiting.workId}"]`);
+  await expect(stopped.locator(".ez-doc-status")).toHaveText("Annulé");
+  await expect(stopped).toContainText("Arrêté à votre demande.");
+  await expect(
+    stopped.getByRole("button", { name: "Relancer", exact: true }),
+  ).toBeVisible();
+  await expect(stopped).not.toContainText(/tentative 0/i);
+  await expect(stopped.locator("details")).toHaveCount(0);
+
+  (await lab.chat.next()).finish(lab.failure("turn_failed"));
+  const card = page.locator(`[data-work-id="${sent.workId}"]`);
+  await expect(card.locator(".ez-doc-status")).toHaveText("Échec");
+  await expect(card.locator(".ez-doc-error")).toBeVisible();
+  const retry = card.getByRole("button", { name: "Relancer", exact: true });
+  await expect(retry).toBeVisible();
+
+  const plan = lab.work(sent.workId).attempt?.plan;
+  const asked = (plan && "history" in plan ? plan.history.entries : [])
+    .map((entry) => entry.requestMessageId)
+    .filter((id): id is string => id !== null);
+  expect(asked.length).toBeGreaterThanOrEqual(2);
+  const history = card.getByRole("button", {
+    name: /^Ouvrir (l’échange récent|la source de l’extrait)/,
+  });
+  await expect(history).toHaveCount(0);
+  await card.getByText("Détails et historique", { exact: true }).click();
+  await expect(history).toHaveCount(asked.length);
+  const names = await history.allInnerTexts();
+  expect(new Set(names).size).toBe(asked.length);
+  for (const [i, messageId] of asked.entries()) {
+    await history.nth(i).click();
+    expect(
+      await page.evaluate(() => JSON.parse(document.body.dataset.route ?? "")),
+    ).toEqual({ page: "chat", botId: "mino", messageId });
+  }
+
+  await retry.click();
+  (await lab.chat.next()).finish({
+    kind: "succeeded",
+    reply: {
+      reply: "Note prête",
+      deliverable: { title: "Note synthétique", body: "Contenu synthétique." },
+    },
+    used: USED,
+    threadId: "qa-note",
+    turnId: "qa-note",
+  });
+  await expect(card.locator(".ez-doc-status")).toHaveText("À examiner");
+  await expect(
+    card.getByText("Version 1 enregistrée.", { exact: true }),
+  ).toHaveCount(1);
+  await expect(
+    card.getByRole("button", { name: "Ouvrir le document", exact: true }),
+  ).toBeVisible();
+  await expect(
+    card.getByRole("button", { name: "Ouvrir la preuve" }),
+  ).toHaveCount(0);
+  await card
+    .getByRole("button", { name: "Valider le document", exact: true })
+    .click();
+  await expect(card.locator(".ez-doc-status")).toHaveText("Terminé");
+  await expect(
+    card.getByText("Version 1 enregistrée.", { exact: true }),
+  ).toHaveCount(1);
+
+  await lab.open(`?workId=${sent.workId}`);
+  await expect(
+    page.getByRole("button", { name: "Ouvrir la preuve", exact: true }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("button", {
+      name: /^Ouvrir (l’échange récent|la source de l’extrait)/,
+    }),
+  ).toHaveCount(asked.length);
+});
+
+base(
+  "une lecture autorisée pendant la réponse laisse le suivi à la bulle du bot",
+  async ({ page }) => {
+    const { ACCOUNT_A, FETCH_EMAILS } =
+      await import("../server/test/fixtures/fake-composio");
+    const lab = await openLab(page, true);
+    try {
+      const live = { account: ACCOUNT_A, tools: [FETCH_EMAILS] };
+      expect(
+        lab.store.tools.apply(
+          {
+            type: "tools.grant",
+            requestId: randomUUID(),
+            botId: "mino",
+            accountId: ACCOUNT_A.id,
+            toolSlugs: [FETCH_EMAILS.slug],
+          },
+          live,
+        ).ok,
+      ).toBe(true);
+      const grant = lab.store.tools
+        .view({ state: "ready" })
+        .grants.mino?.find((each) => each.toolSlug === FETCH_EMAILS.slug);
+      if (!grant) throw Error("Droit absent");
+      expect(
+        lab.store.tools.createRule({
+          scope: "always",
+          toolkit: grant.toolkit,
+          toolSlug: grant.toolSlug,
+          accountId: grant.accountId,
+          toolVersion: grant.version,
+          schemaSha256: grant.schemaSha256,
+        }).ok,
+      ).toBe(true);
+      const sent = lab.store.dispatch({
+        type: "message.send",
+        requestId: randomUUID(),
+        botId: "mino",
+        text: "Résume mes derniers courriels synthétiques",
+        attachments: [],
+      });
+      if (!sent.ok || sent.result.kind !== "message")
+        throw Error("Travail absent");
+      const workId = sent.result.workId;
+      const claim = lab.store.claimNext("chat");
+      if (!claim) throw Error("Tentative absente");
+      const step = lab.store.tools.proposeByRule(
+        claim,
+        {
+          callId: "qa-lecture",
+          tool: FETCH_EMAILS.slug,
+          arguments: { query: "synthétique" },
+        },
+        live,
+      );
+      if (step.kind !== "dispatch") throw Error("Lecture non lancée");
+      lab.store.tools.settle(
+        step.permit,
+        {
+          kind: "completed",
+          data: { messages: [] },
+          error: null,
+          logId: "log_qa_lecture",
+        },
+        true,
+      );
+      expect(lab.work(workId).state).toBe("running");
+      expect(lab.work(workId).lastFact.kind).toBe("execution");
+
+      await lab.open();
+      await expect(
+        page.getByText("Résume mes derniers courriels synthétiques", {
+          exact: true,
+        }),
+      ).toBeVisible();
+      await expect(page.locator(`[data-work-id="${workId}"]`)).toHaveCount(0);
+      expect(lab.errors).toEqual([]);
+    } finally {
+      await lab.close();
+    }
+  },
+);
