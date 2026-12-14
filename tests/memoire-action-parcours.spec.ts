@@ -89,7 +89,7 @@ async function openThread(page: Page, name: string) {
 }
 
 const card = (page: Page) =>
-  page.getByRole("region", { name: "Action proposée GMAIL_SEND_EMAIL" });
+  page.getByRole("region", { name: /^Action .* GMAIL_SEND_EMAIL$/ });
 
 const SIZE = { width: 1280, height: 1100 };
 test.use({ viewport: SIZE, video: { mode: "on", size: SIZE } });

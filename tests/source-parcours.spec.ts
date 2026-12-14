@@ -108,7 +108,7 @@ async function openNote(page: Page, name: string) {
 const action = (page: Page) =>
   page.getByRole("region", { name: "Action sur un service" });
 const card = (page: Page) =>
-  page.getByRole("region", { name: "Action proposée GMAIL_SEND_EMAIL" });
+  page.getByRole("region", { name: /^Action .* GMAIL_SEND_EMAIL$/ });
 
 async function sendMessage(page: Page, text: string): Promise<Command> {
   const sent = page.waitForRequest(

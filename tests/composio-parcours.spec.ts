@@ -74,7 +74,7 @@ async function sendMessage(page: Page, text: string): Promise<Command> {
 }
 
 const card = (page: Page) =>
-  page.getByRole("region", { name: "Action proposée GMAIL_SEND_EMAIL" });
+  page.getByRole("region", { name: /^Action .* GMAIL_SEND_EMAIL$/ });
 
 test.beforeAll(() => mkdirSync(EVIDENCE, { recursive: true }));
 
@@ -307,12 +307,16 @@ test("la carte ne réclame une confirmation que tant que la proposition reste ou
   const refused = card(page).first();
   await expect(refused).toContainText("En attente de votre décision");
   await expect(refused).toContainText(confirmation);
+  const content = refused.getByText("Contenu exact", { exact: true });
+  await expect(content).toBeVisible();
   await refused.getByRole("button", { name: "Refuser" }).click();
   await expect(refused).toContainText("Refusée. Rien n’a été envoyé.");
   await expect(refused).not.toContainText(confirmation);
-  await expect(refused).toContainText(
-    '"subject": "Envoie la note à refuser"',
-  );
+  await expect(refused).toHaveAccessibleName("Action refusée GMAIL_SEND_EMAIL");
+  await expect(content).toBeHidden();
+  await refused.getByText("Détails", { exact: true }).click();
+  await expect(content).toBeVisible();
+  await expect(refused).toContainText('"subject": "Envoie la note à refuser"');
 
   await sendMessage(page, "Envoie la note à approuver");
   const completed = card(page).last();
@@ -322,6 +326,9 @@ test("la carte ne réclame une confirmation que tant que la proposition reste ou
     .click();
   await expect(completed).toContainText("Le service confirme l’exécution.");
   await expect(completed).not.toContainText(confirmation);
+  await expect(completed).toHaveAccessibleName("Action terminée GMAIL_SEND_EMAIL");
+  await completed.getByText("Voir le reçu", { exact: true }).click();
+  await expect(completed.getByText(/Journal du service/)).toBeVisible();
 });
 
 test("une lecture approuvée par règle dont le tour échoue reste visible sous la demande, sans compte rendu", async ({
@@ -351,7 +358,7 @@ test("une lecture approuvée par règle dont le tour échoue reste visible sous 
     await openThread(page, "Pixel");
     await sendMessage(page, "Cherche les relevés puis échoue");
     const read = page.getByRole("region", {
-      name: "Action proposée GMAIL_FETCH_EMAILS",
+      name: "Action terminée GMAIL_FETCH_EMAILS",
     });
     await expect(read).toBeVisible();
     await expect(read).toContainText("Résultat reçu du service");
