@@ -89,8 +89,8 @@ function ToolCard({
       data-state={execution?.state ?? proposal.state}
     >
       <span className="card-label">
-        <ShieldCheck size={14} /> ACTION PROPOSÉE · VOTRE CONFIRMATION EST
-        REQUISE
+        <ShieldCheck size={14} /> ACTION PROPOSÉE
+        {proposal.state === "open" && " · VOTRE CONFIRMATION EST REQUISE"}
       </span>
       <dl>
         <div>
