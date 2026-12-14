@@ -28,6 +28,7 @@ Pour utiliser un autre port : `MINO_PORT=4328 npm start`. Ne pas exposer ce port
 
 ```bash
 npm run typecheck
+npm run lint
 npm run build
 npm test
 npx playwright install chromium
@@ -37,6 +38,15 @@ npm run test:ui
 La compilation produit `server/dist/` et inclut le bundle React et son CSS. `npm start --prefix server` reconstruit également React ; installer les dépendances racine et serveur avant d’utiliser cette commande.
 
 Les tests navigateur démarrent un service temporaire sur 127.0.0.1:4399 avec de nouvelles bases SQLite et un moteur volontairement indisponible. Aucun appel fournisseur n’est effectué. Les tests serveur emploient leurs moteurs contrôlés. Le workflow GitHub Actions compile et exécute les tests serveur sur chaque push et pull request. Les essais navigateur et les copies de protocoles mobiles sont aussi vérifiés dans GitHub Actions. Les captures et vidéos restent dans ses artefacts.
+
+### Lisibilité
+
+`npm run lint` vérifie `src/`, `server/src/` et `desktop/src/` avec ESLint (`eslint.config.mjs`). Installer d’abord les dépendances racine, `server/` et `desktop/` : sans elles, les règles avec types signalent de fausses erreurs. Les violations déjà présentes sont figées dans `eslint-suppressions.json`. Ce fichier peut seulement diminuer :
+
+- une nouvelle violation fait échouer la commande (code 1) ;
+- une violation corrigée dont la suppression reste dans le fichier fait aussi échouer la commande (code 2). Lancer alors `npm run lint:prune`, puis commiter le fichier réduit.
+
+Ne jamais ajouter d’entrée à la main dans ce fichier. Le CI lance ESLint sans `--cache`, car le cache ne revérifie pas les fichiers qui importent un fichier modifié.
 
 ## Routines
 
