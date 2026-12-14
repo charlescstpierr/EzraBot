@@ -3,7 +3,7 @@
 // so this compares it with the base branch:
 //   exit 0: no pair is new or raised, or the base commit has no suppressions file (this branch introduces it);
 //   exit 1: a file/rule pair is new, or its count went up;
-//   exit 2: the file is missing, invalid or a symlink, a key is not a linted regular file under the three roots,
+//   exit 2: the file is missing, invalid, a symlink or not a regular file, a key is not a linted regular file under the three roots,
 //           a tracked symlink or submodule sits in or above a root, or a tracked file sits under node_modules in a root
 //           (ESLint skips all three, so their files escape the lint), git cannot list or compare the files,
 //           or the base is not a commit or holds an unreadable suppressions file.
