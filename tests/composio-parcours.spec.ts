@@ -353,7 +353,7 @@ test("la demande se pose en question tant qu’elle est ouverte, puis se replie 
   await expect(refused.getByText(question)).toHaveCount(0);
   await expect(refused.getByRole("button")).toHaveCount(0);
   await expect(subject).toBeHidden();
-  await refused.getByText("Accès refusé", { exact: true }).click();
+  await refused.getByText("Action refusée", { exact: true }).click();
   await expect(subject).toBeVisible();
   await expect(refused.getByText("Courriel de recette · Gmail")).toBeHidden();
 
@@ -460,7 +460,7 @@ test("une lecture Gmail ouverte se lit comme une question avec le compte et la r
       "Action proposée GMAIL_FETCH_EMAILS",
     );
     await expect(
-      read.getByText("Je peux consulter tes courriels dans Gmail ?"),
+      read.getByText("Je peux consulter vos courriels dans Gmail ?"),
     ).toBeVisible();
     await expect(read.getByText("Compte de nova · Gmail")).toBeVisible();
     await expect(read.getByRole("term")).toContainText(["Compte", "Recherche"]);

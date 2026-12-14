@@ -104,7 +104,7 @@ const DECIDED: Record<
   Exclude<ActionState, "open">,
   { line: string; warn: boolean }
 > = {
-  refused: { line: "Accès refusé", warn: false },
+  refused: { line: "Action refusée", warn: false },
   approved: { line: "Action autorisée…", warn: false },
   dispatching: { line: "Action en cours…", warn: false },
   completed: { line: "Action terminée", warn: false },
@@ -118,19 +118,24 @@ const DECIDED: Record<
 const KNOWN_TOOLS: Partial<
   Record<
     string,
-    { service: string; question: string; done: string; icon: LucideIcon }
+    {
+      service: string;
+      question: string;
+      labels: Partial<Record<ActionState, string>>;
+      icon: LucideIcon;
+    }
   >
 > = {
   GMAIL_FETCH_EMAILS: {
     service: "Gmail",
-    question: "Je peux consulter tes courriels dans Gmail ?",
-    done: "Courriels consultés",
+    question: "Je peux consulter vos courriels dans Gmail ?",
+    labels: { completed: "Courriels consultés", refused: "Accès refusé" },
     icon: Mail,
   },
   GMAIL_SEND_EMAIL: {
     service: "Gmail",
     question: "Je peux envoyer ce courriel depuis Gmail ?",
-    done: "Courriel envoyé",
+    labels: { completed: "Courriel envoyé" },
     icon: Send,
   },
 };
@@ -243,9 +248,7 @@ function ToolCard({
         <details className="ez-tools-receipt">
           <summary data-warn={decided.warn || undefined}>
             <Icon size={15} aria-hidden="true" />
-            <span>
-              {state === "completed" && known ? known.done : decided.line}
-            </span>
+            <span>{known?.labels[state] ?? decided.line}</span>
             <ChevronRight
               className="ez-tools-chevron"
               size={13}

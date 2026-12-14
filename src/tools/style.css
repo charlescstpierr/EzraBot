@@ -116,11 +116,8 @@
   flex-wrap: wrap;
   column-gap: 8px;
 }
-.ez-chat-row:has(> .ez-chat-tools) > .ez-chat-message {
+.ez-chat-row-assistant:has(> .ez-chat-tools) > .ez-chat-message {
   max-width: calc(100% - 40px);
-}
-.ez-chat-row-user:has(> .ez-chat-tools) > .ez-chat-message {
-  max-width: min(82%, calc(100% - 40px));
 }
 .ez-chat-tools {
   flex: 0 0 100%;

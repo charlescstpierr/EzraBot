@@ -86,7 +86,7 @@ test("un outil sans phrase connue garde son nom exact et montre chaque paramètr
   await expect(other.locator("pre")).toBeHidden();
 
   await other.getByRole("button", { name: "Refuser" }).click();
-  const line = other.getByText("Accès refusé", { exact: true });
+  const line = other.getByText("Action refusée", { exact: true });
   await expect(line).toBeVisible();
   await expect(channel).toBeHidden();
   await line.click();
