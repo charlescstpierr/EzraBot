@@ -5,7 +5,7 @@
 //   exit 1: a file/rule pair is new, or its count went up;
 //   exit 2: the file is missing, invalid, a symlink or not a regular file, a key is not a linted regular file under the three roots,
 //           a tracked symlink or submodule sits in or above a root, or a tracked file sits under node_modules in a root
-//           (ESLint skips all three, so their files escape the lint), git cannot list or compare the files,
+//           (ESLint skips linked folders, submodules and node_modules; a linked file is refused too, so each file has one path), git cannot list or compare the files,
 //           or the base is not a commit or holds an unreadable suppressions file.
 // The base is SUPPRESSIONS_BASE when set, else `git merge-base HEAD refs/remotes/origin/main`.
 // A renamed file (`git mv`) keeps the entries of its old path, never more than they were.
@@ -125,7 +125,7 @@ function readBase(base) {
   return map;
 }
 
-/** Tracked entries ESLint skips, as `git ls-files -s -z` lists them: symlinks and submodules in or above a root, files under node_modules. */
+/** Tracked entries ESLint skips, as `git ls-files -s -z` lists them: symlinks and submodules in or above a root, files under node_modules. A symlink to a file is linted, but refused so each file keeps one path. */
 function trackedEscapes() {
   let listed;
   try {
@@ -177,7 +177,7 @@ if (escapes.length > 0) {
   fail(2, [
     "Fichier suivi que ESLint ne vérifie pas, dans ou au-dessus de src/, server/src/ ou desktop/src/ :",
     ...escapes,
-    "ESLint ne suit ni les liens symboliques ni les sous-modules, et ignore node_modules : ces fichiers échapperaient au contrôle.",
+    "ESLint ne suit ni les dossiers liés ni les sous-modules, et ignore node_modules : ces fichiers échapperaient au contrôle. Un lien vers un fichier est refusé aussi : chaque fichier garde un seul chemin.",
   ]);
 }
 

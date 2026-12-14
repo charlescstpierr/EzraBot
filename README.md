@@ -47,13 +47,13 @@ Les tests navigateur démarrent un service temporaire sur 127.0.0.1:4399 avec de
 - une nouvelle violation fait échouer la commande (code 1) ;
 - une entrée ajoutée ou un nombre augmenté dans ce fichier, par rapport à `git merge-base HEAD refs/remotes/origin/main`, fait échouer la commande (code 1). `scripts/check-suppressions.mjs` fait ce contrôle. Il donne le fichier, la règle et l’ancien et le nouveau nombre ;
 - une violation corrigée dont la suppression reste dans le fichier fait échouer la commande (code 2). Lancer alors `npm run lint:prune`, puis commiter le fichier réduit ;
-- une entrée dont le fichier n’existe plus, se trouve hors des trois dossiers, n’a pas un chemin normalisé (par exemple `src/../a.ts`), est un lien symbolique, passe par un lien symbolique ou n’a pas une extension vérifiée par ESLint fait échouer la commande (code 2). `npm run lint:prune` retire l’entrée d’un fichier qui n’existe plus. Pour un fichier qui existe, retirer ou renommer l’entrée à la main ;
-- un lien symbolique ou un sous-module suivi par git dans `src/`, `server/src/` ou `desktop/src/`, à la place d’un de ces dossiers ou au-dessus (par exemple `server` pour `server/src/`), fait échouer la commande (code 2). ESLint ne suit ni l’un ni l’autre : les fichiers derrière eux échapperaient au contrôle ;
+- une entrée dont le fichier n’existe plus, se trouve hors des trois dossiers, n’a pas un chemin normalisé (par exemple `src/../a.ts`), est un lien symbolique, passe par un lien symbolique ou n’a pas une extension vérifiée par ESLint fait échouer la commande (code 2). `npm run lint:prune` retire seulement les entrées inutiles des fichiers qu’ESLint lit, et celles des fichiers qui n’existent plus. Retirer ou renommer les autres entrées à la main ;
+- un lien symbolique ou un sous-module suivi par git dans `src/`, `server/src/` ou `desktop/src/`, à la place d’un de ces dossiers ou au-dessus (par exemple `server` pour `server/src/`), fait échouer la commande (code 2). ESLint ne suit ni un dossier lié ni un sous-module : les fichiers derrière eux échapperaient au contrôle. Un lien vers un fichier est refusé aussi, pour que chaque fichier garde un seul chemin ;
 - un fichier suivi par git dont le chemin, dans ces trois dossiers, contient un dossier `node_modules` fait échouer la commande (code 2). ESLint ignore toujours `node_modules` ;
 - une entrée sous `node_modules`, ou dont le chemin passe par un fichier (par exemple `src/a.ts/b.ts`), fait échouer la commande (code 2) ;
 - un fichier `eslint-suppressions.json` absent, invalide, qui est un lien symbolique ou qui n’est pas un fichier ordinaire, un nombre qui n’est pas un entier positif, une entrée sans règle ou un caractère nul dans un chemin ou une règle fait échouer la commande (code 2) ;
 - un échec de git quand il liste les fichiers suivis ou compare la base à la copie de travail fait échouer la commande (code 2) ;
-- une base qui n’est pas un commit, ou dont l’arbre ou le fichier de suppressions est illisible (objet git manquant compris), fait échouer la commande (code 2). Le contrôle passe seulement quand la base existe et ne contient pas ce fichier.
+- une base qui n’est pas un commit, ou dont l’arbre ou le fichier de suppressions est illisible (objet git manquant compris), fait échouer la commande (code 2). Si la base existe sans ce fichier, le contrôle accepte son introduction (code 0).
 
 `npm run lint` et `npm run lint:prune` imposent `--config eslint.config.mjs` : un autre fichier `eslint.config.*` placé dans un sous-dossier ne change pas les règles. `npm run test:suppressions` vérifie le contrôle dans des dépôts git temporaires.
 
@@ -67,11 +67,14 @@ Faux rouges connus. Dans ces cas, les violations déplacées comptent comme nouv
 
 Dans ces cas, corriger les violations, ou fusionner d’abord le déplacement seul dans une PR, puis la modification dans une autre.
 
-Un nouveau fichier qui garde au moins 50 % d’un fichier supprimé reprend les nombres de ce fichier, car git y voit un renommage. Le total ne monte jamais : un fichier supprimé ne donne ses nombres qu’à un seul fichier. ESLint refuse aussi toute suppression qui ne sert plus.
+Quand git reconnaît un renommage, le nouveau fichier reprend les nombres de l’ancien. Git compare les deux versions entières : garder tout l’ancien contenu ne suffit pas si le fichier grossit beaucoup. Le total ne monte jamais : un fichier supprimé ne donne ses nombres qu’à un seul fichier. ESLint refuse aussi toute suppression qui ne sert plus.
 
-Les commentaires `eslint-disable` et toute autre configuration dans le code sont ignorés et signalés (`noInlineConfig`). Un cycle d’import fait échouer la commande, même s’il ne passe que par des `import type`. Les cycles de types déjà présents restent figés dans les suppressions.
+Les commentaires `eslint-disable` et toute autre configuration dans le code sont ignorés et signalés (`noInlineConfig`). Un cycle d’import entre plusieurs modules fait échouer la commande, même s’il ne passe que par des `import type`. Un module qui s’importe lui-même n’est pas signalé. Les cycles de types déjà présents restent figés dans les suppressions.
 
-Limite connue : une fonction ou un fichier déjà au-dessus d’un seuil peut encore grossir sans faire échouer la commande, car le nombre de violations ne change pas. Un contrôle séparé est suivi dans le ticket #210.
+Limites connues :
+
+- une fonction ou un fichier déjà au-dessus d’un seuil peut encore grossir sans faire échouer la commande, car le nombre de violations ne change pas. Un contrôle séparé est suivi dans le ticket #210 ;
+- ESLint compte les violations par fichier et par règle. Dans un même fichier, corriger une violation et en ajouter une autre de la même règle garde le même nombre : la commande passe. Le total ne monte pas.
 
 Le CI lance ESLint sans `--cache`, car le cache ne revérifie pas les fichiers qui importent un fichier modifié. Il récupère tout l’historique pour lire la base.
 
