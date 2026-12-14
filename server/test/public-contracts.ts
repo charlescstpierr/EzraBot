@@ -110,19 +110,24 @@ function printed(node: ts.Node, file: ts.SourceFile): string {
 function exportedTypes(program: ts.Program, file: ts.SourceFile): Record<string, string> {
   const types: Record<string, string> = {};
   for (const statement of file.statements) {
-    if (ts.isExportDeclaration(statement) && statement.moduleSpecifier && ts.isStringLiteral(statement.moduleSpecifier)) {
-      if (statement.exportClause) {
-        const names = statement.exportClause.getText(file).replace(/\s+/g, ' ');
-        types[`export ${statement.isTypeOnly ? 'type ' : ''}${names} from ${statement.moduleSpecifier.text}`] = printed(statement, file);
-      }
-      else Object.assign(types, exportedTypes(program, reExported(program, file, statement.moduleSpecifier.text)));
-      continue;
-    }
-    if (!(ts.isTypeAliasDeclaration(statement) || ts.isInterfaceDeclaration(statement))) continue;
-    if (!statement.modifiers?.some(modifier => modifier.kind === ts.SyntaxKind.ExportKeyword)) continue;
-    types[statement.name.text] = printed(statement, file);
+    if (ts.isExportDeclaration(statement)) Object.assign(types, reExportedTypes(program, file, statement));
+    else if (isExportedType(statement)) types[statement.name.text] = printed(statement, file);
   }
   return types;
+}
+
+function isExportedType(statement: ts.Statement): statement is ts.TypeAliasDeclaration | ts.InterfaceDeclaration {
+  if (!ts.isTypeAliasDeclaration(statement) && !ts.isInterfaceDeclaration(statement)) return false;
+  return statement.modifiers?.some(modifier => modifier.kind === ts.SyntaxKind.ExportKeyword) ?? false;
+}
+
+/** A named re-export as its statement; `export * from` as the types of the other file. */
+function reExportedTypes(program: ts.Program, file: ts.SourceFile, statement: ts.ExportDeclaration): Record<string, string> {
+  const specifier = statement.moduleSpecifier;
+  if (!specifier || !ts.isStringLiteral(specifier)) return {};
+  if (!statement.exportClause) return exportedTypes(program, reExported(program, file, specifier.text));
+  const names = statement.exportClause.getText(file).replace(/\s+/g, ' ');
+  return { [`export ${statement.isTypeOnly ? 'type ' : ''}${names} from ${specifier.text}`]: printed(statement, file) };
 }
 
 function reExported(program: ts.Program, file: ts.SourceFile, specifier: string): ts.SourceFile {

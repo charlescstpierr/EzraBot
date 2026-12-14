@@ -4,7 +4,8 @@
  * - a string literal, or a template without substitution;
  * - a template with substitutions, where each substitution is a variable part (`` `/api/a/${id}/b` `` gives `/api/a/:/b`);
  * - a `+` chain that starts with a literal, where each operand that is not a literal is a variable part;
- * - a regex literal, with each alternative of its groups.
+ * - a regex literal, with each alternative of its groups;
+ * - a string or a template that starts with `^`, read as the body of a regex, as ``new RegExp(`^/api/...`)`` uses it.
  * Each path must be a segment prefix of a probed route. A fixed segment matches only the same fixed segment of the table.
  * A variable segment matches any segment.
  *
@@ -62,58 +63,63 @@ function classEnd(source: string, start: number): number {
   return i;
 }
 
+/** More strings than this from one regex is a chain of optional parts that the guard cannot list: it fails instead. */
+const MAX_EXPANSIONS = 1024;
+
 /**
  * The strings a regex body accepts, with `:` for each part that is not fixed text: a class, `.`, `\d`, a repeated
- * part. A group `( )`, `(?: )` or `(?<name> )` gives each of its alternatives; a lookaround gives nothing; `?` adds the
- * empty string.
+ * part. A group `( )`, `(?: )` or `(?<name> )` gives each of its alternatives; a lookaround and an anchor `^` or `$`
+ * give nothing; `?` adds the empty string.
  */
 function expand(source: string): string[] {
   let i = 0;
+  const group = (): string[] => {
+    i++;
+    const lookaround = /^\?(=|!|<=|<!)/.exec(source.slice(i))?.[0];
+    i += (lookaround ?? /^\?(:|<[A-Za-z_]\w*>)/.exec(source.slice(i))?.[0] ?? '').length;
+    const inner = alternatives();
+    i++;
+    return lookaround ? [''] : inner;
+  };
+  const atom = (): string[] => {
+    const char = source[i]!;
+    if (char === '(') return group();
+    if (char === '[') {
+      i = classEnd(source, i) + 1;
+      return [VARIABLE];
+    }
+    const escaped = char === '\\' ? source[i + 1] ?? '' : null;
+    i += escaped === null ? 1 : 2;
+    if (escaped !== null) return [/[/.\-_]/.test(escaped) ? escaped : VARIABLE];
+    return [char === '^' || char === '$' ? '' : char === '.' ? VARIABLE : char];
+  };
+  const quantified = (parts: string[]): string[] => {
+    const quantifier = /^(\{\d*(,\d*)?\}|[*+?])\??/.exec(source.slice(i))?.[0];
+    if (!quantifier) return parts;
+    i += quantifier.length;
+    return quantifier.startsWith('?') ? [...parts, ''] : [VARIABLE];
+  };
   const alternatives = (): string[] => {
-    const branches: string[] = [];
-    let current = [''];
+    const branches = new Set<string>();
+    let current = new Set(['']);
     while (i < source.length && source[i] !== ')') {
-      const char = source[i]!;
-      if (char === '|') {
-        branches.push(...current);
-        current = [''];
+      if (source[i] === '|') {
+        current.forEach(path => branches.add(path));
+        current = new Set(['']);
         i++;
         continue;
       }
-      let atom: string[];
-      if (char === '(') {
-        i++;
-        const lookaround = /^\?(=|!|<=|<!)/.exec(source.slice(i))?.[0];
-        const marker = lookaround ?? /^\?(:|<[A-Za-z_]\w*>)/.exec(source.slice(i))?.[0] ?? '';
-        i += marker.length;
-        const inner = alternatives();
-        i++;
-        atom = lookaround ? [''] : inner;
-      } else if (char === '[') {
-        i = classEnd(source, i) + 1;
-        atom = [VARIABLE];
-      } else if (char === '\\') {
-        atom = [/[/.\-_]/.test(source[i + 1] ?? '') ? source[i + 1]! : VARIABLE];
-        i += 2;
-      } else {
-        atom = [char === '.' ? VARIABLE : char];
-        i++;
-      }
-      const quantifier = /^(\{\d*(,\d*)?\}|[*+?])\??/.exec(source.slice(i))?.[0];
-      if (quantifier) {
-        i += quantifier.length;
-        atom = quantifier.startsWith('?') ? [...atom, ''] : [VARIABLE];
-      }
-      current = current.flatMap(prefix => atom.map(part => prefix + part));
+      const parts = quantified(atom());
+      current = new Set([...current].flatMap(prefix => parts.map(part => prefix + part)));
+      if (current.size + branches.size > MAX_EXPANSIONS) throw new Error(`Expression régulière trop ramifiée pour la garde des routes : /${source}/`);
     }
     return [...branches, ...current];
   };
   return alternatives();
 }
 
-/** The route paths a regex literal accepts. Empty when it does not start with a route path. */
-function regexPaths(literal: string): string[] {
-  const body = literal.slice(1, literal.lastIndexOf('/')).replace(/^\^/, '').replace(/\$$/, '');
+/** The route paths a regex body accepts. Empty when it does not start with a route path. */
+function regexPaths(body: string): string[] {
   return expand(body).filter(path => ROUTE_SHAPE.test(path));
 }
 
@@ -126,7 +132,10 @@ function operands(node: ts.Expression): ts.Expression[] {
 /** The path a node writes, with `:` for each variable part, and the child nodes that still need a visit. */
 function pathOf(node: ts.Node, file: ts.SourceFile): { paths: string[]; children: readonly ts.Node[] } | null {
   if (ts.isStringLiteralLike(node)) return { paths: [node.text], children: [] };
-  if (node.kind === ts.SyntaxKind.RegularExpressionLiteral) return { paths: regexPaths(node.getText(file)), children: [] };
+  if (node.kind === ts.SyntaxKind.RegularExpressionLiteral) {
+    const literal = node.getText(file);
+    return { paths: regexPaths(literal.slice(1, literal.lastIndexOf('/'))), children: [] };
+  }
   if (ts.isTemplateExpression(node)) {
     const path = node.head.text + node.templateSpans.map(span => VARIABLE + span.literal.text).join('');
     return { paths: [path], children: node.templateSpans.map(span => span.expression) };
@@ -149,7 +158,7 @@ export function uncoveredRoutePaths(): string[] {
     const visit = (node: ts.Node): void => {
       const found = pathOf(node, file);
       if (!found) return ts.forEachChild(node, visit);
-      for (const route of found.paths) {
+      for (const route of found.paths.flatMap(path => path.startsWith('^') ? regexPaths(path) : [path])) {
         if (!ROUTE_SHAPE.test(route) || covered(route) || NOT_ROUTES.some(entry => entry.file === name && entry.path === route)) continue;
         out.push(`${name}:${file.getLineAndCharacterOfPosition(node.getStart(file)).line + 1} ${route}`);
       }

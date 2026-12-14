@@ -3,9 +3,12 @@
     "POST /api/agents/commands mission.stop": "page 404 not_found « Cette mission n’existe pas. »",
     "POST /api/agents/commands project.archive": "page 404 not_found « Ce projet n’existe pas. »",
     "POST /api/browser-sessions {url, sessionId}": "page 409 exists",
+    "POST /api/browser-sessions/:absent-session/resume {}": "page 404 not_found « Aucune session de navigateur « session-absente ». »",
     "POST /api/browser-sessions/:absent-session/suspend {}": "page 404 not_found « Aucune session de navigateur « session-absente ». »",
+    "POST /api/browser-sessions/:absent-session/takeover {controllerId}": "page 404 not_found « Aucune session de navigateur « session-absente ». »",
     "POST /api/browser-sessions/:session/approval {approvalId, approve}": "page 404 not_found « Cette demande du Bot n’attend plus de réponse. »",
     "POST /api/browser-sessions/:session/input {kind, text}": "page 403 observe_only",
+    "POST /api/browser-sessions/:session/input {kind, text} (text/plain)": "page 415 unsupported",
     "POST /api/browser-sessions/:session/release {leaseId}": "page 409 stale_lease",
     "POST /api/commands bot.configure": "page 422 choice_unavailable",
     "POST /api/commands work.cancel": "page 404 not_found « Ce travail n’existe pas. »",
@@ -14,9 +17,22 @@
     "POST /api/tools/commands tools.refuse": "page 404 not_found « Cette proposition n’existe pas. »",
     "POST /m/agents/commands mission.stop": "appareil 404 not_found « Cette mission n’existe pas. »",
     "POST /m/agents/commands project.archive": "appareil 403 pc_only",
+    "POST /m/commands bot.configure": "appareil 409 choice_unavailable",
+    "POST /m/commands bot.select": "appareil 403 command_refused",
+    "POST /m/commands checkin.resume": "appareil 403 command_refused",
     "POST /m/commands memory.declare": "appareil 403 command_refused",
+    "POST /m/commands message.send": "appareil 403 command_refused",
+    "POST /m/commands preferences.update": "appareil 403 command_refused",
     "POST /m/commands profile.update": "appareil 403 command_refused",
-    "POST /m/commands work.cancel": "appareil 409 not_found"
+    "POST /m/commands routine.create": "appareil 403 command_refused",
+    "POST /m/commands routine.delete": "appareil 403 command_refused",
+    "POST /m/commands routine.resume": "appareil 409 not_found",
+    "POST /m/commands routine.resume (confirmBlocker)": "appareil 403 command_refused",
+    "POST /m/commands storage.purge": "appareil 403 command_refused",
+    "POST /m/commands subscription.pause": "appareil 409 not_found",
+    "POST /m/commands subscription.revoke": "appareil 403 command_refused",
+    "POST /m/commands work.cancel": "appareil 409 not_found",
+    "POST /m/commands work.cancel (text/plain)": "appareil 415 content_type"
   },
   "contracts": {
     "agent-protocol.ts": {
@@ -1387,6 +1403,13 @@
       "POST": "page 404 not_found « Route de session inconnue. » · cadre 403 forbidden · autre-site 403 forbidden · sans-jeton 403 forbidden · anonyme 403 forbidden",
       "PUT": "page 405 method · cadre 405 method · autre-site 405 method · sans-jeton 405 method · anonyme 405 method"
     },
+    "/api/browser-sessions/:session/frame/x": {
+      "DELETE": "page 400 bad_input · cadre 403 forbidden · autre-site 403 forbidden · sans-jeton 403 forbidden · anonyme 403 forbidden",
+      "GET": "page 400 bad_input · cadre 403 forbidden · autre-site 403 forbidden · sans-jeton 403 forbidden · anonyme 403 forbidden",
+      "PATCH": "page 405 method · cadre 405 method · autre-site 405 method · sans-jeton 405 method · anonyme 405 method",
+      "POST": "page 400 bad_input · cadre 403 forbidden · autre-site 403 forbidden · sans-jeton 403 forbidden · anonyme 403 forbidden",
+      "PUT": "page 405 method · cadre 405 method · autre-site 405 method · sans-jeton 405 method · anonyme 405 method"
+    },
     "/api/browser-sessions/:session/input": {
       "DELETE": "page 404 not_found « Route de session inconnue. » · cadre 403 forbidden · autre-site 403 forbidden · sans-jeton 403 forbidden · anonyme 403 forbidden",
       "GET": "page 404 not_found « Route de session inconnue. » · cadre 403 forbidden · autre-site 403 forbidden · sans-jeton 403 forbidden · anonyme 403 forbidden",
@@ -1899,102 +1922,102 @@
       "PUT": "non-signé 405"
     },
     "/m/agents/catalog": {
-      "DELETE": "appareil 404 not_found « Introuvable. » · sans-espace 409 space_mismatch · safari 404 not_found « Introuvable. » · anonyme 401 device_unauthorized",
-      "GET": "appareil 503 unavailable · sans-espace 409 space_mismatch · safari 503 unavailable · anonyme 401 device_unauthorized",
-      "PATCH": "appareil 404 not_found « Introuvable. » · sans-espace 409 space_mismatch · safari 404 not_found « Introuvable. » · anonyme 401 device_unauthorized",
-      "POST": "appareil 404 not_found « Introuvable. » · sans-espace 409 space_mismatch · safari 404 not_found « Introuvable. » · anonyme 401 device_unauthorized",
-      "PUT": "appareil 404 not_found « Introuvable. » · sans-espace 409 space_mismatch · safari 404 not_found « Introuvable. » · anonyme 401 device_unauthorized"
+      "DELETE": "appareil 404 not_found « Introuvable. » · sans-espace 409 space_mismatch · autre-origine 403 origin_refused · même-origine 404 not_found « Introuvable. » · web 404 not_found « Introuvable. » CORS https://web.invalid · en-attente 403 pairing_pending · safari 404 not_found « Introuvable. » · anonyme 401 device_unauthorized",
+      "GET": "appareil 503 unavailable · sans-espace 409 space_mismatch · autre-origine 403 origin_refused · même-origine 503 unavailable · web 503 unavailable CORS https://web.invalid · en-attente 403 pairing_pending · safari 503 unavailable · anonyme 401 device_unauthorized",
+      "PATCH": "appareil 404 not_found « Introuvable. » · sans-espace 409 space_mismatch · autre-origine 403 origin_refused · même-origine 404 not_found « Introuvable. » · web 404 not_found « Introuvable. » CORS https://web.invalid · en-attente 403 pairing_pending · safari 404 not_found « Introuvable. » · anonyme 401 device_unauthorized",
+      "POST": "appareil 404 not_found « Introuvable. » · sans-espace 409 space_mismatch · autre-origine 403 origin_refused · même-origine 404 not_found « Introuvable. » · web 404 not_found « Introuvable. » CORS https://web.invalid · en-attente 403 pairing_pending · safari 404 not_found « Introuvable. » · anonyme 401 device_unauthorized",
+      "PUT": "appareil 404 not_found « Introuvable. » · sans-espace 409 space_mismatch · autre-origine 403 origin_refused · même-origine 404 not_found « Introuvable. » · web 404 not_found « Introuvable. » CORS https://web.invalid · en-attente 403 pairing_pending · safari 404 not_found « Introuvable. » · anonyme 401 device_unauthorized"
     },
     "/m/agents/commands": {
-      "DELETE": "appareil 404 not_found « Introuvable. » · sans-espace 409 space_mismatch · safari 404 not_found « Introuvable. » · anonyme 401 device_unauthorized",
-      "GET": "appareil 404 not_found « Introuvable. » · sans-espace 409 space_mismatch · safari 404 not_found « Introuvable. » · anonyme 401 device_unauthorized",
-      "PATCH": "appareil 404 not_found « Introuvable. » · sans-espace 409 space_mismatch · safari 404 not_found « Introuvable. » · anonyme 401 device_unauthorized",
-      "POST": "appareil 422 invalid_command · sans-espace 409 space_mismatch · safari 422 invalid_command · anonyme 401 device_unauthorized",
-      "PUT": "appareil 404 not_found « Introuvable. » · sans-espace 409 space_mismatch · safari 404 not_found « Introuvable. » · anonyme 401 device_unauthorized"
+      "DELETE": "appareil 404 not_found « Introuvable. » · sans-espace 409 space_mismatch · autre-origine 403 origin_refused · même-origine 404 not_found « Introuvable. » · web 404 not_found « Introuvable. » CORS https://web.invalid · en-attente 403 pairing_pending · safari 404 not_found « Introuvable. » · anonyme 401 device_unauthorized",
+      "GET": "appareil 404 not_found « Introuvable. » · sans-espace 409 space_mismatch · autre-origine 403 origin_refused · même-origine 404 not_found « Introuvable. » · web 404 not_found « Introuvable. » CORS https://web.invalid · en-attente 403 pairing_pending · safari 404 not_found « Introuvable. » · anonyme 401 device_unauthorized",
+      "PATCH": "appareil 404 not_found « Introuvable. » · sans-espace 409 space_mismatch · autre-origine 403 origin_refused · même-origine 404 not_found « Introuvable. » · web 404 not_found « Introuvable. » CORS https://web.invalid · en-attente 403 pairing_pending · safari 404 not_found « Introuvable. » · anonyme 401 device_unauthorized",
+      "POST": "appareil 422 invalid_command · sans-espace 409 space_mismatch · autre-origine 403 origin_refused · même-origine 422 invalid_command · web 422 invalid_command CORS https://web.invalid · en-attente 403 pairing_pending · safari 422 invalid_command · anonyme 401 device_unauthorized",
+      "PUT": "appareil 404 not_found « Introuvable. » · sans-espace 409 space_mismatch · autre-origine 403 origin_refused · même-origine 404 not_found « Introuvable. » · web 404 not_found « Introuvable. » CORS https://web.invalid · en-attente 403 pairing_pending · safari 404 not_found « Introuvable. » · anonyme 401 device_unauthorized"
     },
     "/m/agents/missions/:id80": {
-      "DELETE": "appareil 404 not_found « Introuvable. » · sans-espace 409 space_mismatch · safari 404 not_found « Introuvable. » · anonyme 401 device_unauthorized",
-      "GET": "appareil 404 not_found « Cette mission n’existe pas. » · sans-espace 409 space_mismatch · safari 404 not_found « Cette mission n’existe pas. » · anonyme 401 device_unauthorized",
-      "PATCH": "appareil 404 not_found « Introuvable. » · sans-espace 409 space_mismatch · safari 404 not_found « Introuvable. » · anonyme 401 device_unauthorized",
-      "POST": "appareil 404 not_found « Introuvable. » · sans-espace 409 space_mismatch · safari 404 not_found « Introuvable. » · anonyme 401 device_unauthorized",
-      "PUT": "appareil 404 not_found « Introuvable. » · sans-espace 409 space_mismatch · safari 404 not_found « Introuvable. » · anonyme 401 device_unauthorized"
+      "DELETE": "appareil 404 not_found « Introuvable. » · sans-espace 409 space_mismatch · autre-origine 403 origin_refused · même-origine 404 not_found « Introuvable. » · web 404 not_found « Introuvable. » CORS https://web.invalid · en-attente 403 pairing_pending · safari 404 not_found « Introuvable. » · anonyme 401 device_unauthorized",
+      "GET": "appareil 404 not_found « Cette mission n’existe pas. » · sans-espace 409 space_mismatch · autre-origine 403 origin_refused · même-origine 404 not_found « Cette mission n’existe pas. » · web 404 not_found « Cette mission n’existe pas. » CORS https://web.invalid · en-attente 403 pairing_pending · safari 404 not_found « Cette mission n’existe pas. » · anonyme 401 device_unauthorized",
+      "PATCH": "appareil 404 not_found « Introuvable. » · sans-espace 409 space_mismatch · autre-origine 403 origin_refused · même-origine 404 not_found « Introuvable. » · web 404 not_found « Introuvable. » CORS https://web.invalid · en-attente 403 pairing_pending · safari 404 not_found « Introuvable. » · anonyme 401 device_unauthorized",
+      "POST": "appareil 404 not_found « Introuvable. » · sans-espace 409 space_mismatch · autre-origine 403 origin_refused · même-origine 404 not_found « Introuvable. » · web 404 not_found « Introuvable. » CORS https://web.invalid · en-attente 403 pairing_pending · safari 404 not_found « Introuvable. » · anonyme 401 device_unauthorized",
+      "PUT": "appareil 404 not_found « Introuvable. » · sans-espace 409 space_mismatch · autre-origine 403 origin_refused · même-origine 404 not_found « Introuvable. » · web 404 not_found « Introuvable. » CORS https://web.invalid · en-attente 403 pairing_pending · safari 404 not_found « Introuvable. » · anonyme 401 device_unauthorized"
     },
     "/m/agents/missions/:mission": {
-      "DELETE": "appareil 404 not_found « Introuvable. » · sans-espace 409 space_mismatch · safari 404 not_found « Introuvable. » · anonyme 401 device_unauthorized",
-      "GET": "appareil 200 · sans-espace 409 space_mismatch · safari 200 · anonyme 401 device_unauthorized",
-      "PATCH": "appareil 404 not_found « Introuvable. » · sans-espace 409 space_mismatch · safari 404 not_found « Introuvable. » · anonyme 401 device_unauthorized",
-      "POST": "appareil 404 not_found « Introuvable. » · sans-espace 409 space_mismatch · safari 404 not_found « Introuvable. » · anonyme 401 device_unauthorized",
-      "PUT": "appareil 404 not_found « Introuvable. » · sans-espace 409 space_mismatch · safari 404 not_found « Introuvable. » · anonyme 401 device_unauthorized"
+      "DELETE": "appareil 404 not_found « Introuvable. » · sans-espace 409 space_mismatch · autre-origine 403 origin_refused · même-origine 404 not_found « Introuvable. » · web 404 not_found « Introuvable. » CORS https://web.invalid · en-attente 403 pairing_pending · safari 404 not_found « Introuvable. » · anonyme 401 device_unauthorized",
+      "GET": "appareil 200 · sans-espace 409 space_mismatch · autre-origine 403 origin_refused · même-origine 200 · web 200 CORS https://web.invalid · en-attente 403 pairing_pending · safari 200 · anonyme 401 device_unauthorized",
+      "PATCH": "appareil 404 not_found « Introuvable. » · sans-espace 409 space_mismatch · autre-origine 403 origin_refused · même-origine 404 not_found « Introuvable. » · web 404 not_found « Introuvable. » CORS https://web.invalid · en-attente 403 pairing_pending · safari 404 not_found « Introuvable. » · anonyme 401 device_unauthorized",
+      "POST": "appareil 404 not_found « Introuvable. » · sans-espace 409 space_mismatch · autre-origine 403 origin_refused · même-origine 404 not_found « Introuvable. » · web 404 not_found « Introuvable. » CORS https://web.invalid · en-attente 403 pairing_pending · safari 404 not_found « Introuvable. » · anonyme 401 device_unauthorized",
+      "PUT": "appareil 404 not_found « Introuvable. » · sans-espace 409 space_mismatch · autre-origine 403 origin_refused · même-origine 404 not_found « Introuvable. » · web 404 not_found « Introuvable. » CORS https://web.invalid · en-attente 403 pairing_pending · safari 404 not_found « Introuvable. » · anonyme 401 device_unauthorized"
     },
     "/m/agents/view": {
-      "DELETE": "appareil 404 not_found « Introuvable. » · sans-espace 409 space_mismatch · safari 404 not_found « Introuvable. » · anonyme 401 device_unauthorized",
-      "GET": "appareil 200 · sans-espace 409 space_mismatch · safari 200 · anonyme 401 device_unauthorized",
-      "PATCH": "appareil 404 not_found « Introuvable. » · sans-espace 409 space_mismatch · safari 404 not_found « Introuvable. » · anonyme 401 device_unauthorized",
-      "POST": "appareil 404 not_found « Introuvable. » · sans-espace 409 space_mismatch · safari 404 not_found « Introuvable. » · anonyme 401 device_unauthorized",
-      "PUT": "appareil 404 not_found « Introuvable. » · sans-espace 409 space_mismatch · safari 404 not_found « Introuvable. » · anonyme 401 device_unauthorized"
+      "DELETE": "appareil 404 not_found « Introuvable. » · sans-espace 409 space_mismatch · autre-origine 403 origin_refused · même-origine 404 not_found « Introuvable. » · web 404 not_found « Introuvable. » CORS https://web.invalid · en-attente 403 pairing_pending · safari 404 not_found « Introuvable. » · anonyme 401 device_unauthorized",
+      "GET": "appareil 200 · sans-espace 409 space_mismatch · autre-origine 403 origin_refused · même-origine 200 · web 200 CORS https://web.invalid · en-attente 403 pairing_pending · safari 200 · anonyme 401 device_unauthorized",
+      "PATCH": "appareil 404 not_found « Introuvable. » · sans-espace 409 space_mismatch · autre-origine 403 origin_refused · même-origine 404 not_found « Introuvable. » · web 404 not_found « Introuvable. » CORS https://web.invalid · en-attente 403 pairing_pending · safari 404 not_found « Introuvable. » · anonyme 401 device_unauthorized",
+      "POST": "appareil 404 not_found « Introuvable. » · sans-espace 409 space_mismatch · autre-origine 403 origin_refused · même-origine 404 not_found « Introuvable. » · web 404 not_found « Introuvable. » CORS https://web.invalid · en-attente 403 pairing_pending · safari 404 not_found « Introuvable. » · anonyme 401 device_unauthorized",
+      "PUT": "appareil 404 not_found « Introuvable. » · sans-espace 409 space_mismatch · autre-origine 403 origin_refused · même-origine 404 not_found « Introuvable. » · web 404 not_found « Introuvable. » CORS https://web.invalid · en-attente 403 pairing_pending · safari 404 not_found « Introuvable. » · anonyme 401 device_unauthorized"
     },
     "/m/browser/claim": {
-      "DELETE": "appareil 400 ambiguous_credentials · sans-espace 400 ambiguous_credentials · safari 404 not_found « Introuvable. » · anonyme 403 browser_request_refused",
-      "GET": "appareil 400 ambiguous_credentials · sans-espace 400 ambiguous_credentials · safari 404 not_found « Introuvable. » · anonyme 403 browser_request_refused",
-      "PATCH": "appareil 400 ambiguous_credentials · sans-espace 400 ambiguous_credentials · safari 404 not_found « Introuvable. » · anonyme 403 browser_request_refused",
-      "POST": "appareil 400 ambiguous_credentials · sans-espace 400 ambiguous_credentials · safari 422 invalid_pairing · anonyme 403 browser_request_refused",
-      "PUT": "appareil 400 ambiguous_credentials · sans-espace 400 ambiguous_credentials · safari 404 not_found « Introuvable. » · anonyme 403 browser_request_refused"
+      "DELETE": "appareil 400 ambiguous_credentials · sans-espace 400 ambiguous_credentials · autre-origine 400 ambiguous_credentials · même-origine 400 ambiguous_credentials · web 400 ambiguous_credentials · en-attente 400 ambiguous_credentials · safari 404 not_found « Introuvable. » · anonyme 403 browser_request_refused",
+      "GET": "appareil 400 ambiguous_credentials · sans-espace 400 ambiguous_credentials · autre-origine 400 ambiguous_credentials · même-origine 400 ambiguous_credentials · web 400 ambiguous_credentials · en-attente 400 ambiguous_credentials · safari 404 not_found « Introuvable. » · anonyme 403 browser_request_refused",
+      "PATCH": "appareil 400 ambiguous_credentials · sans-espace 400 ambiguous_credentials · autre-origine 400 ambiguous_credentials · même-origine 400 ambiguous_credentials · web 400 ambiguous_credentials · en-attente 400 ambiguous_credentials · safari 404 not_found « Introuvable. » · anonyme 403 browser_request_refused",
+      "POST": "appareil 400 ambiguous_credentials · sans-espace 400 ambiguous_credentials · autre-origine 400 ambiguous_credentials · même-origine 400 ambiguous_credentials · web 400 ambiguous_credentials · en-attente 400 ambiguous_credentials · safari 422 invalid_pairing · anonyme 403 browser_request_refused",
+      "PUT": "appareil 400 ambiguous_credentials · sans-espace 400 ambiguous_credentials · autre-origine 400 ambiguous_credentials · même-origine 400 ambiguous_credentials · web 400 ambiguous_credentials · en-attente 400 ambiguous_credentials · safari 404 not_found « Introuvable. » · anonyme 403 browser_request_refused"
     },
     "/m/browser/logout": {
-      "DELETE": "appareil 400 ambiguous_credentials · sans-espace 400 ambiguous_credentials · safari 404 not_found « Introuvable. » · anonyme 403 browser_request_refused",
-      "GET": "appareil 400 ambiguous_credentials · sans-espace 400 ambiguous_credentials · safari 404 not_found « Introuvable. » · anonyme 403 browser_request_refused",
-      "PATCH": "appareil 400 ambiguous_credentials · sans-espace 400 ambiguous_credentials · safari 404 not_found « Introuvable. » · anonyme 403 browser_request_refused",
-      "POST": "appareil 400 ambiguous_credentials · sans-espace 400 ambiguous_credentials · safari 200 · anonyme 403 browser_request_refused",
-      "PUT": "appareil 400 ambiguous_credentials · sans-espace 400 ambiguous_credentials · safari 404 not_found « Introuvable. » · anonyme 403 browser_request_refused"
+      "DELETE": "appareil 400 ambiguous_credentials · sans-espace 400 ambiguous_credentials · autre-origine 400 ambiguous_credentials · même-origine 400 ambiguous_credentials · web 400 ambiguous_credentials · en-attente 400 ambiguous_credentials · safari 404 not_found « Introuvable. » · anonyme 403 browser_request_refused",
+      "GET": "appareil 400 ambiguous_credentials · sans-espace 400 ambiguous_credentials · autre-origine 400 ambiguous_credentials · même-origine 400 ambiguous_credentials · web 400 ambiguous_credentials · en-attente 400 ambiguous_credentials · safari 404 not_found « Introuvable. » · anonyme 403 browser_request_refused",
+      "PATCH": "appareil 400 ambiguous_credentials · sans-espace 400 ambiguous_credentials · autre-origine 400 ambiguous_credentials · même-origine 400 ambiguous_credentials · web 400 ambiguous_credentials · en-attente 400 ambiguous_credentials · safari 404 not_found « Introuvable. » · anonyme 403 browser_request_refused",
+      "POST": "appareil 400 ambiguous_credentials · sans-espace 400 ambiguous_credentials · autre-origine 400 ambiguous_credentials · même-origine 400 ambiguous_credentials · web 400 ambiguous_credentials · en-attente 400 ambiguous_credentials · safari 200 · anonyme 403 browser_request_refused",
+      "PUT": "appareil 400 ambiguous_credentials · sans-espace 400 ambiguous_credentials · autre-origine 400 ambiguous_credentials · même-origine 400 ambiguous_credentials · web 400 ambiguous_credentials · en-attente 400 ambiguous_credentials · safari 404 not_found « Introuvable. » · anonyme 403 browser_request_refused"
     },
     "/m/browser/session": {
-      "DELETE": "appareil 400 ambiguous_credentials · sans-espace 400 ambiguous_credentials · safari 404 not_found « Introuvable. » · anonyme 403 browser_request_refused",
-      "GET": "appareil 400 ambiguous_credentials · sans-espace 400 ambiguous_credentials · safari 200 · anonyme 403 browser_request_refused",
-      "PATCH": "appareil 400 ambiguous_credentials · sans-espace 400 ambiguous_credentials · safari 404 not_found « Introuvable. » · anonyme 403 browser_request_refused",
-      "POST": "appareil 400 ambiguous_credentials · sans-espace 400 ambiguous_credentials · safari 404 not_found « Introuvable. » · anonyme 403 browser_request_refused",
-      "PUT": "appareil 400 ambiguous_credentials · sans-espace 400 ambiguous_credentials · safari 404 not_found « Introuvable. » · anonyme 403 browser_request_refused"
+      "DELETE": "appareil 400 ambiguous_credentials · sans-espace 400 ambiguous_credentials · autre-origine 400 ambiguous_credentials · même-origine 400 ambiguous_credentials · web 400 ambiguous_credentials · en-attente 400 ambiguous_credentials · safari 404 not_found « Introuvable. » · anonyme 403 browser_request_refused",
+      "GET": "appareil 400 ambiguous_credentials · sans-espace 400 ambiguous_credentials · autre-origine 400 ambiguous_credentials · même-origine 400 ambiguous_credentials · web 400 ambiguous_credentials · en-attente 400 ambiguous_credentials · safari 200 · anonyme 403 browser_request_refused",
+      "PATCH": "appareil 400 ambiguous_credentials · sans-espace 400 ambiguous_credentials · autre-origine 400 ambiguous_credentials · même-origine 400 ambiguous_credentials · web 400 ambiguous_credentials · en-attente 400 ambiguous_credentials · safari 404 not_found « Introuvable. » · anonyme 403 browser_request_refused",
+      "POST": "appareil 400 ambiguous_credentials · sans-espace 400 ambiguous_credentials · autre-origine 400 ambiguous_credentials · même-origine 400 ambiguous_credentials · web 400 ambiguous_credentials · en-attente 400 ambiguous_credentials · safari 404 not_found « Introuvable. » · anonyme 403 browser_request_refused",
+      "PUT": "appareil 400 ambiguous_credentials · sans-espace 400 ambiguous_credentials · autre-origine 400 ambiguous_credentials · même-origine 400 ambiguous_credentials · web 400 ambiguous_credentials · en-attente 400 ambiguous_credentials · safari 404 not_found « Introuvable. » · anonyme 403 browser_request_refused"
     },
     "/m/catalog": {
-      "DELETE": "appareil 404 not_found « Introuvable. » · sans-espace 409 space_mismatch · safari 404 not_found « Introuvable. » · anonyme 401 device_unauthorized",
-      "GET": "appareil 200 · sans-espace 409 space_mismatch · safari 200 · anonyme 401 device_unauthorized",
-      "PATCH": "appareil 404 not_found « Introuvable. » · sans-espace 409 space_mismatch · safari 404 not_found « Introuvable. » · anonyme 401 device_unauthorized",
-      "POST": "appareil 404 not_found « Introuvable. » · sans-espace 409 space_mismatch · safari 404 not_found « Introuvable. » · anonyme 401 device_unauthorized",
-      "PUT": "appareil 404 not_found « Introuvable. » · sans-espace 409 space_mismatch · safari 404 not_found « Introuvable. » · anonyme 401 device_unauthorized"
+      "DELETE": "appareil 404 not_found « Introuvable. » · sans-espace 409 space_mismatch · autre-origine 403 origin_refused · même-origine 404 not_found « Introuvable. » · web 404 not_found « Introuvable. » CORS https://web.invalid · en-attente 403 pairing_pending · safari 404 not_found « Introuvable. » · anonyme 401 device_unauthorized",
+      "GET": "appareil 200 · sans-espace 409 space_mismatch · autre-origine 403 origin_refused · même-origine 200 · web 200 CORS https://web.invalid · en-attente 403 pairing_pending · safari 200 · anonyme 401 device_unauthorized",
+      "PATCH": "appareil 404 not_found « Introuvable. » · sans-espace 409 space_mismatch · autre-origine 403 origin_refused · même-origine 404 not_found « Introuvable. » · web 404 not_found « Introuvable. » CORS https://web.invalid · en-attente 403 pairing_pending · safari 404 not_found « Introuvable. » · anonyme 401 device_unauthorized",
+      "POST": "appareil 404 not_found « Introuvable. » · sans-espace 409 space_mismatch · autre-origine 403 origin_refused · même-origine 404 not_found « Introuvable. » · web 404 not_found « Introuvable. » CORS https://web.invalid · en-attente 403 pairing_pending · safari 404 not_found « Introuvable. » · anonyme 401 device_unauthorized",
+      "PUT": "appareil 404 not_found « Introuvable. » · sans-espace 409 space_mismatch · autre-origine 403 origin_refused · même-origine 404 not_found « Introuvable. » · web 404 not_found « Introuvable. » CORS https://web.invalid · en-attente 403 pairing_pending · safari 404 not_found « Introuvable. » · anonyme 401 device_unauthorized"
     },
     "/m/commands": {
-      "DELETE": "appareil 404 not_found « Introuvable. » · sans-espace 409 space_mismatch · safari 404 not_found « Introuvable. » · anonyme 401 device_unauthorized",
-      "GET": "appareil 404 not_found « Introuvable. » · sans-espace 409 space_mismatch · safari 404 not_found « Introuvable. » · anonyme 401 device_unauthorized",
-      "PATCH": "appareil 404 not_found « Introuvable. » · sans-espace 409 space_mismatch · safari 404 not_found « Introuvable. » · anonyme 401 device_unauthorized",
-      "POST": "appareil 422 invalid_command · sans-espace 409 space_mismatch · safari 422 invalid_command · anonyme 401 device_unauthorized",
-      "PUT": "appareil 404 not_found « Introuvable. » · sans-espace 409 space_mismatch · safari 404 not_found « Introuvable. » · anonyme 401 device_unauthorized"
+      "DELETE": "appareil 404 not_found « Introuvable. » · sans-espace 409 space_mismatch · autre-origine 403 origin_refused · même-origine 404 not_found « Introuvable. » · web 404 not_found « Introuvable. » CORS https://web.invalid · en-attente 403 pairing_pending · safari 404 not_found « Introuvable. » · anonyme 401 device_unauthorized",
+      "GET": "appareil 404 not_found « Introuvable. » · sans-espace 409 space_mismatch · autre-origine 403 origin_refused · même-origine 404 not_found « Introuvable. » · web 404 not_found « Introuvable. » CORS https://web.invalid · en-attente 403 pairing_pending · safari 404 not_found « Introuvable. » · anonyme 401 device_unauthorized",
+      "PATCH": "appareil 404 not_found « Introuvable. » · sans-espace 409 space_mismatch · autre-origine 403 origin_refused · même-origine 404 not_found « Introuvable. » · web 404 not_found « Introuvable. » CORS https://web.invalid · en-attente 403 pairing_pending · safari 404 not_found « Introuvable. » · anonyme 401 device_unauthorized",
+      "POST": "appareil 422 invalid_command · sans-espace 409 space_mismatch · autre-origine 403 origin_refused · même-origine 422 invalid_command · web 422 invalid_command CORS https://web.invalid · en-attente 403 pairing_pending · safari 422 invalid_command · anonyme 401 device_unauthorized",
+      "PUT": "appareil 404 not_found « Introuvable. » · sans-espace 409 space_mismatch · autre-origine 403 origin_refused · même-origine 404 not_found « Introuvable. » · web 404 not_found « Introuvable. » CORS https://web.invalid · en-attente 403 pairing_pending · safari 404 not_found « Introuvable. » · anonyme 401 device_unauthorized"
     },
     "/m/pair/claim": {
-      "DELETE": "appareil 404 not_found « Introuvable. » · sans-espace 409 space_mismatch · safari 404 not_found « Introuvable. » · anonyme 401 device_unauthorized",
-      "GET": "appareil 404 not_found « Introuvable. » · sans-espace 409 space_mismatch · safari 404 not_found « Introuvable. » · anonyme 401 device_unauthorized",
-      "PATCH": "appareil 404 not_found « Introuvable. » · sans-espace 409 space_mismatch · safari 404 not_found « Introuvable. » · anonyme 401 device_unauthorized",
-      "POST": "appareil 422 invalid_pairing · sans-espace 422 invalid_pairing · safari 400 ambiguous_credentials · anonyme 422 invalid_pairing",
-      "PUT": "appareil 404 not_found « Introuvable. » · sans-espace 409 space_mismatch · safari 404 not_found « Introuvable. » · anonyme 401 device_unauthorized"
+      "DELETE": "appareil 404 not_found « Introuvable. » · sans-espace 409 space_mismatch · autre-origine 403 origin_refused · même-origine 404 not_found « Introuvable. » · web 404 not_found « Introuvable. » CORS https://web.invalid · en-attente 403 pairing_pending · safari 404 not_found « Introuvable. » · anonyme 401 device_unauthorized",
+      "GET": "appareil 404 not_found « Introuvable. » · sans-espace 409 space_mismatch · autre-origine 403 origin_refused · même-origine 404 not_found « Introuvable. » · web 404 not_found « Introuvable. » CORS https://web.invalid · en-attente 403 pairing_pending · safari 404 not_found « Introuvable. » · anonyme 401 device_unauthorized",
+      "PATCH": "appareil 404 not_found « Introuvable. » · sans-espace 409 space_mismatch · autre-origine 403 origin_refused · même-origine 404 not_found « Introuvable. » · web 404 not_found « Introuvable. » CORS https://web.invalid · en-attente 403 pairing_pending · safari 404 not_found « Introuvable. » · anonyme 401 device_unauthorized",
+      "POST": "appareil 422 invalid_pairing · sans-espace 422 invalid_pairing · autre-origine 403 origin_refused · même-origine 422 invalid_pairing · web 422 invalid_pairing CORS https://web.invalid · en-attente 422 invalid_pairing · safari 400 ambiguous_credentials · anonyme 422 invalid_pairing",
+      "PUT": "appareil 404 not_found « Introuvable. » · sans-espace 409 space_mismatch · autre-origine 403 origin_refused · même-origine 404 not_found « Introuvable. » · web 404 not_found « Introuvable. » CORS https://web.invalid · en-attente 403 pairing_pending · safari 404 not_found « Introuvable. » · anonyme 401 device_unauthorized"
     },
     "/m/pair/status": {
-      "DELETE": "appareil 404 not_found « Introuvable. » · sans-espace 409 space_mismatch · safari 404 not_found « Introuvable. » · anonyme 401 device_unauthorized",
-      "GET": "appareil 200 · sans-espace 409 space_mismatch · safari 200 · anonyme 401 device_unauthorized",
-      "PATCH": "appareil 404 not_found « Introuvable. » · sans-espace 409 space_mismatch · safari 404 not_found « Introuvable. » · anonyme 401 device_unauthorized",
-      "POST": "appareil 404 not_found « Introuvable. » · sans-espace 409 space_mismatch · safari 404 not_found « Introuvable. » · anonyme 401 device_unauthorized",
-      "PUT": "appareil 404 not_found « Introuvable. » · sans-espace 409 space_mismatch · safari 404 not_found « Introuvable. » · anonyme 401 device_unauthorized"
+      "DELETE": "appareil 404 not_found « Introuvable. » · sans-espace 409 space_mismatch · autre-origine 403 origin_refused · même-origine 404 not_found « Introuvable. » · web 404 not_found « Introuvable. » CORS https://web.invalid · en-attente 403 pairing_pending · safari 404 not_found « Introuvable. » · anonyme 401 device_unauthorized",
+      "GET": "appareil 200 · sans-espace 409 space_mismatch · autre-origine 403 origin_refused · même-origine 200 · web 200 CORS https://web.invalid · en-attente 200 · safari 200 · anonyme 401 device_unauthorized",
+      "PATCH": "appareil 404 not_found « Introuvable. » · sans-espace 409 space_mismatch · autre-origine 403 origin_refused · même-origine 404 not_found « Introuvable. » · web 404 not_found « Introuvable. » CORS https://web.invalid · en-attente 403 pairing_pending · safari 404 not_found « Introuvable. » · anonyme 401 device_unauthorized",
+      "POST": "appareil 404 not_found « Introuvable. » · sans-espace 409 space_mismatch · autre-origine 403 origin_refused · même-origine 404 not_found « Introuvable. » · web 404 not_found « Introuvable. » CORS https://web.invalid · en-attente 403 pairing_pending · safari 404 not_found « Introuvable. » · anonyme 401 device_unauthorized",
+      "PUT": "appareil 404 not_found « Introuvable. » · sans-espace 409 space_mismatch · autre-origine 403 origin_refused · même-origine 404 not_found « Introuvable. » · web 404 not_found « Introuvable. » CORS https://web.invalid · en-attente 403 pairing_pending · safari 404 not_found « Introuvable. » · anonyme 401 device_unauthorized"
     },
     "/m/profile/photo": {
-      "DELETE": "appareil 404 not_found « Introuvable. » · sans-espace 409 space_mismatch · safari 404 not_found « Introuvable. » · anonyme 401 device_unauthorized",
-      "GET": "appareil 200 · sans-espace 409 space_mismatch · safari 200 · anonyme 401 device_unauthorized",
-      "PATCH": "appareil 404 not_found « Introuvable. » · sans-espace 409 space_mismatch · safari 404 not_found « Introuvable. » · anonyme 401 device_unauthorized",
-      "POST": "appareil 404 not_found « Introuvable. » · sans-espace 409 space_mismatch · safari 404 not_found « Introuvable. » · anonyme 401 device_unauthorized",
-      "PUT": "appareil 404 not_found « Introuvable. » · sans-espace 409 space_mismatch · safari 404 not_found « Introuvable. » · anonyme 401 device_unauthorized"
+      "DELETE": "appareil 404 not_found « Introuvable. » · sans-espace 409 space_mismatch · autre-origine 403 origin_refused · même-origine 404 not_found « Introuvable. » · web 404 not_found « Introuvable. » CORS https://web.invalid · en-attente 403 pairing_pending · safari 404 not_found « Introuvable. » · anonyme 401 device_unauthorized",
+      "GET": "appareil 200 · sans-espace 409 space_mismatch · autre-origine 403 origin_refused · même-origine 200 · web 200 CORS https://web.invalid · en-attente 403 pairing_pending · safari 200 · anonyme 401 device_unauthorized",
+      "PATCH": "appareil 404 not_found « Introuvable. » · sans-espace 409 space_mismatch · autre-origine 403 origin_refused · même-origine 404 not_found « Introuvable. » · web 404 not_found « Introuvable. » CORS https://web.invalid · en-attente 403 pairing_pending · safari 404 not_found « Introuvable. » · anonyme 401 device_unauthorized",
+      "POST": "appareil 404 not_found « Introuvable. » · sans-espace 409 space_mismatch · autre-origine 403 origin_refused · même-origine 404 not_found « Introuvable. » · web 404 not_found « Introuvable. » CORS https://web.invalid · en-attente 403 pairing_pending · safari 404 not_found « Introuvable. » · anonyme 401 device_unauthorized",
+      "PUT": "appareil 404 not_found « Introuvable. » · sans-espace 409 space_mismatch · autre-origine 403 origin_refused · même-origine 404 not_found « Introuvable. » · web 404 not_found « Introuvable. » CORS https://web.invalid · en-attente 403 pairing_pending · safari 404 not_found « Introuvable. » · anonyme 401 device_unauthorized"
     },
     "/m/view": {
-      "DELETE": "appareil 404 not_found « Introuvable. » · sans-espace 409 space_mismatch · safari 404 not_found « Introuvable. » · anonyme 401 device_unauthorized",
-      "GET": "appareil 200 · sans-espace 409 space_mismatch · safari 200 · anonyme 401 device_unauthorized",
-      "PATCH": "appareil 404 not_found « Introuvable. » · sans-espace 409 space_mismatch · safari 404 not_found « Introuvable. » · anonyme 401 device_unauthorized",
-      "POST": "appareil 404 not_found « Introuvable. » · sans-espace 409 space_mismatch · safari 404 not_found « Introuvable. » · anonyme 401 device_unauthorized",
-      "PUT": "appareil 404 not_found « Introuvable. » · sans-espace 409 space_mismatch · safari 404 not_found « Introuvable. » · anonyme 401 device_unauthorized"
+      "DELETE": "appareil 404 not_found « Introuvable. » · sans-espace 409 space_mismatch · autre-origine 403 origin_refused · même-origine 404 not_found « Introuvable. » · web 404 not_found « Introuvable. » CORS https://web.invalid · en-attente 403 pairing_pending · safari 404 not_found « Introuvable. » · anonyme 401 device_unauthorized",
+      "GET": "appareil 200 · sans-espace 409 space_mismatch · autre-origine 403 origin_refused · même-origine 200 · web 200 CORS https://web.invalid · en-attente 403 pairing_pending · safari 200 · anonyme 401 device_unauthorized",
+      "PATCH": "appareil 404 not_found « Introuvable. » · sans-espace 409 space_mismatch · autre-origine 403 origin_refused · même-origine 404 not_found « Introuvable. » · web 404 not_found « Introuvable. » CORS https://web.invalid · en-attente 403 pairing_pending · safari 404 not_found « Introuvable. » · anonyme 401 device_unauthorized",
+      "POST": "appareil 404 not_found « Introuvable. » · sans-espace 409 space_mismatch · autre-origine 403 origin_refused · même-origine 404 not_found « Introuvable. » · web 404 not_found « Introuvable. » CORS https://web.invalid · en-attente 403 pairing_pending · safari 404 not_found « Introuvable. » · anonyme 401 device_unauthorized",
+      "PUT": "appareil 404 not_found « Introuvable. » · sans-espace 409 space_mismatch · autre-origine 403 origin_refused · même-origine 404 not_found « Introuvable. » · web 404 not_found « Introuvable. » CORS https://web.invalid · en-attente 403 pairing_pending · safari 404 not_found « Introuvable. » · anonyme 401 device_unauthorized"
     }
   },
   "schemas": {
