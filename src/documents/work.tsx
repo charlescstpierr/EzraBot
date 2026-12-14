@@ -1,4 +1,5 @@
 import type { RunStage, WorkView } from "../../server/src/protocol";
+import type { ToolProposalView } from "../../server/src/tools-protocol";
 import { statuses, uid } from "../api";
 import type { Port } from "../port";
 import { CommandButton } from "./command";
@@ -30,13 +31,18 @@ export function AcceptButton({
   );
 }
 
-export function answeringInChat(work: WorkView): boolean {
-  return (
-    (work.state === "pending" || work.state === "running") &&
-    work.taskId === null &&
-    work.versions.length === 0 &&
-    work.lastFact.kind === "none"
+export function answeringInChat(
+  work: WorkView,
+  proposals: readonly ToolProposalView[],
+): boolean {
+  if (work.state !== "pending" && work.state !== "running") return false;
+  if (work.taskId !== null || work.versions.length > 0) return false;
+  const fact = work.lastFact;
+  if (fact.kind !== "execution") return fact.kind === "none";
+  const inlineRead = proposals.some(
+    ({ execution }) => execution?.id === fact.id && execution.report === "none",
   );
+  return inlineRead;
 }
 
 export function NonTaskWorkControls({
@@ -95,31 +101,90 @@ export function workNote(work: WorkView, busyElsewhere: boolean): string {
   }
 }
 
-export function WorkContinuity({ port, work }: { port: Port; work: WorkView }) {
-  const fact = work.lastFact;
-  const receipt = port.view.tools.proposals.find(
-    (proposal) =>
-      proposal.workId === work.id &&
-      proposal.execution?.id === (fact.kind === "execution" ? fact.id : null),
+function excerpt(text: string): string {
+  const line = Array.from(text.replace(/\s+/g, " ").trim());
+  return line.length > 48 ? `${line.slice(0, 47).join("")}…` : line.join("");
+}
+
+function HistoryLinks({ port, work }: { port: Port; work: WorkView }) {
+  const plan = work.attempt?.plan;
+  if (!plan || !("history" in plan)) return null;
+  const seen = { recent: 0, older: 0 };
+  const asked = plan.history.entries.flatMap(({ kind, requestMessageId }) =>
+    requestMessageId === null
+      ? []
+      : [{ kind, messageId: requestMessageId, rank: ++seen[kind] }],
   );
+  if (asked.length === 0) return null;
   return (
-    <div className="ez-doc-continuity" data-continuity-work={work.id}>
-      <p>
-        Dernière tentative {work.attempt?.n ?? 0} · {statuses[work.state]}. Même
-        travail dans ce fil.
-      </p>
-      <p>
-        {fact.kind === "none"
-          ? "Aucun résultat confirmé."
-          : fact.kind === "execution"
-            ? fact.state === "unknown"
-              ? "Résultat inconnu. Action non renvoyée."
-              : `Action enregistrée · ${fact.state}`
-            : fact.kind === "version"
-              ? `Version ${fact.n} enregistrée.`
-              : "Réponse enregistrée."}
-      </p>
-      {fact.kind === "version" && (
+    <ul className="ez-doc-history">
+      {asked.map(({ kind, messageId, rank }) => {
+        const text = port.view.messages.find((m) => m.id === messageId)?.text;
+        return (
+          <li key={messageId}>
+            <button
+              type="button"
+              className="ez-doc-link"
+              onClick={() =>
+                port.go({ page: "chat", botId: work.threadBotId, messageId })
+              }
+            >
+              Ouvrir{" "}
+              {kind === "recent"
+                ? "l’échange récent"
+                : "la source de l’extrait"}{" "}
+              {rank}
+              {text ? ` : « ${excerpt(text)} »` : ""}
+            </button>
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
+export function WorkContinuity({
+  port,
+  work,
+  inChatCard = false,
+}: {
+  port: Port;
+  work: WorkView;
+  inChatCard?: boolean;
+}) {
+  const fact = work.lastFact;
+  const receipt =
+    fact.kind === "execution" &&
+    port.view.tools.proposals.find(
+      (proposal) =>
+        proposal.workId === work.id && proposal.execution?.id === fact.id,
+    );
+  const showResult =
+    !inChatCard || (fact.kind !== "none" && fact.kind !== "version");
+  if (inChatCard && !work.attempt && !showResult) return null;
+  const facts = (
+    <>
+      {work.attempt && (
+        <p>
+          Dernière tentative {work.attempt.n}
+          {!inChatCard &&
+            ` · ${statuses[work.state]}. Même travail dans ce fil.`}
+        </p>
+      )}
+      {showResult && (
+        <p>
+          {fact.kind === "none"
+            ? "Aucun résultat confirmé."
+            : fact.kind === "execution"
+              ? fact.state === "unknown"
+                ? "Résultat inconnu. Action non renvoyée."
+                : `Action enregistrée · ${fact.state}`
+              : fact.kind === "version"
+                ? `Version ${fact.n} enregistrée.`
+                : "Réponse enregistrée."}
+        </p>
+      )}
+      {!inChatCard && fact.kind === "version" && (
         <button
           type="button"
           className="ez-doc-btn"
@@ -163,33 +228,26 @@ export function WorkContinuity({ port, work }: { port: Port; work: WorkView }) {
       {work.next.kind === "new_request" && (
         <p>Le compte rendu se gère dans la carte de l’action.</p>
       )}
-      {work.attempt?.plan &&
-        "history" in work.attempt.plan &&
-        work.attempt.plan.history.entries.map(
-          (entry) =>
-            entry.requestMessageId && (
-              <button
-                key={entry.requestMessageId}
-                type="button"
-                className="ez-doc-btn"
-                onClick={() =>
-                  port.go({
-                    page: "chat",
-                    botId: work.threadBotId,
-                    messageId: entry.requestMessageId ?? work.requestMessageId,
-                  })
-                }
-              >
-                Ouvrir{" "}
-                {entry.kind === "recent"
-                  ? "l’échange récent"
-                  : "la source de l’extrait"}
-              </button>
-            ),
-        )}
+      <HistoryLinks port={port} work={work} />
       {work.state === "running" && (
         <p>Le texte reçu en cours de rédaction ne confirme aucun résultat.</p>
       )}
-    </div>
+    </>
+  );
+  if (!inChatCard)
+    return (
+      <div className="ez-doc-continuity" data-continuity-work={work.id}>
+        {!work.attempt && <p>Aucun appel lancé · {statuses[work.state]}.</p>}
+        {facts}
+      </div>
+    );
+  return (
+    <details
+      className="ez-doc-details ez-doc-continuity"
+      data-continuity-work={work.id}
+    >
+      <summary>Détails et historique</summary>
+      {facts}
+    </details>
   );
 }

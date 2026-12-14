@@ -100,7 +100,11 @@ function TaskSummary({ port, task }: { port: Port; task: TaskView }) {
 
 function WorkSummary({ port, work }: { port: Port; work: WorkView }) {
   const current = currentVersion(work);
-  if ((work.state === "done" && !current) || answeringInChat(work)) return null;
+  if (
+    (work.state === "done" && !current) ||
+    answeringInChat(work, port.view.tools.proposals)
+  )
+    return null;
   const bot = port.view.bots.find((each) => each.id === work.botId);
   const busyElsewhere = port.view.works.some(
     (other) => other.state === "running" && other.id !== work.id,
@@ -112,7 +116,7 @@ function WorkSummary({ port, work }: { port: Port; work: WorkView }) {
       data-state={work.state}
     >
       <header>
-        {bot && <Mascot shape={bot.shape} color={bot.color} size={28} />}
+        {bot && <Mascot shape={bot.shape} color={bot.color} size={20} />}
         <span className="ez-doc-label">
           {current ? "Document" : botNamer(port.view)(work.botId)}
         </span>
@@ -120,11 +124,14 @@ function WorkSummary({ port, work }: { port: Port; work: WorkView }) {
           {statuses[work.state]}
         </span>
       </header>
-      <WorkContinuity port={port} work={work} />
       {current && <strong className="ez-doc-card-title">{work.title}</strong>}
-      <p className={work.state === "failed" ? "ez-doc-error" : undefined}>
-        {workNote(work, busyElsewhere)}
-      </p>
+      {(work.state === "failed" ||
+        work.state === "pending" ||
+        work.state === "running") && (
+        <p className={work.state === "failed" ? "ez-doc-error" : undefined}>
+          {workNote(work, busyElsewhere)}
+        </p>
+      )}
       {current && (
         <p className="ez-doc-muted">Version {current.n} enregistrée.</p>
       )}
@@ -133,14 +140,16 @@ function WorkSummary({ port, work }: { port: Port; work: WorkView }) {
           <button
             type="button"
             className="ez-doc-btn ez-doc-btn-primary"
+            aria-label="Ouvrir le document"
             onClick={() => port.go({ page: "document", workId: work.id })}
           >
-            Ouvrir le document
+            Ouvrir
           </button>
         )}
         {work.state === "review" && <AcceptButton port={port} work={work} />}
         <NonTaskWorkControls port={port} work={work} />
       </div>
+      <WorkContinuity port={port} work={work} inChatCard />
     </article>
   );
 }
