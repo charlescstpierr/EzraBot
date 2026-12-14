@@ -68,3 +68,8 @@ test("a server file imported from src/ keeps the server types: Response.json() i
   );
   assert.equal(run.status, 0, run.stdout + run.stderr);
 });
+
+test("a desktop/src file is typed with desktop/tsconfig.json: the DOM types are there → 0", (t) => {
+  const run = lint(t, { "desktop/src/title.ts": "export const title: string = document.title;\n" }, "desktop/src/title.ts");
+  assert.equal(run.status, 0, run.stdout + run.stderr);
+});
