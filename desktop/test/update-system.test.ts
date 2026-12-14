@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { generateKeyPairSync } from 'node:crypto';
-import { chmodSync, copyFileSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { debControl, installedVersion, openInstaller, updateSupport, type SupportInput } from '../src/update-system';
@@ -118,4 +119,23 @@ test('the installer opens through xdg-open, and a failure is reported', async t 
   assert.deepEqual(lines(args), ['/chemin/ezrabot_0.2.0_amd64.deb']);
   await assert.rejects(openInstaller(script(dir, 'fails', 'exit 3'), '/x.deb'), /exit 3/);
   await assert.rejects(openInstaller(join(dir, 'absent'), '/x.deb'), /ENOENT/);
+});
+
+test('the release command only signs the expected Debian package for amd64', t => {
+  const dir = tempDir(t);
+  const { privateFile, publicFile } = keyFiles(dir);
+  const script = join(__dirname, '../../scripts/sign-update.mjs');
+  const file = join(dir, 'ezrabot_0.2.0_amd64.deb');
+  const run = (...args: string[]) => spawnSync(process.execPath, [script, ...args, file], { encoding: 'utf8' });
+  for (const mismatch of [{ architecture: 'arm64' }, { version: '0.0.9' }, { package: 'other' }]) {
+    writeFileSync(file, buildDeb(dir, { version: '0.2.0', ...mismatch }));
+    const refused = run('sign', '--key', privateFile);
+    assert.notEqual(refused.status, 0, JSON.stringify(mismatch));
+    assert.equal(existsSync(file + '.sig'), false);
+  }
+  writeFileSync(file, buildDeb(dir, { version: '0.2.0' }));
+  const signed = run('sign', '--key', privateFile);
+  assert.equal(signed.status, 0, signed.stderr);
+  const verified = run('verify', '--public', publicFile);
+  assert.equal(verified.status, 0, verified.stderr);
 });

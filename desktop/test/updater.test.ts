@@ -160,12 +160,18 @@ test('a signed package that is not EzraBot 0.2.0 for amd64 is refused before the
 test('a bad or foreign signature stops the update before the package is downloaded', async t => {
   const other = generateKeyPairSync('ed25519');
   const { updater, feed, bytes, opened, settle } = await setup(t);
+  const valid = feed.signature;
   for (const signature of [signFile(other.privateKey, '0.2.0', bytes), signFile(keys.privateKey, '0.1.9', bytes), 'pas du JSON']) {
     feed.signature = signature;
     await updater.check();
-    updater.act('install');
-    await settle(['error']);
+    assert.equal(updater.state().kind, 'hidden', 'an unauthenticated offer stays hidden');
   }
+  feed.signature = valid;
+  await updater.check();
+  assert.equal(updater.state().kind, 'available');
+  feed.signature = 'signature replaced after the check';
+  updater.act('install');
+  await settle(['error']);
   assert.equal(feed.downloads, 0);
   assert.deepEqual(opened, []);
 });
@@ -246,8 +252,12 @@ test('the installed version is asked again before each handoff: no downgrade, no
   await updater.check();
   system.installed = '0.3.0';
   updater.act('install');
-  const newer = await settle(['error']);
-  assert.match(newer.kind === 'error' ? newer.message : '', /0\.3\.0 est déjà installé/);
+  const newer = await settle(['hidden', 'error']);
+  assert.equal(newer.kind, 'hidden', 'do not offer a retry of an obsolete version');
+  assert.deepEqual(opened, []);
+  system.installed = '0.1.0';
+  await updater.check();
+  assert.equal(updater.state().kind, 'available', 'background checks resume');
 
   const fresh = await setup(t);
   fresh.system.installed = '0.3.0';

@@ -12,7 +12,6 @@ import { join } from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { census, check, connect, freePort, hangingEngine, launch, mainEval, runningMission, sleep, timeLimit, waitGone } from './smoke-electron.mjs';
-import { signatureFor } from './sign-update.mjs';
 import { startFeed } from './update-feed.mjs';
 
 const here = fileURLToPath(new URL('..', import.meta.url));
@@ -177,7 +176,8 @@ async function main() {
   const variants = { good: join(root, 'good', name), older: join(root, 'older', name) };
   buildDeb(root, variants.good, TARGET, 3 * 1024 * 1024);
   buildDeb(root, variants.older, '0.0.9', 64 * 1024);
-  for (const file of Object.values(variants)) writeFileSync(`${file}.sig`, signatureFor(file, keys.privateKey.export({ type: 'pkcs8', format: 'pem' })));
+  const { signFile } = require(join(here, 'dist/test/update-support.js'));
+  for (const file of Object.values(variants)) writeFileSync(`${file}.sig`, signFile(keys.privateKey, TARGET, readFileSync(file)));
   const serve = variant => {
     copyFileSync(variants[variant], deb);
     copyFileSync(`${variants[variant]}.sig`, `${deb}.sig`);

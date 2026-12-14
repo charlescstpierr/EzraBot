@@ -83,24 +83,22 @@ Le bureau et le serveur écrivent dans `…/logs/ezrabot.log`, une ligne JSON pa
 
 ## Mise à jour depuis l'application
 
-Quand une version stable plus récente existe, un petit bouton **Mettre à jour** apparaît dans l'en-tête, à gauche de « ··· ». Il n'y a ni fenêtre imposée ni bandeau. La bulle du bouton nomme la version cible, au survol comme au clavier (Tab, puis Entrée ou Espace ; Échap masque la bulle).
+Le bouton **Mettre à jour** apparaît dans l’en-tête, près de « ··· ». Survolez-le ou utilisez Tab pour lire la version proposée. Échap masque la bulle. Entrée et Espace activent le bouton.
 
-1. Un clic télécharge le paquet et sa signature. La progression s'affiche dans le bouton ; **Annuler** l'arrête.
-2. **Vérification…** : l'application contrôle la signature Ed25519 et l'empreinte SHA-256 du fichier. Ensuite, `dpkg-deb --field` lit le fichier de contrôle du paquet : `Package` doit être `ezrabot`, `Version` exactement la version signée et `Architecture` `amd64`. Un paquet non signé, signé par une autre clé, d'une autre version, altéré ou illisible est refusé avant toute installation.
-3. **Installation…** : `dpkg-query` est relu juste avant. Si cette version est déjà installée, le bouton passe à **Redémarrer**. Si une version plus récente est installée, ou si la version installée est illisible, rien n'est ouvert. Sinon le paquet s'ouvre dans l'installateur d'Ubuntu (App Center, par `xdg-open`). Ubuntu demande le mot de passe. L'application n'exécute jamais `sudo`. À partir de là, **Annuler** disparaît : seule la fenêtre d'Ubuntu peut renoncer. Un autre clic n'ouvre pas un second installateur.
-4. **Redémarrer** : dès que `dpkg-query` montre la nouvelle version, le bouton propose le redémarrage. Un clic ouvre toujours une question, même sans travail en cours : un travail peut commencer d'ici là, par exemple depuis le téléphone. La question compte les conversations, documents et missions actifs, ou dit que le serveur ne répond pas. **Plus tard** est le choix par défaut (Entrée, Échap) et garde le bouton ; un nouveau clic repose la question. Après la relance, la version installée est la version courante et le bouton disparaît.
+1. **Téléchargement.** Cliquez pour télécharger le paquet. Le bouton affiche la progression. **Annuler** arrête le téléchargement.
+2. **Vérification.** EzraBot vérifie à nouveau la signature Ed25519 et compare la taille et l’empreinte SHA-256 du fichier aux valeurs signées. Il contrôle ensuite le nom, la version et l’architecture du paquet avec `dpkg-deb --field`.
+3. **Installation.** EzraBot relit la version installée avec `dpkg-query`. Il retire l’offre si une version plus récente a pris sa place. Si une mise à jour reste nécessaire, `xdg-open` ouvre l’application associée aux fichiers `.deb`. Confirmez l’installation ou annulez-la dans cette fenêtre. Ubuntu gère les autorisations. EzraBot ne lance jamais `sudo`.
+4. **Redémarrage.** Dès que `dpkg-query` confirme la version attendue, le bouton devient **Redémarrer**. Un clic demande toujours votre accord, car un travail peut démarrer entre-temps, notamment depuis le téléphone. La fenêtre indique le nombre de travaux actifs ou signale que le serveur ne répond pas. **Plus tard** est le choix par défaut. Le bouton reste disponible. Après la relance sur la nouvelle version, il disparaît.
 
-Une panne réseau, un refus d'Ubuntu, un installateur fermé ou un délai dépassé affiche **Réessayer**. La version en place reste utilisable. **Réessayer** télécharge de nouveau et relit `dpkg-query` : si l'installation s'est terminée entre-temps, il propose directement **Redémarrer**. Un double clic ne lance qu'une installation. Le paquet ne touche pas aux données de `~/.local/share/ezrabot` : conversations, réglages et coffre restent en place.
+Une panne réseau ou un échec d’ouverture de l’installateur affiche **Réessayer**. Si Ubuntu ne signale pas la fermeture ou l’annulation de l’installation, l’attente peut durer 30 minutes. Un nouvel essai vérifie de nouveau le paquet et la version installée. Les conversations, les réglages et le coffre restent dans `~/.local/share/ezrabot`.
 
-Règles de choix :
+### Comment EzraBot choisit la version
 
-- la liste vient de `https://api.github.com/repos/charlescstpierr/EzraBot/releases`, vérifiée 15 s après le démarrage, puis toutes les 6 h, sans bloquer la fenêtre ni le chat ;
-- seule compte une release publiée, ni brouillon ni préversion, au tag exact `vX.Y.Z`, plus récente que la version en cours, avec `ezrabot_X.Y.Z_amd64.deb` et `ezrabot_X.Y.Z_amd64.deb.sig`. Les archives de preuves (`preuves-…`, `evidence-…`, `proofs-…`) sont ignorées, même publiées après la vraie release ;
-- l'application construit elle-même les adresses de téléchargement. La page ne fournit ni adresse ni chemin ;
-- une release plus ancienne que la version déjà installée sur le disque n'est pas proposée ;
-- requêtes bornées : 15 s pour la liste et la signature, 20 min pour le paquet, 60 s sans données au plus ; 30 min pour l'installation.
-
-Le bouton n'existe que dans le paquet installé par `dpkg`, sur Ubuntu amd64, avec la clé publique de release intégrée au paquet (voir [release.md](release.md)). L'exécutable lancé doit être `/opt/ezrabot/ezrabot`, une fois les liens résolus : une copie extraite du paquet ailleurs n'a pas de bouton. Le paquet appelle `/usr/bin/dpkg-query`, `/usr/bin/dpkg-deb` et `/usr/bin/xdg-open` par leur chemin complet. Sans ces conditions, le journal note `update-disabled` avec sa raison et rien ne s'affiche. Chaque téléchargement va dans un nouveau sous-dossier de `…/updates` (0700, fichier 0400 une fois complet) : un fichier déjà remis à l'installateur n'est jamais remplacé. Un téléchargement refusé ou annulé est effacé ; `…/updates` est vidé au premier téléchargement de chaque lancement.
+- L’application doit provenir du paquet Ubuntu amd64 et contenir la [clé publique de publication](release.md). Une fois les liens résolus, le chemin de l’exécutable doit être `/opt/ezrabot/ezrabot`. Une copie extraite ailleurs reste exclue.
+- Quinze secondes après le démarrage, puis toutes les six heures, EzraBot consulte les 30 dernières [publications GitHub](https://api.github.com/repos/charlescstpierr/EzraBot/releases) en arrière-plan. Il ignore les brouillons, les préversions et les archives de preuves.
+- Il cherche la version stable la plus récente au format `vX.Y.Z`, avec `ezrabot_X.Y.Z_amd64.deb` et sa signature `.sig`. Le processus principal construit les adresses et les chemins. Avant de proposer le téléchargement, il vérifie la signature du manifeste qui indique la version et le nom du fichier. Les champs internes du paquet ne sont accessibles qu’après le téléchargement.
+- Chaque demande de liste ou de signature expire après 15 secondes. Le téléchargement du paquet dure au plus 20 minutes et s’arrête après 60 secondes sans données.
+- Chaque tentative utilise un dossier privé distinct dans `…/updates` (0700, fichier 0400 une fois complet). EzraBot supprime le téléchargement annulé ou refusé. Au premier téléchargement après une relance, il vide ce répertoire.
 
 Le journal note `update-checked`, `update-state`, `update-install`, `update-control-refused`, `update-failed`, `update-cancelled`, `restart-asked`, `update-restart-deferred` et `update-restart`.
 
@@ -110,16 +108,21 @@ Sans release officielle, une clé jetable et un faux GitHub local suffisent. Ne 
 
 ```sh
 cd desktop
-npm run sign:update -- keygen /tmp/ezrabot-test-key            # clé jetable hors du dépôt
-EZRABOT_UPDATE_PUBLIC_KEY_FILE=/tmp/ezrabot-test-key/ezrabot-update.pub.pem npm run package:deb
+keydir=$(mktemp -d)
+npm run sign:update -- keygen "$keydir"
+export EZRABOT_UPDATE_PUBLIC_KEY_FILE="$keydir/ezrabot-update.pub.pem"
+npm run package:deb
 sudo apt install ./dist-pkg/ezrabot_0.1.0_amd64.deb            # version de départ, sur une machine de test
-# Passer "version" à 0.1.1 dans desktop/package.json, reconstruire avec la même clé, puis :
-node scripts/sign-update.mjs sign --key /tmp/ezrabot-test-key/ezrabot-update.key dist-pkg/ezrabot_0.1.1_amd64.deb
-node scripts/update-feed.mjs --deb dist-pkg/ezrabot_0.1.1_amd64.deb --port 8765 [--tamper] [--none] [--kbps 400]
+# Passer "version" à 0.1.1 dans desktop/package.json dans une copie de test
+npm run package:deb
+node scripts/sign-update.mjs sign --key "$keydir/ezrabot-update.key" dist-pkg/ezrabot_0.1.1_amd64.deb
+node scripts/update-feed.mjs --deb dist-pkg/ezrabot_0.1.1_amd64.deb --port 8765
+
+# Dans un second terminal, après avoir quitté la version de départ
 EZRABOT_UPDATE_FEED=http://127.0.0.1:8765 ezrabot
 ```
 
-`EZRABOT_UPDATE_FEED` n'accepte qu'une origine `http://127.0.0.1:<port>` ; toute autre valeur coupe le bouton. Le faux GitHub liste aussi les leurres à ignorer. `--tamper` change un octet du paquet servi, `--none` ne sert que les leurres. Le paquet garde sa clé : une clé donnée par l'environnement ne compte qu'en développement.
+`EZRABOT_UPDATE_FEED` n'accepte qu'une origine `http://127.0.0.1:<port>`. Toute autre valeur coupe le bouton. Le faux GitHub liste aussi les leurres à ignorer. `--tamper` change un octet du paquet servi, `--none` ne sert que les leurres. Seul le mode de développement lit la clé dans l’environnement au démarrage.
 
 ## Architecture
 
@@ -135,7 +138,7 @@ desktop/src/server-guard.ts  chargé dans le serveur par --require
 desktop/src/env.ts       dossier de données, port, moteurs, environnement du serveur
 desktop/src/window.ts    BrowserWindow et ses garde-fous
 desktop/src/policy.ts    règles de navigation, sans Electron, testées seules
-desktop/src/preload.ts   expose window.ezrabotDesktop = { version, platform }, gelé ; dessine le bouton de mise à jour
+desktop/src/preload.ts   expose window.ezrabotDesktop = { version, platform }, gelé et dessine le bouton de mise à jour
 desktop/src/updater.ts         machine à états de la mise à jour, sans Electron
 desktop/src/update-release.ts  choix de la release et signature Ed25519, sans Electron
 desktop/src/update-system.ts   conditions d'activation, dpkg-query, dpkg-deb et xdg-open

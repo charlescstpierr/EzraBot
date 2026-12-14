@@ -126,6 +126,12 @@ function installedAgainst(installed: string | null, release: Release): 'unknown'
   return order < 0 ? 'older' : order === 0 ? 'same' : 'newer';
 }
 
+export function requireDebControl(control: DebControl | null, version: string): void {
+  if (control?.package !== 'ezrabot' || control.version !== version || control.architecture !== 'amd64') {
+    throw new UpdateRefused(`Le paquet n’est pas EzraBot ${version} pour amd64 : il est refusé.`);
+  }
+}
+
 export function createUpdater(ports: UpdaterPorts): Updater {
   const limits = { ...DEFAULT_LIMITS, ...ports.limits };
   let state: UpdateState = { kind: 'hidden' };
@@ -218,9 +224,11 @@ export function createUpdater(ports: UpdaterPorts): Updater {
       ports.log({ event: 'update-control-unreadable', error: String(error) });
       return null;
     });
-    if (control?.package !== 'ezrabot' || control.version !== release.version || control.architecture !== 'amd64') {
+    try {
+      requireDebControl(control, release.version);
+    } catch (error) {
       ports.log({ event: 'update-control-refused', expected: release.version, control });
-      throw new UpdateRefused(`Le paquet n’est pas EzraBot ${release.version} pour amd64 : il est refusé.`);
+      throw error;
     }
   }
 
@@ -252,6 +260,11 @@ export function createUpdater(ports: UpdaterPorts): Updater {
     return mkdtemp(join(ports.dir, 'download-'));
   }
 
+  async function signedManifest(release: Release, signal?: AbortSignal): Promise<SignedManifest> {
+    const signature = await readBounded(assetUrl(release, release.signatureName), MAX_SIGNATURE_BYTES, signal);
+    return verifySignature(signature, release, ports.publicKey);
+  }
+
   async function install(release: Release, run: NonNullable<typeof running>): Promise<void> {
     const { signal } = run.abort;
     ports.log({ event: 'update-install', version: release.version });
@@ -259,16 +272,18 @@ export function createUpdater(ports: UpdaterPorts): Updater {
     let handedOff = false;
     try {
       set({ kind: 'downloading', release, received: 0, total: 0 });
-      const manifest = verifySignature(await readBounded(assetUrl(release, release.signatureName), MAX_SIGNATURE_BYTES, signal), release, ports.publicKey);
+      const manifest = await signedManifest(release, signal);
       folder = await newFolder();
       const file = await download(release, manifest, folder, signal);
       set({ kind: 'verifying', release });
       await verifyFile(file, manifest, release);
-      // Asked again on every try: the person may have installed this version, or a newer one, meanwhile.
-      const installed = await ports.installedVersion();
-      const standing = installedAgainst(installed, release);
+      const standing = installedAgainst(await ports.installedVersion(), release);
       if (standing === 'unknown') throw new UpdateFailed('EzraBot ne lit pas sa version installée : la mise à jour est arrêtée.');
-      if (standing === 'newer') throw new UpdateRefused(`EzraBot ${installed} est déjà installé : la version ${release.version} est plus ancienne et n’est pas installée.`);
+      if (standing === 'newer') {
+        await rm(folder, { recursive: true, force: true });
+        set({ kind: 'hidden' });
+        return;
+      }
       if (standing === 'older') {
         signal.throwIfAborted();
         // Set before the handoff: once the installer has the file, Annuler must be gone.
@@ -302,8 +317,9 @@ export function createUpdater(ports: UpdaterPorts): Updater {
     if (restarting) return;
     restarting = true;
     try {
-      // dpkg is asked again: the package may have been removed since the installer closed.
-      if (await ports.installedVersion() !== release.version) {
+      const standing = installedAgainst(await ports.installedVersion(), release);
+      if (standing === 'newer') return set({ kind: 'hidden' });
+      if (standing !== 'same') {
         set({ kind: 'error', release, message: `EzraBot ${release.version} n’est plus installé.` });
         return;
       }
@@ -319,9 +335,9 @@ export function createUpdater(ports: UpdaterPorts): Updater {
       const releases: unknown = JSON.parse(await readBounded(`${ports.feed.api}/repos/${UPDATE_REPOSITORY}/releases?per_page=30`, MAX_RELEASES_BYTES));
       const release = selectRelease(releases, ports.currentVersion);
       const standing = release ? installedAgainst(await ports.installedVersion(), release) : null;
-      // The person may have pressed the button while the list was loading.
+      if (release && standing === 'older') await signedManifest(release);
       if (!idle()) return;
-      if (!release || standing === 'newer') {
+      if (!release || standing === 'newer' || standing === 'unknown') {
         if (state.kind !== 'hidden') set({ kind: 'hidden' });
       } else if (standing === 'same') {
         set({ kind: 'restart', release });
@@ -330,7 +346,7 @@ export function createUpdater(ports: UpdaterPorts): Updater {
       }
       ports.log({ event: 'update-checked', available: release?.version ?? null });
     } catch (error) {
-      // A background check stays silent: the button does not appear.
+      if (error instanceof UpdateRefused && idle() && state.kind === 'available') set({ kind: 'hidden' });
       ports.log({ event: 'update-check-failed', error: String(error) });
     }
   }

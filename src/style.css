@@ -393,7 +393,6 @@ main > header {
 .header-right .icon {
   color: var(--ez-muted-foreground);
 }
-/* Vide hors de l'application de bureau : ne prend aucune place. */
 #ez-desktop-update {
   display: contents;
 }

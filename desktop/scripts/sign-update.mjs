@@ -12,10 +12,13 @@ import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const here = dirname(dirname(fileURLToPath(import.meta.url)));
-const release = createRequire(import.meta.url)(join(here, 'dist/src/update-release.js'));
+const require = createRequire(import.meta.url);
+const release = require(join(here, 'dist/src/update-release.js'));
+const { debControl } = require(join(here, 'dist/src/update-system.js'));
+const { requireDebControl } = require(join(here, 'dist/src/updater.js'));
 
 /** The manifest of a package file, named `ezrabot_<version>_amd64.deb`. */
-export function manifestOf(file) {
+function manifestOf(file) {
   const name = basename(file);
   const match = /^ezrabot_(.+)_amd64\.deb$/.exec(name);
   if (!match || !release.parseVersion(match[1])) throw new Error(`Nom de paquet inattendu : ${name} (attendu ezrabot_X.Y.Z_amd64.deb)`);
@@ -24,10 +27,11 @@ export function manifestOf(file) {
 }
 
 /** The `.sig` file content for `file`, signed with an Ed25519 private key (PEM). */
-export function signatureFor(file, privateKeyPem) {
+async function signatureFor(file, privateKeyPem) {
   const key = createPrivateKey(privateKeyPem);
   if (key.asymmetricKeyType !== 'ed25519') throw new Error('La clé de signature doit être une clé privée Ed25519.');
   const manifest = manifestOf(file);
+  requireDebControl(await debControl('/usr/bin/dpkg-deb', file), manifest.version);
   const signature = sign(null, release.signedMessage(manifest), key).toString('base64');
   return `${JSON.stringify({ format: release.SIGNATURE_FORMAT, ...manifest, signature }, null, 2)}\n`;
 }
@@ -49,22 +53,23 @@ function option(args, name) {
   return args[index + 1];
 }
 
-function main([command, ...args]) {
+async function main([command, ...args]) {
   if (command === 'keygen' && args[0]) {
     const { privateFile, publicFile } = keygen(args[0]);
     console.log(`clé privée ${privateFile} (à garder hors du dépôt)\nclé publique ${publicFile}`);
   } else if (command === 'sign') {
     const file = args.at(-1);
-    writeFileSync(`${file}.sig`, signatureFor(file, readFileSync(option(args, '--key'), 'utf8')));
+    writeFileSync(`${file}.sig`, await signatureFor(file, readFileSync(option(args, '--key'), 'utf8')));
     console.log(`${file}.sig`);
   } else if (command === 'verify') {
     const file = args.at(-1);
-    const { version } = manifestOf(file);
+    const actual = manifestOf(file);
+    const { version } = actual;
     const name = basename(file);
     const manifest = release.verifySignature(readFileSync(`${file}.sig`, 'utf8'), { version, tag: `v${version}`, packageName: name, signatureName: `${name}.sig` },
       release.loadPublicKey(readFileSync(option(args, '--public'), 'utf8')));
-    const actual = manifestOf(file);
     if (actual.size !== manifest.size || actual.sha256 !== manifest.sha256) throw new Error('Le paquet ne correspond pas à sa signature.');
+    requireDebControl(await debControl('/usr/bin/dpkg-deb', file), version);
     console.log(`signature valide : ${name}, ${manifest.size} octets, sha256 ${manifest.sha256}`);
   } else {
     throw new Error('Usage : sign-update.mjs keygen <dossier> | sign --key <clé privée> <deb> | verify --public <clé publique> <deb>');
@@ -73,7 +78,7 @@ function main([command, ...args]) {
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   try {
-    main(process.argv.slice(2));
+    await main(process.argv.slice(2));
   } catch (error) {
     console.error(error instanceof Error ? error.message : error);
     process.exit(1);
