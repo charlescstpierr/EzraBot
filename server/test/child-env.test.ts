@@ -12,22 +12,17 @@ import { createCodexEngine } from '../src/engine.js';
 
 const SYNTHETIC_KEY = 'synthetic-test-key-not-a-secret';
 
-test('a child environment keeps ordinary variables and drops every Composio and Honcho variable', () => {
-  const env = childEnv({
+test('a child environment keeps ordinary variables and drops every Composio, Honcho, direct API key, base URL, secret bridge, IPC and keyring variable', () => {
+  assert.deepEqual(childEnv({
     PATH: '/bin', HOME: '/home/x', COMPOSIO_API_KEY: SYNTHETIC_KEY, COMPOSIO_BASE_URL: 'https://example.invalid', composio_user_api_key: 'x',
     HONCHO_API_KEY: SYNTHETIC_KEY, HONCHO_BASE_URL: 'https://example.invalid', honcho_workspace_prefix: 'x',
-  });
-  assert.deepEqual(env, { PATH: '/bin', HOME: '/home/x' });
-});
-
-test('a child environment drops every direct API key, base URL, secret bridge, IPC and keyring variable', () => {
-  const env = childEnv({
+  }), { PATH: '/bin', HOME: '/home/x' });
+  assert.deepEqual(childEnv({
     PATH: '/bin', OPENAI_API_KEY: SYNTHETIC_KEY, ANTHROPIC_API_KEY: SYNTHETIC_KEY, GEMINI_API_KEY: SYNTHETIC_KEY, gemini_api_key: 'x',
     MINO_OPENAI_BASE_URL: 'http://127.0.0.1:1', MINO_ANTHROPIC_BASE_URL: 'http://127.0.0.1:2', MINO_GEMINI_BASE_URL: 'http://127.0.0.1:3',
     EZRABOT_SECRET_BRIDGE: '1', DBUS_SESSION_BUS_ADDRESS: 'unix:path=/run/user/1000/bus',
     GNOME_KEYRING_CONTROL: '/run/user/1000/keyring', NODE_CHANNEL_FD: '4', NODE_CHANNEL_SERIALIZATION_MODE: 'json',
-  });
-  assert.deepEqual(env, { PATH: '/bin' });
+  }), { PATH: '/bin' });
 });
 
 test('a spawned child process never sees the Telegram or Slack tokens', () => {

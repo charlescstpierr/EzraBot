@@ -473,9 +473,12 @@ test('an xAI key from the environment locks the sign-in: start and disconnect an
   }
 });
 
-test('the access token is renewed only when it has under a minute left: one refresh for all callers, saved, no timer', async () => {
+test('the access token is renewed only when it has under a minute left: one refresh for all callers, saved, no timer; a retired source renews but never saves', async () => {
   let clock = 0;
-  const oauth = await startOAuth([{ status: 200, body: { access_token: 'acc-renewed', expires_in: 3600 } }, { status: 400, body: { error: 'invalid_grant' } }]);
+  const oauth = await startOAuth([
+    { status: 200, body: { access_token: 'acc-renewed', expires_in: 3600 } }, { status: 400, body: { error: 'invalid_grant' } },
+    { status: 200, body: { access_token: 'acc-retired', refresh_token: 'ref-new' } },
+  ]);
   const saved: unknown[] = [];
   const source = xaiTokenSource({
     secret: { accessToken: 'acc-old', refreshToken: 'ref-old', expiresAt: REFRESH_MARGIN_MS + 1_000, clientId: 'c' },
@@ -494,19 +497,12 @@ test('the access token is renewed only when it has under a minute left: one refr
     clock = 1_001 + 3_600_000;
     await assert.rejects(source.getAuthToken());
     source.retire();
-  } finally {
-    await oauth.close();
-  }
-});
 
-test('a retired token source renews for its callers but never saves again', async () => {
-  const oauth = await startOAuth([{ status: 200, body: { access_token: 'acc-renewed', refresh_token: 'ref-new' } }]);
-  const saved: unknown[] = [];
-  const source = xaiTokenSource({ secret: { accessToken: 'a', refreshToken: 'r', expiresAt: 1, clientId: 'c' }, oauthBase: oauth.origin, persist: async next => { saved.push(next); } });
-  try {
-    source.retire();
-    assert.equal(await source.getAuthToken(), 'acc-renewed');
-    assert.deepEqual(saved, []);
+    const retiredSaves: unknown[] = [];
+    const retired = xaiTokenSource({ secret: { accessToken: 'a', refreshToken: 'r', expiresAt: 1, clientId: 'c' }, oauthBase: oauth.origin, persist: async next => { retiredSaves.push(next); } });
+    retired.retire();
+    assert.equal(await retired.getAuthToken(), 'acc-retired', 'a retired source still renews for its callers');
+    assert.deepEqual(retiredSaves, [], 'a retired source never saves again');
   } finally {
     await oauth.close();
   }

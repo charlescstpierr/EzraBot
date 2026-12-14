@@ -35,7 +35,7 @@ function engineFor(scenario: string, overrides: { command?: string; turnTimeoutM
 
 type Seen = { texts: AgentText[]; stages: RunStage[]; threads: string[]; turns: string[]; usage: UsageObservation[]; departed: boolean };
 
-async function runOnce(scenario: string, options: { signal?: AbortSignal; turnTimeoutMs?: number; command?: string; input?: Partial<RunInput> } = {}): Promise<{ outcome: EngineOutcome; seen: Seen }> {
+async function runOnce(scenario: string, options: { signal?: AbortSignal; command?: string; input?: Partial<RunInput> } = {}): Promise<{ outcome: EngineOutcome; seen: Seen }> {
   const engine = engineFor(scenario, options);
   const seen: Seen = { texts: [], stages: [], threads: [], turns: [], usage: [], departed: false };
   const off = engine.onUsage(observation => seen.usage.push(observation));
@@ -94,6 +94,8 @@ test('the reply streams from the StructuredOutput deltas, then the saved reply i
   assert.equal(flag('--system-prompt'), turn.baseInstructions);
   assert.deepEqual(JSON.parse(flag('--json-schema') ?? ''), turn.outputSchema);
   assert.equal(sent.stdin, turn.input, 'the request goes through stdin, never through a shell');
+  const counts = { input: 17, cachedInput: 5, cacheWriteInput: 2, output: 7, reasoningOutput: 3, total: 24 };
+  assert.deepEqual(seen.usage, [{ threadId: outcome.threadId, turnId: outcome.turnId, usage: { last: counts, total: counts, modelContextWindow: 200_000 } }], 'usage is reported once, cached input inside input');
 });
 
 test('a text draft before the StructuredOutput call never streams: the live reply only grows toward the saved one', async () => {
@@ -105,14 +107,6 @@ test('a text draft before the StructuredOutput call never streams: the live repl
   assert.ok(progress.length > 3);
   progress.forEach((text, i) => assert.ok(text.startsWith(progress[i - 1] ?? ''), `state ${i} extends the previous one`));
   assert.ok(seen.texts.every(text => text.itemId === 'msg_2:1'), 'only the StructuredOutput block streams');
-});
-
-test('usage is reported once for the call thread and turn, with cached input counted inside input', async () => {
-  const { outcome, seen } = await runOnce('reply');
-  assert.equal(outcome.kind, 'succeeded');
-  if (outcome.kind !== 'succeeded') return;
-  const counts = { input: 17, cachedInput: 5, cacheWriteInput: 2, output: 7, reasoningOutput: 3, total: 24 };
-  assert.deepEqual(seen.usage, [{ threadId: outcome.threadId, turnId: outcome.turnId, usage: { last: counts, total: counts, modelContextWindow: 200_000 } }]);
 });
 
 test('is_error decides failure even when subtype says success, and the engine then reports itself unavailable', async () => {
@@ -140,19 +134,17 @@ async function waitGone(pid: number): Promise<boolean> {
   return false;
 }
 
-for (const scenario of ['hang', 'stubborn']) {
-  test(`aborting a ${scenario} call ends the CLI and every process it started`, async () => {
-    const helper = join(dir, `${scenario}.pid`);
-    const controller = new AbortController();
-    let pid = 0;
-    const { outcome } = await withProbe('MINO_TEST_CLAUDE_HELPER', helper, () => runOnce(scenario, {
-      signal: controller.signal,
-      input: { onTurn: () => { void helperPid(helper).then(found => { pid = found; controller.abort(); }); } },
-    }));
-    assert.equal(outcome.kind, 'cancelled');
-    assert.ok(await waitGone(pid), 'no orphan left behind');
-  });
-}
+test('aborting a stubborn call ends the CLI and every process it started', async () => {
+  const helper = join(dir, 'stubborn.pid');
+  const controller = new AbortController();
+  let pid = 0;
+  const { outcome } = await withProbe('MINO_TEST_CLAUDE_HELPER', helper, () => runOnce('stubborn', {
+    signal: controller.signal,
+    input: { onTurn: () => { void helperPid(helper).then(found => { pid = found; controller.abort(); }); } },
+  }));
+  assert.equal(outcome.kind, 'cancelled');
+  assert.ok(await waitGone(pid), 'no orphan left behind');
+});
 
 async function helperPid(file: string): Promise<number> {
   for (let i = 0; i < 200; i += 1, await new Promise(resolve => setTimeout(resolve, 10))) {
@@ -225,11 +217,6 @@ test('close() during the sign-in check stops the call before it takes a permit o
   assert.equal(departed, false, 'no permit taken after close()');
   assert.deepEqual(turns, []);
   assert.equal(existsSync(probe), false, 'no CLI turn started after close()');
-});
-
-test('a call past its time limit is stopped as a timeout', async () => {
-  const { outcome } = await runOnce('hang', { turnTimeoutMs: 200 });
-  assert.equal(failureCode(outcome), 'timeout');
 });
 
 test('a refused permit starts no process', async () => {

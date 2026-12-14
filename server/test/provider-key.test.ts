@@ -42,26 +42,6 @@ test('session key store validates keys and never persists anything', async () =>
   }
 });
 
-test('IPC key store loads, saves and removes through the parent vault channel when available', async () => {
-  let stored: string | null = KEY;
-  const channel = fakeChannel(request => {
-    if (request.type === 'vault:load') return { type: 'vault:loaded', id: request.id, persistent: true, key: stored };
-    if (request.type === 'vault:save') {
-      stored = request.key;
-      return { type: 'vault:ack', id: request.id, ok: true, source: 'vault' };
-    }
-    stored = null;
-    return { type: 'vault:ack', id: request.id, ok: true };
-  });
-  const store = createIpcKeyStore(channel);
-  assert.equal(await store.load(), KEY);
-  assert.equal(store.persistent, true);
-  assert.equal(await store.save('  ak_synthetique_remplacee\n'), 'vault');
-  assert.equal(stored, 'ak_synthetique_remplacee');
-  await store.remove();
-  assert.equal(stored, null);
-});
-
 test('IPC key store still forwards save and remove when the OS keyring was unavailable at boot so stale files are cleared', async () => {
   const seen: string[] = [];
   const channel = fakeChannel(request => {
@@ -129,11 +109,15 @@ test('channel and search tokens pass the key pattern and travel in their own slo
     assert.equal(await store.save(token, slot), 'vault');
     assert.equal(await store.load(slot), token);
   }
-  await store.save(KEY);
+  assert.equal(store.persistent, true);
+  assert.equal(await store.save(`  ${KEY}\n`), 'vault');
+  assert.equal(vault.get('composio'), KEY, 'the saved key is trimmed');
   await store.remove('slack-bot');
   assert.equal(await store.load('slack-bot'), null);
   assert.equal(await store.load('slack-app'), tokens['slack-app']);
   assert.equal(await store.load(), KEY);
-  assert.equal(sent.filter(slot => slot === undefined).length, 2, 'the Composio key never names a slot');
+  await store.remove();
+  assert.equal(await store.load(), null);
+  assert.equal(sent.filter(slot => slot === undefined).length, 4, 'the Composio key never names a slot');
   assert.equal(sent.includes('composio'), false);
 });

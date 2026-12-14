@@ -1,8 +1,15 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { checkMentions } from '../src/domain.js';
+import type { ReplyPartial } from '../src/live-protocol.js';
+import type { AppView, AttemptView, MessageView, WorkView } from '../src/protocol.js';
+import { mergeReply, pruneReplies, stillWriting, type LiveReplies } from '../web/live-replies.js';
 import { renderMarkdownHtml } from '../web/markdown.js';
+import { insertMention, mentionQuery, rebase, trimForSend } from '../web/mentions.js';
 import { searchThread } from '../web/search.js';
-import type { AppView, MessageView, WorkView } from '../src/protocol.js';
+import { looksLikeDocumentRequest } from '../web/tasks.js';
+
+// --- Markdown rendering and thread search. ---
 
 const decode = (html: string) => html.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&');
 const hrefs = (html: string) => [...html.matchAll(/<a\b[^>]*href="([^"]*)"/g)].map(m => m[1]);
@@ -93,4 +100,70 @@ test('search covers the current version of a deliverable only, and leads to that
   const view = viewWith([], [work]);
   assert.deepEqual(searchThread(view, 'elegante').map(h => [h.botId, h.target]), [['atlas', { kind: 'version', workId: 'w1', versionId: 'v2', n: 2 }]]);
   assert.deepEqual(searchThread(view, 'ancienne'), []);
+});
+
+// --- Mentions typed in the composer. ---
+
+test('only explicit selection makes an identified UTF16 span and survives a rename', () => {
+  assert.equal(mentionQuery('a@b.com', 7), null);
+  assert.equal(mentionQuery('`@Mi', 4), null);
+  assert.equal(mentionQuery('```ts\n@Mi', 9), null);
+  assert.deepEqual(mentionQuery('😀 @Pi', 6), { start: 3, query: 'Pi' });
+  const inserted = insertMention('😀 @Pi', { start: 3, caret: 6 }, { id: 'pixel', name: 'Même Nom' });
+  assert.deepEqual(inserted.span, { botId: 'pixel', start: 3, end: 12 });
+  assert.deepEqual(checkMentions(inserted.text, [inserted.span]), [inserted.span]);
+  assert.deepEqual(rebase(inserted.text, 'X ' + inserted.text, [inserted.span]), [{ botId: 'pixel', start: 5, end: 14 }]);
+  assert.deepEqual(trimForSend('  @Nom  ', [{ botId: 'stable', start: 2, end: 6 }]), { text: '@Nom', spans: [{ botId: 'stable', start: 0, end: 4 }] });
+});
+
+test('editing, deleting or moving a selected tag inside code deactivates it', () => {
+  const span = { botId: 'mino', start: 0, end: 5 };
+  assert.deepEqual(rebase('@Mino salut', '@Mina salut', [span]), []);
+  assert.deepEqual(rebase('@Mino salut', 'salut', [span]), []);
+  assert.deepEqual(rebase('@Mino salut', '`@Mino` salut', [span]), []);
+  assert.deepEqual(rebase('@Mino salut', '```\n@Mino salut\n```', [span]), []);
+  assert.deepEqual(rebase('@Mino salut', '@Mino coucou', [span]), [span]);
+});
+
+test('fenced, indented and multi-backtick code suppresses invitation queries', () => {
+  for (const code of ['~~~js\n@Mi', '``example @Mi', '    @Mi', '\t@Mi']) assert.equal(mentionQuery(code, code.length), null);
+  assert(mentionQuery('~~~js\ncode\n~~~\n@Mi', 19));
+});
+
+// --- Live replies while a turn writes. ---
+
+const partial = (n: number, seq: number, extra: Partial<ReplyPartial> = {}): ReplyPartial =>
+  ({ attemptId: `a${n}`, workId: 'w1', n, botId: 'nova', threadBotId: 'nova', seq, reply: `essai ${n}.${seq}`, final: false, ...extra });
+const work = (n: number, state: AttemptView['state']) => ({ id: 'w1', attempt: { n, state } as AttemptView });
+
+test('a late event of an older attempt never replaces the reply of the newer one', () => {
+  let live: LiveReplies = new Map();
+  live = mergeReply(live, partial(2, 0));
+  assert.equal(mergeReply(live, partial(1, 7, { final: true })), live, 'the final of the stopped attempt is ignored');
+  assert.equal(mergeReply(live, partial(2, 0)), live, 'a repeated event changes nothing');
+  assert.equal(mergeReply(live, partial(2, 1)).get('w1')?.reply, 'essai 2.1');
+});
+
+test('a bubble stays only while the view has not seen its attempt end', () => {
+  assert.equal(stillWriting(partial(1, 0), [work(1, 'running')]), true);
+  assert.equal(stillWriting(partial(2, 0), [work(1, 'succeeded')]), true, 'a view older than the attempt keeps it');
+  assert.equal(stillWriting(partial(1, 3, { final: true }), [work(1, 'running')]), true, 'final waits for the saved message');
+  assert.equal(stillWriting(partial(1, 0), [work(1, 'succeeded')]), false, 'the saved reply is on screen: no second bubble, final or not');
+  assert.equal(stillWriting(partial(1, 0), [work(1, 'cancelled')]), false, 'a stream cut before final still clears');
+  assert.equal(stillWriting(partial(1, 0), [work(2, 'running')]), false, 'a retry replaced it');
+  assert.equal(stillWriting(partial(1, 0, { final: true }), []), false, 'an ended reply of a deleted work goes');
+  const live: LiveReplies = new Map([['w1', partial(1, 0)]]);
+  assert.equal(pruneReplies(live, [work(1, 'running')]), live);
+  assert.equal(pruneReplies(live, [work(1, 'succeeded')]).size, 0);
+});
+
+// --- The local hint that a message asks for a document. ---
+
+test('the local document hint recognises usual creation requests and leaves questions and chat alone', () => {
+  for (const request of ['Prépare-moi un plan de déménagement', 'Rédige une lettre de motivation pour Léa', 'écris le compte rendu de la réunion', 'Fais-moi un résumé du fichier joint', 'Crée une page HTML pour le club', 'Génère une checklist de départ']) {
+    assert.equal(looksLikeDocumentRequest(request), true, request);
+  }
+  for (const other of ['Comment rédiger une lettre ?', 'Peux-tu me rédiger une lettre ?', 'Où en est le plan ?', 'Merci pour le plan', 'Le plan me plaît, prépare la suite', 'Bonjour', 'Fais attention à toi', 'Prépare-toi', 'Rédige']) {
+    assert.equal(looksLikeDocumentRequest(other), false, other);
+  }
 });

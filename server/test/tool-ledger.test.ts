@@ -72,6 +72,17 @@ test('the tool tables arrive on the oldest and on the current schema with valid 
   const seed = new DatabaseSync(legacy);
   seed.exec(readFileSync(new URL('../../test/fixtures/schema-v0.sql', import.meta.url), 'utf8'));
   seed.close();
+  const identity = (path: string) => {
+    const db = new DatabaseSync(path);
+    try {
+      assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
+      const owner = String(db.prepare(`SELECT value FROM meta WHERE key = 'composio_owner'`).get()?.value);
+      assert.match(owner, /^[0-9a-f-]{36}$/);
+      return { owner, space: String(db.prepare(`SELECT value FROM meta WHERE key = 'space_id'`).get()?.value) };
+    } finally {
+      db.close();
+    }
+  };
   for (const path of [legacy, tempPath()]) {
     const store = openStore({ path, mascots, serviceTools: true });
     try {
@@ -80,31 +91,11 @@ test('the tool tables arrive on the oldest and on the current schema with valid 
     } finally {
       store.close();
     }
-    const db = new DatabaseSync(path);
-    try {
-      assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
-      assert.match(String(db.prepare(`SELECT value FROM meta WHERE key = 'composio_owner'`).get()?.value), /^[0-9a-f-]{36}$/);
-    } finally {
-      db.close();
-    }
+    const first = identity(path);
+    assert.notEqual(first.owner, first.space, 'the private owner differs from the space identity given to paired devices');
+    openStore({ path, mascots, serviceTools: true }).close();
+    assert.deepEqual(identity(path), first, 'the private owner identity is stable across restarts');
   }
-});
-
-test('the private owner identity is stable across restarts and differs from the space identity given to paired devices', () => {
-  const path = tempPath();
-  const read = () => {
-    const db = new DatabaseSync(path);
-    try {
-      return { owner: String(db.prepare(`SELECT value FROM meta WHERE key = 'composio_owner'`).get()?.value), space: String(db.prepare(`SELECT value FROM meta WHERE key = 'space_id'`).get()?.value) };
-    } finally {
-      db.close();
-    }
-  };
-  openStore({ path, mascots, serviceTools: true }).close();
-  const first = read();
-  openStore({ path, mascots, serviceTools: true }).close();
-  assert.deepEqual(read(), first);
-  assert.notEqual(first.owner, first.space);
 });
 
 test('a grant needs live provider facts: meta tools, tools without a version, foreign or inactive accounts are refused with a reason', () => {
@@ -367,28 +358,6 @@ test('before any send, an unreachable provider, an inactive account or a deleted
   }
 });
 
-test('a crash after the permit is consumed leaves the result unknown and is never sent again', () => {
-  const path = tempPath();
-  const first = openStore({ path, mascots, serviceTools: true });
-  done(grant(first));
-  const { proposal } = proposed(first);
-  const approved = done(approve(first, proposal));
-  const executionId = approved.kind === 'decision' ? approved.executionId ?? '' : '';
-  assert(first.tools.claimDispatch(executionId, { kind: 'found', account: ACCOUNT_A }));
-  first.close();
-
-  const second = openStore({ path, mascots, serviceTools: true });
-  try {
-    second.recoverInterrupted();
-    const execution = only(second).execution;
-    assert.deepEqual([execution?.state, execution?.category, execution?.report], ['unknown', 'interrupted', 'queued']);
-    assert.equal(second.tools.nextApproved(), null);
-    assert.equal(second.tools.claimDispatch(executionId, { kind: 'found', account: ACCOUNT_A }), null);
-  } finally {
-    second.close();
-  }
-});
-
 test('a crash before the permit is consumed keeps one approval to send once after restart', () => {
   const path = tempPath();
   const first = openStore({ path, mascots, serviceTools: true });
@@ -622,7 +591,10 @@ test('a send interrupted after its permit keeps its place in the ceiling as unkn
   const second = openStore({ path, mascots, serviceTools: true, policy: COMPOSIO_ONLY(1) });
   try {
     second.recoverInterrupted();
-    assert.equal(only(second).execution?.state, 'unknown');
+    const execution = only(second).execution;
+    assert.deepEqual([execution?.state, execution?.category, execution?.report], ['unknown', 'interrupted', 'queued']);
+    assert.equal(second.tools.nextApproved(), null);
+    assert.equal(second.tools.claimDispatch(executionId, { kind: 'found', account: ACCOUNT_A }), null, 'an unknown result is never sent again');
     assert.equal(composioCalls(second), 1, 'the action may have been sent: its slot stays used');
     const again = second.admission.reserve({ capability: 'composio.action', source: { kind: 'human', id: only(second).id }, target: { kind: 'service', id: executionId, revision: only(second).fingerprint } });
     assert.equal(!again.ok && again.code, 'already_departed');

@@ -109,17 +109,19 @@ test('two executors at the same ceiling: one call leaves, the other is refused b
 });
 
 test('whichever executor asks first, the registry admits exactly as many calls as the ceiling', () => {
-  for (const order of [['chat', 'document'], ['document', 'chat']] as const) {
-    const store = openStore({ path: join(tempDir(), 'mino.sqlite'), mascots, policy: CODEX_ONLY(1) });
-    try {
+  let clock = '2026-11-14T12:00:00.000Z';
+  const store = openStore({ path: join(tempDir(), 'mino.sqlite'), mascots, policy: CODEX_ONLY(1), now: () => clock });
+  try {
+    for (const order of [['chat', 'document'], ['document', 'chat']] as const) {
       const results = order.map(kind => store.admission.reserve(kind === 'chat'
-        ? request('a_chat')
-        : request('a_doc', { capability: 'codex.document', target: { kind: 'document', id: 'a_doc', revision: '1' } })));
+        ? request(`${order[0]}_chat`)
+        : request(`${order[0]}_doc`, { capability: 'codex.document', target: { kind: 'document', id: `${order[0]}_doc`, revision: '1' } })));
       assert.deepEqual(results.map(result => result.ok), [true, false], order.join(' then '));
       assert.equal(results[1]?.ok === false && results[1].code, 'calls_exhausted');
-    } finally {
-      store.close();
+      clock = '2026-11-15T12:00:00.000Z';
     }
+  } finally {
+    store.close();
   }
 });
 
@@ -137,8 +139,8 @@ test('with a zero ceiling a message is kept, its work fails with the reason, and
   assert.deepEqual(reservations(path), []);
 });
 
-for (const lane of ['chat', 'doc'] as const) {
-  test(`a ${lane} reservation from yesterday cannot leave outside today's ceiling`, async () => {
+test('a chat or document reservation from yesterday cannot leave outside today’s ceiling', async () => {
+  for (const lane of ['chat', 'doc'] as const) {
     const dir = tempDir();
     let clock = '2026-11-14T23:59:59.000Z';
     const store = openStore({ path: join(dir, 'mino.sqlite'), mascots, policy: CODEX_ONLY(1), now: () => clock });
@@ -152,7 +154,7 @@ for (const lane of ['chat', 'doc'] as const) {
       else write(store, 'Réservé avant minuit');
       worker.kick();
       await worker.idle();
-      assert.equal(real.received('turn/start'), 0, 'a permit from yesterday must not start a turn today');
+      assert.equal(real.received('turn/start'), 0, `${lane}: a permit from yesterday must not start a turn today`);
       assert.equal(codexUsage(store).calls, 0);
       say(store, 'Premier appel du jour', 'atlas');
       worker.kick();
@@ -167,32 +169,39 @@ for (const lane of ['chat', 'doc'] as const) {
       await real.close();
       store.close();
     }
-  });
-}
+  }
+});
 
 test('a reservation from yesterday requires fresh admission for every capability', () => {
   const policy: AdmissionPolicy = { ...DEFAULT_POLICY, budgets: { codex: { callsPerDay: 1 }, composio: { callsPerDay: 1 } } };
-  for (const [capability, target] of [
-    ['codex.chat', { kind: 'chat', id: 'expired' }],
-    ['codex.document', { kind: 'document', id: 'expired', revision: '1' }],
-    ['codex.mission', { kind: 'mission', id: 'expired', revision: '1' }],
-    ['composio.action', { kind: 'service', id: 'expired', revision: '1' }],
-  ] as const) {
-    let clock = '2026-11-14T23:59:59.000Z';
-    const store = openStore({ path: join(tempDir(), 'mino.sqlite'), mascots, policy, now: () => clock });
-    try {
+  let day = 14;
+  let clock = '';
+  const at = (time: string) => { clock = `2026-11-${day}T${time}.000Z`; };
+  at('23:59:59');
+  const store = openStore({ path: join(tempDir(), 'mino.sqlite'), mascots, policy, now: () => clock });
+  try {
+    for (const [capability, target] of [
+      ['codex.chat', { kind: 'chat', id: 'expired' }],
+      ['codex.document', { kind: 'document', id: 'expired', revision: '1' }],
+      ['codex.mission', { kind: 'mission', id: 'expired', revision: '1' }],
+      ['composio.action', { kind: 'service', id: 'expired', revision: '1' }],
+    ] as const) {
+      // Each capability spends two UTC days: the one its reservation expires in, and the one that fills its ceiling.
+      at('23:59:59');
       const input = request(target.id, { capability, target });
-      assert.equal(store.admission.reserve(input).ok, true);
-      clock = '2026-11-15T00:00:01.000Z';
+      assert.equal(store.admission.reserve(input).ok, true, capability);
+      day += 1;
+      at('00:00:01');
       const expired = store.admission.depart(capability, target);
       assert.equal(expired.ok, false, capability);
       assert.match(expired.ok ? '' : expired.reason, /jour UTC/);
       assert.equal(store.admission.reserve(input).ok, true, 'fresh admission checks the new day');
       assert.equal(store.admission.depart(capability, target).ok, true);
       assert.equal(store.admission.reserve({ ...input, target: { ...target, id: 'extra' } }).ok, false);
-    } finally {
-      store.close();
+      day += 1;
     }
+  } finally {
+    store.close();
   }
 });
 

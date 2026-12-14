@@ -7,13 +7,14 @@ import { join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import type { AdmissionPolicy, Budgets } from '../src/admission-protocol.js';
 import { DEFAULT_POLICY, withApiCapabilities } from '../src/admission.js';
 import { apiModels, createApiEngine } from '../src/api-engine.js';
 import { loadMascots, type EngineOutcome } from '../src/domain.js';
 import { createEngineRouter } from '../src/engine-pool.js';
 import type { Engine, RunInput } from '../src/engine.js';
 import { createHttpServer } from '../src/http.js';
-import { DiagnosticsSchema, type DispatchOutcome } from '../src/protocol.js';
+import { DiagnosticsSchema, type ApiEngineKind, type DispatchOutcome } from '../src/protocol.js';
 import { openStore, type Store, type StoreOptions } from '../src/store.js';
 import { PRICING_VERSION, RATES, costUsdMicros, type PricedEngineKind } from '../src/usage-ledger.js';
 import { createWorker } from '../src/worker.js';
@@ -446,7 +447,8 @@ test('two concurrent settings requests never store a model next to an engine who
   }
 });
 
-test('a v24 database migrates to v25: engine checks accept local, every row, trigger, index and link survives', async () => {
+/** Seeds two OpenAI calls, takes the database back to `from` with `undo`, then checks that reopening migrates it whole. */
+async function migrateBack(undo: string, from: number, prepare: (db: DatabaseSync) => void, verify: (db: DatabaseSync) => void) {
   const path = tempPath();
   const fake = await startFakeProvider([openaiReply(1000, 200), openaiReply(null, null)]);
   const seeded = open(path, WITH_OPENAI);
@@ -475,8 +477,8 @@ test('a v24 database migrates to v25: engine checks accept local, every row, tri
   const before = raw(path, db => {
     // A deleted character keeps a null engine: the column swap never meets its guard.
     db.exec(`UPDATE bots SET deleted_at = '2026-01-01T00:00:00.000Z' WHERE id = 'atlas'`);
-    db.exec(`${UNDO_V25} PRAGMA user_version = 24;`);
-    assert.throws(() => db.exec(`UPDATE bots SET engine = 'local' WHERE id = 'pixel'`), /CHECK/, 'v24 refuses local');
+    db.exec(`${undo} PRAGMA user_version = ${from};`);
+    prepare(db);
     assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
     return snapshot(db);
   });
@@ -489,67 +491,280 @@ test('a v24 database migrates to v25: engine checks accept local, every row, tri
     assert.deepEqual(snapshot(db), before, 'rows, sequence, triggers and indexes are the same');
     assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
     assert.deepEqual(db.prepare('PRAGMA integrity_check').all().map(row => ({ ...row })), [{ integrity_check: 'ok' }]);
+    assert.throws(() => db.exec(`DELETE FROM usage_ledger`), /kept/);
+    verify(db);
+  });
+}
+
+test('a v24 database migrates to v25 and a v27 one to v28: engine checks accept local, then xai and compatible, and every row, trigger, index and link survives', async () => {
+  await migrateBack(UNDO_V25, 24, db => {
+    assert.throws(() => db.exec(`UPDATE bots SET engine = 'local' WHERE id = 'pixel'`), /CHECK/, 'v24 refuses local');
+  }, db => {
     db.exec(`UPDATE bots SET engine = 'local' WHERE id = 'pixel'`);
     assert.throws(() => db.exec(`UPDATE bots SET engine = 'ollama' WHERE id = 'pixel'`), /CHECK/);
     assert.throws(() => db.exec(`UPDATE attempts SET engine = 'local'`), /frozen/);
-    assert.throws(() => db.exec(`DELETE FROM usage_ledger`), /kept/);
     assert.throws(() => db.exec(`INSERT INTO usage_ledger(id, attempt_id, bot_id, provider, model, input_tokens, output_tokens, cost_usd_micros, pricing_version, created_at)
       SELECT 'u_l', a.id, w.bot_id, 'local', 'qwen2.5:14b', 1, 1, 0, 'v', 'x' FROM attempts a JOIN works w ON w.id = a.work_id WHERE a.engine = 'openai' LIMIT 1`), /belongs to a call/);
   });
-});
-
-test('a v27 database migrates to v28: engine checks accept xai and compatible, every row, trigger, index and link survives', async () => {
-  const path = tempPath();
-  const fake = await startFakeProvider([openaiReply(1000, 200), openaiReply(null, null)]);
-  const seeded = open(path, WITH_OPENAI);
-  const router = createEngineRouter({ defaultKind: 'codex', capacity: 2, engines: { codex: fakeCodex(), openai: createApiEngine({ provider: 'openai', apiKey: KEY, baseUrl: fake.baseUrl }) } });
-  const worker = createWorker({ store: seeded, engines: { chat: router, doc: fakeCodex() } });
-  try {
-    ok(pin(seeded, 'nova', 'openai'));
-    for (const text of ['un', 'deux']) {
-      say(seeded, 'nova', text);
-      worker.kick();
-      await worker.idle();
-    }
-  } finally {
-    await worker.close();
-    await router.close();
-    seeded.close();
-    await fake.close();
-  }
-  const snapshot = (db: DatabaseSync) => ({
-    ledger: db.prepare('SELECT * FROM usage_ledger ORDER BY seq').all().map(row => ({ ...row })),
-    attempts: db.prepare('SELECT id, engine, state FROM attempts ORDER BY id').all().map(row => ({ ...row })),
-    bots: db.prepare('SELECT id, engine, deleted_at FROM bots ORDER BY id').all().map(row => ({ ...row })),
-    sequence: db.prepare(`SELECT seq FROM sqlite_sequence WHERE name = 'usage_ledger'`).get()?.seq,
-    guards: db.prepare(`SELECT type, name FROM sqlite_schema WHERE tbl_name IN ('bots', 'attempts', 'usage_ledger') AND name NOT LIKE 'sqlite_%' ORDER BY name`).all().map(row => ({ ...row })),
-  });
-  const before = raw(path, db => {
-    // A deleted character keeps a null engine: the column swap never meets its guard.
-    db.exec(`UPDATE bots SET deleted_at = '2026-01-01T00:00:00.000Z' WHERE id = 'atlas'`);
-    db.exec(`${UNDO_V28} PRAGMA user_version = 27;`);
+  await migrateBack(UNDO_V28, 27, db => {
     assert.throws(() => db.exec(`UPDATE bots SET engine = 'xai' WHERE id = 'pixel'`), /CHECK/, 'v27 refuses xai');
     assert.throws(() => db.exec(`UPDATE bots SET engine = 'compatible' WHERE id = 'pixel'`), /CHECK/, 'v27 refuses compatible');
     db.exec(`UPDATE bots SET engine = 'local' WHERE id = 'pixel'`);
     db.exec(`UPDATE bots SET engine = NULL WHERE id = 'pixel'`);
-    assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
-    return snapshot(db);
-  });
-  assert.equal(before.ledger.length, 2);
-  assert.ok(before.guards.some(guard => guard.name === 'attempts_engine_frozen'));
-
-  open(path).close();
-  raw(path, db => {
-    assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, 28);
-    assert.deepEqual(snapshot(db), before, 'rows, sequence, triggers and indexes are the same');
-    assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
-    assert.deepEqual(db.prepare('PRAGMA integrity_check').all().map(row => ({ ...row })), [{ integrity_check: 'ok' }]);
+  }, db => {
     db.exec(`UPDATE bots SET engine = 'xai' WHERE id = 'pixel'`);
     db.exec(`UPDATE bots SET engine = 'compatible' WHERE id = 'pixel'`);
     assert.throws(() => db.exec(`UPDATE bots SET engine = 'openrouter' WHERE id = 'pixel'`), /CHECK/);
     assert.throws(() => db.exec(`UPDATE attempts SET engine = 'xai'`), /frozen/);
-    assert.throws(() => db.exec(`DELETE FROM usage_ledger`), /kept/);
     assert.throws(() => db.exec(`INSERT INTO usage_ledger(id, attempt_id, bot_id, provider, model, input_tokens, output_tokens, cost_usd_micros, pricing_version, created_at)
       SELECT 'u_x', a.id, w.bot_id, 'compatible', 'glm-latest', 1, 1, NULL, 'v', 'x' FROM attempts a JOIN works w ON w.id = a.work_id WHERE a.engine = 'openai' LIMIT 1`), /belongs to a call/);
   });
+});
+
+// --- Daily spend ceilings per API provider. ---
+
+const usd = (dollars: number) => dollars * 1_000_000;
+const CAP = { currency: 'USD', micros: usd(4) } as const;
+
+type Provider = Exclude<ApiEngineKind, 'local' | 'xai' | 'compatible'>;
+
+const REPLY_BILLING_2_25_USD: Record<Provider, Scripted> = {
+  openai: {
+    events: [
+      sse({ choices: [{ index: 0, delta: { content: REPLY } }] }),
+      sse({ choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] }),
+      sse({ choices: [], usage: { prompt_tokens: 1_000_000, completion_tokens: 100_000 } }),
+      sse('[DONE]'),
+    ],
+  },
+  anthropic: {
+    events: [
+      sse({ type: 'message_start', message: { id: 'msg_1', model: 'claude-sonnet-5-5', usage: { input_tokens: 1_000_000, output_tokens: 1 } } }, 'message_start'),
+      sse({ type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } }, 'content_block_start'),
+      sse({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: REPLY } }, 'content_block_delta'),
+      sse({ type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 25_000 } }, 'message_delta'),
+      sse({ type: 'message_stop' }, 'message_stop'),
+    ],
+  },
+  gemini: {
+    events: [sse({
+      modelVersion: 'gemini-2.5-flash',
+      candidates: [{ content: { role: 'model', parts: [{ text: REPLY }] }, finishReason: 'STOP' }],
+      usageMetadata: { promptTokenCount: 5_000_000, candidatesTokenCount: 300_000 },
+    })],
+  },
+};
+
+function steppingClock(start: string) {
+  let at = Date.parse(start);
+  return { now: () => new Date(at++).toISOString(), set: (instant: string) => { at = Date.parse(instant); } };
+}
+
+const reserveChat = (store: Store, capability: string) =>
+  store.admission.reserve({ capability, source: { kind: 'lead', id: randomUUID() }, target: { kind: 'chat', id: randomUUID() } });
+
+async function harness(providers: Record<string, Scripted[]>, budgetOverrides: Budgets, now: () => string, tools?: Parameters<typeof createWorker>[0]['tools']) {
+  const engines = Object.keys(providers) as ApiEngineKind[];
+  const shipped = withApiCapabilities(DEFAULT_POLICY, engines);
+  const policy: AdmissionPolicy = { ...shipped, budgets: { ...shipped.budgets, ...budgetOverrides } };
+  const fakes = Object.fromEntries(await Promise.all(Object.entries(providers).map(async ([engine, scripts]) => [engine, await startFakeProvider(scripts)] as const)));
+  const dbPath = join(mkdtempSync(join(tmpdir(), 'mino-spend-')), 'mino.sqlite');
+  const store = openStore({
+    path: dbPath, mascots, now, policy, chatCapacity: 2,
+    engines: { default: 'codex', configured: ['codex', ...engines], tools: ['codex', ...engines] },
+  });
+  const codex = fakeCodex();
+  const router = createEngineRouter({
+    defaultKind: 'codex', capacity: 2,
+    engines: { codex, ...Object.fromEntries(engines.map(engine => [engine, createApiEngine({ provider: engine, apiKey: KEY, baseUrl: fakes[engine]!.baseUrl })])) },
+  });
+  const worker = createWorker({ store, engines: { chat: router, doc: codex }, ...(tools ? { tools } : {}) });
+  return {
+    dbPath, store, codex, fakes,
+    async turn(botId: string) {
+      say(store, botId);
+      worker.kick();
+      await worker.idle();
+      return lastAttempt(store, botId);
+    },
+    async close() {
+      await worker.close();
+      await router.close();
+      store.close();
+      await Promise.all(Object.values(fakes).map(fake => fake.close()));
+    },
+  };
+}
+
+const SPENT = /Plafond de dépense du jour atteint pour « (\w+) » : (\d+,\d{2,6}) \$ US dépensés sur (\d+,\d{2,6}) \$ US\. Aucun appel n’est parti\. Le compteur repart à minuit UTC ; le plafond se règle avec MINO_BUDGETS\./;
+
+test('each API provider: calls leave while the recorded spend is under spendPerDay, and none leaves once it reaches it', async () => {
+  const time = steppingClock('2026-12-10T12:00:00.000Z');
+  const pinned = { openai: 'nova', anthropic: 'pixel', gemini: 'atlas' } as const;
+  const providers = Object.keys(pinned) as Provider[];
+  const run = await harness(
+    Object.fromEntries(providers.map(provider => [provider, [REPLY_BILLING_2_25_USD[provider], REPLY_BILLING_2_25_USD[provider], REPLY_BILLING_2_25_USD[provider]]])),
+    Object.fromEntries(providers.map(provider => [provider, { callsPerDay: 200, spendPerDay: CAP }])),
+    time.now,
+  );
+  try {
+    for (const provider of providers) {
+      const botId = pinned[provider];
+      ok(pin(run.store, botId, provider));
+      assert.equal((await run.turn(botId))?.state, 'succeeded', provider);
+      assert.equal((await run.turn(botId))?.state, 'succeeded', `${provider}: $2.25 recorded is under the $4 cap`);
+      assert.equal(run.store.usageLedger.today().providers.find(p => p.provider === provider)?.knownCostUsdMicros, usd(4.5), provider);
+
+      const refused = await run.turn(botId);
+      assert.equal(refused?.state, 'failed', provider);
+      assert.deepEqual(SPENT.exec(refused?.error ?? '')?.slice(1), [provider, '4,50', '4,00']);
+      assert.equal(run.fakes[provider]!.requests.length, 2, `${provider}: the refused call never reached the provider`);
+
+      const denied = reserveChat(run.store, `${provider}.chat`);
+      assert.equal(denied.ok === false && denied.code, 'spend_exhausted', provider);
+    }
+    assert.deepEqual(run.store.usageLedger.today().providers.map(p => [p.provider, p.knownCostUsdMicros]).sort(), providers.map(provider => [provider, usd(4.5)]).sort());
+    assert.equal(run.codex.runs, 0, 'no pinned call falls back to Codex');
+  } finally {
+    await run.close();
+  }
+});
+
+test('a tool round is refused before its request leaves once the first request spent the day’s cap', async () => {
+  const toolCall: Scripted = {
+    events: [
+      sse({ choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: 'call_1', function: { name: 'web_search', arguments: '{"query":"q"}' } }] } }] }),
+      sse({ choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }] }),
+      sse({ choices: [], usage: { prompt_tokens: 4_000_000, completion_tokens: 0 } }),
+      sse('[DONE]'),
+    ],
+  };
+  const tools = { forClaim: () => ({
+    specs: [{ name: 'web_search', description: 'Recherche.', inputSchema: { type: 'object', properties: { query: { type: 'string' } } } }],
+    call: async () => ({ success: true, text: 'résultats' }),
+  }) };
+  const time = steppingClock('2026-12-10T12:00:00.000Z');
+  const run = await harness({ openai: [toolCall, REPLY_BILLING_2_25_USD.openai] }, { openai: { callsPerDay: 200, spendPerDay: CAP } }, time.now, tools);
+  try {
+    ok(pin(run.store, 'nova', 'openai'));
+    const attempt = await run.turn('nova');
+    assert.equal(attempt?.state, 'failed');
+    assert.deepEqual(SPENT.exec(attempt?.error ?? '')?.slice(1), ['openai', '5,00', '4,00']);
+    assert.equal(run.fakes.openai!.requests.length, 1, 'the continuation never left');
+  } finally {
+    await run.close();
+  }
+});
+
+test('the spend counter starts again at UTC midnight', async () => {
+  const time = steppingClock('2026-12-10T23:58:00.000Z');
+  const run = await harness({ openai: [REPLY_BILLING_2_25_USD.openai, REPLY_BILLING_2_25_USD.openai] }, { openai: { callsPerDay: 200, spendPerDay: { currency: 'USD', micros: usd(2) } } }, time.now);
+  try {
+    ok(pin(run.store, 'nova', 'openai'));
+    assert.equal((await run.turn('nova'))?.state, 'succeeded');
+    assert.match((await run.turn('nova'))?.error ?? '', SPENT);
+    assert.equal(run.fakes.openai!.requests.length, 1);
+
+    time.set('2026-12-11T00:00:01.000Z');
+    assert.equal((await run.turn('nova'))?.state, 'succeeded', 'the new UTC day has no recorded spend');
+    assert.equal(run.fakes.openai!.requests.length, 2);
+    const today = run.store.usageLedger.today();
+    assert.deepEqual([today.day, today.providers.map(p => p.knownCostUsdMicros)], ['2026-12-11', [usd(2.25)]]);
+  } finally {
+    await run.close();
+  }
+});
+
+test('a budget without spendPerDay, the local budget, Codex and another provider’s budget are not held by one spent provider', async () => {
+  const time = steppingClock('2026-12-10T12:00:00.000Z');
+  const run = await harness(
+    { openai: [REPLY_BILLING_2_25_USD.openai, REPLY_BILLING_2_25_USD.openai], gemini: [REPLY_BILLING_2_25_USD.gemini], local: [] },
+    { openai: { callsPerDay: 200, spendPerDay: { currency: 'USD', micros: usd(2) } } },
+    time.now,
+  );
+  try {
+    ok(pin(run.store, 'nova', 'openai'));
+    ok(pin(run.store, 'pixel', 'gemini'));
+    assert.equal((await run.turn('nova'))?.state, 'succeeded');
+    assert.match((await run.turn('nova'))?.error ?? '', SPENT);
+    assert.equal((await run.turn('pixel'))?.state, 'succeeded', 'gemini has no spendPerDay: its $2.25 never blocks it');
+    assert.equal(reserveChat(run.store, 'gemini.chat').ok, true, 'still allowed after its own spend');
+    assert.equal(reserveChat(run.store, 'local.chat').ok, true, 'a local call costs a known zero under its zero cap');
+    assert.equal((await run.turn('atlas'))?.state, 'succeeded', 'Codex keeps its own budget');
+    assert.equal(run.codex.runs, 1);
+  } finally {
+    await run.close();
+  }
+});
+
+test('a zero spendPerDay refuses every paid API call before any request leaves, and a zero USD one on codex does not block Codex chat, documents or missions', async () => {
+  const time = steppingClock('2026-12-10T12:00:00.000Z');
+  const zero = { currency: 'USD', micros: 0 } as const;
+  const run = await harness({ anthropic: [REPLY_BILLING_2_25_USD.anthropic] }, { anthropic: { callsPerDay: 200, spendPerDay: zero }, codex: { callsPerDay: 1000, spendPerDay: zero } }, time.now);
+  try {
+    ok(pin(run.store, 'nova', 'anthropic'));
+    const attempt = await run.turn('nova');
+    assert.equal(attempt?.state, 'failed');
+    assert.deepEqual(SPENT.exec(attempt?.error ?? '')?.slice(1), ['anthropic', '0,00', '0,00']);
+    assert.equal(run.fakes.anthropic!.requests.length, 0);
+
+    assert.equal((await run.turn('atlas'))?.state, 'succeeded');
+    assert.equal(run.codex.runs, 1);
+    assert.equal(run.store.admission.reserve({ capability: 'codex.document', source: { kind: 'lead', id: randomUUID() }, target: { kind: 'document', id: randomUUID(), revision: '1' } }).ok, true);
+    assert.equal(run.store.admission.reserve({ capability: 'codex.mission', source: { kind: 'lead', id: randomUUID() }, target: { kind: 'mission', id: randomUUID(), revision: '1' } }).ok, true);
+  } finally {
+    await run.close();
+  }
+});
+
+test('sub-cent caps keep microdollar precision and sums above Number.MAX_SAFE_INTEGER still deny cleanly using the day index', async () => {
+  const time = steppingClock('2026-12-10T12:00:00.000Z');
+  const tinyReply: Scripted = {
+    events: [
+      sse({ choices: [{ index: 0, delta: { content: REPLY } }] }),
+      sse({ choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] }),
+      sse({ choices: [], usage: { prompt_tokens: 1, completion_tokens: 0 } }),
+      sse('[DONE]'),
+    ],
+  };
+  const run = await harness({ openai: [tinyReply] }, { openai: { callsPerDay: 200, spendPerDay: { currency: 'USD', micros: 1 } } }, time.now);
+  let dbPath = run.dbPath;
+  try {
+    ok(pin(run.store, 'nova', 'openai'));
+    assert.equal((await run.turn('nova'))?.state, 'succeeded');
+    const tinyRefused = reserveChat(run.store, 'openai.chat');
+    assert.equal(tinyRefused.ok, false);
+    assert.deepEqual(SPENT.exec(tinyRefused.ok ? '' : tinyRefused.message)?.slice(1), ['openai', '0,000002', '0,000001']);
+  } finally {
+    await run.close();
+  }
+
+  const db = new DatabaseSync(dbPath);
+  try {
+    const attempt = db.prepare(`SELECT a.id, w.bot_id FROM attempts a JOIN works w ON w.id = a.work_id WHERE a.engine = 'openai' LIMIT 1`).get() as { id: string; bot_id: string };
+    const halfMax = Math.floor(Number.MAX_SAFE_INTEGER / 2) + 1000;
+    const insert = db.prepare(`INSERT INTO usage_ledger(id, attempt_id, bot_id, provider, model, input_tokens, output_tokens, cost_usd_micros, pricing_version, created_at) VALUES (?, ?, ?, 'openai', 'gpt-5.1', 1, 1, ?, '2026-12-01', ?)`);
+    insert.run('use_big_1', attempt.id, attempt.bot_id, halfMax, '2026-12-10T12:05:00.000Z');
+    insert.run('use_big_2', attempt.id, attempt.bot_id, halfMax, '2026-12-10T12:06:00.000Z');
+
+    const plan = db.prepare(`EXPLAIN QUERY PLAN SELECT cost_usd_micros FROM usage_ledger WHERE created_at >= ? AND created_at < ? AND provider = ? AND cost_usd_micros IS NOT NULL`)
+      .all('2026-12-10T00:00:00', '2026-12-11T00:00:00', 'openai') as { detail: string }[];
+    assert.ok(plan.some(step => /usage_ledger_by_day/.test(step.detail)), `expected usage_ledger_by_day index, got: ${plan.map(s => s.detail).join(' | ')}`);
+  } finally {
+    db.close();
+  }
+
+  const reopened = openStore({
+    path: dbPath, mascots, now: time.now,
+    policy: { ...withApiCapabilities(DEFAULT_POLICY, ['openai']), budgets: { ...DEFAULT_POLICY.budgets, openai: { callsPerDay: 200, spendPerDay: { currency: 'USD', micros: Number.MAX_SAFE_INTEGER } } } },
+    chatCapacity: 2,
+    engines: { default: 'codex', configured: ['codex', 'openai'], tools: ['codex', 'openai'] },
+  });
+  try {
+    assert.ok(reopened.usageLedger.usdMicrosOnUtcDay('openai', '2026-12-10') > BigInt(Number.MAX_SAFE_INTEGER));
+    const overflowDenied = reserveChat(reopened, 'openai.chat');
+    assert.equal(overflowDenied.ok === false && overflowDenied.code, 'spend_exhausted');
+  } finally {
+    reopened.close();
+  }
 });

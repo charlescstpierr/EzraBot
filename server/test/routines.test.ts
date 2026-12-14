@@ -99,10 +99,12 @@ test('a new routine is inactive; activation asks nothing for a slot already pass
   }
 });
 
-test('a preview read again in the same minute follows each edit, decision and minute at once, a clock change included', () => {
+test('a preview read again in the same minute follows each edit, decision and minute at once, a clock change included, and a deleted routine leaves no private command fingerprint', () => {
   const s = space({ at: '2026-11-16T13:29:00Z' });
+  let routineId = '';
+  let fold = '';
   try {
-    const routineId = create(s.store);
+    routineId = create(s.store);
     const first = () => routineOf(s.store, routineId).upcoming[0];
     assert.equal(first()?.date, '2026-11-16');
     s.set('2026-11-16T13:29:59.999Z');
@@ -126,13 +128,25 @@ test('a preview read again in the same minute follows each edit, decision and mi
     assert.equal(s.store.view().routines.length, 0);
 
     s.set('2026-10-31T12:00:00Z');
-    const fold = create(s.store, { time: '01:30' });
+    fold = create(s.store, { time: '01:30' });
     s.set('2026-11-01T05:29:59.999Z');
     assert.deepEqual(routineOf(s.store, fold).upcoming[0], { kind: 'due', date: '2026-11-01', at: '2026-11-01T05:30:00.000Z', offsetMinutes: -240, repeated: true });
     s.set('2026-11-01T05:30:00.000Z');
     assert.deepEqual(routineOf(s.store, fold).upcoming[0], { kind: 'due', date: '2026-11-02', at: '2026-11-02T06:30:00.000Z', offsetMinutes: -300, repeated: false }, 'the repeated 01:30 is never a slot');
   } finally {
     s.store.close();
+  }
+  const db = new DatabaseSync(s.path);
+  try {
+    const fingerprints = (id: string) => db
+      .prepare("SELECT fingerprint FROM commands WHERE type IN ('routine.create','routine.update') AND json_extract(result,'$.routineId') = ?")
+      .all(id).map(row => row.fingerprint);
+    assert.deepEqual(fingerprints(routineId), ['', '', '', ''], 'no private text verifier survives deletion');
+    const kept = fingerprints(fold);
+    assert.equal(kept.length, 1);
+    assert(kept[0], 'another routine keeps its verifier');
+  } finally {
+    db.close();
   }
 });
 
@@ -735,43 +749,6 @@ test('a second interrupted attempt of the same mission needs a new confirmation'
   } finally {
     await worker.close();
     s.store.close();
-  }
-});
-
-test('deleting a routine also erases its private command fingerprints', () => {
-  const s = space();
-  const id = create(s.store);
-  const other = create(s.store, { text: 'Texte témoin conservé.' });
-  ok(
-    s.store.dispatch({
-      type: 'routine.update',
-      requestId: rid(),
-      routineId: id,
-      expectedRevision: 1,
-      ...SCHEDULE,
-      text: 'Une déclaration privée devinable.',
-    }),
-  );
-  ok(s.store.dispatch({ type: 'routine.delete', requestId: rid(), routineId: id }));
-  s.store.close();
-  const db = new DatabaseSync(s.path);
-  try {
-    const erased = db
-      .prepare(
-        "SELECT fingerprint FROM commands WHERE type IN ('routine.create','routine.update') AND json_extract(result,'$.routineId') = ?",
-      )
-      .all(id);
-    assert.equal(erased.length, 2);
-    assert(
-      erased.every((row) => row.fingerprint === ''),
-      'no private text verifier survives deletion',
-    );
-    const kept = db
-      .prepare("SELECT fingerprint FROM commands WHERE type = 'routine.create' AND json_extract(result,'$.routineId') = ?")
-      .get(other);
-    assert(kept?.fingerprint);
-  } finally {
-    db.close();
   }
 });
 

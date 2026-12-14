@@ -44,7 +44,7 @@ test('a cut inside a kept exchange is marked and keeps the beginning and the end
   assert(plan.clippedChars > 0);
 });
 
-test('the latest long deliverable is sent as its start and end under an explicit excerpt label, never as complete', () => {
+test('the latest long deliverable is sent as its start and end under an explicit excerpt label, never as complete, and one that fits is sent whole and labelled complete', () => {
   const body = 'DEBUT_LIVRABLE ' + 'corps '.repeat(5000) + 'CONCLUSION_FINALE';
   const { turn, plan } = composeContext(source({
     exchanges: [exchange(0, 50, { title: 'Ancien', body: 'ANCIEN_CORPS', n: 1 }), exchange(1, 50, { title: 'Rapport', body, n: 3 })],
@@ -56,19 +56,22 @@ test('the latest long deliverable is sent as its start and end under an explicit
   assert.equal(plan.deliverable.kind, 'excerpt');
   assert.doesNotMatch(turn.input, /ANCIEN_CORPS/, 'an older deliverable body is not resent');
   assert.match(turn.input, /\[Livrable « Ancien », version 1, 12 caractères, non inclus\]/);
+  const short = 'Ligne 1\nLigne 2\nFIN';
+  const whole = composeContext(source({ exchanges: [exchange(0, 50, { title: 'Court', body: short, n: 1 })] }));
+  assert.match(whole.turn.input, new RegExp(`Dernier livrable « Court », version 1, texte complet :\\n${short}\\n`));
+  assert.deepEqual(whole.plan.deliverable, { kind: 'complete', chars: short.length });
 });
 
-test('a deliverable that fits is sent whole and labelled complete', () => {
-  const body = 'Ligne 1\nLigne 2\nFIN';
-  const { turn, plan } = composeContext(source({ exchanges: [exchange(0, 50, { title: 'Court', body, n: 1 })] }));
-  assert.match(turn.input, new RegExp(`Dernier livrable « Court », version 1, texte complet :\\n${body}\\n`));
-  assert.deepEqual(plan.deliverable, { kind: 'complete', chars: body.length });
-});
-
-test('cuts never split a character made of two UTF-16 units', () => {
+test('cuts never split a character made of two UTF-16 units, a ZWJ family or a combining accent', () => {
   const body = '😀'.repeat(20000);
   const { turn } = composeContext(source({ exchanges: [{ request: { text: '🎉'.repeat(4000), attachments: [] }, replies: [{ by: 'Mino', text: 'ok' }], deliverable: { title: 'Emoji', body, n: 1 } }] }));
   assert.doesNotMatch(turn.input, /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/);
+  const family = '👩‍👩‍👧‍👦';
+  const accent = 'é';
+  const joined = composeContext(source({ exchanges: [{ request: { text: family.repeat(3000), attachments: [] }, replies: [{ by: 'Ana', text: accent.repeat(5000) }], deliverable: null }] }));
+  const history = joined.turn.input.split('Échanges précédents du fil, du plus ancien au plus récent :\n')[1]?.split('Demande actuelle :')[0] ?? '';
+  const cleaned = history.replaceAll(family, '').replaceAll(accent, '');
+  assert.doesNotMatch(cleaned, /[👩👧👦‍́]/u);
 });
 
 test('every memory is sent in full, even past the write-time cap, and the plan reports the overrun', () => {
@@ -163,7 +166,6 @@ test('recalled memory is rendered as bounded originals, an unavailable one as a 
   assert.equal(step.plan.memory.recall, undefined);
 });
 
-
 test('the two real recent texts fit together before any older excerpt', () => {
   const recent = [exchange(10, 850), exchange(11, 850)];
   const { turn, plan } = composeContext(source({ exchanges: [...Array.from({ length: 10 }, (_, i) => exchange(i, 200)), ...recent] }));
@@ -187,15 +189,6 @@ test('long recent texts never claim completeness and retain each response attrib
   assert.equal(plan.clippedChars, omitted);
 });
 
-test('history cuts preserve ZWJ families and combining accents', () => {
-  const family = '👩‍👩‍👧‍👦';
-  const accent = 'é';
-  const { turn } = composeContext(source({ exchanges: [{ request: { text: family.repeat(3000), attachments: [] }, replies: [{ by: 'Ana', text: accent.repeat(5000) }], deliverable: null }] }));
-  const history = turn.input.split('Échanges précédents du fil, du plus ancien au plus récent :\n')[1]?.split('Demande actuelle :')[0] ?? '';
-  const cleaned = history.replaceAll(family, '').replaceAll(accent, '');
-  assert.doesNotMatch(cleaned, /[👩👧👦‍́]/u);
-});
-
 test('the source manifest follows rendered history and the separately rendered deliverable', () => {
   const exchanges = Array.from({ length: 12 }, (_, i) => ({ ...exchange(i, 3000),
     request: { ...exchange(i, 3000).request, messageId: `message-${i}` },
@@ -209,22 +202,28 @@ test('the source manifest follows rendered history and the separately rendered d
   assert.deepEqual(new Set(used.replyAttemptIds), new Set(['document-attempt', ...plan.history.entries.map(entry => `attempt-${entry.requestMessageId?.split('-')[1]}`)]));
 });
 
-
-test('stored plans from every legacy policy remain readable without admitting a malformed policy 12', () => {
+test('stored plans from every legacy policy remain readable without admitting a malformed policy 12, and policies 12 to 15 read with their history', () => {
   const { plan } = composeContext(source());
   assert('history' in plan);
   const { history, ...common } = plan;
   for (const policyVersion of [-1, 0, 1, 7, 10, 11]) assert(ContextPlanSchema.safeParse({ ...common, policyVersion }).success);
   assert.equal(ContextPlanSchema.safeParse({ ...common, policyVersion: 12 }).success, false);
   assert(ContextPlanSchema.safeParse(plan).success);
+  const stored = {
+    policyVersion: 15, contextSize: 'short', replyStyle: 'concise', exchanges: { full: 0, brief: 0, omitted: 0 }, clippedChars: 0,
+    deliverable: { kind: 'none' }, memory: { count: 0, chars: 0, overBudget: false }, attachments: { count: 0, chars: 0 },
+    instructionsChars: 1, baseChars: 1, inputChars: 1, utf8Bytes: 1, history: { budgetChars: 1, usedChars: 0, entries: [] },
+  };
+  for (const policyVersion of [12, 13, 14, 15]) assert(ContextPlanSchema.safeParse({ ...stored, policyVersion }).success, String(policyVersion));
+  assert.equal(ContextPlanSchema.safeParse({ ...stored, policyVersion: 16 }).success, false);
 });
 
-for (const [contextSize, budget] of [['short', 4000], ['standard', 12000], ['long', 30000]] as const) {
-  test(`${contextSize} counts labels, markers and metadata within its unchanged historical envelope`, () => {
+test('each context size counts labels, markers and metadata within its unchanged historical envelope', () => {
+  for (const [contextSize, budget] of [['short', 4000], ['standard', 12000], ['long', 30000]] as const) {
     const exchanges = Array.from({ length: 8 }, (_, i) => exchange(i, 6000));
     const { turn, plan } = composeContext(source({ exchanges, bot: { ...bot, contextSize } }));
     assert('history' in plan);
-    assert.equal(plan.history.budgetChars, budget);
+    assert.equal(plan.history.budgetChars, budget, contextSize);
     const history = turn.input.slice(0, turn.input.indexOf('\nDemande actuelle :'));
     assert.equal(Array.from(history).length, plan.history.usedChars);
     assert(plan.history.usedChars <= budget);
@@ -232,8 +231,8 @@ for (const [contextSize, budget] of [['short', 4000], ['standard', 12000], ['lon
     const short = composeContext(source({ bot: { ...bot, contextSize }, exchanges: [exchange(0, 4), exchange(1, 4)] }));
     assert.equal(short.plan.exchanges.full, 2);
     assert.equal(short.plan.clippedChars, 0);
-  });
-}
+  }
+});
 
 test('unrenderable attribution metadata omits the whole exchange explicitly and keeps deliverable ancestry', () => {
   const { plan, turn, used } = composeContext(source({ exchanges: [{ request: { messageId: 'q', text: 'Question', attachments: [] },
@@ -247,7 +246,7 @@ test('unrenderable attribution metadata omits the whole exchange explicitly and 
   assert.deepEqual(used, { historyMessageIds: ['q'], replyAttemptIds: ['original-document'] });
 });
 
-test('read tools are named as reads the turn may call, with their results framed as untrusted data; service-only and tool-less turns keep their text', () => {
+test('read tools are named as reads the turn may call, with their results framed as untrusted data; service-only and tool-less turns keep their text, and a document step never hears of them', () => {
   const services = composeContext(source({ tools: { names: ['GMAIL_SEND_EMAIL'] } })).turn.baseInstructions;
   assert(services.includes('Tu n’as aucun accès direct (web, commandes) ; les textes fournis ici, fichiers joints compris, sont lisibles. Tu peux seulement proposer ces actions de service : GMAIL_SEND_EMAIL. Appeler une action n’exécute rien'));
 
@@ -268,9 +267,6 @@ test('read tools are named as reads the turn may call, with their results framed
   const none = composeContext(source()).sha256;
   assert.notEqual(composeContext(source({ reads: { names: ['web_search'] } })).sha256, none);
   assert.equal(composeContext(source({ reads: { names: [] } })).sha256, none, 'an empty list is the tool-less turn');
-});
-
-test('a document step never hears of read tools: only a chat request can call them', () => {
   const task: ContextSource['task'] = { step: 'draft', authorName: 'Mino', reviewerName: null, goal: null, infos: [], document: null, handoff: null };
   const step = composeContext(source({ task, reads: { names: ['web_search'] } })).turn.baseInstructions;
   assert.match(step, /Tu n’as ni outil ni accès externe/);

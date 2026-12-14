@@ -38,7 +38,8 @@ function json(res: ServerResponse, value: unknown, status = 200) {
 const ingestion = { sessionId: 'session/?#', messages: [{ peerId: 'peer-a', text: 'Original synthétique.',
   metadata: { revision: '1' }, createdAt: date }] };
 
-test('les opérations explicites utilisent le vrai fetch et les seuls endpoints prévus', async () => {
+test('les opérations explicites utilisent le vrai fetch et les seuls endpoints prévus, et un workspace déjà présent répond 200 sans être annoncé comme créé', async () => {
+  let workspaces = 0;
   const requests: { method: string | undefined; path: string | undefined; body: unknown; authenticated: boolean; accept: string | undefined; contentType: string | undefined }[] = [];
   const server = await localServer((req, res) => {
     const chunks: Buffer[] = [];
@@ -49,7 +50,7 @@ test('les opérations explicites utilisent le vrai fetch et les seuls endpoints 
         authenticated: req.headers.authorization === `Bearer ${fakeKey}`,
         accept: req.headers.accept, contentType: req.headers['content-type'] });
       if (req.method === 'DELETE') json(res, { message: 'Deletion accepted' }, 202);
-      else if (req.url === '/v3/workspaces') json(res, { id: 'workspace-a' }, 201);
+      else if (req.url === '/v3/workspaces') json(res, { id: 'workspace-a' }, workspaces++ === 0 ? 201 : 200);
       else if (req.url === '/v3/workspaces/workspace-a/sessions') json(res, { id: 'session-a', workspace_id: 'workspace-a' });
       else if (req.method === 'GET') json(res, wireMessage);
       else json(res, [wireMessage], req.url?.endsWith('/messages') ? 201 : 200);
@@ -85,41 +86,41 @@ test('les opérations explicites utilisent le vrai fetch et les seuls endpoints 
       { method: 'DELETE', path: '/v3/workspaces/workspace-a/sessions/session%2F%3F%23', body: undefined },
       { method: 'DELETE', path: '/v3/workspaces/workspace-a', body: undefined },
     ]);
+    assert.deepEqual(await client.provisionWorkspace(), { kind: 'ok', value: { workspaceId: 'workspace-a', created: false } });
   } finally { await server.close(); }
 });
 
-test('un workspace déjà présent répond 200 et n’est pas annoncé comme créé', async () => {
-  const server = await localServer((_req, res) => json(res, { id: 'workspace-a' }, 200));
+test('chaque statut HTTP produit une catégorie sobre sans répétition', async () => {
+  let calls = 0;
+  let status = 0;
+  const server = await localServer((_req, res) => { calls++; json(res, { detail: `${fakeKey} url-privee identifiant-distant` }, status); });
   try {
-    assert.deepEqual(await new HonchoHttpClient(config(server.url)).provisionWorkspace(), { kind: 'ok', value: { workspaceId: 'workspace-a', created: false } });
+    for (const [code, reason] of [[401, 'unauthorized'], [429, 'rate-limited'], [404, 'not-found'], [409, 'conflict'], [503, 'http']] as const) {
+      status = code;
+      calls = 0;
+      const client = new HonchoHttpClient(config(server.url));
+      assert.deepEqual(await client.ingestMessages(ingestion), { kind: code >= 500 ? 'uncertain' : 'rejected', reason }, String(code));
+      assert.deepEqual(await client.searchMessages({ query: 'x', limit: 1 }), { kind: code >= 500 ? 'unavailable' : 'rejected', reason }, String(code));
+      assert.equal(calls, 2, String(code));
+    }
   } finally { await server.close(); }
 });
 
-for (const [status, reason] of [[401, 'unauthorized'], [429, 'rate-limited'], [404, 'not-found'], [409, 'conflict'], [503, 'http']] as const) {
-  test(`HTTP ${status} produit une catégorie sobre sans répétition`, async () => {
-    let calls = 0;
-    const server = await localServer((_req, res) => { calls++; json(res, { detail: `${fakeKey} url-privee identifiant-distant` }, status); });
-    try {
-      const client = new HonchoHttpClient(config(server.url));
-      assert.deepEqual(await client.ingestMessages(ingestion), { kind: status >= 500 ? 'uncertain' : 'rejected', reason });
-      assert.deepEqual(await client.searchMessages({ query: 'x', limit: 1 }), { kind: status >= 500 ? 'unavailable' : 'rejected', reason });
-      assert.equal(calls, 2);
-    } finally { await server.close(); }
-  });
-}
-
-for (const malformed of [null, { ...wireMessage, created_at: 'hier' }, { ...wireMessage, workspace_id: 'autre-projet' }, { ...wireMessage, id: 5 }]) {
-  test('les réponses malformées ou hors portée ne deviennent pas des références', async () => {
-    let calls = 0;
-    const server = await localServer((req, res) => { calls++; json(res, req.method === 'GET' ? malformed : [malformed], req.url?.endsWith('/messages') ? 201 : 200); });
-    try {
-      const client = new HonchoHttpClient(config(server.url));
+test('les réponses malformées ou hors portée ne deviennent pas des références', async () => {
+  let calls = 0;
+  let malformed: unknown = null;
+  const server = await localServer((req, res) => { calls++; json(res, req.method === 'GET' ? malformed : [malformed], req.url?.endsWith('/messages') ? 201 : 200); });
+  try {
+    const client = new HonchoHttpClient(config(server.url));
+    for (const payload of [null, { ...wireMessage, created_at: 'hier' }, { ...wireMessage, workspace_id: 'autre-projet' }, { ...wireMessage, id: 5 }]) {
+      malformed = payload;
+      calls = 0;
       assert.deepEqual(await client.ingestMessages(ingestion), { kind: 'uncertain', reason: 'invalid-response' });
       assert.deepEqual(await client.getMessage({ sessionId: 'session/?#', remoteId: 'message/?#' }), { kind: 'unavailable', reason: 'invalid-response' });
       assert.equal(calls, 2);
-    } finally { await server.close(); }
-  });
-}
+    }
+  } finally { await server.close(); }
+});
 
 test('JSON illisible et flux trop gros après écriture restent incertains sans renvoi', async () => {
   for (const payload of ['pas du JSON', 'x'.repeat(4096)]) {

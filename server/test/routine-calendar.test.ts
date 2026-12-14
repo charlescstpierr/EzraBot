@@ -26,7 +26,7 @@ const ALL_DAYS: Weekday[] = [1, 2, 3, 4, 5, 6, 7];
 const schedule = (raw: { zone: string; time: string; endsOn: string; weekdays?: Weekday[] }): Schedule =>
   ({ zone: zone(raw.zone), time: time(raw.time), endsOn: date(raw.endsOn), weekdays: raw.weekdays ?? ALL_DAYS });
 
-test('a named zone or UTC is accepted under its formatter identity; fixed offsets and unknown names are refused', () => {
+test('a named zone or UTC is accepted under its formatter identity; fixed offsets and unknown names are refused, and a zone read again gets the same answer whichever spelling came first', () => {
   assert.equal(parseZone('america/toronto'), 'America/Toronto');
   assert.equal(parseZone('US/Eastern'), 'America/New_York');
   assert.equal(parseZone('UTC'), 'UTC');
@@ -34,9 +34,6 @@ test('a named zone or UTC is accepted under its formatter identity; fixed offset
   for (const refused of ['Etc/GMT+5', 'Etc/GMT-14', '+05:00', '-0330', 'Nope/Zone', '', 'America/Toronto ']) {
     assert.equal(parseZone(refused), null, `${JSON.stringify(refused)} refused`);
   }
-});
-
-test('a zone read again gets the same answer, whichever spelling came first', () => {
   for (let round = 0; round < 3; round++) {
     assert.equal(parseZone('America/Toronto'), 'America/Toronto');
     assert.equal(parseZone('america/toronto'), 'America/Toronto');
@@ -56,16 +53,12 @@ test('dates and times are real calendar values', () => {
   assert.equal(parseClockTime('23:59'), '23:59');
 });
 
-test('Toronto in March: 02:30 does not exist and is skipped, never moved to 03:30', () => {
+test('Toronto in March: 02:30 does not exist and is skipped, never moved to 03:30; the preview lists that day as skipped and the next slot is the 9th', () => {
   const toronto = zone('America/Toronto');
   assert.deepEqual(instantsOf(date('2026-03-08'), time('02:30'), toronto), []);
   assert.deepEqual(slotOn(date('2026-03-08'), { zone: toronto, time: time('02:30') }), { kind: 'missing', date: '2026-03-08' });
   assert.deepEqual(iso(instantsOf(date('2026-03-08'), time('01:30'), toronto)), ['2026-03-08T06:30:00.000Z']);
   assert.deepEqual(iso(instantsOf(date('2026-03-08'), time('03:30'), toronto)), ['2026-03-08T07:30:00.000Z']);
-
-});
-
-test('Toronto in March: the day with the gap is listed as skipped in the preview and the next slot is the 9th', () => {
   const daily = schedule({ zone: 'America/Toronto', time: '02:30', endsOn: '2026-03-31' });
   const preview = upcoming(daily, at('2026-03-07T08:00:00Z'), 3);
   assert.deepEqual(preview.map(slot => [slot.date, slot.kind]), [['2026-03-08', 'missing'], ['2026-03-09', 'due'], ['2026-03-10', 'due']]);

@@ -6,11 +6,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
-import { composeContext, type ContextSource } from '../src/context.js';
-import { loadMascots } from '../src/domain.js';
+import { composeContext, MINO_OUTPUT_SCHEMA, OUTPUT_SCHEMA, type ContextSource } from '../src/context.js';
+import { loadMascots, parseEngineReply, type EngineOutcome } from '../src/domain.js';
 import { buildMissionChatContext } from '../src/mission-context.js';
 import { openMissions } from '../src/missions.js';
-import { openStore } from '../src/store.js';
+import { openStore, type Store } from '../src/store.js';
 import { admissionIn } from './fixtures/admission.js';
 
 const source = (extra: Partial<ContextSource>): ContextSource => ({ bot: { name: 'Mino', title: '', instructions: '', replyStyle: 'normal', contextSize: 'standard' }, memories: [], exchanges: [], request: { text: 'Où en est ma mission ?', attachments: [] }, ...extra });
@@ -84,4 +84,63 @@ test('registry projection and origin binding survive reopen; identical confirmat
     assert.equal(JSON.stringify(facts).includes(project), false, 'raw project paths are not added to the conversation');
     assert.deepEqual(buildMissionChatContext({ view: () => { throw new Error('db failed'); }, detail: () => null }), { state: 'unavailable' });
   } finally { missions.close(); rmSync(base, { recursive: true, force: true }); }
+});
+
+// --- Mino’s handoff proposal: who may make one, and what it may become. ---
+
+const REQUEST = 'Ajoute une fonction slugify avec tests,  puis documente-la dans le README.';
+const proposal = { goal: 'Ajoute une fonction slugify avec tests, puis documente-la dans le README.', coordinated: true, why: 'Deux étapes séparables.' };
+const reply = (handoff: typeof proposal | null): EngineOutcome => ({
+  kind: 'succeeded', reply: { reply: 'Je peux confier ça.', deliverable: null, handoff },
+  used: { model: 'gpt-test', effort: 'low', speed: 'standard' }, threadId: 'thread-1', turnId: 'turn-1',
+});
+function ask(store: Store, botId: string, text = REQUEST) {
+  const sent = store.dispatch({ type: 'message.send', requestId: randomUUID(), botId, text, attachments: [] });
+  assert.ok(sent.ok);
+  const claim = store.claimNextJob();
+  assert.ok(claim);
+  return claim;
+}
+
+test('only Mino’s own chat turn may propose a mission, other bots keep their schema, and a malformed proposal fails like any invalid reply', () => {
+  const mino = composeContext(source({ orchestrator: true }));
+  assert.equal(mino.turn.outputSchema, MINO_OUTPUT_SCHEMA);
+  assert.match(mino.turn.baseInstructions, /`handoff` : null, sauf/);
+  const nova = composeContext(source({}));
+  assert.equal(nova.turn.outputSchema, OUTPUT_SCHEMA);
+  assert.doesNotMatch(nova.turn.baseInstructions, /handoff/);
+  assert.notEqual(mino.sha256, nova.sha256);
+
+  assert.equal(parseEngineReply(JSON.stringify({ reply: 'x', deliverable: null, handoff: { goal: 'g', coordinated: 'oui', why: 'w' } })), null);
+  assert.equal(parseEngineReply(JSON.stringify({ reply: 'x', deliverable: null, handoff: { goal: 'g', coordinated: true, why: 'w', projectId: 'p' } })), null);
+  assert.deepEqual(parseEngineReply(JSON.stringify({ reply: 'x', deliverable: null }))?.handoff, undefined, 'an older reply shape stays valid');
+});
+
+test('Mino’s proposal is recorded on its reply, resolves to the person’s exact words, and creates nothing; one from another bot or a reply without one is no origin', () => {
+  const store = openStore({ path: join(mkdtempSync(join(tmpdir(), 'mino-handoff-')), 'mino.sqlite'), mascots: loadMascots(new URL('../../assets/mascots.json', import.meta.url)) });
+  const messageOf = (role: 'user' | 'assistant', workId: string) => store.view().messages.find(m => m.role === role && m.workId === workId);
+  try {
+    const claim = ask(store, 'mino');
+    assert.equal(claim.turn.outputSchema, MINO_OUTPUT_SCHEMA);
+    store.finishJob(claim, reply(proposal));
+    const answer = messageOf('assistant', claim.workId);
+    assert.deepEqual(answer?.handoff, proposal);
+    assert.deepEqual(store.missionOrigin(answer?.id ?? ''), { text: REQUEST }, 'the exact request, byte for byte');
+    assert.equal(store.missionOrigin(messageOf('user', claim.workId)?.id ?? ''), null, 'a person’s message is not a proposal');
+    assert.equal(store.leadCandidate('nova')?.name, 'Nova');
+    assert.equal(store.leadCandidate('inconnu'), null);
+
+    const other = ask(store, 'nova');
+    assert.equal(other.turn.outputSchema, OUTPUT_SCHEMA);
+    store.finishJob(other, reply(proposal));
+    const dropped = messageOf('assistant', other.workId);
+    assert.equal(dropped?.handoff, null, 'a proposal from another bot is dropped');
+    assert.equal(store.missionOrigin(dropped?.id ?? ''), null);
+
+    const plain = ask(store, 'mino', 'Bonjour');
+    store.finishJob(plain, reply(null));
+    const hello = messageOf('assistant', plain.workId);
+    assert.equal(hello?.handoff, null);
+    assert.equal(store.missionOrigin(hello?.id ?? ''), null, 'a reply without proposal is not an origin');
+  } finally { store.close(); }
 });
