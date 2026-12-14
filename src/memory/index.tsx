@@ -8,6 +8,8 @@ import type {
 } from "../../server/src/memory-protocol";
 import { getProvenance, uid } from "../api";
 import type { Port } from "../port";
+import { PreferenceProposal } from "./proposal-card";
+import { useProposal } from "./proposals";
 import "./style.css";
 
 type Identity = { requestId: string; botId: string };
@@ -273,7 +275,25 @@ function Exclusion({
   );
 }
 
-/** Under a message of a thread whose character has a Honcho project: how the recall of a reply ended, or the exclusion of a request. */
+function Request({ port, message }: { port: Port; message: MessageView }) {
+  const proposal = useProposal(message.id);
+  const scope = port.view.memory.scopes.find(
+    (s) => s.botId === message.threadBotId,
+  );
+  return (
+    <>
+      {proposal && proposal.botId === message.threadBotId && (
+        <PreferenceProposal port={port} proposal={proposal} />
+      )}
+      {scope && <Exclusion port={port} message={message} scope={scope} />}
+    </>
+  );
+}
+
+/**
+ * Under a message of a thread: for a request, the preference it proposes to keep and its exclusion from a Honcho project;
+ * for a reply, how its recall ended.
+ */
 export function MemoryTrace({
   port,
   message,
@@ -281,14 +301,7 @@ export function MemoryTrace({
   port: Port;
   message: MessageView;
 }) {
-  if (message.role === "user") {
-    const scope = port.view.memory.scopes.find(
-      (s) => s.botId === message.threadBotId,
-    );
-    return scope ? (
-      <Exclusion port={port} message={message} scope={scope} />
-    ) : null;
-  }
+  if (message.role === "user") return <Request port={port} message={message} />;
   const recall = port.view.memory.recalls[message.id];
   if (!recall) return null;
   return recall.state === "used" ? (

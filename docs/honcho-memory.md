@@ -99,6 +99,19 @@ Une action préparée par un tour dont la mémoire ne tient plus ne part pas. Da
 
 Un accusé 202 ne prouve aucun effacement. Après un oubli, le projet reste fermé (`withdrawal_unverified`). Seul un nouvel espace vide, confirmé par vous, le rouvre. Rien d'ancien n'y est envoyé : ni déclaration, ni historique, ni requête en vol.
 
+## Préférence proposée après une correction
+
+Sur le PC, une demande que vous venez d'envoyer peut énoncer une préférence durable sur les réponses. Par exemple : « Non, je préfère les réponses courtes » ou « Pour les comparaisons, présente un tableau ». Une carte s'affiche alors sous votre message. Elle propose « Retenir pour ce personnage », « Modifier » et « Juste cette fois ».
+
+- **Repérage.** Une règle fixe en français, dans le navigateur. Aucun fournisseur n'est appelé et rien n'est déduit. La carte reprend vos phrases, sans le « Non, » initial. Une question, une demande ordinaire, une consigne pour cette fois seulement, un texte cité, une commande `/` ou une phrase qui parle de droits, de comptes ou d'envois ne proposent rien. Une demande avec une mention, une pièce jointe ou une version de document non plus. Une routine, un événement, un bilan ou un autre Bot ne passent pas par le composeur : ils ne proposent jamais rien.
+- **Cible.** Elle est fixée à l'envoi : les souvenirs locaux du Bot, ou sa mémoire Honcho ouverte. Une mémoire suspendue ne propose rien. Si la cible change ensuite (passage à Honcho, oubli, nouvel espace vide, exclusion de la demande), la confirmation n'écrit rien, ni là, ni ailleurs.
+- **Remplacement.** Vous pouvez choisir un souvenir ou une déclaration à remplacer. La carte montre « Avant » et « Après ». La confirmation envoie `memory.update` avec `baseUpdatedAt`, ou `memory.correct` avec `baseRevision`. Si l'élément a changé entre-temps, rien n'est écrasé et la carte montre la version actuelle.
+- **Honcho.** `memory.declare` et `memory.correct` portent `sourceMessageId`. Dans la même transaction, le store vérifie que cette demande est encore une source autorisée du projet de ce Bot. Sinon il refuse avec `stale_base`.
+- **Une seule écriture.** La commande garde son `requestId` jusqu'à sa réponse. Un double clic ou une carte remontée ne renvoie rien. Un résultat inconnu se rejoue avec la même identité, et le serveur rend son premier reçu.
+- **Refus.** « Juste cette fois » n'écrit rien. Votre message reste une demande de la conversation : avec Honcho, il suit le traitement habituel et peut être exclu.
+
+La carte vit le temps de la page. Le serveur n'enregistre aucune proposition, seulement ce que vous confirmez. La préférence retenue se rectifie ou se supprime depuis la page du Bot.
+
 ## Pannes et reprise
 
 - Recherche en panne ou budget épuisé : le tour répond sans aucune mémoire, déclarations comprises. Le projet garde son état.
@@ -126,6 +139,8 @@ npm run build --prefix server
 node --test --test-concurrency=1 server/dist/test/memory-flow.test.js
 npx playwright test tests/honcho-parcours.spec.ts
 ```
+
+La préférence proposée a ses propres contrôles : `server/test/memory-correction.test.ts` pour la vérification de la source, `tests/memoire-preference-model.spec.ts` pour le repérage et la carte sans navigateur, et `tests/memoire-preference-parcours.spec.ts` pour les parcours PC.
 
 Aucun compte, aucune clé réelle et aucune instance Honcho n'ont été utilisés. La compatibilité avec une instance Honcho réelle n'est pas prouvée. Les routes viennent du code officiel épinglé cité dans [honcho-http.md](honcho-http.md).
 
