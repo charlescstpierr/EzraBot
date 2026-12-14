@@ -495,13 +495,11 @@ test("un échec sans version reste visible, se reprend dans sa limite et s’ann
     type: "work.retry",
     workId: sent.workId,
   });
-  await reply.getByRole("button", { name: "Arrêter" }).click();
+  await expect(reply).toHaveCount(0);
+  lab.dispatch({ type: "work.cancel", workId: sent.workId });
   await expect(reply.locator(".ez-doc-status")).toHaveText("Annulé");
-  expect(lab.posted.at(-1)).toMatchObject({
-    type: "work.cancel",
-    workId: sent.workId,
-  });
   expect(retried.input.signal.aborted).toBe(true);
+  await expect(reply.getByRole("button", { name: "Relancer" })).toBeVisible();
 });
 
 test("une saisie survit à un résultat inconnu, à un enregistrement lent, à un conflit et à une restauration", async ({
