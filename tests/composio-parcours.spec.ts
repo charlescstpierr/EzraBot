@@ -363,7 +363,8 @@ test("une lecture approuvée par règle dont le tour échoue reste visible sous 
       name: "Action terminée GMAIL_FETCH_EMAILS",
     });
     await expect(read).toBeVisible();
-    await expect(read).toContainText("Résultat reçu du service");
+    await read.getByText("Voir le reçu", { exact: true }).click();
+    await expect(read.getByText(/Résultat reçu du service/)).toBeVisible();
     await expect(read).not.toContainText(/confirmation est requise/i);
     const proposal = (await pcView(request)).tools.proposals.find(
       (candidate) =>

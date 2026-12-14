@@ -75,13 +75,13 @@
   border-color: var(--ez-border);
   background: var(--ez-warning-surface);
 }
-.ez-tools-card .card-label {
+.ez-tools-action .card-label {
   color: var(--ez-foreground);
   font-size: 14px;
   font-weight: 600;
   letter-spacing: normal;
 }
-.ez-tools-card summary {
+.ez-tools-action summary {
   cursor: pointer;
   color: var(--ez-muted-foreground);
   font-size: 13px;

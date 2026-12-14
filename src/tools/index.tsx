@@ -129,7 +129,7 @@ function ToolCard({
   );
   return (
     <section
-      className="ez-tools-card"
+      className="ez-tools-card ez-tools-action"
       aria-label={`${title} ${proposal.toolSlug}`}
       data-state={state}
     >
