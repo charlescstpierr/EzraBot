@@ -69,7 +69,7 @@ Dans ces cas, corriger les violations, ou fusionner d’abord le déplacement se
 
 Quand git reconnaît un renommage, le nouveau fichier reprend les nombres de l’ancien. Git compare les deux versions entières : garder tout l’ancien contenu ne suffit pas si le fichier grossit beaucoup. Le total ne monte jamais : un fichier supprimé ne donne ses nombres qu’à un seul fichier. ESLint refuse aussi toute suppression qui ne sert plus.
 
-Les commentaires `eslint-disable` et toute autre configuration dans le code sont ignorés et signalés (`noInlineConfig`). Un cycle entre plusieurs modules fait échouer la commande quand il passe par des `import`, des `import type`, des réexportations ou des `import('./b')` écrits avec une chaîne simple. `import-x/no-cycle` ne voit pas un ``import(`./b`)`` écrit avec un gabarit, un type écrit `import('./b').B`, ni un module qui s’importe lui-même. Les cycles de types déjà présents restent figés dans les suppressions.
+Les commentaires `eslint-disable` et toute autre configuration dans le code sont ignorés et signalés (`noInlineConfig`). Un cycle d’imports statiques entre plusieurs modules (`import`, `import type`, `export … from`) fait échouer la commande. Les autres formes ne sont pas garanties, par exemple un `import()` dynamique, un type écrit `import('./b').B`, un module chargé par `createRequire` ou un module qui s’importe lui-même. Les cycles de types déjà présents restent figés dans les suppressions.
 
 Limites connues :
 
