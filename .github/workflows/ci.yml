@@ -76,3 +76,44 @@ jobs:
           path: test-results/
           if-no-files-found: ignore
           retention-days: 14
+
+  # Reports readability measures and never fails `build`. No threshold yet: see issue #192.
+  # Both jobs ask for the runner `charles-ubuntu`: with one runner they run one after the other, so CI takes longer.
+  readability:
+    runs-on: charles-ubuntu
+    timeout-minutes: 20
+    env:
+      ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # Hot spots read the whole git history.
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            server/package-lock.json
+            desktop/package-lock.json
+      - name: Install dependencies
+        run: |
+          npm ci
+          npm ci --prefix server
+          npm ci --prefix desktop
+      - name: Measure readability
+        run: node scripts/readability-report.mjs --runtime
+      - name: Show the summary
+        if: always()
+        run: if [ -f readability-report.md ]; then cat readability-report.md >> "$GITHUB_STEP_SUMMARY"; fi
+      - name: Keep the report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: readability-report-${{ github.run_id }}
+          path: |
+            readability-report.json
+            readability-report.md
+          if-no-files-found: ignore
+          retention-days: 30
