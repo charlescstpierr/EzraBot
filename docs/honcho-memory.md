@@ -99,6 +99,20 @@ Une action préparée par un tour dont la mémoire ne tient plus ne part pas. Da
 
 Un accusé 202 ne prouve aucun effacement. Après un oubli, le projet reste fermé (`withdrawal_unverified`). Seul un nouvel espace vide, confirmé par vous, le rouvre. Rien d'ancien n'y est envoyé : ni déclaration, ni historique, ni requête en vol.
 
+## Préférence proposée après une correction
+
+Sur le PC, écrivez par exemple « Non, je préfère les réponses courtes » ou « Pour les comparaisons, présente un tableau ». Une carte peut apparaître sous votre message. Elle reste dans cet onglet jusqu’au rechargement de la page.
+
+- **Modifier** permet de préciser la formulation. Si vous choisissez une préférence à remplacer, comparez les deux textes avant de confirmer.
+- **Retenir pour ce personnage** enregistre la préférence dans ses souvenirs locaux ou dans son projet Honcho, selon votre choix de mémoire. Vous pouvez ensuite la corriger ou la supprimer depuis la page du personnage.
+- **Juste cette fois** ferme la proposition sans enregistrer de préférence. Si vous avez activé Honcho, le message d’origine suit toujours le traitement habituel. Vous pouvez l’exclure séparément.
+
+Le navigateur repère certaines formulations françaises sur le style des réponses, sans appel supplémentaire à un fournisseur. Les règles privilégient les corrections explicites et peuvent en manquer. Le navigateur écarte les citations qu’il reconnaît, les pièces jointes, les mentions et les demandes de document. Les routines et les messages automatiques ne déclenchent aucune proposition.
+
+Le message d’origine détermine le `requestId` de la confirmation. Si deux onglets reprennent le même envoi ou si la réponse se perd, le serveur n’enregistre qu’une préférence. En cas de choix différents, il conserve le premier choix confirmé. Une correction utilise la version affichée, `baseUpdatedAt` en local et `baseRevision` pour Honcho. Si la version a changé, la carte invite à relire le texte avant un nouvel essai.
+
+Les commandes Honcho issues de la carte portent aussi `sourceMessageId`. Dans la même transaction, le serveur vérifie que le projet de ce personnage autorise encore le message. Une exclusion, un oubli ou une réinitialisation invalide la proposition. Elle ne bascule jamais vers les souvenirs locaux.
+
 ## Pannes et reprise
 
 - Recherche en panne ou budget épuisé : le tour répond sans aucune mémoire, déclarations comprises. Le projet garde son état.
@@ -125,6 +139,13 @@ Un accusé 202 ne prouve aucun effacement. Après un oubli, le projet reste ferm
 npm run build --prefix server
 node --test --test-concurrency=1 server/dist/test/memory-flow.test.js
 npx playwright test tests/honcho-parcours.spec.ts
+```
+
+Pour vérifier la préférence après une correction, lancez aussi les tests suivants.
+
+```bash
+node --test server/dist/test/memory-correction.test.js
+npx playwright test tests/memoire-preference-model.spec.ts tests/memoire-preference-parcours.spec.ts
 ```
 
 Aucun compte, aucune clé réelle et aucune instance Honcho n'ont été utilisés. La compatibilité avec une instance Honcho réelle n'est pas prouvée. Les routes viennent du code officiel épinglé cité dans [honcho-http.md](honcho-http.md).

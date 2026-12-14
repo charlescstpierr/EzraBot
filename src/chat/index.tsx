@@ -18,6 +18,7 @@ import { stillWriting } from "../../server/web/live-replies";
 import type { Port } from "../port";
 import { Mascot } from "../Mascot";
 import { Markdown } from "../Markdown";
+import { useProposalIds } from "../memory/proposals";
 import { storageRead, storageWrite } from "./pending";
 import type { SendBook } from "./send-book";
 import { useDictation, useSpeechPlayback } from "./voice";
@@ -610,16 +611,16 @@ function Thread({
       ids.add(connection.messageId);
     return ids;
   }, [port.view.tools]);
-  /** User message ids in this thread that render a Honcho memory exclusion control or label. */
-  const memoryUserIds = useMemo(() => {
-    const ids = new Set<string>();
+  const proposalIds = useProposalIds(botId, threadId);
+  const userIdsWithMemoryTrace = useMemo(() => {
+    const ids = new Set<string>(proposalIds);
     const scope = port.view.memory.scopes.find((s) => s.botId === botId);
     if (!scope) return ids;
     for (const id of scope.excludedMessageIds) ids.add(id);
     if (scope.state === "preparing" || scope.state === "active")
       for (const id of scope.authorizedMessageIds) ids.add(id);
     return ids;
-  }, [port.view.memory.scopes, botId]);
+  }, [port.view.memory.scopes, botId, proposalIds]);
   const profileName = port.view.profile.name;
   const rows = useMemo(
     () =>
@@ -646,7 +647,7 @@ function Thread({
             hasTools={toolMessageIds.has(m.id)}
             hasMemory={
               m.role === "user"
-                ? memoryUserIds.has(m.id)
+                ? userIdsWithMemoryTrace.has(m.id)
                 : Boolean(port.view.memory.recalls[m.id])
             }
             theme={theme}
@@ -668,7 +669,7 @@ function Thread({
       slots,
       taskMessageIds,
       toolMessageIds,
-      memoryUserIds,
+      userIdsWithMemoryTrace,
       theme,
       photo,
       focused,
