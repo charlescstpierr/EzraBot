@@ -62,16 +62,29 @@ export const XAI_DESK = {
 
 export type Caller = { name: string; headers(): Record<string, string> };
 
-/** The PC page, a frame of the page, a page of another site, a page without the token, and a call without a page. */
+/**
+ * The PC page, the page with another `Host`, the page token sent from another site, the page sending text instead of
+ * JSON, a frame of the page, a page of another site, a page without the token, and a call without a page.
+ */
 export function pcCallers(port: number, csrf: string): Caller[] {
   const origin = `http://127.0.0.1:${port}`;
   return [
     { name: 'page', headers: () => ({ origin, 'x-mino-csrf': csrf }) },
+    { name: 'hôte-étranger', headers: () => ({ host: 'mino.invalid', origin, 'x-mino-csrf': csrf }) },
+    { name: 'jeton-autre-site', headers: () => ({ origin: 'https://autre.invalid', 'x-mino-csrf': csrf }) },
+    { name: 'page-texte', headers: () => ({ origin, 'x-mino-csrf': csrf, 'content-type': 'text/plain' }) },
     { name: 'cadre', headers: () => ({ 'sec-fetch-dest': 'iframe', 'sec-fetch-site': 'same-origin' }) },
     { name: 'autre-site', headers: () => ({ origin: 'https://autre.invalid', 'sec-fetch-site': 'cross-site' }) },
     { name: 'sans-jeton', headers: () => ({ origin }) },
     { name: 'anonyme', headers: () => ({}) },
   ];
+}
+
+/** The caller named `name`: the commands and the views are sent by one named caller, not by the first of the list. */
+export function callerNamed(callers: readonly Caller[], name: string): Caller {
+  const found = callers.find(caller => caller.name === name);
+  if (!found) throw new Error(`Appelant de sonde inconnu : ${name}`);
+  return found;
 }
 
 /** A device claimed as the phone app claims one, then confirmed on the PC unless `confirm` is false. */
@@ -104,17 +117,20 @@ function liveToken(devices: Devices, current: string, pair: (devices: Devices) =
 }
 
 /**
- * The paired app, the app without its space, the app from another site, from the public origin of the phone server and
- * from the allowed web origin, a device that waits for its confirmation on the PC, Safari, and a call without a device.
+ * The paired app, the app with another `Host`, without its space, from another site, from the public origin of the phone
+ * server and from the allowed web origin, a device that waits for its confirmation on the PC, Safari from its address,
+ * from another origin and from another site, and a call without a device.
  */
 export function phoneCallers(devices: Devices, publicOrigin: string, webOrigin: string): Caller[] {
   let app = pairApp(devices);
   let safari = pairSafari(devices);
   let waiting = pairApp(devices, false);
   const bearer = () => `Bearer ${app = liveToken(devices, app, pairApp)}`;
+  const cookie = () => `__Host-mino-device=${safari = liveToken(devices, safari, pairSafari)}`;
   const space = devices.spaceId;
   return [
     { name: 'appareil', headers: () => ({ authorization: bearer(), 'x-mino-space': space }) },
+    { name: 'hôte-étranger', headers: () => ({ authorization: bearer(), 'x-mino-space': space, host: 'mino.invalid' }) },
     { name: 'sans-espace', headers: () => ({ authorization: bearer() }) },
     { name: 'autre-origine', headers: () => ({ authorization: bearer(), 'x-mino-space': space, origin: 'https://autre.invalid' }) },
     { name: 'même-origine', headers: () => ({ authorization: bearer(), 'x-mino-space': space, origin: publicOrigin }) },
@@ -123,10 +139,9 @@ export function phoneCallers(devices: Devices, publicOrigin: string, webOrigin: 
       name: 'en-attente',
       headers: () => ({ authorization: `Bearer ${waiting = liveToken(devices, waiting, each => pairApp(each, false), true)}`, 'x-mino-space': space }),
     },
-    {
-      name: 'safari',
-      headers: () => ({ cookie: `__Host-mino-device=${safari = liveToken(devices, safari, pairSafari)}`, 'x-mino-web': '1', origin: publicOrigin }),
-    },
+    { name: 'safari', headers: () => ({ cookie: cookie(), 'x-mino-web': '1', origin: publicOrigin }) },
+    { name: 'safari-autre-origine', headers: () => ({ cookie: cookie(), 'x-mino-web': '1', origin: 'https://autre.invalid' }) },
+    { name: 'safari-cross-site', headers: () => ({ cookie: cookie(), 'x-mino-web': '1', origin: publicOrigin, 'sec-fetch-site': 'cross-site' }) },
     { name: 'anonyme', headers: () => ({}) },
   ];
 }

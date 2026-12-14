@@ -1,8 +1,9 @@
+import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { diff } from 'node:util';
 import { SNAPSHOT_PATH, buildSnapshot, serialize } from './public-contracts.js';
-import { uncoveredRoutePaths } from './route-coverage.js';
+import { regexPaths, uncoveredRoutePaths } from './route-coverage.js';
 
 const CONTEXT = 3;
 
@@ -69,4 +70,17 @@ test('every route path written in server/src is a probed route', () => {
     'Ajouter la route à PC_ROUTES, PHONE_ROUTES ou EVENT_ROUTES de test/public-routes.ts,',
     'ou expliquer dans NOT_ROUTES de test/route-coverage.ts pourquoi ce n’est pas une route.',
   ].join('\n'));
+});
+
+/** Eleven optional groups give 2 048 strings, more than the guard lists. */
+const ELEVEN_OPTIONAL = 'abcdefghijk'.split('').map(letter => `(${letter})?`).join('');
+
+test('the route guard skips a regex unrelated to routes, even with eleven optional groups', () => {
+  assert.deepEqual(regexPaths(`^${ELEVEN_OPTIONAL}$`), []);
+  assert.deepEqual(regexPaths(`^\\/apix${ELEVEN_OPTIONAL}$`), []);
+  assert.deepEqual(regexPaths(`^\\/m\\/(view|commands)$`), ['/m/view', '/m/commands']);
+});
+
+test('the route guard fails on a route regex with more paths than it lists', () => {
+  assert.throws(() => regexPaths(`^\\/api\\/${ELEVEN_OPTIONAL}$`), /trop ramifiée/);
 });

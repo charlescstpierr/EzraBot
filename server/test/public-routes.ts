@@ -1,9 +1,10 @@
 /**
  * The HTTP routes of the PC, phone and event servers, as their real handlers answer them.
  * Each route of the table gets each method, from each kind of caller, with an empty JSON body. The snapshot keeps the
- * status, the refusal `code`, the message of a 404, the stand-in desk that answered and the origin that CORS allows, so a
- * method, a path, a guard or a refusal that changes shows in the diff. The fixture of `public-routes-fixture.ts` holds one
- * record of each kind that a route reads, so a read reaches its handler instead of a 404.
+ * status, the refusal `code`, the message of a 404 and of a 403 without `code`, the stand-in desk that answered and the
+ * origin that CORS allows, so a method, a path, a guard or a refusal that changes shows in the diff. The answers of one
+ * method are sorted by caller name, so the order of the caller list is no contract. The fixture of
+ * `public-routes-fixture.ts` holds one record of each kind that a route reads, so a read reaches its handler instead of a 404.
  * Each command dispatcher also gets valid commands that hit known refusals, and each view is checked against its shape.
  * Every server runs on a temporary folder, with fake engines and no provider: no probe reaches the network.
  */
@@ -25,7 +26,7 @@ import { createBrowserAdmission } from '../src/web-admission.js';
 import { createWorker } from '../src/worker.js';
 import { PUBLIC_LOOKUP, fakeSessionDriver } from './fixtures/fake-session-driver.js';
 import {
-  AGENT_ENGINE, ENGINE, INTEGRATIONS_DESK, PROVIDER_DESK, SESSION, SKILL, SKILL_TEXT, XAI_DESK, must, openFixture, pcCallers, phoneCallers, root,
+  AGENT_ENGINE, ENGINE, INTEGRATIONS_DESK, PROVIDER_DESK, SESSION, SKILL, SKILL_TEXT, XAI_DESK, callerNamed, must, openFixture, pcCallers, phoneCallers, root,
   type Caller, type Fixture,
 } from './public-routes-fixture.js';
 
@@ -175,11 +176,13 @@ const PC_COMMANDS: readonly Command[] = [
   { route: '/api/browser-sessions/:absent-session/takeover', body: { controllerId: 'sonde' } },
 ];
 
-const ROUTINE = { botId: 'nova', text: 'Routine de sonde.', time: '08:00', weekdays: [1], zone: 'Europe/Paris', endsOn: '2030-01-01', cap: 1 };
+const SCHEDULE = { text: 'Routine de sonde.', time: '08:00', weekdays: [1], zone: 'Europe/Paris', endsOn: '2030-01-01', cap: 1 };
+const SCOPE = { text: 'Abonnement de sonde.', fields: [], perDay: 1 };
 
 /**
- * Sent by a paired phone: one command for each refusal of `/m/commands` (what only the PC may do), a pause that the phone
- * may send, a catalog that is not ready, a body that is not JSON, and a missing record.
+ * Sent by a paired phone: one command for each type that `/m/commands` keeps for the PC, and for each type of `PC_ONLY`
+ * in agent-http.ts; a pause that the phone may send, a catalog that is not ready, a body that is not JSON, and a missing
+ * record. The allowed pauses are a sample: `checkin.pause` is not sent, so a probe never pauses the check-ins of the store.
  */
 const PHONE_COMMANDS: readonly Command[] = [
   { route: '/m/commands', body: { type: 'memory.declare', botId: 'nova', text: 'Une déclaration de sonde.' } },
@@ -188,16 +191,25 @@ const PHONE_COMMANDS: readonly Command[] = [
   { route: '/m/commands', body: { type: 'storage.purge' } },
   { route: '/m/commands', body: { type: 'bot.select', botId: 'nova' } },
   { route: '/m/commands', body: { type: 'message.send', botId: 'nova', text: 'Sonde', attachments: [], source: { workId: ':id80', versionId: ':id80' } } },
-  { route: '/m/commands', body: { type: 'routine.create', ...ROUTINE } },
+  { route: '/m/commands', body: { type: 'routine.create', botId: 'nova', ...SCHEDULE } },
+  { route: '/m/commands', body: { type: 'routine.update', routineId: ':id80', expectedRevision: 1, ...SCHEDULE } },
+  { route: '/m/commands', body: { type: 'routine.activate', routineId: ':id80', expectedRevision: 1 } },
   { route: '/m/commands', body: { type: 'routine.delete', routineId: ':id80' } },
+  { route: '/m/commands', body: { type: 'subscription.create', botId: 'nova', accountId: 'sonde', triggerId: 'sonde', triggerSlug: 'SONDE', ...SCOPE } },
+  { route: '/m/commands', body: { type: 'subscription.update', subscriptionId: ':id80', expectedRevision: 1, ...SCOPE } },
+  { route: '/m/commands', body: { type: 'subscription.activate', subscriptionId: ':id80', expectedRevision: 1 } },
+  { route: '/m/commands', body: { type: 'subscription.resume', subscriptionId: ':id80', expectedRevision: 1 } },
   { route: '/m/commands', body: { type: 'subscription.revoke', subscriptionId: ':id80' } },
   { route: '/m/commands', body: { type: 'subscription.pause', subscriptionId: ':id80' } },
+  { route: '/m/commands', body: { type: 'checkin.activate', expectedRevision: 1 } },
   { route: '/m/commands', body: { type: 'checkin.resume', expectedRevision: 1 } },
   { route: '/m/commands', body: { type: 'routine.resume', routineId: ':id80', confirmBlocker: 'sonde' }, note: 'confirmBlocker' },
   { route: '/m/commands', body: { type: 'routine.resume', routineId: ':id80' } },
   { route: '/m/commands', body: { type: 'bot.configure', botId: 'nova', model: null, effort: null, speed: 'standard' } },
   { route: '/m/commands', body: { type: 'work.cancel', workId: ':id80' } },
   { route: '/m/commands', body: { type: 'work.cancel', workId: ':id80' }, contentType: 'text/plain' },
+  { route: '/m/agents/commands', body: { type: 'project.add', path: 'sonde' } },
+  { route: '/m/agents/commands', body: { type: 'project.update', projectId: ':project', checkCommand: '' } },
   { route: '/m/agents/commands', body: { type: 'project.archive', projectId: ':project' } },
   { route: '/m/agents/commands', body: { type: 'mission.stop', missionId: ':id80' } },
 ];
@@ -251,22 +263,25 @@ function send(port: number, method: string, path: string, headers: Record<string
 
 /**
  * The status, then the refusal `code`, then the stand-in desk that answered, then the origin that CORS allows. A 404 also
- * keeps its message: it is the only thing that tells a record that is missing from a route that is missing.
+ * keeps its message: it is the only thing that tells a record that is missing from a route that is missing. A 403
+ * without `code` keeps its message too: it tells « Origine refusée » from « Session expirée ».
  */
 function outcome(reply: Reply): string {
   let parsed: { code?: unknown; message?: unknown; error?: unknown; standIn?: unknown } = {};
   try { parsed = JSON.parse(reply.body) as typeof parsed; } catch { /* Not JSON: a page, a file or a stream. */ }
   const message = parsed.message ?? parsed.error;
+  const coded = typeof parsed.code === 'string';
   const allowed = reply.headers['access-control-allow-origin'];
   return [
     String(reply.status),
-    ...(typeof parsed.code === 'string' ? [parsed.code] : []),
-    ...(reply.status === 404 && typeof message === 'string' ? [`« ${message} »`] : []),
+    ...(coded ? [parsed.code] : []),
+    ...((reply.status === 404 || (reply.status === 403 && !coded)) && typeof message === 'string' ? [`« ${message} »`] : []),
     ...(typeof parsed.standIn === 'string' ? [`⇒ ${parsed.standIn}`] : []),
     ...(allowed === undefined ? [] : [`CORS ${String(allowed)}`]),
   ].join(' ');
 }
 
+/** The answers of one route, by method. The answers of one method are sorted by caller name. */
 async function probeRoute(target: Target, route: string, callers: readonly Caller[]): Promise<Record<Method, string>> {
   const results = {} as Record<Method, string>;
   for (const method of METHODS) {
@@ -275,7 +290,7 @@ async function probeRoute(target: Target, route: string, callers: readonly Calle
       await target.prepare();
       answers.push(`${caller.name} ${outcome(await send(target.port, method, fill(route, target.samples), caller.headers()))}`);
     }
-    results[method] = answers.join(' · ');
+    results[method] = answers.sort().join(' · ');
   }
   return results;
 }
@@ -377,8 +392,9 @@ async function probePc(fixture: Fixture): Promise<{ routes: Answers; commands: R
     const target = { port, samples: fixture.samples, prepare: () => keepSession(browserSessions) };
     const callers = pcCallers(port, csrf);
     const routes = await probeAll(target, PC_ROUTES, callers);
-    const commands = await probeCommands(target, PC_COMMANDS, callers[0]!);
-    return { routes, commands, views: await probeViews(target, PC_VIEWS, callers[0]!) };
+    const page = callerNamed(callers, 'page');
+    const commands = await probeCommands(target, PC_COMMANDS, page);
+    return { routes, commands, views: await probeViews(target, PC_VIEWS, page) };
   } finally {
     await closeServer(listening);
     live.close();
@@ -401,8 +417,9 @@ async function probePhone(fixture: Fixture): Promise<{ routes: Answers; commands
     const target = { port, samples: fixture.samples, prepare: async () => {} };
     const callers = phoneCallers(devices, publicUrl, webOrigin);
     const routes = await probeAll(target, PHONE_ROUTES, callers);
-    const commands = await probeCommands(target, PHONE_COMMANDS, callers[0]!);
-    const views = await probeViews(target, PHONE_VIEWS, callers[0]!);
+    const device = callerNamed(callers, 'appareil');
+    const commands = await probeCommands(target, PHONE_COMMANDS, device);
+    const views = await probeViews(target, PHONE_VIEWS, device);
     const preflight = await send(port, 'OPTIONS', '/m/view', { origin: webOrigin });
     const allowed = ['origin', 'methods', 'headers'].map(name => preflight.headers[`access-control-allow-${name}`]);
     const cors = [preflight.status, ...allowed].join(' · ');

@@ -66,10 +66,19 @@ function classEnd(source: string, start: number): number {
 /** More strings than this from one regex is a chain of optional parts that the guard cannot list: it fails instead. */
 const MAX_EXPANSIONS = 1024;
 
+/** The fixed starts of a route path. A start that none of them extends, nor starts with, never gives a route. */
+const ROUTE_STARTS = ['/api/', '/m/', '/events/'];
+
+/** Whether more text after `start` can still give a route path. */
+function mayStartRoute(start: string): boolean {
+  return ROUTE_SHAPE.test(start) || ROUTE_STARTS.some(prefix => prefix.startsWith(start));
+}
+
 /**
  * The strings a regex body accepts, with `:` for each part that is not fixed text: a class, `.`, `\d`, a repeated
  * part. A group `( )`, `(?: )` or `(?<name> )` gives each of its alternatives; a lookaround and an anchor `^` or `$`
- * give nothing; `?` adds the empty string.
+ * give nothing; `?` adds the empty string. At the top level, a start that cannot give a route is dropped as soon as it
+ * is read, so a regex unrelated to routes does not reach `MAX_EXPANSIONS`.
  */
 function expand(source: string): string[] {
   let i = 0;
@@ -99,7 +108,7 @@ function expand(source: string): string[] {
     i += quantifier.length;
     return quantifier.startsWith('?') ? [...parts, ''] : [VARIABLE];
   };
-  const alternatives = (): string[] => {
+  const alternatives = (keep: (start: string) => boolean = () => true): string[] => {
     const branches = new Set<string>();
     let current = new Set(['']);
     while (i < source.length && source[i] !== ')') {
@@ -110,16 +119,16 @@ function expand(source: string): string[] {
         continue;
       }
       const parts = quantified(atom());
-      current = new Set([...current].flatMap(prefix => parts.map(part => prefix + part)));
+      current = new Set([...current].flatMap(prefix => parts.map(part => prefix + part)).filter(keep));
       if (current.size + branches.size > MAX_EXPANSIONS) throw new Error(`Expression régulière trop ramifiée pour la garde des routes : /${source}/`);
     }
     return [...branches, ...current];
   };
-  return alternatives();
+  return alternatives(mayStartRoute);
 }
 
 /** The route paths a regex body accepts. Empty when it does not start with a route path. */
-function regexPaths(body: string): string[] {
+export function regexPaths(body: string): string[] {
   return expand(body).filter(path => ROUTE_SHAPE.test(path));
 }
 
