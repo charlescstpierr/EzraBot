@@ -11,11 +11,13 @@ import sonarjs from "eslint-plugin-sonarjs";
 import tseslint from "typescript-eslint";
 
 const root = import.meta.dirname;
-// The three projects the CI type-checks. A tsconfig.json added under a root does not change how ESLint types a file.
-const projects = ["tsconfig.json", "server/tsconfig.json", "desktop/tsconfig.json"].map((p) => `${root}/${p}`);
+// Each root is typed with the project the CI type-checks it with (tsc). A tsconfig.json added under a root,
+// or a file of another root that imports it, does not change how ESLint types a file.
+const projects = { src: "tsconfig.json", "server/src": "server/tsconfig.json", "desktop/src": "desktop/tsconfig.json" };
 
 // Every script extension: a file outside a tsconfig then fails with a parsing error instead of escaping the lint.
 const sources = "{ts,tsx,mts,cts,js,jsx,mjs,cjs}";
+const filesOf = (dir) => [`${dir}/**/*.${sources}`];
 
 export default defineConfig(
   {
@@ -23,16 +25,16 @@ export default defineConfig(
     linterOptions: { noInlineConfig: true, reportUnusedDisableDirectives: "error", reportUnusedInlineConfigs: "error" },
   },
   {
-    files: [`src/**/*.${sources}`, `server/src/**/*.${sources}`, `desktop/src/**/*.${sources}`],
+    files: Object.keys(projects).flatMap(filesOf),
     extends: [js.configs.recommended, tseslint.configs.recommendedTypeChecked, sonarjs.configs.recommended],
-    languageOptions: { parserOptions: { project: projects, tsconfigRootDir: root } },
+    languageOptions: { parserOptions: { tsconfigRootDir: root } },
     plugins: { "import-x": importX },
     settings: {
       // Without import-x/parsers, import-x/no-cycle parses no TypeScript file and reports nothing.
       ...importX.flatConfigs.typescript.settings,
       "import-x/resolver-next": [
         createTypeScriptImportResolver({
-          project: projects,
+          project: Object.values(projects).map((project) => `${root}/${project}`),
           noWarnOnMultipleProjects: true,
         }),
       ],
@@ -56,8 +58,12 @@ export default defineConfig(
       "sonarjs/prefer-read-only-props": "off",
     },
   },
+  ...Object.entries(projects).map(([dir, project]) => ({
+    files: filesOf(dir),
+    languageOptions: { parserOptions: { project: `${root}/${project}` } },
+  })),
   {
-    files: [`src/**/*.${sources}`],
+    files: filesOf("src"),
     extends: [reactHooks.configs.flat["recommended-latest"]],
     // The preset sets these to "warn", which a suppressions file does not cover.
     rules: {
