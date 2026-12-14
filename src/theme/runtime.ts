@@ -39,12 +39,17 @@ export const matchDark = (): MediaQueryList | null =>
 
 export const systemDark = (): boolean => matchDark()?.matches ?? false;
 
+/** Also writes the other mode as `--ez-inverse-<name>`, for surfaces drawn in the opposite colors, like a sent message. */
 export function applyTheme(mode: ThemeMode): void {
   const root = document.documentElement;
+  const inverse: ThemeMode = mode === "dark" ? "light" : "dark";
   root.dataset.theme = mode;
   root.style.colorScheme = mode;
+  root.style.setProperty("--ez-inverse-scheme", inverse);
   for (const [name, value] of Object.entries(THEME_PALETTES[mode]))
     root.style.setProperty(`--ez-${name}`, value);
+  for (const [name, value] of Object.entries(THEME_PALETTES[inverse]))
+    root.style.setProperty(`--ez-inverse-${name}`, value);
 }
 
 /** Applies the stored theme before the first paint, so the page never flashes the wrong colors. */

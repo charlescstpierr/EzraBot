@@ -8,7 +8,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { Square, Volume2 } from "lucide-react";
+import { Info, Square, Volume2 } from "lucide-react";
 import { LIMITS } from "../../server/src/constants";
 import type { BotView, MessageView, WorkView } from "../../server/src/protocol";
 import type { DraftBook } from "../../server/web/drafts";
@@ -282,6 +282,16 @@ const MessageRow = memo(
                 )}
               </button>
             )}
+            {m.stamp && (
+              <details className="ez-chat-stamp">
+                <summary aria-label="Réglage utilisé" title="Réglage utilisé">
+                  <Info size={14} aria-hidden="true" />
+                </summary>
+                <small>
+                  {m.stamp.model} · {m.stamp.effort} · {m.stamp.speed}
+                </small>
+              </details>
+            )}
           </div>
           {m.role === "assistant" ? (
             <InlineVisualMessage
@@ -338,11 +348,6 @@ const MessageRow = memo(
             </ul>
           )}
           {m.files && <MessageFiles files={m.files} />}
-          {m.stamp && (
-            <small className="ez-chat-stamp">
-              {m.stamp.model} · {m.stamp.effort} · {m.stamp.speed}
-            </small>
-          )}
           {hasTask && slots.task(m)}
           {hasMission && slots.mission(m)}
           {hasTools && slots.tools(m)}
