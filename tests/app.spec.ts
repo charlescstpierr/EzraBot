@@ -13,12 +13,17 @@ test("React assets, original mascot and local navigation work", async ({
     "/advanced",
   ])
     expect((await request.get(asset)).ok()).toBeTruthy();
+  await page.setViewportSize({ width: 1280, height: 800 });
   await page.goto("/");
   const message = page.getByRole("textbox", { name: "Message", exact: true });
   // Une conversation vide n’affiche rien : seulement le Bot en haut et la barre d’écriture.
   await expect(page.locator(".bot-title .mascot")).toBeVisible();
   await expect(page.locator(".ez-chat-scroll")).toHaveText("");
   await expect(message).toHaveAttribute("placeholder", "Demander à Mino…");
+  const composerGap = await page
+    .locator(".ez-chat-composer")
+    .evaluate((node) => innerHeight - node.getBoundingClientRect().bottom);
+  expect(composerGap).toBeLessThan(40);
   await message.fill("Peux-tu m’aider à structurer mes idées ?");
   await page.reload();
   await expect(

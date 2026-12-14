@@ -52,74 +52,77 @@ test('the PC app serves its static files with no-store: new bytes after a rebuil
   const store = openStore({ path: join(root, 'mino.sqlite'), mascots: loadMascots(join(repo, 'assets/mascots.json')) });
   const engine: Engine = { status: () => READY, catalog: async () => READY, close: async () => {}, onUsage: () => () => {}, run: () => new Promise(() => {}) };
   const worker = createWorker({ store, engines: { chat: engine, doc: engine } });
-  const probe = createServer();
-  const port = await listen(probe);
-  await close(probe);
-  const csrf = 'c'.repeat(64);
-  const server = createHttpServer({ store, worker, engine, port, root, csrfToken: csrf });
-  await new Promise<void>(r => server.listen(port, '127.0.0.1', r));
-  // Raw request paths: fetch would resolve `..` before sending.
-  const raw = (path: string): Promise<{ status: number; headers: IncomingHttpHeaders; text: string }> => new Promise((done, fail) => {
-    request({ host: '127.0.0.1', port, path }, res => {
-      const chunks: Buffer[] = [];
-      res.on('data', (chunk: Buffer) => chunks.push(chunk));
-      res.on('end', () => done({ status: res.statusCode ?? 0, headers: res.headers, text: Buffer.concat(chunks).toString() }));
-    }).on('error', fail).end();
-  });
-  const get = async (path: string) => {
-    const response = await raw(path);
-    return { status: response.status, cache: response.headers['cache-control'], type: response.headers['content-type'], text: response.text };
-  };
   try {
-    assert.deepEqual(await get('/react-app.js'), { status: 200, cache: 'no-store', type: 'text/javascript; charset=utf-8', text: 'console.log("v1");' });
-    assert.equal((await get('/react-app.js')).text, 'console.log("v1");');
-    rewrite(bundle, 'console.log("version 2");', 2_000);
-    assert.deepEqual(await get('/react-app.js'), { status: 200, cache: 'no-store', type: 'text/javascript; charset=utf-8', text: 'console.log("version 2");' });
-    rewrite(bundle, 'console.log("version 3");', 3_000);
-    assert.equal((await get('/react-app.js')).text, 'console.log("version 3");');
+    const probe = createServer();
+    const port = await listen(probe);
+    await close(probe);
+    const csrf = 'c'.repeat(64);
+    const server = createHttpServer({ store, worker, engine, port, root, csrfToken: csrf });
+    await new Promise<void>(r => server.listen(port, '127.0.0.1', r));
+    // Raw request paths: fetch would resolve `..` before sending.
+    const raw = (path: string): Promise<{ status: number; headers: IncomingHttpHeaders; text: string }> => new Promise((done, fail) => {
+      request({ host: '127.0.0.1', port, path }, res => {
+        const chunks: Buffer[] = [];
+        res.on('data', (chunk: Buffer) => chunks.push(chunk));
+        res.on('end', () => done({ status: res.statusCode ?? 0, headers: res.headers, text: Buffer.concat(chunks).toString() }));
+      }).on('error', fail).end();
+    });
+    const get = async (path: string) => {
+      const response = await raw(path);
+      return { status: response.status, cache: response.headers['cache-control'], type: response.headers['content-type'], text: response.text };
+    };
+    try {
+      assert.deepEqual(await get('/react-app.js'), { status: 200, cache: 'no-store', type: 'text/javascript; charset=utf-8', text: 'console.log("v1");' });
+      assert.equal((await get('/react-app.js')).text, 'console.log("v1");');
+      rewrite(bundle, 'console.log("version 2");', 2_000);
+      assert.deepEqual(await get('/react-app.js'), { status: 200, cache: 'no-store', type: 'text/javascript; charset=utf-8', text: 'console.log("version 2");' });
+      rewrite(bundle, 'console.log("version 3");', 3_000);
+      assert.equal((await get('/react-app.js')).text, 'console.log("version 3");');
 
-    const chunk = await raw('/chunks/panel-AB12.js');
-    assert.deepEqual(
-      { status: chunk.status, cache: chunk.headers['cache-control'], type: chunk.headers['content-type'], text: chunk.text },
-      { status: 200, cache: 'no-store', type: 'text/javascript; charset=utf-8', text: 'export const panel = 1;' },
-    );
-    assert.equal(chunk.headers['x-content-type-options'], 'nosniff');
-    rewrite(join(root, 'dist/web/chunks/panel-AB12.js'), 'export const panel = 2;', 2_000);
-    assert.equal((await raw('/chunks/panel-AB12.js')).text, 'export const panel = 2;');
-    for (const path of [
-      '/chunks/missing-ZZ99.js',
-      '/chunks/../../secret.js',
-      '/chunks/..%2F..%2Fsecret.js',
-      '/chunks/%2e%2e/%2e%2e/secret.js',
-      '/chunks/sub/panel-AB12.js',
-      '/chunks/panel-AB12.js.map',
-      '/chunks/',
-    ]) {
-      const refused = await raw(path);
-      assert.equal(refused.status, 404, path);
-      assert.doesNotMatch(refused.text, /secret|panel = /, path);
+      const chunk = await raw('/chunks/panel-AB12.js');
+      assert.deepEqual(
+        { status: chunk.status, cache: chunk.headers['cache-control'], type: chunk.headers['content-type'], text: chunk.text },
+        { status: 200, cache: 'no-store', type: 'text/javascript; charset=utf-8', text: 'export const panel = 1;' },
+      );
+      assert.equal(chunk.headers['x-content-type-options'], 'nosniff');
+      rewrite(join(root, 'dist/web/chunks/panel-AB12.js'), 'export const panel = 2;', 2_000);
+      assert.equal((await raw('/chunks/panel-AB12.js')).text, 'export const panel = 2;');
+      for (const path of [
+        '/chunks/missing-ZZ99.js',
+        '/chunks/../../secret.js',
+        '/chunks/..%2F..%2Fsecret.js',
+        '/chunks/%2e%2e/%2e%2e/secret.js',
+        '/chunks/sub/panel-AB12.js',
+        '/chunks/panel-AB12.js.map',
+        '/chunks/',
+      ]) {
+        const refused = await raw(path);
+        assert.equal(refused.status, 404, path);
+        assert.doesNotMatch(refused.text, /secret|panel = /, path);
+      }
+
+      const index = await raw('/');
+      assert.equal(index.status, 200);
+      assert.match(index.text, /<link rel="modulepreload" href="\/chunks\/a\.js">/);
+      assert.match(index.text, new RegExp(`content="${csrf}"`));
+      assert.match(index.text, /built/);
+    } finally {
+      await close(server);
     }
-
-    const index = await raw('/');
-    assert.equal(index.status, 200);
-    assert.match(index.text, /<link rel="modulepreload" href="\/chunks\/a\.js">/);
-    assert.match(index.text, new RegExp(`content="${csrf}"`));
-    assert.match(index.text, /built/);
+    rmSync(join(root, 'dist/web/react.html'));
+    const fallbackProbe = createServer();
+    const fallbackPort = await listen(fallbackProbe);
+    await close(fallbackProbe);
+    const fallback = createHttpServer({ store, worker, engine, port: fallbackPort, root, csrfToken: csrf });
+    await new Promise<void>(r => fallback.listen(fallbackPort, '127.0.0.1', r));
+    try {
+      const source = await (await fetch(`http://127.0.0.1:${fallbackPort}/`)).text();
+      assert.match(source, /source/, 'without a built index the PC page falls back to web/react.html');
+      assert.match(source, new RegExp(`content="${csrf}"`));
+    } finally {
+      await close(fallback);
+    }
   } finally {
-    await close(server);
-  }
-  rmSync(join(root, 'dist/web/react.html'));
-  const fallbackProbe = createServer();
-  const fallbackPort = await listen(fallbackProbe);
-  await close(fallbackProbe);
-  const fallback = createHttpServer({ store, worker, engine, port: fallbackPort, root, csrfToken: csrf });
-  await new Promise<void>(r => fallback.listen(fallbackPort, '127.0.0.1', r));
-  try {
-    const source = await (await fetch(`http://127.0.0.1:${fallbackPort}/`)).text();
-    assert.match(source, /source/, 'without a built index the PC page falls back to web/react.html');
-    assert.match(source, new RegExp(`content="${csrf}"`));
-  } finally {
-    await close(fallback);
     await worker.close();
     store.close();
   }

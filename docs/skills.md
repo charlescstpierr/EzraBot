@@ -137,7 +137,7 @@ La règle dit que les compétences sont des procédures, qu'elles n'accordent au
 npm run build --prefix server
 node --test --test-concurrency=1 --test-global-setup=server/dist/test/global-setup.js server/dist/test/skills.test.js server/dist/test/context.test.js server/dist/test/skills-http.test.js server/dist/test/skill-draft-from-thread.test.js
 node scripts/run-evals.mjs --category skills
-npx playwright test tests/skills-parcours.spec.ts tests/teach-skill-parcours.spec.ts
+npx playwright test tests/skills-parcours.spec.ts
 ```
 
 ## Limites

@@ -1178,6 +1178,8 @@ test("le fil garde un suivi compact : arrêt sans appel, échec, relance, versio
   page,
   lab,
 }, info) => {
+  const errors: string[] = [];
+  page.on("pageerror", (error) => errors.push(error.message));
   for (let i = 1; i <= 6; i += 1) {
     const seeded = lab.store.dispatch({
       type: "message.send",
@@ -1273,7 +1275,11 @@ test("le fil garde un suivi compact : arrêt sans appel, échec, relance, versio
   await expect(
     card.getByRole("button", { name: "Ouvrir la preuve" }),
   ).toHaveCount(0);
-  // A possible validation never carries a retry refusal.
+  // A possible validation never carries a retry refusal, including when opened via ?workId=.
+  await lab.open(`?workId=${sent.workId}`);
+  await expect(
+    page.getByRole("button", { name: "Valider le document", exact: true }),
+  ).toBeEnabled();
   await expect(
     page.getByText(/Ce travail ne peut pas changer d’état de cette façon/),
   ).toHaveCount(0);
@@ -1289,8 +1295,8 @@ test("le fil garde un suivi compact : arrêt sans appel, échec, relance, versio
     await expect(
       page.getByText(/Ce travail ne peut pas changer d’état de cette façon/),
     ).toHaveCount(0);
-    await lab.open();
   }
+  await lab.open();
   await expect(
     card.getByRole("button", { name: "Valider le document", exact: true }),
   ).toBeEnabled();
@@ -1311,6 +1317,7 @@ test("le fil garde un suivi compact : arrêt sans appel, échec, relance, versio
       name: /^Ouvrir (l’échange récent|la source de l’extrait)/,
     }),
   ).toHaveCount(asked.length);
+  expect(errors).toEqual([]);
 });
 
 base(

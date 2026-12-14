@@ -529,6 +529,7 @@ test("à 390 px en thème clair et sombre, la bulle avec photo ne déborde pas",
   const photo = page.locator(".ez-chat-row-user > .ez-chat-photo");
   for (const theme of ["light", "dark"] as const) {
     await page.emulateMedia({ colorScheme: theme });
+    await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
     await expect(photo).toHaveCount(1);
     expect(await photo.boundingBox(), theme).toMatchObject({
       width: 32,
