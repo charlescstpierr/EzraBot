@@ -334,6 +334,57 @@ pre.ez-doc-stream {
   display: grid;
   gap: 8px;
 }
+.ez-chat-row-user .ez-chat-user .ez-doc-card[data-work-id] {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  background: transparent;
+  border: 0;
+  border-top: 1px solid color-mix(in srgb, currentColor 15%, transparent);
+  border-radius: 0;
+  padding: 10px 0 0;
+  margin-top: 12px;
+}
+.ez-chat-user [data-work-id] > header {
+  flex: 1 1 auto;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.ez-chat-user [data-work-id]:has(.ez-doc-card-title) > header {
+  flex-basis: 100%;
+}
+.ez-chat-user [data-work-id] .ez-doc-label {
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: normal;
+  text-transform: none;
+}
+.ez-chat-user [data-work-id] .ez-doc-status {
+  border: 0;
+  margin: 0;
+  padding: 2px 4px;
+  font-size: 12px;
+}
+.ez-chat-user [data-work-id] > .ez-doc-error {
+  flex-basis: 100%;
+  border: none;
+  padding: 0;
+  font-weight: 400;
+}
+.ez-chat-user [data-work-id] > .ez-doc-details {
+  flex-basis: 100%;
+  min-width: 0;
+}
+.ez-chat-user [data-work-id] .ez-doc-details > summary {
+  padding: 8px 0;
+  font-weight: 400;
+  color: var(--ez-muted-foreground);
+}
+.ez-chat-user [data-work-id] .ez-doc-actions {
+  min-width: 0;
+  margin-left: auto;
+}
 .ez-doc-history {
   margin: 0;
   padding: 0;

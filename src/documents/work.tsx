@@ -31,10 +31,6 @@ export function AcceptButton({
   );
 }
 
-/**
- * A plain message still answering in the bot's bubble. A read a rule ran inside this same turn keeps it there:
- * its report is still `none` because the reply of the turn will be that report. A report turn is not an answer.
- */
 export function answeringInChat(
   work: WorkView,
   proposals: readonly ToolProposalView[],
@@ -42,15 +38,11 @@ export function answeringInChat(
   if (work.state !== "pending" && work.state !== "running") return false;
   if (work.taskId !== null || work.versions.length > 0) return false;
   const fact = work.lastFact;
-  return (
-    fact.kind === "none" ||
-    (fact.kind === "execution" &&
-      proposals.some(
-        (proposal) =>
-          proposal.execution?.id === fact.id &&
-          proposal.execution.report === "none",
-      ))
+  if (fact.kind !== "execution") return fact.kind === "none";
+  const inlineRead = proposals.some(
+    ({ execution }) => execution?.id === fact.id && execution.report === "none",
   );
+  return inlineRead;
 }
 
 export function NonTaskWorkControls({
@@ -109,13 +101,11 @@ export function workNote(work: WorkView, busyElsewhere: boolean): string {
   }
 }
 
-/** A short, single-line quote of the request a history entry points to. */
 function excerpt(text: string): string {
-  const line = text.replace(/\s+/g, " ").trim();
-  return line.length > 48 ? `${line.slice(0, 47)}…` : line;
+  const line = Array.from(text.replace(/\s+/g, " ").trim());
+  return line.length > 48 ? `${line.slice(0, 47).join("")}…` : line.join("");
 }
 
-/** The earlier exchanges the last call carried, each named by its kind, its rank and its request. */
 function HistoryLinks({ port, work }: { port: Port; work: WorkView }) {
   const plan = work.attempt?.plan;
   if (!plan || !("history" in plan)) return null;
@@ -153,36 +143,35 @@ function HistoryLinks({ port, work }: { port: Port; work: WorkView }) {
   );
 }
 
-/**
- * What the last call left: its attempt, its confirmed fact and the exchanges it carried.
- * `folded` is the chat card: the facts the card already shows are left out, and the rest opens on demand.
- */
 export function WorkContinuity({
   port,
   work,
-  folded = false,
+  inChatCard = false,
 }: {
   port: Port;
   work: WorkView;
-  folded?: boolean;
+  inChatCard?: boolean;
 }) {
   const fact = work.lastFact;
-  const receipt = port.view.tools.proposals.find(
-    (proposal) =>
-      proposal.workId === work.id &&
-      proposal.execution?.id === (fact.kind === "execution" ? fact.id : null),
-  );
-  const shownFact =
-    !folded || (fact.kind !== "none" && fact.kind !== "version");
+  const receipt =
+    fact.kind === "execution" &&
+    port.view.tools.proposals.find(
+      (proposal) =>
+        proposal.workId === work.id && proposal.execution?.id === fact.id,
+    );
+  const showResult =
+    !inChatCard || (fact.kind !== "none" && fact.kind !== "version");
+  if (inChatCard && !work.attempt && !showResult) return null;
   const facts = (
     <>
       {work.attempt && (
         <p>
-          Dernière tentative {work.attempt.n} · {statuses[work.state]}. Même
-          travail dans ce fil.
+          Dernière tentative {work.attempt.n}
+          {!inChatCard &&
+            ` · ${statuses[work.state]}. Même travail dans ce fil.`}
         </p>
       )}
-      {shownFact && (
+      {showResult && (
         <p>
           {fact.kind === "none"
             ? "Aucun résultat confirmé."
@@ -195,7 +184,7 @@ export function WorkContinuity({
                 : "Réponse enregistrée."}
         </p>
       )}
-      {!folded && fact.kind === "version" && (
+      {!inChatCard && fact.kind === "version" && (
         <button
           type="button"
           className="ez-doc-btn"
@@ -245,14 +234,13 @@ export function WorkContinuity({
       )}
     </>
   );
-  if (!folded)
+  if (!inChatCard)
     return (
       <div className="ez-doc-continuity" data-continuity-work={work.id}>
         {!work.attempt && <p>Aucun appel lancé · {statuses[work.state]}.</p>}
         {facts}
       </div>
     );
-  if (!work.attempt && !shownFact) return null;
   return (
     <details
       className="ez-doc-details ez-doc-continuity"

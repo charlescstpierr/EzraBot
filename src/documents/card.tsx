@@ -116,7 +116,7 @@ function WorkSummary({ port, work }: { port: Port; work: WorkView }) {
       data-state={work.state}
     >
       <header>
-        {bot && <Mascot shape={bot.shape} color={bot.color} size={28} />}
+        {bot && <Mascot shape={bot.shape} color={bot.color} size={20} />}
         <span className="ez-doc-label">
           {current ? "Document" : botNamer(port.view)(work.botId)}
         </span>
@@ -125,9 +125,13 @@ function WorkSummary({ port, work }: { port: Port; work: WorkView }) {
         </span>
       </header>
       {current && <strong className="ez-doc-card-title">{work.title}</strong>}
-      <p className={work.state === "failed" ? "ez-doc-error" : undefined}>
-        {workNote(work, busyElsewhere)}
-      </p>
+      {(work.state === "failed" ||
+        work.state === "pending" ||
+        work.state === "running") && (
+        <p className={work.state === "failed" ? "ez-doc-error" : undefined}>
+          {workNote(work, busyElsewhere)}
+        </p>
+      )}
       {current && (
         <p className="ez-doc-muted">Version {current.n} enregistrée.</p>
       )}
@@ -136,15 +140,16 @@ function WorkSummary({ port, work }: { port: Port; work: WorkView }) {
           <button
             type="button"
             className="ez-doc-btn ez-doc-btn-primary"
+            aria-label="Ouvrir le document"
             onClick={() => port.go({ page: "document", workId: work.id })}
           >
-            Ouvrir le document
+            Ouvrir
           </button>
         )}
         {work.state === "review" && <AcceptButton port={port} work={work} />}
         <NonTaskWorkControls port={port} work={work} />
       </div>
-      <WorkContinuity port={port} work={work} folded />
+      <WorkContinuity port={port} work={work} inChatCard />
     </article>
   );
 }

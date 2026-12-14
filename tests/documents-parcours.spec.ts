@@ -1268,7 +1268,7 @@ test("le fil garde un suivi compact : arrêt sans appel, échec, relance, versio
 
   const stopped = page.locator(`[data-work-id="${waiting.workId}"]`);
   await expect(stopped.locator(".ez-doc-status")).toHaveText("Annulé");
-  await expect(stopped).toContainText("Arrêté à votre demande.");
+  await expect(stopped).not.toContainText("Arrêté à votre demande.");
   await expect(
     stopped.getByRole("button", { name: "Relancer", exact: true }),
   ).toBeVisible();
