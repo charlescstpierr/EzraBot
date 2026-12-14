@@ -48,7 +48,8 @@ function typeOf(value: unknown): string {
 
 /**
  * Each path of a JSON value, with `[]` for the items of an array, and the types found there. A top-level `view` keeps
- * only its keys: the view itself is kept by the view probes, and its records move while a command runs.
+ * only its keys: the view itself is kept by the view probes, and its records move while a command runs. A top-level
+ * `kind` keeps its value too: a client compares it before it reads the answer.
  */
 function shapeOf(value: unknown, path = '', shape = new Map<string, Set<string>>()): Map<string, Set<string>> {
   const type = typeOf(value);
@@ -58,7 +59,7 @@ function shapeOf(value: unknown, path = '', shape = new Map<string, Set<string>>
     at.add(`object {${Object.keys(value as object).sort().join(', ')}}`);
     return shape;
   }
-  at.add(type);
+  at.add(path === '.kind' && type === 'string' ? `string ${JSON.stringify(value)}` : type);
   if (Array.isArray(value)) value.forEach(item => shapeOf(item, `${path}[]`, shape));
   else if (value && typeof value === 'object') for (const [key, item] of Object.entries(value)) shapeOf(item, `${path}.${key}`, shape);
   return shape;

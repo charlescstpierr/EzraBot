@@ -12647,7 +12647,7 @@
       "shape": {
         ".": "object",
         ".entries": "array",
-        ".kind": "string",
+        ".kind": "string \"audit\"",
         ".ok": "boolean"
       },
       "status": 200
@@ -12658,7 +12658,7 @@
       },
       "shape": {
         ".": "object",
-        ".kind": "string",
+        ".kind": "string \"rules\"",
         ".ok": "boolean",
         ".rules": "array"
       },
