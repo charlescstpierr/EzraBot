@@ -16,6 +16,7 @@ import { createLiveHub } from "../server/src/live";
 import { openMissions } from "../server/src/missions";
 import { openStore, type Store } from "../server/src/store";
 import { createWorker } from "../server/src/worker";
+import { contrastRatio } from "../src/theme/contrast";
 import {
   fakeSessionDriver,
   PUBLIC_LOOKUP,
@@ -170,14 +171,17 @@ async function openLab(page: Page) {
     return {
       errors,
       close,
-      async ask(text: string) {
+      async ask(
+        text: string,
+        attachments: { name: string; text: string }[] = [],
+      ) {
         const outcome = store.dispatch(
           {
             type: "message.send",
             requestId: randomUUID(),
             botId: store.view().activeBotId,
             text,
-            attachments: [],
+            attachments,
           },
           { activeWorkIds: worker.activeWorkIds },
         );
@@ -196,10 +200,13 @@ async function openLab(page: Page) {
               text: received,
               final: false,
             }),
-          finish: (reply: string) =>
+          finish: (
+            reply: string,
+            deliverable: { title: string; body: string } | null = null,
+          ) =>
             call.finish({
               kind: "succeeded",
-              reply: { reply, deliverable: null },
+              reply: { reply, deliverable },
               used: USED,
               ...ids,
             }),
@@ -389,3 +396,128 @@ test("à 390 px, la conversation ne déborde pas et la mascotte garde sa taille"
   second.finish("Une réponse plus longue.");
   await expect(page.locator(".ez-chat-live")).toHaveCount(0);
 });
+
+const rgbToHex = (rgb: string) =>
+  "#" +
+  rgb
+    .match(/\d+/g)!
+    .slice(0, 3)
+    .map((n) => Number(n).toString(16).padStart(2, "0"))
+    .join("");
+
+for (const theme of ["light", "dark"] as const) {
+  test(`variante B en thème ${theme} : votre message dans une bulle contrastée, la réponse en texte libre, le réglage replié`, async ({
+    page,
+    lab,
+  }) => {
+    await page.addInitScript(
+      (mode) => localStorage.setItem("ezrabot.theme", mode),
+      theme,
+    );
+    await page.setViewportSize({ width: 320, height: 800 });
+    const turn = await lab.ask(
+      "Lis la pièce jointe et https://example.com/une-adresse-tres-longue-qui-doit-se-replier-dans-la-bulle",
+      [{ name: "notes.txt", text: "Budget de la semaine." }],
+    );
+    turn.finish("La pièce jointe parle du **budget** de la semaine.");
+    await lab.open();
+
+    const sent = page.locator(".ez-chat-user").first();
+    const colors = await sent.evaluate((node) => {
+      const color = (selector: string) =>
+        getComputedStyle(node.querySelector(selector)!).color;
+      return {
+        page: getComputedStyle(node.closest(".ez-chat")!).backgroundColor,
+        bubble: getComputedStyle(node.querySelector(".ez-chat-bubble") ?? node)
+          .backgroundColor,
+        text: color(".markdown p"),
+        link: color(".markdown a"),
+        author: color(".ez-chat-author strong"),
+        time: color(".ez-chat-author time"),
+        file: color(".ez-chat-files li"),
+      };
+    });
+    const bubble = rgbToHex(colors.bubble);
+    expect(contrastRatio(bubble, rgbToHex(colors.page))).toBeGreaterThan(15);
+    const [r, g, b] = colors.bubble.match(/\d+/g)!.map(Number);
+    expect(Math.max(r!, g!, b!) - Math.min(r!, g!, b!)).toBeLessThanOrEqual(8);
+    for (const part of ["text", "link", "author", "time", "file"] as const)
+      expect(
+        contrastRatio(rgbToHex(colors[part]), bubble),
+        part,
+      ).toBeGreaterThanOrEqual(4.5);
+    await expect(sent.locator(".ez-chat-author strong")).toHaveText("Vous");
+
+    const reply = page.locator(".ez-chat-assistant").first();
+    await expect(reply).toContainText("La pièce jointe parle du budget");
+    expect(
+      await reply.evaluate((node) => {
+        const style = getComputedStyle(node);
+        return {
+          background: style.backgroundColor,
+          padding: style.padding,
+          border: style.borderWidth,
+        };
+      }),
+    ).toEqual({
+      background: "rgba(0, 0, 0, 0)",
+      padding: "0px",
+      border: "0px",
+    });
+    const text = await reply.locator(".markdown").boundingBox();
+    const box = await reply.boundingBox();
+    expect(Math.abs(text!.x - box!.x)).toBeLessThanOrEqual(1);
+    expect(
+      Math.abs(text!.y + text!.height - box!.y - box!.height),
+    ).toBeLessThanOrEqual(1);
+
+    const setting = reply.getByText("gpt-test · low · standard");
+    await expect(setting).toBeHidden();
+    await reply.getByLabel("Réglage utilisé").click();
+    await expect(setting).toBeVisible();
+    await expect(
+      reply.getByRole("button", { name: "Lecture de la réponse" }),
+    ).toBeVisible();
+    expect(
+      await page.evaluate(() => {
+        const scroll = document.querySelector(".ez-chat-scroll")!;
+        return {
+          page: document.documentElement.scrollWidth - window.innerWidth,
+          thread: scroll.scrollWidth - scroll.clientWidth,
+        };
+      }),
+    ).toEqual({ page: 0, thread: 0 });
+  });
+
+  test(`le titre du document reste lisible sous le message en thème ${theme}`, async ({
+    page,
+    lab,
+  }) => {
+    await page.addInitScript(
+      (mode) => localStorage.setItem("ezrabot.theme", mode),
+      theme,
+    );
+    await page.setViewportSize({ width: 320, height: 800 });
+    const turn = await lab.ask("Prépare une invitation.");
+    turn.finish("Voici le texte.", {
+      title: "Invitation",
+      body: "Viens samedi.",
+    });
+    await lab.open();
+    const title = page
+      .locator(".ez-chat-user")
+      .getByText("Invitation", { exact: true });
+    await expect(title).toBeVisible();
+    const [text, background] = await title.evaluate((node) => {
+      for (let el: Element | null = node; el; el = el.parentElement) {
+        const bg = getComputedStyle(el).backgroundColor;
+        if (bg !== "rgba(0, 0, 0, 0)")
+          return [getComputedStyle(node).color, bg] as const;
+      }
+      throw new Error("Aucun fond opaque derrière le titre");
+    });
+    expect(
+      contrastRatio(rgbToHex(text), rgbToHex(background)),
+    ).toBeGreaterThanOrEqual(4.5);
+  });
+}

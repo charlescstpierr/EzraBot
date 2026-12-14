@@ -26,12 +26,14 @@
 }
 .ez-chat-author {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: 2px 8px;
   font-size: 13px;
 }
 .ez-chat-author time {
   margin-left: auto;
+  white-space: nowrap;
   color: var(--ez-muted-foreground);
   font-size: 11px;
 }
@@ -46,11 +48,6 @@
   outline: 2px solid var(--ez-primary);
   background: var(--ez-surface-active);
 }
-.ez-chat-stamp {
-  display: block;
-  color: var(--ez-muted-foreground);
-  font-size: 11px;
-}
 .ez-chat-compose-area {
   contain: layout style;
   position: relative;
@@ -63,11 +60,13 @@
 .ez-chat-composer {
   display: flex;
   align-items: flex-end;
-  border: 1px solid var(--ez-border);
   border-radius: 18px;
   padding: 10px;
-  gap: 10px;
-  box-shadow: 0 3px 18px #00000005;
+  gap: 4px;
+  background: var(--ez-surface-hover);
+}
+.ez-chat-composer:focus-within {
+  box-shadow: 0 0 0 1px var(--ez-border-strong);
 }
 .ez-chat-composer textarea {
   flex: 1;
@@ -84,13 +83,21 @@
   padding: 9px 0;
   box-sizing: border-box;
 }
+.ez-chat-composer textarea::placeholder {
+  color: var(--ez-muted-foreground);
+}
 .ez-chat-composer button {
   border: 0;
   border-radius: 10px;
-  background: var(--ez-surface-hover);
+  background: transparent;
+  color: var(--ez-foreground);
   min-width: 38px;
   min-height: 38px;
   font: inherit;
+}
+.ez-chat-plus > button:hover,
+.ez-chat-composer .ez-chat-mic:hover {
+  background: var(--ez-surface-active);
 }
 .ez-chat-composer button[type="submit"] {
   background: var(--ez-primary);
@@ -280,11 +287,11 @@
   flex-wrap: wrap;
 }
 .ez-chat-live .ez-chat-author .ez-doc-btn {
+  margin-left: auto;
   min-height: 32px;
   padding: 4px 10px;
 }
 .ez-chat-live .ez-chat-author small {
-  margin-left: auto;
   color: var(--ez-muted-foreground);
   font-size: 11px;
 }
@@ -469,12 +476,11 @@
   }
 }
 
-/* Barre d’écriture en pilule : « + » à gauche, micro et envoi à droite. */
 .ez-chat-composer {
   position: relative;
   align-items: center;
-  border-radius: 999px;
-  padding: 6px 8px;
+  border-radius: 24px;
+  padding: 4px 6px;
 }
 .ez-chat-composer button {
   border-radius: 999px;
@@ -534,12 +540,17 @@
   opacity: 0;
 }
 
-/* Bulles de messagerie : vos messages à droite, le personnage à gauche. */
 .ez-chat-row {
   display: flex;
   align-items: flex-end;
-  gap: 8px;
-  margin: 8px 0;
+  gap: 10px;
+  margin-top: 18px;
+}
+.ez-chat-row:last-child {
+  margin-bottom: 18px;
+}
+.ez-chat-row-user + .ez-chat-row-user {
+  margin-top: 8px;
 }
 .ez-chat-row > .ez-chat-message {
   margin: 0;
@@ -548,19 +559,111 @@
 .ez-chat-row-user {
   justify-content: flex-end;
 }
+.ez-chat-message .markdown {
+  font-size: 15px;
+  line-height: 1.55;
+}
+.ez-chat-message .markdown p {
+  line-height: inherit;
+  margin-bottom: 12px;
+}
+.ez-chat-message .markdown p:last-child {
+  margin-bottom: 0;
+}
 .ez-chat-assistant {
-  background: var(--ez-surface-hover);
+  flex: 1 1 auto;
+  padding: 0;
+  border-radius: 0;
+  background: none;
+}
+.ez-chat-assistant .ez-chat-author {
+  min-height: 26px;
+  margin-bottom: 2px;
+  color: var(--ez-muted-foreground);
+  font-size: 12px;
+}
+.ez-chat-assistant .ez-chat-author strong {
+  color: var(--ez-foreground);
+  font-weight: 600;
+}
+.ez-chat-assistant .ez-chat-author time {
+  margin-left: 0;
+}
+.ez-chat-assistant.ez-chat-focused {
+  border-radius: 2px;
+  background: var(--ez-surface-active);
+  box-shadow: 0 0 0 8px var(--ez-surface-active);
+  outline-offset: 8px;
 }
 .ez-chat-user {
   width: fit-content;
-  max-width: 82%;
+  max-width: min(84%, 640px);
   margin-left: auto;
-  background: var(--ez-accent-surface);
+  padding: 0;
 }
-.ez-chat-message.ez-chat-focused {
+.ez-chat-bubble {
+  width: fit-content;
+  max-width: 100%;
+  margin-left: auto;
+  padding: 10px 14px;
+  border-radius: 19px;
+  background: var(--ez-background);
+  color: var(--ez-foreground);
+}
+.ez-chat-user .ez-chat-author {
+  margin-bottom: 2px;
+  color: var(--ez-muted-foreground);
+  font-size: 12px;
+}
+.ez-chat-user .ez-chat-author strong {
+  font-weight: 600;
+}
+.ez-chat-user .ez-chat-author time {
+  font-size: inherit;
+}
+.ez-chat-user.ez-chat-focused {
+  background: transparent;
+  outline-offset: 3px;
+}
+.ez-chat-stamp {
+  display: inline-block;
+  color: var(--ez-muted-foreground);
+  font-size: 11px;
+}
+.ez-chat-stamp > summary {
+  display: inline-grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  margin: -4px 0;
+  border-radius: 50%;
+  vertical-align: middle;
+  list-style: none;
+  cursor: pointer;
+}
+.ez-chat-stamp > summary::-webkit-details-marker {
+  display: none;
+}
+.ez-chat-stamp > summary:hover,
+.ez-chat-stamp[open] > summary {
   background: var(--ez-surface-active);
+  color: var(--ez-foreground);
 }
-/* La photo du profil répond à la mascotte : même taille, en bas de la bulle, mais à droite. */
+.ez-chat-stamp > summary:focus-visible {
+  outline: 2px solid var(--ez-primary);
+  outline-offset: 1px;
+}
+.ez-chat-stamp::details-content {
+  display: inline-block;
+}
+.ez-chat-stamp > small {
+  margin-left: 4px;
+  font-size: inherit;
+}
+.ez-chat-user:has(> .ez-chat-bubble:not(:last-child)) + .ez-chat-photo {
+  align-self: flex-start;
+  margin-top: 10px;
+}
 .ez-chat-photo {
   flex: none;
   width: 32px;
