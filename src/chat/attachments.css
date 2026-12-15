@@ -110,3 +110,11 @@
     animation: none;
   }
 }
+
+.ez-chat-composer button[type="submit"].ez-send-label {
+  width: auto;
+  flex: none;
+  padding: 0 10px;
+  border-radius: 20px;
+  font-size: 13px;
+}

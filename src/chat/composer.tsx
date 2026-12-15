@@ -248,12 +248,31 @@ export function ChatComposer({
       ? null
       : resumeNote(initial, readStaged(stagedKey), pending !== null),
   );
+  const [network, setNetwork] = useState<"offline" | "back" | null>(() =>
+    navigator.onLine === false ? "offline" : null,
+  );
+  useEffect(() => {
+    const offline = () => setNetwork("offline");
+    const online = () =>
+      setNetwork((previous) =>
+        previous === "offline" && hasTextRef.current && !pendingRef.current
+          ? "back"
+          : null,
+      );
+    window.addEventListener("offline", offline);
+    window.addEventListener("online", online);
+    return () => {
+      window.removeEventListener("offline", offline);
+      window.removeEventListener("online", online);
+    };
+  }, []);
   const resumedRef = useRef(resumed !== null);
   useEffect(() => {
     shown.add(draftId);
   }, [draftId]);
   /** The note of a draft found again goes away at the first change: it describes the draft as it came back. */
   function settle() {
+    if (network === "back") setNetwork(null);
     if (!resumedRef.current) return;
     resumedRef.current = false;
     setResumed(null);
@@ -941,6 +960,13 @@ export function ChatComposer({
           </p>
         )
       )}
+      {network && hasText && !pending && !busy && (
+        <p className="ez-attach-note" role="status">
+          {network === "offline"
+            ? "Hors ligne. Votre texte reste dans cette page."
+            : "Réseau rétabli. Votre texte est toujours là."}
+        </p>
+      )}
       {resumed && (
         <div className="ez-attach-note" role="status">
           <p>{resumed}</p>
@@ -1183,10 +1209,9 @@ export function ChatComposer({
         </button>
         <button
           type="submit"
+          className={busy || pending ? "ez-send-label" : undefined}
           aria-label="Envoyer le message"
-          disabled={
-            busy || readingFiles || uploading || (!hasText && !pending)
-          }
+          disabled={busy || readingFiles || uploading || (!hasText && !pending)}
         >
           {busy ? "Envoi…" : pending ? "Réessayer" : "↑"}
         </button>

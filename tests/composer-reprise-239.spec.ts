@@ -211,6 +211,10 @@ test("un envoi sans confirmation revient comme message en attente, distinct du r
   await expect(
     page.getByRole("button", { name: "Envoyer le message" }),
   ).toHaveText("Réessayer");
+  const retry = page.getByRole("button", { name: "Envoyer le message" });
+  expect(await retry.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(
+    true,
+  );
   await page.waitForTimeout(300);
   expect(sent).toHaveLength(1);
 });
@@ -239,4 +243,28 @@ test("un stockage plein est signalé et aucun brouillon n’est annoncé comme r
   await expect(input(page)).toBeEnabled();
   await expect(input(page)).toHaveValue("");
   await expect(note(page)).toHaveCount(0);
+});
+
+test("la coupure puis le retour du réseau gardent le texte sans envoyer", async ({
+  page,
+  context,
+}) => {
+  const sent = watchSends(page);
+  await page.setViewportSize({ width: 320, height: 740 });
+  await page.goto("/");
+  await input(page).fill("On part samedi");
+  await context.setOffline(true);
+  await expect(
+    page.getByText("Hors ligne. Votre texte reste dans cette page."),
+  ).toBeVisible();
+  await input(page).fill("On part samedi matin");
+  await context.setOffline(false);
+  await expect(
+    page.getByText("Réseau rétabli. Votre texte est toujours là."),
+  ).toBeVisible();
+  await expect(input(page)).toHaveValue("On part samedi matin");
+  await input(page).press("End");
+  await input(page).press("!");
+  await expect(page.getByText(/Réseau rétabli/)).toHaveCount(0);
+  expect(sent).toHaveLength(0);
 });
