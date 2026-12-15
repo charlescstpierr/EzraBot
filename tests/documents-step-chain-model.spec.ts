@@ -130,3 +130,29 @@ test("une nouvelle passe apparaît à sa place réelle, puis le reste du plan", 
     ["synthesis", "planned", 0],
   ]);
 });
+
+test("deux passes distinctes gardent chacune leur état, une relance garde sa ligne", () => {
+  const first = call(1, "draft", "succeeded");
+  const pass = (n: number, state: TaskCallView["state"]) => ({
+    ...call(n, "revise", state),
+    continued: true,
+  });
+  const solo = (calls: TaskCallView[]) => ({
+    ...relay("running", [first, ...calls]),
+    plan: "solo" as const,
+    reviewerBotId: null,
+    reviewWorkId: null,
+    continuations: 2,
+  });
+  for (const state of ["running", "failed", "succeeded"] as const) {
+    expect(shape(solo([pass(2, "succeeded"), pass(3, state)]))).toEqual([
+      ["draft", "succeeded", 1],
+      ["revise", "succeeded", 1],
+      ["revise", state, 1],
+    ]);
+  }
+  expect(shape(solo([pass(2, "failed"), pass(3, "running")]))).toEqual([
+    ["draft", "succeeded", 1],
+    ["revise", "running", 2],
+  ]);
+});

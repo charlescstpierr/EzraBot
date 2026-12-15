@@ -52,8 +52,8 @@ export function StepChain({ task, name }: { task: TaskView; name: BotNamer }) {
       {steps.length > 1 && task.status !== "cancelled" && (
         <div className="ez-doc-bar">
           <span aria-hidden="true">
-            {steps.map((step) => (
-              <i key={step.step} data-state={step.state} />
+            {steps.map((step, index) => (
+              <i key={`${step.step}-${index}`} data-state={step.state} />
             ))}
           </span>
           <small>
@@ -62,11 +62,11 @@ export function StepChain({ task, name }: { task: TaskView; name: BotNamer }) {
         </div>
       )}
       <ol className="ez-doc-steps">
-        {steps.map((step) => {
+        {steps.map((step, index) => {
           const Icon = STEP_ICONS[step.state];
           return (
             <li
-              key={step.step}
+              key={`${step.step}-${index}`}
               data-state={step.state}
               aria-current={step.state === "running" ? "step" : undefined}
             >

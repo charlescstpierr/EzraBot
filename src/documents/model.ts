@@ -26,27 +26,35 @@ export type PlannedStep = {
   calls: number;
 };
 
-/** Steps in the order they first ran, then the planned steps not run yet. A closed task lists only what ran. */
 export function stepChain(task: TaskView): PlannedStep[] {
-  const steps = new Map<TaskStep, PlannedStep>();
-  for (const call of task.calls)
-    steps.set(call.step, {
-      step: call.step,
-      botId: call.botId,
-      state: call.state,
-      calls: (steps.get(call.step)?.calls ?? 0) + 1,
+  const steps: PlannedStep[] = [];
+  for (const call of task.calls) {
+    const last = steps.at(-1);
+    // A continuation retries an unfinished step or starts a separate pass after success.
+    if (last && last.step === call.step && last.state !== "succeeded") {
+      last.calls++;
+      last.state = call.state;
+      last.botId = call.botId;
+    } else {
+      steps.push({
+        step: call.step,
+        botId: call.botId,
+        state: call.state,
+        calls: 1,
+      });
+    }
+  }
+  if (task.status === "cancelled" || task.status === "validated") return steps;
+  for (const step of PLAN_STEPS[task.plan]) {
+    if (steps.some((made) => made.step === step)) continue;
+    steps.push({
+      step,
+      botId: step === "review" ? (task.reviewerBotId ?? "") : task.authorBotId,
+      state: "planned",
+      calls: 0,
     });
-  if (task.status !== "cancelled" && task.status !== "validated")
-    for (const step of PLAN_STEPS[task.plan])
-      if (!steps.has(step))
-        steps.set(step, {
-          step,
-          botId:
-            step === "review" ? (task.reviewerBotId ?? "") : task.authorBotId,
-          state: "planned",
-          calls: 0,
-        });
-  return [...steps.values()];
+  }
+  return steps;
 }
 
 export const CALL_STATE_LABELS: Record<PlannedStep["state"], string> = {
