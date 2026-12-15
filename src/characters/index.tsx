@@ -261,14 +261,24 @@ export function CharactersPage({
   botId?: string;
   showPageError: (message: string) => void;
 }) {
+  const created = useRef<string | null>(null);
+  function focusCreated(button: HTMLButtonElement | null) {
+    if (!button || created.current !== botId) return;
+    created.current = null;
+    button.focus();
+  }
   return (
     <>
-      <BotChoice port={port} botId={botId} />
+      <BotChoice port={port} botId={botId} openRef={focusCreated} />
       {botId ? (
         <CharacterPanel key={botId} port={port} botId={botId} />
       ) : (
         <CharacterCreate
           key={port.view.spaceId}
+          onCreated={(id) => {
+            created.current = id;
+            port.go({ page: "characters", botId: id });
+          }}
           port={port}
           showPageError={showPageError}
         />
@@ -277,7 +287,15 @@ export function CharactersPage({
   );
 }
 /** One row per Bot. The chosen row carries the only way into its thread, so the choice and the start sit together. */
-function BotChoice({ port, botId }: { port: Port; botId?: string }) {
+function BotChoice({
+  port,
+  botId,
+  openRef,
+}: {
+  port: Port;
+  botId?: string;
+  openRef: (button: HTMLButtonElement | null) => void;
+}) {
   const about = useId();
   return (
     <ul className="ez-bot-choice" aria-label="Bots">
@@ -308,6 +326,7 @@ function BotChoice({ port, botId }: { port: Port; botId?: string }) {
             </button>
             {chosen && (
               <button
+                ref={openRef}
                 className="black ez-bot-open"
                 onClick={() => port.go({ page: "chat", botId: bot.id })}
               >
@@ -335,8 +354,10 @@ function BotChoice({ port, botId }: { port: Port; botId?: string }) {
 }
 function CharacterCreate({
   port,
+  onCreated,
   showPageError,
 }: {
+  onCreated: (id: string) => void;
   port: Port;
   showPageError: (message: string) => void;
 }) {
@@ -410,7 +431,7 @@ function CharacterCreate({
                 failure = `${name} est créé, mais l’enregistrement du modèle a échoué (${detail}). Vérifiez son choix sous « Moteur de réponse ».`;
               }
             }
-            port.go({ page: "characters", botId });
+            onCreated(botId);
             if (failure) showPageError(failure);
           });
         }}

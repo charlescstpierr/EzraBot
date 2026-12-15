@@ -177,6 +177,7 @@
   color: var(--ez-accent);
 }
 .ez-bot-text {
+  overflow-wrap: anywhere;
   min-width: 0;
   display: grid;
   gap: 1px;
@@ -206,7 +207,6 @@
   .ez-bot-pick {
     gap: 8px;
     padding: 8px;
-    overflow-wrap: anywhere;
   }
   .ez-bot-pick > svg:last-child {
     flex: none;
