@@ -14,16 +14,13 @@
  * Every server runs on a temporary folder, with fake engines and no provider: no probe reaches the network.
  */
 import { randomBytes, randomUUID } from 'node:crypto';
-import { createServer } from 'node:http';
 import { join } from 'node:path';
 import type { BrowserSessionRegistry } from '../src/browser-session.js';
-import { openDevices, type Devices } from '../src/devices.js';
+import { openDevices } from '../src/devices.js';
 import { createEventIngress } from '../src/event-ingress.js';
-import { createHttpServer } from '../src/http.js';
-import { createWorker } from '../src/worker.js';
 import { z } from 'zod';
 import {
-  AGENT_ENGINE, ENGINE, SESSION, callerNamed, openFixture, pcCallers, phoneCallers, root, startPc, startPhone, type Caller, type Fixture,
+  AGENT_ENGINE, SESSION, callerNamed, openFixture, pcCallers, phoneCallers, startBarePc, startPc, startPhone, type Caller, type Fixture,
 } from './public-routes-fixture.js';
 import { closeServer, listen, outcome, probePhoneRaw, send } from './public-routes-raw.js';
 import { viewTypes } from './fixtures/view-types.js';
@@ -378,28 +375,6 @@ async function probePc(fixture: Fixture): Promise<{ routes: Answers; commands: R
 }
 
 /**
- * A PC server with no desk and no browser session, with `devices` only when given, and its probe target and callers.
- * `http.ts` answers the routes of what it lacks with its own guards.
- */
-async function startBarePc(fixture: Fixture, devices?: Devices) {
-  const csrf = 'p'.repeat(64);
-  const worker = createWorker({ store: fixture.store, engines: { chat: ENGINE, doc: ENGINE } });
-  const listening = createServer();
-  const port = await listen(listening);
-  const handler = createHttpServer({
-    store: fixture.store, worker, engine: ENGINE, port, root, csrfToken: csrf, longPollMs: 10, ...(devices ? { devices } : {}),
-  });
-  listening.on('request', (req, res) => handler.emit('request', req, res));
-  return {
-    target: { port, samples: fixture.samples, prepare: async () => {} }, callers: pcCallers(port, csrf),
-    async close() {
-      await closeServer(listening);
-      await worker.close();
-    },
-  };
-}
-
-/**
  * The routes of a PC without « Navigateur des Bots » (no `MINO_BROWSER_IMAGE`) and without phone connection: `http.ts`
  * answers the browser-session routes and the `/api/devices` routes with its own guards. Their keys end with
  * « (sans navigateur) » and « (sans téléphone) ». The devices page shows the `message` of its `/api/devices`.
@@ -426,6 +401,7 @@ async function probePcWithoutSafari(fixture: Fixture): Promise<Record<string, un
   try {
     const { target, callers, close } = await startBarePc(fixture, devices);
     try {
+      // No `schema:`: the reader comes from `readerOf`, since `parseKey` cuts the note « (sans Safari) » off the key.
       return await probeViews(target, { 'GET /api/devices (sans Safari)': {} }, callers, 'page');
     } finally {
       await close();

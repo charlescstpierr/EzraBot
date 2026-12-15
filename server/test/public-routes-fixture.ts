@@ -234,6 +234,28 @@ export async function startPc(fixture: Fixture, devices: Devices, agentEngine: A
   };
 }
 
+/**
+ * A PC server with no desk and no browser session, with `devices` only when given, and its probe target and callers.
+ * `http.ts` answers the routes of what it lacks with its own guards.
+ */
+export async function startBarePc(fixture: Fixture, devices?: Devices) {
+  const csrf = 'p'.repeat(64);
+  const worker = createWorker({ store: fixture.store, engines: { chat: ENGINE, doc: ENGINE } });
+  const listening = createServer();
+  const port = await listen(listening);
+  const handler = createHttpServer({
+    store: fixture.store, worker, engine: ENGINE, port, root, csrfToken: csrf, longPollMs: 10, ...(devices ? { devices } : {}),
+  });
+  listening.on('request', (req, res) => handler.emit('request', req, res));
+  return {
+    target: { port, samples: fixture.samples, prepare: async () => {} }, callers: pcCallers(port, csrf),
+    async close() {
+      await closeServer(listening);
+      await worker.close();
+    },
+  };
+}
+
 /** A phone server and what the probes reach through it. */
 export type PhoneServer = { port: number; publicUrl: string; webOrigin: string; admission: BrowserAdmission; close(): Promise<void> };
 

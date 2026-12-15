@@ -20,7 +20,7 @@ import { MobileSnapshotSchema, PairStatusSchema } from '../src/mobile-protocol.j
 import { openStore } from '../src/store.js';
 import { createBrowserAdmission } from '../src/web-admission.js';
 import { createWorker } from '../src/worker.js';
-import { assertClientRead } from './fixtures/client-reads.js';
+import { assertClientRead, readAsClient } from './fixtures/client-reads.js';
 
 const root = resolve(fileURLToPath(new URL('../..', import.meta.url)));
 const sessionSchema = z.strictObject({ state: z.enum(['pending', 'active']), session: z.strictObject({ kind: z.literal('cookie'), url: z.url(), spaceId: z.string(), deviceId: z.uuid() }), confirmCode: z.string().regex(/^\d{6}$/), expiresAt: z.string() });
@@ -114,8 +114,10 @@ async function fixture(options: { safari?: boolean } = {}) {
     });
   }
   const web = (cookie?: string) => ({ 'x-mino-web': '1', 'sec-fetch-site': 'same-origin', origin: url, ...(cookie ? { cookie } : {}) });
+  /** A POST of the devices page; its successful JSON answer is read as the page reads it (`fixtures/client-reads.ts`). */
   async function admin(path: string, body: unknown = {}, extra: Record<string, string> = {}) {
-    return fetch(localUrl + path, { method: 'POST', headers: { 'content-type': 'application/json', origin: localUrl, 'x-mino-csrf': 'browser-csrf', ...extra }, body: JSON.stringify(body) });
+    const headers = { 'content-type': 'application/json', origin: localUrl, 'x-mino-csrf': 'browser-csrf', ...extra };
+    return readAsClient('POST', path, await fetch(localUrl + path, { method: 'POST', headers, body: JSON.stringify(body) }));
   }
   async function claim() {
     assert.equal((await admin('/api/devices/browser-window')).status, 200);

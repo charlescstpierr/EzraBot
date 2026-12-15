@@ -42,14 +42,42 @@ type StartOptions = {
   events?: { transport: string }; memory?: { workspacePrefix: string }; missions?: () => readonly MissionOrigin[];
   /** The clock at start. */
   at?: string;
+  /** Starts the phone server that `phoneView` reads. */
+  phone?: boolean;
 };
+
+/** A phone server on `store`, with one approved device: `view` reads `/m/view` as that device. */
+async function servePhone(store: Store, worker: ReturnType<typeof createWorker>, engine: Engine, dir: string) {
+  const server: Server = createServer();
+  await new Promise<void>(r => server.listen(0, '127.0.0.1', r));
+  const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  const publicUrl = base.replace('http:', 'https:');
+  const devices = openDevices({ path: join(dir, 'devices.sqlite'), spaceId: store.spaceId, publicUrl });
+  server.on('request', createDeviceHandler({ store, worker, engine, devices, publicUrl, longPollMs: 10_000 }));
+  const grant = devices.createGrant();
+  const device = { deviceId: randomUUID(), deviceName: 'Téléphone', deviceToken: randomBytes(32).toString('hex') };
+  const { confirmCode } = devices.claim({ pairingId: grant.pairingId, secret: grant.secret, ...device });
+  devices.approve(grant.pairingId, device.deviceId, confirmCode);
+  return {
+    async view(): Promise<unknown> {
+      const response = await fetch(`${base}/m/view`, { headers: { authorization: `Bearer ${device.deviceToken}`, 'x-mino-space': store.spaceId } });
+      assert.equal(response.status, 200);
+      return await response.json();
+    },
+    async close() {
+      server.closeAllConnections();
+      await new Promise<void>(r => server.close(() => r()));
+      devices.close();
+    },
+  };
+}
 
 /**
  * A PC server whose engine status, tools status, memory status and clock the test moves without touching the store revision.
  * The engines run what `answer` gives them; without it, a call never ends. Nothing runs before `worker.kick()`.
- * A phone server on the same store, with one approved device, answers `phoneView`.
+ * With `phone`, a phone server on the same store, with one approved device, answers `phoneView`.
  */
-async function start({ at = '2026-12-11T15:00:00.000Z', ...options }: StartOptions = {}) {
+async function start({ at = '2026-12-11T15:00:00.000Z', phone: withPhone = false, ...options }: StartOptions = {}) {
   let clock = Date.parse(at);
   const dir = mkdtempSync(join(tmpdir(), 'mino-view-'));
   const mascots = loadMascots(join(root, 'assets/mascots.json'));
@@ -91,14 +119,7 @@ async function start({ at = '2026-12-11T15:00:00.000Z', ...options }: StartOptio
   const server: Server = createHttpServer({ store: observed, worker, engine, actions, port, root, csrfToken: TOKEN, longPollMs: 10_000 });
   await new Promise<void>(r => server.listen(port, '127.0.0.1', r));
   const base = `http://127.0.0.1:${port}`;
-  const phone: Server = createServer();
-  await new Promise<void>(r => phone.listen(0, '127.0.0.1', r));
-  const phoneBase = `http://127.0.0.1:${(phone.address() as { port: number }).port}`;
-  const devices = openDevices({ path: join(dir, 'devices.sqlite'), spaceId: store.spaceId, publicUrl: phoneBase.replace('http:', 'https:') });
-  phone.on('request', createDeviceHandler({ store, worker, engine, devices, publicUrl: phoneBase.replace('http:', 'https:'), longPollMs: 10_000 }));
-  const grant = devices.createGrant();
-  const device = { deviceId: randomUUID(), deviceName: 'Téléphone', deviceToken: randomBytes(32).toString('hex') };
-  devices.approve(grant.pairingId, device.deviceId, devices.claim({ pairingId: grant.pairingId, secret: grant.secret, ...device }).confirmCode);
+  const phone = withPhone ? await servePhone(store, worker, engine, dir) : null;
   const view = async (query = ''): Promise<PcView> => {
     const response = await fetch(`${base}/api/view${query}`);
     assert.equal(response.status, 200);
@@ -111,10 +132,8 @@ async function start({ at = '2026-12-11T15:00:00.000Z', ...options }: StartOptio
   return {
     base, store, worker, view, command,
     async phoneView(): Promise<unknown> {
-      const headers = { authorization: `Bearer ${device.deviceToken}`, 'x-mino-space': store.spaceId };
-      const response = await fetch(`${phoneBase}/m/view`, { headers });
-      assert.equal(response.status, 200);
-      return await response.json();
+      assert.ok(phone, 'start({ phone: true }) starts the phone server');
+      return await phone.view();
     },
     answer(next: Script) { script = next; },
     reportUsage(lane: Lane, observation: UsageObservation) { for (const listener of usage[lane]) listener(observation); },
@@ -136,12 +155,10 @@ async function start({ at = '2026-12-11T15:00:00.000Z', ...options }: StartOptio
     now: () => new Date(clock).toISOString(),
     async stop() {
       await worker.close();
-      for (const open of [server, phone]) {
-        open.closeAllConnections();
-        await new Promise<void>(r => open.close(() => r()));
-      }
+      server.closeAllConnections();
+      await new Promise<void>(r => server.close(() => r()));
+      await phone?.close();
       store.close();
-      devices.close();
     },
   };
 }
@@ -484,6 +501,7 @@ async function writeDocument(app: App, done: Done, botId: string): Promise<void>
   const proposal = app.store.view().works.find(work => work.id === draft.id)!.proposals.find(item => item.state === 'open')!;
   const { id: proposalId, action, destination, versionId, payloadSha256 } = proposal;
   done({ type: 'publication.approve', proposalId, action, destination, versionId, payloadSha256 });
+  assert.equal(docCalls, DOC_CALL.newGoal, 'the document engine ran each call of `DOC_CALL`, from `draft` to `newGoal`');
 }
 
 /**
@@ -535,6 +553,7 @@ test('the PC reads each record of a filled view as the store gives it, field by 
   const missions: MissionOrigin[] = [];
   const app = await start({
     events: { transport: 'projet-essai' }, memory: { workspacePrefix: 'ezra-vue' }, missions: () => missions, at: '2026-12-10T14:00:00.000Z',
+    phone: true,
   });
   try {
     const botId = (await app.view()).bots[0]!.id;
