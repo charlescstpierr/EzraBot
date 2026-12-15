@@ -21,23 +21,17 @@ export const STATUS_TONES: Record<string, Tone> = {
   stopped: "neutral",
 };
 
-/** Time today, day and month this year, the full date otherwise. */
 export function ShortDate({ date }: { date: string }) {
   const value = new Date(date),
     now = new Date();
-  const text =
-    value.toDateString() === now.toDateString()
-      ? value.toLocaleTimeString("fr-CA", {
-          hour: "2-digit",
-          minute: "2-digit",
-        })
-      : value.toLocaleDateString("fr-CA", {
-          day: "numeric",
-          month: "short",
-          ...(value.getFullYear() === now.getFullYear()
-            ? {}
-            : { year: "numeric" }),
-        });
+  const text = value.toLocaleString("fr-CA", {
+    hour: "2-digit",
+    minute: "2-digit",
+    ...(value.toDateString() === now.toDateString()
+      ? {}
+      : { day: "numeric", month: "short" }),
+    ...(value.getFullYear() === now.getFullYear() ? {} : { year: "numeric" }),
+  });
   return (
     <time
       dateTime={date}

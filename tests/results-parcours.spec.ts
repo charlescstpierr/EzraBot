@@ -214,9 +214,7 @@ testResults(
     await page
       .getByRole("button", { name: "Tous mes résultats", exact: true })
       .click();
-    await page
-      .getByRole("combobox", { name: /Bot/ })
-      .selectOption(other.id);
+    await page.getByRole("combobox", { name: /Bot/ }).selectOption(other.id);
     await expect(list.getByRole("button")).toHaveCount(1);
     await page.setViewportSize({ width: 390, height: 844 });
     await page
@@ -433,6 +431,13 @@ testResults(
           rev: 1,
           missions: [
             mission,
+            ...["12:43", "13:43"].map((hour) => ({
+              ...mission,
+              id: `qa-accepted-${hour}`,
+              title: "Bilan du jardin",
+              status: "accepted",
+              updatedAt: `2026-11-13T${hour}:00Z`,
+            })),
             {
               ...mission,
               id: "qa-active",
@@ -456,9 +461,46 @@ testResults(
     const list = page.getByRole("list", { name: "Résultats enregistrés" });
     await expect(list).toContainText("Nova");
     await expect(list).not.toContainText("Travail actif");
+    const reports = list.getByRole("button", { name: /Bilan du jardin/ });
+    await expect(reports).toHaveCount(2);
+    expect(await reports.first().innerText()).not.toBe(
+      await reports.last().innerText(),
+    );
     await list.getByRole("button", { name: /Synthèse du potager/ }).click();
     await expect(
       page.getByRole("heading", { name: "Synthèse du potager", exact: true }),
     ).toBeVisible();
+  },
+);
+
+testResults(
+  "un long nom de Bot tient dans les filtres à 320 px",
+  async ({ page, lab }) => {
+    const bot = lab.store.view().bots[0]!;
+    const name = "W".repeat(24);
+    expect(
+      lab.store.dispatch({
+        type: "bot.create",
+        requestId: randomUUID(),
+        name,
+        title: "Jardin",
+        shape: bot.shape,
+        color: bot.color,
+      }).ok,
+    ).toBe(true);
+    await page.setViewportSize({ width: 320, height: 740 });
+    await page.goto(lab.origin);
+    const tabs = page.getByRole("navigation", { name: "Onglets" });
+    for (const label of ["À votre tour", "Tous mes résultats"]) {
+      await tabs.getByRole("button", { name: label }).click();
+      const filter = page.getByRole("combobox", { name: "Bot" });
+      await filter.selectOption({ label: name });
+      await expect(filter).toBeInViewport({ ratio: 1 });
+      expect(
+        await page
+          .locator(".app-page")
+          .evaluate((el) => el.scrollWidth - el.clientWidth),
+      ).toBeLessThanOrEqual(0);
+    }
   },
 );
