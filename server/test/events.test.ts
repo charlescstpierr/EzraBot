@@ -346,6 +346,7 @@ test('at 10 000 identities younger than the keep period a new id gets 503 and le
   db.close();
   const store = space({ path: s.path }).store;
   const ingress = await listen(store);
+  const pc = await startPc(store);
   try {
     assert.equal((await ingress.post()).status, 503);
     assert.equal((await ingress.post({ triggerId: 'ti_inconnu' })).status, 200, 'an unknown trigger is still only counted');
@@ -353,7 +354,12 @@ test('at 10 000 identities younger than the keep period a new id gets 503 and le
     assert.equal((await ingress.send(signHeaders(SECRET, first.webhookId, body), body)).status, 200, 'a stored id still resolves');
     const events = store.view().events;
     assert.deepEqual([events.receipts, events.unavailable.n, eventWorks(store).length], [10_000, 1, 1]);
+    assert.notEqual(events.unavailable.lastAt, null);
+    // The PC reads `events` without a schema (`src/api.ts`): each field as the store gives it, the refused delivery included.
+    const read = await (await fetch(`${pc.base}/api/view`)).json() as { events: unknown };
+    assert.deepEqual(read.events, JSON.parse(JSON.stringify(events)));
   } finally {
+    await pc.close();
     await ingress.close();
     store.close();
   }
@@ -762,6 +768,27 @@ async function freePort(): Promise<number> {
   return port;
 }
 
+/** The PC server on `store`, with an engine that answers at once. `csrf` is its page token. */
+async function startPc(store: Store) {
+  const engine: Engine = {
+    status: () => READY, catalog: async () => READY, close: async () => {}, onUsage: () => () => {}, run: async () => answered(''),
+  };
+  const worker = createWorker({ store, engines: { chat: engine, doc: engine } });
+  const port = await freePort();
+  const csrf = 'e'.repeat(64);
+  const root = fileURLToPath(new URL('../..', import.meta.url));
+  const server = createHttpServer({ store, worker, engine, port, root, csrfToken: csrf });
+  await new Promise<void>(done => server.listen(port, '127.0.0.1', done));
+  return {
+    base: `http://127.0.0.1:${port}`, csrf,
+    async close() {
+      server.closeAllConnections();
+      await new Promise<void>(done => server.close(() => done()));
+      await worker.close();
+    },
+  };
+}
+
 async function startCompiled(dataDir: string, env: Record<string, string>) {
   const port = await freePort();
   const child = spawn(process.execPath, [fileURLToPath(new URL('../src/main.js', import.meta.url))], {
@@ -796,29 +823,18 @@ test('POST /api/events/commands answers 409 with the code of a refusal that has 
   const s = space();
   account(s.store);
   const id = subscribe(s.store);
-  const engine: Engine = {
-    status: () => READY, catalog: async () => READY, close: async () => {}, onUsage: () => () => {}, run: async () => answered(''),
-  };
-  const worker = createWorker({ store: s.store, engines: { chat: engine, doc: engine } });
-  const port = await freePort();
-  const base = `http://127.0.0.1:${port}`;
-  const csrf = 'e'.repeat(64);
-  const root = fileURLToPath(new URL('../..', import.meta.url));
-  const server = createHttpServer({ store: s.store, worker, engine, port, root, csrfToken: csrf });
-  await new Promise<void>(done => server.listen(port, '127.0.0.1', done));
+  const pc = await startPc(s.store);
   try {
     const expectedRevision = subscriptionOf(s.store, id).revision - 1;
     const stale = { type: 'subscription.reads', requestId: rid(), subscriptionId: id, expectedRevision, reads: [] };
-    const res = await fetch(`${base}/api/events/commands`, {
+    const res = await fetch(`${pc.base}/api/events/commands`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json', origin: base, 'x-mino-csrf': csrf },
+      headers: { 'content-type': 'application/json', origin: pc.base, 'x-mino-csrf': pc.csrf },
       body: JSON.stringify(stale),
     });
     assert.deepEqual([res.status, (await res.json() as { code?: unknown }).code], [409, 'stale_base']);
   } finally {
-    server.closeAllConnections();
-    await new Promise<void>(done => server.close(() => done()));
-    await worker.close();
+    await pc.close();
     s.store.close();
   }
 });

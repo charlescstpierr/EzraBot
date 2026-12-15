@@ -335,16 +335,18 @@ test('a paired device can follow and steer missions but cannot hand a folder to 
       type: 'mission.create', requestId: 'req-pc-coord', projectId: added.id, goal: 'Une page', model: null, effort: null,
       mode: 'coordinated', leadBotId: 'nova', origin: { messageId: 'msg-origine' },
     });
-    const tree = await coordinated.json() as { ok: boolean; id: string };
-    assert.ok(tree.ok, JSON.stringify(tree));
-    const waiting = await h.settle(tree.id, s => s === 'waiting');
-    assert.deepEqual([waiting?.lead, waiting?.tree?.max, typeof waiting?.waiting], [lead, h.missions.detail(tree.id)?.tree?.max, 'string']);
+    const coordinatedReply = await coordinated.json() as { ok: boolean; id: string };
+    assert.ok(coordinatedReply.ok, JSON.stringify(coordinatedReply));
+    const coordinatedId = coordinatedReply.id;
+    const waiting = await h.settle(coordinatedId, s => s === 'waiting');
+    // One turn of the lead, out of the shared budget of a coordinated mission (`AGENT_LIMITS.coordinatedAttempts`).
+    assert.deepEqual([waiting?.lead, waiting?.tree, typeof waiting?.waiting], [lead, { used: 1, max: 8 }, 'string']);
     // The page and the phone read these answers without a schema: each field as the missions give it, a finished attempt included.
     const asSource = (value: unknown) => JSON.parse(JSON.stringify(value)) as unknown;
     const source = h.missions.detail(createdMission.id);
     const project = h.missions.view().projects.find(item => item.id === source?.projectId) ?? null;
     for (const prefix of ['/api', '/m']) {
-      for (const id of [createdMission.id, tree.id]) {
+      for (const id of [createdMission.id, coordinatedId]) {
         const read = await (await fetch(`${base}${prefix}/agents/missions/${id}`)).json();
         assert.deepEqual(read, asSource({ rev: h.missions.rev, mission: h.missions.detail(id), project }), `${prefix}/agents/missions/${id}`);
       }

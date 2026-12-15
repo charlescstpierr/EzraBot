@@ -21799,6 +21799,20 @@
       },
       "status": 200
     },
+    "GET /api/devices (sans Safari)": {
+      "items": {
+        "devices": 0
+      },
+      "schema": "valide",
+      "shape": {
+        ".": "object",
+        ".browserEnabled": "boolean",
+        ".browserWindowExpiresAt": "null",
+        ".devices": "array",
+        ".url": "string"
+      },
+      "status": 200
+    },
     "GET /api/devices (sans téléphone)": {
       "items": {},
       "schema": "valide",

@@ -375,6 +375,13 @@ test('POST /:id/approval answers the agent step shown on the page; the session v
     // A write that answers with the session while the step waits carries it whole: waking an open session changes nothing else.
     const woke = await body(await http.call('POST', '/api/browser-sessions/s1/resume'));
     assert.deepEqual([woke.ok, woke.session?.approval], [true, pending]);
+    // A release without a lease, while nobody holds the session, answers the session as it is, the waiting step with it.
+    const released = await http.call('POST', '/api/browser-sessions/s1/release', { body: {} });
+    const freed = await released.json() as Reply & { snapshot?: unknown; uncertainActions?: unknown };
+    const relisted = (await (await http.call('GET', '/api/browser-sessions')).json() as { sessions: BrowserSessionView[] }).sessions;
+    assert.deepEqual([released.status, freed.ok, freed.snapshot, freed.uncertainActions], [200, true, null, []]);
+    assert.deepEqual([Object.keys(freed.session ?? {}).sort(), freed.session?.approval], [SESSION_FIELDS, pending]);
+    assert.deepEqual(freed.session, relisted.find(session => session.id === 's1'), 'the whole session, as the list gives it');
     assert.equal((await http.call('POST', '/api/browser-sessions/s1/approval', { body: { approvalId: approval.id, approve: 'yes' } })).status, 400);
     assert.equal((await http.call('POST', '/api/browser-sessions/s1/approval', { body: { approvalId: 'autre', approve: true } })).status, 404);
     const foreign = await http.call('POST', '/api/browser-sessions/s1/approval', { headers: { origin: 'http://evil.example' }, body: { approvalId: approval.id, approve: true } });

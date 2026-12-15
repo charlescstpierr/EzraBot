@@ -17,7 +17,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
 import type { BrowserSessionRegistry } from '../src/browser-session.js';
-import { openDevices } from '../src/devices.js';
+import { openDevices, type Devices } from '../src/devices.js';
 import { createEventIngress } from '../src/event-ingress.js';
 import { createHttpServer } from '../src/http.js';
 import { createWorker } from '../src/worker.js';
@@ -378,28 +378,60 @@ async function probePc(fixture: Fixture): Promise<{ routes: Answers; commands: R
 }
 
 /**
+ * A PC server with no desk and no browser session, with `devices` only when given, and its probe target and callers.
+ * `http.ts` answers the routes of what it lacks with its own guards.
+ */
+async function startBarePc(fixture: Fixture, devices?: Devices) {
+  const csrf = 'p'.repeat(64);
+  const worker = createWorker({ store: fixture.store, engines: { chat: ENGINE, doc: ENGINE } });
+  const listening = createServer();
+  const port = await listen(listening);
+  const handler = createHttpServer({
+    store: fixture.store, worker, engine: ENGINE, port, root, csrfToken: csrf, longPollMs: 10, ...(devices ? { devices } : {}),
+  });
+  listening.on('request', (req, res) => handler.emit('request', req, res));
+  return {
+    target: { port, samples: fixture.samples, prepare: async () => {} }, callers: pcCallers(port, csrf),
+    async close() {
+      await closeServer(listening);
+      await worker.close();
+    },
+  };
+}
+
+/**
  * The routes of a PC without « Navigateur des Bots » (no `MINO_BROWSER_IMAGE`) and without phone connection: `http.ts`
  * answers the browser-session routes and the `/api/devices` routes with its own guards. Their keys end with
  * « (sans navigateur) » and « (sans téléphone) ». The devices page shows the `message` of its `/api/devices`.
  */
 async function probePcWithoutBrowser(fixture: Fixture): Promise<{ routes: Answers; views: Record<string, unknown> }> {
-  const csrf = 'p'.repeat(64);
-  const worker = createWorker({ store: fixture.store, engines: { chat: ENGINE, doc: ENGINE } });
-  const listening = createServer();
-  const port = await listen(listening);
-  const handler = createHttpServer({ store: fixture.store, worker, engine: ENGINE, port, root, csrfToken: csrf, longPollMs: 10 });
-  listening.on('request', (req, res) => handler.emit('request', req, res));
+  const { target, callers, close } = await startBarePc(fixture);
   try {
-    const target = { port, samples: fixture.samples, prepare: async () => {} };
-    const callers = pcCallers(port, csrf);
     const guarded = PC_ROUTES.filter(route => route.startsWith('/api/browser-sessions') || route.startsWith('/api/devices'));
     const answers = await probeAll(target, guarded, callers);
     const views = await probeViews(target, { 'GET /api/devices (sans téléphone)': { schema: DEVICE_REFUSAL_SCHEMA } }, callers, 'page');
     const missing = (route: string) => (route.startsWith('/api/devices') ? 'sans téléphone' : 'sans navigateur');
     return { routes: Object.fromEntries(Object.entries(answers).map(([route, byMethod]) => [`${route} (${missing(route)})`, byMethod])), views };
   } finally {
-    await closeServer(listening);
-    await worker.close();
+    await close();
+  }
+}
+
+/**
+ * `/api/devices` on a PC with a phone connection but no Safari connection, as `main.ts` starts it without
+ * `MINO_BROWSER_CLIENT_DIR`: the devices page reads the list with its schema, then disables its Safari button.
+ */
+async function probePcWithoutSafari(fixture: Fixture): Promise<Record<string, unknown>> {
+  const devices = openDevices({ path: join(fixture.dir, 'pc-sans-safari.sqlite'), spaceId: fixture.store.spaceId, publicUrl: 'https://127.0.0.1:1' });
+  try {
+    const { target, callers, close } = await startBarePc(fixture, devices);
+    try {
+      return await probeViews(target, { 'GET /api/devices (sans Safari)': {} }, callers, 'page');
+    } finally {
+      await close();
+    }
+  } finally {
+    devices.close();
   }
 }
 
@@ -452,12 +484,13 @@ export async function probeRoutes(): Promise<Probed> {
   try {
     const pc = await probePc(fixture);
     const withoutBrowser = await probePcWithoutBrowser(fixture);
+    const withoutSafari = await probePcWithoutSafari(fixture);
     const phone = await probePhone(fixture);
     const events = await probeEvents(fixture);
     return {
       routes: { ...pc.routes, ...withoutBrowser.routes, ...phone.routes, ...events },
       commands: { ...pc.commands, ...phone.commands },
-      views: { ...pc.views, ...withoutBrowser.views, ...phone.views },
+      views: { ...pc.views, ...withoutBrowser.views, ...withoutSafari, ...phone.views },
       replies: await probeReplies(),
       phoneCors: phone.cors,
       raw: phone.raw,
