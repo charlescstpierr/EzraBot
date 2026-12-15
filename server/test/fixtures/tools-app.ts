@@ -3,7 +3,6 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 
 import { createServer, type Server } from 'node:http';
-import { isDeepStrictEqual } from 'node:util';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -21,6 +20,7 @@ import { ToolsReplySchema, type PcView, type ToolProposalView, type ToolsReply, 
 import { createWorker } from '../../src/worker.js';
 import { readAsClient } from './client-reads.js';
 import { createFakeProvider, type FakeProvider } from './fake-composio.js';
+import { untilSame } from './until-same.js';
 
 const root = resolve(fileURLToPath(new URL('../../..', import.meta.url)));
 const fixture = fileURLToPath(new URL('./fake-app-server.js', import.meta.url));
@@ -74,16 +74,8 @@ export async function start(options: Options = {}) {
    * `tools` of `/api/view`, which the page reads without a schema, as the desk gives it: each account, link, grant,
    * proposal, source and connection, field by field. A read that crossed a change is asked again; a field lost stays lost.
    */
-  const toolsAsDesk = async (): Promise<PcView['tools']> => {
-    let tools: PcView['tools'] | undefined;
-    for (let i = 0; i < 50; i += 1) {
-      tools = (await view()).tools;
-      if (isDeepStrictEqual(tools, JSON.parse(JSON.stringify(desk.view())))) return tools;
-      await new Promise(r => setTimeout(r, 10));
-    }
-    assert.deepEqual(tools, JSON.parse(JSON.stringify(desk.view())), 'the PC view carries the tools of the desk, field by field');
-    return tools as PcView['tools'];
-  };
+  const toolsAsDesk = (): Promise<PcView['tools']> =>
+    untilSame(async () => (await view()).tools, () => desk.view(), 'the PC view carries the tools of the desk, field by field');
   const read = async (route: string) =>
     readAsClient('GET', `/api/tools/${route}`, await fetch(`${base}/api/tools/${route}`, { headers: { 'x-mino-csrf': CSRF } }));
   const until = async (check: (v: PcView) => boolean, what: string): Promise<PcView> => {

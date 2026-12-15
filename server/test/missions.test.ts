@@ -11,7 +11,7 @@ import { createAgentEngine, type AgentEngineOptions } from '../src/agent-engine.
 import { createAgentRoutes } from '../src/agent-http.js';
 import { createAgentWorker } from '../src/agent-worker.js';
 import { missionOrigins } from '../src/routines.js';
-import { openMissions, titleOf } from '../src/missions.js';
+import { openMissions, titleOf, type CoordinationDeps } from '../src/missions.js';
 import { checkProjectPath, parseCheckCommand } from '../src/project-guard.js';
 import { admissionIn } from './fixtures/admission.js';
 import { viewTypes } from './fixtures/view-types.js';
@@ -288,7 +288,13 @@ test('approvals are declined and recorded, and a tool outside the allowed set st
 
 test('a paired device can follow and steer missions but cannot hand a folder to Mino', async () => {
   const h = harness('edit');
-  const routes = createAgentRoutes({ missions: h.missions, worker: h.worker, engine: h.engine, longPollMs: 50 });
+  // A coordinated mission needs the chat: the lead's identity and the message it comes from.
+  const lead = { botId: 'nova', name: 'Nova', shape: 'radish', color: '#5b7bd5' };
+  const coordination: CoordinationDeps = {
+    bot: id => id === 'nova' ? lead : null,
+    origin: id => id === 'msg-origine' ? { text: 'Ajoute une page.' } : null,
+  };
+  const routes = createAgentRoutes({ missions: h.missions, worker: h.worker, engine: h.engine, longPollMs: 50, coordination });
   // As the phone server does, the caller checks the device again after a wait: a revoked device gets 401.
   let revoked = false;
   const recheck = () => { if (revoked) throw new Error('Appareil retiré.'); };
@@ -324,13 +330,24 @@ test('a paired device can follow and steer missions but cannot hand a folder to 
     const detail = await (await fetch(`${base}/m/agents/missions/${createdMission.id}`)).json() as { mission: { status: string }; project: { name: string } };
     assert.equal(detail.mission.status, 'review');
     assert.equal(detail.project.name, 'site');
+    // The lead's turn ends without a decision: the coordinated mission waits for the person, with its lead and shared budget.
+    const coordinated = await post('/api/agents/commands', {
+      type: 'mission.create', requestId: 'req-pc-coord', projectId: added.id, goal: 'Une page', model: null, effort: null,
+      mode: 'coordinated', leadBotId: 'nova', origin: { messageId: 'msg-origine' },
+    });
+    const tree = await coordinated.json() as { ok: boolean; id: string };
+    assert.ok(tree.ok, JSON.stringify(tree));
+    const waiting = await h.settle(tree.id, s => s === 'waiting');
+    assert.deepEqual([waiting?.lead, waiting?.tree?.max, typeof waiting?.waiting], [lead, h.missions.detail(tree.id)?.tree?.max, 'string']);
     // The page and the phone read these answers without a schema: each field as the missions give it, a finished attempt included.
     const asSource = (value: unknown) => JSON.parse(JSON.stringify(value)) as unknown;
     const source = h.missions.detail(createdMission.id);
     const project = h.missions.view().projects.find(item => item.id === source?.projectId) ?? null;
     for (const prefix of ['/api', '/m']) {
-      const read = await (await fetch(`${base}${prefix}/agents/missions/${createdMission.id}`)).json();
-      assert.deepEqual(read, asSource({ rev: h.missions.rev, mission: source, project }), `${prefix}/agents/missions/:id`);
+      for (const id of [createdMission.id, tree.id]) {
+        const read = await (await fetch(`${base}${prefix}/agents/missions/${id}`)).json();
+        assert.deepEqual(read, asSource({ rev: h.missions.rev, mission: h.missions.detail(id), project }), `${prefix}/agents/missions/${id}`);
+      }
       const projects = h.missions.view().projects.filter(item => prefix === '/api' || !item.archived);
       const agents = await (await fetch(`${base}${prefix}/agents/view`)).json();
       assert.deepEqual(agents, asSource({ ...h.missions.view(), projects, engine: h.engine.status() }), `${prefix}/agents/view`);

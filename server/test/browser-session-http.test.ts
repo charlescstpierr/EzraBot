@@ -358,9 +358,10 @@ test('POST /api/browser-sessions opens a public address with 201 and a generated
 
 test('POST /:id/approval answers the agent step shown on the page; the session view and its stream carry it, and an old id gets 404', async () => {
   const { registry, http, open } = await setup();
+  let stream: Awaited<ReturnType<typeof openStream>> | undefined;
   try {
     await open('s1');
-    const stream = await openStream(http.base, 's1');
+    stream = await openStream(http.base, 's1');
     const waiting = registry.askApproval('s1', { action: 'click', detail: 'Cliquer sur « #ok »' });
     const shown = await stream.next('session', data => data.approval !== null && data.approval !== undefined);
     const approval = shown.approval as { id: string; action: string; detail: string };
@@ -371,6 +372,9 @@ test('POST /:id/approval answers the agent step shown on the page; the session v
     assert.deepEqual([Object.keys(pending ?? {}).sort(), pending?.id, pending?.action, pending?.detail],
       [APPROVAL_FIELDS, approval.id, 'click', 'Cliquer sur « #ok »']);
     assert(Number.isFinite(pending?.requestedAt));
+    // A write that answers with the session while the step waits carries it whole: waking an open session changes nothing else.
+    const woke = await body(await http.call('POST', '/api/browser-sessions/s1/resume'));
+    assert.deepEqual([woke.ok, woke.session?.approval], [true, pending]);
     assert.equal((await http.call('POST', '/api/browser-sessions/s1/approval', { body: { approvalId: approval.id, approve: 'yes' } })).status, 400);
     assert.equal((await http.call('POST', '/api/browser-sessions/s1/approval', { body: { approvalId: 'autre', approve: true } })).status, 404);
     const foreign = await http.call('POST', '/api/browser-sessions/s1/approval', { headers: { origin: 'http://evil.example' }, body: { approvalId: approval.id, approve: true } });
@@ -389,8 +393,10 @@ test('POST /:id/approval answers the agent step shown on the page; the session v
     await stream.next('session', data => data.approval === null);
     const again = await http.call('POST', '/api/browser-sessions/s1/approval', { body: { approvalId: approval.id, approve: true } });
     assert.equal(again.status, 404);
-    stream.close();
   } finally {
+    // A failed check must not leave the step waiting on its 120-second timer: closing the sessions settles it at once.
+    stream?.close();
+    await registry.closeAll();
     await http.close();
   }
 });
