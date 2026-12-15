@@ -37,6 +37,7 @@ import {
   storageWrite,
 } from "./pending";
 import type { FrozenSend, SendAttempt, SendBook } from "./send-book";
+import { FrozenSendNote } from "./frozen-send";
 import { PROVIDER, type useDictation, type useSpeechPlayback } from "./voice";
 import { useDismiss } from "./dismiss";
 import { proposeFrom } from "../memory/proposals";
@@ -109,25 +110,37 @@ export function withText(draft: PromptContent, value: string): PromptContent {
 const shown = new Set<string>();
 const count = (n: number, one: string, many: string) =>
   n ? [`${n} ${n > 1 ? many : one}`] : [];
-/** Says exactly what came back with a draft after a reload or a closed page; null when nothing came back. */
+/** True when the text and text files of the draft are those of the frozen send. */
+const textFrozen = (held: FrozenSend | null, draft: PromptContent) =>
+  held !== null &&
+  trimForSend(draft.text, draft.mentions ?? []).text === held.command.text &&
+  JSON.stringify(draft.files) === JSON.stringify(held.command.attachments);
+/** True when the temporary files of the composer are exactly those the frozen send cites. */
+const stagedFrozen = (held: FrozenSend, staged: readonly Staged[]) =>
+  JSON.stringify(staged.map((s) => s.file?.id ?? null)) ===
+  JSON.stringify(held.command.files ?? []);
+/**
+ * Says exactly what came back with a draft after a reload or a closed page; null when nothing came back.
+ * A temporary file comes back as a server reference only: the file itself may have expired.
+ */
 function resumeNote(
   draft: PromptContent,
   staged: readonly Staged[],
-  pending: boolean,
+  frozen: boolean,
 ): string | null {
   const parts = [
     ...(draft.text.trim() ? ["le texte"] : []),
     ...count(draft.files.length, "fichier texte", "fichiers texte"),
-    ...count(staged.length, "fichier temporaire", "fichiers temporaires"),
   ];
-  if (!parts.length) return null;
-  const listed =
-    parts.length > 1
-      ? `${parts.slice(0, -1).join(", ")} et ${parts.at(-1)}`
-      : parts[0];
-  return `${pending ? "Message" : "Brouillon"} retrouvé sur cet appareil : ${listed}.${
-    staged.length ? " Un fichier temporaire expire 24 h après son dépôt." : ""
-  }`;
+  if (!parts.length && !staged.length) return null;
+  const listed = parts.length ? ` : ${parts.join(" et ")}` : "";
+  const references =
+    staged.length === 0
+      ? ""
+      : staged.length === 1
+        ? " Seule la référence du fichier temporaire revient : joignez-le à nouveau s’il a expiré (24 h après son dépôt)."
+        : ` Seule la référence des ${staged.length} fichiers temporaires revient : joignez-les à nouveau s’ils ont expiré (24 h après leur dépôt).`;
+  return `${frozen ? "Message" : "Brouillon"} retrouvé sur cet appareil${listed}.${references}`;
 }
 // The same element each render, so typing never draws these icons again.
 const PLUS_ICON = <Plus size={18} aria-hidden="true" />;
@@ -243,11 +256,23 @@ export function ChatComposer({
     return legacy;
   });
   const pendingRef = useRef(pending);
-  const [resumed, setResumed] = useState(() =>
-    shown.has(draftId)
-      ? null
-      : resumeNote(initial, readStaged(stagedKey), pending !== null),
+  const [resumed, setResumed] = useState(() => {
+    if (shown.has(draftId)) return null;
+    const restored = readStaged(stagedKey);
+    return resumeNote(
+      initial,
+      restored,
+      pending !== null &&
+        textFrozen(pending, initial) &&
+        stagedFrozen(pending, restored),
+    );
+  });
+  // Follows only whether the typed draft is the frozen send, so typing renders nothing more.
+  const [draftTextFrozen, setDraftTextFrozen] = useState(() =>
+    textFrozen(pending, initial),
   );
+  const follow = () =>
+    setDraftTextFrozen(textFrozen(pendingRef.current, current.current));
   const [network, setNetwork] = useState<"offline" | "back" | null>(() =>
     navigator.onLine === false ? "offline" : null,
   );
@@ -440,6 +465,7 @@ export function ChatComposer({
   function syncDraftUi(next: PromptContent, fromDom: boolean) {
     current.current = next;
     settle();
+    follow();
     const nextHasText = next.text.trim().length > 0;
     if (nextHasText !== hasTextRef.current) {
       hasTextRef.current = nextHasText;
@@ -464,6 +490,7 @@ export function ChatComposer({
   function hold(next: FrozenSend | null) {
     pendingRef.current = next;
     setPending(next);
+    follow();
   }
   /** Changes this thread's draft in the composer shown now, or in storage when no composer shows it. */
   function reach(edit: DraftEdit, save = true) {
@@ -728,6 +755,8 @@ export function ChatComposer({
   const loadingFiles = useRef(false);
   const [readingFiles, setReadingFiles] = useState(false);
   const staged = useStaged(stagedKey);
+  // Only the files the frozen send cites are bound to it: a file added since stays free.
+  const held = useMemo(() => new Set(pending?.command.files ?? []), [pending]);
   const attached = () =>
     current.current.files.length + readStaged(stagedKey).length;
   /** Reads text files for the composer. Throws the message of the first file it refuses. */
@@ -956,7 +985,8 @@ export function ChatComposer({
         draftStatus !== "durable" && (
           <p role="status">
             Le stockage local est indisponible ou plein : ce brouillon reste
-            dans cette page seulement. Gardez-la ouverte pour ne pas le perdre.
+            dans cette page seulement. Gardez cette page ouverte pour ne pas le
+            perdre.
           </p>
         )
       )}
@@ -989,12 +1019,11 @@ export function ChatComposer({
         </p>
       )}
       {pending && !busy && (
-        <p role="status">
-          Un envoi attend sa confirmation. Réessayez avec la même commande.
-          {pending.command.type === "message.send" &&
-            pending.command.source &&
-            " Il cite la version de document choisie."}
-        </p>
+        <FrozenSendNote
+          held={pending}
+          staged={staged}
+          draftIsFrozen={draftTextFrozen && stagedFrozen(pending, staged)}
+        />
       )}
       {waitingElsewhere.map((id) => (
         <p role="status" key={id}>
@@ -1023,7 +1052,7 @@ export function ChatComposer({
       <ComposerFiles
         texts={files}
         staged={staged}
-        locked={pending !== null}
+        held={held}
         removeText={(i) =>
           change({
             ...current.current,
@@ -1153,6 +1182,7 @@ export function ChatComposer({
                 : { ...prev, text: value };
             current.current = next;
             settle();
+            follow();
             drafts.writeSoon(port.view.spaceId, scope, next);
             const nextHasText = value.trim().length > 0;
             if (nextHasText !== hasTextRef.current) {

@@ -186,32 +186,32 @@ const LOADING_ICON = <LoaderCircle size={18} aria-hidden="true" />;
 const REMOVE_ICON = <X size={16} aria-hidden="true" />;
 
 /** What a file of the composer is now: read text in the draft, or bytes waiting on the server until a message takes them. */
-function stagedState(staged: Staged, locked: boolean): string {
+function stagedState(staged: Staged, bound: boolean): string {
   return [
     BADGES[staged.mediaType],
     ...(staged.file
       ? [...details(staged.file), "temporaire"]
       : [size(staged.size), "dépôt en cours…"]),
-    ...(locked ? ["lié à l’envoi en attente"] : []),
+    ...(bound ? ["lié à l’envoi en attente"] : []),
   ].join(" · ");
 }
 
 /**
  * The files of the draft, before the send. Text files are read here and kept in the draft; other files are temporary uploads.
- * `locked` while a send holds the uploads: removing one then could race the request that cites it.
+ * `held` names the uploads a pending send cites: removing one then could race that request. Others stay removable.
  * After a removal the focus goes to the next file's button, or back to the message when none is left.
  */
 export function ComposerFiles({
   texts,
   staged,
-  locked,
+  held,
   removeText,
   removeStaged,
   focusMessage,
 }: {
   texts: readonly DraftFile[];
   staged: readonly Staged[];
-  locked: boolean;
+  held: ReadonlySet<string>;
   removeText(index: number): void;
   removeStaged(key: string): void;
   focusMessage(): void;
@@ -272,8 +272,9 @@ export function ComposerFiles({
       )}
       {staged.length > 0 && (
         <ul className="ez-attach-list" aria-label="Fichiers joints">
-          {staged.map((s, i) =>
-            chip(
+          {staged.map((s, i) => {
+            const bound = s.file !== null && held.has(s.file.id);
+            return chip(
               s.key,
               s.name,
               !s.file ? (
@@ -285,11 +286,11 @@ export function ComposerFiles({
               ) : (
                 DOCUMENT_ICON
               ),
-              stagedState(s, locked),
+              stagedState(s, bound),
               removing(texts.length + i, () => removeStaged(s.key)),
-              { busy: !s.file, disabled: locked },
-            ),
-          )}
+              { busy: !s.file, disabled: bound },
+            );
+          })}
         </ul>
       )}
     </div>

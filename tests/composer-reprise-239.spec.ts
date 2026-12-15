@@ -21,6 +21,10 @@ const input = (page: Page) =>
 const remove = (page: Page, name: string) =>
   page.getByRole("button", { name: `Retirer ${name}`, exact: true });
 const note = (page: Page) => page.locator(".ez-attach-note");
+const pendingNote = (page: Page) =>
+  page
+    .getByRole("status")
+    .filter({ hasText: "Un envoi attend sa confirmation" });
 const texts = (page: Page) =>
   page.getByLabel("Joindre des fichiers texte", { exact: true });
 const rich = (page: Page) =>
@@ -150,7 +154,7 @@ test("après un rechargement, chaque fil retrouve son brouillon avec un rappel e
   await expect(tab(page, first)).toHaveAttribute("aria-pressed", "true");
   await expect(input(page)).toHaveValue(`Brouillon du premier fil ${mark}`);
   await expect(note(page)).toHaveText(
-    "Brouillon retrouvé sur cet appareil : le texte, 1 fichier texte et 1 fichier temporaire. Un fichier temporaire expire 24 h après son dépôt.",
+    "Brouillon retrouvé sur cet appareil : le texte et 1 fichier texte. Seule la référence du fichier temporaire revient : joignez-le à nouveau s’il a expiré (24 h après son dépôt).",
   );
   await expect(note(page)).toHaveAttribute("role", "status");
   // The reminder stays with its own thread.
@@ -203,11 +207,10 @@ test("un envoi sans confirmation revient comme message en attente, distinct du r
   await expect(note(page)).toHaveText(
     "Message retrouvé sur cet appareil : le texte.",
   );
-  await expect(
-    page.getByText(
-      "Un envoi attend sa confirmation. Réessayez avec la même commande.",
-    ),
-  ).toBeVisible();
+  await expect(pendingNote(page)).toContainText(
+    "Un envoi attend sa confirmation. « Réessayer » renvoie le message en attente tel quel.",
+  );
+  await expect(pendingNote(page)).not.toContainText("brouillon");
   await expect(
     page.getByRole("button", { name: "Envoyer le message" }),
   ).toHaveText("Réessayer");
@@ -215,6 +218,121 @@ test("un envoi sans confirmation revient comme message en attente, distinct du r
   expect(await retry.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(
     true,
   );
+  await page.waitForTimeout(300);
+  expect(sent).toHaveLength(1);
+});
+
+test("un brouillon changé pendant un envoi incertain reste à part : Réessayer renvoie le message figé", async ({
+  page,
+}) => {
+  const sent = watchSends(page);
+  await page.goto("/");
+  await expect(input(page)).toBeEnabled();
+  await newThread(page, `Figé ${Date.now().toString(36)}`);
+  await page.route("**/api/commands", (route) =>
+    route.request().postDataJSON()?.type === "message.say"
+      ? route.abort()
+      : route.continue(),
+  );
+  await input(page).fill("Texte A");
+  await texts(page).setInputFiles({
+    name: "A.txt",
+    mimeType: "text/plain",
+    buffer: Buffer.from("Contenu A"),
+  });
+  await expect(remove(page, "A.txt")).toBeVisible();
+  await input(page).press("Enter");
+  await expect(pendingNote(page)).toBeVisible();
+  expect(sent).toHaveLength(1);
+
+  // The draft changes while the send waits: A.txt out, text B and B.png in.
+  await remove(page, "A.txt").click();
+  await input(page).fill("Texte B");
+  await rich(page).setInputFiles({ ...IMAGE, name: "B.png" });
+  await expect(
+    page
+      .getByRole("list", { name: "Fichiers joints" })
+      .locator('[aria-busy="true"]'),
+  ).toHaveCount(0);
+  await page.reload();
+  await expect(input(page)).toHaveValue("Texte B");
+
+  // The reminder speaks of the draft, the pending note of the frozen message.
+  await expect(note(page)).toHaveText(
+    "Brouillon retrouvé sur cet appareil : le texte. Seule la référence du fichier temporaire revient : joignez-le à nouveau s’il a expiré (24 h après son dépôt).",
+  );
+  await expect(pendingNote(page)).toContainText(
+    "« Réessayer » renvoie le message en attente, pas votre brouillon, qui reste ici.",
+  );
+  const chip = page
+    .getByRole("list", { name: "Fichiers joints" })
+    .getByRole("listitem")
+    .filter({ hasText: "B.png" });
+  await expect(chip).not.toContainText("lié à l’envoi en attente");
+  await expect(remove(page, "B.png")).toBeEnabled();
+  await pendingNote(page).getByText("Voir le message en attente").click();
+  await expect(pendingNote(page).getByRole("blockquote")).toHaveText("Texte A");
+  await expect(
+    pendingNote(page).getByRole("list", {
+      name: "Pièces du message en attente",
+    }),
+  ).toHaveText("A.txt · texte");
+  await page.waitForTimeout(300);
+  expect(sent).toHaveLength(1);
+
+  // Retry sends A with A.txt; draft B and B.png stay.
+  await page.unroute("**/api/commands");
+  await page.getByRole("button", { name: "Envoyer le message" }).click();
+  await expect(pendingNote(page)).toHaveCount(0);
+  const retried = sent.at(-1) as {
+    text: string;
+    attachments: { name: string }[];
+    files?: string[];
+  };
+  expect(retried.text).toBe("Texte A");
+  expect(retried.attachments.map((a) => a.name)).toEqual(["A.txt"]);
+  expect(retried.files ?? []).toEqual([]);
+  await expect(input(page)).toHaveValue("Texte B");
+  await expect(remove(page, "B.png")).toBeEnabled();
+});
+
+test("seules les pièces citées par l’envoi en attente y sont liées, chacune nommée", async ({
+  page,
+}) => {
+  const sent = watchSends(page);
+  await page.goto("/");
+  await expect(input(page)).toBeEnabled();
+  await newThread(page, `Liées ${Date.now().toString(36)}`);
+  await page.route("**/api/commands", (route) =>
+    route.request().postDataJSON()?.type === "message.say"
+      ? route.abort()
+      : route.continue(),
+  );
+  const files = page.getByRole("list", { name: "Fichiers joints" });
+  await input(page).fill("Texte A");
+  await rich(page).setInputFiles({ ...IMAGE, name: "A.png" });
+  await expect(files.locator('[aria-busy="true"]')).toHaveCount(0);
+  await input(page).press("Enter");
+  await expect(pendingNote(page)).toBeVisible();
+  await rich(page).setInputFiles({ ...IMAGE, name: "B.png" });
+  await expect(files.locator('[aria-busy="true"]')).toHaveCount(0);
+  await page.reload();
+
+  await expect(note(page)).toHaveText(
+    "Brouillon retrouvé sur cet appareil : le texte. Seule la référence des 2 fichiers temporaires revient : joignez-les à nouveau s’ils ont expiré (24 h après leur dépôt).",
+  );
+  const chip = (name: string) =>
+    files.getByRole("listitem").filter({ hasText: name });
+  await expect(chip("A.png")).toContainText("lié à l’envoi en attente");
+  await expect(remove(page, "A.png")).toBeDisabled();
+  await expect(chip("B.png")).not.toContainText("lié à l’envoi en attente");
+  await expect(remove(page, "B.png")).toBeEnabled();
+  await pendingNote(page).getByText("Voir le message en attente").click();
+  await expect(
+    pendingNote(page).getByRole("list", {
+      name: "Pièces du message en attente",
+    }),
+  ).toHaveText("A.png · temporaire");
   await page.waitForTimeout(300);
   expect(sent).toHaveLength(1);
 });
@@ -236,7 +354,7 @@ test("un stockage plein est signalé et aucun brouillon n’est annoncé comme r
   await input(page).blur();
   await expect(
     page.getByText(
-      "Le stockage local est indisponible ou plein : ce brouillon reste dans cette page seulement. Gardez-la ouverte pour ne pas le perdre.",
+      "Le stockage local est indisponible ou plein : ce brouillon reste dans cette page seulement. Gardez cette page ouverte pour ne pas le perdre.",
     ),
   ).toBeVisible();
   await page.reload();

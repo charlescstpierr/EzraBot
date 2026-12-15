@@ -118,3 +118,52 @@
   border-radius: 20px;
   font-size: 13px;
 }
+
+/* The send that waits for its confirmation, apart from the draft. */
+.ez-pending {
+  margin: 0 0 8px;
+  padding: 8px 12px;
+  border: 1px solid var(--ez-border);
+  border-radius: 12px;
+  background: var(--ez-surface-subtle);
+  color: var(--ez-foreground);
+  font-size: 12px;
+  line-height: 1.4;
+}
+.ez-pending p {
+  margin: 0;
+}
+.ez-pending summary {
+  margin-top: 4px;
+  color: var(--ez-muted-foreground);
+  cursor: pointer;
+}
+.ez-pending summary:focus-visible {
+  outline: 2px solid var(--ez-ring);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+/* Bounded, so opening the message keeps the composer in view on a small phone. */
+.ez-pending-body {
+  max-height: 4.2em;
+  overflow-y: auto;
+}
+@media (min-width: 601px) {
+  .ez-pending-body {
+    max-height: 10em;
+  }
+}
+.ez-pending blockquote {
+  margin: 6px 0 0;
+  padding: 0 0 0 8px;
+  border-left: 2px solid var(--ez-border);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.ez-pending ul {
+  margin: 6px 0 0;
+  padding: 0;
+  list-style: none;
+  color: var(--ez-muted-foreground);
+  overflow-wrap: anywhere;
+}
