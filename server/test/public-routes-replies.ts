@@ -147,7 +147,7 @@ export async function probeViews(
 }
 
 const json = (value: unknown) => JSON.stringify(value);
-const SESSION = '/api/browser-sessions/reponse-session';
+const SESSION_PATH = '/api/browser-sessions/reponse-session';
 
 /**
  * The successful writes of the PC page and of the devices page: a mission, a store command, a file, a profile photo,
@@ -196,12 +196,12 @@ async function pcReplies(
   await write('POST /api/channels/telegram/release-unknown');
   await write('POST /api/browser-sessions', { body: json({ url: 'https://example.com/', sessionId: 'reponse-session' }) });
   const takeover = { body: json({ controllerId: 'reponse' }), unread: ['.lease.acquiredAt'] };
-  const lease = (await write(`POST ${SESSION}/takeover`, takeover)).lease as { leaseId?: string; generation?: number } | undefined;
-  await write(`POST ${SESSION}/input`, { body: json({ kind: 'text', text: 'a', leaseId: lease?.leaseId, generation: lease?.generation }) });
-  await write(`POST ${SESSION}/release`, { body: json({ leaseId: lease?.leaseId }) });
-  await write(`POST ${SESSION}/suspend`);
-  await write(`POST ${SESSION}/resume`);
-  await write(`DELETE ${SESSION}`);
+  const lease = (await write(`POST ${SESSION_PATH}/takeover`, takeover)).lease as { leaseId?: string; generation?: number } | undefined;
+  await write(`POST ${SESSION_PATH}/input`, { body: json({ kind: 'text', text: 'a', leaseId: lease?.leaseId, generation: lease?.generation }) });
+  await write(`POST ${SESSION_PATH}/release`, { body: json({ leaseId: lease?.leaseId }) });
+  await write(`POST ${SESSION_PATH}/suspend`);
+  await write(`POST ${SESSION_PATH}/resume`);
+  await write(`DELETE ${SESSION_PATH}`);
   return results;
 }
 

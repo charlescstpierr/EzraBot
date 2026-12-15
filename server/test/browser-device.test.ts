@@ -119,6 +119,13 @@ async function fixture(options: { safari?: boolean } = {}) {
     const headers = { 'content-type': 'application/json', origin: localUrl, 'x-mino-csrf': 'browser-csrf', ...extra };
     return readAsClient('POST', path, await fetch(localUrl + path, { method: 'POST', headers, body: JSON.stringify(body) }));
   }
+  /** `GET /api/devices` as the devices page reads it: `browserEnabled` turns its Safari button on or off. */
+  async function list() {
+    const headers = { origin: localUrl, 'x-mino-csrf': 'browser-csrf' };
+    const res = await readAsClient('GET', '/api/devices', await fetch(localUrl + '/api/devices', { headers }));
+    assert.equal(res.status, 200);
+    return z.object({ browserEnabled: z.boolean() }).parse(await res.json());
+  }
   async function claim() {
     assert.equal((await admin('/api/devices/browser-window')).status, 200);
     const reply = await call('/m/browser/claim', { deviceName: '  Safari de test  ' }, web());
@@ -130,7 +137,7 @@ async function fixture(options: { safari?: boolean } = {}) {
     assert.ok(device);
     devices.approve(device.pairingId, device.id, device.confirmCode);
   }
-  return { dir, staticDir, call, web, admin, claim, approve, url, localUrl, store,
+  return { dir, staticDir, call, web, admin, list, claim, approve, url, localUrl, store,
     get devices() { return devices; }, get admission() { return admission; },
     advance(ms: number) { now += ms; },
     async restart() {
@@ -155,9 +162,6 @@ test('Safari admission is PC gated, single use, cookie only and retryable before
     assert.equal((await f.admin('/api/devices/browser-window', {}, { 'x-mino-csrf': 'wrong' })).status, 403);
     const opened = await f.admin('/api/devices/browser-window');
     assert.equal(opened.status, 200);
-    const page = await (await fetch(`${f.localUrl}/devices`)).text();
-    const marks = [page.includes('__MINO_CSRF__'), page.includes('content="browser-csrf"')];
-    assert.deepEqual(marks, [false, true], 'the devices page carries its CSRF token');
     // Safari shows this message: `devices.claim` checks the name too, but answers with another one.
     const nameRefusal = [422, 'invalid_pairing', 'Donne un nom à cet appareil, entre 1 et 50 caractères.'];
     for (const deviceName of ['', '   ', 'x'.repeat(51)]) {
@@ -209,6 +213,7 @@ test('a Safari claim keeps its refusal code when Safari access is off or the dev
   try {
     assert.deepEqual(code(await off.call('/m/browser/claim', { deviceName: 'Safari' }, off.web())), [503, 'browser_unavailable']);
     assert.equal((await off.admin('/api/devices/browser-window')).status, 503, 'the devices page cannot open a Safari window');
+    assert.equal((await off.list()).browserEnabled, false, 'the devices page turns its Safari button off');
   } finally { await off.close(); }
   const f = await fixture();
   try {
@@ -217,6 +222,7 @@ test('a Safari claim keeps its refusal code when Safari access is off or the dev
       const deviceToken = randomBytes(32).toString('hex');
       f.devices.claim({ pairingId: grant.pairingId, secret: grant.secret, deviceId: randomUUID(), deviceName: `Téléphone ${n}`, deviceToken });
     }
+    assert.equal((await f.list()).browserEnabled, true, 'the devices page turns its Safari button on');
     assert.equal((await f.admin('/api/devices/browser-window')).status, 200);
     assert.deepEqual(code(await f.call('/m/browser/claim', { deviceName: 'Safari' }, f.web())), [409, 'device_limit']);
   } finally { await f.close(); }

@@ -410,7 +410,8 @@ test('POST /:id/approval answers the agent step shown on the page; the session v
 
 test('the suspend reply tells the real session: a step the Bot asks while Podman freezes comes back in it', async () => {
   // `busy` runs only before `driver.pause`: the Bot can still ask for approval while it waits. This race is a product
-  // defect tracked in #230; the test only checks that the reply says what the session holds.
+  // defect tracked in #230; the test only checks that the reply says what the session holds. When #230 is fixed, this
+  // test changes with it: a red here then is the fix, not a regression.
   const { fake, registry, http, open } = await setup();
   const stop = new AbortController();
   let thaw = () => {};
