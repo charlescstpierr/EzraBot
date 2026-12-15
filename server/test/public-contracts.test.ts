@@ -112,7 +112,8 @@ test('the client read check refuses a tools answer without ok: true, even when i
 
 test('each client definition that client-reads.ts copies keeps the text it was copied from', () => {
   for (const { copy, file, start, end, sha256 } of COPIED_SOURCES) {
-    const source = readFileSync(new URL(`../../${file}`, import.meta.url), 'utf8');
+    // A checkout with Windows line ends keeps the same text.
+    const source = readFileSync(new URL(`../../${file}`, import.meta.url), 'utf8').replace(/\r\n/g, '\n');
     const at = source.indexOf(start);
     assert.ok(at >= 0 && source.indexOf(start, at + 1) < 0, `${file} : « ${start.trim()} » doit apparaître une seule fois.`);
     const close = source.indexOf(end, at);

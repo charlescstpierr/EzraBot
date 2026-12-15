@@ -137,6 +137,8 @@ export function readIssues(reader: Reader, body: unknown): string[] {
  */
 const COMMAND_REFUSALS = [400, 403, 409, 413, 415, 422];
 const SESSION_CODES = ['space_mismatch', 'device_unauthorized', 'pairing_pending'];
+/** A real phone or Safari sends its own origin: it never receives `origin_refused`, so that refusal keeps its own shape. */
+const UNREAD_CODES = [...SESSION_CODES, 'origin_refused'];
 
 /**
  * Fails when a client reads the successful answer of `method url` with a schema that rejects `body`. On a refusal, the
@@ -151,7 +153,7 @@ export function assertClientRead(method: string, url: string, status: number, bo
     assert.deepEqual(readIssues(reader, body), [], `${method} ${url} : le client rejette cette réponse ${status}.`);
   } else if (path === '/m/commands') {
     const code = (body as { code?: unknown } | null)?.code;
-    if (!COMMAND_REFUSALS.includes(status) || SESSION_CODES.includes(String(code))) return;
+    if (!COMMAND_REFUSALS.includes(status) || UNREAD_CODES.includes(String(code))) return;
     const refusal = MobileReplySchema.safeParse(body);
     assert.ok(refusal.success && !refusal.data.ok, `${method} ${url} : le téléphone ne lit pas ce refus ${status}.`);
   } else if (path?.startsWith('/m/')) {

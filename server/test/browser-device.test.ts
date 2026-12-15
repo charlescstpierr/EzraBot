@@ -122,8 +122,9 @@ async function fixture(options: { safari?: boolean } = {}) {
             // Like `checked` in `mobile/src/browser.ts`: Safari refuses a session whose address is not this PC's.
             const sessionUrl = (data as { session?: { url?: unknown } } | null)?.session?.url;
             if (path.startsWith('/m/browser/') && typeof sessionUrl === 'string') assert.equal(new URL(sessionUrl).href, new URL(url).href);
-            // Like `readSecret` (`browser.ts`) and `runRefresh` (`controller.ts`): Safari drops a session or a status that
-            // names another space, or another device than the one its cookie claimed.
+            // The session and the status keep the space of this PC and the device that the cookie claimed: `runRefresh`
+            // (`controller.ts`) drops a status that names another one, and `readSecret` (`browser.ts`) clears the data
+            // of the old space when the session changes.
             type Identity = { deviceId: string; spaceId: string };
             const ok = (res.statusCode ?? 0) < 300;
             const named = !ok ? undefined : path === '/m/pair/status' ? data as Identity
@@ -285,6 +286,8 @@ test('Safari sends commands as its transport does, and reads an accepted command
     assert.equal(refused.status, 409);
     const refusal = MobileReplySchema.parse(refused.body);
     assert.ok(!refusal.ok && refusal.view, 'Safari marks the command refused and applies the view of the refusal');
+    // A session code (`space_mismatch`…) would end the pairing instead (`createTransport` in `network.ts`).
+    assert.equal(refusal.code, 'not_found');
   } finally { await f.close(); }
 });
 
