@@ -1,5 +1,13 @@
-import { useRef, useState } from "react";
-import { Plus, Check, Trash2, RefreshCw } from "lucide-react";
+import { useEffect, useId, useRef, useState } from "react";
+import {
+  Plus,
+  Check,
+  Trash2,
+  RefreshCw,
+  Circle,
+  CircleCheck,
+  MessageCircle,
+} from "lucide-react";
 import catalogue from "../../server/assets/mascots.json";
 import {
   CONTEXT_SIZES,
@@ -243,10 +251,113 @@ const BLANK = {
   replyStyle: DEFAULT_REPLY_STYLE,
   contextSize: DEFAULT_CONTEXT_SIZE,
 };
-export function CharacterCreate({
+/** The Bots page: the choice of a Bot, then its settings, or the form of a new one. */
+export function CharactersPage({
   port,
+  botId,
   showPageError,
 }: {
+  port: Port;
+  botId?: string;
+  showPageError: (message: string) => void;
+}) {
+  const created = useRef<string | null>(null);
+  function focusCreated(button: HTMLButtonElement | null) {
+    if (!button || created.current !== botId) return;
+    created.current = null;
+    button.focus();
+  }
+  return (
+    <>
+      <BotChoice port={port} botId={botId} openRef={focusCreated} />
+      {botId ? (
+        <CharacterPanel key={botId} port={port} botId={botId} />
+      ) : (
+        <CharacterCreate
+          key={port.view.spaceId}
+          onCreated={(id) => {
+            created.current = id;
+            port.go({ page: "characters", botId: id });
+          }}
+          port={port}
+          showPageError={showPageError}
+        />
+      )}
+    </>
+  );
+}
+/** One row per Bot. The chosen row carries the only way into its thread, so the choice and the start sit together. */
+function BotChoice({
+  port,
+  botId,
+  openRef,
+}: {
+  port: Port;
+  botId?: string;
+  openRef: (button: HTMLButtonElement | null) => void;
+}) {
+  const about = useId();
+  return (
+    <ul className="ez-bot-choice" aria-label="Bots">
+      {port.view.bots.map((bot) => {
+        const chosen = bot.id === botId;
+        return (
+          <li key={bot.id} className={chosen ? "chosen" : undefined}>
+            <button
+              className="ez-bot-pick"
+              aria-label={bot.name}
+              aria-describedby={`${about}${bot.id}`}
+              aria-current={chosen || undefined}
+              onClick={() => port.go({ page: "characters", botId: bot.id })}
+            >
+              <Mascot shape={bot.shape} color={bot.color} size={34} />
+              <span className="ez-bot-text">
+                <strong>{bot.name}</strong>
+                <span id={`${about}${bot.id}`}>
+                  {bot.title && <small>{bot.title}</small>}
+                  <small>Moteur : {engineName(bot.engine)}</small>
+                </span>
+              </span>
+              {chosen ? (
+                <CircleCheck size={20} aria-hidden="true" />
+              ) : (
+                <Circle size={20} aria-hidden="true" />
+              )}
+            </button>
+            {chosen && (
+              <button
+                ref={openRef}
+                className="black ez-bot-open"
+                onClick={() => port.go({ page: "chat", botId: bot.id })}
+              >
+                Ouvrir son fil
+                <MessageCircle size={16} />
+              </button>
+            )}
+          </li>
+        );
+      })}
+      <li className={botId ? undefined : "chosen"}>
+        <button
+          className="ez-bot-pick"
+          aria-current={!botId || undefined}
+          onClick={() => port.go({ page: "characters" })}
+        >
+          <Plus size={20} />
+          <span className="ez-bot-text">
+            <strong>Nouveau Bot</strong>
+          </span>
+        </button>
+      </li>
+    </ul>
+  );
+}
+function CharacterCreate({
+  port,
+  onCreated,
+  showPageError,
+}: {
+  onCreated: (id: string) => void;
   port: Port;
   showPageError: (message: string) => void;
 }) {
@@ -262,6 +373,11 @@ export function CharacterCreate({
   const action = useAction(port);
   const models =
     port.view.engine.state === "ready" ? port.view.engine.models : null;
+  const heading = useRef<HTMLHeadingElement>(null);
+  useEffect(() => {
+    heading.current?.focus({ preventScroll: true });
+    heading.current?.scrollIntoView({ block: "start" });
+  }, []);
   function pick(template: CharacterTemplate | null) {
     const source = template ?? BLANK;
     setTemplateId(template?.id ?? null);
@@ -275,7 +391,9 @@ export function CharacterCreate({
   }
   return (
     <div className="ez-character">
-      <h2>Un nouveau Bot.</h2>
+      <h2 ref={heading} tabIndex={-1} className="ez-create-heading">
+        Créer un Bot
+      </h2>
       <form
         onSubmit={(e) => {
           e.preventDefault();
@@ -313,7 +431,7 @@ export function CharacterCreate({
                 failure = `${name} est créé, mais l’enregistrement du modèle a échoué (${detail}). Vérifiez son choix sous « Moteur de réponse ».`;
               }
             }
-            port.go({ page: "characters", botId });
+            onCreated(botId);
             if (failure) showPageError(failure);
           });
         }}
@@ -400,7 +518,7 @@ export function CharacterCreate({
     </div>
   );
 }
-export function CharacterPanel({ port, botId }: { port: Port; botId: string }) {
+function CharacterPanel({ port, botId }: { port: Port; botId: string }) {
   const bot = port.view.bots.find((b) => b.id === botId);
   if (!bot)
     return (
@@ -431,21 +549,7 @@ function Profile({ port, bot }: { port: Port; bot: BotView }) {
     reset = useAction(port);
   return (
     <div className="ez-character">
-      <div className="ez-character-heading">
-        <div>
-          <span className="card-label">VOTRE BOT</span>
-          <h2>Un Bot à votre image.</h2>
-          <span className="badge ez-character-engine">
-            Moteur : {engineName(bot.engine)}
-          </span>
-        </div>
-        <button
-          className="outline"
-          onClick={() => port.go({ page: "chat", botId: bot.id })}
-        >
-          Ouvrir son fil
-        </button>
-      </div>
+      <h2>Réglages de {bot.name}</h2>
       <form
         onSubmit={(e) => {
           e.preventDefault();
