@@ -156,7 +156,7 @@ test("le fichier exporté porte la CSP sans script et choisit l’aperçu figé 
   expect(STATIC_EXPORT_CSP).toContain("script-src 'none'");
   expect(visual).toContain(`<meta name="referrer" content="no-referrer">`);
   expect(visual).toContain("<title>Plan &lt;&quot;A&amp;B&quot;&gt;</title>");
-  expect(visual).toContain("--ez-background:#0c100e;");
+  expect(visual).toContain("--ez-background:#0b0b0c;");
   expect(visual).toContain("Ventes du trimestre");
   expect(visual.toLowerCase()).not.toContain("<script");
 

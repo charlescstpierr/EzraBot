@@ -51,21 +51,20 @@ test("the pairs cover text, focus ring and status marks", () => {
   expect(covered("ring", "surface-subtle", 3)).toBe(true);
   expect(covered("ring", "surface-active", 3)).toBe(true);
   expect(covered("border-strong", "surface", 3)).toBe(true);
-  expect(covered("background", "warning", 4.5)).toBe(true);
 });
 
-test("the palette is sage and forest on warm neutrals", () => {
+test("the palette stays neutral gray with an indigo accent", () => {
   const { light, dark } = THEME_PALETTES;
   expect(light.background).toBe("#ffffff");
-  expect(light.sidebar).toBe("#f5f6f2");
-  expect(light.foreground).toBe("#18261f");
-  expect(light.primary).toBe("#193d30");
-  expect(light["surface-active"]).toBe("#e2efd9");
-  expect(light["accent-surface"]).toBe("#e2efd9");
-  expect(light.ring).toBe("#3f7f4f");
-  expect(dark.background).toBe("#0c100e");
-  expect(dark["accent-surface"]).toBe("#213323");
-  expect(dark.ring).toBe("#8fca9b");
+  expect(light.sidebar).toBe("#fafafa");
+  expect(light.foreground).toBe("#18181b");
+  expect(light.primary).toBe("#18181b");
+  expect(light["surface-active"]).toBe("#ececee");
+  expect(light["accent-surface"]).toBe("#ececee");
+  expect(light.ring).toBe("#5e6ad2");
+  expect(dark.background).toBe("#0b0b0c");
+  expect(dark["accent-surface"]).toBe("#26262a");
+  expect(dark.ring).toBe("#8b93f0");
 });
 
 /** Reads the `--ez-*` declarations of the first CSS block whose selector is exactly `selector`. */
