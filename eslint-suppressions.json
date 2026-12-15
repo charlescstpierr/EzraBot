@@ -1739,9 +1739,6 @@
     "max-lines-per-function": {
       "count": 1
     },
-    "sonarjs/different-types-comparison": {
-      "count": 1
-    },
     "sonarjs/no-nested-conditional": {
       "count": 3
     }
@@ -1894,7 +1891,7 @@
       "count": 1
     },
     "react-hooks/refs": {
-      "count": 17
+      "count": 16
     },
     "react-hooks/set-state-in-effect": {
       "count": 3

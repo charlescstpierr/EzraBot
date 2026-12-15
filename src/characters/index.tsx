@@ -263,7 +263,7 @@ export function CharactersPage({
 }) {
   const created = useRef<string | null>(null);
   function focusCreated(button: HTMLButtonElement | null) {
-    if (!button || created.current !== botId) return;
+    if (!button || !botId || created.current !== botId) return;
     created.current = null;
     button.focus();
   }
