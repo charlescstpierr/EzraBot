@@ -46,6 +46,7 @@ const READERS: readonly (readonly [RegExp, Reader])[] = [
   [new RegExp(`^(GET|POST) /api/tools/(${TOOLS})$`), { schema: ToolsReplySchema, part: 'withoutOk' }],
   [/^POST \/api\/tools\/commands$/, { schema: ToolResultSchema, part: 'result' }],
   [/^POST \/api\/memory\/commands$/, { schema: MemoryResultSchema, part: 'result' }],
+  // The PC reads it with `parseCommandResult` (`src/protocol-lite.ts`); `protocol-lite.test.ts` keeps it equal to this schema.
   [/^POST \/api\/commands$/, { schema: CommandResultSchema, part: 'result' }],
   [/^GET \/api\/memory\/provenance$/, { schema: ProvenanceSchema, part: 'withoutOk' }],
   [/^GET \/api\/diagnostics$/, all(DiagnosticsSchema)],
