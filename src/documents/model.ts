@@ -18,28 +18,35 @@ export const botNamer =
   (id) =>
     view.bots.find((bot) => bot.id === id)?.name ?? DELETED_BOT_NAME;
 
+/** One logical step: the state of its latest call, and how many calls it took. The calls stay in `task.calls`. */
 export type PlannedStep = {
   step: TaskStep;
   botId: string;
   state: AttemptView["state"] | "planned";
+  calls: number;
 };
 
+/** Steps in the order they first ran, then the planned steps not run yet. A closed task lists only what ran. */
 export function stepChain(task: TaskView): PlannedStep[] {
-  const steps: PlannedStep[] = task.calls.map((call) => ({
-    step: call.step,
-    botId: call.botId,
-    state: call.state,
-  }));
-  if (task.status === "cancelled" || task.status === "validated") return steps;
-  for (const step of PLAN_STEPS[task.plan])
-    if (!steps.some((made) => made.step === step))
-      steps.push({
-        step,
-        botId:
-          step === "review" ? (task.reviewerBotId ?? "") : task.authorBotId,
-        state: "planned",
-      });
-  return steps;
+  const steps = new Map<TaskStep, PlannedStep>();
+  for (const call of task.calls)
+    steps.set(call.step, {
+      step: call.step,
+      botId: call.botId,
+      state: call.state,
+      calls: (steps.get(call.step)?.calls ?? 0) + 1,
+    });
+  if (task.status !== "cancelled" && task.status !== "validated")
+    for (const step of PLAN_STEPS[task.plan])
+      if (!steps.has(step))
+        steps.set(step, {
+          step,
+          botId:
+            step === "review" ? (task.reviewerBotId ?? "") : task.authorBotId,
+          state: "planned",
+          calls: 0,
+        });
+  return [...steps.values()];
 }
 
 export const CALL_STATE_LABELS: Record<PlannedStep["state"], string> = {

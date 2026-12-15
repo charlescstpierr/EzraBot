@@ -1,3 +1,12 @@
+import {
+  Circle,
+  CircleAlert,
+  CircleCheck,
+  CirclePause,
+  CircleSlash,
+  LoaderCircle,
+  type LucideIcon,
+} from "lucide-react";
 import { useState } from "react";
 import type {
   AppView,
@@ -18,22 +27,61 @@ import type { Port } from "../port";
 import { CommandButton, FailureNote, useSender } from "./command";
 import {
   CALL_STATE_LABELS,
+  count,
   fromVersion,
   plural,
   stepChain,
   type BotNamer,
+  type PlannedStep,
 } from "./model";
 
+const STEP_ICONS: Record<PlannedStep["state"], LucideIcon> = {
+  planned: Circle,
+  running: LoaderCircle,
+  succeeded: CircleCheck,
+  failed: CircleAlert,
+  interrupted: CirclePause,
+  cancelled: CircleSlash,
+};
+
 export function StepChain({ task, name }: { task: TaskView; name: BotNamer }) {
+  const steps = stepChain(task);
+  const done = steps.filter((step) => step.state === "succeeded").length;
   return (
-    <ol className="ez-doc-steps">
-      {stepChain(task).map((step, index) => (
-        <li key={index} data-state={step.state}>
-          {STEP_LABELS[step.step]} · {name(step.botId)} ·{" "}
-          {CALL_STATE_LABELS[step.state]}
-        </li>
-      ))}
-    </ol>
+    <div className="ez-doc-progress">
+      {steps.length > 1 && task.status !== "cancelled" && (
+        <div className="ez-doc-bar">
+          <span aria-hidden="true">
+            {steps.map((step) => (
+              <i key={step.step} data-state={step.state} />
+            ))}
+          </span>
+          <small>
+            Étapes faites : {count(done)} sur {count(steps.length)}
+          </small>
+        </div>
+      )}
+      <ol className="ez-doc-steps">
+        {steps.map((step) => {
+          const Icon = STEP_ICONS[step.state];
+          return (
+            <li
+              key={step.step}
+              data-state={step.state}
+              aria-current={step.state === "running" ? "step" : undefined}
+            >
+              <Icon aria-hidden="true" size={16} />
+              <span>
+                {STEP_LABELS[step.step]} · {name(step.botId)} ·{" "}
+                <b>{CALL_STATE_LABELS[step.state]}</b>
+                {step.calls > 1 &&
+                  ` · ${plural(step.calls, "appel", "appels")}`}
+              </span>
+            </li>
+          );
+        })}
+      </ol>
+    </div>
   );
 }
 

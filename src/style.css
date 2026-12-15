@@ -1464,7 +1464,6 @@ pre {
   :is(
     .ez-doc-label,
     .ez-doc-muted,
-    .ez-doc-steps > li[data-state="planned"],
     .ez-doc-versions small,
     .ez-doc-events small,
     .ez-doc-facts dt,
@@ -1517,7 +1516,6 @@ pre {
     .ez-doc-field textarea,
     .ez-doc-intent textarea,
     .ez-doc-frame,
-    .ez-doc-steps > li,
     .ez-doc-versions > li,
     .ez-doc-events > li
   ) {
@@ -1533,13 +1531,7 @@ pre {
     .ez-doc-field input:focus,
     .ez-doc-field textarea:focus,
     .ez-doc-intent textarea:focus,
-    .ez-doc-versions > li[aria-current="true"],
-    .ez-doc-steps
-      > li:is(
-        [data-state="failed"],
-        [data-state="interrupted"],
-        [data-state="cancelled"]
-      )
+    .ez-doc-versions > li[aria-current="true"]
   ) {
   border-color: var(--ez-foreground);
 }
@@ -1551,8 +1543,7 @@ pre {
       [data-status="pending"]
     ),
     .ez-doc-btn.ez-doc-btn-primary,
-    .ez-doc-tabs > button[aria-pressed="true"],
-    .ez-doc-steps > li[data-state="running"]
+    .ez-doc-tabs > button[aria-pressed="true"]
   ) {
   background: var(--ez-primary);
   border-color: var(--ez-primary);

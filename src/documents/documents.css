@@ -273,29 +273,100 @@ pre.ez-doc-stream {
   display: grid;
   gap: 6px;
 }
-.ez-doc-steps {
+.ez-doc-progress {
+  display: grid;
+  gap: 8px;
+}
+.ez-doc-bar {
   display: flex;
-  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+.ez-doc-bar > span {
+  flex: 1;
+  display: flex;
+  gap: 4px;
+}
+.ez-doc-bar i {
+  flex: 1;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--ez-border, #e4e4e7);
+}
+.ez-doc-bar i[data-state="succeeded"] {
+  background: var(--ez-success, #2f7a3a);
+}
+.ez-doc-bar i[data-state="running"] {
+  background: var(--ez-warning, #b26a1f);
+}
+.ez-doc-bar i[data-state="failed"] {
+  background: var(--ez-danger, #b3261e);
+}
+.ez-doc-bar i:is([data-state="interrupted"], [data-state="cancelled"]) {
+  background: var(--ez-border-strong, #8e8e93);
+}
+.ez-doc-bar small {
+  flex: none;
+  font-size: 11px;
+  color: var(--ez-muted-foreground, #5c5c63);
+}
+.ez-doc-steps {
+  gap: 2px;
 }
 .ez-doc-steps > li {
-  border: 1px solid #cfd2ca;
-  border-radius: 999px;
-  padding: 2px 10px;
-  font-size: 11px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 8px;
+  border-radius: 8px;
+  font-size: 12px;
+}
+.ez-doc-steps svg {
+  flex: none;
+}
+.ez-doc-steps b {
+  font-weight: 600;
 }
 .ez-doc-steps > li[data-state="running"] {
-  background: #20211f;
-  border-color: #20211f;
-  color: #fff;
+  background: var(--ez-warning-surface, #fff4e8);
+  color: var(--ez-warning-foreground, #7a4a1c);
 }
-.ez-doc-steps > li[data-state="planned"] {
-  border-style: dashed;
-  color: #6c6f68;
+.ez-doc-steps > li[data-state="running"] svg {
+  color: var(--ez-warning, #b26a1f);
+  animation: ez-doc-spin 1.3s linear infinite;
 }
-.ez-doc-steps > li[data-state="failed"],
-.ez-doc-steps > li[data-state="interrupted"],
-.ez-doc-steps > li[data-state="cancelled"] {
-  border-color: #20211f;
+.ez-doc-steps > li[data-state="succeeded"] svg {
+  color: var(--ez-success, #2f7a3a);
+}
+.ez-doc-steps > li[data-state="failed"] svg,
+.ez-doc-steps > li[data-state="failed"] b {
+  color: var(--ez-danger-foreground, #8a2525);
+}
+.ez-doc-steps > li:is([data-state="planned"], [data-state="cancelled"]) {
+  color: var(--ez-muted-foreground, #5c5c63);
+}
+@keyframes ez-doc-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ez-doc-steps > li[data-state="running"] svg {
+    animation: none;
+  }
+}
+.ez-doc-result {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--ez-muted-foreground, #5c5c63);
+}
+.ez-doc-result[data-saved="true"] {
+  border: 1px solid var(--ez-border, #e4e4e7);
+  border-radius: 10px;
+  padding: 8px 10px;
+  background: var(--ez-surface-subtle, #fafafa);
+  color: var(--ez-foreground, #18181b);
   font-weight: 600;
 }
 .ez-doc-versions > li,
