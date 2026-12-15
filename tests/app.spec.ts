@@ -85,8 +85,7 @@ test("drafts stay separate and mobile fits the screen", async ({ page }) => {
   const preview = page.locator('.mascot[data-mascot-state="idle"]');
   await expect(preview).toHaveCount(1);
   await expect(page.locator("canvas")).toHaveCount(0);
-  // Out of sight it rests; in sight it moves. A screen well shorter than the form keeps the preview below the fold.
-  await page.setViewportSize({ width: 390, height: 700 });
+  // Out of sight it rests; in sight it moves.
   await expect(preview).toHaveAttribute("data-paused", "");
   await preview.scrollIntoViewIfNeeded();
   await expect(preview).not.toHaveAttribute("data-paused");
