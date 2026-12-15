@@ -1,0 +1,97 @@
+/**
+ * How the clients read a successful JSON answer: for each route, the schema with which the PC page, the devices page or
+ * the phone reads it, and the part of the answer that schema reads. The route probes and the HTTP helpers of the targeted
+ * tests read each successful answer with it, so a field added to a strict object, a field removed or a field of another
+ * type fails where the client would reject the answer. The answers that a client reads without a schema importable here
+ * are listed in the README (« Sans schéma importable »): they keep the shape that `public-routes-replies.ts` records.
+ */
+import assert from 'node:assert/strict';
+import { z } from 'zod';
+import { ChannelsReplySchema } from '../../src/channel-protocol.js';
+import { DesktopSettingsReplySchema, IntegrationsConfigReplySchema } from '../../src/integrations-config-protocol.js';
+import { MemoryResultSchema, ProvenanceSchema } from '../../src/memory-protocol.js';
+import {
+  BrowserSessionStatusSchema, MobileReplySchema, MobileSnapshotSchema, PairGrantSchema, PairStatusSchema,
+} from '../../src/mobile-protocol.js';
+import { CommandResultSchema, DiagnosticsSchema } from '../../src/protocol.js';
+import { ProvidersConfigReplySchema, XaiOAuthReplySchema } from '../../src/provider-config-protocol.js';
+import { ToolResultSchema, ToolsReplySchema } from '../../src/tools-protocol.js';
+
+/**
+ * A copy of `listSchema` of `web/device-admin.ts`, the schema of the devices page: a page script cannot be imported here.
+ * If `listSchema` of `server/web/device-admin.ts` changes, copy this schema again: the test does not see it.
+ */
+const DEVICE_LIST_SCHEMA = z.object({
+  url: z.url(),
+  browserEnabled: z.boolean(),
+  browserWindowExpiresAt: z.string().nullable(),
+  devices: z.array(z.object({
+    id: z.string(), name: z.string(), pairingId: z.string(), confirmCode: z.string(), state: z.string(), expiresAt: z.string(),
+  })),
+});
+/** A copy of what `web/device-admin.ts` reads in the answer of `POST /api/devices/browser-window`. */
+const BROWSER_WINDOW_SCHEMA = z.object({ expiresAt: z.string() });
+
+/**
+ * `all`: the client reads the whole answer. `withoutOk`: it reads the answer without `ok`, only when `ok` is true.
+ * `result`: it reads `result` only when `ok` is true; it reads a refusal by its `code`.
+ */
+export type Reader = { schema: z.ZodType; part: 'all' | 'withoutOk' | 'result' };
+
+const all = (schema: z.ZodType): Reader => ({ schema, part: 'all' });
+const TOOLS = 'catalog|available|link|connections/[^/]+/link|links/[^/]+/check|provider-key|provider-key/remove';
+
+/** `METHOD path` without the query, then how the client reads it. `src/api.ts` reads the tools answers without `ok`. */
+const READERS: readonly (readonly [RegExp, Reader])[] = [
+  [new RegExp(`^(GET|POST) /api/tools/(${TOOLS})$`), { schema: ToolsReplySchema, part: 'withoutOk' }],
+  [/^POST \/api\/tools\/commands$/, { schema: ToolResultSchema, part: 'result' }],
+  [/^POST \/api\/memory\/commands$/, { schema: MemoryResultSchema, part: 'result' }],
+  [/^POST \/api\/commands$/, { schema: CommandResultSchema, part: 'result' }],
+  [/^GET \/api\/memory\/provenance$/, { schema: ProvenanceSchema, part: 'withoutOk' }],
+  [/^GET \/api\/diagnostics$/, all(DiagnosticsSchema)],
+  [/^(GET \/api\/channels|POST \/api\/channels\/[a-z]+\/(start|stop|config|release-unknown))$/, all(ChannelsReplySchema)],
+  [/^(GET|POST) \/api\/providers\/config$|^POST \/api\/providers\/config\/(remove|refresh)$/, all(ProvidersConfigReplySchema)],
+  [/^GET \/api\/providers\/oauth\/xai\/status$|^POST \/api\/providers\/oauth\/xai\/(start|cancel|disconnect)$/, all(XaiOAuthReplySchema)],
+  [/^(GET|POST) \/api\/integrations\/config$|^POST \/api\/integrations\/config\/(remove|podman\/check)$/, all(IntegrationsConfigReplySchema)],
+  [/^(GET|POST) \/api\/desktop\/settings$/, all(DesktopSettingsReplySchema)],
+  [/^GET \/api\/devices$/, all(DEVICE_LIST_SCHEMA)],
+  [/^POST \/api\/devices\/pairings$/, all(PairGrantSchema)],
+  [/^POST \/api\/devices\/browser-window$/, all(BROWSER_WINDOW_SCHEMA)],
+  [/^GET \/m\/view$/, all(MobileSnapshotSchema)],
+  [/^POST \/m\/commands$/, all(MobileReplySchema)],
+  [/^(POST \/m\/pair\/claim|GET \/m\/pair\/status)$/, all(PairStatusSchema)],
+  [/^(GET \/m\/browser\/session|POST \/m\/browser\/claim)$/, all(BrowserSessionStatusSchema)],
+];
+
+/** How a client reads the successful answer of `method url`, or nothing when no client reads it with an importable schema. */
+export function readerOf(method: string, url: string): Reader | undefined {
+  const key = `${method} ${url.split('?')[0]}`;
+  return READERS.find(([pattern]) => pattern.test(key))?.[1];
+}
+
+/**
+ * What `reader` finds wrong in `body`: the issues of its schema, as `path: message`. Empty when the client reads the
+ * answer, or when it reads nothing of it (a command refused with `ok: false`).
+ */
+export function readIssues(reader: Reader, body: unknown): string[] {
+  const record = body !== null && typeof body === 'object' && !Array.isArray(body) ? body as Record<string, unknown> : null;
+  if (reader.part !== 'all' && record?.ok !== true) return reader.part === 'result' ? [] : ['ok: la réponse n’a pas ok: true'];
+  const { ok: _ok, ...withoutOk } = record ?? {};
+  const read = reader.part === 'all' ? body : reader.part === 'withoutOk' ? withoutOk : record?.result;
+  const parsed = reader.schema.safeParse(read);
+  return parsed.success ? [] : parsed.error.issues.map(issue => `${issue.path.join('.')}: ${issue.message}`);
+}
+
+/** Fails when a client reads the successful answer of `method url` with a schema that rejects `body`. */
+export function assertClientRead(method: string, url: string, status: number, body: unknown): void {
+  const reader = status >= 200 && status < 300 ? readerOf(method, url) : undefined;
+  if (!reader) return;
+  assert.deepEqual(readIssues(reader, body), [], `${method} ${url} : le client rejette cette réponse ${status}.`);
+}
+
+/** `response`, after its JSON body was read as the client reads it. The body stays unread for the caller. */
+export async function readAsClient(method: string, url: string, response: Response): Promise<Response> {
+  if (!response.ok || !readerOf(method, url)) return response;
+  assertClientRead(method, url, response.status, await response.clone().json());
+  return response;
+}

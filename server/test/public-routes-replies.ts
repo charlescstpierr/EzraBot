@@ -5,9 +5,8 @@
  */
 import { randomBytes, randomUUID } from 'node:crypto';
 import type { z } from 'zod';
-import { ChannelsReplySchema } from '../src/channel-protocol.js';
-import { BrowserSessionStatusSchema, MobileReplySchema, PairStatusSchema } from '../src/mobile-protocol.js';
-import { CommandResultSchema } from '../src/protocol.js';
+import type { Devices } from '../src/devices.js';
+import { readIssues, readerOf } from './fixtures/client-reads.js';
 import { png } from './fixtures/documents.js';
 import { typeOf, viewTypes } from './fixtures/view-types.js';
 import {
@@ -16,13 +15,16 @@ import {
 import { send, type Reply } from './public-routes-raw.js';
 
 /**
- * How one answer is asked for and read. `caller` names the caller when it is not the one the table names. `schema` is the
- * reader's own schema: it reads the field `field` of the answer, or the answer without `ok` when `withoutOk` is set.
- * `body` replaces the JSON body `{}`, `contentType` its type, and `headers` add to the caller's own. `unread` names the
- * paths of the shape that no client reads: they are left out, so they stay free to change.
+ * How one answer is asked for and read. `caller` names the caller when it is not the one the table names. A successful
+ * answer is read as its client reads it (`fixtures/client-reads.ts`); `schema` reads a refusal with the schema of its
+ * reader. `standIn` marks an answer of a stand-in desk, which no client reads: the targeted tests of the real desk read
+ * it. `fieldsUnread` marks an answer whose client checks the status and parses the JSON, but reads no field of it: only
+ * its status and its `content-type` are kept. `body` replaces the JSON body `{}`, `contentType` its type, and `headers`
+ * add to the caller's own. `unread` names the paths of the shape that no client reads: they are left out, so they stay
+ * free to change.
  */
 export type View = {
-  schema?: z.ZodType; field?: string; withoutOk?: true; caller?: string;
+  schema?: z.ZodType; caller?: string; standIn?: true; fieldsUnread?: true;
   body?: string | Buffer; contentType?: string; headers?: Record<string, string>; unread?: string[];
 };
 
@@ -78,9 +80,10 @@ export function fieldsOf(reply: Reply, expected: Record<string, string>): string
     if (key === 'ok' && typeof item === 'boolean') return `${key}: ${item}`;
     if (key !== 'view' || typeOf(item) !== 'object') return `${key}: ${typeOf(item)}`;
     const types = viewTypes(item as object);
-    const lacks = Object.keys(expected).filter(name => !(name in types));
-    const adds = Object.keys(types).filter(name => !(name in expected));
-    const moved = Object.entries(types).filter(([name, type]) => name in expected && expected[name] !== type);
+    // Sorted by code unit, not by language: the label does not depend on the locale or on the order of the keys.
+    const lacks = Object.keys(expected).filter(name => !(name in types)).sort();
+    const adds = Object.keys(types).filter(name => !(name in expected)).sort();
+    const moved = Object.entries(types).filter(([name, type]) => name in expected && expected[name] !== type).sort(([a], [b]) => (a < b ? -1 : 1));
     const gaps = [
       ...lacks.length ? [`sans ${lacks.join(' ')}`] : [], ...adds.length ? [`avec ${adds.join(' ')}`] : [],
       ...moved.map(([name, type]) => `${name} en ${type} au lieu de ${expected[name]}`),
@@ -102,17 +105,22 @@ function projectNames(body: unknown): { projects?: string[] } {
  * array at its top level, and the names of its projects: a record that a view should hide changes a count or a name, not a shape.
  */
 function describe(key: string, reply: Reply, view: View): Record<string, unknown> {
+  if (view.fieldsUnread) {
+    JSON.parse(reply.body);
+    return { status: reply.status, contentType: reply.headers['content-type'] };
+  }
   let body: unknown;
   try { body = JSON.parse(reply.body); } catch { throw new Error(`${key} : réponse ${reply.status} qui n’est pas du JSON.`); }
   const record = (typeOf(body) === 'object' ? body : {}) as Record<string, unknown>;
-  const { ok: _ok, ...withoutOk } = record;
-  const read = view.field ? record[view.field] : view.withoutOk ? withoutOk : body;
-  const parsed = view.schema?.safeParse(read);
+  const { method, path: route } = parseKey(key);
+  const read = reply.status < 300 && !view.standIn;
+  const reader = view.schema ? { schema: view.schema, part: 'all' as const } : read ? readerOf(method, route) : undefined;
+  const issues = reader && readIssues(reader, body);
   const kept = (path: string) => !view.unread?.some(unread => path === unread || path.startsWith(`${unread}.`) || path.startsWith(`${unread}[]`));
   const shape = Object.fromEntries([...shapeOf(body)].filter(([path]) => kept(path)).map(([path, types]) => [path, [...types].sort().join(' | ')]));
   return {
     status: reply.status,
-    ...(parsed ? { schema: parsed.success ? 'valide' : parsed.error.issues.map(issue => `${issue.path.join('.')}: ${issue.message}`) } : {}),
+    ...(issues ? { schema: issues.length ? issues : 'valide' } : {}),
     shape,
     items: Object.fromEntries(Object.entries(record).flatMap(([name, item]) => Array.isArray(item) ? [[name, item.length]] : [])),
     ...projectNames(record),
@@ -143,10 +151,12 @@ const SESSION = '/api/browser-sessions/reponse-session';
 
 /**
  * The successful writes of the PC page and of the devices page: a mission, a store command, a file, a profile photo,
- * the Safari window, a skill from draft to revocation, a channel, and a browser session from
- * opening to closing. A write that needs the reply of another reads it from that reply, or from a read that is not kept.
+ * the Safari window, a phone approved then removed, a skill from draft to revocation, a channel, and a browser session
+ * from opening to closing. A write that needs the reply of another reads it from that reply, or from a read that is not kept.
  */
-async function pcReplies(target: Target, callers: readonly Caller[], project: string, threadId: string): Promise<Record<string, unknown>> {
+async function pcReplies(
+  target: Target, callers: readonly Caller[], project: string, threadId: string, devices: Devices,
+): Promise<Record<string, unknown>> {
   const results: Record<string, unknown> = {};
   const write = async (key: string, view: View = {}) => {
     const { described, body } = await ask(target, callers, 'page', key, view);
@@ -160,20 +170,27 @@ async function pcReplies(target: Target, callers: readonly Caller[], project: st
     body: json({ type: 'mission.create', requestId: 'reponse-mission-1', projectId: project, goal: 'Réponse de sonde', model: null, effort: null }),
   });
   await write('POST /api/commands preferences.update', {
-    body: json({ type: 'preferences.update', requestId: 'reponse-commande-1', autoVisuals: true }), schema: CommandResultSchema, field: 'result',
+    body: json({ type: 'preferences.update', requestId: 'reponse-commande-1', autoVisuals: true }),
   });
   await write('POST /api/attachments', { body: png({ color: 3 }), contentType: 'image/png', headers: { 'x-mino-filename': 'reponse.png' } });
   await write('POST /api/profile/photo', { body: png({ color: 4 }), contentType: 'image/png' });
   await write('POST /api/devices/browser-window');
+  // `device-admin.ts` checks the status of an approval and of a removal and parses their JSON, then reads the list again.
+  const grant = devices.createGrant();
+  const phone = { deviceId: randomUUID(), deviceName: 'Réponse à confirmer', deviceToken: randomBytes(32).toString('hex') };
+  const { confirmCode } = devices.claim({ pairingId: grant.pairingId, secret: grant.secret, ...phone });
+  const approval = { pairingId: grant.pairingId, deviceId: phone.deviceId, confirmCode };
+  await write('POST /api/devices/approve', { body: json(approval), fieldsUnread: true });
+  await write('POST /api/devices/revoke', { body: json({ deviceId: phone.deviceId }), fieldsUnread: true });
   const skill = { slug: 'reponse-sonde' };
   await write('POST /api/skills/drafts', { body: json({ ...skill, text: SKILL_TEXT }) });
   await write('POST /api/skills/drafts/from-thread', { body: json({ botId: 'nova', threadId }) });
   const review = (await read('GET /api/skills/reponse-sonde')).skill as { skill?: { sha256?: string } } | undefined;
   await write('POST /api/skills/approve', { body: json({ ...skill, allowedTools: [], sha256: review?.skill?.sha256 }) });
   await write('POST /api/skills/revoke', { body: json(skill) });
-  await write('POST /api/channels/telegram/config', { body: json({ allowlist: [] }), schema: ChannelsReplySchema });
-  await write('POST /api/channels/telegram/stop', { schema: ChannelsReplySchema });
-  await write('POST /api/channels/telegram/release-unknown', { schema: ChannelsReplySchema });
+  await write('POST /api/channels/telegram/config', { body: json({ allowlist: [] }) });
+  await write('POST /api/channels/telegram/stop');
+  await write('POST /api/channels/telegram/release-unknown');
   await write('POST /api/browser-sessions', { body: json({ url: 'https://example.com/', sessionId: 'reponse-session' }) });
   const takeover = { body: json({ controllerId: 'reponse' }), unread: ['.lease.acquiredAt'] };
   const lease = (await write(`POST ${SESSION}/takeover`, takeover)).lease as { leaseId?: string; generation?: number } | undefined;
@@ -185,26 +202,29 @@ async function pcReplies(target: Target, callers: readonly Caller[], project: st
   return results;
 }
 
-/** The successful writes of the phone: a mission, a message, a pairing claim, and a Safari claim with its session read back. */
+/**
+ * The successful writes of the phone: a mission, a message, a pairing claim, a Safari claim with its session read back,
+ * and a Safari sign-out, whose JSON `browser.ts` parses without reading a field of it.
+ */
 async function phoneReplies(
   target: Target, callers: readonly Caller[], project: string, grant: { pairingId: string; secret: string }, origin: string,
 ) {
   const results: Record<string, unknown> = {};
   const write = async (key: string, view: View = {}) => { results[key] = (await ask(target, callers, 'appareil', key, view)).described; };
-  const safari = { caller: 'anonyme', headers: { 'x-mino-web': '1', origin }, schema: BrowserSessionStatusSchema };
+  const safari = { caller: 'anonyme', headers: { 'x-mino-web': '1', origin } };
   await write('GET /m/agents/catalog');
   await write('POST /m/agents/commands mission.create', {
     body: json({ type: 'mission.create', requestId: 'reponse-mission-2', projectId: project, goal: 'Réponse de sonde', model: null, effort: null }),
   });
   await write('POST /m/commands message.send', {
     body: json({ type: 'message.send', requestId: 'reponse-message-1', botId: 'nova', text: 'Réponse de sonde', attachments: [] }),
-    schema: MobileReplySchema,
   });
   const device = { deviceId: randomUUID(), deviceName: 'Réponse', deviceToken: randomBytes(32).toString('hex') };
   const claim = { pairingId: grant.pairingId, secret: grant.secret, ...device };
-  await write('POST /m/pair/claim', { caller: 'anonyme', body: json(claim), schema: PairStatusSchema });
+  await write('POST /m/pair/claim', { caller: 'anonyme', body: json(claim) });
   await write('GET /m/browser/session (sans cookie)', safari);
   await write('POST /m/browser/claim', { ...safari, body: json({ deviceName: 'Réponse Safari' }) });
+  await write('POST /m/browser/logout', { caller: 'safari', fieldsUnread: true });
   return results;
 }
 
@@ -218,7 +238,7 @@ export async function probeReplies(): Promise<Record<string, unknown>> {
     let pcAnswers: Record<string, unknown>;
     try {
       const target = { port: pc.port, samples: fixture.samples, prepare: async () => {} };
-      pcAnswers = await pcReplies(target, pcCallers(pc.port, pc.csrf), project, threadId);
+      pcAnswers = await pcReplies(target, pcCallers(pc.port, pc.csrf), project, threadId, fixture.devices);
     } finally {
       await pc.close();
     }

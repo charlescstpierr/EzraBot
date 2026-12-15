@@ -27,6 +27,7 @@ import { podmanAt, type Podman } from '../src/sandbox.js';
 import { openStore, type Store } from '../src/store.js';
 import { createActionDesk } from '../src/tool-desk.js';
 import { createWorker } from '../src/worker.js';
+import { assertClientRead } from './fixtures/client-reads.js';
 import { start as startTools } from './fixtures/tools-app.js';
 
 const root = resolve(fileURLToPath(new URL('../..', import.meta.url)));
@@ -717,7 +718,10 @@ async function startRoutes(options: { bridge?: DesktopBridge; integrations?: Int
   const origin = base;
   const call = async (path: string, init: RequestInit = {}) => {
     const reply = await fetch(`${base}${path}`, init);
-    return { status: reply.status, body: await reply.json() as Record<string, unknown> };
+    const body = await reply.json() as Record<string, unknown>;
+    // Each successful answer is read as the page reads it (`fixtures/client-reads.ts`).
+    assertClientRead(init.method ?? 'GET', path, reply.status, body);
+    return { status: reply.status, body };
   };
   const post = (path: string, body: unknown, headers: Record<string, string> = {}) =>
     call(path, { method: 'POST', headers: { origin, 'x-mino-csrf': CSRF, 'content-type': 'application/json', ...headers }, body: JSON.stringify(body) });

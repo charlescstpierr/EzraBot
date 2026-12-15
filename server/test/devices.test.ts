@@ -19,6 +19,7 @@ import type { Engine } from '../src/engine.js';
 import { MobileSnapshotSchema, MobileReplySchema, PairStatusSchema, phoneRoutineActions, phoneSubscriptionActions } from '../src/mobile-protocol.js';
 import { openStore } from '../src/store.js';
 import { createWorker } from '../src/worker.js';
+import { assertClientRead } from './fixtures/client-reads.js';
 
 const root = resolve(fileURLToPath(new URL('../..', import.meta.url)));
 async function port(): Promise<number> {
@@ -53,7 +54,14 @@ async function fixture(memory?: { workspacePrefix: string }, events?: { transpor
   function call(path: string, body?: unknown, headers: Record<string, string> = {}): Promise<{ status: number; body: unknown; headers: import('node:http').IncomingHttpHeaders }> {
     return new Promise((resolve, reject) => {
       const req = request(url + path, { ca: cert, servername: 'localhost', method: body === undefined ? 'GET' : 'POST', headers: { ...(body === undefined ? {} : { 'content-type': 'application/json' }), ...headers }, timeout: 2500 }, res => {
-        let text = ''; res.on('data', chunk => { text += String(chunk); }); res.on('end', () => { try { const value: unknown = JSON.parse(text); resolve({ status: res.statusCode ?? 0, body: value, headers: res.headers }); } catch (error) { reject(error); } });
+        let text = ''; res.on('data', chunk => { text += String(chunk); }); res.on('end', () => {
+          try {
+            const value: unknown = JSON.parse(text);
+            // Each successful answer is read as the phone reads it (`fixtures/client-reads.ts`).
+            assertClientRead(body === undefined ? 'GET' : 'POST', path, res.statusCode ?? 0, value);
+            resolve({ status: res.statusCode ?? 0, body: value, headers: res.headers });
+          } catch (error) { reject(error); }
+        });
       }); req.on('error', reject); req.on('timeout', () => req.destroy(new Error('TLS request timed out'))); if (body !== undefined) req.write(JSON.stringify(body)); req.end();
     });
   }
@@ -64,7 +72,9 @@ async function fixture(memory?: { workspacePrefix: string }, events?: { transpor
       headers: { 'content-type': 'application/json', origin: localUrl, 'x-mino-csrf': 'local-test-token' },
       body: JSON.stringify(body),
     });
-    return { status: res.status, body: await res.json() as unknown };
+    const value = await res.json() as unknown;
+    assertClientRead('POST', path, res.status, value);
+    return { status: res.status, body: value };
   }
   async function pair() {
     const grant = devices.createGrant();

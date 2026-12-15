@@ -19,6 +19,7 @@ import type { PcView } from '../../src/tools-protocol.js';
 import { createWorker } from '../../src/worker.js';
 import type { FakeProvider } from './fake-composio.js';
 import type { FakeHoncho } from './fake-honcho.js';
+import { readAsClient } from './client-reads.js';
 import { viewTypes } from './view-types.js';
 
 const root = resolve(fileURLToPath(new URL('../../..', import.meta.url)));
@@ -89,9 +90,9 @@ export async function startMemory(options: Options) {
   const server: Server = createHttpServer({ store, worker, engine: chat, port, root, csrfToken: CSRF, longPollMs: 50, ...(actions ? { actions } : {}) });
   await new Promise<void>(r => server.listen(port, '127.0.0.1', r));
   const base = `http://127.0.0.1:${port}`;
-  const post = (route: string, body: unknown) => fetch(`${base}${route}`, {
+  const post = async (route: string, body: unknown) => readAsClient('POST', route, await fetch(`${base}${route}`, {
     method: 'POST', headers: { 'content-type': 'application/json', origin: base, 'x-mino-csrf': CSRF }, body: JSON.stringify(body),
-  });
+  }));
   const view = async (): Promise<PcView> => (await (await fetch(`${base}/api/view`)).json()) as PcView;
   const until = async (check: (v: PcView) => boolean, what: string): Promise<PcView> => {
     for (let i = 0; i < 500; i += 1) {

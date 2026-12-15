@@ -18,6 +18,7 @@ import { openStore } from '../../src/store.js';
 import { createActionDesk, type DeskEvent, type ProviderKeyManager } from '../../src/tool-desk.js';
 import { ToolsReplySchema, type PcView, type ToolProposalView, type ToolsReply, type ToolsReplyOf } from '../../src/tools-protocol.js';
 import { createWorker } from '../../src/worker.js';
+import { readAsClient } from './client-reads.js';
 import { createFakeProvider, type FakeProvider } from './fake-composio.js';
 
 const root = resolve(fileURLToPath(new URL('../../..', import.meta.url)));
@@ -62,11 +63,14 @@ export async function start(options: Options = {}) {
   });
   await new Promise<void>(r => server.listen(port, '127.0.0.1', r));
   const base = `http://127.0.0.1:${port}`;
-  const post = (route: string, body: unknown, headers: Record<string, string> = {}) => fetch(`${base}${route}`, {
-    method: 'POST', headers: { 'content-type': 'application/json', origin: base, 'x-mino-csrf': CSRF, ...headers }, body: JSON.stringify(body),
-  });
+  // Each successful answer is read as the page reads it (`fixtures/client-reads.ts`).
+  const post = async (route: string, body: unknown, headers: Record<string, string> = {}) => readAsClient('POST', route,
+    await fetch(`${base}${route}`, {
+      method: 'POST', headers: { 'content-type': 'application/json', origin: base, 'x-mino-csrf': CSRF, ...headers }, body: JSON.stringify(body),
+    }));
   const view = async (): Promise<PcView> => (await (await fetch(`${base}/api/view`)).json()) as PcView;
-  const read = (route: string) => fetch(`${base}/api/tools/${route}`, { headers: { 'x-mino-csrf': CSRF } });
+  const read = async (route: string) =>
+    readAsClient('GET', `/api/tools/${route}`, await fetch(`${base}/api/tools/${route}`, { headers: { 'x-mino-csrf': CSRF } }));
   const until = async (check: (v: PcView) => boolean, what: string): Promise<PcView> => {
     for (let i = 0; i < 400; i += 1) {
       const current = await view();

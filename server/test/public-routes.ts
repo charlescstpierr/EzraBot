@@ -17,14 +17,9 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
 import type { BrowserSessionRegistry } from '../src/browser-session.js';
-import { ChannelsReplySchema } from '../src/channel-protocol.js';
 import { openDevices } from '../src/devices.js';
 import { createEventIngress } from '../src/event-ingress.js';
 import { createHttpServer } from '../src/http.js';
-import { DesktopSettingsReplySchema } from '../src/integrations-config-protocol.js';
-import { ProvenanceSchema } from '../src/memory-protocol.js';
-import { BrowserSessionStatusSchema, MobileSnapshotSchema, PairGrantSchema, PairStatusSchema } from '../src/mobile-protocol.js';
-import { DiagnosticsSchema } from '../src/protocol.js';
 import { createWorker } from '../src/worker.js';
 import { z } from 'zod';
 import {
@@ -225,24 +220,12 @@ const PHONE_COMMANDS: readonly Command[] = [
   { route: '/m/commands', body: { type: 'work.cancel', workId: ':id80' } },
   { route: '/m/commands', body: { type: 'work.cancel', workId: ':id80' }, contentType: 'text/plain' },
   { route: '/m/agents/commands', body: { type: 'project.add', path: 'sonde' } },
+  { route: '/m/agents/commands', body: { type: 'project.add' }, note: 'invalide' },
   { route: '/m/agents/commands', body: { type: 'project.update', projectId: ':project', checkCommand: '' } },
   { route: '/m/agents/commands', body: { type: 'project.archive', projectId: ':project' } },
   { route: '/m/agents/commands', body: { type: 'mission.stop', missionId: ':id80' } },
   { route: '/m/agents/commands', body: { type: 'mission.stop', missionId: ':id80' }, contentType: 'text/plain' },
 ];
-
-/**
- * A copy of `listSchema` of `web/device-admin.ts`, the schema of the devices page: a page script cannot be imported here.
- * If `listSchema` of `server/web/device-admin.ts` changes, copy this schema again: the test does not see it.
- */
-const DEVICE_LIST_SCHEMA = z.object({
-  url: z.url(),
-  browserEnabled: z.boolean(),
-  browserWindowExpiresAt: z.string().nullable(),
-  devices: z.array(z.object({
-    id: z.string(), name: z.string(), pairingId: z.string(), confirmCode: z.string(), state: z.string(), expiresAt: z.string(),
-  })),
-});
 
 /** What `web/device-admin.ts` reads in a refusal: its `message`, shown as is. */
 const DEVICE_REFUSAL_SCHEMA = z.object({ message: z.string() });
@@ -254,20 +237,20 @@ const DEVICE_REFUSAL_SCHEMA = z.object({ message: z.string() });
  * are stand-ins: their views keep what `http.ts` adds, `ok`, and the name of the stand-in.
  */
 const PC_VIEWS: Record<string, View> = {
-  '/api/view': {}, '/api/agents/view': {}, '/api/devices': { schema: DEVICE_LIST_SCHEMA }, 'POST /api/devices/pairings': { schema: PairGrantSchema },
+  '/api/view': {}, '/api/agents/view': {}, '/api/devices': {}, 'POST /api/devices/pairings': {},
   '/api/agents/missions/:mission': {},
-  '/api/memory/provenance?messageId=:reply': { schema: ProvenanceSchema, withoutOk: true },
-  '/api/diagnostics': { schema: DiagnosticsSchema },
-  '/api/channels': { schema: ChannelsReplySchema },
+  '/api/memory/provenance?messageId=:reply': {},
+  '/api/diagnostics': {},
+  '/api/channels': {},
   '/api/skills': {}, '/api/skills/:skill': {},
   '/api/browser-sessions': {},
   '/api/tools/rules': {}, '/api/tools/audit': {},
-  '/api/desktop/settings': { schema: DesktopSettingsReplySchema },
-  '/api/providers/config': {}, '/api/integrations/config': {},
+  '/api/desktop/settings': {},
+  '/api/providers/config': { standIn: true }, '/api/integrations/config': { standIn: true },
 };
 const PHONE_VIEWS: Record<string, View> = {
-  '/m/view': { schema: MobileSnapshotSchema }, '/m/agents/view': {}, '/m/agents/missions/:mission': {},
-  '/m/pair/status': { schema: PairStatusSchema }, '/m/browser/session': { schema: BrowserSessionStatusSchema, caller: 'safari' },
+  '/m/view': {}, '/m/agents/view': {}, '/m/agents/missions/:mission': {},
+  '/m/pair/status': {}, '/m/browser/session': { caller: 'safari' },
 };
 
 /** The answers of one route, by method, then by caller name. */
@@ -335,6 +318,17 @@ function fillValue(value: unknown, samples: Record<string, string>): unknown {
   return value;
 }
 
+/**
+ * What `web/device-admin.ts` finds with `meta[name=mino-csrf]` in the devices page: the token of the page, another value,
+ * or no tag. The attributes are read whatever their quotes, as the browser reads them.
+ */
+function csrfMeta(html: string, token: string): string {
+  const attributes = (tag: string) => Object.fromEntries([...tag.matchAll(/([\w-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/g)]
+    .map(([, name, ...values]) => [name!.toLowerCase(), values.find(value => value !== undefined) ?? '']));
+  const tag = [...html.matchAll(/<meta\b[^>]*>/gi)].map(([found]) => attributes(found)).find(found => found.name === 'mino-csrf');
+  return !tag ? 'absente' : tag.content === token ? 'jeton de la page' : 'autre valeur';
+}
+
 /** Puts the sample session back in `observing` mode before each probe: a probe may close, suspend or take it. */
 async function keepSession(registry: BrowserSessionRegistry): Promise<void> {
   const mode = registry.info(SESSION)?.mode;
@@ -356,14 +350,16 @@ async function probePc(fixture: Fixture): Promise<{ routes: Answers; commands: R
     try {
       const target = { port: pc.port, samples: fixture.samples, prepare: () => keepSession(pc.browserSessions) };
       const callers = pcCallers(pc.port, pc.csrf);
-      const initial = await probeViews(target, { 'GET /api/devices (au départ)': { schema: DEVICE_LIST_SCHEMA } }, callers, 'page');
+      const initial = await probeViews(target, { 'GET /api/devices (au départ)': {} }, callers, 'page');
       const routes = await probeAll(target, PC_ROUTES, callers);
       const commands = await probeCommands(target, PC_COMMANDS, callerNamed(callers, 'page'));
+      const page = await send(pc.port, 'GET', '/devices', callerNamed(callers, 'page').headers());
       // A phone that waits for confirmation, so the list of `/api/devices` has an item whose shape is kept.
       const grant = devices.createGrant();
       const deviceToken = randomBytes(32).toString('hex');
       devices.claim({ pairingId: grant.pairingId, secret: grant.secret, deviceId: randomUUID(), deviceName: 'Téléphone de sonde', deviceToken });
-      return { routes, commands, views: { ...initial, ...await probeViews(target, PC_VIEWS, callers, 'page') } };
+      const csrfTag = { 'GET /devices (balise mino-csrf)': { status: page.status, csrf: csrfMeta(page.body, pc.csrf) } };
+      return { routes, commands, views: { ...initial, ...csrfTag, ...await probeViews(target, PC_VIEWS, callers, 'page') } };
     } finally {
       await pc.close();
     }
@@ -373,9 +369,9 @@ async function probePc(fixture: Fixture): Promise<{ routes: Answers; commands: R
 }
 
 /**
- * The browser-session routes of a PC without « Navigateur des Bots » (no `MINO_BROWSER_IMAGE`): `http.ts` answers them
- * with its own guards. Their keys end with « (sans navigateur) ». This PC has no phone connection either: the devices
- * page shows the `message` of its `/api/devices`.
+ * The routes of a PC without « Navigateur des Bots » (no `MINO_BROWSER_IMAGE`) and without phone connection: `http.ts`
+ * answers the browser-session routes and the `/api/devices` routes with its own guards. Their keys end with
+ * « (sans navigateur) » and « (sans téléphone) ». The devices page shows the `message` of its `/api/devices`.
  */
 async function probePcWithoutBrowser(fixture: Fixture): Promise<{ routes: Answers; views: Record<string, unknown> }> {
   const csrf = 'p'.repeat(64);
@@ -387,9 +383,11 @@ async function probePcWithoutBrowser(fixture: Fixture): Promise<{ routes: Answer
   try {
     const target = { port, samples: fixture.samples, prepare: async () => {} };
     const callers = pcCallers(port, csrf);
-    const answers = await probeAll(target, PC_ROUTES.filter(route => route.startsWith('/api/browser-sessions')), callers);
+    const guarded = PC_ROUTES.filter(route => route.startsWith('/api/browser-sessions') || route.startsWith('/api/devices'));
+    const answers = await probeAll(target, guarded, callers);
     const views = await probeViews(target, { 'GET /api/devices (sans téléphone)': { schema: DEVICE_REFUSAL_SCHEMA } }, callers, 'page');
-    return { routes: Object.fromEntries(Object.entries(answers).map(([route, byMethod]) => [`${route} (sans navigateur)`, byMethod])), views };
+    const missing = (route: string) => (route.startsWith('/api/devices') ? 'sans téléphone' : 'sans navigateur');
+    return { routes: Object.fromEntries(Object.entries(answers).map(([route, byMethod]) => [`${route} (${missing(route)})`, byMethod])), views };
   } finally {
     await closeServer(listening);
     await worker.close();

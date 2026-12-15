@@ -74,6 +74,10 @@ test('the diff of the snapshot shows a change on its first lines', () => {
   assert.equal(unifiedDiff('a\nb\nc\nd\ne\nf', 'A\nb\nC\nd\ne\nf'), '@@ (racine) @@\n- a\n+ A\n  b\n- c\n+ C\n  d\n  e\n  f');
 });
 
+test('the diff of the snapshot shows a change that follows a first line of context', () => {
+  assert.equal(unifiedDiff('a\nb\nc\nd\ne', 'a\nB\nc\nd\ne'), '@@ (racine) @@\n  a\n- b\n+ B\n  c\n  d\n  e');
+});
+
 test('every route path written in server/src is a probed route', () => {
   const uncovered = uncoveredRoutePaths();
   if (!uncovered.length) return;

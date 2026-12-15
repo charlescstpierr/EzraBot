@@ -19,6 +19,7 @@
     "POST /m/agents/commands mission.stop": "appareil 404 not_found « Cette mission n’existe pas. » {code: string, message: string, ok: false, view: object}",
     "POST /m/agents/commands mission.stop (text/plain)": "appareil 422 invalid_command {code: string, message: string, ok: false}",
     "POST /m/agents/commands project.add": "appareil 403 pc_only {code: string, message: string, ok: false}",
+    "POST /m/agents/commands project.add (invalide)": "appareil 422 invalid_command {code: string, message: string, ok: false}",
     "POST /m/agents/commands project.archive": "appareil 403 pc_only {code: string, message: string, ok: false}",
     "POST /m/agents/commands project.update": "appareil 403 pc_only {code: string, message: string, ok: false}",
     "POST /m/commands bot.configure": "appareil 409 choice_unavailable {code: string, message: string, ok: false}",
@@ -1604,12 +1605,21 @@
       },
       "status": 200
     },
+    "POST /api/devices/approve": {
+      "contentType": "application/json; charset=utf-8",
+      "status": 200
+    },
     "POST /api/devices/browser-window": {
       "items": {},
+      "schema": "valide",
       "shape": {
         ".": "object",
         ".expiresAt": "string"
       },
+      "status": 200
+    },
+    "POST /api/devices/revoke": {
+      "contentType": "application/json; charset=utf-8",
       "status": 200
     },
     "POST /api/profile/photo": {
@@ -1710,6 +1720,10 @@
         ".session.url": "string",
         ".state": "string"
       },
+      "status": 200
+    },
+    "POST /m/browser/logout": {
+      "contentType": "application/json; charset=utf-8",
       "status": 200
     },
     "POST /m/commands message.send": {
@@ -5341,6 +5355,78 @@
         "sans-jeton": "403 « Confirmation locale refusée. »"
       }
     },
+    "/api/devices (sans téléphone)": {
+      "DELETE": {
+        "anonyme": "503",
+        "autre-site": "503",
+        "cadre": "503",
+        "cadre-autre-site": "503",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "503",
+        "jeton-sans-origine": "503",
+        "navigation": "503",
+        "page": "503",
+        "page-localhost": "503",
+        "page-texte": "503",
+        "sans-jeton": "503"
+      },
+      "GET": {
+        "anonyme": "503",
+        "autre-site": "503",
+        "cadre": "503",
+        "cadre-autre-site": "503",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "503",
+        "jeton-sans-origine": "503",
+        "navigation": "503",
+        "page": "503",
+        "page-localhost": "503",
+        "page-texte": "503",
+        "sans-jeton": "503"
+      },
+      "PATCH": {
+        "anonyme": "503",
+        "autre-site": "503",
+        "cadre": "503",
+        "cadre-autre-site": "503",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "503",
+        "jeton-sans-origine": "503",
+        "navigation": "503",
+        "page": "503",
+        "page-localhost": "503",
+        "page-texte": "503",
+        "sans-jeton": "503"
+      },
+      "POST": {
+        "anonyme": "503",
+        "autre-site": "503",
+        "cadre": "503",
+        "cadre-autre-site": "503",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "503",
+        "jeton-sans-origine": "503",
+        "navigation": "503",
+        "page": "503",
+        "page-localhost": "503",
+        "page-texte": "503",
+        "sans-jeton": "503"
+      },
+      "PUT": {
+        "anonyme": "503",
+        "autre-site": "503",
+        "cadre": "503",
+        "cadre-autre-site": "503",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "503",
+        "jeton-sans-origine": "503",
+        "navigation": "503",
+        "page": "503",
+        "page-localhost": "503",
+        "page-texte": "503",
+        "sans-jeton": "503"
+      }
+    },
     "/api/devices/approve": {
       "DELETE": {
         "anonyme": "403 « Confirmation locale refusée. »",
@@ -5411,6 +5497,78 @@
         "page-localhost": "403 « Confirmation locale refusée. »",
         "page-texte": "403 « Confirmation locale refusée. »",
         "sans-jeton": "403 « Confirmation locale refusée. »"
+      }
+    },
+    "/api/devices/approve (sans téléphone)": {
+      "DELETE": {
+        "anonyme": "503",
+        "autre-site": "503",
+        "cadre": "503",
+        "cadre-autre-site": "503",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "503",
+        "jeton-sans-origine": "503",
+        "navigation": "503",
+        "page": "503",
+        "page-localhost": "503",
+        "page-texte": "503",
+        "sans-jeton": "503"
+      },
+      "GET": {
+        "anonyme": "503",
+        "autre-site": "503",
+        "cadre": "503",
+        "cadre-autre-site": "503",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "503",
+        "jeton-sans-origine": "503",
+        "navigation": "503",
+        "page": "503",
+        "page-localhost": "503",
+        "page-texte": "503",
+        "sans-jeton": "503"
+      },
+      "PATCH": {
+        "anonyme": "503",
+        "autre-site": "503",
+        "cadre": "503",
+        "cadre-autre-site": "503",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "503",
+        "jeton-sans-origine": "503",
+        "navigation": "503",
+        "page": "503",
+        "page-localhost": "503",
+        "page-texte": "503",
+        "sans-jeton": "503"
+      },
+      "POST": {
+        "anonyme": "503",
+        "autre-site": "503",
+        "cadre": "503",
+        "cadre-autre-site": "503",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "503",
+        "jeton-sans-origine": "503",
+        "navigation": "503",
+        "page": "503",
+        "page-localhost": "503",
+        "page-texte": "503",
+        "sans-jeton": "503"
+      },
+      "PUT": {
+        "anonyme": "503",
+        "autre-site": "503",
+        "cadre": "503",
+        "cadre-autre-site": "503",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "503",
+        "jeton-sans-origine": "503",
+        "navigation": "503",
+        "page": "503",
+        "page-localhost": "503",
+        "page-texte": "503",
+        "sans-jeton": "503"
       }
     },
     "/api/devices/browser-window": {
@@ -5485,6 +5643,78 @@
         "sans-jeton": "403 « Confirmation locale refusée. »"
       }
     },
+    "/api/devices/browser-window (sans téléphone)": {
+      "DELETE": {
+        "anonyme": "503",
+        "autre-site": "503",
+        "cadre": "503",
+        "cadre-autre-site": "503",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "503",
+        "jeton-sans-origine": "503",
+        "navigation": "503",
+        "page": "503",
+        "page-localhost": "503",
+        "page-texte": "503",
+        "sans-jeton": "503"
+      },
+      "GET": {
+        "anonyme": "503",
+        "autre-site": "503",
+        "cadre": "503",
+        "cadre-autre-site": "503",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "503",
+        "jeton-sans-origine": "503",
+        "navigation": "503",
+        "page": "503",
+        "page-localhost": "503",
+        "page-texte": "503",
+        "sans-jeton": "503"
+      },
+      "PATCH": {
+        "anonyme": "503",
+        "autre-site": "503",
+        "cadre": "503",
+        "cadre-autre-site": "503",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "503",
+        "jeton-sans-origine": "503",
+        "navigation": "503",
+        "page": "503",
+        "page-localhost": "503",
+        "page-texte": "503",
+        "sans-jeton": "503"
+      },
+      "POST": {
+        "anonyme": "503",
+        "autre-site": "503",
+        "cadre": "503",
+        "cadre-autre-site": "503",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "503",
+        "jeton-sans-origine": "503",
+        "navigation": "503",
+        "page": "503",
+        "page-localhost": "503",
+        "page-texte": "503",
+        "sans-jeton": "503"
+      },
+      "PUT": {
+        "anonyme": "503",
+        "autre-site": "503",
+        "cadre": "503",
+        "cadre-autre-site": "503",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "503",
+        "jeton-sans-origine": "503",
+        "navigation": "503",
+        "page": "503",
+        "page-localhost": "503",
+        "page-texte": "503",
+        "sans-jeton": "503"
+      }
+    },
     "/api/devices/pairings": {
       "DELETE": {
         "anonyme": "403 « Confirmation locale refusée. »",
@@ -5557,6 +5787,78 @@
         "sans-jeton": "403 « Confirmation locale refusée. »"
       }
     },
+    "/api/devices/pairings (sans téléphone)": {
+      "DELETE": {
+        "anonyme": "503",
+        "autre-site": "503",
+        "cadre": "503",
+        "cadre-autre-site": "503",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "503",
+        "jeton-sans-origine": "503",
+        "navigation": "503",
+        "page": "503",
+        "page-localhost": "503",
+        "page-texte": "503",
+        "sans-jeton": "503"
+      },
+      "GET": {
+        "anonyme": "503",
+        "autre-site": "503",
+        "cadre": "503",
+        "cadre-autre-site": "503",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "503",
+        "jeton-sans-origine": "503",
+        "navigation": "503",
+        "page": "503",
+        "page-localhost": "503",
+        "page-texte": "503",
+        "sans-jeton": "503"
+      },
+      "PATCH": {
+        "anonyme": "503",
+        "autre-site": "503",
+        "cadre": "503",
+        "cadre-autre-site": "503",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "503",
+        "jeton-sans-origine": "503",
+        "navigation": "503",
+        "page": "503",
+        "page-localhost": "503",
+        "page-texte": "503",
+        "sans-jeton": "503"
+      },
+      "POST": {
+        "anonyme": "503",
+        "autre-site": "503",
+        "cadre": "503",
+        "cadre-autre-site": "503",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "503",
+        "jeton-sans-origine": "503",
+        "navigation": "503",
+        "page": "503",
+        "page-localhost": "503",
+        "page-texte": "503",
+        "sans-jeton": "503"
+      },
+      "PUT": {
+        "anonyme": "503",
+        "autre-site": "503",
+        "cadre": "503",
+        "cadre-autre-site": "503",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "503",
+        "jeton-sans-origine": "503",
+        "navigation": "503",
+        "page": "503",
+        "page-localhost": "503",
+        "page-texte": "503",
+        "sans-jeton": "503"
+      }
+    },
     "/api/devices/revoke": {
       "DELETE": {
         "anonyme": "403 « Confirmation locale refusée. »",
@@ -5627,6 +5929,78 @@
         "page-localhost": "403 « Confirmation locale refusée. »",
         "page-texte": "403 « Confirmation locale refusée. »",
         "sans-jeton": "403 « Confirmation locale refusée. »"
+      }
+    },
+    "/api/devices/revoke (sans téléphone)": {
+      "DELETE": {
+        "anonyme": "503",
+        "autre-site": "503",
+        "cadre": "503",
+        "cadre-autre-site": "503",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "503",
+        "jeton-sans-origine": "503",
+        "navigation": "503",
+        "page": "503",
+        "page-localhost": "503",
+        "page-texte": "503",
+        "sans-jeton": "503"
+      },
+      "GET": {
+        "anonyme": "503",
+        "autre-site": "503",
+        "cadre": "503",
+        "cadre-autre-site": "503",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "503",
+        "jeton-sans-origine": "503",
+        "navigation": "503",
+        "page": "503",
+        "page-localhost": "503",
+        "page-texte": "503",
+        "sans-jeton": "503"
+      },
+      "PATCH": {
+        "anonyme": "503",
+        "autre-site": "503",
+        "cadre": "503",
+        "cadre-autre-site": "503",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "503",
+        "jeton-sans-origine": "503",
+        "navigation": "503",
+        "page": "503",
+        "page-localhost": "503",
+        "page-texte": "503",
+        "sans-jeton": "503"
+      },
+      "POST": {
+        "anonyme": "503",
+        "autre-site": "503",
+        "cadre": "503",
+        "cadre-autre-site": "503",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "503",
+        "jeton-sans-origine": "503",
+        "navigation": "503",
+        "page": "503",
+        "page-localhost": "503",
+        "page-texte": "503",
+        "sans-jeton": "503"
+      },
+      "PUT": {
+        "anonyme": "503",
+        "autre-site": "503",
+        "cadre": "503",
+        "cadre-autre-site": "503",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "503",
+        "jeton-sans-origine": "503",
+        "navigation": "503",
+        "page": "503",
+        "page-localhost": "503",
+        "page-texte": "503",
+        "sans-jeton": "503"
       }
     },
     "/api/diagnostics": {
@@ -20378,11 +20752,24 @@
     },
     "/api/tools/audit": {
       "items": {
-        "entries": 0
+        "entries": 1
       },
       "shape": {
         ".": "object",
         ".entries": "array",
+        ".entries[]": "object",
+        ".entries[].actionClass": "string",
+        ".entries[].actor": "string",
+        ".entries[].createdAt": "string",
+        ".entries[].decision": "string",
+        ".entries[].executionId": "null",
+        ".entries[].id": "string",
+        ".entries[].proposalId": "null",
+        ".entries[].reason": "string",
+        ".entries[].ruleId": "null",
+        ".entries[].sourceKind": "string",
+        ".entries[].toolSlug": "string",
+        ".entries[].toolkit": "string",
         ".kind": "string \"audit\"",
         ".ok": "boolean true"
       },
@@ -21007,6 +21394,10 @@
         ".ok": "boolean false"
       },
       "status": 503
+    },
+    "GET /devices (balise mino-csrf)": {
+      "csrf": "jeton de la page",
+      "status": 200
     },
     "POST /api/devices/pairings": {
       "items": {},

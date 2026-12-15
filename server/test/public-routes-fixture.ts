@@ -295,7 +295,8 @@ function result(store: Store, command: StoreCommand): CommandResult {
 
 /**
  * The records the routes read: an HTML version and its publication, a reply with a visual and an HTML block, two
- * uploads (one to download, one to discard) and the profile photo.
+ * uploads (one to download, one to discard), the profile photo, and one row of the tools audit, so the shape of an
+ * entry of `/api/tools/audit` is kept.
  */
 function seedStore(store: Store): Record<string, string> {
   const workId = exchange(store, 'sonde-page-1', { reply: 'Voici ta page.', deliverable: { title: 'Page de sonde', body: HTML_PAGE } });
@@ -314,6 +315,8 @@ function seedStore(store: Store): Record<string, string> {
   if (!replyId) throw new Error('La réponse de sonde manque.');
   const upload = (name: string, color: number) => must(store.upload({ name, mediaType: 'image/png', bytes: png({ color }) }), 'Le fichier').file.id;
   must(store.setProfilePhoto({ mediaType: 'image/png', bytes: png() }), 'La photo');
+  const read = { serverId: 'sonde', toolName: 'lire_note', actionClass: 'read', reason: 'Lecture de sonde.', sourceKind: 'human' } as const;
+  store.tools.recordMcpAudit({ ...read, decision: 'approved_rule' });
   return {
     ':version': version, ':publication': decision.publicationId, ':reply': replyId,
     ':attachment': upload('garde.png', 1), ':upload': upload('jete.png', 2),

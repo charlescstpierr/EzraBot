@@ -163,6 +163,12 @@ test('a database at version 14 migrates to the current version and keeps its rig
   }
 });
 
+/** Every field of `AuditEntry`, sorted: the page reads an entry of `/api/tools/audit` as this type, without a schema. */
+const AUDIT_FIELDS = Object.keys({
+  id: 1, proposalId: 1, executionId: 1, toolkit: 1, toolSlug: 1, actionClass: 1, decision: 1, actor: 1, ruleId: 1, reason: 1,
+  sourceKind: 1, createdAt: 1,
+} satisfies Record<keyof AuditEntry, 1>).sort();
+
 type Json = { ok: boolean; kind?: string; code?: string; message?: string; rule?: ApprovalRule; rules?: ApprovalRule[]; entries?: AuditEntry[] };
 const json = async (response: Response): Promise<[number, Json]> => [response.status, (await response.json()) as Json];
 
@@ -199,6 +205,9 @@ test('with no rule a read waits for the PC; an active rule approves the next one
     const execution = find(done, covered.id).execution;
     const [entry, ...others] = await audit();
     assert.equal(others.length, 0);
+    // The page reads the entries without a schema (`src/api.ts`) and shows `createdAt` as a date (`src/governance/index.tsx`).
+    assert.deepEqual(Object.keys(entry ?? {}).sort(), AUDIT_FIELDS, 'an audit entry has every field of AuditEntry');
+    assert(Number.isFinite(Date.parse(entry?.createdAt ?? '')), `a date the page can read: ${entry?.createdAt}`);
     assert.deepEqual([entry?.decision, entry?.actor, entry?.actionClass, entry?.ruleId, entry?.executionId, entry?.proposalId],
       ['approved_rule', 'policy', 'read', rule.id, execution?.id, covered.id]);
     assert.deepEqual([(await app.approve(covered)).status, app.provider.sent.length], [409, 1], 'a PC click after the rule sends nothing more');

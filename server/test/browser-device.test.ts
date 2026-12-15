@@ -20,6 +20,7 @@ import { MobileSnapshotSchema, PairStatusSchema } from '../src/mobile-protocol.j
 import { openStore } from '../src/store.js';
 import { createBrowserAdmission } from '../src/web-admission.js';
 import { createWorker } from '../src/worker.js';
+import { assertClientRead } from './fixtures/client-reads.js';
 
 const root = resolve(fileURLToPath(new URL('../..', import.meta.url)));
 const sessionSchema = z.strictObject({ state: z.enum(['pending', 'active']), session: z.strictObject({ kind: z.literal('cookie'), url: z.url(), spaceId: z.string(), deviceId: z.uuid() }), confirmCode: z.string().regex(/^\d{6}$/), expiresAt: z.string() });
@@ -93,7 +94,18 @@ async function fixture(options: { safari?: boolean } = {}) {
       const req = request({ hostname: '127.0.0.1', port: devicePort, path, ca: cert, servername: 'localhost', method: body === undefined ? 'GET' : 'POST', headers: { ...(body === undefined ? {} : { 'content-type': 'application/json' }), ...headers }, timeout: 3000 }, res => {
         let text = '';
         res.on('data', chunk => { text += String(chunk); });
-        res.on('end', () => { let data: unknown = text; try { data = JSON.parse(text); } catch {} resolve({ status: res.statusCode ?? 0, text, body: data, headers: res.headers }); });
+        res.on('end', () => {
+          let data: unknown = text;
+          try { data = JSON.parse(text); } catch {}
+          // Each successful JSON answer is read as Safari reads it (`fixtures/client-reads.ts`).
+          try {
+            if (data !== text) assertClientRead(body === undefined ? 'GET' : 'POST', path, res.statusCode ?? 0, data);
+          } catch (error) {
+            reject(error);
+            return;
+          }
+          resolve({ status: res.statusCode ?? 0, text, body: data, headers: res.headers });
+        });
       });
       req.on('error', reject);
       req.on('timeout', () => req.destroy(new Error('Browser request timed out')));
