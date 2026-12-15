@@ -80,7 +80,7 @@ test("sur téléphone, les Préférences rangent les réglages par action et mè
   ).toBeVisible();
   await expect(
     rights.getByRole("button", {
-      name: "Navigateur des Bots Chaque action attend votre accord",
+      name: "Navigateur des Bots Chaque clic ou saisie du Bot exige votre accord",
     }),
   ).toBeVisible();
   await expect(dialog).toContainText(

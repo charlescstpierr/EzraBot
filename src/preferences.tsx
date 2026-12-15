@@ -115,8 +115,8 @@ export function PreferencesModalContent({
         <Monitor size={32} />
         <h2>Ordinateur</h2>
         <p>
-          Vos échanges restent sur ce PC. Il fait les missions acceptées et doit
-          rester allumé pendant le travail.
+          Ce PC conserve votre historique et doit rester allumé pendant les
+          missions. Le moteur choisi reçoit les données nécessaires à sa réponse.
         </p>
         <div className="info-row">
           <span>Service PC</span>
@@ -199,7 +199,7 @@ export function PreferencesModalContent({
         <PrefRow
           icon={<Globe size={17} />}
           label="Navigateur des Bots"
-          sub="Chaque action attend votre accord"
+          sub="Chaque clic ou saisie du Bot exige votre accord"
           onClick={() => go({ page: "browser" })}
         />
       </PrefGroup>
