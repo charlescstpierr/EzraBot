@@ -1,4 +1,4 @@
-import { useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import {
   Plus,
   Check,
@@ -352,6 +352,11 @@ function CharacterCreate({
   const action = useAction(port);
   const models =
     port.view.engine.state === "ready" ? port.view.engine.models : null;
+  const heading = useRef<HTMLHeadingElement>(null);
+  useEffect(() => {
+    heading.current?.focus({ preventScroll: true });
+    heading.current?.scrollIntoView({ block: "start" });
+  }, []);
   function pick(template: CharacterTemplate | null) {
     const source = template ?? BLANK;
     setTemplateId(template?.id ?? null);
@@ -365,7 +370,9 @@ function CharacterCreate({
   }
   return (
     <div className="ez-character">
-      <h2>Créer un Bot</h2>
+      <h2 ref={heading} tabIndex={-1} className="ez-create-heading">
+        Créer un Bot
+      </h2>
       <form
         onSubmit={(e) => {
           e.preventDefault();

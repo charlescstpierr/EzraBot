@@ -91,6 +91,9 @@
     grid-template-columns: 1fr;
   }
 }
+.ez-create-heading {
+  scroll-margin-top: 16px;
+}
 .ez-character-templates h3 {
   margin: 0 0 12px;
   font-size: 14px;
@@ -195,8 +198,29 @@
   .ez-bot-choice {
     padding: 18px 18px 0;
   }
-  .ez-bot-open {
-    flex: 1 1 100%;
-    margin: 0 8px 8px;
+  .ez-bot-choice li {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 76px;
+    gap: 0;
+  }
+  .ez-bot-pick {
+    gap: 8px;
+    padding: 8px;
+    overflow-wrap: anywhere;
+  }
+  .ez-bot-pick > svg:last-child {
+    flex: none;
+  }
+  .ez-bot-choice li:last-child .ez-bot-pick {
+    grid-column: 1 / -1;
+  }
+  .ez-bot-choice .ez-bot-open {
+    min-height: 44px;
+    padding: 5px;
+    line-height: 1.2;
+    white-space: normal;
+  }
+  .ez-bot-open svg {
+    display: none;
   }
 }

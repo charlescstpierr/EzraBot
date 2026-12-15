@@ -6,6 +6,7 @@ const botList = (page: Page) =>
 for (const viewport of [
   { width: 1280, height: 860 },
   { width: 390, height: 844 },
+  { width: 320, height: 740 },
 ]) {
   test(`au clavier, une ligne choisit un Bot et son bouton ouvre son fil vide sans rien envoyer (${viewport.width} px)`, async ({
     page,
@@ -25,17 +26,26 @@ for (const viewport of [
       .filter({ visible: true })
       .click();
     const list = botList(page);
-    await list.getByRole("button", { name: "Atlas", exact: true }).click();
+    await list.getByRole("button", { name: "Mino", exact: true }).click();
     const pixel = list.getByRole("button", { name: "Pixel", exact: true });
     await expect(pixel).toHaveAccessibleDescription(
       "votre regard design Moteur : par défaut du serveur",
     );
     await expect(pixel).not.toHaveAttribute("aria-current", "true");
 
+    const position = () =>
+      pixel.evaluate((el) => el.getBoundingClientRect().top);
+    const before = await position();
     await pixel.focus();
     await page.keyboard.press("Enter");
     await expect(pixel).toHaveAttribute("aria-current", "true");
     await expect(pixel).toBeFocused();
+    expect(await position()).toBeCloseTo(before, 0);
+    expect(
+      await page
+        .locator(".app-page")
+        .evaluate((el) => el.scrollWidth <= el.clientWidth),
+    ).toBe(true);
     await expect(list.locator('[aria-current="true"]')).toHaveCount(1);
     await expect(page.getByRole("heading", { level: 2 })).toHaveText(
       "Réglages de Pixel",
@@ -78,6 +88,9 @@ test("Nouveau Bot est choisi dans la liste et ouvre la création sans phrase d�
     exact: true,
   });
   await create.click();
+  await expect(
+    page.getByRole("heading", { name: "Créer un Bot" }),
+  ).toBeFocused();
   await expect(create).toHaveAttribute("aria-current", "true");
   await expect(page.getByRole("heading", { level: 2 })).toHaveText(
     "Créer un Bot",
@@ -97,17 +110,13 @@ test("les souvenirs concurrents restent distincts et la suppression purge les br
   const name = "Compagnon synthétique";
   await page.goto("/");
   await page.getByRole("button", { name: "Bots", exact: true }).click();
-  await page
-    .getByRole("button", { name: "Nouveau Bot", exact: true })
-    .click();
+  await page.getByRole("button", { name: "Nouveau Bot", exact: true }).click();
   await page.getByLabel("Son petit nom", { exact: true }).fill(name);
   await page.getByLabel("Son rôle", { exact: true }).fill("Données de recette");
   await page
     .getByRole("combobox", { name: "Sa forme", exact: true })
     .selectOption("radish");
-  await page
-    .getByRole("button", { name: "Créer le Bot", exact: true })
-    .click();
+  await page.getByRole("button", { name: "Créer le Bot", exact: true }).click();
   await expect(
     page.getByRole("button", { name: "Ouvrir son fil", exact: true }),
   ).toBeVisible();
