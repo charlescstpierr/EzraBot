@@ -497,6 +497,12 @@ test('phones read the profile and its photo with a bearer token or the Safari co
     assert.notEqual(newSha, oldSha);
     assert.equal((await f.phone(`/m/profile/photo?v=${oldSha}`, undefined, auth)).status, 404);
     assert.equal((await f.phone(`/m/profile/photo?v=${newSha}`, undefined, auth)).status, 200);
+    // Like `fetchProfilePhoto` (`mobile/src/network.ts`): Safari reads the photo of its view by version, with its cookie.
+    assert.equal((await f.phone(`/m/profile/photo?v=${oldSha}`, undefined, web)).status, 404);
+    const safariRead = await f.phone(`/m/profile/photo?v=${newSha}`, undefined, web);
+    assert.equal(safariRead.status, 200);
+    assertPhotoHeaders(safariRead.headers, JPEG);
+    assert.deepEqual(safariRead.bytes, replacement);
     assert.equal((await fetch(`${f.localUrl}/api/profile/photo?v=${oldSha}`)).status, 404);
     assert.equal((await fetch(`${f.localUrl}/api/profile/photo?v=${newSha}`)).status, 200);
 

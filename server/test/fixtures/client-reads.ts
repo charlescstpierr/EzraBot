@@ -130,11 +130,33 @@ export function readIssues(reader: Reader, body: unknown): string[] {
   return parsed.success ? [] : parsed.error.issues.map(issue => `${issue.path.join('.')}: ${issue.message}`);
 }
 
-/** Fails when a client reads the successful answer of `method url` with a schema that rejects `body`. */
+/**
+ * Like `createTransport` in `mobile/src/network.ts`: the refusals of `/m/commands` that the phone and Safari read with
+ * `MobileReplySchema`, and the codes they treat as an error instead. A refusal read this way marks the command `refused`
+ * and applies its `view`; any other refusal leaves the command `unknown`, and the app sends it again.
+ */
+const COMMAND_REFUSALS = [400, 403, 409, 413, 415, 422];
+const SESSION_CODES = ['space_mismatch', 'device_unauthorized', 'pairing_pending'];
+
+/**
+ * Fails when a client reads the successful answer of `method url` with a schema that rejects `body`. On a refusal, the
+ * phone and Safari (`network.ts`, `browser.ts`) read no other `/m/` answer than a refused command: a refusal that still
+ * reads as a success fails, so a test that reads a status from it cannot pass.
+ */
 export function assertClientRead(method: string, url: string, status: number, body: unknown): void {
-  const reader = status >= 200 && status < 300 ? readerOf(method, url) : undefined;
+  const reader = readerOf(method, url);
   if (!reader) return;
-  assert.deepEqual(readIssues(reader, body), [], `${method} ${url} : le client rejette cette réponse ${status}.`);
+  const path = url.split('?')[0];
+  if (status >= 200 && status < 300) {
+    assert.deepEqual(readIssues(reader, body), [], `${method} ${url} : le client rejette cette réponse ${status}.`);
+  } else if (path === '/m/commands') {
+    const code = (body as { code?: unknown } | null)?.code;
+    if (!COMMAND_REFUSALS.includes(status) || SESSION_CODES.includes(String(code))) return;
+    const refusal = MobileReplySchema.safeParse(body);
+    assert.ok(refusal.success && !refusal.data.ok, `${method} ${url} : le téléphone ne lit pas ce refus ${status}.`);
+  } else if (path?.startsWith('/m/')) {
+    assert.notDeepEqual(readIssues(reader, body), [], `${method} ${url} : le client ne lit pas une réponse ${status}.`);
+  }
 }
 
 /** `response`, after its JSON body was read as the client reads it. The body stays unread for the caller. */
