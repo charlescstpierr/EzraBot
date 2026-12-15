@@ -997,72 +997,74 @@ export function ChatComposer({
             : "Réseau rétabli. Votre texte est toujours là."}
         </p>
       )}
-      {resumed && (
-        <div className="ez-attach-note" role="status">
-          <p>{resumed}</p>
-          <button
-            type="button"
-            aria-label="Masquer ce rappel"
-            title="Masquer ce rappel"
-            onClick={settle}
-          >
-            {DISMISS_ICON}
-          </button>
-        </div>
-      )}
-      {thread?.archivedAt && (
-        <p role="status">Ce fil est archivé. Désarchivez-le pour y écrire.</p>
-      )}
-      {error && (
-        <p className="ez-chat-error" role="alert">
-          {error}
-        </p>
-      )}
-      {pending && !busy && (
-        <FrozenSendNote
-          held={pending}
-          staged={staged}
-          draftIsFrozen={draftTextFrozen && stagedFrozen(pending, staged)}
-        />
-      )}
-      {waitingElsewhere.map((id) => (
-        <p role="status" key={id}>
-          Un message du fil «{" "}
-          {bot.threads.find((t) => t.id === id)?.title ?? "d’origine"} » attend
-          sa confirmation. Il ne part pas d’ici.{" "}
-          <button type="button" onClick={() => pickThread(id)}>
-            Ouvrir ce fil
-          </button>
-        </p>
-      ))}
-      {source && !pending && (
-        <div className="ez-chat-source" role="status">
-          <p>
-            <strong>Version source</strong> {source.label}
+      <div className="ez-compose-notices">
+        {pending && !busy && (
+          <FrozenSendNote
+            held={pending}
+            staged={staged}
+            draftIsFrozen={draftTextFrozen && stagedFrozen(pending, staged)}
+          />
+        )}
+        {resumed && (
+          <div className="ez-attach-note" role="status">
+            <p>{resumed}</p>
+            <button
+              type="button"
+              aria-label="Masquer ce rappel"
+              title="Masquer ce rappel"
+              onClick={settle}
+            >
+              {DISMISS_ICON}
+            </button>
+          </div>
+        )}
+        {thread?.archivedAt && (
+          <p role="status">Ce fil est archivé. Désarchivez-le pour y écrire.</p>
+        )}
+        {error && (
+          <p className="ez-chat-error" role="alert">
+            {error}
           </p>
-          <small>
-            {source.blocked ??
-              `Seule cette version enregistrée sera transmise à ${bot?.name ?? "ce Bot"}. Précisez votre demande : l’action exacte attendra votre approbation.`}
-          </small>
-          <button type="button" onClick={source.clear}>
-            Retirer la version source
-          </button>
-        </div>
-      )}
-      <ComposerFiles
-        texts={files}
-        staged={staged}
-        held={held}
-        removeText={(i) =>
-          change({
-            ...current.current,
-            files: current.current.files.filter((_, index) => index !== i),
-          })
-        }
-        removeStaged={removeStaged}
-        focusMessage={() => textarea.current?.focus()}
-      />
-      {aside}
+        )}
+        {waitingElsewhere.map((id) => (
+          <p role="status" key={id}>
+            Un message du fil «{" "}
+            {bot.threads.find((t) => t.id === id)?.title ?? "d’origine"} »
+            attend sa confirmation. Il ne part pas d’ici.{" "}
+            <button type="button" onClick={() => pickThread(id)}>
+              Ouvrir ce fil
+            </button>
+          </p>
+        ))}
+        {source && !pending && (
+          <div className="ez-chat-source" role="status">
+            <p>
+              <strong>Version source</strong> {source.label}
+            </p>
+            <small>
+              {source.blocked ??
+                `Seule cette version enregistrée sera transmise à ${bot?.name ?? "ce Bot"}. Précisez votre demande : l’action exacte attendra votre approbation.`}
+            </small>
+            <button type="button" onClick={source.clear}>
+              Retirer la version source
+            </button>
+          </div>
+        )}
+        <ComposerFiles
+          texts={files}
+          staged={staged}
+          held={held}
+          removeText={(i) =>
+            change({
+              ...current.current,
+              files: current.current.files.filter((_, index) => index !== i),
+            })
+          }
+          removeStaged={removeStaged}
+          focusMessage={() => textarea.current?.focus()}
+        />
+        {aside}
+      </div>
       <div
         className={
           dictation.listening

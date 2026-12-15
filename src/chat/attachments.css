@@ -143,16 +143,6 @@
   outline-offset: 2px;
   border-radius: 4px;
 }
-/* Bounded, so opening the message keeps the composer in view on a small phone. */
-.ez-pending-body {
-  max-height: 4.2em;
-  overflow-y: auto;
-}
-@media (min-width: 601px) {
-  .ez-pending-body {
-    max-height: 10em;
-  }
-}
 .ez-pending blockquote {
   margin: 6px 0 0;
   padding: 0 0 0 8px;
@@ -166,4 +156,22 @@
   list-style: none;
   color: var(--ez-muted-foreground);
   overflow-wrap: anywhere;
+}
+
+/* Let notices scroll before they push the draft or its retry button below the viewport. */
+.ez-chat-compose-area:has(.ez-pending) {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.ez-chat-compose-area:has(.ez-pending) > :not(.ez-compose-notices) {
+  flex-shrink: 0;
+}
+.ez-compose-notices {
+  display: contents;
+}
+.ez-compose-notices:has(.ez-pending) {
+  display: block;
+  max-height: 48dvh;
+  overflow-y: auto;
 }

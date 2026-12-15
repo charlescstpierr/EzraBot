@@ -247,7 +247,8 @@ test("un brouillon changé pendant un envoi incertain reste à part : Réessayer
 
   // The draft changes while the send waits: A.txt out, text B and B.png in.
   await remove(page, "A.txt").click();
-  await input(page).fill("Texte B");
+  const second = "Texte B ".repeat(12).trim();
+  await input(page).fill(second);
   await rich(page).setInputFiles({ ...IMAGE, name: "B.png" });
   await expect(
     page
@@ -255,8 +256,9 @@ test("un brouillon changé pendant un envoi incertain reste à part : Réessayer
       .locator('[aria-busy="true"]'),
   ).toHaveCount(0);
   await page.reload();
-  await expect(input(page)).toHaveValue("Texte B");
+  await expect(input(page)).toHaveValue(second);
 
+  await page.setViewportSize({ width: 320, height: 568 });
   // The reminder speaks of the draft, the pending note of the frozen message.
   await expect(note(page)).toHaveText(
     "Brouillon retrouvé sur cet appareil : le texte. Seule la référence du fichier temporaire revient : joignez-le à nouveau s’il a expiré (24 h après son dépôt).",
@@ -280,6 +282,18 @@ test("un brouillon changé pendant un envoi incertain reste à part : Réessayer
   await page.waitForTimeout(300);
   expect(sent).toHaveLength(1);
 
+  await expect(input(page)).toBeInViewport({ ratio: 1 });
+  const retry = page.getByRole("button", { name: "Envoyer le message" });
+  await expect(retry).toBeInViewport({ ratio: 1 });
+  expect(
+    await retry.evaluate((el) => {
+      const r = el.getBoundingClientRect();
+      return el.contains(
+        document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2),
+      );
+    }),
+  ).toBe(true);
+
   // Retry sends A with A.txt; draft B and B.png stay.
   await page.unroute("**/api/commands");
   await page.getByRole("button", { name: "Envoyer le message" }).click();
@@ -292,7 +306,7 @@ test("un brouillon changé pendant un envoi incertain reste à part : Réessayer
   expect(retried.text).toBe("Texte A");
   expect(retried.attachments.map((a) => a.name)).toEqual(["A.txt"]);
   expect(retried.files ?? []).toEqual([]);
-  await expect(input(page)).toHaveValue("Texte B");
+  await expect(input(page)).toHaveValue(second);
   await expect(remove(page, "B.png")).toBeEnabled();
 });
 
