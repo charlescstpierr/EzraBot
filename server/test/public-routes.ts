@@ -327,16 +327,28 @@ function fillValue(value: unknown, samples: Record<string, string>): unknown {
 
 /**
  * What `web/device-admin.ts` finds with `meta[name=mino-csrf]` in the devices page: the token of the page, another value,
- * or no tag. As the browser does, it skips HTML comments, reads the attributes whatever their quotes,
- * even when a quoted value holds a `>`, and decodes character references such as `&#45;` or `&amp;` in the values.
+ * or no tag. As the browser does, it skips HTML comments and the content of `<template>`, reads the attributes whatever
+ * their quotes, even when a quoted value holds a `>`, and decodes character references such as `&#45;` or `&amp;` in the
+ * values.
  */
 function csrfMeta(html: string, token: string): string {
   const attributes = (tag: string) => Object.fromEntries([...tag.matchAll(/([\w-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/g)]
     .map(([, name, ...values]) => [name!.toLowerCase(), decodeReferences(values.find(value => value !== undefined) ?? '')]));
-  const visible = html.replace(/<!--[\s\S]*?-->/g, '');
+  const visible = withoutTemplates(html.replace(/<!--[\s\S]*?-->/g, ''));
   const tag = [...visible.matchAll(/<meta(?=[\s/>])(?:[^>"']|"[^"]*"|'[^']*')*>/gi)].map(([found]) => attributes(found))
     .find(found => found.name === 'mino-csrf');
   return !tag ? 'absente' : tag.content === token ? 'jeton de la page' : 'autre valeur';
+}
+
+/**
+ * `html` without the content of its `<template>` elements, the innermost first: `querySelector` does not search a
+ * template's content. A `<template>` left open holds the rest of the document.
+ */
+function withoutTemplates(html: string): string {
+  const innermost = /<template(?=[\s/>])[^>]*>(?:(?!<template[\s/>])[\s\S])*?<\/template\s*>/gi;
+  let rest = html;
+  for (let next = rest.replace(innermost, ''); next !== rest; next = rest.replace(innermost, '')) rest = next;
+  return rest.replace(/<template(?=[\s/>])[\s\S]*$/i, '');
 }
 
 const NAMED_REFERENCES: Record<string, string> = { amp: '&', quot: '"', apos: "'", lt: '<', gt: '>' };

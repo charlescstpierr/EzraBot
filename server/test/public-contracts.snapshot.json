@@ -9975,6 +9975,7 @@
         "safari-autre-origine": "403 origin_refused",
         "safari-cross-site": "403 browser_request_refused",
         "safari-et-jeton": "400 ambiguous_credentials",
+        "safari-origine": "404 not_found « Introuvable. »",
         "safari-sans-origine": "404 not_found « Introuvable. »",
         "sans-espace": "409 space_mismatch",
         "web": "404 not_found « Introuvable. » CORS https://web.invalid"
@@ -9991,6 +9992,7 @@
         "safari-autre-origine": "403 origin_refused",
         "safari-cross-site": "403 browser_request_refused",
         "safari-et-jeton": "400 ambiguous_credentials",
+        "safari-origine": "503 unavailable",
         "safari-sans-origine": "503 unavailable",
         "sans-espace": "409 space_mismatch",
         "web": "503 unavailable CORS https://web.invalid"
@@ -10007,6 +10009,7 @@
         "safari-autre-origine": "403 origin_refused",
         "safari-cross-site": "403 browser_request_refused",
         "safari-et-jeton": "400 ambiguous_credentials",
+        "safari-origine": "404 not_found « Introuvable. »",
         "safari-sans-origine": "404 not_found « Introuvable. »",
         "sans-espace": "409 space_mismatch",
         "web": "404 not_found « Introuvable. » CORS https://web.invalid"
@@ -10023,6 +10026,7 @@
         "safari-autre-origine": "403 origin_refused",
         "safari-cross-site": "403 browser_request_refused",
         "safari-et-jeton": "400 ambiguous_credentials",
+        "safari-origine": "404 not_found « Introuvable. »",
         "safari-sans-origine": "403 origin_refused",
         "sans-espace": "409 space_mismatch",
         "web": "404 not_found « Introuvable. » CORS https://web.invalid"
@@ -10039,6 +10043,7 @@
         "safari-autre-origine": "403 origin_refused",
         "safari-cross-site": "403 browser_request_refused",
         "safari-et-jeton": "400 ambiguous_credentials",
+        "safari-origine": "404 not_found « Introuvable. »",
         "safari-sans-origine": "404 not_found « Introuvable. »",
         "sans-espace": "409 space_mismatch",
         "web": "404 not_found « Introuvable. » CORS https://web.invalid"
@@ -10057,6 +10062,7 @@
         "safari-autre-origine": "403 origin_refused",
         "safari-cross-site": "403 browser_request_refused",
         "safari-et-jeton": "400 ambiguous_credentials",
+        "safari-origine": "404 not_found « Introuvable. »",
         "safari-sans-origine": "404 not_found « Introuvable. »",
         "sans-espace": "409 space_mismatch",
         "web": "404 not_found « Introuvable. » CORS https://web.invalid"
@@ -10073,6 +10079,7 @@
         "safari-autre-origine": "403 origin_refused",
         "safari-cross-site": "403 browser_request_refused",
         "safari-et-jeton": "400 ambiguous_credentials",
+        "safari-origine": "404 not_found « Introuvable. »",
         "safari-sans-origine": "404 not_found « Introuvable. »",
         "sans-espace": "409 space_mismatch",
         "web": "404 not_found « Introuvable. » CORS https://web.invalid"
@@ -10089,6 +10096,7 @@
         "safari-autre-origine": "403 origin_refused",
         "safari-cross-site": "403 browser_request_refused",
         "safari-et-jeton": "400 ambiguous_credentials",
+        "safari-origine": "404 not_found « Introuvable. »",
         "safari-sans-origine": "404 not_found « Introuvable. »",
         "sans-espace": "409 space_mismatch",
         "web": "404 not_found « Introuvable. » CORS https://web.invalid"
@@ -10105,6 +10113,7 @@
         "safari-autre-origine": "403 origin_refused",
         "safari-cross-site": "403 browser_request_refused",
         "safari-et-jeton": "400 ambiguous_credentials",
+        "safari-origine": "422 invalid_command",
         "safari-sans-origine": "403 origin_refused",
         "sans-espace": "409 space_mismatch",
         "web": "422 invalid_command CORS https://web.invalid"
@@ -10121,6 +10130,7 @@
         "safari-autre-origine": "403 origin_refused",
         "safari-cross-site": "403 browser_request_refused",
         "safari-et-jeton": "400 ambiguous_credentials",
+        "safari-origine": "404 not_found « Introuvable. »",
         "safari-sans-origine": "404 not_found « Introuvable. »",
         "sans-espace": "409 space_mismatch",
         "web": "404 not_found « Introuvable. » CORS https://web.invalid"
@@ -10139,6 +10149,7 @@
         "safari-autre-origine": "403 origin_refused",
         "safari-cross-site": "403 browser_request_refused",
         "safari-et-jeton": "400 ambiguous_credentials",
+        "safari-origine": "404 not_found « Introuvable. »",
         "safari-sans-origine": "404 not_found « Introuvable. »",
         "sans-espace": "409 space_mismatch",
         "web": "404 not_found « Introuvable. » CORS https://web.invalid"
@@ -10155,6 +10166,7 @@
         "safari-autre-origine": "403 origin_refused",
         "safari-cross-site": "403 browser_request_refused",
         "safari-et-jeton": "400 ambiguous_credentials",
+        "safari-origine": "404 not_found « Cette mission n’existe pas. »",
         "safari-sans-origine": "404 not_found « Cette mission n’existe pas. »",
         "sans-espace": "409 space_mismatch",
         "web": "404 not_found « Cette mission n’existe pas. » CORS https://web.invalid"
@@ -10171,6 +10183,7 @@
         "safari-autre-origine": "403 origin_refused",
         "safari-cross-site": "403 browser_request_refused",
         "safari-et-jeton": "400 ambiguous_credentials",
+        "safari-origine": "404 not_found « Introuvable. »",
         "safari-sans-origine": "404 not_found « Introuvable. »",
         "sans-espace": "409 space_mismatch",
         "web": "404 not_found « Introuvable. » CORS https://web.invalid"
@@ -10187,6 +10200,7 @@
         "safari-autre-origine": "403 origin_refused",
         "safari-cross-site": "403 browser_request_refused",
         "safari-et-jeton": "400 ambiguous_credentials",
+        "safari-origine": "404 not_found « Introuvable. »",
         "safari-sans-origine": "403 origin_refused",
         "sans-espace": "409 space_mismatch",
         "web": "404 not_found « Introuvable. » CORS https://web.invalid"
@@ -10203,6 +10217,7 @@
         "safari-autre-origine": "403 origin_refused",
         "safari-cross-site": "403 browser_request_refused",
         "safari-et-jeton": "400 ambiguous_credentials",
+        "safari-origine": "404 not_found « Introuvable. »",
         "safari-sans-origine": "404 not_found « Introuvable. »",
         "sans-espace": "409 space_mismatch",
         "web": "404 not_found « Introuvable. » CORS https://web.invalid"
@@ -10221,6 +10236,7 @@
         "safari-autre-origine": "403 origin_refused",
         "safari-cross-site": "403 browser_request_refused",
         "safari-et-jeton": "400 ambiguous_credentials",
+        "safari-origine": "404 not_found « Introuvable. »",
         "safari-sans-origine": "404 not_found « Introuvable. »",
         "sans-espace": "409 space_mismatch",
         "web": "404 not_found « Introuvable. » CORS https://web.invalid"
@@ -10237,6 +10253,7 @@
         "safari-autre-origine": "403 origin_refused",
         "safari-cross-site": "403 browser_request_refused",
         "safari-et-jeton": "400 ambiguous_credentials",
+        "safari-origine": "200",
         "safari-sans-origine": "200",
         "sans-espace": "409 space_mismatch",
         "web": "200 CORS https://web.invalid"
@@ -10253,6 +10270,7 @@
         "safari-autre-origine": "403 origin_refused",
         "safari-cross-site": "403 browser_request_refused",
         "safari-et-jeton": "400 ambiguous_credentials",
+        "safari-origine": "404 not_found « Introuvable. »",
         "safari-sans-origine": "404 not_found « Introuvable. »",
         "sans-espace": "409 space_mismatch",
         "web": "404 not_found « Introuvable. » CORS https://web.invalid"
@@ -10269,6 +10287,7 @@
         "safari-autre-origine": "403 origin_refused",
         "safari-cross-site": "403 browser_request_refused",
         "safari-et-jeton": "400 ambiguous_credentials",
+        "safari-origine": "404 not_found « Introuvable. »",
         "safari-sans-origine": "403 origin_refused",
         "sans-espace": "409 space_mismatch",
         "web": "404 not_found « Introuvable. » CORS https://web.invalid"
@@ -10285,6 +10304,7 @@
         "safari-autre-origine": "403 origin_refused",
         "safari-cross-site": "403 browser_request_refused",
         "safari-et-jeton": "400 ambiguous_credentials",
+        "safari-origine": "404 not_found « Introuvable. »",
         "safari-sans-origine": "404 not_found « Introuvable. »",
         "sans-espace": "409 space_mismatch",
         "web": "404 not_found « Introuvable. » CORS https://web.invalid"
@@ -10303,6 +10323,7 @@
         "safari-autre-origine": "403 origin_refused",
         "safari-cross-site": "403 browser_request_refused",
         "safari-et-jeton": "400 ambiguous_credentials",
+        "safari-origine": "404 not_found « Introuvable. »",
         "safari-sans-origine": "404 not_found « Introuvable. »",
         "sans-espace": "409 space_mismatch",
         "web": "404 not_found « Introuvable. » CORS https://web.invalid"
@@ -10319,6 +10340,7 @@
         "safari-autre-origine": "403 origin_refused",
         "safari-cross-site": "403 browser_request_refused",
         "safari-et-jeton": "400 ambiguous_credentials",
+        "safari-origine": "200",
         "safari-sans-origine": "200",
         "sans-espace": "409 space_mismatch",
         "web": "200 CORS https://web.invalid"
@@ -10335,6 +10357,7 @@
         "safari-autre-origine": "403 origin_refused",
         "safari-cross-site": "403 browser_request_refused",
         "safari-et-jeton": "400 ambiguous_credentials",
+        "safari-origine": "404 not_found « Introuvable. »",
         "safari-sans-origine": "404 not_found « Introuvable. »",
         "sans-espace": "409 space_mismatch",
         "web": "404 not_found « Introuvable. » CORS https://web.invalid"
@@ -10351,6 +10374,7 @@
         "safari-autre-origine": "403 origin_refused",
         "safari-cross-site": "403 browser_request_refused",
         "safari-et-jeton": "400 ambiguous_credentials",
+        "safari-origine": "404 not_found « Introuvable. »",
         "safari-sans-origine": "403 origin_refused",
         "sans-espace": "409 space_mismatch",
         "web": "404 not_found « Introuvable. » CORS https://web.invalid"
@@ -10367,6 +10391,7 @@
         "safari-autre-origine": "403 origin_refused",
         "safari-cross-site": "403 browser_request_refused",
         "safari-et-jeton": "400 ambiguous_credentials",
+        "safari-origine": "404 not_found « Introuvable. »",
         "safari-sans-origine": "404 not_found « Introuvable. »",
         "sans-espace": "409 space_mismatch",
         "web": "404 not_found « Introuvable. » CORS https://web.invalid"
@@ -10385,6 +10410,7 @@
         "safari-autre-origine": "403 origin_refused",
         "safari-cross-site": "403 browser_request_refused",
         "safari-et-jeton": "400 ambiguous_credentials",
+        "safari-origine": "404 not_found « Introuvable. »",
         "safari-sans-origine": "404 not_found « Introuvable. »",
         "sans-espace": "400 ambiguous_credentials",
         "web": "400 ambiguous_credentials"
@@ -10401,6 +10427,7 @@
         "safari-autre-origine": "403 origin_refused",
         "safari-cross-site": "403 browser_request_refused",
         "safari-et-jeton": "400 ambiguous_credentials",
+        "safari-origine": "404 not_found « Introuvable. »",
         "safari-sans-origine": "404 not_found « Introuvable. »",
         "sans-espace": "400 ambiguous_credentials",
         "web": "400 ambiguous_credentials"
@@ -10417,6 +10444,7 @@
         "safari-autre-origine": "403 origin_refused",
         "safari-cross-site": "403 browser_request_refused",
         "safari-et-jeton": "400 ambiguous_credentials",
+        "safari-origine": "404 not_found « Introuvable. »",
         "safari-sans-origine": "404 not_found « Introuvable. »",
         "sans-espace": "400 ambiguous_credentials",
         "web": "400 ambiguous_credentials"
@@ -10433,6 +10461,7 @@
         "safari-autre-origine": "403 origin_refused",
         "safari-cross-site": "403 browser_request_refused",
         "safari-et-jeton": "400 ambiguous_credentials",
+        "safari-origine": "422 invalid_pairing",
         "safari-sans-origine": "403 origin_refused",
         "sans-espace": "400 ambiguous_credentials",
         "web": "400 ambiguous_credentials"
@@ -10449,6 +10478,7 @@
         "safari-autre-origine": "403 origin_refused",
         "safari-cross-site": "403 browser_request_refused",
         "safari-et-jeton": "400 ambiguous_credentials",
+        "safari-origine": "404 not_found « Introuvable. »",
         "safari-sans-origine": "404 not_found « Introuvable. »",
         "sans-espace": "400 ambiguous_credentials",
         "web": "400 ambiguous_credentials"
@@ -10467,6 +10497,7 @@
         "safari-autre-origine": "403 origin_refused",
         "safari-cross-site": "403 browser_request_refused",
         "safari-et-jeton": "400 ambiguous_credentials",
+        "safari-origine": "404 not_found « Introuvable. »",
         "safari-sans-origine": "404 not_found « Introuvable. »",
         "sans-espace": "400 ambiguous_credentials",
         "web": "400 ambiguous_credentials"
@@ -10483,6 +10514,7 @@
         "safari-autre-origine": "403 origin_refused",
         "safari-cross-site": "403 browser_request_refused",
         "safari-et-jeton": "400 ambiguous_credentials",
+        "safari-origine": "404 not_found « Introuvable. »",
         "safari-sans-origine": "404 not_found « Introuvable. »",
         "sans-espace": "400 ambiguous_credentials",
         "web": "400 ambiguous_credentials"
@@ -10499,6 +10531,7 @@
         "safari-autre-origine": "403 origin_refused",
         "safari-cross-site": "403 browser_request_refused",
         "safari-et-jeton": "400 ambiguous_credentials",
+        "safari-origine": "404 not_found « Introuvable. »",
         "safari-sans-origine": "404 not_found « Introuvable. »",
         "sans-espace": "400 ambiguous_credentials",
         "web": "400 ambiguous_credentials"
@@ -10515,6 +10548,7 @@
         "safari-autre-origine": "403 origin_refused",
         "safari-cross-site": "403 browser_request_refused",
         "safari-et-jeton": "400 ambiguous_credentials",
+        "safari-origine": "200",
         "safari-sans-origine": "403 origin_refused",
         "sans-espace": "400 ambiguous_credentials",
         "web": "400 ambiguous_credentials"
@@ -10531,6 +10565,7 @@
         "safari-autre-origine": "403 origin_refused",
         "safari-cross-site": "403 browser_request_refused",
         "safari-et-jeton": "400 ambiguous_credentials",
+        "safari-origine": "404 not_found « Introuvable. »",
         "safari-sans-origine": "404 not_found « Introuvable. »",
         "sans-espace": "400 ambiguous_credentials",
         "web": "400 ambiguous_credentials"
@@ -10549,6 +10584,7 @@
         "safari-autre-origine": "403 origin_refused",
         "safari-cross-site": "403 browser_request_refused",
         "safari-et-jeton": "400 ambiguous_credentials",
+        "safari-origine": "404 not_found « Introuvable. »",
         "safari-sans-origine": "404 not_found « Introuvable. »",
         "sans-espace": "400 ambiguous_credentials",
         "web": "400 ambiguous_credentials"
@@ -10565,6 +10601,7 @@
         "safari-autre-origine": "403 origin_refused",
         "safari-cross-site": "403 browser_request_refused",
         "safari-et-jeton": "400 ambiguous_credentials",
+        "safari-origine": "200",
         "safari-sans-origine": "200",
         "sans-espace": "400 ambiguous_credentials",
         "web": "400 ambiguous_credentials"
@@ -10581,6 +10618,7 @@
         "safari-autre-origine": "403 origin_refused",
         "safari-cross-site": "403 browser_request_refused",
         "safari-et-jeton": "400 ambiguous_credentials",
+        "safari-origine": "404 not_found « Introuvable. »",
         "safari-sans-origine": "404 not_found « Introuvable. »",
         "sans-espace": "400 ambiguous_credentials",
         "web": "400 ambiguous_credentials"
@@ -10597,6 +10635,7 @@
         "safari-autre-origine": "403 origin_refused",
         "safari-cross-site": "403 browser_request_refused",
         "safari-et-jeton": "400 ambiguous_credentials",
+        "safari-origine": "404 not_found « Introuvable. »",
         "safari-sans-origine": "403 origin_refused",
         "sans-espace": "400 ambiguous_credentials",
         "web": "400 ambiguous_credentials"
@@ -10613,6 +10652,7 @@
         "safari-autre-origine": "403 origin_refused",
         "safari-cross-site": "403 browser_request_refused",
         "safari-et-jeton": "400 ambiguous_credentials",
+        "safari-origine": "404 not_found « Introuvable. »",
         "safari-sans-origine": "404 not_found « Introuvable. »",
         "sans-espace": "400 ambiguous_credentials",
         "web": "400 ambiguous_credentials"
@@ -10631,6 +10671,7 @@
         "safari-autre-origine": "403 origin_refused",
         "safari-cross-site": "403 browser_request_refused",
         "safari-et-jeton": "400 ambiguous_credentials",
+        "safari-origine": "404 not_found « Introuvable. »",
         "safari-sans-origine": "404 not_found « Introuvable. »",
         "sans-espace": "409 space_mismatch",
         "web": "404 not_found « Introuvable. » CORS https://web.invalid"
@@ -10647,6 +10688,7 @@
         "safari-autre-origine": "403 origin_refused",
         "safari-cross-site": "403 browser_request_refused",
         "safari-et-jeton": "400 ambiguous_credentials",
+        "safari-origine": "200",
         "safari-sans-origine": "200",
         "sans-espace": "409 space_mismatch",
         "web": "200 CORS https://web.invalid"
@@ -10663,6 +10705,7 @@
         "safari-autre-origine": "403 origin_refused",
         "safari-cross-site": "403 browser_request_refused",
         "safari-et-jeton": "400 ambiguous_credentials",
+        "safari-origine": "404 not_found « Introuvable. »",
         "safari-sans-origine": "404 not_found « Introuvable. »",
         "sans-espace": "409 space_mismatch",
         "web": "404 not_found « Introuvable. » CORS https://web.invalid"
@@ -10679,6 +10722,7 @@
         "safari-autre-origine": "403 origin_refused",
         "safari-cross-site": "403 browser_request_refused",
         "safari-et-jeton": "400 ambiguous_credentials",
+        "safari-origine": "404 not_found « Introuvable. »",
         "safari-sans-origine": "403 origin_refused",
         "sans-espace": "409 space_mismatch",
         "web": "404 not_found « Introuvable. » CORS https://web.invalid"
@@ -10695,6 +10739,7 @@
         "safari-autre-origine": "403 origin_refused",
         "safari-cross-site": "403 browser_request_refused",
         "safari-et-jeton": "400 ambiguous_credentials",
+        "safari-origine": "404 not_found « Introuvable. »",
         "safari-sans-origine": "404 not_found « Introuvable. »",
         "sans-espace": "409 space_mismatch",
         "web": "404 not_found « Introuvable. » CORS https://web.invalid"
@@ -10713,6 +10758,7 @@
         "safari-autre-origine": "403 origin_refused",
         "safari-cross-site": "403 browser_request_refused",
         "safari-et-jeton": "400 ambiguous_credentials",
+        "safari-origine": "404 not_found « Introuvable. »",
         "safari-sans-origine": "404 not_found « Introuvable. »",
         "sans-espace": "409 space_mismatch",
         "web": "404 not_found « Introuvable. » CORS https://web.invalid"
@@ -10729,6 +10775,7 @@
         "safari-autre-origine": "403 origin_refused",
         "safari-cross-site": "403 browser_request_refused",
         "safari-et-jeton": "400 ambiguous_credentials",
+        "safari-origine": "404 not_found « Introuvable. »",
         "safari-sans-origine": "404 not_found « Introuvable. »",
         "sans-espace": "409 space_mismatch",
         "web": "404 not_found « Introuvable. » CORS https://web.invalid"
@@ -10745,6 +10792,7 @@
         "safari-autre-origine": "403 origin_refused",
         "safari-cross-site": "403 browser_request_refused",
         "safari-et-jeton": "400 ambiguous_credentials",
+        "safari-origine": "404 not_found « Introuvable. »",
         "safari-sans-origine": "404 not_found « Introuvable. »",
         "sans-espace": "409 space_mismatch",
         "web": "404 not_found « Introuvable. » CORS https://web.invalid"
@@ -10761,6 +10809,7 @@
         "safari-autre-origine": "403 origin_refused",
         "safari-cross-site": "403 browser_request_refused",
         "safari-et-jeton": "400 ambiguous_credentials",
+        "safari-origine": "422 invalid_command",
         "safari-sans-origine": "403 origin_refused",
         "sans-espace": "409 space_mismatch",
         "web": "422 invalid_command CORS https://web.invalid"
@@ -10777,6 +10826,7 @@
         "safari-autre-origine": "403 origin_refused",
         "safari-cross-site": "403 browser_request_refused",
         "safari-et-jeton": "400 ambiguous_credentials",
+        "safari-origine": "404 not_found « Introuvable. »",
         "safari-sans-origine": "404 not_found « Introuvable. »",
         "sans-espace": "409 space_mismatch",
         "web": "404 not_found « Introuvable. » CORS https://web.invalid"
@@ -10795,6 +10845,7 @@
         "safari-autre-origine": "403 origin_refused",
         "safari-cross-site": "403 browser_request_refused",
         "safari-et-jeton": "400 ambiguous_credentials",
+        "safari-origine": "404 not_found « Introuvable. »",
         "safari-sans-origine": "404 not_found « Introuvable. »",
         "sans-espace": "409 space_mismatch",
         "web": "404 not_found « Introuvable. » CORS https://web.invalid"
@@ -10811,6 +10862,7 @@
         "safari-autre-origine": "403 origin_refused",
         "safari-cross-site": "403 browser_request_refused",
         "safari-et-jeton": "400 ambiguous_credentials",
+        "safari-origine": "404 not_found « Introuvable. »",
         "safari-sans-origine": "404 not_found « Introuvable. »",
         "sans-espace": "409 space_mismatch",
         "web": "404 not_found « Introuvable. » CORS https://web.invalid"
@@ -10827,6 +10879,7 @@
         "safari-autre-origine": "403 origin_refused",
         "safari-cross-site": "403 browser_request_refused",
         "safari-et-jeton": "400 ambiguous_credentials",
+        "safari-origine": "404 not_found « Introuvable. »",
         "safari-sans-origine": "404 not_found « Introuvable. »",
         "sans-espace": "409 space_mismatch",
         "web": "404 not_found « Introuvable. » CORS https://web.invalid"
@@ -10843,6 +10896,7 @@
         "safari-autre-origine": "403 origin_refused",
         "safari-cross-site": "403 browser_request_refused",
         "safari-et-jeton": "400 ambiguous_credentials",
+        "safari-origine": "400 ambiguous_credentials",
         "safari-sans-origine": "403 origin_refused",
         "sans-espace": "422 invalid_pairing",
         "web": "422 invalid_pairing CORS https://web.invalid"
@@ -10859,6 +10913,7 @@
         "safari-autre-origine": "403 origin_refused",
         "safari-cross-site": "403 browser_request_refused",
         "safari-et-jeton": "400 ambiguous_credentials",
+        "safari-origine": "404 not_found « Introuvable. »",
         "safari-sans-origine": "404 not_found « Introuvable. »",
         "sans-espace": "409 space_mismatch",
         "web": "404 not_found « Introuvable. » CORS https://web.invalid"
@@ -10877,6 +10932,7 @@
         "safari-autre-origine": "403 origin_refused",
         "safari-cross-site": "403 browser_request_refused",
         "safari-et-jeton": "400 ambiguous_credentials",
+        "safari-origine": "404 not_found « Introuvable. »",
         "safari-sans-origine": "404 not_found « Introuvable. »",
         "sans-espace": "409 space_mismatch",
         "web": "404 not_found « Introuvable. » CORS https://web.invalid"
@@ -10893,6 +10949,7 @@
         "safari-autre-origine": "403 origin_refused",
         "safari-cross-site": "403 browser_request_refused",
         "safari-et-jeton": "400 ambiguous_credentials",
+        "safari-origine": "200",
         "safari-sans-origine": "200",
         "sans-espace": "409 space_mismatch",
         "web": "200 CORS https://web.invalid"
@@ -10909,6 +10966,7 @@
         "safari-autre-origine": "403 origin_refused",
         "safari-cross-site": "403 browser_request_refused",
         "safari-et-jeton": "400 ambiguous_credentials",
+        "safari-origine": "404 not_found « Introuvable. »",
         "safari-sans-origine": "404 not_found « Introuvable. »",
         "sans-espace": "409 space_mismatch",
         "web": "404 not_found « Introuvable. » CORS https://web.invalid"
@@ -10925,6 +10983,7 @@
         "safari-autre-origine": "403 origin_refused",
         "safari-cross-site": "403 browser_request_refused",
         "safari-et-jeton": "400 ambiguous_credentials",
+        "safari-origine": "404 not_found « Introuvable. »",
         "safari-sans-origine": "403 origin_refused",
         "sans-espace": "409 space_mismatch",
         "web": "404 not_found « Introuvable. » CORS https://web.invalid"
@@ -10941,6 +11000,7 @@
         "safari-autre-origine": "403 origin_refused",
         "safari-cross-site": "403 browser_request_refused",
         "safari-et-jeton": "400 ambiguous_credentials",
+        "safari-origine": "404 not_found « Introuvable. »",
         "safari-sans-origine": "404 not_found « Introuvable. »",
         "sans-espace": "409 space_mismatch",
         "web": "404 not_found « Introuvable. » CORS https://web.invalid"
@@ -10959,6 +11019,7 @@
         "safari-autre-origine": "403 origin_refused",
         "safari-cross-site": "403 browser_request_refused",
         "safari-et-jeton": "400 ambiguous_credentials",
+        "safari-origine": "404 not_found « Introuvable. »",
         "safari-sans-origine": "404 not_found « Introuvable. »",
         "sans-espace": "409 space_mismatch",
         "web": "404 not_found « Introuvable. » CORS https://web.invalid"
@@ -10975,6 +11036,7 @@
         "safari-autre-origine": "403 origin_refused",
         "safari-cross-site": "403 browser_request_refused",
         "safari-et-jeton": "400 ambiguous_credentials",
+        "safari-origine": "200",
         "safari-sans-origine": "200",
         "sans-espace": "409 space_mismatch",
         "web": "200 CORS https://web.invalid"
@@ -10991,6 +11053,7 @@
         "safari-autre-origine": "403 origin_refused",
         "safari-cross-site": "403 browser_request_refused",
         "safari-et-jeton": "400 ambiguous_credentials",
+        "safari-origine": "404 not_found « Introuvable. »",
         "safari-sans-origine": "404 not_found « Introuvable. »",
         "sans-espace": "409 space_mismatch",
         "web": "404 not_found « Introuvable. » CORS https://web.invalid"
@@ -11007,6 +11070,7 @@
         "safari-autre-origine": "403 origin_refused",
         "safari-cross-site": "403 browser_request_refused",
         "safari-et-jeton": "400 ambiguous_credentials",
+        "safari-origine": "404 not_found « Introuvable. »",
         "safari-sans-origine": "403 origin_refused",
         "sans-espace": "409 space_mismatch",
         "web": "404 not_found « Introuvable. » CORS https://web.invalid"
@@ -11023,6 +11087,7 @@
         "safari-autre-origine": "403 origin_refused",
         "safari-cross-site": "403 browser_request_refused",
         "safari-et-jeton": "400 ambiguous_credentials",
+        "safari-origine": "404 not_found « Introuvable. »",
         "safari-sans-origine": "404 not_found « Introuvable. »",
         "sans-espace": "409 space_mismatch",
         "web": "404 not_found « Introuvable. » CORS https://web.invalid"
@@ -11041,6 +11106,7 @@
         "safari-autre-origine": "403 origin_refused",
         "safari-cross-site": "403 browser_request_refused",
         "safari-et-jeton": "400 ambiguous_credentials",
+        "safari-origine": "404 not_found « Introuvable. »",
         "safari-sans-origine": "404 not_found « Introuvable. »",
         "sans-espace": "409 space_mismatch",
         "web": "404 not_found « Introuvable. » CORS https://web.invalid"
@@ -11057,6 +11123,7 @@
         "safari-autre-origine": "403 origin_refused",
         "safari-cross-site": "403 browser_request_refused",
         "safari-et-jeton": "400 ambiguous_credentials",
+        "safari-origine": "404 not_found « Aucune photo de profil. »",
         "safari-sans-origine": "404 not_found « Aucune photo de profil. »",
         "sans-espace": "409 space_mismatch",
         "web": "404 not_found « Aucune photo de profil. » CORS https://web.invalid"
@@ -11073,6 +11140,7 @@
         "safari-autre-origine": "403 origin_refused",
         "safari-cross-site": "403 browser_request_refused",
         "safari-et-jeton": "400 ambiguous_credentials",
+        "safari-origine": "404 not_found « Introuvable. »",
         "safari-sans-origine": "404 not_found « Introuvable. »",
         "sans-espace": "409 space_mismatch",
         "web": "404 not_found « Introuvable. » CORS https://web.invalid"
@@ -11089,6 +11157,7 @@
         "safari-autre-origine": "403 origin_refused",
         "safari-cross-site": "403 browser_request_refused",
         "safari-et-jeton": "400 ambiguous_credentials",
+        "safari-origine": "404 not_found « Introuvable. »",
         "safari-sans-origine": "403 origin_refused",
         "sans-espace": "409 space_mismatch",
         "web": "404 not_found « Introuvable. » CORS https://web.invalid"
@@ -11105,6 +11174,7 @@
         "safari-autre-origine": "403 origin_refused",
         "safari-cross-site": "403 browser_request_refused",
         "safari-et-jeton": "400 ambiguous_credentials",
+        "safari-origine": "404 not_found « Introuvable. »",
         "safari-sans-origine": "404 not_found « Introuvable. »",
         "sans-espace": "409 space_mismatch",
         "web": "404 not_found « Introuvable. » CORS https://web.invalid"
@@ -11123,6 +11193,7 @@
         "safari-autre-origine": "403 origin_refused",
         "safari-cross-site": "403 browser_request_refused",
         "safari-et-jeton": "400 ambiguous_credentials",
+        "safari-origine": "404 not_found « Introuvable. »",
         "safari-sans-origine": "404 not_found « Introuvable. »",
         "sans-espace": "409 space_mismatch",
         "web": "404 not_found « Introuvable. » CORS https://web.invalid"
@@ -11139,6 +11210,7 @@
         "safari-autre-origine": "403 origin_refused",
         "safari-cross-site": "403 browser_request_refused",
         "safari-et-jeton": "400 ambiguous_credentials",
+        "safari-origine": "200",
         "safari-sans-origine": "200",
         "sans-espace": "409 space_mismatch",
         "web": "200 CORS https://web.invalid"
@@ -11155,6 +11227,7 @@
         "safari-autre-origine": "403 origin_refused",
         "safari-cross-site": "403 browser_request_refused",
         "safari-et-jeton": "400 ambiguous_credentials",
+        "safari-origine": "404 not_found « Introuvable. »",
         "safari-sans-origine": "404 not_found « Introuvable. »",
         "sans-espace": "409 space_mismatch",
         "web": "404 not_found « Introuvable. » CORS https://web.invalid"
@@ -11171,6 +11244,7 @@
         "safari-autre-origine": "403 origin_refused",
         "safari-cross-site": "403 browser_request_refused",
         "safari-et-jeton": "400 ambiguous_credentials",
+        "safari-origine": "404 not_found « Introuvable. »",
         "safari-sans-origine": "403 origin_refused",
         "sans-espace": "409 space_mismatch",
         "web": "404 not_found « Introuvable. » CORS https://web.invalid"
@@ -11187,6 +11261,7 @@
         "safari-autre-origine": "403 origin_refused",
         "safari-cross-site": "403 browser_request_refused",
         "safari-et-jeton": "400 ambiguous_credentials",
+        "safari-origine": "404 not_found « Introuvable. »",
         "safari-sans-origine": "404 not_found « Introuvable. »",
         "sans-espace": "409 space_mismatch",
         "web": "404 not_found « Introuvable. » CORS https://web.invalid"
