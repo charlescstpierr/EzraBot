@@ -41,14 +41,15 @@ import { PROVIDER, type useDictation, type useSpeechPlayback } from "./voice";
 import { useDismiss } from "./dismiss";
 import { proposeFrom } from "../memory/proposals";
 import {
+  ComposerFiles,
   RICH_ACCEPT,
-  StagedFiles,
   isImage,
   isText,
   pickFolder,
   readPreview,
   richType,
   type Picked,
+  type Staged,
 } from "./files";
 import { readStaged, updateStaged, useStaged } from "./staged";
 import type { SourceChoice } from ".";
@@ -104,11 +105,36 @@ export function withText(draft: PromptContent, value: string): PromptContent {
     mentions: rebase(draft.text, value, draft.mentions ?? []),
   };
 }
+/** The drafts this page has shown. A draft present at the first opening of its thread came back from this browser's storage. */
+const shown = new Set<string>();
+const count = (n: number, one: string, many: string) =>
+  n ? [`${n} ${n > 1 ? many : one}`] : [];
+/** Says exactly what came back with a draft after a reload or a closed page; null when nothing came back. */
+function resumeNote(
+  draft: PromptContent,
+  staged: readonly Staged[],
+  pending: boolean,
+): string | null {
+  const parts = [
+    ...(draft.text.trim() ? ["le texte"] : []),
+    ...count(draft.files.length, "fichier texte", "fichiers texte"),
+    ...count(staged.length, "fichier temporaire", "fichiers temporaires"),
+  ];
+  if (!parts.length) return null;
+  const listed =
+    parts.length > 1
+      ? `${parts.slice(0, -1).join(", ")} et ${parts.at(-1)}`
+      : parts[0];
+  return `${pending ? "Message" : "Brouillon"} retrouvé sur cet appareil : ${listed}.${
+    staged.length ? " Un fichier temporaire expire 24 h après son dépôt." : ""
+  }`;
+}
 // The same element each render, so typing never draws these icons again.
 const PLUS_ICON = <Plus size={18} aria-hidden="true" />;
 const CLOSE_ICON = <X size={18} aria-hidden="true" />;
 const MIC_ICON = <Mic size={17} aria-hidden="true" />;
 const STOP_ICON = <Square size={14} aria-hidden="true" />;
+const DISMISS_ICON = <X size={16} aria-hidden="true" />;
 /**
  * The writing area of one thread: draft, files, mentions, pending send and errors. Typing renders only this part,
  * never the messages of the thread above it.
@@ -217,6 +243,21 @@ export function ChatComposer({
     return legacy;
   });
   const pendingRef = useRef(pending);
+  const [resumed, setResumed] = useState(() =>
+    shown.has(draftId)
+      ? null
+      : resumeNote(initial, readStaged(stagedKey), pending !== null),
+  );
+  const resumedRef = useRef(resumed !== null);
+  useEffect(() => {
+    shown.add(draftId);
+  }, [draftId]);
+  /** The note of a draft found again goes away at the first change: it describes the draft as it came back. */
+  function settle() {
+    if (!resumedRef.current) return;
+    resumedRef.current = false;
+    setResumed(null);
+  }
   const captureRef = useRef<Capture | null>(null);
   const sending = useRef(false);
   const [busy, setBusy] = useState(false);
@@ -379,6 +420,7 @@ export function ChatComposer({
   }
   function syncDraftUi(next: PromptContent, fromDom: boolean) {
     current.current = next;
+    settle();
     const nextHasText = next.text.trim().length > 0;
     if (nextHasText !== hasTextRef.current) {
       hasTextRef.current = nextHasText;
@@ -726,6 +768,7 @@ export function ChatComposer({
   /** Shows a chip for a binary file, then sends its bytes to the server. The chip stays busy until `keep` or `drop`. */
   async function upload({ file, name }: Picked, mediaType: RichMediaType) {
     const key = uid();
+    settle();
     updateStaged(stagedKey, (all) => [
       ...all,
       { key, name, size: file.size, mediaType, preview: null, file: null },
@@ -844,6 +887,7 @@ export function ChatComposer({
     setReadingFiles(false);
   }
   function removeStaged(key: string) {
+    settle();
     const removed = readStaged(stagedKey).find((s) => s.key === key);
     updateStaged(stagedKey, (all) => all.filter((s) => s.key !== key));
     if (removed?.file) void discardAttachment(removed.file.id);
@@ -884,11 +928,31 @@ export function ChatComposer({
           </button>
         </div>
       ))}
-      {(storageError || draftStatus !== "durable") && (
+      {storageError ? (
         <p role="status">
           Le stockage local est indisponible ou plein. Gardez cette page ouverte
           pour conserver votre envoi.
         </p>
+      ) : (
+        draftStatus !== "durable" && (
+          <p role="status">
+            Le stockage local est indisponible ou plein : ce brouillon reste
+            dans cette page seulement. Gardez-la ouverte pour ne pas le perdre.
+          </p>
+        )
+      )}
+      {resumed && (
+        <div className="ez-attach-note" role="status">
+          <p>{resumed}</p>
+          <button
+            type="button"
+            aria-label="Masquer ce rappel"
+            title="Masquer ce rappel"
+            onClick={settle}
+          >
+            {DISMISS_ICON}
+          </button>
+        </div>
       )}
       {thread?.archivedAt && (
         <p role="status">Ce fil est archivé. Désarchivez-le pour y écrire.</p>
@@ -930,31 +994,18 @@ export function ChatComposer({
           </button>
         </div>
       )}
-      <ul className="ez-chat-files">
-        {files.map((file, i) => (
-          <li key={i}>
-            {file.name}
-            <button
-              type="button"
-              aria-label={`Retirer ${file.name}`}
-              onClick={() =>
-                change({
-                  ...current.current,
-                  files: current.current.files.filter(
-                    (_, index) => index !== i,
-                  ),
-                })
-              }
-            >
-              ×
-            </button>
-          </li>
-        ))}
-      </ul>
-      <StagedFiles
-        files={staged}
+      <ComposerFiles
+        texts={files}
+        staged={staged}
         locked={pending !== null}
-        remove={removeStaged}
+        removeText={(i) =>
+          change({
+            ...current.current,
+            files: current.current.files.filter((_, index) => index !== i),
+          })
+        }
+        removeStaged={removeStaged}
+        focusMessage={() => textarea.current?.focus()}
       />
       {aside}
       <div
@@ -1075,6 +1126,7 @@ export function ChatComposer({
                 ? withText(prev, value)
                 : { ...prev, text: value };
             current.current = next;
+            settle();
             drafts.writeSoon(port.view.spaceId, scope, next);
             const nextHasText = value.trim().length > 0;
             if (nextHasText !== hasTextRef.current) {

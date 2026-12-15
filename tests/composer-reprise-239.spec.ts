@@ -1,0 +1,242 @@
+import { test, expect, type Page } from "@playwright/test";
+import { pdf, png } from "../server/test/fixtures/documents";
+
+/** Les fils et leurs actions sont dans le menu « Options de la conversation » de l’en-tête. */
+async function menu(page: Page) {
+  const button = page.getByRole("button", {
+    name: "Options de la conversation",
+  });
+  if ((await button.getAttribute("aria-expanded")) !== "true")
+    await button.click();
+}
+const tab = (page: Page, name: string) =>
+  page
+    .getByRole("navigation", {
+      name: "Fils de conversation",
+      includeHidden: true,
+    })
+    .getByRole("button", { name, exact: true, includeHidden: true });
+const input = (page: Page) =>
+  page.getByRole("textbox", { name: "Message", exact: true });
+const remove = (page: Page, name: string) =>
+  page.getByRole("button", { name: `Retirer ${name}`, exact: true });
+const note = (page: Page) => page.locator(".ez-attach-note");
+const texts = (page: Page) =>
+  page.getByLabel("Joindre des fichiers texte", { exact: true });
+const rich = (page: Page) =>
+  page.getByLabel("Joindre une image, un PDF ou un DOCX", { exact: true });
+const TEXT = {
+  name: "preferences.txt",
+  mimeType: "text/plain",
+  buffer: Buffer.from("Marche le matin."),
+};
+const IMAGE = {
+  name: "carte.png",
+  mimeType: "image/png",
+  buffer: png({ color: 0x24 }),
+};
+
+async function newThread(page: Page, title: string) {
+  await menu(page);
+  await page.getByRole("button", { name: "+ Nouveau fil" }).click();
+  await expect(tab(page, "Nouveau fil").last()).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  await menu(page);
+  await page.getByRole("button", { name: "Renommer", exact: true }).click();
+  await page.getByRole("textbox", { name: "Nom du fil" }).fill(title);
+  await page.getByRole("button", { name: "Enregistrer", exact: true }).click();
+  await expect(tab(page, title)).toHaveAttribute("aria-pressed", "true");
+}
+async function open(page: Page, title: string) {
+  await menu(page);
+  await tab(page, title).click();
+  await expect(tab(page, title)).toHaveAttribute("aria-pressed", "true");
+}
+/** Counts the messages the page sends: a draft found again never leaves by itself. */
+function watchSends(page: Page) {
+  const sent: unknown[] = [];
+  page.on("request", (r) => {
+    if (
+      r.url().endsWith("/api/commands") &&
+      /^message\./.test(r.postDataJSON()?.type ?? "")
+    )
+      sent.push(r.postDataJSON());
+  });
+  return sent;
+}
+
+test("chaque pièce jointe montre son type et son état réel, et se retire au clavier", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await expect(input(page)).toBeEnabled();
+  let release = () => {};
+  const held = new Promise<void>((r) => (release = r));
+  await page.route("**/api/attachments", async (route) => {
+    if (route.request().headers()["content-type"] === "application/pdf")
+      await held;
+    await route.continue();
+  });
+  await texts(page).setInputFiles(TEXT);
+  await rich(page).setInputFiles([
+    IMAGE,
+    {
+      name: "budget.pdf",
+      mimeType: "application/pdf",
+      buffer: pdf(["BT /F1 12 Tf 72 720 Td (Budget) Tj ET"]),
+    },
+  ]);
+  const textChip = page
+    .getByRole("list", { name: "Fichiers texte joints" })
+    .getByRole("listitem");
+  await expect(textChip).toContainText("preferences.txt");
+  await expect(textChip).toContainText("Texte · 16 caractères");
+  const staged = page
+    .getByRole("list", { name: "Fichiers joints" })
+    .getByRole("listitem");
+  const pdfChip = staged.filter({ hasText: "budget.pdf" });
+  await expect(pdfChip).toHaveAttribute("aria-busy", "true");
+  await expect(pdfChip).toContainText("PDF ·");
+  await expect(pdfChip).toContainText("dépôt en cours…");
+  await expect(staged.filter({ hasText: "carte.png" })).toContainText(
+    /PNG · \d+ o · temporaire/,
+  );
+  // A file still on its way can already be removed.
+  await expect(remove(page, "budget.pdf")).toBeEnabled();
+  release();
+  await expect(pdfChip).toHaveAttribute("aria-busy", "false");
+  await expect(pdfChip).toContainText(/PDF · \d+ o · 1 page · temporaire/);
+
+  // Removing a file by keyboard keeps the focus in the files, then gives it back to the message.
+  await remove(page, "carte.png").focus();
+  await page.keyboard.press("Enter");
+  await expect(remove(page, "carte.png")).toHaveCount(0);
+  await expect(remove(page, "budget.pdf")).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(remove(page, "budget.pdf")).toHaveCount(0);
+  await expect(remove(page, "preferences.txt")).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(remove(page, "preferences.txt")).toHaveCount(0);
+  await expect(input(page)).toBeFocused();
+});
+
+test("après un rechargement, chaque fil retrouve son brouillon avec un rappel exact, sans rien envoyer", async ({
+  page,
+}) => {
+  const mark = Date.now().toString(36);
+  const first = `Reprise ${mark}`;
+  const second = `Autre ${mark}`;
+  const sent = watchSends(page);
+  await page.goto("/");
+  await expect(input(page)).toBeEnabled();
+  // A draft typed and filed in this page shows no reminder.
+  await newThread(page, second);
+  await input(page).fill(`Brouillon du second fil ${mark}`);
+  await newThread(page, first);
+  await input(page).fill(`Brouillon du premier fil ${mark}`);
+  await texts(page).setInputFiles(TEXT);
+  await rich(page).setInputFiles(IMAGE);
+  await expect(remove(page, "carte.png")).toBeVisible();
+  await expect(
+    page
+      .getByRole("list", { name: "Fichiers joints" })
+      .locator('[aria-busy="true"]'),
+  ).toHaveCount(0);
+  await expect(note(page)).toHaveCount(0);
+
+  await page.reload();
+  await expect(tab(page, first)).toHaveAttribute("aria-pressed", "true");
+  await expect(input(page)).toHaveValue(`Brouillon du premier fil ${mark}`);
+  await expect(note(page)).toHaveText(
+    "Brouillon retrouvé sur cet appareil : le texte, 1 fichier texte et 1 fichier temporaire. Un fichier temporaire expire 24 h après son dépôt.",
+  );
+  await expect(note(page)).toHaveAttribute("role", "status");
+  // The reminder stays with its own thread.
+  await open(page, second);
+  await expect(input(page)).toHaveValue(`Brouillon du second fil ${mark}`);
+  await expect(note(page)).toHaveText(
+    "Brouillon retrouvé sur cet appareil : le texte.",
+  );
+  await expect(remove(page, "carte.png")).toHaveCount(0);
+  await page.getByRole("button", { name: "Masquer ce rappel" }).click();
+  await expect(note(page)).toHaveCount(0);
+  await expect(input(page)).toBeEnabled();
+  // Back in a thread already shown in this page: no second reminder.
+  await open(page, first);
+  await expect(remove(page, "carte.png")).toBeVisible();
+  await expect(note(page)).toHaveCount(0);
+
+  // A removed file is gone from the next reminder.
+  await remove(page, "carte.png").click();
+  await page.reload();
+  await expect(note(page)).toHaveText(
+    "Brouillon retrouvé sur cet appareil : le texte et 1 fichier texte.",
+  );
+  // The first change of the draft ends the reminder.
+  await input(page).press("End");
+  await input(page).pressSequentially(" !");
+  await expect(note(page)).toHaveCount(0);
+  expect(sent).toHaveLength(0);
+});
+
+test("un envoi sans confirmation revient comme message en attente, distinct du rappel, sans nouvel envoi", async ({
+  page,
+}) => {
+  const sent = watchSends(page);
+  await page.goto("/");
+  await expect(input(page)).toBeEnabled();
+  await newThread(page, `Incertain ${Date.now().toString(36)}`);
+  await page.route("**/api/commands", (route) =>
+    route.request().postDataJSON()?.type === "message.say"
+      ? route.abort()
+      : route.continue(),
+  );
+  await input(page).fill("Message sans réponse du serveur");
+  await input(page).press("Enter");
+  await expect(page.getByText("Un envoi attend sa confirmation")).toBeVisible();
+  expect(sent).toHaveLength(1);
+
+  await page.reload();
+  await expect(input(page)).toHaveValue("Message sans réponse du serveur");
+  await expect(note(page)).toHaveText(
+    "Message retrouvé sur cet appareil : le texte.",
+  );
+  await expect(
+    page.getByText(
+      "Un envoi attend sa confirmation. Réessayez avec la même commande.",
+    ),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Envoyer le message" }),
+  ).toHaveText("Réessayer");
+  await page.waitForTimeout(300);
+  expect(sent).toHaveLength(1);
+});
+
+test("un stockage plein est signalé et aucun brouillon n’est annoncé comme retrouvé", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    const set = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (key: string, value: string) {
+      if (this === window.localStorage && key.startsWith("mino.draft"))
+        throw new DOMException("plein", "QuotaExceededError");
+      return set.call(this, key, value);
+    };
+  });
+  await page.goto("/");
+  await expect(input(page)).toBeEnabled();
+  await input(page).fill("Brouillon que le stockage refuse");
+  await input(page).blur();
+  await expect(
+    page.getByText(
+      "Le stockage local est indisponible ou plein : ce brouillon reste dans cette page seulement. Gardez-la ouverte pour ne pas le perdre.",
+    ),
+  ).toBeVisible();
+  await page.reload();
+  await expect(input(page)).toBeEnabled();
+  await expect(input(page)).toHaveValue("");
+  await expect(note(page)).toHaveCount(0);
+});

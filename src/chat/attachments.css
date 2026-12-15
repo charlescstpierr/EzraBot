@@ -1,0 +1,112 @@
+/* The files of the composer and the note of a draft found again. Colors come from the --ez-* palette only. */
+.ez-attach-tray {
+  display: grid;
+  gap: 6px;
+  margin: 0 0 8px;
+  /* Bounded, so the history stays visible on a phone. */
+  max-height: 112px;
+  overflow-y: auto;
+}
+.ez-attach-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.ez-attach {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  max-width: min(100%, 340px);
+  box-sizing: border-box;
+  padding: 4px 4px 4px 6px;
+  border: 1px solid var(--ez-border);
+  border-radius: 12px;
+  background: var(--ez-surface);
+  color: var(--ez-foreground);
+  font-size: 12px;
+  line-height: 1.3;
+}
+.ez-attach-icon {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  overflow: hidden;
+  border-radius: 8px;
+  background: var(--ez-surface-active);
+  color: var(--ez-muted-foreground);
+}
+.ez-attach-icon img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.ez-attach[aria-busy="true"] .ez-attach-icon svg {
+  animation: ez-attach-turn 1s linear infinite;
+}
+@keyframes ez-attach-turn {
+  to {
+    transform: rotate(360deg);
+  }
+}
+.ez-attach-label {
+  display: grid;
+  min-width: 0;
+}
+.ez-attach-label strong {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.ez-attach-label small {
+  color: var(--ez-muted-foreground);
+  font-size: 11px;
+}
+.ez-attach-remove,
+.ez-attach-note button {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border-radius: 50%;
+  color: var(--ez-muted-foreground);
+}
+.ez-attach-remove:hover:not(:disabled),
+.ez-attach-note button:hover {
+  background: var(--ez-surface-hover);
+  color: var(--ez-foreground);
+}
+.ez-attach-remove:focus-visible,
+.ez-attach-note button:focus-visible {
+  outline: 2px solid var(--ez-ring);
+  outline-offset: 1px;
+}
+.ez-attach-note {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 8px;
+  padding: 4px 4px 4px 12px;
+  border: 1px solid var(--ez-border);
+  border-radius: 12px;
+  background: var(--ez-surface-subtle);
+  color: var(--ez-foreground);
+  font-size: 12px;
+  line-height: 1.4;
+}
+.ez-attach-note p {
+  flex: 1;
+  min-width: 0;
+  margin: 4px 0;
+}
+@media (prefers-reduced-motion: reduce) {
+  .ez-attach[aria-busy="true"] .ez-attach-icon svg {
+    animation: none;
+  }
+}
