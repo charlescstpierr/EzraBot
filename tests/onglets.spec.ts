@@ -151,6 +151,11 @@ test("le menu du téléphone prend le focus, garde la conversation hors d’atte
   await page.keyboard.press("Escape");
   await expect(results).toBeHidden();
   await expect(sidebar).toBeVisible();
+  await search.fill("zzz-introuvable-2");
+  await sidebar.getByRole("button", { name: "Fermer les résultats" }).focus();
+  await page.keyboard.press("Escape");
+  await expect(search).toBeFocused();
+  await expect(results).toBeHidden();
   await page.keyboard.press("Escape");
   await expect(sidebar).toBeHidden();
   await expect(open).toBeFocused();
@@ -163,3 +168,26 @@ test("le menu du téléphone prend le focus, garde la conversation hors d’atte
   await page.getByRole("navigation", { name: "Onglets" }).getByRole("button", { name: "Conversation" }).click();
   await expect(message).toHaveValue("Brouillon à garder");
 });
+
+for (const mode of ["absent", "ancien"]) {
+  test(`le menu reste utilisable avec matchMedia ${mode}`, async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.addInitScript((mode) => {
+      const native = window.matchMedia.bind(window);
+      Object.defineProperty(window, "matchMedia", {
+        value: mode === "absent" ? undefined : (query: string) =>
+          Object.assign(native(query), { addEventListener: undefined, removeEventListener: undefined }),
+      });
+    }, mode);
+    await page.goto("/");
+    await page.getByRole("button", { name: "Ouvrir le menu" }).click();
+    await expect(page.locator(".sidebar").getByRole("button", { name: "Fermer le menu" })).toBeFocused({ timeout: 2000 });
+    await page.setViewportSize({ width: 701, height: 844 });
+    await expect(page.locator(".sidebar.open")).toHaveCount(0);
+    const message = page.getByRole("textbox", { name: "Message", exact: true });
+    await message.focus();
+    await expect(message).toBeFocused();
+    await page.setViewportSize({ width: 390, height: 844 });
+    await expect(page.locator(".sidebar")).toBeHidden();
+  });
+}

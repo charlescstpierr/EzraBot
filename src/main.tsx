@@ -654,13 +654,12 @@ function App() {
     const key = (e: KeyboardEvent) => {
       if (e.key === "Escape" && !e.defaultPrevented) setSidebar(false);
     };
-    const wide = matchMedia("(min-width: 701px)");
-    const widen = () => wide.matches && setSidebar(false);
+    const widen = () => window.innerWidth >= 701 && setSidebar(false);
     document.addEventListener("keydown", key);
-    wide.addEventListener("change", widen);
+    window.addEventListener("resize", widen);
     return () => {
       document.removeEventListener("keydown", key);
-      wide.removeEventListener("change", widen);
+      window.removeEventListener("resize", widen);
       menuButton.current?.focus();
     };
   }, [sidebar]);
