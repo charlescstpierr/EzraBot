@@ -269,6 +269,9 @@ test('a local model with `:` or `/` in its id is configured over HTTP, streams a
     const absent = await post({ type: 'bot.configure', botId: 'nova', model: 'mistral:7b', effort: null, speed: 'standard' });
     assert.equal(absent.status, 422, 'a model the server does not hold is refused');
     assert.equal((await absent.json() as { code: string }).code, 'choice_unavailable');
+    const unconfigured = await post({ type: 'bot.configure', botId: 'nova', model: null, effort: null, speed: 'standard', engine: 'claude' });
+    const refused = [unconfigured.status, (await unconfigured.json() as { code: string }).code];
+    assert.deepEqual(refused, [422, 'choice_unavailable'], 'an engine this server lacks is refused');
     assert.equal(store.botEngine('nova'), 'local');
     assert.equal(store.botChoice('nova')?.model, 'qwen2.5:14b');
 

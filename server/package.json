@@ -14,7 +14,8 @@
     "test:run": "node --test --test-concurrency=1 --test-global-setup=dist/test/global-setup.js",
     "start": "npm run build && node dist/src/main.js",
     "verify:real": "npm run build && node tools/verify-real.mjs",
-    "compare:context": "npm run build && node tools/compare-context.mjs"
+    "compare:context": "npm run build && node tools/compare-context.mjs",
+    "contracts:update": "npm run build && node dist/test/public-contracts.js --write"
   },
   "dependencies": {
     "@composio/core": "0.29.0",

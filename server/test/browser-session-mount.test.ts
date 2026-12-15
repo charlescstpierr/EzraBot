@@ -75,7 +75,12 @@ test('without a registry, the routes of the isolated browser keep their guards, 
     const reply = listed.json();
     assert.equal(reply.ok, false);
     assert.equal(reply.code, 'failed');
-    assert.match(String(reply.error), /MINO_BROWSER_IMAGE/, 'the panel shows `error`');
+    const error = reply.error;
+    assert.ok(typeof error === 'string', 'the panel reads `error` as text');
+    assert.match(error, /MINO_BROWSER_IMAGE/, 'the panel shows `error`');
+    // `src/browser-session/index.tsx:70` finds an absent browser by this text: its wording is part of the contract.
+    // If the panel changes this expression, copy it again: the test does not see it.
+    assert.match(error, /navigateur des Bots n['’]est pas (configuré|disponible)/i, 'the panel knows the browser is off');
     assert.equal((await app.call('POST', '/api/browser-sessions/s1/suspend', app.localPost)).status, 503);
     assert.equal((await app.call('DELETE', '/api/browser-sessions/s1', app.localPost)).status, 503);
 

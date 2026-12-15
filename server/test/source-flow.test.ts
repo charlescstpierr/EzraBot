@@ -81,6 +81,7 @@ test('a saved version chosen in the reader becomes the source of one exact actio
     const before = await app.view();
     const request = before.messages.find(m => m.workId === open.workId && m.role === 'user');
     assert.deepEqual(before.tools.sources.map(s => s.messageId), [request?.id], 'the request shows the version it was prepared from');
+    assert.equal((await app.toolsAsDesk()).sources.length, 1, 'the page reads the source as the desk gives it');
     assert.equal(app.provider.sent.length, 0, 'preparing sends nothing');
 
     assert.equal((await app.approve(open)).status, 200);
