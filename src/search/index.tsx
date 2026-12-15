@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 import { searchThread, type Hit } from "../../server/web/search";
 import type { Port } from "../port";
+import { findPlaces, type Result } from "./places";
 import "./style.css";
 
 export function SearchBox({ port }: { port: Port }) {
@@ -8,23 +9,42 @@ export function SearchBox({ port }: { port: Port }) {
   const [position, setPosition] = useState(0);
   const [open, setOpen] = useState(false);
   const hits = useMemo(
-    () => searchThread(port.view, query, Number.MAX_SAFE_INTEGER),
+    () => [
+      ...findPlaces(port.view, query),
+      ...searchThread(port.view, query, Number.MAX_SAFE_INTEGER).map(passage),
+    ],
     [port.view, query],
   );
   const index = hits.length ? Math.min(position, hits.length - 1) : 0;
-  function go(hit: Hit) {
-    if (hit.target.kind === "message")
-      port.go({
-        page: "chat",
-        botId: hit.threadBotId,
-        messageId: hit.target.messageId,
-      });
-    else
-      port.go({
-        page: "document",
-        workId: hit.target.workId,
-        versionId: hit.target.versionId,
-      });
+  function passage(hit: Hit): Result {
+    const name =
+      port.view.bots.find((b) => b.id === hit.threadBotId)?.name ??
+      "Bot supprimé";
+    const { target } = hit;
+    return target.kind === "message"
+      ? {
+          key: target.messageId,
+          label: `${name} · ${target.role === "user" ? "Votre message" : "Réponse"}`,
+          snippet: hit.snippet,
+          route: {
+            page: "chat",
+            botId: hit.threadBotId,
+            messageId: target.messageId,
+          },
+        }
+      : {
+          key: target.versionId,
+          label: `${name} · Document · v${target.n}`,
+          snippet: hit.snippet,
+          route: {
+            page: "document",
+            workId: target.workId,
+            versionId: target.versionId,
+          },
+        };
+  }
+  function go(hit: Result) {
+    port.go(hit.route);
   }
   function move(delta: number) {
     if (!hits.length) return;
@@ -98,7 +118,7 @@ export function SearchBox({ port }: { port: Port }) {
       {open && query.trim() && (
         <div className="ez-search-results" aria-label="Résultats de recherche">
           <div className="ez-search-heading">
-            Messages et versions courantes
+            Bots, rubriques et passages
             <button
               aria-label="Fermer les résultats"
               onClick={() => setOpen(false)}
@@ -106,43 +126,25 @@ export function SearchBox({ port }: { port: Port }) {
               ×
             </button>
           </div>
-          {hits.map((hit, i) => {
-            const name =
-              port.view.bots.find((b) => b.id === hit.threadBotId)?.name ??
-              "Bot supprimé";
-            return (
-              <button
-                key={
-                  hit.target.kind === "message"
-                    ? hit.target.messageId
-                    : hit.target.versionId
-                }
-                className={i === index ? "ez-search-current" : ""}
-                onClick={() => {
-                  setPosition(i);
-                  go(hit);
-                  setOpen(false);
-                }}
-              >
-                <strong>
-                  {name} ·{" "}
-                  {hit.target.kind === "version"
-                    ? `Document · v${hit.target.n}`
-                    : hit.target.role === "user"
-                      ? "Votre message"
-                      : "Réponse"}
-                </strong>
-                <span>
-                  {hit.snippet.before}
-                  <mark>{hit.snippet.match}</mark>
-                  {hit.snippet.after}
-                </span>
-              </button>
-            );
-          })}
-          {!hits.length && (
-            <p>Aucun passage ne correspond à cette recherche.</p>
-          )}
+          {hits.map((hit, i) => (
+            <button
+              key={hit.key}
+              className={i === index ? "ez-search-current" : ""}
+              onClick={() => {
+                setPosition(i);
+                go(hit);
+                setOpen(false);
+              }}
+            >
+              <strong>{hit.label}</strong>
+              <span>
+                {hit.snippet.before}
+                <mark>{hit.snippet.match}</mark>
+                {hit.snippet.after}
+              </span>
+            </button>
+          ))}
+          {!hits.length && <p>Aucun Bot, rubrique ni passage ne correspond.</p>}
         </div>
       )}
     </div>

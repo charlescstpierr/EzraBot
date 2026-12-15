@@ -40,6 +40,15 @@
   background: var(--ez-surface);
   border-radius: 5px;
   padding: 3px 8px;
+  min-width: 32px;
+  min-height: 32px;
+}
+@media (pointer: coarse) {
+  .ez-search-navigation button,
+  .ez-search-heading button {
+    min-width: 44px;
+    min-height: 44px;
+  }
 }
 .ez-search-navigation button:disabled {
   opacity: 0.4;
