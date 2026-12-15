@@ -47,7 +47,11 @@ export function SearchBox({ port }: { port: Port }) {
             setOpen(true);
           }}
           onKeyDown={(e) => {
-            if (e.key === "Escape") setOpen(false);
+            // Escape closes the shown results first; with none shown it reaches the phone menu, which closes.
+            if (e.key === "Escape" && open && query.trim()) {
+              e.preventDefault();
+              setOpen(false);
+            }
             if (e.key === "Enter" && hits.length) {
               e.preventDefault();
               if (e.shiftKey) move(-1);

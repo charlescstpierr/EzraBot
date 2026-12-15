@@ -62,3 +62,104 @@ test("la barre d’onglets n’existe que sur téléphone, ouvre chaque page à 
   await page.setViewportSize({ width: 320, height: 480 });
   await expect(bar).toBeHidden();
 });
+
+test("sur téléphone, chaque onglet montre son nom entier sous l’icône, et le compteur ne déplace aucun nom", async ({
+  page,
+}) => {
+  await page.goto("/");
+  const bar = page.getByRole("navigation", { name: "Onglets" });
+  for (const width of [390, 320]) {
+    await page.setViewportSize({ width, height: 844 });
+    await expect(bar).toBeVisible();
+    const tabs = await bar.getByRole("button").evaluateAll((buttons) =>
+      buttons.map((button) => {
+        const label = button.querySelector<HTMLElement>(".tab-label")!;
+        const box = label.getBoundingClientRect();
+        return {
+          name: button.getAttribute("aria-label")!,
+          shown: label.innerText,
+          whole: label.scrollWidth <= label.clientWidth,
+          top: Math.round(box.top),
+        };
+      }),
+    );
+    expect(tabs.map((t) => t.shown)).toEqual([
+      "Conversation",
+      "Résultats",
+      "Projets",
+      "À votre tour",
+      "Bots",
+    ]);
+    for (const tab of tabs) {
+      // The word on screen is a part of the name read aloud.
+      expect(tab.name.toLowerCase()).toContain(tab.shown.toLowerCase());
+      expect(tab.whole, tab.shown).toBe(true);
+      expect(tab.top).toBe(tabs[0]!.top);
+    }
+  }
+  // A count that comes or goes leaves the name of its tab in place.
+  const inbox = bar.getByRole("button", { name: /^À votre tour/ });
+  const place = () =>
+    inbox.locator(".tab-label").evaluate((el) => {
+      const box = el.getBoundingClientRect();
+      return [box.left, box.top, box.width];
+    });
+  const withCount = await place();
+  await inbox.evaluate((button) => {
+    button.querySelector(".tab-count")?.remove();
+    const count = document.createElement("span");
+    count.className = "tab-count";
+    count.textContent = "12";
+    button.append(count);
+  });
+  expect(await place()).toEqual(withCount);
+  await inbox.evaluate((button) => button.querySelector(".tab-count")?.remove());
+  expect(await place()).toEqual(withCount);
+});
+
+test("le menu du téléphone prend le focus, garde la conversation hors d’atteinte, se ferme avec Échap et rend le focus à ☰ sans perdre la saisie", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/");
+  const message = page.getByRole("textbox", { name: "Message", exact: true });
+  await expect(message).toBeEnabled();
+  await message.fill("Brouillon à garder");
+  const open = page.getByRole("button", { name: "Ouvrir le menu" });
+  const sidebar = page.locator(".sidebar");
+  const close = sidebar.getByRole("button", { name: "Fermer le menu" });
+
+  await open.click();
+  await expect(close).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(sidebar.locator(":focus")).toHaveCount(1);
+  // The conversation under the menu cannot take the focus.
+  await message.focus();
+  await expect(message).not.toBeFocused();
+
+  await page.keyboard.press("Escape");
+  await expect(sidebar).toBeHidden();
+  await expect(open).toBeFocused();
+  await expect(message).toHaveValue("Brouillon à garder");
+
+  // Escape first closes the search results, then the menu.
+  await open.click();
+  const search = sidebar.getByRole("textbox", { name: "Rechercher" });
+  await search.fill("zzz-introuvable");
+  const results = sidebar.getByLabel("Résultats de recherche");
+  await expect(results).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(results).toBeHidden();
+  await expect(sidebar).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(sidebar).toBeHidden();
+  await expect(open).toBeFocused();
+
+  // A page chosen in the menu closes it and marks its tab.
+  await open.click();
+  await sidebar.getByRole("button", { name: "Carnet" }).click();
+  await expect(sidebar).toBeHidden();
+  await expect(open).toBeFocused();
+  await page.getByRole("navigation", { name: "Onglets" }).getByRole("button", { name: "Conversation" }).click();
+  await expect(message).toHaveValue("Brouillon à garder");
+});

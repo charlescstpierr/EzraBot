@@ -1,8 +1,8 @@
 import { expect, test, type Page } from "@playwright/test";
 import { contrastRatio } from "../src/theme/contrast";
 
-const LIGHT = { canvas: "rgb(255, 255, 255)", ink: "rgb(24, 24, 27)" };
-const DARK = { canvas: "rgb(11, 11, 12)", ink: "rgb(244, 244, 245)" };
+const LIGHT = { canvas: "rgb(255, 255, 255)", ink: "rgb(24, 38, 31)" };
+const DARK = { canvas: "rgb(12, 16, 14)", ink: "rgb(238, 242, 236)" };
 
 const hex = (rgb: string) =>
   "#" +
@@ -191,7 +191,7 @@ test("a saved dark theme paints dark before /react-app.js finishes loading", asy
     () =>
       document.documentElement.dataset.theme === "dark" &&
       getComputedStyle(document.documentElement).backgroundColor ===
-        "rgb(11, 11, 12)",
+        "rgb(12, 16, 14)",
   );
   releaseApp();
   await nav;
