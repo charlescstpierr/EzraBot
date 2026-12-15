@@ -61,6 +61,8 @@ const PC_ROUTES = [
   '/api/browser-sessions/:session/stream?controllerId=!',
   '/api/browser-sessions/:session/suspend',
   '/api/browser-sessions/:session/takeover',
+  // Not a route: a path that only starts like one belongs to no module.
+  '/api/browser-sessionsx',
   '/api/catalog',
   '/api/channels',
   '/api/channels/slack/config',
@@ -111,6 +113,7 @@ const PC_ROUTES = [
   '/api/skills/revoke',
   '/api/stream',
   '/api/tools/audit',
+  '/api/tools/audit?limit=',
   '/api/tools/audit?limit=0',
   '/api/tools/audit?limit=500',
   '/api/tools/audit?limit=501',
@@ -180,6 +183,10 @@ const PC_COMMANDS: readonly Command[] = [
   { route: '/api/browser-sessions/:absent-session/suspend', body: {} },
   { route: '/api/browser-sessions/:absent-session/resume', body: {} },
   { route: '/api/browser-sessions/:absent-session/takeover', body: { controllerId: 'sonde' } },
+  {
+    route: '/api/devices/approve', note: 'code à 5 chiffres',
+    body: { pairingId: '00000000-0000-4000-8000-000000000000', deviceId: '00000000-0000-4000-8000-000000000001', confirmCode: '12345' },
+  },
 ];
 
 const SCHEDULE = { text: 'Routine de sonde.', time: '08:00', weekdays: [1], zone: 'Europe/Paris', endsOn: '2030-01-01', cap: 1 };
@@ -410,7 +417,8 @@ async function probePhone(fixture: Fixture): Promise<PhoneAnswers> {
     const views = await probeViews(target, PHONE_VIEWS, callers, 'appareil');
     const preflight = await send(port, 'OPTIONS', '/m/view', { origin: phone.webOrigin });
     const allowed = ['origin', 'methods', 'headers'].map(name => preflight.headers[`access-control-allow-${name}`]);
-    const cors = [preflight.status, ...allowed].join(' · ');
+    // `vary: Origin` keeps a cache from serving the answer of one origin to another.
+    const cors = [preflight.status, ...allowed, `vary: ${String(preflight.headers.vary)}`].join(' · ');
     return { routes, commands, views, cors, raw: await probePhoneRaw(port, device, callerNamed(callers, 'safari')) };
   } finally {
     await phone.close();

@@ -48,6 +48,7 @@ const READERS: readonly (readonly [RegExp, Reader])[] = [
   [/^POST \/api\/memory\/commands$/, { schema: MemoryResultSchema, part: 'result' }],
   // The PC reads it with `parseCommandResult` (`src/protocol-lite.ts`); `protocol-lite.test.ts` keeps it equal to this schema.
   [/^POST \/api\/commands$/, { schema: CommandResultSchema, part: 'result' }],
+  // `src/api.ts` takes `ok` off the provenance without reading its value; this test asks for `ok: true` on purpose.
   [/^GET \/api\/memory\/provenance$/, { schema: ProvenanceSchema, part: 'withoutOk' }],
   [/^GET \/api\/diagnostics$/, all(DiagnosticsSchema)],
   [/^(GET \/api\/channels|POST \/api\/channels\/[a-z]+\/(start|stop|config|release-unknown))$/, all(ChannelsReplySchema)],

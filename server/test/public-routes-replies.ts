@@ -151,7 +151,7 @@ const SESSION = '/api/browser-sessions/reponse-session';
 
 /**
  * The successful writes of the PC page and of the devices page: a mission, a store command, a file, a profile photo,
- * the Safari window, a phone approved then removed, a skill from draft to revocation, a channel, and a browser session
+ * the Safari window, a phone approved then removed, a skill from draft to revocation and read back once approved, a channel, and a browser session
  * from opening to closing. A write that needs the reply of another reads it from that reply, or from a read that is not kept.
  */
 async function pcReplies(
@@ -187,6 +187,9 @@ async function pcReplies(
   await write('POST /api/skills/drafts/from-thread', { body: json({ botId: 'nova', threadId }) });
   const review = (await read('GET /api/skills/reponse-sonde')).skill as { skill?: { sha256?: string } } | undefined;
   await write('POST /api/skills/approve', { body: json({ ...skill, allowedTools: [], sha256: review?.skill?.sha256 }) });
+  // The page shows an approval from the list and from the review, without a schema: both are kept with one.
+  await write('GET /api/skills (compétence approuvée)');
+  await write('GET /api/skills/reponse-sonde (compétence approuvée)');
   await write('POST /api/skills/revoke', { body: json(skill) });
   await write('POST /api/channels/telegram/config', { body: json({ allowlist: [] }) });
   await write('POST /api/channels/telegram/stop');

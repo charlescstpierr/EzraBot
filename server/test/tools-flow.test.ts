@@ -32,6 +32,7 @@ test('from a chat message to a real bot report: connect, grant, propose, approve
     assert.match(link.redirectUrl, /^https:\/\/connexion-synthetique\.invalid\//);
     const pending = await app.view();
     assert.deepEqual(pending.tools.links.map(l => l.state), ['pending']);
+    assert.deepEqual((await app.toolsAsDesk()).links.map(l => l.id), [link.linkId], 'the page reads the pending link as the desk gives it');
     assert.doesNotMatch(JSON.stringify(pending), /connexion-synthetique/, 'the connection address is never part of a snapshot');
 
     const callback = await fetch(`${app.base}/api/tools/callback?link=${link.linkId}&status=success&connected_account_id=ca_force`);

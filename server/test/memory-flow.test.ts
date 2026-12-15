@@ -115,6 +115,8 @@ test('consent, import, sync and recall: each request is admitted, each mapping i
     const current = await app.view();
     assert(second.reply);
     assert.deepEqual(current.memory.recalls[second.reply.id], { state: 'used', sources: 3 });
+    const recall = (await app.memoryAsStore()).recalls[second.reply.id];
+    assert.deepEqual(recall, { state: 'used', sources: 3 }, 'the page reads the recall as the store gives it');
     const provenance = (await (await fetch(`${app.base}/api/memory/provenance?messageId=${second.reply.id}`)).json()) as { recall: string; sources: Record<string, unknown>[] };
     assert.equal(provenance.recall, 'used');
     assert.deepEqual(provenance.sources.map(s => [s.state, s.kind, s.revision, s.text]), [

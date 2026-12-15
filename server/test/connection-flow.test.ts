@@ -57,6 +57,9 @@ test('a bot without a right proposes a connection; the person starts it, only a 
     assert.equal(requestOf(connected, request.id).link?.state, 'active');
     assert.deepEqual(connected.tools.accounts.map(account => [account.alias, account.status]), [['Courriel de test', 'ACTIVE']]);
     assert.deepEqual(connected.tools.grants, {}, 'connecting an account grants nothing');
+    const asDesk = await app.toolsAsDesk();
+    assert.deepEqual([asDesk.connections.length, asDesk.connections[0]?.link?.state, asDesk.accounts.length], [1, 'active', 1],
+      'the page reads the request, its link and the account');
     assert.deepEqual(app.store.tools.grantsFor('nova'), []);
     assert.equal(connected.works.filter(work => work.state === 'pending' || work.state === 'running').length, 0, 'a connection starts no turn');
     assert.equal(app.provider.sent.length, 0);

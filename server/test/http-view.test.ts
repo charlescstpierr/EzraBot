@@ -303,3 +303,36 @@ test('a command answers with the same view body as before, with no tag of its ow
     await app.stop();
   }
 });
+
+test('the PC reads each record of a filled view as the store gives it, field by field', async () => {
+  const app = await start();
+  try {
+    const botId = (await app.view()).bots[0]!.id;
+    const done = (command: Record<string, unknown>) => {
+      const requestId = `rempli-${String(command.type).replace('.', '-')}`;
+      const outcome = app.store.dispatch({ requestId, ...command } as Parameters<Store['dispatch']>[0]);
+      assert.equal(outcome.ok, true, JSON.stringify(outcome));
+      return outcome;
+    };
+    done({ type: 'memory.create', botId, text: 'Préfère les réponses courtes.' });
+    done({ type: 'profile.update', name: 'Camille' });
+    done({ type: 'bot.configure', botId, model: 'fake', effort: 'low', speed: 'standard', engine: 'codex' });
+    const schedule = { time: '08:30', weekdays: [1, 2, 3, 4, 5], zone: 'America/Toronto', endsOn: '2026-12-31', cap: 30 };
+    done({ type: 'routine.create', botId, text: 'Fais le point du matin.', ...schedule });
+    done({ type: 'thread.create', botId, title: 'Archivé' });
+    const thread = app.store.view().bots[0]!.threads.find(item => item.title === 'Archivé');
+    done({ type: 'thread.archive', threadId: thread?.id, archived: true });
+    done({ type: 'checkin.activate', expectedRevision: app.store.view().checkin.revision });
+    done({ type: 'message.send', botId, text: 'Bonjour', attachments: [] });
+    const filled = await app.view();
+    // The page reads these records without a schema (`src/api.ts`): the probes of the public routes see them empty.
+    const record = filled.bots.find(bot => bot.id === botId);
+    assert.deepEqual([record?.memories.length, record?.choice.model, record?.threads.some(item => item.archivedAt !== null), filled.profile.name],
+      [1, 'fake', true, 'Camille']);
+    assert.deepEqual([filled.routines.length, filled.messages.length > 0, filled.works.length > 0], [1, true, true]);
+    assert.deepEqual([filled.checkin.state, filled.checkin.nextAt !== null], ['active', true]);
+    assert.deepEqual(filled, app.expected(), 'every field of every record, as the store, the engine and the desks give it');
+  } finally {
+    await app.stop();
+  }
+});

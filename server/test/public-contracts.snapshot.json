@@ -13,6 +13,7 @@
     "POST /api/browser-sessions/:session/release {leaseId} (bail vide)": "page 400 bad_input {code: string, error: string, ok: false}",
     "POST /api/commands bot.configure": "page 422 choice_unavailable {code: string, message: string, ok: false, view: object}",
     "POST /api/commands work.cancel": "page 404 not_found « Ce travail n’existe pas. » {code: string, message: string, ok: false, view: object}",
+    "POST /api/devices/approve {pairingId, deviceId, confirmCode} (code à 5 chiffres)": "page 422 {message: string, ok: false}",
     "POST /api/events/commands subscription.reads": "page 404 not_found « Cet abonnement n’existe pas. » {code: string, message: string, ok: false, view: object}",
     "POST /api/memory/commands memory.declare": "page 404 not_found « Ce Bot n’existe pas ou a été supprimé. » {code: string, message: string, ok: false, view: object}",
     "POST /api/tools/commands tools.refuse": "page 404 not_found « Cette proposition n’existe pas. » {code: string, message: string, ok: false, view: object}",
@@ -1152,7 +1153,7 @@
       }
     }
   },
-  "phoneCors": "204 · https://web.invalid · GET, POST · Content-Type, Authorization, X-Mino-Space",
+  "phoneCors": "204 · https://web.invalid · GET, POST · Content-Type, Authorization, X-Mino-Space · vary: Origin",
   "protocolLite": {
     "AGENT_LIMITS": {
       "acceptedInDossier": 5,
@@ -1351,6 +1352,59 @@
         ".models[].id": "string",
         ".models[].isDefault": "boolean",
         ".ok": "boolean true"
+      },
+      "status": 200
+    },
+    "GET /api/skills (compétence approuvée)": {
+      "items": {
+        "skills": 2
+      },
+      "shape": {
+        ".": "object",
+        ".ok": "boolean true",
+        ".skills": "array",
+        ".skills[]": "object",
+        ".skills[].approval": "null | object",
+        ".skills[].approval.allowedTools": "array",
+        ".skills[].approval.approvedAt": "string",
+        ".skills[].approval.approvedBy": "string",
+        ".skills[].approval.revokeReason": "null",
+        ".skills[].approval.revokedAt": "null",
+        ".skills[].approval.revokedBy": "null",
+        ".skills[].approval.sha256": "string",
+        ".skills[].approval.version": "string",
+        ".skills[].reason": "null | string",
+        ".skills[].slug": "string",
+        ".skills[].status": "string"
+      },
+      "status": 200
+    },
+    "GET /api/skills/reponse-sonde (compétence approuvée)": {
+      "items": {},
+      "shape": {
+        ".": "object",
+        ".ok": "boolean true",
+        ".skill": "object",
+        ".skill.approval": "object",
+        ".skill.approval.allowedTools": "array",
+        ".skill.approval.approvedAt": "string",
+        ".skill.approval.approvedBy": "string",
+        ".skill.approval.revokeReason": "null",
+        ".skill.approval.revokedAt": "null",
+        ".skill.approval.revokedBy": "null",
+        ".skill.approval.sha256": "string",
+        ".skill.approval.version": "string",
+        ".skill.reason": "null",
+        ".skill.skill": "object",
+        ".skill.skill.allowedTools": "array",
+        ".skill.skill.body": "string",
+        ".skill.skill.description": "string",
+        ".skill.skill.name": "string",
+        ".skill.skill.sha256": "string",
+        ".skill.skill.version": "string",
+        ".skill.slug": "string",
+        ".skill.status": "string",
+        ".skill.text": "string"
       },
       "status": 200
     },
@@ -4331,6 +4385,150 @@
         "page-localhost": "503 failed",
         "page-texte": "503 failed",
         "sans-jeton": "403 « Session expirée. Rechargez la page. »"
+      },
+      "PUT": {
+        "anonyme": "405",
+        "autre-site": "405",
+        "cadre": "405",
+        "cadre-autre-site": "405",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "405",
+        "jeton-sans-origine": "405",
+        "navigation": "405",
+        "page": "405",
+        "page-localhost": "405",
+        "page-texte": "405",
+        "sans-jeton": "405"
+      }
+    },
+    "/api/browser-sessionsx": {
+      "DELETE": {
+        "anonyme": "405",
+        "autre-site": "405",
+        "cadre": "405",
+        "cadre-autre-site": "405",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "405",
+        "jeton-sans-origine": "405",
+        "navigation": "405",
+        "page": "405",
+        "page-localhost": "405",
+        "page-texte": "405",
+        "sans-jeton": "405"
+      },
+      "GET": {
+        "anonyme": "404 « Introuvable. »",
+        "autre-site": "404 « Introuvable. »",
+        "cadre": "404 « Introuvable. »",
+        "cadre-autre-site": "404 « Introuvable. »",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "404 « Introuvable. »",
+        "jeton-sans-origine": "404 « Introuvable. »",
+        "navigation": "404 « Introuvable. »",
+        "page": "404 « Introuvable. »",
+        "page-localhost": "404 « Introuvable. »",
+        "page-texte": "404 « Introuvable. »",
+        "sans-jeton": "404 « Introuvable. »"
+      },
+      "PATCH": {
+        "anonyme": "405",
+        "autre-site": "405",
+        "cadre": "405",
+        "cadre-autre-site": "405",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "405",
+        "jeton-sans-origine": "405",
+        "navigation": "405",
+        "page": "405",
+        "page-localhost": "405",
+        "page-texte": "405",
+        "sans-jeton": "405"
+      },
+      "POST": {
+        "anonyme": "405",
+        "autre-site": "405",
+        "cadre": "405",
+        "cadre-autre-site": "405",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "405",
+        "jeton-sans-origine": "405",
+        "navigation": "405",
+        "page": "405",
+        "page-localhost": "405",
+        "page-texte": "405",
+        "sans-jeton": "405"
+      },
+      "PUT": {
+        "anonyme": "405",
+        "autre-site": "405",
+        "cadre": "405",
+        "cadre-autre-site": "405",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "405",
+        "jeton-sans-origine": "405",
+        "navigation": "405",
+        "page": "405",
+        "page-localhost": "405",
+        "page-texte": "405",
+        "sans-jeton": "405"
+      }
+    },
+    "/api/browser-sessionsx (sans navigateur)": {
+      "DELETE": {
+        "anonyme": "405",
+        "autre-site": "405",
+        "cadre": "405",
+        "cadre-autre-site": "405",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "405",
+        "jeton-sans-origine": "405",
+        "navigation": "405",
+        "page": "405",
+        "page-localhost": "405",
+        "page-texte": "405",
+        "sans-jeton": "405"
+      },
+      "GET": {
+        "anonyme": "404 « Introuvable. »",
+        "autre-site": "404 « Introuvable. »",
+        "cadre": "404 « Introuvable. »",
+        "cadre-autre-site": "404 « Introuvable. »",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "404 « Introuvable. »",
+        "jeton-sans-origine": "404 « Introuvable. »",
+        "navigation": "404 « Introuvable. »",
+        "page": "404 « Introuvable. »",
+        "page-localhost": "404 « Introuvable. »",
+        "page-texte": "404 « Introuvable. »",
+        "sans-jeton": "404 « Introuvable. »"
+      },
+      "PATCH": {
+        "anonyme": "405",
+        "autre-site": "405",
+        "cadre": "405",
+        "cadre-autre-site": "405",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "405",
+        "jeton-sans-origine": "405",
+        "navigation": "405",
+        "page": "405",
+        "page-localhost": "405",
+        "page-texte": "405",
+        "sans-jeton": "405"
+      },
+      "POST": {
+        "anonyme": "405",
+        "autre-site": "405",
+        "cadre": "405",
+        "cadre-autre-site": "405",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "405",
+        "jeton-sans-origine": "405",
+        "navigation": "405",
+        "page": "405",
+        "page-localhost": "405",
+        "page-texte": "405",
+        "sans-jeton": "405"
       },
       "PUT": {
         "anonyme": "405",
@@ -8262,6 +8460,78 @@
         "page": "200",
         "page-localhost": "200",
         "page-texte": "200",
+        "sans-jeton": "403 « Session expirée. Rechargez la page. »"
+      },
+      "PATCH": {
+        "anonyme": "405",
+        "autre-site": "405",
+        "cadre": "405",
+        "cadre-autre-site": "405",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "405",
+        "jeton-sans-origine": "405",
+        "navigation": "405",
+        "page": "405",
+        "page-localhost": "405",
+        "page-texte": "405",
+        "sans-jeton": "405"
+      },
+      "POST": {
+        "anonyme": "403 « Origine refusée. »",
+        "autre-site": "403 « Origine refusée. »",
+        "cadre": "403 « Origine refusée. »",
+        "cadre-autre-site": "403 « Origine refusée. »",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "403 « Origine refusée. »",
+        "jeton-sans-origine": "403 « Origine refusée. »",
+        "navigation": "403 « Origine refusée. »",
+        "page": "404 « Introuvable. »",
+        "page-localhost": "404 « Introuvable. »",
+        "page-texte": "415",
+        "sans-jeton": "403 « Session expirée. Rechargez la page. »"
+      },
+      "PUT": {
+        "anonyme": "405",
+        "autre-site": "405",
+        "cadre": "405",
+        "cadre-autre-site": "405",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "405",
+        "jeton-sans-origine": "405",
+        "navigation": "405",
+        "page": "405",
+        "page-localhost": "405",
+        "page-texte": "405",
+        "sans-jeton": "405"
+      }
+    },
+    "/api/tools/audit?limit=": {
+      "DELETE": {
+        "anonyme": "405",
+        "autre-site": "405",
+        "cadre": "405",
+        "cadre-autre-site": "405",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "405",
+        "jeton-sans-origine": "405",
+        "navigation": "405",
+        "page": "405",
+        "page-localhost": "405",
+        "page-texte": "405",
+        "sans-jeton": "405"
+      },
+      "GET": {
+        "anonyme": "403 « Session expirée. Rechargez la page. »",
+        "autre-site": "403 « Session expirée. Rechargez la page. »",
+        "cadre": "403 « Session expirée. Rechargez la page. »",
+        "cadre-autre-site": "403 « Session expirée. Rechargez la page. »",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "400 invalid_command",
+        "jeton-sans-origine": "400 invalid_command",
+        "navigation": "403 « Session expirée. Rechargez la page. »",
+        "page": "400 invalid_command",
+        "page-localhost": "400 invalid_command",
+        "page-texte": "400 invalid_command",
         "sans-jeton": "403 « Session expirée. Rechargez la page. »"
       },
       "PATCH": {

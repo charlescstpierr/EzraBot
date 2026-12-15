@@ -175,6 +175,11 @@ const RULE_FIELDS = Object.keys({
   legacyScope: 1, accountId: 1, toolVersion: 1, schemaSha256: 1,
 } satisfies Record<keyof ApprovalRule, 1>).sort();
 
+/** Every field of `WhatIf`, sorted: the what-if panel reads `whatIf` as this type and shows its `reason`. */
+const WHAT_IF_FIELDS = Object.keys({
+  mode: 1, decision: 1, reason: 1, matchedRule: 1, pendingLiveChecks: 1,
+} satisfies Record<keyof WhatIf, 1>).sort();
+
 type Json = { ok: boolean; kind?: string; code?: string; message?: string; rule?: ApprovalRule; rules?: ApprovalRule[]; entries?: AuditEntry[] };
 const json = async (response: Response): Promise<[number, Json]> => [response.status, (await response.json()) as Json];
 
@@ -224,6 +229,8 @@ test('with no rule a read waits for the PC; an active rule approves the next one
     assert.deepEqual([entry?.decision, entry?.actor, entry?.actionClass, entry?.ruleId, entry?.executionId, entry?.proposalId],
       ['approved_rule', 'policy', 'read', rule.id, execution?.id, covered.id]);
     assert.deepEqual([(await app.approve(covered)).status, app.provider.sent.length], [409, 1], 'a PC click after the rule sends nothing more');
+    // The account, the grant, the waiting proposal and the one the rule sent, with its execution, as the page reads them.
+    assert.deepEqual((await app.toolsAsDesk()).proposals.map(p => p.id), [waiting.id, covered.id]);
 
     const [revokedStatus, revoked] = await json(await app.post('/api/tools/rules/revoke', { ruleId: rule.id }));
     assert.deepEqual([revokedStatus, revoked.ok, revoked.kind], [200, true, 'rule']);
@@ -674,8 +681,17 @@ test('what-if answers with the dispatch evaluator, never retroactively, and writ
   const asker = (app: Awaited<ReturnType<typeof start>>, proposal: { id: string; fingerprint: string }): Ask => async body => {
     const response = await app.post('/api/tools/rules/what-if', { proposalId: proposal.id, fingerprint: proposal.fingerprint, ...body });
     const reply = (await response.json()) as Json & { whatIf?: WhatIf };
-    // The page reads `whatIf` only from a reply with `ok: true` and of kind `what-if` (`src/api.ts`).
-    if (response.status === 200) assert.deepEqual([reply.ok, reply.kind], [true, 'what-if']);
+    // The page reads `whatIf` only from a reply with `ok: true` and of kind `what-if` (`src/api.ts`), without a schema,
+    // and shows its `reason` (`src/governance/what-if.tsx`).
+    if (response.status === 200) {
+      const whatIf = reply.whatIf;
+      assert.deepEqual([reply.ok, reply.kind, Object.keys(whatIf ?? {}).sort()], [true, 'what-if', WHAT_IF_FIELDS]);
+      assert.equal(whatIf?.mode, body.mode, 'the mode that was asked');
+      assert(typeof whatIf?.reason === 'string' && whatIf.reason.trim() !== '', `a reason the page shows: ${whatIf?.reason}`);
+      assert(Array.isArray(whatIf?.pendingLiveChecks));
+      const matched = whatIf?.matchedRule;
+      if (matched !== null) assert.deepEqual(Object.keys(matched ?? {}).sort(), RULE_FIELDS, 'a matched rule is a whole rule');
+    }
     return [response.status, reply.whatIf, reply];
   };
 

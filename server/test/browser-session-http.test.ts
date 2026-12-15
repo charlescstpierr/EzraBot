@@ -10,7 +10,7 @@ import {
   type BrowserSessionRegistry, type SessionCode, type SessionDriver, type SessionPage,
 } from '../src/browser-session.js';
 import { createBrowserSessionHttpHandler, FAILED_MESSAGE, type BrowserSessionHttpOptions } from '../src/browser-session-http.js';
-import { MAX_STREAM_VIEWERS, type BrowserSessionView } from '../src/browser-session-protocol.js';
+import { MAX_STREAM_VIEWERS, type BrowserSessionApproval, type BrowserSessionView } from '../src/browser-session-protocol.js';
 
 const CSRF = 'csrf-test-token';
 const PUBLIC: Lookup = async () => [{ address: '93.184.215.14', family: 4 }];
@@ -24,6 +24,12 @@ const png = (width: number, height: number, fill = 0) => {
 };
 
 type Reply = { ok: boolean; code?: string; error?: string; session?: BrowserSessionView };
+/** Every field of `BrowserSessionView`, sorted: the panel reads a reply's `session` without a schema and shows it. */
+const SESSION_FIELDS = Object.keys({
+  id: 1, mode: 1, generation: 1, url: 1, viewerCount: 1, lastActivityAt: 1, hasFrame: 1, frameSeq: 1, approval: 1,
+} satisfies Record<keyof BrowserSessionView, 1>).sort();
+/** Every field of `BrowserSessionApproval`, sorted: the panel shows `detail` and answers with `id`. */
+const APPROVAL_FIELDS = Object.keys({ id: 1, action: 1, detail: 1, requestedAt: 1 } satisfies Record<keyof BrowserSessionApproval, 1>).sort();
 const body = async (res: Response) => await res.json() as Reply;
 
 class Refusal extends Error {
@@ -359,15 +365,26 @@ test('POST /:id/approval answers the agent step shown on the page; the session v
     const shown = await stream.next('session', data => data.approval !== null && data.approval !== undefined);
     const approval = shown.approval as { id: string; action: string; detail: string };
     assert.deepEqual([approval.action, approval.detail], ['click', 'Cliquer sur « #ok »']);
+    // The panel also reads the pending step from the list, without a schema, when no stream is open on the session.
+    const listed = (await (await http.call('GET', '/api/browser-sessions')).json() as { sessions: BrowserSessionView[] }).sessions;
+    const pending = listed.find(session => session.id === 's1')?.approval;
+    assert.deepEqual([Object.keys(pending ?? {}).sort(), pending?.id, pending?.action, pending?.detail],
+      [APPROVAL_FIELDS, approval.id, 'click', 'Cliquer sur « #ok »']);
+    assert(Number.isFinite(pending?.requestedAt));
     assert.equal((await http.call('POST', '/api/browser-sessions/s1/approval', { body: { approvalId: approval.id, approve: 'yes' } })).status, 400);
     assert.equal((await http.call('POST', '/api/browser-sessions/s1/approval', { body: { approvalId: 'autre', approve: true } })).status, 404);
     const foreign = await http.call('POST', '/api/browser-sessions/s1/approval', { headers: { origin: 'http://evil.example' }, body: { approvalId: approval.id, approve: true } });
     assert.equal(foreign.status, 403);
     const answered = await http.call('POST', '/api/browser-sessions/s1/approval', { body: { approvalId: approval.id, approve: true } });
     assert.equal(answered.status, 200);
-    // The page reads the session of an approval only from a reply with `ok: true` (`src/browser-session/panel.tsx`).
+    // The page reads the session of an approval only from a reply with `ok: true`, then shows its id, mode, URL,
+    // generation and viewers in place of the listed session (`src/browser-session/panel.tsx`).
     const reply = await body(answered);
-    assert.deepEqual([reply.ok, reply.session?.approval], [true, null]);
+    const session = reply.session;
+    assert.deepEqual([reply.ok, Object.keys(session ?? {}).sort()], [true, SESSION_FIELDS], 'a whole session view');
+    assert.deepEqual([session?.id, session?.mode, session?.url, session?.generation, session?.viewerCount, session?.approval],
+      ['s1', shown.mode, 'https://example.com/', shown.generation, 1, null]);
+    assert(Number.isFinite(session?.lastActivityAt) && Number.isInteger(session?.frameSeq) && typeof session?.hasFrame === 'boolean');
     assert.deepEqual(await waiting, { ok: true, value: undefined });
     await stream.next('session', data => data.approval === null);
     const again = await http.call('POST', '/api/browser-sessions/s1/approval', { body: { approvalId: approval.id, approve: true } });

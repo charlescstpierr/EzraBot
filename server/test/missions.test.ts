@@ -324,6 +324,18 @@ test('a paired device can follow and steer missions but cannot hand a folder to 
     const detail = await (await fetch(`${base}/m/agents/missions/${createdMission.id}`)).json() as { mission: { status: string }; project: { name: string } };
     assert.equal(detail.mission.status, 'review');
     assert.equal(detail.project.name, 'site');
+    // The page and the phone read these answers without a schema: each field as the missions give it, a finished attempt included.
+    const asSource = (value: unknown) => JSON.parse(JSON.stringify(value)) as unknown;
+    const source = h.missions.detail(createdMission.id);
+    const project = h.missions.view().projects.find(item => item.id === source?.projectId) ?? null;
+    for (const prefix of ['/api', '/m']) {
+      const read = await (await fetch(`${base}${prefix}/agents/missions/${createdMission.id}`)).json();
+      assert.deepEqual(read, asSource({ rev: h.missions.rev, mission: source, project }), `${prefix}/agents/missions/:id`);
+      const projects = h.missions.view().projects.filter(item => prefix === '/api' || !item.archived);
+      const agents = await (await fetch(`${base}${prefix}/agents/view`)).json();
+      assert.deepEqual(agents, asSource({ ...h.missions.view(), projects, engine: h.engine.status() }), `${prefix}/agents/view`);
+    }
+    assert.notEqual(source?.attempts.at(-1)?.endedAt ?? null, null, 'a finished attempt');
     const invalid = await post('/m/agents/commands', { type: 'shell', command: 'rm -rf /' });
     assert.equal(invalid.status, 422);
     const waitingMission = fetch(`${base}/m/agents/missions/${createdMission.id}?after=${h.missions.rev}`);

@@ -6,6 +6,7 @@ import { createServer, type Server } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
 import { DEFAULT_POLICY } from '../../src/admission.js';
 import { loadMascots } from '../../src/domain.js';
 import { createCodexEngine } from '../../src/engine.js';
@@ -102,6 +103,20 @@ export async function startMemory(options: Options) {
     }
     throw new Error(`condition never met: ${what}`);
   };
+  /**
+   * `memory` of `/api/view`, which the page reads without a schema, as the store gives it: each scope and each recall,
+   * field by field. A read that crossed a change is asked again; a field lost stays lost.
+   */
+  const memoryAsStore = async (): Promise<PcView['memory']> => {
+    let memory: PcView['memory'] | undefined;
+    for (let i = 0; i < 50; i += 1) {
+      memory = (await view()).memory;
+      if (isDeepStrictEqual(memory, JSON.parse(JSON.stringify(store.memory.view())))) return memory;
+      await new Promise(r => setTimeout(r, 10));
+    }
+    assert.deepEqual(memory, JSON.parse(JSON.stringify(store.memory.view())), 'the PC view carries the memory of the store, field by field');
+    return memory as PcView['memory'];
+  };
   const scopeOf = (v: PcView, botId = BOT): ScopeView => {
     const scope = v.memory.scopes.find(candidate => candidate.botId === botId);
     assert(scope, `a memory scope for ${botId}`);
@@ -128,6 +143,7 @@ export async function startMemory(options: Options) {
   const enable = async (botId = BOT, label = 'Projet synthétique') => {
     await accepted({ type: 'memory.enable', botId, label, acknowledged: true });
     await until(v => scopeOf(v, botId).state === 'active', `the scope of ${botId} is active`);
+    assert.equal(scopeOf({ memory: await memoryAsStore() } as PcView, botId).state, 'active');
   };
   const say = async (text: string, botId = BOT): Promise<string> => {
     const response = await post('/api/commands', { type: 'message.send', requestId: randomUUID(), botId, text, attachments: [] });
@@ -163,7 +179,8 @@ export async function startMemory(options: Options) {
     store.close();
   };
   return {
-    base, dir, path, store, desk, actions, worker, chat, logs, post, view, until, scopeOf, memory, accepted, enable, say, ask, synced, quiet, stop,
+    base, dir, path, store, desk, actions, worker, chat, logs, post, view, memoryAsStore, until, scopeOf, memory, accepted, enable, say, ask,
+    synced, quiet, stop,
     /** The exact text of the last turn the fake App Server received. */
     turn(): { base: string; input: string } {
       const recorded = JSON.parse(readFileSync(probe, 'utf8')) as { thread: { baseInstructions: string }; turn: { input: { text: string }[] } };

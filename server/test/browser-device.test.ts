@@ -156,7 +156,13 @@ test('Safari admission is PC gated, single use, cookie only and retryable before
     const page = await (await fetch(`${f.localUrl}/devices`)).text();
     const marks = [page.includes('__MINO_CSRF__'), page.includes('content="browser-csrf"')];
     assert.deepEqual(marks, [false, true], 'the devices page carries its CSRF token');
-    for (const deviceName of ['', '   ', 'x'.repeat(51)]) assert.equal((await f.call('/m/browser/claim', { deviceName }, f.web())).status, 422);
+    // Safari shows this message: `devices.claim` checks the name too, but answers with another one.
+    const nameRefusal = [422, 'invalid_pairing', 'Donne un nom à cet appareil, entre 1 et 50 caractères.'];
+    for (const deviceName of ['', '   ', 'x'.repeat(51)]) {
+      const refused = await f.call('/m/browser/claim', { deviceName }, f.web());
+      const body = refused.body as { code?: unknown; message?: unknown };
+      assert.deepEqual([refused.status, body.code, body.message], nameRefusal, JSON.stringify(deviceName));
+    }
     assert.notEqual(f.admission.expiresAt(), null);
     const { reply, cookie, session } = await f.claim();
     assert.equal(session.state, 'pending');
