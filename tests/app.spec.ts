@@ -52,11 +52,71 @@ test("React assets, original mascot and local navigation work", async ({
   await page.getByRole("button", { name: /^Gouvernance/ }).click();
   await expect(page.locator("header strong")).toHaveText("Gouvernance");
   await expect(
-    page.getByRole("heading", {
-      name: "Ce que vos Bots peuvent faire, et ce que cela coûte.",
-    }),
+    page.getByRole("heading", { name: "Gouvernance", level: 1 }),
   ).toBeVisible();
   expect(errors).toEqual([]);
+});
+
+test("sur téléphone, les Préférences rangent les réglages par action et mènent au clavier jusqu’aux onglets de la Gouvernance", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/");
+  await page.getByRole("button", { name: "Ouvrir le menu" }).click();
+  await page.getByRole("button", { name: /^Préférences/ }).click();
+  const dialog = page.getByRole("dialog", { name: "Préférences et connexion" });
+  for (const group of [
+    "Apparence",
+    "Conversation",
+    "Droits et sécurité",
+    "Connexion et moteurs",
+  ])
+    await expect(dialog.getByRole("region", { name: group })).toBeVisible();
+  const rights = dialog.getByRole("region", { name: "Droits et sécurité" });
+  await expect(
+    rights.getByRole("button", {
+      name: "Gouvernance Droits, journal et coûts",
+    }),
+  ).toBeVisible();
+  await expect(
+    rights.getByRole("button", {
+      name: "Navigateur des Bots Chaque action attend votre accord",
+    }),
+  ).toBeVisible();
+  await expect(dialog).toContainText(
+    "Aucun secret n’est stocké dans ce navigateur.",
+  );
+  const fits = () =>
+    page.evaluate(() => document.documentElement.scrollWidth <= innerWidth);
+  expect(await fits()).toBe(true);
+
+  await rights.getByRole("button", { name: /^Gouvernance/ }).focus();
+  await page.keyboard.press("Enter");
+  await expect(
+    page.getByRole("heading", { name: "Gouvernance", level: 1 }),
+  ).toBeVisible();
+  const tabs = page.getByRole("tablist", { name: "Sections" });
+  await expect(tabs.getByRole("tab")).toHaveText([
+    "Règles",
+    "Journal",
+    "Coûts et budgets",
+    "Fournisseurs IA",
+    "Compétences",
+    "Canaux",
+    "Intégrations",
+  ]);
+  await tabs.getByRole("tab", { name: "Règles" }).focus();
+  await page.keyboard.press("Tab");
+  await expect(tabs.getByRole("tab", { name: "Journal" })).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(tabs.getByRole("tab", { name: "Journal" })).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
+  expect(
+    await tabs.evaluate((el) => el.getBoundingClientRect().right <= innerWidth),
+  ).toBe(true);
+  expect(await fits()).toBe(true);
 });
 test("drafts stay separate and mobile fits the screen", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });

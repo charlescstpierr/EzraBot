@@ -53,7 +53,7 @@ async function shots(page: Page, name: string) {
 async function openProviders(page: Page) {
   await page.getByRole("button", { name: "Préférences", exact: true }).click();
   await page
-    .getByRole("button", { name: /Fournisseurs IA : OpenAI, Anthropic/ })
+    .getByRole("button", { name: /^Fournisseurs IA Clés et modèles/ })
     .click();
   await expect(
     page.getByRole("tab", { name: "Fournisseurs IA", selected: true }),

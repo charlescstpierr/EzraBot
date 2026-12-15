@@ -48,7 +48,7 @@ test("la Gouvernance montre Telegram et Slack sans secret, et arrête puis redé
   await page.goto(QA);
   await page.getByRole("button", { name: /^Préférences/ }).click();
   await page.getByRole("button", { name: /^Gouvernance/ }).click();
-  await page.getByRole("tab", { name: "Canaux externes" }).click();
+  await page.getByRole("tab", { name: "Canaux" }).click();
 
   const telegram = page.getByRole("article", { name: "Canal Telegram" });
   const slack = page.getByRole("article", { name: "Canal Slack" });
@@ -79,7 +79,7 @@ test("la Gouvernance remplace la liste autorisée et choisit le Bot, sans renvoy
   await page.goto(QA);
   await page.getByRole("button", { name: /^Préférences/ }).click();
   await page.getByRole("button", { name: /^Gouvernance/ }).click();
-  await page.getByRole("tab", { name: "Canaux externes" }).click();
+  await page.getByRole("tab", { name: "Canaux" }).click();
 
   const slack = page.getByRole("article", { name: "Canal Slack" });
   const field = slack.getByLabel(
@@ -116,7 +116,7 @@ test("la Gouvernance remplace la liste autorisée et choisit le Bot, sans renvoy
   await page.reload();
   await page.getByRole("button", { name: /^Préférences/ }).click();
   await page.getByRole("button", { name: /^Gouvernance/ }).click();
-  await page.getByRole("tab", { name: "Canaux externes" }).click();
+  await page.getByRole("tab", { name: "Canaux" }).click();
   await expect(
     page
       .getByRole("article", { name: "Canal Telegram" })
