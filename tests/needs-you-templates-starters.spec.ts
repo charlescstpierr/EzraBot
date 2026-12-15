@@ -52,7 +52,7 @@ async function openNewCharacter(page: Page) {
 async function deleteCharacter(page: Page, name: string) {
   await page.getByRole("button", { name: "Bots", exact: true }).click();
   await page
-    .locator(".character-tabs")
+    .getByRole("list", { name: "Bots", exact: true })
     .getByRole("button", { name, exact: true })
     .click();
   await page
@@ -65,7 +65,9 @@ async function deleteCharacter(page: Page, name: string) {
     .getByRole("button", { name: `Supprimer définitivement ${name}` })
     .click();
   await expect(
-    page.locator(".character-tabs").getByRole("button", { name, exact: true }),
+    page
+      .getByRole("list", { name: "Bots", exact: true })
+      .getByRole("button", { name, exact: true }),
   ).toHaveCount(0);
 }
 
@@ -257,7 +259,9 @@ test("une réponse perdue de bot.create rejoue le même identifiant sans doublon
     0,
   );
   await expect(
-    page.locator(".character-tabs").getByRole("button", { name, exact: true }),
+    page
+      .getByRole("list", { name: "Bots", exact: true })
+      .getByRole("button", { name, exact: true }),
   ).toHaveCount(1);
   expect(
     await page.evaluate(

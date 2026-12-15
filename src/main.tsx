@@ -14,7 +14,6 @@ import { createRoot } from "react-dom/client";
 import "./style.css";
 import {
   ArrowRight,
-  Plus,
   MessageCircle,
   Folder,
   BookOpen,
@@ -72,7 +71,6 @@ import { MissionProposal } from "./missions";
 import { ToolCards } from "./tools";
 import { MemoryTrace } from "./memory";
 import { buildNeedsYou } from "./needs-you/model";
-import { ENGINE_LABELS } from "./governance/engines";
 // The pages loaded at first visit bring their stylesheets into react-app.css too, but after every static import.
 // Imported here, they keep their place before the browser's, as when these pages were static.
 import "./governance/style.css";
@@ -108,8 +106,7 @@ function secondaryPage<K extends keyof SecondaryPages>(name: K) {
 const DocumentPanel = secondaryPage("DocumentPanel");
 const MissionPanel = secondaryPage("MissionPanel");
 const ProjectsPage = secondaryPage("ProjectsPage");
-const CharacterPanel = secondaryPage("CharacterPanel");
-const CharacterCreate = secondaryPage("CharacterCreate");
+const CharactersPage = secondaryPage("CharactersPage");
 const ResultsPage = secondaryPage("ResultsPage");
 const NeedsYouPage = secondaryPage("NeedsYouPage");
 const RoutinesPage = secondaryPage("RoutinesPage");
@@ -1021,47 +1018,11 @@ function App() {
                   <MissionList port={port} />
                 )
               ) : route.page === "characters" ? (
-                <>
-                  <div className="character-tabs">
-                    {port.view.bots.map((bot) => (
-                      <button
-                        className="outline"
-                        key={bot.id}
-                        onClick={() => go({ page: "characters", botId: bot.id })}
-                      >
-                        <Mascot shape={bot.shape} color={bot.color} size={25} />
-                        {bot.name}
-                        <span
-                          className="badge"
-                          aria-hidden="true"
-                          title="Moteur de réponse"
-                        >
-                          {bot.engine ? ENGINE_LABELS[bot.engine] : "Défaut"}
-                        </span>
-                      </button>
-                    ))}
-                    <button
-                      className="outline"
-                      onClick={() => go({ page: "characters" })}
-                    >
-                      <Plus size={16} />
-                      Nouveau Bot
-                    </button>
-                  </div>
-                  {route.botId ? (
-                    <CharacterPanel
-                      key={route.botId}
-                      port={port}
-                      botId={route.botId}
-                    />
-                  ) : (
-                    <CharacterCreate
-                      key={port.view.spaceId}
-                      port={port}
-                      showPageError={setError}
-                    />
-                  )}
-                </>
+                <CharactersPage
+                  port={port}
+                  botId={route.botId}
+                  showPageError={setError}
+                />
               ) : (
                 <div className="content-page">
                   <div className="eyebrow">VOTRE CARNET LOCAL</div>

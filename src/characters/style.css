@@ -65,12 +65,6 @@
   grid-template-columns: 1fr 1fr;
   gap: 16px;
 }
-.ez-character-heading {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-}
 .ez-character-memory {
   border: 1px solid var(--ez-border);
   border-radius: 10px;
@@ -96,14 +90,6 @@
   .ez-character-columns {
     grid-template-columns: 1fr;
   }
-  .ez-character-heading {
-    align-items: flex-start;
-    flex-direction: column;
-  }
-}
-.ez-character-engine {
-  display: inline-block;
-  margin-top: 4px;
 }
 .ez-character-templates h3 {
   margin: 0 0 12px;
@@ -138,4 +124,79 @@
   font-size: 12px;
   line-height: 1.5;
   color: var(--ez-muted-foreground);
+}
+.ez-bot-choice {
+  list-style: none;
+  max-width: 760px;
+  margin: 0 auto;
+  padding: 24px 30px 0;
+  display: grid;
+  gap: 6px;
+}
+.ez-bot-choice li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  border: 1px solid var(--ez-border);
+  border-radius: 12px;
+  background: var(--ez-surface);
+}
+.ez-bot-choice li.chosen {
+  border-color: var(--ez-accent);
+  box-shadow: 0 0 0 1px var(--ez-accent);
+  background: var(--ez-accent-surface);
+}
+.ez-bot-pick {
+  flex: 1 1 240px;
+  min-width: 0;
+  min-height: 56px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 12px;
+  border-radius: 11px;
+  text-align: left;
+  color: var(--ez-foreground);
+}
+.ez-bot-pick:hover {
+  background: var(--ez-surface-hover);
+}
+.ez-bot-pick:focus-visible {
+  outline: 2px solid var(--ez-ring);
+  outline-offset: -2px;
+}
+.ez-bot-pick > svg:last-child {
+  margin-left: auto;
+  color: var(--ez-muted-foreground);
+}
+.ez-bot-choice .chosen .ez-bot-pick > svg:last-child {
+  color: var(--ez-accent);
+}
+.ez-bot-text {
+  min-width: 0;
+  display: grid;
+  gap: 1px;
+}
+.ez-bot-text > span {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: 10px;
+}
+.ez-bot-text small {
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--ez-muted-foreground);
+}
+.ez-bot-open {
+  margin-right: 8px;
+}
+@media (max-width: 700px) {
+  .ez-bot-choice {
+    padding: 18px 18px 0;
+  }
+  .ez-bot-open {
+    flex: 1 1 100%;
+    margin: 0 8px 8px;
+  }
 }

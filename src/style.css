@@ -1430,15 +1430,6 @@ pre {
   min-height: 0;
   overflow: auto;
 }
-.character-tabs {
-  padding: 20px 25px 0;
-  display: flex;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-.character-tabs .outline {
-  gap: 7px;
-}
 .sidebar .thread {
   padding: 8px 10px;
 }

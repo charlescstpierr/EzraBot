@@ -1,4 +1,94 @@
-import { test, expect } from "@playwright/test";
+import { test, expect, type Page } from "@playwright/test";
+
+const botList = (page: Page) =>
+  page.getByRole("list", { name: "Bots", exact: true });
+
+for (const viewport of [
+  { width: 1280, height: 860 },
+  { width: 390, height: 844 },
+]) {
+  test(`au clavier, une ligne choisit un Bot et son bouton ouvre son fil vide sans rien envoyer (${viewport.width} px)`, async ({
+    page,
+  }) => {
+    const sent: string[] = [];
+    page.on("request", (request) => {
+      if (
+        request.url().endsWith("/api/commands") &&
+        request.method() === "POST"
+      )
+        sent.push(request.postDataJSON().type);
+    });
+    await page.setViewportSize(viewport);
+    await page.goto("/");
+    await page
+      .getByRole("button", { name: "Bots", exact: true })
+      .filter({ visible: true })
+      .click();
+    const list = botList(page);
+    await list.getByRole("button", { name: "Atlas", exact: true }).click();
+    const pixel = list.getByRole("button", { name: "Pixel", exact: true });
+    await expect(pixel).toHaveAccessibleDescription(
+      "votre regard design Moteur : par défaut du serveur",
+    );
+    await expect(pixel).not.toHaveAttribute("aria-current", "true");
+
+    await pixel.focus();
+    await page.keyboard.press("Enter");
+    await expect(pixel).toHaveAttribute("aria-current", "true");
+    await expect(pixel).toBeFocused();
+    await expect(list.locator('[aria-current="true"]')).toHaveCount(1);
+    await expect(page.getByRole("heading", { level: 2 })).toHaveText(
+      "Réglages de Pixel",
+    );
+    const open = page.getByRole("button", { name: "Ouvrir son fil" });
+    await expect(open).toHaveCount(1);
+    expect(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth <= innerWidth,
+      ),
+    ).toBe(true);
+
+    await page.keyboard.press("Tab");
+    await expect(open).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(page.locator(".bot-title")).toHaveText("Pixel");
+    await expect(page.locator(".ez-chat-scroll")).toHaveText("");
+    expect(sent.filter((type) => type !== "bot.select")).toEqual([]);
+    // The specs after this one start on Mino, as on a fresh server.
+    await botList(page).waitFor({ state: "detached" });
+    await page
+      .getByRole("button", { name: "Bots", exact: true })
+      .filter({ visible: true })
+      .click();
+    await botList(page)
+      .getByRole("button", { name: "Mino", exact: true })
+      .click();
+    await page.getByRole("button", { name: "Ouvrir son fil" }).click();
+    await expect(page.locator(".bot-title")).toHaveText("Mino");
+  });
+}
+
+test("Nouveau Bot est choisi dans la liste et ouvre la création sans phrase d’accroche", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "Bots", exact: true }).click();
+  const create = botList(page).getByRole("button", {
+    name: "Nouveau Bot",
+    exact: true,
+  });
+  await create.click();
+  await expect(create).toHaveAttribute("aria-current", "true");
+  await expect(page.getByRole("heading", { level: 2 })).toHaveText(
+    "Créer un Bot",
+  );
+  await expect(
+    page.getByRole("group", { name: "Partir d’un modèle" }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Ouvrir son fil" }),
+  ).toHaveCount(0);
+});
 
 test("les souvenirs concurrents restent distincts et la suppression purge les brouillons", async ({
   page,
@@ -29,7 +119,7 @@ test("les souvenirs concurrents restent distincts et la suppression purge les br
     .fill("Brouillon privé synthétique à effacer");
   await page.getByRole("button", { name: "Bots", exact: true }).click();
   await page
-    .locator(".character-tabs")
+    .getByRole("list", { name: "Bots", exact: true })
     .getByRole("button", { name, exact: true })
     .click();
   await page
@@ -45,7 +135,7 @@ test("les souvenirs concurrents restent distincts et la suppression purge les br
   await other.goto("/");
   await other.getByRole("button", { name: "Bots", exact: true }).click();
   await other
-    .locator(".character-tabs")
+    .getByRole("list", { name: "Bots", exact: true })
     .getByRole("button", { name, exact: true })
     .click();
   await page
@@ -110,10 +200,14 @@ test("les souvenirs concurrents restent distincts et la suppression purge les br
     })
     .click();
   await expect(
-    page.locator(".character-tabs").getByRole("button", { name, exact: true }),
+    page
+      .getByRole("list", { name: "Bots", exact: true })
+      .getByRole("button", { name, exact: true }),
   ).toHaveCount(0);
   await expect(
-    other.locator(".character-tabs").getByRole("button", { name, exact: true }),
+    other
+      .getByRole("list", { name: "Bots", exact: true })
+      .getByRole("button", { name, exact: true }),
   ).toHaveCount(0);
   expect(
     await other.evaluate(() =>
