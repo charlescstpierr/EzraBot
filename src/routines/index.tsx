@@ -20,6 +20,7 @@ import {
   type RoutineView,
 } from "../../server/src/protocol";
 import type { Port } from "../port";
+import { parseZone } from "../../server/src/routine-calendar";
 import { uid } from "../api";
 import { Mascot } from "../Mascot";
 import { useAction } from "../characters";
@@ -73,9 +74,10 @@ const civilDate = (date: string) =>
   });
 
 function slotLabel(slot: RoutineSlotView, routine: RoutineView): string {
+  const time = slot.key?.slice(11, 16) ?? routine.time;
   if (slot.kind === "missing")
-    return `${civilDate(slot.date)} : ${routine.time} n’existe pas ce jour-là, la date est sautée`;
-  return `${civilDate(slot.date)}, ${routine.time} (${offset(slot.offsetMinutes)})${slot.repeated ? " · heure répétée : une seule demande, au premier passage" : ""}`;
+    return `${civilDate(slot.date)} : ${time} n’existe pas ce jour-là, la date est sautée`;
+  return `${civilDate(slot.date)}, ${time} (${offset(slot.offsetMinutes)})${slot.repeated ? " · heure répétée : une seule demande, au premier passage" : ""}`;
 }
 
 function decisionLabel(decision: RoutineDecisionView): string {
@@ -100,14 +102,6 @@ const browserZone = () => {
     return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
   } catch {
     return "UTC";
-  }
-};
-const knownZone = (zone: string) => {
-  try {
-    new Intl.DateTimeFormat("fr-CA", { timeZone: zone });
-    return true;
-  } catch {
-    return false;
   }
 };
 const inDays = (days: number) =>
@@ -160,6 +154,7 @@ function RoutineForm({
   const [stage, setStage] = useState<Stage>("request");
   const form = useRef<HTMLFormElement>(null),
     heading = useRef<HTMLHeadingElement>(null),
+    request = useRef<HTMLTextAreaElement>(null),
     zone = useRef<HTMLInputElement>(null),
     firstDay = useRef<HTMLInputElement>(null),
     moved = useRef(false);
@@ -175,8 +170,11 @@ function RoutineForm({
   };
   // Only the fields of the shown stage are in the form, so the browser checks only them.
   const forward = (next: Stage) => {
+    request.current?.setCustomValidity(
+      draft.text && !draft.text.trim() ? "Écrivez une demande." : "",
+    );
     zone.current?.setCustomValidity(
-      knownZone(draft.zone)
+      parseZone(draft.zone)
         ? ""
         : "Fuseau horaire inconnu. Exemple : America/Toronto.",
     );
@@ -253,10 +251,14 @@ function RoutineForm({
             <label>
               Texte envoyé dans le fil
               <textarea
+                ref={request}
                 required
                 maxLength={LIMITS.messageChars}
                 value={draft.text}
-                onChange={(e) => set({ text: e.target.value })}
+                onChange={(e) => {
+                  e.target.setCustomValidity("");
+                  set({ text: e.target.value });
+                }}
               />
             </label>
             <div className="ez-routine-nav">
@@ -274,15 +276,17 @@ function RoutineForm({
         {stage === "calendar" && (
           <>
             <div className="ez-routine-row">
-              <label>
-                Heure locale
-                <input
-                  type="time"
-                  required
-                  value={draft.time}
-                  onChange={(e) => set({ time: e.target.value })}
-                />
-              </label>
+              {draft.repeat?.kind !== "cron" && (
+                <label>
+                  Heure locale
+                  <input
+                    type="time"
+                    required
+                    value={draft.time}
+                    onChange={(e) => set({ time: e.target.value })}
+                  />
+                </label>
+              )}
               <label>
                 Fuseau horaire
                 <input
@@ -322,7 +326,10 @@ function RoutineForm({
             </fieldset>
             {draft.repeat && (
               <p className="ez-routine-note">
-                Répétition gardée telle quelle : {scheduleLabel(draft)}.
+                {draft.repeat.kind === "cron"
+                  ? "Les heures sont définies par l’expression cron."
+                  : "L’intervalle repart de l’heure locale du jour de l’enregistrement."}{" "}
+                {scheduleLabel(draft)}.
               </p>
             )}
             <div className="ez-routine-row">
@@ -405,6 +412,13 @@ function RoutineForm({
               La fiche montre ensuite les prochains créneaux, avec les heures
               absentes ou répétées.
             </p>
+            {draft.repeat?.kind === "interval" && (
+              <p className="ez-routine-note">
+                Même une modification du texte peut décaler les prochains
+                envois. L’intervalle repart de l’heure locale du jour de
+                l’enregistrement.
+              </p>
+            )}
             {routine && routine.revision !== baseRevision && (
               <p className="notice" role="status">
                 Une autre modification a été enregistrée entre-temps (révision{" "}
@@ -470,10 +484,9 @@ function RoutineCard({
       </header>
       <p className="ez-routine-text">{routine.text}</p>
       <p className="ez-routine-schedule">
-        {routine.time} ·{" "}
-        {routine.weekdays.map((d) => WEEKDAYS[d - 1]).join(" ")} ·{" "}
-        {routine.zone} · jusqu’au {civilDate(routine.endsOn)} ·{" "}
-        {routine.admitted} sur {routine.cap} demandes
+        {scheduleLabel(routine)} · {routine.zone} · jusqu’au{" "}
+        {civilDate(routine.endsOn)} · {routine.admitted} sur {routine.cap}{" "}
+        demandes
         {routine.endedBecause === "cap" && " · plafond atteint"}
         {routine.endedBecause === "end_date" && " · date de fin passée"}
       </p>
@@ -486,7 +499,7 @@ function RoutineCard({
           </h3>
           <ol>
             {routine.upcoming.map((slot) => (
-              <li key={slot.date} className={slot.kind}>
+              <li key={slot.key ?? slot.date} className={slot.kind}>
                 {slotLabel(slot, routine)}
               </li>
             ))}

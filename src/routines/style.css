@@ -12,6 +12,11 @@
   margin: 0 0 24px;
   padding-left: 18px;
 }
+.ez-routine-note,
+.ez-routine-schedule,
+.ez-routine-text {
+  overflow-wrap: anywhere;
+}
 .ez-routine-note {
   font-size: 12px;
   color: var(--ez-muted-foreground);

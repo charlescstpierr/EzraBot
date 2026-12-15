@@ -256,6 +256,9 @@ test("le formulaire passe par la demande, le calendrier et la vérification sans
       .getByLabel("Texte envoyé dans le fil")
       .evaluate((el: HTMLTextAreaElement) => el.validity.valueMissing),
   ).toBe(true);
+  await form.getByLabel("Texte envoyé dans le fil").fill("   ");
+  await form.getByRole("button", { name: "Continuer" }).click();
+  await expect(stage(1)).toBeVisible();
   await form.getByLabel("Bot").selectOption("pixel");
   await form.getByLabel("Texte envoyé dans le fil").fill(text);
   await form.getByRole("button", { name: "Continuer" }).focus();
@@ -275,6 +278,9 @@ test("le formulaire passe par la demande, le calendrier et la vérification sans
       .getByLabel("Fuseau horaire")
       .evaluate((el: HTMLInputElement) => el.validationMessage),
   ).toBe("Fuseau horaire inconnu. Exemple : America/Toronto.");
+  await form.getByLabel("Fuseau horaire").fill("Etc/GMT+5");
+  await form.getByRole("button", { name: "Vérifier" }).click();
+  await expect(stage(2)).toBeVisible();
   await form.getByLabel("Fuseau horaire").fill("America/Toronto");
   for (const day of ["lun.", "mar.", "mer.", "jeu.", "ven.", "sam.", "dim."])
     await form.getByRole("checkbox", { name: day }).uncheck();
@@ -362,3 +368,82 @@ test("le formulaire passe par la demande, le calendrier et la vérification sans
     (await view(page)).routines.find((r) => r.text === text + " corrigée"),
   ).toMatchObject({ state: "inactive", revision: 2, weekdays: [1, 6, 7] });
 });
+
+for (const repeat of [
+  {
+    kind: "cron",
+    expression:
+      "15 10,11,12,13,14,15,16,17,18,19,20,21,22,23,0,1,2,3,4,5,6,7,8,9 * * *",
+  },
+  { kind: "interval", everyMinutes: 90 },
+] as const) {
+  test(`modifier le texte conserve la répétition ${repeat.kind} et les heures de chaque créneau`, async ({
+    page,
+  }) => {
+    const text = "Horaire " + repeat.kind + " " + Date.now();
+    const response = await page.request.post(QA + "/api/commands", {
+      headers: { origin: QA, "x-mino-csrf": "test-only-token" },
+      data: {
+        type: "routine.create",
+        requestId: crypto.randomUUID(),
+        botId: "mino",
+        text,
+        time: "08:30",
+        zone: "America/Toronto",
+        weekdays: [1, 2, 3, 4, 5, 6, 7],
+        cap: 10,
+        endsOn: new Date(Date.now() + 10 * 86400000).toISOString().slice(0, 10),
+        repeat,
+      },
+    });
+    expect(response.ok()).toBeTruthy();
+    await page.goto(QA);
+    await page.getByRole("button", { name: "Routines", exact: true }).click();
+    const card = page.getByRole("article").filter({ hasText: text });
+    const format = new Intl.DateTimeFormat("fr-FR", {
+      timeZone: "America/Toronto",
+      hour: "2-digit",
+      minute: "2-digit",
+      hourCycle: "h23",
+    });
+    const verifySlots = async () => {
+      const routine = (await view(page)).routines.find((r) =>
+        r.text.startsWith(text),
+      );
+      expect(routine?.repeat).toEqual(repeat);
+      const slots = routine?.upcoming ?? [];
+      expect(slots.length).toBeGreaterThan(1);
+      for (const [i, slot] of slots.entries()) {
+        if (slot.kind === "due")
+          await expect(card.locator("ol li").nth(i)).toContainText(
+            format.format(new Date(slot.at)),
+            { timeout: 2500 },
+          );
+      }
+    };
+    await page.setViewportSize({ width: 390, height: 844 });
+    await verifySlots();
+    await card.getByRole("button", { name: "Modifier", exact: true }).click();
+    const form = card.getByRole("form", { name: "Modifier la routine" });
+    await form.getByLabel("Texte envoyé dans le fil").fill(text + " modifié");
+    await form.getByRole("button", { name: "Continuer" }).click();
+    expect(await form.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(
+      true,
+    );
+    if (repeat.kind === "cron")
+      await expect(form.locator('input[type="time"]:enabled')).toHaveCount(0);
+    await form.getByRole("button", { name: "Vérifier" }).click();
+    await expect(form.locator("dl")).toContainText(
+      repeat.kind === "cron" ? repeat.expression : "90 minutes",
+    );
+    if (repeat.kind === "interval")
+      await expect(form).toContainText("peut décaler");
+    await form
+      .getByRole("button", { name: "Enregistrer la modification" })
+      .click();
+    await expect(card.locator(".ez-routine-text").first()).toHaveText(
+      text + " modifié",
+    );
+    await verifySlots();
+  });
+}
