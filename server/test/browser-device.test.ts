@@ -20,7 +20,7 @@ import { MobileSnapshotSchema, PairStatusSchema } from '../src/mobile-protocol.j
 import { openStore } from '../src/store.js';
 import { createBrowserAdmission } from '../src/web-admission.js';
 import { createWorker } from '../src/worker.js';
-import { assertClientRead, readAsClient, readerOf } from './fixtures/client-reads.js';
+import { assertClientRead, assertSameSpace, readAsClient, readerOf } from './fixtures/client-reads.js';
 
 const root = resolve(fileURLToPath(new URL('../..', import.meta.url)));
 const sessionSchema = z.strictObject({ state: z.enum(['pending', 'active']), session: z.strictObject({ kind: z.literal('cookie'), url: z.url(), spaceId: z.string(), deviceId: z.uuid() }), confirmCode: z.string().regex(/^\d{6}$/), expiresAt: z.string() });
@@ -41,6 +41,7 @@ type Reply = { status: number; text: string; headers: IncomingHttpHeaders; body:
 type DeviceList = {
   url: string;
   browserEnabled: boolean;
+  browserWindowExpiresAt: string | null;
   devices: { id: string; name: string; pairingId: string; confirmCode: string; state: string }[];
 };
 function cookieFrom(reply: Reply): string {
@@ -100,8 +101,11 @@ async function fixture(options: { safari?: boolean } = {}) {
     // Safari's transport (`mobile/src/network.ts`) adds `X-Mino-Space`; its admission client (`browser.ts`) does not.
     const transport = 'x-mino-web' in headers && !('x-mino-space' in headers) && !path.startsWith('/m/browser/');
     const typed = body === undefined ? {} : { 'content-type': 'application/json' };
-    const sent = { ...typed, ...(transport ? { 'x-mino-space': spaceId } : {}), ...headers };
     const method = body === undefined ? 'GET' : 'POST';
+    // A browser leaves `Origin` out of a same-origin GET.
+    const { origin, ...rest } = headers;
+    const kept = method === 'GET' && origin === url ? rest : headers;
+    const sent = { ...typed, ...(transport ? { 'x-mino-space': spaceId } : {}), ...kept };
     return new Promise((resolve, reject) => {
       const target = { hostname: '127.0.0.1', port: devicePort, path, ca: cert, servername: 'localhost' };
       const req = request({ ...target, method, headers: sent, timeout: 3000 }, res => {
@@ -116,6 +120,8 @@ async function fixture(options: { safari?: boolean } = {}) {
             // Like `checked` in `mobile/src/browser.ts`: Safari refuses a session whose address is not this PC's.
             const sessionUrl = (data as { session?: { url?: unknown } } | null)?.session?.url;
             if (path.startsWith('/m/browser/') && typeof sessionUrl === 'string') assert.equal(new URL(sessionUrl).href, new URL(url).href);
+            // Like `apply` in `mobile/src/controller.ts`: a view of another space ends the pairing.
+            assertSameSpace(path, data, spaceId);
           } catch (error) {
             reject(error);
             return;
@@ -184,6 +190,9 @@ test('Safari admission is PC gated, single use, cookie only and retryable before
     assert.equal((await f.admin('/api/devices/browser-window', {}, { 'x-mino-csrf': 'wrong' })).status, 403);
     const opened = await f.admin('/api/devices/browser-window');
     assert.equal(opened.status, 200);
+    // The page counts down to this date, then removes the Safari QR (`device-admin.ts:63`, `:87`).
+    const safariWindow = z.object({ expiresAt: z.string() }).parse(await opened.json());
+    assert.equal((await f.list()).browserWindowExpiresAt, safariWindow.expiresAt, 'the list and the window give the same end');
     // Safari shows this message: `devices.claim` checks the name too, but answers with another one.
     const nameRefusal = [422, 'invalid_pairing', 'Donne un nom à cet appareil, entre 1 et 50 caractères.'];
     for (const deviceName of ['', '   ', 'x'.repeat(51)]) {
@@ -194,6 +203,9 @@ test('Safari admission is PC gated, single use, cookie only and retryable before
     assert.notEqual(f.admission.expiresAt(), null);
     const { reply, cookie, session } = await f.claim();
     assert.equal(session.state, 'pending');
+    // While it waits, Safari reads its status and shows its code (`runRefresh` in `mobile/src/controller.ts`).
+    const waiting = PairStatusSchema.parse((await f.call('/m/pair/status', undefined, f.web(cookie))).body);
+    assert.deepEqual([waiting.state, waiting.confirmCode], ['pending', session.confirmCode], 'Safari shows the code to confirm');
     assert.equal(f.devices.list()[0]?.name, 'Safari de test');
     const set = reply.headers['set-cookie']?.[0] ?? '';
     for (const flag of ['__Host-mino-device=', 'Secure', 'HttpOnly', 'SameSite=Strict', 'Path=/', 'Max-Age=']) assert.ok(set.includes(flag));

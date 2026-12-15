@@ -29,8 +29,12 @@ const DEVICE_LIST_SCHEMA = z.object({
     id: z.string(), name: z.string(), pairingId: z.string(), confirmCode: z.string(), state: z.string(), expiresAt: z.string(),
   })),
 });
-/** A copy of what `web/device-admin.ts` reads in the answer of `POST /api/devices/browser-window`. */
-const BROWSER_WINDOW_SCHEMA = z.object({ expiresAt: z.string() });
+/**
+ * A copy of what `web/device-admin.ts` reads in the answer of `POST /api/devices/browser-window`: it counts down to
+ * `Date.parse(expiresAt)`, so the date is read, and not passed yet.
+ */
+const BROWSER_WINDOW_SCHEMA = z.object({ expiresAt: z.string() })
+  .refine(window => Date.parse(window.expiresAt) > Date.now(), 'Fenêtre Safari expirée ou illisible.');
 
 /**
  * `all`: the client reads the whole answer. `withoutOk`: it reads the answer without `ok`, only when `ok` is true.
@@ -110,4 +114,14 @@ export async function readAsClient(method: string, url: string, response: Respon
   if (!response.ok || !readerOf(method, url)) return response;
   assertClientRead(method, url, response.status, await response.clone().json());
   return response;
+}
+
+/**
+ * Like `apply` in `mobile/src/controller.ts`: the app and Safari drop their pairing when a view names another space.
+ * Checks the view of `/m/view` and the `view` of a `/m/commands` answer, accepted or refused.
+ */
+export function assertSameSpace(path: string, body: unknown, spaceId: string): void {
+  const record = body !== null && typeof body === 'object' ? body as { spaceId?: unknown; view?: { spaceId?: unknown } } : {};
+  const named = path.startsWith('/m/view') ? record.spaceId : path === '/m/commands' ? record.view?.spaceId : undefined;
+  if (named !== undefined) assert.equal(named, spaceId, `${path}: the view names the space of the pairing`);
 }

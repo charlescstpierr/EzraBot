@@ -268,7 +268,7 @@ async function probeRoute(target: Target, route: string, callers: readonly Calle
     for (const caller of callers) {
       if (caller.name in answers) throw new Error(`Appelant de sonde en double : ${caller.name}`);
       await target.prepare();
-      answers[caller.name] = outcome(await send(target.port, method, fill(route, target.samples), caller.headers()));
+      answers[caller.name] = outcome(await send(target.port, method, fill(route, target.samples), caller.headers(method)));
     }
     results[method] = answers;
   }
@@ -298,7 +298,7 @@ async function probeCommands(target: Target, commands: readonly Command[], calle
   const typesOf = async (path: string) => {
     const known = readTypes.get(path);
     if (known) return known;
-    const types = viewTypes(JSON.parse((await send(target.port, 'GET', path, caller.headers())).body) as object);
+    const types = viewTypes(JSON.parse((await send(target.port, 'GET', path, caller.headers('GET'))).body) as object);
     readTypes.set(path, types);
     return types;
   };
@@ -310,7 +310,7 @@ async function probeCommands(target: Target, commands: readonly Command[], calle
     const json = JSON.stringify('type' in body ? { requestId: `sonde-commande-${index}`, ...filled } : filled);
     await target.prepare();
     const types = await typesOf(viewRead(route));
-    const reply = await send(target.port, 'POST', fill(route, target.samples), caller.headers(), json, contentType);
+    const reply = await send(target.port, 'POST', fill(route, target.samples), caller.headers('POST'), json, contentType);
     results[key] = `${caller.name} ${outcome(reply)}${fieldsOf(reply, types)}`;
   }
   return results;

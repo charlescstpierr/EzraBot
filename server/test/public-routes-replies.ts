@@ -132,7 +132,7 @@ async function ask(target: Target, callers: readonly Caller[], named: string, ke
   const { method, path } = parseKey(key);
   const caller = callerNamed(callers, view.caller ?? named);
   await target.prepare();
-  const headers = { ...caller.headers(), ...view.headers };
+  const headers = { ...caller.headers(method), ...view.headers };
   const reply = await send(target.port, method, fill(path, target.samples), headers, view.body ?? '{}', view.contentType);
   return { described: describe(key, reply, view), body: JSON.parse(reply.body) as Record<string, unknown> };
 }

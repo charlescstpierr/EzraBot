@@ -16,10 +16,12 @@ import { createHttpServer } from '../src/http.js';
 import { loadMascots } from '../src/domain.js';
 import { createEngineRouter } from '../src/engine-pool.js';
 import type { Engine } from '../src/engine.js';
-import { MobileSnapshotSchema, MobileReplySchema, PairStatusSchema, phoneRoutineActions, phoneSubscriptionActions } from '../src/mobile-protocol.js';
+import {
+  MobileSnapshotSchema, MobileReplySchema, PairGrantSchema, PairStatusSchema, phoneRoutineActions, phoneSubscriptionActions,
+} from '../src/mobile-protocol.js';
 import { openStore } from '../src/store.js';
 import { createWorker } from '../src/worker.js';
-import { assertClientRead } from './fixtures/client-reads.js';
+import { assertClientRead, assertSameSpace } from './fixtures/client-reads.js';
 
 const root = resolve(fileURLToPath(new URL('../..', import.meta.url)));
 async function port(): Promise<number> {
@@ -58,7 +60,6 @@ async function fixture(memory?: { workspacePrefix: string }, events?: { transpor
   function call(path: string, body?: unknown, headers: Record<string, string> = {}): Promise<{ status: number; body: unknown; headers: import('node:http').IncomingHttpHeaders }> {
     // The app claims with the session it builds from the QR: its new token and the space of the QR.
     const claim = path === '/m/pair/claim' ? z.object({ deviceId: z.string(), deviceToken: z.string() }).safeParse(body) : undefined;
-    if (claim?.success) deviceOf.set(claim.data.deviceToken, claim.data.deviceId);
     const app = claim?.success && !headers.authorization
       ? { authorization: `Bearer ${claim.data.deviceToken}`, 'x-mino-space': spaceId } : {};
     const sent = { ...(body === undefined ? {} : { 'content-type': 'application/json' }), ...app, ...headers };
@@ -73,10 +74,14 @@ async function fixture(memory?: { workspacePrefix: string }, events?: { transpor
             if ((res.statusCode ?? 0) < 300 && (path === '/m/pair/claim' || path === '/m/pair/status')) {
               // `runRefresh` in `mobile/src/controller.ts` drops a pairing whose answer names another device or space.
               const token = String(sent.authorization ?? '').replace(/^Bearer /, '');
+              // A device is known from an accepted claim only: a refused claim does not change it.
+              if (claim?.success) deviceOf.set(claim.data.deviceToken, claim.data.deviceId);
               const status = PairStatusSchema.parse(value);
               const expected = deviceOf.get(token);
               if (expected) assert.deepEqual([status.deviceId, status.spaceId], [expected, spaceId], 'the app keeps its pairing');
             }
+            // Like `apply` in `mobile/src/controller.ts`: a view of another space ends the pairing.
+            assertSameSpace(path, value, spaceId);
             resolve({ status: res.statusCode ?? 0, body: value, headers: res.headers });
           } catch (error) { reject(error); }
         });
@@ -94,15 +99,24 @@ async function fixture(memory?: { workspacePrefix: string }, events?: { transpor
     assertClientRead('POST', path, res.status, value);
     return { status: res.status, body: value };
   }
+  /** The QR of the devices page, as the app reads it (`parseGrant`): this PC's address and space, then its secret. */
+  async function qr() {
+    const grant = PairGrantSchema.parse((await local('/api/devices/pairings', {})).body);
+    assert.deepEqual([new URL(grant.url).href, grant.spaceId], [new URL(url).href, spaceId], 'the QR leads to this PC');
+    return grant;
+  }
   async function pair() {
-    const grant = devices.createGrant();
+    const grant = await qr();
     const claim = { pairingId: grant.pairingId, secret: grant.secret, ...credential };
     const pending = PairStatusSchema.parse((await call('/m/pair/claim', claim)).body);
+    // While it waits, the app reads its status and shows its code (`runRefresh`).
+    const waiting = PairStatusSchema.parse((await call('/m/pair/status', undefined, auth)).body);
+    assert.deepEqual([waiting.state, waiting.confirmCode], ['pending', pending.confirmCode], 'the app shows the code to confirm');
     devices.approve(grant.pairingId, credential.deviceId, pending.confirmCode);
     return { grant, claim, pending };
   }
   return {
-    dir, store, engine, worker, devices, call, local, auth, credential, pair, localUrl, cert, key, url,
+    dir, store, engine, worker, devices, call, local, auth, credential, qr, pair, localUrl, cert, key, url,
     async close() {
       await closeServer(server);
       await closeServer(localServer);
@@ -131,9 +145,11 @@ test('TLS device routes require PC confirmation, refuse foreign browser origins 
   try {
     for (const path of ['/m/view', '/m/catalog', '/m/pair/status', '/m/not-a-route']) assert.equal((await f.call(path)).status, 401);
     assert.deepEqual(refusal(await f.call('/api/view')), [404, 'not_found']);
-    const grant = f.devices.createGrant(); const claim = { pairingId: grant.pairingId, secret: grant.secret, ...f.credential };
+    const grant = await f.qr(); const claim = { pairingId: grant.pairingId, secret: grant.secret, ...f.credential };
     const pending = PairStatusSchema.parse((await f.call('/m/pair/claim', claim)).body);
     assert.equal(pending.state, 'pending');
+    const waiting = PairStatusSchema.parse((await f.call('/m/pair/status', undefined, f.auth)).body);
+    assert.deepEqual([waiting.state, waiting.confirmCode], ['pending', pending.confirmCode], 'the app shows the code to confirm');
     assert.equal((await f.call('/m/view', undefined, f.auth)).status, 403);
     assert.equal((await fetch(f.localUrl + '/api/devices/approve', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ pairingId: grant.pairingId, deviceId: f.credential.deviceId, confirmCode: pending.confirmCode }) })).status, 403);
     const approval = { pairingId: grant.pairingId, deviceId: f.credential.deviceId, confirmCode: pending.confirmCode };

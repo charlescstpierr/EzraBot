@@ -88,7 +88,8 @@ export const XAI_DESK = {
   reset: () => {}, close: () => {},
 } as unknown as XaiOAuthDesk;
 
-export type Caller = { name: string; headers(): Record<string, string> };
+/** `headers(method)`: a caller that sends `Origin` as a browser does leaves it out of a same-origin GET. */
+export type Caller = { name: string; headers(method?: string): Record<string, string> };
 
 /**
  * The PC page, the page served from `localhost`, the page with another `Host`, the page token sent from another site
@@ -152,9 +153,9 @@ function liveToken(devices: Devices, current: string, pair: (devices: Devices) =
 
 /**
  * The paired app, the app with another `Host`, without its space, from another site, from the public origin of the phone
- * server and from the allowed web origin, a device that waits for its confirmation on the PC, Safari from its address,
- * without `Origin`, from another origin and from another site, Safari that also sends the app token, and a call without
- * a device.
+ * server and from the allowed web origin, a device that waits for its confirmation on the PC, Safari from its address by
+ * its two clients (`safari` for `network.ts`, `safari-accès` for `browser.ts`), Safari without `Origin`, from another
+ * origin and from another site, Safari that also sends the app token, and a call without a device.
  */
 export function phoneCallers(devices: Devices, publicOrigin: string, webOrigin: string): Caller[] {
   let app = pairApp(devices);
@@ -163,6 +164,9 @@ export function phoneCallers(devices: Devices, publicOrigin: string, webOrigin: 
   const bearer = () => `Bearer ${app = liveToken(devices, app, pairApp)}`;
   const cookie = () => `__Host-mino-device=${safari = liveToken(devices, safari, pairSafari)}`;
   const space = devices.spaceId;
+  const safariBase = (method?: string) => ({
+    cookie: cookie(), 'x-mino-web': '1', 'content-type': 'application/json', ...(method === 'GET' ? {} : { origin: publicOrigin }),
+  });
   return [
     // As `mobile/src/network.ts`: `Content-Type` goes with every request of the app, even a GET.
     { name: 'appareil', headers: () => ({ authorization: bearer(), 'x-mino-space': space, 'content-type': 'application/json' }) },
@@ -179,12 +183,9 @@ export function phoneCallers(devices: Devices, publicOrigin: string, webOrigin: 
       },
     },
     // Safari's two clients send `Content-Type` with every request, even a GET. `network.ts` (`/m/view`, `/m/commands`,
-    // `/m/agents/*`) adds `X-Mino-Space`; `browser.ts` (`/m/browser/*`) does not.
-    {
-      name: 'safari',
-      headers: () => ({ cookie: cookie(), 'x-mino-web': '1', 'x-mino-space': space, 'content-type': 'application/json', origin: publicOrigin }),
-    },
-    { name: 'safari-accès', headers: () => ({ cookie: cookie(), 'x-mino-web': '1', 'content-type': 'application/json', origin: publicOrigin }) },
+    // `/m/agents/*`) adds `X-Mino-Space`; `browser.ts` (`/m/browser/*`) does not. Safari sends `Origin` except on a GET.
+    { name: 'safari', headers: method => ({ ...safariBase(method), 'x-mino-space': space }) },
+    { name: 'safari-accès', headers: safariBase },
     { name: 'safari-sans-origine', headers: () => ({ cookie: cookie(), 'x-mino-web': '1' }) },
     { name: 'safari-autre-origine', headers: () => ({ cookie: cookie(), 'x-mino-web': '1', origin: 'https://autre.invalid' }) },
     { name: 'safari-cross-site', headers: () => ({ cookie: cookie(), 'x-mino-web': '1', origin: publicOrigin, 'sec-fetch-site': 'cross-site' }) },

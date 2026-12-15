@@ -132,7 +132,7 @@ function sendTwoHosts(port: number, path: string, headers: Record<string, string
   });
 }
 
-type Caller = { name: string; headers(): Record<string, string> };
+type Caller = { name: string; headers(method?: string): Record<string, string> };
 
 /**
  * The raw probes of the phone server: the bodies of `PHONE_BODIES` and `/m/view` with two `Host` lines, by `app`; then
@@ -149,7 +149,7 @@ export async function probePhoneRaw(port: number, app: Caller, safari: Caller): 
   const bearer = app.headers();
   const twoBearers = { ...bearer, authorization: [bearer.authorization ?? '', bearer.authorization ?? ''] };
   results['GET /m/view (deux Authorization)'] = `${app.name} ${outcome(await send(port, 'GET', '/m/view', twoBearers))}`;
-  const cookie = safari.headers();
+  const cookie = safari.headers('GET');
   const twoCookies = { ...cookie, cookie: `${cookie.cookie}; ${cookie.cookie}` };
   results['GET /m/view (deux cookies Safari)'] = `${safari.name} ${outcome(await send(port, 'GET', '/m/view', twoCookies))}`;
   return results;
