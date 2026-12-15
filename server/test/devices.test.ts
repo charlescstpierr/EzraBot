@@ -171,6 +171,8 @@ test('pairing refusals keep their public status and code on the phone and PC rou
     assert.deepEqual(refusal(await f.call('/m/pair/claim', { ...claim, secret: randomBytes(32).toString('hex') })), [403, 'pairing_expired']);
     const pending = PairStatusSchema.parse((await f.call('/m/pair/claim', claim)).body);
     assert.deepEqual(refusal(await f.call('/m/pair/claim', { ...claim, deviceId: randomUUID() })), [409, 'pairing_claimed']);
+    // The refused claim leaves the app's pairing as it was: its status still names its own device.
+    assert.equal(PairStatusSchema.parse((await f.call('/m/pair/status', undefined, f.auth)).body).state, 'pending');
     const other = f.devices.createGrant();
     const conflicting = { ...claim, pairingId: other.pairingId, secret: other.secret };
     assert.deepEqual(refusal(await f.call('/m/pair/claim', conflicting)), [409, 'device_conflict']);

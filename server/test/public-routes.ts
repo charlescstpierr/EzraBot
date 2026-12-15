@@ -327,16 +327,27 @@ function fillValue(value: unknown, samples: Record<string, string>): unknown {
 
 /**
  * What `web/device-admin.ts` finds with `meta[name=mino-csrf]` in the devices page: the token of the page, another value,
- * or no tag. As the browser does, it skips HTML comments and reads the attributes whatever their quotes,
- * even when a quoted value holds a `>`.
+ * or no tag. As the browser does, it skips HTML comments, reads the attributes whatever their quotes,
+ * even when a quoted value holds a `>`, and decodes character references such as `&#45;` or `&amp;` in the values.
  */
 function csrfMeta(html: string, token: string): string {
   const attributes = (tag: string) => Object.fromEntries([...tag.matchAll(/([\w-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/g)]
-    .map(([, name, ...values]) => [name!.toLowerCase(), values.find(value => value !== undefined) ?? '']));
+    .map(([, name, ...values]) => [name!.toLowerCase(), decodeReferences(values.find(value => value !== undefined) ?? '')]));
   const visible = html.replace(/<!--[\s\S]*?-->/g, '');
   const tag = [...visible.matchAll(/<meta(?=[\s/>])(?:[^>"']|"[^"]*"|'[^']*')*>/gi)].map(([found]) => attributes(found))
     .find(found => found.name === 'mino-csrf');
   return !tag ? 'absente' : tag.content === token ? 'jeton de la page' : 'autre valeur';
+}
+
+const NAMED_REFERENCES: Record<string, string> = { amp: '&', quot: '"', apos: "'", lt: '<', gt: '>' };
+
+/** An attribute value as the browser reads it: numeric and common named character references decoded. */
+function decodeReferences(value: string): string {
+  return value.replace(/&(?:#(\d+)|#[xX]([\da-fA-F]+)|(amp|quot|apos|lt|gt));/g, (_, decimal, hex, named) => {
+    if (named) return NAMED_REFERENCES[named]!;
+    const code = decimal ? Number(decimal) : parseInt(hex, 16);
+    return code > 0 && code <= 0x10ffff && (code < 0xd800 || code > 0xdfff) ? String.fromCodePoint(code) : '\ufffd';
+  });
 }
 
 /** Puts the sample session back in `observing` mode before each probe: a probe may close, suspend or take it. */
