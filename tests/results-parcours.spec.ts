@@ -187,6 +187,10 @@ testResults(
     await expect(
       page.getByText("Version originale du jardin.", { exact: true }).first(),
     ).toBeVisible();
+    // A document belongs to the results: the menu keeps that section current.
+    await expect(page.locator(".sidebar [aria-current=page]")).toHaveText(
+      "Tous mes résultats",
+    );
     await page
       .getByRole("button", { name: "Tous mes résultats", exact: true })
       .click();

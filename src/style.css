@@ -135,10 +135,11 @@ svg {
   min-height: 500px;
 }
 .sidebar {
-  width: 270px;
+  width: 248px;
   flex: none;
   background: var(--ez-sidebar);
-  padding: 31px 18px 0;
+  border-right: 1px solid var(--ez-sidebar-border);
+  padding: 24px 12px 0;
   display: flex;
   flex-direction: column;
   position: relative;
@@ -146,28 +147,20 @@ svg {
 .brand {
   display: flex;
   align-items: center;
-  gap: 10px;
-  font-size: 25px;
-  font-weight: 730;
-  letter-spacing: -1.25px;
-  margin: 0 13px 34px;
+  gap: 8px;
+  font-size: 23px;
+  font-weight: 750;
+  letter-spacing: -1.2px;
+  margin: 0 10px 22px;
+  color: var(--ez-foreground);
 }
 .brand-icon {
-  width: 31px;
-  height: 31px;
-  background: #18181b;
-  border-radius: 10px;
-  color: white;
-  font-size: 26px;
-  font-weight: 650;
-  line-height: 29px;
-  text-align: center;
-  letter-spacing: -4px;
-  padding-right: 6px;
+  font-size: 28px;
+  line-height: 1;
+  letter-spacing: -2px;
 }
 .brand-icon span {
-  /* The dark-mode indigo accent: the logo square stays black in both themes. */
-  color: #8b93f0;
+  color: var(--ez-accent);
 }
 .local-label {
   font-size: 8px;
@@ -200,41 +193,51 @@ svg {
 .nav-item {
   display: flex;
   width: 100%;
-  gap: 12px;
-  padding: 13px 14px;
+  min-height: 44px;
+  gap: 11px;
+  padding: 8px 12px;
   align-items: center;
-  font-size: 13px;
+  font-size: 14px;
+  font-weight: 500;
   color: var(--ez-muted-foreground);
-  margin: 3px 0;
-  border-radius: 8px;
+  margin: 2px 0;
+  border-radius: 12px;
+  transition: background 0.15s;
 }
 @media (max-height: 760px) {
   .nav-item {
-    padding: 9px 14px;
+    min-height: 40px;
+    padding: 6px 12px;
     margin: 1px 0;
   }
 }
 .nav-item.selected {
-  color: var(--ez-foreground);
-  background: var(--ez-surface-active);
-  font-weight: 600;
+  color: var(--ez-accent-foreground);
+  background: var(--ez-accent-surface);
+  font-weight: 650;
 }
-.nav-item:hover,
-.thread:hover {
+.nav-item:not(.selected):hover,
+.thread:not(.current):hover {
   background: var(--ez-surface-hover);
 }
+/* A filled count that never changes the row height: the decisions that wait stand out from the menu. */
 .count {
   margin-left: auto;
-  font-size: 10px;
-  padding: 2px 5px;
-  background: var(--ez-surface-active);
-  border-radius: 4px;
+  min-width: 20px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--ez-foreground);
+  color: var(--ez-background);
+  font-size: 11px;
+  font-weight: 650;
+  line-height: 20px;
+  text-align: center;
 }
 .section-label {
-  font-size: 9px;
-  letter-spacing: 1.5px;
+  font-size: 11px;
+  letter-spacing: 1.2px;
   color: var(--ez-subtle-foreground);
-  margin: 34px 14px 14px;
+  margin: 20px 12px 6px;
   display: flex;
   justify-content: space-between;
   font-weight: 650;
@@ -249,11 +252,11 @@ svg {
   align-items: center;
   padding: 12px 10px;
   text-align: left;
-  border-radius: 8px;
-  margin: 4px 0;
+  border-radius: 12px;
+  margin: 2px 0;
 }
 .thread.current {
-  background: var(--ez-surface-active);
+  background: var(--ez-accent-surface);
 }
 .thread > span:nth-child(2) {
   min-width: 0;
@@ -295,10 +298,15 @@ svg {
   display: flex;
   align-items: center;
   width: 100%;
-  gap: 12px;
-  padding: 19px 12px 2px;
-  font-size: 11px;
-  color: var(--ez-subtle-foreground);
+  min-height: 44px;
+  gap: 11px;
+  padding: 8px 12px;
+  border-radius: 12px;
+  font-size: 14px;
+  color: var(--ez-muted-foreground);
+}
+.settings:hover {
+  background: var(--ez-surface-hover);
 }
 .icon {
   width: 40px;
@@ -320,8 +328,9 @@ main {
   position: relative;
 }
 main > header {
-  height: 82px;
-  padding: 0 34px;
+  height: 64px;
+  padding: 0 24px;
+  border-bottom: 1px solid var(--ez-sidebar-border);
   display: flex;
   gap: 12px;
   align-items: center;
@@ -1125,6 +1134,12 @@ pre {
 .tab-bar {
   display: none;
 }
+@keyframes drawer-in {
+  from {
+    transform: translateX(-16px);
+    opacity: 0.6;
+  }
+}
 @keyframes enter {
   from {
     opacity: 0;
@@ -1149,7 +1164,7 @@ pre {
     font-size: 42px;
   }
   .sidebar {
-    width: 288px;
+    width: 264px;
   }
   .suggestions {
     margin-top: 50px;
@@ -1209,14 +1224,18 @@ pre {
     position: fixed;
     z-index: 22;
     inset: 0 auto 0 0;
-    width: 280px;
-    padding-top: 30px;
+    width: min(280px, calc(100vw - 56px));
+    padding-top: 22px;
+    box-shadow: 0 12px 40px #0000002e;
+    animation: drawer-in 0.18s ease-out;
   }
   .mobile-close {
     display: flex;
     position: absolute;
-    top: 25px;
-    right: 5px;
+    top: 14px;
+    right: 8px;
+    width: 44px;
+    height: 44px;
   }
   .scrim {
     display: block;
@@ -1232,8 +1251,12 @@ pre {
     gap: 4px;
   }
   main > header {
-    height: 65px;
-    padding: 0 12px;
+    height: 56px;
+    padding: 0 8px;
+  }
+  main > header .icon {
+    width: 44px;
+    height: 44px;
   }
   .header-right {
     gap: 2px;
@@ -1357,16 +1380,14 @@ pre {
   .sidebar-bottom {
     padding-bottom: calc(14px + env(safe-area-inset-bottom));
   }
-  /* The phone tabs: a pill under the composer, the current tab on its own capsule. */
   .tab-bar {
     display: flex;
     flex: none;
     gap: 2px;
-    height: 60px;
-    margin: 6px 16px calc(10px + env(safe-area-inset-bottom));
-    padding: 5px;
-    border-radius: 30px;
-    background: var(--ez-surface-hover);
+    margin-top: 6px;
+    padding: 5px 4px calc(5px + env(safe-area-inset-bottom));
+    border-top: 1px solid var(--ez-sidebar-border);
+    background: var(--ez-background);
   }
   /* The open menu covers the tabs: they leave the screen and the keyboard order too. */
   .sidebar.open ~ main .tab-bar {
@@ -1374,29 +1395,39 @@ pre {
   }
   .tab-bar button {
     position: relative;
-    flex: 1;
-    display: grid;
-    place-items: center;
+    flex: 1 1 0;
+    min-width: 0;
+    min-height: 52px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 3px;
+    padding: 4px 1px;
     border: 0;
-    border-radius: 25px;
+    border-radius: 12px;
     background: transparent;
     color: var(--ez-muted-foreground);
+    font-size: 10.5px;
+    font-weight: 600;
+    letter-spacing: -0.1px;
+    line-height: 1.2;
   }
   .tab-bar button.selected {
-    background: var(--ez-surface);
-    color: var(--ez-foreground);
+    background: var(--ez-accent-surface);
+    color: var(--ez-accent-foreground);
   }
-  /* In dark mode the capsule is lighter than the pill, else it is lost. */
-  :root[data-theme="dark"] .tab-bar {
-    background: var(--ez-surface);
+  .tab-label {
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
-  :root[data-theme="dark"] .tab-bar button.selected {
-    background: var(--ez-surface-active);
-  }
+  /* Pinned on the icon's corner, out of the flow: a count that comes or goes moves nothing. */
   .tab-count {
     position: absolute;
-    top: 6px;
-    left: calc(50% + 6px);
+    top: 2px;
+    left: calc(50% + 5px);
     min-width: 18px;
     height: 18px;
     padding: 0 5px;
@@ -1404,8 +1435,16 @@ pre {
     background: var(--ez-foreground);
     color: var(--ez-background);
     font-size: 11px;
-    font-weight: 600;
+    font-weight: 650;
     line-height: 18px;
+    text-align: center;
+  }
+}
+/* Under 360 px the tabs share the width by the length of their names, so « Conversation » stays whole. */
+@media (max-width: 359px) {
+  .tab-bar button {
+    flex-basis: auto;
+    min-width: 48px;
   }
 }
 /* A short screen, such as a phone on its side, keeps its height for the conversation: the ☰ menu has every page.
