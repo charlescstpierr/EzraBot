@@ -20,7 +20,7 @@ import { MobileSnapshotSchema, PairStatusSchema } from '../src/mobile-protocol.j
 import { openStore } from '../src/store.js';
 import { createBrowserAdmission } from '../src/web-admission.js';
 import { createWorker } from '../src/worker.js';
-import { assertClientRead, readAsClient } from './fixtures/client-reads.js';
+import { assertClientRead, readAsClient, readerOf } from './fixtures/client-reads.js';
 
 const root = resolve(fileURLToPath(new URL('../..', import.meta.url)));
 const sessionSchema = z.strictObject({ state: z.enum(['pending', 'active']), session: z.strictObject({ kind: z.literal('cookie'), url: z.url(), spaceId: z.string(), deviceId: z.uuid() }), confirmCode: z.string().regex(/^\d{6}$/), expiresAt: z.string() });
@@ -37,6 +37,11 @@ async function closeServer(server: Server) {
   await new Promise<void>(done => server.close(() => done()));
 }
 type Reply = { status: number; text: string; headers: IncomingHttpHeaders; body: unknown };
+/** What `web/device-admin.ts` reads from `GET /api/devices`, already checked by its schema in `readAsClient`. */
+type DeviceList = {
+  browserEnabled: boolean;
+  devices: { id: string; name: string; pairingId: string; confirmCode: string; state: string }[];
+};
 function cookieFrom(reply: Reply): string {
   const cookie = reply.headers['set-cookie']?.[0]?.split(';')[0];
   assert.ok(cookie);
@@ -100,6 +105,9 @@ async function fixture(options: { safari?: boolean } = {}) {
           // Each successful JSON answer is read as Safari reads it (`fixtures/client-reads.ts`).
           try {
             if (data !== text) assertClientRead(body === undefined ? 'GET' : 'POST', path, res.statusCode ?? 0, data);
+            // Like `checked` in `mobile/src/browser.ts`: Safari refuses a session that belongs to another computer.
+            const sessionUrl = (data as { session?: { url?: unknown } } | null)?.session?.url;
+            if (path.startsWith('/m/browser/') && typeof sessionUrl === 'string') assert.equal(new URL(sessionUrl).origin, url);
           } catch (error) {
             reject(error);
             return;
@@ -113,7 +121,10 @@ async function fixture(options: { safari?: boolean } = {}) {
       req.end();
     });
   }
-  const web = (cookie?: string) => ({ 'x-mino-web': '1', 'sec-fetch-site': 'same-origin', origin: url, ...(cookie ? { cookie } : {}) });
+  /** The headers of the Safari client (`mobile/src/browser.ts`, `network.ts`): `Content-Type` goes with a GET too. */
+  const web = (cookie?: string) => ({
+    'x-mino-web': '1', 'content-type': 'application/json', 'sec-fetch-site': 'same-origin', origin: url, ...(cookie ? { cookie } : {}),
+  });
   /** A POST of the devices page; its successful JSON answer is read as the page reads it (`fixtures/client-reads.ts`). */
   async function admin(path: string, body: unknown = {}, extra: Record<string, string> = {}) {
     const headers = { 'content-type': 'application/json', origin: localUrl, 'x-mino-csrf': 'browser-csrf', ...extra };
@@ -123,10 +134,11 @@ async function fixture(options: { safari?: boolean } = {}) {
    * `GET /api/devices` as `web/device-admin.ts` sends it, with no extra header:
    * `browserEnabled` turns the Safari button of the devices page on or off.
    */
-  async function list(): Promise<{ browserEnabled: boolean }> {
+  async function list(): Promise<DeviceList> {
+    assert.ok(readerOf('GET', '/api/devices'), 'the list is read with the schema of the devices page');
     const res = await readAsClient('GET', '/api/devices', await fetch(localUrl + '/api/devices'));
     assert.equal(res.status, 200);
-    return await res.json() as { browserEnabled: boolean };
+    return await res.json() as DeviceList;
   }
   async function claim() {
     assert.equal((await admin('/api/devices/browser-window')).status, 200);
@@ -195,8 +207,13 @@ test('Safari admission is PC gated, single use, cookie only and retryable before
     }
     const invalidApproval = await f.admin('/api/devices/approve', { pairingId: f.devices.list()[0]?.pairingId, deviceId: session.session.deviceId, confirmCode: session.confirmCode === '000000' ? '000001' : '000000' });
     assert.deepEqual([invalidApproval.status, ((await invalidApproval.json()) as { code?: unknown }).code], [409, 'pairing_stale']);
-    const listed = f.devices.list()[0]; assert.ok(listed);
-    assert.equal((await f.admin('/api/devices/approve', { pairingId: listed.pairingId, deviceId: listed.id, confirmCode: listed.confirmCode })).status, 200);
+    // The page shows the code and the button only for a `pending` device, then approves with what it read.
+    const listed = (await f.list()).devices.find(device => device.id === session.session.deviceId);
+    assert.ok(listed);
+    assert.equal(listed.state, 'pending', 'the page shows the confirm button');
+    assert.equal(listed.confirmCode, session.confirmCode, 'the page shows the code that Safari shows');
+    const approval = { pairingId: listed.pairingId, deviceId: listed.id, confirmCode: listed.confirmCode };
+    assert.equal((await f.admin('/api/devices/approve', approval)).status, 200);
     const status = await f.call('/m/pair/status', undefined, f.web(cookie));
     assert.equal(PairStatusSchema.parse(status.body).state, 'active');
     assert.ok(Number(/Max-Age=(\d+)/.exec(status.headers['set-cookie']?.[0] ?? '')?.[1]) > 29 * 24 * 60 * 60);
@@ -219,6 +236,7 @@ test('a Safari claim keeps its refusal code when Safari access is off or the dev
   } finally { await off.close(); }
   const f = await fixture();
   try {
+    assert.equal((await f.list()).browserEnabled, true, 'a fresh install turns the Safari button on');
     for (let n = 0; n < 16; n++) {
       const grant = f.devices.createGrant();
       const deviceToken = randomBytes(32).toString('hex');

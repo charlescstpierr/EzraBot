@@ -177,7 +177,8 @@ export function phoneCallers(devices: Devices, publicOrigin: string, webOrigin: 
         return { authorization: `Bearer ${waiting}`, 'x-mino-space': space };
       },
     },
-    { name: 'safari', headers: () => ({ cookie: cookie(), 'x-mino-web': '1', origin: publicOrigin }) },
+    // As `mobile/src/browser.ts` and `network.ts`: `Content-Type` goes with every request, even a GET.
+    { name: 'safari', headers: () => ({ cookie: cookie(), 'x-mino-web': '1', 'content-type': 'application/json', origin: publicOrigin }) },
     { name: 'safari-sans-origine', headers: () => ({ cookie: cookie(), 'x-mino-web': '1' }) },
     { name: 'safari-autre-origine', headers: () => ({ cookie: cookie(), 'x-mino-web': '1', origin: 'https://autre.invalid' }) },
     { name: 'safari-cross-site', headers: () => ({ cookie: cookie(), 'x-mino-web': '1', origin: publicOrigin, 'sec-fetch-site': 'cross-site' }) },

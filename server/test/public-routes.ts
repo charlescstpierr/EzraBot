@@ -243,7 +243,8 @@ const DEVICE_REFUSAL_SCHEMA = z.object({ message: z.string() });
  * are stand-ins: their views keep what `http.ts` adds, `ok`, and the name of the stand-in.
  */
 const PC_VIEWS: Record<string, View> = {
-  '/api/view': {}, '/api/agents/view': {}, '/api/devices': {}, 'POST /api/devices/pairings': {},
+  // `web/device-admin.ts` reads `/api/devices` with no extra header.
+  '/api/view': {}, '/api/agents/view': {}, '/api/devices': { caller: 'anonyme' }, 'POST /api/devices/pairings': {},
   '/api/agents/missions/:mission': {},
   '/api/memory/provenance?messageId=:reply': {},
   '/api/diagnostics': {},
@@ -333,7 +334,7 @@ function csrfMeta(html: string, token: string): string {
   const attributes = (tag: string) => Object.fromEntries([...tag.matchAll(/([\w-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/g)]
     .map(([, name, ...values]) => [name!.toLowerCase(), values.find(value => value !== undefined) ?? '']));
   const visible = html.replace(/<!--[\s\S]*?-->/g, '');
-  const tag = [...visible.matchAll(/<meta\b(?:[^>"']|"[^"]*"|'[^']*')*>/gi)].map(([found]) => attributes(found))
+  const tag = [...visible.matchAll(/<meta(?=[\s/>])(?:[^>"']|"[^"]*"|'[^']*')*>/gi)].map(([found]) => attributes(found))
     .find(found => found.name === 'mino-csrf');
   return !tag ? 'absente' : tag.content === token ? 'jeton de la page' : 'autre valeur';
 }
@@ -359,10 +360,11 @@ async function probePc(fixture: Fixture): Promise<{ routes: Answers; commands: R
     try {
       const target = { port: pc.port, samples: fixture.samples, prepare: () => keepSession(pc.browserSessions) };
       const callers = pcCallers(pc.port, pc.csrf);
-      const initial = await probeViews(target, { 'GET /api/devices (au départ)': {} }, callers, 'page');
+      const initial = await probeViews(target, { 'GET /api/devices (au départ)': {} }, callers, 'anonyme');
       const routes = await probeAll(target, PC_ROUTES, callers);
       const commands = await probeCommands(target, PC_COMMANDS, callerNamed(callers, 'page'));
-      const page = await send(pc.port, 'GET', '/devices', callerNamed(callers, 'page').headers());
+      // A browser opens the page as a visit: it has no token yet, since this page gives it.
+      const page = await send(pc.port, 'GET', '/devices', callerNamed(callers, 'navigation').headers());
       // A phone that waits for confirmation, so the list of `/api/devices` has an item whose shape is kept.
       const grant = devices.createGrant();
       const deviceToken = randomBytes(32).toString('hex');
@@ -387,7 +389,7 @@ async function probePcWithoutBrowser(fixture: Fixture): Promise<{ routes: Answer
   try {
     const guarded = PC_ROUTES.filter(route => route.startsWith('/api/browser-sessions') || route.startsWith('/api/devices'));
     const answers = await probeAll(target, guarded, callers);
-    const views = await probeViews(target, { 'GET /api/devices (sans téléphone)': { schema: DEVICE_REFUSAL_SCHEMA } }, callers, 'page');
+    const views = await probeViews(target, { 'GET /api/devices (sans téléphone)': { schema: DEVICE_REFUSAL_SCHEMA } }, callers, 'anonyme');
     const missing = (route: string) => (route.startsWith('/api/devices') ? 'sans téléphone' : 'sans navigateur');
     return { routes: Object.fromEntries(Object.entries(answers).map(([route, byMethod]) => [`${route} (${missing(route)})`, byMethod])), views };
   } finally {
@@ -405,7 +407,7 @@ async function probePcWithoutSafari(fixture: Fixture): Promise<Record<string, un
     const { target, callers, close } = await startBarePc(fixture, devices);
     try {
       // No `schema:`: the reader comes from `readerOf`, since `parseKey` cuts the note « (sans Safari) » off the key.
-      return await probeViews(target, { 'GET /api/devices (sans Safari)': {} }, callers, 'page');
+      return await probeViews(target, { 'GET /api/devices (sans Safari)': {} }, callers, 'anonyme');
     } finally {
       await close();
     }
