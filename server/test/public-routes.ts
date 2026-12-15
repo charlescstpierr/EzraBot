@@ -257,7 +257,7 @@ const PC_VIEWS: Record<string, View> = {
 };
 const PHONE_VIEWS: Record<string, View> = {
   '/m/view': {}, '/m/agents/view': {}, '/m/agents/missions/:mission': {},
-  '/m/pair/status': {}, '/m/browser/session': { caller: 'safari' },
+  '/m/pair/status': {}, '/m/browser/session': { caller: 'safari-accès' },
 };
 
 /** The answers of one route, by method, then by caller name. */

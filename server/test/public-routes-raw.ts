@@ -30,15 +30,18 @@ export async function closeServer(listening: Server): Promise<void> {
 
 /**
  * A raw request, so the probe sets `Host`, `Origin` and `Cookie` itself. A header given as an array is sent once per value.
- * An event stream is closed once its headers arrive.
+ * An event stream is closed once its headers arrive. The type of a body is `contentType` when the probe names one, else
+ * the caller's own `content-type`, else JSON: a caller that sends JSON on every request still sends a named other type.
  */
 export function send(
   port: number, method: string, path: string, headers: Record<string, string | string[]>,
-  json: string | Buffer = '{}', contentType = 'application/json',
+  json: string | Buffer = '{}', contentType?: string,
 ): Promise<Reply> {
   const body = method === 'GET' || method === 'OPTIONS' ? undefined : json;
-  const typed = body ? { 'content-type': contentType, 'content-length': String(Buffer.byteLength(body)) } : {};
-  const all = { host: `127.0.0.1:${port}`, ...typed, ...headers };
+  const own = headers['content-type'];
+  const type = contentType ?? (typeof own === 'string' ? own : 'application/json');
+  const typed = body ? { 'content-type': type, 'content-length': String(Buffer.byteLength(body)) } : {};
+  const all = { host: `127.0.0.1:${port}`, ...headers, ...typed };
   return new Promise((done, fail) => {
     const req = request({ host: '127.0.0.1', port, method, path, headers: all }, res => {
       if (String(res.headers['content-type']).startsWith('text/event-stream')) {

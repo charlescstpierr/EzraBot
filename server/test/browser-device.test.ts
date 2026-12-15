@@ -39,6 +39,7 @@ async function closeServer(server: Server) {
 type Reply = { status: number; text: string; headers: IncomingHttpHeaders; body: unknown };
 /** What `web/device-admin.ts` reads from `GET /api/devices`, already checked by its schema in `readAsClient`. */
 type DeviceList = {
+  url: string;
   browserEnabled: boolean;
   devices: { id: string; name: string; pairingId: string; confirmCode: string; state: string }[];
 };
@@ -73,6 +74,7 @@ async function fixture(options: { safari?: boolean } = {}) {
   const localUrl = `http://127.0.0.1:${localPort}`;
   let now = Date.now();
   const store = openStore({ path: join(dir, 'app.sqlite'), mascots: loadMascots(join(root, 'assets/mascots.json')) });
+  const spaceId = store.view().spaceId;
   const engine: Engine = {
     status: () => ({ state: 'unavailable', message: 'Test sans modèle' }), catalog: async () => engine.status(),
     close: async () => {}, onUsage: () => () => {}, run: async () => { throw new Error('No model calls in browser access tests'); },
@@ -95,8 +97,14 @@ async function fixture(options: { safari?: boolean } = {}) {
   }
   await listen();
   function call(path: string, body?: unknown, headers: Record<string, string | string[]> = {}): Promise<Reply> {
+    // Safari's transport (`mobile/src/network.ts`) adds `X-Mino-Space`; its admission client (`browser.ts`) does not.
+    const transport = 'x-mino-web' in headers && !('x-mino-space' in headers) && !path.startsWith('/m/browser/');
+    const typed = body === undefined ? {} : { 'content-type': 'application/json' };
+    const sent = { ...typed, ...(transport ? { 'x-mino-space': spaceId } : {}), ...headers };
+    const method = body === undefined ? 'GET' : 'POST';
     return new Promise((resolve, reject) => {
-      const req = request({ hostname: '127.0.0.1', port: devicePort, path, ca: cert, servername: 'localhost', method: body === undefined ? 'GET' : 'POST', headers: { ...(body === undefined ? {} : { 'content-type': 'application/json' }), ...headers }, timeout: 3000 }, res => {
+      const target = { hostname: '127.0.0.1', port: devicePort, path, ca: cert, servername: 'localhost' };
+      const req = request({ ...target, method, headers: sent, timeout: 3000 }, res => {
         let text = '';
         res.on('data', chunk => { text += String(chunk); });
         res.on('end', () => {
@@ -105,9 +113,9 @@ async function fixture(options: { safari?: boolean } = {}) {
           // Each successful JSON answer is read as Safari reads it (`fixtures/client-reads.ts`).
           try {
             if (data !== text) assertClientRead(body === undefined ? 'GET' : 'POST', path, res.statusCode ?? 0, data);
-            // Like `checked` in `mobile/src/browser.ts`: Safari refuses a session that belongs to another computer.
+            // Like `checked` in `mobile/src/browser.ts`: Safari refuses a session whose address is not this PC's.
             const sessionUrl = (data as { session?: { url?: unknown } } | null)?.session?.url;
-            if (path.startsWith('/m/browser/') && typeof sessionUrl === 'string') assert.equal(new URL(sessionUrl).origin, url);
+            if (path.startsWith('/m/browser/') && typeof sessionUrl === 'string') assert.equal(new URL(sessionUrl).href, new URL(url).href);
           } catch (error) {
             reject(error);
             return;
@@ -214,8 +222,13 @@ test('Safari admission is PC gated, single use, cookie only and retryable before
     assert.equal(listed.confirmCode, session.confirmCode, 'the page shows the code that Safari shows');
     const approval = { pairingId: listed.pairingId, deviceId: listed.id, confirmCode: listed.confirmCode };
     assert.equal((await f.admin('/api/devices/approve', approval)).status, 200);
+    const after = await f.list();
+    assert.equal(after.url, f.url, 'the Safari QR and link of the page lead to this PC');
+    assert.equal(after.devices.find(device => device.id === listed.id)?.state, 'active', 'the page shows the remove button');
     const status = await f.call('/m/pair/status', undefined, f.web(cookie));
-    assert.equal(PairStatusSchema.parse(status.body).state, 'active');
+    // `runRefresh` in `mobile/src/controller.ts` drops a pairing whose status names another device or space.
+    const paired = PairStatusSchema.parse(status.body);
+    assert.deepEqual([paired.state, paired.deviceId, paired.spaceId], ['active', session.session.deviceId, session.session.spaceId]);
     assert.ok(Number(/Max-Age=(\d+)/.exec(status.headers['set-cookie']?.[0] ?? '')?.[1]) > 29 * 24 * 60 * 60);
     assert.equal(MobileSnapshotSchema.parse((await f.call('/m/view', undefined, f.web(cookie))).body).spaceId, f.store.view().spaceId);
     assert.equal(sessionSchema.parse((await f.call('/m/browser/session', undefined, f.web(cookie))).body).state, 'active');

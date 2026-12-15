@@ -164,7 +164,8 @@ export function phoneCallers(devices: Devices, publicOrigin: string, webOrigin: 
   const cookie = () => `__Host-mino-device=${safari = liveToken(devices, safari, pairSafari)}`;
   const space = devices.spaceId;
   return [
-    { name: 'appareil', headers: () => ({ authorization: bearer(), 'x-mino-space': space }) },
+    // As `mobile/src/network.ts`: `Content-Type` goes with every request of the app, even a GET.
+    { name: 'appareil', headers: () => ({ authorization: bearer(), 'x-mino-space': space, 'content-type': 'application/json' }) },
     { name: 'hôte-étranger', headers: () => ({ authorization: bearer(), 'x-mino-space': space, host: 'mino.invalid' }) },
     { name: 'sans-espace', headers: () => ({ authorization: bearer() }) },
     { name: 'autre-origine', headers: () => ({ authorization: bearer(), 'x-mino-space': space, origin: 'https://autre.invalid' }) },
@@ -177,8 +178,13 @@ export function phoneCallers(devices: Devices, publicOrigin: string, webOrigin: 
         return { authorization: `Bearer ${waiting}`, 'x-mino-space': space };
       },
     },
-    // As `mobile/src/browser.ts` and `network.ts`: `Content-Type` goes with every request, even a GET.
-    { name: 'safari', headers: () => ({ cookie: cookie(), 'x-mino-web': '1', 'content-type': 'application/json', origin: publicOrigin }) },
+    // Safari's two clients send `Content-Type` with every request, even a GET. `network.ts` (`/m/view`, `/m/commands`,
+    // `/m/agents/*`) adds `X-Mino-Space`; `browser.ts` (`/m/browser/*`) does not.
+    {
+      name: 'safari',
+      headers: () => ({ cookie: cookie(), 'x-mino-web': '1', 'x-mino-space': space, 'content-type': 'application/json', origin: publicOrigin }),
+    },
+    { name: 'safari-accès', headers: () => ({ cookie: cookie(), 'x-mino-web': '1', 'content-type': 'application/json', origin: publicOrigin }) },
     { name: 'safari-sans-origine', headers: () => ({ cookie: cookie(), 'x-mino-web': '1' }) },
     { name: 'safari-autre-origine', headers: () => ({ cookie: cookie(), 'x-mino-web': '1', origin: 'https://autre.invalid' }) },
     { name: 'safari-cross-site', headers: () => ({ cookie: cookie(), 'x-mino-web': '1', origin: publicOrigin, 'sec-fetch-site': 'cross-site' }) },

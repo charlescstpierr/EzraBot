@@ -50,15 +50,33 @@ async function fixture(memory?: { workspacePrefix: string }, events?: { transpor
     new Promise<void>(r => localServer.listen(localPort, '127.0.0.1', r)),
   ]);
   const credential = { deviceId: randomUUID(), deviceName: 'Téléphone de test', deviceToken: randomBytes(32).toString('hex') };
-  const auth = { authorization: `Bearer ${credential.deviceToken}`, 'x-mino-space': store.view().spaceId };
+  const spaceId = store.view().spaceId;
+  // As `mobile/src/network.ts`: the app sends its token, its space and `Content-Type` with every request, even a GET.
+  const auth = { authorization: `Bearer ${credential.deviceToken}`, 'x-mino-space': spaceId, 'content-type': 'application/json' };
+  /** The device of each token the app claimed with: `runRefresh` drops a status that names another device. */
+  const deviceOf = new Map<string, string>();
   function call(path: string, body?: unknown, headers: Record<string, string> = {}): Promise<{ status: number; body: unknown; headers: import('node:http').IncomingHttpHeaders }> {
+    // The app claims with the session it builds from the QR: its new token and the space of the QR.
+    const claim = path === '/m/pair/claim' ? z.object({ deviceId: z.string(), deviceToken: z.string() }).safeParse(body) : undefined;
+    if (claim?.success) deviceOf.set(claim.data.deviceToken, claim.data.deviceId);
+    const app = claim?.success && !headers.authorization
+      ? { authorization: `Bearer ${claim.data.deviceToken}`, 'x-mino-space': spaceId } : {};
+    const sent = { ...(body === undefined ? {} : { 'content-type': 'application/json' }), ...app, ...headers };
     return new Promise((resolve, reject) => {
-      const req = request(url + path, { ca: cert, servername: 'localhost', method: body === undefined ? 'GET' : 'POST', headers: { ...(body === undefined ? {} : { 'content-type': 'application/json' }), ...headers }, timeout: 2500 }, res => {
+      const method = body === undefined ? 'GET' : 'POST';
+      const req = request(url + path, { ca: cert, servername: 'localhost', method, headers: sent, timeout: 2500 }, res => {
         let text = ''; res.on('data', chunk => { text += String(chunk); }); res.on('end', () => {
           try {
             const value: unknown = JSON.parse(text);
             // Each successful answer is read as the phone reads it (`fixtures/client-reads.ts`).
             assertClientRead(body === undefined ? 'GET' : 'POST', path, res.statusCode ?? 0, value);
+            if ((res.statusCode ?? 0) < 300 && (path === '/m/pair/claim' || path === '/m/pair/status')) {
+              // `runRefresh` in `mobile/src/controller.ts` drops a pairing whose answer names another device or space.
+              const token = String(sent.authorization ?? '').replace(/^Bearer /, '');
+              const status = PairStatusSchema.parse(value);
+              const expected = deviceOf.get(token);
+              if (expected) assert.deepEqual([status.deviceId, status.spaceId], [expected, spaceId], 'the app keeps its pairing');
+            }
             resolve({ status: res.statusCode ?? 0, body: value, headers: res.headers });
           } catch (error) { reject(error); }
         });

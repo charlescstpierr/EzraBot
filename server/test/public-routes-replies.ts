@@ -210,11 +210,13 @@ async function pcReplies(
  * and a Safari sign-out, whose JSON `browser.ts` parses without reading a field of it.
  */
 async function phoneReplies(
-  target: Target, callers: readonly Caller[], project: string, grant: { pairingId: string; secret: string }, origin: string,
+  target: Target, callers: readonly Caller[], project: string, grant: { pairingId: string; secret: string; spaceId: string }, origin: string,
 ) {
   const results: Record<string, unknown> = {};
   const write = async (key: string, view: View = {}) => { results[key] = (await ask(target, callers, 'appareil', key, view)).described; };
-  const safari = { caller: 'anonyme', headers: { 'x-mino-web': '1', origin } };
+  // Safari before its cookie, as `mobile/src/browser.ts`: a same-origin GET carries no `Origin`, a POST does.
+  const safariGet = { caller: 'anonyme', headers: { 'x-mino-web': '1', 'content-type': 'application/json' } };
+  const safariPost = { caller: 'anonyme', headers: { ...safariGet.headers, origin } };
   await write('GET /m/agents/catalog');
   await write('POST /m/agents/commands mission.create', {
     body: json({ type: 'mission.create', requestId: 'reponse-mission-2', projectId: project, goal: 'Réponse de sonde', model: null, effort: null }),
@@ -224,10 +226,12 @@ async function phoneReplies(
   });
   const device = { deviceId: randomUUID(), deviceName: 'Réponse', deviceToken: randomBytes(32).toString('hex') };
   const claim = { pairingId: grant.pairingId, secret: grant.secret, ...device };
-  await write('POST /m/pair/claim', { caller: 'anonyme', body: json(claim) });
-  await write('GET /m/browser/session (sans cookie)', safari);
-  await write('POST /m/browser/claim', { ...safari, body: json({ deviceName: 'Réponse Safari' }) });
-  await write('POST /m/browser/logout', { caller: 'safari', fieldsUnread: true });
+  // The app claims with the session it builds from the QR (`mobile/src/network.ts`): its new token and its space.
+  const app = { authorization: `Bearer ${device.deviceToken}`, 'x-mino-space': grant.spaceId, 'content-type': 'application/json' };
+  await write('POST /m/pair/claim', { caller: 'anonyme', headers: app, body: json(claim) });
+  await write('GET /m/browser/session (sans cookie)', safariGet);
+  await write('POST /m/browser/claim', { ...safariPost, body: json({ deviceName: 'Réponse Safari' }) });
+  await write('POST /m/browser/logout', { caller: 'safari-accès', fieldsUnread: true });
   return results;
 }
 

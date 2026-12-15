@@ -39,6 +39,20 @@ const BROWSER_WINDOW_SCHEMA = z.object({ expiresAt: z.string() });
 export type Reader = { schema: z.ZodType; part: 'all' | 'withoutOk' | 'result' };
 
 const all = (schema: z.ZodType): Reader => ({ schema, part: 'all' });
+/**
+ * A PC address as `safeBase` in `mobile/src/controller.ts` accepts it: HTTPS, no path, no query, no fragment and no
+ * credentials. The phone and Safari refuse any other with « Adresse PC invalide. ». If `safeBase` changes, copy it again.
+ */
+const PC_ADDRESS = z.url().refine(raw => {
+  const url = new URL(raw);
+  return url.protocol === 'https:' && url.pathname === '/' && !url.search && !url.hash && !url.username && !url.password;
+}, 'Adresse PC invalide.');
+/** The QR of the app, as `parseGrant` in `mobile/src/controller.ts` reads it: a PC address, and not expired yet. */
+const PAIR_GRANT_READ = PairGrantSchema.extend({ url: PC_ADDRESS })
+  .refine(grant => Date.parse(grant.expiresAt) > Date.now(), 'Association expirée. Recréez le QR sur le PC.');
+/** A Safari session, as `checked` in `mobile/src/browser.ts` reads it: its address is a PC address. */
+const BROWSER_STATUS_READ = BrowserSessionStatusSchema
+  .refine(status => status.state === 'unpaired' || PC_ADDRESS.safeParse(status.session.url).success, 'Adresse PC invalide.');
 const TOOLS = 'catalog|available|link|connections/[^/]+/link|links/[^/]+/check|provider-key|provider-key/remove';
 
 /** `METHOD path` without the query, then how the client reads it. `src/api.ts` reads the tools answers without `ok`. */
@@ -57,12 +71,12 @@ const READERS: readonly (readonly [RegExp, Reader])[] = [
   [/^(GET|POST) \/api\/integrations\/config$|^POST \/api\/integrations\/config\/(remove|podman\/check)$/, all(IntegrationsConfigReplySchema)],
   [/^(GET|POST) \/api\/desktop\/settings$/, all(DesktopSettingsReplySchema)],
   [/^GET \/api\/devices$/, all(DEVICE_LIST_SCHEMA)],
-  [/^POST \/api\/devices\/pairings$/, all(PairGrantSchema)],
+  [/^POST \/api\/devices\/pairings$/, all(PAIR_GRANT_READ)],
   [/^POST \/api\/devices\/browser-window$/, all(BROWSER_WINDOW_SCHEMA)],
   [/^GET \/m\/view$/, all(MobileSnapshotSchema)],
   [/^POST \/m\/commands$/, all(MobileReplySchema)],
   [/^(POST \/m\/pair\/claim|GET \/m\/pair\/status)$/, all(PairStatusSchema)],
-  [/^(GET \/m\/browser\/session|POST \/m\/browser\/claim)$/, all(BrowserSessionStatusSchema)],
+  [/^(GET \/m\/browser\/session|POST \/m\/browser\/claim)$/, all(BROWSER_STATUS_READ)],
 ];
 
 /** How a client reads the successful answer of `method url`, or nothing when no client reads it with an importable schema. */
