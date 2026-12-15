@@ -1,8 +1,30 @@
 import { useState } from "react";
-import { ArrowRight } from "lucide-react";
+import {
+  BookCheck,
+  ClipboardCheck,
+  FileText,
+  Hourglass,
+  MessageCircleQuestion,
+  RotateCcw,
+  ShieldAlert,
+  TriangleAlert,
+  type LucideIcon,
+} from "lucide-react";
 import type { Port } from "../port";
-import { buildNeedsYou, type AttentionItem } from "./model";
+import { ShortDate, WorkRow, type Tone } from "../ui/work-list";
+import { buildNeedsYou, type AttentionItem, type AttentionKind } from "./model";
 import "./style.css";
+
+const LOOK: Record<AttentionKind, { icon: LucideIcon; tone: Tone }> = {
+  "tool-approval": { icon: ShieldAlert, tone: "warning" },
+  "mission-waiting": { icon: MessageCircleQuestion, tone: "warning" },
+  "publication-approval": { icon: BookCheck, tone: "active" },
+  "mission-review": { icon: ClipboardCheck, tone: "active" },
+  "work-review": { icon: FileText, tone: "active" },
+  "work-failed": { icon: TriangleAlert, tone: "danger" },
+  "mission-failed": { icon: RotateCcw, tone: "danger" },
+  working: { icon: Hourglass, tone: "neutral" },
+};
 
 export function NeedsYouPage({
   port,
@@ -20,83 +42,71 @@ export function NeedsYouPage({
     !activeBotId || item.botId === activeBotId;
   const attention = summary.attention.filter(mine),
     working = summary.working.filter(mine);
-  const cards = (items: AttentionItem[], label: string) => (
-    <ul className="needs-you-list" aria-label={label}>
+  const rows = (items: AttentionItem[], label: string) => (
+    <ul className="ez-work-list" aria-label={label}>
       {items.map((item) => (
         <li key={item.id}>
-          <button
-            className={`needs-you-card needs-you-${item.kind}`}
-            onClick={() => port.go(item.destination)}
-          >
-            <span className="needs-you-badge">{item.badge}</span>
-            <strong>{item.title}</strong>
-            <span className="needs-you-detail">{item.detail}</span>
-            <small>
-              {item.actorName} ·{" "}
-              <time dateTime={item.date}>
-                {new Date(item.date).toLocaleString("fr-CA")}
-              </time>
-            </small>
-            <span className="needs-you-action">
-              {item.actionLabel}
-              <ArrowRight size={15} />
-            </span>
-          </button>
+          <WorkRow
+            {...LOOK[item.kind]}
+            title={item.title}
+            detail={item.detail}
+            meta={
+              <>
+                {item.badge} · {item.actorName} · <ShortDate date={item.date} />
+              </>
+            }
+            action={item.actionLabel}
+            onOpen={() => port.go(item.destination)}
+          />
         </li>
       ))}
     </ul>
   );
   return (
     <section className="needs-you-page">
-      <h1>À votre tour</h1>
-      <p>Ce qui attend votre décision, du plus urgent au moins urgent.</p>
+      <div className="ez-page-head">
+        <h1>À votre tour</h1>
+        <label className="ez-filter">
+          Bot
+          <select
+            value={activeBotId}
+            onChange={(event) => setBotId(event.target.value)}
+          >
+            <option value="">Tous les Bots</option>
+            {port.view.bots.map((bot) => (
+              <option key={bot.id} value={bot.id}>
+                {bot.name}
+              </option>
+            ))}
+          </select>
+        </label>
+      </div>
       {unavailable && (
-        <p className="needs-you-notice" role="status">
+        <p className="ez-notice" role="status">
           Connexion interrompue. Cette liste peut ne plus être à jour.
         </p>
       )}
       {!port.agents && (
-        <p className="needs-you-notice" role="status">
+        <p className="ez-notice" role="status">
           Les missions ne sont pas encore disponibles.
         </p>
       )}
-      <label className="needs-you-filter">
-        Bot
-        <select
-          value={activeBotId}
-          onChange={(event) => setBotId(event.target.value)}
-        >
-          <option value="">Tous les Bots</option>
-          {port.view.bots.map((bot) => (
-            <option key={bot.id} value={bot.id}>
-              {bot.name}
-            </option>
-          ))}
-        </select>
-      </label>
-      {!attention.length && !working.length ? (
-        <div className="needs-you-empty">
-          <h2>Tout est à jour.</h2>
-          <p>Rien n’attend votre décision pour le moment.</p>
-        </div>
+      <h2 className="ez-section-title">
+        À traiter <span>{attention.length}</span>
+      </h2>
+      {attention.length ? (
+        rows(attention, "À traiter")
       ) : (
+        <p className="ez-empty">
+          {activeBotId ? "Rien à traiter pour ce Bot." : "Rien à traiter."}
+        </p>
+      )}
+      {working.length > 0 && (
         <>
-          {attention.length > 0 && (
-            <>
-              <h2>
-                À traiter <span>{attention.length}</span>
-              </h2>
-              {cards(attention, "À traiter")}
-            </>
-          )}
-          {working.length > 0 && (
-            <>
-              <h2>
-                En cours <span>{working.length}</span>
-              </h2>
-              {cards(working, "En cours")}
-            </>
-          )}
+          <h2 className="ez-section-title">
+            En cours <span>{working.length}</span>
+          </h2>
+          {rows(working, "En cours")}
         </>
       )}
     </section>

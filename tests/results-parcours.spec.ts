@@ -194,6 +194,23 @@ testResults(
     await expect(
       page.getByRole("heading", { name: "Version 2 · actuelle", exact: true }),
     ).toBeVisible();
+    // The Carnet keeps the published version, its number and where it came from.
+    await page.getByRole("button", { name: "Carnet", exact: true }).click();
+    const publication = page.locator(".publication");
+    await expect(publication).toHaveCount(1);
+    await expect(publication.locator(".publication-meta")).toContainText(
+      "Publié localement · version 2",
+    );
+    await expect(
+      publication.getByRole("link", { name: "Télécharger" }),
+    ).toBeVisible();
+    await publication
+      .getByRole("button", { name: "Ouvrir la version publiée" })
+      .focus();
+    await page.keyboard.press("Enter");
+    await expect(
+      page.getByRole("heading", { name: "Version 2 · actuelle", exact: true }),
+    ).toBeVisible();
     await page
       .getByRole("button", { name: "Tous mes résultats", exact: true })
       .click();
@@ -237,7 +254,16 @@ testResults(
       .getByRole("button", { name: "Tous mes résultats", exact: true })
       .click();
     await expect(
-      page.getByText("Aucun résultat enregistré pour le moment."),
+      page.getByText("Aucun résultat pour le moment.", { exact: true }),
+    ).toBeVisible();
+    // An empty Carnet leads to the results, where a version is chosen.
+    await page.getByRole("button", { name: "Carnet", exact: true }).click();
+    await expect(page.getByText(/^Aucune publication locale\./)).toBeVisible();
+    await page
+      .getByRole("button", { name: "Choisir une version", exact: true })
+      .click();
+    await expect(
+      page.getByRole("heading", { name: "Tous mes résultats", exact: true }),
     ).toBeVisible();
     const sent = lab.store.dispatch({
       type: "message.send",

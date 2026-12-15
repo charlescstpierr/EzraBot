@@ -930,18 +930,75 @@ pre {
   background: var(--ez-warning-surface);
   color: var(--ez-warning-foreground);
 }
+.carnet-page {
+  padding-inline: max(55px, calc((100% - 860px) / 2));
+}
+.carnet-page h1 {
+  margin: 0 0 20px;
+  font-size: 29px;
+  font-weight: 600;
+  letter-spacing: -0.5px;
+}
 .publication {
   border: 1px solid var(--ez-border);
   border-radius: 14px;
-  padding: 25px;
-  margin-bottom: 20px;
+  padding: 22px 24px;
+  margin-bottom: 18px;
+  background: var(--ez-surface);
+  overflow-wrap: anywhere;
+}
+.publication-meta {
+  margin: 0 0 6px;
+  font-size: 13px;
+  color: var(--ez-success-foreground);
+  font-weight: 600;
 }
 .publication h2 {
-  font-size: 23px;
-  font-weight: 500;
+  margin: 0 0 10px;
+  font-size: 22px;
+  font-weight: 600;
 }
-.publication .outline {
-  margin-top: 20px;
+.publication-body :is(h1, h2, h3, h4) {
+  margin: 16px 0 6px;
+  font-size: 17px;
+  font-weight: 600;
+}
+.carnet-page :is(.publication, .carnet-empty) :is(.black, .outline) {
+  min-height: 44px;
+  font-size: 14px;
+  gap: 8px;
+}
+.publication .actions,
+.carnet-empty {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+.publication .actions {
+  margin-top: 18px;
+}
+.carnet-empty {
+  padding: 16px 18px;
+  border: 1px solid var(--ez-border);
+  border-radius: 14px;
+  background: var(--ez-surface-subtle);
+  color: var(--ez-muted-foreground);
+  justify-content: space-between;
+}
+.carnet-empty p {
+  margin: 0;
+}
+@media (max-width: 600px) {
+  .carnet-page h1 {
+    font-size: 26px;
+  }
+  .publication {
+    padding: 18px 16px;
+  }
+  .publication .actions > * {
+    flex: 1 1 auto;
+  }
 }
 .bot-fan {
   position: absolute;

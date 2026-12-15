@@ -114,7 +114,7 @@ test("À votre tour classe les missions, filtre par Bot, revient à tous les Bot
     .getByRole("combobox", { name: "Bot", exact: true })
     .selectOption({ label: name });
   await expect(
-    page.getByRole("heading", { name: "Tout est à jour.", exact: true }),
+    page.getByText("Rien à traiter pour ce Bot.", { exact: true }),
   ).toBeVisible();
   await page
     .getByRole("combobox", { name: "Bot", exact: true })
@@ -126,7 +126,7 @@ test("À votre tour classe les missions, filtre par Bot, revient à tous les Bot
     .getByRole("combobox", { name: "Bot", exact: true })
     .selectOption({ label: name });
   await expect(
-    page.getByRole("heading", { name: "Tout est à jour.", exact: true }),
+    page.getByText("Rien à traiter pour ce Bot.", { exact: true }),
   ).toBeVisible();
   const other = await context.newPage();
   await other.goto("/");
@@ -137,9 +137,13 @@ test("À votre tour classe les missions, filtre par Bot, revient à tous les Bot
     page.getByRole("combobox", { name: "Bot", exact: true }),
   ).toHaveValue("");
 
-  await attention
-    .getByRole("button", { name: /Mission synthétique en attente/ })
-    .click();
+  // Each row is one button: the keyboard reaches it and opens it.
+  const row = attention.getByRole("button", {
+    name: /Mission synthétique en attente/,
+  });
+  await expect(row).toContainText("Répondre à la mission");
+  await row.focus();
+  await page.keyboard.press("Enter");
   await expect(page.locator("header strong")).toHaveText("Missions");
 });
 
