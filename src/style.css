@@ -1380,7 +1380,6 @@ pre {
   .sidebar-bottom {
     padding-bottom: calc(14px + env(safe-area-inset-bottom));
   }
-  /* The phone tabs: a bar at the foot of the screen, each tab named under its icon, the current one on a sage capsule. */
   .tab-bar {
     display: flex;
     flex: none;
