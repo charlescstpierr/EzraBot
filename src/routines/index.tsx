@@ -52,7 +52,7 @@ const SKIPS: Record<RoutineSkipReason, string> = {
 export const RULES = [
   "Rien ne part avant « Activer ». Une routine activée, reprise ou modifiée ne regarde que les créneaux futurs.",
   `Le PC doit être allumé et Mino ouvert. Mino vérifie toutes les ${ROUTINE_LIMITS.tickSeconds} secondes. Un créneau en retard de plus de ${ROUTINE_LIMITS.lateMinutes} minutes, ou manqué pendant que Mino était arrêté, est sauté sans rattrapage.`,
-  `Au plus une demande par date, et au moins ${ROUTINE_LIMITS.cooldownMinutes} minutes réelles entre deux demandes d’une même routine, même après une modification ou un changement de fuseau.`,
+  `Une routine quotidienne envoie au plus une demande par date. Deux envois doivent être espacés d’au moins ${ROUTINE_LIMITS.cooldownMinutes} minutes. Avec une répétition par intervalle ou par cron, plusieurs envois sont possibles le même jour et ce délai se mesure entre les heures prévues.`,
   "Une heure qui n’existe pas ce jour-là (passage à l’heure d’été) saute la date. Une heure qui se répète (retour à l’heure normale) ne donne qu’une demande, au premier passage.",
   "Si la demande précédente n’est pas terminée, attend une validation ou une décision, la date est sautée. Si un effet reste incertain, la routine attend votre vérification.",
   "Chaque demande compte dans le budget Codex commun du jour. Codex n’annonce aucun prix : le coût est indisponible, jamais compté comme zéro.",
