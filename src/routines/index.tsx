@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   CalendarClock,
   Pause,
@@ -6,6 +6,7 @@ import {
   Pencil,
   Trash2,
   Plus,
+  ArrowLeft,
   ArrowRight,
 } from "lucide-react";
 import {
@@ -87,6 +88,13 @@ function decisionLabel(decision: RoutineDecisionView): string {
 }
 
 type Draft = Omit<CommandOf<"routine.create">, "type" | "requestId">;
+const STAGES = [
+  { id: "request", step: "Demande", title: "Que demander, et à quel Bot ?" },
+  { id: "calendar", step: "Calendrier", title: "Quand l’envoyer ?" },
+  { id: "review", step: "Vérification", title: "Vérifier avant d’enregistrer" },
+] as const;
+type Stage = (typeof STAGES)[number]["id"];
+
 const browserZone = () => {
   try {
     return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
@@ -94,8 +102,28 @@ const browserZone = () => {
     return "UTC";
   }
 };
+const knownZone = (zone: string) => {
+  try {
+    new Intl.DateTimeFormat("fr-CA", { timeZone: zone });
+    return true;
+  } catch {
+    return false;
+  }
+};
 const inDays = (days: number) =>
   new Date(Date.now() + days * 86_400_000).toISOString().slice(0, 10);
+
+function scheduleLabel(draft: Draft): string {
+  const days =
+    draft.weekdays.length === 7
+      ? "tous les jours"
+      : draft.weekdays.map((d) => WEEKDAYS[d - 1]).join(" ");
+  if (draft.repeat?.kind === "interval")
+    return `Toutes les ${draft.repeat.everyMinutes} minutes à partir de ${draft.time}, ${days}`;
+  if (draft.repeat?.kind === "cron")
+    return `Selon l’expression ${draft.repeat.expression}, ${days}`;
+  return `${draft.time}, ${days}`;
+}
 
 function RoutineForm({
   port,
@@ -117,6 +145,7 @@ function RoutineForm({
           zone: routine.zone,
           endsOn: routine.endsOn,
           cap: routine.cap,
+          ...(routine.repeat ? { repeat: routine.repeat } : {}),
         }
       : {
           botId: port.view.activeBotId || port.view.bots[0]?.id || "",
@@ -128,15 +157,45 @@ function RoutineForm({
           cap: 20,
         },
   );
+  const [stage, setStage] = useState<Stage>("request");
+  const form = useRef<HTMLFormElement>(null),
+    heading = useRef<HTMLHeadingElement>(null),
+    zone = useRef<HTMLInputElement>(null),
+    firstDay = useRef<HTMLInputElement>(null),
+    moved = useRef(false);
+  useEffect(() => {
+    if (moved.current) heading.current?.focus();
+  }, [stage]);
   const action = useAction(port);
   const set = (patch: Partial<Draft>) =>
     setDraft((current) => ({ ...current, ...patch }));
+  const go = (next: Stage) => {
+    moved.current = true;
+    setStage(next);
+  };
+  // Only the fields of the shown stage are in the form, so the browser checks only them.
+  const forward = (next: Stage) => {
+    zone.current?.setCustomValidity(
+      knownZone(draft.zone)
+        ? ""
+        : "Fuseau horaire inconnu. Exemple : America/Toronto.",
+    );
+    firstDay.current?.setCustomValidity(
+      draft.weekdays.length > 0 ? "" : "Choisissez au moins un jour.",
+    );
+    if (form.current?.reportValidity()) go(next);
+  };
+  const index = STAGES.findIndex((s) => s.id === stage);
+  const bot = port.view.bots.find((b) => b.id === draft.botId);
   return (
     <form
+      ref={form}
       className="ez-routine-form"
       aria-label={routine ? "Modifier la routine" : "Nouvelle routine"}
       onSubmit={(e) => {
         e.preventDefault();
+        // Enter in a field never saves: only the button of the last stage does.
+        if (stage !== "review") return;
         const { botId, ...fields } = draft;
         void action.perform(
           routine
@@ -155,102 +214,222 @@ function RoutineForm({
       }}
     >
       {routine && (
-        <p>
+        <p className="ez-routine-note">
           Cette modification porte sur la révision {baseRevision}. Pour changer
           de Bot, créez une autre routine.
         </p>
       )}
-      <fieldset disabled={action.disabled}>
-        <label>
-          Bot
-          <select
-            value={draft.botId}
-            disabled={Boolean(routine)}
-            onChange={(e) => set({ botId: e.target.value })}
+      <ol className="ez-routine-steps">
+        {STAGES.map((s, i) => (
+          <li
+            key={s.id}
+            className={i <= index ? "reached" : undefined}
+            aria-current={s.id === stage ? "step" : undefined}
           >
-            {port.view.bots.map((bot) => (
-              <option key={bot.id} value={bot.id}>
-                {bot.name}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label>
-          Texte envoyé dans le fil
-          <textarea
-            required
-            maxLength={LIMITS.messageChars}
-            value={draft.text}
-            onChange={(e) => set({ text: e.target.value })}
-          />
-        </label>
-        <div className="ez-routine-row">
-          <label>
-            Heure locale
-            <input
-              type="time"
-              required
-              value={draft.time}
-              onChange={(e) => set({ time: e.target.value })}
-            />
-          </label>
-          <label>
-            Fuseau horaire
-            <input
-              required
-              value={draft.zone}
-              onChange={(e) => set({ zone: e.target.value })}
-            />
-          </label>
-        </div>
-        <fieldset className="ez-routine-days">
-          <legend>Jours</legend>
-          {WEEKDAYS.map((label, index) => {
-            const day = index + 1;
-            return (
-              <label key={day}>
+            {s.step}
+          </li>
+        ))}
+      </ol>
+      <h2 ref={heading} tabIndex={-1}>
+        Étape {index + 1} sur {STAGES.length} · {STAGES[index]?.title}
+      </h2>
+      <fieldset disabled={action.disabled}>
+        {stage === "request" && (
+          <>
+            <label>
+              Bot
+              <select
+                value={draft.botId}
+                disabled={Boolean(routine)}
+                onChange={(e) => set({ botId: e.target.value })}
+              >
+                {port.view.bots.map((b) => (
+                  <option key={b.id} value={b.id}>
+                    {b.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label>
+              Texte envoyé dans le fil
+              <textarea
+                required
+                maxLength={LIMITS.messageChars}
+                value={draft.text}
+                onChange={(e) => set({ text: e.target.value })}
+              />
+            </label>
+            <div className="ez-routine-nav">
+              <button
+                type="button"
+                className="black"
+                onClick={() => forward("calendar")}
+              >
+                Continuer
+                <ArrowRight size={16} />
+              </button>
+            </div>
+          </>
+        )}
+        {stage === "calendar" && (
+          <>
+            <div className="ez-routine-row">
+              <label>
+                Heure locale
                 <input
-                  type="checkbox"
-                  checked={draft.weekdays.includes(day)}
-                  onChange={(e) =>
-                    set({
-                      weekdays: e.target.checked
-                        ? [...draft.weekdays, day].sort((a, b) => a - b)
-                        : draft.weekdays.filter((d) => d !== day),
-                    })
-                  }
+                  type="time"
+                  required
+                  value={draft.time}
+                  onChange={(e) => set({ time: e.target.value })}
                 />
-                {label}
               </label>
-            );
-          })}
-        </fieldset>
-        <div className="ez-routine-row">
-          <label>
-            Dernier jour
-            <input
-              type="date"
-              required
-              value={draft.endsOn}
-              onChange={(e) => set({ endsOn: e.target.value })}
-            />
-          </label>
-          <label>
-            Demandes au plus, sur toute sa vie
-            <input
-              type="number"
-              required
-              min={1}
-              max={ROUTINE_LIMITS.cap}
-              value={draft.cap}
-              onChange={(e) => set({ cap: Number(e.target.value) })}
-            />
-          </label>
-        </div>
-        <button className="black">
-          {routine ? "Enregistrer la modification" : "Enregistrer sans activer"}
-          <ArrowRight size={16} />
-        </button>
+              <label>
+                Fuseau horaire
+                <input
+                  ref={zone}
+                  required
+                  value={draft.zone}
+                  onChange={(e) => {
+                    e.target.setCustomValidity("");
+                    set({ zone: e.target.value });
+                  }}
+                />
+              </label>
+            </div>
+            <fieldset className="ez-routine-days">
+              <legend>Jours</legend>
+              {WEEKDAYS.map((label, i) => {
+                const day = i + 1;
+                return (
+                  <label key={day}>
+                    <input
+                      ref={day === 1 ? firstDay : undefined}
+                      type="checkbox"
+                      checked={draft.weekdays.includes(day)}
+                      onChange={(e) => {
+                        firstDay.current?.setCustomValidity("");
+                        set({
+                          weekdays: e.target.checked
+                            ? [...draft.weekdays, day].sort((a, b) => a - b)
+                            : draft.weekdays.filter((d) => d !== day),
+                        });
+                      }}
+                    />
+                    {label}
+                  </label>
+                );
+              })}
+            </fieldset>
+            {draft.repeat && (
+              <p className="ez-routine-note">
+                Répétition gardée telle quelle : {scheduleLabel(draft)}.
+              </p>
+            )}
+            <div className="ez-routine-row">
+              <label>
+                Dernier jour
+                <input
+                  type="date"
+                  required
+                  value={draft.endsOn}
+                  onChange={(e) => set({ endsOn: e.target.value })}
+                />
+              </label>
+              <label>
+                Demandes au plus, sur toute sa vie
+                <input
+                  type="number"
+                  required
+                  min={1}
+                  max={ROUTINE_LIMITS.cap}
+                  value={draft.cap}
+                  onChange={(e) => set({ cap: Number(e.target.value) })}
+                />
+              </label>
+            </div>
+            <div className="ez-routine-nav">
+              <button
+                type="button"
+                className="outline"
+                onClick={() => go("request")}
+              >
+                <ArrowLeft size={16} />
+                Retour
+              </button>
+              <button
+                type="button"
+                className="black"
+                onClick={() => forward("review")}
+              >
+                Vérifier
+                <ArrowRight size={16} />
+              </button>
+            </div>
+          </>
+        )}
+        {stage === "review" && (
+          <>
+            <dl className="ez-routine-summary">
+              <div>
+                <dt>Bot</dt>
+                <dd>{bot?.name ?? draft.botId}</dd>
+              </div>
+              <div>
+                <dt>Texte envoyé dans le fil</dt>
+                <dd className="ez-routine-text">{draft.text}</dd>
+              </div>
+              <div>
+                <dt>Quand</dt>
+                <dd>{scheduleLabel(draft)}</dd>
+              </div>
+              <div>
+                <dt>Fuseau horaire</dt>
+                <dd>{draft.zone}</dd>
+              </div>
+              <div>
+                <dt>Dernier jour</dt>
+                <dd>{civilDate(draft.endsOn)}</dd>
+              </div>
+              <div>
+                <dt>Demandes au plus, sur toute sa vie</dt>
+                <dd>
+                  {draft.cap}
+                  {routine && `, dont ${routine.admitted} déjà envoyées`}
+                </dd>
+              </div>
+            </dl>
+            <p className="ez-routine-note">
+              {routine
+                ? `Son état reste « ${STATES[routine.state]} ». La modification ne regarde que les créneaux futurs.`
+                : "Elle sera enregistrée inactive. Rien ne part avant « Activer », sur sa fiche."}{" "}
+              La fiche montre ensuite les prochains créneaux, avec les heures
+              absentes ou répétées.
+            </p>
+            {routine && routine.revision !== baseRevision && (
+              <p className="notice" role="status">
+                Une autre modification a été enregistrée entre-temps (révision{" "}
+                {routine.revision}). Celle-ci porte sur la révision{" "}
+                {baseRevision} : elle sera refusée sans rien écraser.
+              </p>
+            )}
+            <div className="ez-routine-nav">
+              <button
+                type="button"
+                className="outline"
+                onClick={() => go("calendar")}
+              >
+                <ArrowLeft size={16} />
+                Retour
+              </button>
+              <button type="submit" className="black">
+                {routine
+                  ? "Enregistrer la modification"
+                  : "Enregistrer sans activer"}
+                <ArrowRight size={16} />
+              </button>
+            </div>
+          </>
+        )}
       </fieldset>
       {action.feedback}
     </form>

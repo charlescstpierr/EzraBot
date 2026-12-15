@@ -52,6 +52,7 @@ test("une routine se crée inactive, montre ses créneaux, s’active, envoie un
   await form
     .getByLabel("Texte envoyé dans le fil")
     .fill("Résume mes trois priorités du jour.");
+  await form.getByRole("button", { name: "Continuer" }).click();
   await form.getByLabel("Heure locale").fill(time);
   await form.getByLabel("Fuseau horaire").fill("UTC");
   for (const day of ["lun.", "mar.", "mer.", "jeu.", "ven.", "sam.", "dim."]) {
@@ -60,6 +61,8 @@ test("une routine se crée inactive, montre ses créneaux, s’active, envoie un
   }
   await form.getByLabel("Dernier jour").fill(endsOn);
   await form.getByLabel("Demandes au plus, sur toute sa vie").fill("5");
+  await form.getByRole("button", { name: "Vérifier" }).click();
+  await expect(form).toContainText("Elle sera enregistrée inactive.");
   await form.getByRole("button", { name: "Enregistrer sans activer" }).click();
 
   const card = page.getByRole("article", { name: "Routine de Atlas" });
@@ -141,9 +144,11 @@ test("une modification périmée ne remplace pas celle d’un autre onglet", asy
   const create = page.getByRole("form", { name: "Nouvelle routine" });
   await create.getByLabel("Bot").selectOption("nova");
   await create.getByLabel("Texte envoyé dans le fil").fill(initial);
+  await create.getByRole("button", { name: "Continuer" }).click();
   await create
     .getByLabel("Dernier jour")
     .fill(new Date(Date.now() + 10 * 86400000).toISOString().slice(0, 10));
+  await create.getByRole("button", { name: "Vérifier" }).click();
   await create
     .getByRole("button", { name: "Enregistrer sans activer", exact: true })
     .click();
@@ -171,6 +176,8 @@ test("une modification périmée ne remplace pas celle d’un autre onglet", asy
       name: "Modifier la routine",
     });
     await second.getByLabel("Texte envoyé dans le fil").fill(fresh);
+    await second.getByRole("button", { name: "Continuer" }).click();
+    await second.getByRole("button", { name: "Vérifier" }).click();
     await second
       .getByRole("button", { name: "Enregistrer la modification", exact: true })
       .click();
@@ -185,6 +192,12 @@ test("une modification périmée ne remplace pas celle d’un autre onglet", asy
     ).toContainText("révision 2");
     await expect(first.getByLabel("Texte envoyé dans le fil")).toHaveValue(
       stale,
+    );
+    await first.getByRole("button", { name: "Continuer" }).click();
+    await first.getByRole("button", { name: "Vérifier" }).click();
+    await expect(first.locator("dl")).toContainText(stale);
+    await expect(first.getByRole("status")).toContainText(
+      "Une autre modification a été enregistrée entre-temps (révision 2). Celle-ci porte sur la révision 1",
     );
     const response = page.waitForResponse(
       (r) =>
@@ -206,10 +219,146 @@ test("une modification périmée ne remplace pas celle d’un autre onglet", asy
     expect((await view(page)).routines.find((r) => r.id === id)?.revision).toBe(
       2,
     );
+    await expect(first.getByRole("alert")).toBeVisible();
+    await first.getByRole("button", { name: "Retour" }).click();
+    await first.getByRole("button", { name: "Retour" }).click();
     await expect(first.getByLabel("Texte envoyé dans le fil")).toHaveValue(
       stale,
     );
   } finally {
     await secondPage.close();
   }
+});
+
+test("le formulaire passe par la demande, le calendrier et la vérification sans rien perdre ni rien enregistrer en route", async ({
+  page,
+}) => {
+  mkdirSync(EVIDENCE, { recursive: true });
+  const text = "Routine en étapes " + Date.now();
+  const endsOn = new Date(Date.now() + 12 * 86_400_000)
+    .toISOString()
+    .slice(0, 10);
+  await page.goto(QA);
+  await page.getByRole("button", { name: "Routines", exact: true }).click();
+  const count = (await view(page)).routines.length;
+  await page
+    .getByRole("button", { name: "Nouvelle routine", exact: true })
+    .click();
+  const form = page.getByRole("form", { name: "Nouvelle routine" });
+  const stage = (n: number) =>
+    form.getByRole("heading", { name: new RegExp(`^Étape ${n} sur 3`) });
+
+  // An empty request keeps the first stage, with the browser's own message.
+  await form.getByRole("button", { name: "Continuer" }).click();
+  await expect(stage(1)).toBeVisible();
+  expect(
+    await form
+      .getByLabel("Texte envoyé dans le fil")
+      .evaluate((el: HTMLTextAreaElement) => el.validity.valueMissing),
+  ).toBe(true);
+  await form.getByLabel("Bot").selectOption("pixel");
+  await form.getByLabel("Texte envoyé dans le fil").fill(text);
+  await form.getByRole("button", { name: "Continuer" }).focus();
+  await page.keyboard.press("Enter");
+  await expect(stage(2)).toBeFocused();
+  await expect(form.locator('[aria-current="step"]')).toHaveText("Calendrier");
+
+  // Enter in a field neither moves on nor saves. An unknown zone or no day keeps the stage.
+  await form.getByLabel("Heure locale").fill("06:15");
+  await form.getByLabel("Fuseau horaire").fill("Lune/Tranquillité");
+  await form.getByLabel("Fuseau horaire").press("Enter");
+  await expect(stage(2)).toBeVisible();
+  await form.getByRole("button", { name: "Vérifier" }).click();
+  await expect(stage(2)).toBeVisible();
+  expect(
+    await form
+      .getByLabel("Fuseau horaire")
+      .evaluate((el: HTMLInputElement) => el.validationMessage),
+  ).toBe("Fuseau horaire inconnu. Exemple : America/Toronto.");
+  await form.getByLabel("Fuseau horaire").fill("America/Toronto");
+  for (const day of ["lun.", "mar.", "mer.", "jeu.", "ven.", "sam.", "dim."])
+    await form.getByRole("checkbox", { name: day }).uncheck();
+  await form.getByRole("button", { name: "Vérifier" }).click();
+  await expect(stage(2)).toBeVisible();
+  await form.getByRole("checkbox", { name: "sam." }).check();
+  await form.getByRole("checkbox", { name: "dim." }).check();
+  await form.getByLabel("Dernier jour").fill(endsOn);
+  await form.getByLabel("Demandes au plus, sur toute sa vie").fill("3");
+  await shot(page, "09-calendrier");
+
+  // Back keeps every field of both stages.
+  await form.getByRole("button", { name: "Retour" }).click();
+  await expect(stage(1)).toBeFocused();
+  await expect(form.getByLabel("Bot")).toHaveValue("pixel");
+  await expect(form.getByLabel("Texte envoyé dans le fil")).toHaveValue(text);
+  await form.getByRole("button", { name: "Continuer" }).click();
+  await expect(form.getByLabel("Heure locale")).toHaveValue("06:15");
+  await expect(form.getByLabel("Fuseau horaire")).toHaveValue(
+    "America/Toronto",
+  );
+  await expect(form.getByRole("checkbox", { name: "lun." })).not.toBeChecked();
+  await expect(form.getByRole("checkbox", { name: "dim." })).toBeChecked();
+  await expect(form.getByLabel("Dernier jour")).toHaveValue(endsOn);
+  await expect(
+    form.getByLabel("Demandes au plus, sur toute sa vie"),
+  ).toHaveValue("3");
+
+  await form.getByRole("button", { name: "Vérifier" }).click();
+  await expect(stage(3)).toBeFocused();
+  const row = (term: string) =>
+    form.locator("dl > div").filter({ hasText: term }).locator("dd");
+  await expect(row("Bot")).toHaveText("Pixel");
+  await expect(row("Texte envoyé dans le fil")).toHaveText(text);
+  await expect(row("Quand")).toHaveText("06:15, sam. dim.");
+  await expect(row("Fuseau horaire")).toHaveText("America/Toronto");
+  await expect(row("Demandes au plus")).toHaveText("3");
+  await expect(form).toContainText(
+    "Elle sera enregistrée inactive. Rien ne part avant « Activer »",
+  );
+  expect((await view(page)).routines).toHaveLength(count);
+  await shot(page, "10-verification");
+  await form.getByRole("button", { name: "Enregistrer sans activer" }).click();
+
+  const card = page.getByRole("article").filter({ hasText: text });
+  await expect(card.getByText("Inactive")).toBeVisible();
+  expect(
+    (await view(page)).routines.find((r) => r.text === text),
+  ).toMatchObject({
+    state: "inactive",
+    revision: 1,
+    botId: "pixel",
+    time: "06:15",
+    weekdays: [6, 7],
+    zone: "America/Toronto",
+    endsOn,
+    cap: 3,
+  });
+
+  // An edit walks the same stages from its revision and never activates.
+  await page.setViewportSize({ width: 390, height: 844 });
+  await card.getByRole("button", { name: "Modifier", exact: true }).click();
+  const edit = card.getByRole("form", { name: "Modifier la routine" });
+  await expect(edit.getByLabel("Bot")).toBeDisabled();
+  await edit.getByLabel("Texte envoyé dans le fil").fill(text + " corrigée");
+  await edit.getByRole("button", { name: "Continuer" }).click();
+  await edit.getByRole("checkbox", { name: "lun." }).check();
+  await edit.getByRole("button", { name: "Vérifier" }).click();
+  await expect(edit.locator("dl")).toContainText("06:15, lun. sam. dim.");
+  await expect(edit).toContainText("Son état reste « Inactive ».");
+  expect(
+    await edit.evaluate(
+      (el) =>
+        el.scrollWidth <= el.clientWidth &&
+        el.getBoundingClientRect().right <= window.innerWidth,
+    ),
+    "le formulaire tient dans la largeur du téléphone",
+  ).toBe(true);
+  await shot(page, "11-modification-telephone");
+  await edit
+    .getByRole("button", { name: "Enregistrer la modification" })
+    .click();
+  await expect(card).toContainText("révision 2");
+  expect(
+    (await view(page)).routines.find((r) => r.text === text + " corrigée"),
+  ).toMatchObject({ state: "inactive", revision: 2, weekdays: [1, 6, 7] });
 });
