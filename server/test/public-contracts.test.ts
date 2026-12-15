@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { diff } from 'node:util';
+import { readIssues, readerOf } from './fixtures/client-reads.js';
 import { SNAPSHOT_PATH, buildSnapshot, serialize } from './public-contracts.js';
 import { regexPaths, uncoveredRoutePaths } from './route-coverage.js';
 
@@ -100,4 +101,10 @@ test('the route guard skips a regex unrelated to routes, even with eleven option
 
 test('the route guard fails on a route regex with more paths than it lists', () => {
   assert.throws(() => regexPaths(`^\\/api\\/${ELEVEN_OPTIONAL}$`), /trop ramifiée/);
+});
+
+test('the client read check refuses a tools answer without ok: true, even when its result is invalid', () => {
+  const reader = readerOf('POST', '/api/tools/commands')!;
+  assert.deepEqual(readIssues(reader, { result: 'pas un résultat' }), ['ok: la réponse n’a pas ok: true']);
+  assert.deepEqual(readIssues(reader, { ok: false, result: 'pas un résultat' }), ['ok: la réponse n’a pas ok: true']);
 });

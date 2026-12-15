@@ -34,7 +34,7 @@ const BROWSER_WINDOW_SCHEMA = z.object({ expiresAt: z.string() });
 
 /**
  * `all`: the client reads the whole answer. `withoutOk`: it reads the answer without `ok`, only when `ok` is true.
- * `result`: it reads `result` only when `ok` is true; it reads a refusal by its `code`.
+ * `result`: it reads `result` only when `ok` is true. A refusal comes with a 4xx status and is read by its `code`.
  */
 export type Reader = { schema: z.ZodType; part: 'all' | 'withoutOk' | 'result' };
 
@@ -70,12 +70,12 @@ export function readerOf(method: string, url: string): Reader | undefined {
 }
 
 /**
- * What `reader` finds wrong in `body`: the issues of its schema, as `path: message`. Empty when the client reads the
- * answer, or when it reads nothing of it (a command refused with `ok: false`).
+ * What `reader` finds wrong in a successful `body`: the issues of its schema, as `path: message`. Empty when the client
+ * reads the answer. A `withoutOk` or `result` answer without `ok: true` is wrong: the client does not read it.
  */
 export function readIssues(reader: Reader, body: unknown): string[] {
   const record = body !== null && typeof body === 'object' && !Array.isArray(body) ? body as Record<string, unknown> : null;
-  if (reader.part !== 'all' && record?.ok !== true) return reader.part === 'result' ? [] : ['ok: la réponse n’a pas ok: true'];
+  if (reader.part !== 'all' && record?.ok !== true) return ['ok: la réponse n’a pas ok: true'];
   const { ok: _ok, ...withoutOk } = record ?? {};
   const read = reader.part === 'all' ? body : reader.part === 'withoutOk' ? withoutOk : record?.result;
   const parsed = reader.schema.safeParse(read);

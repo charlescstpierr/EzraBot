@@ -112,6 +112,8 @@ const PC_ROUTES = [
   '/api/stream',
   '/api/tools/audit',
   '/api/tools/audit?limit=0',
+  '/api/tools/audit?limit=500',
+  '/api/tools/audit?limit=501',
   '/api/tools/available',
   '/api/tools/callback',
   '/api/tools/catalog',

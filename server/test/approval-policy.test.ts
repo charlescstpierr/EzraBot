@@ -189,6 +189,7 @@ test('with no rule a read waits for the PC; an active rule approves the next one
     const rule = created.rule;
     assert(rule);
     assert.deepEqual([rule.scope, rule.botId, rule.allowedClass, rule.revokedAt], ['always', null, 'read', null]);
+    assert.deepEqual((await json(await app.read('rules')))[1].rules, [rule], 'the PC reads the rule as it was created');
     const [, twice] = await json(await app.post('/api/tools/rules', await app.pinnedRule('GMAIL_FETCH_EMAILS')));
     assert.equal(twice.rule?.id, rule.id, 'the same rule asked twice is the first one');
     await app.desk.idle();
