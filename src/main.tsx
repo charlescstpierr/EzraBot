@@ -650,6 +650,7 @@ function App() {
   /** The phone menu takes the focus, closes on Escape or on a wider window, and gives the focus back to ☰. */
   useEffect(() => {
     if (!sidebar) return;
+    const opener = menuButton.current;
     drawer.current?.querySelector<HTMLElement>(".mobile-close")?.focus();
     const key = (e: KeyboardEvent) => {
       if (e.key === "Escape" && !e.defaultPrevented) setSidebar(false);
@@ -660,7 +661,7 @@ function App() {
     return () => {
       document.removeEventListener("keydown", key);
       window.removeEventListener("resize", widen);
-      menuButton.current?.focus();
+      opener?.focus();
     };
   }, [sidebar]);
   useEffect(() => {
