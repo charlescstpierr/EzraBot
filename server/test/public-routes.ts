@@ -326,12 +326,15 @@ function fillValue(value: unknown, samples: Record<string, string>): unknown {
 
 /**
  * What `web/device-admin.ts` finds with `meta[name=mino-csrf]` in the devices page: the token of the page, another value,
- * or no tag. The attributes are read whatever their quotes, as the browser reads them.
+ * or no tag. As the browser does, it skips HTML comments and reads the attributes whatever their quotes,
+ * even when a quoted value holds a `>`.
  */
 function csrfMeta(html: string, token: string): string {
   const attributes = (tag: string) => Object.fromEntries([...tag.matchAll(/([\w-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/g)]
     .map(([, name, ...values]) => [name!.toLowerCase(), values.find(value => value !== undefined) ?? '']));
-  const tag = [...html.matchAll(/<meta\b[^>]*>/gi)].map(([found]) => attributes(found)).find(found => found.name === 'mino-csrf');
+  const visible = html.replace(/<!--[\s\S]*?-->/g, '');
+  const tag = [...visible.matchAll(/<meta\b(?:[^>"']|"[^"]*"|'[^']*')*>/gi)].map(([found]) => attributes(found))
+    .find(found => found.name === 'mino-csrf');
   return !tag ? 'absente' : tag.content === token ? 'jeton de la page' : 'autre valeur';
 }
 

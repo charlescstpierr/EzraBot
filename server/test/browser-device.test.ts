@@ -119,12 +119,14 @@ async function fixture(options: { safari?: boolean } = {}) {
     const headers = { 'content-type': 'application/json', origin: localUrl, 'x-mino-csrf': 'browser-csrf', ...extra };
     return readAsClient('POST', path, await fetch(localUrl + path, { method: 'POST', headers, body: JSON.stringify(body) }));
   }
-  /** `GET /api/devices` as the devices page reads it: `browserEnabled` turns its Safari button on or off. */
-  async function list() {
-    const headers = { origin: localUrl, 'x-mino-csrf': 'browser-csrf' };
-    const res = await readAsClient('GET', '/api/devices', await fetch(localUrl + '/api/devices', { headers }));
+  /**
+   * `GET /api/devices` as `web/device-admin.ts` sends it, with no extra header:
+   * `browserEnabled` turns the Safari button of the devices page on or off.
+   */
+  async function list(): Promise<{ browserEnabled: boolean }> {
+    const res = await readAsClient('GET', '/api/devices', await fetch(localUrl + '/api/devices'));
     assert.equal(res.status, 200);
-    return z.object({ browserEnabled: z.boolean() }).parse(await res.json());
+    return await res.json() as { browserEnabled: boolean };
   }
   async function claim() {
     assert.equal((await admin('/api/devices/browser-window')).status, 200);

@@ -76,7 +76,9 @@ test('messages, results and versions survive a restart, and a second instance is
   const first = open();
   const workId = send(first.store, 'Rédige une invitation');
   first.store.finishJob(claim(first.store), reply('Voici une invitation.', { title: 'Invitation', body: 'Viens samedi.' }));
-  assert.throws(() => openStore({ path: first.path, mascots }), StoreLockedError);
+  // `desktop/src/backend.ts:374` finds a locked store by this text: copy its expression again if it changes.
+  assert.throws(() => openStore({ path: first.path, mascots }), error => error instanceof StoreLockedError
+    && /Une autre instance de Mino utilise déjà/.test(error.message));
   const before = first.store.view();
   first.store.close();
 

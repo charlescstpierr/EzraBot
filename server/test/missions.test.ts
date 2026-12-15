@@ -11,7 +11,7 @@ import { createAgentEngine, type AgentEngineOptions } from '../src/agent-engine.
 import { createAgentRoutes } from '../src/agent-http.js';
 import { createAgentWorker } from '../src/agent-worker.js';
 import { missionOrigins } from '../src/routines.js';
-import { openMissions, titleOf, type CoordinationDeps } from '../src/missions.js';
+import { MissionsLockedError, openMissions, titleOf, type CoordinationDeps } from '../src/missions.js';
 import { checkProjectPath, parseCheckCommand } from '../src/project-guard.js';
 import { admissionIn } from './fixtures/admission.js';
 import { viewTypes } from './fixtures/view-types.js';
@@ -208,6 +208,18 @@ test('a server stop mid-attempt survives restart as an unknown result, never res
     assert.equal(resumed?.attempts[1]?.threadId, 'thread-1');
     assert.match(resumed?.attempts[1]?.finalText ?? '', /INSPECTION_DEMANDEE/, 'the resume prompt asks to inspect the folder first');
   } finally { await second.close(); box.cleanup(); }
+});
+
+test('a second instance of the registry is refused with the text the desktop launcher reads', () => {
+  const box = sandbox();
+  const { dataDir, minoRoot, home } = box;
+  const options = { path: join(dataDir, 'm.sqlite'), minoRoot, dataDir, home, admission: admissionIn(dataDir) };
+  const one = openMissions(options);
+  try {
+    // `desktop/src/backend.ts:374` finds a locked registry by this text: copy its expression again if it changes.
+    assert.throws(() => openMissions(options), error => error instanceof MissionsLockedError
+      && /Une autre instance de Mino utilise déjà/.test(error.message));
+  } finally { one.close(); box.cleanup(); }
 });
 
 test('a crash while the registry marks an attempt running is recovered as interrupted on the next open', () => {
