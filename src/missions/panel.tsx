@@ -10,7 +10,7 @@ import { getMission, statuses, uid } from "../api";
 import { Markdown } from "../Markdown";
 import type { MissionResponse, Port } from "../port";
 import { CommandFeedback, useMissionCommand } from "./command";
-import { budgetReached } from "./track";
+import { budgetBlocksNext } from "./track";
 import { MissionHead, NextCard, StepTrack, TechDetails } from "./track-view";
 
 function Evidence({
@@ -168,6 +168,7 @@ function MissionContent({
     if (result) setRefresh((value) => value + 1);
   }
   const mission = response?.mission;
+  const openStep = (id: string) => port.go({ page: "missions", missionId: id });
   const locked = command.locked || Boolean(error);
   return (
     <section className="missions-page">
@@ -199,7 +200,7 @@ function MissionContent({
       ) : (
         <>
           <MissionHead mission={mission} project={response.project} />
-          <NextCard mission={mission}>
+          <NextCard mission={mission} open={openStep}>
             <div className="missions-actions">
               {mission.can.stop && (
                 <button
@@ -266,7 +267,7 @@ function MissionContent({
               )}
               {mission.can.budget && (
                 <button
-                  className={primaryIf(budgetReached(mission))}
+                  className={primaryIf(budgetBlocksNext(mission))}
                   disabled={locked}
                   onClick={() =>
                     void send({
@@ -398,10 +399,7 @@ function MissionContent({
             </h2>
             <Markdown text={mission.goals.at(-1)?.text ?? mission.title} />
           </section>
-          <StepTrack
-            mission={mission}
-            open={(id) => port.go({ page: "missions", missionId: id })}
-          />
+          <StepTrack mission={mission} open={openStep} />
           {mission.origin && (
             <details>
               <summary>Demande d’origine</summary>

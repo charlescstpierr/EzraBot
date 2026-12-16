@@ -303,7 +303,6 @@
 .missions-proposal {
   min-width: 0;
 }
-/* Mission record: status, next decision, steps. Tones reuse the --ez-* palette. */
 .missions-page .ez-tone-neutral {
   --mt-surface: var(--ez-surface-hover);
   --mt-text: var(--ez-muted-foreground);
@@ -358,10 +357,6 @@
   gap: 6px 12px;
   margin-top: 12px;
 }
-.missions-page .missions-status p {
-  margin: 0;
-  color: var(--ez-muted-foreground);
-}
 .missions-pill {
   display: inline-flex;
   align-items: center;
@@ -382,11 +377,6 @@
   border-radius: 14px;
   background: var(--ez-surface);
 }
-.missions-page .missions-next h2 {
-  margin: 0 0 4px;
-  font-size: 18px;
-  color: var(--mt-text);
-}
 .missions-page .missions-next p {
   margin: 0 0 8px;
 }
@@ -400,8 +390,8 @@
 .missions-next .missions-actions {
   margin-top: 14px;
 }
-.missions-page .missions-actions .ez-btn-primary {
-  min-height: 0;
+.missions-page .missions-next .ez-btn-primary {
+  min-height: 44px;
   padding: 10px 14px;
   border-radius: 9px;
 }

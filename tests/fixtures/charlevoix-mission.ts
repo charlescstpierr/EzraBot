@@ -373,7 +373,8 @@ function step(id: string, state: CharlevoixState): MissionDetail {
       accept: null,
       budget: false,
     },
-    acceptBlocked: null,
+    acceptBlocked:
+      "Les étapes sont validées avec la synthèse de leur mission coordonnée.",
     live:
       status === "running"
         ? {

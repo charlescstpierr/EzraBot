@@ -24,13 +24,11 @@ import {
   budgetReached,
   kindOf,
   nextOf,
-  nowOf,
   stepsOf,
   tallyOf,
   type Step,
 } from "./track";
 
-/** One distinct mark per status, so a result to review, a validation, a stop, an error and a changed goal never look alike. */
 const ICONS: Record<MissionStatus, LucideIcon> = {
   queued: Clock,
   running: LoaderCircle,
@@ -47,7 +45,7 @@ const ICONS: Record<MissionStatus, LucideIcon> = {
 const label = (status: MissionStatus) => statuses[status] ?? status;
 const tone = (status: MissionStatus) => STATUS_TONES[status] ?? "neutral";
 
-export function StatusPill({ status }: { status: MissionStatus }) {
+function StatusPill({ status }: { status: MissionStatus }) {
   const Icon = ICONS[status];
   return (
     <span className={`missions-pill ez-tone-${tone(status)}`}>
@@ -91,7 +89,6 @@ function StepRow({ step, open }: { step: Step; open: (id: string) => void }) {
   );
 }
 
-/** The steps of a coordinated mission as recorded, with their observed states. Nothing is shown before a step exists. */
 export function StepTrack({
   mission,
   open,
@@ -158,22 +155,24 @@ export function StepTrack({
   );
 }
 
-/** What the person is expected to decide, with the reasons it may be blocked and the commands the server admits now. */
 export function NextCard({
   mission,
+  open,
   children,
 }: {
   mission: MissionDetail;
+  open: (id: string) => void;
   children: ReactNode;
 }) {
-  const next = nextOf(mission);
+  const interrupted = mission.children.find(
+    (child) => child.status === "interrupted",
+  );
   return (
     <section
-      className={`missions-next ez-tone-${next.tone}`}
-      aria-labelledby="missions-next-title"
+      className={`missions-next ez-tone-${tone(mission.status)}`}
+      aria-label={label(mission.status)}
     >
-      <h2 id="missions-next-title">{next.title}</h2>
-      <p>{next.text}</p>
+      <p>{nextOf(mission)}</p>
       {mission.acceptBlocked && (
         <p role="status">Validation bloquée · {mission.acceptBlocked}</p>
       )}
@@ -183,15 +182,23 @@ export function NextCard({
           {mission.tree
             ? `${mission.tree.used}/${mission.tree.max} pour toute la mission`
             : `${mission.attemptsUsed}/${mission.maxAttempts}`}
-          . Rien ne repart sans ton accord.
+          .
         </p>
+      )}
+      {interrupted && (
+        <button
+          type="button"
+          className="ez-btn-primary"
+          onClick={() => open(interrupted.id)}
+        >
+          Voir l’étape interrompue
+        </button>
       )}
       {children}
     </section>
   );
 }
 
-/** Where the mission belongs, its title, its observed status and its lead. */
 export function MissionHead({
   mission,
   project,
@@ -208,7 +215,6 @@ export function MissionHead({
         <h1>{mission.title}</h1>
         <div className="missions-status">
           <StatusPill status={mission.status} />
-          <p>{nowOf(mission)}</p>
         </div>
       </div>
       {mission.lead && (
@@ -221,7 +227,6 @@ export function MissionHead({
   );
 }
 
-/** Attempt and token counters and tool activity: folded, with the counters kept in the summary line. */
 export function TechDetails({ mission }: { mission: MissionDetail }) {
   return (
     <details className="missions-tech">

@@ -1,6 +1,12 @@
 import { test, expect, type Page } from "@playwright/test";
 import type { AgentCommand, MissionDetail } from "../server/src/agent-protocol";
-import { budgetReached, nextOf, stepsOf, tallyOf } from "../src/missions/track";
+import {
+  budgetBlocksNext,
+  budgetReached,
+  nextOf,
+  stepsOf,
+  tallyOf,
+} from "../src/missions/track";
 import {
   missionOf,
   ROOT_ID,
@@ -74,11 +80,10 @@ test("les étapes se rangent par version de l’objectif et le récapitulatif co
     { status: "review", count: 2 },
     { status: "interrupted", count: 1 },
   ]);
-  expect(nextOf(mission).title).toBe("Décision attendue");
-  expect(nextOf(missionOf(ROOT_ID, "resultat"))).toMatchObject({
-    title: "À examiner",
-    tone: "warning",
-  });
+  expect(nextOf(mission)).toBe(mission.waiting);
+  expect(nextOf(missionOf(ROOT_ID, "resultat"))).toContain(
+    "Vérifiez la synthèse",
+  );
   expect(budgetReached(mission)).toBe(false);
   expect(budgetReached({ ...mission, tree: { used: 12, max: 12 } })).toBe(true);
 });
@@ -88,9 +93,9 @@ test("la fiche suit les statuts réels sans fin inventée ni validation automati
 }) => {
   const ref = await serve(page, "cours");
   const next = page.getByRole("region", {
-    name: "Rien à décider pour l’instant",
+    name: "En cours",
   });
-  await expect(next).toContainText("Tu peux suivre le travail ou l’arrêter.");
+  await expect(next).toContainText("Calculer les trajets entre les arrêts");
   await expect(page.locator(".missions-head .missions-pill")).toHaveText(
     "En cours",
   );
@@ -125,7 +130,9 @@ test("la fiche suit les statuts réels sans fin inventée ni validation automati
 
   ref.state = "resultat";
   const review = page.getByRole("region", { name: "À examiner" });
-  await expect(review).toContainText("Rien n’est validé sans toi.");
+  await expect(review).toContainText(
+    "Vérifiez la synthèse et les preuves avant de valider.",
+  );
   await expect(page.locator(".missions-head .missions-pill")).toHaveText(
     "À examiner",
   );
@@ -134,7 +141,9 @@ test("la fiche suit les statuts réels sans fin inventée ni validation automati
     review.getByRole("button", { name: "Valider la synthèse", exact: true }),
   ).toBeVisible();
   await expect(steps.getByRole("listitem")).toHaveCount(4);
-  await page.waitForTimeout(3000);
+  await page.waitForResponse((response) =>
+    response.url().endsWith("/api/agents/missions/" + ROOT_ID),
+  );
   expect(ref.commands).toEqual([]);
 });
 
@@ -173,6 +182,8 @@ test("les compteurs se replient mais un budget atteint reste affiché", async ({
 }) => {
   await serve(page, "decision", (mission) => {
     mission.tree = { used: 12, max: 12 };
+    mission.children = [];
+    mission.waiting = "Budget commun atteint.";
   });
   await expect(
     page.getByRole("status").filter({ hasText: "Budget d’essais atteint" }),
@@ -225,4 +236,93 @@ test("à 320 px la fiche reste dans l’écran", async ({ page }) => {
       () => document.documentElement.scrollWidth - window.innerWidth,
     ),
   ).toBe(0);
+});
+
+test("une étape d’un ancien objectif ne confond pas sa révision avec celle du parent", async ({
+  page,
+}) => {
+  await serve(page, "decision");
+  await page.getByText(/Étapes d’un objectif précédent · 1/).click();
+  await page
+    .getByRole("button", { name: /Tracer un itinéraire d’une journée/ })
+    .click();
+  await expect(
+    page.getByRole("region", { name: "Objectif modifié" }),
+  ).toContainText("objectif précédent de la mission coordonnée");
+  await expect(page.locator(".missions-page")).not.toContainText(
+    "antérieure à la version 1",
+  );
+});
+
+test("un essai en attente après plusieurs étapes ne remet pas la mission au début", async ({
+  page,
+}) => {
+  await serve(page, "cours", (m) => {
+    m.status = "queued";
+  });
+  await expect(page.locator(".missions-head .missions-pill")).toHaveText(
+    "En attente",
+  );
+  await expect(page.locator(".missions-page")).not.toContainText(
+    "Rien n’a encore démarré",
+  );
+});
+
+test("une validation bloquée ne suggère pas de valider", async ({ page }) => {
+  await serve(page, "resultat", (m) => {
+    m.can.accept = null;
+    m.acceptBlocked = "Le contrôle final du dossier intégré n’a pas réussi.";
+  });
+  const review = page.getByRole("region", { name: "À examiner" });
+  await expect(review).toContainText("Validation bloquée");
+  await expect(review).not.toContainText("avant de valider");
+  await expect(
+    review.getByRole("button", { name: "Valider la synthèse" }),
+  ).toHaveCount(0);
+});
+
+test("la décision permet de lire l’étape interrompue sans la relancer", async ({
+  page,
+}) => {
+  const ref = await serve(page, "decision");
+  const review = page.getByRole("region", { name: "Décision attendue" });
+  await review
+    .getByRole("button", { name: "Voir l’étape interrompue" })
+    .click();
+  await expect(
+    page.getByRole("heading", { level: 1, name: STEP_TITLE }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("button", {
+      name: "Reprendre après vérification du dossier",
+    }),
+  ).toBeVisible();
+  expect(ref.commands).toEqual([]);
+});
+
+test("au plafond la synthèse reste validable et accorder des essais reste secondaire", async ({
+  page,
+}) => {
+  const ref = await serve(page, "resultat", (m) => {
+    m.tree = { used: 12, max: 12 };
+  });
+  const budget = page.getByRole("button", { name: "Accorder 4 essais" });
+  await expect(
+    page.getByRole("button", { name: "Valider la synthèse" }),
+  ).toBeEnabled();
+  await expect(budget).not.toHaveClass(/ez-btn-primary/);
+  await expect(page.locator(".missions-next")).not.toContainText(
+    "Rien ne repart",
+  );
+  expect(ref.commands).toEqual([]);
+});
+
+test("au plafond, le contrôle final et la validation acquise ne réclament pas d’essais", () => {
+  const m = missionOf(ROOT_ID, "resultat");
+  m.tree = { used: 12, max: 12 };
+  for (const status of ["running", "accepted"] as const) {
+    expect(budgetBlocksNext({ ...m, status })).toBe(false);
+  }
+  const waiting = missionOf(ROOT_ID, "decision");
+  expect(budgetBlocksNext({ ...waiting, tree: m.tree })).toBe(false);
 });

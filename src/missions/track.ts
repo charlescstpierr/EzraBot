@@ -3,9 +3,7 @@ import type {
   MissionStatus,
   MissionSummary,
 } from "../../server/src/agent-protocol";
-import type { Tone } from "../ui/work-list";
 
-/** A step of a coordinated mission, with the lead decision that created it. */
 export type Step = {
   mission: MissionSummary;
   decisionN: number | null;
@@ -13,7 +11,6 @@ export type Step = {
   current: boolean;
 };
 
-/** The steps the server listed, split by the goal version they answer. Order stays oldest first. */
 export function stepsOf(mission: MissionDetail): {
   current: Step[];
   earlier: Step[];
@@ -32,7 +29,6 @@ export function stepsOf(mission: MissionDetail): {
   return { current, earlier };
 }
 
-/** Work first, then what asks for the person, then what is settled. */
 const TALLY_ORDER: MissionStatus[] = [
   "running",
   "queued",
@@ -46,7 +42,6 @@ const TALLY_ORDER: MissionStatus[] = [
   "accepted",
 ];
 
-/** How many steps are in each observed status. Statuses no step has are left out. */
 export function tallyOf(
   steps: Step[],
 ): { status: MissionStatus; count: number }[] {
@@ -56,7 +51,6 @@ export function tallyOf(
   })).filter((entry) => entry.count > 0);
 }
 
-/** What kind of mission this is, with the decision and goal version a step answers. */
 export function kindOf(mission: MissionDetail): string {
   const { parent } = mission;
   if (parent) {
@@ -68,111 +62,57 @@ export function kindOf(mission: MissionDetail): string {
     : "Mission directe";
 }
 
-/** True when no attempt can start before the person grants more. */
 export function budgetReached(mission: MissionDetail): boolean {
   if (mission.tree) return mission.tree.used >= mission.tree.max;
   return mission.attemptsUsed >= mission.maxAttempts;
 }
 
-/** What the record shows now, in one sentence. It never announces more than the statuses say. */
-export function nowOf(mission: MissionDetail): string {
-  const coordinated = mission.mode === "coordinated";
-  const own = mission.attempts.at(-1);
-  switch (mission.status) {
-    case "queued":
-      return "Un essai attend son tour. Rien n’a encore démarré.";
-    case "running": {
-      const step = mission.children.find((child) => child.status === "running");
-      if (step) return `Une étape est en cours : « ${step.title} ».`;
-      if (own?.state === "verifying" || own?.kind === "final")
-        return "Mino contrôle le dossier et note ce qu’il observe.";
-      if (own?.kind === "lead")
-        return "Le responsable lit le dossier et choisit la suite.";
-      return "L’exécutant travaille dans le dossier.";
-    }
-    case "stopping":
-      return "Arrêt demandé. Mino attend sa confirmation.";
-    case "waiting":
-      return "Le responsable attend ta décision.";
-    case "review":
-      return coordinated
-        ? "La synthèse est proposée. Elle n’est pas encore validée."
-        : "Le résultat est prêt. Il n’est pas encore validé.";
-    case "outdated":
-      return `L’objectif a changé. Ce résultat répond à une version antérieure à la version ${mission.goalRev}.`;
-    case "accepted":
-      return coordinated
-        ? "Tu as validé la synthèse."
-        : "Tu as validé ce résultat.";
-    case "interrupted":
-      return coordinated
-        ? "Une étape s’est arrêtée sans résultat confirmé."
-        : "Le travail s’est arrêté sans résultat confirmé.";
-    case "stopped":
-      return "Arrêt confirmé. Ce qui est fait reste dans le dossier.";
-    case "failed":
-      return "Le travail a échoué.";
-  }
+export function budgetBlocksNext(mission: MissionDetail): boolean {
+  return (
+    mission.status === "waiting" &&
+    budgetReached(mission) &&
+    !mission.children.some((child) => child.status === "interrupted")
+  );
 }
 
-export type NextMove = { tone: Tone; title: string; text: string };
+function runningText(mission: MissionDetail): string {
+  const step = mission.children.find((child) => child.status === "running");
+  if (step) return `Étape en cours · ${step.title}`;
+  const own = mission.attempts.at(-1);
+  if (own?.state === "verifying" || own?.kind === "final")
+    return "Mino contrôle le dossier.";
+  if (own?.kind === "lead") return "Le responsable prépare la suite.";
+  return "L’exécutant travaille dans le dossier.";
+}
 
-/** What the person is expected to do next, or that nothing is expected. */
-export function nextOf(mission: MissionDetail): NextMove {
-  const subject =
-    mission.mode === "coordinated" ? "la synthèse" : "le résultat";
+export function nextOf(mission: MissionDetail): string {
   switch (mission.status) {
     case "waiting":
-      return {
-        tone: "warning",
-        title: "Décision attendue",
-        text: mission.waiting ?? "Le responsable attend ta décision.",
-      };
-    case "review":
-      return {
-        tone: "warning",
-        title: "À examiner",
-        text: `Relis ${subject} et les preuves avant de valider. Rien n’est validé sans toi.`,
-      };
+      return mission.waiting ?? "Le responsable attend votre décision.";
+    case "review": {
+      const subject =
+        mission.mode === "coordinated" ? "la synthèse" : "le résultat";
+      return mission.can.accept
+        ? `Vérifiez ${subject} et les preuves avant de valider.`
+        : `Consultez ${subject} et les preuves.`;
+    }
     case "outdated":
-      return {
-        tone: "warning",
-        title: "Objectif modifié",
-        text: `Ce résultat ne répond pas à la version ${mission.goalRev} de l’objectif.`,
-      };
+      return mission.parent && !mission.parent.current
+        ? "Cette étape répond à un objectif précédent de la mission coordonnée."
+        : "Ce résultat correspond à un objectif précédent.";
     case "interrupted":
-      return {
-        tone: "danger",
-        title: "Résultat inconnu",
-        text: "Des fichiers ont pu changer. Vérifie ce que Mino a constaté avant de reprendre.",
-      };
+      return "Des fichiers ont pu changer. Vérifiez le dossier avant toute reprise.";
     case "failed":
-      return {
-        tone: "danger",
-        title: "Échec",
-        text: "Consulte le détail des essais avant de choisir la suite.",
-      };
+      return "Consultez le détail des essais.";
     case "stopped":
-      return {
-        tone: "neutral",
-        title: "Arrêtée",
-        text: "Rien ne repart sans toi.",
-      };
+      return "Le travail s’est arrêté.";
     case "accepted":
-      return {
-        tone: "success",
-        title: "Validée",
-        text: "Rien à décider.",
-      };
+      return "Aucune décision en attente.";
     case "queued":
+      return "Un essai attend son tour.";
     case "running":
+      return runningText(mission);
     case "stopping":
-      return {
-        tone: "active",
-        title: "Rien à décider pour l’instant",
-        text: mission.can.stop
-          ? "Tu peux suivre le travail ou l’arrêter."
-          : "Tu peux suivre le travail.",
-      };
+      return "Mino attend la confirmation de l’arrêt.";
   }
 }
