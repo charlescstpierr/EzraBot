@@ -134,20 +134,52 @@ function resumeNote(
   ];
   if (!parts.length && !staged.length) return null;
   const listed = parts.length ? ` : ${parts.join(" et ")}` : "";
-  const references =
-    staged.length === 0
-      ? ""
-      : staged.length === 1
-        ? " Seule la référence du fichier temporaire revient : joignez-le à nouveau s’il a expiré (24 h après son dépôt)."
-        : ` Seule la référence des ${staged.length} fichiers temporaires revient : joignez-les à nouveau s’ils ont expiré (24 h après leur dépôt).`;
-  return `${frozen ? "Message" : "Brouillon"} retrouvé sur cet appareil${listed}.${references}`;
+  return `${frozen ? "Message" : "Brouillon"} retrouvé sur cet appareil${listed}.${references(staged.length)}`;
 }
+/** Says that only the server reference of `n` temporary files came back: the files themselves may have expired. */
+function references(n: number): string {
+  if (n === 0) return "";
+  if (n === 1)
+    return " Seule la référence du fichier temporaire revient : joignez-le à nouveau s’il a expiré (24 h après son dépôt).";
+  return ` Seule la référence des ${n} fichiers temporaires revient : joignez-les à nouveau s’ils ont expiré (24 h après leur dépôt).`;
+}
+/** What the composer says about the network while a typed draft waits. */
+const NETWORK_NOTES = {
+  offline: "Hors ligne. Votre texte reste dans cette page.",
+  back: "Réseau rétabli. Votre texte est toujours là.",
+} as const;
+/** What the composer says about a chosen document version that nothing blocks. */
+const sourceNote = (botName: string) =>
+  `Seule cette version enregistrée sera transmise à ${botName}. Précisez votre demande : l’action exacte attendra votre approbation.`;
 // The same element each render, so typing never draws these icons again.
 const PLUS_ICON = <Plus size={18} aria-hidden="true" />;
 const CLOSE_ICON = <X size={18} aria-hidden="true" />;
 const MIC_ICON = <Mic size={17} aria-hidden="true" />;
 const STOP_ICON = <Square size={14} aria-hidden="true" />;
 const DISMISS_ICON = <X size={16} aria-hidden="true" />;
+/** Says what a full or missing local storage puts at risk: the send in progress first, else the draft. */
+function StorageNote({
+  sendAtRisk,
+  draftAtRisk,
+}: {
+  sendAtRisk: boolean;
+  draftAtRisk: boolean;
+}) {
+  if (sendAtRisk)
+    return (
+      <p role="status">
+        Le stockage local est indisponible ou plein. Gardez cette page ouverte
+        pour conserver votre envoi.
+      </p>
+    );
+  if (!draftAtRisk) return null;
+  return (
+    <p role="status">
+      Le stockage local est indisponible ou plein : ce brouillon reste dans
+      cette page seulement. Gardez cette page ouverte pour ne pas le perdre.
+    </p>
+  );
+}
 /**
  * The writing area of one thread: draft, files, mentions, pending send and errors. Typing renders only this part,
  * never the messages of the thread above it.
@@ -976,25 +1008,13 @@ export function ChatComposer({
           </button>
         </div>
       ))}
-      {storageError ? (
-        <p role="status">
-          Le stockage local est indisponible ou plein. Gardez cette page ouverte
-          pour conserver votre envoi.
-        </p>
-      ) : (
-        draftStatus !== "durable" && (
-          <p role="status">
-            Le stockage local est indisponible ou plein : ce brouillon reste
-            dans cette page seulement. Gardez cette page ouverte pour ne pas le
-            perdre.
-          </p>
-        )
-      )}
+      <StorageNote
+        sendAtRisk={storageError}
+        draftAtRisk={draftStatus !== "durable"}
+      />
       {network && hasText && !pending && !busy && (
         <p className="ez-attach-note" role="status">
-          {network === "offline"
-            ? "Hors ligne. Votre texte reste dans cette page."
-            : "Réseau rétabli. Votre texte est toujours là."}
+          {NETWORK_NOTES[network]}
         </p>
       )}
       <div className="ez-compose-notices">
@@ -1041,10 +1061,7 @@ export function ChatComposer({
             <p>
               <strong>Version source</strong> {source.label}
             </p>
-            <small>
-              {source.blocked ??
-                `Seule cette version enregistrée sera transmise à ${bot?.name ?? "ce Bot"}. Précisez votre demande : l’action exacte attendra votre approbation.`}
-            </small>
+            <small>{source.blocked ?? sourceNote(bot?.name ?? "ce Bot")}</small>
             <button type="button" onClick={source.clear}>
               Retirer la version source
             </button>

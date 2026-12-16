@@ -196,6 +196,50 @@ function stagedState(staged: Staged, bound: boolean): string {
   ].join(" · ");
 }
 
+/** The icon of a temporary file: a spinner while it uploads, then its preview or the icon of its kind. */
+function stagedIcon(staged: Staged): ReactNode {
+  if (!staged.file) return LOADING_ICON;
+  if (staged.preview) return <img src={staged.preview} alt="" />;
+  return isImage(staged.mediaType) ? IMAGE_ICON : DOCUMENT_ICON;
+}
+
+/** One file of the composer: its icon, its name, what it is now, and the button that removes it. */
+function AttachChip({
+  name,
+  icon,
+  state,
+  busy = false,
+  disabled,
+  onRemove,
+}: {
+  name: string;
+  icon: ReactNode;
+  state: string;
+  busy?: boolean;
+  disabled?: boolean;
+  onRemove: () => void;
+}) {
+  return (
+    <li className="ez-attach" aria-busy={busy}>
+      <span className="ez-attach-icon">{icon}</span>
+      <span className="ez-attach-label">
+        <strong>{name}</strong>
+        <small>{state}</small>
+      </span>
+      <button
+        type="button"
+        className="ez-attach-remove"
+        aria-label={`Retirer ${name}`}
+        title={`Retirer ${name}`}
+        disabled={disabled}
+        onClick={onRemove}
+      >
+        {REMOVE_ICON}
+      </button>
+    </li>
+  );
+}
+
 /**
  * The files of the draft, before the send. Text files are read here and kept in the draft; other files are temporary uploads.
  * `held` names the uploads a pending send cites: removing one then could race that request. Others stay removable.
@@ -212,14 +256,14 @@ export function ComposerFiles({
   texts: readonly DraftFile[];
   staged: readonly Staged[];
   held: ReadonlySet<string>;
-  removeText(index: number): void;
-  removeStaged(key: string): void;
-  focusMessage(): void;
+  removeText: (index: number) => void;
+  removeStaged: (key: string) => void;
+  focusMessage: () => void;
 }) {
   const tray = useRef<HTMLDivElement>(null);
   if (!texts.length && !staged.length) return null;
-  const removing = (position: number, remove: () => void) => () => {
-    remove();
+  /** Called after a removal: focuses the button now at `position`, else the last one, else the message. */
+  const refocus = (position: number) =>
     requestAnimationFrame(() => {
       const buttons = tray.current?.querySelectorAll<HTMLButtonElement>(
         ".ez-attach-remove:not(:disabled)",
@@ -228,67 +272,41 @@ export function ComposerFiles({
       if (next) next.focus();
       else focusMessage();
     });
-  };
-  const chip = (
-    key: string,
-    name: string,
-    icon: ReactNode,
-    state: string,
-    remove: () => void,
-    options: { busy?: boolean; disabled?: boolean } = {},
-  ) => (
-    <li key={key} className="ez-attach" aria-busy={options.busy ?? false}>
-      <span className="ez-attach-icon">{icon}</span>
-      <span className="ez-attach-label">
-        <strong>{name}</strong>
-        <small>{state}</small>
-      </span>
-      <button
-        type="button"
-        className="ez-attach-remove"
-        aria-label={`Retirer ${name}`}
-        title={`Retirer ${name}`}
-        disabled={options.disabled}
-        onClick={remove}
-      >
-        {REMOVE_ICON}
-      </button>
-    </li>
-  );
   return (
     <div className="ez-attach-tray" ref={tray}>
       {texts.length > 0 && (
         <ul className="ez-attach-list" aria-label="Fichiers texte joints">
-          {texts.map((file, i) =>
-            chip(
-              String(i),
-              file.name,
-              TEXT_ICON,
-              `Texte · ${file.text.length.toLocaleString("fr-CA")} caractères`,
-              removing(i, () => removeText(i)),
-            ),
-          )}
+          {texts.map((file, i) => (
+            <AttachChip
+              key={String(i)}
+              name={file.name}
+              icon={TEXT_ICON}
+              state={`Texte · ${file.text.length.toLocaleString("fr-CA")} caractères`}
+              onRemove={() => {
+                removeText(i);
+                refocus(i);
+              }}
+            />
+          ))}
         </ul>
       )}
       {staged.length > 0 && (
         <ul className="ez-attach-list" aria-label="Fichiers joints">
           {staged.map((s, i) => {
             const bound = s.file !== null && held.has(s.file.id);
-            return chip(
-              s.key,
-              s.name,
-              !s.file ? (
-                LOADING_ICON
-              ) : s.preview ? (
-                <img src={s.preview} alt="" />
-              ) : isImage(s.mediaType) ? (
-                IMAGE_ICON
-              ) : (
-                DOCUMENT_ICON
-              ),
-              stagedState(s, bound),
-              removing(texts.length + i, () => removeStaged(s.key)),
-              { busy: !s.file, disabled: bound },
+            return (
+              <AttachChip
+                key={s.key}
+                name={s.name}
+                icon={stagedIcon(s)}
+                state={stagedState(s, bound)}
+                busy={!s.file}
+                disabled={bound}
+                onRemove={() => {
+                  removeStaged(s.key);
+                  refocus(texts.length + i);
+                }}
+              />
             );
           })}
         </ul>
