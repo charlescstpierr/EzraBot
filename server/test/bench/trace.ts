@@ -16,7 +16,7 @@ const safeLabel = z.string().regex(/^[A-Za-z0-9 ()._+,-]{1,96}$/);
 const hex = (length: number) => z.string().regex(new RegExp(`^[0-9a-f]{${length}}$`));
 
 const Injection = z.object({
-  kind: z.enum(['delay', 'error']),
+  kind: z.enum(['delay', 'error', 'timeout']),
   op: z.enum(BOUNDARY_OPS),
   ms: z.number().int().min(0).max(600_000),
   every: z.number().int().min(1).max(1_000_000),
@@ -120,8 +120,18 @@ export function parseTrace(text: string, forbiddenStrings: readonly string[] = [
   const { plan } = header;
   const perScenario = plan.warmup + plan.trials;
   const seen = new Set<string>();
+  const calls = { click: 0, input: 0, snapshot: 0 };
+  const operations = {
+    'chromium.click': ['click'], 'chromium.snapshot': ['snapshot'], 'takeover.cycle': ['input', 'snapshot'],
+  } as const;
   for (const [position, trial] of trials.entries()) {
     const key = `${trial.scenario}/${trial.phase}/${trial.index}`;
+    for (const op of operations[trial.scenario]) {
+      const index = ++calls[op];
+      if (trial.outcome === 'ok' && plan.inject.some(f => f.op === op && f.kind !== 'delay' && index % f.every === 0)) {
+        problems.push(`injection incompatible avec la réussite : ${key}`);
+      }
+    }
     if (seen.has(key)) problems.push(`doublon : ${key}`);
     seen.add(key);
     if (!plan.scenarios.includes(trial.scenario)) problems.push(`hors plan : ${key}`);
@@ -205,7 +215,7 @@ export function compare(mode: CompareMode, base: Trace, candidate: Trace, maxP95
   const scenarios = before.map((left, at) => {
     const right = after[at]!;
     const p95DeltaNs = right.p95Ns - left.p95Ns;
-    return { scenario: left.scenario, base: left, candidate: right, p95DeltaNs, pass: p95DeltaNs <= limitNs && right.successRate >= left.successRate };
+    return { scenario: left.scenario, base: left, candidate: right, p95DeltaNs, pass: p95DeltaNs <= limitNs && left.ok === left.n && right.ok === right.n && a.plan.inject.length === 0 };
   });
   for (const [name, trace] of [['base', base], ['candidate', candidate]] as const) {
     const { footer } = trace;
@@ -214,7 +224,10 @@ export function compare(mode: CompareMode, base: Trace, candidate: Trace, maxP95
     if (footer.containersLeft !== 0) reasons.push(`${name} : ${footer.containersLeft} conteneurs restants`);
     if (footer.effects.expected !== footer.effects.observed) reasons.push(`${name} : ${footer.effects.observed} effets constatés pour ${footer.effects.expected} attendus`);
   }
-  for (const delta of scenarios) if (!delta.pass) reasons.push(`${delta.scenario} : p95 +${(delta.p95DeltaNs / 1e6).toFixed(2)} ms ou réussite plus basse`);
+  if (a.plan.inject.length) reasons.push('les injections servent uniquement au diagnostic');
+  for (const delta of scenarios) {
+    if (delta.p95DeltaNs > limitNs) reasons.push(`${delta.scenario} : p95 +${(delta.p95DeltaNs / 1e6).toFixed(2)} ms`);
+  }
   const failed = reasons.length > 0;
   const short = a.plan.warmup < PROTOCOL.warmup || a.plan.trials < PROTOCOL.trials;
   if (short) reasons.push(`plan plus court que le protocole (${PROTOCOL.warmup} + ${PROTOCOL.trials})`);

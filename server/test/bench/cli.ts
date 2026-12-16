@@ -34,7 +34,7 @@ function read(path: string): Trace {
 }
 
 function parseInjection(spec: string): Injection {
-  const match = /^(delay|error):([a-z]+):(\d+)@(\d+)$/.exec(spec);
+  const match = /^(delay|error|timeout):([a-z]+):(\d+)@(\d+)$/.exec(spec);
   if (!match) throw new Error(`injection illisible « ${spec} » : attendu genre:opération:ms@chaque`);
   const [, kind, op, ms, every] = match;
   return { kind: kind as Injection['kind'], op: op as Injection['op'], ms: Number(ms), every: Number(every) };

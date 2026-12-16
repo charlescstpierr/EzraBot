@@ -55,18 +55,17 @@ async function sleep(ms: number): Promise<void> {
     await new Promise<void>(done => setTimeout(done, left));
   }
 }
-const FAILED = { ok: false as const, code: 'failed' as const, message: 'panne injectée' };
+const failure = (code: 'failed' | 'timeout') => ({ ok: false as const, code, message: 'panne injectée' });
 
-function faultDriver(driver: SessionDriver, inject: readonly Injection[], measuring: () => boolean): SessionDriver {
-  if (inject.length === 0) return driver;
+function trialDriver(driver: SessionDriver, inject: readonly Injection[], state: { measuring: boolean; readTimeout: boolean }): SessionDriver {
   const calls = new Map<Op, number>();
-  const faulted = <A extends unknown[], R>(op: Op, call: (...args: A) => Promise<R>, failed: () => R) => async (...args: A): Promise<R> => {
-    if (!measuring()) return call(...args);
+  const faulted = <A extends unknown[], R>(op: Op, call: (...args: A) => Promise<R>, failed: (code: 'failed' | 'timeout') => R) => async (...args: A): Promise<R> => {
+    if (!state.measuring) return call(...args);
     const n = (calls.get(op) ?? 0) + 1;
     calls.set(op, n);
     for (const fault of inject) {
       if (fault.op !== op || n % fault.every !== 0) continue;
-      if (fault.kind === 'error') return failed();
+      if (fault.kind !== 'delay') return failed(fault.kind === 'timeout' ? 'timeout' : 'failed');
       await sleep(fault.ms);
     }
     return call(...args);
@@ -77,9 +76,16 @@ function faultDriver(driver: SessionDriver, inject: readonly Injection[], measur
       const started = await driver.start(input);
       if (!started.ok) return started;
       const page = started.value;
+      const read = faulted('snapshot', page.snapshot, failure);
       return { ok: true, value: {
-        ...page, click: faulted('click', page.click, () => FAILED),
-        input: faulted('input', page.input, () => FAILED), snapshot: faulted('snapshot', page.snapshot, () => FAILED),
+        ...page,
+        click: inject.length ? faulted('click', page.click, failure) : page.click,
+        input: inject.length ? faulted('input', page.input, failure) : page.input,
+        snapshot: async maxBytes => {
+          const result = await read(maxBytes);
+          state.readTimeout = !result.ok && result.code === 'timeout';
+          return result;
+        },
       } };
     },
   };
@@ -321,8 +327,8 @@ export async function runPlan(options: RunOptions): Promise<void> {
     ? product.podmanSessionDriver({ image: image!, instanceId, network: 'none', stopGraceMs: 2_000 })
     : fakeDriver();
   const probe: BoundaryCounters | null = options.probe === 'on' ? { boundaryCalls: 0, boundaryNs: 0n } : null;
-  let measuring = false;
-  const registry = product.createBrowserSessionRegistry({ driver: probeDriver(faultDriver(base, inject, () => measuring), probe), allowDataUrlsForTest: true, idleMs: 3_600_000 });
+  const state = { measuring: false, readTimeout: false };
+  const registry = product.createBrowserSessionRegistry({ driver: probeDriver(trialDriver(base, inject, state), probe), allowDataUrlsForTest: true, idleMs: 3_600_000 });
   const tally = { trials: 0, ok: 0, errors: 0, timeouts: 0 };
   let expected = 0;
   let observed = -1;
@@ -337,11 +343,12 @@ export async function runPlan(options: RunOptions): Promise<void> {
       if (!read.ok || !/clics=0\b/.test(read.value.text)) throw new Error('étalonnage sans compteur à zéro');
     }
     write({ ...header, type: 'header', schema: SCHEMA, calibration: { ...calibration, roundTripNs } });
-    measuring = true;
+    state.measuring = true;
     for (const scenario of scenarios) {
       for (const [phase, total] of [['warmup', warmup], ['measure', trials]] as const) {
         for (let index = 0; index < total; index++) {
           if (probe) Object.assign(probe, { boundaryCalls: 0, boundaryNs: 0n });
+          state.readTimeout = false;
           const started = now();
           const deadline = started + BigInt(timeoutMs) * 1_000_000n;
           const step = SCENARIO_STEPS[scenario](registry);
@@ -349,7 +356,7 @@ export async function runPlan(options: RunOptions): Promise<void> {
           const end = now();
           const ns = Number(end - started);
           const boundary = probe ? { boundaryCalls: probe.boundaryCalls, boundaryNs: Number(probe.boundaryNs) } : {};
-          const outcome = !first || end >= deadline ? 'timeout' : first.outcome;
+          const outcome = !first || end >= deadline ? 'timeout' : state.readTimeout ? 'driver-timeout' : first.outcome;
           const { clicked } = first ?? await drainTrial(step);
           if (clicked) expected += 1;
           tally.trials += 1;
@@ -358,7 +365,7 @@ export async function runPlan(options: RunOptions): Promise<void> {
         }
       }
     }
-    measuring = false;
+    state.measuring = false;
     const page = await registry.snapshot(SESSION);
     observed = page.ok ? Number(/clics=(\d+)/.exec(page.value.text)?.[1] ?? -1) : -1;
   } finally {

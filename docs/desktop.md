@@ -222,7 +222,7 @@ $BENCH compare --mode probe cand-off.jsonl cand-on.jsonl
 $BENCH replay cand-on.jsonl --out cand-on-2.jsonl
 ```
 
-Par défaut, un passage compte 5 essais d'échauffement puis 100 essais mesurés par scénario. `--product` désigne le `server/dist` d'une autre copie. Le banc reste le même pour main et la branche. `--inject delay:snapshot:1500@10` retarde un appel du pilote sur dix. `--inject error:click:0@20` fait échouer un clic sur vingt avant Chromium. `--timeout-ms` fixe la limite d'un essai.
+Par défaut, un passage compte 5 essais d'échauffement puis 100 essais mesurés par scénario. `--product` désigne le `server/dist` d'une autre copie. Le banc reste le même pour main et la branche. `--inject delay:snapshot:1500@10` retarde un appel du pilote sur dix. `--inject error:click:0@20` fait échouer un clic sur vingt avant Chromium. `--inject timeout:snapshot:0@3` simule une expiration du pilote toutes les trois lectures, y compris à la restitution du bail. `--timeout-ms` fixe la limite d'un essai.
 
 ### Trace
 

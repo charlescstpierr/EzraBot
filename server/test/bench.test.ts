@@ -198,3 +198,22 @@ test('two failed runs do not validate the probe and a different Podman version c
   on.header.versions.podman = 'different';
   assert.equal(compare('probe', off, on, 5).verdict, 'incompatible');
 });
+
+test('a plan that rejects every click cannot certify a trace of successes', async () => {
+  const { text } = await traceOf({ scenarios: ['chromium.click'] });
+  refused(text.replace('"inject":[]', '"inject":[{"kind":"error","op":"click","every":1,"ms":0}]'), /injection/);
+  const inject = [{ kind: 'error', op: 'click', every: 1, ms: 0 }] as const;
+  const off = (await traceOf({ inject, probe: 'off' })).trace;
+  const on = (await traceOf({ inject, probe: 'on' })).trace;
+  assert.equal(compare('probe', off, on, 5).scenarios.find(row => row.scenario === 'chromium.click')?.pass, false);
+});
+
+test('the driver timeout on the release snapshot remains a timeout even if the lease was released', async () => {
+  const inject = [{ kind: 'timeout', op: 'snapshot', every: 1, ms: 0 }] as const;
+  for (const probe of ['off', 'on'] as const) {
+    const { trace } = await traceOf({ probe, inject, scenarios: ['takeover.cycle'] });
+    assert.equal(trace.footer.timeouts, 5);
+    assert.equal(trace.footer.errors, 0);
+    assert.equal(trace.footer.effects.observed, 5);
+  }
+});
