@@ -12,6 +12,7 @@ import {
 } from "lucide-react";
 import type { Port } from "../port";
 import { ShortDate, WorkRow, type Tone } from "../ui/work-list";
+import { DecisionCard, useLater } from "./decision";
 import { buildNeedsYou, type AttentionItem, type AttentionKind } from "./model";
 import "./style.css";
 
@@ -40,24 +41,44 @@ export function NeedsYouPage({
   const summary = buildNeedsYou(port.view, port.agents);
   const mine = (item: AttentionItem) =>
     !activeBotId || item.botId === activeBotId;
-  const attention = summary.attention.filter(mine),
+  const deferred = useLater(
+    port.view.spaceId,
+    summary.attention.flatMap((item) => (item.decision ? [item.id] : [])),
+  );
+  const attention = summary.attention.filter(
+      (item) => mine(item) && !deferred.later.has(item.id),
+    ),
+    later = summary.attention.filter(
+      (item) => mine(item) && deferred.later.has(item.id),
+    ),
     working = summary.working.filter(mine);
   const rows = (items: AttentionItem[], label: string) => (
     <ul className="ez-work-list" aria-label={label}>
       {items.map((item) => (
         <li key={item.id}>
-          <WorkRow
-            {...LOOK[item.kind]}
-            title={item.title}
-            detail={item.detail}
-            meta={
-              <>
-                {item.badge} · {item.actorName} · <ShortDate date={item.date} />
-              </>
-            }
-            action={item.actionLabel}
-            onOpen={() => port.go(item.destination)}
-          />
+          {item.decision ? (
+            <DecisionCard
+              item={item}
+              decision={item.decision}
+              later={deferred.later.has(item.id)}
+              onLater={() => deferred.toggle(item.id)}
+              onOpen={() => port.go(item.destination)}
+            />
+          ) : (
+            <WorkRow
+              {...LOOK[item.kind]}
+              title={item.title}
+              detail={item.detail}
+              meta={
+                <>
+                  {item.badge} · {item.actorName} ·{" "}
+                  <ShortDate date={item.date} />
+                </>
+              }
+              action={item.actionLabel}
+              onOpen={() => port.go(item.destination)}
+            />
+          )}
         </li>
       ))}
     </ul>
@@ -100,6 +121,14 @@ export function NeedsYouPage({
         <p className="ez-empty">
           {activeBotId ? "Rien à traiter pour ce Bot." : "Rien à traiter."}
         </p>
+      )}
+      {later.length > 0 && (
+        <>
+          <h2 className="ez-section-title">
+            Plus tard <span>{later.length}</span>
+          </h2>
+          {rows(later, "Plus tard")}
+        </>
       )}
       {working.length > 0 && (
         <>

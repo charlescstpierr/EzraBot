@@ -7,11 +7,13 @@ import { test } from 'node:test';
 import { ProviderError, type ProviderErrorCategory } from '../src/tool-provider.js';
 import { MobileSnapshotSchema } from '../src/mobile-protocol.js';
 import { CommandSchema } from '../src/protocol.js';
+import { ToolResultSchema } from '../src/tools-protocol.js';
 import { openStore } from '../src/store.js';
 import type { ProviderKeyManager } from '../src/tool-desk.js';
 import type { LiveFacts } from '../src/tool-ledger.js';
 import { ACCOUNT_A, FETCH_EMAILS, SEND_EMAIL, createFakeProvider } from './fixtures/fake-composio.js';
 import { find, mascots, rid, start } from './fixtures/tools-app.js';
+import { viewTypes } from './fixtures/view-types.js';
 
 test('from a chat message to a real bot report: connect, grant, propose, approve exactly, send once, report in the same thread', async () => {
   const app = await start();
@@ -30,6 +32,7 @@ test('from a chat message to a real bot report: connect, grant, propose, approve
     assert.match(link.redirectUrl, /^https:\/\/connexion-synthetique\.invalid\//);
     const pending = await app.view();
     assert.deepEqual(pending.tools.links.map(l => l.state), ['pending']);
+    assert.deepEqual((await app.toolsAsDesk()).links.map(l => l.id), [link.linkId], 'the page reads the pending link as the desk gives it');
     assert.doesNotMatch(JSON.stringify(pending), /connexion-synthetique/, 'the connection address is never part of a snapshot');
 
     const callback = await fetch(`${app.base}/api/tools/callback?link=${link.linkId}&status=success&connected_account_id=ca_force`);
@@ -55,7 +58,12 @@ test('from a chat message to a real bot report: connect, grant, propose, approve
     assert.match(available.tools[2]?.reason ?? '', /version/);
     assert.deepEqual((await app.view()).tools.grants, {}, 'listing actions grants nothing');
 
-    assert.equal((await app.command({ type: 'tools.grant', botId: 'nova', accountId, toolSlugs: ['GMAIL_SEND_EMAIL'] })).status, 200);
+    const granted = await app.command({ type: 'tools.grant', botId: 'nova', accountId, toolSlugs: ['GMAIL_SEND_EMAIL'] });
+    // The page reads `ok`, `result` with its schema and `view` from an accepted command (`src/api.ts`), and shows that view
+    // as the PC view: it has the keys of `/api/view`, with their types.
+    const accepted = await granted.json() as { ok: unknown; result: unknown; view?: object };
+    assert.deepEqual([granted.status, accepted.ok, ToolResultSchema.safeParse(accepted.result).success], [200, true, true]);
+    assert.deepEqual(viewTypes(accepted.view ?? {}), viewTypes(await app.view()), 'an accepted command carries the whole PC view');
     assert.deepEqual((await app.view()).tools.grants.nova?.map(g => [g.toolSlug, g.accountAlias, g.version]), [['GMAIL_SEND_EMAIL', 'Courriel en attente', SEND_EMAIL.version]]);
 
     const open = await app.proposal('Envoie le bilan du mois');
@@ -617,6 +625,105 @@ test('the actions of an account carry the class the approval policy reads in the
     assert.deepEqual(available.tools.map(t => [t.slug, t.actionClass]), [
       ['GMAIL_SEND_EMAIL', 'write'], ['GMAIL_FETCH_EMAILS', 'read'], ['GMAIL_LIST_LABELS', 'read'], ['GMAIL_TRIAGE_INBOX', 'unknown'],
     ]);
+  } finally {
+    await app.stop();
+  }
+});
+
+test('each refusal of the tools desk keeps its HTTP status and its code', async () => {
+  const code = async (response: Response) => [response.status, (await response.json() as { code?: unknown }).code];
+  const app = await start();
+  try {
+    assert.deepEqual(await code(await app.post('/api/tools/link', {})), [422, 'invalid_command']);
+    assert.deepEqual(await code(await app.post('/api/tools/link', { serviceId: 'ac_absent', alias: 'Compte absent' })), [404, 'not_found']);
+    assert.deepEqual(await code(await app.post('/api/tools/links/lien-absent/check', {})), [404, 'not_found']);
+    assert.deepEqual(await code(await app.read('available?accountId=ca_absent')), [404, 'not_found']);
+    const grant = { type: 'tools.grant', botId: 'nova', accountId: 'ca_absent', toolSlugs: ['GMAIL_SEND_EMAIL'] };
+    assert.deepEqual(await code(await app.command(grant)), [404, 'not_found']);
+  } finally {
+    await app.stop();
+  }
+  const vault = keyFolder();
+  const failing: ProviderKeyManager = {
+    ...vault.keyManager,
+    save: async () => { throw new Error('Coffre plein'); },
+    remove: async () => { throw new Error('Coffre fermé'); },
+  };
+  const broken = await start({ provider: null, keyManager: failing });
+  try {
+    assert.deepEqual(await code(await broken.post('/api/tools/provider-key', { apiKey: VALID_KEY })), [409, 'invalid_transition']);
+    assert.deepEqual(await code(await broken.post('/api/tools/provider-key/remove', {})), [409, 'invalid_transition']);
+  } finally {
+    await broken.stop();
+  }
+  // A key still under test when the server stops is not saved. The desk answers before the page connection closes.
+  const held = keyFolder();
+  const closing = await start({ provider: null, keyManager: held.keyManager });
+  try {
+    const release = held.hold();
+    const saving = closing.desk.route({ method: 'POST', route: 'provider-key', query: new URLSearchParams(), body: { apiKey: VALID_KEY } });
+    const closed = closing.desk.close();
+    release();
+    const reply = await saving;
+    assert.deepEqual([reply?.status, reply && 'body' in reply ? (reply.body as { code?: unknown }).code : null], [409, 'busy']);
+    await closed;
+    assert.equal(held.savedKey(), null);
+  } finally {
+    await closing.stop();
+  }
+});
+
+test('a grant whose live check outlives a key change answers 503 provider_unavailable', async () => {
+  const keys = keyFolder();
+  const app = await start({ keyManager: keys.keyManager });
+  try {
+    assert(app.provider);
+    const accountId = await app.connect();
+    let release = () => {};
+    app.provider.accountGate = new Promise<void>(resolve => { release = resolve; });
+    const before = app.provider.reads;
+    const granting = app.command({ type: 'tools.grant', botId: 'nova', accountId, toolSlugs: [FETCH_EMAILS.slug] });
+    for (let n = 0; n < 200 && app.provider.reads === before; n++) await new Promise(resolve => setTimeout(resolve, 5));
+    assert.equal((await app.post('/api/tools/provider-key', { apiKey: VALID_KEY })).status, 200);
+    release();
+    const reply = await granting;
+    assert.deepEqual([reply.status, (await reply.json() as { code?: unknown }).code], [503, 'provider_unavailable']);
+  } finally {
+    await app.stop();
+  }
+});
+
+/** The status and the code of a reply of the desk itself. */
+const deskCode = (reply: Awaited<ReturnType<Awaited<ReturnType<typeof start>>['desk']['route']>>) =>
+  [reply?.status, reply && 'body' in reply ? (reply.body as { code?: unknown }).code : null];
+
+test('a catalog read that outlives the removal of the key answers 503 provider_unavailable, whether the read succeeds or fails', async () => {
+  for (const failing of [null, 'not_found'] as const) {
+    const keys = keyFolder();
+    const app = await start({ provider: null, keyManager: keys.keyManager });
+    try {
+      assert.equal((await app.post('/api/tools/provider-key', { apiKey: VALID_KEY })).status, 200);
+      const release = keys.hold();
+      keys.fail(failing);
+      // `route` reaches the provider's catalog before its first wait: the read is held at the gate.
+      const reading = app.desk.route({ method: 'GET', route: 'catalog', query: new URLSearchParams(), body: null });
+      assert.equal((await app.post('/api/tools/provider-key/remove', {})).status, 200);
+      release();
+      assert.deepEqual(deskCode(await reading), [503, 'provider_unavailable'], `read ${failing ?? 'succeeds'}`);
+    } finally {
+      await app.stop();
+    }
+  }
+});
+
+test('a catalog read asked after the desk closed answers 503 provider_unavailable and calls no provider', async () => {
+  const app = await start();
+  try {
+    assert(app.provider);
+    await app.desk.close();
+    const before = app.provider.reads;
+    const reply = await app.desk.route({ method: 'GET', route: 'catalog', query: new URLSearchParams(), body: null });
+    assert.deepEqual([...deskCode(reply), app.provider.reads - before], [503, 'provider_unavailable', 0]);
   } finally {
     await app.stop();
   }

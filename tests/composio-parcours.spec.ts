@@ -156,7 +156,7 @@ test("parcours complet : relier un compte, donner un droit, proposer, approuver 
 
   await page.getByRole("button", { name: "Bots", exact: true }).click();
   await page
-    .locator(".character-tabs")
+    .getByRole("list", { name: "Bots", exact: true })
     .getByRole("button", { name: "Nova" })
     .click();
   const rights = page.getByRole("region", { name: "Services connectés" });

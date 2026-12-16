@@ -77,8 +77,40 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
+  # Fails on a new ESLint violation (exit 1), on a suppression added or raised against main (exit 1)
+  # and on a suppression that no longer matches a violation or a linted file, or on an unreadable base (exit 2): see issue #196.
+  lint:
+    runs-on: charles-ubuntu
+    timeout-minutes: 15
+    env:
+      ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # scripts/check-suppressions.mjs compares eslint-suppressions.json with `git merge-base HEAD refs/remotes/origin/main`.
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            server/package-lock.json
+            desktop/package-lock.json
+      # Type-aware rules read the types of all three packages; without them they report false `no-unsafe-*` errors.
+      - name: Install dependencies
+        run: |
+          npm ci
+          npm ci --prefix server
+          npm ci --prefix desktop
+      - name: Test the suppressions check
+        run: npm run test:suppressions
+      # No --cache: the cache does not re-check the files that import a changed file.
+      - name: Lint
+        run: npm run lint
+
   # Reports readability measures and never fails `build`. No threshold yet: see issue #192.
-  # Both jobs ask for the runner `charles-ubuntu`: with one runner they run one after the other, so CI takes longer.
+  # All three jobs ask for the runner `charles-ubuntu`: with one runner they run one after the other, so CI takes longer.
   readability:
     runs-on: charles-ubuntu
     timeout-minutes: 20

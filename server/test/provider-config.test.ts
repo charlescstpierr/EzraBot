@@ -23,6 +23,7 @@ import { ProvidersConfigReplySchema } from '../src/provider-config-protocol.js';
 import { createIpcKeyStore, createSessionKeyStore, VAULT_SLOTS, type IpcChannel, type ProviderKeyStore } from '../src/provider-key.js';
 import { openStore, type Store } from '../src/store.js';
 import { createWorker, type Worker } from '../src/worker.js';
+import { assertClientRead } from './fixtures/client-reads.js';
 import { sse, startFakeProvider, type Scripted } from './fixtures/fake-provider.js';
 
 const root = resolve(fileURLToPath(new URL('../..', import.meta.url)));
@@ -228,7 +229,10 @@ async function startApp(dataDir: string, options: { keyStore: ProviderKeyStore; 
     const reply = await fetch(`${base}${path}`, init);
     const text = await reply.text();
     bodies.push(text);
-    return { status: reply.status, body: JSON.parse(text) as Record<string, unknown> };
+    const body = JSON.parse(text) as Record<string, unknown>;
+    // Each successful answer is read as the page reads it (`fixtures/client-reads.ts`).
+    assertClientRead(init.method ?? 'GET', path, reply.status, body);
+    return { status: reply.status, body };
   };
   return {
     desk, store, worker, codex, logs, bodies,

@@ -1,4 +1,4 @@
-import type { PcView } from "../../server/src/tools-protocol";
+import type { ActionClass, PcView } from "../../server/src/tools-protocol";
 import type {
   AgentsView,
   MissionStatus,
@@ -18,6 +18,33 @@ export type AttentionKind =
   | "mission-failed"
   | "working";
 
+/**
+ * Who or where a known action reaches, from its address fields only. `values` is empty when one of them holds
+ * something else than an address: the target cannot be checked here.
+ */
+export type Target = { label: string; values: string[] };
+
+/**
+ * What one open proposal will change, from the server's facts only: never from the Bot's message.
+ * `id` of its item is `<kind>:<proposalId>`.
+ */
+export type Decision =
+  | {
+      type: "action";
+      proposalId: string;
+      account: string;
+      effect: ActionClass;
+      /** Null for an action whose address fields are not known. */
+      target: Target | null;
+    }
+  | {
+      type: "publication";
+      proposalId: string;
+      versionN: number;
+      /** The newest version of this document already in the Carnet. */
+      carnetN: number | null;
+    };
+
 export type AttentionItem = {
   id: string;
   kind: AttentionKind;
@@ -31,6 +58,8 @@ export type AttentionItem = {
   date: string;
   destination: Route;
   actionLabel: string;
+  /** Set on the cards of an open action or publication: those that can wait « Plus tard ». */
+  decision: Decision | null;
 };
 
 export type NeedsYouSummary = {
@@ -42,7 +71,7 @@ export type NeedsYouSummary = {
 type Found = Pick<
   AttentionItem,
   "title" | "detail" | "botId" | "actorName" | "date" | "destination"
-> & { sourceId: string };
+> & { sourceId: string; decision?: Decision };
 
 /** One kind of thing the person may have to look at, and where it is found in the views. */
 type Rule = Pick<
@@ -98,6 +127,46 @@ const missionsIn = (
     return detail === undefined ? [] : [fromMission(view, mission, detail)];
   });
 
+function carnetN(view: PcView, workId: string): number | null {
+  const published = view.carnet
+    .filter((publication) => publication.workId === workId)
+    .map((publication) => publication.versionN);
+  return published.length ? Math.max(...published) : null;
+}
+
+const EMAIL = /^[^\s@,;<>"]{1,64}@[^\s@,;<>"]{1,253}$/;
+const CHANNEL = /^#?[\w.-]{1,80}$/;
+
+/** The address fields of known actions. Never their subject, their text or anything else the Bot wrote freely. */
+const TARGETS: Partial<
+  Record<string, { label: string; fields: readonly string[]; shape: RegExp }>
+> = {
+  GMAIL_SEND_EMAIL: {
+    label: "Destinataires",
+    fields: ["recipient_email", "to", "extra_recipients", "cc", "bcc"],
+    shape: EMAIL,
+  },
+  SLACK_SEND_MESSAGE: { label: "Canal", fields: ["channel"], shape: CHANNEL },
+};
+
+function targetOf(
+  toolSlug: string,
+  args: Record<string, unknown>,
+): Target | null {
+  const known = TARGETS[toolSlug];
+  if (!known) return null;
+  const values = known.fields.flatMap((field): unknown[] => {
+    const value: unknown = args[field] ?? [];
+    const items: unknown[] = Array.isArray(value) ? value : [value];
+    return items.filter((item) => item !== "");
+  });
+  const checked = values.every(
+    (value): value is string =>
+      typeof value === "string" && known.shape.test(value),
+  );
+  return { label: known.label, values: checked ? values : [] };
+}
+
 const openProposal = (work: WorkView) =>
   work.proposals.some((proposal) => proposal.state === "open");
 
@@ -122,6 +191,13 @@ const RULES: readonly Rule[] = [
             page: "chat",
             botId: proposal.threadBotId,
             messageId: proposal.messageId,
+          },
+          decision: {
+            type: "action",
+            proposalId: proposal.id,
+            account: proposal.accountAlias,
+            effect: proposal.actionClass,
+            target: targetOf(proposal.toolSlug, proposal.arguments),
           },
         })),
   },
@@ -165,6 +241,12 @@ const RULES: readonly Rule[] = [
               page: "document",
               workId: work.id,
               versionId: proposal.versionId,
+            },
+            decision: {
+              type: "publication",
+              proposalId: proposal.id,
+              versionN: proposal.versionN,
+              carnetN: carnetN(view, work.id),
             },
           })),
       ),
@@ -265,9 +347,10 @@ export function buildNeedsYou(
     (mission) => !mission.parentId,
   );
   const items = RULES.flatMap(({ find, ...rule }) =>
-    find(view, missions).map(({ sourceId, ...found }) => ({
+    find(view, missions).map(({ sourceId, decision = null, ...found }) => ({
       ...rule,
       ...found,
+      decision,
       id: `${rule.kind}:${sourceId}`,
     })),
   ).sort(byUrgency);

@@ -12,9 +12,10 @@ import { createAgentEngine, type AgentEngineOptions } from '../src/agent-engine.
 import { createAgentRoutes } from '../src/agent-http.js';
 import { createAgentWorker } from '../src/agent-worker.js';
 import { missionOrigins } from '../src/routines.js';
-import { openMissions, titleOf } from '../src/missions.js';
+import { MissionsLockedError, openMissions, titleOf, type CoordinationDeps } from '../src/missions.js';
 import { checkProjectPath, parseCheckCommand } from '../src/project-guard.js';
 import { admissionIn } from './fixtures/admission.js';
+import { viewTypes } from './fixtures/view-types.js';
 
 const fixture = fileURLToPath(new URL('./fixtures/fake-agent-server.js', import.meta.url));
 
@@ -210,6 +211,18 @@ test('a server stop mid-attempt survives restart as an unknown result, never res
   } finally { await second.close(); box.cleanup(); }
 });
 
+test('a second instance of the registry is refused with the text the desktop launcher reads', () => {
+  const box = sandbox();
+  const { dataDir, minoRoot, home } = box;
+  const options = { path: join(dataDir, 'm.sqlite'), minoRoot, dataDir, home, admission: admissionIn(dataDir) };
+  const one = openMissions(options);
+  try {
+    // `desktop/src/backend.ts:374` finds a locked registry by this text: copy its expression again if it changes.
+    assert.throws(() => openMissions(options), error => error instanceof MissionsLockedError
+      && /Une autre instance de Mino utilise déjà/.test(error.message));
+  } finally { one.close(); box.cleanup(); }
+});
+
 test('a crash while the registry marks an attempt running is recovered as interrupted on the next open', () => {
   const box = sandbox();
   try {
@@ -288,11 +301,21 @@ test('approvals are declined and recorded, and a tool outside the allowed set st
 
 test('a paired device can follow and steer missions but cannot hand a folder to Mino', async () => {
   const h = harness('edit');
-  const routes = createAgentRoutes({ missions: h.missions, worker: h.worker, engine: h.engine, longPollMs: 50 });
+  // A coordinated mission needs the chat: the lead's identity and the message it comes from.
+  const lead = { botId: 'nova', name: 'Nova', shape: 'radish', color: '#5b7bd5' };
+  const coordination: CoordinationDeps = {
+    bot: id => id === 'nova' ? lead : null,
+    origin: id => id === 'msg-origine' ? { text: 'Ajoute une page.' } : null,
+  };
+  const routes = createAgentRoutes({ missions: h.missions, worker: h.worker, engine: h.engine, longPollMs: 50, coordination });
+  // As the phone server does, the caller checks the device again after a wait: a revoked device gets 401.
+  let revoked = false;
+  const recheck = () => { if (revoked) throw new Error('Appareil retiré.'); };
   const server: Server = createServer((req, res) => {
     const url = new URL(req.url ?? '/', 'http://x');
     const scope = url.pathname.startsWith('/m/') ? 'device' : 'pc';
-    void routes.handle(req, res, url, scope).then(handled => { if (!handled) { res.writeHead(404); res.end(); } });
+    const answer = (status: number) => { res.writeHead(status); res.end(); };
+    void routes.handle(req, res, url, scope, recheck).then(handled => { if (!handled) answer(404); }, () => answer(401));
   });
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
   const address = server.address();
@@ -304,6 +327,15 @@ test('a paired device can follow and steer missions but cannot hand a folder to 
     const pcAdd = await post('/api/agents/commands', { type: 'project.add', requestId: 'req-pc-add-1', path: h.box.project });
     const added = await pcAdd.json() as { ok: boolean; id: string };
     assert.ok(added.ok);
+    const reused = await post('/api/agents/commands', { type: 'project.add', requestId: 'req-pc-add-1', path: `${h.box.project}-autre` });
+    // The page reads a refusal as `refused` only when it carries `ok`, `code`, `message` and the view (`src/api.ts`).
+    const refusal = await reused.json() as { ok?: unknown; code?: unknown; message?: unknown; view?: object };
+    const message = 'Cet identifiant de demande a déjà servi pour une autre commande.';
+    const answered = [reused.status, refusal.ok, refusal.code, refusal.message];
+    assert.deepEqual(answered, [409, false, 'duplicate', message], 'a refusal other than not_found answers 409');
+    const agentsView = await (await fetch(`${base}/api/agents/view`)).json() as object;
+    // The page reads the lists of this view: a field of another type, such as a `null` queue, breaks it.
+    assert.deepEqual(viewTypes(refusal.view ?? {}), viewTypes(agentsView), 'a 409 refusal carries the whole missions view, with its field types');
     const phoneMission = await post('/m/agents/commands', { type: 'mission.create', requestId: 'req-phone-msn', projectId: added.id, goal: 'Depuis le téléphone', model: null, effort: null });
     const createdMission = await phoneMission.json() as { ok: boolean; id: string; view: { missions: unknown[] } };
     assert.ok(createdMission.ok);
@@ -311,8 +343,39 @@ test('a paired device can follow and steer missions but cannot hand a folder to 
     const detail = await (await fetch(`${base}/m/agents/missions/${createdMission.id}`)).json() as { mission: { status: string }; project: { name: string } };
     assert.equal(detail.mission.status, 'review');
     assert.equal(detail.project.name, 'site');
+    // The lead's turn ends without a decision: the coordinated mission waits for the person, with its lead and shared budget.
+    const coordinated = await post('/api/agents/commands', {
+      type: 'mission.create', requestId: 'req-pc-coord', projectId: added.id, goal: 'Une page', model: null, effort: null,
+      mode: 'coordinated', leadBotId: 'nova', origin: { messageId: 'msg-origine' },
+    });
+    const coordinatedReply = await coordinated.json() as { ok: boolean; id: string };
+    assert.ok(coordinatedReply.ok, JSON.stringify(coordinatedReply));
+    const coordinatedId = coordinatedReply.id;
+    const waiting = await h.settle(coordinatedId, s => s === 'waiting');
+    // One turn of the lead, out of the shared budget of a coordinated mission (`AGENT_LIMITS.coordinatedAttempts`).
+    assert.deepEqual([waiting?.lead, waiting?.tree, typeof waiting?.waiting], [lead, { used: 1, max: 8 }, 'string']);
+    // The page and the phone read these answers without a schema: each field as the missions give it, a finished attempt included.
+    const asSource = (value: unknown) => JSON.parse(JSON.stringify(value)) as unknown;
+    const source = h.missions.detail(createdMission.id);
+    const project = h.missions.view().projects.find(item => item.id === source?.projectId) ?? null;
+    for (const prefix of ['/api', '/m']) {
+      for (const id of [createdMission.id, coordinatedId]) {
+        const read = await (await fetch(`${base}${prefix}/agents/missions/${id}`)).json();
+        assert.deepEqual(read, asSource({ rev: h.missions.rev, mission: h.missions.detail(id), project }), `${prefix}/agents/missions/${id}`);
+      }
+      const projects = h.missions.view().projects.filter(item => prefix === '/api' || !item.archived);
+      const agents = await (await fetch(`${base}${prefix}/agents/view`)).json();
+      assert.deepEqual(agents, asSource({ ...h.missions.view(), projects, engine: h.engine.status() }), `${prefix}/agents/view`);
+    }
+    assert.notEqual(source?.attempts.at(-1)?.endedAt ?? null, null, 'a finished attempt');
     const invalid = await post('/m/agents/commands', { type: 'shell', command: 'rm -rf /' });
     assert.equal(invalid.status, 422);
+    const waitingMission = fetch(`${base}/m/agents/missions/${createdMission.id}?after=${h.missions.rev}`);
+    const waitingView = fetch(`${base}/m/agents/view?after=${h.missions.rev}`);
+    await new Promise(resolve => setTimeout(resolve, 10));
+    revoked = true;
+    assert.equal((await waitingMission).status, 401, 'a device revoked during the wait gets no mission');
+    assert.equal((await waitingView).status, 401, 'a device revoked during the wait gets no view');
   } finally {
     server.close();
     await h.close();
