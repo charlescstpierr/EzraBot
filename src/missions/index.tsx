@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type MouseEvent } from "react";
 import { ArrowLeft, ArrowRight, Folder, Target, Users } from "lucide-react";
 import type { MissionMode, ProjectView } from "../../server/src/agent-protocol";
 import { AGENT_LIMITS } from "../protocol-lite";
@@ -20,6 +20,13 @@ const STAGES = [
   { id: "verify", step: "Vérifier", title: "Vérifier avant de confier" },
 ] as const;
 type Stage = (typeof STAGES)[number]["id"];
+type Tap = { x: number; y: number; at: number };
+const REPEAT_MS = 500,
+  REPEAT_PX = 48;
+const tapOf = (event: MouseEvent): Tap | null =>
+  event.detail
+    ? { x: event.clientX, y: event.clientY, at: event.timeStamp }
+    : null;
 
 export function MissionForm({
   port,
@@ -42,7 +49,8 @@ export function MissionForm({
   const form = useRef<HTMLFormElement>(null),
     heading = useRef<HTMLHeadingElement>(null),
     goalField = useRef<HTMLTextAreaElement>(null),
-    moved = useRef(false);
+    moved = useRef(false),
+    stageTap = useRef<Tap | null>(null);
   useEffect(() => {
     if (moved.current) heading.current?.focus();
   }, [stage]);
@@ -63,8 +71,9 @@ export function MissionForm({
   const index = STAGES.findIndex((s) => s.id === stage);
   const set = (patch: Partial<MissionDraft>) =>
     setDraft((current) => ({ ...current, ...patch }));
-  const go = (next: Stage) => {
+  const go = (next: Stage, event?: MouseEvent) => {
     moved.current = true;
+    stageTap.current = event ? tapOf(event) : null;
     setStage(next);
   };
   function completed(outcome: AgentsOutcome) {
@@ -74,16 +83,30 @@ export function MissionForm({
     }
   }
   // Only the fields of the prepare stage are in the form, so the browser checks only them.
-  function verify() {
+  function verify(event?: MouseEvent) {
     goalField.current?.setCustomValidity(
       draft.goal && !goal ? "Écrivez l’objectif." : "",
     );
-    if (form.current?.reportValidity()) go("verify");
+    if (form.current?.reportValidity()) go("verify", event);
   }
   return (
     <form
       ref={form}
       className="missions-form"
+      onClickCapture={(event) => {
+        const tap = tapOf(event),
+          last = stageTap.current;
+        if (
+          !tap ||
+          !last ||
+          tap.at - last.at > REPEAT_MS ||
+          Math.hypot(tap.x - last.x, tap.y - last.y) > REPEAT_PX
+        )
+          return;
+        stageTap.current = tap;
+        event.preventDefault();
+        event.stopPropagation();
+      }}
       onSubmit={(event) => {
         event.preventDefault();
         if (stage === "prepare") return verify();
@@ -258,7 +281,7 @@ export function MissionForm({
             <button
               type="button"
               disabled={command.locked}
-              onClick={() => go("prepare")}
+              onClick={(event) => go("prepare", event)}
             >
               <ArrowLeft size={16} aria-hidden="true" />
               Modifier
@@ -267,10 +290,6 @@ export function MissionForm({
               type="submit"
               className="missions-primary"
               disabled={command.locked || Boolean(problem)}
-              // The second click of a double click on « Vérifier » lands here: only a single click confirms.
-              onClick={(event) => {
-                if (event.detail > 1) event.preventDefault();
-              }}
             >
               Confier la mission
               <ArrowRight size={16} aria-hidden="true" />

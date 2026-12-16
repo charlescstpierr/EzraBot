@@ -121,6 +121,36 @@ async function newMission(page: Page) {
     .click();
 }
 
+async function propose(page: Page, coordinated = false) {
+  const proposal: MessageView = {
+    id: "qa-proposal",
+    threadBotId: "mino",
+    role: "assistant",
+    botId: "mino",
+    text: "Proposition de recette",
+    workId: "",
+    attachments: [],
+    mentions: [],
+    createdAt: "2026-01-01",
+    stamp: null,
+    taskStep: null,
+    trigger: null,
+    handoff: {
+      goal: "Vérifier une proposition",
+      coordinated,
+      why: "Travail dans le dossier autorisé",
+    },
+    visualsAllowed: false,
+  };
+  await page.route("**/api/view*", async (route) => {
+    const response = await route.fetch();
+    const app: AppView = await response.json();
+    app.messages.push(proposal);
+    await route.fulfill({ json: app });
+  });
+  return proposal;
+}
+
 test("préparer ne démarre rien et un résultat inconnu garde la même commande", async ({
   page,
 }) => {
@@ -157,10 +187,6 @@ test("préparer ne démarre rien et un résultat inconnu garde la même commande
   await expect(review).toContainText(project.name);
   await expect(review).toContainText(project.path);
   await expect(review).toContainText("Nova responsable");
-  // The second click of a double click never confirms, wherever it lands.
-  await page
-    .getByRole("button", { name: "Confier la mission", exact: true })
-    .dispatchEvent("click", { detail: 2 });
   expect(commands).toHaveLength(0);
   await page.locator(".missions-form").evaluate((form: HTMLFormElement) => {
     form.requestSubmit();
@@ -271,32 +297,7 @@ test("la proposition conserve son origine et ouvre la mission dédupliquée", as
   const detail = mission();
   detail.originMessageId = "qa-proposal";
   const view = await fixtures(page, detail);
-  const proposal: MessageView = {
-    id: "qa-proposal",
-    threadBotId: "mino",
-    role: "assistant",
-    botId: "mino",
-    text: "Proposition de recette",
-    workId: "",
-    attachments: [],
-    mentions: [],
-    createdAt: "2026-01-01",
-    stamp: null,
-    taskStep: null,
-    trigger: null,
-    handoff: {
-      goal: "Vérifier une proposition",
-      coordinated: false,
-      why: "Travail dans le dossier autorisé",
-    },
-    visualsAllowed: false,
-  };
-  await page.route("**/api/view*", async (route) => {
-    const response = await route.fetch();
-    const app: AppView = await response.json();
-    app.messages.push(proposal);
-    await route.fulfill({ json: app });
-  });
+  const proposal = await propose(page);
   const commands: AgentCommand[] = [];
   await page.route("**/api/agents/commands", (route) => {
     commands.push(route.request().postDataJSON());
@@ -319,6 +320,7 @@ test("la proposition conserve son origine et ouvre la mission dédupliquée", as
   );
   await expect(card.locator(".missions-review")).toContainText("Un exécutant");
   expect(commands).toHaveLength(0);
+  await page.waitForTimeout(600);
   await card
     .getByRole("button", { name: "Confier la mission", exact: true })
     .click();
@@ -407,4 +409,88 @@ test("le retour garde la saisie et un dossier retiré bloque la confirmation", a
   await page.getByRole("button", { name: "Modifier", exact: true }).click();
   await expect(folder.locator(`option[value="${project.id}"]`)).toHaveCount(0);
   expect(commands).toHaveLength(1);
+});
+
+test.describe("au toucher", () => {
+  test.use({ hasTouch: true, viewport: { width: 390, height: 844 } });
+  async function doubleTap(page: Page, shift = 0) {
+    const box = await page
+      .getByRole("button", { name: "Vérifier", exact: true })
+      .boundingBox();
+    const x = box!.x + box!.width / 2,
+      y = box!.y + box!.height / 2;
+    await page.touchscreen.tap(x, y);
+    await page.waitForTimeout(120);
+    await page.touchscreen.tap(x + shift, y);
+    return { x, y };
+  }
+
+  for (const coordinated of [false, true])
+    test(`deux touchers sur « Vérifier » ne confient rien depuis le fil (${coordinated ? "coordonnée" : "directe"})`, async ({
+      page,
+    }) => {
+      await fixtures(page);
+      await propose(page, coordinated);
+      const commands: AgentCommand[] = [];
+      await page.route("**/api/agents/commands", (route) => {
+        commands.push(route.request().postDataJSON());
+        return route.abort();
+      });
+      await page.goto("/");
+      const card = page.getByRole("region", { name: "Mission avec Mino" });
+      await card.getByLabel("Dossier de la mission").selectOption(project.id);
+      if (coordinated)
+        await card
+          .getByLabel("Responsable de la mission")
+          .selectOption({ label: "Nova" });
+      const confirm = card.getByRole("button", {
+        name: "Confier la mission",
+        exact: true,
+      });
+      const { x, y } = await doubleTap(page, 21);
+      await expect(confirm).toBeVisible();
+      await page.waitForTimeout(200);
+      expect(commands).toHaveLength(0);
+      await page.waitForTimeout(600);
+      await page.touchscreen.tap(x + 21, y);
+      await expect.poll(() => commands.length).toBe(1);
+      expect(commands[0]).toMatchObject({
+        type: "mission.create",
+        mode: coordinated ? "coordinated" : "direct",
+      });
+    });
+
+  test("deux touchers sur « Vérifier » ne ferment pas la préparation depuis Missions", async ({
+    page,
+  }) => {
+    await fixtures(page);
+    await page.goto("/");
+    await page.getByRole("button", { name: "Ouvrir le menu" }).click();
+    await page.getByRole("button", { name: "Missions", exact: true }).click();
+    await page
+      .getByRole("button", { name: "Nouvelle mission", exact: true })
+      .click();
+    await page.getByLabel("Objectif à confier").fill("Préparer la recette");
+    await page.getByLabel("Dossier de la mission").selectOption(project.id);
+    await page
+      .getByLabel("Organisation de la mission")
+      .selectOption("coordinated");
+    await page
+      .getByLabel("Responsable de la mission")
+      .selectOption({ label: "Nova" });
+    await doubleTap(page);
+    await expect(
+      page.getByRole("heading", { name: /Étape 2 sur 2/ }),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("button", { name: "Fermer la préparation" }),
+    ).toBeVisible();
+    await page.getByRole("button", { name: "Modifier", exact: true }).tap();
+    await expect(page.getByLabel("Objectif à confier")).toHaveValue(
+      "Préparer la recette",
+    );
+    await expect(page.getByLabel("Dossier de la mission")).toHaveValue(
+      project.id,
+    );
+  });
 });
