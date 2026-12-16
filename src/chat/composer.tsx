@@ -122,7 +122,6 @@ export function ChatComposer({
   source,
   drafts,
   book,
-  aside,
   pickThread,
   dictation,
   speech,
@@ -136,7 +135,6 @@ export function ChatComposer({
   source: SourceChoice | undefined;
   drafts: DraftBook;
   book: SendBook;
-  aside: ReactNode;
   pickThread(id: string): void;
   dictation: ReturnType<typeof useDictation>;
   speech: ReturnType<typeof useSpeechPlayback>;
@@ -956,7 +954,6 @@ export function ChatComposer({
         locked={pending !== null}
         remove={removeStaged}
       />
-      {aside}
       <div
         className={
           dictation.listening

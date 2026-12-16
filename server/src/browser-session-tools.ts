@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { BROWSER_READ } from './admission.js';
 import { BROWSER_READ_LIMITS, type BuiltinRun, type Prepared } from './builtin-reads.js';
 import { validateBrowserUrl } from './browser-sandbox.js';
-import { SESSION_ID, type BrowserSessionRegistry, type ClickInput, type ConfirmAgentPause, type SessionResult } from './browser-session.js';
+import { SESSION_ID, type BrowserSessionRegistry, type ClickInput, type ConfirmAgentPause, type SessionOrigin, type SessionResult } from './browser-session.js';
 import type { ToolReply, ToolSpec } from './engine.js';
 import { externalData } from './mcp-client.js';
 
@@ -17,8 +17,11 @@ export type SessionTool = {
   capability: typeof BROWSER_READ;
   revision: string;
   mutating: boolean;
-  /** Checks the arguments and, for a mutating step, waits for the PC. A refusal sends nothing and reserves nothing. */
-  prepare(args: unknown, signal?: AbortSignal): Promise<Prepared>;
+  /**
+   * Checks the arguments and, for a mutating step, waits for the PC. A refusal sends nothing and reserves nothing.
+   * `origin` is the chat work of the turn: a session opened here keeps it, so the conversation that asked shows it.
+   */
+  prepare(args: unknown, signal?: AbortSignal, origin?: SessionOrigin): Promise<Prepared>;
 };
 
 export type BrowserSessionTools = {
@@ -116,7 +119,7 @@ export function createBrowserSessionTools(options: { registry: BrowserSessionReg
     tool('browser_session_open', false,
       `Ouvre une adresse web publique dans une session de navigateur isolée que la personne voit en direct sur le PC (« Navigateur des Bots »), puis rend l’identifiant de la session, son adresse et son texte visible. Une session reste sur l’hôte qu’elle a ouvert. ${SNAPSHOT_NOTE}`,
       { type: 'object', additionalProperties: false, required: ['url'], properties: { url: URL_SCHEMA, sessionId: { ...ID_SCHEMA, description: 'Identifiant voulu ; sans valeur, Mino en choisit un.' } } },
-      async args => {
+      async (args, _signal, origin) => {
         const parsed = OpenArgs.safeParse(args);
         if (!parsed.success) return refused('Ouverture refusée : donnez « url » et, au besoin, « sessionId » (1 à 64 lettres, chiffres, « _ » ou « - »). Rien n’a été ouvert.');
         const checked = validateBrowserUrl(parsed.data.url);
@@ -125,7 +128,7 @@ export function createBrowserSessionTools(options: { registry: BrowserSessionReg
         return {
           ok: true,
           run: async () => {
-            const opened = await registry.open(sessionId, checked.url.href);
+            const opened = await registry.open(sessionId, checked.url.href, origin ?? null);
             return opened.ok ? page(sessionId, `Session « ${sessionId} » ouverte sur ${opened.value.url}. La personne la voit sur le PC.`) : failed(opened, 'ouverture');
           },
         };

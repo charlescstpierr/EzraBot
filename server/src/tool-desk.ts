@@ -641,7 +641,7 @@ export function createActionDesk(options: {
       if (auditable(read)) ledger.recordBuiltinAudit({ toolkit: read.toolkit, toolName: read.spec.name, decision: 'blocked_policy', reason: capped.text, sourceKind: source.kind });
       return capped;
     }
-    const prepared = 'mutating' in read ? await read.prepare(call.arguments, signal) : read.prepare(call.arguments);
+    const prepared = 'mutating' in read ? await read.prepare(call.arguments, signal, { workId: source.id }) : read.prepare(call.arguments);
     if (stopping) return { success: false, text: 'Action refusée : Mino s’arrête. Rien n’a été fait.' };
     return readBuiltin(source, read, prepared, signal);
   }

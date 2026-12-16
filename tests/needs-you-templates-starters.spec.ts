@@ -219,7 +219,7 @@ test("un modèle préremplit le Bot, enregistre ses consignes et ouvre un fil vi
   await expect(page.locator(".bot-title")).toHaveText(name);
   const message = page.getByRole("textbox", { name: "Message", exact: true });
   await expect(message).toHaveAttribute("placeholder", `Demander à ${name}…`);
-  await expect(page.locator(".ez-chat-scroll")).toHaveText("");
+  await expect(page.locator(".ez-chat-scroll > :not(.ez-chat-browser)")).toHaveCount(0);
   expect(sent.some((command) => command.type === "message.say")).toBe(false);
 
   await deleteCharacter(page, name);

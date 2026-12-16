@@ -15,10 +15,12 @@ export type BrowserSessionErrorCode =
 
 /** An agent step that changes the page and waits for the person on the PC: `POST /:id/approval` answers it. */
 export type BrowserSessionApproval = { id: string; action: 'click' | 'type'; detail: string; requestedAt: number };
+/** The chat work whose Bot opened the session. Null for a session opened from the PC panel. */
+export type BrowserSessionOrigin = { workId: string };
 /** What the page sees of a session. No container name, DevTools pipe, host path or lease id. */
 export type BrowserSessionView = {
   id: string; mode: BrowserSessionMode; generation: number; url: string; viewerCount: number; lastActivityAt: number; hasFrame: boolean; frameSeq: number;
-  approval: BrowserSessionApproval | null;
+  approval: BrowserSessionApproval | null; origin: BrowserSessionOrigin | null;
 };
 /** The `session` SSE event: a full view, or the mode and the reason when the stream ends early. */
 export type BrowserSessionStreamState = Pick<BrowserSessionView, 'id' | 'mode'> & Partial<BrowserSessionView> & { error?: string; code?: BrowserSessionErrorCode };

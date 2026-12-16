@@ -62,7 +62,7 @@ for (const viewport of [
     await expect(open).toBeFocused();
     await page.keyboard.press("Enter");
     await expect(page.locator(".bot-title")).toHaveText("Pixel");
-    await expect(page.locator(".ez-chat-scroll")).toHaveText("");
+    await expect(page.locator(".ez-chat-scroll > :not(.ez-chat-browser)")).toHaveCount(0);
     expect(sent.filter((type) => type !== "bot.select")).toEqual([]);
     // The specs after this one start on Mino, as on a fresh server.
     await botList(page).waitFor({ state: "detached" });

@@ -48,7 +48,7 @@ const ApprovalSchema = z.strictObject({ approvalId: z.string().min(1).max(64), a
 const isJson = (req: IncomingMessage) => (req.headers['content-type'] ?? '').split(';')[0]!.trim().toLowerCase() === 'application/json';
 const view = (info: SessionInfo): BrowserSessionView => ({
   id: info.sessionId, mode: info.mode, generation: info.generation, url: info.url, viewerCount: info.viewers.length, lastActivityAt: info.lastActivityAt,
-  hasFrame: info.frameSeq > 0, frameSeq: info.frameSeq, approval: info.approval,
+  hasFrame: info.frameSeq > 0, frameSeq: info.frameSeq, approval: info.approval, origin: info.origin,
 });
 
 const frameEvent = (frame: Frame): BrowserSessionFrameEvent => ({
@@ -142,6 +142,10 @@ export function createBrowserSessionHttpHandler(options: BrowserSessionHttpOptio
       if (!found) return unknown();
       if (found.mode === 'closed') return refuse('closed', 'La session de navigateur est fermée.');
       if (found.viewers.length >= MAX_STREAM_VIEWERS) return refuse('viewers', `${MAX_STREAM_VIEWERS} spectateurs regardent déjà cette session.`);
+      if (url.searchParams.get('preview') === '1') {
+        if (found.mode === 'paused') return refuse('busy', 'La session est en veille.');
+        if (found.viewers.length >= MAX_STREAM_VIEWERS - 1) return refuse('viewers', 'La dernière place est réservée au panneau du navigateur.');
+      }
       const controllerId = url.searchParams.get('controllerId');
       if (controllerId !== null && !SESSION_ID.test(controllerId)) return refuse('bad_input', 'Identifiant de contrôleur invalide.');
       const added = await stream(id, req, res, controllerId);

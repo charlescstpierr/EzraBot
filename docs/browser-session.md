@@ -1,6 +1,6 @@
 # Sessions Chromium isolées
 
-Ce document décrit le moteur serveur des sessions de navigateur persistantes (#37), ses routes HTTP/SSE, la prise de main humaine (#38), le pont de chat (#109) et le panneau React qui les lit. Les routes sont montées dans `http.ts` et le panneau dans `src/main.tsx`, sous la vue « Navigateur des Bots ». Une carte dans la conversation montre aussi la session ouverte et ses demandes d’accord.
+Ce document décrit le moteur serveur des sessions de navigateur persistantes (#37), ses routes HTTP/SSE, la prise de main humaine (#38), le pont de chat (#109) et le panneau React qui les lit. Les routes sont montées dans `http.ts` et le panneau dans `src/main.tsx`, sous la vue « Navigateur des Bots ». Dans la conversation, la session qu’un Bot de ce fil a ouverte montre son écran en direct, et une session ouverte depuis le PC garde une carte courte.
 
 ## Modèle
 
@@ -17,6 +17,7 @@ Ce document décrit le moteur serveur des sessions de navigateur persistantes (#
 | `claim` | Le contrôleur qui demande la main (`pausing_agent`), puis son bail (`control`). Vide dans les autres modes. |
 | `uncertain` | Les 16 dernières actions de l’agent à l’issue inconnue (`status: 'unknown'`). |
 | `approval` | Le clic ou la saisie de l’agent qui attend la réponse du PC : `{ id, action, detail, requestedAt }`. Au plus une par session. |
+| `origin` | `{ workId }` : le travail de chat dont le tour a ouvert la session par `browser_session_open`. `null` pour une session ouverte par `POST`. Fixé à l’ouverture, jamais modifié. |
 | `lastFrame` | La dernière trame PNG du screencast, avec taille, heure et numéro. |
 | `lastActivityAt` | La dernière action ou le dernier mouvement de spectateur. |
 
@@ -72,7 +73,7 @@ Une personne prend la main seulement après la pause confirmée de l’agent. Un
 
 | Route | Réponse |
 | --- | --- |
-| `GET /api/browser-sessions` | `200 { ok, sessions }`. Chaque vue : `id`, `mode`, `generation`, `url`, `viewerCount`, `lastActivityAt`, `hasFrame`, `frameSeq`, `approval` (`null` ou `{ id, action, detail, requestedAt }`). |
+| `GET /api/browser-sessions` | `200 { ok, sessions }`. Chaque vue : `id`, `mode`, `generation`, `url`, `viewerCount`, `lastActivityAt`, `hasFrame`, `frameSeq`, `approval` (`null` ou `{ id, action, detail, requestedAt }`), `origin` (`null` ou `{ workId }`). |
 | `POST /api/browser-sessions` | Corps `{ url, sessionId? }` (Zod strict, `application/json`). Sans `sessionId`, le serveur tire `pc-<8 hex>`. `open` vérifie l’adresse publique. `201 { ok, session }` ; `400 bad_url` (adresse locale, privée ou hors http/https) ; `400 bad_input` ; `409 exists` ; `429 limit` ; `415` sans JSON ; `502 failed` si Chromium ne démarre pas. |
 | `GET /api/browser-sessions/:id/frame` | `200 image/png` avec `Cache-Control: no-store` et `X-Frame-Seq` ; `204` sans trame ; `404` pour une session inconnue. |
 | `GET /api/browser-sessions/:id/stream` | Flux SSE, voir plus bas. `404` inconnue, `409` fermée (aussi pendant le réveil), `429 viewers` au-delà de 4 spectateurs, `502 failed` si le réveil échoue. |
@@ -127,14 +128,23 @@ Un flux ouvert avec `?controllerId=<id>` lie ce contrôleur au flux. Quand ce fl
 - **Texte rendu.** Le texte (32 Kio au plus) part dans `externalData` : une donnée externe non fiable, jamais une consigne.
 - **Approbation.** Un clic ou une saisie appelle `registry.askApproval`. La vue de la session porte alors `approval` (« Cliquer sur « #id » », « Saisir « texte » dans « #champ » »), le flux SSE la pousse, et le panneau montre « Approuver » et « Refuser ». L’action part seulement après « Approuver ». Un refus, la fin du tour, un délai de 2 min, une prise de main ou une fermeture ferment l’approbation sans rien envoyer. Aucune règle ne peut l’approuver.
 - **Origine.** Le bureau offre ces outils à une demande de chat de la personne ou d’une routine, jamais à un événement (`untrusted`), à une mission ou à une demande dont l’origine est illisible. Le magasin ne les nomme jamais pour un événement, et le bureau les retire aussi d’une demande d’événement forgée.
+- **Fil de la session.** `tool-desk.ts` passe à `prepare` le travail du tour (`{ workId }`). `browser_session_open` le garde comme `origin` de la session. Le modèle ne peut pas le fixer : un argument `origin` est refusé par le schéma strict.
 - **Lectures par tour.** Chaque appel prend une des 5 places de lecture du tour.
 - **`confirmAgentPause`.** Le pont compte ses étapes en cours par session, de l’attente d’approbation à la réponse de la page. `confirmAgentPause({ sessionId })` attend leur fin, puis répond `true`. Il ne bloque jamais : une approbation en attente est déjà fermée par la demande de main, et une étape en file reçoit `takeover_pending` à son tour. Le registre reste le dernier garde : toute étape qui arrive après la demande de main répond `takeover_pending` ou `human_control`, donc aucune action fantôme ne part après la prise de main.
 
 ## Panneau React
 
-`BrowserSessionPanel` (`src/browser-session/index.tsx`) prend `{ csrfToken, baseUrl?, sessions?, onError?, watch? }`. Dans l’application, le bouton « Navigateur des Bots » des Préférences ouvre la vue `page: "browser"`. Elle monte le panneau avec le jeton de la page et sans `sessions` : le panneau lit lui-même la liste. `watch` choisit une session et la regarde dès l’ouverture.
+`BrowserSessionPanel` (`src/browser-session/panel.tsx`) prend `{ csrfToken, baseUrl?, sessions?, onError?, watch? }`. Dans l’application, le bouton « Navigateur des Bots » des Préférences ouvre la vue `page: "browser"`. Elle monte le panneau avec le jeton de la page et sans `sessions` : le panneau lit lui-même la liste. `watch` choisit une session et la regarde dès l’ouverture.
 
-`BrowserSessionCard` (même fichier) prend `{ csrfToken, baseUrl?, onOpen }` et s’affiche au-dessus de la barre d’écriture. Elle relit la liste toutes les 5 s et montre la première session ouverte, de préférence celle qui attend un accord. « Approuver » et « Refuser » envoient `POST …/{id}/approval`. « Regarder » appelle `onOpen(sessionId)`, qui ouvre la vue `page: "browser"` avec cette session. Une région `role="status"` annonce chaque nouvelle demande. Si le serveur répond `503`, la carte cesse de relire la liste.
+`BrowserSessionCard` (`src/browser-session/index.tsx`) prend `{ csrfToken, baseUrl?, thread, works, bots, onOpen }`. `ChatPage` la place dans le fil, sous les derniers messages : elle défile avec eux. Tant que la personne suit le bas du fil, le fil reste en bas quand la carte grandit. Elle relit la liste toutes les 5 s. Si le serveur répond `503`, elle cesse de la relire.
+
+- **Session du fil.** Une session dont `origin.workId` est un travail de ce fil (`work.threadBotId` et `work.threadId`) montre un aperçu (`src/browser-session/preview.tsx`) : le titre du travail, « Navigateur de <Bot> » avec l’état (`Connexion…`, `En direct`, `En veille`, `Hors ligne`), un point vert pendant le direct, l’écran, puis sous la carte l’activité lue dans la vue (accord attendu, pause, main humaine, veille ou adresse courante). Un autre fil peut afficher la carte courte pour un accord en attente, sans diffuser l’écran.
+- **Écran.** L’aperçu laisse la dernière place au panneau et lit `GET …/{id}/stream?preview=1` sans `controllerId` : il observe seulement et ne prend jamais la main. L’état est `waiting`, `live` (dernière trame) ou `offline` (raison du refus ou de la coupure), toujours lié à l’id de la session : une trame d’une autre session ne s’affiche jamais. Le flux s’ouvre seulement quand l’écran est visible (`IntersectionObserver`, onglet visible) et que la session n’est pas en veille, donc l’aperçu ne réveille pas une session et laisse la veille automatique agir hors de la vue. Après un refus ou une coupure réseau, il réessaie après 5 s. Il s’arrête (`AbortController`) au départ du fil, au démontage et hors de la vue.
+- **Zoom.** Un appui sur l’écran, ou le bouton « Agrandir l’aperçu » (`aria-pressed`), double l’écran sur place avec défilement horizontal. Le zoom vise le point touché ou le centre avec le bouton. Un second appui le réduit. Le zoom n’envoie rien au serveur.
+- **Accord et vue complète.** « Approuver » et « Refuser » envoient `POST …/{id}/approval`. « Regarder » appelle `onOpen(sessionId)`, qui ouvre la vue `page: "browser"` avec cette session et ses commandes.
+- **Session du PC.** Une session sans `origin` garde la carte courte dans chaque fil : son adresse, sa demande d’accord et « Regarder ». Le fil en montre une seule, de préférence celle qui attend un accord.
+- Une seule région `role="status"` annonce chaque nouvelle demande des sessions affichées.
+- `src/browser-session/stream.ts` lit le flux SSE pour l’aperçu et pour le panneau.
 
 - La vue est une `content-page` (marges et points de rupture de l’application, comme la Gouvernance). `src/main.tsx` importe `./style.css` avant les vues : dans `react-app.css`, les règles globales viennent d’abord et les feuilles des vues gagnent chaque égalité.
 - Le formulaire « Ouvrir une session » envoie l’adresse à `POST /api/browser-sessions` avec `x-mino-csrf`, choisit la nouvelle session et affiche le refus du serveur.
@@ -172,6 +182,8 @@ Une étiquette distincte (`mino.browser-session`) protège les sessions : le net
 - Une session web ne change pas d’hôte. Pour un autre hôte, ouvrir une autre session.
 - Fermer une session en veille attend jusqu’à 2 s la réponse de Chromium gelé, puis supprime le conteneur.
 - Le screencast tourne tant que la session est éveillée, même sans spectateur.
+- L’aperçu du fil compte comme un spectateur tant qu’il est visible : la veille automatique attend qu’il sorte de la vue, et il prend une des 4 places de flux. Un flux coupé reprend quand l’écran revient dans la vue.
+- Une session ouverte par un Bot reste dans le fil de son ouverture, même si un tour d’un autre fil l’utilise ensuite.
 
 ## Vérification
 
@@ -182,18 +194,20 @@ npm run build --prefix server
 node --test --test-concurrency=1 --test-global-setup=server/dist/test/global-setup.js \
   server/dist/test/browser-session.test.js server/dist/test/browser-session-http.test.js server/dist/test/browser-takeover.test.js \
   server/dist/test/browser-session-mount.test.js server/dist/test/browser-session-tools.test.js
-npm run build && npx playwright test tests/browser-session-app.spec.ts tests/browser-session-panel.spec.ts
+npm run build && npx playwright test tests/browser-session-app.spec.ts tests/browser-session-panel.spec.ts tests/browser-session-preview.spec.ts
 ```
 
 `browser-takeover.test.ts` vérifie la prise de main pendant une action, la pause lente (`pause_timeout`), la pause en échec ou incertaine (`pause_failed`), deux contrôleurs concurrents (un `200`, un `409 conflict`), le bail ou la génération périmés (`409 stale_lease`, aucun appel au pilote), la déconnexion et le retrait (`403 observe_only` ensuite) et l’action incertaine jamais rejouée, avec un instantané frais à la restitution. Il vérifie aussi trois courses : une prise de main pendant le gel par `suspend` (bail seulement après le dégel), `navigate` sous contrôle ou pendant une résolution DNS lente (aucune navigation), et un `click` ou un `type` en `timeout` dont le `mousePressed` répond après le bail (aucun `mouseReleased`, aucun texte).
 
 `browser-session-mount.test.ts` lance le vrai `createHttpServer` avec le registre et un faux pilote (`test/fixtures/fake-session-driver.ts`). Il vérifie la liste, la trame, le flux, la veille, le réveil, `403 observe_only` et `DELETE` par l’application. Il vérifie aussi les gardes : `403` sans jeton ou d’une autre origine, `403` pour un POST ou un DELETE sans origine locale, `421` pour un autre hôte, sans aucun appel au pilote. Il vérifie enfin l’arrêt comme dans `main.ts` : serveur fermé, puis `closeAll()`, aucun conteneur, aucune nouvelle session. Sans registre, les routes répondent `503`.
 
-`tests/browser-session-app.spec.ts` (Playwright) ouvre l’application du serveur QA. Ce serveur ouvre une session synthétique `poste-qa` sur le faux pilote. Le test ouvre la session par « Regarder » dans la carte de la conversation puis par les Préférences, vérifie la marge de la page, ouvre une seconde session par le formulaire (`201`), lit une vraie trame PNG, vérifie le style de « Prendre la main » (fond plein, marge intérieure, icône centrée), prend la main, clique, voit la trame changer et rend la main. Toutes les requêtes passent par les routes montées.
+`tests/browser-session-app.spec.ts` (Playwright) ouvre l’application du serveur QA. Ce serveur ouvre une session synthétique `poste-qa` sur le faux pilote. Le test ouvre la session par « Regarder » dans la carte de la conversation puis par les Préférences, vérifie la marge de la page, ouvre une seconde session par le formulaire (`201`), lit une vraie trame PNG, vérifie le style de « Prendre la main » (fond plein, marge intérieure, icône centrée), prend la main, clique, voit la trame changer et rend la main. Toutes les requêtes passent par les routes montées. Un second test, sur téléphone, ajoute à la vue un travail fini du fil de Mino associé à la session de test `fil-qa` du serveur QA sur le port 4398. Il vérifie l’aperçu dans le fil après la demande, la vraie trame PNG du flux, « En direct », l’absence de défilement horizontal, le zoom sur place, « Regarder », et qu’aucune requête autre que `GET` ne part.
+
+`tests/browser-session-preview.spec.ts` (Playwright) monte la carte seule, avec ses styles, sur un faux `fetch` dont le test écrit chaque événement SSE. Il vérifie les trames qui changent, le flux unique de la session du fil (pas celui d’un autre fil, carte courte pour la session du PC), l’absence de `controllerId` et de requête d’écriture, le zoom centré et son retour, l’arrêt du flux au changement de fil et au démontage sans trame périmée, l’absence de flux hors de la vue et pour une session en veille, le refus `429` affiché, et la carte sur téléphone (largeur, boutons, accord, « Regarder »).
 
 `tests/browser-session-panel.spec.ts` (Playwright) monte le panneau seul sur un faux `fetch`. Il vérifie qu’une réponse `takeover` tardive après un changement de session ou un démontage est rendue par `release`, et qu’aucune touche en file ne part après « Rendre la main ».
 
-`browser-session-tools.test.ts` branche le registre, le pont et le vrai bureau d’actions. Il vérifie les permis et l’audit de `open`, `navigate` et `snapshot`, les refus d’adresse sans conteneur, l’attente d’approbation (rien n’atteint la page avant), le refus, l’approbation, la fin du tour, la prise de main pendant l’attente (aucun clic fantôme), et `confirmAgentPause` pendant un clic sur la page (bail après la fin du clic, `human_control` ensuite). Avec l’image, il ouvre une vraie session par `POST`, la gèle par `suspendIdle()` (`podman inspect` : `paused`), la réveille par une lecture du pont, refuse une saisie en attente par une prise de main (la page garde `saisi=`), et finit sans conteneur. `events.test.ts` vérifie qu’un événement n’obtient aucun outil du pont, même par une demande forgée.
+`browser-session-tools.test.ts` branche le registre, le pont et le vrai bureau d’actions. Il vérifie les permis et l’audit de `open`, `navigate` et `snapshot`, les refus d’adresse sans conteneur, l’attente d’approbation (rien n’atteint la page avant), le refus, l’approbation, la fin du tour, la prise de main pendant l’attente (aucun clic fantôme), et `confirmAgentPause` pendant un clic sur la page (bail après la fin du clic, `human_control` ensuite). Avec l’image, il ouvre une vraie session par `POST`, la gèle par `suspendIdle()` (`podman inspect` : `paused`), la réveille par une lecture du pont, refuse une saisie en attente par une prise de main (la page garde `saisi=`), et finit sans conteneur. Il vérifie aussi qu’une session ouverte par le pont garde le travail du tour comme `origin`, qu’un `origin` passé par le modèle est refusé, et qu’une session ouverte par `POST` a `origin: null`. `events.test.ts` vérifie qu’un événement n’obtient aucun outil du pont, même par une demande forgée.
 
 `browser-session-http.test.ts` lance un vrai serveur `node:http` avec un faux pilote. Il vérifie les refus 403 sans CSRF ou d’une autre origine, les refus `observe_only` sans aucun appel au pilote, le réveil par le flux, `busy` pendant le flux puis la veille dès sa fermeture, la limite de 4 flux, la fermeture et les identifiants invalides.
 

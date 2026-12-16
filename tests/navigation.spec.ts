@@ -16,6 +16,7 @@ function qaSession(detail: string | null): BrowserSessionView {
     approval: detail
       ? { id: "ap_1", action: "type", detail, requestedAt: Date.now() }
       : null,
+    origin: null,
   };
 }
 

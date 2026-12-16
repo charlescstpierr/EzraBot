@@ -135,3 +135,66 @@ test("the Bots’ browser opens a session from its form, styles the panel, and d
   expect(calls.filter((call) => !/ 20[01]$/.test(call))).toEqual([]);
   expect(errors).toEqual([]);
 });
+
+test("on a phone, the session a task of this conversation opened shows its real frame inside the transcript, zooms in place, and only observes", async ({
+  page,
+}) => {
+  const errors: string[] = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  const sent: string[] = [];
+  page.on("request", (request) => {
+    const url = new URL(request.url());
+    if (url.pathname.startsWith("/api/browser-sessions"))
+      sent.push(`${request.method()} ${url.pathname}${url.search}`);
+  });
+  const title = "Vérification de l’étiquette d’impact";
+  const at = new Date().toISOString();
+  await page.route("**/api/view*", async (route) => {
+    const view = await (await route.fetch()).json();
+    view.messages.push({
+      id: "m_apercu", botId: "mino", threadBotId: "mino", role: "user", text: "Vérifie si l’étiquette « Impact · 10/10 » existe sur GitHub.",
+      workId: "w_apercu", mentions: [], attachments: [], createdAt: at, stamp: null, taskStep: null, trigger: null, handoff: null,
+      visualsAllowed: false,
+    });
+    view.works.push({
+      id: "w_apercu", botId: "mino", threadBotId: "mino", threadId: "mino", requestMessageId: "m_apercu", taskId: null, state: "done", title,
+      next: { kind: "none", reason: "Terminé." }, lastFact: { kind: "none" }, createdAt: at, updatedAt: at, attempt: null, attempts: 0,
+      versions: [], proposals: [],
+    });
+    await route.fulfill({ json: view });
+  });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("http://127.0.0.1:4398/");
+
+  const card = page.locator(".ez-chat-scroll article.ez-bss-preview");
+  await expect(card).toHaveAccessibleName(`Navigateur de Mino : ${title}`);
+  await expect(page.locator(".ez-chat-compose-area .ez-bss-preview, .ez-chat-compose-area .ez-bss-card")).toHaveCount(0);
+  const screen = card.getByRole("img", { name: /^Écran de la session fil-qa, trame \d+$/ });
+  await expect(screen).toBeVisible();
+  expect(await screen.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(640);
+  await expect(card.locator("small")).toHaveText("Navigateur de Mino · En direct");
+  await expect(page.locator(".ez-bss-preview-activity")).toHaveText("Sur example.org");
+  // In the transcript, after the request it answers: it scrolls with the messages.
+  const after = await page.locator('[data-message-id="m_apercu"]').evaluate(
+    (message) => !!(message.compareDocumentPosition(document.querySelector("article.ez-bss-preview")!) & Node.DOCUMENT_POSITION_FOLLOWING),
+  );
+  expect(after).toBe(true);
+  expect(await page.locator(".ez-bss-card-url").allTextContents()).not.toContain("https://example.org/");
+  await expect(card).toBeInViewport();
+  const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+  expect(overflow).toBeLessThanOrEqual(0);
+
+  await screen.click();
+  await expect(card.getByRole("button", { name: "Réduire l’aperçu" })).toHaveAttribute("aria-pressed", "true");
+  await expect(card).toBeInViewport();
+  await screen.click();
+  await expect(card.getByRole("button", { name: "Agrandir l’aperçu" })).toHaveAttribute("aria-pressed", "false");
+
+  await card.getByRole("button", { name: "Regarder" }).click();
+  await expect(page.locator("section.ez-bss")).toBeVisible();
+  expect(sent.filter((line) => line.includes("/stream"))[0]).toBe("GET /api/browser-sessions/fil-qa/stream?preview=1");
+  expect(sent.filter((line) => !line.startsWith("GET "))).toEqual([]);
+  expect(errors).toEqual([]);
+  // A list read still in flight when the test ends is dropped, not failed.
+  await page.unrouteAll({ behavior: "ignoreErrors" });
+});

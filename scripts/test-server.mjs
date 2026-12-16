@@ -215,6 +215,9 @@ const browserSessions = createBrowserSessionRegistry({
   lookup: PUBLIC_LOOKUP,
 });
 await browserSessions.open("poste-qa", "https://example.com/");
+if (process.env.MINO_QA_PREVIEW === "1") {
+  await browserSessions.open("fil-qa", "https://example.org/", { workId: "w_apercu" });
+}
 const pc = createHttpServer({
   store,
   worker,

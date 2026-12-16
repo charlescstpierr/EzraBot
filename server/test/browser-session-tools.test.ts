@@ -81,8 +81,34 @@ function desk(bridge: BrowserSessionTools) {
   const turn = actions.forClaim(claimFor(workId, NAMES));
   assert(turn, 'a chat request of the person is offered the bridge');
   const call = (tool: string, args: unknown, signal = new AbortController().signal) => turn.call({ callId: randomUUID(), tool, arguments: args }, signal);
-  return { store, actions, turn, call, close: async () => { await actions.close(); store.close(); } };
+  return { store, actions, turn, call, workId, close: async () => { await actions.close(); store.close(); } };
 }
+
+test('a session a chat turn opens keeps that turn\'s work as its origin, which the model cannot set; one opened from the PC has none', async () => {
+  const fake = fakeDriver();
+  const { registry, bridge } = wired(fake);
+  const d = desk(bridge);
+  const http = await serve(registry);
+  try {
+    assert.ok(d.workId);
+    const forged = await d.call('browser_session_open', { url: 'https://example.com/', sessionId: 'forged', origin: { workId: 'w_other' } });
+    assert.equal(forged.success, false, 'an origin in the model\'s arguments is refused');
+    assert.equal(registry.info('forged'), null);
+    assert.equal((await d.call('browser_session_open', { url: 'https://example.com/', sessionId: 'chat-1' })).success, true);
+    assert.deepEqual(registry.info('chat-1')?.origin, { workId: d.workId });
+    assert.equal((await http.call('POST', '', { url: 'https://example.com/', sessionId: 'pc-1' })).status, 201);
+    const listed = await http.call('GET', '');
+    assert.ok(listed.reply.ok);
+    assert.deepEqual(
+      Object.fromEntries((listed.reply.sessions ?? []).map(session => [session.id, session.origin])),
+      { 'chat-1': { workId: d.workId }, 'pc-1': null },
+    );
+  } finally {
+    await http.close();
+    await d.close();
+    await registry.closeAll();
+  }
+});
 
 test('the desk offers the five session tools; open, navigate and snapshot run under a browser permit and an audit row, and return the session text', async () => {
   const fake = fakeDriver();

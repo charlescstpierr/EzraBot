@@ -22,7 +22,6 @@ import {
   BROWSER_KEYS,
   BROWSER_SESSIONS_PATH as PATH,
   BROWSER_VIEWPORT,
-  type BrowserSessionFrameEvent,
   type BrowserSessionLease,
   type BrowserSessionMode,
   type BrowserSessionReply,
@@ -30,6 +29,7 @@ import {
   type BrowserSessionView,
 } from "../../server/src/browser-session-protocol";
 import { LIST_REFRESH_MS } from ".";
+import { toShown, watchSession, type Shown } from "./stream";
 
 const BUSY_RETRIES = 3;
 const BUSY_RETRY_MS = 200;
@@ -55,7 +55,6 @@ export type BrowserSessionPanelProps = {
   watch?: string;
 };
 
-type Shown = { src: string; seq: number; width: number; height: number };
 type Held = { sessionId: string; lease: BrowserSessionLease };
 type PageInput =
   | { kind: "mouse"; x: number; y: number; type: "click" }
@@ -75,31 +74,6 @@ function pagePoint(event: MouseEvent<HTMLImageElement>) {
   const x = Math.floor((event.clientX - left) / scale);
   const y = Math.floor((event.clientY - top) / scale);
   return x >= 0 && x < width && y >= 0 && y < height ? { x, y } : null;
-}
-
-async function readEvents(
-  body: ReadableStream<Uint8Array>,
-  onEvent: (event: string, data: unknown) => void,
-): Promise<void> {
-  const reader = body.getReader();
-  const decoder = new TextDecoder();
-  let buffer = "";
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) return;
-    buffer += decoder.decode(value, { stream: true });
-    for (
-      let cut = buffer.indexOf("\n\n");
-      cut >= 0;
-      cut = buffer.indexOf("\n\n")
-    ) {
-      const block = buffer.slice(0, cut);
-      buffer = buffer.slice(cut + 2);
-      const event = /^event: (.+)$/m.exec(block)?.[1];
-      const data = /^data: (.+)$/m.exec(block)?.[1];
-      if (event && data) onEvent(event, JSON.parse(data));
-    }
-  }
 }
 
 export function BrowserSessionPanel({
@@ -212,35 +186,21 @@ export function BrowserSessionPanel({
     setLive(null);
     void (async () => {
       try {
-        const res = await fetch(
-          `${baseUrl}${PATH}/${encodeURIComponent(selectedId)}/stream?controllerId=${controllerId}`,
+        const refused = await watchSession(
           {
-            headers: { "x-mino-csrf": csrfToken },
-            credentials: "same-origin",
+            baseUrl,
+            csrfToken,
+            sessionId: selectedId,
+            controllerId,
             signal: controller.signal,
           },
+          ({ event, data }) => {
+            if (event === "frame") return setFrame(toShown(data));
+            setLive(data);
+            if (data.error) report(data.error);
+          },
         );
-        if (!res.ok || !res.body) {
-          const reply = (await res.json()) as BrowserSessionReply;
-          report(reply.ok ? "Le flux est indisponible." : reply.error);
-          setWatching(false);
-          return;
-        }
-        await readEvents(res.body, (event, data) => {
-          if (event === "session") {
-            const next = data as BrowserSessionStreamState;
-            setLive(next);
-            if (next.error) report(next.error);
-          } else if (event === "frame") {
-            const next = data as BrowserSessionFrameEvent;
-            setFrame({
-              src: `data:image/png;base64,${next.png}`,
-              seq: next.frameSeq,
-              width: next.width,
-              height: next.height,
-            });
-          }
-        });
+        if (refused) report(refused);
         setWatching(false);
       } catch {
         if (!controller.signal.aborted) {

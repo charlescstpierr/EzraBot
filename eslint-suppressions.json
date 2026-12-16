@@ -1361,9 +1361,6 @@
     },
     "react-hooks/set-state-in-effect": {
       "count": 2
-    },
-    "sonarjs/void-use": {
-      "count": 1
     }
   },
   "src/browser-session/panel.tsx": {
