@@ -18,6 +18,7 @@ import { join } from 'node:path';
 import type { BrowserSessionRegistry } from '../src/browser-session.js';
 import { openDevices } from '../src/devices.js';
 import { createEventIngress } from '../src/event-ingress.js';
+import { parse, type DefaultTreeAdapterMap } from 'parse5';
 import { z } from 'zod';
 import {
   AGENT_ENGINE, SESSION, callerNamed, openFixture, pcCallers, phoneCallers, startBarePc, startPc, startPhone, type Caller, type Fixture,
@@ -327,27 +328,24 @@ function fillValue(value: unknown, samples: Record<string, string>): unknown {
 
 /**
  * What `web/device-admin.ts` finds with `meta[name=mino-csrf]` in the devices page: the token of the page, another value,
- * or no tag. As the browser does, it skips HTML comments, reads the attributes whatever their quotes,
- * even when a quoted value holds a `>`, and decodes character references such as `&#45;` or `&amp;` in the values.
+ * or no tag. `parse5`, the HTML parser of jsdom, reads the page as the browser does: comments, scripts, quotes and
+ * character references. Like `querySelector`, the search goes in document order and skips the content of `<template>`,
+ * which `parse5` keeps out of `childNodes`.
  */
 function csrfMeta(html: string, token: string): string {
-  const attributes = (tag: string) => Object.fromEntries([...tag.matchAll(/([\w-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/g)]
-    .map(([, name, ...values]) => [name!.toLowerCase(), decodeReferences(values.find(value => value !== undefined) ?? '')]));
-  const visible = html.replace(/<!--[\s\S]*?-->/g, '');
-  const tag = [...visible.matchAll(/<meta(?=[\s/>])(?:[^>"']|"[^"]*"|'[^']*')*>/gi)].map(([found]) => attributes(found))
-    .find(found => found.name === 'mino-csrf');
-  return !tag ? 'absente' : tag.content === token ? 'jeton de la page' : 'autre valeur';
-}
-
-const NAMED_REFERENCES: Record<string, string> = { amp: '&', quot: '"', apos: "'", lt: '<', gt: '>' };
-
-/** An attribute value as the browser reads it: numeric and common named character references decoded. */
-function decodeReferences(value: string): string {
-  return value.replace(/&(?:#(\d+)|#[xX]([\da-fA-F]+)|(amp|quot|apos|lt|gt));/g, (_, decimal, hex, named) => {
-    if (named) return NAMED_REFERENCES[named]!;
-    const code = decimal ? Number(decimal) : parseInt(hex, 16);
-    return code > 0 && code <= 0x10ffff && (code < 0xd800 || code > 0xdfff) ? String.fromCodePoint(code) : '\ufffd';
-  });
+  type Element = DefaultTreeAdapterMap['element'];
+  const find = (node: DefaultTreeAdapterMap['parentNode']): Element | undefined => {
+    for (const child of node.childNodes) {
+      if (!('tagName' in child)) continue;
+      if (child.tagName === 'meta' && child.attrs.some(attr => attr.name === 'name' && attr.value === 'mino-csrf')) return child;
+      const found = find(child);
+      if (found) return found;
+    }
+    return undefined;
+  };
+  const tag = find(parse(html));
+  if (!tag) return 'absente';
+  return tag.attrs.find(attr => attr.name === 'content')?.value === token ? 'jeton de la page' : 'autre valeur';
 }
 
 /** Puts the sample session back in `observing` mode before each probe: a probe may close, suspend or take it. */
