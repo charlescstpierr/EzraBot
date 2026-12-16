@@ -92,11 +92,9 @@ export function Skills() {
     <article className="ez-gov-card" aria-label="Compétences confirmées">
       <h3>Compétences confirmées</h3>
       <p className="ez-gov-lead">
-        Une compétence est une procédure écrite dans un fichier SKILL.md. Le
-        chat la suit seulement après votre approbation, pour la version exacte
-        que vous avez relue. Elle n’accorde aucun outil ni aucun droit et ne
-        remplace pas la mémoire Honcho. Une modification du fichier ou une
-        révocation la retire dès le message suivant.
+        Une compétence est une procédure écrite (SKILL.md). Le chat suit
+        seulement la version que vous avez approuvée. Elle n’accorde aucun outil
+        ni aucun droit. Modifiée ou révoquée, elle cesse dès le message suivant.
       </p>
       {error && (
         <p className="notice" role="alert">

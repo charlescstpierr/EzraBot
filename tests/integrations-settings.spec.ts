@@ -64,7 +64,7 @@ test("les Préférences ouvrent les Intégrations, qui activent puis retirent un
   await page.goto(QA);
   await page.getByRole("button", { name: /^Préférences/ }).click();
   await page
-    .getByRole("button", { name: /^Intégrations : Honcho, recherche web/ })
+    .getByRole("button", { name: /^Intégrations Mémoire, recherche web/ })
     .click();
   await expect(page.locator("#ez-gov-tab-integrations")).toHaveAttribute(
     "aria-selected",
@@ -115,7 +115,7 @@ test("les Préférences ouvrent les Intégrations, qui activent puis retirent un
 test("un budget prend un nombre d’appels et un plafond en dollars, les garde au rechargement, puis revient par défaut", async ({
   page,
 }) => {
-  await governance(page, "Budgets, coûts et outils");
+  await governance(page, "Coûts et budgets");
   const codex = () => page.getByRole("article", { name: "Budget codex" });
   await expect(codex().getByText("Par défaut", { exact: true })).toBeVisible();
   await codex().getByLabel("Appels par jour").fill("750");
@@ -129,7 +129,7 @@ test("un budget prend un nombre d’appels et un plafond en dollars, les garde a
   ).toBeVisible();
   await expect(codex().getByText(/\/ 750 appels/)).toBeVisible();
 
-  await governance(page, "Budgets, coûts et outils");
+  await governance(page, "Coûts et budgets");
   await expect(
     codex().getByText(/Plafond : 2,50\s\$\sUS \/ jour/),
   ).toBeVisible();
@@ -147,7 +147,7 @@ test("un budget prend un nombre d’appels et un plafond en dollars, les garde a
 test("un jeton Telegram saisi dans les Canaux s’efface aussitôt, n’est jamais réaffiché, puis se retire", async ({
   page,
 }) => {
-  await governance(page, "Canaux externes");
+  await governance(page, "Canaux");
   const telegram = page.getByRole("article", { name: "Canal Telegram" });
   await expect(telegram.getByText("Non configuré")).toBeVisible();
   const field = telegram.getByLabel("Jeton du bot");
@@ -213,9 +213,7 @@ test("la fenêtre Ordinateur cache les réglages de bureau hors de l’applicati
   // This server runs alone: no desktop parent, so the section stays out of the page.
   await page.goto(QA);
   await computer();
-  await expect(
-    page.getByRole("heading", { name: "Votre ordinateur, votre espace." }),
-  ).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Ordinateur" })).toBeVisible();
   await expect(
     page.getByRole("button", { name: "Configurer l’accès HTTPS téléphone" }),
   ).toBeVisible();

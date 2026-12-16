@@ -2,8 +2,11 @@
   font-size: 29px;
   letter-spacing: -1px;
   font-weight: 550;
-  margin: 14px 0 22px;
+  margin: 14px 0 6px;
   max-width: 760px;
+}
+.ez-gov > .ez-gov-lead {
+  margin: 0 0 20px;
 }
 .ez-gov h2 {
   font-size: 17px;
@@ -240,6 +243,13 @@
   .ez-gov.content-page {
     padding: 28px 16px;
   }
+  .ez-gov-tabs {
+    gap: 6px;
+  }
+  .ez-gov-tabs .outline {
+    padding: 8px 12px;
+    font-size: 12px;
+  }
 }
 .ez-gov-whatif {
   list-style: none;
@@ -367,8 +377,28 @@
   text-align: left;
 }
 .ez-pref-sub {
+  display: block;
+  font-size: 12px;
   font-weight: 450;
   color: var(--ez-subtle-foreground);
+}
+/* A titled block of settings rows in Préférences. */
+.ez-pref-group {
+  width: 100%;
+  margin-top: 24px;
+  text-align: left;
+}
+.ez-pref-group h3 {
+  margin: 0 0 10px;
+}
+.ez-pref-group .ez-pref-list {
+  margin-top: 0;
+}
+.ez-pref-group .theme-switch {
+  margin-bottom: 0;
+}
+.ez-pref-group small {
+  margin-top: 8px;
 }
 .ez-pref-chevron {
   flex: none;

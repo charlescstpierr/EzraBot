@@ -46,10 +46,10 @@ const HINTS: Record<ApiEngineKind, string> = {
   gemini:
     "Modèles Gemini par l’API de Google. Facturé par Google selon les jetons.",
   local:
-    "Un serveur compatible OpenAI sur cet ordinateur, par exemple Ollama ou vLLM. Gratuit, rien ne quitte le PC.",
+    "Un serveur sur ce PC, par exemple Ollama ou vLLM. Gratuit, rien ne quitte le PC.",
   xai: "Modèles Grok par l’API de xAI, avec votre compte xAI ou une clé API. Facturé par xAI selon les jetons.",
   compatible:
-    "OpenRouter, TrustedRouter, Privatemode AI, Amazon Bedrock, LiteLLM ou un autre serveur compatible OpenAI, comme dans OpenBot. Facturé par la passerelle.",
+    "OpenRouter, Amazon Bedrock, LiteLLM ou un autre serveur compatible OpenAI. Facturé par la passerelle.",
 };
 const STATES = {
   ready: "Prêt",
@@ -131,9 +131,8 @@ export function Providers({ port }: { port: Port }) {
   return (
     <>
       <p className="ez-gov-lead">
-        Ajoutez un fournisseur ici : il est disponible tout de suite pour la
-        création d’un Bot et dans ses réglages de modèle, sans redémarrer
-        EzraBot. Les clés ne sont jamais réaffichées.
+        Un fournisseur ajouté sert tout de suite à vos Bots. Les clés ne sont
+        jamais réaffichées.
       </p>
       {error && (
         <p className="notice" role="alert">

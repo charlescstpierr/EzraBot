@@ -112,12 +112,12 @@ function Failure({ error }: { error: string }) {
 }
 
 const TABS = [
-  { id: "rules", label: "Règles d’approbation" },
-  { id: "audit", label: "Journal d’audit" },
-  { id: "usage", label: "Budgets, coûts et outils" },
+  { id: "rules", label: "Règles" },
+  { id: "audit", label: "Journal" },
+  { id: "usage", label: "Coûts et budgets" },
   { id: "providers", label: "Fournisseurs IA" },
   { id: "skills", label: "Compétences" },
-  { id: "channels", label: "Canaux externes" },
+  { id: "channels", label: "Canaux" },
   { id: "integrations", label: "Intégrations" },
 ] as const;
 type Tab = (typeof TABS)[number]["id"];
@@ -132,8 +132,8 @@ export function GovernancePage({
   const [tab, setTab] = useState<Tab>(initial);
   return (
     <div className="content-page ez-gov">
-      <div className="eyebrow">GOUVERNANCE ET SUIVI</div>
-      <h1>Ce que vos Bots peuvent faire, et ce que cela coûte.</h1>
+      <h1>Gouvernance</h1>
+      <p className="ez-gov-lead">Droits, journal et coûts de vos Bots.</p>
       <div className="ez-gov-tabs" role="tablist" aria-label="Sections">
         {TABS.map((item) => (
           <button
@@ -297,10 +297,9 @@ function Rules({ port }: { port: Port }) {
   return (
     <>
       <p className="ez-gov-lead">
-        Une règle approuve d’avance une seule lecture d’un service, épinglée sur
-        un compte, une version et un schéma. Une écriture, un envoi, une
-        suppression ou un paiement attendent toujours votre approbation sur le
-        PC, une fois par action.
+        Une règle approuve d’avance une lecture, pour un compte, une version et
+        un schéma précis. Écritures, envois, suppressions et paiements attendent
+        toujours votre accord sur le PC, action par action.
       </p>
       <form
         className="ez-gov-form"
@@ -478,9 +477,8 @@ function Audit({ port }: { port: Port }) {
   return (
     <>
       <p className="ez-gov-lead">
-        Chaque décision sur une action de service ajoute une ligne qui n’est
-        jamais modifiée. La suppression d’un Bot efface aussi les lignes qui le
-        concernent. Les {AUDIT_PAGE.max} plus récentes sont affichées.
+        Chaque décision ajoute une ligne non modifiable. Supprimer un Bot efface
+        ses lignes. Les {AUDIT_PAGE.max} plus récentes s’affichent.
       </p>
       <div className="ez-gov-filters">
         <label>
@@ -847,9 +845,8 @@ function Spend({ usage }: { usage: DiagnosticsSnapshot["usageToday"] }) {
     <>
       <h2>Usage et coûts du jour</h2>
       <p className="ez-gov-hint">
-        Journée {usage.day} · tarifs du {usage.pricingVersion}. Un coût que le
-        fournisseur ne permet pas de calculer reste inconnu : il n’est jamais
-        compté comme zéro.
+        Journée {usage.day} · tarifs du {usage.pricingVersion}. Un coût
+        incalculable reste inconnu, jamais compté comme zéro.
       </p>
       {!usage.providers.length ? (
         <p className="ez-gov-empty">Aucun appel facturé aujourd’hui.</p>
