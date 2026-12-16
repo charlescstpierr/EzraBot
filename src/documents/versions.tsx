@@ -21,6 +21,7 @@ import {
   XLSX_MIME,
 } from "./ooxml";
 import { ArtifactPreview, PrintHtml } from "./preview";
+import { resolution, useReading, Withdrawn } from "./reading";
 import { CopyButton, downloadFile } from "../ui/file-actions";
 
 type ReaderMode = "render" | "code" | "preview";
@@ -286,23 +287,6 @@ export function History({
   );
 }
 
-const DECISIONS: Record<Exclude<ProposalView["state"], "stale">, string> = {
-  open: "En attente de votre décision",
-  approved: "Publication approuvée",
-  rejected: "Publication refusée. Rien n’a été publié",
-};
-const STALE: Record<NonNullable<ProposalView["staleReason"]>, string> = {
-  edited: "Proposition annulée : le document a été modifié",
-  restored: "Proposition annulée : une ancienne version a été restaurée",
-  replaced: "Proposition remplacée par une plus récente",
-};
-const resolution = (proposal: ProposalView) =>
-  proposal.state !== "stale"
-    ? DECISIONS[proposal.state]
-    : proposal.staleReason
-      ? STALE[proposal.staleReason]
-      : "Proposition périmée";
-
 function Approval({
   port,
   proposal,
@@ -406,9 +390,9 @@ export function Publication({
   blocked: string | null;
 }) {
   const current = currentVersion(work);
-  const open = work.proposals.find((proposal) => proposal.state === "open");
+  const { open, reading, readOpen } = useReading(work.proposals);
   const resolved = work.proposals.filter(
-    (proposal) => proposal.state !== "open",
+    (proposal) => proposal.state !== "open" && proposal !== reading,
   );
   const published = port.view.carnet.filter(
     (publication) => publication.workId === work.id,
@@ -418,12 +402,22 @@ export function Publication({
     !open &&
     (work.state === "review" || work.state === "done") &&
     !published.some((publication) => publication.versionId === current.id);
-  if (!open && !proposable && !resolved.length && !published.length)
+  if (!reading && !proposable && !resolved.length && !published.length)
     return null;
   return (
     <section className="ez-doc-section">
       <h3>Publication dans le Carnet</h3>
-      {open && <Approval port={port} proposal={open} blocked={blocked} />}
+      {reading?.state === "open" && (
+        <Approval
+          key={reading.id}
+          port={port}
+          proposal={reading}
+          blocked={blocked}
+        />
+      )}
+      {reading?.state === "stale" && (
+        <Withdrawn proposal={reading} next={open} onRead={readOpen} />
+      )}
       {proposable && (
         <div className="ez-doc-actions">
           <CommandButton
@@ -437,6 +431,7 @@ export function Publication({
               versionId: current.id,
               destination: CARNET_DESTINATION,
             })}
+            onAccepted={readOpen}
           >
             Préparer la publication de la version {current.n}
           </CommandButton>

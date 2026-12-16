@@ -4,7 +4,6 @@ import type { Ajv as AjvClass } from 'ajv';
 import type { Admission } from './admission.js';
 import { ORIGIN_KINDS, SOURCE_KINDS, type OriginKind, type SourceKind } from './admission-protocol.js';
 import {
-  ACTION_CLASSES,
   AUDIT_ACTORS,
   AUDIT_DECISIONS,
   LEGACY_SCOPES,
@@ -13,7 +12,6 @@ import {
   classifyToolAction,
   evaluateApprovalPolicy,
   ruleCovers,
-  type ActionClass,
   type ApprovalRule,
   type AuditActor,
   type AuditDecision,
@@ -32,6 +30,7 @@ import type { FrozenSource, Sources } from './source.js';
 import { int, oneOf, oneOfOrNull, str, strOrNull, type Row } from './sql-rows.js';
 import {
   ACCOUNT_STATUSES,
+  ACTION_CLASSES,
   EXECUTION_STATES,
   REPORT_STATES,
   STALE_REASONS,
@@ -40,6 +39,7 @@ import {
   ToolResultSchema,
   isMetaTool,
   type AccountStatus,
+  type ActionClass,
   type ConnectionView,
   type ExecutionView,
   type GrantView,
@@ -1399,10 +1399,11 @@ export function createToolLedger(kit: LedgerKit, receipts: {
     const frozen = new Map(sources.list().map(source => [source.messageId, sourceView(source)]));
     // A read run inside a turn that ended without a reply stays visible, on the request it answered.
     const proposals: ToolProposalView[] = all(`SELECT p.*, COALESCE(reply.id, request.id) AS message_id, request.bot_id AS thread_bot_id,
-        COALESCE(request.chat_thread_id, request.bot_id) AS thread_id, a.alias,
+        COALESCE(request.chat_thread_id, request.bot_id) AS thread_id, a.alias, g.description AS grant_description,
         e.id AS execution_id, e.state AS execution_state, e.category, e.log_id, e.summary, e.report, e.updated_at AS execution_updated_at
       FROM tool_proposals p LEFT JOIN messages reply ON reply.attempt_id = p.attempt_id JOIN works w ON w.id = p.work_id
         JOIN messages request ON request.id = w.request_message_id LEFT JOIN tool_accounts a ON a.id = p.account_id
+        LEFT JOIN tool_grants g ON g.id = p.grant_id
         LEFT JOIN tool_executions e ON e.proposal_id = p.id
       WHERE p.state IS NOT 'drafted' AND (reply.id IS NOT NULL OR e.id IS NOT NULL) ORDER BY p.rowid`).map(row => {
       const execution: ExecutionView | null = row.execution_id === null ? null : {
@@ -1414,7 +1415,7 @@ export function createToolLedger(kit: LedgerKit, receipts: {
         messageId: str(row, 'message_id'),
         toolkit: str(row, 'toolkit'), accountId: str(row, 'account_id'), accountAlias: strOrNull(row, 'alias') ?? str(row, 'account_id'),
         toolSlug: str(row, 'tool_slug'), version: str(row, 'version'), schemaSha256: str(row, 'schema_sha256'), arguments: parseArguments(row),
-        fingerprint: str(row, 'fingerprint'),
+        fingerprint: str(row, 'fingerprint'), actionClass: classifyToolAction(str(row, 'tool_slug'), strOrNull(row, 'grant_description') ?? ''),
         state: oneOf(row, 'state', ['open', 'approved', 'refused', 'stale'] as const), staleReason: oneOfOrNull(row, 'stale_reason', STALE_REASONS),
         createdAt: str(row, 'created_at'), execution, source: frozen.get(strOrNull(row, 'source_message_id') ?? '') ?? null,
       };

@@ -652,11 +652,12 @@ test("la publication s’approuve avec les champs exacts affichés, se refuse et
     title: "Guide",
     body: "Bienvenue à tous.",
   });
-  await expect(approval).toHaveCount(0);
-  await expect(resolved).toContainText([
-    "Publication refusée",
-    "Version 1 · Proposition annulée : le document a été modifié",
-  ]);
+  // The withdrawn proposal stays where it was read, with nothing left to approve.
+  await expect(approval.getByRole("status")).toHaveText(
+    "Proposition annulée : le document a été modifié",
+  );
+  await expect(approval.getByRole("button")).toHaveCount(0);
+  await expect(resolved).toContainText(["Publication refusée"]);
 
   await panel
     .getByRole("button", { name: "Préparer la publication de la version 2" })

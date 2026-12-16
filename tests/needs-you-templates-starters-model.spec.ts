@@ -41,6 +41,7 @@ const pcView = (fields: {
   proposals?: object[];
   grants?: Record<string, object[]>;
   accounts?: object[];
+  carnet?: object[];
   ready?: boolean;
 }) =>
   ({
@@ -50,6 +51,7 @@ const pcView = (fields: {
     ],
     messages: fields.messages ?? [],
     works: fields.works ?? [],
+    carnet: fields.carnet ?? [],
     tools: {
       status: { state: fields.ready ? "ready" : "missing_key" },
       accounts: fields.accounts ?? [],
@@ -190,6 +192,74 @@ test("un document à publier n’a qu’une carte, celle de la publication", () 
     page: "document",
     workId: "with-open",
     versionId: "version-open",
+  });
+});
+
+test("une carte de décision ne lit que les faits du serveur", () => {
+  const tool = (id: string, actionClass: string) => ({
+    id,
+    state: "open",
+    botId: "nova",
+    threadBotId: "nova",
+    messageId: "bot-message",
+    toolkit: "gmail",
+    toolSlug: "GMAIL_SEND_EMAIL",
+    accountAlias: "Compte fictif",
+    actionClass,
+    createdAt: at(id === "send" ? 2 : 1),
+  });
+  const summary = buildNeedsYou(
+    pcView({
+      proposals: [tool("send", "send"), tool("mystery", "unknown")],
+      works: [
+        work({
+          id: "guide",
+          state: "review",
+          proposals: [
+            {
+              id: "pub-3",
+              versionId: "ver-3",
+              versionN: 3,
+              state: "open",
+              title: "Guide",
+              createdAt: at(3),
+            },
+          ] as WorkView["proposals"],
+        }),
+        work({ id: "failed", state: "failed" }),
+      ],
+      carnet: [
+        { workId: "guide", versionN: 2 },
+        { workId: "guide", versionN: 1 },
+        { workId: "other", versionN: 9 },
+      ],
+    }),
+    null,
+  );
+  expect(
+    Object.fromEntries(
+      summary.attention.map((item) => [item.id, item.decision]),
+    ),
+  ).toEqual({
+    "tool-approval:send": {
+      type: "action",
+      proposalId: "send",
+      account: "Compte fictif",
+      effect: "send",
+    },
+    "tool-approval:mystery": {
+      type: "action",
+      proposalId: "mystery",
+      account: "Compte fictif",
+      effect: "unknown",
+    },
+    "publication-approval:pub-3": {
+      type: "publication",
+      proposalId: "pub-3",
+      versionN: 3,
+      carnetN: 2,
+    },
+    "work-failed:failed": null,
   });
 });
 

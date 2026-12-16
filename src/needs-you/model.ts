@@ -1,4 +1,4 @@
-import type { PcView } from "../../server/src/tools-protocol";
+import type { ActionClass, PcView } from "../../server/src/tools-protocol";
 import type {
   AgentsView,
   MissionStatus,
@@ -18,6 +18,25 @@ export type AttentionKind =
   | "mission-failed"
   | "working";
 
+/**
+ * What one open proposal will change, from the server's facts only: never from the Bot's message.
+ * `id` of its item is `<kind>:<proposalId>`.
+ */
+export type Decision =
+  | {
+      type: "action";
+      proposalId: string;
+      account: string;
+      effect: ActionClass;
+    }
+  | {
+      type: "publication";
+      proposalId: string;
+      versionN: number;
+      /** The newest version of this document already in the Carnet. */
+      carnetN: number | null;
+    };
+
 export type AttentionItem = {
   id: string;
   kind: AttentionKind;
@@ -31,6 +50,8 @@ export type AttentionItem = {
   date: string;
   destination: Route;
   actionLabel: string;
+  /** Set on the cards of an open action or publication: those that can wait « Plus tard ». */
+  decision: Decision | null;
 };
 
 export type NeedsYouSummary = {
@@ -42,7 +63,7 @@ export type NeedsYouSummary = {
 type Found = Pick<
   AttentionItem,
   "title" | "detail" | "botId" | "actorName" | "date" | "destination"
-> & { sourceId: string };
+> & { sourceId: string; decision?: Decision };
 
 /** One kind of thing the person may have to look at, and where it is found in the views. */
 type Rule = Pick<
@@ -98,6 +119,13 @@ const missionsIn = (
     return detail === undefined ? [] : [fromMission(view, mission, detail)];
   });
 
+function carnetN(view: PcView, workId: string): number | null {
+  const published = view.carnet
+    .filter((publication) => publication.workId === workId)
+    .map((publication) => publication.versionN);
+  return published.length ? Math.max(...published) : null;
+}
+
 const openProposal = (work: WorkView) =>
   work.proposals.some((proposal) => proposal.state === "open");
 
@@ -122,6 +150,12 @@ const RULES: readonly Rule[] = [
             page: "chat",
             botId: proposal.threadBotId,
             messageId: proposal.messageId,
+          },
+          decision: {
+            type: "action",
+            proposalId: proposal.id,
+            account: proposal.accountAlias,
+            effect: proposal.actionClass,
           },
         })),
   },
@@ -165,6 +199,12 @@ const RULES: readonly Rule[] = [
               page: "document",
               workId: work.id,
               versionId: proposal.versionId,
+            },
+            decision: {
+              type: "publication",
+              proposalId: proposal.id,
+              versionN: proposal.versionN,
+              carnetN: carnetN(view, work.id),
             },
           })),
       ),
@@ -265,9 +305,10 @@ export function buildNeedsYou(
     (mission) => !mission.parentId,
   );
   const items = RULES.flatMap(({ find, ...rule }) =>
-    find(view, missions).map(({ sourceId, ...found }) => ({
+    find(view, missions).map(({ sourceId, decision = null, ...found }) => ({
       ...rule,
       ...found,
+      decision,
       id: `${rule.kind}:${sourceId}`,
     })),
   ).sort(byUrgency);
