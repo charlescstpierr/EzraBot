@@ -33,7 +33,7 @@ Le registre parle à un `SessionDriver`. `podmanSessionDriver` est le vrai pilot
 - **Veille.** `suspend` lance `podman pause`, puis lit `cgroup.freeze` du conteneur. Il répond `busy` si un spectateur est présent, si une action est en cours, si une approbation attend ou si un contrôleur demande ou tient la main, à l’appel puis à son tour. `resume` lance `podman unpause` et vérifie le dégel. Un nouveau spectateur ou une action réveille une session en veille. `suspendIdle` met en veille les sessions libres depuis `idleMs` (5 min par défaut).
 - **Ordre.** Une file par session exécute l’une après l’autre les actions, les veilles, les réveils et la fermeture. Deux appels concurrents ne laissent jamais un conteneur à moitié gelé.
 - **Ressources.** Au plus `maxSessions` sessions (4 par défaut), celles qui démarrent comprises. Une session de trop répond `limit`. Aucune session ouverte n’est évincée.
-- **Fermeture.** `close` ferme Chromium, supprime le conteneur et attend que Podman confirme sa disparition. `closeAll` refuse les nouvelles sessions, ferme toutes les sessions puis supprime les conteneurs orphelins de cette instance.
+- **Fermeture.** `close` annule l’accord en attente avant de signaler la fermeture. Une demande qui réveille la session vérifie à nouveau son état et reçoit `closed` si la fermeture a commencé. Le registre ferme Chromium, supprime le conteneur et attend que Podman confirme sa disparition. `closeAll` refuse les nouvelles sessions, ferme toutes les sessions puis supprime les conteneurs orphelins de cette instance.
 
 ## Prise de main humaine
 

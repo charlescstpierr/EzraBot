@@ -213,6 +213,10 @@ export function createBrowserSessionRegistry(options: BrowserSessionRegistryOpti
     ? fail('takeover_pending', 'Une personne prend la main : le Bot attend.')
     : session.mode === 'control' ? fail('human_control', 'Une personne a la main : le Bot attend qu’elle la rende.') : null;
 
+  /** The agent asks the PC one step at a time, and never once the session is closed. */
+  const approvalBlocked = (session: Session) => (closedMeanwhile(session) ? CLOSED : null) ?? agentBlocked(session)
+    ?? (session.approval ? fail('busy', 'Une autre action du Bot attend déjà la réponse du PC.') : null);
+
   /** Drops the claim and its lease in the same step as the mode, so the two never disagree. */
   function dropClaim(session: Session, mode: 'observing' | 'closed') {
     session.claim = null;
@@ -240,16 +244,15 @@ export function createBrowserSessionRegistry(options: BrowserSessionRegistryOpti
     const found = live(sessionId);
     if (!found.ok) return found;
     const session = found.value;
-    const blocked = agentBlocked(session);
+    const blocked = approvalBlocked(session);
     if (blocked) return blocked;
-    if (session.approval) return fail('busy', 'Une autre action du Bot attend déjà la réponse du PC.');
     if (request.detail.length === 0 || request.detail.length > APPROVAL_DETAIL_UNITS) return fail('bad_input', `La demande au PC compte de 1 à ${APPROVAL_DETAIL_UNITS} caractères.`);
     if (signal?.aborted) return STOPPED;
     if (session.mode === 'paused') {
       const woke = await resume(sessionId);
       if (!woke.ok) return woke;
       if (signal?.aborted) return STOPPED;
-      const late = agentBlocked(session) ?? (session.approval ? fail('busy', 'Une autre action du Bot attend déjà la réponse du PC.') : null);
+      const late = approvalBlocked(session);
       if (late) return late;
     }
     const view: AgentApproval = { id: randomUUID(), action: request.action, detail: request.detail, requestedAt: now() };
@@ -444,8 +447,8 @@ export function createBrowserSessionRegistry(options: BrowserSessionRegistryOpti
   async function close(sessionId: string): Promise<SessionResult> {
     const session = sessions.get(sessionId);
     if (!session) return fail('not_found', `Aucune session de navigateur « ${sessionId} ».`);
+    detachApproval(session, CLOSED);
     if (session.mode !== 'closed') dropClaim(session, 'closed');
-    settleApproval(session, CLOSED);
     session.viewers.clear();
     return serial(session, async () => {
       if (sessions.get(sessionId) !== session) return ok(undefined);
