@@ -1,0 +1,142 @@
+// A private stand-in for a GNOME desktop, for the sharing tests: its own session bus, the fake ScreenCast
+// portal and, when asked, its own PipeWire with two synthetic windows. Nothing reaches the person's session:
+// every process gets a new XDG_RUNTIME_DIR and DBUS_SESSION_BUS_ADDRESS, WirePlumber runs its `policy`
+// profile, which opens no audio, video or Bluetooth device.
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const here = dirname(fileURLToPath(import.meta.url));
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+/** Colours the tests look for: the chosen window is green, the private one purple. */
+export const DEMO_COLOR = 0xff2e7d32;
+export const PRIVATE_COLOR = 0xff8e24aa;
+
+/** gst-launch arguments of the two synthetic windows, one element per argument. */
+const source = (pattern, text, name) => [
+  '-q', 'videotestsrc', 'is-live=true', ...pattern, '!', 'video/x-raw,width=640,height=360,framerate=10/1',
+  '!', 'textoverlay', `text=${text}`, 'font-desc=Sans 22', '!', 'videoconvert', '!', 'video/x-raw,format=BGRx', '!', 'pipewiresink', 'mode=provide',
+  `stream-properties=p,media.class=Video/Source,node.name=${name}`,
+];
+const SOURCES = [
+  source(['pattern=ball', `background-color=${DEMO_COLOR}`], 'Fenêtre de démonstration', 'ezrabot-demo'),
+  source(['pattern=solid-color', `foreground-color=${PRIVATE_COLOR}`], 'PRIVÉ', 'ezrabot-private'),
+];
+
+/** Why the private desktop cannot run here, or null. */
+export function missingTools({ pipewire }) {
+  const tools = ['dbus-daemon', 'python3', ...(pipewire ? ['pipewire', 'wireplumber', 'pw-dump', 'gst-launch-1.0'] : [])];
+  const missing = tools.filter(tool => !['/usr/bin', '/bin'].some(dir => existsSync(join(dir, tool))));
+  if (missing.length) return `outils absents : ${missing.join(', ')}`;
+  const gi = spawnSync('/usr/bin/python3', ['-I', '-c', "import gi; gi.require_version('Gio','2.0'); gi.require_version('Gst','1.0'); from gi.repository import Gio, Gst"]);
+  return gi.status === 0 ? null : 'python3-gi ou gir1.2-gstreamer-1.0 absent';
+}
+
+function waitFor(test, ms, label) {
+  const deadline = Date.now() + ms;
+  return (async () => {
+    while (Date.now() < deadline) {
+      const value = test();
+      if (value) return value;
+      await sleep(50);
+    }
+    throw new Error(`${label} : pas prêt en ${ms} ms`);
+  })();
+}
+
+/** Node ids of the synthetic windows, by name. */
+function nodes(env) {
+  try {
+    const dump = JSON.parse(execFileSync('pw-dump', { env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }));
+    const found = Object.fromEntries(dump.filter(o => o.type?.endsWith('Node')).map(o => [o.info?.props?.['node.name'], o.id]));
+    return found['ezrabot-demo'] !== undefined && found['ezrabot-private'] !== undefined ? { demo: found['ezrabot-demo'], private: found['ezrabot-private'] } : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Starts the private desktop. `env` is the environment the share helper (or Electron) gets: private bus,
+ * GNOME Wayland identity, private runtime folder. `portal(scenario)` (re)starts the fake portal.
+ */
+export async function startPrivateDesktop({ pipewire }) {
+  // A socket path must stay under 108 bytes: the runtime folder is short, in the system temporary folder.
+  const runtime = mkdtempSync(join(tmpdir(), 'ezshare-'));
+  const env = {
+    PATH: '/usr/bin:/bin', HOME: join(runtime, 'home'), LANG: 'C.UTF-8', GIO_USE_VFS: 'local',
+    XDG_RUNTIME_DIR: runtime, XDG_CONFIG_HOME: join(runtime, 'config'), XDG_STATE_HOME: join(runtime, 'state'),
+    XDG_DATA_HOME: join(runtime, 'data'), XDG_CACHE_HOME: join(runtime, 'cache'),
+    DBUS_SESSION_BUS_ADDRESS: `unix:path=${join(runtime, 'bus')}`, XDG_SESSION_TYPE: 'wayland', XDG_CURRENT_DESKTOP: 'ubuntu:GNOME',
+  };
+  const children = [];
+  const start = (file, args) => {
+    const child = spawn(file, args, { env, stdio: ['ignore', 'pipe', 'ignore'], detached: true });
+    children.push(child);
+    return child;
+  };
+  let ids = null;
+  try {
+    // No <servicedir>: nothing is started on demand on this bus (gvfs, permission store).
+    writeFileSync(join(runtime, 'bus.conf'), `<busconfig><type>session</type><listen>${env.DBUS_SESSION_BUS_ADDRESS}</listen>
+<auth>EXTERNAL</auth><policy context="default"><allow send_destination="*" eavesdrop="true"/><allow eavesdrop="true"/><allow own="*"/></policy></busconfig>`);
+    start('dbus-daemon', ['--nofork', `--config-file=${join(runtime, 'bus.conf')}`]);
+    await waitFor(() => existsSync(join(runtime, 'bus')), 5000, 'bus privé');
+    if (pipewire) {
+      start('pipewire', []);
+      await waitFor(() => existsSync(join(runtime, 'pipewire-0')), 5000, 'PipeWire privé');
+      start('wireplumber', ['-p', 'policy']);
+      for (const args of SOURCES) start('gst-launch-1.0', args);
+      ids = await waitFor(() => nodes(env), 10_000, 'fenêtres synthétiques');
+    }
+  } catch (error) {
+    await stopAll(runtime, children);
+    throw error;
+  }
+  let portal = null;
+  const log = join(runtime, 'portal.jsonl');
+  return {
+    env, runtime, nodes: ids, log,
+    /** The portal calls seen so far. */
+    calls: () => (existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line)) : []),
+    async portal(scenario) {
+      if (portal && portal.exitCode === null) {
+        portal.kill('SIGKILL');
+        await new Promise(resolve => portal.once('exit', resolve));
+      }
+      rmSync(log, { force: true });
+      portal = start('/usr/bin/python3', ['-I', '-W', 'ignore::DeprecationWarning', join(here, 'fake-portal.py'), scenario, log, String(ids?.demo ?? 42)]);
+      let ready = '';
+      portal.stdout.on('data', chunk => { ready += chunk; });
+      const current = portal;
+      await waitFor(() => ready.includes('ready') || current.exitCode !== null, 5000, 'faux portail');
+      if (current.exitCode !== null) throw new Error(`faux portail sorti (${current.exitCode})`);
+    },
+    /** Processes still using this runtime folder: none must outlive stop(). */
+    census: () => census(runtime),
+    stop: () => stopAll(runtime, children),
+  };
+}
+
+async function stopAll(runtime, children) {
+  for (const child of children) if (child.exitCode === null && child.signalCode === null) process.kill(-child.pid, 'SIGTERM');
+  await waitFor(() => census(runtime).length === 0 || null, 5000, 'arrêt du bureau privé').catch(() => {
+    for (const pid of census(runtime)) process.kill(pid, 'SIGKILL');
+  });
+  rmSync(runtime, { recursive: true, force: true });
+}
+
+export function census(runtime) {
+  const needle = `\0XDG_RUNTIME_DIR=${runtime}\0`;
+  const found = [];
+  for (const pid of spawnSync('pgrep', ['-u', String(process.getuid())], { encoding: 'utf8' }).stdout.split('\n').filter(Boolean)) {
+    try {
+      if (`\0${readFileSync(`/proc/${pid}/environ`, 'latin1')}`.includes(needle)) found.push(Number(pid));
+    } catch {
+      continue;
+    }
+  }
+  return found;
+}
