@@ -11,7 +11,7 @@ const JPEG = nativeImage.createFromBitmap(Buffer.alloc(64 * 48 * 4, 0x80), { wid
 /** Passes the helper's framing check (FFD8 … FFD9) but decodes to nothing. */
 const BROKEN = Buffer.from([0xff, 0xd8, 0x00, 0x01, 0x02, 0x03, 0xff, 0xd9]);
 
-const seen = { ready: 0, painted: 0, fits: false, stops: [] as PreviewStop[], sends: 0, sentAtOnce: 0, strangerHeard: null as { painted: number; stops: number } | null };
+const seen = { ready: 0, painted: 0, fits: false, cleared: false, stops: [] as PreviewStop[], sends: 0, sentAtOnce: 0, strangerHeard: null as { painted: number; stops: number } | null };
 
 async function until(test: () => boolean, ms = 10_000): Promise<void> {
   const deadline = Date.now() + ms;
@@ -60,6 +60,16 @@ async function run(): Promise<void> {
       document.documentElement.scrollHeight <= innerHeight &&
       document.querySelector('#frame').getBoundingClientRect().bottom <= innerHeight &&
       document.querySelector('#stop').getBoundingClientRect().top >= 0`) as boolean;
+  } else if (scenario === 'clear') {
+    preview.chosen();
+    preview.frame(JPEG);
+    await until(() => seen.painted === 1);
+    preview.frame(JPEG);
+    preview.chosen();
+    await until(() => seen.painted === 2);
+    seen.cleared = await window.webContents.executeJavaScript(`
+      document.querySelector('#frame').hidden && !document.querySelector('#frame').hasAttribute('src') &&
+      !document.querySelector('#hint').hidden && document.activeElement.id === 'stop'`) as boolean;
   } else if (scenario === 'frames') {
     preview.chosen();
     for (let i = 0; i < 20; i++) preview.frame(JPEG);

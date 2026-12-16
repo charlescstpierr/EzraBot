@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import { runtime } from './support';
 
 type Seen = {
-  ready: number; painted: number; fits: boolean; stops: string[]; sends: number; sentAtOnce: number; windows: number;
+  ready: number; painted: number; fits: boolean; cleared: boolean; stops: string[]; sends: number; sentAtOnce: number; windows: number;
   strangerHeard: { painted: number; stops: number } | null;
 };
 
@@ -51,4 +51,11 @@ test('a portrait window leaves the stop button and the image visible without scr
   const seen = await preview('portrait');
   assert.equal(seen.painted, 1);
   assert.equal(seen.fits, true);
+});
+
+test('a transparent frame clears the image even while the preceding frame is being drawn', async () => {
+  const seen = await preview('clear');
+  assert.equal(seen.painted, 2);
+  assert.equal(seen.cleared, true);
+  assert.deepEqual(seen.stops, []);
 });

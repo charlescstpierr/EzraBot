@@ -11,6 +11,7 @@ export type HelperEndReason = (typeof HELPER_END_REASONS)[number];
 export type HelperMessage =
   | { event: 'selecting' }
   | { event: 'started' }
+  | { event: 'empty' }
   | { event: 'ended'; reason: HelperEndReason }
   | { event: 'frame'; jpeg: Buffer };
 
@@ -46,7 +47,7 @@ function parseEvent(payload: Buffer): HelperMessage | null {
   if (typeof value !== 'object' || value === null) return null;
   const { event, reason, ...rest } = value as Record<string, unknown>;
   if (Object.keys(rest).length > 0) return null;
-  if ((event === 'selecting' || event === 'started') && reason === undefined) return { event };
+  if ((event === 'selecting' || event === 'started' || event === 'empty') && reason === undefined) return { event };
   if (event === 'ended' && HELPER_END_REASONS.includes(reason as HelperEndReason)) return { event, reason: reason as HelperEndReason };
   return null;
 }

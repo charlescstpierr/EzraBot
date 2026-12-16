@@ -1,7 +1,7 @@
 import { dialog, Menu, nativeTheme, powerMonitor, type MenuItemConstructorOptions } from 'electron';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { openSharePreview } from './share-preview';
+import { openSharePreview, STAGE } from './share-preview';
 import { spawnShareHelper } from './share-helper';
 import { createWindowShare, endedMessage, shareUnsupported, type ShareKind, type WindowShare } from './window-share';
 
@@ -33,9 +33,8 @@ export function createDesktopShare(options: DesktopShareOptions): WindowShare {
       return shareUnsupported(process.platform, options.env) ?? (existsSync(PYTHON) && existsSync(SCRIPT) ? null : 'missing-dependency');
     },
     openPreview: events => openSharePreview(options.icon, events),
-    // The helper lays the window's shadow over the preview's own background, light or dark.
     spawnHelper: callbacks =>
-      spawnShareHelper({ file: PYTHON, args: ['-I', SCRIPT, ...(nativeTheme.shouldUseDarkColors ? ['--dark'] : [])] }, options.env, callbacks),
+      spawnShareHelper({ file: PYTHON, args: ['-I', SCRIPT, nativeTheme.shouldUseDarkColors ? STAGE.dark : STAGE.light] }, options.env, callbacks),
     onChange: kind => {
       setMenu(kind);
       options.onChange(kind);

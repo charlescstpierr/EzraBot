@@ -10,7 +10,6 @@ const STOP_CHANNEL = 'share:stop';
 
 type View = { kind: 'chosen' } | { kind: 'frame'; jpeg: string };
 
-/** A small window may grow to fill the preview, up to twice its own pixels: further, it turns to blur. */
 const MAX_ZOOM = 2;
 
 /** Resolves after the next frame was painted: the first callback runs before that paint, the second after it. */
@@ -27,8 +26,11 @@ document.addEventListener('DOMContentLoaded', () => {
   stop.focus();
   ipcRenderer.on(VIEW_CHANNEL, (_event, view: View) => {
     if (view.kind === 'chosen') {
+      image.hidden = true;
+      image.removeAttribute('src');
+      hint.hidden = false;
       hintTitle.textContent = 'Fenêtre choisie';
-      hintText.textContent = 'L’aperçu apparaît dans un instant.';
+      hintText.textContent = 'L’aperçu apparaît dès que la fenêtre est visible.';
       return;
     }
     image.src = `data:image/jpeg;base64,${view.jpeg}`;

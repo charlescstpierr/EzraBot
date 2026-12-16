@@ -11,18 +11,18 @@ const READY_CHANNEL = 'share:ready';
 const PAINTED_CHANNEL = 'share:painted';
 const STOP_CHANNEL = 'share:stop';
 
-/** The window outline drawn in the toolbar and the waiting view. */
 const WINDOW_ICON = `<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5"
 stroke-linecap="round" stroke-linejoin="round">
 <rect x="3" y="4.5" width="18" height="15" rx="2.5"/><path d="M3 9h18"/><path d="M6 6.75h.01M8.5 6.75h.01" stroke-width="2"/></svg>`;
 
-/** The stage's backgrounds are the helper's two mattes (MATTE in helper/window-share.py): GNOME's window shadow melts into them. */
+export const STAGE = { light: '#f3f3f6', dark: '#0e0e11' } as const;
+
 const PAGE = `<!doctype html><html lang="fr"><head><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'">
 <title>EzraBot — Partage d’une fenêtre</title><style>
 :root {
   color-scheme: light dark;
-  --surface: #ffffff; --text: #18181b; --muted: #5c5c63; --line: #e4e4e7; --stage: #f3f3f6;
+  --surface: #ffffff; --text: #18181b; --muted: #5c5c63; --line: #e4e4e7; --stage: ${STAGE.light};
   --accent: #5e6ad2; --accent-surface: #eceefb; --success: #2f7a3a; --success-text: #245c2d;
   --danger: #b3261e; --danger-hover: #9a2019;
   --raise: 0 1px 2px rgb(24 24 27 / .06), 0 8px 24px -8px rgb(24 24 27 / .16);
@@ -30,7 +30,7 @@ const PAGE = `<!doctype html><html lang="fr"><head><meta charset="utf-8">
 }
 @media (prefers-color-scheme: dark) {
   :root {
-    --surface: #141415; --text: #f4f4f5; --muted: #a1a1aa; --line: #2a2a2e; --stage: #0e0e11;
+    --surface: #141415; --text: #f4f4f5; --muted: #a1a1aa; --line: #2a2a2e; --stage: ${STAGE.dark};
     --accent: #8b93f0; --accent-surface: #20213a; --success: #7cc58a; --success-text: #a9dcb3;
     --danger: #b3261e; --danger-hover: #c62f26;
     --raise: 0 1px 2px rgb(0 0 0 / .5), 0 10px 28px -8px rgb(0 0 0 / .7);
@@ -58,7 +58,6 @@ button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 button svg { width: 10px; height: 10px; }
 main { display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); place-items: center; min-height: 0; padding: 20px;
   background: var(--stage); container-type: size; }
-/* The preload sets --ratio and --zoom-limit from the image: as large as the stage allows, never distorted. */
 img { grid-area: 1 / 1; width: min(100cqw, 100cqh * var(--ratio, 1), var(--zoom-limit, 100cqw)); height: auto;
   border-radius: 6px; box-shadow: var(--raise); }
 .waiting { grid-area: 1 / 1; display: flex; flex-direction: column; align-items: center; max-width: 34ch; text-align: center; }
@@ -110,13 +109,20 @@ export function openSharePreview(icon: string, events: PreviewEvents): SharePrev
   let closing = false;
   let ready = false;
   let inFlight = false;
-  let pending: Buffer | null = null;
+  type Update = Buffer | 'chosen';
+  let pending: Update | null = null;
   const live = () => !closing && !window.isDestroyed();
   const fromPreview = (event: IpcMainEvent) => {
     const frame = event.senderFrame;
     return live() && event.sender === contents && frame !== null && frame.parent === null && frame.url.startsWith('data:');
   };
-  const send = (jpeg: Buffer) => {
+  const send = (jpeg: Update) => {
+    if (!live()) return;
+    if (inFlight) { pending = jpeg; return; }
+    if (jpeg === 'chosen') {
+      contents.send(VIEW_CHANNEL, { kind: 'chosen' });
+      return;
+    }
     inFlight = true;
     contents.send(VIEW_CHANNEL, { kind: 'frame', jpeg: jpeg.toString('base64') });
   };
@@ -134,7 +140,7 @@ export function openSharePreview(icon: string, events: PreviewEvents): SharePrev
       }
       inFlight = false;
       events.painted();
-      if (pending && live()) send(pending);
+      if (pending) send(pending);
       pending = null;
     }],
     [STOP_CHANNEL, event => { if (fromPreview(event)) events.stop('user'); }],
@@ -155,14 +161,8 @@ export function openSharePreview(icon: string, events: PreviewEvents): SharePrev
   });
   void window.loadURL(`data:text/html;charset=utf-8;base64,${Buffer.from(PAGE).toString('base64')}`).catch(fail);
   return {
-    chosen() {
-      if (live()) contents.send(VIEW_CHANNEL, { kind: 'chosen' });
-    },
-    frame(jpeg) {
-      if (!live()) return;
-      if (inFlight) pending = jpeg;
-      else send(jpeg);
-    },
+    chosen: () => send('chosen'),
+    frame: send,
     close() {
       if (closing) return;
       closing = true;

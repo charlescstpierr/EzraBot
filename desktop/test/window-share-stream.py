@@ -19,9 +19,8 @@ def canvas(width, height, fill=CLEAR):
     return Image.new('RGBA', (width, height), fill)
 
 
-def shown(image):
-    """The image as the preview receives it: decoded from the helper's JPEG."""
-    jpeg = helper.encode(image.tobytes(), *image.size)
+def decoded_jpeg(image):
+    jpeg = helper.visible_jpeg(image.tobytes(), *image.size)
     return Image.open(io.BytesIO(jpeg)).convert('RGB')
 
 
@@ -33,7 +32,7 @@ class Trim(unittest.TestCase):
     def test_transparent_margin_is_cut_to_the_window(self):
         image = canvas(1280, 800)
         image.paste((7, 105, 80, 255), (14, 12, 480, 294))
-        out = shown(image)
+        out = decoded_jpeg(image)
         self.assertEqual(out.size, (466, 282))
         self.assertTrue(near(out.getpixel((233, 141)), (7, 105, 80)))
 
@@ -41,45 +40,44 @@ class Trim(unittest.TestCase):
         image = canvas(200, 120)
         image.paste((0, 0, 0, 255), (20, 10, 180, 110))
         image.paste((250, 250, 250, 255), (40, 30, 160, 90))
-        out = shown(image)
+        out = decoded_jpeg(image)
         self.assertEqual(out.size, (160, 100), 'a black border is part of the window, not margin')
         self.assertTrue(near(out.getpixel((5, 5)), (0, 0, 0)))
         self.assertTrue(near(out.getpixel((80, 50)), (250, 250, 250)))
 
     def test_an_opaque_black_window_is_shown_whole(self):
-        out = shown(canvas(64, 48, (0, 0, 0, 255)))
+        out = decoded_jpeg(canvas(64, 48, (0, 0, 0, 255)))
         self.assertEqual(out.size, (64, 48))
         self.assertTrue(near(out.getpixel((32, 24)), (0, 0, 0)))
 
     def test_invisible_pixels_never_show_their_colour(self):
         image = canvas(96, 64)
         image.paste((7, 105, 80, 255), (0, 0, 32, 64))
-        # Inside the kept box: a hidden red under alpha 0, then a shadow at half alpha over hidden red.
         image.paste((255, 0, 0, 0), (32, 0, 64, 64))
         image.paste((255, 0, 0, 128), (64, 0, 96, 32))
         image.paste((0, 0, 0, 128), (64, 32, 96, 64))
-        out = shown(image)
+        out = decoded_jpeg(image)
         self.assertEqual(out.size, (96, 64))
         self.assertTrue(near(out.getpixel((48, 32)), helper.MATTE), out.getpixel((48, 32)))
         half = tuple(round(m * 127 / 255) for m in helper.MATTE)
         self.assertTrue(near(out.getpixel((80, 48)), half), out.getpixel((80, 48)))
         red = out.getpixel((80, 16))
-        self.assertTrue(near(red, (round(255 * 128 / 255 + 244 * 127 / 255), 122, 122), 8), red)
+        self.assertTrue(near(red, (128 + half[0], half[1], half[2]), 8), red)
 
     def test_a_fully_transparent_image_shows_nothing(self):
-        self.assertIsNone(helper.encode(canvas(32, 32, (255, 0, 0, 0)).tobytes(), 32, 32))
+        self.assertIsNone(helper.visible_jpeg(canvas(32, 32, (255, 0, 0, 0)).tobytes(), 32, 32))
 
     def test_each_size_is_read_with_its_own_dimensions(self):
         for width, height in ((640, 400), (1024, 640), (300, 700)):
             image = canvas(width, height)
             image.paste((200, 200, 200, 255), (10, 10, width - 10, height - 10))
-            self.assertEqual(shown(image).size, (width - 20, height - 20))
+            self.assertEqual(decoded_jpeg(image).size, (width - 20, height - 20))
 
     def test_a_size_that_does_not_match_is_refused(self):
         with self.assertRaises(ValueError):
-            helper.encode(bytes(4 * 4 * 4 + 4), 4, 4)
+            helper.visible_jpeg(bytes(4 * 4 * 4 + 4), 4, 4)
         with self.assertRaises(ValueError):
-            helper.encode(bytes(0), 0, 0)
+            helper.visible_jpeg(bytes(0), 0, 0)
 
 
 class WindowStream(unittest.TestCase):
@@ -103,6 +101,14 @@ class WindowStream(unittest.TestCase):
         with patch.object(helper, 'event', order.append):
             self.share.chosen({'streams': [(1, {'source_type': 2})]})
         self.assertEqual(order, ['started', 'open'])
+
+    def test_transparent_frame_clears_previous_image_even_if_the_stream_goes_quiet(self):
+        with patch.object(helper, 'send') as send, patch.object(helper, 'event') as event:
+            for colour in ((0, 0, 0, 255), CLEAR):
+                self.share.flush_frame(helper.visible_jpeg(canvas(8, 8, colour).tobytes(), 8, 8))
+            send.assert_called_once()
+            self.assertEqual(send.call_args.args[0], helper.FRAME)
+            event.assert_called_once_with('empty')
 
     def test_burst_then_silence(self):
         frames = []

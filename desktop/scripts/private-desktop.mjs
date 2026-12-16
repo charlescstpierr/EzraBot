@@ -34,8 +34,8 @@ export function missingTools({ pipewire }) {
   const tools = ['dbus-daemon', 'python3', ...(pipewire ? ['pipewire', 'wireplumber', 'pw-dump', 'gst-launch-1.0'] : [])];
   const missing = tools.filter(tool => !['/usr/bin', '/bin'].some(dir => existsSync(join(dir, tool))));
   if (missing.length) return `outils absents : ${missing.join(', ')}`;
-  const gi = spawnSync('/usr/bin/python3', ['-I', '-c', "import gi; gi.require_version('Gio','2.0'); gi.require_version('Gst','1.0'); from gi.repository import Gio, Gst"]);
-  return gi.status === 0 ? null : 'python3-gi ou gir1.2-gstreamer-1.0 absent';
+  const gi = spawnSync('/usr/bin/python3', ['-I', '-c', "import gi; gi.require_version('Gio','2.0'); gi.require_version('Gst','1.0'); from gi.repository import Gio, Gst; from PIL import Image"]);
+  return gi.status === 0 ? null : 'python3-gi, python3-pil ou gir1.2-gstreamer-1.0 absent';
 }
 
 function waitFor(test, ms, label) {

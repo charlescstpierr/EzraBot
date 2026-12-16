@@ -4,7 +4,7 @@
 The Electron main process starts this helper and reads its standard output, a stream of messages
 framed as a 4-byte big-endian length, a kind byte, then the payload:
 
-  J  a JSON event: {"event": "selecting"}, {"event": "started"}, {"event": "ended", "reason": ...}
+  J  a JSON event: {"event": "selecting"}, {"event": "started"}, {"event": "empty"}, {"event": "ended", "reason": ...}
   F  one JPEG image of the shared window
 
 The helper asks the ScreenCast portal for a single window (types=WINDOW, multiple=false,
@@ -15,8 +15,7 @@ session, when GNOME Shell leaves, when the screen locks, after five idle minutes
 last event is always "ended".
 
 Only GLib, Gio and Gst typelibs are needed: the appsink is driven by its action signal, so GstApp
-and GstVideo stay optional. Pillow encodes each image: GNOME sends the window with a transparent
-margin for its shadow, which the helper trims before the JPEG.
+and GstVideo stay optional. Pillow encodes each image.
 """
 import io
 import json
@@ -45,9 +44,6 @@ IDLE_PATH = '/org/gnome/Mutter/IdleMonitor/Core'
 IDLE_LIMIT_MS = 5 * 60 * 1000
 MAX_FPS = 4
 JPEG_QUALITY = 80
-# The JPEG has no alpha: a partly transparent pixel, such as the window's shadow, is drawn over the preview's
-# background, light or dark (--dark), and a fully transparent one becomes that grey whatever colour it hides.
-MATTE = (14, 14, 17) if sys.argv[1:] == ['--dark'] else (243, 243, 246)
 CALL_TIMEOUT_MS = 5000
 FRAME_QUEUE = 'queue leaky=downstream max-size-buffers=1 max-size-time=0 max-size-bytes=0'
 ELEMENTS = ('pipewiresrc', 'queue', 'videoconvert', 'appsink')
@@ -68,16 +64,16 @@ try:
     gi.require_version('Gio', '2.0')
     gi.require_version('Gst', '1.0')
     from gi.repository import Gio, GLib, Gst
-    from PIL import Image
+    from PIL import Image, ImageColor
 except (ImportError, ValueError):
     event('ended', reason='missing-dependency')
     sys.exit(0)
 
 
-def encode(data, width, height):
-    """One RGBA image as a JPEG cut to its visible part, or None when nothing is visible.
+MATTE = ImageColor.getrgb(sys.argv[1]) if len(sys.argv) == 2 and sys.argv[1].startswith('#') else (255, 255, 255)
 
-    Only the fully transparent margin is cut: opaque black stays, and so does a black border."""
+
+def visible_jpeg(data, width, height):
     if width <= 0 or height <= 0 or len(data) != width * height * 4:
         raise ValueError('not a packed RGBA image')
     image = Image.frombuffer('RGBA', (width, height), data, 'raw', 'RGBA', 0, 1)
@@ -283,10 +279,9 @@ class Share:
         data = bytes(info.data)
         buffer.unmap(info)
         try:
-            # A size other than width × height × 4 means padded rows or another format: never guess.
             if caps.get_string('format') != 'RGBA':
                 raise ValueError('not RGBA')
-            jpeg = encode(data, width, height)
+            jpeg = visible_jpeg(data, width, height)
         except ValueError:
             GLib.idle_add(self.end, 'stream-ended')
             return Gst.FlowReturn.ERROR
@@ -301,7 +296,9 @@ class Share:
     def flush_frame(self, jpeg):
         if not self.ended:
             try:
-                if jpeg is not None:
+                if jpeg is None:
+                    event('empty')
+                else:
                     send(FRAME, jpeg)
                 GLib.timeout_add(1000 // MAX_FPS, self.resume_stream.set)
             except OSError:

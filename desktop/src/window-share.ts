@@ -154,7 +154,6 @@ function stopActive(owner: Owner, current: Active, reason: StopReason): void {
   current.timer = setTimeout(() => current.helper?.kill(), STOP_GRACE_MS);
 }
 
-/** Each message is valid in one step only: anything out of order stops the sharing. */
 function onMessage(owner: Owner, current: Active, message: HelperMessage): void {
   if (!live(owner, current)) return;
   if (message.event === 'ended') {
@@ -166,8 +165,10 @@ function onMessage(owner: Owner, current: Active, message: HelperMessage): void 
     advance(owner, current, 'stream');
     arm(owner, current, FIRST_FRAME_MS, 'no-frame');
     current.preview?.chosen();
-  } else if (message.event === 'frame' && (current.step === 'stream' || current.step === 'live')) {
-    current.preview?.frame(message.jpeg);
+  } else if (current.step === 'stream' || current.step === 'live') {
+    if (message.event === 'frame') current.preview?.frame(message.jpeg);
+    else if (message.event === 'empty') current.preview?.chosen();
+    else stopActive(owner, current, 'protocol');
   } else {
     stopActive(owner, current, 'protocol');
   }

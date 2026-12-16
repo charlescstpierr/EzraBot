@@ -28,6 +28,7 @@ function load(options: { withButton?: boolean } = {}) {
     naturalWidth = 300;
     naturalHeight = 200;
     style = { props: {} as Record<string, string>, setProperty(name: string, value: string) { this.props[name] = value; } };
+    removeAttribute(name: string) { if (name === 'src') this.src = ''; }
     decodes = true;
     decode() { return this.decodes ? Promise.resolve() : Promise.reject(new Error('EncodingError')); }
   }

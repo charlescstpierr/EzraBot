@@ -57,6 +57,24 @@ function toPreview(h: ReturnType<typeof harness>): void {
   h.painted();
 }
 
+test('a transparent frame clears the preview without restarting the first-frame deadline', t => {
+  const h = harness(t);
+  toChosen(h);
+  h.tick(FIRST_FRAME_MS - 1);
+  h.send({ event: 'empty' });
+  assert.equal(h.seen.chosen, 2);
+  assert.equal(h.share.kind(), 'selecting');
+  h.tick(1);
+  h.exit();
+  assert.deepEqual(h.seen.ended, ['no-frame']);
+  toPreview(h);
+  h.send({ event: 'empty' });
+  assert.equal(h.seen.chosen, 4);
+  assert.equal(h.share.kind(), 'previewing');
+  h.press();
+  h.exit();
+});
+
 test('a window is chosen, its images reach the preview only, Arrêter ends everything', t => {
   const h = harness(t);
   h.share.start();

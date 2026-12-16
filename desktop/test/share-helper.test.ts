@@ -19,9 +19,9 @@ const event = (value: unknown) => frame('J', Buffer.from(JSON.stringify(value)))
 test('the reader rebuilds events and images split anywhere across chunks', () => {
   const seen: HelperMessage[] = [];
   const read = createMessageReader(message => seen.push(message));
-  const stream = Buffer.concat([event({ event: 'selecting' }), frame('F', JPEG), event({ event: 'ended', reason: 'portal-closed' })]);
+  const stream = Buffer.concat([event({ event: 'selecting' }), frame('F', JPEG), event({ event: 'empty' }), event({ event: 'ended', reason: 'portal-closed' })]);
   for (let i = 0; i < stream.length; i += 3) assert.equal(read(stream.subarray(i, i + 3)), true);
-  assert.deepEqual(seen, [{ event: 'selecting' }, { event: 'frame', jpeg: JPEG }, { event: 'ended', reason: 'portal-closed' }]);
+  assert.deepEqual(seen, [{ event: 'selecting' }, { event: 'frame', jpeg: JPEG }, { event: 'empty' }, { event: 'ended', reason: 'portal-closed' }]);
 });
 
 test('the reader refuses anything else, for good', () => {
@@ -31,6 +31,7 @@ test('the reader refuses anything else, for good', () => {
     event({ event: 'ended', reason: 'because' }),
     event({ event: 'started', window: 'Courriel — Boîte de réception' }),
     event({ event: 'frame' }),
+    event({ event: 'empty', reason: 'idle' }),
     frame('J', Buffer.from('{')),
     Buffer.from([0x00, 0x10, 0x00, 0x00, 0x4a]),
     Buffer.from([0x02, 0x00, 0x00, 0x00, 0x46]),
