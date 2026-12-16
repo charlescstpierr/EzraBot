@@ -1211,6 +1211,19 @@ function App() {
                     theme={theme}
                     selectedBot={selectedBot}
                     go={go}
+                    returnToChat={() => {
+                      setDialog(null);
+                      if (!view) return;
+                      if (route.page !== "chat")
+                        setRoute({ page: "chat", botId: view.activeBotId });
+                      requestAnimationFrame(() =>
+                        document
+                          .querySelector<HTMLElement>(
+                            'textarea[aria-label="Message"]',
+                          )
+                          ?.focus(),
+                      );
+                    }}
                     openComputer={() => setDialog("computer")}
                     openAccess={() => setDialog("access")}
                   />

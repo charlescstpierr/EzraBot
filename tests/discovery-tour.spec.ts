@@ -121,3 +121,75 @@ test("la visite suit le thème sombre et le mouvement réduit", async ({
     .evaluate((el) => getComputedStyle(el).backgroundColor);
   expect(background).toBe("rgb(16, 16, 17)");
 });
+
+async function finishTour(page: Page) {
+  const dialog = page.getByRole("dialog");
+  for (const name of [
+    /^Découvrir EzraBot/,
+    /^Commencer/,
+    /^Suivant/,
+    /^Refuser/,
+    /^Terminer/,
+  ])
+    await dialog.getByRole("button", { name }).click();
+  return dialog;
+}
+test("le nom non enregistré reste dans les préférences", async ({ page }) => {
+  const { dialog } = await openPreferences(page, false);
+  const field = dialog.getByRole("textbox", { name: "Nom affiché" });
+  await field.fill("Ana Brouillon");
+  await dialog.getByRole("button", { name: /^Découvrir EzraBot/ }).click();
+  await dialog.getByRole("button", { name: "Retour aux préférences" }).click();
+  await expect(field).toHaveValue("Ana Brouillon");
+});
+test("sans connexion initiale la visite peut se fermer", async ({ page }) => {
+  await page.route("**/api/**", (r) => r.abort());
+  await page.goto("/");
+  await page.getByRole("button", { name: /^Préférences/ }).click();
+  const dialog = await finishTour(page);
+  await dialog
+    .getByRole("button", { name: "Fermer la visite" })
+    .click({ timeout: 3000 });
+  await expect(dialog).toBeHidden();
+});
+test("le retour garde le fil secondaire même si un autre onglet change de Bot", async ({
+  page,
+  context,
+}) => {
+  await page.goto("/");
+  await page
+    .getByRole("button", { name: "Options de la conversation" })
+    .click();
+  await page.getByRole("button", { name: "+ Nouveau fil" }).click();
+  await expect(
+    page
+      .getByRole("button", {
+        name: "Nouveau fil",
+        exact: true,
+        includeHidden: true,
+      })
+      .last(),
+  ).toHaveAttribute("aria-pressed", "true");
+  const composer = page.getByRole("textbox", { name: "Message", exact: true });
+  await composer.fill(DRAFT);
+  await page.getByRole("button", { name: /^Préférences/ }).click();
+  const dialog = await finishTour(page);
+  const other = await context.newPage();
+  await other.goto("/");
+  const changed = other.waitForResponse(
+    (r) =>
+      r.request().method() === "POST" &&
+      r.request().postDataJSON().type === "bot.select",
+  );
+  await other.locator(".thread:not(.current)").first().click();
+  await changed;
+  await other.close();
+  const writes: string[] = [];
+  page.on("request", (r) => {
+    if (r.method() !== "GET") writes.push(r.url());
+  });
+  await dialog.getByRole("button", { name: "Retour au fil" }).click();
+  await expect(composer).toHaveValue(DRAFT);
+  await expect(composer).toBeFocused();
+  expect(writes).toEqual([]);
+});

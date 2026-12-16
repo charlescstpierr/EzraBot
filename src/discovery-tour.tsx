@@ -29,9 +29,11 @@ const REQUEST = "Prépare-moi un guide de deux jours à Charlevoix.";
 export function DiscoveryTour({
   onBack,
   onChat,
+  hasChat,
 }: {
-  onBack(): void;
-  onChat(): void;
+  onBack: () => void;
+  hasChat: boolean;
+  onChat: () => void;
 }) {
   const [tour, setTour] = useState<Tour>({ at: "welcome" });
   const heading = useRef<HTMLHeadingElement>(null);
@@ -60,188 +62,218 @@ export function DiscoveryTour({
       )}
       <div className="ez-tour-screen" key={tour.at}>
         {tour.at === "welcome" && (
-          <>
-            <Mascot size={64} animated />
-            <h2 ref={heading} tabIndex={-1}>
-              Découvrir EzraBot
-            </h2>
-            <p className="ez-tour-lead">
-              Trois étapes avec un exemple fictif. Rien n’est envoyé et votre
-              brouillon reste dans le fil.
-            </p>
-            <Scene />
-            <div className="ez-tour-actions">
-              <button className="black" onClick={() => setTour({ at: "ask" })}>
-                Commencer
-                <ArrowRight size={15} aria-hidden="true" />
-              </button>
-            </div>
-          </>
+          <Welcome heading={heading} setTour={setTour} />
         )}
-        {tour.at === "ask" && (
-          <>
-            <h2 ref={heading} tabIndex={-1}>
-              Vous écrivez une demande
-            </h2>
-            <div className="ez-tour-chat" aria-label="Conversation d’exemple">
-              <p className="ez-tour-mine">{REQUEST}</p>
-              <div className="ez-tour-bot">
-                <Mascot size={30} />
-                <p>
-                  <b>Bot d’exemple</b>
-                  Je vous propose une mission : deux journées au bord du fleuve,
-                  en sept étapes.
-                </p>
-              </div>
-            </div>
-            <p className="ez-tour-lead">
-              Le Bot répond dans le fil. Une mission avance dans <b>Missions</b>{" "}
-              pendant que vous faites autre chose.
-            </p>
-            <div className="ez-tour-actions">
-              <button
-                className="black"
-                onClick={() => setTour({ at: "decide" })}
-              >
-                Suivant
-                <ArrowRight size={15} aria-hidden="true" />
-              </button>
-            </div>
-          </>
-        )}
-        {tour.at === "decide" && (
-          <>
-            <h2 ref={heading} tabIndex={-1}>
-              Le Bot demande votre accord
-            </h2>
-            <div className="ez-tour-ask">
-              <b>
-                <FileText size={16} aria-hidden="true" />
-                Lire Notes.txt ?
-              </b>
-              <p>« Une pause photo au belvédère des Éboulements. »</p>
-              <small>
-                Lecture seule, pour ce guide. Le fichier reste intact.
-              </small>
-            </div>
-            <p className="ez-tour-lead">
-              Dans EzraBot, ces questions arrivent dans <b>À votre tour</b>.
-              Essayez l’un ou l’autre choix.
-            </p>
-            <div className="ez-tour-actions">
-              <button
-                className="outline"
-                onClick={() => setTour({ at: "result", allowed: false })}
-              >
-                Refuser
-              </button>
-              <button
-                className="outline"
-                onClick={() => setTour({ at: "result", allowed: true })}
-              >
-                Autoriser une fois
-              </button>
-            </div>
-          </>
-        )}
+        {tour.at === "ask" && <Ask heading={heading} setTour={setTour} />}
+        {tour.at === "decide" && <Decide heading={heading} setTour={setTour} />}
         {tour.at === "result" && (
-          <>
-            <h2 ref={heading} tabIndex={-1}>
-              Vérifiez le résultat
-            </h2>
-            <article
-              className="ez-tour-result"
-              data-allowed={tour.allowed || undefined}
-            >
-              <Scene />
-              <div>
-                <span className="ez-tour-chip">
-                  {tour.allowed ? "Avec vos notes" : "Sans vos notes"}
-                </span>
-                <h3>Deux jours à Charlevoix</h3>
-                <p>
-                  <b>Samedi</b> · Baie-Saint-Paul, ses galeries et le quai.
-                </p>
-                <p>
-                  <b>Dimanche</b> ·{" "}
-                  {tour.allowed
-                    ? "Route du Fleuve, pause photo au belvédère des Éboulements."
-                    : "Route du Fleuve jusqu’à La Malbaie."}
-                </p>
-                <small>
-                  {tour.allowed
-                    ? "La pause photo vient de Notes.txt, lu une seule fois."
-                    : "Notes.txt n’a pas été lu. Le guide reste général."}
-                </small>
-              </div>
-            </article>
-            <p className="ez-tour-lead">
-              Le résultat attend dans <b>Tous mes résultats</b>. Vous le relisez
-              avant de le garder.
-            </p>
-            <div className="ez-tour-actions">
-              <button
-                className="outline"
-                onClick={() => setTour({ at: "decide" })}
-              >
-                Changer mon choix
-              </button>
-              <button
-                className="black"
-                onClick={() => setTour({ at: "end", allowed: tour.allowed })}
-              >
-                Terminer
-              </button>
-            </div>
-          </>
+          <Result heading={heading} setTour={setTour} allowed={tour.allowed} />
         )}
         {tour.at === "end" && (
-          <>
-            <Mascot size={56} animated />
-            <h2 ref={heading} tabIndex={-1}>
-              À vous de jouer
-            </h2>
-            <p className="ez-tour-lead">
-              Vous avez {tour.allowed ? "autorisé" : "refusé"} la lecture dans
-              l’exemple. Rien n’a été lu ni envoyé.
-            </p>
-            <ul className="ez-tour-recap">
-              <li>
-                <MessageCircle size={16} aria-hidden="true" />
-                <span>
-                  Demander <small>Conversation</small>
-                </span>
-              </li>
-              <li>
-                <Bell size={16} aria-hidden="true" />
-                <span>
-                  Décider <small>À votre tour</small>
-                </span>
-              </li>
-              <li>
-                <BookOpen size={16} aria-hidden="true" />
-                <span>
-                  Vérifier <small>Tous mes résultats</small>
-                </span>
-              </li>
-            </ul>
-            <div className="ez-tour-actions">
-              <button
-                className="outline"
-                onClick={() => setTour({ at: "welcome" })}
-              >
-                <RotateCcw size={15} aria-hidden="true" />
-                Rejouer la visite
-              </button>
-              <button className="black" onClick={onChat}>
-                Retour au fil
-                <ArrowRight size={15} aria-hidden="true" />
-              </button>
-            </div>
-          </>
+          <End
+            heading={heading}
+            setTour={setTour}
+            allowed={tour.allowed}
+            hasChat={hasChat}
+            onChat={onChat}
+          />
         )}
       </div>
     </div>
+  );
+}
+type StepProps = {
+  heading: React.RefObject<HTMLHeadingElement | null>;
+  setTour: (next: Tour) => void;
+};
+function Welcome({ heading, setTour }: StepProps) {
+  return (
+    <>
+      <Mascot size={64} animated />
+      <h2 ref={heading} tabIndex={-1}>
+        Découvrir EzraBot
+      </h2>
+      <p className="ez-tour-lead">
+        Trois étapes avec un exemple fictif. Rien n’est envoyé et votre
+        brouillon reste dans le fil.
+      </p>
+      <Scene />
+      <div className="ez-tour-actions">
+        <button className="black" onClick={() => setTour({ at: "ask" })}>
+          Commencer
+          <ArrowRight size={15} aria-hidden="true" />
+        </button>
+      </div>
+    </>
+  );
+}
+function Ask({ heading, setTour }: StepProps) {
+  return (
+    <>
+      <h2 ref={heading} tabIndex={-1}>
+        Vous écrivez une demande
+      </h2>
+      <div className="ez-tour-chat" aria-label="Conversation d’exemple">
+        <p className="ez-tour-mine">{REQUEST}</p>
+        <div className="ez-tour-bot">
+          <Mascot size={30} />
+          <p>
+            <b>Bot d’exemple</b>
+            Je vous propose une mission&nbsp;: deux journées au bord du fleuve,
+            en sept étapes.
+          </p>
+        </div>
+      </div>
+      <p className="ez-tour-lead">
+        Le Bot répond dans le fil. Une mission avance dans <b>Missions</b>{" "}
+        pendant que vous faites autre chose.
+      </p>
+      <div className="ez-tour-actions">
+        <button className="black" onClick={() => setTour({ at: "decide" })}>
+          Suivant
+          <ArrowRight size={15} aria-hidden="true" />
+        </button>
+      </div>
+    </>
+  );
+}
+function Decide({ heading, setTour }: StepProps) {
+  return (
+    <>
+      <h2 ref={heading} tabIndex={-1}>
+        Le Bot demande votre accord
+      </h2>
+      <div className="ez-tour-ask">
+        <b>
+          <FileText size={16} aria-hidden="true" />
+          Lire Notes.txt&nbsp;?
+        </b>
+        <p>«&nbsp;Une pause photo au belvédère des Éboulements.&nbsp;»</p>
+        <small>Lecture seule, pour ce guide. Le fichier reste intact.</small>
+      </div>
+      <p className="ez-tour-lead">
+        Dans EzraBot, ces questions arrivent dans <b>À votre tour</b>. Essayez
+        l’un ou l’autre choix.
+      </p>
+      <div className="ez-tour-actions">
+        <button
+          className="outline"
+          onClick={() => setTour({ at: "result", allowed: false })}
+        >
+          Refuser
+        </button>
+        <button
+          className="outline"
+          onClick={() => setTour({ at: "result", allowed: true })}
+        >
+          Autoriser une fois
+        </button>
+      </div>
+    </>
+  );
+}
+function Result({
+  heading,
+  setTour,
+  allowed,
+}: StepProps & { allowed: boolean }) {
+  return (
+    <>
+      <h2 ref={heading} tabIndex={-1}>
+        Vérifiez le résultat
+      </h2>
+      <article className="ez-tour-result" data-allowed={allowed || undefined}>
+        <Scene />
+        <div>
+          <span className="ez-tour-chip">
+            {allowed ? "Avec vos notes" : "Sans vos notes"}
+          </span>
+          <h3>Deux jours à Charlevoix</h3>
+          <p>
+            <b>Samedi</b> · Baie-Saint-Paul, ses galeries et le quai.
+          </p>
+          <p>
+            <b>Dimanche</b> ·{" "}
+            {allowed
+              ? "Route du Fleuve, pause photo au belvédère des Éboulements."
+              : "Route du Fleuve jusqu’à La Malbaie."}
+          </p>
+          <small>
+            {allowed
+              ? "La pause photo vient de Notes.txt, lu une seule fois."
+              : "Notes.txt n’a pas été lu. Le guide reste général."}
+          </small>
+        </div>
+      </article>
+      <p className="ez-tour-lead">
+        Le résultat attend dans <b>Tous mes résultats</b>. Vous le relisez avant
+        de le garder.
+      </p>
+      <div className="ez-tour-actions">
+        <button className="outline" onClick={() => setTour({ at: "decide" })}>
+          Changer mon choix
+        </button>
+        <button
+          className="black"
+          onClick={() => setTour({ at: "end", allowed })}
+        >
+          Terminer
+        </button>
+      </div>
+    </>
+  );
+}
+function End({
+  heading,
+  setTour,
+  allowed,
+  onChat,
+  hasChat,
+}: StepProps & { allowed: boolean } & {
+  hasChat: boolean;
+  onChat: () => void;
+}) {
+  return (
+    <>
+      <Mascot size={56} animated />
+      <h2 ref={heading} tabIndex={-1}>
+        À vous de jouer
+      </h2>
+      <p className="ez-tour-lead">
+        Vous avez {allowed ? "autorisé" : "refusé"} la lecture dans l’exemple.
+        Rien n’a été lu ni envoyé.
+      </p>
+      <ul className="ez-tour-recap">
+        <li>
+          <MessageCircle size={16} aria-hidden="true" />
+          <span>
+            Demander <small>Conversation</small>
+          </span>
+        </li>
+        <li>
+          <Bell size={16} aria-hidden="true" />
+          <span>
+            Décider <small>À votre tour</small>
+          </span>
+        </li>
+        <li>
+          <BookOpen size={16} aria-hidden="true" />
+          <span>
+            Vérifier <small>Tous mes résultats</small>
+          </span>
+        </li>
+      </ul>
+      <div className="ez-tour-actions">
+        <button className="outline" onClick={() => setTour({ at: "welcome" })}>
+          <RotateCcw size={15} aria-hidden="true" />
+          Rejouer la visite
+        </button>
+        <button className="black" onClick={onChat}>
+          {hasChat ? "Retour au fil" : "Fermer la visite"}
+          <ArrowRight size={15} aria-hidden="true" />
+        </button>
+      </div>
+    </>
   );
 }
 
@@ -252,7 +284,7 @@ function Scene() {
       className="ez-tour-scene"
       viewBox="0 0 680 178"
       role="img"
-      aria-label="Illustration : un phare au bord du fleuve, à Charlevoix"
+      aria-label="Illustration&nbsp;: un phare au bord du fleuve, à Charlevoix"
     >
       <defs>
         <linearGradient id="ez-tour-sky" x2="0" y2="1">
