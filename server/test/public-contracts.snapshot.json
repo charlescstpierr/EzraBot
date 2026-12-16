@@ -144,7 +144,6 @@
     },
     "approval-policy.ts": {
       "types": {
-        "ActionClass": "export type ActionClass = (typeof ACTION_CLASSES)[number];",
         "ApprovalRule": "export type ApprovalRule = RuleBase & (({ scope: \"thread\"; botId: string; threadId: string; legacyScope: null; } & RulePin) | ({ scope: \"always\"; botId: null; threadId: null; legacyScope: null; } & RulePin) | { scope: \"legacy\"; botId: string | null; threadId: null; legacyScope: LegacyScope; accountId: null; toolVersion: null; schemaSha256: null; });",
         "AuditActor": "export type AuditActor = (typeof AUDIT_ACTORS)[number];",
         "AuditDecision": "export type AuditDecision = (typeof AUDIT_DECISIONS)[number];",
@@ -163,15 +162,6 @@
         "WhatIfRequest": "export type WhatIfRequest = z.infer<typeof WhatIfSchema>;"
       },
       "values": {
-        "ACTION_CLASSES": [
-          "read",
-          "write",
-          "delete",
-          "send",
-          "pay",
-          "credentials",
-          "unknown"
-        ],
         "AUDIT_ACTORS": [
           "pc",
           "policy",
@@ -1049,6 +1039,7 @@
     "tools-protocol.ts": {
       "types": {
         "AccountStatus": "export type AccountStatus = (typeof ACCOUNT_STATUSES)[number];",
+        "ActionClass": "export type ActionClass = (typeof ACTION_CLASSES)[number];",
         "AvailableTool": "export type AvailableTool = z.infer<typeof AvailableToolSchema>;",
         "ConnectionView": "export type ConnectionView = z.infer<typeof ConnectionViewSchema>;",
         "ExecutionView": "export type ExecutionView = z.infer<typeof ExecutionViewSchema>;",
@@ -1079,6 +1070,15 @@
           "EXPIRED",
           "INACTIVE",
           "REVOKED"
+        ],
+        "ACTION_CLASSES": [
+          "read",
+          "write",
+          "delete",
+          "send",
+          "pay",
+          "credentials",
+          "unknown"
         ],
         "AccountViewSchema": "[zod AccountViewSchema]",
         "AvailableQuerySchema": "[zod AvailableQuerySchema]",
@@ -20122,6 +20122,18 @@
         "accountId": {
           "type": "string"
         },
+        "actionClass": {
+          "enum": [
+            "read",
+            "write",
+            "delete",
+            "send",
+            "pay",
+            "credentials",
+            "unknown"
+          ],
+          "type": "string"
+        },
         "arguments": {
           "additionalProperties": {},
           "propertyNames": {
@@ -20215,6 +20227,7 @@
       "required": [
         "accountAlias",
         "accountId",
+        "actionClass",
         "arguments",
         "botId",
         "createdAt",

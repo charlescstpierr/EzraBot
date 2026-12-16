@@ -6,7 +6,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
-import { classifyToolAction, evaluateApprovalPolicy, type ActionClass, type ApprovalRule, type AuditEntry, type PolicyTarget, type WhatIf } from '../src/approval-policy.js';
+import { classifyToolAction, evaluateApprovalPolicy, type ApprovalRule, type AuditEntry, type PolicyTarget, type WhatIf } from '../src/approval-policy.js';
+import type { ActionClass } from '../src/tools-protocol.js';
 import { openStore } from '../src/store.js';
 import { schemaSha256 } from '../src/tool-ledger.js';
 import { ACCOUNT_A, FETCH_EMAILS, SEND_EMAIL, createFakeProvider } from './fixtures/fake-composio.js';
@@ -403,6 +404,21 @@ test('a rule that cannot re-read the provider blocks once and leaves the action 
   }
 });
 
+test('the PC does not promise a read when the grant lacks the provider tags and no rule checked them', async () => {
+  const app = await start();
+  try {
+    assert(app.provider);
+    app.provider.tools = app.provider.tools.map(tool => tool.slug === FETCH_EMAILS.slug ? { ...tool, tags: ['delete'] } : tool);
+    await app.connect('nova', ['GMAIL_FETCH_EMAILS']);
+    const waiting = await app.proposal('Cherche les factures');
+    await app.desk.idle();
+    assert.equal(find(await app.view(), waiting.id).actionClass, 'unknown');
+    assert.equal(app.provider.sent.length, 0);
+  } finally {
+    await app.stop();
+  }
+});
+
 test('a rule judges the live description and tags: a read the provider now calls a delete waits for the PC and nothing is sent', async () => {
   const app = await start();
   const provider = app.provider;
@@ -430,6 +446,9 @@ test('a rule judges the live description and tags: a read the provider now calls
     relive({ tags: ['delete'] });
     const tagged = await blocked('Cherche les relevés');
     assert.deepEqual([tagged?.decision, tagged?.actionClass], ['blocked_policy', 'delete']);
+    const view = await app.view();
+    assert.deepEqual([described, tagged].map(entry => find(view, entry?.proposalId ?? '').actionClass), ['delete', 'delete'],
+      'the PC shows the class the policy judged, not the one of the description stored with the grant');
     assert.equal(provider.sent.length, 0, 'unchanged version and schema, yet nothing reaches the provider');
   } finally {
     await app.stop();
