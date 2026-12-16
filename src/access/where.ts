@@ -1,3 +1,7 @@
+import type { EngineKind } from "../../server/src/protocol";
+import type { ProvidersConfigView } from "../../server/src/provider-config-protocol";
+import { COMPATIBLE_PRESETS } from "../../server/src/provider-presets";
+
 /**
  * Where the data of one service goes. `none`: nothing is set up, so nothing leaves.
  * `unknown`: EzraBot cannot tell, and says so.
@@ -8,6 +12,12 @@ export type Where = {
 };
 
 export const UNKNOWN: Where = { kind: "unknown", label: "Inconnue" };
+export const NONE: Where = { kind: "none", label: "Aucune" };
+export const UNREADABLE: Where = {
+  kind: "unknown",
+  label: "Inconnue, réglage illisible",
+};
+
 export const remote = (label: string): Where => ({ kind: "remote", label });
 
 type Range = "loopback" | "private" | null;
@@ -53,18 +63,62 @@ function rangeOf(host: string): Range {
     : null;
 }
 
+/** The host of an address, or null when it does not parse. */
+export function hostOf(address: string | undefined): string | null {
+  if (!address) return null;
+  try {
+    return new URL(address).hostname.toLowerCase();
+  } catch {
+    return null;
+  }
+}
+
 /** Names an address by its host only: never a path, a query or an identifier. */
 export function whereOf(address: string | undefined): Where {
-  if (!address) return UNKNOWN;
-  let host: string;
-  try {
-    host = new URL(address).hostname.toLowerCase();
-  } catch {
-    return UNKNOWN;
-  }
+  const host = hostOf(address);
+  if (!host) return UNKNOWN;
   const range = rangeOf(host);
   if (range === "loopback") return { kind: "pc", label: "Ce PC" };
   if (range === "private")
     return { kind: "private", label: `Réseau privé · ${host}` };
+  // Usually this PC, but only its DNS answer says so: neither here nor remote.
+  if (host === "localhost" || host.endsWith(".localhost"))
+    return { kind: "unknown", label: `${host}, non vérifié` };
   return remote(host);
+}
+
+/** The address each engine reaches when nothing replaces it. The command-line engines choose their own. */
+const ENGINE_DEFAULTS: Record<EngineKind, Where> = {
+  codex: {
+    kind: "unknown",
+    label: "Inconnue, choisie par Codex (OpenAI par défaut)",
+  },
+  claude: {
+    kind: "unknown",
+    label: "Inconnue, choisie par Claude Code (Anthropic par défaut)",
+  },
+  openai: remote("api.openai.com"),
+  anthropic: remote("api.anthropic.com"),
+  gemini: remote("generativelanguage.googleapis.com"),
+  xai: remote("api.x.ai"),
+  local: UNKNOWN,
+  compatible: UNKNOWN,
+};
+
+/** For an engine the diagnostics report configured: a setting that says otherwise leaves the address unknown. */
+export function engineWhere(
+  kind: EngineKind,
+  providers: ProvidersConfigView | null,
+): Where {
+  if (kind === "codex" || kind === "claude") return ENGINE_DEFAULTS[kind];
+  if (!providers) return UNREADABLE;
+  const entry = providers.providers.find((p) => p.provider === kind);
+  if (!entry?.configured) return UNKNOWN;
+  const where = entry.baseUrl ? whereOf(entry.baseUrl) : ENGINE_DEFAULTS[kind];
+  const preset = kind === "compatible" ? entry.preset : undefined;
+  if (!preset || preset === "custom") return where;
+  return {
+    ...where,
+    label: `${COMPATIBLE_PRESETS[preset].label} · ${where.label}`,
+  };
 }

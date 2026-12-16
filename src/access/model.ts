@@ -7,11 +7,19 @@ import type {
   EngineKind,
 } from "../../server/src/protocol";
 import type { ProvidersConfigView } from "../../server/src/provider-config-protocol";
-import { COMPATIBLE_PRESETS } from "../../server/src/provider-presets";
 import type { ToolsView } from "../../server/src/tools-protocol";
 import { ENGINE_LABELS } from "../governance/engines";
 import type { Route } from "../port";
-import { remote, UNKNOWN, whereOf, type Where } from "./where";
+import {
+  engineWhere,
+  hostOf,
+  NONE,
+  remote,
+  UNKNOWN,
+  UNREADABLE,
+  whereOf,
+  type Where,
+} from "./where";
 
 /** `demand`: sends only while the person uses it, such as the dictation. `unknown`: its state could not be read. */
 export type AccessState = "on" | "demand" | "off" | "unknown";
@@ -49,49 +57,21 @@ export type AccessInputs = {
   voice: VoiceFacts;
 };
 
-const NONE: Where = { kind: "none", label: "Aucune" };
-const UNREADABLE: Where = {
-  kind: "unknown",
-  label: "Inconnue, réglage illisible",
-};
 const UNREAD = "État illisible";
 const UNREAD_DATA = "Inconnues tant que l’état reste illisible";
-
-/** The address each engine reaches when nothing replaces it. The command-line engines choose their own. */
-const ENGINE_DEFAULTS: Record<EngineKind, Where> = {
-  codex: {
-    kind: "unknown",
-    label: "Inconnue, choisie par Codex (OpenAI par défaut)",
-  },
-  claude: {
-    kind: "unknown",
-    label: "Inconnue, choisie par Claude Code (Anthropic par défaut)",
-  },
-  openai: remote("api.openai.com"),
-  anthropic: remote("api.anthropic.com"),
-  gemini: remote("generativelanguage.googleapis.com"),
-  xai: remote("api.x.ai"),
-  local: UNKNOWN,
-  compatible: UNKNOWN,
-};
-
-/** For an engine the diagnostics report configured: a setting that says otherwise leaves the address unknown. */
-function engineWhere(
-  kind: EngineKind,
-  providers: ProvidersConfigView | null,
-): Where {
-  if (kind === "codex" || kind === "claude") return ENGINE_DEFAULTS[kind];
-  if (!providers) return UNREADABLE;
-  const entry = providers.providers.find((p) => p.provider === kind);
-  if (!entry?.configured) return UNKNOWN;
-  const where = entry.baseUrl ? whereOf(entry.baseUrl) : ENGINE_DEFAULTS[kind];
-  const preset = kind === "compatible" ? entry.preset : undefined;
-  if (!preset || preset === "custom") return where;
-  return {
-    ...where,
-    label: `${COMPATIBLE_PRESETS[preset].label} · ${where.label}`,
-  };
-}
+const unread = (
+  id: string,
+  service: string,
+  control: AccessRow["control"],
+): AccessRow => ({
+  id,
+  service,
+  state: "unknown",
+  status: UNREAD,
+  where: UNREADABLE,
+  data: UNREAD_DATA,
+  control,
+});
 
 /** « de Mino », « d’Atlas ». */
 const of = (name: string) =>
@@ -106,29 +86,65 @@ const INTEGRATIONS: AccessRow["control"] = {
   to: { page: "governance", tab: "integrations" },
 };
 
+type Uses = Record<"chat" | "doc", EngineKind | null>;
+
+/** A pinned engine serves both uses. Otherwise conversations take the default engine and documents take Codex. */
+const usesOf = (b: BotView, fallback: EngineKind | null): Uses =>
+  b.engine
+    ? { chat: b.engine, doc: b.engine }
+    : { chat: fallback, doc: "codex" };
+
+/** « Utilisé par Atlas ; conversations de Mino ; documents de Nova », or null when no Bot uses it. */
+function usersOf(
+  engine: EngineKind,
+  bots: BotView[],
+  fallback: EngineKind | null,
+): string | null {
+  const pick = (test: (u: Uses) => boolean) =>
+    names(bots.filter((b) => test(usesOf(b, fallback))));
+  const both = pick((u) => u.chat === engine && u.doc === engine);
+  const chat = pick((u) => u.chat === engine && u.doc !== engine);
+  const doc = pick((u) => u.doc === engine && u.chat !== engine);
+  const text = [
+    both && `utilisé par ${both}`,
+    chat && `conversations ${of(chat)}`,
+    doc && `documents ${of(doc)}`,
+  ]
+    .filter(Boolean)
+    .join(" ; ");
+  return text ? text.charAt(0).toUpperCase() + text.slice(1) : null;
+}
+
 function ownEngineRow(
   input: AccessInputs,
   providers: NonNullable<AccessInputs["diagnostics"]>["providers"],
-  own: EngineKind | null,
+  engine: EngineKind | null,
+  use: keyof Uses | "both",
 ): AccessRow {
   const { bot } = input;
-  const configured = providers.some((p) => p.engine === own && p.configured);
+  const configured = providers.some((p) => p.engine === engine && p.configured);
   const memories = bot.memoryScope
     ? "rappels de la mémoire longue"
     : "souvenirs du Bot";
-  const label = own ? ` : ${ENGINE_LABELS[own]}` : "";
-  let status = "Non configuré : aucun envoi";
-  if (configured)
-    status = bot.engine
-      ? "Actif, choisi pour ce Bot"
-      : "Actif, moteur par défaut";
+  const label = engine ? ` : ${ENGINE_LABELS[engine]}` : "";
+  const ON: Record<typeof use, string> = {
+    both: bot.engine ? "Actif, choisi pour ce Bot" : "Actif, moteur par défaut",
+    chat: "Actif pour les conversations, moteur par défaut",
+    doc: "Actif pour les documents",
+  };
   return {
-    id: "engine",
-    service: `Moteur ${of(bot.name)}${label}`,
+    id: use === "doc" ? "engine-doc" : "engine",
+    service:
+      use === "doc"
+        ? `Documents ${of(bot.name)}${label}`
+        : `Moteur ${of(bot.name)}${label}`,
     state: configured ? "on" : "off",
-    status,
-    where: own && configured ? engineWhere(own, input.providers) : NONE,
-    data: `Messages du fil, instructions, ${memories}, pièces jointes et prénom du profil`,
+    status: configured ? ON[use] : "Non configuré : aucun envoi",
+    where: engine && configured ? engineWhere(engine, input.providers) : NONE,
+    data:
+      use === "doc"
+        ? "Demande, instructions et contenu des documents"
+        : `Messages du fil, instructions, ${memories}, pièces jointes et prénom du profil`,
     control: {
       label: `Choisir le moteur ${of(bot.name)}`,
       to: { page: "characters", botId: bot.id },
@@ -141,35 +157,29 @@ function engineGroup(input: AccessInputs): AccessGroup {
   if (!diagnostics)
     return {
       title: "Moteurs",
-      rows: [
-        {
-          id: "engine",
-          service: `Moteur ${of(bot.name)}`,
-          state: "unknown",
-          status: UNREAD,
-          where: UNREADABLE,
-          data: UNREAD_DATA,
-          control: PROVIDERS,
-        },
-      ],
+      rows: [unread("engine", `Moteur ${of(bot.name)}`, PROVIDERS)],
     };
   const fallback =
     diagnostics.providers.find((p) => p.isDefault)?.engine ?? null;
-  const engineOf = (b: BotView) => b.engine ?? fallback;
-  const own = engineOf(bot);
-  const rows = [ownEngineRow(input, diagnostics.providers, own)];
+  const own = usesOf(bot, fallback);
+  const rows =
+    own.chat === own.doc
+      ? [ownEngineRow(input, diagnostics.providers, own.chat, "both")]
+      : [
+          ownEngineRow(input, diagnostics.providers, own.chat, "chat"),
+          ownEngineRow(input, diagnostics.providers, own.doc, "doc"),
+        ];
   for (const p of diagnostics.providers) {
-    if (!p.configured || p.engine === own) continue;
-    const users = bots.filter((b) => engineOf(b) === p.engine);
+    if (!p.configured || p.engine === own.chat || p.engine === own.doc)
+      continue;
+    const users = usersOf(p.engine, bots, fallback);
     rows.push({
       id: `engine-${p.engine}`,
       service: ENGINE_LABELS[p.engine],
-      state: users.length ? "on" : "off",
-      status: users.length
-        ? `Utilisé par ${names(users)}`
-        : "Configuré, aucun Bot ne l’utilise",
+      state: users ? "on" : "off",
+      status: users ?? "Configuré, aucun Bot ne l’utilise",
       where: engineWhere(p.engine, providers),
-      data: users.length
+      data: users
         ? "Messages et contexte des Bots qui l’utilisent"
         : "Rien tant qu’aucun Bot ne l’utilise",
       control: PROVIDERS,
@@ -236,7 +246,7 @@ function memoryRow({ bot, memory, integrations }: AccessInputs): AccessRow {
     status: SCOPE_STATUS[scope.state],
     where,
     data: sending
-      ? "Vos demandes dans ce fil depuis votre accord, et les déclarations retenues"
+      ? `Vos demandes dans les fils ${of(bot.name)} depuis votre accord, et les déclarations retenues`
       : "Rien de nouveau",
     control,
   };
@@ -253,9 +263,10 @@ function searchWhere(
   if (search.provider === "brave") return remote("api.search.brave.com");
   if (search.provider === "tavily") return remote("api.tavily.com");
   const where = whereOf(search.baseUrl);
-  // « local » is the person's declaration, not a proof: the view names it as such.
-  if (search.local && where.kind === "remote")
-    return { ...where, label: `${where.label}, déclaré sur ce PC` };
+  // « local » about a name is the person's declaration, not a proof: the view names it as such.
+  const host = hostOf(search.baseUrl);
+  if (search.local && host && where.kind !== "pc")
+    return { kind: "unknown", label: `${host}, déclaré sur ce PC` };
   return where;
 }
 
@@ -305,7 +316,7 @@ function webRows({ integrations, diagnostics }: AccessInputs): AccessRow[] {
         },
         { status: "Coupé", where: NONE, data: "Rien" },
       ),
-      control: { label: "Navigateur des Bots", to: { page: "browser" } },
+      control: { label: "Intégrations › Podman", to: INTEGRATIONS.to },
     },
   ];
 }
@@ -369,16 +380,7 @@ function channelRow(
 ): AccessRow {
   const { label, host } = CHANNELS[kind];
   const channel = channels?.find((c) => c.kind === kind);
-  if (!channel)
-    return {
-      id: `channel-${kind}`,
-      service: label,
-      state: "unknown",
-      status: UNREAD,
-      where: UNREADABLE,
-      data: UNREAD_DATA,
-      control: CHANNELS_CONTROL,
-    };
+  if (!channel) return unread(`channel-${kind}`, label, CHANNELS_CONTROL);
   const answering =
     bots.find((b) => b.id === (channel.botId ?? activeBotId))?.name ?? "un Bot";
   const running = channel.state === "running";
@@ -413,9 +415,24 @@ function composioRow({ bot, tools }: AccessInputs): AccessRow {
       data: "Rien",
       control,
     };
-  const kits = [
-    ...new Set((tools.grants[bot.id] ?? []).map((g) => g.toolkit)),
-  ].join(", ");
+  // Composio acts only through an ACTIVE account: a right on an expired or missing account does nothing.
+  const active = new Set(
+    tools.accounts.filter((a) => a.status === "ACTIVE").map((a) => a.id),
+  );
+  const grants = tools.grants[bot.id] ?? [];
+  const kitsOf = (list: typeof grants) =>
+    [...new Set(list.map((g) => g.toolkit))].join(", ");
+  const kits = kitsOf(grants.filter((g) => active.has(g.accountId)));
+  if (!kits && grants.length)
+    return {
+      id: "composio",
+      service,
+      state: "off",
+      status: `Aucun droit actif : reconnectez ${kitsOf(grants)}`,
+      where: NONE,
+      data: "Rien tant qu’aucun compte n’est actif",
+      control,
+    };
   return {
     id: "composio",
     service,
