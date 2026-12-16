@@ -1,5 +1,6 @@
 import {
   Component,
+  Fragment,
   lazy,
   Suspense,
   useCallback,
@@ -14,12 +15,12 @@ import { createRoot } from "react-dom/client";
 import "./style.css";
 import {
   ArrowRight,
-  Plus,
   MessageCircle,
   Folder,
   BookOpen,
   Settings,
-  PanelLeft,
+  Menu,
+  Notebook,
   X,
   Download,
   Sparkles,
@@ -30,6 +31,7 @@ import {
   Lightbulb,
   SquareCheck,
   LayoutGrid,
+  type LucideIcon,
 } from "lucide-react";
 import type { CommandOf, MessageView } from "../server/src/protocol";
 import type { PcView } from "../server/src/tools-protocol";
@@ -72,7 +74,6 @@ import { MissionProposal } from "./missions";
 import { ToolCards } from "./tools";
 import { MemoryTrace } from "./memory";
 import { buildNeedsYou } from "./needs-you/model";
-import { ENGINE_LABELS } from "./governance/engines";
 // The pages loaded at first visit bring their stylesheets into react-app.css too, but after every static import.
 // Imported here, they keep their place before the browser's, as when these pages were static.
 import "./governance/style.css";
@@ -108,8 +109,7 @@ function secondaryPage<K extends keyof SecondaryPages>(name: K) {
 const DocumentPanel = secondaryPage("DocumentPanel");
 const MissionPanel = secondaryPage("MissionPanel");
 const ProjectsPage = secondaryPage("ProjectsPage");
-const CharacterPanel = secondaryPage("CharacterPanel");
-const CharacterCreate = secondaryPage("CharacterCreate");
+const CharactersPage = secondaryPage("CharactersPage");
 const ResultsPage = secondaryPage("ResultsPage");
 const NeedsYouPage = secondaryPage("NeedsYouPage");
 const RoutinesPage = secondaryPage("RoutinesPage");
@@ -119,14 +119,48 @@ const MissionList = secondaryPage("MissionList");
 const BrowserSessionPanel = secondaryPage("BrowserSessionPanel");
 const PreferencesModalContent = secondaryPage("PreferencesModalContent");
 const loading = <div className="empty">Chargement…</div>;
+type Section =
+  | "chat"
+  | "inbox"
+  | "missions"
+  | "projects"
+  | "results"
+  | "carnet"
+  | "characters"
+  | "routines";
+/** The menu entry and the phone tab that show a page as current: a document is one of the results, an event feeds a routine. */
+function sectionOf(page: Route["page"]): Section | null {
+  switch (page) {
+    case "document":
+      return "results";
+    case "events":
+      return "routines";
+    case "governance":
+    case "browser":
+      return null;
+    default:
+      return page;
+  }
+}
 /** The tabs at the foot of the phone screen. Change this list to change them: every page also stays in the ☰ menu. */
-const PHONE_TABS = [
+const PHONE_TABS: readonly {
+  id: Section;
+  label: string;
+  /** The word under the icon when the whole name does not fit. It stays a part of `label`, the name read aloud. */
+  short?: string;
+  Icon: LucideIcon;
+}[] = [
   { id: "chat", label: "Conversation", Icon: MessageCircle },
-  { id: "results", label: "Tous mes résultats", Icon: FileText },
+  {
+    id: "results",
+    label: "Tous mes résultats",
+    short: "Résultats",
+    Icon: FileText,
+  },
   { id: "projects", label: "Projets", Icon: Lightbulb },
   { id: "inbox", label: "À votre tour", Icon: SquareCheck },
   { id: "characters", label: "Bots", Icon: LayoutGrid },
-] as const;
+];
 
 /** Without the live stream, or while something moves without a new revision, the page reads the view this often. */
 const POLL_MS = 1200;
@@ -608,6 +642,25 @@ function App() {
         setRoute({ page: "characters" });
     }
   }, [view, drafts, outbox, book, route]);
+  const drawer = useRef<HTMLElement>(null),
+    menuButton = useRef<HTMLButtonElement>(null);
+  /** The phone menu takes the focus, closes on Escape or on a wider window, and gives the focus back to ☰. */
+  useEffect(() => {
+    if (!sidebar) return;
+    const opener = menuButton.current;
+    drawer.current?.querySelector<HTMLElement>(".mobile-close")?.focus();
+    const key = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !e.defaultPrevented) setSidebar(false);
+    };
+    const widen = () => window.innerWidth >= 701 && setSidebar(false);
+    document.addEventListener("keydown", key);
+    window.addEventListener("resize", widen);
+    return () => {
+      document.removeEventListener("keydown", key);
+      window.removeEventListener("resize", widen);
+      opener?.focus();
+    };
+  }, [sidebar]);
   useEffect(() => {
     if (!dialog) return;
     const previous =
@@ -721,13 +774,14 @@ function App() {
     for (const m of view?.messages ?? []) last.set(m.threadBotId, m.text);
     return last;
   }, [view?.messages]);
-  const nav = [
+  const section = sectionOf(route.page);
+  const nav: { id: Section; label: string; Icon: LucideIcon }[] = [
     { id: "chat", label: "Conversation", Icon: MessageCircle },
     { id: "inbox", label: "À votre tour", Icon: Bell },
     { id: "missions", label: "Missions", Icon: Sparkles },
     { id: "projects", label: "Projets", Icon: Folder },
     { id: "results", label: "Tous mes résultats", Icon: BookOpen },
-    { id: "carnet", label: "Carnet", Icon: BookOpen },
+    { id: "carnet", label: "Carnet", Icon: Notebook },
     { id: "characters", label: "Bots", Icon: Users },
     { id: "routines", label: "Routines", Icon: CalendarClock },
   ];
@@ -754,7 +808,7 @@ function App() {
   }
   const shell = (
     <div className="app">
-      <aside className={sidebar ? "sidebar open" : "sidebar"}>
+      <aside ref={drawer} className={sidebar ? "sidebar open" : "sidebar"}>
         <a href="/" className="brand">
           <span className="brand-icon">
             e<span>·</span>
@@ -772,22 +826,24 @@ function App() {
         <div className="sidebar-scroll">
           <nav>
             {nav.map(({ id, label, Icon }) => {
-              const selected =
-                route.page === id ||
-                (id === "routines" && route.page === "events");
+              const selected = section === id;
               return (
-                <button
-                  key={id}
-                  className={selected ? "nav-item selected" : "nav-item"}
-                  aria-current={selected ? "page" : undefined}
-                  onClick={() => openPage(id)}
-                >
-                  <Icon size={18} />
-                  {label}
-                  {id === "inbox" && actionable > 0 && (
-                    <span className="count">{actionable}</span>
+                <Fragment key={id}>
+                  {id === "carnet" && (
+                    <div className="section-label">MON ESPACE</div>
                   )}
-                </button>
+                  <button
+                    className={selected ? "nav-item selected" : "nav-item"}
+                    aria-current={selected ? "page" : undefined}
+                    onClick={() => openPage(id)}
+                  >
+                    <Icon size={18} />
+                    {label}
+                    {id === "inbox" && actionable > 0 && (
+                      <span className="count">{actionable}</span>
+                    )}
+                  </button>
+                </Fragment>
               );
             })}
           </nav>
@@ -825,7 +881,10 @@ function App() {
             aria-label={
               profileName ? `Préférences, profil de ${profileName}` : undefined
             }
-            onClick={() => setDialog("settings")}
+            onClick={() => {
+              setSidebar(false);
+              setDialog("settings");
+            }}
           >
             {profilePhoto ? (
               <img
@@ -856,15 +915,16 @@ function App() {
           onClick={() => setSidebar(false)}
         />
       )}
-      <main>
+      <main inert={sidebar || undefined}>
         <header>
           <div className="header-left">
             <button
+              ref={menuButton}
               className="icon menu"
               aria-label="Ouvrir le menu"
               onClick={() => setSidebar(!sidebar)}
             >
-              <PanelLeft size={20} />
+              <Menu size={20} />
             </button>
             {selectedBot && route.page === "chat" ? (
               <button
@@ -900,7 +960,7 @@ function App() {
                       ? "Gouvernance"
                       : route.page === "browser"
                         ? "Navigateur des Bots"
-                        : nav.find((n) => n.id === route.page)?.label}
+                        : nav.find((n) => n.id === section)?.label}
               </strong>
             )}
           </div>
@@ -1021,47 +1081,11 @@ function App() {
                   <MissionList port={port} />
                 )
               ) : route.page === "characters" ? (
-                <>
-                  <div className="character-tabs">
-                    {port.view.bots.map((bot) => (
-                      <button
-                        className="outline"
-                        key={bot.id}
-                        onClick={() => go({ page: "characters", botId: bot.id })}
-                      >
-                        <Mascot shape={bot.shape} color={bot.color} size={25} />
-                        {bot.name}
-                        <span
-                          className="badge"
-                          aria-hidden="true"
-                          title="Moteur de réponse"
-                        >
-                          {bot.engine ? ENGINE_LABELS[bot.engine] : "Défaut"}
-                        </span>
-                      </button>
-                    ))}
-                    <button
-                      className="outline"
-                      onClick={() => go({ page: "characters" })}
-                    >
-                      <Plus size={16} />
-                      Nouveau Bot
-                    </button>
-                  </div>
-                  {route.botId ? (
-                    <CharacterPanel
-                      key={route.botId}
-                      port={port}
-                      botId={route.botId}
-                    />
-                  ) : (
-                    <CharacterCreate
-                      key={port.view.spaceId}
-                      port={port}
-                      showPageError={setError}
-                    />
-                  )}
-                </>
+                <CharactersPage
+                  port={port}
+                  botId={route.botId}
+                  showPageError={setError}
+                />
               ) : (
                 <div className="content-page">
                   <div className="eyebrow">VOTRE CARNET LOCAL</div>
@@ -1117,8 +1141,8 @@ function App() {
           </div>
         )}
         <nav className="tab-bar" aria-label="Onglets">
-          {PHONE_TABS.map(({ id, label, Icon }) => {
-            const selected = route.page === id;
+          {PHONE_TABS.map(({ id, label, short, Icon }) => {
+            const selected = section === id;
             const waiting = id === "inbox" ? actionable : 0;
             return (
               <button
@@ -1130,7 +1154,10 @@ function App() {
                 title={label}
                 onClick={() => openPage(id)}
               >
-                <Icon size={22} aria-hidden="true" />
+                <Icon size={20} aria-hidden="true" />
+                <span className="tab-label" aria-hidden="true">
+                  {short ?? label}
+                </span>
                 {waiting > 0 && (
                   <span className="tab-count" aria-hidden="true">
                     {waiting}

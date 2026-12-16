@@ -174,7 +174,24 @@ test('a database at version 14 migrates to the current version and keeps its rig
   }
 });
 
-type Json = { ok: boolean; code?: string; message?: string; rule?: ApprovalRule; rules?: ApprovalRule[]; entries?: AuditEntry[] };
+/** Every field of `AuditEntry`, sorted: the page reads an entry of `/api/tools/audit` as this type, without a schema. */
+const AUDIT_FIELDS = Object.keys({
+  id: 1, proposalId: 1, executionId: 1, toolkit: 1, toolSlug: 1, actionClass: 1, decision: 1, actor: 1, ruleId: 1, reason: 1,
+  sourceKind: 1, createdAt: 1,
+} satisfies Record<keyof AuditEntry, 1>).sort();
+
+/** Every field of `ApprovalRule`, sorted: the rules page reads `/api/tools/rules*` as this type and shows the pin. */
+const RULE_FIELDS = Object.keys({
+  id: 1, toolkit: 1, toolSlug: 1, allowedClass: 1, afterProposalSeq: 1, createdAt: 1, revokedAt: 1, scope: 1, botId: 1, threadId: 1,
+  legacyScope: 1, accountId: 1, toolVersion: 1, schemaSha256: 1,
+} satisfies Record<keyof ApprovalRule, 1>).sort();
+
+/** Every field of `WhatIf`, sorted: the what-if panel reads `whatIf` as this type and shows its `reason`. */
+const WHAT_IF_FIELDS = Object.keys({
+  mode: 1, decision: 1, reason: 1, matchedRule: 1, pendingLiveChecks: 1,
+} satisfies Record<keyof WhatIf, 1>).sort();
+
+type Json = { ok: boolean; kind?: string; code?: string; message?: string; rule?: ApprovalRule; rules?: ApprovalRule[]; entries?: AuditEntry[] };
 const json = async (response: Response): Promise<[number, Json]> => [response.status, (await response.json()) as Json];
 
 test('with no rule a read waits for the PC; an active rule approves the next one with the same pin and budget, once; revoked, the PC decides again', async () => {
@@ -189,11 +206,18 @@ test('with no rule a read waits for the PC; an active rule approves the next one
     await app.desk.idle();
     assert.deepEqual([find(await app.view(), waiting.id).state, app.provider.sent.length, await audit()], ['open', 0, []], 'no rule, no change: the read waits for the PC');
 
-    const [status, created] = await json(await app.post('/api/tools/rules', await app.pinnedRule('GMAIL_FETCH_EMAILS')));
-    assert.equal(status, 200, created.message);
+    const asked = await app.pinnedRule('GMAIL_FETCH_EMAILS');
+    const [status, created] = await json(await app.post('/api/tools/rules', asked));
+    assert.deepEqual([status, created.ok, created.kind], [200, true, 'rule'], created.message);
     const rule = created.rule;
     assert(rule);
+    assert.deepEqual(Object.keys(rule).sort(), RULE_FIELDS, 'a rule has every field of ApprovalRule');
     assert.deepEqual([rule.scope, rule.botId, rule.allowedClass, rule.revokedAt], ['always', null, 'read', null]);
+    assert.deepEqual([rule.toolkit, rule.toolSlug, rule.accountId, rule.toolVersion, rule.schemaSha256],
+      [asked.toolkit, 'GMAIL_FETCH_EMAILS', asked.accountId, FETCH_EMAILS.version, schemaSha256(FETCH_EMAILS.inputSchema)],
+      'the page shows this pin');
+    assert(Number.isFinite(Date.parse(rule.createdAt)), `a date the page can read: ${rule.createdAt}`);
+    assert.deepEqual((await json(await app.read('rules')))[1].rules, [rule], 'the PC reads the rule as it was created');
     const [, twice] = await json(await app.post('/api/tools/rules', await app.pinnedRule('GMAIL_FETCH_EMAILS')));
     assert.equal(twice.rule?.id, rule.id, 'the same rule asked twice is the first one');
     await app.desk.idle();
@@ -210,13 +234,20 @@ test('with no rule a read waits for the PC; an active rule approves the next one
     const execution = find(done, covered.id).execution;
     const [entry, ...others] = await audit();
     assert.equal(others.length, 0);
+    // The page reads the entries without a schema (`src/api.ts`) and shows `createdAt` as a date (`src/governance/index.tsx`).
+    assert.deepEqual(Object.keys(entry ?? {}).sort(), AUDIT_FIELDS, 'an audit entry has every field of AuditEntry');
+    assert(Number.isFinite(Date.parse(entry?.createdAt ?? '')), `a date the page can read: ${entry?.createdAt}`);
     assert.deepEqual([entry?.decision, entry?.actor, entry?.actionClass, entry?.ruleId, entry?.executionId, entry?.proposalId],
       ['approved_rule', 'policy', 'read', rule.id, execution?.id, covered.id]);
     assert.deepEqual([(await app.approve(covered)).status, app.provider.sent.length], [409, 1], 'a PC click after the rule sends nothing more');
+    // The account, the grant, the waiting proposal and the one the rule sent, with its execution, as the page reads them.
+    assert.deepEqual((await app.toolsAsDesk()).proposals.map(p => p.id), [waiting.id, covered.id]);
 
     const [revokedStatus, revoked] = await json(await app.post('/api/tools/rules/revoke', { ruleId: rule.id }));
-    assert.equal(revokedStatus, 200);
-    assert.notEqual(revoked.rule?.revokedAt, null);
+    assert.deepEqual([revokedStatus, revoked.ok, revoked.kind], [200, true, 'rule']);
+    assert(revoked.rule, 'the PC reads the revoked rule');
+    assert.deepEqual(revoked.rule, { ...rule, revokedAt: revoked.rule.revokedAt }, 'revoking changes only revokedAt');
+    assert(Number.isFinite(Date.parse(revoked.rule.revokedAt ?? '')), `a date the page can read: ${revoked.rule.revokedAt}`);
     assert.equal((await app.post('/api/tools/rules/revoke', { ruleId: rule.id })).status, 409);
     const after = await app.proposal('Cherche les contrats');
     await app.desk.idle();
@@ -613,6 +644,17 @@ test('what-if answers with the dispatch evaluator, never retroactively, and writ
   const asker = (app: Awaited<ReturnType<typeof start>>, proposal: { id: string; fingerprint: string }): Ask => async body => {
     const response = await app.post('/api/tools/rules/what-if', { proposalId: proposal.id, fingerprint: proposal.fingerprint, ...body });
     const reply = (await response.json()) as Json & { whatIf?: WhatIf };
+    // The page reads `whatIf` only from a reply with `ok: true` and of kind `what-if` (`src/api.ts`), without a schema,
+    // and shows its `reason` (`src/governance/what-if.tsx`).
+    if (response.status === 200) {
+      const whatIf = reply.whatIf;
+      assert.deepEqual([reply.ok, reply.kind, Object.keys(whatIf ?? {}).sort()], [true, 'what-if', WHAT_IF_FIELDS]);
+      assert.equal(whatIf?.mode, body.mode, 'the mode that was asked');
+      assert(typeof whatIf?.reason === 'string' && whatIf.reason.trim() !== '', `a reason the page shows: ${whatIf?.reason}`);
+      assert(Array.isArray(whatIf?.pendingLiveChecks));
+      const matched = whatIf?.matchedRule;
+      if (matched !== null) assert.deepEqual(Object.keys(matched ?? {}).sort(), RULE_FIELDS, 'a matched rule is a whole rule');
+    }
     return [response.status, reply.whatIf, reply];
   };
 
