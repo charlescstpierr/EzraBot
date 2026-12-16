@@ -12,6 +12,11 @@
   margin: 0 0 24px;
   padding-left: 18px;
 }
+.ez-routine-note,
+.ez-routine-schedule,
+.ez-routine-text {
+  overflow-wrap: anywhere;
+}
 .ez-routine-note {
   font-size: 12px;
   color: var(--ez-muted-foreground);
@@ -142,6 +147,87 @@
   gap: 6px;
   font-weight: 400;
 }
+.ez-routine-form h2 {
+  font-size: 19px;
+  line-height: 1.25;
+  letter-spacing: -0.5px;
+  font-weight: 550;
+  margin: 4px 0 14px;
+}
+.ez-routine-form h2:focus {
+  outline: none;
+}
+.ez-routine-form h2:focus-visible {
+  outline: 2px solid var(--ez-ring);
+  outline-offset: 4px;
+}
+.ez-routine-form :is(input, select, textarea):focus-visible {
+  border-color: var(--ez-ring);
+  box-shadow: 0 0 0 1px var(--ez-ring);
+}
+.ez-routine-steps {
+  list-style: none;
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 4px;
+  margin: 0 0 14px;
+  padding: 0;
+  font-size: 11px;
+  color: var(--ez-muted-foreground);
+}
+.ez-routine-steps li::before {
+  content: "";
+  display: block;
+  height: 6px;
+  border-radius: 8px;
+  margin-bottom: 6px;
+  background: var(--ez-border);
+}
+.ez-routine-steps li.reached::before {
+  background: var(--ez-primary);
+}
+.ez-routine-steps li[aria-current="step"] {
+  color: var(--ez-foreground);
+  font-weight: 600;
+}
+.ez-routine-nav {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 4px;
+}
+.ez-routine-summary {
+  margin: 0;
+  border: 1px solid var(--ez-border);
+  border-radius: 12px;
+  background: var(--ez-surface-subtle);
+  padding: 4px 14px;
+}
+.ez-routine-summary > div {
+  display: grid;
+  grid-template-columns: minmax(140px, 220px) 1fr;
+  gap: 4px 16px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--ez-border);
+  font-size: 13px;
+}
+.ez-routine-summary > div:last-child {
+  border-bottom: 0;
+}
+.ez-routine-summary dt {
+  font-size: 12px;
+  font-weight: 550;
+  color: var(--ez-muted-foreground);
+}
+.ez-routine-summary dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.ez-routine-summary dd.ez-routine-text {
+  margin: 0;
+  font-size: 13px;
+}
 .ez-chat-trigger {
   font-size: 11px;
   color: var(--ez-muted-foreground);
@@ -154,5 +240,11 @@
 @media (max-width: 640px) {
   .ez-routines.content-page {
     padding: 28px 16px;
+  }
+  .ez-routine-summary > div {
+    grid-template-columns: 1fr;
+  }
+  .ez-routine-nav > button {
+    flex: 1 1 auto;
   }
 }
