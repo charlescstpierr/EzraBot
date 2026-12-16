@@ -2038,9 +2038,6 @@
   "src/search/index.tsx": {
     "max-lines-per-function": {
       "count": 1
-    },
-    "sonarjs/no-nested-conditional": {
-      "count": 1
     }
   },
   "src/theme/index.ts": {
