@@ -677,6 +677,10 @@ function App() {
         modal?.querySelectorAll<HTMLElement>(
           "button:not([disabled]),a[href],input,textarea,select",
         ) ?? [],
+      ).filter(
+        (item) =>
+          item.getClientRects().length > 0 &&
+          getComputedStyle(item).visibility === "visible",
       );
     focusables()[0]?.focus();
     const key = (e: KeyboardEvent) => {
@@ -1218,6 +1222,19 @@ function App() {
                     theme={theme}
                     selectedBot={selectedBot}
                     go={go}
+                    returnToChat={() => {
+                      setDialog(null);
+                      if (!view) return;
+                      if (route.page !== "chat")
+                        setRoute({ page: "chat", botId: view.activeBotId });
+                      requestAnimationFrame(() =>
+                        document
+                          .querySelector<HTMLElement>(
+                            'textarea[aria-label="Message"]',
+                          )
+                          ?.focus(),
+                      );
+                    }}
                     openComputer={() => setDialog("computer")}
                     openAccess={() => setDialog("access")}
                   />
