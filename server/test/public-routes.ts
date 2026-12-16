@@ -177,7 +177,7 @@ const PC_COMMANDS: readonly Command[] = [
   { route: '/api/browser-sessions/:session/input', body: { kind: 'text', text: 'a' } },
   { route: '/api/browser-sessions/:session/input', body: { kind: 'text', text: 'a' }, contentType: 'text/plain' },
   { route: '/api/browser-sessions/:session/approval', body: { approvalId: 'approbation-absente', approve: true } },
-  { route: '/api/browser-sessions/:session/attach', body: { botId: 'nova', threadId: 'fil-absent' } },
+  { route: '/api/browser-sessions/:session/attach', body: { botId: 'nova', threadId: 'fil-absent', instance: 'instance-absente' } },
   { route: '/api/browser-sessions/:session/release', body: { leaseId: 'bail-absent' } },
   { route: '/api/browser-sessions/:session/release', body: { leaseId: '' }, note: 'bail vide' },
   { route: '/api/browser-sessions/:absent-session/suspend', body: {} },

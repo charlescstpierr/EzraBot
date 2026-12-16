@@ -651,8 +651,8 @@ export function createActionDesk(options: {
   }
 
   /**
-   * A « Navigateur des Bots » step of a PC chat turn, in the conversation of its claim. The tool, the PC request and its
-   * running attempt are checked before the step and again after `prepare`, which may wait minutes for the PC.
+   * A « Navigateur des Bots » step of a PC chat turn, in the conversation of its claim. The store matches the whole claim
+   * before the step and again after `prepare`, which may wait minutes for the PC: a claim it does not match reaches nothing.
    */
   async function callSession(
     source: ReadSource, tool: SessionTool, claim: Claim, call: ToolCall, signal: AbortSignal | undefined, takeRead: () => boolean,
@@ -660,7 +660,7 @@ export function createActionDesk(options: {
     const refusal = (): ToolReply | null => {
       if (stopping) return { success: false, text: 'Action refusée : Mino s’arrête. Rien n’a été fait.' };
       if (sessionTools.get(tool.spec.name) !== tool) return replaced;
-      return store.pcRequest(claim.workId) && store.attemptRunning(claim.attemptId) ? null : notPcTurn;
+      return store.browserTurn(claim) ? null : notPcTurn;
     };
     const early = refusal();
     if (early) return early;
@@ -692,8 +692,7 @@ export function createActionDesk(options: {
     const source: ReadSource = { kind: origin ?? 'event', id: claim.workId };
     const reads = options.mcp && !untrusted ? options.mcp.tools().filter(tool => announced.has(tool.name)) : [];
     const natives = [...builtins.values()].filter(read => announced.has(read.spec.name));
-    // A « Navigateur des Bots » session is the person's PC view: only a request typed in the PC chat opens, reads or drives one.
-    const sessions = store.pcRequest(claim.workId) ? [...sessionTools.values()].filter(tool => announced.has(tool.spec.name)) : [];
+    const sessions = store.browserTurn(claim) ? [...sessionTools.values()].filter(tool => announced.has(tool.spec.name)) : [];
     if (!services.size && !reads.length && !natives.length && !sessions.length) return undefined;
     const mcpTools = new Map(reads.map(tool => [tool.name, tool]));
     const takeRead = readSlots();

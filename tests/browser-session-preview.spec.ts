@@ -32,7 +32,11 @@ window.fetch = async (url, init = {}) => {
   if (kind === "browser-sessions") return json({ ok: true, sessions: state.sessions });
   if (kind === "attach") {
     const id = at.pathname.split("/").at(-2);
-    state.sessions = state.sessions.map((session) => (session.id === id ? { ...session, thread: JSON.parse(init.body) } : session));
+    const { instance, ...thread } = JSON.parse(init.body);
+    if (state.sessions.find((session) => session.id === id)?.instance !== instance) {
+      return json({ ok: false, code: "stale_session", error: "Cette session a été fermée puis rouverte depuis votre affichage. Rien n’a été confié." }, 409);
+    }
+    state.sessions = state.sessions.map((session) => (session.id === id ? { ...session, thread } : session));
   }
   return json({ ok: true });
 };
@@ -94,6 +98,7 @@ const session = (id: string, workId: string | null, extra: object = {}) => ({
   approval: null,
   origin: workId ? { workId } : null,
   thread: null,
+  instance: `${id}-1`,
   ...extra,
 });
 
@@ -327,7 +332,7 @@ test("a PC session offers « Confier à ce fil » in each conversation; once giv
   await expect(card).toContainText("Le navigateur est confié à ce fil");
   await expect(card.getByRole("button", { name: "Confier à ce fil" })).toHaveCount(0);
   expect((await calls(page)).filter((call) => call.method !== "GET")).toEqual([
-    { method: "POST", path: "/api/browser-sessions/s3/attach", body: { botId: "mino", threadId: "mino" } },
+    { method: "POST", path: "/api/browser-sessions/s3/attach", body: { botId: "mino", threadId: "mino", instance: "s3-1" } },
   ]);
 
   await run(page, (bsp) => bsp.render("th_autre"));
@@ -336,4 +341,25 @@ test("a PC session offers « Confier à ce fil » in each conversation; once giv
   await expect(page.locator("section.ez-bss-card")).toContainText("Le navigateur est confié à ce fil");
   // Watching it still starts no stream from the card: only the full panel streams a PC session.
   expect(await streams(page)).toEqual({});
+});
+
+test("« Confier à ce fil » names the session it shows: after the id is closed and opened again, it is refused, then the card shows the new one", async ({ page }) => {
+  await open(page, [session("s3", null)]);
+  const card = page.locator("section.ez-bss-card");
+  await expect(card.getByRole("button", { name: "Confier à ce fil" })).toBeVisible();
+  // The server closes s3 and opens it again before the next list: the card still shows the first one.
+  await run(page, (bsp) => {
+    bsp.state.sessions = bsp.state.sessions.map((item) => ({ ...(item as object), instance: "s3-2" }));
+  });
+  await card.getByRole("button", { name: "Confier à ce fil" }).click();
+  await expect(card.getByRole("alert")).toContainText("fermée puis rouverte");
+  await expect(card).toContainText("Le navigateur des Bots est ouvert");
+
+  await card.getByRole("button", { name: "Confier à ce fil" }).click();
+  await expect(card).toContainText("Le navigateur est confié à ce fil");
+  await expect(card.getByRole("alert")).toHaveCount(0);
+  expect((await calls(page)).filter((call) => call.method !== "GET").map((call) => call.body)).toEqual([
+    { botId: "mino", threadId: "mino", instance: "s3-1" },
+    { botId: "mino", threadId: "mino", instance: "s3-2" },
+  ]);
 });

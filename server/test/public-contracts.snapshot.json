@@ -7,7 +7,7 @@
     "POST /api/browser-sessions/:absent-session/suspend {}": "page 404 not_found « Aucune session de navigateur « session-absente ». » {code: string, error: string, ok: false}",
     "POST /api/browser-sessions/:absent-session/takeover {controllerId}": "page 404 not_found « Aucune session de navigateur « session-absente ». » {code: string, error: string, ok: false}",
     "POST /api/browser-sessions/:session/approval {approvalId, approve}": "page 404 not_found « Cette demande du Bot n’attend plus de réponse. » {code: string, error: string, ok: false}",
-    "POST /api/browser-sessions/:session/attach {botId, threadId}": "page 404 not_found « Ce fil n’existe pas, est archivé ou son Bot a été supprimé. » {code: string, error: string, ok: false}",
+    "POST /api/browser-sessions/:session/attach {botId, threadId, instance}": "page 404 not_found « Ce fil n’existe pas, est archivé ou son Bot a été supprimé. » {code: string, error: string, ok: false}",
     "POST /api/browser-sessions/:session/input {kind, text}": "page 403 observe_only {code: string, error: string, ok: false}",
     "POST /api/browser-sessions/:session/input {kind, text} (text/plain)": "page 415 unsupported {code: string, error: string, ok: false}",
     "POST /api/browser-sessions/:session/release {leaseId}": "page 409 stale_lease {code: string, error: string, ok: false}",
@@ -209,7 +209,7 @@
     "browser-session-protocol.ts": {
       "types": {
         "BrowserSessionApproval": "export type BrowserSessionApproval = { id: string; action: \"click\" | \"type\"; detail: string; requestedAt: number; };",
-        "BrowserSessionErrorCode": "export type BrowserSessionErrorCode = \"not_found\" | \"exists\" | \"closed\" | \"observe_only\" | \"busy\" | \"limit\" | \"bad_url\" | \"other_host\" | \"bad_input\" | \"failed\" | \"timeout\" | \"takeover_pending\" | \"human_control\" | \"conflict\" | \"pause_timeout\" | \"pause_failed\" | \"stale_lease\" | \"clipboard_disabled\" | \"forbidden\" | \"unsupported\" | \"method\" | \"viewers\" | \"denied\";",
+        "BrowserSessionErrorCode": "export type BrowserSessionErrorCode = \"not_found\" | \"exists\" | \"closed\" | \"observe_only\" | \"busy\" | \"limit\" | \"bad_url\" | \"other_host\" | \"bad_input\" | \"failed\" | \"timeout\" | \"takeover_pending\" | \"human_control\" | \"conflict\" | \"pause_timeout\" | \"pause_failed\" | \"stale_lease\" | \"stale_session\" | \"clipboard_disabled\" | \"forbidden\" | \"unsupported\" | \"method\" | \"viewers\" | \"denied\";",
         "BrowserSessionFrameEvent": "export type BrowserSessionFrameEvent = { frameSeq: number; width: number; height: number; capturedAt: number; png: string; };",
         "BrowserSessionLease": "export type BrowserSessionLease = { leaseId: string; generation: number; acquiredAt: string; };",
         "BrowserSessionMode": "export type BrowserSessionMode = \"observing\" | \"pausing_agent\" | \"control\" | \"paused\" | \"closed\";",
@@ -219,7 +219,7 @@
         "BrowserSessionStreamState": "export type BrowserSessionStreamState = Pick<BrowserSessionView, \"id\" | \"mode\"> & Partial<BrowserSessionView> & { error?: string; code?: BrowserSessionErrorCode; };",
         "BrowserSessionThread": "export type BrowserSessionThread = { botId: string; threadId: string; };",
         "BrowserSessionUncertainAction": "export type BrowserSessionUncertainAction = { action: \"navigate\" | \"click\" | \"type\"; at: number; generation: number; status: \"unknown\"; };",
-        "BrowserSessionView": "export type BrowserSessionView = { id: string; mode: BrowserSessionMode; generation: number; url: string; viewerCount: number; lastActivityAt: number; hasFrame: boolean; frameSeq: number; approval: BrowserSessionApproval | null; origin: BrowserSessionOrigin | null; thread: BrowserSessionThread | null; };"
+        "BrowserSessionView": "export type BrowserSessionView = { id: string; mode: BrowserSessionMode; generation: number; url: string; viewerCount: number; lastActivityAt: number; hasFrame: boolean; frameSeq: number; approval: BrowserSessionApproval | null; origin: BrowserSessionOrigin | null; thread: BrowserSessionThread | null; instance: string; };"
       },
       "values": {
         "BROWSER_KEYS": {
@@ -1479,6 +1479,7 @@
         ".session.generation": "number",
         ".session.hasFrame": "boolean",
         ".session.id": "string",
+        ".session.instance": "string",
         ".session.lastActivityAt": "number",
         ".session.mode": "string",
         ".session.origin": "null",
@@ -1509,6 +1510,7 @@
         ".session.generation": "number",
         ".session.hasFrame": "boolean",
         ".session.id": "string",
+        ".session.instance": "string",
         ".session.lastActivityAt": "number",
         ".session.mode": "string",
         ".session.origin": "null",
@@ -1534,6 +1536,7 @@
         ".session.generation": "number",
         ".session.hasFrame": "boolean",
         ".session.id": "string",
+        ".session.instance": "string",
         ".session.lastActivityAt": "number",
         ".session.mode": "string",
         ".session.origin": "null",
@@ -1554,6 +1557,7 @@
         ".session.generation": "number",
         ".session.hasFrame": "boolean",
         ".session.id": "string",
+        ".session.instance": "string",
         ".session.lastActivityAt": "number",
         ".session.mode": "string",
         ".session.origin": "null",
@@ -1577,6 +1581,7 @@
         ".session.generation": "number",
         ".session.hasFrame": "boolean",
         ".session.id": "string",
+        ".session.instance": "string",
         ".session.lastActivityAt": "number",
         ".session.mode": "string",
         ".session.origin": "null",
@@ -21310,6 +21315,7 @@
         ".sessions[].generation": "number",
         ".sessions[].hasFrame": "boolean",
         ".sessions[].id": "string",
+        ".sessions[].instance": "string",
         ".sessions[].lastActivityAt": "number",
         ".sessions[].mode": "string",
         ".sessions[].origin": "null",

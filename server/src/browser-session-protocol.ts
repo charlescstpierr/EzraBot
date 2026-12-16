@@ -12,7 +12,7 @@ export const BROWSER_KEYS: Readonly<Record<string, number>> = {
 export type BrowserSessionMode = 'observing' | 'pausing_agent' | 'control' | 'paused' | 'closed';
 export type BrowserSessionErrorCode =
   | 'not_found' | 'exists' | 'closed' | 'observe_only' | 'busy' | 'limit' | 'bad_url' | 'other_host' | 'bad_input' | 'failed' | 'timeout'
-  | 'takeover_pending' | 'human_control' | 'conflict' | 'pause_timeout' | 'pause_failed' | 'stale_lease' | 'clipboard_disabled'
+  | 'takeover_pending' | 'human_control' | 'conflict' | 'pause_timeout' | 'pause_failed' | 'stale_lease' | 'stale_session' | 'clipboard_disabled'
   | 'forbidden' | 'unsupported' | 'method' | 'viewers' | 'denied';
 
 /** An agent step that changes the page and waits for the person on the PC: `POST /:id/approval` answers it. */
@@ -24,10 +24,14 @@ export type BrowserSessionOrigin = { workId: string };
  * with `POST /:id/attach`. `threadId` is the conversation's id, the Bot's id for its first one. Null: no Bot reaches it.
  */
 export type BrowserSessionThread = { botId: string; threadId: string };
-/** What the page sees of a session. No container name, DevTools pipe, host path or lease id. */
+/**
+ * What the page sees of a session. No container name, DevTools pipe, host path or lease id. `instance` is opaque and new for
+ * each opening: `POST /:id/attach` names it, so a page that saw an earlier session under the same id attaches nothing.
+ */
 export type BrowserSessionView = {
   id: string; mode: BrowserSessionMode; generation: number; url: string; viewerCount: number; lastActivityAt: number; hasFrame: boolean; frameSeq: number;
   approval: BrowserSessionApproval | null; origin: BrowserSessionOrigin | null; thread: BrowserSessionThread | null;
+  instance: string;
 };
 /** The `session` SSE event: a full view, or the mode and the reason when the stream ends early. */
 export type BrowserSessionStreamState = Pick<BrowserSessionView, 'id' | 'mode'> & Partial<BrowserSessionView> & { error?: string; code?: BrowserSessionErrorCode };

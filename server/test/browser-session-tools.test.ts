@@ -89,8 +89,9 @@ function desk(registry: BrowserSessionRegistry, bridge: BrowserSessionTools) {
   const call = (tool: string, args: unknown, signal = new AbortController().signal) => turn.call({ callId: randomUUID(), tool, arguments: args }, signal);
   /** Opens a session as the person does on the PC, then attaches it to this conversation. */
   const openOnPc = async (sessionId: string) => {
-    assert.ok((await registry.open(sessionId, 'https://example.com/')).ok);
-    assert.ok(registry.attach(sessionId, { spaceId: store.spaceId, botId: 'nova', threadId: claim.chatThreadId }).ok);
+    const opened = await registry.open(sessionId, 'https://example.com/');
+    assert.ok(opened.ok);
+    assert.ok(registry.attach(sessionId, opened.value.instance, { spaceId: store.spaceId, botId: 'nova', threadId: claim.chatThreadId }).ok);
   };
   return { store, actions: desk, turn, call, openOnPc, workId: claim.workId, close: async () => { await desk.close(); store.close(); } };
 }
@@ -268,8 +269,9 @@ test('a turn that ends as the person approves sends nothing to the page, before 
     return registry.decideApproval('s1', registry.info('s1')!.approval!.id, true);
   };
   try {
-    assert.ok((await registry.open('s1', 'https://example.com/')).ok);
-    assert.ok(registry.attach('s1', SCOPE).ok);
+    const opened = await registry.open('s1', 'https://example.com/');
+    assert.ok(opened.ok);
+    assert.ok(registry.attach('s1', opened.value.instance, SCOPE).ok);
     const racing = new AbortController();
     const preparing = click.prepare({ sessionId: 's1', selector: '#payer' }, SCOPE, racing.signal);
     assert.ok((await approve()).ok);
@@ -405,7 +407,7 @@ test('a real Chromium session: POST opens the container, suspendIdle freezes it,
     assert.equal(JSON.stringify(opened.reply).includes(containerName), false, 'the reply never names the container');
     const state = () => podman('inspect', '--format', '{{.State.Status}}', containerName).stdout.trim();
     assert.equal(state(), 'running');
-    const attached = await http.call('POST', '/live-open/attach', { botId: SCOPE.botId, threadId: SCOPE.threadId });
+    const attached = await http.call('POST', '/live-open/attach', { botId: SCOPE.botId, threadId: SCOPE.threadId, instance: opened.reply.ok && opened.reply.session?.instance });
     assert.equal(attached.status, 200, 'the person gives the session opened on the PC to one conversation');
 
     assert.deepEqual(await registry.suspendIdle(), ['live-open']);

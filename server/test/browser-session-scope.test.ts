@@ -185,23 +185,135 @@ test('a phone, channel, routine or legacy request keeps its public reads but is 
   }
 });
 
+test('a retried job keeps the route of its request and takes the route of its retry: only a PC request retried from the PC reaches a session', async () => {
+  const r = await rig();
+  try {
+    const first = r.ask('Ouvre la page');
+    assert.equal((await r.call(first.turn, 'browser_session_open', { url: 'https://example.com/', sessionId: 'chat-a' })).success, true);
+    // Each retry follows a cancel of the running turn, as the person does it from a conversation.
+    const retry = (workId: string, via: DispatchContext): Claim => {
+      const cancelled = r.store.dispatch({ type: 'work.cancel', requestId: randomUUID(), workId }, PC);
+      assert.equal(cancelled.ok, true, JSON.stringify(cancelled));
+      const retried = r.store.dispatch({ type: 'work.retry', requestId: randomUUID(), workId }, via);
+      assert.equal(retried.ok, true, JSON.stringify(retried));
+      const claim = r.next();
+      assert.equal(claim.workId, workId);
+      return claim;
+    };
+    const refusedEverywhere = async (name: string, claim: Claim) => {
+      assert.deepEqual(claim.readTools, ['browser_read'], `${name}: the store announces the public read only`);
+      const forged = r.actions.forClaim({ ...claim, readTools: [...claim.readTools, ...NAMES] });
+      assert.deepEqual(forged?.specs.map(spec => spec.name), ['browser_read'], `${name}: the desk offers no session tool`);
+      for (const tool of NAMES) assert.equal((await r.call(forged, tool, { sessionId: 'chat-a', url: 'https://example.com/' })).success, false, `${name} ${tool}`);
+    };
+    const before = { calls: [...r.fake.calls], permits: r.browserCalls() };
+    await refusedEverywhere('phone retry', retry(first.claim.workId, { activeWorkIds: [], entry: 'device' }));
+    await refusedEverywhere('channel retry', retry(first.claim.workId, { activeWorkIds: [], channelKind: 'telegram', entry: 'channel' }));
+    await refusedEverywhere('legacy retry', retry(first.claim.workId, { activeWorkIds: [] }));
+    assert.deepEqual(r.fake.calls, before.calls, 'no driver call');
+    assert.equal(r.browserCalls(), before.permits, 'no browser permit');
+
+    const fromPc = retry(first.claim.workId, PC);
+    assert.deepEqual(fromPc.readTools.filter(name => NAMES.includes(name)), NAMES, 'a PC request retried from the PC keeps its tools');
+    const read = await r.call(r.actions.forClaim(fromPc), 'browser_session_snapshot', { sessionId: 'chat-a' });
+    assert.equal(read.success, true, read.text);
+
+    const phone = r.ask('Depuis le téléphone', { activeWorkIds: [], entry: 'device' });
+    const calls = [...r.fake.calls];
+    await refusedEverywhere('PC retry of a phone request', retry(phone.claim.workId, PC));
+    assert.deepEqual(r.fake.calls, calls, 'no driver call');
+  } finally {
+    await r.close();
+  }
+});
+
+test('the route of a retry is stored with its job: after a restart, a phone retry of a PC request still has no session tool, and a PC retry has them', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'mino-bss-retry-'));
+  const path = join(dir, 'mino.sqlite');
+  const reopen = () => openStore({ path, mascots, readTools: () => NAMES, policy: withReadCapabilities(DEFAULT_POLICY, { webSearch: false, browser: true }) });
+  let store = reopen();
+  try {
+    const sent = store.dispatch({ type: 'message.send', requestId: randomUUID(), botId: 'nova', text: 'Ouvre la page', attachments: [] }, PC);
+    assert.ok(sent.ok && sent.result.kind === 'message');
+    const workId = sent.ok && sent.result.kind === 'message' ? sent.result.workId : '';
+    assert.deepEqual(store.claimNextJob()?.readTools, NAMES);
+    for (const [via, expected] of [[{ activeWorkIds: [], entry: 'device' }, []], [{ activeWorkIds: [] }, []], [PC, NAMES]] as const) {
+      assert.equal(store.dispatch({ type: 'work.cancel', requestId: randomUUID(), workId }, PC).ok, true);
+      assert.equal(store.dispatch({ type: 'work.retry', requestId: randomUUID(), workId }, via).ok, true);
+      store.close();
+      store = reopen();
+      const claim = store.claimNextJob();
+      assert.equal(claim?.workId, workId);
+      assert.deepEqual(claim?.readTools, expected, `a retry from ${via.entry ?? 'an unknown route'}`);
+      assert.equal(claim && store.browserTurn(claim), expected.length > 0);
+    }
+  } finally {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a claim forged from a running PC job reaches nothing: another conversation, Bot, work or attempt gets no session tool, driver call or permit', async () => {
+  const r = await rig();
+  try {
+    const other = newThread(r.store);
+    const theirs = r.ask('Ouvre la page', PC, other);
+    assert.equal((await r.call(theirs.turn, 'browser_session_open', { url: 'https://example.com/', sessionId: 'chat-b' })).success, true);
+    const mine = r.ask('Lis la page');
+    assert.equal(r.store.browserTurn(mine.claim), true, 'the real claim is a PC turn');
+    const before = { calls: [...r.fake.calls], permits: r.browserCalls() };
+    for (const [name, forged] of [
+      ['conversation', { ...mine.claim, chatThreadId: other }],
+      ['Bot', { ...mine.claim, botId: 'mino' }],
+      ['work', { ...mine.claim, workId: theirs.claim.workId }],
+      ['attempt', { ...mine.claim, attemptId: theirs.claim.attemptId }],
+    ] as const) {
+      const turn = r.actions.forClaim(forged);
+      assert.deepEqual(turn?.specs.map(spec => spec.name).filter(tool => NAMES.includes(tool)) ?? [], [], `${name}: no session tool is offered`);
+      for (const tool of NAMES) {
+        const reply = turn ? await r.call(turn, tool, { sessionId: 'chat-b', url: 'https://example.com/' }) : { success: false, text: '' };
+        assert.equal(reply.success, false, `${name} ${tool}`);
+        assert.equal(reply.text.includes('Texte privé'), false, `${name} ${tool} reads nothing`);
+      }
+      assert.equal(r.store.browserTurn(forged), false, name);
+    }
+    assert.deepEqual(r.fake.calls, before.calls, 'no driver call');
+    assert.equal(r.browserCalls(), before.permits, 'no browser permit');
+    assert.equal(r.registry.info('chat-b')?.approval, null);
+
+    // The real turn, offered its tools, loses them once its attempt is cancelled, even while a step waits for the PC.
+    const own = r.ask('Ouvre et clique');
+    assert.equal((await r.call(own.turn, 'browser_session_open', { url: 'https://example.com/', sessionId: 'chat-c' })).success, true);
+    const clicking = r.call(own.turn, 'browser_session_click', { sessionId: 'chat-c', selector: '#payer' });
+    await until(() => r.registry.info('chat-c')?.approval !== null);
+    assert.equal(r.store.dispatch({ type: 'work.cancel', requestId: randomUUID(), workId: own.claim.workId }, PC).ok, true);
+    assert.ok(r.registry.decideApproval('chat-c', r.registry.info('chat-c')!.approval!.id, true).ok);
+    assert.equal((await clicking).success, false);
+    assert.deepEqual(r.fake.calls.filter(call => call.startsWith('click')), [], 'no click reached the page');
+  } finally {
+    await r.close();
+  }
+});
+
 test('a session opened on the PC reaches a Bot only once the person attaches it to that conversation, and its origin stays empty', async () => {
   const r = await rig();
   const http = await serve(r);
   try {
     const other = newThread(r.store);
-    assert.equal((await http.call('POST', '', { url: 'https://example.com/', sessionId: 'pc-1' })).status, 201);
+    const posted = await http.call('POST', '', { url: 'https://example.com/', sessionId: 'pc-1' });
+    assert.equal(posted.status, 201);
+    const instance = posted.reply.ok ? posted.reply.session?.instance : undefined;
     const before = r.ask('Lis la page du PC');
     const refused = await r.call(before.turn, 'browser_session_snapshot', { sessionId: 'pc-1' });
     assert.equal(refused.success, false, 'a session no conversation owns is no Bot\'s');
     assert.equal(r.fake.calls.includes('snapshot'), false);
 
-    assert.equal((await http.call('POST', '/pc-1/attach', { botId: 'nova', threadId: 'fil-absent' })).status, 404, 'an unknown conversation is refused');
-    assert.equal((await http.call('POST', '/pc-1/attach', { botId: 'nova', threadId: 'nova', workId: 'w_forge' })).status, 400, 'no work id is accepted');
-    const attached = await http.call('POST', '/pc-1/attach', { botId: 'nova', threadId: 'nova' });
+    assert.equal((await http.call('POST', '/pc-1/attach', { botId: 'nova', threadId: 'fil-absent', instance })).status, 404, 'an unknown conversation is refused');
+    assert.equal((await http.call('POST', '/pc-1/attach', { botId: 'nova', threadId: 'nova', instance, workId: 'w_forge' })).status, 400, 'no work id is accepted');
+    const attached = await http.call('POST', '/pc-1/attach', { botId: 'nova', threadId: 'nova', instance });
     assert.equal(attached.status, 200);
     assert.deepEqual(attached.reply.ok && [attached.reply.session?.origin, attached.reply.session?.thread], [null, { botId: 'nova', threadId: 'nova' }]);
-    assert.equal((await http.call('POST', '/pc-1/attach', { botId: 'nova', threadId: other })).status, 409, 'an attached session keeps its conversation');
+    assert.equal((await http.call('POST', '/pc-1/attach', { botId: 'nova', threadId: other, instance })).status, 409, 'an attached session keeps its conversation');
 
     const mine = r.ask('Relis la page du PC');
     assert.equal((await r.call(mine.turn, 'browser_session_snapshot', { sessionId: 'pc-1' })).success, true, 'the attached conversation reads it');
@@ -210,7 +322,7 @@ test('a session opened on the PC reaches a Bot only once the person attaches it 
 
     const opened = r.ask('Ouvre une page');
     assert.equal((await r.call(opened.turn, 'browser_session_open', { url: 'https://example.com/', sessionId: 'chat-b' })).success, true);
-    assert.equal((await http.call('POST', '/chat-b/attach', { botId: 'nova', threadId: other })).status, 409, 'a session a Bot opened keeps its conversation');
+    assert.equal((await http.call('POST', '/chat-b/attach', { botId: 'nova', threadId: other, instance: r.registry.info('chat-b')?.instance })).status, 409, 'a session a Bot opened keeps its conversation');
     const listed = await http.call('GET', '');
     assert.deepEqual(listed.reply.ok && Object.fromEntries((listed.reply.sessions ?? []).map(session => [session.id, session.thread])), {
       'pc-1': { botId: 'nova', threadId: 'nova' }, 'chat-b': { botId: 'nova', threadId: 'nova' },
@@ -289,7 +401,7 @@ test('removing the browser while a step waits for the PC cancels it: a late appr
   }
 });
 
-test('a v28 database gains an unknown route on every request: those requests are never offered a session', async () => {
+test('a v28 database gains an unknown route on every request and work: those requests are never offered a session', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'mino-bss-v29-'));
   const path = join(dir, 'mino.sqlite');
   let store = openStore({ path, mascots });
@@ -303,7 +415,7 @@ test('a v28 database gains an unknown route on every request: those requests are
   try {
     const claim = store.claimNextJob();
     assert.deepEqual(claim?.readTools, [], 'a request from before the migration has no known route');
-    assert.equal(claim && store.pcRequest(claim.workId), false);
+    assert.equal(claim && store.browserTurn(claim), false);
   } finally {
     store.close();
   }
@@ -311,6 +423,7 @@ test('a v28 database gains an unknown route on every request: those requests are
   try {
     assert.equal(raw.prepare('PRAGMA user_version').get()?.user_version, 29);
     assert.deepEqual(raw.prepare('SELECT entry FROM origins').all().map(row => row.entry), [null]);
+    assert.deepEqual(raw.prepare('SELECT entry FROM works').all().map(row => row.entry), [null]);
     assert.throws(() => raw.exec(`UPDATE origins SET entry = 'pc'`), /origins are immutable/);
   } finally {
     raw.close();

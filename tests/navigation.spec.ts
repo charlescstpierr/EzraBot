@@ -18,6 +18,7 @@ function qaSession(detail: string | null): BrowserSessionView {
       : null,
     origin: null,
     thread: null,
+    instance: "poste-qa-1",
   };
 }
 

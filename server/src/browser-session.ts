@@ -38,7 +38,7 @@ export const SESSION_ID = /^[A-Za-z0-9_-]{1,64}$/;
 export type SessionMode = 'observing' | 'pausing_agent' | 'control' | 'paused' | 'closed';
 export type SessionCode =
   | 'not_found' | 'exists' | 'closed' | 'observe_only' | 'busy' | 'limit' | 'bad_url' | 'other_host' | 'bad_input' | 'failed' | 'timeout'
-  | 'takeover_pending' | 'human_control' | 'conflict' | 'pause_timeout' | 'pause_failed' | 'stale_lease' | 'clipboard_disabled' | 'denied';
+  | 'takeover_pending' | 'human_control' | 'conflict' | 'pause_timeout' | 'pause_failed' | 'stale_lease' | 'stale_session' | 'clipboard_disabled' | 'denied';
 export type SessionResult<T = void> = { ok: true; value: T } | { ok: false; code: SessionCode; message: string };
 
 /** A web session is pinned to the host it opened, as Chromium's resolver rules are fixed at launch; a data session has no network. */
@@ -73,7 +73,7 @@ export type SessionOwner = { spaceId: string; botId: string; threadId: string };
 /** One agent step: the conversation that asks, with its work and attempt. The server builds it from the turn's claim, never from the model's arguments. */
 export type AgentScope = SessionOwner & { workId: string; attemptId: string };
 export type SessionInfo = {
-  sessionId: string; generation: number; containerName: string; mode: SessionMode; url: string; viewers: string[]; inFlightActions: number;
+  sessionId: string; instance: string; generation: number; containerName: string; mode: SessionMode; url: string; viewers: string[]; inFlightActions: number;
   lastActivityAt: number; frameSeq: number; approval: AgentApproval | null; origin: SessionOrigin | null; owner: SessionOwner | null;
 };
 /**
@@ -115,6 +115,7 @@ export type SessionDriver = {
 
 type Session = {
   readonly id: string;
+  readonly instance: string;
   readonly containerName: string;
   readonly target: SessionTarget;
   readonly page: SessionPage;
@@ -199,7 +200,7 @@ export function createBrowserSessionRegistry(options: BrowserSessionRegistryOpti
   }
 
   const info = (session: Session): SessionInfo => ({
-    sessionId: session.id, generation: session.generation, containerName: session.containerName, mode: session.mode, url: session.url, viewers: [...session.viewers.keys()],
+    sessionId: session.id, instance: session.instance, generation: session.generation, containerName: session.containerName, mode: session.mode, url: session.url, viewers: [...session.viewers.keys()],
     inFlightActions: session.inFlightActions, lastActivityAt: session.lastActivityAt, frameSeq: session.lastFrame?.seq ?? 0, approval: session.approval?.view ?? null,
     origin: session.origin, owner: session.owner,
   });
@@ -426,7 +427,7 @@ export function createBrowserSessionRegistry(options: BrowserSessionRegistryOpti
         return navigated.ok ? CLOSED : navigated;
       }
       session = {
-        id: sessionId, containerName, target, page, origin: scope ? { workId: scope.workId } : null,
+        id: sessionId, instance: randomUUID(), containerName, target, page, origin: scope ? { workId: scope.workId } : null,
         owner: scope ? { spaceId: scope.spaceId, botId: scope.botId, threadId: scope.threadId } : null,
         mode: 'observing', generation: 1, url: href, viewers: new Map(), inFlightActions: 0, claim: null, claims: 0, uncertain: [],
         approval: null, lastFrame: early.lastFrame, lastActivityAt: now(), suspending: false, queue: Promise.resolve(),
@@ -666,12 +667,14 @@ export function createBrowserSessionRegistry(options: BrowserSessionRegistryOpti
 
   /**
    * The person on the PC gives a session opened there to one conversation: its Bot may then read it and ask to act on it,
-   * and no other Bot may. A session a Bot opened, or one already given, keeps its conversation.
+   * and no other Bot may. A session a Bot opened, or one already given, keeps its conversation. `instance` is the one the
+   * person saw: an id closed and opened again since then is another session, which this refuses.
    */
-  function attach(sessionId: string, owner: SessionOwner): SessionResult<SessionInfo> {
+  function attach(sessionId: string, instance: string, owner: SessionOwner): SessionResult<SessionInfo> {
     const found = live(sessionId);
     if (!found.ok) return found;
     const session = found.value;
+    if (session.instance !== instance) return fail('stale_session', 'Cette session a été fermée puis rouverte depuis votre affichage. Rien n’a été confié.');
     if (session.owner) return fail('conflict', 'Cette session appartient déjà à un fil.');
     session.owner = { spaceId: owner.spaceId, botId: owner.botId, threadId: owner.threadId };
     session.lastActivityAt = now();

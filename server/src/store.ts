@@ -219,8 +219,11 @@ export type Store = {
   recordProgress(claim: Claim, text: AgentText): void;
   /** False once the person cancelled the call or the server recovered it. */
   attemptRunning(attemptId: string): boolean;
-  /** True when the person typed this work's request in the PC chat. Only such a work reaches a « Navigateur des Bots » session. */
-  pcRequest(workId: string): boolean;
+  /**
+   * True only while the claim's attempt runs, for its own work, Bot and conversation, and the person typed the request in the
+   * PC chat and last ran it from there. Only such a turn reaches a « Navigateur des Bots » session.
+   */
+  browserTurn(claim: Pick<Claim, 'workId' | 'attemptId' | 'botId' | 'chatThreadId'>): boolean;
   setStage(claim: Claim, stage: RunStage): void;
   bindThread(claim: Claim, threadId: string): void;
   bindTurn(claim: Claim, turnId: string): void;
@@ -559,11 +562,13 @@ CREATE TABLE profile (
 `;
 
 /**
- * The route a person's request came in through. Every earlier request has none: its route is unknown, so it never reaches
- * a « Navigateur des Bots » session.
+ * The route a person's request came in through, and on each work the route of the request that last made it run: the first
+ * request, then each retry. Every earlier request and work has none: its route is unknown, so it never reaches a
+ * « Navigateur des Bots » session.
  */
 const ENTRY_MIGRATION = `
 ALTER TABLE origins ADD COLUMN entry TEXT CHECK(entry IS NULL OR entry IN (${sqlList(REQUEST_ENTRIES)}));
+ALTER TABLE works ADD COLUMN entry TEXT CHECK(entry IS NULL OR entry IN (${sqlList(REQUEST_ENTRIES)}));
 `;
 
 /**
@@ -1578,6 +1583,7 @@ export function openStore(options: StoreOptions): Store {
         if (!events.holdsRequest(str(work, 'request_message_id')).ok) {
           throw new Refusal('invalid_transition', 'L’abonnement de cet événement a été mis en pause, révoqué ou modifié depuis. Rien n’est relancé. Écrivez une nouvelle demande si besoin.');
         }
+        run('UPDATE works SET entry = ? WHERE id = ?', context.entry ?? null, command.workId);
         setWorkState(work, 'pending');
         return { kind: 'work', workId: command.workId, state: 'pending' };
       }
@@ -1840,13 +1846,13 @@ export function openStore(options: StoreOptions): Store {
       const taskId = newId('t');
       run(`INSERT INTO tasks(id, request_message_id, author_bot_id, reviewer_bot_id, plan, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
         taskId, messageId, request.botId, reviewerBotId, reviewerBotId === null ? 'solo' : 'relay', at, at);
-      run(`INSERT INTO works(id, bot_id, request_message_id, state, title, created_at, updated_at, task_id) VALUES (?, ?, ?, 'pending', ?, ?, ?, ?)`,
-        workId, request.botId, messageId, workTitle(request.text), at, at, taskId);
+      run(`INSERT INTO works(id, bot_id, request_message_id, state, title, created_at, updated_at, task_id, entry) VALUES (?, ?, ?, 'pending', ?, ?, ?, ?, ?)`,
+        workId, request.botId, messageId, workTitle(request.text), at, at, taskId, entry ?? null);
       return { duplicate: false, messageId, workId, taskId };
     }
     mentions.forEach((span, position) => run('INSERT INTO message_mentions(message_id, position, bot_id, start, "end") VALUES (?, ?, ?, ?, ?)', messageId, position, span.botId, span.start, span.end));
-    targets.forEach((botId, index) => run(`INSERT INTO works(id, bot_id, request_message_id, state, title, created_at, updated_at) VALUES (?, ?, ?, 'pending', ?, ?, ?)`,
-      index === 0 ? workId : newId('w'), botId, messageId, workTitle(request.text), at, at));
+    targets.forEach((botId, index) => run(`INSERT INTO works(id, bot_id, request_message_id, state, title, created_at, updated_at, entry) VALUES (?, ?, ?, 'pending', ?, ?, ?, ?)`,
+      index === 0 ? workId : newId('w'), botId, messageId, workTitle(request.text), at, at, entry ?? null));
     return { duplicate: false, messageId, workId, taskId: null };
   }
 
@@ -2179,8 +2185,9 @@ export function openStore(options: StoreOptions): Store {
   /** The conversation of a request, as stored: NULL for the first conversation of its character. */
   const chatThreadOf = (messageId: string): string | null => strOrNull(get('SELECT chat_thread_id FROM messages WHERE id = ?', messageId) ?? {}, 'chat_thread_id');
   const threadKeyOf = (messageId: string): string => str(get(`SELECT ${THREAD_OF('m')} AS k FROM messages m WHERE m.id = ?`, messageId) ?? {}, 'k');
-  const PC_ORIGIN = `o.kind = 'human' AND o.entry = 'pc'`;
-  const pcMessage = (messageId: string): boolean => get(`SELECT 1 AS x FROM origins o WHERE o.message_id = ? AND ${PC_ORIGIN}`, messageId) !== undefined;
+  const PC_WORK = `o.kind = 'human' AND o.entry = 'pc' AND w.entry = 'pc'`;
+  const pcWork = (workId: string): boolean =>
+    get(`SELECT 1 AS x FROM works w JOIN origins o ON o.message_id = w.request_message_id WHERE w.id = ? AND ${PC_WORK}`, workId) !== undefined;
 
   /** Earlier exchanges of one conversation of `threadBotId`, never of its other conversations. */
   function threadExchanges(threadBotId: string, chatThreadId: string | null, beforeSeq: number): Exchange[] {
@@ -2247,8 +2254,8 @@ export function openStore(options: StoreOptions): Store {
     const toolGrants = toolsAccepted && serviceTools() && lane === 'chat' && purpose.kind === 'request' && !fromEvent && prepared.source.chosen?.holds !== false
       ? tools.grantsFor(prepared.botId) : [];
     // An event's text is untrusted data: its turn gets only the public reads its subscription opted into, when the server offers them.
-    // A « Navigateur des Bots » session is the person's PC view: only a request typed in the PC chat is told of its tools.
-    const fromPc = pcMessage(prepared.requestMessageId);
+    // A « Navigateur des Bots » session is the person's PC view: only a request typed in the PC chat, and last run from there, is told of its tools.
+    const fromPc = pcWork(prepared.workId);
     const offered = toolsAccepted && lane === 'chat' && purpose.kind === 'request' && trigger !== 'checkin'
       ? (options.readTools?.() ?? []).filter(name => fromPc || !name.startsWith(BROWSER_SESSION_TOOL_PREFIX)) : [];
     const readTools = trigger === 'event'
@@ -3270,8 +3277,10 @@ export function openStore(options: StoreOptions): Store {
     claimNext,
     recordProgress,
     attemptRunning: attemptId => get(`SELECT 1 AS x FROM attempts WHERE id = ? AND state = 'running'`, attemptId) !== undefined,
-    pcRequest: workId =>
-      get(`SELECT 1 AS x FROM works w JOIN origins o ON o.message_id = w.request_message_id WHERE w.id = ? AND ${PC_ORIGIN}`, workId) !== undefined,
+    browserTurn: claim => get(`SELECT 1 AS x FROM attempts a JOIN works w ON w.id = a.work_id JOIN messages m ON m.id = w.request_message_id
+      JOIN origins o ON o.message_id = m.id
+      WHERE a.id = ? AND w.id = ? AND a.state = 'running' AND a.lane = 'chat' AND w.bot_id = ? AND ${THREAD_OF('m')} = ? AND ${PC_WORK}`,
+    claim.attemptId, claim.workId, claim.botId, claim.chatThreadId) !== undefined,
     setStage,
     bindThread,
     bindTurn,

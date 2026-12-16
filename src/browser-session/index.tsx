@@ -207,7 +207,7 @@ function useAttach(
       const reply = await call(
         "POST",
         `${PATH}/${encodeURIComponent(session.id)}/attach`,
-        { botId: thread.botId, threadId: thread.threadId },
+        { botId: thread.botId, threadId: thread.threadId, instance: session.instance },
       );
       if (!reply.ok) setRefused(reply.error);
       await refresh();
