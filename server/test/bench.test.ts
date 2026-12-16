@@ -6,10 +6,9 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import { main } from './bench/cli.js';
-import { loadProduct, mediaWrites, runPlan, scanFiles, type RunOptions } from './bench/run.js';
+import { loadProduct, mediaWrites, runPlan, fileModificationTimes, type RunOptions } from './bench/run.js';
 import { compare, parseTrace, PROTOCOL, SCENARIOS, stats, type Trace } from './bench/trace.js';
 
-// The P0 bench (#282) over a driver with no container, then over real Chromium when MINO_BROWSER_IMAGE names an image.
 const DIST = join(dirname(fileURLToPath(import.meta.url)), '..');
 const { product, digest, root } = await loadProduct(DIST);
 const folder = () => mkdtempSync(join(tmpdir(), 'mino-bench-'));
@@ -19,7 +18,7 @@ async function traceOf(options: Partial<RunOptions> = {}): Promise<{ text: strin
   const out = join(dir, 'trace.jsonl');
   await runPlan({
     product, digest, root, out, role: 'candidate', probe: 'off', driver: 'fake', image: null, scenarios: [...SCENARIOS], warmup: 1, trials: 4,
-    timeoutMs: 1_000, inject: [], watch: [dir], ...options,
+    timeoutMs: 1_000, inject: [], mediaWatchDirs: [dir], ...options,
   });
   const text = readFileSync(out, 'utf8');
   const parsed = parseTrace(text);
@@ -41,7 +40,7 @@ test('a complete run gives a content-free trace: closed fields, every trial, its
   assert.equal(trace.footer.mediaWrites, 0);
   assert.ok(trace.trials.every(trial => trial.boundaryCalls !== undefined && trial.boundaryNs !== undefined), 'the probe times every trial');
   assert.deepEqual(trace.header.unavailable.map(({ feature }) => feature), ['gnome.selection', 'lease.expiry'], 'the base has no GNOME portal and no lot A');
-  assert.ok(trace.header.calibration.errorNs < 20e6, 'the known delay is measured within its own size');
+  assert.ok(trace.header.calibration.delayErrorP95Ns < 20e6, 'the known delay is measured within its own size');
   assert.doesNotMatch(text, /data:|https?:|clics=|\/home\//, 'no page, address, text or path in the trace');
 });
 
@@ -80,6 +79,7 @@ test('known delays and errors land in the trace, and timeouts stay in the denomi
   const failing = await traceOf({ scenarios: ['chromium.click'], trials: 6, inject: [{ kind: 'error', op: 'click', ms: 0, every: 2 }] });
   const [clicks] = stats(failing.trace);
   assert.equal(clicks!.errors, 3);
+  assert.equal(clicks!.p95Ns, 1_000e6);
   assert.equal(clicks!.successRate, 0.5);
   assert.deepEqual(failing.trace.footer.effects, { expected: 4, observed: 4 }, 'a refused click never reached the page');
 
@@ -110,6 +110,7 @@ test('compare refuses runs it cannot pair, fails a slower or riskier candidate, 
 
   const slower = (trace: Trace, ns: number): Trace => ({ ...trace, trials: trace.trials.map(trial => ({ ...trial, ns: trial.ns + ns })) });
   assert.equal(compare('release', base.trace, off.trace, 5).verdict, 'pass');
+  assert.equal(compare('release', base.trace, { ...base.trace, header: { ...base.trace.header, role: 'candidate' } }, 5).verdict, 'incompatible');
   const late = compare('release', base.trace, slower(off.trace, 6e6), 5);
   assert.equal(late.verdict, 'fail', 'a p95 6 ms slower than main fails a 5 ms budget');
   assert.equal(compare('release', base.trace, { ...off.trace, footer: { ...off.trace.footer, mediaWrites: 1 } }, 5).verdict, 'fail', 'one media write fails');
@@ -117,7 +118,7 @@ test('compare refuses runs it cannot pair, fails a slower or riskier candidate, 
 
 test('the media scan counts an image written during a run, by name or by its first bytes', () => {
   const dir = folder();
-  const before = scanFiles([dir]);
+  const before = fileModificationTimes([dir]);
   writeFileSync(join(dir, 'frame.bin'), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0, 0]));
   writeFileSync(join(dir, 'trace.jsonl'), '{}\n');
   assert.equal(mediaWrites(before, [dir]), 1);
@@ -130,6 +131,7 @@ test('the CLI checks, replays the same plan and refuses an existing trace', asyn
   writeFileSync(source, text);
   assert.equal(await main(['check', source]), 0);
   const replay = join(dir, 'replay.jsonl');
+  await assert.rejects(main(['replay', source, '--out', replay, '--trials', '3']), /rejeu/);
   assert.equal(await main(['replay', source, '--out', replay, '--watch', dir]), 0);
   const again = parseTrace(readFileSync(replay, 'utf8'));
   assert.ok(again.ok);
@@ -153,6 +155,46 @@ test('real Chromium: each scenario reaches the synthetic page, the clicks are se
   assert.deepEqual(trace.footer.effects, { expected: 8, observed: 8 });
   assert.equal(trace.footer.containersLeft, 0);
   assert.equal(trace.footer.mediaWrites, 0);
+  assert.equal(trace.header.calibration.roundTripNs.length, 10);
   assert.match(trace.header.versions.chromium ?? '', /^\d+\.\d+/);
   assert.match(trace.header.versions.image ?? '', /^[0-9a-f]{64}$/);
+});
+
+test('an invalid plan is rejected before opening a session or writing a trace', async () => {
+  for (const flags of [
+    ['--inject', 'error:close:0@1'], ['--inject', 'error:bogus:0@1'], ['--inject', 'delay:click:0@0'],
+    ['--trials', '0'], ['--scenarios', 'chromium.click,chromium.click'],
+  ]) {
+    const out = join(folder(), 'refused.jsonl');
+    await assert.rejects(main(['run', '--driver', 'fake', '--role', 'base', '--probe', 'off', '--out', out, ...flags]));
+    assert.throws(() => readFileSync(out), { code: 'ENOENT' });
+  }
+});
+
+test('a successful trial needs a timely response and credible probe and effect counts', async () => {
+  const { text, trace } = await traceOf({ probe: 'on' });
+  const [header, first, ...rest] = lines(text);
+  const edit = (patch: object) => [header, JSON.stringify({ ...JSON.parse(first!), ...patch }), ...rest].join('\n');
+  refused(edit({ ns: trace.header.plan.timeoutMs * 1e6 }), /limite/);
+  refused(text.replace('"driver":"fake"', '"driver":"chromium"'), /versions manquantes/);
+  refused(edit({ boundaryCalls: 0, boundaryNs: 0 }), /sonde/);
+  refused(edit({ boundaryNs: trace.trials[0]!.ns + 1 }), /sonde/);
+  refused([header, rest[0], first, ...rest.slice(1)].join('\n'), /ordre/);
+  refused(text.replace('"expected":10,"observed":10', '"expected":0,"observed":0'), /clics/);
+});
+
+test('fault injection never replaces the final observation or cleanup', async () => {
+  const { trace } = await traceOf({ inject: [{ kind: 'error', op: 'snapshot', every: 1, ms: 0 }] });
+  assert.equal(trace.footer.errors, 10);
+  assert.deepEqual(trace.footer.effects, { expected: 10, observed: 10 });
+});
+
+test('two failed runs do not validate the probe and a different Podman version cannot be compared', async () => {
+  const full = { ...PROTOCOL, scenarios: ['chromium.click'] as const };
+  const inject = [{ kind: 'error', op: 'click', every: 1, ms: 0 }] as const;
+  const off = (await traceOf({ ...full, inject, probe: 'off' })).trace;
+  const on = (await traceOf({ ...full, inject, probe: 'on' })).trace;
+  assert.equal(compare('probe', off, on, 5).verdict, 'fail');
+  on.header.versions.podman = 'different';
+  assert.equal(compare('probe', off, on, 5).verdict, 'incompatible');
 });

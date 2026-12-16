@@ -1,5 +1,5 @@
 import { readFileSync, writeFileSync } from 'node:fs';
-import { homedir, hostname, tmpdir, userInfo } from 'node:os';
+import { homedir, hostname, userInfo } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
@@ -19,17 +19,16 @@ Le pilote chromium lit MINO_BROWSER_IMAGE. DIST est le dossier server/dist d’u
 const HERE = dirname(fileURLToPath(import.meta.url));
 const OWN_DIST = join(HERE, '..', '..');
 
-/** What a trace must never hold on this machine. */
-function secrets(): string[] {
+function forbiddenStrings(): string[] {
   let user = '';
   try {
     user = userInfo().username;
   } catch {}
-  return [hostname(), user, homedir()].filter(value => value.length >= 3);
+  return [hostname(), user, homedir()];
 }
 
 function read(path: string): Trace {
-  const parsed = parseTrace(readFileSync(path, 'utf8'), secrets());
+  const parsed = parseTrace(readFileSync(path, 'utf8'), forbiddenStrings());
   if (!parsed.ok) throw new Error(`${path} refusée :\n- ${parsed.problems.join('\n- ')}`);
   return parsed.trace;
 }
@@ -64,7 +63,10 @@ export async function main(argv: string[]): Promise<number> {
   }
   if (command === 'check') {
     if (files.length === 0) throw new Error('aucune trace');
-    for (const file of files) console.log(JSON.stringify({ file, header: read(file).header.run, stats: stats(read(file)) }));
+    for (const file of files) {
+      const trace = read(file);
+      console.log(JSON.stringify({ file, header: trace.header.run, stats: stats(trace) }));
+    }
     return 0;
   }
   if (command === 'compare') {
@@ -80,6 +82,9 @@ export async function main(argv: string[]): Promise<number> {
   if (command !== 'run' && command !== 'replay') throw new Error(`commande inconnue « ${command} »\n${USAGE}`);
   if (!values.out) throw new Error('--out manque');
 
+  if (command === 'replay' && (files.length !== 1 || values.inject || values.scenarios || values.driver || values.warmup || values.trials || values['timeout-ms'])) {
+    throw new Error('le rejeu doit conserver le plan et le pilote de la trace');
+  }
   const replayed = command === 'replay' ? read(files[0] ?? '') : null;
   const plan = replayed?.header.plan;
   const role = values.role ?? replayed?.header.role ?? '';
@@ -96,7 +101,7 @@ export async function main(argv: string[]): Promise<number> {
     product, digest, root, out: values.out, role, probe, driver, image: process.env.MINO_BROWSER_IMAGE?.trim() || null, scenarios,
     warmup: number(values.warmup, plan?.warmup ?? PROTOCOL.warmup), trials: number(values.trials, plan?.trials ?? PROTOCOL.trials),
     timeoutMs: number(values['timeout-ms'], plan?.timeoutMs ?? 5_000), inject: values.inject?.map(parseInjection) ?? plan?.inject ?? [],
-    watch: values.watch ?? [tmpdir()],
+    mediaWatchDirs: values.watch ?? [],
   });
   const trace = read(values.out);
   console.log(JSON.stringify({ out: values.out, footer: trace.footer, stats: stats(trace) }));

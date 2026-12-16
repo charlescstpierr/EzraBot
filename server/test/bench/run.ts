@@ -4,13 +4,12 @@ import { appendFileSync, existsSync, openSync, closeSync, readdirSync, readFileS
 import { arch, cpus, loadavg, release, totalmem, type } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import type { BrowserSessionRegistry, SessionDriver, SessionPage } from '../../src/browser-session.js';
-import { percentile, SCHEMA, type Footer, type Header, type Injection, type Scenario, type Trial } from './trace.js';
+import type { BrowserSessionRegistry, SessionDriver, SessionPage, SessionResult } from '../../src/browser-session.js';
+import { Plan, nearestRankPercentile, SCHEMA, type Footer, type Header, type Injection, type Scenario, type Trial } from './trace.js';
 
 type Product = typeof import('../../src/browser-session.js');
 type Op = Injection['op'];
 
-/** The product under test: the compiled `browser-session.js` of one checkout's `server/dist`, so main and the branch run under the same bench. */
 export async function loadProduct(dist: string): Promise<{ product: Product; digest: string; root: string }> {
   const files = ['src/browser-session.js', 'src/browser-sandbox.js'].map(file => join(dist, file));
   const hash = createHash('sha256');
@@ -19,21 +18,19 @@ export async function loadProduct(dist: string): Promise<{ product: Product; dig
   return { product, digest: hash.digest('hex'), root: resolve(dist, '..', '..') };
 }
 
-/** Time spent behind the driver: Podman and the DevTools pipe. Only counters, no argument and no result. */
-type Probe = { calls: number; ns: bigint };
+type BoundaryCounters = { boundaryCalls: number; boundaryNs: bigint };
 
 const now = () => process.hrtime.bigint();
 
-/** Wraps every call that leaves the process. With no probe, the driver is returned as is. */
-function probeDriver(driver: SessionDriver, probe: Probe | null): SessionDriver {
+function probeDriver(driver: SessionDriver, probe: BoundaryCounters | null): SessionDriver {
   if (!probe) return driver;
   const timed = <A extends unknown[], R>(call: (...args: A) => Promise<R>) => async (...args: A): Promise<R> => {
     const started = now();
     try {
       return await call(...args);
     } finally {
-      probe.calls += 1;
-      probe.ns += now() - started;
+      probe.boundaryCalls += 1;
+      probe.boundaryNs += now() - started;
     }
   };
   return {
@@ -42,6 +39,7 @@ function probeDriver(driver: SessionDriver, probe: Probe | null): SessionDriver 
       if (!started.ok) return started;
       const page = started.value;
       const wrapped: SessionPage = {
+        ...page,
         navigate: timed(page.navigate), click: timed(page.click), type: timed(page.type), input: timed(page.input),
         snapshot: timed(page.snapshot), screenshot: timed(page.screenshot), close: timed(page.close),
       };
@@ -51,17 +49,19 @@ function probeDriver(driver: SessionDriver, probe: Probe | null): SessionDriver 
   };
 }
 
-const sleep = (ms: number) => new Promise<void>(done => setTimeout(done, ms));
+async function sleep(ms: number): Promise<void> {
+  const target = now() + BigInt(ms) * 1_000_000n;
+  for (let left = ms; left > 0; left = Math.ceil(Number(target - now()) / 1e6)) {
+    await new Promise<void>(done => setTimeout(done, left));
+  }
+}
 const FAILED = { ok: false as const, code: 'failed' as const, message: 'panne injectée' };
 
-/**
- * Known faults at the driver boundary. Each injection fires on every `every`-th call of its operation: `delay` waits `ms`
- * before the real call, so a delay past the trial's limit gives a timeout; `error` answers `failed` and never reaches Chromium.
- */
-function faultDriver(driver: SessionDriver, inject: readonly Injection[]): SessionDriver {
+function faultDriver(driver: SessionDriver, inject: readonly Injection[], measuring: () => boolean): SessionDriver {
   if (inject.length === 0) return driver;
   const calls = new Map<Op, number>();
   const faulted = <A extends unknown[], R>(op: Op, call: (...args: A) => Promise<R>, failed: () => R) => async (...args: A): Promise<R> => {
+    if (!measuring()) return call(...args);
     const n = (calls.get(op) ?? 0) + 1;
     calls.set(op, n);
     for (const fault of inject) {
@@ -71,28 +71,24 @@ function faultDriver(driver: SessionDriver, inject: readonly Injection[]): Sessi
     }
     return call(...args);
   };
-  const failure = () => FAILED;
-  const no = () => false;
   return {
-    start: faulted('start', async input => {
+    ...driver,
+    start: async input => {
       const started = await driver.start(input);
       if (!started.ok) return started;
       const page = started.value;
-      const wrapped: SessionPage = {
-        navigate: faulted('navigate', page.navigate, failure), click: faulted('click', page.click, failure), type: faulted('type', page.type, failure),
-        input: faulted('input', page.input, failure), snapshot: faulted('snapshot', page.snapshot, failure),
-        screenshot: faulted('screenshot', page.screenshot, failure), close: faulted('close', page.close, no),
-      };
-      return { ok: true, value: wrapped };
-    }, failure),
-    pause: faulted('pause', driver.pause, no), unpause: faulted('unpause', driver.unpause, no), sweep: faulted('sweep', driver.sweep, () => 'unknown' as const),
+      return { ok: true, value: {
+        ...page, click: faulted('click', page.click, () => FAILED),
+        input: faulted('input', page.input, () => FAILED), snapshot: faulted('snapshot', page.snapshot, () => FAILED),
+      } };
+    },
   };
 }
 
-/** A driver with no container that answers at once, or after `snapshotMs`: the floor and the known delay of the calibration. */
-function nullDriver(snapshotMs = 0, clicks = { count: 0 }): SessionDriver {
+function fakeDriver(snapshotMs = 0): SessionDriver {
+  let clicks = 0;
   const done = async (): Promise<{ ok: true; value: undefined }> => ({ ok: true, value: undefined });
-  const click = async () => { clicks.count += 1; return done(); };
+  const click = async () => { clicks += 1; return done(); };
   return {
     start: async () => ({
       ok: true,
@@ -101,7 +97,7 @@ function nullDriver(snapshotMs = 0, clicks = { count: 0 }): SessionDriver {
         input: async input => (input.kind === 'mouse' && input.type === 'click' ? click() : done()),
         snapshot: async () => {
           if (snapshotMs > 0) await sleep(snapshotMs);
-          return { ok: true, value: { url: 'about:blank', text: `clics=${clicks.count}`, truncated: false } };
+          return { ok: true, value: { url: 'about:blank', text: `clics=${clicks}`, truncated: false } };
         },
         screenshot: async () => ({ ok: false, code: 'failed', message: 'aucune capture dans le banc' }),
         close: async () => true,
@@ -111,7 +107,6 @@ function nullDriver(snapshotMs = 0, clicks = { count: 0 }): SessionDriver {
   };
 }
 
-/** The synthetic page: one button that counts its clicks. No network, no personal data. */
 const PAGE = `data:text/html;charset=utf-8,${encodeURIComponent(`<!doctype html>
 <body style="margin:0;background:#fff">
 <button id="go" style="position:absolute;left:0;top:0;width:400px;height:200px;border:0;background:#ccc" onclick="document.getElementById('count').textContent='clics='+(++window.clicks)">go</button>
@@ -120,59 +115,61 @@ const PAGE = `data:text/html;charset=utf-8,${encodeURIComponent(`<!doctype html>
 </body>`)}`;
 const SESSION = 'bench';
 
-type Step = { result: Promise<boolean>; clicks: boolean };
+type Step = { outcome: 'ok' | 'error' | 'driver-timeout'; clicked: boolean };
+const failed: Step = { outcome: 'error', clicked: false };
+function report(result: SessionResult<unknown>, clicked = false): Step {
+  return { outcome: result.ok ? 'ok' : result.code === 'timeout' ? 'driver-timeout' : 'error', clicked };
+}
 
-/** One operation per scenario. `result` is true when the product reports success. */
-const SCENARIO_STEPS: Record<Scenario, (registry: BrowserSessionRegistry) => Step> = {
-  'chromium.snapshot': registry => ({ result: registry.snapshot(SESSION).then(result => result.ok), clicks: false }),
-  'chromium.click': registry => ({ result: registry.click(SESSION, { selector: '#go' }).then(result => result.ok), clicks: true }),
-  'takeover.cycle': registry => ({
-    clicks: true,
-    result: (async () => {
-      const lease = await registry.requestTakeover(SESSION, { controllerId: 'bench' });
-      if (!lease.ok) return false;
-      const proof = { leaseId: lease.value.leaseId, generation: lease.value.generation };
-      const clicked = await registry.dispatchInput(SESSION, { kind: 'mouse', x: 200, y: 100, type: 'click' }, proof);
-      const released = await registry.releaseTakeover(SESSION, { reason: 'release', leaseId: proof.leaseId });
-      if (!released.ok) await registry.releaseTakeover(SESSION, { reason: 'revoke' });
-      return clicked.ok && released.ok;
-    })(),
-  }),
+const SCENARIO_STEPS: Record<Scenario, (registry: BrowserSessionRegistry) => Promise<Step>> = {
+  'chromium.snapshot': async registry => {
+    const read = await registry.snapshot(SESSION);
+    return read.ok && !/clics=\d+/.test(read.value.text) ? failed : report(read);
+  },
+  'chromium.click': async registry => {
+    const clicked = await registry.click(SESSION, { selector: '#go' });
+    return report(clicked, clicked.ok);
+  },
+  'takeover.cycle': async registry => {
+    const lease = await registry.requestTakeover(SESSION, { controllerId: 'bench' });
+    if (!lease.ok) return report(lease);
+    const proof = { leaseId: lease.value.leaseId, generation: lease.value.generation };
+    const clicked = await registry.dispatchInput(SESSION, { kind: 'mouse', x: 200, y: 100, type: 'click' }, proof);
+    const released = await registry.releaseTakeover(SESSION, { reason: 'release', leaseId: proof.leaseId });
+    if (!released.ok) await registry.releaseTakeover(SESSION, { reason: 'revoke' });
+    if (!clicked.ok) return report(clicked);
+    if (!released.ok) return report(released, true);
+    return { outcome: /clics=\d+/.test(released.value.snapshot?.text ?? '') ? 'ok' : 'error', clicked: true };
+  },
 };
 
-/**
- * `work`'s answer, false if it throws, or `late` once `ms` pass on the monotonic clock. Node can fire a timer up to a
- * millisecond early against `hrtime`, so an early timer waits for the rest: a timeout never lasts less than its limit.
- */
-async function raceLimit<L>(work: Promise<boolean>, ms: number, late: L): Promise<boolean | L> {
-  const deadline = now() + BigInt(ms) * 1_000_000n;
+// Node's timer can fire early relative to hrtime, so recheck the monotonic deadline.
+async function raceLimit(work: Promise<Step>, deadline: bigint): Promise<Step | null> {
   let timer: NodeJS.Timeout | undefined;
-  const expire = (done: (value: L) => void) => {
+  const expire = (done: (value: null) => void) => {
     const left = Number(deadline - now()) / 1e6;
-    if (left <= 0) done(late);
+    if (left <= 0) done(null);
     else timer = setTimeout(() => expire(done), Math.ceil(left));
   };
   try {
-    return await Promise.race([work.catch(() => false), new Promise<L>(expire)]);
+    return await Promise.race([work, new Promise<null>(expire)]);
   } finally {
     clearTimeout(timer);
   }
 }
 
-/** An operation the bench stopped waiting for still has to finish before the next trial, so trials never overlap. */
-const SETTLE_MS = 30_000;
+const DRAIN_MS = 30_000;
 
-async function settle(result: Promise<boolean>): Promise<boolean> {
-  const late = await raceLimit(result, SETTLE_MS, null);
-  if (late === null) throw new Error(`une opération n’a pas fini en ${SETTLE_MS} ms : la trace reste incomplète`);
+async function drainTrial(result: Promise<Step>): Promise<Step> {
+  const late = await raceLimit(result, now() + BigInt(DRAIN_MS) * 1_000_000n);
+  if (late === null) throw new Error(`une opération n’a pas fini en ${DRAIN_MS} ms : la trace reste incomplète`);
   return late;
 }
 
 const MEDIA = /\.(png|jpe?g|webp|gif|bmp|webm|mp4|mkv|avi|mov|wav|ogg|opus|mp3|flac)$/i;
 const MAGIC = [[0x89, 0x50, 0x4e, 0x47], [0xff, 0xd8, 0xff], [0x1a, 0x45, 0xdf, 0xa3], [0x52, 0x49, 0x46, 0x46], [0x4f, 0x67, 0x67, 0x53]];
 
-/** Files under `roots` with their modification time, so a later scan finds what the run wrote. */
-export function scanFiles(roots: readonly string[], depth = 6): Map<string, number> {
+export function fileModificationTimes(roots: readonly string[], depth = 6): Map<string, number> {
   const files = new Map<string, number>();
   const walk = (dir: string, left: number) => {
     let entries;
@@ -211,9 +208,8 @@ function isMedia(path: string): boolean {
   return MAGIC.some(magic => magic.every((byte, at) => head[at] === byte));
 }
 
-/** New or changed files under `roots` since `before` that are images, video or sound, by name or by their first bytes. */
 export function mediaWrites(before: Map<string, number>, roots: readonly string[]): number {
-  return [...scanFiles(roots)].filter(([path, time]) => before.get(path) !== time && isMedia(path)).length;
+  return [...fileModificationTimes(roots)].filter(([path, time]) => before.get(path) !== time && isMedia(path)).length;
 }
 
 const run = (command: string, args: string[]) => {
@@ -221,7 +217,6 @@ const run = (command: string, args: string[]) => {
   return result.status === 0 ? result.stdout.trim() : null;
 };
 
-/** Machine and versions, with no host name, account, path or address. */
 function machineInfo(image: string | null): Pick<Header, 'machine' | 'versions'> {
   const words = (value: string) => value.replace(/[^A-Za-z0-9 ()._+,-]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 96) || 'inconnu';
   const imageId = image ? run('podman', ['image', 'inspect', '--format', '{{.Id}}', image]) : null;
@@ -236,28 +231,21 @@ function machineInfo(image: string | null): Pick<Header, 'machine' | 'versions'>
   };
 }
 
-/** The checkout of the product: its commit and whether tracked files differ from it. */
 function productCommit(root: string): { sha: string | null; dirty: boolean } {
   const sha = run('git', ['-C', root, 'rev-parse', 'HEAD']);
   const dirty = run('git', ['-C', root, 'status', '--porcelain', '--untracked-files=no']);
   return { sha: sha && /^[0-9a-f]{40}$/.test(sha) ? sha : null, dirty: dirty === null || dirty.length > 0 };
 }
 
-/** GNOME selection replays once #270 adds its portal module to the desktop app. Lease expiry under load waits for lot A. */
 function unavailable(root: string): Header['unavailable'] {
-  const desktop = join(root, 'desktop', 'src');
-  const portal = existsSync(desktop) && readdirSync(desktop).some(file => /portal/i.test(file));
+  const portal = existsSync(join(root, 'desktop', 'src', 'window-share.ts'));
   return [
-    ...(portal ? [] : [{ feature: 'gnome.selection' as const, reason: 'portal-absent' as const }]),
+    { feature: 'gnome.selection', reason: portal ? 'not-built-yet' : 'portal-absent' },
     { feature: 'lease.expiry' as const, reason: 'not-built-yet' as const },
   ];
 }
 
-/**
- * The round trip with a known answer: the floor of the registry over a driver that answers at once, then the same call
- * over a driver that waits `knownDelayMs`. `errorNs` bounds how far a measured delay strays from floor plus the known delay.
- */
-async function calibrate(product: Product, knownDelayMs = 20, samples = 30): Promise<Header['calibration']> {
+async function calibrate(product: Product, knownDelayMs = 20, samples = 30): Promise<Omit<Header['calibration'], 'roundTripNs'>> {
   let resolutionNs = Number.MAX_SAFE_INTEGER;
   for (let i = 0; i < 10_000; i++) {
     const a = now();
@@ -265,8 +253,8 @@ async function calibrate(product: Product, knownDelayMs = 20, samples = 30): Pro
     while (b === a) b = now();
     resolutionNs = Math.min(resolutionNs, Number(b - a));
   }
-  const probe: Probe = { calls: 0, ns: 0n };
-  const mark = probeDriver(nullDriver(), probe);
+  const probe: BoundaryCounters = { boundaryCalls: 0, boundaryNs: 0n };
+  const mark = probeDriver(fakeDriver(), probe);
   const marks: number[] = [];
   for (let i = 0; i < 1_000; i++) {
     const started = now();
@@ -287,11 +275,11 @@ async function calibrate(product: Product, knownDelayMs = 20, samples = 30): Pro
     await registry.closeAll();
     return durations;
   };
-  const floor = await timeOver(nullDriver());
-  const floorP50Ns = percentile(floor, 0.5);
-  const delayed = await timeOver(nullDriver(knownDelayMs));
-  const errorNs = percentile(delayed.map(value => Math.abs(value - floorP50Ns - knownDelayMs * 1e6)), 0.95);
-  return { resolutionNs, markNs: percentile(marks, 0.95), floorP50Ns, floorP95Ns: percentile(floor, 0.95), knownDelayMs, errorNs };
+  const floor = await timeOver(fakeDriver());
+  const floorP50Ns = nearestRankPercentile(floor, 0.5);
+  const delayed = await timeOver(fakeDriver(knownDelayMs));
+  const delayErrorP95Ns = nearestRankPercentile(delayed.map(value => Math.abs(value - floorP50Ns - knownDelayMs * 1e6)), 0.95);
+  return { resolutionNs, markNs: nearestRankPercentile(marks, 0.95), floorP50Ns, floorP95Ns: nearestRankPercentile(floor, 0.95), knownDelayMs, delayErrorP95Ns };
 }
 
 export type RunOptions = {
@@ -308,71 +296,80 @@ export type RunOptions = {
   trials: number;
   timeoutMs: number;
   inject: readonly Injection[];
-  /** Folders checked for new image, video or sound files after the run. */
-  watch: readonly string[];
-  /** Test only: the fake driver's clicks, so its page can show them. */
-  fakeClicks?: { count: number };
+  mediaWatchDirs: readonly string[];
 };
 
-/** Runs one plan and writes its trace line by line: a run that stops early leaves a trace with no footer, which `parseTrace` refuses. */
 export async function runPlan(options: RunOptions): Promise<void> {
   const { product, out, driver: kind, image, scenarios, warmup, trials, timeoutMs, inject } = options;
   if (existsSync(out)) throw new Error('le fichier de trace existe déjà : une trace ne se complète jamais');
   if (kind === 'chromium' && !image) throw new Error('MINO_BROWSER_IMAGE manque pour le pilote chromium');
+  const plan = Plan.parse({ scenarios, warmup, trials, timeoutMs, inject });
   const runId = randomUUID();
-  const write = (record: Header | Trial | Footer) => appendFileSync(out, `${JSON.stringify(record)}\n`, { flag: 'a' });
-  const watched = [...options.watch, dirname(resolve(out))];
-  const before = scanFiles(watched);
+  const write = (record: Header | Trial | Footer) => appendFileSync(out, `${JSON.stringify(record)}\n`, { flag: record.type === 'header' ? 'wx' : 'a', mode: 0o600 });
+  const watched = [...options.mediaWatchDirs, dirname(resolve(out))];
+  const before = fileModificationTimes(watched);
   const instanceId = `bench-${runId}`;
-  const header: Header = {
-    type: 'header', schema: SCHEMA, run: runId, clock: randomUUID(), pid: process.pid, role: options.role, probe: options.probe, driver: kind,
+  const header = {
+    run: runId, clockId: randomUUID(), pid: process.pid, role: options.role, probe: options.probe, driver: kind,
     product: { ...productCommit(options.root), digest: options.digest }, ...machineInfo(kind === 'chromium' ? image : null),
-    plan: { scenarios: [...scenarios], warmup, trials, timeoutMs, inject: [...inject] },
-    calibration: await calibrate(product),
+    plan,
     unavailable: unavailable(options.root),
   };
-  write(header);
+  const calibration = await calibrate(product);
 
   const base = kind === 'chromium'
     ? product.podmanSessionDriver({ image: image!, instanceId, network: 'none', stopGraceMs: 2_000 })
-    : nullDriver(0, options.fakeClicks ?? { count: 0 });
-  const probe: Probe | null = options.probe === 'on' ? { calls: 0, ns: 0n } : null;
-  const registry = product.createBrowserSessionRegistry({ driver: probeDriver(faultDriver(base, inject), probe), allowDataUrlsForTest: true, idleMs: 3_600_000 });
+    : fakeDriver();
+  const probe: BoundaryCounters | null = options.probe === 'on' ? { boundaryCalls: 0, boundaryNs: 0n } : null;
+  let measuring = false;
+  const registry = product.createBrowserSessionRegistry({ driver: probeDriver(faultDriver(base, inject, () => measuring), probe), allowDataUrlsForTest: true, idleMs: 3_600_000 });
   const tally = { trials: 0, ok: 0, errors: 0, timeouts: 0 };
   let expected = 0;
   let observed = -1;
   try {
     const opened = await registry.open(SESSION, PAGE);
     if (!opened.ok) throw new Error(`la session ne s’ouvre pas : ${opened.message}`);
+    const roundTripNs: number[] = [];
+    for (let i = 0; i < 10; i++) {
+      const started = now();
+      const read = await registry.snapshot(SESSION);
+      roundTripNs.push(Number(now() - started));
+      if (!read.ok || !/clics=0\b/.test(read.value.text)) throw new Error('étalonnage sans compteur à zéro');
+    }
+    write({ ...header, type: 'header', schema: SCHEMA, calibration: { ...calibration, roundTripNs } });
+    measuring = true;
     for (const scenario of scenarios) {
       for (const [phase, total] of [['warmup', warmup], ['measure', trials]] as const) {
         for (let index = 0; index < total; index++) {
-          if (probe) Object.assign(probe, { calls: 0, ns: 0n });
+          if (probe) Object.assign(probe, { boundaryCalls: 0, boundaryNs: 0n });
           const started = now();
+          const deadline = started + BigInt(timeoutMs) * 1_000_000n;
           const step = SCENARIO_STEPS[scenario](registry);
-          const first = await raceLimit(step.result, timeoutMs, 'timeout' as const);
-          const ns = Number(now() - started);
-          const boundary = probe ? { boundaryCalls: probe.calls, boundaryNs: Number(probe.ns) } : {};
-          const outcome = first === 'timeout' ? 'timeout' : first ? 'ok' : 'error';
-          const succeeded = first === 'timeout' ? await settle(step.result) : first;
-          if (step.clicks && succeeded) expected += 1;
+          const first = await raceLimit(step, deadline);
+          const end = now();
+          const ns = Number(end - started);
+          const boundary = probe ? { boundaryCalls: probe.boundaryCalls, boundaryNs: Number(probe.boundaryNs) } : {};
+          const outcome = !first || end >= deadline ? 'timeout' : first.outcome;
+          const { clicked } = first ?? await drainTrial(step);
+          if (clicked) expected += 1;
           tally.trials += 1;
           tally[outcome === 'ok' ? 'ok' : outcome === 'error' ? 'errors' : 'timeouts'] += 1;
-          write({ type: 'trial', run: runId, scenario, phase, index, outcome, ns, ...boundary });
+          write({ type: 'trial', run: runId, scenario, phase, index, outcome, ns, clicked, ...boundary });
         }
       }
     }
+    measuring = false;
     const page = await registry.snapshot(SESSION);
     observed = page.ok ? Number(/clics=(\d+)/.exec(page.value.text)?.[1] ?? -1) : -1;
   } finally {
     await registry.closeAll();
   }
+  if (observed < 0) throw new Error('le compteur de la page est illisible : l’effet n’est pas constaté');
   const containersLeft = kind === 'chromium'
     ? (run('podman', ['ps', '-a', '--filter', `label=${product.BROWSER_SESSION_LABEL}=${instanceId}`, '--format', '{{.Names}}']) ?? 'inconnu').split('\n').filter(Boolean).length
     : 0;
   write({
     type: 'footer', run: runId, ...tally, mediaWrites: mediaWrites(before, watched), containersLeft,
-    effects: { expected, observed: Math.max(observed, 0) },
+    effects: { expected, observed },
   });
-  if (observed < 0) throw new Error('le compteur de la page est illisible : l’effet n’est pas constaté');
 }
