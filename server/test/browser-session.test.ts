@@ -366,3 +366,39 @@ test('the PC shows the approval detail whole, and refuses one it could not show 
   registry.decideApproval('s1', shown.id, false);
   assert.equal(code(await asking), 'denied');
 });
+
+test('close ends the PC approval before it publishes closed, so the closed update shows none and a late answer approves nothing', async () => {
+  const registry = registryOver(fakeDriver());
+  await opened(registry, 's1');
+  const asking = registry.askApproval('s1', { action: 'click', detail: 'Cliquer sur « #payer »' });
+  const shown = registry.info('s1')!.approval!;
+  const seen: string[] = [];
+  const late: string[] = [];
+  registry.onChange(id => {
+    const now = registry.info(id)!;
+    seen.push(`${now.mode} approval=${now.approval !== null}`);
+    if (now.mode === 'closed') late.push(code(registry.decideApproval(id, shown.id, true)));
+  });
+  assert.equal(code(await registry.close('s1')), 'ok');
+  assert.equal(code(await asking), 'closed', 'the close, not a late answer, ends the agent wait');
+  assert.deepEqual(seen, ['closed approval=false']);
+  assert.deepEqual(late, ['closed']);
+});
+
+test('a close in the update that wakes the session for an approval leaves no approval on the closed session', async () => {
+  const registry = registryOver(fakeDriver());
+  await opened(registry, 's1');
+  assert.ok((await registry.suspend('s1')).ok);
+  const seen: string[] = [];
+  let closing: Promise<SessionResult> | undefined;
+  registry.onChange(id => {
+    const now = registry.info(id);
+    if (!now) return;
+    seen.push(`${now.mode} approval=${now.approval !== null}`);
+    if (now.mode === 'observing') closing ??= registry.close(id);
+  });
+  assert.equal(code(await registry.askApproval('s1', { action: 'type', detail: 'Écrire « bonjour »' }, undefined, 200)), 'closed');
+  assert.deepEqual(seen, ['observing approval=false', 'closed approval=false']);
+  assert.equal(code(await closing!), 'ok');
+  assert.equal(registry.info('s1'), null);
+});
