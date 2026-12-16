@@ -216,7 +216,13 @@ const browserSessions = createBrowserSessionRegistry({
 });
 await browserSessions.open("poste-qa", "https://example.com/");
 if (process.env.MINO_QA_PREVIEW === "1") {
-  await browserSessions.open("fil-qa", "https://example.org/", { workId: "w_apercu" });
+  await browserSessions.open("fil-qa", "https://example.org/", {
+    spaceId: store.spaceId,
+    botId: "mino",
+    threadId: "mino",
+    workId: "w_apercu",
+    attemptId: "a_apercu",
+  });
 }
 const pc = createHttpServer({
   store,

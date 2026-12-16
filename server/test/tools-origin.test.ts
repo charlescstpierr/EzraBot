@@ -37,7 +37,7 @@ const webSearch = createWebSearch({ provider: 'brave', apiKey: 'cle-synthetique'
 const reads = builtinReads({ webSearch, browser: { snapshot: async input => ({ kind: 'done', value: { url: input.url, text: 'Page synthétique.', truncated: false } }) } });
 
 const claimFor = (workId: string): Claim => ({
-  lane: 'chat', workId, attemptId: 'a_test', n: 1, botId: 'nova', threadBotId: 'nova', choice: { model: null, effort: null, speed: 'standard' }, engine: 'codex',
+  lane: 'chat', workId, attemptId: 'a_test', n: 1, botId: 'nova', threadBotId: 'nova', chatThreadId: 'nova', choice: { model: null, effort: null, speed: 'standard' }, engine: 'codex',
   turn: { baseInstructions: '', input: '', outputSchema: {} as Claim['turn']['outputSchema'] }, toolGrants: [], readTools: [NOTES.name, 'web_search'], purpose: { kind: 'request' },
 });
 

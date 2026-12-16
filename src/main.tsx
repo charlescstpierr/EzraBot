@@ -253,6 +253,10 @@ function App() {
       null,
     ),
     [route, setRoute] = useState<Route>({ page: "chat", botId: "" });
+  const unavailableBrowsers = useMemo(
+    () => (route.page === "chat" ? new Set<string>() : undefined),
+    [route.page],
+  );
   const [selectionPending, setSelectionPending] =
     useState<CommandOf<"bot.select"> | null>(null);
   /** Replies being written, by work. Each stays until the view shows its attempt ended. */
@@ -1041,6 +1045,7 @@ function App() {
               live={[...live.values()]}
               browser={(thread) => (
                 <BrowserSessionCard
+                  unavailableBases={unavailableBrowsers}
                   csrfToken={csrfToken()}
                   thread={thread}
                   works={port.view.works}

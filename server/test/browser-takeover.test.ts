@@ -73,6 +73,7 @@ async function serve(registry: BrowserSessionRegistry) {
   const sameToken = (req: IncomingMessage) => { if (req.headers['x-mino-csrf'] !== CSRF) throw Object.assign(new Error('Session expirée.'), { status: 403 }); };
   const handle = createBrowserSessionHttpHandler({
     registry,
+    conversation: () => null,
     checkLocalGet: sameToken,
     checkLocalPost: req => {
       if (req.headers.origin !== origin) throw Object.assign(new Error('Origine refusée.'), { status: 403 });

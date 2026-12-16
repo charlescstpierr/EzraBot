@@ -26,7 +26,7 @@ const png = (width: number, height: number, fill = 0) => {
 type Reply = { ok: boolean; code?: string; error?: string; session?: BrowserSessionView };
 /** Every field of `BrowserSessionView`, sorted: the panel reads a reply's `session` without a schema and shows it. */
 const SESSION_FIELDS = Object.keys({
-  id: 1, mode: 1, generation: 1, url: 1, viewerCount: 1, lastActivityAt: 1, hasFrame: 1, frameSeq: 1, approval: 1, origin: 1,
+  id: 1, mode: 1, generation: 1, url: 1, viewerCount: 1, lastActivityAt: 1, hasFrame: 1, frameSeq: 1, approval: 1, origin: 1, thread: 1, instance: 1,
 } satisfies Record<keyof BrowserSessionView, 1>).sort();
 /** Every field of `BrowserSessionApproval`, sorted: the panel shows `detail` and answers with `id`. */
 const APPROVAL_FIELDS = Object.keys({ id: 1, action: 1, detail: 1, requestedAt: 1 } satisfies Record<keyof BrowserSessionApproval, 1>).sort();
@@ -42,6 +42,7 @@ async function serve(registry: BrowserSessionRegistry, logger?: BrowserSessionHt
   const handle = createBrowserSessionHttpHandler({
     registry,
     ...(logger ? { logger } : {}),
+    conversation: (botId, threadId) => (botId === 'nova' ? { spaceId: 'espace-test', botId, threadId } : null),
     checkLocalGet: sameToken,
     checkLocalPost: req => {
       if (!origins.has(req.headers.origin ?? '')) throw new Refusal(403, 'Origine refusée.');
@@ -581,7 +582,7 @@ test('a failed message from the registry, whatever it holds, never reaches the p
 const REGISTRY_REFUSALS = {
   not_found: 404, exists: 409, closed: 409, observe_only: 403, busy: 409, limit: 429, bad_url: 400, other_host: 409, bad_input: 400,
   failed: 502, timeout: 504, takeover_pending: 409, human_control: 409, conflict: 409, pause_timeout: 504, pause_failed: 409,
-  stale_lease: 409, clipboard_disabled: 403, denied: 403,
+  stale_lease: 409, stale_session: 409, clipboard_disabled: 403, denied: 403,
 } satisfies Record<SessionCode, number>;
 
 test('a stream of a session in closed mode answers 409 closed', async () => {
