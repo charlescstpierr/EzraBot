@@ -667,7 +667,10 @@ test("la barre d’export télécharge un XLSX pour un tableau et un PPTX pour u
     tools.getByRole("button", { name: "Télécharger le PPTX" }),
   ).toHaveCount(0);
 
-  await page.getByRole("button", { name: "Lire la version 2" }).click();
+  await page
+    .getByRole("list", { name: "Versions" })
+    .getByRole("button", { name: /^Version 2\b/ })
+    .click();
   await expect(
     views.getByRole("button", { name: "Document", exact: true }),
   ).toHaveAttribute("aria-pressed", "true");
@@ -677,6 +680,7 @@ test("la barre d’export télécharge un XLSX pour un tableau et un PPTX pour u
   await expect(
     tools.getByRole("button", { name: "Télécharger le XLSX" }),
   ).toHaveCount(0);
+  await tools.getByRole("button", { name: "Autres exports" }).click();
   await tools.screenshot({
     path: testInfo.outputPath("apres-barre-document.png"),
   });
@@ -687,6 +691,9 @@ test("la barre d’export télécharge un XLSX pour un tableau et un PPTX pour u
   const deckFile = page.waitForEvent("download");
   await tools.getByRole("button", { name: "Télécharger le PPTX" }).click();
   const deck = await deckFile;
+  await expect(
+    tools.getByRole("button", { name: "Autres exports" }),
+  ).toBeFocused();
   expect(deck.suggestedFilename()).toBe("bilan-trimestriel-v2.pptx");
   const slides = inspect(
     save(
@@ -715,6 +722,7 @@ test("la barre d’export télécharge un XLSX pour un tableau et un PPTX pour u
   await expect(
     tools.getByRole("button", { name: "Télécharger le CSV" }),
   ).toBeVisible();
+  await tools.getByRole("button", { name: "Autres exports" }).click();
   await expect(
     tools.getByRole("button", { name: "Télécharger le XLSX" }),
   ).toBeVisible();
@@ -783,10 +791,9 @@ test("l’export XLSX d’un tableau trop large affiche une erreur claire", asyn
   );
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
-  await reader
-    .getByRole("group", { name: "Exporter la version" })
-    .getByRole("button", { name: "Télécharger le XLSX" })
-    .click();
+  const tools = reader.getByRole("group", { name: "Exporter la version" });
+  await tools.getByRole("button", { name: "Autres exports" }).click();
+  await tools.getByRole("button", { name: "Télécharger le XLSX" }).click();
   await expect(reader.getByRole("alert")).toHaveText(
     fr(
       "Export impossible : La ligne 1 compte 16 385 colonnes. Excel en accepte au plus 16 384.",

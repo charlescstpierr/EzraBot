@@ -24,6 +24,7 @@ import {
   StepChain,
 } from "./task";
 import { PrepareAction } from "./source";
+import { VersionPicker } from "./version-picker";
 import { History, Publication, Reader } from "./versions";
 import { AcceptButton, NonTaskWorkControls, WorkContinuity, workNote } from "./work";
 
@@ -114,6 +115,7 @@ function Panel({
             ? `Version ${shown.n}${old ? " · ancienne" : " · actuelle"}`
             : "Aucune version enregistrée"}
         </h3>
+        <VersionPicker port={port} work={work} shown={shown} />
         {versionId && !pinned && (
           <p className="ez-doc-notice">
             La version demandée n’existe pas dans ce document. La version
@@ -122,8 +124,8 @@ function Panel({
         )}
         {old && current && (
           <p className="ez-doc-notice">
-            Vous lisez une ancienne version. Elle ne se modifie pas : la
-            restaurer crée une nouvelle version.{" "}
+            Ancienne version, en lecture seule. La restaurer crée une nouvelle
+            version.{" "}
             <button type="button" className="ez-doc-btn" onClick={read}>
               Revenir à la version {current.n} actuelle
             </button>
