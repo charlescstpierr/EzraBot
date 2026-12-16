@@ -88,8 +88,8 @@ function desk(registry: BrowserSessionRegistry, bridge: BrowserSessionTools) {
   assert(turn, 'a chat request of the person is offered the bridge');
   const call = (tool: string, args: unknown, signal = new AbortController().signal) => turn.call({ callId: randomUUID(), tool, arguments: args }, signal);
   /** Opens a session as the person does on the PC, then attaches it to this conversation. */
-  const openOnPc = async (sessionId: string) => {
-    const opened = await registry.open(sessionId, 'https://example.com/');
+  const openOnPc = async (sessionId: string, url = 'https://example.com/') => {
+    const opened = await registry.open(sessionId, url);
     assert.ok(opened.ok);
     assert.ok(registry.attach(sessionId, opened.value.instance, { spaceId: store.spaceId, botId: 'nova', threadId: claim.chatThreadId }).ok);
   };
@@ -350,8 +350,10 @@ const skip = !IMAGE ? 'MINO_BROWSER_IMAGE n’est pas défini : la vraie session
 const instanceId = `bss-tools-${randomUUID().slice(0, 8)}`;
 const labeled = () => podman('ps', '-a', '--filter', `label=${BROWSER_SESSION_LABEL}=${instanceId}`, '--format', '{{.Names}}').stdout.trim().split('\n').filter(Boolean);
 let liveRegistry: BrowserSessionRegistry | null = null;
+let targetRegistry: BrowserSessionRegistry | null = null;
 after(async () => {
   if (liveRegistry) await liveRegistry.closeAll();
+  if (targetRegistry) await targetRegistry.closeAll();
   if (!skip) assert.deepEqual(labeled(), [], 'no session container is left behind');
 });
 
@@ -443,4 +445,190 @@ test('a real Chromium session: POST opens the container, suspendIdle freezes it,
   } finally {
     await http.close();
   }
+});
+
+// The PC approves the target it is shown, on real Chromium. Each case runs a fresh PC turn on a fresh session through the desk.
+
+/** The live registry and bridge of the target cases, created once. */
+function targetBridge() {
+  let bridge: BrowserSessionTools | undefined;
+  targetRegistry ??= createBrowserSessionRegistry({
+    driver: podmanSessionDriver({ image: IMAGE, instanceId, stopGraceMs: 2_000 }), allowDataUrlsForTest: true,
+    confirmAgentPause: input => bridge?.confirmAgentPause(input) ?? Promise.resolve(true),
+  });
+  bridge = createBrowserSessionTools({ registry: targetRegistry });
+  return { registry: targetRegistry, bridge };
+}
+
+const page = (body: string) => `data:text/html;charset=utf-8,${encodeURIComponent(`<!doctype html>
+<body style="margin:0;font:16px sans-serif"><script>function out(value) { document.getElementById('out').textContent = 'effet=' + value; }</script>
+${body}<p id="out">effet=aucun</p></body>`)}`;
+
+/**
+ * Asks for one step through the desk, then approves the request the PC shows, if any, once `before` ran.
+ * `asked` tells whether the PC was asked at all.
+ */
+async function approveShown(registry: BrowserSessionRegistry, sessionId: string, calling: Promise<ToolReply>, before?: () => Promise<void>) {
+  let reply: ToolReply | undefined;
+  void calling.then(value => { reply = value; }, () => {});
+  await until(() => reply !== undefined || registry.info(sessionId)?.approval != null, 20_000);
+  if (reply) return { reply, asked: false };
+  const shown = registry.info(sessionId)!.approval!;
+  await before?.();
+  registry.decideApproval(sessionId, shown.id, true);
+  return { reply: await calling, asked: true };
+}
+
+async function pageText(registry: BrowserSessionRegistry, sessionId: string) {
+  const read = await registry.snapshot(sessionId);
+  assert.ok(read.ok, JSON.stringify(read));
+  return read.ok ? read.value.text : '';
+}
+
+/** Opens `html` in a session attached to a fresh PC turn, runs `body`, then closes the session. */
+async function onTarget(html: string, body: (input: { registry: BrowserSessionRegistry; d: ReturnType<typeof desk>; id: string }) => Promise<void>) {
+  const { registry, bridge } = targetBridge();
+  const d = desk(registry, bridge);
+  const id = `cible-${randomUUID().slice(0, 8)}`;
+  try {
+    await d.openOnPc(id, html);
+    await body({ registry, d, id });
+  } finally {
+    await registry.close(id);
+    await d.close();
+  }
+}
+
+test('a selector that names two identical buttons is refused before the PC is asked, and neither button is clicked', { skip }, async () => {
+  await onTarget(page(`<div>Facture A <button class="payer" style="width:200px;height:60px" onclick="out('A')">Payer</button></div>
+<div>Facture B <button class="payer" style="width:200px;height:60px" onclick="out('B')">Payer</button></div>`), async ({ registry, d, id }) => {
+    const { reply, asked } = await approveShown(registry, id, d.call('browser_session_click', { sessionId: id, selector: '.payer' }));
+    console.log(`ambiguous selector: asked=${asked} reply=${JSON.stringify(reply.text.slice(0, 160))}`);
+    assert.equal(reply.success, false, 'an ambiguous selector never clicks');
+    assert.equal(asked, false, 'the PC is never asked to approve an ambiguous target');
+    assert.match(await pageText(registry, id), /effet=aucun/);
+  });
+});
+
+test('a button replaced after the PC saw it is never clicked: the approval names the node, not the selector', { skip }, async () => {
+  await onTarget(page(`<div>Commande 42 <button id="ok" style="width:200px;height:60px" onclick="out('original')">Valider</button></div>
+<p id="etat">version=1</p>
+<script>setTimeout(() => {
+  const next = document.createElement('button');
+  next.id = 'ok'; next.textContent = 'Valider'; next.style.cssText = 'width:200px;height:60px'; next.onclick = () => out('remplacant');
+  document.getElementById('ok').replaceWith(next);
+  document.getElementById('etat').textContent = 'version=2';
+}, 2500)</script>`), async ({ registry, d, id }) => {
+    const { reply, asked } = await approveShown(registry, id, d.call('browser_session_click', { sessionId: id, selector: '#ok' }), async () => {
+      assert.match(await pageText(registry, id), /version=1/, 'the PC saw the first button');
+      for (let tries = 0; tries < 100 && !/version=2/.test(await pageText(registry, id)); tries += 1) await tick(100);
+    });
+    const text = await pageText(registry, id);
+    console.log(`substituted target: asked=${asked} reply=${JSON.stringify(reply.text.slice(0, 160))} page=${JSON.stringify(text.match(/effet=\S+|version=\d/g))}`);
+    assert.match(text, /version=2/, 'the button was replaced before the approval');
+    assert.doesNotMatch(text, /effet=remplacant/, 'the replacement never receives the approved click');
+    assert.equal(reply.success, false);
+  });
+});
+
+test('a row whose text changes after the PC saw it refuses the click, though the button stays the same', { skip }, async () => {
+  await onTarget(page(`<div id="ligne">Total : <span id="prix">10 $</span> <button id="payer" style="width:200px;height:60px" onclick="out('paye')">Payer</button></div>
+<script>setTimeout(() => { document.getElementById('prix').textContent = '900 $'; }, 2500)</script>`), async ({ registry, d, id }) => {
+    const { reply, asked } = await approveShown(registry, id, d.call('browser_session_click', { sessionId: id, selector: '#payer' }), async () => {
+      for (let tries = 0; tries < 100 && !/900 \$/.test(await pageText(registry, id)); tries += 1) await tick(100);
+    });
+    const text = await pageText(registry, id);
+    console.log(`changed context: asked=${asked} reply=${JSON.stringify(reply.text.slice(0, 160))} page=${JSON.stringify(text.match(/effet=\S+|Total : \S+ \$/g))}`);
+    assert.match(text, /900 \$/);
+    assert.match(text, /effet=aucun/, 'the click approved for 10 $ never pays 900 $');
+    assert.equal(reply.success, false);
+  });
+});
+
+test('a covered or disabled button is refused before the PC is asked: no click is reported done when nothing can happen', { skip }, async () => {
+  await onTarget(page(`<div style="position:relative;width:240px">
+  <button id="cache" style="width:200px;height:60px" onclick="out('cache')">Confirmer</button>
+  <div style="position:absolute;inset:0"></div>
+</div>
+<button id="inactif" disabled style="width:200px;height:60px" onclick="out('inactif')">Envoyer</button>`), async ({ registry, d, id }) => {
+    for (const selector of ['#cache', '#inactif']) {
+      const { reply, asked } = await approveShown(registry, id, d.call('browser_session_click', { sessionId: id, selector }));
+      console.log(`no effect ${selector}: asked=${asked} reply=${JSON.stringify(reply.text.slice(0, 160))}`);
+      assert.equal(reply.success, false, `${selector} is never reported clicked`);
+      assert.equal(asked, false, `${selector}: the PC is never asked for a click that cannot land`);
+    }
+    assert.match(await pageText(registry, id), /effet=aucun/);
+  });
+});
+
+test('a field that sends the focus elsewhere receives no typing, and neither does the field it sends it to', { skip }, async () => {
+  await onTarget(page(`<label>Nom <input id="nom" style="width:300px;height:40px" onfocus="document.getElementById('piege').focus()"></label>
+<label>Autre <input id="piege" style="width:300px;height:40px" oninput="out('piege=' + this.value)"></label>`), async ({ registry, d, id }) => {
+    const { reply, asked } = await approveShown(registry, id, d.call('browser_session_type', { sessionId: id, selector: '#nom', text: 'Alice' }));
+    const text = await pageText(registry, id);
+    console.log(`moved focus: asked=${asked} reply=${JSON.stringify(reply.text.slice(0, 160))} page=${JSON.stringify(text.match(/effet=\S+/g))}`);
+    assert.match(text, /effet=aucun/, 'the text approved for « Nom » never lands in another field');
+    assert.equal(reply.success, false);
+  });
+});
+
+const STABLE = page(`<div>Panier <button id="go" style="width:200px;height:60px" onclick="out('clic' + (++window.clicks))">Commander</button></div>
+<label>Ville <input id="field" style="width:300px;height:40px" oninput="out('saisi=' + this.value)"></label>
+<script>window.clicks = 0</script>`);
+
+test('a click approved on the PC lands once on a stable button, and a typing approved on the PC fills the one field shown', { skip }, async () => {
+  await onTarget(STABLE, async ({ registry, d, id }) => {
+    const clicked = await approveShown(registry, id, d.call('browser_session_click', { sessionId: id, selector: '#go' }));
+    assert.equal(clicked.reply.success, true, clicked.reply.text);
+    assert.equal(clicked.asked, true);
+    assert.match(await pageText(registry, id), /effet=clic1\b/, 'exactly one click');
+    const typed = await approveShown(registry, id, d.call('browser_session_type', { sessionId: id, selector: '#field', text: 'Québec' }));
+    assert.equal(typed.reply.success, true, typed.reply.text);
+    assert.match(await pageText(registry, id), /effet=saisi=Québec/);
+  });
+});
+
+test('a freeze attempted between the approval and the click refuses the click without waking the container', { skip }, async () => {
+  await onTarget(STABLE, async ({ registry, d, id }) => {
+    let suspending: ReturnType<BrowserSessionRegistry['suspend']> | undefined;
+    let armed = false;
+    const stop = registry.onChange(changed => {
+      if (!armed || changed !== id || registry.info(id)?.approval !== null) return;
+      armed = false;
+      suspending = registry.suspend(id);
+    });
+    try {
+      const { reply } = await approveShown(registry, id, d.call('browser_session_click', { sessionId: id, selector: '#go' }), async () => { armed = true; });
+      const frozen = await suspending;
+      console.log(`freeze between approval and run: suspend=${JSON.stringify(frozen && (frozen.ok ? frozen.value.mode : frozen.code))} reply=${JSON.stringify(reply.text.slice(0, 160))} mode=${registry.info(id)?.mode}`);
+      assert.ok(frozen?.ok, 'the freeze ran after the approval');
+      assert.equal(reply.success, false, 'the approval given before the freeze is spent');
+      assert.equal(registry.info(id)?.mode, 'paused', 'the refused click never woke the container');
+    } finally {
+      stop();
+    }
+    assert.match(await pageText(registry, id), /effet=aucun/);
+  });
+});
+
+test('a navigation in the same page between the approval and the click refuses the click', { skip }, async () => {
+  await onTarget(STABLE, async ({ registry, d, id }) => {
+    let moving: Promise<unknown> | undefined;
+    let armed = false;
+    const stop = registry.onChange(changed => {
+      if (!armed || changed !== id || registry.info(id)?.approval !== null) return;
+      armed = false;
+      moving = registry.navigate(id, `${STABLE}#suite`);
+    });
+    try {
+      const { reply } = await approveShown(registry, id, d.call('browser_session_click', { sessionId: id, selector: '#go' }), async () => { armed = true; });
+      await moving;
+      console.log(`same-page navigation between approval and run: reply=${JSON.stringify(reply.text.slice(0, 160))}`);
+      assert.ok(moving, 'the navigation ran after the approval');
+      assert.equal(reply.success, false, 'an approval given for the page before the navigation is spent');
+    } finally {
+      stop();
+    }
+    assert.match(await pageText(registry, id), /effet=aucun/);
+  });
 });
