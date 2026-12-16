@@ -64,8 +64,8 @@ type Props = {
     /** How the Honcho recall of a bot reply ended, with its sources. */
     memory(message: MessageView): ReactNode;
   };
-  /** Shown above the composer, such as the Bots' open browser. */
-  aside?: ReactNode;
+  /** Shown in the transcript under the newest messages, such as the Bots' browser of this conversation. */
+  browser?: (thread: { botId: string; threadId: string }) => ReactNode;
 };
 const TRIGGERS: Record<"routine" | "event" | "voice" | "checkin", string> = {
   routine: "Routine",
@@ -459,7 +459,7 @@ function Thread({
   book,
   live,
   slots,
-  aside,
+  browser,
   threadId,
   pickThread,
 }: Props & { threadId: string; pickThread(id: string): void }) {
@@ -721,7 +721,7 @@ function Thread({
     },
     [],
   );
-  useEffect(() => {
+  const pinBottom = useCallback((top: number) => {
     const node = scroll.current;
     if (!follow.current || !node) return;
     programmaticBottom.current = true;
@@ -732,8 +732,20 @@ function Thread({
       programmaticBottom.current = false;
     });
     // Pure write: avoids reading `scrollHeight` (which forces a synchronous layout on startup and bot switch).
-    node.scrollTop = visibleMessages.length ? 1e9 : 0;
-  }, [visibleMessages.length, port.view.rev, writtenChars, threadId]);
+    node.scrollTop = top;
+  }, []);
+  useEffect(
+    () => pinBottom(visibleMessages.length ? 1e9 : 0),
+    [pinBottom, visibleMessages.length, port.view.rev, writtenChars, threadId],
+  );
+  const browserBox = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const box = browserBox.current;
+    if (!box || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => pinBottom(1e9));
+    observer.observe(box);
+    return () => observer.disconnect();
+  }, [pinBottom]);
   useLayoutEffect(() => {
     const node = scroll.current;
     const before = beforeEarlier.current;
@@ -887,6 +899,11 @@ function Thread({
             </div>
           );
         })}
+        {browser && (
+          <div ref={browserBox} className="ez-chat-browser">
+            {browser({ botId, threadId })}
+          </div>
+        )}
       </div>
       <ChatComposer
         port={port}
@@ -897,7 +914,6 @@ function Thread({
         source={source}
         drafts={drafts}
         book={book}
-        aside={aside}
         pickThread={pickThread}
         dictation={dictation}
         speech={speech}

@@ -66,9 +66,11 @@ export type PageText = { url: string; text: string; truncated: boolean };
 /** An agent step that changes the page and waits for the person on the PC. A session holds at most one. */
 export type AgentApproval = { id: string; action: 'click' | 'type'; detail: string; requestedAt: number };
 export type Shot = { png: Buffer; width: number; height: number };
+/** The chat work whose Bot opened the session, set by the server from the turn, never from the model's arguments. */
+export type SessionOrigin = { workId: string };
 export type SessionInfo = {
   sessionId: string; generation: number; containerName: string; mode: SessionMode; url: string; viewers: string[]; inFlightActions: number;
-  lastActivityAt: number; frameSeq: number; approval: AgentApproval | null;
+  lastActivityAt: number; frameSeq: number; approval: AgentApproval | null; origin: SessionOrigin | null;
 };
 
 type Done<T> = { ok: true; value: T } | { ok: false; code: 'failed' | 'timeout'; message: string };
@@ -101,6 +103,7 @@ type Session = {
   readonly containerName: string;
   readonly target: SessionTarget;
   readonly page: SessionPage;
+  readonly origin: SessionOrigin | null;
   mode: SessionMode;
   generation: number;
   url: string;
@@ -181,6 +184,7 @@ export function createBrowserSessionRegistry(options: BrowserSessionRegistryOpti
   const info = (session: Session): SessionInfo => ({
     sessionId: session.id, generation: session.generation, containerName: session.containerName, mode: session.mode, url: session.url, viewers: [...session.viewers.keys()],
     inFlightActions: session.inFlightActions, lastActivityAt: session.lastActivityAt, frameSeq: session.lastFrame?.seq ?? 0, approval: session.approval?.view ?? null,
+    origin: session.origin,
   });
 
   function live(sessionId: string): SessionResult<Session> {
@@ -365,7 +369,7 @@ export function createBrowserSessionRegistry(options: BrowserSessionRegistryOpti
     }
   }
 
-  async function open(sessionId: string, url: string): Promise<SessionResult<SessionInfo>> {
+  async function open(sessionId: string, url: string, origin: SessionOrigin | null = null): Promise<SessionResult<SessionInfo>> {
     if (!SESSION_ID.test(sessionId)) return fail('bad_input', 'L’identifiant de session contient de 1 à 64 lettres, chiffres, « _ » ou « - ».');
     const parsed = await parseTarget(url);
     if (!parsed.ok) return parsed;
@@ -394,7 +398,7 @@ export function createBrowserSessionRegistry(options: BrowserSessionRegistryOpti
         return navigated.ok ? CLOSED : navigated;
       }
       session = {
-        id: sessionId, containerName, target, page, mode: 'observing', generation: 1, url: href, viewers: new Map(), inFlightActions: 0, claim: null, claims: 0, uncertain: [],
+        id: sessionId, containerName, target, page, origin, mode: 'observing', generation: 1, url: href, viewers: new Map(), inFlightActions: 0, claim: null, claims: 0, uncertain: [],
         approval: null, lastFrame: early.lastFrame, lastActivityAt: now(), suspending: false, queue: Promise.resolve(),
       };
       sessions.set(sessionId, session);

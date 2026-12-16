@@ -1,17 +1,18 @@
-import {
-  Fragment,
-  useCallback,
-  useEffect,
-  useLayoutEffect,
-  useRef,
-  useState,
-} from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Globe } from "lucide-react";
 import {
   BROWSER_SESSIONS_PATH as PATH,
   type BrowserSessionReply,
   type BrowserSessionView,
 } from "../../server/src/browser-session-protocol";
+import type { BotView, WorkView } from "../../server/src/protocol";
+import {
+  ApprovalButtons,
+  SessionPreview,
+  useAnswer,
+  type BrowserTask,
+  type Call,
+} from "./preview";
 import "./style.css";
 
 /** How often the list of open sessions is read again. */
@@ -23,19 +24,46 @@ export const LIST_REFRESH_MS = 5_000;
  */
 const unavailableBases = new Set<string>();
 
-/** The Bots' browser inside a conversation: shown only while a session is open, with the step that waits for an answer. */
+/** The tasks of one conversation, by work id. Only a session one of them opened shows its screen there. */
+function threadTasks(
+  works: readonly WorkView[],
+  bots: readonly Pick<BotView, "id" | "name">[],
+  botId: string,
+  threadId: string,
+) {
+  const names = new Map(bots.map((bot) => [bot.id, bot.name]));
+  const tasks = new Map<string, BrowserTask>();
+  for (const work of works)
+    if (work.threadBotId === botId && (work.threadId ?? botId) === threadId)
+      tasks.set(work.id, {
+        workId: work.id,
+        title: work.title.trim() || "Navigateur des Bots",
+        botName: names.get(work.botId) ?? "Bot supprimé",
+      });
+  return tasks;
+}
+
+/**
+ * The Bots' browser inside a conversation, shown only while a session is open.
+ * A session a Bot of this conversation opened shows its live screen. A session opened from the PC belongs to no
+ * conversation: every conversation shows it as a short card, with the step that waits for an answer.
+ */
 export function BrowserSessionCard({
   csrfToken,
   baseUrl = "",
+  thread,
+  works,
+  bots,
   onOpen,
 }: {
   csrfToken: string;
   baseUrl?: string;
+  thread: { botId: string; threadId: string };
+  works: readonly WorkView[];
+  bots: readonly Pick<BotView, "id" | "name">[];
   onOpen: (sessionId: string) => void;
 }) {
   const [sessions, setSessions] = useState<BrowserSessionView[]>([]);
-  const [pending, setPending] = useState(false);
-  const [error, setError] = useState<{ approvalId: string; text: string } | null>(null);
   /** A server without a browser answers 503: the card stops asking. */
   const currentBase = useRef(baseUrl);
   currentBase.current = baseUrl;
@@ -45,14 +73,10 @@ export function BrowserSessionCard({
   useEffect(() => {
     setUnavailable(unavailableBases.has(baseUrl));
   }, [baseUrl]);
-  const watchButton = useRef<HTMLButtonElement>(null);
-  const detailBox = useRef<HTMLParagraphElement>(null);
-  /** True from a press on « Approuver » or « Refuser » until that request leaves the card. */
-  const answering = useRef(false);
   /** Only the latest read is shown: an older reply that arrives late never brings back a settled request. */
   const reads = useRef({ sent: 0, shown: 0 });
-  const call = useCallback(
-    async (method: "GET" | "POST", path: string, payload?: unknown) => {
+  const call = useCallback<Call>(
+    async (method, path, payload) => {
       const res = await fetch(`${baseUrl}${path}`, {
         method,
         headers: {
@@ -96,117 +120,111 @@ export function BrowserSessionCard({
     return () => clearInterval(timer);
   }, [refresh, unavailable]);
 
+  const { botId, threadId } = thread;
+  const tasks = useMemo(
+    () => threadTasks(works, bots, botId, threadId),
+    [works, bots, botId, threadId],
+  );
   const open = sessions.filter((session) => session.mode !== "closed");
-  const session = open.find((item) => item.approval) ?? open[0];
-  const approval = session?.approval ?? null;
-  const shownError = approval && error?.approvalId === approval.id ? error.text : null;
-  const approvalId = approval?.id ?? null;
-  useEffect(() => {
-    if (!answering.current) return;
-    answering.current = false;
-    // The pressed button is gone with its request. Its focus goes to « Regarder », never away from a field the person chose.
-    const active = document.activeElement;
-    if (!active || active === document.body) watchButton.current?.focus();
-  }, [approvalId]);
-  useLayoutEffect(() => {
-    // A new request is read from its first word, whatever the last one was scrolled to.
-    // A scroll still running from a key press goes on after scrollTop = 0.
-    // Removing the scroll area for one layout stops it.
-    const box = detailBox.current;
-    if (!box) return;
-    box.style.overflowY = "clip";
-    void box.offsetHeight;
-    box.style.overflowY = "";
-    box.scrollTop = 0;
-  }, [approvalId]);
-  const answer = async (approve: boolean) => {
-    if (!session || !approval || pending) return;
-    answering.current = true;
-    setPending(true);
-    setError(null);
-    try {
-      const reply = await call(
-        "POST",
-        `${PATH}/${encodeURIComponent(session.id)}/approval`,
-        { approvalId: approval.id, approve },
-      );
-      if (!reply.ok) setError({ approvalId: approval.id, text: reply.error });
-      await refresh();
-    } catch {
-      setError({ approvalId: approval.id, text: "La réponse n’est pas partie. Réessayez." });
-    } finally {
-      setPending(false);
-    }
-  };
+  const owned = open.flatMap((session) => {
+    const task = session.origin && tasks.get(session.origin.workId);
+    return task ? [{ session, task }] : [];
+  });
+  const loose = open.filter((session) =>
+    !session.origin || (session.approval && !tasks.has(session.origin.workId)),
+  );
+  const free = loose.find((item) => item.approval) ?? loose[0];
+  const shown = [...owned.map(({ session }) => session), ...(free ? [free] : [])];
   return (
     <>
       {/* Always mounted, so a new request is read out without moving the focus. */}
       <p className="ez-bss-sr" role="status">
         {/* A new node per request: two requests with the same words are both read out. */}
-        {approval && (
-          <span key={approval.id}>Un Bot attend votre accord : {approval.detail}</span>
+        {shown.map(
+          ({ approval }) =>
+            approval && (
+              <span key={approval.id}>Un Bot attend votre accord : {approval.detail}</span>
+            ),
         )}
       </p>
-      {session && (
-        <section
-          className={`ez-bss-card${approval ? " waiting" : ""}`}
-          aria-label="Navigateur des Bots"
-        >
-          <Globe size={18} aria-hidden="true" />
-          <div className="ez-bss-card-text">
-            <strong>
-              {approval ? "Un Bot attend votre accord" : "Le navigateur des Bots est ouvert"}
-            </strong>
-            {approval && (
-              // A long request scrolls inside the card, so the conversation stays readable on a small screen.
-              <p
-                ref={detailBox}
-                className="ez-bss-card-detail"
-                role="region"
-                aria-label="Détail de la demande"
-                tabIndex={0}
-              >
-                {approval.detail}
-              </p>
-            )}
-            <span className="ez-bss-card-url">{session.url}</span>
-            {shownError && (
-              <p className="ez-bss-card-error" role="alert">
-                {shownError}
-              </p>
-            )}
-          </div>
-          {approval && (
-            // New buttons for each request: a press begun on one request never answers the next.
-            <Fragment key={approval.id}>
-              <button
-                type="button"
-                className="black"
-                aria-disabled={pending}
-                onClick={() => void answer(true)}
-              >
-                Approuver
-              </button>
-              <button
-                type="button"
-                className="outline"
-                aria-disabled={pending}
-                onClick={() => void answer(false)}
-              >
-                Refuser
-              </button>
-            </Fragment>
-          )}
-          <button
-            ref={watchButton}
-            type="button"
-            className="outline"
-            onClick={() => onOpen(session.id)}
-          >
-            Regarder
-          </button>
-        </section>
+      {owned.map(({ session, task }) => (
+        <SessionPreview
+          key={JSON.stringify([session.id, task.workId])}
+          session={session}
+          task={task}
+          call={call}
+          refresh={refresh}
+          baseUrl={baseUrl}
+          csrfToken={csrfToken}
+          onOpen={onOpen}
+        />
+      ))}
+      {free && (
+        <FreeSessionCard
+          key={free.id}
+          session={free}
+          call={call}
+          refresh={refresh}
+          onOpen={onOpen}
+        />
       )}
     </>
+  );
+}
+
+function FreeSessionCard({
+  session,
+  call,
+  refresh,
+  onOpen,
+}: {
+  session: BrowserSessionView;
+  call: Call;
+  refresh: () => Promise<void>;
+  onOpen: (sessionId: string) => void;
+}) {
+  const { approval, pending, error, answer, watchButton, detailBox } =
+    useAnswer(session, call, refresh);
+  return (
+    <section
+      className={`ez-bss-card${approval ? " waiting" : ""}`}
+      aria-label="Navigateur des Bots"
+    >
+      <Globe size={18} aria-hidden="true" />
+      <div className="ez-bss-card-text">
+        <strong>
+          {approval ? "Un Bot attend votre accord" : "Le navigateur des Bots est ouvert"}
+        </strong>
+        {approval && (
+          // A long request scrolls inside the card, so the conversation stays readable on a small screen.
+          <p
+            ref={detailBox}
+            className="ez-bss-card-detail"
+            role="region"
+            aria-label="Détail de la demande"
+            tabIndex={0}
+          >
+            {approval.detail}
+          </p>
+        )}
+        <span className="ez-bss-card-url">{session.url}</span>
+        {error && (
+          <p className="ez-bss-card-error" role="alert">
+            {error}
+          </p>
+        )}
+      </div>
+      {approval && (
+        <ApprovalButtons key={approval.id} pending={pending} answer={answer} />
+      )}
+      <button
+        ref={watchButton}
+        type="button"
+        className="outline"
+        onClick={() => onOpen(session.id)}
+      >
+        Regarder
+      </button>
+    </section>
   );
 }

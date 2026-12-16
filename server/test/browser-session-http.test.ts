@@ -26,7 +26,7 @@ const png = (width: number, height: number, fill = 0) => {
 type Reply = { ok: boolean; code?: string; error?: string; session?: BrowserSessionView };
 /** Every field of `BrowserSessionView`, sorted: the panel reads a reply's `session` without a schema and shows it. */
 const SESSION_FIELDS = Object.keys({
-  id: 1, mode: 1, generation: 1, url: 1, viewerCount: 1, lastActivityAt: 1, hasFrame: 1, frameSeq: 1, approval: 1,
+  id: 1, mode: 1, generation: 1, url: 1, viewerCount: 1, lastActivityAt: 1, hasFrame: 1, frameSeq: 1, approval: 1, origin: 1,
 } satisfies Record<keyof BrowserSessionView, 1>).sort();
 /** Every field of `BrowserSessionApproval`, sorted: the panel shows `detail` and answers with `id`. */
 const APPROVAL_FIELDS = Object.keys({ id: 1, action: 1, detail: 1, requestedAt: 1 } satisfies Record<keyof BrowserSessionApproval, 1>).sort();
@@ -161,6 +161,26 @@ async function setup(faults: Faults = {}, logger?: BrowserSessionHttpOptions['lo
   };
   return { fake, registry, http, open, subscriptions: () => subscriptions };
 }
+
+test('a chat preview leaves the last viewer slot to the panel and cannot wake a sleeping session', async () => {
+  const { registry, http, open } = await setup();
+  try {
+    await open('s1');
+    const preview = () => http.call('GET', '/api/browser-sessions/s1/stream?preview=1');
+    await registry.suspend('s1');
+    assert.equal((await preview()).status, 409);
+    assert.equal(registry.info('s1')?.mode, 'paused');
+    await registry.resume('s1');
+    for (const id of ['a', 'b', 'c']) await registry.addViewer('s1', id);
+    assert.equal((await preview()).status, 429);
+    const panel = await openStream(http.base, 's1');
+    assert.equal(panel.res.status, 200);
+    panel.close();
+  } finally {
+    await http.close();
+    await registry.closeAll();
+  }
+});
 
 test('a caller without the CSRF header or from another origin gets 403 on GET, POST and DELETE, and nothing changes', async () => {
   const { fake, registry, http, open } = await setup();

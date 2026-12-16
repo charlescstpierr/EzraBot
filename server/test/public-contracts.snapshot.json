@@ -212,11 +212,12 @@
         "BrowserSessionFrameEvent": "export type BrowserSessionFrameEvent = { frameSeq: number; width: number; height: number; capturedAt: number; png: string; };",
         "BrowserSessionLease": "export type BrowserSessionLease = { leaseId: string; generation: number; acquiredAt: string; };",
         "BrowserSessionMode": "export type BrowserSessionMode = \"observing\" | \"pausing_agent\" | \"control\" | \"paused\" | \"closed\";",
+        "BrowserSessionOrigin": "export type BrowserSessionOrigin = { workId: string; };",
         "BrowserSessionReply": "export type BrowserSessionReply = { ok: true; session?: BrowserSessionView; sessions?: BrowserSessionView[]; lease?: BrowserSessionLease; snapshot?: BrowserSessionSnapshot | null; uncertainActions?: BrowserSessionUncertainAction[]; } | { ok: false; code: BrowserSessionErrorCode; error: string; };",
         "BrowserSessionSnapshot": "export type BrowserSessionSnapshot = { url: string; text: string; truncated: boolean; };",
         "BrowserSessionStreamState": "export type BrowserSessionStreamState = Pick<BrowserSessionView, \"id\" | \"mode\"> & Partial<BrowserSessionView> & { error?: string; code?: BrowserSessionErrorCode; };",
         "BrowserSessionUncertainAction": "export type BrowserSessionUncertainAction = { action: \"navigate\" | \"click\" | \"type\"; at: number; generation: number; status: \"unknown\"; };",
-        "BrowserSessionView": "export type BrowserSessionView = { id: string; mode: BrowserSessionMode; generation: number; url: string; viewerCount: number; lastActivityAt: number; hasFrame: boolean; frameSeq: number; approval: BrowserSessionApproval | null; };"
+        "BrowserSessionView": "export type BrowserSessionView = { id: string; mode: BrowserSessionMode; generation: number; url: string; viewerCount: number; lastActivityAt: number; hasFrame: boolean; frameSeq: number; approval: BrowserSessionApproval | null; origin: BrowserSessionOrigin | null; };"
       },
       "values": {
         "BROWSER_KEYS": {
@@ -1477,6 +1478,7 @@
         ".session.id": "string",
         ".session.lastActivityAt": "number",
         ".session.mode": "string",
+        ".session.origin": "null",
         ".session.url": "string",
         ".session.viewerCount": "number"
       },
@@ -1505,6 +1507,7 @@
         ".session.id": "string",
         ".session.lastActivityAt": "number",
         ".session.mode": "string",
+        ".session.origin": "null",
         ".session.url": "string",
         ".session.viewerCount": "number",
         ".snapshot": "object",
@@ -1528,6 +1531,7 @@
         ".session.id": "string",
         ".session.lastActivityAt": "number",
         ".session.mode": "string",
+        ".session.origin": "null",
         ".session.url": "string",
         ".session.viewerCount": "number"
       },
@@ -1546,6 +1550,7 @@
         ".session.id": "string",
         ".session.lastActivityAt": "number",
         ".session.mode": "string",
+        ".session.origin": "null",
         ".session.url": "string",
         ".session.viewerCount": "number"
       },
@@ -1567,6 +1572,7 @@
         ".session.id": "string",
         ".session.lastActivityAt": "number",
         ".session.mode": "string",
+        ".session.origin": "null",
         ".session.url": "string",
         ".session.viewerCount": "number"
       },
@@ -21154,6 +21160,7 @@
         ".sessions[].id": "string",
         ".sessions[].lastActivityAt": "number",
         ".sessions[].mode": "string",
+        ".sessions[].origin": "null",
         ".sessions[].url": "string",
         ".sessions[].viewerCount": "number"
       },

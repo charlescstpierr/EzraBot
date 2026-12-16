@@ -1039,12 +1039,15 @@ function App() {
               drafts={drafts}
               book={book}
               live={[...live.values()]}
-              aside={
+              browser={(thread) => (
                 <BrowserSessionCard
                   csrfToken={csrfToken()}
+                  thread={thread}
+                  works={port.view.works}
+                  bots={port.view.bots}
                   onOpen={(sessionId) => go({ page: "browser", sessionId })}
                 />
-              }
+              )}
               slots={slots}
             />
           )
