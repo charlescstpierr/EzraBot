@@ -392,7 +392,8 @@ test("à 390 × 720, huit images aux noms longs et un brouillon de plusieurs lig
 
   const area = await page.locator(".ez-chat-compose-area").boundingBox();
   const history = await page.locator(".ez-chat-scroll").boundingBox();
-  const tray = await staged(page).boundingBox();
+  // The files scroll inside their tray.
+  const tray = await staged(page).locator("..").boundingBox();
   expect(area!.y + area!.height).toBeLessThanOrEqual(720);
   expect(history!.height).toBeGreaterThanOrEqual(100);
   expect(tray!.height).toBeLessThanOrEqual(112);
@@ -407,7 +408,7 @@ test("un nom de fichier texte sans espaces revient à la ligne à 320, 390 et 12
   const name =
     "Compte_rendu_de_la_reunion_de_preparation_du_projet_de_renovation_du_quartier_2026-12-01.txt";
   const texts = page.getByLabel("Joindre des fichiers texte", { exact: true });
-  const tray = page.locator(".ez-chat-compose-area .ez-chat-files");
+  const tray = page.getByRole("list", { name: "Fichiers texte joints" });
   const attach = () =>
     texts.setInputFiles({
       name,
@@ -428,7 +429,9 @@ test("un nom de fichier texte sans espaces revient à la ligne à 320, 390 et 12
       await uploaded(page, 1);
     }
     await attach();
-    await expect(tray.getByRole("listitem")).toHaveText(`${name}×`);
+    await expect(tray.getByRole("listitem")).toHaveText(
+      `${name}Texte · 13 caractères`,
+    );
     const layout = await tray.evaluate((node) => ({
       scroll: node.scrollWidth,
       client: node.clientWidth,
