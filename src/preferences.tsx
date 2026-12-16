@@ -1,7 +1,8 @@
-import type { ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode, type Ref } from "react";
 import {
   ArrowRight,
   ChevronRight,
+  Compass,
   Download,
   ExternalLink,
   Globe,
@@ -13,6 +14,7 @@ import {
   SlidersHorizontal,
 } from "lucide-react";
 import type { PcView } from "../server/src/tools-protocol";
+import { DiscoveryTour } from "./discovery-tour";
 import { DesktopSettingsPanel } from "./governance/desktop-settings";
 import type { CommandRunner, Port, Route } from "./port";
 import { ProfileSection, VisualPreferences } from "./profile";
@@ -32,12 +34,14 @@ function PrefRow({
   sub,
   href,
   onClick,
+  ref,
 }: {
   icon: ReactNode;
   label: string;
   sub?: string;
   href?: string;
   onClick?: () => void;
+  ref?: Ref<HTMLButtonElement>;
 }) {
   const body = (
     <>
@@ -61,7 +65,7 @@ function PrefRow({
       {body}
     </a>
   ) : (
-    <button className="outline ez-pref-row" onClick={onClick}>
+    <button className="outline ez-pref-row" onClick={onClick} ref={ref}>
       {body}
     </button>
   );
@@ -109,6 +113,14 @@ export function PreferencesModalContent({
   go(next: Route): void;
   openComputer(): void;
 }) {
+  const [touring, setTouring] = useState(false);
+  const tourEntry = useRef<HTMLButtonElement>(null);
+  const leftTour = useRef(false);
+  // Back from the visit, focus returns to the row that opened it.
+  useEffect(() => {
+    if (!touring && leftTour.current) tourEntry.current?.focus();
+    leftTour.current = touring;
+  }, [touring]);
   if (dialog === "computer")
     return (
       <>
@@ -149,6 +161,21 @@ export function PreferencesModalContent({
         <DesktopSettingsPanel rev={view?.rev ?? 0} />
       </>
     );
+  if (touring)
+    return (
+      <DiscoveryTour
+        onBack={() => setTouring(false)}
+        onChat={() => {
+          if (view) go({ page: "chat", botId: view.activeBotId });
+          // The draft waits in the composer: the caret goes back there once the window closes.
+          requestAnimationFrame(() =>
+            document
+              .querySelector<HTMLElement>('textarea[aria-label="Message"]')
+              ?.focus(),
+          );
+        }}
+      />
+    );
   return (
     <>
       <Settings size={28} />
@@ -186,6 +213,13 @@ export function PreferencesModalContent({
           icon={<Download size={16} />}
           label="Exporter la conversation"
           href={`/api/export?threadBotId=${encodeURIComponent(view?.activeBotId ?? "")}`}
+        />
+        <PrefRow
+          ref={tourEntry}
+          icon={<Compass size={16} />}
+          label="Découvrir EzraBot"
+          sub="Visite de trois étapes avec un exemple fictif"
+          onClick={() => setTouring(true)}
         />
       </PrefGroup>
       {port && <ToolConnections port={port} />}

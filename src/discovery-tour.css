@@ -1,0 +1,225 @@
+/* The « Découvrir EzraBot » visit, inside the Préférences window. */
+.ez-tour {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  text-align: left;
+}
+.ez-tour-back {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 36px;
+  padding: 6px 10px 6px 6px;
+  margin: -8px 0 0 -6px;
+  border-radius: 9px;
+  font-size: 12px;
+  font-weight: 550;
+  color: var(--ez-muted-foreground);
+}
+.ez-tour-back:hover {
+  color: var(--ez-foreground);
+  background: var(--ez-surface-hover);
+}
+.ez-tour-progress {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 8px;
+  align-items: center;
+  font-size: 12px;
+  color: var(--ez-muted-foreground);
+}
+.ez-tour-progress ol {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.ez-tour-progress li {
+  height: 4px;
+  border-radius: 4px;
+  background: var(--ez-border);
+}
+.ez-tour-progress li.done {
+  background: var(--ez-success);
+}
+.ez-tour-example {
+  border: 1px dashed var(--ez-border-strong);
+  border-radius: 20px;
+  padding: 2px 9px;
+  font-size: 11px;
+}
+.ez-tour-screen {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 14px;
+}
+.modal .ez-tour h2 {
+  margin: 0;
+  outline: none;
+}
+.modal .ez-tour h3 {
+  margin: 4px 0 6px;
+}
+.ez-tour p {
+  margin: 0;
+}
+.ez-tour-lead {
+  color: var(--ez-muted-foreground);
+  font-size: 14px;
+  line-height: 1.6;
+}
+.ez-tour-lead b {
+  color: var(--ez-foreground);
+  font-weight: 600;
+}
+.ez-tour-scene {
+  display: block;
+  width: 100%;
+  height: auto;
+  border-radius: 14px;
+}
+.ez-tour-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  width: 100%;
+  margin-top: 4px;
+}
+.ez-tour-actions > button {
+  flex: 1 1 150px;
+  gap: 8px;
+  padding-inline: 12px;
+  font-size: 13px;
+  white-space: nowrap;
+}
+.ez-tour-chat {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px;
+  border-radius: 16px;
+  background: var(--ez-surface-subtle);
+  border: 1px solid var(--ez-border);
+  font-size: 13px;
+  line-height: 1.55;
+}
+.ez-tour-mine {
+  align-self: flex-end;
+  max-width: 85%;
+  padding: 10px 14px;
+  border-radius: 16px 16px 4px 16px;
+  background: var(--ez-surface-active);
+}
+.ez-tour-bot {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+}
+.ez-tour-bot b {
+  display: block;
+  font-size: 12px;
+  margin-bottom: 2px;
+}
+.ez-tour-ask {
+  width: 100%;
+  padding: 16px;
+  border-radius: 14px;
+  background: var(--ez-warning-surface);
+  color: var(--ez-warning-foreground);
+  border: 1px solid color-mix(in srgb, var(--ez-warning) 35%, transparent);
+  font-size: 13px;
+  line-height: 1.55;
+}
+.ez-tour-ask b {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  font-size: 14px;
+  margin-bottom: 6px;
+}
+.modal .ez-tour small {
+  margin-top: 8px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: inherit;
+  opacity: 0.85;
+}
+.ez-tour-result {
+  width: 100%;
+  overflow: hidden;
+  border-radius: 16px;
+  border: 1px solid var(--ez-border);
+  background: var(--ez-surface);
+  font-size: 13px;
+  line-height: 1.55;
+}
+.ez-tour-result .ez-tour-scene {
+  border-radius: 0;
+}
+.ez-tour-result > div {
+  padding: 14px 16px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  align-items: flex-start;
+}
+.ez-tour-chip {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 3px 9px;
+  border-radius: 20px;
+  background: var(--ez-surface-active);
+  color: var(--ez-muted-foreground);
+}
+.ez-tour-result[data-allowed] .ez-tour-chip {
+  background: var(--ez-success-surface);
+  color: var(--ez-success-foreground);
+}
+.ez-tour-recap {
+  width: 100%;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.ez-tour-recap li {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 11px 14px;
+  border: 1px solid var(--ez-border);
+  border-radius: 10px;
+  font-size: 13px;
+  font-weight: 550;
+}
+.ez-tour-recap svg {
+  color: var(--ez-muted-foreground);
+  flex: none;
+}
+.modal .ez-tour-recap small {
+  display: inline;
+  margin: 0 0 0 6px;
+  font-weight: 450;
+  color: var(--ez-subtle-foreground);
+  opacity: 1;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .ez-tour-screen {
+    animation: ez-tour-in 0.22s ease-out;
+  }
+}
+@keyframes ez-tour-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
