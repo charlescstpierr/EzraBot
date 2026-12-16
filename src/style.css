@@ -998,6 +998,39 @@ pre {
 .carnet-empty p {
   margin: 0;
 }
+/* « Agrandir le texte » (src/theme/large-text.ts): reading text only, on screen. Buttons, labels, isolated previews
+   and printed or exported copies keep their size. */
+@media screen {
+  :root[data-text-size="large"]
+    :is(
+      .ez-chat-message > .markdown,
+      .ez-chat-bubble > .markdown,
+      .ez-doc-reader > .markdown,
+      .publication-body > .markdown,
+      .ez-text-preview
+    ) {
+    font-size: 18px;
+    line-height: 1.6;
+  }
+  :root[data-text-size="large"]
+    :is(
+      .ez-chat-message > .markdown,
+      .ez-chat-bubble > .markdown,
+      .ez-doc-reader > .markdown,
+      .publication-body > .markdown
+    )
+    :is(h1, h2, h3, h4) {
+    line-height: 1.3;
+  }
+  /* Headings with a fixed size stay above the larger body text. */
+  :root[data-text-size="large"] .ez-doc-reader > .markdown :is(h2, h3, h4),
+  :root[data-text-size="large"]
+    .publication-body
+    > .markdown
+    :is(h1, h2, h3, h4) {
+    font-size: 1.2em;
+  }
+}
 @media (max-width: 600px) {
   .carnet-page h1 {
     font-size: 26px;
