@@ -3,6 +3,7 @@ import {
   ChevronRight,
   Download,
   ExternalLink,
+  Eye,
   Globe,
   KeyRound,
   LayoutGrid,
@@ -36,6 +37,7 @@ export function PreferencesModalContent({
   selectedBot,
   go,
   openComputer,
+  openAccess,
 }: {
   dialog: "computer" | "settings";
   view: PcView | null;
@@ -50,6 +52,7 @@ export function PreferencesModalContent({
   selectedBot: { id: string; name: string } | undefined;
   go(next: Route): void;
   openComputer(): void;
+  openAccess: () => void;
 }) {
   if (dialog === "computer")
     return (
@@ -167,6 +170,20 @@ export function PreferencesModalContent({
       </div>
       {port && <ToolConnections port={port} />}
       <div className="ez-pref-list">
+        <button className="outline ez-pref-row" onClick={openAccess}>
+          <span className="ez-pref-icon" aria-hidden="true">
+            <Eye size={17} />
+          </span>
+          <span className="ez-pref-label">
+            Droits et accès
+            <span className="ez-pref-sub"> : ce qui peut quitter ce PC</span>
+          </span>
+          <ChevronRight
+            size={15}
+            className="ez-pref-chevron"
+            aria-hidden="true"
+          />
+        </button>
         <button className="outline ez-pref-row" onClick={openComputer}>
           <span className="ez-pref-icon" aria-hidden="true">
             <Monitor size={17} />

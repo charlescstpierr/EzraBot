@@ -14,3 +14,4 @@ export { EventsPage } from "./events";
 export { GovernancePage } from "./governance";
 export { BrowserSessionPanel } from "./browser-session/panel";
 export { PreferencesModalContent } from "./preferences";
+export { AccessOverview } from "./access";
