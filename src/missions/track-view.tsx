@@ -13,21 +13,11 @@ import {
 } from "lucide-react";
 import type {
   MissionDetail,
-  MissionResponse,
   MissionStatus,
 } from "../../server/src/agent-protocol";
 import { statuses } from "../api";
-import { Mascot } from "../Mascot";
 import { STATUS_TONES } from "../ui/work-list";
-import type { ReactNode } from "react";
-import {
-  budgetReached,
-  kindOf,
-  runningText,
-  stepsOf,
-  tallyOf,
-  type Step,
-} from "./track";
+import { stepsOf, tallyOf, type Step } from "./track";
 
 const ICONS: Record<MissionStatus, LucideIcon> = {
   queued: Clock,
@@ -44,16 +34,6 @@ const ICONS: Record<MissionStatus, LucideIcon> = {
 
 const label = (status: MissionStatus) => statuses[status] ?? status;
 const tone = (status: MissionStatus) => STATUS_TONES[status] ?? "neutral";
-
-function StatusPill({ status }: { status: MissionStatus }) {
-  const Icon = ICONS[status];
-  return (
-    <span className={`missions-pill ez-tone-${tone(status)}`}>
-      <Icon size={15} aria-hidden="true" />
-      {label(status)}
-    </span>
-  );
-}
 
 function StepRow({ step, open }: { step: Step; open: (id: string) => void }) {
   const { mission } = step;
@@ -152,129 +132,5 @@ export function StepTrack({
         </details>
       )}
     </section>
-  );
-}
-
-export function NextCard({
-  mission,
-  children,
-}: {
-  mission: MissionDetail;
-  children: ReactNode;
-}) {
-  return (
-    <section
-      className={`missions-next ez-tone-${tone(mission.status)}`}
-      aria-label={label(mission.status)}
-    >
-      <p>{runningText(mission)}</p>
-      {mission.acceptBlocked && (
-        <p role="status">Validation bloquée · {mission.acceptBlocked}</p>
-      )}
-      {budgetReached(mission) && (
-        <p role="status">
-          Budget d’essais atteint ·{" "}
-          {mission.tree
-            ? `${mission.tree.used}/${mission.tree.max} pour toute la mission`
-            : `${mission.attemptsUsed}/${mission.maxAttempts}`}
-          .
-        </p>
-      )}
-      {children}
-    </section>
-  );
-}
-
-export function MissionHead({
-  mission,
-  project,
-  working,
-}: {
-  mission: MissionDetail;
-  project: MissionResponse["project"];
-  working: boolean;
-}) {
-  return (
-    <header className={working ? "missions-head" : undefined}>
-      <div>
-        <p className="missions-eyebrow">
-          {project?.name ?? "Projet indisponible"} ·{" "}
-          {working ? kindOf(mission) : label(mission.status)}
-        </p>
-        <h1>{mission.title}</h1>
-        {working && (
-          <div className="missions-status">
-            <StatusPill status={mission.status} />
-          </div>
-        )}
-      </div>
-      {mission.lead && (
-        <div className="missions-lead">
-          <Mascot shape={mission.lead.shape} color={mission.lead.color} />
-          <span>Responsable · {mission.lead.name}</span>
-        </div>
-      )}
-    </header>
-  );
-}
-
-export function Budget({ mission }: { mission: MissionDetail }) {
-  return (
-    <div className="missions-budget">
-      <p>
-        Essais locaux · {mission.attemptsUsed}/{mission.maxAttempts}
-      </p>
-      {mission.tree && (
-        <p>
-          Budget partagé de l’arbre · {mission.tree.used}/{mission.tree.max}
-        </p>
-      )}
-      <p>
-        Tokens rapportés · {mission.tokens.total}
-        {mission.tokens.unknownAttempts > 0 &&
-          ` · consommation inconnue pour ${mission.tokens.unknownAttempts} essai(s)`}
-      </p>
-    </div>
-  );
-}
-
-export function Activity({ mission }: { mission: MissionDetail }) {
-  return (
-    <details className="missions-card">
-      <summary>
-        Activité des outils · {mission.events.length} événements
-      </summary>
-      {mission.eventsOmitted > 0 && (
-        <p>{mission.eventsOmitted} événements anciens omis par le serveur.</p>
-      )}
-      {!mission.events.length && <p>Aucun événement rapporté.</p>}
-      {mission.events.map((event) => (
-        <details key={event.id}>
-          <summary>
-            {event.kind} · {event.at} · #{event.seq}
-          </summary>
-          <p>Essai · {event.attemptId}</p>
-          <pre>{JSON.stringify(event.data, null, 2)}</pre>
-        </details>
-      ))}
-    </details>
-  );
-}
-
-export function TechDetails({ mission }: { mission: MissionDetail }) {
-  return (
-    <details className="missions-tech">
-      <summary>
-        Détails techniques · essais{" "}
-        {mission.tree
-          ? `${mission.tree.used}/${mission.tree.max}`
-          : `${mission.attemptsUsed}/${mission.maxAttempts}`}{" "}
-        · {mission.tokens.total} tokens
-        {mission.tokens.unknownAttempts > 0 &&
-          ` · inconnus pour ${mission.tokens.unknownAttempts} essai(s)`}
-      </summary>
-      <Budget mission={mission} />
-      <Activity mission={mission} />
-    </details>
   );
 }

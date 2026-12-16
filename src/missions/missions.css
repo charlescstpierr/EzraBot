@@ -38,10 +38,6 @@
   opacity: 0.5;
   cursor: default;
 }
-.missions-list {
-  display: grid;
-  gap: 12px;
-}
 .missions-card,
 .missions-proposal {
   border: 1px solid var(--ez-border);
@@ -49,14 +45,6 @@
   padding: 20px;
   background: var(--ez-surface);
   margin: 16px 0;
-}
-.missions-list .missions-card {
-  display: flex;
-  align-items: flex-start;
-  text-align: left;
-  flex-direction: column;
-  gap: 8px;
-  margin: 0;
 }
 .missions-proposal h3 {
   display: flex;
@@ -328,80 +316,11 @@
   --mt-text: var(--ez-success-foreground);
   --mt-solid: var(--ez-success);
 }
-.missions-back {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  margin-bottom: 20px;
-}
-.missions-page .missions-back button {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-height: 40px;
-  max-width: 100%;
-  font-size: 14px;
-  text-align: left;
-}
-.missions-page .missions-head {
-  align-items: flex-start;
-  margin-bottom: 18px;
-}
-.missions-head .missions-eyebrow {
-  margin: 0 0 4px;
-}
-.missions-status {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px 12px;
-  margin-top: 12px;
-}
-.missions-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 4px 11px;
-  border-radius: 999px;
-  background: var(--mt-surface);
-  color: var(--mt-text);
-  font-size: 13px;
-  font-weight: 650;
-  white-space: nowrap;
-}
-.missions-next {
-  margin: 0 0 24px;
-  padding: 18px 20px;
-  border: 1px solid var(--ez-border);
-  border-left: 4px solid var(--mt-solid);
-  border-radius: 14px;
-  background: var(--ez-surface);
-}
-.missions-page .missions-next p {
-  margin: 0 0 8px;
-}
-.missions-next [role="status"] {
-  padding: 8px 12px;
-  border-radius: 9px;
-  background: var(--ez-warning-surface);
-  color: var(--ez-warning-foreground);
-  font-size: 14px;
-}
-.missions-next .missions-actions {
-  margin-top: 14px;
-}
-.missions-goal {
-  margin-bottom: 24px;
-}
-.missions-page .missions-goal h2,
 .missions-page .missions-track h2 {
   margin: 0 0 6px;
   font-size: 15px;
   font-weight: 650;
   color: var(--ez-muted-foreground);
-}
-.missions-goal > :not(h2) {
-  font-size: 15px;
 }
 .missions-track {
   margin-bottom: 24px;
@@ -535,13 +454,6 @@
   font-weight: 500;
   color: var(--ez-muted-foreground);
 }
-.missions-tech > summary {
-  font-size: 13px;
-  color: var(--ez-muted-foreground);
-}
-.missions-tech .missions-budget {
-  border-block: 0;
-}
 @media (max-width: 650px) {
   .missions-page {
     padding: 18px;
@@ -567,12 +479,6 @@
   }
   .missions-card,
   .missions-proposal {
-    padding: 15px;
-  }
-  .missions-page .missions-head h1 {
-    font-size: 26px;
-  }
-  .missions-next {
     padding: 15px;
   }
   .missions-page .missions-step button {

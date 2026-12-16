@@ -1,6 +1,6 @@
 import { test, expect, type Page } from "@playwright/test";
 import type { AgentCommand, MissionDetail } from "../server/src/agent-protocol";
-import { budgetReached, stepsOf, tallyOf } from "../src/missions/track";
+import { stepsOf, tallyOf } from "../src/missions/track";
 import {
   missionOf,
   ROOT_ID,
@@ -77,20 +77,14 @@ test("les étapes se rangent par version de l’objectif et le récapitulatif co
     { status: "review", count: 2 },
     { status: "interrupted", count: 1 },
   ]);
-  expect(budgetReached(mission)).toBe(false);
-  expect(budgetReached({ ...mission, tree: { used: 12, max: 12 } })).toBe(true);
 });
 
 test("la fiche suit les statuts réels sans fin inventée ni validation automatique", async ({
   page,
 }) => {
   const ref = await serve(page, "cours");
-  const next = page.getByRole("region", {
-    name: "En cours",
-  });
-  await expect(next).toContainText("Calculer les trajets entre les arrêts");
-  await expect(page.locator(".missions-head .missions-pill")).toHaveText(
-    "En cours",
+  await expect(page.locator(".missions-eyebrow")).toHaveText(
+    "Guide de Charlevoix · En cours",
   );
   const steps = page.getByRole("list", {
     name: "Étapes de l’objectif courant",
@@ -117,8 +111,6 @@ test("la fiche suit les statuts réels sans fin inventée ni validation automati
   await expect(
     page.getByRole("button", { name: "Arrêter", exact: true }),
   ).toBeVisible();
-
-  await expect(page.locator(".missions-pill")).toHaveCount(0);
 
   ref.state = "resultat";
   await expect(page.locator(".missions-eyebrow")).toHaveText(
@@ -180,8 +172,6 @@ test("en attente de décision, le budget chiffré reste affiché sans mise en av
   await expect(
     page.getByText("Budget partagé de l’arbre · 12/12"),
   ).toBeVisible();
-  await expect(page.getByText("Budget d’essais atteint")).toHaveCount(0);
-  await expect(page.getByText(/Détails techniques/)).toHaveCount(0);
   await expect(
     page.getByText(/consommation inconnue pour 1 essai/),
   ).toBeVisible();
@@ -199,9 +189,9 @@ test("une mission directe n’affiche pas de section d’étapes vide", async ({
       decisions: [],
     }),
   );
-  await expect(page.locator(".missions-eyebrow").first()).toContainText(
-    "Mission directe",
-  );
+  await expect(
+    page.getByText(/^Mission directe · Objectif révision/),
+  ).toBeVisible();
   await expect(page.getByRole("heading", { name: "Étapes" })).toHaveCount(0);
 });
 
