@@ -250,4 +250,6 @@ Avant chaque passage, le banc mesure la résolution de l'horloge, le coût d'un 
 
 - Les mesures valent pour cette machine. Une autre machine donne `incompatible`.
 - Les scénarios tournent par blocs, dans l'ordre du plan. Les passages ne sont pas alternés essai par essai.
+- Sur une machine chargée, le p95 d'un seul passage de 100 essais varie de plusieurs millisecondes avec le même code. Deux comparaisons A/A ont échoué de peu au seuil de 5 ms. Répétez les passages en alternant l'ordre avant de conclure. Le champ `boundaryNs` montre si le temps se passe derrière le pilote.
+- Pour un délai dépassé, `boundaryNs` ne compte que les appels déjà finis à la limite.
 - La recherche de médias couvre les dossiers surveillés (`--watch`, le dossier temporaire par défaut, et celui de la trace). Elle ne lit pas le conteneur, effacé à la fin.
