@@ -18,12 +18,6 @@ import "./style.css";
 /** How often the list of open sessions is read again. */
 export const LIST_REFRESH_MS = 5_000;
 
-/**
- * Servers that answered 503: they run without a browser for as long as they run. A card mounted again, at each change
- * of Bot, does not ask them again.
- */
-const unavailableBases = new Set<string>();
-
 /** The tasks of one conversation, by work id. Only a session one of them opened shows its screen there. */
 function threadTasks(
   works: readonly WorkView[],
@@ -52,6 +46,7 @@ function threadTasks(
 export function BrowserSessionCard({
   csrfToken,
   baseUrl = "",
+  unavailableBases,
   thread,
   works,
   bots,
@@ -59,6 +54,7 @@ export function BrowserSessionCard({
 }: {
   csrfToken: string;
   baseUrl?: string;
+  unavailableBases?: Set<string>;
   thread: { botId: string; threadId: string };
   works: readonly WorkView[];
   bots: readonly Pick<BotView, "id" | "name">[];
@@ -69,11 +65,11 @@ export function BrowserSessionCard({
   const currentBase = useRef(baseUrl);
   currentBase.current = baseUrl;
   const [unavailable, setUnavailable] = useState(() =>
-    unavailableBases.has(baseUrl),
+    unavailableBases?.has(baseUrl) ?? false,
   );
   useEffect(() => {
-    setUnavailable(unavailableBases.has(baseUrl));
-  }, [baseUrl]);
+    setUnavailable(unavailableBases?.has(baseUrl) ?? false);
+  }, [baseUrl, unavailableBases]);
   /** Only the latest read is shown: an older reply that arrives late never brings back a settled request. */
   const reads = useRef({ sent: 0, shown: 0 });
   const call = useCallback<Call>(
@@ -96,12 +92,12 @@ export function BrowserSessionCard({
           reply.error,
         )
       ) {
-        unavailableBases.add(baseUrl);
+        unavailableBases?.add(baseUrl);
         if (currentBase.current === baseUrl) setUnavailable(true);
       }
       return reply;
     },
-    [baseUrl, csrfToken],
+    [baseUrl, csrfToken, unavailableBases],
   );
   const refresh = useCallback(async () => {
     try {
@@ -126,7 +122,7 @@ export function BrowserSessionCard({
     () => threadTasks(works, bots, botId, threadId),
     [works, bots, botId, threadId],
   );
-  const open = sessions.filter((session) => session.mode !== "closed");
+  const open = unavailable ? [] : sessions.filter((session) => session.mode !== "closed");
   const owned = open.flatMap((session) => {
     const task = session.origin && tasks.get(session.origin.workId);
     return task ? [{ session, task }] : [];

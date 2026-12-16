@@ -3279,7 +3279,8 @@ export function openStore(options: StoreOptions): Store {
     attemptRunning: attemptId => get(`SELECT 1 AS x FROM attempts WHERE id = ? AND state = 'running'`, attemptId) !== undefined,
     browserTurn: claim => get(`SELECT 1 AS x FROM attempts a JOIN works w ON w.id = a.work_id JOIN messages m ON m.id = w.request_message_id
       JOIN origins o ON o.message_id = m.id
-      WHERE a.id = ? AND w.id = ? AND a.state = 'running' AND a.lane = 'chat' AND w.bot_id = ? AND ${THREAD_OF('m')} = ? AND ${PC_WORK}`,
+      WHERE a.id = ? AND w.id = ? AND a.state = 'running' AND a.lane = 'chat' AND a.tool_execution_id IS NULL
+        AND w.bot_id = ? AND ${THREAD_OF('m')} = ? AND ${PC_WORK}`,
     claim.attemptId, claim.workId, claim.botId, claim.chatThreadId) !== undefined,
     setStage,
     bindThread,

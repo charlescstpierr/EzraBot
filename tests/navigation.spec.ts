@@ -305,3 +305,30 @@ test("sans navigateur configuré (503), la carte arrête de relire la liste, mê
   expect(reads).toBe(1);
   await expect(page.locator(".ez-bss-card")).toHaveCount(0);
 });
+
+test("après activation du navigateur, le retour au chat propose de confier la session sans recharger", async ({
+  page,
+}) => {
+  await page.clock.install();
+  const disable = () => page.route(LIST, (route) => route.fulfill({
+    status: 503,
+    json: { ok: false, code: "failed", error: "Le navigateur des Bots n’est pas configuré." },
+  }));
+
+  const unavailable = page.waitForResponse(
+    (response) => response.url().endsWith("/api/browser-sessions") && response.status() === 503,
+  );
+  await disable();
+  await page.goto("/");
+  await unavailable;
+  await serveList(page, qaSession(null));
+  await page.getByRole("button", { name: /^Préférences/ }).click();
+  await page.getByRole("button", { name: "Navigateur des Bots" }).click();
+  await expect(page.locator("section.ez-bss")).toContainText("poste-qa");
+  await page.getByRole("button", { name: "Conversation", exact: true }).click();
+  const attach = page.getByRole("button", { name: "Confier à ce fil" });
+  await expect(attach).toBeVisible();
+  await disable();
+  await page.clock.runFor(5_000);
+  await expect(attach).toHaveCount(0);
+});

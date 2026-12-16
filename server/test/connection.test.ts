@@ -25,7 +25,7 @@ const reply = (service: string | null, deliverable: { title: string; body: strin
 });
 
 function claimFor(store: Store, botId = 'nova', text = 'Lis mes courriels'): Claim {
-  const sent = store.dispatch({ type: 'message.send', requestId: rid(), botId, text, attachments: [] });
+  const sent = store.dispatch({ type: 'message.send', requestId: rid(), botId, text, attachments: [] }, { activeWorkIds: [], entry: 'pc' });
   assert.equal(sent.ok, true);
   const claim = store.claimNext('chat');
   assert(claim, 'the message is claimable');
@@ -110,6 +110,7 @@ test('without a provider key, in a receipt turn and in a document turn, a propos
   try {
     assert.equal(store.tools.apply({ type: 'tools.grant', requestId: rid(), botId: 'nova', accountId: ACCOUNT_A.id, toolSlugs: ['GMAIL_SEND_EMAIL'] }, LIVE).ok, true);
     const proposing = claimFor(store);
+    assert.equal(store.browserTurn(proposing), true);
     assert.equal(proposing.turn.outputSchema, CONNECTING_OUTPUT_SCHEMA, 'a bot with rights may still propose another service');
     assert.equal(store.tools.propose(proposing, { callId: 'call-1', tool: 'GMAIL_SEND_EMAIL', arguments: { to: 'personne@exemple.invalid', subject: 'Bonjour', body: 'Texte.' } }).success, true);
     store.finishJob(proposing, reply(null));
@@ -124,6 +125,7 @@ test('without a provider key, in a receipt turn and in a document turn, a propos
     const report = store.claimNext('chat');
     assert.equal(report?.purpose.kind, 'receipt');
     assert(report);
+    assert.equal(store.browserTurn(report), false, 'a receipt cannot reuse the PC request’s browser rights');
     assert.equal(report.turn.outputSchema, OPINION_SCHEMA);
     assert.doesNotMatch(report.turn.baseInstructions, /`connection`/);
     assert.equal(store.finishJob(report, reply('slack')).kind, 'recorded');
