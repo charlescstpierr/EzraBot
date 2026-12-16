@@ -192,3 +192,62 @@ npm run verify:deb --prefix desktop  # dpkg-deb -I/-c, puis la vraie fenêtre de
 ```
 
 Les contrôles visuels utilisent `--no-sandbox` : extrait sans `dpkg -i`, `chrome-sandbox` n'appartient pas à root. Le paquet installé n'en a pas besoin.
+
+## Banc de mesure P0
+
+Le banc de #282 mesure les parcours locaux avant tout choix de moteur. Il pilote un vrai Chromium sous Podman et la prise de main humaine sur une page fictive. Il n'appelle aucun modèle et ne change aucun comportement. Le code vit dans `server/test/bench/` et ses tests dans `server/test/bench.test.ts`.
+
+### Scénarios
+
+| Scénario | Opération chronométrée | Effet constaté |
+| --- | --- | --- |
+| `chromium.snapshot` | lecture de la page par le registre | réponse `ok` |
+| `chromium.click` | clic du Bot sur `#go` | le compteur de la page |
+| `takeover.cycle` | prise de main, clic sous bail, restitution avec lecture | le compteur de la page |
+
+Chaque clic réussi doit apparaître une fois sur la page. Le pied de trace compare les clics attendus aux clics lus.
+
+### Lancer
+
+```sh
+npm ci --prefix server && (cd server && npx tsc -p tsconfig.json)
+export MINO_BROWSER_IMAGE=localhost/mino-chromium-test:latest
+BENCH="node server/dist/test/bench/cli.js"
+# main construit dans une autre copie, même dépendances
+$BENCH run --role base --probe off --product ../base/server/dist --out base-off.jsonl
+$BENCH run --role candidate --probe off --out cand-off.jsonl
+$BENCH run --role candidate --probe on --out cand-on.jsonl
+$BENCH compare --mode release base-off.jsonl cand-off.jsonl
+$BENCH compare --mode probe cand-off.jsonl cand-on.jsonl
+$BENCH replay cand-on.jsonl --out cand-on-2.jsonl
+```
+
+Par défaut, un passage compte 5 essais d'échauffement puis 100 essais mesurés par scénario. `--product` désigne le `server/dist` d'une autre copie. Le banc reste le même pour main et la branche. `--inject delay:snapshot:1500@10` retarde un appel du pilote sur dix. `--inject error:click:0@20` fait échouer un clic sur vingt avant Chromium. `--timeout-ms` fixe la limite d'un essai.
+
+### Trace
+
+Une trace est un fichier JSON Lines : un en-tête, une ligne par essai, puis un pied. Chaque durée vient de `process.hrtime.bigint()` dans un seul processus, nommé par `clock` et `pid`. Les champs sont des nombres, des booléens ou des valeurs d'une liste fermée. Aucune adresse, aucun texte de page, aucun chemin, aucune image.
+
+- L'en-tête porte le commit et l'empreinte du produit, la machine sans nom d'hôte ni compte, les versions de Node, Podman, Chromium et de l'image, le plan, l'étalonnage et les fonctions indisponibles.
+- Le pied compte les essais, les échecs, les délais dépassés, les écritures de média sous les dossiers surveillés, les conteneurs restants et les effets.
+- `check` et `compare` refusent une trace mélangée, dupliquée, incomplète ou mal formée. Ils refusent aussi un champ inconnu, une valeur hors liste et une trace qui contient le nom d'hôte, le compte ou le dossier personnel.
+- Un délai dépassé reste dans le dénominateur avec la durée attendue, au moins la limite. L'opération doit finir avant l'essai suivant. Sinon la trace n'a pas de pied et reste refusée.
+
+### Étalonnage
+
+Avant chaque passage, le banc mesure la résolution de l'horloge, le coût d'un appel sondé à vide et le registre sur un pilote qui répond tout de suite. Il refait ensuite ce trajet avec un retard connu de 20 ms. `errorNs` borne l'écart entre la mesure et ce retard. La sonde enveloppe le pilote à la frontière Podman et DevTools. Elle ne compte que des appels et des durées.
+
+### Comparer
+
+`compare --mode release` apparie main et la branche, avec la même sonde. `compare --mode probe` apparie le même produit, sonde éteinte puis allumée. Le verdict exige la même machine, le même plan, les mêmes versions de Node et Chromium et la même image. Sinon il répond `incompatible`. Le seuil par défaut est un écart p95 de 5 ms par scénario. La réussite ne doit pas baisser. Il faut zéro écriture de média, zéro conteneur restant et tous les effets constatés. Un plan plus court que 5 + 100 donne `incomplete`, jamais `pass`.
+
+### Fonctions indisponibles
+
+- `gnome.selection` : main n'a pas encore le portail de #270. Le banc l'indique `portal-absent` tant que `desktop/src/` n'a aucun module de portail. Le rejeu passera par la même trace. Il utilisera une session GNOME imbriquée et sans affichage, une fenêtre fictive et un bus D-Bus privé. Jamais le bureau, le bus de session, l'audio ou le profil de la personne.
+- `lease.expiry` : l'expiration du bail sous charge attend le lot A.
+
+### Limites
+
+- Les mesures valent pour cette machine. Une autre machine donne `incompatible`.
+- Les scénarios tournent par blocs, dans l'ordre du plan. Les passages ne sont pas alternés essai par essai.
+- La recherche de médias couvre les dossiers surveillés (`--watch`, le dossier temporaire par défaut, et celui de la trace). Elle ne lit pas le conteneur, effacé à la fin.
