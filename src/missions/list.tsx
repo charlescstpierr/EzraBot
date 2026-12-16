@@ -19,7 +19,7 @@ export function MissionList({ port }: { port: Port }) {
       </header>
       {creating && (
         <section className="missions-card">
-          <h2>Préparer une mission</h2>
+          <h2>Nouvelle mission</h2>
           <MissionForm
             port={port}
             done={() => setCreating(false)}

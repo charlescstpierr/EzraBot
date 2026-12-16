@@ -147,12 +147,32 @@ test("préparer ne démarre rien et un résultat inconnu garde la même commande
   const lead = page.getByLabel("Responsable de la mission");
   await expect(lead.locator('option[value="mino"]')).toHaveCount(0);
   await lead.selectOption({ label: "Nova" });
+  // A double click on « Vérifier » shows the summary and confirms nothing.
+  await page.getByRole("button", { name: "Vérifier", exact: true }).dblclick();
+  await expect(
+    page.getByRole("heading", { name: /Étape 2 sur 2/ }),
+  ).toBeVisible();
+  const review = page.locator(".missions-review");
+  await expect(review).toContainText("Préparer la recette");
+  await expect(review).toContainText(project.name);
+  await expect(review).toContainText(project.path);
+  await expect(review).toContainText("Nova responsable");
+  // The second click of a double click never confirms, wherever it lands.
+  await page
+    .getByRole("button", { name: "Confier la mission", exact: true })
+    .dispatchEvent("click", { detail: 2 });
+  expect(commands).toHaveLength(0);
   await page.locator(".missions-form").evaluate((form: HTMLFormElement) => {
     form.requestSubmit();
     form.requestSubmit();
   });
   await expect(page.getByRole("alert")).toContainText("inconnu");
-  await expect(page.getByLabel("Objectif à confier")).toBeDisabled();
+  await expect(
+    page.getByRole("button", { name: "Modifier", exact: true }),
+  ).toBeDisabled();
+  await expect(
+    page.getByRole("button", { name: "Confier la mission", exact: true }),
+  ).toBeDisabled();
   await expect(
     page.getByRole("button", { name: "Fermer la préparation" }),
   ).toBeEnabled();
@@ -286,7 +306,19 @@ test("la proposition conserve son origine et ouvre la mission dédupliquée", as
   });
   await page.goto("/");
   const card = page.getByRole("region", { name: "Mission avec Mino" });
+  await expect(card.getByLabel("Objectif à confier")).toHaveValue(
+    "Vérifier une proposition",
+  );
+  await expect(
+    card.getByRole("button", { name: "Confier la mission", exact: true }),
+  ).toHaveCount(0);
   await card.getByLabel("Dossier de la mission").selectOption(project.id);
+  await card.getByRole("button", { name: "Vérifier", exact: true }).click();
+  await expect(card.locator(".missions-review")).toContainText(
+    "Vérifier une proposition",
+  );
+  await expect(card.locator(".missions-review")).toContainText("Un exécutant");
+  expect(commands).toHaveLength(0);
   await card
     .getByRole("button", { name: "Confier la mission", exact: true })
     .click();
@@ -304,4 +336,75 @@ test("la proposition conserve son origine et ouvre la mission dédupliquée", as
   await expect(
     card.getByRole("button", { name: "Confier la mission", exact: true }),
   ).toHaveCount(0);
+});
+
+test("le retour garde la saisie et un dossier retiré bloque la confirmation", async ({
+  page,
+}) => {
+  const view = await fixtures(page);
+  const commands: AgentCommand[] = [];
+  await page.route("**/api/agents/commands", (route) => {
+    commands.push(route.request().postDataJSON());
+    view.projects = [{ ...project, archived: true }];
+    view.rev++;
+    return route.fulfill({
+      status: 409,
+      json: {
+        ok: false,
+        code: "state",
+        message: "Ce projet est retiré de Mino.",
+        view,
+      },
+    });
+  });
+  await newMission(page);
+  const goal = page.getByLabel("Objectif à confier");
+  const folder = page.getByLabel("Dossier de la mission");
+  const verify = page.getByRole("button", { name: "Vérifier", exact: true });
+  const prepare = page.getByRole("heading", { name: /Étape 1 sur 2/ });
+  await verify.click();
+  await expect(prepare).toBeVisible();
+  await folder.selectOption(project.id);
+  await goal.fill("   ");
+  await verify.click();
+  await expect(prepare).toBeVisible();
+  expect(
+    await goal.evaluate((field: HTMLTextAreaElement) => field.validity.valid),
+  ).toBe(false);
+  await page
+    .getByLabel("Organisation de la mission")
+    .selectOption("coordinated");
+  await goal.fill("Préparer le guide de Charlevoix");
+  await verify.click();
+  await expect(prepare).toBeVisible();
+  await page.getByLabel("Organisation de la mission").selectOption("direct");
+  await verify.focus();
+  await page.keyboard.press("Enter");
+  await expect(
+    page.getByRole("heading", { name: /Étape 2 sur 2/ }),
+  ).toBeFocused();
+  await page.getByRole("button", { name: "Modifier", exact: true }).click();
+  await expect(prepare).toBeFocused();
+  await expect(goal).toHaveValue("Préparer le guide de Charlevoix");
+  await expect(folder).toHaveValue(project.id);
+  await expect(page.getByLabel("Organisation de la mission")).toHaveValue(
+    "direct",
+  );
+  await verify.click();
+  expect(commands).toHaveLength(0);
+  const confirm = page.getByRole("button", {
+    name: "Confier la mission",
+    exact: true,
+  });
+  await confirm.click();
+  await expect(page.getByRole("alert")).toContainText(
+    "state · Ce projet est retiré de Mino.",
+  );
+  await expect(
+    page.locator(".missions-form").getByRole("status"),
+  ).toContainText("Ce dossier n’est plus disponible");
+  await expect(confirm).toBeDisabled();
+  await page.getByRole("button", { name: "Modifier", exact: true }).click();
+  await expect(folder.locator(`option[value="${project.id}"]`)).toHaveCount(0);
+  expect(commands).toHaveLength(1);
 });

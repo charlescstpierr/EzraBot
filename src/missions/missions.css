@@ -65,25 +65,175 @@
 }
 .missions-form {
   display: grid;
-  gap: 14px;
-  margin: 18px 0;
+  gap: 12px;
+  margin: 14px 0 0;
 }
 .missions-form fieldset {
   border: 0;
   padding: 0;
+  margin: 0;
   display: grid;
-  gap: 16px;
+  gap: 12px;
   min-width: 0;
 }
 .missions-form label {
   display: grid;
-  gap: 7px;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 550;
+}
+.missions-form h3 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+}
+.missions-form h3:focus {
+  outline: none;
+}
+.missions-form h3:focus-visible {
+  outline: 2px solid var(--ez-ring);
+  outline-offset: 4px;
+}
+.missions-form :is(input, select, textarea):focus-visible {
+  border-color: var(--ez-ring);
+  box-shadow: 0 0 0 1px var(--ez-ring);
+}
+.missions-steps {
+  list-style: none;
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  font-size: 12px;
+  color: var(--ez-muted-foreground);
+}
+.missions-steps li::before {
+  content: "";
+  display: block;
+  height: 5px;
+  border-radius: 8px;
+  margin-bottom: 6px;
+  background: var(--ez-border);
+}
+.missions-steps li.reached::before {
+  background: var(--ez-primary);
+}
+.missions-steps li[aria-current="step"] {
+  color: var(--ez-foreground);
+  font-weight: 600;
+}
+.missions-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: 12px;
+}
+.missions-hint {
+  margin: 0;
+  font-size: 13px;
+  color: var(--ez-muted-foreground);
+}
+.missions-form .ez-notice {
+  margin: 0;
+}
+.missions-review {
+  border: 1px solid var(--ez-border);
+  border-radius: 12px;
+  background: var(--ez-surface-subtle);
+  overflow: hidden;
+}
+.missions-review-goal {
+  padding: 14px 16px;
+  border-bottom: 1px solid var(--ez-border);
+  background: var(--ez-surface);
+}
+.missions-review-goal > span,
+.missions-review dt {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 550;
+  color: var(--ez-muted-foreground);
+}
+.missions-review-goal p {
+  margin: 6px 0 0;
+  font-size: 16px;
+  font-weight: 550;
+  line-height: 1.45;
+  white-space: pre-wrap;
+}
+.missions-review dl {
+  margin: 0;
+  padding: 2px 16px;
+}
+.missions-review dl > div {
+  display: grid;
+  grid-template-columns: 130px minmax(0, 1fr);
+  gap: 4px 14px;
+  align-items: center;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--ez-border);
   font-size: 14px;
+}
+.missions-review dl > div:last-child {
+  border-bottom: 0;
+}
+.missions-review dd {
+  margin: 0;
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+.missions-review code {
+  font-size: 12px;
+  color: var(--ez-muted-foreground);
+  overflow-wrap: anywhere;
+}
+.missions-review-lead {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.missions-nav {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 8px;
+}
+.missions-form .missions-nav button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 44px;
+  font-weight: 550;
+}
+.missions-form .missions-primary {
+  border-color: var(--ez-primary);
+  background: var(--ez-primary);
+  color: var(--ez-primary-foreground);
+}
+.missions-form .missions-primary:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--ez-primary) 85%, var(--ez-background));
+}
+.missions-form .missions-nav .missions-close {
+  margin-right: auto;
+  border-color: transparent;
+  background: none;
+  color: var(--ez-muted-foreground);
+}
+.missions-page button:focus-visible,
+.missions-proposal button:focus-visible {
+  outline: 2px solid var(--ez-ring);
+  outline-offset: 2px;
 }
 .missions-form input,
 .missions-form textarea,
 .missions-form select {
   font: inherit;
+  font-weight: 400;
   color: var(--ez-foreground);
   background: var(--ez-surface);
   border: 1px solid var(--ez-border);
@@ -94,7 +244,7 @@
 }
 .missions-form textarea {
   resize: vertical;
-  min-height: 95px;
+  min-height: 84px;
 }
 .missions-form .missions-check {
   display: flex;
@@ -164,6 +314,17 @@
   .missions-actions {
     align-items: stretch;
     flex-direction: column;
+  }
+  .missions-review dl > div {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .missions-form .missions-nav button {
+    flex: 1 1 auto;
+  }
+  .missions-form .missions-nav .missions-close {
+    order: 1;
+    flex-basis: 100%;
+    margin-right: 0;
   }
   .missions-card,
   .missions-proposal {

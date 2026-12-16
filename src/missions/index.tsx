@@ -1,12 +1,25 @@
-import { useState } from "react";
-import type { MissionMode } from "../../server/src/agent-protocol";
+import { useEffect, useRef, useState } from "react";
+import { ArrowLeft, ArrowRight, Folder, Target, Users } from "lucide-react";
+import type { MissionMode, ProjectView } from "../../server/src/agent-protocol";
 import { AGENT_LIMITS } from "../protocol-lite";
-import type { MessageView } from "../../server/src/protocol";
+import type { BotView, MessageView } from "../../server/src/protocol";
 import { statuses, uid } from "../api";
 import type { AgentsOutcome, Port } from "../port";
 import { Mascot } from "../Mascot";
 import { CommandFeedback, useMissionCommand } from "./command";
 import "./missions.css";
+
+type MissionDraft = {
+  projectId: string;
+  goal: string;
+  mode: MissionMode;
+  leadBotId: string;
+};
+const STAGES = [
+  { id: "prepare", step: "Préparer", title: "Préparer la mission" },
+  { id: "verify", step: "Vérifier", title: "Vérifier avant de confier" },
+] as const;
+type Stage = (typeof STAGES)[number]["id"];
 
 export function MissionForm({
   port,
@@ -19,45 +32,74 @@ export function MissionForm({
   done?: () => void;
   cancel?: () => void;
 }) {
-  const [goal, setGoal] = useState(message?.handoff?.goal ?? "");
-  const [projectId, setProject] = useState("");
-  const [mode, setMode] = useState<MissionMode>(
-    message?.handoff?.coordinated ? "coordinated" : "direct",
-  );
-  const [leadBotId, setLead] = useState("");
+  const [draft, setDraft] = useState<MissionDraft>({
+    projectId: "",
+    goal: message?.handoff?.goal ?? "",
+    mode: message?.handoff?.coordinated ? "coordinated" : "direct",
+    leadBotId: "",
+  });
+  const [stage, setStage] = useState<Stage>("prepare");
+  const form = useRef<HTMLFormElement>(null),
+    heading = useRef<HTMLHeadingElement>(null),
+    goalField = useRef<HTMLTextAreaElement>(null),
+    moved = useRef(false);
+  useEffect(() => {
+    if (moved.current) heading.current?.focus();
+  }, [stage]);
   const command = useMissionCommand(port);
   const projects =
     port.agents?.projects.filter((project) => !project.archived) ?? [];
   const candidates = port.view.bots.filter((bot) => bot.id !== "mino");
+  const project = projects.find((p) => p.id === draft.projectId);
+  const lead = candidates.find((bot) => bot.id === draft.leadBotId);
+  const goal = draft.goal.trim();
+  // The verification can outlive its choices: a folder archived or a Bot deleted elsewhere.
+  let problem: string | null = null;
+  if (!project)
+    problem = "Ce dossier n’est plus disponible. Revenez en choisir un autre.";
+  else if (draft.mode === "coordinated" && !lead)
+    problem =
+      "Ce responsable n’est plus disponible. Revenez en choisir un autre.";
+  const index = STAGES.findIndex((s) => s.id === stage);
+  const set = (patch: Partial<MissionDraft>) =>
+    setDraft((current) => ({ ...current, ...patch }));
+  const go = (next: Stage) => {
+    moved.current = true;
+    setStage(next);
+  };
   function completed(outcome: AgentsOutcome) {
     if (outcome.kind === "accepted") {
       done?.();
       port.go({ page: "missions", missionId: outcome.result.id });
     }
   }
+  // Only the fields of the prepare stage are in the form, so the browser checks only them.
+  function verify() {
+    goalField.current?.setCustomValidity(
+      draft.goal && !goal ? "Écrivez l’objectif." : "",
+    );
+    if (form.current?.reportValidity()) go("verify");
+  }
   return (
     <form
+      ref={form}
       className="missions-form"
       onSubmit={(event) => {
         event.preventDefault();
-        if (
-          command.locked ||
-          !goal.trim() ||
-          !projects.some((project) => project.id === projectId) ||
-          (mode === "coordinated" &&
-            !candidates.some((bot) => bot.id === leadBotId))
-        )
-          return;
+        if (stage === "prepare") return verify();
+        if (command.locked || problem) return;
         void command
           .send({
             type: "mission.create",
             requestId: uid(),
-            projectId,
-            goal: goal.trim(),
-            mode,
+            projectId: draft.projectId,
+            goal,
+            mode: draft.mode,
             model: null,
             effort: null,
-            ...(mode === "coordinated" ? { leadBotId } : {}),
+            ...(draft.mode === "coordinated"
+              ? { leadBotId: draft.leadBotId }
+              : {}),
             ...(message ? { origin: { messageId: message.id } } : {}),
           })
           .then((outcome) => {
@@ -65,12 +107,22 @@ export function MissionForm({
           });
       }}
     >
-      <p>
-        Préparez l’objectif et choisissez un dossier. Le travail commencera
-        après « Confier la mission ».
-      </p>
-      {!projects.length && (
-        <p>
+      <ol className="missions-steps">
+        {STAGES.map((s, i) => (
+          <li
+            key={s.id}
+            className={i <= index ? "reached" : undefined}
+            aria-current={s.id === stage ? "step" : undefined}
+          >
+            {s.step}
+          </li>
+        ))}
+      </ol>
+      <h3 ref={heading} tabIndex={-1}>
+        Étape {index + 1} sur {STAGES.length} · {STAGES[index]?.title}
+      </h3>
+      {stage === "prepare" && !projects.length && (
+        <p className="missions-hint">
           Ajoutez d’abord un dossier dans{" "}
           <button type="button" onClick={() => port.go({ page: "projects" })}>
             Projets
@@ -79,82 +131,207 @@ export function MissionForm({
         </p>
       )}
       <fieldset disabled={command.locked}>
-        <label>
-          Dossier de la mission
-          <select
-            required
-            value={projectId}
-            onChange={(event) => {
-              setProject(event.target.value);
-              setLead(
-                projects.find((project) => project.id === event.target.value)
-                  ?.leadBotId ?? "",
-              );
-            }}
-          >
-            <option value="">Choisir un dossier</option>
-            {projects.map((project) => (
-              <option key={project.id} value={project.id}>
-                {project.name}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label>
-          Objectif à confier
-          <textarea
-            required
-            maxLength={AGENT_LIMITS.goalChars}
-            rows={4}
-            value={goal}
-            onChange={(event) => setGoal(event.target.value)}
+        {stage === "prepare" ? (
+          <>
+            <label>
+              Objectif à confier
+              <textarea
+                ref={goalField}
+                required
+                maxLength={AGENT_LIMITS.goalChars}
+                rows={3}
+                value={draft.goal}
+                onChange={(event) => {
+                  event.target.setCustomValidity("");
+                  set({ goal: event.target.value });
+                }}
+              />
+            </label>
+            <label>
+              Dossier de la mission
+              <select
+                required
+                value={draft.projectId}
+                onChange={(event) =>
+                  set({
+                    projectId: event.target.value,
+                    leadBotId:
+                      projects.find((p) => p.id === event.target.value)
+                        ?.leadBotId ?? "",
+                  })
+                }
+              >
+                <option value="">Choisir un dossier</option>
+                {projects.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <div className="missions-row">
+              <label>
+                Organisation de la mission
+                <select
+                  value={draft.mode}
+                  onChange={(event) =>
+                    set({
+                      mode:
+                        event.target.value === "coordinated"
+                          ? "coordinated"
+                          : "direct",
+                    })
+                  }
+                >
+                  <option value="direct">Un exécutant</option>
+                  <option value="coordinated">Avec un responsable</option>
+                </select>
+              </label>
+              {draft.mode === "coordinated" && (
+                <label>
+                  Responsable de la mission
+                  <select
+                    required
+                    value={draft.leadBotId}
+                    onChange={(event) => set({ leadBotId: event.target.value })}
+                  >
+                    <option value="">Choisir un Bot</option>
+                    {candidates.map((bot) => (
+                      <option key={bot.id} value={bot.id}>
+                        {bot.name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
+            </div>
+            {draft.mode === "coordinated" && !candidates.length && (
+              <p className="missions-hint">
+                Créez un Bot autre que Mino pour coordonner la mission.
+              </p>
+            )}
+          </>
+        ) : (
+          <MissionReview
+            goal={goal}
+            project={project}
+            mode={draft.mode}
+            lead={lead}
           />
-        </label>
-        <label>
-          Organisation de la mission
-          <select
-            value={mode}
-            onChange={(event) =>
-              setMode(
-                event.target.value === "coordinated" ? "coordinated" : "direct",
-              )
-            }
-          >
-            <option value="direct">Un exécutant</option>
-            <option value="coordinated">Avec un responsable</option>
-          </select>
-        </label>
-        {mode === "coordinated" && (
-          <label>
-            Responsable de la mission
-            <select
-              required
-              value={leadBotId}
-              onChange={(event) => setLead(event.target.value)}
-            >
-              <option value="">Choisir un Bot</option>
-              {candidates.map((bot) => (
-                <option key={bot.id} value={bot.id}>
-                  {bot.name}
-                </option>
-              ))}
-            </select>
-          </label>
         )}
-        {mode === "coordinated" && !candidates.length && (
-          <p>Créez un Bot autre que Mino pour coordonner la mission.</p>
-        )}
-        <button type="submit" disabled={!projects.length}>
-          Confier la mission
-        </button>
       </fieldset>
+      {stage === "verify" &&
+        (problem ? (
+          <p className="ez-notice" role="status">
+            {problem}
+          </p>
+        ) : (
+          <p className="missions-hint">
+            Le travail commence après « Confier la mission ». Vous le suivrez
+            ensuite dans sa fiche.
+          </p>
+        ))}
       <CommandFeedback command={command} afterRetry={completed} />
-      {cancel && (
-        <button type="button" disabled={command.sending} onClick={cancel}>
-          Fermer la préparation
-        </button>
-      )}
+      <div className="missions-nav">
+        {cancel && (
+          <button
+            type="button"
+            className="missions-close"
+            disabled={command.sending}
+            onClick={cancel}
+          >
+            Fermer la préparation
+          </button>
+        )}
+        {stage === "prepare" ? (
+          <button
+            type="button"
+            className="missions-primary"
+            disabled={!projects.length}
+            onClick={verify}
+          >
+            Vérifier
+            <ArrowRight size={16} aria-hidden="true" />
+          </button>
+        ) : (
+          <>
+            <button
+              type="button"
+              disabled={command.locked}
+              onClick={() => go("prepare")}
+            >
+              <ArrowLeft size={16} aria-hidden="true" />
+              Modifier
+            </button>
+            <button
+              type="submit"
+              className="missions-primary"
+              disabled={command.locked || Boolean(problem)}
+              // The second click of a double click on « Vérifier » lands here: only a single click confirms.
+              onClick={(event) => {
+                if (event.detail > 1) event.preventDefault();
+              }}
+            >
+              Confier la mission
+              <ArrowRight size={16} aria-hidden="true" />
+            </button>
+          </>
+        )}
+      </div>
     </form>
+  );
+}
+
+function MissionReview({
+  goal,
+  project,
+  mode,
+  lead,
+}: {
+  goal: string;
+  project: ProjectView | undefined;
+  mode: MissionMode;
+  lead: BotView | undefined;
+}) {
+  return (
+    <div className="missions-review">
+      <div className="missions-review-goal">
+        <span>
+          <Target size={15} aria-hidden="true" /> Objectif
+        </span>
+        <p>{goal}</p>
+      </div>
+      <dl>
+        <div>
+          <dt>
+            <Folder size={15} aria-hidden="true" /> Dossier
+          </dt>
+          <dd>
+            <strong>{project?.name ?? "Indisponible"}</strong>
+            {project && <code>{project.path}</code>}
+          </dd>
+        </div>
+        <div>
+          <dt>
+            <Users size={15} aria-hidden="true" /> Organisation
+          </dt>
+          <dd>
+            {mode === "direct" ? (
+              <strong>Un exécutant</strong>
+            ) : (
+              <span className="missions-review-lead">
+                {lead && (
+                  <Mascot shape={lead.shape} color={lead.color} size={24} />
+                )}
+                <span>
+                  <strong>{lead?.name ?? "Indisponible"}</strong> responsable
+                </span>
+              </span>
+            )}
+          </dd>
+        </div>
+      </dl>
+    </div>
   );
 }
 
