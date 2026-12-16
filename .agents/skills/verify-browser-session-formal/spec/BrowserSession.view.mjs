@@ -25,6 +25,7 @@ export function state(v) {
   if (v.releaseReadPc === 'on_page') tags.push('relecture apres relache');
   if (v.suspendPc === 'pausing') tags.push('gel en cours');
   else if (v.suspendPc === 'unpausing_claim') tags.push('degel pour prise de main');
+  else if (v.suspendPc === 'unpausing_fail') tags.push('degel apres gel non confirme');
   if (v.agentAskPc === 'woke_ok') tags.push('reveil approbation fini');
 
   const base =
@@ -46,14 +47,15 @@ export function step(action, from, to) {
         : to.suspendPc === 'unpausing_claim' ? 'gel termine pendant une prise de main (tente le degel)'
         : 'gel termine sur session fermee';
     case 'SuspendPauseFail':
-      return to.suspendPc === 'unpausing_claim' ? 'echec du gel pendant une prise de main (tente le degel)'
-        : to.suspendPc === 'unpausing_fail' ? 'echec du gel (nettoyage)'
-        : 'echec du gel sur session fermee';
+      return to.suspendPc === 'unpausing_fail' ? 'gel non confirme (tente le degel)' : 'gel non confirme sur session fermee';
     case 'SuspendUnpauseForClaimOk': return 'degel reussi pour la prise de main';
     case 'SuspendUnpauseForClaimFail':
       return to.mode === 'paused' ? 'echec du degel (abandonne la prise de main, passe en veille)'
         : 'echec du degel sur session fermee';
-    case 'SuspendUnpauseAfterFailDone': return 'nettoyage apres echec du gel';
+    case 'SuspendUnpauseAfterFailDone': return 'degel reussi apres gel non confirme';
+    case 'SuspendUnpauseAfterFailLost':
+      return to.mode === 'closed' && from.mode !== 'closed' ? 'ni gel ni degel confirmes (la session se ferme)'
+        : 'degel non confirme sur session fermee';
     case 'AskApprovalSync': return 'le Bot demande une approbation PC';
     case 'AskApprovalWakeStart': return 'le Bot reveille la session pour demander une approbation PC';
     case 'AskResumeSerialBegin':
@@ -77,7 +79,8 @@ export function step(action, from, to) {
         : 'degel termine mais action Bot annulee (session fermee)';
     case 'ActUnpauseFail': return 'echec du degel pour action Bot';
     case 'ActFinish': return 'action Bot terminee';
-    case 'TakeoverStart': return 'une personne demande la main';
+    case 'TakeoverStart':
+      return from.approval ? 'une personne demande la main (approbation PC refusee avant publication)' : 'une personne demande la main';
     case 'TakeoverWakeStart': return 'une personne reveille la session pour prendre la main';
     case 'TakeoverResumeSerialBegin':
       return to.mode === 'closed' ? 'reveil prise de main annule (session fermee)'
@@ -88,7 +91,9 @@ export function step(action, from, to) {
         : 'degel prise de main annule (session fermee)';
     case 'TakeoverResumeUnpauseFail': return 'echec du degel pour prise de main';
     case 'TakeoverAfterWake':
-      return to.mode === 'pausing_agent' ? 'prise de main reclamee apres reveil' : 'prise de main refusee apres reveil';
+      return to.mode !== 'pausing_agent' ? 'prise de main refusee apres reveil'
+        : from.approval ? 'prise de main reclamee apres reveil (approbation PC refusee avant publication)'
+        : 'prise de main reclamee apres reveil';
     case 'TakeoverBarrierPass': return 'file serie videe pour la pause du Bot';
     case 'TakeoverConfirmOk':
       return to.mode === 'control' ? 'pause du Bot confirmee (bail accorde)' : 'confirmation ignoree (demande obsolete)';
@@ -98,7 +103,7 @@ export function step(action, from, to) {
         : 'timeout/echec ignore (demande obsolete)';
     case 'ReleaseTakeover': return 'la personne rend ou revoque la main';
     case 'ReleaseReadSerialBegin':
-      return to.releaseReadPc === 'on_page' ? 'relecture de la page apres relache' : 'relecture ignoree (session fermee)';
+      return to.releaseReadPc === 'on_page' ? 'relecture de la page apres relache' : 'relecture ignoree (session fermee ou en veille)';
     case 'ReleaseReadFinish': return 'relecture apres relache terminee';
     case 'HumanInputStart': return 'saisie humaine planifiee';
     case 'HumanInputSerialBegin':

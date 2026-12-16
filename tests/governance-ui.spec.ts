@@ -152,7 +152,7 @@ test("une règle de lecture se crée, reste après un rechargement et se révoqu
   page,
   request,
 }) => {
-  await openGovernance(page, "Règles d’approbation");
+  await openGovernance(page, "Règles");
   await expect(page.getByText("Aucune règle pour le moment.")).toBeVisible();
   const form = page.getByRole("form", { name: "Nouvelle règle de lecture" });
   await form.getByLabel("Service").fill("gmail");
@@ -188,7 +188,7 @@ test("une règle de lecture se crée, reste après un rechargement et se révoqu
   );
 
   await page.reload();
-  await openGovernance(page, "Règles d’approbation");
+  await openGovernance(page, "Règles");
   const revoke = rules.getByRole("button", {
     name: "Révoquer la règle GMAIL_FETCH_EMAILS (Ce fil : Nova · Fil principal)",
   });
@@ -267,7 +267,7 @@ test("le journal d’audit montre les vraies décisions et se filtre par décisi
     )
     .toEqual(["approved_rule", "refused_manual"]);
 
-  await openGovernance(page, "Journal d’audit");
+  await openGovernance(page, "Journal");
   const table = page.getByRole("table", { name: "Journal d’audit" });
   await expect(table.getByRole("row")).toHaveCount(3);
   await expect(table.getByRole("button")).toHaveCount(0);
@@ -325,10 +325,10 @@ test("la simulation what-if d’une lecture en attente ne change rien et montre 
     ).rules;
   const before = { rules: await rules(), audit: await audit(request) };
 
-  await openGovernance(page, "Règles d’approbation");
+  await openGovernance(page, "Règles");
   await page
     .getByRole("button", {
-      name: "Simuler (what-if) GMAIL_FETCH_EMAILS pour Nova",
+      name: "Simuler GMAIL_FETCH_EMAILS pour Nova",
     })
     .click();
   const result = page.getByLabel("Simulation de GMAIL_FETCH_EMAILS");
@@ -388,7 +388,7 @@ test("les budgets, l’usage du jour et les lectures distinguent le coût inconn
       },
     ]);
 
-  await openGovernance(page, "Budgets, coûts et outils");
+  await openGovernance(page, "Coûts et budgets");
   const budget = page.getByRole("article", { name: "Budget openai" });
   await expect(budget).toContainText(/2\s*\/\s*200 appels/);
   await expect(budget.getByRole("progressbar")).toHaveAttribute(
@@ -589,7 +589,7 @@ test("un modèle local s’affiche « Local (0,00 $) » et ne change pas le coû
       },
     }),
   );
-  await openGovernance(page, "Budgets, coûts et outils");
+  await openGovernance(page, "Coûts et budgets");
   const local = page.getByRole("article", {
     name: "Usage Local (Ollama / vLLM)",
   });
@@ -626,7 +626,7 @@ test("un Bot supprimé pendant la saisie d’une règle ne reste pas dans sa por
     (bot) => bot.name === "Éphémère",
   );
   expect(created).toBeTruthy();
-  await openGovernance(page, "Règles d’approbation");
+  await openGovernance(page, "Règles");
   const form = page.getByRole("form", { name: "Nouvelle règle de lecture" });
   await form.getByLabel("Service").fill("gmail");
   await form.getByLabel("Lecture autorisée").fill("GMAIL_FETCH_EMAILS");

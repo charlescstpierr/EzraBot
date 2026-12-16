@@ -428,12 +428,8 @@ test('POST /:id/approval answers the agent step shown on the page; the session v
   }
 });
 
-test('the suspend reply tells the real session: a step the Bot asks while Podman freezes comes back in it', async () => {
-  // `busy` runs only before `driver.pause`: the Bot can still ask for approval while it waits. This race is a product
-  // defect tracked in #230; the test only checks that the reply says what the session holds. When #230 is fixed, this
-  // test changes with it: a red here then is the fix, not a regression.
+test('the suspend reply tells the real session: a step the Bot asks while Podman freezes is refused busy and never comes back in it', async () => {
   const { fake, registry, http, open } = await setup();
-  const stop = new AbortController();
   let thaw = () => {};
   const frozen = new Promise<void>(resolve => { thaw = resolve; });
   let pausing = false;
@@ -442,22 +438,17 @@ test('the suspend reply tells the real session: a step the Bot asks while Podman
     await open('s1');
     const suspending = http.call('POST', '/api/browser-sessions/s1/suspend');
     await until(() => pausing, 2_000);
-    const waiting = registry.askApproval('s1', { action: 'click', detail: 'Cliquer sur « #ok »' }, stop.signal);
-    const asked = registry.list().find(session => session.sessionId === 's1')?.approval;
-    assert.ok(asked, 'the Bot opened its step while the container froze');
+    const asked = await registry.askApproval('s1', { action: 'click', detail: 'Cliquer sur « #ok »' }, undefined, 500);
+    assert.deepEqual([asked.ok, !asked.ok && asked.code], [false, 'busy'], 'the Bot gets busy at once instead of a step the PC could answer');
+    assert.equal(registry.list().find(session => session.sessionId === 's1')?.approval, null);
     thaw();
     const suspended = await suspending;
     const reply = await body(suspended);
     const listed = (await (await http.call('GET', '/api/browser-sessions')).json() as { sessions: BrowserSessionView[] }).sessions;
-    assert.deepEqual([suspended.status, reply.ok, reply.session?.mode], [200, true, 'paused']);
-    assert.deepEqual([Object.keys(reply.session?.approval ?? {}).sort(), reply.session?.approval], [APPROVAL_FIELDS, asked]);
+    assert.deepEqual([suspended.status, reply.ok, reply.session?.mode, reply.session?.approval], [200, true, 'paused', null]);
     assert.deepEqual(reply.session, listed.find(session => session.id === 's1'), 'the whole session, as the list gives it');
-    stop.abort();
-    assert.equal((await waiting).ok, false);
   } finally {
-    // A failed check must not leave the step waiting on its 120-second timer: aborting settles it at once.
     thaw();
-    stop.abort();
     await registry.closeAll();
     await http.close();
   }

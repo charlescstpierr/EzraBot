@@ -73,17 +73,17 @@ export function VaultNotice({ persistent }: { persistent: boolean }) {
       <ShieldCheck size={16} aria-hidden="true" />
       {persistent ? (
         <span>
-          <strong>Trousseau chiffré du système.</strong> Les clés et les jetons
-          sont chiffrés par le trousseau de ce PC et reviennent au prochain
-          démarrage. Aucun secret n’est écrit en clair sur disque.
+          <strong>Trousseau chiffré du système.</strong> Clés et jetons restent
+          chiffrés sur ce PC et reviennent au prochain démarrage. Rien en clair
+          sur disque.
         </span>
       ) : (
         <span>
           <strong>
             Mémoire de session uniquement, rien en clair sur disque.
           </strong>{" "}
-          Le trousseau chiffré du système n’est pas disponible : les clés et les
-          jetons restent en mémoire jusqu’à l’arrêt d’EzraBot.
+          Sans trousseau chiffré, clés et jetons restent en mémoire jusqu’à
+          l’arrêt d’EzraBot.
         </span>
       )}
     </p>

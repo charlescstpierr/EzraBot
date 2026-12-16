@@ -104,9 +104,8 @@ export function WhatIfPanel({ port }: { port: Port }) {
     <section aria-label="Simulation des règles">
       <h2>Simuler une règle</h2>
       <p className="ez-gov-lead">
-        La simulation lit la politique sans rien changer : aucune règle, aucune
-        ligne d’audit, aucun budget, aucun appel au fournisseur. Une règle ne
-        couvre jamais une action déjà en attente.
+        La simulation ne change rien et n’appelle aucun fournisseur. Une
+        nouvelle règle ne couvre pas une action déjà en attente.
       </p>
       {!open.length ? (
         <p className="ez-gov-empty">Aucune proposition en attente.</p>
@@ -121,7 +120,7 @@ export function WhatIfPanel({ port }: { port: Port }) {
               <button
                 className="outline"
                 disabled={busy === proposal.id}
-                aria-label={`Simuler (what-if) ${proposal.toolSlug} pour ${botName(proposal.botId)}`}
+                aria-label={`Simuler ${proposal.toolSlug} pour ${botName(proposal.botId)}`}
                 onClick={() => {
                   setBusy(proposal.id);
                   void simulate(proposal)
@@ -134,7 +133,7 @@ export function WhatIfPanel({ port }: { port: Port }) {
                     .finally(() => setBusy(""));
                 }}
               >
-                Simuler (what-if)
+                Simuler
                 <FlaskConical size={14} />
               </button>
               {results[proposal.id] && (

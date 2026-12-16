@@ -118,6 +118,7 @@ type Session = {
   approval: { view: AgentApproval; settle(result: SessionResult): void } | null;
   lastFrame: Frame | null;
   lastActivityAt: number;
+  suspending: boolean;
   /** Every step that touches the container runs here, one after the other. */
   queue: Promise<unknown>;
 };
@@ -141,6 +142,7 @@ const fail = (code: SessionCode, message: string): SessionResult<never> => ({ ok
 const CLOSED = fail('closed', 'La session de navigateur est fermée.');
 /** The agent's turn ended: its waiting approval or step stops, and nothing reaches the page. */
 const STOPPED = fail('denied', 'Le tour s’est arrêté. Rien n’a été fait.');
+const SUSPENDING = fail('busy', 'La session se met en veille : le Bot ne demande pas l’accord du PC maintenant.');
 
 function inputProblem(input: PageInput): string | null {
   if (input.kind === 'text') return input.text.length > 0 && input.text.length <= TEXT_MAX_UNITS ? null : `Le texte compte de 1 à ${TEXT_MAX_UNITS} caractères.`;
@@ -205,7 +207,6 @@ export function createBrowserSessionRegistry(options: BrowserSessionRegistryOpti
 
   /** `close` may run while a driver call is awaited; re-read the mode so a late transition never reopens a closed session. */
   const closedMeanwhile = (session: Session) => session.mode === 'closed';
-  /** A suspend that could not thaw the container after a takeover claimed it leaves it `paused`. */
   const frozenMeanwhile = (session: Session) => session.mode === 'paused';
 
   const busy = (session: Session) => session.viewers.size > 0 || session.inFlightActions > 0 || session.claim || session.approval
@@ -217,19 +218,31 @@ export function createBrowserSessionRegistry(options: BrowserSessionRegistryOpti
     ? fail('takeover_pending', 'Une personne prend la main : le Bot attend.')
     : session.mode === 'control' ? fail('human_control', 'Une personne a la main : le Bot attend qu’elle la rende.') : null;
 
+  function approvalBlocked(session: Session) {
+    if (closedMeanwhile(session)) return CLOSED;
+    const blocked = agentBlocked(session);
+    if (blocked) return blocked;
+    if (session.approval) return fail('busy', 'Une autre action du Bot attend déjà la réponse du PC.');
+    return session.suspending && session.mode !== 'paused' ? SUSPENDING : null;
+  }
+
   /** Drops the claim and its lease in the same step as the mode, so the two never disagree. */
   function dropClaim(session: Session, mode: 'observing' | 'closed') {
     session.claim = null;
     transition(session, mode);
   }
 
-  /** Ends the agent's wait for the PC. A takeover or a close ends it with a refusal, so the agent never acts on a late approval. */
-  function settleApproval(session: Session, result: SessionResult) {
+  /** The caller publishes the settled state, either alone or with a mode change. */
+  function detachApproval(session: Session, result: SessionResult) {
     const pending = session.approval;
-    if (!pending) return;
+    if (!pending) return false;
     session.approval = null;
     pending.settle(result);
-    changed(session);
+    return true;
+  }
+
+  function settleApproval(session: Session, result: SessionResult) {
+    if (detachApproval(session, result)) changed(session);
   }
 
   /**
@@ -240,16 +253,15 @@ export function createBrowserSessionRegistry(options: BrowserSessionRegistryOpti
     const found = live(sessionId);
     if (!found.ok) return found;
     const session = found.value;
-    const blocked = agentBlocked(session);
+    const blocked = approvalBlocked(session);
     if (blocked) return blocked;
-    if (session.approval) return fail('busy', 'Une autre action du Bot attend déjà la réponse du PC.');
     if (request.detail.length === 0 || request.detail.length > APPROVAL_DETAIL_UNITS) return fail('bad_input', `La demande au PC compte de 1 à ${APPROVAL_DETAIL_UNITS} caractères.`);
     if (signal?.aborted) return STOPPED;
     if (session.mode === 'paused') {
       const woke = await resume(sessionId);
       if (!woke.ok) return woke;
       if (signal?.aborted) return STOPPED;
-      const late = agentBlocked(session) ?? (session.approval ? fail('busy', 'Une autre action du Bot attend déjà la réponse du PC.') : null);
+      const late = approvalBlocked(session) ?? (frozenMeanwhile(session) ? SUSPENDING : null);
       if (late) return late;
     }
     const view: AgentApproval = { id: randomUUID(), action: request.action, detail: request.detail, requestedAt: now() };
@@ -387,7 +399,7 @@ export function createBrowserSessionRegistry(options: BrowserSessionRegistryOpti
       }
       session = {
         id: sessionId, containerName, target, page, origin, mode: 'observing', generation: 1, url: href, viewers: new Map(), inFlightActions: 0, claim: null, claims: 0, uncertain: [],
-        approval: null, lastFrame: early.lastFrame, lastActivityAt: now(), queue: Promise.resolve(),
+        approval: null, lastFrame: early.lastFrame, lastActivityAt: now(), suspending: false, queue: Promise.resolve(),
       };
       sessions.set(sessionId, session);
       return ok(info(session));
@@ -406,32 +418,40 @@ export function createBrowserSessionRegistry(options: BrowserSessionRegistryOpti
     const session = found.value;
     const early = busy(session);
     if (early) return early;
-    return serial(session, async () => {
+    const result = await serial(session, async () => {
       if (session.mode === 'closed') return CLOSED;
       if (session.mode === 'paused') return ok(info(session));
       const late = busy(session);
       if (late) return late;
-      const frozen = await driver.pause(session.containerName);
-      if (closedMeanwhile(session)) return CLOSED;
-      if (session.claim) {
-        // A takeover claimed the session while Podman froze it. It waits for this step, so thaw before it can grant a lease.
-        if (await driver.unpause(session.containerName)) {
-          if (closedMeanwhile(session)) return CLOSED;
-          // The container thawed for the takeover that raced this suspend; a revoke meanwhile does not make this suspend succeed.
-          return fail('busy', 'Une prise de main a interrompu la mise en veille.');
-        }
+      session.suspending = true;
+      try {
+        const frozen = await driver.pause(session.containerName);
         if (closedMeanwhile(session)) return CLOSED;
+        if (frozen && !session.claim) {
+          transition(session, 'paused');
+          return ok(info(session));
+        }
+        const claimed = session.claim !== null;
+        const thawed = await driver.unpause(session.containerName);
+        if (closedMeanwhile(session)) return CLOSED;
+        if (thawed) {
+          return claimed
+            ? fail('busy', 'Une prise de main a interrompu la mise en veille.')
+            : fail('failed', `Podman n’a pas gelé le conteneur ${session.containerName}.`);
+        }
+        if (!frozen) return { closing: close(session.id) };
         session.claim = null;
         transition(session, 'paused');
         return fail('failed', `Podman n’a pas réveillé le conteneur ${session.containerName}.`);
+      } finally {
+        session.suspending = false;
       }
-      if (!frozen) {
-        await driver.unpause(session.containerName);
-        return fail('failed', `Podman n’a pas gelé le conteneur ${session.containerName}.`);
-      }
-      transition(session, 'paused');
-      return ok(info(session));
     });
+    if (!('closing' in result)) return result;
+    // close() queued removal behind this suspend, so only await it after leaving the queue.
+    const removed = await result.closing;
+    if (!removed.ok) return removed;
+    return fail('failed', `Podman n’a confirmé ni le gel ni le réveil du conteneur ${session.containerName}. La session est fermée.`);
   }
 
   async function resume(sessionId: string): Promise<SessionResult<SessionInfo>> {
@@ -444,8 +464,8 @@ export function createBrowserSessionRegistry(options: BrowserSessionRegistryOpti
   async function close(sessionId: string): Promise<SessionResult> {
     const session = sessions.get(sessionId);
     if (!session) return fail('not_found', `Aucune session de navigateur « ${sessionId} ».`);
+    detachApproval(session, CLOSED);
     if (session.mode !== 'closed') dropClaim(session, 'closed');
-    settleApproval(session, CLOSED);
     session.viewers.clear();
     return serial(session, async () => {
       if (sessions.get(sessionId) !== session) return ok(undefined);
@@ -496,8 +516,8 @@ export function createBrowserSessionRegistry(options: BrowserSessionRegistryOpti
     session.claim = claim;
     session.claims += 1;
     session.lastActivityAt = now();
+    detachApproval(session, fail('human_control', 'Une personne a pris la main avant la réponse du PC : le Bot ne fait pas cette action.'));
     transition(session, 'pausing_agent');
-    settleApproval(session, fail('human_control', 'Une personne a pris la main avant la réponse du PC : le Bot ne fait pas cette action.'));
 
     const verdict = await agentPaused(session, controllerId, confirmAgentPause, pauseTimeoutMs);
     if (closedMeanwhile(session)) return CLOSED;
@@ -529,9 +549,9 @@ export function createBrowserSessionRegistry(options: BrowserSessionRegistryOpti
     if (!claim || (request.reason === 'disconnect' && claim.controllerId !== request.controllerId)) return quiet();
     dropClaim(session, 'observing');
     session.lastActivityAt = now();
-    const read = await serial(session, () => closedMeanwhile(session) ? Promise.resolve(CLOSED) : readPage(session, SNAPSHOT_BYTES));
+    const read = await serial(session, async () => (closedMeanwhile(session) || frozenMeanwhile(session) ? null : await readPage(session, SNAPSHOT_BYTES)));
     if (closedMeanwhile(session)) return CLOSED;
-    return ok({ session: info(session), snapshot: read.ok ? read.value : null, uncertain: [...session.uncertain] });
+    return ok({ session: info(session), snapshot: read?.ok ? read.value : null, uncertain: [...session.uncertain] });
   }
 
   /**

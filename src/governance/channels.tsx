@@ -27,8 +27,8 @@ const LABELS: Record<ChannelStatus["kind"], string> = {
   slack: "Slack",
 };
 const TRANSPORT: Record<ChannelStatus["kind"], string> = {
-  telegram: "Long-polling sortant, aucun webhook.",
-  slack: "Socket Mode sortant, aucune URL publique.",
+  telegram: "Connexion sortante seulement, aucune adresse publique.",
+  slack: "Connexion sortante seulement, aucune adresse publique.",
 };
 const STATES: Record<ChannelStatus["state"], string> = {
   unconfigured: "Non configuré",
@@ -101,12 +101,9 @@ export function Channels({
   return (
     <>
       <p className="ez-gov-lead">
-        Telegram et Slack reçoivent des messages seulement des comptes de la
-        liste autorisée. Les jetons saisis ici sont chiffrés par le trousseau du
-        système (safeStorage), ou gardés en mémoire jusqu’à l’arrêt d’EzraBot si
-        le trousseau manque. Une variable d’environnement du serveur reste
-        prioritaire. Aucun jeton n’est écrit dans la base ni réaffiché. Un canal
-        ne peut jamais approuver une action.
+        Telegram et Slack n’acceptent que les comptes de la liste autorisée. Un
+        canal ne peut jamais approuver une action. Les jetons ne sont jamais
+        réaffichés. Une valeur fixée sur le serveur reste prioritaire.
       </p>
       {error && (
         <p className="notice" role="alert">

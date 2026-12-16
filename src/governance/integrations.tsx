@@ -40,9 +40,8 @@ export function Integrations({ port }: { port: Port }) {
   return (
     <>
       <p className="ez-gov-lead">
-        Chaque intégration s’active ici, sans redémarrer EzraBot. Une valeur
-        réglée par une variable d’environnement du serveur reste prioritaire et
-        ne se change pas depuis cette page. Les clés ne sont jamais réaffichées.
+        Chaque intégration s’active sans redémarrer EzraBot. Une valeur fixée
+        sur le serveur reste prioritaire. Les clés ne sont jamais réaffichées.
       </p>
       {remote.error && (
         <p className="notice" role="alert">
@@ -132,7 +131,7 @@ function HonchoCard({ view, onView }: CardProps) {
       status={honcho.configured ? "Activée" : "Non configurée"}
       on={honcho.configured}
       source={honcho.source}
-      hint="Les Bots retiennent ce que vous leur confiez d’une conversation à l’autre, avec votre accord pour chaque Bot."
+      hint="Les Bots retiennent ce que vous leur confiez, avec votre accord pour chaque Bot."
     >
       <ConfigForm
         label="Configurer Honcho"
@@ -211,7 +210,7 @@ function WebSearchCard({ view, onView }: CardProps) {
       }
       on={search.configured}
       source={search.source}
-      hint="Les Bots lisent les résultats d’un moteur de recherche. Chaque recherche compte dans un budget du jour."
+      hint="Les Bots lisent les résultats d’un moteur de recherche. Chaque recherche compte dans le budget du jour."
     >
       <ConfigForm
         label="Configurer la recherche web"
@@ -322,7 +321,7 @@ function PodmanCard({ view, onView }: CardProps) {
       status={podman.configured ? "Configuré" : "Non configuré"}
       on={podman.configured}
       source={podman.source}
-      hint="Le navigateur des Bots et le bac à sable des missions tournent dans des conteneurs Podman, isolés du reste du PC."
+      hint="Le navigateur des Bots et le bac à sable des missions tournent isolés du reste du PC."
     >
       <p className="ez-gov-costs">
         <span
@@ -357,8 +356,7 @@ function PodmanCard({ view, onView }: CardProps) {
         <code>{podman.podmanBin}</code>
       </div>
       <p className="ez-gov-hint">
-        Le binaire se règle sur le serveur avec MINO_PODMAN_BIN, jamais depuis
-        cette page.
+        Le programme Podman se choisit sur le serveur (MINO_PODMAN_BIN).
       </p>
       {error && (
         <p className="notice" role="alert">
@@ -431,7 +429,7 @@ function MobileCard({ view, onView }: CardProps) {
       }
       on={mobile.running}
       source={mobile.source}
-      hint="Le téléphone joint ce PC par une adresse HTTPS privée, par exemple celle de Tailscale, avec un certificat qu’il approuve."
+      hint="Le téléphone joint ce PC par une adresse HTTPS privée, par exemple Tailscale, avec un certificat approuvé."
     >
       {mobile.lastError && (
         <p className="notice" role="alert">

@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import {
   ArrowRight,
   ChevronRight,
@@ -24,6 +25,63 @@ const THEME_CHOICES: [ThemePreference, string][] = [
   ["light", "Clair"],
   ["dark", "Sombre"],
 ];
+
+/** One settings row: an icon, a label with an optional second line, and a chevron. A link with `href`, else a button. */
+function PrefRow({
+  icon,
+  label,
+  sub,
+  href,
+  onClick,
+}: {
+  icon: ReactNode;
+  label: string;
+  sub?: string;
+  href?: string;
+  onClick?: () => void;
+}) {
+  const body = (
+    <>
+      <span className="ez-pref-icon" aria-hidden="true">
+        {icon}
+      </span>
+      <span className="ez-pref-label">
+        {label}
+        {sub && (
+          <>
+            {" "}
+            <span className="ez-pref-sub">{sub}</span>
+          </>
+        )}
+      </span>
+      <ChevronRight size={15} className="ez-pref-chevron" aria-hidden="true" />
+    </>
+  );
+  return href ? (
+    <a className="outline ez-pref-row" href={href}>
+      {body}
+    </a>
+  ) : (
+    <button className="outline ez-pref-row" onClick={onClick}>
+      {body}
+    </button>
+  );
+}
+
+function PrefGroup({
+  title,
+  children,
+}: {
+  title: string;
+  children: ReactNode;
+}) {
+  return (
+    <section className="ez-pref-group" aria-label={title}>
+      <h3>{title}</h3>
+      <div className="ez-pref-list">{children}</div>
+    </section>
+  );
+}
 
 /** The body of the Préférences window and of its Ordinateur page. It loads with the pages outside the chat. */
 export function PreferencesModalContent({
@@ -58,10 +116,10 @@ export function PreferencesModalContent({
     return (
       <>
         <Monitor size={32} />
-        <h2>Votre ordinateur, votre espace.</h2>
+        <h2>Ordinateur</h2>
         <p>
-          Le PC conserve les échanges et exécute les missions acceptées. Il doit
-          rester allumé pendant le travail.
+          Ce PC conserve votre historique et doit rester allumé pendant les
+          missions. Le moteur choisi reçoit les données nécessaires à sa réponse.
         </p>
         <div className="info-row">
           <span>Service PC</span>
@@ -81,198 +139,104 @@ export function PreferencesModalContent({
           <ArrowRight size={16} />
         </a>
         <small>
-          Connexion privée HTTPS et Tailscale requise. L’association doit être
-          approuvée sur le PC.
+          Exige une adresse HTTPS privée, par exemple Tailscale. Vous approuvez
+          chaque téléphone sur le PC.
         </small>
-        <button
-          className="outline ez-pref-row"
-          onClick={() => go({ page: "governance", tab: "integrations" })}
-        >
-          <span className="ez-pref-icon" aria-hidden="true">
-            <KeyRound size={17} />
-          </span>
-          <span className="ez-pref-label">Configurer l’accès HTTPS téléphone</span>
-          <ChevronRight
-            size={15}
-            className="ez-pref-chevron"
-            aria-hidden="true"
+        <div className="ez-pref-list">
+          <PrefRow
+            icon={<KeyRound size={17} />}
+            label="Configurer l’accès HTTPS téléphone"
+            onClick={() => go({ page: "governance", tab: "integrations" })}
           />
-        </button>
+        </div>
         <DesktopSettingsPanel rev={view?.rev ?? 0} />
       </>
     );
   return (
     <>
       <Settings size={28} />
-      <h2>Votre espace personnel</h2>
+      <h2>Préférences</h2>
       {port && (
         <>
           <ProfileSection view={port.view} run={run} apply={apply} />
           <VisualPreferences view={port.view} run={run} />
         </>
       )}
-      <p>React et Three.js avec les données conservées sur votre PC.</p>
-      <div className="theme-switch" role="group" aria-label="Apparence">
-        {THEME_CHOICES.map(([choice, label]) => (
-          <button
-            key={choice}
-            aria-pressed={theme.preference === choice}
-            onClick={() => theme.setPreference(choice)}
-          >
-            {label}
-          </button>
-        ))}
-      </div>
-      <div className="ez-pref-list">
-        <a
-          className="outline ez-pref-row"
-          href={`/api/export?threadBotId=${encodeURIComponent(view?.activeBotId ?? "")}`}
-        >
-          <span className="ez-pref-icon" aria-hidden="true">
-            <Download size={16} />
-          </span>
-          <span className="ez-pref-label">Exporter la conversation</span>
-          <ChevronRight
-            size={15}
-            className="ez-pref-chevron"
-            aria-hidden="true"
-          />
-        </a>
+      <section className="ez-pref-group" aria-label="Apparence">
+        <h3>Apparence</h3>
+        <div className="theme-switch" role="group" aria-label="Apparence">
+          {THEME_CHOICES.map(([choice, label]) => (
+            <button
+              key={choice}
+              aria-pressed={theme.preference === choice}
+              onClick={() => theme.setPreference(choice)}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+        <small>Les animations suivent le mouvement réduit du système.</small>
+      </section>
+      <PrefGroup title="Conversation">
         {selectedBot && (
-          <button
-            className="outline ez-pref-row"
+          <PrefRow
+            icon={<SlidersHorizontal size={16} />}
+            label={`Personnaliser ${selectedBot.name}`}
             onClick={() => go({ page: "characters", botId: selectedBot.id })}
-          >
-            <span className="ez-pref-icon" aria-hidden="true">
-              <SlidersHorizontal size={16} />
-            </span>
-            <span className="ez-pref-label">
-              Personnaliser {selectedBot.name}
-            </span>
-            <ChevronRight
-              size={15}
-              className="ez-pref-chevron"
-              aria-hidden="true"
-            />
-          </button>
+          />
         )}
-        <a className="outline ez-pref-row" href="/advanced">
-          <span className="ez-pref-icon" aria-hidden="true">
-            <ExternalLink size={16} />
-          </span>
-          <span className="ez-pref-label">Client de référence</span>
-          <ChevronRight
-            size={15}
-            className="ez-pref-chevron"
-            aria-hidden="true"
-          />
-        </a>
-      </div>
+        <PrefRow
+          icon={<Download size={16} />}
+          label="Exporter la conversation"
+          href={`/api/export?threadBotId=${encodeURIComponent(view?.activeBotId ?? "")}`}
+        />
+      </PrefGroup>
       {port && <ToolConnections port={port} />}
-      <div className="ez-pref-list">
-        <button className="outline ez-pref-row" onClick={openAccess}>
-          <span className="ez-pref-icon" aria-hidden="true">
-            <Eye size={17} />
-          </span>
-          <span className="ez-pref-label">
-            Droits et accès
-            <span className="ez-pref-sub"> : ce qui peut quitter ce PC</span>
-          </span>
-          <ChevronRight
-            size={15}
-            className="ez-pref-chevron"
-            aria-hidden="true"
-          />
-        </button>
-        <button className="outline ez-pref-row" onClick={openComputer}>
-          <span className="ez-pref-icon" aria-hidden="true">
-            <Monitor size={17} />
-          </span>
-          <span className="ez-pref-label">
-            Ordinateur et connexion téléphone
-          </span>
-          <ChevronRight
-            size={15}
-            className="ez-pref-chevron"
-            aria-hidden="true"
-          />
-        </button>
-        <button
-          className="outline ez-pref-row"
+      <PrefGroup title="Droits et sécurité">
+        <PrefRow
+          icon={<Eye size={17} />}
+          label="Droits et accès"
+          sub="Ce qui peut quitter ce PC"
+          onClick={openAccess}
+        />
+        <PrefRow
+          icon={<ShieldCheck size={17} />}
+          label="Gouvernance"
+          sub="Droits, journal et coûts"
           onClick={() => go({ page: "governance" })}
-        >
-          <span className="ez-pref-icon" aria-hidden="true">
-            <ShieldCheck size={17} />
-          </span>
-          <span className="ez-pref-label">
-            Gouvernance
-            <span className="ez-pref-sub"> : droits, journal et coûts</span>
-          </span>
-          <ChevronRight
-            size={15}
-            className="ez-pref-chevron"
-            aria-hidden="true"
-          />
-        </button>
-        <button
-          className="outline ez-pref-row"
-          onClick={() => go({ page: "governance", tab: "providers" })}
-        >
-          <span className="ez-pref-icon" aria-hidden="true">
-            <KeyRound size={17} />
-          </span>
-          <span className="ez-pref-label">
-            Fournisseurs IA
-            <span className="ez-pref-sub">
-              {" "}
-              : OpenAI, Anthropic, Gemini, Ollama
-            </span>
-          </span>
-          <ChevronRight
-            size={15}
-            className="ez-pref-chevron"
-            aria-hidden="true"
-          />
-        </button>
-        <button
-          className="outline ez-pref-row"
-          onClick={() => go({ page: "governance", tab: "integrations" })}
-        >
-          <span className="ez-pref-icon" aria-hidden="true">
-            <LayoutGrid size={17} />
-          </span>
-          <span className="ez-pref-label">
-            Intégrations
-            <span className="ez-pref-sub">
-              {" "}
-              : Honcho, recherche web, Podman, téléphone
-            </span>
-          </span>
-          <ChevronRight
-            size={15}
-            className="ez-pref-chevron"
-            aria-hidden="true"
-          />
-        </button>
-        <button
-          className="outline ez-pref-row"
+        />
+        <PrefRow
+          icon={<Globe size={17} />}
+          label="Navigateur des Bots"
+          sub="Chaque clic ou saisie du Bot exige votre accord"
           onClick={() => go({ page: "browser" })}
-        >
-          <span className="ez-pref-icon" aria-hidden="true">
-            <Globe size={17} />
-          </span>
-          <span className="ez-pref-label">Navigateur des Bots</span>
-          <ChevronRight
-            size={15}
-            className="ez-pref-chevron"
-            aria-hidden="true"
-          />
-        </button>
-      </div>
-      <p className="notice">
-        Les animations suivent le mouvement réduit du système. Aucun secret
-        n’est stocké dans le client.
-      </p>
+        />
+      </PrefGroup>
+      <PrefGroup title="Connexion et moteurs">
+        <PrefRow
+          icon={<Monitor size={17} />}
+          label="Ordinateur et connexion téléphone"
+          onClick={openComputer}
+        />
+        <PrefRow
+          icon={<KeyRound size={17} />}
+          label="Fournisseurs IA"
+          sub="Clés et modèles"
+          onClick={() => go({ page: "governance", tab: "providers" })}
+        />
+        <PrefRow
+          icon={<LayoutGrid size={17} />}
+          label="Intégrations"
+          sub="Mémoire, recherche web, Podman, téléphone"
+          onClick={() => go({ page: "governance", tab: "integrations" })}
+        />
+        <PrefRow
+          icon={<ExternalLink size={16} />}
+          label="Client de référence"
+          href="/advanced"
+        />
+      </PrefGroup>
+      <p className="notice">Aucun secret n’est stocké dans ce navigateur.</p>
     </>
   );
 }

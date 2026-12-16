@@ -41,9 +41,9 @@ const MODE_LABELS: Record<BrowserSessionMode, string> = {
   closed: "Fermée",
 };
 export const OBSERVE_ONLY_NOTICE =
-  "Mode observation uniquement : clavier, souris et presse-papiers verrouillés côté serveur";
+  "Mode observation uniquement : clavier, souris et presse-papiers verrouillés";
 export const CONTROL_NOTICE =
-  "Contrôle humain : le Bot attend. Vos clics et vos touches vont à la page isolée. Le presse-papiers reste fermé.";
+  "Contrôle humain : le Bot attend. Vos clics et touches vont à la page isolée. Presse-papiers fermé.";
 
 export type BrowserSessionPanelProps = {
   csrfToken: string;
@@ -405,9 +405,8 @@ export function BrowserSessionPanel({
     <section className="content-page ez-bss" aria-label="Navigateur des Bots">
       <h2>Navigateur des Bots</h2>
       <p className="ez-bss-lead">
-        Vos Bots visitent des sites dans ce navigateur, séparé du reste de votre
-        ordinateur. Vous les regardez faire. Chaque clic ou texte d’un Bot
-        attend votre accord.
+        Un navigateur isolé du reste du PC. Chaque clic ou texte d’un Bot attend
+        votre accord.
       </p>
       <form
         className="ez-bss-open"
@@ -461,7 +460,6 @@ export function BrowserSessionPanel({
                   </span>
                   <span className="ez-bss-url">{session.url}</span>
                   <span className="ez-bss-meta">
-                    Génération {session.generation} ·{" "}
                     {viewers(session.viewerCount)}
                   </span>
                 </button>
@@ -544,7 +542,6 @@ export function BrowserSessionPanel({
               <span className={`ez-bss-badge ${shown.mode}`}>
                 {MODE_LABELS[shown.mode]}
               </span>
-              <span>Génération {shown.generation ?? "–"}</span>
               <span>{viewers(shown.viewerCount ?? 0)}</span>
               <span className="ez-bss-url">{shown.url}</span>
             </div>
