@@ -427,7 +427,8 @@ test('PC: only the local page sets the photo; it reads back with safe headers an
     assert.equal((await f.upload(Buffer.from('<svg/>'), 'image/svg+xml')).status, 415);
     assert.equal((await f.upload(Buffer.from('%PDF-1.7'), 'application/pdf')).status, 415);
     assert.equal((await f.upload(png(1, 1, '', PROFILE_LIMITS.photoBytes + 1), PNG)).status, 413);
-    assert.equal((await f.upload(png(2000, 10), PNG)).status, 422);
+    const wide = await f.upload(png(2000, 10), PNG);
+    assert.deepEqual([wide.status, (await wide.json() as { code?: unknown }).code], [422, 'invalid_command']);
     assert.equal((await f.upload(photo, JPEG)).status, 422, 'a forged type is refused');
     assert.equal((await fetch(`${f.localUrl}/api/profile/photo`)).status, 404);
 
@@ -496,6 +497,12 @@ test('phones read the profile and its photo with a bearer token or the Safari co
     assert.notEqual(newSha, oldSha);
     assert.equal((await f.phone(`/m/profile/photo?v=${oldSha}`, undefined, auth)).status, 404);
     assert.equal((await f.phone(`/m/profile/photo?v=${newSha}`, undefined, auth)).status, 200);
+    // Like `fetchProfilePhoto` (`mobile/src/network.ts`): Safari reads the photo of its view by version, with its cookie.
+    assert.equal((await f.phone(`/m/profile/photo?v=${oldSha}`, undefined, web)).status, 404);
+    const safariRead = await f.phone(`/m/profile/photo?v=${newSha}`, undefined, web);
+    assert.equal(safariRead.status, 200);
+    assertPhotoHeaders(safariRead.headers, JPEG);
+    assert.deepEqual(safariRead.bytes, replacement);
     assert.equal((await fetch(`${f.localUrl}/api/profile/photo?v=${oldSha}`)).status, 404);
     assert.equal((await fetch(`${f.localUrl}/api/profile/photo?v=${newSha}`)).status, 200);
 

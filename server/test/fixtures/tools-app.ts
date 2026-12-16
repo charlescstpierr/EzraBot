@@ -18,7 +18,9 @@ import { openStore } from '../../src/store.js';
 import { createActionDesk, type DeskEvent, type ProviderKeyManager } from '../../src/tool-desk.js';
 import { ToolsReplySchema, type PcView, type ToolProposalView, type ToolsReply, type ToolsReplyOf } from '../../src/tools-protocol.js';
 import { createWorker } from '../../src/worker.js';
+import { readAsClient } from './client-reads.js';
 import { createFakeProvider, type FakeProvider } from './fake-composio.js';
+import { untilSame } from './until-same.js';
 
 const root = resolve(fileURLToPath(new URL('../../..', import.meta.url)));
 const fixture = fileURLToPath(new URL('./fake-app-server.js', import.meta.url));
@@ -62,11 +64,20 @@ export async function start(options: Options = {}) {
   });
   await new Promise<void>(r => server.listen(port, '127.0.0.1', r));
   const base = `http://127.0.0.1:${port}`;
-  const post = (route: string, body: unknown, headers: Record<string, string> = {}) => fetch(`${base}${route}`, {
-    method: 'POST', headers: { 'content-type': 'application/json', origin: base, 'x-mino-csrf': CSRF, ...headers }, body: JSON.stringify(body),
-  });
+  // Each successful answer is read as the page reads it (`fixtures/client-reads.ts`).
+  const post = async (route: string, body: unknown, headers: Record<string, string> = {}) => readAsClient('POST', route,
+    await fetch(`${base}${route}`, {
+      method: 'POST', headers: { 'content-type': 'application/json', origin: base, 'x-mino-csrf': CSRF, ...headers }, body: JSON.stringify(body),
+    }));
   const view = async (): Promise<PcView> => (await (await fetch(`${base}/api/view`)).json()) as PcView;
-  const read = (route: string) => fetch(`${base}/api/tools/${route}`, { headers: { 'x-mino-csrf': CSRF } });
+  /**
+   * `tools` of `/api/view`, which the page reads without a schema, as the desk gives it: each account, link, grant,
+   * proposal, source and connection, field by field. A read that crossed a change is asked again; a field lost stays lost.
+   */
+  const toolsAsDesk = (): Promise<PcView['tools']> =>
+    untilSame(async () => (await view()).tools, () => desk.view(), 'the PC view carries the tools of the desk, field by field');
+  const read = async (route: string) =>
+    readAsClient('GET', `/api/tools/${route}`, await fetch(`${base}/api/tools/${route}`, { headers: { 'x-mino-csrf': CSRF } }));
   const until = async (check: (v: PcView) => boolean, what: string): Promise<PcView> => {
     for (let i = 0; i < 400; i += 1) {
       const current = await view();
@@ -121,7 +132,10 @@ export async function start(options: Options = {}) {
     store.recoverInterrupted();
     store.close();
   };
-  return { base, path, store, provider, desk, worker, logs, httpLogs, post, read, view, until, tools, command, say, connect, proposal, pinnedRule, approve, stop };
+  return {
+    base, path, store, provider, desk, worker, logs, httpLogs, post, read, view, toolsAsDesk, until, tools, command, say, connect, proposal,
+    pinnedRule, approve, stop,
+  };
 }
 
 export const find = (view: PcView, id: string) => {

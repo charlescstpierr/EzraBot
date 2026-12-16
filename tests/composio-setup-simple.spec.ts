@@ -308,7 +308,7 @@ test("clé tapée dans la page : refus, activation à chaud, service géré, lec
     .click();
   await page.getByRole("button", { name: "Bots", exact: true }).click();
   await page
-    .locator(".character-tabs")
+    .getByRole("list", { name: "Bots", exact: true })
     .getByRole("button", { name: "Nova" })
     .click();
   const rights = page.getByRole("region", { name: "Services connectés" });
@@ -377,7 +377,7 @@ test("clé tapée dans la page : refus, activation à chaud, service géré, lec
 
   // Mino already has 1 Gmail grant, so opening Slack shows remaining quota max 19.
   await page
-    .locator(".character-tabs")
+    .getByRole("list", { name: "Bots", exact: true })
     .getByRole("button", { name: "Mino" })
     .click();
   await rights

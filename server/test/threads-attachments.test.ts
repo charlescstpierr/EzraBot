@@ -375,7 +375,7 @@ test('HTTP: uploads need the page token; a download is an attachment with nosnif
     assert.equal((await post(png(), PNG, { origin: 'http://evil.example' })).status, 403);
     assert.equal((await post(Buffer.from('<html></html>'), 'text/html')).status, 415);
     const spoofed = await post(Buffer.from('<html><script>x</script></html>'), PNG);
-    assert.equal(spoofed.status, 422);
+    assert.deepEqual([spoofed.status, (await spoofed.json() as { code?: unknown }).code], [422, 'invalid_command']);
     const response = await post(png(), PNG);
     assert.equal(response.status, 200);
     const { file } = await response.json() as { file: { id: string; name: string } };
@@ -423,7 +423,8 @@ test('HTTP: removing a staged file frees its place at once; a sent file stays; a
   const discard = (id: string, headers: Record<string, string> = local) => fetch(`${base}/api/attachments/${id}`, { method: 'DELETE', headers });
   try {
     const staged = Array.from({ length: ATTACHMENT_LIMITS.stagedFiles }, (_, k) => uploaded(store, `image-${k}.png`, PNG, png({ color: k })));
-    assert.equal((await post(99)).status, 413, 'the quota of staged files is full');
+    const full = await post(99);
+    assert.deepEqual([full.status, (await full.json() as { code?: unknown }).code], [413, 'limit_reached'], 'the quota of staged files is full');
     const first = staged[0]!.id;
     assert.equal((await discard(first, { 'x-mino-csrf': csrfToken })).status, 403, 'another origin cannot remove a file');
     assert.equal((await discard(first, { origin: base, 'x-mino-csrf': 'faux' })).status, 403, 'the page token is required');

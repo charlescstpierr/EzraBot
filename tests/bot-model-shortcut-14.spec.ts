@@ -32,7 +32,7 @@ async function openCreate(page: Page, request: APIRequestContext) {
 }
 
 const settings = (page: Page) =>
-  page.getByRole("heading", { name: "Un Bot à votre image." });
+  page.getByRole("heading", { name: /^Réglages de / });
 
 const created: string[] = [];
 test.afterEach(async ({ request }) => {

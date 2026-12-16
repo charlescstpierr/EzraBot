@@ -362,7 +362,7 @@ test("supprimer un Bot efface le brouillon de son second fil, le fil choisi et s
   );
   await page.getByRole("button", { name: "Bots", exact: true }).click();
   await page
-    .locator(".character-tabs")
+    .getByRole("list", { name: "Bots", exact: true })
     .getByRole("button", { name, exact: true })
     .click();
   await page
@@ -379,7 +379,9 @@ test("supprimer un Bot efface le brouillon de son second fil, le fil choisi et s
     .click();
   await discarded;
   await expect(
-    page.locator(".character-tabs").getByRole("button", { name, exact: true }),
+    page
+      .getByRole("list", { name: "Bots", exact: true })
+      .getByRole("button", { name, exact: true }),
   ).toHaveCount(0);
   const left = (await stored()).join("\n");
   expect(left).not.toContain(draft);
@@ -505,7 +507,7 @@ test("supprimer un Bot retire du serveur un fichier en attente gardé en mémoir
   const discarded = page.waitForRequest(discardOf(id));
   await page.getByRole("button", { name: "Bots", exact: true }).click();
   await page
-    .locator(".character-tabs")
+    .getByRole("list", { name: "Bots", exact: true })
     .getByRole("button", { name, exact: true })
     .click();
   await page

@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { loadMascots } from '../src/domain.js';
 import type { Engine } from '../src/engine.js';
 import { createHttpServer } from '../src/http.js';
-import { createSkillRegistry, skillsForTurn } from '../src/skills.js';
+import { createSkillRegistry, skillsForTurn, type SkillApproval } from '../src/skills.js';
 import { openStore } from '../src/store.js';
 import type { Worker } from '../src/worker.js';
 
@@ -26,6 +26,30 @@ allowedTools: [web_search, browser_read]
 2. Résume en trois lignes.
 `;
 const sha = (text: string) => createHash('sha256').update(text).digest('hex');
+
+/** Every field of `SkillApproval`, sorted: the page reads `approval` without a schema (`src/api.ts`). */
+const APPROVAL_FIELDS = Object.keys({
+  sha256: 1, version: 1, allowedTools: 1, approvedAt: 1, approvedBy: 1, revokedAt: 1, revokedBy: 1, revokeReason: 1,
+} satisfies Record<keyof SkillApproval, 1>).sort();
+const readableDate = (value: unknown) => typeof value === 'string' && Number.isFinite(Date.parse(value));
+
+/**
+ * The approval of `slug` as the page reads it from `/api/skills` and from `/api/skills/:slug`: both carry the same one.
+ * The page shows the start of `sha256`, offers `allowedTools` again and reads `revokedAt` (`src/governance/skills.tsx`).
+ */
+async function approvalRead(app: Awaited<ReturnType<typeof start>>, slug: string, status: string): Promise<SkillApproval> {
+  const list = await app.get('/api/skills');
+  const listed = list.body.skills.find((skill: { slug: string }) => skill.slug === slug);
+  const review = await app.get(`/api/skills/${slug}`);
+  assert.deepEqual([list.status, list.body.ok, review.status, review.body.ok], [200, true, 200, true]);
+  assert.deepEqual([listed?.status, review.body.skill.status], [status, status]);
+  assert.deepEqual(review.body.skill.approval, listed?.approval, 'the list and the review carry the same approval');
+  const approval = listed?.approval as SkillApproval;
+  assert.deepEqual(Object.keys(approval ?? {}).sort(), APPROVAL_FIELDS, 'an approval has every field of SkillApproval');
+  assert(readableDate(approval.approvedAt), `a date the page can read: ${approval.approvedAt}`);
+  assert(approval.revokedAt === null || readableDate(approval.revokedAt), `a date the page can read: ${approval.revokedAt}`);
+  return approval;
+}
 
 async function start() {
   const probe = createServer();
@@ -83,11 +107,18 @@ test('a draft is created, reviewed with its exact text and hash, approved for th
     assert.equal(approved.status, 200, JSON.stringify(approved.body));
     assert.deepEqual([approved.body.approval.approvedBy, approved.body.approval.allowedTools], ['Personne (PC)', ['web_search']]);
     assert.deepEqual(app.skills.loadApprovedSkills().active.map(s => s.slug), ['revue']);
+    const read = await approvalRead(app, 'revue', 'approved');
+    assert.deepEqual(read, approved.body.approval, 'the page reads the approval it made');
+    assert.deepEqual([read.sha256, read.allowedTools, read.revokedAt], [sha(SKILL), ['web_search'], null]);
 
     const revoked = await app.post('/api/skills/revoke', { slug: 'revue' });
     assert.equal(revoked.status, 200);
     assert.equal(revoked.body.approval.revokedBy, 'Personne (PC)');
     assert.deepEqual(app.skills.loadApprovedSkills().active, []);
+    const gone = await approvalRead(app, 'revue', 'revoked');
+    assert.deepEqual(gone, revoked.body.approval, 'the page reads the revocation it made');
+    assert.deepEqual([gone.sha256, gone.allowedTools, gone.revokedBy], [sha(SKILL), ['web_search'], 'Personne (PC)']);
+    assert.notEqual(gone.revokedAt, null, 'the page shows the skill as revoked');
     assert.deepEqual(app.logged, ['skill.draft:true', 'skill.approve:false', 'skill.approve:false', 'skill.approve:true', 'skill.revoke:true']);
   } finally {
     await app.stop();

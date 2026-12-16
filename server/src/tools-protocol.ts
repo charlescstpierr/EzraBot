@@ -14,6 +14,10 @@ const toolSlug = z.string().regex(TOOL_SLUG);
 /** Provider helpers that search, batch, proxy, run code or manage connections. The model never gets them. */
 export const isMetaTool = (slug: string): boolean => slug.toUpperCase().startsWith('COMPOSIO_');
 
+/** What an action does to the outside world. Only `read` can ever be approved by a rule; `unknown` is sensitive. */
+export const ACTION_CLASSES = ['read', 'write', 'delete', 'send', 'pay', 'credentials', 'unknown'] as const;
+export type ActionClass = (typeof ACTION_CLASSES)[number];
+
 /** Governed reads one chat turn may run inline: MCP, web, browser and rule-approved service reads together. Proposals for the PC stay at one per turn. */
 export const MAX_READ_TOOL_CALLS_PER_TURN = 5;
 
@@ -167,6 +171,8 @@ export const ToolProposalViewSchema = z.strictObject({
   schemaSha256: z.string(),
   arguments: z.record(z.string(), z.unknown()),
   fingerprint: z.string(),
+  /** What the action does once approved, as the server classifies it. `unknown` means the server cannot tell. */
+  actionClass: z.enum(ACTION_CLASSES),
   state: z.enum(['open', 'approved', 'refused', 'stale']),
   staleReason: z.enum(STALE_REASONS).nullable(),
   createdAt: z.string(),

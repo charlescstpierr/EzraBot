@@ -6,7 +6,6 @@ import {
   AUDIT_PAGE,
   RuleCreateSchema,
   classifyToolAction,
-  type ActionClass,
   type ApprovalRule,
   type AuditActor,
   type AuditDecision,
@@ -16,7 +15,7 @@ import type {
   IntegrationsConfigView,
 } from "../../server/src/integrations-config-protocol";
 import type { DiagnosticsSnapshot } from "../../server/src/protocol";
-import { TOOL_SLUG } from "../../server/src/tools-protocol";
+import { TOOL_SLUG, type ActionClass } from "../../server/src/tools-protocol";
 import {
   createToolRule,
   fetchDiagnostics,

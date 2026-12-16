@@ -2,7 +2,7 @@
   "name": "mino",
   "version": "0.1.0",
   "private": true,
-  "description": "Mino, un fil local o\u00f9 des bots r\u00e9pondent avec Codex.",
+  "description": "Mino, un fil local où des bots répondent avec Codex.",
   "type": "module",
   "engines": {
     "node": ">=24"
@@ -14,7 +14,8 @@
     "test:run": "node --test --test-concurrency=1 --test-global-setup=dist/test/global-setup.js",
     "start": "npm run build && node dist/src/main.js",
     "verify:real": "npm run build && node tools/verify-real.mjs",
-    "compare:context": "npm run build && node tools/compare-context.mjs"
+    "compare:context": "npm run build && node tools/compare-context.mjs",
+    "contracts:update": "npm run build && node dist/test/public-contracts.js --write"
   },
   "dependencies": {
     "@composio/core": "0.29.0",
@@ -29,6 +30,7 @@
     "@types/qrcode": "^1.5.6",
     "esbuild": "0.28.2",
     "jsqr": "1.4.0",
+    "parse5": "8.1.1",
     "typescript": "5.9.3"
   }
 }

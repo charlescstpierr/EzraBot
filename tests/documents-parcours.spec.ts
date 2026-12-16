@@ -633,9 +633,11 @@ test("la publication s’approuve avec les champs exacts affichés, se refuse et
   await approval
     .getByRole("button", { name: "Refuser la publication" })
     .click();
-  await expect(resolved).toContainText([
-    "Version 1 · Publication refusée. Rien n’a été publié",
-  ]);
+  // The refused proposal stays where it was read.
+  await expect(approval.getByRole("status")).toHaveText(
+    "Publication refusée. Rien n’a été publié",
+  );
+  await expect(approval.locator("small")).toHaveText("Version 1");
   expect(lab.posted.at(-1)).toMatchObject({
     type: "publication.reject",
     proposalId: lab.work(workId).proposals[0]?.id,
@@ -652,11 +654,12 @@ test("la publication s’approuve avec les champs exacts affichés, se refuse et
     title: "Guide",
     body: "Bienvenue à tous.",
   });
-  await expect(approval).toHaveCount(0);
-  await expect(resolved).toContainText([
-    "Publication refusée",
-    "Version 1 · Proposition annulée : le document a été modifié",
-  ]);
+  // The withdrawn proposal stays where it was read, with nothing left to approve.
+  await expect(approval.getByRole("status")).toHaveText(
+    "Proposition annulée : le document a été modifié",
+  );
+  await expect(approval.getByRole("button")).toHaveCount(0);
+  await expect(resolved).toContainText(["Publication refusée"]);
 
   await panel
     .getByRole("button", { name: "Préparer la publication de la version 2" })
@@ -684,9 +687,12 @@ test("la publication s’approuve avec les champs exacts affichés, se refuse et
     versionId: lab.work(workId).versions[1]?.id,
     payloadSha256: open?.payloadSha256,
   });
-  await expect(
-    panel.locator('.ez-doc-resolved [data-state="approved"]'),
-  ).toContainText("Version 2 · Publication approuvée");
+  await expect(approval.getByRole("status")).toHaveText(
+    "Publication approuvée",
+  );
+  await expect(approval.locator("small")).toHaveText(
+    "Version 2 · publiée dans le Carnet.",
+  );
   await expect(panel.locator(".ez-doc-head .ez-doc-status")).toHaveText(
     "Validé",
   );
@@ -696,6 +702,141 @@ test("la publication s’approuve avec les champs exacts affichés, se refuse et
   const file = await page.request.get(`${lab.origin}${href}`);
   expect(file.headers()["content-disposition"]).toContain("attachment");
   expect(await file.text()).toContain("Bienvenue à tous.");
+});
+
+const proposeElsewhere = (
+  lab: {
+    dispatch(command: Record<string, unknown>): unknown;
+    work(workId: string): WorkView;
+  },
+  workId: string,
+  n: number,
+) =>
+  lab.dispatch({
+    type: "publication.propose",
+    workId,
+    versionId: lab.work(workId).versions[n - 1]?.id,
+    destination: "carnet",
+  });
+
+test("une réponse tardive ne fait pas lire une autre proposition du même document", async ({
+  page,
+  lab,
+}) => {
+  const { workId } = lab.requestDocument("Prépare un guide d’accueil");
+  await lab.write("Guide", "Bienvenue.");
+  await lab.open(`?workId=${workId}`);
+  await page.route(
+    "**/api/commands",
+    async (route) => {
+      const response = await route.fetch();
+      const reply = await response.json();
+      lab.dispatch({
+        type: "publication.reject",
+        proposalId: reply.result.proposalId,
+      });
+      proposeElsewhere(lab, workId, 1);
+      const current = await page.request.get(`${lab.origin}/api/view`);
+      await route.fulfill({ json: { ...reply, view: await current.json() } });
+    },
+    { times: 1 },
+  );
+  await page
+    .getByRole("button", { name: "Préparer la publication de la version 1" })
+    .click();
+  const next = page.getByRole("button", {
+    name: "Lire la nouvelle proposition · version 1",
+  });
+  await expect(next).toBeVisible();
+  const approve = page.getByRole("button", {
+    name: "Approuver la publication",
+  });
+  await expect(approve).toHaveCount(0);
+  await next.click();
+  await expect(approve).toBeEnabled();
+});
+
+test("une publication refusée reste à l’écran quand une autre session propose la version suivante", async ({
+  page,
+  lab,
+}) => {
+  const { taskId, workId } = lab.requestDocument("Prépare un guide d’accueil");
+  await lab.write("Guide", "Bienvenue.");
+  await lab.open(`?workId=${workId}`);
+  const panel = page.locator(".ez-doc-panel");
+  const approval = panel.locator(".ez-doc-approval");
+  const approve = panel.getByRole("button", {
+    name: "Approuver la publication",
+  });
+
+  await panel
+    .getByRole("button", { name: "Préparer la publication de la version 1" })
+    .click();
+  await approval
+    .getByRole("button", { name: "Refuser la publication" })
+    .click();
+  await expect
+    .poll(() => lab.work(workId).proposals[0]?.state)
+    .toBe("rejected");
+
+  lab.dispatch({
+    type: "task.edit",
+    taskId,
+    baseVersionId: lab.work(workId).versions[0]?.id,
+    title: "Guide",
+    body: "Bienvenue à tous.",
+  });
+  proposeElsewhere(lab, workId, 2);
+  const read = panel.getByRole("button", {
+    name: "Lire la nouvelle proposition · version 2",
+  });
+  await expect(read).toBeVisible();
+  await expect(approve).toHaveCount(0);
+  await expect(approval.getByRole("status")).toHaveText(
+    "Publication refusée. Rien n’a été publié",
+  );
+  await expect(approval.locator("small")).toHaveText("Version 1");
+
+  await read.click();
+  const open = lab.work(workId).proposals.at(-1);
+  await expect(panel.locator(`[data-proposal-id="${open?.id}"]`)).toContainText(
+    "Bienvenue à tous.",
+  );
+  await expect(approve).toBeEnabled();
+  expect(
+    lab.posted
+      .map((command) => String(command.type))
+      .filter((type) => type.startsWith("publication.")),
+  ).toEqual(["publication.propose", "publication.reject"]);
+});
+
+test("une proposition faite dans une autre session attend que la personne l’ouvre", async ({
+  page,
+  lab,
+}) => {
+  const { workId } = lab.requestDocument("Prépare un guide d’accueil");
+  await lab.write("Guide", "Bienvenue.");
+  await lab.open(`?workId=${workId}`);
+  const panel = page.locator(".ez-doc-panel");
+  const approval = panel.locator(".ez-doc-approval");
+  const approve = panel.getByRole("button", {
+    name: "Approuver la publication",
+  });
+
+  await expect(
+    panel.getByRole("button", {
+      name: "Préparer la publication de la version 1",
+    }),
+  ).toBeVisible();
+  proposeElsewhere(lab, workId, 1);
+  await expect(approval.getByRole("status")).toHaveText(
+    "Une proposition de publication attend",
+  );
+  await expect(approve).toHaveCount(0);
+  await panel
+    .getByRole("button", { name: "Lire la proposition · version 1" })
+    .click();
+  await expect(approve).toBeEnabled();
 });
 
 test("un document HTML s’ouvre dans un cadre isolé, une version ciblée se lit et le diagnostic distingue absent et zéro", async ({

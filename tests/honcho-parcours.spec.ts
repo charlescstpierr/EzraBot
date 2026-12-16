@@ -82,7 +82,7 @@ async function openCharacter(page: Page, name: string) {
   await page.goto(HONCHO);
   await page.getByRole("button", { name: "Bots", exact: true }).click();
   await page
-    .locator(".character-tabs")
+    .getByRole("list", { name: "Bots", exact: true })
     .getByRole("button", { name, exact: true })
     .click();
 }

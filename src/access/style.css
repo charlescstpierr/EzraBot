@@ -1,0 +1,159 @@
+.modal .ez-access-back {
+  display: flex;
+  width: fit-content;
+  align-items: center;
+  gap: 2px;
+  font-size: 12px;
+  color: var(--ez-muted-foreground);
+  margin: -14px 0 14px -6px;
+  padding: 4px 6px;
+  border-radius: 7px;
+}
+.modal .ez-access-back:hover {
+  background: var(--ez-surface-hover);
+  color: var(--ez-foreground);
+}
+.ez-access > p {
+  color: var(--ez-subtle-foreground);
+  font-size: 12px;
+  line-height: 1.7;
+}
+.modal .ez-access-bot {
+  margin-top: 16px;
+}
+.modal .ez-access-bot select {
+  padding: 9px 10px;
+}
+.ez-access section h3 {
+  margin: 24px 0 8px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.4px;
+  text-transform: uppercase;
+  color: var(--ez-subtle-foreground);
+}
+.ez-access-row {
+  border: 1px solid var(--ez-border);
+  border-left: 3px solid var(--ez-border-strong);
+  border-radius: 10px;
+  padding: 10px 12px;
+  margin-top: 8px;
+  background: var(--ez-surface);
+}
+.ez-access-row[data-state="on"] {
+  border-left-color: var(--ez-accent);
+}
+.ez-access-row[data-state="demand"] {
+  border-left-color: var(--ez-warning);
+}
+.ez-access-row[data-state="off"] {
+  background: var(--ez-surface-subtle);
+}
+.ez-access-row[data-state="unknown"] {
+  border-left-style: dashed;
+  border-left-color: var(--ez-warning);
+}
+.ez-access-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+}
+.ez-access-head strong {
+  font-size: 13px;
+  font-weight: 550;
+  overflow-wrap: anywhere;
+}
+.ez-access-state {
+  flex: none;
+  font-size: 10px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--ez-surface-active);
+  color: var(--ez-muted-foreground);
+}
+[data-state="on"] .ez-access-state {
+  background: var(--ez-accent-surface);
+  color: var(--ez-accent-foreground);
+}
+[data-state="demand"] .ez-access-state,
+[data-state="unknown"] .ez-access-state {
+  background: var(--ez-warning-surface);
+  color: var(--ez-warning-foreground);
+}
+.ez-access-status {
+  margin: 2px 0 6px;
+  font-size: 11px;
+  color: var(--ez-muted-foreground);
+}
+.ez-access-row dl {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 4px 10px;
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.5;
+}
+.ez-access-row dt {
+  color: var(--ez-subtle-foreground);
+}
+.ez-access-row dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.ez-access-where {
+  font-weight: 550;
+}
+.ez-access-where[data-where="remote"] {
+  color: var(--ez-accent-foreground);
+}
+.ez-access-where[data-where="private"],
+.ez-access-where[data-where="pc"] {
+  color: var(--ez-success-foreground);
+}
+.ez-access-where[data-where="unknown"] {
+  color: var(--ez-warning-foreground);
+}
+.ez-access-where[data-where="none"] {
+  color: var(--ez-subtle-foreground);
+  font-weight: 400;
+}
+.modal .ez-access-control {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  margin-top: 8px;
+  font-size: 11px;
+  font-weight: 550;
+  color: var(--ez-foreground);
+  padding: 0;
+}
+.modal button.ez-access-control:hover {
+  text-decoration: underline;
+}
+.modal small.ez-access-control {
+  color: var(--ez-subtle-foreground);
+  font-weight: 400;
+}
+.ez-access section > small {
+  margin-top: 8px;
+}
+/* A finger needs a 44 px target: the back button and each setting link grow on a touch screen or a narrow window. */
+@media (pointer: coarse), (max-width: 600px) {
+  .modal .ez-access-back,
+  .modal button.ez-access-control {
+    min-height: 44px;
+    padding: 0 10px;
+    margin-left: -10px;
+  }
+  .modal .ez-access-back {
+    margin-top: -20px;
+    font-size: 13px;
+  }
+  .modal button.ez-access-control {
+    margin-top: 2px;
+    margin-bottom: -8px;
+    font-size: 12px;
+  }
+}

@@ -6,10 +6,11 @@ import type { AddressInfo } from 'node:net';
 import { after, test } from 'node:test';
 import type { Lookup } from '../src/browser-sandbox.js';
 import {
-  BROWSER_SESSION_LABEL, createBrowserSessionRegistry, podmanSessionDriver, type BrowserSessionRegistry, type SessionDriver, type SessionPage,
+  BROWSER_SESSION_LABEL, createBrowserSessionRegistry, podmanSessionDriver,
+  type BrowserSessionRegistry, type SessionCode, type SessionDriver, type SessionPage,
 } from '../src/browser-session.js';
 import { createBrowserSessionHttpHandler, FAILED_MESSAGE, type BrowserSessionHttpOptions } from '../src/browser-session-http.js';
-import { MAX_STREAM_VIEWERS, type BrowserSessionView } from '../src/browser-session-protocol.js';
+import { MAX_STREAM_VIEWERS, type BrowserSessionApproval, type BrowserSessionView } from '../src/browser-session-protocol.js';
 
 const CSRF = 'csrf-test-token';
 const PUBLIC: Lookup = async () => [{ address: '93.184.215.14', family: 4 }];
@@ -23,6 +24,12 @@ const png = (width: number, height: number, fill = 0) => {
 };
 
 type Reply = { ok: boolean; code?: string; error?: string; session?: BrowserSessionView };
+/** Every field of `BrowserSessionView`, sorted: the panel reads a reply's `session` without a schema and shows it. */
+const SESSION_FIELDS = Object.keys({
+  id: 1, mode: 1, generation: 1, url: 1, viewerCount: 1, lastActivityAt: 1, hasFrame: 1, frameSeq: 1, approval: 1,
+} satisfies Record<keyof BrowserSessionView, 1>).sort();
+/** Every field of `BrowserSessionApproval`, sorted: the panel shows `detail` and answers with `id`. */
+const APPROVAL_FIELDS = Object.keys({ id: 1, action: 1, detail: 1, requestedAt: 1 } satisfies Record<keyof BrowserSessionApproval, 1>).sort();
 const body = async (res: Response) => await res.json() as Reply;
 
 class Refusal extends Error {
@@ -277,7 +284,7 @@ test('a session takes at most four streams; the fifth gets 429 until one leaves'
     assert.deepEqual(streams.map(stream => stream.res.status), [200, 200, 200, 200]);
     await until(() => registry.info('s1')?.viewers.length === MAX_STREAM_VIEWERS);
     const extra = await openStream(http.base, 's1');
-    assert.equal(extra.res.status, 429);
+    assert.deepEqual([extra.res.status, (await body(extra.res)).code], [429, 'viewers']);
     assert.equal(registry.info('s1')?.viewers.length, MAX_STREAM_VIEWERS);
     streams[0]!.close();
     await until(() => registry.info('s1')?.viewers.length === MAX_STREAM_VIEWERS - 1);
@@ -351,26 +358,87 @@ test('POST /api/browser-sessions opens a public address with 201 and a generated
 
 test('POST /:id/approval answers the agent step shown on the page; the session view and its stream carry it, and an old id gets 404', async () => {
   const { registry, http, open } = await setup();
+  let stream: Awaited<ReturnType<typeof openStream>> | undefined;
   try {
     await open('s1');
-    const stream = await openStream(http.base, 's1');
+    stream = await openStream(http.base, 's1');
     const waiting = registry.askApproval('s1', { action: 'click', detail: 'Cliquer sur « #ok »' });
     const shown = await stream.next('session', data => data.approval !== null && data.approval !== undefined);
     const approval = shown.approval as { id: string; action: string; detail: string };
     assert.deepEqual([approval.action, approval.detail], ['click', 'Cliquer sur « #ok »']);
+    // The panel also reads the pending step from the list, without a schema, when no stream is open on the session.
+    const listed = (await (await http.call('GET', '/api/browser-sessions')).json() as { sessions: BrowserSessionView[] }).sessions;
+    const pending = listed.find(session => session.id === 's1')?.approval;
+    assert.deepEqual([Object.keys(pending ?? {}).sort(), pending?.id, pending?.action, pending?.detail],
+      [APPROVAL_FIELDS, approval.id, 'click', 'Cliquer sur « #ok »']);
+    assert(Number.isFinite(pending?.requestedAt));
+    // A write that answers with the session while the step waits carries it whole: waking an open session changes nothing else.
+    const woke = await body(await http.call('POST', '/api/browser-sessions/s1/resume'));
+    assert.deepEqual([woke.ok, woke.session?.approval], [true, pending]);
+    // A release without a lease, while nobody holds the session, answers the session as it is, the waiting step with it.
+    const released = await http.call('POST', '/api/browser-sessions/s1/release', { body: {} });
+    const freed = await released.json() as Reply & { snapshot?: unknown; uncertainActions?: unknown };
+    const relisted = (await (await http.call('GET', '/api/browser-sessions')).json() as { sessions: BrowserSessionView[] }).sessions;
+    assert.deepEqual([released.status, freed.ok, freed.snapshot, freed.uncertainActions], [200, true, null, []]);
+    assert.deepEqual([Object.keys(freed.session ?? {}).sort(), freed.session?.approval], [SESSION_FIELDS, pending]);
+    assert.deepEqual(freed.session, relisted.find(session => session.id === 's1'), 'the whole session, as the list gives it');
     assert.equal((await http.call('POST', '/api/browser-sessions/s1/approval', { body: { approvalId: approval.id, approve: 'yes' } })).status, 400);
     assert.equal((await http.call('POST', '/api/browser-sessions/s1/approval', { body: { approvalId: 'autre', approve: true } })).status, 404);
     const foreign = await http.call('POST', '/api/browser-sessions/s1/approval', { headers: { origin: 'http://evil.example' }, body: { approvalId: approval.id, approve: true } });
     assert.equal(foreign.status, 403);
     const answered = await http.call('POST', '/api/browser-sessions/s1/approval', { body: { approvalId: approval.id, approve: true } });
     assert.equal(answered.status, 200);
-    assert.equal((await body(answered)).session?.approval, null);
+    // The page reads the session of an approval only from a reply with `ok: true`, then shows its id, mode, URL,
+    // generation and viewers in place of the listed session (`src/browser-session/panel.tsx`).
+    const reply = await body(answered);
+    const session = reply.session;
+    assert.deepEqual([reply.ok, Object.keys(session ?? {}).sort()], [true, SESSION_FIELDS], 'a whole session view');
+    assert.deepEqual([session?.id, session?.mode, session?.url, session?.generation, session?.viewerCount, session?.approval],
+      ['s1', shown.mode, 'https://example.com/', shown.generation, 1, null]);
+    assert(Number.isFinite(session?.lastActivityAt) && Number.isInteger(session?.frameSeq) && typeof session?.hasFrame === 'boolean');
     assert.deepEqual(await waiting, { ok: true, value: undefined });
     await stream.next('session', data => data.approval === null);
     const again = await http.call('POST', '/api/browser-sessions/s1/approval', { body: { approvalId: approval.id, approve: true } });
     assert.equal(again.status, 404);
-    stream.close();
   } finally {
+    // A failed check must not leave the step waiting on its 120-second timer: closing the sessions settles it at once.
+    stream?.close();
+    await registry.closeAll();
+    await http.close();
+  }
+});
+
+test('the suspend reply tells the real session: a step the Bot asks while Podman freezes comes back in it', async () => {
+  // `busy` runs only before `driver.pause`: the Bot can still ask for approval while it waits. This race is a product
+  // defect tracked in #230; the test only checks that the reply says what the session holds. When #230 is fixed, this
+  // test changes with it: a red here then is the fix, not a regression.
+  const { fake, registry, http, open } = await setup();
+  const stop = new AbortController();
+  let thaw = () => {};
+  const frozen = new Promise<void>(resolve => { thaw = resolve; });
+  let pausing = false;
+  fake.driver.pause = async () => { pausing = true; await frozen; return true; };
+  try {
+    await open('s1');
+    const suspending = http.call('POST', '/api/browser-sessions/s1/suspend');
+    await until(() => pausing, 2_000);
+    const waiting = registry.askApproval('s1', { action: 'click', detail: 'Cliquer sur « #ok »' }, stop.signal);
+    const asked = registry.list().find(session => session.sessionId === 's1')?.approval;
+    assert.ok(asked, 'the Bot opened its step while the container froze');
+    thaw();
+    const suspended = await suspending;
+    const reply = await body(suspended);
+    const listed = (await (await http.call('GET', '/api/browser-sessions')).json() as { sessions: BrowserSessionView[] }).sessions;
+    assert.deepEqual([suspended.status, reply.ok, reply.session?.mode], [200, true, 'paused']);
+    assert.deepEqual([Object.keys(reply.session?.approval ?? {}).sort(), reply.session?.approval], [APPROVAL_FIELDS, asked]);
+    assert.deepEqual(reply.session, listed.find(session => session.id === 's1'), 'the whole session, as the list gives it');
+    stop.abort();
+    assert.equal((await waiting).ok, false);
+  } finally {
+    // A failed check must not leave the step waiting on its 120-second timer: aborting settles it at once.
+    thaw();
+    stop.abort();
+    await registry.closeAll();
     await http.close();
   }
 });
@@ -492,6 +560,48 @@ test('a failed message from the registry, whatever it holds, never reaches the p
       const text = await res.text();
       assert.ok(!text.includes(SECRET) && !text.includes('/home/'), text);
       assert.equal((JSON.parse(text) as Reply).error, FAILED_MESSAGE);
+    }
+  } finally {
+    await http.close();
+  }
+});
+
+/** The HTTP status of each refusal the registry can return. `satisfies` makes a new registry code fail the build until it is listed here. */
+const REGISTRY_REFUSALS = {
+  not_found: 404, exists: 409, closed: 409, observe_only: 403, busy: 409, limit: 429, bad_url: 400, other_host: 409, bad_input: 400,
+  failed: 502, timeout: 504, takeover_pending: 409, human_control: 409, conflict: 409, pause_timeout: 504, pause_failed: 409,
+  stale_lease: 409, clipboard_disabled: 403, denied: 403,
+} satisfies Record<SessionCode, number>;
+
+test('a stream of a session in closed mode answers 409 closed', async () => {
+  const { registry, open, http: plain } = await setup();
+  await plain.close();
+  const closed: BrowserSessionRegistry['info'] = id => {
+    const found = registry.info(id);
+    return found && { ...found, mode: 'closed' };
+  };
+  const http = await serve({ ...registry, info: closed });
+  try {
+    await open('s1');
+    const { res } = await openStream(http.base, 's1');
+    assert.deepEqual([res.status, (await body(res)).code], [409, 'closed']);
+  } finally {
+    await http.close();
+  }
+});
+
+test('each refusal of the registry keeps its HTTP status and its code', async () => {
+  const { registry, open, http: plain } = await setup();
+  await plain.close();
+  let code: SessionCode = 'not_found';
+  const refuse = async () => ({ ok: false as const, code, message: 'Refus du registre.' });
+  const http = await serve({ ...registry, suspend: refuse });
+  try {
+    await open('s1');
+    for (const [name, status] of Object.entries(REGISTRY_REFUSALS)) {
+      code = name as SessionCode;
+      const res = await http.call('POST', '/api/browser-sessions/s1/suspend');
+      assert.deepEqual([res.status, (await body(res)).code], [status, name]);
     }
   } finally {
     await http.close();

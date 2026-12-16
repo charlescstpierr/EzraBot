@@ -176,7 +176,13 @@ test('a model setting must exist in the announced catalogue to be saved', async 
   const app = await start();
   try {
     const impossible = await app.post({ type: 'bot.configure', requestId: 'req-00000004', botId: 'nova', model: 'fake', effort: 'ultra', speed: 'standard' });
-    assert.equal(impossible.status, 422);
+    assert.deepEqual([impossible.status, (await impossible.json() as { code?: unknown }).code], [422, 'choice_unavailable']);
+    const malformed = await app.post({ type: 'bot.configure', requestId: 'req-00000006', botId: 'nova', model: 42, effort: null, speed: 'standard' });
+    assert.deepEqual([malformed.status, (await malformed.json() as { code?: unknown }).code], [422, 'invalid_command']);
+    const shapeless = await app.post({
+      type: 'bot.create', requestId: 'req-00000007', name: 'Sonde', title: '', shape: 'forme-absente', color: '#336699',
+    });
+    assert.deepEqual([shapeless.status, (await shapeless.json() as { code?: unknown }).code], [422, 'unknown_shape']);
     const saved = await app.post({ type: 'bot.configure', requestId: 'req-00000005', botId: 'nova', model: 'fake', effort: 'high', speed: 'priority' });
     assert.equal(saved.status, 200);
     const nova = (await app.view()).bots.find(b => b.id === 'nova');
