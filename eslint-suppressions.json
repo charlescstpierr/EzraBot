@@ -2038,9 +2038,6 @@
     }
   },
   "src/theme/index.ts": {
-    "no-useless-assignment": {
-      "count": 1
-    },
     "sonarjs/deprecation": {
       "count": 3
     }
