@@ -23,7 +23,8 @@ h1 { font-size: 1rem; margin: 0; }
 button { margin-left: auto; font: inherit; padding: .45rem 1rem; border-radius: 6px; cursor: pointer; }
 button { border: 1px solid #b3261e; background: #b3261e; color: white; }
 button:focus-visible { outline: 2px solid #5e6ad2; outline-offset: 2px; }
-main { display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); place-items: center; min-width: 0; padding: .75rem; background: color-mix(in srgb, CanvasText 6%, Canvas); }
+main { display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); place-items: center;
+  min-width: 0; padding: .75rem; background: color-mix(in srgb, CanvasText 6%, Canvas); }
 img { min-width: 0; min-height: 0; max-width: 100%; max-height: 100%; object-fit: contain; box-shadow: 0 1px 6px rgb(0 0 0 / .25); }
 p { max-width: 30rem; text-align: center; line-height: 1.5; }
 footer { font-size: .8rem; padding: .45rem .9rem; opacity: .8; }
