@@ -1,5 +1,5 @@
 import { ChevronLeft, ChevronRight, ShieldCheck } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { fetchChannels, fetchDiagnostics, fetchProviderConfig } from "../api";
 import { fetchIntegrationsConfig } from "../governance/integrations-api";
 import type { Port, Route } from "../port";
@@ -27,9 +27,12 @@ const REFRESH_MS = 10_000;
 /** A read still unanswered after this delay counts as failed, so a stuck request cannot keep the previous answer. */
 const READ_DEADLINE_MS = 5_000;
 
-const settle = <T,>(promise: Promise<T>): Promise<T | null> =>
+const settle = <T,>(
+  promise: Promise<T>,
+  remaining: number,
+): Promise<T | null> =>
   new Promise((resolve) => {
-    const timer = window.setTimeout(() => resolve(null), READ_DEADLINE_MS);
+    const timer = window.setTimeout(() => resolve(null), remaining);
     promise
       .then(resolve, () => resolve(null))
       .finally(() => clearTimeout(timer));
@@ -38,6 +41,7 @@ const settle = <T,>(promise: Promise<T>): Promise<T | null> =>
 /** Each read replaces the last one whole. A failed or stuck read becomes unknown, never the previous answer. */
 function useReads(rev: number): { reads: Reads; loaded: boolean } {
   const [state, setState] = useState({ reads: EMPTY, loaded: false });
+  const deadline = useRef<number | null>(null);
   const [tick, setTick] = useState(0);
   useEffect(() => {
     const again = () => setTick((n) => n + 1);
@@ -50,17 +54,22 @@ function useReads(rev: number): { reads: Reads; loaded: boolean } {
   }, []);
   useEffect(() => {
     const abort = new AbortController();
+    // A refresh can replace an in-flight read, but must not extend its deadline.
+    const now = performance.now();
+    deadline.current ??= now + READ_DEADLINE_MS;
+    const remaining = Math.max(0, deadline.current - now);
     void Promise.all([
-      settle(fetchDiagnostics(abort.signal)),
-      settle(fetchProviderConfig(abort.signal)),
-      settle(fetchIntegrationsConfig(abort.signal)),
-      settle(fetchChannels(abort.signal)),
+      settle(fetchDiagnostics(abort.signal), remaining),
+      settle(fetchProviderConfig(abort.signal), remaining),
+      settle(fetchIntegrationsConfig(abort.signal), remaining),
+      settle(fetchChannels(abort.signal), remaining),
     ]).then(([diagnostics, providers, integrations, channels]) => {
-      if (!abort.signal.aborted)
-        setState({
-          reads: { diagnostics, providers, integrations, channels },
-          loaded: true,
-        });
+      if (abort.signal.aborted) return;
+      deadline.current = null;
+      setState({
+        reads: { diagnostics, providers, integrations, channels },
+        loaded: true,
+      });
     });
     return () => abort.abort();
   }, [rev, tick]);

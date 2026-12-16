@@ -495,3 +495,38 @@ test("chaque réglage s’ouvre depuis sa ligne", async ({ page }) => {
     page.getByRole("button", { name: /^Droits et accès/ }),
   ).toBeVisible();
 });
+
+test("une révision puis un retour au premier plan ne prolongent pas une lecture bloquée", async ({
+  page,
+  request,
+}) => {
+  const s = settings();
+  await serve(page, s);
+  await openAccess(page);
+  const memory = rowOf(page, /^Mémoire longue/);
+  await expect(memory).toContainText("memoire.exemple-distant.net");
+  s.hangIntegrations = true;
+  s.webSearch = false;
+  const pending = page.waitForRequest("**/api/integrations/config");
+  await refresh(page);
+  await pending;
+  await page.waitForTimeout(2000);
+  const response = await request.post(QA + "/api/commands", {
+    headers: HEADERS,
+    data: {
+      requestId: crypto.randomUUID(),
+      type: "bot.select",
+      botId: "atlas",
+    },
+  });
+  expect(response.status()).toBe(200);
+  await page.waitForTimeout(1500);
+  await refresh(page);
+  await expect(memory).toContainText("Inconnue, réglage illisible", {
+    timeout: 3000,
+  });
+  await expect(rowOf(page, "Recherche web")).not.toContainText("Active");
+  s.hangIntegrations = false;
+  await refresh(page);
+  await expect(memory).toContainText("memoire.exemple-distant.net");
+});
