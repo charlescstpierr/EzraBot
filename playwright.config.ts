@@ -11,10 +11,13 @@ export default defineConfig({
     screenshot: "only-on-failure",
     video: "on",
     launchOptions: {
+      // WebGL runs on SwiftShader. The pages are composed in software: SwiftShader composing every frame took most
+      // of the runner's processor and made tests miss their time limits (#214).
       args: [
         "--use-gl=angle",
         "--use-angle=swiftshader",
         "--enable-unsafe-swiftshader",
+        "--disable-gpu-compositing",
       ],
     },
   },
