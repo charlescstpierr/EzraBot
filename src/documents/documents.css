@@ -229,6 +229,7 @@
   justify-content: flex-start;
 }
 .ez-doc-picker {
+  position: relative;
   display: flex;
   gap: 6px;
   margin: 0 -4px;

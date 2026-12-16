@@ -691,6 +691,9 @@ test("la barre d’export télécharge un XLSX pour un tableau et un PPTX pour u
   const deckFile = page.waitForEvent("download");
   await tools.getByRole("button", { name: "Télécharger le PPTX" }).click();
   const deck = await deckFile;
+  await expect(
+    tools.getByRole("button", { name: "Autres exports" }),
+  ).toBeFocused();
   expect(deck.suggestedFilename()).toBe("bilan-trimestriel-v2.pptx");
   const slides = inspect(
     save(

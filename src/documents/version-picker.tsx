@@ -11,7 +11,6 @@ export const publishedIds = (port: Port, work: WorkView) =>
       .map((publication) => publication.versionId),
   );
 
-/** One chip per saved version, newest first. The route stays the only record of the shown version. */
 export function VersionPicker({
   port,
   work,

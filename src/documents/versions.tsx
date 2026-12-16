@@ -35,19 +35,27 @@ import { CopyButton, downloadFile } from "../ui/file-actions";
 
 type ReaderMode = "render" | "code" | "preview";
 
-/** Secondary exports and print, behind one disclosure next to copy and download. */
 function MoreExports({ children }: { children: ReactNode }) {
   const [open, setOpen] = useState(false);
   const id = useId();
   const root = useRef<HTMLDivElement>(null);
   const toggle = useRef<HTMLButtonElement>(null);
+  const closeAndFocus = () => {
+    setOpen(false);
+    toggle.current?.focus();
+  };
   useEffect(() => {
     if (!open) return;
-    const away = (event: PointerEvent) => {
-      if (!root.current?.contains(event.target as Node)) setOpen(false);
+    const away = (event: Event) => {
+      if (event.target instanceof Node && !root.current?.contains(event.target))
+        setOpen(false);
     };
     document.addEventListener("pointerdown", away);
-    return () => document.removeEventListener("pointerdown", away);
+    document.addEventListener("focusin", away);
+    return () => {
+      document.removeEventListener("pointerdown", away);
+      document.removeEventListener("focusin", away);
+    };
   }, [open]);
   return (
     <div
@@ -55,8 +63,7 @@ function MoreExports({ children }: { children: ReactNode }) {
       className="ez-doc-more"
       onKeyDown={(event) => {
         if (event.key !== "Escape" || !open) return;
-        setOpen(false);
-        toggle.current?.focus();
+        closeAndFocus();
       }}
     >
       <button
@@ -74,7 +81,7 @@ function MoreExports({ children }: { children: ReactNode }) {
         id={id}
         className="ez-doc-more-list"
         hidden={!open}
-        onClick={() => setOpen(false)}
+        onClick={closeAndFocus}
       >
         {children}
       </div>

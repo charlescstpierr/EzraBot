@@ -713,6 +713,31 @@ test("la publication s’approuve avec les champs exacts affichés, se refuse et
   expect(await file.text()).toContain("Bienvenue à tous.");
 });
 
+test("la version ouverte reste visible dans une longue liste", async ({
+  page,
+  lab,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 900 });
+  const { taskId, workId } = lab.requestDocument("Prépare un guide");
+  await lab.write("Guide", "Départ");
+  for (let n = 2; n <= 23; n++) {
+    lab.dispatch({
+      type: "task.edit",
+      taskId,
+      baseVersionId: lab.work(workId).versions.at(-1)?.id,
+      title: "Guide",
+      body: `Étape ${n}`,
+    });
+  }
+  const version = lab.work(workId).versions.find((v) => v.n === 17);
+  await lab.open(`?workId=${workId}&versionId=${version?.id}`);
+  const picker = page.getByRole("list", { name: "Versions" });
+  await picker.scrollIntoViewIfNeeded();
+  const selected = picker.getByRole("button", { name: "Version 17" });
+  await expect(selected).toHaveAttribute("aria-current", "true");
+  await expect(selected).toBeInViewport({ ratio: 1 });
+});
+
 test("le sélecteur lit chaque version, garde la saisie et range les exports secondaires", async ({
   page,
   lab,
@@ -808,6 +833,15 @@ test("le sélecteur lit chaque version, garde la saisie et range les exports sec
   await page.keyboard.press("Escape");
   await expect(more).toHaveAttribute("aria-expanded", "false");
   await expect(more).toBeFocused();
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("Tab");
+  await expect(
+    tools.getByRole("button", { name: "Télécharger le PPTX" }),
+  ).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(tools.getByRole("button", { name: "Imprimer" })).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(more).toHaveAttribute("aria-expanded", "false");
   await more.click();
   await panel.getByRole("heading", { name: "Historique" }).click();
   await expect(more).toHaveAttribute("aria-expanded", "false");
