@@ -9,14 +9,15 @@ import { after, test } from 'node:test';
 import { DEFAULT_POLICY, withReadCapabilities } from '../src/admission.js';
 import type { Lookup } from '../src/browser-sandbox.js';
 import {
-  BROWSER_SESSION_LABEL, createBrowserSessionRegistry, podmanSessionDriver, type BrowserSessionRegistry, type BrowserSessionRegistryOptions, type SessionDriver, type SessionPage,
+  BROWSER_SESSION_LABEL, createBrowserSessionRegistry, podmanSessionDriver, type AgentScope, type BrowserSessionRegistry, type BrowserSessionRegistryOptions, type SessionDriver,
+  type SessionPage,
 } from '../src/browser-session.js';
 import { createBrowserSessionHttpHandler } from '../src/browser-session-http.js';
 import type { BrowserSessionReply } from '../src/browser-session-protocol.js';
 import { createBrowserSessionTools, type BrowserSessionTools } from '../src/browser-session-tools.js';
 import type { ToolReply } from '../src/engine.js';
 import { openStore, type Claim } from '../src/store.js';
-import { createActionDesk } from '../src/tool-desk.js';
+import { createActionDesk, type ActionDesk } from '../src/tool-desk.js';
 import { mkdtempSync } from './fixtures/temp.js';
 import { mascots } from './fixtures/tools-app.js';
 
@@ -65,29 +66,39 @@ function wired(fake: ReturnType<typeof fakeDriver>, extra: Partial<BrowserSessio
 }
 
 const claimFor = (workId: string, readTools: string[]): Claim => ({
-  lane: 'chat', workId, attemptId: 'a_test', n: 1, botId: 'nova', threadBotId: 'nova', choice: { model: null, effort: null, speed: 'standard' }, engine: 'codex',
+  lane: 'chat', workId, attemptId: 'a_test', n: 1, botId: 'nova', threadBotId: 'nova', chatThreadId: 'nova', choice: { model: null, effort: null, speed: 'standard' }, engine: 'codex',
   turn: { baseInstructions: '', input: '', outputSchema: {} as Claim['turn']['outputSchema'] }, toolGrants: [], readTools, purpose: { kind: 'request' },
 });
+/** A Bot step outside any desk: the first conversation of nova, in a synthetic space. */
+const SCOPE: AgentScope = { spaceId: 'espace-test', botId: 'nova', threadId: 'nova', workId: 'w_test', attemptId: 'a_test' };
 
 const NAMES = ['browser_session_open', 'browser_session_navigate', 'browser_session_snapshot', 'browser_session_click', 'browser_session_type'];
 
-/** A store and a desk that offer the bridge to a chat request of the person. */
-function desk(bridge: BrowserSessionTools) {
+/** A store and a desk that offer the bridge to the running turn of a request the person typed in the PC chat. */
+function desk(registry: BrowserSessionRegistry, bridge: BrowserSessionTools) {
   const path = join(mkdtempSync(join(tmpdir(), 'mino-bss-tools-')), 'mino.sqlite');
-  const store = openStore({ path, mascots, serviceTools: false, policy: withReadCapabilities(DEFAULT_POLICY, { webSearch: false, browser: true }) });
-  const actions = createActionDesk({ store, provider: null, sessionTools: bridge.tools, port: 0, wake: () => {} });
-  assert.equal(store.dispatch({ type: 'message.send', requestId: randomUUID(), botId: 'nova', text: 'Ouvre la page', attachments: [] }).ok, true);
-  const workId = store.view().messages.find(m => m.role === 'user' && m.text === 'Ouvre la page')?.workId ?? '';
-  const turn = actions.forClaim(claimFor(workId, NAMES));
+  let actions: ActionDesk | undefined;
+  const store = openStore({ path, mascots, serviceTools: false, readTools: () => actions?.readTools() ?? [], policy: withReadCapabilities(DEFAULT_POLICY, { webSearch: false, browser: true }) });
+  const desk = createActionDesk({ store, provider: null, sessionTools: bridge.tools, port: 0, wake: () => {} });
+  actions = desk;
+  assert.equal(store.dispatch({ type: 'message.send', requestId: randomUUID(), botId: 'nova', text: 'Ouvre la page', attachments: [] }, { activeWorkIds: [], entry: 'pc' }).ok, true);
+  const claim = store.claimNextJob();
+  assert(claim, 'the request is claimed');
+  const turn = desk.forClaim(claim);
   assert(turn, 'a chat request of the person is offered the bridge');
   const call = (tool: string, args: unknown, signal = new AbortController().signal) => turn.call({ callId: randomUUID(), tool, arguments: args }, signal);
-  return { store, actions, turn, call, workId, close: async () => { await actions.close(); store.close(); } };
+  /** Opens a session as the person does on the PC, then attaches it to this conversation. */
+  const openOnPc = async (sessionId: string) => {
+    assert.ok((await registry.open(sessionId, 'https://example.com/')).ok);
+    assert.ok(registry.attach(sessionId, { spaceId: store.spaceId, botId: 'nova', threadId: claim.chatThreadId }).ok);
+  };
+  return { store, actions: desk, turn, call, openOnPc, workId: claim.workId, close: async () => { await desk.close(); store.close(); } };
 }
 
 test('a session a chat turn opens keeps that turn\'s work as its origin, which the model cannot set; one opened from the PC has none', async () => {
   const fake = fakeDriver();
   const { registry, bridge } = wired(fake);
-  const d = desk(bridge);
+  const d = desk(registry, bridge);
   const http = await serve(registry);
   try {
     assert.ok(d.workId);
@@ -113,7 +124,7 @@ test('a session a chat turn opens keeps that turn\'s work as its origin, which t
 test('the desk offers the five session tools; open, navigate and snapshot run under a browser permit and an audit row, and return the session text', async () => {
   const fake = fakeDriver();
   const { registry, bridge } = wired(fake);
-  const d = desk(bridge);
+  const d = desk(registry, bridge);
   try {
     assert.deepEqual(d.actions.readTools().sort(), [...NAMES].sort());
     assert.deepEqual(d.turn.specs.map(spec => spec.name), NAMES);
@@ -143,9 +154,9 @@ test('the desk offers the five session tools; open, navigate and snapshot run un
 test('a click or typing waits for the PC: nothing reaches the page before the answer, a refusal sends nothing, an approval sends exactly that step', async () => {
   const fake = fakeDriver();
   const { registry, bridge } = wired(fake);
-  const d = desk(bridge);
+  const d = desk(registry, bridge);
   try {
-    assert.ok((await registry.open('s1', 'https://example.com/')).ok);
+    await d.openOnPc('s1');
     const refused = d.call('browser_session_click', { sessionId: 's1', selector: '#acheter' });
     await until(() => registry.info('s1')?.approval !== null);
     const asked = registry.info('s1')!.approval!;
@@ -187,9 +198,9 @@ test('a click or typing waits for the PC: nothing reaches the page before the an
 test('a takeover while a click waits for the PC refuses that click at once, grants the lease, and a late approval sends nothing', async () => {
   const fake = fakeDriver();
   const { registry, bridge } = wired(fake);
-  const d = desk(bridge);
+  const d = desk(registry, bridge);
   try {
-    assert.ok((await registry.open('s1', 'https://example.com/')).ok);
+    await d.openOnPc('s1');
     const waiting = d.call('browser_session_click', { sessionId: 's1', selector: '#payer' });
     await until(() => registry.info('s1')?.approval !== null);
     const asked = registry.info('s1')!.approval!;
@@ -214,9 +225,9 @@ test('confirmAgentPause waits for the bridge click already on the page, then gra
   const hold = new Promise<void>(resolve => { release = resolve; });
   const fake = fakeDriver({ hold });
   const { registry, bridge } = wired(fake);
-  const d = desk(bridge);
+  const d = desk(registry, bridge);
   try {
-    assert.ok((await registry.open('s1', 'https://example.com/')).ok);
+    await d.openOnPc('s1');
     const clicking = d.call('browser_session_click', { sessionId: 's1', x: 5, y: 6 });
     await until(() => registry.info('s1')?.approval !== null);
     registry.decideApproval('s1', registry.info('s1')!.approval!.id, true);
@@ -258,15 +269,16 @@ test('a turn that ends as the person approves sends nothing to the page, before 
   };
   try {
     assert.ok((await registry.open('s1', 'https://example.com/')).ok);
+    assert.ok(registry.attach('s1', SCOPE).ok);
     const racing = new AbortController();
-    const preparing = click.prepare({ sessionId: 's1', selector: '#payer' }, racing.signal);
+    const preparing = click.prepare({ sessionId: 's1', selector: '#payer' }, SCOPE, racing.signal);
     assert.ok((await approve()).ok);
     racing.abort();
     const raced = await preparing;
     assert.equal(raced.ok, false, 'an approval that lands with the end of the turn runs nothing');
 
     const later = new AbortController();
-    const prepared = typing.prepare({ sessionId: 's1', text: 'fantome' }, later.signal);
+    const prepared = typing.prepare({ sessionId: 's1', text: 'fantome' }, SCOPE, later.signal);
     assert.ok((await approve()).ok);
     const ready = await prepared;
     assert.ok(ready.ok);
@@ -282,9 +294,9 @@ test('a turn that ends as the person approves sends nothing to the page, before 
 test('a click or typing too long to show whole on the PC is refused, and the longest one allowed is shown byte for byte', async () => {
   const fake = fakeDriver();
   const { registry, bridge } = wired(fake);
-  const d = desk(bridge);
+  const d = desk(registry, bridge);
   try {
-    assert.ok((await registry.open('s1', 'https://example.com/')).ok);
+    await d.openOnPc('s1');
     for (const [tool, args] of [
       ['browser_session_click', { sessionId: 's1', selector: '#'.repeat(201) }],
       ['browser_session_type', { sessionId: 's1', text: 'a'.repeat(401) }],
@@ -348,7 +360,7 @@ async function serve(registry: BrowserSessionRegistry) {
   let origin = '';
   const sameToken = (req: IncomingMessage) => { if (req.headers['x-mino-csrf'] !== CSRF) throw Object.assign(new Error('Session expirée.'), { status: 403 }); };
   const handle = createBrowserSessionHttpHandler({
-    registry, checkLocalGet: sameToken,
+    registry, checkLocalGet: sameToken, conversation: (botId, threadId) => ({ spaceId: SCOPE.spaceId, botId, threadId }),
     checkLocalPost: req => {
       if (req.headers.origin !== origin) throw Object.assign(new Error('Origine refusée.'), { status: 403 });
       sameToken(req);
@@ -380,7 +392,7 @@ test('a real Chromium session: POST opens the container, suspendIdle freezes it,
   bridge = createBrowserSessionTools({ registry });
   const tool = (name: string) => bridge!.tools.find(candidate => candidate.spec.name === name)!;
   const run = async (name: string, args: unknown): Promise<ToolReply> => {
-    const prepared = await tool(name).prepare(args);
+    const prepared = await tool(name).prepare(args, SCOPE);
     return prepared.ok ? (await prepared.run()).reply : { success: false, text: prepared.reason };
   };
   const http = await serve(registry);
@@ -393,6 +405,8 @@ test('a real Chromium session: POST opens the container, suspendIdle freezes it,
     assert.equal(JSON.stringify(opened.reply).includes(containerName), false, 'the reply never names the container');
     const state = () => podman('inspect', '--format', '{{.State.Status}}', containerName).stdout.trim();
     assert.equal(state(), 'running');
+    const attached = await http.call('POST', '/live-open/attach', { botId: SCOPE.botId, threadId: SCOPE.threadId });
+    assert.equal(attached.status, 200, 'the person gives the session opened on the PC to one conversation');
 
     assert.deepEqual(await registry.suspendIdle(), ['live-open']);
     assert.equal(registry.info('live-open')?.mode, 'paused');

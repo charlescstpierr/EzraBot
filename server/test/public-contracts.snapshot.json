@@ -7,6 +7,7 @@
     "POST /api/browser-sessions/:absent-session/suspend {}": "page 404 not_found « Aucune session de navigateur « session-absente ». » {code: string, error: string, ok: false}",
     "POST /api/browser-sessions/:absent-session/takeover {controllerId}": "page 404 not_found « Aucune session de navigateur « session-absente ». » {code: string, error: string, ok: false}",
     "POST /api/browser-sessions/:session/approval {approvalId, approve}": "page 404 not_found « Cette demande du Bot n’attend plus de réponse. » {code: string, error: string, ok: false}",
+    "POST /api/browser-sessions/:session/attach {botId, threadId}": "page 404 not_found « Ce fil n’existe pas, est archivé ou son Bot a été supprimé. » {code: string, error: string, ok: false}",
     "POST /api/browser-sessions/:session/input {kind, text}": "page 403 observe_only {code: string, error: string, ok: false}",
     "POST /api/browser-sessions/:session/input {kind, text} (text/plain)": "page 415 unsupported {code: string, error: string, ok: false}",
     "POST /api/browser-sessions/:session/release {leaseId}": "page 409 stale_lease {code: string, error: string, ok: false}",
@@ -216,8 +217,9 @@
         "BrowserSessionReply": "export type BrowserSessionReply = { ok: true; session?: BrowserSessionView; sessions?: BrowserSessionView[]; lease?: BrowserSessionLease; snapshot?: BrowserSessionSnapshot | null; uncertainActions?: BrowserSessionUncertainAction[]; } | { ok: false; code: BrowserSessionErrorCode; error: string; };",
         "BrowserSessionSnapshot": "export type BrowserSessionSnapshot = { url: string; text: string; truncated: boolean; };",
         "BrowserSessionStreamState": "export type BrowserSessionStreamState = Pick<BrowserSessionView, \"id\" | \"mode\"> & Partial<BrowserSessionView> & { error?: string; code?: BrowserSessionErrorCode; };",
+        "BrowserSessionThread": "export type BrowserSessionThread = { botId: string; threadId: string; };",
         "BrowserSessionUncertainAction": "export type BrowserSessionUncertainAction = { action: \"navigate\" | \"click\" | \"type\"; at: number; generation: number; status: \"unknown\"; };",
-        "BrowserSessionView": "export type BrowserSessionView = { id: string; mode: BrowserSessionMode; generation: number; url: string; viewerCount: number; lastActivityAt: number; hasFrame: boolean; frameSeq: number; approval: BrowserSessionApproval | null; origin: BrowserSessionOrigin | null; };"
+        "BrowserSessionView": "export type BrowserSessionView = { id: string; mode: BrowserSessionMode; generation: number; url: string; viewerCount: number; lastActivityAt: number; hasFrame: boolean; frameSeq: number; approval: BrowserSessionApproval | null; origin: BrowserSessionOrigin | null; thread: BrowserSessionThread | null; };"
       },
       "values": {
         "BROWSER_KEYS": {
@@ -236,6 +238,7 @@
           "Tab": 9
         },
         "BROWSER_SESSIONS_PATH": "/api/browser-sessions",
+        "BROWSER_SESSION_TOOL_PREFIX": "browser_session_",
         "BROWSER_VIEWPORT": {
           "height": 800,
           "width": 1280
@@ -1479,6 +1482,7 @@
         ".session.lastActivityAt": "number",
         ".session.mode": "string",
         ".session.origin": "null",
+        ".session.thread": "null",
         ".session.url": "string",
         ".session.viewerCount": "number"
       },
@@ -1508,6 +1512,7 @@
         ".session.lastActivityAt": "number",
         ".session.mode": "string",
         ".session.origin": "null",
+        ".session.thread": "null",
         ".session.url": "string",
         ".session.viewerCount": "number",
         ".snapshot": "object",
@@ -1532,6 +1537,7 @@
         ".session.lastActivityAt": "number",
         ".session.mode": "string",
         ".session.origin": "null",
+        ".session.thread": "null",
         ".session.url": "string",
         ".session.viewerCount": "number"
       },
@@ -1551,6 +1557,7 @@
         ".session.lastActivityAt": "number",
         ".session.mode": "string",
         ".session.origin": "null",
+        ".session.thread": "null",
         ".session.url": "string",
         ".session.viewerCount": "number"
       },
@@ -1573,6 +1580,7 @@
         ".session.lastActivityAt": "number",
         ".session.mode": "string",
         ".session.origin": "null",
+        ".session.thread": "null",
         ".session.url": "string",
         ".session.viewerCount": "number"
       },
@@ -3040,6 +3048,150 @@
       }
     },
     "/api/browser-sessions/:session/approval (sans navigateur)": {
+      "DELETE": {
+        "anonyme": "403 « Origine refusée. »",
+        "autre-site": "403 « Origine refusée. »",
+        "cadre": "403 « Origine refusée. »",
+        "cadre-autre-site": "403 « Origine refusée. »",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "403 « Origine refusée. »",
+        "jeton-sans-origine": "403 « Origine refusée. »",
+        "navigation": "403 « Origine refusée. »",
+        "page": "503 failed",
+        "page-localhost": "503 failed",
+        "page-texte": "503 failed",
+        "sans-jeton": "403 « Session expirée. Rechargez la page. »"
+      },
+      "GET": {
+        "anonyme": "403 « Session expirée. Rechargez la page. »",
+        "autre-site": "403 « Origine refusée. »",
+        "cadre": "403 « Session expirée. Rechargez la page. »",
+        "cadre-autre-site": "403 « Session expirée. Rechargez la page. »",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "403 « Origine refusée. »",
+        "jeton-sans-origine": "503 failed",
+        "navigation": "403 « Session expirée. Rechargez la page. »",
+        "page": "503 failed",
+        "page-localhost": "503 failed",
+        "page-texte": "503 failed",
+        "sans-jeton": "403 « Session expirée. Rechargez la page. »"
+      },
+      "PATCH": {
+        "anonyme": "405",
+        "autre-site": "405",
+        "cadre": "405",
+        "cadre-autre-site": "405",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "405",
+        "jeton-sans-origine": "405",
+        "navigation": "405",
+        "page": "405",
+        "page-localhost": "405",
+        "page-texte": "405",
+        "sans-jeton": "405"
+      },
+      "POST": {
+        "anonyme": "403 « Origine refusée. »",
+        "autre-site": "403 « Origine refusée. »",
+        "cadre": "403 « Origine refusée. »",
+        "cadre-autre-site": "403 « Origine refusée. »",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "403 « Origine refusée. »",
+        "jeton-sans-origine": "403 « Origine refusée. »",
+        "navigation": "403 « Origine refusée. »",
+        "page": "503 failed",
+        "page-localhost": "503 failed",
+        "page-texte": "503 failed",
+        "sans-jeton": "403 « Session expirée. Rechargez la page. »"
+      },
+      "PUT": {
+        "anonyme": "405",
+        "autre-site": "405",
+        "cadre": "405",
+        "cadre-autre-site": "405",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "405",
+        "jeton-sans-origine": "405",
+        "navigation": "405",
+        "page": "405",
+        "page-localhost": "405",
+        "page-texte": "405",
+        "sans-jeton": "405"
+      }
+    },
+    "/api/browser-sessions/:session/attach": {
+      "DELETE": {
+        "anonyme": "403 forbidden",
+        "autre-site": "403 forbidden",
+        "cadre": "403 forbidden",
+        "cadre-autre-site": "403 forbidden",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "403 forbidden",
+        "jeton-sans-origine": "403 forbidden",
+        "navigation": "403 forbidden",
+        "page": "404 not_found « Route de session inconnue. »",
+        "page-localhost": "404 not_found « Route de session inconnue. »",
+        "page-texte": "404 not_found « Route de session inconnue. »",
+        "sans-jeton": "403 forbidden"
+      },
+      "GET": {
+        "anonyme": "403 forbidden",
+        "autre-site": "403 forbidden",
+        "cadre": "403 forbidden",
+        "cadre-autre-site": "403 forbidden",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "403 forbidden",
+        "jeton-sans-origine": "404 not_found « Route de session inconnue. »",
+        "navigation": "403 forbidden",
+        "page": "404 not_found « Route de session inconnue. »",
+        "page-localhost": "404 not_found « Route de session inconnue. »",
+        "page-texte": "404 not_found « Route de session inconnue. »",
+        "sans-jeton": "403 forbidden"
+      },
+      "PATCH": {
+        "anonyme": "405 method",
+        "autre-site": "405 method",
+        "cadre": "405 method",
+        "cadre-autre-site": "405 method",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "405 method",
+        "jeton-sans-origine": "405 method",
+        "navigation": "405 method",
+        "page": "405 method",
+        "page-localhost": "405 method",
+        "page-texte": "405 method",
+        "sans-jeton": "405 method"
+      },
+      "POST": {
+        "anonyme": "403 forbidden",
+        "autre-site": "403 forbidden",
+        "cadre": "403 forbidden",
+        "cadre-autre-site": "403 forbidden",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "403 forbidden",
+        "jeton-sans-origine": "403 forbidden",
+        "navigation": "403 forbidden",
+        "page": "400 bad_input",
+        "page-localhost": "400 bad_input",
+        "page-texte": "415 unsupported",
+        "sans-jeton": "403 forbidden"
+      },
+      "PUT": {
+        "anonyme": "405 method",
+        "autre-site": "405 method",
+        "cadre": "405 method",
+        "cadre-autre-site": "405 method",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "405 method",
+        "jeton-sans-origine": "405 method",
+        "navigation": "405 method",
+        "page": "405 method",
+        "page-localhost": "405 method",
+        "page-texte": "405 method",
+        "sans-jeton": "405 method"
+      }
+    },
+    "/api/browser-sessions/:session/attach (sans navigateur)": {
       "DELETE": {
         "anonyme": "403 « Origine refusée. »",
         "autre-site": "403 « Origine refusée. »",
@@ -21161,6 +21313,7 @@
         ".sessions[].lastActivityAt": "number",
         ".sessions[].mode": "string",
         ".sessions[].origin": "null",
+        ".sessions[].thread": "null",
         ".sessions[].url": "string",
         ".sessions[].viewerCount": "number"
       },

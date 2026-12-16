@@ -68,9 +68,24 @@ export type AgentApproval = { id: string; action: 'click' | 'type'; detail: stri
 export type Shot = { png: Buffer; width: number; height: number };
 /** The chat work whose Bot opened the session, set by the server from the turn, never from the model's arguments. */
 export type SessionOrigin = { workId: string };
+/** One PC conversation of one Bot in one data space: the only one whose Bot reaches a session it owns. */
+export type SessionOwner = { spaceId: string; botId: string; threadId: string };
+/** One agent step: the conversation that asks, with its work and attempt. The server builds it from the turn's claim, never from the model's arguments. */
+export type AgentScope = SessionOwner & { workId: string; attemptId: string };
 export type SessionInfo = {
   sessionId: string; generation: number; containerName: string; mode: SessionMode; url: string; viewers: string[]; inFlightActions: number;
-  lastActivityAt: number; frameSeq: number; approval: AgentApproval | null; origin: SessionOrigin | null;
+  lastActivityAt: number; frameSeq: number; approval: AgentApproval | null; origin: SessionOrigin | null; owner: SessionOwner | null;
+};
+/**
+ * The steps one conversation's Bot may take on one session instance. Each step checks again that the id still names that
+ * instance and that it still belongs to the conversation: a closed id opened again is another instance, which it never reaches.
+ */
+export type AgentSession = {
+  navigate(url: string): Promise<SessionResult>;
+  click(input: ClickInput, signal?: AbortSignal): Promise<SessionResult>;
+  type(input: TypeInput, signal?: AbortSignal): Promise<SessionResult>;
+  snapshot(input?: { maxBytes?: number }): Promise<SessionResult<PageText>>;
+  askApproval(request: { action: AgentApproval['action']; detail: string }, signal?: AbortSignal): Promise<SessionResult>;
 };
 
 type Done<T> = { ok: true; value: T } | { ok: false; code: 'failed' | 'timeout'; message: string };
@@ -104,6 +119,8 @@ type Session = {
   readonly target: SessionTarget;
   readonly page: SessionPage;
   readonly origin: SessionOrigin | null;
+  /** Set once: when a Bot opens the session, or when the person attaches a session opened from the PC. */
+  owner: SessionOwner | null;
   mode: SessionMode;
   generation: number;
   url: string;
@@ -184,12 +201,27 @@ export function createBrowserSessionRegistry(options: BrowserSessionRegistryOpti
   const info = (session: Session): SessionInfo => ({
     sessionId: session.id, generation: session.generation, containerName: session.containerName, mode: session.mode, url: session.url, viewers: [...session.viewers.keys()],
     inFlightActions: session.inFlightActions, lastActivityAt: session.lastActivityAt, frameSeq: session.lastFrame?.seq ?? 0, approval: session.approval?.view ?? null,
-    origin: session.origin,
+    origin: session.origin, owner: session.owner,
   });
+
+  const missing = (sessionId: string) => fail('not_found', `Aucune session de navigateur « ${sessionId} ».`);
 
   function live(sessionId: string): SessionResult<Session> {
     const session = sessions.get(sessionId);
-    if (!session) return fail('not_found', `Aucune session de navigateur « ${sessionId} ».`);
+    if (!session) return missing(sessionId);
+    return session.mode === 'closed' ? CLOSED : ok(session);
+  }
+
+  const owns = (owner: SessionOwner | null, scope: SessionOwner) =>
+    owner !== null && owner.spaceId === scope.spaceId && owner.botId === scope.botId && owner.threadId === scope.threadId;
+
+  /**
+   * The session `sessionId` names now, as `scope` may reach it, and only if it is still `bound` when given. A session of
+   * another conversation, or of none, answers like a missing one, so a guessed id learns nothing.
+   */
+  function reach(sessionId: string, scope: SessionOwner, bound?: Session): SessionResult<Session> {
+    const session = sessions.get(sessionId);
+    if (!session || (bound && session !== bound) || !owns(session.owner, scope)) return missing(sessionId);
     return session.mode === 'closed' ? CLOSED : ok(session);
   }
 
@@ -249,16 +281,13 @@ export function createBrowserSessionRegistry(options: BrowserSessionRegistryOpti
    * Shows the agent's next page-changing step on the PC and waits for the person's answer, the turn's end, or the timeout.
    * `ok` means only that the person approved: the step itself still goes through `click` or `type`, which refuse it under a takeover.
    */
-  async function askApproval(sessionId: string, request: { action: AgentApproval['action']; detail: string }, signal?: AbortSignal, timeoutMs = APPROVAL_TIMEOUT_MS): Promise<SessionResult> {
-    const found = live(sessionId);
-    if (!found.ok) return found;
-    const session = found.value;
+  async function ask(session: Session, request: { action: AgentApproval['action']; detail: string }, signal?: AbortSignal, timeoutMs = APPROVAL_TIMEOUT_MS): Promise<SessionResult> {
     const blocked = approvalBlocked(session);
     if (blocked) return blocked;
     if (request.detail.length === 0 || request.detail.length > APPROVAL_DETAIL_UNITS) return fail('bad_input', `La demande au PC compte de 1 à ${APPROVAL_DETAIL_UNITS} caractères.`);
     if (signal?.aborted) return STOPPED;
     if (session.mode === 'paused') {
-      const woke = await resume(sessionId);
+      const woke = await wake(session);
       if (!woke.ok) return woke;
       if (signal?.aborted) return STOPPED;
       const late = approvalBlocked(session) ?? (frozenMeanwhile(session) ? SUSPENDING : null);
@@ -312,11 +341,9 @@ export function createBrowserSessionRegistry(options: BrowserSessionRegistryOpti
    * Counts the action from the call on, so a suspend that arrives meanwhile is refused, then wakes the session in its turn.
    * A takeover that lands while the action waits its turn refuses it there. A mutating action that times out is recorded as uncertain.
    */
-  async function act<T>(sessionId: string, run: (session: Session) => Promise<SessionResult<T>>, action?: UncertainAction['action'], signal?: AbortSignal): Promise<SessionResult<T>> {
+  async function act<T>(session: Session, run: (session: Session) => Promise<SessionResult<T>>, action?: UncertainAction['action'], signal?: AbortSignal): Promise<SessionResult<T>> {
     if (signal?.aborted) return STOPPED;
-    const found = live(sessionId);
-    if (!found.ok) return found;
-    const session = found.value;
+    if (closedMeanwhile(session)) return CLOSED;
     const blocked = agentBlocked(session);
     if (blocked) return blocked;
     session.inFlightActions += 1;
@@ -369,7 +396,8 @@ export function createBrowserSessionRegistry(options: BrowserSessionRegistryOpti
     }
   }
 
-  async function open(sessionId: string, url: string, origin: SessionOrigin | null = null): Promise<SessionResult<SessionInfo>> {
+  /** `scope`: the conversation whose Bot opens the session, which then owns it. Without it, the person opened it from the PC. */
+  async function open(sessionId: string, url: string, scope?: AgentScope): Promise<SessionResult<SessionInfo>> {
     if (!SESSION_ID.test(sessionId)) return fail('bad_input', 'L’identifiant de session contient de 1 à 64 lettres, chiffres, « _ » ou « - ».');
     const parsed = await parseTarget(url);
     if (!parsed.ok) return parsed;
@@ -398,7 +426,9 @@ export function createBrowserSessionRegistry(options: BrowserSessionRegistryOpti
         return navigated.ok ? CLOSED : navigated;
       }
       session = {
-        id: sessionId, containerName, target, page, origin, mode: 'observing', generation: 1, url: href, viewers: new Map(), inFlightActions: 0, claim: null, claims: 0, uncertain: [],
+        id: sessionId, containerName, target, page, origin: scope ? { workId: scope.workId } : null,
+        owner: scope ? { spaceId: scope.spaceId, botId: scope.botId, threadId: scope.threadId } : null,
+        mode: 'observing', generation: 1, url: href, viewers: new Map(), inFlightActions: 0, claim: null, claims: 0, uncertain: [],
         approval: null, lastFrame: early.lastFrame, lastActivityAt: now(), suspending: false, queue: Promise.resolve(),
       };
       sessions.set(sessionId, session);
@@ -457,7 +487,10 @@ export function createBrowserSessionRegistry(options: BrowserSessionRegistryOpti
   async function resume(sessionId: string): Promise<SessionResult<SessionInfo>> {
     const found = live(sessionId);
     if (!found.ok) return found;
-    const session = found.value;
+    return wake(found.value);
+  }
+
+  async function wake(session: Session): Promise<SessionResult<SessionInfo>> {
     return inTurn(session, async () => ok(info(session)));
   }
 
@@ -573,6 +606,79 @@ export function createBrowserSessionRegistry(options: BrowserSessionRegistryOpti
     return serial(session, async () => holds() ? session.page.input(input) : fail('stale_lease', 'Ce bail de contrôle n’est plus valide.'));
   }
 
+  function byId<T>(sessionId: string, step: (session: Session) => Promise<SessionResult<T>>): Promise<SessionResult<T>> {
+    const found = live(sessionId);
+    return found.ok ? step(found.value) : Promise.resolve(found);
+  }
+
+  /** Refuses before the DNS lookup when a person has the session, and after it when a takeover began meanwhile. */
+  async function navigate(session: Session, url: string): Promise<SessionResult> {
+    const blocked = agentBlocked(session);
+    if (blocked) return blocked;
+    const claims = session.claims;
+    const href = await sameTarget(session, url);
+    if (!href.ok) return href;
+    if (session.claims !== claims) return fail('human_control', 'Une personne a pris la main pendant la résolution de l’adresse : le Bot ne navigue pas.');
+    return act(session, async live => {
+      const navigated = await live.page.navigate(href.value);
+      if (navigated.ok) {
+        live.url = href.value;
+        changed(live);
+      }
+      return navigated;
+    }, 'navigate');
+  }
+
+  function click(session: Session, input: ClickInput, signal?: AbortSignal): Promise<SessionResult> {
+    const problem = clickProblem(input);
+    return problem ? Promise.resolve(fail('bad_input', problem)) : act(session, live => live.page.click(input), 'click', signal);
+  }
+
+  function type(session: Session, input: TypeInput, signal?: AbortSignal): Promise<SessionResult> {
+    if (input.text.length > TEXT_MAX_UNITS) return Promise.resolve(fail('bad_input', `Le texte compte au plus ${TEXT_MAX_UNITS} caractères.`));
+    const problem = input.selector === undefined ? null : clickProblem({ selector: input.selector });
+    return problem ? Promise.resolve(fail('bad_input', problem)) : act(session, live => live.page.type(input), 'type', signal);
+  }
+
+  function snapshot(session: Session, input: { maxBytes?: number } = {}): Promise<SessionResult<PageText>> {
+    const maxBytes = input.maxBytes ?? SNAPSHOT_BYTES;
+    if (!Number.isInteger(maxBytes) || maxBytes < 1 || maxBytes > SNAPSHOT_MAX_BYTES) return Promise.resolve(fail('bad_input', `La taille d’un instantané va de 1 à ${SNAPSHOT_MAX_BYTES} octets.`));
+    return act(session, live => readPage(live, maxBytes));
+  }
+
+  /** The Bot of `scope`'s conversation on the session `sessionId` names now. Another conversation's session, or one no conversation owns, looks missing. */
+  function agent(sessionId: string, scope: AgentScope): SessionResult<AgentSession> {
+    const found = reach(sessionId, scope);
+    if (!found.ok) return found;
+    const bound = found.value;
+    const step = <T>(run: (session: Session) => Promise<SessionResult<T>>): Promise<SessionResult<T>> => {
+      const current = reach(sessionId, scope, bound);
+      return current.ok ? run(current.value) : Promise.resolve(current);
+    };
+    return ok({
+      navigate: url => step(session => navigate(session, url)),
+      click: (input, signal) => step(session => click(session, input, signal)),
+      type: (input, signal) => step(session => type(session, input, signal)),
+      snapshot: input => step(session => snapshot(session, input)),
+      askApproval: (request, signal) => step(session => ask(session, request, signal)),
+    });
+  }
+
+  /**
+   * The person on the PC gives a session opened there to one conversation: its Bot may then read it and ask to act on it,
+   * and no other Bot may. A session a Bot opened, or one already given, keeps its conversation.
+   */
+  function attach(sessionId: string, owner: SessionOwner): SessionResult<SessionInfo> {
+    const found = live(sessionId);
+    if (!found.ok) return found;
+    const session = found.value;
+    if (session.owner) return fail('conflict', 'Cette session appartient déjà à un fil.');
+    session.owner = { spaceId: owner.spaceId, botId: owner.botId, threadId: owner.threadId };
+    session.lastActivityAt = now();
+    changed(session);
+    return ok(info(session));
+  }
+
   return {
     open,
     suspend,
@@ -596,7 +702,8 @@ export function createBrowserSessionRegistry(options: BrowserSessionRegistryOpti
     requestTakeover,
     releaseTakeover,
     dispatchInput,
-    askApproval,
+    askApproval: (sessionId: string, request: { action: AgentApproval['action']; detail: string }, signal?: AbortSignal, timeoutMs?: number) =>
+      byId(sessionId, session => ask(session, request, signal, timeoutMs)),
     decideApproval,
     /** Adds the viewer before anything else, so a suspend queued meanwhile is refused, then wakes a paused session. */
     async addViewer(sessionId: string, viewerId: string, onFrame?: (frame: Frame) => void): Promise<SessionResult<SessionInfo>> {
@@ -616,45 +723,13 @@ export function createBrowserSessionRegistry(options: BrowserSessionRegistryOpti
       changed(session);
       return true;
     },
-    /** Refuses before the DNS lookup when a person has the session, and after it when a takeover began meanwhile. */
-    async navigate(sessionId: string, url: string): Promise<SessionResult> {
-      const found = live(sessionId);
-      if (!found.ok) return found;
-      const blocked = agentBlocked(found.value);
-      if (blocked) return blocked;
-      const claims = found.value.claims;
-      const href = await sameTarget(found.value, url);
-      if (!href.ok) return href;
-      if (found.value.claims !== claims) return fail('human_control', 'Une personne a pris la main pendant la résolution de l’adresse : le Bot ne navigue pas.');
-      return act(sessionId, async session => {
-        const navigated = await session.page.navigate(href.value);
-        if (navigated.ok) {
-          session.url = href.value;
-          changed(session);
-        }
-        return navigated;
-      }, 'navigate');
-    },
-    async click(sessionId: string, input: ClickInput, signal?: AbortSignal): Promise<SessionResult> {
-      const problem = clickProblem(input);
-      return problem ? fail('bad_input', problem) : act(sessionId, session => session.page.click(input), 'click', signal);
-    },
-    async type(sessionId: string, input: TypeInput, signal?: AbortSignal): Promise<SessionResult> {
-      if (input.text.length > TEXT_MAX_UNITS) return fail('bad_input', `Le texte compte au plus ${TEXT_MAX_UNITS} caractères.`);
-      if (input.selector !== undefined) {
-        const problem = clickProblem({ selector: input.selector });
-        if (problem) return fail('bad_input', problem);
-      }
-      return act(sessionId, session => session.page.type(input), 'type', signal);
-    },
-    async snapshot(sessionId: string, input: { maxBytes?: number } = {}): Promise<SessionResult<PageText>> {
-      const maxBytes = input.maxBytes ?? SNAPSHOT_BYTES;
-      if (!Number.isInteger(maxBytes) || maxBytes < 1 || maxBytes > SNAPSHOT_MAX_BYTES) return fail('bad_input', `La taille d’un instantané va de 1 à ${SNAPSHOT_MAX_BYTES} octets.`);
-      return act(sessionId, session => readPage(session, maxBytes));
-    },
-    screenshot(sessionId: string): Promise<SessionResult<Shot>> {
-      return act(sessionId, session => session.page.screenshot());
-    },
+    navigate: (sessionId: string, url: string) => byId(sessionId, session => navigate(session, url)),
+    click: (sessionId: string, input: ClickInput, signal?: AbortSignal) => byId(sessionId, session => click(session, input, signal)),
+    type: (sessionId: string, input: TypeInput, signal?: AbortSignal) => byId(sessionId, session => type(session, input, signal)),
+    snapshot: (sessionId: string, input: { maxBytes?: number } = {}) => byId(sessionId, session => snapshot(session, input)),
+    screenshot: (sessionId: string): Promise<SessionResult<Shot>> => byId(sessionId, session => act(session, live => live.page.screenshot())),
+    agent,
+    attach,
     /** Suspends each session left with no viewer and no action for `idleMs`. */
     async suspendIdle(): Promise<string[]> {
       const idle = [...sessions.values()].filter(session => session.mode === 'observing' && !busy(session) && now() - session.lastActivityAt >= idleMs);

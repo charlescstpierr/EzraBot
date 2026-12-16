@@ -3,6 +3,9 @@ import { CommandSchema } from './protocol.js';
 
 export const ORIGIN_KINDS = ['human', 'routine', 'event', 'voice', 'checkin'] as const;
 export type OriginKind = (typeof ORIGIN_KINDS)[number];
+/** The route a person's request came in through, as that route knows it: the PC page, a paired device or a channel. */
+export const REQUEST_ENTRIES = ['pc', 'device', 'channel'] as const;
+export type RequestEntry = (typeof REQUEST_ENTRIES)[number];
 
 const key = z.string().regex(/^[A-Za-z0-9_.:+-]{1,120}$/);
 

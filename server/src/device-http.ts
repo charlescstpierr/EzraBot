@@ -253,7 +253,7 @@ export function createDeviceHandler(options: Options) {
         if (!result.ok) throw new DeviceError(422, 'choice_unavailable', result.message);
       }
       options.devices.authenticate(token, space);
-      const result = options.store.dispatch(command, { activeWorkIds: options.worker.activeWorkIds, ...(checkedEngine === undefined ? {} : { checkedEngine }) });
+      const result = options.store.dispatch(command, { activeWorkIds: options.worker.activeWorkIds, entry: 'device', ...(checkedEngine === undefined ? {} : { checkedEngine }) });
       if (result.ok) options.worker.sync();
       const view = await snapshotJson();
       options.devices.authenticate(token, space);

@@ -410,7 +410,7 @@ export function createThreadReplyHandler(options: {
       const outcome = options.store.dispatch({
         type: 'message.send', requestId, botId,
         text: (prefix + message.text).slice(0, LIMITS.messageChars), attachments: [],
-      }, { activeWorkIds: [], channelKind: message.adapter });
+      }, { activeWorkIds: [], channelKind: message.adapter, entry: 'channel' });
       if (!outcome.ok || outcome.result.kind !== 'message') {
         options.log?.({ event: 'channel-message', kind: message.adapter, ok: outcome.ok });
         return;

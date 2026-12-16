@@ -17,6 +17,7 @@ function qaSession(detail: string | null): BrowserSessionView {
       ? { id: "ap_1", action: "type", detail, requestedAt: Date.now() }
       : null,
     origin: null,
+    thread: null,
   };
 }
 

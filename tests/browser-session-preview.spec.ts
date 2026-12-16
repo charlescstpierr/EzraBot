@@ -30,6 +30,10 @@ window.fetch = async (url, init = {}) => {
     return new Response(body, { headers: { "content-type": "text/event-stream" } });
   }
   if (kind === "browser-sessions") return json({ ok: true, sessions: state.sessions });
+  if (kind === "attach") {
+    const id = at.pathname.split("/").at(-2);
+    state.sessions = state.sessions.map((session) => (session.id === id ? { ...session, thread: JSON.parse(init.body) } : session));
+  }
   return json({ ok: true });
 };
 const frame = (color) => {
@@ -89,6 +93,7 @@ const session = (id: string, workId: string | null, extra: object = {}) => ({
   frameSeq: 1,
   approval: null,
   origin: workId ? { workId } : null,
+  thread: null,
   ...extra,
 });
 
@@ -311,5 +316,24 @@ test("a pending approval remains reachable outside the opening thread without sh
   await expect(page.getByRole("button", { name: "Refuser" })).toBeVisible();
   await expect(page.getByRole("status")).toContainText("Valider la sélection");
   await expect(preview(page)).toHaveCount(0);
+  expect(await streams(page)).toEqual({});
+});
+
+test("a PC session offers « Confier à ce fil » in each conversation; once given to one, only that conversation keeps its card", async ({ page }) => {
+  await open(page, [session("s3", null)]);
+  const card = page.locator("section.ez-bss-card");
+  await expect(card).toContainText("Le navigateur des Bots est ouvert");
+  await card.getByRole("button", { name: "Confier à ce fil" }).click();
+  await expect(card).toContainText("Le navigateur est confié à ce fil");
+  await expect(card.getByRole("button", { name: "Confier à ce fil" })).toHaveCount(0);
+  expect((await calls(page)).filter((call) => call.method !== "GET")).toEqual([
+    { method: "POST", path: "/api/browser-sessions/s3/attach", body: { botId: "mino", threadId: "mino" } },
+  ]);
+
+  await run(page, (bsp) => bsp.render("th_autre"));
+  await expect(page.locator("section.ez-bss-card")).toHaveCount(0);
+  await run(page, (bsp) => bsp.render("mino"));
+  await expect(page.locator("section.ez-bss-card")).toContainText("Le navigateur est confié à ce fil");
+  // Watching it still starts no stream from the card: only the full panel streams a PC session.
   expect(await streams(page)).toEqual({});
 });

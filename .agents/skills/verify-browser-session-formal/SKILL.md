@@ -117,4 +117,5 @@ Les deux configurations vérifient les six corrections. Conserver ces invariants
   - résolution DNS / protection SSRF (`resolveSafeBrowserTarget`, `sameTarget`, compteur `claims` de `navigate`) ;
   - appels concurrents multiples simultanés du même acteur (par exemple deux `act()` ou deux `dispatchInput()` empilés en même temps) ;
   - protocole DevTools / Podman (`podmanSessionDriver`, `cdpPipe`) et couches HTTP/CSRF (`browser-session-http.ts`, hormis la lecture `onChange` de `info()`) ;
+  - propriété des sessions (`owner`, `reach`, `agent`, `attach`) : un refus d’accès rend `not_found` avant toute file, transition ou publication, donc il ne change aucun mode. Les tests `server/test/browser-session-scope.test.ts` couvrent ce contrôle ;
   - fenêtre entre la résolution de `approved()` (`server/src/browser-session-tools.ts:108-113`) et l'appel ultérieur de `run()` (`registry.click` / `registry.type`) si une prise de main complète suivie d'un relâchement survient entre les deux (`claims` n'est vérifié que dans `navigate`, pas sur les actions approuvées).

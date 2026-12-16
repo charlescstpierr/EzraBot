@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { z } from 'zod';
-import { SESSION_ID, type BrowserSessionRegistry, type Frame, type SessionCode, type SessionInfo } from './browser-session.js';
+import { SESSION_ID, type BrowserSessionRegistry, type Frame, type SessionCode, type SessionInfo, type SessionOwner } from './browser-session.js';
 import {
   BROWSER_SESSIONS_PATH, MAX_STREAM_VIEWERS, type BrowserSessionErrorCode, type BrowserSessionFrameEvent, type BrowserSessionReply, type BrowserSessionStreamState,
   type BrowserSessionView,
@@ -20,6 +20,8 @@ export type BrowserSessionHttpOptions = {
   registry: BrowserSessionRegistry;
   checkLocalGet: LocalCheck;
   checkLocalPost: LocalCheck;
+  /** The open conversation `threadId` of the Bot `botId` in this data space, or null when there is none. */
+  conversation: (botId: string, threadId: string) => SessionOwner | null;
   logger?: (entry: BrowserSessionLogEntry) => void;
 };
 
@@ -43,12 +45,14 @@ const TakeoverSchema = z.strictObject({ controllerId: z.string().regex(SESSION_I
 const ReleaseSchema = z.strictObject({ leaseId: z.string().min(1).max(64).optional() });
 const OpenSchema = z.strictObject({ url: z.string().min(1).max(2048), sessionId: z.string().regex(SESSION_ID).optional() });
 const ApprovalSchema = z.strictObject({ approvalId: z.string().min(1).max(64), approve: z.boolean() });
+const AttachSchema = z.strictObject({ botId: z.string().min(1).max(200), threadId: z.string().min(1).max(200) });
 
 /** The exact media type, so `application/jsonx` is refused while `application/json; charset=utf-8` passes. */
 const isJson = (req: IncomingMessage) => (req.headers['content-type'] ?? '').split(';')[0]!.trim().toLowerCase() === 'application/json';
 const view = (info: SessionInfo): BrowserSessionView => ({
   id: info.sessionId, mode: info.mode, generation: info.generation, url: info.url, viewerCount: info.viewers.length, lastActivityAt: info.lastActivityAt,
   hasFrame: info.frameSeq > 0, frameSeq: info.frameSeq, approval: info.approval, origin: info.origin,
+  thread: info.owner && { botId: info.owner.botId, threadId: info.owner.threadId },
 });
 
 const frameEvent = (frame: Frame): BrowserSessionFrameEvent => ({
@@ -72,11 +76,11 @@ async function readInput(req: IncomingMessage): Promise<unknown> {
 /**
  * Serves `/api/browser-sessions*`. Returns false for any other path, so the caller keeps its own 404.
  * The page can open a session on a public address, watch it, wake, suspend or close it, take and give back the control lease,
- * and answer the agent's click or typing that waits for the PC.
+ * answer the agent's click or typing that waits for the PC, and attach a session it opened to one conversation.
  * Keyboard and mouse input reach the page only with the current lease; otherwise `403 observe_only` or `409 stale_lease`.
  */
 export function createBrowserSessionHttpHandler(options: BrowserSessionHttpOptions) {
-  const { registry, checkLocalGet, checkLocalPost, logger } = options;
+  const { registry, checkLocalGet, checkLocalPost, conversation, logger } = options;
 
   return async function handle(req: IncomingMessage, res: ServerResponse, url: URL): Promise<boolean> {
     const path = url.pathname;
@@ -154,7 +158,7 @@ export function createBrowserSessionHttpHandler(options: BrowserSessionHttpOptio
       log(200);
       return true;
     }
-    const json = req.method === 'POST' && (action === 'input' || action === 'takeover' || action === 'release' || action === 'approval');
+    const json = req.method === 'POST' && (action === 'input' || action === 'takeover' || action === 'release' || action === 'approval' || action === 'attach');
     if (json && !isJson(req)) return refuse('unsupported', 'Format refusé.');
     if (json && action === 'input') {
       const parsed = HumanInputSchema.safeParse(await readInput(req));
@@ -185,6 +189,13 @@ export function createBrowserSessionHttpHandler(options: BrowserSessionHttpOptio
       const parsed = ApprovalSchema.safeParse(await readInput(req));
       if (!parsed.success) return refuse('bad_input', 'Réponse d’approbation invalide.');
       return outcome(registry.decideApproval(id, parsed.data.approvalId, parsed.data.approve));
+    }
+    if (json && action === 'attach') {
+      const parsed = AttachSchema.safeParse(await readInput(req));
+      if (!parsed.success) return refuse('bad_input', 'Donnez « botId » et « threadId » du fil.');
+      const owner = conversation(parsed.data.botId, parsed.data.threadId);
+      if (!owner) return refuse('not_found', 'Ce fil n’existe pas, est archivé ou son Bot a été supprimé.');
+      return outcome(registry.attach(id, owner));
     }
     if (req.method === 'POST' && action === 'suspend') return outcome(await registry.suspend(id));
     if (req.method === 'POST' && action === 'resume') return outcome(await registry.resume(id));
