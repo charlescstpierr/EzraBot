@@ -713,6 +713,121 @@ test("la publication s’approuve avec les champs exacts affichés, se refuse et
   expect(await file.text()).toContain("Bienvenue à tous.");
 });
 
+test("le sélecteur lit chaque version, garde la saisie et range les exports secondaires", async ({
+  page,
+  lab,
+}) => {
+  const { taskId, workId } = lab.requestDocument("Prépare un guide d’accueil");
+  await lab.write("Guide", "Bienvenue.");
+  const edit = (body: string) =>
+    lab.dispatch({
+      type: "task.edit",
+      taskId,
+      baseVersionId: lab.work(workId).versions.at(-1)?.id,
+      title: "Guide",
+      body,
+    });
+  edit("Bienvenue à tous.");
+  lab.dispatch({
+    type: "publication.propose",
+    workId,
+    versionId: lab.work(workId).versions[1]?.id,
+    destination: "carnet",
+  });
+  const proposal = lab.work(workId).proposals[0];
+  lab.dispatch({
+    type: "publication.approve",
+    proposalId: proposal?.id,
+    action: proposal?.action,
+    destination: proposal?.destination,
+    versionId: proposal?.versionId,
+    payloadSha256: proposal?.payloadSha256,
+  });
+  edit("Bienvenue à tous, avec le plan.");
+  const [v1, v2, v3] = lab.work(workId).versions;
+
+  await lab.open(`?workId=${workId}`);
+  const panel = page.locator(".ez-doc-panel");
+  const picker = panel.getByRole("list", { name: "Versions" });
+  const chip = (n: number) =>
+    picker.getByRole("button", { name: new RegExp(`^Version ${n}\\b`) });
+  const tools = panel.getByRole("group", { name: "Exporter la version" });
+  const download = tools.getByRole("link", { name: "Télécharger" });
+  await expect(picker.getByRole("button")).toHaveText([
+    "Version 3 actuelle",
+    "Version 2 publiée",
+    "Version 1",
+  ]);
+  await expect(chip(3)).toHaveAttribute("aria-current", "true");
+  for (const button of await picker.getByRole("button").all())
+    expect((await button.boundingBox())?.height).toBeGreaterThanOrEqual(40);
+  const before = lab.posted.length;
+
+  await panel.getByRole("button", { name: "Modifier" }).click();
+  await panel.getByLabel("Contenu").fill("Brouillon à garder");
+
+  await chip(1).click();
+  await expect(
+    panel.getByRole("heading", { name: "Version 1 · ancienne" }),
+  ).toBeVisible();
+  await expect(chip(1)).toHaveAttribute("aria-current", "true");
+  await expect(chip(3)).not.toHaveAttribute("aria-current");
+  await expect(panel.locator(".ez-doc-reader .markdown")).toHaveText(
+    "Bienvenue.",
+  );
+  await expect(download).toHaveAttribute(
+    "href",
+    `/api/versions/${v1?.id}/download`,
+  );
+
+  await chip(2).focus();
+  await page.keyboard.press("Enter");
+  await expect(
+    panel.getByRole("heading", { name: "Version 2 · ancienne" }),
+  ).toBeVisible();
+  await expect(download).toHaveAttribute(
+    "href",
+    `/api/versions/${v2?.id}/download`,
+  );
+  const file = await page.request.get(
+    `${lab.origin}/api/versions/${v2?.id}/download`,
+  );
+  expect(await file.text()).toContain("Bienvenue à tous.");
+
+  const more = tools.getByRole("button", { name: "Autres exports" });
+  await expect(tools.getByRole("button", { name: "Copier" })).toHaveCount(1);
+  await expect(tools.getByRole("link")).toHaveCount(1);
+  await expect(more).toHaveAttribute("aria-expanded", "false");
+  await expect(tools.getByRole("button", { name: "Imprimer" })).toBeHidden();
+  await more.press("Enter");
+  await expect(more).toHaveAttribute("aria-expanded", "true");
+  await expect(
+    tools.getByRole("button", { name: "Télécharger le PPTX" }),
+  ).toBeVisible();
+  await tools.getByRole("button", { name: "Imprimer" }).focus();
+  await page.keyboard.press("Escape");
+  await expect(more).toHaveAttribute("aria-expanded", "false");
+  await expect(more).toBeFocused();
+  await more.click();
+  await panel.getByRole("heading", { name: "Historique" }).click();
+  await expect(more).toHaveAttribute("aria-expanded", "false");
+
+  await chip(3).click();
+  await expect(
+    panel.getByRole("heading", { name: "Version 3 · actuelle" }),
+  ).toBeVisible();
+  await expect(panel.getByLabel("Contenu")).toHaveValue("Brouillon à garder");
+  await expect(
+    panel.getByRole("button", { name: "Modifier · saisie non enregistrée" }),
+  ).toHaveAttribute("aria-pressed", "true");
+  expect(lab.posted.slice(before)).toEqual([]);
+  expect(lab.work(workId).versions.map((version) => version.id)).toEqual([
+    v1?.id,
+    v2?.id,
+    v3?.id,
+  ]);
+});
+
 const proposeElsewhere = (
   lab: {
     dispatch(command: Record<string, unknown>): unknown;

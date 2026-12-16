@@ -135,7 +135,10 @@ test("l’aperçu isolé montre chaque artefact sans script ni réseau, copie, t
   ).toBeVisible();
 
   // Version 2: four artifacts.
-  await page.getByRole("button", { name: "Lire la version 2" }).click();
+  await page
+    .getByRole("list", { name: "Versions" })
+    .getByRole("button", { name: /^Version 2\b/ })
+    .click();
   await expect(
     page.getByRole("heading", { name: "Version 2 · ancienne" }),
   ).toBeVisible();
@@ -335,6 +338,7 @@ test("l’aperçu isolé montre chaque artefact sans script ni réseau, copie, t
       (window as unknown as { printed: number }).printed++;
     };
   });
+  await tools.getByRole("button", { name: "Autres exports" }).click();
   await tools.getByRole("button", { name: "Imprimer" }).click();
   expect(
     await page.evaluate(

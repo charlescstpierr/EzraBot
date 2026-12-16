@@ -1,4 +1,12 @@
-import { useMemo, useState } from "react";
+import { ChevronDown } from "lucide-react";
+import {
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { htmlDocument } from "../../server/src/html-artifact";
 import {
   CARNET_DESTINATION,
@@ -21,10 +29,58 @@ import {
   XLSX_MIME,
 } from "./ooxml";
 import { ArtifactPreview, PrintHtml } from "./preview";
+import { publishedIds } from "./version-picker";
 import { Closed, resolution, useReading } from "./reading";
 import { CopyButton, downloadFile } from "../ui/file-actions";
 
 type ReaderMode = "render" | "code" | "preview";
+
+/** Secondary exports and print, behind one disclosure next to copy and download. */
+function MoreExports({ children }: { children: ReactNode }) {
+  const [open, setOpen] = useState(false);
+  const id = useId();
+  const root = useRef<HTMLDivElement>(null);
+  const toggle = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const away = (event: PointerEvent) => {
+      if (!root.current?.contains(event.target as Node)) setOpen(false);
+    };
+    document.addEventListener("pointerdown", away);
+    return () => document.removeEventListener("pointerdown", away);
+  }, [open]);
+  return (
+    <div
+      ref={root}
+      className="ez-doc-more"
+      onKeyDown={(event) => {
+        if (event.key !== "Escape" || !open) return;
+        setOpen(false);
+        toggle.current?.focus();
+      }}
+    >
+      <button
+        ref={toggle}
+        type="button"
+        className="ez-doc-btn"
+        aria-expanded={open}
+        aria-controls={id}
+        onClick={() => setOpen(!open)}
+      >
+        Autres exports
+        <ChevronDown size={14} aria-hidden="true" />
+      </button>
+      <div
+        id={id}
+        className="ez-doc-more-list"
+        hidden={!open}
+        onClick={() => setOpen(false)}
+      >
+        {children}
+      </div>
+    </div>
+  );
+}
 
 export function Reader({ version }: { version: VersionView }) {
   const htmlDoc = htmlDocument(version.body);
@@ -94,78 +150,76 @@ export function Reader({ version }: { version: VersionView }) {
             label={active ? `Copier le ${active.label}` : "Copier"}
           />
           {active ? (
-            <>
+            <button
+              type="button"
+              className="ez-doc-btn"
+              onClick={() =>
+                downloadFile(
+                  fileName(active.extension),
+                  active.source,
+                  active.mimeType,
+                )
+              }
+            >
+              Télécharger le {active.label}
+            </button>
+          ) : (
+            <a
+              className="ez-doc-btn"
+              href={`/api/versions/${version.id}/download`}
+              download
+            >
+              Télécharger{html ? " le HTML" : ""}
+            </a>
+          )}
+          <MoreExports>
+            {active?.kind === "table" && (
               <button
                 type="button"
                 className="ez-doc-btn"
                 onClick={() =>
-                  downloadFile(
-                    fileName(active.extension),
-                    active.source,
-                    active.mimeType,
+                  exportOffice(
+                    fileName("xlsx"),
+                    () =>
+                      buildXlsx({
+                        sheetName: version.title,
+                        headers: active.headers,
+                        rows: active.rows,
+                      }),
+                    XLSX_MIME,
                   )
                 }
               >
-                Télécharger le {active.label}
+                Télécharger le XLSX
               </button>
-              {active.kind === "table" && (
-                <button
-                  type="button"
-                  className="ez-doc-btn"
-                  onClick={() =>
-                    exportOffice(
-                      fileName("xlsx"),
-                      () =>
-                        buildXlsx({
-                          sheetName: version.title,
-                          headers: active.headers,
-                          rows: active.rows,
-                        }),
-                      XLSX_MIME,
-                    )
-                  }
-                >
-                  Télécharger le XLSX
-                </button>
-              )}
-            </>
-          ) : (
-            <>
-              <a
+            )}
+            {!active && !html && (
+              <button
+                type="button"
                 className="ez-doc-btn"
-                href={`/api/versions/${version.id}/download`}
-                download
+                onClick={() =>
+                  exportOffice(
+                    sanitizeFilename(version.title, version.n, "pptx"),
+                    () =>
+                      buildPptx({
+                        title: version.title,
+                        markdown: version.body,
+                      }),
+                    PPTX_MIME,
+                  )
+                }
               >
-                Télécharger{html ? " le HTML" : ""}
-              </a>
-              {!html && (
-                <button
-                  type="button"
-                  className="ez-doc-btn"
-                  onClick={() =>
-                    exportOffice(
-                      sanitizeFilename(version.title, version.n, "pptx"),
-                      () =>
-                        buildPptx({
-                          title: version.title,
-                          markdown: version.body,
-                        }),
-                      PPTX_MIME,
-                    )
-                  }
-                >
-                  Télécharger le PPTX
-                </button>
-              )}
-            </>
-          )}
-          <button
-            type="button"
-            className="ez-doc-btn"
-            onClick={() => window.print()}
-          >
-            Imprimer
-          </button>
+                Télécharger le PPTX
+              </button>
+            )}
+            <button
+              type="button"
+              className="ez-doc-btn"
+              onClick={() => window.print()}
+            >
+              Imprimer
+            </button>
+          </MoreExports>
         </div>
       </div>
       {exportError?.key === exportKey && (
@@ -196,8 +250,7 @@ export function Reader({ version }: { version: VersionView }) {
           />
           <PrintHtml source={htmlDoc} />
           <p className="ez-doc-muted">
-            Aperçu local de la version enregistrée. Les connexions et les
-            ressources externes sont désactivées.
+            Aperçu local : connexions et ressources externes désactivées.
           </p>
         </>
       ) : (
@@ -219,17 +272,12 @@ export function History({
   author: string;
 }) {
   const current = currentVersion(work);
-  const published = new Set(
-    port.view.carnet
-      .filter((publication) => publication.workId === work.id)
-      .map((publication) => publication.versionId),
-  );
+  const published = publishedIds(port, work);
   return (
     <section className="ez-doc-section">
       <h3>Historique</h3>
       <p className="ez-doc-muted">
-        Restaurer crée une nouvelle version. Les publications déjà faites
-        restent dans le Carnet.
+        Restaurer crée une nouvelle version. Le Carnet garde les publications.
       </p>
       <ol className="ez-doc-versions" reversed>
         {[...work.versions].reverse().map((version) => (
@@ -246,23 +294,6 @@ export function History({
               {versionSource(version, author)} · {formatDate(version.createdAt)}
             </small>
             <div className="ez-doc-actions">
-              {version.id !== shown?.id && (
-                <button
-                  type="button"
-                  className="ez-doc-btn"
-                  onClick={() =>
-                    port.go({
-                      page: "document",
-                      workId: work.id,
-                      ...(version.id === current?.id
-                        ? {}
-                        : { versionId: version.id }),
-                    })
-                  }
-                >
-                  Lire la version {version.n}
-                </button>
-              )}
               {version.id !== current?.id && (
                 <CommandButton
                   run={port.run}

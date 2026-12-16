@@ -159,7 +159,10 @@ test("depuis une ancienne version enregistrée : état sans droit, saisie non en
   await page.getByRole("button", { name: "Abandonner ma saisie" }).click();
   await page.getByRole("button", { name: "Lire", exact: true }).click();
 
-  await page.getByRole("button", { name: "Lire la version 1" }).click();
+  await page
+    .getByRole("list", { name: "Versions" })
+    .getByRole("button", { name: /^Version 1\b/ })
+    .click();
   await expect(page.locator(".ez-doc-reader")).toContainText(V1);
   const prepare = action(page).getByRole("button", {
     name: "Préparer une action avec la version 1",
