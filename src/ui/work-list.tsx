@@ -63,7 +63,7 @@ export function WorkRow({
   meta?: ReactNode;
   state?: string;
   action?: string;
-  onOpen(): void;
+  onOpen: () => void;
 }) {
   return (
     <button
