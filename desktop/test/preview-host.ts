@@ -11,7 +11,7 @@ const JPEG = nativeImage.createFromBitmap(Buffer.alloc(64 * 48 * 4, 0x80), { wid
 /** Passes the helper's framing check (FFD8 … FFD9) but decodes to nothing. */
 const BROKEN = Buffer.from([0xff, 0xd8, 0x00, 0x01, 0x02, 0x03, 0xff, 0xd9]);
 
-const seen = { ready: 0, painted: 0, stops: [] as PreviewStop[], sends: 0, sentAtOnce: 0, strangerHeard: null as { painted: number; stops: number } | null };
+const seen = { ready: 0, painted: 0, fits: false, stops: [] as PreviewStop[], sends: 0, sentAtOnce: 0, strangerHeard: null as { painted: number; stops: number } | null };
 
 async function until(test: () => boolean, ms = 10_000): Promise<void> {
   const deadline = Date.now() + ms;
@@ -52,7 +52,15 @@ async function run(): Promise<void> {
     seen.strangerHeard = { painted: seen.painted, stops: seen.stops.length };
     await until(() => seen.painted > 0);
   }
-  if (scenario === 'frames') {
+  if (scenario === 'portrait') {
+    preview.chosen();
+    preview.frame(nativeImage.createFromBitmap(Buffer.alloc(800 * 1200 * 4, 0x80), { width: 800, height: 1200 }).toJPEG(80));
+    await until(() => seen.painted > 0);
+    seen.fits = await window.webContents.executeJavaScript(`
+      document.documentElement.scrollHeight <= innerHeight &&
+      document.querySelector('#frame').getBoundingClientRect().bottom <= innerHeight &&
+      document.querySelector('#stop').getBoundingClientRect().top >= 0`) as boolean;
+  } else if (scenario === 'frames') {
     preview.chosen();
     for (let i = 0; i < 20; i++) preview.frame(JPEG);
     seen.sentAtOnce = seen.sends;

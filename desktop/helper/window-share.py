@@ -44,7 +44,8 @@ IDLE_LIMIT_MS = 5 * 60 * 1000
 MAX_FPS = 4
 JPEG_QUALITY = 80
 CALL_TIMEOUT_MS = 5000
-ELEMENTS = ('pipewiresrc', 'videorate', 'videoconvert', 'jpegenc', 'appsink')
+FRAME_QUEUE = 'queue leaky=downstream max-size-buffers=1 max-size-time=0 max-size-bytes=0'
+ELEMENTS = ('pipewiresrc', 'queue', 'videoconvert', 'jpegenc', 'appsink')
 
 
 def send(kind, payload):
@@ -88,8 +89,7 @@ class Share:
         self.session = None
         self.pipeline = None
         self.ended = False
-        self.lock = threading.Lock()
-        self.pending_frame = None
+        self.resume_stream = threading.Event()
         self.idle_watch = None
 
     def token(self):
@@ -215,6 +215,7 @@ class Share:
         if properties.get('source_type') != SOURCE_WINDOW or not isinstance(node, int):
             self.end('invalid-source')
             return
+        event('started')
         self.bus.call_with_unix_fd_list(DESKTOP, DESKTOP_PATH, SCREENCAST, 'OpenPipeWireRemote', GLib.Variant('(oa{sv})', (self.session, {})),
                                         GLib.VariantType('(h)'), Gio.DBusCallFlags.NONE, CALL_TIMEOUT_MS, None, None,
                                         lambda bus, result: self.opened(bus, result, node))
@@ -230,7 +231,7 @@ class Share:
             return
         try:
             self.pipeline = Gst.parse_launch(
-                f'pipewiresrc fd={fd} path={node} always-copy=true do-timestamp=true ! videorate drop-only=true max-rate={MAX_FPS} '
+                f'pipewiresrc fd={fd} path={node} always-copy=true do-timestamp=true ! {FRAME_QUEUE} '
                 f'! videoconvert ! jpegenc quality={JPEG_QUALITY} ! appsink name=sink emit-signals=true max-buffers=1 drop=true sync=false')
         except GLib.Error:
             os.close(fd)
@@ -244,10 +245,8 @@ class Share:
         if self.pipeline.set_state(Gst.State.PLAYING) == Gst.StateChangeReturn.FAILURE:
             self.end('stream-ended')
             return
-        event('started')
 
     def sample(self, sink):
-        """Streaming thread: keeps only the newest image, the main loop writes it."""
         sample = sink.emit('pull-sample')
         if sample is None:
             return Gst.FlowReturn.EOS
@@ -257,19 +256,19 @@ class Share:
             return Gst.FlowReturn.OK
         data = bytes(info.data)
         buffer.unmap(info)
-        with self.lock:
-            scheduled = self.pending_frame is not None
-            self.pending_frame = data
-        if not scheduled:
-            GLib.idle_add(self.flush_frame)
+        # While this streaming thread waits, the leaky queue keeps the newest raw frame.
+        self.resume_stream.clear()
+        if self.ended:
+            return Gst.FlowReturn.FLUSHING
+        GLib.idle_add(self.flush_frame, data)
+        self.resume_stream.wait()
         return Gst.FlowReturn.OK
 
-    def flush_frame(self):
-        with self.lock:
-            data, self.pending_frame = self.pending_frame, None
-        if data is not None and not self.ended:
+    def flush_frame(self, data):
+        if not self.ended:
             try:
                 send(FRAME, data)
+                GLib.timeout_add(1000 // MAX_FPS, self.resume_stream.set)
             except OSError:
                 self.end('stopped')
         return False
@@ -278,6 +277,7 @@ class Share:
         if self.ended:
             return
         self.ended = True
+        self.resume_stream.set()
         if self.pipeline is not None:
             self.pipeline.set_state(Gst.State.NULL)
         for path, interface in ((self.request, REQUEST), (self.session, SESSION)):

@@ -15,7 +15,7 @@ const PAGE = `<!doctype html><html lang="fr"><head><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'">
 <title>EzraBot — Partage d’une fenêtre</title><style>
 :root { color-scheme: light dark; font-family: system-ui, sans-serif; }
-body { margin: 0; height: 100vh; display: grid; grid-template-rows: auto 1fr auto; background: Canvas; color: CanvasText; }
+body { margin: 0; height: 100vh; display: grid; grid-template-rows: auto minmax(0, 1fr) auto; background: Canvas; color: CanvasText; }
 header { display: flex; align-items: center; gap: .75rem; padding: .6rem .9rem; }
 header { border-bottom: 1px solid color-mix(in srgb, CanvasText 15%, Canvas); }
 h1 { font-size: 1rem; margin: 0; }
@@ -23,8 +23,8 @@ h1 { font-size: 1rem; margin: 0; }
 button { margin-left: auto; font: inherit; padding: .45rem 1rem; border-radius: 6px; cursor: pointer; }
 button { border: 1px solid #b3261e; background: #b3261e; color: white; }
 button:focus-visible { outline: 2px solid #5e6ad2; outline-offset: 2px; }
-main { display: grid; place-items: center; min-height: 0; padding: .75rem; background: color-mix(in srgb, CanvasText 6%, Canvas); }
-img { max-width: 100%; max-height: 100%; object-fit: contain; box-shadow: 0 1px 6px rgb(0 0 0 / .25); }
+main { display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); place-items: center; min-width: 0; padding: .75rem; background: color-mix(in srgb, CanvasText 6%, Canvas); }
+img { min-width: 0; min-height: 0; max-width: 100%; max-height: 100%; object-fit: contain; box-shadow: 0 1px 6px rgb(0 0 0 / .25); }
 p { max-width: 30rem; text-align: center; line-height: 1.5; }
 footer { font-size: .8rem; padding: .45rem .9rem; opacity: .8; }
 [hidden] { display: none !important; }

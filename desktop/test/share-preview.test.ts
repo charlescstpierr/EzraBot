@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import { runtime } from './support';
 
 type Seen = {
-  ready: number; painted: number; stops: string[]; sends: number; sentAtOnce: number; windows: number;
+  ready: number; painted: number; fits: boolean; stops: string[]; sends: number; sentAtOnce: number; windows: number;
   strangerHeard: { painted: number; stops: number } | null;
 };
 
@@ -45,4 +45,10 @@ test('an image that cannot be decoded, a renderer crash or the person closing th
   assert.deepEqual((await preview('person-closes')).stops, ['preview-closed']);
   const closed = await preview('main-closes');
   assert.deepEqual([closed.stops, closed.windows], [[], 0], 'closing from main reports nothing back');
+});
+
+test('a portrait window leaves the stop button and the image visible without scrolling', async () => {
+  const seen = await preview('portrait');
+  assert.equal(seen.painted, 1);
+  assert.equal(seen.fits, true);
 });

@@ -2,6 +2,7 @@
 // private PipeWire and two synthetic windows (scripts/private-desktop.mjs). Nothing touches the session
 // of the person running the tests. Skipped when the tools are missing.
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { pathToFileURL } from 'node:url';
@@ -153,4 +154,9 @@ test('outside GNOME on Wayland the helper refuses on its own', async t => {
   });
   assert.deepEqual(events, ['ended:not-gnome-wayland']);
   assert.deepEqual(calls(), []);
+});
+
+test('the first-image deadline covers PipeWire setup and rapid updates preserve the last image', t => {
+  if (skip) return t.skip(skip);
+  execFileSync(helper.file, ['-I', join(desktopDir, 'test/window-share-stream.py')], { timeout: 8000 });
 });
