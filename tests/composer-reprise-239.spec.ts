@@ -347,6 +347,15 @@ test("seules les pièces citées par l’envoi en attente y sont liées, chacune
       name: "Pièces du message en attente",
     }),
   ).toHaveText("A.png · temporaire");
+  // A is locked. Removing B should focus C, even when D is also available.
+  await rich(page).setInputFiles([
+    { ...IMAGE, name: "C.png" },
+    { ...IMAGE, name: "D.png" },
+  ]);
+  await expect(remove(page, "D.png")).toBeVisible();
+  await expect(files.locator('[aria-busy="true"]')).toHaveCount(0);
+  await remove(page, "B.png").press("Enter");
+  await expect(remove(page, "C.png")).toBeFocused();
   await page.waitForTimeout(300);
   expect(sent).toHaveLength(1);
 });

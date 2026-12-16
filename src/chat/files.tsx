@@ -265,10 +265,17 @@ export function ComposerFiles({
   /** Called after a removal: focuses the button now at `position`, else the last one, else the message. */
   const refocus = (position: number) =>
     requestAnimationFrame(() => {
-      const buttons = tray.current?.querySelectorAll<HTMLButtonElement>(
-        ".ez-attach-remove:not(:disabled)",
+      const buttons = Array.from(
+        tray.current?.querySelectorAll<HTMLButtonElement>(
+          ".ez-attach-remove",
+        ) ?? [],
       );
-      const next = buttons?.[Math.min(position, buttons.length - 1)];
+      const next =
+        buttons.slice(position).find((button) => !button.disabled) ??
+        buttons
+          .slice(0, position)
+          .reverse()
+          .find((button) => !button.disabled);
       if (next) next.focus();
       else focusMessage();
     });
