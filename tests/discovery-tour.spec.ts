@@ -1,3 +1,4 @@
+import type { PcView } from "../server/src/tools-protocol";
 import { expect, test, type Page } from "@playwright/test";
 
 const DRAFT = "Brouillon fictif : idées pour la fin de semaine";
@@ -176,13 +177,28 @@ test("le retour garde le fil secondaire même si un autre onglet change de Bot",
   const dialog = await finishTour(page);
   const other = await context.newPage();
   await other.goto("/");
+  const view: PcView = await (await other.request.get("/api/view")).json();
+  const original = await page.locator(".thread.current strong").textContent();
+  const target = view.bots.find(
+    (bot) => bot.id !== view.activeBotId && bot.name !== original,
+  )!;
   const changed = other.waitForResponse(
     (r) =>
       r.request().method() === "POST" &&
       r.request().postDataJSON().type === "bot.select",
   );
-  await other.locator(".thread:not(.current)").first().click();
-  await changed;
+  await other
+    .locator(".threads")
+    .getByText(target.name, { exact: true })
+    .first()
+    .click();
+  expect((await changed).ok()).toBe(true);
+  await expect(
+    dialog.locator('a[href^="/api/export?threadBotId="]'),
+  ).toHaveAttribute(
+    "href",
+    "/api/export?threadBotId=" + encodeURIComponent(target.id),
+  );
   await other.close();
   const writes: string[] = [];
   page.on("request", (r) => {
