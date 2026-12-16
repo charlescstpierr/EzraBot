@@ -146,6 +146,37 @@ test('the real app serves /api/browser-sessions*: list, frame, stream, suspend, 
   }
 });
 
+test('the real app attaches only the instance the page saw: an id closed and opened again refuses the stale attach and stays free', async () => {
+  const { registry } = setup();
+  const app = await start(registry);
+  const instanceOf = (reply: { json: () => Record<string, unknown> }) => (reply.json().session as { instance: string }).instance;
+  try {
+    const opened = await app.call('POST', '/api/browser-sessions', app.localPost, { url: 'https://example.com/', sessionId: 'pc-1' });
+    assert.equal(opened.status, 201);
+    const seen = instanceOf(opened);
+    assert.equal((await app.call('DELETE', '/api/browser-sessions/pc-1', app.localPost)).status, 200);
+    const reopened = await app.call('POST', '/api/browser-sessions', app.localPost, { url: 'https://example.com/', sessionId: 'pc-1' });
+    assert.equal(reopened.status, 201);
+    const current = instanceOf(reopened);
+    assert.notEqual(current, seen, 'each opened instance has its own reference');
+    const listed = (await app.call('GET', '/api/browser-sessions', app.local)).json().sessions as { id: string; instance: string }[];
+    assert.deepEqual(listed.map(session => [session.id, session.instance]), [['pc-1', current]]);
+
+    const stale = await app.call('POST', '/api/browser-sessions/pc-1/attach', app.localPost, { botId: 'nova', threadId: 'nova', instance: seen });
+    assert.equal(stale.status, 409);
+    assert.equal(stale.json().code, 'stale_session');
+    assert.equal(registry.info('pc-1')?.owner, null, 'the stale attach gives the new instance to no conversation');
+    assert.equal((await app.call('POST', '/api/browser-sessions/pc-1/attach', app.localPost, { botId: 'nova', threadId: 'nova' })).status, 400, 'an attach names the instance it saw');
+
+    const attached = await app.call('POST', '/api/browser-sessions/pc-1/attach', app.localPost, { botId: 'nova', threadId: 'nova', instance: current });
+    assert.equal(attached.status, 200);
+    assert.deepEqual((attached.json().session as { thread: unknown }).thread, { botId: 'nova', threadId: 'nova' });
+  } finally {
+    await app.close();
+    await registry.closeAll();
+  }
+});
+
 test('the local-origin guards of http.ts protect every browser-session route', async () => {
   const { fake, registry } = setup();
   const app = await start(registry);

@@ -1,4 +1,6 @@
 export const BROWSER_SESSIONS_PATH = '/api/browser-sessions';
+/** Every chat tool over a session is named with this prefix. Only a request typed in the PC chat is told of them. */
+export const BROWSER_SESSION_TOOL_PREFIX = 'browser_session_';
 export const MAX_STREAM_VIEWERS = 4;
 /** The page size in CSS pixels. Human mouse coordinates are in this space. */
 export const BROWSER_VIEWPORT = { width: 1280, height: 800 } as const;
@@ -10,17 +12,26 @@ export const BROWSER_KEYS: Readonly<Record<string, number>> = {
 export type BrowserSessionMode = 'observing' | 'pausing_agent' | 'control' | 'paused' | 'closed';
 export type BrowserSessionErrorCode =
   | 'not_found' | 'exists' | 'closed' | 'observe_only' | 'busy' | 'limit' | 'bad_url' | 'other_host' | 'bad_input' | 'failed' | 'timeout'
-  | 'takeover_pending' | 'human_control' | 'conflict' | 'pause_timeout' | 'pause_failed' | 'stale_lease' | 'clipboard_disabled'
+  | 'takeover_pending' | 'human_control' | 'conflict' | 'pause_timeout' | 'pause_failed' | 'stale_lease' | 'stale_session' | 'clipboard_disabled'
   | 'forbidden' | 'unsupported' | 'method' | 'viewers' | 'denied';
 
 /** An agent step that changes the page and waits for the person on the PC: `POST /:id/approval` answers it. */
 export type BrowserSessionApproval = { id: string; action: 'click' | 'type'; detail: string; requestedAt: number };
 /** The chat work whose Bot opened the session. Null for a session opened from the PC panel. */
 export type BrowserSessionOrigin = { workId: string };
-/** What the page sees of a session. No container name, DevTools pipe, host path or lease id. */
+/**
+ * The PC conversation whose Bot alone reaches the session: the one whose Bot opened it, or the one the person attached it to
+ * with `POST /:id/attach`. `threadId` is the conversation's id, the Bot's id for its first one. Null: no Bot reaches it.
+ */
+export type BrowserSessionThread = { botId: string; threadId: string };
+/**
+ * What the page sees of a session. No container name, DevTools pipe, host path or lease id. `instance` is opaque and new for
+ * each opening: `POST /:id/attach` names it, so a page that saw an earlier session under the same id attaches nothing.
+ */
 export type BrowserSessionView = {
   id: string; mode: BrowserSessionMode; generation: number; url: string; viewerCount: number; lastActivityAt: number; hasFrame: boolean; frameSeq: number;
-  approval: BrowserSessionApproval | null; origin: BrowserSessionOrigin | null;
+  approval: BrowserSessionApproval | null; origin: BrowserSessionOrigin | null; thread: BrowserSessionThread | null;
+  instance: string;
 };
 /** The `session` SSE event: a full view, or the mode and the reason when the stream ends early. */
 export type BrowserSessionStreamState = Pick<BrowserSessionView, 'id' | 'mode'> & Partial<BrowserSessionView> & { error?: string; code?: BrowserSessionErrorCode };

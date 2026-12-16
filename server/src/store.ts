@@ -93,7 +93,10 @@ import { SOURCE_MIGRATION, createSources } from './source.js';
 import { CONNECTION_MIGRATION, createConnections } from './connection.js';
 import { ADMISSION_MIGRATION, DEFAULT_POLICY, chatCapability, createAdmission, docCapability, type Admission, type Departure, type Target } from './admission.js';
 import { LOCAL_ENGINE_MIGRATION, OPENBOT_PROVIDERS_MIGRATION, RATES, USAGE_LEDGER_MIGRATION, USAGE_PURGE_ORDER, createUsageLedger, type BilledRequest, type PricedEngineKind, type UsageLedger } from './usage-ledger.js';
-import { AdmitSchema, ORIGIN_KINDS, occurrenceOf, type AdmissionPolicy, type AutomaticOrigin, type Origin } from './admission-protocol.js';
+import {
+  AdmitSchema, ORIGIN_KINDS, REQUEST_ENTRIES, occurrenceOf, type AdmissionPolicy, type AutomaticOrigin, type Origin, type RequestEntry,
+} from './admission-protocol.js';
+import { BROWSER_SESSION_TOOL_PREFIX } from './browser-session-protocol.js';
 import { createMemoryLedger, type Candidate, type MemoryLedger, type RecallOutcome, type RecallPlan } from './memory-ledger.js';
 import { MEMORY_MIGRATION, MEMORY_PURGE_ORDER } from './memory-schema.js';
 import { ROUTINE_MIGRATION, ROUTINE_PURGE_ORDER, ROUTINE_REPEAT_MIGRATION, createRoutines, type MissionOrigin } from './routines.js';
@@ -110,6 +113,8 @@ export type Claim = {
   botId: string;
   /** The thread the request was written in. */
   threadBotId: string;
+  /** The key of the request's conversation: its thread id, or `threadBotId` for the character's first conversation. */
+  chatThreadId: string;
   choice: BotChoice;
   /** The engine frozen for this call. Only that engine may run it. */
   engine: EngineKind;
@@ -147,6 +152,11 @@ export type DispatchContext = {
   transport?: string;
   /** For `message.send`: the external channel the request arrived through. Recorded on its origin; its reply never renders visuals. */
   channelKind?: ChannelKind;
+  /**
+   * For `message.send`: the route the request came in through, set by that route and never read from the body. Recorded on
+   * its origin. Absent: unknown, and the request never reaches a « Navigateur des Bots » session.
+   */
+  entry?: RequestEntry;
 };
 
 export type Store = {
@@ -209,6 +219,11 @@ export type Store = {
   recordProgress(claim: Claim, text: AgentText): void;
   /** False once the person cancelled the call or the server recovered it. */
   attemptRunning(attemptId: string): boolean;
+  /**
+   * True only while the claim's attempt runs, for its own work, Bot and conversation, and the person typed the request in the
+   * PC chat and last ran it from there. Only such a turn reaches a « Navigateur des Bots » session.
+   */
+  browserTurn(claim: Pick<Claim, 'workId' | 'attemptId' | 'botId' | 'chatThreadId'>): boolean;
   setStage(claim: Claim, stage: RunStage): void;
   bindThread(claim: Claim, threadId: string): void;
   bindTurn(claim: Claim, turnId: string): void;
@@ -544,6 +559,16 @@ CREATE TABLE profile (
   updated_at TEXT NOT NULL,
   CHECK((photo_media_type IS NULL) = (photo_sha256 IS NULL) AND (photo_sha256 IS NULL) = (photo_bytes IS NULL))
 );
+`;
+
+/**
+ * The route a person's request came in through, and on each work the route of the request that last made it run: the first
+ * request, then each retry. Every earlier request and work has none: its route is unknown, so it never reaches a
+ * « Navigateur des Bots » session.
+ */
+const ENTRY_MIGRATION = `
+ALTER TABLE origins ADD COLUMN entry TEXT CHECK(entry IS NULL OR entry IN (${sqlList(REQUEST_ENTRIES)}));
+ALTER TABLE works ADD COLUMN entry TEXT CHECK(entry IS NULL OR entry IN (${sqlList(REQUEST_ENTRIES)}));
 `;
 
 /**
@@ -887,6 +912,7 @@ CREATE TRIGGER works_admitted BEFORE INSERT ON works
   { sql: PROFILE_MIGRATION },
   { sql: INLINE_VISUALS_MIGRATION },
   { rebuild: true, sql: OPENBOT_PROVIDERS_MIGRATION },
+  { sql: ENTRY_MIGRATION },
 ];
 const SQLITE_COMPANIONS = ['', '-wal', '-shm', '-journal'] as const;
 export const managedBackupPaths = (path: string): string[] =>
@@ -1557,6 +1583,7 @@ export function openStore(options: StoreOptions): Store {
         if (!events.holdsRequest(str(work, 'request_message_id')).ok) {
           throw new Refusal('invalid_transition', 'L’abonnement de cet événement a été mis en pause, révoqué ou modifié depuis. Rien n’est relancé. Écrivez une nouvelle demande si besoin.');
         }
+        run('UPDATE works SET entry = ? WHERE id = ?', context.entry ?? null, command.workId);
         setWorkState(work, 'pending');
         return { kind: 'work', workId: command.workId, state: 'pending' };
       }
@@ -1736,11 +1763,12 @@ export function openStore(options: StoreOptions): Store {
   function sendMessage(command: CommandOf<'message.send'>, context: DispatchContext): CommandResult {
     const { type: _type, requestId, ...content } = command;
     const channel = context.channelKind === undefined ? {} : { channelKind: context.channelKind };
-    const { messageId, workId, taskId } = admitWork({ ...content, ...channel, origin: { kind: 'human', requestId } });
+    const entry = context.entry === undefined ? {} : { entry: context.entry };
+    const { messageId, workId, taskId } = admitWork({ ...content, ...channel, ...entry, origin: { kind: 'human', requestId } });
     return { kind: 'message', messageId, workId, ...(taskId === null ? {} : { taskId }) };
   }
 
-  type WorkRequest = Omit<CommandOf<'message.send'>, 'type' | 'requestId'> & { origin: Origin; channelKind?: ChannelKind };
+  type WorkRequest = Omit<CommandOf<'message.send'>, 'type' | 'requestId'> & { origin: Origin; channelKind?: ChannelKind; entry?: RequestEntry };
 
   /**
    * The only place that creates a request and its works. One occurrence of an origin creates them once per thread bot:
@@ -1750,8 +1778,8 @@ export function openStore(options: StoreOptions): Store {
     requireBot(request.botId);
     const mentions = checkMentions(request.text, request.mentions ?? []);
     if (!mentions) throw new Refusal('invalid_command', 'Mentions invalides.');
-    // The channel is not part of the content: the same request replayed keeps its fingerprint.
-    const { origin, channelKind, ...content } = request;
+    // The channel and the route are not part of the content: the same request replayed keeps its fingerprint.
+    const { origin, channelKind, entry, ...content } = request;
     const occurrence = occurrenceOf(origin);
     const print = sign(content);
     const prior = get('SELECT message_id, fingerprint FROM origins WHERE bot_id = ? AND kind = ? AND occurrence = ?', request.botId, origin.kind, occurrence);
@@ -1790,8 +1818,8 @@ export function openStore(options: StoreOptions): Store {
     const at = now();
     run(`INSERT INTO messages(id, bot_id, role, text, attempt_id, created_at, chat_thread_id) VALUES (?, ?, 'user', ?, NULL, ?, ?)`,
       messageId, request.botId, request.text, at, chatThreadId);
-    run('INSERT INTO origins(message_id, bot_id, kind, occurrence, fingerprint, created_at, channel_kind) VALUES (?, ?, ?, ?, ?, ?, ?)',
-      messageId, request.botId, origin.kind, occurrence, print, at, channelKind ?? null);
+    run('INSERT INTO origins(message_id, bot_id, kind, occurrence, fingerprint, created_at, channel_kind, entry) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+      messageId, request.botId, origin.kind, occurrence, print, at, channelKind ?? null, entry ?? null);
     if (origin.kind === 'human') memory.observe({ id: messageId, threadBotId: request.botId });
     for (const file of request.attachments) {
       run('INSERT INTO attachments(message_id, name, text) VALUES (?, ?, ?)', messageId, file.name, file.text);
@@ -1818,13 +1846,13 @@ export function openStore(options: StoreOptions): Store {
       const taskId = newId('t');
       run(`INSERT INTO tasks(id, request_message_id, author_bot_id, reviewer_bot_id, plan, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
         taskId, messageId, request.botId, reviewerBotId, reviewerBotId === null ? 'solo' : 'relay', at, at);
-      run(`INSERT INTO works(id, bot_id, request_message_id, state, title, created_at, updated_at, task_id) VALUES (?, ?, ?, 'pending', ?, ?, ?, ?)`,
-        workId, request.botId, messageId, workTitle(request.text), at, at, taskId);
+      run(`INSERT INTO works(id, bot_id, request_message_id, state, title, created_at, updated_at, task_id, entry) VALUES (?, ?, ?, 'pending', ?, ?, ?, ?, ?)`,
+        workId, request.botId, messageId, workTitle(request.text), at, at, taskId, entry ?? null);
       return { duplicate: false, messageId, workId, taskId };
     }
     mentions.forEach((span, position) => run('INSERT INTO message_mentions(message_id, position, bot_id, start, "end") VALUES (?, ?, ?, ?, ?)', messageId, position, span.botId, span.start, span.end));
-    targets.forEach((botId, index) => run(`INSERT INTO works(id, bot_id, request_message_id, state, title, created_at, updated_at) VALUES (?, ?, ?, 'pending', ?, ?, ?)`,
-      index === 0 ? workId : newId('w'), botId, messageId, workTitle(request.text), at, at));
+    targets.forEach((botId, index) => run(`INSERT INTO works(id, bot_id, request_message_id, state, title, created_at, updated_at, entry) VALUES (?, ?, ?, 'pending', ?, ?, ?, ?)`,
+      index === 0 ? workId : newId('w'), botId, messageId, workTitle(request.text), at, at, entry ?? null));
     return { duplicate: false, messageId, workId, taskId: null };
   }
 
@@ -2157,6 +2185,9 @@ export function openStore(options: StoreOptions): Store {
   /** The conversation of a request, as stored: NULL for the first conversation of its character. */
   const chatThreadOf = (messageId: string): string | null => strOrNull(get('SELECT chat_thread_id FROM messages WHERE id = ?', messageId) ?? {}, 'chat_thread_id');
   const threadKeyOf = (messageId: string): string => str(get(`SELECT ${THREAD_OF('m')} AS k FROM messages m WHERE m.id = ?`, messageId) ?? {}, 'k');
+  const PC_WORK = `o.kind = 'human' AND o.entry = 'pc' AND w.entry = 'pc'`;
+  const pcWork = (workId: string): boolean =>
+    get(`SELECT 1 AS x FROM works w JOIN origins o ON o.message_id = w.request_message_id WHERE w.id = ? AND ${PC_WORK}`, workId) !== undefined;
 
   /** Earlier exchanges of one conversation of `threadBotId`, never of its other conversations. */
   function threadExchanges(threadBotId: string, chatThreadId: string | null, beforeSeq: number): Exchange[] {
@@ -2223,7 +2254,10 @@ export function openStore(options: StoreOptions): Store {
     const toolGrants = toolsAccepted && serviceTools() && lane === 'chat' && purpose.kind === 'request' && !fromEvent && prepared.source.chosen?.holds !== false
       ? tools.grantsFor(prepared.botId) : [];
     // An event's text is untrusted data: its turn gets only the public reads its subscription opted into, when the server offers them.
-    const offered = toolsAccepted && lane === 'chat' && purpose.kind === 'request' && trigger !== 'checkin' ? options.readTools?.() ?? [] : [];
+    // A « Navigateur des Bots » session is the person's PC view: only a request typed in the PC chat, and last run from there, is told of its tools.
+    const fromPc = pcWork(prepared.workId);
+    const offered = toolsAccepted && lane === 'chat' && purpose.kind === 'request' && trigger !== 'checkin'
+      ? (options.readTools?.() ?? []).filter(name => fromPc || !name.startsWith(BROWSER_SESSION_TOOL_PREFIX)) : [];
     const readTools = trigger === 'event'
       ? events.readsOf(prepared.requestMessageId).map(read => EVENT_READ_TOOLS[read]).filter(name => offered.includes(name))
       : [...offered];
@@ -2271,7 +2305,10 @@ export function openStore(options: StoreOptions): Store {
       historyMessageIds: composed.used.historyMessageIds,
       replyAttemptIds: [...composed.used.replyAttemptIds, ...(prepared.builtOn ?? [])],
     });
-    return { lane, workId: prepared.workId, attemptId, n, botId: prepared.botId, threadBotId: prepared.threadBotId, choice, engine, turn: composed.turn, toolGrants, readTools, purpose };
+    return {
+      lane, workId: prepared.workId, attemptId, n, botId: prepared.botId, threadBotId: prepared.threadBotId,
+      chatThreadId: threadKeyOf(prepared.requestMessageId), choice, engine, turn: composed.turn, toolGrants, readTools, purpose,
+    };
   }
 
   const memoriesOf = (botId: string) => memory.scoped(botId) ? []
@@ -3240,6 +3277,11 @@ export function openStore(options: StoreOptions): Store {
     claimNext,
     recordProgress,
     attemptRunning: attemptId => get(`SELECT 1 AS x FROM attempts WHERE id = ? AND state = 'running'`, attemptId) !== undefined,
+    browserTurn: claim => get(`SELECT 1 AS x FROM attempts a JOIN works w ON w.id = a.work_id JOIN messages m ON m.id = w.request_message_id
+      JOIN origins o ON o.message_id = m.id
+      WHERE a.id = ? AND w.id = ? AND a.state = 'running' AND a.lane = 'chat' AND a.tool_execution_id IS NULL
+        AND w.bot_id = ? AND ${THREAD_OF('m')} = ? AND ${PC_WORK}`,
+    claim.attemptId, claim.workId, claim.botId, claim.chatThreadId) !== undefined,
     setStage,
     bindThread,
     bindTurn,

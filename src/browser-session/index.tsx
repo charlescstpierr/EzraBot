@@ -18,12 +18,6 @@ import "./style.css";
 /** How often the list of open sessions is read again. */
 export const LIST_REFRESH_MS = 5_000;
 
-/**
- * Servers that answered 503: they run without a browser for as long as they run. A card mounted again, at each change
- * of Bot, does not ask them again.
- */
-const unavailableBases = new Set<string>();
-
 /** The tasks of one conversation, by work id. Only a session one of them opened shows its screen there. */
 function threadTasks(
   works: readonly WorkView[],
@@ -46,11 +40,13 @@ function threadTasks(
 /**
  * The Bots' browser inside a conversation, shown only while a session is open.
  * A session a Bot of this conversation opened shows its live screen. A session opened from the PC belongs to no
- * conversation: every conversation shows it as a short card, with the step that waits for an answer.
+ * conversation until the person gives it to one: every conversation shows it as a short card, and the one it was given to
+ * keeps that card. A card also shows a step that waits for an answer.
  */
 export function BrowserSessionCard({
   csrfToken,
   baseUrl = "",
+  unavailableBases,
   thread,
   works,
   bots,
@@ -58,6 +54,7 @@ export function BrowserSessionCard({
 }: {
   csrfToken: string;
   baseUrl?: string;
+  unavailableBases?: Set<string>;
   thread: { botId: string; threadId: string };
   works: readonly WorkView[];
   bots: readonly Pick<BotView, "id" | "name">[];
@@ -68,11 +65,11 @@ export function BrowserSessionCard({
   const currentBase = useRef(baseUrl);
   currentBase.current = baseUrl;
   const [unavailable, setUnavailable] = useState(() =>
-    unavailableBases.has(baseUrl),
+    unavailableBases?.has(baseUrl) ?? false,
   );
   useEffect(() => {
-    setUnavailable(unavailableBases.has(baseUrl));
-  }, [baseUrl]);
+    setUnavailable(unavailableBases?.has(baseUrl) ?? false);
+  }, [baseUrl, unavailableBases]);
   /** Only the latest read is shown: an older reply that arrives late never brings back a settled request. */
   const reads = useRef({ sent: 0, shown: 0 });
   const call = useCallback<Call>(
@@ -95,12 +92,12 @@ export function BrowserSessionCard({
           reply.error,
         )
       ) {
-        unavailableBases.add(baseUrl);
+        unavailableBases?.add(baseUrl);
         if (currentBase.current === baseUrl) setUnavailable(true);
       }
       return reply;
     },
-    [baseUrl, csrfToken],
+    [baseUrl, csrfToken, unavailableBases],
   );
   const refresh = useCallback(async () => {
     try {
@@ -125,15 +122,25 @@ export function BrowserSessionCard({
     () => threadTasks(works, bots, botId, threadId),
     [works, bots, botId, threadId],
   );
-  const open = sessions.filter((session) => session.mode !== "closed");
+  const open = unavailable ? [] : sessions.filter((session) => session.mode !== "closed");
   const owned = open.flatMap((session) => {
     const task = session.origin && tasks.get(session.origin.workId);
     return task ? [{ session, task }] : [];
   });
-  const loose = open.filter((session) =>
-    !session.origin || (session.approval && !tasks.has(session.origin.workId)),
+  const here = (session: BrowserSessionView) =>
+    session.origin
+      ? tasks.has(session.origin.workId)
+      : sameThread(session, thread);
+  // A session no conversation owns yet, one the person gave to this conversation, and one whose step waits for an answer.
+  const loose = open.filter(
+    (session) =>
+      (!session.origin && (!session.thread || here(session))) ||
+      (session.approval && !here(session)),
   );
-  const free = loose.find((item) => item.approval) ?? loose[0];
+  const free =
+    loose.find((item) => item.approval) ??
+    loose.find((item) => item.thread) ??
+    loose[0];
   const shown = [...owned.map(({ session }) => session), ...(free ? [free] : [])];
   return (
     <>
@@ -163,6 +170,7 @@ export function BrowserSessionCard({
         <FreeSessionCard
           key={free.id}
           session={free}
+          thread={thread}
           call={call}
           refresh={refresh}
           onOpen={onOpen}
@@ -172,19 +180,71 @@ export function BrowserSessionCard({
   );
 }
 
+type Thread = { botId: string; threadId: string };
+
+const sameThread = (session: BrowserSessionView, thread: Thread) =>
+  session.thread?.botId === thread.botId &&
+  session.thread.threadId === thread.threadId;
+
+/** Gives a session opened on the PC to this conversation: its Bot may then read it, and asks the PC before each click or typing. */
+function useAttach(
+  session: BrowserSessionView,
+  thread: Thread,
+  call: Call,
+  refresh: () => Promise<void>,
+) {
+  const [attaching, setAttaching] = useState(false);
+  const [refused, setRefused] = useState<string | null>(null);
+  const attach = async () => {
+    if (attaching) return;
+    setAttaching(true);
+    setRefused(null);
+    try {
+      const reply = await call(
+        "POST",
+        `${PATH}/${encodeURIComponent(session.id)}/attach`,
+        { botId: thread.botId, threadId: thread.threadId, instance: session.instance },
+      );
+      if (!reply.ok) setRefused(reply.error);
+      await refresh();
+    } catch {
+      setRefused("Le navigateur n’a pas répondu. Réessayez.");
+    } finally {
+      setAttaching(false);
+    }
+  };
+  return { attaching, refused, attach };
+}
+
+function freeTitle(waiting: boolean, attached: boolean) {
+  if (waiting) return "Un Bot attend votre accord";
+  return attached
+    ? "Le navigateur est confié à ce fil"
+    : "Le navigateur des Bots est ouvert";
+}
+
 function FreeSessionCard({
   session,
+  thread,
   call,
   refresh,
   onOpen,
 }: {
   session: BrowserSessionView;
+  thread: Thread;
   call: Call;
   refresh: () => Promise<void>;
   onOpen: (sessionId: string) => void;
 }) {
   const { approval, pending, error, answer, watchButton, detailBox } =
     useAnswer(session, call, refresh);
+  const { attaching, refused, attach } = useAttach(
+    session,
+    thread,
+    call,
+    refresh,
+  );
+  const attached = !session.origin && sameThread(session, thread);
   return (
     <section
       className={`ez-bss-card${approval ? " waiting" : ""}`}
@@ -193,7 +253,7 @@ function FreeSessionCard({
       <Globe size={18} aria-hidden="true" />
       <div className="ez-bss-card-text">
         <strong>
-          {approval ? "Un Bot attend votre accord" : "Le navigateur des Bots est ouvert"}
+          {freeTitle(!!approval, attached)}
         </strong>
         {approval && (
           // A long request scrolls inside the card, so the conversation stays readable on a small screen.
@@ -208,14 +268,25 @@ function FreeSessionCard({
           </p>
         )}
         <span className="ez-bss-card-url">{session.url}</span>
-        {error && (
+        {(error ?? refused) && (
           <p className="ez-bss-card-error" role="alert">
-            {error}
+            {error ?? refused}
           </p>
         )}
       </div>
       {approval && (
         <ApprovalButtons key={approval.id} pending={pending} answer={answer} />
+      )}
+      {!session.origin && !session.thread && (
+        <button
+          type="button"
+          className="outline"
+          aria-disabled={attaching}
+          title="Le Bot de ce fil pourra lire cette page. Il demandera votre accord avant chaque clic ou saisie."
+          onClick={() => void attach()}
+        >
+          Confier à ce fil
+        </button>
       )}
       <button
         ref={watchButton}

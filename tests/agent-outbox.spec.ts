@@ -461,18 +461,25 @@ test("une reprise par le panneau racine libère le formulaire resté ouvert", as
     .click();
   await page.getByLabel("Dossier de la mission").selectOption(project.id);
   await page.getByLabel("Objectif à confier").fill("Objectif repris ailleurs");
+  await page.getByRole("button", { name: "Vérifier", exact: true }).click();
   await page
     .getByRole("button", { name: "Confier la mission", exact: true })
     .click();
   await expect(page.getByRole("alert")).toContainText("inconnu");
-  await expect(page.getByLabel("Objectif à confier")).toBeDisabled();
+  const edit = page.getByRole("button", { name: "Modifier", exact: true });
+  await expect(edit).toBeDisabled();
 
   await page.getByRole("button", retryPending).click();
-  await expect(page.getByLabel("Objectif à confier")).toBeEnabled();
+  await expect(edit).toBeEnabled();
   await expect(page.getByRole("alert")).toHaveCount(0);
   await expect(
     page.getByText(/Cette commande a été réglée ailleurs/),
   ).toBeVisible();
   expect(commands).toHaveLength(2);
   expect(commands[1]).toEqual(commands[0]);
+  await edit.click();
+  await expect(page.getByLabel("Objectif à confier")).toBeEnabled();
+  await expect(page.getByLabel("Objectif à confier")).toHaveValue(
+    "Objectif repris ailleurs",
+  );
 });

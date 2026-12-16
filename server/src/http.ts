@@ -22,7 +22,7 @@ import { SKILL_LIMITS, SKILL_SLUG, SKILL_TOOL_NAME, SkillManifestError, SkillMan
 import { buildSkillDraftFromThread } from './skill-draft-from-thread.js';
 import { handleChannelRoute } from './channel-http.js';
 import type { ChannelRuntime } from './channel-runtime.js';
-import type { BrowserSessionRegistry } from './browser-session.js';
+import type { BrowserSessionRegistry, SessionOwner } from './browser-session.js';
 import type { BrowserSessionLogEntry } from './browser-session-http.js';
 import { createFileCache } from './browser-static.js';
 import { matchesEtag } from './etag.js';
@@ -353,11 +353,18 @@ export function createHttpServer(options: HttpOptions): Server {
 
   type BrowserSessionHandler = ReturnType<typeof import('./browser-session-http.js')['createBrowserSessionHttpHandler']>;
   let browserSessionHandler: { registry: BrowserSessionRegistry; handler: Promise<BrowserSessionHandler> } | undefined;
+  /** A « Navigateur des Bots » session goes only to an open conversation of a Bot of this data space. */
+  function conversation(botId: string, threadId: string): SessionOwner | null {
+    const threads = store.view().bots.find(bot => bot.id === botId)?.threads ?? [];
+    return threads.some(thread => thread.id === threadId && thread.archivedAt === null) ? { spaceId: store.spaceId, botId, threadId } : null;
+  }
+
   /** The « Navigateur des Bots » routes load at their first request, and only on a server that has the sessions. A new registry gets a new handler. */
   function browserSessions(registry: BrowserSessionRegistry): Promise<BrowserSessionHandler> {
     if (browserSessionHandler?.registry === registry) return browserSessionHandler.handler;
     const handler = import('./browser-session-http.js').then(({ createBrowserSessionHttpHandler }) => createBrowserSessionHttpHandler({
-      registry, checkLocalGet: requireLocalGet, checkLocalPost: requireLocalCaller, ...(options.browserSessionLog ? { logger: options.browserSessionLog } : {}),
+      registry, checkLocalGet: requireLocalGet, checkLocalPost: requireLocalCaller, conversation,
+      ...(options.browserSessionLog ? { logger: options.browserSessionLog } : {}),
     }), error => {
       if (browserSessionHandler?.handler === handler) browserSessionHandler = undefined;
       throw error;
@@ -414,7 +421,7 @@ export function createHttpServer(options: HttpOptions): Server {
       }
       checkedEngine = checked.engine;
     }
-    const outcome = store.dispatch(input, { activeWorkIds: worker.activeWorkIds, ...(checkedEngine === undefined ? {} : { checkedEngine }) });
+    const outcome = store.dispatch(input, { activeWorkIds: worker.activeWorkIds, entry: 'pc', ...(checkedEngine === undefined ? {} : { checkedEngine }) });
     const parsed = CommandSchema.safeParse(input);
     options.log?.({ event: 'command', type: parsed.success ? parsed.data.type : 'unknown', ok: outcome.ok, ...(outcome.ok ? {} : { code: outcome.code }) });
     if (outcome.ok) {

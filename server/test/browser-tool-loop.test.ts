@@ -98,7 +98,7 @@ function rows(path: string, sql: string): Record<string, unknown>[] {
 }
 
 const claimFor = (workId: string, patch: Partial<Claim> = {}): Claim => ({
-  lane: 'chat', workId, attemptId: 'a_test', n: 1, botId: 'nova', threadBotId: 'nova', choice: { model: null, effort: null, speed: 'standard' }, engine: 'codex',
+  lane: 'chat', workId, attemptId: 'a_test', n: 1, botId: 'nova', threadBotId: 'nova', chatThreadId: 'nova', choice: { model: null, effort: null, speed: 'standard' }, engine: 'codex',
   turn: { baseInstructions: '', input: '', outputSchema: {} as Claim['turn']['outputSchema'] }, toolGrants: [], readTools: ['web_search', 'browser_read'], purpose: { kind: 'request' }, ...patch,
 });
 
@@ -289,7 +289,7 @@ test('a version 17 database migrates its audit log to version 18, keeps every ro
   }, READS_POLICY, path);
   const db = new DatabaseSync(path, { readOnly: true });
   try {
-    assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, 28);
+    assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, 29);
     assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
     assert.deepEqual(db.prepare(`SELECT name FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'tool_audit_log' ORDER BY name`).all().map(row => row.name),
       ['tool_audit_log_immutable', 'tool_audit_log_kept', 'tool_audit_log_new', 'tool_audit_log_source']);

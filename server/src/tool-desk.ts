@@ -3,6 +3,7 @@ import { MCP_READ } from './admission.js';
 import type { SourceKind } from './admission-protocol.js';
 import { AUDIT_PAGE, RuleCreateSchema, RuleRevokeSchema, WhatIfSchema, classifyToolAction, type PolicyReply } from './approval-policy.js';
 import type { BuiltinRead, BuiltinRun, Prepared } from './builtin-reads.js';
+import type { AgentScope } from './browser-session.js';
 import type { SessionTool } from './browser-session-tools.js';
 import { ProviderError, type Provider, type ProviderErrorCategory } from './tool-provider.js';
 import type { ToolCall, ToolReply, TurnTools } from './engine.js';
@@ -129,7 +130,7 @@ export function createActionDesk(options: {
   mcp?: Pick<McpHub, 'tools' | 'call'> | null;
   /** Web search and isolated browser reads. Only a slug the approval policy classes as a read is ever offered. */
   reads?: readonly BuiltinRead[];
-  /** « Navigateur des Bots » tools for a chat request only: never for an event, a mission or a request whose origin cannot be read. */
+  /** « Navigateur des Bots » tools for a request typed in the PC chat only: never for a phone, a channel, a routine, an event or a mission. */
   sessionTools?: readonly SessionTool[];
   port: number;
   wake(): void;
@@ -632,18 +633,44 @@ export function createActionDesk(options: {
     };
   }
 
-  async function callBuiltin(source: ReadSource, read: BuiltinRead | SessionTool, call: ToolCall, signal: AbortSignal | undefined, takeRead: () => boolean): Promise<ToolReply> {
+  const replaced: ToolReply = { success: false, text: 'Lecture refusée : cet outil a été désactivé ou modifié. Rien n’a été envoyé.' };
+  const notPcTurn: ToolReply = {
+    success: false,
+    text: 'Refus : seul le tour en cours d’une demande écrite dans le chat du PC atteint le navigateur des Bots. Rien n’a été fait.',
+  };
+
+  async function callBuiltin(source: ReadSource, read: BuiltinRead, call: ToolCall, signal: AbortSignal | undefined, takeRead: () => boolean): Promise<ToolReply> {
     if (stopping) return { success: false, text: 'Lecture refusée : Mino s’arrête.' };
     // A turn keeps the tools it started with: one removed or replaced from the PC since then never runs.
-    const live = 'mutating' in read ? sessionTools.get(read.spec.name) : builtins.get(read.spec.name);
-    if (live !== read) return { success: false, text: 'Lecture refusée : cet outil a été désactivé ou modifié. Rien n’a été envoyé.' };
+    if (builtins.get(read.spec.name) !== read) return replaced;
     if (!takeRead()) {
-      if (auditable(read)) ledger.recordBuiltinAudit({ toolkit: read.toolkit, toolName: read.spec.name, decision: 'blocked_policy', reason: capped.text, sourceKind: source.kind });
+      ledger.recordBuiltinAudit({ toolkit: read.toolkit, toolName: read.spec.name, decision: 'blocked_policy', reason: capped.text, sourceKind: source.kind });
       return capped;
     }
-    const prepared = 'mutating' in read ? await read.prepare(call.arguments, signal, { workId: source.id }) : read.prepare(call.arguments);
-    if (stopping) return { success: false, text: 'Action refusée : Mino s’arrête. Rien n’a été fait.' };
-    return readBuiltin(source, read, prepared, signal);
+    return readBuiltin(source, read, read.prepare(call.arguments), signal);
+  }
+
+  /**
+   * A « Navigateur des Bots » step of a PC chat turn, in the conversation of its claim. The store matches the whole claim
+   * before the step and again after `prepare`, which may wait minutes for the PC: a claim it does not match reaches nothing.
+   */
+  async function callSession(
+    source: ReadSource, tool: SessionTool, claim: Claim, call: ToolCall, signal: AbortSignal | undefined, takeRead: () => boolean,
+  ): Promise<ToolReply> {
+    const refusal = (): ToolReply | null => {
+      if (stopping) return { success: false, text: 'Action refusée : Mino s’arrête. Rien n’a été fait.' };
+      if (sessionTools.get(tool.spec.name) !== tool) return replaced;
+      return store.browserTurn(claim) ? null : notPcTurn;
+    };
+    const early = refusal();
+    if (early) return early;
+    if (!takeRead()) {
+      if (auditable(tool)) ledger.recordBuiltinAudit({ toolkit: tool.toolkit, toolName: tool.spec.name, decision: 'blocked_policy', reason: capped.text, sourceKind: source.kind });
+      return capped;
+    }
+    const scope: AgentScope = { spaceId: store.spaceId, botId: claim.botId, threadId: claim.chatThreadId, workId: claim.workId, attemptId: claim.attemptId };
+    const prepared = await tool.prepare(call.arguments, scope, signal);
+    return refusal() ?? readBuiltin(source, tool, prepared, signal);
   }
 
   function readTools(): string[] {
@@ -665,8 +692,7 @@ export function createActionDesk(options: {
     const source: ReadSource = { kind: origin ?? 'event', id: claim.workId };
     const reads = options.mcp && !untrusted ? options.mcp.tools().filter(tool => announced.has(tool.name)) : [];
     const natives = [...builtins.values()].filter(read => announced.has(read.spec.name));
-    // A « Navigateur des Bots » session is the person's view: an event never opens, reads or drives one.
-    const sessions = untrusted ? [] : [...sessionTools.values()].filter(tool => announced.has(tool.spec.name));
+    const sessions = store.browserTurn(claim) ? [...sessionTools.values()].filter(tool => announced.has(tool.spec.name)) : [];
     if (!services.size && !reads.length && !natives.length && !sessions.length) return undefined;
     const mcpTools = new Map(reads.map(tool => [tool.name, tool]));
     const takeRead = readSlots();
@@ -679,7 +705,7 @@ export function createActionDesk(options: {
       ],
       call: async (call, signal) => {
         const session = sessions.find(tool => tool.spec.name === call.tool);
-        if (session) return callBuiltin(source, session, call, signal, takeRead);
+        if (session) return callSession(source, session, claim, call, signal, takeRead);
         const native = natives.find(read => read.spec.name === call.tool);
         if (native) {
           if (untrusted && !store.eventReadTools(claim.workId).includes(native.spec.name)) return { success: false, text: 'Lecture refusée : l’abonnement de cet événement ne permet plus cette lecture. Rien n’a été lu.' };
