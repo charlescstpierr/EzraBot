@@ -423,7 +423,6 @@
   gap: 4px;
   margin: 10px 0 12px;
 }
-/* Fixed-width marks, never a bar that fills: the number of future steps is unknown. */
 .missions-marks i {
   width: 28px;
   height: 6px;
@@ -570,7 +569,7 @@
   .missions-proposal {
     padding: 15px;
   }
-  .missions-page h1 {
+  .missions-page .missions-head h1 {
     font-size: 26px;
   }
   .missions-next {

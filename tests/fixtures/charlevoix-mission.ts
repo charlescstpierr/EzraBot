@@ -1,5 +1,3 @@
-// Synthetic coordinated mission for tests/missions-suivi.spec.ts: a two-day travel guide in Charlevoix.
-// Every value is fictional. The same states feed the spec and the before/after captures of the mission record.
 import type {
   AgentsView,
   AttemptView,
@@ -61,7 +59,6 @@ const STEPS: StepSpec[] = [
   },
 ];
 
-/** The status of each step in each state; a step absent here does not exist yet. */
 const STEP_STATUS: Record<CharlevoixState, Record<string, MissionStatus>> = {
   cours: {
     "cx-journee": "outdated",
@@ -322,7 +319,6 @@ function root(state: CharlevoixState): MissionDetail {
   };
 }
 
-/** The record of one step, as the server would serve it to its own page. */
 function step(id: string, state: CharlevoixState): MissionDetail {
   const spec = STEPS.find((item) => item.id === id);
   const status = spec && STEP_STATUS[state][id];
@@ -398,7 +394,6 @@ function step(id: string, state: CharlevoixState): MissionDetail {
   };
 }
 
-/** The mission a page asks for by id, in the given state. */
 export function missionOf(id: string, state: CharlevoixState): MissionDetail {
   return id === ROOT_ID ? root(state) : step(id, state);
 }

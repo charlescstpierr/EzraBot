@@ -16,7 +16,6 @@ const card = (page: Page, heading: string) =>
     .locator(".missions-card")
     .filter({ has: page.getByRole("heading", { name: heading }) });
 
-/** Serves missions the test can change; the page sees a change at its next poll. Opens the coordinated mission. */
 async function serve(
   page: Page,
   initial: CharlevoixState,
@@ -74,7 +73,6 @@ test("les étapes se rangent par version de l’objectif et le récapitulatif co
   expect(earlier.map((step) => [step.mission.id, step.decisionN])).toEqual([
     ["cx-journee", 1],
   ]);
-  // An interruption is counted apart from a result to review, and nothing is counted as validated.
   expect(tallyOf(current)).toEqual([
     { status: "review", count: 2 },
     { status: "interrupted", count: 1 },
@@ -101,12 +99,10 @@ test("la fiche suit les statuts réels sans fin inventée ni validation automati
   await expect(page.getByRole("list", { name: "États observés" })).toHaveText(
     /En cours · 1\s*À examiner · 2/,
   );
-  // No percentage and no total of future steps.
   await expect(page.locator(".missions-page")).not.toContainText(/\d\s*%/);
   await expect(page.locator(".missions-track")).not.toContainText(
     /\d+ sur \d+/,
   );
-  // The step of the previous goal stays apart, folded, with its own state.
   const earlier = page.getByText("Étapes d’un objectif précédent · 1");
   await earlier.click();
   await expect(
@@ -154,7 +150,6 @@ test("une étape s’ouvre au clavier et le retour ramène à la mission coordon
   );
   const parent = card(page, "Mission parente");
   await expect(parent).toContainText("Décision 4 · Objectif courant");
-  // The resume stays a button for the person; nothing starts by itself.
   await expect(
     page.getByRole("button", {
       name: "Reprendre après vérification du dossier",
@@ -214,6 +209,10 @@ test("à 320 px la fiche reste dans l’écran", async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 720 });
   await serve(page, "decision");
   await expect(card(page, "Décision attendue")).toBeVisible();
+  await expect(page.getByRole("heading", { name: ROOT_TITLE })).toHaveCSS(
+    "font-size",
+    "32px",
+  );
   expect(
     await page.evaluate(
       () => document.documentElement.scrollWidth - window.innerWidth,
