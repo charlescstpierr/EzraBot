@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { ArrowLeft } from "lucide-react";
 import {
   AGENT_LIMITS,
   type AgentCommand,
@@ -7,9 +8,10 @@ import {
 } from "../../server/src/agent-protocol";
 import { getMission, statuses, uid } from "../api";
 import { Markdown } from "../Markdown";
-import { Mascot } from "../Mascot";
 import type { MissionResponse, Port } from "../port";
 import { CommandFeedback, useMissionCommand } from "./command";
+import { budgetReached } from "./track";
+import { MissionHead, NextCard, StepTrack, TechDetails } from "./track-view";
 
 function Evidence({
   evidence,
@@ -98,6 +100,9 @@ function Attempt({ attempt }: { attempt: AttemptView }) {
   );
 }
 
+/** The command the expected decision calls for stands out from the others. */
+const primaryIf = (on: boolean) => (on ? "ez-btn-primary" : undefined);
+
 export function MissionPanel({
   port,
   missionId,
@@ -166,9 +171,21 @@ function MissionContent({
   const locked = command.locked || Boolean(error);
   return (
     <section className="missions-page">
-      <button onClick={() => port.go({ page: "missions" })}>
-        Toutes les missions
-      </button>
+      <nav className="missions-back" aria-label="Retour">
+        <button onClick={() => port.go({ page: "missions" })}>
+          Toutes les missions
+        </button>
+        {mission?.parent && (
+          <button
+            onClick={() =>
+              port.go({ page: "missions", missionId: mission.parent?.id })
+            }
+          >
+            <ArrowLeft size={16} aria-hidden="true" />
+            Mission coordonnée · {mission.parent.title}
+          </button>
+        )}
+      </nav>
       {error && (
         <div role="alert">
           <p>{error}</p>
@@ -181,253 +198,210 @@ function MissionContent({
         <p>Chargement de la mission…</p>
       ) : (
         <>
-          <header>
-            <div>
-              <p className="missions-eyebrow">
-                {response.project?.name ?? "Projet indisponible"} ·{" "}
-                {statuses[mission.status] ?? mission.status}
-              </p>
-              <h1>{mission.title}</h1>
-            </div>
-            {mission.lead && (
-              <div className="missions-lead">
-                <Mascot shape={mission.lead.shape} color={mission.lead.color} />
-                <span>Responsable · {mission.lead.name}</span>
-              </div>
-            )}
-          </header>
-          <p>
-            {mission.mode === "coordinated"
-              ? "Mission coordonnée"
-              : "Mission directe"}{" "}
-            · Objectif révision {mission.goalRev}
-          </p>
-          <Markdown text={mission.goals.at(-1)?.text ?? mission.title} />
-          <div className="missions-budget">
-            <p>
-              Essais locaux · {mission.attemptsUsed}/{mission.maxAttempts}
-            </p>
-            {mission.tree && (
-              <p>
-                Budget partagé de l’arbre · {mission.tree.used}/
-                {mission.tree.max}
-              </p>
-            )}
-            <p>
-              Tokens rapportés · {mission.tokens.total}
-              {mission.tokens.unknownAttempts > 0 &&
-                ` · consommation inconnue pour ${mission.tokens.unknownAttempts} essai(s)`}
-            </p>
-          </div>
-          {mission.waiting && (
-            <section className="missions-card">
-              <h2>Décision attendue</h2>
-              <p>{mission.waiting}</p>
-            </section>
-          )}
-          {mission.acceptBlocked && (
-            <p role="status">Validation bloquée · {mission.acceptBlocked}</p>
-          )}
-          <div className="missions-actions">
-            {mission.can.stop && (
-              <button
-                disabled={locked}
-                onClick={() =>
-                  void send({
-                    type: "mission.stop",
-                    requestId: uid(),
-                    missionId,
-                  })
-                }
-              >
-                Arrêter
-              </button>
-            )}
-            {mission.can.resume && (
-              <button
-                disabled={locked}
-                onClick={() =>
-                  void send({
-                    type: "mission.resume",
-                    requestId: uid(),
-                    missionId,
-                  })
-                }
-              >
-                Reprendre après vérification du dossier
-              </button>
-            )}
-            {mission.can.continue && (
-              <button disabled={locked} onClick={() => setEditing("continue")}>
-                Préciser à Mino
-              </button>
-            )}
-            {mission.can.revise && (
-              <button
-                disabled={locked}
-                onClick={() => {
-                  setGoal(mission.goals.at(-1)?.text ?? "");
-                  setStart(false);
-                  setEditing("revise");
-                }}
-              >
-                Modifier l’objectif
-              </button>
-            )}
-            {mission.can.review && (
-              <button
-                disabled={locked}
-                onClick={() =>
-                  void send({
-                    type: "mission.review",
-                    requestId: uid(),
-                    missionId,
-                  })
-                }
-              >
-                Demander une relecture
-              </button>
-            )}
-            {mission.can.budget && (
-              <button
-                disabled={locked}
-                onClick={() =>
-                  void send({
-                    type: "mission.budget",
-                    requestId: uid(),
-                    missionId,
-                  })
-                }
-              >
-                Accorder{" "}
-                {mission.mode === "coordinated"
-                  ? AGENT_LIMITS.coordinatedStep
-                  : AGENT_LIMITS.budgetStep}{" "}
-                essais
-              </button>
-            )}
-            {mission.can.accept && (
-              <button
-                disabled={locked}
-                onClick={() => {
-                  if (mission.can.accept)
+          <MissionHead mission={mission} project={response.project} />
+          <NextCard mission={mission}>
+            <div className="missions-actions">
+              {mission.can.stop && (
+                <button
+                  disabled={locked}
+                  onClick={() =>
                     void send({
-                      type: "mission.accept",
+                      type: "mission.stop",
                       requestId: uid(),
                       missionId,
-                      attemptId: mission.can.accept,
+                    })
+                  }
+                >
+                  Arrêter
+                </button>
+              )}
+              {mission.can.resume && (
+                <button
+                  className={primaryIf(mission.status === "interrupted")}
+                  disabled={locked}
+                  onClick={() =>
+                    void send({
+                      type: "mission.resume",
+                      requestId: uid(),
+                      missionId,
+                    })
+                  }
+                >
+                  Reprendre après vérification du dossier
+                </button>
+              )}
+              {mission.can.continue && (
+                <button
+                  disabled={locked}
+                  onClick={() => setEditing("continue")}
+                >
+                  Préciser à Mino
+                </button>
+              )}
+              {mission.can.revise && (
+                <button
+                  disabled={locked}
+                  onClick={() => {
+                    setGoal(mission.goals.at(-1)?.text ?? "");
+                    setStart(false);
+                    setEditing("revise");
+                  }}
+                >
+                  Modifier l’objectif
+                </button>
+              )}
+              {mission.can.review && (
+                <button
+                  disabled={locked}
+                  onClick={() =>
+                    void send({
+                      type: "mission.review",
+                      requestId: uid(),
+                      missionId,
+                    })
+                  }
+                >
+                  Demander une relecture
+                </button>
+              )}
+              {mission.can.budget && (
+                <button
+                  className={primaryIf(budgetReached(mission))}
+                  disabled={locked}
+                  onClick={() =>
+                    void send({
+                      type: "mission.budget",
+                      requestId: uid(),
+                      missionId,
+                    })
+                  }
+                >
+                  Accorder{" "}
+                  {mission.mode === "coordinated"
+                    ? AGENT_LIMITS.coordinatedStep
+                    : AGENT_LIMITS.budgetStep}{" "}
+                  essais
+                </button>
+              )}
+              {mission.can.accept && (
+                <button
+                  className="ez-btn-primary"
+                  disabled={locked}
+                  onClick={() => {
+                    if (mission.can.accept)
+                      void send({
+                        type: "mission.accept",
+                        requestId: uid(),
+                        missionId,
+                        attemptId: mission.can.accept,
+                      });
+                  }}
+                >
+                  {mission.mode === "coordinated"
+                    ? "Valider la synthèse"
+                    : "Valider ce résultat"}
+                </button>
+              )}
+            </div>
+            <CommandFeedback
+              command={command}
+              afterRetry={(result) => {
+                if (result.kind === "accepted") {
+                  setEditing(null);
+                  setNote("");
+                }
+                setRefresh((value) => value + 1);
+              }}
+            />
+            {editing && (
+              <form
+                className="missions-form"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  if (editing === "continue" && mission.can.continue)
+                    void send({
+                      type: "mission.continue",
+                      requestId: uid(),
+                      missionId,
+                      note: note.trim(),
+                    });
+                  if (editing === "revise" && mission.can.revise && goal.trim())
+                    void send({
+                      type: "mission.revise",
+                      requestId: uid(),
+                      missionId,
+                      goal: goal.trim(),
+                      start,
                     });
                 }}
               >
-                {mission.mode === "coordinated"
-                  ? "Valider la synthèse"
-                  : "Valider ce résultat"}
-              </button>
-            )}
-          </div>
-          <CommandFeedback
-            command={command}
-            afterRetry={(result) => {
-              if (result.kind === "accepted") {
-                setEditing(null);
-                setNote("");
-              }
-              setRefresh((value) => value + 1);
-            }}
-          />
-          {editing && (
-            <form
-              className="missions-form"
-              onSubmit={(event) => {
-                event.preventDefault();
-                if (editing === "continue" && mission.can.continue)
-                  void send({
-                    type: "mission.continue",
-                    requestId: uid(),
-                    missionId,
-                    note: note.trim(),
-                  });
-                if (editing === "revise" && mission.can.revise && goal.trim())
-                  void send({
-                    type: "mission.revise",
-                    requestId: uid(),
-                    missionId,
-                    goal: goal.trim(),
-                    start,
-                  });
-              }}
-            >
-              <fieldset
-                disabled={
-                  locked ||
-                  (editing === "continue"
-                    ? !mission.can.continue
-                    : !mission.can.revise)
-                }
-              >
-                {editing === "continue" ? (
-                  <label>
-                    Précision pour Mino
-                    <textarea
-                      maxLength={AGENT_LIMITS.noteChars}
-                      value={note}
-                      onChange={(event) => setNote(event.target.value)}
-                    />
-                  </label>
-                ) : (
-                  <>
+                <fieldset
+                  disabled={
+                    locked ||
+                    (editing === "continue"
+                      ? !mission.can.continue
+                      : !mission.can.revise)
+                  }
+                >
+                  {editing === "continue" ? (
                     <label>
-                      Nouvel objectif
+                      Précision pour Mino
                       <textarea
-                        required
-                        maxLength={AGENT_LIMITS.goalChars}
-                        value={goal}
-                        onChange={(event) => setGoal(event.target.value)}
+                        maxLength={AGENT_LIMITS.noteChars}
+                        value={note}
+                        onChange={(event) => setNote(event.target.value)}
                       />
                     </label>
-                    <label className="missions-check">
-                      <input
-                        type="checkbox"
-                        checked={start}
-                        onChange={(event) => setStart(event.target.checked)}
-                      />
-                      Relancer après enregistrement
-                    </label>
-                  </>
-                )}
-                <button type="submit">
-                  {editing === "continue"
-                    ? "Envoyer la précision"
-                    : "Enregistrer l’objectif"}
+                  ) : (
+                    <>
+                      <label>
+                        Nouvel objectif
+                        <textarea
+                          required
+                          maxLength={AGENT_LIMITS.goalChars}
+                          value={goal}
+                          onChange={(event) => setGoal(event.target.value)}
+                        />
+                      </label>
+                      <label className="missions-check">
+                        <input
+                          type="checkbox"
+                          checked={start}
+                          onChange={(event) => setStart(event.target.checked)}
+                        />
+                        Relancer après enregistrement
+                      </label>
+                    </>
+                  )}
+                  <button type="submit">
+                    {editing === "continue"
+                      ? "Envoyer la précision"
+                      : "Enregistrer l’objectif"}
+                  </button>
+                </fieldset>
+                <button
+                  type="button"
+                  disabled={command.sending}
+                  onClick={() => setEditing(null)}
+                >
+                  Annuler la modification
                 </button>
-              </fieldset>
-              <button
-                type="button"
-                disabled={command.sending}
-                onClick={() => setEditing(null)}
-              >
-                Annuler la modification
-              </button>
-            </form>
-          )}
-          {mission.parent && (
-            <section className="missions-card">
-              <h2>Mission parente</h2>
-              <button
-                onClick={() =>
-                  port.go({ page: "missions", missionId: mission.parent?.id })
-                }
-              >
-                {mission.parent.title}
-              </button>
-              <p>
-                Décision {mission.parent.decisionN ?? "non fournie"} ·{" "}
-                {mission.parent.current
-                  ? "Objectif courant"
-                  : "Objectif précédent"}
-              </p>
-            </section>
-          )}
+              </form>
+            )}
+          </NextCard>
+          <section
+            className="missions-goal"
+            aria-labelledby="missions-goal-title"
+          >
+            <h2 id="missions-goal-title">
+              Objectif · version {mission.goalRev}
+            </h2>
+            <Markdown text={mission.goals.at(-1)?.text ?? mission.title} />
+          </section>
+          <StepTrack
+            mission={mission}
+            open={(id) => port.go({ page: "missions", missionId: id })}
+          />
           {mission.origin && (
             <details>
               <summary>Demande d’origine</summary>
@@ -453,25 +427,6 @@ function MissionContent({
                 </button>
               )}
             </details>
-          )}
-          {mission.children.length > 0 && (
-            <section>
-              <h2>Étapes</h2>
-              <div className="missions-list">
-                {mission.children.map((child) => (
-                  <button
-                    className="missions-card"
-                    key={child.id}
-                    onClick={() =>
-                      port.go({ page: "missions", missionId: child.id })
-                    }
-                  >
-                    {child.title}
-                    <span>{statuses[child.status] ?? child.status}</span>
-                  </button>
-                ))}
-              </div>
-            </section>
           )}
           {mission.synthesis && (
             <section className="missions-card">
@@ -535,12 +490,6 @@ function MissionContent({
               ))}
             </section>
           )}
-          <section>
-            <h2>Essais</h2>
-            {mission.attempts.map((attempt) => (
-              <Attempt key={attempt.id} attempt={attempt} />
-            ))}
-          </section>
           {mission.live && (
             <section>
               <h2>Texte en cours</h2>
@@ -548,26 +497,13 @@ function MissionContent({
               <Markdown text={mission.live.text} />
             </section>
           )}
-          <details className="missions-card">
-            <summary>
-              Activité des outils · {mission.events.length} événements
-            </summary>
-            {mission.eventsOmitted > 0 && (
-              <p>
-                {mission.eventsOmitted} événements anciens omis par le serveur.
-              </p>
-            )}
-            {!mission.events.length && <p>Aucun événement rapporté.</p>}
-            {mission.events.map((event) => (
-              <details key={event.id}>
-                <summary>
-                  {event.kind} · {event.at} · #{event.seq}
-                </summary>
-                <p>Essai · {event.attemptId}</p>
-                <pre>{JSON.stringify(event.data, null, 2)}</pre>
-              </details>
+          <section>
+            <h2>Essais</h2>
+            {mission.attempts.map((attempt) => (
+              <Attempt key={attempt.id} attempt={attempt} />
             ))}
-          </details>
+          </section>
+          <TechDetails mission={mission} />
         </>
       )}
     </section>

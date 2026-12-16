@@ -303,6 +303,261 @@
 .missions-proposal {
   min-width: 0;
 }
+/* Mission record: status, next decision, steps. Tones reuse the --ez-* palette. */
+.missions-page .ez-tone-neutral {
+  --mt-surface: var(--ez-surface-hover);
+  --mt-text: var(--ez-muted-foreground);
+  --mt-solid: var(--ez-border-strong);
+}
+.missions-page .ez-tone-active {
+  --mt-surface: var(--ez-accent-surface);
+  --mt-text: var(--ez-accent-foreground);
+  --mt-solid: var(--ez-accent);
+}
+.missions-page .ez-tone-warning {
+  --mt-surface: var(--ez-warning-surface);
+  --mt-text: var(--ez-warning-foreground);
+  --mt-solid: var(--ez-warning);
+}
+.missions-page .ez-tone-danger {
+  --mt-surface: var(--ez-danger-surface);
+  --mt-text: var(--ez-danger-foreground);
+  --mt-solid: var(--ez-danger);
+}
+.missions-page .ez-tone-success {
+  --mt-surface: var(--ez-success-surface);
+  --mt-text: var(--ez-success-foreground);
+  --mt-solid: var(--ez-success);
+}
+.missions-back {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 20px;
+}
+.missions-page .missions-back button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 40px;
+  max-width: 100%;
+  font-size: 14px;
+  text-align: left;
+}
+.missions-page .missions-head {
+  align-items: flex-start;
+  margin-bottom: 18px;
+}
+.missions-head .missions-eyebrow {
+  margin: 0 0 4px;
+}
+.missions-status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  margin-top: 12px;
+}
+.missions-page .missions-status p {
+  margin: 0;
+  color: var(--ez-muted-foreground);
+}
+.missions-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 11px;
+  border-radius: 999px;
+  background: var(--mt-surface);
+  color: var(--mt-text);
+  font-size: 13px;
+  font-weight: 650;
+  white-space: nowrap;
+}
+.missions-next {
+  margin: 0 0 24px;
+  padding: 18px 20px;
+  border: 1px solid var(--ez-border);
+  border-left: 4px solid var(--mt-solid);
+  border-radius: 14px;
+  background: var(--ez-surface);
+}
+.missions-page .missions-next h2 {
+  margin: 0 0 4px;
+  font-size: 18px;
+  color: var(--mt-text);
+}
+.missions-page .missions-next p {
+  margin: 0 0 8px;
+}
+.missions-next [role="status"] {
+  padding: 8px 12px;
+  border-radius: 9px;
+  background: var(--ez-warning-surface);
+  color: var(--ez-warning-foreground);
+  font-size: 14px;
+}
+.missions-next .missions-actions {
+  margin-top: 14px;
+}
+.missions-page .missions-actions .ez-btn-primary {
+  min-height: 0;
+  padding: 10px 14px;
+  border-radius: 9px;
+}
+.missions-goal {
+  margin-bottom: 24px;
+}
+.missions-page .missions-goal h2,
+.missions-page .missions-track h2 {
+  margin: 0 0 6px;
+  font-size: 15px;
+  font-weight: 650;
+  color: var(--ez-muted-foreground);
+}
+.missions-goal > :not(h2) {
+  font-size: 15px;
+}
+.missions-track {
+  margin-bottom: 24px;
+}
+.missions-track-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px 12px;
+}
+.missions-track-head > span {
+  font-size: 13px;
+  color: var(--ez-muted-foreground);
+}
+.missions-marks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin: 10px 0 12px;
+}
+/* Fixed-width marks, never a bar that fills: the number of future steps is unknown. */
+.missions-marks i {
+  width: 28px;
+  height: 6px;
+  border-radius: 8px;
+  background: var(--mt-solid);
+}
+.missions-marks i.ez-tone-neutral {
+  background: var(--ez-border);
+}
+.missions-tally {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0 0 12px;
+  padding: 0;
+  list-style: none;
+}
+.missions-tally li {
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: var(--mt-surface);
+  color: var(--mt-text);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+.missions-steplist {
+  display: grid;
+  gap: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border-top: 1px solid var(--ez-border);
+}
+.missions-page .missions-step button {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 4px 12px;
+  width: 100%;
+  min-height: 56px;
+  padding: 10px 8px;
+  border: 0;
+  border-bottom: 1px solid var(--ez-border);
+  border-radius: 0;
+  background: none;
+  text-align: left;
+  font: inherit;
+}
+.missions-page .missions-step button:hover {
+  background: var(--ez-surface-hover);
+}
+.missions-page .missions-step button:focus-visible {
+  outline: 3px solid var(--ez-ring);
+  outline-offset: -3px;
+  border-radius: 10px;
+}
+.missions-step-mark {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  background: var(--mt-surface);
+  color: var(--mt-text);
+}
+.missions-spin {
+  animation: missions-spin 1.3s linear infinite;
+}
+@keyframes missions-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .missions-spin {
+    animation: none;
+  }
+}
+.missions-step-body {
+  display: grid;
+  gap: 1px;
+  min-width: 0;
+}
+.missions-step-body strong {
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.35;
+}
+.missions-step-body small {
+  font-size: 12.5px;
+  color: var(--ez-subtle-foreground);
+}
+.missions-step-state {
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: var(--mt-surface);
+  color: var(--mt-text);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.missions-step-go {
+  color: var(--ez-subtle-foreground);
+}
+.missions-earlier summary {
+  font-size: 14px;
+  color: var(--ez-muted-foreground);
+}
+.missions-earlier .missions-step-body strong {
+  font-weight: 500;
+  color: var(--ez-muted-foreground);
+}
+.missions-tech > summary {
+  font-size: 13px;
+  color: var(--ez-muted-foreground);
+}
+.missions-tech .missions-budget {
+  border-block: 0;
+}
 @media (max-width: 650px) {
   .missions-page {
     padding: 18px;
@@ -329,5 +584,24 @@
   .missions-card,
   .missions-proposal {
     padding: 15px;
+  }
+  .missions-page h1 {
+    font-size: 26px;
+  }
+  .missions-next {
+    padding: 15px;
+  }
+  .missions-page .missions-step button {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    padding: 10px 4px;
+  }
+  .missions-step-state {
+    grid-column: 2;
+    grid-row: 2;
+    justify-self: start;
+  }
+  .missions-step-go {
+    grid-column: 3;
+    grid-row: 1 / span 2;
   }
 }
