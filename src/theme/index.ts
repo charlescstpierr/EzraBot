@@ -29,6 +29,14 @@ export {
   writeThemePreference,
 };
 
+function isLocalChange(event: StorageEvent): boolean {
+  try {
+    return event.storageArea === window.localStorage;
+  } catch {
+    return false;
+  }
+}
+
 const preferenceListeners = new Set<(next: ThemePreference) => void>();
 
 export function useTheme(): {
@@ -70,13 +78,7 @@ export function useTheme(): {
 
   useEffect(() => {
     const onStorage = (event: StorageEvent) => {
-      let local: Storage | null = null;
-      try {
-        local = window.localStorage;
-      } catch {
-        return;
-      }
-      if (event.storageArea !== local) return;
+      if (!isLocalChange(event)) return;
       if (event.key === THEME_STORAGE_KEY || event.key === null) {
         const next =
           event.key === null
@@ -98,7 +100,6 @@ export function useTheme(): {
   return { preference, resolved, setPreference };
 }
 
-/** The « Agrandir le texte » choice of this device, kept in step with the other tabs. */
 export function useLargeText(): {
   on: boolean;
   setOn: (on: boolean) => void;
@@ -109,6 +110,7 @@ export function useLargeText(): {
 
   useEffect(() => {
     const onStorage = (event: StorageEvent) => {
+      if (!isLocalChange(event)) return;
       if (event.key === LARGE_TEXT_STORAGE_KEY || event.key === null)
         setOnState(readLargeText());
     };

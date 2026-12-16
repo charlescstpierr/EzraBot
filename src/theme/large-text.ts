@@ -1,8 +1,5 @@
-/** « Agrandir le texte »: one local yes or no, apart from the theme. The stylesheet reads `data-text-size` on the root. */
-
 export const LARGE_TEXT_STORAGE_KEY = "ezrabot.largeText";
 
-/** Kept in memory when `localStorage` throws (blocked storage, quota), so the choice still lasts the session. */
 let fallbackLargeText = false;
 
 export function readLargeText(): boolean {
@@ -19,7 +16,7 @@ export function writeLargeText(on: boolean): void {
     if (on) localStorage.setItem(LARGE_TEXT_STORAGE_KEY, "1");
     else localStorage.removeItem(LARGE_TEXT_STORAGE_KEY);
   } catch {
-    // Blocked storage: the in-memory choice stands.
+    // The switch still controls this page when storage is full.
   }
 }
 
@@ -29,7 +26,6 @@ export function applyLargeText(on: boolean): void {
   else delete root.dataset.textSize;
 }
 
-/** Applies the stored choice before the first paint, so reading text never jumps in size. */
 export function initLargeText(): void {
   applyLargeText(readLargeText());
 }

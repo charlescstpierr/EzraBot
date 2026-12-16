@@ -6,7 +6,6 @@ import {
   type Page,
 } from "@playwright/test";
 
-// The fake engine answers here, so the thread, the document and the Carnet hold real synthetic content.
 const TOOLS = "http://127.0.0.1:4396";
 const HEADERS = { origin: TOOLS, "x-mino-csrf": "test-only-token" };
 const STORAGE_KEY = "ezrabot.largeText";
@@ -15,7 +14,11 @@ const GUIDE = `# Deux jours dans Charlevoix
 Un week-end entre fleuve et montagnes.
 
 ## Samedi
-- 10 h : arrêt au Cap-Tourmente.`;
+- 10 h : arrêt au Cap-Tourmente.
+
+~~~text
+Québec → Charlevoix
+~~~`;
 
 async function command(request: APIRequestContext, data: object) {
   const response = await request.post(`${TOOLS}/api/commands`, {
@@ -39,7 +42,6 @@ type Work = {
   }[];
 };
 
-/** A Bot whose thread holds a question and a reply, and whose document is published in the Carnet. */
 async function seed(request: APIRequestContext, name: string) {
   const view = async () =>
     (await request.get(`${TOOLS}/api/view`)).json() as Promise<{
@@ -118,7 +120,6 @@ const closePreferences = (page: Page) =>
     .getByRole("button", { name: "Fermer", exact: true })
     .click();
 
-/** Sizes of the controls around the reading text, which the switch must leave alone. */
 const controls = (page: Page) =>
   page.evaluate(() => {
     const size = (selector: string) => {
@@ -147,7 +148,6 @@ test("« Agrandir le texte » agrandit les deux côtés du fil, le document et l
   expect(await fontSize(page, ".ez-chat-assistant > .markdown")).toBe("15px");
   const around = await controls(page);
 
-  // Keyboard: one switch, announced as off, then on.
   const dialog = await openPreferences(page);
   const toggle = dialog.getByRole("switch", { name: "Agrandir le texte" });
   await expect(toggle).toHaveAttribute("aria-checked", "false");
@@ -174,7 +174,6 @@ test("« Agrandir le texte » agrandit les deux côtés du fil, le document et l
   await expect(page.locator(reader)).toBeVisible();
   expect(await fontSize(page, reader)).toBe("18px");
   expect(await fontSize(page, ".ez-doc-tabs > button")).toBe("12px");
-  // Printing the document keeps its normal size.
   await page.emulateMedia({ media: "print" });
   expect(await fontSize(page, reader)).toBe("13px");
   await page.emulateMedia({ media: "screen" });
@@ -185,7 +184,6 @@ test("« Agrandir le texte » agrandit les deux côtés du fil, le document et l
   expect(await fontSize(page, carnet)).toBe("18px");
   expect(await fontSize(page, ".publication-meta")).toBe("13px");
 
-  // The choice stays on this device after a reload.
   await page.reload();
   await expect(page.locator("html")).toHaveAttribute("data-text-size", "large");
   expect(
@@ -195,7 +193,6 @@ test("« Agrandir le texte » agrandit les deux côtés du fil, le document et l
   await expect(page.locator(carnet).first()).toBeVisible();
   expect(await fontSize(page, carnet)).toBe("18px");
 
-  // And it comes back to the normal size.
   const again = await openPreferences(page);
   await again.getByRole("switch", { name: "Agrandir le texte" }).click();
   await expect(page.locator("html")).not.toHaveAttribute("data-text-size");
@@ -274,7 +271,6 @@ test("au toucher, le brouillon reste et le choix tient même sans stockage", asy
     );
   }
   await expect(box).toHaveValue("Ajoute un arrêt à La Malbaie");
-  // Nothing scrolls sideways on the phone with the larger text.
   expect(
     await page.evaluate(
       () =>
@@ -284,4 +280,64 @@ test("au toucher, le brouillon reste et le choix tient même sans stockage", asy
   ).toBe(true);
   expect(errors).toEqual([]);
   await context.close();
+});
+
+test("le titre du Carnet ne rétrécit pas et seul le texte du bloc de code grandit", async ({
+  page,
+  request,
+}) => {
+  await seed(request, "Bloc281");
+  await page.goto(TOOLS);
+  await page.locator(".nav-item", { hasText: "Carnet" }).first().click();
+  const publication = page
+    .locator(".publication-body")
+    .filter({ hasText: "Québec → Charlevoix" })
+    .first();
+  const sizes = () =>
+    publication.evaluate((el) => {
+      const font = (sel: string) =>
+        parseFloat(getComputedStyle(el.querySelector(sel)!).fontSize);
+      return {
+        title: font("h1"),
+        code: font("pre code"),
+        copy: font(".code-copy"),
+      };
+    });
+  await page.setViewportSize({ width: 390, height: 844 });
+  const before = await sizes();
+  await page.getByRole("button", { name: "Ouvrir le menu" }).click();
+  await (
+    await openPreferences(page)
+  )
+    .getByRole("switch", { name: "Agrandir le texte" })
+    .click();
+  await closePreferences(page);
+  const after = await sizes();
+  expect.soft(after.title).toBeGreaterThanOrEqual(before.title);
+  expect.soft(after.copy).toBe(before.copy);
+  expect(after.code).toBeGreaterThan(before.code);
+});
+
+test("un stockage plein garde le choix en mémoire quand le stockage de session est vidé", async ({
+  page,
+}) => {
+  await page.addInitScript((key) => {
+    const write = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (name, value) {
+      if (name === key) throw new DOMException("Quota", "QuotaExceededError");
+      write.call(this, name, value);
+    };
+  }, STORAGE_KEY);
+  await page.goto(TOOLS);
+  const toggle = (await openPreferences(page)).getByRole("switch", {
+    name: "Agrandir le texte",
+  });
+  await toggle.click();
+  await expect(toggle).toHaveAttribute("aria-checked", "true");
+  await page.evaluate(() => {
+    window.dispatchEvent(
+      new StorageEvent("storage", { storageArea: sessionStorage, key: null }),
+    );
+  });
+  await expect(toggle).toHaveAttribute("aria-checked", "true");
 });
