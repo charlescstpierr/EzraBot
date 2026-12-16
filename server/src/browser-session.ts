@@ -219,13 +219,17 @@ export function createBrowserSessionRegistry(options: BrowserSessionRegistryOpti
     transition(session, mode);
   }
 
-  /** Ends the agent's wait for the PC. A takeover or a close ends it with a refusal, so the agent never acts on a late approval. */
-  function settleApproval(session: Session, result: SessionResult) {
+  /** The caller publishes the settled state, either alone or with a mode change. */
+  function detachApproval(session: Session, result: SessionResult) {
     const pending = session.approval;
-    if (!pending) return;
+    if (!pending) return false;
     session.approval = null;
     pending.settle(result);
-    changed(session);
+    return true;
+  }
+
+  function settleApproval(session: Session, result: SessionResult) {
+    if (detachApproval(session, result)) changed(session);
   }
 
   /**
@@ -492,8 +496,8 @@ export function createBrowserSessionRegistry(options: BrowserSessionRegistryOpti
     session.claim = claim;
     session.claims += 1;
     session.lastActivityAt = now();
+    detachApproval(session, fail('human_control', 'Une personne a pris la main avant la réponse du PC : le Bot ne fait pas cette action.'));
     transition(session, 'pausing_agent');
-    settleApproval(session, fail('human_control', 'Une personne a pris la main avant la réponse du PC : le Bot ne fait pas cette action.'));
 
     const verdict = await agentPaused(session, controllerId, confirmAgentPause, pauseTimeoutMs);
     if (closedMeanwhile(session)) return CLOSED;

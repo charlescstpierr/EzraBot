@@ -2,7 +2,7 @@
 (*
   Formal TLA+ model of the async lifecycle, human takeover, PC approval, and
   idle suspend state machine in server/src/browser-session.ts
-  (createBrowserSessionRegistry, sync commit 671fa3e4e0cf06a6378ba85710735fedacd90d13).
+  (createBrowserSessionRegistry, sync commit 88f79b1f5d0fc98f6a8b592104f7df71219c203b).
 
   Every action maps 1-to-1 to an indivisible JS turn or await boundary in
   server/src/browser-session.ts. Dead local variables are cleared when their
@@ -69,7 +69,7 @@ Tok(k) == <<k, None, 0>>
 CtrlTok(k, c) == <<k, c, 0>>
 BarrierTok(c, g) == <<"barrier", c, g>>
 
-\* Code guards matching browser-session.ts lines 203-219 and 543/549
+\* Code guards matching browser-session.ts lines 203-219 and 547/553
 ClosedMeanwhile == mode = "closed"
 AgentBlocked == mode \in {"pausing_agent", "control"}
 Busy == hasViewer \/ inFlight > 0 \/ claim # None \/ approval
@@ -79,16 +79,18 @@ CanStartSerial(tok) == serialActive = NoTok /\ Len(queue) > 0 /\ Head(queue) = t
 ClearPulse == lastPublished' = "ok"
 
 \* Helper: transition(session, nextMode) (lines 196-200)
-\* Fires changed(session) synchronously BEFORE any subsequent settleApproval() call,
-\* so onChange subscribers (e.g. SSE at browser-session-http.ts:224) observe current `approval`.
-TransitionTo(nextMode) ==
+\* Fires changed(session) synchronously, so onChange subscribers (e.g. SSE at
+\* browser-session-http.ts:224) observe `published`, the approval held when transition() runs.
+TransitionPublishing(nextMode, published) ==
   /\ mode' = nextMode
   /\ generation' = generation + 1
   /\ closedReopened' = (closedReopened \/ (mode = "closed" /\ nextMode # "closed"))
   /\ lastPublished' =
-       IF nextMode \in {"pausing_agent", "control"} /\ approval THEN "approval_in_takeover"
-       ELSE IF nextMode = "closed" /\ approval THEN "approval_in_closed"
+       IF nextMode \in {"pausing_agent", "control"} /\ published THEN "approval_in_takeover"
+       ELSE IF nextMode = "closed" /\ published THEN "approval_in_closed"
        ELSE "ok"
+
+TransitionTo(nextMode) == TransitionPublishing(nextMode, approval)
 
 \* Helper: dropClaim(session, nextMode) (lines 217-220)
 DropClaimTo(nextMode) ==
@@ -97,10 +99,14 @@ DropClaimTo(nextMode) ==
   /\ leaseGen' = 0
   /\ TransitionTo(nextMode)
 
-\* Helper: settleApproval (lines 223-229)
+\* Helper: settleApproval / detachApproval (lines 223-233)
 SettleApprovalVars ==
   /\ approval' = FALSE
   /\ agentAskPc' = IF agentAskPc = "waiting" THEN "idle" ELSE agentAskPc
+
+SettleThenTakeover ==
+  /\ SettleApprovalVars
+  /\ TransitionPublishing("pausing_agent", approval')
 
 Init ==
   /\ mode = "observing"
@@ -131,7 +137,7 @@ Init ==
   /\ lastPublished = "ok"
 
 (* -------------------------------------------------------------------------- *)
-(* 1. askApproval / decideApproval (browser-session.ts lines 235-279)         *)
+(* 1. askApproval / decideApproval (browser-session.ts lines 239-283)         *)
 (* -------------------------------------------------------------------------- *)
 
 AskApprovalSync ==
@@ -201,8 +207,8 @@ AskResumeUnpauseFail ==
                  ctrlLeaseGen, inputPc, inputCtrl, inputGen, releaseReadPc,
                  badAgentDispatch, badInputDispatch, closedReopened>>
 
-\* askApproval resumes after await resume(sessionId) (lines 246-255)
-\* Line 248 checks agentBlocked(session) and session.approval (NOT mode = "closed" or "paused").
+\* askApproval resumes after await resume(sessionId) (lines 250-259)
+\* Line 252 checks agentBlocked(session) and session.approval (NOT mode = "closed" or "paused").
 AskApprovalAfterWake ==
   /\ agentAskPc = "woke_ok"
   /\ ClearPulse
@@ -227,7 +233,7 @@ ApprovalSettle ==
                  badAgentDispatch, badInputDispatch, closedReopened>>
 
 (* -------------------------------------------------------------------------- *)
-(* 2. act(): agent click / type / navigate / snapshot (lines 299-324)         *)
+(* 2. act(): agent click / type / navigate / snapshot (lines 303-328)         *)
 (* -------------------------------------------------------------------------- *)
 
 ActStart ==
@@ -313,7 +319,7 @@ ActFinish ==
                  badAgentDispatch, badInputDispatch, closedReopened>>
 
 (* -------------------------------------------------------------------------- *)
-(* 3. suspend() (browser-session.ts lines 399-431)                            *)
+(* 3. suspend() (browser-session.ts lines 403-435)                            *)
 (* -------------------------------------------------------------------------- *)
 
 SuspendStart ==
@@ -343,7 +349,7 @@ SuspendSerialBegin ==
                  inputPc, inputCtrl, inputGen, releaseReadPc,
                  badAgentDispatch, badInputDispatch, closedReopened>>
 
-\* driver.pause() succeeds (lines 410-429): checks closedMeanwhile and session.claim ONLY
+\* driver.pause() succeeds (lines 414-433): checks closedMeanwhile and session.claim ONLY
 SuspendPauseOk ==
   /\ serialActive = Tok("suspend")
   /\ suspendPc = "pausing"
@@ -419,10 +425,9 @@ SuspendUnpauseAfterFailDone ==
                  badAgentDispatch, badInputDispatch, closedReopened>>
 
 (* -------------------------------------------------------------------------- *)
-(* 4. requestTakeover(c) (browser-session.ts lines 478-515)                   *)
+(* 4. requestTakeover(c) (browser-session.ts lines 482-519)                   *)
 (* -------------------------------------------------------------------------- *)
 
-\* Lines 491-498: transition('pausing_agent') fires changed(session) BEFORE settleApproval()
 TakeoverStart(c) ==
   /\ ctrlPc[c] = "idle"
   /\ mode = "observing"
@@ -430,8 +435,7 @@ TakeoverStart(c) ==
   /\ claim' = c
   /\ claimGen' = generation + 1
   /\ ctrlClaimGen' = [ctrlClaimGen EXCEPT ![c] = generation + 1]
-  /\ TransitionTo("pausing_agent")
-  /\ SettleApprovalVars
+  /\ SettleThenTakeover
   /\ ctrlPc' = [ctrlPc EXCEPT ![c] = "await_barrier"]
   /\ queue' = Append(queue, BarrierTok(c, generation + 1))
   /\ UNCHANGED <<container, hasViewer, inFlight, leaseGen, serialActive, agentActPc, suspendPc,
@@ -501,8 +505,7 @@ TakeoverAfterWake(c) ==
      ELSE /\ claim' = c
           /\ claimGen' = generation + 1
           /\ ctrlClaimGen' = [ctrlClaimGen EXCEPT ![c] = generation + 1]
-          /\ TransitionTo("pausing_agent")
-          /\ SettleApprovalVars
+          /\ SettleThenTakeover
           /\ ctrlPc' = [ctrlPc EXCEPT ![c] = "await_barrier"]
           /\ queue' = Append(queue, BarrierTok(c, generation + 1))
   /\ UNCHANGED <<container, hasViewer, inFlight, leaseGen, serialActive, agentActPc, suspendPc,
@@ -558,7 +561,7 @@ TakeoverConfirmFailOrTimeout(c) ==
                  badAgentDispatch, badInputDispatch>>
 
 (* -------------------------------------------------------------------------- *)
-(* 5. releaseTakeover: release / revoke / disconnect (lines 518-531)          *)
+(* 5. releaseTakeover: release / revoke / disconnect (lines 522-535)          *)
 (* -------------------------------------------------------------------------- *)
 
 ReleaseTakeover(c) ==
@@ -602,7 +605,7 @@ ReleaseReadFinish ==
                  badAgentDispatch, badInputDispatch, closedReopened>>
 
 (* -------------------------------------------------------------------------- *)
-(* 6. dispatchInput(c) (browser-session.ts lines 537-550)                     *)
+(* 6. dispatchInput(c) (browser-session.ts lines 541-554)                     *)
 (* -------------------------------------------------------------------------- *)
 
 HumanInputStart(c) ==
@@ -656,7 +659,7 @@ HumanInputFinish ==
                  badAgentDispatch, badInputDispatch, closedReopened>>
 
 (* -------------------------------------------------------------------------- *)
-(* 7. addViewer / removeViewer (lines 578-594)                                *)
+(* 7. addViewer / removeViewer (lines 582-598)                                *)
 (* -------------------------------------------------------------------------- *)
 
 AddViewer ==
@@ -725,10 +728,10 @@ RemoveViewer ==
                  badAgentDispatch, badInputDispatch, closedReopened>>
 
 (* -------------------------------------------------------------------------- *)
-(* 8. close() (browser-session.ts lines 440-452)                              *)
+(* 8. close() (browser-session.ts lines 444-456)                              *)
 (* -------------------------------------------------------------------------- *)
 
-\* Lines 443-444: dropClaim('closed') fires changed(session) BEFORE settleApproval(CLOSED)
+\* Lines 447-448: dropClaim('closed') fires changed(session) BEFORE settleApproval(CLOSED)
 CloseSession ==
   /\ mode # "closed"
   /\ DropClaimTo("closed")
@@ -823,7 +826,7 @@ TypeOK ==
   /\ approval \in BOOLEAN
   /\ lastPublished \in {"ok", "approval_in_takeover", "approval_in_closed"}
 
-\* 1. claim and lease always agree with mode and generation (lines 109, 216-220, 511-513)
+\* 1. claim and lease always agree with mode and generation (lines 109, 216-220, 515-517)
 ModeClaimConsistency ==
   /\ (claim # None) <=> (mode \in {"pausing_agent", "control"})
   /\ (leaseGen > 0) <=> (mode = "control")
@@ -844,32 +847,32 @@ PageMutualExclusion ==
   /\ ~(agentActPc = "on_page" /\ releaseReadPc = "on_page")
   /\ ~(inputPc = "on_page" /\ releaseReadPc = "on_page")
 
-\* 5. A closed session never reopens (lines 202, 284, 287, 406, 411, 415, 419, 443, 499)
+\* 5. A closed session never reopens (lines 202, 288, 291, 410, 415, 419, 423, 447, 503)
 ClosedIsTerminal ==
   ~closedReopened
 
-\* 6. No pending approval is held or published to onChange/SSE during takeover (lines 222, 495-496)
+\* 6. No pending approval is held or published to onChange/SSE during takeover (lines 222-233, 495-502)
 NoApprovalUnderTakeover ==
   /\ (approval => mode \notin {"pausing_agent", "control"})
   /\ lastPublished # "approval_in_takeover"
 
-\* 7. No pending approval is published to onChange/SSE when closing (lines 222, 443-444)
+\* 7. No pending approval is published to onChange/SSE when closing (lines 222, 447-448)
 NoApprovalPublishedOnClose ==
   lastPublished # "approval_in_closed"
 
-\* 8. No pending approval remains installed on a closed session (lines 222, 237, 248, 444)
+\* 8. No pending approval remains installed on a closed session (lines 222, 241, 252, 448)
 NoApprovalWhenClosed ==
   approval => mode # "closed"
 
-\* 9. No pending approval on a paused (frozen) session (lines 207, 244-255, 403-428)
+\* 9. No pending approval on a paused (frozen) session (lines 207, 248-259, 407-432)
 NoApprovalWhenPaused ==
   approval => mode # "paused"
 
-\* 10. A paused session always has a frozen container and no active claim (lines 36, 410-428)
+\* 10. A paused session always has a frozen container and no active claim (lines 36, 414-432)
 PausedContainerFrozenAndUnclaimed ==
   (mode = "paused") => (container = "frozen" /\ claim = None)
 
-\* 11. No page operation ever runs against a frozen container (lines 285-290, 528, 549)
+\* 11. No page operation ever runs against a frozen container (lines 289-294, 532, 553)
 PageActionRequiresRunningContainer ==
   (agentActPc = "on_page" \/ inputPc = "on_page" \/ releaseReadPc = "on_page") =>
     (container = "running")
