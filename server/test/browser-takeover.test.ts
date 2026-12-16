@@ -31,7 +31,7 @@ type Reply = Partial<Ok> & { ok: boolean; code?: string; error?: string };
 const body = async (res: Response) => await res.json() as Reply;
 
 /** `hold` keeps each agent click running until it resolves; `clickTimesOut` makes the click end the way a hung DevTools call does. */
-function fakeDriver(options: { hold?: Promise<void>; clickTimesOut?: boolean } = {}) {
+function fakeDriver(options: { hold?: Promise<void>; clickTimesOut?: boolean; removalFailed?: boolean } = {}) {
   const calls: string[] = [];
   const driver: SessionDriver = {
     async start({ containerName }) {
@@ -47,7 +47,7 @@ function fakeDriver(options: { hold?: Promise<void>; clickTimesOut?: boolean } =
         input: async input => { calls.push(`input ${JSON.stringify(input)}`); return { ok: true, value: undefined }; },
         snapshot: async () => { calls.push('snapshot'); return { ok: true, value: { url: 'https://example.com/', text: 'après la main', truncated: false } }; },
         screenshot: async () => ({ ok: true, value: { png: PNG_MAGIC, width: 1, height: 1 } }),
-        close: async () => { calls.push(`close ${containerName}`); return true; },
+        close: async () => { calls.push(`close ${containerName}`); return !options.removalFailed; },
       };
       return { ok: true, value: page };
     },
@@ -639,4 +639,137 @@ test('a takeover ends the PC approval before it publishes pausing_agent, awake o
     assert.deepEqual(seen.slice(seen.findIndex(entry => entry.startsWith('pausing_agent'))), ['pausing_agent approval=false', 'control approval=false'], `asleep=${asleep}: ${seen.join(', ')}`);
     await registry.closeAll();
   }
+});
+
+/** Holds `driver.pause` until `freeze` is called; `froze` is what Podman then confirms. */
+function freezeHeld(fake: ReturnType<typeof fakeDriver>, froze = true) {
+  let freeze = () => {};
+  const gate = new Promise<void>(resolve => { freeze = resolve; });
+  const { pause } = fake.driver;
+  const held = { freezing: false, freeze };
+  fake.driver.pause = async name => {
+    held.freezing = true;
+    await gate;
+    if (froze) return pause(name);
+    fake.calls.push(`pause ${name}`);
+    return false;
+  };
+  return held;
+}
+
+test('the Bot cannot ask the PC while Podman freezes the session, awake or right after an approval woke it', async () => {
+  for (const asleep of [false, true]) {
+    const fake = fakeDriver();
+    const registry = registryOver(fake);
+    await opened(registry);
+    if (asleep) assert.ok((await registry.suspend('s1')).ok);
+    const held = freezeHeld(fake);
+    const seen: string[] = [];
+    let suspending = asleep ? undefined : registry.suspend('s1');
+    registry.onChange(id => {
+      const now = registry.info(id)!;
+      seen.push(`${now.mode} approval=${now.approval !== null}`);
+      if (now.mode === 'observing') suspending ??= registry.suspend(id);
+    });
+    if (!asleep) await until(() => held.freezing);
+    const asking = registry.askApproval('s1', { action: 'click', detail: 'Cliquer sur « #payer »' }, undefined, 200);
+    await until(() => held.freezing);
+    await tick();
+    assert.equal(registry.info('s1')?.approval, null, `asleep=${asleep}: no approval opens while the container freezes`);
+    held.freeze();
+    assert.equal(code(await suspending!), 'ok');
+    assert.equal(code(await asking), 'busy', `asleep=${asleep}`);
+    assert.deepEqual(seen.filter(entry => entry.endsWith('approval=true')), [], `asleep=${asleep}: ${seen.join(', ')}`);
+    assert.equal(registry.info('s1')?.mode, 'paused');
+    await registry.closeAll();
+  }
+});
+
+test('a freeze and a thaw that Podman both fail to confirm close the session: never paused, no lease, nothing reaches the page', async () => {
+  for (const claimed of [true, false]) {
+    const fake = fakeDriver();
+    const registry = registryOver(fake);
+    await opened(registry);
+    const held = freezeHeld(fake, false);
+    fake.driver.unpause = async name => { fake.calls.push(`unpause ${name}`); return false; };
+    const modes: string[] = [];
+    registry.onChange(id => { modes.push(registry.info(id)?.mode ?? 'gone'); });
+    const suspending = registry.suspend('s1');
+    await until(() => held.freezing);
+    const taking = claimed ? registry.requestTakeover('s1', { controllerId: 'alice' }) : undefined;
+    held.freeze();
+    assert.equal(code(await suspending), 'failed');
+    if (taking) assert.equal(code(await taking), 'closed', 'no lease over a container in an unknown state');
+    await until(() => registry.info('s1') === null);
+    assert.deepEqual(modes.filter(mode => mode === 'paused'), [], `claimed=${claimed}: ${modes.join(',')}`);
+    assert.ok(modes.includes('closed'), `claimed=${claimed}: ${modes.join(',')}`);
+    assert.ok(fake.calls.some(call => call.startsWith('close ')), 'the container is removed');
+    assert.deepEqual(fake.calls.filter(call => /^(snapshot|input|click|type)/.test(call)), [], 'nothing reaches the page');
+  }
+});
+
+test('a revoke queued while Podman freezes the session reads nothing from the frozen page and does not wake it', async () => {
+  const fake = fakeDriver();
+  const registry = registryOver(fake);
+  await opened(registry);
+  const held = freezeHeld(fake);
+  const suspending = registry.suspend('s1');
+  await until(() => held.freezing);
+  const taking = registry.requestTakeover('s1', { controllerId: 'alice' });
+  const revoking = registry.releaseTakeover('s1', { reason: 'revoke' });
+  held.freeze();
+  const [suspended, lease, released] = await Promise.all([suspending, taking, revoking]);
+  assert.equal(code(suspended), 'ok');
+  assert.equal(code(lease), 'failed', 'no lease over a frozen container');
+  assert.ok(released.ok && released.value.snapshot === null, JSON.stringify(released));
+  assert.equal(registry.info('s1')?.mode, 'paused');
+  assert.equal(fake.frozen.now, true);
+  assert.deepEqual(fake.calls.filter(call => call === 'snapshot' || call.startsWith('unpause')), [], 'no read of the frozen page and no needless wake');
+  await registry.closeAll();
+});
+
+test('an unconfirmed freeze and thaw report a failed removal without waiting on their own queue', { timeout: 5000 }, async () => {
+  const fake = fakeDriver({ removalFailed: true });
+  fake.driver.pause = fake.driver.unpause = async () => false;
+  const registry = registryOver(fake);
+  await opened(registry);
+  const result = await registry.suspend('s1');
+  assert.ok(!result.ok);
+  assert.equal(result.code, 'failed');
+  assert.match(result.message, /suppression du conteneur/);
+  assert.equal(fake.count('close '), 1);
+  assert.equal(registry.info('s1'), null);
+});
+
+test('an unconfirmed freeze followed by a confirmed thaw keeps the session usable with or without a takeover', async () => {
+  for (const claimed of [false, true]) {
+    const fake = fakeDriver();
+    const registry = registryOver(fake);
+    await opened(registry);
+    const held = freezeHeld(fake, false);
+    const suspending = registry.suspend('s1');
+    await until(() => held.freezing);
+    const taking = claimed ? registry.requestTakeover('s1', { controllerId: 'alice' }) : undefined;
+    held.freeze();
+    assert.equal(code(await suspending), claimed ? 'busy' : 'failed');
+    if (taking) assert.equal(code(await taking), 'ok');
+    assert.equal(registry.info('s1')?.mode, claimed ? 'control' : 'observing');
+    assert.equal(fake.count('unpause '), 1);
+    await registry.closeAll();
+  }
+});
+
+test('a request made from the paused notification can wake the session and ask the PC', async () => {
+  const registry = registryOver(fakeDriver());
+  await opened(registry);
+  let asking: Promise<SessionResult> | undefined;
+  registry.onChange(id => {
+    const state = registry.info(id);
+    if (state?.mode === 'paused') asking = registry.askApproval(id, { action: 'click', detail: 'Test' }, undefined, 500);
+    if (state?.approval) registry.decideApproval(id, state.approval.id, true);
+  });
+  assert.equal(code(await registry.suspend('s1')), 'ok');
+  assert.ok(asking);
+  assert.equal(code(await asking), 'ok');
+  await registry.closeAll();
 });

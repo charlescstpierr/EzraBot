@@ -5,7 +5,7 @@ import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const SYNC_COMMIT = '49ba6af5e16d4f6a06450bd3404136e35f5c961e';
+const SYNC_COMMIT = 'fb9c0918b18d33428365030397b70244fea0c65b';
 const COVERED_FILES = ['server/src/browser-session.ts', 'server/src/browser-session-tools.ts'];
 const TLC_TOOL =
   'http:tla2tools[url=https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar,checksum=sha256:936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88]@1.7.4';
