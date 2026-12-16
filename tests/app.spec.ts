@@ -30,9 +30,7 @@ test("React assets, original mascot and local navigation work", async ({
     page.getByRole("textbox", { name: "Message", exact: true }),
   ).toHaveValue("Peux-tu m’aider à structurer mes idées ?");
   await page.getByRole("button", { name: "Projets", exact: true }).click();
-  await expect(
-    page.getByRole("heading", { name: "Tout commence par un dossier." }),
-  ).toBeVisible();
+  await expect(page.getByText(/^Aucun dossier\./)).toBeVisible();
   await page
     .getByRole("button", { name: "Ajouter un dossier" })
     .first()

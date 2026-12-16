@@ -1,0 +1,203 @@
+.ez-work-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  border-top: 1px solid var(--ez-border);
+}
+.ez-work-list .ez-work-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 4px 14px;
+  width: 100%;
+  min-height: 64px;
+  margin: 0;
+  padding: 12px 10px;
+  border: 0;
+  border-bottom: 1px solid var(--ez-border);
+  border-radius: 0;
+  background: none;
+  color: var(--ez-foreground);
+  font: inherit;
+  text-align: left;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.ez-work-list .ez-work-row:hover {
+  background: var(--ez-surface-hover);
+}
+.ez-work-list .ez-work-row:focus-visible {
+  outline: 3px solid var(--ez-ring);
+  outline-offset: -3px;
+  border-radius: 10px;
+}
+.ez-work-row-icon {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  background: var(--ez-surface-hover);
+  color: var(--ez-muted-foreground);
+}
+.ez-work-row-body {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+.ez-work-row-body > * {
+  display: block;
+}
+.ez-work-row-body strong {
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.35;
+}
+.ez-work-row-detail {
+  font-size: 14px;
+  line-height: 1.4;
+  color: var(--ez-muted-foreground);
+}
+.ez-work-row-body small {
+  font-size: 12.5px;
+  color: var(--ez-subtle-foreground);
+}
+.ez-work-row time {
+  white-space: nowrap;
+}
+.ez-work-row-end {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  justify-self: end;
+}
+.ez-work-row-go {
+  grid-column: -2;
+  color: var(--ez-subtle-foreground);
+}
+.ez-work-row-state {
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: var(--ez-surface-hover);
+  color: var(--ez-muted-foreground);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.ez-work-row-action {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--ez-foreground);
+  white-space: nowrap;
+}
+.ez-tone-active :is(.ez-work-row-icon, .ez-work-row-state) {
+  background: var(--ez-accent-surface);
+  color: var(--ez-accent-foreground);
+}
+.ez-tone-warning :is(.ez-work-row-icon, .ez-work-row-state) {
+  background: var(--ez-warning-surface);
+  color: var(--ez-warning-foreground);
+}
+.ez-tone-danger :is(.ez-work-row-icon, .ez-work-row-state) {
+  background: var(--ez-danger-surface);
+  color: var(--ez-danger-foreground);
+}
+.ez-tone-success :is(.ez-work-row-icon, .ez-work-row-state) {
+  background: var(--ez-success-surface);
+  color: var(--ez-success-foreground);
+}
+.ez-notice {
+  margin: 0 0 16px;
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: var(--ez-warning-surface);
+  color: var(--ez-warning-foreground);
+  font-size: 14px;
+}
+.ez-empty {
+  margin: 0 0 16px;
+  padding: 16px 18px;
+  border: 1px solid var(--ez-border);
+  border-radius: 14px;
+  background: var(--ez-surface-subtle);
+  color: var(--ez-muted-foreground);
+}
+.ez-empty > :last-child {
+  margin-bottom: 0;
+}
+.ez-filter {
+  max-width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+  color: var(--ez-muted-foreground);
+}
+.ez-filter select {
+  min-width: 0;
+  font: inherit;
+  color: var(--ez-foreground);
+  min-height: 40px;
+  max-width: 100%;
+  padding: 6px 10px;
+  border: 1px solid var(--ez-border);
+  border-radius: 10px;
+  background: var(--ez-surface);
+}
+.ez-page-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px 20px;
+  margin-bottom: 20px;
+}
+.ez-page-head h1 {
+  margin: 0;
+}
+.ez-section-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 24px 0 8px;
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--ez-muted-foreground);
+}
+.ez-section-title > span {
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--ez-surface-active);
+  font-size: 12px;
+}
+:is(.needs-you-page, .missions-page, .projects-page, .results-page)
+  .ez-btn-primary {
+  min-height: 44px;
+  padding: 10px 16px;
+  border: 1px solid var(--ez-primary);
+  border-radius: 10px;
+  background: var(--ez-primary);
+  color: var(--ez-primary-foreground);
+  font-weight: 600;
+}
+:is(.needs-you-page, .missions-page, .projects-page, .results-page)
+  .ez-btn-primary:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--ez-primary) 85%, var(--ez-background));
+}
+@media (max-width: 560px) {
+  .ez-work-list .ez-work-row {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    padding: 12px 4px;
+  }
+  .ez-work-row-end {
+    grid-column: 2;
+    grid-row: 2;
+    justify-self: start;
+  }
+  .ez-work-row-go {
+    grid-column: 3;
+    grid-row: 1 / span 2;
+  }
+}

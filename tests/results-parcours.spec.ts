@@ -198,12 +198,27 @@ testResults(
     await expect(
       page.getByRole("heading", { name: "Version 2 · actuelle", exact: true }),
     ).toBeVisible();
+    // The Carnet keeps the published version, its number and where it came from.
+    await page.getByRole("button", { name: "Carnet", exact: true }).click();
+    const publication = page.locator(".publication");
+    await expect(publication).toHaveCount(1);
+    await expect(publication.locator(".publication-meta")).toContainText(
+      "Publié localement · version 2",
+    );
+    await expect(
+      publication.getByRole("link", { name: "Télécharger" }),
+    ).toBeVisible();
+    await publication
+      .getByRole("button", { name: "Ouvrir la version publiée" })
+      .focus();
+    await page.keyboard.press("Enter");
+    await expect(
+      page.getByRole("heading", { name: "Version 2 · actuelle", exact: true }),
+    ).toBeVisible();
     await page
       .getByRole("button", { name: "Tous mes résultats", exact: true })
       .click();
-    await page
-      .getByRole("combobox", { name: /Bot/ })
-      .selectOption(other.id);
+    await page.getByRole("combobox", { name: /Bot/ }).selectOption(other.id);
     await expect(list.getByRole("button")).toHaveCount(1);
     await page.setViewportSize({ width: 390, height: 844 });
     await page
@@ -241,7 +256,16 @@ testResults(
       .getByRole("button", { name: "Tous mes résultats", exact: true })
       .click();
     await expect(
-      page.getByText("Aucun résultat enregistré pour le moment."),
+      page.getByText("Aucun résultat pour le moment.", { exact: true }),
+    ).toBeVisible();
+    // An empty Carnet leads to the results, where a version is chosen.
+    await page.getByRole("button", { name: "Carnet", exact: true }).click();
+    await expect(page.getByText(/^Aucune publication locale\./)).toBeVisible();
+    await page
+      .getByRole("button", { name: "Choisir une version", exact: true })
+      .click();
+    await expect(
+      page.getByRole("heading", { name: "Tous mes résultats", exact: true }),
     ).toBeVisible();
     const sent = lab.store.dispatch({
       type: "message.send",
@@ -411,6 +435,13 @@ testResults(
           rev: 1,
           missions: [
             mission,
+            ...["12:43", "13:43"].map((hour) => ({
+              ...mission,
+              id: `qa-accepted-${hour}`,
+              title: "Bilan du jardin",
+              status: "accepted",
+              updatedAt: `2026-11-13T${hour}:00Z`,
+            })),
             {
               ...mission,
               id: "qa-active",
@@ -434,9 +465,46 @@ testResults(
     const list = page.getByRole("list", { name: "Résultats enregistrés" });
     await expect(list).toContainText("Nova");
     await expect(list).not.toContainText("Travail actif");
+    const reports = list.getByRole("button", { name: /Bilan du jardin/ });
+    await expect(reports).toHaveCount(2);
+    expect(await reports.first().innerText()).not.toBe(
+      await reports.last().innerText(),
+    );
     await list.getByRole("button", { name: /Synthèse du potager/ }).click();
     await expect(
       page.getByRole("heading", { name: "Synthèse du potager", exact: true }),
     ).toBeVisible();
+  },
+);
+
+testResults(
+  "un long nom de Bot tient dans les filtres à 320 px",
+  async ({ page, lab }) => {
+    const bot = lab.store.view().bots[0]!;
+    const name = "W".repeat(24);
+    expect(
+      lab.store.dispatch({
+        type: "bot.create",
+        requestId: randomUUID(),
+        name,
+        title: "Jardin",
+        shape: bot.shape,
+        color: bot.color,
+      }).ok,
+    ).toBe(true);
+    await page.setViewportSize({ width: 320, height: 740 });
+    await page.goto(lab.origin);
+    const tabs = page.getByRole("navigation", { name: "Onglets" });
+    for (const label of ["À votre tour", "Tous mes résultats"]) {
+      await tabs.getByRole("button", { name: label }).click();
+      const filter = page.getByRole("combobox", { name: "Bot" });
+      await filter.selectOption({ label: name });
+      await expect(filter).toBeInViewport({ ratio: 1 });
+      expect(
+        await page
+          .locator(".app-page")
+          .evaluate((el) => el.scrollWidth - el.clientWidth),
+      ).toBeLessThanOrEqual(0);
+    }
   },
 );
