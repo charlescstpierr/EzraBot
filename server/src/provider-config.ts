@@ -203,10 +203,17 @@ export function createProviderDesk(options: ProviderDeskOptions): ProviderDesk &
     }
   }
 
-  /** What the page may see of a provider's settings: addresses, models, the gateway preset and the xAI mode. Never a key. */
+  /**
+   * What the page may see of a provider's settings: addresses, models, the gateway preset and the xAI mode. Never a key.
+   * A cloud provider shows its address only when the environment replaced the provider's own, and then by its origin:
+   * the path of `MINO_<PROVIDER>_BASE_URL` can hold a tenant or a token. The engine keeps the whole address.
+   */
   function shown(provider: ApiEngineKind, config: ApiProviderConfig | undefined, saved: Active | undefined): Partial<ProviderConfigView> {
-    if (provider === 'xai') return { authMode: config ? saved?.authMode ?? 'api_key' : null };
-    if (!config || (provider !== 'local' && provider !== 'compatible')) return {};
+    if (provider !== 'local' && provider !== 'compatible') {
+      const moved = config && config.baseUrl !== API_PROVIDER_ENV[provider].base ? { baseUrl: new URL(config.baseUrl).origin } : {};
+      return provider === 'xai' ? { authMode: config ? saved?.authMode ?? 'api_key' : null, ...moved } : moved;
+    }
+    if (!config) return {};
     const address = { baseUrl: config.baseUrl, ...(config.model ? { model: config.model } : {}) };
     if (provider === 'local') return address;
     const inferred = presetOf(config.baseUrl);

@@ -4,6 +4,7 @@ import {
   ChevronRight,
   Download,
   ExternalLink,
+  Eye,
   Globe,
   KeyRound,
   LayoutGrid,
@@ -94,6 +95,7 @@ export function PreferencesModalContent({
   selectedBot,
   go,
   openComputer,
+  openAccess,
 }: {
   dialog: "computer" | "settings";
   view: PcView | null;
@@ -108,6 +110,7 @@ export function PreferencesModalContent({
   selectedBot: { id: string; name: string } | undefined;
   go(next: Route): void;
   openComputer(): void;
+  openAccess: () => void;
 }) {
   if (dialog === "computer")
     return (
@@ -190,6 +193,12 @@ export function PreferencesModalContent({
       </PrefGroup>
       {port && <ToolConnections port={port} />}
       <PrefGroup title="Droits et sécurité">
+        <PrefRow
+          icon={<Eye size={17} />}
+          label="Droits et accès"
+          sub="Ce qui peut quitter ce PC"
+          onClick={openAccess}
+        />
         <PrefRow
           icon={<ShieldCheck size={17} />}
           label="Gouvernance"

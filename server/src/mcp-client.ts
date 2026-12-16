@@ -1,11 +1,11 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { z } from 'zod';
 import type { Departure } from './admission.js';
-import { classifyToolAction, type ActionClass } from './approval-policy.js';
+import { classifyToolAction } from './approval-policy.js';
 import { childEnv } from './child-env.js';
 import type { ToolReply } from './engine.js';
 import { canonicalJson, compileValidator, schemaSha256, type Validator } from './tool-ledger.js';
-import { TOOL_LIMITS } from './tools-protocol.js';
+import { TOOL_LIMITS, type ActionClass } from './tools-protocol.js';
 
 export const MCP_LIMITS = {
   servers: 8,

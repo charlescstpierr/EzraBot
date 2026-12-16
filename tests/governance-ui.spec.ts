@@ -132,11 +132,17 @@ async function openGovernance(page: Page, tab: string) {
   );
 }
 
+/** The chosen Bot of the list: its description ends with its engine. */
+const chosen = (page: Page) =>
+  page
+    .getByRole("list", { name: "Bots", exact: true })
+    .locator('button[aria-current="true"]');
+
 async function openCharacter(page: Page, name: string) {
   await page.goto(QA);
   await page.getByRole("button", { name: "Bots", exact: true }).click();
   await page
-    .locator(".character-tabs")
+    .getByRole("list", { name: "Bots", exact: true })
     .getByRole("button", { name, exact: true })
     .click();
   return page.getByRole("region", { name: "Moteur de réponse" });
@@ -431,8 +437,8 @@ test("le moteur d’un Bot change, reste après un rechargement, et un conflit s
   request,
 }) => {
   let engine = await openCharacter(page, "Mino");
-  await expect(page.locator(".ez-character-engine")).toHaveText(
-    "Moteur : par défaut du serveur",
+  await expect(chosen(page)).toHaveAccessibleDescription(
+    /Moteur : par défaut du serveur$/,
   );
   await engine
     .getByRole("combobox", { name: "Moteur", exact: true })
@@ -443,9 +449,7 @@ test("le moteur d’un Bot change, reste après un rechargement, et un conflit s
   await engine
     .getByRole("button", { name: "Enregistrer le choix du moteur" })
     .click();
-  await expect(page.locator(".ez-character-engine")).toHaveText(
-    "Moteur : OpenAI",
-  );
+  await expect(chosen(page)).toHaveAccessibleDescription(/Moteur : OpenAI$/);
   let mino = (await view(request)).bots.find((bot) => bot.id === "mino");
   expect([mino?.engine, mino?.choice.model]).toEqual(["openai", "gpt-5-mini"]);
 
@@ -467,9 +471,7 @@ test("le moteur d’un Bot change, reste après un rechargement, et un conflit s
   await elsewhere
     .getByRole("button", { name: "Enregistrer le choix du moteur" })
     .click();
-  await expect(other.locator(".ez-character-engine")).toHaveText(
-    "Moteur : Codex",
-  );
+  await expect(chosen(other)).toHaveAccessibleDescription(/Moteur : Codex$/);
   await other.close();
 
   const conflict = engine.getByRole("alert");
@@ -547,8 +549,8 @@ test("un moteur secondaire encore froid s’enregistre avec son modèle par déf
     effort: null,
     speed: "standard",
   });
-  await expect(page.locator(".ez-character-engine")).toHaveText(
-    "Moteur : Claude (CLI)",
+  await expect(chosen(page)).toHaveAccessibleDescription(
+    /Moteur : Claude \(CLI\)$/,
   );
   const atlas = (await view(request)).bots.find((bot) => bot.id === "atlas");
   expect([atlas?.engine, atlas?.choice.model]).toEqual(["claude", null]);

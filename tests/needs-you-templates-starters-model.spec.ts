@@ -41,6 +41,7 @@ const pcView = (fields: {
   proposals?: object[];
   grants?: Record<string, object[]>;
   accounts?: object[];
+  carnet?: object[];
   ready?: boolean;
 }) =>
   ({
@@ -50,6 +51,7 @@ const pcView = (fields: {
     ],
     messages: fields.messages ?? [],
     works: fields.works ?? [],
+    carnet: fields.carnet ?? [],
     tools: {
       status: { state: fields.ready ? "ready" : "missing_key" },
       accounts: fields.accounts ?? [],
@@ -190,6 +192,137 @@ test("un document à publier n’a qu’une carte, celle de la publication", () 
     page: "document",
     workId: "with-open",
     versionId: "version-open",
+  });
+});
+
+test("une carte de décision ne lit que les faits du serveur", () => {
+  const tool = (id: string, actionClass: string) => ({
+    id,
+    state: "open",
+    botId: "nova",
+    threadBotId: "nova",
+    messageId: "bot-message",
+    toolkit: "gmail",
+    toolSlug: "GMAIL_SEND_EMAIL",
+    accountAlias: "Compte fictif",
+    arguments: {},
+    actionClass,
+    createdAt: at(id === "send" ? 2 : 1),
+  });
+  const summary = buildNeedsYou(
+    pcView({
+      proposals: [tool("send", "send"), tool("mystery", "unknown")],
+      works: [
+        work({
+          id: "guide",
+          state: "review",
+          proposals: [
+            {
+              id: "pub-3",
+              versionId: "ver-3",
+              versionN: 3,
+              state: "open",
+              title: "Guide",
+              createdAt: at(3),
+            },
+          ] as WorkView["proposals"],
+        }),
+        work({ id: "failed", state: "failed" }),
+      ],
+      carnet: [
+        { workId: "guide", versionN: 2 },
+        { workId: "guide", versionN: 1 },
+        { workId: "other", versionN: 9 },
+      ],
+    }),
+    null,
+  );
+  expect(
+    Object.fromEntries(
+      summary.attention.map((item) => [item.id, item.decision]),
+    ),
+  ).toEqual({
+    "tool-approval:send": {
+      type: "action",
+      proposalId: "send",
+      account: "Compte fictif",
+      effect: "send",
+      target: { label: "Destinataires", values: [] },
+    },
+    "tool-approval:mystery": {
+      type: "action",
+      proposalId: "mystery",
+      account: "Compte fictif",
+      effect: "unknown",
+      target: { label: "Destinataires", values: [] },
+    },
+    "publication-approval:pub-3": {
+      type: "publication",
+      proposalId: "pub-3",
+      versionN: 3,
+      carnetN: 2,
+    },
+    "work-failed:failed": null,
+  });
+});
+
+test("une action montre sa cible depuis ses champs d’adresse, jamais depuis un texte libre", () => {
+  const tool = (id: string, toolSlug: string, args: object) => ({
+    id,
+    state: "open",
+    botId: "nova",
+    threadBotId: "nova",
+    messageId: "bot-message",
+    toolkit: "gmail",
+    toolSlug,
+    accountAlias: "Compte fictif",
+    arguments: args,
+    actionClass: "send",
+    createdAt: at(1),
+  });
+  const summary = buildNeedsYou(
+    pcView({
+      proposals: [
+        tool("mail", "GMAIL_SEND_EMAIL", {
+          recipient_email: "alice@exemple.org",
+          extra_recipients: ["bob@exemple.org"],
+          cc: [],
+          bcc: "",
+          subject: "Objet libre",
+          body: "Texte libre du Bot",
+          api_key: "secret",
+        }),
+        tool("fake", "GMAIL_SEND_EMAIL", {
+          to: "alice@exemple.org\nCopie à tous",
+        }),
+        tool("mixed", "GMAIL_SEND_EMAIL", {
+          to: "alice@exemple.org",
+          cc: ["Équipe entière"],
+        }),
+        tool("slack", "SLACK_SEND_MESSAGE", {
+          channel: "#general",
+          text: "Texte libre du Bot",
+        }),
+        tool("other", "NOTION_CREATE_PAGE", { title: "Page" }),
+      ],
+    }),
+    null,
+  );
+  const targets = Object.fromEntries(
+    summary.attention.map((item) => [
+      item.id,
+      item.decision?.type === "action" ? item.decision.target : undefined,
+    ]),
+  );
+  expect(targets).toEqual({
+    "tool-approval:mail": {
+      label: "Destinataires",
+      values: ["alice@exemple.org", "bob@exemple.org"],
+    },
+    "tool-approval:fake": { label: "Destinataires", values: [] },
+    "tool-approval:mixed": { label: "Destinataires", values: [] },
+    "tool-approval:slack": { label: "Canal", values: ["#general"] },
+    "tool-approval:other": null,
   });
 });
 

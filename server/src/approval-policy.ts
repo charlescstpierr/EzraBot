@@ -1,10 +1,6 @@
 import { z } from 'zod';
 import type { SourceKind } from './admission-protocol.js';
-import { TOOL_SLUG, isMetaTool } from './tools-protocol.js';
-
-/** What an action does to the outside world. Only `read` can ever be approved by a rule; `unknown` is sensitive. */
-export const ACTION_CLASSES = ['read', 'write', 'delete', 'send', 'pay', 'credentials', 'unknown'] as const;
-export type ActionClass = (typeof ACTION_CLASSES)[number];
+import { TOOL_SLUG, isMetaTool, type ActionClass } from './tools-protocol.js';
 
 /**
  * `thread`: one bot in one of its threads. `always`: every bot that holds a grant for this exact action.
