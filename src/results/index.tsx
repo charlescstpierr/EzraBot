@@ -1,8 +1,17 @@
 import { useState } from "react";
 import type { Port } from "../port";
 import { CALL_STATE_LABELS } from "../documents/model";
-import { activity, results } from "./model";
+import { FileText, Notebook, Sparkles, type LucideIcon } from "lucide-react";
+import { ShortDate, WorkRow, type Tone } from "../ui/work-list";
+import { activity, results, type ResultKind } from "./model";
 import "./style.css";
+
+const LOOK: Record<ResultKind, { icon: LucideIcon; tone: Tone }> = {
+  version: { icon: FileText, tone: "neutral" },
+  publication: { icon: Notebook, tone: "success" },
+  "mission-review": { icon: Sparkles, tone: "warning" },
+  "mission-accepted": { icon: Sparkles, tone: "success" },
+};
 
 export function ResultsPage({
   port,
@@ -20,65 +29,58 @@ export function ResultsPage({
   );
   return (
     <section className="results-page">
-      <h1>Tous mes résultats</h1>
-      <p>
-        Retrouvez un document, une version publiée ou une mission à examiner.
-      </p>
+      <div className="ez-page-head">
+        <h1>Tous mes résultats</h1>
+        <label className="ez-filter">
+          Bot
+          <select
+            value={botId}
+            onChange={(event) => setBotId(event.target.value)}
+          >
+            <option value="">Tous les Bots</option>
+            {port.view.bots.map((bot) => (
+              <option key={bot.id} value={bot.id}>
+                {bot.name}
+              </option>
+            ))}
+          </select>
+        </label>
+      </div>
       {unavailable && (
-        <p role="status">
+        <p className="ez-notice" role="status">
           Connexion interrompue. Les résultats affichés peuvent ne plus être à
           jour.
         </p>
       )}
       {!port.agents && (
-        <p role="status">
+        <p className="ez-notice" role="status">
           Les résultats de missions ne sont pas encore disponibles.
         </p>
       )}
-      <label className="results-filter">
-        Bot
-        <select
-          value={botId}
-          onChange={(event) => setBotId(event.target.value)}
-        >
-          <option value="">Tous les Bots</option>
-          {port.view.bots.map((bot) => (
-            <option key={bot.id} value={bot.id}>
-              {bot.name}
-            </option>
-          ))}
-        </select>
-      </label>
       {!rows.length && (
-        <p>
+        <p className="ez-empty">
           {botId
             ? "Aucun résultat pour ce Bot."
-            : "Aucun résultat enregistré pour le moment."}
+            : "Aucun résultat pour le moment."}
         </p>
       )}
-      <ul className="results-list" aria-label="Résultats enregistrés">
+      <ul className="ez-work-list" aria-label="Résultats enregistrés">
         {rows.map((row) => (
           <li key={row.id}>
-            <button onClick={() => port.go(row.destination)}>
-              <strong>{row.title}</strong>
-              <span>{row.label}</span>
-              <small>
-                {row.author ??
-                  port.view.bots.find((bot) => bot.id === row.botId)?.name ??
-                  "Bot supprimé"}{" "}
-                ·{" "}
-                <time dateTime={row.date}>
-                  {new Date(row.date).toLocaleString("fr-CA")}
-                </time>
-              </small>
-              <span className="results-open">
-                Ouvrir{" "}
-                {row.destination.page === "document"
-                  ? "cette version"
-                  : "la mission"}{" "}
-                →
-              </span>
-            </button>
+            <WorkRow
+              {...LOOK[row.kind]}
+              title={row.title}
+              meta={
+                <>
+                  {row.label} ·{" "}
+                  {row.author ??
+                    port.view.bots.find((bot) => bot.id === row.botId)?.name ??
+                    "Bot supprimé"}{" "}
+                  · <ShortDate date={row.date} />
+                </>
+              }
+              onOpen={() => port.go(row.destination)}
+            />
           </li>
         ))}
       </ul>

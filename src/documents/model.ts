@@ -18,27 +18,42 @@ export const botNamer =
   (id) =>
     view.bots.find((bot) => bot.id === id)?.name ?? DELETED_BOT_NAME;
 
+/** One logical step: the state of its latest call, and how many calls it took. The calls stay in `task.calls`. */
 export type PlannedStep = {
   step: TaskStep;
   botId: string;
   state: AttemptView["state"] | "planned";
+  calls: number;
 };
 
 export function stepChain(task: TaskView): PlannedStep[] {
-  const steps: PlannedStep[] = task.calls.map((call) => ({
-    step: call.step,
-    botId: call.botId,
-    state: call.state,
-  }));
-  if (task.status === "cancelled" || task.status === "validated") return steps;
-  for (const step of PLAN_STEPS[task.plan])
-    if (!steps.some((made) => made.step === step))
+  const steps: PlannedStep[] = [];
+  for (const call of task.calls) {
+    const last = steps.at(-1);
+    // A continuation retries an unfinished step or starts a separate pass after success.
+    if (last && last.step === call.step && last.state !== "succeeded") {
+      last.calls++;
+      last.state = call.state;
+      last.botId = call.botId;
+    } else {
       steps.push({
-        step,
-        botId:
-          step === "review" ? (task.reviewerBotId ?? "") : task.authorBotId,
-        state: "planned",
+        step: call.step,
+        botId: call.botId,
+        state: call.state,
+        calls: 1,
       });
+    }
+  }
+  if (task.status === "cancelled" || task.status === "validated") return steps;
+  for (const step of PLAN_STEPS[task.plan]) {
+    if (steps.some((made) => made.step === step)) continue;
+    steps.push({
+      step,
+      botId: step === "review" ? (task.reviewerBotId ?? "") : task.authorBotId,
+      state: "planned",
+      calls: 0,
+    });
+  }
   return steps;
 }
 

@@ -37,18 +37,20 @@ import {
   storageWrite,
 } from "./pending";
 import type { FrozenSend, SendAttempt, SendBook } from "./send-book";
+import { FrozenSendNote } from "./frozen-send";
 import { PROVIDER, type useDictation, type useSpeechPlayback } from "./voice";
 import { useDismiss } from "./dismiss";
 import { proposeFrom } from "../memory/proposals";
 import {
+  ComposerFiles,
   RICH_ACCEPT,
-  StagedFiles,
   isImage,
   isText,
   pickFolder,
   readPreview,
   richType,
   type Picked,
+  type Staged,
 } from "./files";
 import { readStaged, updateStaged, useStaged } from "./staged";
 import type { SourceChoice } from ".";
@@ -104,11 +106,80 @@ export function withText(draft: PromptContent, value: string): PromptContent {
     mentions: rebase(draft.text, value, draft.mentions ?? []),
   };
 }
+/** The drafts this page has shown. A draft present at the first opening of its thread came back from this browser's storage. */
+const shown = new Set<string>();
+const count = (n: number, one: string, many: string) =>
+  n ? [`${n} ${n > 1 ? many : one}`] : [];
+/** True when the text and text files of the draft are those of the frozen send. */
+const textFrozen = (held: FrozenSend | null, draft: PromptContent) =>
+  held !== null &&
+  trimForSend(draft.text, draft.mentions ?? []).text === held.command.text &&
+  JSON.stringify(draft.files) === JSON.stringify(held.command.attachments);
+/** True when the temporary files of the composer are exactly those the frozen send cites. */
+const stagedFrozen = (held: FrozenSend, staged: readonly Staged[]) =>
+  JSON.stringify(staged.map((s) => s.file?.id ?? null)) ===
+  JSON.stringify(held.command.files ?? []);
+/**
+ * Says exactly what came back with a draft after a reload or a closed page; null when nothing came back.
+ * A temporary file comes back as a server reference only: the file itself may have expired.
+ */
+function resumeNote(
+  draft: PromptContent,
+  staged: readonly Staged[],
+  frozen: boolean,
+): string | null {
+  const parts = [
+    ...(draft.text.trim() ? ["le texte"] : []),
+    ...count(draft.files.length, "fichier texte", "fichiers texte"),
+  ];
+  if (!parts.length && !staged.length) return null;
+  const listed = parts.length ? ` : ${parts.join(" et ")}` : "";
+  return `${frozen ? "Message" : "Brouillon"} retrouvé sur cet appareil${listed}.${references(staged.length)}`;
+}
+/** Says that only the server reference of `n` temporary files came back: the files themselves may have expired. */
+function references(n: number): string {
+  if (n === 0) return "";
+  if (n === 1)
+    return " Seule la référence du fichier temporaire revient : joignez-le à nouveau s’il a expiré (24 h après son dépôt).";
+  return ` Seule la référence des ${n} fichiers temporaires revient : joignez-les à nouveau s’ils ont expiré (24 h après leur dépôt).`;
+}
+/** What the composer says about the network while a typed draft waits. */
+const NETWORK_NOTES = {
+  offline: "Hors ligne. Votre texte reste dans cette page.",
+  back: "Réseau rétabli. Votre texte est toujours là.",
+} as const;
+/** What the composer says about a chosen document version that nothing blocks. */
+const sourceNote = (botName: string) =>
+  `Seule cette version enregistrée sera transmise à ${botName}. Précisez votre demande : l’action exacte attendra votre approbation.`;
 // The same element each render, so typing never draws these icons again.
 const PLUS_ICON = <Plus size={18} aria-hidden="true" />;
 const CLOSE_ICON = <X size={18} aria-hidden="true" />;
 const MIC_ICON = <Mic size={17} aria-hidden="true" />;
 const STOP_ICON = <Square size={14} aria-hidden="true" />;
+const DISMISS_ICON = <X size={16} aria-hidden="true" />;
+/** Says what a full or missing local storage puts at risk: the send in progress first, else the draft. */
+function StorageNote({
+  sendAtRisk,
+  draftAtRisk,
+}: {
+  sendAtRisk: boolean;
+  draftAtRisk: boolean;
+}) {
+  if (sendAtRisk)
+    return (
+      <p role="status">
+        Le stockage local est indisponible ou plein. Gardez cette page ouverte
+        pour conserver votre envoi.
+      </p>
+    );
+  if (!draftAtRisk) return null;
+  return (
+    <p role="status">
+      Le stockage local est indisponible ou plein : ce brouillon reste dans
+      cette page seulement. Gardez cette page ouverte pour ne pas le perdre.
+    </p>
+  );
+}
 /**
  * The writing area of one thread: draft, files, mentions, pending send and errors. Typing renders only this part,
  * never the messages of the thread above it.
@@ -217,6 +288,52 @@ export function ChatComposer({
     return legacy;
   });
   const pendingRef = useRef(pending);
+  const [resumed, setResumed] = useState(() => {
+    if (shown.has(draftId)) return null;
+    const restored = readStaged(stagedKey);
+    return resumeNote(
+      initial,
+      restored,
+      pending !== null &&
+        textFrozen(pending, initial) &&
+        stagedFrozen(pending, restored),
+    );
+  });
+  // Follows only whether the typed draft is the frozen send, so typing renders nothing more.
+  const [draftTextFrozen, setDraftTextFrozen] = useState(() =>
+    textFrozen(pending, initial),
+  );
+  const follow = () =>
+    setDraftTextFrozen(textFrozen(pendingRef.current, current.current));
+  const [network, setNetwork] = useState<"offline" | "back" | null>(() =>
+    navigator.onLine === false ? "offline" : null,
+  );
+  useEffect(() => {
+    const offline = () => setNetwork("offline");
+    const online = () =>
+      setNetwork((previous) =>
+        previous === "offline" && hasTextRef.current && !pendingRef.current
+          ? "back"
+          : null,
+      );
+    window.addEventListener("offline", offline);
+    window.addEventListener("online", online);
+    return () => {
+      window.removeEventListener("offline", offline);
+      window.removeEventListener("online", online);
+    };
+  }, []);
+  const resumedRef = useRef(resumed !== null);
+  useEffect(() => {
+    shown.add(draftId);
+  }, [draftId]);
+  /** The note of a draft found again goes away at the first change: it describes the draft as it came back. */
+  function settle() {
+    if (network === "back") setNetwork(null);
+    if (!resumedRef.current) return;
+    resumedRef.current = false;
+    setResumed(null);
+  }
   const captureRef = useRef<Capture | null>(null);
   const sending = useRef(false);
   const [busy, setBusy] = useState(false);
@@ -379,6 +496,8 @@ export function ChatComposer({
   }
   function syncDraftUi(next: PromptContent, fromDom: boolean) {
     current.current = next;
+    settle();
+    follow();
     const nextHasText = next.text.trim().length > 0;
     if (nextHasText !== hasTextRef.current) {
       hasTextRef.current = nextHasText;
@@ -403,6 +522,7 @@ export function ChatComposer({
   function hold(next: FrozenSend | null) {
     pendingRef.current = next;
     setPending(next);
+    follow();
   }
   /** Changes this thread's draft in the composer shown now, or in storage when no composer shows it. */
   function reach(edit: DraftEdit, save = true) {
@@ -667,6 +787,8 @@ export function ChatComposer({
   const loadingFiles = useRef(false);
   const [readingFiles, setReadingFiles] = useState(false);
   const staged = useStaged(stagedKey);
+  // Only the files the frozen send cites are bound to it: a file added since stays free.
+  const held = useMemo(() => new Set(pending?.command.files ?? []), [pending]);
   const attached = () =>
     current.current.files.length + readStaged(stagedKey).length;
   /** Reads text files for the composer. Throws the message of the first file it refuses. */
@@ -726,6 +848,7 @@ export function ChatComposer({
   /** Shows a chip for a binary file, then sends its bytes to the server. The chip stays busy until `keep` or `drop`. */
   async function upload({ file, name }: Picked, mediaType: RichMediaType) {
     const key = uid();
+    settle();
     updateStaged(stagedKey, (all) => [
       ...all,
       { key, name, size: file.size, mediaType, preview: null, file: null },
@@ -844,6 +967,7 @@ export function ChatComposer({
     setReadingFiles(false);
   }
   function removeStaged(key: string) {
+    settle();
     const removed = readStaged(stagedKey).find((s) => s.key === key);
     updateStaged(stagedKey, (all) => all.filter((s) => s.key !== key));
     if (removed?.file) void discardAttachment(removed.file.id);
@@ -884,79 +1008,80 @@ export function ChatComposer({
           </button>
         </div>
       ))}
-      {(storageError || draftStatus !== "durable") && (
-        <p role="status">
-          Le stockage local est indisponible ou plein. Gardez cette page ouverte
-          pour conserver votre envoi.
+      <StorageNote
+        sendAtRisk={storageError}
+        draftAtRisk={draftStatus !== "durable"}
+      />
+      {network && hasText && !pending && !busy && (
+        <p className="ez-attach-note" role="status">
+          {NETWORK_NOTES[network]}
         </p>
       )}
-      {thread?.archivedAt && (
-        <p role="status">Ce fil est archivé. Désarchivez-le pour y écrire.</p>
-      )}
-      {error && (
-        <p className="ez-chat-error" role="alert">
-          {error}
-        </p>
-      )}
-      {pending && !busy && (
-        <p role="status">
-          Un envoi attend sa confirmation. Réessayez avec la même commande.
-          {pending.command.type === "message.send" &&
-            pending.command.source &&
-            " Il cite la version de document choisie."}
-        </p>
-      )}
-      {waitingElsewhere.map((id) => (
-        <p role="status" key={id}>
-          Un message du fil «{" "}
-          {bot.threads.find((t) => t.id === id)?.title ?? "d’origine"} » attend
-          sa confirmation. Il ne part pas d’ici.{" "}
-          <button type="button" onClick={() => pickThread(id)}>
-            Ouvrir ce fil
-          </button>
-        </p>
-      ))}
-      {source && !pending && (
-        <div className="ez-chat-source" role="status">
-          <p>
-            <strong>Version source</strong> {source.label}
-          </p>
-          <small>
-            {source.blocked ??
-              `Seule cette version enregistrée sera transmise à ${bot?.name ?? "ce Bot"}. Précisez votre demande : l’action exacte attendra votre approbation.`}
-          </small>
-          <button type="button" onClick={source.clear}>
-            Retirer la version source
-          </button>
-        </div>
-      )}
-      <ul className="ez-chat-files">
-        {files.map((file, i) => (
-          <li key={i}>
-            {file.name}
+      <div className="ez-compose-notices">
+        {pending && !busy && (
+          <FrozenSendNote
+            held={pending}
+            staged={staged}
+            draftIsFrozen={draftTextFrozen && stagedFrozen(pending, staged)}
+          />
+        )}
+        {resumed && (
+          <div className="ez-attach-note" role="status">
+            <p>{resumed}</p>
             <button
               type="button"
-              aria-label={`Retirer ${file.name}`}
-              onClick={() =>
-                change({
-                  ...current.current,
-                  files: current.current.files.filter(
-                    (_, index) => index !== i,
-                  ),
-                })
-              }
+              aria-label="Masquer ce rappel"
+              title="Masquer ce rappel"
+              onClick={settle}
             >
-              ×
+              {DISMISS_ICON}
             </button>
-          </li>
+          </div>
+        )}
+        {thread?.archivedAt && (
+          <p role="status">Ce fil est archivé. Désarchivez-le pour y écrire.</p>
+        )}
+        {error && (
+          <p className="ez-chat-error" role="alert">
+            {error}
+          </p>
+        )}
+        {waitingElsewhere.map((id) => (
+          <p role="status" key={id}>
+            Un message du fil «{" "}
+            {bot.threads.find((t) => t.id === id)?.title ?? "d’origine"} »
+            attend sa confirmation. Il ne part pas d’ici.{" "}
+            <button type="button" onClick={() => pickThread(id)}>
+              Ouvrir ce fil
+            </button>
+          </p>
         ))}
-      </ul>
-      <StagedFiles
-        files={staged}
-        locked={pending !== null}
-        remove={removeStaged}
-      />
-      {aside}
+        {source && !pending && (
+          <div className="ez-chat-source" role="status">
+            <p>
+              <strong>Version source</strong> {source.label}
+            </p>
+            <small>{source.blocked ?? sourceNote(bot?.name ?? "ce Bot")}</small>
+            <button type="button" onClick={source.clear}>
+              Retirer la version source
+            </button>
+          </div>
+        )}
+        <ComposerFiles
+          texts={files}
+          staged={staged}
+          held={held}
+          removeText={(i) =>
+            change({
+              ...current.current,
+              files: current.current.files.filter((_, index) => index !== i),
+            })
+          }
+          removeStaged={removeStaged}
+          focusMessage={() => textarea.current?.focus()}
+        />
+        {aside}
+      </div>
       <div
         className={
           dictation.listening
@@ -1075,6 +1200,8 @@ export function ChatComposer({
                 ? withText(prev, value)
                 : { ...prev, text: value };
             current.current = next;
+            settle();
+            follow();
             drafts.writeSoon(port.view.spaceId, scope, next);
             const nextHasText = value.trim().length > 0;
             if (nextHasText !== hasTextRef.current) {
@@ -1131,10 +1258,9 @@ export function ChatComposer({
         </button>
         <button
           type="submit"
+          className={busy || pending ? "ez-send-label" : undefined}
           aria-label="Envoyer le message"
-          disabled={
-            busy || readingFiles || uploading || (!hasText && !pending)
-          }
+          disabled={busy || readingFiles || uploading || (!hasText && !pending)}
         >
           {busy ? "Envoi…" : pending ? "Réessayer" : "↑"}
         </button>

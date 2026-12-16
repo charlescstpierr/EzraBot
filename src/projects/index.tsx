@@ -7,7 +7,8 @@ import {
 import type { AgentsOutcome, Port } from "../port";
 import { statuses, uid } from "../api";
 import { AgentCommandFeedback, useAgentCommand } from "../agent-outbox";
-import { Mascot } from "../Mascot";
+import { Folder, GitBranch, ListChecks, Sparkles } from "lucide-react";
+import { STATUS_TONES, ShortDate, WorkRow } from "../ui/work-list";
 import "./projects.css";
 
 function commandText(command: ProjectView["checkCommand"]) {
@@ -44,14 +45,19 @@ export function ProjectsPage({ port }: { port: Port }) {
     port.agents?.projects.filter((project) => !project.archived) ?? [];
   const archived =
     port.agents?.projects.filter((project) => project.archived) ?? [];
+  const missionsOf = (projectId: string) =>
+    port.agents?.missions.filter(
+      (mission) => mission.projectId === projectId && !mission.parentId,
+    ) ?? [];
   return (
     <section className="projects-page">
       <header>
-        <div>
-          <h1>Projets</h1>
-          <p>Les dossiers autorisés pour les missions.</p>
-        </div>
-        <button disabled={locked} onClick={() => setAdding(true)}>
+        <h1>Projets</h1>
+        <button
+          className="ez-btn-primary"
+          disabled={locked}
+          onClick={() => setAdding(true)}
+        >
           Ajouter un dossier
         </button>
       </header>
@@ -63,38 +69,58 @@ export function ProjectsPage({ port }: { port: Port }) {
         />
       )}
       {!port.agents ? (
-        <p>Chargement des projets…</p>
+        <p className="ez-empty">Chargement des projets…</p>
       ) : (
         <>
           {port.agents.engine.state === "unavailable" && (
-            <p>{port.agents.engine.message ?? "Exécutant indisponible."}</p>
+            <p className="ez-notice" role="status">
+              {port.agents.engine.message ?? "Exécutant indisponible."}
+            </p>
           )}
           {!active.length && (
-            <div className="projects-empty">
-              <Mascot size={90} />
-              <h2>Tout commence par un dossier.</h2>
-              <p>Ajoutez un projet existant, puis préparez une mission.</p>
-            </div>
+            <p className="ez-empty">
+              Aucun dossier. Les missions travaillent seulement dans les
+              dossiers ajoutés ici.
+            </p>
           )}
           <div className="projects-list">
             {active.map((project) => (
               <article className="projects-card" key={project.id}>
-                <h2>{project.name}</h2>
-                <p className="projects-path">{project.path}</p>
-                <p>
-                  {project.git
-                    ? "Dépôt Git détecté"
-                    : "Pas un dépôt Git. La liste des fichiers changés ne sera pas disponible."}
-                </p>
-                <p>
-                  {project.checkCommand
-                    ? "Contrôle après chaque essai"
-                    : "Sans commande de contrôle"}
-                </p>
-                {project.checkCommand && (
-                  <pre>{JSON.stringify(project.checkCommand)}</pre>
-                )}
+                <div className="projects-card-head">
+                  <span className="projects-icon" aria-hidden="true">
+                    <Folder size={20} />
+                  </span>
+                  <div>
+                    <h2>{project.name}</h2>
+                    <p className="projects-path">{project.path}</p>
+                  </div>
+                </div>
+                <ul className="projects-facts">
+                  <li>
+                    <GitBranch size={15} aria-hidden="true" />
+                    {project.git
+                      ? "Dépôt Git détecté"
+                      : "Pas un dépôt Git · fichiers changés non listés"}
+                  </li>
+                  <li>
+                    <ListChecks size={15} aria-hidden="true" />
+                    {project.checkCommand ? (
+                      <span>
+                        Contrôle après chaque essai ·{" "}
+                        <code>{commandText(project.checkCommand)}</code>
+                      </span>
+                    ) : (
+                      "Sans commande de contrôle"
+                    )}
+                  </li>
+                </ul>
                 <div className="projects-actions">
+                  <button
+                    className="ez-btn-primary"
+                    onClick={() => port.go({ page: "missions" })}
+                  >
+                    Préparer une mission
+                  </button>
                   <button
                     disabled={locked}
                     onClick={() => {
@@ -103,9 +129,6 @@ export function ProjectsPage({ port }: { port: Port }) {
                     }}
                   >
                     Modifier le contrôle
-                  </button>
-                  <button onClick={() => port.go({ page: "missions" })}>
-                    Préparer une mission
                   </button>
                   <button
                     disabled={locked}
@@ -135,15 +158,19 @@ export function ProjectsPage({ port }: { port: Port }) {
                           onChange={(event) => setEditCheck(event.target.value)}
                         />
                       </label>
-                      <p>
+                      <p className="projects-hint">
                         Commande lancée sans shell. Pas de pipes ni de
                         redirections. Laissez vide pour ne pas effectuer de
                         contrôle.
                       </p>
-                      <button type="submit">Enregistrer le contrôle</button>
-                      <button type="button" onClick={() => setEditing(null)}>
-                        Annuler
-                      </button>
+                      <div className="projects-actions">
+                        <button type="submit" className="ez-btn-primary">
+                          Enregistrer le contrôle
+                        </button>
+                        <button type="button" onClick={() => setEditing(null)}>
+                          Annuler
+                        </button>
+                      </div>
                     </fieldset>
                   </form>
                 )}
@@ -157,50 +184,55 @@ export function ProjectsPage({ port }: { port: Port }) {
                       Archiver « {project.name} » ? Le dossier et ses fichiers
                       restent sur le PC.
                     </p>
-                    <button
-                      disabled={locked}
-                      onClick={() =>
-                        send({
-                          type: "project.archive",
-                          requestId: uid(),
-                          projectId: project.id,
-                        })
-                      }
-                    >
-                      Confirmer l’archivage
-                    </button>
-                    <button
-                      disabled={locked}
-                      onClick={() => setArchiving(null)}
-                    >
-                      Garder le projet
-                    </button>
+                    <div className="projects-actions">
+                      <button
+                        className="ez-btn-primary"
+                        disabled={locked}
+                        onClick={() =>
+                          send({
+                            type: "project.archive",
+                            requestId: uid(),
+                            projectId: project.id,
+                          })
+                        }
+                      >
+                        Confirmer l’archivage
+                      </button>
+                      <button
+                        disabled={locked}
+                        onClick={() => setArchiving(null)}
+                      >
+                        Garder le projet
+                      </button>
+                    </div>
                   </section>
                 )}
-                <ul>
-                  {port.agents?.missions
-                    .filter(
-                      (mission) =>
-                        mission.projectId === project.id && !mission.parentId,
-                    )
-                    .map((mission) => (
+                {missionsOf(project.id).length > 0 && (
+                  <ul
+                    className="ez-work-list"
+                    aria-label={`Missions de ${project.name}`}
+                  >
+                    {missionsOf(project.id).map((mission) => (
                       <li key={mission.id}>
-                        <button
-                          onClick={() =>
+                        <WorkRow
+                          icon={Sparkles}
+                          tone={STATUS_TONES[mission.status]}
+                          title={mission.title}
+                          meta={<ShortDate date={mission.updatedAt} />}
+                          state={statuses[mission.status] ?? mission.status}
+                          onOpen={() =>
                             port.go({ page: "missions", missionId: mission.id })
                           }
-                        >
-                          {mission.title} ·{" "}
-                          {statuses[mission.status] ?? mission.status}
-                        </button>
+                        />
                       </li>
                     ))}
-                </ul>
+                  </ul>
+                )}
               </article>
             ))}
           </div>
           {archived.length > 0 && (
-            <details>
+            <details className="projects-archived">
               <summary>Projets archivés · {archived.length}</summary>
               {archived.map((project) => (
                 <p key={project.id}>
@@ -271,7 +303,9 @@ export function ProjectsPage({ port }: { port: Port }) {
                 L’exécutant pourra modifier ce dossier dans les permissions
                 actuelles du moteur PC.
               </p>
-              <button type="submit">Confier ce dossier</button>
+              <button type="submit" className="ez-btn-primary">
+                Confier ce dossier
+              </button>
             </fieldset>
           </form>
           <button disabled={sending} onClick={() => setAdding(false)}>
