@@ -29,7 +29,6 @@ type Reply = { ok: boolean; code?: string; error?: string; session?: BrowserSess
 const SESSION_FIELDS = Object.keys({
   id: 1, mode: 1, generation: 1, url: 1, viewerCount: 1, lastActivityAt: 1, hasFrame: 1, frameSeq: 1, approval: 1, origin: 1, thread: 1, instance: 1,
 } satisfies Record<keyof BrowserSessionView, 1>).sort();
-/** Every field of `BrowserSessionApproval`, sorted: the panel shows `detail` and `target`, and answers with `id`. */
 const APPROVAL_FIELDS = Object.keys({ id: 1, action: 1, detail: 1, requestedAt: 1, target: 1 } satisfies Record<keyof BrowserSessionApproval, 1>).sort();
 const SHOWN_TARGET = { role: 'button', name: 'Valider', context: 'Commande 42', box: { x: 10, y: 20, width: 100, height: 40 } };
 const body = async (res: Response) => await res.json() as Reply;

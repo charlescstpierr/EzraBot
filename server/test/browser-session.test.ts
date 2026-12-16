@@ -7,7 +7,7 @@ import {
   type SessionPage, type SessionResult,
 } from '../src/browser-session.js';
 import type { Podman, PodmanChannel, PodmanResult } from '../src/sandbox.js';
-import { NOT_SENT, askClick, bindAny, gestureLabel } from './fixtures/fake-session-driver.js';
+import { NOT_SENT, approvedGesture, askClick, bindAny, gestureLabel } from './fixtures/fake-session-driver.js';
 
 const PUBLIC: Lookup = async () => [{ address: '93.184.215.14', family: 4 }];
 const png = (width: number, height: number, fill = 0) => {
@@ -97,7 +97,7 @@ test('an active viewer or an action in flight keeps the session awake', async ()
   assert.equal(code(await registry.suspend('s1')), 'busy');
   assert.ok(registry.removeViewer('s1', 'v1'));
 
-  const clicking = registry.click('s1', { x: 5, y: 5 });
+  const clicking = approvedGesture(registry, 's1', { action: 'click', hint: { x: 5, y: 5 } });
   assert.equal(registry.info('s1')?.inFlightActions, 1);
   assert.equal(code(await registry.suspend('s1')), 'busy');
   release();
@@ -191,17 +191,17 @@ test('agent actions check their input, and a paused session wakes for them in tu
   const fake = fakeDriver();
   const registry = registryOver(fake);
   const { containerName } = await opened(registry, 's1');
-  assert.equal(code(await registry.click('s1', { x: -1, y: 0 })), 'bad_input');
-  assert.equal(code(await registry.click('s1', { x: Number.NaN, y: 0 })), 'bad_input');
-  assert.equal(code(await registry.click('s1', { selector: '' })), 'bad_input');
-  assert.equal(code(await registry.type('s1', { text: 'x'.repeat(10_001) })), 'bad_input');
+  assert.equal(code(await approvedGesture(registry, 's1', { action: 'click', hint: { x: -1, y: 0 } })), 'bad_input');
+  assert.equal(code(await approvedGesture(registry, 's1', { action: 'click', hint: { x: Number.NaN, y: 0 } })), 'bad_input');
+  assert.equal(code(await approvedGesture(registry, 's1', { action: 'click', hint: { selector: '' } })), 'bad_input');
+  assert.equal(code(await approvedGesture(registry, 's1', { action: 'type', hint: { focused: true }, text: 'x'.repeat(10_001) })), 'bad_input');
   assert.equal(code(await registry.snapshot('s1', { maxBytes: 0 })), 'bad_input');
   assert.ok((await registry.suspend('s1')).ok);
   const shot = await registry.screenshot('s1');
   assert.ok(shot.ok && shot.value.width === 1280);
   assert.deepEqual(fake.touched(), [`pause ${containerName}`, `unpause ${containerName}`, 'screenshot']);
   assert.equal(registry.info('s1')?.mode, 'observing');
-  assert.equal(code(await registry.click('missing', { x: 1, y: 1 })), 'not_found');
+  assert.equal(code(await approvedGesture(registry, 'missing', { action: 'click', hint: { x: 1, y: 1 } })), 'not_found');
 });
 
 test('frames are kept one at a time, and a frame that is not a PNG or is too large is dropped', async () => {
@@ -342,12 +342,12 @@ test('a turn that ends while a click or typing waits its turn never reaches the 
   await opened(registry, 's1');
   const stopped = new AbortController();
   stopped.abort();
-  assert.equal(code(await registry.click('s1', { x: 1, y: 1 }, stopped.signal)), 'denied');
-  assert.equal(code(await registry.type('s1', { text: 'tard' }, stopped.signal)), 'denied');
-  const first = registry.click('s1', { x: 2, y: 2 });
+  assert.equal(code(await approvedGesture(registry, 's1', { action: 'click', hint: { x: 1, y: 1 } }, stopped.signal)), 'denied');
+  assert.equal(code(await approvedGesture(registry, 's1', { action: 'type', hint: { focused: true }, text: 'tard' }, stopped.signal)), 'denied');
+  const first = approvedGesture(registry, 's1', { action: 'click', hint: { x: 2, y: 2 } });
   await tick(5);
   const cut = new AbortController();
-  const queued = registry.type('s1', { text: 'fantome' }, cut.signal);
+  const queued = approvedGesture(registry, 's1', { action: 'type', hint: { focused: true }, text: 'fantome' }, cut.signal);
   cut.abort();
   release();
   assert.equal(code(await first), 'ok');
@@ -425,7 +425,6 @@ test('a close in the update that wakes the session for an approval leaves no app
   assert.equal(registry.info('s1'), null);
 });
 
-/** Shows a click on `#ok` on the PC and returns what the person sees, with the step that waits for the answer. */
 async function shownClick(registry: BrowserSessionRegistry, id: string, signal?: AbortSignal, timeoutMs?: number) {
   const proposal = await registry.inspect(id, { action: 'click', hint: { selector: '#ok' } }, signal);
   assert.ok(proposal.ok, JSON.stringify(proposal));
@@ -434,7 +433,6 @@ async function shownClick(registry: BrowserSessionRegistry, id: string, signal?:
   return { shown: registry.info(id)!.approval!, answer, proposal: proposal.value };
 }
 
-/** Approves the click shown on the PC and returns its token, before anything acts on it. */
 async function approvedClick(registry: BrowserSessionRegistry, id: string) {
   const { shown, answer } = await shownClick(registry, id);
   assert.equal(code(registry.decideApproval(id, shown.id, true)), 'ok');

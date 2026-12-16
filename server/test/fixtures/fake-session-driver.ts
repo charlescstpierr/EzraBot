@@ -4,18 +4,14 @@ import type {
   ApprovalToken, BrowserSessionRegistry, GestureRequest, PageTarget, SessionDriver, SessionPage, SessionResult,
 } from '../../src/browser-session.js';
 
-/** A fake page's inspection: any hint binds one button. Its driver key is the hint, which the fake gesture records. */
 export const bindAny: SessionPage['inspect'] = async request => ({
   ok: true, value: { found: true, target: { role: 'button', name: 'Valider', context: 'Commande 42', box: { x: 10, y: 20, width: 100, height: 40 }, ref: request.hint } },
 });
 
-/** What a fake gesture records once `go` lets it through: the hint of a click, the text of a typing. */
 export const gestureLabel = (target: PageTarget, request: GestureRequest) => request.action === 'click' ? `click ${JSON.stringify(target.ref)}` : `type ${request.text}`;
 
-/** A fake gesture's answer when its final guard refuses: nothing was sent. */
 export const NOT_SENT = { ok: true, value: { sent: false, reason: 'n’est plus autorisée' } } as const;
 
-/** Binds a click on `selector`, then shows it on the PC, as the chat bridge does. */
 export async function askClick(
   registry: BrowserSessionRegistry, sessionId: string, selector = '#ok', signal?: AbortSignal, timeoutMs?: number,
 ): Promise<SessionResult<ApprovalToken>> {
@@ -102,4 +98,14 @@ export function fakeSessionDriver() {
     sweep: async () => { calls.push('sweep'); return 'dead'; },
   };
   return { driver, calls, containers };
+}
+
+export async function approvedGesture(registry: BrowserSessionRegistry, id: string, request: GestureRequest, signal?: AbortSignal): Promise<SessionResult> {
+  const proposal = await registry.inspect(id, request, signal);
+  if (!proposal.ok) return proposal;
+  const answer = registry.askApproval(id, proposal.value, signal);
+  const shown = registry.info(id)?.approval;
+  if (shown) registry.decideApproval(id, shown.id, true);
+  const token = await answer;
+  return token.ok ? registry.perform(id, token.value, () => true, signal) : token;
 }

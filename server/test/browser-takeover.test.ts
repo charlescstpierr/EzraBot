@@ -13,7 +13,7 @@ import {
 import { createBrowserSessionHttpHandler } from '../src/browser-session-http.js';
 import type { BrowserSessionReply } from '../src/browser-session-protocol.js';
 import type { Podman, PodmanChannel, PodmanResult } from '../src/sandbox.js';
-import { NOT_SENT, askClick, bindAny } from './fixtures/fake-session-driver.js';
+import { NOT_SENT, approvedGesture, askClick, bindAny } from './fixtures/fake-session-driver.js';
 
 const CSRF = 'csrf-test-token';
 const PUBLIC: Lookup = async () => [{ address: '93.184.215.14', family: 4 }];
@@ -131,12 +131,12 @@ test('a takeover during an agent action blocks new actions at once, waits for th
   await opened(registry);
   const before = registry.info('s1')!.generation;
 
-  const running = registry.click('s1', { x: 5, y: 5 });
+  const running = approvedGesture(registry, 's1', { action: 'click', hint: { x: 5, y: 5 } });
   await until(() => fake.count('click') === 1);
-  const queued = registry.click('s1', { x: 6, y: 6 });
+  const queued = approvedGesture(registry, 's1', { action: 'click', hint: { x: 6, y: 6 } });
   const taking = registry.requestTakeover('s1', { controllerId: 'alice' });
   assert.equal(registry.info('s1')?.mode, 'pausing_agent', 'the claim lands before any wait');
-  assert.equal(code(await registry.click('s1', { x: 7, y: 7 })), 'takeover_pending');
+  assert.equal(code(await approvedGesture(registry, 's1', { action: 'click', hint: { x: 7, y: 7 } })), 'takeover_pending');
   assert.equal(code(await registry.navigate('s1', 'https://example.com/b')), 'takeover_pending');
   assert.equal(code(await registry.suspend('s1')), 'busy');
   assert.equal(await settled(taking), false, 'no lease while the agent action is still running');
@@ -151,7 +151,7 @@ test('a takeover during an agent action blocks new actions at once, waits for th
   assert.ok(lease.value.generation > before);
   assert.match(lease.value.leaseId, /^[0-9a-f-]{36}$/);
   assert.equal(fake.count('click'), 1, 'only the action already running reached the page');
-  assert.equal(code(await registry.click('s1', { x: 8, y: 8 })), 'human_control');
+  assert.equal(code(await approvedGesture(registry, 's1', { action: 'click', hint: { x: 8, y: 8 } })), 'human_control');
   assert.equal(code(await registry.suspend('s1')), 'busy', 'a session under human control never freezes');
   assert.equal(fake.count('pause'), 0);
 });
@@ -174,13 +174,13 @@ test('a slow pause times out and a failed or uncertain pause is refused; each le
   const held = fakeDriver({ hold: new Promise(resolve => { release = resolve; }) });
   const busy = registryOver(held, { pauseTimeoutMs: 30 });
   await opened(busy);
-  const clicking = busy.click('s1', { x: 1, y: 1 });
+  const clicking = approvedGesture(busy, 's1', { action: 'click', hint: { x: 1, y: 1 } });
   await until(() => held.count('click') === 1);
   assert.equal(code(await busy.requestTakeover('s1', { controllerId: 'alice' })), 'pause_timeout', 'an agent action that outlasts the timeout refuses control');
   assert.equal(busy.info('s1')?.mode, 'observing');
   release();
   assert.equal(code(await clicking), 'ok');
-  assert.equal(code(await busy.click('s1', { x: 2, y: 2 })), 'ok', 'the agent works again after a refused takeover');
+  assert.equal(code(await approvedGesture(busy, 's1', { action: 'click', hint: { x: 2, y: 2 } })), 'ok', 'the agent works again after a refused takeover');
   assert.deepEqual(fake.inputs(), []);
   assert.deepEqual(held.inputs(), []);
 });
@@ -292,7 +292,7 @@ test('a controller that disconnects its stream, or a revoke, returns the session
     const old = await http.call('POST', '/s1/input', { kind: 'text', text: 'x', leaseId: second.lease!.leaseId, generation: second.lease!.generation });
     assert.equal(old.status, 403);
     assert.equal((await body(old)).code, 'observe_only');
-    assert.equal(code(await registry.click('s1', { x: 1, y: 1 })), 'ok', 'the agent acts again once the session is back to observing');
+    assert.equal(code(await approvedGesture(registry, 's1', { action: 'click', hint: { x: 1, y: 1 } })), 'ok', 'the agent acts again once the session is back to observing');
     assert.deepEqual(fake.inputs(), []);
     watcher.close();
   } finally {
@@ -306,7 +306,7 @@ test('an agent click with an unknown outcome is recorded once and never replayed
   const http = await serve(registry);
   try {
     await opened(registry);
-    assert.equal(code(await registry.click('s1', { x: 3, y: 3 })), 'timeout');
+    assert.equal(code(await approvedGesture(registry, 's1', { action: 'click', hint: { x: 3, y: 3 } })), 'timeout');
     const taken = await body(await http.call('POST', '/s1/takeover', { controllerId: 'alice' }));
     const { leaseId, generation } = taken.lease!;
     assert.equal((await http.call('POST', '/s1/input', { kind: 'text', text: 'saisi à la main', leaseId, generation })).status, 200);
@@ -473,7 +473,7 @@ test('navigate under human control is refused before the DNS lookup, and a takeo
  * A Podman whose Chromium answers the exact-node protocol: one button bound by any hint. The `held`-th DevTools call whose label
  * is `label` waits for `answer()`. A gesture command is labelled `gesture`; every other call by its method.
  */
-function slowCdpPodman(label: string, held = 1) {
+function slowCdpPodman(label: string, held = 1, role = 'button', ignored = false, backendDOMNodeId = 7) {
   const seen: string[] = [];
   let answer = () => {};
   const podman: Podman = async (args, options = {}) => {
@@ -486,7 +486,7 @@ function slowCdpPodman(label: string, held = 1) {
         'Target.createTarget': { targetId: 't1' }, 'Target.attachToTarget': { sessionId: 's1' }, 'Page.navigate': { frameId: 't1' },
         'Page.createIsolatedWorld': { executionContextId: 1 }, 'Runtime.evaluate': { result: { type: 'object', subtype: 'node', objectId: 'n1' } },
         'DOM.describeNode': { node: { backendNodeId: 7 } }, 'DOM.resolveNode': { object: { objectId: 'n2' } },
-        'Accessibility.getPartialAXTree': { nodes: [{ role: { value: 'button' }, name: { value: 'Valider' } }] },
+        'Accessibility.getPartialAXTree': { nodes: [{ ignored, backendDOMNodeId, role: { value: role }, name: { value: 'Valider' } }] },
         'Runtime.callFunctionOn': { result: { value: { print: '[]', context: 'Commande 42', box: [0, 0, 10, 10] } } },
         gesture: { result: { value: { sent: true } } },
       };
@@ -496,7 +496,7 @@ function slowCdpPodman(label: string, held = 1) {
         for (let end = buffered.indexOf('\0'); end >= 0; end = buffered.indexOf('\0')) {
           const { id, method, params, sessionId } = JSON.parse(buffered.slice(0, end)) as { id: number; method: string; params?: Record<string, unknown>; sessionId?: string };
           buffered = buffered.slice(end + 1);
-          const step = method === 'Runtime.callFunctionOn' && Array.isArray(params?.arguments) ? 'gesture' : method;
+          const step = method === 'Runtime.callFunctionOn' && Array.isArray(params?.arguments) && params.arguments.length === 4 ? 'gesture' : method;
           seen.push(step);
           const result = { id, ...(sessionId ? { sessionId } : {}), result: results[step] ?? {} };
           if (method === 'Browser.close') { reply(result); receive.end(); resolve({ exitCode: 0, stdout: '', stderr: '' }); }
@@ -513,14 +513,13 @@ function slowCdpPodman(label: string, held = 1) {
 
 test('an agent gesture whose node check times out never sends the gesture, even once the late reply comes', async () => {
   for (const action of ['click', 'type'] as const) {
-    // The second accessibility read is the gesture's own check of the node, after the inspection's.
-    const fake = slowCdpPodman('Accessibility.getPartialAXTree', 2);
+    const fake = slowCdpPodman('Accessibility.getPartialAXTree', 2, action === 'click' ? 'button' : 'textbox');
     const registry = createBrowserSessionRegistry({
       driver: podmanSessionDriver({ image: 'localhost/chromium:test', instanceId: 'unit', podman: fake.podman, actionTimeoutMs: 50, stopGraceMs: 50 }),
       allowDataUrlsForTest: true,
     });
     assert.ok((await registry.open('s1', 'data:text/html,x')).ok);
-    const result = action === 'click' ? await registry.click('s1', { x: 10, y: 10 }) : await registry.type('s1', { selector: '#field', text: 'agent' });
+    const result = action === 'click' ? await approvedGesture(registry, 's1', { action: 'click', hint: { x: 10, y: 10 } }) : await approvedGesture(registry, 's1', { action: 'type', hint: { selector: '#field' }, text: 'agent' });
     assert.equal(code(result), 'timeout');
     const lease = await registry.requestTakeover('s1', { controllerId: 'alice' });
     assert.ok(lease.ok, 'the person gets the session while the check is still unanswered');
@@ -536,13 +535,13 @@ test('an agent gesture whose node check times out never sends the gesture, even 
 
 test('an agent gesture whose command times out is recorded uncertain, sent once, and never followed by another', async () => {
   for (const action of ['click', 'type'] as const) {
-    const fake = slowCdpPodman('gesture');
+    const fake = slowCdpPodman('gesture', 1, action === 'click' ? 'button' : 'textbox');
     const registry = createBrowserSessionRegistry({
       driver: podmanSessionDriver({ image: 'localhost/chromium:test', instanceId: 'unit', podman: fake.podman, actionTimeoutMs: 50, stopGraceMs: 50 }),
       allowDataUrlsForTest: true,
     });
     assert.ok((await registry.open('s1', 'data:text/html,x')).ok);
-    const result = action === 'click' ? await registry.click('s1', { selector: '#ok' }) : await registry.type('s1', { selector: '#field', text: 'agent' });
+    const result = action === 'click' ? await approvedGesture(registry, 's1', { action: 'click', hint: { selector: '#ok' } }) : await approvedGesture(registry, 's1', { action: 'type', hint: { selector: '#field' }, text: 'agent' });
     assert.equal(code(result), 'timeout');
     const lease = await registry.requestTakeover('s1', { controllerId: 'alice' });
     assert.ok(lease.ok);
@@ -821,4 +820,24 @@ test('a request made from the paused notification can wake the session and ask t
   assert.ok(asking);
   assert.equal(code(await asking), 'ok');
   await registry.closeAll();
+});
+
+
+test('an ignored, incompatible or unrelated accessibility node cannot prompt for a click', async () => {
+  for (const [role, ignored, nodeId] of [['button', true, 7], ['textbox', false, 7], ['button', false, 8]] as const) {
+    const fake = slowCdpPodman('unused', 1, role, ignored, nodeId);
+    const registry = createBrowserSessionRegistry({
+      driver: podmanSessionDriver({ image: 'localhost/chromium:test', instanceId: 'unit', podman: fake.podman }),
+      allowDataUrlsForTest: true,
+    });
+    try {
+      assert.ok((await registry.open('s1', 'data:text/html,x')).ok);
+      const result = await registry.inspect('s1', { action: 'click', hint: { selector: '#go' } });
+      assert.equal(code(result), 'bad_target');
+      assert.equal(registry.info('s1')?.approval, null);
+      assert.equal(fake.seen.includes('gesture'), false);
+    } finally {
+      await registry.closeAll();
+    }
+  }
 });

@@ -76,7 +76,6 @@ const claimFor = (workId: string, readTools: string[]): Claim => ({
   lane: 'chat', workId, attemptId: 'a_test', n: 1, botId: 'nova', threadBotId: 'nova', chatThreadId: 'nova', choice: { model: null, effort: null, speed: 'standard' }, engine: 'codex',
   turn: { baseInstructions: '', input: '', outputSchema: {} as Claim['turn']['outputSchema'] }, toolGrants: [], readTools, purpose: { kind: 'request' },
 });
-/** An inspection outside any desk: no permit, the read runs as is. */
 const direct: Inspection = read => read();
 /** A Bot step outside any desk: the first conversation of nova, in a synthetic space. */
 const SCOPE: AgentScope = { spaceId: 'espace-test', botId: 'nova', threadId: 'nova', workId: 'w_test', attemptId: 'a_test' };
@@ -337,10 +336,8 @@ test('a click or typing too long to show whole on the PC is refused, and the lon
   }
 });
 
-/** The `browser.read` permits the store has counted today. */
 const browserCalls = (d: ReturnType<typeof desk>) => d.store.admission.usage().find(entry => entry.budget === 'browser')?.calls ?? 0;
 
-/** Every `browser.read` permit of a closed store, in order: what it was for and how it ended. */
 const permits = (path: string) => {
   const db = new DatabaseSync(path, { readOnly: true });
   try {
@@ -409,7 +406,6 @@ test('an inspection is not a call of the model: five approved clicks fit in one 
     try {
       await turn.openOnPc('s2');
       let armed = false;
-      // The person takes the session in the same update that clears the approval, before the step reaches the queue.
       const listening = registry.onChange(id => {
         if (!armed) return;
         armed = false;
@@ -578,9 +574,7 @@ test('a real Chromium session: POST opens the container, suspendIdle freezes it,
   }
 });
 
-// The PC approves the target it is shown, on real Chromium. Each case runs a fresh PC turn on a fresh session through the desk.
 
-/** The live registry and bridge of the target cases, created once. */
 function targetBridge() {
   let bridge: BrowserSessionTools | undefined;
   targetRegistry ??= createBrowserSessionRegistry({
@@ -595,10 +589,6 @@ const page = (body: string) => `data:text/html;charset=utf-8,${encodeURIComponen
 <body style="margin:0;font:16px sans-serif"><script>function out(value) { document.getElementById('out').textContent = 'effet=' + value; }</script>
 ${body}<p id="out">effet=aucun</p></body>`)}`;
 
-/**
- * Asks for one step through the desk, then approves the request the PC shows, if any, once `before` ran.
- * `asked` tells whether the PC was asked at all.
- */
 async function approveShown(registry: BrowserSessionRegistry, sessionId: string, calling: Promise<ToolReply>, before?: () => Promise<void>) {
   let reply: ToolReply | undefined;
   void calling.then(value => { reply = value; }, () => {});
@@ -616,7 +606,6 @@ async function pageText(registry: BrowserSessionRegistry, sessionId: string) {
   return read.ok ? read.value.text : '';
 }
 
-/** Opens `html` in a session attached to a fresh PC turn, runs `body`, then closes the session. */
 async function onTarget(html: string, body: (input: { registry: BrowserSessionRegistry; d: ReturnType<typeof desk>; id: string }) => Promise<void>) {
   const { registry, bridge } = targetBridge();
   const d = desk(registry, bridge);

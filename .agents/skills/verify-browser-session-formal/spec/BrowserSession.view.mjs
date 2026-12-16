@@ -32,7 +32,7 @@ export function state(v) {
   else if (v.gesturePc === 'on_page') tags.push('geste du Bot envoye');
   if (!v.deskValid) tags.push('garde du bureau tombee');
   if (v.staleGesture) tags.push('GESTE PERIME ENVOYE');
-  if (v.performThawed) tags.push('CONTENEUR DEGELE PAR UN GESTE');
+  if (v.serialActive?.[0] === 'perform' && (v.mode === 'paused' || v.container === 'frozen')) tags.push('CONTENEUR DEGELE PAR UN GESTE');
 
   const base =
     v.mode === 'observing' ? 'Observation (Bot libre)'

@@ -61,8 +61,6 @@ export type TakeoverRequest = { controllerId: string; confirmAgentPause?: Confir
 /** `release` needs the lease. `revoke` is the owner's override. `disconnect` frees the session only when this controller holds it. */
 export type ReleaseRequest = { reason: 'release'; leaseId: string } | { reason: 'revoke' } | { reason: 'disconnect'; controllerId: string };
 export type Released = { session: SessionInfo; snapshot: PageText | null; uncertain: UncertainAction[] };
-export type ClickInput = { x: number; y: number } | { selector: string };
-export type TypeInput = { text: string; selector?: string };
 export type PageText = { url: string; text: string; truncated: boolean };
 /** Where the agent points. The driver resolves it to one node of the main document, or refuses: it is never a place to click blindly. */
 export type TargetHint = { selector: string } | { x: number; y: number } | { focused: true };
@@ -140,8 +138,7 @@ export type SessionDriver = {
   sweep(): Promise<BrowserLiveness>;
 };
 
-/** What a proposal saw when it bound its node. Any change before the gesture spends its approval. */
-type Stamp = { instance: string; generation: number; claims: number; suspends: number; documents: number };
+type Stamp = { instance: string; generation: number; claims: number; freezeAttempts: number; navigations: number };
 type Bound = { session: Session; stamp: Stamp; request: GestureRequest; target: PageTarget };
 
 type Session = {
@@ -162,10 +159,8 @@ type Session = {
   claim: { controllerId: string; lease: Lease | null } | null;
   /** Counts claims, so an agent step that awaited outside the queue sees a takeover that began and ended meanwhile. */
   claims: number;
-  /** Counts freeze attempts, counted before Podman answers, so a step sees a freeze even when it failed. */
-  suspends: number;
-  /** Counts the main frame's navigations, within the same document too. */
-  documents: number;
+  freezeAttempts: number;
+  navigations: number;
   uncertain: UncertainAction[];
   /** The agent step waiting for the PC, with the call that ends its wait. */
   approval: { view: AgentApproval; bound: Bound; settle(result: SessionResult<ApprovalToken>): void } | null;
@@ -210,7 +205,6 @@ const targetWords = (target: ApprovalTarget) => {
   const role = ROLE_WORDS[target.role] ?? `l’élément ${target.role}`;
   return `${role} « ${target.name || 'sans nom'} »`;
 };
-/** What the PC shows: built from the bound node and the exact text, so what runs is what the person read. */
 const describe = (request: GestureRequest, target: ApprovalTarget) =>
   request.action === 'click' ? `Cliquer sur ${targetWords(target)}` : `Saisir « ${request.text} » dans ${targetWords(target)}`;
 
@@ -240,11 +234,6 @@ function requestProblem(request: GestureRequest): string | null {
   return hintProblem(request.hint);
 }
 
-const clickRequest = (input: ClickInput): GestureRequest =>
-  ({ action: 'click', hint: 'selector' in input ? { selector: input.selector } : { x: input.x, y: input.y } });
-const typeRequest = (input: TypeInput): GestureRequest =>
-  ({ action: 'type', text: input.text, hint: input.selector === undefined ? { focused: true } : { selector: input.selector } });
-
 export type BrowserSessionRegistry = ReturnType<typeof createBrowserSessionRegistry>;
 
 export function createBrowserSessionRegistry(options: BrowserSessionRegistryOptions) {
@@ -255,7 +244,6 @@ export function createBrowserSessionRegistry(options: BrowserSessionRegistryOpti
   const sessions = new Map<string, Session>();
   const starting = new Map<string, Promise<unknown>>();
   const listeners = new Set<(sessionId: string) => void>();
-  /** Proposals not yet shown on the PC, then approvals not yet spent. Only the registry reads what they bound. */
   const proposals = new WeakMap<Proposal, Bound>();
   const tokens = new WeakMap<ApprovalToken, Bound>();
   let shut = false;
@@ -333,20 +321,19 @@ export function createBrowserSessionRegistry(options: BrowserSessionRegistryOpti
   }
 
   const stampOf = (session: Session): Stamp => ({
-    instance: session.instance, generation: session.generation, claims: session.claims, suspends: session.suspends, documents: session.documents,
+    instance: session.instance, generation: session.generation, claims: session.claims,
+    freezeAttempts: session.freezeAttempts, navigations: session.navigations,
   });
 
-  /** Null while the session is still the one the node was bound in, as it was then: same instance, mode, generation, claims, freezes and document. */
   function staleness({ session, stamp }: Bound): SessionResult<never> | null {
     if (sessions.get(session.id) !== session || closedMeanwhile(session)) return CLOSED;
     const same = session.instance === stamp.instance && session.mode === 'observing' && session.generation === stamp.generation
-      && session.claims === stamp.claims && session.suspends === stamp.suspends && session.documents === stamp.documents;
+      && session.claims === stamp.claims && session.freezeAttempts === stamp.freezeAttempts && session.navigations === stamp.navigations;
     return same ? null : agentBlocked(session) ?? STALE;
   }
 
-  /** A new document, or a move within one: every node bound before it is spent, and the approval waiting on one ends. */
   function navigated(session: Session) {
-    session.documents += 1;
+    session.navigations += 1;
     settleApproval(session, fail('stale_target', 'La page a changé pendant la demande au PC. Rien n’a été fait.'));
   }
 
@@ -367,14 +354,9 @@ export function createBrowserSessionRegistry(options: BrowserSessionRegistryOpti
     if (detachApproval(session, result)) changed(session);
   }
 
-  /**
-   * Reads the page in its turn, after any wake, and binds the request to the one node it names. The proposal keeps what the
-   * session was when the read began, so a takeover, a freeze attempt, a navigation or a new instance meanwhile spends it.
-   */
   function inspect(session: Session, request: GestureRequest, signal?: AbortSignal): Promise<SessionResult<Proposal>> {
     const problem = requestProblem(request);
     if (problem) return Promise.resolve(fail('bad_input', problem));
-    // Refused at once, as `ask` would refuse it: another step waits for the PC, a person has the session, or it is going to sleep.
     const blocked = approvalBlocked(session);
     if (blocked) return Promise.resolve(blocked);
     return act(session, async live => {
@@ -390,10 +372,6 @@ export function createBrowserSessionRegistry(options: BrowserSessionRegistryOpti
     }, undefined, signal);
   }
 
-  /**
-   * Shows the bound node on the PC and waits for the person's answer, the turn's end, a navigation or the timeout. It never
-   * wakes the session: a proposal made before a freeze is spent. `ok` carries the token `perform` needs, and only it.
-   */
   async function ask(session: Session, proposal: Proposal, signal?: AbortSignal, timeoutMs = APPROVAL_TIMEOUT_MS): Promise<SessionResult<ApprovalToken>> {
     const bound = proposals.get(proposal);
     if (!bound || bound.session !== session) return SPENT;
@@ -446,11 +424,6 @@ export function createBrowserSessionRegistry(options: BrowserSessionRegistryOpti
     return ok(info(session));
   }
 
-  /**
-   * Acts once on the approved node. The token is spent on the first call, whatever follows. In its turn on the queue, before
-   * anything touches the container, the session must still be as the proposal saw it: a stale approval never wakes a frozen
-   * container. The driver then calls `go` after its last wait, which checks the turn, the session and the desk's `guard` again.
-   */
   async function perform(session: Session, token: ApprovalToken, guard: FinalGuard, signal?: AbortSignal): Promise<SessionResult> {
     const bound = tokens.get(token);
     tokens.delete(token);
@@ -475,7 +448,6 @@ export function createBrowserSessionRegistry(options: BrowserSessionRegistryOpti
         };
         const done = await session.page.gesture(bound.target, bound.request, go);
         if (!done.ok) {
-          // Only a timeout after `go` agreed may have let the command leave: one before it sent nothing.
           if (done.code === 'timeout' && stop.asked && stop.why === null) noteUncertain(session, bound.request.action);
           return done;
         }
@@ -591,7 +563,8 @@ export function createBrowserSessionRegistry(options: BrowserSessionRegistryOpti
       session = {
         id: sessionId, instance: randomUUID(), containerName, target, page, origin: scope ? { workId: scope.workId } : null,
         owner: scope ? { spaceId: scope.spaceId, botId: scope.botId, threadId: scope.threadId } : null,
-        mode: 'observing', generation: 1, url: href, viewers: new Map(), inFlightActions: 0, claim: null, claims: 0, suspends: 0, documents: 0, uncertain: [],
+        mode: 'observing', generation: 1, url: href, viewers: new Map(), inFlightActions: 0, claim: null, claims: 0,
+        freezeAttempts: 0, navigations: 0, uncertain: [],
         approval: null, lastFrame: early.lastFrame, lastActivityAt: now(), suspending: false, queue: Promise.resolve(),
       };
       sessions.set(sessionId, session);
@@ -617,7 +590,7 @@ export function createBrowserSessionRegistry(options: BrowserSessionRegistryOpti
       const late = busy(session);
       if (late) return late;
       session.suspending = true;
-      session.suspends += 1;
+      session.freezeAttempts += 1;
       try {
         const frozen = await driver.pause(session.containerName);
         if (closedMeanwhile(session)) return CLOSED;
@@ -787,36 +760,10 @@ export function createBrowserSessionRegistry(options: BrowserSessionRegistryOpti
       const moved = await live.page.navigate(href.value);
       if (moved.ok) {
         live.url = href.value;
-        // Chromium reports the new document too: this also counts it when that event never comes.
         navigated(live);
       }
       return moved;
     }, 'navigate');
-  }
-
-  /**
-   * A gesture with no approval, which the chat bridge never uses: it binds the node and acts on it in the same turn on the
-   * queue, through the same exact-node path as an approved step.
-   */
-  function direct(session: Session, request: GestureRequest, signal?: AbortSignal): Promise<SessionResult> {
-    const problem = requestProblem(request);
-    if (problem) return Promise.resolve(fail('bad_input', problem));
-    return act(session, async live => {
-      const read = await live.page.inspect(request);
-      if (!read.ok) return read;
-      if (!read.value.found) return fail('bad_target', `${read.value.reason} Rien n’a été fait.`);
-      let went = false;
-      const done = await live.page.gesture(read.value.target, request, () => {
-        went = !signal?.aborted && live.mode === 'observing';
-        return went;
-      });
-      if (!done.ok) {
-        // As in `perform`: only a timeout after `go` agreed may have let the command leave.
-        if (done.code === 'timeout' && went) noteUncertain(live, request.action);
-        return done;
-      }
-      return done.value.sent ? ok(undefined) : fail('stale_target', `La cible ${done.value.reason}. Rien n’a été fait.`);
-    }, undefined, signal);
   }
 
   function snapshot(session: Session, input: { maxBytes?: number } = {}): Promise<SessionResult<PageText>> {
@@ -908,8 +855,6 @@ export function createBrowserSessionRegistry(options: BrowserSessionRegistryOpti
       return true;
     },
     navigate: (sessionId: string, url: string) => byId(sessionId, session => navigate(session, url)),
-    click: (sessionId: string, input: ClickInput, signal?: AbortSignal) => byId(sessionId, session => direct(session, clickRequest(input), signal)),
-    type: (sessionId: string, input: TypeInput, signal?: AbortSignal) => byId(sessionId, session => direct(session, typeRequest(input), signal)),
     snapshot: (sessionId: string, input: { maxBytes?: number } = {}) => byId(sessionId, session => snapshot(session, input)),
     screenshot: (sessionId: string): Promise<SessionResult<Shot>> => byId(sessionId, session => act(session, live => live.page.screenshot())),
     agent,
@@ -947,28 +892,25 @@ const Resolved = z.object({
 });
 const Described = z.object({ node: z.object({ backendNodeId: z.number() }) });
 const AxValue = z.object({ value: z.unknown() }).optional();
-const AxNodes = z.object({ nodes: z.array(z.object({ role: AxValue, name: AxValue })) });
+const AxNodes = z.object({ nodes: z.array(z.object({ ignored: z.boolean(), backendDOMNodeId: z.number().optional(), role: AxValue, name: AxValue })) });
 const Box = z.tuple([z.number(), z.number(), z.number(), z.number()]);
 const Printed = z.object({ result: z.object({ value: z.object({ print: z.string(), context: z.string(), box: Box }) }) });
 const NodeObject = z.object({ object: z.object({ objectId: z.string() }) });
 const Sent = z.union([z.object({ sent: z.literal(true) }), z.object({ sent: z.literal(false), reason: z.string() })]);
 const GestureReply = z.object({ result: z.object({ value: Sent }) });
 
-/**
- * The checks that run in the page, in Mino's isolated world: at inspection, and again inside the gesture command. A target
- * is one simple HTML control of the main document, shown, active, inside the view with no scrolling, and on top at its centre.
- * `print` is what must not change between the two: address, identity, label, own text, state, row and zone. Never a field's value.
- */
 const TARGET_CHECKS = String.raw`
 const CLICKABLE = 'button, a[href], input[type=button], input[type=submit], input[type=reset], input[type=checkbox], input[type=radio], summary';
 const TEXT_TYPES = new Set(['text', 'search', 'url', 'tel', 'email']);
 const isField = el => el instanceof HTMLTextAreaElement || (el instanceof HTMLInputElement && TEXT_TYPES.has(el.type));
-const problem = (el, action) => {
+const problem = (el, action, hint) => {
   if (!(el instanceof HTMLElement) || !el.isConnected || el.getRootNode() !== document) return 'n’est pas dans le document principal';
   if (action === 'click' && !el.matches(CLICKABLE)) return 'n’est ni un bouton, ni un lien, ni une case pris en charge';
   if (action === 'type' && !isField(el)) return 'n’est pas un champ de texte simple';
   if (action === 'type' && /password|cc-|one-time-code/i.test(el.autocomplete)) return 'est un champ sensible : la personne le remplit elle-même';
   if (el.matches(':disabled') || el.closest('[inert], [aria-disabled=true]') || (action === 'type' && el.readOnly)) return 'est inactif';
+  if ('focused' in hint && document.activeElement !== el) return 'a perdu le focus';
+  if ('x' in hint && !el.contains(document.elementFromPoint(hint.x, hint.y))) return 'n’est plus sous le point indiqué';
   const box = el.getBoundingClientRect();
   if (box.width < 1 || box.height < 1 || !el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) return 'est masqué';
   const x = box.left + box.width / 2;
@@ -977,20 +919,28 @@ const problem = (el, action) => {
   const hit = document.elementFromPoint(x, y);
   return hit && (hit === el || el.contains(hit)) ? null : 'est couvert par un autre élément';
 };
-const ROW = 'tr, li, [role=row], [role=listitem], fieldset, dialog, [role=dialog]';
+const ROW = 'tr, li, [role=row], [role=listitem], fieldset, dialog, [role=dialog], article, form, section';
 const context = el => ((el.closest(ROW) ?? el.parentElement)?.innerText ?? '').replace(/\s+/g, ' ').trim();
 const zone = el => { const box = el.getBoundingClientRect(); return [box.left, box.top, box.width, box.height].map(Math.round); };
-const ownText = el => {
-  if (isField(el)) return '';
-  return el instanceof HTMLInputElement ? el.value : el.innerText;
+const labelText = el => {
+  if (el instanceof HTMLInputElement) return ['button', 'submit', 'reset'].includes(el.type) ? el.value : '';
+  return el instanceof HTMLTextAreaElement ? '' : el.innerText;
+};
+const formIds = globalThis.minoForms ??= new WeakMap();
+const submission = el => {
+  const form = el.form;
+  if (!form) return null;
+  if (!formIds.has(form)) formIds.set(form, crypto.getRandomValues(new Uint32Array(4)).join('-'));
+  return [formIds.get(form), form.action, form.method, form.target, form.enctype, form.noValidate,
+    el.formAction, el.formMethod, el.formTarget, el.formEnctype, el.formNoValidate];
 };
 const attribute = (el, name) => el.getAttribute(name) ?? '';
 const print = el => JSON.stringify([
   location.href, el.tagName, attribute(el, 'type'), el.id, attribute(el, 'name'), attribute(el, 'aria-label'), attribute(el, 'href'),
-  ownText(el), el instanceof HTMLInputElement ? el.checked : null, context(el), zone(el),
+  el.href, el.target, el.autocomplete, submission(el), attribute(el, 'aria-labelledby'), attribute(el, 'role'),
+  labelText(el), el instanceof HTMLInputElement ? el.checked : null, context(el), zone(el),
 ]);`;
 
-/** Finds the one node a hint names, as a node reference, or a sentence saying why none fits. Reads only. */
 const resolveScript = (action: GestureRequest['action'], hint: TargetHint) => `(() => {
 ${TARGET_CHECKS}
 const action = ${JSON.stringify(action)};
@@ -1010,22 +960,20 @@ if ('selector' in hint) {
   if (!el) return 'Aucun élément visible sous ce point.';
 }
 if (action === 'click' && !el.matches(CLICKABLE)) el = el.closest(CLICKABLE) ?? el;
-const why = problem(el, action);
+const why = problem(el, action, hint);
 return why ? 'L’élément ' + why + '.' : el;
 })()`;
 
-const PRINT_TARGET = `function () {
+const PRINT_TARGET = `function (action, hint) {
 ${TARGET_CHECKS}
+if (problem(this, action, hint)) return null;
 return { print: print(this), context: context(this), box: zone(this) };
 }`;
 
-/**
- * The gesture, as one command on the bound node: it checks the node again, then activates it, or focuses it and inserts the
- * text there only if it kept the focus. Nothing here clicks at a point or types into whatever else has the focus.
- */
-const GESTURE = `function (expected, action, text) {
+const GESTURE = `function (expected, action, text, hint) {
 ${TARGET_CHECKS}
-const why = problem(this, action) ?? (print(this) === expected ? null : 'a changé depuis la demande au PC');
+const changed = () => problem(this, action, hint) ?? (print(this) === expected ? null : 'a changé depuis la demande au PC');
+const why = changed();
 if (why) return { sent: false, reason: why };
 if (action === 'click') {
   this.click();
@@ -1033,39 +981,44 @@ if (action === 'click') {
 }
 this.focus({ preventScroll: true });
 if (document.activeElement !== this) return { sent: false, reason: 'a envoyé le focus ailleurs : la saisie ne part pas' };
+const afterFocus = changed();
+if (afterFocus) return { sent: false, reason: afterFocus };
+if (this.maxLength >= 0 && this.value.length + text.length > this.maxLength) return { sent: false, reason: 'ne peut pas recevoir tout le texte' };
 if (this.selectionStart !== null) this.setSelectionRange(this.value.length, this.value.length);
 if (document.execCommand('insertText', false, text)) return { sent: true };
 return { sent: false, reason: 'refuse la saisie contrôlée : prenez la main pour la faire' };
 }`;
 
-/** What the driver keeps of a bound node. The registry only holds the opaque key. */
 type NodeRef = { action: GestureRequest['action']; backendNodeId: number; contextId: number; print: string; role: string; name: string };
 
 type Send = (method: string, params?: Record<string, unknown>) => Promise<unknown>;
 
 async function roleAndName(send: Send, backendNodeId: number) {
   const [node] = expect(AxNodes, await send('Accessibility.getPartialAXTree', { backendNodeId, fetchRelatives: false })).nodes;
+  if (!node || node.ignored || node.backendDOMNodeId !== backendNodeId) return { role: '', name: '' };
   const name = typeof node?.name?.value === 'string' ? node.name.value.replace(/\s+/g, ' ').trim() : '';
   return { role: typeof node?.role?.value === 'string' ? node.role.value : '', name };
 }
 
-/** Resolves `request` in Mino's isolated world of the main frame, then keeps the node under a new opaque key in `refs`. */
 async function bindNode(send: Send, frameId: string, refs: WeakMap<object, NodeRef>, request: GestureRequest): Promise<Inspected> {
   const { executionContextId: contextId } = expect(World, await send('Page.createIsolatedWorld', { frameId, worldName: 'mino-geste' }));
   const { result } = expect(Resolved, await send('Runtime.evaluate', { expression: resolveScript(request.action, request.hint), contextId }));
   if (result.type === 'string') return { found: false, reason: result.value };
   const { backendNodeId } = expect(Described, await send('DOM.describeNode', { objectId: result.objectId })).node;
-  const { print, context, box: [x, y, width, height] } = expect(Printed, await send('Runtime.callFunctionOn', {
+  const checked = Printed.safeParse(await send('Runtime.callFunctionOn', {
     objectId: result.objectId, functionDeclaration: PRINT_TARGET, returnByValue: true,
-  })).result.value;
+    arguments: [{ value: request.action }, { value: request.hint }],
+  }));
+  if (!checked.success) return { found: false, reason: 'La cible a changé pendant la vérification.' };
+  const { print, context, box: [x, y, width, height] } = checked.data.result.value;
   const { role, name } = await roleAndName(send, backendNodeId);
-  if (!role) return { found: false, reason: 'Chromium ne donne pas le rôle de cet élément : il n’est pas pris en charge.' };
+  const allowed = request.action === 'type' ? ['textbox', 'searchbox', 'combobox'] : ['button', 'link', 'checkbox', 'radio', 'DisclosureTriangle', 'switch'];
+  if (!allowed.includes(role)) return { found: false, reason: 'Chromium ne donne pas le rôle de cet élément : il n’est pas pris en charge.' };
   const ref = {};
   refs.set(ref, { action: request.action, backendNodeId, contextId, print, role, name });
   return { found: true, target: { role, name, context, box: { x, y, width, height }, ref } };
 }
 
-/** Finds the bound node again, with the same role and name, then asks `go` and sends the gesture command in the same turn. */
 async function actOnNode(send: Send, refs: WeakMap<object, NodeRef>, target: PageTarget, request: GestureRequest, go: FinalGuard): Promise<Gestured> {
   const ref = typeof target.ref === 'object' && target.ref !== null ? refs.get(target.ref) : undefined;
   if (!ref || ref.action !== request.action) return { sent: false, reason: 'ne vient pas de cette page' };
@@ -1074,11 +1027,10 @@ async function actOnNode(send: Send, refs: WeakMap<object, NodeRef>, target: Pag
   if (!node) return { sent: false, reason: 'n’est plus dans ce document' };
   const seen = await roleAndName(send, ref.backendNodeId);
   if (seen.role !== ref.role || seen.name !== ref.name) return { sent: false, reason: 'a changé de rôle ou de nom depuis la demande au PC' };
-  // The last wait is over: `go` and the command run in this same turn, and the command is written to the pipe before any await.
   if (!go()) return { sent: false, reason: 'n’est plus autorisée' };
   const sent = send('Runtime.callFunctionOn', {
     objectId: node.object.objectId, functionDeclaration: GESTURE, returnByValue: true,
-    arguments: [{ value: ref.print }, { value: request.action }, { value: request.action === 'type' ? request.text : '' }],
+    arguments: [{ value: ref.print }, { value: request.action }, { value: request.action === 'type' ? request.text : '' }, { value: request.hint }],
   });
   return expect(GestureReply, await sent).result.value;
 }
@@ -1098,20 +1050,24 @@ export type PodmanSessionDriverOptions = {
 };
 
 /** `work` gets a signal that aborts at the timeout, so a multi-step action stops before its next DevTools call. */
-async function within<T>(work: (signal: AbortSignal) => Promise<T>, ms: number): Promise<Done<T>> {
+async function within<T>(work: (signal: AbortSignal, expired: () => boolean) => Promise<T>, ms: number): Promise<Done<T>> {
   let timer: NodeJS.Timeout | undefined;
   const stop = new AbortController();
+  const deadline = performance.now() + ms;
+  const expired = () => stop.signal.aborted || performance.now() >= deadline;
+  const timeout = { ok: false, code: 'timeout', message: `Chromium n’a pas répondu en ${ms} ms.` } as const;
   try {
     return await Promise.race([
-      work(stop.signal).then(value => ({ ok: true as const, value })),
+      work(stop.signal, expired).then(value => expired() ? timeout : { ok: true as const, value }),
       new Promise<Done<T>>(resolve => {
         timer = setTimeout(() => {
           stop.abort();
-          resolve({ ok: false, code: 'timeout', message: `Chromium n’a pas répondu en ${ms} ms.` });
+          resolve(timeout);
         }, ms);
       }),
     ]);
   } catch (error) {
+    if (expired()) return timeout;
     return { ok: false, code: 'failed', message: `Le pilotage de Chromium a échoué : ${(error as Error).message}.` };
   } finally {
     clearTimeout(timer);
@@ -1131,13 +1087,12 @@ export function podmanSessionDriver(options: PodmanSessionDriverOptions): Sessio
   const freeze = (name: string) => containerFreezeState(admin, name, BROWSER_SESSION_LABEL, instanceId, procRoot, cgroupRoot);
 
   function pageOver(cdp: CdpPipe, tab: string, frameId: string, remove: () => Promise<boolean>): SessionPage {
-    /** The nodes this page bound, by the opaque key the registry holds: a key from another page finds nothing here. */
     const refs = new WeakMap<object, NodeRef>();
     /** Each DevTools call checks the timeout first: a step that ran late never sends the next event, such as `mouseReleased`. */
-    const guarded = <T>(work: (send: Send) => Promise<T>) => within(signal => work((method, params = {}) => {
-      signal.throwIfAborted();
+    const guarded = <T>(work: (send: Send, expired: () => boolean) => Promise<T>) => within((_signal, expired) => work((method, params = {}) => {
+      if (expired()) throw new Error('Délai de commande dépassé.');
       return cdp.send(method, params, tab);
-    }), actionTimeoutMs);
+    }, expired), actionTimeoutMs);
     return {
       navigate: href => guarded(async send => {
         const loaded = cdp.next('Page.loadEventFired', tab);
@@ -1147,7 +1102,7 @@ export function podmanSessionDriver(options: PodmanSessionDriverOptions): Sessio
         if (navigated.loaderId) await loaded;
       }),
       inspect: request => guarded(send => bindNode(send, frameId, refs, request)),
-      gesture: (target, request, go) => guarded(send => actOnNode(send, refs, target, request, go)),
+      gesture: (target, request, go) => guarded((send, expired) => actOnNode(send, refs, target, request, () => !expired() && go())),
       input: input => guarded(async send => {
         if (input.kind === 'text') return void await send('Input.insertText', { text: input.text });
         if (input.kind === 'keyboard') {

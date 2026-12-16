@@ -15,8 +15,8 @@ CONSTANTS
   Controllers,   \* Symmetric set of human controller model values, e.g. {c1, c2}
   None,          \* Model value representing absent controller (null in JS)
   MaxGen,        \* Bound on session.generation for finite TLC exploration
-  MaxSuspends,   \* Bound on session.suspends (freeze attempts) for finite TLC exploration
-  MaxDocuments   \* Bound on session.documents (page moves) for finite TLC exploration
+  MaxSuspends,   \* Bound on session.freezeAttempts (freeze attempts) for finite TLC exploration
+  MaxDocuments   \* Bound on session.navigations (page moves) for finite TLC exploration
 
 Sym == Permutations(Controllers)
 
@@ -32,8 +32,8 @@ VARIABLES
   leaseGen,      \* 0 (no lease) or generation pinned in session.claim.lease
   approval,      \* BOOLEAN (session.approval # null)
   claims,        \* Nat: session.claims, +1 on each takeover claim
-  suspends,      \* Nat: session.suspends, +1 in the suspend step before driver.pause()
-  documents,     \* Nat: session.documents, +1 on each main-frame move (navigated())
+  suspends,      \* Nat: session.freezeAttempts, +1 in the suspend step before driver.pause()
+  documents,     \* Nat: session.navigations, +1 on each main-frame move (navigated())
   deskValid,     \* BOOLEAN: the desk's guard (turn running, same tool, browserTurn(claim)) still holds
 
   \* --- Serial queue (session.queue FIFO promise chain, lines 120, 192-196) ---
@@ -64,7 +64,6 @@ VARIABLES
   closedReopened,     \* TRUE if mode ever leaves "closed"
   lastPublished,      \* Single-step pulse: "ok" | "approval_in_takeover" | "approval_in_closed"
   staleGesture,       \* TRUE if a gesture leaves for a node whose stamp, mode or desk no longer holds
-  performThawed,      \* TRUE if perform() ever unpauses the container
   tokenSends          \* Gestures sent for the current approval token
 
 vars == <<
@@ -73,11 +72,11 @@ vars == <<
   queue, serialActive, gesturePc, gestureBusy, stamp, agentActPc, suspendPc, viewerPc,
   ctrlPc, ctrlClaimGen, ctrlLeaseGen, inputPc, inputCtrl, inputGen,
   releaseReadPc, badAgentDispatch, badInputDispatch, closedReopened, lastPublished,
-  staleGesture, performThawed, tokenSends
+  staleGesture, tokenSends
 >>
 
 \* The variables only the gesture window adds: actions that never touch them leave them as they are.
-gestureVars == <<claims, suspends, documents, deskValid, gestureBusy, staleGesture, performThawed, tokenSends>>
+gestureVars == <<claims, suspends, documents, deskValid, gestureBusy, staleGesture, tokenSends>>
 
 Modes == {"observing", "pausing_agent", "control", "paused", "closed"}
 Containers == {"running", "frozen", "closed"}
@@ -182,7 +181,6 @@ Init ==
   /\ closedReopened = FALSE
   /\ lastPublished = "ok"
   /\ staleGesture = FALSE
-  /\ performThawed = FALSE
   /\ tokenSends = 0
 
 (* -------------------------------------------------------------------------- *)
@@ -194,7 +192,7 @@ Init ==
 GestureFrameButDispatch == UNCHANGED <<container, hasViewer, inFlight, claim, claimGen, leaseGen, agentActPc,
                             suspendPc, viewerPc, ctrlPc, ctrlClaimGen, ctrlLeaseGen, inputPc, inputCtrl,
                             inputGen, releaseReadPc, badInputDispatch,
-                            claims, suspends, documents, deskValid, performThawed>>
+                            claims, suspends, documents, deskValid>>
 GestureFrame == GestureFrameButDispatch /\ UNCHANGED badAgentDispatch
 
 \* Independent assertion, as in ActSerialBegin: a gesture step starts on the page only while no
@@ -255,7 +253,7 @@ InspectUnpauseOk ==
   /\ UNCHANGED <<hasViewer, inFlight, claim, claimGen, leaseGen, agentActPc, suspendPc, viewerPc,
                  ctrlPc, ctrlClaimGen, ctrlLeaseGen, inputPc, inputCtrl, inputGen, releaseReadPc,
                  badAgentDispatch, badInputDispatch, claims, suspends, documents, deskValid,
-                 performThawed, approval, queue, staleGesture, tokenSends>>
+                 approval, queue, staleGesture, tokenSends>>
 
 InspectUnpauseFail ==
   /\ serialActive = Tok("inspect")
@@ -415,7 +413,7 @@ PageMoves ==
   /\ UNCHANGED <<mode, generation, container, hasViewer, inFlight, claim, claimGen, leaseGen,
                  queue, serialActive, agentActPc, suspendPc, viewerPc, ctrlPc, ctrlClaimGen, ctrlLeaseGen,
                  inputPc, inputCtrl, inputGen, releaseReadPc, badAgentDispatch, badInputDispatch,
-                 closedReopened, claims, suspends, deskValid, gestureBusy, staleGesture, performThawed, tokenSends>>
+                 closedReopened, claims, suspends, deskValid, gestureBusy, staleGesture, tokenSends>>
 
 \* The desk's guard stops holding: the turn ends, the tool is replaced, or the claim leaves the PC.
 DeskInvalidates ==
@@ -426,7 +424,7 @@ DeskInvalidates ==
                  queue, serialActive, gesturePc, stamp, agentActPc, suspendPc, viewerPc, ctrlPc,
                  ctrlClaimGen, ctrlLeaseGen, inputPc, inputCtrl, inputGen, releaseReadPc,
                  badAgentDispatch, badInputDispatch, closedReopened,
-                 claims, suspends, documents, gestureBusy, staleGesture, performThawed, tokenSends>>
+                 claims, suspends, documents, gestureBusy, staleGesture, tokenSends>>
 
 (* -------------------------------------------------------------------------- *)
 (* 2. act(): agent click / type / navigate / snapshot (lines 311-336)         *)
@@ -546,13 +544,13 @@ SuspendSerialBegin ==
           /\ suspendPc' = "idle"
      ELSE /\ serialActive' = Tok("suspend")
           /\ suspendPc' = "pausing"
-  \* session.suspending = true; session.suspends += 1, before driver.pause(): even a failed freeze counts.
+  \* session.suspending = true; session.freezeAttempts += 1, before driver.pause(): even a failed freeze counts.
   /\ suspends' = IF suspendPc' = "pausing" THEN suspends + 1 ELSE suspends
   /\ UNCHANGED <<mode, generation, container, hasViewer, inFlight, claim, claimGen, leaseGen,
                  approval, gesturePc, stamp, agentActPc, viewerPc, ctrlPc, ctrlClaimGen, ctrlLeaseGen,
                  inputPc, inputCtrl, inputGen, releaseReadPc,
                  badAgentDispatch, badInputDispatch, closedReopened>>
-  /\ UNCHANGED <<claims, documents, deskValid, gestureBusy, staleGesture, performThawed, tokenSends>>
+  /\ UNCHANGED <<claims, documents, deskValid, gestureBusy, staleGesture, tokenSends>>
 
 \* driver.pause() confirms the freeze (lines 424-445): a claim made meanwhile sends the step to the thaw.
 SuspendPauseOk ==
@@ -671,7 +669,7 @@ TakeoverStart(c) ==
   /\ UNCHANGED <<container, hasViewer, inFlight, leaseGen, serialActive, agentActPc, suspendPc,
                  viewerPc, ctrlLeaseGen, inputPc, inputCtrl, inputGen, releaseReadPc,
                  badAgentDispatch, badInputDispatch>>
-  /\ UNCHANGED <<suspends, documents, deskValid, gestureBusy, staleGesture, performThawed, tokenSends>>
+  /\ UNCHANGED <<suspends, documents, deskValid, gestureBusy, staleGesture, tokenSends>>
 
 TakeoverWakeStart(c) ==
   /\ ctrlPc[c] = "idle"
@@ -747,7 +745,7 @@ TakeoverAfterWake(c) ==
   /\ UNCHANGED <<container, hasViewer, inFlight, leaseGen, serialActive, agentActPc, suspendPc,
                  viewerPc, ctrlLeaseGen, inputPc, inputCtrl, inputGen, releaseReadPc,
                  badAgentDispatch, badInputDispatch>>
-  /\ UNCHANGED <<suspends, documents, deskValid, gestureBusy, staleGesture, performThawed, tokenSends>>
+  /\ UNCHANGED <<suspends, documents, deskValid, gestureBusy, staleGesture, tokenSends>>
 
 \* Each agentPaused() awaits its own queued serial promise (tagged by claimGen),
 \* so an earlier timed-out barrier never advances a later request by the same controller.
@@ -1157,6 +1155,6 @@ GestureOncePerToken ==
 
 \* 14. perform() never thaws the container: a stale approval cannot wake a frozen session.
 StaleNeverThaws ==
-  ~performThawed
+  (serialActive = Tok("perform")) => (mode # "paused" /\ container # "frozen")
 
 =============================================================================

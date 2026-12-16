@@ -203,6 +203,8 @@ Une étiquette distincte (`mino.browser-session`) protège les sessions : le net
 - Le journal d’audit n’accepte que des lectures pour `builtin:browser` (contrainte SQLite). Un clic ou une saisie approuvés n’y ont donc pas de ligne : la trace est l’inspection auditée, l’approbation sur le PC et le journal du bureau (`{ event: 'tools', action: 'browser_session_click', … }`). Une ligne d’audit dédiée demande une migration.
 - Le geste du Bot ne vise que le document principal et les contrôles HTML simples. Un cadre, un shadow DOM fermé, un canevas, un contrôle sans rôle ou un élément hors de la vue sont refusés. La personne peut prendre la main.
 - Un clic du Bot a `isTrusted: false`. Une page qui l’exige l’ignore. La distinction de ce résultat (rien n’a bougé, effet incertain) relève de #266 N2.
+- Pendant un geste du Bot et après son refus ou son échec, le même tour ne peut plus ouvrir une session ni naviguer dans une session. Une nouvelle demande sur le PC rétablit ces deux possibilités. Une lecture de la page reste possible.
+- Une modification de la destination, de la méthode ou du formulaire propriétaire annule le geste. La saisie revérifie le champ après la prise du focus, y compris son caractère sensible.
 - Une saisie dans un champ contrôlé qui refuse `insertText` est refusée sans repli.
 - L’approbation vit en mémoire : un redémarrage la ferme avec la session.
 - Un bail sans flux lié reste actif jusqu’à `release`, au retrait ou à la fermeture.

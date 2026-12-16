@@ -91,7 +91,6 @@ export function useAnswer(
 
 const share = (part: number, whole: number) => `${(part / whole) * 100}%`;
 
-/** Frames, over the page image, the one element the Bot asks to touch, where the server measured it. */
 export function TargetMark({ target }: { target: BrowserSessionTarget }) {
   const { x, y, width, height } = target.box;
   return (
@@ -108,7 +107,6 @@ export function TargetMark({ target }: { target: BrowserSessionTarget }) {
   );
 }
 
-/** The row around the element, so the person tells apart two buttons with the same name. */
 export function TargetContext({ target }: { target: BrowserSessionTarget }) {
   if (!target.context) return null;
   return <p className="ez-bss-target-context">Dans : « {target.context} »</p>;

@@ -72,7 +72,6 @@ const failed = (result: Extract<SessionResult, { ok: false }>, what: string): Bu
   },
 });
 const RECEIPT = 'Reçu provisoire : ce refus a consommé le permis de l’action.';
-/** An approved step refused once its permit departed. Until the action has its own right, that refusal still spends the permit. */
 const spent = (result: Extract<SessionResult, { ok: false }>, what: string): BuiltinRun => {
   const run = failed(result, what);
   return run.kind === 'unknown' ? run : { kind: 'answered', reply: { success: false, text: `${run.reply.text} ${RECEIPT}` } };
@@ -126,10 +125,6 @@ export function createBrowserSessionTools(options: { registry: BrowserSessionReg
     return found.ok ? { ok: true, session: found.value } : { ok: false, refusal: refused(`Refus (${what}) : ${found.message}`) };
   }
 
-  /**
-   * Binds the request to one node under the desk's inspection permit, shows it on the PC, then lets `run` act once with the
-   * token of the person's approval. All three count as bridge steps for the pause. The signal goes on, so a turn that ends later still sends nothing.
-   */
   async function propose(
     sessionId: string, session: AgentSession, request: GestureRequest, signal: AbortSignal | undefined, inspect: Inspection, what: string, done: string,
   ): Promise<SessionPrepared> {

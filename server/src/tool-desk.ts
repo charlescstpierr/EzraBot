@@ -650,11 +650,6 @@ export function createActionDesk(options: {
     return readBuiltin(source, read, read.prepare(call.arguments), signal);
   }
 
-  /**
-   * The bounded read a click or typing makes of the page before it asks the PC. It takes a `browser.read` permit of its own,
-   * departed and audited before Chromium is touched: a right or a budget that refuses means no inspection, so no approval and no gesture.
-   * It is not a call of the model: the turn's read slots do not count it.
-   */
   async function inspection<T>(source: ReadSource, tool: SessionTool, read: () => Promise<SessionResult<T>>): Promise<SessionResult<T>> {
     const toolName = `${tool.spec.name}.inspection`;
     const audit = (decision: 'approved_rule' | 'blocked_policy', reason: string) =>
@@ -680,7 +675,6 @@ export function createActionDesk(options: {
   /**
    * A « Navigateur des Bots » step of a PC chat turn, in the conversation of its claim. The store matches the whole claim
    * before the step and again after `prepare`, which may wait minutes for the PC: a claim it does not match reaches nothing.
-   * A gesture gets a one-use guard that checks the same once more, with no wait, just before it leaves.
    */
   async function callSession(
     source: ReadSource, tool: SessionTool, claim: Claim, call: ToolCall, signal: AbortSignal | undefined, takeRead: () => boolean,
@@ -697,10 +691,12 @@ export function createActionDesk(options: {
       return capped;
     }
     const scope: AgentScope = { spaceId: store.spaceId, botId: claim.botId, threadId: claim.chatThreadId, workId: claim.workId, attemptId: claim.attemptId };
-    // The inspection runs only once this turn still reaches the bridge, and the desk is still open.
-    const inspect: Inspection = read => {
+    const inspect: Inspection = async read => {
       const blocked = refusal();
-      return blocked ? Promise.resolve({ ok: false, code: 'denied', message: blocked.text }) : inspection(source, tool, read);
+      if (blocked) return { ok: false, code: 'denied', message: blocked.text };
+      const result = await inspection(source, tool, read);
+      const changed = refusal();
+      return changed ? { ok: false, code: 'denied', message: changed.text } : result;
     };
     const prepared = await tool.prepare(call.arguments, scope, signal, inspect);
     const late = refusal();
@@ -738,6 +734,8 @@ export function createActionDesk(options: {
     if (!services.size && !reads.length && !natives.length && !sessions.length) return undefined;
     const mcpTools = new Map(reads.map(tool => [tool.name, tool]));
     const takeRead = readSlots();
+    let navigationBlocked = false;
+    let pendingGestures = 0;
     return {
       specs: [
         ...grants.map(grant => ({ name: grant.toolSlug, description: grant.description, inputSchema: grant.inputSchema })),
@@ -747,7 +745,23 @@ export function createActionDesk(options: {
       ],
       call: async (call, signal) => {
         const session = sessions.find(tool => tool.spec.name === call.tool);
-        if (session) return callSession(source, session, claim, call, signal, takeRead);
+        if (session) {
+          const navigation = call.tool === 'browser_session_navigate' || call.tool === 'browser_session_open';
+          if (navigation && (navigationBlocked || pendingGestures > 0)) {
+            return { success: false, text: 'Navigation refusée après un geste refusé ou encore en attente. Demandez une nouvelle instruction sur le PC.' };
+          }
+          if (!session.mutating) return callSession(source, session, claim, call, signal, takeRead);
+          pendingGestures++;
+          let succeeded = false;
+          try {
+            const result = await callSession(source, session, claim, call, signal, takeRead);
+            succeeded = result.success;
+            return result;
+          } finally {
+            pendingGestures--;
+            if (!succeeded) navigationBlocked = true;
+          }
+        }
         const native = natives.find(read => read.spec.name === call.tool);
         if (native) {
           if (untrusted && !store.eventReadTools(claim.workId).includes(native.spec.name)) return { success: false, text: 'Lecture refusée : l’abonnement de cet événement ne permet plus cette lecture. Rien n’a été lu.' };

@@ -451,7 +451,6 @@
 .ez-bss-preview.zoomed .ez-bss-preview-view img {
   max-width: none;
 }
-/* The element the Bot asks to touch, framed where the server measured it in the page. */
 .ez-bss-target-mark {
   position: absolute;
   box-sizing: border-box;
