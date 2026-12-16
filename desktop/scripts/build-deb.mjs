@@ -106,7 +106,7 @@ Architecture: amd64
 Installed-Size: ${installedKb}
 Maintainer: EzraBot <noreply@ezrabot.invalid>
 Depends: libgtk-3-0t64 | libgtk-3-0, libnss3, libasound2t64 | libasound2, libgbm1, libxss1, libxkbcommon0, libatk-bridge2.0-0t64 | libatk-bridge2.0-0, libdrm2, libxcomposite1, libxdamage1, libxrandr2, libcups2t64 | libcups2, libsecret-1-0, xdg-utils,
- python3, python3-gi, gir1.2-glib-2.0, gir1.2-gstreamer-1.0, gstreamer1.0-pipewire, gstreamer1.0-plugins-base, gstreamer1.0-plugins-good
+ python3, python3-gi, python3-pil, gir1.2-glib-2.0, gir1.2-gstreamer-1.0, gstreamer1.0-pipewire, gstreamer1.0-plugins-base
 Description: ${description}
  Application de bureau EzraBot : le serveur local et son interface dans
  une fenêtre, avec son propre runtime. Pour que les bots répondent,

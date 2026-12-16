@@ -25,7 +25,7 @@ console.log(info.trimEnd().split('\n').map(line => `# ${line}`).join('\n'));
 check(/^ Package: ezrabot$/m.test(info) && /^ Architecture: amd64$/m.test(info) && new RegExp(`^ Version: ${version}$`, 'm').test(info), 'dpkg-deb -I : ezrabot amd64');
 check(/^ Depends: .*libnss3/m.test(info), 'dépendances système déclarées');
 const depends = execFileSync('dpkg-deb', ['--field', deb, 'Depends'], { encoding: 'utf8' }).split(/[,|]/).map(name => name.trim());
-for (const name of ['python3-gi', 'gir1.2-gstreamer-1.0', 'gstreamer1.0-pipewire', 'gstreamer1.0-plugins-base', 'gstreamer1.0-plugins-good']) {
+for (const name of ['python3-gi', 'python3-pil', 'gir1.2-gstreamer-1.0', 'gstreamer1.0-pipewire', 'gstreamer1.0-plugins-base']) {
   check(depends.includes(name), `partage de fenêtre : dépendance ${name}`);
 }
 

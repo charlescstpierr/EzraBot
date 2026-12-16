@@ -23,7 +23,7 @@ Le paquet installe :
 
 Le paquet n'exige ni `node` ni `npm` dans `PATH`. Le serveur tourne sur le Node 24 intégré à Electron (`ELECTRON_RUN_AS_NODE=1`).
 
-Le partage de fenêtre ajoute ces dépendances Ubuntu : `python3`, `python3-gi`, `gir1.2-glib-2.0`, `gir1.2-gstreamer-1.0`, `gstreamer1.0-pipewire`, `gstreamer1.0-plugins-base` et `gstreamer1.0-plugins-good`. Le paquet installe l'auxiliaire dans `/opt/ezrabot/resources/app/helper/window-share.py`. `gir1.2-gst-plugins-base-1.0` n'est pas nécessaire : l'auxiliaire lit `appsink` par son signal d'action, sans `GstApp` ni `GstVideo`.
+Le partage de fenêtre ajoute ces dépendances Ubuntu : `python3`, `python3-gi`, `python3-pil`, `gir1.2-glib-2.0`, `gir1.2-gstreamer-1.0`, `gstreamer1.0-pipewire` et `gstreamer1.0-plugins-base`. Le paquet installe l'auxiliaire dans `/opt/ezrabot/resources/app/helper/window-share.py`. `gir1.2-gst-plugins-base-1.0` n'est pas nécessaire : l'auxiliaire lit `appsink` par son signal d'action, sans `GstApp` ni `GstVideo`. GNOME envoie la fenêtre avec une marge transparente pour son ombre. L'auxiliaire reçoit chaque image en RGBA, retire seulement cette marge entièrement transparente, pose les pixels en partie transparents sur le gris du fond de l'aperçu, clair ou sombre selon le thème au début du partage, puis encode le JPEG avec Pillow (`python3-pil`). Le noir opaque et les bordures noires de la fenêtre restent. Une image dont la taille ne correspond pas à largeur × hauteur × 4 arrête le partage.
 
 ## Prérequis du moteur
 

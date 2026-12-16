@@ -60,7 +60,8 @@ export function shareUnsupported(platform: NodeJS.Platform, env: NodeJS.ProcessE
   return platform === 'linux' && env.XDG_SESSION_TYPE === 'wayland' && gnome ? null : 'not-gnome-wayland';
 }
 
-const DEPENDENCIES = 'Réinstallez le paquet EzraBot : il demande python3-gi, gir1.2-gstreamer-1.0, gstreamer1.0-pipewire et gstreamer1.0-plugins-good.';
+const DEPENDENCIES =
+  'Réinstallez le paquet EzraBot : il demande python3-gi, python3-pil, gir1.2-gstreamer-1.0, gstreamer1.0-pipewire et gstreamer1.0-plugins-base.';
 const ERROR = 'Le partage s’est arrêté à la suite d’une erreur. Aucune image n’a été gardée.';
 
 /** What the person reads when sharing ends without their asking. Their own stop, in EzraBot or GNOME, says nothing. */

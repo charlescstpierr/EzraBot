@@ -15,8 +15,10 @@ session, when GNOME Shell leaves, when the screen locks, after five idle minutes
 last event is always "ended".
 
 Only GLib, Gio and Gst typelibs are needed: the appsink is driven by its action signal, so GstApp
-and GstVideo stay optional.
+and GstVideo stay optional. Pillow encodes each image: GNOME sends the window with a transparent
+margin for its shadow, which the helper trims before the JPEG.
 """
+import io
 import json
 import os
 import signal
@@ -43,9 +45,12 @@ IDLE_PATH = '/org/gnome/Mutter/IdleMonitor/Core'
 IDLE_LIMIT_MS = 5 * 60 * 1000
 MAX_FPS = 4
 JPEG_QUALITY = 80
+# The JPEG has no alpha: a partly transparent pixel, such as the window's shadow, is drawn over the preview's
+# background, light or dark (--dark), and a fully transparent one becomes that grey whatever colour it hides.
+MATTE = (14, 14, 17) if sys.argv[1:] == ['--dark'] else (243, 243, 246)
 CALL_TIMEOUT_MS = 5000
 FRAME_QUEUE = 'queue leaky=downstream max-size-buffers=1 max-size-time=0 max-size-bytes=0'
-ELEMENTS = ('pipewiresrc', 'queue', 'videoconvert', 'jpegenc', 'appsink')
+ELEMENTS = ('pipewiresrc', 'queue', 'videoconvert', 'appsink')
 
 
 def send(kind, payload):
@@ -63,9 +68,28 @@ try:
     gi.require_version('Gio', '2.0')
     gi.require_version('Gst', '1.0')
     from gi.repository import Gio, GLib, Gst
+    from PIL import Image
 except (ImportError, ValueError):
     event('ended', reason='missing-dependency')
     sys.exit(0)
+
+
+def encode(data, width, height):
+    """One RGBA image as a JPEG cut to its visible part, or None when nothing is visible.
+
+    Only the fully transparent margin is cut: opaque black stays, and so does a black border."""
+    if width <= 0 or height <= 0 or len(data) != width * height * 4:
+        raise ValueError('not a packed RGBA image')
+    image = Image.frombuffer('RGBA', (width, height), data, 'raw', 'RGBA', 0, 1)
+    alpha = image.getchannel('A')
+    box = alpha.getbbox()
+    if box is None:
+        return None
+    flat = Image.new('RGB', (box[2] - box[0], box[3] - box[1]), MATTE)
+    flat.paste(image.crop(box), mask=alpha.crop(box))
+    out = io.BytesIO()
+    flat.save(out, 'JPEG', quality=JPEG_QUALITY)
+    return out.getvalue()
 
 
 def unavailable():
@@ -232,7 +256,7 @@ class Share:
         try:
             self.pipeline = Gst.parse_launch(
                 f'pipewiresrc fd={fd} path={node} always-copy=true do-timestamp=true ! {FRAME_QUEUE} '
-                f'! videoconvert ! jpegenc quality={JPEG_QUALITY} ! appsink name=sink emit-signals=true max-buffers=1 drop=true sync=false')
+                f'! videoconvert ! video/x-raw,format=RGBA ! appsink name=sink emit-signals=true max-buffers=1 drop=true sync=false')
         except GLib.Error:
             os.close(fd)
             self.end('stream-ended')
@@ -250,24 +274,35 @@ class Share:
         sample = sink.emit('pull-sample')
         if sample is None:
             return Gst.FlowReturn.EOS
+        caps = sample.get_caps().get_structure(0)
+        width, height = caps.get_int('width')[1], caps.get_int('height')[1]
         buffer = sample.get_buffer()
         ok, info = buffer.map(Gst.MapFlags.READ)
         if not ok:
             return Gst.FlowReturn.OK
         data = bytes(info.data)
         buffer.unmap(info)
+        try:
+            # A size other than width × height × 4 means padded rows or another format: never guess.
+            if caps.get_string('format') != 'RGBA':
+                raise ValueError('not RGBA')
+            jpeg = encode(data, width, height)
+        except ValueError:
+            GLib.idle_add(self.end, 'stream-ended')
+            return Gst.FlowReturn.ERROR
         # While this streaming thread waits, the leaky queue keeps the newest raw frame.
         self.resume_stream.clear()
         if self.ended:
             return Gst.FlowReturn.FLUSHING
-        GLib.idle_add(self.flush_frame, data)
+        GLib.idle_add(self.flush_frame, jpeg)
         self.resume_stream.wait()
         return Gst.FlowReturn.OK
 
-    def flush_frame(self, data):
+    def flush_frame(self, jpeg):
         if not self.ended:
             try:
-                send(FRAME, data)
+                if jpeg is not None:
+                    send(FRAME, jpeg)
                 GLib.timeout_add(1000 // MAX_FPS, self.resume_stream.set)
             except OSError:
                 self.end('stopped')
