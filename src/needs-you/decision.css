@@ -29,6 +29,9 @@
   background: var(--ez-surface-subtle);
   border: 1px solid var(--ez-border);
 }
+.ez-decision dl > .ez-decision-target {
+  grid-column: 1 / -1;
+}
 .ez-decision dl > div[data-unknown] {
   background: var(--ez-warning-surface);
   border-color: var(--ez-warning);

@@ -205,6 +205,7 @@ test("une carte de décision ne lit que les faits du serveur", () => {
     toolkit: "gmail",
     toolSlug: "GMAIL_SEND_EMAIL",
     accountAlias: "Compte fictif",
+    arguments: {},
     actionClass,
     createdAt: at(id === "send" ? 2 : 1),
   });
@@ -246,12 +247,14 @@ test("une carte de décision ne lit que les faits du serveur", () => {
       proposalId: "send",
       account: "Compte fictif",
       effect: "send",
+      target: { label: "Destinataires", values: [] },
     },
     "tool-approval:mystery": {
       type: "action",
       proposalId: "mystery",
       account: "Compte fictif",
       effect: "unknown",
+      target: { label: "Destinataires", values: [] },
     },
     "publication-approval:pub-3": {
       type: "publication",
@@ -260,6 +263,66 @@ test("une carte de décision ne lit que les faits du serveur", () => {
       carnetN: 2,
     },
     "work-failed:failed": null,
+  });
+});
+
+test("une action montre sa cible depuis ses champs d’adresse, jamais depuis un texte libre", () => {
+  const tool = (id: string, toolSlug: string, args: object) => ({
+    id,
+    state: "open",
+    botId: "nova",
+    threadBotId: "nova",
+    messageId: "bot-message",
+    toolkit: "gmail",
+    toolSlug,
+    accountAlias: "Compte fictif",
+    arguments: args,
+    actionClass: "send",
+    createdAt: at(1),
+  });
+  const summary = buildNeedsYou(
+    pcView({
+      proposals: [
+        tool("mail", "GMAIL_SEND_EMAIL", {
+          recipient_email: "alice@exemple.org",
+          extra_recipients: ["bob@exemple.org"],
+          cc: [],
+          bcc: "",
+          subject: "Objet libre",
+          body: "Texte libre du Bot",
+          api_key: "secret",
+        }),
+        tool("fake", "GMAIL_SEND_EMAIL", {
+          to: "alice@exemple.org\nCopie à tous",
+        }),
+        tool("mixed", "GMAIL_SEND_EMAIL", {
+          to: "alice@exemple.org",
+          cc: ["Équipe entière"],
+        }),
+        tool("slack", "SLACK_SEND_MESSAGE", {
+          channel: "#general",
+          text: "Texte libre du Bot",
+        }),
+        tool("other", "NOTION_CREATE_PAGE", { title: "Page" }),
+      ],
+    }),
+    null,
+  );
+  const targets = Object.fromEntries(
+    summary.attention.map((item) => [
+      item.id,
+      item.decision?.type === "action" ? item.decision.target : undefined,
+    ]),
+  );
+  expect(targets).toEqual({
+    "tool-approval:mail": {
+      label: "Destinataires",
+      values: ["alice@exemple.org", "bob@exemple.org"],
+    },
+    "tool-approval:fake": { label: "Destinataires", values: [] },
+    "tool-approval:mixed": { label: "Destinataires", values: [] },
+    "tool-approval:slack": { label: "Canal", values: ["#general"] },
+    "tool-approval:other": null,
   });
 });
 

@@ -431,6 +431,9 @@ test('a rule judges the live description and tags: a read the provider now calls
     relive({ tags: ['delete'] });
     const tagged = await blocked('Cherche les relevés');
     assert.deepEqual([tagged?.decision, tagged?.actionClass], ['blocked_policy', 'delete']);
+    const view = await app.view();
+    assert.deepEqual([described, tagged].map(entry => find(view, entry?.proposalId ?? '').actionClass), ['delete', 'delete'],
+      'the PC shows the class the policy judged, not the one of the description stored with the grant');
     assert.equal(provider.sent.length, 0, 'unchanged version and schema, yet nothing reaches the provider');
   } finally {
     await app.stop();

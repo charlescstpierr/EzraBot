@@ -18,37 +18,71 @@ export function resolution(proposal: ProposalView): string {
     : "Proposition périmée";
 }
 
+/** The line under a closed proposal. A rejection already says that nothing was published. */
+const AFTER: Record<Exclude<ProposalView["state"], "open">, string> = {
+  approved: " · publiée dans le Carnet.",
+  rejected: "",
+  stale: " · rien n’a été publié.",
+};
+
 /**
- * The publication proposal on screen. It stays on screen when the server withdraws it, so a newer proposal never takes
- * its place unseen. `readOpen` moves to the open proposal, or to the next one when none is open yet.
+ * The publication proposal on screen, and the open one it does not show yet. Once read, a proposal stays on screen
+ * whatever happens to it, so a newer one never takes its place unseen. `readOpen` shows the open proposal, or the next
+ * one to open when none is open yet: the person asked for it.
  */
 export function useReading(proposals: readonly ProposalView[]) {
   const open = proposals.find((proposal) => proposal.state === "open");
   const [readingId, setReadingId] = useState(open?.id ?? null);
-  const latched = proposals.find(({ id }) => id === readingId);
-  const reading = latched?.state === "stale" ? latched : open;
-  if (reading && reading.id !== readingId) setReadingId(reading.id);
-  return { open, reading, readOpen: () => setReadingId(open?.id ?? null) };
+  const [follow, setFollow] = useState(false);
+  if (follow && open) {
+    setFollow(false);
+    setReadingId(open.id);
+  }
+  const reading = proposals.find(({ id }) => id === readingId);
+  return {
+    open,
+    reading,
+    next: open === reading ? undefined : open,
+    readOpen: () => {
+      if (open) setReadingId(open.id);
+      else setFollow(true);
+    },
+  };
 }
 
-/** A withdrawn proposal: nothing to approve, and a way to the newer one. */
-export function Withdrawn({
+/** A closed proposal, a newer one waiting, or both: nothing to approve here, and a way to the newer one. */
+export function Closed({
   proposal,
   next,
   onRead,
 }: {
-  proposal: ProposalView;
+  proposal: ProposalView | undefined;
   next: ProposalView | undefined;
   onRead: () => void;
 }) {
+  if (!proposal && !next) return null;
   return (
-    <div className="ez-doc-approval" data-proposal-id={proposal.id}>
-      <strong role="status">{resolution(proposal)}</strong>
-      <small>Version {proposal.versionN} · rien n’a été publié.</small>
+    <div
+      className="ez-doc-approval"
+      data-proposal-id={proposal?.id}
+      data-state={proposal?.state}
+    >
+      {proposal && proposal.state !== "open" ? (
+        <>
+          <strong role="status">{resolution(proposal)}</strong>
+          <small>
+            Version {proposal.versionN}
+            {AFTER[proposal.state]}
+          </small>
+        </>
+      ) : (
+        <strong role="status">Une proposition de publication attend</strong>
+      )}
       {next && (
         <div className="ez-doc-actions">
           <button type="button" className="ez-doc-btn" onClick={onRead}>
-            Lire la nouvelle proposition · version {next.versionN}
+            {proposal ? "Lire la nouvelle proposition" : "Lire la proposition"}{" "}
+            · version {next.versionN}
           </button>
         </div>
       )}

@@ -19,6 +19,12 @@ export type AttentionKind =
   | "working";
 
 /**
+ * Who or where a known action reaches, from its address fields only. `values` is empty when one of them holds
+ * something else than an address: the target cannot be checked here.
+ */
+export type Target = { label: string; values: string[] };
+
+/**
  * What one open proposal will change, from the server's facts only: never from the Bot's message.
  * `id` of its item is `<kind>:<proposalId>`.
  */
@@ -28,6 +34,8 @@ export type Decision =
       proposalId: string;
       account: string;
       effect: ActionClass;
+      /** Null for an action whose address fields are not known. */
+      target: Target | null;
     }
   | {
       type: "publication";
@@ -126,6 +134,39 @@ function carnetN(view: PcView, workId: string): number | null {
   return published.length ? Math.max(...published) : null;
 }
 
+const EMAIL = /^[^\s@,;<>"]{1,64}@[^\s@,;<>"]{1,253}$/;
+const CHANNEL = /^#?[\w.-]{1,80}$/;
+
+/** The address fields of known actions. Never their subject, their text or anything else the Bot wrote freely. */
+const TARGETS: Partial<
+  Record<string, { label: string; fields: readonly string[]; shape: RegExp }>
+> = {
+  GMAIL_SEND_EMAIL: {
+    label: "Destinataires",
+    fields: ["recipient_email", "to", "extra_recipients", "cc", "bcc"],
+    shape: EMAIL,
+  },
+  SLACK_SEND_MESSAGE: { label: "Canal", fields: ["channel"], shape: CHANNEL },
+};
+
+function targetOf(
+  toolSlug: string,
+  args: Record<string, unknown>,
+): Target | null {
+  const known = TARGETS[toolSlug];
+  if (!known) return null;
+  const values = known.fields.flatMap((field): unknown[] => {
+    const value: unknown = args[field] ?? [];
+    const items: unknown[] = Array.isArray(value) ? value : [value];
+    return items.filter((item) => item !== "");
+  });
+  const checked = values.every(
+    (value): value is string =>
+      typeof value === "string" && known.shape.test(value),
+  );
+  return { label: known.label, values: checked ? values : [] };
+}
+
 const openProposal = (work: WorkView) =>
   work.proposals.some((proposal) => proposal.state === "open");
 
@@ -156,6 +197,7 @@ const RULES: readonly Rule[] = [
             proposalId: proposal.id,
             account: proposal.accountAlias,
             effect: proposal.actionClass,
+            target: targetOf(proposal.toolSlug, proposal.arguments),
           },
         })),
   },

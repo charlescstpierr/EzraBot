@@ -62,7 +62,11 @@ function withProposals(view: PcView, replaced: boolean): PcView {
     toolSlug: actionClass === "send" ? "GMAIL_SEND_EMAIL" : "GMAIL_MYSTERY",
     version: "1",
     schemaSha256: hash("a"),
-    arguments: {},
+    arguments: {
+      to: "alice@exemple.org",
+      subject: "Objet fictif",
+      body: "Texte libre du Bot",
+    },
     fingerprint: hash("f"),
     actionClass,
     state: "open" as const,
@@ -135,8 +139,11 @@ test("une décision montre son effet, attend « Plus tard » après rechargement
   const send = now.getByRole("article", { name: "GMAIL_SEND_EMAIL · gmail" });
   await expect(send).toContainText("MaintenantRien n’est envoyé");
   await expect(send).toContainText("Après confirmationEnvoi · Compte fictif");
+  await expect(send).toContainText("Destinatairesalice@exemple.org");
+  await expect(send).not.toContainText("Texte libre du Bot");
   await expect(send).toContainText("Proposé par");
   const mystery = now.getByRole("article", { name: "GMAIL_MYSTERY · gmail" });
+  await expect(mystery).toContainText("MaintenantEn attente de votre accord");
   await expect(mystery.locator("[data-unknown]")).toHaveText(
     "Après confirmationEffet inconnu · Compte fictif",
   );

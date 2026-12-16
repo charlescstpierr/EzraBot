@@ -21,7 +21,7 @@ import {
   XLSX_MIME,
 } from "./ooxml";
 import { ArtifactPreview, PrintHtml } from "./preview";
-import { resolution, useReading, Withdrawn } from "./reading";
+import { Closed, resolution, useReading } from "./reading";
 import { CopyButton, downloadFile } from "../ui/file-actions";
 
 type ReaderMode = "render" | "code" | "preview";
@@ -390,7 +390,7 @@ export function Publication({
   blocked: string | null;
 }) {
   const current = currentVersion(work);
-  const { open, reading, readOpen } = useReading(work.proposals);
+  const { open, reading, next, readOpen } = useReading(work.proposals);
   const resolved = work.proposals.filter(
     (proposal) => proposal.state !== "open" && proposal !== reading,
   );
@@ -402,21 +402,20 @@ export function Publication({
     !open &&
     (work.state === "review" || work.state === "done") &&
     !published.some((publication) => publication.versionId === current.id);
-  if (!reading && !proposable && !resolved.length && !published.length)
+  if (!reading && !next && !proposable && !resolved.length && !published.length)
     return null;
   return (
     <section className="ez-doc-section">
       <h3>Publication dans le Carnet</h3>
-      {reading?.state === "open" && (
+      {reading?.state === "open" ? (
         <Approval
           key={reading.id}
           port={port}
           proposal={reading}
           blocked={blocked}
         />
-      )}
-      {reading?.state === "stale" && (
-        <Withdrawn proposal={reading} next={open} onRead={readOpen} />
+      ) : (
+        <Closed proposal={reading} next={next} onRead={readOpen} />
       )}
       {proposable && (
         <div className="ez-doc-actions">

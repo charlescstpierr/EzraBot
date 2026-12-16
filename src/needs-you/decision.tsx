@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { TriangleAlert } from "lucide-react";
 import type { ActionClass } from "../../server/src/tools-protocol";
-import type { AttentionItem, Decision } from "./model";
+import type { AttentionItem, Decision, Target } from "./model";
 import "./decision.css";
 
 const EFFECTS: Record<ActionClass, string> = {
@@ -17,7 +17,10 @@ const EFFECTS: Record<ActionClass, string> = {
 function change(decision: Decision): { now: string; after: string } {
   if (decision.type === "action")
     return {
-      now: "Rien n’est envoyé",
+      now:
+        decision.effect === "send"
+          ? "Rien n’est envoyé"
+          : "En attente de votre accord",
       after: `${EFFECTS[decision.effect]} · ${decision.account}`,
     };
   return {
@@ -27,6 +30,14 @@ function change(decision: Decision): { now: string; after: string } {
         : `Carnet : version ${decision.carnetN}`,
     after: `Carnet : version ${decision.versionN}`,
   };
+}
+
+const SHOWN = 3;
+function listed({ values }: Target): string {
+  const more = values.length - SHOWN;
+  const shown = values.slice(0, SHOWN).join(", ");
+  if (more <= 0) return shown;
+  return `${shown} et ${more} ${more > 1 ? "autres" : "autre"}`;
 }
 
 /** One open action or publication: what changes after confirmation, and the choice to look at it now or later. */
@@ -45,6 +56,7 @@ export function DecisionCard({
 }) {
   const { now, after } = change(decision);
   const unknown = decision.type === "action" && decision.effect === "unknown";
+  const target = decision.type === "action" ? decision.target : null;
   return (
     <article
       className="ez-decision"
@@ -70,6 +82,24 @@ export function DecisionCard({
             {after}
           </dd>
         </div>
+        {target && (
+          <div
+            className="ez-decision-target"
+            data-unknown={!target.values.length || undefined}
+          >
+            <dt>{target.label}</dt>
+            <dd>
+              {target.values.length ? (
+                listed(target)
+              ) : (
+                <>
+                  <TriangleAlert size={15} aria-hidden="true" />À vérifier dans
+                  l’action
+                </>
+              )}
+            </dd>
+          </div>
+        )}
       </dl>
       <div className="ez-decision-actions">
         <button type="button" className="black" onClick={onOpen}>
