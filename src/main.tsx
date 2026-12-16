@@ -1032,6 +1032,7 @@ function App() {
           book &&
           slots && (
             <ChatPage
+              largeText={largeText.on}
               port={port}
               botId={route.botId}
               focusMessageId={route.messageId}

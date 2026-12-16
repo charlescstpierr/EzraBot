@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useState } from "react";
 import {
   THEME_STORAGE_KEY,
   applyTheme,
@@ -105,7 +105,7 @@ export function useLargeText(): {
 } {
   const [on, setOnState] = useState(readLargeText);
 
-  useEffect(() => applyLargeText(on), [on]);
+  useLayoutEffect(() => applyLargeText(on), [on]);
 
   useEffect(() => {
     const onStorage = (event: StorageEvent) => {
