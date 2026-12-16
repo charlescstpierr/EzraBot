@@ -102,6 +102,30 @@ const channel = (
   ...change,
 });
 
+const account = (
+  id: string,
+  toolkit: string,
+  status: ToolsView["accounts"][number]["status"],
+): ToolsView["accounts"][number] => ({
+  id,
+  toolkit,
+  alias: `Compte ${toolkit} synthétique`,
+  status,
+  checkedAt: "2026-12-15T00:00:00Z",
+});
+const grant = (botId: string, toolkit: string, accountId: string) => ({
+  id: `g-${toolkit}`,
+  botId,
+  toolkit,
+  accountId,
+  accountAlias: `Compte ${toolkit} synthétique`,
+  toolSlug: `${toolkit.toUpperCase()}_ACTION`,
+  version: "1",
+  schemaSha256: "0".repeat(64),
+  description: "",
+  grantedAt: "2026-12-15T00:00:00Z",
+});
+
 const NO_TOOLS: ToolsView = {
   status: { state: "missing_key" },
   accounts: [],
@@ -173,7 +197,7 @@ test("configuration locale : le moteur et la recherche restent sur le PC ou le r
         source: "settings",
         persistent: true,
         provider: "searxng",
-        baseUrl: "https://recherche.maison.example",
+        baseUrl: "http://127.0.0.1:8888",
         local: true,
       },
     }),
@@ -185,10 +209,27 @@ test("configuration locale : le moteur et la recherche restent sur le PC ou le r
     where: { kind: "pc", label: "Ce PC" },
     control: { to: { page: "characters", botId: "atlas" } },
   });
-  // « local » is the person's declaration about a name: the view says so and guarantees nothing.
   expect(row(input, "web-search").where).toEqual({
-    kind: "remote",
-    label: "recherche.maison.example, déclaré sur ce PC",
+    kind: "pc",
+    label: "Ce PC",
+  });
+  // localhost is a name: the view repeats the declaration and claims neither this PC nor a remote host.
+  const named = base({
+    ...input,
+    integrations: integrations({
+      webSearch: {
+        configured: true,
+        source: "settings",
+        persistent: true,
+        provider: "searxng",
+        baseUrl: "http://localhost:8888",
+        local: true,
+      },
+    }),
+  });
+  expect(row(named, "web-search").where).toEqual({
+    kind: "unknown",
+    label: "localhost, déclaré sur ce PC",
   });
 });
 
@@ -236,8 +277,13 @@ test("configuration mixte : chaque moteur configuré a sa ligne, les autres sont
   const groups = accessGroups(input);
   expect(row(input, "engine")).toMatchObject({
     service: "Moteur de Mino : OpenAI",
-    status: "Actif, moteur par défaut",
+    status: "Actif pour les conversations, moteur par défaut",
     where: { kind: "remote", label: "passerelle.exemple-distant.net" },
+  });
+  expect(row(input, "engine-doc")).toMatchObject({
+    service: "Documents de Mino : Codex",
+    state: "off",
+    status: "Non configuré : aucun envoi",
   });
   expect(row(input, "engine-local")).toMatchObject({
     state: "on",
@@ -310,6 +356,7 @@ test("la mémoire, les canaux et Composio suivent le Bot choisi", () => {
   const tools: ToolsView = {
     ...NO_TOOLS,
     status: { state: "ready" },
+    accounts: [account("ca_1", "gmail", "ACTIVE")],
     grants: {
       atlas: [
         {
@@ -477,7 +524,6 @@ test("seules les plages littérales comptent : un nom ou une adresse voisine res
     "nas.local",
     "pc.tail0000.ts.net",
     "service.internal",
-    "localhost",
     "10.0.0.8.exemple-distant.net",
   ])
     expect(whereOf(`https://${host}/`).kind, host).toBe("remote");
@@ -571,4 +617,132 @@ test("un réglage absent ne contredit pas un diagnostic actif", () => {
     state: "on",
     where: { kind: "remote", label: "api.telegram.org" },
   });
+});
+
+test("sans moteur choisi, un Bot parle par le moteur par défaut et écrit ses documents avec Codex", () => {
+  const NOVA = bot("nova", "Nova");
+  const diagnostics = {
+    providers: engines(["codex", "local"], "local"),
+    reads: NO_READS,
+  };
+  const input = base({
+    bots: [MINO, ATLAS, NOVA],
+    diagnostics,
+    providers: providers({ local: { baseUrl: "http://127.0.0.1:11434/v1" } }),
+  });
+  expect(row(input, "engine")).toMatchObject({
+    service: "Moteur de Mino : Local (Ollama / vLLM)",
+    state: "on",
+    status: "Actif pour les conversations, moteur par défaut",
+    where: { kind: "pc" },
+  });
+  expect(row(input, "engine-doc")).toMatchObject({
+    service: "Documents de Mino : Codex",
+    state: "on",
+    status: "Actif pour les documents",
+    where: { kind: "unknown" },
+  });
+  // Codex is never shown idle while it writes the documents of a Bot.
+  for (const r of rows(input).values())
+    if (r.service.includes("Codex")) expect(r.state, r.id).toBe("on");
+  // Viewed from a pinned Bot, both uses of the others stay visible.
+  const atlas = base({ ...input, bot: ATLAS });
+  expect(rows(atlas).has("engine-doc")).toBe(false);
+  expect(row(atlas, "engine")).toMatchObject({
+    service: "Moteur d’Atlas : Local (Ollama / vLLM)",
+    status: "Actif, choisi pour ce Bot",
+  });
+  expect(row(atlas, "engine-codex")).toMatchObject({
+    state: "on",
+    status: "Documents de Mino, Nova",
+  });
+  // A pinned engine serves both uses.
+  const pinned = base({ ...input, bot: ATLAS, bots: [ATLAS] });
+  expect(row(pinned, "engine-codex")).toMatchObject({
+    state: "off",
+    status: "Configuré, aucun Bot ne l’utilise",
+  });
+  // Without Codex, the documents of an unpinned Bot send nothing.
+  const noCodex = base({
+    ...input,
+    diagnostics: { providers: engines(["local"], "local"), reads: NO_READS },
+  });
+  expect(row(noCodex, "engine-doc")).toMatchObject({
+    state: "off",
+    status: "Non configuré : aucun envoi",
+    where: { kind: "none" },
+  });
+  // A default engine other than Codex used by others for conversations only.
+  const openai = base({
+    bot: bot("atlas", "Atlas", { engine: "codex" }),
+    bots: [MINO, bot("atlas", "Atlas", { engine: "codex" })],
+    diagnostics: {
+      providers: engines(["codex", "openai"], "openai"),
+      reads: NO_READS,
+    },
+    providers: providers({ openai: {} }),
+  });
+  expect(row(openai, "engine-openai").status).toBe("Conversations de Mino");
+});
+
+test("la mémoire longue couvre tous les fils du Bot, pas seulement le fil ouvert", () => {
+  const input = base({
+    bot: bot("atlas", "Atlas", {
+      memoryScope: { label: "Atlas", state: "active" },
+    }),
+    memory: { state: "ready", budget: null },
+  });
+  const data = row(input, "memory").data;
+  expect(data).toContain("fils d’Atlas");
+  expect(data).not.toContain("ce fil");
+});
+
+test("Composio n’agit qu’avec un compte actif : un compte expiré ou absent ne donne aucun droit actif", () => {
+  const tools = (accounts: ToolsView["accounts"]): ToolsView => ({
+    ...NO_TOOLS,
+    status: { state: "ready" },
+    accounts,
+    grants: {
+      mino: [grant("mino", "gmail", "ca_g"), grant("mino", "slack", "ca_s")],
+    },
+  });
+  for (const accounts of [
+    [account("ca_g", "gmail", "EXPIRED"), account("ca_s", "slack", "REVOKED")],
+    [],
+  ]) {
+    const r = row(base({ tools: tools(accounts) }), "composio");
+    expect(r.state).toBe("off");
+    expect(r.status).toBe("Aucun droit actif : reconnectez gmail, slack");
+    expect(r.where).toEqual({ kind: "none", label: "Aucune" });
+    expect(r.data).toBe("Rien tant qu’aucun compte n’est actif");
+  }
+  const partly = row(
+    base({
+      tools: tools([
+        account("ca_g", "gmail", "ACTIVE"),
+        account("ca_s", "slack", "EXPIRED"),
+      ]),
+    }),
+    "composio",
+  );
+  expect(partly).toMatchObject({
+    state: "on",
+    status: "Mino peut agir sur gmail",
+    where: { kind: "remote", label: "backend.composio.dev, puis gmail" },
+  });
+});
+
+test("le Navigateur des Bots se règle dans Intégrations, où vit Podman", () => {
+  expect(row(base(), "browser").control).toEqual({
+    label: "Intégrations › Podman",
+    to: { page: "governance", tab: "integrations" },
+  });
+});
+
+test("localhost est un nom : la vue ne le dit ni sur ce PC ni hors de ce PC", () => {
+  for (const host of ["localhost", "app.localhost"])
+    expect(whereOf(`http://${host}:8888/v1`)).toEqual({
+      kind: "unknown",
+      label: `${host}, non vérifié`,
+    });
 });

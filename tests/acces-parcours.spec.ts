@@ -163,7 +163,7 @@ async function serve(page: Page, s: Settings) {
                     source: "settings",
                     persistent: true,
                     provider: "searxng",
-                    baseUrl: "https://recherche.maison.example",
+                    baseUrl: "http://127.0.0.1:8888",
                     local: true,
                   }
                 : { configured: false, source: null, persistent: false },
@@ -289,7 +289,12 @@ test("Préférences › Droits et accès montre, pour chaque service, son état,
 
   const engine = rowOf(page, /^Moteur de Mino/);
   await expect(engine).toContainText("Passerelle API");
-  await expect(engine).toContainText("Actif, moteur par défaut");
+  await expect(engine).toContainText(
+    "Actif pour les conversations, moteur par défaut",
+  );
+  await expect(rowOf(page, "Documents de Mino : Codex")).toContainText(
+    "Non configuré : aucun envoi",
+  );
   await expect(engine).toContainText("llm.exemple-distant.net");
   await expect(engine).toContainText("Messages du fil");
   await expect(rowOf(page, "Local (Ollama / vLLM)")).toContainText("Ce PC");
@@ -307,9 +312,7 @@ test("Préférences › Droits et accès montre, pour chaque service, son état,
   await expect(page.locator(".ez-access > p")).toHaveText(
     "Ce qui peut quitter ce PC, service par service.",
   );
-  await expect(rowOf(page, "Recherche web")).toContainText(
-    "recherche.maison.example, déclaré sur ce PC",
-  );
+  await expect(rowOf(page, "Recherche web")).toContainText("Ce PC");
   await expect(rowOf(page, "Navigateur des Bots")).toContainText("Disponible");
   await expect(rowOf(page, "Dictée vocale")).toContainText(
     "Inconnue, service vocal du navigateur",
@@ -321,8 +324,8 @@ test("Préférences › Droits et accès montre, pour chaque service, son état,
     "Aucun droit pour Mino",
   );
   for (const article of await page.getByRole("article").all()) {
-    await expect(article.getByText("Vers")).toBeVisible();
-    await expect(article.getByText("Données")).toBeVisible();
+    await expect(article.getByText("Vers", { exact: true })).toBeVisible();
+    await expect(article.getByText("Données", { exact: true })).toBeVisible();
     await expect(article.locator(".ez-access-control")).toBeVisible();
   }
   // No content, key or token: the page shows hosts only.
@@ -375,9 +378,7 @@ test("la vue suit le Bot choisi, une activation faite ailleurs et une lecture qu
   ];
   await page.evaluate(() => window.dispatchEvent(new Event("focus")));
   await expect(rowOf(page, "Recherche web")).toContainText("Coupée");
-  await expect(rowOf(page, "Recherche web")).not.toContainText(
-    "recherche.maison",
-  );
+  await expect(rowOf(page, "Recherche web")).not.toContainText("Ce PC");
   await expect(rowOf(page, "Telegram")).toContainText("Arrêté");
 
   // A read that fails: unknown, never the previous answer.
@@ -462,6 +463,19 @@ test("chaque réglage s’ouvre depuis sa ligne", async ({ page }) => {
     "aria-selected",
     "true",
   );
+
+  // The Bots' browser runs in Podman, set in Gouvernance › Intégrations.
+  await openAccess(page);
+  await rowOf(page, "Navigateur des Bots")
+    .getByRole("button", { name: "Intégrations › Podman" })
+    .click();
+  await expect(page.locator("#ez-gov-tab-integrations")).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
+  await expect(
+    page.getByText("Podman (Navigateur isolé et bac à sable)"),
+  ).toBeVisible();
 
   await openAccess(page);
   await rowOf(page, /^Moteur de Mino/)
