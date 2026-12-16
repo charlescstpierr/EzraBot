@@ -3,13 +3,16 @@
 
   python3 -I fake-portal.py <scenario> <log file> [<PipeWire node id>]
 
-It owns org.freedesktop.portal.Desktop and, unless the scenario says otherwise, the GNOME names that give
-the independent stop. Each portal call is written to the log file as one JSON line. OpenPipeWireRemote
+It owns org.freedesktop.portal.Desktop and, unless the scenario says otherwise, GNOME Shell, Mutter's
+ScreenCast and IdleMonitor, with the properties and methods the helper reads. Each portal call and each idle
+watch is written to the log file as one JSON line. OpenPipeWireRemote
 hands over a socket to $XDG_RUNTIME_DIR/pipewire-0, a private PipeWire, when one runs there.
 It prints "ready" once every name is owned.
 
-Scenarios: window, monitor, missing-type, two-windows, cancel, hold (the dialog stays open), gnome-stop
-(GNOME closes the session), portal-crash, lock, no-window, no-shell, old.
+Scenarios: window, static (the window that rarely changes), monitor, missing-type, two-windows, cancel,
+hold (the dialog stays open), gnome-stop (GNOME closes the session), portal-crash (the portal leaves, GNOME Shell stays), shell-quits (GNOME Shell
+leaves, the portal stays), lock, idle, no-window, no-shell, mute-shell (the name is owned, nothing answers),
+no-idle, old.
 """
 import json
 import os
@@ -37,13 +40,23 @@ XML = '''<node>
 </interface>
 <interface name="org.freedesktop.portal.Request"><method name="Close"/></interface>
 <interface name="org.freedesktop.portal.Session"><method name="Close"/></interface>
+<interface name="org.gnome.Shell"><property name="ShellVersion" type="s" access="read"/></interface>
+<interface name="org.gnome.Mutter.ScreenCast"><property name="Version" type="i" access="read"/></interface>
+<interface name="org.gnome.Mutter.IdleMonitor">
+  <method name="GetIdletime"><arg type="t" direction="out"/></method>
+  <method name="AddIdleWatch"><arg type="t" direction="in"/><arg type="u" direction="out"/></method>
+  <method name="RemoveWatch"><arg type="u" direction="in"/></method>
+  <signal name="WatchFired"><arg type="u"/></signal>
+</interface>
 </node>'''
 INFO = Gio.DBusNodeInfo.new_for_xml(XML)
-SCREENCAST, REQUEST, SESSION = INFO.interfaces
+SCREENCAST, REQUEST, SESSION, SHELL, MUTTER_SCREENCAST, IDLE_MONITOR = INFO.interfaces
+IDLE_PATH = '/org/gnome/Mutter/IdleMonitor/Core'
 
 bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
 loop = GLib.MainLoop()
 objects = []
+watches = []
 
 
 def log(**entry):
@@ -101,9 +114,29 @@ def after_start(sender, session):
     if SCENARIO == 'gnome-stop':
         later(1500, lambda: bus.emit_signal(sender, session, 'org.freedesktop.portal.Session', 'Closed', GLib.Variant('(a{sv})', ({},))))
     elif SCENARIO == 'portal-crash':
-        later(1500, lambda: os._exit(1))
+        later(1500, lambda: release('org.freedesktop.portal.Desktop'))
+    elif SCENARIO == 'shell-quits':
+        later(1500, lambda: release('org.gnome.Shell'))
     elif SCENARIO == 'lock':
         later(1500, lambda: bus.emit_signal(None, '/org/gnome/ScreenSaver', 'org.gnome.ScreenSaver', 'ActiveChanged', GLib.Variant('(b)', (True,))))
+    elif SCENARIO == 'idle':
+        later(1500, lambda: [bus.emit_signal(None, IDLE_PATH, IDLE_MONITOR.name, 'WatchFired', GLib.Variant('(u)', (w,))) for w in watches])
+
+
+def release(name):
+    bus.call_sync('org.freedesktop.DBus', '/org/freedesktop/DBus', 'org.freedesktop.DBus', 'ReleaseName', GLib.Variant('(s)', (name,)),
+                  GLib.VariantType('(u)'), Gio.DBusCallFlags.NONE, -1, None)
+
+
+def on_idle_call(_conn, _sender, _path, _iface, method, params, invocation):
+    if method == 'GetIdletime':
+        invocation.return_value(GLib.Variant('(t)', (1200,)))
+    elif method == 'AddIdleWatch':
+        watches.append(len(watches) + 7)
+        log(call='AddIdleWatch', options={'interval': params.unpack()[0]})
+        invocation.return_value(GLib.Variant('(u)', (watches[-1],)))
+    else:
+        invocation.return_value(None)
 
 
 def on_call(_conn, sender, _path, _iface, method, params, invocation):
@@ -136,9 +169,16 @@ def on_get(_conn, _sender, _path, _iface, name):
 
 
 bus.register_object(PATH, SCREENCAST, on_call, on_get, None)
+if SCENARIO != 'mute-shell':
+    bus.register_object('/org/gnome/Shell', SHELL, None, lambda *_: GLib.Variant('s', '50.0'), None)
+bus.register_object('/org/gnome/Mutter/ScreenCast', MUTTER_SCREENCAST, None, lambda *_: GLib.Variant('i', 4), None)
+if SCENARIO != 'no-idle':
+    bus.register_object(IDLE_PATH, IDLE_MONITOR, on_idle_call, None, None)
 names = ['org.freedesktop.portal.Desktop', 'org.gnome.ScreenSaver']
 if SCENARIO != 'no-shell':
     names += ['org.gnome.Shell', 'org.gnome.Mutter.ScreenCast']
+if SCENARIO != 'no-idle':
+    names.append('org.gnome.Mutter.IdleMonitor')
 for name in names:
     reply = bus.call_sync('org.freedesktop.DBus', '/org/freedesktop/DBus', 'org.freedesktop.DBus', 'RequestName', GLib.Variant('(su)', (name, 4)),
                           GLib.VariantType('(u)'), Gio.DBusCallFlags.NONE, -1, None)

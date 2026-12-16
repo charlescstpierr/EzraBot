@@ -7,26 +7,32 @@ import type { HelperCallbacks, HelperEndReason, HelperMessage, ShareHelper } fro
 
 export type ShareKind = 'idle' | 'selecting' | 'previewing' | 'stopping';
 
-export type StopReason =
-  | HelperEndReason
-  | 'user' | 'preview-closed' | 'helper-exit' | 'protocol' | 'timeout' | 'idle' | 'suspend' | 'quit' | 'no-preview';
+export type PreviewStop = 'user' | 'preview-closed' | 'preview-failed';
 
-/** The isolated preview window. Its Arrêter button and its close box call `onStop`. */
+export type StopReason =
+  | HelperEndReason | PreviewStop
+  | 'helper-exit' | 'protocol' | 'timeout' | 'no-frame' | 'suspend' | 'quit' | 'no-preview';
+
+export type PreviewEvents = {
+  /** The page is loaded and its Arrêter button listens. Only then does the helper start. */
+  ready(): void;
+  /** An image was decoded and drawn. */
+  painted(): void;
+  stop(reason: PreviewStop): void;
+};
+
 export type SharePreview = {
-  previewing(): void;
+  chosen(): void;
   frame(jpeg: Buffer): void;
   /** Destroys the window and the images it holds. */
   close(): void;
 };
 
-export type IdleState = 'active' | 'idle' | 'locked' | 'unknown';
-
 export type WindowShareDeps = {
   /** Why sharing cannot start on this desktop, checked before any window or process opens. */
   unsupported(): StopReason | null;
-  openPreview(onStop: (reason: 'user' | 'preview-closed') => void): SharePreview;
+  openPreview(events: PreviewEvents): SharePreview;
   spawnHelper(callbacks: HelperCallbacks): ShareHelper;
-  idleState(): IdleState;
   onChange(kind: ShareKind): void;
   onEnded(reason: StopReason): void;
   log(event: Record<string, unknown>): void;
@@ -40,13 +46,13 @@ export type WindowShare = {
   dispose(): Promise<void>;
 };
 
+export const PREVIEW_READY_MS = 5_000;
 /** The helper must reach the GNOME dialog within this delay. The person's own choice has no limit. */
 export const HELPER_START_MS = 10_000;
+/** After GNOME answers, the first image must be drawn within this delay. Later images may never come: a still window sends none. */
+export const FIRST_FRAME_MS = 5_000;
 /** After a stop request, the helper has this long to close the portal session before SIGKILL. */
 export const STOP_GRACE_MS = 1_000;
-export const IDLE_CHECK_MS = 5_000;
-/** Seconds without keyboard or mouse input before the sharing stops on its own. */
-export const IDLE_LIMIT_S = 300;
 
 /** Only GNOME on Wayland gives one window through the portal and its own stop button in the top bar. */
 export function shareUnsupported(platform: NodeJS.Platform, env: NodeJS.ProcessEnv): StopReason | null {
@@ -65,12 +71,16 @@ const ENDED_MESSAGES: Partial<Record<StopReason, string>> = {
   'suspend': 'Le partage s’est arrêté à la mise en veille.',
   'stream-ended': 'La fenêtre partagée n’est plus disponible.',
   'invalid-source': 'GNOME n’a pas renvoyé une seule fenêtre. Le partage est refusé : rien n’a été affiché.',
+  'no-frame': 'La fenêtre choisie n’a envoyé aucune image. Le partage est arrêté.',
+  'gnome-lost': 'GNOME Shell ne répond plus. Le partage est arrêté.',
   'missing-dependency': DEPENDENCIES,
   'not-gnome-wayland': 'Le partage de fenêtre demande une session GNOME sous Wayland.',
   'missing-portal': 'Le portail de capture d’écran de GNOME est absent ou trop ancien.',
   'no-window-source': 'Le portail de GNOME ne propose pas le partage d’une seule fenêtre.',
   'no-independent-stop': 'GNOME ne peut pas arrêter ce partage de son côté. Le partage est refusé.',
+  'no-idle-monitor': 'GNOME ne signale pas l’inactivité. Le partage est refusé.',
   'no-preview': 'La fenêtre d’aperçu ne peut pas s’ouvrir. Le partage est refusé.',
+  'preview-failed': 'La fenêtre d’aperçu ne répond plus. Le partage est arrêté.',
   'portal-error': ERROR,
   'helper-exit': ERROR,
   'protocol': ERROR,
@@ -81,12 +91,14 @@ export function endedMessage(reason: StopReason): string | null {
   return ENDED_MESSAGES[reason] ?? null;
 }
 
+type Step = 'preview' | 'helper' | 'dialog' | 'stream' | 'live';
+
 type Active = {
+  step: Step;
   helper: ShareHelper | null;
-  preview: SharePreview;
+  preview: SharePreview | null;
   stopReason: StopReason | null;
-  portalShown: boolean;
-  timers: NodeJS.Timeout[];
+  timer?: NodeJS.Timeout;
 };
 
 /** The whole sharing state. `active` is null exactly when `kind` is idle. */
@@ -103,9 +115,23 @@ function report(owner: Owner, reason: StopReason): void {
   owner.deps.onEnded(reason);
 }
 
+function live(owner: Owner, current: Active): boolean {
+  return owner.active === current && current.stopReason === null;
+}
+
+function advance(owner: Owner, current: Active, step: Step): void {
+  current.step = step;
+  owner.deps.log({ event: 'share-step', step });
+}
+
+function arm(owner: Owner, current: Active, ms: number, reason: StopReason): void {
+  clearTimeout(current.timer);
+  current.timer = setTimeout(() => stopActive(owner, current, reason), ms);
+}
+
 function finish(owner: Owner, current: Active): void {
   if (owner.active !== current) return;
-  for (const timer of current.timers) clearTimeout(timer);
+  clearTimeout(current.timer);
   owner.active = null;
   set(owner, 'idle');
   report(owner, current.stopReason ?? 'helper-exit');
@@ -113,36 +139,61 @@ function finish(owner: Owner, current: Active): void {
 }
 
 function stopActive(owner: Owner, current: Active, reason: StopReason): void {
-  if (owner.active !== current || current.stopReason !== null) return;
+  if (!live(owner, current)) return;
   current.stopReason = reason;
-  for (const timer of current.timers) clearTimeout(timer);
+  clearTimeout(current.timer);
   // The images leave with the window, before the helper has even ended.
-  current.preview.close();
+  current.preview?.close();
   set(owner, 'stopping');
   if (!current.helper) {
     finish(owner, current);
     return;
   }
   current.helper.stop();
-  current.timers = [setTimeout(() => current.helper?.kill(), STOP_GRACE_MS)];
+  current.timer = setTimeout(() => current.helper?.kill(), STOP_GRACE_MS);
 }
 
-/** Each message is valid in one state only: anything out of order stops the sharing. */
+/** Each message is valid in one step only: anything out of order stops the sharing. */
 function onMessage(owner: Owner, current: Active, message: HelperMessage): void {
-  if (owner.active !== current || current.stopReason !== null) return;
+  if (!live(owner, current)) return;
   if (message.event === 'ended') {
     stopActive(owner, current, message.reason);
-  } else if (message.event === 'selecting' && owner.kind === 'selecting' && !current.portalShown) {
-    current.portalShown = true;
-    clearTimeout(current.timers.shift());
-  } else if (message.event === 'started' && owner.kind === 'selecting' && current.portalShown) {
-    set(owner, 'previewing');
-    current.preview.previewing();
-  } else if (message.event === 'frame' && owner.kind === 'previewing') {
-    current.preview.frame(message.jpeg);
+  } else if (message.event === 'selecting' && current.step === 'helper') {
+    advance(owner, current, 'dialog');
+    clearTimeout(current.timer);
+  } else if (message.event === 'started' && current.step === 'dialog') {
+    advance(owner, current, 'stream');
+    arm(owner, current, FIRST_FRAME_MS, 'no-frame');
+    current.preview?.chosen();
+  } else if (message.event === 'frame' && (current.step === 'stream' || current.step === 'live')) {
+    current.preview?.frame(message.jpeg);
   } else {
     stopActive(owner, current, 'protocol');
   }
+}
+
+function spawnHelper(owner: Owner, current: Active): void {
+  if (!live(owner, current) || current.step !== 'preview') return;
+  advance(owner, current, 'helper');
+  arm(owner, current, HELPER_START_MS, 'timeout');
+  try {
+    current.helper = owner.deps.spawnHelper({
+      onMessage: message => onMessage(owner, current, message),
+      onExit: ({ protocol }) => {
+        stopActive(owner, current, protocol ? 'protocol' : 'helper-exit');
+        finish(owner, current);
+      },
+    });
+  } catch {
+    stopActive(owner, current, 'helper-exit');
+  }
+}
+
+function painted(owner: Owner, current: Active): void {
+  if (!live(owner, current) || current.step !== 'stream') return;
+  advance(owner, current, 'live');
+  clearTimeout(current.timer);
+  set(owner, 'previewing');
 }
 
 function start(owner: Owner): void {
@@ -153,29 +204,20 @@ function start(owner: Owner): void {
     report(owner, refusal);
     return;
   }
-  // The preview, with its Arrêter button, exists before GNOME asks anything: without it, no sharing.
-  let current: Active | null = null;
-  const preview = deps.openPreview(reason => { if (current) stopActive(owner, current, reason); });
-  const self: Active = { helper: null, preview, stopReason: null, portalShown: false, timers: [] };
-  current = self;
-  owner.active = self;
+  const current: Active = { step: 'preview', helper: null, preview: null, stopReason: null };
+  owner.active = current;
   set(owner, 'selecting');
-  const idleCheck = setInterval(() => {
-    const state = deps.idleState();
-    if (state === 'idle' || state === 'locked') stopActive(owner, self, state);
-  }, IDLE_CHECK_MS);
-  self.timers = [setTimeout(() => stopActive(owner, self, 'timeout'), HELPER_START_MS), idleCheck];
+  arm(owner, current, PREVIEW_READY_MS, 'no-preview');
   try {
-    self.helper = deps.spawnHelper({
-      onMessage: message => onMessage(owner, self, message),
-      onExit: ({ protocol }) => {
-        if (self.stopReason === null) stopActive(owner, self, protocol ? 'protocol' : 'helper-exit');
-        finish(owner, self);
-      },
+    current.preview = deps.openPreview({
+      ready: () => spawnHelper(owner, current),
+      painted: () => painted(owner, current),
+      stop: reason => stopActive(owner, current, reason),
     });
   } catch {
-    stopActive(owner, self, 'helper-exit');
+    stopActive(owner, current, 'no-preview');
   }
+  if (current.stopReason !== null) current.preview?.close();
 }
 
 export function createWindowShare(deps: WindowShareDeps): WindowShare {

@@ -1,20 +1,17 @@
 import { ipcRenderer } from 'electron';
 
 // The preview page has no script and the preload exposes nothing to it. This isolated world draws the
-// newest image and, on a real click (isTrusted), asks main to stop. The sandbox loads no other local
-// file, so the channel names are repeated in share-preview.ts.
+// images and, on a real click (isTrusted), asks main to stop. The sandbox loads no other local file, so
+// the channel names are repeated in share-preview.ts.
 const VIEW_CHANNEL = 'share:view';
+const READY_CHANNEL = 'share:ready';
+const PAINTED_CHANNEL = 'share:painted';
 const STOP_CHANNEL = 'share:stop';
 
-type View = { kind: 'previewing' } | { kind: 'frame'; jpeg: string };
+type View = { kind: 'chosen' } | { kind: 'frame'; jpeg: string };
 
-let latest: View | null = null;
-let paint: ((view: View) => void) | null = null;
-
-ipcRenderer.on(VIEW_CHANNEL, (_event, view: View) => {
-  latest = view;
-  paint?.(view);
-});
+/** Resolves after the next frame was painted: the first callback runs before that paint, the second after it. */
+const afterPaint = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
 
 document.addEventListener('DOMContentLoaded', () => {
   const stop = document.getElementById('stop');
@@ -23,14 +20,18 @@ document.addEventListener('DOMContentLoaded', () => {
   if (!(stop instanceof HTMLButtonElement) || !hint || !(image instanceof HTMLImageElement)) return;
   stop.addEventListener('click', event => { if (event.isTrusted) ipcRenderer.send(STOP_CHANNEL); });
   stop.focus();
-  paint = view => {
-    if (view.kind === 'previewing') {
+  ipcRenderer.on(VIEW_CHANNEL, (_event, view: View) => {
+    if (view.kind === 'chosen') {
       hint.textContent = 'Fenêtre choisie. L’image arrive…';
       return;
     }
     image.src = `data:image/jpeg;base64,${view.jpeg}`;
-    image.hidden = false;
-    hint.hidden = true;
-  };
-  if (latest) paint(latest);
+    void image.decode().then(async () => {
+      image.hidden = false;
+      hint.hidden = true;
+      await afterPaint();
+      ipcRenderer.send(PAINTED_CHANNEL, true);
+    }, () => ipcRenderer.send(PAINTED_CHANNEL, false));
+  });
+  ipcRenderer.send(READY_CHANNEL);
 }, { once: true });

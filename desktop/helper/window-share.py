@@ -11,7 +11,8 @@ The helper asks the ScreenCast portal for a single window (types=WINDOW, multipl
 persist_mode=0: no restore token is ever asked for or kept), checks that the portal really returned
 one window, then reads its PipeWire stream locally. It has no other output: no file, no network.
 It ends the portal session and exits when its standard input closes, on SIGTERM, when GNOME closes the
-session, when the screen locks, or on any doubt. The last event is always "ended".
+session, when GNOME Shell leaves, when the screen locks, after five idle minutes, or on any doubt. The
+last event is always "ended".
 
 Only GLib, Gio and Gst typelibs are needed: the appsink is driven by its action signal, so GstApp
 and GstVideo stay optional.
@@ -33,8 +34,13 @@ SCREENCAST = 'org.freedesktop.portal.ScreenCast'
 REQUEST = 'org.freedesktop.portal.Request'
 SESSION = 'org.freedesktop.portal.Session'
 SOURCE_WINDOW = 2
-# GNOME Shell shows its own screen sharing indicator, with a stop button, for every Mutter screen cast.
-INDEPENDENT_STOP = ('org.gnome.Shell', 'org.gnome.Mutter.ScreenCast')
+# GNOME Shell shows its own screen sharing indicator, with a stop, for every Mutter screen cast
+# (js/ui/status/remoteAccess.js). No D-Bus API says the indicator is visible: both must answer, and stay.
+SHELL = 'org.gnome.Shell'
+MUTTER_SCREENCAST = 'org.gnome.Mutter.ScreenCast'
+IDLE_MONITOR = 'org.gnome.Mutter.IdleMonitor'
+IDLE_PATH = '/org/gnome/Mutter/IdleMonitor/Core'
+IDLE_LIMIT_MS = 5 * 60 * 1000
 MAX_FPS = 4
 JPEG_QUALITY = 80
 CALL_TIMEOUT_MS = 5000
@@ -84,6 +90,7 @@ class Share:
         self.ended = False
         self.lock = threading.Lock()
         self.pending_frame = None
+        self.idle_watch = None
 
     def token(self):
         self.tokens += 1
@@ -94,15 +101,23 @@ class Share:
                                    GLib.VariantType('(v)'), Gio.DBusCallFlags.NONE, CALL_TIMEOUT_MS, None)
         return reply.unpack()[0]
 
-    def has_owner(self, name):
-        reply = self.bus.call_sync('org.freedesktop.DBus', '/org/freedesktop/DBus', 'org.freedesktop.DBus', 'NameHasOwner', GLib.Variant('(s)', (name,)),
-                                   GLib.VariantType('(b)'), Gio.DBusCallFlags.NONE, CALL_TIMEOUT_MS, None)
-        return reply.unpack()[0]
+    def idle_call(self, method, args, reply):
+        return self.bus.call_sync(IDLE_MONITOR, IDLE_PATH, IDLE_MONITOR, method, args, GLib.VariantType(reply),
+                                  Gio.DBusCallFlags.NONE, CALL_TIMEOUT_MS, None).unpack()[0]
 
     def refusal(self):
-        """Checks the portal before any dialog: one window must be possible and GNOME must be able to stop it."""
-        if not all(self.has_owner(name) for name in INDEPENDENT_STOP):
+        """Before any dialog: GNOME must be able to stop the sharing and report idleness, and one window must be possible."""
+        try:
+            shell = self.get(SHELL, '/org/gnome/Shell', SHELL, 'ShellVersion')
+            screencast = self.get(MUTTER_SCREENCAST, '/org/gnome/Mutter/ScreenCast', MUTTER_SCREENCAST, 'Version')
+        except GLib.Error:
             return 'no-independent-stop'
+        if not isinstance(shell, str) or not shell or not isinstance(screencast, int) or screencast < 1:
+            return 'no-independent-stop'
+        try:
+            self.idle_call('GetIdletime', None, '(t)')
+        except GLib.Error:
+            return 'no-idle-monitor'
         try:
             version = self.get(DESKTOP, DESKTOP_PATH, SCREENCAST, 'version')
             types = self.get(DESKTOP, DESKTOP_PATH, SCREENCAST, 'AvailableSourceTypes')
@@ -118,14 +133,25 @@ class Share:
     def begin(self):
         self.bus.connect('closed', lambda *_: self.end('portal-error'))
         Gio.bus_watch_name_on_connection(self.bus, DESKTOP, Gio.BusNameWatcherFlags.NONE, None, lambda *_: self.end('portal-closed'))
-        Gio.bus_watch_name_on_connection(self.bus, 'org.gnome.Mutter.ScreenCast', Gio.BusNameWatcherFlags.NONE, None, lambda *_: self.end('portal-closed'))
+        for name in (SHELL, MUTTER_SCREENCAST, IDLE_MONITOR):
+            Gio.bus_watch_name_on_connection(self.bus, name, Gio.BusNameWatcherFlags.NONE, None, lambda *_: self.end('gnome-lost'))
         self.bus.signal_subscribe('org.gnome.ScreenSaver', 'org.gnome.ScreenSaver', 'ActiveChanged', '/org/gnome/ScreenSaver', None,
                                   Gio.DBusSignalFlags.NONE, self.screensaver)
+        self.bus.signal_subscribe(IDLE_MONITOR, IDLE_MONITOR, 'WatchFired', IDLE_PATH, None, Gio.DBusSignalFlags.NONE, self.watch_fired)
+        try:
+            self.idle_watch = self.idle_call('AddIdleWatch', GLib.Variant('(t)', (IDLE_LIMIT_MS,)), '(u)')
+        except GLib.Error:
+            self.end('no-idle-monitor')
+            return
         session_token = self.token()
         self.ask('CreateSession', lambda token: GLib.Variant('(a{sv})', ({
             'handle_token': GLib.Variant('s', token),
             'session_handle_token': GLib.Variant('s', session_token),
         },)), self.created)
+
+    def watch_fired(self, _conn, _sender, _path, _iface, _signal, params):
+        if params.unpack()[0] == self.idle_watch:
+            self.end('idle')
 
     def screensaver(self, _conn, _sender, _path, _iface, _signal, params):
         if params.unpack()[0]:
@@ -289,7 +315,8 @@ def main():
     # The main process never writes: end of file, or anything at all, means stop.
     GLib.io_add_watch(sys.stdin.fileno(), GLib.PRIORITY_HIGH, GLib.IO_IN | GLib.IO_HUP | GLib.IO_ERR, lambda *_: share.end('stopped') or False)
     share.begin()
-    loop.run()
+    if not share.ended:
+        loop.run()
 
 
 if __name__ == '__main__':

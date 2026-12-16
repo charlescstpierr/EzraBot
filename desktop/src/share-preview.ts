@@ -1,12 +1,14 @@
 import { BrowserWindow, ipcMain, session, type IpcMainEvent } from 'electron';
 import { join } from 'node:path';
-import type { SharePreview } from './window-share';
+import type { PreviewEvents, SharePreview } from './window-share';
 import { lockSession } from './window';
 
 /** No `persist:` prefix: the preview's session lives in memory only, apart from the application's. */
 const PARTITION = 'ezrabot-share-preview';
 /** Repeated in share-preview-preload.ts, which cannot load another file under the sandbox. */
 const VIEW_CHANNEL = 'share:view';
+const READY_CHANNEL = 'share:ready';
+const PAINTED_CHANNEL = 'share:painted';
 const STOP_CHANNEL = 'share:stop';
 
 const PAGE = `<!doctype html><html lang="fr"><head><meta charset="utf-8">
@@ -36,9 +38,10 @@ footer { font-size: .8rem; padding: .45rem .9rem; opacity: .8; }
 
 /**
  * Opens the preview window: its own in-memory session with every permission and request refused, no
- * navigation, no new window, a page without script. Only its preload, on a real click, sends `share:stop`.
+ * navigation, no new window, a page without script. Only its preload talks to main, and main checks the sender.
+ * One image at a time is in flight: the next leaves once the page says it drew the last, so the queue stays bounded.
  */
-export function openSharePreview(icon: string, onStop: (reason: 'user' | 'preview-closed') => void): SharePreview {
+export function openSharePreview(icon: string, events: PreviewEvents): SharePreview {
   const previewSession = session.fromPartition(PARTITION);
   lockSession(previewSession);
   previewSession.webRequest.onBeforeRequest((details, callback) => callback({ cancel: !details.url.startsWith('data:') }));
@@ -52,38 +55,65 @@ export function openSharePreview(icon: string, onStop: (reason: 'user' | 'previe
   });
   const contents = window.webContents;
   let closing = false;
-  let loaded = false;
-  let previewing = false;
-  const onStopMessage = (event: IpcMainEvent) => {
+  let ready = false;
+  let inFlight = false;
+  let pending: Buffer | null = null;
+  const live = () => !closing && !window.isDestroyed();
+  const fromPreview = (event: IpcMainEvent) => {
     const frame = event.senderFrame;
-    if (event.sender === contents && frame !== null && frame.parent === null && frame.url.startsWith('data:')) onStop('user');
+    return live() && event.sender === contents && frame !== null && frame.parent === null && frame.url.startsWith('data:');
   };
-  ipcMain.on(STOP_CHANNEL, onStopMessage);
+  const send = (jpeg: Buffer) => {
+    inFlight = true;
+    contents.send(VIEW_CHANNEL, { kind: 'frame', jpeg: jpeg.toString('base64') });
+  };
+  const listeners: [string, (event: IpcMainEvent, ...args: unknown[]) => void][] = [
+    [READY_CHANNEL, event => {
+      if (!fromPreview(event) || ready) return;
+      ready = true;
+      events.ready();
+    }],
+    [PAINTED_CHANNEL, (event, drawn) => {
+      if (!fromPreview(event) || !inFlight) return;
+      if (drawn !== true) {
+        events.stop('preview-failed');
+        return;
+      }
+      inFlight = false;
+      events.painted();
+      if (pending && live()) send(pending);
+      pending = null;
+    }],
+    [STOP_CHANNEL, event => { if (fromPreview(event)) events.stop('user'); }],
+  ];
+  for (const [channel, listener] of listeners) ipcMain.on(channel, listener);
+  const fail = () => { if (live()) events.stop('preview-failed'); };
+  contents.on('did-fail-load', (_event, _code, _description, _url, isMainFrame) => { if (isMainFrame) fail(); });
+  contents.on('preload-error', fail);
+  contents.on('render-process-gone', fail);
+  window.on('unresponsive', fail);
   contents.on('will-navigate', event => event.preventDefault());
   contents.on('will-frame-navigate', event => { if (!event.isMainFrame) event.preventDefault(); });
   contents.on('will-attach-webview', event => event.preventDefault());
   contents.setWindowOpenHandler(() => ({ action: 'deny' }));
-  contents.once('did-finish-load', () => {
-    loaded = true;
-    if (previewing) contents.send(VIEW_CHANNEL, { kind: 'previewing' });
-  });
   window.on('closed', () => {
-    ipcMain.removeListener(STOP_CHANNEL, onStopMessage);
-    if (!closing) onStop('preview-closed');
+    for (const [channel, listener] of listeners) ipcMain.removeListener(channel, listener);
+    if (!closing) events.stop('preview-closed');
   });
-  void window.loadURL(`data:text/html;charset=utf-8;base64,${Buffer.from(PAGE).toString('base64')}`).catch(() => undefined);
-  const live = () => !closing && !window.isDestroyed();
+  void window.loadURL(`data:text/html;charset=utf-8;base64,${Buffer.from(PAGE).toString('base64')}`).catch(fail);
   return {
-    previewing() {
-      previewing = true;
-      if (live() && loaded) contents.send(VIEW_CHANNEL, { kind: 'previewing' });
+    chosen() {
+      if (live()) contents.send(VIEW_CHANNEL, { kind: 'chosen' });
     },
     frame(jpeg) {
-      if (live() && loaded) contents.send(VIEW_CHANNEL, { kind: 'frame', jpeg: jpeg.toString('base64') });
+      if (!live()) return;
+      if (inFlight) pending = jpeg;
+      else send(jpeg);
     },
     close() {
       if (closing) return;
       closing = true;
+      pending = null;
       if (!window.isDestroyed()) window.destroy();
       void previewSession.clearCache();
     },

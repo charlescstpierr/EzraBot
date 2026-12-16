@@ -3,8 +3,8 @@ import { spawn } from 'node:child_process';
 
 /** Why the helper ended, as it reports it. Anything else is a protocol error. */
 export const HELPER_END_REASONS = [
-  'stopped', 'cancelled', 'refused', 'portal-closed', 'portal-error', 'stream-ended', 'locked', 'invalid-source',
-  'missing-dependency', 'not-gnome-wayland', 'missing-portal', 'no-window-source', 'no-independent-stop',
+  'stopped', 'cancelled', 'refused', 'portal-closed', 'portal-error', 'stream-ended', 'locked', 'idle', 'gnome-lost', 'invalid-source',
+  'missing-dependency', 'not-gnome-wayland', 'missing-portal', 'no-window-source', 'no-independent-stop', 'no-idle-monitor',
 ] as const;
 export type HelperEndReason = (typeof HELPER_END_REASONS)[number];
 

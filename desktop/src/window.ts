@@ -29,7 +29,8 @@ export function createMainWindow(options: WindowOptions): BrowserWindow {
     icon: options.icon,
     show: false,
     backgroundColor: '#ffffff',
-    autoHideMenuBar: true,
+    // Always shown: it holds « Partage », the one share entry when GNOME shows no tray icon.
+    autoHideMenuBar: false,
     webPreferences: {
       preload: join(__dirname, 'preload.js'),
       contextIsolation: true,
@@ -64,6 +65,26 @@ export function createMainWindow(options: WindowOptions): BrowserWindow {
     return { action: 'deny' };
   });
 
-  window.once('ready-to-show', () => window.show());
   return window;
+}
+
+type Revealable = {
+  once(event: 'ready-to-show', listener: () => void): unknown;
+  show(): void;
+  webContents: { once(event: 'did-finish-load', listener: () => void): unknown };
+};
+
+/**
+ * Shows the window on its first paint, or else once its first page has loaded. Under Wayland a hidden window
+ * may never paint, so `ready-to-show` never comes and only a second launch showed it (Signal-Desktop#6740).
+ */
+export function revealOnFirstPage(window: Revealable): void {
+  let revealed = false;
+  const reveal = () => {
+    if (revealed) return;
+    revealed = true;
+    window.show();
+  };
+  window.once('ready-to-show', reveal);
+  window.webContents.once('did-finish-load', reveal);
 }

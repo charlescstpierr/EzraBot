@@ -11,19 +11,22 @@ import { fileURLToPath } from 'node:url';
 const here = dirname(fileURLToPath(import.meta.url));
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
-/** Colours the tests look for: the chosen window is green, the private one purple. */
+/** Colours the tests look for: the chosen window is green, the private one purple, the still one blue. */
 export const DEMO_COLOR = 0xff2e7d32;
 export const PRIVATE_COLOR = 0xff8e24aa;
+export const STATIC_COLOR = 0xff1565c0;
 
-/** gst-launch arguments of the two synthetic windows, one element per argument. */
-const source = (pattern, text, name) => [
-  '-q', 'videotestsrc', 'is-live=true', ...pattern, '!', 'video/x-raw,width=640,height=360,framerate=10/1',
+/** gst-launch arguments of the synthetic windows, one element per argument. */
+const source = (pattern, text, name, framerate = '10/1') => [
+  '-q', 'videotestsrc', 'is-live=true', ...pattern, '!', `video/x-raw,width=640,height=360,framerate=${framerate}`,
   '!', 'textoverlay', `text=${text}`, 'font-desc=Sans 22', '!', 'videoconvert', '!', 'video/x-raw,format=BGRx', '!', 'pipewiresink', 'mode=provide',
   `stream-properties=p,media.class=Video/Source,node.name=${name}`,
 ];
 const SOURCES = [
   source(['pattern=ball', `background-color=${DEMO_COLOR}`], 'Fenêtre de démonstration', 'ezrabot-demo'),
   source(['pattern=solid-color', `foreground-color=${PRIVATE_COLOR}`], 'PRIVÉ', 'ezrabot-private'),
+  // A still GNOME window sends an image only when it changes: one every 2 s here.
+  source(['pattern=solid-color', `foreground-color=${STATIC_COLOR}`], 'Fenêtre immobile', 'ezrabot-static', '1/2'),
 ];
 
 /** Why the private desktop cannot run here, or null. */
@@ -52,7 +55,8 @@ function nodes(env) {
   try {
     const dump = JSON.parse(execFileSync('pw-dump', { env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }));
     const found = Object.fromEntries(dump.filter(o => o.type?.endsWith('Node')).map(o => [o.info?.props?.['node.name'], o.id]));
-    return found['ezrabot-demo'] !== undefined && found['ezrabot-private'] !== undefined ? { demo: found['ezrabot-demo'], private: found['ezrabot-private'] } : null;
+    const ids = { demo: found['ezrabot-demo'], private: found['ezrabot-private'], static: found['ezrabot-static'] };
+    return Object.values(ids).every(id => id !== undefined) ? ids : null;
   } catch {
     return null;
   }
@@ -107,7 +111,7 @@ export async function startPrivateDesktop({ pipewire }) {
         await new Promise(resolve => portal.once('exit', resolve));
       }
       rmSync(log, { force: true });
-      portal = start('/usr/bin/python3', ['-I', '-W', 'ignore::DeprecationWarning', join(here, 'fake-portal.py'), scenario, log, String(ids?.demo ?? 42)]);
+      portal = start('/usr/bin/python3', ['-I', '-W', 'ignore::DeprecationWarning', join(here, 'fake-portal.py'), scenario, log, String((scenario === 'static' ? ids?.static : ids?.demo) ?? 42)]);
       let ready = '';
       portal.stdout.on('data', chunk => { ready += chunk; });
       const current = portal;

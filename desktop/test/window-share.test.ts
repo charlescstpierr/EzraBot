@@ -2,24 +2,25 @@ import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
 import type { HelperCallbacks, HelperMessage } from '../src/share-helper';
 import {
-  createWindowShare, endedMessage, HELPER_START_MS, IDLE_CHECK_MS, shareUnsupported, STOP_GRACE_MS, type IdleState, type StopReason,
+  createWindowShare, endedMessage, FIRST_FRAME_MS, HELPER_START_MS, PREVIEW_READY_MS, shareUnsupported, STOP_GRACE_MS,
+  type PreviewEvents, type PreviewStop, type StopReason,
 } from '../src/window-share';
 
 const JPEG = Buffer.from([0xff, 0xd8, 1, 2, 0xff, 0xd9]);
 
 /** A share wired to doubles that record what reaches the preview, the helper and the person. */
-function harness(t: TestContext, options: { unsupported?: StopReason; spawnThrows?: boolean } = {}) {
-  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
-  const seen = { kinds: [] as string[], ended: [] as StopReason[], frames: [] as Buffer[], previews: 0, previewing: 0, closed: 0, spawned: 0, stops: 0, kills: 0 };
+function harness(t: TestContext, options: { unsupported?: StopReason; spawnThrows?: boolean; previewThrows?: boolean } = {}) {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const seen = { kinds: [] as string[], ended: [] as StopReason[], frames: [] as Buffer[], previews: 0, chosen: 0, closed: 0, spawned: 0, stops: 0, kills: 0 };
   let helper: HelperCallbacks | null = null;
-  let onStop: ((reason: 'user' | 'preview-closed') => void) | null = null;
-  let idle: IdleState = 'active';
+  let preview: PreviewEvents | null = null;
   const share = createWindowShare({
     unsupported: () => options.unsupported ?? null,
-    openPreview: stop => {
+    openPreview: events => {
+      if (options.previewThrows) throw new Error('window');
       seen.previews++;
-      onStop = stop;
-      return { previewing: () => { seen.previewing++; }, frame: jpeg => { seen.frames.push(jpeg); }, close: () => { seen.closed++; } };
+      preview = events;
+      return { chosen: () => { seen.chosen++; }, frame: jpeg => { seen.frames.push(jpeg); }, close: () => { seen.closed++; } };
     },
     spawnHelper: callbacks => {
       if (options.spawnThrows) throw new Error('spawn');
@@ -27,37 +28,52 @@ function harness(t: TestContext, options: { unsupported?: StopReason; spawnThrow
       helper = callbacks;
       return { stop: () => { seen.stops++; }, kill: () => { seen.kills++; } };
     },
-    idleState: () => idle,
     onChange: kind => seen.kinds.push(kind),
     onEnded: reason => seen.ended.push(reason),
     log: () => undefined,
   });
   return {
     share, seen,
+    ready: () => preview?.ready(),
+    painted: () => preview?.painted(),
+    press: (reason: PreviewStop = 'user') => preview?.stop(reason),
     send: (message: HelperMessage) => helper?.onMessage(message),
     exit: (protocol = false) => helper?.onExit({ code: 0, protocol }),
-    press: (reason: 'user' | 'preview-closed' = 'user') => onStop?.(reason),
-    setIdle: (state: IdleState) => { idle = state; },
     tick: (ms: number) => t.mock.timers.tick(ms),
   };
 }
 
-function toPreview(h: ReturnType<typeof harness>): void {
+/** Up to GNOME's answer: the window is chosen, no image drawn yet. */
+function toChosen(h: ReturnType<typeof harness>): void {
   h.share.start();
+  h.ready();
   h.send({ event: 'selecting' });
   h.send({ event: 'started' });
+}
+
+function toPreview(h: ReturnType<typeof harness>): void {
+  toChosen(h);
+  h.send({ event: 'frame', jpeg: JPEG });
+  h.painted();
 }
 
 test('a window is chosen, its images reach the preview only, Arrêter ends everything', t => {
   const h = harness(t);
   h.share.start();
   assert.equal(h.seen.previews, 1, 'the preview with its stop button opens before GNOME asks');
-  assert.equal(h.share.kind(), 'selecting');
+  assert.equal(h.seen.spawned, 0, 'no helper before the preview says its Arrêter works');
+  h.ready();
+  assert.equal(h.seen.spawned, 1);
   h.send({ event: 'selecting' });
   h.send({ event: 'started' });
-  assert.equal(h.share.kind(), 'previewing');
+  assert.equal(h.seen.chosen, 1);
+  assert.equal(h.share.kind(), 'selecting', 'GNOME’s answer alone is not a preview');
   h.send({ event: 'frame', jpeg: JPEG });
+  assert.equal(h.share.kind(), 'selecting', 'an image on its way is not a preview either');
+  h.painted();
+  assert.equal(h.share.kind(), 'previewing', 'previewing once the first image is drawn');
   h.send({ event: 'frame', jpeg: JPEG });
+  h.painted();
   assert.equal(h.seen.frames.length, 2);
   h.press('user');
   assert.equal(h.seen.closed, 1, 'the preview and its images go at once');
@@ -72,15 +88,74 @@ test('a window is chosen, its images reach the preview only, Arrêter ends every
   assert.equal(endedMessage('user'), null, 'the person’s own stop needs no message');
 });
 
+test('the helper never starts when the preview fails, closes, times out or the person stops first', t => {
+  const cases: [string, (h: ReturnType<typeof harness>) => void, StopReason][] = [
+    ['Arrêter', h => h.press('user'), 'user'],
+    ['menu', h => h.share.stop('user'), 'user'],
+    ['closed', h => h.press('preview-closed'), 'preview-closed'],
+    ['crash, load failure or hang', h => h.press('preview-failed'), 'preview-failed'],
+    ['no readiness', h => h.tick(PREVIEW_READY_MS), 'no-preview'],
+  ];
+  for (const [label, act, reason] of cases) {
+    const h = harness(t);
+    h.share.start();
+    act(h);
+    assert.equal(h.share.kind(), 'idle', label);
+    h.ready();
+    h.tick(PREVIEW_READY_MS * 4);
+    assert.equal(h.seen.spawned, 0, `${label}: a late readiness starts nothing`);
+    assert.equal(h.seen.closed, 1, label);
+    assert.deepEqual(h.seen.ended, [reason], label);
+    t.mock.timers.reset();
+  }
+  assert.match(endedMessage('preview-failed') ?? '', /aperçu/);
+  assert.match(endedMessage('no-preview') ?? '', /aperçu/);
+
+  const broken = harness(t, { previewThrows: true });
+  broken.share.start();
+  assert.deepEqual([broken.share.kind(), broken.seen.spawned, broken.seen.ended], ['idle', 0, ['no-preview']]);
+});
+
+test('the first image must be drawn soon after GNOME answers; a still window then keeps its preview', t => {
+  for (const sendFrame of [false, true]) {
+    const h = harness(t);
+    toChosen(h);
+    if (sendFrame) h.send({ event: 'frame', jpeg: JPEG });
+    h.tick(FIRST_FRAME_MS - 1);
+    assert.equal(h.share.kind(), 'selecting');
+    h.tick(1);
+    assert.equal(h.share.kind(), 'stopping', sendFrame ? 'an image never drawn' : 'no image');
+    h.exit();
+    assert.deepEqual(h.seen.ended, ['no-frame']);
+    t.mock.timers.reset();
+  }
+  assert.match(endedMessage('no-frame') ?? '', /aucune image/);
+
+  const still = harness(t);
+  toPreview(still);
+  still.tick(FIRST_FRAME_MS * 200);
+  assert.equal(still.share.kind(), 'previewing', 'no new image for minutes is no failure');
+});
+
+test('a preview that fails while sharing stops the helper', t => {
+  const h = harness(t);
+  toPreview(h);
+  h.press('preview-failed');
+  assert.equal(h.seen.stops, 1);
+  h.exit();
+  assert.deepEqual(h.seen.ended, ['preview-failed']);
+});
+
 test('stopping while the GNOME dialog is open stops the helper, which closes the request', t => {
   const h = harness(t);
   h.share.start();
+  h.ready();
   h.send({ event: 'selecting' });
   h.share.stop('user');
   assert.equal(h.seen.stops, 1);
   assert.equal(h.seen.closed, 1);
   h.send({ event: 'started' });
-  assert.equal(h.seen.previewing, 0, 'a late start after the stop shows nothing');
+  assert.equal(h.seen.chosen, 0, 'a late start after the stop shows nothing');
   h.exit();
   assert.deepEqual(h.seen.ended, ['user']);
 });
@@ -97,8 +172,9 @@ test('a helper that does not leave within the grace period is killed', t => {
   assert.equal(h.share.kind(), 'idle');
 });
 
-test('GNOME stopping the session, the portal leaving, the lock or a refused source end the sharing with that reason', t => {
-  for (const reason of ['portal-closed', 'locked', 'invalid-source', 'cancelled', 'stream-ended'] as const) {
+test('GNOME, the portal, the lock, idleness, a lost stream or a refused source end the sharing with that reason', t => {
+  const reasons = ['portal-closed', 'gnome-lost', 'locked', 'idle', 'invalid-source', 'cancelled', 'stream-ended'] as const;
+  for (const reason of reasons) {
     const h = harness(t);
     toPreview(h);
     h.send({ event: 'ended', reason });
@@ -108,6 +184,9 @@ test('GNOME stopping the session, the portal leaving, the lock or a refused sour
     t.mock.timers.reset();
   }
   assert.match(endedMessage('invalid-source') ?? '', /seule fenêtre/);
+  assert.match(endedMessage('gnome-lost') ?? '', /GNOME Shell/);
+  assert.match(endedMessage('idle') ?? '', /cinq minutes/);
+  assert.match(endedMessage('no-idle-monitor') ?? '', /inactivité/);
   assert.equal(endedMessage('portal-closed'), null, 'a stop from the GNOME indicator needs no message');
 });
 
@@ -140,6 +219,7 @@ test('messages out of order stop the sharing as a protocol error', t => {
   for (const messages of cases) {
     const h = harness(t);
     h.share.start();
+    h.ready();
     for (const message of messages) h.send(message);
     h.exit();
     assert.deepEqual(h.seen.ended, ['protocol'], JSON.stringify(messages.map(m => m.event)));
@@ -151,6 +231,7 @@ test('messages out of order stop the sharing as a protocol error', t => {
 test('a helper that never reaches the GNOME dialog times out; the person’s choice has no limit', t => {
   const slow = harness(t);
   slow.share.start();
+  slow.ready();
   slow.tick(HELPER_START_MS);
   assert.equal(slow.share.kind(), 'stopping');
   slow.exit();
@@ -159,25 +240,10 @@ test('a helper that never reaches the GNOME dialog times out; the person’s cho
 
   const choosing = harness(t);
   choosing.share.start();
+  choosing.ready();
   choosing.send({ event: 'selecting' });
   choosing.tick(HELPER_START_MS * 30);
   assert.equal(choosing.share.kind(), 'selecting');
-});
-
-test('idleness or a locked session stops the sharing', t => {
-  for (const state of ['idle', 'locked'] as const) {
-    const h = harness(t);
-    toPreview(h);
-    h.setIdle('unknown');
-    h.tick(IDLE_CHECK_MS);
-    assert.equal(h.share.kind(), 'previewing', 'unknown keeps the sharing: GNOME may not report it');
-    h.setIdle(state);
-    h.tick(IDLE_CHECK_MS);
-    assert.equal(h.share.kind(), 'stopping');
-    h.exit();
-    assert.deepEqual(h.seen.ended, [state]);
-    t.mock.timers.reset();
-  }
 });
 
 test('nothing opens when the desktop cannot share or while sharing already runs', t => {
@@ -189,6 +255,7 @@ test('nothing opens when the desktop cannot share or while sharing already runs'
 
   const busy = harness(t);
   busy.share.start();
+  busy.ready();
   busy.share.start();
   assert.deepEqual([busy.seen.previews, busy.seen.spawned], [1, 1]);
   busy.share.stop('user');
@@ -198,6 +265,7 @@ test('nothing opens when the desktop cannot share or while sharing already runs'
 
   const broken = harness(t, { spawnThrows: true });
   broken.share.start();
+  broken.ready();
   assert.equal(broken.share.kind(), 'idle');
   assert.equal(broken.seen.closed, 1);
   assert.deepEqual(broken.seen.ended, ['helper-exit']);

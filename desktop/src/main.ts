@@ -19,7 +19,7 @@ import { createTray, type DesktopTray, type ServerStatus, type TrayState } from 
 import { debControl, installedVersion, openInstaller, updateSupport } from './update-system';
 import { createUpdater, isUpdateAction, updateView, type Updater, type UpdateView } from './updater';
 import type { WindowShare } from './window-share';
-import { createMainWindow, lockSession } from './window';
+import { createMainWindow, lockSession, revealOnFirstPage } from './window';
 
 function serverEntry(): string {
   return app.isPackaged
@@ -460,9 +460,9 @@ function run(): void {
     // Ozone headless has no tray to come back from, so closing the window still quits there.
     if (backgroundAllowed(env) && app.commandLine.getSwitchValue('ozone-platform') !== 'headless') {
       tray = openTray(icon);
-      // createMainWindow shows the window on its first paint; a launch at login skips that.
-      if (tray && launchedHidden) window.removeAllListeners('ready-to-show');
     }
+    // A launch at login stays in the tray.
+    if (!(tray && launchedHidden)) revealOnFirstPage(window);
     window.on('close', event => {
       if (closeConfirmed || !window) return;
       event.preventDefault();
