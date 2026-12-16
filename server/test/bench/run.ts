@@ -140,11 +140,20 @@ const SCENARIO_STEPS: Record<Scenario, (registry: BrowserSessionRegistry) => Ste
   }),
 };
 
-/** `work`'s answer, false if it throws, or `late` once `ms` pass. */
+/**
+ * `work`'s answer, false if it throws, or `late` once `ms` pass on the monotonic clock. Node can fire a timer up to a
+ * millisecond early against `hrtime`, so an early timer waits for the rest: a timeout never lasts less than its limit.
+ */
 async function raceLimit<L>(work: Promise<boolean>, ms: number, late: L): Promise<boolean | L> {
+  const deadline = now() + BigInt(ms) * 1_000_000n;
   let timer: NodeJS.Timeout | undefined;
+  const expire = (done: (value: L) => void) => {
+    const left = Number(deadline - now()) / 1e6;
+    if (left <= 0) done(late);
+    else timer = setTimeout(() => expire(done), Math.ceil(left));
+  };
   try {
-    return await Promise.race([work.catch(() => false), new Promise<L>(done => { timer = setTimeout(() => done(late), ms); })]);
+    return await Promise.race([work.catch(() => false), new Promise<L>(expire)]);
   } finally {
     clearTimeout(timer);
   }
