@@ -29,6 +29,7 @@ import {
   type BrowserSessionView,
 } from "../../server/src/browser-session-protocol";
 import { LIST_REFRESH_MS } from ".";
+import { TargetContext, TargetMark } from "./preview";
 import { toShown, watchSession, type Shown } from "./stream";
 
 const BUSY_RETRIES = 3;
@@ -505,6 +506,7 @@ export function BrowserSessionPanel({
                   : "Choisissez une session pour la regarder."}
               </figcaption>
             )}
+            {frame && approval && <TargetMark target={approval.target} />}
           </figure>
           {approval && selectedId && (
             <div
@@ -512,9 +514,12 @@ export function BrowserSessionPanel({
               role="group"
               aria-label="Action du Bot à approuver"
             >
-              <p>
-                <strong>Le Bot demande :</strong> {approval.detail}
-              </p>
+              <div>
+                <p>
+                  <strong>Le Bot demande :</strong> {approval.detail}
+                </p>
+                <TargetContext target={approval.target} />
+              </div>
               <div className="ez-bss-approval-actions">
                 <button
                   type="button"

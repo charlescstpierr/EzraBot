@@ -1,6 +1,27 @@
 import { deflateSync } from 'node:zlib';
 import type { Lookup } from '../../src/browser-sandbox.js';
-import type { SessionDriver, SessionPage } from '../../src/browser-session.js';
+import type {
+  ApprovalToken, BrowserSessionRegistry, GestureRequest, PageTarget, SessionDriver, SessionPage, SessionResult,
+} from '../../src/browser-session.js';
+
+/** A fake page's inspection: any hint binds one button. Its driver key is the hint, which the fake gesture records. */
+export const bindAny: SessionPage['inspect'] = async request => ({
+  ok: true, value: { found: true, target: { role: 'button', name: 'Valider', context: 'Commande 42', box: { x: 10, y: 20, width: 100, height: 40 }, ref: request.hint } },
+});
+
+/** What a fake gesture records once `go` lets it through: the hint of a click, the text of a typing. */
+export const gestureLabel = (target: PageTarget, request: GestureRequest) => request.action === 'click' ? `click ${JSON.stringify(target.ref)}` : `type ${request.text}`;
+
+/** A fake gesture's answer when its final guard refuses: nothing was sent. */
+export const NOT_SENT = { ok: true, value: { sent: false, reason: 'n’est plus autorisée' } } as const;
+
+/** Binds a click on `selector`, then shows it on the PC, as the chat bridge does. */
+export async function askClick(
+  registry: BrowserSessionRegistry, sessionId: string, selector = '#ok', signal?: AbortSignal, timeoutMs?: number,
+): Promise<SessionResult<ApprovalToken>> {
+  const proposal = await registry.inspect(sessionId, { action: 'click', hint: { selector } }, signal);
+  return proposal.ok ? registry.askApproval(sessionId, proposal.value, signal, timeoutMs) : proposal;
+}
 
 /** Every host resolves to one public address, so a session opens with no network and no DNS. */
 export const PUBLIC_LOOKUP: Lookup = async () => [{ address: '93.184.215.14', family: 4 }];
@@ -62,8 +83,8 @@ export function fakeSessionDriver() {
       const done = async (label: string) => { calls.push(label); return { ok: true as const, value: undefined }; };
       const page: SessionPage = {
         navigate: async href => { calls.push(`navigate ${href}`); frame(); return { ok: true, value: undefined }; },
-        click: () => done('click'),
-        type: () => done('type'),
+        inspect: bindAny,
+        gesture: async (target, request, go) => (go() ? done(request.action).then(() => ({ ok: true as const, value: { sent: true as const } })) : NOT_SENT),
         input: async input => {
           calls.push(`input ${input.kind}`);
           inputs += 1;

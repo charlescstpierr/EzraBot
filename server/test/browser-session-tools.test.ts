@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { createServer, type IncomingMessage, type Server } from 'node:http';
+import { DatabaseSync } from 'node:sqlite';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -14,11 +15,12 @@ import {
 } from '../src/browser-session.js';
 import { createBrowserSessionHttpHandler } from '../src/browser-session-http.js';
 import type { BrowserSessionReply } from '../src/browser-session-protocol.js';
-import { createBrowserSessionTools, type BrowserSessionTools } from '../src/browser-session-tools.js';
+import { createBrowserSessionTools, type BrowserSessionTools, type Inspection } from '../src/browser-session-tools.js';
 import type { ToolReply } from '../src/engine.js';
 import { openStore, type Claim } from '../src/store.js';
 import { createActionDesk, type ActionDesk } from '../src/tool-desk.js';
 import { mkdtempSync } from './fixtures/temp.js';
+import { NOT_SENT, bindAny, gestureLabel } from './fixtures/fake-session-driver.js';
 import { mascots } from './fixtures/tools-app.js';
 
 // Every session here runs over a driver with no container, except the live test at the end, which needs MINO_BROWSER_IMAGE.
@@ -41,8 +43,13 @@ function fakeDriver(options: { hold?: Promise<void> } = {}) {
       calls.push(`start ${containerName}`);
       const page: SessionPage = {
         navigate: async href => { calls.push(`navigate ${href}`); return { ok: true, value: undefined }; },
-        click: async input => { calls.push(`click ${JSON.stringify(input)}`); await options.hold; return { ok: true, value: undefined }; },
-        type: async input => { calls.push(`type ${input.text}`); return { ok: true, value: undefined }; },
+        inspect: async request => { calls.push('inspect'); return bindAny(request); },
+        gesture: async (target, request, go) => {
+          if (!go()) return NOT_SENT;
+          calls.push(gestureLabel(target, request));
+          if (request.action === 'click') await options.hold;
+          return { ok: true, value: { sent: true } };
+        },
         input: async input => { calls.push(`input ${JSON.stringify(input)}`); return { ok: true, value: undefined }; },
         snapshot: async () => { calls.push('snapshot'); return { ok: true, value: { url: 'https://example.com/', text: 'Texte de la page', truncated: false } }; },
         screenshot: async () => ({ ok: false, code: 'failed', message: 'non' }),
@@ -69,16 +76,18 @@ const claimFor = (workId: string, readTools: string[]): Claim => ({
   lane: 'chat', workId, attemptId: 'a_test', n: 1, botId: 'nova', threadBotId: 'nova', chatThreadId: 'nova', choice: { model: null, effort: null, speed: 'standard' }, engine: 'codex',
   turn: { baseInstructions: '', input: '', outputSchema: {} as Claim['turn']['outputSchema'] }, toolGrants: [], readTools, purpose: { kind: 'request' },
 });
+/** An inspection outside any desk: no permit, the read runs as is. */
+const direct: Inspection = read => read();
 /** A Bot step outside any desk: the first conversation of nova, in a synthetic space. */
 const SCOPE: AgentScope = { spaceId: 'espace-test', botId: 'nova', threadId: 'nova', workId: 'w_test', attemptId: 'a_test' };
 
 const NAMES = ['browser_session_open', 'browser_session_navigate', 'browser_session_snapshot', 'browser_session_click', 'browser_session_type'];
 
 /** A store and a desk that offer the bridge to the running turn of a request the person typed in the PC chat. */
-function desk(registry: BrowserSessionRegistry, bridge: BrowserSessionTools) {
+function desk(registry: BrowserSessionRegistry, bridge: BrowserSessionTools, policy = DEFAULT_POLICY) {
   const path = join(mkdtempSync(join(tmpdir(), 'mino-bss-tools-')), 'mino.sqlite');
   let actions: ActionDesk | undefined;
-  const store = openStore({ path, mascots, serviceTools: false, readTools: () => actions?.readTools() ?? [], policy: withReadCapabilities(DEFAULT_POLICY, { webSearch: false, browser: true }) });
+  const store = openStore({ path, mascots, serviceTools: false, readTools: () => actions?.readTools() ?? [], policy: withReadCapabilities(policy, { webSearch: false, browser: true }) });
   const desk = createActionDesk({ store, provider: null, sessionTools: bridge.tools, port: 0, wake: () => {} });
   actions = desk;
   assert.equal(store.dispatch({ type: 'message.send', requestId: randomUUID(), botId: 'nova', text: 'Ouvre la page', attachments: [] }, { activeWorkIds: [], entry: 'pc' }).ok, true);
@@ -93,7 +102,7 @@ function desk(registry: BrowserSessionRegistry, bridge: BrowserSessionTools) {
     assert.ok(opened.ok);
     assert.ok(registry.attach(sessionId, opened.value.instance, { spaceId: store.spaceId, botId: 'nova', threadId: claim.chatThreadId }).ok);
   };
-  return { store, actions: desk, turn, call, openOnPc, workId: claim.workId, close: async () => { await desk.close(); store.close(); } };
+  return { store, path, actions: desk, turn, call, openOnPc, workId: claim.workId, close: async () => { await desk.close(); store.close(); } };
 }
 
 test('a session a chat turn opens keeps that turn\'s work as its origin, which the model cannot set; one opened from the PC has none', async () => {
@@ -161,7 +170,7 @@ test('a click or typing waits for the PC: nothing reaches the page before the an
     const refused = d.call('browser_session_click', { sessionId: 's1', selector: '#acheter' });
     await until(() => registry.info('s1')?.approval !== null);
     const asked = registry.info('s1')!.approval!;
-    assert.deepEqual([asked.action, asked.detail], ['click', 'Cliquer sur « #acheter »']);
+    assert.deepEqual([asked.action, asked.detail, asked.target], ['click', 'Cliquer sur le bouton « Valider »', { role: 'button', name: 'Valider', context: 'Commande 42', box: { x: 10, y: 20, width: 100, height: 40 } }]);
     assert.equal(await settled(refused), false, 'the click waits for the person');
     assert.equal((await registry.suspend('s1')).ok, false, 'a session with a waiting approval never goes to sleep');
     assert.equal((await registry.decideApproval('s1', asked.id, false)).ok, true);
@@ -174,14 +183,16 @@ test('a click or typing waits for the PC: nothing reaches the page before the an
     const typed = d.call('browser_session_type', { sessionId: 's1', text: 'bonjour', selector: '#q' });
     await until(() => registry.info('s1')?.approval !== null);
     const second = registry.info('s1')!.approval!;
-    assert.equal(second.detail, 'Saisir « bonjour » dans « #q »');
+    assert.equal(second.detail, 'Saisir « bonjour » dans le bouton « Valider »');
     assert.equal(registry.decideApproval('s1', second.id, true).ok, true);
     const yes = await typed;
     assert.equal(yes.success, true, yes.text);
     assert.match(yes.text, /Saisie approuvée sur le PC/);
     assert.deepEqual(fake.acted(), ['type bonjour']);
-    assert.equal(d.store.tools.listAudit(20).some(entry => entry.toolSlug === 'browser_session_click' || entry.toolSlug === 'browser_session_type'), false,
-      'the audit log keeps reads only: a click or typing is never written as a read');
+    const audit = d.store.tools.listAudit(20).reverse().map(entry => [entry.toolSlug, entry.decision, entry.actionClass]);
+    assert.deepEqual(audit.filter(([slug]) => String(slug).startsWith('browser_session_click') || String(slug).startsWith('browser_session_type')), [
+      ['browser_session_click.inspection', 'approved_rule', 'read'], ['browser_session_type.inspection', 'approved_rule', 'read'],
+    ], 'each inspection is an audited read; the click or typing itself is never written as a read');
 
     const stopped = new AbortController();
     const cut = d.call('browser_session_click', { sessionId: 's1', x: 10, y: 20 }, stopped.signal);
@@ -273,19 +284,19 @@ test('a turn that ends as the person approves sends nothing to the page, before 
     assert.ok(opened.ok);
     assert.ok(registry.attach('s1', opened.value.instance, SCOPE).ok);
     const racing = new AbortController();
-    const preparing = click.prepare({ sessionId: 's1', selector: '#payer' }, SCOPE, racing.signal);
+    const preparing = click.prepare({ sessionId: 's1', selector: '#payer' }, SCOPE, racing.signal, direct);
     assert.ok((await approve()).ok);
     racing.abort();
     const raced = await preparing;
     assert.equal(raced.ok, false, 'an approval that lands with the end of the turn runs nothing');
 
     const later = new AbortController();
-    const prepared = typing.prepare({ sessionId: 's1', text: 'fantome' }, SCOPE, later.signal);
+    const prepared = typing.prepare({ sessionId: 's1', text: 'fantome' }, SCOPE, later.signal, direct);
     assert.ok((await approve()).ok);
     const ready = await prepared;
     assert.ok(ready.ok);
     later.abort();
-    const ran = await ready.run();
+    const ran = await ready.run(later.signal, () => true);
     assert.equal(ran.reply.success, false);
     assert.deepEqual(fake.acted(), [], 'no late step reached Chromium');
   } finally {
@@ -313,12 +324,129 @@ test('a click or typing too long to show whole on the PC is refused, and the lon
     const typing = d.call('browser_session_type', { sessionId: 's1', text, selector });
     await until(() => registry.info('s1')?.approval !== null);
     const shown = registry.info('s1')!.approval!;
-    assert.equal(shown.detail, `Saisir « ${text} » dans « ${selector} »`);
+    assert.equal(shown.detail, `Saisir « ${text} » dans le bouton « Valider »`);
     registry.decideApproval('s1', shown.id, true);
     assert.equal((await typing).success, true);
     assert.deepEqual(fake.acted(), [`type ${text}`], 'what ran is what the person saw');
   } finally {
     await d.close();
+    await registry.closeAll();
+  }
+});
+
+/** The `browser.read` permits the store has counted today. */
+const browserCalls = (d: ReturnType<typeof desk>) => d.store.admission.usage().find(entry => entry.budget === 'browser')?.calls ?? 0;
+
+/** Every `browser.read` permit of a closed store, in order: what it was for and how it ended. */
+const permits = (path: string) => {
+  const db = new DatabaseSync(path, { readOnly: true });
+  try {
+    return (db.prepare(`SELECT target_id AS target, state FROM reservations WHERE capability = 'browser.read' ORDER BY rowid`).all() as { target: string; state: string }[])
+      .map(row => [row.target.replace(/_[0-9a-f-]{36}$/, ''), row.state]);
+  } finally {
+    db.close();
+  }
+};
+
+test('a click takes one audited permit to read its target before the PC is asked, and a separate one to act; a spent budget reads nothing and asks nothing', async () => {
+  const fake = fakeDriver();
+  const { registry, bridge } = wired(fake);
+  const d = desk(registry, bridge, { ...DEFAULT_POLICY, budgets: { ...DEFAULT_POLICY.budgets, browser: { callsPerDay: 3 } } });
+  try {
+    await d.openOnPc('s1');
+    const clicking = d.call('browser_session_click', { sessionId: 's1', selector: '#ok' });
+    await until(() => registry.info('s1')?.approval !== null);
+    assert.equal(browserCalls(d), 1, 'the inspection took its permit before the PC was asked');
+    registry.decideApproval('s1', registry.info('s1')!.approval!.id, true);
+    assert.equal((await clicking).success, true);
+    assert.equal(browserCalls(d), 2, 'the action took a second one');
+
+    const second = d.call('browser_session_click', { sessionId: 's1', selector: '#ok' });
+    await until(() => registry.info('s1')?.approval !== null);
+    registry.decideApproval('s1', registry.info('s1')!.approval!.id, true);
+    const refusedAct = await second;
+    assert.equal(refusedAct.success, false, 'the budget refuses the action after the approval');
+    assert.match(refusedAct.text, /Lecture refusée/);
+
+    const inspected = fake.calls.filter(call => call === 'inspect').length;
+    const none = await d.call('browser_session_type', { sessionId: 's1', selector: '#q', text: 'non' });
+    assert.equal(none.success, false);
+    assert.match(none.text, /inspection de la page refusée : .*Rien n’a été lu ni demandé au PC/);
+    assert.equal(fake.calls.filter(call => call === 'inspect').length, inspected, 'a spent budget reads nothing of the page');
+    assert.equal(registry.info('s1')?.approval, null, 'and asks nothing on the PC');
+    assert.deepEqual(fake.acted(), ['click {"selector":"#ok"}'], 'only the first click acted');
+    assert.deepEqual(d.store.tools.listAudit(20).reverse().filter(entry => entry.toolSlug.startsWith('browser_session_type')).map(entry => [entry.toolSlug, entry.decision]), [
+      ['browser_session_type.inspection', 'blocked_policy'],
+    ]);
+  } finally {
+    await d.close();
+    await registry.closeAll();
+  }
+  assert.deepEqual(permits(d.path), [
+    ['browser_session_click.inspection', 'settled'], ['browser_session_click', 'settled'], ['browser_session_click.inspection', 'settled'],
+  ], 'each departed permit ended; the refused ones were never written');
+});
+
+test('an inspection is not a call of the model: five approved clicks fit in one turn, and a refusal after the departure says it spent the permit', async () => {
+  const fake = fakeDriver();
+  const { registry, bridge } = wired(fake);
+  const d = desk(registry, bridge);
+  try {
+    await d.openOnPc('s1');
+    for (let n = 0; n < 5; n += 1) {
+      const clicking = d.call('browser_session_click', { sessionId: 's1', selector: '#ok' });
+      await until(() => registry.info('s1')?.approval !== null);
+      registry.decideApproval('s1', registry.info('s1')!.approval!.id, true);
+      assert.equal((await clicking).success, true, `click ${n + 1}`);
+    }
+    assert.equal(fake.acted().length, 5);
+    assert.equal((await d.call('browser_session_snapshot', { sessionId: 's1' })).success, false, 'the sixth read of the turn is capped: the inspections took no slot');
+
+    const turn = desk(registry, bridge);
+    try {
+      await turn.openOnPc('s2');
+      let armed = false;
+      // The person takes the session in the same update that clears the approval, before the step reaches the queue.
+      const listening = registry.onChange(id => {
+        if (!armed) return;
+        armed = false;
+        void registry.requestTakeover(id, { controllerId: 'alice' });
+      });
+      const clicking = turn.call('browser_session_click', { sessionId: 's2', selector: '#ok' });
+      await until(() => registry.info('s2')?.approval !== null);
+      armed = true;
+      registry.decideApproval('s2', registry.info('s2')!.approval!.id, true);
+      const late = await clicking;
+      listening();
+      assert.equal(late.success, false);
+      assert.match(late.text, /Reçu provisoire : ce refus a consommé le permis de l’action\./);
+      assert.equal(browserCalls(turn), 2, 'the refused action departed: its permit is spent');
+      assert.equal(fake.acted().length, 5, 'the takeover in the queue sent nothing');
+    } finally {
+      await turn.close();
+    }
+  } finally {
+    await d.close();
+    await registry.closeAll();
+  }
+});
+
+test('a tool replaced or a turn no longer reaching the bridge after the approval refuses at the final guard, with no gesture', async () => {
+  const fake = fakeDriver();
+  const { registry, bridge } = wired(fake);
+  const d = desk(registry, bridge);
+  try {
+    await d.openOnPc('s1');
+    const clicking = d.call('browser_session_click', { sessionId: 's1', selector: '#ok' });
+    await until(() => registry.info('s1')?.approval !== null);
+    const closing = d.actions.close();
+    registry.decideApproval('s1', registry.info('s1')!.approval!.id, true);
+    const reply = await clicking;
+    await closing;
+    assert.equal(reply.success, false);
+    assert.deepEqual(fake.acted(), [], 'a desk that stops meanwhile sends nothing');
+  } finally {
+    d.store.close();
     await registry.closeAll();
   }
 });
@@ -396,8 +524,8 @@ test('a real Chromium session: POST opens the container, suspendIdle freezes it,
   bridge = createBrowserSessionTools({ registry });
   const tool = (name: string) => bridge!.tools.find(candidate => candidate.spec.name === name)!;
   const run = async (name: string, args: unknown): Promise<ToolReply> => {
-    const prepared = await tool(name).prepare(args, SCOPE);
-    return prepared.ok ? (await prepared.run()).reply : { success: false, text: prepared.reason };
+    const prepared = await tool(name).prepare(args, SCOPE, undefined, direct);
+    return prepared.ok ? (await prepared.run(undefined, () => true)).reply : { success: false, text: prepared.reason };
   };
   const http = await serve(registry);
   try {

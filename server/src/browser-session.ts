@@ -38,7 +38,8 @@ export const SESSION_ID = /^[A-Za-z0-9_-]{1,64}$/;
 export type SessionMode = 'observing' | 'pausing_agent' | 'control' | 'paused' | 'closed';
 export type SessionCode =
   | 'not_found' | 'exists' | 'closed' | 'observe_only' | 'busy' | 'limit' | 'bad_url' | 'other_host' | 'bad_input' | 'failed' | 'timeout'
-  | 'takeover_pending' | 'human_control' | 'conflict' | 'pause_timeout' | 'pause_failed' | 'stale_lease' | 'stale_session' | 'clipboard_disabled' | 'denied';
+  | 'takeover_pending' | 'human_control' | 'conflict' | 'pause_timeout' | 'pause_failed' | 'stale_lease' | 'stale_session' | 'clipboard_disabled' | 'denied'
+  | 'bad_target' | 'stale_target';
 export type SessionResult<T = void> = { ok: true; value: T } | { ok: false; code: SessionCode; message: string };
 
 /** A web session is pinned to the host it opened, as Chromium's resolver rules are fixed at launch; a data session has no network. */
@@ -63,8 +64,25 @@ export type Released = { session: SessionInfo; snapshot: PageText | null; uncert
 export type ClickInput = { x: number; y: number } | { selector: string };
 export type TypeInput = { text: string; selector?: string };
 export type PageText = { url: string; text: string; truncated: boolean };
+/** Where the agent points. The driver resolves it to one node of the main document, or refuses: it is never a place to click blindly. */
+export type TargetHint = { selector: string } | { x: number; y: number } | { focused: true };
+export type GestureRequest = { action: 'click'; hint: TargetHint } | { action: 'type'; hint: TargetHint; text: string };
+export type TargetBox = { x: number; y: number; width: number; height: number };
+/** The node the person approves, as the PC shows it: role and name from Chromium's accessibility tree, its row and its zone. */
+export type ApprovalTarget = { role: string; name: string; context: string; box: TargetBox };
+/** The one node a hint named. `ref` belongs to the driver that bound it and means nothing to anyone else. */
+export type PageTarget = ApprovalTarget & { ref: unknown };
+export type Inspected = { found: true; target: PageTarget } | { found: false; reason: string };
+/** `sent: false`: the gesture stopped before anything reached the page. */
+export type Gestured = { sent: true } | { sent: false; reason: string };
+/** A step bound to one node, made after any wake. The person approves it at most once. */
+export type Proposal = { readonly proposalId: string };
+/** What `decideApproval` gives the waiting step when the person approves. It acts once, and never leaves the server. */
+export type ApprovalToken = { readonly approvalId: string };
+/** Called once, with no wait after it, just before the gesture leaves. `false` stops the gesture. */
+export type FinalGuard = () => boolean;
 /** An agent step that changes the page and waits for the person on the PC. A session holds at most one. */
-export type AgentApproval = { id: string; action: 'click' | 'type'; detail: string; requestedAt: number };
+export type AgentApproval = { id: string; action: 'click' | 'type'; detail: string; requestedAt: number; target: ApprovalTarget };
 export type Shot = { png: Buffer; width: number; height: number };
 /** The chat work whose Bot opened the session, set by the server from the turn, never from the model's arguments. */
 export type SessionOrigin = { workId: string };
@@ -82,10 +100,13 @@ export type SessionInfo = {
  */
 export type AgentSession = {
   navigate(url: string): Promise<SessionResult>;
-  click(input: ClickInput, signal?: AbortSignal): Promise<SessionResult>;
-  type(input: TypeInput, signal?: AbortSignal): Promise<SessionResult>;
   snapshot(input?: { maxBytes?: number }): Promise<SessionResult<PageText>>;
-  askApproval(request: { action: AgentApproval['action']; detail: string }, signal?: AbortSignal): Promise<SessionResult>;
+  /** Reads the page in its turn and binds the request to the one node it names. Nothing reaches the page. */
+  inspect(request: GestureRequest, signal?: AbortSignal): Promise<SessionResult<Proposal>>;
+  /** Shows the bound node on the PC and waits for the person. `ok` carries the only token that can act. */
+  askApproval(proposal: Proposal, signal?: AbortSignal): Promise<SessionResult<ApprovalToken>>;
+  /** Acts once on the approved node, if nothing changed since the proposal and `guard` still agrees. */
+  perform(token: ApprovalToken, guard: FinalGuard, signal?: AbortSignal): Promise<SessionResult>;
 };
 
 type Done<T> = { ok: true; value: T } | { ok: false; code: 'failed' | 'timeout'; message: string };
@@ -93,8 +114,13 @@ type Done<T> = { ok: true; value: T } | { ok: false; code: 'failed' | 'timeout';
 /** One Chromium tab in one container, driven over its DevTools pipe. */
 export type SessionPage = {
   navigate(href: string): Promise<Done<void>>;
-  click(input: ClickInput): Promise<Done<void>>;
-  type(input: TypeInput): Promise<Done<void>>;
+  /** Finds the one node `request` names in the main document, with its role and name, or says why none fits. Changes nothing. */
+  inspect(request: GestureRequest): Promise<Done<Inspected>>;
+  /**
+   * Checks `target` again, calls `go` once after its last wait, and only if `go` agrees sends one command that checks
+   * the node in the page and acts on it alone: never a click at a point or typing into whatever has the focus.
+   */
+  gesture(target: PageTarget, request: GestureRequest, go: FinalGuard): Promise<Done<Gestured>>;
   /** One human mouse or keyboard event under a control lease. */
   input(input: PageInput): Promise<Done<void>>;
   snapshot(maxBytes: number): Promise<Done<PageText>>;
@@ -104,7 +130,8 @@ export type SessionPage = {
 };
 
 export type SessionDriver = {
-  start(input: { containerName: string; target: SessionTarget; onFrame(png: Buffer): void }): Promise<Done<SessionPage>>;
+  /** `onNavigated` runs each time the main frame gets a new document or moves within one. */
+  start(input: { containerName: string; target: SessionTarget; onFrame(png: Buffer): void; onNavigated: () => void }): Promise<Done<SessionPage>>;
   /** True once the container's cgroup reads frozen; idempotent. */
   pause(containerName: string): Promise<boolean>;
   /** True once the container's cgroup reads thawed; idempotent. */
@@ -112,6 +139,10 @@ export type SessionDriver = {
   /** Removes this instance's session containers that no live page holds. */
   sweep(): Promise<BrowserLiveness>;
 };
+
+/** What a proposal saw when it bound its node. Any change before the gesture spends its approval. */
+type Stamp = { instance: string; generation: number; claims: number; suspends: number; documents: number };
+type Bound = { session: Session; stamp: Stamp; request: GestureRequest; target: PageTarget };
 
 type Session = {
   readonly id: string;
@@ -131,9 +162,13 @@ type Session = {
   claim: { controllerId: string; lease: Lease | null } | null;
   /** Counts claims, so an agent step that awaited outside the queue sees a takeover that began and ended meanwhile. */
   claims: number;
+  /** Counts freeze attempts, counted before Podman answers, so a step sees a freeze even when it failed. */
+  suspends: number;
+  /** Counts the main frame's navigations, within the same document too. */
+  documents: number;
   uncertain: UncertainAction[];
   /** The agent step waiting for the PC, with the call that ends its wait. */
-  approval: { view: AgentApproval; settle(result: SessionResult): void } | null;
+  approval: { view: AgentApproval; bound: Bound; settle(result: SessionResult<ApprovalToken>): void } | null;
   lastFrame: Frame | null;
   lastActivityAt: number;
   suspending: boolean;
@@ -161,6 +196,23 @@ const CLOSED = fail('closed', 'La session de navigateur est fermée.');
 /** The agent's turn ended: its waiting approval or step stops, and nothing reaches the page. */
 const STOPPED = fail('denied', 'Le tour s’est arrêté. Rien n’a été fait.');
 const SUSPENDING = fail('busy', 'La session se met en veille : le Bot ne demande pas l’accord du PC maintenant.');
+const STALE = fail('stale_target', 'La page, la session ou la cible a changé depuis la demande au PC. Rien n’a été fait.');
+const SPENT = fail('stale_target', 'Cette demande a déjà servi ou ne vient pas de cette session. Rien n’a été fait.');
+const MOVED = fail('denied', 'Le tour, le fil ou l’outil a changé avant le geste. Rien n’a été fait.');
+const NAME_UNITS = 120;
+const CONTEXT_UNITS = 160;
+const ROLE_WORDS: Readonly<Record<string, string>> = {
+  button: 'le bouton', link: 'le lien', checkbox: 'la case', radio: 'le bouton radio', textbox: 'le champ', searchbox: 'le champ de recherche',
+  combobox: 'le champ', switch: 'l’interrupteur', menuitem: 'l’élément de menu', tab: 'l’onglet',
+};
+const clip = (text: string, units: number) => (text.length > units ? `${text.slice(0, units - 1)}…` : text);
+const targetWords = (target: ApprovalTarget) => {
+  const role = ROLE_WORDS[target.role] ?? `l’élément ${target.role}`;
+  return `${role} « ${target.name || 'sans nom'} »`;
+};
+/** What the PC shows: built from the bound node and the exact text, so what runs is what the person read. */
+const describe = (request: GestureRequest, target: ApprovalTarget) =>
+  request.action === 'click' ? `Cliquer sur ${targetWords(target)}` : `Saisir « ${request.text} » dans ${targetWords(target)}`;
 
 function inputProblem(input: PageInput): string | null {
   if (input.kind === 'text') return input.text.length > 0 && input.text.length <= TEXT_MAX_UNITS ? null : `Le texte compte de 1 à ${TEXT_MAX_UNITS} caractères.`;
@@ -175,11 +227,23 @@ function pngSize(png: Buffer): { width: number; height: number } | null {
   return { width: png.readUInt32BE(16), height: png.readUInt32BE(20) };
 }
 
-function clickProblem(input: ClickInput): string | null {
-  if ('selector' in input) return input.selector.length > 0 && input.selector.length <= SELECTOR_MAX_UNITS ? null : 'Le sélecteur est vide ou trop long.';
+function hintProblem(hint: TargetHint): string | null {
+  if ('focused' in hint) return null;
+  if ('selector' in hint) return hint.selector.length > 0 && hint.selector.length <= SELECTOR_MAX_UNITS ? null : 'Le sélecteur est vide ou trop long.';
   const inside = (value: number) => Number.isFinite(value) && value >= 0 && value <= COORDINATE_MAX;
-  return inside(input.x) && inside(input.y) ? null : `Les coordonnées vont de 0 à ${COORDINATE_MAX}.`;
+  return inside(hint.x) && inside(hint.y) ? null : `Les coordonnées vont de 0 à ${COORDINATE_MAX}.`;
 }
+
+function requestProblem(request: GestureRequest): string | null {
+  const long = request.action === 'type' && (request.text.length === 0 || request.text.length > TEXT_MAX_UNITS);
+  if (long) return `Le texte compte de 1 à ${TEXT_MAX_UNITS} caractères.`;
+  return hintProblem(request.hint);
+}
+
+const clickRequest = (input: ClickInput): GestureRequest =>
+  ({ action: 'click', hint: 'selector' in input ? { selector: input.selector } : { x: input.x, y: input.y } });
+const typeRequest = (input: TypeInput): GestureRequest =>
+  ({ action: 'type', text: input.text, hint: input.selector === undefined ? { focused: true } : { selector: input.selector } });
 
 export type BrowserSessionRegistry = ReturnType<typeof createBrowserSessionRegistry>;
 
@@ -191,6 +255,9 @@ export function createBrowserSessionRegistry(options: BrowserSessionRegistryOpti
   const sessions = new Map<string, Session>();
   const starting = new Map<string, Promise<unknown>>();
   const listeners = new Set<(sessionId: string) => void>();
+  /** Proposals not yet shown on the PC, then approvals not yet spent. Only the registry reads what they bound. */
+  const proposals = new WeakMap<Proposal, Bound>();
+  const tokens = new WeakMap<ApprovalToken, Bound>();
   let shut = false;
 
   function changed(session: Session) {
@@ -265,8 +332,30 @@ export function createBrowserSessionRegistry(options: BrowserSessionRegistryOpti
     transition(session, mode);
   }
 
+  const stampOf = (session: Session): Stamp => ({
+    instance: session.instance, generation: session.generation, claims: session.claims, suspends: session.suspends, documents: session.documents,
+  });
+
+  /** Null while the session is still the one the node was bound in, as it was then: same instance, mode, generation, claims, freezes and document. */
+  function staleness({ session, stamp }: Bound): SessionResult<never> | null {
+    if (sessions.get(session.id) !== session || closedMeanwhile(session)) return CLOSED;
+    const same = session.instance === stamp.instance && session.mode === 'observing' && session.generation === stamp.generation
+      && session.claims === stamp.claims && session.suspends === stamp.suspends && session.documents === stamp.documents;
+    return same ? null : agentBlocked(session) ?? STALE;
+  }
+
+  /** A new document, or a move within one: every node bound before it is spent, and the approval waiting on one ends. */
+  function navigated(session: Session) {
+    session.documents += 1;
+    settleApproval(session, fail('stale_target', 'La page a changé pendant la demande au PC. Rien n’a été fait.'));
+  }
+
+  function noteUncertain(session: Session, action: UncertainAction['action']) {
+    session.uncertain = [...session.uncertain, { action, at: now(), generation: session.generation, status: 'unknown' as const }].slice(-UNCERTAIN_MAX);
+  }
+
   /** The caller publishes the settled state, either alone or with a mode change. */
-  function detachApproval(session: Session, result: SessionResult) {
+  function detachApproval(session: Session, result: SessionResult<ApprovalToken>) {
     const pending = session.approval;
     if (!pending) return false;
     session.approval = null;
@@ -274,31 +363,54 @@ export function createBrowserSessionRegistry(options: BrowserSessionRegistryOpti
     return true;
   }
 
-  function settleApproval(session: Session, result: SessionResult) {
+  function settleApproval(session: Session, result: SessionResult<ApprovalToken>) {
     if (detachApproval(session, result)) changed(session);
   }
 
   /**
-   * Shows the agent's next page-changing step on the PC and waits for the person's answer, the turn's end, or the timeout.
-   * `ok` means only that the person approved: the step itself still goes through `click` or `type`, which refuse it under a takeover.
+   * Reads the page in its turn, after any wake, and binds the request to the one node it names. The proposal keeps what the
+   * session was when the read began, so a takeover, a freeze attempt, a navigation or a new instance meanwhile spends it.
    */
-  async function ask(session: Session, request: { action: AgentApproval['action']; detail: string }, signal?: AbortSignal, timeoutMs = APPROVAL_TIMEOUT_MS): Promise<SessionResult> {
+  function inspect(session: Session, request: GestureRequest, signal?: AbortSignal): Promise<SessionResult<Proposal>> {
+    const problem = requestProblem(request);
+    if (problem) return Promise.resolve(fail('bad_input', problem));
+    // Refused at once, as `ask` would refuse it: another step waits for the PC, a person has the session, or it is going to sleep.
+    const blocked = approvalBlocked(session);
+    if (blocked) return Promise.resolve(blocked);
+    return act(session, async live => {
+      const stamp = stampOf(live);
+      const read = await live.page.inspect(request);
+      if (!read.ok) return read;
+      if (!read.value.found) return fail('bad_target', `${read.value.reason} Rien n’a été demandé au PC.`);
+      const { target } = read.value;
+      const proposal: Proposal = Object.freeze({ proposalId: randomUUID() });
+      const shown = { ...target, name: clip(target.name, NAME_UNITS), context: clip(target.context, CONTEXT_UNITS) };
+      proposals.set(proposal, { session: live, stamp, request, target: shown });
+      return ok(proposal);
+    }, undefined, signal);
+  }
+
+  /**
+   * Shows the bound node on the PC and waits for the person's answer, the turn's end, a navigation or the timeout. It never
+   * wakes the session: a proposal made before a freeze is spent. `ok` carries the token `perform` needs, and only it.
+   */
+  async function ask(session: Session, proposal: Proposal, signal?: AbortSignal, timeoutMs = APPROVAL_TIMEOUT_MS): Promise<SessionResult<ApprovalToken>> {
+    const bound = proposals.get(proposal);
+    if (!bound || bound.session !== session) return SPENT;
+    proposals.delete(proposal);
     const blocked = approvalBlocked(session);
     if (blocked) return blocked;
-    if (request.detail.length === 0 || request.detail.length > APPROVAL_DETAIL_UNITS) return fail('bad_input', `La demande au PC compte de 1 à ${APPROVAL_DETAIL_UNITS} caractères.`);
     if (signal?.aborted) return STOPPED;
-    if (session.mode === 'paused') {
-      const woke = await wake(session);
-      if (!woke.ok) return woke;
-      if (signal?.aborted) return STOPPED;
-      const late = approvalBlocked(session) ?? (frozenMeanwhile(session) ? SUSPENDING : null);
-      if (late) return late;
-    }
-    const view: AgentApproval = { id: randomUUID(), action: request.action, detail: request.detail, requestedAt: now() };
+    const stale = staleness(bound);
+    if (stale) return stale;
+    const { role, name, context, box } = bound.target;
+    const detail = describe(bound.request, bound.target);
+    if (detail.length > APPROVAL_DETAIL_UNITS) return fail('bad_input', `La demande au PC compte au plus ${APPROVAL_DETAIL_UNITS} caractères.`);
+    const view: AgentApproval = { id: randomUUID(), action: bound.request.action, detail, requestedAt: now(), target: { role, name, context, box } };
     let timer: NodeJS.Timeout | undefined;
     let onAbort = () => {};
-    const answered = new Promise<SessionResult>(resolve => {
-      session.approval = { view, settle: resolve };
+    const answered = new Promise<SessionResult<ApprovalToken>>(resolve => {
+      session.approval = { view, bound, settle: resolve };
       timer = setTimeout(() => settleApproval(session, fail('timeout', `Personne n’a répondu sur le PC en ${Math.round(timeoutMs / 1000)} s. Rien n’a été fait.`)), timeoutMs);
       onAbort = () => settleApproval(session, STOPPED);
       signal?.addEventListener('abort', onAbort, { once: true });
@@ -314,14 +426,65 @@ export function createBrowserSessionRegistry(options: BrowserSessionRegistryOpti
     }
   }
 
-  /** The person's answer on the PC. Only the approval still shown is answered; an old id gets `not_found`. */
+  /**
+   * The person's answer on the PC. Only the approval still shown is answered; an old id gets `not_found`. An approval hands
+   * the waiting step a token of its own, never sent back over HTTP.
+   */
   function decideApproval(sessionId: string, approvalId: string, approve: boolean): SessionResult<SessionInfo> {
     const found = live(sessionId);
     if (!found.ok) return found;
     const session = found.value;
-    if (session.approval?.view.id !== approvalId) return fail('not_found', 'Cette demande du Bot n’attend plus de réponse.');
-    settleApproval(session, approve ? ok(undefined) : fail('denied', 'La personne a refusé cette action sur le PC. Rien n’a été fait.'));
+    const pending = session.approval;
+    if (pending?.view.id !== approvalId) return fail('not_found', 'Cette demande du Bot n’attend plus de réponse.');
+    let answer: SessionResult<ApprovalToken> = fail('denied', 'La personne a refusé cette action sur le PC. Rien n’a été fait.');
+    if (approve) {
+      const token: ApprovalToken = Object.freeze({ approvalId });
+      tokens.set(token, pending.bound);
+      answer = ok(token);
+    }
+    settleApproval(session, answer);
     return ok(info(session));
+  }
+
+  /**
+   * Acts once on the approved node. The token is spent on the first call, whatever follows. In its turn on the queue, before
+   * anything touches the container, the session must still be as the proposal saw it: a stale approval never wakes a frozen
+   * container. The driver then calls `go` after its last wait, which checks the turn, the session and the desk's `guard` again.
+   */
+  async function perform(session: Session, token: ApprovalToken, guard: FinalGuard, signal?: AbortSignal): Promise<SessionResult> {
+    const bound = tokens.get(token);
+    tokens.delete(token);
+    if (!bound || bound.session !== session) return SPENT;
+    if (signal?.aborted) return STOPPED;
+    const early = staleness(bound);
+    if (early) return early;
+    session.inFlightActions += 1;
+    session.lastActivityAt = now();
+    try {
+      return await serial(session, async (): Promise<SessionResult> => {
+        const late = staleness(bound);
+        if (late) return late;
+        if (signal?.aborted) return STOPPED;
+        const stop: { why: SessionResult<never> | null; asked: boolean } = { why: null, asked: false };
+        const go = () => {
+          if (stop.asked) return false;
+          stop.asked = true;
+          if (signal?.aborted) stop.why = STOPPED;
+          else stop.why = staleness(bound) ?? (guard() ? null : MOVED);
+          return stop.why === null;
+        };
+        const done = await session.page.gesture(bound.target, bound.request, go);
+        if (!done.ok) {
+          // Only a timeout after `go` agreed may have let the command leave: one before it sent nothing.
+          if (done.code === 'timeout' && stop.asked && stop.why === null) noteUncertain(session, bound.request.action);
+          return done;
+        }
+        return done.value.sent ? ok(undefined) : stop.why ?? fail('stale_target', `La cible ${done.value.reason}. Rien n’a été fait.`);
+      });
+    } finally {
+      session.inFlightActions -= 1;
+      session.lastActivityAt = now();
+    }
   }
 
   /** Waits for the session's turn, wakes it if paused, then runs `step` in that same turn. */
@@ -356,9 +519,7 @@ export function createBrowserSessionRegistry(options: BrowserSessionRegistryOpti
         // The turn may end while the step waits its turn or wakes the container: a late step never reaches the page.
         if (signal?.aborted) return STOPPED;
         const result = await run(session);
-        if (action && !result.ok && result.code === 'timeout') {
-          session.uncertain = [...session.uncertain, { action, at: now(), generation: session.generation, status: 'unknown' as const }].slice(-UNCERTAIN_MAX);
-        }
+        if (action && !result.ok && result.code === 'timeout') noteUncertain(session, action);
         return result;
       });
     } finally {
@@ -409,6 +570,7 @@ export function createBrowserSessionRegistry(options: BrowserSessionRegistryOpti
     const containerName = `mino-bss-${randomUUID()}`;
     const early: { lastFrame: Frame | null } = { lastFrame: null };
     let session: Session | undefined;
+    const onNavigated = () => { if (session) navigated(session); };
     const onFrame = (png: Buffer) => {
       const holder = session ?? early;
       const frame = frameOf(holder, png);
@@ -417,7 +579,7 @@ export function createBrowserSessionRegistry(options: BrowserSessionRegistryOpti
       if (session) for (const viewer of session.viewers.keys()) deliver(session, viewer, frame);
     };
     const opening = (async (): Promise<SessionResult<SessionInfo>> => {
-      const started = await driver.start({ containerName, target, onFrame });
+      const started = await driver.start({ containerName, target, onFrame, onNavigated });
       if (!started.ok) return started;
       const page = started.value;
       const href = target.kind === 'web' ? target.target.href : url;
@@ -429,7 +591,7 @@ export function createBrowserSessionRegistry(options: BrowserSessionRegistryOpti
       session = {
         id: sessionId, instance: randomUUID(), containerName, target, page, origin: scope ? { workId: scope.workId } : null,
         owner: scope ? { spaceId: scope.spaceId, botId: scope.botId, threadId: scope.threadId } : null,
-        mode: 'observing', generation: 1, url: href, viewers: new Map(), inFlightActions: 0, claim: null, claims: 0, uncertain: [],
+        mode: 'observing', generation: 1, url: href, viewers: new Map(), inFlightActions: 0, claim: null, claims: 0, suspends: 0, documents: 0, uncertain: [],
         approval: null, lastFrame: early.lastFrame, lastActivityAt: now(), suspending: false, queue: Promise.resolve(),
       };
       sessions.set(sessionId, session);
@@ -455,6 +617,7 @@ export function createBrowserSessionRegistry(options: BrowserSessionRegistryOpti
       const late = busy(session);
       if (late) return late;
       session.suspending = true;
+      session.suspends += 1;
       try {
         const frozen = await driver.pause(session.containerName);
         if (closedMeanwhile(session)) return CLOSED;
@@ -621,24 +784,39 @@ export function createBrowserSessionRegistry(options: BrowserSessionRegistryOpti
     if (!href.ok) return href;
     if (session.claims !== claims) return fail('human_control', 'Une personne a pris la main pendant la résolution de l’adresse : le Bot ne navigue pas.');
     return act(session, async live => {
-      const navigated = await live.page.navigate(href.value);
-      if (navigated.ok) {
+      const moved = await live.page.navigate(href.value);
+      if (moved.ok) {
         live.url = href.value;
-        changed(live);
+        // Chromium reports the new document too: this also counts it when that event never comes.
+        navigated(live);
       }
-      return navigated;
+      return moved;
     }, 'navigate');
   }
 
-  function click(session: Session, input: ClickInput, signal?: AbortSignal): Promise<SessionResult> {
-    const problem = clickProblem(input);
-    return problem ? Promise.resolve(fail('bad_input', problem)) : act(session, live => live.page.click(input), 'click', signal);
-  }
-
-  function type(session: Session, input: TypeInput, signal?: AbortSignal): Promise<SessionResult> {
-    if (input.text.length > TEXT_MAX_UNITS) return Promise.resolve(fail('bad_input', `Le texte compte au plus ${TEXT_MAX_UNITS} caractères.`));
-    const problem = input.selector === undefined ? null : clickProblem({ selector: input.selector });
-    return problem ? Promise.resolve(fail('bad_input', problem)) : act(session, live => live.page.type(input), 'type', signal);
+  /**
+   * A gesture with no approval, which the chat bridge never uses: it binds the node and acts on it in the same turn on the
+   * queue, through the same exact-node path as an approved step.
+   */
+  function direct(session: Session, request: GestureRequest, signal?: AbortSignal): Promise<SessionResult> {
+    const problem = requestProblem(request);
+    if (problem) return Promise.resolve(fail('bad_input', problem));
+    return act(session, async live => {
+      const read = await live.page.inspect(request);
+      if (!read.ok) return read;
+      if (!read.value.found) return fail('bad_target', `${read.value.reason} Rien n’a été fait.`);
+      let went = false;
+      const done = await live.page.gesture(read.value.target, request, () => {
+        went = !signal?.aborted && live.mode === 'observing';
+        return went;
+      });
+      if (!done.ok) {
+        // As in `perform`: only a timeout after `go` agreed may have let the command leave.
+        if (done.code === 'timeout' && went) noteUncertain(live, request.action);
+        return done;
+      }
+      return done.value.sent ? ok(undefined) : fail('stale_target', `La cible ${done.value.reason}. Rien n’a été fait.`);
+    }, undefined, signal);
   }
 
   function snapshot(session: Session, input: { maxBytes?: number } = {}): Promise<SessionResult<PageText>> {
@@ -658,10 +836,10 @@ export function createBrowserSessionRegistry(options: BrowserSessionRegistryOpti
     };
     return ok({
       navigate: url => step(session => navigate(session, url)),
-      click: (input, signal) => step(session => click(session, input, signal)),
-      type: (input, signal) => step(session => type(session, input, signal)),
       snapshot: input => step(session => snapshot(session, input)),
-      askApproval: (request, signal) => step(session => ask(session, request, signal)),
+      inspect: (request, signal) => step(session => inspect(session, request, signal)),
+      askApproval: (proposal, signal) => step(session => ask(session, proposal, signal)),
+      perform: (token, guard, signal) => step(session => perform(session, token, guard, signal)),
     });
   }
 
@@ -705,9 +883,12 @@ export function createBrowserSessionRegistry(options: BrowserSessionRegistryOpti
     requestTakeover,
     releaseTakeover,
     dispatchInput,
-    askApproval: (sessionId: string, request: { action: AgentApproval['action']; detail: string }, signal?: AbortSignal, timeoutMs?: number) =>
-      byId(sessionId, session => ask(session, request, signal, timeoutMs)),
+    inspect: (sessionId: string, request: GestureRequest, signal?: AbortSignal) => byId(sessionId, session => inspect(session, request, signal)),
+    askApproval: (sessionId: string, proposal: Proposal, signal?: AbortSignal, timeoutMs?: number) =>
+      byId(sessionId, session => ask(session, proposal, signal, timeoutMs)),
     decideApproval,
+    perform: (sessionId: string, token: ApprovalToken, guard: FinalGuard, signal?: AbortSignal) =>
+      byId(sessionId, session => perform(session, token, guard, signal)),
     /** Adds the viewer before anything else, so a suspend queued meanwhile is refused, then wakes a paused session. */
     async addViewer(sessionId: string, viewerId: string, onFrame?: (frame: Frame) => void): Promise<SessionResult<SessionInfo>> {
       const found = live(sessionId);
@@ -727,8 +908,8 @@ export function createBrowserSessionRegistry(options: BrowserSessionRegistryOpti
       return true;
     },
     navigate: (sessionId: string, url: string) => byId(sessionId, session => navigate(session, url)),
-    click: (sessionId: string, input: ClickInput, signal?: AbortSignal) => byId(sessionId, session => click(session, input, signal)),
-    type: (sessionId: string, input: TypeInput, signal?: AbortSignal) => byId(sessionId, session => type(session, input, signal)),
+    click: (sessionId: string, input: ClickInput, signal?: AbortSignal) => byId(sessionId, session => direct(session, clickRequest(input), signal)),
+    type: (sessionId: string, input: TypeInput, signal?: AbortSignal) => byId(sessionId, session => direct(session, typeRequest(input), signal)),
     snapshot: (sessionId: string, input: { maxBytes?: number } = {}) => byId(sessionId, session => snapshot(session, input)),
     screenshot: (sessionId: string): Promise<SessionResult<Shot>> => byId(sessionId, session => act(session, live => live.page.screenshot())),
     agent,
@@ -756,15 +937,151 @@ const Navigated = z.object({ frameId: z.string(), loaderId: z.string().optional(
 const ScreencastFrame = z.object({ data: z.string(), sessionId: z.number() });
 const Captured = z.object({ data: z.string() });
 const World = z.object({ executionContextId: z.number() });
-const Located = z.object({ result: z.object({ value: z.object({ x: z.number(), y: z.number() }).nullable() }) });
+const FrameNavigated = z.object({ frame: z.object({ parentId: z.string().optional() }) });
+const WithinDocument = z.object({ frameId: z.string() });
+const Resolved = z.object({
+  result: z.union([
+    z.object({ type: z.literal('string'), value: z.string() }),
+    z.object({ type: z.literal('object'), subtype: z.literal('node'), objectId: z.string() }),
+  ]),
+});
+const Described = z.object({ node: z.object({ backendNodeId: z.number() }) });
+const AxValue = z.object({ value: z.unknown() }).optional();
+const AxNodes = z.object({ nodes: z.array(z.object({ role: AxValue, name: AxValue })) });
+const Box = z.tuple([z.number(), z.number(), z.number(), z.number()]);
+const Printed = z.object({ result: z.object({ value: z.object({ print: z.string(), context: z.string(), box: Box }) }) });
+const NodeObject = z.object({ object: z.object({ objectId: z.string() }) });
+const Sent = z.union([z.object({ sent: z.literal(true) }), z.object({ sent: z.literal(false), reason: z.string() })]);
+const GestureReply = z.object({ result: z.object({ value: Sent }) });
 
-const locateScript = (selector: string) => `(() => {
-  const element = document.querySelector(${JSON.stringify(selector)});
-  if (!element) return null;
-  element.scrollIntoView({ block: 'center', inline: 'center' });
-  const box = element.getBoundingClientRect();
-  return { x: box.left + box.width / 2, y: box.top + box.height / 2 };
+/**
+ * The checks that run in the page, in Mino's isolated world: at inspection, and again inside the gesture command. A target
+ * is one simple HTML control of the main document, shown, active, inside the view with no scrolling, and on top at its centre.
+ * `print` is what must not change between the two: address, identity, label, own text, state, row and zone. Never a field's value.
+ */
+const TARGET_CHECKS = String.raw`
+const CLICKABLE = 'button, a[href], input[type=button], input[type=submit], input[type=reset], input[type=checkbox], input[type=radio], summary';
+const TEXT_TYPES = new Set(['text', 'search', 'url', 'tel', 'email']);
+const isField = el => el instanceof HTMLTextAreaElement || (el instanceof HTMLInputElement && TEXT_TYPES.has(el.type));
+const problem = (el, action) => {
+  if (!(el instanceof HTMLElement) || !el.isConnected || el.getRootNode() !== document) return 'n’est pas dans le document principal';
+  if (action === 'click' && !el.matches(CLICKABLE)) return 'n’est ni un bouton, ni un lien, ni une case pris en charge';
+  if (action === 'type' && !isField(el)) return 'n’est pas un champ de texte simple';
+  if (action === 'type' && /password|cc-|one-time-code/i.test(el.autocomplete)) return 'est un champ sensible : la personne le remplit elle-même';
+  if (el.matches(':disabled') || el.closest('[inert], [aria-disabled=true]') || (action === 'type' && el.readOnly)) return 'est inactif';
+  const box = el.getBoundingClientRect();
+  if (box.width < 1 || box.height < 1 || !el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) return 'est masqué';
+  const x = box.left + box.width / 2;
+  const y = box.top + box.height / 2;
+  if (x < 0 || y < 0 || x >= innerWidth || y >= innerHeight) return 'est hors de la vue : la personne peut faire défiler la page';
+  const hit = document.elementFromPoint(x, y);
+  return hit && (hit === el || el.contains(hit)) ? null : 'est couvert par un autre élément';
+};
+const ROW = 'tr, li, [role=row], [role=listitem], fieldset, dialog, [role=dialog]';
+const context = el => ((el.closest(ROW) ?? el.parentElement)?.innerText ?? '').replace(/\s+/g, ' ').trim();
+const zone = el => { const box = el.getBoundingClientRect(); return [box.left, box.top, box.width, box.height].map(Math.round); };
+const ownText = el => {
+  if (isField(el)) return '';
+  return el instanceof HTMLInputElement ? el.value : el.innerText;
+};
+const attribute = (el, name) => el.getAttribute(name) ?? '';
+const print = el => JSON.stringify([
+  location.href, el.tagName, attribute(el, 'type'), el.id, attribute(el, 'name'), attribute(el, 'aria-label'), attribute(el, 'href'),
+  ownText(el), el instanceof HTMLInputElement ? el.checked : null, context(el), zone(el),
+]);`;
+
+/** Finds the one node a hint names, as a node reference, or a sentence saying why none fits. Reads only. */
+const resolveScript = (action: GestureRequest['action'], hint: TargetHint) => `(() => {
+${TARGET_CHECKS}
+const action = ${JSON.stringify(action)};
+const hint = ${JSON.stringify(hint)};
+let el;
+if ('selector' in hint) {
+  let all;
+  try { all = document.querySelectorAll(hint.selector); } catch { return 'Ce sélecteur CSS n’est pas valide.'; }
+  if (all.length === 0) return 'Aucun élément ne correspond à ce sélecteur.';
+  if (all.length > 1) return 'Ce sélecteur désigne ' + all.length + ' éléments : la cible est ambiguë.';
+  el = all[0];
+} else if ('focused' in hint) {
+  el = document.activeElement;
+  if (!el || el === document.body) return 'Aucun champ n’a le curseur : donnez un sélecteur.';
+} else {
+  el = hint.x < innerWidth && hint.y < innerHeight ? document.elementFromPoint(hint.x, hint.y) : null;
+  if (!el) return 'Aucun élément visible sous ce point.';
+}
+if (action === 'click' && !el.matches(CLICKABLE)) el = el.closest(CLICKABLE) ?? el;
+const why = problem(el, action);
+return why ? 'L’élément ' + why + '.' : el;
 })()`;
+
+const PRINT_TARGET = `function () {
+${TARGET_CHECKS}
+return { print: print(this), context: context(this), box: zone(this) };
+}`;
+
+/**
+ * The gesture, as one command on the bound node: it checks the node again, then activates it, or focuses it and inserts the
+ * text there only if it kept the focus. Nothing here clicks at a point or types into whatever else has the focus.
+ */
+const GESTURE = `function (expected, action, text) {
+${TARGET_CHECKS}
+const why = problem(this, action) ?? (print(this) === expected ? null : 'a changé depuis la demande au PC');
+if (why) return { sent: false, reason: why };
+if (action === 'click') {
+  this.click();
+  return { sent: true };
+}
+this.focus({ preventScroll: true });
+if (document.activeElement !== this) return { sent: false, reason: 'a envoyé le focus ailleurs : la saisie ne part pas' };
+if (this.selectionStart !== null) this.setSelectionRange(this.value.length, this.value.length);
+if (document.execCommand('insertText', false, text)) return { sent: true };
+return { sent: false, reason: 'refuse la saisie contrôlée : prenez la main pour la faire' };
+}`;
+
+/** What the driver keeps of a bound node. The registry only holds the opaque key. */
+type NodeRef = { action: GestureRequest['action']; backendNodeId: number; contextId: number; print: string; role: string; name: string };
+
+type Send = (method: string, params?: Record<string, unknown>) => Promise<unknown>;
+
+async function roleAndName(send: Send, backendNodeId: number) {
+  const [node] = expect(AxNodes, await send('Accessibility.getPartialAXTree', { backendNodeId, fetchRelatives: false })).nodes;
+  const name = typeof node?.name?.value === 'string' ? node.name.value.replace(/\s+/g, ' ').trim() : '';
+  return { role: typeof node?.role?.value === 'string' ? node.role.value : '', name };
+}
+
+/** Resolves `request` in Mino's isolated world of the main frame, then keeps the node under a new opaque key in `refs`. */
+async function bindNode(send: Send, frameId: string, refs: WeakMap<object, NodeRef>, request: GestureRequest): Promise<Inspected> {
+  const { executionContextId: contextId } = expect(World, await send('Page.createIsolatedWorld', { frameId, worldName: 'mino-geste' }));
+  const { result } = expect(Resolved, await send('Runtime.evaluate', { expression: resolveScript(request.action, request.hint), contextId }));
+  if (result.type === 'string') return { found: false, reason: result.value };
+  const { backendNodeId } = expect(Described, await send('DOM.describeNode', { objectId: result.objectId })).node;
+  const { print, context, box: [x, y, width, height] } = expect(Printed, await send('Runtime.callFunctionOn', {
+    objectId: result.objectId, functionDeclaration: PRINT_TARGET, returnByValue: true,
+  })).result.value;
+  const { role, name } = await roleAndName(send, backendNodeId);
+  if (!role) return { found: false, reason: 'Chromium ne donne pas le rôle de cet élément : il n’est pas pris en charge.' };
+  const ref = {};
+  refs.set(ref, { action: request.action, backendNodeId, contextId, print, role, name });
+  return { found: true, target: { role, name, context, box: { x, y, width, height }, ref } };
+}
+
+/** Finds the bound node again, with the same role and name, then asks `go` and sends the gesture command in the same turn. */
+async function actOnNode(send: Send, refs: WeakMap<object, NodeRef>, target: PageTarget, request: GestureRequest, go: FinalGuard): Promise<Gestured> {
+  const ref = typeof target.ref === 'object' && target.ref !== null ? refs.get(target.ref) : undefined;
+  if (!ref || ref.action !== request.action) return { sent: false, reason: 'ne vient pas de cette page' };
+  const found = await send('DOM.resolveNode', { backendNodeId: ref.backendNodeId, executionContextId: ref.contextId });
+  const node = NodeObject.safeParse(found).data;
+  if (!node) return { sent: false, reason: 'n’est plus dans ce document' };
+  const seen = await roleAndName(send, ref.backendNodeId);
+  if (seen.role !== ref.role || seen.name !== ref.name) return { sent: false, reason: 'a changé de rôle ou de nom depuis la demande au PC' };
+  // The last wait is over: `go` and the command run in this same turn, and the command is written to the pipe before any await.
+  if (!go()) return { sent: false, reason: 'n’est plus autorisée' };
+  const sent = send('Runtime.callFunctionOn', {
+    objectId: node.object.objectId, functionDeclaration: GESTURE, returnByValue: true,
+    arguments: [{ value: ref.print }, { value: request.action }, { value: request.action === 'type' ? request.text : '' }],
+  });
+  return expect(GestureReply, await sent).result.value;
+}
 
 export type PodmanSessionDriverOptions = {
   image: string;
@@ -814,18 +1131,8 @@ export function podmanSessionDriver(options: PodmanSessionDriverOptions): Sessio
   const freeze = (name: string) => containerFreezeState(admin, name, BROWSER_SESSION_LABEL, instanceId, procRoot, cgroupRoot);
 
   function pageOver(cdp: CdpPipe, tab: string, frameId: string, remove: () => Promise<boolean>): SessionPage {
-    type Send = (method: string, params?: Record<string, unknown>) => Promise<unknown>;
-    const press = async (send: Send, input: ClickInput) => {
-      let point = input;
-      if ('selector' in point) {
-        const { executionContextId } = expect(World, await send('Page.createIsolatedWorld', { frameId, worldName: 'mino-session' }));
-        const located = await send('Runtime.evaluate', { expression: locateScript(point.selector), contextId: executionContextId, returnByValue: true });
-        const { value } = expect(Located, located).result;
-        if (!value) throw new Error(`aucun élément ne correspond à « ${point.selector} »`);
-        point = value;
-      }
-      for (const type of ['mousePressed', 'mouseReleased']) await send('Input.dispatchMouseEvent', { type, x: point.x, y: point.y, button: 'left', clickCount: 1 });
-    };
+    /** The nodes this page bound, by the opaque key the registry holds: a key from another page finds nothing here. */
+    const refs = new WeakMap<object, NodeRef>();
     /** Each DevTools call checks the timeout first: a step that ran late never sends the next event, such as `mouseReleased`. */
     const guarded = <T>(work: (send: Send) => Promise<T>) => within(signal => work((method, params = {}) => {
       signal.throwIfAborted();
@@ -839,7 +1146,8 @@ export function podmanSessionDriver(options: PodmanSessionDriverOptions): Sessio
         if (navigated.errorText) throw new Error(`la page ne s’ouvre pas (${navigated.errorText})`);
         if (navigated.loaderId) await loaded;
       }),
-      click: input => guarded(send => press(send, input)),
+      inspect: request => guarded(send => bindNode(send, frameId, refs, request)),
+      gesture: (target, request, go) => guarded(send => actOnNode(send, refs, target, request, go)),
       input: input => guarded(async send => {
         if (input.kind === 'text') return void await send('Input.insertText', { text: input.text });
         if (input.kind === 'keyboard') {
@@ -855,10 +1163,6 @@ export function podmanSessionDriver(options: PodmanSessionDriverOptions): Sessio
         if (input.type === 'move') return void await send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...point });
         const types = input.type === 'down' ? ['mousePressed'] : input.type === 'up' ? ['mouseReleased'] : ['mousePressed', 'mouseReleased'];
         for (const type of types) await send('Input.dispatchMouseEvent', { type, ...point, button: 'left', clickCount: 1 });
-      }),
-      type: input => guarded(async send => {
-        if (input.selector !== undefined) await press(send, { selector: input.selector });
-        await send('Input.insertText', { text: input.text });
       }),
       snapshot: maxBytes => guarded(async () => {
         const read = await readDom(cdp, tab, frameId);
@@ -891,7 +1195,7 @@ export function podmanSessionDriver(options: PodmanSessionDriverOptions): Sessio
   }
 
   return {
-    async start({ containerName, target, onFrame }) {
+    async start({ containerName, target, onFrame, onNavigated }) {
       const kill = new AbortController();
       let channel: (io: PodmanChannel) => void = () => {};
       const opened = new Promise<PodmanChannel>(resolve => { channel = resolve; });
@@ -921,6 +1225,8 @@ export function podmanSessionDriver(options: PodmanSessionDriverOptions): Sessio
           cdp.send('Page.screencastFrameAck', { sessionId: frame.data.sessionId }, tab).catch(() => {});
           onFrame(Buffer.from(frame.data.data, 'base64'));
         });
+        cdp.on('Page.frameNavigated', tab, params => { if (FrameNavigated.safeParse(params).data?.frame.parentId === undefined) onNavigated(); });
+        cdp.on('Page.navigatedWithinDocument', tab, params => { if (WithinDocument.safeParse(params).data?.frameId === targetId) onNavigated(); });
         await cdp.send('Page.startScreencast', { format: 'png', everyNthFrame: 1 }, tab);
         return pageOver(cdp, tab, targetId, remove);
       };

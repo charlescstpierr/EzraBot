@@ -9,6 +9,7 @@ import type { BotView, WorkView } from "../../server/src/protocol";
 import {
   ApprovalButtons,
   SessionPreview,
+  TargetContext,
   useAnswer,
   type BrowserTask,
   type Call,
@@ -267,6 +268,7 @@ function FreeSessionCard({
             {approval.detail}
           </p>
         )}
+        {approval && <TargetContext target={approval.target} />}
         <span className="ez-bss-card-url">{session.url}</span>
         {(error ?? refused) && (
           <p className="ez-bss-card-error" role="alert">

@@ -301,7 +301,7 @@
       "count": 3
     },
     "max-len": {
-      "count": 10
+      "count": 7
     },
     "max-lines-per-function": {
       "count": 1
@@ -313,7 +313,7 @@
       "count": 1
     },
     "sonarjs/no-nested-template-literals": {
-      "count": 3
+      "count": 2
     }
   },
   "server/src/browser-session.ts": {
@@ -324,7 +324,7 @@
       "count": 1
     },
     "max-len": {
-      "count": 14
+      "count": 11
     },
     "max-lines": {
       "count": 1

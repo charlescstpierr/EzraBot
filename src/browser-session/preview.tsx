@@ -9,7 +9,9 @@ import {
 import { ChevronRight, Globe, MousePointer2 } from "lucide-react";
 import {
   BROWSER_SESSIONS_PATH as PATH,
+  BROWSER_VIEWPORT,
   type BrowserSessionReply,
+  type BrowserSessionTarget,
   type BrowserSessionView,
 } from "../../server/src/browser-session-protocol";
 import { toShown, watchSession, type Shown } from "./stream";
@@ -85,6 +87,31 @@ export function useAnswer(
     watchButton,
     detailBox,
   };
+}
+
+const share = (part: number, whole: number) => `${(part / whole) * 100}%`;
+
+/** Frames, over the page image, the one element the Bot asks to touch, where the server measured it. */
+export function TargetMark({ target }: { target: BrowserSessionTarget }) {
+  const { x, y, width, height } = target.box;
+  return (
+    <span
+      className="ez-bss-target-mark"
+      aria-hidden="true"
+      style={{
+        left: share(x, BROWSER_VIEWPORT.width),
+        top: share(y, BROWSER_VIEWPORT.height),
+        width: share(width, BROWSER_VIEWPORT.width),
+        height: share(height, BROWSER_VIEWPORT.height),
+      }}
+    />
+  );
+}
+
+/** The row around the element, so the person tells apart two buttons with the same name. */
+export function TargetContext({ target }: { target: BrowserSessionTarget }) {
+  if (!target.context) return null;
+  return <p className="ez-bss-target-context">Dans : « {target.context} »</p>;
 }
 
 /** Give it the request id as `key`: new buttons for each request, so a press begun on one request never answers the next. */
@@ -198,13 +225,16 @@ function stateWord(preview: Preview, session: BrowserSessionView, watching: bool
 function Screen({ preview, session }: { preview: Preview; session: BrowserSessionView }) {
   if (preview.kind === "live")
     return (
-      <img
-        src={preview.frame.src}
-        width={preview.frame.width}
-        height={preview.frame.height}
-        alt={`Écran de la session ${session.id}, trame ${preview.frame.seq}`}
-        draggable={false}
-      />
+      <span className="ez-bss-preview-frame">
+        <img
+          src={preview.frame.src}
+          width={preview.frame.width}
+          height={preview.frame.height}
+          alt={`Écran de la session ${session.id}, trame ${preview.frame.seq}`}
+          draggable={false}
+        />
+        {session.approval && <TargetMark target={session.approval.target} />}
+      </span>
     );
   let text = "En attente de la première image…";
   if (session.mode === "paused") text = "La session est en veille.";
@@ -306,6 +336,7 @@ export function SessionPreview({
             <p ref={detailBox} className="ez-bss-card-detail" role="region" aria-label="Détail de la demande" tabIndex={0}>
               {approval.detail}
             </p>
+            <TargetContext target={approval.target} />
             {error && (
               <p className="ez-bss-card-error" role="alert">
                 {error}
