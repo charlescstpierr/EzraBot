@@ -82,6 +82,7 @@ import "./results/style.css";
 import "./needs-you/style.css";
 import "./routines/style.css";
 import "./events/style.css";
+import "./access/style.css";
 import { BrowserSessionCard } from "./browser-session";
 import { initTheme, useTheme } from "./theme";
 type SecondaryPages = typeof import("./secondary-pages");
@@ -118,6 +119,7 @@ const GovernancePage = secondaryPage("GovernancePage");
 const MissionList = secondaryPage("MissionList");
 const BrowserSessionPanel = secondaryPage("BrowserSessionPanel");
 const PreferencesModalContent = secondaryPage("PreferencesModalContent");
+const AccessOverview = secondaryPage("AccessOverview");
 const loading = <div className="empty">Chargement…</div>;
 type Section =
   | "chat"
@@ -247,7 +249,9 @@ function App() {
     [offline, setOffline] = useState(""),
     [error, setError] = useState(""),
     [sidebar, setSidebar] = useState(false),
-    [dialog, setDialog] = useState<"computer" | "settings" | null>(null),
+    [dialog, setDialog] = useState<"computer" | "settings" | "access" | null>(
+      null,
+    ),
     [route, setRoute] = useState<Route>({ page: "chat", botId: "" });
   const [selectionPending, setSelectionPending] =
     useState<CommandOf<"bot.select"> | null>(null);
@@ -1190,18 +1194,27 @@ function App() {
             </button>
             <PageBoundary resetKey={dialog}>
               <Suspense fallback={loading}>
-                <PreferencesModalContent
-                  dialog={dialog}
-                  view={view}
-                  port={port}
-                  offline={Boolean(offline)}
-                  run={runner.app}
-                  apply={applyApp}
-                  theme={theme}
-                  selectedBot={selectedBot}
-                  go={go}
-                  openComputer={() => setDialog("computer")}
-                />
+                {dialog === "access" ? (
+                  <AccessOverview
+                    port={port}
+                    go={go}
+                    back={() => setDialog("settings")}
+                  />
+                ) : (
+                  <PreferencesModalContent
+                    dialog={dialog}
+                    view={view}
+                    port={port}
+                    offline={Boolean(offline)}
+                    run={runner.app}
+                    apply={applyApp}
+                    theme={theme}
+                    selectedBot={selectedBot}
+                    go={go}
+                    openComputer={() => setDialog("computer")}
+                    openAccess={() => setDialog("access")}
+                  />
+                )}
               </Suspense>
             </PageBoundary>
           </section>

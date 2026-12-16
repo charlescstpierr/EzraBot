@@ -1,0 +1,459 @@
+import { expect, test } from "@playwright/test";
+import type { ChannelStatus } from "../server/src/channel-protocol";
+import type { IntegrationsConfigView } from "../server/src/integrations-config-protocol";
+import type { BotView, EngineKind } from "../server/src/protocol";
+import type { ProvidersConfigView } from "../server/src/provider-config-protocol";
+import type { ToolsView } from "../server/src/tools-protocol";
+import {
+  accessGroups,
+  whereOf,
+  type AccessInputs,
+  type AccessRow,
+} from "../src/access/model";
+
+// Fictitious configurations only: every address, name and count below is synthetic.
+
+const bot = (id: string, name: string, extra: Partial<BotView> = {}) =>
+  ({ id, name, engine: null, memoryScope: null, ...extra }) as BotView;
+const MINO = bot("mino", "Mino");
+const ATLAS = bot("atlas", "Atlas", { engine: "local" });
+
+const engines = (configured: EngineKind[], fallback: EngineKind) =>
+  (
+    [
+      "codex",
+      "claude",
+      "openai",
+      "anthropic",
+      "gemini",
+      "local",
+      "xai",
+      "compatible",
+    ] as const
+  ).map((engine) => ({
+    engine,
+    configured: configured.includes(engine),
+    isDefault: engine === fallback,
+    state: null,
+    models: [],
+  }));
+const NO_READS = {
+  mcp: false,
+  webSearch: false,
+  browser: false,
+  composio: false,
+};
+
+const providers = (
+  entries: Partial<Record<EngineKind, Record<string, unknown>>>,
+): ProvidersConfigView => ({
+  vaultPersistent: true,
+  providers: (
+    ["openai", "anthropic", "gemini", "local", "xai", "compatible"] as const
+  ).map((provider) => ({
+    provider,
+    configured: provider in entries,
+    source: provider in entries ? "settings" : null,
+    persistent: true,
+    ...entries[provider],
+  })),
+});
+
+const credential = { configured: false, source: null, persistent: false };
+const integrations = (
+  change: Partial<IntegrationsConfigView> = {},
+): IntegrationsConfigView => ({
+  vaultPersistent: true,
+  channels: { telegram: credential, slack: credential },
+  honcho: credential,
+  webSearch: credential,
+  budgets: [],
+  podman: {
+    configured: false,
+    source: null,
+    podmanBin: "podman",
+    podmanAvailable: null,
+  },
+  mobile: {
+    configured: false,
+    source: null,
+    running: false,
+    allowedOrigins: [],
+    lastError: null,
+  },
+  ...change,
+});
+
+const channel = (
+  kind: ChannelStatus["kind"],
+  change: Partial<ChannelStatus> = {},
+): ChannelStatus => ({
+  kind,
+  configured: false,
+  running: false,
+  state: "unconfigured",
+  allowlistCount: 0,
+  maskedAllowlist: [],
+  reason: null,
+  lastError: null,
+  enabled: false,
+  botId: null,
+  unknownOutboxCount: 0,
+  ...change,
+});
+
+const NO_TOOLS: ToolsView = {
+  status: { state: "missing_key" },
+  accounts: [],
+  links: [],
+  grants: {},
+  proposals: [],
+  sources: [],
+  connections: [],
+};
+
+const base = (change: Partial<AccessInputs> = {}): AccessInputs => ({
+  bot: MINO,
+  bots: [MINO, ATLAS],
+  activeBotId: "mino",
+  memory: { state: "off" },
+  tools: NO_TOOLS,
+  diagnostics: { providers: engines(["codex"], "codex"), reads: NO_READS },
+  providers: providers({}),
+  integrations: integrations(),
+  channels: [channel("telegram"), channel("slack")],
+  voice: { dictation: false, speech: "none" },
+  ...change,
+});
+
+const rows = (input: AccessInputs) =>
+  new Map<string, AccessRow>(
+    accessGroups(input)
+      .flatMap((g) => g.rows)
+      .map((r) => [r.id, r]),
+  );
+const row = (input: AccessInputs, id: string) => {
+  const found = rows(input).get(id);
+  if (!found) throw Error(`ligne absente : ${id}`);
+  return found;
+};
+
+test("chaque ligne dit son état, sa destination, ses données et son réglage", () => {
+  for (const r of rows(base()).values()) {
+    expect(["on", "demand", "off"]).toContain(r.state);
+    expect(r.status.length).toBeGreaterThan(0);
+    expect(r.where.label.length).toBeGreaterThan(0);
+    expect(r.data.length).toBeGreaterThan(0);
+    expect(r.control.label.length).toBeGreaterThan(0);
+  }
+  expect([...rows(base()).keys()]).toEqual([
+    "engine",
+    "memory",
+    "web-search",
+    "browser",
+    "dictation",
+    "speech",
+    "channel-telegram",
+    "channel-slack",
+    "composio",
+  ]);
+});
+
+test("configuration locale : le moteur et la recherche restent sur le PC ou le réseau privé", () => {
+  const input = base({
+    bot: ATLAS,
+    diagnostics: {
+      providers: engines(["local"], "local"),
+      reads: { ...NO_READS, webSearch: true },
+    },
+    providers: providers({ local: { baseUrl: "http://127.0.0.1:11434/v1" } }),
+    integrations: integrations({
+      webSearch: {
+        configured: true,
+        source: "settings",
+        persistent: true,
+        provider: "searxng",
+        baseUrl: "https://recherche.maison.example",
+        local: true,
+      },
+    }),
+  });
+  expect(row(input, "engine")).toMatchObject({
+    service: "Moteur d’Atlas : Local (Ollama / vLLM)",
+    state: "on",
+    status: "Actif, choisi pour ce Bot",
+    where: { kind: "pc", label: "Ce PC" },
+    control: { to: { page: "characters", botId: "atlas" } },
+  });
+  expect(row(input, "web-search").where).toEqual({
+    kind: "private",
+    label: "Réseau privé · recherche.maison.example",
+  });
+});
+
+test("une passerelle compatible avec un moteur local peut viser une adresse distante, et la vue le dit", () => {
+  const input = base({
+    diagnostics: {
+      providers: engines(["compatible"], "compatible"),
+      reads: NO_READS,
+    },
+    providers: providers({
+      compatible: {
+        preset: "litellm",
+        baseUrl: "https://llm.exemple-distant.net/v1",
+      },
+    }),
+  });
+  expect(row(input, "engine").where).toEqual({
+    kind: "remote",
+    label: "LiteLLM · llm.exemple-distant.net",
+  });
+  const onPc = base({
+    diagnostics: input.diagnostics,
+    providers: providers({
+      compatible: { preset: "litellm", baseUrl: "http://127.0.0.1:4000/v1" },
+    }),
+  });
+  expect(row(onPc, "engine").where).toEqual({
+    kind: "pc",
+    label: "LiteLLM · Ce PC",
+  });
+});
+
+test("configuration mixte : chaque moteur configuré a sa ligne, les autres sont nommés sans envoi", () => {
+  const input = base({
+    diagnostics: {
+      providers: engines(["openai", "local", "compatible"], "openai"),
+      reads: NO_READS,
+    },
+    providers: providers({
+      openai: { baseUrl: "https://passerelle.exemple-distant.net/v1" },
+      local: { baseUrl: "http://127.0.0.1:11434/v1" },
+      compatible: { preset: "custom", baseUrl: "https://10.0.0.8/v1" },
+    }),
+  });
+  const groups = accessGroups(input);
+  expect(row(input, "engine")).toMatchObject({
+    service: "Moteur de Mino : OpenAI",
+    status: "Actif, moteur par défaut",
+    where: { kind: "remote", label: "passerelle.exemple-distant.net" },
+  });
+  expect(row(input, "engine-local")).toMatchObject({
+    state: "on",
+    status: "Utilisé par Atlas",
+    where: { kind: "pc" },
+  });
+  expect(row(input, "engine-compatible")).toMatchObject({
+    state: "off",
+    status: "Configuré, aucun Bot ne l’utilise",
+    where: { kind: "private", label: "Réseau privé · 10.0.0.8" },
+  });
+  expect(groups[0]?.note).toBe(
+    "Non configurés, donc sans envoi : Codex, Claude (CLI), Anthropic, Gemini, xAI (Grok).",
+  );
+  // The provider's own address when nothing replaced it.
+  const plain = base({
+    diagnostics: input.diagnostics,
+    providers: providers({ openai: {} }),
+  });
+  expect(row(plain, "engine").where).toEqual({
+    kind: "remote",
+    label: "api.openai.com",
+  });
+});
+
+test("configuration incomplète : une destination illisible ou inconnue reste signalée comme telle", () => {
+  const input = base({
+    diagnostics: null,
+    providers: null,
+    integrations: null,
+    channels: null,
+    memory: { state: "ready", budget: null },
+    bot: bot("mino", "Mino", {
+      memoryScope: { label: "Projet", state: "active" },
+    }),
+  });
+  expect(row(input, "engine")).toMatchObject({
+    status: "État illisible",
+    where: { kind: "unknown", label: "Inconnue, réglage illisible" },
+  });
+  expect(row(input, "memory").where.kind).toBe("unknown");
+  expect(row(input, "web-search").where.kind).toBe("unknown");
+  expect(row(input, "channel-telegram")).toMatchObject({
+    status: "État illisible",
+    where: { kind: "unknown" },
+  });
+  // Codex and Claude Code pick their own address: EzraBot never claims to know it.
+  const cli = base({
+    diagnostics: { providers: engines(["codex"], "codex"), reads: NO_READS },
+  });
+  expect(row(cli, "engine").where).toEqual({
+    kind: "unknown",
+    label: "Inconnue, choisie par Codex (OpenAI par défaut)",
+  });
+  // A setting without an address.
+  const noAddress = base({
+    diagnostics: {
+      providers: engines(["compatible"], "compatible"),
+      reads: NO_READS,
+    },
+    providers: providers({ compatible: { preset: "custom" } }),
+  });
+  expect(row(noAddress, "engine").where).toEqual({
+    kind: "unknown",
+    label: "Inconnue",
+  });
+});
+
+test("la mémoire, les canaux et Composio suivent le Bot choisi", () => {
+  const tools: ToolsView = {
+    ...NO_TOOLS,
+    status: { state: "ready" },
+    grants: {
+      atlas: [
+        {
+          id: "g1",
+          botId: "atlas",
+          toolkit: "gmail",
+          accountId: "ca_1",
+          accountAlias: "Compte synthétique",
+          toolSlug: "GMAIL_SEND_EMAIL",
+          version: "1",
+          schemaSha256: "0".repeat(64),
+          description: "",
+          grantedAt: "2026-12-15T00:00:00Z",
+        },
+      ],
+    },
+  };
+  const shared = {
+    memory: { state: "ready" as const, budget: null },
+    tools,
+    integrations: integrations({
+      honcho: {
+        configured: true,
+        source: "settings",
+        persistent: true,
+        baseUrl: "https://memoire.exemple-distant.net",
+      },
+    }),
+    channels: [
+      channel("telegram", {
+        configured: true,
+        running: true,
+        state: "running",
+        allowlistCount: 2,
+        botId: "atlas",
+      }),
+      channel("slack", { configured: true, state: "stopped" }),
+    ],
+  };
+  const mino = base(shared);
+  const atlas = base({
+    ...shared,
+    bot: bot("atlas", "Atlas", {
+      engine: "local",
+      memoryScope: { label: "Atlas", state: "active" },
+    }),
+  });
+  expect(row(mino, "memory")).toMatchObject({
+    state: "off",
+    status: "Coupée pour Mino",
+    where: { kind: "remote", label: "memoire.exemple-distant.net" },
+  });
+  expect(row(atlas, "memory")).toMatchObject({
+    state: "on",
+    status: "Active",
+  });
+  expect(row(mino, "composio")).toMatchObject({
+    state: "off",
+    status: "Aucun droit pour Mino",
+  });
+  expect(row(atlas, "composio")).toMatchObject({
+    state: "on",
+    status: "Atlas peut agir sur gmail",
+    where: { label: "backend.composio.dev, puis gmail" },
+    control: { to: { page: "characters", botId: "atlas" } },
+  });
+  expect(row(mino, "channel-telegram")).toMatchObject({
+    state: "on",
+    status: "Actif, Atlas répond",
+    where: { kind: "remote", label: "api.telegram.org" },
+    data: "Messages de 2 contacts autorisés et réponses",
+    control: { to: { page: "governance", tab: "channels" } },
+  });
+  expect(row(mino, "channel-slack")).toMatchObject({
+    state: "off",
+    status: "Arrêté",
+  });
+  expect(row(atlas, "engine").data).toContain("rappels de la mémoire longue");
+  expect(row(mino, "engine").data).toContain("souvenirs du Bot");
+});
+
+test("une nouvelle lecture remplace l’ancienne : rien de l’état précédent ne reste", () => {
+  const before = base({
+    diagnostics: {
+      providers: engines(["codex"], "codex"),
+      reads: { ...NO_READS, webSearch: true },
+    },
+    integrations: integrations({
+      webSearch: {
+        configured: true,
+        source: "settings",
+        persistent: true,
+        provider: "brave",
+      },
+    }),
+  });
+  expect(row(before, "web-search")).toMatchObject({
+    state: "on",
+    where: { label: "api.search.brave.com" },
+  });
+  const after = base({
+    ...before,
+    diagnostics: { ...before.diagnostics!, reads: NO_READS },
+    integrations: integrations(),
+  });
+  expect(row(after, "web-search")).toMatchObject({
+    state: "off",
+    status: "Coupée",
+    where: { kind: "none", label: "Aucune" },
+    data: "Rien",
+  });
+  expect(JSON.stringify(accessGroups(after))).not.toContain("brave");
+});
+
+test("la voix est à la demande et sa destination reste inconnue tant que le navigateur ne la dit pas", () => {
+  const input = base({ voice: { dictation: true, speech: "remote" } });
+  expect(row(input, "dictation")).toMatchObject({
+    state: "demand",
+    where: { kind: "unknown", label: "Inconnue, service vocal du navigateur" },
+    control: { to: null },
+  });
+  expect(row(input, "speech").where.kind).toBe("unknown");
+  expect(
+    row(base({ voice: { dictation: false, speech: "local" } }), "speech").where,
+  ).toEqual({ kind: "pc", label: "Cet appareil" });
+});
+
+test("une adresse n’est montrée que par son hôte", () => {
+  expect(whereOf("https://srv.exemple-distant.net/v1/chemin?x=1")).toEqual({
+    kind: "remote",
+    label: "srv.exemple-distant.net",
+  });
+  expect(whereOf("http://localhost:8080")).toEqual({
+    kind: "pc",
+    label: "Ce PC",
+  });
+  for (const host of [
+    "192.168.1.4",
+    "172.20.0.1",
+    "100.101.1.2",
+    "nas.local",
+    "pc.tail0000.ts.net",
+  ])
+    expect(whereOf(`https://${host}/`).kind).toBe("private");
+  for (const host of ["172.32.0.1", "8.8.8.8", "100.200.1.1"])
+    expect(whereOf(`https://${host}/`).kind).toBe("remote");
+  expect(whereOf("pas une adresse").kind).toBe("unknown");
+});
