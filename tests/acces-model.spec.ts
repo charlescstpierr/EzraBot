@@ -185,9 +185,10 @@ test("configuration locale : le moteur et la recherche restent sur le PC ou le r
     where: { kind: "pc", label: "Ce PC" },
     control: { to: { page: "characters", botId: "atlas" } },
   });
+  // « local » is the person's declaration about a name: the view says so and guarantees nothing.
   expect(row(input, "web-search").where).toEqual({
-    kind: "private",
-    label: "Réseau privé · recherche.maison.example",
+    kind: "remote",
+    label: "recherche.maison.example, déclaré sur ce PC",
   });
 });
 
@@ -441,19 +442,133 @@ test("une adresse n’est montrée que par son hôte", () => {
     kind: "remote",
     label: "srv.exemple-distant.net",
   });
-  expect(whereOf("http://localhost:8080")).toEqual({
-    kind: "pc",
-    label: "Ce PC",
-  });
   for (const host of [
     "192.168.1.4",
     "172.20.0.1",
     "100.101.1.2",
+    "10.0.0.8",
+    "169.254.1.1",
+    "[fc00::1]",
+    "[fd12:3456::1]",
+    "[fe80::1]",
+    "[::ffff:10.0.0.8]",
+  ])
+    expect(whereOf(`https://${host}/`).kind, host).toBe("private");
+  for (const host of ["127.0.0.2", "[::1]", "[::ffff:127.0.0.1]"])
+    expect(whereOf(`http://${host}:8080/`).kind, host).toBe("pc");
+  expect(whereOf("pas une adresse").kind).toBe("unknown");
+});
+
+test("seules les plages littérales comptent : un nom ou une adresse voisine reste hors du PC", () => {
+  expect(whereOf("https://127.example.invalid/v1")).toEqual({
+    kind: "remote",
+    label: "127.example.invalid",
+  });
+  expect(whereOf("https://[fc::1]/")).toEqual({
+    kind: "remote",
+    label: "[fc::1]",
+  });
+  for (const host of [
+    "172.32.0.1",
+    "8.8.8.8",
+    "100.200.1.1",
+    "[fe00::1]",
+    "[2001:db8::1]",
     "nas.local",
     "pc.tail0000.ts.net",
+    "service.internal",
+    "localhost",
+    "10.0.0.8.exemple-distant.net",
   ])
-    expect(whereOf(`https://${host}/`).kind).toBe("private");
-  for (const host of ["172.32.0.1", "8.8.8.8", "100.200.1.1"])
-    expect(whereOf(`https://${host}/`).kind).toBe("remote");
-  expect(whereOf("pas une adresse").kind).toBe("unknown");
+    expect(whereOf(`https://${host}/`).kind, host).toBe("remote");
+  // A SearXNG declared local but named by a literal loopback address really is on this PC.
+  const literal = base({
+    integrations: integrations({
+      webSearch: {
+        configured: true,
+        source: "settings",
+        persistent: true,
+        provider: "searxng",
+        baseUrl: "http://127.0.0.1:8888",
+        local: true,
+      },
+    }),
+  });
+  expect(row(literal, "web-search").where).toEqual({
+    kind: "pc",
+    label: "Ce PC",
+  });
+});
+
+const SHOWN = (r: AccessRow) => ({
+  state: r.state,
+  where: r.where.label,
+  data: r.data,
+});
+
+test("un diagnostic absent donne un état inconnu, jamais Actif, Inactif, Aucune ou Rien", () => {
+  const input = base({
+    diagnostics: null,
+    integrations: integrations({
+      webSearch: { configured: false, source: null, persistent: false },
+    }),
+    channels: null,
+  });
+  for (const id of [
+    "engine",
+    "web-search",
+    "browser",
+    "channel-telegram",
+    "channel-slack",
+  ]) {
+    const r = row(input, id);
+    expect(r.state, id).toBe("unknown");
+    expect(r.where.kind, id).toBe("unknown");
+    expect(r.where.label, id).not.toBe("Aucune");
+    expect(r.data, id).not.toMatch(/^Rien/);
+  }
+  // A known setting keeps its real destination while the state stays unknown.
+  const brave = base({
+    diagnostics: null,
+    integrations: integrations({
+      webSearch: {
+        configured: true,
+        source: "env",
+        persistent: true,
+        provider: "brave",
+      },
+    }),
+  });
+  expect(SHOWN(row(brave, "web-search"))).toEqual({
+    state: "unknown",
+    where: "api.search.brave.com",
+    data: "Inconnues tant que l’état reste illisible",
+  });
+});
+
+test("un réglage absent ne contredit pas un diagnostic actif", () => {
+  const input = base({
+    diagnostics: {
+      providers: engines(["openai"], "openai"),
+      reads: { ...NO_READS, webSearch: true },
+    },
+    providers: providers({}),
+    integrations: integrations(),
+    channels: [
+      channel("telegram", { running: true, state: "running" }),
+      channel("slack"),
+    ],
+  });
+  expect(row(input, "engine")).toMatchObject({
+    state: "on",
+    where: { kind: "unknown" },
+  });
+  expect(row(input, "web-search")).toMatchObject({
+    state: "on",
+    where: { kind: "unknown" },
+  });
+  expect(row(input, "channel-telegram")).toMatchObject({
+    state: "on",
+    where: { kind: "remote", label: "api.telegram.org" },
+  });
 });

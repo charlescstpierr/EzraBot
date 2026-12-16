@@ -400,18 +400,23 @@ test('a provider set by the environment shows as such and the page can neither r
   for (const text of [...app.bodies, ...app.logs]) assert.equal(text.includes(ENV_KEY), false);
 });
 
-test('a cloud address replaced by the environment shows in the view, never its key', async t => {
+test('a cloud address replaced by the environment shows by its origin only, never its path or its key', async t => {
   const dataDir = mkdtempSync(join(tmpdir(), 'mino-provider-env-url-'));
+  // The path of MINO_OPENAI_BASE_URL can hold a tenant or a token: a witness that must never reach the page.
+  const WITNESS = 'chemin-temoin-4f9c';
   const fromEnv: ApiProviders = {
-    openai: { apiKey: ENV_KEY, baseUrl: 'https://passerelle.exemple-distant.net/v1' },
+    openai: { apiKey: ENV_KEY, baseUrl: `https://passerelle.exemple-distant.net:8443/${WITNESS}/v1` },
     anthropic: { apiKey: ENV_KEY, baseUrl: 'https://api.anthropic.com/v1' },
   };
   const app = await startApp(dataDir, { keyStore: createSessionKeyStore(), cloudBaseUrl: 'http://127.0.0.1:9/v1', fromEnv });
   t.after(() => app.close());
   const view = await app.get('/api/providers/config');
-  assert.deepEqual(providerIn(view.body, 'openai'), { provider: 'openai', configured: true, source: 'env', persistent: true, baseUrl: 'https://passerelle.exemple-distant.net/v1' });
+  assert.deepEqual(providerIn(view.body, 'openai'), { provider: 'openai', configured: true, source: 'env', persistent: true, baseUrl: 'https://passerelle.exemple-distant.net:8443' });
   assert.deepEqual(providerIn(view.body, 'anthropic'), { provider: 'anthropic', configured: true, source: 'env', persistent: true });
-  for (const text of [...app.bodies, ...app.logs]) assert.equal(text.includes(ENV_KEY), false);
+  for (const text of [...app.bodies, ...app.logs]) {
+    assert.equal(text.includes(ENV_KEY), false);
+    assert.equal(text.includes(WITNESS), false);
+  }
 });
 
 test('without the OS keyring a key lives in session memory only: nothing on disk, nothing back after a restart', async t => {

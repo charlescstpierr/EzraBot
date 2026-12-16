@@ -76,6 +76,10 @@ const channel = (
 function settings() {
   return {
     failIntegrations: false,
+    /** The integrations read never answers. */
+    hangIntegrations: false,
+    /** The diagnostics and channels reads fail. */
+    failReads: false,
     engines: { compatible: true, local: true, openai: false },
     webSearch: true,
     channels: [
@@ -127,61 +131,73 @@ async function serve(page: Page, s: Settings) {
     }),
   );
   await page.route("**/api/integrations/config", (route) =>
-    s.failIntegrations
+    s.hangIntegrations
+      ? new Promise<void>(() => {})
+      : s.failIntegrations
+        ? route.fulfill({
+            status: 503,
+            json: { ok: false, message: "Indisponible." },
+          })
+        : route.fulfill({
+            json: {
+              ok: true,
+              vaultPersistent: true,
+              channels: {
+                telegram: {
+                  configured: true,
+                  source: "session",
+                  persistent: false,
+                },
+                slack: { configured: false, source: null, persistent: false },
+              },
+              honcho: {
+                configured: true,
+                source: "settings",
+                persistent: true,
+                baseUrl: "https://memoire.exemple-distant.net",
+                workspacePrefix: "ezra-qa",
+              },
+              webSearch: s.webSearch
+                ? {
+                    configured: true,
+                    source: "settings",
+                    persistent: true,
+                    provider: "searxng",
+                    baseUrl: "https://recherche.maison.example",
+                    local: true,
+                  }
+                : { configured: false, source: null, persistent: false },
+              budgets: [],
+              podman: {
+                configured: false,
+                source: null,
+                podmanBin: "podman",
+                podmanAvailable: null,
+              },
+              mobile: {
+                configured: false,
+                source: null,
+                running: false,
+                allowedOrigins: [],
+                lastError: null,
+              },
+            },
+          }),
+  );
+  await page.route("**/api/channels", (route) =>
+    s.failReads
       ? route.fulfill({
           status: 503,
           json: { ok: false, message: "Indisponible." },
         })
-      : route.fulfill({
-          json: {
-            ok: true,
-            vaultPersistent: true,
-            channels: {
-              telegram: {
-                configured: true,
-                source: "session",
-                persistent: false,
-              },
-              slack: { configured: false, source: null, persistent: false },
-            },
-            honcho: {
-              configured: true,
-              source: "settings",
-              persistent: true,
-              baseUrl: "https://memoire.exemple-distant.net",
-              workspacePrefix: "ezra-qa",
-            },
-            webSearch: s.webSearch
-              ? {
-                  configured: true,
-                  source: "settings",
-                  persistent: true,
-                  provider: "searxng",
-                  baseUrl: "https://recherche.maison.example",
-                  local: true,
-                }
-              : { configured: false, source: null, persistent: false },
-            budgets: [],
-            podman: {
-              configured: false,
-              source: null,
-              podmanBin: "podman",
-              podmanAvailable: null,
-            },
-            mobile: {
-              configured: false,
-              source: null,
-              running: false,
-              allowedOrigins: [],
-              lastError: null,
-            },
-          },
-        }),
-  );
-  await page.route("**/api/channels", (route) =>
-    route.fulfill({ json: { ok: true, channels: s.channels } }),
+      : route.fulfill({ json: { ok: true, channels: s.channels } }),
   );
   await page.route("**/api/diagnostics*", async (route) => {
+    if (s.failReads)
+      return route.fulfill({
+        status: 503,
+        json: { ok: false, message: "Indisponible." },
+      });
     const real = (await (await route.fetch()).json()) as Record<
       string,
       unknown
@@ -250,8 +266,9 @@ async function grantAtlas(request: APIRequestContext) {
   expect(granted.status()).toBe(200);
 }
 
-async function openAccess(page: Page) {
+async function openAccess(page: Page, phone = false) {
   await page.goto(QA);
+  if (phone) await page.getByRole("button", { name: "Ouvrir le menu" }).click();
   await page.getByRole("button", { name: /^Préférences/ }).click();
   await page.getByRole("button", { name: /^Droits et accès/ }).click();
   await expect(
@@ -287,8 +304,11 @@ test("Préférences › Droits et accès montre, pour chaque service, son état,
   await expect(rowOf(page, /^Mémoire longue de Mino/)).toContainText(
     "memoire.exemple-distant.net",
   );
+  await expect(page.locator(".ez-access > p")).toHaveText(
+    "Ce qui peut quitter ce PC, service par service.",
+  );
   await expect(rowOf(page, "Recherche web")).toContainText(
-    "Réseau privé · recherche.maison.example",
+    "recherche.maison.example, déclaré sur ce PC",
   );
   await expect(rowOf(page, "Navigateur des Bots")).toContainText("Disponible");
   await expect(rowOf(page, "Dictée vocale")).toContainText(
@@ -369,6 +389,58 @@ test("la vue suit le Bot choisi, une activation faite ailleurs et une lecture qu
   await expect(rowOf(page, /^Mémoire longue d’Atlas/)).not.toContainText(
     "memoire.exemple-distant.net",
   );
+});
+
+const refresh = (page: Page) =>
+  page.evaluate(() => window.dispatchEvent(new Event("focus")));
+
+test("une lecture bloquée ou un diagnostic illisible deviennent inconnus, jamais l’ancien état ni Actif ou Inactif", async ({
+  page,
+}) => {
+  const s = settings();
+  await serve(page, s);
+  await openAccess(page);
+  const memory = rowOf(page, /^Mémoire longue de Mino/);
+  await expect(memory).toContainText("memoire.exemple-distant.net");
+
+  // A read that never answers: after its deadline it is unknown, never the previous answer.
+  s.hangIntegrations = true;
+  await refresh(page);
+  await expect(memory).toContainText("Inconnue, réglage illisible", {
+    timeout: 15_000,
+  });
+  await expect(memory).not.toContainText("memoire.exemple-distant.net");
+
+  s.hangIntegrations = false;
+  s.failReads = true;
+  await refresh(page);
+  for (const name of [
+    /^Moteur de Mino/,
+    "Recherche web",
+    "Navigateur des Bots",
+    "Telegram",
+    "Slack",
+  ]) {
+    const line = rowOf(page, name);
+    await expect(line.locator(".ez-access-state")).toHaveText("Inconnu");
+    await expect(line).not.toContainText(/Actif|Inactif|Aucune|Rien/);
+  }
+});
+
+test("sur téléphone, le retour et chaque lien de réglage offrent une cible de 44 px", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await serve(page, settings());
+  await openAccess(page, true);
+  const targets = page.locator(
+    ".modal .ez-access-back, .modal button.ez-access-control",
+  );
+  await expect(targets.first()).toBeVisible();
+  for (const target of await targets.all()) {
+    const box = await target.boundingBox();
+    expect(box?.height ?? 0).toBeGreaterThanOrEqual(44);
+  }
 });
 
 test("chaque réglage s’ouvre depuis sa ligne", async ({ page }) => {
