@@ -35,6 +35,7 @@ const Header = z.object({
   schema: z.literal(SCHEMA),
   run: id,
   clockId: id,
+  clickPath: z.enum(['direct', 'approval']).default('direct'),
   pid: count,
   role: z.enum(['base', 'candidate']),
   probe: z.enum(['on', 'off']),
@@ -142,7 +143,7 @@ export function parseTrace(text: string, forbiddenStrings: readonly string[] = [
     if (trial.scenario !== plan.scenarios[Math.floor(position / perScenario)] || (trial.phase === 'warmup') !== warm
       || trial.index !== (warm ? offset : offset - plan.warmup)) problems.push(`ordre incorrect : ${key}`);
     if (trial.boundaryNs !== undefined && (trial.boundaryNs > trial.ns ||
-      (trial.outcome === 'ok' && trial.boundaryCalls !== (trial.scenario === 'takeover.cycle' ? 2 : 1)))) problems.push(`sonde incohérente : ${key}`);
+      (trial.outcome === 'ok' && trial.boundaryCalls !== (trial.scenario === 'takeover.cycle' || (trial.scenario === 'chromium.click' && header.clickPath === 'approval') ? 2 : 1)))) problems.push(`sonde incohérente : ${key}`);
     if (trial.outcome !== 'timeout' && trial.ns >= plan.timeoutMs * 1e6) problems.push(`limite dépassée : ${key}`);
     const probed = trial.boundaryCalls !== undefined && trial.boundaryNs !== undefined;
     const bare = trial.boundaryCalls === undefined && trial.boundaryNs === undefined;
