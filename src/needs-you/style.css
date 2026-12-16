@@ -3,122 +3,12 @@
   margin: 0 auto;
   padding: 32px;
 }
-.needs-you-page h1 {
-  margin-top: 0;
-}
-.needs-you-page h2 {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin: 28px 0 12px;
-  font-size: 15px;
-  font-weight: 600;
-}
-.needs-you-page h2 > span {
-  font-size: 11px;
-  padding: 2px 7px;
-  border-radius: 6px;
-  background: var(--ez-surface-active);
-  color: var(--ez-muted-foreground);
-}
-.needs-you-page .needs-you-notice {
-  padding: 10px 14px;
-  border-radius: 10px;
-  background: var(--ez-warning-surface);
-  color: var(--ez-warning-foreground);
-}
-.needs-you-filter {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 12px;
-  margin: 24px 0;
-}
-.needs-you-filter select {
-  font: inherit;
-  max-width: 100%;
-  padding: 8px;
-  border: 1px solid var(--ez-border);
-  border-radius: 8px;
-  background: var(--ez-surface);
-}
-.needs-you-list {
-  list-style: none;
-  padding: 0;
-  margin: 0;
-  display: grid;
-  gap: 12px;
-}
-.needs-you-list .needs-you-card {
-  width: 100%;
-  text-align: left;
-  display: grid;
-  gap: 6px;
-  padding: 18px 20px;
-  background: var(--ez-surface);
-  border: 1px solid var(--ez-border);
-  border-left: 4px solid var(--ez-accent);
-  border-radius: 12px;
-  overflow-wrap: anywhere;
-}
-.needs-you-list .needs-you-card:hover {
-  background: var(--ez-surface-subtle);
-}
-.needs-you-list .needs-you-tool-approval,
-.needs-you-list .needs-you-mission-waiting {
-  border-left-color: var(--ez-warning);
-}
-.needs-you-list .needs-you-work-failed,
-.needs-you-list .needs-you-mission-failed {
-  border-left-color: var(--ez-danger);
-}
-.needs-you-list .needs-you-working {
-  border-left-color: var(--ez-border);
-}
-.needs-you-card strong {
-  font-size: 17px;
-}
-.needs-you-card .needs-you-badge {
-  justify-self: start;
-  padding: 4px 8px;
-  border-radius: 6px;
-  background: var(--ez-surface-hover);
-  color: var(--ez-muted-foreground);
-  font-size: 11px;
-  font-weight: 600;
-}
-.needs-you-card .needs-you-detail,
-.needs-you-card small {
-  color: var(--ez-muted-foreground);
-}
-.needs-you-card .needs-you-action {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  color: var(--ez-muted-foreground);
-  font-weight: 600;
-}
-.needs-you-empty {
-  margin: 40px 0;
-  padding: 36px 24px;
-  text-align: center;
-  border: 1px dashed var(--ez-border);
-  border-radius: 14px;
-  color: var(--ez-muted-foreground);
-}
-.needs-you-empty h2 {
-  justify-content: center;
-}
-.needs-you-page button:focus-visible,
 .needs-you-page select:focus-visible {
-  outline: 3px solid var(--ez-success-foreground);
+  outline: 3px solid var(--ez-ring);
   outline-offset: 3px;
 }
 @media (max-width: 600px) {
   .needs-you-page {
     padding: 20px 16px;
-  }
-  .needs-you-list .needs-you-card {
-    padding: 16px;
   }
 }

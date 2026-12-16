@@ -1438,9 +1438,6 @@
     }
   },
   "src/chat/files.tsx": {
-    "@typescript-eslint/unbound-method": {
-      "count": 1
-    },
     "max-len": {
       "count": 2
     },

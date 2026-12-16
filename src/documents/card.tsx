@@ -1,3 +1,4 @@
+import { FileText } from "lucide-react";
 import "./documents.css";
 import type {
   MessageView,
@@ -64,17 +65,22 @@ function TaskSummary({ port, task }: { port: Port; task: TaskView }) {
       {last?.error && last.state !== "succeeded" && (
         <p className="ez-doc-error">Dernier appel : {last.error}</p>
       )}
-      <p className="ez-doc-muted">
+      {(unsent > 0 || toDecide > 0) && (
+        <p className="ez-doc-muted">
+          {unsent > 0 &&
+            `${plural(unsent, "précision pas encore transmise", "précisions pas encore transmises")}. `}
+          {toDecide > 0 &&
+            `${plural(toDecide, "proposition à arbitrer", "propositions à arbitrer")}.`}
+        </p>
+      )}
+      <Events task={task} name={name} />
+      <Calls task={task} name={name} />
+      <p className="ez-doc-result" data-saved={current ? "true" : "false"}>
+        <FileText aria-hidden="true" size={16} />
         {current
           ? `Version ${current.n} enregistrée.`
           : "Aucune version enregistrée."}
-        {unsent > 0 &&
-          ` ${plural(unsent, "précision pas encore transmise", "précisions pas encore transmises")}.`}
-        {toDecide > 0 &&
-          ` ${plural(toDecide, "proposition à arbitrer", "propositions à arbitrer")}.`}
       </p>
-      <Events task={task} name={name} />
-      <Calls task={task} name={name} />
       <div className="ez-doc-actions">
         <button
           type="button"

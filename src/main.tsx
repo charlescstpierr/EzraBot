@@ -1094,29 +1094,24 @@ function App() {
                   showPageError={setError}
                 />
               ) : (
-                <div className="content-page">
-                  <div className="eyebrow">VOTRE CARNET LOCAL</div>
-                  <h1>Les idées à garder.</h1>
+                <div className="content-page carnet-page">
+                  <h1>Carnet</h1>
                   {port.view.carnet.map((publication) => (
                     <article key={publication.id} className="publication">
-                      <span className="card-label">
-                        PUBLIÉ · VERSION {publication.versionN} ·{" "}
+                      <p className="publication-meta">
+                        Publié localement · version {publication.versionN} ·{" "}
                         {new Date(publication.createdAt).toLocaleDateString(
                           "fr-CA",
+                          { dateStyle: "long" },
                         )}
-                      </span>
+                      </p>
                       <h2>{publication.title}</h2>
-                      <Markdown text={publication.body} />
+                      <div className="publication-body">
+                        <Markdown text={publication.body} />
+                      </div>
                       <div className="actions">
-                        <a
-                          className="outline"
-                          href={`/api/publications/${publication.id}/download`}
-                        >
-                          <Download size={16} />
-                          Télécharger
-                        </a>
                         <button
-                          className="outline"
+                          className="black"
                           onClick={() =>
                             go({
                               page: "document",
@@ -1128,17 +1123,29 @@ function App() {
                           Ouvrir la version publiée
                           <ArrowRight size={16} />
                         </button>
+                        <a
+                          className="outline"
+                          href={`/api/publications/${publication.id}/download`}
+                        >
+                          <Download size={16} />
+                          Télécharger
+                        </a>
                       </div>
                     </article>
                   ))}
                   {!port.view.carnet.length && (
-                    <div className="empty">
-                      <BookOpen size={38} />
-                      <h3>Votre carnet attend ses premières idées.</h3>
+                    <div className="carnet-empty">
                       <p>
-                        Un document doit être confirmé avant sa publication
-                        locale.
+                        Aucune publication locale. Publiez la version d’un
+                        document pour la garder ici.
                       </p>
+                      <button
+                        className="black"
+                        onClick={() => go({ page: "results" })}
+                      >
+                        Choisir une version
+                        <ArrowRight size={16} />
+                      </button>
                     </div>
                   )}
                 </div>

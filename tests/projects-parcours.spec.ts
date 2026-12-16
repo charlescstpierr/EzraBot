@@ -54,9 +54,7 @@ test("ajout rejouable, contrôle refusé puis corrigé et archivage confirmé", 
   });
   await page.goto("/");
   await page.getByRole("button", { name: "Projets", exact: true }).click();
-  await expect(
-    page.getByRole("heading", { name: "Tout commence par un dossier." }),
-  ).toBeVisible();
+  await expect(page.getByText(/^Aucun dossier\./)).toBeVisible();
   await page
     .getByRole("button", { name: "Ajouter un dossier", exact: true })
     .click();
@@ -89,7 +87,7 @@ test("ajout rejouable, contrôle refusé puis corrigé et archivage confirmé", 
   );
   await page.getByLabel("Commande de contrôle").fill("npm test");
   await page.getByRole("button", { name: "Enregistrer le contrôle" }).click();
-  await expect(page.getByText('["npm","test"]', { exact: true })).toBeVisible();
+  await expect(page.locator(".projects-facts code")).toHaveText("npm test");
   await page.getByRole("button", { name: "Archiver", exact: true }).click();
   expect(
     commands.filter((command) => command.type === "project.archive"),

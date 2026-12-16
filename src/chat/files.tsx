@@ -1,4 +1,13 @@
+import { useRef, type ReactNode } from "react";
+import {
+  File as DocumentFile,
+  FileImage,
+  FileText,
+  LoaderCircle,
+  X,
+} from "lucide-react";
 import type { FileView, RichMediaType } from "../../server/src/protocol";
+import type { DraftFile } from "../../server/web/drafts";
 import {
   ATTACHMENT_LIMITS,
   IMAGE_MEDIA_TYPES,
@@ -6,6 +15,7 @@ import {
   RICH_MEDIA_TYPES,
 } from "../protocol-lite";
 import { attachmentUrl } from "../api";
+import "./attachments.css";
 
 /** A binary file of the composer: sent with the next message once the server has staged it. */
 export type Staged = {
@@ -169,45 +179,146 @@ function details(file: FileView): string[] {
   ];
 }
 
-/** `locked` while a send holds these files: removing one then could race the request that cites it. */
-export function StagedFiles({
-  files,
-  locked,
-  remove,
+const TEXT_ICON = <FileText size={18} aria-hidden="true" />;
+const IMAGE_ICON = <FileImage size={18} aria-hidden="true" />;
+const DOCUMENT_ICON = <DocumentFile size={18} aria-hidden="true" />;
+const LOADING_ICON = <LoaderCircle size={18} aria-hidden="true" />;
+const REMOVE_ICON = <X size={16} aria-hidden="true" />;
+
+/** What a file of the composer is now: read text in the draft, or bytes waiting on the server until a message takes them. */
+function stagedState(staged: Staged, bound: boolean): string {
+  return [
+    BADGES[staged.mediaType],
+    ...(staged.file
+      ? [...details(staged.file), "temporaire"]
+      : [size(staged.size), "dépôt en cours…"]),
+    ...(bound ? ["lié à l’envoi en attente"] : []),
+  ].join(" · ");
+}
+
+/** The icon of a temporary file: a spinner while it uploads, then its preview or the icon of its kind. */
+function stagedIcon(staged: Staged): ReactNode {
+  if (!staged.file) return LOADING_ICON;
+  if (staged.preview) return <img src={staged.preview} alt="" />;
+  return isImage(staged.mediaType) ? IMAGE_ICON : DOCUMENT_ICON;
+}
+
+/** One file of the composer: its icon, its name, what it is now, and the button that removes it. */
+function AttachChip({
+  name,
+  icon,
+  state,
+  busy = false,
+  disabled,
+  onRemove,
 }: {
-  files: readonly Staged[];
-  locked: boolean;
-  remove(key: string): void;
+  name: string;
+  icon: ReactNode;
+  state: string;
+  busy?: boolean;
+  disabled?: boolean;
+  onRemove: () => void;
 }) {
-  if (!files.length) return null;
   return (
-    <ul className="ez-chat-rich" aria-label="Fichiers joints">
-      {files.map((staged) => (
-        <li key={staged.key} aria-busy={!staged.file}>
-          {staged.preview ? (
-            <img src={staged.preview} alt="" />
-          ) : (
-            <span className="ez-chat-badge">{BADGES[staged.mediaType]}</span>
-          )}
-          <span>
-            <strong>{staged.name}</strong>
-            <small>
-              {staged.file
-                ? details(staged.file).join(" · ")
-                : `${size(staged.size)} · envoi…`}
-            </small>
-          </span>
-          <button
-            type="button"
-            aria-label={`Retirer ${staged.name}`}
-            disabled={locked}
-            onClick={() => remove(staged.key)}
-          >
-            ×
-          </button>
-        </li>
-      ))}
-    </ul>
+    <li className="ez-attach" aria-busy={busy}>
+      <span className="ez-attach-icon">{icon}</span>
+      <span className="ez-attach-label">
+        <strong>{name}</strong>
+        <small>{state}</small>
+      </span>
+      <button
+        type="button"
+        className="ez-attach-remove"
+        aria-label={`Retirer ${name}`}
+        title={`Retirer ${name}`}
+        disabled={disabled}
+        onClick={onRemove}
+      >
+        {REMOVE_ICON}
+      </button>
+    </li>
+  );
+}
+
+/**
+ * The files of the draft, before the send. Text files are read here and kept in the draft; other files are temporary uploads.
+ * `held` names the uploads a pending send cites: removing one then could race that request. Others stay removable.
+ * After a removal the focus goes to the next file's button, or back to the message when none is left.
+ */
+export function ComposerFiles({
+  texts,
+  staged,
+  held,
+  removeText,
+  removeStaged,
+  focusMessage,
+}: {
+  texts: readonly DraftFile[];
+  staged: readonly Staged[];
+  held: ReadonlySet<string>;
+  removeText: (index: number) => void;
+  removeStaged: (key: string) => void;
+  focusMessage: () => void;
+}) {
+  const tray = useRef<HTMLDivElement>(null);
+  if (!texts.length && !staged.length) return null;
+  /** Called after a removal: focuses the button now at `position`, else the last one, else the message. */
+  const refocus = (position: number) =>
+    requestAnimationFrame(() => {
+      const buttons = Array.from(
+        tray.current?.querySelectorAll<HTMLButtonElement>(
+          ".ez-attach-remove",
+        ) ?? [],
+      );
+      const next =
+        buttons.slice(position).find((button) => !button.disabled) ??
+        buttons
+          .slice(0, position)
+          .reverse()
+          .find((button) => !button.disabled);
+      if (next) next.focus();
+      else focusMessage();
+    });
+  return (
+    <div className="ez-attach-tray" ref={tray}>
+      {texts.length > 0 && (
+        <ul className="ez-attach-list" aria-label="Fichiers texte joints">
+          {texts.map((file, i) => (
+            <AttachChip
+              key={String(i)}
+              name={file.name}
+              icon={TEXT_ICON}
+              state={`Texte · ${file.text.length.toLocaleString("fr-CA")} caractères`}
+              onRemove={() => {
+                removeText(i);
+                refocus(i);
+              }}
+            />
+          ))}
+        </ul>
+      )}
+      {staged.length > 0 && (
+        <ul className="ez-attach-list" aria-label="Fichiers joints">
+          {staged.map((s, i) => {
+            const bound = s.file !== null && held.has(s.file.id);
+            return (
+              <AttachChip
+                key={s.key}
+                name={s.name}
+                icon={stagedIcon(s)}
+                state={stagedState(s, bound)}
+                busy={!s.file}
+                disabled={bound}
+                onRemove={() => {
+                  removeStaged(s.key);
+                  refocus(texts.length + i);
+                }}
+              />
+            );
+          })}
+        </ul>
+      )}
+    </div>
   );
 }
 

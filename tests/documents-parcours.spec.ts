@@ -460,12 +460,21 @@ test("un échec sans version reste visible, se reprend dans sa limite et s’ann
   expect(lab.posted.at(-1)).toMatchObject({ type: "task.continue", taskId });
   await expect(card.locator(".ez-doc-status")).toHaveText("En cours");
   await expect(card.locator(".ez-doc-steps li")).toHaveText([
-    "Rédaction · Mino · échec",
-    "Rédaction · Mino · en cours",
+    "Rédaction · Mino · en cours · 2 appels",
+  ]);
+  await expect(
+    card.locator('.ez-doc-steps li[aria-current="step"]'),
+  ).toHaveCount(1);
+  await expect(card.locator(".ez-doc-details li")).toHaveText([
+    /appel 1 · échec/,
+    /appel 2 \(reprise\) · en cours/,
   ]);
 
   await card.getByRole("button", { name: "Annuler le travail" }).click();
   await expect(card.locator(".ez-doc-status")).toHaveText("Annulé");
+  await expect(card.locator(".ez-doc-steps li")).toHaveText([
+    "Rédaction · Mino · annulé · 2 appels",
+  ]);
   expect(lab.posted.at(-1)).toMatchObject({
     type: "task.intent",
     taskId,
@@ -1015,6 +1024,9 @@ test("un relais montre chaque étape, les échanges transmis et le diagnostic du
     "Avis · Nova · fait",
     "Synthèse · Mino · fait",
   ]);
+  await expect(panel.locator(".ez-doc-bar")).toHaveText(
+    "Étapes faites : 3 sur 3",
+  );
   const exchanges = panel.locator(".ez-doc-exchange");
   await expect(exchanges).toContainText([
     "Mino → Nova · brouillon pour avis" +

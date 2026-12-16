@@ -2,8 +2,12 @@ import type { StoreView, WorkView } from "../../server/src/protocol";
 import type { AgentsView } from "../../server/src/agent-protocol";
 import type { Route } from "../port";
 
+export type ResultKind =
+  "version" | "publication" | "mission-review" | "mission-accepted";
+
 export type ResultRow = {
   id: string;
+  kind: ResultKind;
   title: string;
   botId: string | null;
   author: string | null;
@@ -21,17 +25,19 @@ export function results(
   const rows: ResultRow[] = view.works.flatMap((work) =>
     work.versions.map((version) => ({
       id: version.id,
+      kind: "version" as const,
       title: version.title,
       botId: work.botId,
       author: null,
       date: version.createdAt,
-      label: `${version.id === work.versions.at(-1)?.id ? "Document" : "Version"} · version ${version.n}`,
+      label: `Version ${version.n} · ${version.id === work.versions.at(-1)?.id ? "actuelle" : "ancienne"}`,
       destination: { page: "document", workId: work.id, versionId: version.id },
     })),
   );
   for (const publication of view.carnet)
     rows.push({
       id: publication.id,
+      kind: "publication",
       title: publication.title,
       botId: publication.botId,
       author: null,
@@ -47,6 +53,8 @@ export function results(
     if (mission.status !== "review" && mission.status !== "accepted") continue;
     rows.push({
       id: mission.id,
+      kind:
+        mission.status === "accepted" ? "mission-accepted" : "mission-review",
       title: mission.title,
       botId: mission.lead?.botId ?? null,
       author: mission.lead?.name ?? "Exécutant de mission",
