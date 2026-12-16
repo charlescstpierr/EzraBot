@@ -11,18 +11,10 @@ import { COMPATIBLE_PRESETS } from "../../server/src/provider-presets";
 import type { ToolsView } from "../../server/src/tools-protocol";
 import { ENGINE_LABELS } from "../governance/engines";
 import type { Route } from "../port";
+import { remote, UNKNOWN, whereOf, type Where } from "./where";
 
-/**
- * Where the data of one service goes. `none`: nothing is set up, so nothing leaves.
- * `unknown`: EzraBot cannot tell, and says so.
- */
-export type Where = {
-  kind: "pc" | "private" | "remote" | "unknown" | "none";
-  label: string;
-};
-
-/** `demand`: sends only while the person uses it, such as the dictation. */
-export type AccessState = "on" | "demand" | "off";
+/** `demand`: sends only while the person uses it, such as the dictation. `unknown`: its state could not be read. */
+export type AccessState = "on" | "demand" | "off" | "unknown";
 
 export type AccessRow = {
   id: string;
@@ -57,13 +49,13 @@ export type AccessInputs = {
   voice: VoiceFacts;
 };
 
-const UNKNOWN: Where = { kind: "unknown", label: "Inconnue" };
 const NONE: Where = { kind: "none", label: "Aucune" };
 const UNREADABLE: Where = {
   kind: "unknown",
   label: "Inconnue, réglage illisible",
 };
-const remote = (label: string): Where => ({ kind: "remote", label });
+const UNREAD = "État illisible";
+const UNREAD_DATA = "Inconnues tant que l’état reste illisible";
 
 /** The address each engine reaches when nothing replaces it. The command-line engines choose their own. */
 const ENGINE_DEFAULTS: Record<EngineKind, Where> = {
@@ -83,43 +75,7 @@ const ENGINE_DEFAULTS: Record<EngineKind, Where> = {
   compatible: UNKNOWN,
 };
 
-const PRIVATE_NAME = /\.(local|lan|internal|home\.arpa|ts\.net)$/;
-const PRIVATE_V6 = /^\[f[cd][0-9a-f]{0,2}:/i;
-
-function isPrivateV4(a: number, b: number): boolean {
-  if (a === 10) return true;
-  if (a === 192) return b === 168;
-  if (a === 172) return b >= 16 && b <= 31;
-  if (a === 100) return b >= 64 && b <= 127;
-  return a === 169 && b === 254;
-}
-
-function isPrivateHost(host: string): boolean {
-  if (PRIVATE_NAME.test(host) || PRIVATE_V6.test(host)) return true;
-  const [a = -1, b = -1, ...rest] = host.split(".").map(Number);
-  return (
-    rest.length === 2 &&
-    [a, b, ...rest].every(Number.isInteger) &&
-    isPrivateV4(a, b)
-  );
-}
-
-/** Names an address by its host only: never a path, a query or an identifier. */
-export function whereOf(address: string | undefined): Where {
-  if (!address) return UNKNOWN;
-  let host: string;
-  try {
-    host = new URL(address).hostname.toLowerCase();
-  } catch {
-    return UNKNOWN;
-  }
-  if (host === "localhost" || host === "[::1]" || /^127\./.test(host))
-    return { kind: "pc", label: "Ce PC" };
-  if (isPrivateHost(host))
-    return { kind: "private", label: `Réseau privé · ${host}` };
-  return remote(host);
-}
-
+/** For an engine the diagnostics report configured: a setting that says otherwise leaves the address unknown. */
 function engineWhere(
   kind: EngineKind,
   providers: ProvidersConfigView | null,
@@ -127,7 +83,7 @@ function engineWhere(
   if (kind === "codex" || kind === "claude") return ENGINE_DEFAULTS[kind];
   if (!providers) return UNREADABLE;
   const entry = providers.providers.find((p) => p.provider === kind);
-  if (!entry?.configured) return NONE;
+  if (!entry?.configured) return UNKNOWN;
   const where = entry.baseUrl ? whereOf(entry.baseUrl) : ENGINE_DEFAULTS[kind];
   const preset = kind === "compatible" ? entry.preset : undefined;
   if (!preset || preset === "custom") return where;
@@ -189,10 +145,10 @@ function engineGroup(input: AccessInputs): AccessGroup {
         {
           id: "engine",
           service: `Moteur ${of(bot.name)}`,
-          state: "on",
-          status: "État illisible",
+          state: "unknown",
+          status: UNREAD,
           where: UNREADABLE,
-          data: "Inconnues tant que l’état des moteurs reste illisible",
+          data: UNREAD_DATA,
           control: PROVIDERS,
         },
       ],
@@ -286,46 +242,69 @@ function memoryRow({ bot, memory, integrations }: AccessInputs): AccessRow {
   };
 }
 
-function searchWhere(integrations: IntegrationsConfigView | null): Where {
+/** `offered`: the diagnostics' answer, null when unread. "Aucune" only when they say the search is off. */
+function searchWhere(
+  integrations: IntegrationsConfigView | null,
+  offered: boolean | null,
+): Where {
   if (!integrations) return UNREADABLE;
   const search = integrations.webSearch;
-  if (!search.configured) return NONE;
+  if (!search.configured) return offered === false ? NONE : UNKNOWN;
   if (search.provider === "brave") return remote("api.search.brave.com");
   if (search.provider === "tavily") return remote("api.tavily.com");
   const where = whereOf(search.baseUrl);
-  // The person said this SearXNG runs on this machine or its private network.
+  // « local » is the person's declaration, not a proof: the view names it as such.
   if (search.local && where.kind === "remote")
-    return { kind: "private", label: `Réseau privé · ${where.label}` };
+    return { ...where, label: `${where.label}, déclaré sur ce PC` };
   return where;
 }
 
-const readLabel = (offered: boolean | null, on: string, off: string) => {
-  if (offered === null) return "État illisible";
-  return offered ? on : off;
-};
+type Shown = Pick<AccessRow, "status" | "where" | "data">;
+
+/** One read of the diagnostics: on, off, or unknown when unread. An unread state keeps a destination the settings know. */
+function readRow(
+  offered: boolean | null,
+  on: Shown,
+  off: Shown,
+  where = UNKNOWN,
+): Shown & Pick<AccessRow, "state"> {
+  if (offered === null)
+    return { state: "unknown", status: UNREAD, where, data: UNREAD_DATA };
+  return offered ? { state: "on", ...on } : { state: "off", ...off };
+}
 
 function webRows({ integrations, diagnostics }: AccessInputs): AccessRow[] {
   const search = diagnostics?.reads.webSearch ?? null;
   const browser = diagnostics?.reads.browser ?? null;
+  const searchTo = searchWhere(integrations, search);
   return [
     {
       id: "web-search",
       service: "Recherche web",
-      state: search ? "on" : "off",
-      status: readLabel(search, "Active", "Coupée"),
-      where: searchWhere(integrations),
-      data: search ? "Requêtes écrites par les Bots" : "Rien",
+      ...readRow(
+        search,
+        {
+          status: "Active",
+          where: searchTo,
+          data: "Requêtes écrites par les Bots",
+        },
+        { status: "Coupée", where: searchTo, data: "Rien" },
+        searchTo,
+      ),
       control: INTEGRATIONS,
     },
     {
       id: "browser",
       service: "Navigateur des Bots",
-      state: browser ? "on" : "off",
-      status: readLabel(browser, "Disponible", "Coupé"),
-      where: browser ? remote("Sites que vous laissez ouvrir") : NONE,
-      data: browser
-        ? "Adresses visitées, clics et saisies que vous approuvez"
-        : "Rien",
+      ...readRow(
+        browser,
+        {
+          status: "Disponible",
+          where: remote("Sites que vous laissez ouvrir"),
+          data: "Adresses visitées, clics et saisies que vous approuvez",
+        },
+        { status: "Coupé", where: NONE, data: "Rien" },
+      ),
       control: { label: "Navigateur des Bots", to: { page: "browser" } },
     },
   ];
@@ -394,10 +373,10 @@ function channelRow(
     return {
       id: `channel-${kind}`,
       service: label,
-      state: "off",
-      status: "État illisible",
+      state: "unknown",
+      status: UNREAD,
       where: UNREADABLE,
-      data: "Inconnues",
+      data: UNREAD_DATA,
       control: CHANNELS_CONTROL,
     };
   const answering =
@@ -410,7 +389,7 @@ function channelRow(
     service: label,
     state: running ? "on" : "off",
     status: channelStatus(channel, answering),
-    where: channel.configured ? remote(host) : NONE,
+    where: channel.configured || running ? remote(host) : NONE,
     data: running
       ? `Messages de ${contacts} contact${plural} autorisé${plural} et réponses`
       : "Rien",

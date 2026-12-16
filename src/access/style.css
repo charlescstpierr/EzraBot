@@ -49,6 +49,10 @@
 .ez-access-row[data-state="off"] {
   background: var(--ez-surface-subtle);
 }
+.ez-access-row[data-state="unknown"] {
+  border-left-style: dashed;
+  border-left-color: var(--ez-warning);
+}
 .ez-access-head {
   display: flex;
   align-items: baseline;
@@ -73,7 +77,8 @@
   background: var(--ez-accent-surface);
   color: var(--ez-accent-foreground);
 }
-[data-state="demand"] .ez-access-state {
+[data-state="demand"] .ez-access-state,
+[data-state="unknown"] .ez-access-state {
   background: var(--ez-warning-surface);
   color: var(--ez-warning-foreground);
 }
@@ -133,4 +138,22 @@
 }
 .ez-access section > small {
   margin-top: 8px;
+}
+/* A finger needs a 44 px target: the back button and each setting link grow on a touch screen or a narrow window. */
+@media (pointer: coarse), (max-width: 600px) {
+  .modal .ez-access-back,
+  .modal button.ez-access-control {
+    min-height: 44px;
+    padding: 0 10px;
+    margin-left: -10px;
+  }
+  .modal .ez-access-back {
+    margin-top: -20px;
+    font-size: 13px;
+  }
+  .modal button.ez-access-control {
+    margin-top: 2px;
+    margin-bottom: -8px;
+    font-size: 12px;
+  }
 }

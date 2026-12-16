@@ -9,8 +9,8 @@ import {
   type AccessRow,
   type AccessState,
   type VoiceFacts,
-  type Where,
 } from "./model";
+import type { Where } from "./where";
 
 type Reads = Pick<
   AccessInputs,
@@ -24,14 +24,18 @@ const EMPTY: Reads = {
 };
 /** While this view is open, the settings are read again at this pace, after each change of the view and on focus. */
 const REFRESH_MS = 10_000;
+/** A read still unanswered after this delay counts as failed, so a stuck request cannot keep the previous answer. */
+const READ_DEADLINE_MS = 5_000;
 
 const settle = <T,>(promise: Promise<T>): Promise<T | null> =>
-  promise.then(
-    (value) => value,
-    () => null,
-  );
+  new Promise((resolve) => {
+    const timer = window.setTimeout(() => resolve(null), READ_DEADLINE_MS);
+    promise
+      .then(resolve, () => resolve(null))
+      .finally(() => clearTimeout(timer));
+  });
 
-/** Each read replaces the last one whole. A failed read becomes unknown, never the previous answer. */
+/** Each read replaces the last one whole. A failed or stuck read becomes unknown, never the previous answer. */
 function useReads(rev: number): { reads: Reads; loaded: boolean } {
   const [state, setState] = useState({ reads: EMPTY, loaded: false });
   const [tick, setTick] = useState(0);
@@ -102,11 +106,12 @@ const STATE_LABELS: Record<AccessState, string> = {
   on: "Actif",
   demand: "À la demande",
   off: "Inactif",
+  unknown: "Inconnu",
 };
 const WHERE_TITLES: Record<Where["kind"], string> = {
   pc: "Reste sur cet appareil",
   private: "Réseau privé",
-  remote: "Internet",
+  remote: "Hors de ce PC",
   unknown: "Destination inconnue",
   none: "Aucun envoi",
 };
@@ -159,10 +164,7 @@ function Header({ back }: { back: () => void }) {
       </button>
       <ShieldCheck size={28} />
       <h2>Droits et accès</h2>
-      <p>
-        Ce qui peut quitter ce PC, service par service. Aucun contenu, aucune
-        clé ni aucun jeton n’est affiché.
-      </p>
+      <p>Ce qui peut quitter ce PC, service par service.</p>
     </>
   );
 }

@@ -6,10 +6,10 @@ import type { ProvidersConfigView } from "../server/src/provider-config-protocol
 import type { ToolsView } from "../server/src/tools-protocol";
 import {
   accessGroups,
-  whereOf,
   type AccessInputs,
   type AccessRow,
 } from "../src/access/model";
+import { whereOf } from "../src/access/where";
 
 // Fictitious configurations only: every address, name and count below is synthetic.
 
