@@ -2023,7 +2023,7 @@
   },
   "src/routines/index.tsx": {
     "max-len": {
-      "count": 5
+      "count": 4
     },
     "max-lines": {
       "count": 1
