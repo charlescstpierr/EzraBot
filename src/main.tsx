@@ -677,6 +677,10 @@ function App() {
         modal?.querySelectorAll<HTMLElement>(
           "button:not([disabled]),a[href],input,textarea,select",
         ) ?? [],
+      ).filter(
+        (item) =>
+          item.getClientRects().length > 0 &&
+          getComputedStyle(item).visibility === "visible",
       );
     focusables()[0]?.focus();
     const key = (e: KeyboardEvent) => {
