@@ -11,38 +11,13 @@ export function SearchBox({ port }: { port: Port }) {
   const hits = useMemo(
     () => [
       ...findPlaces(port.view, query),
-      ...searchThread(port.view, query, Number.MAX_SAFE_INTEGER).map(passage),
+      ...searchThread(port.view, query, Number.MAX_SAFE_INTEGER).map((hit) =>
+        passage(hit, port.view.bots),
+      ),
     ],
     [port.view, query],
   );
   const index = hits.length ? Math.min(position, hits.length - 1) : 0;
-  function passage(hit: Hit): Result {
-    const name =
-      port.view.bots.find((b) => b.id === hit.threadBotId)?.name ??
-      "Bot supprimé";
-    const { target } = hit;
-    return target.kind === "message"
-      ? {
-          key: target.messageId,
-          label: `${name} · ${target.role === "user" ? "Votre message" : "Réponse"}`,
-          snippet: hit.snippet,
-          route: {
-            page: "chat",
-            botId: hit.threadBotId,
-            messageId: target.messageId,
-          },
-        }
-      : {
-          key: target.versionId,
-          label: `${name} · Document · v${target.n}`,
-          snippet: hit.snippet,
-          route: {
-            page: "document",
-            workId: target.workId,
-            versionId: target.versionId,
-          },
-        };
-  }
   function go(hit: Result) {
     port.go(hit.route);
   }
@@ -149,4 +124,31 @@ export function SearchBox({ port }: { port: Port }) {
       )}
     </div>
   );
+}
+
+function passage(hit: Hit, bots: Port["view"]["bots"]): Result {
+  const name =
+    bots.find((b) => b.id === hit.threadBotId)?.name ?? "Bot supprimé";
+  const { target } = hit;
+  return target.kind === "message"
+    ? {
+        key: target.messageId,
+        label: `${name} · ${target.role === "user" ? "Votre message" : "Réponse"}`,
+        snippet: hit.snippet,
+        route: {
+          page: "chat",
+          botId: hit.threadBotId,
+          messageId: target.messageId,
+        },
+      }
+    : {
+        key: target.versionId,
+        label: `${name} · Document · v${target.n}`,
+        snippet: hit.snippet,
+        route: {
+          page: "document",
+          workId: target.workId,
+          versionId: target.versionId,
+        },
+      };
 }
