@@ -17,7 +17,8 @@ concurrency:
 jobs:
   build:
     runs-on: charles-ubuntu
-    timeout-minutes: 25
+    # About 18 min before the interface tests with slow Ubuntu downloads, 13 min of tests and 8.5 min to upload the evidence: see issue #264.
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -51,8 +52,9 @@ jobs:
         run: npm run build
       - name: Test server with controlled engines
         run: node --test --test-concurrency=1 'server/dist/test/*.test.js'
+      # The tests run headless, so they need only the headless shell and FFmpeg for the videos.
       - name: Install browser for interface tests
-        run: npx playwright install --with-deps chromium
+        run: npx playwright install --with-deps --only-shell chromium
       - name: Install desktop system libraries
         run: |
           pick() { if apt-cache show "$1t64" >/dev/null 2>&1; then echo "$1t64"; else echo "$1"; fi; }
