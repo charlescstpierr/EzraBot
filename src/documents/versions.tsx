@@ -390,7 +390,9 @@ export function Publication({
   blocked: string | null;
 }) {
   const current = currentVersion(work);
-  const { open, reading, next, readOpen } = useReading(work.proposals);
+  const { open, reading, next, readOpen, readPrepared } = useReading(
+    work.proposals,
+  );
   const resolved = work.proposals.filter(
     (proposal) => proposal.state !== "open" && proposal !== reading,
   );
@@ -430,7 +432,7 @@ export function Publication({
               versionId: current.id,
               destination: CARNET_DESTINATION,
             })}
-            onAccepted={readOpen}
+            onAccepted={readPrepared}
           >
             Préparer la publication de la version {current.n}
           </CommandButton>

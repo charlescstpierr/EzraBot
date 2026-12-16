@@ -739,7 +739,8 @@ export function summarize(data: unknown, error: string | null): string {
  */
 function shownClass(granted: ActionClass, judged: readonly ActionClass[]): ActionClass {
   const others = new Set([granted, ...judged].filter(actionClass => actionClass !== 'read'));
-  const [only = 'read'] = others;
+  // A stored grant lacks provider tags. Only an automatic approval verifies a read against live tags.
+  const [only = judged.includes('read') ? 'read' : 'unknown'] = others;
   return others.size > 1 ? 'unknown' : only;
 }
 const judgedClasses = (row: Row): ActionClass[] => (strOrNull(row, 'judged_classes') ?? '').split(',')
@@ -1412,7 +1413,8 @@ export function createToolLedger(kit: LedgerKit, receipts: {
     // A read run inside a turn that ended without a reply stays visible, on the request it answered.
     const proposals: ToolProposalView[] = all(`SELECT p.*, COALESCE(reply.id, request.id) AS message_id, request.bot_id AS thread_bot_id,
         COALESCE(request.chat_thread_id, request.bot_id) AS thread_id, a.alias, g.description AS grant_description,
-        (SELECT group_concat(DISTINCT l.action_class) FROM tool_audit_log l WHERE l.proposal_id = p.id) AS judged_classes,
+        (SELECT group_concat(DISTINCT l.action_class) FROM tool_audit_log l WHERE l.proposal_id = p.id
+          AND (l.action_class <> 'read' OR l.decision = 'approved_rule')) AS judged_classes,
         e.id AS execution_id, e.state AS execution_state, e.category, e.log_id, e.summary, e.report, e.updated_at AS execution_updated_at
       FROM tool_proposals p LEFT JOIN messages reply ON reply.attempt_id = p.attempt_id JOIN works w ON w.id = p.work_id
         JOIN messages request ON request.id = w.request_message_id LEFT JOIN tool_accounts a ON a.id = p.account_id

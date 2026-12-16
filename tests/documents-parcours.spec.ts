@@ -719,6 +719,43 @@ const proposeElsewhere = (
     destination: "carnet",
   });
 
+test("une réponse tardive ne fait pas lire une autre proposition du même document", async ({
+  page,
+  lab,
+}) => {
+  const { workId } = lab.requestDocument("Prépare un guide d’accueil");
+  await lab.write("Guide", "Bienvenue.");
+  await lab.open(`?workId=${workId}`);
+  await page.route(
+    "**/api/commands",
+    async (route) => {
+      const response = await route.fetch();
+      const reply = await response.json();
+      lab.dispatch({
+        type: "publication.reject",
+        proposalId: reply.result.proposalId,
+      });
+      proposeElsewhere(lab, workId, 1);
+      const current = await page.request.get(`${lab.origin}/api/view`);
+      await route.fulfill({ json: { ...reply, view: await current.json() } });
+    },
+    { times: 1 },
+  );
+  await page
+    .getByRole("button", { name: "Préparer la publication de la version 1" })
+    .click();
+  const next = page.getByRole("button", {
+    name: "Lire la nouvelle proposition · version 1",
+  });
+  await expect(next).toBeVisible();
+  const approve = page.getByRole("button", {
+    name: "Approuver la publication",
+  });
+  await expect(approve).toHaveCount(0);
+  await next.click();
+  await expect(approve).toBeEnabled();
+});
+
 test("une publication refusée reste à l’écran quand une autre session propose la version suivante", async ({
   page,
   lab,

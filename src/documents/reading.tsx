@@ -1,5 +1,5 @@
 import { useState } from "react";
-import type { ProposalView } from "../../server/src/protocol";
+import type { CommandResult, ProposalView } from "../../server/src/protocol";
 
 const DECISIONS: Record<Exclude<ProposalView["state"], "stale">, string> = {
   open: "En attente de votre décision",
@@ -25,27 +25,18 @@ const AFTER: Record<Exclude<ProposalView["state"], "open">, string> = {
   stale: " · rien n’a été publié.",
 };
 
-/**
- * The publication proposal on screen, and the open one it does not show yet. Once read, a proposal stays on screen
- * whatever happens to it, so a newer one never takes its place unseen. `readOpen` shows the open proposal, or the next
- * one to open when none is open yet: the person asked for it.
- */
+/** Follow the exact id acknowledged by the server, even if another proposal arrived in the meantime. */
 export function useReading(proposals: readonly ProposalView[]) {
   const open = proposals.find((proposal) => proposal.state === "open");
   const [readingId, setReadingId] = useState(open?.id ?? null);
-  const [follow, setFollow] = useState(false);
-  if (follow && open) {
-    setFollow(false);
-    setReadingId(open.id);
-  }
   const reading = proposals.find(({ id }) => id === readingId);
   return {
     open,
     reading,
     next: open === reading ? undefined : open,
-    readOpen: () => {
-      if (open) setReadingId(open.id);
-      else setFollow(true);
+    readOpen: () => open && setReadingId(open.id),
+    readPrepared: ({ result }: { result: CommandResult }) => {
+      if (result.kind === "proposal") setReadingId(result.proposalId);
     },
   };
 }

@@ -404,6 +404,21 @@ test('a rule that cannot re-read the provider blocks once and leaves the action 
   }
 });
 
+test('the PC does not promise a read when the grant lacks the provider tags and no rule checked them', async () => {
+  const app = await start();
+  try {
+    assert(app.provider);
+    app.provider.tools = app.provider.tools.map(tool => tool.slug === FETCH_EMAILS.slug ? { ...tool, tags: ['delete'] } : tool);
+    await app.connect('nova', ['GMAIL_FETCH_EMAILS']);
+    const waiting = await app.proposal('Cherche les factures');
+    await app.desk.idle();
+    assert.equal(find(await app.view(), waiting.id).actionClass, 'unknown');
+    assert.equal(app.provider.sent.length, 0);
+  } finally {
+    await app.stop();
+  }
+});
+
 test('a rule judges the live description and tags: a read the provider now calls a delete waits for the PC and nothing is sent', async () => {
   const app = await start();
   const provider = app.provider;
