@@ -77,7 +77,8 @@ export function step(action, from, to) {
         : 'degel termine mais action Bot annulee (session fermee)';
     case 'ActUnpauseFail': return 'echec du degel pour action Bot';
     case 'ActFinish': return 'action Bot terminee';
-    case 'TakeoverStart': return 'une personne demande la main';
+    case 'TakeoverStart':
+      return from.approval ? 'une personne demande la main (approbation PC refusee avant publication)' : 'une personne demande la main';
     case 'TakeoverWakeStart': return 'une personne reveille la session pour prendre la main';
     case 'TakeoverResumeSerialBegin':
       return to.mode === 'closed' ? 'reveil prise de main annule (session fermee)'
@@ -88,7 +89,9 @@ export function step(action, from, to) {
         : 'degel prise de main annule (session fermee)';
     case 'TakeoverResumeUnpauseFail': return 'echec du degel pour prise de main';
     case 'TakeoverAfterWake':
-      return to.mode === 'pausing_agent' ? 'prise de main reclamee apres reveil' : 'prise de main refusee apres reveil';
+      return to.mode !== 'pausing_agent' ? 'prise de main refusee apres reveil'
+        : from.approval ? 'prise de main reclamee apres reveil (approbation PC refusee avant publication)'
+        : 'prise de main reclamee apres reveil';
     case 'TakeoverBarrierPass': return 'file serie videe pour la pause du Bot';
     case 'TakeoverConfirmOk':
       return to.mode === 'control' ? 'pause du Bot confirmee (bail accorde)' : 'confirmation ignoree (demande obsolete)';
