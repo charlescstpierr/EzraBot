@@ -611,3 +611,32 @@ test('a close while the suspend rollback fails to thaw answers closed and never 
   await held.taking;
   assert.deepEqual(modes.slice(modes.indexOf('closed')).filter(mode => mode === 'paused'), [], `modes: ${modes.join(',')}`);
 });
+
+test('a takeover ends the PC approval before it publishes pausing_agent, awake or woken from sleep, so a late refusal finds nothing', async () => {
+  for (const asleep of [false, true]) {
+    const registry = registryOver(fakeDriver());
+    await opened(registry);
+    const ask = () => registry.askApproval('s1', { action: 'click', detail: 'Cliquer sur « #payer »' });
+    let asking = asleep ? undefined : ask();
+    if (asleep) assert.ok((await registry.suspend('s1')).ok);
+    const seen: string[] = [];
+    const refusals: string[] = [];
+    let shown: string | undefined = registry.info('s1')?.approval?.id;
+    registry.onChange(id => {
+      const now = registry.info(id)!;
+      seen.push(`${now.mode} approval=${now.approval !== null}`);
+      if (now.mode === 'observing' && !now.approval && !asking) {
+        asking = ask();
+        shown = registry.info(id)?.approval?.id;
+      }
+      if (now.mode === 'pausing_agent' && shown) refusals.push(code(registry.decideApproval(id, shown, false)));
+    });
+    const lease = await registry.requestTakeover('s1', { controllerId: 'alice' });
+    assert.ok(lease.ok, JSON.stringify(lease));
+    assert.ok(asking && shown, 'the agent asked the PC before the takeover');
+    assert.equal(code(await asking), 'human_control', 'the takeover, not a late refusal, ends the agent wait');
+    assert.deepEqual(refusals, ['not_found'], 'a refusal sent from the pausing_agent update finds no approval');
+    assert.deepEqual(seen.slice(seen.findIndex(entry => entry.startsWith('pausing_agent'))), ['pausing_agent approval=false', 'control approval=false'], `asleep=${asleep}: ${seen.join(', ')}`);
+    await registry.closeAll();
+  }
+});
