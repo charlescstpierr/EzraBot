@@ -19,7 +19,7 @@ import { ToolResultSchema, ToolsReplySchema } from '../../src/tools-protocol.js'
 
 /**
  * A copy of `listSchema` of `web/device-admin.ts`, the schema of the devices page: a page script cannot be imported here.
- * If `listSchema` of `server/web/device-admin.ts` changes, copy this schema again: the test does not see it.
+ * `COPIED_SOURCES` keeps the fingerprint of its source.
  */
 const DEVICE_LIST_SCHEMA = z.object({
   url: z.url(),
@@ -30,8 +30,8 @@ const DEVICE_LIST_SCHEMA = z.object({
   })),
 });
 /**
- * A copy of what `web/device-admin.ts` reads in the answer of `POST /api/devices/browser-window`: it counts down to
- * `Date.parse(expiresAt)`, so the date is read, and not passed yet.
+ * A copy of what `web/device-admin.ts` reads in the answer of `POST /api/devices/browser-window` (`opened`): it counts down
+ * to `Date.parse(expiresAt)`, so the date is read, and not passed yet.
  */
 const BROWSER_WINDOW_SCHEMA = z.object({ expiresAt: z.string() })
   .refine(window => Date.parse(window.expiresAt) > Date.now(), 'Fenêtre Safari expirée ou illisible.');
@@ -45,7 +45,8 @@ export type Reader = { schema: z.ZodType; part: 'all' | 'withoutOk' | 'result' }
 const all = (schema: z.ZodType): Reader => ({ schema, part: 'all' });
 /**
  * A PC address as `safeBase` in `mobile/src/controller.ts` accepts it: HTTPS, no path, no query, no fragment and no
- * credentials. The phone and Safari refuse any other with « Adresse PC invalide. ». If `safeBase` changes, copy it again.
+ * credentials. The phone and Safari refuse any other with « Adresse PC invalide. ». The server tests cannot import
+ * `mobile/src`, a CommonJS package for their compiler: `COPIED_SOURCES` keeps the fingerprint of its source.
  */
 const PC_ADDRESS = z.url().refine(raw => {
   const url = new URL(raw);
@@ -57,6 +58,33 @@ const PAIR_GRANT_READ = PairGrantSchema.extend({ url: PC_ADDRESS })
 /** A Safari session, as `checked` in `mobile/src/browser.ts` reads it: its address is a PC address. */
 const BROWSER_STATUS_READ = BrowserSessionStatusSchema
   .refine(status => status.state === 'unpaired' || PC_ADDRESS.safeParse(status.session.url).success, 'Adresse PC invalide.');
+
+/**
+ * The client definitions that this file copies: the text from `start` to the first `end` after it, in `file` (from
+ * `server/`), and its SHA-256. `public-contracts.test.ts` hashes each text again, so a change of a source fails there.
+ */
+export const COPIED_SOURCES = [
+  {
+    copy: 'DEVICE_LIST_SCHEMA', file: 'web/device-admin.ts', start: 'const listSchema = ', end: ';\n',
+    sha256: 'f36662b00b4cbab5392425e37fb69c13bd45bcee5a1e12f581b539a9895caf28',
+  },
+  {
+    copy: 'BROWSER_WINDOW_SCHEMA', file: 'web/device-admin.ts', start: 'const opened = ', end: ';\n',
+    sha256: '8174cb21c442449cdb110919b907b90f0c183a1f49b194a02b45c8e0d0883150',
+  },
+  {
+    copy: 'PC_ADDRESS', file: 'mobile/src/controller.ts', start: 'export function safeBase(', end: '\n}\n',
+    sha256: 'be8d7bd53b6f72470b4875558fb7f77d5c1281d0e31f1d57144eb2aaaabc73df',
+  },
+  {
+    copy: 'PAIR_GRANT_READ', file: 'mobile/src/controller.ts', start: 'export function parseGrant(', end: '\n}\n',
+    sha256: '1d6df2f5bbe6379ef431f1501aa4c1fb73ee5a5917fd97f6010adc2909bc649b',
+  },
+  {
+    copy: 'BROWSER_STATUS_READ', file: 'mobile/src/browser.ts', start: '  function checked(', end: '\n  }\n',
+    sha256: 'c2b927224f2161e644ef51a815f0aec09ec24c9262b2a5fdd6641bfc149f2d01',
+  },
+] as const;
 const TOOLS = 'catalog|available|link|connections/[^/]+/link|links/[^/]+/check|provider-key|provider-key/remove';
 
 /** `METHOD path` without the query, then how the client reads it. `src/api.ts` reads the tools answers without `ok`. */
@@ -102,11 +130,35 @@ export function readIssues(reader: Reader, body: unknown): string[] {
   return parsed.success ? [] : parsed.error.issues.map(issue => `${issue.path.join('.')}: ${issue.message}`);
 }
 
-/** Fails when a client reads the successful answer of `method url` with a schema that rejects `body`. */
+/**
+ * Like `createTransport` in `mobile/src/network.ts`: the refusals of `/m/commands` that the phone and Safari read with
+ * `MobileReplySchema`, and the codes they treat as an error instead. A refusal read this way marks the command `refused`
+ * and applies its `view`; any other refusal leaves the command `unknown`, and the app sends it again.
+ */
+const COMMAND_REFUSALS = [400, 403, 409, 413, 415, 422];
+const SESSION_CODES = ['space_mismatch', 'device_unauthorized', 'pairing_pending'];
+/** A real phone or Safari sends its own origin: it never receives `origin_refused`, so that refusal keeps its own shape. */
+const UNREAD_CODES = [...SESSION_CODES, 'origin_refused'];
+
+/**
+ * Fails when a client reads the successful answer of `method url` with a schema that rejects `body`. On a refusal, the
+ * phone and Safari (`network.ts`, `browser.ts`) read no other `/m/` answer than a refused command: a refusal that still
+ * reads as a success fails, so a test that reads a status from it cannot pass.
+ */
 export function assertClientRead(method: string, url: string, status: number, body: unknown): void {
-  const reader = status >= 200 && status < 300 ? readerOf(method, url) : undefined;
+  const reader = readerOf(method, url);
   if (!reader) return;
-  assert.deepEqual(readIssues(reader, body), [], `${method} ${url} : le client rejette cette réponse ${status}.`);
+  const path = url.split('?')[0];
+  if (status >= 200 && status < 300) {
+    assert.deepEqual(readIssues(reader, body), [], `${method} ${url} : le client rejette cette réponse ${status}.`);
+  } else if (path === '/m/commands') {
+    const code = (body as { code?: unknown } | null)?.code;
+    if (!COMMAND_REFUSALS.includes(status) || UNREAD_CODES.includes(String(code))) return;
+    const refusal = MobileReplySchema.safeParse(body);
+    assert.ok(refusal.success && !refusal.data.ok, `${method} ${url} : le téléphone ne lit pas ce refus ${status}.`);
+  } else if (path?.startsWith('/m/')) {
+    assert.notDeepEqual(readIssues(reader, body), [], `${method} ${url} : le client ne lit pas une réponse ${status}.`);
+  }
 }
 
 /** `response`, after its JSON body was read as the client reads it. The body stays unread for the caller. */

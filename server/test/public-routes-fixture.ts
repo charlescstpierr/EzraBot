@@ -154,8 +154,9 @@ function liveToken(devices: Devices, current: string, pair: (devices: Devices) =
 /**
  * The paired app, the app with another `Host`, without its space, from another site, from the public origin of the phone
  * server and from the allowed web origin, a device that waits for its confirmation on the PC, Safari from its address by
- * its two clients (`safari` for `network.ts`, `safari-accès` for `browser.ts`), Safari without `Origin`, from another
- * origin and from another site, Safari that also sends the app token, and a call without a device.
+ * its two clients (`safari` for `network.ts`, `safari-accès` for `browser.ts`), the same two that send `Origin` on a GET too,
+ * Safari without `Origin`, from another origin and from another site, Safari that also sends the app token, and a call
+ * without a device.
  */
 export function phoneCallers(devices: Devices, publicOrigin: string, webOrigin: string): Caller[] {
   let app = pairApp(devices);
@@ -186,6 +187,9 @@ export function phoneCallers(devices: Devices, publicOrigin: string, webOrigin: 
     // `/m/agents/*`) adds `X-Mino-Space`; `browser.ts` (`/m/browser/*`) does not. Safari sends `Origin` except on a GET.
     { name: 'safari', headers: method => ({ ...safariBase(method), 'x-mino-space': space }) },
     { name: 'safari-accès', headers: safariBase },
+    // WebKit may send `Origin` on a same-origin GET too, from both clients: the address of the phone server is the only one.
+    { name: 'safari-origine', headers: () => ({ ...safariBase('POST'), 'x-mino-space': space }) },
+    { name: 'safari-accès-origine', headers: () => safariBase('POST') },
     { name: 'safari-sans-origine', headers: () => ({ cookie: cookie(), 'x-mino-web': '1' }) },
     { name: 'safari-autre-origine', headers: () => ({ cookie: cookie(), 'x-mino-web': '1', origin: 'https://autre.invalid' }) },
     { name: 'safari-cross-site', headers: () => ({ cookie: cookie(), 'x-mino-web': '1', origin: publicOrigin, 'sec-fetch-site': 'cross-site' }) },

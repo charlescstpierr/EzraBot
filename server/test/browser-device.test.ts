@@ -16,7 +16,7 @@ import { openDevices } from '../src/devices.js';
 import { loadMascots } from '../src/domain.js';
 import type { Engine } from '../src/engine.js';
 import { createHttpServer } from '../src/http.js';
-import { MobileSnapshotSchema, PairStatusSchema } from '../src/mobile-protocol.js';
+import { MobileReplySchema, MobileSnapshotSchema, PairStatusSchema } from '../src/mobile-protocol.js';
 import { openStore } from '../src/store.js';
 import { createBrowserAdmission } from '../src/web-admission.js';
 import { createWorker } from '../src/worker.js';
@@ -97,6 +97,8 @@ async function fixture(options: { safari?: boolean } = {}) {
     await Promise.all([new Promise<void>(done => server.listen(devicePort, '127.0.0.1', done)), new Promise<void>(done => local.listen(localPort, '127.0.0.1', done))]);
   }
   await listen();
+  /** The device of each Safari cookie, from the claim that set it. */
+  const deviceOf = new Map<string, string>();
   function call(path: string, body?: unknown, headers: Record<string, string | string[]> = {}): Promise<Reply> {
     // Safari's transport (`mobile/src/network.ts`) adds `X-Mino-Space`; its admission client (`browser.ts`) does not.
     const transport = 'x-mino-web' in headers && !('x-mino-space' in headers) && !path.startsWith('/m/browser/');
@@ -120,6 +122,20 @@ async function fixture(options: { safari?: boolean } = {}) {
             // Like `checked` in `mobile/src/browser.ts`: Safari refuses a session whose address is not this PC's.
             const sessionUrl = (data as { session?: { url?: unknown } } | null)?.session?.url;
             if (path.startsWith('/m/browser/') && typeof sessionUrl === 'string') assert.equal(new URL(sessionUrl).href, new URL(url).href);
+            // The session and the status keep the space of this PC and the device that the cookie claimed: `runRefresh`
+            // (`controller.ts`) drops a status that names another one, and `readSecret` (`browser.ts`) clears the data
+            // of the old space when the session changes.
+            type Identity = { deviceId: string; spaceId: string };
+            const ok = (res.statusCode ?? 0) < 300;
+            const named = !ok ? undefined : path === '/m/pair/status' ? data as Identity
+              : path.startsWith('/m/browser/') ? (data as { session?: Identity }).session : undefined;
+            if (named) {
+              assert.equal(named.spaceId, spaceId, `${path}: the session names the space of this PC`);
+              const sent = typeof headers.cookie === 'string' ? headers.cookie : '';
+              const set = res.headers['set-cookie']?.[0]?.split(';')[0];
+              if (path === '/m/browser/claim') deviceOf.set(set ?? sent, named.deviceId);
+              else if (deviceOf.has(sent)) assert.equal(named.deviceId, deviceOf.get(sent), `${path}: Safari keeps its device`);
+            }
             // Like `apply` in `mobile/src/controller.ts`: a view of another space ends the pairing.
             assertSameSpace(path, data, spaceId);
           } catch (error) {
@@ -152,7 +168,10 @@ async function fixture(options: { safari?: boolean } = {}) {
     assert.ok(readerOf('GET', '/api/devices'), 'the list is read with the schema of the devices page');
     const res = await readAsClient('GET', '/api/devices', await fetch(localUrl + '/api/devices'));
     assert.equal(res.status, 200);
-    return await res.json() as DeviceList;
+    const listed = await res.json() as DeviceList;
+    // The Safari QR and link of the page lead to this address, with or without devices in the list.
+    assert.equal(listed.url, url, 'the Safari QR and link of the page lead to this PC');
+    return listed;
   }
   async function claim() {
     assert.equal((await admin('/api/devices/browser-window')).status, 200);
@@ -203,6 +222,8 @@ test('Safari admission is PC gated, single use, cookie only and retryable before
     assert.notEqual(f.admission.expiresAt(), null);
     const { reply, cookie, session } = await f.claim();
     assert.equal(session.state, 'pending');
+    // The claim closes the window: the page removes its Safari QR when the list gives no end (`device-admin.ts:25`).
+    assert.equal((await f.list()).browserWindowExpiresAt, null, 'the page removes the used Safari QR');
     // While it waits, Safari reads its status and shows its code (`runRefresh` in `mobile/src/controller.ts`).
     const waiting = PairStatusSchema.parse((await f.call('/m/pair/status', undefined, f.web(cookie))).body);
     assert.deepEqual([waiting.state, waiting.confirmCode], ['pending', session.confirmCode], 'Safari shows the code to confirm');
@@ -235,7 +256,6 @@ test('Safari admission is PC gated, single use, cookie only and retryable before
     const approval = { pairingId: listed.pairingId, deviceId: listed.id, confirmCode: listed.confirmCode };
     assert.equal((await f.admin('/api/devices/approve', approval)).status, 200);
     const after = await f.list();
-    assert.equal(after.url, f.url, 'the Safari QR and link of the page lead to this PC');
     assert.equal(after.devices.find(device => device.id === listed.id)?.state, 'active', 'the page shows the remove button');
     const status = await f.call('/m/pair/status', undefined, f.web(cookie));
     // `runRefresh` in `mobile/src/controller.ts` drops a pairing whose status names another device or space.
@@ -248,6 +268,26 @@ test('Safari admission is PC gated, single use, cookie only and retryable before
     assert.equal(bytes.includes(Buffer.from(token)), false);
     assert.equal((await f.call('/m/commands', { type: 'storage.purge', requestId: 'browser-purge-1' }, f.web(cookie))).status, 403);
     assert.equal((await f.call('/m/commands', { type: 'bot.select', requestId: 'browser-select-1', botId: 'mino' }, f.web(cookie))).status, 403);
+  } finally { await f.close(); }
+});
+
+test('Safari sends commands as its transport does, and reads an accepted command and a refusal with its view', async () => {
+  const f = await fixture();
+  try {
+    const { cookie, session } = await f.claim();
+    f.approve(session.session.deviceId);
+    // `call` sends the headers of `network.ts` and reads each reply as it does: `MobileReplySchema`, then the space.
+    const create = { type: 'memory.create', requestId: 'safari-memory-1', botId: 'nova', text: 'Safari retient ceci.' };
+    const accepted = await f.call('/m/commands', create, f.web(cookie));
+    assert.equal(accepted.status, 200);
+    assert.equal(MobileReplySchema.parse(accepted.body).ok, true);
+    const cancel = { type: 'work.cancel', requestId: 'safari-cancel-1', workId: 'travail-absent' };
+    const refused = await f.call('/m/commands', cancel, f.web(cookie));
+    assert.equal(refused.status, 409);
+    const refusal = MobileReplySchema.parse(refused.body);
+    assert.ok(!refusal.ok && refusal.view, 'Safari marks the command refused and applies the view of the refusal');
+    // A session code (`space_mismatch`…) would end the pairing instead (`createTransport` in `network.ts`).
+    assert.equal(refusal.code, 'not_found');
   } finally { await f.close(); }
 });
 

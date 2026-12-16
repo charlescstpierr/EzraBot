@@ -1,10 +1,11 @@
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { searchThread, type Hit } from "../../server/web/search";
 import type { Port } from "../port";
 import { findPlaces, type Result } from "./places";
 import "./style.css";
 
 export function SearchBox({ port }: { port: Port }) {
+  const field = useRef<HTMLInputElement>(null);
   const [query, setQuery] = useState("");
   const [position, setPosition] = useState(0);
   const [open, setOpen] = useState(false);
@@ -28,10 +29,20 @@ export function SearchBox({ port }: { port: Port }) {
     go(hits[next]);
   }
   return (
-    <div className="ez-search">
+    <div
+      className="ez-search"
+      onKeyDown={(e) => {
+        if (e.key === "Escape" && open && query.trim()) {
+          e.preventDefault();
+          field.current?.focus();
+          setOpen(false);
+        }
+      }}
+    >
       <label className="ez-search-field">
         <span aria-hidden="true">⌕</span>
         <input
+          ref={field}
           aria-label="Rechercher"
           placeholder="Rechercher partout…"
           value={query}
@@ -42,7 +53,6 @@ export function SearchBox({ port }: { port: Port }) {
             setOpen(true);
           }}
           onKeyDown={(e) => {
-            if (e.key === "Escape") setOpen(false);
             if (e.key === "Enter" && hits.length) {
               e.preventDefault();
               if (e.shiftKey) move(-1);

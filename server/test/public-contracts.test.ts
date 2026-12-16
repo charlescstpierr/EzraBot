@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { diff } from 'node:util';
-import { readIssues, readerOf } from './fixtures/client-reads.js';
+import { COPIED_SOURCES, readIssues, readerOf } from './fixtures/client-reads.js';
 import { SNAPSHOT_PATH, buildSnapshot, serialize } from './public-contracts.js';
 import { regexPaths, uncoveredRoutePaths } from './route-coverage.js';
 
@@ -107,4 +108,18 @@ test('the client read check refuses a tools answer without ok: true, even when i
   const reader = readerOf('POST', '/api/tools/commands')!;
   assert.deepEqual(readIssues(reader, { result: 'pas un résultat' }), ['ok: la réponse n’a pas ok: true']);
   assert.deepEqual(readIssues(reader, { ok: false, result: 'pas un résultat' }), ['ok: la réponse n’a pas ok: true']);
+});
+
+test('each client definition that client-reads.ts copies keeps the text it was copied from', () => {
+  for (const { copy, file, start, end, sha256 } of COPIED_SOURCES) {
+    // A checkout with Windows line ends keeps the same text.
+    const source = readFileSync(new URL(`../../${file}`, import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+    const at = source.indexOf(start);
+    assert.ok(at >= 0 && source.indexOf(start, at + 1) < 0, `${file} : « ${start.trim()} » doit apparaître une seule fois.`);
+    const close = source.indexOf(end, at);
+    assert.ok(close >= 0, `${file} : la fin de « ${start.trim()} » est introuvable.`);
+    const actual = createHash('sha256').update(source.slice(at, close + end.length)).digest('hex');
+    const fix = `Recopiez-la dans ${copy} (server/test/fixtures/client-reads.ts), puis mettez son empreinte à ${actual}.`;
+    assert.equal(actual, sha256, `${file} : la définition « ${start.trim()} » a changé. ${fix}`);
+  }
 });
