@@ -214,8 +214,6 @@ test("préparer ne démarre rien et un résultat inconnu garde la même commande
     mode: "coordinated",
     leadBotId: "nova",
   });
-  await expect(page.getByText("Essais locaux · 1/3")).toBeHidden();
-  await page.getByText(/^Détails techniques · essais 4\/8 · 12 tokens/).click();
   await expect(page.getByText("Essais locaux · 1/3")).toBeVisible();
   await expect(page.getByText("Budget partagé de l’arbre · 4/8")).toBeVisible();
   await expect(page.getByText(/consommation inconnue pour 1/)).toBeVisible();

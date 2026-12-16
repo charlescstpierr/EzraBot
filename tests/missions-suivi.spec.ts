@@ -1,12 +1,6 @@
 import { test, expect, type Page } from "@playwright/test";
 import type { AgentCommand, MissionDetail } from "../server/src/agent-protocol";
-import {
-  budgetBlocksNext,
-  budgetReached,
-  nextOf,
-  stepsOf,
-  tallyOf,
-} from "../src/missions/track";
+import { budgetReached, stepsOf, tallyOf } from "../src/missions/track";
 import {
   missionOf,
   ROOT_ID,
@@ -16,6 +10,11 @@ import {
 
 const ROOT_TITLE = /Guide de voyage · Baie-Saint-Paul et La Malbaie/;
 const STEP_TITLE = /Calculer les trajets entre les arrêts/;
+
+const card = (page: Page, heading: string) =>
+  page
+    .locator(".missions-card")
+    .filter({ has: page.getByRole("heading", { name: heading }) });
 
 /** Serves missions the test can change; the page sees a change at its next poll. Opens the coordinated mission. */
 async function serve(
@@ -80,10 +79,6 @@ test("les étapes se rangent par version de l’objectif et le récapitulatif co
     { status: "review", count: 2 },
     { status: "interrupted", count: 1 },
   ]);
-  expect(nextOf(mission)).toBe(mission.waiting);
-  expect(nextOf(missionOf(ROOT_ID, "resultat"))).toContain(
-    "Vérifiez la synthèse",
-  );
   expect(budgetReached(mission)).toBe(false);
   expect(budgetReached({ ...mission, tree: { used: 12, max: 12 } })).toBe(true);
 });
@@ -119,8 +114,7 @@ test("la fiche suit les statuts réels sans fin inventée ni validation automati
   ).toContainText(/Tracer un itinéraire d’une journée.*Objectif modifié/);
 
   ref.state = "decision";
-  const decision = page.getByRole("region", { name: "Décision attendue" });
-  await expect(decision).toContainText(
+  await expect(card(page, "Décision attendue")).toContainText(
     "« Calculer les trajets entre les arrêts » s’est arrêtée sans résultat confirmé.",
   );
   await expect(steps).toContainText("Résultat inconnu");
@@ -128,17 +122,15 @@ test("la fiche suit les statuts réels sans fin inventée ni validation automati
     page.getByRole("button", { name: "Arrêter", exact: true }),
   ).toBeVisible();
 
+  await expect(page.locator(".missions-pill")).toHaveCount(0);
+
   ref.state = "resultat";
-  const review = page.getByRole("region", { name: "À examiner" });
-  await expect(review).toContainText(
-    "Vérifiez la synthèse et les preuves avant de valider.",
-  );
-  await expect(page.locator(".missions-head .missions-pill")).toHaveText(
-    "À examiner",
+  await expect(page.locator(".missions-eyebrow")).toHaveText(
+    "Guide de Charlevoix · À examiner",
   );
   await expect(page.locator(".missions-page")).not.toContainText("Validé");
   await expect(
-    review.getByRole("button", { name: "Valider la synthèse", exact: true }),
+    page.getByRole("button", { name: "Valider la synthèse", exact: true }),
   ).toBeVisible();
   await expect(steps.getByRole("listitem")).toHaveCount(4);
   await page.waitForResponse((response) =>
@@ -157,19 +149,18 @@ test("une étape s’ouvre au clavier et le retour ramène à la mission coordon
   await expect(
     page.getByRole("heading", { level: 1, name: STEP_TITLE }),
   ).toBeVisible();
-  await expect(page.locator(".missions-eyebrow").first()).toContainText(
-    "Étape · décision 4 · objectif courant",
+  await expect(page.locator(".missions-eyebrow")).toHaveText(
+    "Guide de Charlevoix · Résultat inconnu",
   );
-  await expect(
-    page.getByRole("region", { name: "Résultat inconnu" }),
-  ).toBeVisible();
+  const parent = card(page, "Mission parente");
+  await expect(parent).toContainText("Décision 4 · Objectif courant");
   // The resume stays a button for the person; nothing starts by itself.
   await expect(
     page.getByRole("button", {
       name: "Reprendre après vérification du dossier",
     }),
   ).toBeVisible();
-  const back = page.getByRole("button", { name: /Mission coordonnée · Guide/ });
+  const back = parent.getByRole("button", { name: ROOT_TITLE });
   await back.focus();
   await page.keyboard.press("Enter");
   await expect(
@@ -177,7 +168,7 @@ test("une étape s’ouvre au clavier et le retour ramène à la mission coordon
   ).toBeVisible();
 });
 
-test("les compteurs se replient mais un budget atteint reste affiché", async ({
+test("en attente de décision, le budget chiffré reste affiché sans mise en avant", async ({
   page,
 }) => {
   await serve(page, "decision", (mission) => {
@@ -185,23 +176,17 @@ test("les compteurs se replient mais un budget atteint reste affiché", async ({
     mission.children = [];
     mission.waiting = "Budget commun atteint.";
   });
-  await expect(
-    page.getByRole("status").filter({ hasText: "Budget d’essais atteint" }),
-  ).toContainText("12/12 pour toute la mission");
+  await expect(card(page, "Décision attendue")).toContainText(
+    "Budget commun atteint.",
+  );
   await expect(
     page.getByRole("button", { name: "Accorder 4 essais" }),
-  ).toHaveClass(/ez-btn-primary/);
-  await expect(
-    page.getByText("Budget partagé de l’arbre · 12/12"),
-  ).toBeHidden();
-  await page
-    .getByText(
-      /Détails techniques · essais 12\/12 · 48210 tokens · inconnus pour 1 essai/,
-    )
-    .click();
+  ).not.toHaveClass(/ez-btn-primary/);
   await expect(
     page.getByText("Budget partagé de l’arbre · 12/12"),
   ).toBeVisible();
+  await expect(page.getByText("Budget d’essais atteint")).toHaveCount(0);
+  await expect(page.getByText(/Détails techniques/)).toHaveCount(0);
   await expect(
     page.getByText(/consommation inconnue pour 1 essai/),
   ).toBeVisible();
@@ -228,9 +213,7 @@ test("une mission directe n’affiche pas de section d’étapes vide", async ({
 test("à 320 px la fiche reste dans l’écran", async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 720 });
   await serve(page, "decision");
-  await expect(
-    page.getByRole("region", { name: "Décision attendue" }),
-  ).toBeVisible();
+  await expect(card(page, "Décision attendue")).toBeVisible();
   expect(
     await page.evaluate(
       () => document.documentElement.scrollWidth - window.innerWidth,
@@ -246,9 +229,9 @@ test("une étape d’un ancien objectif ne confond pas sa révision avec celle d
   await page
     .getByRole("button", { name: /Tracer un itinéraire d’une journée/ })
     .click();
-  await expect(
-    page.getByRole("region", { name: "Objectif modifié" }),
-  ).toContainText("objectif précédent de la mission coordonnée");
+  await expect(card(page, "Mission parente")).toContainText(
+    "Décision 1 · Objectif précédent",
+  );
   await expect(page.locator(".missions-page")).not.toContainText(
     "antérieure à la version 1",
   );
@@ -260,8 +243,8 @@ test("un essai en attente après plusieurs étapes ne remet pas la mission au d�
   await serve(page, "cours", (m) => {
     m.status = "queued";
   });
-  await expect(page.locator(".missions-head .missions-pill")).toHaveText(
-    "En attente",
+  await expect(page.locator(".missions-eyebrow")).toHaveText(
+    "Guide de Charlevoix · En attente",
   );
   await expect(page.locator(".missions-page")).not.toContainText(
     "Rien n’a encore démarré",
@@ -273,22 +256,22 @@ test("une validation bloquée ne suggère pas de valider", async ({ page }) => {
     m.can.accept = null;
     m.acceptBlocked = "Le contrôle final du dossier intégré n’a pas réussi.";
   });
-  const review = page.getByRole("region", { name: "À examiner" });
-  await expect(review).toContainText("Validation bloquée");
-  await expect(review).not.toContainText("avant de valider");
+  await expect(page.getByRole("status")).toHaveText(
+    "Validation bloquée · Le contrôle final du dossier intégré n’a pas réussi.",
+  );
   await expect(
-    review.getByRole("button", { name: "Valider la synthèse" }),
+    page.getByRole("button", { name: "Valider la synthèse" }),
   ).toHaveCount(0);
 });
 
-test("la décision permet de lire l’étape interrompue sans la relancer", async ({
+test("la décision mène à l’étape interrompue par la liste des étapes, sans la relancer", async ({
   page,
 }) => {
   const ref = await serve(page, "decision");
-  const review = page.getByRole("region", { name: "Décision attendue" });
-  await review
-    .getByRole("button", { name: "Voir l’étape interrompue" })
-    .click();
+  await expect(
+    page.getByRole("button", { name: "Voir l’étape interrompue" }),
+  ).toHaveCount(0);
+  await page.getByRole("button", { name: STEP_TITLE }).click();
   await expect(
     page.getByRole("heading", { level: 1, name: STEP_TITLE }),
   ).toBeVisible();
@@ -311,18 +294,8 @@ test("au plafond la synthèse reste validable et accorder des essais reste secon
     page.getByRole("button", { name: "Valider la synthèse" }),
   ).toBeEnabled();
   await expect(budget).not.toHaveClass(/ez-btn-primary/);
-  await expect(page.locator(".missions-next")).not.toContainText(
-    "Rien ne repart",
-  );
+  await expect(
+    page.getByText("Budget partagé de l’arbre · 12/12"),
+  ).toBeVisible();
   expect(ref.commands).toEqual([]);
-});
-
-test("au plafond, le contrôle final et la validation acquise ne réclament pas d’essais", () => {
-  const m = missionOf(ROOT_ID, "resultat");
-  m.tree = { used: 12, max: 12 };
-  for (const status of ["running", "accepted"] as const) {
-    expect(budgetBlocksNext({ ...m, status })).toBe(false);
-  }
-  const waiting = missionOf(ROOT_ID, "decision");
-  expect(budgetBlocksNext({ ...waiting, tree: m.tree })).toBe(false);
 });
