@@ -147,6 +147,7 @@ test("une mission déjà acceptée mais non confirmée ne se duplique pas après
   await page.getByLabel("Dossier de la mission").selectOption(project.id);
   const goal = "Mission synthétique sans double exécution";
   await page.getByLabel("Objectif à confier").fill(goal);
+  await page.getByRole("button", { name: "Vérifier", exact: true }).click();
   await page
     .getByRole("button", { name: "Confier la mission", exact: true })
     .click();
