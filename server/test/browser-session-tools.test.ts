@@ -36,14 +36,14 @@ async function until(check: () => boolean, ms = 5_000) {
 }
 
 /** `hold` keeps each click running until it resolves. */
-function fakeDriver(options: { hold?: Promise<void> } = {}) {
+function fakeDriver(options: { hold?: Promise<void>; inspecting?: () => void } = {}) {
   const calls: string[] = [];
   const driver: SessionDriver = {
     async start({ containerName }) {
       calls.push(`start ${containerName}`);
       const page: SessionPage = {
         navigate: async href => { calls.push(`navigate ${href}`); return { ok: true, value: undefined }; },
-        inspect: async request => { calls.push('inspect'); return bindAny(request); },
+        inspect: async request => { calls.push('inspect'); options.inspecting?.(); return bindAny(request); },
         gesture: async (target, request, go) => {
           if (!go()) return NOT_SENT;
           calls.push(gestureLabel(target, request));
@@ -178,6 +178,9 @@ test('a click or typing waits for the PC: nothing reaches the page before the an
     assert.equal(no.success, false);
     assert.match(no.text, /refusé cette action/);
     assert.deepEqual(fake.acted(), [], 'a refused click never reaches the page');
+    const fallback = await d.call('browser_session_navigate', { sessionId: 's1', url: 'https://example.com/acheter' });
+    assert.equal(fallback.success, false);
+    assert.ok(!fake.calls.includes('navigate https://example.com/acheter'));
     assert.equal(registry.decideApproval('s1', asked.id, true).ok, false, 'an answered approval cannot be approved later');
 
     const typed = d.call('browser_session_type', { sessionId: 's1', text: 'bonjour', selector: '#q' });
@@ -759,4 +762,41 @@ test('a navigation in the same page between the approval and the click refuses t
     }
     assert.match(await pageText(registry, id), /effet=aucun/);
   });
+});
+
+test('a field that becomes sensitive on focus never receives the approved text', { skip }, async () => {
+  await onTarget(page(`<label>Nom <input id="nom" onfocus="this.autocomplete='one-time-code'" oninput="out('saisi')"></label>`), async ({ registry, d, id }) => {
+    const { reply, asked } = await approveShown(registry, id, d.call('browser_session_type', { sessionId: id, selector: '#nom', text: 'Alice' }));
+    assert.equal(asked, true);
+    assert.match(await pageText(registry, id), /effet=aucun/);
+    assert.equal(reply.success, false);
+  });
+});
+
+test('the same submit button cannot send to a changed destination after approval', { skip }, async () => {
+  await onTarget(page(`<form action="https://example.org/revoir" onsubmit="out('envoyé');return false"><button>Revoir</button></form>
+  <script>setTimeout(() => { document.forms[0].action = 'https://example.org/payer'; document.title = 'modifié'; }, 1500)</script>`), async ({ registry, d, id }) => {
+    const { reply, asked } = await approveShown(registry, id, d.call('browser_session_click', { sessionId: id, selector: 'button' }), async () => { await tick(1800); });
+    assert.equal(asked, true);
+    assert.match(await pageText(registry, id), /effet=aucun/);
+    assert.equal(reply.success, false);
+  });
+});
+
+test('replacing the tools during inspection cancels the proposal before the PC sees it', async () => {
+  let replace = () => {};
+  const fake = fakeDriver({ inspecting: () => replace() });
+  const { registry, bridge } = wired(fake);
+  const d = desk(registry, bridge);
+  try {
+    await d.openOnPc('s1');
+    replace = () => d.actions.setSessionTools(null);
+    const step = await approveShown(registry, 's1', d.call('browser_session_click', { sessionId: 's1', selector: '#go' }));
+    assert.equal(step.asked, false);
+    assert.equal(step.reply.success, false);
+    assert.deepEqual(fake.acted(), []);
+  } finally {
+    await registry.closeAll();
+    await d.close();
+  }
 });
