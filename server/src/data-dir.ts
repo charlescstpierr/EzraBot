@@ -57,15 +57,21 @@ function prepareDirectory(dataDir: string, protectedPaths: string[], uid: number
   lockDir(real, uid);
 }
 
-function protectedDirectories(home: string, requested: string): string[] {
-  const protectedPaths = [resolve(home)];
-  const cwd = process.cwd();
-  if (requested !== cwd) protectedPaths.push(cwd);
+function realIfPresent(path: string): string | undefined {
   try {
-    protectedPaths.push(realpathSync(home));
+    return realpathSync(path);
   } catch (error) {
     if (code(error) !== 'ENOENT') throw error;
+    return undefined;
   }
+}
+
+function protectedDirectories(home: string, requested: string): string[] {
+  const protectedPaths = [resolve(home)];
+  const realHome = realIfPresent(home);
+  if (realHome) protectedPaths.push(realHome);
+  const cwd = process.cwd();
+  if (!isAbsolute(requested) || realIfPresent(requested) !== cwd) protectedPaths.push(cwd);
   return protectedPaths;
 }
 

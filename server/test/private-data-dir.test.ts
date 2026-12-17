@@ -321,15 +321,19 @@ test('a link created by another account cannot redirect startup into a personal 
   assert.equal(existsSync(join(documents, 'mino.sqlite')), false);
 });
 
-test('the desktop starts the server inside its explicitly named data directory', async () => {
-  const dir = isolatedServerRoot();
-  const data = join(dir, 'work');
-  chmodSync(data, 0o775);
-  const started = await start(dir, data);
-  try {
-    assert.ok(started.ready, started.stderr);
-    assertPrivate(data);
-  } finally {
-    await stop(started);
-  }
-});
+for (const viaLink of [false, true]) {
+  test(`the desktop starts inside its absolute data directory ${viaLink ? 'through a linked parent' : 'directly'}`, async () => {
+    const dir = isolatedServerRoot();
+    const work = join(dir, 'work');
+    chmodSync(work, 0o775);
+    if (viaLink) symlinkSync(dir, join(dir, 'share'));
+    const data = viaLink ? join(dir, 'share', 'work') : work;
+    const started = await start(dir, data);
+    try {
+      assert.ok(started.ready, started.stderr);
+      assertPrivate(work);
+    } finally {
+      await stop(started);
+    }
+  });
+}
