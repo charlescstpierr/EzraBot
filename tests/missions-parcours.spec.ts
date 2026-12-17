@@ -146,7 +146,7 @@ async function propose(page: Page, coordinated = false) {
     const response = await route.fetch();
     const app: AppView = await response.json();
     app.activeBotId = proposal.threadBotId;
-    app.messages.push(proposal);
+    app.messages = [proposal];
     await route.fulfill({ json: app });
   });
   return proposal;

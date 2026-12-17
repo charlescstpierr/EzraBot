@@ -80,7 +80,7 @@ test("sur téléphone, les Préférences rangent les réglages par action et mè
     dialog
       .getByRole("region", { name: "Réglages courants" })
       .getByRole("button", {
-        name: "Navigateur des Bots Accord à chaque action",
+        name: "Navigateur des Bots Chaque clic ou saisie du Bot exige votre accord",
       }),
   ).toBeVisible();
   await expect(dialog).toContainText(

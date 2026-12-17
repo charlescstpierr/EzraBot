@@ -200,7 +200,7 @@ export function PreferencesModalContent({
           <PrefRow
             icon={<Globe size={18} />}
             label="Navigateur des Bots"
-            sub="Accord à chaque action"
+            sub="Chaque clic ou saisie du Bot exige votre accord"
             onClick={() => go({ page: "browser" })}
           />
           <PrefRow

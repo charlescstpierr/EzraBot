@@ -317,8 +317,12 @@ function BotChoice({
                 <span className="ez-item-text">
                   <strong>{bot.name}</strong>
                   <small id={`${about}${bot.id}`}>
-                    {bot.title && `${bot.title} · `}Moteur :{" "}
-                    {engineName(bot.engine)}
+                    {bot.title && (
+                      <>
+                        <span>{bot.title}</span> ·{" "}
+                      </>
+                    )}
+                    Moteur : {engineName(bot.engine)}
                   </small>
                 </span>
                 {chosen ? (
