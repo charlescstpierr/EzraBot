@@ -1,7 +1,4 @@
 .projects-page {
-  width: min(100%, 1000px);
-  margin: auto;
-  padding: 28px;
   color: var(--ez-foreground);
   overflow-wrap: anywhere;
 }
@@ -9,15 +6,14 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 20px;
-  margin-bottom: 24px;
+  gap: 12px 20px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
 }
 .projects-page h1 {
-  font-size: 32px;
   margin: 0;
 }
 .projects-page h2 {
-  font-size: 19px;
   margin: 0;
 }
 .projects-page p {
@@ -26,10 +22,11 @@
 .projects-page button {
   min-height: 44px;
   border: 1px solid var(--ez-border);
-  border-radius: 10px;
+  border-radius: 12px;
   background: var(--ez-surface);
   color: var(--ez-foreground);
-  padding: 10px 14px;
+  padding: 8px 13px;
+  font-weight: 550;
   cursor: pointer;
 }
 .projects-page button:focus-visible,
@@ -41,34 +38,21 @@
   opacity: 0.5;
   cursor: default;
 }
+.projects-art {
+  margin-bottom: 4px;
+}
 .projects-list {
   display: grid;
-  gap: 18px;
 }
 .projects-card {
   display: grid;
-  gap: 14px;
-  border: 1px solid var(--ez-border);
-  border-radius: 14px;
-  padding: 20px;
-  background: var(--ez-surface);
+  gap: 12px;
+  padding: 20px 0 24px;
+  border-bottom: 1px solid var(--ez-border);
   min-width: 0;
 }
 .projects-card-head {
-  display: flex;
-  align-items: center;
-  gap: 12px;
   min-width: 0;
-}
-.projects-icon {
-  display: grid;
-  place-items: center;
-  flex: none;
-  width: 40px;
-  height: 40px;
-  border-radius: 10px;
-  background: var(--ez-accent-surface);
-  color: var(--ez-accent-foreground);
 }
 .projects-path {
   margin: 2px 0 0;
@@ -79,24 +63,20 @@
 .projects-page .projects-facts {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: 4px 16px;
   margin: 0;
   padding: 0;
   list-style: none;
-  font-size: 13.5px;
+  font-size: 13px;
   color: var(--ez-muted-foreground);
 }
 .projects-facts li {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 5px 10px;
-  border-radius: 999px;
-  background: var(--ez-surface-subtle);
-  border: 1px solid var(--ez-border);
 }
 .projects-facts code {
-  font-size: 13px;
+  font-size: 12.5px;
   color: var(--ez-foreground);
 }
 .projects-hint {
@@ -170,16 +150,6 @@
   box-shadow: 0 16px 70px #0002;
 }
 @media (max-width: 650px) {
-  .projects-page {
-    padding: 18px;
-  }
-  .projects-page header {
-    flex-wrap: wrap;
-    gap: 12px;
-  }
-  .projects-card {
-    padding: 16px;
-  }
   .projects-actions > button {
     flex: 1 1 auto;
   }

@@ -21,6 +21,7 @@ import { createWorker } from '../../src/worker.js';
 import { readAsClient } from './client-reads.js';
 import { createFakeProvider, type FakeProvider } from './fake-composio.js';
 import { untilSame } from './until-same.js';
+import { pcSession, sessionFetch as fetch } from './pc-session.js';
 
 const root = resolve(fileURLToPath(new URL('../../..', import.meta.url)));
 const fixture = fileURLToPath(new URL('./fake-app-server.js', import.meta.url));
@@ -58,7 +59,7 @@ export async function start(options: Options = {}) {
   });
   const worker = createWorker({ store, engines: { chat, doc }, tools: desk });
   const httpLogs: Record<string, unknown>[] = [];
-  const server: Server = createHttpServer({
+  const server: Server = createHttpServer({ sessions: pcSession(port).sessions,
     store, worker, engine: chat, port, root, csrfToken: CSRF, actions: desk, longPollMs: 50, log: entry => httpLogs.push(entry),
     reads: () => ({ mcp: false, webSearch: false, browser: false, composio: desk.hasProvider() }),
   });

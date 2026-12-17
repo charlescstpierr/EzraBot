@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { openStore } from '../dist/src/store.js';
 import { loadMascots } from '../dist/src/domain.js';
+import { pcChild, pcCookieInto } from './lib/pc-session.mjs';
 
 const root = new URL('../', import.meta.url);
 const dir = mkdtempSync(join(tmpdir(), 'mino-thread-browser-'));
@@ -41,7 +42,8 @@ let fake=readFileSync(new URL('dist/test/fixtures/fake-app-server.js',root),'utf
 assert(fake.includes("const scenario = process.argv[2] ?? 'reply';"));
 fake=fake.replace("const scenario = process.argv[2] ?? 'reply';","const scenario = 'reply';").replace('const args = process.argv.slice(3);','const args = process.argv.slice(2);');
 writeFileSync(cli,'#!'+process.execPath+'\n'+fake);chmodSync(cli,0o700);
-const server = spawn(process.execPath, ['dist/src/main.js'], { cwd: root, env: { ...process.env, MINO_DATA_DIR: dir, MINO_PORT: String(port), MINO_CODEX_BIN: cli }, stdio: ['ignore', 'pipe', 'pipe'] });
+const server = spawn(process.execPath, ['dist/src/main.js'], { cwd: root, env: { ...process.env, MINO_DATA_DIR: dir, MINO_PORT: String(port), MINO_CODEX_BIN: cli }, stdio: ['ignore', 'pipe', 'pipe', 'ipc'] });
+pcChild(server, port);
 server.stderr.resume();
 const serverExit = new Promise(resolve => server.once('exit', resolve));
 let chrome;
@@ -133,7 +135,7 @@ try {
       return Boolean(m&&v.works.filter(w=>w.requestMessageId===m.id).every(w=>w.state==='done'));
     },'réponse contrôlée');
   }
-  await rpc('Page.enable');await rpc('Runtime.enable');await rpc('Page.navigate',{url:base});
+  await rpc('Page.enable');await rpc('Runtime.enable');await pcCookieInto(rpc,base);await rpc('Page.navigate',{url:base});
   await until(visible,t=>t.includes('MINO_ONLY_RESPONSE'),'fil de Mino');
   assert(!(await visible()).includes('NOVA_THREAD_PRIVATE'));
   await evaluate(`document.querySelector('#messages').scrollTop=500`);

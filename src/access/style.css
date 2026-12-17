@@ -3,7 +3,7 @@
   width: fit-content;
   align-items: center;
   gap: 2px;
-  font-size: 12px;
+  font-size: 13px;
   color: var(--ez-muted-foreground);
   margin: -14px 0 14px -6px;
   padding: 4px 6px;
@@ -13,45 +13,40 @@
   background: var(--ez-surface-hover);
   color: var(--ez-foreground);
 }
+.modal .ez-access h1 {
+  margin: 0 0 12px;
+  font-size: 27px;
+  line-height: 1.17;
+  letter-spacing: -1px;
+  font-weight: 700;
+}
 .ez-access > p {
-  color: var(--ez-subtle-foreground);
-  font-size: 12px;
-  line-height: 1.7;
+  margin: 0;
+  font-size: 15px;
+  line-height: 1.48;
+  color: var(--ez-foreground);
 }
 .modal .ez-access-bot {
-  margin-top: 16px;
+  margin: 14px 0 0;
+  font-size: 13px;
 }
 .modal .ez-access-bot select {
-  padding: 9px 10px;
+  min-height: 44px;
+  padding: 0 10px;
+  border-radius: 12px;
+  font-size: 15px;
 }
 .ez-access section h3 {
-  margin: 24px 0 8px;
+  margin: 22px 0 2px;
   font-size: 11px;
-  font-weight: 600;
-  letter-spacing: 0.4px;
+  font-weight: 700;
+  letter-spacing: 1.2px;
   text-transform: uppercase;
   color: var(--ez-subtle-foreground);
 }
 .ez-access-row {
-  border: 1px solid var(--ez-border);
-  border-left: 3px solid var(--ez-border-strong);
-  border-radius: 10px;
-  padding: 10px 12px;
-  margin-top: 8px;
-  background: var(--ez-surface);
-}
-.ez-access-row[data-state="on"] {
-  border-left-color: var(--ez-accent);
-}
-.ez-access-row[data-state="demand"] {
-  border-left-color: var(--ez-warning);
-}
-.ez-access-row[data-state="off"] {
-  background: var(--ez-surface-subtle);
-}
-.ez-access-row[data-state="unknown"] {
-  border-left-style: dashed;
-  border-left-color: var(--ez-warning);
+  padding: 13px 4px;
+  border-bottom: 1px solid var(--ez-border);
 }
 .ez-access-head {
   display: flex;
@@ -60,22 +55,22 @@
   gap: 10px;
 }
 .ez-access-head strong {
-  font-size: 13px;
-  font-weight: 550;
+  font-size: 15px;
+  font-weight: 650;
   overflow-wrap: anywhere;
 }
 .ez-access-state {
   flex: none;
-  font-size: 10px;
+  font-size: 12px;
   font-weight: 600;
-  padding: 2px 8px;
+  padding: 2px 9px;
   border-radius: 999px;
   background: var(--ez-surface-active);
   color: var(--ez-muted-foreground);
 }
 [data-state="on"] .ez-access-state {
-  background: var(--ez-accent-surface);
-  color: var(--ez-accent-foreground);
+  background: var(--ez-success-surface);
+  color: var(--ez-success-foreground);
 }
 [data-state="demand"] .ez-access-state,
 [data-state="unknown"] .ez-access-state {
@@ -84,16 +79,16 @@
 }
 .ez-access-status {
   margin: 2px 0 6px;
-  font-size: 11px;
+  font-size: 13px;
   color: var(--ez-muted-foreground);
 }
 .ez-access-row dl {
   display: grid;
   grid-template-columns: max-content 1fr;
-  gap: 4px 10px;
+  gap: 2px 10px;
   margin: 0;
-  font-size: 11px;
-  line-height: 1.5;
+  font-size: 13px;
+  line-height: 1.45;
 }
 .ez-access-row dt {
   color: var(--ez-subtle-foreground);
@@ -124,8 +119,8 @@
   align-items: center;
   gap: 2px;
   margin-top: 8px;
-  font-size: 11px;
-  font-weight: 550;
+  font-size: 13px;
+  font-weight: 600;
   color: var(--ez-foreground);
   padding: 0;
 }
@@ -154,6 +149,5 @@
   .modal button.ez-access-control {
     margin-top: 2px;
     margin-bottom: -8px;
-    font-size: 12px;
   }
 }

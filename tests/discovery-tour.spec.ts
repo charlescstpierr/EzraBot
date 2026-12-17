@@ -28,12 +28,12 @@ test("au clavier sur PC, la visite se lance, se rejoue et rend le fil avec son b
   await page.setViewportSize({ width: 1280, height: 820 });
   const { dialog, composer, writes } = await openPreferences(page, false);
   const entry = dialog
-    .getByRole("region", { name: "Conversation" })
+    .getByRole("region", { name: "Réglages courants" })
     .getByRole("button", { name: /^Découvrir EzraBot/ });
   await entry.focus();
   await page.keyboard.press("Enter");
   await expect(
-    dialog.getByRole("heading", { name: "Découvrir EzraBot" }),
+    dialog.getByRole("heading", { name: /^Bienvenue/ }),
   ).toBeFocused();
 
   // Back to Préférences puts focus on the row that opened the visit.
@@ -60,7 +60,7 @@ test("au clavier sur PC, la visite se lance, se rejoue et rend le fil avec son b
   await expect(dialog).toContainText("pause photo au belvédère");
   await press("Terminer", "À vous de jouer");
   await expect(dialog).toContainText("Vous avez autorisé la lecture");
-  await press("Rejouer la visite", "Découvrir EzraBot");
+  await press("Rejouer la visite", "Bienvenue");
   await press("Commencer", "Vous écrivez une demande");
 
   // Escape closes the window from inside the visit.
@@ -210,16 +210,24 @@ test("le retour garde le fil secondaire même si un autre onglet change de Bot",
   expect(writes).toEqual([]);
 });
 
-test("Tab et Maj+Tab restent dans la visite quand les préférences sont masquées", async ({
+test("au clavier, la visite masque les préférences : Tab ne passe par aucune ligne cachée", async ({
   page,
 }) => {
   const { dialog } = await openPreferences(page, false);
   await dialog.getByRole("button", { name: /^Découvrir EzraBot/ }).click();
+  await expect(page.locator("main > header strong").first()).toHaveText(
+    "Bienvenue",
+  );
+  const back = dialog.getByRole("button", { name: "Retour aux préférences" });
   const start = dialog.getByRole("button", { name: "Commencer" });
-  const close = dialog.getByRole("button", { name: "Fermer", exact: true });
-  await start.focus();
-  await page.keyboard.press("Tab");
-  await expect(close).toBeFocused();
+  await back.focus();
+  for (const name of ["Essayer moi-même", /^Commencer/]) {
+    await page.keyboard.press("Tab");
+    await expect(dialog.getByRole("button", { name })).toBeFocused();
+  }
   await page.keyboard.press("Shift+Tab");
-  await expect(start).toBeFocused();
+  await page.keyboard.press("Shift+Tab");
+  await expect(back).toBeFocused();
+  await expect(start).toBeVisible();
+  await expect(dialog.locator(".ez-pref-row:focus")).toHaveCount(0);
 });

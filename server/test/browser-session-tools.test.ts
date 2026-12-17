@@ -22,6 +22,7 @@ import { createActionDesk, type ActionDesk } from '../src/tool-desk.js';
 import { mkdtempSync } from './fixtures/temp.js';
 import { NOT_SENT, bindAny, gestureLabel } from './fixtures/fake-session-driver.js';
 import { mascots } from './fixtures/tools-app.js';
+import { sessionFetch as fetch } from './fixtures/pc-session.js';
 
 // Every session here runs over a driver with no container, except the live test at the end, which needs MINO_BROWSER_IMAGE.
 

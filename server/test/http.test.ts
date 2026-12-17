@@ -13,6 +13,7 @@ import { createHttpServer } from '../src/http.js';
 import { DiagnosticsSchema, CommandResultSchema, type CommandResult, type AppView, type EngineStatus } from '../src/protocol.js';
 import { openStore } from '../src/store.js';
 import { createWorker } from '../src/worker.js';
+import { pcSession, sessionFetch as fetch } from './fixtures/pc-session.js';
 
 const root = resolve(fileURLToPath(new URL('../..', import.meta.url)));
 
@@ -78,7 +79,7 @@ async function start(longPollMs = 50) {
   const engine = fakeEngine();
   const worker = createWorker({ store, engines: { chat: engine, doc: engine } });
   const loggedTypes: string[] = [];
-  const server: Server = createHttpServer({ store, worker, engine, port, root, csrfToken: 'a'.repeat(64), longPollMs, log: entry => loggedTypes.push(entry.type) });
+  const server: Server = createHttpServer({ sessions: pcSession(port).sessions, store, worker, engine, port, root, csrfToken: 'a'.repeat(64), longPollMs, log: entry => loggedTypes.push(entry.type) });
   await new Promise<void>(r => server.listen(port, '127.0.0.1', r));
   const base = `http://127.0.0.1:${port}`;
   const post = (body: unknown, headers: Record<string, string> = {}) => fetch(`${base}/api/commands`, {

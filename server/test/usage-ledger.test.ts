@@ -22,6 +22,7 @@ import { sse, startFakeProvider, type Scripted } from './fixtures/fake-provider.
 import { UNDO_V19 } from './fixtures/undo-v19.js';
 import { UNDO_V25 } from './fixtures/undo-v25.js';
 import { UNDO_V28 } from './fixtures/undo-v28.js';
+import { pcSession, sessionFetch as fetch } from './fixtures/pc-session.js';
 
 const root = resolve(fileURLToPath(new URL('../..', import.meta.url)));
 const mascots = loadMascots(join(root, 'assets/mascots.json'));
@@ -256,7 +257,7 @@ test('diagnostics list providers, budgets, today’s usage and reads, and never 
   const codex = fakeCodex();
   const router = createEngineRouter({ defaultKind: 'codex', capacity: 2, engines: { codex, openai: createApiEngine({ provider: 'openai', apiKey: KEY, baseUrl: 'http://127.0.0.1:9' }) } });
   const worker = createWorker({ store, engines: { chat: router, doc: codex } });
-  const server = createHttpServer({ store, worker, engine: router, port, root, csrfToken: 'c'.repeat(64), reads: { mcp: false, webSearch: true, browser: false, composio: false } });
+  const server = createHttpServer({ sessions: pcSession(port).sessions, store, worker, engine: router, port, root, csrfToken: 'c'.repeat(64), reads: { mcp: false, webSearch: true, browser: false, composio: false } });
   await new Promise<void>(done => server.listen(port, '127.0.0.1', done));
   try {
     const text = await (await fetch(`http://127.0.0.1:${port}/api/diagnostics`)).text();
@@ -420,7 +421,7 @@ test('two concurrent settings requests never store a model next to an engine who
   const router = createEngineRouter({ defaultKind: 'codex', capacity: 2, engines: { codex: slowCodex, openai: createApiEngine({ provider: 'openai', apiKey: KEY, baseUrl: 'http://127.0.0.1:9' }) } });
   const worker = createWorker({ store, engines: { chat: router, doc: slowCodex } });
   const csrf = 'c'.repeat(64);
-  const server = createHttpServer({ store, worker, engine: router, port, root, csrfToken: csrf, reads: { mcp: false, webSearch: false, browser: false, composio: false } });
+  const server = createHttpServer({ sessions: pcSession(port).sessions, store, worker, engine: router, port, root, csrfToken: csrf, reads: { mcp: false, webSearch: false, browser: false, composio: false } });
   await new Promise<void>(done => server.listen(port, '127.0.0.1', done));
   const configure = (body: object) => fetch(`http://127.0.0.1:${port}/api/commands`, {
     method: 'POST',

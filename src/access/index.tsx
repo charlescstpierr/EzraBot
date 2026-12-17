@@ -1,4 +1,4 @@
-import { ChevronLeft, ChevronRight, ShieldCheck } from "lucide-react";
+import { ChevronLeft, ChevronRight } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { fetchChannels, fetchDiagnostics, fetchProviderConfig } from "../api";
 import { fetchIntegrationsConfig } from "../governance/integrations-api";
@@ -171,8 +171,7 @@ function Header({ back }: { back: () => void }) {
         <ChevronLeft size={15} aria-hidden="true" />
         Préférences
       </button>
-      <ShieldCheck size={28} />
-      <h2>Droits et accès</h2>
+      <h1>Droits et accès</h1>
       <p>Ce qui peut quitter ce PC, service par service.</p>
     </>
   );

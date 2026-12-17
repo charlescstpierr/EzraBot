@@ -23,6 +23,7 @@ import { createBrowserAdmission } from '../src/web-admission.js';
 import { createWorker } from '../src/worker.js';
 import { jpeg, pngChunk } from './fixtures/documents.js';
 import { deflateSync } from 'node:zlib';
+import { pcSession, sessionFetch as fetch } from './fixtures/pc-session.js';
 
 const root = resolve(fileURLToPath(new URL('../..', import.meta.url)));
 const mascots = loadMascots(join(root, 'assets/mascots.json'));
@@ -363,7 +364,7 @@ async function fixture() {
   const admission = createBrowserAdmission(devices, () => Date.now());
   const csrf = 'profile-csrf';
   const server = createDeviceServer({ store, worker, engine, devices, publicUrl: url, cert, key, browserAdmission: admission, longPollMs: 300 });
-  const local = createHttpServer({ store, worker, engine, devices, port: localPort, root, csrfToken: csrf, browserAdmission: admission });
+  const local = createHttpServer({ sessions: pcSession(localPort).sessions, store, worker, engine, devices, port: localPort, root, csrfToken: csrf, browserAdmission: admission });
   await Promise.all([new Promise<void>(done => server.listen(devicePort, '127.0.0.1', done)), new Promise<void>(done => local.listen(localPort, '127.0.0.1', done))]);
 
   function phone(path: string, body?: unknown, headers: Record<string, string> = {}): Promise<Reply> {

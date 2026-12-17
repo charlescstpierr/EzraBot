@@ -22,6 +22,7 @@ import { createWorker } from '../src/worker.js';
 import { pdf, png } from './fixtures/documents.js';
 import { distinct, eventBody, signHeaders } from './fixtures/signed-event.js';
 import { mkdtempSync } from './fixtures/temp.js';
+import { pcSession, sessionFetch as fetch } from './fixtures/pc-session.js';
 
 const root = resolve(fileURLToPath(new URL('../..', import.meta.url)));
 const TOKEN = 'v'.repeat(64);
@@ -116,7 +117,7 @@ async function start({ at = '2026-12-11T15:00:00.000Z', phone: withPhone = false
   const actions = { view: () => store.tools.view({ state: 'missing_key', configurable }), route: async () => null } as unknown as ActionDesk;
   const worker = createWorker({ store, engines: { chat: engine, doc: engineOf('doc') } });
   const port = await freePort();
-  const server: Server = createHttpServer({ store: observed, worker, engine, actions, port, root, csrfToken: TOKEN, longPollMs: 10_000 });
+  const server: Server = createHttpServer({ sessions: pcSession(port).sessions, store: observed, worker, engine, actions, port, root, csrfToken: TOKEN, longPollMs: 10_000 });
   await new Promise<void>(r => server.listen(port, '127.0.0.1', r));
   const base = `http://127.0.0.1:${port}`;
   const phone = withPhone ? await servePhone(store, worker, engine, dir) : null;

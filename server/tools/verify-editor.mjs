@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { openStore } from '../dist/src/store.js';
 import { loadMascots } from '../dist/src/domain.js';
+import { pcChild, pcCookieInto } from './lib/pc-session.mjs';
 
 const root = new URL('../', import.meta.url);
 const dir = mkdtempSync(join(tmpdir(), 'mino-editor-'));
@@ -30,7 +31,8 @@ async function until(read, predicate, label) {
   }
   throw new Error(`Condition non atteinte: ${label}`);
 }
-const server = spawn(process.execPath, ['dist/src/main.js'], { cwd: root, env: { ...process.env, MINO_DATA_DIR: dir, MINO_PORT: String(port) }, stdio: ['ignore', 'pipe', 'pipe'] });
+const server = spawn(process.execPath, ['dist/src/main.js'], { cwd: root, env: { ...process.env, MINO_DATA_DIR: dir, MINO_PORT: String(port) }, stdio: ['ignore', 'pipe', 'pipe', 'ipc'] });
+pcChild(server, port);
 server.stderr.resume();
 const serverExit = new Promise(resolve => server.once('exit', resolve));
 let chrome;
@@ -96,6 +98,7 @@ try {
   const work = async () => (await view()).works[0];
   await rpc('Page.enable');
   await rpc('Runtime.enable');
+  await pcCookieInto(rpc, base);
   await rpc('Page.navigate', { url: base });
   await until(() => evaluate(`Boolean(document.querySelector('.draft-editor'))`), Boolean, 'carte');
   await fill('.card-title-input', 'Titre modifié');

@@ -9,6 +9,8 @@ import {
   RotateCcw,
 } from "lucide-react";
 import { Mascot } from "./Mascot";
+import { Landscape } from "./ui/landscape";
+import "./ui/item.css";
 import "./discovery-tour.css";
 
 /**
@@ -30,10 +32,12 @@ export function DiscoveryTour({
   onBack,
   onChat,
   hasChat,
+  name,
 }: {
   onBack: () => void;
   hasChat: boolean;
   onChat: () => void;
+  name?: string | null;
 }) {
   const [tour, setTour] = useState<Tour>({ at: "welcome" });
   const heading = useRef<HTMLHeadingElement>(null);
@@ -62,7 +66,12 @@ export function DiscoveryTour({
       )}
       <div className="ez-tour-screen" key={tour.at}>
         {tour.at === "welcome" && (
-          <Welcome heading={heading} setTour={setTour} />
+          <Welcome
+            heading={heading}
+            setTour={setTour}
+            name={name}
+            onChat={hasChat ? onChat : undefined}
+          />
         )}
         {tour.at === "ask" && <Ask heading={heading} setTour={setTour} />}
         {tour.at === "decide" && <Decide heading={heading} setTour={setTour} />}
@@ -86,24 +95,41 @@ type StepProps = {
   heading: React.RefObject<HTMLHeadingElement | null>;
   setTour: (next: Tour) => void;
 };
-function Welcome({ heading, setTour }: StepProps) {
+function Welcome({
+  heading,
+  setTour,
+  name,
+  onChat,
+}: StepProps & { name?: string | null; onChat?: () => void }) {
   return (
     <>
-      <Mascot size={64} animated />
+      <Mascot size={36} animated />
       <h2 ref={heading} tabIndex={-1}>
-        Découvrir EzraBot
+        {name ? `Bienvenue, ${name}` : "Bienvenue"}
       </h2>
       <p className="ez-tour-lead">
-        Trois étapes avec un exemple fictif. Rien n’est envoyé et votre
-        brouillon reste dans le fil.
+        Préparez un guide de Charlevoix en trois étapes. Cet exemple fictif
+        n’envoie rien et ne modifie pas votre brouillon.
       </p>
       <Scene />
-      <div className="ez-tour-actions">
-        <button className="black" onClick={() => setTour({ at: "ask" })}>
-          Commencer
+      <div className="ez-buttons ez-tour-start">
+        {onChat && (
+          <button className="black" onClick={onChat}>
+            Essayer moi-même
+          </button>
+        )}
+        <button
+          className={onChat ? "outline" : "black"}
+          onClick={() => setTour({ at: "ask" })}
+        >
+          Commencer la visite
           <ArrowRight size={15} aria-hidden="true" />
         </button>
       </div>
+      <p className="ez-tint ez-tour-note">
+        Vous pouvez refuser la lecture des notes. Le guide sera alors plus
+        général.
+      </p>
     </>
   );
 }
@@ -277,49 +303,14 @@ function End({
   );
 }
 
-/** Charlevoix at sunset: a lighthouse by the river. Drawn for the example, with no real place data behind it. */
 function Scene() {
   return (
-    <svg
+    <span
       className="ez-tour-scene"
-      viewBox="0 0 680 178"
       role="img"
-      aria-label="Illustration&nbsp;: un phare au bord du fleuve, à Charlevoix"
+      aria-label="Un phare au bord du fleuve, à Charlevoix"
     >
-      <defs>
-        <linearGradient id="ez-tour-sky" x2="0" y2="1">
-          <stop stopColor="#ffd9a0" />
-          <stop offset="1" stopColor="#fff0cf" />
-        </linearGradient>
-      </defs>
-      <path fill="url(#ez-tour-sky)" d="M0 0H680V178H0Z" />
-      <circle cx="429" cy="76" r="51" fill="#ff9660" />
-      <path
-        d="M0 54Q100 1 170 43T300 72L345 61 448 102 572 55 680 56V135H0"
-        fill="#e7a67d"
-      />
-      <path
-        d="M0 44Q94 16 194 75L264 62 398 110 525 81 635 33 680 35V138H0"
-        fill="#88a790"
-      />
-      <path d="M0 106H680V178H0" fill="#84bab1" />
-      <path
-        d="M0 59Q112 75 182 112L284 123H0M680 83L544 113 680 116"
-        fill="#225e54"
-      />
-      <path
-        d="M0 155L91 132 318 149 372 178H0M680 103L587 129 522 133 485 148 359 167 332 178H680"
-        fill="#154b41"
-      />
-      <path
-        fill="#fff5de"
-        d="M521 132L530 62H546L556 132ZM558 107H597V126H558Z"
-      />
-      <path
-        fill="#da5d38"
-        d="M527 84H549L552 101H525ZM525 54L538 43 551 54ZM551 107L564 94H589L601 107Z"
-      />
-      <path d="M534 55H542V61H534Z" fill="#ffdd74" />
-    </svg>
+      <Landscape />
+    </span>
   );
 }

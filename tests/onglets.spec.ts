@@ -1,6 +1,12 @@
 import { test, expect } from "@playwright/test";
 
-const TABS = ["Conversation", "Tous mes résultats", "Projets", "À votre tour", "Bots"];
+const TABS = [
+  "Fil, Conversation",
+  "À toi, À votre tour",
+  "Missions",
+  "Tous mes résultats",
+  "Plus, toutes les pages",
+];
 
 test("la barre d’onglets n’existe que sur téléphone, ouvre chaque page à la souris et au clavier, et s’efface sous le menu ou sur un écran bas", async ({
   page,
@@ -16,6 +22,10 @@ test("la barre d’onglets n’existe que sur téléphone, ouvre chaque page à 
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(bar).toBeVisible();
   await expect(bar.getByRole("button")).toHaveCount(TABS.length);
+  for (const [index, name] of TABS.entries())
+    await expect(bar.getByRole("button").nth(index)).toHaveAccessibleName(
+      new RegExp(`^${name}(, \\d+ en attente)?$`),
+    );
   // The bar sits under the composer, at the foot of the screen.
   const composer = await page.locator(".ez-chat-composer").boundingBox();
   const tabs = await bar.boundingBox();
@@ -26,14 +36,13 @@ test("la barre d’onglets n’existe que sur téléphone, ouvre chaque page à 
     "page",
   );
   for (const [name, title] of [
-    ["Tous mes résultats", "Tous mes résultats"],
-    ["Projets", "Projets"],
     ["À votre tour", "À votre tour"],
-    ["Bots", "Bots"],
+    ["Missions", "Missions"],
+    ["Tous mes résultats", "Tous mes résultats"],
   ]) {
-    await bar.getByRole("button", { name: new RegExp(`^${name}`) }).click();
+    await bar.getByRole("button", { name }).click();
     await expect(page.locator("main > header strong").first()).toHaveText(title);
-    await expect(bar.getByRole("button", { name: new RegExp(`^${name}`) })).toHaveAttribute(
+    await expect(bar.getByRole("button", { name })).toHaveAttribute(
       "aria-current",
       "page",
     );
@@ -45,9 +54,9 @@ test("la barre d’onglets n’existe que sur téléphone, ouvre chaque page à 
   // The tabs work from the keyboard.
   await bar.getByRole("button", { name: "Conversation" }).focus();
   await page.keyboard.press("Tab");
-  await expect(bar.getByRole("button", { name: "Tous mes résultats" })).toBeFocused();
+  await expect(bar.getByRole("button", { name: "À votre tour" })).toBeFocused();
   await page.keyboard.press("Enter");
-  await expect(page.locator("main > header strong").first()).toHaveText("Tous mes résultats");
+  await expect(page.locator("main > header strong").first()).toHaveText("À votre tour");
   await bar.getByRole("button", { name: "Conversation" }).click();
   await expect(message).toBeVisible();
 
@@ -84,11 +93,11 @@ test("sur téléphone, chaque onglet montre son nom entier sous l’icône, et l
       }),
     );
     expect(tabs.map((t) => t.shown)).toEqual([
-      "Conversation",
+      "Fil",
+      "À toi",
+      "Missions",
       "Résultats",
-      "Projets",
-      "À votre tour",
-      "Bots",
+      "Plus",
     ]);
     for (const tab of tabs) {
       // The word on screen is a part of the name read aloud.
@@ -98,7 +107,7 @@ test("sur téléphone, chaque onglet montre son nom entier sous l’icône, et l
     }
   }
   // A count that comes or goes leaves the name of its tab in place.
-  const inbox = bar.getByRole("button", { name: /^À votre tour/ });
+  const inbox = bar.getByRole("button", { name: /À votre tour/ });
   const place = () =>
     inbox.locator(".tab-label").evaluate((el) => {
       const box = el.getBoundingClientRect();
@@ -142,23 +151,23 @@ test("le menu du téléphone prend le focus, garde la conversation hors d’atte
   await expect(open).toBeFocused();
   await expect(message).toHaveValue("Brouillon à garder");
 
-  // Escape first closes the search results, then the menu.
   await open.click();
-  const search = sidebar.getByRole("textbox", { name: "Rechercher" });
-  await search.fill("zzz-introuvable");
-  const results = sidebar.getByLabel("Résultats de recherche");
-  await expect(results).toBeVisible();
-  await page.keyboard.press("Escape");
-  await expect(results).toBeHidden();
-  await expect(sidebar).toBeVisible();
-  await search.fill("zzz-introuvable-2");
-  await sidebar.getByRole("button", { name: "Fermer les résultats" }).focus();
-  await page.keyboard.press("Escape");
+  await sidebar.getByRole("button", { name: "Recherche", exact: true }).click();
+  await expect(sidebar).toBeHidden();
+  const search = page.getByRole("textbox", { name: "Rechercher" });
   await expect(search).toBeFocused();
-  await expect(results).toBeHidden();
+  await search.fill("zzz-introuvable");
+  await page.keyboard.press("Escape");
+  await expect(search).toHaveValue("");
+  await open.click();
   await page.keyboard.press("Escape");
   await expect(sidebar).toBeHidden();
+  await expect(search).toBeVisible();
+  await search.focus();
+  await page.keyboard.press("Escape");
+  await expect(search).toBeHidden();
   await expect(open).toBeFocused();
+  await expect(message).toHaveValue("Brouillon à garder");
 
   // A page chosen in the menu closes it and marks its tab.
   await open.click();
@@ -191,3 +200,112 @@ for (const mode of ["absent", "ancien"]) {
     await expect(page.locator(".sidebar")).toBeHidden();
   });
 }
+
+test("« Plus » ouvre le menu de toutes les pages et lui rend le focus ; l’en-tête ouvre la recherche et les préférences", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/");
+  const message = page.getByRole("textbox", { name: "Message", exact: true });
+  await expect(message).toBeEnabled();
+  const bar = page.getByRole("navigation", { name: "Onglets" });
+  const more = bar.getByRole("button", { name: "Plus, toutes les pages" });
+  const sidebar = page.locator(".sidebar");
+  await expect(more).toHaveAttribute("aria-expanded", "false");
+
+  await more.click();
+  await expect(
+    sidebar.getByRole("button", { name: "Fermer le menu" }),
+  ).toBeFocused();
+  for (const name of ["Conversation", "Projets", "Carnet", "Bots", "Routines"])
+    await expect(
+      sidebar.getByRole("button", { name, exact: true }),
+    ).toBeVisible();
+  await expect(
+    sidebar.getByRole("button", { name: /^Préférences/ }),
+  ).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(sidebar).toBeHidden();
+  await expect(more).toBeFocused();
+  await expect(more).toHaveAttribute("aria-expanded", "false");
+
+  await more.click();
+  await sidebar.getByRole("button", { name: "Projets", exact: true }).click();
+  await expect(page.locator("main > header strong").first()).toHaveText(
+    "Projets",
+  );
+  await expect(bar.locator("[aria-current]")).toHaveCount(0);
+
+  const search = page
+    .locator("main > header")
+    .getByRole("button", { name: "Rechercher" });
+  await search.click();
+  await expect(sidebar).toBeHidden();
+  await expect(
+    page.getByRole("textbox", { name: "Rechercher" }),
+  ).toBeFocused();
+  await expect(bar.locator("[aria-current]")).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(search).toBeFocused();
+
+  const dialog = page.getByRole("dialog", { name: "Préférences et connexion" });
+  await page.getByRole("button", { name: "Ouvrir les préférences" }).click();
+  await expect(dialog).toBeVisible();
+  await page.getByRole("button", { name: "Fermer", exact: true }).click();
+  await expect(dialog).toBeHidden();
+
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await search.click();
+  await expect(
+    page.getByRole("textbox", { name: "Rechercher" }),
+  ).toBeFocused();
+  await expect(
+    sidebar.getByRole("button", { name: "Recherche", exact: true }),
+  ).toHaveAttribute("aria-current", "page");
+});
+
+test("les préférences restent fermables pendant le chargement et en cas d’échec", async ({
+  page,
+}) => {
+  let fail!: () => void;
+  const pending = new Promise<void>((resolve) => {
+    fail = resolve;
+  });
+  await page.route("**/chunks/secondary-pages-*.js", async (route) => {
+    await pending;
+    await route.abort();
+  });
+  await page.goto("/");
+  await expect(page.getByRole("textbox", { name: "Message" })).toBeVisible();
+  const settings = page.getByRole("button", { name: "Ouvrir les préférences" });
+  await settings.click();
+  const close = page.getByRole("button", { name: "Fermer", exact: true });
+  try {
+    await expect(page.getByText("Chargement…", { exact: true })).toBeVisible();
+    await expect(close).toBeVisible();
+  } finally {
+    fail();
+  }
+  await expect(
+    page.getByText("Impossible de charger cette vue."),
+  ).toBeVisible();
+  await close.click();
+  await expect(settings).toBeFocused();
+});
+
+test("ouvrir les préférences garde la hauteur disponible du fil", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await expect(page.getByRole("textbox", { name: "Message" })).toBeVisible();
+  const thread = page.locator(".route-view");
+  for (const width of [390, 1280]) {
+    await page.setViewportSize({ width, height: 740 });
+    const height = await thread.evaluate((node) => node.clientHeight);
+    await page.getByRole("button", { name: "Ouvrir les préférences" }).click();
+    await expect(page.getByRole("dialog")).toBeVisible();
+    expect(await thread.evaluate((node) => node.clientHeight)).toBe(height);
+    await page.keyboard.press("Escape");
+    await expect(thread).toBeVisible();
+  }
+});

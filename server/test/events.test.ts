@@ -30,6 +30,7 @@ import { createFakeProvider } from './fixtures/fake-composio.js';
 import { startFakeHoncho } from './fixtures/fake-honcho.js';
 import { BOT, startMemory } from './fixtures/memory-app.js';
 import { distinct, eventBody, signHeaders, type EventInput } from './fixtures/signed-event.js';
+import { childSession, pcSession, sessionFetch as fetch } from './fixtures/pc-session.js';
 
 const mascots = loadMascots(new URL('../../assets/mascots.json', import.meta.url));
 const fixture = fileURLToPath(new URL('./fixtures/fake-app-server.js', import.meta.url));
@@ -777,7 +778,7 @@ async function startPc(store: Store) {
   const port = await freePort();
   const csrf = 'e'.repeat(64);
   const root = fileURLToPath(new URL('../..', import.meta.url));
-  const server = createHttpServer({ store, worker, engine, port, root, csrfToken: csrf });
+  const server = createHttpServer({ sessions: pcSession(port).sessions, store, worker, engine, port, root, csrfToken: csrf });
   await new Promise<void>(done => server.listen(port, '127.0.0.1', done));
   return {
     base: `http://127.0.0.1:${port}`, csrf,
@@ -793,8 +794,9 @@ async function startCompiled(dataDir: string, env: Record<string, string>) {
   const port = await freePort();
   const child = spawn(process.execPath, [fileURLToPath(new URL('../src/main.js', import.meta.url))], {
     env: { PATH: process.env.PATH, MINO_PORT: String(port), MINO_DATA_DIR: dataDir, MINO_CODEX_BIN: '/bin/false', ...env },
-    stdio: ['ignore', 'pipe', 'pipe'],
+    stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
   });
+  const session = childSession(child, port);
   let output = '';
   const wanted = env.MINO_EVENTS_PORT ? '"event":"events-ready"' : '"event":"ready"';
   await new Promise<void>((resolve, reject) => {
@@ -805,9 +807,10 @@ async function startCompiled(dataDir: string, env: Record<string, string>) {
       output += String(data);
       if (output.includes(wanted) && output.includes('"event":"ready"')) { clearTimeout(timer); child.off('exit', exited); resolve(); }
     };
-    child.stdout.on('data', read);
-    child.stderr.on('data', read);
+    child.stdout!.on('data', read);
+    child.stderr!.on('data', read);
   });
+  await session;
   return {
     port, output: () => output,
     stop: async () => {

@@ -13,6 +13,7 @@ import { createHttpServer } from '../src/http.js';
 import { createSkillRegistry, skillsForTurn, type SkillApproval } from '../src/skills.js';
 import { openStore } from '../src/store.js';
 import type { Worker } from '../src/worker.js';
+import { pcSession, sessionFetch as fetch } from './fixtures/pc-session.js';
 
 const root = resolve(fileURLToPath(new URL('../..', import.meta.url)));
 const CSRF = 'c'.repeat(64);
@@ -63,7 +64,7 @@ async function start() {
   const worker = { activeWorkIds: new Set<string>(), sync() {}, kick() {} } as unknown as Worker;
   const engine = { status: () => ({ state: 'unavailable', message: 'test' }), catalog: async () => ({ state: 'unavailable', message: 'test' }) } as unknown as Engine;
   const logged: string[] = [];
-  const server = createHttpServer({ store, worker, engine, port, root, csrfToken: CSRF, skills, log: entry => logged.push(`${entry.type}:${entry.ok}`) });
+  const server = createHttpServer({ sessions: pcSession(port).sessions, store, worker, engine, port, root, csrfToken: CSRF, skills, log: entry => logged.push(`${entry.type}:${entry.ok}`) });
   await new Promise<void>(r => server.listen(port, '127.0.0.1', r));
   const base = `http://127.0.0.1:${port}`;
   const get = async (path: string, headers: Record<string, string> = { 'x-mino-csrf': CSRF }) => {

@@ -1,0 +1,74 @@
+.missions-proposal.mission-offer {
+  padding: 0;
+  margin: 14px 0;
+  border-radius: 18px;
+  overflow: hidden;
+  box-shadow: 0 3px 9px color-mix(in srgb, var(--ez-foreground) 4%, transparent);
+}
+.mission-offer-body {
+  padding: 18px;
+}
+.mission-offer-cap {
+  margin: 0;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 1.2px;
+  text-transform: uppercase;
+  color: var(--ez-subtle-foreground);
+}
+.mission-offer-body > h3 {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+  overflow: hidden;
+  margin: 4px 0 6px;
+  font-size: 20px;
+  line-height: 1.25;
+  letter-spacing: -0.5px;
+  font-weight: 700;
+}
+.mission-offer-why {
+  margin: 0;
+  font-size: 13px;
+  color: var(--ez-muted-foreground);
+}
+.mission-offer-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 9px;
+  margin-top: 15px;
+}
+.mission-offer .mission-offer-actions button {
+  flex: auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 8px 13px;
+  border-radius: 12px;
+  font-size: 14px;
+  font-weight: 600;
+}
+.mission-offer .mission-offer-actions .mission-offer-open {
+  border-color: var(--ez-primary);
+  background: var(--ez-primary);
+  color: var(--ez-primary-foreground);
+}
+.mission-offer .mission-offer-actions .mission-offer-open:hover {
+  background: color-mix(in srgb, var(--ez-primary) 85%, var(--ez-background));
+}
+.mission-offer .missions-form {
+  margin-top: 18px;
+  padding-top: 16px;
+  border-top: 1px solid var(--ez-border);
+}
+@media (max-width: 650px) {
+  .mission-offer-body {
+    padding: 15px;
+  }
+  .mission-offer-body > h3 {
+    font-size: 19px;
+  }
+}

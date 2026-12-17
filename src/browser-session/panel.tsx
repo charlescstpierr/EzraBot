@@ -8,7 +8,6 @@ import {
   type MouseEvent,
 } from "react";
 import {
-  Check,
   Globe,
   Hand,
   Lock,
@@ -16,7 +15,6 @@ import {
   MousePointer2,
   Power,
   Sun,
-  X,
 } from "lucide-react";
 import {
   BROWSER_KEYS,
@@ -31,6 +29,7 @@ import {
 import { LIST_REFRESH_MS } from ".";
 import { TargetContext, TargetMark } from "./preview";
 import { toShown, watchSession, type Shown } from "./stream";
+import "../ui/item.css";
 
 const BUSY_RETRIES = 3;
 const BUSY_RETRY_MS = 200;
@@ -65,6 +64,14 @@ type PageInput =
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const viewers = (count: number) => `${count} spectateur${count > 1 ? "s" : ""}`;
 
+function host(url: string) {
+  try {
+    return new URL(url).host;
+  } catch {
+    return url;
+  }
+}
+
 /** Maps a click on the `object-fit: contain` image to page pixels, or null when it lands in the letterbox. */
 function pagePoint(event: MouseEvent<HTMLImageElement>) {
   const box = event.currentTarget.getBoundingClientRect();
@@ -89,11 +96,14 @@ export function BrowserSessionPanel({
   const [watching, setWatching] = useState(Boolean(watch));
   const [live, setLive] = useState<BrowserSessionStreamState | null>(null);
   const [frame, setFrame] = useState<Shown | null>(null);
+  const [painted, setPainted] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
   const [held, setHeld] = useState<Held | null>(null);
   const [address, setAddress] = useState("");
   const stream = useRef<AbortController | null>(null);
+  /** The session whose stream is open. Only its state goes into `live`, so a late or foreign reply cannot hide a request. */
+  const streamed = useRef<string | null>(null);
   const errorSink = useRef(onError);
   // Made once per mount: `useRef(crypto.randomUUID())` would draw a new id on every render and throw it away.
   const controllerIdRef = useRef<string | null>(null);
@@ -105,6 +115,7 @@ export function BrowserSessionPanel({
   const viewToken = useRef(0);
   const inputs = useRef<Promise<void>>(Promise.resolve());
   const list = sessions ?? fetched;
+  const selfListed = !sessions;
 
   const hold = useCallback((next: Held | null) => {
     heldRef.current = next;
@@ -163,7 +174,7 @@ export function BrowserSessionPanel({
   useEffect(() => letGo, [letGo]);
 
   const refresh = useCallback(async () => {
-    if (sessions) return;
+    if (!selfListed) return;
     try {
       const reply = await call("GET", PATH);
       if (reply.ok) setFetched(reply.sessions ?? []);
@@ -171,7 +182,7 @@ export function BrowserSessionPanel({
     } catch {
       report("La liste des sessions est indisponible.");
     }
-  }, [call, report, sessions]);
+  }, [call, report, selfListed]);
 
   useEffect(() => {
     if (sessions) return;
@@ -184,7 +195,7 @@ export function BrowserSessionPanel({
     if (!selectedId || !watching) return;
     const controller = new AbortController();
     stream.current = controller;
-    setLive(null);
+    streamed.current = selectedId;
     void (async () => {
       try {
         const refused = await watchSession(
@@ -196,6 +207,7 @@ export function BrowserSessionPanel({
             signal: controller.signal,
           },
           ({ event, data }) => {
+            if (controller.signal.aborted) return;
             if (event === "frame") return setFrame(toShown(data));
             setLive(data);
             if (data.error) report(data.error);
@@ -203,29 +215,43 @@ export function BrowserSessionPanel({
         );
         if (refused) report(refused);
         setWatching(false);
+        void refresh();
       } catch {
         if (!controller.signal.aborted) {
           report("Le flux de la session s’est interrompu.");
           setWatching(false);
+          void refresh();
         }
       }
     })();
     return () => {
       controller.abort();
       if (stream.current === controller) stream.current = null;
+      streamed.current = null;
+      setLive(null);
     };
-  }, [baseUrl, controllerId, csrfToken, report, selectedId, watching]);
+  }, [baseUrl, controllerId, csrfToken, refresh, report, selectedId, watching]);
+
+  const keep = (session?: BrowserSessionStreamState) => {
+    if (session && session.id === streamed.current) setLive(session);
+  };
+
+  const rewatch = () => {
+    setFrame(null);
+    setPainted(null);
+    setWatching(true);
+  };
 
   const select = (id: string) => {
     if (id === selectedId) return;
     letGo();
     stream.current?.abort();
-    setFrame(null);
-    setLive(null);
     setError(null);
     setSelectedId(id);
-    setWatching(true);
+    rewatch();
   };
+
+  const look = (id: string) => (id === selectedId ? rewatch() : select(id));
 
   const run = async (step: () => Promise<void>) => {
     setPending(true);
@@ -266,8 +292,7 @@ export function BrowserSessionPanel({
         `${PATH}/${encodeURIComponent(id)}/approval`,
         { approvalId, approve },
       );
-      if (!reply.ok) return report(reply.error);
-      if (reply.session) setLive(reply.session);
+      if (!reply.ok) report(reply.error);
     });
 
   const wake = (id: string) =>
@@ -277,7 +302,7 @@ export function BrowserSessionPanel({
         `${PATH}/${encodeURIComponent(id)}/resume`,
       );
       if (!reply.ok) return report(reply.error);
-      setWatching(true);
+      rewatch();
     });
 
   const sleep = (id: string) =>
@@ -289,10 +314,7 @@ export function BrowserSessionPanel({
           "POST",
           `${PATH}/${encodeURIComponent(id)}/suspend`,
         );
-        if (reply.ok) {
-          if (reply.session) setLive(reply.session);
-          return;
-        }
+        if (reply.ok) return;
         if (reply.code !== "busy" || attempt >= BUSY_RETRIES)
           return report(reply.error);
         await wait(BUSY_RETRY_MS);
@@ -306,8 +328,8 @@ export function BrowserSessionPanel({
       const reply = await call("DELETE", `${PATH}/${encodeURIComponent(id)}`);
       if (!reply.ok) return report(reply.error);
       setSelectedId(null);
-      setLive(null);
       setFrame(null);
+      setPainted(null);
     });
 
   const takeOver = (id: string) =>
@@ -324,7 +346,7 @@ export function BrowserSessionPanel({
       }
       if (!reply.ok) return report(reply.error);
       if (reply.lease) hold({ sessionId: id, lease: reply.lease });
-      if (reply.session) setLive(reply.session);
+      keep(reply.session);
     });
 
   const giveBack = (id: string, lease: BrowserSessionLease) =>
@@ -336,16 +358,20 @@ export function BrowserSessionPanel({
         { leaseId: lease.leaseId },
       );
       if (!reply.ok) return report(reply.error);
-      if (reply.session) setLive(reply.session);
+      keep(reply.session);
     });
 
   const listed = list.find((session) => session.id === selectedId);
   const shown =
     live && live.id === selectedId ? { ...listed, ...live } : listed;
   const mode = shown?.mode;
-  const approval = shown?.approval ?? null;
   const generation = shown?.generation ?? 0;
   const lease = held && held.sessionId === selectedId ? held.lease : null;
+  const seen = watching && !!selectedId && painted === selectedId;
+  const asked = seen ? (shown?.approval ?? null) : null;
+  const watchedHint = seen
+    ? "Approuvez sous l’image de la page."
+    : "En attente de l’image de la page…";
   const controlling =
     !!lease && mode === "control" && generation === lease.generation;
 
@@ -402,13 +428,240 @@ export function BrowserSessionPanel({
     event.preventDefault();
   };
 
+  const waiting = list.flatMap((listedSession) => {
+    const session =
+      live && live.id === listedSession.id
+        ? { ...listedSession, ...live }
+        : listedSession;
+    return session.approval ? [{ session, approval: session.approval }] : [];
+  });
+
   return (
     <section className="content-page ez-bss" aria-label="Navigateur des Bots">
-      <h2>Navigateur des Bots</h2>
+      <h1>Navigateur des Bots</h1>
       <p className="ez-bss-lead">
         Un navigateur isolé du reste du PC. Chaque clic ou texte d’un Bot attend
         votre accord.
       </p>
+      {waiting.map(({ session, approval }) => {
+        const watched = watching && session.id === selectedId;
+        return (
+          <div
+            key={approval.id}
+            className="ez-bss-approval"
+            role="group"
+            aria-label="Action du Bot à approuver"
+          >
+            <div className="ez-tint ez-tint-warn">
+              <b>{host(session.url)}</b>
+              <p>
+                <span className="ez-bss-sr">Le Bot demande : </span>
+                {approval.detail}
+              </p>
+              <TargetContext target={approval.target} />
+              <small>
+                {watched ? watchedHint : "Regardez la page avant d’approuver."}
+              </small>
+            </div>
+            <div className="ez-buttons">
+              <button
+                type="button"
+                className="outline"
+                disabled={pending}
+                onClick={() => void answer(session.id, approval.id, false)}
+              >
+                Refuser
+              </button>
+              <button
+                type="button"
+                className="outline"
+                disabled={watched}
+                onClick={() => look(session.id)}
+              >
+                Regarder la page
+              </button>
+            </div>
+          </div>
+        );
+      })}
+      <div className="ez-bss-layout">
+        <ul className="ez-bss-list" aria-label="Sessions actives">
+          {list.length === 0 && (
+            <li className="ez-bss-empty">Aucune session ouverte.</li>
+          )}
+          {list.map((listedSession) => {
+            const session =
+              live && live.id === listedSession.id
+                ? { ...listedSession, ...live }
+                : listedSession;
+            return (
+              <li key={session.id}>
+                <button
+                  type="button"
+                  className="ez-item"
+                  aria-pressed={session.id === selectedId}
+                  onClick={() => select(session.id)}
+                >
+                  <Globe size={18} aria-hidden="true" />
+                  <span className="ez-item-text">
+                    <strong>{session.id}</strong>
+                    <small>
+                      <span className="ez-bss-url">{session.url}</span> ·{" "}
+                      {viewers(session.viewerCount)}
+                    </small>
+                  </span>
+                  <span className={`ez-bss-badge ${session.mode}`}>
+                    {MODE_LABELS[session.mode]}
+                  </span>
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+        {selectedId && (
+          <div className="ez-bss-stage">
+            <p
+              className={`ez-bss-lock${controlling ? " control" : ""}`}
+              role="note"
+            >
+              {controlling ? (
+                <MousePointer2 size={14} aria-hidden="true" />
+              ) : (
+                <Lock size={14} aria-hidden="true" />
+              )}
+              {controlling ? CONTROL_NOTICE : OBSERVE_ONLY_NOTICE}
+            </p>
+            <figure
+              className={`ez-bss-screen${controlling ? " control" : ""}`}
+              tabIndex={controlling ? 0 : undefined}
+              onKeyDown={controlling ? onScreenKey : undefined}
+              aria-label={
+                controlling ? "Page isolée sous votre contrôle" : undefined
+              }
+            >
+              {frame && selectedId ? (
+                <img
+                  src={frame.src}
+                  width={frame.width}
+                  height={frame.height}
+                  alt={`Écran de la session ${selectedId}, trame ${frame.seq}`}
+                  draggable={false}
+                  onLoad={() => setPainted(selectedId)}
+                  onClick={controlling ? onScreenClick : undefined}
+                />
+              ) : (
+                <figcaption>
+                  {selectedId
+                    ? mode === "paused"
+                      ? "La session est en veille."
+                      : "En attente de la première image…"
+                    : "Choisissez une session pour la regarder."}
+                </figcaption>
+              )}
+              {frame && asked && <TargetMark target={asked.target} />}
+            </figure>
+            {asked && shown && (
+              <div
+                key={asked.id}
+                className="ez-bss-approval"
+                role="group"
+                aria-label="Approuver l’action du Bot"
+              >
+                <div className="ez-tint ez-tint-warn">
+                  <b>{host(shown.url ?? "")}</b>
+                  <p>
+                    <span className="ez-bss-sr">Le Bot demande : </span>
+                    {asked.detail}
+                  </p>
+                  <TargetContext target={asked.target} />
+                  <small>Vous voyez la page ci-dessus.</small>
+                </div>
+                <div className="ez-buttons">
+                  <button
+                    type="button"
+                    className="black"
+                    disabled={pending}
+                    onClick={() => void answer(shown.id, asked.id, true)}
+                  >
+                    Approuver
+                  </button>
+                </div>
+              </div>
+            )}
+            {shown && selectedId && (
+              <div className="ez-bss-status">
+                <span className={`ez-bss-badge ${shown.mode}`}>
+                  {MODE_LABELS[shown.mode]}
+                </span>
+                <span>{viewers(shown.viewerCount ?? 0)}</span>
+                <span className="ez-bss-url">{shown.url}</span>
+              </div>
+            )}
+            <div className="ez-bss-actions">
+              {lease ? (
+                <button
+                  type="button"
+                  className="outline"
+                  disabled={!selectedId || pending}
+                  onClick={() => selectedId && void giveBack(selectedId, lease)}
+                >
+                  <Hand size={14} aria-hidden="true" />
+                  Rendre la main
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="black"
+                  disabled={
+                    !selectedId || pending || !watching || mode !== "observing"
+                  }
+                  onClick={() => selectedId && void takeOver(selectedId)}
+                >
+                  <Hand size={14} aria-hidden="true" />
+                  Prendre la main
+                </button>
+              )}
+              <button
+                type="button"
+                className="outline"
+                disabled={
+                  !selectedId ||
+                  pending ||
+                  mode === "closed" ||
+                  (watching && mode !== "paused")
+                }
+                onClick={() => selectedId && void wake(selectedId)}
+              >
+                <Sun size={14} aria-hidden="true" />
+                Réveiller
+              </button>
+              <button
+                type="button"
+                className="outline"
+                disabled={!selectedId || pending || mode !== "observing"}
+                onClick={() => selectedId && void sleep(selectedId)}
+              >
+                <Moon size={14} aria-hidden="true" />
+                Mettre en veille
+              </button>
+              <button
+                type="button"
+                className="outline danger"
+                disabled={!selectedId || pending || mode === "closed"}
+                onClick={() => selectedId && void close(selectedId)}
+              >
+                <Power size={14} aria-hidden="true" />
+                Fermer
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+      {error && (
+        <p className="ez-bss-error" role="alert">
+          {error}
+        </p>
+      )}
       <form
         className="ez-bss-open"
         aria-label="Ouvrir une session"
@@ -435,186 +688,6 @@ export function BrowserSessionPanel({
           Ouvrir une session
         </button>
       </form>
-      <div className="ez-bss-layout">
-        <ul className="ez-bss-list" aria-label="Sessions actives">
-          {list.length === 0 && (
-            <li className="ez-bss-empty">Aucune session ouverte.</li>
-          )}
-          {list.map((listedSession) => {
-            const session =
-              live && live.id === listedSession.id
-                ? { ...listedSession, ...live }
-                : listedSession;
-            return (
-              <li key={session.id}>
-                <button
-                  type="button"
-                  className={session.id === selectedId ? "selected" : undefined}
-                  aria-pressed={session.id === selectedId}
-                  onClick={() => select(session.id)}
-                >
-                  <span className="ez-bss-row">
-                    <strong>{session.id}</strong>
-                    <span className={`ez-bss-badge ${session.mode}`}>
-                      {MODE_LABELS[session.mode]}
-                    </span>
-                  </span>
-                  <span className="ez-bss-url">{session.url}</span>
-                  <span className="ez-bss-meta">
-                    {viewers(session.viewerCount)}
-                  </span>
-                </button>
-              </li>
-            );
-          })}
-        </ul>
-        <div className="ez-bss-stage">
-          <p
-            className={`ez-bss-lock${controlling ? " control" : ""}`}
-            role="note"
-          >
-            {controlling ? (
-              <MousePointer2 size={14} aria-hidden="true" />
-            ) : (
-              <Lock size={14} aria-hidden="true" />
-            )}
-            {controlling ? CONTROL_NOTICE : OBSERVE_ONLY_NOTICE}
-          </p>
-          <figure
-            className={`ez-bss-screen${controlling ? " control" : ""}`}
-            tabIndex={controlling ? 0 : undefined}
-            onKeyDown={controlling ? onScreenKey : undefined}
-            aria-label={
-              controlling ? "Page isolée sous votre contrôle" : undefined
-            }
-          >
-            {frame && selectedId ? (
-              <img
-                src={frame.src}
-                width={frame.width}
-                height={frame.height}
-                alt={`Écran de la session ${selectedId}, trame ${frame.seq}`}
-                draggable={false}
-                onClick={controlling ? onScreenClick : undefined}
-              />
-            ) : (
-              <figcaption>
-                {selectedId
-                  ? mode === "paused"
-                    ? "La session est en veille."
-                    : "En attente de la première image…"
-                  : "Choisissez une session pour la regarder."}
-              </figcaption>
-            )}
-            {frame && approval && <TargetMark target={approval.target} />}
-          </figure>
-          {approval && selectedId && (
-            <div
-              className="ez-bss-approval"
-              role="group"
-              aria-label="Action du Bot à approuver"
-            >
-              <div>
-                <p>
-                  <strong>Le Bot demande :</strong> {approval.detail}
-                </p>
-                <TargetContext target={approval.target} />
-              </div>
-              <div className="ez-bss-approval-actions">
-                <button
-                  type="button"
-                  className="black"
-                  disabled={pending}
-                  onClick={() => void answer(selectedId, approval.id, true)}
-                >
-                  <Check size={14} aria-hidden="true" />
-                  Approuver
-                </button>
-                <button
-                  type="button"
-                  className="outline"
-                  disabled={pending}
-                  onClick={() => void answer(selectedId, approval.id, false)}
-                >
-                  <X size={14} aria-hidden="true" />
-                  Refuser
-                </button>
-              </div>
-            </div>
-          )}
-          {shown && selectedId && (
-            <div className="ez-bss-status">
-              <span className={`ez-bss-badge ${shown.mode}`}>
-                {MODE_LABELS[shown.mode]}
-              </span>
-              <span>{viewers(shown.viewerCount ?? 0)}</span>
-              <span className="ez-bss-url">{shown.url}</span>
-            </div>
-          )}
-          <div className="ez-bss-actions">
-            {lease ? (
-              <button
-                type="button"
-                className="outline"
-                disabled={!selectedId || pending}
-                onClick={() => selectedId && void giveBack(selectedId, lease)}
-              >
-                <Hand size={14} aria-hidden="true" />
-                Rendre la main
-              </button>
-            ) : (
-              <button
-                type="button"
-                className="black"
-                disabled={
-                  !selectedId || pending || !watching || mode !== "observing"
-                }
-                onClick={() => selectedId && void takeOver(selectedId)}
-              >
-                <Hand size={14} aria-hidden="true" />
-                Prendre la main
-              </button>
-            )}
-            <button
-              type="button"
-              className="outline"
-              disabled={
-                !selectedId ||
-                pending ||
-                mode === "closed" ||
-                (watching && mode === "observing")
-              }
-              onClick={() => selectedId && void wake(selectedId)}
-            >
-              <Sun size={14} aria-hidden="true" />
-              Réveiller
-            </button>
-            <button
-              type="button"
-              className="outline"
-              disabled={!selectedId || pending || mode !== "observing"}
-              onClick={() => selectedId && void sleep(selectedId)}
-            >
-              <Moon size={14} aria-hidden="true" />
-              Mettre en veille
-            </button>
-            <button
-              type="button"
-              className="outline danger"
-              disabled={!selectedId || pending || mode === "closed"}
-              onClick={() => selectedId && void close(selectedId)}
-            >
-              <Power size={14} aria-hidden="true" />
-              Fermer
-            </button>
-          </div>
-          {error && (
-            <p className="ez-bss-error" role="alert">
-              {error}
-            </p>
-          )}
-        </div>
-      </div>
     </section>
   );
 }

@@ -9,6 +9,8 @@ import { createServer } from "node:net";
 import { createHttpServer } from "../server/src/http";
 import { createWorker } from "../server/src/worker";
 import type { Engine } from "../server/src/engine";
+import { createPcSessions } from "../server/src/pc-session";
+import { openSession } from "./fixtures/pc-login";
 
 const dirs: string[] = [];
 const ownedDir = (prefix: string) => {
@@ -35,6 +37,7 @@ const testResults = test.extend<{ lab: Awaited<ReturnType<typeof openLab>> }>({
       }),
     );
     const lab = await openLab();
+    await openSession(page.context(), lab.sessions);
     try {
       await use(lab);
     } finally {
@@ -68,7 +71,9 @@ async function openLab() {
   if (!bound || typeof bound === "string") throw Error("Port QA absent");
   const port = bound.port;
   await new Promise<void>((done) => probe.close(() => done()));
+  const sessions = createPcSessions({ port });
   const server = createHttpServer({
+    sessions,
     store,
     worker,
     engine,
@@ -105,6 +110,7 @@ async function openLab() {
   }
   return {
     store,
+    sessions,
     document,
     origin: `http://127.0.0.1:${address.port}`,
     close: async () => {
@@ -173,6 +179,9 @@ testResults(
     const list = page.getByRole("list", { name: "Résultats enregistrés" });
     await expect(list.getByRole("button")).toHaveCount(4);
     await expect(list).toContainText(other.name);
+    const featured = page.locator(".results-featured");
+    await expect(featured).toContainText("Document · 1 version");
+    await expect(featured.getByRole("heading")).toHaveText("Liste de graines");
     await expect(
       page.getByText("Consommation non disponible").first(),
     ).not.toBeVisible();
@@ -187,6 +196,11 @@ testResults(
     await expect(
       page.getByText("Version originale du jardin.", { exact: true }).first(),
     ).toBeVisible();
+    const paragraph = page.locator(".ez-doc-reader .markdown p").first();
+    await expect(paragraph).toHaveCSS("font-size", "17px");
+    await page.emulateMedia({ media: "print" });
+    await expect(paragraph).toHaveCSS("font-size", "13px");
+    await page.emulateMedia({ media: "screen" });
     // A document belongs to the results: the menu keeps that section current.
     await expect(page.locator(".sidebar [aria-current=page]")).toHaveText(
       "Tous mes résultats",
@@ -202,6 +216,10 @@ testResults(
     await page.getByRole("button", { name: "Carnet", exact: true }).click();
     const publication = page.locator(".publication");
     await expect(publication).toHaveCount(1);
+    await expect(publication.locator(".markdown p").first()).toHaveCSS(
+      "font-size",
+      "17px",
+    );
     await expect(publication.locator(".publication-meta")).toContainText(
       "Publié localement · version 2",
     );
@@ -265,7 +283,7 @@ testResults(
       .getByRole("button", { name: "Choisir une version", exact: true })
       .click();
     await expect(
-      page.getByRole("heading", { name: "Tous mes résultats", exact: true }),
+      page.getByRole("heading", { name: "Mes résultats", exact: true }),
     ).toBeVisible();
     const sent = lab.store.dispatch({
       type: "message.send",
@@ -474,6 +492,25 @@ testResults(
     await expect(
       page.getByRole("heading", { name: "Synthèse du potager", exact: true }),
     ).toBeVisible();
+  },
+);
+
+testResults(
+  "le dernier document garde son titre entier à 320 px",
+  async ({ page, lab }) => {
+    const title = "W".repeat(48);
+    lab.document("mino", title, "Guide");
+    await page.setViewportSize({ width: 320, height: 740 });
+    await page.goto(lab.origin);
+    await page
+      .getByRole("navigation", { name: "Onglets" })
+      .getByRole("button", { name: "Tous mes résultats" })
+      .click();
+    const heading = page.getByRole("heading", { name: title, exact: true });
+    await expect(heading).toBeVisible();
+    expect(await heading.evaluate((h) => h.scrollWidth <= h.clientWidth)).toBe(
+      true,
+    );
   },
 );
 

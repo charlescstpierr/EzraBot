@@ -9,7 +9,7 @@ import { createInterface } from 'node:readline';
 import { BackendError, census, countActiveWork, MARKER } from '../src/backend';
 import { serverEnvironment, shouldWarnMissingEngines } from '../src/env';
 import { createSecretVault, vaultPath, type SecretVault } from '../src/secret-vault';
-import { fakeSafeStorage, freePort, http, launch, tempDir } from './support';
+import { FAKE_SESSION, fakeSafeStorage, freePort, http, launch, tempDir } from './support';
 
 /** Kills whatever a failed test left with the marker of `dir`. */
 function killLeftovers(t: { after(fn: () => void): void }, dir: string): void {
@@ -35,11 +35,20 @@ async function csrf(port: number): Promise<string> {
 test('the real server starts under Electron Node, keeps its Host and Origin checks, ignores a tray change without the private channel, and leaves no process behind', async t => {
   const dir = tempDir(t);
   const port = await freePort();
-  const backend = await launch(dir, port);
+  const lines: string[] = [];
+  const backend = await launch(dir, port, { onServerLog: line => lines.push(line) });
   assert.equal(backend.url, `http://127.0.0.1:${port}`);
   assert.deepEqual(census(dir).includes(backend.pid), true);
 
+  // The session came on the private channel: the desktop process is signed in, another account of the computer is not.
+  assert.equal(backend.session.name, `mino_session_${port}`);
   assert.equal((await http(port, '/')).status, 200);
+  const outsider = await http(port, '/', { signedIn: false });
+  assert.equal(outsider.status, 401, 'without the session, the page is the login page');
+  assert.doesNotMatch(outsider.body, /mino-csrf/);
+  assert.equal((await http(port, '/api/view', { signedIn: false })).status, 401);
+  assert.ok(lines.some(line => line.includes('"event":"pc-login","delivery":"desktop"')), 'the server says where the session went');
+  assert.ok(!lines.some(line => line.includes(backend.session.value)), 'the session is in no log line');
   assert.equal((await http(port, '/', { headers: { host: 'evil.example' } })).status, 421);
   const foreign = await http(port, '/api/commands', {
     method: 'POST', body: '{}',
@@ -155,7 +164,7 @@ test('an engine in its own process group is stopped when its server dies by SIGK
   const entry = join(dir, 'engine-server.cjs');
   writeFileSync(entry, [
     "require('node:child_process').spawn('sleep', ['600'], { detached: true, stdio: 'ignore' }).unref();",
-    "process.stdout.write(JSON.stringify({ event: 'ready', url: 'http://127.0.0.1:' + process.env.MINO_PORT }) + '\\n');",
+    `${FAKE_SESSION} process.stdout.write(JSON.stringify({ event: 'ready', url: 'http://127.0.0.1:' + process.env.MINO_PORT }) + '\\n');`,
     'setInterval(() => {}, 1000);',
   ].join('\n'));
   const backend = await launch(dir, await freePort(), { serverEntry: entry });
@@ -256,7 +265,7 @@ process.on('message', reply => {
   replies[reply.id] = reply;
   if (Object.keys(replies).length < 2) return;
   writeFileSync(${JSON.stringify(out)}, JSON.stringify([replies.save, replies.load].map(({ id, ...rest }) => rest)));
-  process.stdout.write(JSON.stringify({ event: 'ready', url: 'http://127.0.0.1:' + process.env.MINO_PORT }) + '\\n');
+  ${FAKE_SESSION} process.stdout.write(JSON.stringify({ event: 'ready', url: 'http://127.0.0.1:' + process.env.MINO_PORT }) + '\\n');
 });
 process.send({ type: 'vault:save', id: 'save', slot: 'openai', key: ${JSON.stringify(KEY)} });
 process.send({ type: 'vault:load', id: 'load', slot: 'openai' });
@@ -296,7 +305,7 @@ test('the server compiles through the private cache, and its engines do not inhe
 const { execFileSync } = require('node:child_process');
 const engine = execFileSync('/bin/sh', ['-c', 'printf %s "$NODE_COMPILE_CACHE"'], { encoding: 'utf8' });
 require('node:fs').writeFileSync(${JSON.stringify(out)}, JSON.stringify({ dir: require('node:module').getCompileCacheDir(), engine }));
-process.stdout.write(JSON.stringify({ event: 'ready', url: 'http://127.0.0.1:' + process.env.MINO_PORT }) + '\\n');
+${FAKE_SESSION} process.stdout.write(JSON.stringify({ event: 'ready', url: 'http://127.0.0.1:' + process.env.MINO_PORT }) + '\\n');
 process.on('SIGTERM', () => process.exit(0));
 setInterval(() => {}, 1000);
 `);
@@ -360,7 +369,7 @@ const ask = message => new Promise(done => {
   process.stderr.write('avertissement synthétique\\n');
   process.stdout.write(JSON.stringify({ event: 'channel', kind: 'telegram', state: 'error' }) + '\\n');
   process.stdout.write('texte libre\\n');
-  process.stdout.write(JSON.stringify({ event: 'ready', url: 'http://127.0.0.1:' + process.env.MINO_PORT }) + '\\n');
+  ${FAKE_SESSION} process.stdout.write(JSON.stringify({ event: 'ready', url: 'http://127.0.0.1:' + process.env.MINO_PORT }) + '\\n');
   process.on('SIGTERM', () => process.exit(0));
   setInterval(() => {}, 1000);
 })();
@@ -415,7 +424,7 @@ test('without desktop control, a desktop request is refused instead of left to t
   writeFileSync(entry, `
 process.on('message', reply => {
   require('node:fs').writeFileSync(${JSON.stringify(out)}, JSON.stringify(reply));
-  process.stdout.write(JSON.stringify({ event: 'ready', url: 'http://127.0.0.1:' + process.env.MINO_PORT }) + '\\n');
+  ${FAKE_SESSION} process.stdout.write(JSON.stringify({ event: 'ready', url: 'http://127.0.0.1:' + process.env.MINO_PORT }) + '\\n');
 });
 process.send({ type: 'desktop:logs:open', id: 'only' });
 process.on('SIGTERM', () => process.exit(0));

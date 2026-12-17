@@ -8,6 +8,7 @@ export type Result = {
   label: string;
   snippet: Hit["snippet"];
   route: Route;
+  passage?: true;
 };
 
 function home(view: AppView): Route {
@@ -18,8 +19,7 @@ function home(view: AppView): Route {
     : { page: "characters" };
 }
 
-/** The entries of the side menu, in its order, and the page each one opens. tests/search-parcours.spec.ts keeps this list equal to the menu. */
-const MENU: { label: string; route: (view: AppView) => Route }[] = [
+const PLACES: { label: string; route: (view: AppView) => Route }[] = [
   { label: "Conversation", route: home },
   { label: "À votre tour", route: () => ({ page: "inbox" }) },
   { label: "Missions", route: () => ({ page: "missions" }) },
@@ -34,6 +34,7 @@ const MENU: { label: string; route: (view: AppView) => Route }[] = [
     }),
   },
   { label: "Routines", route: () => ({ page: "routines" }) },
+  { label: "Navigateur des Bots", route: () => ({ page: "browser" }) },
 ];
 
 /** The text with the first term marked, or null when a term is missing. Terms are folded like the text. */
@@ -49,10 +50,16 @@ function snippet(text: string, terms: string[]): Hit["snippet"] | null {
   };
 }
 
-/** The Bots, by name or role, then the menu entries, whose text holds every term of the query. */
+/** The Bots, by name or role, then the places, whose text holds every term of the query. An empty query lists the places. */
 export function findPlaces(view: AppView, query: string): Result[] {
   const terms = fold(query).split(/\s+/).filter(Boolean);
-  if (!terms.length) return [];
+  if (!terms.length)
+    return PLACES.map((entry) => ({
+      key: `page:${entry.label}`,
+      label: "",
+      snippet: { before: "", match: "", after: entry.label },
+      route: entry.route(view),
+    }));
   const results: Result[] = [];
   for (const bot of view.bots) {
     const text = bot.title ? `${bot.name} · ${bot.title}` : bot.name;
@@ -65,7 +72,7 @@ export function findPlaces(view: AppView, query: string): Result[] {
         route: { page: "chat", botId: bot.id },
       });
   }
-  for (const entry of MENU) {
+  for (const entry of PLACES) {
     const found = snippet(entry.label, terms);
     if (found)
       results.push({

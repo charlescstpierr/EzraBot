@@ -4,6 +4,7 @@ import { randomBytes, createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { pcInProcess } from './lib/pc-session.mjs';
 import { browser, until, delay } from './lib/browser.mjs';
 
 // Real PC bundle, HTTP routes and isolated SQLite; controlled chat and fake Codex process only.
@@ -18,6 +19,7 @@ execFileSync('git', ['init', '-q'], { cwd: project });
 execFileSync('git', ['add', '.'], { cwd: project });
 execFileSync('git', ['-c', 'user.name=Mino verification', '-c', 'user.email=verification@mino.local', 'commit', '-qm', 'initial'], { cwd: project });
 const imp = path => import(join(build, 'dist/src', path));
+const { createPcSessions } = await imp('pc-session.js');
 const [{ openStore }, { openDevices }, { createBrowserAdmission }, { createHttpServer }, { createWorker }, { loadMascots }, { openMissions }, { createAgentEngine }, { createAgentWorker }, { createAgentRoutes }] = await Promise.all(
   ['store.js', 'devices.js', 'web-admission.js', 'http.js', 'worker.js', 'domain.js', 'missions.js', 'agent-engine.js', 'agent-worker.js', 'agent-http.js'].map(imp));
 const chatStatus = { state: 'ready', account: 'chatgpt', models: [{ id: 'controlled', displayName: 'Contrôlé', isDefault: true, efforts: ['low'], defaultEffort: 'low', speeds: [] }] };
@@ -47,7 +49,7 @@ const agents = createAgentRoutes({ missions, worker: agentWorker, engine, longPo
   coordination: { bot: id => store.leadCandidate(id), origin: id => store.missionOrigin(id) } });
 const csrf = randomBytes(32).toString('hex');
 const port = Number(process.env.MINO_VERIFY_PC_PORT ?? 4396);
-const server = createHttpServer({ store, devices, browserAdmission: admission, agents, worker, engine: chatEngine, root: build, port, csrfToken: csrf, longPollMs: 300 });
+const server = createHttpServer({ sessions: pcInProcess(createPcSessions, port), store, devices, browserAdmission: admission, agents, worker, engine: chatEngine, root: build, port, csrfToken: csrf, longPollMs: 300 });
 let ui; let base;
 const evidence = { checkedAt: new Date().toISOString(), realModelCalls: 0, viewport: '1280x900', checks: [],
   stylesheetSha256: createHash('sha256').update(readFileSync(join(build, 'web/mino.css'))).digest('hex'),

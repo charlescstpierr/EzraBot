@@ -173,6 +173,17 @@ function run(): void {
       return;
     }
     const current = backend;
+    try {
+      await app.whenReady();
+      await session.defaultSession.cookies.set({
+        url: current.url, name: current.session.name, value: current.session.value, path: '/', httpOnly: true, sameSite: 'strict',
+      });
+    } catch {
+      backend = null;
+      await current.stop();
+      serverStopped('crashed', 'Impossible d’ouvrir la session du bureau. Réessayez.', 'session-cookie-failed');
+      return;
+    }
     recovering = false;
     setStatus({ kind: 'ready', port: current.port });
     log({ event: 'backend-ready', url: current.url, pid: current.pid, dataDir: current.dataDir });

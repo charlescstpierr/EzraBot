@@ -14,6 +14,7 @@ import type { EngineStatus } from '../src/protocol.js';
 import { openStore } from '../src/store.js';
 import { createWorker } from '../src/worker.js';
 import { mkdtempSync } from './fixtures/temp.js';
+import { pcSession, sessionCookie, sessionFetch as fetch } from './fixtures/pc-session.js';
 
 const repo = resolve(fileURLToPath(new URL('../..', import.meta.url)));
 const READY: EngineStatus = { state: 'ready', account: 'chatgpt', models: [] };
@@ -57,11 +58,11 @@ test('the PC app serves its static files with no-store: new bytes after a rebuil
     const port = await listen(probe);
     await close(probe);
     const csrf = 'c'.repeat(64);
-    const server = createHttpServer({ store, worker, engine, port, root, csrfToken: csrf });
+    const server = createHttpServer({ sessions: pcSession(port).sessions, store, worker, engine, port, root, csrfToken: csrf });
     await new Promise<void>(r => server.listen(port, '127.0.0.1', r));
     // Raw request paths: fetch would resolve `..` before sending.
     const raw = (path: string): Promise<{ status: number; headers: IncomingHttpHeaders; text: string }> => new Promise((done, fail) => {
-      request({ host: '127.0.0.1', port, path }, res => {
+      request({ host: '127.0.0.1', port, path, headers: { cookie: sessionCookie(port) } }, res => {
         const chunks: Buffer[] = [];
         res.on('data', (chunk: Buffer) => chunks.push(chunk));
         res.on('end', () => done({ status: res.statusCode ?? 0, headers: res.headers, text: Buffer.concat(chunks).toString() }));
@@ -113,7 +114,7 @@ test('the PC app serves its static files with no-store: new bytes after a rebuil
     const fallbackProbe = createServer();
     const fallbackPort = await listen(fallbackProbe);
     await close(fallbackProbe);
-    const fallback = createHttpServer({ store, worker, engine, port: fallbackPort, root, csrfToken: csrf });
+    const fallback = createHttpServer({ sessions: pcSession(fallbackPort).sessions, store, worker, engine, port: fallbackPort, root, csrfToken: csrf });
     await new Promise<void>(r => fallback.listen(fallbackPort, '127.0.0.1', r));
     try {
       const source = await (await fetch(`http://127.0.0.1:${fallbackPort}/`)).text();

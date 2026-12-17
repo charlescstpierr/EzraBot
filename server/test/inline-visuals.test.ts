@@ -31,6 +31,7 @@ import {
 } from '../src/visual-kit.js';
 import type { Worker } from '../src/worker.js';
 import { UNDO_V27 } from './fixtures/undo-v27.js';
+import { pcSession, sessionFetch as fetch } from './fixtures/pc-session.js';
 
 const root = resolve(fileURLToPath(new URL('../..', import.meta.url)));
 const mascots = loadMascots(join(root, 'assets/mascots.json'));
@@ -186,7 +187,7 @@ async function serve(store: Store) {
   const port = typeof address === 'object' && address ? address.port : 0;
   await new Promise<void>(done => probe.close(() => done()));
   // The route reads the store only: no turn runs, so the worker and the engine are never called.
-  const server = createHttpServer({ store, worker: {} as Worker, engine: {} as Engine, port, root, csrfToken: 'a'.repeat(64) });
+  const server = createHttpServer({ sessions: pcSession(port).sessions, store, worker: {} as Worker, engine: {} as Engine, port, root, csrfToken: 'a'.repeat(64) });
   await new Promise<void>(done => server.listen(port, '127.0.0.1', done));
   return {
     get: (route: string, headers: Record<string, string> = IN_FRAME) => fetch(`http://127.0.0.1:${port}${route}`, { headers }),

@@ -409,3 +409,82 @@ test("la coupure puis le retour du réseau gardent le texte sans envoyer", async
   await expect(page.getByText(/Réseau rétabli/)).toHaveCount(0);
   expect(sent).toHaveLength(0);
 });
+
+test("sur téléphone le brouillon reste modifiable pendant la coupure et au retour au fil", async ({
+  page,
+  context,
+}) => {
+  const sent = watchSends(page);
+  await page.setViewportSize({ width: 320, height: 568 });
+  await page.goto("/");
+  await input(page).fill("Depuis le train");
+  await context.setOffline(true);
+  const resume = page.getByRole("button", { name: "Reprendre mon message" });
+  await expect(resume).toBeVisible();
+  await resume.press("Enter");
+  const heading = page.getByRole("heading", { name: "Reprendre mon message" });
+  await expect(heading).toBeInViewport();
+  await expect(input(page)).toBeFocused();
+  await input(page).fill("Depuis le train de Québec");
+  await context.setOffline(false);
+  await expect(page.getByText(/Réseau rétabli/)).toBeVisible();
+  await context.setOffline(true);
+  await expect(page.getByText(/Hors ligne/)).toBeVisible();
+  await expect(heading).toBeInViewport();
+  const back = page.getByRole("button", { name: "Revenir au fil" });
+  await expect(back).toBeInViewport();
+  await back.click();
+  await expect(heading).toHaveCount(0);
+  await expect(input(page)).toBeFocused();
+  await expect(input(page)).toHaveValue("Depuis le train de Québec");
+  expect(sent).toHaveLength(0);
+});
+
+test("l’alerte de connexion reste en français jusqu’à la réponse du PC", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await input(page).fill("Brouillon local");
+  await page.route("**/api/view*", (route) => route.abort("failed"));
+  await page.evaluate(() =>
+    document.dispatchEvent(new Event("visibilitychange")),
+  );
+  const alert = page
+    .getByRole("alert")
+    .filter({ hasText: "Connexion au PC interrompue." });
+  await expect(alert).toBeVisible();
+  await page.evaluate(() => window.dispatchEvent(new Event("online")));
+  await expect(alert).toBeVisible();
+  await page.unroute("**/api/view*");
+  await page.evaluate(() => window.dispatchEvent(new Event("online")));
+  await expect(alert).toHaveCount(0);
+  await expect(input(page)).toHaveValue("Brouillon local");
+});
+
+test.describe("Reprendre mon message", () => {
+  test.use({ hasTouch: true });
+  for (const width of [320, 390, 1280]) {
+    test(`inviter un Bot au toucher à ${width} px`, async ({
+      page,
+      context,
+    }) => {
+      const sent = watchSends(page);
+      await page.setViewportSize({ width, height: width === 320 ? 568 : 800 });
+      await page.goto("/");
+      await input(page).fill("Bonjour ");
+      await context.setOffline(true);
+      const touch = (name: string) =>
+        page.getByRole("button", { name, exact: true }).tap();
+      await touch("Reprendre mon message");
+      await touch("Ajouter");
+      await touch("Inviter un Bot");
+      const bot = page
+        .locator(".bot-fan")
+        .getByRole("button", { name: "Nova", exact: true });
+      await expect(bot).toBeInViewport();
+      await bot.tap();
+      await expect(input(page)).toHaveValue(/@Nova/);
+      expect(sent).toHaveLength(0);
+    });
+  }
+});

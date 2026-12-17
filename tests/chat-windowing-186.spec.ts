@@ -83,6 +83,10 @@ test("la recherche atteint un ancien message masqué et le cible", async ({
   await expect(rows(page)).toHaveCount(18);
   await expect(page.locator('[data-message-id="win-20"]')).toHaveCount(0);
   await page
+    .locator("main > header")
+    .getByRole("button", { name: "Rechercher" })
+    .click();
+  await page
     .getByRole("textbox", { name: "Rechercher", exact: true })
     .fill("aiguille botte");
   await page
@@ -99,4 +103,37 @@ test("la recherche atteint un ancien message masqué et le cible", async ({
       name: "Afficher les 15 messages précédents (15 masqués)",
     }),
   ).toBeAttached();
+});
+
+test("changer la taille du texte garde le bas du fil ou le message en cours de lecture", async ({
+  page,
+  request,
+}) => {
+  await longThread(page, await (await request.get("/api/view")).json());
+  const gap = () =>
+    scrollBox(page).evaluate(
+      (el) => el.scrollHeight - el.clientHeight - el.scrollTop,
+    );
+  const toggle = async () => {
+    await page.locator("button.settings").click();
+    await page.getByRole("switch", { name: "Agrandir le texte" }).click();
+    await page.keyboard.press("Escape");
+  };
+  await expect(rows(page)).toHaveCount(18);
+  await expect.poll(gap).toBeLessThan(2);
+  await toggle();
+  await expect(rows(page).last().locator(".markdown")).toHaveCSS(
+    "font-size",
+    "18px",
+  );
+  await expect.poll(gap).toBeLessThan(2);
+
+  const earlier = rows(page).nth(3);
+  await earlier.evaluate((el) => el.scrollIntoView({ block: "center" }));
+  await expect(
+    page.getByRole("button", { name: "↓ Derniers messages" }),
+  ).toBeVisible();
+  await toggle();
+  await expect(earlier.locator(".markdown")).toHaveCSS("font-size", "15px");
+  await expect(earlier).toBeInViewport();
 });

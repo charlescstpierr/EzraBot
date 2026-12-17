@@ -13,6 +13,7 @@ import { createLiveHub, type LiveHub } from '../src/live.js';
 import { HelloSchema, ReplyPartialSchema, type ReplyPartial } from '../src/live-protocol.js';
 import { openStore } from '../src/store.js';
 import { createWorker } from '../src/worker.js';
+import { pcSession, sessionCookie, sessionFetch as fetch } from './fixtures/pc-session.js';
 
 const root = resolve(fileURLToPath(new URL('../..', import.meta.url)));
 const source = { attemptId: 'a1', workId: 'w1', n: 1, botId: 'nova', threadBotId: 'nova' };
@@ -52,7 +53,7 @@ async function serve(heartbeatMs?: number): Promise<{ port: number; live: LiveHu
   const live = createLiveHub({ rev: store.rev, ...(heartbeatMs ? { heartbeatMs } : {}) });
   const off = store.onChange(() => live.publishRev(store.rev));
   const worker = createWorker({ store, engines: { chat: idleEngine, doc: idleEngine } });
-  const server = createHttpServer({ store, worker, engine: idleEngine, port, root, csrfToken: 'a'.repeat(64), live });
+  const server = createHttpServer({ sessions: pcSession(port).sessions, store, worker, engine: idleEngine, port, root, csrfToken: 'a'.repeat(64), live });
   await new Promise<void>(r => server.listen(port, '127.0.0.1', r));
   return {
     port, live, server,
@@ -70,7 +71,7 @@ async function serve(heartbeatMs?: number): Promise<{ port: number; live: LiveHu
 /** Opens the stream and collects what it receives until `stop`. */
 function listen(port: number, host = `127.0.0.1:${port}`): Promise<{ response: IncomingMessage; frames(): Frame[]; stop(): void }> {
   return new Promise((done, fail) => {
-    const req = request({ host: '127.0.0.1', port, path: '/api/stream', headers: { host, origin: 'http://evil.example' } }, response => {
+    const req = request({ host: '127.0.0.1', port, path: '/api/stream', headers: { host, origin: 'http://evil.example', cookie: sessionCookie(port) } }, response => {
       let text = '';
       response.setEncoding('utf8');
       response.on('data', chunk => { text += chunk; });
