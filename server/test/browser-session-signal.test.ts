@@ -266,7 +266,7 @@ test('the PC stream guards browser signals like #250, leaks no session data, and
   }
 });
 
-test('integrations runtime signals on Podman enable, hot-replace, disable, and subscribes the active registry only', async () => {
+test('integrations runtime signals on Podman enable, hot-replace, and disable, and closes replaced registries', async () => {
   const dataDir = mkdtempSync(join(tmpdir(), 'mino-bss-integ-'));
   const store = openStore({ path: join(dataDir, 'mino.sqlite'), mascots: loadMascots(join(root, 'assets/mascots.json')), policy: DEFAULT_POLICY });
   const actions = createActionDesk({ store, provider: null, port: 4317, wake: () => {} });
@@ -297,18 +297,23 @@ test('integrations runtime signals on Podman enable, hot-replace, disable, and s
     assert.ok(first);
     assert.equal(signals, 1, 'enabling Podman notifies clients to leave 503');
 
-    // Hot-replace the Podman driver with a second image: old registry is unsubscribed and replaced.
     await runtime.podman({ browserImage: 'localhost/browser:v2' });
     const second = runtime.browserSessions();
     assert.ok(second && second !== first);
     assert.equal(signals, 2, 'hot-replacing the Podman driver notifies clients');
+    const staleOpen = await first.open('stale', 'https://93.184.215.14/');
+    assert.equal(staleOpen.ok, false);
+    assert.equal(staleOpen.code, 'closed');
+    assert.equal(signals, 2);
 
-    // Disabling Podman notifies clients and clears the registry.
     await runtime.podman(null);
     assert.equal(runtime.browserSessions(), undefined);
     assert.equal(signals, 3, 'disabling Podman notifies clients');
+    const disabledOpen = await second.open('stale-2', 'https://93.184.215.14/');
+    assert.equal(disabledOpen.ok, false);
+    assert.equal(disabledOpen.code, 'closed');
+    assert.equal(signals, 3);
 
-    // Calling podman(null) when already off sends no spurious signal.
     await runtime.podman(null);
     assert.equal(signals, 3);
   } finally {

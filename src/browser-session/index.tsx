@@ -18,6 +18,8 @@ import "./style.css";
 
 /** How often the list of open sessions is read again when the live stream is absent. */
 export const LIST_REFRESH_MS = 5_000;
+const RETRY_BASE_MS = 250;
+const MAX_RETRY_SHIFT = 5;
 
 export type BrowserSessionSignals = {
   /** Calls `listener` when the browser list may have changed or when the PC stream reconnects. */
@@ -31,6 +33,216 @@ const isBrowserUnavailable = (status: number, reply: BrowserSessionReply) =>
   !reply.ok &&
   typeof reply.error === "string" &&
   /navigateur des Bots n['’]est pas (configuré|disponible)/i.test(reply.error);
+
+type ReadState = {
+  sent: number;
+  shown: number;
+  inFlight: number;
+  queued: boolean;
+  signals: number;
+  failures: number;
+  retry: ReturnType<typeof setTimeout> | undefined;
+  active: boolean;
+  unavailable: boolean;
+};
+
+type ListRequest = (
+  method: "GET" | "POST",
+  path: string,
+  payload?: unknown,
+) => Promise<{ status: number; reply: BrowserSessionReply }>;
+
+const retryDelayMs = (failures: number) =>
+  Math.min(LIST_REFRESH_MS, RETRY_BASE_MS * 2 ** Math.min(failures, MAX_RETRY_SHIFT));
+
+function clearReadRetry(state: ReadState) {
+  if (state.retry !== undefined) {
+    clearTimeout(state.retry);
+    state.retry = undefined;
+  }
+}
+
+type ListReaderOptions = {
+  baseUrl: string;
+  unavailableBases?: Set<string>;
+  request: ListRequest;
+  setSessions: (sessions: BrowserSessionView[]) => void;
+  setUnavailable: (unavailable: boolean) => void;
+};
+
+function applyListReply(
+  state: ReadState,
+  options: ListReaderOptions,
+  read: number,
+  startSignal: number,
+  status: number,
+  reply: BrowserSessionReply,
+): "skip" | "unavailable" | "ok" | "failed" {
+  if (!state.active || read < state.shown) return "skip";
+  if (isBrowserUnavailable(status, reply)) {
+    if (read < state.sent || startSignal !== state.signals) return "skip";
+    state.shown = read;
+    state.failures = 0;
+    clearReadRetry(state);
+    options.unavailableBases?.add(options.baseUrl);
+    state.unavailable = true;
+    options.setUnavailable(true);
+    options.setSessions([]);
+    return "unavailable";
+  }
+  if (!reply.ok) return "failed";
+  state.shown = read;
+  state.failures = 0;
+  clearReadRetry(state);
+  if (state.unavailable) {
+    options.unavailableBases?.delete(options.baseUrl);
+    state.unavailable = false;
+    options.setUnavailable(false);
+  }
+  options.setSessions(reply.sessions ?? []);
+  return "ok";
+}
+
+function createListReader(options: ListReaderOptions) {
+  const { baseUrl, unavailableBases, request, setUnavailable } = options;
+  const state: ReadState = {
+    sent: 0,
+    shown: 0,
+    inFlight: 0,
+    queued: false,
+    signals: 0,
+    failures: 0,
+    retry: undefined,
+    active: true,
+    unavailable: unavailableBases?.has(baseUrl) ?? false,
+  };
+
+  const scheduleRetry = () => {
+    const delay = retryDelayMs(state.failures);
+    state.failures += 1;
+    clearReadRetry(state);
+    state.retry = setTimeout(() => {
+      state.retry = undefined;
+      if (state.active && !state.unavailable) void read(true);
+    }, delay);
+  };
+
+  const onFailed = (readId: number) => {
+    if (!state.active || readId < state.shown) return;
+    state.shown = readId;
+    if (readId === state.sent && !state.queued && !state.unavailable) scheduleRetry();
+  };
+
+  async function read(coalesce: boolean) {
+    if (coalesce && state.inFlight > 0) {
+      state.queued = true;
+      return;
+    }
+    if (!coalesce) state.queued = false;
+    clearReadRetry(state);
+    do {
+      state.queued = false;
+      const readId = ++state.sent;
+      const startSignal = state.signals;
+      state.inFlight += 1;
+      let outcome: "skip" | "unavailable" | "ok" | "failed";
+      try {
+        const { status, reply } = await request("GET", PATH);
+        outcome = applyListReply(state, options, readId, startSignal, status, reply);
+      } catch {
+        outcome = "failed";
+      } finally {
+        state.inFlight -= 1;
+      }
+      if (outcome === "unavailable") return;
+      if (outcome === "failed") onFailed(readId);
+    } while (state.active && state.inFlight === 0 && state.queued && !state.unavailable);
+  }
+
+  return {
+    read,
+    isUnavailable: () => state.unavailable,
+    onSignal() {
+      state.signals += 1;
+      state.failures = 0;
+      clearReadRetry(state);
+      unavailableBases?.delete(baseUrl);
+      if (state.unavailable) {
+        state.unavailable = false;
+        setUnavailable(false);
+      }
+      void read(true);
+    },
+    dispose() {
+      state.active = false;
+      state.queued = false;
+      clearReadRetry(state);
+    },
+  };
+}
+
+function useBrowserSessionList({
+  csrfToken,
+  baseUrl,
+  unavailableBases,
+  signals,
+}: {
+  csrfToken: string;
+  baseUrl: string;
+  unavailableBases?: Set<string>;
+  signals?: BrowserSessionSignals;
+}) {
+  const [sessions, setSessions] = useState<BrowserSessionView[]>([]);
+  const [unavailable, setUnavailable] = useState(
+    () => unavailableBases?.has(baseUrl) ?? false,
+  );
+  const request = useCallback<ListRequest>(
+    async (method, path, payload) => {
+      const res = await fetch(`${baseUrl}${path}`, {
+        method,
+        headers: {
+          "x-mino-csrf": csrfToken,
+          ...(payload === undefined ? {} : { "content-type": "application/json" }),
+        },
+        credentials: "same-origin",
+        ...(payload === undefined ? {} : { body: JSON.stringify(payload) }),
+      });
+      return { status: res.status, reply: (await res.json()) as BrowserSessionReply };
+    },
+    [baseUrl, csrfToken],
+  );
+  const call = useCallback<Call>(
+    async (method, path, payload) => (await request(method, path, payload)).reply,
+    [request],
+  );
+  const readerRef = useRef<ReturnType<typeof createListReader> | null>(null);
+  const refresh = useCallback(async () => {
+    await readerRef.current?.read(false);
+  }, []);
+  useEffect(() => {
+    const reader = createListReader({
+      baseUrl,
+      unavailableBases,
+      request,
+      setSessions,
+      setUnavailable,
+    });
+    readerRef.current = reader;
+    setUnavailable(reader.isUnavailable());
+    const unsubscribe = signals?.subscribe(() => reader.onSignal());
+    if (!reader.isUnavailable()) void reader.read(true);
+    const timer = setInterval(() => {
+      if (!reader.isUnavailable() && !signals?.live()) void reader.read(true);
+    }, LIST_REFRESH_MS);
+    return () => {
+      unsubscribe?.();
+      clearInterval(timer);
+      reader.dispose();
+      if (readerRef.current === reader) readerRef.current = null;
+    };
+  }, [baseUrl, unavailableBases, request, signals]);
+  return { sessions, unavailable, call, refresh };
+}
 
 /** The tasks of one conversation, by work id. Only a session one of them opened shows its screen there. */
 function threadTasks(
@@ -76,109 +288,12 @@ export function BrowserSessionCard({
   bots: readonly Pick<BotView, "id" | "name">[];
   onOpen: (sessionId: string) => void;
 }) {
-  const [sessions, setSessions] = useState<BrowserSessionView[]>([]);
-  /** A server without a browser answers 503: the card stays quiet until a signal says the browser may be back. */
-  const currentBase = useRef(baseUrl);
-  const mounted = useRef(true);
-  useEffect(() => {
-    mounted.current = true;
-    return () => {
-      mounted.current = false;
-    };
-  }, []);
-  const [unavailable, setUnavailable] = useState(
-    () => unavailableBases?.has(baseUrl) ?? false,
-  );
-  const unavailableRef = useRef(unavailable);
-  /** Single read path: tracks sequence order to drop stale replies and coalesces burst signals. */
-  const reads = useRef({ sent: 0, shown: 0, inFlight: 0, queued: false });
-  const request = useCallback(
-    async (method: "GET" | "POST", path: string, payload?: unknown) => {
-      const res = await fetch(`${baseUrl}${path}`, {
-        method,
-        headers: {
-          "x-mino-csrf": csrfToken,
-          ...(payload === undefined ? {} : { "content-type": "application/json" }),
-        },
-        credentials: "same-origin",
-        ...(payload === undefined ? {} : { body: JSON.stringify(payload) }),
-      });
-      return { status: res.status, reply: (await res.json()) as BrowserSessionReply };
-    },
-    [baseUrl, csrfToken],
-  );
-  const call = useCallback<Call>(
-    async (method, path, payload) => (await request(method, path, payload)).reply,
-    [request],
-  );
-  const readList = useCallback(
-    async (coalesce: boolean) => {
-      if (coalesce && reads.current.inFlight > 0) {
-        reads.current.queued = true;
-        return;
-      }
-      if (!coalesce) reads.current.queued = false;
-      const base = baseUrl;
-      do {
-        reads.current.queued = false;
-        const read = ++reads.current.sent;
-        reads.current.inFlight += 1;
-        try {
-          const { status, reply } = await request("GET", PATH);
-          if (
-            !mounted.current ||
-            currentBase.current !== base ||
-            read < reads.current.shown
-          )
-            continue;
-          reads.current.shown = read;
-          if (isBrowserUnavailable(status, reply)) {
-            unavailableBases?.add(base);
-            unavailableRef.current = true;
-            setUnavailable(true);
-            setSessions([]);
-            return;
-          }
-          if (reply.ok) setSessions(reply.sessions ?? []);
-        } catch {
-          // The full page reports a missing list. Here the card just stays as it was.
-        } finally {
-          reads.current.inFlight -= 1;
-        }
-      } while (
-        mounted.current &&
-        currentBase.current === base &&
-        reads.current.inFlight === 0 &&
-        reads.current.queued &&
-        !unavailableRef.current
-      );
-    },
-    [baseUrl, request, unavailableBases],
-  );
-  const refresh = useCallback(() => readList(false), [readList]);
-  useEffect(() => {
-    currentBase.current = baseUrl;
-    reads.current.queued = false;
-    const off = unavailableBases?.has(baseUrl) ?? false;
-    unavailableRef.current = off;
-    setUnavailable(off);
-    if (!off) void readList(true);
-    const timer = setInterval(() => {
-      if (!unavailableRef.current && !signals?.live()) void readList(true);
-    }, LIST_REFRESH_MS);
-    return () => clearInterval(timer);
-  }, [baseUrl, unavailableBases, readList, signals]);
-  useEffect(() => {
-    if (!signals) return;
-    return signals.subscribe(() => {
-      if (unavailableRef.current) {
-        unavailableBases?.delete(baseUrl);
-        unavailableRef.current = false;
-        setUnavailable(false);
-      }
-      void readList(true);
-    });
-  }, [signals, baseUrl, unavailableBases, readList]);
+  const { sessions, unavailable, call, refresh } = useBrowserSessionList({
+    csrfToken,
+    baseUrl,
+    unavailableBases,
+    signals,
+  });
 
   const { botId, threadId } = thread;
   const tasks = useMemo(

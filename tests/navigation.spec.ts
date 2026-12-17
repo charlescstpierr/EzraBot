@@ -2,6 +2,7 @@ import { test, expect, type Page } from "@playwright/test";
 import type { BrowserSessionView } from "../server/src/browser-session-protocol";
 
 const LIST = "**/api/browser-sessions";
+const withoutStream = (page: Page) => page.route("**/api/stream", (route) => route.abort());
 
 function qaSession(detail: string | null): BrowserSessionView {
   return {
@@ -71,6 +72,7 @@ test("dans la conversation, la carte montre la demande d’un Bot et envoie « A
 test("une nouvelle demande est annoncée sans prendre le focus, et « Refuser » envoie le refus", async ({
   page,
 }) => {
+  await withoutStream(page);
   await page.clock.install();
   const session = qaSession(null);
   await serveList(page, session);
@@ -113,6 +115,7 @@ test("sur téléphone, une demande longue se lit en entier et l’adresse reste 
 test("sur un petit écran, une demande très longue défile dans la carte, laisse lire la conversation, et la suivante s’affiche depuis son début", async ({
   page,
 }) => {
+  await withoutStream(page);
   await page.clock.install();
   await page.setViewportSize({ width: 320, height: 480 });
   const session = qaSession(`Taper « ${"mot ".repeat(200)}»`);
@@ -143,6 +146,7 @@ test("sur un petit écran, une demande très longue défile dans la carte, laiss
 test("une nouvelle demande arrivée pendant un défilement au clavier s’affiche depuis son début", async ({
   page,
 }) => {
+  await withoutStream(page);
   await page.clock.install();
   await page.setViewportSize({ width: 320, height: 480 });
   const session = qaSession(`Taper « ${"mot ".repeat(198)}»`);
@@ -163,6 +167,7 @@ test("une nouvelle demande arrivée pendant un défilement au clavier s’affich
 test("une réponse qui ne part pas affiche l’erreur, puis l’efface quand la demande est réglée ailleurs", async ({
   page,
 }) => {
+  await withoutStream(page);
   await page.clock.install();
   const session = qaSession("Cliquer sur « Payer »");
   await serveList(page, session);
@@ -182,6 +187,7 @@ test("une réponse qui ne part pas affiche l’erreur, puis l’efface quand la 
 test("deux demandes de suite avec le même texte sont annoncées toutes les deux", async ({
   page,
 }) => {
+  await withoutStream(page);
   await page.clock.install();
   const session = qaSession("Cliquer sur « + »");
   await serveList(page, session);
@@ -199,7 +205,9 @@ test("deux demandes de suite avec le même texte sont annoncées toutes les deux
 test("sans session, aucune carte ; une ancienne réponse qui arrive en retard ne ramène pas une demande réglée", async ({
   page,
 }) => {
+  await withoutStream(page);
   await page.clock.install();
+  let sessions: BrowserSessionView[] = [];
   let hold = false;
   let held = false;
   let fresh = 0;
@@ -209,36 +217,45 @@ test("sans session, aucune carte ; une ancienne réponse qui arrive en retard ne
   const lateDelivered = new Promise<void>((resolve) => (delivered = resolve));
   await page.route(LIST, async (route) => {
     if (hold && !held) {
-      // This read still shows a request, but its reply comes after the next read.
       held = true;
       await late;
       await route.fulfill({ json: { ok: true, sessions: [qaSession("Cliquer sur « Payer »")] } });
       delivered();
       return;
     }
-    await route.fulfill({ json: { ok: true, sessions: [] } });
+    await route.fulfill({ json: { ok: true, sessions } });
     if (held) fresh += 1;
+  });
+  await page.route(`${LIST}/poste-qa/approval`, async (route) => {
+    sessions = [];
+    await route.fulfill({ json: { ok: true, session: qaSession(null) } });
   });
   const read = page.waitForResponse((res) => res.url().endsWith("/api/browser-sessions"));
   await page.goto("/");
   await read;
   await expect(page.getByRole("textbox", { name: "Message", exact: true })).toBeEnabled();
-  // Without an open session, the conversation shows no card.
   await expect(page.locator(".ez-bss-card")).toHaveCount(0);
+
+  sessions = [qaSession("Cliquer sur « Payer »")];
+  await page.clock.runFor(5_000);
+  const card = page.locator(".ez-bss-card");
+  await expect(card.getByRole("button", { name: "Approuver" })).toBeVisible();
+
   hold = true;
   await page.clock.runFor(5_000);
   await expect.poll(() => held).toBe(true);
-  await page.clock.runFor(5_000);
+  await card.getByRole("button", { name: "Approuver" }).click();
   await expect.poll(() => fresh).toBeGreaterThan(0);
+  await expect(card).toHaveCount(0);
   release();
   await lateDelivered;
-  // The page reads the late body in real time. Check once, before the next read could hide a wrong card.
   await page.waitForTimeout(1_000);
   expect(await page.locator(".ez-bss-card").count()).toBe(0);
   expect(await page.locator(".ez-bss-sr").textContent()).toBe("");
 });
 
 test("un appui commencé sur une demande n’approuve pas la suivante", async ({ page }) => {
+  await withoutStream(page);
   await page.clock.install();
   const session = qaSession("Cliquer sur « Envoyer »");
   await serveList(page, session);
@@ -316,6 +333,7 @@ test("sans navigateur configuré (503), la carte arrête de relire la liste, mê
 test("après activation du navigateur, le retour au chat propose de confier la session sans recharger", async ({
   page,
 }) => {
+  await withoutStream(page);
   await page.clock.install();
   const disable = () => page.route(LIST, (route) => route.fulfill({
     status: 503,

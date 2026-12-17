@@ -277,7 +277,11 @@ function App() {
   const browserLive = useRef<{
     listeners: Set<() => void>;
     connected: boolean;
-  }>({ listeners: new Set(), connected: false });
+    unavailable: Set<string> | undefined;
+  }>({ listeners: new Set(), connected: false, unavailable: undefined });
+  useEffect(() => {
+    browserLive.current.unavailable = unavailableBrowsers;
+  }, [unavailableBrowsers]);
   const browserSignals = useMemo(
     () => ({
       subscribe(listener: () => void) {
@@ -399,6 +403,7 @@ function App() {
     let again = false;
     let streaming = false;
     let seenHello = false;
+    let sawDown = false;
     let appMoving = true;
     let agentsMoving = false;
     let awaitedRev = -1;
@@ -513,7 +518,8 @@ function App() {
       if (held !== null) announce(held.rev, held.count);
     };
     const browserState = browserLive.current;
-    const notifyBrowser = () => {
+    const notifyBrowser = (clearUnavailable: boolean) => {
+      if (clearUnavailable) browserState.unavailable?.clear();
       for (const listener of browserState.listeners) listener();
     };
     const closeLive = openLive({
@@ -522,11 +528,15 @@ function App() {
         live.echo = null;
         live.held = null;
         const reconnected = seenHello;
+        const recovered = reconnected || sawDown;
         seenHello = true;
+        sawDown = false;
         setLive(new Map(partials.map((p) => [p.workId, p])));
         streaming = true;
         browserState.connected = true;
-        notifyBrowser();
+        if (recovered) notifyBrowser(true);
+        else if (!browserState.unavailable?.size && Date.now() - pollStartedAt > 150)
+          notifyBrowser(false);
         if (polling) {
           if (reconnected || Date.now() - pollStartedAt > 150) again = true;
           else awaitedRev = Math.max(awaitedRev, rev);
@@ -550,12 +560,13 @@ function App() {
         setLive((previous) => mergeReply(previous, partial));
       },
       browser() {
-        notifyBrowser();
+        notifyBrowser(true);
       },
       down() {
         live.streamId++;
         live.echo = null;
         live.held = null;
+        sawDown = true;
         browserState.connected = false;
         if (!streaming) return;
         streaming = false;

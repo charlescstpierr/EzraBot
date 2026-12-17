@@ -199,8 +199,6 @@ test("on a phone, the session a task of this conversation opened shows its real 
   await page.unrouteAll({ behavior: "ignoreErrors" });
 });
 
-// The real chain: registry -> live hub -> `/api/stream` -> `main.tsx` -> the conversation's card.
-// The list was just read, so without the stream's signal the card would wait for the next 5 s read.
 test("in the conversation, a session closed or opened from the PC changes the card at once, without waiting for the next read", async ({
   page,
 }) => {
@@ -261,7 +259,6 @@ test("reconnecting the PC live stream refreshes the conversation card without wa
       data: { url: "https://example.org/reprise", sessionId: "reprise-qa" },
     });
     expect(created.status()).toBe(201);
-    // EventSource retries after 1.5 s; hello triggers an immediate refresh well before the 5 s fallback.
     await expect(card).toContainText("https://example.org/reprise", { timeout: 3500 });
   } finally {
     await page.request.delete("/api/browser-sessions/reprise-qa", { headers: HEADERS });
@@ -270,5 +267,50 @@ test("reconnecting the PC live stream refreshes the conversation card without wa
       data: { url: "https://example.com/", sessionId: "poste-qa" },
     });
     await page.unroute("**/api/stream");
+  }
+});
+
+test("in the real app, a stale 503 during load never drops a live signal that turns the browser on", async ({
+  page,
+}) => {
+  let holdFirst = true;
+  let release503 = () => {};
+  const stale503Held = new Promise<void>((resolve) => {
+    release503 = resolve;
+  });
+  let sawFirst = () => {};
+  const firstStarted = new Promise<void>((resolve) => {
+    sawFirst = resolve;
+  });
+  await page.route("**/api/browser-sessions", async (route) => {
+    if (route.request().method() === "GET" && holdFirst) {
+      holdFirst = false;
+      sawFirst();
+      await stale503Held;
+      await route.fulfill({
+        status: 503,
+        json: { ok: false, code: "failed", error: "Le navigateur des Bots n’est pas configuré." },
+      });
+      return;
+    }
+    await route.continue();
+  });
+  const HEADERS = { origin: "http://127.0.0.1:4399", "x-mino-csrf": "test-only-token" };
+  try {
+    await page.goto("/");
+    await firstStarted;
+    const created = await page.request.post("/api/browser-sessions", {
+      headers: { ...HEADERS, origin: new URL(page.url()).origin },
+      data: { url: "https://example.org/hot-enable", sessionId: "hot-qa" },
+    });
+    expect(created.status()).toBe(201);
+    await page.waitForTimeout(100);
+    release503();
+    await expect(page.locator(".ez-bss-card")).toContainText("https://example.com/", { timeout: 2000 });
+  } finally {
+    await page.request.delete("/api/browser-sessions/hot-qa", {
+      headers: { ...HEADERS, origin: new URL(page.url()).origin },
+    });
+    await page.unroute("**/api/browser-sessions");
   }
 });
