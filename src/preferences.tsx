@@ -208,12 +208,6 @@ export function PreferencesModalContent({
             onClick={() => setTouring(true)}
           />
         </section>
-        {port && (
-          <>
-            <ProfileSection view={port.view} run={run} apply={apply} />
-            <VisualPreferences view={port.view} run={run} />
-          </>
-        )}
         <section className="ez-pref-group" aria-label="Apparence">
           <h3>Apparence</h3>
           <div className="theme-switch" role="group" aria-label="Apparence">
@@ -229,6 +223,12 @@ export function PreferencesModalContent({
           </div>
           <small>Les animations suivent le mouvement réduit du système.</small>
         </section>
+        {port && (
+          <>
+            <ProfileSection view={port.view} run={run} apply={apply} />
+            <VisualPreferences view={port.view} run={run} />
+          </>
+        )}
         <PrefGroup title="Conversation">
           <PrefRow
             icon={<Download size={18} />}
