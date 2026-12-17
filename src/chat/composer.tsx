@@ -197,6 +197,7 @@ export function ChatComposer({
   dictation,
   speech,
   latest,
+  desktopMode,
 }: {
   port: Port;
   bot: BotView;
@@ -211,6 +212,8 @@ export function ChatComposer({
   speech: ReturnType<typeof useSpeechPlayback>;
   /** « ↓ Derniers messages », shown while the person reads above the bottom. */
   latest: ReactNode;
+  /** The desktop mode reference while the mode is on: each message stays with this Bot, as a conversation only. */
+  desktopMode: string | null;
 }) {
   const isDefault = threadId === botId;
   // The default thread keeps the draft key it had before threads.
@@ -626,6 +629,13 @@ export function ChatComposer({
         ...(threadId === botId ? {} : { threadId }),
         ...(files.length ? { files } : {}),
       };
+      const inMode = desktopMode ? { desktopMode } : {};
+      if (desktopMode && (source || trimmed.spans.length)) {
+        setError(
+          "Le mode bureau reste une conversation avec ce Bot : retirez les @ ou quittez le mode bureau.",
+        );
+        return;
+      }
       if (source && (source.blocked || trimmed.spans.length)) {
         setError(
           source.blocked ??
@@ -648,7 +658,7 @@ export function ChatComposer({
               }
             : {
                 type:
-                  canUseServices && useServices
+                  canUseServices && useServices && !desktopMode
                     ? "message.send"
                     : "message.say",
                 requestId: uid(),
@@ -657,6 +667,7 @@ export function ChatComposer({
                 attachments: raw.files,
                 mentions: trimmed.spans,
                 ...place,
+                ...inMode,
               },
         );
         if (!command.success || !isSendable(command.data)) {
@@ -1302,7 +1313,7 @@ export function ChatComposer({
           </button>
         </div>
       )}
-      {canUseServices && !source && (
+      {canUseServices && !source && !desktopMode && (
         <label className="ez-chat-services">
           <input
             type="checkbox"

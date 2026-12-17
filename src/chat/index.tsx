@@ -27,6 +27,11 @@ import { InlineVisualMessage, StreamingVisualMessage } from "./inline-visual";
 import { useTheme, type ThemeMode } from "../theme";
 import { THEME_PALETTES } from "../theme/scheme";
 import { ThreadBar } from "./threads";
+import {
+  DesktopModeButton,
+  DesktopModeStatus,
+  useDesktopMode,
+} from "./desktop-mode";
 import { SkillDraftModal } from "./skill-draft-modal";
 import { MessageFiles } from "./files";
 import { NonTaskWorkControls, answeringInChat } from "../documents/work";
@@ -482,6 +487,7 @@ function Thread({
   const [atBottom, setAtBottom] = useState(true);
   const [focused, setFocused] = useState<string>();
   const [teaching, setTeaching] = useState(false);
+  const desktop = useDesktopMode(port.view.spaceId, botId, threadId);
   const photo = profilePhotoUrl(port.view.profile.photo);
   const theme = useTheme().resolved;
   // A live reply renders this thread for each piece it writes: what depends only on the view is computed once per view.
@@ -806,6 +812,7 @@ function Thread({
           select={pickThread}
           fail={report}
           teach={messages.length ? () => setTeaching(true) : undefined}
+          actions={<DesktopModeButton mode={desktop} />}
         />
       )}
       {teaching && thread && (
@@ -914,6 +921,7 @@ function Thread({
           </div>
         )}
       </div>
+      <DesktopModeStatus mode={desktop} />
       <ChatComposer
         port={port}
         bot={bot}
@@ -921,6 +929,7 @@ function Thread({
         threadId={threadId}
         thread={thread}
         source={source}
+        desktopMode={desktop.ref}
         drafts={drafts}
         book={book}
         pickThread={pickThread}
