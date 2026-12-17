@@ -203,6 +203,8 @@ test('protocol-lite parseSendableCommand matches CommandSchema for sendable comm
       reviewerBotId: 'bot-3',
     },
     { ...baseSay, mentions: undefined, files: undefined, threadId: undefined, reviewerBotId: undefined },
+    { ...baseSay, threadId: 'thread-1', desktopMode: 'A'.repeat(21) + '_-' + 'z9'.repeat(10) },
+    { ...baseSay, desktopMode: undefined },
     {
       type: 'message.send',
       requestId: 'req-12345678',
@@ -250,6 +252,12 @@ test('protocol-lite parseSendableCommand matches CommandSchema for sendable comm
     { ...baseSay, mentions: [{ botId: 'b', start: 0, end: 0 }] },
     { ...baseSay, mentions: [{ botId: 'b', start: -1, end: 1 }] },
     { ...baseSay, extra: 1 },
+    { ...baseSay, desktopMode: 'x'.repeat(42) },
+    { ...baseSay, desktopMode: 'x'.repeat(44) },
+    { ...baseSay, desktopMode: `${'x'.repeat(42)}=` },
+    { ...baseSay, desktopMode: 42 },
+    { ...baseSay, desktopMode: null },
+    { type: 'message.send', requestId: 'req-12345678', botId: 'mino', text: 'Action', attachments: [], desktopMode: 'x'.repeat(43) },
     {
       type: 'message.send',
       requestId: 'req-12345678',

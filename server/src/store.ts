@@ -104,6 +104,7 @@ import { CHECKIN_MIGRATION, createCheckins } from './checkins.js';
 import { CHANNEL_MIGRATION, createChannelLedger, type ChannelLedger } from './channel-ledger.js';
 import { EVENT_MIGRATION, EVENT_POLL_MIGRATION, EVENT_READ_TOOLS, EVENT_ROTATION_MIGRATION, EventCommandSchema, createEvents, type PollCommit, type PolledPage, type ReceiveOutcome } from './events.js';
 import type { VerifiedDelivery } from './event-ingress.js';
+import type { DesktopModeTicket, LiveConversation } from './desktop-mode.js';
 
 export type Claim = {
   lane: Lane;
@@ -157,6 +158,8 @@ export type DispatchContext = {
    * its origin. Absent: unknown, and the request never reaches a « Navigateur des Bots » session.
    */
   entry?: RequestEntry;
+  /** For `message.say` with `desktopMode`: what the server's registry says of that reference for this route. Absent: closed. */
+  desktopMode?: DesktopModeTicket;
 };
 
 export type Store = {
@@ -246,6 +249,10 @@ export type Store = {
   botChoice(botId: string): BotChoice | null;
   /** Undefined for a missing bot. Null when the character follows the server's default engine. */
   botEngine(botId: string): EngineKind | null | undefined;
+  /** An open conversation of a live Bot, with the engine its next call would run on. Null otherwise. */
+  liveConversation(botId: string, threadId: string): LiveConversation | null;
+  /** True for a work sent from the desktop mode. Its origin keeps the mark through every retry. */
+  desktopWork(workId: string): boolean;
   /** The exact request of the person that Mino's proposal answers, only for a proposal of Mino in Mino's own thread. */
   missionOrigin(messageId: string): { text: string } | null;
   /** A live bot, as a lead identity for a coordinated mission. */
@@ -593,6 +600,14 @@ CREATE TABLE preferences(
 ) STRICT;
 `;
 
+/**
+ * The desktop mode session a request was sent from. Set once at admission and kept through every retry: such a work is a
+ * conversation with the Bot of its thread and is never offered a tool.
+ */
+const DESKTOP_MODE_MIGRATION = `
+ALTER TABLE origins ADD COLUMN desktop_mode TEXT CHECK(desktop_mode IS NULL OR (kind = 'human' AND entry = 'pc' AND desktop_mode GLOB 'dm_*'));
+`;
+
 /** Migration backups Mino writes next to the database. Each holds the whole space at that time. */
 const MANAGED_BACKUPS = ['.pre-v2'] as const;
 
@@ -913,6 +928,7 @@ CREATE TRIGGER works_admitted BEFORE INSERT ON works
   { sql: INLINE_VISUALS_MIGRATION },
   { rebuild: true, sql: OPENBOT_PROVIDERS_MIGRATION },
   { sql: ENTRY_MIGRATION },
+  { sql: DESKTOP_MODE_MIGRATION },
 ];
 export const SQLITE_COMPANIONS = ['', '-wal', '-shm', '-journal'] as const;
 export const managedBackupPaths = (path: string): string[] =>
@@ -1538,7 +1554,8 @@ export function openStore(options: StoreOptions): Store {
   function execute(command: Exclude<Command, { type: 'storage.purge' }>, context: DispatchContext): CommandResult {
     switch (command.type) {
       case 'message.say': {
-        const { type: _type, reviewerBotId, ...message } = command;
+        const { type: _type, reviewerBotId, desktopMode, ...message } = command;
+        if (desktopMode !== undefined) return sendDesktopMessage(command, context);
         if (reviewerBotId && message.mentions?.length) throw new Refusal('invalid_command', 'Choisissez une invitation dans le fil ou une relecture.');
         const background = !message.mentions?.length && (reviewerBotId !== undefined || requestsBackgroundResult(message.text));
         return sendMessage({ ...message, type: 'message.send', ...(background ? { document: { reviewerBotId: reviewerBotId ?? null } } : {}) }, context);
@@ -1768,7 +1785,29 @@ export function openStore(options: StoreOptions): Store {
     return { kind: 'message', messageId, workId, ...(taskId === null ? {} : { taskId }) };
   }
 
-  type WorkRequest = Omit<CommandOf<'message.send'>, 'type' | 'requestId'> & { origin: Origin; channelKind?: ChannelKind; entry?: RequestEntry };
+  /**
+   * A message of the desktop mode: only from the PC chat, through a live session of this exact thread, to its Bot alone.
+   * No invitation, review, document or service action: the work is marked with the session and never gets a tool.
+   */
+  function sendDesktopMessage(command: CommandOf<'message.say'>, context: DispatchContext): CommandResult {
+    const { type: _type, requestId, desktopMode: _ref, reviewerBotId, ...content } = command;
+    const ticket = context.desktopMode;
+    if (context.entry !== 'pc' || ticket?.state !== 'live') {
+      throw new Refusal('invalid_transition', 'Le mode bureau est fermé. Rien n’a été envoyé : revenez au chat ou rouvrez le mode bureau.');
+    }
+    if (ticket.botId !== content.botId || ticket.threadId !== (content.threadId ?? content.botId)) {
+      throw new Refusal('invalid_command', 'Ce mode bureau appartient à un autre fil. Rien n’a été envoyé.');
+    }
+    if (reviewerBotId !== undefined || content.mentions?.length) {
+      throw new Refusal('invalid_command', 'Le mode bureau reste avec le Bot de ce fil : retirez les @ et la relecture. Rien n’a été envoyé.');
+    }
+    const { messageId, workId } = admitWork({ ...content, entry: 'pc', desktopMode: ticket.id, origin: { kind: 'human', requestId } });
+    return { kind: 'message', messageId, workId };
+  }
+
+  type WorkRequest = Omit<CommandOf<'message.send'>, 'type' | 'requestId'> & {
+    origin: Origin; channelKind?: ChannelKind; entry?: RequestEntry; desktopMode?: string;
+  };
 
   /**
    * The only place that creates a request and its works. One occurrence of an origin creates them once per thread bot:
@@ -1779,7 +1818,7 @@ export function openStore(options: StoreOptions): Store {
     const mentions = checkMentions(request.text, request.mentions ?? []);
     if (!mentions) throw new Refusal('invalid_command', 'Mentions invalides.');
     // The channel and the route are not part of the content: the same request replayed keeps its fingerprint.
-    const { origin, channelKind, entry, ...content } = request;
+    const { origin, channelKind, entry, desktopMode, ...content } = request;
     const occurrence = occurrenceOf(origin);
     const print = sign(content);
     const prior = get('SELECT message_id, fingerprint FROM origins WHERE bot_id = ? AND kind = ? AND occurrence = ?', request.botId, origin.kind, occurrence);
@@ -1818,8 +1857,9 @@ export function openStore(options: StoreOptions): Store {
     const at = now();
     run(`INSERT INTO messages(id, bot_id, role, text, attempt_id, created_at, chat_thread_id) VALUES (?, ?, 'user', ?, NULL, ?, ?)`,
       messageId, request.botId, request.text, at, chatThreadId);
-    run('INSERT INTO origins(message_id, bot_id, kind, occurrence, fingerprint, created_at, channel_kind, entry) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-      messageId, request.botId, origin.kind, occurrence, print, at, channelKind ?? null, entry ?? null);
+    run(`INSERT INTO origins(message_id, bot_id, kind, occurrence, fingerprint, created_at, channel_kind, entry, desktop_mode)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      messageId, request.botId, origin.kind, occurrence, print, at, channelKind ?? null, entry ?? null, desktopMode ?? null);
     if (origin.kind === 'human') memory.observe({ id: messageId, threadBotId: request.botId });
     for (const file of request.attachments) {
       run('INSERT INTO attachments(message_id, name, text) VALUES (?, ?, ?)', messageId, file.name, file.text);
@@ -2185,7 +2225,10 @@ export function openStore(options: StoreOptions): Store {
   /** The conversation of a request, as stored: NULL for the first conversation of its character. */
   const chatThreadOf = (messageId: string): string | null => strOrNull(get('SELECT chat_thread_id FROM messages WHERE id = ?', messageId) ?? {}, 'chat_thread_id');
   const threadKeyOf = (messageId: string): string => str(get(`SELECT ${THREAD_OF('m')} AS k FROM messages m WHERE m.id = ?`, messageId) ?? {}, 'k');
-  const PC_WORK = `o.kind = 'human' AND o.entry = 'pc' AND w.entry = 'pc'`;
+  const PC_WORK = `o.kind = 'human' AND o.entry = 'pc' AND w.entry = 'pc' AND o.desktop_mode IS NULL`;
+  /** A work sent from the desktop mode, whatever route retried it since: it never gets a tool. */
+  const desktopWork = (workId: string): boolean =>
+    get('SELECT 1 AS x FROM works w JOIN origins o ON o.message_id = w.request_message_id WHERE w.id = ? AND o.desktop_mode IS NOT NULL', workId) !== undefined;
   const pcWork = (workId: string): boolean =>
     get(`SELECT 1 AS x FROM works w JOIN origins o ON o.message_id = w.request_message_id WHERE w.id = ? AND ${PC_WORK}`, workId) !== undefined;
 
@@ -2250,7 +2293,8 @@ export function openStore(options: StoreOptions): Store {
     const fromEvent = trigger === 'event' || trigger === 'checkin';
     const pinned = oneOfOrNull(prepared.bot, 'engine', ENGINE_KINDS);
     const engine: EngineKind = pinned ?? (lane === 'chat' ? engines.default : 'codex');
-    const toolsAccepted = engines.tools.includes(engine);
+    // A desktop mode turn is told of no tool, connection or read: the mode has no adapter for any yet.
+    const toolsAccepted = engines.tools.includes(engine) && !desktopWork(prepared.workId);
     const toolGrants = toolsAccepted && serviceTools() && lane === 'chat' && purpose.kind === 'request' && !fromEvent && prepared.source.chosen?.holds !== false
       ? tools.grantsFor(prepared.botId) : [];
     // An event's text is untrusted data: its turn gets only the public reads its subscription opted into, when the server offers them.
@@ -3305,6 +3349,12 @@ export function openStore(options: StoreOptions): Store {
       const bot = get('SELECT engine FROM bots WHERE id = ? AND deleted_at IS NULL', botId);
       return bot ? oneOfOrNull(bot, 'engine', ENGINE_KINDS) : undefined;
     },
+    liveConversation(botId, threadId) {
+      const row = get(`SELECT b.name, b.engine FROM threads t JOIN bots b ON b.id = t.bot_id AND b.deleted_at IS NULL
+        WHERE t.id = ? AND t.bot_id = ? AND t.archived_at IS NULL`, threadId, botId);
+      return row ? { botName: str(row, 'name'), engine: oneOfOrNull(row, 'engine', ENGINE_KINDS) ?? engines.default } : null;
+    },
+    desktopWork,
     botChoice(botId) {
       const bot = get('SELECT model, effort, speed FROM bots WHERE id = ? AND deleted_at IS NULL', botId);
       return bot ? { model: strOrNull(bot, 'model'), effort: strOrNull(bot, 'effort'), speed: str(bot, 'speed') } : null;

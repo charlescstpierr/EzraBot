@@ -33,6 +33,7 @@ import { DesktopBridgeError, type DesktopBridge } from './desktop-bridge.js';
 import { inlineVisuals } from './lazy-visuals.js';
 import { samePcAccount } from './pc-peer.js';
 import type { PcSessions } from './pc-session.js';
+import type { DesktopModeRegistry, DesktopModeTicket } from './desktop-mode.js';
 
 export type HttpOptions = {
   store: Store;
@@ -66,6 +67,8 @@ export type HttpOptions = {
   integrationsConfig?: IntegrationsDesk;
   /** Serves `/api/desktop/*`. Without it the settings read as unavailable. */
   desktopBridge?: DesktopBridge;
+  /** The desktop mode sessions the desktop app opened. Without it every message sent in desktop mode is refused. */
+  desktopMode?: DesktopModeRegistry;
   longPollMs?: number;
   log?: (entry: { event: 'command'; type: string; ok: boolean; code?: RefusalCode | MemoryRefusalCode }) => void;
   /** Server-side log of the « Navigateur des Bots » routes. Its detail never reaches the page. */
@@ -429,7 +432,11 @@ export function createHttpServer(options: HttpOptions): Server {
       }
       checkedEngine = checked.engine;
     }
-    const outcome = store.dispatch(input, { activeWorkIds: worker.activeWorkIds, entry: 'pc', ...(checkedEngine === undefined ? {} : { checkedEngine }) });
+    const outcome = store.dispatch(input, {
+      activeWorkIds: worker.activeWorkIds, entry: 'pc',
+      ...(checkedEngine === undefined ? {} : { checkedEngine }),
+      ...desktopTicket(req, input),
+    });
     const parsed = CommandSchema.safeParse(input);
     options.log?.({ event: 'command', type: parsed.success ? parsed.data.type : 'unknown', ok: outcome.ok, ...(outcome.ok ? {} : { code: outcome.code }) });
     if (outcome.ok) {
@@ -438,6 +445,13 @@ export function createHttpServer(options: HttpOptions): Server {
       return;
     }
     await sendWithView(res, REFUSAL_STATUS[outcome.code] ?? 409, outcome);
+  }
+
+  /** A desktop mode reference counts only from the desktop app's own window, and only while its session lives. */
+  function desktopTicket(req: IncomingMessage, input: unknown): { desktopMode?: DesktopModeTicket } {
+    const ref = input !== null && typeof input === 'object' && 'desktopMode' in input ? input.desktopMode : undefined;
+    if (typeof ref !== 'string') return {};
+    return { desktopMode: options.desktopMode && pcSessions.fromDesktop(req) ? options.desktopMode.ticket(ref) : { state: 'closed' } };
   }
 
   /** Checks the model against the catalog of the engine the character will have, and names that engine. */

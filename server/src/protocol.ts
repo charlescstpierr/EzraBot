@@ -41,6 +41,8 @@ const token = z.string().regex(/^[A-Za-z0-9._-]{1,80}$/);
 /** A model id as providers write it, `qwen2.5:14b` or `meta-llama/Llama-3.3-70B`: no space, no control character, no `..`. */
 export const MODEL_ID = /^(?!.*\.\.)[A-Za-z0-9][A-Za-z0-9._:/-]{0,119}$/;
 const requestId = z.string().regex(/^[A-Za-z0-9_-]{8,80}$/);
+/** The opaque reference of a desktop mode session: 32 random bytes the server keeps in memory and never logs. */
+export const DESKTOP_MODE_REF = /^[A-Za-z0-9_-]{43}$/;
 const color = z.string().regex(/^#[0-9a-f]{6}$/);
 const text = (max: number) => z.string().trim().min(1).max(max);
 
@@ -245,6 +247,11 @@ export const CommandSchema = z.discriminatedUnion('type', [
     files: files.optional(),
     mentions: z.array(MentionSpanSchema).max(LIMITS.bots).optional(),
     reviewerBotId: id.optional(),
+    /**
+     * The opaque reference of a desktop mode session the desktop app gave this window. The server checks it against its
+     * own registry and the route; the request then stays a conversation with the Bot of this thread, with no tool.
+     */
+    desktopMode: z.string().regex(DESKTOP_MODE_REF).optional(),
   }),
   z.strictObject({
     type: z.literal('message.send'),

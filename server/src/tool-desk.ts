@@ -678,7 +678,8 @@ export function createActionDesk(options: {
   }
 
   function turnTools(claim: Claim): TurnTools | undefined {
-    if (claim.lane !== 'chat' || claim.purpose.kind !== 'request') return undefined;
+    // A desktop mode work gets no tool, whatever its claim names: no call reaches a service, a read or a session.
+    if (claim.lane !== 'chat' || claim.purpose.kind !== 'request' || store.desktopWork(claim.workId)) return undefined;
     // An event's text is untrusted data: its turn keeps only the built-in public reads its claim names, never a right or an MCP read.
     // A request whose origin cannot be read gets nothing.
     const origin = ledger.originOf(claim.workId);

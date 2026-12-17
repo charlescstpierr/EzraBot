@@ -176,6 +176,7 @@ const ok = <T>(data: T): ParseResult<T> => ({ success: true, data });
 
 const ID_RE = /^[A-Za-z0-9_-]{1,80}$/;
 const REQUEST_ID_RE = /^[A-Za-z0-9_-]{8,80}$/;
+const DESKTOP_MODE_REF = /^[A-Za-z0-9_-]{43}$/;
 const SHA256_RE = /^[0-9a-f]{64}$/;
 
 const WORK_STATE_SET: ReadonlySet<string> = new Set(WORK_STATES);
@@ -289,6 +290,7 @@ const MESSAGE_SAY_KEYS = new Set([
   "files",
   "mentions",
   "reviewerBotId",
+  "desktopMode",
 ]);
 const MESSAGE_SEND_KEYS = new Set([
   "type",
@@ -413,6 +415,15 @@ export function parseSendableCommand(
     if (Object.hasOwn(v, "reviewerBotId")) {
       if (v.reviewerBotId === undefined) out.reviewerBotId = undefined;
       else if (isId(v.reviewerBotId)) out.reviewerBotId = v.reviewerBotId;
+      else return fail;
+    }
+    if (Object.hasOwn(v, "desktopMode")) {
+      if (v.desktopMode === undefined) out.desktopMode = undefined;
+      else if (
+        typeof v.desktopMode === "string" &&
+        DESKTOP_MODE_REF.test(v.desktopMode)
+      )
+        out.desktopMode = v.desktopMode;
       else return fail;
     }
     return ok(out as CommandOf<"message.say">);
