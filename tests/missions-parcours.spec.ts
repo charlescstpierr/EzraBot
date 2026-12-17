@@ -308,6 +308,20 @@ test("la proposition conserve son origine et ouvre la mission dédupliquée", as
   });
   await page.goto("/");
   const card = page.getByRole("region", { name: "Mission avec Mino" });
+  // The thread first shows what to entrust; the form opens on request and closes back.
+  await expect(
+    card.getByRole("heading", { name: "Vérifier une proposition" }),
+  ).toBeVisible();
+  await expect(card.getByLabel("Objectif à confier")).toHaveCount(0);
+  const prepare = card.getByRole("button", { name: "Préparer la mission" });
+  await prepare.click();
+  await expect(
+    card.getByRole("heading", { name: /^Étape 1 sur 2/ }),
+  ).toBeFocused();
+  await card.getByRole("button", { name: "Fermer la préparation" }).click();
+  await expect(card.getByLabel("Objectif à confier")).toHaveCount(0);
+  await expect(prepare).toBeFocused();
+  await prepare.click();
   await expect(card.getByLabel("Objectif à confier")).toHaveValue(
     "Vérifier une proposition",
   );
@@ -415,9 +429,10 @@ test("le retour garde la saisie et un dossier retiré bloque la confirmation", a
 test.describe("au toucher", () => {
   test.use({ hasTouch: true, viewport: { width: 390, height: 844 } });
   async function doubleTap(page: Page, shift = 0) {
-    const box = await page
-      .getByRole("button", { name: "Vérifier", exact: true })
-      .boundingBox();
+    const verify = page.getByRole("button", { name: "Vérifier", exact: true });
+    // In the thread the form opens under the landscape: the button may need a scroll first.
+    await verify.scrollIntoViewIfNeeded();
+    const box = await verify.boundingBox();
     const x = box!.x + box!.width / 2,
       y = box!.y + box!.height / 2;
     await page.touchscreen.tap(x, y);
@@ -439,6 +454,7 @@ test.describe("au toucher", () => {
       });
       await page.goto("/");
       const card = page.getByRole("region", { name: "Mission avec Mino" });
+      await card.getByRole("button", { name: "Préparer la mission" }).tap();
       await card.getByLabel("Dossier de la mission").selectOption(project.id);
       if (coordinated)
         await card

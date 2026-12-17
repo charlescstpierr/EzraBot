@@ -1885,7 +1885,7 @@
       "count": 1
     },
     "react-hooks/refs": {
-      "count": 16
+      "count": 14
     },
     "react-hooks/set-state-in-effect": {
       "count": 3
@@ -1951,9 +1951,6 @@
   },
   "src/missions/index.tsx": {
     "max-lines-per-function": {
-      "count": 1
-    },
-    "sonarjs/no-nested-conditional": {
       "count": 1
     }
   },

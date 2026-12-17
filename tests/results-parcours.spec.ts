@@ -173,6 +173,10 @@ testResults(
     const list = page.getByRole("list", { name: "Résultats enregistrés" });
     await expect(list.getByRole("button")).toHaveCount(4);
     await expect(list).toContainText(other.name);
+    // The most recent document opens the page with its number of versions.
+    const featured = page.locator(".results-featured");
+    await expect(featured).toContainText("Document · 1 version");
+    await expect(featured.getByRole("heading")).toHaveText("Liste de graines");
     await expect(
       page.getByText("Consommation non disponible").first(),
     ).not.toBeVisible();
@@ -265,7 +269,7 @@ testResults(
       .getByRole("button", { name: "Choisir une version", exact: true })
       .click();
     await expect(
-      page.getByRole("heading", { name: "Tous mes résultats", exact: true }),
+      page.getByRole("heading", { name: "Mes résultats", exact: true }),
     ).toBeVisible();
     const sent = lab.store.dispatch({
       type: "message.send",

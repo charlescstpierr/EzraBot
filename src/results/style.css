@@ -1,13 +1,47 @@
-.results-page {
-  max-width: 960px;
-  margin: 0 auto;
-  padding: 32px;
-}
 .results-page summary:focus-visible,
 .results-page select:focus-visible,
-.results-activity button:focus-visible {
+.results-page button:focus-visible {
   outline: 3px solid var(--ez-ring);
   outline-offset: 3px;
+}
+/* The latest document opens the page, as in the 15 December prototype. */
+.results-featured {
+  margin: 0 0 18px;
+  border: 1px solid var(--ez-border);
+  border-radius: 18px;
+  overflow: hidden;
+  background: var(--ez-surface);
+  box-shadow: 0 3px 9px color-mix(in srgb, var(--ez-foreground) 4%, transparent);
+}
+.results-featured > div {
+  padding: 18px;
+}
+.results-featured-cap {
+  margin: 0;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 1.2px;
+  text-transform: uppercase;
+  color: var(--ez-subtle-foreground);
+}
+.results-featured h2 {
+  margin: 4px 0 6px;
+}
+.results-featured button {
+  min-height: 44px;
+  margin-top: 4px;
+  padding: 8px 13px;
+  border: 0;
+  border-radius: 12px;
+  background: var(--ez-primary);
+  color: var(--ez-primary-foreground);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.results-featured button:hover {
+  background: color-mix(in srgb, var(--ez-primary) 85%, var(--ez-background));
 }
 .results-activity {
   margin-top: 28px;
@@ -34,8 +68,8 @@
   background: var(--ez-surface);
   color: var(--ez-foreground);
 }
-@media (max-width: 600px) {
-  .results-page {
-    padding: 20px 16px;
+@media (max-width: 650px) {
+  .results-featured > div {
+    padding: 15px;
   }
 }

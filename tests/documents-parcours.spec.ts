@@ -605,6 +605,8 @@ test("une saisie survit à un résultat inconnu, à un enregistrement lent, à u
 
   await body.fill("Brouillon à garder");
   const [first] = lab.work(workId).versions;
+  // Restoring lives under the document, with the history and the details.
+  await panel.getByText("Historique et détails", { exact: true }).click();
   await panel.getByRole("button", { name: "Restaurer la version 1" }).click();
   await expect(conflict).toContainText(
     "La version 6 (restaurée depuis la version 1) est maintenant actuelle.",
@@ -843,7 +845,7 @@ test("le sélecteur lit chaque version, garde la saisie et range les exports sec
   await page.keyboard.press("Tab");
   await expect(more).toHaveAttribute("aria-expanded", "false");
   await more.click();
-  await panel.getByRole("heading", { name: "Historique" }).click();
+  await panel.getByRole("heading", { level: 1 }).click();
   await expect(more).toHaveAttribute("aria-expanded", "false");
 
   await chip(3).click();
@@ -1053,6 +1055,7 @@ test("un document HTML s’ouvre dans un cadre isolé, une version ciblée se li
   await expect(panel.locator(".markdown strong")).toHaveText("gras");
   await expect(panel.locator("iframe")).toHaveCount(0);
 
+  await panel.getByText("Historique et détails", { exact: true }).click();
   await panel.getByText("Diagnostic du dernier appel").click();
   const facts = panel.locator(".ez-doc-facts");
   await expect(facts).toContainText(
@@ -1176,6 +1179,7 @@ test("un relais montre chaque étape, les échanges transmis et le diagnostic du
   await expect(panel.locator(".ez-doc-bar")).toHaveText(
     "Étapes faites : 3 sur 3",
   );
+  await panel.getByText("Historique et détails", { exact: true }).click();
   const exchanges = panel.locator(".ez-doc-exchange");
   await expect(exchanges).toContainText([
     "Mino → Nova · brouillon pour avis" +
@@ -1246,6 +1250,7 @@ test("continuité29 garde le travail après rechargement et attribue les coupes 
   await expect(
     page.getByRole("button", { name: "Relancer", exact: true }),
   ).toBeVisible();
+  await page.getByText("Historique et détails", { exact: true }).click();
   await page.getByText("Diagnostic du dernier appel", { exact: true }).click();
   await expect(page.getByText(/politique (11|12|13|14|15)/)).toBeVisible();
   if (!process.env.CONTINUITY_BASELINE) {
@@ -1380,6 +1385,7 @@ base(
       expect(lab.work(workId).state).toBe("done");
       await lab.open(`?workId=${workId}`);
       await page.reload();
+      await page.getByText("Historique et détails", { exact: true }).click();
       if (!process.env.CONTINUITY_BASELINE) {
         await expect(
           page.getByText(/Résultat inconnu\. Action non renvoyée/),
@@ -1611,6 +1617,7 @@ test("le fil garde un suivi compact : arrêt sans appel, échec, relance, versio
   ).toHaveCount(1);
 
   await lab.open(`?workId=${sent.workId}`);
+  await page.getByText("Historique et détails", { exact: true }).click();
   await expect(
     page.getByRole("button", { name: "Ouvrir la preuve", exact: true }),
   ).toBeVisible();

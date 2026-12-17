@@ -14,14 +14,17 @@ export function AcceptButton({
   port,
   work,
   blocked = null,
+  primary = false,
 }: {
   port: Port;
   work: WorkView;
   blocked?: string | null;
+  primary?: boolean;
 }) {
   return (
     <CommandButton
       run={port.run}
+      primary={primary}
       disabled={blocked !== null}
       title={blocked ?? undefined}
       make={() => ({ type: "work.accept", requestId: uid(), workId: work.id })}

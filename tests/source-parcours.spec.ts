@@ -102,7 +102,12 @@ async function openNote(page: Page, name: string) {
   await expect(
     page.getByRole("heading", { name: "Note synthétique" }),
   ).toBeVisible();
+  await openDetails(page);
 }
+
+/** The action on a service sits under the document, with the history and the details. */
+const openDetails = (page: Page) =>
+  page.getByText("Historique et détails", { exact: true }).click();
 
 const action = (page: Page) =>
   page.getByRole("region", { name: "Action sur un service" });
@@ -144,6 +149,7 @@ test("depuis une ancienne version enregistrée : état sans droit, saisie non en
   await grant(request, botId, "Lison");
   await page.reload();
   await page.getByRole("button", { name: "Ouvrir le document" }).click();
+  await openDetails(page);
   await page.getByRole("button", { name: "Modifier" }).click();
   await page.getByLabel("Contenu").fill("Saisie jamais enregistrée.");
   await page.getByRole("button", { name: "Lire", exact: true }).click();

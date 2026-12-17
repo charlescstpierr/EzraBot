@@ -6,8 +6,10 @@ import type { BotView, MessageView } from "../../server/src/protocol";
 import { statuses, uid } from "../api";
 import type { AgentsOutcome, Port } from "../port";
 import { Mascot } from "../Mascot";
+import { Landscape } from "../ui/landscape";
 import { CommandFeedback, useMissionCommand } from "./command";
 import "./missions.css";
+import "./proposal.css";
 
 type MissionDraft = {
   projectId: string;
@@ -361,31 +363,76 @@ export function MissionProposal({
   port: Port;
   message: MessageView;
 }) {
+  const [preparing, setPreparing] = useState(false);
+  const body = useRef<HTMLDivElement>(null),
+    toggled = useRef(false);
+  // Opening moves to the form's heading; closing gives the focus back to « Préparer la mission ».
+  useEffect(() => {
+    if (!toggled.current) return;
+    body.current
+      ?.querySelector<HTMLElement>(
+        preparing ? ".missions-form h3" : ".mission-offer-open",
+      )
+      ?.focus();
+  }, [preparing]);
   if (!message.handoff) return null;
   const existing = port.agents?.missions.find(
     (mission) => mission.originMessageId === message.id && !mission.parentId,
   );
+  const prepare = (next: boolean) => {
+    toggled.current = true;
+    setPreparing(next);
+  };
+  let offer = (
+    <div className="mission-offer-actions">
+      <button
+        type="button"
+        className="mission-offer-open"
+        onClick={() => prepare(true)}
+      >
+        Préparer la mission
+        <ArrowRight size={16} aria-hidden="true" />
+      </button>
+    </div>
+  );
+  if (!port.agents)
+    offer = <p className="mission-offer-why">Chargement des dossiers…</p>;
+  else if (preparing)
+    offer = (
+      <MissionForm
+        key={message.id}
+        port={port}
+        message={message}
+        cancel={() => prepare(false)}
+      />
+    );
   return (
     <section
-      className="missions-proposal"
+      className="missions-proposal mission-offer"
       aria-label="Mission avec Mino"
       data-origin-message-id={message.id}
     >
-      <h3>
-        <Mascot size={28} /> Je peux confier ça
-      </h3>
-      <p>{message.handoff.why}</p>
-      {existing ? (
-        <button
-          onClick={() => port.go({ page: "missions", missionId: existing.id })}
-        >
-          Consulter la mission · {statuses[existing.status] ?? existing.status}
-        </button>
-      ) : !port.agents ? (
-        <p>Chargement des dossiers…</p>
-      ) : (
-        <MissionForm key={message.id} port={port} message={message} />
-      )}
+      <Landscape />
+      <div className="mission-offer-body" ref={body}>
+        <p className="mission-offer-cap">Mission proposée</p>
+        <h3>{message.handoff.goal}</h3>
+        <p className="mission-offer-why">{message.handoff.why}</p>
+        {existing ? (
+          <div className="mission-offer-actions">
+            <button
+              type="button"
+              onClick={() =>
+                port.go({ page: "missions", missionId: existing.id })
+              }
+            >
+              Consulter la mission ·{" "}
+              {statuses[existing.status] ?? existing.status}
+            </button>
+          </div>
+        ) : (
+          offer
+        )}
+      </div>
     </section>
   );
 }

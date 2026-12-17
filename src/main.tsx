@@ -14,7 +14,6 @@ import { createRoot } from "react-dom/client";
 // Global rules first: each view's own stylesheet comes after them in the bundle, so it wins every tie.
 import "./style.css";
 import {
-  ArrowRight,
   MessageCircle,
   Folder,
   BookOpen,
@@ -22,7 +21,6 @@ import {
   Menu,
   Notebook,
   X,
-  Download,
   Sparkles,
   Users,
   CalendarClock,
@@ -59,7 +57,6 @@ import {
   openAgentOutbox,
 } from "./agent-outbox";
 import { Mascot } from "./Mascot";
-import { Markdown } from "./Markdown";
 import { ChatPage } from "./chat";
 import { storageWrite } from "./chat/pending";
 import { forgetStaged } from "./chat/staged";
@@ -68,6 +65,7 @@ import { SearchBox } from "./search";
 import { TaskCard } from "./documents/card";
 import { sourceChoice } from "./documents/source";
 import { MissionProposal } from "./missions";
+import { CarnetPage } from "./carnet";
 import { ToolCards } from "./tools";
 import { MemoryTrace } from "./memory";
 import { buildNeedsYou } from "./needs-you/model";
@@ -1145,61 +1143,7 @@ function App() {
                   showPageError={setError}
                 />
               ) : (
-                <div className="content-page carnet-page">
-                  <h1>Carnet</h1>
-                  {port.view.carnet.map((publication) => (
-                    <article key={publication.id} className="publication">
-                      <p className="publication-meta">
-                        Publié localement · version {publication.versionN} ·{" "}
-                        {new Date(publication.createdAt).toLocaleDateString(
-                          "fr-CA",
-                          { dateStyle: "long" },
-                        )}
-                      </p>
-                      <h2>{publication.title}</h2>
-                      <div className="publication-body">
-                        <Markdown text={publication.body} />
-                      </div>
-                      <div className="actions">
-                        <button
-                          className="black"
-                          onClick={() =>
-                            go({
-                              page: "document",
-                              workId: publication.workId,
-                              versionId: publication.versionId,
-                            })
-                          }
-                        >
-                          Ouvrir la version publiée
-                          <ArrowRight size={16} />
-                        </button>
-                        <a
-                          className="outline"
-                          href={`/api/publications/${publication.id}/download`}
-                        >
-                          <Download size={16} />
-                          Télécharger
-                        </a>
-                      </div>
-                    </article>
-                  ))}
-                  {!port.view.carnet.length && (
-                    <div className="carnet-empty">
-                      <p>
-                        Aucune publication locale. Publiez la version d’un
-                        document pour la garder ici.
-                      </p>
-                      <button
-                        className="black"
-                        onClick={() => go({ page: "results" })}
-                      >
-                        Choisir une version
-                        <ArrowRight size={16} />
-                      </button>
-                    </div>
-                  )}
-                </div>
+                <CarnetPage port={port} />
               )}
             </Suspense>
             </PageBoundary>
