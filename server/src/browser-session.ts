@@ -234,6 +234,8 @@ function requestProblem(request: GestureRequest): string | null {
   return hintProblem(request.hint);
 }
 
+export type SessionChangeKind = 'session' | 'viewers';
+
 export type BrowserSessionRegistry = ReturnType<typeof createBrowserSessionRegistry>;
 
 export function createBrowserSessionRegistry(options: BrowserSessionRegistryOptions) {
@@ -243,14 +245,14 @@ export function createBrowserSessionRegistry(options: BrowserSessionRegistryOpti
   } = options;
   const sessions = new Map<string, Session>();
   const starting = new Map<string, Promise<unknown>>();
-  const listeners = new Set<(sessionId: string) => void>();
+  const listeners = new Set<(sessionId: string, kind: SessionChangeKind) => void>();
   const proposals = new WeakMap<Proposal, Bound>();
   const tokens = new WeakMap<ApprovalToken, Bound>();
   let shut = false;
 
-  function changed(session: Session) {
+  function changed(session: Session, kind: SessionChangeKind = 'session') {
     for (const listener of listeners) {
-      try { listener(session.id); } catch {}
+      try { listener(session.id, kind); } catch {}
     }
   }
 
@@ -332,9 +334,12 @@ export function createBrowserSessionRegistry(options: BrowserSessionRegistryOpti
     return same ? null : agentBlocked(session) ?? STALE;
   }
 
-  function navigated(session: Session) {
+  function navigated(session: Session, url = session.url) {
     session.navigations += 1;
-    settleApproval(session, fail('stale_target', 'La page a changé pendant la demande au PC. Rien n’a été fait.'));
+    const moved = url !== session.url;
+    session.url = url;
+    const cancelled = detachApproval(session, fail('stale_target', 'La page a changé pendant la demande au PC. Rien n’a été fait.'));
+    if (moved || cancelled) changed(session);
   }
 
   function noteUncertain(session: Session, action: UncertainAction['action']) {
@@ -526,7 +531,7 @@ export function createBrowserSessionRegistry(options: BrowserSessionRegistryOpti
       session.viewers.get(viewer)?.(frame);
     } catch {
       session.viewers.delete(viewer);
-      changed(session);
+      changed(session, 'viewers');
     }
   }
 
@@ -568,6 +573,7 @@ export function createBrowserSessionRegistry(options: BrowserSessionRegistryOpti
         approval: null, lastFrame: early.lastFrame, lastActivityAt: now(), suspending: false, queue: Promise.resolve(),
       };
       sessions.set(sessionId, session);
+      changed(session);
       return ok(info(session));
     })();
     starting.set(sessionId, opening);
@@ -758,10 +764,7 @@ export function createBrowserSessionRegistry(options: BrowserSessionRegistryOpti
     if (session.claims !== claims) return fail('human_control', 'Une personne a pris la main pendant la résolution de l’adresse : le Bot ne navigue pas.');
     return act(session, async live => {
       const moved = await live.page.navigate(href.value);
-      if (moved.ok) {
-        live.url = href.value;
-        navigated(live);
-      }
+      if (moved.ok) navigated(live, href.value);
       return moved;
     }, 'navigate');
   }
@@ -815,8 +818,8 @@ export function createBrowserSessionRegistry(options: BrowserSessionRegistryOpti
     list(): SessionInfo[] {
       return [...sessions.values()].map(info);
     },
-    /** Calls `listener` with the session id after each change of mode, address or viewers. Returns the unsubscribe call. */
-    onChange(listener: (sessionId: string) => void): () => void {
+    /** Calls `listener` with the session id and change kind after each session or viewer update. Returns the unsubscribe call. */
+    onChange(listener: (sessionId: string, kind: SessionChangeKind) => void): () => void {
       listeners.add(listener);
       return () => { listeners.delete(listener); };
     },
@@ -843,7 +846,7 @@ export function createBrowserSessionRegistry(options: BrowserSessionRegistryOpti
       const session = found.value;
       session.viewers.set(viewerId, onFrame);
       session.lastActivityAt = now();
-      changed(session);
+      changed(session, 'viewers');
       if (session.lastFrame) deliver(session, viewerId, session.lastFrame);
       return inTurn(session, async () => ok(info(session)));
     },
@@ -851,7 +854,7 @@ export function createBrowserSessionRegistry(options: BrowserSessionRegistryOpti
       const session = sessions.get(sessionId);
       if (!session?.viewers.delete(viewerId)) return false;
       session.lastActivityAt = now();
-      changed(session);
+      changed(session, 'viewers');
       return true;
     },
     navigate: (sessionId: string, url: string) => byId(sessionId, session => navigate(session, url)),

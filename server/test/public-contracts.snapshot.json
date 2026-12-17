@@ -400,10 +400,11 @@
     },
     "live-protocol.ts": {
       "types": {
-        "LiveEvent": "export type LiveEvent = { event: \"hello\"; data: z.infer<typeof HelloSchema>; } | { event: \"rev\"; data: z.infer<typeof RevSchema>; } | { event: \"reply\"; data: ReplyPartial; };",
+        "LiveEvent": "export type LiveEvent = { event: \"hello\"; data: z.infer<typeof HelloSchema>; } | { event: \"rev\"; data: z.infer<typeof RevSchema>; } | { event: \"reply\"; data: ReplyPartial; } | { event: \"browser\"; data: z.infer<typeof BrowserSchema>; };",
         "ReplyPartial": "export type ReplyPartial = z.infer<typeof ReplyPartialSchema>;"
       },
       "values": {
+        "BrowserSchema": "[zod BrowserSchema]",
         "HelloSchema": "[zod HelloSchema]",
         "ReplyPartialSchema": "[zod ReplyPartialSchema]",
         "RevSchema": "[zod RevSchema]",
@@ -1317,6 +1318,7 @@
     ],
     "isAutomaticTrigger": "[function isAutomaticTrigger/1]",
     "parseAgentCommand": "[function parseAgentCommand/1]",
+    "parseBrowser": "[function parseBrowser/1]",
     "parseCommandResult": "[function parseCommandResult/1]",
     "parseHello": "[function parseHello/1]",
     "parseReplyPartial": "[function parseReplyPartial/1]",
@@ -13181,6 +13183,11 @@
         "slug",
         "version"
       ],
+      "type": "object"
+    },
+    "BrowserSchema": {
+      "additionalProperties": false,
+      "properties": {},
       "type": "object"
     },
     "BrowserSessionSchema": {

@@ -14,7 +14,15 @@ import { BrowserSessionCard } from "./src/browser-session/index.tsx";
 const calls = [];
 const opened = [];
 const streams = {};
-const state = { sessions: window.__seed, refuse: {} };
+const state = { sessions: window.__seed, refuse: {}, unavailable: Boolean(window.__unavailable), held: window.__held ? [] : null, failures: [] };
+const unavailableBases = new Set(window.__cachedUnavailable ? [""] : []);
+const signals = {
+  listeners: new Set(),
+  up: true,
+  subscribe(listener) { signals.listeners.add(listener); return () => signals.listeners.delete(listener); },
+  live: () => signals.up,
+  emit() { unavailableBases.clear(); for (const listener of signals.listeners) listener(); },
+};
 const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 window.fetch = async (url, init = {}) => {
   const at = new URL(url, location.href);
@@ -29,7 +37,19 @@ window.fetch = async (url, init = {}) => {
     init.signal?.addEventListener("abort", () => { entry.aborted = true; entry.controller.error(new DOMException("aborted", "AbortError")); });
     return new Response(body, { headers: { "content-type": "text/event-stream" } });
   }
-  if (kind === "browser-sessions") return json({ ok: true, sessions: state.sessions });
+  if (kind === "browser-sessions") {
+    const failure = state.failures.shift();
+    if (failure === "network") {
+      const fail = () => Promise.reject(new TypeError("Failed to fetch"));
+      return state.held ? new Promise((resolve, reject) => state.held.push(() => fail().then(resolve, reject))) : fail();
+    }
+    const reply = failure === 502
+      ? json({ ok: false, code: "failed", error: "Erreur temporaire du service." }, 502)
+      : state.unavailable
+        ? json({ ok: false, code: "failed", error: "Le navigateur des Bots n’est pas configuré. Définissez MINO_BROWSER_IMAGE." }, 503)
+        : json({ ok: true, sessions: state.sessions });
+    return state.held ? new Promise((resolve) => state.held.push(() => resolve(reply))) : reply;
+  }
   if (kind === "attach") {
     const id = at.pathname.split("/").at(-2);
     const { instance, ...thread } = JSON.parse(init.body);
@@ -55,18 +75,21 @@ const works = [
 ];
 const bots = [{ id: "mino", name: "Mino" }, { id: "nova", name: "Nova" }];
 const scroller = document.getElementById("scroller");
-const app = createRoot(document.getElementById("root"));
+let app = createRoot(document.getElementById("root"));
 const render = (threadId) =>
   app.render(createElement(BrowserSessionCard, {
     csrfToken: "t", thread: { botId: "mino", threadId }, works, bots, onOpen: (id) => opened.push(id),
+    ...(window.__useCache ? { unavailableBases } : {}),
+    ...(window.__signals ? { signals } : {}),
   }));
-render("mino");
+if (!window.__deferMount) render("mino");
 window.__bsp = {
-  calls, opened, state, render, scroller,
+  calls, opened, state, render, scroller, signals, unavailableBases,
   streams: () => Object.fromEntries(Object.entries(streams).map(([id, entry]) => [id, entry.aborted ? "aborted" : "open"])),
   send(id, event, data) { streams[id].controller.enqueue(new TextEncoder().encode("event: " + event + "\\ndata: " + JSON.stringify(data) + "\\n\\n")); },
   frame(id, seq, color) { this.send(id, "frame", { frameSeq: seq, width: 640, height: 400, capturedAt: seq, png: frame(color) }); },
   unmount: () => app.unmount(),
+  remount: (threadId = "mino") => { app = createRoot(document.getElementById("root")); render(threadId); },
 };
 `;
 
@@ -105,13 +128,16 @@ const session = (id: string, workId: string | null, extra: object = {}) => ({
 type Harness = {
   calls: { method: string; path: string; body: unknown }[];
   opened: string[];
-  state: { sessions: unknown[]; refuse: Record<string, unknown> };
+  state: { sessions: unknown[]; refuse: Record<string, unknown>; unavailable: boolean; held: (() => void)[] | null; failures: ("network" | 502)[] };
+  signals: { listeners: Set<unknown>; up: boolean; emit(): void };
+  unavailableBases: Set<string>;
   render(threadId: string): void;
   scroller: HTMLElement;
   streams(): Record<string, string>;
   send(id: string, event: string, data: unknown): void;
   frame(id: string, seq: number, color: string): void;
   unmount(): void;
+  remount(threadId?: string): void;
 };
 /** Runs `step` in the page with the harness handle. */
 const run = async <T,>(page: Page, step: (bsp: Harness) => T) => {
@@ -123,8 +149,13 @@ const run = async <T,>(page: Page, step: (bsp: Harness) => T) => {
 const streams = (page: Page) => run(page, (bsp) => bsp.streams());
 const calls = (page: Page) => run(page, (bsp) => bsp.calls);
 
-/** Opens the harness with `sessions` listed. `spacer` puts that much room above the cards, inside a 600px scroller. */
-async function open(page: Page, sessions: unknown[], spacer = 0) {
+async function open(
+  page: Page,
+  sessions: unknown[],
+  spacer = 0,
+  options: { signals?: boolean; unavailable?: boolean; held?: boolean; useCache?: boolean; cachedUnavailable?: boolean; deferMount?: boolean } = {},
+) {
+  const { signals = false, unavailable = false, held = false, useCache = false, cachedUnavailable = false, deferMount = false } = options;
   const { js, css } = await harness();
   await page.route(`${ORIGIN}/**`, (route) =>
     route.request().url().endsWith(".js")
@@ -134,7 +165,7 @@ async function open(page: Page, sessions: unknown[], spacer = 0) {
           body: `<!doctype html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><style>${css}
 body{margin:0;font-family:sans-serif}#scroller{height:600px;overflow:auto;padding:0 16px}</style></head>
 <body><div id="scroller"><div style="height:${spacer}px"></div><div id="root"></div><div style="height:40px"></div></div>
-<script>window.__seed = ${JSON.stringify(sessions)};</script><script type="module" src="/__bsp/card.js"></script></body></html>`,
+<script>window.__seed = ${JSON.stringify(sessions)}; window.__signals = ${signals}; window.__unavailable = ${unavailable}; window.__held = ${held}; window.__useCache = ${useCache}; window.__cachedUnavailable = ${cachedUnavailable}; window.__deferMount = ${deferMount};</script><script type="module" src="/__bsp/card.js"></script></body></html>`,
         }),
   );
   await page.goto(`${ORIGIN}/`);
@@ -373,4 +404,176 @@ test("« Confier à ce fil » names the session it shows: after the id is closed
     { botId: "mino", threadId: "mino", instance: "s3-1" },
     { botId: "mino", threadId: "mino", instance: "s3-2" },
   ]);
+});
+
+const listReads = async (page: Page) =>
+  (await calls(page)).filter((call) => call.method === "GET" && call.path === "/api/browser-sessions").length;
+const emit = (page: Page) => run(page, (bsp) => bsp.signals.emit());
+const setServerSessions = (page: Page, sessions: unknown[]) =>
+  page.evaluate((next) => { (window as unknown as { __bsp: Harness }).__bsp.state.sessions = next; }, sessions);
+
+test("with the chat stream connected, a session that opens after an empty read shows at once, and the card reads the list only on a signal", async ({ page }) => {
+  await open(page, [], 0, { signals: true });
+  await expect.poll(() => listReads(page)).toBe(1);
+  await setServerSessions(page, [session("s3", null)]);
+  await emit(page);
+  await expect(page.locator("section.ez-bss-card")).toContainText("Le navigateur des Bots est ouvert", { timeout: 1000 });
+  expect(await listReads(page)).toBe(2);
+  await page.waitForTimeout(5600);
+  expect(await listReads(page)).toBe(2);
+});
+
+test("a burst of signals costs one read in flight and one read after it; switching threads keeps one listener; a cut stream falls back to the 5 s read", async ({ page }) => {
+  await open(page, [session("s3", null)], 0, { signals: true });
+  await expect(page.locator("section.ez-bss-card")).toBeVisible();
+  await run(page, (bsp) => { bsp.state.held = []; });
+  for (let n = 0; n < 5; n += 1) await emit(page);
+  await expect.poll(() => listReads(page)).toBe(2);
+  await run(page, (bsp) => bsp.state.held!.shift()!());
+  await expect.poll(() => listReads(page)).toBe(3);
+  await run(page, (bsp) => { for (const release of bsp.state.held!.splice(0)) release(); bsp.state.held = null; });
+  await page.waitForTimeout(300);
+  expect(await listReads(page)).toBe(3);
+  await run(page, (bsp) => bsp.render("th_autre"));
+  expect(await run(page, (bsp) => bsp.signals.listeners.size)).toBe(1);
+  await emit(page);
+  await expect.poll(() => listReads(page)).toBe(4);
+
+  await run(page, (bsp) => { bsp.signals.up = false; });
+  await expect.poll(() => listReads(page), { timeout: 6000 }).toBe(5);
+});
+
+test("a read sent before an answer and received after it never brings back the request", async ({ page }) => {
+  const approval = { id: "a3", action: "click", detail: "Valider la sélection", requestedAt: 0, target: TARGET };
+  await open(page, [session("s3", null, { approval })], 0, { signals: true });
+  const card = page.locator("section.ez-bss-card");
+  await expect(card.getByRole("button", { name: "Approuver" })).toBeVisible();
+  await run(page, (bsp) => { bsp.state.held = []; });
+  await emit(page);
+  await expect.poll(() => listReads(page)).toBe(2);
+  await run(page, (bsp) => { bsp.state.sessions = [{ ...(bsp.state.sessions[0] as object), approval: null }]; });
+  await card.getByRole("button", { name: "Approuver" }).click();
+  await expect.poll(() => listReads(page)).toBe(3);
+  await run(page, (bsp) => bsp.state.held!.pop()!());
+  await expect(card.getByRole("button", { name: "Approuver" })).toHaveCount(0);
+  await run(page, (bsp) => { for (const release of bsp.state.held!.splice(0)) release(); bsp.state.held = null; });
+  await page.waitForTimeout(300);
+  await expect(card.getByRole("button", { name: "Approuver" })).toHaveCount(0);
+  await expect(card).toContainText("Le navigateur des Bots est ouvert");
+});
+
+test("a card that met a 503 stays quiet, then comes back on the signal that the browser is turned on, and ignores a late 503", async ({ page }) => {
+  await open(page, [], 0, { signals: true });
+  await run(page, (bsp) => { bsp.state.unavailable = true; });
+  await emit(page);
+  await expect.poll(() => listReads(page)).toBe(2);
+  await page.waitForTimeout(5600);
+  expect(await listReads(page)).toBe(2);
+
+  await setServerSessions(page, [session("s3", null)]);
+  await run(page, (bsp) => { bsp.state.unavailable = false; });
+  await emit(page);
+  await expect(page.locator("section.ez-bss-card")).toContainText("Le navigateur des Bots est ouvert", { timeout: 1000 });
+
+  await run(page, (bsp) => { bsp.state.held = []; bsp.state.unavailable = true; });
+  await emit(page);
+  await expect.poll(() => listReads(page)).toBe(4);
+  await run(page, (bsp) => { bsp.state.unavailable = false; });
+  await page.locator("section.ez-bss-card").getByRole("button", { name: "Confier à ce fil" }).click();
+  await expect.poll(() => listReads(page)).toBe(5);
+  await run(page, (bsp) => bsp.state.held!.pop()!());
+  await expect(page.locator("section.ez-bss-card")).toContainText("Le navigateur est confié à ce fil");
+  await run(page, (bsp) => { for (const release of bsp.state.held!.splice(0)) release(); bsp.state.held = null; });
+  await page.waitForTimeout(300);
+  await expect(page.locator("section.ez-bss-card")).toContainText("Le navigateur est confié à ce fil");
+});
+
+test("a stale 503 during a pending read never drops a coalesced hot-enable signal", async ({ page }) => {
+  await open(page, [], 0, { signals: true, unavailable: true, held: true, useCache: true });
+  await expect.poll(() => listReads(page)).toBe(1);
+
+  await setServerSessions(page, [session("s3", null)]);
+  await run(page, (bsp) => { bsp.state.unavailable = false; });
+  await emit(page);
+  await emit(page);
+  await emit(page);
+  expect(await listReads(page)).toBe(1);
+
+  await run(page, (bsp) => {
+    const stale503 = bsp.state.held!.shift()!;
+    bsp.state.held = null;
+    stale503();
+  });
+
+  await expect(page.locator("section.ez-bss-card")).toContainText("Le navigateur des Bots est ouvert", { timeout: 1000 });
+  expect(await listReads(page)).toBe(2);
+  expect(await run(page, (bsp) => bsp.unavailableBases.has(""))).toBe(false);
+  await page.waitForTimeout(5600);
+  expect(await listReads(page)).toBe(2);
+});
+
+test("a single transient GET failure while the stream stays up recovers automatically without idle traffic or duplicate preview streams", async ({ page }) => {
+  await open(page, [session("s1", "w1")], 0, { signals: true });
+  await expect.poll(() => streams(page)).toEqual({ s1: "open" });
+  await run(page, (bsp) => bsp.frame("s1", 1, "#2563eb"));
+  await expect(preview(page).getByRole("img")).toBeVisible();
+
+  const approval = { id: "ap_retry", action: "click", detail: "Cliquer sur « Confirmer »", requestedAt: 0, target: TARGET };
+  await setServerSessions(page, [session("s1", "w1", { approval })]);
+  await run(page, (bsp) => { bsp.state.failures.push("network"); });
+  await emit(page);
+
+  await expect(preview(page).getByRole("button", { name: "Approuver" })).toBeVisible({ timeout: 2000 });
+  const afterRecovery = await listReads(page);
+  expect(afterRecovery).toBe(3);
+
+  await page.waitForTimeout(5600);
+  expect(await listReads(page)).toBe(afterRecovery);
+  const streamOpens = (await calls(page)).filter((call) => call.path === "/api/browser-sessions/s1/stream?preview=1");
+  expect(streamOpens).toHaveLength(1);
+});
+
+test("a transient 502 after an approval settles recovers and never lets an older in-flight read restore the approval", async ({ page }) => {
+  const approval = { id: "a9", action: "click", detail: "Cliquer sur « Valider »", requestedAt: 0, target: TARGET };
+  await open(page, [session("s3", null, { approval })], 0, { signals: true });
+  const card = page.locator("section.ez-bss-card");
+  await expect(card.getByRole("button", { name: "Approuver" })).toBeVisible();
+
+  await run(page, (bsp) => { bsp.state.held = []; });
+  await emit(page);
+  await expect.poll(() => listReads(page)).toBe(2);
+
+  await run(page, (bsp) => {
+    bsp.state.sessions = [{ ...(bsp.state.sessions[0] as object), approval: null }];
+    bsp.state.failures.push(502);
+  });
+  await card.getByRole("button", { name: "Approuver" }).click();
+  await expect.poll(() => listReads(page)).toBe(3);
+  await run(page, (bsp) => {
+    const failed502 = bsp.state.held!.pop()!;
+    const staleApproval = bsp.state.held!.shift()!;
+    bsp.state.held = null;
+    failed502();
+    setTimeout(staleApproval, 20);
+  });
+
+  await expect(card.getByRole("button", { name: "Approuver" })).toHaveCount(0, { timeout: 2000 });
+  await expect(card).toContainText("Le navigateur des Bots est ouvert");
+  const afterRecovery = await listReads(page);
+  await page.waitForTimeout(5600);
+  expect(await listReads(page)).toBe(afterRecovery);
+  await expect(card.getByRole("button", { name: "Approuver" })).toHaveCount(0);
+});
+
+test("a cached 503 stays quiet on mount, and a signal arriving before mount clears the cache so the card reads immediately", async ({ page }) => {
+  await open(page, [session("s3", null)], 0, { signals: true, useCache: true, cachedUnavailable: true });
+  await page.waitForTimeout(300);
+  expect(await listReads(page)).toBe(0);
+  await expect(page.locator("section.ez-bss-card")).toHaveCount(0);
+
+  await run(page, (bsp) => bsp.unmount());
+  await emit(page);
+  await run(page, (bsp) => bsp.remount("mino"));
+  await expect(page.locator("section.ez-bss-card")).toContainText("Le navigateur des Bots est ouvert", { timeout: 1000 });
+  expect(await listReads(page)).toBe(1);
 });

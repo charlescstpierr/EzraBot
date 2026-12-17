@@ -276,6 +276,13 @@ export function parseRev(v: unknown): ParseResult<{ rev: number }> {
   return ok({ rev: v.rev });
 }
 
+const BROWSER_KEYS = new Set<string>();
+
+export function parseBrowser(v: unknown): ParseResult<Record<string, never>> {
+  if (!isObj(v) || !hasOnlyKeys(v, BROWSER_KEYS)) return fail;
+  return ok({});
+}
+
 const ATTACHMENT_KEYS = new Set(["name", "text"]);
 const MENTION_KEYS = new Set(["botId", "start", "end"]);
 const SOURCE_KEYS = new Set(["workId", "versionId"]);

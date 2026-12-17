@@ -7,6 +7,8 @@ export type ReplySource = Pick<ReplyPartial, 'attemptId' | 'workId' | 'n' | 'bot
 /** Pushes the view revision and the chat replies being written to every open `GET /api/stream`. Memory only. */
 export type LiveHub = {
   publishRev(rev: number): void;
+  /** Signals that the PC browser session list may have changed. Coalesces simultaneous calls into an empty `browser` event. */
+  publishBrowser(): void;
   /**
    * The raw agent text received so far for a chat call. Sent at most once per throttle window, always with the latest text.
    * An attempt older than the one the hub holds for the same work is ignored.
@@ -56,12 +58,26 @@ export function createLiveHub(options: {
   const retired = new Map<string, number>();
   const stale = (source: ReplySource) => source.n <= (retired.get(source.workId) ?? 0);
   let heartbeat: NodeJS.Timeout | null = null;
+  let browserPending = false;
+  let browserSentAt = 0;
+  let browserTimer: NodeJS.Timeout | null = null;
+
+  const clearBrowserPending = () => {
+    browserPending = false;
+    if (browserTimer) {
+      clearTimeout(browserTimer);
+      browserTimer = null;
+    }
+  };
 
   const detach = (res: ServerResponse) => {
     clients.delete(res);
-    if (!clients.size && heartbeat) {
-      clearInterval(heartbeat);
-      heartbeat = null;
+    if (!clients.size) {
+      if (heartbeat) {
+        clearInterval(heartbeat);
+        heartbeat = null;
+      }
+      clearBrowserPending();
     }
   };
 
@@ -95,6 +111,25 @@ export function createLiveHub(options: {
     publishRev(next) {
       rev = next;
       broadcast({ event: 'rev', data: { rev } });
+    },
+    publishBrowser() {
+      if (!clients.size || browserPending || browserTimer) return;
+      const sendBrowser = () => {
+        browserPending = false;
+        browserTimer = null;
+        if (!clients.size) return;
+        browserSentAt = Date.now();
+        broadcast({ event: 'browser', data: {} });
+      };
+      const wait = browserSentAt + throttle - Date.now();
+      if (wait <= 0) {
+        browserPending = true;
+        queueMicrotask(() => {
+          if (browserPending) sendBrowser();
+        });
+      } else {
+        browserTimer = setTimeout(sendBrowser, wait);
+      }
     },
     publishReply(source, received) {
       const reply = decodeReplyProgress(received)?.reply?.text;
@@ -142,6 +177,7 @@ export function createLiveHub(options: {
       }, heartbeatMs).unref();
     },
     close() {
+      clearBrowserPending();
       for (const partial of partials.values()) if (partial.timer) clearTimeout(partial.timer);
       partials.clear();
       retired.clear();

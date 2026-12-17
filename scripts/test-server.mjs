@@ -215,6 +215,9 @@ const browserSessions = createBrowserSessionRegistry({
   driver: fakeSessionDriver().driver,
   lookup: PUBLIC_LOOKUP,
 });
+const offBrowserSessions = browserSessions.onChange((_, kind) => {
+  if (kind !== "viewers") live.publishBrowser();
+});
 await browserSessions.open("poste-qa", "https://example.com/");
 if (process.env.MINO_QA_PREVIEW === "1") {
   await browserSessions.open("fil-qa", "https://example.org/", {
@@ -282,6 +285,7 @@ server.listen(port, "127.0.0.1", () => {
 async function stop() {
   try {
     clearInterval(routineClock);
+    offBrowserSessions();
     live.close();
     server.closeAllConnections();
     server.close();

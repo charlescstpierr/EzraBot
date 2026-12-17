@@ -23,8 +23,11 @@ export type ReplyPartial = z.infer<typeof ReplyPartialSchema>;
 
 export const HelloSchema = z.strictObject({ rev: z.number().int(), partials: z.array(ReplyPartialSchema) });
 export const RevSchema = z.strictObject({ rev: z.number().int() });
+/** Empty signal that the PC browser session list may have changed; carries no page, id, URL or approval data. */
+export const BrowserSchema = z.strictObject({});
 
 export type LiveEvent =
   | { event: 'hello'; data: z.infer<typeof HelloSchema> }
   | { event: 'rev'; data: z.infer<typeof RevSchema> }
-  | { event: 'reply'; data: ReplyPartial };
+  | { event: 'reply'; data: ReplyPartial }
+  | { event: 'browser'; data: z.infer<typeof BrowserSchema> };

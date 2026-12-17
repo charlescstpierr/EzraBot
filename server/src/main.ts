@@ -264,6 +264,9 @@ const [sessionModule, sessionToolsModule] = envBrowserImage ? await Promise.all(
 const browserSessions = envBrowserImage && sessionModule
   ? sessionModule.createBrowserSessionRegistry({ driver: sessionModule.podmanSessionDriver({ image: envBrowserImage, instanceId: sandboxInstanceId(dataDir), podman }), confirmAgentPause: input => sessionTools?.confirmAgentPause(input) ?? Promise.resolve(true) })
   : undefined;
+const offBrowserSessions = browserSessions?.onChange((_, kind) => {
+  if (kind !== 'viewers') live.publishBrowser();
+});
 const sessionTools: BrowserSessionTools | undefined = browserSessions && sessionToolsModule ? sessionToolsModule.createBrowserSessionTools({ registry: browserSessions }) : undefined;
 // The Composio SDK loads at the provider's first call: a server without a key never pays for it at start.
 const composioProvider = (apiKey: string) => providerOnFirstCall(async () => {
@@ -336,6 +339,7 @@ const channels = createChannelRuntime({
 });
 const integrationsRuntime = createIntegrationsRuntime({
   store, actions: desk, channels, dataDir, podman, log,
+  onBrowserSessionsChange: () => live.publishBrowser(),
   phone: { worker, engine, agents, ...(process.env.MINO_BROWSER_CLIENT_DIR ? { browserClientDir: process.env.MINO_BROWSER_CLIENT_DIR } : {}) },
 });
 integrationParts = integrationsRuntime;
@@ -443,6 +447,7 @@ async function shutdown(): Promise<void> {
   xaiOAuth.close();
   ingress?.closeAllConnections();
   ingress?.close();
+  offBrowserSessions?.();
   live.close();
   server.closeAllConnections();
   server.close();
