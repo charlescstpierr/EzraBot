@@ -20,7 +20,7 @@ npm ci --prefix server
 npm start
 ```
 
-Ouvrir http://127.0.0.1:4317. Les bases de cette copie sont créées dans `server/data/` ; elles sont ignorées par Git. La session Codex est utilisée par le moteur existant, sans lecture ou copie de ses fichiers d’authentification. Aucune clé API n’est ajoutée au client.
+Ouvrir http://127.0.0.1:4317. Les bases de cette copie sont créées dans `server/data/` ; elles sont ignorées par Git. Au démarrage, le serveur met ce dossier (ou celui de `MINO_DATA_DIR`) en `0700` et ses bases SQLite en `0600` : les autres comptes du PC ne les lisent pas. Il refuse de démarrer si ce dossier est trop large (dossier personnel, racine), partagé, à un autre compte, ou si une base est un lien. La session Codex est utilisée par le moteur existant, sans lecture ou copie de ses fichiers d’authentification. Aucune clé API n’est ajoutée au client.
 
 Pour utiliser un autre port : `MINO_PORT=4328 npm start`. Ne pas exposer ce port directement sur Internet.
 
