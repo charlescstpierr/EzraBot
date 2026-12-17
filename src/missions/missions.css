@@ -322,7 +322,7 @@
   font-weight: 650;
   color: var(--ez-muted-foreground);
 }
-.missions-track {
+.missions-track:has(> .missions-track-head) {
   margin-bottom: 24px;
 }
 .missions-track-head {

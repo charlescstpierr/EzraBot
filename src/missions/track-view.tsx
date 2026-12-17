@@ -10,7 +10,7 @@ import {
   LoaderCircle,
   type LucideIcon,
 } from "lucide-react";
-import type { ReactNode } from "react";
+import { Fragment, type ReactNode } from "react";
 import type {
   MissionDetail,
   MissionStatus,
@@ -77,8 +77,8 @@ export function StepTrack({
 }) {
   const { current, earlier } = stepsOf(mission);
   const empty = !current.length && !earlier.length;
-  return (
-    <section className={`missions-track${running ? " missions-run" : ""}`}>
+  const steps = (
+    <Fragment key="steps">
       {(running || !empty) && (
         <div className="missions-track-head">
           {running ? (
@@ -126,7 +126,13 @@ export function StepTrack({
           </ol>
         </details>
       )}
+    </Fragment>
+  );
+  return (
+    <section className={`missions-track${running ? " missions-run" : ""}`}>
+      {running && steps}
       {children}
+      {!running && steps}
     </section>
   );
 }

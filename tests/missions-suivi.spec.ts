@@ -358,6 +358,13 @@ test.describe("quand la mission en cours attend une décision", () => {
     const ref = await serve(page, "cours");
     await page.getByRole("button", { name: "Modifier l’objectif" }).focus();
     await decide(page, ref);
+    const action = await page
+      .getByRole("button", { name: "Modifier l’objectif" })
+      .boundingBox();
+    const steps = await page
+      .getByRole("heading", { name: "Étapes", exact: true })
+      .boundingBox();
+    expect(action!.y + action!.height).toBeLessThanOrEqual(steps!.y);
     await page.keyboard.press("Enter");
     await expect(page.getByLabel("Nouvel objectif")).toBeVisible();
     expect(ref.commands).toEqual([]);
