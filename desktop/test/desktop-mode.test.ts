@@ -144,3 +144,115 @@ test('only the trusted main frame opens the mode; a lock, a sleep, a new or cras
   await handlers.get('desktop:mode:leave')!({} as IpcMainInvokeEvent);
   assert.equal(m.ended.length, 0, 'an untrusted leave is ignored');
 });
+
+test('cancels, timeouts and late replies keep one listener per link and close only the stale session', async () => {
+  const silent = fakeServer(null);
+  const m = mode(30);
+  m.mode.attach(silent.link);
+  assert.equal(silent.listeners(), 1);
+
+  for (let i = 0; i < 8; i++) {
+    const opening = m.mode.enter('pixel', 'pixel');
+    m.mode.leave();
+    assert.equal((await opening).ok, false);
+  }
+  assert.equal(silent.listeners(), 1, '8 cancels leak zero listeners');
+
+  assert.equal((await m.mode.enter('pixel', 'pixel')).ok, false);
+  assert.equal(silent.listeners(), 1, 'timeout leaks zero listeners');
+
+  // Open a fresh session, then deliver a late reply from the first abandoned request.
+  const freshOpening = m.mode.enter('mino', 'mino');
+  const freshReq = silent.sent.at(-1)!;
+  silent.emit({ type: 'desktop:mode:reply', request: freshReq.request, ok: true, session: session(10, 'mino', 'mino') });
+  assert.equal((await freshOpening).ok, true);
+
+  silent.emit({ type: 'desktop:mode:reply', request: silent.sent[0]!.request, ok: true, session: session(1, 'pixel', 'pixel') });
+  assert.deepEqual(
+    silent.sent.filter(s => s.type === 'desktop:mode:leave').map(s => s.ref),
+    [REF(1)],
+    'only the stale late session is closed, never the active replacement',
+  );
+  assert.deepEqual(m.ended, [], 'the active session stays open');
+
+  m.mode.attach(null);
+  assert.equal(silent.listeners(), 0, 'detaching removes the one listener');
+  assert.deepEqual(m.ended, [[10, 'link']]);
+});
+
+test('a synchronous ended event right after reply is never lost and does not report the mode open', async () => {
+  const silent = fakeServer(null);
+  const m = mode(900);
+  m.mode.attach(silent.link);
+  const opening = m.mode.enter('pixel', 'pixel');
+  silent.emit({ type: 'desktop:mode:reply', request: silent.sent[0]!.request, ok: true, session: session(1, 'pixel', 'pixel') });
+  silent.emit({ type: 'desktop:mode:ended', generation: 1, reason: 'conversation' });
+  const reply = await opening;
+  assert.equal(reply.ok, false, 'the app does not claim open when the server already ended the session');
+  assert.deepEqual(m.ended, [[1, 'conversation']], 'the end notification is delivered');
+  m.mode.attach(null);
+});
+
+test('IPC backpressure on a connected link is not treated as a failed send', async () => {
+  const emitter = new EventEmitter();
+  const sent: Sent[] = [];
+  const pressured: ModeLink & { connected(): boolean } = {
+    connected: () => true,
+    send: message => {
+      sent.push(message);
+      queueMicrotask(() => emitter.emit('message', {
+        type: 'desktop:mode:reply', request: message.request, ok: true, session: session(7, 'pixel', 'pixel'),
+      }));
+      return false;
+    },
+    on: (event, listener) => { emitter.on(event, listener); },
+    off: (event, listener) => { emitter.off(event, listener); },
+  };
+  const m = mode(500);
+  m.mode.attach(pressured);
+  const outcome = await m.mode.enter('pixel', 'pixel');
+  assert.equal(outcome.ok, true);
+  assert.equal(outcome.ok ? outcome.session.generation : 0, 7);
+  m.mode.attach(null);
+});
+
+test('targeted leave never closes a newer session or another thread opening', async () => {
+  const silent = fakeServer(null);
+  const m = mode(500);
+  m.mode.attach(silent.link);
+
+  // Open gen 1 on pixel, then open gen 2 on mino.
+  const open1 = m.mode.enter('pixel', 'th_1');
+  silent.emit({ type: 'desktop:mode:reply', request: silent.sent.at(-1)!.request, ok: true, session: session(1, 'pixel', 'th_1') });
+  assert.equal((await open1).ok, true);
+
+  const open2 = m.mode.enter('mino', 'th_2');
+  silent.emit({ type: 'desktop:mode:reply', request: silent.sent.at(-1)!.request, ok: true, session: session(2, 'mino', 'th_2') });
+  assert.equal((await open2).ok, true);
+  m.ended.length = 0;
+
+  // Stale leave for gen 1 or for (pixel, th_1) must not touch gen 2.
+  m.mode.leave({ generation: 1 });
+  m.mode.leave({ botId: 'pixel', threadId: 'th_1' });
+  assert.deepEqual(m.ended, []);
+
+  // Targeted ref leave for a stale ref closes only that ref on the server, not gen 2.
+  m.mode.leave({ ref: REF(9) });
+  assert.equal(silent.sent.at(-1)?.ref, REF(9));
+  assert.deepEqual(m.ended, []);
+
+  // Targeted leave for (mino, th_2) closes gen 2.
+  m.mode.leave({ botId: 'mino', threadId: 'th_2' });
+  assert.deepEqual(m.ended, [[2, 'left']]);
+
+  // Targeted leave for a pending open cancels only the matching thread.
+  const open3 = m.mode.enter('pixel', 'th_3');
+  m.mode.leave({ botId: 'mino', threadId: 'th_other' });
+  silent.emit({ type: 'desktop:mode:reply', request: silent.sent.at(-1)!.request, ok: true, session: session(3, 'pixel', 'th_3') });
+  assert.equal((await open3).ok, true, 'unrelated thread leave does not cancel pending open');
+
+  const open4 = m.mode.enter('pixel', 'th_4');
+  m.mode.leave({ botId: 'pixel', threadId: 'th_4' });
+  assert.equal((await open4).ok, false, 'matching thread leave cancels pending open');
+  m.mode.attach(null);
+});

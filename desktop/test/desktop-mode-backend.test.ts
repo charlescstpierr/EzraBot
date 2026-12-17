@@ -35,7 +35,11 @@ test('the real server opens the mode on its private channel, takes the message o
   const opened = await mode.enter('pixel', threadId);
   assert(opened.ok, opened.ok ? '' : opened.message);
   assert.deepEqual([opened.session.botName, opened.session.threadId, opened.session.rights], ['Pixel', threadId, { observe: 'off', guide: 'off', act: 'off' }]);
-  const say = (text: string, ref: string) => command({ type: 'message.say', botId: 'pixel', threadId, text, attachments: [], desktopMode: ref });
+  const say = (text: string, ref: string) => http(port, '/api/commands', {
+    method: 'POST',
+    headers: { origin: backend.url, 'content-type': 'application/json', 'x-mino-csrf': csrf, 'x-mino-desktop-mode': ref },
+    body: JSON.stringify({ requestId: randomUUID(), type: 'message.say', botId: 'pixel', threadId, text, attachments: [], desktopMode: true }),
+  });
   const sent = await say('Bonjour depuis le mode bureau', opened.session.ref);
   assert.equal(sent.status, 200, sent.body);
   const view = JSON.parse((await http(port, '/api/view')).body) as { messages: { text: string; threadId?: string }[] };
@@ -57,4 +61,18 @@ test('the real server opens the mode on its private channel, takes the message o
   csrf = await token();
   const afterRestart = await say('Après redémarrage', again.session.ref);
   assert.deepEqual([afterRestart.status, (JSON.parse(afterRestart.body) as { code: string }).code], [409, 'invalid_transition'], 'no mode comes back after a restart');
+});
+
+test('a backend started without a vault explicitly exposes a null desktop mode link', async t => {
+  const root = tempDir(t);
+  const serverDir = join(root, 'server');
+  mkdirSync(serverDir, { recursive: true, mode: 0o700 });
+  const port = await freePort();
+  const backend = await launch(serverDir, port, {});
+  t.after(() => backend.stop());
+  assert.equal(backend.mode, null);
+  const mode = createDesktopMode({ onEnded: () => {}, timeoutMs: 200 });
+  mode.attach(backend.mode);
+  const outcome = await mode.enter('pixel', 'pixel');
+  assert.equal(outcome.ok, false);
 });

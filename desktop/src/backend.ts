@@ -62,8 +62,8 @@ export type Backend = {
   stop(): Promise<boolean>;
   /** Tells the server, unasked, that a setting changed from the tray. Nothing without the private IPC channel. */
   notifyDesktopSettingsChanged(): void;
-  /** The desktop mode requests and replies of the private channel. A server started without the vault does not answer them. */
-  mode: ModeLink;
+  /** The desktop mode channel, or null when the server was started without the desktop vault bridge. */
+  mode: ModeLink | null;
 };
 
 /**
@@ -142,12 +142,14 @@ export async function startBackend(options: BackendOptions): Promise<Backend> {
     child.on('message', raw => {
       if (!raw || typeof raw !== 'object') return;
       const msg = raw as Record<string, unknown>;
+      const type = typeof msg.type === 'string' ? msg.type : '';
       const id = typeof msg.id === 'string' ? msg.id : null;
       if (!id) return;
-      if (typeof msg.type === 'string' && msg.type.startsWith('desktop:')) {
+      if (type === 'desktop:settings:get' || type === 'desktop:settings:set' || type === 'desktop:logs:open') {
         void serveDesktop(options.desktopControl, msg, id, reply);
         return;
       }
+      if (!type.startsWith('vault:')) return;
       if (resolvedVault) {
         serveVault(resolvedVault, msg, id, reply, checkAvailable);
         return;
@@ -267,7 +269,7 @@ export async function startBackend(options: BackendOptions): Promise<Backend> {
     notifyDesktopSettingsChanged() {
       if (child.connected) child.send({ type: 'desktop:settings:changed' });
     },
-    mode: childModeLink(child),
+    mode: hasVault ? childModeLink(child) : null,
   };
 }
 
