@@ -328,7 +328,9 @@ export async function smoke({ executable, appArgs, path }) {
   const again = await first.waitForNth('backend-ready', 2, 30_000);
   check(again.pid !== ready.pid && serverPids(dataDir).join() === String(again.pid), `nouveau serveur ${again.pid} après la panne, aucun doublon`);
   await page.waitForURL(url => url.href.startsWith(origin), { timeout: 20_000 });
-  check(page.url().startsWith(origin), 'la fenêtre recharge l’application après le redémarrage');
+  await page.waitForFunction(() => document.querySelectorAll('#root *').length > 20);
+  const signedIn = await page.evaluate(async () => (await fetch('/api/view')).ok);
+  check(signedIn, 'la fenêtre recharge l’application et lit la conversation avec la nouvelle session');
 
   // 5. Quit (tray « Quitter EzraBot », same path as app.quit()) stops the server and every Electron process.
   await browser.close();
@@ -402,7 +404,7 @@ export async function smoke({ executable, appArgs, path }) {
     const inspectPort = await freePort();
     const busy = launch({ executable, appArgs: [`--inspect=${inspectPort}`, ...appArgs], env: busyEnv, cdpPort: await freePort() });
     await busy.waitFor('backend-ready');
-    await runningMission(origin, engine.project);
+    await runningMission(origin, engine.project, await windowCookie(inspectPort, origin));
     if (questionOpen) {
       await closeWindow(inspectPort);
       await busy.waitFor('window-hidden', 10_000);

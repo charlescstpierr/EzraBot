@@ -13,7 +13,7 @@ import type { Devices } from './devices.js';
 import { z } from 'zod';
 import type { BrowserAdmission } from './web-admission.js';
 import type { AgentRoutes } from './agent-http.js';
-import type { ActionDesk } from './tool-desk.js';
+import { CALLBACK_PAGE, type ActionDesk } from './tool-desk.js';
 import type { PcView } from './tools-protocol.js';
 import { MemoryCommandSchema, type MemoryRefusalCode } from './memory-protocol.js';
 import type { LiveHub } from './live.js';
@@ -31,6 +31,7 @@ import type { ProviderDesk, XaiOAuthDesk } from './provider-config-protocol.js';
 import { DesktopSettingsPatchSchema, type IntegrationsDesk } from './integrations-config-protocol.js';
 import { DesktopBridgeError, type DesktopBridge } from './desktop-bridge.js';
 import { inlineVisuals } from './lazy-visuals.js';
+import { samePcAccount } from './pc-peer.js';
 import type { PcSessions } from './pc-session.js';
 
 export type HttpOptions = {
@@ -40,7 +41,6 @@ export type HttpOptions = {
   port: number;
   root: string;
   csrfToken: string;
-  /** The sessions of this run: every route but the login ones answers 401 without one. */
   sessions: PcSessions;
   /** A function is read at each request: the phone connection can start or stop while the server runs. */
   devices?: Devices | (() => Devices | undefined);
@@ -84,7 +84,6 @@ const STATIC_FILES: Record<string, { file: string; type: string }> = {
   '/device-admin.js': { file: 'dist/web/device-admin.js', type: 'text/javascript; charset=utf-8' },
 };
 
-/** The pages that answer a visit without a session with the login page. */
 const PAGES = new Set(['/', '/advanced', '/devices']);
 const LOGIN_SCRIPT = { file: 'dist/web/login.js', type: 'text/javascript; charset=utf-8' };
 const SESSION_REQUIRED = 'Connexion requise. Ouvrez EzraBot depuis l’application de bureau ou avec le lien affiché dans le terminal du serveur.';
@@ -247,7 +246,7 @@ function sameSecret(given: string | undefined, expected: string): boolean {
 }
 
 export function createHttpServer(options: HttpOptions): Server {
-  const { store, worker, engine, port, root, csrfToken, sessions } = options;
+  const { store, worker, engine, port, root, csrfToken, sessions: pcSessions } = options;
   const longPoll = options.longPollMs ?? 25_000;
   const hosts = new Set([`127.0.0.1:${port}`, `localhost:${port}`]);
   const origins = new Set([`http://127.0.0.1:${port}`, `http://localhost:${port}`]);
@@ -542,41 +541,32 @@ export function createHttpServer(options: HttpOptions): Server {
     send(res, 200, 'text/html; charset=utf-8', renderInlineVisualHtml({ block, theme, root }), FRAME_HEADERS);
   }
 
-  /** Trades the login secret of the link for a session cookie. The answer names nothing; the cookie is the session. */
   async function openSession(req: IncomingMessage, res: ServerResponse): Promise<void> {
-    if (req.method !== 'POST') throw new HttpRefusal(405, 'Méthode refusée.');
     if (!origins.has(req.headers.origin ?? '')) throw new HttpRefusal(403, 'Origine refusée.');
     if ((req.headers['content-type'] ?? '').split(';')[0]!.trim().toLowerCase() !== 'application/json') throw new HttpRefusal(415, 'Format refusé.');
     const body = await readJson(req);
-    const value = sessions.exchange(body !== null && typeof body === 'object' && 'secret' in body ? body.secret : undefined);
+    const value = pcSessions.exchange(body !== null && typeof body === 'object' && 'secret' in body ? body.secret : undefined);
     if (!value) throw new HttpRefusal(403, LOGIN_REFUSED);
-    res.writeHead(204, { ...SECURITY_HEADERS, 'set-cookie': sessions.setCookie(value) });
+    res.writeHead(204, { ...SECURITY_HEADERS, 'set-cookie': pcSessions.setCookie(value) });
     res.end();
-  }
-
-  /**
-   * The outer gate of the PC server. Only the login page, its script, the login itself and the return page of a
-   * service's OAuth are open: that page names nothing, and the provider sends the browser back from another site, so
-   * a strict cookie never comes with it. Everything else needs a session of this run, before any route reads a thing.
-   */
-  function admit(req: IncomingMessage, res: ServerResponse, path: string): boolean {
-    if (req.method === 'GET' && path === '/api/tools/callback') return true;
-    if (sessions.holds(req)) return true;
-    if (req.method === 'GET' && PAGES.has(path)) {
-      send(res, 401, 'text/html; charset=utf-8', readStatic(join(root, 'web/login.html')).bytes);
-      return false;
-    }
-    throw new HttpRefusal(401, SESSION_REQUIRED);
   }
 
   async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
     if (!hosts.has(req.headers.host ?? '')) throw new HttpRefusal(421, 'Hôte refusé.');
     const url = new URL(req.url ?? '/', `http://127.0.0.1:${port}`);
     const path = url.pathname;
-    if (path === '/api/session') return openSession(req, res);
+    const signingIn = req.method === 'POST' && path === '/api/session';
     if (req.method === 'GET' && path === '/login') return send(res, 200, 'text/html; charset=utf-8', readStatic(join(root, 'web/login.html')).bytes);
     if (req.method === 'GET' && path === '/login.js') return send(res, 200, LOGIN_SCRIPT.type, readStatic(join(root, LOGIN_SCRIPT.file)).bytes);
-    if (!admit(req, res, path)) return;
+    if (!signingIn && !pcSessions.holds(req)) {
+      if (req.method === 'GET' && PAGES.has(path)) return send(res, 401, 'text/html; charset=utf-8', readStatic(join(root, 'web/login.html')).bytes);
+      // SameSite=Strict withholds the cookie on a return from OAuth. Only the signed-in app polls the link.
+      if (req.method === 'GET' && path === '/api/tools/callback') return send(res, 401, 'text/html; charset=utf-8', CALLBACK_PAGE);
+      throw new HttpRefusal(401, SESSION_REQUIRED);
+    }
+    if (!await samePcAccount(req.socket)) throw new HttpRefusal(403, 'Impossible de confirmer le compte Linux de cette connexion locale.');
+    if (signingIn) return openSession(req, res);
+    if (path === '/api/session') throw new HttpRefusal(405, 'Méthode refusée.');
     if (path === '/devices' && req.method === 'GET') return send(res, 200, 'text/html; charset=utf-8', readFileSync(join(root, 'web/devices.html'), 'utf8').replace('__MINO_CSRF__', csrfToken));
     if (path.startsWith('/api/devices')) {
       const devices = resolveOpt(options.devices);

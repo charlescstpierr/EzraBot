@@ -1,15 +1,8 @@
-/**
- * The login page of the PC server. The secret comes in the fragment of the terminal link, which the browser never
- * sends: it is cleared from the address at once, then traded for an HttpOnly session cookie by `POST /api/session`.
- * The same page answers a visit to `/`, `/advanced` or `/devices` without a session; it reopens that page after login.
- */
 const PAGES = new Set(['/', '/advanced', '/devices']);
 const next = PAGES.has(location.pathname) ? location.pathname : '/';
 const fromLink = location.hash.slice(1);
-// Before any request and any paint: the secret leaves the address bar and the history entry.
 if (fromLink) history.replaceState(null, '', location.pathname + location.search);
 
-/** The secret of a pasted link, or the pasted text as is. */
 function secretOf(text: string): string {
   const trimmed = text.trim();
   const at = trimmed.indexOf('#');

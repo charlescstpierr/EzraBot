@@ -1,11 +1,4 @@
-/**
- * The sessions of the PC page. Every account of this computer can reach `127.0.0.1`, so the PC server answers only a
- * request that carries a session cookie it gave. A session opens two ways, and no HTTP answer ever gives the secret:
- * - the desktop app gets a session cookie over its private IPC channel with the server it started;
- * - a server started in a terminal writes a login link to that terminal only. The secret travels in the link's
- *   fragment, which the browser never sends; the login page clears it, then trades it for a cookie.
- * Everything lives in this process: a restart closes every session and draws a new login secret. See docs/adr/0002.
- */
+// docs/adr/0002-session-pc.md
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { closeSync, openSync, writeSync } from 'node:fs';
 import type { IncomingMessage } from 'node:http';
@@ -20,9 +13,8 @@ export type PcSessionMessage = { type: typeof PC_SESSION_MESSAGE; cookie: { name
 export type PcSessions = {
   /** One name per port: two servers on this computer keep their own session in one browser. */
   readonly cookieName: string;
-  /** The link that opens a session in a browser. Only the terminal sees it. */
   readonly loginUrl: string;
-  /** A new session, for the private channel of the desktop app. Returns the cookie value. */
+  /** Grant a session to a trusted caller in this process. */
   open(): string;
   /** A new session when `secret` is the login secret of this run, else null. */
   exchange(secret: unknown): string | null;
@@ -37,12 +29,11 @@ const digest = (value: string) => createHash('sha256').update(value).digest('hex
 export function createPcSessions(options: { port: number }): PcSessions {
   const cookieName = `mino_session_${options.port}`;
   const loginSecret = randomBytes(32).toString('base64url');
-  // Digests only: the lookup time depends on the digest, never on how much of a session id a caller guessed.
-  const live = new Map<string, true>();
+  const liveDigests = new Set<string>();
   const open = () => {
     const value = randomBytes(32).toString('base64url');
-    live.set(digest(value), true);
-    while (live.size > MAX_PC_SESSIONS) live.delete(live.keys().next().value!);
+    liveDigests.add(digest(value));
+    if (liveDigests.size > MAX_PC_SESSIONS) liveDigests.delete(liveDigests.values().next().value!);
     return value;
   };
   return {
@@ -61,7 +52,7 @@ export function createPcSessions(options: { port: number }): PcSessions {
       if (!header) return false;
       return header.split(';').some(part => {
         const at = part.indexOf('=');
-        return at > 0 && part.slice(0, at).trim() === cookieName && live.has(digest(part.slice(at + 1).trim()));
+        return at > 0 && part.slice(0, at).trim() === cookieName && liveDigests.has(digest(part.slice(at + 1).trim()));
       });
     },
   };

@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7,7 +8,7 @@ import type { PcSessions } from "../../server/src/pc-session";
 /** The ports of the QA servers of `playwright.config.ts`. `pc-global-setup.ts` signs the test browser in on each. */
 export const QA_PORTS = [4399, 4398, 4397, 4396] as const;
 /** Where `pc-global-setup.ts` keeps the session cookies of those servers for `use.storageState`. */
-export const QA_STORAGE = join(tmpdir(), "mino-qa-storage.json");
+export const QA_STORAGE = process.env.EZRA_QA_STATE_ID ??= join(tmpdir(), `mino-qa-${randomUUID()}.json`);
 
 /** The link a QA server wrote at start (`tests/fixtures/qa-login.mjs`), or null before it listens. */
 export function loginLink(port: number): string | null {

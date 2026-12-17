@@ -186,7 +186,7 @@ test('the login refuses a wrong secret, another origin, no origin and a body tha
   assert.equal((await login(app.port, secret, { origin: 'https://autre.invalid' })).status, 403);
   assert.equal((await login(app.port, secret, {})).status, 403);
   assert.equal((await send(app.port, 'POST', '/api/session', { origin: app.origin, 'content-type': 'text/plain' }, secret)).status, 415);
-  assert.equal((await send(app.port, 'GET', '/api/session')).status, 405);
+  assert.equal((await send(app.port, 'GET', '/api/session')).status, 401);
   for (const reply of [await login(app.port, 'faux')]) assert.equal(reply.headers['set-cookie'], undefined);
 });
 
@@ -204,10 +204,12 @@ test('a restart closes every session: the old cookie and the old link no longer 
   assert.equal((await send(second.port, 'GET', '/api/view', { cookie: fresh })).status, 200, 'new session');
 });
 
-test('the OAuth callback of a connected service still answers a browser that comes back from the provider', async t => {
+test('an unsigned OAuth return displays only guidance and cannot refresh an account', async t => {
   const app = await start(t);
   const reply = await send(app.port, 'GET', '/api/tools/callback?link=x', { 'sec-fetch-site': 'cross-site' });
-  assert.notEqual(reply.status, 401);
+  assert.equal(reply.status, 401);
+  assert.match(reply.body, /Retour à EzraBot/);
+  assert.equal(reply.headers['set-cookie'], undefined);
   assert.doesNotMatch(reply.body, new RegExp(CSRF));
 });
 
@@ -243,4 +245,30 @@ test('a server started in a terminal writes its link there only, and without a t
   assert.ok(written.includes(sessions.loginUrl));
   assert.ok(closed);
   assert.equal(deliverPcLogin(sessions, { openTerminal: () => { throw new Error('ENXIO'); } }), 'none');
+});
+
+test('a test session granted to the server account cannot be used from another Linux account', {
+  skip: process.env.MINO_TEST_PC_UID !== '1',
+}, async t => {
+  const { spawn } = await import('node:child_process');
+  const app = await start(t);
+  const cookie = `${app.sessions.cookieName}=${app.sessions.open()}`;
+  assert.equal((await send(app.port, 'GET', '/api/view', { cookie })).status, 200);
+
+  const client = spawn('podman', ['unshare', 'setpriv', '--reuid=1100', '--regid=1100', '--clear-groups',
+    '/usr/bin/python3', '-I', '-c', `
+import http.client, sys
+conn = http.client.HTTPConnection("127.0.0.1", int(sys.argv[1]), timeout=5)
+conn.request("GET", "/api/view", headers={"Cookie": sys.stdin.read()})
+print(conn.getresponse().status)
+`, String(app.port)], { cwd: '/dev/shm', stdio: ['pipe', 'pipe', 'inherit'] });
+  client.stdin.end(cookie);
+  let status = '';
+  client.stdout.on('data', chunk => { status += String(chunk); });
+  const code = await new Promise<number | null>((done, fail) => {
+    client.once('error', fail);
+    client.once('close', done);
+  });
+  assert.equal(code, 0);
+  assert.equal(status.trim(), '403');
 });

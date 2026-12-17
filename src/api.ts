@@ -135,7 +135,6 @@ export async function getAppView(
     ));
   signal?.throwIfAborted();
   if (response.status === 304 && known) return known.view;
-  // The session ended with the server that gave it: the login page says how to open EzraBot again.
   if (response.status === 401) {
     location.replace("/login");
     throw Error("Connexion requise. Ouvrez EzraBot avec votre lien de connexion.");

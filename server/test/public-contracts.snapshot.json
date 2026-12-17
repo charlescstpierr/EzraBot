@@ -8976,8 +8976,8 @@
         "page-localhost": "405",
         "page-texte": "405",
         "sans-jeton": "405",
-        "sans-session": "405",
-        "session-inconnue": "405"
+        "sans-session": "401",
+        "session-inconnue": "401"
       },
       "GET": {
         "anonyme": "405",
@@ -8992,8 +8992,8 @@
         "page-localhost": "405",
         "page-texte": "405",
         "sans-jeton": "405",
-        "sans-session": "405",
-        "session-inconnue": "405"
+        "sans-session": "401",
+        "session-inconnue": "401"
       },
       "PATCH": {
         "anonyme": "405",
@@ -9008,8 +9008,8 @@
         "page-localhost": "405",
         "page-texte": "405",
         "sans-jeton": "405",
-        "sans-session": "405",
-        "session-inconnue": "405"
+        "sans-session": "401",
+        "session-inconnue": "401"
       },
       "POST": {
         "anonyme": "403 « Origine refusée. »",
@@ -9040,8 +9040,8 @@
         "page-localhost": "405",
         "page-texte": "405",
         "sans-jeton": "405",
-        "sans-session": "405",
-        "session-inconnue": "405"
+        "sans-session": "401",
+        "session-inconnue": "401"
       }
     },
     "/api/skills": {
@@ -10140,8 +10140,8 @@
         "page-localhost": "200",
         "page-texte": "200",
         "sans-jeton": "200",
-        "sans-session": "200",
-        "session-inconnue": "200"
+        "sans-session": "401",
+        "session-inconnue": "401"
       },
       "PATCH": {
         "anonyme": "405",

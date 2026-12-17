@@ -104,7 +104,7 @@ export async function startBackend(options: BackendOptions): Promise<Backend> {
     },
     cwd: options.dataDir,
     detached: true,
-    stdio: ['ignore', 'pipe', 'pipe', 'pipe', 'ipc'], // Always IPC: the server gives its PC session there, never on stdout.
+    stdio: ['ignore', 'pipe', 'pipe', 'pipe', 'ipc'],
   });
   const pid = child.pid;
   if (pid === undefined) throw new BackendError('crashed', 'Le serveur d’EzraBot n’a pas pu être lancé.', options.runtime);
@@ -228,7 +228,6 @@ export async function startBackend(options: BackendOptions): Promise<Backend> {
     await reaped;
   };
 
-  // Ready once the server listens and has given its session: a page opened before would meet the login page.
   const sessionWithin = (ms: number) => new Promise<PcSession>((resolve, reject) => {
     const timer = setTimeout(() => reject(new BackendError('timeout', 'Le serveur d’EzraBot n’a pas ouvert la session de la fenêtre.', stderr)), ms);
     void sessionGiven.then(value => { clearTimeout(timer); resolve(value); });
@@ -254,13 +253,13 @@ export async function startBackend(options: BackendOptions): Promise<Backend> {
     }
     return startBackend({ ...options, vault: Promise.resolve(vault) });
   }
-  if (url !== `http://127.0.0.1:${options.port}`) {
+  if (!pcSession || url !== `http://127.0.0.1:${options.port}`) {
     clearVaultTimer();
     await terminate();
     throw new BackendError('crashed', 'Le serveur d’EzraBot a annoncé une adresse inattendue.', url);
   }
 
-  const session = pcSession!, cookie = `${session.name}=${session.value}`;
+  const session = pcSession, cookie = `${session.name}=${session.value}`;
   return {
     url, port: options.port, dataDir: options.dataDir, pid, exited: reaped, session,
     async activeWork() {
