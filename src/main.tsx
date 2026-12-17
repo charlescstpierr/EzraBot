@@ -9,6 +9,7 @@ import {
   useRef,
   useState,
   type ReactNode,
+  type RefObject,
 } from "react";
 import { createRoot } from "react-dom/client";
 // Global rules first: each view's own stylesheet comes after them in the bundle, so it wins every tie.
@@ -245,6 +246,16 @@ class PageBoundary extends Component<
       </div>
     );
   }
+}
+function PanelFocus({ panel }: { panel: RefObject<HTMLElement | null> }) {
+  useEffect(() => {
+    panel.current
+      ?.querySelector<HTMLElement>(
+        ":is(button:not([disabled]),a[href],input:not([disabled]),textarea,select):not(.modal-close)",
+      )
+      ?.focus({ preventScroll: true });
+  }, [panel]);
+  return null;
 }
 function App() {
   const theme = useTheme();
@@ -681,7 +692,7 @@ function App() {
       opener?.focus();
     };
   }, [sidebar]);
-  const [panel, setPanel] = useState<HTMLElement | null>(null),
+  const panel = useRef<HTMLElement>(null),
     opener = useRef<Element | null>(null);
   const open = dialog !== null;
   function show(next: Panel | null) {
@@ -690,13 +701,6 @@ function App() {
     setTouring(false);
     setSidebar(false);
   }
-  useEffect(() => {
-    panel
-      ?.querySelector<HTMLElement>(
-        ":is(button:not([disabled]),a[href],input:not([disabled]),textarea,select):not(.modal-close)",
-      )
-      ?.focus({ preventScroll: true });
-  }, [panel]);
   useEffect(() => {
     if (!open) return;
     const key = (e: KeyboardEvent) => {
@@ -1115,6 +1119,7 @@ function App() {
           </div>
         )}
         {port && <AgentRecovery port={port} />}
+        <div className="route-stack">
         <div className="route-view" hidden={open} inert={open}>
         {!port ? (
           <div className="empty">
@@ -1214,31 +1219,33 @@ function App() {
         </div>
         {dialog && (
           <div className="app-page" key={dialog}>
-            <PageBoundary resetKey={dialog}>
-              <Suspense fallback={loading}>
-                <section
-                  ref={setPanel}
-                  className="modal modal-page"
-                  role="dialog"
-                  aria-label={
-                    dialog === "search" || dialog === "attach"
-                      ? PANEL_TITLES[dialog]
-                      : "Préférences et connexion"
-                  }
-                >
-                  <button
-                    className="modal-close icon"
-                    aria-label="Fermer"
-                    onClick={() => show(null)}
-                  >
-                    <X size={20} />
-                  </button>
+            <section
+              ref={panel}
+              className="modal modal-page"
+              role="dialog"
+              aria-label={
+                dialog === "search" || dialog === "attach"
+                  ? PANEL_TITLES[dialog]
+                  : "Préférences et connexion"
+              }
+            >
+              <button
+                className="modal-close icon"
+                aria-label="Fermer"
+                onClick={() => show(null)}
+              >
+                <X size={20} />
+              </button>
+              <PageBoundary resetKey={dialog}>
+                <Suspense fallback={loading}>
+                  <PanelFocus panel={panel} />
                   {panelBody(dialog)}
-                </section>
-              </Suspense>
-            </PageBoundary>
+                </Suspense>
+              </PageBoundary>
+            </section>
           </div>
         )}
+        </div>
         <nav className="tab-bar" aria-label="Onglets">
           {PHONE_TABS.map(({ id, label, short, Icon }) => {
             const selected = section === id;

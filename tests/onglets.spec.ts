@@ -263,3 +263,49 @@ test("« Plus » ouvre le menu de toutes les pages et lui rend le focus ; l’en
     sidebar.getByRole("button", { name: "Recherche", exact: true }),
   ).toHaveAttribute("aria-current", "page");
 });
+
+test("les préférences restent fermables pendant le chargement et en cas d’échec", async ({
+  page,
+}) => {
+  let fail!: () => void;
+  const pending = new Promise<void>((resolve) => {
+    fail = resolve;
+  });
+  await page.route("**/chunks/secondary-pages-*.js", async (route) => {
+    await pending;
+    await route.abort();
+  });
+  await page.goto("/");
+  await expect(page.getByRole("textbox", { name: "Message" })).toBeVisible();
+  const settings = page.getByRole("button", { name: "Ouvrir les préférences" });
+  await settings.click();
+  const close = page.getByRole("button", { name: "Fermer", exact: true });
+  try {
+    await expect(page.getByText("Chargement…", { exact: true })).toBeVisible();
+    await expect(close).toBeVisible();
+  } finally {
+    fail();
+  }
+  await expect(
+    page.getByText("Impossible de charger cette vue."),
+  ).toBeVisible();
+  await close.click();
+  await expect(settings).toBeFocused();
+});
+
+test("ouvrir les préférences garde la hauteur disponible du fil", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await expect(page.getByRole("textbox", { name: "Message" })).toBeVisible();
+  const thread = page.locator(".route-view");
+  for (const width of [390, 1280]) {
+    await page.setViewportSize({ width, height: 740 });
+    const height = await thread.evaluate((node) => node.clientHeight);
+    await page.getByRole("button", { name: "Ouvrir les préférences" }).click();
+    await expect(page.getByRole("dialog")).toBeVisible();
+    expect(await thread.evaluate((node) => node.clientHeight)).toBe(height);
+    await page.keyboard.press("Escape");
+    await expect(thread).toBeVisible();
+  }
+});

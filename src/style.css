@@ -1563,6 +1563,10 @@ pre {
   min-height: 0;
   overflow: auto;
 }
+.route-stack {
+  position: relative;
+}
+.route-stack,
 .route-view {
   display: flex;
   flex-direction: column;
