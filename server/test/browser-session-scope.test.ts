@@ -21,6 +21,7 @@ import { mkdtempSync } from './fixtures/temp.js';
 import { PUBLIC_LOOKUP } from './fixtures/fake-session-driver.js';
 import { UNDO_V29 } from './fixtures/undo-v29.js';
 import { mascots } from './fixtures/tools-app.js';
+import { sessionFetch as fetch } from './fixtures/pc-session.js';
 
 // The « Navigateur des Bots » belongs to one PC conversation of one Bot. Every refusal here is checked on the driver too:
 // a refused call starts nothing, reads nothing and asks nothing.

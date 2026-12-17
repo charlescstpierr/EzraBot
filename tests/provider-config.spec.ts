@@ -1,42 +1,43 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { mkdirSync, readdirSync, renameSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { expect, test, type Page } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
+import { qaCookie, qaReady, qaServerTest, qaStorageWith } from "./fixtures/pc-login";
 
 // The real compiled store, routers, admission and provider desk, started by tests/fixtures/providers-server.mjs.
 // The keyring is an in-memory stand-in for the desktop's encrypted vault; the local server is a fake Ollama on 127.0.0.1.
 // Every key here is synthetic. Screenshots and the video go outside the repository, to /tmp/ezrabot-proof-152/.
 
 const QA = "http://127.0.0.1:4388";
+// This spec starts its own QA server: each test signs in on it through its login route.
+const test = qaServerTest(startQaServer, stopQaServer);
+test.use({ storageState: async ({}, use) => use(await qaStorageWith(4388)) });
 const OLLAMA = "http://127.0.0.1:4387/v1";
 const KEY = "sk-test-ui-vault-123456";
 const LOCAL_KEY = "vllm-test-ui-local-123456";
 const PROOF = process.env.EZRABOT_PROOF_DIR ?? "/tmp/ezrabot-proof-152";
 
 let server: ChildProcess;
-test.beforeAll(async () => {
+async function startQaServer(): Promise<void> {
   server = spawn(process.execPath, ["tests/fixtures/providers-server.mjs"], {
     stdio: "inherit",
   });
   await expect
     .poll(
       () =>
-        fetch(`${QA}/api/view`).then(
-          (r) => r.ok,
-          () => false,
-        ),
+        qaReady(4388),
       { timeout: 30_000 },
     )
     .toBe(true);
-});
-test.afterAll(async () => {
+}
+async function stopQaServer(): Promise<void> {
   if (!server || server.exitCode !== null || server.signalCode !== null) return;
   const exited = new Promise((done) => server.once("exit", done));
   server.kill("SIGTERM");
   const timer = setTimeout(() => server.kill("SIGKILL"), 10_000);
   await exited;
   clearTimeout(timer);
-});
+}
 
 async function shots(page: Page, name: string) {
   mkdirSync(PROOF, { recursive: true });
@@ -82,6 +83,7 @@ test("Préférences → Fournisseurs IA : OpenAI puis Ollama activés à chaud, 
   test.setTimeout(90_000);
   rmSync(join(PROOF, "video"), { recursive: true, force: true });
   const context = await browser.newContext({
+    storageState: await qaStorageWith(4388),
     viewport: { width: 1280, height: 1500 },
     recordVideo: {
       dir: join(PROOF, "video"),
@@ -206,7 +208,7 @@ test("Préférences → Fournisseurs IA : OpenAI puis Ollama activés à chaud, 
   await expect(openaiAgain.getByLabel("Clé API OpenAI")).toHaveValue("");
   await shots(page, "06-apres-retrait");
 
-  const diagnostics = (await (await fetch(`${QA}/api/diagnostics`)).json()) as {
+  const diagnostics = (await (await fetch(`${QA}/api/diagnostics`, { headers: { cookie: await qaCookie(4388) } })).json()) as {
     providers: { engine: string; configured: boolean }[];
   };
   expect(
@@ -239,6 +241,7 @@ test("Fournisseurs IA : xAI (Grok) par connexion à code, puis la Passerelle API
   test.setTimeout(90_000);
   const GATEWAY_KEY = "aws-bedrock-qa-ui-key-123456";
   const context = await browser.newContext({
+    storageState: await qaStorageWith(4388),
     viewport: { width: 1280, height: 1600 },
   });
   const page = await context.newPage();

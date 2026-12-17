@@ -11,7 +11,7 @@ import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
-import { census, check, connect, freePort, hangingEngine, launch, mainEval, runningMission, sleep, timeLimit, waitGone } from './smoke-electron.mjs';
+import { census, check, connect, freePort, hangingEngine, launch, mainEval, runningMission, sleep, timeLimit, waitGone, windowCookie } from './smoke-electron.mjs';
 import { startFeed } from './update-feed.mjs';
 
 const here = fileURLToPath(new URL('..', import.meta.url));
@@ -329,7 +329,8 @@ async function main() {
   await run.page.screenshot({ path: shot('redemarrer') });
 
   // 6. A mission is running: « Redémarrer » asks, the safe answer is the default, nothing stops meanwhile.
-  await runningMission(origin, engine.project);
+  const cookie = await windowCookie(run.inspect, origin);
+  await runningMission(origin, engine.project, cookie);
   mark = run.app.events.length;
   ui = await button(run.cdp);
   const restartAt = await ui.centre(ui.main);
@@ -338,13 +339,13 @@ async function main() {
   check(asked.active >= 1, `mission en cours : la question s’ouvre (${asked.active} travail en cours)`);
   await sleep(1500);
   if (screen(shot('question'))) console.log(`# capture de l’écran avec la question : ${shot('question')}`);
-  let missions = await (await fetch(`${origin}/api/agents/view`)).json();
+  let missions = await (await fetch(`${origin}/api/agents/view`, { headers: { cookie } })).json();
   check(run.app.child.exitCode === null && missions.missions.some(mission => mission.status === 'running'), 'sans réponse, rien ne s’arrête : la mission tourne toujours');
   pressKeys('Return');
   await eventAfter(run.app, 'update-restart-deferred', mark);
   await sleep(500);
   ui = await button(run.cdp);
-  missions = await (await fetch(`${origin}/api/agents/view`)).json();
+  missions = await (await fetch(`${origin}/api/agents/view`, { headers: { cookie } })).json();
   check(ui.label === 'Redémarrer' && missions.missions.some(mission => mission.status === 'running'),
     'Entrée choisit « Plus tard » : la mission tourne, le bouton Redémarrer reste');
   check(!run.app.events.slice(mark).some(event => event.event === 'update-restart'), 'aucun redémarrage sans accord');

@@ -90,7 +90,7 @@ const KEY_BUSY = 'Une autre modification de la clé Composio est en cours. Atten
 const KEY_NOT_SAVED = 'La clé n’a pas pu être enregistrée dans le trousseau sécurisé. Rien n’a changé.';
 const KEY_NOT_REMOVED = 'La clé n’a pas pu être retirée du trousseau sécurisé. Rien n’a changé.';
 
-const CALLBACK_PAGE = `<!doctype html><html lang="fr"><head><meta charset="utf-8"><title>Retour à EzraBot</title></head>
+export const CALLBACK_PAGE = `<!doctype html><html lang="fr"><head><meta charset="utf-8"><title>Retour à EzraBot</title></head>
 <body><p>Vous pouvez fermer cet onglet et revenir à EzraBot. Utilisez « Vérifier la connexion » pour connaître son état.</p></body></html>`;
 
 /** What an inline service read gives back to the model: the bounded, redacted result, framed as external data. */

@@ -4,6 +4,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { pcInProcess } from './lib/pc-session.mjs';
 import { browser, delay, until } from './lib/browser.mjs';
 
 // Drives the real React Native web client against isolated HTTP routes and SQLite, with controlled model boundaries.
@@ -14,6 +15,7 @@ const shots = resolve(process.argv[3] ?? join(build, 'shots'));
 const clientDir = resolve(process.env.MINO_VERIFY_CLIENT_DIR ?? join(build, 'mobile/dist'));
 mkdirSync(shots, { recursive: true });
 const imp = path => import(join(build, 'dist/src', path));
+const { createPcSessions } = await imp('pc-session.js');
 const [{ openStore }, { openDevices }, { createBrowserAdmission }, { createHttpServer }, { createDeviceServer }, { createWorker }, { loadMascots }, { openMissions }, { createAgentEngine }, { createAgentWorker }, { createAgentRoutes }] = await Promise.all(
   ['store.js', 'devices.js', 'web-admission.js', 'http.js', 'device-http.js', 'worker.js', 'domain.js', 'missions.js', 'agent-engine.js', 'agent-worker.js', 'agent-http.js'].map(imp));
 
@@ -70,7 +72,7 @@ const agentWorker = createAgentWorker({ missions, engine: agentEngine });
 const agents = createAgentRoutes({ missions, worker: agentWorker, engine: agentEngine, longPollMs: 800,
   coordination: { bot: botId => store.leadCandidate(botId), origin: messageId => store.missionOrigin(messageId) } });
 const csrf = randomBytes(32).toString('hex');
-const local = createHttpServer({ store, devices, browserAdmission: admission, agents, worker, engine: chatEngine(), root: build, port: adminPort, csrfToken: csrf });
+const local = createHttpServer({ sessions: pcInProcess(createPcSessions, adminPort), store, devices, browserAdmission: admission, agents, worker, engine: chatEngine(), root: build, port: adminPort, csrfToken: csrf });
 const tls = createDeviceServer({ store, devices, browserAdmission: admission, agents, worker, engine: chatEngine(), publicUrl: base, cert: readFileSync(join(dir, 'cert.pem'), 'utf8'), key: readFileSync(join(dir, 'key.pem'), 'utf8'), browserClientDir: clientDir, longPollMs: 800 });
 const post = async (path, body) => (await fetch(admin + path, { method: 'POST', headers: { origin: admin, 'content-type': 'application/json', 'x-mino-csrf': csrf }, body: JSON.stringify(body) })).json();
 

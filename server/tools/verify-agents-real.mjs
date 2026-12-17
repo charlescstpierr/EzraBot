@@ -5,6 +5,7 @@ import { homedir, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import assert from 'node:assert/strict';
+import { pcChild } from './lib/pc-session.mjs';
 
 // Real Codex executor run through Mino's HTTP API, on throwaway data and a throwaway git repo.
 // Usage: node tools/verify-agents-real.mjs <build-root>   (build-root from tools/build-isolated.sh; never the served dist)
@@ -34,8 +35,9 @@ execFileSync('git', ['-c', 'user.email=verify@mino.local', '-c', 'user.name=veri
 
 function startServer() {
   const child = spawn(process.execPath, [join(build, 'dist/src/main.js')], {
-    cwd: build, env: { ...process.env, MINO_DATA_DIR: dataDir, MINO_PORT: String(port), MINO_DEVICE_URL: '' }, stdio: ['ignore', 'pipe', 'pipe'],
+    cwd: build, env: { ...process.env, MINO_DATA_DIR: dataDir, MINO_PORT: String(port), MINO_DEVICE_URL: '' }, stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
   });
+  pcChild(child, port);
   let out = '';
   child.stdout.on('data', chunk => { out += chunk; });
   child.stderr.on('data', chunk => { out += chunk; });

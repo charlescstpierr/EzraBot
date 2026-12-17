@@ -13,6 +13,7 @@ execFileSync('npm', ['run', 'build'], { cwd: root, env, stdio: 'inherit', timeou
 const { openStore } = await import('../server/dist/src/store.js');
 const { loadMascots } = await import('../server/dist/src/domain.js');
 const { createHttpServer } = await import('../server/dist/src/http.js');
+const { createPcSessions } = await import('../server/dist/src/pc-session.js');
 const { openMissions } = await import('../server/dist/src/missions.js');
 const { createAgentRoutes } = await import('../server/dist/src/agent-http.js');
 const directory = await mkdtemp(join(tmpdir(), 'ezra-demo-'));
@@ -69,12 +70,15 @@ try {
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   const port = server.address().port;
-  const handler = createHttpServer({ store, worker, engine, agents, root: resolve(root, 'server'), port, csrfToken: 'demo-offline' });
+  const sessions = createPcSessions({ port });
+  const handler = createHttpServer({ sessions, store, worker, engine, agents, root: resolve(root, 'server'), port, csrfToken: 'demo-offline' });
   server.on('request', (request, response) => handler.emit('request', request, response));
   const origin = `http://127.0.0.1:${port}`;
   browser = await chromium.launch({ args: ['--disable-gpu'], env: { ...env, TMPDIR: directory } });
   const context = await browser.newContext({ viewport: { width: 1200, height: 750 },
     reducedMotion: 'reduce', locale: 'fr-CA', timezoneId: 'UTC', serviceWorkers: 'block' });
+  // The demo window opens already signed in, as the desktop app does.
+  await context.addCookies([{ name: sessions.cookieName, value: sessions.open(), url: origin, httpOnly: true, sameSite: 'Strict' }]);
   await context.route('**/*', (route) => new URL(route.request().url()).origin === origin
     ? route.continue() : route.abort('blockedbyclient'));
   const page = await context.newPage();

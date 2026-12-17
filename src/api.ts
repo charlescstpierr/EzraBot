@@ -135,6 +135,10 @@ export async function getAppView(
     ));
   signal?.throwIfAborted();
   if (response.status === 304 && known) return known.view;
+  if (response.status === 401) {
+    location.replace("/login");
+    throw Error("Connexion requise. Ouvrez EzraBot avec votre lien de connexion.");
+  }
   if (!response.ok)
     throw Error(
       `Service indisponible (${response.status}). Vos données restent sur le PC.`,

@@ -336,7 +336,7 @@ Pour vérifier la chaîne complète, le propriétaire :
 - Les journaux du guichet contiennent une action, un succès et une catégorie. Rien d’autre.
 - Une demande de connexion garde le nom du service et le lien lancé. L’adresse de connexion existe seulement dans la réponse HTTP du lancement et dans la page qui l’a reçue. Elle n’est jamais écrite dans un message, le contexte du modèle, la base ou un journal.
 - Le modèle ne reçoit ni catalogue, ni compte, ni lien, ni état de connexion.
-- Les routes `/api/tools/*` demandent le jeton de session du PC. Les écritures demandent aussi l’origine exacte. Seul le retour de connexion `/api/tools/callback` est ouvert ; il ne fait que relire le compte chez le fournisseur.
+- Les routes `/api/tools/*` exigent la session du PC. Les écritures exigent aussi l’origine locale et le jeton CSRF. Lors du retour depuis le fournisseur, le navigateur peut omettre le cookie de session. Dans ce cas, `GET /api/tools/callback` répond 401 et affiche une consigne pour revenir à EzraBot. Il ne consulte aucun compte. Pendant ce temps, la fenêtre connectée vérifie la liaison auprès du fournisseur. Vous pouvez aussi choisir « Vérifier la connexion ».
 
 
 ## Journal de décisions

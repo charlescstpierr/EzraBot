@@ -6,6 +6,7 @@ import {join} from 'node:path';
 import {createInterface} from 'node:readline';
 import {createHash} from 'node:crypto';
 import {htmlDocument} from '../dist/src/html-artifact.js';
+import { pcChild } from './lib/pc-session.mjs';
 
 assert(!process.env.MINO_CODEX_BIN,'La preuve réelle exige le Codex officiel.');
 const root=new URL('../',import.meta.url);
@@ -18,7 +19,8 @@ const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 async function until(read,predicate,timeout=180000){const end=Date.now()+timeout;while(Date.now()<end){const v=await read();if(predicate(v))return v;await delay(100)}throw Error('Délai de vérification dépassé')}
 const view=async()=>(await(await fetch(base+'/api/view?after=-1')).json());
 async function start(){
-  const child=spawn(process.execPath,['dist/src/main.js'],{cwd:root,env:{...process.env,MINO_DATA_DIR:dir,MINO_PORT:String(port)},stdio:['ignore','pipe','pipe']});
+  const child=spawn(process.execPath,['dist/src/main.js'],{cwd:root,env:{...process.env,MINO_DATA_DIR:dir,MINO_PORT:String(port)},stdio:['ignore','pipe','pipe','ipc']});
+  pcChild(child, port);
   child.stderr.resume();const exited=new Promise(resolve=>{child.once('exit',resolve);child.once('error',resolve)});
   try{
     await new Promise((resolve,reject)=>{

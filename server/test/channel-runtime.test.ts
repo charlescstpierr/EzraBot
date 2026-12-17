@@ -26,6 +26,7 @@ import { createHttpServer } from '../src/http.js';
 import type { EngineStatus } from '../src/protocol.js';
 import { openStore } from '../src/store.js';
 import { createWorker } from '../src/worker.js';
+import { pcSession, sessionFetch as fetch } from './fixtures/pc-session.js';
 
 const root = resolve(fileURLToPath(new URL('../..', import.meta.url)));
 const TG_TOKEN = '987654321:RUNTIME-secret_token-ne-doit-jamais-fuir';
@@ -198,7 +199,7 @@ async function httpWith(channels: ChannelRuntime | undefined) {
   const store = openLocalStore();
   const engine = echoEngine();
   const worker = createWorker({ store, engines: { chat: engine, doc: engine } });
-  const server = createHttpServer({ store, worker, engine, port, root, csrfToken: CSRF, ...(channels ? { channels } : {}) });
+  const server = createHttpServer({ sessions: pcSession(port).sessions, store, worker, engine, port, root, csrfToken: CSRF, ...(channels ? { channels } : {}) });
   await new Promise<void>((r) => server.listen(port, '127.0.0.1', r));
   const base = `http://127.0.0.1:${port}`;
   return {

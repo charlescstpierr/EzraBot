@@ -13,6 +13,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { createServer } from "node:http";
 import { createHttpServer } from "../server/dist/src/http.js";
+import { qaSessions } from "../tests/fixtures/qa-login.mjs";
 import { openStore } from "../server/dist/src/store.js";
 import { loadMascots } from "../server/dist/src/domain.js";
 import { createWorker } from "../server/dist/src/worker.js";
@@ -224,6 +225,7 @@ if (process.env.MINO_QA_PREVIEW === "1") {
     attemptId: "a_apercu",
   });
 }
+const login = qaSessions(port);
 const pc = createHttpServer({
   store,
   worker,
@@ -231,6 +233,7 @@ const pc = createHttpServer({
   root,
   port,
   csrfToken: "test-only-token",
+  sessions: login.sessions,
   agents,
   actions: desk,
   live,
@@ -272,9 +275,10 @@ const server = ingress
 const routineClock = setInterval(() => {
   if (store.tickRoutines(startedAt) > 0) worker.kick();
 }, 1000);
-server.listen(port, "127.0.0.1", () =>
-  console.log(`QA http://127.0.0.1:${port} — isolated, no AI calls`),
-);
+server.listen(port, "127.0.0.1", () => {
+  login.publish();
+  console.log(`QA http://127.0.0.1:${port} — isolated, no AI calls`);
+});
 async function stop() {
   try {
     clearInterval(routineClock);
@@ -289,6 +293,7 @@ async function stop() {
     missions.close();
   } finally {
     rmSync(data, { recursive: true, force: true });
+    login.remove();
     for (const path of [clockFile, ...(withEvents ? [ownerFile] : [])])
       rmSync(path, { force: true });
   }

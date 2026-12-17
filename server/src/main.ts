@@ -11,6 +11,7 @@ import { createClaudeEngine } from './claude-engine.js';
 import { API_ENGINE_KINDS } from './protocol.js';
 import { createLiveHub } from './live.js';
 import { createHttpServer } from './http.js';
+import { createPcSessions, deliverPcLogin } from './pc-session.js';
 import { openStore, StoreLockedError, type Store } from './store.js';
 import { createWorker } from './worker.js';
 import type { Devices } from './devices.js';
@@ -366,6 +367,8 @@ const integrationsDesk = createIntegrationsDesk({
 });
 // Before any port opens: a request never sees an integration half restored.
 await integrationsDesk.restore();
+// The sessions of this run: a restart closes them all. The login goes to the desktop app's channel or to the terminal.
+const pcSessions = createPcSessions({ port });
 const server = createHttpServer({
   store, worker, engine, port, root, log,
   devices: () => devices ?? integrationsRuntime.devices(),
@@ -383,6 +386,7 @@ const server = createHttpServer({
   integrationsConfig: integrationsDesk,
   desktopBridge,
   csrfToken: randomBytes(32).toString('hex'),
+  sessions: pcSessions,
 });
 
 const ingress = eventConfig
@@ -408,6 +412,7 @@ const browserIdleClock = browserSessions ? setInterval(() => void browserSession
 
 server.on('error', error => fail(`Le serveur n’a pas pu démarrer sur 127.0.0.1:${port} (${'code' in error ? String(error.code) : 'erreur'}).`));
 server.listen(port, '127.0.0.1', () => {
+  log({ event: 'pc-login', delivery: deliverPcLogin(pcSessions, ipcChannel ? { send: message => process.send!(message) } : {}) });
   log({ event: 'ready', url: `http://127.0.0.1:${port}`, dataDir, chatCapacity, chatEngine, chatEngines: engine.kinds });
   if (chatEngine === 'xai' || (chatEngine === 'compatible' && engine.status().state === 'ready')) log({ event: 'engine', state: engine.status().state });
   else void engine.catalog().then(status => log({ event: 'engine', state: status.state }));

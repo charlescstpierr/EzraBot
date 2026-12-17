@@ -14,6 +14,7 @@ import type { LiveFacts } from '../src/tool-ledger.js';
 import { ACCOUNT_A, FETCH_EMAILS, SEND_EMAIL, createFakeProvider } from './fixtures/fake-composio.js';
 import { find, mascots, rid, start } from './fixtures/tools-app.js';
 import { viewTypes } from './fixtures/view-types.js';
+import { sessionFetch as fetch } from './fixtures/pc-session.js';
 
 test('from a chat message to a real bot report: connect, grant, propose, approve exactly, send once, report in the same thread', async () => {
   const app = await start();
