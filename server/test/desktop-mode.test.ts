@@ -12,7 +12,7 @@ import { builtinReads } from '../src/builtin-reads.js';
 import { createBrowserSessionRegistry } from '../src/browser-session.js';
 import { createBrowserSessionTools } from '../src/browser-session-tools.js';
 import {
-  createDesktopModeRegistry, serveDesktopModeIpc, type DesktopModeChannel, type DesktopModeEnd, type DesktopModeIpcEnded,
+  createDesktopModeRegistry, DESKTOP_MODE_IDLE_MS, serveDesktopModeIpc, type DesktopModeChannel, type DesktopModeEnd, type DesktopModeIpcEnded,
   type DesktopModeIpcReply, type DesktopModeRegistry, type DesktopModeTicket, type LiveConversation,
 } from '../src/desktop-mode.js';
 import { engineFailure, loadMascots, type EngineOutcome } from '../src/domain.js';
@@ -86,10 +86,9 @@ const opened = (registry: DesktopModeRegistry, botId: string, threadId: string) 
   if (!result.ok) throw new Error('not opened');
   return result.session;
 };
-/** What the HTTP route gives the store for a message of the PC chat that names `ref`. */
-const say = (store: Store, ticket: DesktopModeTicket, fields: { botId: string; threadId?: string; text: string; ref: string; requestId?: string; entry?: RequestEntry; mentions?: never[] }) => {
-  const { ref, entry = 'pc', requestId = rid(), ...message } = fields;
-  return store.dispatch({ type: 'message.say', requestId, attachments: [], desktopMode: ref, ...message }, { activeWorkIds: [], entry, desktopMode: ticket });
+const say = (store: Store, ticket: DesktopModeTicket, fields: { botId: string; threadId?: string; text: string; requestId?: string; entry?: RequestEntry; mentions?: never[] }) => {
+  const { entry = 'pc', requestId = rid(), ...message } = fields;
+  return store.dispatch({ type: 'message.say', requestId, attachments: [], desktopMode: true, ...message }, { activeWorkIds: [], entry, desktopMode: ticket });
 };
 /** The stored provenance of a work. The store locks its file: read it once the store is closed. */
 const origin = (path: string, workId: string) => {
@@ -197,7 +196,7 @@ test('a message of the mode stays with the Bot of its thread, keeps its mark, an
 
     const session = opened(s.registry, 'pixel', 'pixel');
     ref = session.ref;
-    const result = ok(say(s.store, s.registry.ticket(session.ref), { botId: 'pixel', text: 'Bonjour en mode bureau', ref: session.ref }));
+    const result = ok(say(s.store, s.registry.ticket(session.ref), { botId: 'pixel', text: 'Bonjour en mode bureau' }));
     assert(result.kind === 'message');
     workId = result.workId;
     const claim = s.store.claimNext('chat');
@@ -230,18 +229,18 @@ test('a fake reference, a closed mode, another route, another thread, an implici
     const live = () => s.registry.ticket(session.ref);
     const before = s.store.view().messages.length;
     const cases: [string, () => DispatchOutcome][] = [
-      ['invalid_transition', () => say(s.store, s.registry.ticket('f'.repeat(43)), { botId: 'pixel', threadId: second, text: 'faux', ref: 'f'.repeat(43) })],
-      ['invalid_transition', () => say(s.store, live(), { botId: 'pixel', threadId: second, text: 'téléphone', ref: session.ref, entry: 'device' })],
-      ['invalid_command', () => say(s.store, live(), { botId: 'pixel', threadId: 'pixel', text: 'autre fil', ref: session.ref })],
-      ['invalid_command', () => say(s.store, live(), { botId: 'pixel', text: 'premier fil implicite', ref: session.ref })],
-      ['invalid_command', () => say(s.store, live(), { botId: 'nova', text: 'autre Bot', ref: session.ref })],
+      ['invalid_transition', () => say(s.store, s.registry.ticket('f'.repeat(43)), { botId: 'pixel', threadId: second, text: 'faux' })],
+      ['invalid_transition', () => say(s.store, live(), { botId: 'pixel', threadId: second, text: 'téléphone', entry: 'device' })],
+      ['invalid_command', () => say(s.store, live(), { botId: 'pixel', threadId: 'pixel', text: 'autre fil' })],
+      ['invalid_command', () => say(s.store, live(), { botId: 'pixel', text: 'premier fil implicite' })],
+      ['invalid_command', () => say(s.store, live(), { botId: 'nova', text: 'autre Bot' })],
       ['invalid_command', () => s.store.dispatch({
-        type: 'message.say', requestId: rid(), botId: 'pixel', threadId: second, text: '@Nova', attachments: [], mentions: [{ botId: 'nova', start: 0, end: 5 }], desktopMode: session.ref,
+        type: 'message.say', requestId: rid(), botId: 'pixel', threadId: second, text: '@Nova', attachments: [], mentions: [{ botId: 'nova', start: 0, end: 5 }], desktopMode: true,
       }, { activeWorkIds: [], entry: 'pc', desktopMode: live() })],
       ['invalid_command', () => s.store.dispatch({
-        type: 'message.say', requestId: rid(), botId: 'pixel', threadId: second, text: 'relis', attachments: [], reviewerBotId: 'nova', desktopMode: session.ref,
+        type: 'message.say', requestId: rid(), botId: 'pixel', threadId: second, text: 'relis', attachments: [], reviewerBotId: 'nova', desktopMode: true,
       }, { activeWorkIds: [], entry: 'pc', desktopMode: live() })],
-      ['invalid_transition', () => s.store.dispatch({ type: 'message.say', requestId: rid(), botId: 'pixel', threadId: second, text: 'sans route', attachments: [], desktopMode: session.ref })],
+      ['invalid_transition', () => s.store.dispatch({ type: 'message.say', requestId: rid(), botId: 'pixel', threadId: second, text: 'sans route', attachments: [], desktopMode: true })],
     ];
     for (const [code, run] of cases) assert.equal(refusal(run()), code);
     assert.equal(s.store.view().messages.length, before, 'nothing was created');
@@ -249,39 +248,46 @@ test('a fake reference, a closed mode, another route, another thread, an implici
 
     // The first thread is implicit when the mode runs on it.
     const first = opened(s.registry, 'pixel', 'pixel');
-    assert.equal(ok(say(s.store, s.registry.ticket(first.ref), { botId: 'pixel', text: 'premier fil', ref: first.ref })).kind, 'message');
+    assert.equal(ok(say(s.store, s.registry.ticket(first.ref), { botId: 'pixel', text: 'premier fil' })).kind, 'message');
     assert.deepEqual(inThread(s.store, 'pixel').at(-1), ['user', 'premier fil']);
-    assert.equal(refusal(say(s.store, s.registry.ticket(session.ref), { botId: 'pixel', threadId: second, text: 'ancien mode', ref: session.ref })), 'invalid_transition');
+    assert.equal(refusal(say(s.store, s.registry.ticket(session.ref), { botId: 'pixel', threadId: second, text: 'ancien mode' })), 'invalid_transition');
   } finally {
     await s.close();
   }
 });
 
-test('the same requestId with and without the mode conflicts, and a replay keeps the first provenance even after the mode ends', async () => {
+test('the same requestId with and without the mode conflicts, and reopening the mode replays idempotently without changing provenance', async () => {
   const s = space();
   const works = { plain: '', marked: '' };
+  let firstMark = '';
   try {
     const session = opened(s.registry, 'pixel', 'pixel');
     const plain = rid();
     const first = ok(s.store.dispatch({ type: 'message.say', requestId: plain, botId: 'pixel', text: 'même texte', attachments: [] }, { activeWorkIds: [], entry: 'pc' }));
     assert(first.kind === 'message');
-    assert.equal(refusal(say(s.store, s.registry.ticket(session.ref), { botId: 'pixel', text: 'même texte', ref: session.ref, requestId: plain })), 'request_conflict');
+    assert.equal(refusal(say(s.store, s.registry.ticket(session.ref), { botId: 'pixel', text: 'même texte', requestId: plain })), 'request_conflict');
     works.plain = first.workId;
 
     const marked = rid();
-    const sent = ok(say(s.store, s.registry.ticket(session.ref), { botId: 'pixel', text: 'autre texte', ref: session.ref, requestId: marked }));
+    const firstTicket = s.registry.ticket(session.ref);
+    assert(firstTicket.state === 'live');
+    firstMark = firstTicket.id;
+    const sent = ok(say(s.store, firstTicket, { botId: 'pixel', text: 'autre texte', requestId: marked }));
     assert(sent.kind === 'message');
     works.marked = sent.workId;
     assert.equal(refusal(s.store.dispatch({ type: 'message.say', requestId: marked, botId: 'pixel', text: 'autre texte', attachments: [] }, { activeWorkIds: [], entry: 'pc' })), 'request_conflict');
+
     s.registry.leave(session.ref);
-    const replay = say(s.store, s.registry.ticket(session.ref), { botId: 'pixel', text: 'autre texte', ref: session.ref, requestId: marked });
-    assert.deepEqual([replay.ok, replay.ok && replay.replayed, replay.ok && replay.result], [true, true, sent], 'the send book replays what was recorded');
+    assert.equal(refusal(say(s.store, s.registry.ticket(session.ref), { botId: 'pixel', text: 'autre texte', requestId: marked })), 'invalid_transition', 'a closed mode cannot replay');
+    const reopened = opened(s.registry, 'pixel', 'pixel');
+    const replay = say(s.store, s.registry.ticket(reopened.ref), { botId: 'pixel', text: 'autre texte', requestId: marked });
+    assert.deepEqual([replay.ok, replay.ok && replay.replayed, replay.ok && replay.result], [true, true, sent], 'reopening desktop mode reconciles the same requestId idempotently');
     assert.equal(s.store.view().messages.filter(m => m.text === 'autre texte').length, 1);
   } finally {
     await s.close();
   }
   assert.equal(origin(s.path, works.plain)?.mode, null, 'the plain request keeps no mark');
-  assert.match(String(origin(s.path, works.marked)?.mode), /^dm_/);
+  assert.equal(origin(s.path, works.marked)?.mode, firstMark, 'replaying through a reopened session preserves the initial mark');
 });
 
 test('a retry from the phone keeps the mark and gets no tool; an engine change during the reply ends the mode', async () => {
@@ -289,7 +295,7 @@ test('a retry from the phone keeps the mark and gets no tool; an engine change d
   let workId = '';
   try {
     const session = opened(s.registry, 'pixel', 'pixel');
-    const sent = ok(say(s.store, s.registry.ticket(session.ref), { botId: 'pixel', text: 'Bonjour', ref: session.ref }));
+    const sent = ok(say(s.store, s.registry.ticket(session.ref), { botId: 'pixel', text: 'Bonjour' }));
     assert(sent.kind === 'message');
     workId = sent.workId;
     const failed = s.store.claimNext('chat');
@@ -303,7 +309,7 @@ test('a retry from the phone keeps the mark and gets no tool; an engine change d
     // The reply is under way when the Bot moves to another engine: the mode ends, the reply still lands in its thread.
     ok(s.store.dispatch({ type: 'bot.configure', requestId: rid(), botId: 'pixel', model: null, effort: null, speed: 'standard', engine: 'claude' }, { activeWorkIds: [], entry: 'pc', checkedEngine: 'claude' }));
     assert.deepEqual(s.ended, [[1, 'engine']]);
-    assert.equal(refusal(say(s.store, s.registry.ticket(session.ref), { botId: 'pixel', text: 'Suite', ref: session.ref })), 'invalid_transition');
+    assert.equal(refusal(say(s.store, s.registry.ticket(session.ref), { botId: 'pixel', text: 'Suite' })), 'invalid_transition');
     s.store.finishJob(retried, answered('Réponse après relance.'));
     assert.deepEqual(inThread(s.store, 'pixel'), [['user', 'Bonjour'], ['assistant', 'Réponse après relance.']]);
   } finally {
@@ -322,7 +328,7 @@ test('Mino and Pixel, two threads each: the mode follows one exact thread, its c
     s.store.finishJob(s.store.claimNext('chat')!, answered('Noté au premier fil.'));
 
     const pixel = opened(s.registry, 'pixel', threads.pixel);
-    const ask = (text: string) => say(s.store, s.registry.ticket(pixel.ref), { botId: 'pixel', threadId: threads.pixel, text, ref: pixel.ref });
+    const ask = (text: string) => say(s.store, s.registry.ticket(pixel.ref), { botId: 'pixel', threadId: threads.pixel, text });
     ok(ask('Le mot du jour est lanterne.'));
     s.store.finishJob(s.store.claimNext('chat')!, answered('Retenu : lanterne.'));
     ok(ask('Quel est le mot du jour ?'));
@@ -340,7 +346,7 @@ test('Mino and Pixel, two threads each: the mode follows one exact thread, its c
     const mino = opened(s.registry, 'mino', threads.mino);
     assert.deepEqual(s.ended, [[1, 'replaced']]);
     assert.equal(refusal(ask('Encore là ?')), 'invalid_transition');
-    ok(say(s.store, s.registry.ticket(mino.ref), { botId: 'mino', threadId: threads.mino, text: 'Bonjour Mino', ref: mino.ref }));
+    ok(say(s.store, s.registry.ticket(mino.ref), { botId: 'mino', threadId: threads.mino, text: 'Bonjour Mino' }));
     s.store.finishJob(s.store.claimNext('chat')!, answered('Bonjour.'));
     assert.deepEqual(inThread(s.store, threads.mino), [['user', 'Bonjour Mino'], ['assistant', 'Bonjour.']]);
     assert.deepEqual(inThread(s.store, 'mino'), []);
@@ -358,7 +364,7 @@ test('after a restart no mode comes back: the new registry knows no old referenc
   try {
     const session = opened(s.registry, 'pixel', 'pixel');
     const restarted = createDesktopModeRegistry({ spaceId: 'espace-essai', conversation: (b, t) => s.store.liveConversation(b, t), onEnd: () => {} });
-    assert.equal(refusal(say(s.store, restarted.ticket(session.ref), { botId: 'pixel', text: 'Après redémarrage', ref: session.ref })), 'invalid_transition');
+    assert.equal(refusal(say(s.store, restarted.ticket(session.ref), { botId: 'pixel', text: 'Après redémarrage' })), 'invalid_transition');
     assert.equal(s.store.view().messages.length, 0);
   } finally {
     await s.close();
@@ -385,5 +391,90 @@ test('a v29 database gains an empty desktop mode mark on every request, and the 
     assert.throws(() => insert('pc', 'reference'), /CHECK/, 'the mark is a session id, never a reference');
   } finally {
     raw.close();
+  }
+});
+
+test('the registry expires immediately at the injected clock deadline before the timer fires', () => {
+  let clock = 1_000;
+  const ended: [number, DesktopModeEnd][] = [];
+  const registry = createDesktopModeRegistry({
+    spaceId: 's',
+    now: () => clock,
+    conversation: () => ({ botName: 'Pixel', engine: 'codex' }),
+    onEnd: (g, r) => ended.push([g, r]),
+  });
+  const first = opened(registry, 'pixel', 'pixel');
+  clock += DESKTOP_MODE_IDLE_MS + 1;
+  assert.deepEqual(registry.ticket(first.ref), { state: 'closed' });
+  assert.deepEqual(ended, [[1, 'expired']]);
+
+  const second = opened(registry, 'pixel', 'pixel');
+  clock += DESKTOP_MODE_IDLE_MS;
+  registry.sweep();
+  assert.deepEqual(ended, [[1, 'expired'], [2, 'expired']]);
+  assert.deepEqual(registry.ticket(second.ref), { state: 'closed' });
+});
+
+test('unexpected engine outputs in desktop mode (connection, deliverable, handoff) leave only the chat reply, even on retry', async () => {
+  const s = space();
+  try {
+    const threadId = newThread(s.store, 'mino');
+    const session = opened(s.registry, 'mino', threadId);
+    const kinds = ['connection', 'deliverable', 'handoff'] as const;
+    for (const kind of kinds) {
+      const sent = ok(say(s.store, s.registry.ticket(session.ref), { botId: 'mino', threadId, text: `Essai ${kind}` }));
+      assert(sent.kind === 'message');
+      const first = s.store.claimNext('chat');
+      assert(first);
+      assert.doesNotMatch(first.turn.baseInstructions, /\bhandoff\b/, 'desktop mode never gives Mino the orchestrator handoff rule');
+      s.store.finishJob(first, engineFailure('turn_failed'));
+      ok(s.store.dispatch({ type: 'work.retry', requestId: rid(), workId: sent.workId }, { activeWorkIds: [], entry: 'device' }));
+      const retry = s.store.claimNext('chat');
+      assert(retry);
+      assert.doesNotMatch(retry.turn.baseInstructions, /\bhandoff\b/, 'desktop mode retry stays without orchestrator handoff rule');
+      const extra = kind === 'connection'
+        ? { connection: { service: 'gmail' } }
+        : kind === 'deliverable'
+          ? { deliverable: { title: 'Fiche', body: 'Exemple fictif' } }
+          : { handoff: { goal: 'Ouvrir une mission', coordinated: false, why: 'Essai' } };
+      s.store.finishJob(retry, {
+        kind: 'succeeded',
+        reply: { reply: `Réponse ${kind}`, deliverable: null, ...extra },
+        used: { model: 'fake', effort: 'low', speed: 'standard' },
+        threadId: 'fil',
+        turnId: 'tour',
+      });
+      const v = s.store.view();
+      assert.equal(v.works.find(w => w.id === sent.workId)?.state, 'done', `${kind}: work ends done, never review`);
+      assert.equal(v.works.find(w => w.id === sent.workId)?.versions.length, 0, `${kind}: no deliverable version`);
+      assert.equal(v.messages.some(m => m.handoff !== null), false, `${kind}: no mission handoff`);
+      assert.equal(s.store.tools.view({ state: 'ready' }).connections.length, 0, `${kind}: no connection offered`);
+      assert.equal(s.calls(), 0);
+    }
+
+    // Ordinary chat still records connection, deliverable, and handoff normally.
+    const plain = ok(s.store.dispatch({ type: 'message.say', requestId: rid(), botId: 'mino', threadId, text: 'Chat normal', attachments: [] }, { activeWorkIds: [], entry: 'pc' }));
+    assert(plain.kind === 'message');
+    const plainClaim = s.store.claimNext('chat');
+    assert(plainClaim);
+    assert.match(plainClaim.turn.baseInstructions, /\bhandoff\b/);
+    s.store.finishJob(plainClaim, {
+      kind: 'succeeded',
+      reply: {
+        reply: 'Proposition normale',
+        deliverable: { title: 'Doc normal', body: 'Contenu' },
+        connection: { service: 'gmail' },
+        handoff: { goal: 'Mission normale', coordinated: false, why: 'Test' },
+      },
+      used: { model: 'fake', effort: 'low', speed: 'standard' },
+      threadId: 'fil',
+      turnId: 'tour',
+    });
+    const afterPlain = s.store.view();
+    assert.equal(afterPlain.works.find(w => w.id === plain.workId)?.state, 'review');
+    assert.equal(afterPlain.messages.some(m => m.handoff?.goal === 'Mission normale'), true);
+    assert.equal(s.store.tools.view({ state: 'ready' }).connections.length, 1);
+  } finally {
+    await s.close();
   }
 });

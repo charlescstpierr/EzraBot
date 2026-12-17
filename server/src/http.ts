@@ -5,7 +5,7 @@ import { join, sep } from 'node:path';
 import { resolveChoice } from './domain.js';
 import type { Engine } from './engine.js';
 import { choiceEngine, isRouter } from './engine-pool.js';
-import { ATTACHMENT_LIMITS, CommandSchema, ENGINE_KINDS, IMAGE_MEDIA_TYPES, LIMITS, PROFILE_LIMITS, RICH_MEDIA_TYPES, type DispatchOutcome, type EngineKind, type ProviderView, type ReadsView, type RefusalCode } from './protocol.js';
+import { ATTACHMENT_LIMITS, CommandSchema, DESKTOP_MODE_HEADER, DESKTOP_MODE_REF, ENGINE_KINDS, IMAGE_MEDIA_TYPES, LIMITS, PROFILE_LIMITS, RICH_MEDIA_TYPES, type Command, type DispatchOutcome, type EngineKind, type ProviderView, type ReadsView, type RefusalCode } from './protocol.js';
 import type { DownloadFile, Store } from './store.js';
 import type { Worker } from './worker.js';
 import { DeviceError } from './device-error.js';
@@ -432,12 +432,16 @@ export function createHttpServer(options: HttpOptions): Server {
       }
       checkedEngine = checked.engine;
     }
+    const parsed = CommandSchema.safeParse(input);
+    const desktop = desktopTicket(req, parsed.success ? parsed.data : null);
     const outcome = store.dispatch(input, {
       activeWorkIds: worker.activeWorkIds, entry: 'pc',
       ...(checkedEngine === undefined ? {} : { checkedEngine }),
-      ...desktopTicket(req, input),
+      ...(desktop.ticket ? { desktopMode: desktop.ticket } : {}),
     });
-    const parsed = CommandSchema.safeParse(input);
+    if (outcome.ok && desktop.renewRef && options.desktopMode && pcSessions.fromDesktop(req)) {
+      options.desktopMode.ticket(desktop.renewRef);
+    }
     options.log?.({ event: 'command', type: parsed.success ? parsed.data.type : 'unknown', ok: outcome.ok, ...(outcome.ok ? {} : { code: outcome.code }) });
     if (outcome.ok) {
       worker.sync();
@@ -447,11 +451,13 @@ export function createHttpServer(options: HttpOptions): Server {
     await sendWithView(res, REFUSAL_STATUS[outcome.code] ?? 409, outcome);
   }
 
-  /** A desktop mode reference counts only from the desktop app's own window, and only while its session lives. */
-  function desktopTicket(req: IncomingMessage, input: unknown): { desktopMode?: DesktopModeTicket } {
-    const ref = input !== null && typeof input === 'object' && 'desktopMode' in input ? input.desktopMode : undefined;
-    if (typeof ref !== 'string') return {};
-    return { desktopMode: options.desktopMode && pcSessions.fromDesktop(req) ? options.desktopMode.ticket(ref) : { state: 'closed' } };
+  function desktopTicket(req: IncomingMessage, command: Command | null): { ticket?: DesktopModeTicket; renewRef?: string } {
+    if (!command || command.type !== 'message.say' || command.desktopMode !== true) return {};
+    const header = req.headers[DESKTOP_MODE_HEADER];
+    const ref = typeof header === 'string' && DESKTOP_MODE_REF.test(header) ? header : null;
+    if (!ref || !options.desktopMode || !pcSessions.fromDesktop(req)) return { ticket: { state: 'closed' } };
+    const ticket = options.desktopMode.ticket(ref, { renew: false });
+    return ticket.state === 'live' ? { ticket, renewRef: ref } : { ticket };
   }
 
   /** Checks the model against the catalog of the engine the character will have, and names that engine. */

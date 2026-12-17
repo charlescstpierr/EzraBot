@@ -1785,19 +1785,20 @@ export function openStore(options: StoreOptions): Store {
     return { kind: 'message', messageId, workId, ...(taskId === null ? {} : { taskId }) };
   }
 
-  /**
-   * A message of the desktop mode: only from the PC chat, through a live session of this exact thread, to its Bot alone.
-   * No invitation, review, document or service action: the work is marked with the session and never gets a tool.
-   */
-  function sendDesktopMessage(command: CommandOf<'message.say'>, context: DispatchContext): CommandResult {
-    const { type: _type, requestId, desktopMode: _ref, reviewerBotId, ...content } = command;
+  function requireLiveDesktopTicket(command: CommandOf<'message.say'>, context: DispatchContext): Extract<DesktopModeTicket, { state: 'live' }> {
     const ticket = context.desktopMode;
     if (context.entry !== 'pc' || ticket?.state !== 'live') {
       throw new Refusal('invalid_transition', 'Le mode bureau est fermé. Rien n’a été envoyé : revenez au chat ou rouvrez le mode bureau.');
     }
-    if (ticket.botId !== content.botId || ticket.threadId !== (content.threadId ?? content.botId)) {
+    if (ticket.botId !== command.botId || ticket.threadId !== (command.threadId ?? command.botId)) {
       throw new Refusal('invalid_command', 'Ce mode bureau appartient à un autre fil. Rien n’a été envoyé.');
     }
+    return ticket;
+  }
+
+  function sendDesktopMessage(command: CommandOf<'message.say'>, context: DispatchContext): CommandResult {
+    const { type: _type, requestId, desktopMode: _mode, reviewerBotId, ...content } = command;
+    const ticket = requireLiveDesktopTicket(command, context);
     if (reviewerBotId !== undefined || content.mentions?.length) {
       throw new Refusal('invalid_command', 'Le mode bureau reste avec le Bot de ce fil : retirez les @ et la relecture. Rien n’a été envoyé.');
     }
@@ -1817,10 +1818,9 @@ export function openStore(options: StoreOptions): Store {
     requireBot(request.botId);
     const mentions = checkMentions(request.text, request.mentions ?? []);
     if (!mentions) throw new Refusal('invalid_command', 'Mentions invalides.');
-    // The channel and the route are not part of the content: the same request replayed keeps its fingerprint.
     const { origin, channelKind, entry, desktopMode, ...content } = request;
     const occurrence = occurrenceOf(origin);
-    const print = sign(content);
+    const print = sign(desktopMode === undefined ? content : { ...content, desktopMode: true });
     const prior = get('SELECT message_id, fingerprint FROM origins WHERE bot_id = ? AND kind = ? AND occurrence = ?', request.botId, origin.kind, occurrence);
     if (prior) {
       if (str(prior, 'fingerprint') !== print) throw new Refusal('request_conflict', 'Cette occurrence a déjà créé un travail avec un autre contenu. Rien n’a été créé.');
@@ -2162,6 +2162,9 @@ export function openStore(options: StoreOptions): Store {
           if (str(prior, 'type') !== command.type || str(prior, 'fingerprint') !== print) {
             throw new Refusal('request_conflict', 'Cette identité de commande a déjà servi pour un autre contenu.');
           }
+          if (command.type === 'message.say' && command.desktopMode === true) {
+            requireLiveDesktopTicket(command, context);
+          }
           return { ok: true, replayed: true, result: CommandResultSchema.parse(JSON.parse(str(prior, 'result'))) };
         }
         const result = execute(command, context);
@@ -2459,7 +2462,7 @@ export function openStore(options: StoreOptions): Store {
         request: { text: str(next, 'text'), ...triggerOf(next), attachments: requestAttachments(str(next, 'message_id')), files: requestFiles(str(next, 'message_id')) },
         ...(source ? { chosen: { title: source.title, n: source.versionN, headN: source.headN, body: sources.body(source), holds: sources.holds(source) } } : {}),
         ...(ongoing.length ? { ongoing } : {}),
-        ...(botId === MINO_ID && str(next, 'thread_bot_id') === MINO_ID && !fromEvent ? { orchestrator: true } : {}),
+        ...(botId === MINO_ID && str(next, 'thread_bot_id') === MINO_ID && !fromEvent && !desktopWork(workId) ? { orchestrator: true } : {}),
       },
     }, null);
     setWorkState(requireWork(workId), 'running');
@@ -2717,13 +2720,18 @@ export function openStore(options: StoreOptions): Store {
         const origin = str(originKind(str(work, 'request_message_id')), 'origin_kind');
         const fromEvent = origin === 'event';
         const checkin = origin === 'checkin';
-        const handoff = reportOf === null && !fromEvent && !checkin && str(work, 'bot_id') === MINO_ID && threadBot === MINO_ID ? outcome.reply.handoff ?? null : null;
+        const inDesktopMode = desktopWork(claim.workId);
+        const handoff = reportOf === null && !fromEvent && !checkin && !inDesktopMode && str(work, 'bot_id') === MINO_ID && threadBot === MINO_ID ? outcome.reply.handoff ?? null : null;
         run(`INSERT INTO messages(id, bot_id, role, text, attempt_id, created_at, handoff) VALUES (?, ?, 'assistant', ?, ?, ?, ?)`,
           newId('m'), str(work, 'bot_id'), outcome.reply.reply, claim.attemptId, at, handoff ? JSON.stringify(handoff) : null);
         if (checkin) {
           // A check-in publishes its reply only, whatever else the engine returned, and consumes its facts in this transaction.
           setWorkState(work, 'done');
           checkins.resolve(claim.workId);
+          return { kind: 'recorded', state: 'done' };
+        }
+        if (inDesktopMode) {
+          setWorkState(work, 'done');
           return { kind: 'recorded', state: 'done' };
         }
         if (serviceTools() && reportOf === null && !fromEvent && outcome.reply.connection) {

@@ -10,12 +10,14 @@ export const MAX_PC_SESSIONS = 32;
 export const PC_SESSION_MESSAGE = 'pc-session:open';
 export type PcSessionMessage = { type: typeof PC_SESSION_MESSAGE; cookie: { name: string; value: string } };
 
+export type PcSessionHolder = 'desktop' | 'browser';
+
 export type PcSessions = {
   /** One name per port: two servers on this computer keep their own session in one browser. */
   readonly cookieName: string;
   readonly loginUrl: string;
   /** Grant a session to a trusted caller in this process. `desktop`: the window of the desktop app that started this server. */
-  open(holder?: 'desktop'): string;
+  open(holder?: PcSessionHolder): string;
   /** A new session when `secret` is the login secret of this run, else null. */
   exchange(secret: unknown): string | null;
   /** The `Set-Cookie` header of a session: the page script cannot read it, and no other site sends it. */
@@ -31,16 +33,14 @@ const digest = (value: string) => createHash('sha256').update(value).digest('hex
 export function createPcSessions(options: { port: number }): PcSessions {
   const cookieName = `mino_session_${options.port}`;
   const loginSecret = randomBytes(32).toString('base64url');
-  /** Each live session's digest, and whether the desktop app holds it. */
-  const liveDigests = new Map<string, boolean>();
-  const open = (holder?: 'desktop') => {
+  const liveDigests = new Map<string, PcSessionHolder>();
+  const open = (holder: PcSessionHolder = 'browser') => {
     const value = randomBytes(32).toString('base64url');
-    liveDigests.set(digest(value), holder === 'desktop');
+    liveDigests.set(digest(value), holder);
     if (liveDigests.size > MAX_PC_SESSIONS) liveDigests.delete(liveDigests.keys().next().value!);
     return value;
   };
-  /** The live sessions the request's cookie names. */
-  const carried = (req: IncomingMessage): boolean[] => (req.headers.cookie ?? '').split(';').flatMap(part => {
+  const carried = (req: IncomingMessage): PcSessionHolder[] => (req.headers.cookie ?? '').split(';').flatMap(part => {
     const at = part.indexOf('=');
     const held = at > 0 && part.slice(0, at).trim() === cookieName ? liveDigests.get(digest(part.slice(at + 1).trim())) : undefined;
     return held === undefined ? [] : [held];
@@ -53,13 +53,13 @@ export function createPcSessions(options: { port: number }): PcSessions {
       if (typeof secret !== 'string') return null;
       const given = Buffer.from(secret);
       const expected = Buffer.from(loginSecret);
-      return given.length === expected.length && timingSafeEqual(given, expected) ? open() : null;
+      return given.length === expected.length && timingSafeEqual(given, expected) ? open('browser') : null;
     },
     setCookie: value => `${cookieName}=${value}; Path=/; HttpOnly; SameSite=Strict`,
     holds: req => carried(req).length > 0,
     fromDesktop: req => {
       const held = carried(req);
-      return held.length > 0 && held.every(Boolean);
+      return held.length > 0 && held.every(holder => holder === 'desktop');
     },
   };
 }
