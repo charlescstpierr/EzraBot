@@ -1,6 +1,23 @@
 import { deflateSync } from 'node:zlib';
 import type { Lookup } from '../../src/browser-sandbox.js';
-import type { SessionDriver, SessionPage } from '../../src/browser-session.js';
+import type {
+  ApprovalToken, BrowserSessionRegistry, GestureRequest, PageTarget, SessionDriver, SessionPage, SessionResult,
+} from '../../src/browser-session.js';
+
+export const bindAny: SessionPage['inspect'] = async request => ({
+  ok: true, value: { found: true, target: { role: 'button', name: 'Valider', context: 'Commande 42', box: { x: 10, y: 20, width: 100, height: 40 }, ref: request.hint } },
+});
+
+export const gestureLabel = (target: PageTarget, request: GestureRequest) => request.action === 'click' ? `click ${JSON.stringify(target.ref)}` : `type ${request.text}`;
+
+export const NOT_SENT = { ok: true, value: { sent: false, reason: 'n’est plus autorisée' } } as const;
+
+export async function askClick(
+  registry: BrowserSessionRegistry, sessionId: string, selector = '#ok', signal?: AbortSignal, timeoutMs?: number,
+): Promise<SessionResult<ApprovalToken>> {
+  const proposal = await registry.inspect(sessionId, { action: 'click', hint: { selector } }, signal);
+  return proposal.ok ? registry.askApproval(sessionId, proposal.value, signal, timeoutMs) : proposal;
+}
 
 /** Every host resolves to one public address, so a session opens with no network and no DNS. */
 export const PUBLIC_LOOKUP: Lookup = async () => [{ address: '93.184.215.14', family: 4 }];
@@ -62,8 +79,8 @@ export function fakeSessionDriver() {
       const done = async (label: string) => { calls.push(label); return { ok: true as const, value: undefined }; };
       const page: SessionPage = {
         navigate: async href => { calls.push(`navigate ${href}`); frame(); return { ok: true, value: undefined }; },
-        click: () => done('click'),
-        type: () => done('type'),
+        inspect: bindAny,
+        gesture: async (target, request, go) => (go() ? done(request.action).then(() => ({ ok: true as const, value: { sent: true as const } })) : NOT_SENT),
         input: async input => {
           calls.push(`input ${input.kind}`);
           inputs += 1;
@@ -81,4 +98,14 @@ export function fakeSessionDriver() {
     sweep: async () => { calls.push('sweep'); return 'dead'; },
   };
   return { driver, calls, containers };
+}
+
+export async function approvedGesture(registry: BrowserSessionRegistry, id: string, request: GestureRequest, signal?: AbortSignal): Promise<SessionResult> {
+  const proposal = await registry.inspect(id, request, signal);
+  if (!proposal.ok) return proposal;
+  const answer = registry.askApproval(id, proposal.value, signal);
+  const shown = registry.info(id)?.approval;
+  if (shown) registry.decideApproval(id, shown.id, true);
+  const token = await answer;
+  return token.ok ? registry.perform(id, token.value, () => true, signal) : token;
 }

@@ -3,8 +3,8 @@ import { MCP_READ } from './admission.js';
 import type { SourceKind } from './admission-protocol.js';
 import { AUDIT_PAGE, RuleCreateSchema, RuleRevokeSchema, WhatIfSchema, classifyToolAction, type PolicyReply } from './approval-policy.js';
 import type { BuiltinRead, BuiltinRun, Prepared } from './builtin-reads.js';
-import type { AgentScope } from './browser-session.js';
-import type { SessionTool } from './browser-session-tools.js';
+import type { AgentScope, SessionResult } from './browser-session.js';
+import type { Inspection, SessionTool } from './browser-session-tools.js';
 import { ProviderError, type Provider, type ProviderErrorCategory } from './tool-provider.js';
 import type { ToolCall, ToolReply, TurnTools } from './engine.js';
 import { externalData, type McpHub, type McpTool } from './mcp-client.js';
@@ -157,7 +157,7 @@ export function createActionDesk(options: {
   let judgeAgain = false;
   const starting = new Set<string>();
   /** Reads running inside a turn, each until its outcome is recorded: closing waits for them like for a dispatch. */
-  const sending = new Set<Promise<ToolReply>>();
+  const sending = new Set<Promise<unknown>>();
 
   const view = (): ToolsView => ledger.view(provider
     ? { state: 'ready', ...(keySource ? { source: keySource } : {}) }
@@ -545,7 +545,7 @@ export function createActionDesk(options: {
   }
 
   /** Closing waits for the whole read, its recorded outcome included, not only for the network call. */
-  async function tracked(body: () => Promise<ToolReply>): Promise<ToolReply> {
+  async function tracked<T>(body: () => Promise<T>): Promise<T> {
     const running = body();
     sending.add(running);
     try {
@@ -650,6 +650,28 @@ export function createActionDesk(options: {
     return readBuiltin(source, read, read.prepare(call.arguments), signal);
   }
 
+  async function inspection<T>(source: ReadSource, tool: SessionTool, read: () => Promise<SessionResult<T>>): Promise<SessionResult<T>> {
+    const toolName = `${tool.spec.name}.inspection`;
+    const audit = (decision: 'approved_rule' | 'blocked_policy', reason: string) =>
+      ledger.recordBuiltinAudit({ toolkit: tool.toolkit, toolName, decision, reason, sourceKind: source.kind });
+    const refuse = (reason: string): SessionResult<T> => {
+      audit('blocked_policy', reason);
+      return { ok: false, code: 'denied', message: `inspection de la page refusée : ${reason} Rien n’a été lu ni demandé au PC.` };
+    };
+    const target = { kind: 'service', id: `${toolName}_${randomUUID()}`, revision: tool.revision } as const;
+    const reserved = store.admission.reserve({ capability: tool.capability, source, target });
+    if (!reserved.ok) return refuse(reserved.message);
+    return tracked(async () => {
+      const departure = store.admission.depart(tool.capability, target);
+      if (!departure.ok) return refuse(departure.reason);
+      audit('approved_rule', 'Lecture bornée de la cible, avant l’accord du PC.');
+      const result = await read();
+      log({ event: 'tools', action: toolName, ok: result.ok, code: result.ok ? 'answered' : result.code });
+      if (!closed) store.admission.settle(tool.capability, target, !result.ok && result.code === 'timeout' ? 'unknown' : 'ended');
+      return result;
+    });
+  }
+
   /**
    * A « Navigateur des Bots » step of a PC chat turn, in the conversation of its claim. The store matches the whole claim
    * before the step and again after `prepare`, which may wait minutes for the PC: a claim it does not match reaches nothing.
@@ -669,8 +691,24 @@ export function createActionDesk(options: {
       return capped;
     }
     const scope: AgentScope = { spaceId: store.spaceId, botId: claim.botId, threadId: claim.chatThreadId, workId: claim.workId, attemptId: claim.attemptId };
-    const prepared = await tool.prepare(call.arguments, scope, signal);
-    return refusal() ?? readBuiltin(source, tool, prepared, signal);
+    const inspect: Inspection = async read => {
+      const blocked = refusal();
+      if (blocked) return { ok: false, code: 'denied', message: blocked.text };
+      const result = await inspection(source, tool, read);
+      const changed = refusal();
+      return changed ? { ok: false, code: 'denied', message: changed.text } : result;
+    };
+    const prepared = await tool.prepare(call.arguments, scope, signal, inspect);
+    const late = refusal();
+    if (late) return late;
+    if (!prepared.ok) return readBuiltin(source, tool, prepared, signal);
+    let guarded = false;
+    const guard = () => {
+      if (guarded) return false;
+      guarded = true;
+      return !signal?.aborted && refusal() === null;
+    };
+    return readBuiltin(source, tool, { ok: true, run: runSignal => prepared.run(runSignal, guard) }, signal);
   }
 
   function readTools(): string[] {
@@ -696,6 +734,8 @@ export function createActionDesk(options: {
     if (!services.size && !reads.length && !natives.length && !sessions.length) return undefined;
     const mcpTools = new Map(reads.map(tool => [tool.name, tool]));
     const takeRead = readSlots();
+    let navigationBlocked = false;
+    let pendingGestures = 0;
     return {
       specs: [
         ...grants.map(grant => ({ name: grant.toolSlug, description: grant.description, inputSchema: grant.inputSchema })),
@@ -705,7 +745,23 @@ export function createActionDesk(options: {
       ],
       call: async (call, signal) => {
         const session = sessions.find(tool => tool.spec.name === call.tool);
-        if (session) return callSession(source, session, claim, call, signal, takeRead);
+        if (session) {
+          const navigation = call.tool === 'browser_session_navigate' || call.tool === 'browser_session_open';
+          if (navigation && (navigationBlocked || pendingGestures > 0)) {
+            return { success: false, text: 'Navigation refusée après un geste refusé ou encore en attente. Demandez une nouvelle instruction sur le PC.' };
+          }
+          if (!session.mutating) return callSession(source, session, claim, call, signal, takeRead);
+          pendingGestures++;
+          let succeeded = false;
+          try {
+            const result = await callSession(source, session, claim, call, signal, takeRead);
+            succeeded = result.success;
+            return result;
+          } finally {
+            pendingGestures--;
+            if (!succeeded) navigationBlocked = true;
+          }
+        }
         const native = natives.find(read => read.spec.name === call.tool);
         if (native) {
           if (untrusted && !store.eventReadTools(claim.workId).includes(native.spec.name)) return { success: false, text: 'Lecture refusée : l’abonnement de cet événement ne permet plus cette lecture. Rien n’a été lu.' };

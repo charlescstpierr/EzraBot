@@ -27,6 +27,7 @@ import {
   type BrowserSessionView,
 } from "../../server/src/browser-session-protocol";
 import { LIST_REFRESH_MS } from ".";
+import { TargetContext, TargetMark } from "./preview";
 import { toShown, watchSession, type Shown } from "./stream";
 import "../ui/item.css";
 
@@ -457,6 +458,7 @@ export function BrowserSessionPanel({
                 <span className="ez-bss-sr">Le Bot demande : </span>
                 {approval.detail}
               </p>
+              <TargetContext target={approval.target} />
               <small>
                 {watched ? watchedHint : "Regardez la page avant d’approuver."}
               </small>
@@ -556,6 +558,7 @@ export function BrowserSessionPanel({
                     : "Choisissez une session pour la regarder."}
                 </figcaption>
               )}
+              {frame && asked && <TargetMark target={asked.target} />}
             </figure>
             {asked && shown && (
               <div
@@ -570,6 +573,7 @@ export function BrowserSessionPanel({
                     <span className="ez-bss-sr">Le Bot demande : </span>
                     {asked.detail}
                   </p>
+                  <TargetContext target={asked.target} />
                   <small>Vous voyez la page ci-dessus.</small>
                 </div>
                 <div className="ez-buttons">

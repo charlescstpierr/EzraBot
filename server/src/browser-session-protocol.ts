@@ -13,10 +13,15 @@ export type BrowserSessionMode = 'observing' | 'pausing_agent' | 'control' | 'pa
 export type BrowserSessionErrorCode =
   | 'not_found' | 'exists' | 'closed' | 'observe_only' | 'busy' | 'limit' | 'bad_url' | 'other_host' | 'bad_input' | 'failed' | 'timeout'
   | 'takeover_pending' | 'human_control' | 'conflict' | 'pause_timeout' | 'pause_failed' | 'stale_lease' | 'stale_session' | 'clipboard_disabled'
-  | 'forbidden' | 'unsupported' | 'method' | 'viewers' | 'denied';
+  | 'forbidden' | 'unsupported' | 'method' | 'viewers' | 'denied' | 'bad_target' | 'stale_target';
 
+/**
+ * The one node an agent step acts on, bound before the PC is asked: its role and name from Chromium's accessibility tree,
+ * the text of its row, and its zone in page pixels of `BROWSER_VIEWPORT`. A change to any of them before the gesture spends the approval.
+ */
+export type BrowserSessionTarget = { role: string; name: string; context: string; box: { x: number; y: number; width: number; height: number } };
 /** An agent step that changes the page and waits for the person on the PC: `POST /:id/approval` answers it. */
-export type BrowserSessionApproval = { id: string; action: 'click' | 'type'; detail: string; requestedAt: number };
+export type BrowserSessionApproval = { id: string; action: 'click' | 'type'; detail: string; requestedAt: number; target: BrowserSessionTarget };
 /** The chat work whose Bot opened the session. Null for a session opened from the PC panel. */
 export type BrowserSessionOrigin = { workId: string };
 /**

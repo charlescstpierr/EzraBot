@@ -22,6 +22,11 @@ type BoundaryCounters = { boundaryCalls: number; boundaryNs: bigint };
 
 const now = () => process.hrtime.bigint();
 
+type LegacyClick = (input: { selector: string }) => Promise<SessionResult>;
+function legacyPage(page: SessionPage): page is SessionPage & { click: LegacyClick } {
+  return typeof page.gesture !== 'function' && 'click' in page && typeof page.click === 'function';
+}
+
 function probeDriver(driver: SessionDriver, probe: BoundaryCounters | null): SessionDriver {
   if (!probe) return driver;
   const timed = <A extends unknown[], R>(call: (...args: A) => Promise<R>) => async (...args: A): Promise<R> => {
@@ -40,7 +45,8 @@ function probeDriver(driver: SessionDriver, probe: BoundaryCounters | null): Ses
       const page = started.value;
       const wrapped: SessionPage = {
         ...page,
-        navigate: timed(page.navigate), click: timed(page.click), type: timed(page.type), input: timed(page.input),
+        navigate: timed(page.navigate), input: timed(page.input),
+        ...(legacyPage(page) ? { click: timed(page.click) } : { inspect: timed(page.inspect), gesture: timed(page.gesture) }),
         snapshot: timed(page.snapshot), screenshot: timed(page.screenshot), close: timed(page.close),
       };
       return { ok: true, value: wrapped };
@@ -79,7 +85,9 @@ function trialDriver(driver: SessionDriver, inject: readonly Injection[], state:
       const read = faulted('snapshot', page.snapshot, failure);
       return { ok: true, value: {
         ...page,
-        click: inject.length ? faulted('click', page.click, failure) : page.click,
+        ...(!inject.length ? {} : legacyPage(page)
+          ? { click: faulted('click', page.click, failure) }
+          : { gesture: faulted('click', page.gesture, failure) }),
         input: inject.length ? faulted('input', page.input, failure) : page.input,
         snapshot: async maxBytes => {
           const result = await read(maxBytes);
@@ -99,7 +107,15 @@ function fakeDriver(snapshotMs = 0): SessionDriver {
     start: async () => ({
       ok: true,
       value: {
-        navigate: done, click, type: done,
+        navigate: done, click,
+        inspect: async () => ({ ok: true, value: { found: true, target: {
+          role: 'button', name: 'go', context: '', box: { x: 0, y: 0, width: 400, height: 200 }, ref: {},
+        } } }),
+        gesture: async (_target, _request, go) => {
+          if (!go()) return { ok: true, value: { sent: false, reason: 'refus' } };
+          clicks++;
+          return { ok: true, value: { sent: true } };
+        },
         input: async input => (input.kind === 'mouse' && input.type === 'click' ? click() : done()),
         snapshot: async () => {
           if (snapshotMs > 0) await sleep(snapshotMs);
@@ -133,7 +149,20 @@ const SCENARIO_STEPS: Record<Scenario, (registry: BrowserSessionRegistry) => Pro
     return read.ok && !/clics=\d+/.test(read.value.text) ? failed : report(read);
   },
   'chromium.click': async registry => {
-    const clicked = await registry.click(SESSION, { selector: '#go' });
+    const hint = { selector: '#go' };
+    if (typeof registry.inspect !== 'function') {
+      const prior = registry as BrowserSessionRegistry & { click: (id: string, hint: { selector: string }) => Promise<SessionResult> };
+      const clicked = await prior.click(SESSION, hint);
+      return report(clicked, clicked.ok);
+    }
+    const proposal = await registry.inspect(SESSION, { action: 'click', hint });
+    if (!proposal.ok) return report(proposal);
+    const pending = registry.askApproval(SESSION, proposal.value);
+    const shown = registry.info(SESSION)?.approval;
+    if (shown) registry.decideApproval(SESSION, shown.id, true);
+    const answer = await pending;
+    if (!answer.ok) return report(answer);
+    const clicked = await registry.perform(SESSION, answer.value, () => true);
     return report(clicked, clicked.ok);
   },
   'takeover.cycle': async registry => {
@@ -342,7 +371,7 @@ export async function runPlan(options: RunOptions): Promise<void> {
       roundTripNs.push(Number(now() - started));
       if (!read.ok || !/clics=0\b/.test(read.value.text)) throw new Error('étalonnage sans compteur à zéro');
     }
-    write({ ...header, type: 'header', schema: SCHEMA, calibration: { ...calibration, roundTripNs } });
+    write({ ...header, clickPath: typeof registry.inspect === 'function' ? 'approval' : 'direct', type: 'header', schema: SCHEMA, calibration: { ...calibration, roundTripNs } });
     state.measuring = true;
     for (const scenario of scenarios) {
       for (const [phase, total] of [['warmup', warmup], ['measure', trials]] as const) {

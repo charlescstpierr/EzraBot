@@ -7,6 +7,12 @@ import { join } from "node:path";
 // A loopback origin keeps the page a secure context, which `crypto.randomUUID` needs. Every request stays in `page.route`.
 const ORIGIN = "http://127.0.0.1:4399/__bss";
 const root = join(import.meta.dirname, "..");
+const TARGET = {
+  role: "button",
+  name: "Payer",
+  context: "Commande 47",
+  box: { x: 320, y: 160, width: 128, height: 40 },
+};
 const ENTRY = `
 import { createElement } from "react";
 import { createRoot } from "react-dom/client";
@@ -33,7 +39,7 @@ window.fetch = async (url, init = {}) => {
 const app = createRoot(document.getElementById("root"));
 const query = new URLSearchParams(location.search);
 const asked = query.get("asked");
-const listed = query.has("fetch") ? undefined : [view("s1"), view("s2")].map((session) => session.id === asked ? { ...session, approval: { id: "b1", action: "click", detail: "Cliquer sur « Payer »", requestedAt: 0 } } : session);
+const listed = query.has("fetch") ? undefined : [view("s1"), view("s2")].map((session) => session.id === asked ? { ...session, approval: { id: "b1", action: "click", detail: "Cliquer sur « Payer »", requestedAt: 0, target: ${JSON.stringify(TARGET)} } } : session);
 app.render(createElement(BrowserSessionPanel, { csrfToken: "t", sessions: listed }));
 window.__bss = {
   calls,
@@ -221,7 +227,7 @@ const asking = (id: string, approvalId: string, detail: string) => ({
   lastActivityAt: 0,
   hasFrame: true,
   frameSeq: 1,
-  approval: { id: approvalId, action: "click", detail, requestedAt: 0 },
+  approval: { id: approvalId, action: "click", detail, requestedAt: 0, target: TARGET },
 });
 const PAY = "Cliquer sur « Payer »";
 
@@ -271,6 +277,20 @@ const consent = (page: Page) =>
   page
     .getByRole("group", { name: "Approuver l’action du Bot" })
     .getByRole("button", { name: "Approuver", exact: true });
+
+test("the panel marks the requested target only on its own painted session", async ({ page }) => {
+  await load(page, "?asked=s2");
+  await expect(request(page)).toContainText(TARGET.context);
+  const mark = page.locator(".ez-bss-screen .ez-bss-target-mark");
+  await expect(mark).toHaveCount(0);
+  await request(page).getByRole("button", { name: "Regarder la page" }).click();
+  await showFrame(page, "s2");
+  await expect(mark).toHaveCount(1);
+  await expect(page.getByRole("group", { name: "Approuver l’action du Bot" })).toContainText(TARGET.context);
+  await push(page, "s2", "session", { ...asking("s2", "b1", PAY), approval: null });
+  await expect(mark).toHaveCount(0);
+  await expect(consent(page)).toHaveCount(0);
+});
 
 test.describe("on a touch screen", () => {
   test.use({ hasTouch: true });

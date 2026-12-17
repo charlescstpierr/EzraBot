@@ -277,6 +277,8 @@ La trace JSON Lines `ezra-bench/2` contient un en-tête, une ligne par essai et 
 - `check` et `compare` refusent une trace mélangée, dupliquée, incomplète ou mal formée. Ils refusent aussi un champ inconnu, une valeur hors liste et une trace qui contient le nom d'hôte, le compte ou le dossier personnel.
 - Chaque erreur ou délai dépassé reste dans le dénominateur et compte au moins pour la durée limite dans les centiles. Le champ `ns` conserve la durée brute. Le code `driver-timeout` signale une expiration du pilote avant l’échéance du banc. L'opération doit finir avant l'essai suivant. Sinon la trace n'a pas de pied et reste refusée.
 
+Le champ `clickPath` distingue le clic historique (`direct`, aussi pour les anciennes traces) et le parcours avec accord (`approval`). Dans ce dernier, le banc inspecte le bouton, accepte la proposition synthétique immédiatement et utilise une fois son autorisation. La sonde observe donc deux appels au pilote pour le clic. Un refus arrête l’essai.
+
 ### Étalonnage
 
 Avant chaque passage, le banc mesure la résolution de l'horloge, le coût d'un appel sondé à vide et le registre sur un pilote qui répond tout de suite. Il refait ensuite ce trajet avec un retard connu de 20 ms. `delayErrorP95Ns` donne le p95 des écarts absolus sur ce retard simulé. Les dix lectures du compteur à zéro dans `roundTripNs` encadrent chacune la réponse du pilote entre l’envoi et le retour. La même horloge mesure les deux instants. On ne soustrait jamais les horodatages de deux processus. La sonde enveloppe le pilote à la frontière Podman et DevTools. Elle ne compte que des appels et des durées.
