@@ -48,6 +48,7 @@ export type SourceChoice = {
   clear(): void;
 };
 type Props = {
+  largeText: boolean;
   port: Port;
   botId: string;
   focusMessageId?: string;
@@ -451,6 +452,7 @@ function Conversation(props: Props) {
   );
 }
 function Thread({
+  largeText,
   port,
   botId,
   focusMessageId,
@@ -736,7 +738,14 @@ function Thread({
   }, []);
   useEffect(
     () => pinBottom(visibleMessages.length ? 1e9 : 0),
-    [pinBottom, visibleMessages.length, port.view.rev, writtenChars, threadId],
+    [
+      pinBottom,
+      visibleMessages.length,
+      port.view.rev,
+      writtenChars,
+      threadId,
+      largeText,
+    ],
   );
   const browserBox = useRef<HTMLDivElement>(null);
   useEffect(() => {
