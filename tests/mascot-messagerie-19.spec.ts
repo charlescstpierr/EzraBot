@@ -21,6 +21,8 @@ import {
   fakeSessionDriver,
   PUBLIC_LOOKUP,
 } from "../server/test/fixtures/fake-session-driver";
+import { createPcSessions } from "../server/src/pc-session";
+import { openSession } from "./fixtures/pc-login";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const CSRF = "mascot-test-token";
@@ -149,7 +151,9 @@ async function openLab(page: Page) {
           outer.close(resolve);
         }),
     );
+    const sessions = createPcSessions({ port });
     const app = createHttpServer({
+      sessions,
       store,
       worker,
       engine: doc.engine,
@@ -161,6 +165,7 @@ async function openLab(page: Page) {
       agents: routes.agents,
       browserSessions: routes.browserSessions,
     });
+    await openSession(page.context(), sessions);
     outer.on("request", (req, res) => app.emit("request", req, res));
     const errors: string[] = [];
     page.on("pageerror", (error) => errors.push(error.message));

@@ -8,6 +8,7 @@ import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import jsQR from 'jsqr';
 import { browser, until, delay } from './lib/browser.mjs';
+import { pcInProcess } from './lib/pc-session.mjs';
 import { buildFingerprint } from './lib/build-fingerprint.mjs';
 
 const root = resolve(fileURLToPath(new URL('..', import.meta.url)));
@@ -74,7 +75,8 @@ async function start() {
   const httpServer = agentModules?.[4].createHttpServer ?? createHttpServer;
   const deviceServer = agentModules?.[5].createDeviceServer ?? createDeviceServer;
   const csrf = randomBytes(32).toString('hex');
-  const local = httpServer({ agents, store, devices, browserAdmission: admission, worker, engine: chat, root, port: adminPort, csrfToken: csrf });
+  const { createPcSessions } = await import(join(agentBuild ?? root, 'dist/src/pc-session.js'));
+  const local = httpServer({ sessions: pcInProcess(createPcSessions, adminPort), agents, store, devices, browserAdmission: admission, worker, engine: chat, root, port: adminPort, csrfToken: csrf });
   const tls = deviceServer({ agents, store, devices, browserAdmission: admission, worker, engine: chat, publicUrl: base, cert: readFileSync(certPath, 'utf8'), key: readFileSync(keyPath, 'utf8'), browserClientDir: clientDir, longPollMs: 500 });
   const handler = tls.listeners('request')[0]; assert(handler);
   tls.removeAllListeners('request');

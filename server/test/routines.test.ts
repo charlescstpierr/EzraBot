@@ -19,6 +19,7 @@ import { openStore, type Store } from '../src/store.js';
 import { createWorker } from '../src/worker.js';
 import { startFakeHoncho } from './fixtures/fake-honcho.js';
 import { BOT, startMemory } from './fixtures/memory-app.js';
+import { childSession } from './fixtures/pc-session.js';
 
 const mascots = loadMascots(new URL('../../assets/mascots.json', import.meta.url));
 const rid = () => randomUUID();
@@ -828,8 +829,9 @@ test('the compiled server restarts with an answered routine held on an uncertain
   });
   const child = spawn(process.execPath, [fileURLToPath(new URL('../src/main.js', import.meta.url))], {
     env: { PATH: process.env.PATH, MINO_PORT: String(port), MINO_DATA_DIR: dirname(s.path), MINO_CODEX_BIN: '/bin/false' },
-    stdio: ['ignore', 'pipe', 'pipe'],
+    stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
   });
+  const session = childSession(child, port);
   let output = '';
   try {
     await new Promise<void>((resolve, reject) => {
@@ -842,10 +844,10 @@ test('the compiled server restarts with an answered routine held on an uncertain
         clearTimeout(timer);
         reject(Error('Server exited ' + code + ': ' + output));
       });
-      child.stderr.on('data', (data) => {
+      child.stderr!.on('data', (data) => {
         output += String(data);
       });
-      child.stdout.on('data', (data) => {
+      child.stdout!.on('data', (data) => {
         output += String(data);
         if (output.includes('"event":"ready"')) {
           clearTimeout(timer);
@@ -853,7 +855,7 @@ test('the compiled server restarts with an answered routine held on an uncertain
         }
       });
     });
-    const response = await fetch(`http://127.0.0.1:${port}/api/view`);
+    const response = await fetch(`http://127.0.0.1:${port}/api/view`, { headers: { cookie: await session } });
     assert.equal(response.status, 200);
   } finally {
     if (child.exitCode === null && child.signalCode === null) {

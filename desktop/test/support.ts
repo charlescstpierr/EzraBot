@@ -31,26 +31,39 @@ export function freePort(): Promise<number> {
   });
 }
 
+/** The cookie of the PC session each started server gave the desktop process, by port. */
+const sessions = new Map<number, string>();
+
+/**
+ * What a fake server sends before `ready`: the PC session that `backend.ts` waits for on the IPC channel. The cookie is
+ * synthetic: the fake server checks nothing.
+ */
+export const FAKE_SESSION = "process.send({ type: 'pc-session:open', cookie: { name: 'mino_session_' + process.env.MINO_PORT, value: 'session-synthetique' } });";
+
 /** A synthetic session: no engine on PATH, a throwaway HOME, nothing from the developer's shell. */
-export function launch(dataDir: string, port: number, extra: Partial<BackendOptions> = {}) {
+export async function launch(dataDir: string, port: number, extra: Partial<BackendOptions> = {}) {
   const session = { HOME: dirname(dataDir), PATH: '/usr/bin:/bin', LANG: 'C.UTF-8' };
-  return startBackend({
+  const backend = await startBackend({
     runtime, serverEntry, guard, port, dataDir,
     env: serverEnvironment(session, { dataDir, port, engines: { codex: null, claude: null }, searchPath: ['/usr/bin', '/bin'] }),
     readyTimeoutMs: 20_000,
     ...extra,
   });
+  sessions.set(port, `${backend.session.name}=${backend.session.value}`);
+  return backend;
 }
 
-export type Reply = { status: number; body: string };
+export type Reply = { status: number; body: string; headers: Record<string, string | string[] | undefined> };
 
-export function http(port: number, path: string, options: { method?: string; headers?: Record<string, string>; body?: string } = {}): Promise<Reply> {
+/** A request to the server on `port`, with the session the desktop process holds for it unless `signedIn` is false. */
+export function http(port: number, path: string, options: { method?: string; headers?: Record<string, string>; body?: string; signedIn?: boolean } = {}): Promise<Reply> {
+  const cookie = options.signedIn === false ? undefined : sessions.get(port);
   return new Promise((done, fail) => {
-    const req = request({ host: '127.0.0.1', port, path, method: options.method ?? 'GET', headers: { host: `127.0.0.1:${port}`, ...options.headers } }, res => {
+    const req = request({ host: '127.0.0.1', port, path, method: options.method ?? 'GET', headers: { host: `127.0.0.1:${port}`, ...(cookie ? { cookie } : {}), ...options.headers } }, res => {
       let body = '';
       res.setEncoding('utf8');
       res.on('data', chunk => { body += chunk; });
-      res.on('end', () => done({ status: res.statusCode ?? 0, body }));
+      res.on('end', () => done({ status: res.statusCode ?? 0, body, headers: res.headers }));
     });
     req.on('error', fail);
     req.end(options.body);

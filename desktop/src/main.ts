@@ -176,6 +176,7 @@ function run(): void {
     recovering = false;
     setStatus({ kind: 'ready', port: current.port });
     log({ event: 'backend-ready', url: current.url, pid: current.pid, dataDir: current.dataDir });
+    await openWindowSession(current);
     void current.exited.then(code => {
       if (backend !== current) return;
       backend = null;
@@ -187,6 +188,22 @@ function run(): void {
       enginesChecked = true;
       void warnMissingEngines(current);
       void startUpdater();
+    }
+  }
+
+  /**
+   * The session the server gave on its private channel goes into the window's cookie jar, as a browser keeps it after
+   * the login page: HttpOnly, SameSite=Strict, gone when the app quits. A new server replaces it. The window then opens
+   * the app already signed in; without it, the window would show the login page.
+   */
+  async function openWindowSession(current: Backend): Promise<void> {
+    await app.whenReady();
+    try {
+      await session.defaultSession.cookies.set({
+        url: current.url, name: current.session.name, value: current.session.value, path: '/', httpOnly: true, sameSite: 'strict',
+      });
+    } catch (error) {
+      log({ event: 'session-cookie-failed', error: error instanceof Error ? error.name : 'erreur' });
     }
   }
 

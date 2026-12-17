@@ -3,6 +3,7 @@ import { execFileSync, spawn } from 'node:child_process';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { pcChild } from './lib/pc-session.mjs';
 
 const root = new URL('../', import.meta.url);
 const port = Number(process.env.MINO_PORT ?? 4396);
@@ -12,8 +13,9 @@ const dataDir = mkdtempSync(join(tmpdir(), 'mino-usage-'));
 const lateWaitMs = Number(process.env.MINO_USAGE_WAIT_MS ?? 15_000);
 
 const server = spawn(process.execPath, ['dist/src/main.js'], {
-  cwd: root, env: { ...process.env, MINO_DATA_DIR: dataDir, MINO_PORT: String(port) }, stdio: ['ignore', 'pipe', 'pipe'],
+  cwd: root, env: { ...process.env, MINO_DATA_DIR: dataDir, MINO_PORT: String(port) }, stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
 });
+pcChild(server, port);
 server.stderr.resume();
 const exited = new Promise(resolve => server.once('exit', resolve));
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -73,8 +75,9 @@ try {
   assert(reply?.text.toLocaleLowerCase('fr').includes('vert'), 'la réponse réelle doit répondre à la question');
   await new Promise(resolve => { server.kill('SIGTERM'); exited.then(resolve); });
   const restarted = spawn(process.execPath, ['dist/src/main.js'], {
-    cwd: root, env: { ...process.env, MINO_DATA_DIR: dataDir, MINO_PORT: String(port) }, stdio: ['ignore', 'pipe', 'pipe'],
+    cwd: root, env: { ...process.env, MINO_DATA_DIR: dataDir, MINO_PORT: String(port) }, stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
   });
+  pcChild(restarted, port);
   restarted.stderr.resume();
   const restartedExit = new Promise(resolve => restarted.once('exit', resolve));
   try {

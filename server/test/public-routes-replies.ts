@@ -245,7 +245,7 @@ export async function probeReplies(): Promise<Record<string, unknown>> {
     let pcAnswers: Record<string, unknown>;
     try {
       const target = { port: pc.port, samples: fixture.samples, prepare: async () => {} };
-      pcAnswers = await pcReplies(target, pcCallers(pc.port, pc.csrf), project, threadId, fixture.devices);
+      pcAnswers = await pcReplies(target, pcCallers(pc.port, pc.csrf, pc.cookie), project, threadId, fixture.devices);
     } finally {
       await pc.close();
     }

@@ -31,6 +31,7 @@ import { createWorker } from '../src/worker.js';
 import { png } from './fixtures/documents.js';
 import { PUBLIC_LOOKUP, fakeSessionDriver } from './fixtures/fake-session-driver.js';
 import { closeServer, listen } from './public-routes-raw.js';
+import { pcSession } from './fixtures/pc-session.js';
 
 /** The `server` folder: the static files and the mascots that the servers read come from there. */
 export const root = resolve(fileURLToPath(new URL('../..', import.meta.url)));
@@ -95,11 +96,13 @@ export type Caller = { name: string; headers(method?: string): Record<string, st
  * The PC page, the page served from `localhost`, the page with another `Host`, the page token sent from another site
  * and sent without `Origin`, the page sending text instead of JSON, a frame of the page and a frame of another site, a
  * page of another site, a page without the token, an address typed in the browser (`sec-fetch-site: none`), and a call
- * without a page.
+ * with no other header. Each of them carries the session cookie `cookie`, so their answers show the guards behind the
+ * session. Two callers do not: another account of this computer that read the page token (`sans-session`), and the
+ * same with a cookie the server never gave (`session-inconnue`).
  */
-export function pcCallers(port: number, csrf: string): Caller[] {
+export function pcCallers(port: number, csrf: string, cookie: string): Caller[] {
   const origin = `http://127.0.0.1:${port}`;
-  return [
+  const signedIn: Caller[] = [
     { name: 'page', headers: () => ({ origin, 'x-mino-csrf': csrf }) },
     { name: 'page-localhost', headers: () => ({ host: `localhost:${port}`, origin: `http://localhost:${port}`, 'x-mino-csrf': csrf }) },
     { name: 'hôte-étranger', headers: () => ({ host: 'mino.invalid', origin, 'x-mino-csrf': csrf }) },
@@ -112,6 +115,11 @@ export function pcCallers(port: number, csrf: string): Caller[] {
     { name: 'sans-jeton', headers: () => ({ origin }) },
     { name: 'navigation', headers: () => ({ 'sec-fetch-site': 'none' }) },
     { name: 'anonyme', headers: () => ({}) },
+  ];
+  return [
+    ...signedIn.map(caller => ({ name: caller.name, headers: (method?: string) => ({ cookie, ...caller.headers(method) }) })),
+    { name: 'sans-session', headers: () => ({ origin, 'x-mino-csrf': csrf }) },
+    { name: 'session-inconnue', headers: () => ({ origin, 'x-mino-csrf': csrf, cookie: `${cookie.split('=')[0]}=${'x'.repeat(43)}` }) },
   ];
 }
 
@@ -209,7 +217,7 @@ function agentRoutes(fixture: Fixture, engine: AgentEngine) {
 }
 
 /** A PC server and what the probes reach through it. */
-export type PcServer = { port: number; csrf: string; skills: SkillRegistry; browserSessions: BrowserSessionRegistry; close(): Promise<void> };
+export type PcServer = { port: number; csrf: string; cookie: string; skills: SkillRegistry; browserSessions: BrowserSessionRegistry; close(): Promise<void> };
 
 /**
  * A PC server with the stand-in desks, `devices` and the mission engine `agentEngine`. `createHttpServer` checks `Host`
@@ -230,14 +238,15 @@ export async function startPc(fixture: Fixture, devices: Devices, agentEngine: A
   must(skills.createDraft(SKILL, SKILL_TEXT), 'La compétence');
   const listening = createServer();
   const port = await listen(listening);
+  const { sessions, cookie } = pcSession(port);
   const handler = createHttpServer({
-    store, worker, engine: ENGINE, port, root, csrfToken: csrf, longPollMs: 10, devices, browserAdmission: createBrowserAdmission(devices),
+    sessions, store, worker, engine: ENGINE, port, root, csrfToken: csrf, longPollMs: 10, devices, browserAdmission: createBrowserAdmission(devices),
     agents: agentRoutes(fixture, agentEngine), actions, live, browserSessions, skills, channels,
     providerConfig: PROVIDER_DESK, xaiOAuth: XAI_DESK, integrationsConfig: INTEGRATIONS_DESK,
   });
   listening.on('request', (req, res) => handler.emit('request', req, res));
   return {
-    port, csrf, skills, browserSessions,
+    port, csrf, cookie, skills, browserSessions,
     async close() {
       await closeServer(listening);
       live.close();
@@ -255,12 +264,13 @@ export async function startBarePc(fixture: Fixture, devices?: Devices) {
   const worker = createWorker({ store: fixture.store, engines: { chat: ENGINE, doc: ENGINE } });
   const listening = createServer();
   const port = await listen(listening);
+  const { sessions, cookie } = pcSession(port);
   const handler = createHttpServer({
-    store: fixture.store, worker, engine: ENGINE, port, root, csrfToken: csrf, longPollMs: 10, ...(devices ? { devices } : {}),
+    sessions, store: fixture.store, worker, engine: ENGINE, port, root, csrfToken: csrf, longPollMs: 10, ...(devices ? { devices } : {}),
   });
   listening.on('request', (req, res) => handler.emit('request', req, res));
   return {
-    target: { port, samples: fixture.samples, prepare: async () => {} }, callers: pcCallers(port, csrf),
+    target: { port, samples: fixture.samples, prepare: async () => {} }, callers: pcCallers(port, csrf, cookie),
     async close() {
       await closeServer(listening);
       await worker.close();

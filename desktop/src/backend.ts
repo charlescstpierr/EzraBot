@@ -47,9 +47,15 @@ export type BackendOptions = {
   stopTimeoutMs?: number;
 };
 
+/** The PC session the server gives on its private IPC channel (`server/src/pc-session.ts`) in this message. */
+export type PcSession = { name: string; value: string };
+const PC_SESSION_MESSAGE = 'pc-session:open';
+
 export type Backend = {
   url: string;
   port: number;
+  /** Set in the window's cookie jar before it opens the page. Never logged, never in a URL or an argument. */
+  session: PcSession;
   dataDir: string;
   pid: number;
   /**
@@ -98,7 +104,7 @@ export async function startBackend(options: BackendOptions): Promise<Backend> {
     },
     cwd: options.dataDir,
     detached: true,
-    stdio: hasVault ? ['ignore', 'pipe', 'pipe', 'pipe', 'ipc'] : ['ignore', 'pipe', 'pipe', 'pipe'],
+    stdio: ['ignore', 'pipe', 'pipe', 'pipe', 'ipc'], // Always IPC: the server gives its PC session there, never on stdout.
   });
   const pid = child.pid;
   if (pid === undefined) throw new BackendError('crashed', 'Le serveur d’EzraBot n’a pas pu être lancé.', options.runtime);
@@ -170,6 +176,16 @@ export async function startBackend(options: BackendOptions): Promise<Backend> {
     });
   }
 
+  const sessionGiven = new Promise<PcSession>(resolve => {
+    const listen = (raw: unknown) => {
+      const { type, cookie } = (raw ?? {}) as { type?: unknown; cookie?: { name?: unknown; value?: unknown } | null };
+      if (type !== PC_SESSION_MESSAGE || typeof cookie?.name !== 'string' || typeof cookie.value !== 'string') return;
+      child.off('message', listen);
+      resolve({ name: cookie.name, value: cookie.value });
+    };
+    child.on('message', listen);
+  });
+
   let stderr = '';
   child.stderr?.setEncoding('utf8');
   child.stderr?.on('data', (chunk: string) => { stderr = (stderr + chunk).slice(-STDERR_TAIL); });
@@ -183,7 +199,7 @@ export async function startBackend(options: BackendOptions): Promise<Backend> {
     return code;
   });
 
-  const ready = new Promise<string>((resolve, reject) => {
+  const announced = new Promise<string>((resolve, reject) => {
     const timer = setTimeout(() => reject(new BackendError('timeout',
       'Le serveur d’EzraBot ne répond pas. Réessayez ; si le problème continue, redémarrez l’ordinateur.', stderr)), options.readyTimeoutMs ?? 30_000);
     onVaultLate = () => {
@@ -212,9 +228,16 @@ export async function startBackend(options: BackendOptions): Promise<Backend> {
     await reaped;
   };
 
-  let url: string;
+  // Ready once the server listens and has given its session: a page opened before would meet the login page.
+  const sessionWithin = (ms: number) => new Promise<PcSession>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new BackendError('timeout', 'Le serveur d’EzraBot n’a pas ouvert la session de la fenêtre.', stderr)), ms);
+    void sessionGiven.then(value => { clearTimeout(timer); resolve(value); });
+    void exited.then(code => { clearTimeout(timer); reject(exitFailure(code, stderr, options.port)); });
+  });
+  let url: string, pcSession: PcSession | null = null;
   try {
-    url = await ready;
+    url = await announced;
+    if (url) pcSession = await sessionWithin(options.readyTimeoutMs ?? 30_000);
   } catch (error) {
     clearVaultTimer();
     await terminate();
@@ -237,13 +260,14 @@ export async function startBackend(options: BackendOptions): Promise<Backend> {
     throw new BackendError('crashed', 'Le serveur d’EzraBot a annoncé une adresse inattendue.', url);
   }
 
+  const session = pcSession!, cookie = `${session.name}=${session.value}`;
   return {
-    url, port: options.port, dataDir: options.dataDir, pid, exited: reaped,
+    url, port: options.port, dataDir: options.dataDir, pid, exited: reaped, session,
     async activeWork() {
-      const [diagnostics, agents] = await Promise.all([readJson(`${url}/api/diagnostics`), readJson(`${url}/api/agents/view`)]);
+      const [diagnostics, agents] = await Promise.all([readJson(`${url}/api/diagnostics`, cookie), readJson(`${url}/api/agents/view`, cookie)]);
       return countActiveWork(diagnostics, agents);
     },
-    diagnostics: () => readJson(`${url}/api/diagnostics`),
+    diagnostics: () => readJson(`${url}/api/diagnostics`, cookie),
     stop() {
       stopping ??= terminate().then(() => stoppedCleanly);
       return stopping;
@@ -331,9 +355,9 @@ async function serveDesktop(control: DesktopControl | undefined, msg: Record<str
   }
 }
 
-async function readJson(url: string): Promise<unknown> {
+async function readJson(url: string, cookie: string): Promise<unknown> {
   try {
-    const reply = await fetch(url, { signal: AbortSignal.timeout(3000) });
+    const reply = await fetch(url, { signal: AbortSignal.timeout(3000), headers: { cookie } });
     return reply.ok ? await reply.json() : null;
   } catch {
     return null;

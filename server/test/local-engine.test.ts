@@ -19,6 +19,7 @@ import { CommandSchema, DiagnosticsSchema } from '../src/protocol.js';
 import { openStore, type StoreOptions } from '../src/store.js';
 import { createWorker } from '../src/worker.js';
 import { sse } from './fixtures/fake-provider.js';
+import { pcSession, sessionFetch as fetch } from './fixtures/pc-session.js';
 
 const root = resolve(fileURLToPath(new URL('../..', import.meta.url)));
 const MAIN = fileURLToPath(new URL('../src/main.js', import.meta.url));
@@ -256,7 +257,7 @@ test('a local model with `:` or `/` in its id is configured over HTTP, streams a
   const router = createEngineRouter({ defaultKind: 'codex', capacity: 2, engines: { codex: fakeCodex(), local: createApiEngine({ provider: 'local', apiKey: '', baseUrl: fake.baseUrl }) } });
   const worker = createWorker({ store, engines: { chat: router, doc: fakeCodex() }, tools: searchTools });
   const csrf = 'c'.repeat(64);
-  const server = createHttpServer({ store, worker, engine: router, port, root, csrfToken: csrf, reads: { mcp: false, webSearch: true, browser: false, composio: false } });
+  const server = createHttpServer({ sessions: pcSession(port).sessions, store, worker, engine: router, port, root, csrfToken: csrf, reads: { mcp: false, webSearch: true, browser: false, composio: false } });
   await new Promise<void>(done => server.listen(port, '127.0.0.1', done));
   const post = (body: object) => fetch(`http://127.0.0.1:${port}/api/commands`, {
     method: 'POST', headers: { origin: `http://127.0.0.1:${port}`, 'x-mino-csrf': csrf, 'content-type': 'application/json' }, body: JSON.stringify({ requestId: randomUUID(), ...body }),
@@ -335,12 +336,12 @@ async function boot(env: NodeJS.ProcessEnv, until: (out: string) => boolean): Pr
   const port = await freePort();
   const child = spawn(process.execPath, [MAIN], {
     env: { PATH: process.env.PATH ?? '', HOME: dir, MINO_DATA_DIR: join(dir, 'data'), MINO_PORT: String(port), MINO_CODEX_BIN: join(dir, 'no-codex'), MINO_DEVICE_URL: '', ...env },
-    stdio: ['ignore', 'pipe', 'pipe'],
+    stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
   });
   let out = '';
   let code: number | null = null;
-  child.stdout.on('data', chunk => { out += chunk; });
-  child.stderr.on('data', chunk => { out += chunk; });
+  child.stdout!.on('data', chunk => { out += chunk; });
+  child.stderr!.on('data', chunk => { out += chunk; });
   const exited = new Promise<void>(done => child.once('exit', status => { code = status; done(); }));
   try {
     for (const end = Date.now() + 20_000; !until(out) && code === null; await new Promise(r => setTimeout(r, 20))) {

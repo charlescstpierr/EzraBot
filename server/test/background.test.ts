@@ -12,6 +12,7 @@ import { createHttpServer } from '../src/http.js';
 import { DiagnosticsSchema, type AppView, type EngineStatus, type TaskView } from '../src/protocol.js';
 import { openStore } from '../src/store.js';
 import { createWorker } from '../src/worker.js';
+import { pcSession, sessionFetch as fetch } from './fixtures/pc-session.js';
 
 const root = resolve(fileURLToPath(new URL('../..', import.meta.url)));
 const READY: EngineStatus = { state: 'ready', account: 'chatgpt', models: [{ id: 'fake', displayName: 'Fake', isDefault: true, efforts: ['low'], defaultEffort: 'low', speeds: [] }] };
@@ -76,7 +77,7 @@ async function start() {
   const chat = scripted('chat');
   const doc = scripted('doc');
   const worker = createWorker({ store, engines: { chat, doc }, progressIntervalMs: 15 });
-  const server: Server = createHttpServer({ store, worker, engine: chat, port, root, csrfToken: 'b'.repeat(64), longPollMs: 50 });
+  const server: Server = createHttpServer({ sessions: pcSession(port).sessions, store, worker, engine: chat, port, root, csrfToken: 'b'.repeat(64), longPollMs: 50 });
   await new Promise<void>(r => server.listen(port, '127.0.0.1', r));
   const base = `http://127.0.0.1:${port}`;
   let n = 0;

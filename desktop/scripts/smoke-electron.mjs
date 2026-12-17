@@ -148,7 +148,7 @@ export async function mainEval(inspectPort, expression) {
   const socket = new WebSocket(target.webSocketDebuggerUrl);
   await new Promise((resolve, reject) => { socket.onopen = resolve; socket.onerror = reject; });
   const reply = new Promise(resolve => { socket.onmessage = message => resolve(JSON.parse(message.data)); });
-  socket.send(JSON.stringify({ id: 1, method: 'Runtime.evaluate', params: { expression, returnByValue: true } }));
+  socket.send(JSON.stringify({ id: 1, method: 'Runtime.evaluate', params: { expression, returnByValue: true, awaitPromise: true } }));
   const answer = await reply;
   socket.close();
   if (answer.result?.exceptionDetails) throw new Error(`évaluation refusée : ${JSON.stringify(answer.result.exceptionDetails)}`);
@@ -158,6 +158,14 @@ export async function mainEval(inspectPort, expression) {
 const ELECTRON = "process.mainModule.require('electron')";
 const closeWindow = inspectPort => mainEval(inspectPort, `${ELECTRON}.BrowserWindow.getAllWindows().forEach(w => w.close())`);
 const windowVisible = inspectPort => mainEval(inspectPort, `${ELECTRON}.BrowserWindow.getAllWindows()[0]?.isVisible() ?? null`);
+
+/** The session cookie of the window, read in the main process: without it the server answers no request. */
+export async function windowCookie(inspectPort, origin) {
+  const cookies = await mainEval(inspectPort, `${ELECTRON}.session.defaultSession.cookies.get({ url: ${JSON.stringify(origin)} })
+    .then(list => list.filter(c => c.name.startsWith('mino_session_')).map(c => c.name + '=' + c.value))`);
+  if (!cookies?.length) throw new Error('la fenêtre n’a pas de session');
+  return cookies[0];
+}
 
 /** The JSON lines of the rotating log file. */
 function logLines(dataDir) {
@@ -194,12 +202,12 @@ export function hangingEngine(dataDir, executable) {
  * Starts a mission in the synthetic project, as the page would (same Origin, CSRF token of the page),
  * and waits until the server shows it `running`.
  */
-export async function runningMission(origin, project) {
-  const html = await (await fetch(`${origin}/`)).text();
+export async function runningMission(origin, project, cookie) {
+  const html = await (await fetch(`${origin}/`, { headers: { cookie } })).text();
   const token = /name="mino-csrf" content="([^"]+)"/.exec(html)?.[1];
   if (!token) throw new Error('jeton CSRF absent de la page');
   const post = async body => (await fetch(`${origin}/api/agents/commands`, {
-    method: 'POST', headers: { 'content-type': 'application/json', origin, 'x-mino-csrf': token }, body: JSON.stringify(body),
+    method: 'POST', headers: { 'content-type': 'application/json', origin, cookie, 'x-mino-csrf': token }, body: JSON.stringify(body),
   })).json();
   const added = await post({ type: 'project.add', requestId: `smoke-project-${Date.now()}`, path: project });
   const projectId = added.view?.projects?.find(p => p.path === project)?.id ?? added.view?.projects?.[0]?.id;
@@ -207,7 +215,7 @@ export async function runningMission(origin, project) {
   if (!created.ok) throw new Error(`mission synthétique refusée : ${JSON.stringify(created.message ?? added.message)}`);
   const deadline = Date.now() + 20_000;
   while (Date.now() < deadline) {
-    const view = await (await fetch(`${origin}/api/agents/view`)).json();
+    const view = await (await fetch(`${origin}/api/agents/view`, { headers: { cookie } })).json();
     if ((view.missions ?? []).some(mission => mission.status === 'running')) return;
     await sleep(200);
   }
@@ -304,7 +312,9 @@ export async function smoke({ executable, appArgs, path }) {
   check(await windowVisible(firstInspect) === false, 'fermer la fenêtre la cache sans quitter');
   await sleep(500);
   check(first.child.exitCode === null && serverPids(dataDir).join() === String(ready.pid), `le serveur tourne toujours en arrière-plan (${serverPids(dataDir).join(', ')})`);
-  check((await fetch(`${origin}/api/view`)).ok, 'le serveur répond pendant que la fenêtre est cachée');
+  check((await fetch(`${origin}/api/view`, { headers: { cookie: await windowCookie(firstInspect, origin) } })).ok, 'le serveur répond pendant que la fenêtre est cachée');
+  const outsider = await fetch(`${origin}/api/view`);
+  check(outsider.status === 401 && !(await outsider.text()).includes('messages'), 'un appel local sans la session de la fenêtre reçoit 401, sans données');
   const restorer = launch({ executable, appArgs, env, cdpPort: await freePort() });
   const restorerExit = await Promise.race([restorer.exited, timeLimit(15_000).then(() => null)]);
   const shown = await first.waitForNth('window-shown', 2, 10_000);

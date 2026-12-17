@@ -10,6 +10,7 @@ import { createDeviceServer } from '../dist/src/device-http.js';
 import { openDevices } from '../dist/src/devices.js';
 import { loadMascots } from '../dist/src/domain.js';
 import { createHttpServer } from '../dist/src/http.js';
+import { createPcSessions } from '../dist/src/pc-session.js';
 import { openStore } from '../dist/src/store.js';
 import { createWorker } from '../dist/src/worker.js';
 import { DOCUMENT_SCHEMA, OPINION_SCHEMA } from '../dist/src/context.js';
@@ -49,7 +50,7 @@ function engine() {
 }
 const chat = engine(), doc = engine(); const worker = createWorker({ store, engines: { chat, doc } });
 const tls = createDeviceServer({ store, worker, engine: chat, devices, publicUrl: base, cert, key, allowedOrigins: [...origins], longPollMs: 800 });
-const local = createHttpServer({ store, worker, engine: chat, devices, port: localPort, root, csrfToken: randomBytes(32).toString('hex') });
+const local = createHttpServer({ sessions: createPcSessions({ port: localPort }), store, worker, engine: chat, devices, port: localPort, root, csrfToken: randomBytes(32).toString('hex') });
 let grant = devices.createGrant();
 const bridge = createServer((req, res) => {
   if (req.headers.host !== new URL(bridgeBase).host || (req.headers.origin && !origins.has(req.headers.origin))) { res.writeHead(403); res.end(); return; }

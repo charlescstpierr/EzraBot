@@ -13,6 +13,7 @@ import type { EngineStatus } from '../src/protocol.js';
 import { openStore } from '../src/store.js';
 import { createWorker } from '../src/worker.js';
 import { fakeSessionDriver, PUBLIC_LOOKUP } from './fixtures/fake-session-driver.js';
+import { pcSession, sessionCookie, sessionFetch as fetch } from './fixtures/pc-session.js';
 
 // The real `createHttpServer`, with the browser sessions mounted as `main.ts` mounts them, over a driver with no container.
 const root = resolve(fileURLToPath(new URL('../..', import.meta.url)));
@@ -32,13 +33,13 @@ async function start(browserSessions?: BrowserSessionRegistry) {
   const port = await freePort();
   const store = openStore({ path: join(mkdtempSync(join(tmpdir(), 'mino-bss-mount-')), 'mino.sqlite'), mascots: loadMascots(join(root, 'assets/mascots.json')) });
   const worker = createWorker({ store, engines: { chat: engine, doc: engine } });
-  const server: Server = createHttpServer({ store, worker, engine, port, root, csrfToken: CSRF, ...(browserSessions ? { browserSessions } : {}) });
+  const server: Server = createHttpServer({ sessions: pcSession(port).sessions, store, worker, engine, port, root, csrfToken: CSRF, ...(browserSessions ? { browserSessions } : {}) });
   await new Promise<void>(r => server.listen(port, '127.0.0.1', r));
   const origin = `http://127.0.0.1:${port}`;
   type Reply = { status: number; type: string; body: Buffer; json: () => Record<string, unknown> };
   /** Raw `http.request`, so the test sets `Host` and `Origin` itself; `fetch` would choose them. */
   const call = (method: string, path: string, headers: Record<string, string> = {}, body?: unknown) => new Promise<Reply>((done, fail) => {
-    const req = request({ host: '127.0.0.1', port, method, path, headers: { host: `127.0.0.1:${port}`, ...(body === undefined ? {} : { 'content-type': 'application/json' }), ...headers } }, res => {
+    const req = request({ host: '127.0.0.1', port, method, path, headers: { host: `127.0.0.1:${port}`, cookie: sessionCookie(port), ...(body === undefined ? {} : { 'content-type': 'application/json' }), ...headers } }, res => {
       const chunks: Buffer[] = [];
       res.on('data', (chunk: Buffer) => chunks.push(chunk));
       res.on('end', () => {

@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, symlinkSync
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { createSecretVault, SecretVaultError, VAULT_SLOTS, vaultPath, type SafeStoragePort, type VaultSlot } from '../src/secret-vault';
-import { fakeSafeStorage, freePort, http, launch, tempDir } from './support';
+import { fakeSafeStorage, freePort, http, launch, tempDir, FAKE_SESSION } from './support';
 
 const KEY = 'ak_synthetique_coffre_0123456789';
 
@@ -262,7 +262,7 @@ const ask = message => new Promise(done => {
   replies.push(await ask({ type: 'vault:load', slot: 'telegram' }));
   replies.push(await ask({ type: 'vault:save', slot: 'slack', key: 'xoxb-0123456789-0123456789-test' }));
   writeFileSync(${JSON.stringify(out)}, JSON.stringify(replies.map(({ id, ...rest }) => rest)));
-  process.stdout.write(JSON.stringify({ event: 'ready', url: 'http://127.0.0.1:' + process.env.MINO_PORT }) + '\\n');
+  ${FAKE_SESSION} process.stdout.write(JSON.stringify({ event: 'ready', url: 'http://127.0.0.1:' + process.env.MINO_PORT }) + '\\n');
   process.on('SIGTERM', () => process.exit(0));
   setInterval(() => {}, 1000);
 })();

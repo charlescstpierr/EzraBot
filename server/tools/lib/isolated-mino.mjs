@@ -2,10 +2,12 @@ import {spawn} from 'node:child_process';
 import {createInterface} from 'node:readline';
 import {tmpdir} from 'node:os';
 import {resolve,sep} from 'node:path';
+import { pcChild } from './pc-session.mjs';
 
 export async function minoServer({root,dataDir,port,codexBin}){
   if(typeof dataDir!=='string'||!resolve(dataDir).startsWith(resolve(tmpdir())+sep+'mino-'))throw Error('La vérification exige un dossier temporaire Mino.');
-  const child=spawn(process.execPath,['dist/src/main.js'],{cwd:root,env:{...process.env,MINO_DATA_DIR:dataDir,MINO_PORT:String(port),...(codexBin?{MINO_CODEX_BIN:codexBin}:{})},stdio:['ignore','pipe','pipe']});
+  const child=spawn(process.execPath,['dist/src/main.js'],{cwd:root,env:{...process.env,MINO_DATA_DIR:dataDir,MINO_PORT:String(port),...(codexBin?{MINO_CODEX_BIN:codexBin}:{})},stdio:['ignore','pipe','pipe','ipc']});
+  pcChild(child, port);
   child.stderr.resume();
   const exited=new Promise(resolve=>{child.once('exit',resolve);child.once('error',resolve)});
   try{

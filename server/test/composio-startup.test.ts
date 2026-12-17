@@ -40,11 +40,11 @@ const SERVER_DIR = fileURLToPath(new URL('../..', import.meta.url));
 
 /** Runs node with the watch until `done` sees the output, then stops it. */
 async function run(args: string[], env: NodeJS.ProcessEnv, done: (out: string) => boolean): Promise<string> {
-  const child = spawn(process.execPath, ['--import', WATCH, ...args], { cwd: SERVER_DIR, env, stdio: ['ignore', 'pipe', 'pipe'] });
+  const child = spawn(process.execPath, ['--import', WATCH, ...args], { cwd: SERVER_DIR, env, stdio: ['ignore', 'pipe', 'pipe', 'ipc'] });
   let out = '';
   const exited = new Promise(resolve => child.once('exit', resolve));
-  child.stdout.on('data', chunk => { out += chunk; });
-  child.stderr.on('data', chunk => { out += chunk; });
+  child.stdout!.on('data', chunk => { out += chunk; });
+  child.stderr!.on('data', chunk => { out += chunk; });
   try {
     for (const end = Date.now() + 20_000; !done(out); await new Promise(resolve => setTimeout(resolve, 20))) {
       if (child.exitCode !== null || Date.now() > end) throw new Error(`stopped before the expected output:\n${out}`);

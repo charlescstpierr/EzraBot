@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { openStore } from '../dist/src/store.js';
 import { loadMascots } from '../dist/src/domain.js';
+import { pcChild, pcCookieInto } from './lib/pc-session.mjs';
 
 const root = new URL('../', import.meta.url);
 const dir = mkdtempSync(join(tmpdir(), 'mino-delete-browser-'));
@@ -45,7 +46,8 @@ let fake=readFileSync(new URL('dist/test/fixtures/fake-app-server.js',root),'utf
 assert(fake.includes("const scenario = process.argv[2] ?? 'reply';"));
 fake=fake.replace("const scenario = process.argv[2] ?? 'reply';","const scenario = 'reply';").replace('const args = process.argv.slice(3);','const args = process.argv.slice(2);');
 writeFileSync(cli,'#!'+process.execPath+'\n'+fake);chmodSync(cli,0o700);
-const server = spawn(process.execPath, ['dist/src/main.js'], { cwd: root, env: { ...process.env, MINO_DATA_DIR: dir, MINO_PORT: String(port), MINO_CODEX_BIN: cli }, stdio: ['ignore', 'pipe', 'pipe'] });
+const server = spawn(process.execPath, ['dist/src/main.js'], { cwd: root, env: { ...process.env, MINO_DATA_DIR: dir, MINO_PORT: String(port), MINO_CODEX_BIN: cli }, stdio: ['ignore', 'pipe', 'pipe', 'ipc'] });
+pcChild(server, port);
 server.stderr.resume();
 const serverExit = new Promise(resolve => server.once('exit', resolve));
 let restarted;
@@ -139,7 +141,7 @@ try {
       return Boolean(m&&v.works.filter(w=>w.requestMessageId===m.id).every(w=>w.state==='done'));
     },'réponse contrôlée');
   }
-  await rpc('Page.enable');await rpc('Runtime.enable');await rpc('Page.navigate',{url:base});
+  await rpc('Page.enable');await rpc('Runtime.enable');await pcCookieInto(rpc,base);await rpc('Page.navigate',{url:base});
   await until(visible,t=>t.includes('KEEP_OWNER_REPLY'),'fil initial');
   await fill('#prompt','');await chooseMention('Nova');await rpc('Input.insertText',{text:'MENTION_KEPT_DRAFT'});
   await setBot('nova');await fill('#prompt','PRIVATE_OWN_DRAFT');
@@ -194,10 +196,12 @@ try {
   await until(()=>evaluate(`document.querySelector('#empty-bots').hidden`),v=>v===false,'état vide');
   assert(await evaluate(`document.querySelector('#prompt').disabled`));
   server.kill('SIGTERM');await serverExit;
-  restarted=spawn(process.execPath,['dist/src/main.js'],{cwd:root,env:{...process.env,MINO_DATA_DIR:dir,MINO_PORT:String(port),MINO_CODEX_BIN:cli},stdio:['ignore','ignore','ignore']});
+  restarted=spawn(process.execPath,['dist/src/main.js'],{cwd:root,env:{...process.env,MINO_DATA_DIR:dir,MINO_PORT:String(port),MINO_CODEX_BIN:cli},stdio:['ignore','ignore','ignore','ipc']});
+  pcChild(restarted, port);
   restartedExit=new Promise(resolve=>restarted.once('exit',resolve));
   const restored=await until(async()=>{try{return await view()}catch{return null}},v=>v?.bots?.length===0,'redémarrage vide');
   assert.equal(restored.activeBotId,'');
+  await pcCookieInto(rpc,base); // A restart closes every session: the page signs in again, as after a new login link.
   await click(`document.querySelector('#empty-create')`);await fill('#new-bot-name','Reborn');await click(`document.querySelector('#new-bot-form button[type="submit"]')`);
   const created=await until(view,v=>v.bots.length===1&&v.bots[0].name==='Reborn','nouveau bot après état vide');
   assert(!['mino','nova','pixel','atlas'].includes(created.bots[0].id));

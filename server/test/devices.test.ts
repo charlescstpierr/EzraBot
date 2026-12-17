@@ -22,6 +22,7 @@ import {
 import { openStore } from '../src/store.js';
 import { createWorker } from '../src/worker.js';
 import { assertClientRead, assertSameSpace } from './fixtures/client-reads.js';
+import { pcSession, sessionFetch as fetch } from './fixtures/pc-session.js';
 
 const root = resolve(fileURLToPath(new URL('../..', import.meta.url)));
 async function port(): Promise<number> {
@@ -46,7 +47,7 @@ async function fixture(memory?: { workspacePrefix: string }, events?: { transpor
   const devices = openDevices({ path: join(dir, 'devices.sqlite'), spaceId: store.view().spaceId, publicUrl: url });
   const served = routed ? createEngineRouter({ defaultKind: 'codex', engines: { codex: engine }, capacity: 1 }) : engine;
   const server = createDeviceServer({ store, worker, engine: served, devices, publicUrl: url, cert, key, longPollMs: 300 });
-  const localServer = createHttpServer({ store, worker, engine, devices, port: localPort, root, csrfToken: 'local-test-token' });
+  const localServer = createHttpServer({ sessions: pcSession(localPort).sessions, store, worker, engine, devices, port: localPort, root, csrfToken: 'local-test-token' });
   await Promise.all([
     new Promise<void>(r => server.listen(devicePort, '127.0.0.1', r)),
     new Promise<void>(r => localServer.listen(localPort, '127.0.0.1', r)),

@@ -295,6 +295,7 @@ class Bun {
   }
 }
 import { createHash } from 'node:crypto';
+import { pcSession, sessionFetch as fetch } from './fixtures/pc-session.js';
 
 test('a PDF gives its text page by page, compressed or not; a scanned PDF gives a notice; a decompression bomb is refused', () => {
   const pages = [
@@ -364,7 +365,7 @@ test('HTTP: uploads need the page token; a download is an attachment with nosnif
   const store = open(join(tempDir(), 'mino.sqlite'));
   const worker = createWorker({ store, engines: { chat: engine, doc: engine } });
   const csrfToken = 'c'.repeat(64);
-  const server = createHttpServer({ store, worker, engine, port, root, csrfToken });
+  const server = createHttpServer({ sessions: pcSession(port).sessions, store, worker, engine, port, root, csrfToken });
   await new Promise<void>(r => server.listen(port, '127.0.0.1', r));
   const base = `http://127.0.0.1:${port}`;
   const post = (body: Buffer, type: string, headers: Record<string, string> = {}) => fetch(`${base}/api/attachments`, {
@@ -413,7 +414,7 @@ test('HTTP: removing a staged file frees its place at once; a sent file stays; a
   const store = open(join(tempDir(), 'mino.sqlite'), { now: () => new Date(clock).toISOString() });
   const worker = createWorker({ store, engines: { chat: engine, doc: engine } });
   const csrfToken = 'c'.repeat(64);
-  const server = createHttpServer({ store, worker, engine, port, root, csrfToken });
+  const server = createHttpServer({ sessions: pcSession(port).sessions, store, worker, engine, port, root, csrfToken });
   await new Promise<void>(r => server.listen(port, '127.0.0.1', r));
   const base = `http://127.0.0.1:${port}`;
   const local = { origin: base, 'x-mino-csrf': csrfToken };

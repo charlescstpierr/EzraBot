@@ -6,6 +6,7 @@ import { homedir, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import assert from 'node:assert/strict';
+import { pcChild } from './lib/pc-session.mjs';
 
 // Coordinated missions with real Codex, through Mino's HTTP API, on throwaway data and throwaway git repos.
 // Usage: node tools/verify-coordination-real.mjs <build-root> [ca1|ca2|all]   (build-root from tools/build-isolated.sh; never the served dist)
@@ -52,8 +53,9 @@ function newProject(label) {
 
 function startServer() {
   const child = spawn(process.execPath, [join(build, 'dist/src/main.js')], {
-    cwd: build, env: { ...process.env, MINO_DATA_DIR: dataDir, MINO_PORT: String(port), MINO_DEVICE_URL: '' }, stdio: ['ignore', 'pipe', 'pipe'],
+    cwd: build, env: { ...process.env, MINO_DATA_DIR: dataDir, MINO_PORT: String(port), MINO_DEVICE_URL: '' }, stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
   });
+  pcChild(child, port);
   let out = '';
   child.stdout.on('data', chunk => { out += chunk; });
   child.stderr.on('data', chunk => { out += chunk; });

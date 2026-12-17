@@ -28,6 +28,8 @@ import {
   fakeSessionDriver,
   PUBLIC_LOOKUP,
 } from "../server/test/fixtures/fake-session-driver";
+import { createPcSessions } from "../server/src/pc-session";
+import { openSession } from "./fixtures/pc-login";
 
 // The real server and the real page, a chat engine the test drives, and no request outside 127.0.0.1.
 const root = fileURLToPath(new URL("..", import.meta.url));
@@ -190,7 +192,9 @@ async function openLab(page: Page) {
           outer.close(resolve);
         }),
     );
+    const sessions = createPcSessions({ port });
     const app = createHttpServer({
+      sessions,
       store,
       worker,
       engine: doc.engine,
@@ -202,6 +206,7 @@ async function openLab(page: Page) {
       agents: routes.agents,
       browserSessions: routes.browserSessions,
     });
+    await openSession(page.context(), sessions);
     outer.on("request", (req, res) => app.emit("request", req, res));
     const errors: string[] = [];
     page.on("pageerror", (error) => errors.push(error.message));
@@ -1316,6 +1321,7 @@ test("sur un écran tactile, les actions restent pleinement visibles avec une ci
     isMobile: true,
     viewport: { width: 390, height: 844 },
   });
+  await touch.addCookies(await page.context().cookies());
   try {
     const phone = await touch.newPage();
     await phone.goto(`${lab.base}/`);
