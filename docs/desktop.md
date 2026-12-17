@@ -165,6 +165,7 @@ L'environnement du serveur est une liste fermée : `HOME`, langue, dossiers XDG,
 - `will-navigate` et `will-redirect` refusent toute origine autre que `http://127.0.0.1:<port>` exact.
 - `setWindowOpenHandler` refuse toute nouvelle fenêtre Electron. Un lien `https:` ou `http:` sans identifiants s'ouvre dans le navigateur du système. `file:`, `javascript:`, `data:` et les autres schémas sont refusés.
 - Toute demande de permission de la page (caméra, micro, notifications…) est refusée. Les avis système viennent du processus principal.
+- Le serveur envoie un cookie de session sur le canal IPC privé du processus qui l’a lancé. Le processus principal le place dans la fenêtre (`HttpOnly`, `SameSite=Strict`) avant de charger la page : la fenêtre s’ouvre déjà connectée. Le cookie ne passe ni par un fichier, ni par les arguments, ni par l’environnement, ni par le rendu, ni par le journal. Tout autre appel local reçoit 401 sans données. Un redémarrage du serveur ferme la session et en ouvre une nouvelle. Voir [adr/0002-session-pc.md](adr/0002-session-pc.md).
 - Le serveur garde ses contrôles Host (421), Origin (403) et CSRF.
 
 ## Dépannage

@@ -8,6 +8,7 @@ import { HonchoConfigError, childEnv, takeHonchoConfig } from '../src/child-env.
 import type { PcView } from '../src/tools-protocol.js';
 import { startFakeHoncho } from './fixtures/fake-honcho.js';
 import { BOT, PREFIX, startMemory } from './fixtures/memory-app.js';
+import { sessionFetch as fetch } from './fixtures/pc-session.js';
 
 const ENABLE = { type: 'memory.enable', label: 'Projet synthétique', acknowledged: true };
 

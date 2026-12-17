@@ -9,6 +9,8 @@ import { createServer } from "node:net";
 import { createHttpServer } from "../server/src/http";
 import { createWorker } from "../server/src/worker";
 import type { Engine } from "../server/src/engine";
+import { createPcSessions } from "../server/src/pc-session";
+import { openSession } from "./fixtures/pc-login";
 
 const dirs: string[] = [];
 const ownedDir = (prefix: string) => {
@@ -35,6 +37,7 @@ const testResults = test.extend<{ lab: Awaited<ReturnType<typeof openLab>> }>({
       }),
     );
     const lab = await openLab();
+    await openSession(page.context(), lab.sessions);
     try {
       await use(lab);
     } finally {
@@ -68,7 +71,9 @@ async function openLab() {
   if (!bound || typeof bound === "string") throw Error("Port QA absent");
   const port = bound.port;
   await new Promise<void>((done) => probe.close(() => done()));
+  const sessions = createPcSessions({ port });
   const server = createHttpServer({
+    sessions,
     store,
     worker,
     engine,
@@ -105,6 +110,7 @@ async function openLab() {
   }
   return {
     store,
+    sessions,
     document,
     origin: `http://127.0.0.1:${address.port}`,
     close: async () => {

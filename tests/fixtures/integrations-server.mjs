@@ -15,6 +15,7 @@ import {
 } from "../../server/dist/src/channel-runtime.js";
 import { loadMascots } from "../../server/dist/src/domain.js";
 import { createHttpServer } from "../../server/dist/src/http.js";
+import { qaLoginFile, qaSessions } from "./qa-login.mjs";
 import { createIntegrationsDesk } from "../../server/dist/src/integrations-config.js";
 import { createIntegrationsRuntime } from "../../server/dist/src/integrations-runtime.js";
 import { createLiveHub } from "../../server/dist/src/live.js";
@@ -33,7 +34,10 @@ import {
 const root = resolve("server");
 const port = Number(process.env.MINO_QA_PORT ?? 4385);
 const data = mkdtempSync(join(tmpdir(), "ezrabot-integrations-qa-"));
-process.on("exit", () => rmSync(data, { recursive: true, force: true }));
+process.on("exit", () => {
+  rmSync(data, { recursive: true, force: true });
+  rmSync(qaLoginFile(port), { force: true });
+});
 
 // Empty batches, a little late, as a long poll would answer.
 const fakeTelegram = createServer((req, res) => {
@@ -137,6 +141,7 @@ const integrations = createIntegrationsDesk({
   },
 });
 await integrations.restore();
+const login = qaSessions(port);
 const server = createHttpServer({
   store,
   worker,
@@ -145,6 +150,7 @@ const server = createHttpServer({
   port,
   log,
   csrfToken: "test-only-token",
+  sessions: login.sessions,
   live,
   agents,
   actions: desk,
@@ -162,9 +168,10 @@ server.on("error", (error) => {
   console.error(error);
   process.exit(1);
 });
-server.listen(port, "127.0.0.1", () =>
-  console.log(`QA intégrations http://127.0.0.1:${port}`),
-);
+server.listen(port, "127.0.0.1", () => {
+  login.publish();
+  console.log(`QA intégrations http://127.0.0.1:${port}`);
+});
 
 async function stop() {
   try {

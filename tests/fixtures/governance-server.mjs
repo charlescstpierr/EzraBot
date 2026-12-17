@@ -19,6 +19,7 @@ import {
 } from "../../server/dist/src/engine-pool.js";
 import { createAgentRoutes } from "../../server/dist/src/agent-http.js";
 import { createHttpServer } from "../../server/dist/src/http.js";
+import { qaLoginFile, qaSessions } from "./qa-login.mjs";
 import { createLiveHub } from "../../server/dist/src/live.js";
 import { openMissions } from "../../server/dist/src/missions.js";
 import { missionOrigins } from "../../server/dist/src/routines.js";
@@ -31,7 +32,10 @@ const root = resolve("server");
 const port = Number(process.env.MINO_QA_PORT ?? 4395);
 const data = mkdtempSync(join(tmpdir(), "mimobot-governance-qa-"));
 // Runs on every exit, a failed start or a crash included.
-process.on("exit", () => rmSync(data, { recursive: true, force: true }));
+process.on("exit", () => {
+  rmSync(data, { recursive: true, force: true });
+  rmSync(qaLoginFile(port), { force: true });
+});
 
 const sse = (value) =>
   `data: ${typeof value === "string" ? value : JSON.stringify(value)}\n\n`;
@@ -181,6 +185,7 @@ const agents = createAgentRoutes({
     catalog: async () => ({ ok: false, message: "Désactivé" }),
   },
 });
+const login = qaSessions(port);
 const server = createHttpServer({
   store,
   worker,
@@ -188,6 +193,7 @@ const server = createHttpServer({
   root,
   port,
   csrfToken: "test-only-token",
+  sessions: login.sessions,
   agents,
   actions: desk,
   live,
@@ -198,6 +204,7 @@ server.on("error", (error) => {
   process.exit(1);
 });
 server.listen(port, "127.0.0.1", () => {
+  login.publish();
   void chat.catalog();
   console.log(`QA gouvernance http://127.0.0.1:${port}`);
 });

@@ -32,11 +32,11 @@ async function start(dir: string, port: number): Promise<{ code: number | null; 
   const child = spawn(process.execPath, [MAIN], {
     env: { PATH: join(dir, 'bin'), HOME: join(dir, 'home'), TMPDIR: dir, MINO_DATA_DIR: join(dir, 'data'), MINO_PORT: String(port),
       MINO_CHAT_ENGINE: 'codex', MINO_CODEX_BIN: join(dir, 'no-codex'), MINO_DEVICE_URL: '', MINO_BROWSER_IMAGE: '' },
-    stdio: ['ignore', 'ignore', 'pipe'],
+    stdio: ['ignore', 'ignore', 'pipe', 'ipc'],
   });
-  child.stderr.setEncoding('utf8');
+  child.stderr!.setEncoding('utf8');
   let stderr = '';
-  child.stderr.on('data', (chunk: string) => { stderr += chunk; });
+  child.stderr!.on('data', (chunk: string) => { stderr += chunk; });
   const timer = setTimeout(() => child.kill('SIGKILL'), 20_000);
   return new Promise(resolve => child.once('close', code => { clearTimeout(timer); resolve({ code, stderr }); }));
 }

@@ -21,6 +21,8 @@ import {
   fakeSessionDriver,
   PUBLIC_LOOKUP,
 } from "../server/test/fixtures/fake-session-driver";
+import { createPcSessions } from "../server/src/pc-session";
+import { openSession } from "./fixtures/pc-login";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const CSRF = "profile-156-token";
@@ -103,7 +105,9 @@ async function openLab(page: Page) {
         }),
     );
     const port = (outer.address() as AddressInfo).port;
+    const sessions = createPcSessions({ port });
     const app = createHttpServer({
+      sessions,
       store,
       worker,
       engine,
@@ -115,6 +119,7 @@ async function openLab(page: Page) {
       agents,
       browserSessions,
     });
+    await openSession(page.context(), sessions);
     outer.on("request", (req, res) => app.emit("request", req, res));
     const errors: string[] = [];
     page.on("pageerror", (error) => errors.push(error.message));

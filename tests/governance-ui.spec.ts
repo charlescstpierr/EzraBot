@@ -1,19 +1,18 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import {
-  expect,
-  test,
-  type APIRequestContext,
-  type Page,
-} from "@playwright/test";
+import { expect, type APIRequestContext, type Page } from "@playwright/test";
 import type { AuditEntry } from "../server/src/approval-policy";
 import type { DiagnosticsSnapshot } from "../server/src/protocol";
 import type { PcView } from "../server/src/tools-protocol";
+import { qaReady, qaServerTest, qaStorageWith } from "./fixtures/pc-login";
 
 // The real compiled store, worker and HTTP server, started by tests/fixtures/governance-server.mjs on its own port.
 // Codex is the fake App Server, OpenAI the real API engine against a local fake, Composio the fake provider:
 // every account, action, token count and cost on these pages is synthetic.
 
 const QA = "http://127.0.0.1:4395";
+// This spec starts its own QA server: each test signs in on it through its login route.
+const test = qaServerTest(startQaServer, stopQaServer);
+test.use({ storageState: async ({}, use) => use(await qaStorageWith(4395)) });
 const HEADERS = { origin: QA, "x-mino-csrf": "test-only-token" };
 const shot = (page: Page, name: string) =>
   page.screenshot({ path: `/tmp/ezrabot-wave6a-${name}.png`, fullPage: true });
@@ -22,24 +21,21 @@ const shot = (page: Page, name: string) =>
 test.use({ viewport: { width: 1280, height: 1600 } });
 
 let server: ChildProcess;
-test.beforeAll(async () => {
+async function startQaServer(): Promise<void> {
   server = spawn(process.execPath, ["tests/fixtures/governance-server.mjs"], {
     stdio: "inherit",
   });
   await expect
     .poll(
       () =>
-        fetch(`${QA}/api/view`).then(
-          (r) => r.ok,
-          () => false,
-        ),
+        qaReady(4395),
       {
         timeout: 30_000,
       },
     )
     .toBe(true);
-});
-test.afterAll(async () => {
+}
+async function stopQaServer(): Promise<void> {
   if (!server || server.exitCode !== null || server.signalCode !== null) return;
   const exited = new Promise((done) => server.once("exit", done));
   server.kill("SIGTERM");
@@ -47,7 +43,7 @@ test.afterAll(async () => {
   const timer = setTimeout(() => server.kill("SIGKILL"), 10_000);
   await exited;
   clearTimeout(timer);
-});
+}
 
 const view = async (request: APIRequestContext): Promise<PcView> =>
   (await request.get(`${QA}/api/view`)).json();

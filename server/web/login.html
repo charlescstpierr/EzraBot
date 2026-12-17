@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>Connexion à EzraBot</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --fond: #f6f7fb; --papier: white; --texte: #19213d; --doux: #525e78;
+      --bord: #dce1ef; --accent: #3157d5; --erreur: #ac2c20;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --fond: #10121b; --papier: #1b1e2b; --texte: #f6f7ff; --doux: #bec6df;
+        --bord: #41475f; --accent: #3d60de; --erreur: #ffb1a8;
+      }
+    }
+    * { box-sizing: border-box }
+    body {
+      margin: 0; min-height: 100vh; min-height: 100dvh; padding: 16px;
+      display: grid; place-items: center; color: var(--texte); background: var(--fond);
+      font: 16px/1.5 system-ui, sans-serif;
+    }
+    main {
+      width: min(100%, 27rem); min-width: 0; padding: clamp(22px, 6vw, 36px);
+      background: var(--papier); border: 1px solid var(--bord); border-radius: 22px;
+      box-shadow: 0 12px 36px #19213d0a;
+    }
+    h1 { display: flex; align-items: center; gap: 10px; font-size: 21px; letter-spacing: -.6px; margin: 0 0 26px }
+    h2 { font-size: 25px; letter-spacing: -.8px; margin: 0 0 8px; line-height: 1.2 }
+    p { color: var(--doux); margin: 0 0 24px }
+    label { display: block; font-size: 14px; font-weight: 600; margin-bottom: 6px }
+    input, button { width: 100%; min-height: 48px; font: inherit; border-radius: 11px; padding: 11px 14px }
+    input { min-width: 0; border: 1px solid var(--bord); color: inherit; background: var(--fond) }
+    input::placeholder { color: var(--doux) }
+    button { cursor: pointer; margin-top: 14px; border: none; font-weight: 600; color: white; background: var(--accent) }
+    button:hover { filter: brightness(.91) }
+    :focus-visible { outline: 3px solid #7997ff; outline-offset: 3px }
+    #statut:not(:empty) { margin: 12px 0 0; font-size: 14px; color: var(--erreur) }
+    #statut.attente:not(:empty) { color: var(--doux) }
+    small { display: block; margin-top: 20px; color: var(--doux); font-size: 13px }
+  </style>
+  <script src="/login.js"></script>
+</head>
+<body>
+  <main>
+    <h1>
+      <svg aria-hidden="true" viewBox="0 0 256 256" width="38" height="38">
+        <rect x="8" y="8" width="240" height="240" rx="56" fill="#3157d5"/>
+        <rect x="48" y="72" width="160" height="120" rx="40" fill="#fff"/>
+        <circle cx="98" cy="132" r="16" fill="#1d2b5c"/>
+        <circle cx="158" cy="132" r="16" fill="#1d2b5c"/>
+        <rect x="120" y="36" width="16" height="36" rx="8" fill="#fff"/>
+      </svg>
+      EzraBot
+    </h1>
+    <h2>Connexion sur ce PC</h2>
+    <p>Collez le lien affiché dans le terminal où vous avez lancé EzraBot. Ce lien change à chaque démarrage du serveur.</p>
+    <form id="connexion" autocomplete="off">
+      <label for="lien">Lien de connexion</label>
+      <input id="lien" type="password" spellcheck="false" autocomplete="off" required placeholder="Collez votre lien ici">
+      <button type="submit">Se connecter</button>
+    </form>
+    <div id="statut" role="status" aria-live="polite"></div>
+    <small>L’application de bureau vous connecte automatiquement, sans lien.</small>
+  </main>
+</body>
+</html>

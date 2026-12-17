@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { openStore } from '../dist/src/store.js';
 import { loadMascots } from '../dist/src/domain.js';
+import { pcChild, pcCookieInto } from './lib/pc-session.mjs';
 
 const root = new URL('../', import.meta.url);
 const dir = mkdtempSync(join(tmpdir(), 'mino-html-browser-'));
@@ -56,7 +57,8 @@ let fake=readFileSync(new URL('dist/test/fixtures/fake-app-server.js',root),'utf
 assert(fake.includes("const scenario = process.argv[2] ?? 'reply';"));
 fake=fake.replace("const scenario = process.argv[2] ?? 'reply';","const scenario = 'reply';").replace('const args = process.argv.slice(3);','const args = process.argv.slice(2);');
 writeFileSync(cli,'#!'+process.execPath+'\n'+fake);chmodSync(cli,0o700);
-const server = spawn(process.execPath, ['dist/src/main.js'], { cwd: root, env: { ...process.env, MINO_DATA_DIR: dir, MINO_PORT: String(port), MINO_CODEX_BIN: cli }, stdio: ['ignore', 'pipe', 'pipe'] });
+const server = spawn(process.execPath, ['dist/src/main.js'], { cwd: root, env: { ...process.env, MINO_DATA_DIR: dir, MINO_PORT: String(port), MINO_CODEX_BIN: cli }, stdio: ['ignore', 'pipe', 'pipe', 'ipc'] });
+pcChild(server, port);
 server.stderr.resume();
 const serverExit = new Promise(resolve => server.once('exit', resolve));
 let chrome;
@@ -155,7 +157,7 @@ try {
   }
   diagnose=async()=>({frames:await rpc('Page.getFrameTree'),targets:await rpc('Target.getTargets'),contexts:[...contexts],errors:browserErrors,iframe:await evaluate(`(()=>{const f=document.querySelector('iframe');return f?{src:f.src,rect:f.getBoundingClientRect().toJSON(),hidden:f.hidden}:null})()`)});
   await rpc('Log.enable');
-  await rpc('Page.enable');await rpc('Runtime.enable');await rpc('Page.navigate',{url:base});
+  await rpc('Page.enable');await rpc('Runtime.enable');await pcCookieInto(rpc,base);await rpc('Page.navigate',{url:base});
   await until(()=>evaluate(`Boolean(document.querySelector('[data-work-id="${htmlWork}"] iframe'))`),Boolean,'aperçu HTML par défaut');
   const attached=new Map();
   async function frameEval(expression){

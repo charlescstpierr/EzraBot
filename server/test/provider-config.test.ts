@@ -25,6 +25,7 @@ import { openStore, type Store } from '../src/store.js';
 import { createWorker, type Worker } from '../src/worker.js';
 import { assertClientRead } from './fixtures/client-reads.js';
 import { sse, startFakeProvider, type Scripted } from './fixtures/fake-provider.js';
+import { pcSession, sessionFetch as fetch } from './fixtures/pc-session.js';
 
 const root = resolve(fileURLToPath(new URL('../..', import.meta.url)));
 const mascots = loadMascots(join(root, 'assets/mascots.json'));
@@ -222,7 +223,7 @@ async function startApp(dataDir: string, options: { keyStore: ProviderKeyStore; 
   const port = await freePort();
   // The sign-in points at a closed port: these tests never reach xAI.
   const xaiOAuth = createXaiOAuthDesk({ config: { oauthBase: 'http://127.0.0.1:9', clientId: 'test-client' }, host: desk.xai });
-  const server: Server = createHttpServer({ store, worker, engine: chat, port, root, csrfToken: CSRF, providerConfig: desk, xaiOAuth, log: entry => logs.push(JSON.stringify(entry)) });
+  const server: Server = createHttpServer({ sessions: pcSession(port).sessions, store, worker, engine: chat, port, root, csrfToken: CSRF, providerConfig: desk, xaiOAuth, log: entry => logs.push(JSON.stringify(entry)) });
   await new Promise<void>(done => server.listen(port, '127.0.0.1', done));
   const base = `http://127.0.0.1:${port}`;
   const call = async (path: string, init: RequestInit) => {

@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import assert from 'node:assert/strict';
+import { pcChild } from './lib/pc-session.mjs';
 
 const root = new URL('../', import.meta.url);
 const port = Number(process.env.MINO_FAILURE_PORT ?? 4392);
@@ -12,8 +13,9 @@ const dataDir = mkdtempSync(join(tmpdir(), 'mino-missing-engine-'));
 const child = spawn(process.execPath, ['dist/src/main.js'], {
   cwd: root,
   env: { ...process.env, MINO_DATA_DIR: dataDir, MINO_PORT: String(port), MINO_CODEX_BIN: join(dataDir, 'absent-codex') },
-  stdio: ['ignore', 'pipe', 'pipe'],
+  stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
 });
+pcChild(child, port);
 child.stderr.resume();
 const exited = new Promise(resolve => child.once('exit', resolve));
 let timeout;

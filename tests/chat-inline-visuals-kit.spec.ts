@@ -14,6 +14,8 @@ import { openStore, type Store } from "../server/src/store";
 import { VISUAL_CHART_PALETTE } from "../server/src/visual-kit";
 import { VISUAL_THEME_TOKENS } from "../server/src/visual-renderer";
 import type { Worker } from "../server/src/worker";
+import { createPcSessions } from "../server/src/pc-session";
+import { openSession } from "./fixtures/pc-login";
 
 // The real visuals route of the server, framed by a page of the same origin exactly as the chat frames it:
 // `sandbox="allow-scripts"`, the route's own CSP, and no request outside 127.0.0.1.
@@ -166,7 +168,9 @@ async function openKitLab(page: Page) {
   await new Promise<void>((done) => outer.listen(0, "127.0.0.1", done));
   const port = (outer.address() as AddressInfo).port;
   // The route reads the store only: no turn runs, so the worker and the engine are never called.
+  const sessions = createPcSessions({ port });
   const app = createHttpServer({
+    sessions,
     store,
     worker: {} as Worker,
     engine: {} as Engine,
@@ -174,6 +178,7 @@ async function openKitLab(page: Page) {
     root: join(root, "server"),
     csrfToken: "kit-test-token",
   });
+  await openSession(page.context(), sessions);
   outer.on("request", (req, res) => {
     const url = new URL(req.url ?? "/", `http://127.0.0.1:${port}`);
     if (url.pathname !== "/kit-host") return void app.emit("request", req, res);
