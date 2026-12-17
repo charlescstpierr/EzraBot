@@ -1,6 +1,6 @@
 import { test, expect, type Page } from "@playwright/test";
 import type { AgentCommand, MissionDetail } from "../server/src/agent-protocol";
-import { stepsOf, tallyOf } from "../src/missions/track";
+import { stepsOf } from "../src/missions/track";
 import {
   missionOf,
   ROOT_ID,
@@ -62,36 +62,77 @@ async function serve(
   return ref;
 }
 
-test("les étapes se rangent par version de l’objectif et le récapitulatif compte les états observés", () => {
-  const mission = missionOf(ROOT_ID, "decision");
-  const { current, earlier } = stepsOf(mission);
-  expect(current.map((step) => step.mission.id)).toEqual([
+test("les étapes se rangent par version de l’objectif", () => {
+  const { current, earlier } = stepsOf(missionOf(ROOT_ID, "decision"));
+  expect(current.map((step) => step.id)).toEqual([
     "cx-arrets",
     "cx-vues",
     "cx-trajets",
   ]);
-  expect(earlier.map((step) => [step.mission.id, step.decisionN])).toEqual([
-    ["cx-journee", 1],
-  ]);
-  expect(tallyOf(current)).toEqual([
-    { status: "review", count: 2 },
-    { status: "interrupted", count: 1 },
-  ]);
+  expect(earlier.map((step) => step.id)).toEqual(["cx-journee"]);
+});
+
+test("en cours, le premier écran suit la hiérarchie du prototype : titre, contexte, étapes, commandes", async ({
+  page,
+}) => {
+  for (const [width, height, title] of [
+    [390, 844, "23px"],
+    [1280, 800, "27px"],
+  ] as const) {
+    await page.setViewportSize({ width, height });
+    await serve(page, "cours");
+    const h1 = page.getByRole("heading", { level: 1, name: ROOT_TITLE });
+    await expect(h1).toHaveCSS("font-size", title);
+    const context = page.locator(".missions-context");
+    await expect(context).toHaveText("Guide de Charlevoix · avec Nova");
+    const state = page.locator(".missions-run-state");
+    await expect(state).toHaveText("En cours");
+    const steps = page.getByRole("list", {
+      name: "Étapes de l’objectif courant",
+    });
+    await expect(steps.getByRole("listitem")).toHaveCount(3);
+    const active = steps.locator('[aria-current="step"]');
+    await expect(active).toHaveCount(1);
+    await expect(active).toContainText(STEP_TITLE);
+    const stop = page.getByRole("button", { name: "Arrêter", exact: true });
+    const order = [h1, context, state, steps, stop];
+    const boxes = [];
+    for (const item of order) {
+      const box = await item.boundingBox();
+      expect(box).not.toBeNull();
+      boxes.push(box!);
+    }
+    for (let i = 1; i < boxes.length; i++)
+      expect(boxes[i].y).toBeGreaterThan(boxes[i - 1].y);
+    expect(boxes.at(-1)!.y + boxes.at(-1)!.height).toBeLessThanOrEqual(height);
+    // One surface holds the steps and the commands; the counters stay folded.
+    await expect(page.locator(".missions-run")).toHaveCount(1);
+    await expect(page.locator(".missions-run")).toContainText("Arrêter");
+    await expect(page.getByText(/^Essais locaux/)).toBeHidden();
+    await expect(page.getByText(/Un guide de deux jours/)).toBeHidden();
+    await expect(
+      page.getByRole("list", { name: "États observés" }),
+    ).toHaveCount(0);
+    await page.getByText("Détails", { exact: true }).click();
+    await expect(
+      page.getByText("Budget partagé de l’arbre · 6/12"),
+    ).toBeVisible();
+    await page.unrouteAll({ behavior: "ignoreErrors" });
+  }
 });
 
 test("la fiche suit les statuts réels sans fin inventée ni validation automatique", async ({
   page,
 }) => {
   const ref = await serve(page, "cours");
-  await expect(page.locator(".missions-eyebrow")).toHaveText(
-    "Guide de Charlevoix · En cours",
-  );
+  await expect(page.locator(".missions-run-state")).toHaveText("En cours");
   const steps = page.getByRole("list", {
     name: "Étapes de l’objectif courant",
   });
   await expect(steps.getByRole("listitem")).toHaveCount(3);
-  await expect(page.getByRole("list", { name: "États observés" })).toHaveText(
-    /En cours · 1\s*À examiner · 2/,
+  await expect(steps.getByText("À examiner", { exact: true })).toHaveCount(2);
+  await expect(steps.locator('[aria-current="step"]')).toHaveText(
+    /Calculer les trajets entre les arrêts\s*En cours/,
   );
   await expect(page.locator(".missions-page")).not.toContainText(/\d\s*%/);
   await expect(page.locator(".missions-track")).not.toContainText(
@@ -189,10 +230,16 @@ test("une mission directe n’affiche pas de section d’étapes vide", async ({
       decisions: [],
     }),
   );
+  await page.getByText("Détails", { exact: true }).click();
   await expect(
     page.getByText(/^Mission directe · Objectif révision/),
   ).toBeVisible();
   await expect(page.getByRole("heading", { name: "Étapes" })).toHaveCount(0);
+  await expect(page.getByRole("list", { name: /Étapes/ })).toHaveCount(0);
+  await expect(page.locator(".missions-run")).not.toContainText("confiée");
+  await expect(
+    page.getByRole("button", { name: "Arrêter", exact: true }),
+  ).toBeVisible();
 });
 
 test("à 320 px la fiche reste dans l’écran", async ({ page }) => {
@@ -232,9 +279,7 @@ test("un essai en attente après plusieurs étapes ne remet pas la mission au d�
   await serve(page, "cours", (m) => {
     m.status = "queued";
   });
-  await expect(page.locator(".missions-eyebrow")).toHaveText(
-    "Guide de Charlevoix · En attente",
-  );
+  await expect(page.locator(".missions-run-state")).toHaveText("En attente");
   await expect(page.locator(".missions-page")).not.toContainText(
     "Rien n’a encore démarré",
   );

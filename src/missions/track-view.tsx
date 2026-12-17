@@ -1,5 +1,4 @@
 import {
-  ChevronRight,
   CircleAlert,
   CircleCheck,
   CircleHelp,
@@ -11,13 +10,15 @@ import {
   LoaderCircle,
   type LucideIcon,
 } from "lucide-react";
+import type { ReactNode } from "react";
 import type {
   MissionDetail,
   MissionStatus,
+  MissionSummary,
 } from "../../server/src/agent-protocol";
 import { statuses } from "../api";
 import { STATUS_TONES } from "../ui/work-list";
-import { stepsOf, tallyOf, type Step } from "./track";
+import { stepsOf } from "./track";
 
 const ICONS: Record<MissionStatus, LucideIcon> = {
   queued: Clock,
@@ -35,35 +36,29 @@ const ICONS: Record<MissionStatus, LucideIcon> = {
 const label = (status: MissionStatus) => statuses[status] ?? status;
 const tone = (status: MissionStatus) => STATUS_TONES[status] ?? "neutral";
 
-function StepRow({ step, open }: { step: Step; open: (id: string) => void }) {
-  const { mission } = step;
+function StepRow({
+  mission,
+  open,
+}: {
+  mission: MissionSummary;
+  open: (id: string) => void;
+}) {
   const Icon = ICONS[mission.status];
+  const live = tone(mission.status) === "active";
   return (
     <li className={`missions-step ez-tone-${tone(mission.status)}`}>
-      <button type="button" onClick={() => open(mission.id)}>
-        <span className="missions-step-mark" aria-hidden="true">
-          <Icon
-            size={17}
-            className={
-              mission.status === "running" ? "missions-spin" : undefined
-            }
-          />
-        </span>
-        <span className="missions-step-body">
-          <strong>{mission.title}</strong>
-          <small>
-            {step.decisionN === null
-              ? "Décision non fournie"
-              : `Décision ${step.decisionN}`}
-            {!step.current && " · Objectif précédent"}
-          </small>
-        </span>
-        <span className="missions-step-state">{label(mission.status)}</span>
-        <ChevronRight
-          className="missions-step-go"
-          size={18}
+      <button
+        type="button"
+        aria-current={live ? "step" : undefined}
+        onClick={() => open(mission.id)}
+      >
+        <Icon
+          size={17}
           aria-hidden="true"
+          className={mission.status === "running" ? "missions-spin" : undefined}
         />
+        <span className="missions-step-title">{mission.title}</span>
+        <span className="missions-step-state">{label(mission.status)}</span>
       </button>
     </li>
   );
@@ -72,48 +67,44 @@ function StepRow({ step, open }: { step: Step; open: (id: string) => void }) {
 export function StepTrack({
   mission,
   open,
+  title,
+  className = "",
+  children,
 }: {
   mission: MissionDetail;
   open: (id: string) => void;
+  title: ReactNode;
+  className?: string;
+  /** Commands shown under the steps, on the same surface. */
+  children?: ReactNode;
 }) {
   const { current, earlier } = stepsOf(mission);
-  if (!current.length && !earlier.length) return null;
-  const tally = tallyOf(current);
+  const empty = !current.length && !earlier.length;
+  if (empty && !children) return null;
   return (
-    <section className="missions-track" aria-labelledby="missions-track-title">
+    <section className={`missions-track ${className}`}>
       <div className="missions-track-head">
-        <h2 id="missions-track-title">Étapes</h2>
-        <span>
-          {current.length} confiée{current.length > 1 ? "s" : ""} pour
-          l’objectif {mission.goalRev}
-        </span>
+        {title}
+        {!empty && (
+          <span>
+            {current.length} confiée{current.length > 1 ? "s" : ""} pour
+            l’objectif {mission.goalRev}
+          </span>
+        )}
       </div>
       {current.length > 0 && (
         <>
           <div className="missions-marks" aria-hidden="true">
             {current.map((step) => (
-              <i
-                key={step.mission.id}
-                className={`ez-tone-${tone(step.mission.status)}`}
-              />
+              <i key={step.id} className={`ez-tone-${tone(step.status)}`} />
             ))}
           </div>
-          <ul className="missions-tally" aria-label="États observés">
-            {tally.map((entry) => (
-              <li
-                key={entry.status}
-                className={`ez-tone-${tone(entry.status)}`}
-              >
-                {label(entry.status)} · {entry.count}
-              </li>
-            ))}
-          </ul>
           <ol
             className="missions-steplist"
             aria-label="Étapes de l’objectif courant"
           >
             {current.map((step) => (
-              <StepRow key={step.mission.id} step={step} open={open} />
+              <StepRow key={step.id} mission={step} open={open} />
             ))}
           </ol>
         </>
@@ -126,11 +117,12 @@ export function StepTrack({
             aria-label="Étapes d’un objectif précédent"
           >
             {earlier.map((step) => (
-              <StepRow key={step.mission.id} step={step} open={open} />
+              <StepRow key={step.id} mission={step} open={open} />
             ))}
           </ol>
         </details>
       )}
+      {children}
     </section>
   );
 }
