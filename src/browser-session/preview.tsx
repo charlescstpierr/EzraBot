@@ -109,7 +109,7 @@ export function TargetMark({ target }: { target: BrowserSessionTarget }) {
 
 export function TargetContext({ target }: { target: BrowserSessionTarget }) {
   if (!target.context) return null;
-  return <p className="ez-bss-target-context">« {target.context} »</p>;
+  return <p className="ez-bss-target-context">«&nbsp;{target.context}&nbsp;»</p>;
 }
 
 /** Give it the request id as `key`: new buttons for each request, so a press begun on one request never answers the next. */
