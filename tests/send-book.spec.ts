@@ -1239,3 +1239,102 @@ test("la réconciliation de production efface le texte d’un envoi retiré apr�
   expect(keysOf("receipt").length).toBe(1);
   expect(storage.getItem(keysOf("receipt")[0])).not.toContain("Texte secret");
 });
+
+test("le mode bureau garde son marquage sans stocker la référence et bloque toute reprise croisée", async () => {
+  const { state, storage } = browser();
+  const ref1 = "A".repeat(43);
+  const ref2 = "B".repeat(43);
+  const seen: { desktopMode?: boolean; ref?: string | null; requestId: string }[] = [];
+  let reply: AppOutcome = unknown;
+  const book = openSendBook({
+    spaceId: "space-a",
+    storage,
+    send: async (command, options) => {
+      seen.push({
+        desktopMode: command.type === "message.say" ? command.desktopMode : undefined,
+        ref: options?.desktopModeRef ?? null,
+        requestId: command.requestId,
+      });
+      return reply;
+    },
+  });
+
+  const desktopSend = {
+    command: {
+      type: "message.say" as const,
+      requestId: crypto.randomUUID(),
+      botId: "pixel",
+      text: "En mode bureau",
+      attachments: [],
+      desktopMode: true as const,
+    },
+    raw: { text: "En mode bureau", files: [] },
+    draftNonce: crypto.randomUUID(),
+  };
+
+  // A desktop-mode send is blocked without a live reference.
+  expect(await book.run(desktopSend)).toEqual({
+    kind: "blocked",
+    reason: "desktop-mode",
+  });
+  expect(seen).toEqual([]);
+
+  // With ref1, it transmits ref1 in memory only and never persists ref1 in storage.
+  const first = await book.run(desktopSend, { desktopModeRef: ref1 });
+  expect(first.kind).toBe("settled");
+  expect(seen).toEqual([
+    { desktopMode: true, ref: ref1, requestId: desktopSend.command.requestId },
+  ]);
+  for (const value of state.items.values()) {
+    expect(value).not.toContain(ref1);
+  }
+  const recovered = openSendBook({
+    spaceId: "space-a",
+    storage,
+    send: async () => accepted("never"),
+  }).snapshot("pixel");
+  expect(recovered.length).toBe(1);
+  expect(recovered[0].command.type).toBe("message.say");
+  expect(
+    recovered[0].command.type === "message.say" &&
+      recovered[0].command.desktopMode,
+  ).toBe(true);
+
+  // Retrying the unknown desktop-mode send in ordinary chat (no ref) is blocked.
+  expect(await book.run(desktopSend)).toEqual({
+    kind: "blocked",
+    reason: "desktop-mode",
+  });
+  expect(seen.length).toBe(1);
+
+  // Reopening desktop mode with a fresh ref2 reconciles with the same requestId.
+  reply = accepted("dm1");
+  const retried = await book.run(desktopSend, { desktopModeRef: ref2 });
+  expect(retried.kind).toBe("settled");
+  expect(retried.kind === "settled" && retried.outcome.kind).toBe("accepted");
+  expect(seen).toEqual([
+    { desktopMode: true, ref: ref1, requestId: desktopSend.command.requestId },
+    { desktopMode: true, ref: ref2, requestId: desktopSend.command.requestId },
+  ]);
+  for (const value of state.items.values()) {
+    expect(value).not.toContain(ref1);
+    expect(value).not.toContain(ref2);
+  }
+
+  // An ordinary chat send that became unknown cannot be retried while desktop mode is active.
+  reply = unknown;
+  const plainSend = input("Chat ordinaire", "pixel");
+  await book.run(plainSend);
+  const callsBefore = seen.length;
+  expect(await book.run(plainSend, { desktopModeRef: ref2 })).toEqual({
+    kind: "blocked",
+    reason: "desktop-mode",
+  });
+  expect(seen.length).toBe(callsBefore);
+  reply = accepted("plain1");
+  const plainRetried = await book.run(plainSend);
+  expect(plainRetried.kind).toBe("settled");
+  expect(plainRetried.kind === "settled" && plainRetried.outcome.kind).toBe(
+    "accepted",
+  );
+});

@@ -74,6 +74,7 @@ type Props = {
   /** Shown in the transcript under the newest messages, such as the Bots' browser of this conversation. */
   browser?: (thread: { botId: string; threadId: string }) => ReactNode;
   attach: AttachPage;
+  overlayOpen?: boolean;
 };
 const TRIGGERS: Record<"routine" | "event" | "voice" | "checkin", string> = {
   routine: "Routine",
@@ -470,6 +471,7 @@ function Thread({
   slots,
   browser,
   attach,
+  overlayOpen = false,
   threadId,
   pickThread,
 }: Props & { threadId: string; pickThread(id: string): void }) {
@@ -490,7 +492,12 @@ function Thread({
   const [atBottom, setAtBottom] = useState(true);
   const [focused, setFocused] = useState<string>();
   const [teaching, setTeaching] = useState(false);
-  const desktop = useDesktopMode(port.view.spaceId, botId, threadId);
+  const desktop = useDesktopMode(
+    port.view.spaceId,
+    botId,
+    threadId,
+    overlayOpen,
+  );
   const photo = profilePhotoUrl(port.view.profile.photo);
   const theme = useTheme().resolved;
   // A live reply renders this thread for each piece it writes: what depends only on the view is computed once per view.

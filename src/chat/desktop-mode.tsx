@@ -1,15 +1,22 @@
 import { useEffect, useRef, useState } from "react";
 import { AppWindow } from "lucide-react";
 
-/** What the page keeps of a desktop mode session. It only quotes `ref` in its messages. */
 type Session = { ref: string; generation: number; botName: string };
+type LeaveTarget = {
+  generation?: number;
+  ref?: string;
+  botId?: string;
+  threadId?: string;
+};
 type Bridge = {
   enter(botId: string, threadId: string): Promise<unknown>;
-  leave(): Promise<unknown>;
+  leave(target?: LeaveTarget): Promise<unknown>;
   onEnded(listener: (ended: unknown) => void): () => void;
 };
 
-/** Present only in the window of the desktop app (desktop/src/preload.ts). */
+const MODE_SLOT_ID = "ez-desktop-mode";
+const MODE_TOGGLE_EVENT = "ez-desktop-mode-toggle";
+
 function bridge(): Bridge | null {
   const api = (window as { ezrabotDesktop?: { mode?: Bridge } }).ezrabotDesktop;
   return api?.mode ?? null;
@@ -18,7 +25,6 @@ function bridge(): Bridge | null {
 const record = (v: unknown): v is Record<string, unknown> =>
   typeof v === "object" && v !== null;
 
-/** The session the desktop app opened, only if it is for this exact space, Bot and thread. */
 function sessionOf(
   outcome: unknown,
   place: { spaceId: string; botId: string; threadId: string },
@@ -40,6 +46,16 @@ function sessionOf(
   return { ref: s.ref, generation: s.generation, botName: s.botName };
 }
 
+function targetOfOutcome(outcome: unknown): LeaveTarget | null {
+  if (!record(outcome) || outcome.ok !== true || !record(outcome.session))
+    return null;
+  const s = outcome.session;
+  const target: LeaveTarget = {};
+  if (typeof s.generation === "number") target.generation = s.generation;
+  if (typeof s.ref === "string") target.ref = s.ref;
+  return Object.keys(target).length > 0 ? target : null;
+}
+
 const ENDED: Record<string, string> = {
   expired: "Mode bureau fermé après 30 minutes sans message.",
   conversation: "Mode bureau fermé : ce fil a été archivé ou son Bot retiré.",
@@ -49,7 +65,6 @@ const ENDED: Record<string, string> = {
 
 export type DesktopMode = {
   available: boolean;
-  /** The reference to quote in each message while the mode is on. */
   ref: string | null;
   botName: string;
   opening: boolean;
@@ -58,62 +73,106 @@ export type DesktopMode = {
   leave: () => void;
 };
 
-/**
- * The desktop mode of one conversation: the same Bot and the same thread, as a conversation only. It ends when the
- * person leaves, when this thread closes in the page, or when the desktop app or the server ends it.
- */
 export function useDesktopMode(
   spaceId: string,
   botId: string,
   threadId: string,
+  overlayOpen = false,
 ): DesktopMode {
   const api = bridge();
   const [session, setLive] = useState<Session | null>(null);
   const [opening, setOpening] = useState(false);
   const [notice, setNotice] = useState("");
-  /** The session the desktop app may end, read by its listener and by the cleanup. */
   const live = useRef<Session | null>(null);
+  const openingRef = useRef(false);
+  const mounted = useRef(true);
+  const endedEarly = useRef(new Map<number, string>());
   const setSession = (next: Session | null) => {
     live.current = next;
     setLive(next);
   };
 
   useEffect(() => {
+    mounted.current = true;
     if (!api) return;
     const stop = api.onEnded((ended) => {
-      if (!record(ended) || ended.generation !== live.current?.generation)
+      if (!record(ended) || typeof ended.generation !== "number") return;
+      const reason = String(ended.reason ?? "");
+      if (live.current?.generation === ended.generation) {
+        live.current = null;
+        setLive(null);
+        setNotice(ENDED[reason] ?? "");
         return;
-      live.current = null;
-      setLive(null);
-      setNotice(ENDED[String(ended.reason)] ?? "");
+      }
+      endedEarly.current.set(ended.generation, reason);
     });
     return () => {
+      mounted.current = false;
       stop();
-      if (live.current) void api.leave();
+      const current = live.current;
+      live.current = null;
+      if (current) {
+        void api.leave({ generation: current.generation, ref: current.ref });
+      } else if (openingRef.current) {
+        void api.leave({ botId, threadId });
+      }
     };
-  }, [api]);
+  }, [api, botId, threadId]);
+
+  useEffect(() => {
+    if (!overlayOpen || !api) return;
+    const current = live.current;
+    if (current) {
+      setSession(null);
+      void api.leave({ generation: current.generation, ref: current.ref });
+    } else if (openingRef.current) {
+      void api.leave({ botId, threadId });
+    }
+  }, [overlayOpen, api, botId, threadId]);
 
   async function enter() {
-    if (!api || opening) return;
+    if (!api || openingRef.current) return;
+    openingRef.current = true;
     setOpening(true);
     setNotice("");
     try {
       const outcome = await api.enter(botId, threadId);
+      if (!mounted.current) {
+        const stale = targetOfOutcome(outcome);
+        if (stale) void api.leave(stale);
+        return;
+      }
       const opened = sessionOf(outcome, { spaceId, botId, threadId });
-      if (opened) return setSession(opened);
-      if (record(outcome) && outcome.ok === true) void api.leave();
+      if (opened) {
+        const earlyReason = endedEarly.current.get(opened.generation);
+        if (earlyReason !== undefined) {
+          endedEarly.current.delete(opened.generation);
+          setNotice(ENDED[earlyReason] ?? "");
+          return;
+        }
+        setSession(opened);
+        return;
+      }
+      const mismatched = targetOfOutcome(outcome);
+      if (mismatched) void api.leave(mismatched);
       setNotice(
         record(outcome) && typeof outcome.message === "string"
           ? outcome.message
           : "Le mode bureau n’a pas pu s’ouvrir. Le chat reste ouvert.",
       );
     } finally {
-      setOpening(false);
+      openingRef.current = false;
+      if (mounted.current) setOpening(false);
     }
   }
   function leave() {
+    const current = live.current;
     setSession(null);
-    void api?.leave();
+    if (current) {
+      void api?.leave({ generation: current.generation, ref: current.ref });
+    } else if (openingRef.current) {
+      void api?.leave({ botId, threadId });
+    }
   }
   return {
     available: api !== null,
@@ -121,32 +180,52 @@ export function useDesktopMode(
     botName: session?.botName ?? "",
     opening,
     notice,
-    toggle: () => (session ? leave() : void enter()),
+    toggle: () => (live.current ? leave() : void enter()),
     leave,
   };
 }
 
-/** The header button of the conversation, beside « ··· ». Shown only in the desktop app. */
 export function DesktopModeButton({ mode }: { mode: DesktopMode }) {
+  const host = useRef<HTMLSpanElement>(null);
+  const toggleRef = useRef(mode.toggle);
+  toggleRef.current = mode.toggle;
+
+  useEffect(() => {
+    const node = host.current;
+    if (!node || !mode.available) return;
+    const onToggle = () => toggleRef.current();
+    node.addEventListener(MODE_TOGGLE_EVENT, onToggle);
+    return () => node.removeEventListener(MODE_TOGGLE_EVENT, onToggle);
+  }, [mode.available]);
+
   if (!mode.available) return null;
   const on = mode.ref !== null;
   return (
-    <button
-      type="button"
-      className="icon ez-desktop-mode-toggle"
-      aria-pressed={on}
-      aria-busy={mode.opening}
-      disabled={mode.opening}
-      aria-label={on ? "Quitter le mode bureau" : "Passer en mode bureau"}
-      title={on ? "Quitter le mode bureau" : "Mode bureau : même Bot, même fil"}
-      onClick={mode.toggle}
+    <span
+      ref={host}
+      id={MODE_SLOT_ID}
+      className="ez-desktop-mode-host"
+      data-active={on ? "1" : "0"}
+      data-opening={mode.opening ? "1" : "0"}
     >
-      <AppWindow size={20} aria-hidden="true" />
-    </button>
+      <button
+        type="button"
+        className="icon ez-desktop-mode-toggle"
+        aria-pressed={on}
+        aria-busy={mode.opening}
+        disabled={mode.opening}
+        aria-label={on ? "Quitter le mode bureau" : "Passer en mode bureau"}
+        title={
+          on ? "Quitter le mode bureau" : "Mode bureau : même Bot, même fil"
+        }
+        onClick={mode.toggle}
+      >
+        <AppWindow size={20} aria-hidden="true" />
+      </button>
+    </span>
   );
 }
 
-/** Above the composer while the mode is on, and once after it ends on its own. */
 export function DesktopModeStatus({ mode }: { mode: DesktopMode }) {
   if (mode.ref === null)
     return mode.notice ? (

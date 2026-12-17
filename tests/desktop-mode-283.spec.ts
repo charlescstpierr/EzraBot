@@ -1,30 +1,33 @@
 import { test, expect, type Page } from "@playwright/test";
 
-const REF = "R".repeat(43);
+const REF_1 = "R".repeat(43);
+const REF_2 = "S".repeat(43);
+type LeaveTarget = {
+  generation?: number;
+  ref?: string;
+  botId?: string;
+  threadId?: string;
+};
 type Probe = {
   enters: [string, string][];
-  leaves: number;
+  leaves: (LeaveTarget | null)[];
   end(reason: string, generation?: number): void;
+  holdNextEnter(): void;
+  resolveHeldEnter(endBeforeResolve?: string): Promise<void>;
 };
 
-/**
- * The window of the desktop app, as `desktop/src/preload.ts` exposes it: a fake main process that opens a session for
- * the Bot and the thread the page names. The QA server has no desktop app, so it refuses every message in the mode.
- */
 async function desktopWindow(page: Page) {
-  await page.addInitScript((ref) => {
-    let listener: ((ended: unknown) => void) | null = null;
-    let generation = 0;
-    const probe = {
-      enters: [] as [string, string][],
-      leaves: 0,
-      end: (reason: string, at = generation) =>
-        listener?.({ generation: at, reason }),
-    };
-    (window as unknown as { probe: typeof probe }).probe = probe;
-    const mode = Object.freeze({
-      async enter(botId: string, threadId: string) {
-        probe.enters.push([botId, threadId]);
+  await page.addInitScript(
+    ({ ref1, ref2 }) => {
+      let listener: ((ended: unknown) => void) | null = null;
+      let generation = 0;
+      let holdNext = false;
+      let held: {
+        botId: string;
+        threadId: string;
+        resolve: (value: unknown) => void;
+      } | null = null;
+      const makeSession = async (botId: string, threadId: string) => {
         const view = (await (await fetch("/api/view")).json()) as {
           spaceId: string;
           bots: { id: string; name: string }[];
@@ -32,23 +35,69 @@ async function desktopWindow(page: Page) {
         generation += 1;
         const botName = view.bots.find((b) => b.id === botId)?.name ?? "";
         const rights = { observe: "off", guide: "off", act: "off" };
-        const session = { ref, generation, spaceId: view.spaceId, botId, threadId, botName, expiresAt: "", rights };
-        return { ok: true, session };
-      },
-      async leave() {
-        probe.leaves += 1;
-      },
-      onEnded(next: (ended: unknown) => void) {
-        listener = next;
-        return () => {
-          if (listener === next) listener = null;
+        const ref = generation % 2 === 1 ? ref1 : ref2;
+        return {
+          ref,
+          generation,
+          spaceId: view.spaceId,
+          botId,
+          threadId,
+          botName,
+          expiresAt: "",
+          rights,
         };
-      },
-    });
-    Object.defineProperty(window, "ezrabotDesktop", {
-      value: Object.freeze({ version: "qa", platform: "linux", mode }),
-    });
-  }, REF);
+      };
+      const probe = {
+        enters: [] as [string, string][],
+        leaves: [] as (LeaveTarget | null)[],
+        end: (reason: string, at = generation) =>
+          listener?.({ generation: at, reason }),
+        holdNextEnter() {
+          holdNext = true;
+        },
+        async resolveHeldEnter(endBeforeResolve?: string) {
+          const pending = held;
+          held = null;
+          if (!pending) return;
+          const session = await makeSession(pending.botId, pending.threadId);
+          if (endBeforeResolve) {
+            listener?.({
+              generation: session.generation,
+              reason: endBeforeResolve,
+            });
+          }
+          pending.resolve({ ok: true, session });
+        },
+      };
+      (window as unknown as { probe: typeof probe }).probe = probe;
+      const mode = Object.freeze({
+        async enter(botId: string, threadId: string) {
+          probe.enters.push([botId, threadId]);
+          if (holdNext) {
+            holdNext = false;
+            return new Promise((resolve) => {
+              held = { botId, threadId, resolve };
+            });
+          }
+          const session = await makeSession(botId, threadId);
+          return { ok: true, session };
+        },
+        async leave(target?: LeaveTarget) {
+          probe.leaves.push(target ?? null);
+        },
+        onEnded(next: (ended: unknown) => void) {
+          listener = next;
+          return () => {
+            if (listener === next) listener = null;
+          };
+        },
+      });
+      Object.defineProperty(window, "ezrabotDesktop", {
+        value: Object.freeze({ version: "qa", platform: "linux", mode }),
+      });
+    },
+    { ref1: REF_1, ref2: REF_2 },
+  );
 }
 const probe = (page: Page) =>
   page.evaluate(() => {
@@ -80,7 +129,7 @@ test("dans un navigateur, le chat ne montre pas le mode bureau", async ({
   await expect(toggle(page, "Passer en mode bureau")).toHaveCount(0);
 });
 
-test("le mode bureau garde le même Bot et le même fil, cite sa session à chaque message et se quitte au clavier", async ({
+test("le mode bureau garde le même Bot et le même fil, sépare preuve et identité, masque Inviter un Bot et se quitte au clavier", async ({
   page,
 }) => {
   await desktopWindow(page);
@@ -102,22 +151,38 @@ test("le mode bureau garde le même Bot et le même fil, cite sa session à chaq
   );
   expect((await probe(page)).enters).toEqual([[bot.id, bot.id]]);
 
-  // The QA server has no desktop app: it refuses the message and nothing is created.
+  // Proof travels in x-mino-desktop-mode header, while body keeps only non-secret desktopMode: true.
   const refused = await send(page, "Bonjour en mode bureau");
   const body = refused.request().postDataJSON();
-  expect(body).toMatchObject({ type: "message.say", botId: bot.id, desktopMode: REF });
+  expect(body).toMatchObject({
+    type: "message.say",
+    botId: bot.id,
+    desktopMode: true,
+  });
+  expect(refused.request().headers()["x-mino-desktop-mode"]).toBe(REF_1);
   expect(body.threadId).toBeUndefined();
   expect(refused.status()).toBe(409);
-  await expect(page.getByText("Le mode bureau est fermé. Rien n’a été envoyé")).toBeVisible();
+  await expect(
+    page.getByText("Le mode bureau est fermé. Rien n’a été envoyé"),
+  ).toBeVisible();
 
-  // An invitation leaves the conversation: the page refuses it before sending.
+  // #309: the "+" attachments page hides "Inviter un Bot" while desktop mode is active.
+  await page.getByRole("button", { name: "Ajouter" }).click();
+  await expect(
+    page.getByRole("heading", { name: "Joindre au message" }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Inviter un Bot" }),
+  ).toHaveCount(0);
+  await page.getByRole("button", { name: "Retour" }).click();
+  await expect(strip(page)).toBeVisible();
+
+  // Typing a manual @mention is still refused before sending.
   let asked = 0;
   page.on("request", (r) => {
     if (r.url().endsWith("/api/commands")) asked += 1;
   });
-  await input(page).fill("Regarde");
-  await page.getByRole("button", { name: "Ajouter" }).click();
-  await page.getByRole("button", { name: "Inviter un Bot" }).click();
+  await input(page).fill("Regarde @Nova");
   await page
     .locator(".bot-fan")
     .getByRole("button", { name: "Nova", exact: true })
@@ -135,13 +200,14 @@ test("le mode bureau garde le même Bot et le même fil, cite sa session à chaq
     "false",
   );
   await expect(strip(page)).toHaveCount(0);
-  expect((await probe(page)).leaves).toBe(1);
+  expect((await probe(page)).leaves).toEqual([{ generation: 1, ref: REF_1 }]);
   const plain = await send(page, "Bonjour sans mode");
   expect(plain.request().postDataJSON().desktopMode).toBeUndefined();
+  expect(plain.request().headers()["x-mino-desktop-mode"]).toBeUndefined();
   expect(plain.ok()).toBeTruthy();
 });
 
-test("l’application ferme le mode : la page le dit une fois, et changer de fil le quitte", async ({
+test("l’application ferme le mode, les panneaux superposés le quittent, et les courses ouverture/fermeture ne fuient aucune session", async ({
   page,
 }) => {
   await desktopWindow(page);
@@ -165,15 +231,179 @@ test("l’application ferme le mode : la page le dit une fois, et changer de fil
     "false",
   );
 
+  // #309 overlaid panel (Préférences) exits desktop mode cleanly instead of hiding it while active.
   await toggle(page, "Passer en mode bureau").click();
   await expect(strip(page)).toBeVisible();
-  const before = (await probe(page)).leaves;
-  await page.getByRole("button", { name: "Options de la conversation" }).click();
-  await page.getByRole("button", { name: "+ Nouveau fil" }).click();
+  await page.getByRole("button", { name: "Ouvrir les préférences" }).click();
+  await page.getByRole("button", { name: "Fermer", exact: true }).click();
   await expect(strip(page)).toHaveCount(0);
   await expect(toggle(page, "Passer en mode bureau")).toHaveAttribute(
     "aria-pressed",
     "false",
   );
-  expect((await probe(page)).leaves).toBe(before + 1);
+
+  // Session ended before enter() resolves: UI stays closed and shows notice.
+  await page.evaluate(() =>
+    (window as unknown as { probe: Probe }).probe.holdNextEnter(),
+  );
+  await toggle(page, "Passer en mode bureau").click();
+  await expect(toggle(page, "Passer en mode bureau")).toBeDisabled();
+  await page.evaluate(() =>
+    (window as unknown as { probe: Probe }).probe.resolveHeldEnter(
+      "conversation",
+    ),
+  );
+  await expect(
+    page.getByText(
+      "Mode bureau fermé : ce fil a été archivé ou son Bot retiré.",
+    ),
+  ).toBeVisible();
+  await expect(strip(page)).toHaveCount(0);
+
+  // Thread switch while enter() is in flight: stale session is closed with targeted leave, never closing a new thread's mode.
+  await page.evaluate(() =>
+    (window as unknown as { probe: Probe }).probe.holdNextEnter(),
+  );
+  await toggle(page, "Passer en mode bureau").click();
+  await expect(toggle(page, "Passer en mode bureau")).toBeDisabled();
+  const leavesBefore = (await probe(page)).leaves.length;
+  await page.getByRole("button", { name: "Options de la conversation" }).click();
+  await page.getByRole("button", { name: "+ Nouveau fil" }).click();
+  await expect(toggle(page, "Passer en mode bureau")).toBeEnabled();
+  // Open mode on the new thread BEFORE the old thread's enter() resolves.
+  await toggle(page, "Passer en mode bureau").click();
+  await expect(strip(page)).toBeVisible();
+  await page.evaluate(() =>
+    (window as unknown as { probe: Probe }).probe.resolveHeldEnter(),
+  );
+  await expect(strip(page)).toBeVisible();
+  const afterLeaves = (await probe(page)).leaves.slice(leavesBefore);
+  expect(
+    afterLeaves.some((l) => l !== null && l.botId !== undefined && l.threadId !== undefined),
+  ).toBe(true);
+  expect(
+    afterLeaves.some((l) => l !== null && l.generation !== undefined && l.ref !== undefined),
+  ).toBe(true);
+});
+
+test("envoi incertain dans les deux sens : reprise idempotente avec nouveau jeton sans perdre un brouillon modifié et sans persister la référence", async ({
+  page,
+}) => {
+  await desktopWindow(page);
+  await page.goto("/");
+  await expect(input(page)).toBeEnabled();
+
+  // Direction 1: desktop mode -> unknown -> edit draft -> close mode -> blocked in ordinary chat -> reopen mode -> retry with same requestId and new ref, draft kept.
+  await toggle(page, "Passer en mode bureau").click();
+  await expect(strip(page)).toBeVisible();
+
+  const seenDesktop: { requestId: string; ref: string | undefined; desktopMode: unknown }[] = [];
+  let modeRouteMode: "fail" | "accept" = "fail";
+  await page.route("**/api/commands", async (route) => {
+    const req = route.request();
+    const body = req.postDataJSON() as Record<string, unknown>;
+    if (body?.type === "message.say" && body?.desktopMode === true) {
+      seenDesktop.push({
+        requestId: String(body.requestId),
+        ref: req.headers()["x-mino-desktop-mode"],
+        desktopMode: body.desktopMode,
+      });
+      if (modeRouteMode === "fail") {
+        await route.fulfill({ status: 503, contentType: "application/json", body: JSON.stringify({ message: "Temporairement indisponible" }) });
+        return;
+      }
+      const view = await (await page.request.get("/api/view")).json();
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          ok: true,
+          replayed: true,
+          result: { kind: "message", messageId: "m-dm-1", workId: "w-dm-1" },
+          view,
+        }),
+      });
+      return;
+    }
+    await route.continue();
+  });
+
+  await input(page).fill("Premier essai bureau");
+  await page.getByRole("button", { name: "Envoyer le message" }).click();
+  await expect(page.getByText("Temporairement indisponible")).toBeVisible();
+
+  // No session ref ever persisted in localStorage.
+  const leaked = await page.evaluate(
+    ({ ref1, ref2 }) =>
+      Object.values(localStorage).some(
+        (v) => v.includes(ref1) || v.includes(ref2),
+      ),
+    { ref1: REF_1, ref2: REF_2 },
+  );
+  expect(leaked).toBe(false);
+
+  // Edit the draft while the send is pending, then leave desktop mode.
+  await input(page).fill("Brouillon modifié à garder");
+  await strip(page).getByRole("button", { name: "Quitter" }).click();
+  await expect(strip(page)).toHaveCount(0);
+
+  // Attempting to retry in ordinary chat is blocked without hitting the server.
+  const submit = page.getByRole("button", { name: "Envoyer le message" });
+  await expect(submit).toHaveText("Réessayer");
+  await submit.click();
+  await expect(
+    page.getByText("Cet envoi en attente appartient au mode bureau"),
+  ).toBeVisible();
+  expect(seenDesktop.length).toBe(1);
+
+  // Reopen desktop mode (gets REF_2), retry: same requestId, new ref, modified draft preserved.
+  modeRouteMode = "accept";
+  await toggle(page, "Passer en mode bureau").click();
+  await expect(strip(page)).toBeVisible();
+  await submit.click();
+  await expect(submit).toHaveText("↑");
+  expect(seenDesktop.length).toBe(2);
+  expect(seenDesktop[1].requestId).toBe(seenDesktop[0].requestId);
+  expect(seenDesktop[0].ref).toBe(REF_1);
+  expect(seenDesktop[1].ref).toBe(REF_2);
+  await expect(input(page)).toHaveValue("Brouillon modifié à garder");
+  await strip(page).getByRole("button", { name: "Quitter" }).click();
+
+  // Direction 2: ordinary chat -> unknown -> open desktop mode -> blocked -> leave desktop mode -> retry succeeds.
+  await page.unroute("**/api/commands");
+  let plainFail = true;
+  let plainAttempts = 0;
+  await page.route("**/api/commands", async (route) => {
+    const body = route.request().postDataJSON() as Record<string, unknown>;
+    if (body?.type === "message.say" && body?.desktopMode === undefined) {
+      plainAttempts += 1;
+      if (plainFail) {
+        await route.fulfill({ status: 503, contentType: "application/json", body: JSON.stringify({ message: "Panne chat normal" }) });
+        return;
+      }
+    }
+    await route.continue();
+  });
+
+  await input(page).fill("Message chat normal");
+  await submit.click();
+  await expect(page.getByText("Panne chat normal")).toBeVisible();
+  await expect(submit).toHaveText("Réessayer");
+  expect(plainAttempts).toBe(1);
+
+  await toggle(page, "Passer en mode bureau").click();
+  await expect(strip(page)).toBeVisible();
+  await submit.click();
+  await expect(
+    page
+      .getByRole("alert")
+      .filter({ hasText: "Un envoi du chat normal attend sa confirmation" }),
+  ).toBeVisible();
+  expect(plainAttempts).toBe(1);
+
+  plainFail = false;
+  await strip(page).getByRole("button", { name: "Quitter" }).click();
+  await submit.click();
+  await expect(submit).toHaveText("↑");
+  expect(plainAttempts).toBe(2);
 });

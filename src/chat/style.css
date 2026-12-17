@@ -1109,6 +1109,10 @@
   }
 }
 
+.ez-desktop-mode-host {
+  display: inline-flex;
+  align-items: center;
+}
 .ez-desktop-mode-toggle[aria-pressed="true"] {
   background: var(--ez-accent-surface);
   color: var(--ez-foreground);

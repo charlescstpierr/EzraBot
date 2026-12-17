@@ -72,6 +72,8 @@ const BLOCKED: Record<
   conflict:
     "Un autre onglet a gardé une version différente de cet envoi. Rechargez la page avant de réessayer.",
   purged: "Ce Bot a été supprimé. Le message n’est pas parti.",
+  "desktop-mode":
+    "Cet envoi ne correspond pas au mode actuel. Revenez au mode d’origine avant de réessayer.",
   durable: "Le message n’est pas parti. Réessayez.",
   unavailable:
     "Le stockage local est indisponible : le message n’est pas parti. Réessayez.",
@@ -658,7 +660,7 @@ export function ChatComposer({
         ...(threadId === botId ? {} : { threadId }),
         ...(files.length ? { files } : {}),
       };
-      const inMode = desktopMode ? { desktopMode } : {};
+      const inMode = desktopMode ? { desktopMode: true as const } : {};
       if (desktopMode && (source || trimmed.spans.length)) {
         setError(
           "Le mode bureau reste une conversation avec ce Bot : retirez les @ ou quittez le mode bureau.",
@@ -719,6 +721,21 @@ export function ChatComposer({
         return;
       }
     } else {
+      const savedIsDesktop =
+        saved.command.type === "message.say" &&
+        saved.command.desktopMode === true;
+      if (savedIsDesktop && !desktopMode) {
+        setError(
+          "Cet envoi en attente appartient au mode bureau. Rouvrez le mode bureau pour le réessayer.",
+        );
+        return;
+      }
+      if (!savedIsDesktop && desktopMode) {
+        setError(
+          "Un envoi du chat normal attend sa confirmation. Quittez le mode bureau pour le réessayer.",
+        );
+        return;
+      }
       if (
         !captureRef.current &&
         JSON.stringify(current.current) === JSON.stringify(saved.raw)
@@ -731,14 +748,18 @@ export function ChatComposer({
     setBusy(true);
     setError("");
     try {
-      const attempt = await book.run(saved);
+      const attempt = await book.run(
+        saved,
+        desktopMode ? { desktopModeRef: desktopMode } : undefined,
+      );
       setStorageError(book.status() === "storage-error");
       if (attempt.kind === "blocked") {
         setError(BLOCKED[attempt.reason]);
-        // Only a storage failure keeps a frozen copy to retry with the same requestId.
+        // Keep the frozen copy on storage failure or mode mismatch so the same requestId can be retried.
         if (
           attempt.reason !== "storage-error" &&
-          attempt.reason !== "unavailable"
+          attempt.reason !== "unavailable" &&
+          attempt.reason !== "desktop-mode"
         ) {
           hold(null);
           captureRef.current = null;
@@ -776,7 +797,13 @@ export function ChatComposer({
               ? `${outcome.message} (${outcome.status})`
               : outcome.message,
         );
-        if (outcome.kind !== "unknown") {
+        const keepUncertainDesktop =
+          saved.command.type === "message.say" &&
+          saved.command.desktopMode === true &&
+          attempt.entry.fact.kind === "unknown" &&
+          outcome.kind === "refused" &&
+          outcome.code === "invalid_transition";
+        if (outcome.kind !== "unknown" && !keepUncertainDesktop) {
           hold(null);
           captureRef.current = null;
         }
@@ -1065,20 +1092,22 @@ export function ChatComposer({
           }}
         />
       </label>
-      <button
-        type="button"
-        aria-label="Inviter un Bot"
-        aria-expanded={fan}
-        onClick={() => {
-          attach.close();
-          setFan(true);
-          setFanFocus((n) => n + 1);
-        }}
-      >
-        <UserPlus size={18} aria-hidden="true" />
-        <span className="ez-item-text">Inviter un Bot</span>
-        {PLUS_ICON}
-      </button>
+      {!desktopMode && (
+        <button
+          type="button"
+          aria-label="Inviter un Bot"
+          aria-expanded={fan}
+          onClick={() => {
+            attach.close();
+            setFan(true);
+            setFanFocus((n) => n + 1);
+          }}
+        >
+          <UserPlus size={18} aria-hidden="true" />
+          <span className="ez-item-text">Inviter un Bot</span>
+          {PLUS_ICON}
+        </button>
+      )}
     </div>
   );
   return (
@@ -1147,6 +1176,7 @@ export function ChatComposer({
             held={pending}
             staged={staged}
             draftIsFrozen={draftTextFrozen && stagedFrozen(pending, staged)}
+            desktopMode={desktopMode !== null}
           />
         )}
         {resumed && (
