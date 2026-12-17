@@ -175,3 +175,39 @@
   max-height: 48dvh;
   overflow-y: auto;
 }
+/* The « + » menu reads like the prototype's attachment page: a title, then one row per kind with its icon and a « + ». */
+.ez-chat-plus .ez-chat-plus-menu {
+  min-width: min(340px, calc(100vw - 32px));
+  padding: 8px 14px 6px;
+  border-radius: 18px;
+  gap: 0;
+}
+.ez-chat-plus-title {
+  margin: 4px 4px 2px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 1.2px;
+  text-transform: uppercase;
+  color: var(--ez-subtle-foreground);
+}
+.ez-chat-plus .ez-chat-plus-menu .ez-chat-attachment,
+.ez-chat-plus .ez-chat-plus-menu > button {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-height: 56px;
+  padding: 13px 4px;
+  border-bottom: 1px solid var(--ez-border);
+  border-radius: 0;
+  font-size: 15px;
+  font-weight: 600;
+}
+.ez-chat-plus .ez-chat-plus-menu > button:last-child {
+  border-bottom: 0;
+}
+.ez-chat-plus .ez-chat-plus-menu .ez-chat-attachment:focus-within,
+.ez-chat-plus .ez-chat-plus-menu > button:focus-visible {
+  outline: 3px solid var(--ez-ring);
+  outline-offset: -3px;
+  border-radius: 10px;
+}

@@ -58,52 +58,53 @@
   z-index: 20;
   left: 0;
   top: 100%;
-  width: min(460px, 80vw);
-  max-height: 55vh;
+  width: min(560px, calc(100vw - 32px));
+  max-height: min(70vh, 640px);
   overflow: auto;
   background: var(--ez-surface);
   border: 1px solid var(--ez-border);
-  border-radius: 10px;
+  border-radius: 18px;
   box-shadow: 0 12px 30px #0002;
-  padding: 8px;
+  padding: 8px 16px 12px;
 }
 .ez-search-heading {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  color: var(--ez-muted-foreground);
+  color: var(--ez-subtle-foreground);
   font-size: 11px;
-  padding: 6px;
+  font-weight: 700;
+  letter-spacing: 1.2px;
+  text-transform: uppercase;
+  padding: 4px 4px 2px;
 }
-.ez-search-results > button {
-  display: block;
-  width: 100%;
-  text-align: left;
-  padding: 12px;
-  border: 0;
-  border-radius: 6px;
-  background: var(--ez-surface);
-  color: var(--ez-foreground);
+.ez-search-results > .ez-item:last-of-type {
+  border-bottom: 0;
 }
-.ez-search-results > button:hover,
 .ez-search-results > .ez-search-current {
   background: var(--ez-surface-hover);
 }
-.ez-search-results strong {
-  display: block;
-  font-size: 11px;
-  margin-bottom: 5px;
-}
-.ez-search-results span {
-  font-size: 12px;
-  line-height: 1.5;
-  overflow-wrap: anywhere;
-}
 .ez-search-results mark {
   background: var(--ez-surface-active);
-  color: var(--ez-foreground);
+  color: inherit;
 }
 .ez-search-results p {
-  font-size: 12px;
-  padding: 10px;
+  font-size: 14px;
+  padding: 10px 4px;
+}
+/* On a phone the menu is the page: the results open under the field, full width. */
+.ez-search-results .ez-item-text small {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
+@media (max-width: 700px) {
+  .ez-search-results {
+    width: 100%;
+    padding: 6px 8px 8px;
+  }
+  .ez-search-results .ez-item {
+    font-size: 14px;
+  }
 }

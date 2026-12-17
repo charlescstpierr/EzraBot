@@ -28,12 +28,12 @@ test("au clavier sur PC, la visite se lance, se rejoue et rend le fil avec son b
   await page.setViewportSize({ width: 1280, height: 820 });
   const { dialog, composer, writes } = await openPreferences(page, false);
   const entry = dialog
-    .getByRole("region", { name: "Conversation" })
+    .getByRole("region", { name: "Réglages courants" })
     .getByRole("button", { name: /^Découvrir EzraBot/ });
   await entry.focus();
   await page.keyboard.press("Enter");
   await expect(
-    dialog.getByRole("heading", { name: "Découvrir EzraBot" }),
+    dialog.getByRole("heading", { name: /^Bienvenue/ }),
   ).toBeFocused();
 
   // Back to Préférences puts focus on the row that opened the visit.
@@ -60,7 +60,7 @@ test("au clavier sur PC, la visite se lance, se rejoue et rend le fil avec son b
   await expect(dialog).toContainText("pause photo au belvédère");
   await press("Terminer", "À vous de jouer");
   await expect(dialog).toContainText("Vous avez autorisé la lecture");
-  await press("Rejouer la visite", "Découvrir EzraBot");
+  await press("Rejouer la visite", "Bienvenue");
   await press("Commencer", "Vous écrivez une demande");
 
   // Escape closes the window from inside the visit.

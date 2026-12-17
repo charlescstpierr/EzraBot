@@ -9,6 +9,7 @@ import {
   RotateCcw,
 } from "lucide-react";
 import { Mascot } from "./Mascot";
+import "./ui/item.css";
 import "./discovery-tour.css";
 
 /**
@@ -30,10 +31,13 @@ export function DiscoveryTour({
   onBack,
   onChat,
   hasChat,
+  name,
 }: {
   onBack: () => void;
   hasChat: boolean;
   onChat: () => void;
+  /** The profile's name, to greet the person by it. */
+  name?: string | null;
 }) {
   const [tour, setTour] = useState<Tour>({ at: "welcome" });
   const heading = useRef<HTMLHeadingElement>(null);
@@ -62,7 +66,12 @@ export function DiscoveryTour({
       )}
       <div className="ez-tour-screen" key={tour.at}>
         {tour.at === "welcome" && (
-          <Welcome heading={heading} setTour={setTour} />
+          <Welcome
+            heading={heading}
+            setTour={setTour}
+            name={name}
+            onChat={hasChat ? onChat : undefined}
+          />
         )}
         {tour.at === "ask" && <Ask heading={heading} setTour={setTour} />}
         {tour.at === "decide" && <Decide heading={heading} setTour={setTour} />}
@@ -86,24 +95,41 @@ type StepProps = {
   heading: React.RefObject<HTMLHeadingElement | null>;
   setTour: (next: Tour) => void;
 };
-function Welcome({ heading, setTour }: StepProps) {
+function Welcome({
+  heading,
+  setTour,
+  name,
+  onChat,
+}: StepProps & { name?: string | null; onChat?: () => void }) {
   return (
     <>
-      <Mascot size={64} animated />
+      <Mascot size={36} animated />
       <h2 ref={heading} tabIndex={-1}>
-        Découvrir EzraBot
+        {name ? `Bienvenue, ${name}` : "Bienvenue"}
       </h2>
       <p className="ez-tour-lead">
-        Trois étapes avec un exemple fictif. Rien n’est envoyé et votre
-        brouillon reste dans le fil.
+        Découvrez EzraBot en trois étapes, avec un exemple fictif. Rien n’est
+        envoyé et votre brouillon reste dans le fil.
       </p>
       <Scene />
-      <div className="ez-tour-actions">
-        <button className="black" onClick={() => setTour({ at: "ask" })}>
-          Commencer
+      <div className="ez-buttons ez-tour-start">
+        {onChat && (
+          <button className="black" onClick={onChat}>
+            Essayer moi-même
+          </button>
+        )}
+        <button
+          className={onChat ? "outline" : "black"}
+          onClick={() => setTour({ at: "ask" })}
+        >
+          Commencer la visite
           <ArrowRight size={15} aria-hidden="true" />
         </button>
       </div>
+      <p className="ez-tint ez-tour-note">
+        Dans l’exemple, vous pourrez refuser la lecture des notes. Le résultat
+        suit votre choix.
+      </p>
     </>
   );
 }

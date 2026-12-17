@@ -8,6 +8,8 @@ import {
   Plus,
   ArrowLeft,
   ArrowRight,
+  ChevronRight,
+  Zap,
 } from "lucide-react";
 import {
   LIMITS,
@@ -24,6 +26,7 @@ import { parseZone } from "../../server/src/routine-calendar";
 import { uid } from "../api";
 import { Mascot } from "../Mascot";
 import { useAction } from "../characters";
+import "../ui/item.css";
 import "./style.css";
 
 const WEEKDAYS = [
@@ -217,14 +220,14 @@ function RoutineForm({
           de Bot, créez une autre routine.
         </p>
       )}
-      <ol className="ez-routine-steps">
+      <ol className="ez-routine-steps" aria-label="Étapes">
         {STAGES.map((s, i) => (
           <li
             key={s.id}
             className={i <= index ? "reached" : undefined}
             aria-current={s.id === stage ? "step" : undefined}
           >
-            {s.step}
+            <span>{s.step}</span>
           </li>
         ))}
       </ol>
@@ -671,17 +674,10 @@ export function RoutinesPage({
   const [creating, setCreating] = useState(false);
   return (
     <div className="content-page ez-routines">
-      <div className="eyebrow">ROUTINES SUR CET ORDINATEUR</div>
-      <h1>Une demande, à heure fixe.</h1>
-      <button className="outline" onClick={() => port.go({ page: "events" })}>
-        Événements de service : une demande quand un service l’annonce
-        <ArrowRight size={16} />
-      </button>
-      <ul className="ez-routine-rules">
-        {RULES.map((rule) => (
-          <li key={rule}>{rule}</li>
-        ))}
-      </ul>
+      <h1>{creating ? "Nouvelle routine" : "Routines"}</h1>
+      <p className="ez-routines-lead">
+        Une demande, à heure fixe, dans le fil d’un Bot de cet ordinateur.
+      </p>
       {creating ? (
         <RoutineForm
           port={port}
@@ -710,6 +706,25 @@ export function RoutinesPage({
           focused={routine.id === routineId}
         />
       ))}
+      <button
+        className="ez-item ez-routines-events"
+        onClick={() => port.go({ page: "events" })}
+      >
+        <Zap size={18} aria-hidden="true" />
+        <span className="ez-item-text">
+          Événements de service
+          <small>Une demande quand un service l’annonce</small>
+        </span>
+        <ChevronRight size={18} aria-hidden="true" />
+      </button>
+      <details className="ez-fold">
+        <summary>Ce qu’une routine fait et ne fait pas</summary>
+        <ul className="ez-routine-rules">
+          {RULES.map((rule) => (
+            <li key={rule}>{rule}</li>
+          ))}
+        </ul>
+      </details>
     </div>
   );
 }

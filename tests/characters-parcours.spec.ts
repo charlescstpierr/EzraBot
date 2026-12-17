@@ -37,7 +37,7 @@ for (const viewport of [
     await list.getByRole("button", { name: "Mino", exact: true }).click();
     const pixel = list.getByRole("button", { name: "Pixel", exact: true });
     await expect(pixel).toHaveAccessibleDescription(
-      "votre regard design Moteur : par défaut du serveur",
+      "votre regard design · Moteur : par défaut du serveur",
     );
     await expect(pixel).not.toHaveAttribute("aria-current", "true");
 

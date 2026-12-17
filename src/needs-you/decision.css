@@ -1,70 +1,56 @@
+/* One decision, as the 15 December prototype asks: who asks, what, what changes, then the two choices. */
 .ez-decision {
-  display: grid;
-  gap: 6px;
-  padding: 18px 20px;
-  background: var(--ez-surface);
-  border: 1px solid var(--ez-border);
-  border-left: 4px solid var(--ez-warning);
-  border-radius: 12px;
+  padding: 6px 0 22px;
   overflow-wrap: anywhere;
 }
-.ez-decision[data-kind="publication"] {
-  border-left-color: var(--ez-accent);
+.ez-decision-who {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 9px;
 }
-.ez-decision > strong {
-  font-size: 17px;
+.ez-decision-who b {
+  font-size: 15px;
+  font-weight: 650;
 }
-.ez-decision > small {
+.ez-decision-who small {
+  font-size: 13px;
   color: var(--ez-muted-foreground);
+}
+.ez-decision h3 {
+  margin: 6px 0 0;
+  font-size: 20px;
+  line-height: 1.25;
+  letter-spacing: -0.5px;
+  font-weight: 700;
 }
 .ez-decision dl {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px;
-  margin: 8px 0 4px;
+  gap: 6px;
 }
 .ez-decision dl > div {
-  padding: 10px 12px;
-  border-radius: 9px;
-  background: var(--ez-surface-subtle);
-  border: 1px solid var(--ez-border);
-}
-.ez-decision dl > .ez-decision-target {
-  grid-column: 1 / -1;
-}
-.ez-decision dl > div[data-unknown] {
-  background: var(--ez-warning-surface);
-  border-color: var(--ez-warning);
-  color: var(--ez-warning-foreground);
+  display: grid;
+  grid-template-columns: 150px minmax(0, 1fr);
+  gap: 2px 12px;
+  align-items: baseline;
 }
 .ez-decision dt {
-  font-size: 11px;
-  font-weight: 600;
-  color: var(--ez-muted-foreground);
-}
-.ez-decision dl > div[data-unknown] dt {
-  color: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  opacity: 0.85;
 }
 .ez-decision dd {
   display: flex;
   align-items: center;
   gap: 6px;
-  margin: 2px 0 0;
-  font-weight: 550;
+  margin: 0;
+  font-weight: 650;
 }
-.ez-decision-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
+.ez-decision dl > div[data-unknown] dd {
+  color: var(--ez-warning-foreground);
 }
 @media (max-width: 600px) {
-  .ez-decision {
-    padding: 16px;
-  }
-  .ez-decision dl {
+  .ez-decision dl > div {
     grid-template-columns: minmax(0, 1fr);
-  }
-  .ez-decision-actions > button {
-    flex: 1 1 auto;
   }
 }

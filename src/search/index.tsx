@@ -1,8 +1,64 @@
 import { useMemo, useRef, useState } from "react";
+import {
+  Bell,
+  BookOpen,
+  CalendarClock,
+  ChevronRight,
+  FileText,
+  Folder,
+  Globe,
+  MessageCircle,
+  Notebook,
+  Search,
+  Shield,
+  Sparkles,
+  Users,
+  Zap,
+  type LucideIcon,
+} from "lucide-react";
 import { searchThread, type Hit } from "../../server/web/search";
 import type { Port } from "../port";
 import { findPlaces, type Result } from "./places";
+import "../ui/item.css";
 import "./style.css";
+
+/** The menu icon of the page a result opens, as in the side menu and the 15 December prototype. */
+const ICONS: Record<Result["route"]["page"], LucideIcon> = {
+  chat: MessageCircle,
+  inbox: Bell,
+  missions: Sparkles,
+  projects: Folder,
+  results: BookOpen,
+  carnet: Notebook,
+  characters: Users,
+  routines: CalendarClock,
+  events: Zap,
+  governance: Shield,
+  browser: Globe,
+  document: FileText,
+};
+
+/** A place is named by its matching text; a passage by where it was said, its text below. */
+function ResultText({ hit }: { hit: Result }) {
+  const found = (
+    <>
+      {hit.snippet.before}
+      <mark>{hit.snippet.match}</mark>
+      {hit.snippet.after}
+    </>
+  );
+  return hit.passage ? (
+    <span className="ez-item-text">
+      <strong>{hit.label}</strong>
+      <small>{found}</small>
+    </span>
+  ) : (
+    <span className="ez-item-text">
+      <strong>{found}</strong>
+      <small>{hit.label}</small>
+    </span>
+  );
+}
 
 export function SearchBox({ port }: { port: Port }) {
   const field = useRef<HTMLInputElement>(null);
@@ -40,11 +96,13 @@ export function SearchBox({ port }: { port: Port }) {
       }}
     >
       <label className="ez-search-field">
-        <span aria-hidden="true">⌕</span>
+        <span aria-hidden="true">
+          <Search size={18} />
+        </span>
         <input
           ref={field}
           aria-label="Rechercher"
-          placeholder="Rechercher partout…"
+          placeholder="Recherche"
           value={query}
           onFocus={() => setOpen(true)}
           onChange={(e) => {
@@ -111,24 +169,26 @@ export function SearchBox({ port }: { port: Port }) {
               ×
             </button>
           </div>
-          {hits.map((hit, i) => (
-            <button
-              key={hit.key}
-              className={i === index ? "ez-search-current" : ""}
-              onClick={() => {
-                setPosition(i);
-                go(hit);
-                setOpen(false);
-              }}
-            >
-              <strong>{hit.label}</strong>
-              <span>
-                {hit.snippet.before}
-                <mark>{hit.snippet.match}</mark>
-                {hit.snippet.after}
-              </span>
-            </button>
-          ))}
+          {hits.map((hit, i) => {
+            const Icon = ICONS[hit.route.page];
+            return (
+              <button
+                key={hit.key}
+                className={
+                  i === index ? "ez-item ez-search-current" : "ez-item"
+                }
+                onClick={() => {
+                  setPosition(i);
+                  go(hit);
+                  setOpen(false);
+                }}
+              >
+                <Icon size={18} aria-hidden="true" />
+                <ResultText hit={hit} />
+                <ChevronRight size={18} aria-hidden="true" />
+              </button>
+            );
+          })}
           {!hits.length && <p>Aucun Bot, rubrique ni passage ne correspond.</p>}
         </div>
       )}
@@ -142,6 +202,7 @@ function passage(hit: Hit, bots: Port["view"]["bots"]): Result {
   const { target } = hit;
   return target.kind === "message"
     ? {
+        passage: true,
         key: target.messageId,
         label: `${name} · ${target.role === "user" ? "Votre message" : "Réponse"}`,
         snippet: hit.snippet,
@@ -152,6 +213,7 @@ function passage(hit: Hit, bots: Port["view"]["bots"]): Result {
         },
       }
     : {
+        passage: true,
         key: target.versionId,
         label: `${name} · Document · v${target.n}`,
         snippet: hit.snippet,

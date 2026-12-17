@@ -182,7 +182,7 @@ test("la recherche ouvre un Bot par son nom ou son rôle et garde les messages q
   const results = page.locator(".ez-search-results > button");
   await search.fill("pixel");
   await expect(page.locator(".ez-search-navigation")).toContainText("1 / 2");
-  await expect(results.nth(0)).toContainText("BotPixel · votre regard design");
+  await expect(results.nth(0)).toContainText("Pixel · votre regard designBot");
   await expect(results.nth(1)).toContainText("Mino · Votre message");
   const box = await page.locator(".ez-search-results").boundingBox();
   expect(box!.x + box!.width).toBeLessThanOrEqual(320);

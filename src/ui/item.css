@@ -1,0 +1,163 @@
+/* The rows, notes and button rows of the 15 December prototype, in the --ez palette. Pages opt in by class. */
+.ez-item {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  min-height: 56px;
+  margin: 0;
+  padding: 13px 4px;
+  border: 0;
+  border-bottom: 1px solid var(--ez-border);
+  border-radius: 0;
+  background: none;
+  color: var(--ez-foreground);
+  font: inherit;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.4;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+button.ez-item,
+a.ez-item {
+  cursor: pointer;
+}
+:is(button, a).ez-item:hover {
+  background: var(--ez-surface-hover);
+}
+.ez-item:focus-visible {
+  outline: 3px solid var(--ez-ring);
+  outline-offset: -3px;
+  border-radius: 10px;
+}
+.ez-item > svg {
+  flex: none;
+}
+.ez-item-text {
+  flex: 1;
+  min-width: 0;
+}
+.ez-item-text small {
+  display: block;
+  margin-top: 2px;
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 1.4;
+  color: var(--ez-muted-foreground);
+}
+.ez-item[aria-current="true"] .ez-item-text > strong,
+.ez-item[aria-current="page"] .ez-item-text > strong {
+  color: var(--ez-success);
+}
+.ez-tint {
+  margin: 14px 0;
+  padding: 15px;
+  border: 1px solid
+    color-mix(in srgb, var(--ez-success) 18%, var(--ez-success-surface));
+  border-radius: 15px;
+  background: var(--ez-success-surface);
+  color: var(--ez-foreground);
+  font-size: 15px;
+  line-height: 1.48;
+  overflow-wrap: anywhere;
+}
+.ez-tint-warn {
+  border-color: color-mix(
+    in srgb,
+    var(--ez-warning) 35%,
+    var(--ez-warning-surface)
+  );
+  background: var(--ez-warning-surface);
+  color: var(--ez-warning-foreground);
+}
+.ez-tint > :first-child {
+  margin-top: 0;
+}
+.ez-tint > :last-child {
+  margin-bottom: 0;
+}
+.ez-tint small {
+  display: block;
+  margin-top: 8px;
+  font-size: 13px;
+  line-height: 1.45;
+  color: inherit;
+  opacity: 0.85;
+}
+.ez-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 9px;
+  margin-top: 15px;
+}
+.ez-buttons > :is(button, a) {
+  flex: auto;
+  min-height: 44px;
+  padding: 8px 13px;
+  border-radius: 12px;
+  font-size: 14px;
+  font-weight: 650;
+}
+/* Folded detail: the real options stay one click away, below what the prototype shows. */
+.ez-fold {
+  margin: 14px 0;
+  font-size: 14px;
+}
+.ez-fold > summary {
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 4px;
+  font-weight: 600;
+  cursor: pointer;
+  color: var(--ez-muted-foreground);
+}
+.ez-fold > summary::-webkit-details-marker {
+  display: none;
+}
+.ez-fold > summary::before {
+  content: "";
+  flex: none;
+  width: 0;
+  height: 0;
+  border: 5px solid transparent;
+  border-left: 6px solid currentColor;
+  border-right: 0;
+  transition: transform 0.15s;
+}
+.ez-fold[open] > summary::before {
+  transform: rotate(90deg);
+}
+.ez-fold > summary:focus-visible {
+  outline: 3px solid var(--ez-ring);
+  outline-offset: -3px;
+  border-radius: 10px;
+}
+.ez-steps {
+  display: flex;
+  gap: 4px;
+  margin: 14px 0;
+}
+.ez-steps > i {
+  flex: 1;
+  height: 6px;
+  border-radius: 8px;
+  background: var(--ez-surface-active);
+}
+.ez-steps > i.done {
+  background: var(--ez-success);
+}
+@media (max-width: 700px) {
+  .ez-buttons {
+    gap: 6px;
+  }
+}
+/* Inside a dialog, the second line keeps the row's size rather than the dialog's fine print. */
+.modal .ez-item-text small {
+  margin-top: 2px;
+  font-size: 13px;
+  line-height: 1.4;
+  color: var(--ez-muted-foreground);
+}

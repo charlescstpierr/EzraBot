@@ -7,7 +7,16 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from "react";
-import { Mic, Plus, Square, X } from "lucide-react";
+import {
+  FileText,
+  Folder,
+  Image,
+  Mic,
+  Plus,
+  Square,
+  UserPlus,
+  X,
+} from "lucide-react";
 import { ATTACHMENT_LIMITS, CommandSchema, LIMITS } from "../protocol-lite";
 import type {
   BotView,
@@ -1159,8 +1168,13 @@ export function ChatComposer({
               plusButton.current?.focus();
             }}
           >
+            <p className="ez-chat-plus-title" aria-hidden="true">
+              Joindre au message
+            </p>
             <label className="ez-chat-attachment">
-              Joindre des fichiers texte
+              <FileText size={18} aria-hidden="true" />
+              <span className="ez-item-text">Joindre des fichiers texte</span>
+              {PLUS_ICON}
               <input
                 aria-label="Joindre des fichiers texte"
                 type="file"
@@ -1174,7 +1188,11 @@ export function ChatComposer({
               />
             </label>
             <label className="ez-chat-attachment">
-              Joindre une image, un PDF ou un DOCX
+              <Image size={18} aria-hidden="true" />
+              <span className="ez-item-text">
+                Joindre une image, un PDF ou un DOCX
+              </span>
+              {PLUS_ICON}
               <input
                 aria-label="Joindre une image, un PDF ou un DOCX"
                 type="file"
@@ -1187,7 +1205,9 @@ export function ChatComposer({
               />
             </label>
             <label className="ez-chat-attachment">
-              Joindre un dossier
+              <Folder size={18} aria-hidden="true" />
+              <span className="ez-item-text">Joindre un dossier</span>
+              {PLUS_ICON}
               <input
                 aria-label="Joindre un dossier"
                 type="file"
@@ -1208,7 +1228,9 @@ export function ChatComposer({
                 setFanFocus((n) => n + 1);
               }}
             >
-              Inviter un Bot
+              <UserPlus size={18} aria-hidden="true" />
+              <span className="ez-item-text">Inviter un Bot</span>
+              {PLUS_ICON}
             </button>
           </div>
         </div>

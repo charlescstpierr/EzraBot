@@ -1,21 +1,28 @@
-.ez-bss h2 {
-  font-size: 17px;
-  font-weight: 550;
-  margin: 0 0 6px;
+.ez-bss h1 {
+  margin: 0 0 12px;
 }
 .ez-bss-lead {
-  font-size: 12px;
-  line-height: 1.7;
-  color: var(--ez-muted-foreground);
-  margin: 0 0 18px;
-  max-width: 760px;
+  font-size: 15px;
+  line-height: 1.48;
+  margin: 0 0 6px;
+}
+.ez-bss-approval {
+  margin-bottom: 14px;
+}
+.ez-bss-approval .ez-tint p {
+  margin: 0;
 }
 .ez-bss-open {
   display: flex;
   flex-wrap: wrap;
-  gap: 10px;
-  margin: 0 0 22px;
-  max-width: 760px;
+  gap: 9px;
+  margin: 22px 0 0;
+}
+.ez-bss-open > .black {
+  min-height: 44px;
+  border-radius: 12px;
+  font-size: 14px;
+  font-weight: 650;
 }
 .ez-bss-open label {
   flex: 1 1 280px;
@@ -23,10 +30,10 @@
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 0 14px;
+  padding: 0 12px;
   border: 1px solid var(--ez-border);
-  border-radius: 9px;
-  background: var(--ez-surface-subtle);
+  border-radius: 13px;
+  background: var(--ez-surface);
   color: var(--ez-subtle-foreground);
 }
 .ez-bss-open label:focus-within {
@@ -36,65 +43,35 @@
 .ez-bss-open input {
   flex: 1;
   min-width: 0;
-  min-height: 40px;
+  min-height: 42px;
   border: 0;
   background: none;
   color: var(--ez-foreground);
-  font-size: 13px;
+  font-size: 15px;
 }
 .ez-bss-layout {
   display: grid;
-  grid-template-columns: minmax(200px, 260px) minmax(0, 1fr);
-  gap: 20px;
-  align-items: start;
+  gap: 14px;
 }
 .ez-bss-list {
   list-style: none;
   margin: 0;
   padding: 0;
-  display: grid;
-  gap: 8px;
 }
-.ez-bss-list button {
-  width: 100%;
-  display: grid;
-  gap: 5px;
-  text-align: left;
-  padding: 12px 14px;
-  border: 1px solid var(--ez-border);
-  border-radius: 11px;
-  background: var(--ez-surface);
-}
-.ez-bss-list button:hover {
+.ez-bss-list .ez-item[aria-pressed="true"] {
   background: var(--ez-surface-hover);
 }
-.ez-bss-list button.selected {
-  border-color: var(--ez-primary);
-  box-shadow: inset 0 0 0 1px var(--ez-foreground);
-}
-.ez-bss-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  font-size: 13px;
+.ez-bss-list .ez-item[aria-pressed="true"] strong {
+  color: var(--ez-success);
 }
 .ez-bss-url {
-  font-size: 11px;
-  color: var(--ez-muted-foreground);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  min-width: 0;
-}
-.ez-bss-meta {
-  font-size: 10px;
-  color: var(--ez-subtle-foreground);
+  overflow-wrap: anywhere;
 }
 .ez-bss-empty {
-  font-size: 13px;
-  color: var(--ez-subtle-foreground);
-  padding: 18px 0;
+  font-size: 15px;
+  color: var(--ez-muted-foreground);
+  padding: 13px 4px;
+  border-bottom: 1px solid var(--ez-border);
 }
 .ez-bss-badge {
   padding: 4px 8px;
@@ -194,19 +171,19 @@
 .ez-bss-status .ez-bss-url {
   max-width: 100%;
 }
-.ez-bss-actions,
-.ez-bss-approval-actions {
+.ez-bss-actions {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: 9px;
 }
 .ez-bss-actions .black,
-.ez-bss-actions .outline,
-.ez-bss-approval-actions .black,
-.ez-bss-approval-actions .outline {
+.ez-bss-actions .outline {
+  flex: auto;
   gap: 8px;
-  min-height: 36px;
-  padding: 8px 14px;
+  min-height: 44px;
+  padding: 8px 13px;
+  border-radius: 12px;
+  font-size: 14px;
 }
 .ez-bss-actions .danger {
   color: var(--ez-danger);
@@ -215,33 +192,15 @@
   background: var(--ez-danger-surface);
   border-color: var(--ez-danger-surface);
 }
-.ez-bss-approval {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px 16px;
-  padding: 12px 14px;
-  border: 1px solid var(--ez-border);
-  border-radius: 11px;
-  background: var(--ez-warning-surface);
-  color: var(--ez-warning-foreground);
-  font-size: 12px;
-}
-.ez-bss-approval p {
-  margin: 0;
-  min-width: 0;
-  overflow-wrap: anywhere;
+@media (max-width: 700px) {
+  .ez-bss-open > .black {
+    flex: 1 1 100%;
+  }
 }
 .ez-bss-error {
-  margin: 0;
-  font-size: 12px;
+  margin: 14px 0 0;
+  font-size: 14px;
   color: var(--ez-danger);
-}
-@media (max-width: 720px) {
-  .ez-bss-layout {
-    grid-template-columns: minmax(0, 1fr);
-  }
 }
 
 /* La carte du navigateur dans la conversation : un fond doux, sans trait. */

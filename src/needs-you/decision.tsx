@@ -1,7 +1,9 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { TriangleAlert } from "lucide-react";
 import type { ActionClass } from "../../server/src/tools-protocol";
+import { ShortDate } from "../ui/work-list";
 import type { AttentionItem, Decision, Target } from "./model";
+import "../ui/item.css";
 import "./decision.css";
 
 const EFFECTS: Record<ActionClass, string> = {
@@ -47,12 +49,15 @@ export function DecisionCard({
   later,
   onLater,
   onOpen,
+  face,
 }: {
   item: AttentionItem;
   decision: Decision;
   later: boolean;
   onLater: () => void;
   onOpen: () => void;
+  /** The proposing Bot's face, when it still exists. */
+  face?: ReactNode;
 }) {
   const { now, after } = change(decision);
   const unknown = decision.type === "action" && decision.effect === "unknown";
@@ -63,14 +68,19 @@ export function DecisionCard({
       data-kind={decision.type}
       aria-label={item.title}
     >
-      <strong>{item.title}</strong>
-      <small>
-        {item.badge} · Proposé par {item.actorName} ·{" "}
-        <time dateTime={item.date}>
-          {new Date(item.date).toLocaleString("fr-CA")}
-        </time>
-      </small>
-      <dl>
+      <div className="ez-decision-who">
+        {face}
+        <b>{item.actorName}</b>
+        <small>
+          {item.badge} · <ShortDate date={item.date} />
+        </small>
+      </div>
+      <h3>{item.title}</h3>
+      <dl
+        className={
+          decision.type === "action" ? "ez-tint ez-tint-warn" : "ez-tint"
+        }
+      >
         <div>
           <dt>Maintenant</dt>
           <dd>{now}</dd>
@@ -101,12 +111,12 @@ export function DecisionCard({
           </div>
         )}
       </dl>
-      <div className="ez-decision-actions">
-        <button type="button" className="black" onClick={onOpen}>
-          {item.actionLabel}
-        </button>
+      <div className="ez-buttons">
         <button type="button" className="outline" onClick={onLater}>
           {later ? "Reprendre" : "Plus tard"}
+        </button>
+        <button type="button" className="black" onClick={onOpen}>
+          {item.actionLabel}
         </button>
       </div>
     </article>

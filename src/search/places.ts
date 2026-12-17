@@ -8,6 +8,8 @@ export type Result = {
   label: string;
   snippet: Hit["snippet"];
   route: Route;
+  /** A passage of a thread or a document, rather than a Bot or a menu entry. */
+  passage?: true;
 };
 
 function home(view: AppView): Route {
