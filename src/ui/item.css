@@ -45,10 +45,6 @@ a.ez-item {
   line-height: 1.4;
   color: var(--ez-muted-foreground);
 }
-.ez-item[aria-current="true"] .ez-item-text > strong,
-.ez-item[aria-current="page"] .ez-item-text > strong {
-  color: var(--ez-success);
-}
 .ez-tint {
   margin: 14px 0;
   padding: 15px;
@@ -132,20 +128,6 @@ a.ez-item {
   outline: 3px solid var(--ez-ring);
   outline-offset: -3px;
   border-radius: 10px;
-}
-.ez-steps {
-  display: flex;
-  gap: 4px;
-  margin: 14px 0;
-}
-.ez-steps > i {
-  flex: 1;
-  height: 6px;
-  border-radius: 8px;
-  background: var(--ez-surface-active);
-}
-.ez-steps > i.done {
-  background: var(--ez-success);
 }
 @media (max-width: 700px) {
   .ez-buttons {
