@@ -41,6 +41,9 @@ const token = z.string().regex(/^[A-Za-z0-9._-]{1,80}$/);
 /** A model id as providers write it, `qwen2.5:14b` or `meta-llama/Llama-3.3-70B`: no space, no control character, no `..`. */
 export const MODEL_ID = /^(?!.*\.\.)[A-Za-z0-9][A-Za-z0-9._:/-]{0,119}$/;
 const requestId = z.string().regex(/^[A-Za-z0-9_-]{8,80}$/);
+/** Opaque ephemeral proof of a desktop mode session, sent in `x-mino-desktop-mode`. */
+export const DESKTOP_MODE_REF = /^[A-Za-z0-9_-]{43}$/;
+export const DESKTOP_MODE_HEADER = 'x-mino-desktop-mode';
 const color = z.string().regex(/^#[0-9a-f]{6}$/);
 const text = (max: number) => z.string().trim().min(1).max(max);
 
@@ -245,6 +248,8 @@ export const CommandSchema = z.discriminatedUnion('type', [
     files: files.optional(),
     mentions: z.array(MentionSpanSchema).max(LIMITS.bots).optional(),
     reviewerBotId: id.optional(),
+    /** Marks a message sent from desktop mode; the ephemeral proof travels in `x-mino-desktop-mode`. */
+    desktopMode: z.literal(true).optional(),
   }),
   z.strictObject({
     type: z.literal('message.send'),
