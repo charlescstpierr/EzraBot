@@ -154,10 +154,7 @@ function useDraftRecovery(hasText: boolean, pending: boolean, busy: boolean) {
     navigator.onLine === false ? "offline" : null,
   );
   useEffect(() => {
-    const offline = () => {
-      setExpanded(false);
-      setNetwork("offline");
-    };
+    const offline = () => setNetwork("offline");
     const online = () =>
       setNetwork((previous) =>
         previous === "offline" && hasText && !pending ? "back" : null,
@@ -1298,18 +1295,6 @@ export function ChatComposer({
           {busy ? "Envoi…" : pending ? "Réessayer" : "↑"}
         </button>
       </form>
-      {expanded && (
-        <button
-          type="button"
-          className="ez-recovery-back"
-          onClick={() => {
-            setExpanded(false);
-            textarea.current?.focus();
-          }}
-        >
-          Revenir au fil
-        </button>
-      )}
       {(fan || query) && (
         <div
           ref={fanBox}
@@ -1349,6 +1334,18 @@ export function ChatComposer({
             Fermer
           </button>
         </div>
+      )}
+      {expanded && (
+        <button
+          type="button"
+          className="ez-recovery-back"
+          onClick={() => {
+            setExpanded(false);
+            textarea.current?.focus();
+          }}
+        >
+          Revenir au fil
+        </button>
       )}
       {canUseServices && !source && (
         <label className="ez-chat-services">

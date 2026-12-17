@@ -1177,6 +1177,10 @@
 .ez-recovery-title ~ .ez-chat-composer textarea {
   min-height: 102px;
 }
+.ez-recovery-title ~ .ez-chat-fan {
+  position: static;
+  margin-top: 12px;
+}
 .ez-chat .ez-recovery-back {
   width: 100%;
   margin-top: 18px;
