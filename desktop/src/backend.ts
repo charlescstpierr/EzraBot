@@ -139,12 +139,21 @@ export async function startBackend(options: BackendOptions): Promise<Backend> {
       }
       return tickAvailable;
     };
+    const armVaultTimer = () => {
+      if (vaultSettled || vaultTimer !== null) return;
+      vaultTimer = setTimeout(() => {
+        vaultTimer = null;
+        if (!vaultSettled) {
+          vaultTimedOut = true;
+          onVaultLate?.();
+        }
+      }, vaultGraceMs);
+      vaultTimer.unref();
+    };
     child.on('message', raw => {
-      if (!raw || typeof raw !== 'object') return;
-      const msg = raw as Record<string, unknown>;
-      const type = typeof msg.type === 'string' ? msg.type : '';
-      const id = typeof msg.id === 'string' ? msg.id : null;
-      if (!id) return;
+      const parsed = parseIpcRequest(raw);
+      if (!parsed) return;
+      const { msg, type, id } = parsed;
       if (type === 'desktop:settings:get' || type === 'desktop:settings:set' || type === 'desktop:logs:open') {
         void serveDesktop(options.desktopControl, msg, id, reply);
         return;
@@ -154,16 +163,7 @@ export async function startBackend(options: BackendOptions): Promise<Backend> {
         serveVault(resolvedVault, msg, id, reply, checkAvailable);
         return;
       }
-      if (!vaultSettled && vaultTimer === null) {
-        vaultTimer = setTimeout(() => {
-          vaultTimer = null;
-          if (!vaultSettled) {
-            vaultTimedOut = true;
-            onVaultLate?.();
-          }
-        }, vaultGraceMs);
-        vaultTimer.unref();
-      }
+      armVaultTimer();
       void opened.then(
         vault => { if (!vaultTimedOut) serveVault(vault, msg, id, reply, checkAvailable); },
         () => undefined,
@@ -279,7 +279,41 @@ function parseSlot(value: unknown): VaultSlot | null {
   return isVaultSlot(value) ? value : null;
 }
 
+function parseIpcRequest(raw: unknown): { msg: Record<string, unknown>; type: string; id: string } | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const msg = raw as Record<string, unknown>;
+  if (typeof msg.id !== 'string' || !msg.id || typeof msg.type !== 'string') return null;
+  return { msg, type: msg.type, id: msg.id };
+}
+
 type Reply = (message: Record<string, unknown>) => void;
+
+function serveVaultLoad(
+  vault: SecretVault, slot: VaultSlot | null, id: string, reply: Reply, checkAvailable: (vault: SecretVault) => boolean,
+): void {
+  if (!slot) return reply({ type: 'vault:loaded', id, persistent: false, key: null });
+  try {
+    const persistent = checkAvailable(vault);
+    reply({ type: 'vault:loaded', id, persistent, key: persistent ? vault.read(slot) : null });
+  } catch {
+    reply({ type: 'vault:loaded', id, persistent: false, key: null });
+  }
+}
+
+function serveVaultSave(vault: SecretVault, slot: VaultSlot | null, key: string, id: string, reply: Reply): void {
+  if (!slot) return reply({ type: 'vault:ack', id, ok: false });
+  try {
+    if (!vault.available()) {
+      vault.remove(slot);
+      reply({ type: 'vault:ack', id, ok: true, source: 'session' });
+      return;
+    }
+    vault.save(key, slot);
+    reply({ type: 'vault:ack', id, ok: true, source: 'vault' });
+  } catch {
+    reply({ type: 'vault:ack', id, ok: false });
+  }
+}
 
 function serveVault(
   vault: SecretVault,
@@ -289,41 +323,15 @@ function serveVault(
   checkAvailable: (vault: SecretVault) => boolean = target => target.available(),
 ): void {
   const slot = parseSlot(msg.slot);
-  if (msg.type === 'vault:load') {
-    if (!slot) return reply({ type: 'vault:loaded', id, persistent: false, key: null });
-    try {
-      const persistent = checkAvailable(vault);
-      const key = persistent ? vault.read(slot) : null;
-      reply({ type: 'vault:loaded', id, persistent, key });
-    } catch {
-      reply({ type: 'vault:loaded', id, persistent: false, key: null });
-    }
-    return;
-  }
-  if (msg.type === 'vault:save' && typeof msg.key === 'string') {
-    if (!slot) return reply({ type: 'vault:ack', id, ok: false });
-    try {
-      if (!vault.available()) {
-        // Clear any stale encrypted file from an earlier unlocked session so an old key can never reappear on restart.
-        vault.remove(slot);
-        reply({ type: 'vault:ack', id, ok: true, source: 'session' });
-        return;
-      }
-      vault.save(msg.key, slot);
-      reply({ type: 'vault:ack', id, ok: true, source: 'vault' });
-    } catch {
-      reply({ type: 'vault:ack', id, ok: false });
-    }
-    return;
-  }
-  if (msg.type === 'vault:remove') {
-    if (!slot) return reply({ type: 'vault:ack', id, ok: false });
-    try {
-      vault.remove(slot);
-      reply({ type: 'vault:ack', id, ok: true });
-    } catch {
-      reply({ type: 'vault:ack', id, ok: false });
-    }
+  if (msg.type === 'vault:load') return serveVaultLoad(vault, slot, id, reply, checkAvailable);
+  if (msg.type === 'vault:save' && typeof msg.key === 'string') return serveVaultSave(vault, slot, msg.key, id, reply);
+  if (msg.type !== 'vault:remove') return;
+  if (!slot) return reply({ type: 'vault:ack', id, ok: false });
+  try {
+    vault.remove(slot);
+    reply({ type: 'vault:ack', id, ok: true });
+  } catch {
+    reply({ type: 'vault:ack', id, ok: false });
   }
 }
 

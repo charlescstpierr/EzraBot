@@ -114,49 +114,152 @@ type SettlingOpen = {
   fail: (reason: ModeEnd) => void;
 };
 
+type ModeState = {
+  link: ModeLink | null;
+  active: ModeSession | null;
+  pending: PendingOpen | null;
+  settling: SettlingOpen | null;
+  abandoned: Set<string>;
+};
+
+function rememberAbandoned(abandoned: Set<string>, request: string): void {
+  abandoned.add(request);
+  if (abandoned.size > MAX_ABANDONED) {
+    const oldest = abandoned.values().next().value;
+    if (oldest !== undefined) abandoned.delete(oldest);
+  }
+}
+
+function sendOpenRequest(target: ModeLink, message: ModeRequest, onFail: () => void): boolean {
+  let accepted: boolean;
+  try {
+    accepted = target.send(message, error => { if (error) onFail(); });
+  } catch {
+    return false;
+  }
+  // When `connected()` is known true, `send() === false` signals IPC backpressure, not a failed send.
+  return target.connected ? true : accepted;
+}
+
+function resolveOpenReply(
+  state: ModeState,
+  raw: ModeReply,
+  log?: (entry: Record<string, unknown>) => void,
+): void {
+  if (state.abandoned.delete(raw.request)) {
+    const late = raw.ok ? parseSession(raw.session) : null;
+    if (late && state.link) leaveOn(state.link, late.ref);
+    return;
+  }
+  if (!state.pending || state.pending.request !== raw.request) return;
+  const opening = state.pending;
+  state.pending = null;
+  clearTimeout(opening.timer);
+
+  const session = raw.ok ? parseSession(raw.session) : null;
+  if (!session) {
+    log?.({ event: 'desktop-mode-entered', ok: false });
+    opening.resolve({ ok: false, message: typeof raw.message === 'string' && raw.message ? raw.message : UNAVAILABLE });
+    return;
+  }
+  if (session.botId !== opening.botId || session.threadId !== opening.threadId) {
+    if (state.link) leaveOn(state.link, session.ref);
+    log?.({ event: 'desktop-mode-entered', ok: false });
+    opening.resolve({ ok: false, message: CANCELLED });
+    return;
+  }
+
+  state.active = session;
+  const slot: SettlingOpen = {
+    generation: session.generation,
+    settled: false,
+    fail(reason) {
+      if (slot.settled) return;
+      slot.settled = true;
+      if (state.settling === slot) state.settling = null;
+      log?.({ event: 'desktop-mode-entered', ok: false });
+      opening.resolve({ ok: false, message: ENDED_OPENING[reason] });
+    },
+  };
+  state.settling = slot;
+  queueMicrotask(() => {
+    if (slot.settled) return;
+    slot.settled = true;
+    if (state.settling === slot) state.settling = null;
+    log?.({ event: 'desktop-mode-entered', ok: true, generation: session.generation });
+    opening.resolve({ ok: true, session });
+  });
+}
+
+function leaveForThread(
+  state: ModeState,
+  botId: string,
+  threadId: string,
+  failPending: (message: string, trackAbandoned: boolean) => void,
+  leaveActive: () => void,
+): void {
+  if (state.pending && state.pending.botId === botId && state.pending.threadId === threadId) {
+    failPending(CANCELLED, true);
+  }
+  if (state.active && state.active.botId === botId && state.active.threadId === threadId) {
+    leaveActive();
+  }
+}
+
+function applyLeaveTarget(
+  state: ModeState,
+  target: ModeLeaveTarget | undefined,
+  failPending: (message: string, trackAbandoned: boolean) => void,
+  leaveActive: () => void,
+): void {
+  if (!target) {
+    failPending(CANCELLED, true);
+    leaveActive();
+    return;
+  }
+  if (target.ref !== undefined) {
+    if (state.active?.ref === target.ref) leaveActive();
+    else if (state.link && MODE_REF.test(target.ref)) leaveOn(state.link, target.ref);
+    return;
+  }
+  if (target.generation !== undefined) {
+    if (state.active?.generation === target.generation) leaveActive();
+    return;
+  }
+  if (target.botId !== undefined && target.threadId !== undefined) {
+    leaveForThread(state, target.botId, target.threadId, failPending, leaveActive);
+  }
+}
+
 export function createDesktopMode(options: {
   onEnded(generation: number, reason: ModeEnd): void;
   log?: (entry: Record<string, unknown>) => void;
   timeoutMs?: number;
 }): DesktopMode {
   const timeoutMs = options.timeoutMs ?? 5000;
-  let link: ModeLink | null = null;
-  let active: ModeSession | null = null;
-  let pending: PendingOpen | null = null;
-  let settling: SettlingOpen | null = null;
-  const abandoned = new Set<string>();
-
-  const rememberAbandoned = (request: string) => {
-    abandoned.add(request);
-    if (abandoned.size > MAX_ABANDONED) {
-      const oldest = abandoned.values().next().value;
-      if (oldest !== undefined) abandoned.delete(oldest);
-    }
-  };
+  const state: ModeState = { link: null, active: null, pending: null, settling: null, abandoned: new Set() };
 
   const failPending = (message: string, trackAbandoned: boolean) => {
-    const current = pending;
+    const current = state.pending;
     if (!current) return;
-    pending = null;
+    state.pending = null;
     clearTimeout(current.timer);
-    if (trackAbandoned) rememberAbandoned(current.request);
+    if (trackAbandoned) rememberAbandoned(state.abandoned, current.request);
     options.log?.({ event: 'desktop-mode-entered', ok: false });
     current.resolve({ ok: false, message });
   };
 
   const ended = (generation: number, reason: ModeEnd) => {
-    if (active?.generation !== generation) return;
-    active = null;
+    if (state.active?.generation !== generation) return;
+    state.active = null;
     options.onEnded(generation, reason);
-    if (settling?.generation === generation && !settling.settled) {
-      settling.fail(reason);
-    }
+    if (state.settling?.generation === generation && !state.settling.settled) state.settling.fail(reason);
   };
 
   const leaveActive = () => {
-    const session = active;
+    const session = state.active;
     if (!session) return;
-    if (link) leaveOn(link, session.ref);
+    if (state.link) leaveOn(state.link, session.ref);
     ended(session.generation, 'left');
   };
 
@@ -167,115 +270,36 @@ export function createDesktopMode(options: {
       if (reason) ended(raw.generation as number, reason);
       return;
     }
-    if (!isReply(raw)) return;
-    if (abandoned.delete(raw.request)) {
-      const late = raw.ok ? parseSession(raw.session) : null;
-      if (late && link) leaveOn(link, late.ref);
-      return;
-    }
-    if (!pending || pending.request !== raw.request) return;
-    const opening = pending;
-    pending = null;
-    clearTimeout(opening.timer);
-
-    const session = raw.ok ? parseSession(raw.session) : null;
-    if (!session) {
-      options.log?.({ event: 'desktop-mode-entered', ok: false });
-      opening.resolve({ ok: false, message: typeof raw.message === 'string' && raw.message ? raw.message : UNAVAILABLE });
-      return;
-    }
-    if (session.botId !== opening.botId || session.threadId !== opening.threadId) {
-      if (link) leaveOn(link, session.ref);
-      options.log?.({ event: 'desktop-mode-entered', ok: false });
-      opening.resolve({ ok: false, message: CANCELLED });
-      return;
-    }
-
-    active = session;
-    const slot: SettlingOpen = {
-      generation: session.generation,
-      settled: false,
-      fail(reason) {
-        if (slot.settled) return;
-        slot.settled = true;
-        if (settling === slot) settling = null;
-        options.log?.({ event: 'desktop-mode-entered', ok: false });
-        opening.resolve({ ok: false, message: ENDED_OPENING[reason] });
-      },
-    };
-    settling = slot;
-    queueMicrotask(() => {
-      if (slot.settled) return;
-      slot.settled = true;
-      if (settling === slot) settling = null;
-      options.log?.({ event: 'desktop-mode-entered', ok: true, generation: session.generation });
-      opening.resolve({ ok: true, session });
-    });
+    if (isReply(raw)) resolveOpenReply(state, raw, options.log);
   };
 
-  const leave = (target?: ModeLeaveTarget) => {
-    if (!target) {
-      failPending(CANCELLED, true);
-      leaveActive();
-      return;
-    }
-    if (target.ref !== undefined) {
-      if (active?.ref === target.ref) {
-        leaveActive();
-        return;
-      }
-      if (link && MODE_REF.test(target.ref)) leaveOn(link, target.ref);
-      return;
-    }
-    if (target.generation !== undefined) {
-      if (active?.generation === target.generation) leaveActive();
-      return;
-    }
-    if (target.botId !== undefined && target.threadId !== undefined) {
-      if (pending && pending.botId === target.botId && pending.threadId === target.threadId) {
-        failPending(CANCELLED, true);
-      }
-      if (active && active.botId === target.botId && active.threadId === target.threadId) {
-        leaveActive();
-      }
-    }
-  };
+  const leave = (target?: ModeLeaveTarget) => applyLeaveTarget(state, target, failPending, leaveActive);
 
   return {
     attach(next) {
       failPending(CANCELLED, false);
-      abandoned.clear();
-      link?.off('message', onMessage);
-      if (active) ended(active.generation, 'link');
-      link = next;
-      link?.on('message', onMessage);
+      state.abandoned.clear();
+      state.link?.off('message', onMessage);
+      if (state.active) ended(state.active.generation, 'link');
+      state.link = next;
+      state.link?.on('message', onMessage);
     },
     enter(botId, threadId) {
       leave();
-      const target = link;
+      const target = state.link;
       if (!target || (target.connected && !target.connected())) {
         options.log?.({ event: 'desktop-mode-entered', ok: false });
         return Promise.resolve({ ok: false, message: UNAVAILABLE });
       }
       const request = randomUUID();
       return new Promise(resolve => {
-        const timer = setTimeout(() => {
-          if (pending?.request === request) failPending(UNAVAILABLE, true);
-        }, timeoutMs);
+        const timer = setTimeout(() => { if (state.pending?.request === request) failPending(UNAVAILABLE, true); }, timeoutMs);
         timer.unref?.();
-        pending = { request, botId, threadId, timer, resolve };
-        let accepted: boolean;
-        try {
-          accepted = target.send({ type: 'desktop:mode:open', request, botId, threadId }, error => {
-            if (error && pending?.request === request) failPending(UNAVAILABLE, false);
-          });
-        } catch {
-          accepted = false;
-        }
-        // When `connected()` is known true, `send() === false` signals IPC backpressure, not a failed send.
-        if (!target.connected && !accepted && pending?.request === request) {
-          failPending(UNAVAILABLE, false);
-        }
+        state.pending = { request, botId, threadId, timer, resolve };
+        const ok = sendOpenRequest(target, { type: 'desktop:mode:open', request, botId, threadId }, () => {
+          if (state.pending?.request === request) failPending(UNAVAILABLE, false);
+        });
+        if (!ok && state.pending?.request === request) failPending(UNAVAILABLE, false);
       });
     },
     leave,

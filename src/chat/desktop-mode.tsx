@@ -73,6 +73,55 @@ export type DesktopMode = {
   leave: () => void;
 };
 
+function leaveCurrent(
+  api: Bridge | null,
+  current: Session | null,
+  isOpening: boolean,
+  botId: string,
+  threadId: string,
+): void {
+  if (!api) return;
+  if (current) {
+    void api.leave({ generation: current.generation, ref: current.ref });
+  } else if (isOpening) {
+    void api.leave({ botId, threadId });
+  }
+}
+
+function settleEnterOutcome(
+  outcome: unknown,
+  ctx: {
+    api: Bridge;
+    mounted: boolean;
+    place: { spaceId: string; botId: string; threadId: string };
+    endedEarly: Map<number, string>;
+    setSession: (next: Session | null) => void;
+    setNotice: (next: string) => void;
+  },
+): void {
+  if (!ctx.mounted) {
+    const stale = targetOfOutcome(outcome);
+    if (stale) void ctx.api.leave(stale);
+    return;
+  }
+  const opened = sessionOf(outcome, ctx.place);
+  if (opened) {
+    const earlyReason = ctx.endedEarly.get(opened.generation);
+    if (earlyReason !== undefined) {
+      ctx.endedEarly.delete(opened.generation);
+      ctx.setNotice(ENDED[earlyReason] ?? "");
+    } else ctx.setSession(opened);
+    return;
+  }
+  const mismatched = targetOfOutcome(outcome);
+  if (mismatched) void ctx.api.leave(mismatched);
+  ctx.setNotice(
+    record(outcome) && typeof outcome.message === "string"
+      ? outcome.message
+      : "Le mode bureau n’a pas pu s’ouvrir. Le chat reste ouvert.",
+  );
+}
+
 export function useDesktopMode(
   spaceId: string,
   botId: string,
@@ -97,7 +146,7 @@ export function useDesktopMode(
     if (!api) return;
     const stop = api.onEnded((ended) => {
       if (!record(ended) || typeof ended.generation !== "number") return;
-      const reason = String(ended.reason ?? "");
+      const reason = typeof ended.reason === "string" ? ended.reason : "";
       if (live.current?.generation === ended.generation) {
         live.current = null;
         setLive(null);
@@ -111,23 +160,15 @@ export function useDesktopMode(
       stop();
       const current = live.current;
       live.current = null;
-      if (current) {
-        void api.leave({ generation: current.generation, ref: current.ref });
-      } else if (openingRef.current) {
-        void api.leave({ botId, threadId });
-      }
+      leaveCurrent(api, current, openingRef.current, botId, threadId);
     };
   }, [api, botId, threadId]);
 
   useEffect(() => {
     if (!overlayOpen || !api) return;
     const current = live.current;
-    if (current) {
-      setSession(null);
-      void api.leave({ generation: current.generation, ref: current.ref });
-    } else if (openingRef.current) {
-      void api.leave({ botId, threadId });
-    }
+    if (current) setSession(null);
+    leaveCurrent(api, current, openingRef.current, botId, threadId);
   }, [overlayOpen, api, botId, threadId]);
 
   async function enter() {
@@ -137,29 +178,9 @@ export function useDesktopMode(
     setNotice("");
     try {
       const outcome = await api.enter(botId, threadId);
-      if (!mounted.current) {
-        const stale = targetOfOutcome(outcome);
-        if (stale) void api.leave(stale);
-        return;
-      }
-      const opened = sessionOf(outcome, { spaceId, botId, threadId });
-      if (opened) {
-        const earlyReason = endedEarly.current.get(opened.generation);
-        if (earlyReason !== undefined) {
-          endedEarly.current.delete(opened.generation);
-          setNotice(ENDED[earlyReason] ?? "");
-          return;
-        }
-        setSession(opened);
-        return;
-      }
-      const mismatched = targetOfOutcome(outcome);
-      if (mismatched) void api.leave(mismatched);
-      setNotice(
-        record(outcome) && typeof outcome.message === "string"
-          ? outcome.message
-          : "Le mode bureau n’a pas pu s’ouvrir. Le chat reste ouvert.",
-      );
+      settleEnterOutcome(outcome, {
+        api, mounted: mounted.current, place: { spaceId, botId, threadId }, endedEarly: endedEarly.current, setSession, setNotice,
+      });
     } finally {
       openingRef.current = false;
       if (mounted.current) setOpening(false);
@@ -168,27 +189,21 @@ export function useDesktopMode(
   function leave() {
     const current = live.current;
     setSession(null);
-    if (current) {
-      void api?.leave({ generation: current.generation, ref: current.ref });
-    } else if (openingRef.current) {
-      void api?.leave({ botId, threadId });
-    }
+    leaveCurrent(api, current, openingRef.current, botId, threadId);
   }
   return {
-    available: api !== null,
-    ref: session?.ref ?? null,
-    botName: session?.botName ?? "",
-    opening,
-    notice,
-    toggle: () => (live.current ? leave() : void enter()),
-    leave,
+    available: api !== null, ref: session?.ref ?? null, botName: session?.botName ?? "",
+    opening, notice, toggle: () => (live.current ? leave() : void enter()), leave,
   };
 }
 
 export function DesktopModeButton({ mode }: { mode: DesktopMode }) {
   const host = useRef<HTMLSpanElement>(null);
   const toggleRef = useRef(mode.toggle);
-  toggleRef.current = mode.toggle;
+
+  useEffect(() => {
+    toggleRef.current = mode.toggle;
+  }, [mode.toggle]);
 
   useEffect(() => {
     const node = host.current;

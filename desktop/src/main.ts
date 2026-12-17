@@ -1,6 +1,4 @@
-import {
-  app, dialog, ipcMain, net, powerMonitor, safeStorage, session, shell, type BrowserWindow, type IpcMainEvent, type IpcMainInvokeEvent,
-} from 'electron';
+import { app, dialog, ipcMain, net, powerMonitor, safeStorage, session, shell, type BrowserWindow, type IpcMainEvent, type IpcMainInvokeEvent } from 'electron';
 import { mkdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -25,20 +23,15 @@ import type { WindowShare } from './window-share';
 import { createMainWindow, lockSession, revealOnFirstPage } from './window';
 
 function serverEntry(): string {
-  return app.isPackaged
-    ? join(process.resourcesPath, 'server/dist/src/main.js')
-    : resolve(__dirname, '../../../server/dist/src/main.js');
+  return app.isPackaged ? join(process.resourcesPath, 'server/dist/src/main.js') : resolve(__dirname, '../../../server/dist/src/main.js');
 }
 
-/** A warm server is ready before the starting page would paint: the hidden window waits this long before showing it. */
 const STARTING_PAGE_DELAY_MS = 400;
-/** Exit waits this long at most for the log file to take its last lines. */
 const LOG_FLUSH_MS = 1000;
 /** Repeated in preload.ts, which cannot load another file under the sandbox. */
 const UPDATE_VIEW_CHANNEL = 'desktop:update:view';
 const UPDATE_ACTION_CHANNEL = 'desktop:update:action';
 
-/** The command the XDG autostart entry runs: the packaged binary, or Electron with this app folder in development. */
 function launchCommand(): string {
   return (app.isPackaged ? [process.execPath] : [process.execPath, resolve(__dirname, '../..')]).map(execArg).join(' ');
 }
@@ -77,19 +70,14 @@ function run(): void {
   const log = logger.writeDesktop;
   let settings = readSettings(layout.root);
   const restartPolicy = createRestartPolicy();
-  /** Shown notices by key, so a repeated event does not flood the desktop. */
   const shownNotices = new Map<string, number>();
-  /** `--hidden` comes from the autostart entry: the window waits in the tray until asked for. */
   const launchedHidden = process.argv.includes('--hidden');
   let tray: DesktopTray | null = null;
   let status: ServerStatus = { kind: 'starting' };
-  /** True from an automatic restart until the server is ready again: a failed start then counts as one more crash. */
   let recovering = false;
   let restartTimer: NodeJS.Timeout | undefined;
   let window: BrowserWindow | null = null;
-  /** The page the window shows, kept while the window does not exist yet: a startup error waits for it. */
   let page = startingPage();
-  /** Shows the starting page of the first launch, unless another page comes first. */
   let startingTimer: NodeJS.Timeout | undefined;
   let backend: Backend | null = null;
   let starting: Promise<void> | null = null;
@@ -108,7 +96,6 @@ function run(): void {
     },
   });
   let share: WindowShare | null = null;
-
   function showWindow(via: string): void {
     if (!window || window.isDestroyed()) return;
     if (window.isMinimized()) window.restore();
@@ -116,11 +103,7 @@ function run(): void {
     window.focus();
     log({ event: 'window-shown', via });
   }
-
-  // An autostart launch while EzraBot already runs leaves the window where it is.
-  app.on('second-instance', (_event, argv) => {
-    if (!argv.includes('--hidden')) showWindow('second-instance');
-  });
+  app.on('second-instance', (_event, argv) => { if (!argv.includes('--hidden')) showWindow('second-instance'); });
 
   function trayState(): TrayState {
     return { status, settings, share: share?.kind() ?? 'idle' };
