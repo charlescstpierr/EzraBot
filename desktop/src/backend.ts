@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, lstatSync, readdirSync, readFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { createInterface } from 'node:readline';
-import { parseSettingsPatch, type DesktopSettings, type DesktopSettingsPatch } from './desktop-settings';
+import { serveDesktop, type DesktopControl } from './desktop-settings';
 import { DEFAULT_SLOT, isVaultSlot, type SecretVault, type VaultSlot } from './secret-vault';
 
 export type BackendFailure = 'missing_server' | 'port_busy' | 'locked' | 'crashed' | 'timeout';
@@ -13,16 +13,6 @@ export class BackendError extends Error {
     super(message);
   }
 }
-
-export type DesktopSettingsView = { settings: DesktopSettings; logsDir: string };
-
-/** What the server may ask of the desktop app: the shape `server/src/desktop-bridge.ts` expects back. */
-export type DesktopControl = {
-  getSettings(): DesktopSettingsView;
-  /** Throws when the settings cannot be saved; the message reaches the page. */
-  updateSettings(patch: DesktopSettingsPatch): DesktopSettingsView;
-  openLogs(): boolean | Promise<boolean>;
-};
 
 export type BackendOptions = {
   /** A Node-capable runtime: Electron's own binary, run with ELECTRON_RUN_AS_NODE=1 in `env`. */
@@ -328,29 +318,6 @@ function serveVault(
     } catch {
       reply({ type: 'vault:ack', id, ok: false });
     }
-  }
-}
-
-const DESKTOP_UNAVAILABLE = 'L’application de bureau ne gère pas ces réglages.';
-
-/** Answers `desktop:*` requests with the replies `server/src/desktop-bridge.ts` parses. */
-async function serveDesktop(control: DesktopControl | undefined, msg: Record<string, unknown>, id: string, reply: Reply): Promise<void> {
-  const settingsReply = (view: DesktopSettingsView) => reply({ type: 'desktop:settings', id, ok: true, settings: view.settings, logsDir: view.logsDir });
-  const refuse = (type: 'desktop:settings' | 'desktop:ack', message: string) => reply({ type, id, ok: false, message });
-  const replyType = msg.type === 'desktop:logs:open' ? 'desktop:ack' : 'desktop:settings';
-  if (!control) return refuse(replyType, DESKTOP_UNAVAILABLE);
-  try {
-    if (msg.type === 'desktop:settings:get') return settingsReply(control.getSettings());
-    if (msg.type === 'desktop:settings:set') {
-      const parsed = parseSettingsPatch(msg.patch);
-      return parsed.ok ? settingsReply(control.updateSettings(parsed.patch)) : refuse(replyType, parsed.message);
-    }
-    if (msg.type === 'desktop:logs:open') {
-      return await control.openLogs() ? reply({ type: 'desktop:ack', id, ok: true }) : refuse(replyType, 'Le dossier des journaux n’a pas pu être ouvert.');
-    }
-    refuse('desktop:ack', 'Demande inconnue de l’application de bureau.');
-  } catch (error) {
-    refuse(replyType, error instanceof Error && error.message ? error.message : 'L’application de bureau a refusé la demande.');
   }
 }
 

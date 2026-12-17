@@ -6,6 +6,16 @@ import { basename, dirname, join } from 'node:path';
 export type DesktopSettings = { keepInBackground: boolean; notifications: boolean; startAtLogin: boolean };
 export type DesktopSettingsPatch = Partial<DesktopSettings>;
 
+export type DesktopSettingsView = { settings: DesktopSettings; logsDir: string };
+
+/** What the server may ask of the desktop app: the shape `server/src/desktop-bridge.ts` expects back. */
+export type DesktopControl = {
+  getSettings(): DesktopSettingsView;
+  /** Throws when the settings cannot be saved; the message reaches the page. */
+  updateSettings(patch: DesktopSettingsPatch): DesktopSettingsView;
+  openLogs(): boolean | Promise<boolean>;
+};
+
 export const DEFAULT_SETTINGS: Readonly<DesktopSettings> = Object.freeze({ keepInBackground: true, notifications: true, startAtLogin: false });
 const KEYS = Object.keys(DEFAULT_SETTINGS) as (keyof DesktopSettings)[];
 export const SETTINGS_FILE = 'desktop-settings.json';
@@ -117,4 +127,29 @@ export function syncAutostart(enabled: boolean, configHome: string, execCommand:
   }
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   writePrivateFile(path, entry);
+}
+
+const DESKTOP_UNAVAILABLE = 'L’application de bureau ne gère pas ces réglages.';
+
+/** Answers `desktop:*` requests with the replies `server/src/desktop-bridge.ts` parses. */
+export async function serveDesktop(
+  control: DesktopControl | undefined, msg: Record<string, unknown>, id: string, reply: (message: Record<string, unknown>) => void,
+): Promise<void> {
+  const settingsReply = (view: DesktopSettingsView) => reply({ type: 'desktop:settings', id, ok: true, settings: view.settings, logsDir: view.logsDir });
+  const refuse = (type: 'desktop:settings' | 'desktop:ack', message: string) => reply({ type, id, ok: false, message });
+  const replyType = msg.type === 'desktop:logs:open' ? 'desktop:ack' : 'desktop:settings';
+  if (!control) return refuse(replyType, DESKTOP_UNAVAILABLE);
+  try {
+    if (msg.type === 'desktop:settings:get') return settingsReply(control.getSettings());
+    if (msg.type === 'desktop:settings:set') {
+      const parsed = parseSettingsPatch(msg.patch);
+      return parsed.ok ? settingsReply(control.updateSettings(parsed.patch)) : refuse(replyType, parsed.message);
+    }
+    if (msg.type === 'desktop:logs:open') {
+      return await control.openLogs() ? reply({ type: 'desktop:ack', id, ok: true }) : refuse(replyType, 'Le dossier des journaux n’a pas pu être ouvert.');
+    }
+    refuse('desktop:ack', 'Demande inconnue de l’application de bureau.');
+  } catch (error) {
+    refuse(replyType, error instanceof Error && error.message ? error.message : 'L’application de bureau a refusé la demande.');
+  }
 }
