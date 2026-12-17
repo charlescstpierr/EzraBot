@@ -124,6 +124,25 @@ EZRABOT_UPDATE_FEED=http://127.0.0.1:8765 ezrabot
 
 `EZRABOT_UPDATE_FEED` n'accepte qu'une origine `http://127.0.0.1:<port>`. Toute autre valeur coupe le bouton. Le faux GitHub liste aussi les leurres à ignorer. `--tamper` change un octet du paquet servi, `--none` ne sert que les leurres. Seul le mode de développement lit la clé dans l’environnement au démarrage.
 
+## Mode bureau
+
+Le bouton du mode bureau est dans l’en-tête de la conversation, à côté de « ··· ». Il existe seulement dans la fenêtre de l’application. Il garde le même Bot et le même fil : les messages, le contexte et les réponses restent dans ce fil. Une bande au-dessus du champ de message indique le mode. **Quitter** ou le même bouton revient au chat normal.
+
+Cette version est une conversation seulement :
+
+- aucun outil, aucune lecture, aucun service connecté et aucune session du « Navigateur des Bots » ne sont proposés au Bot. Un appel d’outil forgé est refusé avant d’être examiné ;
+- pas d’invitation `@`, pas de relecture, pas de document ;
+- aucune vue de l’écran, aucun micro, aucun nouveau droit, aucun modèle externe. Observer, Guider et Agir restent trois droits séparés, tous fermés.
+
+Fonctionnement :
+
+- la page demande l’ouverture par `window.ezrabotDesktop.mode`, seulement après un vrai geste de la personne. Le processus principal accepte seulement le cadre principal de la fenêtre, à l’origine du serveur ;
+- le processus principal demande au serveur, sur son canal IPC privé, d’ouvrir le mode pour ce Bot et ce fil. Le serveur vérifie lui-même que le fil est ouvert et que le Bot existe. Il garde une seule session, en mémoire, avec une référence aléatoire ;
+- chaque message du mode cite cette référence. Le serveur l’accepte seulement de la session de la fenêtre de l’application, pour ce Bot et ce fil exacts. Sinon rien n’est envoyé ;
+- le travail garde dans `origins.desktop_mode` la marque de la session, jamais la référence. Une relance, même depuis le téléphone, reste sans outil. Le même `requestId` avec et sans le mode est un conflit.
+
+Le mode se ferme quand la personne le quitte, après 30 minutes sans message, quand le fil est archivé ou le Bot supprimé, quand le moteur du Bot change, quand un autre fil s’ouvre, quand la fenêtre se cache, se ferme, change de page ou plante, quand l’écran se verrouille ou que l’ordinateur se met en veille, et quand le serveur s’arrête. Rien ne le rouvre seul : après un redémarrage, l’ancienne référence est refusée. Le journal note `desktop-mode-entered` et `desktop-mode-ended` avec la raison, jamais la référence.
+
 ## Architecture
 
 ```
@@ -160,7 +179,7 @@ L'environnement du serveur est une liste fermée : `HOME`, langue, dossiers XDG,
 ## Frontière de sécurité
 
 - `contextIsolation`, `sandbox` et `webSecurity` actifs. `nodeIntegration` et `webviewTag` désactivés. `allowRunningInsecureContent` refusé.
-- Le rendu n'a ni `require`, ni `process`, ni IPC. Le préchargement expose un seul objet gelé, sans fonction.
+- Le rendu n'a ni `require`, ni `process`, ni IPC. Le préchargement expose un seul objet gelé : la version, la plateforme et les trois appels gelés du [mode bureau](#mode-bureau). Aucun autre appel ne passe.
 - Le bouton de mise à jour vit dans le monde isolé du préchargement, dans une racine fantôme fermée de `#ez-desktop-update`. La page ne peut ni le lire ni le presser : seul un vrai clic ou une vraie touche (`isTrusted`) envoie `install`, `cancel` ou `restart` sur `desktop:update:action`. Le processus principal n'accepte ces messages que du cadre principal de la fenêtre, à l'origine du serveur.
 - `will-navigate` et `will-redirect` refusent toute origine autre que `http://127.0.0.1:<port>` exact.
 - `setWindowOpenHandler` refuse toute nouvelle fenêtre Electron. Un lien `https:` ou `http:` sans identifiants s'ouvre dans le navigateur du système. `file:`, `javascript:`, `data:` et les autres schémas sont refusés.
