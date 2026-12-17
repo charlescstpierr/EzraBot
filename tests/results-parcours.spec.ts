@@ -190,6 +190,11 @@ testResults(
     await expect(
       page.getByText("Version originale du jardin.", { exact: true }).first(),
     ).toBeVisible();
+    const paragraph = page.locator(".ez-doc-reader .markdown p").first();
+    await expect(paragraph).toHaveCSS("font-size", "17px");
+    await page.emulateMedia({ media: "print" });
+    await expect(paragraph).toHaveCSS("font-size", "13px");
+    await page.emulateMedia({ media: "screen" });
     // A document belongs to the results: the menu keeps that section current.
     await expect(page.locator(".sidebar [aria-current=page]")).toHaveText(
       "Tous mes résultats",
@@ -205,6 +210,10 @@ testResults(
     await page.getByRole("button", { name: "Carnet", exact: true }).click();
     const publication = page.locator(".publication");
     await expect(publication).toHaveCount(1);
+    await expect(publication.locator(".markdown p").first()).toHaveCSS(
+      "font-size",
+      "17px",
+    );
     await expect(publication.locator(".publication-meta")).toContainText(
       "Publié localement · version 2",
     );

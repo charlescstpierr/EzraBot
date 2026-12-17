@@ -2,7 +2,6 @@ import { ArrowRight, Check, Download } from "lucide-react";
 import { Markdown } from "../Markdown";
 import type { Port } from "../port";
 import { Landscape } from "../ui/landscape";
-import "./carnet.css";
 
 export function CarnetPage({ port }: { port: Port }) {
   return (

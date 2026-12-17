@@ -87,7 +87,7 @@
   padding: 6px 12px;
   border-color: transparent;
   background: none;
-  font-size: 13px;
+  font-size: 12px;
   font-weight: 550;
 }
 .ez-doc-panel .ez-doc-version .ez-doc-tabs > button:hover {
@@ -107,12 +107,6 @@
 .ez-doc-panel .ez-doc-version .ez-doc-tools > .ez-doc-btn:hover,
 .ez-doc-panel .ez-doc-version .ez-doc-more > .ez-doc-btn:hover {
   border-color: var(--ez-border);
-}
-.ez-doc-reader > .markdown {
-  font:
-    17px/1.65 Georgia,
-    "Times New Roman",
-    serif;
 }
 .ez-doc-main-actions:empty {
   display: none;
