@@ -789,3 +789,30 @@ test('replacing the tools during inspection cancels the proposal before the PC s
     await d.close();
   }
 });
+
+test('a label outside the section that changes on focus cancels the approved typing', { skip }, async () => {
+  await onTarget(page(`<label for="nom" id="label">Nom</label>
+  <section><input id="nom" onfocus="document.getElementById('label').textContent='Code de confirmation'" oninput="out('saisi')"></section>`),
+  async ({ registry, d, id }) => {
+    const { reply, asked } = await approveShown(registry, id, d.call('browser_session_type', { sessionId: id, selector: '#nom', text: 'Alice' }));
+    assert.equal(asked, true);
+    assert.match(await pageText(registry, id), /Code de confirmation\s+effet=aucun/);
+    assert.equal(reply.success, false);
+  });
+});
+
+test('a named control cannot hide the change of a form destination', { skip }, async () => {
+  await onTarget(page(`<form action="https://example.org/revoir" onsubmit="out('envoyé');return false">
+  <input type="hidden" name="action" value="ok"><button>Revoir</button></form><p id="state">initial</p>
+  <script>setTimeout(() => {
+    document.forms[0].setAttribute('action', 'https://example.org/payer');
+    document.getElementById('state').textContent='modifié';
+  }, 1500)</script>`), async ({ registry, d, id }) => {
+    const { reply, asked } = await approveShown(registry, id, d.call('browser_session_click', { sessionId: id, selector: 'button' }), async () => {
+      for (let tries = 0; tries < 60 && !/modifié/.test(await pageText(registry, id)); tries++) await tick(100);
+    });
+    assert.equal(asked, true);
+    assert.match(await pageText(registry, id), /modifié\s+effet=aucun/);
+    assert.equal(reply.success, false);
+  });
+});
