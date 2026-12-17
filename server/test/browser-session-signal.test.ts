@@ -142,6 +142,21 @@ test('a session that opens, attaches, changes approval or closes announces a ses
   await sessions.closeAll();
 });
 
+test('a successful navigation publishes the new address without a pending approval', async () => {
+  const { sessions } = setup();
+  try {
+    assert.ok((await sessions.open('s1', 'https://example.com/')).ok);
+    const addresses: string[] = [];
+    sessions.onChange((id, kind) => {
+      if (kind === 'session') addresses.push(sessions.info(id)?.url ?? '');
+    });
+    assert.ok((await sessions.navigate('s1', 'https://example.com/etape-2')).ok);
+    assert.deepEqual(addresses, ['https://example.com/etape-2']);
+  } finally {
+    await sessions.closeAll();
+  }
+});
+
 test('viewer arrivals and departures are marked as viewers only, while waking a paused session still announces a session change', async () => {
   const { sessions } = setup();
   assert.equal((await sessions.open('s1', 'https://example.com/')).ok, true);

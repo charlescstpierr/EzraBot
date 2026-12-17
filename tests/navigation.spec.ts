@@ -302,6 +302,37 @@ test("une réponse acceptée ne prend pas le focus d’un message en cours d’�
   await expect(message).toHaveValue("bonjour");
 });
 
+for (const initial of [200, 503]) {
+  test(`le premier hello rattrape une ouverture après une liste à ${initial}`, async ({ page }) => {
+    await page.clock.setFixedTime(new Date("2026-01-01T10:00:00Z"));
+    let release!: () => void;
+    const stream = new Promise<void>((resolve) => { release = resolve; });
+    await page.route("**/api/stream", async (route) => {
+      await stream;
+      await route.continue();
+    });
+    let available = false;
+    await page.route(LIST, (route) => {
+      if (!available && initial === 503)
+        return route.fulfill({
+          status: 503,
+          json: { ok: false, code: "failed", error: "Le navigateur des Bots n’est pas configuré." },
+        });
+      return route.fulfill({ json: { ok: true, sessions: available ? [qaSession(null)] : [] } });
+    });
+    const first = page.waitForResponse((r) => r.url().endsWith("/api/browser-sessions"));
+    try {
+      await page.goto("/", { waitUntil: "domcontentloaded" });
+      expect((await first).status()).toBe(initial);
+      await page.evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
+      available = true;
+    } finally {
+      release();
+    }
+    await expect(page.locator(".ez-bss-card")).toContainText("https://example.com/", { timeout: 2000 });
+  });
+}
+
 test("sans navigateur configuré (503), la carte arrête de relire la liste, même quand le Bot change", async ({
   page,
 }) => {
