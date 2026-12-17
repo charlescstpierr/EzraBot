@@ -261,7 +261,9 @@ const FIXED_RULES = (toolNames: readonly string[], readNames: readonly string[],
   accessRule(toolNames, readNames),
   'Tu n’envoies, ne publies et ne planifies rien : prépare le contenu, la personne le valide dans Mino.',
   'Réponds uniquement par un JSON conforme au schéma. `reply` : message du fil, Markdown simple possible.',
-  ...(conversationOnly ? ['En mode bureau, donne la réponse complète dans `reply`, y compris les plans, textes et codes demandés. Laisse `deliverable` à null.'] : DOCUMENT_RULES),
+  ...(conversationOnly
+    ? ['En mode bureau, donne la réponse complète dans `reply`, y compris les plans, textes et codes demandés. Laisse `deliverable` à null.']
+    : DOCUMENT_RULES),
   'Ce qui est marqué « omis » ou « non inclus » t’est inconnu : ne l’invente pas, demande-le si besoin.',
 ];
 
