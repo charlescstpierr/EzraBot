@@ -5,7 +5,135 @@ const VERSION_ARG = '--ezrabot-version=';
 
 const version = process.argv.find(arg => arg.startsWith(VERSION_ARG))?.slice(VERSION_ARG.length) ?? 'inconnue';
 
-contextBridge.exposeInMainWorld('ezrabotDesktop', Object.freeze({ version, platform: process.platform }));
+const MODE_SLOT_ID = 'ez-desktop-mode';
+const MODE_TOGGLE_EVENT = 'ez-desktop-mode-toggle';
+const MODE_ENTER = 'desktop:mode:enter';
+const MODE_LEAVE = 'desktop:mode:leave';
+const MODE_ENDED = 'desktop:mode:ended';
+const MODE_REFUSED = Object.freeze({ ok: false, message: 'Ouvrez le mode bureau avec le bouton du chat.' });
+const MODE_REF = /^[A-Za-z0-9_-]{43}$/;
+let trustedModeGesture = false;
+
+function cleanLeaveTarget(raw: unknown): Record<string, unknown> | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const input = raw as Record<string, unknown>;
+  const out: Record<string, unknown> = {};
+  if (typeof input.generation === 'number' && Number.isSafeInteger(input.generation) && input.generation > 0) {
+    out.generation = input.generation;
+  }
+  if (typeof input.ref === 'string' && MODE_REF.test(input.ref)) {
+    out.ref = input.ref;
+  }
+  if (typeof input.botId === 'string' && input.botId && typeof input.threadId === 'string' && input.threadId) {
+    out.botId = input.botId;
+    out.threadId = input.threadId;
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+const mode = Object.freeze({
+  enter(botId: unknown, threadId: unknown): Promise<unknown> {
+    if (!trustedModeGesture) return Promise.resolve(MODE_REFUSED);
+    trustedModeGesture = false;
+    if (typeof botId !== 'string' || !botId || typeof threadId !== 'string' || !threadId) {
+      return Promise.resolve(MODE_REFUSED);
+    }
+    return ipcRenderer.invoke(MODE_ENTER, botId, threadId);
+  },
+  leave: (target?: unknown): Promise<unknown> => ipcRenderer.invoke(MODE_LEAVE, cleanLeaveTarget(target)),
+  onEnded(listener: (ended: unknown) => void): () => void {
+    const relay = (_event: unknown, ended: unknown) => listener(ended);
+    ipcRenderer.on(MODE_ENDED, relay);
+    return () => { ipcRenderer.off(MODE_ENDED, relay); };
+  },
+});
+
+contextBridge.exposeInMainWorld('ezrabotDesktop', Object.freeze({ version, platform: process.platform, mode }));
+
+const MODE_STYLE = `
+:host { display: inline-flex; align-items: center; }
+button {
+  display: inline-flex; align-items: center; justify-content: center; width: 34px; height: 34px; padding: 0;
+  border: 0; border-radius: 9px; background: transparent; color: var(--ez-muted-foreground, #5c5c63);
+  font: inherit; cursor: pointer;
+}
+button:hover:not(:disabled) { background: var(--ez-surface-hover, #f4f4f5); color: var(--ez-foreground, #18181b); }
+button[aria-pressed="true"] { background: var(--ez-accent-surface, rgba(94, 106, 210, 0.12)); color: var(--ez-foreground, #18181b); }
+button:focus-visible { outline: 2px solid var(--ez-primary, #18181b); outline-offset: 1px; }
+button:disabled { opacity: 0.55; cursor: default; }
+`;
+
+const SVG_NS = 'http://www.w3.org/2000/svg';
+let modeHost: HTMLElement | null = null;
+let modeObserver: MutationObserver | null = null;
+
+function buildModeIcon(): SVGSVGElement {
+  const svg = document.createElementNS(SVG_NS, 'svg');
+  svg.setAttribute('width', '20');
+  svg.setAttribute('height', '20');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('fill', 'none');
+  svg.setAttribute('stroke', 'currentColor');
+  svg.setAttribute('stroke-width', '2');
+  svg.setAttribute('stroke-linecap', 'round');
+  svg.setAttribute('stroke-linejoin', 'round');
+  svg.setAttribute('aria-hidden', 'true');
+  const rect = document.createElementNS(SVG_NS, 'rect');
+  rect.setAttribute('x', '2');
+  rect.setAttribute('y', '4');
+  rect.setAttribute('width', '20');
+  rect.setAttribute('height', '16');
+  rect.setAttribute('rx', '2');
+  const path1 = document.createElementNS(SVG_NS, 'path');
+  path1.setAttribute('d', 'M10 4v4');
+  const path2 = document.createElementNS(SVG_NS, 'path');
+  path2.setAttribute('d', 'M2 8h20');
+  const path3 = document.createElementNS(SVG_NS, 'path');
+  path3.setAttribute('d', 'M6 4v4');
+  svg.append(rect, path1, path2, path3);
+  return svg;
+}
+
+function attachMode(): void {
+  const slot = document.getElementById(MODE_SLOT_ID);
+  if (!slot || slot === modeHost) return;
+  modeObserver?.disconnect();
+  modeObserver = null;
+  modeHost = slot;
+  try {
+    const root = slot.attachShadow({ mode: 'closed' });
+    const sheet = new CSSStyleSheet();
+    sheet.replaceSync(MODE_STYLE);
+    root.adoptedStyleSheets = [sheet];
+    const button = element('button', 'ez-desktop-mode-toggle');
+    button.type = 'button';
+    button.append(buildModeIcon());
+    const sync = () => {
+      const on = slot.dataset.active === '1';
+      const opening = slot.dataset.opening === '1';
+      button.setAttribute('aria-pressed', String(on));
+      button.setAttribute('aria-busy', String(opening));
+      button.disabled = opening;
+      button.setAttribute('aria-label', on ? 'Quitter le mode bureau' : 'Passer en mode bureau');
+      button.title = on ? 'Quitter le mode bureau' : 'Mode bureau : même Bot, même fil';
+    };
+    sync();
+    button.addEventListener('click', event => {
+      if (!event.isTrusted || !button.isConnected || button.getRootNode() !== root) return;
+      trustedModeGesture = true;
+      try {
+        slot.dispatchEvent(new CustomEvent(MODE_TOGGLE_EVENT));
+      } finally {
+        trustedModeGesture = false;
+      }
+    });
+    root.append(button);
+    modeObserver = new MutationObserver(sync);
+    modeObserver.observe(slot, { attributes: true, attributeFilter: ['data-active', 'data-opening'] });
+  } catch {
+    modeObserver = null;
+  }
+}
 
 // The update button stays in this isolated world, inside a closed shadow root of the slot the page
 // leaves in its header (src/main.tsx). Page scripts cannot read it or press it: only a real click or key
@@ -137,8 +265,12 @@ ipcRenderer.on(VIEW_CHANNEL, (_event, next: UpdateView) => {
 });
 
 document.addEventListener('DOMContentLoaded', () => {
-  attach();
-  new MutationObserver(attach).observe(document.body, { childList: true, subtree: true });
+  const attachAll = () => {
+    attach();
+    attachMode();
+  };
+  attachAll();
+  new MutationObserver(attachAll).observe(document.body, { childList: true, subtree: true });
   ipcRenderer.invoke(VIEW_CHANNEL).then((next: UpdateView) => {
     view = next;
     paint?.(view);

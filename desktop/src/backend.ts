@@ -3,7 +3,8 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, lstatSync, readdirSync, readFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { createInterface } from 'node:readline';
-import { parseSettingsPatch, type DesktopSettings, type DesktopSettingsPatch } from './desktop-settings';
+import { childModeLink, type ModeLink } from './desktop-mode';
+import { serveDesktop, type DesktopControl } from './desktop-settings';
 import { DEFAULT_SLOT, isVaultSlot, type SecretVault, type VaultSlot } from './secret-vault';
 
 export type BackendFailure = 'missing_server' | 'port_busy' | 'locked' | 'crashed' | 'timeout';
@@ -13,16 +14,6 @@ export class BackendError extends Error {
     super(message);
   }
 }
-
-export type DesktopSettingsView = { settings: DesktopSettings; logsDir: string };
-
-/** What the server may ask of the desktop app: the shape `server/src/desktop-bridge.ts` expects back. */
-export type DesktopControl = {
-  getSettings(): DesktopSettingsView;
-  /** Throws when the settings cannot be saved; the message reaches the page. */
-  updateSettings(patch: DesktopSettingsPatch): DesktopSettingsView;
-  openLogs(): boolean | Promise<boolean>;
-};
 
 export type BackendOptions = {
   /** A Node-capable runtime: Electron's own binary, run with ELECTRON_RUN_AS_NODE=1 in `env`. */
@@ -71,6 +62,8 @@ export type Backend = {
   stop(): Promise<boolean>;
   /** Tells the server, unasked, that a setting changed from the tray. Nothing without the private IPC channel. */
   notifyDesktopSettingsChanged(): void;
+  /** The desktop mode channel, or null when the server was started without the desktop vault bridge. */
+  mode: ModeLink | null;
 };
 
 /**
@@ -146,29 +139,31 @@ export async function startBackend(options: BackendOptions): Promise<Backend> {
       }
       return tickAvailable;
     };
+    const armVaultTimer = () => {
+      if (vaultSettled || vaultTimer !== null) return;
+      vaultTimer = setTimeout(() => {
+        vaultTimer = null;
+        if (!vaultSettled) {
+          vaultTimedOut = true;
+          onVaultLate?.();
+        }
+      }, vaultGraceMs);
+      vaultTimer.unref();
+    };
     child.on('message', raw => {
-      if (!raw || typeof raw !== 'object') return;
-      const msg = raw as Record<string, unknown>;
-      const id = typeof msg.id === 'string' ? msg.id : null;
-      if (!id) return;
-      if (typeof msg.type === 'string' && msg.type.startsWith('desktop:')) {
+      const parsed = parseIpcRequest(raw);
+      if (!parsed) return;
+      const { msg, type, id } = parsed;
+      if (type === 'desktop:settings:get' || type === 'desktop:settings:set' || type === 'desktop:logs:open') {
         void serveDesktop(options.desktopControl, msg, id, reply);
         return;
       }
+      if (!type.startsWith('vault:')) return;
       if (resolvedVault) {
         serveVault(resolvedVault, msg, id, reply, checkAvailable);
         return;
       }
-      if (!vaultSettled && vaultTimer === null) {
-        vaultTimer = setTimeout(() => {
-          vaultTimer = null;
-          if (!vaultSettled) {
-            vaultTimedOut = true;
-            onVaultLate?.();
-          }
-        }, vaultGraceMs);
-        vaultTimer.unref();
-      }
+      armVaultTimer();
       void opened.then(
         vault => { if (!vaultTimedOut) serveVault(vault, msg, id, reply, checkAvailable); },
         () => undefined,
@@ -274,6 +269,7 @@ export async function startBackend(options: BackendOptions): Promise<Backend> {
     notifyDesktopSettingsChanged() {
       if (child.connected) child.send({ type: 'desktop:settings:changed' });
     },
+    mode: hasVault ? childModeLink(child) : null,
   };
 }
 
@@ -283,7 +279,41 @@ function parseSlot(value: unknown): VaultSlot | null {
   return isVaultSlot(value) ? value : null;
 }
 
+function parseIpcRequest(raw: unknown): { msg: Record<string, unknown>; type: string; id: string } | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const msg = raw as Record<string, unknown>;
+  if (typeof msg.id !== 'string' || !msg.id || typeof msg.type !== 'string') return null;
+  return { msg, type: msg.type, id: msg.id };
+}
+
 type Reply = (message: Record<string, unknown>) => void;
+
+function serveVaultLoad(
+  vault: SecretVault, slot: VaultSlot | null, id: string, reply: Reply, checkAvailable: (vault: SecretVault) => boolean,
+): void {
+  if (!slot) return reply({ type: 'vault:loaded', id, persistent: false, key: null });
+  try {
+    const persistent = checkAvailable(vault);
+    reply({ type: 'vault:loaded', id, persistent, key: persistent ? vault.read(slot) : null });
+  } catch {
+    reply({ type: 'vault:loaded', id, persistent: false, key: null });
+  }
+}
+
+function serveVaultSave(vault: SecretVault, slot: VaultSlot | null, key: string, id: string, reply: Reply): void {
+  if (!slot) return reply({ type: 'vault:ack', id, ok: false });
+  try {
+    if (!vault.available()) {
+      vault.remove(slot);
+      reply({ type: 'vault:ack', id, ok: true, source: 'session' });
+      return;
+    }
+    vault.save(key, slot);
+    reply({ type: 'vault:ack', id, ok: true, source: 'vault' });
+  } catch {
+    reply({ type: 'vault:ack', id, ok: false });
+  }
+}
 
 function serveVault(
   vault: SecretVault,
@@ -293,64 +323,15 @@ function serveVault(
   checkAvailable: (vault: SecretVault) => boolean = target => target.available(),
 ): void {
   const slot = parseSlot(msg.slot);
-  if (msg.type === 'vault:load') {
-    if (!slot) return reply({ type: 'vault:loaded', id, persistent: false, key: null });
-    try {
-      const persistent = checkAvailable(vault);
-      const key = persistent ? vault.read(slot) : null;
-      reply({ type: 'vault:loaded', id, persistent, key });
-    } catch {
-      reply({ type: 'vault:loaded', id, persistent: false, key: null });
-    }
-    return;
-  }
-  if (msg.type === 'vault:save' && typeof msg.key === 'string') {
-    if (!slot) return reply({ type: 'vault:ack', id, ok: false });
-    try {
-      if (!vault.available()) {
-        // Clear any stale encrypted file from an earlier unlocked session so an old key can never reappear on restart.
-        vault.remove(slot);
-        reply({ type: 'vault:ack', id, ok: true, source: 'session' });
-        return;
-      }
-      vault.save(msg.key, slot);
-      reply({ type: 'vault:ack', id, ok: true, source: 'vault' });
-    } catch {
-      reply({ type: 'vault:ack', id, ok: false });
-    }
-    return;
-  }
-  if (msg.type === 'vault:remove') {
-    if (!slot) return reply({ type: 'vault:ack', id, ok: false });
-    try {
-      vault.remove(slot);
-      reply({ type: 'vault:ack', id, ok: true });
-    } catch {
-      reply({ type: 'vault:ack', id, ok: false });
-    }
-  }
-}
-
-const DESKTOP_UNAVAILABLE = 'L’application de bureau ne gère pas ces réglages.';
-
-/** Answers `desktop:*` requests with the replies `server/src/desktop-bridge.ts` parses. */
-async function serveDesktop(control: DesktopControl | undefined, msg: Record<string, unknown>, id: string, reply: Reply): Promise<void> {
-  const settingsReply = (view: DesktopSettingsView) => reply({ type: 'desktop:settings', id, ok: true, settings: view.settings, logsDir: view.logsDir });
-  const refuse = (type: 'desktop:settings' | 'desktop:ack', message: string) => reply({ type, id, ok: false, message });
-  const replyType = msg.type === 'desktop:logs:open' ? 'desktop:ack' : 'desktop:settings';
-  if (!control) return refuse(replyType, DESKTOP_UNAVAILABLE);
+  if (msg.type === 'vault:load') return serveVaultLoad(vault, slot, id, reply, checkAvailable);
+  if (msg.type === 'vault:save' && typeof msg.key === 'string') return serveVaultSave(vault, slot, msg.key, id, reply);
+  if (msg.type !== 'vault:remove') return;
+  if (!slot) return reply({ type: 'vault:ack', id, ok: false });
   try {
-    if (msg.type === 'desktop:settings:get') return settingsReply(control.getSettings());
-    if (msg.type === 'desktop:settings:set') {
-      const parsed = parseSettingsPatch(msg.patch);
-      return parsed.ok ? settingsReply(control.updateSettings(parsed.patch)) : refuse(replyType, parsed.message);
-    }
-    if (msg.type === 'desktop:logs:open') {
-      return await control.openLogs() ? reply({ type: 'desktop:ack', id, ok: true }) : refuse(replyType, 'Le dossier des journaux n’a pas pu être ouvert.');
-    }
-    refuse('desktop:ack', 'Demande inconnue de l’application de bureau.');
-  } catch (error) {
-    refuse(replyType, error instanceof Error && error.message ? error.message : 'L’application de bureau a refusé la demande.');
+    vault.remove(slot);
+    reply({ type: 'vault:ack', id, ok: true });
+  } catch {
+    reply({ type: 'vault:ack', id, ok: false });
   }
 }
 

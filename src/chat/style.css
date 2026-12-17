@@ -1109,6 +1109,46 @@
   }
 }
 
+.ez-desktop-mode-host {
+  display: inline-flex;
+  align-items: center;
+}
+.ez-desktop-mode-toggle[aria-pressed="true"] {
+  background: var(--ez-accent-surface);
+  color: var(--ez-foreground);
+}
+.ez-desktop-mode-toggle:focus-visible {
+  outline: 2px solid var(--ez-primary);
+  outline-offset: 1px;
+}
+.ez-desktop-mode {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: min(860px, 100%);
+  margin: 8px auto -4px;
+  padding: 0 24px;
+  box-sizing: border-box;
+  color: var(--ez-muted-foreground);
+  font-size: 13px;
+  line-height: 1.4;
+}
+.ez-desktop-mode > svg {
+  flex: none;
+  color: var(--ez-accent);
+}
+.ez-desktop-mode > span {
+  flex: 1;
+  min-width: 0;
+}
+.ez-desktop-mode strong {
+  color: var(--ez-foreground);
+  font-weight: 600;
+}
+.ez-desktop-mode > button {
+  flex: none;
+}
+
 .ez-chat-compose-area .ez-attach-note button.ez-resume-link {
   width: auto;
   flex: none;

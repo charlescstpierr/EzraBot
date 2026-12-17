@@ -366,13 +366,13 @@ function App() {
     const inner = createRunner({ app: applyApp, agents: applyAgents });
     return {
       ...inner,
-      async app(command) {
+      async app(command, options) {
         const live = announcements.current;
         const before = shownApp.current;
         const startStream = live.streamId;
         live.waiting++;
         try {
-          const result = await inner.app(command);
+          const result = await inner.app(command, options);
           if (
             live.streamId === startStream &&
             result.kind === "accepted" &&
@@ -1169,6 +1169,7 @@ function App() {
               port={port}
               botId={route.botId}
               focusMessageId={route.messageId}
+              overlayOpen={open && dialog !== "attach"}
               source={
                 route.source &&
                 sourceChoice(port, route.botId, route.source, () =>

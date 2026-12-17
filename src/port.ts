@@ -33,8 +33,11 @@ export type AgentsOutcome = Outcome<
   { id: string },
   AgentRefusalCode
 >;
+export type AppRunOptions = {
+  desktopModeRef?: string | null;
+};
 export type CommandRunner = {
-  app(command: Command): Promise<AppOutcome>;
+  app(command: Command, options?: AppRunOptions): Promise<AppOutcome>;
   agents(command: AgentCommand): Promise<AgentsOutcome>;
   /** Connected services: rights and decisions. PC only. */
   tools(command: ToolCommand): Promise<ToolsOutcome>;

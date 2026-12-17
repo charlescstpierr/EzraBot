@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { MoreHorizontal } from "lucide-react";
 import type {
@@ -19,10 +19,12 @@ type Props = {
   fail(message: string): void;
   /** Opens the capture of this thread as a skill draft. Absent while the thread has no message. */
   teach?: (() => void) | undefined;
+  /** Shown in the header before « ··· ». */
+  actions?: ReactNode;
 };
 
 /** The conversations of one character: switch, create, rename, archive. The default thread is never archived. */
-export function ThreadBar({ port, bot, selected, select, fail, teach }: Props) {
+export function ThreadBar({ port, bot, selected, select, fail, teach, actions }: Props) {
   const [busy, setBusy] = useState(false);
   const [showArchived, setShowArchived] = useState(
     selected.archivedAt !== null,
@@ -237,5 +239,5 @@ export function ThreadBar({ port, bot, selected, select, fail, teach }: Props) {
       {menu}
     </div>
   );
-  return slot ? createPortal(trigger, slot) : trigger;
+  return slot ? createPortal(<>{actions}{trigger}</>, slot) : <>{actions}{trigger}</>;
 }

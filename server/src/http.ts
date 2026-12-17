@@ -5,7 +5,7 @@ import { join, sep } from 'node:path';
 import { resolveChoice } from './domain.js';
 import type { Engine } from './engine.js';
 import { choiceEngine, isRouter } from './engine-pool.js';
-import { ATTACHMENT_LIMITS, CommandSchema, ENGINE_KINDS, IMAGE_MEDIA_TYPES, LIMITS, PROFILE_LIMITS, RICH_MEDIA_TYPES, type DispatchOutcome, type EngineKind, type ProviderView, type ReadsView, type RefusalCode } from './protocol.js';
+import { ATTACHMENT_LIMITS, CommandSchema, DESKTOP_MODE_HEADER, DESKTOP_MODE_REF, ENGINE_KINDS, IMAGE_MEDIA_TYPES, LIMITS, PROFILE_LIMITS, RICH_MEDIA_TYPES, type Command, type DispatchOutcome, type EngineKind, type ProviderView, type ReadsView, type RefusalCode } from './protocol.js';
 import type { DownloadFile, Store } from './store.js';
 import type { Worker } from './worker.js';
 import { DeviceError } from './device-error.js';
@@ -33,6 +33,7 @@ import { DesktopBridgeError, type DesktopBridge } from './desktop-bridge.js';
 import { inlineVisuals } from './lazy-visuals.js';
 import { samePcAccount } from './pc-peer.js';
 import type { PcSessions } from './pc-session.js';
+import type { DesktopModeRegistry, DesktopModeTicket } from './desktop-mode.js';
 
 export type HttpOptions = {
   store: Store;
@@ -66,6 +67,8 @@ export type HttpOptions = {
   integrationsConfig?: IntegrationsDesk;
   /** Serves `/api/desktop/*`. Without it the settings read as unavailable. */
   desktopBridge?: DesktopBridge;
+  /** The desktop mode sessions the desktop app opened. Without it every message sent in desktop mode is refused. */
+  desktopMode?: DesktopModeRegistry;
   longPollMs?: number;
   log?: (entry: { event: 'command'; type: string; ok: boolean; code?: RefusalCode | MemoryRefusalCode }) => void;
   /** Server-side log of the « Navigateur des Bots » routes. Its detail never reaches the page. */
@@ -429,8 +432,16 @@ export function createHttpServer(options: HttpOptions): Server {
       }
       checkedEngine = checked.engine;
     }
-    const outcome = store.dispatch(input, { activeWorkIds: worker.activeWorkIds, entry: 'pc', ...(checkedEngine === undefined ? {} : { checkedEngine }) });
     const parsed = CommandSchema.safeParse(input);
+    const desktop = desktopTicket(req, parsed.success ? parsed.data : null);
+    const outcome = store.dispatch(input, {
+      activeWorkIds: worker.activeWorkIds, entry: 'pc',
+      ...(checkedEngine === undefined ? {} : { checkedEngine }),
+      ...(desktop.ticket ? { desktopMode: desktop.ticket } : {}),
+    });
+    if (outcome.ok && desktop.renewRef && options.desktopMode && pcSessions.fromDesktop(req)) {
+      options.desktopMode.ticket(desktop.renewRef);
+    }
     options.log?.({ event: 'command', type: parsed.success ? parsed.data.type : 'unknown', ok: outcome.ok, ...(outcome.ok ? {} : { code: outcome.code }) });
     if (outcome.ok) {
       worker.sync();
@@ -438,6 +449,15 @@ export function createHttpServer(options: HttpOptions): Server {
       return;
     }
     await sendWithView(res, REFUSAL_STATUS[outcome.code] ?? 409, outcome);
+  }
+
+  function desktopTicket(req: IncomingMessage, command: Command | null): { ticket?: DesktopModeTicket; renewRef?: string } {
+    if (!command || command.type !== 'message.say' || command.desktopMode !== true) return {};
+    const header = req.headers[DESKTOP_MODE_HEADER];
+    const ref = typeof header === 'string' && DESKTOP_MODE_REF.test(header) ? header : null;
+    if (!ref || !options.desktopMode || !pcSessions.fromDesktop(req)) return { ticket: { state: 'closed' } };
+    const ticket = options.desktopMode.ticket(ref, { renew: false });
+    return ticket.state === 'live' ? { ticket, renewRef: ref } : { ticket };
   }
 
   /** Checks the model against the catalog of the engine the character will have, and names that engine. */

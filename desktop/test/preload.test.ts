@@ -3,34 +3,176 @@ import Module from 'node:module';
 import { join } from 'node:path';
 import { test } from 'node:test';
 
-test('the preload exposes one frozen, read-only object and nothing else; the update button only listens on its channel', () => {
+type ModeApi = {
+  enter: (botId: unknown, threadId: unknown) => Promise<unknown>;
+  leave: (target?: unknown) => Promise<unknown>;
+  onEnded: (listener: (ended: unknown) => void) => () => void;
+};
+
+type FakeListener = (event: unknown) => void;
+class FakeNode {
+  className = '';
+  type = '';
+  disabled = false;
+  title = '';
+  isConnected = true;
+  root: unknown;
+  getRootNode() { return this.root; }
+  dataset: Record<string, string> = {};
+  attrs = new Map<string, string>();
+  children: FakeNode[] = [];
+  listeners = new Map<string, FakeListener[]>();
+  shadow: { mode: string; adoptedStyleSheets: unknown[]; children: FakeNode[]; append(...nodes: FakeNode[]): void } | null = null;
+  setAttribute(name: string, value: string) { this.attrs.set(name, value); }
+  append(...nodes: FakeNode[]) { this.children.push(...nodes); }
+  addEventListener(type: string, listener: FakeListener) {
+    this.listeners.set(type, [...(this.listeners.get(type) ?? []), listener]);
+  }
+  dispatchEvent(event: { type: string; isTrusted?: boolean }) {
+    for (const listener of this.listeners.get(event.type) ?? []) listener(event);
+    return true;
+  }
+  attachShadow(init: { mode: string }) {
+    this.shadow = {
+      mode: init.mode,
+      adoptedStyleSheets: [],
+      children: [],
+      append: (...nodes: FakeNode[]) => { for (const node of nodes) node.root = this.shadow; this.shadow!.children.push(...nodes); },
+    };
+    return this.shadow;
+  }
+}
+
+test('the preload exposes one frozen object and binds desktop mode opening strictly to a trusted click on its button', async () => {
   const exposed: Record<string, unknown> = {};
   const used: string[] = [];
   const listened: string[] = [];
+  const invoked: unknown[][] = [];
+  const relays = new Map<string, (event: unknown, value: unknown) => void>();
   const electron = new Proxy({
     contextBridge: { exposeInMainWorld: (name: string, value: unknown) => { exposed[name] = value; } },
-    ipcRenderer: { on: (channel: string) => { listened.push(channel); } },
+    ipcRenderer: {
+      on: (channel: string, relay: (event: unknown, value: unknown) => void) => { listened.push(channel); relays.set(channel, relay); },
+      off: (channel: string) => { relays.delete(channel); },
+      invoke: async (...args: unknown[]) => { invoked.push(args); return { ok: true }; },
+    },
   }, { get: (target, key: string) => { used.push(key); return (target as Record<string, unknown>)[key]; } });
+
+  const modeSlot = new FakeNode();
+  const domReady: (() => void)[] = [];
   const loaded: { type: string; once: unknown }[] = [];
-  const document = { addEventListener: (type: string, _listener: unknown, options: { once?: boolean }) => loaded.push({ type, once: options.once }) };
+  const document = {
+    body: new FakeNode(),
+    getElementById: (id: string) => (id === 'ez-desktop-mode' ? modeSlot : null),
+    createElement: () => new FakeNode(),
+    createElementNS: () => new FakeNode(),
+    addEventListener: (type: string, listener: () => void, options: { once?: boolean }) => {
+      loaded.push({ type, once: options.once });
+      if (type === 'DOMContentLoaded') domReady.push(listener);
+    },
+  };
+  const globals = globalThis as Record<string, unknown>;
+  const saved = {
+    document: globals.document,
+    CSSStyleSheet: globals.CSSStyleSheet,
+    MutationObserver: globals.MutationObserver,
+    CustomEvent: globals.CustomEvent,
+  };
+  globals.document = document;
+  globals.CSSStyleSheet = class { replaceSync() {} };
+  globals.MutationObserver = class { observe() {} disconnect() {} };
+  globals.CustomEvent = class { constructor(public type: string) {} };
+
   const load = (Module as unknown as { _load: (request: string, ...rest: unknown[]) => unknown })._load;
   (Module as unknown as { _load: typeof load })._load = (request, ...rest) => request === 'electron' ? electron : load(request, ...rest);
   const argv = process.argv;
   process.argv = [...argv, '--ezrabot-version=9.9.9'];
-  (globalThis as { document?: unknown }).document = document;
   try {
+    delete require.cache[require.resolve(join(__dirname, '../src/preload.js'))];
     require(join(__dirname, '../src/preload.js'));
   } finally {
     (Module as unknown as { _load: typeof load })._load = load;
     process.argv = argv;
-    delete (globalThis as { document?: unknown }).document;
   }
-  assert.deepEqual(used, ['contextBridge', 'ipcRenderer']);
-  assert.deepEqual(Object.keys(exposed), ['ezrabotDesktop']);
-  const api = exposed.ezrabotDesktop as Record<string, unknown>;
-  assert.deepEqual(api, { version: '9.9.9', platform: process.platform });
-  assert.ok(Object.isFrozen(api));
-  assert.ok(Object.values(api).every(value => typeof value === 'string'), 'no function crosses the bridge');
-  assert.deepEqual(listened, ['desktop:update:view']);
-  assert.deepEqual(loaded, [{ type: 'DOMContentLoaded', once: true }], 'the button waits for the page');
+
+  try {
+    assert.deepEqual(used, ['contextBridge', 'ipcRenderer']);
+    for (const run of domReady) run();
+    assert.deepEqual(Object.keys(exposed), ['ezrabotDesktop']);
+    const api = exposed.ezrabotDesktop as Record<string, unknown>;
+    assert.deepEqual(Object.keys(api), ['version', 'platform', 'mode']);
+    assert.deepEqual([api.version, api.platform], ['9.9.9', process.platform]);
+    assert.ok(Object.isFrozen(api));
+    const mode = api.mode as ModeApi;
+    assert.ok(Object.isFrozen(mode));
+    assert.deepEqual(Object.keys(mode), ['enter', 'leave', 'onEnded'], 'only the three desktop mode calls cross the bridge');
+    assert.deepEqual(listened, ['desktop:update:view']);
+    assert.deepEqual(loaded, [{ type: 'DOMContentLoaded', once: true }], 'the buttons wait for the page');
+
+    // Clear startup update view invoke.
+    invoked.length = 0;
+
+    // Scripted call without clicking the real mode button is refused.
+    assert.deepEqual(await mode.enter('pixel', 'pixel'), { ok: false, message: 'Ouvrez le mode bureau avec le bouton du chat.' });
+    assert.deepEqual(invoked, []);
+
+    assert.equal(modeSlot.shadow?.mode, 'closed');
+    const button = modeSlot.shadow?.children[0];
+    assert.ok(button, 'preload mounted the real mode button inside #ez-desktop-mode');
+    assert.equal(button.attrs.get('aria-label'), 'Passer en mode bureau');
+
+    let toggled = 0;
+    let enterResult: Promise<unknown> | null = null;
+    modeSlot.addEventListener('ez-desktop-mode-toggle', () => {
+      toggled += 1;
+      enterResult = mode.enter('pixel', 'th_2');
+    });
+
+    // Untrusted synthetic click does not arm enter.
+    button.dispatchEvent({ type: 'click', isTrusted: false });
+    assert.equal(toggled, 0);
+    assert.deepEqual(invoked, []);
+
+    button.root = modeSlot;
+    button.dispatchEvent({ type: 'click', isTrusted: true });
+    assert.equal(toggled, 0);
+    assert.deepEqual(invoked, []);
+    button.root = modeSlot.shadow;
+    button.dispatchEvent({ type: 'click', isTrusted: true });
+    assert.equal(toggled, 1);
+    assert.deepEqual(await enterResult, { ok: true });
+    assert.deepEqual(invoked, [['desktop:mode:enter', 'pixel', 'th_2']]);
+
+    // A second call right after the click is refused.
+    assert.deepEqual(await mode.enter('pixel', 'th_2'), { ok: false, message: 'Ouvrez le mode bureau avec le bouton du chat.' });
+
+    // Non-string arguments are rejected even during a trusted click.
+    invoked.length = 0;
+    modeSlot.listeners.set('ez-desktop-mode-toggle', [() => {
+      enterResult = mode.enter('pixel', { toString: () => 'th_2' });
+    }]);
+    button.dispatchEvent({ type: 'click', isTrusted: true });
+    assert.deepEqual(await enterResult, { ok: false, message: 'Ouvrez le mode bureau avec le bouton du chat.' });
+    assert.deepEqual(invoked, []);
+
+    // Leave forwards validated targets and strips invalid fields.
+    await mode.leave();
+    await mode.leave({ generation: 2, botId: 'pixel', threadId: 'th_2', extra: 'ignored' });
+    assert.deepEqual(invoked, [
+      ['desktop:mode:leave', undefined],
+      ['desktop:mode:leave', { generation: 2, botId: 'pixel', threadId: 'th_2' }],
+    ]);
+
+    const ended: unknown[] = [];
+    const stop = mode.onEnded(value => ended.push(value));
+    relays.get('desktop:mode:ended')?.({ sender: 'main' }, { generation: 2, reason: 'left' });
+    stop();
+    assert.equal(relays.has('desktop:mode:ended'), false, 'the listener stops');
+    assert.deepEqual(ended, [{ generation: 2, reason: 'left' }], 'the page never sees the IPC event');
+  } finally {
+    for (const [k, v] of Object.entries(saved)) {
+      if (v === undefined) delete globals[k];
+      else globals[k] = v;
+    }
+  }
 });

@@ -640,6 +640,7 @@ export function createRunner(
       | "/api/agents/commands"
       | "/api/tools/commands"
       | "/api/memory/commands",
+    extraHeaders?: Record<string, string>,
   ): Promise<
     | { kind: "unknown"; message: string }
     | { kind: "response"; data: Record<string, unknown>; status: number }
@@ -650,6 +651,7 @@ export function createRunner(
         headers: {
           "content-type": "application/json",
           "x-mino-csrf": csrf(),
+          ...extraHeaders,
         },
         body: JSON.stringify(command),
       });
@@ -685,8 +687,12 @@ export function createRunner(
     }
   }
   return {
-    async app(input) {
-      const received = await post(input, "/api/commands");
+    async app(input, options) {
+      const extra =
+        options?.desktopModeRef
+          ? { "x-mino-desktop-mode": options.desktopModeRef }
+          : undefined;
+      const received = await post(input, "/api/commands", extra);
       if (received.kind === "unknown") return received;
       const { data, status } = received;
       const view = isRecord(data.view) ? (data.view as PcView) : null;

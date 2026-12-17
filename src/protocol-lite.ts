@@ -296,6 +296,7 @@ const MESSAGE_SAY_KEYS = new Set([
   "files",
   "mentions",
   "reviewerBotId",
+  "desktopMode",
 ]);
 const MESSAGE_SEND_KEYS = new Set([
   "type",
@@ -420,6 +421,11 @@ export function parseSendableCommand(
     if (Object.hasOwn(v, "reviewerBotId")) {
       if (v.reviewerBotId === undefined) out.reviewerBotId = undefined;
       else if (isId(v.reviewerBotId)) out.reviewerBotId = v.reviewerBotId;
+      else return fail;
+    }
+    if (Object.hasOwn(v, "desktopMode")) {
+      if (v.desktopMode === undefined) out.desktopMode = undefined;
+      else if (v.desktopMode === true) out.desktopMode = true;
       else return fail;
     }
     return ok(out as CommandOf<"message.say">);

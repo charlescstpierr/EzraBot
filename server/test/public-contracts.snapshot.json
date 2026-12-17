@@ -653,6 +653,8 @@
           "autoVisuals": true
         },
         "DEFAULT_REPLY_STYLE": "concise",
+        "DESKTOP_MODE_HEADER": "x-mino-desktop-mode",
+        "DESKTOP_MODE_REF": "[regexp /^[A-Za-z0-9_-]{43}$/]",
         "DeletionCountsSchema": "[zod DeletionCountsSchema]",
         "DeliverableSchema": "[zod DeliverableSchema]",
         "DiagnosticsSchema": "[zod DiagnosticsSchema]",
@@ -13984,6 +13986,10 @@
             "botId": {
               "pattern": "^[A-Za-z0-9_-]{1,80}$",
               "type": "string"
+            },
+            "desktopMode": {
+              "const": true,
+              "type": "boolean"
             },
             "files": {
               "items": {

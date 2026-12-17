@@ -157,6 +157,25 @@ EZRABOT_UPDATE_FEED=http://127.0.0.1:8765 ezrabot
 
 `EZRABOT_UPDATE_FEED` n'accepte qu'une origine `http://127.0.0.1:<port>`. Toute autre valeur coupe le bouton. Le faux GitHub liste aussi les leurres à ignorer. `--tamper` change un octet du paquet servi, `--none` ne sert que les leurres. Seul le mode de développement lit la clé dans l’environnement au démarrage.
 
+## Mode bureau
+
+Le bouton du mode bureau est dans l’en-tête de la conversation, à côté de « ··· ». Il existe seulement dans la fenêtre de l’application. Il garde le même Bot et le même fil : les messages, le contexte et les réponses restent dans ce fil. Une bande au-dessus du champ de message indique le mode. **Quitter** ou le même bouton revient au chat normal.
+
+Dans ce mode, le Bot reçoit la consigne de donner sa réponse complète dans le fil, même pour un plan ou du code. Les limites suivantes s’appliquent.
+
+- aucun outil, aucune lecture, aucun service connecté et aucune session du « Navigateur des Bots » ne sont proposés au Bot. Un appel d’outil forgé est refusé avant d’être examiné ;
+- pas d’invitation `@`, pas de relecture, pas de document, pas d’offre de connexion ni de proposition de mission, même sur relance ou sortie imprévue du moteur ;
+- aucune vue de l’écran, aucun micro, aucun nouveau droit, aucun modèle externe. Observer, Guider et Agir restent trois droits séparés, tous fermés.
+
+Fonctionnement :
+
+- le préchargement monte le bouton réel du mode bureau dans `#ez-desktop-mode` et n’autorise `window.ezrabotDesktop.mode.enter` que pendant un clic ou une touche réelle (`isTrusted`) sur ce bouton. Le processus principal accepte seulement le cadre principal de la fenêtre, à l’origine du serveur ;
+- le processus principal demande au serveur, sur son canal IPC privé, d’ouvrir le mode pour ce Bot et ce fil. Le serveur vérifie lui-même que le fil est ouvert et que le Bot existe. Il garde une seule session, en mémoire, avec une référence aléatoire ;
+- chaque message du mode porte la marque non secrète `desktopMode: true` dans la commande (seule conservée dans le carnet d’envoi, jamais la référence) et envoie la référence éphémère dans l’en-tête `x-mino-desktop-mode`. Le serveur l’accepte seulement de la session de la fenêtre de l’application, pour ce Bot et ce fil exacts, et ne renouvelle le délai d’inactivité que sur envoi valide ;
+- le travail garde dans `origins.desktop_mode` la marque de la session, jamais la référence. Une relance, même depuis le téléphone, reste sans outil. Le même `requestId` avec et sans le mode est un conflit ; une reprise après résultat incertain réconcilie le même `requestId` dès que le mode bureau est rouvert.
+
+Le mode se ferme quand la personne le quitte, après 30 minutes sans message, quand le fil est archivé ou le Bot supprimé, quand le moteur du Bot change, quand un autre fil ou un panneau superposé (Recherche, Préférences) s’ouvre, quand la fenêtre se cache, se ferme, change de page ou plante, quand l’écran se verrouille ou que l’ordinateur se met en veille, et quand le serveur s’arrête. Rien ne le rouvre seul : après un redémarrage, l’ancienne référence est refusée. Le journal note `desktop-mode-entered` et `desktop-mode-ended` avec la raison, jamais la référence.
+
 ## Architecture
 
 ```
@@ -164,6 +183,7 @@ desktop/src/main.ts      cycle de vie : verrou d'instance, fenêtre, zone de not
 desktop/src/backend.ts   lance server/dist/src/main.js, lit ses événements JSON, sert le coffre et les réglages du bureau, l'arrête
 desktop/src/tray.ts      icône et menu de la zone de notification
 desktop/src/logger.ts    journal NDJSON rotatif, sans Electron
+desktop/src/desktop-mode.ts      session du mode bureau côté processus principal, sans Electron
 desktop/src/desktop-settings.ts  réglages du bureau et entrée autostart XDG, sans Electron
 desktop/src/restart-policy.ts    délais de reprise après un arrêt inattendu, sans Electron
 desktop/src/notifications.ts     choix et anti-répétition des avis système, puis leur affichage
@@ -171,7 +191,7 @@ desktop/src/server-guard.ts  chargé dans le serveur par --require
 desktop/src/env.ts       dossier de données, port, moteurs, environnement du serveur
 desktop/src/window.ts    BrowserWindow et ses garde-fous
 desktop/src/policy.ts    règles de navigation, sans Electron, testées seules
-desktop/src/preload.ts   expose window.ezrabotDesktop = { version, platform }, gelé et dessine le bouton de mise à jour
+desktop/src/preload.ts   expose window.ezrabotDesktop = { version, platform, mode }, gelé et dessine les boutons de mise à jour et du mode bureau
 desktop/src/updater.ts         machine à états de la mise à jour, sans Electron
 desktop/src/update-release.ts  choix de la release et signature Ed25519, sans Electron
 desktop/src/update-system.ts   conditions d'activation, dpkg-query, dpkg-deb et xdg-open
@@ -199,7 +219,7 @@ L'environnement du serveur est une liste fermée : `HOME`, langue, dossiers XDG,
 ## Frontière de sécurité
 
 - `contextIsolation`, `sandbox` et `webSecurity` actifs. `nodeIntegration` et `webviewTag` désactivés. `allowRunningInsecureContent` refusé.
-- Le rendu n'a ni `require`, ni `process`, ni IPC. Le préchargement expose un seul objet gelé, sans fonction.
+- Le rendu n'a ni `require`, ni `process`, ni IPC. Le préchargement expose un seul objet gelé : la version, la plateforme et les trois appels gelés du [mode bureau](#mode-bureau). Aucun autre appel ne passe.
 - Le bouton de mise à jour vit dans le monde isolé du préchargement, dans une racine fantôme fermée de `#ez-desktop-update`. La page ne peut ni le lire ni le presser : seul un vrai clic ou une vraie touche (`isTrusted`) envoie `install`, `cancel` ou `restart` sur `desktop:update:action`. Le processus principal n'accepte ces messages que du cadre principal de la fenêtre, à l'origine du serveur.
 - L'aperçu du partage a sa propre session en mémoire (`ezrabot-share-preview`), sans permission ni requête réseau, sans navigation ni nouvelle fenêtre. Sa page n'a pas de script. Son préchargement n'expose rien. Il envoie `share:ready` une fois **Arrêter** branché, `share:painted` après chaque image dessinée, et `share:stop` seulement sur un vrai clic. Le processus principal vérifie l'émetteur de chaque message : la page de l'aperçu, cadre principal, adresse `data:`. La page principale ne gagne aucune permission de capture.
 - `will-navigate` et `will-redirect` refusent toute origine autre que `http://127.0.0.1:<port>` exact.

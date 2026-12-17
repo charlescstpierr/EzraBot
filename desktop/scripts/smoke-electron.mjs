@@ -253,10 +253,12 @@ export async function smoke({ executable, appArgs, path }) {
   const surface = await page.evaluate(() => ({
     require: typeof window.require, process: typeof window.process, module: typeof window.module, buffer: typeof window.Buffer,
     desktop: JSON.stringify(window.ezrabotDesktop), frozen: Object.isFrozen(window.ezrabotDesktop),
+    mode: Object.keys(window.ezrabotDesktop?.mode ?? {}).join(), modeFrozen: Object.isFrozen(window.ezrabotDesktop?.mode),
   }));
   check(surface.require === 'undefined' && surface.process === 'undefined' && surface.module === 'undefined' && surface.buffer === 'undefined',
     `aucune API Node dans le rendu (require=${surface.require}, process=${surface.process}, module=${surface.module}, Buffer=${surface.buffer})`);
-  check(surface.frozen && /^\{"version":"[^"]+","platform":"linux"\}$/.test(surface.desktop), `seul objet exposé : ezrabotDesktop ${surface.desktop}`);
+  check(surface.frozen && /^\{"version":"[^"]+","platform":"linux","mode":\{\}\}$/.test(surface.desktop), `seul objet exposé : ezrabotDesktop ${surface.desktop}`);
+  check(surface.modeFrozen && surface.mode === 'enter,leave,onEnded', `le mode bureau n’expose que trois appels figés (${surface.mode})`);
 
   for (const target of ['https://example.com/', 'file:///etc/passwd', 'http://localhost:1/', 'javascript:void(0)']) {
     await page.evaluate(url => { window.location.href = url; }, target).catch(() => undefined);

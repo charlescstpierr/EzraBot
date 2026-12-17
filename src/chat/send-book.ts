@@ -1,6 +1,6 @@
 import type { CommandResult } from "../../server/src/protocol";
 import type { KeyValueStorage, PromptContent } from "../../server/web/drafts";
-import type { AppOutcome } from "../port";
+import type { AppOutcome, AppRunOptions } from "../port";
 import { parseCommandResult, parseSendableCommand } from "../protocol-lite";
 import { isSendable, type SavedSend, type Sendable } from "./pending";
 
@@ -43,7 +43,10 @@ export type BookEntry = FrozenSend & {
 export type BookStatus =
   "durable" | "unavailable" | "storage-error" | "saturated";
 export type SendAttempt =
-  | { kind: "blocked"; reason: "invalid" | "conflict" | "purged" | BookStatus }
+  | {
+      kind: "blocked";
+      reason: "invalid" | "conflict" | "purged" | "desktop-mode" | BookStatus;
+    }
   | { kind: "settled"; outcome: AppOutcome; entry: BookEntry };
 
 const LEGACY = "mino.send-book.v1|";
@@ -57,6 +60,8 @@ const record = (v: unknown): v is Record<string, unknown> =>
 const copy = <T>(v: T): T => structuredClone(v);
 const sameCommand = (a: Sendable, b: Sendable) =>
   JSON.stringify(a) === JSON.stringify(b);
+const isDesktopCommand = (command: Sendable) =>
+  command.type === "message.say" && command.desktopMode === true;
 const blocked = (
   reason: Extract<SendAttempt, { kind: "blocked" }>["reason"],
 ): SendAttempt => ({ kind: "blocked", reason });
@@ -260,7 +265,10 @@ function project(departures: readonly Departure[]): BookEntry[] {
 export function openSendBook(options: {
   spaceId: string;
   storage: KeyValueStorage | null;
-  send: (command: SavedSend["command"]) => Promise<AppOutcome>;
+  send: (
+    command: SavedSend["command"],
+    runOptions?: AppRunOptions,
+  ) => Promise<AppOutcome>;
   randomId?: () => string;
   now?: () => number;
   capacity?: number;
@@ -448,7 +456,10 @@ export function openSendBook(options: {
       departureId: randomId(),
       savedAt: now(),
     });
-  function start(f: FrozenSend): SendAttempt | Promise<SendAttempt> {
+  function start(
+    f: FrozenSend,
+    desktopModeRef: string | null,
+  ): SendAttempt | Promise<SendAttempt> {
     status = storage ? "durable" : "unavailable";
     const { requestId, botId } = f.command;
     let departures: Departure[];
@@ -513,16 +524,20 @@ export function openSendBook(options: {
       }
       return blocked(status === "storage-error" ? status : "purged");
     }
-    return depart(storage, body, ref);
+    return depart(storage, body, ref, desktopModeRef);
   }
   async function depart(
     store: KeyValueStorage,
     body: Body,
     ref: string,
+    desktopModeRef: string | null,
   ): Promise<SendAttempt> {
     let outcome: AppOutcome;
     try {
-      outcome = await options.send(copy(body.command));
+      outcome = await options.send(
+        copy(body.command),
+        desktopModeRef ? { desktopModeRef } : undefined,
+      );
     } catch {
       outcome = { kind: "unknown", message: "Résultat inconnu" };
     }
@@ -580,9 +595,20 @@ export function openSendBook(options: {
         (r) => botId === undefined || r.command.botId === botId,
       );
     },
-    run(input: FrozenSend): Promise<SendAttempt> {
+    run(
+      input: FrozenSend,
+      runOptions?: AppRunOptions,
+    ): Promise<SendAttempt> {
       const f = frozen(input);
       if (!f) return Promise.resolve(blocked("invalid"));
+      const modeRef =
+        typeof runOptions?.desktopModeRef === "string" &&
+        runOptions.desktopModeRef.length > 0
+          ? runOptions.desktopModeRef
+          : null;
+      if (isDesktopCommand(f.command) !== (modeRef !== null)) {
+        return Promise.resolve(blocked("desktop-mode"));
+      }
       const id = f.command.requestId;
       const running = active.get(id);
       if (running)
@@ -601,7 +627,7 @@ export function openSendBook(options: {
       const release = () => {
         if (active.get(id) === slot) active.delete(id);
       };
-      const started = start(f);
+      const started = start(f, modeRef);
       const done = () => {
         release();
         emit();
