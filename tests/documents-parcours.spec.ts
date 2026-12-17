@@ -1384,10 +1384,12 @@ base(
       expect(lab.work(workId).state).toBe("done");
       await lab.open(`?workId=${workId}`);
       await page.reload();
-      await page.getByText("Historique et détails", { exact: true }).click();
       if (!process.env.CONTINUITY_BASELINE) {
         await expect(
           page.getByText(/Résultat inconnu\. Action non renvoyée/),
+        ).toBeVisible();
+        await expect(
+          page.getByRole("button", { name: "Voir le reçu", exact: true }),
         ).toBeVisible();
         await expect(
           page.getByRole("button", { name: "Relancer", exact: true }),

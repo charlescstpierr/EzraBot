@@ -490,6 +490,25 @@ testResults(
 );
 
 testResults(
+  "le dernier document garde son titre entier à 320 px",
+  async ({ page, lab }) => {
+    const title = "W".repeat(48);
+    lab.document("mino", title, "Guide");
+    await page.setViewportSize({ width: 320, height: 740 });
+    await page.goto(lab.origin);
+    await page
+      .getByRole("navigation", { name: "Onglets" })
+      .getByRole("button", { name: "Tous mes résultats" })
+      .click();
+    const heading = page.getByRole("heading", { name: title, exact: true });
+    await expect(heading).toBeVisible();
+    expect(await heading.evaluate((h) => h.scrollWidth <= h.clientWidth)).toBe(
+      true,
+    );
+  },
+);
+
+testResults(
   "un long nom de Bot tient dans les filtres à 320 px",
   async ({ page, lab }) => {
     const bot = lab.store.view().bots[0]!;

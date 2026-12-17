@@ -25,6 +25,7 @@
 }
 .results-featured h2 {
   margin: 4px 0 6px;
+  overflow-wrap: anywhere;
 }
 .results-featured button {
   min-height: 44px;

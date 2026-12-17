@@ -62,6 +62,8 @@ function Panel({
   const editing = editable && !old && (mode === "edit" || !current);
   const blocked = editor.dirty ? UNSAVED : null;
   const last = task?.calls.at(-1);
+  const hasExecution = work.lastFact.kind === "execution";
+  const continuity = <WorkContinuity port={port} work={work} />;
   const read = () => {
     setMode("read");
     port.go({ page: "document", workId: work.id });
@@ -86,6 +88,7 @@ function Panel({
         </p>
         {task && <p className="ez-doc-muted">{planLabel(task, name)}</p>}
       </header>
+      {hasExecution && continuity}
       {current && <Landscape className="ez-doc-cover" />}
       {task ? (
         <>
@@ -178,7 +181,7 @@ function Panel({
       {task && <Intents port={port} task={task} name={name} />}
       <details className="ez-doc-fold">
         <summary>Historique et détails</summary>
-        <WorkContinuity port={port} work={work} />
+        {!hasExecution && continuity}
         {shown && (pinned || !versionId) && (
           <PrepareAction
             port={port}
