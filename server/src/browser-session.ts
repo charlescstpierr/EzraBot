@@ -931,14 +931,22 @@ const submission = el => {
   const form = el.form;
   if (!form) return null;
   if (!formIds.has(form)) formIds.set(form, crypto.getRandomValues(new Uint32Array(4)).join('-'));
-  return [formIds.get(form), form.action, form.method, form.target, form.enctype, form.noValidate,
-    el.formAction, el.formMethod, el.formTarget, el.formEnctype, el.formNoValidate];
+  // A control named "action" shadows form.action, even in an isolated world.
+  const fields = ['action', 'method', 'target', 'enctype', 'noValidate'];
+  const properties = fields.map(key => Reflect.get(HTMLFormElement.prototype, key, form));
+  const overrides = fields.map(key => el.getAttribute('form' + key));
+  const attributes = fields.map(key => Element.prototype.getAttribute.call(form, key));
+  return [formIds.get(form), properties, attributes, overrides, el.formAction, document.baseURI];
 };
 const attribute = (el, name) => el.getAttribute(name) ?? '';
+const labels = el => {
+  const named = (el.getAttribute('aria-labelledby') ?? '').split(/\s+/).filter(Boolean).map(id => document.getElementById(id));
+  return [...(el.labels ?? []), ...named].map(label => label && [label.innerText, label.textContent, label.getAttribute('aria-label')]);
+};
 const print = el => JSON.stringify([
   location.href, el.tagName, attribute(el, 'type'), el.id, attribute(el, 'name'), attribute(el, 'aria-label'), attribute(el, 'href'),
   el.href, el.target, el.autocomplete, submission(el), attribute(el, 'aria-labelledby'), attribute(el, 'role'),
-  labelText(el), el instanceof HTMLInputElement ? el.checked : null, context(el), zone(el),
+  labels(el), el.title, el.placeholder, labelText(el), el instanceof HTMLInputElement ? el.checked : null, context(el), zone(el),
 ]);`;
 
 const resolveScript = (action: GestureRequest['action'], hint: TargetHint) => `(() => {

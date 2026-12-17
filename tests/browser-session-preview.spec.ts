@@ -296,7 +296,7 @@ test("on a phone, the card fits the conversation, answers its request and leads 
   await expect.poll(() => streams(page)).toEqual({ s1: "open" });
   await run(page, (bsp) => bsp.frame("s1", 1, "#2563eb"));
   await expect(card.getByRole("img")).toBeVisible();
-  await expect(card.locator(".ez-bss-target-context")).toHaveText("Dans : « Étiquettes · 3 »");
+  await expect(card.locator(".ez-bss-target-context")).toHaveText("« Étiquettes · 3 »");
   // The frame sits where the server measured the button, in the shares of the 1280×800 page the image shows.
   const marked = await card.evaluate((article) => {
     const image = article.querySelector("img")!.getBoundingClientRect();

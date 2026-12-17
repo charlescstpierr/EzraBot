@@ -461,6 +461,9 @@
 }
 .ez-bss-target-context {
   margin: 0;
+  padding-top: 3px;
+  text-wrap: pretty;
+  line-height: 1.4;
   font-size: 12px;
   color: var(--ez-subtle-foreground);
   overflow-wrap: anywhere;
