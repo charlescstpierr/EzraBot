@@ -38,10 +38,6 @@
   opacity: 0.5;
   cursor: default;
 }
-.missions-list {
-  display: grid;
-  gap: 12px;
-}
 .missions-card,
 .missions-proposal {
   border: 1px solid var(--ez-border);
@@ -49,14 +45,6 @@
   padding: 20px;
   background: var(--ez-surface);
   margin: 16px 0;
-}
-.missions-list .missions-card {
-  display: flex;
-  align-items: flex-start;
-  text-align: left;
-  flex-direction: column;
-  gap: 8px;
-  margin: 0;
 }
 .missions-proposal h3 {
   display: flex;
@@ -303,6 +291,182 @@
 .missions-proposal {
   min-width: 0;
 }
+.missions-page .ez-tone-neutral {
+  --mt-surface: var(--ez-surface-hover);
+  --mt-text: var(--ez-muted-foreground);
+  --mt-solid: var(--ez-border-strong);
+}
+.missions-page .ez-tone-active {
+  --mt-surface: var(--ez-accent-surface);
+  --mt-text: var(--ez-accent-foreground);
+  --mt-solid: var(--ez-accent);
+}
+.missions-page .ez-tone-warning {
+  --mt-surface: var(--ez-warning-surface);
+  --mt-text: var(--ez-warning-foreground);
+  --mt-solid: var(--ez-warning);
+}
+.missions-page .ez-tone-danger {
+  --mt-surface: var(--ez-danger-surface);
+  --mt-text: var(--ez-danger-foreground);
+  --mt-solid: var(--ez-danger);
+}
+.missions-page .ez-tone-success {
+  --mt-surface: var(--ez-success-surface);
+  --mt-text: var(--ez-success-foreground);
+  --mt-solid: var(--ez-success);
+}
+.missions-page .missions-track h2 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 650;
+  color: var(--ez-muted-foreground);
+}
+.missions-track:has(> .missions-track-head) {
+  margin-bottom: 24px;
+}
+.missions-track-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px 12px;
+}
+.missions-track-head > span {
+  font-size: 13px;
+  color: var(--ez-muted-foreground);
+}
+.missions-marks {
+  display: flex;
+  gap: 4px;
+  margin: 14px 0;
+}
+.missions-marks i {
+  flex: 1;
+  height: 6px;
+  border-radius: 8px;
+  background: var(--mt-solid);
+}
+.missions-marks i.ez-tone-neutral {
+  background: var(--ez-border);
+}
+.missions-steplist {
+  display: grid;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.missions-page .missions-step button {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 34px;
+  padding: 7px 8px;
+  border: 0;
+  border-radius: 11px;
+  background: none;
+  color: var(--ez-muted-foreground);
+  text-align: left;
+  font: inherit;
+  font-size: 14px;
+  line-height: 1.35;
+}
+.missions-page .missions-step button:hover {
+  background: var(--ez-surface-hover);
+}
+.missions-page .missions-step button:focus-visible {
+  outline: 3px solid var(--ez-ring);
+  outline-offset: -3px;
+}
+.missions-page .missions-step button[aria-current="step"] {
+  background: color-mix(in srgb, var(--ez-accent) 12%, var(--ez-surface));
+  color: var(--ez-accent-foreground);
+  font-weight: 650;
+}
+.missions-step svg {
+  flex: none;
+  color: var(--mt-text);
+}
+.missions-step-title {
+  flex: 1;
+  min-width: 0;
+}
+.missions-step-state {
+  font-size: 12.5px;
+  font-weight: 400;
+  color: var(--ez-subtle-foreground);
+  white-space: nowrap;
+}
+.missions-step button[aria-current="step"] .missions-step-state {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+.missions-spin {
+  animation: missions-spin 1.3s linear infinite;
+}
+@keyframes missions-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .missions-spin {
+    animation: none;
+  }
+}
+.missions-earlier summary {
+  font-size: 14px;
+  color: var(--ez-muted-foreground);
+}
+.missions-page.is-running {
+  width: min(100%, 720px);
+}
+.missions-run-head {
+  margin: 20px 0 14px;
+}
+.missions-page .missions-run-head h1 {
+  font-size: 27px;
+  line-height: 1.17;
+  letter-spacing: -0.02em;
+}
+.missions-page .missions-context {
+  margin: 8px 0 0;
+  font-size: 13px;
+  line-height: 1.4;
+  color: var(--ez-muted-foreground);
+}
+.missions-run {
+  border: 1px solid var(--ez-border);
+  border-radius: 18px;
+  padding: 18px;
+  background: var(--ez-surface);
+  box-shadow: 0 3px 9px rgb(0 0 0 / 3%);
+}
+.missions-run-state {
+  font-weight: 650;
+  color: var(--ez-accent-foreground);
+}
+.missions-track-head ~ .missions-actions {
+  margin-top: 15px;
+}
+.missions-page .missions-run .missions-actions {
+  gap: 9px;
+}
+.missions-page .missions-run .missions-actions button {
+  flex: auto;
+  min-height: 44px;
+  border-radius: 12px;
+  font-size: 14px;
+  font-weight: 550;
+}
+.missions-more summary {
+  font-size: 14px;
+  color: var(--ez-muted-foreground);
+}
 @media (max-width: 650px) {
   .missions-page {
     padding: 18px;
@@ -329,5 +493,21 @@
   .missions-card,
   .missions-proposal {
     padding: 15px;
+  }
+  .missions-page .missions-step button {
+    padding: 6px 2px;
+  }
+  .missions-page .missions-step button[aria-current="step"] {
+    padding-inline: 6px;
+  }
+  .missions-page .missions-run-head h1 {
+    font-size: 23px;
+  }
+  .missions-run {
+    padding: 13px;
+  }
+  .missions-page .missions-run .missions-actions {
+    flex-direction: row;
+    gap: 6px;
   }
 }
