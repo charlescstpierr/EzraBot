@@ -60,7 +60,6 @@ function ResultText({ hit }: { hit: Result }) {
 
 export type SearchState = { query: string; position: number };
 
-/** The Recherche page. With no query it lists the places of the menu. The query stays when the page closes. */
 export function SearchPage({
   port,
   state,

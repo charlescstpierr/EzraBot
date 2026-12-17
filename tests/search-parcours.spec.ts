@@ -1,7 +1,6 @@
 import { test, expect, type Page } from "@playwright/test";
 import type { AppView, MessageView, WorkView } from "../server/src/protocol";
 
-/** Opens the Recherche page from the header, as on every page. */
 async function openSearch(page: Page) {
   await page
     .locator("main > header")
@@ -73,7 +72,6 @@ test("la recherche retrouve les anciens passages sans accents et cible le messag
   await expect(page.locator('[data-message-id="search-ancien"]')).toHaveClass(
     /ez-chat-focused/,
   );
-  // Back on the page, the query and the position wait for the next result.
   await openSearch(page);
   await expect(search).toHaveValue("preparation cafeine");
   await page.getByRole("button", { name: "Résultat suivant" }).click();
@@ -255,7 +253,6 @@ test("la page Recherche s’ouvre de l’en-tête ou du menu, liste les rubrique
   const header = page.locator("main > header");
   const opener = header.getByRole("button", { name: "Rechercher" });
   const search = await openSearch(page);
-  // A page of the main column: the header names it and the menu marks it.
   await expect(header.locator("strong").first()).toHaveText("Recherche");
   await expect(
     page.locator('.sidebar nav [aria-current="page"]'),
@@ -268,7 +265,6 @@ test("la page Recherche s’ouvre de l’en-tête ou du menu, liste les rubrique
     .getByRole("dialog", { name: "Recherche" })
     .evaluate((el) => el.getBoundingClientRect().width);
   expect(width).toBeLessThanOrEqual(720);
-  // With no query, every place it can open, in the menu order.
   const rows = page.locator(".ez-search-results > button");
   await expect(rows).toHaveText([
     "Conversation",
@@ -282,7 +278,6 @@ test("la page Recherche s’ouvre de l’en-tête ou du menu, liste les rubrique
     "Navigateur des Bots",
   ]);
   await expect(page.locator(".ez-search-navigation")).toHaveCount(0);
-  // The first Escape clears the query, the second closes the page.
   await search.fill("zzz-introuvable");
   await expect(page.locator(".ez-search-navigation")).toContainText(
     "Aucun résultat",

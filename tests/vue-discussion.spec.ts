@@ -29,7 +29,6 @@ test("« + » ouvre la page Pièces jointes ; Échap ou « Retour » rendent le 
   const attach = page.getByRole("dialog", { name: "Pièces jointes" });
   await expect(attach).toHaveCount(0);
   await plus(page).click();
-  // A page between the header and the tabs: the thread and its composer step aside.
   await expect(page.locator("main > header strong").first()).toHaveText(
     "Pièces jointes",
   );
@@ -55,7 +54,6 @@ test("« + » ouvre la page Pièces jointes ; Échap ou « Retour » rendent le 
   await attach.getByRole("button", { name: "Retour" }).click();
   await expect(attach).toHaveCount(0);
   await expect(plus(page)).toBeFocused();
-  // A chosen file closes the page and joins the message.
   await plus(page).click();
   await attach.getByLabel("Joindre une image, un PDF ou un DOCX").setInputFiles({
     name: "photo.png",

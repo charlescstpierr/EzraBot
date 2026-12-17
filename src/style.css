@@ -1577,7 +1577,6 @@ pre {
   visibility: hidden;
   overflow: hidden;
 }
-/* Search, attachments and the preferences: pages in the main column, between the header and the tabs. */
 .modal.modal-page {
   width: min(100%, 720px);
   max-width: none;

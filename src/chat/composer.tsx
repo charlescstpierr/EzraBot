@@ -1001,12 +1001,10 @@ export function ChatComposer({
     if (removed?.file) void discardAttachment(removed.file.id);
   }
   const uploading = staged.some((s) => !s.file);
-  /** The attachment choices. While the Pièces jointes page is open they render in it. */
-  const menu = (
+  const attachmentChoices = (
     <div
       className="ez-chat-plus-menu"
       hidden={!attach.slot}
-      // A chosen file closes the page; the focus goes back to « + ».
       onChange={attach.close}
     >
       <label className="ez-chat-attachment">
@@ -1232,7 +1230,9 @@ export function ChatComposer({
           >
             {PLUS_ICON}
           </button>
-          {attach.slot ? createPortal(menu, attach.slot) : menu}
+          {attach.slot
+            ? createPortal(attachmentChoices, attach.slot)
+            : attachmentChoices}
         </div>
         <textarea
           ref={textarea}

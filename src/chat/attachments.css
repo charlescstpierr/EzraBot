@@ -175,7 +175,6 @@
   max-height: 48dvh;
   overflow-y: auto;
 }
-/* The attachment choices, as rows of the Pièces jointes page. */
 .ez-chat-plus-menu {
   display: flex;
   flex-direction: column;

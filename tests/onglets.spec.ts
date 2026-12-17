@@ -151,7 +151,6 @@ test("le menu du téléphone prend le focus, garde la conversation hors d’atte
   await expect(open).toBeFocused();
   await expect(message).toHaveValue("Brouillon à garder");
 
-  // Recherche in the menu opens its page; Escape clears the query, then closes the page.
   await open.click();
   await sidebar.getByRole("button", { name: "Recherche", exact: true }).click();
   await expect(sidebar).toBeHidden();
@@ -160,7 +159,6 @@ test("le menu du téléphone prend le focus, garde la conversation hors d’atte
   await search.fill("zzz-introuvable");
   await page.keyboard.press("Escape");
   await expect(search).toHaveValue("");
-  // The menu opened over the page closes first, and the page stays.
   await open.click();
   await page.keyboard.press("Escape");
   await expect(sidebar).toBeHidden();

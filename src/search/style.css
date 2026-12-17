@@ -1,7 +1,6 @@
 .ez-search {
   color: var(--ez-foreground);
 }
-/* Above the `.modal label` and `.modal input` rules of the page frame. */
 .ez-search .ez-search-field {
   display: flex;
   align-items: center;

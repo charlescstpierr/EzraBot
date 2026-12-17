@@ -87,7 +87,6 @@ function PrefGroup({
   );
 }
 
-/** The Préférences page and its Ordinateur page. They load with the pages outside the chat. */
 export function PreferencesModalContent({
   dialog,
   view,

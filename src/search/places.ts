@@ -19,7 +19,6 @@ function home(view: AppView): Route {
     : { page: "characters" };
 }
 
-/** The side menu in its order, then the Bots' browser, with the page each one opens. tests/search-parcours.spec.ts checks every menu entry is here. */
 const PLACES: { label: string; route: (view: AppView) => Route }[] = [
   { label: "Conversation", route: home },
   { label: "À votre tour", route: () => ({ page: "inbox" }) },

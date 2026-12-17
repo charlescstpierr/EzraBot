@@ -116,7 +116,6 @@ const BrowserSessionPanel = secondaryPage("BrowserSessionPanel");
 const PreferencesModalContent = secondaryPage("PreferencesModalContent");
 const AccessOverview = secondaryPage("AccessOverview");
 const loading = <div className="empty">Chargement…</div>;
-/** A page drawn in the main column over the current route, which stays mounted with its draft and thread. */
 type Panel = "search" | "attach" | "settings" | "computer" | "access";
 const PANEL_TITLES: Record<Panel, string> = {
   search: "Recherche",
@@ -716,7 +715,6 @@ function App() {
       document.removeEventListener("keydown", key);
       const back = opener.current;
       opener.current = null;
-      // The opener may sit in the closed phone menu: the menu button takes the focus instead.
       if (back instanceof HTMLElement && back.getClientRects().length)
         back.focus();
       else menu?.focus();
