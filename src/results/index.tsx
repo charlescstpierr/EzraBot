@@ -1,7 +1,9 @@
 import { useState } from "react";
+import type { WorkView } from "../../server/src/protocol";
 import type { Port } from "../port";
 import { CALL_STATE_LABELS } from "../documents/model";
 import { FileText, Notebook, Sparkles, type LucideIcon } from "lucide-react";
+import { Landscape } from "../ui/landscape";
 import { ShortDate, WorkRow, type Tone } from "../ui/work-list";
 import { activity, results, type ResultKind } from "./model";
 import "./style.css";
@@ -12,6 +14,16 @@ const LOOK: Record<ResultKind, { icon: LucideIcon; tone: Tone }> = {
   "mission-review": { icon: Sparkles, tone: "warning" },
   "mission-accepted": { icon: Sparkles, tone: "success" },
 };
+
+function latestDocument(works: readonly WorkView[]): WorkView | undefined {
+  let latest: WorkView | undefined,
+    latestAt = "";
+  for (const work of works) {
+    const at = work.versions.at(-1)?.createdAt ?? "";
+    if (at > latestAt) [latest, latestAt] = [work, at];
+  }
+  return latest;
+}
 
 export function ResultsPage({
   port,
@@ -27,10 +39,11 @@ export function ResultsPage({
   const works = port.view.works.filter(
     (work) => !botId || work.botId === botId,
   );
+  const featured = latestDocument(works);
   return (
-    <section className="results-page">
+    <section className="content-page results-page">
       <div className="ez-page-head">
-        <h1>Tous mes résultats</h1>
+        <h1>Mes résultats</h1>
         <label className="ez-filter">
           Bot
           <select
@@ -63,6 +76,26 @@ export function ResultsPage({
             ? "Aucun résultat pour ce Bot."
             : "Aucun résultat pour le moment."}
         </p>
+      )}
+      {featured && (
+        <article className="results-featured">
+          <Landscape />
+          <div>
+            <p className="results-featured-cap">
+              Document ·{" "}
+              {featured.versions.length > 1
+                ? `${featured.versions.length} versions`
+                : "1 version"}
+            </p>
+            <h2>{featured.title}</h2>
+            <button
+              type="button"
+              onClick={() => port.go({ page: "document", workId: featured.id })}
+            >
+              Ouvrir le document
+            </button>
+          </div>
+        </article>
       )}
       <ul className="ez-work-list" aria-label="Résultats enregistrés">
         {rows.map((row) => (

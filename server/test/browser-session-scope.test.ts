@@ -18,7 +18,7 @@ import type { TurnTools } from '../src/engine.js';
 import { openStore, type Claim, type DispatchContext, type Store } from '../src/store.js';
 import { createActionDesk, type ActionDesk } from '../src/tool-desk.js';
 import { mkdtempSync } from './fixtures/temp.js';
-import { PUBLIC_LOOKUP } from './fixtures/fake-session-driver.js';
+import { NOT_SENT, PUBLIC_LOOKUP, bindAny, gestureLabel } from './fixtures/fake-session-driver.js';
 import { UNDO_V29 } from './fixtures/undo-v29.js';
 import { mascots } from './fixtures/tools-app.js';
 import { sessionFetch as fetch } from './fixtures/pc-session.js';
@@ -41,8 +41,12 @@ function fakeDriver() {
       calls.push('start');
       const page: SessionPage = {
         navigate: async href => { calls.push(`navigate ${href}`); return { ok: true, value: undefined }; },
-        click: async input => { calls.push(`click ${JSON.stringify(input)}`); return { ok: true, value: undefined }; },
-        type: async input => { calls.push(`type ${input.text}`); return { ok: true, value: undefined }; },
+        inspect: async request => { calls.push('inspect'); return bindAny(request); },
+        gesture: async (target, request, go) => {
+          if (!go()) return NOT_SENT;
+          calls.push(gestureLabel(target, request));
+          return { ok: true, value: { sent: true } };
+        },
         input: async () => ({ ok: true, value: undefined }),
         snapshot: async () => { calls.push('snapshot'); return { ok: true, value: { url: 'https://example.com/', text: 'Texte privé de la page', truncated: false } }; },
         screenshot: async () => ({ ok: false, code: 'failed', message: 'non' }),
@@ -342,7 +346,7 @@ test('a session id closed and opened again belongs to its new conversation: an a
     assert.equal((await r.call(first.turn, 'browser_session_open', { url: 'https://example.com/', sessionId: 'shared' })).success, true);
     const click = r.bridge.tools.find(tool => tool.spec.name === 'browser_session_click')!;
     const scope = { spaceId: r.store.spaceId, botId: first.claim.botId, threadId: first.claim.chatThreadId, workId: first.claim.workId, attemptId: first.claim.attemptId };
-    const preparing = click.prepare({ sessionId: 'shared', selector: '#payer' }, scope);
+    const preparing = click.prepare({ sessionId: 'shared', selector: '#payer' }, scope, undefined, read => read());
     await until(() => r.registry.info('shared')?.approval !== null);
     assert.ok(r.registry.decideApproval('shared', r.registry.info('shared')!.approval!.id, true).ok);
     const prepared = await preparing;
@@ -351,7 +355,7 @@ test('a session id closed and opened again belongs to its new conversation: an a
     assert.ok((await r.registry.close('shared')).ok);
     const second = r.ask('Ouvre la même', PC, other);
     assert.equal((await r.call(second.turn, 'browser_session_open', { url: 'https://example.com/', sessionId: 'shared' })).success, true, 'the id is free again');
-    const late = await prepared.run();
+    const late = await prepared.run(undefined, () => true);
     assert.equal(late.reply.success, false, 'the approved step never reaches the new instance');
     assert.deepEqual(r.fake.calls.filter(call => call.startsWith('click')), []);
 
@@ -361,14 +365,14 @@ test('a session id closed and opened again belongs to its new conversation: an a
     // The same conversation opens the id again: the approval was given for the page the person saw, not for this one.
     const own = { ...scope, workId: again.claim.workId, attemptId: again.claim.attemptId };
     assert.ok((await r.registry.open('mine', 'https://example.com/', own)).ok);
-    const asking = click.prepare({ sessionId: 'mine', x: 1, y: 2 }, own);
+    const asking = click.prepare({ sessionId: 'mine', x: 1, y: 2 }, own, undefined, read => read());
     await until(() => r.registry.info('mine')?.approval !== null);
     assert.ok(r.registry.decideApproval('mine', r.registry.info('mine')!.approval!.id, true).ok);
     const approved = await asking;
     assert.ok(approved.ok);
     assert.ok((await r.registry.close('mine')).ok);
     assert.ok((await r.registry.open('mine', 'https://example.com/', own)).ok);
-    assert.equal((await approved.run()).reply.success, false, 'an approved step stays bound to the instance it was shown on');
+    assert.equal((await approved.run(undefined, () => true)).reply.success, false, 'an approved step stays bound to the instance it was shown on');
     assert.deepEqual(r.fake.calls.filter(call => call.startsWith('click')), []);
   } finally {
     await r.close();

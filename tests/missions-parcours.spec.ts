@@ -146,7 +146,7 @@ async function propose(page: Page, coordinated = false) {
     const response = await route.fetch();
     const app: AppView = await response.json();
     app.activeBotId = proposal.threadBotId;
-    app.messages.push(proposal);
+    app.messages = [proposal];
     await route.fulfill({ json: app });
   });
   return proposal;
@@ -308,6 +308,19 @@ test("la proposition conserve son origine et ouvre la mission dédupliquée", as
   });
   await page.goto("/");
   const card = page.getByRole("region", { name: "Mission avec Mino" });
+  await expect(
+    card.getByRole("heading", { name: "Vérifier une proposition" }),
+  ).toBeVisible();
+  await expect(card.getByLabel("Objectif à confier")).toHaveCount(0);
+  const prepare = card.getByRole("button", { name: "Préparer la mission" });
+  await prepare.click();
+  await expect(
+    card.getByRole("heading", { name: /^Étape 1 sur 2/ }),
+  ).toBeFocused();
+  await card.getByRole("button", { name: "Fermer la préparation" }).click();
+  await expect(card.getByLabel("Objectif à confier")).toHaveCount(0);
+  await expect(prepare).toBeFocused();
+  await prepare.click();
   await expect(card.getByLabel("Objectif à confier")).toHaveValue(
     "Vérifier une proposition",
   );
@@ -414,10 +427,30 @@ test("le retour garde la saisie et un dossier retiré bloque la confirmation", a
 
 test.describe("au toucher", () => {
   test.use({ hasTouch: true, viewport: { width: 390, height: 844 } });
+
+  test("ouvrir la préparation dans le fil montre le champ de l’objectif", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 320, height: 720 });
+    await fixtures(page);
+    const proposal = await propose(page, true);
+    proposal.text =
+      "Je vous propose deux journées au bord du fleuve. Voici le trajet que je peux préparer, avec les arrêts et les horaires pour chaque visite.";
+    await page.goto("/");
+    const prepare = page.getByRole("button", { name: "Préparer la mission" });
+    await prepare.tap();
+    await expect(page.getByLabel("Objectif à confier")).toBeInViewport({
+      ratio: 1,
+    });
+    await page.getByRole("button", { name: "Fermer la préparation" }).tap();
+    await expect(prepare).toBeFocused();
+    await expect(prepare).toBeInViewport({ ratio: 1 });
+  });
+
   async function doubleTap(page: Page, shift = 0) {
-    const box = await page
-      .getByRole("button", { name: "Vérifier", exact: true })
-      .boundingBox();
+    const verify = page.getByRole("button", { name: "Vérifier", exact: true });
+    await verify.scrollIntoViewIfNeeded();
+    const box = await verify.boundingBox();
     const x = box!.x + box!.width / 2,
       y = box!.y + box!.height / 2;
     await page.touchscreen.tap(x, y);
@@ -439,6 +472,7 @@ test.describe("au toucher", () => {
       });
       await page.goto("/");
       const card = page.getByRole("region", { name: "Mission avec Mino" });
+      await card.getByRole("button", { name: "Préparer la mission" }).tap();
       await card.getByLabel("Dossier de la mission").selectOption(project.id);
       if (coordinated)
         await card

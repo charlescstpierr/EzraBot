@@ -7,7 +7,8 @@ import {
 import type { AgentsOutcome, Port } from "../port";
 import { statuses, uid } from "../api";
 import { AgentCommandFeedback, useAgentCommand } from "../agent-outbox";
-import { Folder, GitBranch, ListChecks, Sparkles } from "lucide-react";
+import { GitBranch, ListChecks, Sparkles } from "lucide-react";
+import { Landscape } from "../ui/landscape";
 import { STATUS_TONES, ShortDate, WorkRow } from "../ui/work-list";
 import "./projects.css";
 
@@ -50,14 +51,10 @@ export function ProjectsPage({ port }: { port: Port }) {
       (mission) => mission.projectId === projectId && !mission.parentId,
     ) ?? [];
   return (
-    <section className="projects-page">
+    <section className="content-page projects-page">
       <header>
         <h1>Projets</h1>
-        <button
-          className="ez-btn-primary"
-          disabled={locked}
-          onClick={() => setAdding(true)}
-        >
+        <button disabled={locked} onClick={() => setAdding(true)}>
           Ajouter un dossier
         </button>
       </header>
@@ -83,18 +80,35 @@ export function ProjectsPage({ port }: { port: Port }) {
               dossiers ajoutés ici.
             </p>
           )}
+          {active.length > 0 && <Landscape className="projects-art" />}
           <div className="projects-list">
             {active.map((project) => (
               <article className="projects-card" key={project.id}>
                 <div className="projects-card-head">
-                  <span className="projects-icon" aria-hidden="true">
-                    <Folder size={20} />
-                  </span>
-                  <div>
-                    <h2>{project.name}</h2>
-                    <p className="projects-path">{project.path}</p>
-                  </div>
+                  <h2>{project.name}</h2>
+                  <p className="projects-path">{project.path}</p>
                 </div>
+                {missionsOf(project.id).length > 0 && (
+                  <ul
+                    className="ez-work-list"
+                    aria-label={`Missions de ${project.name}`}
+                  >
+                    {missionsOf(project.id).map((mission) => (
+                      <li key={mission.id}>
+                        <WorkRow
+                          icon={Sparkles}
+                          tone={STATUS_TONES[mission.status]}
+                          title={mission.title}
+                          meta={<ShortDate date={mission.updatedAt} />}
+                          state={statuses[mission.status] ?? mission.status}
+                          onOpen={() =>
+                            port.go({ page: "missions", missionId: mission.id })
+                          }
+                        />
+                      </li>
+                    ))}
+                  </ul>
+                )}
                 <ul className="projects-facts">
                   <li>
                     <GitBranch size={15} aria-hidden="true" />
@@ -206,27 +220,6 @@ export function ProjectsPage({ port }: { port: Port }) {
                       </button>
                     </div>
                   </section>
-                )}
-                {missionsOf(project.id).length > 0 && (
-                  <ul
-                    className="ez-work-list"
-                    aria-label={`Missions de ${project.name}`}
-                  >
-                    {missionsOf(project.id).map((mission) => (
-                      <li key={mission.id}>
-                        <WorkRow
-                          icon={Sparkles}
-                          tone={STATUS_TONES[mission.status]}
-                          title={mission.title}
-                          meta={<ShortDate date={mission.updatedAt} />}
-                          state={statuses[mission.status] ?? mission.status}
-                          onOpen={() =>
-                            port.go({ page: "missions", missionId: mission.id })
-                          }
-                        />
-                      </li>
-                    ))}
-                  </ul>
                 )}
               </article>
             ))}

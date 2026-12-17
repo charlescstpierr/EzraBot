@@ -31,6 +31,7 @@ import { HonchoMemory } from "../memory/honcho";
 import { useDiagnostics } from "../governance";
 import { ENGINE_LABELS } from "../governance/engines";
 import { CHARACTER_TEMPLATES, type CharacterTemplate } from "./templates";
+import "../ui/item.css";
 import "./style.css";
 const deletionLabels: Record<string, string> = {
   messages: "Messages",
@@ -286,7 +287,6 @@ export function CharactersPage({
     </>
   );
 }
-/** One row per Bot. The chosen row carries the only way into its thread, so the choice and the start sit together. */
 function BotChoice({
   port,
   botId,
@@ -298,58 +298,70 @@ function BotChoice({
 }) {
   const about = useId();
   return (
-    <ul className="ez-bot-choice" aria-label="Bots">
-      {port.view.bots.map((bot) => {
-        const chosen = bot.id === botId;
-        return (
-          <li key={bot.id} className={chosen ? "chosen" : undefined}>
-            <button
-              className="ez-bot-pick"
-              aria-label={bot.name}
-              aria-describedby={`${about}${bot.id}`}
-              aria-current={chosen || undefined}
-              onClick={() => port.go({ page: "characters", botId: bot.id })}
-            >
-              <Mascot shape={bot.shape} color={bot.color} size={34} />
-              <span className="ez-bot-text">
-                <strong>{bot.name}</strong>
-                <span id={`${about}${bot.id}`}>
-                  {bot.title && <small>{bot.title}</small>}
-                  <small>Moteur : {engineName(bot.engine)}</small>
-                </span>
-              </span>
-              {chosen ? (
-                <CircleCheck size={20} aria-hidden="true" />
-              ) : (
-                <Circle size={20} aria-hidden="true" />
-              )}
-            </button>
-            {chosen && (
+    <div className="ez-bots-head">
+      <h1>Mes Bots</h1>
+      <p>Choisissez un Bot pour ouvrir son fil ou le configurer.</p>
+      <ul className="ez-bot-choice" aria-label="Bots">
+        {port.view.bots.map((bot) => {
+          const chosen = bot.id === botId;
+          return (
+            <li key={bot.id}>
               <button
-                ref={openRef}
-                className="black ez-bot-open"
-                onClick={() => port.go({ page: "chat", botId: bot.id })}
+                className="ez-item"
+                aria-label={bot.name}
+                aria-describedby={`${about}${bot.id}`}
+                aria-current={chosen || undefined}
+                onClick={() => port.go({ page: "characters", botId: bot.id })}
               >
-                Ouvrir son fil
-                <MessageCircle size={16} />
+                <Mascot shape={bot.shape} color={bot.color} size={36} />
+                <span className="ez-item-text">
+                  <strong>{bot.name}</strong>
+                  <small id={`${about}${bot.id}`}>
+                    {bot.title && (
+                      <>
+                        <span>{bot.title}</span> ·{" "}
+                      </>
+                    )}
+                    Moteur : {engineName(bot.engine)}
+                  </small>
+                </span>
+                {chosen ? (
+                  <CircleCheck
+                    className="ez-bot-mark"
+                    size={20}
+                    aria-hidden="true"
+                  />
+                ) : (
+                  <Circle size={20} aria-hidden="true" />
+                )}
               </button>
-            )}
-          </li>
-        );
-      })}
-      <li className={botId ? undefined : "chosen"}>
-        <button
-          className="ez-bot-pick"
-          aria-current={!botId || undefined}
-          onClick={() => port.go({ page: "characters" })}
-        >
-          <Plus size={20} />
-          <span className="ez-bot-text">
-            <strong>Nouveau Bot</strong>
-          </span>
-        </button>
-      </li>
-    </ul>
+              {chosen && (
+                <button
+                  ref={openRef}
+                  className="black ez-bot-open"
+                  onClick={() => port.go({ page: "chat", botId: bot.id })}
+                >
+                  Ouvrir son fil
+                  <MessageCircle size={16} aria-hidden="true" />
+                </button>
+              )}
+            </li>
+          );
+        })}
+        <li>
+          <button
+            className="ez-item"
+            aria-current={!botId || undefined}
+            onClick={() => port.go({ page: "characters" })}
+          >
+            <Plus size={20} aria-hidden="true" />
+            <span className="ez-item-text">
+              <strong>Nouveau Bot</strong>
+            </span>
+          </button>
+        </li>
+      </ul>
+    </div>
   );
 }
 function CharacterCreate({

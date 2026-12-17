@@ -10,6 +10,7 @@ import {
   TriangleAlert,
   type LucideIcon,
 } from "lucide-react";
+import { Mascot } from "../Mascot";
 import type { Port } from "../port";
 import { ShortDate, WorkRow, type Tone } from "../ui/work-list";
 import { DecisionCard, useLater } from "./decision";
@@ -52,6 +53,10 @@ export function NeedsYouPage({
       (item) => mine(item) && deferred.later.has(item.id),
     ),
     working = summary.working.filter(mine);
+  const face = (botId: string | null) => {
+    const bot = port.view.bots.find((candidate) => candidate.id === botId);
+    return bot && <Mascot shape={bot.shape} color={bot.color} size={36} />;
+  };
   const rows = (items: AttentionItem[], label: string) => (
     <ul className="ez-work-list" aria-label={label}>
       {items.map((item) => (
@@ -63,6 +68,7 @@ export function NeedsYouPage({
               later={deferred.later.has(item.id)}
               onLater={() => deferred.toggle(item.id)}
               onOpen={() => port.go(item.destination)}
+              face={face(item.botId)}
             />
           ) : (
             <WorkRow
@@ -84,7 +90,7 @@ export function NeedsYouPage({
     </ul>
   );
   return (
-    <section className="needs-you-page">
+    <section className="content-page needs-you-page">
       <div className="ez-page-head">
         <h1>À votre tour</h1>
         <label className="ez-filter">

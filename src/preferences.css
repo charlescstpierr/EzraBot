@@ -1,0 +1,31 @@
+.modal .ez-prefs-title {
+  margin: 0 0 6px;
+  font-size: 27px;
+  line-height: 1.17;
+  letter-spacing: -1px;
+  font-weight: 700;
+}
+.modal .ez-pref-list:has(> .ez-item) {
+  gap: 0;
+  margin-top: 0;
+}
+.modal .ez-item.ez-pref-row {
+  gap: 9px;
+  padding: 13px 4px;
+  border-radius: 0;
+}
+.modal .ez-item.ez-pref-row .ez-pref-icon {
+  color: var(--ez-foreground);
+}
+.modal .ez-item.ez-pref-row .ez-pref-chevron {
+  opacity: 1;
+  color: var(--ez-foreground);
+}
+.modal .ez-pref-group > h3 {
+  margin: 0 0 2px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 1.2px;
+  text-transform: uppercase;
+  color: var(--ez-subtle-foreground);
+}

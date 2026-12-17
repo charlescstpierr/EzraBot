@@ -145,12 +145,12 @@ test("une mission déjà acceptée mais non confirmée ne se duplique pas après
     .getByRole("button", { name: "Nouvelle mission", exact: true })
     .click();
   await page.getByLabel("Dossier de la mission").selectOption(project.id);
-  const goal = "Mission synthétique sans double exécution";
+  const goal = `Mission sans doublon · ${project.id}`;
   await page.getByLabel("Objectif à confier").fill(goal);
   await page.getByRole("button", { name: "Vérifier", exact: true }).click();
   await page
     .getByRole("button", { name: "Confier la mission", exact: true })
-    .click();
+    .press("Enter");
   await expect(page.getByRole("alert")).toContainText("inconnu");
   await page.reload();
   const response = page.waitForResponse(

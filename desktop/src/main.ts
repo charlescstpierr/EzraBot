@@ -1,11 +1,12 @@
 import {
-  app, dialog, ipcMain, Menu, net, powerMonitor, safeStorage, session, shell, type BrowserWindow, type IpcMainEvent, type IpcMainInvokeEvent,
+  app, dialog, ipcMain, net, powerMonitor, safeStorage, session, shell, type BrowserWindow, type IpcMainEvent, type IpcMainInvokeEvent,
 } from 'electron';
 import { mkdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { BackendError, reapServerTree, startBackend, type Backend } from './backend';
 import { readSettings, syncAutostart, writeSettings, execArg, type DesktopSettings, type DesktopSettingsPatch } from './desktop-settings';
+import { createDesktopShare } from './desktop-share';
 import {
   backgroundAllowed, dataLayout, dataRoot, type DataLayout, DesktopConfigError, desktopPort, ENGINES_NOTICE, findEngines,
   preparePrivateDir, searchDirs, serverEnvironment, shouldWarnMissingEngines, xdgConfigHome,
@@ -17,10 +18,11 @@ import { errorPage, startingPage } from './pages';
 import { isAppUrl, type PageAction } from './policy';
 import { createRestartPolicy } from './restart-policy';
 import { createSecretVault } from './secret-vault';
-import { createTray, type DesktopTray, type ServerStatus } from './tray';
+import { createTray, type DesktopTray, type ServerStatus, type TrayState } from './tray';
 import { debControl, installedVersion, openInstaller, updateSupport } from './update-system';
 import { createUpdater, isUpdateAction, updateView, type Updater, type UpdateView } from './updater';
-import { createMainWindow, lockSession } from './window';
+import type { WindowShare } from './window-share';
+import { createMainWindow, lockSession, revealOnFirstPage } from './window';
 
 function serverEntry(): string {
   return app.isPackaged
@@ -98,7 +100,6 @@ function run(): void {
   const engines = findEngines(env, home);
   let updater: Updater | null = null;
   let updateShown: UpdateView = { visible: false };
-  /** The desktop mode of the window: a conversation with the Bot of one thread, ended by any loss of the window or the server. */
   const mode = createDesktopMode({
     log,
     onEnded: (generation, reason) => {
@@ -106,6 +107,7 @@ function run(): void {
       if (window && !window.isDestroyed()) window.webContents.send(MODE_CHANNELS.ended, { generation, reason });
     },
   });
+  let share: WindowShare | null = null;
 
   function showWindow(via: string): void {
     if (!window || window.isDestroyed()) return;
@@ -120,9 +122,13 @@ function run(): void {
     if (!argv.includes('--hidden')) showWindow('second-instance');
   });
 
+  function trayState(): TrayState {
+    return { status, settings, share: share?.kind() ?? 'idle' };
+  }
+
   function setStatus(next: ServerStatus): void {
     status = next;
-    tray?.update({ status, settings });
+    tray?.update(trayState());
   }
 
   /** Before the window exists, the window itself is about to say what happened. */
@@ -139,7 +145,7 @@ function run(): void {
     if (next.startAtLogin !== settings.startAtLogin) syncAutostart(next.startAtLogin, xdgConfigHome(env, home), launchCommand());
     writeSettings(layout.root, next);
     settings = next;
-    tray?.update({ status, settings });
+    tray?.update(trayState());
     log({ event: 'desktop-settings', ...settings });
     return settings;
   }
@@ -389,12 +395,13 @@ function run(): void {
             backend?.notifyDesktopSettingsChanged();
           } catch (error) {
             log({ event: 'desktop-settings-failed', key, error: String(error) });
-            tray?.update({ status, settings });
+            tray?.update(trayState());
           }
         },
         onOpenLogs: () => void openLogs(),
         onQuit: () => app.quit(),
-      }, { status, settings });
+        share: { start: () => share?.start(), stop: reason => share?.stop(reason) },
+      }, trayState());
     } catch (error) {
       log({ event: 'tray-failed', error: String(error) });
       return null;
@@ -406,6 +413,7 @@ function run(): void {
     clearTimeout(startingTimer);
     clearTimeout(restartTimer);
     updater?.dispose();
+    await share?.dispose();
     tray?.destroy();
     tray = null;
     await starting?.catch(() => undefined);
@@ -456,7 +464,6 @@ function run(): void {
     // window close, which asks the question while work runs. Listening only now puts Node's handler last.
     process.on('SIGTERM', onSignal);
     process.on('SIGINT', onSignal);
-    Menu.setApplicationMenu(null);
     lockSession(session.defaultSession);
     ipcMain.handle(UPDATE_VIEW_CHANNEL, event => (trustedSender(event) ? updateShown : { visible: false }));
     ipcMain.on(UPDATE_ACTION_CHANNEL, (event, action: unknown) => {
@@ -464,6 +471,10 @@ function run(): void {
       else log({ event: 'update-action-refused' });
     });
     const icon = join(__dirname, '../assets/ezrabot.png');
+    share = createDesktopShare({
+      icon, env, headless: app.commandLine.getSwitchValue('ozone-platform') === 'headless', log,
+      onChange: () => tray?.update(trayState()),
+    });
     window = createMainWindow({
       icon,
       version: app.getVersion(),
@@ -473,10 +484,10 @@ function run(): void {
     // Ozone headless has no tray to come back from, so closing the window still quits there.
     if (backgroundAllowed(env) && app.commandLine.getSwitchValue('ozone-platform') !== 'headless') {
       tray = openTray(icon);
-      // createMainWindow shows the window on its first paint; a launch at login skips that.
-      if (tray && launchedHidden) window.removeAllListeners('ready-to-show');
     }
     serveModeWindow(mode, { ipcMain, powerMonitor, window, trusted: trustedSender });
+    // A launch at login stays in the tray.
+    if (!(tray && launchedHidden)) revealOnFirstPage(window);
     window.on('close', event => {
       if (closeConfirmed || !window) return;
       event.preventDefault();
@@ -491,6 +502,8 @@ function run(): void {
     window.on('closed', () => {
       clearTimeout(startingTimer);
       window = null;
+      // The preview would otherwise keep the application open after its window closed.
+      share?.stop('quit');
     });
     // At launch the window stays hidden until its first page: the app itself, when the server is ready in time.
     if (page === startingPage()) startingTimer = setTimeout(() => void show(page), STARTING_PAGE_DELAY_MS);

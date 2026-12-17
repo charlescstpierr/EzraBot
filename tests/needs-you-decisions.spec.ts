@@ -141,7 +141,9 @@ test("une décision montre son effet, attend « Plus tard » après rechargement
   await expect(send).toContainText("Après confirmationEnvoi · Compte fictif");
   await expect(send).toContainText("Destinatairesalice@exemple.org");
   await expect(send).not.toContainText("Texte libre du Bot");
-  await expect(send).toContainText("Proposé par");
+  await expect(send.locator(".ez-decision-who b")).toHaveText(
+    (await page.request.get("/api/view").then((r) => r.json())).bots[0].name,
+  );
   const mystery = now.getByRole("article", { name: "GMAIL_MYSTERY · gmail" });
   await expect(mystery).toContainText("MaintenantEn attente de votre accord");
   await expect(mystery.locator("[data-unknown]")).toHaveText(

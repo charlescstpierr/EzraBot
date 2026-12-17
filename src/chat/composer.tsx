@@ -1,5 +1,4 @@
 import {
-  useCallback,
   useEffect,
   useMemo,
   useRef,
@@ -7,7 +6,17 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from "react";
-import { Mic, Plus, Square, X } from "lucide-react";
+import { createPortal } from "react-dom";
+import {
+  FileText,
+  Folder,
+  Image,
+  Mic,
+  Plus,
+  Square,
+  UserPlus,
+  X,
+} from "lucide-react";
 import { ATTACHMENT_LIMITS, CommandSchema, LIMITS } from "../protocol-lite";
 import type {
   BotView,
@@ -39,7 +48,6 @@ import {
 import type { FrozenSend, SendAttempt, SendBook } from "./send-book";
 import { FrozenSendNote } from "./frozen-send";
 import { PROVIDER, type useDictation, type useSpeechPlayback } from "./voice";
-import { useDismiss } from "./dismiss";
 import { proposeFrom } from "../memory/proposals";
 import {
   ComposerFiles,
@@ -148,12 +156,40 @@ const NETWORK_NOTES = {
   offline: "Hors ligne. Votre texte reste dans cette page.",
   back: "Réseau rétabli. Votre texte est toujours là.",
 } as const;
+function useDraftRecovery(hasText: boolean, pending: boolean, busy: boolean) {
+  const [expanded, setExpanded] = useState(false);
+  const [network, setNetwork] = useState<"offline" | "back" | null>(() =>
+    navigator.onLine === false ? "offline" : null,
+  );
+  useEffect(() => {
+    const offline = () => setNetwork("offline");
+    const online = () =>
+      setNetwork((previous) =>
+        previous === "offline" && hasText && !pending ? "back" : null,
+      );
+    window.addEventListener("offline", offline);
+    window.addEventListener("online", online);
+    return () => {
+      window.removeEventListener("offline", offline);
+      window.removeEventListener("online", online);
+    };
+  }, [hasText, pending]);
+  const visible = !pending && !busy && (hasText || expanded);
+  return {
+    network: visible ? network : null,
+    expanded: visible && expanded && network !== null,
+    setExpanded,
+    dismissReturn: () => {
+      if (network === "back" && !expanded) setNetwork(null);
+    },
+  };
+}
+
 /** What the composer says about a chosen document version that nothing blocks. */
 const sourceNote = (botName: string) =>
   `Seule cette version enregistrée sera transmise à ${botName}. Précisez votre demande : l’action exacte attendra votre approbation.`;
 // The same element each render, so typing never draws these icons again.
 const PLUS_ICON = <Plus size={18} aria-hidden="true" />;
-const CLOSE_ICON = <X size={18} aria-hidden="true" />;
 const MIC_ICON = <Mic size={17} aria-hidden="true" />;
 const STOP_ICON = <Square size={14} aria-hidden="true" />;
 const DISMISS_ICON = <X size={16} aria-hidden="true" />;
@@ -180,6 +216,12 @@ function StorageNote({
     </p>
   );
 }
+/** The Pièces jointes page of the app: `slot` is its body while it is open, else null. */
+export type AttachPage = {
+  slot: HTMLElement | null;
+  open: () => void;
+  close: () => void;
+};
 /**
  * The writing area of one thread: draft, files, mentions, pending send and errors. Typing renders only this part,
  * never the messages of the thread above it.
@@ -194,6 +236,7 @@ export function ChatComposer({
   drafts,
   book,
   pickThread,
+  attach,
   dictation,
   speech,
   latest,
@@ -208,6 +251,7 @@ export function ChatComposer({
   drafts: DraftBook;
   book: SendBook;
   pickThread(id: string): void;
+  attach: AttachPage;
   dictation: ReturnType<typeof useDictation>;
   speech: ReturnType<typeof useSpeechPlayback>;
   /** « ↓ Derniers messages », shown while the person reads above the bottom. */
@@ -306,38 +350,25 @@ export function ChatComposer({
   );
   const follow = () =>
     setDraftTextFrozen(textFrozen(pendingRef.current, current.current));
-  const [network, setNetwork] = useState<"offline" | "back" | null>(() =>
-    navigator.onLine === false ? "offline" : null,
+  const [busy, setBusy] = useState(false);
+  const { network, expanded, setExpanded, dismissReturn } = useDraftRecovery(
+    hasText,
+    !!pending,
+    busy,
   );
-  useEffect(() => {
-    const offline = () => setNetwork("offline");
-    const online = () =>
-      setNetwork((previous) =>
-        previous === "offline" && hasTextRef.current && !pendingRef.current
-          ? "back"
-          : null,
-      );
-    window.addEventListener("offline", offline);
-    window.addEventListener("online", online);
-    return () => {
-      window.removeEventListener("offline", offline);
-      window.removeEventListener("online", online);
-    };
-  }, []);
   const resumedRef = useRef(resumed !== null);
   useEffect(() => {
     shown.add(draftId);
   }, [draftId]);
   /** The note of a draft found again goes away at the first change: it describes the draft as it came back. */
   function settle() {
-    if (network === "back") setNetwork(null);
+    dismissReturn();
     if (!resumedRef.current) return;
     resumedRef.current = false;
     setResumed(null);
   }
   const captureRef = useRef<Capture | null>(null);
   const sending = useRef(false);
-  const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   /** Offered only when this bot has service rights. On by default; every action still waits for the person's approval. */
   const canUseServices =
@@ -346,14 +377,12 @@ export function ChatComposer({
   const [useServices, setUseServices] = useState(true);
   const [storageError, setStorageError] = useState(false);
   const [fan, setFan] = useState(false);
-  const [plus, setPlus] = useState(false);
-  const plusBox = useRef<HTMLDivElement>(null);
-  const plusButton = useRef<HTMLButtonElement>(null);
   const fanBox = useRef<HTMLDivElement>(null);
   /** Counts each « Inviter un Bot » choice: every one moves the focus to the first character, even when the list is already open. */
   const [fanFocus, setFanFocus] = useState(0);
-  const closePlus = useCallback(() => setPlus(false), []);
-  useDismiss(plusBox, plus, closePlus);
+  useEffect(() => {
+    attach.slot?.querySelector<HTMLElement>("input")?.focus();
+  }, [attach.slot]);
   useEffect(() => {
     if (fanFocus) fanBox.current?.querySelector<HTMLElement>("button")?.focus();
   }, [fanFocus]);
@@ -698,6 +727,7 @@ export function ChatComposer({
       }
       sending.current = true;
     }
+    setExpanded(false);
     setBusy(true);
     setError("");
     try {
@@ -982,6 +1012,75 @@ export function ChatComposer({
     if (removed?.file) void discardAttachment(removed.file.id);
   }
   const uploading = staged.some((s) => !s.file);
+  const attachmentChoices = (
+    <div
+      className="ez-chat-plus-menu"
+      hidden={!attach.slot}
+      onChange={attach.close}
+    >
+      <label className="ez-chat-attachment">
+        <FileText size={18} aria-hidden="true" />
+        <span className="ez-item-text">Joindre des fichiers texte</span>
+        {PLUS_ICON}
+        <input
+          aria-label="Joindre des fichiers texte"
+          type="file"
+          multiple
+          accept="text/*,.txt,.md,.json,.csv,.html,.css,.js,.ts,.xml,.yaml,.yml"
+          disabled={readingFiles}
+          onChange={(e) => {
+            void addFiles(picked(e.target.files ?? []));
+            e.target.value = "";
+          }}
+        />
+      </label>
+      <label className="ez-chat-attachment">
+        <Image size={18} aria-hidden="true" />
+        <span className="ez-item-text">
+          Joindre une image, un PDF ou un DOCX
+        </span>
+        {PLUS_ICON}
+        <input
+          aria-label="Joindre une image, un PDF ou un DOCX"
+          type="file"
+          multiple
+          accept={RICH_ACCEPT}
+          onChange={(e) => {
+            void addRich(picked(e.target.files ?? []));
+            e.target.value = "";
+          }}
+        />
+      </label>
+      <label className="ez-chat-attachment">
+        <Folder size={18} aria-hidden="true" />
+        <span className="ez-item-text">Joindre un dossier</span>
+        {PLUS_ICON}
+        <input
+          aria-label="Joindre un dossier"
+          type="file"
+          ref={(input) => input?.setAttribute("webkitdirectory", "")}
+          onChange={(e) => {
+            void addFolder(Array.from(e.target.files ?? []));
+            e.target.value = "";
+          }}
+        />
+      </label>
+      <button
+        type="button"
+        aria-label="Inviter un Bot"
+        aria-expanded={fan}
+        onClick={() => {
+          attach.close();
+          setFan(true);
+          setFanFocus((n) => n + 1);
+        }}
+      >
+        <UserPlus size={18} aria-hidden="true" />
+        <span className="ez-item-text">Inviter un Bot</span>
+        {PLUS_ICON}
+      </button>
+    </div>
+  );
   return (
     <div
       className="ez-chat-compose-area"
@@ -994,7 +1093,8 @@ export function ChatComposer({
         addAny(picked(e.dataTransfer.files));
       }}
     >
-      {latest}
+      {!expanded && latest}
+      {expanded && <h1 className="ez-recovery-title">Reprendre mon message</h1>}
       {foreign.map((d) => (
         <div className="ez-chat-foreign" key={d.id}>
           <p>Brouillon d’une autre page · {d.content.text.slice(0, 100)}</p>
@@ -1021,9 +1121,24 @@ export function ChatComposer({
         sendAtRisk={storageError}
         draftAtRisk={draftStatus !== "durable"}
       />
-      {network && hasText && !pending && !busy && (
-        <p className="ez-attach-note" role="status">
-          {NETWORK_NOTES[network]}
+      {network && (
+        <p
+          className={`ez-attach-note ez-chat-network-${network}`}
+          role="status"
+        >
+          <span>{NETWORK_NOTES[network]}</span>
+          {!expanded && (
+            <button
+              type="button"
+              className="ez-resume-link"
+              onClick={() => {
+                setExpanded(true);
+                textarea.current?.focus();
+              }}
+            >
+              Reprendre mon message
+            </button>
+          )}
         </p>
       )}
       <div className="ez-compose-notices">
@@ -1114,81 +1229,21 @@ export function ChatComposer({
           void send();
         }}
       >
-        <div className="ez-chat-plus" ref={plusBox}>
+        <div className="ez-chat-plus">
           <button
-            ref={plusButton}
             type="button"
             aria-label="Ajouter"
-            aria-expanded={plus}
             onClick={() => {
               setFan(false);
               dismissQuery();
-              setPlus(!plus);
+              attach.open();
             }}
           >
-            {plus ? CLOSE_ICON : PLUS_ICON}
+            {PLUS_ICON}
           </button>
-          <div
-            className="ez-chat-plus-menu"
-            hidden={!plus}
-            onChange={() => {
-              // Un fichier choisi ferme le menu ; le focus revient sur « + », pas en haut de la page.
-              setPlus(false);
-              plusButton.current?.focus();
-            }}
-          >
-            <label className="ez-chat-attachment">
-              Joindre des fichiers texte
-              <input
-                aria-label="Joindre des fichiers texte"
-                type="file"
-                multiple
-                accept="text/*,.txt,.md,.json,.csv,.html,.css,.js,.ts,.xml,.yaml,.yml"
-                disabled={readingFiles}
-                onChange={(e) => {
-                  void addFiles(picked(e.target.files ?? []));
-                  e.target.value = "";
-                }}
-              />
-            </label>
-            <label className="ez-chat-attachment">
-              Joindre une image, un PDF ou un DOCX
-              <input
-                aria-label="Joindre une image, un PDF ou un DOCX"
-                type="file"
-                multiple
-                accept={RICH_ACCEPT}
-                onChange={(e) => {
-                  void addRich(picked(e.target.files ?? []));
-                  e.target.value = "";
-                }}
-              />
-            </label>
-            <label className="ez-chat-attachment">
-              Joindre un dossier
-              <input
-                aria-label="Joindre un dossier"
-                type="file"
-                ref={(input) => input?.setAttribute("webkitdirectory", "")}
-                onChange={(e) => {
-                  void addFolder(Array.from(e.target.files ?? []));
-                  e.target.value = "";
-                }}
-              />
-            </label>
-            <button
-              type="button"
-              aria-label="Inviter un Bot"
-              aria-expanded={fan}
-              onClick={() => {
-                setPlus(false);
-                setFan(true);
-                setFanFocus((n) => n + 1);
-              }}
-            >
-              Inviter un Bot
-            </button>
-          </div>
+          {attach.slot
+            ? createPortal(attachmentChoices, attach.slot)
+            : attachmentChoices}
         </div>
         <textarea
           ref={textarea}
@@ -1312,6 +1367,18 @@ export function ChatComposer({
             Fermer
           </button>
         </div>
+      )}
+      {expanded && (
+        <button
+          type="button"
+          className="ez-recovery-back"
+          onClick={() => {
+            setExpanded(false);
+            textarea.current?.focus();
+          }}
+        >
+          Revenir au fil
+        </button>
       )}
       {canUseServices && !source && !desktopMode && (
         <label className="ez-chat-services">

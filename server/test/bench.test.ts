@@ -36,6 +36,8 @@ const lines = (text: string) => text.trimEnd().split('\n');
 test('a complete run gives a content-free trace: closed fields, every trial, its footer and the effects it saw', async () => {
   const { text, trace } = await traceOf({ probe: 'on' });
   assert.equal(trace.trials.length, SCENARIOS.length * 5);
+  assert.equal(trace.header.clickPath, 'approval');
+  assert.deepEqual(trace.trials.filter(t => t.scenario === 'chromium.click').map(t => t.boundaryCalls), [2, 2, 2, 2, 2]);
   assert.deepEqual(trace.footer.effects, { expected: 10, observed: 10 }, 'each click and each takeover click reached the page once');
   assert.equal(trace.footer.mediaWrites, 0);
   assert.ok(trace.trials.every(trial => trial.boundaryCalls !== undefined && trial.boundaryNs !== undefined), 'the probe times every trial');

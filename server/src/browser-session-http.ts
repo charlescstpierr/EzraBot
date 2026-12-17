@@ -28,7 +28,7 @@ export type BrowserSessionHttpOptions = {
 const STATUS: Record<BrowserSessionErrorCode, number> = {
   not_found: 404, closed: 409, busy: 409, exists: 409, observe_only: 403, forbidden: 403, bad_input: 400, bad_url: 400, other_host: 409, limit: 429,
   viewers: 429, failed: 502, timeout: 504, unsupported: 415, method: 405, takeover_pending: 409, human_control: 409, conflict: 409, pause_timeout: 504,
-  pause_failed: 409, stale_lease: 409, stale_session: 409, clipboard_disabled: 403, denied: 403,
+  pause_failed: 409, stale_lease: 409, stale_session: 409, clipboard_disabled: 403, denied: 403, bad_target: 422, stale_target: 409,
 };
 
 /** A `failed` message from the registry names the container. The page gets this fixed text instead. */

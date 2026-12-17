@@ -13,6 +13,7 @@ import {
 import { createBrowserSessionHttpHandler } from '../src/browser-session-http.js';
 import type { BrowserSessionReply } from '../src/browser-session-protocol.js';
 import type { Podman, PodmanChannel, PodmanResult } from '../src/sandbox.js';
+import { NOT_SENT, approvedGesture, askClick, bindAny } from './fixtures/fake-session-driver.js';
 
 const CSRF = 'csrf-test-token';
 const PUBLIC: Lookup = async () => [{ address: '93.184.215.14', family: 4 }];
@@ -38,12 +39,17 @@ function fakeDriver(options: { hold?: Promise<void>; clickTimesOut?: boolean; re
       calls.push(`start ${containerName}`);
       const page: SessionPage = {
         navigate: async href => { calls.push(`navigate ${href}`); return { ok: true, value: undefined }; },
-        click: async () => {
+        inspect: bindAny,
+        gesture: async (_target, request, go) => {
+          if (!go()) return NOT_SENT;
+          if (request.action === 'type') {
+            calls.push(`type ${request.text}`);
+            return { ok: true, value: { sent: true } };
+          }
           calls.push('click');
           await options.hold;
-          return options.clickTimesOut ? { ok: false, code: 'timeout', message: 'Chromium n’a pas répondu.' } : { ok: true, value: undefined };
+          return options.clickTimesOut ? { ok: false, code: 'timeout', message: 'Chromium n’a pas répondu.' } : { ok: true, value: { sent: true } };
         },
-        type: async input => { calls.push(`type ${input.text}`); return { ok: true, value: undefined }; },
         input: async input => { calls.push(`input ${JSON.stringify(input)}`); return { ok: true, value: undefined }; },
         snapshot: async () => { calls.push('snapshot'); return { ok: true, value: { url: 'https://example.com/', text: 'après la main', truncated: false } }; },
         screenshot: async () => ({ ok: true, value: { png: PNG_MAGIC, width: 1, height: 1 } }),
@@ -125,12 +131,12 @@ test('a takeover during an agent action blocks new actions at once, waits for th
   await opened(registry);
   const before = registry.info('s1')!.generation;
 
-  const running = registry.click('s1', { x: 5, y: 5 });
+  const running = approvedGesture(registry, 's1', { action: 'click', hint: { x: 5, y: 5 } });
   await until(() => fake.count('click') === 1);
-  const queued = registry.click('s1', { x: 6, y: 6 });
+  const queued = approvedGesture(registry, 's1', { action: 'click', hint: { x: 6, y: 6 } });
   const taking = registry.requestTakeover('s1', { controllerId: 'alice' });
   assert.equal(registry.info('s1')?.mode, 'pausing_agent', 'the claim lands before any wait');
-  assert.equal(code(await registry.click('s1', { x: 7, y: 7 })), 'takeover_pending');
+  assert.equal(code(await approvedGesture(registry, 's1', { action: 'click', hint: { x: 7, y: 7 } })), 'takeover_pending');
   assert.equal(code(await registry.navigate('s1', 'https://example.com/b')), 'takeover_pending');
   assert.equal(code(await registry.suspend('s1')), 'busy');
   assert.equal(await settled(taking), false, 'no lease while the agent action is still running');
@@ -145,7 +151,7 @@ test('a takeover during an agent action blocks new actions at once, waits for th
   assert.ok(lease.value.generation > before);
   assert.match(lease.value.leaseId, /^[0-9a-f-]{36}$/);
   assert.equal(fake.count('click'), 1, 'only the action already running reached the page');
-  assert.equal(code(await registry.click('s1', { x: 8, y: 8 })), 'human_control');
+  assert.equal(code(await approvedGesture(registry, 's1', { action: 'click', hint: { x: 8, y: 8 } })), 'human_control');
   assert.equal(code(await registry.suspend('s1')), 'busy', 'a session under human control never freezes');
   assert.equal(fake.count('pause'), 0);
 });
@@ -168,13 +174,13 @@ test('a slow pause times out and a failed or uncertain pause is refused; each le
   const held = fakeDriver({ hold: new Promise(resolve => { release = resolve; }) });
   const busy = registryOver(held, { pauseTimeoutMs: 30 });
   await opened(busy);
-  const clicking = busy.click('s1', { x: 1, y: 1 });
+  const clicking = approvedGesture(busy, 's1', { action: 'click', hint: { x: 1, y: 1 } });
   await until(() => held.count('click') === 1);
   assert.equal(code(await busy.requestTakeover('s1', { controllerId: 'alice' })), 'pause_timeout', 'an agent action that outlasts the timeout refuses control');
   assert.equal(busy.info('s1')?.mode, 'observing');
   release();
   assert.equal(code(await clicking), 'ok');
-  assert.equal(code(await busy.click('s1', { x: 2, y: 2 })), 'ok', 'the agent works again after a refused takeover');
+  assert.equal(code(await approvedGesture(busy, 's1', { action: 'click', hint: { x: 2, y: 2 } })), 'ok', 'the agent works again after a refused takeover');
   assert.deepEqual(fake.inputs(), []);
   assert.deepEqual(held.inputs(), []);
 });
@@ -286,7 +292,7 @@ test('a controller that disconnects its stream, or a revoke, returns the session
     const old = await http.call('POST', '/s1/input', { kind: 'text', text: 'x', leaseId: second.lease!.leaseId, generation: second.lease!.generation });
     assert.equal(old.status, 403);
     assert.equal((await body(old)).code, 'observe_only');
-    assert.equal(code(await registry.click('s1', { x: 1, y: 1 })), 'ok', 'the agent acts again once the session is back to observing');
+    assert.equal(code(await approvedGesture(registry, 's1', { action: 'click', hint: { x: 1, y: 1 } })), 'ok', 'the agent acts again once the session is back to observing');
     assert.deepEqual(fake.inputs(), []);
     watcher.close();
   } finally {
@@ -300,7 +306,7 @@ test('an agent click with an unknown outcome is recorded once and never replayed
   const http = await serve(registry);
   try {
     await opened(registry);
-    assert.equal(code(await registry.click('s1', { x: 3, y: 3 })), 'timeout');
+    assert.equal(code(await approvedGesture(registry, 's1', { action: 'click', hint: { x: 3, y: 3 } })), 'timeout');
     const taken = await body(await http.call('POST', '/s1/takeover', { controllerId: 'alice' }));
     const { leaseId, generation } = taken.lease!;
     assert.equal((await http.call('POST', '/s1/input', { kind: 'text', text: 'saisi à la main', leaseId, generation })).status, 200);
@@ -463,9 +469,12 @@ test('navigate under human control is refused before the DNS lookup, and a takeo
   assert.deepEqual(fake.calls.filter(call => call.startsWith('navigate')), ['navigate https://example.com/'], 'only the open navigated');
 });
 
-/** A Podman whose Chromium answers every DevTools call, except that `held` replies wait for `answer()`. */
-function slowCdpPodman(held: string) {
-  const seen: { method: string; params?: Record<string, unknown> }[] = [];
+/**
+ * A Podman whose Chromium answers the exact-node protocol: one button bound by any hint. The `held`-th DevTools call whose label
+ * is `label` waits for `answer()`. A gesture command is labelled `gesture`; every other call by its method.
+ */
+function slowCdpPodman(label: string, held = 1, role = 'button', ignored = false, backendDOMNodeId = 7) {
+  const seen: string[] = [];
   let answer = () => {};
   const podman: Podman = async (args, options = {}) => {
     if (args[0] !== 'run') return { exitCode: 0, stdout: '', stderr: '' };
@@ -473,21 +482,26 @@ function slowCdpPodman(held: string) {
       const send = new PassThrough();
       const receive = new PassThrough();
       const reply = (message: Record<string, unknown>) => { if (!receive.writableEnded) receive.write(`${JSON.stringify(message)}\0`); };
+      const results: Record<string, unknown> = {
+        'Target.createTarget': { targetId: 't1' }, 'Target.attachToTarget': { sessionId: 's1' }, 'Page.navigate': { frameId: 't1' },
+        'Page.createIsolatedWorld': { executionContextId: 1 }, 'Runtime.evaluate': { result: { type: 'object', subtype: 'node', objectId: 'n1' } },
+        'DOM.describeNode': { node: { backendNodeId: 7 } }, 'DOM.resolveNode': { object: { objectId: 'n2' } },
+        'Accessibility.getPartialAXTree': { nodes: [{ ignored, backendDOMNodeId, role: { value: role }, name: { value: 'Valider' } }] },
+        'Runtime.callFunctionOn': { result: { value: { print: '[]', context: 'Commande 42', box: [0, 0, 10, 10] } } },
+        gesture: { result: { value: { sent: true } } },
+      };
       let buffered = '';
       send.on('data', (chunk: Buffer) => {
         buffered += chunk.toString('utf8');
         for (let end = buffered.indexOf('\0'); end >= 0; end = buffered.indexOf('\0')) {
           const { id, method, params, sessionId } = JSON.parse(buffered.slice(0, end)) as { id: number; method: string; params?: Record<string, unknown>; sessionId?: string };
           buffered = buffered.slice(end + 1);
-          seen.push({ method, ...(params ? { params } : {}) });
-          if (method === 'Target.createTarget') reply({ id, result: { targetId: 't1' } });
-          else if (method === 'Target.attachToTarget') reply({ id, result: { sessionId: 's1' } });
-          else if (method === 'Page.navigate') reply({ id, sessionId, result: { frameId: 't1' } });
-          else if (method === 'Page.createIsolatedWorld') reply({ id, sessionId, result: { executionContextId: 1 } });
-          else if (method === 'Runtime.evaluate') reply({ id, sessionId, result: { result: { value: { x: 10, y: 10 } } } });
-          else if (method === 'Browser.close') { reply({ id, result: {} }); receive.end(); resolve({ exitCode: 0, stdout: '', stderr: '' }); }
-          else if (`${method} ${(params?.type as string) ?? ''}`.trim() === held) answer = () => reply({ id, sessionId, result: {} });
-          else reply({ id, sessionId, result: {} });
+          const step = method === 'Runtime.callFunctionOn' && Array.isArray(params?.arguments) && params.arguments.length === 4 ? 'gesture' : method;
+          seen.push(step);
+          const result = { id, ...(sessionId ? { sessionId } : {}), result: results[step] ?? {} };
+          if (method === 'Browser.close') { reply(result); receive.end(); resolve({ exitCode: 0, stdout: '', stderr: '' }); }
+          else if (step === label && seen.filter(call => call === label).length === held) answer = () => reply(result);
+          else reply(result);
         }
       });
       options.kill?.addEventListener('abort', () => resolve({ exitCode: null, stdout: '', stderr: '' }), { once: true });
@@ -497,23 +511,45 @@ function slowCdpPodman(held: string) {
   return { podman, seen, answer: () => answer() };
 }
 
-test('an agent click or typing that times out sends no later DevTools event once a person holds the session', async () => {
+test('an agent gesture whose node check times out never sends the gesture, even once the late reply comes', async () => {
   for (const action of ['click', 'type'] as const) {
-    const fake = slowCdpPodman('Input.dispatchMouseEvent mousePressed');
+    const fake = slowCdpPodman('Accessibility.getPartialAXTree', 2, action === 'click' ? 'button' : 'textbox');
     const registry = createBrowserSessionRegistry({
       driver: podmanSessionDriver({ image: 'localhost/chromium:test', instanceId: 'unit', podman: fake.podman, actionTimeoutMs: 50, stopGraceMs: 50 }),
       allowDataUrlsForTest: true,
     });
     assert.ok((await registry.open('s1', 'data:text/html,x')).ok);
-    const result = action === 'click' ? await registry.click('s1', { x: 10, y: 10 }) : await registry.type('s1', { selector: '#field', text: 'agent' });
+    const result = action === 'click' ? await approvedGesture(registry, 's1', { action: 'click', hint: { x: 10, y: 10 } }) : await approvedGesture(registry, 's1', { action: 'type', hint: { selector: '#field' }, text: 'agent' });
     assert.equal(code(result), 'timeout');
     const lease = await registry.requestTakeover('s1', { controllerId: 'alice' });
-    assert.ok(lease.ok, 'the person gets the session while mousePressed is still unanswered');
+    assert.ok(lease.ok, 'the person gets the session while the check is still unanswered');
     fake.answer();
     await tick(50);
-    const after = fake.seen.map(({ method, params }) => `${method} ${(params?.type as string) ?? ''}`.trim());
-    assert.equal(after.filter(step => step === 'Input.dispatchMouseEvent mousePressed').length, 1);
-    assert.deepEqual(after.filter(step => step === 'Input.dispatchMouseEvent mouseReleased' || step === 'Input.insertText'), [], `${action}: nothing follows the late reply`);
+    assert.equal(fake.seen.filter(step => step === 'Accessibility.getPartialAXTree').length, 2);
+    assert.deepEqual(fake.seen.filter(step => step === 'gesture' || step.startsWith('Input.')), [], `${action}: nothing follows the late reply`);
+    const released = await registry.releaseTakeover('s1', { reason: 'release', leaseId: lease.value.leaseId });
+    assert.deepEqual(released.ok && released.value.uncertain, [], `${action}: a step stopped before its gesture is not uncertain`);
+    await registry.closeAll();
+  }
+});
+
+test('an agent gesture whose command times out is recorded uncertain, sent once, and never followed by another', async () => {
+  for (const action of ['click', 'type'] as const) {
+    const fake = slowCdpPodman('gesture', 1, action === 'click' ? 'button' : 'textbox');
+    const registry = createBrowserSessionRegistry({
+      driver: podmanSessionDriver({ image: 'localhost/chromium:test', instanceId: 'unit', podman: fake.podman, actionTimeoutMs: 50, stopGraceMs: 50 }),
+      allowDataUrlsForTest: true,
+    });
+    assert.ok((await registry.open('s1', 'data:text/html,x')).ok);
+    const result = action === 'click' ? await approvedGesture(registry, 's1', { action: 'click', hint: { selector: '#ok' } }) : await approvedGesture(registry, 's1', { action: 'type', hint: { selector: '#field' }, text: 'agent' });
+    assert.equal(code(result), 'timeout');
+    const lease = await registry.requestTakeover('s1', { controllerId: 'alice' });
+    assert.ok(lease.ok);
+    fake.answer();
+    await tick(50);
+    const released = await registry.releaseTakeover('s1', { reason: 'release', leaseId: lease.value.leaseId });
+    assert.deepEqual(released.ok && released.value.uncertain.map(entry => [entry.action, entry.status]), [[action, 'unknown']]);
+    assert.deepEqual(fake.seen.filter(step => step === 'gesture' || step.startsWith('Input.')), ['gesture'], `${action}: one gesture, and no global input`);
     await registry.closeAll();
   }
 });
@@ -613,28 +649,25 @@ test('a close while the suspend rollback fails to thaw answers closed and never 
   assert.deepEqual(modes.slice(modes.indexOf('closed')).filter(mode => mode === 'paused'), [], `modes: ${modes.join(',')}`);
 });
 
-test('a takeover ends the PC approval before it publishes pausing_agent, awake or woken from sleep, so a late refusal finds nothing', async () => {
+test('a takeover ends the PC approval before it publishes pausing_agent, awake or woken by the inspection, so a late refusal finds nothing', async () => {
   for (const asleep of [false, true]) {
     const registry = registryOver(fakeDriver());
     await opened(registry);
-    const ask = () => registry.askApproval('s1', { action: 'click', detail: 'Cliquer sur « #payer »' });
-    let asking = asleep ? undefined : ask();
     if (asleep) assert.ok((await registry.suspend('s1')).ok);
+    const asking = askClick(registry, 's1', '#payer');
+    await until(() => registry.info('s1')?.approval != null);
+    assert.equal(registry.info('s1')?.mode, 'observing', 'the inspection woke a sleeping session before the PC was asked');
     const seen: string[] = [];
     const refusals: string[] = [];
-    let shown: string | undefined = registry.info('s1')?.approval?.id;
+    const shown = registry.info('s1')?.approval?.id;
     registry.onChange(id => {
       const now = registry.info(id)!;
       seen.push(`${now.mode} approval=${now.approval !== null}`);
-      if (now.mode === 'observing' && !now.approval && !asking) {
-        asking = ask();
-        shown = registry.info(id)?.approval?.id;
-      }
       if (now.mode === 'pausing_agent' && shown) refusals.push(code(registry.decideApproval(id, shown, false)));
     });
     const lease = await registry.requestTakeover('s1', { controllerId: 'alice' });
     assert.ok(lease.ok, JSON.stringify(lease));
-    assert.ok(asking && shown, 'the agent asked the PC before the takeover');
+    assert.ok(shown, 'the agent asked the PC before the takeover');
     assert.equal(code(await asking), 'human_control', 'the takeover, not a late refusal, ends the agent wait');
     assert.deepEqual(refusals, ['not_found'], 'a refusal sent from the pausing_agent update finds no approval');
     assert.deepEqual(seen.slice(seen.findIndex(entry => entry.startsWith('pausing_agent'))), ['pausing_agent approval=false', 'control approval=false'], `asleep=${asleep}: ${seen.join(', ')}`);
@@ -658,32 +691,46 @@ function freezeHeld(fake: ReturnType<typeof fakeDriver>, froze = true) {
   return held;
 }
 
-test('the Bot cannot ask the PC while Podman freezes the session, awake or right after an approval woke it', async () => {
-  for (const asleep of [false, true]) {
-    const fake = fakeDriver();
-    const registry = registryOver(fake);
-    await opened(registry);
-    if (asleep) assert.ok((await registry.suspend('s1')).ok);
-    const held = freezeHeld(fake);
-    const seen: string[] = [];
-    let suspending = asleep ? undefined : registry.suspend('s1');
-    registry.onChange(id => {
-      const now = registry.info(id)!;
-      seen.push(`${now.mode} approval=${now.approval !== null}`);
-      if (now.mode === 'observing') suspending ??= registry.suspend(id);
-    });
-    if (!asleep) await until(() => held.freezing);
-    const asking = registry.askApproval('s1', { action: 'click', detail: 'Cliquer sur « #payer »' }, undefined, 200);
-    await until(() => held.freezing);
-    await tick();
-    assert.equal(registry.info('s1')?.approval, null, `asleep=${asleep}: no approval opens while the container freezes`);
-    held.freeze();
-    assert.equal(code(await suspending!), 'ok');
-    assert.equal(code(await asking), 'busy', `asleep=${asleep}`);
-    assert.deepEqual(seen.filter(entry => entry.endsWith('approval=true')), [], `asleep=${asleep}: ${seen.join(', ')}`);
-    assert.equal(registry.info('s1')?.mode, 'paused');
-    await registry.closeAll();
-  }
+test('the Bot cannot ask the PC while Podman freezes the session: the inspection is refused busy and reads nothing', async () => {
+  const fake = fakeDriver();
+  const registry = registryOver(fake);
+  await opened(registry);
+  const held = freezeHeld(fake);
+  const seen: string[] = [];
+  registry.onChange(id => {
+    const now = registry.info(id)!;
+    seen.push(`${now.mode} approval=${now.approval !== null}`);
+  });
+  const suspending = registry.suspend('s1');
+  await until(() => held.freezing);
+  const asking = askClick(registry, 's1', '#payer', undefined, 200);
+  await tick();
+  assert.equal(registry.info('s1')?.approval, null, 'no approval opens while the container freezes');
+  held.freeze();
+  assert.equal(code(await suspending), 'ok');
+  assert.equal(code(await asking), 'busy');
+  assert.deepEqual(seen.filter(entry => entry.endsWith('approval=true')), [], seen.join(', '));
+  assert.equal(registry.info('s1')?.mode, 'paused');
+  await registry.closeAll();
+});
+
+test('a freeze asked in the update that wakes a session for an inspection is refused busy, and the PC is then asked on an awake session', async () => {
+  const fake = fakeDriver();
+  const registry = registryOver(fake);
+  await opened(registry);
+  assert.ok((await registry.suspend('s1')).ok);
+  let suspending: Promise<SessionResult<unknown>> | undefined;
+  registry.onChange(id => {
+    if (registry.info(id)?.mode === 'observing') suspending ??= registry.suspend(id);
+  });
+  const asking = askClick(registry, 's1', '#payer', undefined, 200);
+  await until(() => registry.info('s1')?.approval != null);
+  assert.equal(code(await suspending!), 'busy', 'the inspection holds the session it woke');
+  assert.equal(registry.info('s1')?.mode, 'observing');
+  assert.equal(fake.count('pause '), 1, 'only the first freeze reached Podman');
+  registry.decideApproval('s1', registry.info('s1')!.approval!.id, false);
+  assert.equal(code(await asking), 'denied');
+  await registry.closeAll();
 });
 
 test('a freeze and a thaw that Podman both fail to confirm close the session: never paused, no lease, nothing reaches the page', async () => {
@@ -763,14 +810,34 @@ test('an unconfirmed freeze followed by a confirmed thaw keeps the session usabl
 test('a request made from the paused notification can wake the session and ask the PC', async () => {
   const registry = registryOver(fakeDriver());
   await opened(registry);
-  let asking: Promise<SessionResult> | undefined;
+  let asking: Promise<SessionResult<unknown>> | undefined;
   registry.onChange(id => {
     const state = registry.info(id);
-    if (state?.mode === 'paused') asking = registry.askApproval(id, { action: 'click', detail: 'Test' }, undefined, 500);
+    if (state?.mode === 'paused') asking = askClick(registry, id, '#ok', undefined, 500);
     if (state?.approval) registry.decideApproval(id, state.approval.id, true);
   });
   assert.equal(code(await registry.suspend('s1')), 'ok');
   assert.ok(asking);
   assert.equal(code(await asking), 'ok');
   await registry.closeAll();
+});
+
+
+test('an ignored, incompatible or unrelated accessibility node cannot prompt for a click', async () => {
+  for (const [role, ignored, nodeId] of [['button', true, 7], ['textbox', false, 7], ['button', false, 8]] as const) {
+    const fake = slowCdpPodman('unused', 1, role, ignored, nodeId);
+    const registry = createBrowserSessionRegistry({
+      driver: podmanSessionDriver({ image: 'localhost/chromium:test', instanceId: 'unit', podman: fake.podman }),
+      allowDataUrlsForTest: true,
+    });
+    try {
+      assert.ok((await registry.open('s1', 'data:text/html,x')).ok);
+      const result = await registry.inspect('s1', { action: 'click', hint: { selector: '#go' } });
+      assert.equal(code(result), 'bad_target');
+      assert.equal(registry.info('s1')?.approval, null);
+      assert.equal(fake.seen.includes('gesture'), false);
+    } finally {
+      await registry.closeAll();
+    }
+  }
 });
