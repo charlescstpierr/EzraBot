@@ -284,7 +284,7 @@ const overflow = (page: Page) =>
     };
   });
 
-test("la mascotte se tient à gauche des réponses, en bas de la bulle, seuls les yeux de la réponse en cours bougent, et à 390 px rien ne déborde", async ({
+test("la mascotte ouvre chaque réponse à gauche du nom, seuls les yeux de la réponse en cours bougent, et à 390 px rien ne déborde", async ({
   page,
   lab,
 }) => {
@@ -292,12 +292,21 @@ test("la mascotte se tient à gauche des réponses, en bas de la bulle, seuls le
   const second = await historyThenAsk(lab);
 
   const reply = page.locator(".ez-chat-row-assistant").first();
+  // As in the 15 December prototype: face, then name on the first line; the text starts under that line.
   const avatar = await reply.locator("> .mascot").boundingBox();
   const bubble = await reply.locator(".ez-chat-message").boundingBox();
-  expect(avatar!.x + avatar!.width).toBeLessThanOrEqual(bubble!.x);
+  const name = await reply.locator(".ez-chat-author strong").boundingBox();
+  const text = await reply
+    .locator(".ez-chat-message > .markdown")
+    .boundingBox();
+  expect(Math.abs(avatar!.y - bubble!.y)).toBeLessThanOrEqual(1);
+  expect(avatar!.x + avatar!.width).toBeLessThanOrEqual(name!.x);
   expect(
-    Math.abs(avatar!.y + avatar!.height - bubble!.y - bubble!.height),
-  ).toBeLessThanOrEqual(1);
+    Math.abs(avatar!.y + avatar!.height / 2 - name!.y - name!.height / 2),
+  ).toBeLessThanOrEqual(4);
+  expect(text!.y).toBeGreaterThanOrEqual(avatar!.y + avatar!.height);
+  // On a computer the text lines up after the face.
+  expect(Math.abs(text!.x - (avatar!.x + 44))).toBeLessThanOrEqual(1);
   await expect(reply.locator(".ez-chat-author .mascot")).toHaveCount(0);
   const sentRow = page.locator(".ez-chat-row-user").first();
   await expect(sentRow.locator("> .mascot")).toHaveCount(0);
@@ -353,8 +362,8 @@ test("la mascotte se tient à gauche des réponses, en bas de la bulle, seuls le
       }),
     );
   expect(sizes).toEqual([
-    { width: 32, height: 29 },
-    { width: 32, height: 29 },
+    { width: 36, height: 32 },
+    { width: 36, height: 32 },
   ]);
   expect(await overflow(page)).toEqual({ page: 0, thread: 0 });
 

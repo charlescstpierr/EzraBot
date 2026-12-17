@@ -2,6 +2,18 @@ import { test, expect, type Page } from "@playwright/test";
 
 const botList = (page: Page) =>
   page.getByRole("list", { name: "Bots", exact: true });
+/** On a phone the Bots page sits behind « Plus », with every page that has no tab. */
+async function openBots(page: Page, width: number) {
+  if (width < 701)
+    await page
+      .getByRole("navigation", { name: "Onglets" })
+      .getByRole("button", { name: "Plus, toutes les pages" })
+      .click();
+  await page
+    .getByRole("button", { name: "Bots", exact: true })
+    .filter({ visible: true })
+    .click();
+}
 
 for (const viewport of [
   { width: 1280, height: 860 },
@@ -21,10 +33,7 @@ for (const viewport of [
     });
     await page.setViewportSize(viewport);
     await page.goto("/");
-    await page
-      .getByRole("button", { name: "Bots", exact: true })
-      .filter({ visible: true })
-      .click();
+    await openBots(page, viewport.width);
     const list = botList(page);
     await list.getByRole("button", { name: "Mino", exact: true }).click();
     const pixel = list.getByRole("button", { name: "Pixel", exact: true });
@@ -66,10 +75,7 @@ for (const viewport of [
     expect(sent.filter((type) => type !== "bot.select")).toEqual([]);
     // The specs after this one start on Mino, as on a fresh server.
     await botList(page).waitFor({ state: "detached" });
-    await page
-      .getByRole("button", { name: "Bots", exact: true })
-      .filter({ visible: true })
-      .click();
+    await openBots(page, viewport.width);
     await botList(page)
       .getByRole("button", { name: "Mino", exact: true })
       .click();

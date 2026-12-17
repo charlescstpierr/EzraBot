@@ -27,10 +27,7 @@ import {
   Users,
   CalendarClock,
   Bell,
-  FileText,
-  Lightbulb,
-  SquareCheck,
-  LayoutGrid,
+  Search,
   type LucideIcon,
 } from "lucide-react";
 import type { CommandOf, MessageView } from "../server/src/protocol";
@@ -144,25 +141,30 @@ function sectionOf(page: Route["page"]): Section | null {
       return page;
   }
 }
-/** The tabs at the foot of the phone screen. Change this list to change them: every page also stays in the ☰ menu. */
+/** The tabs at the foot of the phone screen, before « Plus », which opens the ☰ menu with every page. */
 const PHONE_TABS: readonly {
   id: Section;
+  /** The page's name. */
   label: string;
-  /** The word under the icon when the whole name does not fit. It stays a part of `label`, the name read aloud. */
-  short?: string;
+  /** The word under the icon. The name read aloud always holds it. */
+  short: string;
   Icon: LucideIcon;
 }[] = [
-  { id: "chat", label: "Conversation", Icon: MessageCircle },
+  { id: "chat", label: "Conversation", short: "Fil", Icon: MessageCircle },
+  { id: "inbox", label: "À votre tour", short: "À toi", Icon: Bell },
+  { id: "missions", label: "Missions", short: "Missions", Icon: Sparkles },
   {
     id: "results",
     label: "Tous mes résultats",
     short: "Résultats",
-    Icon: FileText,
+    Icon: BookOpen,
   },
-  { id: "projects", label: "Projets", Icon: Lightbulb },
-  { id: "inbox", label: "À votre tour", Icon: SquareCheck },
-  { id: "characters", label: "Bots", Icon: LayoutGrid },
 ];
+/** The name read aloud: the word on screen first, then the page's name when it says more. */
+const tabName = (short: string, label: string) =>
+  label.toLowerCase().includes(short.toLowerCase())
+    ? label
+    : `${short}, ${label}`;
 
 /** Without the live stream, or while something moves without a new revision, the page reads the view this often. */
 const POLL_MS = 1200;
@@ -651,12 +653,23 @@ function App() {
     }
   }, [view, drafts, outbox, book, route]);
   const drawer = useRef<HTMLElement>(null),
-    menuButton = useRef<HTMLButtonElement>(null);
-  /** The phone menu takes the focus, closes on Escape or on a wider window, and gives the focus back to ☰. */
+    menuButton = useRef<HTMLButtonElement>(null),
+    /** The phone menu opens on the search field rather than on its close button. */
+    menuSearch = useRef(false);
+  /** The phone menu takes the focus, closes on Escape or on a wider window, and gives the focus back to the button that opened it. */
   useEffect(() => {
     if (!sidebar) return;
-    const opener = menuButton.current;
-    drawer.current?.querySelector<HTMLElement>(".mobile-close")?.focus();
+    const active = document.activeElement;
+    const opener =
+      active instanceof HTMLElement && active !== document.body
+        ? active
+        : menuButton.current;
+    drawer.current
+      ?.querySelector<HTMLElement>(
+        menuSearch.current ? ".ez-search-field input" : ".mobile-close",
+      )
+      ?.focus();
+    menuSearch.current = false;
     const key = (e: KeyboardEvent) => {
       if (e.key === "Escape" && !e.defaultPrevented) setSidebar(false);
     };
@@ -807,6 +820,17 @@ function App() {
     else if (id === "characters")
       go({ page: "characters", botId: view?.activeBotId || undefined });
     else go({ page: "carnet" });
+  }
+  /** The search field lives in the menu: on a phone the menu opens on it. */
+  function openSearch() {
+    if (window.innerWidth >= 701)
+      drawer.current
+        ?.querySelector<HTMLInputElement>(".ez-search-field input")
+        ?.focus();
+    else {
+      menuSearch.current = true;
+      setSidebar(true);
+    }
   }
   function openHome() {
     const bot = view?.bots.find((b) => b.id === "mino");
@@ -977,6 +1001,26 @@ function App() {
             )}
           </div>
           <div className="header-right">
+            {view && (
+              <button
+                type="button"
+                className="icon"
+                aria-label="Rechercher"
+                title="Rechercher"
+                onClick={openSearch}
+              >
+                <Search size={18} aria-hidden="true" />
+              </button>
+            )}
+            <button
+              type="button"
+              className="icon"
+              aria-label="Ouvrir les préférences"
+              title="Préférences"
+              onClick={() => setDialog("settings")}
+            >
+              <Settings size={18} aria-hidden="true" />
+            </button>
             <div id="ez-desktop-update" />
             <div id="ez-header-slot" />
           </div>
@@ -1173,13 +1217,17 @@ function App() {
                 type="button"
                 className={selected ? "selected" : undefined}
                 aria-current={selected ? "page" : undefined}
-                aria-label={waiting ? `${label}, ${waiting} en attente` : label}
+                aria-label={
+                  waiting
+                    ? `${tabName(short, label)}, ${waiting} en attente`
+                    : tabName(short, label)
+                }
                 title={label}
                 onClick={() => openPage(id)}
               >
-                <Icon size={20} aria-hidden="true" />
+                <Icon size={18} aria-hidden="true" />
                 <span className="tab-label" aria-hidden="true">
-                  {short ?? label}
+                  {short}
                 </span>
                 {waiting > 0 && (
                   <span className="tab-count" aria-hidden="true">
@@ -1189,6 +1237,18 @@ function App() {
               </button>
             );
           })}
+          <button
+            type="button"
+            aria-label="Plus, toutes les pages"
+            aria-expanded={sidebar}
+            title="Toutes les pages"
+            onClick={() => setSidebar(true)}
+          >
+            <Menu size={18} aria-hidden="true" />
+            <span className="tab-label" aria-hidden="true">
+              Plus
+            </span>
+          </button>
         </nav>
       </main>
       {dialog && (

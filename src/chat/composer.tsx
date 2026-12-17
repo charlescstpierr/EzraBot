@@ -1011,7 +1011,10 @@ export function ChatComposer({
         draftAtRisk={draftStatus !== "durable"}
       />
       {network && hasText && !pending && !busy && (
-        <p className="ez-attach-note" role="status">
+        <p
+          className={`ez-attach-note ez-chat-network-${network}`}
+          role="status"
+        >
           {NETWORK_NOTES[network]}
         </p>
       )}

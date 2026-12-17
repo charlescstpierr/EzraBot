@@ -1,6 +1,13 @@
 import { test, expect } from "@playwright/test";
 
-const TABS = ["Conversation", "Tous mes résultats", "Projets", "À votre tour", "Bots"];
+// Fil, À toi, Missions, Résultats, then « Plus », which opens the menu with every page.
+const TABS = [
+  "Fil, Conversation",
+  "À toi, À votre tour",
+  "Missions",
+  "Tous mes résultats",
+  "Plus, toutes les pages",
+];
 
 test("la barre d’onglets n’existe que sur téléphone, ouvre chaque page à la souris et au clavier, et s’efface sous le menu ou sur un écran bas", async ({
   page,
@@ -16,6 +23,11 @@ test("la barre d’onglets n’existe que sur téléphone, ouvre chaque page à 
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(bar).toBeVisible();
   await expect(bar.getByRole("button")).toHaveCount(TABS.length);
+  // A decision that waits adds its count after the name.
+  for (const [index, name] of TABS.entries())
+    await expect(bar.getByRole("button").nth(index)).toHaveAccessibleName(
+      new RegExp(`^${name}(, \\d+ en attente)?$`),
+    );
   // The bar sits under the composer, at the foot of the screen.
   const composer = await page.locator(".ez-chat-composer").boundingBox();
   const tabs = await bar.boundingBox();
@@ -26,14 +38,13 @@ test("la barre d’onglets n’existe que sur téléphone, ouvre chaque page à 
     "page",
   );
   for (const [name, title] of [
-    ["Tous mes résultats", "Tous mes résultats"],
-    ["Projets", "Projets"],
     ["À votre tour", "À votre tour"],
-    ["Bots", "Bots"],
+    ["Missions", "Missions"],
+    ["Tous mes résultats", "Tous mes résultats"],
   ]) {
-    await bar.getByRole("button", { name: new RegExp(`^${name}`) }).click();
+    await bar.getByRole("button", { name }).click();
     await expect(page.locator("main > header strong").first()).toHaveText(title);
-    await expect(bar.getByRole("button", { name: new RegExp(`^${name}`) })).toHaveAttribute(
+    await expect(bar.getByRole("button", { name })).toHaveAttribute(
       "aria-current",
       "page",
     );
@@ -45,9 +56,9 @@ test("la barre d’onglets n’existe que sur téléphone, ouvre chaque page à 
   // The tabs work from the keyboard.
   await bar.getByRole("button", { name: "Conversation" }).focus();
   await page.keyboard.press("Tab");
-  await expect(bar.getByRole("button", { name: "Tous mes résultats" })).toBeFocused();
+  await expect(bar.getByRole("button", { name: "À votre tour" })).toBeFocused();
   await page.keyboard.press("Enter");
-  await expect(page.locator("main > header strong").first()).toHaveText("Tous mes résultats");
+  await expect(page.locator("main > header strong").first()).toHaveText("À votre tour");
   await bar.getByRole("button", { name: "Conversation" }).click();
   await expect(message).toBeVisible();
 
@@ -84,11 +95,11 @@ test("sur téléphone, chaque onglet montre son nom entier sous l’icône, et l
       }),
     );
     expect(tabs.map((t) => t.shown)).toEqual([
-      "Conversation",
+      "Fil",
+      "À toi",
+      "Missions",
       "Résultats",
-      "Projets",
-      "À votre tour",
-      "Bots",
+      "Plus",
     ]);
     for (const tab of tabs) {
       // The word on screen is a part of the name read aloud.
@@ -98,7 +109,7 @@ test("sur téléphone, chaque onglet montre son nom entier sous l’icône, et l
     }
   }
   // A count that comes or goes leaves the name of its tab in place.
-  const inbox = bar.getByRole("button", { name: /^À votre tour/ });
+  const inbox = bar.getByRole("button", { name: /À votre tour/ });
   const place = () =>
     inbox.locator(".tab-label").evaluate((el) => {
       const box = el.getBoundingClientRect();
@@ -191,3 +202,65 @@ for (const mode of ["absent", "ancien"]) {
     await expect(page.locator(".sidebar")).toBeHidden();
   });
 }
+
+test("« Plus » ouvre le menu de toutes les pages et lui rend le focus ; l’en-tête ouvre la recherche et les préférences", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/");
+  const message = page.getByRole("textbox", { name: "Message", exact: true });
+  await expect(message).toBeEnabled();
+  const bar = page.getByRole("navigation", { name: "Onglets" });
+  const more = bar.getByRole("button", { name: "Plus, toutes les pages" });
+  const sidebar = page.locator(".sidebar");
+  await expect(more).toHaveAttribute("aria-expanded", "false");
+
+  // Every page that has no tab stays one tap away in the menu.
+  await more.click();
+  await expect(
+    sidebar.getByRole("button", { name: "Fermer le menu" }),
+  ).toBeFocused();
+  for (const name of ["Conversation", "Projets", "Carnet", "Bots", "Routines"])
+    await expect(
+      sidebar.getByRole("button", { name, exact: true }),
+    ).toBeVisible();
+  await expect(
+    sidebar.getByRole("button", { name: /^Préférences/ }),
+  ).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(sidebar).toBeHidden();
+  await expect(more).toBeFocused();
+  await expect(more).toHaveAttribute("aria-expanded", "false");
+
+  await more.click();
+  await sidebar.getByRole("button", { name: "Projets", exact: true }).click();
+  await expect(page.locator("main > header strong").first()).toHaveText(
+    "Projets",
+  );
+  await expect(bar.locator("[aria-current]")).toHaveCount(0);
+
+  // On a phone the search opens the menu on its field; Escape gives the focus back to the header.
+  const search = page
+    .locator("main > header")
+    .getByRole("button", { name: "Rechercher" });
+  await search.click();
+  await expect(
+    sidebar.getByRole("textbox", { name: "Rechercher" }),
+  ).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(sidebar).toBeHidden();
+  await expect(search).toBeFocused();
+
+  const dialog = page.getByRole("dialog", { name: "Préférences et connexion" });
+  await page.getByRole("button", { name: "Ouvrir les préférences" }).click();
+  await expect(dialog).toBeVisible();
+  await page.getByRole("button", { name: "Fermer", exact: true }).click();
+  await expect(dialog).toBeHidden();
+
+  // On a computer the menu is always there: the search button goes straight to its field.
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await search.click();
+  await expect(
+    sidebar.getByRole("textbox", { name: "Rechercher" }),
+  ).toBeFocused();
+});

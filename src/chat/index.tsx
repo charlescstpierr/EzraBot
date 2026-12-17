@@ -360,7 +360,7 @@ const MessageRow = memo(
     return (
       <div className={`ez-chat-row ez-chat-row-${m.role}`}>
         {m.role === "assistant" && authorShape && authorColor && (
-          <Mascot shape={authorShape} color={authorColor} size={32} />
+          <Mascot shape={authorShape} color={authorColor} size={36} />
         )}
         <article
           data-message-id={m.id}
@@ -869,7 +869,7 @@ function Thread({
                 <Mascot
                   shape={author.shape}
                   color={author.color}
-                  size={32}
+                  size={36}
                   live={
                     p.workId !== animatedReply
                       ? undefined

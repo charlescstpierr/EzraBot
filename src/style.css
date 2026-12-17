@@ -64,6 +64,7 @@
 :root {
   font-family:
     Inter,
+    system-ui,
     -apple-system,
     BlinkMacSystemFont,
     "Segoe UI",
@@ -135,7 +136,7 @@ svg {
   min-height: 500px;
 }
 .sidebar {
-  width: 248px;
+  width: 216px;
   flex: none;
   background: var(--ez-sidebar);
   border-right: 1px solid var(--ez-sidebar-border);
@@ -151,7 +152,7 @@ svg {
   font-size: 23px;
   font-weight: 750;
   letter-spacing: -1.2px;
-  margin: 0 10px 22px;
+  margin: 0 10px 20px;
   color: var(--ez-foreground);
 }
 .brand-icon {
@@ -195,7 +196,7 @@ svg {
   width: 100%;
   min-height: 44px;
   gap: 11px;
-  padding: 8px 12px;
+  padding: 8px 13px;
   align-items: center;
   font-size: 14px;
   font-weight: 500;
@@ -237,10 +238,10 @@ svg {
   font-size: 11px;
   letter-spacing: 1.2px;
   color: var(--ez-subtle-foreground);
-  margin: 20px 12px 6px;
+  margin: 20px 12px 5px;
   display: flex;
   justify-content: space-between;
-  font-weight: 650;
+  font-weight: 700;
 }
 .section-label span {
   letter-spacing: 0;
@@ -328,8 +329,8 @@ main {
   position: relative;
 }
 main > header {
-  height: 64px;
-  padding: 0 24px;
+  height: 67px;
+  padding: 0 22px;
   border-bottom: 1px solid var(--ez-sidebar-border);
   display: flex;
   gap: 12px;
@@ -341,7 +342,7 @@ main > header {
 .header-right {
   display: flex;
   align-items: center;
-  gap: 16px;
+  gap: 9px;
 }
 /* Un nom long se coupe ; « ··· » garde toujours sa place. */
 .header-left {
@@ -353,6 +354,7 @@ main > header {
 }
 .header-left > strong {
   font-size: 15px;
+  font-weight: 650;
 }
 .bot-title {
   position: relative;
@@ -400,7 +402,10 @@ main > header {
   color: var(--ez-muted-foreground);
 }
 .header-right .icon {
-  color: var(--ez-muted-foreground);
+  width: 44px;
+  height: 44px;
+  border-radius: 12px;
+  color: var(--ez-foreground);
 }
 #ez-desktop-update {
   display: contents;
@@ -800,21 +805,38 @@ pre {
   animation: pulse 1.3s infinite;
 }
 .error {
-  margin: 12px 24px 0;
-  padding: 9px 14px;
+  width: min(100% - 52px, 668px);
+  margin: 14px auto 0;
+  padding: 11px 15px;
   background: var(--ez-warning-surface);
   color: var(--ez-warning-foreground);
-  border: 1px solid var(--ez-border);
-  border-radius: 8px;
-  font-size: 12px;
+  border: 1px solid
+    color-mix(in srgb, var(--ez-warning) 35%, var(--ez-warning-surface));
+  border-radius: 15px;
+  font-size: 14px;
+  gap: 10px;
   display: flex;
   align-items: center;
   justify-content: space-between;
 }
+/* Every page reads in one column, 720 px at most with its margins, under the header. */
 .content-page {
-  padding: 52px 55px;
+  width: min(100%, 720px);
+  margin: 0 auto;
+  padding: 36px 26px;
   overflow: auto;
   flex: 1;
+}
+.app-page :where(h1) {
+  font-size: 27px;
+  line-height: 1.17;
+  letter-spacing: -1px;
+  font-weight: 700;
+}
+.app-page :where(h2) {
+  font-size: 20px;
+  line-height: 1.25;
+  letter-spacing: -0.5px;
 }
 .page-heading {
   display: flex;
@@ -939,14 +961,8 @@ pre {
   background: var(--ez-warning-surface);
   color: var(--ez-warning-foreground);
 }
-.carnet-page {
-  padding-inline: max(55px, calc((100% - 860px) / 2));
-}
 .carnet-page h1 {
   margin: 0 0 20px;
-  font-size: 29px;
-  font-weight: 600;
-  letter-spacing: -0.5px;
 }
 .publication {
   border: 1px solid var(--ez-border);
@@ -1220,22 +1236,11 @@ pre {
   .welcome h1 {
     font-size: 42px;
   }
-  .sidebar {
-    width: 264px;
-  }
   .suggestions {
     margin-top: 50px;
   }
 }
 @media (max-width: 1000px) {
-  .sidebar {
-    width: 225px;
-    padding-left: 12px;
-    padding-right: 12px;
-  }
-  .brand {
-    font-size: 23px;
-  }
   .local-label {
     display: none;
   }
@@ -1258,15 +1263,42 @@ pre {
   .composer-area {
     width: calc(100% - 40px);
   }
-  .content-page {
-    padding: 35px 25px;
-  }
   .page-heading {
     flex-direction: column;
     align-items: flex-start;
   }
   .welcome-note {
     margin-top: 20px;
+  }
+}
+/* A narrow window keeps the menu, smaller: the page keeps its column. */
+@media (max-width: 850px) {
+  .sidebar {
+    width: 168px;
+    padding: 14px 7px 0;
+  }
+  .brand {
+    font-size: 21px;
+  }
+  .nav-item,
+  .settings,
+  .sidebar .ez-search-field {
+    gap: 7px;
+    padding: 7px;
+  }
+  .nav-item,
+  .settings,
+  .sidebar .ez-search-field input {
+    font-size: 13px;
+  }
+  main > header {
+    padding: 0 16px;
+  }
+  .content-page {
+    padding: 19px;
+  }
+  .error {
+    width: min(100% - 38px, 668px);
   }
 }
 @media (max-width: 700px) {
@@ -1281,7 +1313,7 @@ pre {
     position: fixed;
     z-index: 22;
     inset: 0 auto 0 0;
-    width: min(280px, calc(100vw - 56px));
+    width: min(235px, calc(100vw - 56px));
     padding-top: 22px;
     box-shadow: 0 12px 40px #0000002e;
     animation: drawer-in 0.18s ease-out;
@@ -1304,26 +1336,19 @@ pre {
   .menu {
     display: inline-flex;
   }
-  .header-left {
-    gap: 4px;
-  }
   main > header {
-    height: 56px;
-    padding: 0 8px;
+    height: 57px;
+    padding: 0 10px;
   }
   main > header .icon {
     width: 44px;
     height: 44px;
   }
-  .header-right {
-    gap: 2px;
+  .header-left {
+    gap: 6px;
   }
-  .header-left .bot-title {
-    position: absolute;
-    left: 50%;
-    transform: translateX(-50%);
-    /* Laisse la place du bouton de menu et de « ··· » ; un nom long se coupe. */
-    max-width: calc(100% - 128px);
+  .header-right {
+    gap: 0;
   }
   .welcome {
     padding: 28px 23px 25px;
@@ -1397,7 +1422,10 @@ pre {
     max-width: 90%;
   }
   .content-page {
-    padding: 32px 20px;
+    padding: 17px 13px;
+  }
+  .app-page :where(h1) {
+    font-size: 23px;
   }
   .page-heading h1 {
     font-size: 27px;
@@ -1428,8 +1456,9 @@ pre {
     padding: 9px;
   }
   .error {
-    margin: 8px 12px 0;
-    font-size: 11px;
+    width: calc(100% - 26px);
+    margin-top: 12px;
+    font-size: 14px;
   }
   .composer-area {
     padding-bottom: env(safe-area-inset-bottom);
@@ -1440,9 +1469,8 @@ pre {
   .tab-bar {
     display: flex;
     flex: none;
-    gap: 2px;
-    margin-top: 6px;
-    padding: 5px 4px calc(5px + env(safe-area-inset-bottom));
+    justify-content: space-around;
+    padding: 5px 5px calc(5px + env(safe-area-inset-bottom));
     border-top: 1px solid var(--ez-sidebar-border);
     background: var(--ez-background);
   }
@@ -1454,25 +1482,25 @@ pre {
     position: relative;
     flex: 1 1 0;
     min-width: 0;
-    min-height: 52px;
+    min-height: 46px;
     display: flex;
     flex-direction: column;
     align-items: center;
     justify-content: center;
     gap: 3px;
-    padding: 4px 1px;
+    padding: 5px;
     border: 0;
     border-radius: 12px;
     background: transparent;
-    color: var(--ez-muted-foreground);
-    font-size: 10.5px;
-    font-weight: 600;
-    letter-spacing: -0.1px;
-    line-height: 1.2;
+    color: var(--ez-foreground);
+    font-size: 10px;
+    font-weight: 550;
+    line-height: 1.48;
   }
   .tab-bar button.selected {
     background: var(--ez-accent-surface);
     color: var(--ez-accent-foreground);
+    font-weight: 650;
   }
   .tab-label {
     max-width: 100%;
@@ -1495,13 +1523,6 @@ pre {
     font-weight: 650;
     line-height: 18px;
     text-align: center;
-  }
-}
-/* Under 360 px the tabs share the width by the length of their names, so « Conversation » stays whole. */
-@media (max-width: 359px) {
-  .tab-bar button {
-    flex-basis: auto;
-    min-width: 48px;
   }
 }
 /* A short screen, such as a phone on its side, keeps its height for the conversation: the ☰ menu has every page.
@@ -1530,8 +1551,40 @@ pre {
   padding: 8px 10px;
 }
 .sidebar .section-label {
-  margin-top: 24px;
-  margin-bottom: 10px;
+  margin-top: 20px;
+  margin-bottom: 5px;
+}
+/* The search field opens the menu as its first row, with the pages' size and margins. */
+.sidebar .ez-search {
+  margin: 0 0 2px;
+}
+.sidebar .ez-search-field {
+  min-height: 44px;
+  gap: 11px;
+  padding: 8px 13px;
+  border-color: transparent;
+  border-radius: 12px;
+  background: none;
+  color: var(--ez-muted-foreground);
+}
+.sidebar .ez-search-field > span {
+  width: 18px;
+  font-size: 18px;
+  line-height: 1;
+  text-align: center;
+}
+.sidebar .ez-search-field:hover {
+  background: var(--ez-surface-hover);
+}
+.sidebar .ez-search-field:focus-within {
+  border-color: var(--ez-ring);
+  background: var(--ez-surface);
+}
+.sidebar .ez-search-field input {
+  font-size: 14px;
+}
+.sidebar .ez-search-field input::placeholder {
+  color: var(--ez-muted-foreground);
 }
 /* src/documents/documents.css keeps its own light colors. In dark mode these rules map them onto the tokens. */
 :root[data-theme="dark"]
