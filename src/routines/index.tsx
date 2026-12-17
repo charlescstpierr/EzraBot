@@ -676,7 +676,7 @@ export function RoutinesPage({
     <div className="content-page ez-routines">
       <h1>{creating ? "Nouvelle routine" : "Routines"}</h1>
       <p className="ez-routines-lead">
-        Une demande, à heure fixe, dans le fil d’un Bot de cet ordinateur.
+        Planifiez une demande dans le fil d’un Bot.
       </p>
       {creating ? (
         <RoutineForm

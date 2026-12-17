@@ -300,7 +300,7 @@ function BotChoice({
   return (
     <div className="ez-bots-head">
       <h1>Mes Bots</h1>
-      <p>Choisissez un Bot pour régler son nom, son rôle et son moteur.</p>
+      <p>Choisissez un Bot pour ouvrir son fil ou le configurer.</p>
       <ul className="ez-bot-choice" aria-label="Bots">
         {port.view.bots.map((bot) => {
           const chosen = bot.id === botId;
