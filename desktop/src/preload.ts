@@ -5,7 +5,25 @@ const VERSION_ARG = '--ezrabot-version=';
 
 const version = process.argv.find(arg => arg.startsWith(VERSION_ARG))?.slice(VERSION_ARG.length) ?? 'inconnue';
 
-contextBridge.exposeInMainWorld('ezrabotDesktop', Object.freeze({ version, platform: process.platform }));
+// The desktop mode of the chat: main checks the sender and the server checks the Bot and the thread. The page may ask
+// only after a real gesture of the person, so no script opens it alone. Channel names are repeated in main.ts.
+const MODE_ENTER = 'desktop:mode:enter';
+const MODE_LEAVE = 'desktop:mode:leave';
+const MODE_ENDED = 'desktop:mode:ended';
+const mode = Object.freeze({
+  enter: (botId: string, threadId: string): Promise<unknown> => navigator.userActivation.isActive
+    ? ipcRenderer.invoke(MODE_ENTER, String(botId), String(threadId))
+    : Promise.resolve({ ok: false, message: 'Ouvrez le mode bureau avec le bouton du chat.' }),
+  leave: (): Promise<unknown> => ipcRenderer.invoke(MODE_LEAVE),
+  /** Calls `listener` with `{ generation, reason }` each time the session ends. Returns the function that stops it. */
+  onEnded(listener: (ended: unknown) => void): () => void {
+    const relay = (_event: unknown, ended: unknown) => listener(ended);
+    ipcRenderer.on(MODE_ENDED, relay);
+    return () => { ipcRenderer.off(MODE_ENDED, relay); };
+  },
+});
+
+contextBridge.exposeInMainWorld('ezrabotDesktop', Object.freeze({ version, platform: process.platform, mode }));
 
 // The update button stays in this isolated world, inside a closed shadow root of the slot the page
 // leaves in its header (src/main.tsx). Page scripts cannot read it or press it: only a real click or key

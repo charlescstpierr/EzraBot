@@ -1,4 +1,6 @@
-import { app, dialog, ipcMain, Menu, net, safeStorage, session, shell, type BrowserWindow, type IpcMainEvent, type IpcMainInvokeEvent } from 'electron';
+import {
+  app, dialog, ipcMain, Menu, net, powerMonitor, safeStorage, session, shell, type BrowserWindow, type IpcMainEvent, type IpcMainInvokeEvent,
+} from 'electron';
 import { mkdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -8,6 +10,7 @@ import {
   backgroundAllowed, dataLayout, dataRoot, type DataLayout, DesktopConfigError, desktopPort, ENGINES_NOTICE, findEngines,
   preparePrivateDir, searchDirs, serverEnvironment, shouldWarnMissingEngines, xdgConfigHome,
 } from './env';
+import { createDesktopMode, MODE_CHANNELS, serveModeWindow } from './desktop-mode';
 import { createLogger } from './logger';
 import { notificationForEvent, showDesktopNotification } from './notifications';
 import { errorPage, startingPage } from './pages';
@@ -95,6 +98,14 @@ function run(): void {
   const engines = findEngines(env, home);
   let updater: Updater | null = null;
   let updateShown: UpdateView = { visible: false };
+  /** The desktop mode of the window: a conversation with the Bot of one thread, ended by any loss of the window or the server. */
+  const mode = createDesktopMode({
+    log,
+    onEnded: (generation, reason) => {
+      log({ event: 'desktop-mode-ended', generation, reason });
+      if (window && !window.isDestroyed()) window.webContents.send(MODE_CHANNELS.ended, { generation, reason });
+    },
+  });
 
   function showWindow(via: string): void {
     if (!window || window.isDestroyed()) return;
@@ -185,11 +196,13 @@ function run(): void {
       return;
     }
     recovering = false;
+    mode.attach(current.mode);
     setStatus({ kind: 'ready', port: current.port });
     log({ event: 'backend-ready', url: current.url, pid: current.pid, dataDir: current.dataDir });
     void current.exited.then(code => {
       if (backend !== current) return;
       backend = null;
+      mode.attach(null);
       log({ event: 'backend-exited', code });
       backendDown('Le serveur d’EzraBot s’est arrêté de façon inattendue.', `code ${code ?? 'signal'}`);
     });
@@ -239,8 +252,8 @@ function run(): void {
     updater.start();
   }
 
-  /** Only the main frame of the window, showing the application, may read or press the update button. */
-  function trustedUpdateSender(event: IpcMainEvent | IpcMainInvokeEvent): boolean {
+  /** Only the main frame of the window, showing the application, may read or press the update button or open the mode. */
+  function trustedSender(event: IpcMainEvent | IpcMainInvokeEvent): boolean {
     const frame = event.senderFrame;
     if (!window || window.isDestroyed() || event.sender !== window.webContents || !frame || frame.parent !== null) return false;
     const main = window.webContents.mainFrame;
@@ -398,6 +411,7 @@ function run(): void {
     await starting?.catch(() => undefined);
     const running = backend;
     backend = null;
+    mode.attach(null);
     if (running) {
       const clean = await running.stop();
       log({ event: 'backend-stopped', pid: running.pid, clean });
@@ -444,9 +458,9 @@ function run(): void {
     process.on('SIGINT', onSignal);
     Menu.setApplicationMenu(null);
     lockSession(session.defaultSession);
-    ipcMain.handle(UPDATE_VIEW_CHANNEL, event => (trustedUpdateSender(event) ? updateShown : { visible: false }));
+    ipcMain.handle(UPDATE_VIEW_CHANNEL, event => (trustedSender(event) ? updateShown : { visible: false }));
     ipcMain.on(UPDATE_ACTION_CHANNEL, (event, action: unknown) => {
-      if (trustedUpdateSender(event) && isUpdateAction(action)) updater?.act(action);
+      if (trustedSender(event) && isUpdateAction(action)) updater?.act(action);
       else log({ event: 'update-action-refused' });
     });
     const icon = join(__dirname, '../assets/ezrabot.png');
@@ -462,6 +476,7 @@ function run(): void {
       // createMainWindow shows the window on its first paint; a launch at login skips that.
       if (tray && launchedHidden) window.removeAllListeners('ready-to-show');
     }
+    serveModeWindow(mode, { ipcMain, powerMonitor, window, trusted: trustedSender });
     window.on('close', event => {
       if (closeConfirmed || !window) return;
       event.preventDefault();

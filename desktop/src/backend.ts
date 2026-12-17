@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, lstatSync, readdirSync, readFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { createInterface } from 'node:readline';
+import { childModeLink, type ModeLink } from './desktop-mode';
 import { serveDesktop, type DesktopControl } from './desktop-settings';
 import { DEFAULT_SLOT, isVaultSlot, type SecretVault, type VaultSlot } from './secret-vault';
 
@@ -61,6 +62,8 @@ export type Backend = {
   stop(): Promise<boolean>;
   /** Tells the server, unasked, that a setting changed from the tray. Nothing without the private IPC channel. */
   notifyDesktopSettingsChanged(): void;
+  /** The desktop mode requests and replies of the private channel. A server started without the vault does not answer them. */
+  mode: ModeLink;
 };
 
 /**
@@ -264,6 +267,7 @@ export async function startBackend(options: BackendOptions): Promise<Backend> {
     notifyDesktopSettingsChanged() {
       if (child.connected) child.send({ type: 'desktop:settings:changed' });
     },
+    mode: childModeLink(child),
   };
 }
 

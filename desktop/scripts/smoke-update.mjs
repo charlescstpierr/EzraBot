@@ -219,7 +219,7 @@ async function main() {
   const before = await button(run.cdp);
   check(before?.mode === 'closed' && before.visible === false, 'avant : l’en-tête n’a pas de bouton (racine fantôme fermée, vide)');
   const page = await run.page.evaluate(() => ({ shadow: document.getElementById('ez-desktop-update')?.shadowRoot, api: JSON.stringify(window.ezrabotDesktop), frozen: Object.isFrozen(window.ezrabotDesktop) }));
-  check(page.shadow === null && page.frozen && /^\{"version":"[^"]+","platform":"linux"\}$/.test(page.api), `la page ne voit ni le bouton ni d’API nouvelle (${page.api})`);
+  check(page.shadow === null && page.frozen && /^\{"version":"[^"]+","platform":"linux","mode":\{\}\}$/.test(page.api), `la page ne voit ni le bouton ni d’API nouvelle (${page.api})`);
   await run.page.screenshot({ path: shot('avant') });
   await run.browser.close();
   await mainEval(run.inspect, `${ELECTRON}.app.quit()`);
