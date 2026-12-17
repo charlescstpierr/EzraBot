@@ -11,7 +11,7 @@ Chaque changement dans la machine à états (prise de main humaine, approbation 
 
 ## Couverture et commit de synchronisation
 
-- **Commit de synchronisation (`sync commit`)** : `5e2edea85c8ebc64135166816ebc3c74386fc6d9`
+- **Commit de synchronisation (`sync commit`)** : `8817bcfaafc64eac0aa3cd2dc17226fae0f48abd`
 - **Outil** : TLC `tla2tools` `1.7.4` (SHA-256 `936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88`) sur Java `temurin-25` (via `mise`, ou variables `TLA2TOOLS` et `JAVA`).
 - **Modèle** : `.agents/skills/verify-browser-session-formal/spec/BrowserSession.tla`
 - **Configurations** :
@@ -43,7 +43,7 @@ Les numéros de ligne datent de l'implémentation de #271. Relisez-les avec `gre
 Avant d'accepter un changement, vérifiez s'il touche les fichiers couverts depuis le commit de sync :
 
 ```bash
-git diff --stat 5e2edea85c8ebc64135166816ebc3c74386fc6d9 -- server/src/browser-session.ts server/src/browser-session-tools.ts
+git diff --stat 8817bcfaafc64eac0aa3cd2dc17226fae0f48abd -- server/src/browser-session.ts server/src/browser-session-tools.ts
 ```
 
 Si ce diff n'est pas vide (ou si le working tree modifie l'un de ces fichiers), mettez à jour le modèle si la logique a changé, puis relancez le contrôle.
