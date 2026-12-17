@@ -60,6 +60,10 @@ function parseSession(value: unknown): ModeSession | null {
   return { ref, generation: generation as number, spaceId, botId, threadId, botName, expiresAt, rights: { observe: 'off', guide: 'off', act: 'off' } };
 }
 
+function validModeId(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0 && value.length <= 200;
+}
+
 function parseLeaveTarget(value: unknown): ModeLeaveTarget | undefined | null {
   if (value === undefined || value === null) return undefined;
   if (!isRecord(value)) return null;
@@ -73,7 +77,7 @@ function parseLeaveTarget(value: unknown): ModeLeaveTarget | undefined | null {
     out.ref = value.ref;
   }
   if (value.botId !== undefined || value.threadId !== undefined) {
-    if (typeof value.botId !== 'string' || !value.botId || typeof value.threadId !== 'string' || !value.threadId) return null;
+    if (!validModeId(value.botId) || !validModeId(value.threadId)) return null;
     out.botId = value.botId;
     out.threadId = value.threadId;
   }
@@ -336,7 +340,7 @@ export function serveModeWindow(mode: DesktopMode, electron: {
   const { ipcMain, powerMonitor, window, trusted } = electron;
   const closeAll = () => mode.leave();
   ipcMain.handle(MODE_CHANNELS.enter, (event, botId: unknown, threadId: unknown) =>
-    trusted(event) && typeof botId === 'string' && botId.length > 0 && typeof threadId === 'string' && threadId.length > 0
+    trusted(event) && validModeId(botId) && validModeId(threadId)
       ? mode.enter(botId, threadId)
       : REFUSED);
   ipcMain.handle(MODE_CHANNELS.leave, (event, rawTarget: unknown) => {

@@ -101,7 +101,7 @@ function attachMode(): void {
   modeObserver = null;
   modeHost = slot;
   try {
-    const root = slot.attachShadow({ mode: 'open' });
+    const root = slot.attachShadow({ mode: 'closed' });
     const sheet = new CSSStyleSheet();
     sheet.replaceSync(MODE_STYLE);
     root.adoptedStyleSheets = [sheet];
@@ -119,7 +119,7 @@ function attachMode(): void {
     };
     sync();
     button.addEventListener('click', event => {
-      if (!event.isTrusted || !button.isConnected) return;
+      if (!event.isTrusted || !button.isConnected || button.getRootNode() !== root) return;
       trustedModeGesture = true;
       try {
         slot.dispatchEvent(new CustomEvent(MODE_TOGGLE_EVENT));

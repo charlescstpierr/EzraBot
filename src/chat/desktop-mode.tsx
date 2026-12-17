@@ -167,7 +167,6 @@ export function useDesktopMode(
     if (current) setSession(null);
     leaveCurrent(api, current, pending.current !== null, botId, threadId);
     pending.current = null;
-    setOpening(false);
   }, [overlayOpen, api, botId, threadId]);
 
   async function enter() {
@@ -187,7 +186,7 @@ export function useDesktopMode(
         setNotice,
       });
     } finally {
-      if (pending.current === attempt) {
+      if (!pending.current || pending.current === attempt) {
         pending.current = null;
         setOpening(false);
       }

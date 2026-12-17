@@ -161,7 +161,7 @@ EZRABOT_UPDATE_FEED=http://127.0.0.1:8765 ezrabot
 
 Le bouton du mode bureau est dans l’en-tête de la conversation, à côté de « ··· ». Il existe seulement dans la fenêtre de l’application. Il garde le même Bot et le même fil : les messages, le contexte et les réponses restent dans ce fil. Une bande au-dessus du champ de message indique le mode. **Quitter** ou le même bouton revient au chat normal.
 
-Cette version est une conversation seulement :
+Dans ce mode, le Bot reçoit la consigne de donner sa réponse complète dans le fil, même pour un plan ou du code. Les limites suivantes s’appliquent.
 
 - aucun outil, aucune lecture, aucun service connecté et aucune session du « Navigateur des Bots » ne sont proposés au Bot. Un appel d’outil forgé est refusé avant d’être examiné ;
 - pas d’invitation `@`, pas de relecture, pas de document, pas d’offre de connexion ni de proposition de mission, même sur relance ou sortie imprévue du moteur ;

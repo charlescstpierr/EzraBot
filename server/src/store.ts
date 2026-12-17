@@ -2296,7 +2296,8 @@ export function openStore(options: StoreOptions): Store {
     const fromEvent = trigger === 'event' || trigger === 'checkin';
     const pinned = oneOfOrNull(prepared.bot, 'engine', ENGINE_KINDS);
     const engine: EngineKind = pinned ?? (lane === 'chat' ? engines.default : 'codex');
-    const toolsAccepted = engines.tools.includes(engine) && !desktopWork(prepared.workId);
+    const conversationOnly = desktopWork(prepared.workId);
+    const toolsAccepted = engines.tools.includes(engine) && !conversationOnly;
     const toolGrants = toolsAccepted && serviceTools() && lane === 'chat' && purpose.kind === 'request' && !fromEvent && prepared.source.chosen?.holds !== false
       ? tools.grantsFor(prepared.botId) : [];
     // An event's text is untrusted data: its turn gets only the public reads its subscription opted into, when the server offers them.
@@ -2319,6 +2320,7 @@ export function openStore(options: StoreOptions): Store {
       ? { ...file, data: Buffer.from(blob(get('SELECT bytes FROM uploads WHERE id = ?', file.id) ?? {}, 'bytes')).toString('base64') } : file);
     const source: ContextSource = {
       ...prepared.source,
+      conversationOnly,
       ...(files ? { request: { ...prepared.source.request, files } } : {}),
       exchanges: prepared.exchanges,
       ...(lane === 'chat' && prepared.source.orchestrator && options.missionContext ? { missions: options.missionContext() } : {}),
