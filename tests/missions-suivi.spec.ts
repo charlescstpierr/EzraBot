@@ -105,7 +105,6 @@ test("en cours, le premier écran suit la hiérarchie du prototype : titre, cont
     for (let i = 1; i < boxes.length; i++)
       expect(boxes[i].y).toBeGreaterThan(boxes[i - 1].y);
     expect(boxes.at(-1)!.y + boxes.at(-1)!.height).toBeLessThanOrEqual(height);
-    // One surface holds the steps and the commands; the counters stay folded.
     await expect(page.locator(".missions-run")).toHaveCount(1);
     await expect(page.locator(".missions-run")).toContainText("Arrêter");
     await expect(page.getByText(/^Essais locaux/)).toBeHidden();
@@ -332,4 +331,66 @@ test("au plafond la synthèse reste validable et accorder des essais reste secon
     page.getByText("Budget partagé de l’arbre · 12/12"),
   ).toBeVisible();
   expect(ref.commands).toEqual([]);
+});
+
+test.describe("quand la mission en cours attend une décision", () => {
+  async function decide(page: Page, ref: { state: CharlevoixState }) {
+    ref.state = "decision";
+    await expect(card(page, "Décision attendue")).toBeVisible();
+  }
+
+  test("l’étape sélectionnée garde le focus et s’ouvre avec Entrée", async ({
+    page,
+  }) => {
+    const ref = await serve(page, "cours");
+    await page.getByRole("button", { name: STEP_TITLE }).focus();
+    await decide(page, ref);
+    await page.keyboard.press("Enter");
+    await expect(
+      page.getByRole("heading", { level: 1, name: STEP_TITLE }),
+    ).toBeVisible();
+    expect(ref.commands).toEqual([]);
+  });
+
+  test("« Modifier l’objectif » garde le focus et s’ouvre avec Entrée", async ({
+    page,
+  }) => {
+    const ref = await serve(page, "cours");
+    await page.getByRole("button", { name: "Modifier l’objectif" }).focus();
+    await decide(page, ref);
+    await page.keyboard.press("Enter");
+    await expect(page.getByLabel("Nouvel objectif")).toBeVisible();
+    expect(ref.commands).toEqual([]);
+  });
+
+  test("l’objectif en cours de saisie garde son texte, la relance cochée et le focus", async ({
+    page,
+  }) => {
+    const ref = await serve(page, "cours");
+    await page.getByRole("button", { name: "Modifier l’objectif" }).click();
+    const goal = page.getByLabel("Nouvel objectif");
+    await goal.fill("objectif pour demain");
+    await page.getByLabel("Relancer après enregistrement").check();
+    await goal.focus();
+    await decide(page, ref);
+    await expect(goal).toHaveValue("objectif pour demain");
+    await expect(
+      page.getByLabel("Relancer après enregistrement"),
+    ).toBeChecked();
+    await expect(goal).toBeFocused();
+    expect(ref.commands).toEqual([]);
+  });
+
+  test("l’activité des outils ouverte reste ouverte", async ({ page }) => {
+    const ref = await serve(page, "cours");
+    await page.getByText("Détails", { exact: true }).click();
+    await page.getByText(/Activité des outils ·/).click();
+    const event = page.getByText(/command ·/);
+    await expect(event).toBeVisible();
+    await decide(page, ref);
+    await expect(page.getByText("Détails", { exact: true })).toBeHidden();
+    await expect(page.getByRole("heading", { name: "Essais" })).toBeVisible();
+    await expect(event).toBeVisible();
+    expect(ref.commands).toEqual([]);
+  });
 });

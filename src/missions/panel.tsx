@@ -238,13 +238,20 @@ function MissionActions({
 
 function MissionLog({
   mission,
+  running,
   open,
 }: {
   mission: MissionDetail;
+  running: boolean;
   open: (id: string) => void;
 }) {
   return (
-    <>
+    <details
+      className={running ? "missions-more" : undefined}
+      open={!running || undefined}
+    >
+      <summary hidden={!running}>Détails</summary>
+      {running && <MissionFacts mission={mission} />}
       {mission.decisions.length > 0 && (
         <section>
           <h2>Décisions du responsable</h2>
@@ -292,11 +299,10 @@ function MissionLog({
           </details>
         ))}
       </details>
-    </>
+    </details>
   );
 }
 
-/** While a step works, the record keeps the steps and commands first and folds the counters. */
 const RUNNING: MissionStatus[] = ["queued", "running", "stopping"];
 
 export function MissionPanel({
@@ -368,20 +374,6 @@ function MissionContent({
   const running = mission ? RUNNING.includes(mission.status) : false;
   const openMission = (id: string) =>
     port.go({ page: "missions", missionId: id });
-  const actions = mission && (
-    <MissionActions
-      mission={mission}
-      locked={locked}
-      send={send}
-      edit={(kind) => {
-        if (kind === "revise") {
-          setGoal(mission.goals.at(-1)?.text ?? "");
-          setStart(false);
-        }
-        setEditing(kind);
-      }}
-    />
-  );
   return (
     <section className={`missions-page${running ? " is-running" : ""}`}>
       <button onClick={() => port.go({ page: "missions" })}>
@@ -413,22 +405,20 @@ function MissionContent({
           {mission.acceptBlocked && (
             <p role="status">Validation bloquée · {mission.acceptBlocked}</p>
           )}
-          {running ? (
-            <StepTrack
-              className="missions-run"
+          <StepTrack mission={mission} running={running} open={openMission}>
+            <MissionActions
               mission={mission}
-              open={openMission}
-              title={
-                <strong className="missions-run-state">
-                  {statuses[mission.status] ?? mission.status}
-                </strong>
-              }
-            >
-              {actions}
-            </StepTrack>
-          ) : (
-            actions
-          )}
+              locked={locked}
+              send={send}
+              edit={(kind) => {
+                if (kind === "revise") {
+                  setGoal(mission.goals.at(-1)?.text ?? "");
+                  setStart(false);
+                }
+                setEditing(kind);
+              }}
+            />
+          </StepTrack>
           <CommandFeedback
             command={command}
             afterRetry={(result) => {
@@ -558,13 +548,6 @@ function MissionContent({
               )}
             </details>
           )}
-          {!running && (
-            <StepTrack
-              mission={mission}
-              open={openMission}
-              title={<h2>Étapes</h2>}
-            />
-          )}
           {mission.synthesis && (
             <section className="missions-card">
               <h2>Synthèse</h2>
@@ -597,7 +580,6 @@ function MissionContent({
               )}
             </section>
           )}
-          {!running && <MissionLog mission={mission} open={openMission} />}
           {mission.live && (
             <section>
               <h2>Texte en cours</h2>
@@ -605,13 +587,7 @@ function MissionContent({
               <Markdown text={mission.live.text} />
             </section>
           )}
-          {running && (
-            <details className="missions-more">
-              <summary>Détails</summary>
-              <MissionFacts mission={mission} />
-              <MissionLog mission={mission} open={openMission} />
-            </details>
-          )}
+          <MissionLog mission={mission} running={running} open={openMission} />
         </>
       )}
     </section>

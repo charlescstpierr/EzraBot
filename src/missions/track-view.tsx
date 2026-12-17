@@ -66,32 +66,36 @@ function StepRow({
 
 export function StepTrack({
   mission,
+  running,
   open,
-  title,
-  className = "",
   children,
 }: {
   mission: MissionDetail;
+  running: boolean;
   open: (id: string) => void;
-  title: ReactNode;
-  className?: string;
-  /** Commands shown under the steps, on the same surface. */
-  children?: ReactNode;
+  children: ReactNode;
 }) {
   const { current, earlier } = stepsOf(mission);
   const empty = !current.length && !earlier.length;
-  if (empty && !children) return null;
   return (
-    <section className={`missions-track ${className}`}>
-      <div className="missions-track-head">
-        {title}
-        {!empty && (
-          <span>
-            {current.length} confiée{current.length > 1 ? "s" : ""} pour
-            l’objectif {mission.goalRev}
-          </span>
-        )}
-      </div>
+    <section className={`missions-track${running ? " missions-run" : ""}`}>
+      {(running || !empty) && (
+        <div className="missions-track-head">
+          {running ? (
+            <strong className="missions-run-state">
+              {label(mission.status)}
+            </strong>
+          ) : (
+            <h2>Étapes</h2>
+          )}
+          {!empty && (
+            <span>
+              {current.length} confiée{current.length > 1 ? "s" : ""} pour
+              l’objectif {mission.goalRev}
+            </span>
+          )}
+        </div>
+      )}
       {current.length > 0 && (
         <>
           <div className="missions-marks" aria-hidden="true">

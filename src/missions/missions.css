@@ -450,9 +450,11 @@
   font-weight: 650;
   color: var(--ez-accent-foreground);
 }
+.missions-track-head ~ .missions-actions {
+  margin-top: 15px;
+}
 .missions-page .missions-run .missions-actions {
   gap: 9px;
-  margin-top: 15px;
 }
 .missions-page .missions-run .missions-actions button {
   flex: auto;
