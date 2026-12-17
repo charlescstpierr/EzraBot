@@ -95,11 +95,15 @@ export function BrowserSessionPanel({
   const [watching, setWatching] = useState(Boolean(watch));
   const [live, setLive] = useState<BrowserSessionStreamState | null>(null);
   const [frame, setFrame] = useState<Shown | null>(null);
+  /** The session whose frame the screen has decoded and drawn. Approving needs it. */
+  const [painted, setPainted] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
   const [held, setHeld] = useState<Held | null>(null);
   const [address, setAddress] = useState("");
   const stream = useRef<AbortController | null>(null);
+  /** The session whose stream is open. Only its state goes into `live`, so a late or foreign reply cannot hide a request. */
+  const streamed = useRef<string | null>(null);
   const errorSink = useRef(onError);
   // Made once per mount: `useRef(crypto.randomUUID())` would draw a new id on every render and throw it away.
   const controllerIdRef = useRef<string | null>(null);
@@ -111,6 +115,7 @@ export function BrowserSessionPanel({
   const viewToken = useRef(0);
   const inputs = useRef<Promise<void>>(Promise.resolve());
   const list = sessions ?? fetched;
+  const selfListed = !sessions;
 
   const hold = useCallback((next: Held | null) => {
     heldRef.current = next;
@@ -169,7 +174,7 @@ export function BrowserSessionPanel({
   useEffect(() => letGo, [letGo]);
 
   const refresh = useCallback(async () => {
-    if (sessions) return;
+    if (!selfListed) return;
     try {
       const reply = await call("GET", PATH);
       if (reply.ok) setFetched(reply.sessions ?? []);
@@ -177,7 +182,7 @@ export function BrowserSessionPanel({
     } catch {
       report("La liste des sessions est indisponible.");
     }
-  }, [call, report, sessions]);
+  }, [call, report, selfListed]);
 
   useEffect(() => {
     if (sessions) return;
@@ -190,7 +195,7 @@ export function BrowserSessionPanel({
     if (!selectedId || !watching) return;
     const controller = new AbortController();
     stream.current = controller;
-    setLive(null);
+    streamed.current = selectedId;
     void (async () => {
       try {
         const refused = await watchSession(
@@ -202,6 +207,7 @@ export function BrowserSessionPanel({
             signal: controller.signal,
           },
           ({ event, data }) => {
+            if (controller.signal.aborted) return;
             if (event === "frame") return setFrame(toShown(data));
             setLive(data);
             if (data.error) report(data.error);
@@ -209,29 +215,44 @@ export function BrowserSessionPanel({
         );
         if (refused) report(refused);
         setWatching(false);
+        void refresh();
       } catch {
         if (!controller.signal.aborted) {
           report("Le flux de la session s’est interrompu.");
           setWatching(false);
+          void refresh();
         }
       }
     })();
     return () => {
       controller.abort();
       if (stream.current === controller) stream.current = null;
+      streamed.current = null;
+      setLive(null);
     };
-  }, [baseUrl, controllerId, csrfToken, report, selectedId, watching]);
+  }, [baseUrl, controllerId, csrfToken, refresh, report, selectedId, watching]);
+
+  const keep = (session?: BrowserSessionStreamState) => {
+    if (session && session.id === streamed.current) setLive(session);
+  };
+
+  /** Opens a stream on a blank screen, so approving waits for a frame this stream drew. */
+  const rewatch = () => {
+    setFrame(null);
+    setPainted(null);
+    setWatching(true);
+  };
 
   const select = (id: string) => {
     if (id === selectedId) return;
     letGo();
     stream.current?.abort();
-    setFrame(null);
-    setLive(null);
     setError(null);
     setSelectedId(id);
-    setWatching(true);
+    rewatch();
   };
+
+  const look = (id: string) => (id === selectedId ? rewatch() : select(id));
 
   const run = async (step: () => Promise<void>) => {
     setPending(true);
@@ -273,7 +294,7 @@ export function BrowserSessionPanel({
         { approvalId, approve },
       );
       if (!reply.ok) return report(reply.error);
-      if (reply.session) setLive(reply.session);
+      keep(reply.session);
     });
 
   const wake = (id: string) =>
@@ -283,7 +304,7 @@ export function BrowserSessionPanel({
         `${PATH}/${encodeURIComponent(id)}/resume`,
       );
       if (!reply.ok) return report(reply.error);
-      setWatching(true);
+      rewatch();
     });
 
   const sleep = (id: string) =>
@@ -295,10 +316,7 @@ export function BrowserSessionPanel({
           "POST",
           `${PATH}/${encodeURIComponent(id)}/suspend`,
         );
-        if (reply.ok) {
-          if (reply.session) setLive(reply.session);
-          return;
-        }
+        if (reply.ok) return;
         if (reply.code !== "busy" || attempt >= BUSY_RETRIES)
           return report(reply.error);
         await wait(BUSY_RETRY_MS);
@@ -312,8 +330,8 @@ export function BrowserSessionPanel({
       const reply = await call("DELETE", `${PATH}/${encodeURIComponent(id)}`);
       if (!reply.ok) return report(reply.error);
       setSelectedId(null);
-      setLive(null);
       setFrame(null);
+      setPainted(null);
     });
 
   const takeOver = (id: string) =>
@@ -330,7 +348,7 @@ export function BrowserSessionPanel({
       }
       if (!reply.ok) return report(reply.error);
       if (reply.lease) hold({ sessionId: id, lease: reply.lease });
-      if (reply.session) setLive(reply.session);
+      keep(reply.session);
     });
 
   const giveBack = (id: string, lease: BrowserSessionLease) =>
@@ -342,7 +360,7 @@ export function BrowserSessionPanel({
         { leaseId: lease.leaseId },
       );
       if (!reply.ok) return report(reply.error);
-      if (reply.session) setLive(reply.session);
+      keep(reply.session);
     });
 
   const listed = list.find((session) => session.id === selectedId);
@@ -351,6 +369,11 @@ export function BrowserSessionPanel({
   const mode = shown?.mode;
   const generation = shown?.generation ?? 0;
   const lease = held && held.sessionId === selectedId ? held.lease : null;
+  const seen = watching && !!selectedId && painted === selectedId;
+  const asked = seen ? (shown?.approval ?? null) : null;
+  const watchedHint = seen
+    ? "Approuvez sous l’image de la page."
+    : "En attente de l’image de la page…";
   const controlling =
     !!lease && mode === "control" && generation === lease.generation;
 
@@ -422,11 +445,11 @@ export function BrowserSessionPanel({
         Un navigateur isolé du reste du PC. Chaque clic ou texte d’un Bot attend
         votre accord.
       </p>
-      {waiting.map(({ session, approval: asked }) => {
-        const watched = session.id === selectedId;
+      {waiting.map(({ session, approval }) => {
+        const watched = watching && session.id === selectedId;
         return (
           <div
-            key={asked.id}
+            key={approval.id}
             className="ez-bss-approval"
             role="group"
             aria-label="Action du Bot à approuver"
@@ -435,37 +458,29 @@ export function BrowserSessionPanel({
               <b>{host(session.url)}</b>
               <p>
                 <span className="ez-bss-sr">Le Bot demande : </span>
-                {asked.detail}
+                {approval.detail}
               </p>
-              {!watched && <small>Regardez la page avant d’approuver.</small>}
+              <small>
+                {watched ? watchedHint : "Regardez la page avant d’approuver."}
+              </small>
             </div>
             <div className="ez-buttons">
               <button
                 type="button"
                 className="outline"
                 disabled={pending}
-                onClick={() => void answer(session.id, asked.id, false)}
+                onClick={() => void answer(session.id, approval.id, false)}
               >
                 Refuser
               </button>
-              {watched ? (
-                <button
-                  type="button"
-                  className="black"
-                  disabled={pending}
-                  onClick={() => void answer(session.id, asked.id, true)}
-                >
-                  Approuver
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  className="outline"
-                  onClick={() => select(session.id)}
-                >
-                  Regarder la page
-                </button>
-              )}
+              <button
+                type="button"
+                className="outline"
+                disabled={watched}
+                onClick={() => look(session.id)}
+              >
+                Regarder la page
+              </button>
             </div>
           </div>
         );
@@ -532,6 +547,7 @@ export function BrowserSessionPanel({
                   height={frame.height}
                   alt={`Écran de la session ${selectedId}, trame ${frame.seq}`}
                   draggable={false}
+                  onLoad={() => setPainted(selectedId)}
                   onClick={controlling ? onScreenClick : undefined}
                 />
               ) : (
@@ -544,6 +560,33 @@ export function BrowserSessionPanel({
                 </figcaption>
               )}
             </figure>
+            {asked && shown && (
+              <div
+                key={asked.id}
+                className="ez-bss-approval"
+                role="group"
+                aria-label="Approuver l’action du Bot"
+              >
+                <div className="ez-tint ez-tint-warn">
+                  <b>{host(shown.url ?? "")}</b>
+                  <p>
+                    <span className="ez-bss-sr">Le Bot demande : </span>
+                    {asked.detail}
+                  </p>
+                  <small>Vous voyez la page ci-dessus.</small>
+                </div>
+                <div className="ez-buttons">
+                  <button
+                    type="button"
+                    className="black"
+                    disabled={pending}
+                    onClick={() => void answer(shown.id, asked.id, true)}
+                  >
+                    Approuver
+                  </button>
+                </div>
+              </div>
+            )}
             {shown && selectedId && (
               <div className="ez-bss-status">
                 <span className={`ez-bss-badge ${shown.mode}`}>

@@ -15,26 +15,34 @@ import { BrowserSessionPanel } from "./src/browser-session/panel.tsx";
 const calls = [];
 const held = [];
 const auto = {};
+const streams = {};
 const view = (id) => ({ id, mode: "observing", generation: 1, url: "https://example.com/", viewerCount: 0, lastActivityAt: 0, hasFrame: false, frameSeq: 0 });
-const json = (body) => new Response(JSON.stringify(body), { headers: { "content-type": "application/json" } });
+const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 window.fetch = async (url, init = {}) => {
   const path = new URL(url, location.href).pathname;
   const kind = path.split("/").at(-1);
   calls.push({ method: init.method ?? "GET", path, body: init.body ? JSON.parse(init.body) : null });
   if (kind === "stream") {
-    const body = new ReadableStream({ start(controller) { init.signal?.addEventListener("abort", () => controller.error(new DOMException("aborted", "AbortError"))); } });
+    if (window.__bss.refuseStreams) return json({ ok: false, error: "Flux refusé." }, 403);
+    const body = new ReadableStream({ start(controller) { streams[path.split("/").at(-2)] = controller; init.signal?.addEventListener("abort", () => controller.error(new DOMException("aborted", "AbortError"))); } });
     return new Response(body, { headers: { "content-type": "text/event-stream" } });
   }
   if (auto[kind]) return json(auto[kind]);
   return new Promise((resolve) => held.push({ kind, answer: (body) => resolve(json(body)) }));
 };
 const app = createRoot(document.getElementById("root"));
-app.render(createElement(BrowserSessionPanel, { csrfToken: "t", sessions: [view("s1"), view("s2")] }));
+const query = new URLSearchParams(location.search);
+const asked = query.get("asked");
+const listed = query.has("fetch") ? undefined : [view("s1"), view("s2")].map((session) => session.id === asked ? { ...session, approval: { id: "b1", action: "click", detail: "Cliquer sur « Payer »", requestedAt: 0 } } : session);
+app.render(createElement(BrowserSessionPanel, { csrfToken: "t", sessions: listed }));
 window.__bss = {
   calls,
   auto,
+  refuseStreams: query.has("refuse"),
   held: () => held.map(({ kind }) => kind),
   answer(kind, body) { const at = held.findIndex((call) => call.kind === kind); held.splice(at, 1)[0].answer(body); },
+  end(id) { streams[id].close(); },
+  push(id, event, data) { streams[id].enqueue(new TextEncoder().encode("event: " + event + "\\ndata: " + JSON.stringify(data) + "\\n\\n")); },
   unmount: () => app.unmount(),
 };
 `;
@@ -93,7 +101,7 @@ const answer = (page: Page, kind: string, body: unknown) =>
     [kind, body] as const,
   );
 
-async function open(page: Page) {
+async function load(page: Page, search = "") {
   const js = await harness();
   await page.route(`${ORIGIN}/**`, (route) =>
     route.request().url().endsWith(".js")
@@ -103,7 +111,11 @@ async function open(page: Page) {
           body: `<!doctype html><html lang="fr"><body><div id="root"></div><script type="module" src="/__bss/panel.js"></script></body></html>`,
         }),
   );
-  await page.goto(`${ORIGIN}/`);
+  await page.goto(`${ORIGIN}/${search}`);
+}
+
+async function open(page: Page) {
+  await load(page);
   await page.getByRole("button", { name: /^s1/ }).click();
   await expect(
     page.getByRole("button", { name: "Prendre la main" }),
@@ -191,4 +203,233 @@ test("keys queued behind a slow input are never sent once the person gives the s
     sent.slice(released).filter((call) => call.path.endsWith("/input")),
   ).toEqual([]);
   await expect(page.getByRole("alert")).toHaveCount(0);
+});
+
+// A 1×1 PNG: a real image the panel decodes and shows.
+const FRAME = {
+  frameSeq: 1,
+  width: 1,
+  height: 1,
+  capturedAt: 0,
+  png: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+};
+const asking = (id: string, approvalId: string, detail: string) => ({
+  id,
+  mode: "observing",
+  generation: 1,
+  url: "https://example.com/",
+  viewerCount: 1,
+  lastActivityAt: 0,
+  hasFrame: true,
+  frameSeq: 1,
+  approval: { id: approvalId, action: "click", detail, requestedAt: 0 },
+});
+const PAY = "Cliquer sur « Payer »";
+
+const push = (page: Page, id: string, event: string, data: unknown) =>
+  page.evaluate(
+    ([id, event, data]) =>
+      (
+        window as unknown as {
+          __bss: { push(id: unknown, event: unknown, data: unknown): void };
+        }
+      ).__bss.push(id, event, data),
+    [id, event, data] as const,
+  );
+const answers = async (page: Page) =>
+  (await calls(page))
+    .filter((call) => call.path.endsWith("/approval"))
+    .map((call) => ({ path: call.path, ...call.body }));
+const streamOpened = (page: Page, id: string) =>
+  expect
+    .poll(async () =>
+      (await calls(page)).some(
+        (call) => call.path === `/api/browser-sessions/${id}/stream`,
+      ),
+    )
+    .toBe(true);
+
+/** Sends the watched session's state and one frame, then waits until the image is decoded on screen. */
+async function showFrame(page: Page, id: string) {
+  await streamOpened(page, id);
+  await push(page, id, "session", asking(id, "b1", PAY));
+  await push(page, id, "frame", FRAME);
+  const screen = page.getByRole("img", {
+    name: `Écran de la session ${id}, trame 1`,
+  });
+  await expect
+    .poll(() =>
+      screen.evaluate(
+        (img: HTMLImageElement) => img.complete && img.naturalWidth,
+      ),
+    )
+    .toBe(1);
+  return screen;
+}
+
+const request = (page: Page) =>
+  page.getByRole("group", { name: "Action du Bot à approuver" });
+const consent = (page: Page) =>
+  page
+    .getByRole("group", { name: "Approuver l’action du Bot" })
+    .getByRole("button", { name: "Approuver", exact: true });
+
+test.describe("on a touch screen", () => {
+  test.use({ hasTouch: true });
+
+  test("a second tap where « Regarder la page » was never approves, even once the frame is shown; a tap on « Approuver » under the frame does", async ({
+    page,
+  }) => {
+    await load(page, "?asked=s2");
+    const look = request(page).getByRole("button", {
+      name: "Regarder la page",
+    });
+    const box = (await look.boundingBox())!;
+    const x = box.x + box.width / 2;
+    const y = box.y + box.height / 2;
+    await page.touchscreen.tap(x, y);
+    const screen = await showFrame(page, "s2");
+    await page.touchscreen.tap(x, y);
+    await page.touchscreen.tap(x, y);
+    expect(await answers(page)).toEqual([]);
+
+    const shown = (await screen.boundingBox())!;
+    const approve = consent(page);
+    await expect(approve).toBeVisible();
+    await expect(
+      page.getByRole("group", { name: "Approuver l’action du Bot" }),
+    ).toContainText(PAY);
+    expect((await approve.boundingBox())!.y).toBeGreaterThanOrEqual(
+      shown.y + shown.height,
+    );
+    await approve.tap();
+    expect(await answers(page)).toEqual([
+      {
+        path: "/api/browser-sessions/s2/approval",
+        approvalId: "b1",
+        approve: true,
+      },
+    ]);
+  });
+});
+
+test("holding Enter on « Regarder la page » never approves, even once the frame is shown; Enter on « Approuver » under the frame does", async ({
+  page,
+}) => {
+  await load(page, "?asked=s2");
+  await request(page).getByRole("button", { name: "Regarder la page" }).focus();
+  await page.keyboard.down("Enter");
+  await showFrame(page, "s2");
+  for (let repeat = 0; repeat < 3; repeat += 1)
+    await page.keyboard.down("Enter");
+  await page.keyboard.up("Enter");
+  await page.keyboard.press("Enter");
+  expect(await answers(page)).toEqual([]);
+
+  await consent(page).focus();
+  await page.keyboard.press("Enter");
+  expect(await answers(page)).toEqual([
+    {
+      path: "/api/browser-sessions/s2/approval",
+      approvalId: "b1",
+      approve: true,
+    },
+  ]);
+});
+
+test("with the stream refused, no tap or key approves, and « Refuser » still answers without the page", async ({
+  page,
+}) => {
+  await load(page, "?asked=s2&refuse");
+  const card = request(page);
+  const look = card.getByRole("button", { name: "Regarder la page" });
+  await look.focus();
+  await page.keyboard.down("Enter");
+  await expect(page.getByRole("alert")).toHaveText("Flux refusé.");
+  for (let repeat = 0; repeat < 3; repeat += 1)
+    await page.keyboard.down("Enter");
+  await page.keyboard.up("Enter");
+  await look.click();
+  await look.click();
+  await expect(
+    page.getByRole("button", { name: "Approuver", exact: true }),
+  ).toHaveCount(0);
+  expect(await answers(page)).toEqual([]);
+
+  await card.getByRole("button", { name: "Refuser" }).click();
+  expect(await answers(page)).toEqual([
+    {
+      path: "/api/browser-sessions/s2/approval",
+      approvalId: "b1",
+      approve: false,
+    },
+  ]);
+});
+
+test("refusing another session’s request, or a reply that lands after a switch, never hides that session’s next request", async ({
+  page,
+}) => {
+  const list = (a: string, b: string) => ({
+    ok: true,
+    sessions: [
+      asking("s1", a, `Demande ${a}`),
+      asking("s2", b, `Demande ${b}`),
+    ],
+  });
+  await load(page, "?fetch");
+  await expect.poll(() => held(page)).toEqual(["browser-sessions"]);
+  await answer(page, "browser-sessions", list("a1", "b1"));
+  await page.getByRole("button", { name: /^s1/ }).click();
+  await streamOpened(page, "s1");
+  const card = (detail: string) =>
+    request(page).filter({ hasText: `Demande ${detail}` });
+
+  await card("b1").getByRole("button", { name: "Refuser" }).click();
+  await answer(page, "approval", {
+    ok: true,
+    session: { ...asking("s2", "b1", ""), approval: null },
+  });
+  await expect.poll(() => held(page)).toEqual(["browser-sessions"]);
+  await answer(page, "browser-sessions", list("a1", "b2"));
+  await expect(card("b2")).toBeVisible();
+
+  await card("a1").getByRole("button", { name: "Refuser" }).click();
+  await page.getByRole("button", { name: /^s2/ }).click();
+  await answer(page, "approval", {
+    ok: true,
+    session: { ...asking("s1", "a1", ""), approval: null },
+  });
+  await expect.poll(() => held(page)).toEqual(["browser-sessions"]);
+  await answer(page, "browser-sessions", list("a2", "b2"));
+  await expect(card("a2")).toBeVisible();
+  await expect(card("b2")).toBeVisible();
+});
+
+test("after the stream ends, « Approuver » waits for a frame from the new stream, even an identical one", async ({
+  page,
+}) => {
+  await load(page, "?asked=s2");
+  const look = request(page).getByRole("button", { name: "Regarder la page" });
+  await look.click();
+  await showFrame(page, "s2");
+  await expect(consent(page)).toBeVisible();
+
+  await page.evaluate(() =>
+    (window as unknown as { __bss: { end(id: string): void } }).__bss.end("s2"),
+  );
+  await expect(consent(page)).toHaveCount(0);
+  await expect(look).toBeEnabled();
+  await page.evaluate(() => {
+    (window as unknown as { __bss: { calls: Call[] } }).__bss.calls.length = 0;
+  });
+  await look.click();
+  await streamOpened(page, "s2");
+  await push(page, "s2", "session", asking("s2", "b1", PAY));
+  await expect(page.getByRole("figure")).toContainText(
+    "En attente de la première image…",
+  );
+  await expect(consent(page)).toHaveCount(0);
+  await showFrame(page, "s2");
+  await expect(consent(page)).toBeVisible();
+  expect(await answers(page)).toEqual([]);
 });
