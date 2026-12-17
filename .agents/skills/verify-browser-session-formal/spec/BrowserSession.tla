@@ -1,8 +1,9 @@
 --------------------------- MODULE BrowserSession ---------------------------
 (*
-  Formal TLA+ model of the async lifecycle, human takeover, PC approval, and
-  idle suspend state machine in server/src/browser-session.ts
-  (createBrowserSessionRegistry, sync commit fb9c0918b18d33428365030397b70244fea0c65b).
+  Formal TLA+ model of the async lifecycle, human takeover, PC approval, exact-node
+  agent gesture (inspect -> proposal -> approval token -> perform), and idle suspend
+  state machine in server/src/browser-session.ts
+  (createBrowserSessionRegistry, sync commit 8817bcfaafc64eac0aa3cd2dc17226fae0f48abd).
 
   Every action maps 1-to-1 to an indivisible JS turn or await boundary in
   server/src/browser-session.ts. Dead local variables are cleared when their
@@ -13,7 +14,9 @@ EXTENDS Naturals, Sequences, FiniteSets, TLC
 CONSTANTS
   Controllers,   \* Symmetric set of human controller model values, e.g. {c1, c2}
   None,          \* Model value representing absent controller (null in JS)
-  MaxGen         \* Bound on session.generation for finite TLC exploration
+  MaxGen,        \* Bound on session.generation for finite TLC exploration
+  MaxSuspends,   \* Bound on session.freezeAttempts (freeze attempts) for finite TLC exploration
+  MaxDocuments   \* Bound on session.navigations (page moves) for finite TLC exploration
 
 Sym == Permutations(Controllers)
 
@@ -28,6 +31,10 @@ VARIABLES
   claimGen,      \* 0 (no claim) or generation when session.claim was created
   leaseGen,      \* 0 (no lease) or generation pinned in session.claim.lease
   approval,      \* BOOLEAN (session.approval # null)
+  claims,        \* Nat: session.claims, +1 on each takeover claim
+  suspends,      \* Nat: session.freezeAttempts, +1 in the suspend step before driver.pause()
+  documents,     \* Nat: session.navigations, +1 on each main-frame move (navigated())
+  deskValid,     \* BOOLEAN: the desk's guard (turn running, same tool, browserTurn(claim)) still holds
 
   \* --- Serial queue (session.queue FIFO promise chain, lines 120, 192-196) ---
   \* Every token is a uniform 3-tuple <<kind, who, tag>> so TLC equality is well-typed
@@ -36,7 +43,10 @@ VARIABLES
   serialActive,  \* Token (<<"none", None, 0>> when idle)
 
   \* --- Actor program counters across await boundaries ---
-  agentAskPc,    \* "idle" | "waking" | "woke_ok" | "waiting"
+  gesturePc,     \* "idle" | "inspect_queued" | "inspect_unpausing" | "inspecting" | "proposed" | "asking"
+                 \* | "approved" | "perform_queued" | "checking" | "on_page"
+  gestureBusy,   \* BOOLEAN: inFlightActions counted by inspect() or perform()
+  stamp,         \* <<>> or <<generation, claims, suspends, documents>> read when the inspection began
   agentActPc,    \* "idle" | "queued" | "unpausing" | "on_page"
   suspendPc,     \* "idle" | "queued" | "pausing" | "unpausing_claim" | "unpausing_fail"
   viewerPc,      \* "idle" | "queued" | "unpausing"
@@ -52,14 +62,21 @@ VARIABLES
   badAgentDispatch,   \* TRUE if agent dispatches a page action under takeover or closed
   badInputDispatch,   \* TRUE if human input dispatches to page without a valid control lease
   closedReopened,     \* TRUE if mode ever leaves "closed"
-  lastPublished       \* Single-step pulse: "ok" | "approval_in_takeover" | "approval_in_closed"
+  lastPublished,      \* Single-step pulse: "ok" | "approval_in_takeover" | "approval_in_closed"
+  staleGesture,       \* TRUE if a gesture leaves for a node whose stamp, mode or desk no longer holds
+  tokenSends          \* Gestures sent for the current approval token
 
 vars == <<
   mode, generation, container, hasViewer, inFlight, claim, claimGen, leaseGen,
-  approval, queue, serialActive, agentAskPc, agentActPc, suspendPc, viewerPc,
+  approval, claims, suspends, documents, deskValid,
+  queue, serialActive, gesturePc, gestureBusy, stamp, agentActPc, suspendPc, viewerPc,
   ctrlPc, ctrlClaimGen, ctrlLeaseGen, inputPc, inputCtrl, inputGen,
-  releaseReadPc, badAgentDispatch, badInputDispatch, closedReopened, lastPublished
+  releaseReadPc, badAgentDispatch, badInputDispatch, closedReopened, lastPublished,
+  staleGesture, tokenSends
 >>
+
+\* The variables only the gesture window adds: actions that never touch them leave them as they are.
+gestureVars == <<claims, suspends, documents, deskValid, gestureBusy, staleGesture, tokenSends>>
 
 Modes == {"observing", "pausing_agent", "control", "paused", "closed"}
 Containers == {"running", "frozen", "closed"}
@@ -72,10 +89,15 @@ BarrierTok(c, g) == <<"barrier", c, g>>
 \* Code guards matching browser-session.ts lines 205-228 and 563/569
 ClosedMeanwhile == mode = "closed"
 AgentBlocked == mode \in {"pausing_agent", "control"}
-Busy == hasViewer \/ inFlight > 0 \/ claim # None \/ approval
+Busy == hasViewer \/ inFlight > 0 \/ gestureBusy \/ claim # None \/ approval
 InputLeaseGuard == mode = "control" /\ claim = inputCtrl /\ leaseGen = inputGen /\ leaseGen > 0
 \* session.suspending: set in the suspend step before driver.pause(), cleared in its finally
 Suspending == suspendPc \in {"pausing", "unpausing_claim", "unpausing_fail"}
+
+\* approvalBlocked(session): closed, a takeover, another approval, or a freeze under way
+ApprovalBlocked == ClosedMeanwhile \/ AgentBlocked \/ approval \/ (Suspending /\ mode # "paused")
+\* staleness(bound) is null: same mode, generation, claims, freeze attempts and document as at the stamp
+Fresh == mode = "observing" /\ stamp = <<generation, claims, suspends, documents>>
 
 CanStartSerial(tok) == serialActive = NoTok /\ Len(queue) > 0 /\ Head(queue) = tok
 ClearPulse == lastPublished' = "ok"
@@ -104,7 +126,8 @@ DropClaimTo(nextMode) ==
 \* Helper: settleApproval / detachApproval (lines 232-242)
 SettleApprovalVars ==
   /\ approval' = FALSE
-  /\ agentAskPc' = IF agentAskPc = "waiting" THEN "idle" ELSE agentAskPc
+  /\ gesturePc' = IF gesturePc = "asking" THEN "idle" ELSE gesturePc
+  /\ stamp' = IF gesturePc = "asking" THEN <<>> ELSE stamp
 
 SettleThenTakeover ==
   /\ SettleApprovalVars
@@ -134,9 +157,15 @@ Init ==
   /\ claimGen = 0
   /\ leaseGen = 0
   /\ approval = FALSE
+  /\ claims = 0
+  /\ suspends = 0
+  /\ documents = 0
+  /\ deskValid = TRUE
   /\ queue = <<>>
   /\ serialActive = NoTok
-  /\ agentAskPc = "idle"
+  /\ gesturePc = "idle"
+  /\ gestureBusy = FALSE
+  /\ stamp = <<>>
   /\ agentActPc = "idle"
   /\ suspendPc = "idle"
   /\ viewerPc = "idle"
@@ -151,105 +180,251 @@ Init ==
   /\ badInputDispatch = FALSE
   /\ closedReopened = FALSE
   /\ lastPublished = "ok"
+  /\ staleGesture = FALSE
+  /\ tokenSends = 0
 
 (* -------------------------------------------------------------------------- *)
-(* 1. askApproval / decideApproval (browser-session.ts lines 248-291)         *)
+(* 1. The agent gesture: inspect() -> ask() -> decideApproval() -> perform()  *)
+(*    (browser-session.ts; tool-desk.ts callSession and its one-use guard)     *)
 (* -------------------------------------------------------------------------- *)
 
-AskApprovalSync ==
-  /\ agentAskPc = "idle"
-  /\ mode = "observing"
-  /\ ~approval
-  /\ ~Suspending
-  /\ approval' = TRUE
-  /\ agentAskPc' = "waiting"
-  /\ ClearPulse
-  /\ UNCHANGED <<mode, generation, container, hasViewer, inFlight, claim, claimGen, leaseGen,
-                 queue, serialActive, agentActPc, suspendPc, viewerPc, ctrlPc, ctrlClaimGen,
-                 ctrlLeaseGen, inputPc, inputCtrl, inputGen, releaseReadPc,
-                 badAgentDispatch, badInputDispatch, closedReopened>>
+\* The variables a gesture step never touches.
+GestureFrameButDispatch == UNCHANGED <<container, hasViewer, inFlight, claim, claimGen, leaseGen, agentActPc,
+                            suspendPc, viewerPc, ctrlPc, ctrlClaimGen, ctrlLeaseGen, inputPc, inputCtrl,
+                            inputGen, releaseReadPc, badInputDispatch,
+                            claims, suspends, documents, deskValid>>
+GestureFrame == GestureFrameButDispatch /\ UNCHANGED badAgentDispatch
 
-AskApprovalWakeStart ==
-  /\ agentAskPc = "idle"
-  /\ mode = "paused"
-  /\ ~approval
-  /\ ~Suspending
-  /\ agentAskPc' = "waking"
-  /\ queue' = Append(queue, Tok("ask_resume"))
-  /\ ClearPulse
-  /\ UNCHANGED <<mode, generation, container, hasViewer, inFlight, claim, claimGen, leaseGen,
-                 approval, serialActive, agentActPc, suspendPc, viewerPc, ctrlPc, ctrlClaimGen,
-                 ctrlLeaseGen, inputPc, inputCtrl, inputGen, releaseReadPc,
-                 badAgentDispatch, badInputDispatch, closedReopened>>
+\* Independent assertion, as in ActSerialBegin: a gesture step starts on the page only while no
+\* person asks for or holds the session and the session is open.
+GestureDispatch(entering) ==
+  badAgentDispatch' = (badAgentDispatch \/ (entering /\ mode \in {"pausing_agent", "control", "closed"}))
 
-AskResumeSerialBegin ==
-  /\ agentAskPc = "waking"
-  /\ CanStartSerial(Tok("ask_resume"))
+\* inspect(): refused at once when approvalBlocked, then act() counts it and queues it.
+InspectStart ==
+  /\ gesturePc = "idle"
+  /\ ~ApprovalBlocked
+  /\ gesturePc' = "inspect_queued"
+  /\ gestureBusy' = TRUE
+  /\ queue' = Append(queue, Tok("inspect"))
+  /\ ClearPulse
+  /\ GestureFrame
+  /\ UNCHANGED <<mode, generation, approval, serialActive, stamp, staleGesture, tokenSends, closedReopened>>
+
+\* act() -> inTurn(): a closed session or a takeover refuses; a paused one wakes first; else the
+\* step reads the stamp, then the page (Page.createIsolatedWorld, Runtime.evaluate, ...).
+InspectSerialBegin ==
+  /\ gesturePc = "inspect_queued"
+  /\ CanStartSerial(Tok("inspect"))
   /\ queue' = Tail(queue)
   /\ ClearPulse
-  /\ IF mode = "closed"
+  /\ IF mode = "closed" \/ AgentBlocked
      THEN /\ serialActive' = NoTok
-          /\ agentAskPc' = "idle"
+          /\ gesturePc' = "idle"
+          /\ gestureBusy' = FALSE
+          /\ UNCHANGED stamp
      ELSE IF mode = "paused"
-          THEN /\ serialActive' = Tok("ask_resume")
-               /\ UNCHANGED agentAskPc
-          ELSE /\ serialActive' = NoTok
-               /\ agentAskPc' = "woke_ok"
-  /\ UNCHANGED <<mode, generation, container, hasViewer, inFlight, claim, claimGen, leaseGen,
-                 approval, agentActPc, suspendPc, viewerPc, ctrlPc, ctrlClaimGen, ctrlLeaseGen,
-                 inputPc, inputCtrl, inputGen, releaseReadPc,
-                 badAgentDispatch, badInputDispatch, closedReopened>>
+          THEN /\ serialActive' = Tok("inspect")
+               /\ gesturePc' = "inspect_unpausing"
+               /\ UNCHANGED <<gestureBusy, stamp>>
+          ELSE /\ serialActive' = Tok("inspect")
+               /\ gesturePc' = "inspecting"
+               /\ stamp' = <<generation, claims, suspends, documents>>
+               /\ UNCHANGED gestureBusy
+  /\ GestureDispatch(gesturePc' = "inspecting")
+  /\ GestureFrameButDispatch
+  /\ UNCHANGED <<mode, generation, approval, staleGesture, tokenSends, closedReopened>>
 
-AskResumeUnpauseOk ==
-  /\ serialActive = Tok("ask_resume")
-  /\ serialActive' = NoTok
+\* The inspection, not the gesture, may wake the container: it is a read under its own permit.
+InspectUnpauseOk ==
+  /\ serialActive = Tok("inspect")
+  /\ gesturePc = "inspect_unpausing"
   /\ IF ClosedMeanwhile
-     THEN /\ agentAskPc' = "idle"
+     THEN /\ serialActive' = NoTok
+          /\ gesturePc' = "idle"
+          /\ gestureBusy' = FALSE
           /\ ClearPulse
-          /\ UNCHANGED <<mode, generation, container, closedReopened>>
+          /\ UNCHANGED <<mode, generation, container, stamp, closedReopened>>
      ELSE /\ container' = "running"
           /\ TransitionTo("observing")
-          /\ agentAskPc' = "woke_ok"
-  /\ UNCHANGED <<hasViewer, inFlight, claim, claimGen, leaseGen, approval, queue,
-                 agentActPc, suspendPc, viewerPc, ctrlPc, ctrlClaimGen, ctrlLeaseGen,
-                 inputPc, inputCtrl, inputGen, releaseReadPc,
-                 badAgentDispatch, badInputDispatch>>
+          /\ gesturePc' = "inspecting"
+          /\ stamp' = <<generation + 1, claims, suspends, documents>>
+          /\ UNCHANGED <<serialActive, gestureBusy>>
+  /\ UNCHANGED <<hasViewer, inFlight, claim, claimGen, leaseGen, agentActPc, suspendPc, viewerPc,
+                 ctrlPc, ctrlClaimGen, ctrlLeaseGen, inputPc, inputCtrl, inputGen, releaseReadPc,
+                 badAgentDispatch, badInputDispatch, claims, suspends, documents, deskValid,
+                 approval, queue, staleGesture, tokenSends>>
 
-AskResumeUnpauseFail ==
-  /\ serialActive = Tok("ask_resume")
+InspectUnpauseFail ==
+  /\ serialActive = Tok("inspect")
+  /\ gesturePc = "inspect_unpausing"
   /\ serialActive' = NoTok
-  /\ agentAskPc' = "idle"
+  /\ gesturePc' = "idle"
+  /\ gestureBusy' = FALSE
   /\ ClearPulse
-  /\ UNCHANGED <<mode, generation, container, hasViewer, inFlight, claim, claimGen, leaseGen,
-                 approval, queue, agentActPc, suspendPc, viewerPc, ctrlPc, ctrlClaimGen,
-                 ctrlLeaseGen, inputPc, inputCtrl, inputGen, releaseReadPc,
-                 badAgentDispatch, badInputDispatch, closedReopened>>
+  /\ GestureFrame
+  /\ UNCHANGED <<mode, generation, approval, queue, stamp, staleGesture, tokenSends, closedReopened>>
 
-\* askApproval resumes after await resume(sessionId) (lines 258-267)
-\* Line 260: approvalBlocked(session) checks closedMeanwhile, agentBlocked, session.approval and
-\* session.suspending; frozenMeanwhile refuses a session that went back to sleep meanwhile.
-AskApprovalAfterWake ==
-  /\ agentAskPc = "woke_ok"
+\* The page answers: one node bound (a proposal), or none (bad_target, nothing asked).
+InspectFinish ==
+  /\ serialActive = Tok("inspect")
+  /\ gesturePc = "inspecting"
+  /\ serialActive' = NoTok
+  /\ gestureBusy' = FALSE
+  /\ \/ /\ gesturePc' = "proposed"
+        /\ UNCHANGED stamp
+     \/ /\ gesturePc' = "idle"
+        /\ stamp' = <<>>
   /\ ClearPulse
-  /\ IF ClosedMeanwhile \/ AgentBlocked \/ approval \/ Suspending \/ mode = "paused"
-     THEN /\ agentAskPc' = "idle"
+  /\ GestureFrame
+  /\ UNCHANGED <<mode, generation, approval, queue, staleGesture, tokenSends, closedReopened>>
+
+\* ask(): spends the proposal; approvalBlocked, then staleness(bound). It never wakes the session.
+AskProposal ==
+  /\ gesturePc = "proposed"
+  /\ ClearPulse
+  /\ IF ApprovalBlocked \/ ~Fresh
+     THEN /\ gesturePc' = "idle"
+          /\ stamp' = <<>>
           /\ UNCHANGED approval
      ELSE /\ approval' = TRUE
-          /\ agentAskPc' = "waiting"
-  /\ UNCHANGED <<mode, generation, container, hasViewer, inFlight, claim, claimGen, leaseGen,
-                 queue, serialActive, agentActPc, suspendPc, viewerPc, ctrlPc, ctrlClaimGen,
-                 ctrlLeaseGen, inputPc, inputCtrl, inputGen, releaseReadPc,
-                 badAgentDispatch, badInputDispatch, closedReopened>>
+          /\ gesturePc' = "asking"
+          /\ UNCHANGED stamp
+  /\ GestureFrame
+  /\ UNCHANGED <<mode, generation, queue, serialActive, gestureBusy, staleGesture, tokenSends, closedReopened>>
 
+\* decideApproval(approve): settles the approval with a fresh one-use token.
+DecideApprove ==
+  /\ approval
+  /\ gesturePc = "asking"
+  /\ approval' = FALSE
+  /\ gesturePc' = "approved"
+  /\ tokenSends' = 0
+  /\ ClearPulse
+  /\ GestureFrame
+  /\ UNCHANGED <<mode, generation, queue, serialActive, gestureBusy, stamp, staleGesture, closedReopened>>
+
+\* A refusal, the timeout or the end of the turn settles the approval: nothing is sent.
 ApprovalSettle ==
   /\ approval
-  /\ approval' = FALSE
-  /\ agentAskPc' = IF agentAskPc = "waiting" THEN "idle" ELSE agentAskPc
+  /\ SettleApprovalVars
+  /\ ClearPulse
+  /\ GestureFrame
+  /\ UNCHANGED <<mode, generation, queue, serialActive, gestureBusy, staleGesture, tokenSends, closedReopened>>
+
+\* The bridge stops with a proposal or a token it will not use: the turn ended, the desk refused
+\* the action permit, or the driver could not bind the node.
+GestureAbandon ==
+  /\ gesturePc \in {"proposed", "approved"}
+  /\ gesturePc' = "idle"
+  /\ stamp' = <<>>
+  /\ ClearPulse
+  /\ GestureFrame
+  /\ UNCHANGED <<mode, generation, approval, queue, serialActive, gestureBusy, staleGesture, tokenSends, closedReopened>>
+
+\* perform(): the token is spent at once; staleness(bound) is checked before anything is counted.
+PerformStart ==
+  /\ gesturePc = "approved"
+  /\ ClearPulse
+  /\ IF ~Fresh
+     THEN /\ gesturePc' = "idle"
+          /\ stamp' = <<>>
+          /\ UNCHANGED <<gestureBusy, queue>>
+     ELSE /\ gesturePc' = "perform_queued"
+          /\ gestureBusy' = TRUE
+          /\ queue' = Append(queue, Tok("perform"))
+          /\ UNCHANGED stamp
+  /\ GestureFrame
+  /\ UNCHANGED <<mode, generation, approval, serialActive, staleGesture, tokenSends, closedReopened>>
+
+\* perform()'s step on serial, with no inTurn(): a stale token returns before any driver call,
+\* so a frozen container is never thawed for it. Then the driver resolves the node again.
+PerformSerialBegin ==
+  /\ gesturePc = "perform_queued"
+  /\ CanStartSerial(Tok("perform"))
+  /\ queue' = Tail(queue)
+  /\ ClearPulse
+  /\ IF ~Fresh
+     THEN /\ serialActive' = NoTok
+          /\ gesturePc' = "idle"
+          /\ gestureBusy' = FALSE
+          /\ stamp' = <<>>
+     ELSE /\ serialActive' = Tok("perform")
+          /\ gesturePc' = "checking"
+          /\ UNCHANGED <<gestureBusy, stamp>>
+  /\ GestureDispatch(gesturePc' = "checking")
+  /\ GestureFrameButDispatch
+  /\ UNCHANGED <<mode, generation, approval, staleGesture, tokenSends, closedReopened>>
+
+\* After its last wait the driver calls go() once: the turn, staleness(bound) and the desk's guard.
+\* The command then leaves in the same JS turn. A false guard, or a node gone, sends nothing.
+PerformGo ==
+  /\ serialActive = Tok("perform")
+  /\ gesturePc = "checking"
+  /\ ClearPulse
+  /\ IF Fresh /\ deskValid
+     THEN /\ gesturePc' = "on_page"
+          /\ tokenSends' = tokenSends + 1
+          \* Independent assertion: never reuses Fresh, so a weaker Fresh is caught.
+          /\ staleGesture' = (staleGesture \/ mode # "observing" \/ ~deskValid \/ container # "running"
+                              \/ stamp # <<generation, claims, suspends, documents>>)
+          /\ UNCHANGED <<serialActive, gestureBusy, stamp>>
+     ELSE /\ gesturePc' = "idle"
+          /\ serialActive' = NoTok
+          /\ gestureBusy' = FALSE
+          /\ stamp' = <<>>
+          /\ UNCHANGED <<staleGesture, tokenSends>>
+  /\ GestureFrame
+  /\ UNCHANGED <<mode, generation, approval, queue, closedReopened>>
+
+PerformNodeGone ==
+  /\ serialActive = Tok("perform")
+  /\ gesturePc = "checking"
+  /\ gesturePc' = "idle"
+  /\ serialActive' = NoTok
+  /\ gestureBusy' = FALSE
+  /\ stamp' = <<>>
+  /\ ClearPulse
+  /\ GestureFrame
+  /\ UNCHANGED <<mode, generation, approval, queue, staleGesture, tokenSends, closedReopened>>
+
+PerformFinish ==
+  /\ serialActive = Tok("perform")
+  /\ gesturePc = "on_page"
+  /\ gesturePc' = "idle"
+  /\ serialActive' = NoTok
+  /\ gestureBusy' = FALSE
+  /\ stamp' = <<>>
+  /\ ClearPulse
+  /\ GestureFrame
+  /\ UNCHANGED <<mode, generation, approval, queue, staleGesture, tokenSends, closedReopened>>
+
+(* Environment of the gesture window *)
+
+\* Page.frameNavigated (main frame) or Page.navigatedWithinDocument -> navigated(): a new document
+\* spends every bound node and ends the approval waiting on one (stale_target).
+PageMoves ==
+  /\ mode # "closed"
+  /\ container = "running"
+  /\ documents < MaxDocuments
+  /\ documents' = documents + 1
+  /\ SettleApprovalVars
   /\ ClearPulse
   /\ UNCHANGED <<mode, generation, container, hasViewer, inFlight, claim, claimGen, leaseGen,
-                 queue, serialActive, agentActPc, suspendPc, viewerPc, ctrlPc, ctrlClaimGen,
-                 ctrlLeaseGen, inputPc, inputCtrl, inputGen, releaseReadPc,
-                 badAgentDispatch, badInputDispatch, closedReopened>>
+                 queue, serialActive, agentActPc, suspendPc, viewerPc, ctrlPc, ctrlClaimGen, ctrlLeaseGen,
+                 inputPc, inputCtrl, inputGen, releaseReadPc, badAgentDispatch, badInputDispatch,
+                 closedReopened, claims, suspends, deskValid, gestureBusy, staleGesture, tokenSends>>
+
+\* The desk's guard stops holding: the turn ends, the tool is replaced, or the claim leaves the PC.
+DeskInvalidates ==
+  /\ deskValid
+  /\ deskValid' = FALSE
+  /\ ClearPulse
+  /\ UNCHANGED <<mode, generation, container, hasViewer, inFlight, claim, claimGen, leaseGen, approval,
+                 queue, serialActive, gesturePc, stamp, agentActPc, suspendPc, viewerPc, ctrlPc,
+                 ctrlClaimGen, ctrlLeaseGen, inputPc, inputCtrl, inputGen, releaseReadPc,
+                 badAgentDispatch, badInputDispatch, closedReopened,
+                 claims, suspends, documents, gestureBusy, staleGesture, tokenSends>>
 
 (* -------------------------------------------------------------------------- *)
 (* 2. act(): agent click / type / navigate / snapshot (lines 311-336)         *)
@@ -264,9 +439,10 @@ ActStart ==
   /\ queue' = Append(queue, Tok("act"))
   /\ ClearPulse
   /\ UNCHANGED <<mode, generation, container, hasViewer, claim, claimGen, leaseGen, approval,
-                 serialActive, agentAskPc, suspendPc, viewerPc, ctrlPc, ctrlClaimGen,
+                 serialActive, gesturePc, stamp, suspendPc, viewerPc, ctrlPc, ctrlClaimGen,
                  ctrlLeaseGen, inputPc, inputCtrl, inputGen, releaseReadPc,
                  badAgentDispatch, badInputDispatch, closedReopened>>
+  /\ UNCHANGED gestureVars
 
 ActSerialBegin ==
   /\ agentActPc = "queued"
@@ -293,8 +469,9 @@ ActSerialBegin ==
                     /\ badAgentDispatch' = (badAgentDispatch \/ mode \in {"pausing_agent", "control", "closed"})
                     /\ UNCHANGED inFlight
   /\ UNCHANGED <<mode, generation, container, hasViewer, claim, claimGen, leaseGen, approval,
-                 agentAskPc, suspendPc, viewerPc, ctrlPc, ctrlClaimGen, ctrlLeaseGen,
+                 gesturePc, stamp, suspendPc, viewerPc, ctrlPc, ctrlClaimGen, ctrlLeaseGen,
                  inputPc, inputCtrl, inputGen, releaseReadPc, badInputDispatch, closedReopened>>
+  /\ UNCHANGED gestureVars
 
 ActUnpauseOk ==
   /\ serialActive = Tok("act")
@@ -309,9 +486,10 @@ ActUnpauseOk ==
           /\ TransitionTo("observing")
           /\ agentActPc' = "on_page"
           /\ UNCHANGED <<serialActive, inFlight, badAgentDispatch>>
-  /\ UNCHANGED <<hasViewer, claim, claimGen, leaseGen, approval, queue, agentAskPc, suspendPc,
+  /\ UNCHANGED <<hasViewer, claim, claimGen, leaseGen, approval, queue, gesturePc, stamp, suspendPc,
                  viewerPc, ctrlPc, ctrlClaimGen, ctrlLeaseGen, inputPc, inputCtrl, inputGen,
                  releaseReadPc, badInputDispatch>>
+  /\ UNCHANGED gestureVars
 
 ActUnpauseFail ==
   /\ serialActive = Tok("act")
@@ -321,9 +499,10 @@ ActUnpauseFail ==
   /\ inFlight' = inFlight - 1
   /\ ClearPulse
   /\ UNCHANGED <<mode, generation, container, hasViewer, claim, claimGen, leaseGen, approval,
-                 queue, agentAskPc, suspendPc, viewerPc, ctrlPc, ctrlClaimGen, ctrlLeaseGen,
+                 queue, gesturePc, stamp, suspendPc, viewerPc, ctrlPc, ctrlClaimGen, ctrlLeaseGen,
                  inputPc, inputCtrl, inputGen, releaseReadPc,
                  badAgentDispatch, badInputDispatch, closedReopened>>
+  /\ UNCHANGED gestureVars
 
 ActFinish ==
   /\ serialActive = Tok("act")
@@ -333,9 +512,10 @@ ActFinish ==
   /\ inFlight' = inFlight - 1
   /\ ClearPulse
   /\ UNCHANGED <<mode, generation, container, hasViewer, claim, claimGen, leaseGen, approval,
-                 queue, agentAskPc, suspendPc, viewerPc, ctrlPc, ctrlClaimGen, ctrlLeaseGen,
+                 queue, gesturePc, stamp, suspendPc, viewerPc, ctrlPc, ctrlClaimGen, ctrlLeaseGen,
                  inputPc, inputCtrl, inputGen, releaseReadPc,
                  badAgentDispatch, badInputDispatch, closedReopened>>
+  /\ UNCHANGED gestureVars
 
 (* -------------------------------------------------------------------------- *)
 (* 3. suspend() (browser-session.ts lines 411-451)                            *)
@@ -349,9 +529,10 @@ SuspendStart ==
   /\ queue' = Append(queue, Tok("suspend"))
   /\ ClearPulse
   /\ UNCHANGED <<mode, generation, container, hasViewer, inFlight, claim, claimGen, leaseGen,
-                 approval, serialActive, agentAskPc, agentActPc, viewerPc, ctrlPc, ctrlClaimGen,
+                 approval, serialActive, gesturePc, stamp, agentActPc, viewerPc, ctrlPc, ctrlClaimGen,
                  ctrlLeaseGen, inputPc, inputCtrl, inputGen, releaseReadPc,
                  badAgentDispatch, badInputDispatch, closedReopened>>
+  /\ UNCHANGED gestureVars
 
 SuspendSerialBegin ==
   /\ suspendPc = "queued"
@@ -363,10 +544,13 @@ SuspendSerialBegin ==
           /\ suspendPc' = "idle"
      ELSE /\ serialActive' = Tok("suspend")
           /\ suspendPc' = "pausing"
+  \* session.suspending = true; session.freezeAttempts += 1, before driver.pause(): even a failed freeze counts.
+  /\ suspends' = IF suspendPc' = "pausing" THEN suspends + 1 ELSE suspends
   /\ UNCHANGED <<mode, generation, container, hasViewer, inFlight, claim, claimGen, leaseGen,
-                 approval, agentAskPc, agentActPc, viewerPc, ctrlPc, ctrlClaimGen, ctrlLeaseGen,
+                 approval, gesturePc, stamp, agentActPc, viewerPc, ctrlPc, ctrlClaimGen, ctrlLeaseGen,
                  inputPc, inputCtrl, inputGen, releaseReadPc,
                  badAgentDispatch, badInputDispatch, closedReopened>>
+  /\ UNCHANGED <<claims, documents, deskValid, gestureBusy, staleGesture, tokenSends>>
 
 \* driver.pause() confirms the freeze (lines 424-445): a claim made meanwhile sends the step to the thaw.
 SuspendPauseOk ==
@@ -385,9 +569,10 @@ SuspendPauseOk ==
           ELSE /\ TransitionTo("paused")
                /\ serialActive' = NoTok
                /\ suspendPc' = "idle"
-  /\ UNCHANGED <<hasViewer, inFlight, claim, claimGen, leaseGen, approval, queue, agentAskPc,
+  /\ UNCHANGED <<hasViewer, inFlight, claim, claimGen, leaseGen, approval, queue, gesturePc, stamp,
                  agentActPc, viewerPc, ctrlPc, ctrlClaimGen, ctrlLeaseGen, inputPc, inputCtrl,
                  inputGen, releaseReadPc, badAgentDispatch, badInputDispatch>>
+  /\ UNCHANGED gestureVars
 
 \* driver.pause() returns false: Podman did not confirm the freeze, so the container may be frozen
 \* or running. With or without a claim the step thaws; the claim changes only the reply code.
@@ -402,9 +587,10 @@ SuspendPauseFail ==
      ELSE /\ suspendPc' = "unpausing_fail"
           /\ UNCHANGED serialActive
   /\ UNCHANGED <<mode, generation, hasViewer, inFlight, claim, claimGen, leaseGen,
-                 approval, queue, agentAskPc, agentActPc, viewerPc, ctrlPc, ctrlClaimGen,
+                 approval, queue, gesturePc, stamp, agentActPc, viewerPc, ctrlPc, ctrlClaimGen,
                  ctrlLeaseGen, inputPc, inputCtrl, inputGen, releaseReadPc,
                  badAgentDispatch, badInputDispatch, closedReopened>>
+  /\ UNCHANGED gestureVars
 
 \* Thaw after a confirmed freeze that a takeover claimed meanwhile: the step answers busy.
 SuspendUnpauseForClaimOk ==
@@ -415,9 +601,10 @@ SuspendUnpauseForClaimOk ==
   /\ suspendPc' = "idle"
   /\ ClearPulse
   /\ UNCHANGED <<mode, generation, hasViewer, inFlight, claim, claimGen, leaseGen, approval,
-                 queue, agentAskPc, agentActPc, viewerPc, ctrlPc, ctrlClaimGen, ctrlLeaseGen,
+                 queue, gesturePc, stamp, agentActPc, viewerPc, ctrlPc, ctrlClaimGen, ctrlLeaseGen,
                  inputPc, inputCtrl, inputGen, releaseReadPc,
                  badAgentDispatch, badInputDispatch, closedReopened>>
+  /\ UNCHANGED gestureVars
 
 \* The freeze was confirmed and the thaw was not: the container stays frozen, so the session is paused.
 SuspendUnpauseForClaimFail ==
@@ -429,9 +616,10 @@ SuspendUnpauseForClaimFail ==
      THEN /\ ClearPulse
           /\ UNCHANGED <<mode, generation, claim, claimGen, leaseGen, closedReopened>>
      ELSE DropClaimTo("paused")
-  /\ UNCHANGED <<container, hasViewer, inFlight, approval, queue, agentAskPc, agentActPc,
+  /\ UNCHANGED <<container, hasViewer, inFlight, approval, queue, gesturePc, stamp, agentActPc,
                  viewerPc, ctrlPc, ctrlClaimGen, ctrlLeaseGen, inputPc, inputCtrl, inputGen,
                  releaseReadPc, badAgentDispatch, badInputDispatch>>
+  /\ UNCHANGED gestureVars
 
 \* Thaw after an unconfirmed freeze succeeds: the container runs and the session stays as it was.
 SuspendUnpauseAfterFailDone ==
@@ -442,9 +630,10 @@ SuspendUnpauseAfterFailDone ==
   /\ suspendPc' = "idle"
   /\ ClearPulse
   /\ UNCHANGED <<mode, generation, hasViewer, inFlight, claim, claimGen, leaseGen, approval,
-                 queue, agentAskPc, agentActPc, viewerPc, ctrlPc, ctrlClaimGen, ctrlLeaseGen,
+                 queue, gesturePc, stamp, agentActPc, viewerPc, ctrlPc, ctrlClaimGen, ctrlLeaseGen,
                  inputPc, inputCtrl, inputGen, releaseReadPc,
                  badAgentDispatch, badInputDispatch, closedReopened>>
+  /\ UNCHANGED gestureVars
 
 \* Podman confirmed neither the freeze nor the thaw: suspend() calls close() without awaiting
 \* it inside the queue. Only after this step ends can removal run and report its result.
@@ -455,11 +644,12 @@ SuspendUnpauseAfterFailLost ==
   /\ suspendPc' = "idle"
   /\ IF ClosedMeanwhile
      THEN /\ ClearPulse
-          /\ UNCHANGED <<mode, generation, claim, claimGen, leaseGen, approval, agentAskPc,
+          /\ UNCHANGED <<mode, generation, claim, claimGen, leaseGen, approval, gesturePc, stamp,
                          hasViewer, ctrlPc, ctrlLeaseGen, queue, closedReopened>>
      ELSE CloseNow
   /\ UNCHANGED <<container, inFlight, agentActPc, viewerPc, ctrlClaimGen, inputPc, inputCtrl,
                  inputGen, releaseReadPc, badAgentDispatch, badInputDispatch>>
+  /\ UNCHANGED gestureVars
 
 (* -------------------------------------------------------------------------- *)
 (* 4. requestTakeover(c) (browser-session.ts lines 498-535)                   *)
@@ -472,12 +662,14 @@ TakeoverStart(c) ==
   /\ claim' = c
   /\ claimGen' = generation + 1
   /\ ctrlClaimGen' = [ctrlClaimGen EXCEPT ![c] = generation + 1]
+  /\ claims' = claims + 1
   /\ SettleThenTakeover
   /\ ctrlPc' = [ctrlPc EXCEPT ![c] = "await_barrier"]
   /\ queue' = Append(queue, BarrierTok(c, generation + 1))
   /\ UNCHANGED <<container, hasViewer, inFlight, leaseGen, serialActive, agentActPc, suspendPc,
                  viewerPc, ctrlLeaseGen, inputPc, inputCtrl, inputGen, releaseReadPc,
                  badAgentDispatch, badInputDispatch>>
+  /\ UNCHANGED <<suspends, documents, deskValid, gestureBusy, staleGesture, tokenSends>>
 
 TakeoverWakeStart(c) ==
   /\ ctrlPc[c] = "idle"
@@ -486,9 +678,10 @@ TakeoverWakeStart(c) ==
   /\ queue' = Append(queue, CtrlTok("takeover_resume", c))
   /\ ClearPulse
   /\ UNCHANGED <<mode, generation, container, hasViewer, inFlight, claim, claimGen, leaseGen,
-                 approval, serialActive, agentAskPc, agentActPc, suspendPc, viewerPc,
+                 approval, serialActive, gesturePc, stamp, agentActPc, suspendPc, viewerPc,
                  ctrlClaimGen, ctrlLeaseGen, inputPc, inputCtrl, inputGen, releaseReadPc,
                  badAgentDispatch, badInputDispatch, closedReopened>>
+  /\ UNCHANGED gestureVars
 
 TakeoverResumeSerialBegin(c) ==
   /\ ctrlPc[c] = "waking"
@@ -504,9 +697,10 @@ TakeoverResumeSerialBegin(c) ==
           ELSE /\ serialActive' = NoTok
                /\ ctrlPc' = [ctrlPc EXCEPT ![c] = "woke_ok"]
   /\ UNCHANGED <<mode, generation, container, hasViewer, inFlight, claim, claimGen, leaseGen,
-                 approval, agentAskPc, agentActPc, suspendPc, viewerPc, ctrlClaimGen,
+                 approval, gesturePc, stamp, agentActPc, suspendPc, viewerPc, ctrlClaimGen,
                  ctrlLeaseGen, inputPc, inputCtrl, inputGen, releaseReadPc,
                  badAgentDispatch, badInputDispatch, closedReopened>>
+  /\ UNCHANGED gestureVars
 
 TakeoverResumeUnpauseOk(c) ==
   /\ serialActive = CtrlTok("takeover_resume", c)
@@ -518,9 +712,10 @@ TakeoverResumeUnpauseOk(c) ==
      ELSE /\ container' = "running"
           /\ TransitionTo("observing")
           /\ ctrlPc' = [ctrlPc EXCEPT ![c] = "woke_ok"]
-  /\ UNCHANGED <<hasViewer, inFlight, claim, claimGen, leaseGen, approval, queue, agentAskPc,
+  /\ UNCHANGED <<hasViewer, inFlight, claim, claimGen, leaseGen, approval, queue, gesturePc, stamp,
                  agentActPc, suspendPc, viewerPc, ctrlClaimGen, ctrlLeaseGen, inputPc, inputCtrl,
                  inputGen, releaseReadPc, badAgentDispatch, badInputDispatch>>
+  /\ UNCHANGED gestureVars
 
 TakeoverResumeUnpauseFail(c) ==
   /\ serialActive = CtrlTok("takeover_resume", c)
@@ -528,18 +723,20 @@ TakeoverResumeUnpauseFail(c) ==
   /\ ctrlPc' = [ctrlPc EXCEPT ![c] = "idle"]
   /\ ClearPulse
   /\ UNCHANGED <<mode, generation, container, hasViewer, inFlight, claim, claimGen, leaseGen,
-                 approval, queue, agentAskPc, agentActPc, suspendPc, viewerPc, ctrlClaimGen,
+                 approval, queue, gesturePc, stamp, agentActPc, suspendPc, viewerPc, ctrlClaimGen,
                  ctrlLeaseGen, inputPc, inputCtrl, inputGen, releaseReadPc,
                  badAgentDispatch, badInputDispatch, closedReopened>>
+  /\ UNCHANGED gestureVars
 
 TakeoverAfterWake(c) ==
   /\ ctrlPc[c] = "woke_ok"
   /\ IF mode # "observing" \/ claim # None
      THEN /\ ctrlPc' = [ctrlPc EXCEPT ![c] = "idle"]
           /\ ClearPulse
-          /\ UNCHANGED <<mode, generation, claim, claimGen, approval, agentAskPc, queue,
-                         ctrlClaimGen, closedReopened>>
+          /\ UNCHANGED <<mode, generation, claim, claimGen, approval, gesturePc, stamp, queue,
+                         ctrlClaimGen, closedReopened, claims>>
      ELSE /\ claim' = c
+          /\ claims' = claims + 1
           /\ claimGen' = generation + 1
           /\ ctrlClaimGen' = [ctrlClaimGen EXCEPT ![c] = generation + 1]
           /\ SettleThenTakeover
@@ -548,6 +745,7 @@ TakeoverAfterWake(c) ==
   /\ UNCHANGED <<container, hasViewer, inFlight, leaseGen, serialActive, agentActPc, suspendPc,
                  viewerPc, ctrlLeaseGen, inputPc, inputCtrl, inputGen, releaseReadPc,
                  badAgentDispatch, badInputDispatch>>
+  /\ UNCHANGED <<suspends, documents, deskValid, gestureBusy, staleGesture, tokenSends>>
 
 \* Each agentPaused() awaits its own queued serial promise (tagged by claimGen),
 \* so an earlier timed-out barrier never advances a later request by the same controller.
@@ -564,9 +762,10 @@ TakeoverBarrierPass ==
                      THEN [ctrlPc EXCEPT ![c] = "await_confirm"]
                      ELSE ctrlPc
   /\ UNCHANGED <<mode, generation, container, hasViewer, inFlight, claim, claimGen, leaseGen,
-                 approval, agentAskPc, agentActPc, suspendPc, viewerPc, ctrlClaimGen,
+                 approval, gesturePc, stamp, agentActPc, suspendPc, viewerPc, ctrlClaimGen,
                  ctrlLeaseGen, inputPc, inputCtrl, inputGen, releaseReadPc,
                  badAgentDispatch, badInputDispatch, closedReopened>>
+  /\ UNCHANGED gestureVars
 
 TakeoverConfirmOk(c) ==
   /\ ctrlPc[c] = "await_confirm"
@@ -580,8 +779,9 @@ TakeoverConfirmOk(c) ==
           /\ TransitionTo("control")
           /\ ctrlPc' = [ctrlPc EXCEPT ![c] = "holding"]
   /\ UNCHANGED <<container, hasViewer, inFlight, claim, claimGen, approval, queue, serialActive,
-                 agentAskPc, agentActPc, suspendPc, viewerPc, inputPc, inputCtrl,
+                 gesturePc, stamp, agentActPc, suspendPc, viewerPc, inputPc, inputCtrl,
                  inputGen, releaseReadPc, badAgentDispatch, badInputDispatch>>
+  /\ UNCHANGED gestureVars
 
 TakeoverConfirmFailOrTimeout(c) ==
   /\ ctrlPc[c] \in {"await_barrier", "await_confirm"}
@@ -593,9 +793,10 @@ TakeoverConfirmFailOrTimeout(c) ==
      ELSE /\ DropClaimTo("observing")
           /\ ctrlPc' = [ctrlPc EXCEPT ![c] = "idle"]
   /\ UNCHANGED <<container, hasViewer, inFlight, approval, queue, serialActive,
-                 agentAskPc, agentActPc, suspendPc, viewerPc, ctrlLeaseGen,
+                 gesturePc, stamp, agentActPc, suspendPc, viewerPc, ctrlLeaseGen,
                  inputPc, inputCtrl, inputGen, releaseReadPc,
                  badAgentDispatch, badInputDispatch>>
+  /\ UNCHANGED gestureVars
 
 (* -------------------------------------------------------------------------- *)
 (* 5. releaseTakeover: release / revoke / disconnect (lines 538-551)          *)
@@ -611,9 +812,10 @@ ReleaseTakeover(c) ==
      THEN /\ releaseReadPc' = "queued"
           /\ queue' = Append(queue, Tok("release_read"))
      ELSE UNCHANGED <<releaseReadPc, queue>>
-  /\ UNCHANGED <<container, hasViewer, inFlight, approval, serialActive, agentAskPc,
+  /\ UNCHANGED <<container, hasViewer, inFlight, approval, serialActive, gesturePc, stamp,
                  agentActPc, suspendPc, viewerPc, ctrlClaimGen, inputPc, inputCtrl,
                  inputGen, badAgentDispatch, badInputDispatch>>
+  /\ UNCHANGED gestureVars
 
 \* Line 548: a closed session, or one a suspend froze before this turn, is not read (snapshot null).
 ReleaseReadSerialBegin ==
@@ -627,9 +829,10 @@ ReleaseReadSerialBegin ==
      ELSE /\ serialActive' = Tok("release_read")
           /\ releaseReadPc' = "on_page"
   /\ UNCHANGED <<mode, generation, container, hasViewer, inFlight, claim, claimGen, leaseGen,
-                 approval, agentAskPc, agentActPc, suspendPc, viewerPc, ctrlPc, ctrlClaimGen,
+                 approval, gesturePc, stamp, agentActPc, suspendPc, viewerPc, ctrlPc, ctrlClaimGen,
                  ctrlLeaseGen, inputPc, inputCtrl, inputGen,
                  badAgentDispatch, badInputDispatch, closedReopened>>
+  /\ UNCHANGED gestureVars
 
 ReleaseReadFinish ==
   /\ serialActive = Tok("release_read")
@@ -638,9 +841,10 @@ ReleaseReadFinish ==
   /\ releaseReadPc' = "idle"
   /\ ClearPulse
   /\ UNCHANGED <<mode, generation, container, hasViewer, inFlight, claim, claimGen, leaseGen,
-                 approval, queue, agentAskPc, agentActPc, suspendPc, viewerPc, ctrlPc,
+                 approval, queue, gesturePc, stamp, agentActPc, suspendPc, viewerPc, ctrlPc,
                  ctrlClaimGen, ctrlLeaseGen, inputPc, inputCtrl, inputGen,
                  badAgentDispatch, badInputDispatch, closedReopened>>
+  /\ UNCHANGED gestureVars
 
 (* -------------------------------------------------------------------------- *)
 (* 6. dispatchInput(c) (browser-session.ts lines 557-570)                     *)
@@ -658,9 +862,10 @@ HumanInputStart(c) ==
   /\ queue' = Append(queue, Tok("human_input"))
   /\ ClearPulse
   /\ UNCHANGED <<mode, generation, container, hasViewer, inFlight, claim, claimGen, leaseGen,
-                 approval, serialActive, agentAskPc, agentActPc, suspendPc, viewerPc, ctrlPc,
+                 approval, serialActive, gesturePc, stamp, agentActPc, suspendPc, viewerPc, ctrlPc,
                  ctrlClaimGen, ctrlLeaseGen, releaseReadPc,
                  badAgentDispatch, badInputDispatch, closedReopened>>
+  /\ UNCHANGED gestureVars
 
 HumanInputSerialBegin ==
   /\ inputPc = "queued"
@@ -680,8 +885,9 @@ HumanInputSerialBegin ==
           /\ inputGen' = 0
           /\ UNCHANGED badInputDispatch
   /\ UNCHANGED <<mode, generation, container, hasViewer, inFlight, claim, claimGen, leaseGen,
-                 approval, agentAskPc, agentActPc, suspendPc, viewerPc, ctrlPc, ctrlClaimGen,
+                 approval, gesturePc, stamp, agentActPc, suspendPc, viewerPc, ctrlPc, ctrlClaimGen,
                  ctrlLeaseGen, releaseReadPc, badAgentDispatch, closedReopened>>
+  /\ UNCHANGED gestureVars
 
 HumanInputFinish ==
   /\ serialActive = Tok("human_input")
@@ -692,9 +898,10 @@ HumanInputFinish ==
   /\ inputGen' = 0
   /\ ClearPulse
   /\ UNCHANGED <<mode, generation, container, hasViewer, inFlight, claim, claimGen, leaseGen,
-                 approval, queue, agentAskPc, agentActPc, suspendPc, viewerPc, ctrlPc,
+                 approval, queue, gesturePc, stamp, agentActPc, suspendPc, viewerPc, ctrlPc,
                  ctrlClaimGen, ctrlLeaseGen, releaseReadPc,
                  badAgentDispatch, badInputDispatch, closedReopened>>
+  /\ UNCHANGED gestureVars
 
 (* -------------------------------------------------------------------------- *)
 (* 7. addViewer / removeViewer (lines 598-614)                                *)
@@ -709,9 +916,10 @@ AddViewer ==
   /\ queue' = Append(queue, Tok("viewer_resume"))
   /\ ClearPulse
   /\ UNCHANGED <<mode, generation, container, inFlight, claim, claimGen, leaseGen, approval,
-                 serialActive, agentAskPc, agentActPc, suspendPc, ctrlPc, ctrlClaimGen,
+                 serialActive, gesturePc, stamp, agentActPc, suspendPc, ctrlPc, ctrlClaimGen,
                  ctrlLeaseGen, inputPc, inputCtrl, inputGen, releaseReadPc,
                  badAgentDispatch, badInputDispatch, closedReopened>>
+  /\ UNCHANGED gestureVars
 
 ViewerResumeSerialBegin ==
   /\ viewerPc = "queued"
@@ -727,9 +935,10 @@ ViewerResumeSerialBegin ==
           ELSE /\ serialActive' = NoTok
                /\ viewerPc' = "idle"
   /\ UNCHANGED <<mode, generation, container, hasViewer, inFlight, claim, claimGen, leaseGen,
-                 approval, agentAskPc, agentActPc, suspendPc, ctrlPc, ctrlClaimGen, ctrlLeaseGen,
+                 approval, gesturePc, stamp, agentActPc, suspendPc, ctrlPc, ctrlClaimGen, ctrlLeaseGen,
                  inputPc, inputCtrl, inputGen, releaseReadPc,
                  badAgentDispatch, badInputDispatch, closedReopened>>
+  /\ UNCHANGED gestureVars
 
 ViewerResumeUnpauseOk ==
   /\ serialActive = Tok("viewer_resume")
@@ -741,9 +950,10 @@ ViewerResumeUnpauseOk ==
           /\ UNCHANGED <<mode, generation, container, closedReopened>>
      ELSE /\ container' = "running"
           /\ TransitionTo("observing")
-  /\ UNCHANGED <<hasViewer, inFlight, claim, claimGen, leaseGen, approval, queue, agentAskPc,
+  /\ UNCHANGED <<hasViewer, inFlight, claim, claimGen, leaseGen, approval, queue, gesturePc, stamp,
                  agentActPc, suspendPc, ctrlPc, ctrlClaimGen, ctrlLeaseGen, inputPc, inputCtrl,
                  inputGen, releaseReadPc, badAgentDispatch, badInputDispatch>>
+  /\ UNCHANGED gestureVars
 
 ViewerResumeUnpauseFail ==
   /\ serialActive = Tok("viewer_resume")
@@ -752,18 +962,20 @@ ViewerResumeUnpauseFail ==
   /\ viewerPc' = "idle"
   /\ ClearPulse
   /\ UNCHANGED <<mode, generation, container, hasViewer, inFlight, claim, claimGen, leaseGen,
-                 approval, queue, agentAskPc, agentActPc, suspendPc, ctrlPc, ctrlClaimGen,
+                 approval, queue, gesturePc, stamp, agentActPc, suspendPc, ctrlPc, ctrlClaimGen,
                  ctrlLeaseGen, inputPc, inputCtrl, inputGen, releaseReadPc,
                  badAgentDispatch, badInputDispatch, closedReopened>>
+  /\ UNCHANGED gestureVars
 
 RemoveViewer ==
   /\ hasViewer
   /\ hasViewer' = FALSE
   /\ ClearPulse
   /\ UNCHANGED <<mode, generation, container, inFlight, claim, claimGen, leaseGen, approval,
-                 queue, serialActive, agentAskPc, agentActPc, suspendPc, viewerPc, ctrlPc,
+                 queue, serialActive, gesturePc, stamp, agentActPc, suspendPc, viewerPc, ctrlPc,
                  ctrlClaimGen, ctrlLeaseGen, inputPc, inputCtrl, inputGen, releaseReadPc,
                  badAgentDispatch, badInputDispatch, closedReopened>>
+  /\ UNCHANGED gestureVars
 
 (* -------------------------------------------------------------------------- *)
 (* 8. close() (browser-session.ts lines 460-472)                              *)
@@ -775,6 +987,7 @@ CloseSession ==
   /\ UNCHANGED <<container, inFlight, serialActive, agentActPc, suspendPc, viewerPc,
                  ctrlClaimGen, inputPc, inputCtrl, inputGen, releaseReadPc,
                  badAgentDispatch, badInputDispatch>>
+  /\ UNCHANGED gestureVars
 
 CloseContainer ==
   /\ CanStartSerial(Tok("close"))
@@ -783,9 +996,10 @@ CloseContainer ==
   /\ container' = "closed"
   /\ ClearPulse
   /\ UNCHANGED <<mode, generation, hasViewer, inFlight, claim, claimGen, leaseGen, approval,
-                 agentAskPc, agentActPc, suspendPc, viewerPc, ctrlPc, ctrlClaimGen, ctrlLeaseGen,
+                 gesturePc, stamp, agentActPc, suspendPc, viewerPc, ctrlPc, ctrlClaimGen, ctrlLeaseGen,
                  inputPc, inputCtrl, inputGen, releaseReadPc,
                  badAgentDispatch, badInputDispatch, closedReopened>>
+  /\ UNCHANGED gestureVars
 
 Done ==
   /\ mode = "closed"
@@ -795,13 +1009,22 @@ Done ==
   /\ UNCHANGED vars
 
 Next ==
-  \/ AskApprovalSync
-  \/ AskApprovalWakeStart
-  \/ AskResumeSerialBegin
-  \/ AskResumeUnpauseOk
-  \/ AskResumeUnpauseFail
-  \/ AskApprovalAfterWake
+  \/ InspectStart
+  \/ InspectSerialBegin
+  \/ InspectUnpauseOk
+  \/ InspectUnpauseFail
+  \/ InspectFinish
+  \/ AskProposal
+  \/ DecideApprove
   \/ ApprovalSettle
+  \/ GestureAbandon
+  \/ PerformStart
+  \/ PerformSerialBegin
+  \/ PerformGo
+  \/ PerformNodeGone
+  \/ PerformFinish
+  \/ PageMoves
+  \/ DeskInvalidates
   \/ ActStart
   \/ ActSerialBegin
   \/ ActUnpauseOk
@@ -842,7 +1065,7 @@ Next ==
 
 Spec == Init /\ [][Next]_vars
 
-StateConstraint == generation <= MaxGen
+StateConstraint == generation <= MaxGen /\ suspends <= MaxSuspends
 
 (* -------------------------------------------------------------------------- *)
 (* INVARIANTS (promises documented in server/src/browser-session.ts)          *)
@@ -858,6 +1081,13 @@ TypeOK ==
   /\ leaseGen \in Nat
   /\ approval \in BOOLEAN
   /\ lastPublished \in {"ok", "approval_in_takeover", "approval_in_closed"}
+  /\ claims \in Nat /\ suspends \in Nat /\ documents \in 0..MaxDocuments
+  /\ deskValid \in BOOLEAN /\ gestureBusy \in BOOLEAN
+  /\ gesturePc \in {"idle", "inspect_queued", "inspect_unpausing", "inspecting", "proposed", "asking",
+                     "approved", "perform_queued", "checking", "on_page"}
+  /\ stamp = <<>> \/ (stamp \in Nat \X Nat \X Nat \X Nat)
+  /\ (approval <=> gesturePc = "asking")
+  /\ tokenSends \in Nat
 
 \* 1. claim and lease always agree with mode and generation (lines 109, 225-229, 531-533)
 ModeClaimConsistency ==
@@ -868,6 +1098,7 @@ ModeClaimConsistency ==
 \* 2. Agent never executes on page under control, and never dispatches while blocked/closed
 NoAgentOnPageUnderControl ==
   /\ ~(mode = "control" /\ agentActPc = "on_page")
+  /\ ~(mode = "control" /\ gesturePc \in {"inspecting", "checking", "on_page"})
   /\ ~badAgentDispatch
 
 \* 3. Human input only dispatches to page under a valid matching control lease
@@ -875,10 +1106,13 @@ HumanInputValidLease ==
   ~badInputDispatch
 
 \* 4. At most one page operation runs at any instant (serial mutual exclusion)
+GestureOnPage == gesturePc \in {"inspecting", "checking", "on_page"}
+
 PageMutualExclusion ==
   /\ ~(agentActPc = "on_page" /\ inputPc = "on_page")
   /\ ~(agentActPc = "on_page" /\ releaseReadPc = "on_page")
   /\ ~(inputPc = "on_page" /\ releaseReadPc = "on_page")
+  /\ ~(GestureOnPage /\ (agentActPc = "on_page" \/ inputPc = "on_page" \/ releaseReadPc = "on_page"))
 
 \* 5. A closed session never reopens (lines 204, 296, 299, 418, 423, 427, 432, 464, 519)
 ClosedIsTerminal ==
@@ -907,7 +1141,20 @@ PausedContainerFrozenAndUnclaimed ==
 
 \* 11. No page operation ever runs against a frozen container (lines 297-302, 548, 569)
 PageActionRequiresRunningContainer ==
-  (agentActPc = "on_page" \/ inputPc = "on_page" \/ releaseReadPc = "on_page") =>
+  (agentActPc = "on_page" \/ inputPc = "on_page" \/ releaseReadPc = "on_page" \/ GestureOnPage) =>
     (container = "running")
+
+\* 12. A gesture leaves only for the node the PC approved, in the same document, instance mode,
+\*     generation, claims and freeze attempts, and only while the desk's guard holds (#271).
+NoStaleGesture ==
+  ~staleGesture
+
+\* 13. An approval token sends at most one gesture.
+GestureOncePerToken ==
+  tokenSends <= 1
+
+\* 14. perform() never thaws the container: a stale approval cannot wake a frozen session.
+StaleNeverThaws ==
+  (serialActive = Tok("perform")) => (mode # "paused" /\ container # "frozen")
 
 =============================================================================

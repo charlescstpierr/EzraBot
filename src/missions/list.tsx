@@ -10,7 +10,7 @@ export function MissionList({ port }: { port: Port }) {
   const missions =
     port.agents?.missions.filter((mission) => !mission.parentId) ?? [];
   return (
-    <section className="missions-page">
+    <section className="missions-page content-page">
       <header>
         <h1>Missions</h1>
         <button className="ez-btn-primary" onClick={() => setCreating(true)}>

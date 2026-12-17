@@ -301,7 +301,7 @@
       "count": 3
     },
     "max-len": {
-      "count": 10
+      "count": 7
     },
     "max-lines-per-function": {
       "count": 1
@@ -313,7 +313,7 @@
       "count": 1
     },
     "sonarjs/no-nested-template-literals": {
-      "count": 3
+      "count": 2
     }
   },
   "server/src/browser-session.ts": {
@@ -324,7 +324,7 @@
       "count": 1
     },
     "max-len": {
-      "count": 14
+      "count": 11
     },
     "max-lines": {
       "count": 1
@@ -1371,7 +1371,7 @@
       "count": 2
     },
     "react-hooks/set-state-in-effect": {
-      "count": 3
+      "count": 2
     },
     "sonarjs/cognitive-complexity": {
       "count": 1
@@ -1882,16 +1882,13 @@
       "count": 1
     },
     "react-hooks/refs": {
-      "count": 16
+      "count": 14
     },
     "react-hooks/set-state-in-effect": {
       "count": 3
     },
     "sonarjs/cognitive-complexity": {
       "count": 2
-    },
-    "sonarjs/different-types-comparison": {
-      "count": 1
     },
     "sonarjs/function-return-type": {
       "count": 1
@@ -1948,9 +1945,6 @@
   },
   "src/missions/index.tsx": {
     "max-lines-per-function": {
-      "count": 1
-    },
-    "sonarjs/no-nested-conditional": {
       "count": 1
     }
   },

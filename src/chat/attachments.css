@@ -175,3 +175,48 @@
   max-height: 48dvh;
   overflow-y: auto;
 }
+.ez-chat-plus-menu {
+  display: flex;
+  flex-direction: column;
+}
+.ez-chat-plus-menu[hidden] {
+  display: none;
+}
+.ez-chat-plus-menu .ez-chat-attachment,
+.ez-chat-plus-menu > button {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  min-height: 56px;
+  margin: 0;
+  padding: 13px 4px;
+  border: 0;
+  border-bottom: 1px solid var(--ez-border);
+  border-radius: 0;
+  background: none;
+  color: var(--ez-foreground);
+  font-size: 15px;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+.ez-chat-plus-menu .ez-chat-attachment:hover,
+.ez-chat-plus-menu > button:hover {
+  background: var(--ez-surface-hover);
+}
+.ez-chat-plus-menu .ez-chat-attachment input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+  padding: 0;
+  opacity: 0;
+}
+.ez-chat-plus-menu .ez-chat-attachment:focus-within,
+.ez-chat-plus-menu > button:focus-visible {
+  outline: 3px solid var(--ez-ring);
+  outline-offset: -3px;
+  border-radius: 10px;
+}

@@ -123,7 +123,10 @@ test('a session that opens, attaches, changes approval or closes announces a ses
   assert.deepEqual(seen, ['s1 session observing']);
 
   seen.length = 0;
-  const asking = sessions.askApproval('s1', { action: 'click', detail: 'Valider' });
+  const proposal = await sessions.inspect('s1', { action: 'click', hint: { selector: '#ok' } });
+  assert.equal(proposal.ok, true);
+  assert.deepEqual(seen, [], 'inspecting an observing session does not announce a list change');
+  const asking = sessions.askApproval('s1', proposal.value);
   const approvalId = sessions.info('s1')?.approval?.id;
   assert.ok(approvalId);
   assert.deepEqual(seen, ['s1 session observing']);
@@ -229,7 +232,9 @@ test('the PC stream guards browser signals like #250, leaks no session data, and
     await sleep(30);
     assert.equal(browserCount(), beforeViewers, 'video frames and viewer changes send no browser event');
 
-    const asking = sessions.askApproval('secret-session-42', { action: 'click', detail: 'Cliquer sur Confirmer-Secret' });
+    const proposal = await sessions.inspect('secret-session-42', { action: 'type', hint: { selector: '#ok' }, text: 'Confirmer-Secret' });
+    assert.equal(proposal.ok, true);
+    const asking = sessions.askApproval('secret-session-42', proposal.value);
     await sleep(30);
     assert.equal(browserCount(), beforeViewers + 1);
     const approvalId = sessions.info('secret-session-42')!.approval!.id;
@@ -243,7 +248,7 @@ test('the PC stream guards browser signals like #250, leaks no session data, and
     assert.equal(browserCount(), beforeViewers + 3);
 
     const raw = stream.raw();
-    assert.doesNotMatch(raw, /secret-session-42|private-path|Confirmer-Secret|mino-bss-/);
+    assert.doesNotMatch(raw, /secret-session-42|private-path|Confirmer-Secret|Valider|Commande 42|mino-bss-/);
     for (const frame of stream.frames()) {
       if ('event' in frame && frame.event === 'browser') {
         assert.deepEqual(BrowserSchema.parse(frame.data), {});

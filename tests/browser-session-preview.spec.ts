@@ -162,6 +162,9 @@ body{margin:0;font-family:sans-serif}#scroller{height:600px;overflow:auto;paddin
 
 const preview = (page: Page) => page.locator("article.ez-bss-preview");
 
+/** The bound element an approval names: a button whose row reads « Étiquettes · 3 », at 320,200 in the page. */
+const TARGET = { role: "button", name: "New label", context: "Étiquettes · 3", box: { x: 320, y: 200, width: 160, height: 40 } };
+
 test("the conversation's own session shows each real frame live; another conversation's session is never streamed, and a PC session keeps its short card", async ({
   page,
 }) => {
@@ -302,7 +305,7 @@ test("on a phone, the card fits the conversation, answers its request and leads 
   await page.setViewportSize({ width: 390, height: 844 });
   const detail = "Cliquer sur « New label »";
   await open(page, [
-    session("s1", "w1", { approval: { id: "ap_1", action: "click", detail, requestedAt: 0 } }),
+    session("s1", "w1", { approval: { id: "ap_1", action: "click", detail, requestedAt: 0, target: TARGET } }),
   ]);
   const card = preview(page);
   await expect(card).toHaveClass(/waiting/);
@@ -312,6 +315,14 @@ test("on a phone, the card fits the conversation, answers its request and leads 
   await expect.poll(() => streams(page)).toEqual({ s1: "open" });
   await run(page, (bsp) => bsp.frame("s1", 1, "#2563eb"));
   await expect(card.getByRole("img")).toBeVisible();
+  await expect(card.locator(".ez-bss-target-context")).toHaveText("« Étiquettes · 3 »");
+  // The frame sits where the server measured the button, in the shares of the 1280×800 page the image shows.
+  const marked = await card.evaluate((article) => {
+    const image = article.querySelector("img")!.getBoundingClientRect();
+    const mark = article.querySelector(".ez-bss-target-mark")!.getBoundingClientRect();
+    return [(mark.left - image.left) / image.width, (mark.top - image.top) / image.height, mark.width / image.width, mark.height / image.height];
+  });
+  for (const [seen, want] of marked.map((share, at) => [share, [320 / 1280, 200 / 800, 160 / 1280, 40 / 800][at]!])) expect(seen).toBeCloseTo(want, 2);
   const fit = await page.evaluate(() => {
     const box = document.querySelector("article.ez-bss-preview")!.getBoundingClientRect();
     const scroller = document.getElementById("scroller")!;
@@ -335,7 +346,7 @@ test("on a phone, the card fits the conversation, answers its request and leads 
 
 test("a pending approval remains reachable outside the opening thread without showing the screen", async ({ page }) => {
   await open(page, [session("s2", "w2", {
-    approval: { id: "a2", action: "click", detail: "Valider la sélection", requestedAt: 0 },
+    approval: { id: "a2", action: "click", detail: "Valider la sélection", requestedAt: 0, target: TARGET },
   })]);
   await expect(page.getByRole("button", { name: "Refuser" })).toBeVisible();
   await expect(page.getByRole("status")).toContainText("Valider la sélection");
@@ -422,7 +433,7 @@ test("a burst of signals costs one read in flight and one read after it; switchi
 });
 
 test("a read sent before an answer and received after it never brings back the request", async ({ page }) => {
-  const approval = { id: "a3", action: "click", detail: "Valider la sélection", requestedAt: 0 };
+  const approval = { id: "a3", action: "click", detail: "Valider la sélection", requestedAt: 0, target: TARGET };
   await open(page, [session("s3", null, { approval })], 0, { signals: true });
   const card = page.locator("section.ez-bss-card");
   await expect(card.getByRole("button", { name: "Approuver" })).toBeVisible();

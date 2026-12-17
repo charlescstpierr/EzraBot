@@ -1,4 +1,4 @@
-export const title = 'BrowserSession: cycle de vie, prise de main, approbation PC et veille';
+export const title = 'BrowserSession: cycle de vie, prise de main, approbation PC, geste lie au noeud et veille';
 
 export const colors = {
   observing: 'blue',
@@ -26,7 +26,13 @@ export function state(v) {
   if (v.suspendPc === 'pausing') tags.push('gel en cours');
   else if (v.suspendPc === 'unpausing_claim') tags.push('degel pour prise de main');
   else if (v.suspendPc === 'unpausing_fail') tags.push('degel apres gel non confirme');
-  if (v.agentAskPc === 'woke_ok') tags.push('reveil approbation fini');
+  if (v.gesturePc === 'inspecting') tags.push('inspection de la cible');
+  else if (v.gesturePc === 'approved') tags.push('jeton approuve');
+  else if (v.gesturePc === 'checking') tags.push('derniere verification du noeud');
+  else if (v.gesturePc === 'on_page') tags.push('geste du Bot envoye');
+  if (!v.deskValid) tags.push('garde du bureau tombee');
+  if (v.staleGesture) tags.push('GESTE PERIME ENVOYE');
+  if (v.serialActive?.[0] === 'perform' && (v.mode === 'paused' || v.container === 'frozen')) tags.push('CONTENEUR DEGELE PAR UN GESTE');
 
   const base =
     v.mode === 'observing' ? 'Observation (Bot libre)'
@@ -56,19 +62,26 @@ export function step(action, from, to) {
     case 'SuspendUnpauseAfterFailLost':
       return to.mode === 'closed' && from.mode !== 'closed' ? 'ni gel ni degel confirmes (la session se ferme)'
         : 'degel non confirme sur session fermee';
-    case 'AskApprovalSync': return 'le Bot demande une approbation PC';
-    case 'AskApprovalWakeStart': return 'le Bot reveille la session pour demander une approbation PC';
-    case 'AskResumeSerialBegin':
-      return to.agentAskPc === 'idle' ? 'reveil approbation annule (session fermee)'
-        : to.agentAskPc === 'woke_ok' ? 'session deja eveillee pour approbation PC'
-        : 'debut du reveil pour approbation PC';
-    case 'AskResumeUnpauseOk':
-      return to.agentAskPc === 'woke_ok' ? 'conteneur degele pour approbation PC'
-        : 'degel approbation annule (session fermee)';
-    case 'AskResumeUnpauseFail': return 'echec du degel pour approbation PC';
-    case 'AskApprovalAfterWake':
-      return to.approval ? 'approbation PC ouverte apres reveil' : 'approbation PC refusee apres reveil';
-    case 'ApprovalSettle': return 'approbation PC tranchee ou expiree';
+    case 'InspectStart': return 'le Bot demande a inspecter la cible';
+    case 'InspectSerialBegin':
+      return to.gesturePc === 'inspecting' ? 'lecture bornee de la cible'
+        : to.gesturePc === 'inspect_unpausing' ? 'reveil de la session pour l inspection'
+        : 'inspection refusee (fermee ou prise de main)';
+    case 'InspectUnpauseOk':
+      return to.gesturePc === 'inspecting' ? 'conteneur degele, lecture de la cible' : 'inspection annulee (session fermee)';
+    case 'InspectUnpauseFail': return 'echec du degel pour l inspection';
+    case 'InspectFinish': return to.gesturePc === 'proposed' ? 'un seul noeud lie (proposition)' : 'aucune cible sure (rien demande au PC)';
+    case 'AskProposal': return to.approval ? 'approbation PC ouverte sur le noeud lie' : 'proposition perimee ou bloquee (rien demande)';
+    case 'DecideApprove': return 'la personne approuve : jeton a usage unique';
+    case 'ApprovalSettle': return 'approbation PC refusee, expiree ou arretee';
+    case 'GestureAbandon': return 'le pont abandonne la proposition ou le jeton';
+    case 'PerformStart': return to.gesturePc === 'perform_queued' ? 'geste mis en file' : 'jeton perime (rien envoye)';
+    case 'PerformSerialBegin': return to.gesturePc === 'checking' ? 'le pilote relit le noeud' : 'jeton perime a son tour (aucun reveil)';
+    case 'PerformGo': return to.gesturePc === 'on_page' ? 'derniere garde passee : geste envoye' : 'derniere garde refuse (rien envoye)';
+    case 'PerformNodeGone': return 'le noeud a disparu (rien envoye)';
+    case 'PerformFinish': return 'geste termine';
+    case 'PageMoves': return from.approval ? 'la page change (approbation perimee)' : 'la page change';
+    case 'DeskInvalidates': return 'le tour, l outil ou le fil ne vaut plus';
     case 'ActStart': return 'le Bot planifie une action page';
     case 'ActSerialBegin':
       return to.agentActPc === 'on_page' ? 'le Bot agit sur la page'

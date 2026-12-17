@@ -1,14 +1,77 @@
-import { useMemo, useRef, useState } from "react";
+import { useMemo, useRef } from "react";
+import {
+  Bell,
+  BookOpen,
+  CalendarClock,
+  ChevronRight,
+  FileText,
+  Folder,
+  Globe,
+  MessageCircle,
+  Notebook,
+  Search,
+  Shield,
+  Sparkles,
+  Users,
+  Zap,
+  type LucideIcon,
+} from "lucide-react";
 import { searchThread, type Hit } from "../../server/web/search";
 import type { Port } from "../port";
 import { findPlaces, type Result } from "./places";
+import "../ui/item.css";
 import "./style.css";
 
-export function SearchBox({ port }: { port: Port }) {
+const ICONS: Record<Result["route"]["page"], LucideIcon> = {
+  chat: MessageCircle,
+  inbox: Bell,
+  missions: Sparkles,
+  projects: Folder,
+  results: BookOpen,
+  carnet: Notebook,
+  characters: Users,
+  routines: CalendarClock,
+  events: Zap,
+  governance: Shield,
+  browser: Globe,
+  document: FileText,
+};
+
+function ResultText({ hit }: { hit: Result }) {
+  const found = (
+    <>
+      {hit.snippet.before}
+      {hit.snippet.match && <mark>{hit.snippet.match}</mark>}
+      {hit.snippet.after}
+    </>
+  );
+  return hit.passage ? (
+    <span className="ez-item-text">
+      <strong>{hit.label}</strong>
+      <small>{found}</small>
+    </span>
+  ) : (
+    <span className="ez-item-text">
+      <strong>{found}</strong>
+      {hit.label && <small>{hit.label}</small>}
+    </span>
+  );
+}
+
+export type SearchState = { query: string; position: number };
+
+export function SearchPage({
+  port,
+  state,
+  setState,
+}: {
+  port: Port;
+  state: SearchState;
+  setState: (next: SearchState) => void;
+}) {
   const field = useRef<HTMLInputElement>(null);
-  const [query, setQuery] = useState("");
-  const [position, setPosition] = useState(0);
-  const [open, setOpen] = useState(false);
+  const { query, position } = state;
+  const searching = Boolean(query.trim());
   const hits = useMemo(
     () => [
       ...findPlaces(port.view, query),
@@ -19,52 +82,39 @@ export function SearchBox({ port }: { port: Port }) {
     [port.view, query],
   );
   const index = hits.length ? Math.min(position, hits.length - 1) : 0;
-  function go(hit: Result) {
-    port.go(hit.route);
+  function open(at: number) {
+    setState({ query, position: at });
+    port.go(hits[at].route);
   }
   function move(delta: number) {
-    if (!hits.length) return;
-    const next = (index + delta + hits.length) % hits.length;
-    setPosition(next);
-    go(hits[next]);
+    if (hits.length) open((index + delta + hits.length) % hits.length);
   }
   return (
-    <div
-      className="ez-search"
-      onKeyDown={(e) => {
-        if (e.key === "Escape" && open && query.trim()) {
-          e.preventDefault();
-          field.current?.focus();
-          setOpen(false);
-        }
-      }}
-    >
+    <div className="ez-search">
+      <h1>Rechercher</h1>
       <label className="ez-search-field">
-        <span aria-hidden="true">⌕</span>
+        <span aria-hidden="true">
+          <Search size={18} />
+        </span>
         <input
           ref={field}
           aria-label="Rechercher"
-          placeholder="Rechercher partout…"
+          placeholder="Bot, rubrique ou message…"
           value={query}
-          onFocus={() => setOpen(true)}
-          onChange={(e) => {
-            setQuery(e.target.value);
-            setPosition(0);
-            setOpen(true);
-          }}
+          onChange={(e) => setState({ query: e.target.value, position: 0 })}
           onKeyDown={(e) => {
             if (e.key === "Enter" && hits.length) {
               e.preventDefault();
               if (e.shiftKey) move(-1);
-              else if (open) {
-                go(hits[index]);
-                setOpen(false);
-              } else move(1);
+              else open(index);
+            } else if (e.key === "Escape" && query) {
+              e.preventDefault();
+              setState({ query: "", position: 0 });
             }
           }}
         />
       </label>
-      {query.trim() && (
+      {searching && (
         <div className="ez-search-navigation">
           <span role="status">
             {hits.length ? `${index + 1} / ${hits.length}` : "Aucun résultat"}
@@ -86,52 +136,35 @@ export function SearchBox({ port }: { port: Port }) {
           <button
             aria-label="Effacer la recherche"
             onClick={() => {
-              setQuery("");
-              setOpen(false);
+              setState({ query: "", position: 0 });
+              field.current?.focus();
             }}
           >
             ×
           </button>
-          <button
-            aria-label="Afficher les résultats"
-            onClick={() => setOpen(!open)}
-          >
-            …
-          </button>
         </div>
       )}
-      {open && query.trim() && (
-        <div className="ez-search-results" aria-label="Résultats de recherche">
-          <div className="ez-search-heading">
-            Bots, rubriques et passages
-            <button
-              aria-label="Fermer les résultats"
-              onClick={() => setOpen(false)}
-            >
-              ×
-            </button>
-          </div>
-          {hits.map((hit, i) => (
+      <div className="ez-search-results" aria-label="Résultats de recherche">
+        {hits.map((hit, i) => {
+          const Icon = ICONS[hit.route.page];
+          return (
             <button
               key={hit.key}
-              className={i === index ? "ez-search-current" : ""}
-              onClick={() => {
-                setPosition(i);
-                go(hit);
-                setOpen(false);
-              }}
+              className={
+                searching && i === index
+                  ? "ez-item ez-search-current"
+                  : "ez-item"
+              }
+              onClick={() => open(i)}
             >
-              <strong>{hit.label}</strong>
-              <span>
-                {hit.snippet.before}
-                <mark>{hit.snippet.match}</mark>
-                {hit.snippet.after}
-              </span>
+              <Icon size={18} aria-hidden="true" />
+              <ResultText hit={hit} />
+              <ChevronRight size={18} aria-hidden="true" />
             </button>
-          ))}
-          {!hits.length && <p>Aucun Bot, rubrique ni passage ne correspond.</p>}
-        </div>
-      )}
+          );
+        })}
+        {!hits.length && <p>Aucun Bot, rubrique ni passage ne correspond.</p>}
+      </div>
     </div>
   );
 }
@@ -142,6 +175,7 @@ function passage(hit: Hit, bots: Port["view"]["bots"]): Result {
   const { target } = hit;
   return target.kind === "message"
     ? {
+        passage: true,
         key: target.messageId,
         label: `${name} · ${target.role === "user" ? "Votre message" : "Réponse"}`,
         snippet: hit.snippet,
@@ -152,6 +186,7 @@ function passage(hit: Hit, bots: Port["view"]["bots"]): Result {
         },
       }
     : {
+        passage: true,
         key: target.versionId,
         label: `${name} · Document · v${target.n}`,
         snippet: hit.snippet,

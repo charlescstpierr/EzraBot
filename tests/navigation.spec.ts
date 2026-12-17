@@ -14,7 +14,13 @@ function qaSession(detail: string | null): BrowserSessionView {
     hasFrame: true,
     frameSeq: 1,
     approval: detail
-      ? { id: "ap_1", action: "type", detail, requestedAt: Date.now() }
+      ? {
+          id: "ap_1",
+          action: "type",
+          detail,
+          requestedAt: Date.now(),
+          target: { role: "button", name: "Réserver", context: "Chambre 12 · 2 nuits", box: { x: 40, y: 60, width: 120, height: 32 } },
+        }
       : null,
     origin: null,
     thread: null,
@@ -50,6 +56,7 @@ test("dans la conversation, la carte montre la demande d’un Bot et envoie « A
   const card = page.locator(".ez-bss-card");
   await expect(card).toContainText("Un Bot attend votre accord");
   await expect(card).toContainText("Cliquer sur « Réserver »");
+  await expect(card.locator(".ez-bss-target-context")).toHaveText("« Chambre 12 · 2 nuits »");
   await expect(card).toContainText("https://example.com/");
   await card.getByRole("button", { name: "Approuver" }).click();
   await expect(card).toContainText("Le navigateur des Bots est ouvert");

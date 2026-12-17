@@ -1,11 +1,4 @@
-import {
-  useEffect,
-  useId,
-  useRef,
-  useState,
-  type ReactNode,
-  type Ref,
-} from "react";
+import { useEffect, useId, useRef, type ReactNode, type Ref } from "react";
 import {
   ArrowRight,
   ChevronRight,
@@ -15,7 +8,6 @@ import {
   Eye,
   Globe,
   KeyRound,
-  LayoutGrid,
   Monitor,
   Settings,
   ShieldCheck,
@@ -29,6 +21,8 @@ import type { CommandRunner, Port, Route } from "./port";
 import { ProfileSection, VisualPreferences } from "./profile";
 import type { ThemePreference } from "./theme";
 import { ToolConnections } from "./tools/settings";
+import "./ui/item.css";
+import "./preferences.css";
 
 const THEME_CHOICES: [ThemePreference, string][] = [
   ["system", "Système"],
@@ -36,7 +30,6 @@ const THEME_CHOICES: [ThemePreference, string][] = [
   ["dark", "Sombre"],
 ];
 
-/** One settings row: an icon, a label with an optional second line, and a chevron. A link with `href`, else a button. */
 function PrefRow({
   icon,
   label,
@@ -57,24 +50,24 @@ function PrefRow({
       <span className="ez-pref-icon" aria-hidden="true">
         {icon}
       </span>
-      <span className="ez-pref-label">
-        {label}
+      <span className="ez-item-text">
+        <strong>{label}</strong>
         {sub && (
           <>
             {" "}
-            <span className="ez-pref-sub">{sub}</span>
+            <small>{sub}</small>
           </>
         )}
       </span>
-      <ChevronRight size={15} className="ez-pref-chevron" aria-hidden="true" />
+      <ChevronRight size={18} className="ez-pref-chevron" aria-hidden="true" />
     </>
   );
   return href ? (
-    <a className="outline ez-pref-row" href={href}>
+    <a className="ez-item ez-pref-row" href={href}>
       {body}
     </a>
   ) : (
-    <button className="outline ez-pref-row" onClick={onClick} ref={ref}>
+    <button className="ez-item ez-pref-row" onClick={onClick} ref={ref}>
       {body}
     </button>
   );
@@ -95,7 +88,6 @@ function PrefGroup({
   );
 }
 
-/** The body of the Préférences window and of its Ordinateur page. It loads with the pages outside the chat. */
 export function PreferencesModalContent({
   dialog,
   view,
@@ -107,6 +99,8 @@ export function PreferencesModalContent({
   largeText,
   selectedBot,
   go,
+  touring,
+  setTouring,
   openComputer,
   openAccess,
   returnToChat,
@@ -124,11 +118,13 @@ export function PreferencesModalContent({
   largeText: { on: boolean; setOn(on: boolean): void };
   selectedBot: { id: string; name: string } | undefined;
   go(next: Route): void;
+  /** The « Découvrir EzraBot » visit hides the page without leaving it, so an unsaved name stays. */
+  touring: boolean;
+  setTouring: (touring: boolean) => void;
   openComputer(): void;
   openAccess: () => void;
   returnToChat: () => void;
 }) {
-  const [touring, setTouring] = useState(false);
   const textPreview = useId();
   const tourEntry = useRef<HTMLButtonElement>(null);
   const leftTour = useRef(false);
@@ -140,8 +136,7 @@ export function PreferencesModalContent({
   if (dialog === "computer")
     return (
       <>
-        <Monitor size={32} />
-        <h2>Ordinateur</h2>
+        <h1>Ordinateur</h1>
         <p>
           Ce PC conserve votre historique et doit rester allumé pendant les
           missions. Le moteur choisi reçoit les données nécessaires à sa
@@ -185,17 +180,40 @@ export function PreferencesModalContent({
           onBack={() => setTouring(false)}
           hasChat={Boolean(view)}
           onChat={returnToChat}
+          name={port?.view.profile.name}
         />
       )}
       <div style={{ display: touring ? "none" : "contents" }}>
-        <Settings size={28} />
-        <h2>Préférences</h2>
-        {port && (
-          <>
-            <ProfileSection view={port.view} run={run} apply={apply} />
-            <VisualPreferences view={port.view} run={run} />
-          </>
-        )}
+        <h1 className="ez-prefs-title">Préférences</h1>
+        <section className="ez-pref-list" aria-label="Réglages courants">
+          {selectedBot && (
+            <PrefRow
+              icon={<SlidersHorizontal size={18} />}
+              label={`Personnaliser ${selectedBot.name}`}
+              sub="Nom, rôle et moteur"
+              onClick={() => go({ page: "characters", botId: selectedBot.id })}
+            />
+          )}
+          <PrefRow
+            icon={<Eye size={18} />}
+            label="Droits et accès"
+            sub="Ce qui peut quitter ce PC"
+            onClick={openAccess}
+          />
+          <PrefRow
+            icon={<Globe size={18} />}
+            label="Navigateur des Bots"
+            sub="Chaque clic ou saisie du Bot exige votre accord"
+            onClick={() => go({ page: "browser" })}
+          />
+          <PrefRow
+            ref={tourEntry}
+            icon={<Compass size={18} />}
+            label="Découvrir EzraBot"
+            sub="Visite en trois étapes"
+            onClick={() => setTouring(true)}
+          />
+        </section>
         <section className="ez-pref-group" aria-label="Apparence">
           <h3>Apparence</h3>
           <div className="theme-switch" role="group" aria-label="Apparence">
@@ -228,68 +246,48 @@ export function PreferencesModalContent({
           </p>
           <small>Les animations suivent le mouvement réduit du système.</small>
         </section>
+        {port && (
+          <>
+            <ProfileSection view={port.view} run={run} apply={apply} />
+            <VisualPreferences view={port.view} run={run} />
+          </>
+        )}
         <PrefGroup title="Conversation">
-          {selectedBot && (
-            <PrefRow
-              icon={<SlidersHorizontal size={16} />}
-              label={`Personnaliser ${selectedBot.name}`}
-              onClick={() => go({ page: "characters", botId: selectedBot.id })}
-            />
-          )}
           <PrefRow
-            icon={<Download size={16} />}
+            icon={<Download size={18} />}
             label="Exporter la conversation"
             href={`/api/export?threadBotId=${encodeURIComponent(view?.activeBotId ?? "")}`}
-          />
-          <PrefRow
-            ref={tourEntry}
-            icon={<Compass size={16} />}
-            label="Découvrir EzraBot"
-            sub="Visite de trois étapes avec un exemple fictif"
-            onClick={() => setTouring(true)}
           />
         </PrefGroup>
         {port && <ToolConnections port={port} />}
         <PrefGroup title="Droits et sécurité">
           <PrefRow
-            icon={<Eye size={17} />}
-            label="Droits et accès"
-            sub="Ce qui peut quitter ce PC"
-            onClick={openAccess}
-          />
-          <PrefRow
-            icon={<ShieldCheck size={17} />}
+            icon={<ShieldCheck size={18} />}
             label="Gouvernance"
             sub="Droits, journal et coûts"
             onClick={() => go({ page: "governance" })}
           />
-          <PrefRow
-            icon={<Globe size={17} />}
-            label="Navigateur des Bots"
-            sub="Chaque clic ou saisie du Bot exige votre accord"
-            onClick={() => go({ page: "browser" })}
-          />
         </PrefGroup>
         <PrefGroup title="Connexion et moteurs">
           <PrefRow
-            icon={<Monitor size={17} />}
+            icon={<Monitor size={18} />}
             label="Ordinateur et connexion téléphone"
             onClick={openComputer}
           />
           <PrefRow
-            icon={<KeyRound size={17} />}
+            icon={<KeyRound size={18} />}
             label="Fournisseurs IA"
             sub="Clés et modèles"
             onClick={() => go({ page: "governance", tab: "providers" })}
           />
           <PrefRow
-            icon={<LayoutGrid size={17} />}
+            icon={<Settings size={18} />}
             label="Intégrations"
             sub="Mémoire, recherche web, Podman, téléphone"
             onClick={() => go({ page: "governance", tab: "integrations" })}
           />
           <PrefRow
-            icon={<ExternalLink size={16} />}
+            icon={<ExternalLink size={18} />}
             label="Client de référence"
             href="/advanced"
           />
