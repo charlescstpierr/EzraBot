@@ -205,7 +205,6 @@ test("keys queued behind a slow input are never sent once the person gives the s
   await expect(page.getByRole("alert")).toHaveCount(0);
 });
 
-// A 1×1 PNG: a real image the panel decodes and shows.
 const FRAME = {
   frameSeq: 1,
   width: 1,
@@ -249,7 +248,6 @@ const streamOpened = (page: Page, id: string) =>
     )
     .toBe(true);
 
-/** Sends the watched session's state and one frame, then waits until the image is decoded on screen. */
 async function showFrame(page: Page, id: string) {
   await streamOpened(page, id);
   await push(page, id, "session", asking(id, "b1", PAY));

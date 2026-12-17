@@ -95,7 +95,6 @@ export function BrowserSessionPanel({
   const [watching, setWatching] = useState(Boolean(watch));
   const [live, setLive] = useState<BrowserSessionStreamState | null>(null);
   const [frame, setFrame] = useState<Shown | null>(null);
-  /** The session whose frame the screen has decoded and drawn. Approving needs it. */
   const [painted, setPainted] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
@@ -236,7 +235,6 @@ export function BrowserSessionPanel({
     if (session && session.id === streamed.current) setLive(session);
   };
 
-  /** Opens a stream on a blank screen, so approving waits for a frame this stream drew. */
   const rewatch = () => {
     setFrame(null);
     setPainted(null);
