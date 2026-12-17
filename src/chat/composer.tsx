@@ -1,5 +1,4 @@
 import {
-  useCallback,
   useEffect,
   useMemo,
   useRef,
@@ -7,6 +6,7 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from "react";
+import { createPortal } from "react-dom";
 import {
   FileText,
   Folder,
@@ -48,7 +48,6 @@ import {
 import type { FrozenSend, SendAttempt, SendBook } from "./send-book";
 import { FrozenSendNote } from "./frozen-send";
 import { PROVIDER, type useDictation, type useSpeechPlayback } from "./voice";
-import { useDismiss } from "./dismiss";
 import { proposeFrom } from "../memory/proposals";
 import {
   ComposerFiles,
@@ -191,7 +190,6 @@ const sourceNote = (botName: string) =>
   `Seule cette version enregistrée sera transmise à ${botName}. Précisez votre demande : l’action exacte attendra votre approbation.`;
 // The same element each render, so typing never draws these icons again.
 const PLUS_ICON = <Plus size={18} aria-hidden="true" />;
-const CLOSE_ICON = <X size={18} aria-hidden="true" />;
 const MIC_ICON = <Mic size={17} aria-hidden="true" />;
 const STOP_ICON = <Square size={14} aria-hidden="true" />;
 const DISMISS_ICON = <X size={16} aria-hidden="true" />;
@@ -218,6 +216,12 @@ function StorageNote({
     </p>
   );
 }
+/** The Pièces jointes page of the app: `slot` is its body while it is open, else null. */
+export type AttachPage = {
+  slot: HTMLElement | null;
+  open: () => void;
+  close: () => void;
+};
 /**
  * The writing area of one thread: draft, files, mentions, pending send and errors. Typing renders only this part,
  * never the messages of the thread above it.
@@ -232,6 +236,7 @@ export function ChatComposer({
   drafts,
   book,
   pickThread,
+  attach,
   dictation,
   speech,
   latest,
@@ -245,6 +250,7 @@ export function ChatComposer({
   drafts: DraftBook;
   book: SendBook;
   pickThread(id: string): void;
+  attach: AttachPage;
   dictation: ReturnType<typeof useDictation>;
   speech: ReturnType<typeof useSpeechPlayback>;
   /** « ↓ Derniers messages », shown while the person reads above the bottom. */
@@ -368,14 +374,12 @@ export function ChatComposer({
   const [useServices, setUseServices] = useState(true);
   const [storageError, setStorageError] = useState(false);
   const [fan, setFan] = useState(false);
-  const [plus, setPlus] = useState(false);
-  const plusBox = useRef<HTMLDivElement>(null);
-  const plusButton = useRef<HTMLButtonElement>(null);
   const fanBox = useRef<HTMLDivElement>(null);
   /** Counts each « Inviter un Bot » choice: every one moves the focus to the first character, even when the list is already open. */
   const [fanFocus, setFanFocus] = useState(0);
-  const closePlus = useCallback(() => setPlus(false), []);
-  useDismiss(plusBox, plus, closePlus);
+  useEffect(() => {
+    attach.slot?.querySelector<HTMLElement>("input")?.focus();
+  }, [attach.slot]);
   useEffect(() => {
     if (fanFocus) fanBox.current?.querySelector<HTMLElement>("button")?.focus();
   }, [fanFocus]);
@@ -997,6 +1001,77 @@ export function ChatComposer({
     if (removed?.file) void discardAttachment(removed.file.id);
   }
   const uploading = staged.some((s) => !s.file);
+  /** The attachment choices. While the Pièces jointes page is open they render in it. */
+  const menu = (
+    <div
+      className="ez-chat-plus-menu"
+      hidden={!attach.slot}
+      // A chosen file closes the page; the focus goes back to « + ».
+      onChange={attach.close}
+    >
+      <label className="ez-chat-attachment">
+        <FileText size={18} aria-hidden="true" />
+        <span className="ez-item-text">Joindre des fichiers texte</span>
+        {PLUS_ICON}
+        <input
+          aria-label="Joindre des fichiers texte"
+          type="file"
+          multiple
+          accept="text/*,.txt,.md,.json,.csv,.html,.css,.js,.ts,.xml,.yaml,.yml"
+          disabled={readingFiles}
+          onChange={(e) => {
+            void addFiles(picked(e.target.files ?? []));
+            e.target.value = "";
+          }}
+        />
+      </label>
+      <label className="ez-chat-attachment">
+        <Image size={18} aria-hidden="true" />
+        <span className="ez-item-text">
+          Joindre une image, un PDF ou un DOCX
+        </span>
+        {PLUS_ICON}
+        <input
+          aria-label="Joindre une image, un PDF ou un DOCX"
+          type="file"
+          multiple
+          accept={RICH_ACCEPT}
+          onChange={(e) => {
+            void addRich(picked(e.target.files ?? []));
+            e.target.value = "";
+          }}
+        />
+      </label>
+      <label className="ez-chat-attachment">
+        <Folder size={18} aria-hidden="true" />
+        <span className="ez-item-text">Joindre un dossier</span>
+        {PLUS_ICON}
+        <input
+          aria-label="Joindre un dossier"
+          type="file"
+          ref={(input) => input?.setAttribute("webkitdirectory", "")}
+          onChange={(e) => {
+            void addFolder(Array.from(e.target.files ?? []));
+            e.target.value = "";
+          }}
+        />
+      </label>
+      <button
+        type="button"
+        aria-label="Inviter un Bot"
+        aria-expanded={fan}
+        onClick={() => {
+          attach.close();
+          setFan(true);
+          setFanFocus((n) => n + 1);
+        }}
+      >
+        <UserPlus size={18} aria-hidden="true" />
+        <span className="ez-item-text">Inviter un Bot</span>
+        {PLUS_ICON}
+      </button>
+    </div>
+  );
   return (
     <div
       className="ez-chat-compose-area"
@@ -1145,94 +1220,19 @@ export function ChatComposer({
           void send();
         }}
       >
-        <div className="ez-chat-plus" ref={plusBox}>
+        <div className="ez-chat-plus">
           <button
-            ref={plusButton}
             type="button"
             aria-label="Ajouter"
-            aria-expanded={plus}
             onClick={() => {
               setFan(false);
               dismissQuery();
-              setPlus(!plus);
+              attach.open();
             }}
           >
-            {plus ? CLOSE_ICON : PLUS_ICON}
+            {PLUS_ICON}
           </button>
-          <div
-            className="ez-chat-plus-menu"
-            hidden={!plus}
-            onChange={() => {
-              // Un fichier choisi ferme le menu ; le focus revient sur « + », pas en haut de la page.
-              setPlus(false);
-              plusButton.current?.focus();
-            }}
-          >
-            <p className="ez-chat-plus-title" aria-hidden="true">
-              Joindre au message
-            </p>
-            <label className="ez-chat-attachment">
-              <FileText size={18} aria-hidden="true" />
-              <span className="ez-item-text">Joindre des fichiers texte</span>
-              {PLUS_ICON}
-              <input
-                aria-label="Joindre des fichiers texte"
-                type="file"
-                multiple
-                accept="text/*,.txt,.md,.json,.csv,.html,.css,.js,.ts,.xml,.yaml,.yml"
-                disabled={readingFiles}
-                onChange={(e) => {
-                  void addFiles(picked(e.target.files ?? []));
-                  e.target.value = "";
-                }}
-              />
-            </label>
-            <label className="ez-chat-attachment">
-              <Image size={18} aria-hidden="true" />
-              <span className="ez-item-text">
-                Joindre une image, un PDF ou un DOCX
-              </span>
-              {PLUS_ICON}
-              <input
-                aria-label="Joindre une image, un PDF ou un DOCX"
-                type="file"
-                multiple
-                accept={RICH_ACCEPT}
-                onChange={(e) => {
-                  void addRich(picked(e.target.files ?? []));
-                  e.target.value = "";
-                }}
-              />
-            </label>
-            <label className="ez-chat-attachment">
-              <Folder size={18} aria-hidden="true" />
-              <span className="ez-item-text">Joindre un dossier</span>
-              {PLUS_ICON}
-              <input
-                aria-label="Joindre un dossier"
-                type="file"
-                ref={(input) => input?.setAttribute("webkitdirectory", "")}
-                onChange={(e) => {
-                  void addFolder(Array.from(e.target.files ?? []));
-                  e.target.value = "";
-                }}
-              />
-            </label>
-            <button
-              type="button"
-              aria-label="Inviter un Bot"
-              aria-expanded={fan}
-              onClick={() => {
-                setPlus(false);
-                setFan(true);
-                setFanFocus((n) => n + 1);
-              }}
-            >
-              <UserPlus size={18} aria-hidden="true" />
-              <span className="ez-item-text">Inviter un Bot</span>
-              {PLUS_ICON}
-            </button>
-          </div>
+          {attach.slot ? createPortal(menu, attach.slot) : menu}
         </div>
         <textarea
           ref={textarea}

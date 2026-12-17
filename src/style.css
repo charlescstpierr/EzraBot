@@ -212,7 +212,8 @@ svg {
     margin: 1px 0;
   }
 }
-.nav-item.selected {
+.nav-item.selected,
+.settings.selected {
   color: var(--ez-accent-foreground);
   background: var(--ez-accent-surface);
   font-weight: 650;
@@ -1298,14 +1299,12 @@ pre {
     font-size: 21px;
   }
   .nav-item,
-  .settings,
-  .sidebar .ez-search-field {
+  .settings {
     gap: 7px;
     padding: 7px;
   }
   .nav-item,
-  .settings,
-  .sidebar .ez-search-field input {
+  .settings {
     font-size: 13px;
   }
   main > header {
@@ -1564,43 +1563,61 @@ pre {
   min-height: 0;
   overflow: auto;
 }
+.route-view {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+}
+/* Behind a page the route keeps its layout, so the thread keeps its scroll and can scroll to a found message. */
+.route-view[hidden] {
+  position: absolute;
+  inset: 0;
+  visibility: hidden;
+  overflow: hidden;
+}
+/* Search, attachments and the preferences: pages in the main column, between the header and the tabs. */
+.modal.modal-page {
+  width: min(100%, 720px);
+  max-width: none;
+  max-height: none;
+  margin: 0 auto;
+  padding: 36px 26px;
+  overflow: visible;
+  background: var(--ez-background);
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+.modal-page h1 {
+  margin: 0 0 12px;
+  padding-right: 44px;
+}
+.modal-page > .modal-close {
+  top: 28px;
+  right: 18px;
+}
+@media (max-width: 850px) {
+  .modal.modal-page {
+    padding: 19px;
+  }
+}
+@media (max-width: 700px) {
+  .modal.modal-page {
+    padding: 17px 13px;
+  }
+  .modal-page > .modal-close {
+    top: 10px;
+    right: 6px;
+  }
+}
 .sidebar .thread {
   padding: 8px 10px;
 }
 .sidebar .section-label {
   margin-top: 20px;
   margin-bottom: 5px;
-}
-.sidebar .ez-search {
-  margin: 0 0 2px;
-}
-.sidebar .ez-search-field {
-  min-height: 44px;
-  gap: 11px;
-  padding: 8px 13px;
-  border-color: transparent;
-  border-radius: 12px;
-  background: none;
-  color: var(--ez-muted-foreground);
-}
-.sidebar .ez-search-field > span {
-  width: 18px;
-  font-size: 18px;
-  line-height: 1;
-  text-align: center;
-}
-.sidebar .ez-search-field:hover {
-  background: var(--ez-surface-hover);
-}
-.sidebar .ez-search-field:focus-within {
-  border-color: var(--ez-ring);
-  background: var(--ez-surface);
-}
-.sidebar .ez-search-field input {
-  font-size: 14px;
-}
-.sidebar .ez-search-field input::placeholder {
-  color: var(--ez-muted-foreground);
 }
 /* src/documents/documents.css keeps its own light colors. In dark mode these rules map them onto the tokens. */
 :root[data-theme="dark"]

@@ -526,7 +526,6 @@
 .ez-chat-plus {
   position: relative;
 }
-.ez-chat-plus-menu,
 .ez-threads-menu > .ez-threads {
   position: absolute;
   z-index: 20;
@@ -540,40 +539,9 @@
   box-shadow: 0 8px 30px #0000001f;
   font-size: 14px;
 }
-.ez-chat-plus-menu[hidden],
 .ez-threads-menu > .ez-threads[hidden] {
   display: none;
 }
-.ez-chat-plus-menu {
-  bottom: calc(100% + 12px);
-  left: 0;
-  min-width: 260px;
-}
-.ez-chat-plus-menu .ez-chat-attachment,
-.ez-chat-plus-menu > button {
-  margin: 0;
-  padding: 10px 12px;
-  border: 0;
-  border-radius: 10px;
-  min-height: 0;
-  font-size: 14px;
-  color: var(--ez-foreground);
-  background: none;
-  text-align: left;
-  justify-content: flex-start;
-  cursor: pointer;
-}
-.ez-chat-plus-menu .ez-chat-attachment:hover,
-.ez-chat-plus-menu > button:hover {
-  background: var(--ez-surface-hover);
-}
-.ez-chat-plus-menu .ez-chat-attachment input {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  opacity: 0;
-}
-
 .ez-chat-row {
   display: flex;
   align-items: flex-end;
@@ -761,6 +729,9 @@
 /* En-tête léger : les fils et leurs actions sont dans « ··· ». */
 #ez-header-slot {
   display: contents;
+}
+#ez-header-slot[hidden] {
+  display: none;
 }
 .ez-threads-menu {
   position: relative;

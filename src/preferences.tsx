@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode, type Ref } from "react";
+import { useEffect, useRef, type ReactNode, type Ref } from "react";
 import {
   ArrowRight,
   ChevronRight,
@@ -87,7 +87,7 @@ function PrefGroup({
   );
 }
 
-/** The body of the Préférences window and of its Ordinateur page. It loads with the pages outside the chat. */
+/** The Préférences page and its Ordinateur page. They load with the pages outside the chat. */
 export function PreferencesModalContent({
   dialog,
   view,
@@ -98,6 +98,8 @@ export function PreferencesModalContent({
   theme,
   selectedBot,
   go,
+  touring,
+  setTouring,
   openComputer,
   openAccess,
   returnToChat,
@@ -114,11 +116,13 @@ export function PreferencesModalContent({
   };
   selectedBot: { id: string; name: string } | undefined;
   go(next: Route): void;
+  /** The « Découvrir EzraBot » visit hides the page without leaving it, so an unsaved name stays. */
+  touring: boolean;
+  setTouring: (touring: boolean) => void;
   openComputer(): void;
   openAccess: () => void;
   returnToChat: () => void;
 }) {
-  const [touring, setTouring] = useState(false);
   const tourEntry = useRef<HTMLButtonElement>(null);
   const leftTour = useRef(false);
   // Back from the visit, focus returns to the row that opened it.
@@ -129,8 +133,7 @@ export function PreferencesModalContent({
   if (dialog === "computer")
     return (
       <>
-        <Monitor size={32} />
-        <h2>Ordinateur</h2>
+        <h1>Ordinateur</h1>
         <p>
           Ce PC conserve votre historique et doit rester allumé pendant les
           missions. Le moteur choisi reçoit les données nécessaires à sa
@@ -178,7 +181,7 @@ export function PreferencesModalContent({
         />
       )}
       <div style={{ display: touring ? "none" : "contents" }}>
-        <h2 className="ez-prefs-title">Préférences</h2>
+        <h1 className="ez-prefs-title">Préférences</h1>
         <section className="ez-pref-list" aria-label="Réglages courants">
           {selectedBot && (
             <PrefRow
@@ -197,14 +200,14 @@ export function PreferencesModalContent({
           <PrefRow
             icon={<Globe size={18} />}
             label="Navigateur des Bots"
-            sub="Chaque clic ou saisie du Bot exige votre accord"
+            sub="Accord à chaque action"
             onClick={() => go({ page: "browser" })}
           />
           <PrefRow
             ref={tourEntry}
             icon={<Compass size={18} />}
             label="Découvrir EzraBot"
-            sub="Visite de trois étapes avec un exemple fictif"
+            sub="Visite en trois étapes"
             onClick={() => setTouring(true)}
           />
         </section>

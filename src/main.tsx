@@ -61,7 +61,7 @@ import { ChatPage } from "./chat";
 import { storageWrite } from "./chat/pending";
 import { forgetStaged } from "./chat/staged";
 import { openSendBook } from "./chat/send-book";
-import { SearchBox } from "./search";
+import { SearchPage, type SearchState } from "./search";
 import { TaskCard } from "./documents/card";
 import { sourceChoice } from "./documents/source";
 import { MissionProposal } from "./missions";
@@ -116,6 +116,15 @@ const BrowserSessionPanel = secondaryPage("BrowserSessionPanel");
 const PreferencesModalContent = secondaryPage("PreferencesModalContent");
 const AccessOverview = secondaryPage("AccessOverview");
 const loading = <div className="empty">Chargement…</div>;
+/** A page drawn in the main column over the current route, which stays mounted with its draft and thread. */
+type Panel = "search" | "attach" | "settings" | "computer" | "access";
+const PANEL_TITLES: Record<Panel, string> = {
+  search: "Recherche",
+  attach: "Pièces jointes",
+  settings: "Préférences",
+  computer: "Ordinateur",
+  access: "Droits et accès",
+};
 type Section =
   | "chat"
   | "inbox"
@@ -245,9 +254,10 @@ function App() {
     [offline, setOffline] = useState(""),
     [error, setError] = useState(""),
     [sidebar, setSidebar] = useState(false),
-    [dialog, setDialog] = useState<"computer" | "settings" | "access" | null>(
-      null,
-    ),
+    [dialog, setDialog] = useState<Panel | null>(null),
+    [touring, setTouring] = useState(false),
+    [search, setSearch] = useState<SearchState>({ query: "", position: 0 }),
+    [attachSlot, setAttachSlot] = useState<HTMLElement | null>(null),
     [route, setRoute] = useState<Route>({ page: "chat", botId: "" });
   const unavailableBrowsers = useMemo(
     () => (route.page === "chat" ? new Set<string>() : undefined),
@@ -609,6 +619,7 @@ function App() {
         : { page: "characters" },
     );
     setDialog(null);
+    setTouring(false);
     setSelectionPending(null);
   }, [space, drafts]);
   useEffect(() => {
@@ -650,8 +661,7 @@ function App() {
     }
   }, [view, drafts, outbox, book, route]);
   const drawer = useRef<HTMLElement>(null),
-    menuButton = useRef<HTMLButtonElement>(null),
-    menuSearch = useRef(false);
+    menuButton = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     if (!sidebar) return;
     const active = document.activeElement;
@@ -659,12 +669,7 @@ function App() {
       active instanceof HTMLElement && active !== document.body
         ? active
         : menuButton.current;
-    drawer.current
-      ?.querySelector<HTMLElement>(
-        menuSearch.current ? ".ez-search-field input" : ".mobile-close",
-      )
-      ?.focus();
-    menuSearch.current = false;
+    drawer.current?.querySelector<HTMLElement>(".mobile-close")?.focus();
     const key = (e: KeyboardEvent) => {
       if (e.key === "Escape" && !e.defaultPrevented) setSidebar(false);
     };
@@ -677,45 +682,46 @@ function App() {
       opener?.focus();
     };
   }, [sidebar]);
+  const panel = useRef<HTMLElement>(null),
+    opener = useRef<Element | null>(null);
+  const open = dialog !== null;
+  function show(next: Panel | null) {
+    if (next && !open) opener.current = document.activeElement;
+    setDialog(next);
+    setTouring(false);
+    setSidebar(false);
+  }
   useEffect(() => {
-    if (!dialog) return;
-    const previous =
-      document.activeElement instanceof HTMLElement
-        ? document.activeElement
-        : null;
-    const modal = document.querySelector<HTMLElement>(".modal");
-    const focusables = () =>
-      Array.from(
-        modal?.querySelectorAll<HTMLElement>(
-          "button:not([disabled]),a[href],input,textarea,select",
-        ) ?? [],
-      ).filter(
-        (item) =>
-          item.getClientRects().length > 0 &&
-          getComputedStyle(item).visibility === "visible",
-      );
-    focusables()[0]?.focus();
+    panel.current
+      ?.querySelector<HTMLElement>(
+        ":is(button:not([disabled]),a[href],input:not([disabled]),textarea,select):not(.modal-close)",
+      )
+      ?.focus({ preventScroll: true });
+  }, [dialog]);
+  useEffect(() => {
+    if (!open) return;
     const key = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setDialog(null);
-      if (e.key === "Tab") {
-        const items = focusables(),
-          first = items[0],
-          last = items.at(-1);
-        if (e.shiftKey && document.activeElement === first) {
-          e.preventDefault();
-          last?.focus();
-        } else if (!e.shiftKey && document.activeElement === last) {
-          e.preventDefault();
-          first?.focus();
-        }
+      if (
+        e.key === "Escape" &&
+        !e.defaultPrevented &&
+        !drawer.current?.classList.contains("open")
+      ) {
+        setDialog(null);
+        setTouring(false);
       }
     };
+    const menu = menuButton.current;
     document.addEventListener("keydown", key);
     return () => {
       document.removeEventListener("keydown", key);
-      previous?.focus();
+      const back = opener.current;
+      opener.current = null;
+      // The opener may sit in the closed phone menu: the menu button takes the focus instead.
+      if (back instanceof HTMLElement && back.getClientRects().length)
+        back.focus();
+      else menu?.focus();
     };
-  }, [dialog]);
+  }, [open]);
   async function select(command: CommandOf<"bot.select">) {
     const result = await runner.app(command);
     if (result.kind === "unknown") {
@@ -732,8 +738,7 @@ function App() {
   }
   function go(next: Route) {
     setRoute(next);
-    setSidebar(false);
-    setDialog(null);
+    show(null);
     if (next.page === "chat" && next.botId && next.botId !== view?.activeBotId)
       void select({ type: "bot.select", requestId: uid(), botId: next.botId });
   }
@@ -794,7 +799,10 @@ function App() {
     for (const m of view?.messages ?? []) last.set(m.threadBotId, m.text);
     return last;
   }, [view?.messages]);
-  const section = sectionOf(route.page);
+  const section = dialog ? null : sectionOf(route.page);
+  const settingsOpen = dialog === "settings" || dialog === "computer";
+  const panelTitle =
+    dialog && (touring && dialog === "settings" ? "Bienvenue" : PANEL_TITLES[dialog]);
   const nav: { id: Section; label: string; Icon: LucideIcon }[] = [
     { id: "chat", label: "Conversation", Icon: MessageCircle },
     { id: "inbox", label: "À votre tour", Icon: Bell },
@@ -816,16 +824,6 @@ function App() {
       go({ page: "characters", botId: view?.activeBotId || undefined });
     else go({ page: "carnet" });
   }
-  function openSearch() {
-    if (window.innerWidth >= 701)
-      drawer.current
-        ?.querySelector<HTMLInputElement>(".ez-search-field input")
-        ?.focus();
-    else {
-      menuSearch.current = true;
-      setSidebar(true);
-    }
-  }
   function openHome() {
     const bot = view?.bots.find((b) => b.id === "mino");
     go(
@@ -834,6 +832,56 @@ function App() {
         : view?.activeBotId
           ? { page: "chat", botId: view.activeBotId }
           : { page: "characters" },
+    );
+  }
+  function panelBody(shown: Panel) {
+    if (shown === "search")
+      return (
+        port && <SearchPage port={port} state={search} setState={setSearch} />
+      );
+    if (shown === "attach")
+      return (
+        <>
+          <h1>Joindre au message</h1>
+          <div ref={setAttachSlot} />
+          <div className="ez-buttons">
+            <button className="outline" onClick={() => show(null)}>
+              Retour
+            </button>
+          </div>
+        </>
+      );
+    if (shown === "access")
+      return (
+        <AccessOverview port={port} go={go} back={() => show("settings")} />
+      );
+    return (
+      <PreferencesModalContent
+        dialog={shown}
+        view={view}
+        port={port}
+        offline={Boolean(offline)}
+        run={runner.app}
+        apply={applyApp}
+        theme={theme}
+        selectedBot={selectedBot}
+        go={go}
+        touring={touring}
+        setTouring={setTouring}
+        returnToChat={() => {
+          show(null);
+          if (!view) return;
+          if (route.page !== "chat")
+            setRoute({ page: "chat", botId: view.activeBotId });
+          requestAnimationFrame(() =>
+            document
+              .querySelector<HTMLElement>('textarea[aria-label="Message"]')
+              ?.focus(),
+          );
+        }}
+        openComputer={() => show("computer")}
+        openAccess={() => show("access")}
+      />
     );
   }
   const shell = (
@@ -852,9 +900,20 @@ function App() {
         >
           <X size={20} />
         </button>
-        {port && <SearchBox port={port} />}
         <div className="sidebar-scroll">
           <nav>
+            {view && (
+              <button
+                className={
+                  dialog === "search" ? "nav-item selected" : "nav-item"
+                }
+                aria-current={dialog === "search" ? "page" : undefined}
+                onClick={() => show("search")}
+              >
+                <Search size={18} />
+                Recherche
+              </button>
+            )}
             {nav.map(({ id, label, Icon }) => {
               const selected = section === id;
               return (
@@ -907,14 +966,12 @@ function App() {
         </div>
         <div className="sidebar-bottom">
           <button
-            className="settings"
+            className={settingsOpen ? "settings selected" : "settings"}
+            aria-current={settingsOpen ? "page" : undefined}
             aria-label={
               profileName ? `Préférences, profil de ${profileName}` : undefined
             }
-            onClick={() => {
-              setSidebar(false);
-              setDialog("settings");
-            }}
+            onClick={() => show("settings")}
           >
             {profilePhoto ? (
               <img
@@ -956,7 +1013,7 @@ function App() {
             >
               <Menu size={20} />
             </button>
-            {selectedBot && route.page === "chat" ? (
+            {!dialog && selectedBot && route.page === "chat" ? (
               <button
                 type="button"
                 className="bot-title"
@@ -982,7 +1039,8 @@ function App() {
               </button>
             ) : (
               <strong>
-                {route.page === "document"
+                {panelTitle ??
+                  (route.page === "document"
                   ? "Document"
                   : route.page === "events"
                     ? "Événements de service"
@@ -990,7 +1048,7 @@ function App() {
                       ? "Gouvernance"
                       : route.page === "browser"
                         ? "Navigateur des Bots"
-                        : nav.find((n) => n.id === section)?.label}
+                        : nav.find((n) => n.id === section)?.label)}
               </strong>
             )}
           </div>
@@ -1001,7 +1059,7 @@ function App() {
                 className="icon"
                 aria-label="Rechercher"
                 title="Rechercher"
-                onClick={openSearch}
+                onClick={() => show("search")}
               >
                 <Search size={18} aria-hidden="true" />
               </button>
@@ -1011,12 +1069,12 @@ function App() {
               className="icon"
               aria-label="Ouvrir les préférences"
               title="Préférences"
-              onClick={() => setDialog("settings")}
+              onClick={() => show("settings")}
             >
               <Settings size={18} aria-hidden="true" />
             </button>
             <div id="ez-desktop-update" />
-            <div id="ez-header-slot" />
+            <div id="ez-header-slot" hidden={open} />
           </div>
         </header>
         {(error || offline) && (
@@ -1059,6 +1117,7 @@ function App() {
           </div>
         )}
         {port && <AgentRecovery port={port} />}
+        <div className="route-view" hidden={open} inert={open}>
         {!port ? (
           <div className="empty">
             <h2>Connexion à votre ordinateur…</h2>
@@ -1083,6 +1142,11 @@ function App() {
               drafts={drafts}
               book={book}
               live={[...live.values()]}
+              attach={{
+                slot: attachSlot,
+                open: () => show("attach"),
+                close: () => show(null),
+              }}
               browser={(thread) => (
                 <BrowserSessionCard
                   unavailableBases={unavailableBrowsers}
@@ -1149,6 +1213,34 @@ function App() {
             </PageBoundary>
           </div>
         )}
+        </div>
+        {dialog && (
+          <div className="app-page">
+            <section
+              ref={panel}
+              className="modal modal-page"
+              role="dialog"
+              aria-label={
+                dialog === "search" || dialog === "attach"
+                  ? PANEL_TITLES[dialog]
+                  : "Préférences et connexion"
+              }
+            >
+              <button
+                className="modal-close icon"
+                aria-label="Fermer"
+                onClick={() => show(null)}
+              >
+                <X size={20} />
+              </button>
+              <PageBoundary resetKey={dialog}>
+                <Suspense fallback={loading}>
+                  {panelBody(dialog)}
+                </Suspense>
+              </PageBoundary>
+            </section>
+          </div>
+        )}
         <nav className="tab-bar" aria-label="Onglets">
           {PHONE_TABS.map(({ id, label, short, Icon }) => {
             const selected = section === id;
@@ -1193,67 +1285,6 @@ function App() {
           </button>
         </nav>
       </main>
-      {dialog && (
-        <div
-          className="modal-backdrop"
-          onClick={(e) => {
-            if (e.target === e.currentTarget) setDialog(null);
-          }}
-        >
-          <section
-            className="modal"
-            role="dialog"
-            aria-modal="true"
-            aria-label="Préférences et connexion"
-          >
-            <button
-              className="modal-close icon"
-              aria-label="Fermer"
-              onClick={() => setDialog(null)}
-            >
-              <X size={20} />
-            </button>
-            <PageBoundary resetKey={dialog}>
-              <Suspense fallback={loading}>
-                {dialog === "access" ? (
-                  <AccessOverview
-                    port={port}
-                    go={go}
-                    back={() => setDialog("settings")}
-                  />
-                ) : (
-                  <PreferencesModalContent
-                    dialog={dialog}
-                    view={view}
-                    port={port}
-                    offline={Boolean(offline)}
-                    run={runner.app}
-                    apply={applyApp}
-                    theme={theme}
-                    selectedBot={selectedBot}
-                    go={go}
-                    returnToChat={() => {
-                      setDialog(null);
-                      if (!view) return;
-                      if (route.page !== "chat")
-                        setRoute({ page: "chat", botId: view.activeBotId });
-                      requestAnimationFrame(() =>
-                        document
-                          .querySelector<HTMLElement>(
-                            'textarea[aria-label="Message"]',
-                          )
-                          ?.focus(),
-                      );
-                    }}
-                    openComputer={() => setDialog("computer")}
-                    openAccess={() => setDialog("access")}
-                  />
-                )}
-              </Suspense>
-            </PageBoundary>
-          </section>
-        </div>
-      )}
     </div>
   );
   return <AgentOutboxProvider value={outbox}>{shell}</AgentOutboxProvider>;

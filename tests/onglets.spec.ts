@@ -151,23 +151,25 @@ test("le menu du téléphone prend le focus, garde la conversation hors d’atte
   await expect(open).toBeFocused();
   await expect(message).toHaveValue("Brouillon à garder");
 
-  // Escape first closes the search results, then the menu.
+  // Recherche in the menu opens its page; Escape clears the query, then closes the page.
   await open.click();
-  const search = sidebar.getByRole("textbox", { name: "Rechercher" });
-  await search.fill("zzz-introuvable");
-  const results = sidebar.getByLabel("Résultats de recherche");
-  await expect(results).toBeVisible();
-  await page.keyboard.press("Escape");
-  await expect(results).toBeHidden();
-  await expect(sidebar).toBeVisible();
-  await search.fill("zzz-introuvable-2");
-  await sidebar.getByRole("button", { name: "Fermer les résultats" }).focus();
-  await page.keyboard.press("Escape");
+  await sidebar.getByRole("button", { name: "Recherche", exact: true }).click();
+  await expect(sidebar).toBeHidden();
+  const search = page.getByRole("textbox", { name: "Rechercher" });
   await expect(search).toBeFocused();
-  await expect(results).toBeHidden();
+  await search.fill("zzz-introuvable");
+  await page.keyboard.press("Escape");
+  await expect(search).toHaveValue("");
+  // The menu opened over the page closes first, and the page stays.
+  await open.click();
   await page.keyboard.press("Escape");
   await expect(sidebar).toBeHidden();
+  await expect(search).toBeVisible();
+  await search.focus();
+  await page.keyboard.press("Escape");
+  await expect(search).toBeHidden();
   await expect(open).toBeFocused();
+  await expect(message).toHaveValue("Brouillon à garder");
 
   // A page chosen in the menu closes it and marks its tab.
   await open.click();
@@ -240,11 +242,12 @@ test("« Plus » ouvre le menu de toutes les pages et lui rend le focus ; l’en
     .locator("main > header")
     .getByRole("button", { name: "Rechercher" });
   await search.click();
-  await expect(
-    sidebar.getByRole("textbox", { name: "Rechercher" }),
-  ).toBeFocused();
-  await page.keyboard.press("Escape");
   await expect(sidebar).toBeHidden();
+  await expect(
+    page.getByRole("textbox", { name: "Rechercher" }),
+  ).toBeFocused();
+  await expect(bar.locator("[aria-current]")).toHaveCount(0);
+  await page.keyboard.press("Escape");
   await expect(search).toBeFocused();
 
   const dialog = page.getByRole("dialog", { name: "Préférences et connexion" });
@@ -256,6 +259,9 @@ test("« Plus » ouvre le menu de toutes les pages et lui rend le focus ; l’en
   await page.setViewportSize({ width: 1280, height: 800 });
   await search.click();
   await expect(
-    sidebar.getByRole("textbox", { name: "Rechercher" }),
+    page.getByRole("textbox", { name: "Rechercher" }),
   ).toBeFocused();
+  await expect(
+    sidebar.getByRole("button", { name: "Recherche", exact: true }),
+  ).toHaveAttribute("aria-current", "page");
 });

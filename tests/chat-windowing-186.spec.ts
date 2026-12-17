@@ -83,6 +83,10 @@ test("la recherche atteint un ancien message masqué et le cible", async ({
   await expect(rows(page)).toHaveCount(18);
   await expect(page.locator('[data-message-id="win-20"]')).toHaveCount(0);
   await page
+    .locator("main > header")
+    .getByRole("button", { name: "Rechercher" })
+    .click();
+  await page
     .getByRole("textbox", { name: "Rechercher", exact: true })
     .fill("aiguille botte");
   await page

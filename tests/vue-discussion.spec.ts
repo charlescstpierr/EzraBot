@@ -20,41 +20,53 @@ function contrast(a: string, b: string) {
   return (hi + 0.05) / (lo + 0.05);
 }
 
-test("le menu « + » s’ouvre, se ferme avec Échap ou un clic à côté, et rend le focus", async ({
+test("« + » ouvre la page Pièces jointes ; Échap ou « Retour » rendent le fil, le brouillon et le focus", async ({
   page,
 }) => {
   await page.goto("/");
   await expect(input(page)).toBeEnabled();
-  await expect(
-    page.getByRole("button", { name: "Inviter un Bot" }),
-  ).toHaveCount(0);
-  // « + » becomes « × » while the menu is open.
-  const icon = (name: "plus" | "x") => plus(page).locator(`svg.lucide-${name}`);
-  await expect(icon("plus")).toBeVisible();
-  await expect(icon("x")).toHaveCount(0);
+  await input(page).fill("Brouillon gardé");
+  const attach = page.getByRole("dialog", { name: "Pièces jointes" });
+  await expect(attach).toHaveCount(0);
   await plus(page).click();
-  await expect(plus(page)).toHaveAttribute("aria-expanded", "true");
-  await expect(icon("x")).toBeVisible();
-  await expect(icon("plus")).toHaveCount(0);
+  // A page between the header and the tabs: the thread and its composer step aside.
+  await expect(page.locator("main > header strong").first()).toHaveText(
+    "Pièces jointes",
+  );
+  await expect(
+    attach.getByRole("heading", { name: "Joindre au message", level: 1 }),
+  ).toBeVisible();
+  await expect(input(page)).toBeHidden();
   for (const name of [
     "Joindre des fichiers texte",
     "Joindre une image, un PDF ou un DOCX",
     "Joindre un dossier",
   ])
-    await expect(page.getByText(name, { exact: true })).toBeVisible();
+    await expect(attach.getByText(name, { exact: true })).toBeVisible();
+  await expect(
+    attach.getByRole("button", { name: "Inviter un Bot" }),
+  ).toBeVisible();
+  await expect(attach.getByLabel("Joindre des fichiers texte")).toBeFocused();
   await page.keyboard.press("Escape");
-  await expect(plus(page)).toHaveAttribute("aria-expanded", "false");
+  await expect(attach).toHaveCount(0);
   await expect(plus(page)).toBeFocused();
-  await expect(icon("plus")).toBeVisible();
+  await expect(input(page)).toHaveValue("Brouillon gardé");
   await plus(page).click();
-  await expect(icon("x")).toBeVisible();
+  await attach.getByRole("button", { name: "Retour" }).click();
+  await expect(attach).toHaveCount(0);
+  await expect(plus(page)).toBeFocused();
+  // A chosen file closes the page and joins the message.
   await plus(page).click();
-  await expect(plus(page)).toHaveAttribute("aria-expanded", "false");
-  await expect(icon("plus")).toBeVisible();
-  await expect(icon("x")).toHaveCount(0);
-  await plus(page).click();
-  await page.locator(".ez-chat-scroll").click();
-  await expect(plus(page)).toHaveAttribute("aria-expanded", "false");
+  await attach.getByLabel("Joindre une image, un PDF ou un DOCX").setInputFiles({
+    name: "photo.png",
+    mimeType: "image/png",
+    buffer: png({ color: 0x42 }),
+  });
+  await expect(attach).toHaveCount(0);
+  await expect(
+    page.getByRole("button", { name: "Retirer photo.png" }),
+  ).toBeVisible();
+  await expect(input(page)).toHaveValue("Brouillon gardé");
 });
 
 test("au clavier, « Inviter un Bot » porte le focus dans la liste et Échap le rend au message", async ({
@@ -72,7 +84,9 @@ test("au clavier, « Inviter un Bot » porte le focus dans la liste et Échap le
   // Going back to « + » and choosing it again moves the focus into the list again.
   await plus(page).focus();
   await page.keyboard.press("Enter");
-  await expect(plus(page)).toHaveAttribute("aria-expanded", "true");
+  await expect(
+    page.getByRole("heading", { name: "Joindre au message" }),
+  ).toBeVisible();
   await page.getByRole("button", { name: "Inviter un Bot" }).focus();
   await page.keyboard.press("Enter");
   await expect(fan).toBeVisible();
@@ -264,7 +278,9 @@ test("un seul menu à la fois : quitter « ··· » au clavier le ferme, et « 
   await input(page).fill("salut @");
   await expect(page.locator(".bot-fan")).toBeVisible();
   await plus(page).click();
-  await expect(plus(page)).toHaveAttribute("aria-expanded", "true");
+  await expect(
+    page.getByRole("dialog", { name: "Pièces jointes" }),
+  ).toBeVisible();
   await expect(page.locator(".bot-fan")).toHaveCount(0);
   await page.keyboard.press("Escape");
   await expect(plus(page)).toBeFocused();

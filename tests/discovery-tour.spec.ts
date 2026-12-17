@@ -210,16 +210,24 @@ test("le retour garde le fil secondaire même si un autre onglet change de Bot",
   expect(writes).toEqual([]);
 });
 
-test("Tab et Maj+Tab restent dans la visite quand les préférences sont masquées", async ({
+test("au clavier, la visite masque les préférences : Tab ne passe par aucune ligne cachée", async ({
   page,
 }) => {
   const { dialog } = await openPreferences(page, false);
   await dialog.getByRole("button", { name: /^Découvrir EzraBot/ }).click();
+  await expect(page.locator("main > header strong").first()).toHaveText(
+    "Bienvenue",
+  );
+  const back = dialog.getByRole("button", { name: "Retour aux préférences" });
   const start = dialog.getByRole("button", { name: "Commencer" });
-  const close = dialog.getByRole("button", { name: "Fermer", exact: true });
-  await start.focus();
-  await page.keyboard.press("Tab");
-  await expect(close).toBeFocused();
+  await back.focus();
+  for (const name of ["Essayer moi-même", /^Commencer/]) {
+    await page.keyboard.press("Tab");
+    await expect(dialog.getByRole("button", { name })).toBeFocused();
+  }
   await page.keyboard.press("Shift+Tab");
-  await expect(start).toBeFocused();
+  await page.keyboard.press("Shift+Tab");
+  await expect(back).toBeFocused();
+  await expect(start).toBeVisible();
+  await expect(dialog.locator(".ez-pref-row:focus")).toHaveCount(0);
 });
