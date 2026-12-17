@@ -291,8 +291,7 @@ export function BrowserSessionPanel({
         `${PATH}/${encodeURIComponent(id)}/approval`,
         { approvalId, approve },
       );
-      if (!reply.ok) return report(reply.error);
-      keep(reply.session);
+      if (!reply.ok) report(reply.error);
     });
 
   const wake = (id: string) =>
@@ -625,7 +624,7 @@ export function BrowserSessionPanel({
                   !selectedId ||
                   pending ||
                   mode === "closed" ||
-                  (watching && mode === "observing")
+                  (watching && mode !== "paused")
                 }
                 onClick={() => selectedId && void wake(selectedId)}
               >

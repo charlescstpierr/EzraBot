@@ -431,3 +431,55 @@ test("after the stream ends, « Approuver » waits for a frame from the new stre
   await expect(consent(page)).toBeVisible();
   expect(await answers(page)).toEqual([]);
 });
+
+test("a late refusal cannot replace the next request on a newly opened stream", async ({
+  page,
+}) => {
+  await load(page, "?asked=s2");
+  await page.getByRole("button", { name: /^s1/ }).click();
+  await streamOpened(page, "s1");
+  await request(page).getByRole("button", { name: "Refuser" }).click();
+  await page.getByRole("button", { name: /^s2/ }).click();
+  await streamOpened(page, "s2");
+  await push(page, "s2", "session", asking("s2", "b2", "Ouvrir la carte"));
+  await push(page, "s2", "frame", FRAME);
+  await expect(consent(page)).toBeVisible();
+  await answer(page, "approval", {
+    ok: true,
+    session: { ...asking("s2", "b1", ""), approval: null },
+  });
+  await expect(request(page)).toContainText("Ouvrir la carte");
+  await consent(page).click();
+  expect(await answers(page)).toEqual([
+    {
+      path: "/api/browser-sessions/s2/approval",
+      approvalId: "b1",
+      approve: false,
+    },
+    {
+      path: "/api/browser-sessions/s2/approval",
+      approvalId: "b2",
+      approve: true,
+    },
+  ]);
+});
+
+test("a person in control cannot wake an already active session", async ({
+  page,
+}) => {
+  await open(page);
+  await streamOpened(page, "s1");
+  await push(page, "s1", "frame", FRAME);
+  await expect(page.getByRole("img")).toBeVisible();
+  await page.getByRole("button", { name: "Prendre la main" }).click();
+  await answer(page, "takeover", {
+    ok: true,
+    lease: LEASE,
+    session: control("s1"),
+  });
+  await expect(
+    page.getByRole("button", { name: "Rendre la main" }),
+  ).toBeEnabled();
+  await expect(page.getByRole("button", { name: "Réveiller" })).toBeDisabled();
+  await expect(page.getByRole("img")).toBeVisible();
+});
