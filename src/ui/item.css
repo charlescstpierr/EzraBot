@@ -48,10 +48,9 @@ a.ez-item {
 .ez-tint {
   margin: 14px 0;
   padding: 15px;
-  border: 1px solid
-    color-mix(in srgb, var(--ez-success) 18%, var(--ez-success-surface));
+  border: 1px solid var(--ez-border);
   border-radius: 15px;
-  background: var(--ez-success-surface);
+  background: var(--ez-surface-subtle);
   color: var(--ez-foreground);
   font-size: 15px;
   line-height: 1.48;
