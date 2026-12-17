@@ -198,3 +198,34 @@ test("on a phone, the session a task of this conversation opened shows its real 
   // A list read still in flight when the test ends is dropped, not failed.
   await page.unrouteAll({ behavior: "ignoreErrors" });
 });
+
+// The real chain: registry -> live hub -> `/api/stream` -> `main.tsx` -> the conversation's card.
+// The list was just read, so without the stream's signal the card would wait for the next 5 s read.
+test("in the conversation, a session closed or opened from the PC changes the card at once, without waiting for the next read", async ({
+  page,
+}) => {
+  const read = () =>
+    page.waitForResponse(
+      (response) =>
+        new URL(response.url()).pathname === "/api/browser-sessions" &&
+        response.request().method() === "GET",
+    );
+  const first = read();
+  await page.goto("/");
+  await first;
+  const HEADERS = { origin: new URL(page.url()).origin, "x-mino-csrf": "test-only-token" };
+  const card = page.locator(".ez-bss-card");
+  await expect(card).toContainText("https://example.com/");
+  try {
+    const closed = await page.request.delete("/api/browser-sessions/poste-qa", { headers: HEADERS });
+    expect(closed.status()).toBe(200);
+    await expect(card).toHaveCount(0, { timeout: 1000 });
+  } finally {
+    const opened = await page.request.post("/api/browser-sessions", {
+      headers: HEADERS,
+      data: { url: "https://example.com/", sessionId: "poste-qa" },
+    });
+    expect(opened.status()).toBe(201);
+  }
+  await expect(card).toContainText("https://example.com/", { timeout: 1000 });
+});
