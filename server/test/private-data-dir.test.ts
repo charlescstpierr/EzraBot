@@ -320,3 +320,16 @@ test('a link created by another account cannot redirect startup into a personal 
   assert.equal(octal(mode(documents)), '0755');
   assert.equal(existsSync(join(documents, 'mino.sqlite')), false);
 });
+
+test('the desktop starts the server inside its explicitly named data directory', async () => {
+  const dir = isolatedServerRoot();
+  const data = join(dir, 'work');
+  chmodSync(data, 0o775);
+  const started = await start(dir, data);
+  try {
+    assert.ok(started.ready, started.stderr);
+    assertPrivate(data);
+  } finally {
+    await stop(started);
+  }
+});

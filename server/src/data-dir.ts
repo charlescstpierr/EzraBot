@@ -18,8 +18,9 @@ export function preparePrivateDataDir(requested: string, home = homedir()) {
     return paths;
   }
   try {
-    refuseBroad(dataDir, home);
-    prepareDirectory(dataDir, home, uid);
+    const protectedPaths = protectedDirectories(home, requested);
+    refuseBroad(dataDir, protectedPaths);
+    prepareDirectory(dataDir, protectedPaths, uid);
     // SQLite gives new WAL and SHM files the mode of their database.
     for (const db of [paths.mino, paths.missions, paths.devices]) {
       for (const suffix of SQLITE_COMPANIONS) {
@@ -34,7 +35,7 @@ export function preparePrivateDataDir(requested: string, home = homedir()) {
   }
 }
 
-function prepareDirectory(dataDir: string, home: string, uid: number): void {
+function prepareDirectory(dataDir: string, protectedPaths: string[], uid: number): void {
   const { existing, missing } = splitExisting(dataDir);
   for (const path of rootDownTo(existing)) {
     const entry = lstatSync(path);
@@ -52,17 +53,23 @@ function prepareDirectory(dataDir: string, home: string, uid: number): void {
     makeOwnDir(current, uid);
   }
   const real = realpathSync(dataDir);
-  refuseBroad(real, home);
+  refuseBroad(real, protectedPaths);
   lockDir(real, uid);
 }
 
-function refuseBroad(path: string, home: string): void {
-  const protectedPaths = [resolve(home), process.cwd()];
+function protectedDirectories(home: string, requested: string): string[] {
+  const protectedPaths = [resolve(home)];
+  const cwd = process.cwd();
+  if (requested !== cwd) protectedPaths.push(cwd);
   try {
     protectedPaths.push(realpathSync(home));
   } catch (error) {
     if (code(error) !== 'ENOENT') throw error;
   }
+  return protectedPaths;
+}
+
+function refuseBroad(path: string, protectedPaths: string[]): void {
   const tooBroad = protectedPaths.some(dir => {
     const rel = relative(path, dir);
     return rel !== '..' && !rel.startsWith('..' + sep) && !isAbsolute(rel);
