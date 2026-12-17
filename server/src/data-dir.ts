@@ -1,75 +1,75 @@
 import { closeSync, constants, fchmodSync, fstatSync, lstatSync, mkdirSync, openSync, realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { basename, dirname, isAbsolute, join, parse, relative, resolve } from 'node:path';
-
-/** The databases the server may open in its data folder. */
-const DATABASES = ['mino.sqlite', 'missions.sqlite', 'devices.sqlite'];
-/** SQLite's own files, and `.pre-v2`: the full copy the store makes before a migration (`MANAGED_BACKUPS` in `store.ts`). */
-const SIDECARS = ['', '-wal', '-shm', '-journal', '.pre-v2'];
-/** Opened on every start. Created empty and private first, so SQLite gives their `-wal` and `-shm` files the same mode. */
-const ALWAYS_OPENED = new Set(['mino.sqlite', 'missions.sqlite']);
+import { basename, dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:path';
+import { managedBackupPaths, SQLITE_COMPANIONS } from './store.js';
 
 const OWN_FOLDER = 'Choisissez pour MINO_DATA_DIR un dossier à vous.';
 const OWN_SUBFOLDER = 'Choisissez un sous-dossier réservé aux données du serveur.';
 
-/** The data folder cannot be made private safely. The message is in French for the person who starts the server. */
 export class DataDirError extends Error {}
 
-/**
- * Creates or corrects the server's data folder before any database opens. The folder ends in `0700` and every database
- * file and sidecar in `0600`. Starting fails instead when the folder is too broad (`/`, home or one of its parents), is
- * shared (sticky bit), writable by every account or owned by another one, when a parent can be replaced by another
- * account, or when a database name is a link, a hard link or not a regular file. Nothing outside the folder and its
- * database files changes mode.
- * Returns the resolved path as given, so the paths derived from it stay the same.
- */
-export function preparePrivateDataDir(requested: string, home = homedir()): string {
+export function preparePrivateDataDir(requested: string, home = homedir()) {
+  if (!requested.trim()) throw new DataDirError(`MINO_DATA_DIR est vide. ${OWN_SUBFOLDER}`);
   const dataDir = resolve(requested);
+  const paths = { dataDir, mino: join(dataDir, 'mino.sqlite'), missions: join(dataDir, 'missions.sqlite'), devices: join(dataDir, 'devices.sqlite') };
   const uid = process.getuid?.();
   if (uid === undefined) {
-    // No POSIX owners and modes on this platform.
     mkdirSync(dataDir, { recursive: true });
-    return dataDir;
+    return paths;
   }
   try {
     refuseBroad(dataDir, home);
-    const { existing, missing } = splitExisting(dataDir);
-    // The data folder itself is checked by `lockDir`: only its parents here.
-    const parents = (path: string) => missing.length ? lineage(path) : lineage(path).slice(0, -1);
-    for (const ancestor of [...parents(existing), ...parents(realpathSync(existing))]) checkAncestor(ancestor, uid);
-    let current = existing;
-    for (const name of missing) {
-      current = join(current, name);
-      makeOwnDir(current, uid);
+    prepareDirectory(dataDir, home, uid);
+    // SQLite gives new WAL and SHM files the mode of their database.
+    for (const db of [paths.mino, paths.missions, paths.devices]) {
+      for (const suffix of SQLITE_COMPANIONS) {
+        lockFile(db + suffix, uid, suffix === '' && db !== paths.devices ? 'create' : 'if-present');
+      }
     }
-    const real = realpathSync(dataDir);
-    refuseBroad(real, home);
-    lockDir(real, uid);
-    for (const name of DATABASES) {
-      for (const suffix of SIDECARS) lockFile(join(real, name + suffix), uid, suffix === '' && ALWAYS_OPENED.has(name));
-    }
-    return dataDir;
+    for (const file of managedBackupPaths(paths.mino)) lockFile(file, uid, 'if-present');
+    return paths;
   } catch (error) {
     if (error instanceof DataDirError) throw error;
     throw new DataDirError(`Le dossier de données ${dataDir} ne peut pas être protégé : ${error instanceof Error ? error.message : String(error)}`);
   }
 }
 
-function refuseBroad(path: string, home: string): void {
-  const homes = [resolve(home)];
-  try {
-    homes.push(realpathSync(home));
-  } catch {
-    // A home that does not exist has no parent to protect beyond its path.
+function prepareDirectory(dataDir: string, home: string, uid: number): void {
+  const { existing, missing } = splitExisting(dataDir);
+  for (const path of rootDownTo(existing)) {
+    const entry = lstatSync(path);
+    if (entry.isSymbolicLink() && entry.uid !== uid && (entry.uid !== 0 || path === dataDir)) {
+      throw new DataDirError(`Le lien ${path} appartient à un autre compte. ${OWN_FOLDER}`);
+    }
   }
-  const holdsHome = homes.some(h => {
-    const rel = relative(path, h);
-    return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
-  });
-  if (path === parse(path).root || holdsHome) throw new DataDirError(`MINO_DATA_DIR désigne un dossier trop large (${path}). ${OWN_SUBFOLDER}`);
+  const ancestors = (path: string) => rootDownTo(missing.length ? path : dirname(path));
+  for (const ancestor of new Set([...ancestors(existing), ...ancestors(realpathSync(existing))])) {
+    refuseReplaceableAncestor(ancestor, uid);
+  }
+  let current = existing;
+  for (const name of missing) {
+    current = join(current, name);
+    makeOwnDir(current, uid);
+  }
+  const real = realpathSync(dataDir);
+  refuseBroad(real, home);
+  lockDir(real, uid);
 }
 
-/** The deepest part of `path` that exists, and the names still to create below it. */
+function refuseBroad(path: string, home: string): void {
+  const protectedPaths = [resolve(home), process.cwd()];
+  try {
+    protectedPaths.push(realpathSync(home));
+  } catch (error) {
+    if (code(error) !== 'ENOENT') throw error;
+  }
+  const tooBroad = protectedPaths.some(dir => {
+    const rel = relative(path, dir);
+    return rel !== '..' && !rel.startsWith('..' + sep) && !isAbsolute(rel);
+  });
+  if (path === parse(path).root || tooBroad) throw new DataDirError(`MINO_DATA_DIR désigne un dossier trop large (${path}). ${OWN_SUBFOLDER}`);
+}
+
 function splitExisting(path: string): { existing: string; missing: string[] } {
   const missing: string[] = [];
   let existing = path;
@@ -85,8 +85,7 @@ function splitExisting(path: string): { existing: string; missing: string[] } {
   }
 }
 
-/** `path` and each of its parents, from the root down. */
-function lineage(path: string): string[] {
+function rootDownTo(path: string): string[] {
   const all: string[] = [];
   for (let current = path; ; current = dirname(current)) {
     all.unshift(current);
@@ -94,11 +93,13 @@ function lineage(path: string): string[] {
   }
 }
 
-/** Another account must not be able to replace a folder on the way to the data. */
-function checkAncestor(path: string, uid: number): void {
+function refuseReplaceableAncestor(path: string, uid: number): void {
   const stat = statSync(path);
   if (stat.uid !== uid && stat.uid !== 0) throw new DataDirError(`Le dossier ${path} appartient à un autre compte. ${OWN_FOLDER}`);
   const sticky = (stat.mode & 0o1000) !== 0;
+  if (!sticky && (stat.mode & 0o020) && stat.gid !== process.getgid?.()) {
+    throw new DataDirError(`Le dossier ${path} est modifiable par un autre groupe. ${OWN_FOLDER}`);
+  }
   if ((stat.mode & 0o002) !== 0 && !sticky) throw new DataDirError(`Le dossier ${path} est modifiable par tous les comptes. ${OWN_FOLDER}`);
 }
 
@@ -118,9 +119,8 @@ function lockDir(path: string, uid: number): void {
     const stat = fstatSync(fd);
     if (stat.uid !== uid) throw new DataDirError(`Le dossier de données ${path} appartient à un autre compte.`);
     if ((stat.mode & 0o1000) !== 0) throw new DataDirError(`Le dossier de données ${path} est un dossier partagé. ${OWN_SUBFOLDER}`);
-    // Every account could have put a file or a link in it: the person checks its content before the server uses it.
     if ((stat.mode & 0o002) !== 0) {
-      throw new DataDirError(`Le dossier de données ${path} est modifiable par tous les comptes. Vérifiez son contenu, puis lancez « chmod 700 ${path} ».`);
+      throw new DataDirError(`Le dossier de données ${path} est modifiable par tous les comptes. Vérifiez son contenu et réservez-le à votre compte.`);
     }
     if ((stat.mode & 0o7777) !== 0o700) fchmodSync(fd, 0o700);
   } finally {
@@ -128,15 +128,14 @@ function lockDir(path: string, uid: number): void {
   }
 }
 
-/** Makes one database file private without following a link. `create`: make it empty and private when it is missing. */
-function lockFile(path: string, uid: number, create: boolean): void {
+function lockFile(path: string, uid: number, missing: 'create' | 'if-present'): void {
   let fd: number;
   try {
     fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   } catch (error) {
     if (code(error) === 'ELOOP') throw new DataDirError(`${path} est un lien. Le serveur n'ouvre pas ses bases à travers un lien.`);
     if (code(error) !== 'ENOENT') throw error;
-    if (!create) return;
+    if (missing === 'if-present') return;
     fd = openSync(path, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
   }
   try {

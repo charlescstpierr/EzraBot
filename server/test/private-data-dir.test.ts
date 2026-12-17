@@ -6,10 +6,12 @@ import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import test from 'node:test';
+import { test as nodeTest } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { DataDirError, preparePrivateDataDir } from '../src/data-dir.js';
 
+const test = typeof process.getuid === 'function' ? nodeTest : nodeTest.skip;
+const GROUP_WRITABLE_MASK = 0o002;
 const MAIN = fileURLToPath(new URL('../src/main.js', import.meta.url));
 const DATABASES = ['mino.sqlite', 'missions.sqlite'];
 
@@ -23,25 +25,21 @@ const freePort = () => new Promise<number>(resolve => {
 const mode = (path: string) => statSync(path).mode & 0o7777;
 const octal = (value: number) => value.toString(8).padStart(4, '0');
 
-/** A fresh folder with an empty `bin` and `home`. The server sees only what the test sets. */
-function folder(): string {
+function isolatedServerRoot(): string {
   const dir = mkdtempSync(join(tmpdir(), 'mino-private-'));
-  for (const name of ['bin', 'home']) mkdirSync(join(dir, name));
+  for (const name of ['bin', 'home', 'work']) mkdirSync(join(dir, name));
   return dir;
 }
 
 type Started = { child: ChildProcess; ready: boolean; code: number | null; stderr: string };
 
-/**
- * Starts the server with the usual `0002` mask and waits for its `ready` line or its exit.
- * The mask is the one of the ticket: group members get write access to new folders.
- */
 async function start(dir: string, dataDir: string): Promise<Started> {
   const port = await freePort();
-  const previous = process.umask(0o002);
+  const previous = process.umask(GROUP_WRITABLE_MASK);
   let child: ChildProcess;
   try {
     child = spawn(process.execPath, [MAIN], {
+      cwd: join(dir, 'work'),
       env: { PATH: join(dir, 'bin'), HOME: join(dir, 'home'), TMPDIR: dir, MINO_DATA_DIR: dataDir, MINO_PORT: String(port),
         MINO_CHAT_ENGINE: 'codex', MINO_CODEX_BIN: join(dir, 'no-codex'), MINO_DEVICE_URL: '', MINO_BROWSER_IMAGE: '' },
       stdio: ['ignore', 'pipe', 'pipe'],
@@ -70,7 +68,6 @@ async function stop(started: Started, signal: NodeJS.Signals = 'SIGTERM'): Promi
   await done;
 }
 
-/** The modes of the data folder and of every database file and sidecar that exists, in octal. */
 function modes(dataDir: string): Record<string, string> {
   const seen: Record<string, string> = { '.': octal(mode(dataDir)) };
   for (const name of DATABASES) {
@@ -82,7 +79,6 @@ function modes(dataDir: string): Record<string, string> {
   return seen;
 }
 
-/** The folder is `0700`, both databases and their WAL exist, and every database file present is `0600`. */
 function assertPrivate(dataDir: string): Record<string, string> {
   const seen = modes(dataDir);
   assert.equal(seen['.'], '0700', JSON.stringify(seen));
@@ -91,10 +87,6 @@ function assertPrivate(dataDir: string): Record<string, string> {
   return seen;
 }
 
-/**
- * Writes a synthetic row into `mino.sqlite` from a process that exits without closing it. The server opens its
- * databases in exclusive mode and so never makes a `-shm` file. This shared-mode writer leaves both `-wal` and `-shm`.
- */
 async function leaveWalAndShm(path: string): Promise<void> {
   const script = `const { DatabaseSync } = require('node:sqlite');
     const db = new DatabaseSync(process.argv[1]);
@@ -106,7 +98,7 @@ async function leaveWalAndShm(path: string): Promise<void> {
 }
 
 test('a server started on a new data folder keeps the folder and every database file private', async () => {
-  const dir = folder();
+  const dir = isolatedServerRoot();
   const dataDir = join(dir, 'data');
   const started = await start(dir, dataDir);
   try {
@@ -118,11 +110,10 @@ test('a server started on a new data folder keeps the folder and every database 
 });
 
 test('a restart makes an old permissive data folder, its databases and their WAL files private', async () => {
-  const dir = folder();
+  const dir = isolatedServerRoot();
   const dataDir = join(dir, 'data');
   const first = await start(dir, dataDir);
   assert.ok(first.ready, first.stderr);
-  // A killed server leaves its `-wal` and `-shm` files on disk, like a crash.
   await stop(first, 'SIGKILL');
   await leaveWalAndShm(join(dataDir, 'mino.sqlite'));
   chmodSync(dataDir, 0o775);
@@ -133,7 +124,6 @@ test('a restart makes an old permissive data folder, its databases and their WAL
   try {
     assert.ok(again.ready, again.stderr);
     const after = assertPrivate(dataDir);
-    // `-shm` is never deleted by an exclusive open: it stays and must be private too.
     assert.equal(after['mino.sqlite-shm'], '0600', JSON.stringify(after));
   } finally {
     await stop(again);
@@ -147,7 +137,7 @@ test('a restart makes an old permissive data folder, its databases and their WAL
 });
 
 test('a server whose MINO_DATA_DIR is its home stops with a clear text and leaves home as it was', async () => {
-  const dir = folder();
+  const dir = isolatedServerRoot();
   const home = join(dir, 'home');
   chmodSync(home, 0o755);
   const started = await start(dir, home);
@@ -159,9 +149,8 @@ test('a server whose MINO_DATA_DIR is its home stops with a clear text and leave
   assert.equal(existsSync(join(home, 'mino.sqlite')), false);
 });
 
-/** A folder `data` inside a fresh test folder, with `home` beside it. */
 function layout(): { dir: string; data: string; home: string; outside: string } {
-  const dir = folder();
+  const dir = isolatedServerRoot();
   const outside = join(dir, 'outside');
   mkdirSync(outside);
   writeFileSync(join(outside, 'unrelated.txt'), 'synthetic');
@@ -172,9 +161,9 @@ function layout(): { dir: string; data: string; home: string; outside: string } 
 test('a missing data folder and its missing parents are created private, with both databases empty and private', () => {
   const { dir, home } = layout();
   const data = join(dir, 'a', 'b', 'data');
-  const previous = process.umask(0o002);
+  const previous = process.umask(GROUP_WRITABLE_MASK);
   try {
-    assert.equal(preparePrivateDataDir(data, home), data);
+    assert.equal(preparePrivateDataDir(data, home).dataDir, data);
   } finally {
     process.umask(previous);
   }
@@ -233,8 +222,16 @@ test('a shared folder with the sticky bit, or one every account can write, is re
     assert.throws(() => preparePrivateDataDir(path, home), DataDirError);
     assert.equal(mode(path), value);
   }
-  // Inside a sticky folder such as `/tmp`, a sub-folder of one's own is fine.
-  assert.equal(octal(mode(preparePrivateDataDir(join(shared, 'data'), home))), '0700');
+
+});
+
+test('an account can create its own private folder under a shared sticky parent', () => {
+  const { dir, home } = layout();
+  const shared = join(dir, 'shared');
+  mkdirSync(shared);
+  chmodSync(shared, 0o1777);
+  const { dataDir } = preparePrivateDataDir(join(shared, 'data'), home);
+  assert.equal(octal(mode(dataDir)), '0700');
 });
 
 test('a parent that every account can write without the sticky bit is refused before anything is created', () => {
@@ -260,9 +257,66 @@ test('a data folder reached through a link of one\'s own is made private, a link
   mkdirSync(target);
   chmodSync(target, 0o775);
   symlinkSync(target, join(dir, 'data'));
-  assert.equal(preparePrivateDataDir(join(dir, 'data'), home), join(dir, 'data'));
+  assert.equal(preparePrivateDataDir(join(dir, 'data'), home).dataDir, join(dir, 'data'));
   assert.equal(octal(mode(target)), '0700');
   assert.equal(octal(mode(join(target, 'mino.sqlite'))), '0600');
   symlinkSync('/usr', join(dir, 'system'));
   if (process.getuid?.() !== 0) assert.throws(() => preparePrivateDataDir(join(dir, 'system'), home), /appartient à un autre compte/);
+});
+
+test('only the store’s migration backup and its SQLite companions become private', () => {
+  const { data, home } = layout();
+  mkdirSync(data);
+  const backup = join(data, 'mino.sqlite.pre-v2');
+  const companions = [backup, backup + '-wal', backup + '-shm', backup + '-journal'];
+  const unrelated = join(data, 'missions.sqlite.pre-v2');
+  for (const file of [...companions, unrelated]) {
+    writeFileSync(file, '');
+    chmodSync(file, 0o644);
+  }
+  preparePrivateDataDir(data, home);
+  for (const file of companions) assert.equal(octal(mode(file)), '0600', file);
+  assert.equal(octal(mode(unrelated)), '0644');
+});
+
+test('a home name beginning with two dots does not allow changing its parent', () => {
+  const { dir } = layout();
+  const home = join(dir, '..person');
+  mkdirSync(home);
+  chmodSync(dir, 0o755);
+  assert.throws(() => preparePrivateDataDir(dir, home), /trop large/);
+  assert.equal(octal(mode(dir)), '0755');
+});
+
+for (const requested of ['', '.', '   ', '../work-link']) {
+  test(`starting with MINO_DATA_DIR=${JSON.stringify(requested)} leaves the working directory untouched`, async () => {
+    const dir = isolatedServerRoot();
+    const work = join(dir, 'work');
+    chmodSync(work, 0o755);
+    symlinkSync(work, join(dir, 'work-link'));
+    const started = await start(dir, requested);
+    await stop(started);
+    assert.equal(started.ready, false);
+    assert.equal(started.code, 1, started.stderr);
+    assert.match(started.stderr, /MINO_DATA_DIR/);
+    assert.equal(octal(mode(work)), '0755');
+    assert.equal(existsSync(join(work, 'mino.sqlite')), false);
+    assert.equal(existsSync(join(work, '   ')), false);
+  });
+}
+
+test('a link created by another account cannot redirect startup into a personal folder', t => {
+  const { dir, data, home } = layout();
+  const documents = join(dir, 'documents');
+  mkdirSync(documents);
+  chmodSync(documents, 0o755);
+  symlinkSync(documents, data);
+  const differentUid = statSync(dir).uid + 1;
+  const original = process.getuid;
+  assert.ok(original);
+  t.after(() => { process.getuid = original; });
+  process.getuid = () => differentUid;
+  assert.throws(() => preparePrivateDataDir(data, home), /Le lien .* appartient à un autre compte/);
+  assert.equal(octal(mode(documents)), '0755');
+  assert.equal(existsSync(join(documents, 'mino.sqlite')), false);
 });
