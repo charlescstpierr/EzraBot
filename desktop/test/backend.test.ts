@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:net';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
@@ -177,7 +177,7 @@ test('a running mission counts as active work, so closing the window asks first'
   chmodSync(codex, 0o755);
   const port = await freePort();
   const backend = await launch(dir, port, {
-    env: serverEnvironment({ HOME: dir, PATH: '/usr/bin:/bin', LANG: 'C.UTF-8' }, { dataDir: dir, port, engines: { codex, claude: null }, searchPath: ['/usr/bin', '/bin'] }),
+    env: serverEnvironment({ HOME: dirname(dir), PATH: '/usr/bin:/bin', LANG: 'C.UTF-8' }, { dataDir: dir, port, engines: { codex, claude: null }, searchPath: ['/usr/bin', '/bin'] }),
     stopTimeoutMs: 5000,
   });
   const token = await csrf(port);
