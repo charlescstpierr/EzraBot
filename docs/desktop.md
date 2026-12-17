@@ -201,10 +201,10 @@ L'environnement du serveur est une liste fermée : `HOME`, langue, dossiers XDG,
 - `contextIsolation`, `sandbox` et `webSecurity` actifs. `nodeIntegration` et `webviewTag` désactivés. `allowRunningInsecureContent` refusé.
 - Le rendu n'a ni `require`, ni `process`, ni IPC. Le préchargement expose un seul objet gelé, sans fonction.
 - Le bouton de mise à jour vit dans le monde isolé du préchargement, dans une racine fantôme fermée de `#ez-desktop-update`. La page ne peut ni le lire ni le presser : seul un vrai clic ou une vraie touche (`isTrusted`) envoie `install`, `cancel` ou `restart` sur `desktop:update:action`. Le processus principal n'accepte ces messages que du cadre principal de la fenêtre, à l'origine du serveur.
+- L'aperçu du partage a sa propre session en mémoire (`ezrabot-share-preview`), sans permission ni requête réseau, sans navigation ni nouvelle fenêtre. Sa page n'a pas de script. Son préchargement n'expose rien. Il envoie `share:ready` une fois **Arrêter** branché, `share:painted` après chaque image dessinée, et `share:stop` seulement sur un vrai clic. Le processus principal vérifie l'émetteur de chaque message : la page de l'aperçu, cadre principal, adresse `data:`. La page principale ne gagne aucune permission de capture.
 - `will-navigate` et `will-redirect` refusent toute origine autre que `http://127.0.0.1:<port>` exact.
 - `setWindowOpenHandler` refuse toute nouvelle fenêtre Electron. Un lien `https:` ou `http:` sans identifiants s'ouvre dans le navigateur du système. `file:`, `javascript:`, `data:` et les autres schémas sont refusés.
 - Toute demande de permission de la page (caméra, micro, notifications…) est refusée. Les avis système viennent du processus principal.
-- L'aperçu du partage a sa propre session en mémoire (`ezrabot-share-preview`), sans permission ni requête réseau, sans navigation ni nouvelle fenêtre. Sa page n'a pas de script. Son préchargement n'expose rien. Il envoie `share:ready` une fois **Arrêter** branché, `share:painted` après chaque image dessinée, et `share:stop` seulement sur un vrai clic. Le processus principal vérifie l'émetteur de chaque message : la page de l'aperçu, cadre principal, adresse `data:`. La page principale ne gagne aucune permission de capture.
 - Le serveur garde ses contrôles Host (421), Origin (403) et CSRF.
 
 ## Dépannage
