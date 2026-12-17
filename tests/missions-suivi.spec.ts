@@ -333,6 +333,33 @@ test("au plafond la synthèse reste validable et accorder des essais reste secon
   expect(ref.commands).toEqual([]);
 });
 
+test("sur téléphone, le formulaire et le refus précèdent les étapes", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 320, height: 720 });
+  const ref = await serve(page, "decision");
+  const steps = page.getByRole("heading", { name: "Étapes", exact: true });
+  const edit = page.getByRole("button", { name: "Modifier l’objectif" });
+  await edit.click();
+  const field = page.getByLabel("Nouvel objectif");
+  await expect(field).toBeVisible();
+  expect((await field.boundingBox())!.y).toBeLessThan(
+    (await steps.boundingBox())!.y,
+  );
+  await page.getByRole("button", { name: "Annuler la modification" }).click();
+  await page.getByRole("button", { name: "Accorder 4 essais" }).click();
+  const alert = page
+    .getByRole("alert")
+    .filter({ hasText: "Aucune commande attendue" });
+  await expect(alert).toBeVisible();
+  expect((await alert.boundingBox())!.y).toBeLessThan(
+    (await steps.boundingBox())!.y,
+  );
+  expect(ref.commands.map((command) => command.type)).toEqual([
+    "mission.budget",
+  ]);
+});
+
 test.describe("quand la mission en cours attend une décision", () => {
   async function decide(page: Page, ref: { state: CharlevoixState }) {
     ref.state = "decision";

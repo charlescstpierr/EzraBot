@@ -418,92 +418,92 @@ function MissionContent({
                 setEditing(kind);
               }}
             />
-          </StepTrack>
-          <CommandFeedback
-            command={command}
-            afterRetry={(result) => {
-              if (result.kind === "accepted") {
-                setEditing(null);
-                setNote("");
-              }
-              setRefresh((value) => value + 1);
-            }}
-          />
-          {editing && (
-            <form
-              className="missions-form"
-              onSubmit={(event) => {
-                event.preventDefault();
-                if (editing === "continue" && mission.can.continue)
-                  void send({
-                    type: "mission.continue",
-                    requestId: uid(),
-                    missionId,
-                    note: note.trim(),
-                  });
-                if (editing === "revise" && mission.can.revise && goal.trim())
-                  void send({
-                    type: "mission.revise",
-                    requestId: uid(),
-                    missionId,
-                    goal: goal.trim(),
-                    start,
-                  });
-              }}
-            >
-              <fieldset
-                disabled={
-                  locked ||
-                  (editing === "continue"
-                    ? !mission.can.continue
-                    : !mission.can.revise)
+            <CommandFeedback
+              command={command}
+              afterRetry={(result) => {
+                if (result.kind === "accepted") {
+                  setEditing(null);
+                  setNote("");
                 }
+                setRefresh((value) => value + 1);
+              }}
+            />
+            {editing && (
+              <form
+                className="missions-form"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  if (editing === "continue" && mission.can.continue)
+                    void send({
+                      type: "mission.continue",
+                      requestId: uid(),
+                      missionId,
+                      note: note.trim(),
+                    });
+                  if (editing === "revise" && mission.can.revise && goal.trim())
+                    void send({
+                      type: "mission.revise",
+                      requestId: uid(),
+                      missionId,
+                      goal: goal.trim(),
+                      start,
+                    });
+                }}
               >
-                {editing === "continue" ? (
-                  <label>
-                    Précision pour Mino
-                    <textarea
-                      maxLength={AGENT_LIMITS.noteChars}
-                      value={note}
-                      onChange={(event) => setNote(event.target.value)}
-                    />
-                  </label>
-                ) : (
-                  <>
+                <fieldset
+                  disabled={
+                    locked ||
+                    (editing === "continue"
+                      ? !mission.can.continue
+                      : !mission.can.revise)
+                  }
+                >
+                  {editing === "continue" ? (
                     <label>
-                      Nouvel objectif
+                      Précision pour Mino
                       <textarea
-                        required
-                        maxLength={AGENT_LIMITS.goalChars}
-                        value={goal}
-                        onChange={(event) => setGoal(event.target.value)}
+                        maxLength={AGENT_LIMITS.noteChars}
+                        value={note}
+                        onChange={(event) => setNote(event.target.value)}
                       />
                     </label>
-                    <label className="missions-check">
-                      <input
-                        type="checkbox"
-                        checked={start}
-                        onChange={(event) => setStart(event.target.checked)}
-                      />
-                      Relancer après enregistrement
-                    </label>
-                  </>
-                )}
-                <button type="submit">
-                  {editing === "continue"
-                    ? "Envoyer la précision"
-                    : "Enregistrer l’objectif"}
+                  ) : (
+                    <>
+                      <label>
+                        Nouvel objectif
+                        <textarea
+                          required
+                          maxLength={AGENT_LIMITS.goalChars}
+                          value={goal}
+                          onChange={(event) => setGoal(event.target.value)}
+                        />
+                      </label>
+                      <label className="missions-check">
+                        <input
+                          type="checkbox"
+                          checked={start}
+                          onChange={(event) => setStart(event.target.checked)}
+                        />
+                        Relancer après enregistrement
+                      </label>
+                    </>
+                  )}
+                  <button type="submit">
+                    {editing === "continue"
+                      ? "Envoyer la précision"
+                      : "Enregistrer l’objectif"}
+                  </button>
+                </fieldset>
+                <button
+                  type="button"
+                  disabled={command.sending}
+                  onClick={() => setEditing(null)}
+                >
+                  Annuler la modification
                 </button>
-              </fieldset>
-              <button
-                type="button"
-                disabled={command.sending}
-                onClick={() => setEditing(null)}
-              >
-                Annuler la modification
-              </button>
-            </form>
-          )}
+              </form>
+            )}
+          </StepTrack>
           {mission.parent && (
             <section className="missions-card">
               <h2>Mission parente</h2>
