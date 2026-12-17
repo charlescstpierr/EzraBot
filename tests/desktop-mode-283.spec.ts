@@ -407,3 +407,30 @@ test("envoi incertain dans les deux sens : reprise idempotente avec nouveau jeto
   await expect(submit).toHaveText("↑");
   expect(plainAttempts).toBe(2);
 });
+
+test("une ouverture annulée par les préférences ne réactive pas le mode au retour", async ({
+  page,
+}) => {
+  await desktopWindow(page);
+  await page.goto("/");
+  await expect(input(page)).toBeEnabled();
+  await page.evaluate(() =>
+    (window as unknown as { probe: Probe }).probe.holdNextEnter(),
+  );
+  const enter = toggle(page, "Passer en mode bureau");
+  await enter.click();
+  await expect(enter).toBeDisabled();
+  await page.getByRole("button", { name: "Ouvrir les préférences" }).click();
+  await toggle(page, "Fermer").click();
+  await page.evaluate(() =>
+    (window as unknown as { probe: Probe }).probe.resolveHeldEnter(),
+  );
+  await expect.poll(async () => (await probe(page)).leaves).toContainEqual({
+    generation: 1,
+    ref: REF_1,
+  });
+  await expect(strip(page)).toHaveCount(0);
+  await expect(enter).toBeEnabled();
+  await enter.click();
+  await expect(strip(page)).toBeVisible();
+});
