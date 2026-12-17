@@ -29,6 +29,8 @@ import {
 import { createWorker, type Worker } from "../server/src/worker";
 import { createHttpServer } from "../server/src/http";
 import type { Engine, RunInput } from "../server/src/engine";
+import { createPcSessions } from "../server/src/pc-session";
+import { openSession } from "./fixtures/pc-login";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const CSRF = "documents-test-token";
@@ -147,7 +149,9 @@ async function openLab(page: Page, serviceTools = false) {
     progressIntervalMs: 5,
   });
   const port = await freePort();
+  const sessions = createPcSessions({ port });
   const server: Server = createHttpServer({
+    sessions,
     store,
     worker,
     engine: doc.engine,
@@ -156,6 +160,7 @@ async function openLab(page: Page, serviceTools = false) {
     csrfToken: CSRF,
     longPollMs: 2000,
   });
+  await openSession(page.context(), sessions);
   await new Promise<void>((resolve) =>
     server.listen(port, "127.0.0.1", resolve),
   );

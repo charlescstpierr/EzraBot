@@ -3,12 +3,16 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { expect, test, type Page } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
+import { qaReady, qaServerTest, qaStorageWith } from "./fixtures/pc-login";
 
 // The real compiled store, skills registry and HTTP server on their own port, with a synthetic data folder
 // and one seeded request. No engine runs: skills are drafted, captured from a thread, approved and revoked on the PC.
 const PORT = 4394;
 const QA = `http://127.0.0.1:${PORT}`;
+// This spec starts its own QA server: each test signs in on it through its login route.
+const test = qaServerTest(startQaServer, stopQaServer);
+test.use({ storageState: async ({}, use) => use(await qaStorageWith(PORT)) });
 const EVIDENCE = "test-results/skills-parcours";
 const dist = (file: string) =>
   pathToFileURL(resolve("server/dist/src", file)).href;
@@ -17,18 +21,20 @@ const { createHttpServer } = await import(${JSON.stringify(dist("http.js"))});
 const { openStore } = await import(${JSON.stringify(dist("store.js"))});
 const { loadMascots } = await import(${JSON.stringify(dist("domain.js"))});
 const { createSkillRegistry } = await import(${JSON.stringify(dist("skills.js"))});
+const { qaSessions } = await import(${JSON.stringify(pathToFileURL(resolve("tests/fixtures/qa-login.mjs")).href)});
+const login = qaSessions(${PORT});
 const dataDir = process.env.MINO_QA_DATA;
 const store = openStore({ path: dataDir + "/mino.sqlite", mascots: loadMascots(${JSON.stringify(resolve("server/assets/mascots.json"))}) });
 store.dispatch({ type: "message.send", requestId: crypto.randomUUID(), botId: store.view().activeBotId, text: "Résume le ticket 12 en trois lignes et cite les sources.", attachments: [] });
 const idle = { state: "unavailable", message: "Moteur désactivé pour ce parcours." };
 const server = createHttpServer({
-  store, port: ${PORT}, root: ${JSON.stringify(resolve("server"))}, csrfToken: "test-only-token",
+  store, port: ${PORT}, root: ${JSON.stringify(resolve("server"))}, csrfToken: "test-only-token", sessions: login.sessions,
   worker: { activeWorkIds: new Set(), sync() {}, kick() {} },
   engine: { status: () => idle, catalog: async () => idle },
   skills: createSkillRegistry({ dataDir }),
 });
-server.listen(${PORT}, "127.0.0.1");
-process.on("SIGTERM", () => { server.closeAllConnections(); server.close(); store.close(); process.exit(0); });
+server.listen(${PORT}, "127.0.0.1", () => login.publish());
+process.on("SIGTERM", () => { server.closeAllConnections(); server.close(); store.close(); login.remove(); process.exit(0); });
 `;
 
 const SKILL = `---
@@ -45,7 +51,7 @@ test.use({ viewport: { width: 1280, height: 1600 } });
 
 let server: ChildProcess;
 let data: string;
-test.beforeAll(async () => {
+async function startQaServer(): Promise<void> {
   data = mkdtempSync(join(tmpdir(), "mino-skills-qa-"));
   server = spawn(process.execPath, ["--input-type=module", "-e", SERVER], {
     stdio: "inherit",
@@ -54,24 +60,21 @@ test.beforeAll(async () => {
   await expect
     .poll(
       () =>
-        fetch(`${QA}/api/view`).then(
-          (r) => r.ok,
-          () => false,
-        ),
+        qaReady(PORT),
       {
         timeout: 30_000,
       },
     )
     .toBe(true);
-});
-test.afterAll(async () => {
+}
+async function stopQaServer(): Promise<void> {
   if (server.exitCode === null && server.signalCode === null) {
     const exited = new Promise((done) => server.once("exit", done));
     server.kill("SIGTERM");
     await exited;
   }
   rmSync(data, { recursive: true, force: true });
-});
+}
 
 /** Les fils et leurs actions sont dans le menu « Options de la conversation » de l’en-tête. */
 async function menu(page: Page) {

@@ -29,6 +29,7 @@ import { createActionDesk } from '../src/tool-desk.js';
 import { createWorker } from '../src/worker.js';
 import { assertClientRead } from './fixtures/client-reads.js';
 import { start as startTools } from './fixtures/tools-app.js';
+import { pcSession, sessionFetch as fetch } from './fixtures/pc-session.js';
 
 const root = resolve(fileURLToPath(new URL('../..', import.meta.url)));
 const mascots = loadMascots(join(root, 'assets/mascots.json'));
@@ -711,7 +712,7 @@ async function startRoutes(options: { bridge?: DesktopBridge; integrations?: Int
   const store = openStore({ path: join(dataDir, 'mino.sqlite'), mascots, policy: DEFAULT_POLICY, engines: { default: 'codex', configured: () => chat.kinds, tools: () => chat.kinds } });
   const worker = createWorker({ store, engines: { chat, doc: chat } });
   const port = await freePort();
-  const server: Server = createHttpServer({ store, worker, engine: chat, port, root, csrfToken: CSRF,
+  const server: Server = createHttpServer({ sessions: pcSession(port).sessions, store, worker, engine: chat, port, root, csrfToken: CSRF,
     ...(options.integrations ? { integrationsConfig: options.integrations } : {}), ...(options.bridge ? { desktopBridge: options.bridge } : {}) });
   await new Promise<void>(done => server.listen(port, '127.0.0.1', done));
   const base = `http://127.0.0.1:${port}`;

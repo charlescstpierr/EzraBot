@@ -1,12 +1,16 @@
 import { defineConfig } from "@playwright/test";
+import { QA_STORAGE } from "./tests/fixtures/pc-login";
 
 // Without it Playwright kills the servers with SIGKILL, so scripts/test-server.mjs never removes its data folder.
 const gracefulShutdown = { signal: "SIGTERM", timeout: 5000 } as const;
 export default defineConfig({
   testDir: "./tests",
   workers: 1,
+  // The QA servers below are up first: the setup signs the browser in on each through their login route.
+  globalSetup: "./tests/fixtures/pc-global-setup.ts",
   use: {
     baseURL: "http://127.0.0.1:4399",
+    storageState: QA_STORAGE,
     headless: true,
     screenshot: "only-on-failure",
     video: "on",

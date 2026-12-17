@@ -1,39 +1,40 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { expect, test, type Page } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
+import { qaCookie, qaReady, qaServerTest, qaStorageWith } from "./fixtures/pc-login";
 
 // The real compiled store, channel runtime, integrations desk and HTTP server, started by
 // tests/fixtures/integrations-server.mjs. Secrets stay in session memory; every value is synthetic.
 
 const QA = "http://127.0.0.1:4385";
+// This spec starts its own QA server: each test signs in on it through its login route.
+const test = qaServerTest(startQaServer, stopQaServer);
+test.use({ storageState: async ({}, use) => use(await qaStorageWith(4385)) });
 const HEADERS = { "x-mino-csrf": "test-only-token" };
 const TOKEN = "123456789:QA-synthetic-integrations-token";
 
 test.use({ viewport: { width: 1440, height: 1000 } });
 
 let server: ChildProcess;
-test.beforeAll(async () => {
+async function startQaServer(): Promise<void> {
   server = spawn(process.execPath, ["tests/fixtures/integrations-server.mjs"], {
     stdio: "inherit",
   });
   await expect
     .poll(
       () =>
-        fetch(`${QA}/api/view`).then(
-          (r) => r.ok,
-          () => false,
-        ),
+        qaReady(4385),
       { timeout: 30_000 },
     )
     .toBe(true);
-});
-test.afterAll(async () => {
+}
+async function stopQaServer(): Promise<void> {
   if (!server || server.exitCode !== null || server.signalCode !== null) return;
   const exited = new Promise((done) => server.once("exit", done));
   server.kill("SIGTERM");
   const timer = setTimeout(() => server.kill("SIGKILL"), 10_000);
   await exited;
   clearTimeout(timer);
-});
+}
 
 const errors: string[] = [];
 test.beforeEach(({ page }) => {
@@ -54,7 +55,7 @@ async function governance(page: Page, tab: string) {
 }
 
 const reads = async () => {
-  const response = await fetch(`${QA}/api/diagnostics`, { headers: HEADERS });
+  const response = await fetch(`${QA}/api/diagnostics`, { headers: { ...HEADERS, cookie: await qaCookie(4385) } });
   return ((await response.json()) as { reads: { webSearch: boolean } }).reads;
 };
 
@@ -190,7 +191,7 @@ test("un jeton Telegram saisi dans les Canaux s’efface aussitôt, n’est jama
     );
   expect(inputs).not.toContain(TOKEN);
   const config = await fetch(`${QA}/api/integrations/config`, {
-    headers: HEADERS,
+    headers: { ...HEADERS, cookie: await qaCookie(4385) },
   }).then((r) => r.text());
   expect(config).toContain('"telegram":{"configured":true,"source":"session"');
   expect(config).not.toContain(TOKEN);

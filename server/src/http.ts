@@ -13,7 +13,7 @@ import type { Devices } from './devices.js';
 import { z } from 'zod';
 import type { BrowserAdmission } from './web-admission.js';
 import type { AgentRoutes } from './agent-http.js';
-import type { ActionDesk } from './tool-desk.js';
+import { CALLBACK_PAGE, type ActionDesk } from './tool-desk.js';
 import type { PcView } from './tools-protocol.js';
 import { MemoryCommandSchema, type MemoryRefusalCode } from './memory-protocol.js';
 import type { LiveHub } from './live.js';
@@ -31,6 +31,8 @@ import type { ProviderDesk, XaiOAuthDesk } from './provider-config-protocol.js';
 import { DesktopSettingsPatchSchema, type IntegrationsDesk } from './integrations-config-protocol.js';
 import { DesktopBridgeError, type DesktopBridge } from './desktop-bridge.js';
 import { inlineVisuals } from './lazy-visuals.js';
+import { samePcAccount } from './pc-peer.js';
+import type { PcSessions } from './pc-session.js';
 
 export type HttpOptions = {
   store: Store;
@@ -39,6 +41,7 @@ export type HttpOptions = {
   port: number;
   root: string;
   csrfToken: string;
+  sessions: PcSessions;
   /** A function is read at each request: the phone connection can start or stop while the server runs. */
   devices?: Devices | (() => Devices | undefined);
   browserAdmission?: BrowserAdmission | (() => BrowserAdmission | undefined);
@@ -80,6 +83,11 @@ const STATIC_FILES: Record<string, { file: string; type: string }> = {
   '/app.js': { file: 'dist/web/app.js', type: 'text/javascript; charset=utf-8' },
   '/device-admin.js': { file: 'dist/web/device-admin.js', type: 'text/javascript; charset=utf-8' },
 };
+
+const PAGES = new Set(['/', '/advanced', '/devices']);
+const LOGIN_SCRIPT = { file: 'dist/web/login.js', type: 'text/javascript; charset=utf-8' };
+const SESSION_REQUIRED = 'Connexion requise. Ouvrez EzraBot depuis l’application de bureau ou avec le lien affiché dans le terminal du serveur.';
+const LOGIN_REFUSED = 'Ce lien de connexion n’est pas valable. Utilisez le dernier lien affiché dans le terminal : il change à chaque démarrage.';
 
 /** A page of the React app loaded at its first visit. The name holds no slash, so it never leaves `dist/web/chunks`. */
 const CHUNK_PATH = /^\/chunks\/([A-Za-z0-9._-]+\.js)$/;
@@ -238,7 +246,7 @@ function sameSecret(given: string | undefined, expected: string): boolean {
 }
 
 export function createHttpServer(options: HttpOptions): Server {
-  const { store, worker, engine, port, root, csrfToken } = options;
+  const { store, worker, engine, port, root, csrfToken, sessions: pcSessions } = options;
   const longPoll = options.longPollMs ?? 25_000;
   const hosts = new Set([`127.0.0.1:${port}`, `localhost:${port}`]);
   const origins = new Set([`http://127.0.0.1:${port}`, `http://localhost:${port}`]);
@@ -533,10 +541,32 @@ export function createHttpServer(options: HttpOptions): Server {
     send(res, 200, 'text/html; charset=utf-8', renderInlineVisualHtml({ block, theme, root }), FRAME_HEADERS);
   }
 
+  async function openSession(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    if (!origins.has(req.headers.origin ?? '')) throw new HttpRefusal(403, 'Origine refusée.');
+    if ((req.headers['content-type'] ?? '').split(';')[0]!.trim().toLowerCase() !== 'application/json') throw new HttpRefusal(415, 'Format refusé.');
+    const body = await readJson(req);
+    const value = pcSessions.exchange(body !== null && typeof body === 'object' && 'secret' in body ? body.secret : undefined);
+    if (!value) throw new HttpRefusal(403, LOGIN_REFUSED);
+    res.writeHead(204, { ...SECURITY_HEADERS, 'set-cookie': pcSessions.setCookie(value) });
+    res.end();
+  }
+
   async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
     if (!hosts.has(req.headers.host ?? '')) throw new HttpRefusal(421, 'Hôte refusé.');
     const url = new URL(req.url ?? '/', `http://127.0.0.1:${port}`);
     const path = url.pathname;
+    const signingIn = req.method === 'POST' && path === '/api/session';
+    if (req.method === 'GET' && path === '/login') return send(res, 200, 'text/html; charset=utf-8', readStatic(join(root, 'web/login.html')).bytes);
+    if (req.method === 'GET' && path === '/login.js') return send(res, 200, LOGIN_SCRIPT.type, readStatic(join(root, LOGIN_SCRIPT.file)).bytes);
+    if (!signingIn && !pcSessions.holds(req)) {
+      if (req.method === 'GET' && PAGES.has(path)) return send(res, 401, 'text/html; charset=utf-8', readStatic(join(root, 'web/login.html')).bytes);
+      // SameSite=Strict withholds the cookie on a return from OAuth. Only the signed-in app polls the link.
+      if (req.method === 'GET' && path === '/api/tools/callback') return send(res, 401, 'text/html; charset=utf-8', CALLBACK_PAGE);
+      throw new HttpRefusal(401, SESSION_REQUIRED);
+    }
+    if (!await samePcAccount(req.socket)) throw new HttpRefusal(403, 'Impossible de confirmer le compte Linux de cette connexion locale.');
+    if (signingIn) return openSession(req, res);
+    if (path === '/api/session') throw new HttpRefusal(405, 'Méthode refusée.');
     if (path === '/devices' && req.method === 'GET') return send(res, 200, 'text/html; charset=utf-8', readFileSync(join(root, 'web/devices.html'), 'utf8').replace('__MINO_CSRF__', csrfToken));
     if (path.startsWith('/api/devices')) {
       const devices = resolveOpt(options.devices);

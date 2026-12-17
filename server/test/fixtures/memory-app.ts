@@ -22,6 +22,7 @@ import type { FakeHoncho } from './fake-honcho.js';
 import { readAsClient } from './client-reads.js';
 import { untilSame } from './until-same.js';
 import { viewTypes } from './view-types.js';
+import { pcSession, sessionFetch as fetch } from './pc-session.js';
 
 const root = resolve(fileURLToPath(new URL('../../..', import.meta.url)));
 const fixture = fileURLToPath(new URL('./fake-app-server.js', import.meta.url));
@@ -88,7 +89,7 @@ export async function startMemory(options: Options) {
   const actions = options.provider ? createActionDesk({ store, provider: options.provider, port, wake: () => worker.kick(), closeGraceMs: 50 }) : null;
   const worker = createWorker({ store, engines: { chat, doc }, ...(desk ? { memory: desk } : {}), ...(actions ? { tools: actions } : {}) });
   desk?.kick();
-  const server: Server = createHttpServer({ store, worker, engine: chat, port, root, csrfToken: CSRF, longPollMs: 50, ...(actions ? { actions } : {}) });
+  const server: Server = createHttpServer({ sessions: pcSession(port).sessions, store, worker, engine: chat, port, root, csrfToken: CSRF, longPollMs: 50, ...(actions ? { actions } : {}) });
   await new Promise<void>(r => server.listen(port, '127.0.0.1', r));
   const base = `http://127.0.0.1:${port}`;
   const post = async (route: string, body: unknown) => readAsClient('POST', route, await fetch(`${base}${route}`, {

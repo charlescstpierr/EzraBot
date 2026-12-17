@@ -13,6 +13,7 @@ import { loadMascots } from "../../server/dist/src/domain.js";
 import { createEngineRouter } from "../../server/dist/src/engine-pool.js";
 import { createAgentRoutes } from "../../server/dist/src/agent-http.js";
 import { createHttpServer } from "../../server/dist/src/http.js";
+import { qaLoginFile, qaSessions } from "./qa-login.mjs";
 import { createLiveHub } from "../../server/dist/src/live.js";
 import {
   createProviderDesk,
@@ -29,7 +30,10 @@ const port = Number(process.env.MINO_QA_PORT ?? 4388);
 const ollamaPort = Number(process.env.MINO_QA_OLLAMA_PORT ?? 4387);
 const xaiPort = Number(process.env.MINO_QA_XAI_PORT ?? 4386);
 const data = mkdtempSync(join(tmpdir(), "ezrabot-providers-qa-"));
-process.on("exit", () => rmSync(data, { recursive: true, force: true }));
+process.on("exit", () => {
+  rmSync(data, { recursive: true, force: true });
+  rmSync(qaLoginFile(port), { force: true });
+});
 
 let ollamaUp = true;
 const ollama = createServer((req, res) => {
@@ -182,6 +186,7 @@ const agents = createAgentRoutes({
     catalog: async () => ({ ok: false, message: "Désactivé" }),
   },
 });
+const login = qaSessions(port);
 const pc = createHttpServer({
   store,
   worker,
@@ -189,6 +194,7 @@ const pc = createHttpServer({
   root,
   port,
   csrfToken: "test-only-token",
+  sessions: login.sessions,
   live,
   agents,
   providerConfig: providers,
@@ -222,9 +228,10 @@ server.on("error", (error) => {
   console.error(error);
   process.exit(1);
 });
-server.listen(port, "127.0.0.1", () =>
-  console.log(`QA fournisseurs http://127.0.0.1:${port}`),
-);
+server.listen(port, "127.0.0.1", () => {
+  login.publish();
+  console.log(`QA fournisseurs http://127.0.0.1:${port}`);
+});
 
 async function stop() {
   try {

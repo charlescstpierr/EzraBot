@@ -1,6 +1,7 @@
 import {spawn} from 'node:child_process';
 import {existsSync,readFileSync,writeFileSync,rmSync} from 'node:fs';
 import {join} from 'node:path';
+import {pcCookieInto} from './pc-session.mjs';
 
 export const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 export async function until(read,predicate,label,timeout=12000){
@@ -41,6 +42,6 @@ export async function browser(profile, options={}){
     async function key(key,code=key,modifiers=0){await rpc('Input.dispatchKeyEvent',{type:'keyDown',key,code,modifiers});await rpc('Input.dispatchKeyEvent',{type:'keyUp',key,code,modifiers});}
     async function clickText(text,scope='body'){await click(`[...document.querySelectorAll(${JSON.stringify(scope+' button')})].find(e=>e.textContent.trim()===${JSON.stringify(text)}&&e.getClientRects().length)`);}
     await rpc('Page.enable');await rpc('Runtime.enable');
-    return{rpc,evaluate,click,clickText,fill,key,navigate:url=>rpc('Page.navigate',{url}),reload:()=>rpc('Page.reload',{ignoreCache:true}),screenshot:async path=>writeFileSync(path,Buffer.from((await rpc('Page.captureScreenshot',{format:'png'})).data,'base64')),close:async()=>{socket?.close();chrome.kill('SIGTERM');await exited}};
+    return{rpc,evaluate,click,clickText,fill,key,navigate:async url=>{await pcCookieInto(rpc,url);return rpc('Page.navigate',{url})},reload:()=>rpc('Page.reload',{ignoreCache:true}),screenshot:async path=>writeFileSync(path,Buffer.from((await rpc('Page.captureScreenshot',{format:'png'})).data,'base64')),close:async()=>{socket?.close();chrome.kill('SIGTERM');await exited}};
   }catch(error){socket?.close();chrome.kill('SIGTERM');await exited;throw error;}
 }

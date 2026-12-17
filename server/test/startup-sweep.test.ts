@@ -48,11 +48,11 @@ esac`}
     const child = spawn(process.execPath, [MAIN], {
       env: { ...process.env, PATH: `${bin}:${process.env.PATH ?? ''}`, MINO_DATA_DIR: join(dir, 'data'), MINO_PORT: String(port),
         MINO_BROWSER_IMAGE: 'localhost/absent:test', MINO_CHAT_ENGINE: 'codex', MINO_CODEX_BIN: join(dir, 'no-codex'), MINO_DEVICE_URL: '' },
-      stdio: ['ignore', 'pipe', 'pipe'],
+      stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
     });
     let out = '';
-    child.stdout.on('data', chunk => { out += chunk; });
-    child.stderr.on('data', chunk => { out += chunk; });
+    child.stdout!.on('data', chunk => { out += chunk; });
+    child.stderr!.on('data', chunk => { out += chunk; });
     try {
       await until(() => existsSync(trace) && readFileSync(trace, 'utf8').split('\n').includes(podmanFails ? 'info' : 'ps'));
       await new Promise(resolve => setTimeout(resolve, 300));

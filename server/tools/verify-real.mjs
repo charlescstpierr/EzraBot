@@ -4,6 +4,7 @@ import { request } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import assert from 'node:assert/strict';
+import { pcChild } from './lib/pc-session.mjs';
 
 const root = new URL('../', import.meta.url);
 const port = Number(process.env.MINO_PORT ?? 4391);
@@ -17,8 +18,9 @@ const step = (name, details = {}) => {
 
 function startServer(env = {}) {
   const child = spawn(process.execPath, ['dist/src/main.js'], {
-    cwd: root, env: { ...process.env, MINO_DATA_DIR: dataDir, MINO_PORT: String(port), ...env }, stdio: ['ignore', 'pipe', 'pipe'],
+    cwd: root, env: { ...process.env, MINO_DATA_DIR: dataDir, MINO_PORT: String(port), ...env }, stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
   });
+  pcChild(child, port);
   let stderr = '';
   child.stderr.on('data', chunk => { stderr += chunk; });
   const ready = new Promise((resolve, reject) => {

@@ -1,10 +1,14 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { expect, test } from "@playwright/test";
+import { expect } from "@playwright/test";
+import { qaReady, qaServerTest, qaStorageWith } from "./fixtures/pc-login";
 
 // The real compiled store, HTTP server and channel runtime, started by tests/fixtures/channels-server.mjs.
 // Telegram runs against a local fake Bot API; Slack has tokens but an empty allowlist. Every value is synthetic.
 
 const QA = "http://127.0.0.1:4394";
+// This spec starts its own QA server: each test signs in on it through its login route.
+const test = qaServerTest(startQaServer, stopQaServer);
+test.use({ storageState: async ({}, use) => use(await qaStorageWith(4394)) });
 const TOKENS = [
   "QA-synthetic-token",
   "xapp-1-QA-synthetic",
@@ -18,29 +22,26 @@ const SHOT = process.env.EZRABOT_CHANNELS_SHOT;
 test.use({ viewport: { width: 1440, height: 1000 } });
 
 let server: ChildProcess;
-test.beforeAll(async () => {
+async function startQaServer(): Promise<void> {
   server = spawn(process.execPath, ["tests/fixtures/channels-server.mjs"], {
     stdio: "inherit",
   });
   await expect
     .poll(
       () =>
-        fetch(`${QA}/api/view`).then(
-          (r) => r.ok,
-          () => false,
-        ),
+        qaReady(4394),
       { timeout: 30_000 },
     )
     .toBe(true);
-});
-test.afterAll(async () => {
+}
+async function stopQaServer(): Promise<void> {
   if (!server || server.exitCode !== null || server.signalCode !== null) return;
   const exited = new Promise((done) => server.once("exit", done));
   server.kill("SIGTERM");
   const timer = setTimeout(() => server.kill("SIGKILL"), 10_000);
   await exited;
   clearTimeout(timer);
-});
+}
 
 test("la Gouvernance montre Telegram et Slack sans secret, et arrête puis redémarre Telegram", async ({
   page,

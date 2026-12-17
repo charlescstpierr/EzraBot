@@ -104,6 +104,7 @@ const PC_ROUTES = [
   '/api/publications/:publication/download',
   '/api/publications/:publication/preview',
   '/api/publications/:id80/download',
+  '/api/session',
   '/api/skills',
   '/api/skills/:skill',
   '/api/skills/approve',
@@ -370,7 +371,7 @@ async function probePc(fixture: Fixture): Promise<{ routes: Answers; commands: R
     const pc = await startPc(fixture, devices, AGENT_ENGINE);
     try {
       const target = { port: pc.port, samples: fixture.samples, prepare: () => keepSession(pc.browserSessions) };
-      const callers = pcCallers(pc.port, pc.csrf);
+      const callers = pcCallers(pc.port, pc.csrf, pc.cookie);
       const initial = await probeViews(target, { 'GET /api/devices (au départ)': {} }, callers, 'anonyme');
       const routes = await probeAll(target, PC_ROUTES, callers);
       const commands = await probeCommands(target, PC_COMMANDS, callerNamed(callers, 'page'));
@@ -381,7 +382,13 @@ async function probePc(fixture: Fixture): Promise<{ routes: Answers; commands: R
       const deviceToken = randomBytes(32).toString('hex');
       devices.claim({ pairingId: grant.pairingId, secret: grant.secret, deviceId: randomUUID(), deviceName: 'Téléphone de sonde', deviceToken });
       const csrfTag = { 'GET /devices (balise mino-csrf)': { status: page.status, csrf: csrfMeta(page.body, pc.csrf) } };
-      return { routes, commands, views: { ...initial, ...csrfTag, ...await probeViews(target, PC_VIEWS, callers, 'page') } };
+      // Another account of this computer opens each page: it gets the login page, which gives no token.
+      const unsigned: Record<string, unknown> = {};
+      for (const path of ['/', '/advanced', '/devices', '/login']) {
+        const reply = await send(pc.port, 'GET', path, callerNamed(callers, 'sans-session').headers('GET'));
+        unsigned[`GET ${path} (sans session)`] = { status: reply.status, csrf: csrfMeta(reply.body, pc.csrf), connexion: reply.body.includes('<script src="/login.js"></script>') };
+      }
+      return { routes, commands, views: { ...initial, ...csrfTag, ...unsigned, ...await probeViews(target, PC_VIEWS, callers, 'page') } };
     } finally {
       await pc.close();
     }

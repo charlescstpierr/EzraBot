@@ -1,22 +1,21 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { mkdirSync } from "node:fs";
-import {
-  expect,
-  test,
-  type APIRequestContext,
-  type Page,
-} from "@playwright/test";
+import { expect, type APIRequestContext, type Page } from "@playwright/test";
 import type { PcView } from "../server/src/tools-protocol";
+import { qaReady, qaServerTest, qaStorageWith } from "./fixtures/pc-login";
 
 // The QA server on 4389 starts without a Composio key. Its fake key manager accepts one synthetic key,
 // keeps it in session RAM only (never writing a plaintext file to disk) and connects synthetic accounts only.
 const BASE = "http://127.0.0.1:4389";
+// This spec starts its own QA server: each test signs in on it through its login route.
+const test = qaServerTest(startQaServer, stopQaServer);
+test.use({ storageState: async ({}, use) => use(await qaStorageWith(4389)) });
 const VALID_KEY = "ak_qa_synthetique_valide_0001";
 const REFUSED_KEY = "ak_qa_synthetique_refusee_0002";
 const EVIDENCE = "test-results/composio-setup-simple";
 
 let server: ChildProcess | null = null;
-test.beforeAll(async () => {
+async function startQaServer(): Promise<void> {
   server = spawn(process.execPath, ["scripts/test-server.mjs"], {
     env: { ...process.env, MINO_QA_PORT: "4389", MINO_QA_KEY_SETUP: "1" },
     stdio: "ignore",
@@ -24,22 +23,19 @@ test.beforeAll(async () => {
   await expect
     .poll(
       () =>
-        fetch(`${BASE}/api/view`).then(
-          (r) => r.ok,
-          () => false,
-        ),
+        qaReady(4389),
       { timeout: 30_000 },
     )
     .toBe(true);
-});
-test.afterAll(async () => {
+}
+async function stopQaServer(): Promise<void> {
   if (!server || server.exitCode !== null || server.signalCode !== null) return;
   const exited = new Promise((done) => server!.once("exit", done));
   server.kill("SIGTERM");
   await Promise.race([exited, new Promise((done) => setTimeout(done, 5_000))]);
   if (server.exitCode === null && server.signalCode === null)
     server.kill("SIGKILL");
-});
+}
 
 const connections = (page: Page) =>
   page.getByRole("dialog").getByRole("region", { name: "Services connectés" });

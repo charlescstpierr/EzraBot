@@ -21,6 +21,7 @@ import { openStore } from '../src/store.js';
 import { createBrowserAdmission } from '../src/web-admission.js';
 import { createWorker } from '../src/worker.js';
 import { assertClientRead, assertSameSpace, readAsClient, readerOf } from './fixtures/client-reads.js';
+import { pcSession, sessionFetch as fetch } from './fixtures/pc-session.js';
 
 const root = resolve(fileURLToPath(new URL('../..', import.meta.url)));
 const sessionSchema = z.strictObject({ state: z.enum(['pending', 'active']), session: z.strictObject({ kind: z.literal('cookie'), url: z.url(), spaceId: z.string(), deviceId: z.uuid() }), confirmCode: z.string().regex(/^\d{6}$/), expiresAt: z.string() });
@@ -90,7 +91,7 @@ async function fixture(options: { safari?: boolean } = {}) {
       store, engine, worker, devices, publicUrl: url, cert, key, browserClientDir: staticDir, ...safari(), longPollMs: 1000,
       allowedOrigins: ['https://allowed.invalid'],
     }),
-    local: createHttpServer({ store, engine, worker, devices, port: localPort, root, csrfToken: 'browser-csrf', ...safari() }),
+    local: createHttpServer({ sessions: pcSession(localPort).sessions, store, engine, worker, devices, port: localPort, root, csrfToken: 'browser-csrf', ...safari() }),
   });
   let { server, local } = servers();
   async function listen() {

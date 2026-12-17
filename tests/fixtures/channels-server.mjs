@@ -12,6 +12,7 @@ import {
 import { loadMascots } from "../../server/dist/src/domain.js";
 import { createAgentRoutes } from "../../server/dist/src/agent-http.js";
 import { createHttpServer } from "../../server/dist/src/http.js";
+import { qaLoginFile, qaSessions } from "./qa-login.mjs";
 import { openMissions } from "../../server/dist/src/missions.js";
 import { openStore } from "../../server/dist/src/store.js";
 import { createWorker } from "../../server/dist/src/worker.js";
@@ -19,7 +20,10 @@ import { createWorker } from "../../server/dist/src/worker.js";
 const root = resolve("server");
 const port = Number(process.env.MINO_QA_PORT ?? 4394);
 const data = mkdtempSync(join(tmpdir(), "ezrabot-channels-qa-"));
-process.on("exit", () => rmSync(data, { recursive: true, force: true }));
+process.on("exit", () => {
+  rmSync(data, { recursive: true, force: true });
+  rmSync(qaLoginFile(port), { force: true });
+});
 
 // Empty batches, a little late, as a long poll would answer.
 const fakeTelegram = createServer((req, res) => {
@@ -80,6 +84,7 @@ const channels = createChannelRuntime({
   onMessage: () => {},
   pollTimeoutSeconds: 0,
 });
+const login = qaSessions(port);
 const server = createHttpServer({
   store,
   worker,
@@ -87,6 +92,7 @@ const server = createHttpServer({
   root,
   port,
   csrfToken: "test-only-token",
+  sessions: login.sessions,
   agents,
   channels,
 });
@@ -95,6 +101,7 @@ server.on("error", (error) => {
   process.exit(1);
 });
 server.listen(port, "127.0.0.1", () => {
+  login.publish();
   void channels.start();
   console.log(`QA canaux http://127.0.0.1:${port}`);
 });

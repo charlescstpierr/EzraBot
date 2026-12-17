@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import type { ConnectionView, PcView } from '../src/tools-protocol.js';
 import { SERVICES } from './fixtures/fake-composio.js';
 import { start } from './fixtures/tools-app.js';
+import { sessionFetch as fetch } from './fixtures/pc-session.js';
 
 
 type App = Awaited<ReturnType<typeof start>>;

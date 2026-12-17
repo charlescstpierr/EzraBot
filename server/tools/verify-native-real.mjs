@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { buildFingerprint } from './lib/build-fingerprint.mjs';
 import { MobileSnapshotSchema, MobileReplySchema, PairGrantSchema, PairStatusSchema } from '../dist/src/mobile-protocol.js';
+import { pcChild } from './lib/pc-session.mjs';
 
 assert(!process.env.MINO_CODEX_BIN, 'Official Codex engine required');
 const root = new URL('../', import.meta.url);
@@ -25,7 +26,8 @@ const token = randomBytes(32).toString('hex'); const deviceId = randomUUID(); le
 const delay = ms => new Promise(r => setTimeout(r, ms));
 const check = (name, detail = {}) => { evidence.checks.push({ name, ...detail }); process.stdout.write(name + '\n'); };
 async function start() {
-  const child = spawn(process.execPath, ['dist/src/main.js'], { cwd: root, env: { ...process.env, MINO_PORT: String(localPort), MINO_DATA_DIR: dir, MINO_DEVICE_URL: base, MINO_DEVICE_CERT: join(dir, 'cert.pem'), MINO_DEVICE_KEY: join(dir, 'key.pem'), MINO_DEVICE_BIND: '127.0.0.1', MINO_DEVICE_WEB_ORIGINS: '' }, stdio: ['ignore', 'pipe', 'ignore'] });
+  const child = spawn(process.execPath, ['dist/src/main.js'], { cwd: root, env: { ...process.env, MINO_PORT: String(localPort), MINO_DATA_DIR: dir, MINO_DEVICE_URL: base, MINO_DEVICE_CERT: join(dir, 'cert.pem'), MINO_DEVICE_KEY: join(dir, 'key.pem'), MINO_DEVICE_BIND: '127.0.0.1', MINO_DEVICE_WEB_ORIGINS: '' }, stdio: ['ignore', 'pipe', 'ignore', 'ipc'] });
+  pcChild(child, localPort);
   const exited = new Promise(r => child.once('exit', r));
   await new Promise((resolve, reject) => { const reader = createInterface({ input: child.stdout }); const ready = new Set(); const timer = setTimeout(() => { reader.close(); child.kill(); reject(new Error('Isolated server startup timed out')); }, 20_000); reader.on('line', line => { const value = JSON.parse(line); ready.add(value.event); if (ready.has('ready') && ready.has('devices-ready')) { clearTimeout(timer); reader.close(); resolve(); } }); child.once('exit', () => { clearTimeout(timer); reject(new Error('Isolated server exited')); }); });
   child.stdout.resume();
