@@ -16,6 +16,8 @@ class FakeNode {
   disabled = false;
   title = '';
   isConnected = true;
+  root: unknown;
+  getRootNode() { return this.root; }
   dataset: Record<string, string> = {};
   attrs = new Map<string, string>();
   children: FakeNode[] = [];
@@ -35,7 +37,7 @@ class FakeNode {
       mode: init.mode,
       adoptedStyleSheets: [],
       children: [],
-      append: (...nodes: FakeNode[]) => { this.shadow!.children.push(...nodes); },
+      append: (...nodes: FakeNode[]) => { for (const node of nodes) node.root = this.shadow; this.shadow!.children.push(...nodes); },
     };
     return this.shadow;
   }
@@ -114,6 +116,7 @@ test('the preload exposes one frozen object and binds desktop mode opening stric
     assert.deepEqual(await mode.enter('pixel', 'pixel'), { ok: false, message: 'Ouvrez le mode bureau avec le bouton du chat.' });
     assert.deepEqual(invoked, []);
 
+    assert.equal(modeSlot.shadow?.mode, 'closed');
     const button = modeSlot.shadow?.children[0];
     assert.ok(button, 'preload mounted the real mode button inside #ez-desktop-mode');
     assert.equal(button.attrs.get('aria-label'), 'Passer en mode bureau');
@@ -130,7 +133,11 @@ test('the preload exposes one frozen object and binds desktop mode opening stric
     assert.equal(toggled, 0);
     assert.deepEqual(invoked, []);
 
-    // Trusted click on the real mode button arms a single enter call.
+    button.root = modeSlot;
+    button.dispatchEvent({ type: 'click', isTrusted: true });
+    assert.equal(toggled, 0);
+    assert.deepEqual(invoked, []);
+    button.root = modeSlot.shadow;
     button.dispatchEvent({ type: 'click', isTrusted: true });
     assert.equal(toggled, 1);
     assert.deepEqual(await enterResult, { ok: true });

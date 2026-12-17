@@ -203,6 +203,9 @@ test('a message of the mode stays with the Bot of its thread, keeps its mark, an
     assert(claim && claim.workId === result.workId);
     assert.deepEqual([claim.toolGrants, claim.readTools], [[], []], 'zero tool is offered');
     assert.doesNotMatch(claim.turn.baseInstructions, /GMAIL_SEND_EMAIL|notes__list_notes|web_search|browser_read|browser_session_/);
+    assert.deepEqual(claim.turn.outputSchema.properties.deliverable, { type: 'null' });
+    assert.match(claim.turn.baseInstructions, /réponse complète dans `reply`/);
+    assert.doesNotMatch(claim.turn.baseInstructions, /Livrable HTML|le résume en une ou deux phrases/);
     assert.equal(s.desk.forClaim(claim), undefined);
     const forged: Claim = {
       ...claim, readTools: ['notes__list_notes', 'web_search', 'browser_read', ...s.sessionTools], toolGrants: plain.toolGrants,
@@ -427,11 +430,17 @@ test('unexpected engine outputs in desktop mode (connection, deliverable, handof
       const first = s.store.claimNext('chat');
       assert(first);
       assert.doesNotMatch(first.turn.baseInstructions, /\bhandoff\b/, 'desktop mode never gives Mino the orchestrator handoff rule');
+      assert.deepEqual(first.turn.outputSchema.properties.deliverable, { type: 'null' });
+      assert.match(first.turn.baseInstructions, /réponse complète dans `reply`/);
+      assert.doesNotMatch(first.turn.baseInstructions, /Livrable HTML|le résume en une ou deux phrases/);
       s.store.finishJob(first, engineFailure('turn_failed'));
       ok(s.store.dispatch({ type: 'work.retry', requestId: rid(), workId: sent.workId }, { activeWorkIds: [], entry: 'device' }));
       const retry = s.store.claimNext('chat');
       assert(retry);
       assert.doesNotMatch(retry.turn.baseInstructions, /\bhandoff\b/, 'desktop mode retry stays without orchestrator handoff rule');
+      assert.deepEqual(retry.turn.outputSchema.properties.deliverable, { type: 'null' });
+      assert.match(retry.turn.baseInstructions, /réponse complète dans `reply`/);
+      assert.doesNotMatch(retry.turn.baseInstructions, /Livrable HTML|le résume en une ou deux phrases/);
       const extra = kind === 'connection'
         ? { connection: { service: 'gmail' } }
         : kind === 'deliverable'

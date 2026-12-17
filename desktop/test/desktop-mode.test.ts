@@ -124,6 +124,8 @@ test('only the trusted main frame opens the mode; a lock, a sleep, a new or cras
   assert.deepEqual(await enter('pixel', 'pixel'), refused, 'an untrusted sender is refused');
   trusted = true;
   assert.deepEqual(await enter('pixel', 7), refused);
+  assert.deepEqual(await enter('x'.repeat(201), 'pixel'), refused);
+  assert.deepEqual(await enter('pixel', 't'.repeat(201)), refused);
   assert.equal(server.sent.length, 0, 'nothing reached the server');
 
   const ends: [string, () => void][] = [
