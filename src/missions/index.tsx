@@ -367,15 +367,12 @@ export function MissionProposal({
   const body = useRef<HTMLDivElement>(null),
     toggled = useRef(false);
   useEffect(() => {
-    if (!toggled.current) return;
-    const target = body.current?.querySelector<HTMLElement>(
-      preparing ? ".missions-form h3" : ".mission-offer-open",
-    );
-    target?.focus();
+    const card = body.current;
+    if (!toggled.current || !card) return;
+    const target = preparing ? ".missions-form h3" : ".mission-offer-open";
+    card.querySelector<HTMLElement>(target)?.focus();
     if (preparing)
-      body.current
-        ?.querySelector("select")
-        ?.scrollIntoView({ block: "nearest" });
+      card.querySelector("select")?.scrollIntoView({ block: "nearest" });
   }, [preparing]);
   if (!message.handoff) return null;
   const existing = port.agents?.missions.find(
