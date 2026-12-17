@@ -334,9 +334,12 @@ export function createBrowserSessionRegistry(options: BrowserSessionRegistryOpti
     return same ? null : agentBlocked(session) ?? STALE;
   }
 
-  function navigated(session: Session) {
+  function navigated(session: Session, url = session.url) {
     session.navigations += 1;
-    settleApproval(session, fail('stale_target', 'La page a changé pendant la demande au PC. Rien n’a été fait.'));
+    const moved = url !== session.url;
+    session.url = url;
+    const cancelled = detachApproval(session, fail('stale_target', 'La page a changé pendant la demande au PC. Rien n’a été fait.'));
+    if (moved || cancelled) changed(session);
   }
 
   function noteUncertain(session: Session, action: UncertainAction['action']) {
@@ -761,10 +764,7 @@ export function createBrowserSessionRegistry(options: BrowserSessionRegistryOpti
     if (session.claims !== claims) return fail('human_control', 'Une personne a pris la main pendant la résolution de l’adresse : le Bot ne navigue pas.');
     return act(session, async live => {
       const moved = await live.page.navigate(href.value);
-      if (moved.ok) {
-        live.url = href.value;
-        navigated(live);
-      }
+      if (moved.ok) navigated(live, href.value);
       return moved;
     }, 'navigate');
   }
