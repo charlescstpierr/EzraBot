@@ -148,6 +148,38 @@ const NETWORK_NOTES = {
   offline: "Hors ligne. Votre texte reste dans cette page.",
   back: "Réseau rétabli. Votre texte est toujours là.",
 } as const;
+function useDraftRecovery(hasText: boolean, pending: boolean, busy: boolean) {
+  const [expanded, setExpanded] = useState(false);
+  const [network, setNetwork] = useState<"offline" | "back" | null>(() =>
+    navigator.onLine === false ? "offline" : null,
+  );
+  useEffect(() => {
+    const offline = () => {
+      setExpanded(false);
+      setNetwork("offline");
+    };
+    const online = () =>
+      setNetwork((previous) =>
+        previous === "offline" && hasText && !pending ? "back" : null,
+      );
+    window.addEventListener("offline", offline);
+    window.addEventListener("online", online);
+    return () => {
+      window.removeEventListener("offline", offline);
+      window.removeEventListener("online", online);
+    };
+  }, [hasText, pending]);
+  const visible = !pending && !busy && (hasText || expanded);
+  return {
+    network: visible ? network : null,
+    expanded: visible && expanded && network !== null,
+    setExpanded,
+    dismissReturn: () => {
+      if (network === "back" && !expanded) setNetwork(null);
+    },
+  };
+}
+
 /** What the composer says about a chosen document version that nothing blocks. */
 const sourceNote = (botName: string) =>
   `Seule cette version enregistrée sera transmise à ${botName}. Précisez votre demande : l’action exacte attendra votre approbation.`;
@@ -303,38 +335,25 @@ export function ChatComposer({
   );
   const follow = () =>
     setDraftTextFrozen(textFrozen(pendingRef.current, current.current));
-  const [network, setNetwork] = useState<"offline" | "back" | null>(() =>
-    navigator.onLine === false ? "offline" : null,
+  const [busy, setBusy] = useState(false);
+  const { network, expanded, setExpanded, dismissReturn } = useDraftRecovery(
+    hasText,
+    !!pending,
+    busy,
   );
-  useEffect(() => {
-    const offline = () => setNetwork("offline");
-    const online = () =>
-      setNetwork((previous) =>
-        previous === "offline" && hasTextRef.current && !pendingRef.current
-          ? "back"
-          : null,
-      );
-    window.addEventListener("offline", offline);
-    window.addEventListener("online", online);
-    return () => {
-      window.removeEventListener("offline", offline);
-      window.removeEventListener("online", online);
-    };
-  }, []);
   const resumedRef = useRef(resumed !== null);
   useEffect(() => {
     shown.add(draftId);
   }, [draftId]);
   /** The note of a draft found again goes away at the first change: it describes the draft as it came back. */
   function settle() {
-    if (network === "back") setNetwork(null);
+    dismissReturn();
     if (!resumedRef.current) return;
     resumedRef.current = false;
     setResumed(null);
   }
   const captureRef = useRef<Capture | null>(null);
   const sending = useRef(false);
-  const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   /** Offered only when this bot has service rights. On by default; every action still waits for the person's approval. */
   const canUseServices =
@@ -687,6 +706,7 @@ export function ChatComposer({
       }
       sending.current = true;
     }
+    setExpanded(false);
     setBusy(true);
     setError("");
     try {
@@ -983,7 +1003,8 @@ export function ChatComposer({
         addAny(picked(e.dataTransfer.files));
       }}
     >
-      {latest}
+      {!expanded && latest}
+      {expanded && <h1 className="ez-recovery-title">Reprendre mon message</h1>}
       {foreign.map((d) => (
         <div className="ez-chat-foreign" key={d.id}>
           <p>Brouillon d’une autre page · {d.content.text.slice(0, 100)}</p>
@@ -1010,12 +1031,24 @@ export function ChatComposer({
         sendAtRisk={storageError}
         draftAtRisk={draftStatus !== "durable"}
       />
-      {network && hasText && !pending && !busy && (
+      {network && (
         <p
           className={`ez-attach-note ez-chat-network-${network}`}
           role="status"
         >
-          {NETWORK_NOTES[network]}
+          <span>{NETWORK_NOTES[network]}</span>
+          {!expanded && (
+            <button
+              type="button"
+              className="ez-resume-link"
+              onClick={() => {
+                setExpanded(true);
+                textarea.current?.focus();
+              }}
+            >
+              Reprendre mon message
+            </button>
+          )}
         </p>
       )}
       <div className="ez-compose-notices">
@@ -1265,6 +1298,18 @@ export function ChatComposer({
           {busy ? "Envoi…" : pending ? "Réessayer" : "↑"}
         </button>
       </form>
+      {expanded && (
+        <button
+          type="button"
+          className="ez-recovery-back"
+          onClick={() => {
+            setExpanded(false);
+            textarea.current?.focus();
+          }}
+        >
+          Revenir au fil
+        </button>
+      )}
       {(fan || query) && (
         <div
           ref={fanBox}

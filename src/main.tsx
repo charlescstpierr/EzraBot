@@ -141,12 +141,9 @@ function sectionOf(page: Route["page"]): Section | null {
       return page;
   }
 }
-/** The tabs at the foot of the phone screen, before « Plus », which opens the ☰ menu with every page. */
 const PHONE_TABS: readonly {
   id: Section;
-  /** The page's name. */
   label: string;
-  /** The word under the icon. The name read aloud always holds it. */
   short: string;
   Icon: LucideIcon;
 }[] = [
@@ -160,7 +157,6 @@ const PHONE_TABS: readonly {
     Icon: BookOpen,
   },
 ];
-/** The name read aloud: the word on screen first, then the page's name when it says more. */
 const tabName = (short: string, label: string) =>
   label.toLowerCase().includes(short.toLowerCase())
     ? label
@@ -437,9 +433,10 @@ function App() {
       const failure = responses.find((r) => r.status === "rejected");
       setOffline(
         failure?.status === "rejected"
-          ? failure.reason instanceof Error
+          ? failure.reason instanceof Error &&
+            !(failure.reason instanceof TypeError)
             ? failure.reason.message
-            : "Connexion interrompue"
+            : "Connexion au PC interrompue."
           : "",
       );
       polling = false;
@@ -463,6 +460,7 @@ function App() {
       if (!document.hidden) refresh.current();
     };
     document.addEventListener("visibilitychange", foreground);
+    window.addEventListener("online", foreground);
     const live = announcements.current;
     function announce(rev: number, count = 1) {
       const echo = live.echo;
@@ -529,6 +527,7 @@ function App() {
       wakeAgents.current = () => {};
       settleAnnouncements.current = () => {};
       document.removeEventListener("visibilitychange", foreground);
+      window.removeEventListener("online", foreground);
     };
   }, [applyApp, applyAgents, isAgentsMoving]);
   useEffect(() => {
@@ -654,9 +653,7 @@ function App() {
   }, [view, drafts, outbox, book, route]);
   const drawer = useRef<HTMLElement>(null),
     menuButton = useRef<HTMLButtonElement>(null),
-    /** The phone menu opens on the search field rather than on its close button. */
     menuSearch = useRef(false);
-  /** The phone menu takes the focus, closes on Escape or on a wider window, and gives the focus back to the button that opened it. */
   useEffect(() => {
     if (!sidebar) return;
     const active = document.activeElement;
@@ -821,7 +818,6 @@ function App() {
       go({ page: "characters", botId: view?.activeBotId || undefined });
     else go({ page: "carnet" });
   }
-  /** The search field lives in the menu: on a phone the menu opens on it. */
   function openSearch() {
     if (window.innerWidth >= 701)
       drawer.current
@@ -1036,13 +1032,15 @@ function App() {
                 Réessayer la sélection
               </button>
             )}
-            <button
-              className="icon"
-              aria-label="Fermer l’erreur"
-              onClick={() => setError("")}
-            >
-              <X size={16} />
-            </button>
+            {error && (
+              <button
+                className="icon"
+                aria-label="Fermer l’erreur"
+                onClick={() => setError("")}
+              >
+                <X size={16} />
+              </button>
+            )}
           </div>
         )}
         {view?.erasure === "incomplete" && (

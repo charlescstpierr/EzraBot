@@ -2,7 +2,6 @@ import { test, expect, type Page } from "@playwright/test";
 
 const botList = (page: Page) =>
   page.getByRole("list", { name: "Bots", exact: true });
-/** On a phone the Bots page sits behind « Plus », with every page that has no tab. */
 async function openBots(page: Page, width: number) {
   if (width < 701)
     await page

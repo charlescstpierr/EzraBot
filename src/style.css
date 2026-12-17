@@ -819,7 +819,6 @@ pre {
   align-items: center;
   justify-content: space-between;
 }
-/* Every page reads in one column, 720 px at most with its margins, under the header. */
 .content-page {
   width: min(100%, 720px);
   margin: 0 auto;
@@ -1271,7 +1270,6 @@ pre {
     margin-top: 20px;
   }
 }
-/* A narrow window keeps the menu, smaller: the page keeps its column. */
 @media (max-width: 850px) {
   .sidebar {
     width: 168px;
@@ -1554,7 +1552,6 @@ pre {
   margin-top: 20px;
   margin-bottom: 5px;
 }
-/* The search field opens the menu as its first row, with the pages' size and margins. */
 .sidebar .ez-search {
   margin: 0 0 2px;
 }

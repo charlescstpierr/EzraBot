@@ -292,7 +292,6 @@ test("la mascotte ouvre chaque réponse à gauche du nom, seuls les yeux de la r
   const second = await historyThenAsk(lab);
 
   const reply = page.locator(".ez-chat-row-assistant").first();
-  // As in the 15 December prototype: face, then name on the first line; the text starts under that line.
   const avatar = await reply.locator("> .mascot").boundingBox();
   const bubble = await reply.locator(".ez-chat-message").boundingBox();
   const name = await reply.locator(".ez-chat-author strong").boundingBox();
@@ -305,7 +304,6 @@ test("la mascotte ouvre chaque réponse à gauche du nom, seuls les yeux de la r
     Math.abs(avatar!.y + avatar!.height / 2 - name!.y - name!.height / 2),
   ).toBeLessThanOrEqual(4);
   expect(text!.y).toBeGreaterThanOrEqual(avatar!.y + avatar!.height);
-  // On a computer the text lines up after the face.
   expect(Math.abs(text!.x - (avatar!.x + 44))).toBeLessThanOrEqual(1);
   await expect(reply.locator(".ez-chat-author .mascot")).toHaveCount(0);
   const sentRow = page.locator(".ez-chat-row-user").first();

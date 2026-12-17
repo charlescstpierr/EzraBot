@@ -10,7 +10,6 @@
 .ez-chat button {
   cursor: pointer;
 }
-/* The thread reads in the page column: 668 px of text in 720 px with its margins. */
 .ez-chat-scroll {
   flex: 1;
   overflow: auto;
@@ -605,7 +604,6 @@
 .ez-chat-message .markdown p:last-child {
   margin-bottom: 0;
 }
-/* A reply opens with its Bot, face and name on one line; the text follows under it. */
 .ez-chat-row-assistant {
   position: relative;
 }
@@ -633,7 +631,6 @@
   font-size: 15px;
   font-weight: 650;
 }
-/* On a wider screen the text lines up after the face. */
 @media (min-width: 701px) {
   .ez-chat-assistant > .markdown {
     margin-left: 44px;
@@ -648,7 +645,6 @@
   box-shadow: 0 0 0 8px var(--ez-surface-active);
   outline-offset: 8px;
 }
-/* A draft kept through a lost connection: the warning tint, then the success tint once the network is back. */
 .ez-chat-compose-area .ez-chat-network-offline,
 .ez-chat-compose-area .ez-chat-network-back {
   margin-bottom: 12px;
@@ -1139,5 +1135,63 @@
   .ez-visual-skeleton,
   .ez-visual-surface[data-ready="false"] {
     animation: none;
+  }
+}
+
+.ez-chat-compose-area .ez-attach-note button.ez-resume-link {
+  width: auto;
+  flex: none;
+  color: inherit;
+  text-decoration: underline;
+  font: inherit;
+  font-size: 14px;
+  min-height: 44px;
+  padding: 0 4px;
+}
+.ez-chat-compose-area .ez-attach-note:has(.ez-resume-link) {
+  flex-wrap: wrap;
+  align-items: center;
+  padding-block: 8px;
+  gap: 0 8px;
+}
+.ez-chat:has(.ez-recovery-title) .ez-chat-scroll {
+  display: none;
+}
+.ez-chat-compose-area:has(.ez-recovery-title) {
+  margin-block: 0;
+  overflow: auto;
+  flex: 1;
+  padding: 36px 26px;
+}
+.ez-chat .ez-recovery-title {
+  font-size: 27px;
+  line-height: 1.17;
+  letter-spacing: -0.02em;
+  margin: 0 0 14px;
+}
+.ez-recovery-title ~ .ez-chat-composer {
+  border-radius: 14px;
+  align-items: end;
+  box-shadow: none;
+}
+.ez-recovery-title ~ .ez-chat-composer textarea {
+  min-height: 102px;
+}
+.ez-chat .ez-recovery-back {
+  width: 100%;
+  margin-top: 18px;
+  min-height: 44px;
+  border: 0;
+  border-radius: 12px;
+  color: var(--ez-primary-foreground);
+  background: var(--ez-primary);
+  font-weight: 650;
+}
+@media (max-width: 700px) {
+  .ez-chat-compose-area:has(.ez-recovery-title) {
+    padding: 17px 13px;
+  }
+  .ez-chat .ez-recovery-title {
+    font-size: 23px;
   }
 }

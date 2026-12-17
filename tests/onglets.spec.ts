@@ -1,6 +1,5 @@
 import { test, expect } from "@playwright/test";
 
-// Fil, À toi, Missions, Résultats, then « Plus », which opens the menu with every page.
 const TABS = [
   "Fil, Conversation",
   "À toi, À votre tour",
@@ -23,7 +22,6 @@ test("la barre d’onglets n’existe que sur téléphone, ouvre chaque page à 
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(bar).toBeVisible();
   await expect(bar.getByRole("button")).toHaveCount(TABS.length);
-  // A decision that waits adds its count after the name.
   for (const [index, name] of TABS.entries())
     await expect(bar.getByRole("button").nth(index)).toHaveAccessibleName(
       new RegExp(`^${name}(, \\d+ en attente)?$`),
@@ -215,7 +213,6 @@ test("« Plus » ouvre le menu de toutes les pages et lui rend le focus ; l’en
   const sidebar = page.locator(".sidebar");
   await expect(more).toHaveAttribute("aria-expanded", "false");
 
-  // Every page that has no tab stays one tap away in the menu.
   await more.click();
   await expect(
     sidebar.getByRole("button", { name: "Fermer le menu" }),
@@ -239,7 +236,6 @@ test("« Plus » ouvre le menu de toutes les pages et lui rend le focus ; l’en
   );
   await expect(bar.locator("[aria-current]")).toHaveCount(0);
 
-  // On a phone the search opens the menu on its field; Escape gives the focus back to the header.
   const search = page
     .locator("main > header")
     .getByRole("button", { name: "Rechercher" });
@@ -257,7 +253,6 @@ test("« Plus » ouvre le menu de toutes les pages et lui rend le focus ; l’en
   await page.getByRole("button", { name: "Fermer", exact: true }).click();
   await expect(dialog).toBeHidden();
 
-  // On a computer the menu is always there: the search button goes straight to its field.
   await page.setViewportSize({ width: 1280, height: 800 });
   await search.click();
   await expect(
