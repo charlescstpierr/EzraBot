@@ -2296,7 +2296,6 @@ export function openStore(options: StoreOptions): Store {
     const fromEvent = trigger === 'event' || trigger === 'checkin';
     const pinned = oneOfOrNull(prepared.bot, 'engine', ENGINE_KINDS);
     const engine: EngineKind = pinned ?? (lane === 'chat' ? engines.default : 'codex');
-    // A desktop mode turn is told of no tool, connection or read: the mode has no adapter for any yet.
     const toolsAccepted = engines.tools.includes(engine) && !desktopWork(prepared.workId);
     const toolGrants = toolsAccepted && serviceTools() && lane === 'chat' && purpose.kind === 'request' && !fromEvent && prepared.source.chosen?.holds !== false
       ? tools.grantsFor(prepared.botId) : [];
