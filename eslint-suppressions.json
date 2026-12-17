@@ -1374,7 +1374,7 @@
       "count": 2
     },
     "react-hooks/set-state-in-effect": {
-      "count": 3
+      "count": 2
     },
     "sonarjs/cognitive-complexity": {
       "count": 1
@@ -1885,16 +1885,13 @@
       "count": 1
     },
     "react-hooks/refs": {
-      "count": 16
+      "count": 14
     },
     "react-hooks/set-state-in-effect": {
       "count": 3
     },
     "sonarjs/cognitive-complexity": {
       "count": 2
-    },
-    "sonarjs/different-types-comparison": {
-      "count": 1
     },
     "sonarjs/function-return-type": {
       "count": 1
@@ -1951,9 +1948,6 @@
   },
   "src/missions/index.tsx": {
     "max-lines-per-function": {
-      "count": 1
-    },
-    "sonarjs/no-nested-conditional": {
       "count": 1
     }
   },

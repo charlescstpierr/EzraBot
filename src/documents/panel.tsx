@@ -8,6 +8,7 @@ import {
   planLabel,
 } from "../../server/web/tasks";
 import { Mascot } from "../Mascot";
+import { Landscape } from "../ui/landscape";
 import { statuses } from "../api";
 import type { Port } from "../port";
 import { Diagnostics } from "./diagnostics";
@@ -61,6 +62,8 @@ function Panel({
   const editing = editable && !old && (mode === "edit" || !current);
   const blocked = editor.dirty ? UNSAVED : null;
   const last = task?.calls.at(-1);
+  const hasExecution = work.lastFact.kind === "execution";
+  const continuity = <WorkContinuity port={port} work={work} />;
   const read = () => {
     setMode("read");
     port.go({ page: "document", workId: work.id });
@@ -72,21 +75,21 @@ function Panel({
       data-status={task ? task.status : work.state}
     >
       <header className="ez-doc-head">
-        {bot && <Mascot shape={bot.shape} color={bot.color} size={36} />}
-        <div>
-          <span className="ez-doc-label">
-            Document ·{" "}
-            <span
-              className="ez-doc-status"
-              data-status={task ? task.status : work.state}
-            >
-              {task ? TASK_STATUS_LABELS[task.status] : statuses[work.state]}
-            </span>
+        <h1>{work.title}</h1>
+        <p className="ez-doc-byline">
+          {bot && <Mascot shape={bot.shape} color={bot.color} size={22} />}
+          <span>{name(work.botId)}</span>
+          <span
+            className="ez-doc-status"
+            data-status={task ? task.status : work.state}
+          >
+            {task ? TASK_STATUS_LABELS[task.status] : statuses[work.state]}
           </span>
-          <h2>{work.title}</h2>
-          {task && <p className="ez-doc-muted">{planLabel(task, name)}</p>}
-        </div>
+        </p>
+        {task && <p className="ez-doc-muted">{planLabel(task, name)}</p>}
       </header>
+      {hasExecution && continuity}
+      {current && <Landscape className="ez-doc-cover" />}
       {task ? (
         <>
           <StepChain task={task} name={name} />
@@ -98,24 +101,26 @@ function Panel({
           <DocProposals port={port} task={task} current={current} name={name} />
         </>
       ) : (
-        <p className={work.state === "failed" ? "ez-doc-error" : undefined}>
-          {workNote(
-            work,
-            port.view.works.some(
-              (other) => other.state === "running" && other.id !== work.id,
-            ),
-          )}
-        </p>
+        work.state !== "review" &&
+        work.state !== "done" && (
+          <p className={work.state === "failed" ? "ez-doc-error" : undefined}>
+            {workNote(
+              work,
+              port.view.works.some(
+                (other) => other.state === "running" && other.id !== work.id,
+              ),
+            )}
+          </p>
+        )
       )}
 
-      <WorkContinuity port={port} work={work} />
-      <section className="ez-doc-section">
+      <section className="ez-doc-version">
+        <VersionPicker port={port} work={work} shown={shown} />
         <h3>
           {shown
             ? `Version ${shown.n}${old ? " · ancienne" : " · actuelle"}`
             : "Aucune version enregistrée"}
         </h3>
-        <VersionPicker port={port} work={work} shown={shown} />
         {versionId && !pinned && (
           <p className="ez-doc-notice">
             La version demandée n’existe pas dans ce document. La version
@@ -160,10 +165,10 @@ function Panel({
         )}
       </section>
 
-      <div className="ez-doc-actions">
+      <div className="ez-doc-actions ez-doc-main-actions">
         {task && <ContinueButton port={port} task={task} />}
         {work.state === "review" && current && !(task && isActive(task)) && (
-          <AcceptButton port={port} work={work} blocked={blocked} />
+          <AcceptButton port={port} work={work} blocked={blocked} primary />
         )}
         {task ? (
           <CancelTaskButton port={port} task={task} />
@@ -173,30 +178,34 @@ function Panel({
       </div>
 
       <Publication port={port} work={work} blocked={blocked} />
-      {shown && (pinned || !versionId) && (
-        <PrepareAction
-          port={port}
-          work={work}
-          version={shown}
-          unsaved={blocked}
-        />
-      )}
-      {work.versions.length > 0 && (
-        <History
-          port={port}
-          work={work}
-          shown={shown}
-          author={name(work.botId)}
-        />
-      )}
-      {task && (
-        <>
-          <Intents port={port} task={task} name={name} />
-          <Exchanges view={port.view} task={task} name={name} />
-          <Calls task={task} name={name} />
-        </>
-      )}
-      <Diagnostics view={port.view} work={work} task={task} name={name} />
+      {task && <Intents port={port} task={task} name={name} />}
+      <details className="ez-doc-fold">
+        <summary>Historique et détails</summary>
+        {!hasExecution && continuity}
+        {shown && (pinned || !versionId) && (
+          <PrepareAction
+            port={port}
+            work={work}
+            version={shown}
+            unsaved={blocked}
+          />
+        )}
+        {work.versions.length > 0 && (
+          <History
+            port={port}
+            work={work}
+            shown={shown}
+            author={name(work.botId)}
+          />
+        )}
+        {task && (
+          <>
+            <Exchanges view={port.view} task={task} name={name} />
+            <Calls task={task} name={name} />
+          </>
+        )}
+        <Diagnostics view={port.view} work={work} task={task} name={name} />
+      </details>
     </section>
   );
 }
@@ -216,7 +225,7 @@ export function DocumentPanel({
   if (!found)
     return (
       <section className="ez-doc-panel">
-        <h2>Document introuvable</h2>
+        <h1>Document introuvable</h1>
         <p>
           {port.view.purged.workIds.includes(workId)
             ? "Ce document a été effacé avec son bot."

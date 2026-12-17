@@ -1,15 +1,25 @@
 .ez-routines h1 {
-  font-size: 29px;
-  letter-spacing: -1px;
-  font-weight: 550;
-  margin: 14px 0 18px;
+  margin: 0 0 12px;
+}
+.ez-routines-lead {
+  margin: 0 0 12px;
+  font-size: 15px;
+}
+.ez-routines > .black {
+  min-height: 44px;
+  border-radius: 12px;
+  font-size: 14px;
+  font-weight: 650;
+}
+.ez-routines-events {
+  margin-top: 18px;
+  border-top: 1px solid var(--ez-border);
 }
 .ez-routine-rules {
-  font-size: 12px;
+  font-size: 13px;
   line-height: 1.7;
   color: var(--ez-muted-foreground);
-  max-width: 760px;
-  margin: 0 0 24px;
+  margin: 0;
   padding-left: 18px;
 }
 .ez-routine-note,
@@ -96,8 +106,7 @@
   margin-top: 14px;
 }
 .ez-routine-form {
-  margin: 18px 0;
-  max-width: 820px;
+  margin: 0 0 18px;
 }
 .ez-routine-form > fieldset {
   border: 0;
@@ -108,15 +117,15 @@
 .ez-routine-form label {
   display: grid;
   gap: 6px;
-  font-size: 12px;
-  font-weight: 550;
+  font-size: 14px;
+  font-weight: 600;
 }
 .ez-routine-form input,
 .ez-routine-form select,
 .ez-routine-form textarea {
   border: 1px solid var(--ez-border);
-  border-radius: 9px;
-  padding: 10px 12px;
+  border-radius: 13px;
+  padding: 12px;
   font: inherit;
   font-weight: 400;
   background: var(--ez-surface);
@@ -148,10 +157,10 @@
   font-weight: 400;
 }
 .ez-routine-form h2 {
-  font-size: 19px;
+  font-size: 20px;
   line-height: 1.25;
   letter-spacing: -0.5px;
-  font-weight: 550;
+  font-weight: 700;
   margin: 4px 0 14px;
 }
 .ez-routine-form h2:focus {
@@ -172,30 +181,35 @@
   gap: 4px;
   margin: 0 0 14px;
   padding: 0;
-  font-size: 11px;
-  color: var(--ez-muted-foreground);
 }
-.ez-routine-steps li::before {
-  content: "";
-  display: block;
+.ez-routine-steps li {
   height: 6px;
   border-radius: 8px;
-  margin-bottom: 6px;
-  background: var(--ez-border);
+  background: var(--ez-surface-active);
 }
-.ez-routine-steps li.reached::before {
+.ez-routine-steps li.reached {
   background: var(--ez-primary);
 }
-.ez-routine-steps li[aria-current="step"] {
-  color: var(--ez-foreground);
-  font-weight: 600;
+.ez-routine-steps li > span {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 .ez-routine-nav {
   display: flex;
   flex-wrap: wrap;
-  justify-content: flex-end;
-  gap: 8px;
+  gap: 9px;
   margin-top: 4px;
+}
+.ez-routine-nav > button {
+  flex: auto;
+  min-height: 44px;
+  border-radius: 12px;
+  font-size: 14px;
+  font-weight: 650;
 }
 .ez-routine-summary {
   margin: 0;
@@ -238,9 +252,6 @@
   margin-top: 6px;
 }
 @media (max-width: 640px) {
-  .ez-routines.content-page {
-    padding: 28px 16px;
-  }
   .ez-routine-summary > div {
     grid-template-columns: 1fr;
   }

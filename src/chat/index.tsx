@@ -33,6 +33,7 @@ import { NonTaskWorkControls, answeringInChat } from "../documents/work";
 import {
   ChatComposer,
   composers,
+  type AttachPage,
   draftIdOf,
   sentWorks,
   withText,
@@ -67,6 +68,7 @@ type Props = {
   };
   /** Shown in the transcript under the newest messages, such as the Bots' browser of this conversation. */
   browser?: (thread: { botId: string; threadId: string }) => ReactNode;
+  attach: AttachPage;
 };
 const TRIGGERS: Record<"routine" | "event" | "voice" | "checkin", string> = {
   routine: "Routine",
@@ -361,7 +363,7 @@ const MessageRow = memo(
     return (
       <div className={`ez-chat-row ez-chat-row-${m.role}`}>
         {m.role === "assistant" && authorShape && authorColor && (
-          <Mascot shape={authorShape} color={authorColor} size={32} />
+          <Mascot shape={authorShape} color={authorColor} size={36} />
         )}
         <article
           data-message-id={m.id}
@@ -462,6 +464,7 @@ function Thread({
   live,
   slots,
   browser,
+  attach,
   threadId,
   pickThread,
 }: Props & { threadId: string; pickThread(id: string): void }) {
@@ -878,7 +881,7 @@ function Thread({
                 <Mascot
                   shape={author.shape}
                   color={author.color}
-                  size={32}
+                  size={36}
                   live={
                     p.workId !== animatedReply
                       ? undefined
@@ -924,6 +927,7 @@ function Thread({
         drafts={drafts}
         book={book}
         pickThread={pickThread}
+        attach={attach}
         dictation={dictation}
         speech={speech}
         latest={
