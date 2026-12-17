@@ -20,7 +20,7 @@ import type { Worker } from './worker.js';
 
 const BROWSER_IDLE_CHECK_MS = 30_000;
 
-type Browsing = { browser: BrowserRuntime; sessions: BrowserSessionRegistry; idle: NodeJS.Timeout };
+type Browsing = { browser: BrowserRuntime; sessions: BrowserSessionRegistry; idle: NodeJS.Timeout; unsubscribe: () => void };
 type Phone = { devices: Devices; admission?: BrowserAdmission; server: Server };
 
 /** What the routes read while the server runs: the parts a change from the PC created. */
@@ -46,6 +46,8 @@ export type IntegrationsRuntimeOptions = {
   log(entry: Record<string, unknown>): void;
   /** Tests: Honcho over plain HTTP on the loopback. */
   allowLoopbackHttpForTests?: boolean;
+  /** Called when the PC browser session registry or its open sessions change. */
+  onBrowserSessionsChange?: () => void;
 };
 
 function closeServer(server: Server): Promise<void> {
@@ -91,8 +93,12 @@ export function createIntegrationsRuntime(options: IntegrationsRuntimeOptions): 
 
   async function closeBrowsing(current: Browsing): Promise<void> {
     clearInterval(current.idle);
-    await current.browser.close().catch(() => undefined);
-    log({ event: 'browser-sessions-closed', state: await current.sessions.closeAll().catch(() => 'unknown' as const) });
+    try {
+      await current.browser.close().catch(() => undefined);
+      log({ event: 'browser-sessions-closed', state: await current.sessions.closeAll().catch(() => 'unknown' as const) });
+    } finally {
+      current.unsubscribe();
+    }
   }
 
   async function podman(settings: PodmanSettings | null): Promise<void> {
@@ -101,27 +107,34 @@ export function createIntegrationsRuntime(options: IntegrationsRuntimeOptions): 
     browsing = null;
     actions.removeBuiltinRead('browser_read');
     actions.setSessionTools(null);
-    if (previous) await closeBrowsing(previous);
-    if (image) {
-      const instanceId = sandboxInstanceId(dataDir);
-      const [sessionModule, toolsModule] = await Promise.all([import('./browser-session.js'), import('./browser-session-tools.js')]);
-      const browser = createBrowserSandbox({ image, instanceId, podman: hostPodman });
-      let tools: ReturnType<typeof toolsModule.createBrowserSessionTools> | undefined;
-      const sessions = sessionModule.createBrowserSessionRegistry({
-        driver: sessionModule.podmanSessionDriver({ image, instanceId, podman: hostPodman }),
-        confirmAgentPause: input => tools?.confirmAgentPause(input) ?? Promise.resolve(true),
-      });
-      tools = toolsModule.createBrowserSessionTools({ registry: sessions });
-      log({ event: 'browser-sweep', state: await browser.sweep().catch(() => 'unknown' as const) });
-      log({ event: 'browser-session-sweep', state: await sessions.sweep().catch(() => 'unknown' as const) });
-      const [read] = builtinReads({ browser });
-      store.admission.enableReadCapability('browser');
-      if (read) actions.setBuiltinRead(read);
-      actions.setSessionTools(tools.tools);
-      browsing = { browser, sessions, idle: setInterval(() => void sessions.suspendIdle().catch(() => {}), BROWSER_IDLE_CHECK_MS).unref() };
-      void browser.status().then(status => log({ event: 'browser', state: status.state }));
+    try {
+      if (previous) await closeBrowsing(previous);
+      if (image) {
+        const instanceId = sandboxInstanceId(dataDir);
+        const [sessionModule, toolsModule] = await Promise.all([import('./browser-session.js'), import('./browser-session-tools.js')]);
+        const browser = createBrowserSandbox({ image, instanceId, podman: hostPodman });
+        let tools: ReturnType<typeof toolsModule.createBrowserSessionTools> | undefined;
+        const sessions = sessionModule.createBrowserSessionRegistry({
+          driver: sessionModule.podmanSessionDriver({ image, instanceId, podman: hostPodman }),
+          confirmAgentPause: input => tools?.confirmAgentPause(input) ?? Promise.resolve(true),
+        });
+        tools = toolsModule.createBrowserSessionTools({ registry: sessions });
+        log({ event: 'browser-sweep', state: await browser.sweep().catch(() => 'unknown' as const) });
+        log({ event: 'browser-session-sweep', state: await sessions.sweep().catch(() => 'unknown' as const) });
+        const [read] = builtinReads({ browser });
+        store.admission.enableReadCapability('browser');
+        if (read) actions.setBuiltinRead(read);
+        const unsubscribe = sessions.onChange((_, kind) => {
+          if (kind !== 'viewers') options.onBrowserSessionsChange?.();
+        });
+        actions.setSessionTools(tools.tools);
+        browsing = { browser, sessions, idle: setInterval(() => void sessions.suspendIdle().catch(() => {}), BROWSER_IDLE_CHECK_MS).unref(), unsubscribe };
+        void browser.status().then(status => log({ event: 'browser', state: status.state }));
+      }
+    } finally {
+      if (previous || browsing) options.onBrowserSessionsChange?.();
+      store.touch();
     }
-    store.touch();
   }
 
   async function stopPhone(): Promise<void> {

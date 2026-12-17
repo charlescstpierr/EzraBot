@@ -45,6 +45,7 @@ import {
   MEMORY_REFUSALS,
   STREAM_PATH,
   TOOL_REFUSALS,
+  parseBrowser,
   parseCommandResult,
   parseHello,
   parseReplyPartial,
@@ -179,6 +180,7 @@ export type LiveHandlers = {
   hello(rev: number, partials: ReplyPartial[]): void;
   rev(rev: number): void;
   reply(partial: ReplyPartial): void;
+  browser?(): void;
   /** The stream is cut or refused. The browser may retry; a new `hello` says it is back. */
   down(): void;
 };
@@ -211,6 +213,7 @@ export function openLive(on: LiveHandlers): () => void {
   listen("hello", parseHello, (hello) => on.hello(hello.rev, hello.partials));
   listen("rev", parseRev, (event) => on.rev(event.rev));
   listen("reply", parseReplyPartial, on.reply);
+  listen("browser", parseBrowser, () => on.browser?.());
   return () => source.close();
 }
 const appCodes = {

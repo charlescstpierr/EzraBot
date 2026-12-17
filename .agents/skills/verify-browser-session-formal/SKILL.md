@@ -11,7 +11,7 @@ Chaque changement dans la machine à états (prise de main humaine, approbation 
 
 ## Couverture et commit de synchronisation
 
-- **Commit de synchronisation (`sync commit`)** : `8817bcfaafc64eac0aa3cd2dc17226fae0f48abd`
+- **Commit de synchronisation (`sync commit`)** : `0bfafa3081dae6ed18ce3a7926012212a0f078fb`
 - **Outil** : TLC `tla2tools` `1.7.4` (SHA-256 `936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88`) sur Java `temurin-25` (via `mise`, ou variables `TLA2TOOLS` et `JAVA`).
 - **Modèle** : `.agents/skills/verify-browser-session-formal/spec/BrowserSession.tla`
 - **Configurations** :
@@ -25,7 +25,7 @@ Chaque changement dans la machine à états (prise de main humaine, approbation 
 | --- | --- | --- |
 | Transitions et verrouillage | `changed` (263-267), `serial` (296-300), `transition` (302-307), `closedMeanwhile` (309), `busy` (312-315), `agentBlocked` (317-319), `dropClaim` (330-333) | `TransitionTo`, `DropClaimTo`, `CanStartSerial`, `Busy`, `AgentBlocked` |
 | Approbation PC | `approvalBlocked` (321-328), `detachApproval` / `settleApproval` (358-372), `ask` (397-431), `decideApproval` (433-452) | `AskProposal`, `DecideApprove`, `ApprovalSettle` |
-| Geste lié à l'élément approuvé | `stampOf` / `staleness` (335-346), `navigated` (347-351), `inspect` (374-395), `perform` et sa garde `go` (454-489), `direct` (801-820) ; pilote `bindNode` (1053-1067) et `actOnNode` (1069-1084), événements `Page.frameNavigated` / `navigatedWithinDocument` dans `pageOver` (1133-1183) | `InspectStart`, `InspectSerialBegin`, `InspectUnpauseOk`, `InspectUnpauseFail`, `InspectFinish`, `GestureAbandon`, `PerformStart`, `PerformSerialBegin`, `PerformGo`, `PerformNodeGone`, `PerformFinish`, `PageMoves`, `DeskInvalidates` |
+| Geste lié à l'élément approuvé | `stampOf` / `staleness` (335-346), `navigated` (347-351), `inspect` (374-395), `perform` et sa garde `go` (454-489) ; pilote `bindNode` (1053-1067) et `actOnNode` (1069-1084), événements `Page.frameNavigated` / `navigatedWithinDocument` dans `pageOver` (1133-1183) | `InspectStart`, `InspectSerialBegin`, `InspectUnpauseOk`, `InspectUnpauseFail`, `InspectFinish`, `GestureAbandon`, `PerformStart`, `PerformSerialBegin`, `PerformGo`, `PerformNodeGone`, `PerformFinish`, `PageMoves`, `DeskInvalidates` |
 | Actions du Bot | `inTurn` (491-506), `act` (508-529), `navigate` (779-799, compte aussi le document dans `documents`), `snapshot` (822-827) | `ActStart`, `ActSerialBegin`, `ActUnpauseOk`, `ActUnpauseFail`, `ActFinish` |
 | Veille Podman | `suspend` (608-649), qui compte `session.suspends` et pose `session.suspending`, `resume` / `wake` (651-659) | `Suspending`, `SuspendStart`, `SuspendSerialBegin`, `SuspendPauseOk`, `SuspendPauseFail`, `SuspendUnpause*` (dont `SuspendUnpauseAfterFailLost`) |
 | Fermeture | `close` (661-673) | `CloseNow`, `CloseSession`, `CloseContainer`, `Done` |
@@ -33,7 +33,7 @@ Chaque changement dans la machine à états (prise de main humaine, approbation 
 | Relâche / révocation | `releaseTakeover` (739-756) | `ReleaseTakeover`, `ReleaseReadSerialBegin`, `ReleaseReadFinish` |
 | Saisie humaine | `dispatchInput` (758-771) | `HumanInputStart`, `HumanInputSerialBegin`, `HumanInputFinish` |
 | Spectateurs | `addViewer` (893-901), `removeViewer` (903-916) | `AddViewer`, `ViewerResume*`, `RemoveViewer` |
-| Abonnés `onChange` / SSE | `server/src/browser-session-http.ts` (lecture de `registry.info()` lors de `changed()`) | Impulsion `lastPublished` dans `TransitionPublishing` |
+| Abonnés `onChange` / SSE | `server/src/browser-session-http.ts` (lecture de `registry.info()` lors de `changed()`) | Impulsion `lastPublished` dans `TransitionPublishing` pour la publication synchrone. Les tests serveur et interface vérifient le regroupement des signaux PC vides et la relecture de la liste par le chat. |
 | Pont outils chat et bureau | `server/src/browser-session-tools.ts` : `propose` (133-) et `confirmAgentPause` (250-) ; `server/src/tool-desk.ts` : `inspection` (658-683) et la garde finale de `callSession` (685-) | `deskValid` (garde du bureau) et `DeskInvalidates` ; le permis d'inspection et l'audit restent hors modèle |
 
 Les numéros de ligne datent de l'implémentation de #271. Relisez-les avec `grep -n` après tout changement de ces fichiers.
@@ -43,7 +43,7 @@ Les numéros de ligne datent de l'implémentation de #271. Relisez-les avec `gre
 Avant d'accepter un changement, vérifiez s'il touche les fichiers couverts depuis le commit de sync :
 
 ```bash
-git diff --stat 8817bcfaafc64eac0aa3cd2dc17226fae0f48abd -- server/src/browser-session.ts server/src/browser-session-tools.ts
+git diff --stat 0bfafa3081dae6ed18ce3a7926012212a0f078fb -- server/src/browser-session.ts server/src/browser-session-tools.ts
 ```
 
 Si ce diff n'est pas vide (ou si le working tree modifie l'un de ces fichiers), mettez à jour le modèle si la logique a changé, puis relancez le contrôle.

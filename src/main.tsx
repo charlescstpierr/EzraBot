@@ -274,6 +274,26 @@ function App() {
     () => (route.page === "chat" ? new Set<string>() : undefined),
     [route.page],
   );
+  const browserLive = useRef<{
+    listeners: Set<() => void>;
+    connected: boolean;
+    unavailable: Set<string> | undefined;
+  }>({ listeners: new Set(), connected: false, unavailable: undefined });
+  useEffect(() => {
+    browserLive.current.unavailable = unavailableBrowsers;
+  }, [unavailableBrowsers]);
+  const browserSignals = useMemo(
+    () => ({
+      subscribe(listener: () => void) {
+        browserLive.current.listeners.add(listener);
+        return () => {
+          browserLive.current.listeners.delete(listener);
+        };
+      },
+      live: () => browserLive.current.connected,
+    }),
+    [],
+  );
   const [selectionPending, setSelectionPending] =
     useState<CommandOf<"bot.select"> | null>(null);
   /** Replies being written, by work. Each stays until the view shows its attempt ended. */
@@ -496,6 +516,11 @@ function App() {
       live.held = null;
       if (held !== null) announce(held.rev, held.count);
     };
+    const browserState = browserLive.current;
+    const notifyBrowser = () => {
+      browserState.unavailable?.clear();
+      for (const listener of browserState.listeners) listener();
+    };
     const closeLive = openLive({
       hello(rev, partials) {
         live.streamId++;
@@ -505,6 +530,8 @@ function App() {
         seenHello = true;
         setLive(new Map(partials.map((p) => [p.workId, p])));
         streaming = true;
+        browserState.connected = true;
+        notifyBrowser();
         if (polling) {
           if (reconnected || Date.now() - pollStartedAt > 150) again = true;
           else awaitedRev = Math.max(awaitedRev, rev);
@@ -527,10 +554,12 @@ function App() {
       reply(partial) {
         setLive((previous) => mergeReply(previous, partial));
       },
+      browser: notifyBrowser,
       down() {
         live.streamId++;
         live.echo = null;
         live.held = null;
+        browserState.connected = false;
         if (!streaming) return;
         streaming = false;
         clearTimeout(agentsTimer);
@@ -538,6 +567,7 @@ function App() {
       },
     });
     return () => {
+      browserState.connected = false;
       closeLive();
       abort.abort();
       clearTimeout(timer);
@@ -1161,6 +1191,7 @@ function App() {
                   thread={thread}
                   works={port.view.works}
                   bots={port.view.bots}
+                  signals={browserSignals}
                   onOpen={(sessionId) => go({ page: "browser", sessionId })}
                 />
               )}

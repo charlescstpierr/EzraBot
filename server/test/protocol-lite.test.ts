@@ -10,6 +10,7 @@ import {
 } from '../src/agent-protocol.js';
 import { BROWSER_SESSIONS_PATH } from '../src/browser-session-protocol.js';
 import {
+  BrowserSchema,
   HelloSchema,
   ReplyPartialSchema,
   RevSchema,
@@ -69,6 +70,7 @@ type ProtocolLiteModule = {
   parseReplyPartial(v: unknown): ParseOutcome;
   parseHello(v: unknown): ParseOutcome;
   parseRev(v: unknown): ParseOutcome;
+  parseBrowser(v: unknown): ParseOutcome;
   parseSendableCommand(v: unknown): ParseOutcome;
   CommandSchema: { safeParse(v: unknown): ParseOutcome };
   parseCommandResult(v: unknown): ParseOutcome;
@@ -181,6 +183,19 @@ test('protocol-lite SSE parsers match HelloSchema, RevSchema and ReplyPartialSch
   ];
   for (const input of revCases) {
     assertSameOutcome(lite.parseRev(input), RevSchema.safeParse(input), JSON.stringify(input));
+  }
+
+  const browserCases: unknown[] = [
+    {},
+    { id: 's1' },
+    { extra: undefined },
+    null,
+    [],
+    'browser',
+    0,
+  ];
+  for (const input of browserCases) {
+    assertSameOutcome(lite.parseBrowser(input), BrowserSchema.safeParse(input), JSON.stringify(input));
   }
 });
 
