@@ -188,7 +188,7 @@
   background: var(--ez-surface-active);
 }
 .ez-routine-steps li.reached {
-  background: var(--ez-success);
+  background: var(--ez-primary);
 }
 .ez-routine-steps li > span {
   position: absolute;

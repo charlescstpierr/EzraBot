@@ -165,7 +165,7 @@
   color: var(--ez-foreground);
 }
 .ez-bot-choice .ez-item > svg.ez-bot-mark {
-  color: var(--ez-success);
+  color: var(--ez-accent);
 }
 .ez-bot-open {
   flex: none;
