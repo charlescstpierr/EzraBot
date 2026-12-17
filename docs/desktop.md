@@ -23,6 +23,8 @@ Le paquet installe :
 
 Le paquet n'exige ni `node` ni `npm` dans `PATH`. Le serveur tourne sur le Node 24 intégré à Electron (`ELECTRON_RUN_AS_NODE=1`).
 
+Le partage de fenêtre ajoute ces dépendances Ubuntu : `python3`, `python3-gi`, `python3-pil`, `gir1.2-glib-2.0`, `gir1.2-gstreamer-1.0`, `gstreamer1.0-pipewire` et `gstreamer1.0-plugins-base`. Le paquet installe l'auxiliaire dans `/opt/ezrabot/resources/app/helper/window-share.py`. `gir1.2-gst-plugins-base-1.0` n'est pas nécessaire : l'auxiliaire lit `appsink` par son signal d'action, sans `GstApp` ni `GstVideo`. GNOME envoie la fenêtre avec une marge transparente pour son ombre. L'auxiliaire reçoit chaque image en RGBA, retire seulement cette marge entièrement transparente, pose les pixels en partie transparents sur le gris du fond de l'aperçu, clair ou sombre selon le thème au début du partage, puis encode le JPEG avec Pillow (`python3-pil`). Le noir opaque et les bordures noires de la fenêtre restent. Une image dont la taille ne correspond pas à largeur × hauteur × 4 arrête le partage.
+
 ## Prérequis du moteur
 
 Pour que les bots répondent, installez la commande `codex` (ou `claude`) et connectez-vous. L'application la cherche dans `PATH`, puis dans `~/.local/bin`, `~/bin`, `~/.npm-global/bin`, `~/.bun/bin`, `~/.volta/bin` et `/usr/local/bin`. Sans aucun moteur, la fenêtre s'ouvre et un avis l'indique. Sans Codex mais avec Claude, le serveur utilise Claude. Autre choix : **Préférences → Gouvernance → Fournisseurs IA** ajoute une clé OpenAI, Anthropic ou Gemini, ou l'adresse d'Ollama ou de vLLM sur cet ordinateur, sans redémarrage. Chaque clé est chiffrée par le trousseau du système dans `<fournisseur>.key.enc` (voir [providers.md](providers.md)). L'avis vient après le démarrage du serveur : il reste absent seulement si le serveur a rétabli au moins un fournisseur. Une clé que le trousseau ne peut pas lire ne compte pas.
@@ -50,15 +52,46 @@ Fermer la fenêtre la cache : le serveur continue, les canaux et les missions au
 - **Ouvrir EzraBot** (un clic sur l'icône fait de même) ;
 - l'état du serveur : `Serveur prêt (port 4318)`, `Démarrage…`, `Redémarrage…` ou `Serveur arrêté` ;
 - trois cases : **Rester en arrière-plan à la fermeture**, **Notifications système**, **Démarrer à la connexion** ;
+- **Partager une fenêtre avec Ezra** et **Arrêter le partage** (voir « Partage d'une fenêtre ») ;
 - **Ouvrir le dossier des journaux** et **Quitter EzraBot**.
 
-Un second lancement d'`ezrabot` ramène la fenêtre cachée. **Quitter EzraBot** pose la question du travail en cours, comme avant, et ramène la fenêtre pour la poser. `EZRABOT_DESKTOP_BACKGROUND=0` retire l'icône : fermer la fenêtre quitte. Sans affichage (`--ozone-platform=headless`), il n'y a pas d'icône non plus.
+Au lancement, la fenêtre s'affiche à son premier rendu ou, à défaut, à la fin du chargement de sa première page. Sous Wayland, une fenêtre cachée peut ne jamais faire de rendu : sans ce second signal, elle restait cachée jusqu'au lancement suivant (même symptôme que [Signal-Desktop#6740](https://github.com/signalapp/Signal-Desktop/issues/6740)). Un second lancement d'`ezrabot` ramène la fenêtre cachée. **Quitter EzraBot** pose la question du travail en cours, comme avant, et ramène la fenêtre pour la poser. `EZRABOT_DESKTOP_BACKGROUND=0` retire l'icône : fermer la fenêtre quitte. Sans affichage (`--ozone-platform=headless`), il n'y a pas d'icône non plus.
 
 Sur Ubuntu, l'extension « Ubuntu AppIndicators » affiche l'icône. Sans elle, relancez `ezrabot` pour retrouver la fenêtre.
 
 Réglages par défaut : arrière-plan oui, notifications oui, démarrage à la connexion non. La page les lit et les change par le même canal privé que le coffre (`desktop:settings:get`, `desktop:settings:set`, `desktop:logs:open`). Une case changée dans la zone de notification envoie `desktop:settings:changed` au serveur. Le serveur passe à une nouvelle révision, et la fenêtre Préférences ouverte relit les réglages, sans sondage. Un fichier de réglages corrompu, trop grand ou lié ailleurs redonne les valeurs par défaut.
 
 **Démarrer à la connexion** écrit `$XDG_CONFIG_HOME/autostart/ezrabot.desktop` (sinon `~/.config/autostart/`), avec `Exec=… --hidden`. Ce lancement garde la fenêtre cachée dans la zone de notification. Décocher la case supprime le fichier.
+
+## Partage d'une fenêtre
+
+Sous GNOME Wayland, EzraBot peut afficher une seule fenêtre de l'ordinateur dans un aperçu local. Ezra ne reçoit rien : aucune image ne part vers le serveur, le modèle, le téléphone ou le disque. Le partage ne donne aucun droit au Bot, aucune entrée clavier ou souris et ne touche pas au navigateur des Bots.
+
+**Commencer.** La barre de menus de la fenêtre EzraBot affiche toujours **Partage**, sans Alt. Cliquez sur **Partage**, puis sur **Partager une fenêtre avec Ezra**. Au clavier : Alt+P ouvre le menu, et Ctrl+Alt+P lance le partage directement. Le même choix existe dans le menu de l'icône de notification, si elle est visible. Le menu de la fenêtre fonctionne sans l'extension AppIndicators.
+
+1. La fenêtre **Partage d'une fenêtre** s'ouvre d'abord, avec **Arrêter le partage** et la mention « Aperçu local, aucun envoi ». Son préchargement signale qu'il écoute le bouton **Arrêter**. Le processus principal vérifie l'émetteur, puis lance l'auxiliaire. Sans ce signal en 5 s, ou si l'aperçu ne se charge pas, plante, ne répond plus ou est fermé, rien d'autre ne démarre.
+2. GNOME demande quelle fenêtre partager. EzraBot demande une seule fenêtre (`types=WINDOW`, `multiple=false`) et aucune restauration (`persist_mode=0`).
+3. EzraBot vérifie la réponse de GNOME. Elle doit contenir un seul flux de type fenêtre (`source_type=WINDOW`). Un écran, deux flux ou un type absent arrêtent le partage avant toute image.
+4. Le partage ne compte comme aperçu (`previewing`) qu'après la première image décodée et dessinée. Elle doit l'être dans les 5 s qui suivent la réponse de GNOME. Sinon, le partage s'arrête.
+5. L'aperçu montre la dernière image, au plus quatre par seconde. Une seule image est en route vers l'aperçu à la fois. Les suivantes attendent que la précédente soit dessinée, et seule la plus récente est gardée. L’aperçu centre la fenêtre et l’agrandit jusqu’à deux fois sa taille sans la déformer. Une image entièrement transparente efface la précédente. Une image qui ne se décode pas arrête le partage. Les images restent en mémoire dans la fenêtre d'aperçu.
+
+Une fenêtre immobile n'envoie pas de nouvelle image : GNOME n'en envoie qu'à chaque changement. Après la première, l'absence d'images n'arrête rien. Sur GNOME 50, un redimensionnement seul peut laisser une image intermédiaire jusqu'au prochain dessin de la fenêtre. La première image suppose que Mutter en envoie une au début du flux : sinon, le partage s'arrête après 5 s avec un message.
+
+**Arrêter.** Chacun de ces gestes arrête le partage :
+
+- **Arrêter le partage** dans l'aperçu, la case de fermeture de l'aperçu ou **Arrêter le partage** dans les menus ;
+- **Arrêter le partage** au clavier : Ctrl+Alt+A ;
+- l'indicateur de partage de GNOME, en haut de l'écran, même si EzraBot ne répond plus ;
+- le verrouillage de l'écran, la mise en veille, cinq minutes sans clavier ni souris, selon le moniteur d'inactivité de GNOME (`org.gnome.Mutter.IdleMonitor`, `AddIdleWatch`) ;
+- la fermeture d'EzraBot, la fermeture de la fenêtre principale sans arrière-plan, la perte du portail, de GNOME Shell seul, du service ScreenCast de Mutter ou du moniteur d'inactivité, la fin ou une erreur du flux, une panne de l'auxiliaire ou de l'aperçu.
+
+Un arrêt demandé pendant le choix de GNOME ferme aussi la demande en cours. L'aperçu et ses images disparaissent aussitôt. L'auxiliaire ferme la session du portail. S'il ne finit pas en 1 s, il reçoit `SIGKILL`. Le portail ferme alors la session, car l'auxiliaire quitte le bus. Rien ne reprend au lancement suivant : chaque partage repasse par le choix de GNOME.
+
+**Refus.** EzraBot n'ouvre rien et explique la cause si la session n'est pas GNOME sous Wayland, si un composant manque, si le portail ne propose pas de fenêtre seule ou est trop ancien (version 4 minimum), si GNOME Shell ne peut pas arrêter le partage de son côté, si le moniteur d'inactivité de GNOME ne répond pas, ou si l'aperçu ne peut pas s'ouvrir (`--ozone-platform=headless`). Le journal note `share-state` (`idle`, `selecting`, `previewing`, `stopping`), `share-step` (`helper`, `dialog`, `stream`, `live`) et `share-ended` avec la raison, jamais le titre ni le contenu d'une fenêtre.
+
+**Arrêt indépendant par GNOME.** GNOME Shell affiche son propre indicateur de partage, avec un arrêt, pour chaque capture de Mutter (`js/ui/status/remoteAccess.js`). Aucune API D-Bus ne dit si cet indicateur est visible. Avant le choix, l'auxiliaire exige donc une réponse réelle, pas seulement un nom présent sur le bus : `ShellVersion` de `org.gnome.Shell` et `Version` de `org.gnome.Mutter.ScreenCast`. Pendant le partage, il surveille séparément le portail, GNOME Shell, le service ScreenCast de Mutter et le moniteur d'inactivité. La perte d'un seul arrête le partage. Limite : une extension ou un mode de GNOME Shell qui masque l'indicateur passe ce contrôle. **Arrêter** dans l'aperçu et les menus d'EzraBot restent disponibles.
+
+**Fonctionnement.** Le processus principal lance `/usr/bin/python3 -I helper/window-share.py`. Cet auxiliaire parle au portail [ScreenCast](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.ScreenCast.html) par Gio et lit PipeWire par GStreamer. Il ne reçoit que le bus de session, l'identité du bureau, `HOME` et la langue. `PYTHONPATH`, `GST_PLUGIN_PATH` et `LD_PRELOAD` ne passent pas. Sa sortie standard porte des messages de taille fixe. Tout message inattendu arrête le partage. La fermeture de son entrée standard vaut un arrêt : il s'arrête aussi si EzraBot meurt.
 
 ## Redémarrage automatique
 
@@ -143,6 +176,12 @@ desktop/src/updater.ts         machine à états de la mise à jour, sans Electr
 desktop/src/update-release.ts  choix de la release et signature Ed25519, sans Electron
 desktop/src/update-system.ts   conditions d'activation, dpkg-query, dpkg-deb et xdg-open
 desktop/src/pages.ts     pages de démarrage et d'erreur (URL data:)
+desktop/src/window-share.ts    seul propriétaire du partage de fenêtre (repos, choix, aperçu, arrêt), sans Electron
+desktop/src/share-helper.ts    lance l'auxiliaire et lit ses messages, sans Electron
+desktop/src/share-preview.ts   fenêtre d'aperçu isolée
+desktop/src/share-preview-preload.ts  dessine l'image, envoie Arrêter sur un vrai clic
+desktop/src/desktop-share.ts   menus Partage, veille, verrouillage et messages de fin
+desktop/helper/window-share.py auxiliaire Gio et GStreamer : portail ScreenCast et flux PipeWire
 ```
 
 Démarrage : `backend.ts` lance le serveur dans son propre groupe de processus. Il attend l'événement `ready` sur la sortie standard et vérifie l'adresse annoncée. La fenêtre charge ensuite cette adresse.
@@ -162,6 +201,7 @@ L'environnement du serveur est une liste fermée : `HOME`, langue, dossiers XDG,
 - `contextIsolation`, `sandbox` et `webSecurity` actifs. `nodeIntegration` et `webviewTag` désactivés. `allowRunningInsecureContent` refusé.
 - Le rendu n'a ni `require`, ni `process`, ni IPC. Le préchargement expose un seul objet gelé, sans fonction.
 - Le bouton de mise à jour vit dans le monde isolé du préchargement, dans une racine fantôme fermée de `#ez-desktop-update`. La page ne peut ni le lire ni le presser : seul un vrai clic ou une vraie touche (`isTrusted`) envoie `install`, `cancel` ou `restart` sur `desktop:update:action`. Le processus principal n'accepte ces messages que du cadre principal de la fenêtre, à l'origine du serveur.
+- L'aperçu du partage a sa propre session en mémoire (`ezrabot-share-preview`), sans permission ni requête réseau, sans navigation ni nouvelle fenêtre. Sa page n'a pas de script. Son préchargement n'expose rien. Il envoie `share:ready` une fois **Arrêter** branché, `share:painted` après chaque image dessinée, et `share:stop` seulement sur un vrai clic. Le processus principal vérifie l'émetteur de chaque message : la page de l'aperçu, cadre principal, adresse `data:`. La page principale ne gagne aucune permission de capture.
 - `will-navigate` et `will-redirect` refusent toute origine autre que `http://127.0.0.1:<port>` exact.
 - `setWindowOpenHandler` refuse toute nouvelle fenêtre Electron. Un lien `https:` ou `http:` sans identifiants s'ouvre dans le navigateur du système. `file:`, `javascript:`, `data:` et les autres schémas sont refusés.
 - Toute demande de permission de la page (caméra, micro, notifications…) est refusée. Les avis système viennent du processus principal.
@@ -188,9 +228,12 @@ npm run typecheck --prefix desktop
 npm test --prefix desktop          # politique, environnement, préchargement, vrai serveur sous Electron
 npm run smoke --prefix desktop     # vraie fenêtre sous xvfb-run : arrière-plan, reprise après panne, journal, capture /tmp/ezrabot-desktop-smoke.png
 npm run smoke:update --prefix desktop  # bouton de mise à jour sous xvfb-run, faux GitHub, petits vrais .deb, faux dpkg-query et xdg-open, touches XTest dans la question : captures et vidéo dans /tmp (ou -- --out <dossier>)
+npm run smoke:share --prefix desktop   # partage sous xvfb-run : vrais clics et touches XTest, vrai auxiliaire, faux portail, PipeWire privé, captures et vidéo dans /tmp (ou -- --out <dossier>, -- --trials 100)
 npm run package:deb --prefix desktop
 npm run verify:deb --prefix desktop  # dpkg-deb -I/-c, puis la vraie fenêtre depuis le paquet extrait, PATH=/usr/bin:/bin
 ```
+
+Les tests du partage utilisent `scripts/private-desktop.mjs` : un bus de session privé sans activation de service, le faux portail `scripts/fake-portal.py` (avec GNOME Shell, ScreenCast et IdleMonitor factices), un PipeWire privé avec WirePlumber en profil `policy` (aucun périphérique audio, vidéo ou Bluetooth) et trois fenêtres synthétiques : la fenêtre de démonstration, une fenêtre « PRIVÉ » et une fenêtre presque immobile (une image toutes les 2 s). `test/share-preview.test.ts` ouvre le vrai aperçu sous Electron sans affichage. `smoke-share.mjs` passe par de vrais clics sur la barre de menus et sur **Arrêter**, et par de vraies touches. Il mesure le délai jusqu'à la première image dessinée, pas jusqu'à la réponse de GNOME. Sans gestionnaire de fenêtres sous Xvfb, le processus principal donne le focus à la fenêtre avant les clics, comme le ferait GNOME. Sous Xvfb, environ une entrée XTest sur cent n'atteint jamais Chromium. Le contrôle le prouve pour **Arrêter** avec l'événement `input-event` de la page. Il refait alors l'entrée et compte les reprises dans `ezrabot-partage-latences.json`. Un clic reçu par la page sans arrêt en 1 s fait échouer le contrôle. Rien n'atteint la session de la personne. Sans `dbus-daemon`, `pipewire`, `wireplumber`, `gst-launch-1.0`, `python3-gi` ou `python3-pil`, ces tests sont sautés. `smoke-share.mjs --executable <paquet extrait>/opt/ezrabot/ezrabot` fait le même parcours avec l'auxiliaire du paquet. Un vrai portail GNOME demande une session réelle : ce contrôle reste manuel.
 
 Les contrôles visuels utilisent `--no-sandbox` : extrait sans `dpkg -i`, `chrome-sandbox` n'appartient pas à root. Le paquet installé n'en a pas besoin.
 
