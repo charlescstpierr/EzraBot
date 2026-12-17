@@ -287,7 +287,6 @@ export function CharactersPage({
     </>
   );
 }
-/** One row per Bot, as in the 15 December prototype. The chosen row carries the only way into its thread, so the choice and the start sit together. */
 function BotChoice({
   port,
   botId,

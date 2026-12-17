@@ -22,7 +22,6 @@ import { findPlaces, type Result } from "./places";
 import "../ui/item.css";
 import "./style.css";
 
-/** The menu icon of the page a result opens, as in the side menu and the 15 December prototype. */
 const ICONS: Record<Result["route"]["page"], LucideIcon> = {
   chat: MessageCircle,
   inbox: Bell,
@@ -38,7 +37,6 @@ const ICONS: Record<Result["route"]["page"], LucideIcon> = {
   document: FileText,
 };
 
-/** A place is named by its matching text; a passage by where it was said, its text below. */
 function ResultText({ hit }: { hit: Result }) {
   const found = (
     <>

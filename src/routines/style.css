@@ -174,7 +174,6 @@
   border-color: var(--ez-ring);
   box-shadow: 0 0 0 1px var(--ez-ring);
 }
-/* Three bars, as in the prototype; the step names stay for screen readers. */
 .ez-routine-steps {
   list-style: none;
   display: grid;

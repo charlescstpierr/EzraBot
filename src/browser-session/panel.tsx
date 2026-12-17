@@ -63,8 +63,6 @@ type PageInput =
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const viewers = (count: number) => `${count} spectateur${count > 1 ? "s" : ""}`;
 
-/** Maps a click on the `object-fit: contain` image to page pixels, or null when it lands in the letterbox. */
-/** The site a session shows, or its address when it does not parse. */
 function host(url: string) {
   try {
     return new URL(url).host;
@@ -73,6 +71,7 @@ function host(url: string) {
   }
 }
 
+/** Maps a click on the `object-fit: contain` image to page pixels, or null when it lands in the letterbox. */
 function pagePoint(event: MouseEvent<HTMLImageElement>) {
   const box = event.currentTarget.getBoundingClientRect();
   const { width, height } = BROWSER_VIEWPORT;

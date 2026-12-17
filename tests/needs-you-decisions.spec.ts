@@ -141,7 +141,6 @@ test("une décision montre son effet, attend « Plus tard » après rechargement
   await expect(send).toContainText("Après confirmationEnvoi · Compte fictif");
   await expect(send).toContainText("Destinatairesalice@exemple.org");
   await expect(send).not.toContainText("Texte libre du Bot");
-  // The proposing Bot opens the decision, as in the 15 December prototype.
   await expect(send.locator(".ez-decision-who b")).toHaveText(
     (await page.request.get("/api/view").then((r) => r.json())).bots[0].name,
   );

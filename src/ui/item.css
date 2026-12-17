@@ -1,4 +1,3 @@
-/* The rows, notes and button rows of the 15 December prototype, in the --ez palette. Pages opt in by class. */
 .ez-item {
   display: flex;
   align-items: center;
@@ -99,7 +98,6 @@ a.ez-item {
   font-size: 14px;
   font-weight: 650;
 }
-/* Folded detail: the real options stay one click away, below what the prototype shows. */
 .ez-fold {
   margin: 14px 0;
   font-size: 14px;
@@ -154,7 +152,6 @@ a.ez-item {
     gap: 6px;
   }
 }
-/* Inside a dialog, the second line keeps the row's size rather than the dialog's fine print. */
 .modal .ez-item-text small {
   margin-top: 2px;
   font-size: 13px;

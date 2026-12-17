@@ -175,7 +175,6 @@
   max-height: 48dvh;
   overflow-y: auto;
 }
-/* The « + » menu reads like the prototype's attachment page: a title, then one row per kind with its icon and a « + ». */
 .ez-chat-plus .ez-chat-plus-menu {
   min-width: min(340px, calc(100vw - 32px));
   padding: 8px 14px 6px;

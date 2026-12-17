@@ -44,7 +44,6 @@
   text-transform: uppercase;
   color: var(--ez-subtle-foreground);
 }
-/* One line per service, as the prototype lists its rights: name and state, then where it goes and what it sends. */
 .ez-access-row {
   padding: 13px 4px;
   border-bottom: 1px solid var(--ez-border);

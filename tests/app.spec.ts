@@ -76,7 +76,6 @@ test("sur téléphone, les Préférences rangent les réglages par action et mè
       name: "Gouvernance Droits, journal et coûts",
     }),
   ).toBeVisible();
-  // The common settings open the window, before the groups.
   await expect(
     dialog
       .getByRole("region", { name: "Réglages courants" })

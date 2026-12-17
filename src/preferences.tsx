@@ -29,7 +29,6 @@ const THEME_CHOICES: [ThemePreference, string][] = [
   ["dark", "Sombre"],
 ];
 
-/** One settings row of the 15 December prototype: an icon, a label with an optional second line, and a chevron. A link with `href`, else a button. */
 function PrefRow({
   icon,
   label,

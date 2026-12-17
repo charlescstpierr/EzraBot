@@ -127,7 +127,6 @@
   line-height: 1.5;
   color: var(--ez-muted-foreground);
 }
-/* The Bot list and the chosen Bot's settings read in the 720 px page column. */
 .ez-bots-head,
 .ez-character {
   width: min(100%, 720px);
@@ -150,7 +149,6 @@
   margin: 0;
   padding: 0;
 }
-/* The chosen row keeps « Ouvrir son fil » at its end: choosing another Bot moves no row. */
 .ez-bot-choice > li {
   display: flex;
   align-items: center;
@@ -190,7 +188,6 @@
   .ez-character {
     padding-inline: 13px;
   }
-  /* Every Bot row keeps room for the button, so a row keeps its height when it is chosen. */
   .ez-bot-choice > li:not(:last-child) {
     display: grid;
     grid-template-columns: minmax(0, 1fr) 76px;

@@ -92,7 +92,6 @@
   font-size: 14px;
   padding: 10px 4px;
 }
-/* On a phone the menu is the page: the results open under the field, full width. */
 .ez-search-results .ez-item-text small {
   display: -webkit-box;
   -webkit-box-orient: vertical;

@@ -36,7 +36,6 @@ export function DiscoveryTour({
   onBack: () => void;
   hasChat: boolean;
   onChat: () => void;
-  /** The profile's name, to greet the person by it. */
   name?: string | null;
 }) {
   const [tour, setTour] = useState<Tour>({ at: "welcome" });

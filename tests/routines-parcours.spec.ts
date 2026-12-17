@@ -34,7 +34,6 @@ test("une routine se crée inactive, montre ses créneaux, s’active, envoie un
   await expect(
     page.getByRole("heading", { name: "Routines", level: 1 }),
   ).toBeVisible();
-  // The rules stay one click away, folded under the page.
   await page.getByText("Ce qu’une routine fait et ne fait pas").click();
   await expect(
     page.getByText("Pas de recherche ni d’export Honcho pour cette demande.", {

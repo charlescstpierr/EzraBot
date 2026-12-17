@@ -56,7 +56,6 @@ export function DecisionCard({
   later: boolean;
   onLater: () => void;
   onOpen: () => void;
-  /** The proposing Bot's face, when it still exists. */
   face?: ReactNode;
 }) {
   const { now, after } = change(decision);
