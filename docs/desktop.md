@@ -192,3 +192,64 @@ npm run verify:deb --prefix desktop  # dpkg-deb -I/-c, puis la vraie fenêtre de
 ```
 
 Les contrôles visuels utilisent `--no-sandbox` : extrait sans `dpkg -i`, `chrome-sandbox` n'appartient pas à root. Le paquet installé n'en a pas besoin.
+
+## Banc de mesure P0
+
+Le banc de #282 mesure les parcours locaux avant tout choix de moteur. Il pilote un vrai Chromium sous Podman et la prise de main humaine sur une page fictive. Il n'appelle aucun modèle et ne change aucun comportement. Le code vit dans `server/test/bench/` et ses tests dans `server/test/bench.test.ts`.
+
+### Scénarios
+
+| Scénario | Opération chronométrée | Effet constaté |
+| --- | --- | --- |
+| `chromium.snapshot` | lecture de la page par le registre | réponse `ok` |
+| `chromium.click` | clic du Bot sur `#go` | le compteur de la page |
+| `takeover.cycle` | prise de main, clic sous bail, restitution avec lecture | le compteur de la page |
+
+Le dernier relevé compare le nombre total de clics signalés par le pilote au compteur de la page. Il inclut les clics terminés après la limite et ceux dont la lecture de restitution a échoué. Ce total ne permet pas de détecter deux erreurs qui se compensent.
+
+### Lancer
+
+```sh
+npm ci --prefix server && (cd server && npx tsc -p tsconfig.json)
+export MINO_BROWSER_IMAGE=localhost/mino-chromium-test:latest
+BENCH="node server/dist/test/bench/cli.js"
+# main construit dans une autre copie, mêmes dépendances
+$BENCH run --role base --probe off --product ../base/server/dist --out base-off.jsonl
+$BENCH run --role candidate --probe off --out cand-off.jsonl
+$BENCH run --role candidate --probe on --out cand-on.jsonl
+$BENCH compare --mode release base-off.jsonl cand-off.jsonl
+$BENCH compare --mode probe cand-off.jsonl cand-on.jsonl
+$BENCH replay cand-on.jsonl --out cand-on-2.jsonl
+```
+
+Par défaut, un passage compte 5 essais d'échauffement puis 100 essais mesurés par scénario. `--product` désigne le `server/dist` d'une autre copie. Le banc reste le même pour main et la branche. `--inject delay:snapshot:1500@10` retarde un appel du pilote sur dix. `--inject error:click:0@20` fait échouer un clic sur vingt avant Chromium. `--inject timeout:snapshot:0@3` simule une expiration du pilote toutes les trois lectures, y compris à la restitution du bail. `--timeout-ms` fixe la limite d'un essai.
+
+### Trace
+
+La trace JSON Lines `ezra-bench/2` contient un en-tête, une ligne par essai et un bilan. Chaque durée vient de `process.hrtime.bigint()` dans un seul processus, nommé par `clockId` et `pid`. Le banc conserve des identifiants, des métadonnées techniques et des compteurs. Il ne consigne ni le contenu de la page ni les images. La validation contrôle la cohérence du fichier sans garantir son authenticité.
+
+- L'en-tête porte le commit et l'empreinte du produit, la machine sans nom d'hôte ni compte, les versions de Node, Podman, Chromium et de l'image, le plan, l'étalonnage et les fonctions indisponibles.
+- Le pied compte les essais, les échecs, les délais dépassés, les écritures de média sous les dossiers surveillés, les conteneurs restants et les effets.
+- `check` et `compare` refusent une trace mélangée, dupliquée, incomplète ou mal formée. Ils refusent aussi un champ inconnu, une valeur hors liste et une trace qui contient le nom d'hôte, le compte ou le dossier personnel.
+- Chaque erreur ou délai dépassé reste dans le dénominateur et compte au moins pour la durée limite dans les centiles. Le champ `ns` conserve la durée brute. Le code `driver-timeout` signale une expiration du pilote avant l’échéance du banc. L'opération doit finir avant l'essai suivant. Sinon la trace n'a pas de pied et reste refusée.
+
+### Étalonnage
+
+Avant chaque passage, le banc mesure la résolution de l'horloge, le coût d'un appel sondé à vide et le registre sur un pilote qui répond tout de suite. Il refait ensuite ce trajet avec un retard connu de 20 ms. `delayErrorP95Ns` donne le p95 des écarts absolus sur ce retard simulé. Les dix lectures du compteur à zéro dans `roundTripNs` encadrent chacune la réponse du pilote entre l’envoi et le retour. La même horloge mesure les deux instants. On ne soustrait jamais les horodatages de deux processus. La sonde enveloppe le pilote à la frontière Podman et DevTools. Elle ne compte que des appels et des durées.
+
+### Comparer
+
+`compare --mode release` apparie main et la branche, avec la même sonde. `compare --mode probe` apparie le même produit, sonde éteinte puis allumée. Le verdict exige la même machine, le même plan, les mêmes versions de Node, Podman et Chromium et la même image. Sinon il répond `incompatible`. Le seuil par défaut est un écart p95 de 5 ms par scénario. Tous les essais doivent réussir. Les injections de panne servent à contrôler le banc séparément. Elles ne touchent que les opérations mesurées ou en échauffement, jamais le relevé final ou le nettoyage. Il faut zéro écriture de média, zéro conteneur restant et tous les effets constatés. Un plan plus court que 5 + 100 donne `incomplete`, jamais `pass`.
+
+### Fonctions indisponibles
+
+- `gnome.selection` : main n'a pas encore le portail de #270. Le banc l'indique `portal-absent` en l'absence du module de partage. Quand celui-ci est présent, le scénario reste indisponible tant que son pilote de test manque. Le rejeu passera par la même trace. Il utilisera une session GNOME imbriquée et sans affichage, une fenêtre fictive et un bus D-Bus privé. Jamais le bureau, le bus de session, l'audio ou le profil de la personne.
+- `lease.expiry` : l'expiration du bail sous charge attend le lot A.
+
+### Limites
+
+- Les mesures valent pour cette machine. Les caractéristiques matérielles et logicielles doivent correspondre. Deux PC de configuration identique ne peuvent pas être distingués.
+- Les scénarios tournent par blocs, dans l'ordre du plan. Les passages ne sont pas alternés essai par essai.
+- Sur une machine chargée, le p95 d'un seul passage de 100 essais varie de plusieurs millisecondes avec le même code. Faites au moins cinq paires par version en inversant l’ordre des sondes à chaque paire. Publiez chaque écart, sa médiane et son étendue. Signalez les dépassements même si la médiane respecte le seuil. Le champ `boundaryNs` montre si le temps se passe derrière le pilote.
+- Pour un délai dépassé, `boundaryNs` ne compte que les appels déjà finis à la limite.
+- La recherche de médias couvre les dossiers surveillés (celui de la trace et ceux indiqués par `--watch`) sur six niveaux. Elle compare les fichiers présents avant et après. Un fichier éphémère ou interne au conteneur peut lui échapper.

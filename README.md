@@ -24,6 +24,8 @@ Ouvrir http://127.0.0.1:4317. Les bases de cette copie sont créées dans `serve
 
 Pour utiliser un autre port : `MINO_PORT=4328 npm start`. Ne pas exposer ce port directement sur Internet.
 
+Sous Linux, le serveur réserve son dossier de données au compte qui le lance. Au démarrage, il applique le mode `0700` à ce dossier et `0600` aux bases SQLite et à leurs journaux. Pour changer d’emplacement, indiquer un dossier dédié dans `MINO_DATA_DIR`. Lancer le serveur sans privilèges dans un emplacement privé. Le serveur refuse notamment un chemin vide, la racine, le dossier personnel et les liens vers une autre base. Pour démarrer depuis le dossier de données, fournir son chemin absolu comme le fait l’application de bureau.
+
 ## Compilation et validation locales
 
 ```bash

@@ -80,7 +80,7 @@ import "./routines/style.css";
 import "./events/style.css";
 import "./access/style.css";
 import { BrowserSessionCard } from "./browser-session";
-import { initTheme, useTheme } from "./theme";
+import { initLargeText, initTheme, useLargeText, useTheme } from "./theme";
 type SecondaryPages = typeof import("./secondary-pages");
 /** The module of the pages outside the chat, once it has loaded. */
 let secondaryPages: SecondaryPages | null = null;
@@ -259,6 +259,7 @@ function PanelFocus({ panel }: { panel: RefObject<HTMLElement | null> }) {
 }
 function App() {
   const theme = useTheme();
+  const largeText = useLargeText();
   const [view, setView] = useState<PcView | null>(null),
     [agents, setAgents] = useState<AgentsView | null>(null),
     [offline, setOffline] = useState(""),
@@ -866,6 +867,7 @@ function App() {
         run={runner.app}
         apply={applyApp}
         theme={theme}
+        largeText={largeText}
         selectedBot={selectedBot}
         go={go}
         touring={touring}
@@ -1133,6 +1135,7 @@ function App() {
           book &&
           slots && (
             <ChatPage
+              largeText={largeText.on}
               port={port}
               botId={route.botId}
               focusMessageId={route.messageId}
@@ -1295,4 +1298,5 @@ function App() {
   return <AgentOutboxProvider value={outbox}>{shell}</AgentOutboxProvider>;
 }
 initTheme();
+initLargeText();
 createRoot(document.getElementById("root")!).render(<App />);

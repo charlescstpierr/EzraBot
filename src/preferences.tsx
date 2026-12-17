@@ -1,4 +1,4 @@
-import { useEffect, useRef, type ReactNode, type Ref } from "react";
+import { useEffect, useId, useRef, type ReactNode, type Ref } from "react";
 import {
   ArrowRight,
   ChevronRight,
@@ -12,6 +12,7 @@ import {
   Settings,
   ShieldCheck,
   SlidersHorizontal,
+  Type,
 } from "lucide-react";
 import type { PcView } from "../server/src/tools-protocol";
 import { DiscoveryTour } from "./discovery-tour";
@@ -95,6 +96,7 @@ export function PreferencesModalContent({
   run,
   apply,
   theme,
+  largeText,
   selectedBot,
   go,
   touring,
@@ -113,6 +115,7 @@ export function PreferencesModalContent({
     preference: ThemePreference;
     setPreference(preference: ThemePreference): void;
   };
+  largeText: { on: boolean; setOn(on: boolean): void };
   selectedBot: { id: string; name: string } | undefined;
   go(next: Route): void;
   /** The « Découvrir EzraBot » visit hides the page without leaving it, so an unsaved name stays. */
@@ -122,6 +125,7 @@ export function PreferencesModalContent({
   openAccess: () => void;
   returnToChat: () => void;
 }) {
+  const textPreview = useId();
   const tourEntry = useRef<HTMLButtonElement>(null);
   const leftTour = useRef(false);
   // Back from the visit, focus returns to the row that opened it.
@@ -223,6 +227,23 @@ export function PreferencesModalContent({
               </button>
             ))}
           </div>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={largeText.on}
+            aria-describedby={textPreview}
+            className="outline ez-pref-row ez-pref-switch"
+            onClick={() => largeText.setOn(!largeText.on)}
+          >
+            <span className="ez-pref-icon" aria-hidden="true">
+              <Type size={16} />
+            </span>
+            <span className="ez-pref-label">Agrandir le texte</span>
+            <span className="ez-switch" aria-hidden="true" />
+          </button>
+          <p id={textPreview} className="ez-text-preview">
+            Messages, documents et Carnet s’affichent ainsi.
+          </p>
           <small>Les animations suivent le mouvement réduit du système.</small>
         </section>
         {port && (

@@ -914,7 +914,7 @@ CREATE TRIGGER works_admitted BEFORE INSERT ON works
   { rebuild: true, sql: OPENBOT_PROVIDERS_MIGRATION },
   { sql: ENTRY_MIGRATION },
 ];
-const SQLITE_COMPANIONS = ['', '-wal', '-shm', '-journal'] as const;
+export const SQLITE_COMPANIONS = ['', '-wal', '-shm', '-journal'] as const;
 export const managedBackupPaths = (path: string): string[] =>
   MANAGED_BACKUPS.flatMap(suffix => SQLITE_COMPANIONS.map(companion => path + suffix + companion));
 

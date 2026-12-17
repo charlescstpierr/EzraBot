@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { mkdirSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { DataDirError, preparePrivateDataDir } from './data-dir.js';
 import { loadMascots } from './domain.js';
 import { createCodexEngine } from './engine.js';
 import { ChatEngineConfigError, ConcurrencyConfigError, chatConcurrency, chatEngineKind, claudeSlots, codexSlots, createEngineRouter, createEnginePool } from './engine-pool.js';
@@ -147,7 +148,14 @@ if (chatEngine === 'compatible' && !apiDefault) fail('MINO_CHAT_ENGINE=compatibl
 if (chatEngine !== 'codex' && chatEngine !== 'claude' && !apiDefault) fail(`MINO_CHAT_ENGINE=${chatEngine} exige la clé API de ce fournisseur. Voir docs/providers.md.`);
 // Codex is always offered: documents run on it. Claude Code is offered when it is the default or MINO_CLAUDE_BIN names it.
 const claudeOffered = chatEngine === 'claude' || Boolean(process.env.MINO_CLAUDE_BIN);
-const dataDir = resolve(process.env.MINO_DATA_DIR ?? join(root, 'data'));
+const { dataDir, ...databases } = (() => {
+  try {
+    return preparePrivateDataDir(process.env.MINO_DATA_DIR ?? join(root, 'data'));
+  } catch (error) {
+    if (error instanceof DataDirError) fail(error.message);
+    throw error;
+  }
+})();
 const workDir = join(dataDir, 'codex-cwd');
 mkdirSync(workDir, { recursive: true });
 // A key in the environment wins. Otherwise an encrypted desktop keyring vault (or session RAM only, never plaintext on disk) is used.
@@ -200,7 +208,7 @@ const docEngine = createEngineRouter({
 
 function open(): Store {
   try {
-    return openStore({ path: join(dataDir, 'mino.sqlite'), mascots: loadMascots(join(root, 'assets/mascots.json')), missionContext: () => buildMissionChatContext(missions),
+    return openStore({ path: databases.mino, mascots: loadMascots(join(root, 'assets/mascots.json')), missionContext: () => buildMissionChatContext(missions),
       missions: () => missionOrigins(missions),
       serviceTools: () => desk.hasProvider(), policy, chatCapacity,
       engines: { default: chatEngine, configured: () => engine.kinds, tools: () => engine.kinds.filter(kind => kind !== 'claude') }, readTools: () => desk.readTools(), skills: () => skillsForTurn(skills, log), ...(honcho ? { memory: { workspacePrefix: honcho.workspacePrefix } } : {}),
@@ -214,7 +222,7 @@ const store = open();
 log({ event: 'budgets', usage: store.admission.usage() });
 const missions = (() => {
   try {
-    return openMissions({ path: join(dataDir, 'missions.sqlite'), minoRoot: root, dataDir, admission: store.admission });
+    return openMissions({ path: databases.missions, minoRoot: root, dataDir, admission: store.admission });
   } catch (error) {
     if (error instanceof MissionsLockedError) fail(error.message);
     throw error;
@@ -311,7 +319,7 @@ if (deviceUrl) {
     if (url.protocol !== 'https:' || url.username || url.password || url.pathname !== '/' || url.search || url.hash) fail('MINO_DEVICE_URL doit contenir uniquement une origine HTTPS.');
     const devicePort = Number(url.port || 443);
     if (!Number.isInteger(devicePort) || devicePort < 1024 || devicePort > 65535 || devicePort === port || devicePort === eventConfig?.port) fail('Utilisez pour MINO_DEVICE_URL un port distinct entre 1024 et 65535.');
-    devices = openDevices({ path: join(dataDir, 'devices.sqlite'), spaceId: store.spaceId, publicUrl: url.origin });
+    devices = openDevices({ path: databases.devices, spaceId: store.spaceId, publicUrl: url.origin });
     const browserClientDir = process.env.MINO_BROWSER_CLIENT_DIR;
     if (browserClientDir) browserAdmission = createBrowserAdmission(devices);
     deviceServer = createDeviceServer({ store, worker, engine, devices, agents, publicUrl: url.origin, cert: readFileSync(certPath, 'utf8'), key: readFileSync(keyPath, 'utf8'),
