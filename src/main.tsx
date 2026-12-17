@@ -681,7 +681,7 @@ function App() {
       opener?.focus();
     };
   }, [sidebar]);
-  const panel = useRef<HTMLElement>(null),
+  const [panel, setPanel] = useState<HTMLElement | null>(null),
     opener = useRef<Element | null>(null);
   const open = dialog !== null;
   function show(next: Panel | null) {
@@ -691,12 +691,12 @@ function App() {
     setSidebar(false);
   }
   useEffect(() => {
-    panel.current
+    panel
       ?.querySelector<HTMLElement>(
         ":is(button:not([disabled]),a[href],input:not([disabled]),textarea,select):not(.modal-close)",
       )
       ?.focus({ preventScroll: true });
-  }, [dialog]);
+  }, [panel]);
   useEffect(() => {
     if (!open) return;
     const key = (e: KeyboardEvent) => {
@@ -1213,30 +1213,30 @@ function App() {
         )}
         </div>
         {dialog && (
-          <div className="app-page">
-            <section
-              ref={panel}
-              className="modal modal-page"
-              role="dialog"
-              aria-label={
-                dialog === "search" || dialog === "attach"
-                  ? PANEL_TITLES[dialog]
-                  : "Préférences et connexion"
-              }
-            >
-              <button
-                className="modal-close icon"
-                aria-label="Fermer"
-                onClick={() => show(null)}
-              >
-                <X size={20} />
-              </button>
-              <PageBoundary resetKey={dialog}>
-                <Suspense fallback={loading}>
+          <div className="app-page" key={dialog}>
+            <PageBoundary resetKey={dialog}>
+              <Suspense fallback={loading}>
+                <section
+                  ref={setPanel}
+                  className="modal modal-page"
+                  role="dialog"
+                  aria-label={
+                    dialog === "search" || dialog === "attach"
+                      ? PANEL_TITLES[dialog]
+                      : "Préférences et connexion"
+                  }
+                >
+                  <button
+                    className="modal-close icon"
+                    aria-label="Fermer"
+                    onClick={() => show(null)}
+                  >
+                    <X size={20} />
+                  </button>
                   {panelBody(dialog)}
-                </Suspense>
-              </PageBoundary>
-            </section>
+                </section>
+              </Suspense>
+            </PageBoundary>
           </div>
         )}
         <nav className="tab-bar" aria-label="Onglets">

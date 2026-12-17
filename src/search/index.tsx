@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useMemo, useRef } from "react";
 import {
   Bell,
   BookOpen,
@@ -69,6 +69,7 @@ export function SearchPage({
   state: SearchState;
   setState: (next: SearchState) => void;
 }) {
+  const field = useRef<HTMLInputElement>(null);
   const { query, position } = state;
   const searching = Boolean(query.trim());
   const hits = useMemo(
@@ -96,6 +97,7 @@ export function SearchPage({
           <Search size={18} />
         </span>
         <input
+          ref={field}
           aria-label="Rechercher"
           placeholder="Bot, rubrique ou message…"
           value={query}
@@ -103,7 +105,8 @@ export function SearchPage({
           onKeyDown={(e) => {
             if (e.key === "Enter" && hits.length) {
               e.preventDefault();
-              open(index);
+              if (e.shiftKey) move(-1);
+              else open(index);
             } else if (e.key === "Escape" && query) {
               e.preventDefault();
               setState({ query: "", position: 0 });
@@ -132,7 +135,10 @@ export function SearchPage({
           </button>
           <button
             aria-label="Effacer la recherche"
-            onClick={() => setState({ query: "", position: 0 })}
+            onClick={() => {
+              setState({ query: "", position: 0 });
+              field.current?.focus();
+            }}
           >
             ×
           </button>

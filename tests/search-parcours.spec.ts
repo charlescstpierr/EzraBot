@@ -254,9 +254,9 @@ test("la page Recherche s’ouvre de l’en-tête ou du menu, liste les rubrique
   const opener = header.getByRole("button", { name: "Rechercher" });
   const search = await openSearch(page);
   await expect(header.locator("strong").first()).toHaveText("Recherche");
-  await expect(
-    page.locator('.sidebar nav [aria-current="page"]'),
-  ).toHaveText("Recherche");
+  await expect(page.locator('.sidebar nav [aria-current="page"]')).toHaveText(
+    "Recherche",
+  );
   await expect(
     page.getByRole("heading", { name: "Rechercher", level: 1 }),
   ).toBeVisible();
@@ -300,4 +300,52 @@ test("la page Recherche s’ouvre de l’en-tête ou du menu, liste les rubrique
   );
   await page.getByRole("button", { name: "Conversation", exact: true }).click();
   await expect(message).toHaveValue("Brouillon gardé pendant la recherche");
+});
+
+test("Maj+Entrée ouvre le résultat précédent et Effacer rend le focus au champ", async ({
+  page,
+}) => {
+  await page.route("**/api/view*", async (route) => {
+    const view: AppView = await (await route.fetch()).json();
+    await route.fulfill({ json: { ...view, messages: [], works: [] } });
+  });
+  await page.goto("/");
+  await expect(page.getByRole("textbox", { name: "Message" })).toBeVisible();
+  const search = await openSearch(page);
+  await search.fill("mi");
+  await search.press("Shift+Enter");
+  await expect(page.locator("main > header strong").first()).toHaveText(
+    "Missions",
+  );
+  await openSearch(page);
+  await page.getByRole("button", { name: "Effacer la recherche" }).click();
+  await expect(search).toBeFocused();
+});
+
+test("chaque page ouverte depuis l’en-tête montre son premier contrôle au clavier", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 640 });
+  await page.goto("/");
+  await expect(page.getByRole("textbox", { name: "Message" })).toBeVisible();
+  const settings = page.getByRole("button", { name: "Ouvrir les préférences" });
+  const first = page.getByRole("button", { name: /^Personnaliser / });
+  await settings.click();
+  await expect(first).toBeFocused();
+  const dialog = page.getByRole("dialog");
+  for (const next of ["settings", "search"]) {
+    await dialog.getByRole("button", { name: /^Droits et accès/ }).click();
+    await expect(
+      dialog.getByRole("heading", { name: "Droits et accès" }),
+    ).toBeVisible();
+    await dialog.getByRole("button").last().scrollIntoViewIfNeeded();
+    if (next === "settings") {
+      await settings.click();
+      await expect(first).toBeFocused();
+      await expect(first).toBeInViewport({ ratio: 1 });
+    } else {
+      const search = await openSearch(page);
+      await expect(search).toBeInViewport({ ratio: 1 });
+    }
+  }
 });
