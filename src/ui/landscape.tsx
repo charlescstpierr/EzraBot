@@ -1,8 +1,7 @@
 import { useId } from "react";
 import "./landscape.css";
 
-/** Fill and path of each layer, from the far hills to the near shore. */
-const LAND: [string, string][] = [
+const LAND: [fill: string, path: string][] = [
   ["#e7a67d", "M0 54Q100 1 170 43T300 72L345 61 448 102 572 55 680 56V135H0"],
   ["#88a790", "M0 44Q94 16 194 75L264 62 398 110 525 81 635 33 680 35V138H0"],
   ["#487c72", "M0 32L120 67 159 65 346 117H0M487 112L627 74 680 50V122"],
@@ -40,7 +39,6 @@ const LIGHTHOUSE: [string, string][] = [
   ["#ffdd74", "M534 55H542V61H534Z"],
 ];
 
-/** The fixed river landscape of the 15 December prototype. Decoration only: it says nothing about the content. */
 export function Landscape({ className }: { className?: string }) {
   const id = `ez-land${useId().replace(/\W/g, "")}`;
   const sky = `${id}-sky`,

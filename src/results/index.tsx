@@ -15,7 +15,6 @@ const LOOK: Record<ResultKind, { icon: LucideIcon; tone: Tone }> = {
   "mission-accepted": { icon: Sparkles, tone: "success" },
 };
 
-/** The document whose last version is the most recent. */
 function latestDocument(works: readonly WorkView[]): WorkView | undefined {
   let latest: WorkView | undefined,
     latestAt = "";

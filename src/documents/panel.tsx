@@ -98,7 +98,6 @@ function Panel({
           <DocProposals port={port} task={task} current={current} name={name} />
         </>
       ) : (
-        // The status beside the title already says « À examiner » or « Validé ».
         work.state !== "review" &&
         work.state !== "done" && (
           <p className={work.state === "failed" ? "ez-doc-error" : undefined}>

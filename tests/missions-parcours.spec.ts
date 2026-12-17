@@ -308,7 +308,6 @@ test("la proposition conserve son origine et ouvre la mission dédupliquée", as
   });
   await page.goto("/");
   const card = page.getByRole("region", { name: "Mission avec Mino" });
-  // The thread first shows what to entrust; the form opens on request and closes back.
   await expect(
     card.getByRole("heading", { name: "Vérifier une proposition" }),
   ).toBeVisible();
@@ -430,7 +429,6 @@ test.describe("au toucher", () => {
   test.use({ hasTouch: true, viewport: { width: 390, height: 844 } });
   async function doubleTap(page: Page, shift = 0) {
     const verify = page.getByRole("button", { name: "Vérifier", exact: true });
-    // In the thread the form opens under the landscape: the button may need a scroll first.
     await verify.scrollIntoViewIfNeeded();
     const box = await verify.boundingBox();
     const x = box!.x + box!.width / 2,

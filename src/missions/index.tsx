@@ -366,7 +366,6 @@ export function MissionProposal({
   const [preparing, setPreparing] = useState(false);
   const body = useRef<HTMLDivElement>(null),
     toggled = useRef(false);
-  // Opening moves to the form's heading; closing gives the focus back to « Préparer la mission ».
   useEffect(() => {
     if (!toggled.current) return;
     body.current

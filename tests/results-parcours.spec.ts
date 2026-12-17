@@ -173,7 +173,6 @@ testResults(
     const list = page.getByRole("list", { name: "Résultats enregistrés" });
     await expect(list.getByRole("button")).toHaveCount(4);
     await expect(list).toContainText(other.name);
-    // The most recent document opens the page with its number of versions.
     const featured = page.locator(".results-featured");
     await expect(featured).toContainText("Document · 1 version");
     await expect(featured.getByRole("heading")).toHaveText("Liste de graines");

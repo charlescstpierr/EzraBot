@@ -4,7 +4,6 @@ import type { Port } from "../port";
 import { Landscape } from "../ui/landscape";
 import "./carnet.css";
 
-/** The local publications, newest first: the latest opens with the landscape, as in the 15 December prototype. */
 export function CarnetPage({ port }: { port: Port }) {
   return (
     <div className="content-page carnet-page">

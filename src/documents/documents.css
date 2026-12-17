@@ -32,7 +32,6 @@
   font-size: 14px;
   font-weight: 600;
 }
-/* The page reads as the 15 December prototype: title, landscape, versions, text, then actions. */
 .ez-doc-panel {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -65,7 +64,6 @@
 .ez-doc-byline > .ez-doc-status {
   margin-left: 0;
 }
-/* The version label shares its line with « Lire · Modifier »; the rest takes the full width. */
 .ez-doc-version {
   display: flex;
   flex-wrap: wrap;
@@ -351,7 +349,6 @@
   scroll-padding-inline: 4px;
   scrollbar-width: thin;
 }
-/* Few versions share the width as in the prototype; many scroll. */
 .ez-doc-picker > li {
   flex: 1 0 auto;
   scroll-snap-align: start;

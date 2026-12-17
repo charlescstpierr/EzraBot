@@ -605,7 +605,6 @@ test("une saisie survit à un résultat inconnu, à un enregistrement lent, à u
 
   await body.fill("Brouillon à garder");
   const [first] = lab.work(workId).versions;
-  // Restoring lives under the document, with the history and the details.
   await panel.getByText("Historique et détails", { exact: true }).click();
   await panel.getByRole("button", { name: "Restaurer la version 1" }).click();
   await expect(conflict).toContainText(

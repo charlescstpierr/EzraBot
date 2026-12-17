@@ -4,7 +4,6 @@
   outline: 3px solid var(--ez-ring);
   outline-offset: 3px;
 }
-/* The latest document opens the page, as in the 15 December prototype. */
 .results-featured {
   margin: 0 0 18px;
   border: 1px solid var(--ez-border);

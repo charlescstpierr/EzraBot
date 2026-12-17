@@ -1,4 +1,3 @@
-/* The mission offered in the thread: the landscape, what to entrust, why, then the form on request. */
 .missions-proposal.mission-offer {
   padding: 0;
   margin: 14px 0;
@@ -17,7 +16,6 @@
   text-transform: uppercase;
   color: var(--ez-subtle-foreground);
 }
-/* A long goal stays three lines here; the form shows it whole. */
 .mission-offer-body > h3 {
   display: -webkit-box;
   -webkit-box-orient: vertical;

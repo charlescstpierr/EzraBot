@@ -21,7 +21,6 @@
   flex: none;
   color: var(--ez-success);
 }
-/* The newest publication confirms itself in a tinted band, as in the 15 December prototype. */
 .publication:first-of-type .publication-meta {
   padding: 15px;
   border: 1px solid

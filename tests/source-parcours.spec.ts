@@ -105,7 +105,6 @@ async function openNote(page: Page, name: string) {
   await openDetails(page);
 }
 
-/** The action on a service sits under the document, with the history and the details. */
 const openDetails = (page: Page) =>
   page.getByText("Historique et détails", { exact: true }).click();
 
