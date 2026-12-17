@@ -214,11 +214,14 @@ test("in the conversation, a session closed or opened from the PC changes the ca
   await page.goto("/");
   await first;
   const HEADERS = { origin: new URL(page.url()).origin, "x-mino-csrf": "test-only-token" };
+  const listed = await (await page.request.get("/api/browser-sessions", { headers: HEADERS })).json();
   const card = page.locator(".ez-bss-card");
   await expect(card).toContainText("https://example.com/");
   try {
-    const closed = await page.request.delete("/api/browser-sessions/poste-qa", { headers: HEADERS });
-    expect(closed.status()).toBe(200);
+    for (const item of listed.sessions as { id: string }[]) {
+      const closed = await page.request.delete(`/api/browser-sessions/${item.id}`, { headers: HEADERS });
+      expect(closed.status()).toBe(200);
+    }
     await expect(card).toHaveCount(0, { timeout: 1000 });
   } finally {
     const opened = await page.request.post("/api/browser-sessions", {
@@ -228,4 +231,44 @@ test("in the conversation, a session closed or opened from the PC changes the ca
     expect(opened.status()).toBe(201);
   }
   await expect(card).toContainText("https://example.com/", { timeout: 1000 });
+});
+
+test("reconnecting the PC live stream refreshes the conversation card without waiting for the 5 s fallback", async ({
+  page,
+}) => {
+  let dropped = false;
+  await page.route("**/api/stream", async (route) => {
+    if (!dropped) {
+      dropped = true;
+      await route.abort();
+      return;
+    }
+    await route.continue();
+  });
+  const first = page.waitForResponse(
+    (response) =>
+      new URL(response.url()).pathname === "/api/browser-sessions" &&
+      response.request().method() === "GET",
+  );
+  await page.goto("/");
+  await first;
+  const HEADERS = { origin: new URL(page.url()).origin, "x-mino-csrf": "test-only-token" };
+  const card = page.locator(".ez-bss-card");
+  try {
+    await page.request.delete("/api/browser-sessions/poste-qa", { headers: HEADERS });
+    const created = await page.request.post("/api/browser-sessions", {
+      headers: HEADERS,
+      data: { url: "https://example.org/reprise", sessionId: "reprise-qa" },
+    });
+    expect(created.status()).toBe(201);
+    // EventSource retries after 1.5 s; hello triggers an immediate refresh well before the 5 s fallback.
+    await expect(card).toContainText("https://example.org/reprise", { timeout: 3500 });
+  } finally {
+    await page.request.delete("/api/browser-sessions/reprise-qa", { headers: HEADERS });
+    await page.request.post("/api/browser-sessions", {
+      headers: HEADERS,
+      data: { url: "https://example.com/", sessionId: "poste-qa" },
+    });
+    await page.unroute("**/api/stream");
+  }
 });

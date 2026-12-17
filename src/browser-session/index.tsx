@@ -15,8 +15,21 @@ import {
 } from "./preview";
 import "./style.css";
 
-/** How often the list of open sessions is read again. */
+/** How often the list of open sessions is read again when the live stream is absent. */
 export const LIST_REFRESH_MS = 5_000;
+
+export type BrowserSessionSignals = {
+  /** Calls `listener` when the browser list may have changed or when the PC stream reconnects. */
+  subscribe(listener: () => void): () => void;
+  /** True while `/api/stream` is connected: at rest, the card waits for signals instead of polling. */
+  live(): boolean;
+};
+
+const isBrowserUnavailable = (status: number, reply: BrowserSessionReply) =>
+  status === 503 &&
+  !reply.ok &&
+  typeof reply.error === "string" &&
+  /navigateur des Bots n['’]est pas (configuré|disponible)/i.test(reply.error);
 
 /** The tasks of one conversation, by work id. Only a session one of them opened shows its screen there. */
 function threadTasks(
@@ -47,6 +60,7 @@ export function BrowserSessionCard({
   csrfToken,
   baseUrl = "",
   unavailableBases,
+  signals,
   thread,
   works,
   bots,
@@ -55,25 +69,30 @@ export function BrowserSessionCard({
   csrfToken: string;
   baseUrl?: string;
   unavailableBases?: Set<string>;
+  signals?: BrowserSessionSignals;
   thread: { botId: string; threadId: string };
   works: readonly WorkView[];
   bots: readonly Pick<BotView, "id" | "name">[];
   onOpen: (sessionId: string) => void;
 }) {
   const [sessions, setSessions] = useState<BrowserSessionView[]>([]);
-  /** A server without a browser answers 503: the card stops asking. */
+  /** A server without a browser answers 503: the card stays quiet until a signal says the browser may be back. */
   const currentBase = useRef(baseUrl);
-  currentBase.current = baseUrl;
-  const [unavailable, setUnavailable] = useState(() =>
-    unavailableBases?.has(baseUrl) ?? false,
-  );
+  const mounted = useRef(true);
   useEffect(() => {
-    setUnavailable(unavailableBases?.has(baseUrl) ?? false);
-  }, [baseUrl, unavailableBases]);
-  /** Only the latest read is shown: an older reply that arrives late never brings back a settled request. */
-  const reads = useRef({ sent: 0, shown: 0 });
-  const call = useCallback<Call>(
-    async (method, path, payload) => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+  const [unavailable, setUnavailable] = useState(
+    () => unavailableBases?.has(baseUrl) ?? false,
+  );
+  const unavailableRef = useRef(unavailable);
+  /** Single read path: tracks sequence order to drop stale replies and coalesces burst signals. */
+  const reads = useRef({ sent: 0, shown: 0, inFlight: 0, queued: false });
+  const request = useCallback(
+    async (method: "GET" | "POST", path: string, payload?: unknown) => {
       const res = await fetch(`${baseUrl}${path}`, {
         method,
         headers: {
@@ -83,39 +102,82 @@ export function BrowserSessionCard({
         credentials: "same-origin",
         ...(payload === undefined ? {} : { body: JSON.stringify(payload) }),
       });
-      const reply = (await res.json()) as BrowserSessionReply;
-      if (
-        res.status === 503 &&
-        !reply.ok &&
-        typeof reply.error === "string" &&
-        /navigateur des Bots n['’]est pas (configuré|disponible)/i.test(
-          reply.error,
-        )
-      ) {
-        unavailableBases?.add(baseUrl);
-        if (currentBase.current === baseUrl) setUnavailable(true);
-      }
-      return reply;
+      return { status: res.status, reply: (await res.json()) as BrowserSessionReply };
     },
-    [baseUrl, csrfToken, unavailableBases],
+    [baseUrl, csrfToken],
   );
-  const refresh = useCallback(async () => {
-    try {
-      const read = ++reads.current.sent;
-      const reply = await call("GET", PATH);
-      if (read < reads.current.shown) return;
-      reads.current.shown = read;
-      if (reply.ok) setSessions(reply.sessions ?? []);
-    } catch {
-      // The full page reports a missing list. Here the card just stays as it was.
-    }
-  }, [call]);
+  const call = useCallback<Call>(
+    async (method, path, payload) => (await request(method, path, payload)).reply,
+    [request],
+  );
+  const readList = useCallback(
+    async (coalesce: boolean) => {
+      if (coalesce && reads.current.inFlight > 0) {
+        reads.current.queued = true;
+        return;
+      }
+      if (!coalesce) reads.current.queued = false;
+      const base = baseUrl;
+      do {
+        reads.current.queued = false;
+        const read = ++reads.current.sent;
+        reads.current.inFlight += 1;
+        try {
+          const { status, reply } = await request("GET", PATH);
+          if (
+            !mounted.current ||
+            currentBase.current !== base ||
+            read < reads.current.shown
+          )
+            continue;
+          reads.current.shown = read;
+          if (isBrowserUnavailable(status, reply)) {
+            unavailableBases?.add(base);
+            unavailableRef.current = true;
+            setUnavailable(true);
+            setSessions([]);
+            return;
+          }
+          if (reply.ok) setSessions(reply.sessions ?? []);
+        } catch {
+          // The full page reports a missing list. Here the card just stays as it was.
+        } finally {
+          reads.current.inFlight -= 1;
+        }
+      } while (
+        mounted.current &&
+        currentBase.current === base &&
+        reads.current.inFlight === 0 &&
+        reads.current.queued &&
+        !unavailableRef.current
+      );
+    },
+    [baseUrl, request, unavailableBases],
+  );
+  const refresh = useCallback(() => readList(false), [readList]);
   useEffect(() => {
-    if (unavailable) return;
-    void refresh();
-    const timer = setInterval(() => void refresh(), LIST_REFRESH_MS);
+    currentBase.current = baseUrl;
+    reads.current.queued = false;
+    const off = unavailableBases?.has(baseUrl) ?? false;
+    unavailableRef.current = off;
+    setUnavailable(off);
+    if (!off) void readList(true);
+    const timer = setInterval(() => {
+      if (!unavailableRef.current && !signals?.live()) void readList(true);
+    }, LIST_REFRESH_MS);
     return () => clearInterval(timer);
-  }, [refresh, unavailable]);
+  }, [baseUrl, unavailableBases, readList, signals]);
+  useEffect(() => {
+    if (!signals) return;
+    return signals.subscribe(() => {
+      if (unavailableRef.current) {
+        unavailableBases?.delete(baseUrl);
+        unavailableRef.current = false;
+        setUnavailable(false);
+      }
+      void readList(true);
+    });
+  }, [signals, baseUrl, unavailableBases, readList]);
 
   const { botId, threadId } = thread;
   const tasks = useMemo(
