@@ -92,14 +92,14 @@ function settleEnterOutcome(
   outcome: unknown,
   ctx: {
     api: Bridge;
-    mounted: boolean;
+    cancelled: boolean;
     place: { spaceId: string; botId: string; threadId: string };
     endedEarly: Map<number, string>;
     setSession: (next: Session | null) => void;
     setNotice: (next: string) => void;
   },
 ): void {
-  if (!ctx.mounted) {
+  if (ctx.cancelled) {
     const stale = targetOfOutcome(outcome);
     if (stale) void ctx.api.leave(stale);
     return;
@@ -133,16 +133,13 @@ export function useDesktopMode(
   const [opening, setOpening] = useState(false);
   const [notice, setNotice] = useState("");
   const live = useRef<Session | null>(null);
-  const openingRef = useRef(false);
-  const mounted = useRef(true);
-  const endedEarly = useRef(new Map<number, string>());
+  const pending = useRef<{ endedEarly: Map<number, string> } | null>(null);
   const setSession = (next: Session | null) => {
     live.current = next;
     setLive(next);
   };
 
   useEffect(() => {
-    mounted.current = true;
     if (!api) return;
     const stop = api.onEnded((ended) => {
       if (!record(ended) || typeof ended.generation !== "number") return;
@@ -153,14 +150,14 @@ export function useDesktopMode(
         setNotice(ENDED[reason] ?? "");
         return;
       }
-      endedEarly.current.set(ended.generation, reason);
+      pending.current?.endedEarly.set(ended.generation, reason);
     });
     return () => {
-      mounted.current = false;
       stop();
       const current = live.current;
       live.current = null;
-      leaveCurrent(api, current, openingRef.current, botId, threadId);
+      leaveCurrent(api, current, pending.current !== null, botId, threadId);
+      pending.current = null;
     };
   }, [api, botId, threadId]);
 
@@ -168,28 +165,38 @@ export function useDesktopMode(
     if (!overlayOpen || !api) return;
     const current = live.current;
     if (current) setSession(null);
-    leaveCurrent(api, current, openingRef.current, botId, threadId);
+    leaveCurrent(api, current, pending.current !== null, botId, threadId);
+    pending.current = null;
+    setOpening(false);
   }, [overlayOpen, api, botId, threadId]);
 
   async function enter() {
-    if (!api || openingRef.current) return;
-    openingRef.current = true;
+    if (!api || pending.current || overlayOpen) return;
+    const attempt = { endedEarly: new Map<number, string>() };
+    pending.current = attempt;
     setOpening(true);
     setNotice("");
     try {
       const outcome = await api.enter(botId, threadId);
       settleEnterOutcome(outcome, {
-        api, mounted: mounted.current, place: { spaceId, botId, threadId }, endedEarly: endedEarly.current, setSession, setNotice,
+        api,
+        cancelled: pending.current !== attempt,
+        place: { spaceId, botId, threadId },
+        endedEarly: attempt.endedEarly,
+        setSession,
+        setNotice,
       });
     } finally {
-      openingRef.current = false;
-      if (mounted.current) setOpening(false);
+      if (pending.current === attempt) {
+        pending.current = null;
+        setOpening(false);
+      }
     }
   }
   function leave() {
     const current = live.current;
     setSession(null);
-    leaveCurrent(api, current, openingRef.current, botId, threadId);
+    leaveCurrent(api, current, false, botId, threadId);
   }
   return {
     available: api !== null, ref: session?.ref ?? null, botName: session?.botName ?? "",
