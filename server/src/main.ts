@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { mkdirSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { DataDirError, preparePrivateDataDir } from './data-dir.js';
 import { loadMascots } from './domain.js';
 import { createCodexEngine } from './engine.js';
 import { ChatEngineConfigError, ConcurrencyConfigError, chatConcurrency, chatEngineKind, claudeSlots, codexSlots, createEngineRouter, createEnginePool } from './engine-pool.js';
@@ -147,7 +148,15 @@ if (chatEngine === 'compatible' && !apiDefault) fail('MINO_CHAT_ENGINE=compatibl
 if (chatEngine !== 'codex' && chatEngine !== 'claude' && !apiDefault) fail(`MINO_CHAT_ENGINE=${chatEngine} exige la clé API de ce fournisseur. Voir docs/providers.md.`);
 // Codex is always offered: documents run on it. Claude Code is offered when it is the default or MINO_CLAUDE_BIN names it.
 const claudeOffered = chatEngine === 'claude' || Boolean(process.env.MINO_CLAUDE_BIN);
-const dataDir = resolve(process.env.MINO_DATA_DIR ?? join(root, 'data'));
+// The data folder is made private before anything is written in it: no other account of the PC reads the databases.
+const dataDir = (() => {
+  try {
+    return preparePrivateDataDir(process.env.MINO_DATA_DIR ?? join(root, 'data'));
+  } catch (error) {
+    if (error instanceof DataDirError) fail(error.message);
+    throw error;
+  }
+})();
 const workDir = join(dataDir, 'codex-cwd');
 mkdirSync(workDir, { recursive: true });
 // A key in the environment wins. Otherwise an encrypted desktop keyring vault (or session RAM only, never plaintext on disk) is used.
