@@ -1,9 +1,9 @@
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { request } from 'node:http';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { startBackend, type BackendOptions } from '../src/backend';
 import { serverEnvironment } from '../src/env';
 import type { SafeStoragePort } from '../src/secret-vault';
@@ -13,8 +13,10 @@ export const serverEntry = resolve(__dirname, '../../../server/dist/src/main.js'
 export const guard = resolve(__dirname, '../src/server-guard.js');
 
 export function tempDir(t: { after(fn: () => void): void }, prefix = 'ezrabot-desktop-test-'): string {
-  const dir = mkdtempSync(join(tmpdir(), prefix));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const home = mkdtempSync(join(tmpdir(), prefix));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const dir = join(home, 'data');
+  mkdirSync(dir, { mode: 0o700 });
   return dir;
 }
 
@@ -31,7 +33,7 @@ export function freePort(): Promise<number> {
 
 /** A synthetic session: no engine on PATH, a throwaway HOME, nothing from the developer's shell. */
 export function launch(dataDir: string, port: number, extra: Partial<BackendOptions> = {}) {
-  const session = { HOME: dataDir, PATH: '/usr/bin:/bin', LANG: 'C.UTF-8' };
+  const session = { HOME: dirname(dataDir), PATH: '/usr/bin:/bin', LANG: 'C.UTF-8' };
   return startBackend({
     runtime, serverEntry, guard, port, dataDir,
     env: serverEnvironment(session, { dataDir, port, engines: { codex: null, claude: null }, searchPath: ['/usr/bin', '/bin'] }),
