@@ -3,7 +3,7 @@
   Formal TLA+ model of the async lifecycle, human takeover, PC approval, exact-node
   agent gesture (inspect -> proposal -> approval token -> perform), and idle suspend
   state machine in server/src/browser-session.ts
-  (createBrowserSessionRegistry, sync commit 8817bcfaafc64eac0aa3cd2dc17226fae0f48abd).
+  (createBrowserSessionRegistry, sync commit 0bfafa3081dae6ed18ce3a7926012212a0f078fb).
 
   Every action maps 1-to-1 to an indivisible JS turn or await boundary in
   server/src/browser-session.ts. Dead local variables are cleared when their
