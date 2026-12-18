@@ -9,7 +9,8 @@ const root = join(import.meta.dirname, "..");
 const ENTRY = `
 import { createElement } from "react";
 import { createRoot } from "react-dom/client";
-import { largePng } from "./tests/fixtures/browser-frame";
+import { binaryEvent, largePng } from "./tests/fixtures/browser-frame";
+import { BROWSER_STREAM_BINARY } from "./server/src/browser-session-transport";
 import { BrowserSessionCard } from "./src/browser-session/index.tsx";
 
 const calls = [];
@@ -36,7 +37,7 @@ window.fetch = async (url, init = {}) => {
     streams[id] = entry;
     const body = new ReadableStream({ start(controller) { entry.controller = controller; } });
     init.signal?.addEventListener("abort", () => { entry.aborted = true; entry.controller.error(new DOMException("aborted", "AbortError")); });
-    return new Response(body, { headers: { "content-type": "text/event-stream" } });
+    return new Response(body, { headers: { "content-type": window.__binary ? BROWSER_STREAM_BINARY : "text/event-stream" } });
   }
   if (kind === "browser-sessions") {
     const failure = state.failures.shift();
@@ -87,7 +88,8 @@ if (!window.__deferMount) render("mino");
 window.__bsp = {
   calls, opened, state, render, scroller, signals, unavailableBases,
   streams: () => Object.fromEntries(Object.entries(streams).map(([id, entry]) => [id, entry.aborted ? "aborted" : "open"])),
-  send(id, event, data) { streams[id].controller.enqueue(new TextEncoder().encode("event: " + event + "\\ndata: " + JSON.stringify(data) + "\\n\\n")); },
+  end(id) { streams[id].controller.close(); },
+  send(id, event, data) { streams[id].controller.enqueue(window.__binary ? binaryEvent(event, data) : new TextEncoder().encode("event: " + event + "\\ndata: " + JSON.stringify(data) + "\\n\\n")); },
   frame(id, seq, color) { this.send(id, "frame", { frameSeq: seq, width: 640, height: 400, capturedAt: seq, png: frame(color) }); },
   largePng,
   big(id, seq, png) { this.send(id, "frame", { frameSeq: seq, width: 1280, height: 800, capturedAt: seq, png }); },
@@ -137,6 +139,7 @@ type Harness = {
   render(threadId: string): void;
   scroller: HTMLElement;
   streams(): Record<string, string>;
+  end(id: string): void;
   send(id: string, event: string, data: unknown): void;
   frame(id: string, seq: number, color: string): void;
   largePng(color: string): string;
@@ -158,9 +161,9 @@ async function open(
   page: Page,
   sessions: unknown[],
   spacer = 0,
-  options: { signals?: boolean; unavailable?: boolean; held?: boolean; useCache?: boolean; cachedUnavailable?: boolean; deferMount?: boolean } = {},
+  options: { signals?: boolean; unavailable?: boolean; held?: boolean; useCache?: boolean; cachedUnavailable?: boolean; deferMount?: boolean; binary?: boolean } = {},
 ) {
-  const { signals = false, unavailable = false, held = false, useCache = false, cachedUnavailable = false, deferMount = false } = options;
+  const { signals = false, unavailable = false, held = false, useCache = false, cachedUnavailable = false, deferMount = false, binary = false } = options;
   const { js, css } = await harness();
   await page.route(`${ORIGIN}/**`, (route) =>
     route.request().url().endsWith(".js")
@@ -170,7 +173,7 @@ async function open(
           body: `<!doctype html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><style>${css}
 body{margin:0;font-family:sans-serif}#scroller{height:600px;overflow:auto;padding:0 16px}</style></head>
 <body><div id="scroller"><div style="height:${spacer}px"></div><div id="root"></div><div style="height:40px"></div></div>
-<script>window.__seed = ${JSON.stringify(sessions)}; window.__signals = ${signals}; window.__unavailable = ${unavailable}; window.__held = ${held}; window.__useCache = ${useCache}; window.__cachedUnavailable = ${cachedUnavailable}; window.__deferMount = ${deferMount};</script><script type="module" src="/__bsp/card.js"></script></body></html>`,
+<script>window.__seed = ${JSON.stringify(sessions)}; window.__signals = ${signals}; window.__unavailable = ${unavailable}; window.__held = ${held}; window.__useCache = ${useCache}; window.__cachedUnavailable = ${cachedUnavailable}; window.__deferMount = ${deferMount}; window.__binary = ${binary};</script><script type="module" src="/__bsp/card.js"></script></body></html>`,
         }),
   );
   await page.goto(`${ORIGIN}/`);
@@ -745,4 +748,69 @@ test("late decodes close after a conversation switch and cannot repaint the next
   await gate.evaluate((g) => g.release(0));
   await expect.poll(() => gate.evaluate((g) => g.widths())).toEqual([0, 0]);
   expect(await middleRgb(visible)).toBe("0,0,255");
+});
+
+test("over the binary stream a small frame shows as an image, a large one is painted from its bytes with no base64, and a bad one falls back to an image", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    const sizes: number[] = [];
+    (window as unknown as { __base64: number[] }).__base64 = sizes;
+    const typed = Uint8Array as unknown as { fromBase64?: (text: string) => Uint8Array };
+    const from = typed.fromBase64;
+    if (from) typed.fromBase64 = (text) => (sizes.push(text.length), from.call(Uint8Array, text));
+    const proto = Uint8Array.prototype as unknown as { toBase64?: () => string };
+    const to = proto.toBase64;
+    if (to) proto.toBase64 = function (this: Uint8Array) { sizes.push(this.length); return to.call(this); };
+    const btoa = window.btoa.bind(window);
+    window.btoa = (text) => (sizes.push(text.length), btoa(text));
+  });
+  const base64 = () => page.evaluate(() => (window as unknown as { __base64: number[] }).__base64.length);
+  await open(page, [session("s1", "w1")], 0, { binary: true });
+  await expect.poll(() => streams(page)).toEqual({ s1: "open" });
+  const card = preview(page);
+
+  await run(page, (bsp) => bsp.frame("s1", 1, "#2563eb"));
+  const small = card.getByRole("img", { name: "Écran de la session s1, trame 1" });
+  await expect(small).toHaveJSProperty("tagName", "IMG");
+  await expect.poll(() => middleRgb(small)).toBe("37,99,235");
+  const before = await base64();
+  expect(before, "the small frame went through the base64 spy").toBeGreaterThan(0);
+
+  await run(page, (bsp) => bsp.big("s1", 2, bsp.largePng("#ff0000")));
+  const large = card.getByRole("img", { name: "Écran de la session s1, trame 2" });
+  await expect(large).toHaveJSProperty("tagName", "CANVAS");
+  await expect.poll(() => middleRgb(large)).toBe("255,0,0");
+  expect(await base64(), "no base64 step for the large frame").toBe(before);
+  await large.click();
+  await expect(card.getByRole("button", { name: "Réduire l’aperçu" })).toHaveAttribute("aria-pressed", "true");
+
+  await run(page, (bsp) => bsp.big("s1", 3, "A".repeat(1_200_000)));
+  await expect(card.getByRole("img", { name: "Écran de la session s1, trame 3" })).toHaveJSProperty("tagName", "IMG");
+  await run(page, (bsp) => bsp.big("s1", 4, bsp.largePng("#00ff00")));
+  const fallback = card.getByRole("img", { name: "Écran de la session s1, trame 4" });
+  await expect(fallback).toHaveJSProperty("tagName", "IMG");
+  await expect.poll(() => fallback.evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth)).toBe(1280);
+  expect(await middleRgb(fallback)).toBe("0,255,0");
+});
+
+test("an empty binary stream reports that the session stopped sending images", async ({ page }) => {
+  await open(page, [session("s1", "w1")], 0, { binary: true });
+  await expect.poll(() => streams(page)).toEqual({ s1: "open" });
+  await run(page, (bsp) => bsp.end("s1"));
+  await expect(preview(page)).toContainText("La session ne diffuse plus d’image.");
+  await expect(preview(page).getByRole("img")).toHaveCount(0);
+});
+
+test("a browser without native base64 or bitmap support displays a large binary frame", async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(Uint8Array.prototype, "toBase64", { value: undefined });
+    Object.defineProperty(window, "createImageBitmap", { value: undefined });
+  });
+  await open(page, [session("s1", "w1")], 0, { binary: true });
+  await expect.poll(() => streams(page)).toEqual({ s1: "open" });
+  await run(page, (bsp) => bsp.big("s1", 1, bsp.largePng("#ff0000")));
+  const image = preview(page).getByRole("img", { name: "Écran de la session s1, trame 1" });
+  await expect(image).toHaveJSProperty("tagName", "IMG");
+  await expect.poll(() => middleRgb(image)).toBe("255,0,0");
 });

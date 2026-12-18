@@ -11,6 +11,7 @@ import {
 } from '../src/browser-session.js';
 import { createBrowserSessionHttpHandler, FAILED_MESSAGE, type BrowserSessionHttpOptions } from '../src/browser-session-http.js';
 import { MAX_STREAM_VIEWERS, type BrowserSessionApproval, type BrowserSessionView } from '../src/browser-session-protocol.js';
+import { BROWSER_STREAM_BINARY } from '../src/browser-session-transport.js';
 import { NOT_SENT, askClick, bindAny } from './fixtures/fake-session-driver.js';
 
 const CSRF = 'csrf-test-token';
@@ -103,6 +104,53 @@ async function openStream(base: string, id: string, headers: Record<string, stri
       return events.findLast(e => e.event === event && match(e.data))!.data;
     },
     close: () => controller.abort(),
+  };
+}
+
+type BinaryEvent = Event & { png?: Buffer };
+
+async function openBinary(base: string, path: string, accept = BROWSER_STREAM_BINARY) {
+  const req = request(`${base}/api/browser-sessions/${path}`, { headers: { 'x-mino-csrf': CSRF, accept } });
+  const res = await new Promise<IncomingMessage>((resolve, reject) => { req.on('response', resolve).on('error', reject).end(); });
+  const events: BinaryEvent[] = [];
+  let chunks: Buffer[] = [];
+  let size = 0;
+  let ended = false;
+  const take = (bytes: number) => {
+    const all = Buffer.concat(chunks, size);
+    chunks = [all.subarray(bytes)];
+    size -= bytes;
+    return all.subarray(0, bytes);
+  };
+  const peek = (bytes: number) => (size < bytes ? null : Buffer.concat(chunks, size).subarray(0, bytes));
+  res.on('data', (chunk: Buffer) => {
+    chunks.push(chunk);
+    size += chunk.length;
+    for (;;) {
+      const prefix = peek(4);
+      if (!prefix) return;
+      const length = prefix.readUInt32BE(0);
+      const header = peek(4 + length);
+      if (!header) return;
+      const parsed = JSON.parse(header.subarray(4).toString('utf8')) as { event: string; data: Record<string, unknown>; length?: number };
+      if (size < 4 + length + (parsed.length ?? 0)) return;
+      take(4 + length);
+      events.push({ event: parsed.event, data: parsed.data, ...(parsed.length === undefined ? {} : { png: Buffer.from(take(parsed.length)) }) });
+    }
+  });
+  res.on('end', () => { ended = true; });
+  res.on('error', () => {});
+  req.on('error', () => {});
+  return {
+    res,
+    events,
+    ended: () => ended,
+    leftover: () => size,
+    async next(event: string, match: (data: Record<string, unknown>) => boolean = () => true) {
+      await until(() => events.some(e => e.event === event && match(e.data)));
+      return events.findLast(e => e.event === event && match(e.data))!;
+    },
+    close: () => req.destroy(),
   };
 }
 
@@ -659,6 +707,17 @@ test('a real Chromium session streams PNG frames over HTTP, refuses input, sleep
     assert.deepEqual([frame.width, frame.height], [1280, 800]);
     assert.ok(bytes.length > 1_000, `a real screencast frame, ${bytes.length} bytes`);
 
+    const binary = await openBinary(http.base, 'live-http/stream');
+    try {
+      const raw = await binary.next('frame');
+      assert.ok(raw.png?.subarray(0, 8).equals(PNG_MAGIC));
+      assert.deepEqual([raw.data.width, raw.data.height], [1280, 800]);
+      if (raw.data.frameSeq === frame.frameSeq) assert.deepEqual(raw.png, bytes);
+    } finally {
+      binary.close();
+    }
+    await until(() => registry.info('live-http')?.viewers.length === 1);
+
     const input = await http.call('POST', '/api/browser-sessions/live-http/input', { body: { kind: 'keyboard', key: 'a', type: 'down' } });
     assert.equal(input.status, 403);
     assert.equal((await body(input)).code, 'observe_only');
@@ -684,6 +743,110 @@ test('a real Chromium session streams PNG frames over HTTP, refuses input, sleep
     await until(again.ended, 15_000);
     assert.deepEqual(labeled(), [], 'DELETE removed the container');
   } finally {
+    await http.close();
+  }
+});
+
+test('a stream that asks for the binary type gets the same session JSON and the raw PNG bytes in order; any other Accept keeps text/event-stream', async () => {
+  const { registry, http, open } = await setup();
+  try {
+    const { frame } = await open('s1');
+    frame(1);
+    const binary = await openBinary(http.base, 's1/stream');
+    assert.equal(binary.res.statusCode, 200);
+    assert.equal(binary.res.headers['content-type'], BROWSER_STREAM_BINARY);
+    assert.equal(binary.res.headers['cache-control'], 'no-cache, no-transform');
+    assert.equal(binary.res.headers.vary, 'accept');
+    const first = await binary.next('frame');
+    assert.deepEqual(binary.events.map(e => e.event), ['session', 'frame'], 'the session comes before the first frame');
+    assert.deepEqual(Object.keys(first.data), ['frameSeq', 'width', 'height', 'capturedAt']);
+    assert.deepEqual([first.data.frameSeq, first.data.width, first.data.height], [1, 640, 480]);
+    assert.ok(first.png?.equals(png(640, 480, 1)));
+
+    const sse = await openStream(http.base, 's1');
+    await sse.next('frame');
+    const waiting = askClick(registry, 's1', '#ok');
+    const asked = (data: Record<string, unknown>) => Boolean(data.approval) && data.viewerCount === 2;
+    const [shown, seen] = [await binary.next('session', asked), await sse.next('session', asked)];
+    assert.deepEqual(shown.data, seen, 'the same session JSON, « » included');
+    frame(2);
+    const [bytes, text] = [await binary.next('frame', data => data.frameSeq === 2), await sse.next('frame', data => data.frameSeq === 2)];
+    const { png: base64, ...meta } = text;
+    assert.deepEqual(bytes.data, meta);
+    assert.ok(bytes.png?.equals(Buffer.from(base64 as string, 'base64')));
+
+    for (const accept of ['*/*', 'application/*', 'application/vnd.ezrabot.browser.v10', 'text/event-stream',
+      `${BROWSER_STREAM_BINARY};q=0`, `text/event-stream, ${BROWSER_STREAM_BINARY}; Q=0.000`]) {
+      const other = await openStream(http.base, 's1', { 'x-mino-csrf': CSRF, accept });
+      try {
+        assert.equal(other.res.headers.get('content-type'), 'text/event-stream; charset=utf-8', accept);
+        await other.next('frame');
+      } finally {
+        other.close();
+      }
+    }
+    await until(() => registry.info('s1')?.viewers.length === 2);
+    const listed = await openBinary(http.base, 's1/stream', `text/event-stream, ${BROWSER_STREAM_BINARY.toUpperCase()};q=0.9`);
+    assert.equal(listed.res.headers['content-type'], BROWSER_STREAM_BINARY);
+    listed.close();
+
+    const answered = await http.call('POST', '/api/browser-sessions/s1/approval', { body: { approvalId: (shown.data.approval as BrowserSessionApproval).id, approve: false } });
+    assert.equal(answered.status, 200);
+    await waiting;
+    await binary.next('session', data => data.approval === null);
+    assert.equal((await http.call('DELETE', '/api/browser-sessions/s1')).status, 200);
+    await binary.next('session', data => data.mode === 'closed');
+    await until(binary.ended);
+    assert.equal(binary.leftover(), 0, 'the stream ends on a whole event');
+    sse.close();
+  } finally {
+    await registry.closeAll();
+    await http.close();
+  }
+});
+
+test('a binary viewer that stops reading gets fewer frames, each whole, ending on the newest', async () => {
+  const { fake, registry, http, open } = await setup();
+  try {
+    const { containerName } = await open('s1');
+    const push = fake.frames.get(containerName)!;
+    const big = (seq: number) => Buffer.concat([png(640, 480, seq), Buffer.alloc(1024 * 1024, seq)]);
+    const binary = await openBinary(http.base, 's1/stream');
+    await binary.next('session');
+    binary.res.pause();
+    const sent = 40;
+    for (let seq = 1; seq <= sent; seq++) {
+      push(big(seq));
+      await new Promise(resolve => setImmediate(resolve));
+    }
+    binary.res.resume();
+    await binary.next('frame', data => data.frameSeq === sent);
+    const frames = binary.events.filter(e => e.event === 'frame');
+    const seqs = frames.map(e => e.data.frameSeq as number);
+    assert.ok(frames.length < sent, `${frames.length} frames for ${sent} sent`);
+    assert.deepEqual(seqs, [...new Set(seqs)].sort((x, y) => x - y), 'in order, none twice');
+    for (const [at, frame] of frames.entries()) assert.ok(frame.png?.equals(big(seqs[at]!)), `frame ${seqs[at]} whole`);
+    binary.close();
+    await until(() => registry.info('s1')?.viewers.length === 0);
+  } finally {
+    await registry.closeAll();
+    await http.close();
+  }
+});
+
+test('a binary stream with a controller id frees its viewer and its control when it closes', async () => {
+  const { registry, http, open } = await setup();
+  try {
+    await open('s1');
+    const binary = await openBinary(http.base, 's1/stream?controllerId=alice');
+    await binary.next('session');
+    const taken = await http.call('POST', '/api/browser-sessions/s1/takeover', { body: { controllerId: 'alice' } });
+    assert.equal(taken.status, 200);
+    await binary.next('session', data => data.mode === 'control');
+    binary.close();
+    await until(() => registry.info('s1')?.viewers.length === 0 && registry.info('s1')?.mode === 'observing');
+  } finally {
+    await registry.closeAll();
     await http.close();
   }
 });

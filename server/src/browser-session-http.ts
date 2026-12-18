@@ -6,6 +6,7 @@ import {
   BROWSER_SESSIONS_PATH, MAX_STREAM_VIEWERS, type BrowserSessionErrorCode, type BrowserSessionFrameEvent, type BrowserSessionReply, type BrowserSessionStreamState,
   type BrowserSessionView,
 } from './browser-session-protocol.js';
+import { BROWSER_STREAM_BINARY, BROWSER_STREAM_HEADER_MAX_BYTES, type BrowserStreamHeader } from './browser-session-transport.js';
 
 const INPUT_BODY_BYTES = 64 * 1024;
 const HEADERS = { 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer', 'cache-control': 'no-store' };
@@ -55,11 +56,52 @@ const view = (info: SessionInfo): BrowserSessionView => ({
   thread: info.owner && { botId: info.owner.botId, threadId: info.owner.threadId }, instance: info.instance,
 });
 
-const frameEvent = (frame: Frame): BrowserSessionFrameEvent => ({
-  frameSeq: frame.seq, width: frame.width, height: frame.height, capturedAt: frame.at, png: frame.png.toString('base64'),
-});
+const frameMeta = (frame: Frame) => ({ frameSeq: frame.seq, width: frame.width, height: frame.height, capturedAt: frame.at });
+const frameEvent = (frame: Frame): BrowserSessionFrameEvent => ({ ...frameMeta(frame), png: frame.png.toString('base64') });
 
 const sse = (event: 'session' | 'frame', data: BrowserSessionStreamState | BrowserSessionFrameEvent) => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+const binaryEvent = (header: BrowserStreamHeader, png?: Buffer) => {
+  const json = Buffer.from(JSON.stringify(header));
+  if (json.length > BROWSER_STREAM_HEADER_MAX_BYTES) return null;
+  const size = Buffer.alloc(4);
+  size.writeUInt32BE(json.length);
+  return png ? [size, json, png] : [size, json];
+};
+type Chunk = string | Buffer;
+const ENCODINGS = {
+  sse: {
+    type: 'text/event-stream; charset=utf-8',
+    session: (state: BrowserSessionStreamState): Chunk[] => [sse('session', state)],
+    frame: (frame: Frame): Chunk[] => [sse('frame', frameEvent(frame))],
+  },
+  binary: {
+    type: BROWSER_STREAM_BINARY,
+    session: (state: BrowserSessionStreamState) => binaryEvent({ event: 'session', data: state }),
+    frame: (frame: Frame) => binaryEvent({ event: 'frame', data: frameMeta(frame), length: frame.png.length }, frame.png),
+  },
+};
+const accepts = (req: IncomingMessage, type: string) =>
+  (req.headers.accept ?? '').toLowerCase().split(',').some(range => {
+    const [media, ...params] = range.split(';');
+    if (media?.trim() !== type) return false;
+    return params.every(param => {
+      const [name, value] = param.split('=');
+      return name?.trim() !== 'q' || (Number(value) > 0 && Number(value) <= 1);
+    });
+  });
+
+function writeEvent(res: ServerResponse, chunks: Chunk[] | null) {
+  if (!chunks) return false;
+  res.cork();
+  try {
+    for (const chunk of chunks) res.write(chunk);
+    return true;
+  } catch {
+    return false;
+  } finally {
+    res.uncork();
+  }
+}
 
 async function readInput(req: IncomingMessage): Promise<unknown> {
   const chunks: Buffer[] = [];
@@ -214,17 +256,17 @@ export function createBrowserSessionHttpHandler(options: BrowserSessionHttpOptio
     let ready = false;
     let pending: Frame | null = null;
     let last = '';
+    const encoding = accepts(req, BROWSER_STREAM_BINARY) ? ENCODINGS.binary : ENCODINGS.sse;
     let settle: (result: 'gone' | { ok: false; code: SessionCode; message: string }) => void = () => {};
     const interrupted = new Promise<'gone' | { ok: false; code: SessionCode; message: string }>(resolve => { settle = resolve; });
-    const write = (chunk: string) => {
-      if (ended) return;
-      try { res.write(chunk); } catch { end(); }
+    const write = (chunks: Chunk[] | null) => {
+      if (!ended && !writeEvent(res, chunks)) end();
     };
     const flush = () => {
       if (!pending || !ready || res.writableNeedDrain) return;
       const frame = pending;
       pending = null;
-      write(sse('frame', frameEvent(frame)));
+      write(encoding.frame(frame));
     };
     const sendSession = () => {
       const info = registry.info(id);
@@ -232,7 +274,7 @@ export function createBrowserSessionHttpHandler(options: BrowserSessionHttpOptio
       const text = JSON.stringify(next);
       if (text !== last) {
         last = text;
-        write(sse('session', next ?? { id, mode: 'closed' }));
+        write(encoding.session(next ?? { id, mode: 'closed' }));
       }
       if (!info || info.mode === 'closed') end();
     };
@@ -273,7 +315,7 @@ export function createBrowserSessionHttpHandler(options: BrowserSessionHttpOptio
       return added === 'gone' || res.destroyed ? 'gone' : added;
     }
     ready = true;
-    res.writeHead(200, { ...HEADERS, 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-cache, no-transform', 'x-accel-buffering': 'no' });
+    res.writeHead(200, { ...HEADERS, 'content-type': encoding.type, 'cache-control': 'no-cache, no-transform', 'x-accel-buffering': 'no', vary: 'accept' });
     res.flushHeaders();
     sendSession();
     pending ??= registry.frame(id);

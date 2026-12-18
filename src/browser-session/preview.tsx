@@ -10,13 +10,12 @@ import { ChevronRight, Globe, MousePointer2 } from "lucide-react";
 import {
   BROWSER_SESSIONS_PATH as PATH,
   BROWSER_VIEWPORT,
-  type BrowserSessionFrameEvent,
   type BrowserSessionReply,
   type BrowserSessionTarget,
   type BrowserSessionView,
 } from "../../server/src/browser-session-protocol";
 import { SessionFrame } from "./frame";
-import { watchSession } from "./stream";
+import { watchSession, type StreamFrame } from "./stream";
 
 export type Call = (
   method: "GET" | "POST",
@@ -28,7 +27,7 @@ export type BrowserTask = { workId: string; title: string; botName: string };
 
 type Preview = { sessionId: string } & (
   | { kind: "waiting" }
-  | { kind: "live"; frame: BrowserSessionFrameEvent }
+  | { kind: "live"; frame: StreamFrame }
   | { kind: "offline"; reason: string }
 );
 

@@ -19,7 +19,11 @@ const ENTRY = `
 import { createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { BrowserSessionPanel } from "./src/browser-session/panel.tsx";
+import { binaryEvent } from "./tests/fixtures/browser-frame";
+import { BROWSER_STREAM_BINARY } from "./server/src/browser-session-transport";
 
+const query = new URLSearchParams(location.search);
+const binary = query.has("binary");
 const calls = [];
 const held = [];
 const auto = {};
@@ -33,13 +37,12 @@ window.fetch = async (url, init = {}) => {
   if (kind === "stream") {
     if (window.__bss.refuseStreams) return json({ ok: false, error: "Flux refusé." }, 403);
     const body = new ReadableStream({ start(controller) { streams[path.split("/").at(-2)] = controller; init.signal?.addEventListener("abort", () => controller.error(new DOMException("aborted", "AbortError"))); } });
-    return new Response(body, { headers: { "content-type": "text/event-stream" } });
+    return new Response(body, { headers: { "content-type": binary ? BROWSER_STREAM_BINARY : "text/event-stream" } });
   }
   if (auto[kind]) return json(auto[kind]);
   return new Promise((resolve) => held.push({ kind, answer: (body) => resolve(json(body)) }));
 };
 const app = createRoot(document.getElementById("root"));
-const query = new URLSearchParams(location.search);
 const asked = query.get("asked");
 const listed = query.has("fetch") ? undefined : [view("s1"), view("s2")].map((session) => session.id === asked ? { ...session, approval: { id: "b1", action: "click", detail: "Cliquer sur « Payer »", requestedAt: 0, target: ${JSON.stringify(TARGET)} } } : session);
 app.render(createElement(BrowserSessionPanel, { csrfToken: "t", sessions: listed }));
@@ -50,7 +53,7 @@ window.__bss = {
   held: () => held.map(({ kind }) => kind),
   answer(kind, body) { const at = held.findIndex((call) => call.kind === kind); held.splice(at, 1)[0].answer(body); },
   end(id) { streams[id].close(); },
-  push(id, event, data) { streams[id].enqueue(new TextEncoder().encode("event: " + event + "\\ndata: " + JSON.stringify(data) + "\\n\\n")); },
+  push(id, event, data) { streams[id].enqueue(binary ? binaryEvent(event, data) : new TextEncoder().encode("event: " + event + "\\ndata: " + JSON.stringify(data) + "\\n\\n")); },
   unmount: () => app.unmount(),
 };
 `;
@@ -582,4 +585,27 @@ test("switching from a small image to a canvas hides approval until the new pixe
   expect(await consent(page).isVisible()).toBe(false);
   await gate.evaluate((g) => g.release());
   await expect(consent(page)).toBeVisible();
+});
+
+test("over the binary stream a large frame is painted on a canvas that keeps the approval and maps clicks to the page", async ({ page }) => {
+  await load(page, "?asked=s1&binary");
+  await request(page).getByRole("button", { name: "Regarder la page" }).click();
+  await streamOpened(page, "s1");
+  const png = await page.evaluate(largePng, "#ff0000");
+  await push(page, "s1", "session", asking("s1", "b1", PAY));
+  await push(page, "s1", "frame", { frameSeq: 1, width: 1280, height: 800, capturedAt: 0, png });
+  const screen = page.getByRole("img", { name: "Écran de la session s1, trame 1" });
+  await expect(screen).toHaveJSProperty("tagName", "CANVAS");
+  await expect(consent(page)).toBeVisible();
+  await expect(page.locator(".ez-bss-screen .ez-bss-target-mark")).toHaveCount(1);
+
+  await page.getByRole("button", { name: "Prendre la main" }).click();
+  await answer(page, "takeover", { ok: true, lease: LEASE, session: control("s1") });
+  await expect(page.getByRole("note")).toContainText("Contrôle humain");
+  const box = (await screen.boundingBox())!;
+  await screen.click({ position: { x: box.width / 2, y: box.height / 2 } });
+  await expect.poll(() => held(page)).toEqual(["input"]);
+  const input = (await calls(page)).find((call) => call.path.endsWith("/input"))!.body!;
+  expect(Math.abs((input.x as number) - 640)).toBeLessThanOrEqual(2);
+  expect(Math.abs((input.y as number) - 400)).toBeLessThanOrEqual(2);
 });

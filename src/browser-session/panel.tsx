@@ -20,7 +20,6 @@ import {
   BROWSER_KEYS,
   BROWSER_SESSIONS_PATH as PATH,
   BROWSER_VIEWPORT,
-  type BrowserSessionFrameEvent,
   type BrowserSessionLease,
   type BrowserSessionMode,
   type BrowserSessionReply,
@@ -30,7 +29,7 @@ import {
 import { LIST_REFRESH_MS } from ".";
 import { TargetContext, TargetMark } from "./preview";
 import { SessionFrame } from "./frame";
-import { watchSession } from "./stream";
+import { watchSession, type StreamFrame } from "./stream";
 import "../ui/item.css";
 
 const BUSY_RETRIES = 3;
@@ -97,7 +96,7 @@ export function BrowserSessionPanel({
   const [selectedId, setSelectedId] = useState<string | null>(watch ?? null);
   const [watching, setWatching] = useState(Boolean(watch));
   const [live, setLive] = useState<BrowserSessionStreamState | null>(null);
-  const [frame, setFrame] = useState<BrowserSessionFrameEvent | null>(null);
+  const [frame, setFrame] = useState<StreamFrame | null>(null);
   const [painted, setPainted] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);

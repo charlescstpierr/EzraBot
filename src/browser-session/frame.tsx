@@ -1,16 +1,30 @@
-import { useLayoutEffect, useEffectEvent, useRef, useState, type MouseEvent } from "react";
-import type { BrowserSessionFrameEvent as Frame } from "../../server/src/browser-session-protocol";
+import { useLayoutEffect, useEffectEvent, useMemo, useRef, useState, type MouseEvent } from "react";
+import type { StreamFrame as Frame } from "./stream";
 
-const CANVAS_MIN_BASE64 = 1024 * 1024;
+const CANVAS_MIN_BYTES = 768 * 1024;
 const MAX_DECODES = 3;
+const CHUNK = 0x8000;
 
 const fromBase64 = (
   Uint8Array as typeof Uint8Array & { fromBase64?: (text: string) => Uint8Array<ArrayBuffer> }
 ).fromBase64?.bind(Uint8Array);
 
+function toBase64(png: Frame["png"]) {
+  if (typeof png === "string") return png;
+  const native = (png as Uint8Array & { toBase64?: () => string }).toBase64;
+  if (native) return native.call(png);
+  let text = "";
+  for (let at = 0; at < png.length; at += CHUNK) text += String.fromCharCode(...png.subarray(at, at + CHUNK));
+  return btoa(text);
+}
+
 const decodePng =
-  fromBase64 && typeof createImageBitmap === "function"
-    ? async (png: string) => createImageBitmap(new Blob([fromBase64(png)], { type: "image/png" }))
+  typeof createImageBitmap === "function"
+    ? async (png: Frame["png"]) => {
+        const bytes = typeof png === "string" ? fromBase64?.(png) : png;
+        if (!bytes) throw new Error("Uint8Array.fromBase64 manque.");
+        return createImageBitmap(new Blob([bytes], { type: "image/png" }));
+      }
     : null;
 
 type Props = {
@@ -29,7 +43,13 @@ function Picture({ frame, sessionId, onReadyChange, onClick }: Props) {
   const reset = useEffectEvent(() => onReadyChange?.(false));
   useLayoutEffect(() => reset(), [mode]);
   const ready = () => onReadyChange?.(true);
-  if (mode === "image" && decodePng && frame.png.length >= CANVAS_MIN_BASE64) {
+  const { png } = frame;
+  const size = typeof png === "string" ? png.length * 0.75 : png.length;
+  const decodable = decodePng !== null && (typeof png !== "string" || fromBase64 !== undefined);
+  const toBitmap = mode === "image" && decodable && size >= CANVAS_MIN_BYTES;
+  const image = mode !== "bitmap" && !toBitmap;
+  const src = useMemo(() => (image ? `data:image/png;base64,${toBase64(png)}` : ""), [image, png]);
+  if (toBitmap) {
     setMode("bitmap");
     return null;
   }
@@ -40,7 +60,7 @@ function Picture({ frame, sessionId, onReadyChange, onClick }: Props) {
     );
   return (
     <img
-      src={`data:image/png;base64,${frame.png}`}
+      src={src}
       width={frame.width}
       height={frame.height}
       alt={label}

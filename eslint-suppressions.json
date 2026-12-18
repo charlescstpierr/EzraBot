@@ -273,7 +273,7 @@
   },
   "server/src/browser-session-http.ts": {
     "max-len": {
-      "count": 5
+      "count": 4
     },
     "max-lines-per-function": {
       "count": 2
