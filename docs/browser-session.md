@@ -107,7 +107,7 @@ Au plus 4 flux par session (`MAX_STREAM_VIEWERS`). Le cinquième reçoit `429 vi
 
 ### Flux binaire
 
-Le PC envoie `Accept: application/vnd.ezrabot.browser.v1` sur la même route. Le serveur renvoie ce type uniquement sur demande explicite avec un poids positif. Un type absent, un joker ou un poids `q=0` seul laisse le flux en `text/event-stream`. Les deux formats portent `Vary: accept`. Le PC lit le `Content-Type` de la réponse et accepte le SSE d’un ancien serveur sans ouvrir un second flux. Le mobile reste inchangé.
+Le PC envoie `Accept: application/vnd.ezrabot.browser.v2, application/vnd.ezrabot.browser.v1` sur la même route. Le serveur choisit la version 2 si elle est demandée, sinon la version 1. Il renvoie un type binaire uniquement sur demande explicite avec un poids positif. Un type absent, un joker ou un poids `q=0` seul laisse le flux en `text/event-stream`. Tous les formats portent `Vary: accept`. Le PC lit le `Content-Type` de la réponse. Il accepte la version 1 ou le SSE d’un ancien serveur sans ouvrir un second flux. Le mobile reste inchangé.
 
 Chaque événement commence par la taille en octets de son en-tête JSON UTF-8, codée sur quatre octets non signés, poids fort en premier. La version 1 accepte deux événements.
 
@@ -116,7 +116,19 @@ Chaque événement commence par la taille en octets de son en-tête JSON UTF-8, 
 
 Le lecteur coupe le flux si le type d’événement est inconnu. Ajouter un autre événement nécessite une nouvelle version du format. Le PNG et l’en-tête ont chacun une limite de 4 Mio définie dans `server/src/browser-session-transport.ts`. Le PC vérifie les longueurs avant d’allouer les tampons.
 
-Les deux formats suivent les mêmes règles pour les spectateurs, les refus JSON, l’ordre des événements et le remplacement des images en attente quand le socket est plein.
+La version 2 garde ces deux événements et en ajoute un troisième.
+
+- `{ event: 'patch', data: { frameSeq, width, height, capturedAt }, base, size, ranges, length }` est suivi des `length` octets des plages, dans l’ordre. `base` est le `frameSeq` de la dernière image envoyée sur ce flux. `size` est la taille du nouveau PNG. `ranges` liste au plus 64 plages `[début, taille]`.
+
+Le PC alloue `size` octets, copie la base aux mêmes positions dans la limite de cette taille, puis écrit chaque plage. Il remet le PNG complet à l’interface. Si l’image est identique, le serveur envoie la nouvelle séquence avec `ranges: []` et aucun octet de PNG.
+
+La première image de chaque connexion arrive en entier. Pour les suivantes, le serveur conserve la dernière image écrite pour chaque spectateur jusqu’à la fermeture du flux. Une image sautée à cause d’un tampon plein ne sert jamais de base.
+
+Si les deux images ont les mêmes dimensions et font chacune au moins 768 Kio, le serveur compare les PNG par blocs de 16 Kio aux mêmes positions. Il regroupe les blocs modifiés contigus. Il envoie un `patch` si les plages sont au nombre de 64 au plus et couvrent au maximum les trois quarts du nouveau PNG. Dans tous les autres cas, il envoie une image complète. La comparaison porte sur les octets compressés. Même un petit changement à l’écran peut donc imposer un envoi complet.
+
+Le PC interrompt le flux si la base ou les dimensions diffèrent ou si la séquence du `patch` n’avance pas. Chaque plage doit être non vide et tenir dans `size`. Les plages doivent être triées, sans chevauchement, totaliser `length` octets et couvrir toute extension au-delà de la base. Le PC annule la lecture si une de ces conditions échoue. Il refuse aussi tout `patch` reçu en version 1.
+
+Tous les formats suivent les mêmes règles pour les spectateurs, les refus JSON, l’ordre des événements et le remplacement des images en attente quand le socket est plein.
 
 Un flux ouvert avec `?controllerId=<id>` lie ce contrôleur au flux. Quand ce flux se ferme, `releaseTakeover(id, { reason: 'disconnect', controllerId })` rend la session à `observing` si ce contrôleur demandait ou tenait la main. Le `leaseId` ne passe jamais sur le flux : seul l’appelant de `takeover` le reçoit.
 

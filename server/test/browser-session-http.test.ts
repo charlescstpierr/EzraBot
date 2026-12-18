@@ -11,7 +11,7 @@ import {
 } from '../src/browser-session.js';
 import { createBrowserSessionHttpHandler, FAILED_MESSAGE, type BrowserSessionHttpOptions } from '../src/browser-session-http.js';
 import { MAX_STREAM_VIEWERS, type BrowserSessionApproval, type BrowserSessionView } from '../src/browser-session-protocol.js';
-import { BROWSER_STREAM_BINARY } from '../src/browser-session-transport.js';
+import { BROWSER_STREAM_BINARY, BROWSER_STREAM_PATCH } from '../src/browser-session-transport.js';
 import { NOT_SENT, askClick, bindAny } from './fixtures/fake-session-driver.js';
 
 const CSRF = 'csrf-test-token';
@@ -107,7 +107,7 @@ async function openStream(base: string, id: string, headers: Record<string, stri
   };
 }
 
-type BinaryEvent = Event & { png?: Buffer };
+type BinaryEvent = Event & { png?: Buffer; header: Record<string, unknown> };
 
 async function openBinary(base: string, path: string, accept = BROWSER_STREAM_BINARY) {
   const req = request(`${base}/api/browser-sessions/${path}`, { headers: { 'x-mino-csrf': CSRF, accept } });
@@ -135,7 +135,7 @@ async function openBinary(base: string, path: string, accept = BROWSER_STREAM_BI
       const parsed = JSON.parse(header.subarray(4).toString('utf8')) as { event: string; data: Record<string, unknown>; length?: number };
       if (size < 4 + length + (parsed.length ?? 0)) return;
       take(4 + length);
-      events.push({ event: parsed.event, data: parsed.data, ...(parsed.length === undefined ? {} : { png: Buffer.from(take(parsed.length)) }) });
+      events.push({ event: parsed.event, data: parsed.data, header: parsed, ...(parsed.length === undefined ? {} : { png: Buffer.from(take(parsed.length)) }) });
     }
   });
   res.on('end', () => { ended = true; });
@@ -845,6 +845,184 @@ test('a binary stream with a controller id frees its viewer and its control when
     await binary.next('session', data => data.mode === 'control');
     binary.close();
     await until(() => registry.info('s1')?.viewers.length === 0 && registry.info('s1')?.mode === 'observing');
+  } finally {
+    await registry.closeAll();
+    await http.close();
+  }
+});
+
+const V2_ACCEPT = `${BROWSER_STREAM_PATCH}, ${BROWSER_STREAM_BINARY}`;
+const PATTERN = Buffer.alloc(4 * 1024 * 1024).map((_, at) => (at * 31 + (at >> 9)) & 0xff);
+const patternPng = (bytes: number, edits: [offset: number, byte: number][] = [], width = 640) => {
+  const out = Buffer.from(PATTERN.subarray(0, bytes));
+  png(width, 480).copy(out);
+  for (const [at, value] of edits) out[at] = value;
+  return out;
+};
+
+function rebuilt(events: BinaryEvent[]) {
+  const frames: { seq: number; png: Buffer }[] = [];
+  for (const { event, data, header, png: body } of events) {
+    if (event === 'frame') frames.push({ seq: data.frameSeq as number, png: body! });
+    if (event !== 'patch') continue;
+    const base = frames.at(-1)!;
+    assert.equal(header.base, base.seq, `patch ${data.frameSeq as number} names the frame before it`);
+    const out = Buffer.alloc(header.size as number);
+    base.png.copy(out, 0, 0, Math.min(out.length, base.png.length));
+    let at = 0;
+    for (const [offset, size] of header.ranges as [number, number][]) at += body!.copy(out, offset, at, at + size);
+    assert.equal(at, header.length);
+    frames.push({ seq: data.frameSeq as number, png: out });
+  }
+  return frames;
+}
+
+test('v2: a large frame with a small change goes as its changed 16 KiB ranges, and every viewer rebuilds the exact bytes', async () => {
+  const { fake, registry, http, open } = await setup();
+  try {
+    const { containerName } = await open('s1');
+    const push = fake.frames.get(containerName)!;
+    const v2 = await openBinary(http.base, 's1/stream', V2_ACCEPT);
+    assert.equal(v2.res.headers['content-type'], BROWSER_STREAM_PATCH);
+    assert.equal(v2.res.headers.vary, 'accept');
+    const v1 = await openBinary(http.base, 's1/stream');
+    assert.equal(v1.res.headers['content-type'], BROWSER_STREAM_BINARY);
+    await v2.next('session');
+    const MIB = 1024 * 1024;
+    const edited: [number, number][] = [[100, 1], [163_845, 2], [180_229, 3]];
+    const sent = [
+      patternPng(MIB),
+      patternPng(MIB, [[500_000, 7]]),
+      patternPng(MIB, edited),
+      patternPng(MIB, edited),
+      patternPng(MIB + 20_000, edited),
+      patternPng(900_000, edited),
+      patternPng(900_000, edited, 641),
+      png(641, 480, 9),
+      patternPng(600 * 1024, [], 641),
+      patternPng(600 * 1024, [[300_000, 1]], 641),
+      patternPng(3 * MIB, [], 641),
+      patternPng(3 * MIB, Array.from({ length: 70 }, (_, at) => [at * 2 * 16_384 + 50, 1]), 641),
+      patternPng(3 * MIB, [], 641).fill(5, 40),
+    ];
+    let late: Awaited<ReturnType<typeof openBinary>> | null = null;
+    for (const [at, frame] of sent.entries()) {
+      push(frame);
+      await until(() => v2.events.some(e => e.data.frameSeq === at + 1) && v1.events.some(e => e.data.frameSeq === at + 1));
+      if (at === 2) {
+        late = await openBinary(http.base, 's1/stream', V2_ACCEPT);
+        await until(() => late!.events.some(e => e.data.frameSeq === 3));
+      }
+    }
+    await until(() => late!.events.some(e => e.data.frameSeq === sent.length));
+    const kinds = v2.events.filter(e => e.event !== 'session').map(e => e.event);
+    assert.deepEqual(kinds, ['frame', 'patch', 'patch', 'patch', 'patch', 'patch', 'frame', 'frame', 'frame', 'frame', 'frame', 'frame', 'frame'],
+      'first, other dimensions, small, after small, 70 ranges and mostly changed frames go whole');
+    const patches = v2.events.filter(e => e.event === 'patch').map(({ header: { ranges, size, length } }) => ({ ranges, size, length }));
+    assert.deepEqual(patches, [
+      { ranges: [[491_520, 16_384]], size: MIB, length: 16_384 },
+      { ranges: [[0, 16_384], [163_840, 32_768], [491_520, 16_384]], size: MIB, length: 65_536 },
+      { ranges: [], size: MIB, length: 0 },
+      { ranges: [[MIB, 20_000]], size: MIB + 20_000, length: 20_000 },
+      { ranges: [], size: 900_000, length: 0 },
+    ]);
+    assert.ok(v2.events.filter(e => e.event === 'patch').every(e => (e.png?.length ?? 0) === e.header.length));
+    const whole = sent.map((png, at) => ({ seq: at + 1, png }));
+    assert.deepEqual(rebuilt(v2.events), whole, 'every frame byte for byte');
+    assert.deepEqual(v1.events.filter(e => e.event === 'frame').map(e => ({ seq: e.data.frameSeq, png: e.png })), whole, 'v1 keeps whole frames');
+    assert.deepEqual(late!.events.filter(e => e.event !== 'session').map(e => e.event)[0], 'frame', 'a late viewer starts from a whole frame');
+    assert.deepEqual(rebuilt(late!.events), whole.slice(2), 'a late viewer patches from its own frames');
+    for (const viewer of [v2, v1, late!]) viewer.close();
+    await until(() => registry.info('s1')?.viewers.length === 0);
+  } finally {
+    await registry.closeAll();
+    await http.close();
+  }
+});
+
+test('v2 includes exactly 64 ranges and exactly three quarters of the PNG, then falls back above that', async () => {
+  const { fake, registry, http, open } = await setup();
+  try {
+    const { containerName } = await open('s1');
+    const push = fake.frames.get(containerName)!;
+    const viewer = await openBinary(http.base, 's1/stream', V2_ACCEPT);
+    const block = 16_384;
+    const first = patternPng(128 * block);
+    const striped = Buffer.from(first);
+    for (let i = 0; i < 128; i += 2) striped[i * block + 50] = first[i * block + 50]! ^ 1;
+    const limit = Buffer.from(striped).fill(1, 40, 96 * block);
+    const over = Buffer.from(limit).fill(2, 40, 96 * block + 1);
+    const images = [first, striped, limit, over];
+    for (const [i, image] of images.entries()) {
+      push(image);
+      await until(() => viewer.events.some(e => e.event !== 'session' && e.data.frameSeq === i + 1));
+    }
+    const frames = viewer.events.filter(e => e.event !== 'session');
+    assert.deepEqual(frames.map(e => e.event), ['frame', 'patch', 'patch', 'frame']);
+    assert.equal((frames[1]!.header.ranges as unknown[]).length, 64);
+    assert.equal(frames[2]!.header.length, 96 * block);
+    assert.deepEqual(rebuilt(frames).map(f => f.png), images);
+    viewer.close();
+  } finally {
+    await registry.closeAll();
+    await http.close();
+  }
+});
+
+test('v2: a viewer that stops reading patches only from frames it received, and a reconnection starts whole', async () => {
+  const { fake, registry, http, open } = await setup();
+  try {
+    const { containerName } = await open('s1');
+    const push = fake.frames.get(containerName)!;
+    const MIB = 1024 * 1024;
+    const sent = Array.from({ length: 40 }, (_, at) => patternPng(3 * MIB).fill(at + 1, 64 + at * 16_384, at * 16_384 + 1.5 * MIB));
+    const viewer = await openBinary(http.base, 's1/stream', V2_ACCEPT);
+    await viewer.next('session');
+    viewer.res.pause();
+    for (const frame of sent) {
+      push(frame);
+      await new Promise(resolve => setImmediate(resolve));
+    }
+    viewer.res.resume();
+    await until(() => viewer.events.some(e => e.data.frameSeq === sent.length));
+    const frames = rebuilt(viewer.events);
+    assert.ok(frames.length < sent.length, `${frames.length} frames for ${sent.length} sent`);
+    assert.ok(viewer.events.some(e => e.event === 'patch'), 'patches still go after a skip');
+    for (const { seq, png } of frames) assert.ok(png.equals(sent[seq - 1]!), `frame ${seq} byte for byte`);
+    viewer.close();
+    await until(() => registry.info('s1')?.viewers.length === 0);
+
+    const again = await openBinary(http.base, 's1/stream', V2_ACCEPT);
+    await until(() => again.events.some(e => e.data.frameSeq === sent.length));
+    push(Buffer.from(sent.at(-1)!).fill(0, 50, 60));
+    await until(() => again.events.some(e => e.data.frameSeq === sent.length + 1));
+    assert.deepEqual(again.events.filter(e => e.event !== 'session').map(e => e.event), ['frame', 'patch']);
+    assert.equal(again.events.at(-1)!.header.base, sent.length);
+    again.close();
+  } finally {
+    await registry.closeAll();
+    await http.close();
+  }
+});
+
+test('v2 goes only to a stream that asks for it with a positive weight', async () => {
+  const { registry, http, open } = await setup();
+  try {
+    const { frame } = await open('s1');
+    frame(1);
+    const types = new Map([
+      [V2_ACCEPT, BROWSER_STREAM_PATCH],
+      [`${BROWSER_STREAM_BINARY}, ${BROWSER_STREAM_PATCH};q=0.5`, BROWSER_STREAM_PATCH],
+      [`${BROWSER_STREAM_PATCH};q=0, ${BROWSER_STREAM_BINARY}`, BROWSER_STREAM_BINARY],
+      [`${BROWSER_STREAM_PATCH};q=0`, 'text/event-stream; charset=utf-8'],
+      ['application/vnd.ezrabot.browser.v20', 'text/event-stream; charset=utf-8'],
+    ]);
+    for (const [accept, type] of types) {
+      const viewer = await openBinary(http.base, 's1/stream', accept);
+      assert.equal(viewer.res.headers['content-type'], type, accept);
+      viewer.close();
+      await until(() => registry.info('s1')?.viewers.length === 0);
+    }
   } finally {
     await registry.closeAll();
     await http.close();

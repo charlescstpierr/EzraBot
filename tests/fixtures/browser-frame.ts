@@ -27,3 +27,21 @@ export function binaryEvent(event: string, data: object & { png?: string }): Uin
   if (bytes) out.set(bytes, 4 + header.length);
   return out;
 }
+
+export function patchEvent(frameSeq: number, fromBase64: string, toBase64: string): Uint8Array<ArrayBuffer> {
+  const decode = (png: string) => Uint8Array.from(atob(png), (char) => char.charCodeAt(0));
+  const base = decode(fromBase64);
+  const next = decode(toBase64);
+  let start = 0;
+  while (start < next.length && base[start] === next[start]) start++;
+  const ranges = start < next.length ? [[start, next.length - start]] : [];
+  const data = { frameSeq, width: 1280, height: 800, capturedAt: 0 };
+  const header = new TextEncoder().encode(
+    JSON.stringify({ event: "patch", data, base: frameSeq - 1, size: next.length, ranges, length: next.length - start }),
+  );
+  const out = new Uint8Array(4 + header.length + next.length - start);
+  new DataView(out.buffer).setUint32(0, header.length);
+  out.set(header, 4);
+  out.set(next.subarray(start), 4 + header.length);
+  return out;
+}

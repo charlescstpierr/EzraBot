@@ -6,8 +6,10 @@ import type {
 } from "../server/src/browser-session-protocol";
 import {
   BROWSER_FRAME_MAX_BYTES,
+  BROWSER_PATCH_MAX_RANGES,
   BROWSER_STREAM_BINARY,
   BROWSER_STREAM_HEADER_MAX_BYTES,
+  BROWSER_STREAM_PATCH,
 } from "../server/src/browser-session-transport";
 import { watchSession, type StreamFrame } from "../src/browser-session/stream";
 import { binaryEvent } from "./fixtures/browser-frame";
@@ -205,7 +207,7 @@ test("the page asks for the binary stream and reads text/event-stream from a ser
   for (const type of ["text/event-stream", "text/event-stream; charset=utf-8", null]) {
     const run = watch([bytes(SMALL)], { type });
     await expect(run.result).resolves.toBeNull();
-    expect(run.sent.accept).toBe(BROWSER_STREAM_BINARY);
+    expect(run.sent.accept).toBe(`${BROWSER_STREAM_PATCH}, ${BROWSER_STREAM_BINARY}`);
     expect(run.events, `content-type ${type}`).toEqual(SMALL);
   }
 });
@@ -291,4 +293,86 @@ test("binary: aborting the watch rejects and stops delivery", async () => {
   run.abort.abort();
   await expect(run.result).rejects.toMatchObject({ name: "AbortError" });
   expect(run.events).toEqual(raw(SMALL.slice(0, 2)));
+});
+
+const PATCH = { type: BROWSER_STREAM_PATCH };
+const join = (...parts: Uint8Array[]) => new Uint8Array(Buffer.concat(parts));
+const meta = (frameSeq: number) => ({ frameSeq, width: 1280, height: 800, capturedAt: 1_700_000_000_000 + frameSeq });
+const patch = (frameSeq: number, size: number, ranges: [number, number][], payload = "", headerOverrides: object = {}) => {
+  const body = new TextEncoder().encode(payload);
+  return join(header({ event: "patch", data: meta(frameSeq), base: frameSeq - 1, size, ranges, length: body.length, ...headerOverrides }), body);
+};
+const BASE = frame(1, 100);
+const BASE_BYTES = Buffer.from((BASE.data as BrowserSessionFrameEvent).png, "base64");
+const shown = (frameSeq: number, png: Buffer): Received => ({ event: "frame", data: { ...meta(frameSeq), png: new Uint8Array(png) } });
+
+test("v2: patches rebuild each frame byte for byte from the frame before, wherever the bytes are cut", async () => {
+  const two = Buffer.from(BASE_BYTES).fill("A", 10, 15);
+  const four = Buffer.concat([Buffer.from("BB"), two.subarray(2), Buffer.alloc(20, "C")]);
+  const five = Buffer.concat([four.subarray(0, 49), Buffer.from("D")]);
+  const all = join(
+    packed([SMALL[0]!, BASE]),
+    patch(2, 100, [[10, 5]], "AAAAA"),
+    patch(3, 100, []),
+    packed([session("entre deux images")]),
+    patch(4, 120, [[0, 2], [100, 20]], `BB${"C".repeat(20)}`),
+    patch(5, 50, [[49, 1]], "D"),
+    patch(6, 50, []),
+  );
+  const expected = [
+    ...raw([SMALL[0]!, BASE]), shown(2, two), shown(3, two), ...raw([session("entre deux images")]), shown(4, four), shown(5, five), shown(6, five),
+  ];
+  for (let cut = 0; cut <= all.length; cut++) {
+    const run = watch([all.subarray(0, cut), all.subarray(cut)], PATCH);
+    await expect(run.result).resolves.toBeNull();
+    deepStrictEqual(run.events, expected, `cut at byte ${cut}`);
+  }
+  const byByte = watch(chunked(all, 1), PATCH);
+  await expect(byByte.result).resolves.toBeNull();
+  deepStrictEqual(byByte.events, expected);
+  const adjacent = Array.from({ length: BROWSER_PATCH_MAX_RANGES }, (_, at): [number, number] => [at, 1]);
+  const most = watch([join(packed([BASE]), patch(2, 100, adjacent, "E".repeat(adjacent.length)))], PATCH);
+  await expect(most.result).resolves.toBeNull();
+  deepStrictEqual(most.events.at(-1), shown(2, Buffer.from(BASE_BYTES).fill("E", 0, adjacent.length)));
+});
+
+test("v2: a patch without its base, with other dimensions or with bad ranges rejects at once and cancels the body", async () => {
+  const refused: [string, Uint8Array][] = [
+    ["other base", patch(2, 100, [], "", { base: 9 })],
+    ["same sequence as its base", patch(1, 100, [], "", { base: 1 })],
+    ["other width", patch(2, 100, [], "", { data: { ...meta(2), width: 1281 } })],
+    ["other height", patch(2, 100, [], "", { data: { ...meta(2), height: 801 } })],
+    ["size past the limit", patch(2, BROWSER_FRAME_MAX_BYTES + 1, [])],
+    ["no size", patch(2, 100, [], "", { size: 0 })],
+    ["too many ranges", patch(2, 100, Array.from({ length: BROWSER_PATCH_MAX_RANGES + 1 }, (_, at) => [at, 1]), "E".repeat(65))],
+    ["overlapping ranges", patch(2, 100, [[10, 5], [12, 5]], "EEEEEEEEEE")],
+    ["unsorted ranges", patch(2, 100, [[20, 5], [10, 5]], "EEEEEEEEEE")],
+    ["range past the size", patch(2, 100, [[98, 5]], "EEEEE")],
+    ["empty range", patch(2, 100, [[10, 0]])],
+    ["negative offset", patch(2, 100, [[-1, 2]], "EE")],
+    ["fractional offset", patch(2, 100, [[1.5, 2]], "EE")],
+    ["range that is not a pair", patch(2, 100, [[10, 2, 1]] as never, "EE")],
+    ["ranges that are not a list", patch(2, 100, {} as never)],
+    ["length other than the ranges", patch(2, 100, [[10, 5]], "EEEEEE")],
+    ["growth with a hole at the end", patch(2, 120, [[100, 10]], "EEEEEEEEEE")],
+    ["growth with a hole past the base", patch(2, 120, [[110, 10]], "EEEEEEEEEE")],
+  ];
+  for (const [label, bytes] of refused) {
+    const run = watch([packed([SMALL[0]!, BASE]), bytes], { ...PATCH, ending: "open" });
+    await expect(run.result, label).rejects.toThrow();
+    deepStrictEqual(run.events, raw([SMALL[0]!, BASE]), label);
+    expect(run.sent.cancelled, label).toBe(true);
+  }
+  const v1 = watch([packed([BASE]), patch(2, 100, [])], { ...BINARY, ending: "open" });
+  await expect(v1.result, "a patch on v1").rejects.toThrow();
+  expect(v1.sent.cancelled).toBe(true);
+});
+
+test("v2: a new stream never patches from the frames of an earlier one", async () => {
+  const first = watch([packed([SMALL[0]!, BASE])], PATCH);
+  await expect(first.result).resolves.toBeNull();
+  const again = watch([packed([SMALL[0]!]), patch(2, 100, [])], { ...PATCH, ending: "open" });
+  await expect(again.result).rejects.toThrow();
+  deepStrictEqual(again.events, raw([SMALL[0]!]));
+  expect(again.sent.cancelled).toBe(true);
 });

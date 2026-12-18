@@ -9,8 +9,8 @@ const root = join(import.meta.dirname, "..");
 const ENTRY = `
 import { createElement } from "react";
 import { createRoot } from "react-dom/client";
-import { binaryEvent, largePng } from "./tests/fixtures/browser-frame";
-import { BROWSER_STREAM_BINARY } from "./server/src/browser-session-transport";
+import { binaryEvent, largePng, patchEvent } from "./tests/fixtures/browser-frame";
+import { BROWSER_STREAM_BINARY, BROWSER_STREAM_PATCH } from "./server/src/browser-session-transport";
 import { BrowserSessionCard } from "./src/browser-session/index.tsx";
 
 const calls = [];
@@ -37,7 +37,7 @@ window.fetch = async (url, init = {}) => {
     streams[id] = entry;
     const body = new ReadableStream({ start(controller) { entry.controller = controller; } });
     init.signal?.addEventListener("abort", () => { entry.aborted = true; entry.controller.error(new DOMException("aborted", "AbortError")); });
-    return new Response(body, { headers: { "content-type": window.__binary ? BROWSER_STREAM_BINARY : "text/event-stream" } });
+    return new Response(body, { headers: { "content-type": window.__binary === "v2" ? BROWSER_STREAM_PATCH : window.__binary ? BROWSER_STREAM_BINARY : "text/event-stream" } });
   }
   if (kind === "browser-sessions") {
     const failure = state.failures.shift();
@@ -92,6 +92,7 @@ window.__bsp = {
   send(id, event, data) { streams[id].controller.enqueue(window.__binary ? binaryEvent(event, data) : new TextEncoder().encode("event: " + event + "\\ndata: " + JSON.stringify(data) + "\\n\\n")); },
   frame(id, seq, color) { this.send(id, "frame", { frameSeq: seq, width: 640, height: 400, capturedAt: seq, png: frame(color) }); },
   largePng,
+  patch(id, seq, from, to) { streams[id].controller.enqueue(patchEvent(seq, from, to)); },
   big(id, seq, png) { this.send(id, "frame", { frameSeq: seq, width: 1280, height: 800, capturedAt: seq, png }); },
   unmount: () => app.unmount(),
   remount: (threadId = "mino") => { app = createRoot(document.getElementById("root")); render(threadId); },
@@ -142,6 +143,7 @@ type Harness = {
   end(id: string): void;
   send(id: string, event: string, data: unknown): void;
   frame(id: string, seq: number, color: string): void;
+  patch(id: string, seq: number, from: string, to: string): void;
   largePng(color: string): string;
   big(id: string, seq: number, png: string): void;
   unmount(): void;
@@ -161,7 +163,7 @@ async function open(
   page: Page,
   sessions: unknown[],
   spacer = 0,
-  options: { signals?: boolean; unavailable?: boolean; held?: boolean; useCache?: boolean; cachedUnavailable?: boolean; deferMount?: boolean; binary?: boolean } = {},
+  options: { signals?: boolean; unavailable?: boolean; held?: boolean; useCache?: boolean; cachedUnavailable?: boolean; deferMount?: boolean; binary?: boolean | "v2" } = {},
 ) {
   const { signals = false, unavailable = false, held = false, useCache = false, cachedUnavailable = false, deferMount = false, binary = false } = options;
   const { js, css } = await harness();
@@ -173,7 +175,7 @@ async function open(
           body: `<!doctype html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><style>${css}
 body{margin:0;font-family:sans-serif}#scroller{height:600px;overflow:auto;padding:0 16px}</style></head>
 <body><div id="scroller"><div style="height:${spacer}px"></div><div id="root"></div><div style="height:40px"></div></div>
-<script>window.__seed = ${JSON.stringify(sessions)}; window.__signals = ${signals}; window.__unavailable = ${unavailable}; window.__held = ${held}; window.__useCache = ${useCache}; window.__cachedUnavailable = ${cachedUnavailable}; window.__deferMount = ${deferMount}; window.__binary = ${binary};</script><script type="module" src="/__bsp/card.js"></script></body></html>`,
+<script>window.__seed = ${JSON.stringify(sessions)}; window.__signals = ${signals}; window.__unavailable = ${unavailable}; window.__held = ${held}; window.__useCache = ${useCache}; window.__cachedUnavailable = ${cachedUnavailable}; window.__deferMount = ${deferMount}; window.__binary = ${JSON.stringify(binary)};</script><script type="module" src="/__bsp/card.js"></script></body></html>`,
         }),
   );
   await page.goto(`${ORIGIN}/`);
@@ -813,4 +815,19 @@ test("a browser without native base64 or bitmap support displays a large binary 
   const image = preview(page).getByRole("img", { name: "Écran de la session s1, trame 1" });
   await expect(image).toHaveJSProperty("tagName", "IMG");
   await expect.poll(() => middleRgb(image)).toBe("255,0,0");
+});
+
+test("the conversation preview paints v2 changes on the same stream and clears the image on a thread switch", async ({ page }) => {
+  await open(page, [session("s1", "w1")], 0, { binary: "v2" });
+  await expect.poll(() => streams(page)).toEqual({ s1: "open" });
+  const image = preview(page).getByRole("img");
+  await run(page, (bsp) => bsp.big("s1", 1, bsp.largePng("#ff0000")));
+  await expect.poll(() => middleRgb(image)).toBe("255,0,0");
+  await run(page, (bsp) => bsp.patch("s1", 2, bsp.largePng("#ff0000"), bsp.largePng("#00ff00")));
+  await expect.poll(() => middleRgb(image)).toBe("0,255,0");
+  await expect(image).toHaveAccessibleName("Écran de la session s1, trame 2");
+  expect((await calls(page)).filter((call) => call.path.includes("/stream"))).toHaveLength(1);
+  await run(page, (bsp) => bsp.render("th_autre"));
+  await expect.poll(() => streams(page)).toEqual({ s1: "aborted" });
+  await expect(image).toHaveCount(0);
 });
