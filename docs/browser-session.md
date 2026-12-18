@@ -254,7 +254,7 @@ Le droit permanent reste coupé par défaut. Sans lui, le propriétaire peut con
 
 1. Ouvrir **Votre PC**. Sous **Clé d’accès de ce téléphone**, toucher **Préparer une clé d’accès**, puis **Créer la clé d’accès**.
 2. Confirmer avec Face ID, Touch ID ou le code du téléphone.
-3. Le téléphone affiche une **référence à comparer**, par exemple `K7QF-2M9X`. Elle n’est pas secrète : elle sert seulement à reconnaître cette demande. La demande vaut 10 minutes.
+3. Le téléphone affiche une **référence à comparer**, par exemple `K7QF-2M9X`. Gardez cet écran ouvert. Seule la réponse à la création de la clé affiche cette référence sur le téléphone. Si vous fermez cet écran ou si une autre page a créé la clé, ne validez rien. Refusez la demande sur le PC ou attendez son expiration après 10 minutes avant de recommencer.
 
 **Valider la clé, une fois, au choix.**
 
@@ -284,9 +284,9 @@ Routes `POST` JSON, avec le cookie du client web, `X-Mino-Web: 1` et l’origine
 
 | Route | Corps | Réponse |
 | --- | --- | --- |
-| `/m/access-key/status` | `{}` | `{ state: 'absent' }`, `{ state: 'pending', reference, expiresAt }` ou `{ state: 'valid', reference }` |
+| `/m/access-key/status` | `{}` | `{ state: 'absent' }`, `{ state: 'pending', expiresAt }` ou `{ state: 'valid' }` |
 | `/m/access-key/options` | `{}` | `{ state: 'options', ceremonyId, options }` pour `startRegistration` |
-| `/m/access-key/register` | `{ ceremonyId, response }` | `{ state: 'pending', reference, expiresAt }` |
+| `/m/access-key/register` | `{ ceremonyId, response }` | `{ state: 'registered', reference, expiresAt }` |
 | `/m/browser-sessions/confirm-options` | `{ botId, threadId, sessionId, instance }` | `{ state: 'confirm_options', ceremonyId, options }` pour `startAuthentication` |
 | `/m/browser-sessions/confirm` | `{ ceremonyId, response }` | `{ state: 'control', controlId, sessionId, viewport, frame }` |
 

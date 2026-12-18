@@ -16,7 +16,6 @@ type Purpose = { kind: 'register' } | { kind: 'confirm'; credentialId: string; b
 type Ceremony = { id: string; deviceId: string; space: string; origin: string; challenge: string; expiresAt: number } & Purpose;
 type RelyingParty = { origin: string; rpID: string };
 
-/** Loaded on the first ceremony: a server without phones never reads the WebAuthn library. */
 const webauthn = () => import('@simplewebauthn/server');
 
 /** A DNS name of letters, digits and dashes, as a WebAuthn relying party needs it. An IP address has no passkey. */
@@ -37,10 +36,6 @@ const NO_DNS_NAME = 'Les clés d’accès demandent une adresse HTTPS avec un no
 const refused = (message = NOT_RECOGNIZED) => new DeviceError(403, 'access_key_refused', message);
 const stale = () => new DeviceError(409, 'access_key_stale', STALE);
 
-/**
- * Checks what the phone's browser says it signed, before any verification: the page of this server, in no frame of
- * another site. The library checks the signature, the challenge, the origin and the relying party again.
- */
 function sameOriginPage(clientDataJSON: string, type: 'webauthn.create' | 'webauthn.get', origin: string): void {
   let data: z.infer<typeof ClientDataSchema>;
   try {
@@ -53,16 +48,11 @@ function sameOriginPage(clientDataJSON: string, type: 'webauthn.create' | 'webau
   }
 }
 
-/**
- * The challenges in memory: one per device, at most `MAX_CEREMONIES`, each for one minute. `take` removes a challenge
- * before it is checked, so a second answer, or one past its minute, finds nothing.
- */
 class Ceremonies {
   private readonly items = new Map<string, Ceremony>();
 
   constructor(private readonly devices: Devices, private readonly now: () => number) {}
 
-  /** Drops the challenges of a device that lost its access or changed its key. */
   sweep() {
     for (const item of this.items.values()) {
       const keyChanged = item.kind === 'confirm' && this.devices.validKey(item.deviceId, item.origin)?.credentialId !== item.credentialId;
@@ -92,7 +82,6 @@ class Ceremonies {
   }
 }
 
-/** Verifies a new passkey made with user verification on this phone. */
 async function verifyNewKey(rp: RelyingParty, ceremony: Ceremony, input: z.infer<typeof AccessKeyRegisterSchema>) {
   const { response } = input;
   if (response.authenticatorAttachment === 'cross-platform') throw refused('Créez la clé d’accès sur ce téléphone, pas sur un autre appareil.');
@@ -111,7 +100,6 @@ async function verifyNewKey(rp: RelyingParty, ceremony: Ceremony, input: z.infer
 
 type StoredKey = { credentialId: string; publicKey: Uint8Array; counter: number };
 
-/** Verifies one signature by `key`, with user verification, and returns its new counter. */
 async function verifySignature(rp: RelyingParty, ceremony: Ceremony, key: StoredKey, input: z.infer<typeof PhoneBrowserConfirmSchema>) {
   const { response } = input;
   if (response.id !== key.credentialId) throw refused('Cette clé d’accès n’est pas celle que le PC a validée pour ce téléphone.');
@@ -129,11 +117,10 @@ async function verifySignature(rp: RelyingParty, ceremony: Ceremony, key: Stored
   return verified.authenticationInfo.newCounter;
 }
 
-/** The key as its phone sees it: a request nobody validated in time is gone. */
 function statusOf(key: AccessKeyView | null): AccessKeyReply {
   if (!key || key.state === 'expired') return { ok: true, state: 'absent' };
-  if (key.state === 'valid') return { ok: true, state: 'valid', reference: key.reference };
-  return { ok: true, state: 'pending', reference: key.reference, expiresAt: key.expiresAt };
+  if (key.state === 'valid') return { ok: true, state: 'valid' };
+  return { ok: true, state: 'pending', expiresAt: key.expiresAt };
 }
 
 /**
@@ -152,12 +139,11 @@ export function createAccessKeys(options: { devices: Devices; publicUrl: string;
   }
 
   return {
-    /** The origin a key belongs to, or null when this server's address can carry no passkey. */
     origin: rp?.origin ?? null,
-    status: (deviceId: string) => statusOf(devices.accessKey(deviceId)),
+    status: (deviceId: string) => statusOf(devices.accessKey(deviceId, relyingParty().origin)),
     async registrationOptions(device: { id: string; name: string }): Promise<AccessKeyReply> {
       const { origin, rpID } = relyingParty();
-      const key = devices.accessKey(device.id);
+      const key = devices.accessKey(device.id, origin);
       if (key && key.state !== 'expired') throw new DeviceError(409, 'access_key_exists', EXISTS);
       const optionsJSON = await (await webauthn()).generateRegistrationOptions({
         rpName: 'Mino', rpID, userName: device.name, userID: randomBytes(16), challenge: randomBytes(32), timeout: CEREMONY_MS,
@@ -167,7 +153,6 @@ export function createAccessKeys(options: { devices: Devices; publicUrl: string;
       const ceremonyId = ceremonies.put(device.id, origin, optionsJSON.challenge, { kind: 'register' });
       return { ok: true, state: 'options', ceremonyId, options: { ...optionsJSON } };
     },
-    /** Records a verified new passkey as waiting for the owner. */
     async register(deviceId: string, input: unknown, assertAuthorized: () => void): Promise<AccessKeyReply> {
       const parsed = AccessKeyRegisterSchema.safeParse(input);
       if (!parsed.success) throw new DeviceError(422, 'bad_input', 'Réponse de clé d’accès incomplète.');
@@ -176,9 +161,8 @@ export function createAccessKeys(options: { devices: Devices; publicUrl: string;
       const credential = await verifyNewKey(party, ceremony, parsed.data);
       assertAuthorized();
       const { id: credentialId, publicKey, counter } = credential;
-      return { ok: true, state: 'pending', ...devices.addPendingKey({ deviceId, credentialId, publicKey, counter, origin: party.origin }) };
+      return { ok: true, state: 'registered', ...devices.addPendingKey({ deviceId, credentialId, publicKey, counter, origin: party.origin }) };
     },
-    /** A challenge for one takeover of `binding`, signed by the validated key of this phone. */
     async confirmOptions(deviceId: string, binding: KeyBinding) {
       const { origin, rpID } = relyingParty();
       const key = devices.validKey(deviceId, origin);
@@ -191,10 +175,6 @@ export function createAccessKeys(options: { devices: Devices; publicUrl: string;
       const ceremonyId = ceremonies.put(deviceId, origin, optionsJSON.challenge, { kind: 'confirm', credentialId: key.credentialId, binding });
       return { ceremonyId, options: { ...optionsJSON } };
     },
-    /**
-     * Verifies one confirmation: the challenge it answers, a signature by the validated key with user verification, and a
-     * counter that moves once. Returns the session it was asked for, never a token.
-     */
     async confirm(deviceId: string, input: unknown, assertAuthorized: () => void): Promise<{ credentialId: string; binding: KeyBinding }> {
       const parsed = PhoneBrowserConfirmSchema.safeParse(input);
       if (!parsed.success) throw new DeviceError(422, 'bad_input', 'Confirmation incomplète.');
@@ -205,7 +185,7 @@ export function createAccessKeys(options: { devices: Devices; publicUrl: string;
       if (!key || key.credentialId !== ceremony.credentialId) throw refused(KEY_CHANGED);
       const counter = await verifySignature(party, ceremony, key, parsed.data);
       assertAuthorized();
-      if (!devices.recordKeyUse(deviceId, key.credentialId, key.counter, counter)) {
+      if (!devices.compareAndSetKeyCounter(deviceId, key.credentialId, key.counter, counter)) {
         throw new DeviceError(409, 'access_key_stale', 'La clé d’accès a changé ou une autre confirmation est passée avant celle-ci.');
       }
       return { credentialId: key.credentialId, binding: ceremony.binding };

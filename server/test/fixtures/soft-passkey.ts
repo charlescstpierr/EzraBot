@@ -9,7 +9,6 @@ function head(major: number, n: number): Buffer {
   const out = Buffer.alloc(5); out[0] = (major << 5) | 26; out.writeUInt32BE(n, 1); return out;
 }
 
-/** The few CBOR items a WebAuthn attestation needs: integers, text, bytes and maps. */
 function cbor(value: Cbor): Buffer {
   if (typeof value === 'number') return value >= 0 ? head(0, value) : head(1, -1 - value);
   if (typeof value === 'string') { const bytes = Buffer.from(value, 'utf8'); return Buffer.concat([head(3, bytes.length), bytes]); }

@@ -11,13 +11,9 @@ import {
 
 const HEARTBEAT_TTL_MS = 10_000;
 /** The longest takeover one access key confirmation gives, heartbeats or not. */
-export const KEY_HOLD_MS = 5 * 60_000;
+export const MAX_KEY_HOLD_MS = 5 * 60_000;
 const ENDED_KEPT = 64;
 
-/**
- * Why this phone holds the session: the right the PC gave it, or one confirmation with its access key, for this
- * session only and until `until`.
- */
 type Authority = { readonly kind: 'permanent' } | { readonly kind: 'key'; readonly credentialId: string; readonly until: number };
 
 type Control = {
@@ -88,7 +84,6 @@ export type PhoneBrowserControlOptions = {
   registry: () => BrowserSessionRegistry | undefined;
   /** True while `threadId` is an open conversation of the live Bot `botId`. */
   conversation: (botId: string, threadId: string) => boolean;
-  /** The passkey ceremonies of the phone web client, when this server has them. */
   accessKeys?: AccessKeys;
   onStoreChange: (listener: () => void) => () => void;
   ttlMs?: number;
@@ -341,7 +336,6 @@ function keys(holds: Holds): AccessKeys {
   return accessKeys;
 }
 
-/** A challenge for one takeover of one live session of the thread, for the validated access key of this phone. */
 async function confirmOptions(holds: Holds, caller: Caller, input: unknown): Promise<PhoneBrowserReply> {
   const binding = parseBinding(input);
   openSessionWithRoom(holds, binding);
@@ -350,13 +344,9 @@ async function confirmOptions(holds: Holds, caller: Caller, input: unknown): Pro
   return { ok: true, state: 'confirm_options', ...options };
 }
 
-/**
- * A verified confirmation leads straight to the takeover it named, through the same path as the PC's right. It gives
- * no lasting right and no token: the hold ends at release, on a lost connection, with the key, or after `KEY_HOLD_MS`.
- */
 async function confirm(holds: Holds, caller: Caller, input: unknown, signal: AbortSignal): Promise<PhoneBrowserReply> {
   const proof = await keys(holds).confirm(caller.deviceId, input, caller.assertAuthorized);
-  const authority: Authority = { kind: 'key', credentialId: proof.credentialId, until: holds.now() + KEY_HOLD_MS };
+  const authority: Authority = { kind: 'key', credentialId: proof.credentialId, until: holds.now() + MAX_KEY_HOLD_MS };
   const lost = holds.authorityLost(caller.deviceId, authority);
   if (lost) throw ended(lost);
   return acquire(holds, caller, openSessionWithRoom(holds, proof.binding), authority, signal);
@@ -370,7 +360,11 @@ function release(holds: Holds, caller: Caller, input: unknown): PhoneBrowserRepl
   return { ok: true, state: 'released' };
 }
 
-/** True when the device holds a validated access key for the configured public origin. */
+function controlRefused(path: string): DeviceError {
+  const inControl = path === '/m/browser-sessions/input' || path === '/m/browser-sessions/heartbeat';
+  return new DeviceError(403, 'browser_control_refused', inControl ? 'Votre autorisation a été retirée. La main est revenue au Bot.' : NO_RIGHT);
+}
+
 function hasValidKey(options: PhoneBrowserControlOptions, deviceId: string): boolean {
   const origin = options.accessKeys?.origin;
   return origin ? options.devices.validKey(deviceId, origin) !== null : false;
@@ -393,7 +387,7 @@ export function createPhoneBrowserControl(options: PhoneBrowserControlOptions) {
         return confirmOptions(holds, caller, input);
       }
       if (path === '/m/browser-sessions/confirm') return confirm(holds, caller, input, signal);
-      if (!permanent && !keyed) throw new DeviceError(403, 'browser_control_refused', NO_RIGHT);
+      if (!permanent && !keyed) throw controlRefused(path);
       if (path === '/m/browser-sessions/list') return list(holds, caller, input, permanent ? 'permanent' : 'key');
       if (path === '/m/browser-sessions/acquire') {
         if (!permanent) throw new DeviceError(403, 'access_key_required', 'Confirmez cette prise de main avec la clé d’accès de ce téléphone.');

@@ -26,7 +26,6 @@ const keyView = (key: KeyRow, at: number): AccessKeyView => ({
   state: key.state === 'pending' && key.expires <= at ? 'expired' : key.state, reference: key.reference, expiresAt: new Date(key.expires).toISOString(),
 });
 const REFERENCE_LETTERS = 'ABCDEFGHJKMNPQRSTVWXYZ23456789';
-/** Eight letters in two groups, about 39 bits: no secret, only a way to tell one request from another. */
 function newReference(): string {
   const letters = Array.from({ length: 8 }, () => REFERENCE_LETTERS[randomInt(0, REFERENCE_LETTERS.length)]).join('');
   return `${letters.slice(0, 4)}-${letters.slice(4)}`;
@@ -179,10 +178,14 @@ export function openDevices(options: { path: string; spaceId: string; publicUrl:
       });
       changed();
     },
-    /** The access key of an active device, as its phone and the PC show it. `expired`: a request nobody validated in time. */
-    accessKey(deviceId: string): AccessKeyView | null {
+    accessKey(deviceId: string, origin?: string): AccessKeyView | null {
       const key = keyRow(deviceId);
-      return key && active(row(deviceId)) ? keyView(key, now()) : null;
+      if (!key || !active(row(deviceId))) return null;
+      const view = keyView(key, now());
+      if (origin && key.origin !== origin && view.state !== 'expired') {
+        throw new DeviceError(409, 'access_key_origin', 'Clé liée à une autre adresse. Retirez-la sur la page Téléphones du PC, puis recréez-la.');
+      }
+      return view;
     },
     /**
      * Records a new key of an active device as waiting for validation. A device keeps one key: a key in use or still
@@ -203,7 +206,6 @@ export function openDevices(options: { path: string; spaceId: string; publicUrl:
       changed();
       return { reference, expiresAt: new Date(expires).toISOString() };
     },
-    /** Validates the waiting key of this device when `reference` is the one it shows. */
     validateAccessKey(deviceId: string, reference: string): void {
       const key = keyRow(deviceId);
       if (key?.state === 'valid') throw new DeviceError(409, 'access_key_stale', 'Cette clé d’accès est déjà validée.');
@@ -216,14 +218,12 @@ export function openDevices(options: { path: string; spaceId: string; publicUrl:
       db.prepare('DELETE FROM access_keys WHERE device_id=? AND space=?').run(deviceId, options.spaceId);
       changed();
     },
-    /** The validated key of an active device of this space, for this server's origin. */
     validKey(deviceId: string, origin: string): { credentialId: string; publicKey: Uint8Array; counter: number } | null {
       const key = keyRow(deviceId);
       if (!key || key.state !== 'valid' || key.origin !== origin || !active(row(deviceId))) return null;
       return { credentialId: key.credential_id, publicKey: key.public_key, counter: key.counter };
     },
-    /** Records the counter of one confirmation. False when the key changed, or another confirmation came first. */
-    recordKeyUse(deviceId: string, credentialId: string, previous: number, next: number): boolean {
+    compareAndSetKeyCounter(deviceId: string, credentialId: string, previous: number, next: number): boolean {
       return Number(db.prepare("UPDATE access_keys SET counter=? WHERE device_id=? AND space=? AND credential_id=? AND state='valid' AND counter=?")
         .run(next, deviceId, options.spaceId, credentialId, previous).changes) === 1;
     },

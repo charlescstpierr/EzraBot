@@ -22,16 +22,17 @@ const time = (iso: string) => new Date(iso).toLocaleTimeString('fr-CA', { hour: 
  * The access key of this phone: created here with the phone's own lock, then validated by the owner on the PC or in its
  * terminal after comparing the reference. The phone alone never validates it.
  */
-export function AccessKeyCard({ client }: { client: AccessKeyClient }) {
+export function AccessKeyCard({ client, onValidated }: { client: AccessKeyClient; onValidated(): void }) {
+  const [registration, setRegistration] = useState<Extract<AccessKeyReply, { state: 'registered' }>>();
   const [view, setView] = useState<KeyView>({ kind: 'loading' });
   const load = useCallback(async (message?: string) => {
     if (!await passkeys.supported()) { setView({ kind: 'unsupported' }); return; }
     try {
-      setView({ kind: 'key', reply: await client.status(), ...(message ? { message } : {}) });
+      setView({ kind: 'key', reply: await client.status(onValidated), ...(message ? { message } : {}) });
     } catch (error) {
       setView({ kind: 'key', reply: { ok: true, state: 'absent' }, message: failure(error) });
     }
-  }, [client]);
+  }, [client, onValidated]);
   useEffect(() => { void load(); }, [load]);
   const pending = view.kind === 'key' && view.reply.state === 'pending';
   useEffect(() => {
@@ -47,7 +48,10 @@ export function AccessKeyCard({ client }: { client: AccessKeyClient }) {
   const create = (prepared: Prepared) => {
     const created = registerKey(client, passkeys, prepared);
     setView({ kind: 'working', status: 'Confirmez avec Face ID, Touch ID ou le code du téléphone.' });
-    created.then(() => void load(), error => void load(failure(error)));
+    created.then(reply => {
+      setRegistration(reply);
+      setView({ kind: 'key', reply: { ok: true, state: 'pending', expiresAt: reply.expiresAt } });
+    }, error => void load(failure(error)));
   };
 
   return (
@@ -74,19 +78,25 @@ export function AccessKeyCard({ client }: { client: AccessKeyClient }) {
               <Button title="Préparer une clé d’accès" onPress={prepare} />
             </View>
           )}
-          {view.reply.state === 'pending' && (
+          {view.reply.state === 'pending' && registration?.expiresAt !== view.reply.expiresAt && (
+            <Text style={s.text} accessibilityRole="alert">
+              Une demande est en attente. Ne la validez pas sans la référence affichée à la création.
+              Refusez-la sur le PC ou attendez son expiration à {time(view.reply.expiresAt)} avant de recommencer.
+            </Text>
+          )}
+          {view.reply.state === 'pending' && registration?.expiresAt === view.reply.expiresAt && (
             <View>
               <Text style={s.text}>Référence à comparer :</Text>
-              <Text style={[s.heading, { letterSpacing: 2, marginVertical: 8 }]} accessibilityLabel={`Référence ${view.reply.reference.split('').join(' ')}`}>{view.reply.reference}</Text>
+              <Text style={[s.heading, { letterSpacing: 2, marginVertical: 8 }]} accessibilityLabel={`Référence ${registration.reference.split('').join(' ')}`}>{registration.reference}</Text>
               <Text style={s.text}>
-                Sur la page Téléphones du PC, ou dans le terminal du PC, validez la clé seulement si la même référence s’affiche.
+                Gardez cet écran ouvert. Validez la clé sur la page Téléphones ou dans le terminal du PC seulement si la même référence s’affiche.
                 Demande valable jusqu’à {time(view.reply.expiresAt)}.
               </Text>
             </View>
           )}
           {view.reply.state === 'valid' && (
             <Text style={s.text}>
-              Clé d’accès validée ({view.reply.reference}). Quand le Bot ouvre un navigateur dans un fil, « Confirmer et prendre la main » vous donne
+              Clé d’accès validée. Quand le Bot ouvre un navigateur dans un fil, « Confirmer et prendre la main » vous donne
               cette session pour 5 minutes au plus. Le PC peut retirer la clé sur sa page Téléphones.
             </Text>
           )}

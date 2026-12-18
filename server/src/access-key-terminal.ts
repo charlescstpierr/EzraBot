@@ -29,7 +29,7 @@ const time = (iso: string) => new Date(iso).toLocaleString('fr-CA', { dateStyle:
  * reference again. One conditional statement changes the key, only if it still waits, in time, for an active device.
  * Returns the exit code.
  */
-export async function validateFromTerminal(path: string, terminal: Terminal, now = Date.now): Promise<number> {
+export async function validateFromTerminal(path: string, terminal: Terminal, now = Date.now): Promise<0 | 1 | 2> {
   const refusal = refuseDatabase(path);
   if (refusal) { terminal.print(refusal); return 2; }
   const db = new DatabaseSync(path);
@@ -39,7 +39,9 @@ export async function validateFromTerminal(path: string, terminal: Terminal, now
       terminal.print('Cette base ne contient aucune clé d’accès. Mettez Mino à jour, puis créez la clé depuis le téléphone.');
       return 1;
     }
-    const pending = pendingAccessKeys(db, now());
+    const pending = pendingAccessKeys(db, now()).map(key => ({
+      ...key, deviceName: key.deviceName.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, ' '),
+    }));
     if (pending.length === 0) { terminal.print('Aucune clé d’accès n’attend de validation. Rien n’a changé.'); return 1; }
     terminal.print('Clés d’accès en attente :');
     pending.forEach((key, index) => {

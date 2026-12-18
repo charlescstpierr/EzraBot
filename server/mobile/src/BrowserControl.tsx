@@ -21,7 +21,7 @@ type ThreadBrowsers =
   | { kind: 'error'; message: string }
   | { kind: 'sessions'; authority: 'permanent' | 'key'; sessions: PhoneBrowserSession[] };
 
-function useThreadBrowsers(client: BrowserControlClient, { botId, threadId }: ThreadScope, enabled: boolean): ThreadBrowsers {
+function useThreadBrowsers(client: BrowserControlClient, { botId, threadId }: ThreadScope, enabled: boolean, keyRevision?: number): ThreadBrowsers {
   const [state, setState] = useState<ThreadBrowsers>({ kind: 'loading' });
   useEffect(() => {
     setState({ kind: 'loading' });
@@ -55,17 +55,17 @@ function useThreadBrowsers(client: BrowserControlClient, { botId, threadId }: Th
       if (next === 'active') void tick();
     });
     return () => { stopped = true; clearTimeout(timer); abort?.abort(); sub.remove(); };
-  }, [client, botId, threadId, enabled]);
+  }, [client, botId, threadId, enabled, keyRevision]);
   return state;
 }
 
-type BrowserProps = { client: BrowserControlClient; online: boolean };
+type BrowserProps = { client: BrowserControlClient; online: boolean; keyRevision?: number | undefined };
 
 export function ThreadBrowser({ client, bot, online }: BrowserProps & { bot: MobileBot }) {
   return <ScopedBrowser online={online} client={client} scope={{ botId: bot.id, threadId: bot.id }} />;
 }
 
-export function BrowserPicker({ client, bots, online }: BrowserProps & { bots: MobileBot[] }) {
+export function BrowserPicker({ client, bots, online, keyRevision }: BrowserProps & { bots: MobileBot[] }) {
   const [selected, select] = useState<string | null>(null);
   const options = browserThreads(bots);
   const chosen = options.find(option => option.threadId === selected) ?? options.find(option => option.threadId === 'mino') ?? options[0];
@@ -78,17 +78,17 @@ export function BrowserPicker({ client, bots, online }: BrowserProps & { bots: M
           <Button key={option.threadId} title={option.label} solid={option === chosen} onPress={() => select(option.threadId)} />
         ))}
       </ScrollView>
-      <ScopedBrowser online={online} key={chosen.threadId} client={client} scope={{ botId: chosen.botId, threadId: chosen.threadId }} showStatus />
+      <ScopedBrowser keyRevision={keyRevision} online={online} key={chosen.threadId} client={client} scope={{ botId: chosen.botId, threadId: chosen.threadId }} showStatus />
     </View>
   );
 }
 
 type Taking = { session: PhoneBrowserSession; acquire?: Acquire };
 
-function ScopedBrowser({ client, scope, showStatus, online }: BrowserProps & { scope: ThreadScope; showStatus?: boolean }) {
+function ScopedBrowser({ client, scope, showStatus, online, keyRevision }: BrowserProps & { scope: ThreadScope; showStatus?: boolean }) {
   const [taking, setTaking] = useState<Taking | null>(null);
   const [confirming, setConfirming] = useState<PhoneBrowserSession | null>(null);
-  const browsers = useThreadBrowsers(client, scope, online && !taking && !confirming);
+  const browsers = useThreadBrowsers(client, scope, online && !taking && !confirming, keyRevision);
   if (taking) {
     return <BrowserControlSheet client={client} scope={scope} session={taking.session} acquire={taking.acquire} close={() => setTaking(null)} />;
   }
@@ -111,8 +111,8 @@ function ThreadBrowserBar({ sessions, keyed, take }: { sessions: PhoneBrowserSes
   return (
     <View style={styles.bar}>
       {sessions.map(session => (
-        <View key={`${session.sessionId}:${session.instance}`} style={styles.barRow}>
-          <View style={{ flex: 1, minWidth: 0 }}>
+        <View key={`${session.sessionId}:${session.instance}`} style={[styles.barRow, keyed && styles.keyRow]}>
+          <View style={keyed ? undefined : { flex: 1, minWidth: 0 }}>
             <Text numberOfLines={1} style={styles.barTitle}>Navigateur du fil{session.host ? ` · ${session.host}` : ''}</Text>
             <Text style={s.muted}>{sessionStatus(session)}</Text>
           </View>
@@ -130,10 +130,6 @@ function ThreadBrowserBar({ sessions, keyed, take }: { sessions: PhoneBrowserSes
 
 type Confirming = { kind: 'checking' } | { kind: 'ready'; prepared: Prepared } | { kind: 'refused'; message: string };
 
-/**
- * One takeover confirmed with this phone's access key. The PC prepares a challenge for this session only; the press on
- * « Confirmer » opens the passkey prompt and, once the PC verified it, the control sheet.
- */
 function KeyConfirmSheet({ client, scope, session, cancel, start }: {
   client: BrowserControlClient; scope: ThreadScope; session: PhoneBrowserSession; cancel(): void; start(acquire: Acquire): void;
 }) {
@@ -158,7 +154,7 @@ function KeyConfirmSheet({ client, scope, session, cancel, start }: {
     <Modal visible animationType="none" onRequestClose={cancel}>
       <View style={[styles.page, { paddingTop: insets.top + 8, paddingBottom: insets.bottom + 8, gap: 12 }]}>
         <View style={s.row}>
-          <Text accessibilityRole="header" style={[s.heading, { flex: 1 }]} numberOfLines={1}>Confirmer la prise de main</Text>
+          <Text accessibilityRole="header" style={[s.heading, { flex: 1 }]}>Confirmer la prise de main</Text>
           <Button title="Annuler" label="Annuler et laisser la main au Bot" onPress={cancel} />
         </View>
         {state.kind === 'checking' && <Text style={s.text} accessibilityLiveRegion="polite">Le PC prépare la confirmation…</Text>}
@@ -280,6 +276,7 @@ function BrowserControlSheet({ client, scope, session, acquire, close }: {
 const styles = StyleSheet.create({
   bar: { paddingHorizontal: 16, paddingTop: 6, gap: 6 },
   barRow: { flexDirection: 'row', alignItems: 'center', gap: 12, borderWidth: 1, borderColor: '#e5e5e5', borderRadius: 18, paddingVertical: 8, paddingHorizontal: 12, backgroundColor: '#fafafa' },
+  keyRow: { flexDirection: 'column', alignItems: 'stretch' },
   barTitle: { fontSize: 15, fontWeight: '600', color: '#111' },
   page: { flex: 1, backgroundColor: '#fff', paddingHorizontal: 12, width: '100%', maxWidth: 900, alignSelf: 'center' },
   status: { marginVertical: 8 },

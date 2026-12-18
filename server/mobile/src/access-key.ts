@@ -27,14 +27,17 @@ export function createAccessKeyClient(storage: Pick<Storage, 'readSecret'>, tran
     return value as Reply<S>;
   }
   return {
-    status: () => post('status', {}, ['absent', 'pending', 'valid']),
+    async status(onValidated?: () => void) {
+      const reply = await post('status', {}, ['absent', 'pending', 'valid']);
+      if (reply.state === 'valid') onValidated?.();
+      return reply;
+    },
     options: () => post('options', {}, ['options']),
-    register: (ceremonyId: string, response: unknown) => post('register', { ceremonyId, response }, ['pending']),
+    register: (ceremonyId: string, response: unknown) => post('register', { ceremonyId, response }, ['registered']),
   };
 }
 export type AccessKeyClient = ReturnType<typeof createAccessKeyClient>;
 
-/** A cancelled or impossible passkey prompt, as the phone shows it. */
 function passkeyFailed(error: unknown): never {
   if (error instanceof RemoteError) throw error;
   throw new RemoteError(0, 'access_key_cancelled', 'Confirmation annulée ou impossible sur ce téléphone. La main reste au Bot.');
@@ -50,6 +53,6 @@ export function confirmedAcquire(client: BrowserControlClient, passkeys: Passkey
 }
 
 /** Creates the passkey at once, inside the press, and sends it to the PC, where it waits for the owner. */
-export function registerKey(client: AccessKeyClient, passkeys: Passkeys, prepared: Prepared): Promise<Reply<'pending'>> {
+export function registerKey(client: AccessKeyClient, passkeys: Passkeys, prepared: Prepared): Promise<Reply<'registered'>> {
   return passkeys.create(prepared.options).catch(passkeyFailed).then(response => client.register(prepared.ceremonyId, response));
 }

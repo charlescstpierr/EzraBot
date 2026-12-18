@@ -1,6 +1,3 @@
-// Valide, depuis un terminal du propriétaire, la clé d’accès qu’un téléphone jumelé attend.
-// Usage : node server/tools/validate-access-key.mjs /chemin/absolu/vers/devices.sqlite
-// L’outil n’ouvre aucun port et ne lit aucun secret de connexion. Il demande une saisie humaine.
 import { stdin, stdout, argv, exit } from 'node:process';
 import { createInterface } from 'node:readline/promises';
 import { validateFromTerminal } from '../dist/src/access-key-terminal.js';

@@ -19,7 +19,7 @@ import { loadMascots } from '../src/domain.js';
 import type { Engine } from '../src/engine.js';
 import { createHttpServer } from '../src/http.js';
 import { AccessKeyReplySchema, PhoneBrowserReplySchema } from '../src/mobile-protocol.js';
-import { KEY_HOLD_MS, createPhoneBrowserControl } from '../src/phone-browser-control.js';
+import { MAX_KEY_HOLD_MS, createPhoneBrowserControl } from '../src/phone-browser-control.js';
 import { openStore } from '../src/store.js';
 import { createWorker } from '../src/worker.js';
 import { PUBLIC_LOOKUP, fakeSessionDriver } from './fixtures/fake-session-driver.js';
@@ -38,7 +38,6 @@ async function until(check: () => boolean, ms = 3_000) {
   assert.fail('the condition never held');
 }
 
-/** The DeviceError code a call ends with. */
 async function refusal(call: Promise<unknown>): Promise<string> {
   try {
     await call;
@@ -49,7 +48,6 @@ async function refusal(call: Promise<unknown>): Promise<string> {
   return 'accepted';
 }
 
-/** Devices, keys, sessions and the phone side, on one clock the test moves. */
 function keyRig() {
   const dir = mkdtempSync(join(tmpdir(), 'mino-access-keys-'));
   let clock = 1_800_000_000_000;
@@ -85,7 +83,7 @@ function keyRig() {
   async function enroll(phone: Phone) {
     const options = await registerOptions(phone);
     const pending = await keys.register(phone.id, { ceremonyId: options.ceremonyId, response: phone.passkey.register(options.options) }, phone.caller.assertAuthorized);
-    assert.equal(pending.state, 'pending');
+    assert.equal(pending.state, 'registered');
     return pending;
   }
   async function enrollAndValidate(phone: Phone) {
@@ -133,10 +131,10 @@ test('a phone registers its own passkey with user verification on this site; the
     assert.equal(creation.attestation, 'none');
 
     const pending = await r.keys.register(phone.id, { ceremonyId: options.ceremonyId, response: phone.passkey.register(options.options) }, phone.caller.assertAuthorized);
-    assert.equal(pending.state, 'pending');
+    assert.equal(pending.state, 'registered');
     assert.match(pending.reference, /^[A-Z0-9]{4}-[A-Z0-9]{4}$/);
     assert.equal(Date.parse(pending.expiresAt), 1_800_000_000_000 + ACCESS_KEY_PENDING_MS);
-    assert.deepEqual(r.keys.status(phone.id), pending);
+    assert.deepEqual(r.keys.status(phone.id), { ok: true, state: 'pending', expiresAt: pending.expiresAt });
     assert.deepEqual(r.devices.list()[0]?.accessKey, { state: 'pending', reference: pending.reference, expiresAt: pending.expiresAt });
 
     await r.session();
@@ -214,7 +212,13 @@ test('the owner validates only the matching reference of a waiting key of an act
     assert.equal(await refusal(Promise.resolve().then(() => r.devices.validateAccessKey(phone.id, 'AAAA-BBBB'))), 'access_key_stale');
     assert.equal(r.keys.status(phone.id).state, 'pending');
     r.devices.validateAccessKey(phone.id, pending.reference.toLowerCase().replace('-', ' '));
-    assert.deepEqual(r.keys.status(phone.id), { ok: true, state: 'valid', reference: pending.reference });
+    assert.deepEqual(r.keys.status(phone.id), { ok: true, state: 'valid' });
+    const moved = createAccessKeys({ devices: r.devices, publicUrl: 'https://other.example:4319' });
+    try {
+      assert.throws(() => moved.status(phone.id), /autre adresse/);
+    } finally {
+      moved.close();
+    }
     assert.equal(await refusal(Promise.resolve().then(() => r.devices.validateAccessKey(phone.id, pending.reference))), 'access_key_stale', 'nothing to validate twice');
 
     const late = r.pair('En retard');
@@ -243,12 +247,13 @@ test('the terminal shows the device and reference, needs the reference typed aga
     assert.equal(await validateFromTerminal(r.path, empty), 1);
     assert.match(empty.lines.join('\n'), /Aucune clé d’accès n’attend/);
 
-    const phone = r.pair('Pixel fictif');
+    const phone = r.pair('Pixel fictif\n\u001b[2J\u202Efin');
     const pending = await r.enroll(phone);
     const wrong = terminal(['ZZZZ-ZZZZ']);
     assert.equal(await validateFromTerminal(r.path, wrong, () => 1_800_000_000_000), 1);
     const shown = wrong.lines.join('\n');
     assert.match(shown, /Pixel fictif/);
+    assert.ok(wrong.lines.every(line => !/[\p{Cc}\p{Cf}]/u.test(line)), 'a phone name cannot control the owner terminal');
     assert.ok(shown.includes(pending.reference) && shown.includes(phone.id) && shown.includes(ORIGIN));
     assert.match(shown, /ne correspond pas/);
     assert.equal(r.keys.status(phone.id).state, 'pending');
@@ -386,7 +391,7 @@ test('removing the key, revoking the phone or reaching five minutes ends the hol
     assert.equal(await refusal(phone.call('confirm', { ceremonyId: waiting.ceremonyId, response: phone.passkey.assert(waiting.options) })), 'access_key_stale', 'a removed key takes its open challenges along');
 
     controlId = await r.confirm(phone, binding);
-    for (let spent = 0; spent + 9_000 < KEY_HOLD_MS; spent += 9_000) {
+    for (let spent = 0; spent + 9_000 < MAX_KEY_HOLD_MS; spent += 9_000) {
       r.advance(9_000);
       assert.equal((await phone.call('heartbeat', { controlId, after: 0 })).state, 'control');
     }
@@ -424,7 +429,6 @@ test('a phone with the PC right keeps its usual takeover, and the key leaves tha
   }
 });
 
-/** The phone server and the PC server on a test folder, called through HTTP as the phone web client and the PC page call them. */
 async function httpRig(publicHost = 'mino.test') {
   const dir = mkdtempSync(join(tmpdir(), 'mino-access-keys-http-'));
   const store = openStore({ path: join(dir, 'app.sqlite'), mascots: loadMascots(join(root, 'assets/mascots.json')) });
@@ -497,7 +501,11 @@ test('the phone web client registers through HTTPS routes with its cookie and or
     const passkey = softPasskey('mino.test', r.publicUrl);
     const registered = await r.phone('/m/access-key/register', { ceremonyId: parsed.ceremonyId, response: passkey.register(parsed.options) }, r.web(token));
     assert.equal(registered.status, 200, JSON.stringify(registered.body));
-    assert.equal(registered.body.state, 'pending');
+    assert.equal(registered.body.state, 'registered');
+
+    const other = await r.phone('/m/access-key/status', {}, r.web(token));
+    assert.equal(other.body.state, 'pending');
+    assert.equal('reference' in other.body, false, 'a second browser with the same cookie cannot display the registration reference');
 
     const bearer = { authorization: `Bearer ${token}`, 'x-mino-space': r.devices.spaceId };
     assert.deepEqual([(await r.phone('/m/access-key/options', {}, bearer)).body.code, (await r.phone('/m/browser-sessions/confirm', {}, bearer)).body.code], ['access_key_web_only', 'access_key_web_only']);

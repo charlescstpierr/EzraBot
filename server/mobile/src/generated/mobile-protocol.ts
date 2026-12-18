@@ -146,10 +146,6 @@ export type PhoneBrowserSession = z.infer<typeof PhoneBrowserSessionSchema>;
 const positiveInt = z.number().int().positive();
 export const PhoneBrowserFrameSchema = z.strictObject({ seq: positiveInt, width: positiveInt, height: positiveInt, png: z.string() });
 export type PhoneBrowserFrame = z.infer<typeof PhoneBrowserFrameSchema>;
-/**
- * A WebAuthn ceremony the phone runs with its own passkey: the server keeps the challenge for one minute, for one use, bound
- * to this device, this space and this origin. `options` goes as is to `startRegistration` or `startAuthentication`.
- */
 const ceremonyId = z.string().regex(/^[a-f0-9]{64}$/);
 const base64url = z.string().regex(/^[A-Za-z0-9_-]{1,16384}$/);
 const CeremonyOptionsSchema = z.looseObject({ challenge: base64url });
@@ -176,13 +172,13 @@ export const PhoneBrowserConfirmSchema = z.strictObject({
   }),
 });
 /**
- * The access key of this phone. `reference` is no secret: the owner compares it with the one the PC or the terminal shows
- * before validating the key there. The phone alone never validates its key.
+ * Only the registration response carries the comparison reference. A status read, even with the same cookie, never does.
  */
 export const AccessKeyReplySchema = z.discriminatedUnion('state', [
   z.strictObject({ ok: z.literal(true), state: z.literal('absent') }),
-  z.strictObject({ ok: z.literal(true), state: z.literal('pending'), reference: z.string(), expiresAt: z.string() }),
-  z.strictObject({ ok: z.literal(true), state: z.literal('valid'), reference: z.string() }),
+  z.strictObject({ ok: z.literal(true), state: z.literal('registered'), reference: z.string(), expiresAt: z.string() }),
+  z.strictObject({ ok: z.literal(true), state: z.literal('pending'), expiresAt: z.string() }),
+  z.strictObject({ ok: z.literal(true), state: z.literal('valid') }),
   z.strictObject({ ok: z.literal(true), state: z.literal('options'), ceremonyId, options: CeremonyOptionsSchema }),
 ]);
 export type AccessKeyReply = z.infer<typeof AccessKeyReplySchema>;

@@ -109,7 +109,6 @@ export type Acquire = (signal: AbortSignal) => Promise<Reply<'control'>>;
 export function startControl(options: {
   client: BrowserControlClient; scope: ThreadScope; session: Pick<PhoneBrowserSession, 'sessionId' | 'instance'>;
   onChange(view: ControlView): void; heartbeatMs?: number; heartbeatTimeoutMs?: number;
-  /** How the phone gets the control: the PC right by default, or a confirmation with its access key. */
   acquire?: Acquire;
 }) {
   const { client, scope, session, onChange, heartbeatMs = HEARTBEAT_MS } = options;

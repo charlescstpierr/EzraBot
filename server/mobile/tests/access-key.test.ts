@@ -36,12 +36,12 @@ function fakePasskeys(answer: () => Promise<unknown>) {
 
 test('the phone reads its key state, prepares a key and sends the new passkey; the reply must be the expected one', async () => {
   const { calls, transport } = recordingTransport({
-    '/m/access-key/status': { ok: true, state: 'pending', reference: 'K7QF-2M9X', expiresAt: '2026-12-17T12:10:00.000Z' },
+    '/m/access-key/status': { ok: true, state: 'pending', expiresAt: '2026-12-17T12:10:00.000Z' },
     '/m/access-key/options': { ok: true, state: 'options', ceremonyId, options: { challenge: 'abc', rp: { id: 'pc.example' } } },
-    '/m/access-key/register': { ok: true, state: 'valid', reference: 'K7QF-2M9X' },
+    '/m/access-key/register': { ok: true, state: 'valid' },
   });
   const client = createAccessKeyClient(storage, transport);
-  assert.deepEqual(await client.status(), { ok: true, state: 'pending', reference: 'K7QF-2M9X', expiresAt: '2026-12-17T12:10:00.000Z' });
+  assert.deepEqual(await client.status(), { ok: true, state: 'pending', expiresAt: '2026-12-17T12:10:00.000Z' });
   const prepared = await client.options();
   const { asked, passkeys } = fakePasskeys(async () => ({ id: 'cle' }));
   await assert.rejects(registerKey(client, passkeys, prepared), /réponse inattendue/, 'a new key never comes back validated');
@@ -82,4 +82,15 @@ test('a cancelled prompt or a refused confirmation ends the attempt with its rea
     assert.equal(endsControl(new RemoteError(409, code, '')), true, code);
   }
   assert.match(ACCESS_KEY_FALLBACK, /Safari ou Chrome/);
+});
+
+test('the picker learns of a validated key immediately, with no access while it is pending', async () => {
+  const replies: Record<string, unknown> = { '/m/access-key/status': { ok: true, state: 'pending', expiresAt: '2026-12-17T12:10:00.000Z' } };
+  const client = createAccessKeyClient(storage, recordingTransport(replies).transport);
+  const ready: boolean[] = [];
+  await client.status(() => ready.push(true));
+  assert.equal(ready.length, 0);
+  replies['/m/access-key/status'] = { ok: true, state: 'valid' };
+  await client.status(() => ready.push(true));
+  assert.deepEqual(ready, [true]);
 });
