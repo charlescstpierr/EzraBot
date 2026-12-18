@@ -61,7 +61,7 @@ test('a press point reads the native touch, or the web click that React Native W
 
 test('the client posts each call with the paired session and reads only the expected reply', async () => {
   const calls: { path: string; body: unknown }[] = [];
-  let next: unknown = { ok: true, state: 'list', sessions: [{ sessionId: 's1', instance: 'i1', host: 'example.com', mode: 'observing', mine: false }] };
+  let next: unknown = { ok: true, state: 'list', authority: 'permanent', sessions: [{ sessionId: 's1', instance: 'i1', host: 'example.com', mode: 'observing', mine: false }] };
   const client = createBrowserControlClient(storage, async (used, path, body) => {
     assert.deepEqual(used, session);
     calls.push({ path, body: JSON.parse(body ?? 'null') });
@@ -71,7 +71,7 @@ test('the client posts each call with the paired session and reads only the expe
   next = { ok: true, state: 'released' };
   await client.release('c'.repeat(64));
   await assert.rejects(client.heartbeat('c'.repeat(64), 0), /réponse inattendue/, 'a reply of another kind is refused');
-  next = { ok: true, state: 'list', sessions: [], lease: 'x' };
+  next = { ok: true, state: 'list', authority: 'key', sessions: [], lease: 'x' };
   await assert.rejects(client.list(scope), 'an extra field is refused');
   assert.deepEqual(calls.map(call => call.path), ['/m/browser-sessions/list', '/m/browser-sessions/release', '/m/browser-sessions/heartbeat', '/m/browser-sessions/list']);
   assert.deepEqual(calls[0]?.body, scope);

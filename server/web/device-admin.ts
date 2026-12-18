@@ -2,7 +2,7 @@ import QRCode from 'qrcode';
 import { z } from 'zod';
 import { PairGrantSchema } from '../src/mobile-protocol.js';
 
-const listSchema = z.object({ url: z.url(), browserEnabled: z.boolean(), browserWindowExpiresAt: z.string().nullable(), browserControlAvailable: z.boolean(), devices: z.array(z.object({ id: z.string(), name: z.string(), pairingId: z.string(), confirmCode: z.string(), state: z.string(), browserControl: z.boolean(), expiresAt: z.string() })) });
+const listSchema = z.object({ url: z.url(), browserEnabled: z.boolean(), browserWindowExpiresAt: z.string().nullable(), browserControlAvailable: z.boolean(), devices: z.array(z.object({ id: z.string(), name: z.string(), pairingId: z.string(), confirmCode: z.string(), state: z.string(), browserControl: z.boolean(), accessKey: z.object({ state: z.enum(['pending', 'valid', 'expired']), reference: z.string(), expiresAt: z.string() }).nullable(), expiresAt: z.string() })) });
 const error = document.getElementById('error');
 const host = document.getElementById('devices');
 const create = document.getElementById('create');
@@ -18,6 +18,32 @@ async function request(path: string, body?: unknown): Promise<unknown> {
   const data: unknown = await res.json();
   if (!res.ok) { const parsed = z.object({ message: z.string() }).safeParse(data); throw new Error(parsed.success ? parsed.data.message : 'Connexion indisponible.'); }
   return data;
+}
+function accessKeyBlock(deviceId: string, key: z.infer<typeof listSchema>['devices'][number]['accessKey']): HTMLElement {
+  const block = document.createElement('div');
+  const text = document.createElement('p');
+  const action = (label: string, path: string, body: unknown) => {
+    const button = document.createElement('button'); button.textContent = label; button.style.marginRight = '12px';
+    button.onclick = () => { button.disabled = true; void request(path, body).then(refresh).catch(report).finally(() => { button.disabled = false; }); };
+    block.append(button);
+  };
+  block.append(text);
+  if (!key) {
+    text.textContent = 'Clé d’accès : aucune. Depuis Mino ouvert dans le navigateur du téléphone, la page « Votre PC » en crée une.';
+    return block;
+  }
+  if (key.state === 'pending') {
+    text.textContent = 'Clé d’accès en attente. Validez-la seulement si le téléphone affiche la même référence :';
+    const reference = document.createElement('p'); reference.className = 'code'; reference.textContent = key.reference; block.append(reference);
+    action('Même référence : valider la clé d’accès', '/api/devices/access-key/validate', { deviceId, reference: key.reference });
+    action('Refuser cette clé', '/api/devices/access-key/remove', { deviceId });
+    return block;
+  }
+  text.textContent = key.state === 'valid'
+    ? `Clé d’accès validée (${key.reference}). Le téléphone confirme chaque prise de main avec elle, pour une seule session et 5 minutes au plus.`
+    : `Demande de clé d’accès expirée (${key.reference}). Le téléphone peut en créer une nouvelle.`;
+  action('Retirer la clé d’accès', '/api/devices/access-key/remove', { deviceId });
+  return block;
 }
 async function refresh(): Promise<void> {
   const value = listSchema.parse(await request('/api/devices'));
@@ -59,6 +85,7 @@ async function refresh(): Promise<void> {
       toggle.textContent = device.browserControl ? 'Retirer la prise de main' : 'Autoriser la prise de main du navigateur';
       toggle.onclick = () => { toggle.disabled = true; void request('/api/devices/browser-control', { deviceId: device.id, allowed: !device.browserControl }).then(refresh).catch(report).finally(() => { toggle.disabled = false; }); };
       card.append(toggle);
+      card.append(accessKeyBlock(device.id, device.accessKey));
     }
     if (device.state === 'pending' || device.state === 'active') {
       const button = document.createElement('button'); button.textContent = 'Retirer cet appareil'; button.style.marginLeft = '12px';

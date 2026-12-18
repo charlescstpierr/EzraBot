@@ -616,6 +616,16 @@ export function createHttpServer(options: HttpOptions): Server {
         if (!c.success) throw new HttpRefusal(422, 'Appareil ou choix invalide.');
         devices.setBrowserControl(c.data.deviceId, c.data.allowed); return sendJson(res, 200, { ok: true });
       }
+      if (path === '/api/devices/access-key/validate') {
+        const c = z.strictObject({ deviceId: z.uuid(), reference: z.string().min(1).max(32) }).safeParse(input);
+        if (!c.success) throw new HttpRefusal(422, 'Appareil ou référence invalide.');
+        devices.validateAccessKey(c.data.deviceId, c.data.reference); return sendJson(res, 200, { ok: true });
+      }
+      if (path === '/api/devices/access-key/remove') {
+        const c = z.strictObject({ deviceId: z.uuid() }).safeParse(input);
+        if (!c.success) throw new HttpRefusal(422, 'Appareil invalide.');
+        devices.removeAccessKey(c.data.deviceId); return sendJson(res, 200, { ok: true });
+      }
       throw new HttpRefusal(404, 'Introuvable.');
     }
     if (await handleChannelRoute({ req, res, path, runtime: options.channels, checkLocalGet: requireLocalRead, checkLocalPost: requireLocalPost, sendJson, readJson })) return;

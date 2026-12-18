@@ -13,7 +13,7 @@ import { resolveChoice } from './domain.js';
 import type { Engine } from './engine.js';
 import { choiceEngine } from './engine-pool.js';
 import { CommandSchema, LIMITS, type AppView, type EngineKind } from './protocol.js';
-import { MobileSnapshotSchema } from './mobile-protocol.js';
+import { MobileSnapshotSchema, type AccessKeyReply } from './mobile-protocol.js';
 import { PHOTO_HEADERS, storeViewSoon } from './http.js';
 import { MEMORY_COMMAND_TYPES } from './memory-protocol.js';
 import type { Store } from './store.js';
@@ -21,11 +21,13 @@ import type { Worker } from './worker.js';
 import type { AgentRoutes } from './agent-http.js';
 import type { BrowserSessionRegistry } from './browser-session.js';
 import { createPhoneBrowserControl } from './phone-browser-control.js';
+import { createAccessKeys } from './access-keys.js';
 
 type Options = { store: Store; worker: Worker; engine: Engine; devices: Devices; publicUrl: string; allowedOrigins?: readonly string[]; longPollMs?: number; browserAdmission?: BrowserAdmission; browserClientDir?: string; agents?: AgentRoutes;
   browserSessions?: () => BrowserSessionRegistry | undefined };
 const headers = { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer' };
 const browserCookie = '__Host-mino-device';
+const WEB_ONLY = 'Les clés d’accès passent par Mino dans le navigateur du téléphone, à son adresse HTTPS. L’application Expo garde le droit donné par le PC.';
 /** Fastest levels: on a 4.6 MB snapshot brotli 1 gives 0.84 MB in 28 ms, gzip 1 gives 0.98 MB in 41 ms. */
 const brotliAsync = promisify(brotliCompress);
 const gzipAsync = promisify(gzip);
@@ -74,8 +76,16 @@ export function createDeviceHandler(options: Options) {
   const host = new URL(options.publicUrl).host;
   const browserStatic = options.browserClientDir ? createBrowserStatic(options.browserClientDir) : undefined;
   const claimRates = new Map<string, { at: number; count: number }>();
+  const accessKeys = createAccessKeys({ devices: options.devices, publicUrl: options.publicUrl });
+  type KeyRoute = (caller: { id: string; name: string }, input: unknown, assertAuthorized: () => void) => AccessKeyReply | Promise<AccessKeyReply>;
+  const KEY_ROUTES: Record<string, KeyRoute | undefined> = {
+    '/m/access-key/status': caller => accessKeys.status(caller.id),
+    '/m/access-key/options': caller => accessKeys.registrationOptions(caller),
+    '/m/access-key/register': (caller, input, assertAuthorized) => accessKeys.register(caller.id, input, assertAuthorized),
+  };
   const browserControl = createPhoneBrowserControl({
     devices: options.devices,
+    accessKeys,
     registry: () => options.browserSessions?.(),
     conversation: (botId, threadId) => options.store.liveConversation(botId, threadId) !== null,
     onStoreChange: listener => options.store.onChange(listener),
@@ -202,6 +212,19 @@ export function createDeviceHandler(options: Options) {
       send(res, 200, status); return;
     }
     const caller = options.devices.authenticate(token, space);
+    const keyRoute = url.pathname.startsWith('/m/access-key/') || url.pathname.startsWith('/m/browser-sessions/confirm');
+    if (keyRoute && auth.kind !== 'cookie') {
+      throw new DeviceError(400, 'access_key_web_only', WEB_ONLY);
+    }
+    if (req.method === 'POST' && url.pathname.startsWith('/m/access-key/')) {
+      const input = await read(req);
+      const assertAuthorized = () => { options.devices.authenticate(token, space); };
+      const route = KEY_ROUTES[url.pathname];
+      if (!route) throw new DeviceError(404, 'not_found', 'Introuvable.');
+      const reply = await route(caller, input, assertAuthorized);
+      assertAuthorized();
+      send(res, 200, reply); return;
+    }
     if (req.method === 'POST' && url.pathname.startsWith('/m/browser-sessions/')) {
       const input = await read(req);
       const gone = new AbortController();
@@ -289,7 +312,7 @@ export function createDeviceHandler(options: Options) {
       else send(res, 500, { ok: false, code: 'internal', message: 'La demande a rencontré une erreur. Son résultat peut déjà être enregistré. Conservez son identifiant pour vérifier.' });
     });
   }, {
-    close: () => browserControl.closeAll(),
+    close: () => { browserControl.closeAll(); accessKeys.close(); },
   });
 }
 

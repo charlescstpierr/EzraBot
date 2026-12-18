@@ -146,8 +146,55 @@ export type PhoneBrowserSession = z.infer<typeof PhoneBrowserSessionSchema>;
 const positiveInt = z.number().int().positive();
 export const PhoneBrowserFrameSchema = z.strictObject({ seq: positiveInt, width: positiveInt, height: positiveInt, png: z.string() });
 export type PhoneBrowserFrame = z.infer<typeof PhoneBrowserFrameSchema>;
+/**
+ * A WebAuthn ceremony the phone runs with its own passkey: the server keeps the challenge for one minute, for one use, bound
+ * to this device, this space and this origin. `options` goes as is to `startRegistration` or `startAuthentication`.
+ */
+const ceremonyId = z.string().regex(/^[a-f0-9]{64}$/);
+const base64url = z.string().regex(/^[A-Za-z0-9_-]{1,16384}$/);
+const CeremonyOptionsSchema = z.looseObject({ challenge: base64url });
+const credentialShape = {
+  id: base64url, rawId: base64url, type: z.literal('public-key'),
+  authenticatorAttachment: z.enum(['platform', 'cross-platform']).exactOptional(),
+  clientExtensionResults: z.looseObject({}),
+};
+export const AccessKeyRegisterSchema = z.strictObject({
+  ceremonyId,
+  response: z.object({
+    ...credentialShape,
+    response: z.object({
+      clientDataJSON: base64url, attestationObject: base64url,
+      transports: z.array(z.string().max(32)).max(8).exactOptional(),
+    }),
+  }),
+});
+export const PhoneBrowserConfirmSchema = z.strictObject({
+  ceremonyId,
+  response: z.object({
+    ...credentialShape,
+    response: z.object({ clientDataJSON: base64url, authenticatorData: base64url, signature: base64url, userHandle: base64url.exactOptional() }),
+  }),
+});
+/**
+ * The access key of this phone. `reference` is no secret: the owner compares it with the one the PC or the terminal shows
+ * before validating the key there. The phone alone never validates its key.
+ */
+export const AccessKeyReplySchema = z.discriminatedUnion('state', [
+  z.strictObject({ ok: z.literal(true), state: z.literal('absent') }),
+  z.strictObject({ ok: z.literal(true), state: z.literal('pending'), reference: z.string(), expiresAt: z.string() }),
+  z.strictObject({ ok: z.literal(true), state: z.literal('valid'), reference: z.string() }),
+  z.strictObject({ ok: z.literal(true), state: z.literal('options'), ceremonyId, options: CeremonyOptionsSchema }),
+]);
+export type AccessKeyReply = z.infer<typeof AccessKeyReplySchema>;
 export const PhoneBrowserReplySchema = z.discriminatedUnion('state', [
-  z.strictObject({ ok: z.literal(true), state: z.literal('list'), sessions: z.array(PhoneBrowserSessionSchema).max(16) }),
+  /**
+   * `authority`: `permanent` when the PC gave this phone the right to take the browser, `key` when each takeover needs a
+   * confirmation with the validated access key of this phone.
+   */
+  z.strictObject({
+    ok: z.literal(true), state: z.literal('list'), authority: z.enum(['permanent', 'key']), sessions: z.array(PhoneBrowserSessionSchema).max(16),
+  }),
+  z.strictObject({ ok: z.literal(true), state: z.literal('confirm_options'), ceremonyId, options: CeremonyOptionsSchema }),
   z.strictObject({
     ok: z.literal(true), state: z.literal('control'), controlId, sessionId,
     viewport: z.strictObject({ width: z.literal(BROWSER_VIEWPORT.width), height: z.literal(BROWSER_VIEWPORT.height) }),

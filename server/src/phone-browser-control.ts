@@ -1,6 +1,7 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import type { BrowserSessionRegistry, Frame, Lease, PageInput, SessionCode, SessionInfo, SessionOwner } from './browser-session.js';
 import { BROWSER_VIEWPORT, MAX_STREAM_VIEWERS } from './browser-session-protocol.js';
+import type { AccessKeys, KeyBinding } from './access-keys.js';
 import { DeviceError } from './device-error.js';
 import type { Devices } from './devices.js';
 import {
@@ -9,11 +10,20 @@ import {
 } from './mobile-protocol.js';
 
 const HEARTBEAT_TTL_MS = 10_000;
+/** The longest takeover one access key confirmation gives, heartbeats or not. */
+export const KEY_HOLD_MS = 5 * 60_000;
 const ENDED_KEPT = 64;
+
+/**
+ * Why this phone holds the session: the right the PC gave it, or one confirmation with its access key, for this
+ * session only and until `until`.
+ */
+type Authority = { readonly kind: 'permanent' } | { readonly kind: 'key'; readonly credentialId: string; readonly until: number };
 
 type Control = {
   readonly id: string;
   readonly deviceId: string;
+  readonly authority: Authority;
   readonly registry: BrowserSessionRegistry;
   readonly sessionId: string;
   readonly instance: string;
@@ -25,12 +35,15 @@ type Control = {
   lastSeq: number;
   expiresAt: number | null;
   timer: NodeJS.Timeout | undefined;
+  limit: NodeJS.Timeout | undefined;
 };
 
 const ENDED = {
   released: 'Vous avez rendu la main au Bot.',
   replaced: 'Ce téléphone a repris la main sur une autre demande.',
   right: 'Le PC a retiré à ce téléphone le droit de prendre la main.',
+  key: 'La clé d’accès de ce téléphone a été retirée. La main est revenue au Bot.',
+  limit: 'La prise de main confirmée par la clé d’accès a duré 5 minutes. La main est revenue au Bot.',
   thread: 'Ce fil est archivé ou son Bot a été supprimé.',
   session: 'La session de navigateur est fermée ou a changé.',
   pc: 'Le PC a repris la main ou l’a rendue au Bot.',
@@ -75,6 +88,8 @@ export type PhoneBrowserControlOptions = {
   registry: () => BrowserSessionRegistry | undefined;
   /** True while `threadId` is an open conversation of the live Bot `botId`. */
   conversation: (botId: string, threadId: string) => boolean;
+  /** The passkey ceremonies of the phone web client, when this server has them. */
+  accessKeys?: AccessKeys;
   onStoreChange: (listener: () => void) => () => void;
   ttlMs?: number;
   now?: () => number;
@@ -101,13 +116,21 @@ class Holds {
 
   private endReason(control: Control): EndReason | null {
     if (control.expiresAt !== null && this.now() >= control.expiresAt) return 'expired';
-    if (!this.options.devices.mayControlBrowser(control.deviceId)) return 'right';
+    const reason = this.authorityLost(control.deviceId, control.authority);
+    if (reason) return reason;
     if (this.options.registry() !== control.registry) return 'session';
     if (!this.options.conversation(control.owner.botId, control.owner.threadId)) return 'thread';
     const info = control.registry.info(control.sessionId);
     if (!info || info.mode === 'closed' || info.instance !== control.instance || !owns(info, control.owner)) return 'session';
     if (!control.lease) return null;
     return info.mode === 'control' && info.generation === control.lease.generation ? null : 'pc';
+  }
+
+  authorityLost(deviceId: string, authority: Authority): EndReason | null {
+    if (authority.kind === 'permanent') return this.options.devices.mayControlBrowser(deviceId) ? null : 'right';
+    if (this.now() >= authority.until) return 'limit';
+    const origin = this.options.accessKeys?.origin;
+    return origin && this.options.devices.validKey(deviceId, origin)?.credentialId === authority.credentialId ? null : 'key';
   }
 
   add(control: Control) {
@@ -128,6 +151,7 @@ class Holds {
     if (!this.live(control)) return;
     this.controls.delete(control.id);
     clearTimeout(control.timer);
+    clearTimeout(control.limit);
     this.endedHolds.set(control.id, { deviceId: control.deviceId, reason });
     if (this.endedHolds.size > ENDED_KEPT) this.endedHolds.delete(this.endedHolds.keys().next().value!);
     control.registry.removeViewer(control.sessionId, control.viewerId);
@@ -142,7 +166,7 @@ class Holds {
     }
   }
 
-  private now() {
+  now() {
     return this.options.now?.() ?? performance.now();
   }
 
@@ -167,7 +191,7 @@ class Holds {
     try {
       caller.assertAuthorized();
     } catch (error) {
-      this.drop(control, 'right');
+      this.drop(control, control.authority.kind === 'key' ? 'key' : 'right');
       throw error;
     }
     if (!this.live(control)) throw ended(this.endedHolds.get(control.id)?.reason ?? 'session');
@@ -179,7 +203,7 @@ class Holds {
   }
 }
 
-const NO_RIGHT = 'Ce téléphone n’a pas le droit de prendre la main sur le navigateur. Autorisez-le depuis la page Téléphones du PC.';
+const NO_RIGHT = 'Ce téléphone n’a pas le droit de prendre la main sur le navigateur. Autorisez-le depuis la page Téléphones du PC, ou validez sa clé d’accès.';
 
 function scope(holds: Holds, botId: string, threadId: string): { registry: BrowserSessionRegistry; owner: SessionOwner } {
   const registry = holds.options.registry();
@@ -190,7 +214,7 @@ function scope(holds: Holds, botId: string, threadId: string): { registry: Brows
   return { registry, owner: { spaceId: holds.options.devices.spaceId, botId, threadId } };
 }
 
-function list(holds: Holds, caller: Caller, input: unknown): PhoneBrowserReply {
+function list(holds: Holds, caller: Caller, input: unknown, authority: 'permanent' | 'key'): PhoneBrowserReply {
   const parsed = PhoneBrowserListSchema.safeParse(input);
   if (!parsed.success) throw new DeviceError(422, 'bad_input', 'Donnez le Bot et le fil affichés.');
   const { registry, owner } = scope(holds, parsed.data.botId, parsed.data.threadId);
@@ -200,7 +224,7 @@ function list(holds: Holds, caller: Caller, input: unknown): PhoneBrowserReply {
     sessionId: info.sessionId, instance: info.instance, host: host(info.url), mode: info.mode as Exclude<SessionInfo['mode'], 'closed'>,
     mine: mine(info),
   }));
-  return { ok: true, state: 'list', sessions };
+  return { ok: true, state: 'list', authority, sessions };
 }
 
 const controlReply = (control: Control, after: number): PhoneBrowserReply => ({
@@ -209,11 +233,17 @@ const controlReply = (control: Control, after: number): PhoneBrowserReply => ({
   frame: control.frame && control.frame.seq > after ? frameOf(control.frame) : null,
 });
 
-function openSessionWithRoom(holds: Holds, input: unknown) {
+type Target = { registry: BrowserSessionRegistry; owner: SessionOwner; sessionId: string; instance: string };
+
+function parseBinding(input: unknown): KeyBinding {
   const parsed = PhoneBrowserAcquireSchema.safeParse(input);
   if (!parsed.success) throw new DeviceError(422, 'bad_input', 'Donnez le Bot, le fil, la session et son instance.');
-  const { registry, owner } = scope(holds, parsed.data.botId, parsed.data.threadId);
-  const { sessionId, instance } = parsed.data;
+  return parsed.data;
+}
+
+function openSessionWithRoom(holds: Holds, binding: KeyBinding): Target {
+  const { registry, owner } = scope(holds, binding.botId, binding.threadId);
+  const { sessionId, instance } = binding;
   const info = registry.info(sessionId);
   if (!info || info.mode === 'closed' || !owns(info, owner)) throw new DeviceError(404, 'not_found', 'Cette session n’est plus ouverte dans ce fil.');
   if (info.instance !== instance) {
@@ -225,15 +255,20 @@ function openSessionWithRoom(holds: Holds, input: unknown) {
   return { registry, owner, sessionId, instance };
 }
 
-async function acquire(holds: Holds, caller: Caller, input: unknown, signal: AbortSignal): Promise<PhoneBrowserReply> {
+async function acquire(holds: Holds, caller: Caller, target: Target, authority: Authority, signal: AbortSignal): Promise<PhoneBrowserReply> {
   if (signal.aborted) throw ended('expired');
-  const { registry, owner, sessionId, instance } = openSessionWithRoom(holds, input);
+  const { registry, owner, sessionId, instance } = target;
   for (const other of [...holds.controls.values()]) if (other.deviceId === caller.deviceId) holds.drop(other, 'replaced');
   const control: Control = {
-    id: randomBytes(32).toString('hex'), deviceId: caller.deviceId, registry, sessionId, instance, owner,
-    controllerId: `phone-${randomUUID()}`, viewerId: `phone-${randomUUID()}`, lease: null, frame: null, lastSeq: 0, expiresAt: null, timer: undefined,
+    id: randomBytes(32).toString('hex'), deviceId: caller.deviceId, authority, registry, sessionId, instance, owner,
+    controllerId: `phone-${randomUUID()}`, viewerId: `phone-${randomUUID()}`,
+    lease: null, frame: null, lastSeq: 0, expiresAt: null, timer: undefined, limit: undefined,
   };
   holds.add(control);
+  if (authority.kind === 'key') {
+    control.limit = setTimeout(() => holds.drop(control, 'limit'), Math.max(0, authority.until - holds.now()));
+    control.limit.unref();
+  }
   const left = () => holds.drop(control, 'expired');
   signal.addEventListener('abort', left, { once: true });
   try {
@@ -300,12 +335,45 @@ async function send(holds: Holds, caller: Caller, input: unknown): Promise<Phone
   return { ok: true, state: 'sent', seq: parsed.data.seq };
 }
 
+function keys(holds: Holds): AccessKeys {
+  const accessKeys = holds.options.accessKeys;
+  if (!accessKeys) throw new DeviceError(503, 'access_key_unavailable', 'Les clés d’accès ne sont pas disponibles sur cette connexion.');
+  return accessKeys;
+}
+
+/** A challenge for one takeover of one live session of the thread, for the validated access key of this phone. */
+async function confirmOptions(holds: Holds, caller: Caller, input: unknown): Promise<PhoneBrowserReply> {
+  const binding = parseBinding(input);
+  openSessionWithRoom(holds, binding);
+  const options = await keys(holds).confirmOptions(caller.deviceId, binding);
+  caller.assertAuthorized();
+  return { ok: true, state: 'confirm_options', ...options };
+}
+
+/**
+ * A verified confirmation leads straight to the takeover it named, through the same path as the PC's right. It gives
+ * no lasting right and no token: the hold ends at release, on a lost connection, with the key, or after `KEY_HOLD_MS`.
+ */
+async function confirm(holds: Holds, caller: Caller, input: unknown, signal: AbortSignal): Promise<PhoneBrowserReply> {
+  const proof = await keys(holds).confirm(caller.deviceId, input, caller.assertAuthorized);
+  const authority: Authority = { kind: 'key', credentialId: proof.credentialId, until: holds.now() + KEY_HOLD_MS };
+  const lost = holds.authorityLost(caller.deviceId, authority);
+  if (lost) throw ended(lost);
+  return acquire(holds, caller, openSessionWithRoom(holds, proof.binding), authority, signal);
+}
+
 function release(holds: Holds, caller: Caller, input: unknown): PhoneBrowserReply {
   const parsed = PhoneBrowserReleaseSchema.safeParse(input);
   if (!parsed.success) throw new DeviceError(422, 'bad_input', 'Contrôle invalide.');
   const control = holds.controls.get(parsed.data.controlId);
   if (control?.deviceId === caller.deviceId) holds.drop(control, 'released');
   return { ok: true, state: 'released' };
+}
+
+/** True when the device holds a validated access key for the configured public origin. */
+function hasValidKey(options: PhoneBrowserControlOptions, deviceId: string): boolean {
+  const origin = options.accessKeys?.origin;
+  return origin ? options.devices.validKey(deviceId, origin) !== null : false;
 }
 
 /**
@@ -318,9 +386,19 @@ export function createPhoneBrowserControl(options: PhoneBrowserControlOptions) {
     /** Serves `POST /m/browser-sessions/*` for an authenticated device. Returns null for an unknown route. */
     async handle(path: string, input: unknown, caller: Caller, signal: AbortSignal): Promise<PhoneBrowserReply | null> {
       if (path === '/m/browser-sessions/release') return release(holds, caller, input);
-      if (!options.devices.mayControlBrowser(caller.deviceId)) throw new DeviceError(403, 'browser_control_refused', NO_RIGHT);
-      if (path === '/m/browser-sessions/list') return list(holds, caller, input);
-      if (path === '/m/browser-sessions/acquire') return acquire(holds, caller, input, signal);
+      const permanent = options.devices.mayControlBrowser(caller.deviceId);
+      const keyed = hasValidKey(options, caller.deviceId);
+      if (path === '/m/browser-sessions/confirm-options') {
+        if (!keyed) throw new DeviceError(403, 'access_key_required', 'Ce téléphone n’a pas de clé d’accès validée.');
+        return confirmOptions(holds, caller, input);
+      }
+      if (path === '/m/browser-sessions/confirm') return confirm(holds, caller, input, signal);
+      if (!permanent && !keyed) throw new DeviceError(403, 'browser_control_refused', NO_RIGHT);
+      if (path === '/m/browser-sessions/list') return list(holds, caller, input, permanent ? 'permanent' : 'key');
+      if (path === '/m/browser-sessions/acquire') {
+        if (!permanent) throw new DeviceError(403, 'access_key_required', 'Confirmez cette prise de main avec la clé d’accès de ce téléphone.');
+        return acquire(holds, caller, openSessionWithRoom(holds, parseBinding(input)), { kind: 'permanent' }, signal);
+      }
       if (path === '/m/browser-sessions/heartbeat') return heartbeat(holds, caller, input);
       if (path === '/m/browser-sessions/input') return send(holds, caller, input);
       return null;
