@@ -617,7 +617,7 @@ test("over the binary stream a large frame is painted on a canvas that keeps the
   expect(Math.abs((input.y as number) - 400)).toBeLessThanOrEqual(2);
 });
 
-test("over v2 the first frame comes whole, a changed frame as a patch, and an unchanged one still moves the frame number", async ({ page }) => {
+test("over v2 the first frame comes whole, a changed frame as a patch, and an unchanged or earlier one moves the frame number without a decode", async ({ page }) => {
   await page.addInitScript(watchDecodes);
   await load(page, "?v2");
   await page.getByRole("button", { name: /^s1/ }).click();
@@ -638,11 +638,13 @@ test("over v2 the first frame comes whole, a changed frame as a patch, and an un
   await patch(page, "s1", 3, green, green);
   await expect(screen(3)).toBeVisible();
   expect(await middle()).toEqual([0, 255, 0]);
+  await patch(page, "s1", 4, green, red);
+  await expect(screen(4)).toBeVisible();
+  await expect.poll(async () => isRed(await middle())).toBe(true);
   expect((await calls(page)).filter((call) => call.path.endsWith("/stream"))).toHaveLength(1);
-  await expect.poll(async () => (await readDecodes(page)).decoders.filter((d) => d.closed).length).toBe(3);
   const { closedEarly, decoders } = await readDecodes(page);
   expect(closedEarly).toBe(0);
-  expect(decoders).toHaveLength(3);
+  expect(decoders, "frames 3 and 4 have the bytes of frames 2 and 1").toHaveLength(2);
   for (const { bytes, ...decoder } of decoders) {
     expect(decoder).toEqual({ type: "image/png", preferAnimation: false, transfer: 0, closed: true, images: 1, open: 0 });
     expect(bytes).toBeGreaterThanOrEqual(768 * 1024);

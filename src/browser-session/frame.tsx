@@ -1,10 +1,11 @@
 import { useLayoutEffect, useEffectEvent, useMemo, useRef, useState, type MouseEvent } from "react";
+import { BROWSER_FRAME_MAX_BYTES } from "../../server/src/browser-session-transport";
 import type { StreamFrame as Frame } from "./stream";
 
 const CANVAS_MIN_BYTES = 768 * 1024;
 const MAX_DECODES = 3;
 const MAX_SAVED_IMAGES = 2;
-const MAX_SAVED_BYTES = 64 * 1024;
+const MAX_SMALL_BYTES = 64 * 1024;
 const MAX_SAVED_PIXELS = 1280 * 800;
 const CHUNK = 0x8000;
 
@@ -37,8 +38,18 @@ async function decodeNative(data: Uint8Array<ArrayBuffer>) {
 
 function sameBytes(a: Uint8Array, b: Uint8Array) {
   if (a.length !== b.length) return false;
-  for (let at = 0; at < a.length; at++) if (a[at] !== b[at]) return false;
+  const words = a.byteOffset % 4 || b.byteOffset % 4 ? 0 : a.length >> 2;
+  for (let at = a.length; at-- > words * 4; ) if (a[at] !== b[at]) return false;
+  if (!words) return true;
+  const x = new Uint32Array(a.buffer, a.byteOffset, words);
+  const y = new Uint32Array(b.buffer, b.byteOffset, words);
+  for (let at = words; at-- > 0; ) if (x[at] !== y[at]) return false;
   return true;
+}
+
+function sizeOf(png: Uint8Array) {
+  if (png.length <= MAX_SMALL_BYTES) return "small";
+  return png.length >= CANVAS_MIN_BYTES && png.length <= BROWSER_FRAME_MAX_BYTES ? "large" : null;
 }
 
 const decodePng =
@@ -54,8 +65,9 @@ const decodePng =
       }
     : null;
 
-function smallImages(decode: (png: Frame["png"]) => Promise<ImageBitmap>) {
+function savedImages(decode: (png: Frame["png"]) => Promise<ImageBitmap>) {
   let kept: { png: Uint8Array; image: ImageBitmap }[] = [];
+  let keptSize: ReturnType<typeof sizeOf> = null;
   let epoch = 0;
   const forget = () => {
     epoch++;
@@ -63,10 +75,12 @@ function smallImages(decode: (png: Frame["png"]) => Promise<ImageBitmap>) {
     kept.length = 0;
   };
   const load = async (png: Frame["png"]) => {
-    if (typeof png === "string" || png.length > MAX_SAVED_BYTES) {
+    const size = typeof png === "string" ? null : sizeOf(png);
+    if (size !== keptSize) {
       forget();
-      return decode(png);
+      keptSize = size;
     }
+    if (typeof png === "string" || !size) return decode(png);
     const start = epoch;
     const hit = kept.find((entry) => sameBytes(entry.png, png));
     if (hit) {
@@ -159,7 +173,7 @@ function Bitmap({
     let tail = Promise.resolve();
     let running = 0;
     let gone = false;
-    const images = smallImages(decode);
+    const images = savedImages(decode);
     const stop = () => {
       gone = true;
       failed();
