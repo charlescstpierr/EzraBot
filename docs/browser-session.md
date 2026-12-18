@@ -187,6 +187,52 @@ Le PC approuve un élément précis de la page, pas un sélecteur. Le geste part
 - « Réveiller » appelle `resume` puis rouvre le flux. « Mettre en veille » ferme d’abord le flux, puis appelle `suspend` (jusqu’à 3 essais si le serveur n’a pas encore vu la fermeture et répond `busy`). « Fermer » ferme le flux puis appelle `DELETE`.
 - Le flux s’arrête (`AbortController`) quand la session change ou quand le panneau disparaît. Aucun spectateur ne reste ouvert.
 
+## Prise de main depuis le téléphone
+
+Une personne loin du PC peut reprendre sur son téléphone le navigateur ouvert dans le fil, toucher la page, saisir du texte, puis rendre la main au Bot. Le même client sert l’application Expo et Safari (`server/mobile`).
+
+### Configuration
+
+1. Configurer la connexion téléphone (`MINO_DEVICE_URL`, son certificat et sa clé, ou la page Intégrations) et le navigateur des Bots (`MINO_BROWSER_IMAGE` ou l’image Podman des Intégrations).
+2. Associer le téléphone depuis la page Téléphones du PC (`/devices`).
+3. Sur cette page, sous le téléphone associé, choisir « Autoriser la prise de main du navigateur ». Par défaut, aucun téléphone n’a ce droit, y compris un téléphone associé avant ce changement. « Retirer la prise de main » retire le droit à tout moment.
+
+Le droit est une colonne `browser_control` de `devices.sqlite`, à 0 par défaut. Seul un appareil actif de l’espace le reçoit (`POST /api/devices/browser-control`, avec l’origine locale et le jeton CSRF de la page). Retirer l’appareil remet le droit à 0.
+
+### Sur le téléphone
+
+- Le chat de Mino montre, au-dessus du champ de message, chaque session du fil : « Navigateur du fil · hôte » et qui a la main. Le fil est la première conversation du Bot, celle où le téléphone écrit (`threadId` égal à l’id du Bot).
+- « Prendre la main » ouvre l’écran plein. Le téléphone attend la pause du Bot, puis affiche la page. Un toucher dans l’image part en clic au point correspondant de la page 1280×800, bandes du cadrage `contain` exclues. Les touches Entrée, Effacer, Tab, Échap, flèches haut et bas, Page précédente et Page suivante sont des boutons. Le champ « Texte pour le champ actif » envoie du texte (2 000 caractères au plus) là où la page a le focus.
+- Un seul geste part à la fois. Chaque geste porte un numéro croissant. Un refus s’affiche et rien n’est renvoyé.
+- « Rendre la main », la fermeture de l’écran, le passage de l’application en arrière-plan ou un changement de fil rendent la main au Bot.
+- Sans droit, la section « Votre PC » dit que la prise de main n’est pas autorisée et renvoie vers la page Téléphones.
+
+### Routes
+
+Toutes les routes sont des `POST` JSON sous `/m/browser-sessions/`, sur la connexion HTTPS jumelée, avec les gardes existantes (jeton porteur et espace, ou cookie Safari, `X-Mino-Web` et origine). Les schémas stricts sont dans `server/src/mobile-protocol.ts` (`PhoneBrowser*`), copiés dans `server/mobile/src/generated`. `server/src/phone-browser-control.ts` les sert.
+
+| Route | Corps | Réponse |
+| --- | --- | --- |
+| `list` | `{ botId, threadId }` | `{ state: 'list', sessions: [{ sessionId, instance, host, mode, mine }] }` |
+| `acquire` | `{ botId, threadId, sessionId, instance }` | `{ state: 'control', controlId, sessionId, viewport, frame }` |
+| `heartbeat` | `{ controlId, after }` | `{ state: 'control', …, frame }`, une trame seulement si elle est plus récente que `after` |
+| `input` | `{ controlId, seq, gesture }` | `{ state: 'sent', seq }` |
+| `release` | `{ controlId }` | `{ state: 'released' }` |
+
+`gesture` est `{ kind: 'tap', x, y }` (pixels CSS de la page), `{ kind: 'key', key }` (une touche de `BROWSER_KEYS`) ou `{ kind: 'text', text }`.
+
+### Règles
+
+- **Droit d’abord.** Sauf `release`, chaque route refuse `403 browser_control_refused` avant de lire le corps quand l’appareil n’a pas le droit. Sans navigateur des Bots, `503 browser_unavailable`.
+- **Portée.** Le téléphone atteint seulement une session vivante dont le propriétaire est cet espace, ce Bot et ce fil ouvert. Un fil archivé, un Bot supprimé, une session d’un autre fil ou une session du PC sans fil répondent `404`. La liste donne seulement l’hôte : ni chemin, ni requête, ni fragment, ni texte de la page, ni demande d’accord du Bot.
+- **Instance.** `acquire` exige l’`instance` vue dans la liste. Une session fermée puis rouverte sous le même id répond `409 stale_session`.
+- **Prise.** Le serveur ajoute un spectateur (qui réveille une session en veille), puis appelle `requestTakeover` avec un `controllerId` neuf (`phone-…`). Il garde le bail en mémoire. Le téléphone reçoit seulement `controlId`, 32 octets aléatoires liés à l’appareil et à l’instance. Un appareil tient au plus une prise : une nouvelle demande du même appareil met fin à l’ancienne.
+- **Contrôle à chaque pas.** Chaque requête, et chaque étape après une attente, vérifie de nouveau l’appareil, son droit, le fil, l’instance, le propriétaire et le bail (mode `control` et même génération). Un échec met fin à la prise.
+- **Fin de la prise.** La prise finit au `release`, au retrait du droit, au retrait de l’appareil (y compris `/m/browser/logout`), à l’archivage du fil, à la fermeture de la session, à la reprise par le PC (`POST /api/browser-sessions/:id/release` sans bail), au départ du téléphone pendant la prise, à l’arrêt du serveur téléphone et après 10 s sans `heartbeat`. Le serveur retire alors le spectateur et appelle `releaseTakeover({ reason: 'disconnect', controllerId })` : il libère seulement la prise de ce téléphone, même en attente de pause, jamais un bail plus récent. Un bail accordé après cette fin est rendu aussitôt.
+- **Gestes.** `input` refuse un `seq` déjà vu ou plus petit (`409 stale_input`). Le téléphone ne relance jamais un geste. Le clic, la touche et le texte passent par `dispatchInput` avec le bail, donc par les contrôles du registre (point dans 1280×800, touche permise, texte borné). Le presse-papiers n’existe pas côté téléphone.
+- **Concurrence.** Le registre donne un seul bail : un PC ou un autre téléphone qui demande la main pendant une prise reçoit `409 conflict`, et inversement. La reprise par le PC gagne toujours.
+- **Hors périmètre.** Le téléphone n’ouvre pas de session, ne navigue pas vers une adresse, n’approuve pas les gestes du Bot, n’accède pas au bureau complet et ne reçoit aucun outil du modèle. Les droits du Bot, ses approbations et ses destinations réseau ne changent pas.
+
 ## Isolation
 
 Chaque session reprend les options du navigateur ponctuel (`browserPodmanArgs`) :
@@ -215,7 +261,10 @@ Une étiquette distincte (`mino.browser-session`) protège les sessions : le net
 - Le screencast tourne tant que la session est éveillée, même sans spectateur.
 - L’aperçu du fil compte comme un spectateur tant qu’il est visible : la veille automatique attend qu’il sorte de la vue, et il prend une des 4 places de flux. Un flux coupé reprend quand l’écran revient dans la vue.
 - Une session ouverte par un Bot reste dans le fil de son ouverture. Aucun autre fil ne l’atteint.
-- Les routines, le téléphone et les canaux n’atteignent pas le navigateur des Bots, même en lecture. Les demandes écrites avant la migration 29 non plus.
+- Les routines, les canaux et les demandes envoyées du téléphone n’obtiennent aucun outil du navigateur des Bots, même en lecture. Les demandes écrites avant la migration 29 non plus. Seule la personne, sur un téléphone autorisé, prend la main (voir « Prise de main depuis le téléphone »).
+- Le téléphone voit seulement les sessions de la première conversation du Bot affiché. Une session d’un autre fil reste sur le PC.
+- Le téléphone lit une trame PNG par seconde au plus, en JSON base64 : l’image a environ une seconde de retard et coûte des données mobiles. Il n’envoie ni glisser, ni molette, ni geste à plusieurs doigts. Les touches Page et flèches font défiler.
+- Une prise du téléphone qui perd le réseau garde le Bot en pause jusqu’à 10 s.
 - Une session confiée ne change plus de fil. Pour un autre fil, ouvrir une autre session.
 - Un refus prend une des 5 places de lecture du tour, comme un appel réussi.
 
@@ -228,7 +277,8 @@ npm run build --prefix server
 node --test --test-concurrency=1 --test-global-setup=server/dist/test/global-setup.js \
   server/dist/test/browser-session.test.js server/dist/test/browser-session-http.test.js server/dist/test/browser-takeover.test.js \
   server/dist/test/browser-session-mount.test.js server/dist/test/browser-session-tools.test.js \
-  server/dist/test/browser-session-scope.test.js
+  server/dist/test/browser-session-scope.test.js server/dist/test/phone-browser-control.test.js
+npm test --prefix server/mobile
 npm run build && npx playwright test tests/browser-session-app.spec.ts tests/browser-session-panel.spec.ts tests/browser-session-preview.spec.ts
 ```
 
@@ -247,6 +297,8 @@ npm run build && npx playwright test tests/browser-session-app.spec.ts tests/bro
 `browser-session-tools.test.ts` branche le registre, le pont et le vrai bureau d’actions. Il vérifie les permis et l’audit de `open`, `navigate` et `snapshot`, les refus d’adresse sans conteneur, l’attente d’approbation (rien n’atteint la page avant), le refus, l’approbation, la fin du tour, la prise de main pendant l’attente (aucun clic fantôme), et `confirmAgentPause` pendant un clic sur la page (bail après la fin du clic, `human_control` ensuite). Il vérifie les deux permis (inspection puis geste), un budget épuisé (aucune inspection, aucune approbation, ligne `blocked_policy`), cinq clics approuvés dans un tour (l’inspection ne prend aucune place), le reçu provisoire d’un refus après le départ du permis, et un bureau arrêté pendant l’attente. Avec l’image, sept régressions réelles : sélecteur ambigu, bouton remplacé après l’accord, ligne modifiée, bouton couvert ou désactivé, champ qui renvoie le focus ailleurs, gel tenté entre l’accord et le clic, navigation dans la page entre l’accord et le clic. Aucune ne touche la page. Un clic et une saisie approuvés sur une page stable réussissent une fois. Avec l’image, il ouvre une vraie session par `POST`, la gèle par `suspendIdle()` (`podman inspect` : `paused`), la réveille par une lecture du pont, refuse une saisie en attente par une prise de main (la page garde `saisi=`), et finit sans conteneur. Il vérifie aussi qu’une session ouverte par le pont garde le travail du tour comme `origin`, qu’un `origin` passé par le modèle est refusé, et qu’une session ouverte par `POST` a `origin: null`. `events.test.ts` vérifie qu’un événement n’obtient aucun outil du pont, même par une demande forgée.
 
 `browser-session-scope.test.ts` branche le vrai magasin, le registre, le pont et le bureau. Il vérifie que deux fils du PC ne s’atteignent pas (un id deviné répond comme un id inconnu), que le téléphone, un canal, une routine et une ancienne demande n’ont que les lectures publiques et qu’une réclamation forgée n’atteint rien, sans appel au pilote, sans permis ni approbation. Il vérifie les relances (téléphone, canal, route inconnue, PC, et une demande du téléphone relancée depuis le PC), leur route gardée après un redémarrage, les réclamations forgées d’un vrai tour du PC (autre fil, autre Bot, autre travail, autre tentative), `attach` par HTTP (`404` fil inconnu, `400` avec `workId`, `409` pour une session déjà confiée ou ouverte par un Bot, `origin` toujours `null`), un id réutilisé après une approbation (l’action ne part pas vers la nouvelle instance), le retrait des outils pendant une approbation et la migration 28 → 29 (`origins.entry` et `works.entry` à `NULL`, aucune session, table toujours immuable). `browser-session-mount.test.ts` vérifie par le vrai `http.ts` qu’un `attach` avec l’`instance` d’une session fermée puis rouverte sous le même `id` répond `409 stale_session` et laisse la nouvelle session sans fil.
+
+`phone-browser-control.test.ts` lance le vrai `createDeviceHandler` et le vrai `createHttpServer` sur un faux pilote. Il vérifie : la migration d’une ancienne base (droit à 0), les refus avant autorisation sur chaque route, la garde CSRF de l’interrupteur local, la liste limitée au fil et à l’hôte, un toucher, un texte et une touche reçus une fois par la page, le geste rejoué ou plus ancien refusé, la trame plus récente, le retour au Bot sans spectateur restant, l’instance périmée, l’archivage du fil et la fermeture de la session, le PC et deux téléphones en concurrence, la reprise par le PC, une ancienne prise qui n’atteint pas le bail suivant, le retrait du droit et de l’appareil pendant la pause du Bot, le départ du téléphone pendant la prise, la fin des `heartbeat` et l’arrêt du serveur téléphone. Avec `MINO_BROWSER_IMAGE`, un dernier test fait la même chose dans un vrai Chromium : le texte et le toucher atteignent la page une fois, une image plus récente arrive, puis aucun conteneur ne reste. `server/mobile/tests/browser-control.test.ts` vérifie le passage d’un toucher aux pixels de la page avec les bandes du cadrage, le point du toucher sur le téléphone et dans Safari (où React Native Web transmet le clic du DOM), et le cycle de la prise : un geste à la fois, aucun renvoi après un refus, la fin sur une réponse perdue et le bail rendu après un démontage.
 
 `browser-session-http.test.ts` lance un vrai serveur `node:http` avec un faux pilote. Il vérifie les refus 403 sans CSRF ou d’une autre origine, les refus `observe_only` sans aucun appel au pilote, le réveil par le flux, `busy` pendant le flux puis la veille dès sa fermeture, la limite de 4 flux, la fermeture et les identifiants invalides.
 
