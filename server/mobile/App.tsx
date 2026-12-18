@@ -39,8 +39,11 @@ import { MissionsSheet, useMissionsView } from './src/missions/Missions';
 import { HandoffCard, MissionChatCard } from './src/missions/HandoffCard';
 import type { AgentsView } from './src/generated/agent-protocol';
 import type { MissionDrafts } from './src/missions/client';
+import { createBrowserControlClient, type PhoneBrowserSession } from './src/browser-control';
+import { BrowserControlSheet, ThreadBrowserBar, useThreadBrowsers } from './src/BrowserControl';
 const controller = new Controller(storage, transport, allowDevWeb, (session, photo, signal) => fetchProfilePhoto(session, photo, { allowDevWeb, signal }));
 const missionsClient = createMissionsClient(storage, transport, () => Crypto.randomUUID());
+const browserClient = createBrowserControlClient(storage, transport);
 type Panel =
   | "fan"
   | "threads"
@@ -172,6 +175,10 @@ function Main() {
     mentions: [],
   };
   const online = controller.connection.kind === "online";
+  // The phone writes in the Bot's first conversation, whose id is the Bot's id: that is the thread whose browser it may take.
+  const browserScope = useMemo(() => (bot ? { botId: bot.id, threadId: bot.id } : null), [bot?.id]);
+  const [browsers, refreshBrowsers] = useThreadBrowsers(browserClient, browserScope, ready && online);
+  const [controlled, setControlled] = useState<PhoneBrowserSession | null>(null);
   useEffect(() => {
     if (ready && connectRequest && (snapshot || online)) setConnectRequest(0);
   }, [ready, connectRequest, snapshot, online]);
@@ -373,6 +380,9 @@ function Main() {
                 </Text>
               </Pressable>
             )}
+            {browsers.kind === 'sessions' && <ThreadBrowserBar sessions={browsers.sessions} take={setControlled} />}
+            {controlled && browserScope && <BrowserControlSheet key={`${controlled.sessionId}:${controlled.instance}`} client={browserClient} scope={browserScope}
+              session={controlled} close={() => { setControlled(null); refreshBrowsers(); }} />}
             <ChatComposer value={draft.text} botName={bot?.name ?? 'Mino'} enabled={!!bot}
               onChange={text => saveDraft(editDraft(draft, text))} onSelectionChange={setCursor}
               onSend={() => void say()} onInvite={() => openPanel('guests')}
@@ -537,6 +547,9 @@ function Main() {
                 <Text style={s.muted}>
                   Un délai réseau ne permet pas de savoir si le PC est éteint.
                 </Text>
+                {browsers.kind === 'refused' && (
+                  <Text style={s.muted}>Prise de main du navigateur : non autorisée. Sur le PC, ouvrez la page Téléphones et autorisez ce téléphone.</Text>
+                )}
                 {!snapshot && (
                   <Pairing
                     changed={() => void controller.refresh()}
