@@ -217,7 +217,7 @@ Toutes les routes sont des `POST` JSON sous `/m/browser-sessions/`, sur la conne
 
 | Route | Corps | Réponse |
 | --- | --- | --- |
-| `list` | `{ botId, threadId }` | `{ state: 'list', sessions: [{ sessionId, instance, host, mode, mine }] }` |
+| `list` | `{ botId, threadId }` | `{ state: 'list', authority, sessions: [{ sessionId, instance, host, mode, mine }] }` |
 | `acquire` | `{ botId, threadId, sessionId, instance }` | `{ state: 'control', controlId, sessionId, viewport, frame }` |
 | `heartbeat` | `{ controlId, after }` | `{ state: 'control', …, frame }`, une trame seulement si elle est plus récente que `after` |
 | `input` | `{ controlId, seq, gesture }` | `{ state: 'sent', seq }` |
@@ -225,9 +225,11 @@ Toutes les routes sont des `POST` JSON sous `/m/browser-sessions/`, sur la conne
 
 `gesture` est `{ kind: 'tap', x, y }` (pixels CSS de la page), `{ kind: 'key', key }` (une touche de `BROWSER_KEYS`) ou `{ kind: 'text', text }`.
 
+`authority` vaut `permanent` quand le PC a donné le droit, ou `key` quand le téléphone a seulement une clé d’accès validée (voir la section suivante).
+
 ### Règles
 
-- **Droit d’abord.** Après la lecture bornée du corps et une nouvelle vérification de l’appareil, chaque route sauf `release` renvoie `403 browser_control_refused` si le droit manque. Sans navigateur des Bots, `503 browser_unavailable`.
+- **Droit d’abord.** Après la lecture bornée du corps et une nouvelle vérification de l’appareil, `list`, `heartbeat` et `input` renvoient `403 browser_control_refused` sans droit ni clé d’accès validée. `acquire` exige le droit du PC (`403 access_key_required` avec la clé seule). `confirm-options` exige une clé validée avant de lire la session demandée. Sans navigateur des Bots, `503 browser_unavailable`.
 - **Portée.** Le téléphone atteint seulement une session vivante dont le propriétaire est cet espace, ce Bot et ce fil ouvert. Un fil archivé, un Bot supprimé, une session d’un autre fil ou une session du PC sans fil répondent `404`. La liste donne seulement l’hôte : ni chemin, ni requête, ni fragment, ni texte de la page, ni demande d’accord du Bot.
 - **Instance.** `acquire` exige l’`instance` vue dans la liste. Une session fermée puis rouverte sous le même id répond `409 stale_session`.
 - **Prise.** Le serveur ajoute un spectateur (qui réveille une session en veille), puis appelle `requestTakeover` avec un `controllerId` neuf (`phone-…`). Il garde le bail en mémoire. Le délai de dix secondes commence quand le Bot a cédé la main. Le serveur vérifie aussi l’échéance à chaque geste et à chaque renouvellement. Le téléphone reçoit seulement `controlId`, 32 octets aléatoires liés à l’appareil et à l’instance. Un appareil tient au plus une prise : une nouvelle demande du même appareil met fin à l’ancienne.
@@ -236,6 +238,70 @@ Toutes les routes sont des `POST` JSON sous `/m/browser-sessions/`, sur la conne
 - **Gestes.** `input` refuse un `seq` déjà vu ou plus petit (`409 stale_input`). Le téléphone ne relance jamais un geste. Le clic, la touche et le texte passent par `dispatchInput` avec le bail, donc par les contrôles du registre (point dans 1280×800, touche permise, texte borné). Le presse-papiers n’existe pas côté téléphone.
 - **Concurrence.** Le registre donne un seul bail : un PC ou un autre téléphone qui demande la main pendant une prise reçoit `409 conflict`, et inversement. La reprise par le PC gagne toujours.
 - **Hors périmètre.** Le téléphone n’ouvre pas de session, ne navigue pas vers une adresse, n’approuve pas les gestes du Bot, n’accède pas au bureau complet et ne reçoit aucun outil du modèle. Les droits du Bot, ses approbations et ses destinations réseau ne changent pas.
+
+### Confirmation par clé d’accès
+
+Le droit permanent reste coupé par défaut. Sans lui, le propriétaire peut confirmer sur son téléphone jumelé **une seule** prise de main, avec une clé d’accès (passkey WebAuthn) de ce téléphone, sans aller au PC.
+
+**Prérequis.**
+
+- Le client web du téléphone : Mino ouvert dans Safari ou Chrome à l’adresse `MINO_DEVICE_URL`, avec le cookie du jumelage. L’application Expo native garde la prise de main classique et répond `400 access_key_web_only` sur ces routes.
+- Une adresse HTTPS avec un **nom de domaine**, par exemple `https://pc.tailnet.ts.net:4319`, et un certificat valide pour ce nom. Une adresse IP ne porte pas de clé d’accès : les routes répondent `503 access_key_unavailable`. L’identifiant de la partie de confiance (RP ID) est ce nom exact ; l’origine attendue est `MINO_DEVICE_URL`.
+- Un téléphone qui propose une clé d’accès de plateforme avec vérification de l’utilisateur (Face ID, Touch ID, empreinte ou code). Sinon, l’écran **Votre PC** l’explique et renvoie au droit donné par le PC.
+- Un accès au PC pour valider la clé une fois : la page Téléphones, ou un terminal du PC déjà ouvert à distance (par exemple SSH par Tailscale).
+
+**Créer la clé, sur le téléphone.**
+
+1. Ouvrir **Votre PC**. Sous **Clé d’accès de ce téléphone**, toucher **Préparer une clé d’accès**, puis **Créer la clé d’accès**.
+2. Confirmer avec Face ID, Touch ID ou le code du téléphone.
+3. Le téléphone affiche une **référence à comparer**, par exemple `K7QF-2M9X`. Elle n’est pas secrète : elle sert seulement à reconnaître cette demande. La demande vaut 10 minutes.
+
+**Valider la clé, une fois, au choix.**
+
+- Sur la page Téléphones du PC (`/devices`) : sous le téléphone, la même référence apparaît. Toucher **Même référence : valider la clé d’accès** seulement si elle est identique. **Refuser cette clé** la retire.
+- Dans un terminal du PC, sans être devant lui :
+
+  ```sh
+  npm run build --prefix server
+  node server/tools/validate-access-key.mjs "$MINO_DATA_DIR/devices.sqlite"
+  ```
+
+  Remplacer `$MINO_DATA_DIR` par le dossier de données de Mino (par défaut `server/data`). L’outil affiche chaque téléphone en attente : nom, identifiant, référence, adresse et heure. Il demande de **retaper** la référence lue sur le téléphone, puis valide la clé en une seule écriture conditionnelle : la demande doit encore attendre, être dans les temps et viser un appareil actif. L’outil refuse un chemin relatif, un autre fichier que `devices.sqlite`, un fichier absent (il ne crée aucune base), un lien, un fichier lisible par d’autres comptes et une entrée qui ne vient pas d’un terminal. Il n’ouvre aucun port et ne lit aucun secret de connexion.
+
+Le téléphone seul ne valide jamais sa clé. Une clé en attente ou validée n’est jamais remplacée en silence : pour en créer une autre, la retirer d’abord sur la page Téléphones. Seule une demande expirée laisse la place.
+
+**Prendre la main avec la clé.**
+
+1. Dans le fil, toucher **Confirmer et prendre la main**. Le PC prépare une confirmation pour cette session seulement.
+2. Toucher **Confirmer avec la clé d’accès**, puis confirmer avec Face ID, Touch ID ou le code. La demande vaut une minute.
+3. Après la vérification, la feuille de contrôle s’ouvre comme avec le droit du PC. La prise finit à **Rendre la main**, à la perte de connexion, au retrait de la clé ou de l’appareil, et au plus tard **5 minutes** après la confirmation, même si le téléphone répond.
+
+**Retirer la clé.** Sur la page Téléphones, **Retirer la clé d’accès**. Le retrait de l’appareil la supprime aussi. Les deux mettent fin aussitôt aux confirmations en cours et à la prise obtenue par la clé.
+
+#### Routes de la clé
+
+Routes `POST` JSON, avec le cookie du client web, `X-Mino-Web: 1` et l’origine exacte de `MINO_DEVICE_URL`. L’appareil et son accès sont vérifiés de nouveau après chaque attente.
+
+| Route | Corps | Réponse |
+| --- | --- | --- |
+| `/m/access-key/status` | `{}` | `{ state: 'absent' }`, `{ state: 'pending', reference, expiresAt }` ou `{ state: 'valid', reference }` |
+| `/m/access-key/options` | `{}` | `{ state: 'options', ceremonyId, options }` pour `startRegistration` |
+| `/m/access-key/register` | `{ ceremonyId, response }` | `{ state: 'pending', reference, expiresAt }` |
+| `/m/browser-sessions/confirm-options` | `{ botId, threadId, sessionId, instance }` | `{ state: 'confirm_options', ceremonyId, options }` pour `startAuthentication` |
+| `/m/browser-sessions/confirm` | `{ ceremonyId, response }` | `{ state: 'control', controlId, sessionId, viewport, frame }` |
+
+Sur le PC, avec l’origine locale et le jeton CSRF de la page : `POST /api/devices/access-key/validate` `{ deviceId, reference }` et `POST /api/devices/access-key/remove` `{ deviceId }`. `GET /api/devices` donne pour chaque appareil actif `accessKey: { state, reference, expiresAt } | null`.
+
+#### Règles de la clé
+
+- **Bibliothèques.** Le serveur vérifie avec `@simplewebauthn/server` 14.1.0, chargé à la première cérémonie. Le client web utilise `@simplewebauthn/browser` 14.0.0, dans `server/mobile/src/passkey.web.ts` : Metro ne le met que dans le paquet web. Aucune cryptographie n’est écrite à la main.
+- **Données.** `devices.sqlite` garde une clé par appareil de l’espace (table `access_keys`) : état `pending` ou `valid`, identifiant et clé publique de la passkey, compteur, origine, référence et dates. Absence de ligne : pas de clé.
+- **Inscription.** Attestation `none`, authentificateur de plateforme, vérification de l’utilisateur exigée (`userVerification: 'required'` et drapeau UV signé), RP ID et origine exacts. Une réponse `cross-platform`, `crossOrigin: true` ou avec `topOrigin` est refusée.
+- **Défis.** En mémoire, 64 au plus, un seul par appareil, valables une minute et pris avant toute attente : une seconde réponse répond `409 access_key_stale`, une réponse tardive `409 access_key_late`. Chaque défi est lié à la cérémonie, à l’appareil, à l’espace et à l’origine. Celui d’une confirmation est aussi lié à la clé validée, au Bot, au fil, à la session et à son `instance` : la confirmation ouvre seulement cette session, et une session rouverte répond `409 stale_session`.
+- **Signature.** Vérification de l’utilisateur exigée, clé de cet appareil seulement (`allowCredentials`), compteur enregistré par une écriture conditionnelle : deux confirmations concurrentes donnent une seule prise.
+- **Autorité.** La prise garde en mémoire son origine : droit permanent, ou clé avec son identifiant et son échéance. Chaque `heartbeat`, `input` et chaque changement des appareils revérifie cette autorité. Une confirmation ne donne ni droit permanent ni jeton réutilisable : `acquire` reste refusé (`403 access_key_required`).
+- **Liste.** Avec une clé validée, `list` montre les sessions du fil comme avec le droit, sans contenu de page. Sans droit ni clé validée, `403 browser_control_refused`.
+- **Inchangé.** Le jumelage, le droit permanent, la prise classique (y compris Expo), le réseau du navigateur et les approbations du Bot ne changent pas.
 
 ## Isolation
 
@@ -271,6 +337,10 @@ Une étiquette distincte (`mino.browser-session`) protège les sessions : le net
 - Une prise du téléphone qui perd le réseau garde le Bot en pause jusqu’à 10 s.
 - Une session confiée ne change plus de fil. Pour un autre fil, ouvrir une autre session.
 - Un refus prend une des 5 places de lecture du tour, comme un appel réussi.
+- La clé d’accès passe seulement par le client web HTTPS avec un nom de domaine. L’application Expo native n’en a pas.
+- La page Téléphones et le terminal montrent une référence que le propriétaire doit comparer lui-même avec l’écran du téléphone. Une validation faite sans cette comparaison donne la clé à l’appareil qui l’a demandée.
+- Les défis vivent en mémoire : un redémarrage du serveur les efface. La clé validée reste dans `devices.sqlite`.
+- La bibliothèque serveur peut écrire au premier chargement un avertissement Node sur une fonction Web Crypto expérimentale.
 
 ## Vérification
 
@@ -281,10 +351,12 @@ npm run build --prefix server
 node --test --test-concurrency=1 --test-global-setup=server/dist/test/global-setup.js \
   server/dist/test/browser-session.test.js server/dist/test/browser-session-http.test.js server/dist/test/browser-takeover.test.js \
   server/dist/test/browser-session-mount.test.js server/dist/test/browser-session-tools.test.js \
-  server/dist/test/browser-session-scope.test.js server/dist/test/phone-browser-control.test.js
+  server/dist/test/browser-session-scope.test.js server/dist/test/phone-browser-control.test.js server/dist/test/access-keys.test.js
 npm test --prefix server/mobile
 npm run build && npx playwright test tests/browser-session-app.spec.ts tests/browser-session-panel.spec.ts tests/browser-session-preview.spec.ts
 ```
+
+`access-keys.test.ts` signe avec de vraies clés P-256 fictives (`test/fixtures/soft-passkey.ts`, attestation `none`) et vérifie : l’inscription et ses options, l’attente qui n’ouvre rien, les refus (sans vérification de l’utilisateur, autre origine, `crossOrigin`, `topOrigin`, autre RP ID, mauvais type ou défi, autre appareil, réponse rejouée, tardive ou concurrente, remplacement silencieux), la validation par la bonne référence seulement et par le terminal, la confirmation qui mène à la prise sans droit permanent, les refus de confirmation (autre clé, session rouverte, deux confirmations parallèles), la fin au retrait de la clé, à la révocation et après 5 minutes malgré les `heartbeat`, et les routes HTTP (cookie, origine, Expo refusé, adresse IP refusée, CSRF du PC).
 
 `browser-takeover.test.ts` vérifie la prise de main pendant une action, la pause lente (`pause_timeout`), la pause en échec ou incertaine (`pause_failed`), deux contrôleurs concurrents (un `200`, un `409 conflict`), le bail ou la génération périmés (`409 stale_lease`, aucun appel au pilote), la déconnexion et le retrait (`403 observe_only` ensuite) et l’action incertaine jamais rejouée, avec un instantané frais à la restitution. Il vérifie aussi trois courses : une prise de main pendant le gel par `suspend` (bail seulement après le dégel), `navigate` sous contrôle ou pendant une résolution DNS lente (aucune navigation), et un `click` ou un `type` en `timeout` : une vérification du nœud qui répond après le bail n’envoie aucun geste, et une commande de geste en retard part une seule fois, notée incertaine, sans aucun `Input.*`.
 
