@@ -18,12 +18,30 @@ function toBase64(png: Frame["png"]) {
   return btoa(text);
 }
 
+async function decodeNative(data: Uint8Array<ArrayBuffer>) {
+  const decoder = new ImageDecoder({ type: "image/png", data, preferAnimation: false });
+  try {
+    const { image } = await decoder.decode();
+    try {
+      return await createImageBitmap(image);
+    } finally {
+      image.close();
+    }
+  } finally {
+    decoder.close();
+  }
+}
+
 const decodePng =
   typeof createImageBitmap === "function"
     ? async (png: Frame["png"]) => {
         const bytes = typeof png === "string" ? fromBase64?.(png) : png;
         if (!bytes) throw new Error("Uint8Array.fromBase64 manque.");
-        return createImageBitmap(new Blob([bytes], { type: "image/png" }));
+        const native =
+          bytes.length >= CANVAS_MIN_BYTES && typeof ImageDecoder === "function"
+            ? await decodeNative(bytes).catch(() => null)
+            : null;
+        return native ?? createImageBitmap(new Blob([bytes], { type: "image/png" }));
       }
     : null;
 

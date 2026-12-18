@@ -1,3 +1,5 @@
+import type { Page } from "@playwright/test";
+
 export function largePng(color: string): string {
   const canvas = document.createElement("canvas");
   canvas.width = 1280;
@@ -45,3 +47,77 @@ export function patchEvent(frameSeq: number, fromBase64: string, toBase64: strin
   out.set(next.subarray(start), 4 + header.length);
   return out;
 }
+
+export type DecodeFailure = "none" | "missing" | "decode" | "bitmap";
+export type DecodeLog = {
+  blobs: number;
+  closedEarly: number;
+  decoders: { type: string; preferAnimation?: boolean; transfer: number; bytes: number; closed: boolean; images: number; open: number }[];
+};
+
+export function watchDecodes(fail: DecodeFailure = "none") {
+  const decoders: { init: ImageDecoderInit; closed: boolean; images: VideoFrame[] }[] = [];
+  const pending = new Set<VideoFrame>();
+  const closed = new Set<VideoFrame>();
+  let blobs = 0;
+  let closedEarly = 0;
+  const decode = window.createImageBitmap.bind(window);
+  window.createImageBitmap = (async (source: ImageBitmapSource) => {
+    if (source instanceof Blob) blobs++;
+    if (!(source instanceof VideoFrame)) return decode(source);
+    pending.add(source);
+    try {
+      if (fail === "bitmap") throw new DOMException("Image refusée.", "InvalidStateError");
+      return await decode(source);
+    } finally {
+      pending.delete(source);
+    }
+  }) as typeof window.createImageBitmap;
+  const closeImage = VideoFrame.prototype.close;
+  VideoFrame.prototype.close = function (this: VideoFrame) {
+    if (pending.has(this)) closedEarly++;
+    closed.add(this);
+    closeImage.call(this);
+  };
+  const log = (): DecodeLog => ({
+    blobs,
+    closedEarly,
+    decoders: decoders.map(({ init, closed: done, images }) => ({
+      type: init.type,
+      preferAnimation: init.preferAnimation,
+      transfer: init.transfer?.length ?? 0,
+      bytes: (init.data as Uint8Array).byteLength,
+      closed: done,
+      images: images.length,
+      open: images.filter((image) => !closed.has(image)).length,
+    })),
+  });
+  Object.assign(window, { __decodes: log });
+  if (fail === "missing") {
+    delete (window as { ImageDecoder?: unknown }).ImageDecoder;
+    return;
+  }
+  const Native = window.ImageDecoder;
+  const entries = new WeakMap<ImageDecoder, (typeof decoders)[number]>();
+  window.ImageDecoder = class extends Native {
+    constructor(init: ImageDecoderInit) {
+      super(init);
+      const entry = { init, closed: false, images: [] };
+      entries.set(this, entry);
+      decoders.push(entry);
+    }
+    override close() {
+      entries.get(this)!.closed = true;
+      super.close();
+    }
+    override async decode(options?: ImageDecodeOptions) {
+      if (fail === "decode") throw new DOMException("Image illisible.", "EncodingError");
+      const result = await super.decode(options);
+      entries.get(this)!.images.push(result.image);
+      return result;
+    }
+  };
+}
+
+export const readDecodes = (page: Page) =>
+  page.evaluate(() => (window as unknown as { __decodes(): DecodeLog }).__decodes());
