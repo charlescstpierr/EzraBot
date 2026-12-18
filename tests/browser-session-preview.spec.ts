@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import { build } from "esbuild";
 import { join } from "node:path";
 
@@ -9,6 +9,7 @@ const root = join(import.meta.dirname, "..");
 const ENTRY = `
 import { createElement } from "react";
 import { createRoot } from "react-dom/client";
+import { largePng } from "./tests/fixtures/browser-frame";
 import { BrowserSessionCard } from "./src/browser-session/index.tsx";
 
 const calls = [];
@@ -88,6 +89,8 @@ window.__bsp = {
   streams: () => Object.fromEntries(Object.entries(streams).map(([id, entry]) => [id, entry.aborted ? "aborted" : "open"])),
   send(id, event, data) { streams[id].controller.enqueue(new TextEncoder().encode("event: " + event + "\\ndata: " + JSON.stringify(data) + "\\n\\n")); },
   frame(id, seq, color) { this.send(id, "frame", { frameSeq: seq, width: 640, height: 400, capturedAt: seq, png: frame(color) }); },
+  largePng,
+  big(id, seq, png) { this.send(id, "frame", { frameSeq: seq, width: 1280, height: 800, capturedAt: seq, png }); },
   unmount: () => app.unmount(),
   remount: (threadId = "mino") => { app = createRoot(document.getElementById("root")); render(threadId); },
 };
@@ -136,6 +139,8 @@ type Harness = {
   streams(): Record<string, string>;
   send(id: string, event: string, data: unknown): void;
   frame(id: string, seq: number, color: string): void;
+  largePng(color: string): string;
+  big(id: string, seq: number, png: string): void;
   unmount(): void;
   remount(threadId?: string): void;
 };
@@ -173,6 +178,17 @@ body{margin:0;font-family:sans-serif}#scroller{height:600px;overflow:auto;paddin
 }
 
 const preview = (page: Page) => page.locator("article.ez-bss-preview");
+const middleRgb = (screen: Locator) =>
+  screen.evaluate((element: HTMLCanvasElement | HTMLImageElement) => {
+    const width = element instanceof HTMLCanvasElement ? element.width : element.naturalWidth;
+    const height = element instanceof HTMLCanvasElement ? element.height : element.naturalHeight;
+    const copy = document.createElement("canvas");
+    copy.width = width;
+    copy.height = height;
+    const context = copy.getContext("2d")!;
+    context.drawImage(element, 0, 0);
+    return [...context.getImageData(width / 2, height / 2, 1, 1).data.slice(0, 3)].join(",");
+  });
 
 /** The bound element an approval names: a button whose row reads « Étiquettes · 3 », at 320,200 in the page. */
 const TARGET = { role: "button", name: "New label", context: "Étiquettes · 3", box: { x: 320, y: 200, width: 160, height: 40 } };
@@ -576,4 +592,157 @@ test("a cached 503 stays quiet on mount, and a signal arriving before mount clea
   await run(page, (bsp) => bsp.remount("mino"));
   await expect(page.locator("section.ez-bss-card")).toContainText("Le navigateur des Bots est ouvert", { timeout: 1000 });
   expect(await listReads(page)).toBe(1);
+});
+
+test("a large frame is drawn without a data URL, zooms like a small one, ends a burst on its newest frame and stays in its conversation", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    const drawn: string[] = [];
+    (window as unknown as { __drawn: string[] }).__drawn = drawn;
+    const transfer = ImageBitmapRenderingContext.prototype.transferFromImageBitmap;
+    ImageBitmapRenderingContext.prototype.transferFromImageBitmap = function (bitmap) {
+      if (bitmap) {
+        const copy = new OffscreenCanvas(1, 1).getContext("2d")!;
+        copy.drawImage(bitmap, -bitmap.width / 2, -bitmap.height / 2);
+        drawn.push([...copy.getImageData(0, 0, 1, 1).data.slice(0, 3)].join(","));
+      }
+      transfer.call(this, bitmap);
+    };
+  });
+  const drawn = () => page.evaluate(() => (window as unknown as { __drawn: string[] }).__drawn);
+  await open(page, [session("s1", "w1"), session("s2", "w2")]);
+  await expect.poll(() => streams(page)).toEqual({ s1: "open" });
+  await run(page, (bsp) => bsp.big("s1", 1, bsp.largePng("#ff0000")));
+  const card = preview(page);
+  const screen = card.getByRole("img", { name: "Écran de la session s1, trame 1" });
+  await expect.poll(() => middleRgb(screen)).toBe("255,0,0");
+  expect(await screen.evaluate((element) => element.tagName)).toBe("CANVAS");
+  await expect(card.locator("img")).toHaveCount(0);
+  await expect(card.locator("small")).toHaveText("Navigateur de Mino · En direct");
+
+  const view = card.locator(".ez-bss-preview-view");
+  const sizes = () =>
+    view.evaluate((box) => {
+      const { width, height } = box.querySelector("canvas")!.getBoundingClientRect();
+      return { box: box.clientWidth, width, height };
+    });
+  const small = await sizes();
+  expect(Math.abs(small.width - small.box)).toBeLessThanOrEqual(1);
+  expect(small.height).toBeCloseTo((small.width * 800) / 1280, 0);
+  await card.getByRole("img").click();
+  await expect(card.getByRole("button", { name: "Réduire l’aperçu" })).toHaveAttribute("aria-pressed", "true");
+  expect(Math.abs((await sizes()).width - small.box * 2)).toBeLessThanOrEqual(1);
+  await card.getByRole("button", { name: "Réduire l’aperçu" }).click();
+  expect(Math.abs((await sizes()).width - small.box)).toBeLessThanOrEqual(1);
+
+  const burst = ["0,255,0", "0,0,255", "255,255,0", "255,0,255", "0,255,255"];
+  await run(page, (bsp) => {
+    const pngs = ["#00ff00", "#0000ff", "#ffff00", "#ff00ff", "#00ffff"].map((color) => bsp.largePng(color));
+    pngs.forEach((png, at) => setTimeout(() => bsp.big("s1", at + 2, png), at * 2));
+  });
+  const newest = card.getByRole("img", { name: "Écran de la session s1, trame 6" });
+  await expect.poll(() => middleRgb(newest)).toBe("0,255,255");
+  const order = (await drawn()).slice(1).map((color) => burst.indexOf(color));
+  expect(order.at(-1)).toBe(4);
+  expect(order).toEqual([...new Set(order)].sort());
+
+  await run(page, (bsp) => bsp.frame("s1", 7, "#2563eb"));
+  await expect.poll(() => middleRgb(card.getByRole("img", { name: "Écran de la session s1, trame 7" }))).toBe("37,99,235");
+
+  await run(page, (bsp) => bsp.render("th_autre"));
+  await expect.poll(() => streams(page)).toEqual({ s1: "aborted", s2: "open" });
+  await expect(preview(page).getByRole("img")).toHaveCount(0);
+  await expect(preview(page)).toContainText("En attente de la première image…");
+  await run(page, (bsp) => bsp.big("s2", 1, bsp.largePng("#0000ff")));
+  await expect.poll(() => middleRgb(preview(page).getByRole("img", { name: "Écran de la session s2, trame 1" }))).toBe("0,0,255");
+});
+
+for (const cause of ["no Uint8Array.fromBase64", "a frame that does not decode"] as const) {
+  test(`with ${cause}, large frames still show as images`, async ({ page }) => {
+    if (cause === "no Uint8Array.fromBase64")
+      await page.addInitScript(() => {
+        delete (Uint8Array as { fromBase64?: unknown }).fromBase64;
+      });
+    await open(page, [session("s1", "w1")]);
+    await expect.poll(() => streams(page)).toEqual({ s1: "open" });
+    const card = preview(page);
+    if (cause === "a frame that does not decode") {
+      await run(page, (bsp) => bsp.big("s1", 1, "A".repeat(1_200_000)));
+      await expect(card.getByRole("img", { name: "Écran de la session s1, trame 1" })).toHaveJSProperty("tagName", "IMG");
+    }
+    await run(page, (bsp) => bsp.big("s1", 2, bsp.largePng("#00ff00")));
+    const screen = card.getByRole("img", { name: "Écran de la session s1, trame 2" });
+    await expect(screen).toHaveJSProperty("tagName", "IMG");
+    await expect.poll(() => screen.evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth)).toBe(1280);
+    expect(await middleRgb(screen)).toBe("0,255,0");
+  });
+}
+
+function holdDecodes(page: Page) {
+  return page.evaluateHandle(() => {
+    const decode = window.createImageBitmap.bind(window);
+    const bitmaps: ImageBitmap[] = [];
+    const releases: (() => void)[] = [];
+    let started = 0;
+    Object.assign(window, {
+      async createImageBitmap(blob: Blob) {
+        const index = started++;
+        const bitmap = await decode(blob);
+        bitmaps[index] = bitmap;
+        await new Promise<void>((resolve) => { releases[index] = resolve; });
+        return bitmap;
+      },
+    });
+    return {
+      started: () => started,
+      pending: () => releases.filter(Boolean).length,
+      release(index: number) { releases[index](); },
+      restore() { window.createImageBitmap = decode; },
+      widths: () => bitmaps.map((bitmap) => bitmap.width),
+    };
+  });
+}
+
+test("at most three decodes run ahead and only the latest waiting frame follows them", async ({ page }) => {
+  await open(page, [session("s1", "w1")]);
+  await expect.poll(() => streams(page)).toEqual({ s1: "open" });
+  const gate = await holdDecodes(page);
+  const screen = preview(page).getByRole("img");
+  for (let i = 1; i <= 5; i++) {
+    await page.evaluate((seq) => {
+      const bsp = (window as unknown as { __bsp: Harness }).__bsp;
+      bsp.big("s1", seq, bsp.largePng(seq === 5 ? "#0000ff" : "#ff0000"));
+    }, i);
+    await expect(screen).toHaveAttribute("aria-label", `Écran de la session s1, trame ${i}`);
+  }
+  await expect.poll(() => gate.evaluate((g) => g.pending())).toBe(3);
+  expect(await gate.evaluate((g) => g.started())).toBe(3);
+  await gate.evaluate((g) => { g.release(2); g.release(1); g.release(0); });
+  await expect.poll(() => gate.evaluate((g) => g.pending())).toBe(4);
+  await expect.poll(() => middleRgb(screen)).toBe("255,0,0");
+  await gate.evaluate((g) => g.release(3));
+  await expect.poll(() => middleRgb(screen)).toBe("0,0,255");
+  expect(await gate.evaluate((g) => g.started())).toBe(4);
+});
+
+test("late decodes close after a conversation switch and cannot repaint the next session", async ({ page }) => {
+  await open(page, [session("s1", "w1"), session("s2", "w2")]);
+  await expect.poll(() => streams(page)).toEqual({ s1: "open" });
+  const gate = await holdDecodes(page);
+  const pending = () => gate.evaluate((g) => g.pending());
+  await run(page, (bsp) => bsp.big("s1", 1, bsp.largePng("#ff0000")));
+  await expect.poll(pending).toBe(1);
+  await run(page, (bsp) => bsp.big("s1", 2, bsp.largePng("#00ff00")));
+  await expect.poll(pending).toBe(2);
+  await gate.evaluate((g) => { g.restore(); g.release(1); });
+  await expect.poll(() => middleRgb(preview(page).getByRole("img"))).toBe("0,0,0");
+  await run(page, (bsp) => bsp.render("th_autre"));
+  await expect.poll(() => streams(page)).toEqual({ s1: "aborted", s2: "open" });
+  await run(page, (bsp) => bsp.big("s2", 1, bsp.largePng("#0000ff")));
+  const visible = preview(page).getByRole("img", { name: "Écran de la session s2, trame 1" });
+  await expect.poll(() => middleRgb(visible)).toBe("0,0,255");
+  await gate.evaluate((g) => g.release(0));
+  await expect.poll(() => gate.evaluate((g) => g.widths())).toEqual([0, 0]);
+  expect(await middleRgb(visible)).toBe("0,0,255");
 });

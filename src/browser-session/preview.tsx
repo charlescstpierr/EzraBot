@@ -10,11 +10,13 @@ import { ChevronRight, Globe, MousePointer2 } from "lucide-react";
 import {
   BROWSER_SESSIONS_PATH as PATH,
   BROWSER_VIEWPORT,
+  type BrowserSessionFrameEvent,
   type BrowserSessionReply,
   type BrowserSessionTarget,
   type BrowserSessionView,
 } from "../../server/src/browser-session-protocol";
-import { toShown, watchSession, type Shown } from "./stream";
+import { SessionFrame } from "./frame";
+import { watchSession } from "./stream";
 
 export type Call = (
   method: "GET" | "POST",
@@ -26,7 +28,7 @@ export type BrowserTask = { workId: string; title: string; botName: string };
 
 type Preview = { sessionId: string } & (
   | { kind: "waiting" }
-  | { kind: "live"; frame: Shown }
+  | { kind: "live"; frame: BrowserSessionFrameEvent }
   | { kind: "offline"; reason: string }
 );
 
@@ -178,7 +180,7 @@ function usePreview(options: {
         const refused = await watchSession({ baseUrl, csrfToken, sessionId, signal }, ({ event, data }) => {
           if (signal.aborted) return;
           if (event === "frame") {
-            setPreview({ sessionId, kind: "live", frame: toShown(data) });
+            setPreview({ sessionId, kind: "live", frame: data });
           } else if (data.mode === "closed" || data.origin?.workId !== workId || data.error) {
             setPreview({ sessionId, kind: "offline", reason: data.error ?? "La session est terminée." });
             controller.abort();
@@ -224,13 +226,7 @@ function Screen({ preview, session }: { preview: Preview; session: BrowserSessio
   if (preview.kind === "live")
     return (
       <span className="ez-bss-preview-frame">
-        <img
-          src={preview.frame.src}
-          width={preview.frame.width}
-          height={preview.frame.height}
-          alt={`Écran de la session ${session.id}, trame ${preview.frame.seq}`}
-          draggable={false}
-        />
+        <SessionFrame frame={preview.frame} sessionId={session.id} />
         {session.approval && <TargetMark target={session.approval.target} />}
       </span>
     );

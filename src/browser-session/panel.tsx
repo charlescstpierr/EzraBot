@@ -20,6 +20,7 @@ import {
   BROWSER_KEYS,
   BROWSER_SESSIONS_PATH as PATH,
   BROWSER_VIEWPORT,
+  type BrowserSessionFrameEvent,
   type BrowserSessionLease,
   type BrowserSessionMode,
   type BrowserSessionReply,
@@ -28,7 +29,8 @@ import {
 } from "../../server/src/browser-session-protocol";
 import { LIST_REFRESH_MS } from ".";
 import { TargetContext, TargetMark } from "./preview";
-import { toShown, watchSession, type Shown } from "./stream";
+import { SessionFrame } from "./frame";
+import { watchSession } from "./stream";
 import "../ui/item.css";
 
 const BUSY_RETRIES = 3;
@@ -73,7 +75,7 @@ function host(url: string) {
 }
 
 /** Maps a click on the `object-fit: contain` image to page pixels, or null when it lands in the letterbox. */
-function pagePoint(event: MouseEvent<HTMLImageElement>) {
+function pagePoint(event: MouseEvent<HTMLElement>) {
   const box = event.currentTarget.getBoundingClientRect();
   const { width, height } = BROWSER_VIEWPORT;
   const scale = Math.min(box.width / width, box.height / height);
@@ -95,7 +97,7 @@ export function BrowserSessionPanel({
   const [selectedId, setSelectedId] = useState<string | null>(watch ?? null);
   const [watching, setWatching] = useState(Boolean(watch));
   const [live, setLive] = useState<BrowserSessionStreamState | null>(null);
-  const [frame, setFrame] = useState<Shown | null>(null);
+  const [frame, setFrame] = useState<BrowserSessionFrameEvent | null>(null);
   const [painted, setPainted] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
@@ -208,7 +210,7 @@ export function BrowserSessionPanel({
           },
           ({ event, data }) => {
             if (controller.signal.aborted) return;
-            if (event === "frame") return setFrame(toShown(data));
+            if (event === "frame") return setFrame(data);
             setLive(data);
             if (data.error) report(data.error);
           },
@@ -414,7 +416,7 @@ export function BrowserSessionPanel({
     });
   };
 
-  const onScreenClick = (event: MouseEvent<HTMLImageElement>) => {
+  const onScreenClick = (event: MouseEvent<HTMLElement>) => {
     const point = pagePoint(event);
     if (point) send({ kind: "mouse", type: "click", ...point });
   };
@@ -540,14 +542,11 @@ export function BrowserSessionPanel({
               }
             >
               {frame && selectedId ? (
-                <img
-                  src={frame.src}
-                  width={frame.width}
-                  height={frame.height}
-                  alt={`Écran de la session ${selectedId}, trame ${frame.seq}`}
-                  draggable={false}
-                  onLoad={() => setPainted(selectedId)}
-                  onClick={controlling ? onScreenClick : undefined}
+                <SessionFrame
+                  frame={frame}
+                  sessionId={selectedId}
+                  onReadyChange={(ready) => setPainted(ready ? selectedId : null)}
+                  onClick={controlling && seen ? onScreenClick : undefined}
                 />
               ) : (
                 <figcaption>
