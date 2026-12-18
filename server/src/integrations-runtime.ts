@@ -42,7 +42,7 @@ export type IntegrationsRuntimeOptions = {
   /** The client of the Podman binary the host trusts, the same one `main.ts` gives the mission sandbox. */
   podman: Podman;
   /** What the phone server serves, as `main.ts` gives it. */
-  phone: { worker: Worker; engine: Engine; agents?: AgentRoutes; browserClientDir?: string };
+  phone: { worker: Worker; engine: Engine; agents?: AgentRoutes; browserClientDir?: string; browserSessions?: () => BrowserSessionRegistry | undefined };
   log(entry: Record<string, unknown>): void;
   /** Tests: Honcho over plain HTTP on the loopback. */
   allowLoopbackHttpForTests?: boolean;
@@ -156,6 +156,7 @@ export function createIntegrationsRuntime(options: IntegrationsRuntimeOptions): 
     let server: Server;
     try {
       server = createDeviceServer({ store, worker, engine, devices, ...(agents ? { agents } : {}), publicUrl: settings.url, cert, key,
+        browserSessions: () => browsing?.sessions ?? options.phone.browserSessions?.(),
         ...(browserClientDir && admission ? { browserClientDir: resolve(browserClientDir), browserAdmission: admission } : {}),
         allowedOrigins: settings.allowedOrigins });
     } catch {

@@ -592,7 +592,7 @@ export function createHttpServer(options: HttpOptions): Server {
       const devices = resolveOpt(options.devices);
       const browserAdmission = resolveOpt(options.browserAdmission);
       if (!devices) return sendJson(res, 503, { ok: false, message: 'La connexion téléphone n’est pas configurée. Consultez le guide de démarrage mobile.' });
-      if (req.method === 'GET' && path === '/api/devices') return sendJson(res, 200, { url: devices.publicUrl, devices: devices.list(), browserEnabled: Boolean(browserAdmission), browserWindowExpiresAt: browserAdmission?.expiresAt() ?? null });
+      if (req.method === 'GET' && path === '/api/devices') return sendJson(res, 200, { url: devices.publicUrl, devices: devices.list(), browserEnabled: Boolean(browserAdmission), browserWindowExpiresAt: browserAdmission?.expiresAt() ?? null, browserControlAvailable: Boolean(resolveOpt(options.browserSessions)) });
       if (req.method !== 'POST' || !origins.has(req.headers.origin ?? '') || !sameSecret(typeof req.headers['x-mino-csrf'] === 'string' ? req.headers['x-mino-csrf'] : undefined, csrfToken)) throw new HttpRefusal(403, 'Confirmation locale refusée.');
       const input = await readJson(req);
       if (path === '/api/devices/browser-window') {
@@ -610,6 +610,11 @@ export function createHttpServer(options: HttpOptions): Server {
         const c = z.strictObject({ deviceId: z.string().uuid() }).safeParse(input);
         if (!c.success) throw new HttpRefusal(422, 'Appareil invalide.');
         devices.revoke(c.data.deviceId); return sendJson(res, 200, { ok: true });
+      }
+      if (path === '/api/devices/browser-control') {
+        const c = z.strictObject({ deviceId: z.uuid(), allowed: z.boolean() }).safeParse(input);
+        if (!c.success) throw new HttpRefusal(422, 'Appareil ou choix invalide.');
+        devices.setBrowserControl(c.data.deviceId, c.data.allowed); return sendJson(res, 200, { ok: true });
       }
       throw new HttpRefusal(404, 'Introuvable.');
     }
