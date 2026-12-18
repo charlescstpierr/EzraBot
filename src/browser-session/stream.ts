@@ -18,31 +18,45 @@ export const toShown = (frame: BrowserSessionFrameEvent): Shown => ({
   height: frame.height,
 });
 
+function parseBlock(block: string, onEvent: (event: StreamEvent) => void) {
+  const event = /^event: (.+)$/m.exec(block)?.[1];
+  const data = /^data: (.+)$/m.exec(block)?.[1];
+  if (event === "session" && data)
+    onEvent({ event, data: JSON.parse(data) as BrowserSessionStreamState });
+  else if (event === "frame" && data)
+    onEvent({ event, data: JSON.parse(data) as BrowserSessionFrameEvent });
+}
+
 async function readEvents(
   body: ReadableStream<Uint8Array>,
   onEvent: (event: StreamEvent) => void,
 ): Promise<void> {
   const reader = body.getReader();
   const decoder = new TextDecoder();
-  let buffer = "";
+  let parts: string[] = [];
   for (;;) {
     const { done, value } = await reader.read();
     if (done) return;
-    buffer += decoder.decode(value, { stream: true });
-    for (
-      let cut = buffer.indexOf("\n\n");
-      cut >= 0;
-      cut = buffer.indexOf("\n\n")
-    ) {
-      const block = buffer.slice(0, cut);
-      buffer = buffer.slice(cut + 2);
-      const event = /^event: (.+)$/m.exec(block)?.[1];
-      const data = /^data: (.+)$/m.exec(block)?.[1];
-      if (event === "session" && data)
-        onEvent({ event, data: JSON.parse(data) as BrowserSessionStreamState });
-      else if (event === "frame" && data)
-        onEvent({ event, data: JSON.parse(data) as BrowserSessionFrameEvent });
+    const text = decoder.decode(value, { stream: true });
+    let start = 0;
+    const tail = parts[parts.length - 1];
+    if (text.startsWith("\n") && tail?.endsWith("\n")) {
+      parts[parts.length - 1] = tail.slice(0, -1);
+      parseBlock(parts.join(""), onEvent);
+      parts = [];
+      start = 1;
     }
+    for (
+      let cut = text.indexOf("\n\n", start);
+      cut >= 0;
+      cut = text.indexOf("\n\n", start)
+    ) {
+      parts.push(text.slice(start, cut));
+      parseBlock(parts.join(""), onEvent);
+      parts = [];
+      start = cut + 2;
+    }
+    if (start < text.length) parts.push(text.slice(start));
   }
 }
 
