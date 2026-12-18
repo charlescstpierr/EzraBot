@@ -23,7 +23,6 @@ import type { BrowserSessionRegistry } from './browser-session.js';
 import { createPhoneBrowserControl } from './phone-browser-control.js';
 
 type Options = { store: Store; worker: Worker; engine: Engine; devices: Devices; publicUrl: string; allowedOrigins?: readonly string[]; longPollMs?: number; browserAdmission?: BrowserAdmission; browserClientDir?: string; agents?: AgentRoutes;
-  /** The « Navigateur des Bots » sessions this PC runs now. A phone the PC authorized may take the browser of a thread. */
   browserSessions?: () => BrowserSessionRegistry | undefined };
 const headers = { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer' };
 const browserCookie = '__Host-mino-device';
@@ -207,8 +206,10 @@ export function createDeviceHandler(options: Options) {
       const input = await read(req);
       const gone = new AbortController();
       res.once('close', () => gone.abort());
-      const authorize = () => { options.devices.authenticate(token, space); };
-      const reply = await browserControl.handle(url.pathname, input, { deviceId: caller.id, authorize }, gone.signal);
+      const assertAuthorized = () => { options.devices.authenticate(token, space); };
+      assertAuthorized();
+      if (res.destroyed) return;
+      const reply = await browserControl.handle(url.pathname, input, { deviceId: caller.id, assertAuthorized }, gone.signal);
       if (!reply) throw new DeviceError(404, 'not_found', 'Introuvable.');
       send(res, 200, reply); return;
     }
@@ -288,7 +289,6 @@ export function createDeviceHandler(options: Options) {
       else send(res, 500, { ok: false, code: 'internal', message: 'La demande a rencontré une erreur. Son résultat peut déjà être enregistré. Conservez son identifiant pour vérifier.' });
     });
   }, {
-    /** Ends every phone hold on a browser session: the Bot gets them back. */
     close: () => browserControl.closeAll(),
   });
 }

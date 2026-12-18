@@ -33,7 +33,6 @@ async function until(check: () => boolean, ms = 3_000) {
   assert.fail('the condition never held');
 }
 
-/** The fake driver of the other session tests, with each human input recorded as the page receives it. */
 function recordingDriver() {
   const fake = fakeSessionDriver();
   const inputs: PageInput[] = [];
@@ -87,7 +86,6 @@ async function rig(extra: Partial<BrowserSessionRegistryOptions> = {}) {
     const status = devices.claim({ pairingId: grant.pairingId, secret: grant.secret, ...credential });
     devices.approve(grant.pairingId, credential.deviceId, status.confirmCode);
     const headers = { authorization: `Bearer ${credential.deviceToken}`, 'x-mino-space': spaceId, 'content-type': 'application/json' };
-    /** One request as `mobile/src/network.ts` sends it. A successful answer must read with the phone's schema. */
     const call = async (path: string, body: unknown, signal?: AbortSignal): Promise<Reply> => {
       const res = await fetch(`http://127.0.0.1:${phonePort}/m/browser-sessions/${path}`, { method: 'POST', headers, body: JSON.stringify(body), ...(signal ? { signal } : {}) });
       const value = await res.json() as Record<string, unknown>;
@@ -97,14 +95,12 @@ async function rig(extra: Partial<BrowserSessionRegistryOptions> = {}) {
     return { id: credential.deviceId, call };
   }
 
-  /** A POST of the local devices page, with its origin and CSRF token. */
   const local = async (path: string, body: unknown, headers: Record<string, string> = { origin: localUrl, 'x-mino-csrf': CSRF }) => {
     const res = await sessionFetch(localUrl + path, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body) });
     return { status: res.status, body: await res.json() as Record<string, unknown> };
   };
   const allow = async (deviceId: string, allowed = true) => assert.equal((await local('/api/devices/browser-control', { deviceId, allowed })).status, 200);
 
-  /** A session the Bot of `threadId` opened from its chat. */
   async function botSession(sessionId: string, threadId = 'mino', botId = 'mino') {
     const opened = await registry.open(sessionId, 'https://example.com/compte?jeton=secret#ancre', { spaceId, botId, threadId, workId: `w-${sessionId}`, attemptId: 'a1' });
     assert.ok(opened.ok, JSON.stringify(opened));
@@ -149,13 +145,13 @@ test('an old devices database gets the right turned off for each phone, and only
   old.close();
   const devices = openDevices({ path, spaceId: 'space-a', publicUrl: 'https://127.0.0.1:9443' });
   try {
-    assert.equal(devices.browserControl(deviceId), false, 'a phone paired before the right existed does not have it');
+    assert.equal(devices.mayControlBrowser(deviceId), false, 'a phone paired before the right existed does not have it');
     assert.deepEqual(devices.list().map(device => device.browserControl), [false]);
     devices.setBrowserControl(deviceId, true);
-    assert.equal(devices.browserControl(deviceId), true);
+    assert.equal(devices.mayControlBrowser(deviceId), true);
     assert.throws(() => devices.setBrowserControl(randomUUID(), true), /actif/);
     devices.revoke(deviceId);
-    assert.equal(devices.browserControl(deviceId), false, 'a revoked phone loses the right');
+    assert.equal(devices.mayControlBrowser(deviceId), false, 'a revoked phone loses the right');
     assert.throws(() => devices.setBrowserControl(deviceId, true), /actif/);
     devices.setBrowserControl(deviceId, false);
   } finally {
@@ -303,7 +299,6 @@ test('the PC and two phones compete for one session: one holder at a time, the P
     assert.equal(r.registry.info('fil-mino')?.viewers.length, 1);
     assert.equal((await r.registry.requestTakeover('fil-mino', { controllerId: 'pc-panel' })).ok, false, 'the PC cannot take a held session either');
 
-    // The PC override of `POST /api/browser-sessions/:id/release` without a lease.
     const revoked = await r.registry.releaseTakeover('fil-mino', { reason: 'revoke' });
     assert.ok(revoked.ok);
     await until(() => r.registry.info('fil-mino')?.viewers.length === 0);
@@ -332,7 +327,6 @@ test('withdrawing the right, or revoking the phone while the Bot finishes its st
 
     const pending = r.acquire(phone, 'fil-mino');
     await until(() => r.registry.info('fil-mino')?.mode === 'pausing_agent');
-    // The phone logs out (`/m/browser/logout` revokes it) while the Bot still finishes its step.
     r.devices.revoke(phone.id);
     assert.equal(r.registry.info('fil-mino')?.mode, 'observing', 'the pending claim ends at once');
     pauseDone();
@@ -389,7 +383,9 @@ test('a phone that leaves during the takeover or stops its heartbeats loses the 
     await r.close();
   }
 
-  // The heartbeat clock, with a short time to live.
+});
+
+test('the phone must keep sending heartbeats to hold the session', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'mino-phone-browser-ttl-'));
   const devices = openDevices({ path: join(dir, 'devices.sqlite'), spaceId: 'space-ttl', publicUrl: 'https://127.0.0.1:9443' });
   const fake = fakeSessionDriver();
@@ -402,7 +398,7 @@ test('a phone that leaves during the takeover or stops its heartbeats loses the 
     const control = createPhoneBrowserControl({ devices, registry: () => registry, conversation: () => true, onStoreChange: () => () => {}, ttlMs: 80 });
     const opened = await registry.open('s', 'https://example.com/', { spaceId: 'space-ttl', botId: 'mino', threadId: 'mino', workId: 'w', attemptId: 'a' });
     assert.ok(opened.ok);
-    const caller = { deviceId: credential.deviceId, authorize: () => {} };
+    const caller = { deviceId: credential.deviceId, assertAuthorized: () => {} };
     const reply = await control.handle('/m/browser-sessions/acquire', { botId: 'mino', threadId: 'mino', sessionId: 's', instance: opened.value.instance }, caller, new AbortController().signal);
     assert.equal(reply?.state, 'control');
     const controlId = reply?.state === 'control' ? reply.controlId : '';
@@ -410,7 +406,7 @@ test('a phone that leaves during the takeover or stops its heartbeats loses the 
       await tick(40);
       assert.equal((await control.handle('/m/browser-sessions/heartbeat', { controlId, after: 0 }, caller, new AbortController().signal))?.state, 'control', 'heartbeats keep the hold');
     }
-    await until(() => control.count() === 0, 1_000);
+    await until(() => registry.info('s')?.mode === 'observing', 1_000);
     assert.equal(registry.info('s')?.mode, 'observing');
     await assert.rejects(control.handle('/m/browser-sessions/heartbeat', { controlId, after: 0 }, caller, new AbortController().signal), /La connexion avec le téléphone s’est interrompue/);
   } finally {

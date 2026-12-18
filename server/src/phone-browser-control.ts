@@ -8,14 +8,9 @@ import {
   type PhoneBrowserGesture, type PhoneBrowserReply,
 } from './mobile-protocol.js';
 
-/** A phone that stops asking for frames this long loses the control, and the Bot gets the session back. */
-const CONTROL_TTL_MS = 10_000;
+const HEARTBEAT_TTL_MS = 10_000;
 const ENDED_KEPT = 64;
 
-/**
- * One phone's hold on one session instance. `lease` stays null while the Bot finishes its step; the lease never
- * leaves the server. `controllerId` is new for each hold, so a release by this hold never reaches a later lease.
- */
 type Control = {
   readonly id: string;
   readonly deviceId: string;
@@ -31,7 +26,6 @@ type Control = {
   timer: NodeJS.Timeout | undefined;
 };
 
-/** Why a hold ended, in the words the phone shows. */
 const ENDED = {
   released: 'Vous avez rendu la main au Bot.',
   replaced: 'Ce téléphone a repris la main sur une autre demande.',
@@ -49,12 +43,11 @@ const STATUS: Partial<Record<SessionCode, number>> = {
   not_found: 404, bad_input: 422, conflict: 409, busy: 409, closed: 409, takeover_pending: 409, human_control: 409, pause_timeout: 504,
   pause_failed: 409, stale_lease: 409, observe_only: 409, timeout: 504, failed: 502,
 };
-/** A `failed` message from the registry names the container. The phone gets this fixed text instead. */
-const FAILED = 'Échec de l’opération sur la session de navigateur isolée.';
+const FAILED_PUBLIC_MESSAGE = 'Échec de l’opération sur la session de navigateur isolée.';
 
 const ended = (reason: EndReason) => new DeviceError(409, 'control_ended', ENDED[reason]);
 const refused = (result: { code: SessionCode; message: string }) =>
-  new DeviceError(STATUS[result.code] ?? 409, result.code, result.code === 'failed' ? FAILED : result.message);
+  new DeviceError(STATUS[result.code] ?? 409, result.code, result.code === 'failed' ? FAILED_PUBLIC_MESSAGE : result.message);
 
 function host(url: string): string {
   try {
@@ -85,17 +78,11 @@ export type PhoneBrowserControlOptions = {
   ttlMs?: number;
 };
 
-/** The device the request authenticated. `authorize` checks it again and throws once it lost its access. */
-type Caller = { deviceId: string; authorize: () => void };
+type Caller = { deviceId: string; assertAuthorized: () => void };
 
 const owns = (info: SessionInfo, owner: SessionOwner) =>
   info.owner !== null && info.owner.spaceId === owner.spaceId && info.owner.botId === owner.botId && info.owner.threadId === owner.threadId;
 
-/**
- * Every hold in progress. Each request, and each step after an await, checks again the device, its right, the
- * thread, the session instance and the lease. A hold that fails any check ends at once: its viewer and its claim go,
- * and the Bot gets the session back.
- */
 class Holds {
   readonly controls = new Map<string, Control>();
   private readonly endedHolds = new Map<string, { deviceId: string; reason: EndReason }>();
@@ -103,16 +90,15 @@ class Holds {
   private unwatch: (() => void) | null = null;
   private readonly sweep = () => {
     for (const control of [...this.controls.values()]) {
-      const reason = this.problem(control);
+      const reason = this.endReason(control);
       if (reason) this.drop(control, reason);
     }
   };
 
   constructor(readonly options: PhoneBrowserControlOptions, private readonly ttlMs: number) {}
 
-  /** Why `control` may no longer act, or null while it still may. */
-  private problem(control: Control): EndReason | null {
-    if (!this.options.devices.browserControl(control.deviceId)) return 'right';
+  private endReason(control: Control): EndReason | null {
+    if (!this.options.devices.mayControlBrowser(control.deviceId)) return 'right';
     if (this.options.registry() !== control.registry) return 'session';
     if (!this.options.conversation(control.owner.botId, control.owner.threadId)) return 'thread';
     const info = control.registry.info(control.sessionId);
@@ -121,7 +107,6 @@ class Holds {
     return info.mode === 'control' && info.generation === control.lease.generation ? null : 'pc';
   }
 
-  /** Records a new hold and listens to every change that can end it. */
   add(control: Control) {
     this.controls.set(control.id, control);
     this.unwatch ??= (() => {
@@ -136,7 +121,6 @@ class Holds {
     return this.controls.get(control.id) === control;
   }
 
-  /** Ends the hold: its viewer goes, and its claim too if it still has one. Idempotent. */
   drop(control: Control, reason: EndReason) {
     if (!this.live(control)) return;
     this.controls.delete(control.id);
@@ -161,7 +145,6 @@ class Holds {
     control.timer.unref();
   }
 
-  /** The caller's hold, checked again. An ended hold answers why it ended, to its own device only. */
   held(caller: Caller, id: string): Control {
     const control = this.controls.get(id);
     if (!control || control.deviceId !== caller.deviceId) {
@@ -172,16 +155,15 @@ class Holds {
     return control;
   }
 
-  /** After any await: the device, its right and the hold must all still stand. */
   stillHeld(caller: Caller, control: Control) {
     try {
-      caller.authorize();
+      caller.assertAuthorized();
     } catch (error) {
       this.drop(control, 'right');
       throw error;
     }
     if (!this.live(control)) throw ended(this.endedHolds.get(control.id)?.reason ?? 'session');
-    const reason = this.problem(control);
+    const reason = this.endReason(control);
     if (reason) {
       this.drop(control, reason);
       throw ended(reason);
@@ -219,8 +201,7 @@ const controlReply = (control: Control, after: number): PhoneBrowserReply => ({
   frame: control.frame && control.frame.seq > after ? frameOf(control.frame) : null,
 });
 
-/** The session the phone names, if it is still open in this thread with this instance and room for one more viewer. */
-function target(holds: Holds, input: unknown) {
+function openSessionWithRoom(holds: Holds, input: unknown) {
   const parsed = PhoneBrowserAcquireSchema.safeParse(input);
   if (!parsed.success) throw new DeviceError(422, 'bad_input', 'Donnez le Bot, le fil, la session et son instance.');
   const { registry, owner } = scope(holds, parsed.data.botId, parsed.data.threadId);
@@ -236,19 +217,16 @@ function target(holds: Holds, input: unknown) {
   return { registry, owner, sessionId, instance };
 }
 
-/**
- * Adds a viewer for the frames, which also wakes a paused session, then asks the registry for the lease. The phone's
- * departure, a lost right, a closed thread or a PC override while the Bot finishes its step ends the request, and any
- * lease granted meanwhile goes back at once.
- */
 async function acquire(holds: Holds, caller: Caller, input: unknown, signal: AbortSignal): Promise<PhoneBrowserReply> {
-  const { registry, owner, sessionId, instance } = target(holds, input);
+  if (signal.aborted) throw ended('expired');
+  const { registry, owner, sessionId, instance } = openSessionWithRoom(holds, input);
   for (const other of [...holds.controls.values()]) if (other.deviceId === caller.deviceId) holds.drop(other, 'replaced');
   const control: Control = {
     id: randomBytes(32).toString('hex'), deviceId: caller.deviceId, registry, sessionId, instance, owner,
     controllerId: `phone-${randomUUID()}`, viewerId: `phone-${randomUUID()}`, lease: null, frame: null, lastSeq: 0, timer: undefined,
   };
   holds.add(control);
+  holds.arm(control);
   const left = () => holds.drop(control, 'expired');
   signal.addEventListener('abort', left, { once: true });
   try {
@@ -271,6 +249,9 @@ async function acquire(holds: Holds, caller: Caller, input: unknown, signal: Abo
     holds.stillHeld(caller, control);
     holds.arm(control);
     return controlReply(control, 0);
+  } catch (error) {
+    holds.drop(control, 'failed');
+    throw error;
   } finally {
     signal.removeEventListener('abort', left);
   }
@@ -287,7 +268,6 @@ function heartbeat(holds: Holds, caller: Caller, input: unknown): PhoneBrowserRe
 
 const LOST: readonly SessionCode[] = ['stale_lease', 'observe_only', 'closed', 'not_found'];
 
-/** One gesture, at most once: a number the hold already saw is refused, and nothing retries it. */
 async function send(holds: Holds, caller: Caller, input: unknown): Promise<PhoneBrowserReply> {
   const parsed = PhoneBrowserInputSchema.safeParse(input);
   if (!parsed.success) {
@@ -300,7 +280,6 @@ async function send(holds: Holds, caller: Caller, input: unknown): Promise<Phone
   control.lastSeq = parsed.data.seq;
   const lease = control.lease;
   if (!lease) throw new DeviceError(409, 'takeover_pending', 'Le Bot termine son action.');
-  holds.arm(control);
   const proof = { leaseId: lease.leaseId, generation: lease.generation };
   const sent = await control.registry.dispatchInput(control.sessionId, pageInput(parsed.data.gesture), proof);
   holds.stillHeld(caller, control);
@@ -314,7 +293,6 @@ async function send(holds: Holds, caller: Caller, input: unknown): Promise<Phone
   return { ok: true, state: 'sent', seq: parsed.data.seq };
 }
 
-/** Gives the session back to the Bot. A hold that already ended, or that belongs to another device, changes nothing. */
 function release(holds: Holds, caller: Caller, input: unknown): PhoneBrowserReply {
   const parsed = PhoneBrowserReleaseSchema.safeParse(input);
   if (!parsed.success) throw new DeviceError(422, 'bad_input', 'Contrôle invalide.');
@@ -328,24 +306,20 @@ function release(holds: Holds, caller: Caller, input: unknown): PhoneBrowserRepl
  * space, and only for a device the PC authorized.
  */
 export function createPhoneBrowserControl(options: PhoneBrowserControlOptions) {
-  const holds = new Holds(options, options.ttlMs ?? CONTROL_TTL_MS);
+  const holds = new Holds(options, options.ttlMs ?? HEARTBEAT_TTL_MS);
   return {
     /** Serves `POST /m/browser-sessions/*` for an authenticated device. Returns null for an unknown route. */
     async handle(path: string, input: unknown, caller: Caller, signal: AbortSignal): Promise<PhoneBrowserReply | null> {
-      // A release only ends this device's own hold, so a phone that lost the right can still give the session back.
       if (path === '/m/browser-sessions/release') return release(holds, caller, input);
-      if (!options.devices.browserControl(caller.deviceId)) throw new DeviceError(403, 'browser_control_refused', NO_RIGHT);
+      if (!options.devices.mayControlBrowser(caller.deviceId)) throw new DeviceError(403, 'browser_control_refused', NO_RIGHT);
       if (path === '/m/browser-sessions/list') return list(holds, caller, input);
       if (path === '/m/browser-sessions/acquire') return acquire(holds, caller, input, signal);
       if (path === '/m/browser-sessions/heartbeat') return heartbeat(holds, caller, input);
       if (path === '/m/browser-sessions/input') return send(holds, caller, input);
       return null;
     },
-    /** Ends every hold, as when the phone server stops. */
     closeAll() {
       for (const control of [...holds.controls.values()]) holds.drop(control, 'closed');
     },
-    /** Holds in progress, for tests and logs: no id, no lease. */
-    count: () => holds.controls.size,
   };
 }

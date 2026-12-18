@@ -18,7 +18,6 @@ export function openDevices(options: { path: string; spaceId: string; publicUrl:
   db.exec(`PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL; PRAGMA secure_delete=ON;
     CREATE TABLE IF NOT EXISTS grants(id TEXT PRIMARY KEY, space TEXT NOT NULL, secret_hash TEXT NOT NULL, expires INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS devices(id TEXT PRIMARY KEY, space TEXT NOT NULL, name TEXT NOT NULL, token_hash TEXT UNIQUE NOT NULL, pairing_id TEXT UNIQUE NOT NULL, state TEXT NOT NULL CHECK(state IN ('pending','active','revoked')), code TEXT NOT NULL, created INTEGER NOT NULL, expires INTEGER NOT NULL);`);
-  // The right to take the browser of a thread from the phone. Off for every device, including those paired before it existed.
   if (!db.prepare('PRAGMA table_info(devices)').all().some(column => z.object({ name: z.string() }).parse(column).name === 'browser_control')) {
     db.exec('ALTER TABLE devices ADD COLUMN browser_control INTEGER NOT NULL DEFAULT 0');
   }
@@ -116,7 +115,6 @@ export function openDevices(options: { path: string; spaceId: string; publicUrl:
       db.prepare("UPDATE devices SET state='revoked', browser_control=0 WHERE id=? AND space=?").run(deviceId, options.spaceId);
       changed();
     },
-    /** Gives or withdraws the browser control right. Only an active device of this space receives it; a withdrawal always succeeds. */
     setBrowserControl(deviceId: string, allowed: boolean): void {
       if (allowed) {
         const device = row(deviceId);
@@ -127,8 +125,7 @@ export function openDevices(options: { path: string; spaceId: string; publicUrl:
       db.prepare('UPDATE devices SET browser_control=? WHERE id=? AND space=?').run(allowed ? 1 : 0, deviceId, options.spaceId);
       changed();
     },
-    /** True while the device is active in this space and the owner gave it the browser control right. */
-    browserControl(deviceId: string): boolean {
+    mayControlBrowser(deviceId: string): boolean {
       const device = row(deviceId);
       return device !== null && device.space === options.spaceId && device.state === 'active' && device.expires > now() && device.browser_control === 1;
     },
