@@ -1,6 +1,7 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { build } from "esbuild";
 import { join } from "node:path";
+import { crc32 } from "node:zlib";
 import { readDecodes, watchDecodes } from "./fixtures/browser-frame";
 
 // The conversation's browser card alone, with its styles, over a fake fetch: the test sets the session list and writes
@@ -909,4 +910,270 @@ test("the conversation preview paints v2 changes on the same stream and clears t
   await run(page, (bsp) => bsp.render("th_autre"));
   await expect.poll(() => streams(page)).toEqual({ s1: "aborted" });
   await expect(image).toHaveCount(0);
+});
+
+function trackBitmaps() {
+  const decode = window.createImageBitmap.bind(window);
+  const made: ImageBitmap[] = [];
+  const held: (() => void)[] = [];
+  const gate = { blob: false, copy: false, refuse: false };
+  window.createImageBitmap = (async (source: ImageBitmapSource) => {
+    const kind = source instanceof Blob ? "blob" : source instanceof ImageBitmap ? "copy" : null;
+    if (kind === "copy" && gate.refuse) throw new DOMException("Copie refusée.", "InvalidStateError");
+    const bitmap = await decode(source);
+    made.push(bitmap);
+    if (kind && gate[kind]) await new Promise<void>((resolve) => held.push(resolve));
+    return bitmap;
+  }) as typeof window.createImageBitmap;
+  Object.assign(window, {
+    __bitmaps: {
+      gate,
+      live: () => made.filter((bitmap) => bitmap.width > 0).length,
+      held: () => held.length,
+      release: () => held.splice(0).forEach((resolve) => resolve()),
+    },
+  });
+}
+
+type Bitmaps = { gate: { blob: boolean; copy: boolean; refuse: boolean }; live(): number; held(): number; release(): void };
+const bitmaps = async <T,>(page: Page, step: (bitmaps: Bitmaps) => T) => {
+  const handle = await page.evaluateHandle(() => (window as unknown as { __bitmaps: Bitmaps }).__bitmaps);
+  try {
+    return await handle.evaluate(step);
+  } finally {
+    await handle.dispose();
+  }
+};
+const live = (page: Page) => bitmaps(page, (b) => b.live());
+const gate = (page: Page, change: Partial<Bitmaps["gate"]>) =>
+  page.evaluate((change) => void Object.assign((window as unknown as { __bitmaps: Bitmaps }).__bitmaps.gate, change), change);
+const blobs = async (page: Page) => (await readDecodes(page)).blobs;
+
+const smallPng = (page: Page, color: string, width = 640, height = 400) =>
+  page.evaluate(([color, width, height]) => {
+    const canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = height;
+    const context = canvas.getContext("2d")!;
+    context.fillStyle = color;
+    context.fillRect(0, 0, width, height);
+    const noise = context.createImageData(48, 48);
+    let seed = color.length * 7919;
+    for (let i = 0; i < noise.data.length; i++) {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      noise.data[i] = i % 4 === 3 ? 64 + (seed >>> 26) * 3 : seed >>> 24;
+    }
+    context.putImageData(noise, 0, 0);
+    return canvas.toDataURL("image/png").split(",")[1]!;
+  }, [color, width, height] as const);
+
+const pixels = (screen: Locator) =>
+  screen.evaluate(async (canvas: HTMLCanvasElement) => {
+    const copy = new OffscreenCanvas(canvas.width, canvas.height);
+    const context = copy.getContext("2d")!;
+    context.drawImage(canvas, 0, 0);
+    const hash = await crypto.subtle.digest("SHA-256", context.getImageData(0, 0, canvas.width, canvas.height).data);
+    return [...new Uint8Array(hash)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+  });
+
+async function showSmall(page: Page, id: string, seq: number, png: string, rgb: string, width = 640, height = 400) {
+  await page.evaluate(
+    ([id, seq, png, width, height]) =>
+      (window as unknown as { __bsp: Harness }).__bsp.send(id, "frame", { frameSeq: seq, width, height, capturedAt: seq, png }),
+    [id, seq, png, width, height] as const,
+  );
+  const screen = preview(page).getByRole("img", { name: `Écran de la session ${id}, trame ${seq}` });
+  await expect.poll(() => middleRgb(screen)).toBe(rgb);
+  return screen;
+}
+
+const SMALL = { A: ["#2563eb", "37,99,235"], B: ["#16a34a", "22,163,74"], C: ["#f97316", "249,115,22"] } as const;
+const smallPngs = async (page: Page) => ({
+  A: await smallPng(page, SMALL.A[0]),
+  B: await smallPng(page, SMALL.B[0]),
+  C: await smallPng(page, SMALL.C[0]),
+});
+
+test("over v2, the two latest small frames after a large one are decoded once and shown with the same pixels; a large frame or a session switch releases them", async ({
+  page,
+}) => {
+  await page.addInitScript(watchDecodes);
+  await page.addInitScript(trackBitmaps);
+  await open(page, [session("s1", "w1"), session("s2", "w2")], 0, { binary: "v2" });
+  await expect.poll(() => streams(page)).toEqual({ s1: "open" });
+  await run(page, (bsp) => bsp.big("s1", 1, bsp.largePng("#ff0000")));
+  await expect.poll(() => middleRgb(preview(page).locator("canvas"))).toBe("255,0,0");
+  const png = await smallPngs(page);
+  const show = (seq: number, name: keyof typeof SMALL, id = "s1") => showSmall(page, id, seq, png[name], SMALL[name][1]);
+
+  const decodedA = await pixels(await show(2, "A"));
+  const decodedB = await pixels(await show(3, "B"));
+  expect(await pixels(await show(4, "A"))).toBe(decodedA);
+  expect(await pixels(await show(5, "B"))).toBe(decodedB);
+  expect(await blobs(page)).toBe(2);
+  expect(await live(page)).toBe(2);
+
+  await show(6, "C");
+  await show(7, "B");
+  expect(await blobs(page), "C keeps B, the latest one shown, and lets A go").toBe(3);
+  expect(await pixels(await show(8, "A"))).toBe(decodedA);
+  expect(await blobs(page)).toBe(4);
+  await show(9, "B");
+  expect(await blobs(page)).toBe(4);
+  expect(await live(page)).toBe(2);
+  expect(await preview(page).getByRole("img").evaluate((element) => element.tagName)).toBe("CANVAS");
+
+  await run(page, (bsp) => bsp.big("s1", 10, bsp.largePng("#00ff00")));
+  await expect.poll(() => middleRgb(preview(page).getByRole("img", { name: "Écran de la session s1, trame 10" }))).toBe("0,255,0");
+  await expect.poll(() => live(page)).toBe(0);
+  await show(11, "A");
+  expect(await blobs(page), "a large frame released the kept images").toBe(5);
+  expect(await live(page)).toBe(1);
+
+  await run(page, (bsp) => bsp.render("th_autre"));
+  await expect.poll(() => streams(page)).toEqual({ s1: "aborted", s2: "open" });
+  await expect.poll(() => live(page)).toBe(0);
+  await run(page, (bsp) => bsp.big("s2", 1, bsp.largePng("#0000ff")));
+  await expect.poll(() => middleRgb(preview(page).getByRole("img", { name: "Écran de la session s2, trame 1" }))).toBe("0,0,255");
+  expect(await pixels(await show(2, "A", "s2"))).toBe(decodedA);
+  expect(await blobs(page), "the next session decodes its own frames").toBe(6);
+});
+
+test("over v2, a small frame whose kept copy fails is decoded as before, and a bad small frame falls back to an image and releases the kept ones", async ({
+  page,
+}) => {
+  await page.addInitScript(watchDecodes);
+  await page.addInitScript(trackBitmaps);
+  await open(page, [session("s1", "w1")], 0, { binary: "v2" });
+  await expect.poll(() => streams(page)).toEqual({ s1: "open" });
+  await run(page, (bsp) => bsp.big("s1", 1, bsp.largePng("#ff0000")));
+  await expect.poll(() => middleRgb(preview(page).locator("canvas"))).toBe("255,0,0");
+  const png = await smallPngs(page);
+  const show = (seq: number, name: keyof typeof SMALL) => showSmall(page, "s1", seq, png[name], SMALL[name][1]);
+
+  await gate(page, { refuse: true });
+  const direct = await pixels(await show(2, "A"));
+  await show(3, "B");
+  await show(4, "C");
+  expect(await blobs(page)).toBe(3);
+  expect(await live(page)).toBe(0);
+  expect(await preview(page).getByRole("img").evaluate((element) => element.tagName)).toBe("CANVAS");
+
+  await gate(page, { refuse: false });
+  await show(5, "A");
+  await show(6, "B");
+  expect(await pixels(await show(7, "A"))).toBe(direct);
+  expect(await blobs(page)).toBe(5);
+  expect(await live(page)).toBe(2);
+  await gate(page, { refuse: true });
+  await show(8, "B");
+  expect(await blobs(page), "a kept image whose copy fails is decoded again").toBe(6);
+  expect(await live(page), "and is no longer kept").toBe(1);
+  await gate(page, { refuse: false });
+  await show(9, "A");
+  expect(await blobs(page)).toBe(6);
+
+  await page.evaluate(() =>
+    (window as unknown as { __bsp: Harness }).__bsp.send("s1", "frame", { frameSeq: 10, width: 640, height: 400, capturedAt: 10, png: "A".repeat(4000) }),
+  );
+  await expect(preview(page).getByRole("img", { name: "Écran de la session s1, trame 10" })).toHaveJSProperty("tagName", "IMG");
+  await expect.poll(() => live(page)).toBe(0);
+  await show(11, "A");
+  await expect(preview(page).getByRole("img")).toHaveJSProperty("tagName", "IMG");
+});
+
+test("over v2, a small decode or copy that ends after a large frame is shown in order but never kept, nor a small PNG over 1280×800 pixels", async ({ page }) => {
+  const errors: Error[] = [];
+  page.on("pageerror", (error) => errors.push(error));
+  await page.addInitScript(watchDecodes);
+  await page.addInitScript(trackBitmaps);
+  await open(page, [session("s1", "w1")], 0, { binary: "v2" });
+  await expect.poll(() => streams(page)).toEqual({ s1: "open" });
+  await run(page, (bsp) => bsp.big("s1", 1, bsp.largePng("#ff0000")));
+  const screen = preview(page).getByRole("img");
+  await expect.poll(() => middleRgb(screen)).toBe("255,0,0");
+  const png = await smallPngs(page);
+  const send = (seq: number, data: string) =>
+    page.evaluate(
+      ([seq, png]) =>
+        (window as unknown as { __bsp: Harness }).__bsp.send("s1", "frame", { frameSeq: seq, width: 640, height: 400, capturedAt: seq, png }),
+      [seq, data] as const,
+    );
+  const held = () => bitmaps(page, (b) => b.held());
+  const release = () => bitmaps(page, (b) => b.release());
+
+  await gate(page, { blob: true });
+  await send(2, png.A);
+  await expect.poll(held).toBe(1);
+  await run(page, (bsp) => bsp.big("s1", 3, bsp.largePng("#00ff00")));
+  await release();
+  await expect.poll(() => middleRgb(screen)).toBe("0,255,0");
+  await expect(screen).toHaveAccessibleName("Écran de la session s1, trame 3");
+  await expect.poll(() => live(page), "the late decode is not kept").toBe(0);
+  await gate(page, { blob: false });
+  await showSmall(page, "s1", 4, png.A, SMALL.A[1]);
+  expect(await blobs(page)).toBe(2);
+  expect(await live(page)).toBe(1);
+
+  await gate(page, { copy: true });
+  await send(5, png.A);
+  await expect.poll(held).toBe(1);
+  await send(6, png.B);
+  await expect.poll(held).toBe(2);
+  await run(page, (bsp) => bsp.big("s1", 7, bsp.largePng("#0000ff")));
+  await release();
+  await expect.poll(() => middleRgb(screen)).toBe("0,0,255");
+  await expect(screen).toHaveAccessibleName("Écran de la session s1, trame 7");
+  await expect.poll(() => live(page), "the images copied during the large frame are released").toBe(0);
+  expect(await blobs(page)).toBe(3);
+  await gate(page, { copy: false });
+
+  const wide = await smallPng(page, "#7c3aed", 1600, 1000);
+  await showSmall(page, "s1", 8, wide, "124,58,237", 1600, 1000);
+  await showSmall(page, "s1", 9, png.A, SMALL.A[1]);
+  await showSmall(page, "s1", 10, wide, "124,58,237", 1600, 1000);
+  expect(await blobs(page), "a small PNG over 1280×800 pixels is decoded each time").toBe(6);
+  expect(await live(page)).toBe(1);
+  expect(await screen.evaluate((element) => element.tagName)).toBe("CANVAS");
+
+  await gate(page, { blob: true });
+  await send(11, png.B);
+  await expect.poll(held).toBe(1);
+  await send(12, png.B);
+  await expect.poll(held).toBe(2);
+  await gate(page, { blob: false });
+  await release();
+  await expect.poll(() => middleRgb(screen)).toBe(SMALL.B[1]);
+  await showSmall(page, "s1", 13, png.A, SMALL.A[1]);
+  expect(await blobs(page), "the two concurrent decodes of B share one slot and leave A available").toBe(8);
+  expect(await live(page)).toBe(2);
+  expect(errors).toEqual([]);
+});
+
+function pngOfSize(base64: string, bytes: number) {
+  const png = Buffer.from(base64, "base64");
+  const text = Buffer.alloc(bytes - png.length, 32);
+  text.writeUInt32BE(text.length - 12);
+  text.write("tEXtTest\0", 4);
+  text.writeUInt32BE(crc32(text.subarray(4, -4)), text.length - 4);
+  return Buffer.concat([png.subarray(0, 33), text, png.subarray(33)]).toString("base64");
+}
+
+test("the canvas keeps a 64 KiB PNG and clears its images one byte above the limit", async ({ page }) => {
+  await page.addInitScript(watchDecodes);
+  await page.addInitScript(trackBitmaps);
+  await open(page, [session("s1", "w1")], 0, { binary: "v2" });
+  await expect.poll(() => streams(page)).toEqual({ s1: "open" });
+  await run(page, (bsp) => bsp.big("s1", 1, bsp.largePng("#ff0000")));
+  await expect.poll(() => middleRgb(preview(page).locator("canvas"))).toBe("255,0,0");
+  const { A, B, C } = await smallPngs(page);
+  const limit = pngOfSize(A, 65536);
+  await showSmall(page, "s1", 2, limit, SMALL.A[1]);
+  await showSmall(page, "s1", 3, B, SMALL.B[1]);
+  await showSmall(page, "s1", 4, limit, SMALL.A[1]);
+  expect(await blobs(page)).toBe(2);
+  await showSmall(page, "s1", 5, pngOfSize(C, 65537), SMALL.C[1]);
+  expect(await live(page)).toBe(0);
+  await showSmall(page, "s1", 6, limit, SMALL.A[1]);
+  expect(await blobs(page)).toBe(4);
 });
