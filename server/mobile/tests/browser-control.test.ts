@@ -160,3 +160,22 @@ test('a refused takeover shows why and releases nothing; an unmount during the t
   assert.deepEqual(slow.calls, ['release d'], 'a lease that arrives after the unmount goes straight back');
   assert.deepEqual(shown, [], 'an unmounted sheet is never updated');
 });
+
+test('a stalled heartbeat removes the image and stops input even before the network times out', async () => {
+  const stalled = fakeClient({ heartbeat: () => new Promise(() => {}) });
+  const views: ControlView[] = [];
+  const control = startControl({
+    client: stalled.client, scope, session: { sessionId: 's1', instance: 'i1' },
+    onChange: view => views.push(view), heartbeatMs: 5, heartbeatTimeoutMs: 30,
+  });
+  try {
+    await until(() => views.at(-1)?.kind === 'ended');
+    assert.match(views.at(-1)?.status ?? '', /Connexion perdue/);
+    const last = views.at(-1);
+    assert.ok(last?.kind === 'ended' && last.frame === null);
+    assert.equal(await control.send({ kind: 'key', key: 'Enter' }, 'Envoyé'), false);
+    assert.deepEqual(stalled.calls, ['release c']);
+  } finally {
+    control.stop();
+  }
+});

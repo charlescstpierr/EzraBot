@@ -376,7 +376,7 @@ function Main() {
                 </Text>
               </Pressable>
             )}
-            {ready && online && panel === null && bot && <ThreadBrowser key={snapshot.spaceId} client={browserClient} bot={bot} />}
+            {ready && panel === null && bot && <ThreadBrowser online={online} key={snapshot.spaceId} client={browserClient} bot={bot} />}
             <ChatComposer value={draft.text} botName={bot?.name ?? 'Mino'} enabled={!!bot}
               onChange={text => saveDraft(editDraft(draft, text))} onSelectionChange={setCursor}
               onSend={() => void say()} onInvite={() => openPanel('guests')}
@@ -401,7 +401,7 @@ function Main() {
         {panel === "fan" && snapshot && <BotFan bots={snapshot.bots} close={closePanel} choose={id => { if (id === 'mino') goToChat(); else openPanel({ kind: 'botThread', botId: id }); }} />}
         {detailBot && snapshot && <Sheet title={`Conversation avec ${detailBot.name}`} close={closePanel}>
           <Text style={s.muted}>Ce fil est conservé dans les détails. Pour poursuivre une demande, parle à Mino dans le chat principal.</Text>
-          {online && <ThreadBrowser key={snapshot.spaceId + detailBot.id} client={browserClient} bot={detailBot} />}
+          <ThreadBrowser online={online} key={snapshot.spaceId + detailBot.id} client={browserClient} bot={detailBot} />
           {snapshot.messages.filter(m => m.threadBotId === detailBot.id).map(item => <Message key={item.id} enter={false} motion={false} item={item} {...messageContext(snapshot, relatedWorks, item)} photo={controller.profilePhoto} openWork={openWork} />)}
         </Sheet>}
         {panel && panel !== "fan" && panel !== "threads" && panel !== "missions" && !(typeof panel === "object" && (panel.kind === "mission" || panel.kind === "botThread")) && (
@@ -542,7 +542,7 @@ function Main() {
                 <Text style={s.muted}>
                   Un délai réseau ne permet pas de savoir si le PC est éteint.
                 </Text>
-                {online && snapshot && <BrowserPicker key={snapshot.spaceId} client={browserClient} bots={snapshot.bots} />}
+                {snapshot && <BrowserPicker online={online} key={snapshot.spaceId} client={browserClient} bots={snapshot.bots} />}
                 {!snapshot && (
                   <Pairing
                     changed={() => void controller.refresh()}

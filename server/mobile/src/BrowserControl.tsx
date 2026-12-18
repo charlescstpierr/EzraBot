@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { AppState, Image, Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View, type GestureResponderEvent, type LayoutChangeEvent } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { RemoteError } from './controller';
@@ -19,11 +19,11 @@ type ThreadBrowsers =
   | { kind: 'error'; message: string }
   | { kind: 'sessions'; sessions: PhoneBrowserSession[] };
 
-function useThreadBrowsers(client: BrowserControlClient, { botId, threadId }: ThreadScope): [ThreadBrowsers, () => void] {
+function useThreadBrowsers(client: BrowserControlClient, { botId, threadId }: ThreadScope, enabled: boolean): ThreadBrowsers {
   const [state, setState] = useState<ThreadBrowsers>({ kind: 'loading' });
-  const [nonce, setNonce] = useState(0);
   useEffect(() => {
     setState({ kind: 'loading' });
+    if (!enabled) return;
     const scope = { botId, threadId };
     let stopped = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -53,17 +53,17 @@ function useThreadBrowsers(client: BrowserControlClient, { botId, threadId }: Th
       if (next === 'active') void tick();
     });
     return () => { stopped = true; clearTimeout(timer); abort?.abort(); sub.remove(); };
-  }, [client, botId, threadId, nonce]);
-  return [state, useCallback(() => setNonce(n => n + 1), [])];
+  }, [client, botId, threadId, enabled]);
+  return state;
 }
 
-type BrowserProps = { client: BrowserControlClient };
+type BrowserProps = { client: BrowserControlClient; online: boolean };
 
-export function ThreadBrowser({ client, bot }: BrowserProps & { bot: MobileBot }) {
-  return <ScopedBrowser client={client} scope={{ botId: bot.id, threadId: bot.id }} />;
+export function ThreadBrowser({ client, bot, online }: BrowserProps & { bot: MobileBot }) {
+  return <ScopedBrowser online={online} client={client} scope={{ botId: bot.id, threadId: bot.id }} />;
 }
 
-export function BrowserPicker({ client, bots }: BrowserProps & { bots: MobileBot[] }) {
+export function BrowserPicker({ client, bots, online }: BrowserProps & { bots: MobileBot[] }) {
   const [selected, select] = useState<string | null>(null);
   const options = browserThreads(bots);
   const chosen = options.find(option => option.threadId === selected) ?? options.find(option => option.threadId === 'mino') ?? options[0];
@@ -76,17 +76,18 @@ export function BrowserPicker({ client, bots }: BrowserProps & { bots: MobileBot
           <Button key={option.threadId} title={option.label} solid={option === chosen} onPress={() => select(option.threadId)} />
         ))}
       </ScrollView>
-      <ScopedBrowser key={chosen.threadId} client={client} scope={{ botId: chosen.botId, threadId: chosen.threadId }} showStatus />
+      <ScopedBrowser online={online} key={chosen.threadId} client={client} scope={{ botId: chosen.botId, threadId: chosen.threadId }} showStatus />
     </View>
   );
 }
 
-function ScopedBrowser({ client, scope, showStatus }: BrowserProps & { scope: ThreadScope; showStatus?: boolean }) {
-  const [browsers, refresh] = useThreadBrowsers(client, scope);
+function ScopedBrowser({ client, scope, showStatus, online }: BrowserProps & { scope: ThreadScope; showStatus?: boolean }) {
   const [controlled, setControlled] = useState<PhoneBrowserSession | null>(null);
+  const browsers = useThreadBrowsers(client, scope, online && !controlled);
   if (controlled) {
-    return <BrowserControlSheet client={client} scope={scope} session={controlled} close={() => { setControlled(null); refresh(); }} />;
+    return <BrowserControlSheet client={client} scope={scope} session={controlled} close={() => setControlled(null)} />;
   }
+  if (!online) return null;
   if (browsers.kind === 'sessions') return <ThreadBrowserBar sessions={browsers.sessions} take={setControlled} />;
   if (!showStatus) return null;
   const status = browsers.kind === 'loading' ? 'Connexion au PC…'

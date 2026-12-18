@@ -207,6 +207,8 @@ Le droit est une colonne `browser_control` de `devices.sqlite`, à 0 par défaut
 4. Toucher la page pour cliquer. Pour écrire, toucher le champ voulu, écrire dans **Texte pour le champ actif**, puis toucher **Saisir**. La limite est de 2 000 caractères. Les flèches et les touches de page font défiler le contenu.
 5. Toucher **Rendre la main** pour laisser le Bot reprendre. Le téléphone retire aussi l’image à la fermeture, au passage en arrière-plan ou à la perte du contrôle.
 
+Une panne du chat laisse le contrôle ouvert tant que le navigateur répond. Si le téléphone attend plus de neuf secondes la réponse du navigateur, il efface l’image et demande à rendre la main.
+
 Un seul geste part à la fois. Le téléphone ne renvoie jamais un geste automatiquement. Si la connexion coupe pendant un geste, vérifier son effet avant de recommencer.
 
 ### Routes
@@ -225,10 +227,10 @@ Toutes les routes sont des `POST` JSON sous `/m/browser-sessions/`, sur la conne
 
 ### Règles
 
-- **Droit d’abord.** Sauf `release`, chaque route refuse `403 browser_control_refused` avant de lire le corps quand l’appareil n’a pas le droit. Sans navigateur des Bots, `503 browser_unavailable`.
+- **Droit d’abord.** Après la lecture bornée du corps et une nouvelle vérification de l’appareil, chaque route sauf `release` renvoie `403 browser_control_refused` si le droit manque. Sans navigateur des Bots, `503 browser_unavailable`.
 - **Portée.** Le téléphone atteint seulement une session vivante dont le propriétaire est cet espace, ce Bot et ce fil ouvert. Un fil archivé, un Bot supprimé, une session d’un autre fil ou une session du PC sans fil répondent `404`. La liste donne seulement l’hôte : ni chemin, ni requête, ni fragment, ni texte de la page, ni demande d’accord du Bot.
 - **Instance.** `acquire` exige l’`instance` vue dans la liste. Une session fermée puis rouverte sous le même id répond `409 stale_session`.
-- **Prise.** Le serveur ajoute un spectateur (qui réveille une session en veille), puis appelle `requestTakeover` avec un `controllerId` neuf (`phone-…`). Il garde le bail en mémoire. Le téléphone reçoit seulement `controlId`, 32 octets aléatoires liés à l’appareil et à l’instance. Un appareil tient au plus une prise : une nouvelle demande du même appareil met fin à l’ancienne.
+- **Prise.** Le serveur ajoute un spectateur (qui réveille une session en veille), puis appelle `requestTakeover` avec un `controllerId` neuf (`phone-…`). Il garde le bail en mémoire. Le délai de dix secondes commence quand le Bot a cédé la main. Le serveur vérifie aussi l’échéance à chaque geste et à chaque renouvellement. Le téléphone reçoit seulement `controlId`, 32 octets aléatoires liés à l’appareil et à l’instance. Un appareil tient au plus une prise : une nouvelle demande du même appareil met fin à l’ancienne.
 - **Contrôle à chaque pas.** Chaque requête, et chaque étape après une attente, vérifie de nouveau l’appareil, son droit, le fil, l’instance, le propriétaire et le bail (mode `control` et même génération). Un échec met fin à la prise.
 - **Fin de la prise.** La prise finit au `release`, au retrait du droit, au retrait de l’appareil (y compris `/m/browser/logout`), à l’archivage du fil, à la fermeture de la session, à la reprise par le PC (`POST /api/browser-sessions/:id/release` sans bail), au départ du téléphone pendant la prise, à l’arrêt du serveur téléphone et après 10 s sans `heartbeat`. Le serveur retire alors le spectateur et appelle `releaseTakeover({ reason: 'disconnect', controllerId })` : il libère seulement la prise de ce téléphone, même en attente de pause, jamais un bail plus récent. Un bail accordé après cette fin est rendu aussitôt.
 - **Gestes.** `input` refuse un `seq` déjà vu ou plus petit (`409 stale_input`). Le téléphone ne relance jamais un geste. Le clic, la touche et le texte passent par `dispatchInput` avec le bail, donc par les contrôles du registre (point dans 1280×800, touche permise, texte borné). Le presse-papiers n’existe pas côté téléphone.

@@ -23,6 +23,7 @@ type Control = {
   lease: Lease | null;
   frame: Frame | null;
   lastSeq: number;
+  expiresAt: number | null;
   timer: NodeJS.Timeout | undefined;
 };
 
@@ -76,6 +77,7 @@ export type PhoneBrowserControlOptions = {
   conversation: (botId: string, threadId: string) => boolean;
   onStoreChange: (listener: () => void) => () => void;
   ttlMs?: number;
+  now?: () => number;
 };
 
 type Caller = { deviceId: string; assertAuthorized: () => void };
@@ -98,6 +100,7 @@ class Holds {
   constructor(readonly options: PhoneBrowserControlOptions, private readonly ttlMs: number) {}
 
   private endReason(control: Control): EndReason | null {
+    if (control.expiresAt !== null && this.now() >= control.expiresAt) return 'expired';
     if (!this.options.devices.mayControlBrowser(control.deviceId)) return 'right';
     if (this.options.registry() !== control.registry) return 'session';
     if (!this.options.conversation(control.owner.botId, control.owner.threadId)) return 'thread';
@@ -139,7 +142,12 @@ class Holds {
     }
   }
 
+  private now() {
+    return this.options.now?.() ?? performance.now();
+  }
+
   arm(control: Control) {
+    control.expiresAt = this.now() + this.ttlMs;
     clearTimeout(control.timer);
     control.timer = setTimeout(() => this.drop(control, 'expired'), this.ttlMs);
     control.timer.unref();
@@ -223,10 +231,9 @@ async function acquire(holds: Holds, caller: Caller, input: unknown, signal: Abo
   for (const other of [...holds.controls.values()]) if (other.deviceId === caller.deviceId) holds.drop(other, 'replaced');
   const control: Control = {
     id: randomBytes(32).toString('hex'), deviceId: caller.deviceId, registry, sessionId, instance, owner,
-    controllerId: `phone-${randomUUID()}`, viewerId: `phone-${randomUUID()}`, lease: null, frame: null, lastSeq: 0, timer: undefined,
+    controllerId: `phone-${randomUUID()}`, viewerId: `phone-${randomUUID()}`, lease: null, frame: null, lastSeq: 0, expiresAt: null, timer: undefined,
   };
   holds.add(control);
-  holds.arm(control);
   const left = () => holds.drop(control, 'expired');
   signal.addEventListener('abort', left, { once: true });
   try {

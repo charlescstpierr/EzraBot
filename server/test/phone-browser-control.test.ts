@@ -385,35 +385,53 @@ test('a phone that leaves during the takeover or stops its heartbeats loses the 
 
 });
 
-test('the phone must keep sending heartbeats to hold the session', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'mino-phone-browser-ttl-'));
-  const devices = openDevices({ path: join(dir, 'devices.sqlite'), spaceId: 'space-ttl', publicUrl: 'https://127.0.0.1:9443' });
-  const fake = fakeSessionDriver();
-  const registry = createBrowserSessionRegistry({ driver: fake.driver, lookup: PUBLIC_LOOKUP });
-  try {
-    const grant = devices.createGrant();
-    const credential = { deviceId: randomUUID(), deviceName: 'Téléphone', deviceToken: randomBytes(32).toString('hex') };
-    devices.approve(grant.pairingId, credential.deviceId, devices.claim({ pairingId: grant.pairingId, secret: grant.secret, ...credential }).confirmCode);
-    devices.setBrowserControl(credential.deviceId, true);
-    const control = createPhoneBrowserControl({ devices, registry: () => registry, conversation: () => true, onStoreChange: () => () => {}, ttlMs: 80 });
-    const opened = await registry.open('s', 'https://example.com/', { spaceId: 'space-ttl', botId: 'mino', threadId: 'mino', workId: 'w', attemptId: 'a' });
-    assert.ok(opened.ok);
-    const caller = { deviceId: credential.deviceId, assertAuthorized: () => {} };
-    const reply = await control.handle('/m/browser-sessions/acquire', { botId: 'mino', threadId: 'mino', sessionId: 's', instance: opened.value.instance }, caller, new AbortController().signal);
-    assert.equal(reply?.state, 'control');
-    const controlId = reply?.state === 'control' ? reply.controlId : '';
-    for (let i = 0; i < 4; i++) {
-      await tick(40);
-      assert.equal((await control.handle('/m/browser-sessions/heartbeat', { controlId, after: 0 }, caller, new AbortController().signal))?.state, 'control', 'heartbeats keep the hold');
+for (const late of ['heartbeat', 'input', 'timer', 'slow pause'] as const) {
+  const title = late === 'slow pause' ? 'heartbeat time starts only once the Bot has paused'
+    : `a missed phone heartbeat ends control even if the next event is ${late}`;
+  test(title, async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'mino-phone-browser-ttl-'));
+    const devices = openDevices({ path: join(dir, 'devices.sqlite'), spaceId: 'space-ttl', publicUrl: 'https://127.0.0.1:9443' });
+    const fake = fakeSessionDriver();
+    const registry = createBrowserSessionRegistry({
+      driver: fake.driver, lookup: PUBLIC_LOOKUP,
+      confirmAgentPause: async () => {
+        if (late === 'slow pause') await tick(140);
+        return true;
+      },
+    });
+    try {
+      const grant = devices.createGrant();
+      const credential = { deviceId: randomUUID(), deviceName: 'Téléphone', deviceToken: randomBytes(32).toString('hex') };
+      devices.approve(grant.pairingId, credential.deviceId, devices.claim({ pairingId: grant.pairingId, secret: grant.secret, ...credential }).confirmCode);
+      devices.setBrowserControl(credential.deviceId, true);
+      let now = 0;
+      const options = { devices, registry: () => registry, conversation: () => true, onStoreChange: () => () => {}, ttlMs: 80, now: () => now };
+      const control = createPhoneBrowserControl(options);
+      const opened = await registry.open('s', 'https://example.com/', { spaceId: 'space-ttl', botId: 'mino', threadId: 'mino', workId: 'w', attemptId: 'a' });
+      assert.ok(opened.ok);
+      const caller = { deviceId: credential.deviceId, assertAuthorized: () => {} };
+      const reply = await control.handle('/m/browser-sessions/acquire', { botId: 'mino', threadId: 'mino', sessionId: 's', instance: opened.value.instance }, caller, new AbortController().signal);
+      assert.equal(reply?.state, 'control');
+      const controlId = reply?.state === 'control' ? reply.controlId : '';
+      const signal = new AbortController().signal;
+      const beat = () => control.handle('/m/browser-sessions/heartbeat', { controlId, after: 0 }, caller, signal);
+      for (const t of [40, 90, 150]) {
+        now = t;
+        assert.equal((await beat())?.state, 'control', 'heartbeats keep the hold');
+      }
+      now += options.ttlMs;
+      if (late === 'timer') await until(() => registry.info('s')?.mode === 'observing', 1_000);
+      const input = { controlId, seq: 1, gesture: { kind: 'text', text: 'late' } };
+      const request = late === 'input' ? control.handle('/m/browser-sessions/input', input, caller, signal) : beat();
+      await assert.rejects(request, /La connexion avec le téléphone s’est interrompue/);
+      assert.equal(registry.info('s')?.mode, 'observing');
+      assert.equal(registry.info('s')?.viewers.length, 0);
+    } finally {
+      await registry.closeAll();
+      devices.close();
     }
-    await until(() => registry.info('s')?.mode === 'observing', 1_000);
-    assert.equal(registry.info('s')?.mode, 'observing');
-    await assert.rejects(control.handle('/m/browser-sessions/heartbeat', { controlId, after: 0 }, caller, new AbortController().signal), /La connexion avec le téléphone s’est interrompue/);
-  } finally {
-    await registry.closeAll();
-    devices.close();
-  }
-});
+  });
+}
 
 const IMAGE = process.env.MINO_BROWSER_IMAGE?.trim() ?? '';
 const podman = (...args: string[]) => spawnSync('podman', args, { encoding: 'utf8' });

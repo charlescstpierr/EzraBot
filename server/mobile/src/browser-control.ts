@@ -90,7 +90,8 @@ export function sessionStatus(session: PhoneBrowserSession): string {
 }
 
 const HEARTBEAT_MS = 1_000;
-const message = (error: unknown) => error instanceof RemoteError ? error.message : 'Connexion perdue. Le PC libère la main après 10 secondes sans nouvelles.';
+const CONNECTION_LOST = 'Connexion perdue. Le PC libère la main après 10 secondes sans nouvelles.';
+const message = (error: unknown) => error instanceof RemoteError ? error.message : CONNECTION_LOST;
 
 export type ControlView =
   | { kind: 'acquiring'; status: string }
@@ -99,7 +100,7 @@ export type ControlView =
 
 export function startControl(options: {
   client: BrowserControlClient; scope: ThreadScope; session: Pick<PhoneBrowserSession, 'sessionId' | 'instance'>;
-  onChange(view: ControlView): void; heartbeatMs?: number;
+  onChange(view: ControlView): void; heartbeatMs?: number; heartbeatTimeoutMs?: number;
 }) {
   const { client, scope, session, onChange, heartbeatMs = HEARTBEAT_MS } = options;
   const abort = new AbortController();
@@ -126,9 +127,11 @@ export function startControl(options: {
   }
 
   async function beat(held: string) {
+    timer = setTimeout(() => end(CONNECTION_LOST), options.heartbeatTimeoutMs ?? 9_000);
     try {
       const reply = await client.heartbeat(held, frame()?.seq ?? 0, abort.signal);
       if (controlId !== held || view.kind !== 'control') return;
+      clearTimeout(timer);
       if (reply.frame) show({ ...view, frame: reply.frame });
       timer = setTimeout(() => void beat(held), heartbeatMs);
     } catch (error) {
