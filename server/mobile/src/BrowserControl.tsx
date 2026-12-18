@@ -4,8 +4,10 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { RemoteError } from './controller';
 import {
   PHONE_KEYS, browserThreads, pressPoint, sessionStatus, startControl, touchToViewport,
-  type BrowserControlClient, type ControlView, type PhoneBrowserSession, type Size, type ThreadScope,
+  type Acquire, type BrowserControlClient, type ControlView, type PhoneBrowserSession, type Size, type ThreadScope,
 } from './browser-control';
+import { ACCESS_KEY_FALLBACK, confirmedAcquire, type Prepared } from './access-key';
+import { passkeys } from './passkey';
 import type { MobileBot, PhoneBrowserGesture } from './generated/mobile-protocol';
 import { Button, s } from './ui';
 
@@ -17,7 +19,7 @@ type ThreadBrowsers =
   | { kind: 'none' }
   | { kind: 'refused'; message: string }
   | { kind: 'error'; message: string }
-  | { kind: 'sessions'; sessions: PhoneBrowserSession[] };
+  | { kind: 'sessions'; authority: 'permanent' | 'key'; sessions: PhoneBrowserSession[] };
 
 function useThreadBrowsers(client: BrowserControlClient, { botId, threadId }: ThreadScope, enabled: boolean): ThreadBrowsers {
   const [state, setState] = useState<ThreadBrowsers>({ kind: 'loading' });
@@ -34,9 +36,9 @@ function useThreadBrowsers(client: BrowserControlClient, { botId, threadId }: Th
       abort = request;
       let wait = LIST_MS;
       try {
-        const sessions = await client.list(scope, request.signal);
+        const { authority, sessions } = await client.list(scope, request.signal);
         if (request.signal.aborted) return;
-        if (!stopped) setState(sessions.length ? { kind: 'sessions', sessions } : { kind: 'none' });
+        if (!stopped) setState(sessions.length ? { kind: 'sessions', authority, sessions } : { kind: 'none' });
       } catch (error) {
         if (stopped || request.signal.aborted) return;
         const refused = error instanceof RemoteError && error.code === 'browser_control_refused';
@@ -81,21 +83,31 @@ export function BrowserPicker({ client, bots, online }: BrowserProps & { bots: M
   );
 }
 
+type Taking = { session: PhoneBrowserSession; acquire?: Acquire };
+
 function ScopedBrowser({ client, scope, showStatus, online }: BrowserProps & { scope: ThreadScope; showStatus?: boolean }) {
-  const [controlled, setControlled] = useState<PhoneBrowserSession | null>(null);
-  const browsers = useThreadBrowsers(client, scope, online && !controlled);
-  if (controlled) {
-    return <BrowserControlSheet client={client} scope={scope} session={controlled} close={() => setControlled(null)} />;
+  const [taking, setTaking] = useState<Taking | null>(null);
+  const [confirming, setConfirming] = useState<PhoneBrowserSession | null>(null);
+  const browsers = useThreadBrowsers(client, scope, online && !taking && !confirming);
+  if (taking) {
+    return <BrowserControlSheet client={client} scope={scope} session={taking.session} acquire={taking.acquire} close={() => setTaking(null)} />;
+  }
+  if (confirming) {
+    return <KeyConfirmSheet client={client} scope={scope} session={confirming} cancel={() => setConfirming(null)}
+      start={acquire => { setConfirming(null); setTaking({ session: confirming, acquire }); }} />;
   }
   if (!online) return null;
-  if (browsers.kind === 'sessions') return <ThreadBrowserBar sessions={browsers.sessions} take={setControlled} />;
+  if (browsers.kind === 'sessions') {
+    const keyed = browsers.authority === 'key';
+    return <ThreadBrowserBar sessions={browsers.sessions} keyed={keyed} take={session => keyed ? setConfirming(session) : setTaking({ session })} />;
+  }
   if (!showStatus) return null;
   const status = browsers.kind === 'loading' ? 'Connexion au PC…'
     : browsers.kind === 'none' ? 'Aucun navigateur ouvert dans ce fil.' : browsers.message;
   return <Text style={s.muted} accessibilityLiveRegion="polite">{status}</Text>;
 }
 
-function ThreadBrowserBar({ sessions, take }: { sessions: PhoneBrowserSession[]; take(session: PhoneBrowserSession): void }) {
+function ThreadBrowserBar({ sessions, keyed, take }: { sessions: PhoneBrowserSession[]; keyed: boolean; take(session: PhoneBrowserSession): void }) {
   return (
     <View style={styles.bar}>
       {sessions.map(session => (
@@ -105,8 +117,8 @@ function ThreadBrowserBar({ sessions, take }: { sessions: PhoneBrowserSession[];
             <Text style={s.muted}>{sessionStatus(session)}</Text>
           </View>
           <Button
-            title={session.mine ? 'Reprendre l’écran' : 'Prendre la main'}
-            label={`Prendre la main sur le navigateur du fil${session.host ? `, ${session.host}` : ''}`}
+            title={session.mine ? 'Reprendre l’écran' : keyed ? 'Confirmer et prendre la main' : 'Prendre la main'}
+            label={`${keyed && !session.mine ? 'Confirmer avec la clé d’accès et prendre' : 'Prendre'} la main sur le navigateur du fil${session.host ? `, ${session.host}` : ''}`}
             disabled={session.mode === 'control' && !session.mine || session.mode === 'pausing_agent'}
             onPress={() => take(session)}
           />
@@ -116,8 +128,58 @@ function ThreadBrowserBar({ sessions, take }: { sessions: PhoneBrowserSession[];
   );
 }
 
-function BrowserControlSheet({ client, scope, session, close }: {
-  client: BrowserControlClient; scope: ThreadScope; session: PhoneBrowserSession; close(): void;
+type Confirming = { kind: 'checking' } | { kind: 'ready'; prepared: Prepared } | { kind: 'refused'; message: string };
+
+/**
+ * One takeover confirmed with this phone's access key. The PC prepares a challenge for this session only; the press on
+ * « Confirmer » opens the passkey prompt and, once the PC verified it, the control sheet.
+ */
+function KeyConfirmSheet({ client, scope, session, cancel, start }: {
+  client: BrowserControlClient; scope: ThreadScope; session: PhoneBrowserSession; cancel(): void; start(acquire: Acquire): void;
+}) {
+  const insets = useSafeAreaInsets();
+  const [state, setState] = useState<Confirming>({ kind: 'checking' });
+  const { botId, threadId } = scope;
+  const { sessionId, instance } = session;
+  useEffect(() => {
+    const abort = new AbortController();
+    void (async () => {
+      if (!await passkeys.supported()) { setState({ kind: 'refused', message: ACCESS_KEY_FALLBACK }); return; }
+      try {
+        const prepared = await client.confirmOptions({ botId, threadId }, { sessionId, instance }, abort.signal);
+        if (!abort.signal.aborted) setState({ kind: 'ready', prepared });
+      } catch (error) {
+        if (!abort.signal.aborted) setState({ kind: 'refused', message: error instanceof RemoteError ? error.message : 'Connexion au PC interrompue.' });
+      }
+    })();
+    return () => abort.abort();
+  }, [client, botId, threadId, sessionId, instance]);
+  return (
+    <Modal visible animationType="none" onRequestClose={cancel}>
+      <View style={[styles.page, { paddingTop: insets.top + 8, paddingBottom: insets.bottom + 8, gap: 12 }]}>
+        <View style={s.row}>
+          <Text accessibilityRole="header" style={[s.heading, { flex: 1 }]} numberOfLines={1}>Confirmer la prise de main</Text>
+          <Button title="Annuler" label="Annuler et laisser la main au Bot" onPress={cancel} />
+        </View>
+        {state.kind === 'checking' && <Text style={s.text} accessibilityLiveRegion="polite">Le PC prépare la confirmation…</Text>}
+        {state.kind === 'refused' && <Text style={s.text} accessibilityRole="alert">{state.message}</Text>}
+        {state.kind === 'ready' && (
+          <View style={{ gap: 12 }}>
+            <Text style={s.text}>
+              Navigateur du fil{session.host ? ` · ${session.host}` : ''}. Votre clé d’accès confirme cette seule session, pour 5 minutes au plus.
+              Le téléphone demande Face ID, Touch ID ou son code. Cette demande vaut une minute.
+            </Text>
+            <Button title="Confirmer avec la clé d’accès" label="Confirmer avec la clé d’accès et prendre la main" solid
+              onPress={() => start(confirmedAcquire(client, passkeys, state.prepared))} />
+          </View>
+        )}
+      </View>
+    </Modal>
+  );
+}
+
+function BrowserControlSheet({ client, scope, session, acquire, close }: {
+  client: BrowserControlClient; scope: ThreadScope; session: PhoneBrowserSession; acquire?: Acquire | undefined; close(): void;
 }) {
   const insets = useSafeAreaInsets();
   const [view, setView] = useState<ControlView>({ kind: 'acquiring', status: 'Le Bot termine son action. La main vous revient dans un instant.' });
@@ -127,13 +189,13 @@ function BrowserControlSheet({ client, scope, session, close }: {
   const { botId, threadId } = scope;
   const { sessionId, instance } = session;
   useEffect(() => {
-    const control = startControl({ client, scope: { botId, threadId }, session: { sessionId, instance }, onChange: setView });
+    const control = startControl({ client, scope: { botId, threadId }, session: { sessionId, instance }, onChange: setView, ...(acquire ? { acquire } : {}) });
     hold.current = control;
     const sub = AppState.addEventListener('change', next => {
       if (next !== 'active') control.end('Contrôle interrompu en arrière-plan.');
     });
     return () => { sub.remove(); control.stop(); hold.current = null; };
-  }, [client, botId, threadId, sessionId, instance]);
+  }, [client, botId, threadId, sessionId, instance, acquire]);
 
   const control = view.kind === 'control' ? view : null;
   const frame = control?.frame;

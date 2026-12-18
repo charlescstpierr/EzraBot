@@ -7,6 +7,7 @@
   "dependencies": {
     "@expo/metro-runtime": "~58.0.17",
     "@react-native-async-storage/async-storage": "2.2.0",
+    "@simplewebauthn/browser": "14.0.0",
     "expo": "58.0.23",
     "expo-camera": "~58.0.14",
     "expo-crypto": "~58.0.7",

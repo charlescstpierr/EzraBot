@@ -56,7 +56,10 @@ export const PHONE_KEYS: readonly { key: string; label: string; spoken: string }
   { key: 'PageDown', label: 'Page ↓', spoken: 'Page suivante' },
 ];
 
-const HOLD_ENDING_CODES = new Set(['control_ended', 'browser_control_refused', 'browser_unavailable', 'device_unauthorized', 'space_mismatch', 'pairing_pending', 'not_found']);
+const HOLD_ENDING_CODES = new Set([
+  'control_ended', 'browser_control_refused', 'browser_unavailable', 'device_unauthorized', 'space_mismatch', 'pairing_pending', 'not_found',
+  'access_key_required', 'access_key_refused', 'access_key_stale', 'access_key_late', 'access_key_cancelled',
+]);
 export const endsControl = (error: unknown) => !(error instanceof RemoteError) || HOLD_ENDING_CODES.has(error.code) || error.status === 401;
 
 const SavedSchema = z.object({ session: z.union([DeviceSessionSchema, BrowserSessionSchema]) });
@@ -70,9 +73,12 @@ export function createBrowserControlClient(storage: Pick<Storage, 'readSecret'>,
     return value as Reply<S>;
   }
   return {
-    list: (scope: ThreadScope, signal?: AbortSignal) => post('list', scope, 'list', signal).then(reply => reply.sessions),
+    list: (scope: ThreadScope, signal?: AbortSignal) => post('list', scope, 'list', signal),
     acquire: (scope: ThreadScope, session: Pick<PhoneBrowserSession, 'sessionId' | 'instance'>, signal?: AbortSignal) =>
       post('acquire', { ...scope, sessionId: session.sessionId, instance: session.instance }, 'control', signal),
+    confirmOptions: (scope: ThreadScope, session: Pick<PhoneBrowserSession, 'sessionId' | 'instance'>, signal?: AbortSignal) =>
+      post('confirm-options', { ...scope, sessionId: session.sessionId, instance: session.instance }, 'confirm_options', signal),
+    confirm: (ceremonyId: string, response: unknown, signal?: AbortSignal) => post('confirm', { ceremonyId, response }, 'control', signal),
     heartbeat: (controlId: string, after: number, signal?: AbortSignal) => post('heartbeat', { controlId, after }, 'control', signal),
     input: (controlId: string, seq: number, gesture: PhoneBrowserGesture, signal?: AbortSignal) => post('input', { controlId, seq, gesture }, 'sent', signal),
     release: (controlId: string) => post('release', { controlId }, 'released'),
@@ -98,11 +104,16 @@ export type ControlView =
   | { kind: 'control'; status: string; viewport: Size; frame: PhoneBrowserFrame | null; gestureInFlight: boolean }
   | { kind: 'ended'; status: string; frame: null };
 
+export type Acquire = (signal: AbortSignal) => Promise<Reply<'control'>>;
+
 export function startControl(options: {
   client: BrowserControlClient; scope: ThreadScope; session: Pick<PhoneBrowserSession, 'sessionId' | 'instance'>;
   onChange(view: ControlView): void; heartbeatMs?: number; heartbeatTimeoutMs?: number;
+  /** How the phone gets the control: the PC right by default, or a confirmation with its access key. */
+  acquire?: Acquire;
 }) {
   const { client, scope, session, onChange, heartbeatMs = HEARTBEAT_MS } = options;
+  const acquire: Acquire = options.acquire ?? (signal => client.acquire(scope, session, signal));
   const abort = new AbortController();
   let view: ControlView = { kind: 'acquiring', status: 'Le Bot termine son action. La main vous revient dans un instant.' };
   let controlId: string | null = null;
@@ -141,7 +152,7 @@ export function startControl(options: {
 
   void (async () => {
     try {
-      const reply = await client.acquire(scope, session, abort.signal);
+      const reply = await acquire(abort.signal);
       if (over()) {
         void client.release(reply.controlId).catch(() => {});
         return;

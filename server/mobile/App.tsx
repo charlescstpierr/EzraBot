@@ -41,9 +41,12 @@ import type { AgentsView } from './src/generated/agent-protocol';
 import type { MissionDrafts } from './src/missions/client';
 import { createBrowserControlClient } from './src/browser-control';
 import { ThreadBrowser, BrowserPicker } from './src/BrowserControl';
+import { createAccessKeyClient } from './src/access-key';
+import { AccessKeyCard } from './src/AccessKey';
 const controller = new Controller(storage, transport, allowDevWeb, (session, photo, signal) => fetchProfilePhoto(session, photo, { allowDevWeb, signal }));
 const missionsClient = createMissionsClient(storage, transport, () => Crypto.randomUUID());
 const browserClient = createBrowserControlClient(storage, transport);
+const accessKeyClient = createAccessKeyClient(storage, transport);
 type Panel =
   | "fan"
   | "threads"
@@ -543,6 +546,7 @@ function Main() {
                   Un délai réseau ne permet pas de savoir si le PC est éteint.
                 </Text>
                 {snapshot && <BrowserPicker online={online} key={snapshot.spaceId} client={browserClient} bots={snapshot.bots} />}
+                {snapshot && <AccessKeyCard key={snapshot.spaceId} client={accessKeyClient} />}
                 {!snapshot && (
                   <Pairing
                     changed={() => void controller.refresh()}

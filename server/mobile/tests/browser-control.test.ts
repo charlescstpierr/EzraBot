@@ -67,7 +67,7 @@ test('the client posts each call with the paired session and reads only the expe
     calls.push({ path, body: JSON.parse(body ?? 'null') });
     return next;
   });
-  assert.deepEqual((await client.list(scope)).map(item => item.sessionId), ['s1']);
+  assert.deepEqual((await client.list(scope)).sessions.map(item => item.sessionId), ['s1']);
   next = { ok: true, state: 'released' };
   await client.release('c'.repeat(64));
   await assert.rejects(client.heartbeat('c'.repeat(64), 0), /réponse inattendue/, 'a reply of another kind is refused');
@@ -85,7 +85,9 @@ function fakeClient(script: Partial<{ [K in keyof BrowserControlClient]: Browser
   const calls: string[] = [];
   let frames = 1;
   const client: BrowserControlClient = {
-    list: async () => [],
+    list: async () => ({ ok: true, state: 'list', authority: 'permanent', sessions: [] }),
+    confirmOptions: async () => { throw new Error('not used'); },
+    confirm: script.confirm ?? (async () => { throw new Error('not used'); }),
     acquire: script.acquire ?? (async () => ({ ok: true, state: 'control', controlId: 'c'.repeat(64), sessionId: 's1', viewport: VIEWPORT, frame: frame(1) })),
     heartbeat: script.heartbeat ?? (async (_id, after) => { calls.push(`heartbeat ${after}`); frames += 1; return { ok: true, state: 'control', controlId: 'c'.repeat(64), sessionId: 's1', viewport: VIEWPORT, frame: frame(frames) }; }),
     input: script.input ?? (async (_id, seq, gesture) => { calls.push(`input ${seq} ${gesture.kind}`); return { ok: true, state: 'sent', seq }; }),
