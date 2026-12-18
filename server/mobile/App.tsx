@@ -39,8 +39,8 @@ import { MissionsSheet, useMissionsView } from './src/missions/Missions';
 import { HandoffCard, MissionChatCard } from './src/missions/HandoffCard';
 import type { AgentsView } from './src/generated/agent-protocol';
 import type { MissionDrafts } from './src/missions/client';
-import { createBrowserControlClient, type PhoneBrowserSession } from './src/browser-control';
-import { BrowserControlSheet, ThreadBrowserBar, useThreadBrowsers } from './src/BrowserControl';
+import { createBrowserControlClient } from './src/browser-control';
+import { ThreadBrowser, BrowserPicker } from './src/BrowserControl';
 const controller = new Controller(storage, transport, allowDevWeb, (session, photo, signal) => fetchProfilePhoto(session, photo, { allowDevWeb, signal }));
 const missionsClient = createMissionsClient(storage, transport, () => Crypto.randomUUID());
 const browserClient = createBrowserControlClient(storage, transport);
@@ -175,10 +175,6 @@ function Main() {
     mentions: [],
   };
   const online = controller.connection.kind === "online";
-  // The phone writes in the Bot's first conversation, whose id is the Bot's id: that is the thread whose browser it may take.
-  const browserScope = useMemo(() => (bot ? { botId: bot.id, threadId: bot.id } : null), [bot?.id]);
-  const [browsers, refreshBrowsers] = useThreadBrowsers(browserClient, browserScope, ready && online);
-  const [controlled, setControlled] = useState<PhoneBrowserSession | null>(null);
   useEffect(() => {
     if (ready && connectRequest && (snapshot || online)) setConnectRequest(0);
   }, [ready, connectRequest, snapshot, online]);
@@ -380,9 +376,7 @@ function Main() {
                 </Text>
               </Pressable>
             )}
-            {browsers.kind === 'sessions' && <ThreadBrowserBar sessions={browsers.sessions} take={setControlled} />}
-            {controlled && browserScope && <BrowserControlSheet key={`${controlled.sessionId}:${controlled.instance}`} client={browserClient} scope={browserScope}
-              session={controlled} close={() => { setControlled(null); refreshBrowsers(); }} />}
+            {ready && online && panel === null && bot && <ThreadBrowser key={snapshot.spaceId} client={browserClient} bot={bot} />}
             <ChatComposer value={draft.text} botName={bot?.name ?? 'Mino'} enabled={!!bot}
               onChange={text => saveDraft(editDraft(draft, text))} onSelectionChange={setCursor}
               onSend={() => void say()} onInvite={() => openPanel('guests')}
@@ -407,6 +401,7 @@ function Main() {
         {panel === "fan" && snapshot && <BotFan bots={snapshot.bots} close={closePanel} choose={id => { if (id === 'mino') goToChat(); else openPanel({ kind: 'botThread', botId: id }); }} />}
         {detailBot && snapshot && <Sheet title={`Conversation avec ${detailBot.name}`} close={closePanel}>
           <Text style={s.muted}>Ce fil est conservé dans les détails. Pour poursuivre une demande, parle à Mino dans le chat principal.</Text>
+          {online && <ThreadBrowser key={snapshot.spaceId + detailBot.id} client={browserClient} bot={detailBot} />}
           {snapshot.messages.filter(m => m.threadBotId === detailBot.id).map(item => <Message key={item.id} enter={false} motion={false} item={item} {...messageContext(snapshot, relatedWorks, item)} photo={controller.profilePhoto} openWork={openWork} />)}
         </Sheet>}
         {panel && panel !== "fan" && panel !== "threads" && panel !== "missions" && !(typeof panel === "object" && (panel.kind === "mission" || panel.kind === "botThread")) && (
@@ -547,9 +542,7 @@ function Main() {
                 <Text style={s.muted}>
                   Un délai réseau ne permet pas de savoir si le PC est éteint.
                 </Text>
-                {browsers.kind === 'refused' && (
-                  <Text style={s.muted}>Prise de main du navigateur : non autorisée. Sur le PC, ouvrez la page Téléphones et autorisez ce téléphone.</Text>
-                )}
+                {online && snapshot && <BrowserPicker key={snapshot.spaceId} client={browserClient} bots={snapshot.bots} />}
                 {!snapshot && (
                   <Pairing
                     changed={() => void controller.refresh()}

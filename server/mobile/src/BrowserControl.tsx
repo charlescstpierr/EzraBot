@@ -3,47 +3,46 @@ import { AppState, Image, Modal, Pressable, ScrollView, StyleSheet, Text, TextIn
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { RemoteError } from './controller';
 import {
-  PHONE_KEYS, pressPoint, sessionStatus, startControl, touchToViewport,
+  PHONE_KEYS, browserThreads, pressPoint, sessionStatus, startControl, touchToViewport,
   type BrowserControlClient, type ControlView, type PhoneBrowserSession, type Size, type ThreadScope,
 } from './browser-control';
-import type { PhoneBrowserGesture } from './generated/mobile-protocol';
+import type { MobileBot, PhoneBrowserGesture } from './generated/mobile-protocol';
 import { Button, s } from './ui';
 
 const LIST_MS = 5_000;
-const REFUSED_LIST_MS = 30_000;
+const SLOW_LIST_MS = 30_000;
 
-export type ThreadBrowsers =
+type ThreadBrowsers =
+  | { kind: 'loading' }
   | { kind: 'none' }
-  /** The PC has not given this phone the right. */
   | { kind: 'refused'; message: string }
+  | { kind: 'error'; message: string }
   | { kind: 'sessions'; sessions: PhoneBrowserSession[] };
 
-/** Lists the sessions of the thread while the app is in front and online. A refusal of the right slows the polling. */
-export function useThreadBrowsers(client: BrowserControlClient, scope: ThreadScope | null, enabled: boolean): [ThreadBrowsers, () => void] {
-  const [state, setState] = useState<ThreadBrowsers>({ kind: 'none' });
+function useThreadBrowsers(client: BrowserControlClient, { botId, threadId }: ThreadScope): [ThreadBrowsers, () => void] {
+  const [state, setState] = useState<ThreadBrowsers>({ kind: 'loading' });
   const [nonce, setNonce] = useState(0);
-  const botId = scope?.botId;
-  const threadId = scope?.threadId;
   useEffect(() => {
-    setState({ kind: 'none' });
-    if (botId === undefined || threadId === undefined || !enabled) return;
+    setState({ kind: 'loading' });
     const scope = { botId, threadId };
     let stopped = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let abort: AbortController | null = null;
     const tick = async () => {
       if (stopped || AppState.currentState !== 'active') return;
-      abort = new AbortController();
+      const request = new AbortController();
+      abort = request;
       let wait = LIST_MS;
       try {
-        const sessions = await client.list(scope, abort.signal);
+        const sessions = await client.list(scope, request.signal);
+        if (request.signal.aborted) return;
         if (!stopped) setState(sessions.length ? { kind: 'sessions', sessions } : { kind: 'none' });
       } catch (error) {
-        if (stopped) return;
+        if (stopped || request.signal.aborted) return;
         const refused = error instanceof RemoteError && error.code === 'browser_control_refused';
-        setState(refused ? { kind: 'refused', message: error.message } : { kind: 'none' });
-        // A PC without the sessions, or an older PC without the route, is not asked again soon.
-        wait = refused || error instanceof RemoteError ? REFUSED_LIST_MS : LIST_MS;
+        setState(refused ? { kind: 'refused', message: error.message }
+          : { kind: 'error', message: error instanceof RemoteError ? error.message : 'Connexion au PC interrompue.' });
+        wait = refused || error instanceof RemoteError ? SLOW_LIST_MS : LIST_MS;
       }
       if (!stopped && AppState.currentState === 'active') timer = setTimeout(() => void tick(), wait);
     };
@@ -54,12 +53,48 @@ export function useThreadBrowsers(client: BrowserControlClient, scope: ThreadSco
       if (next === 'active') void tick();
     });
     return () => { stopped = true; clearTimeout(timer); abort?.abort(); sub.remove(); };
-  }, [client, botId, threadId, enabled, nonce]);
+  }, [client, botId, threadId, nonce]);
   return [state, useCallback(() => setNonce(n => n + 1), [])];
 }
 
-/** The line above the composer: the browser of this thread, who has it, and the button that takes it. */
-export function ThreadBrowserBar({ sessions, take }: { sessions: PhoneBrowserSession[]; take(session: PhoneBrowserSession): void }) {
+type BrowserProps = { client: BrowserControlClient };
+
+export function ThreadBrowser({ client, bot }: BrowserProps & { bot: MobileBot }) {
+  return <ScopedBrowser client={client} scope={{ botId: bot.id, threadId: bot.id }} />;
+}
+
+export function BrowserPicker({ client, bots }: BrowserProps & { bots: MobileBot[] }) {
+  const [selected, select] = useState<string | null>(null);
+  const options = browserThreads(bots);
+  const chosen = options.find(option => option.threadId === selected) ?? options.find(option => option.threadId === 'mino') ?? options[0];
+  if (!chosen) return null;
+  return (
+    <View style={{ marginVertical: 12, gap: 8 }}>
+      <Text style={s.title}>Navigateur du fil</Text>
+      <ScrollView horizontal showsHorizontalScrollIndicator>
+        {options.map(option => (
+          <Button key={option.threadId} title={option.label} solid={option === chosen} onPress={() => select(option.threadId)} />
+        ))}
+      </ScrollView>
+      <ScopedBrowser key={chosen.threadId} client={client} scope={{ botId: chosen.botId, threadId: chosen.threadId }} showStatus />
+    </View>
+  );
+}
+
+function ScopedBrowser({ client, scope, showStatus }: BrowserProps & { scope: ThreadScope; showStatus?: boolean }) {
+  const [browsers, refresh] = useThreadBrowsers(client, scope);
+  const [controlled, setControlled] = useState<PhoneBrowserSession | null>(null);
+  if (controlled) {
+    return <BrowserControlSheet client={client} scope={scope} session={controlled} close={() => { setControlled(null); refresh(); }} />;
+  }
+  if (browsers.kind === 'sessions') return <ThreadBrowserBar sessions={browsers.sessions} take={setControlled} />;
+  if (!showStatus) return null;
+  const status = browsers.kind === 'loading' ? 'Connexion au PC…'
+    : browsers.kind === 'none' ? 'Aucun navigateur ouvert dans ce fil.' : browsers.message;
+  return <Text style={s.muted} accessibilityLiveRegion="polite">{status}</Text>;
+}
+
+function ThreadBrowserBar({ sessions, take }: { sessions: PhoneBrowserSession[]; take(session: PhoneBrowserSession): void }) {
   return (
     <View style={styles.bar}>
       {sessions.map(session => (
@@ -80,12 +115,7 @@ export function ThreadBrowserBar({ sessions, take }: { sessions: PhoneBrowserSes
   );
 }
 
-/**
- * The page of the thread's browser while the phone has the main. `startControl` holds the session; this view shows its
- * frame, maps each touch to the page and gives the session back when the person leaves, the app goes to the background
- * or the sheet closes.
- */
-export function BrowserControlSheet({ client, scope, session, close }: {
+function BrowserControlSheet({ client, scope, session, close }: {
   client: BrowserControlClient; scope: ThreadScope; session: PhoneBrowserSession; close(): void;
 }) {
   const insets = useSafeAreaInsets();
@@ -99,24 +129,24 @@ export function BrowserControlSheet({ client, scope, session, close }: {
     const control = startControl({ client, scope: { botId, threadId }, session: { sessionId, instance }, onChange: setView });
     hold.current = control;
     const sub = AppState.addEventListener('change', next => {
-      if (next !== 'active') control.end('L’application est passée en arrière-plan. La main est revenue au Bot.');
+      if (next !== 'active') control.end('Contrôle interrompu en arrière-plan.');
     });
     return () => { sub.remove(); control.stop(); hold.current = null; };
   }, [client, botId, threadId, sessionId, instance]);
 
   const control = view.kind === 'control' ? view : null;
-  const frame = view.kind === 'acquiring' ? null : view.frame;
+  const frame = control?.frame;
   const send = (gesture: PhoneBrowserGesture, done: string) => hold.current?.send(gesture, done) ?? Promise.resolve(false);
   const tap = (event: GestureResponderEvent) => {
     if (!control?.frame) return;
-    const pressed = pressPoint(event.nativeEvent as unknown as Record<string, unknown>);
+    const pressed = pressPoint(event.nativeEvent);
     const point = pressed && touchToViewport(pressed, box, control.frame, control.viewport);
     if (!point) return;
     void send({ kind: 'tap', x: point.x, y: point.y }, `Toucher envoyé (${Math.round(point.x)}, ${Math.round(point.y)}).`);
   };
   const typeText = () => {
     const value = text;
-    if (value) void send({ kind: 'text', text: value }, 'Texte envoyé.').then(sent => { if (sent) setText(''); });
+    if (value) void send({ kind: 'text', text: value }, 'Texte envoyé.').then(sent => { if (sent) setText(current => current === value ? '' : current); });
   };
   const leave = () => {
     hold.current?.end('Vous avez rendu la main au Bot.');
@@ -133,7 +163,7 @@ export function BrowserControlSheet({ client, scope, session, close }: {
           {session.host ? `${session.host} · ` : ''}{view.status}
         </Text>
         <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={{ paddingBottom: 24 }}>
-          <View style={[styles.frame, view.kind === 'ended' && { opacity: 0.45 }]} onLayout={(event: LayoutChangeEvent) => setBox({ width: event.nativeEvent.layout.width, height: event.nativeEvent.layout.height })}>
+          {view.kind !== 'ended' && <View style={styles.frame} onLayout={(event: LayoutChangeEvent) => setBox({ width: event.nativeEvent.layout.width, height: event.nativeEvent.layout.height })}>
             {frame
               ? <Image accessibilityIgnoresInvertColors source={{ uri: `data:image/png;base64,${frame.png}` }} resizeMode="contain" style={StyleSheet.absoluteFill} />
               : <Text style={[s.muted, { textAlign: 'center', color: '#d4d4d4' }]}>{view.kind === 'acquiring' ? 'Connexion au navigateur…' : 'Aucune image.'}</Text>}
@@ -142,19 +172,19 @@ export function BrowserControlSheet({ client, scope, session, close }: {
                 accessibilityRole="button"
                 accessibilityLabel="Page du navigateur. Touchez un endroit pour y cliquer."
                 accessibilityHint="Le toucher part vers le navigateur isolé du PC."
-                disabled={control.busy}
+                disabled={control.gestureInFlight}
                 onPress={tap}
                 style={StyleSheet.absoluteFill}
               />
             )}
-          </View>
+          </View>}
           {control && (
             <View>
               <View style={styles.keys}>
                 {PHONE_KEYS.map(item => (
-                  <Pressable key={item.key} accessibilityRole="button" accessibilityLabel={item.spoken} disabled={control.busy}
+                  <Pressable key={item.key} accessibilityRole="button" accessibilityLabel={item.spoken} disabled={control.gestureInFlight}
                     onPress={() => void send({ kind: 'key', key: item.key }, `${item.spoken} : envoyé.`)}
-                    style={[styles.key, control.busy && { opacity: 0.4 }]}>
+                    style={[styles.key, control.gestureInFlight && { opacity: 0.4 }]}>
                     <Text style={styles.keyText}>{item.label}</Text>
                   </Pressable>
                 ))}
@@ -171,7 +201,7 @@ export function BrowserControlSheet({ client, scope, session, close }: {
                   maxLength={2000}
                   style={[styles.input, { flex: 1 }]}
                 />
-                <Button title="Saisir" label="Saisir ce texte dans la page" disabled={control.busy || !text} onPress={typeText} />
+                <Button title="Saisir" label="Saisir ce texte dans la page" disabled={control.gestureInFlight || !text} onPress={typeText} />
               </View>
               <Text style={[s.muted, { marginTop: 8 }]}>
                 Touchez d’abord un champ de la page, puis saisissez le texte. Le Bot reprend la main quand vous la rendez.

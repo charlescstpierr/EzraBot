@@ -1,9 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  containRect, createBrowserControlClient, endsControl, pressPoint, startControl, touchToViewport,
+  PHONE_KEYS, browserThreads, containRect, createBrowserControlClient, endsControl, pressPoint, startControl, touchToViewport,
   type BrowserControlClient, type ControlView,
 } from '../src/browser-control';
+import { PhoneBrowserGestureSchema } from '../src/generated/mobile-protocol';
 import { RemoteError } from '../src/controller';
 
 const VIEWPORT = { width: 1280, height: 800 } as const;
@@ -17,8 +18,23 @@ async function until(check: () => boolean, ms = 1_000) {
 }
 const frame = (seq: number) => ({ seq, width: 640, height: 400, png: 'iVBORw0KGgo=' });
 
+test('the picker lists open threads of their own Bot, including a second thread', () => {
+  const first = { id: 'mino', botId: 'mino', title: 'Accueil', isDefault: true, createdAt: '', updatedAt: '', archivedAt: null };
+  const next = { ...first, id: 'other', title: 'Café Boréal', isDefault: false };
+  const bots = [{ id: 'mino', name: 'Mino', threads: [
+    first, next, { ...next, id: 'closed', archivedAt: '2026-12-16' }, { ...next, id: 'third', botId: 'nova' },
+  ] }];
+  assert.deepEqual(browserThreads(bots), [
+    { botId: 'mino', threadId: 'mino', label: 'Mino' },
+    { botId: 'mino', threadId: 'other', label: 'Mino · Café Boréal' },
+  ]);
+});
+
+test('the server contract accepts every key the phone offers', () => {
+  for (const { key } of PHONE_KEYS) PhoneBrowserGestureSchema.parse({ kind: 'key', key });
+});
+
 test('a touch maps to CSS pixels of the page through the letterbox, and a touch on a band sends nothing', () => {
-  // A square box shows a 16:10 frame with bands above and below.
   assert.deepEqual(containRect({ width: 400, height: 400 }, { width: 640, height: 400 }), { x: 0, y: 75, width: 400, height: 250 });
   const square = { width: 400, height: 400 };
   assert.deepEqual(touchToViewport({ x: 200, y: 200 }, square, { width: 640, height: 400 }, VIEWPORT), { x: 640, y: 400 });
@@ -26,7 +42,9 @@ test('a touch maps to CSS pixels of the page through the letterbox, and a touch 
   assert.deepEqual(touchToViewport({ x: 399.99, y: 324.99 }, square, { width: 640, height: 400 }, VIEWPORT), { x: 1279, y: 799 }, 'the last pixel stays inside the viewport');
   assert.equal(touchToViewport({ x: 200, y: 40 }, square, { width: 640, height: 400 }, VIEWPORT), null, 'the band above');
   assert.equal(touchToViewport({ x: 200, y: 330 }, square, { width: 640, height: 400 }, VIEWPORT), null, 'the band below');
-  // A wide box puts the bands on the sides; a frame with fewer pixels still maps to the whole viewport.
+});
+
+test('a wide display maps a scaled image and ignores the side bands', () => {
   const wide = { width: 1000, height: 250 };
   assert.deepEqual(containRect(wide, { width: 640, height: 400 }), { x: 300, y: 0, width: 400, height: 250 });
   assert.deepEqual(touchToViewport({ x: 400, y: 125 }, wide, { width: 640, height: 400 }, VIEWPORT), { x: 320, y: 400 });
@@ -63,7 +81,6 @@ test('the client posts each call with the paired session and reads only the expe
   assert.equal(endsControl(new TypeError('Failed to fetch')), true, 'a lost answer ends the control');
 });
 
-/** A fake of the phone calls: each call is recorded; `script` decides each answer. */
 function fakeClient(script: Partial<{ [K in keyof BrowserControlClient]: BrowserControlClient[K] }> = {}) {
   const calls: string[] = [];
   let frames = 1;
@@ -110,6 +127,9 @@ test('a refusal ends the hold without a retry, a stale gesture only warns, and a
   refuse = new RemoteError(409, 'control_ended', 'Le PC a repris la main ou l’a rendue au Bot.');
   assert.equal(await control.send({ kind: 'tap', x: 1, y: 1 }, 'ok'), false);
   assert.deepEqual([views.at(-1)?.kind, views.at(-1)?.status], ['ended', 'Le PC a repris la main ou l’a rendue au Bot.']);
+  const last = views.at(-1);
+  assert.ok(last?.kind === 'ended');
+  assert.equal(last.frame, null, 'a revoked phone no longer displays the page');
   assert.deepEqual(first.calls, ['release c']);
   control.stop();
 
@@ -117,7 +137,7 @@ test('a refusal ends the hold without a retry, a stale gesture only warns, and a
   const lostViews: ControlView[] = [];
   startControl({ client: lost.client, scope, session: { sessionId: 's1', instance: 'i1' }, onChange: view => lostViews.push(view), heartbeatMs: 5 });
   await until(() => lostViews.at(-1)?.kind === 'ended');
-  assert.equal(lostViews.at(-1)?.status, 'Le PC n’a pas répondu. La main est revenue au Bot.');
+  assert.equal(lostViews.at(-1)?.status, 'Connexion perdue. Le PC libère la main après 10 secondes sans nouvelles.');
   assert.deepEqual(lost.calls, ['release c'], 'the phone still tries to give the session back');
 });
 

@@ -201,11 +201,13 @@ Le droit est une colonne `browser_control` de `devices.sqlite`, à 0 par défaut
 
 ### Sur le téléphone
 
-- Le chat de Mino montre, au-dessus du champ de message, chaque session du fil : « Navigateur du fil · hôte » et qui a la main. Le fil est la première conversation du Bot, celle où le téléphone écrit (`threadId` égal à l’id du Bot).
-- « Prendre la main » ouvre l’écran plein. Le téléphone attend la pause du Bot, puis affiche la page. Un toucher dans l’image part en clic au point correspondant de la page 1280×800, bandes du cadrage `contain` exclues. Les touches Entrée, Effacer, Tab, Échap, flèches haut et bas, Page précédente et Page suivante sont des boutons. Le champ « Texte pour le champ actif » envoie du texte (2 000 caractères au plus) là où la page a le focus.
-- Un seul geste part à la fois. Chaque geste porte un numéro croissant. Un refus s’affiche et rien n’est renvoyé.
-- « Rendre la main », la fermeture de l’écran, le passage de l’application en arrière-plan ou un changement de fil rendent la main au Bot.
-- Sans droit, la section « Votre PC » dit que la prise de main n’est pas autorisée et renvoie vers la page Téléphones.
+1. Dans le chat de Mino, repérer **Navigateur du fil** au-dessus du champ de message. Pour un autre Bot, ouvrir sa conversation.
+2. Pour choisir un autre fil, ouvrir **Votre PC** avec l’icône de l’ordinateur. Faire défiler les noms de fils horizontalement et choisir le fil voulu. Sans autorisation, cet écran indique le réglage à activer sur le PC.
+3. Toucher **Prendre la main**. Attendre la pause du Bot et l’affichage de la page.
+4. Toucher la page pour cliquer. Pour écrire, toucher le champ voulu, écrire dans **Texte pour le champ actif**, puis toucher **Saisir**. La limite est de 2 000 caractères. Les flèches et les touches de page font défiler le contenu.
+5. Toucher **Rendre la main** pour laisser le Bot reprendre. Le téléphone retire aussi l’image à la fermeture, au passage en arrière-plan ou à la perte du contrôle.
+
+Un seul geste part à la fois. Le téléphone ne renvoie jamais un geste automatiquement. Si la connexion coupe pendant un geste, vérifier son effet avant de recommencer.
 
 ### Routes
 
@@ -262,7 +264,7 @@ Une étiquette distincte (`mino.browser-session`) protège les sessions : le net
 - L’aperçu du fil compte comme un spectateur tant qu’il est visible : la veille automatique attend qu’il sorte de la vue, et il prend une des 4 places de flux. Un flux coupé reprend quand l’écran revient dans la vue.
 - Une session ouverte par un Bot reste dans le fil de son ouverture. Aucun autre fil ne l’atteint.
 - Les routines, les canaux et les demandes envoyées du téléphone n’obtiennent aucun outil du navigateur des Bots, même en lecture. Les demandes écrites avant la migration 29 non plus. Seule la personne, sur un téléphone autorisé, prend la main (voir « Prise de main depuis le téléphone »).
-- Le téléphone voit seulement les sessions de la première conversation du Bot affiché. Une session d’un autre fil reste sur le PC.
+- Le téléphone liste les sessions du fil sélectionné. Seules les sessions déjà confiées à un fil ouvert sont disponibles.
 - Le téléphone lit une trame PNG par seconde au plus, en JSON base64 : l’image a environ une seconde de retard et coûte des données mobiles. Il n’envoie ni glisser, ni molette, ni geste à plusieurs doigts. Les touches Page et flèches font défiler.
 - Une prise du téléphone qui perd le réseau garde le Bot en pause jusqu’à 10 s.
 - Une session confiée ne change plus de fil. Pour un autre fil, ouvrir une autre session.
