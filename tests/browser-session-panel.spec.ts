@@ -1,4 +1,4 @@
-import { largePng } from "./fixtures/browser-frame";
+import { largePng, readDecodes, watchDecodes } from "./fixtures/browser-frame";
 import { expect, test, type Page } from "@playwright/test";
 import { build } from "esbuild";
 import { readFileSync } from "node:fs";
@@ -583,7 +583,7 @@ test("switching from a small image to a canvas hides approval until the new pixe
     const decode = window.createImageBitmap.bind(window);
     let release!: () => void;
     const wait = new Promise<void>((resolve) => { release = resolve; });
-    Object.assign(window, { async createImageBitmap(blob: Blob) { await wait; return decode(blob); } });
+    Object.assign(window, { async createImageBitmap(source: ImageBitmapSource) { await wait; return decode(source); } });
     return { release };
   });
   const png = await page.evaluate(largePng, "#ff0000");
@@ -618,6 +618,7 @@ test("over the binary stream a large frame is painted on a canvas that keeps the
 });
 
 test("over v2 the first frame comes whole, a changed frame as a patch, and an unchanged one still moves the frame number", async ({ page }) => {
+  await page.addInitScript(watchDecodes);
   await load(page, "?v2");
   await page.getByRole("button", { name: /^s1/ }).click();
   await streamOpened(page, "s1");
@@ -638,4 +639,12 @@ test("over v2 the first frame comes whole, a changed frame as a patch, and an un
   await expect(screen(3)).toBeVisible();
   expect(await middle()).toEqual([0, 255, 0]);
   expect((await calls(page)).filter((call) => call.path.endsWith("/stream"))).toHaveLength(1);
+  await expect.poll(async () => (await readDecodes(page)).decoders.filter((d) => d.closed).length).toBe(3);
+  const { closedEarly, decoders } = await readDecodes(page);
+  expect(closedEarly).toBe(0);
+  expect(decoders).toHaveLength(3);
+  for (const { bytes, ...decoder } of decoders) {
+    expect(decoder).toEqual({ type: "image/png", preferAnimation: false, transfer: 0, closed: true, images: 1, open: 0 });
+    expect(bytes).toBeGreaterThanOrEqual(768 * 1024);
+  }
 });
