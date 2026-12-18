@@ -1,5 +1,7 @@
+import { largePng } from "./fixtures/browser-frame";
 import { expect, test, type Page } from "@playwright/test";
 import { build } from "esbuild";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
 // The panel alone, over a fake fetch the test answers by hand: no server, no container. Each test holds one reply
@@ -502,4 +504,82 @@ test("a person in control cannot wake an already active session", async ({
   ).toBeEnabled();
   await expect(page.getByRole("button", { name: "Réveiller" })).toBeDisabled();
   await expect(page.getByRole("img")).toBeVisible();
+});
+
+test("a large frame is painted on a canvas that keeps the approval, the clicks, the letterbox and the session switch", async ({
+  page,
+}) => {
+  await load(page, "?asked=s1");
+  await page.addStyleTag({
+    content: `${readFileSync(join(root, "src/browser-session/style.css"), "utf8")}
+.ez-bss-screen { width: 800px; height: 800px; aspect-ratio: auto; }`,
+  });
+  await request(page).getByRole("button", { name: "Regarder la page" }).click();
+  await streamOpened(page, "s1");
+  const png = await page.evaluate(largePng, "#ff0000");
+  await push(page, "s1", "session", asking("s1", "b1", PAY));
+  await push(page, "s1", "frame", { frameSeq: 1, width: 1280, height: 800, capturedAt: 0, png });
+  const screen = page.getByRole("img", { name: "Écran de la session s1, trame 1" });
+  await expect(screen).toHaveJSProperty("tagName", "CANVAS");
+  await expect(consent(page)).toBeVisible();
+  await expect(page.locator(".ez-bss-screen .ez-bss-target-mark")).toHaveCount(1);
+
+  const box = (await screen.boundingBox())!;
+  const shown = async (x: number, y: number) => {
+    const shot = await page.screenshot({ clip: { x: box.x + x, y: box.y + y, width: 1, height: 1 } });
+    return page.evaluate(async (base64) => {
+      const bytes = Uint8Array.from(atob(base64), (char) => char.charCodeAt(0));
+      const bitmap = await createImageBitmap(new Blob([bytes], { type: "image/png" }));
+      const context = new OffscreenCanvas(1, 1).getContext("2d")!;
+      context.drawImage(bitmap, 0, 0);
+      const [r, g, b] = context.getImageData(0, 0, 1, 1).data;
+      return r! > 200 && g! < 60 && b! < 60;
+    }, shot.toString("base64"));
+  };
+  expect(await shown(box.width / 2, box.height / 2)).toBe(true);
+  expect(await shown(box.width / 2, box.height / 16)).toBe(false);
+
+  await page.getByRole("button", { name: "Prendre la main" }).click();
+  await answer(page, "takeover", { ok: true, lease: LEASE, session: control("s1") });
+  await expect(page.getByRole("note")).toContainText("Contrôle humain");
+  await screen.click({ position: { x: box.width / 2, y: box.height / 16 } });
+  await screen.click({ position: { x: box.width / 2, y: box.height / 2 } });
+  await expect.poll(() => held(page)).toEqual(["input"]);
+  const inputs = (await calls(page)).filter((call) => call.path.endsWith("/input"));
+  expect(inputs.map((call) => call.body)).toEqual([
+    {
+      kind: "mouse",
+      type: "click",
+      x: expect.any(Number),
+      y: expect.any(Number),
+      leaseId: LEASE.leaseId,
+      generation: LEASE.generation,
+    },
+  ]);
+  expect(Math.abs((inputs[0]!.body!.x as number) - 640)).toBeLessThanOrEqual(2);
+  expect(Math.abs((inputs[0]!.body!.y as number) - 400)).toBeLessThanOrEqual(2);
+
+  await page.getByRole("button", { name: /^s2/ }).click();
+  await expect(page.getByRole("img")).toHaveCount(0);
+  await expect(page.locator("figure")).toContainText("En attente de la première image…");
+});
+
+test("switching from a small image to a canvas hides approval until the new pixels are ready", async ({ page }) => {
+  await load(page, "?asked=s1");
+  await request(page).getByRole("button", { name: "Regarder la page" }).click();
+  await showFrame(page, "s1");
+  await expect(consent(page)).toBeVisible();
+  const gate = await page.evaluateHandle(() => {
+    const decode = window.createImageBitmap.bind(window);
+    let release!: () => void;
+    const wait = new Promise<void>((resolve) => { release = resolve; });
+    Object.assign(window, { async createImageBitmap(blob: Blob) { await wait; return decode(blob); } });
+    return { release };
+  });
+  const png = await page.evaluate(largePng, "#ff0000");
+  await push(page, "s1", "frame", { frameSeq: 2, width: 1280, height: 800, capturedAt: 0, png });
+  await expect(page.locator(".ez-bss-screen canvas")).toBeVisible();
+  expect(await consent(page).isVisible()).toBe(false);
+  await gate.evaluate((g) => g.release());
+  await expect(consent(page)).toBeVisible();
 });

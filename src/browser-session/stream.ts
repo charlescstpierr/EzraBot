@@ -9,15 +9,6 @@ type StreamEvent =
   | { event: "session"; data: BrowserSessionStreamState }
   | { event: "frame"; data: BrowserSessionFrameEvent };
 
-export type Shown = { src: string; seq: number; width: number; height: number };
-
-export const toShown = (frame: BrowserSessionFrameEvent): Shown => ({
-  src: `data:image/png;base64,${frame.png}`,
-  seq: frame.frameSeq,
-  width: frame.width,
-  height: frame.height,
-});
-
 function parseBlock(block: string, onEvent: (event: StreamEvent) => void) {
   const event = /^event: (.+)$/m.exec(block)?.[1];
   const data = /^data: (.+)$/m.exec(block)?.[1];

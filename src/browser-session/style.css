@@ -137,7 +137,7 @@
   display: grid;
   place-items: center;
 }
-.ez-bss-screen img {
+.ez-bss-screen :is(img, canvas) {
   position: absolute;
   inset: 0;
   width: 100%;
@@ -153,7 +153,7 @@
   outline: 2px solid var(--ez-accent);
   outline-offset: 3px;
 }
-.ez-bss-screen.control img {
+.ez-bss-screen.control :is(img, canvas) {
   cursor: crosshair;
 }
 .ez-bss-screen figcaption {
@@ -394,7 +394,7 @@
   overflow-x: auto;
   cursor: zoom-out;
 }
-.ez-bss-preview-view img {
+.ez-bss-preview-view :is(img, canvas) {
   display: block;
   width: 100%;
   height: auto;
@@ -407,7 +407,7 @@
 .ez-bss-preview.zoomed .ez-bss-preview-frame {
   width: 200%;
 }
-.ez-bss-preview.zoomed .ez-bss-preview-view img {
+.ez-bss-preview.zoomed .ez-bss-preview-view :is(img, canvas) {
   max-width: none;
 }
 .ez-bss-target-mark {
