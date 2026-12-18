@@ -11,7 +11,7 @@ import { ChannelsReplySchema } from '../../src/channel-protocol.js';
 import { DesktopSettingsReplySchema, IntegrationsConfigReplySchema } from '../../src/integrations-config-protocol.js';
 import { MemoryResultSchema, ProvenanceSchema } from '../../src/memory-protocol.js';
 import {
-  BrowserSessionStatusSchema, MobileReplySchema, MobileSnapshotSchema, PairGrantSchema, PairStatusSchema,
+  BrowserSessionStatusSchema, MobileReplySchema, MobileSnapshotSchema, PairGrantSchema, PairStatusSchema, PhoneBrowserReplySchema,
 } from '../../src/mobile-protocol.js';
 import { CommandResultSchema, DiagnosticsSchema } from '../../src/protocol.js';
 import { ProvidersConfigReplySchema, XaiOAuthReplySchema } from '../../src/provider-config-protocol.js';
@@ -25,8 +25,9 @@ const DEVICE_LIST_SCHEMA = z.object({
   url: z.url(),
   browserEnabled: z.boolean(),
   browserWindowExpiresAt: z.string().nullable(),
+  browserControlAvailable: z.boolean(),
   devices: z.array(z.object({
-    id: z.string(), name: z.string(), pairingId: z.string(), confirmCode: z.string(), state: z.string(), expiresAt: z.string(),
+    id: z.string(), name: z.string(), pairingId: z.string(), confirmCode: z.string(), state: z.string(), browserControl: z.boolean(), expiresAt: z.string(),
   })),
 });
 /**
@@ -66,7 +67,7 @@ const BROWSER_STATUS_READ = BrowserSessionStatusSchema
 export const COPIED_SOURCES = [
   {
     copy: 'DEVICE_LIST_SCHEMA', file: 'web/device-admin.ts', start: 'const listSchema = ', end: ';\n',
-    sha256: 'f36662b00b4cbab5392425e37fb69c13bd45bcee5a1e12f581b539a9895caf28',
+    sha256: '152651a5c24a4bb74a603ec80f40ff621fd00dd7834968a9ed2bf0454463f85e',
   },
   {
     copy: 'BROWSER_WINDOW_SCHEMA', file: 'web/device-admin.ts', start: 'const opened = ', end: ';\n',
@@ -109,6 +110,7 @@ const READERS: readonly (readonly [RegExp, Reader])[] = [
   [/^POST \/m\/commands$/, all(MobileReplySchema)],
   [/^(POST \/m\/pair\/claim|GET \/m\/pair\/status)$/, all(PairStatusSchema)],
   [/^(GET \/m\/browser\/session|POST \/m\/browser\/claim)$/, all(BROWSER_STATUS_READ)],
+  [/^POST \/m\/browser-sessions\/(list|acquire|heartbeat|input|release)$/, all(PhoneBrowserReplySchema)],
 ];
 
 /** How a client reads the successful answer of `method url`, or nothing when no client reads it with an importable schema. */

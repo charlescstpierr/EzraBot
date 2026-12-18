@@ -2,7 +2,7 @@ import QRCode from 'qrcode';
 import { z } from 'zod';
 import { PairGrantSchema } from '../src/mobile-protocol.js';
 
-const listSchema = z.object({ url: z.url(), browserEnabled: z.boolean(), browserWindowExpiresAt: z.string().nullable(), devices: z.array(z.object({ id: z.string(), name: z.string(), pairingId: z.string(), confirmCode: z.string(), state: z.string(), expiresAt: z.string() })) });
+const listSchema = z.object({ url: z.url(), browserEnabled: z.boolean(), browserWindowExpiresAt: z.string().nullable(), browserControlAvailable: z.boolean(), devices: z.array(z.object({ id: z.string(), name: z.string(), pairingId: z.string(), confirmCode: z.string(), state: z.string(), browserControl: z.boolean(), expiresAt: z.string() })) });
 const error = document.getElementById('error');
 const host = document.getElementById('devices');
 const create = document.getElementById('create');
@@ -34,7 +34,7 @@ async function refresh(): Promise<void> {
   if (browserWindow instanceof HTMLButtonElement) browserWindow.disabled = !value.browserEnabled;
   const browserHint = document.getElementById('browser-hint');
   if (browserHint) browserHint.textContent = !value.browserEnabled ? 'La connexion téléphone n’est pas configurée.' : qrExpires > Date.now() ? 'Scanne avec l’appareil photo de ton téléphone. Garde Tailscale connecté.' : 'Clique pour afficher le QR de connexion.';
-  const nextJson = JSON.stringify(value.devices);
+  const nextJson = JSON.stringify([value.browserControlAvailable, value.devices]);
   if (nextJson === devicesJson) return;
   devicesJson = nextJson;
   const fragment = document.createDocumentFragment();
@@ -47,6 +47,18 @@ async function refresh(): Promise<void> {
       const instruction = document.createElement('p'); instruction.textContent = 'Le même code apparaît sur ton téléphone ?'; card.append(instruction);
       const button = document.createElement('button'); button.textContent = 'Connecter ce téléphone';
       button.onclick = () => { button.disabled = true; void request('/api/devices/approve', { pairingId: device.pairingId, deviceId: device.id, confirmCode: device.confirmCode }).then(refresh).catch(report).finally(() => { button.disabled = false; }); }; card.append(button);
+    }
+    if (device.state === 'active') {
+      const control = document.createElement('p');
+      control.textContent = device.browserControl
+        ? 'Prise de main du navigateur : autorisée. Ce téléphone peut reprendre le navigateur d’un fil, puis rendre la main au Bot.'
+        : 'Prise de main du navigateur : non autorisée.';
+      if (!value.browserControlAvailable) control.textContent += ' Le navigateur des Bots n’est pas configuré sur cet ordinateur.';
+      card.append(control);
+      const toggle = document.createElement('button');
+      toggle.textContent = device.browserControl ? 'Retirer la prise de main' : 'Autoriser la prise de main du navigateur';
+      toggle.onclick = () => { toggle.disabled = true; void request('/api/devices/browser-control', { deviceId: device.id, allowed: !device.browserControl }).then(refresh).catch(report).finally(() => { toggle.disabled = false; }); };
+      card.append(toggle);
     }
     if (device.state === 'pending' || device.state === 'active') {
       const button = document.createElement('button'); button.textContent = 'Retirer cet appareil'; button.style.marginLeft = '12px';

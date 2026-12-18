@@ -5,7 +5,7 @@ import { z } from 'zod';
 import { DeviceError } from './device-error.js';
 import { PairClaimSchema, type PairGrant, type PairStatus } from './mobile-protocol.js';
 
-const rowSchema = z.object({ id: z.string(), space: z.string(), name: z.string(), token_hash: z.string(), pairing_id: z.string(), state: z.enum(['pending', 'active', 'revoked']), code: z.string(), created: z.number(), expires: z.number() });
+const rowSchema = z.object({ id: z.string(), space: z.string(), name: z.string(), token_hash: z.string(), pairing_id: z.string(), state: z.enum(['pending', 'active', 'revoked']), code: z.string(), created: z.number(), expires: z.number(), browser_control: z.number() });
 const grantSchema = z.object({ id: z.string(), space: z.string(), secret_hash: z.string(), expires: z.number() });
 type Row = z.infer<typeof rowSchema>;
 const sha = (text: string) => createHash('sha256').update(text).digest('hex');
@@ -18,6 +18,9 @@ export function openDevices(options: { path: string; spaceId: string; publicUrl:
   db.exec(`PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL; PRAGMA secure_delete=ON;
     CREATE TABLE IF NOT EXISTS grants(id TEXT PRIMARY KEY, space TEXT NOT NULL, secret_hash TEXT NOT NULL, expires INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS devices(id TEXT PRIMARY KEY, space TEXT NOT NULL, name TEXT NOT NULL, token_hash TEXT UNIQUE NOT NULL, pairing_id TEXT UNIQUE NOT NULL, state TEXT NOT NULL CHECK(state IN ('pending','active','revoked')), code TEXT NOT NULL, created INTEGER NOT NULL, expires INTEGER NOT NULL);`);
+  if (!db.prepare('PRAGMA table_info(devices)').all().some(column => z.object({ name: z.string() }).parse(column).name === 'browser_control')) {
+    db.exec('ALTER TABLE devices ADD COLUMN browser_control INTEGER NOT NULL DEFAULT 0');
+  }
   const now = options.now ?? Date.now;
   const changes = new Set<() => void>();
   const changed = () => { for (const listener of changes) listener(); };
@@ -109,15 +112,29 @@ export function openDevices(options: { path: string; spaceId: string; publicUrl:
       changed();
     },
     revoke(deviceId: string): void {
-      db.prepare("UPDATE devices SET state='revoked' WHERE id=? AND space=?").run(deviceId, options.spaceId);
+      db.prepare("UPDATE devices SET state='revoked', browser_control=0 WHERE id=? AND space=?").run(deviceId, options.spaceId);
       changed();
+    },
+    setBrowserControl(deviceId: string, allowed: boolean): void {
+      if (allowed) {
+        const device = row(deviceId);
+        if (!device || device.space !== options.spaceId || device.state !== 'active' || device.expires <= now()) {
+          throw new DeviceError(409, 'device_inactive', 'Seul un appareil associé et actif peut recevoir ce droit.');
+        }
+      }
+      db.prepare('UPDATE devices SET browser_control=? WHERE id=? AND space=?').run(allowed ? 1 : 0, deviceId, options.spaceId);
+      changed();
+    },
+    mayControlBrowser(deviceId: string): boolean {
+      const device = row(deviceId);
+      return device !== null && device.space === options.spaceId && device.state === 'active' && device.expires > now() && device.browser_control === 1;
     },
     authenticate,
     pairStatus(token: string, space: string): PairStatus { return status(authenticate(token, space, true)); },
     list() {
       return db.prepare('SELECT * FROM devices WHERE space=? ORDER BY created DESC').all(options.spaceId).map(value => {
         const device = rowSchema.parse(value);
-        return { id: device.id, name: device.name, pairingId: device.pairing_id, confirmCode: device.code, state: status(device).state, createdAt: new Date(device.created).toISOString(), expiresAt: new Date(device.expires).toISOString() };
+        return { id: device.id, name: device.name, pairingId: device.pairing_id, confirmCode: device.code, state: status(device).state, browserControl: status(device).state === 'active' && device.browser_control === 1, createdAt: new Date(device.created).toISOString(), expiresAt: new Date(device.expires).toISOString() };
       });
     },
     onChange(listener: () => void) { changes.add(listener); return () => { changes.delete(listener); }; },

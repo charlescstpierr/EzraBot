@@ -19,8 +19,11 @@ import { MEMORY_COMMAND_TYPES } from './memory-protocol.js';
 import type { Store } from './store.js';
 import type { Worker } from './worker.js';
 import type { AgentRoutes } from './agent-http.js';
+import type { BrowserSessionRegistry } from './browser-session.js';
+import { createPhoneBrowserControl } from './phone-browser-control.js';
 
-type Options = { store: Store; worker: Worker; engine: Engine; devices: Devices; publicUrl: string; allowedOrigins?: readonly string[]; longPollMs?: number; browserAdmission?: BrowserAdmission; browserClientDir?: string; agents?: AgentRoutes };
+type Options = { store: Store; worker: Worker; engine: Engine; devices: Devices; publicUrl: string; allowedOrigins?: readonly string[]; longPollMs?: number; browserAdmission?: BrowserAdmission; browserClientDir?: string; agents?: AgentRoutes;
+  browserSessions?: () => BrowserSessionRegistry | undefined };
 const headers = { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer' };
 const browserCookie = '__Host-mino-device';
 /** Fastest levels: on a 4.6 MB snapshot brotli 1 gives 0.84 MB in 28 ms, gzip 1 gives 0.98 MB in 41 ms. */
@@ -71,6 +74,12 @@ export function createDeviceHandler(options: Options) {
   const host = new URL(options.publicUrl).host;
   const browserStatic = options.browserClientDir ? createBrowserStatic(options.browserClientDir) : undefined;
   const claimRates = new Map<string, { at: number; count: number }>();
+  const browserControl = createPhoneBrowserControl({
+    devices: options.devices,
+    registry: () => options.browserSessions?.(),
+    conversation: (botId, threadId) => options.store.liveConversation(botId, threadId) !== null,
+    onStoreChange: listener => options.store.onChange(listener),
+  });
   function send(res: ServerResponse, status: number, value: unknown) {
     const body = JSON.stringify(value);
     res.writeHead(status, headers); res.end(body);
@@ -192,7 +201,18 @@ export function createDeviceHandler(options: Options) {
       if (auth.kind === 'cookie') setCookie(res, token, cookieExpiry(options.devices.authenticate(token, space, true)));
       send(res, 200, status); return;
     }
-    options.devices.authenticate(token, space);
+    const caller = options.devices.authenticate(token, space);
+    if (req.method === 'POST' && url.pathname.startsWith('/m/browser-sessions/')) {
+      const input = await read(req);
+      const gone = new AbortController();
+      res.once('close', () => gone.abort());
+      const assertAuthorized = () => { options.devices.authenticate(token, space); };
+      assertAuthorized();
+      if (res.destroyed) return;
+      const reply = await browserControl.handle(url.pathname, input, { deviceId: caller.id, assertAuthorized }, gone.signal);
+      if (!reply) throw new DeviceError(404, 'not_found', 'Introuvable.');
+      send(res, 200, reply); return;
+    }
     if (options.agents && await options.agents.handle(req, res, url, 'device', () => options.devices.authenticate(token, space))) return;
     if (req.method === 'GET' && url.pathname === '/m/view') {
       const after = url.searchParams.get('after');
@@ -261,14 +281,16 @@ export function createDeviceHandler(options: Options) {
     }
     throw new DeviceError(404, 'not_found', 'Introuvable.');
   }
-  return (req: IncomingMessage, res: ServerResponse): void => {
+  return Object.assign((req: IncomingMessage, res: ServerResponse): void => {
     void handle(req, res).catch((error: unknown) => {
       if (res.destroyed) return;
       if (res.headersSent) { res.end(); return; }
       if (error instanceof DeviceError) send(res, error.status, { ok: false, code: error.code, message: error.message });
       else send(res, 500, { ok: false, code: 'internal', message: 'La demande a rencontré une erreur. Son résultat peut déjà être enregistré. Conservez son identifiant pour vérifier.' });
     });
-  };
+  }, {
+    close: () => browserControl.closeAll(),
+  });
 }
 
 export function createDeviceServer(options: Options & { cert: string; key: string }) {
@@ -277,7 +299,9 @@ export function createDeviceServer(options: Options & { cert: string; key: strin
   const cert = new X509Certificate(options.cert);
   const name = url.hostname.replace(/^\[|\]$/g, '');
   if (!(isIP(name) ? cert.checkIP(name) : cert.checkHost(name)) || !cert.checkPrivateKey(createPrivateKey(options.key)) || cert.validToDate.getTime() <= Date.now() || cert.validFromDate.getTime() > Date.now()) throw new Error('Le certificat ne correspond pas à cette adresse, à cette clé ou à la date courante.');
-  const server = createServer({ cert: options.cert, key: options.key, minVersion: 'TLSv1.2', requestTimeout: 15_000, headersTimeout: 10_000, keepAliveTimeout: 1000 }, createDeviceHandler(options));
+  const handler = createDeviceHandler(options);
+  const server = createServer({ cert: options.cert, key: options.key, minVersion: 'TLSv1.2', requestTimeout: 15_000, headersTimeout: 10_000, keepAliveTimeout: 1000 }, handler);
+  server.on('close', handler.close);
   server.maxConnections = 64;
   server.maxRequestsPerSocket = 100;
   return server;

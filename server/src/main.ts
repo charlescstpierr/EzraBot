@@ -342,6 +342,7 @@ if (deviceUrl) {
     const browserClientDir = process.env.MINO_BROWSER_CLIENT_DIR;
     if (browserClientDir) browserAdmission = createBrowserAdmission(devices);
     deviceServer = createDeviceServer({ store, worker, engine, devices, agents, publicUrl: url.origin, cert: readFileSync(certPath, 'utf8'), key: readFileSync(keyPath, 'utf8'),
+      browserSessions: () => browserSessions ?? integrationParts?.browserSessions(),
       ...(browserClientDir && browserAdmission ? { browserClientDir: resolve(browserClientDir), browserAdmission } : {}),
       allowedOrigins: (process.env.MINO_DEVICE_WEB_ORIGINS ?? '').split(',').map(s => s.trim()).filter(Boolean) });
     deviceServer.on('error', () => fail('La connexion téléphone n’a pas pu démarrer. Vérifiez le port et l’adresse réseau.'));
@@ -355,7 +356,10 @@ const channels = createChannelRuntime({
 const integrationsRuntime = createIntegrationsRuntime({
   store, actions: desk, channels, dataDir, podman, log,
   onBrowserSessionsChange: () => live.publishBrowser(),
-  phone: { worker, engine, agents, ...(process.env.MINO_BROWSER_CLIENT_DIR ? { browserClientDir: process.env.MINO_BROWSER_CLIENT_DIR } : {}) },
+  phone: {
+    worker, engine, agents, browserSessions: () => browserSessions,
+    ...(process.env.MINO_BROWSER_CLIENT_DIR ? { browserClientDir: process.env.MINO_BROWSER_CLIENT_DIR } : {}),
+  },
 });
 integrationParts = integrationsRuntime;
 const integrationsDesk = createIntegrationsDesk({

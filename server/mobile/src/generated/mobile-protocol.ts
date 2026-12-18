@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { BROWSER_KEYS, BROWSER_VIEWPORT } from './browser-session-protocol.js';
 import { WorkNextSchema, WorkFactSchema, CommandResultSchema, CommandSchema, DeletionCountsSchema, CHECKIN_DELIVERIES, CHECKIN_OUTCOMES, CHECKIN_STATES, EVENT_REFUSALS, RoutineRepeatSchema, MentionSpanSchema, IMAGE_MEDIA_TYPES, RICH_MEDIA_TYPES, ROUTINE_STATES, SUBSCRIPTION_STATES, TASK_STATUSES, WORK_STATES } from './protocol.js';
 
 const id = z.string();
@@ -108,5 +109,54 @@ export const BrowserSessionStatusSchema = z.discriminatedUnion('state', [
   z.strictObject({ state: z.literal('unpaired') }),
   z.strictObject({ state: z.enum(['pending', 'active']), session: BrowserSessionSchema, confirmCode: id, expiresAt: id }),
 ]);
+
+/**
+ * The phone takes the browser of the thread it shows, if the PC gave it that right. Every route is a POST under
+ * `/m/browser-sessions/`. The server mints the control id, binds it to the device and the session instance, and keeps
+ * the lease. The phone never sees the lease, the page text, the approvals or the full address.
+ */
+const scopeShape = { botId: z.string().min(1).max(200), threadId: z.string().min(1).max(200) };
+const sessionId = z.string().regex(/^[A-Za-z0-9_-]{1,64}$/);
+const controlId = z.string().regex(/^[a-f0-9]{64}$/);
+const BROWSER_KEY_NAMES = Object.keys(BROWSER_KEYS) as [string, ...string[]];
+export const PhoneBrowserListSchema = z.strictObject(scopeShape);
+export const PhoneBrowserAcquireSchema = z.strictObject({ ...scopeShape, sessionId, instance: z.string().min(1).max(64) });
+/** `after`: the last frame the phone shows. The reply carries a frame only when a newer one exists. */
+export const PhoneBrowserHeartbeatSchema = z.strictObject({ controlId, after: z.number().int().nonnegative().max(2 ** 31) });
+export const PhoneBrowserReleaseSchema = z.strictObject({ controlId });
+/** A tap in CSS pixels of the page viewport, one named key, or text typed where the page has the focus. */
+export const PhoneBrowserGestureSchema = z.discriminatedUnion('kind', [
+  z.strictObject({
+    kind: z.literal('tap'),
+    x: z.number().nonnegative().lt(BROWSER_VIEWPORT.width),
+    y: z.number().nonnegative().lt(BROWSER_VIEWPORT.height),
+  }),
+  z.strictObject({ kind: z.literal('key'), key: z.enum(BROWSER_KEY_NAMES) }),
+  z.strictObject({ kind: z.literal('text'), text: z.string().min(1).max(2_000) }),
+]);
+export type PhoneBrowserGesture = z.infer<typeof PhoneBrowserGestureSchema>;
+/** `seq` grows with each gesture of one control. The server refuses a number it already saw: nothing is replayed. */
+export const PhoneBrowserInputSchema = z.strictObject({ controlId, seq: z.number().int().positive().max(2 ** 31), gesture: PhoneBrowserGestureSchema });
+export const PhoneBrowserSessionSchema = z.strictObject({
+  sessionId, instance: z.string(), host: z.string(), mode: z.enum(['observing', 'pausing_agent', 'control', 'paused']),
+  /** True when this phone holds the control of this session. */
+  mine: z.boolean(),
+});
+export type PhoneBrowserSession = z.infer<typeof PhoneBrowserSessionSchema>;
+const positiveInt = z.number().int().positive();
+export const PhoneBrowserFrameSchema = z.strictObject({ seq: positiveInt, width: positiveInt, height: positiveInt, png: z.string() });
+export type PhoneBrowserFrame = z.infer<typeof PhoneBrowserFrameSchema>;
+export const PhoneBrowserReplySchema = z.discriminatedUnion('state', [
+  z.strictObject({ ok: z.literal(true), state: z.literal('list'), sessions: z.array(PhoneBrowserSessionSchema).max(16) }),
+  z.strictObject({
+    ok: z.literal(true), state: z.literal('control'), controlId, sessionId,
+    viewport: z.strictObject({ width: z.literal(BROWSER_VIEWPORT.width), height: z.literal(BROWSER_VIEWPORT.height) }),
+    frame: PhoneBrowserFrameSchema.nullable(),
+  }),
+  z.strictObject({ ok: z.literal(true), state: z.literal('sent'), seq: z.number().int().positive() }),
+  z.strictObject({ ok: z.literal(true), state: z.literal('released') }),
+]);
+export type PhoneBrowserReply = z.infer<typeof PhoneBrowserReplySchema>;
+export { BROWSER_KEYS, BROWSER_VIEWPORT };
 export { CommandSchema };
 export type { Command } from './protocol.js';
