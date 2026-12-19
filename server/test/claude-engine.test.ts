@@ -331,6 +331,8 @@ test('offered tools reach the desk with their arguments, and the tool reply beco
       statuses.push((await callTool(url, headers)).status);
     }
     statuses.push((await callTool(url, { authorization: `Bearer ${token}` }, 'GET')).status);
+    const huge = await fetch(url, { method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: 'x'.repeat((1 << 20) + 1) });
+    statuses.push(huge.status);
     return { success: true, text: 'La piscine ouvre à 9 h.' };
   });
   const { outcome, seen } = await withProbe('MINO_TEST_CLAUDE_PROBE', probe, () => runOnce('mcp', { input: { tools } }));
@@ -338,7 +340,7 @@ test('offered tools reach the desk with their arguments, and the tool reply beco
   if (outcome.kind !== 'succeeded') return;
   assert.deepEqual(outcome.reply, { reply: 'La piscine ouvre à 9 h.', deliverable: null });
   assert.deepEqual(calls.map(call => ({ tool: call.tool, arguments: call.arguments })), [{ tool: 'web_search', arguments: TOOL_ARGUMENTS }]);
-  assert.deepEqual(statuses, [401, 401, 401, 401, 405], 'a request without the exact token reaches no tool');
+  assert.deepEqual(statuses, [401, 401, 401, 401, 405, 413], 'a request without the exact token, or too large, reaches no tool');
   assert.ok(seen.texts.length > 0 && seen.texts.every(text => text.itemId === 'msg_2:1'), 'only the StructuredOutput block streams, never the tool input');
 
   const sent = await readProbe(probe);
@@ -360,6 +362,34 @@ test('a tool call or a tool_use for a tool not offered stops the turn and reache
     assert.equal(calls.length, 0, scenario);
     assert.equal(seen.texts.length, 0, scenario);
   }
+});
+
+test('a tool call that comes before system:init reaches no tool', async () => {
+  const { tools, calls } = toolsWith(async () => ({ success: true, text: 'jamais' }));
+  const { outcome } = await runOnce('mcp-early', { input: { tools } });
+  assert.equal(outcome.kind, 'succeeded');
+  if (outcome.kind !== 'succeeded') return;
+  assert.equal(calls.length, 0);
+  assert.match(outcome.reply.reply, /Action refusée/);
+});
+
+/** Listening servers of this process, once closed ones have released their handle: a turn's endpoint must not outlive its turn. */
+async function listening(): Promise<number> {
+  await new Promise(resolve => setTimeout(resolve, 20));
+  return process.getActiveResourcesInfo().filter(name => name === 'TCPServerWrap').length;
+}
+
+test('a refused permit or a CLI that cannot start leaves no turn endpoint listening', async () => {
+  const before = await listening();
+  const refused = toolsWith(async () => ({ success: true, text: 'jamais' }));
+  const { outcome } = await runOnce('mcp', { input: { tools: refused.tools, depart: () => ({ ok: false, reason: 'budget' }) } });
+  assert.deepEqual(outcome, { kind: 'failed', code: 'admission_refused', message: 'budget' });
+  assert.equal(await listening(), before, 'the endpoint closed after the refused permit');
+  const unstartable = toolsWith(async () => ({ success: true, text: 'jamais' }));
+  // A NUL byte in an argument makes spawn throw before any process exists.
+  await assert.rejects(runOnce('mcp', { input: { tools: unstartable.tools, turn: { ...turn, baseInstructions: 'consignes\u0000' } } }));
+  assert.equal(await listening(), before, 'the endpoint closed after spawn threw');
+  assert.equal(refused.calls.length + unstartable.calls.length, 0);
 });
 
 test('an init with another tool, without an offered tool, or without exactly the turn server connected stops the turn', async () => {

@@ -66,8 +66,15 @@ function end(res: ServerResponse, status: number, body?: unknown): void {
   }
 }
 
-/** `onUnoffered` runs when the CLI calls a tool this turn did not offer. That call reaches no tool. */
-export async function openTurnServer(tools: TurnTools, onUnoffered: () => void): Promise<TurnServer> {
+/** What the engine tells the turn server about its turn. */
+export type TurnGate = {
+  /** True once `system:init` confirmed the CLI's tools and servers. A call before that reaches no tool. */
+  verified: () => boolean;
+  /** Runs when the CLI calls a tool this turn did not offer. That call reaches no tool. */
+  onUnoffered: () => void;
+};
+
+export async function openTurnServer(tools: TurnTools, gate: TurnGate): Promise<TurnServer> {
   const token = randomBytes(32).toString('base64url');
   const expected = Buffer.from(`Bearer ${token}`);
   const offered = new Set(tools.specs.map(spec => spec.name));
@@ -87,10 +94,10 @@ export async function openTurnServer(tools: TurnTools, onUnoffered: () => void):
       const call = CallSchema.safeParse(params);
       if (!call.success) return invalidParams('appel d’outil invalide');
       if (!offered.has(call.data.name)) {
-        onUnoffered();
+        gate.onUnoffered();
         return invalidParams(`outil non offert : ${call.data.name}`);
       }
-      const reply = stopped.signal.aborted
+      const reply = stopped.signal.aborted || !gate.verified()
         ? UNAVAILABLE
         : await tools.call({ callId: randomUUID(), tool: call.data.name, arguments: call.data.arguments ?? {} }, stopped.signal).catch(() => UNAVAILABLE);
       return { result: { content: [{ type: 'text', text: reply.text }], isError: !reply.success } };

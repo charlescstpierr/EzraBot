@@ -137,6 +137,8 @@ async function mcpTurn(model: string): Promise<void> {
   await client.notify('notifications/initialized');
   const listed = (await client.rpc('tools/list', {})).result?.tools ?? [];
   const names = listed.map(tool => `mcp__ezrabot__${tool.name}`);
+  // `mcp-early` calls a tool before its `system:init`, then answers with what the server said.
+  const early = scenario === 'mcp-early' ? await client.rpc('tools/call', { name: listed[0]?.name, arguments: FAKE_TOOL_ARGUMENTS }) : null;
   const announced = scenario === 'mcp-extra-tool' ? [...names, 'Bash'] : scenario === 'mcp-missing-tool' ? names.slice(1) : names;
   emit({
     type: 'system', subtype: 'init', session_id: after('--session-id'), model,
@@ -144,12 +146,15 @@ async function mcpTurn(model: string): Promise<void> {
     mcp_servers: MCP_SERVERS[scenario] ?? [{ name: 'ezrabot', status: 'connected' }],
   });
   if (scenario === 'mcp-extra-tool' || scenario === 'mcp-missing-tool' || scenario in MCP_SERVERS) return hold();
+  if (early) return answerWith({ reply: early.result?.content?.[0]?.text ?? '', deliverable: null }, model);
   emit({ type: 'stream_event', event: { type: 'message_start', message: { id: 'msg_1' } } });
   const tool = scenario === 'mcp-stream-unoffered' ? 'mcp__ezrabot__not_offered' : names[0];
   block('tool_use', 1, { id: 'toolu_0', name: tool, input: {} });
   if (scenario === 'mcp-stream-unoffered') return hold();
   delta(1, { type: 'input_json_delta', partial_json: JSON.stringify(FAKE_TOOL_ARGUMENTS) });
   emit({ type: 'assistant', message: { content: [{ type: 'tool_use', name: tool, input: FAKE_TOOL_ARGUMENTS }] } });
+  // The real CLI calls a tool only after a model round trip: let Mino read the stream first.
+  await pause(20);
   const called = await client.rpc('tools/call', { name: scenario === 'mcp-unoffered' ? 'not_offered' : listed[0]?.name, arguments: FAKE_TOOL_ARGUMENTS })
     .catch(() => null);
   if (scenario === 'mcp-unoffered' || !called) return hold();

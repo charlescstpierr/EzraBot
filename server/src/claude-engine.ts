@@ -196,7 +196,7 @@ export function createClaudeEngine(options: ClaudeEngineOptions): Engine {
   let closed = false;
   let stopProbe: (() => void) | null = null;
   let running: Promise<EngineOutcome> | null = null;
-  let current: { stop: (outcome: EngineOutcome) => void; done: Promise<EngineOutcome> } | null = null;
+  let current: { stop: (outcome: EngineOutcome) => void; done: Promise<EngineOutcome>; verified: () => boolean } | null = null;
   const usageListeners = new Set<(observation: UsageObservation) => void>();
 
   /** Asks the CLI whether it is signed in. Mino reads only `loggedIn` and never opens a credential file. */
@@ -260,7 +260,7 @@ export function createClaudeEngine(options: ClaudeEngineOptions): Engine {
     let server: TurnServer | null = null;
     if (tools?.specs.length) {
       try {
-        server = await openTurnServer(tools, () => current?.stop(failure('tool_blocked')));
+        server = await openTurnServer(tools, { verified: () => current?.verified() ?? false, onUnoffered: () => current?.stop(failure('tool_blocked')) });
       } catch {
         return failure('claude_start_failed', 'Mino n’a pas pu ouvrir les outils de ce tour. Rien n’est parti.');
       }
@@ -287,7 +287,13 @@ export function createClaudeEngine(options: ClaudeEngineOptions): Engine {
       ...(server ? ['--mcp-config', server.config, '--allowedTools', `mcp__${TURN_SERVER}`] : []),
     ];
     const env = server ? { ...childEnv(process.env), [TOKEN_VARIABLE]: server.token, MCP_TOOL_TIMEOUT: String(turnTimeout) } : childEnv(process.env);
-    const child = spawn(options.command, args, { cwd: options.workDir, env, stdio: ['pipe', 'pipe', 'pipe'], detached: true });
+    let child: ChildProcess;
+    try {
+      child = spawn(options.command, args, { cwd: options.workDir, env, stdio: ['pipe', 'pipe', 'pipe'], detached: true });
+    } catch (error) {
+      await server?.close();
+      throw error;
+    }
     const turnRun = runTurn(child, input, threadId, resolution.choice, server);
     current = turnRun;
     const outcome = await turnRun.done;
@@ -425,7 +431,7 @@ export function createClaudeEngine(options: ClaudeEngineOptions): Engine {
     });
     signal.addEventListener('abort', onAbort);
     if (signal.aborted) onAbort();
-    return { stop, done };
+    return { stop, done, verified: () => initVerified };
   }
 
   return {
