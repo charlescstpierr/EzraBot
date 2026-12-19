@@ -5,6 +5,7 @@ import {
   type BrowserLiveness, type BrowserTarget, type Lookup,
 } from './browser-sandbox.js';
 import { BROWSER_KEYS, BROWSER_VIEWPORT as VIEWPORT } from './browser-session-protocol.js';
+import { BROWSER_FRAME_MAX_BYTES as FRAME_MAX_BYTES } from './browser-session-transport.js';
 import { cdpPipe, type CdpPipe } from './cdp-pipe.js';
 import { containerFreezeState, runPodman, type Podman, type PodmanChannel, type PodmanResult } from './sandbox.js';
 
@@ -16,7 +17,6 @@ const START_TIMEOUT_MS = 30_000;
 const ADMIN_TIMEOUT_MS = 30_000;
 const CLOSE_GRACE_MS = 2_000;
 const CDP_FRAME_BYTES = 16 * 1024 * 1024;
-const FRAME_MAX_BYTES = 4 * 1024 * 1024;
 const SCREENSHOT_MAX_BYTES = 8 * 1024 * 1024;
 const SNAPSHOT_BYTES = 64 * 1024;
 const SNAPSHOT_MAX_BYTES = 1024 * 1024;
