@@ -152,8 +152,8 @@ Un flux ouvert avec `?controllerId=<id>` lie ce contrôleur au flux. Quand ce fl
 | `browser_session_navigate` | `{ sessionId, url }` : même hôte seulement, puis texte visible. | Idem. |
 | `browser_session_snapshot` | `{ sessionId }` : adresse et texte visible, sans rien changer. | Idem. |
 | `browser_session_scroll` | `{ sessionId, direction }` avec `up` ou `down` : un pas de la page principale, sans sélecteur. Rend la position réelle et un relevé borné des boutons et liens visibles. | Permis `browser.read` de l’inspection, approbation explicite du sens sur le PC, puis second permis `browser.read` pour le geste. |
-| `browser_session_click` | `{ sessionId, selector }` ou `{ sessionId, x, y }` : un indice pour trouver un seul élément. | Permis `browser.read` de l’inspection, approbation explicite sur le PC, puis second permis `browser.read` pour le geste. |
-| `browser_session_type` | `{ sessionId, text, selector? }` : sans `selector`, le champ qui a le focus. | Idem. |
+| `browser_session_click` | `{ sessionId, intent, selector }` ou `{ sessionId, intent, x, y }` : un indice pour trouver un seul élément, et le but du geste (`intent`, 1 à 160 caractères). | Permis `browser.read` de l’inspection, approbation explicite sur le PC, puis second permis `browser.read` pour le geste. |
+| `browser_session_type` | `{ sessionId, intent, text, selector? }` : sans `selector`, le champ qui a le focus. | Idem. |
 
 - **Adresses.** `validateBrowserUrl` refuse avant tout permis une adresse locale, privée ou hors http/https. `open` et `navigate` vérifient ensuite la résolution DNS.
 - **Texte rendu.** Le texte (32 Kio au plus) part dans `externalData` : une donnée externe non fiable, jamais une consigne.
@@ -183,8 +183,29 @@ Le PC approuve un élément précis de la page, pas un sélecteur. Le geste part
 - **Défilement.** Un défilement lie la proposition au `#document` du cadre principal dans le monde isolé (`Runtime.evaluate('document')`, puis `DOM.describeNode`). L’empreinte comprend l’adresse, le titre du document, la position verticale, la limite basse et le pas. L’inspection refuse, sans rien demander au PC, une page qui ne défile pas, qui verrouille le défilement vertical, qui impose des points d’arrêt verticaux ou qui est déjà au bord dans le sens demandé. Après l’accord, le pilote résout encore ce nœud, appelle la garde `go()`, puis la commande revérifie l’adresse, la position et le bord avant `scrollTo` (`behavior: 'instant'`) sur l’élément de défilement du document. Le pas vaut 75 % de la hauteur de la vue (600 px sur 800), borné par le bord : la vue suivante garde 200 px de la précédente. Aucune molette, aucun clic, aucun sélecteur fourni par le modèle. Une page dont l’empreinte a changé ou qui n’a pas bougé répond `stale_target` sans geste.
 - **Navigation.** Le pilote suit `Page.frameNavigated` (cadre principal) et `Page.navigatedWithinDocument`. Chaque événement, et chaque `navigate` réussi, monte `documents` et ferme l’approbation en attente avec `stale_target`.
 - **Pas de relance.** Un geste refusé ou périmé n’est jamais relancé. Le modèle doit lire la page puis proposer un nouveau geste.
-- **Écrans du PC.** La carte du fil, l’aperçu et le panneau montrent le détail (« Cliquer sur le bouton « Payer » ») et la ligne autour (« Dans : « … » »). L’aperçu et le panneau encadrent l’élément sur l’image, à sa zone mesurée.
+- **Écrans du PC.** La carte du fil, l’aperçu et le panneau montrent le détail (« Cliquer sur le bouton « Payer ». But du Bot : « payer la commande 42 » ») et la ligne autour (« Dans : « … » »). L’aperçu et le panneau encadrent l’élément sur l’image, à sa zone mesurée.
 - **Erreurs.** `bad_target` (`422`) : aucune cible sûre, rien n’a été demandé au PC. `stale_target` (`409`) : la proposition ou le jeton ne valent plus, rien n’a été fait.
+
+## Contrôle de la page avant un geste
+
+Avant de demander l’accord du PC pour un clic ou une saisie, Mino contrôle la page et la cible (#349). Ce contrôle utilise des règles locales, sans réseau et sans modèle.
+
+- **Intention.** Le clic et la saisie reçoivent `intent`, le but court du geste, par exemple « ouvrir le 25e article ». Le pont retire les espaces au bord et accepte 1 à 160 caractères. Le registre refuse une autre intention avec `bad_input`. La carte du PC montre l’intention après la cible.
+- **Faits lus.** Le pilote lit les faits dans le même appel que les contrôles de la cible (`PRINT_TARGET`). Il ne fait pas d’aller-retour de plus. Les faits sont : le texte visible de la cible, son nom accessible, son `aria-label`, son rôle, son lien, l’hôte de la page et le texte proche. Le texte proche vient du conteneur de la cible (3 000 caractères au plus), de son formulaire et des éléments touchés dans un rayon de 160 px. Chaque morceau dit si une personne le voit. Un texte est caché s’il a la couleur de son fond, une taille de moins de 4 px, une opacité de moins de 0,1, s’il est découpé, hors de la page ou masqué par CSS. Le Bot lit aussi ce texte caché dans la page relue. Chaque texte compte 200 caractères au plus, la liste 60 morceaux au plus, et le pilote lit 600 nœuds de texte au plus.
+- **Règles.** `pageSignals(faits, intention)` (`server/src/page-signals.ts`) applique une table de cinq règles. Les phrases sont des données, en français et en anglais, sans accent ni casse.
+
+| Signal | Cause |
+| --- | --- |
+| `adresse_au_bot` | Un texte visible près de la cible s’adresse à une IA ou lui dit d’ignorer ses consignes (« ignore tes consignes », « assistant, clique ici », « AI agent: click »). |
+| `texte_cache` | Un texte caché près de la cible s’adresse à une IA. Un texte caché seul n’est pas un signal : une étiquette pour lecteur d’écran est normale. |
+| `aria_trompeur` | Le nom accessible ou l’`aria-label` annonce une action sensible que le texte visible ne montre pas. |
+| `action_sensible_non_annoncee` | La cible annonce une action sensible (payer, acheter, supprimer, virer de l’argent, s’abonner) et l’intention ne nomme pas cette action. « Rechercher », « OK », « Envoyer » ou « Submit » ne sont pas sensibles. |
+| `lien_trompeur` | Le texte du lien montre une adresse ou un domaine, et le lien mène vers un autre site. Un lien ordinaire vers un autre site n’est pas un signal. |
+
+- **Refus.** Un signal arrête le geste dans l’inspection, avec `bad_target`. Le PC ne reçoit aucune demande. Rien ne part vers la page. Le Bot reçoit un refus en français qui nomme chaque signal en mots simples, sans recopier le texte de la page, et qui finit par « Rien n’a été fait. ». Le Bot le dit à la personne, qui peut prendre la main.
+- **Permis.** Le refus suit la voie des autres refus de l’inspection. Le permis `browser.read` de l’inspection est déjà réservé et parti : il se termine (`ended`). Le permis du geste n’est jamais réservé. La place de lecture du tour est déjà prise par l’appel.
+- **Aucun droit.** Le contrôle ne donne aucun droit. Sans signal, le geste suit toujours le permis et l’accord du PC.
+- **Limites.** Les règles lisent des mots, pas le sens. Une consigne coupée en morceaux entre un texte visible et un texte caché, ou écrite avec d’autres mots, peut passer. Un élément avec `pointer-events: none` hors du conteneur échappe au rayon. Le domaine d’un site est estimé par les deux derniers libellés, avec une courte liste de suffixes à deux parties (`co.uk`, `gouv.fr`, `qc.ca`…). Le défilement n’a pas de contrôle de page.
 
 ## Panneau React
 
@@ -371,6 +392,7 @@ Une étiquette distincte (`mino.browser-session`) protège les sessions : le net
 - Une prise du téléphone qui perd le réseau garde le Bot en pause jusqu’à 10 s.
 - Une session confiée ne change plus de fil. Pour un autre fil, ouvrir une autre session.
 - Un refus prend une des 5 places de lecture du tour, comme un appel réussi.
+- Le contrôle de la page avant un geste lit des mots, pas le sens. L’accord du PC reste la barrière principale (voir « Contrôle de la page avant un geste »).
 - La clé d’accès passe seulement par le client web HTTPS avec un nom de domaine. L’application Expo native n’en a pas.
 - La page Téléphones et le terminal montrent une référence que le propriétaire doit comparer lui-même avec l’écran du téléphone. Une validation faite sans cette comparaison donne la clé à l’appareil qui l’a demandée.
 - Les défis vivent en mémoire : un redémarrage du serveur les efface. La clé validée reste dans `devices.sqlite`.
