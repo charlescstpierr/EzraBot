@@ -928,14 +928,14 @@ function trackBitmaps() {
   Object.assign(window, {
     __bitmaps: {
       gate,
-      live: () => made.filter((bitmap) => bitmap.width > 0).length,
+      live: (width?: number) => made.filter((bitmap) => bitmap.width > 0 && (!width || bitmap.width === width)).length,
       held: () => held.length,
       release: () => held.splice(0).forEach((resolve) => resolve()),
     },
   });
 }
 
-type Bitmaps = { gate: { blob: boolean; copy: boolean; refuse: boolean }; live(): number; held(): number; release(): void };
+type Bitmaps = { gate: { blob: boolean; copy: boolean; refuse: boolean }; live(width?: number): number; held(): number; release(): void };
 const bitmaps = async <T,>(page: Page, step: (bitmaps: Bitmaps) => T) => {
   const handle = await page.evaluateHandle(() => (window as unknown as { __bitmaps: Bitmaps }).__bitmaps);
   try {
@@ -944,7 +944,8 @@ const bitmaps = async <T,>(page: Page, step: (bitmaps: Bitmaps) => T) => {
     await handle.dispose();
   }
 };
-const live = (page: Page) => bitmaps(page, (b) => b.live());
+const live = (page: Page, width = 0) =>
+  page.evaluate((width) => (window as unknown as { __bitmaps: Bitmaps }).__bitmaps.live(width), width);
 const gate = (page: Page, change: Partial<Bitmaps["gate"]>) =>
   page.evaluate((change) => void Object.assign((window as unknown as { __bitmaps: Bitmaps }).__bitmaps.gate, change), change);
 const blobs = async (page: Page) => (await readDecodes(page)).blobs;
@@ -1025,10 +1026,11 @@ test("over v2, the two latest small frames after a large one are decoded once an
 
   await run(page, (bsp) => bsp.big("s1", 10, bsp.largePng("#00ff00")));
   await expect.poll(() => middleRgb(preview(page).getByRole("img", { name: "Écran de la session s1, trame 10" }))).toBe("0,255,0");
-  await expect.poll(() => live(page)).toBe(0);
+  await expect.poll(() => live(page, 640)).toBe(0);
+  expect(await live(page), "the large frame is kept in their place").toBe(1);
   await show(11, "A");
   expect(await blobs(page), "a large frame released the kept images").toBe(5);
-  expect(await live(page)).toBe(1);
+  expect(await live(page), "and the small frame released the large one").toBe(1);
 
   await run(page, (bsp) => bsp.render("th_autre"));
   await expect.poll(() => streams(page)).toEqual({ s1: "aborted", s2: "open" });
@@ -1109,7 +1111,7 @@ test("over v2, a small decode or copy that ends after a large frame is shown in 
   await release();
   await expect.poll(() => middleRgb(screen)).toBe("0,255,0");
   await expect(screen).toHaveAccessibleName("Écran de la session s1, trame 3");
-  await expect.poll(() => live(page), "the late decode is not kept").toBe(0);
+  await expect.poll(() => live(page, 640), "the late decode is not kept").toBe(0);
   await gate(page, { blob: false });
   await showSmall(page, "s1", 4, png.A, SMALL.A[1]);
   expect(await blobs(page)).toBe(2);
@@ -1121,10 +1123,11 @@ test("over v2, a small decode or copy that ends after a large frame is shown in 
   await send(6, png.B);
   await expect.poll(held).toBe(2);
   await run(page, (bsp) => bsp.big("s1", 7, bsp.largePng("#0000ff")));
+  await expect.poll(held, "the large frame is copied too").toBe(3);
   await release();
   await expect.poll(() => middleRgb(screen)).toBe("0,0,255");
   await expect(screen).toHaveAccessibleName("Écran de la session s1, trame 7");
-  await expect.poll(() => live(page), "the images copied during the large frame are released").toBe(0);
+  await expect.poll(() => live(page, 640), "the images copied during the large frame are released").toBe(0);
   expect(await blobs(page)).toBe(3);
   await gate(page, { copy: false });
 
@@ -1150,11 +1153,12 @@ test("over v2, a small decode or copy that ends after a large frame is shown in 
   expect(errors).toEqual([]);
 });
 
-function pngOfSize(base64: string, bytes: number) {
+function pngOfSize(base64: string, bytes: number, mark = 32) {
   const png = Buffer.from(base64, "base64");
   const text = Buffer.alloc(bytes - png.length, 32);
   text.writeUInt32BE(text.length - 12);
   text.write("tEXtTest\0", 4);
+  text[text.length >> 1] = mark;
   text.writeUInt32BE(crc32(text.subarray(4, -4)), text.length - 4);
   return Buffer.concat([png.subarray(0, 33), text, png.subarray(33)]).toString("base64");
 }
@@ -1176,4 +1180,157 @@ test("the canvas keeps a 64 KiB PNG and clears its images one byte above the lim
   expect(await live(page)).toBe(0);
   await showSmall(page, "s1", 6, limit, SMALL.A[1]);
   expect(await blobs(page)).toBe(4);
+});
+
+const blobPixelHash = (page: Page, png: string) =>
+  page.evaluate(async (png) => {
+    const bytes = Uint8Array.from(atob(png), (char) => char.charCodeAt(0));
+    const bitmap = await createImageBitmap(new Blob([bytes], { type: "image/png" }));
+    const copy = new OffscreenCanvas(bitmap.width, bitmap.height);
+    const context = copy.getContext("2d")!;
+    context.drawImage(bitmap, 0, 0);
+    bitmap.close();
+    const hash = await crypto.subtle.digest("SHA-256", context.getImageData(0, 0, copy.width, copy.height).data);
+    return [...new Uint8Array(hash)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+  }, png);
+const decoders = async (page: Page) => (await readDecodes(page)).decoders.length;
+
+test("the canvas reuses both ends of the large PNG range and clears them one byte below it", async ({ page }) => {
+  await page.addInitScript(watchDecodes);
+  await page.addInitScript(trackBitmaps);
+  await open(page, [session("s1", "w1")], 0, { binary: "v2" });
+  await expect.poll(() => streams(page)).toEqual({ s1: "open" });
+  const { A, B, C } = await smallPngs(page);
+  const low = pngOfSize(A, 768 * 1024);
+  const high = pngOfSize(B, 4 * 1024 * 1024);
+  await showSmall(page, "s1", 1, low, SMALL.A[1]);
+  await showSmall(page, "s1", 2, high, SMALL.B[1]);
+  await showSmall(page, "s1", 3, low, SMALL.A[1]);
+  await showSmall(page, "s1", 4, high, SMALL.B[1]);
+  expect(await decoders(page)).toBe(2);
+  expect(await live(page)).toBe(2);
+  await showSmall(page, "s1", 5, pngOfSize(C, 768 * 1024 - 1), SMALL.C[1]);
+  expect(await live(page)).toBe(0);
+  await showSmall(page, "s1", 6, low, SMALL.A[1]);
+  expect(await decoders(page)).toBe(3);
+});
+
+test("a failed large bitmap copy falls back to decoding and an oversized raster never enters the cache", async ({ page }) => {
+  await page.addInitScript(watchDecodes);
+  await page.addInitScript(trackBitmaps);
+  await open(page, [session("s1", "w1")], 0, { binary: "v2" });
+  await expect.poll(() => streams(page)).toEqual({ s1: "open" });
+  const low = 768 * 1024;
+  const { A, B } = await smallPngs(page);
+  const first = pngOfSize(A, low);
+  await showSmall(page, "s1", 1, first, SMALL.A[1]);
+  await showSmall(page, "s1", 2, pngOfSize(B, low), SMALL.B[1]);
+  expect(await live(page)).toBe(2);
+
+  await gate(page, { refuse: true });
+  await showSmall(page, "s1", 3, first, SMALL.A[1]);
+  expect(await decoders(page)).toBe(3);
+  expect(await live(page)).toBe(1);
+  await gate(page, { refuse: false });
+
+  const tall = pngOfSize(await smallPng(page, SMALL.C[0], 1280, 801), low);
+  await showSmall(page, "s1", 4, tall, SMALL.C[1], 1280, 801);
+  await showSmall(page, "s1", 5, first, SMALL.A[1]);
+  await showSmall(page, "s1", 6, tall, SMALL.C[1], 1280, 801);
+  expect(await decoders(page)).toBe(6);
+  expect(await live(page, 1280)).toBe(0);
+});
+
+test("over v2, a large frame seen again is painted from the kept image with every RGBA byte of a fresh decode; a frame of the same size with other bytes is decoded; a small frame releases the large ones", async ({
+  page,
+}) => {
+  await page.addInitScript(watchDecodes);
+  await page.addInitScript(trackBitmaps);
+  await open(page, [session("s1", "w1")], 0, { binary: "v2" });
+  await expect.poll(() => streams(page)).toEqual({ s1: "open" });
+  const screen = preview(page).getByRole("img");
+  const A = await run(page, (bsp) => bsp.largePng("rgba(91, 138, 219, 0.6)"));
+  const B = await run(page, (bsp) => bsp.largePng("#00ff00"));
+  const red = await run(page, (bsp) => bsp.largePng("#ff0000"));
+  const blue = await run(page, (bsp) => bsp.largePng("#0000ff"));
+  const size = Math.max(...[A, B, red, blue].map((png) => Buffer.from(png, "base64").length)) + 4096 + 2;
+  const C = pngOfSize(red, size);
+  const D = pngOfSize(blue, size);
+  const E = pngOfSize(red, size, 33);
+  const expected = {
+    A: await blobPixelHash(page, A),
+    B: await blobPixelHash(page, B),
+    C: await blobPixelHash(page, C),
+    D: await blobPixelHash(page, D),
+  };
+  expect(await blobPixelHash(page, E)).toBe(expected.C);
+  const before = await blobs(page);
+  const showBig = async (seq: number, png: string, hash: string) => {
+    await page.evaluate(([seq, png]) => (window as unknown as { __bsp: Harness }).__bsp.big("s1", seq, png), [seq, png] as const);
+    await expect(screen).toHaveAccessibleName(`Écran de la session s1, trame ${seq}`);
+    await expect.poll(() => pixels(screen)).toBe(hash);
+  };
+
+  await showBig(1, A, expected.A);
+  await showBig(2, B, expected.B);
+  await showBig(3, A, expected.A);
+  await showBig(4, B, expected.B);
+  expect(await decoders(page), "A and B are decoded once each").toBe(2);
+  expect(await live(page, 1280)).toBe(2);
+
+  await showBig(5, C, expected.C);
+  await showBig(6, D, expected.D);
+  expect(await decoders(page), "D has the length of C, not its bytes").toBe(4);
+  await showBig(7, E, expected.C);
+  expect(await decoders(page), "E differs from C only in its text chunk and is decoded").toBe(5);
+  await showBig(8, D, expected.D);
+  expect(await decoders(page)).toBe(5);
+  expect(await live(page, 1280)).toBe(2);
+  expect(await blobs(page), "every large frame went through the native decoder").toBe(before);
+
+  await showSmall(page, "s1", 9, await smallPng(page, SMALL.A[0]), SMALL.A[1]);
+  await expect.poll(() => live(page, 1280), "a small frame releases the large ones").toBe(0);
+  expect(await live(page, 640)).toBe(1);
+  await showBig(10, A, expected.A);
+  expect(await decoders(page), "A is decoded again after the release").toBe(6);
+  await expect.poll(() => live(page, 640), "and the large frame releases the small one").toBe(0);
+  expect(await screen.evaluate((element) => element.tagName)).toBe("CANVAS");
+});
+
+test("over v2, a large copy that ends after a small frame is shown in order and never kept, and the release costs a decode", async ({ page }) => {
+  const errors: Error[] = [];
+  page.on("pageerror", (error) => errors.push(error));
+  await page.addInitScript(watchDecodes);
+  await page.addInitScript(trackBitmaps);
+  await open(page, [session("s1", "w1")], 0, { binary: "v2" });
+  await expect.poll(() => streams(page)).toEqual({ s1: "open" });
+  await run(page, (bsp) => bsp.big("s1", 1, bsp.largePng("#ff0000")));
+  const screen = preview(page).getByRole("img");
+  await expect.poll(() => middleRgb(screen)).toBe("255,0,0");
+  await expect.poll(() => live(page, 1280)).toBe(1);
+  const png = await smallPngs(page);
+  const held = () => bitmaps(page, (b) => b.held());
+
+  await gate(page, { copy: true });
+  await run(page, (bsp) => bsp.big("s1", 2, bsp.largePng("#00ff00")));
+  await expect.poll(held).toBe(1);
+  await page.evaluate(
+    (png) => (window as unknown as { __bsp: Harness }).__bsp.send("s1", "frame", { frameSeq: 3, width: 640, height: 400, capturedAt: 3, png }),
+    png.A,
+  );
+  await expect.poll(held).toBe(2);
+  expect(await live(page, 1280), "only green and its held copy: the small frame released red at once").toBe(2);
+  await gate(page, { copy: false });
+  await bitmaps(page, (b) => b.release());
+  await expect(screen).toHaveAccessibleName("Écran de la session s1, trame 3");
+  await expect.poll(() => middleRgb(screen)).toBe(SMALL.A[1]);
+  await expect.poll(() => live(page, 1280), "the green copy that ended late is not kept").toBe(0);
+  expect(await live(page, 640)).toBe(1);
+  expect(await decoders(page)).toBe(2);
+
+  await run(page, (bsp) => bsp.big("s1", 4, bsp.largePng("#00ff00")));
+  await expect.poll(() => middleRgb(screen)).toBe("0,255,0");
+  expect(await decoders(page), "green is decoded again").toBe(3);
+  await expect.poll(() => live(page, 640)).toBe(0);
+  expect(errors).toEqual([]);
 });
