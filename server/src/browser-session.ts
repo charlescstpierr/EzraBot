@@ -7,6 +7,7 @@ import {
 import { BROWSER_KEYS, BROWSER_VIEWPORT as VIEWPORT } from './browser-session-protocol.js';
 import { BROWSER_FRAME_MAX_BYTES as FRAME_MAX_BYTES } from './browser-session-transport.js';
 import { cdpPipe, type CdpPipe } from './cdp-pipe.js';
+import { FACT_LIMITS, type TargetFacts } from './page-signals.js';
 import { containerFreezeState, runPodman, type Podman, type PodmanChannel, type PodmanResult } from './sandbox.js';
 
 export const BROWSER_SESSION_LABEL = 'mino.browser-session';
@@ -71,7 +72,8 @@ export type TargetBox = { x: number; y: number; width: number; height: number };
 export type ApprovalTarget = { role: string; name: string; context: string; box: TargetBox };
 /** The one node a hint named. `ref` belongs to the driver that bound it and means nothing to anyone else. */
 export type PageTarget = ApprovalTarget & { ref: unknown };
-export type Inspected = { found: true; target: PageTarget } | { found: false; reason: string };
+/** `facts`: what the page shows around a click or typing target, for the local rules; `null` for a scroll. */
+export type Inspected = { found: true; target: PageTarget; facts: TargetFacts | null } | { found: false; reason: string };
 export type VisibleTarget = { role: 'button' | 'link'; name: string; x: number; y: number };
 export type Scrolled = { from: number; to: number; max: number; targets: VisibleTarget[]; truncated: boolean };
 /** `sent: false`: the gesture stopped before anything reached the page. */
@@ -904,7 +906,12 @@ const Described = z.object({ node: z.object({ backendNodeId: z.number() }) });
 const AxValue = z.object({ value: z.unknown() }).optional();
 const AxNodes = z.object({ nodes: z.array(z.object({ ignored: z.boolean(), backendDOMNodeId: z.number().optional(), role: AxValue, name: AxValue })) });
 const Box = z.tuple([z.number(), z.number(), z.number(), z.number()]);
-const Printed = z.object({ result: z.object({ value: z.object({ print: z.string(), context: z.string(), box: Box }) }) });
+const FactText = z.string().max(FACT_LIMITS.text);
+const PageFacts = z.object({
+  visibleText: FactText, ariaLabel: FactText, href: z.string().max(FACT_LIMITS.href), pageHost: z.string().max(FACT_LIMITS.host),
+  nearby: z.array(z.object({ text: FactText, hidden: z.boolean() })).max(FACT_LIMITS.nearby),
+});
+const Printed = z.object({ result: z.object({ value: z.object({ print: z.string(), context: z.string(), box: Box, facts: PageFacts }) }) });
 const NodeObject = z.object({ object: z.object({ objectId: z.string() }) });
 const Sent = z.union([z.object({ sent: z.literal(true) }), z.object({ sent: z.literal(false), reason: z.string() })]);
 const GestureReply = z.object({ result: z.object({ value: Sent }) });
@@ -998,10 +1005,145 @@ const why = problem(el, action, hint);
 return why ? 'L’élément ' + why + '.' : el;
 })()`;
 
+/**
+ * Bounded facts for the local page rules: the target's own text and labels, and text in its container or within a radius around it.
+ * Each piece says if a person can see it. The snapshot the Bot reads keeps text hidden by CSS, so hidden text counts here too.
+ */
+const TARGET_FACTS = String.raw`
+const FACT_TEXT = ${FACT_LIMITS.text};
+const FACT_PIECES = ${FACT_LIMITS.nearby};
+const FACT_NODES = 600;
+const FACT_RADIUS = 160;
+const SCOPE_TEXT = 3000;
+const SKIPPED = 'script, style, noscript, template, [hidden]';
+const squash = text => (text ?? '').replace(/[\s\u0000-\u001f]+/g, ' ').trim();
+const cut = (text, max) => squash(text).slice(0, max);
+const rgba = value => {
+  const parts = /^rgba?\(([^)]+)\)$/.exec(value)?.[1].split(/[\s,/]+/).filter(Boolean).map(Number);
+  return parts && parts.length >= 3 ? [parts[0], parts[1], parts[2], parts[3] ?? 1] : null;
+};
+const backdrop = el => {
+  for (let node = el; node instanceof Element; node = node.parentElement) {
+    const style = getComputedStyle(node);
+    if (style.backgroundImage !== 'none') return null;
+    const colour = rgba(style.backgroundColor);
+    if (colour && colour[3] > 0.5) return colour;
+  }
+  return [255, 255, 255, 1];
+};
+const opacityOf = el => {
+  let value = 1;
+  for (let node = el, depth = 0; node instanceof Element && depth < 32; node = node.parentElement, depth += 1) value *= Number(getComputedStyle(node).opacity);
+  return value;
+};
+const clipped = el => {
+  for (let node = el, depth = 0; node instanceof Element && depth < 8; node = node.parentElement, depth += 1) {
+    const style = getComputedStyle(node);
+    if (style.clip !== 'auto' || style.clipPath.startsWith('inset')) return true;
+    if (style.overflow === 'visible') continue;
+    const box = node.getBoundingClientRect();
+    if (box.width < 2 || box.height < 2) return true;
+  }
+  return false;
+};
+const hiddenText = (node, el) => {
+  if (!el.checkVisibility({ visibilityProperty: true })) return true;
+  const style = getComputedStyle(el);
+  const ink = rgba(style.color);
+  if (parseFloat(style.fontSize) < 4 || (ink && ink[3] < 0.1) || opacityOf(el) < 0.1) return true;
+  const range = document.createRange();
+  range.selectNodeContents(node);
+  const box = range.getBoundingClientRect();
+  if (box.width < 2 || box.height < 2) return true;
+  const page = document.documentElement;
+  const left = box.left + scrollX;
+  const top = box.top + scrollY;
+  if (left + box.width <= 0 || top + box.height <= 0 || left >= page.scrollWidth || top >= page.scrollHeight) return true;
+  if (clipped(el)) return true;
+  const ground = backdrop(el);
+  return Boolean(ink && ground && Math.abs(ink[0] - ground[0]) + Math.abs(ink[1] - ground[1]) + Math.abs(ink[2] - ground[2]) <= 30);
+};
+const blockOf = el => {
+  for (let node = el, depth = 0; node instanceof Element && depth < 6; node = node.parentElement, depth += 1) {
+    const shown = getComputedStyle(node).display;
+    if (shown !== 'inline' && shown !== 'contents') return node;
+  }
+  return el;
+};
+const scopeOf = el => {
+  let scope = el;
+  for (let node = el.parentElement, depth = 0; node && node !== document.body && depth < 6; node = node.parentElement, depth += 1) {
+    if ((node.textContent ?? '').length > SCOPE_TEXT) break;
+    scope = node;
+  }
+  return scope;
+};
+const ringOf = el => {
+  const box = el.getBoundingClientRect();
+  const x = box.left + box.width / 2;
+  const y = box.top + box.height / 2;
+  const points = [[box.left, box.top], [box.right - 1, box.top], [box.left, box.bottom - 1], [box.right - 1, box.bottom - 1]];
+  for (const reach of [FACT_RADIUS / 2, FACT_RADIUS]) {
+    for (let turn = 0; turn < 8; turn += 1) points.push([x + reach * Math.cos(turn * Math.PI / 4), y + reach * Math.sin(turn * Math.PI / 4)]);
+  }
+  const found = new Set();
+  for (const [px, py] of points) {
+    if (px < 0 || py < 0 || px >= innerWidth || py >= innerHeight) continue;
+    for (const hit of document.elementsFromPoint(px, py).slice(0, 8)) {
+      if (hit !== document.body && hit !== document.documentElement && (hit.textContent ?? '').length <= SCOPE_TEXT) found.add(hit);
+    }
+  }
+  return found;
+};
+const nearbyOf = el => {
+  const roots = [scopeOf(el), ...(el.form ? [el.form] : []), ...ringOf(el)];
+  const seen = new Set();
+  const blocks = new Map();
+  let nodes = 0;
+  for (const root of roots) {
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node && nodes < FACT_NODES; node = walker.nextNode()) {
+      const parent = node.parentElement;
+      if (seen.has(node) || !parent || !squash(node.data) || parent.closest(SKIPPED)) continue;
+      seen.add(node);
+      nodes += 1;
+      const block = blockOf(parent);
+      const entry = blocks.get(block) ?? { shown: [], all: [], hidden: false };
+      blocks.set(block, entry);
+      const hidden = hiddenText(node, parent);
+      if (!hidden) entry.shown.push(node.data);
+      entry.all.push(node.data);
+      entry.hidden ||= hidden;
+    }
+  }
+  const pieces = [];
+  const add = (text, hidden) => {
+    const clean = squash(text);
+    for (let start = 0; start < clean.length && pieces.length < FACT_PIECES; start += FACT_TEXT - 40) {
+      pieces.push({ text: clean.slice(start, start + FACT_TEXT), hidden });
+      if (start + FACT_TEXT >= clean.length) break;
+    }
+  };
+  for (const { shown, all, hidden } of blocks.values()) {
+    if (shown.length) add(shown.join(''), false);
+    if (hidden) add(all.join(''), true);
+  }
+  return pieces;
+};
+const fieldText = el => [...(el.labels ?? [])].map(label => label.innerText).join(' ') || el.placeholder || '';
+const facts = el => ({
+  visibleText: cut(isField(el) ? fieldText(el) : labelText(el), FACT_TEXT),
+  ariaLabel: cut(el.getAttribute('aria-label'), FACT_TEXT),
+  href: el.matches('a[href]') ? el.href.slice(0, ${FACT_LIMITS.href}) : '',
+  pageHost: location.hostname.slice(0, ${FACT_LIMITS.host}),
+  nearby: nearbyOf(el),
+});`;
+
 const PRINT_TARGET = `function (action, hint) {
 ${TARGET_CHECKS}
+${TARGET_FACTS}
 if (problem(this, action, hint)) return null;
-return { print: print(this), context: context(this), box: zone(this) };
+return { print: print(this), context: context(this), box: zone(this), facts: facts(this) };
 }`;
 
 const GESTURE = `function (expected, action, text, hint) {
@@ -1113,7 +1255,7 @@ async function bindPage(
   const name = read.name.replace(/\s+/g, ' ').trim();
   const ref = {};
   refs.set(ref, { request, backendNodeId, contextId, print, role: 'document', name });
-  return { found: true, target: { role: 'document', name, context, box: { x, y, width, height }, ref } };
+  return { found: true, target: { role: 'document', name, context, box: { x, y, width, height }, ref }, facts: null };
 }
 
 async function bindNode(send: Send, frameId: string, refs: WeakMap<object, NodeRef>, request: GestureRequest): Promise<Inspected> {
@@ -1127,13 +1269,14 @@ async function bindNode(send: Send, frameId: string, refs: WeakMap<object, NodeR
     arguments: [{ value: request.action }, { value: request.hint }],
   }));
   if (!checked.success) return { found: false, reason: 'La cible a changé pendant la vérification.' };
-  const { print, context, box: [x, y, width, height] } = checked.data.result.value;
+  const { print, context, box: [x, y, width, height], facts } = checked.data.result.value;
   const { role, name } = await roleAndName(send, backendNodeId);
   const allowed = request.action === 'type' ? ['textbox', 'searchbox', 'combobox'] : ['button', 'link', 'checkbox', 'radio', 'DisclosureTriangle', 'switch'];
   if (!allowed.includes(role)) return { found: false, reason: 'Chromium ne donne pas le rôle de cet élément : il n’est pas pris en charge.' };
   const ref = {};
   refs.set(ref, { request, backendNodeId, contextId, print, role, name });
-  return { found: true, target: { role, name, context, box: { x, y, width, height }, ref } };
+  const target = { role, name, context, box: { x, y, width, height }, ref };
+  return { found: true, target, facts: { ...facts, role, accessibleName: name.slice(0, FACT_LIMITS.text) } };
 }
 
 async function actOnNode(send: Send, refs: WeakMap<object, NodeRef>, target: PageTarget, request: GestureRequest, go: FinalGuard): Promise<Gestured> {

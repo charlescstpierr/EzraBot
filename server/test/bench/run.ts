@@ -110,7 +110,7 @@ function fakeDriver(snapshotMs = 0): SessionDriver {
         navigate: done, click,
         inspect: async () => ({ ok: true, value: { found: true, target: {
           role: 'button', name: 'go', context: '', box: { x: 0, y: 0, width: 400, height: 200 }, ref: {},
-        } } }),
+        }, facts: { visibleText: 'go', accessibleName: 'go', ariaLabel: '', role: 'button', href: '', pageHost: '', nearby: [] } } }),
         gesture: async (_target, _request, go) => {
           if (!go()) return { ok: true, value: { sent: false, reason: 'refus' } };
           clicks++;

@@ -596,7 +596,7 @@ test('a scroll checks its direction, shows it to the PC on the bound page, and a
         ...started.value,
         inspect: async request => ({
           ok: true,
-          value: { found: true, target: { role: 'document', name: 'Catalogue', context: 'Position 0 px sur 1600 px ; le pas fait 600 px.', box: { x: 0, y: 0, width: 1280, height: 800 }, ref: request } },
+          value: { found: true, target: { role: 'document', name: 'Catalogue', context: 'Position 0 px sur 1600 px ; le pas fait 600 px.', box: { x: 0, y: 0, width: 1280, height: 800 }, ref: request }, facts: null },
         }),
         gesture: async (_target, request, go) => {
           if (!go()) return NOT_SENT;

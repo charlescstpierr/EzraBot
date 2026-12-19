@@ -3,9 +3,17 @@ import type { Lookup } from '../../src/browser-sandbox.js';
 import type {
   ApprovalToken, BrowserSessionRegistry, GestureRequest, PageTarget, Scrolled, SessionDriver, SessionPage, SessionResult,
 } from '../../src/browser-session.js';
+import type { TargetFacts } from '../../src/page-signals.js';
+
+/** What a plain button shows: its own name, no label of its own, nothing around it. */
+export const plainFacts = (name: string): TargetFacts => ({ visibleText: name, accessibleName: name, ariaLabel: '', role: 'button', href: '', pageHost: 'example.com', nearby: [] });
 
 export const bindAny: SessionPage['inspect'] = async request => ({
-  ok: true, value: { found: true, target: { role: 'button', name: 'Valider', context: 'Commande 42', box: { x: 10, y: 20, width: 100, height: 40 }, ref: request.action === 'scroll' ? request.direction : request.hint } },
+  ok: true,
+  value: {
+    found: true, target: { role: 'button', name: 'Valider', context: 'Commande 42', box: { x: 10, y: 20, width: 100, height: 40 }, ref: request.action === 'scroll' ? request.direction : request.hint },
+    facts: request.action === 'scroll' ? null : plainFacts('Valider'),
+  },
 });
 
 export const gestureLabel = (target: PageTarget, request: GestureRequest) => request.action === 'type' ? `type ${request.text}` : `${request.action} ${JSON.stringify(target.ref)}`;
