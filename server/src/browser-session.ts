@@ -1028,6 +1028,7 @@ const FACT_PIECES = ${FACT_LIMITS.nearby};
 const FACT_NODES = 600;
 const FACT_WALK = 5000;
 const FACT_RADIUS = 160;
+const RING_MS = 6;
 const SCOPE_TEXT = 3000;
 const SKIPPED = 'script, style, noscript, template, [hidden]';
 const squash = text => (text ?? '').replace(/[\s\u0000-\u001f]+/g, ' ').trim();
@@ -1036,30 +1037,32 @@ const rgba = value => {
   const parts = /^rgba?\(([^)]+)\)$/.exec(value)?.[1].split(/[\s,/]+/).filter(Boolean).map(Number);
   return parts && parts.length >= 3 ? [parts[0], parts[1], parts[2], parts[3] ?? 1] : null;
 };
-const backdrop = el => {
-  for (let node = el; node instanceof Element; node = node.parentElement) {
-    const style = getComputedStyle(node);
-    if (style.backgroundImage !== 'none') return null;
-    const colour = rgba(style.backgroundColor);
-    if (colour && colour[3] > 0.5) return colour;
-  }
-  return [255, 255, 255, 1];
+/** Each element's answer is kept, so the text nodes of one container read its ancestors' styles once. */
+const memo = (read, root) => {
+  const kept = new Map();
+  const get = el => {
+    if (!(el instanceof Element)) return root;
+    if (!kept.has(el)) kept.set(el, read(el, get));
+    return kept.get(el);
+  };
+  return get;
 };
-const opacityOf = el => {
-  let value = 1;
-  for (let node = el, depth = 0; node instanceof Element && depth < 32; node = node.parentElement, depth += 1) value *= Number(getComputedStyle(node).opacity);
-  return value;
-};
-const clipped = el => {
-  for (let node = el, depth = 0; node instanceof Element && depth < 8; node = node.parentElement, depth += 1) {
-    const style = getComputedStyle(node);
-    if (style.clip !== 'auto' || style.clipPath.startsWith('inset')) return true;
-    if (style.overflow === 'visible') continue;
-    const box = node.getBoundingClientRect();
+const backdrop = memo((el, up) => {
+  const style = getComputedStyle(el);
+  if (style.backgroundImage !== 'none') return null;
+  const colour = rgba(style.backgroundColor);
+  return colour && colour[3] > 0.5 ? colour : up(el.parentElement);
+}, [255, 255, 255, 1]);
+const opacityOf = memo((el, up) => Number(getComputedStyle(el).opacity) * up(el.parentElement), 1);
+const clipped = memo((el, up) => {
+  const style = getComputedStyle(el);
+  if (style.clip !== 'auto' || style.clipPath.startsWith('inset')) return true;
+  if (style.overflow !== 'visible') {
+    const box = el.getBoundingClientRect();
     if (box.width < 2 || box.height < 2) return true;
   }
-  return false;
-};
+  return up(el.parentElement);
+}, false);
 const hiddenText = (node, el) => {
   if (!el.checkVisibility({ visibilityProperty: true })) return true;
   const style = getComputedStyle(el);
@@ -1077,18 +1080,17 @@ const hiddenText = (node, el) => {
   const ground = backdrop(el);
   return Boolean(ink && ground && Math.abs(ink[0] - ground[0]) + Math.abs(ink[1] - ground[1]) + Math.abs(ink[2] - ground[2]) <= 30);
 };
-const blockOf = el => {
-  for (let node = el, depth = 0; node instanceof Element && depth < 6; node = node.parentElement, depth += 1) {
-    const shown = getComputedStyle(node).display;
-    if (shown !== 'inline' && shown !== 'contents') return node;
-  }
-  return el;
-};
-const sizes = new Map();
-const small = el => {
-  if (!sizes.has(el)) sizes.set(el, (el.textContent ?? '').length <= SCOPE_TEXT);
-  return sizes.get(el);
-};
+const blockOf = memo((el, up) => {
+  const shown = getComputedStyle(el).display;
+  return shown === 'inline' || shown === 'contents' ? up(el.parentElement) ?? el : el;
+}, null);
+/** True when the element holds at most SCOPE_TEXT characters. It stops counting there, so a large container costs no more than a small one. */
+const small = memo(el => {
+  let total = 0;
+  const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+  for (let node = walker.nextNode(); node && total <= SCOPE_TEXT; node = walker.nextNode()) total += node.data.length;
+  return total <= SCOPE_TEXT;
+}, false);
 const scopeOf = el => {
   let scope = el;
   for (let node = el.parentElement, depth = 0; node && node !== document.body && depth < 6 && small(node); node = node.parentElement, depth += 1) scope = node;
@@ -1098,12 +1100,14 @@ const ringOf = el => {
   const box = el.getBoundingClientRect();
   const x = box.left + box.width / 2;
   const y = box.top + box.height / 2;
-  const points = [[box.left, box.top], [box.right - 1, box.top], [box.left, box.bottom - 1], [box.right - 1, box.bottom - 1]];
-  for (const reach of [FACT_RADIUS / 2, FACT_RADIUS]) {
-    for (let turn = 0; turn < 8; turn += 1) points.push([x + reach * Math.cos(turn * Math.PI / 4), y + reach * Math.sin(turn * Math.PI / 4)]);
-  }
+  // Each hit test can cost about 1 ms on a large page. The ring tries 12 points, nearest first, and stops after RING_MS.
+  const points = [];
+  for (let turn = 0; turn < 8; turn += 1) points.push([x + FACT_RADIUS / 2 * Math.cos(turn * Math.PI / 4), y + FACT_RADIUS / 2 * Math.sin(turn * Math.PI / 4)]);
+  points.push([x, y - FACT_RADIUS], [x, y + FACT_RADIUS], [x - FACT_RADIUS, y], [x + FACT_RADIUS, y]);
   const found = new Set();
+  const until = performance.now() + RING_MS;
   for (const [px, py] of points) {
+    if (performance.now() > until) break;
     if (px < 0 || py < 0 || px >= innerWidth || py >= innerHeight) continue;
     for (const hit of document.elementsFromPoint(px, py).slice(0, 8)) {
       if (hit !== document.body && hit !== document.documentElement && small(hit)) found.add(hit);
