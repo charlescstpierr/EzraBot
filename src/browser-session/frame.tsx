@@ -3,6 +3,9 @@ import type { StreamFrame as Frame } from "./stream";
 
 const CANVAS_MIN_BYTES = 768 * 1024;
 const MAX_DECODES = 3;
+const MAX_SAVED_IMAGES = 2;
+const MAX_SAVED_BYTES = 64 * 1024;
+const MAX_SAVED_PIXELS = 1280 * 800;
 const CHUNK = 0x8000;
 
 const fromBase64 = (
@@ -32,6 +35,12 @@ async function decodeNative(data: Uint8Array<ArrayBuffer>) {
   }
 }
 
+function sameBytes(a: Uint8Array, b: Uint8Array) {
+  if (a.length !== b.length) return false;
+  for (let at = 0; at < a.length; at++) if (a[at] !== b[at]) return false;
+  return true;
+}
+
 const decodePng =
   typeof createImageBitmap === "function"
     ? async (png: Frame["png"]) => {
@@ -44,6 +53,42 @@ const decodePng =
         return native ?? createImageBitmap(new Blob([bytes], { type: "image/png" }));
       }
     : null;
+
+function smallImages(decode: (png: Frame["png"]) => Promise<ImageBitmap>) {
+  let kept: { png: Uint8Array; image: ImageBitmap }[] = [];
+  let epoch = 0;
+  const forget = () => {
+    epoch++;
+    for (const { image } of kept) image.close();
+    kept.length = 0;
+  };
+  const load = async (png: Frame["png"]) => {
+    if (typeof png === "string" || png.length > MAX_SAVED_BYTES) {
+      forget();
+      return decode(png);
+    }
+    const start = epoch;
+    const hit = kept.find((entry) => sameBytes(entry.png, png));
+    if (hit) {
+      kept = [...kept.filter((entry) => entry !== hit), hit];
+      const copy = await createImageBitmap(hit.image).catch(() => null);
+      if (copy) return copy;
+      kept = kept.filter((entry) => entry !== hit);
+      hit.image.close();
+    }
+    const image = await decode(png);
+    if (start !== epoch || image.width * image.height > MAX_SAVED_PIXELS) return image;
+    const copy = await createImageBitmap(image).catch(() => null);
+    if (!copy) return image;
+    if (start !== epoch || kept.some((entry) => sameBytes(entry.png, png))) image.close();
+    else {
+      kept.push({ png, image });
+      if (kept.length > MAX_SAVED_IMAGES) kept.shift()?.image.close();
+    }
+    return copy;
+  };
+  return { load, forget };
+}
 
 type Props = {
   frame: Frame;
@@ -114,6 +159,7 @@ function Bitmap({
     let tail = Promise.resolve();
     let running = 0;
     let gone = false;
+    const images = smallImages(decode);
     const stop = () => {
       gone = true;
       failed();
@@ -125,7 +171,7 @@ function Bitmap({
         return;
       }
       running++;
-      const loaded = decode(input.png).catch(() => null);
+      const loaded = images.load(input.png).catch(() => null);
       tail = tail.then(async () => {
         const bitmap = await loaded;
         running--;
@@ -150,6 +196,7 @@ function Bitmap({
       gone = true;
       next = null;
       show.current = null;
+      images.forget();
       context.transferFromImageBitmap(null);
     };
   }, []);
