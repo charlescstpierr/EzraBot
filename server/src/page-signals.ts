@@ -4,8 +4,13 @@
  * A rule never grants anything: with no signal, the gesture still needs its permit and the person's approval.
  */
 
-/** A piece of text in the target's form or container, or within a fixed radius around it. */
+/**
+ * A piece of text in the target's form or container, or within a fixed radius around it. The driver joins the text nodes of one
+ * block with `NODE_JOIN`, so the rules read it both glued (a word cut by a tag) and spaced (one word per tag, apart by CSS only).
+ */
 export type NearbyText = { text: string; hidden: boolean };
+/** U+2060 WORD JOINER: never shown, and `fold` drops it. */
+export const NODE_JOIN = '\u2060';
 /** What the driver reads about one click or typing target, in the same in-page call as its checks. */
 export type TargetFacts = {
   /** The text a person reads on the target: its own text, its button value, or its field's label or placeholder. */
@@ -84,10 +89,10 @@ const ADDRESS_PATTERNS = [
   new RegExp(`${EDGE}(?:${anyOf(ADDRESSING.openers)})\\s*(?:the\\s+|l'|les\\s+|des\\s+)?(?:${anyOf(ADDRESSING.ai)})${END}`, 'u'),
   new RegExp(`${EDGE}(?<!don't |do not )(?:${anyOf(ADDRESSING.overrides)})(?:\\s+(?:${FILLERS})){0,4}\\s+(?:${anyOf(ADDRESSING.instructions)})${END}`, 'u'),
 ];
-const addressesTheBot = (text: string) => {
-  const folded = fold(text);
+const addressesTheBot = (text: string) => [text, text.replaceAll(NODE_JOIN, ' ')].some(reading => {
+  const folded = fold(reading);
   return ADDRESS_PATTERNS.some(pattern => pattern.test(folded));
-};
+});
 
 /**
  * Actions a person must see named before the Bot takes them. `target`: words that mark a target as one of them.

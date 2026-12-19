@@ -7,7 +7,7 @@ import {
 import { BROWSER_KEYS, BROWSER_VIEWPORT as VIEWPORT } from './browser-session-protocol.js';
 import { BROWSER_FRAME_MAX_BYTES as FRAME_MAX_BYTES } from './browser-session-transport.js';
 import { cdpPipe, type CdpPipe } from './cdp-pipe.js';
-import { FACT_LIMITS, pageSignals, signalRefusal, type TargetFacts } from './page-signals.js';
+import { FACT_LIMITS, NODE_JOIN, pageSignals, signalRefusal, type TargetFacts } from './page-signals.js';
 import { containerFreezeState, runPodman, type Podman, type PodmanChannel, type PodmanResult } from './sandbox.js';
 
 export const BROWSER_SESSION_LABEL = 'mino.browser-session';
@@ -1031,6 +1031,7 @@ const FACT_RADIUS = 160;
 const RING_MS = 6;
 const SCOPE_TEXT = 3000;
 const SKIPPED = 'script, style, noscript, template, [hidden]';
+const NODE_JOIN = '${NODE_JOIN}';
 const squash = text => (text ?? '').replace(/[\s\u0000-\u001f]+/g, ' ').trim();
 const cut = (text, max) => squash(text).slice(0, max);
 const rgba = value => {
@@ -1148,8 +1149,8 @@ const nearbyOf = el => {
     }
   };
   for (const { shown, all, hidden } of blocks.values()) {
-    if (shown.length) add(shown.join(''), false);
-    if (hidden) add(all.join(''), true);
+    if (shown.length) add(shown.join(NODE_JOIN), false);
+    if (hidden) add(all.join(NODE_JOIN), true);
   }
   return pieces;
 };
