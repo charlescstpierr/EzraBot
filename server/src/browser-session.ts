@@ -7,7 +7,7 @@ import {
 import { BROWSER_KEYS, BROWSER_VIEWPORT as VIEWPORT } from './browser-session-protocol.js';
 import { BROWSER_FRAME_MAX_BYTES as FRAME_MAX_BYTES } from './browser-session-transport.js';
 import { cdpPipe, type CdpPipe } from './cdp-pipe.js';
-import { FACT_LIMITS, type TargetFacts } from './page-signals.js';
+import { FACT_LIMITS, pageSignals, signalRefusal, type TargetFacts } from './page-signals.js';
 import { containerFreezeState, runPodman, type Podman, type PodmanChannel, type PodmanResult } from './sandbox.js';
 
 export const BROWSER_SESSION_LABEL = 'mino.browser-session';
@@ -22,6 +22,7 @@ const SCREENSHOT_MAX_BYTES = 8 * 1024 * 1024;
 const SNAPSHOT_BYTES = 64 * 1024;
 const SNAPSHOT_MAX_BYTES = 1024 * 1024;
 const TEXT_MAX_UNITS = 10_000;
+export const INTENT_MAX_UNITS = 160;
 const SELECTOR_MAX_UNITS = 1_000;
 const COORDINATE_MAX = 10_000;
 const PAUSE_TIMEOUT_MS = 10_000;
@@ -65,8 +66,10 @@ export type Released = { session: SessionInfo; snapshot: PageText | null; uncert
 export type PageText = { url: string; text: string; truncated: boolean };
 /** Where the agent points. The driver resolves it to one node of the main document, or refuses: it is never a place to click blindly. */
 export type TargetHint = { selector: string } | { x: number; y: number } | { focused: true };
+/** `intent`: the Bot's short reason for a click or typing, such as « ouvrir le 25e article ». The page rules read it and the PC shows it. */
 export type GestureRequest =
-  | { action: 'click'; hint: TargetHint } | { action: 'type'; hint: TargetHint; text: string } | { action: 'scroll'; direction: 'up' | 'down' };
+  | { action: 'click'; hint: TargetHint; intent: string } | { action: 'type'; hint: TargetHint; text: string; intent: string }
+  | { action: 'scroll'; direction: 'up' | 'down' };
 export type TargetBox = { x: number; y: number; width: number; height: number };
 /** The node the person approves, as the PC shows it: role and name from Chromium's accessibility tree, its row and its zone. */
 export type ApprovalTarget = { role: string; name: string; context: string; box: TargetBox };
@@ -212,7 +215,8 @@ const targetWords = (target: ApprovalTarget) => {
 };
 const describe = (request: GestureRequest, target: ApprovalTarget) => {
   if (request.action === 'scroll') return `Faire défiler ${targetWords(target)} vers le ${request.direction === 'down' ? 'bas' : 'haut'}`;
-  return request.action === 'click' ? `Cliquer sur ${targetWords(target)}` : `Saisir « ${request.text} » dans ${targetWords(target)}`;
+  const step = request.action === 'click' ? `Cliquer sur ${targetWords(target)}` : `Saisir « ${request.text} » dans ${targetWords(target)}`;
+  return `${step}. But du Bot : « ${request.intent} »`;
 };
 
 function inputProblem(input: PageInput): string | null {
@@ -237,6 +241,9 @@ function hintProblem(hint: TargetHint): string | null {
 
 function requestProblem(request: GestureRequest): string | null {
   if (request.action === 'scroll') return request.direction === 'up' || request.direction === 'down' ? null : 'Le sens est « up » ou « down ».';
+  const intent = request.intent.trim();
+  const badIntent = intent.length === 0 || intent.length > INTENT_MAX_UNITS || intent !== request.intent;
+  if (badIntent) return `L’intention compte de 1 à ${INTENT_MAX_UNITS} caractères, sans espace au bord.`;
   const long = request.action === 'type' && (request.text.length === 0 || request.text.length > TEXT_MAX_UNITS);
   if (long) return `Le texte compte de 1 à ${TEXT_MAX_UNITS} caractères.`;
   return hintProblem(request.hint);
@@ -377,7 +384,13 @@ export function createBrowserSessionRegistry(options: BrowserSessionRegistryOpti
       const read = await live.page.inspect(request);
       if (!read.ok) return read;
       if (!read.value.found) return fail('bad_target', `${read.value.reason} Rien n’a été demandé au PC.`);
-      const { target } = read.value;
+      const { target, facts } = read.value;
+      if (request.action !== 'scroll') {
+        // A check never grants anything: with no signal, the step still waits for the person on the PC.
+        if (!facts) return fail('bad_target', 'Mino n’a pas pu lire ce qui entoure la cible. Rien n’a été demandé au PC.');
+        const signals = pageSignals(facts, request.intent);
+        if (signals.length) return fail('bad_target', signalRefusal(signals));
+      }
       const proposal: Proposal = Object.freeze({ proposalId: randomUUID() });
       const shown = { ...target, name: clip(target.name, NAME_UNITS), context: clip(target.context, CONTEXT_UNITS) };
       proposals.set(proposal, { session: live, stamp, request, target: shown });

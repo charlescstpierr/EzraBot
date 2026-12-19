@@ -155,7 +155,7 @@ const SCENARIO_STEPS: Record<Scenario, (registry: BrowserSessionRegistry) => Pro
       const clicked = await prior.click(SESSION, hint);
       return report(clicked, clicked.ok);
     }
-    const proposal = await registry.inspect(SESSION, { action: 'click', hint });
+    const proposal = await registry.inspect(SESSION, { action: 'click', intent: 'tester le geste', hint });
     if (!proposal.ok) return report(proposal);
     const pending = registry.askApproval(SESSION, proposal.value);
     const shown = registry.info(SESSION)?.approval;

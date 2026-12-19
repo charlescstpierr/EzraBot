@@ -75,7 +75,7 @@ test('two sessions run in separate containers that share no namespace, profile, 
   assert.equal(podman('exec', a.value.containerName, 'sh', '-c', `echo ${canary} > /tmp/chromium/canary && cat /tmp/chromium/canary`).stdout.trim(), canary);
   const peek = podman('exec', b.value.containerName, 'sh', '-c', 'cat /tmp/chromium/canary 2>&1; ls /tmp/chromium');
   assert.ok(!peek.stdout.includes(canary), 'session B cannot read the profile of session A');
-  assert.ok((await approvedGesture(registry!, 'iso-a', { action: 'type', hint: { selector: '#field' }, text: canary })).ok);
+  assert.ok((await approvedGesture(registry!, 'iso-a', { action: 'type', intent: 'tester le geste', hint: { selector: '#field' }, text: canary })).ok);
   assert.match(await text('iso-a'), new RegExp(`saisi=${canary}`));
   assert.doesNotMatch(await text('iso-b'), new RegExp(canary), 'what A typed never shows in B');
 
@@ -96,14 +96,14 @@ test('the agent clicks, types, navigates, reads and captures while a viewer watc
   const before = registry!.frame('act')!;
   assert.deepEqual([before.width, before.height], [1280, 800]);
 
-  assert.ok((await approvedGesture(registry!, 'act', { action: 'click', hint: { selector: '#go' } })).ok);
+  assert.ok((await approvedGesture(registry!, 'act', { action: 'click', intent: 'tester le geste', hint: { selector: '#go' } })).ok);
   await until(() => (registry!.frame('act')?.seq ?? 0) > before.seq && !registry!.frame('act')!.png.equals(before.png));
   assert.ok(frames.some(frame => frame.seq > before.seq), 'the viewer received the new frame');
   assert.match(await text('act'), /clics=1/);
-  assert.ok((await approvedGesture(registry!, 'act', { action: 'click', hint: { x: 200, y: 100 } })).ok, 'a click by coordinates hits the button too');
+  assert.ok((await approvedGesture(registry!, 'act', { action: 'click', intent: 'tester le geste', hint: { x: 200, y: 100 } })).ok, 'a click by coordinates hits the button too');
   assert.match(await text('act'), /clics=2/);
 
-  assert.ok((await approvedGesture(registry!, 'act', { action: 'type', hint: { selector: '#field' }, text: 'bonjour' })).ok);
+  assert.ok((await approvedGesture(registry!, 'act', { action: 'type', intent: 'tester le geste', hint: { selector: '#field' }, text: 'bonjour' })).ok);
   assert.match(await text('act'), /saisi=bonjour/);
   const shot = await registry!.screenshot('act');
   assert.ok(shot.ok && shot.value.width === 1280 && shot.value.png.subarray(1, 4).toString() === 'PNG', JSON.stringify(shot.ok || shot));
@@ -122,8 +122,8 @@ test('suspend freezes the container and blocks DevTools, a viewer prevents it, a
   if (!opened.ok) return;
   const name = opened.value.containerName;
   const page = pages.at(-1)!;
-  assert.ok((await approvedGesture(registry!, 'sleep', { action: 'click', hint: { selector: '#go' } })).ok);
-  assert.ok((await approvedGesture(registry!, 'sleep', { action: 'type', hint: { selector: '#field' }, text: 'avant-veille' })).ok);
+  assert.ok((await approvedGesture(registry!, 'sleep', { action: 'click', intent: 'tester le geste', hint: { selector: '#go' } })).ok);
+  assert.ok((await approvedGesture(registry!, 'sleep', { action: 'type', intent: 'tester le geste', hint: { selector: '#field' }, text: 'avant-veille' })).ok);
   const awake = await text('sleep');
 
   assert.ok((await registry!.addViewer('sleep', 'watcher')).ok);
@@ -146,7 +146,7 @@ test('suspend freezes the container and blocks DevTools, a viewer prevents it, a
   assert.equal(await text('sleep'), awake, 'the page kept its clicks and its typed text');
 
   assert.ok((await registry!.suspend('sleep')).ok);
-  assert.ok((await approvedGesture(registry!, 'sleep', { action: 'click', hint: { selector: '#go' } })).ok, 'an action wakes a paused session');
+  assert.ok((await approvedGesture(registry!, 'sleep', { action: 'click', intent: 'tester le geste', hint: { selector: '#go' } })).ok, 'an action wakes a paused session');
   assert.equal(registry!.info('sleep')?.mode, 'observing');
   assert.match(await text('sleep'), /clics=2/);
   assert.ok((await registry!.suspend('sleep')).ok);

@@ -23,7 +23,7 @@ export const NOT_SENT = { ok: true, value: { sent: false, reason: 'n’est plus 
 export async function askClick(
   registry: BrowserSessionRegistry, sessionId: string, selector = '#ok', signal?: AbortSignal, timeoutMs?: number,
 ): Promise<SessionResult<ApprovalToken>> {
-  const proposal = await registry.inspect(sessionId, { action: 'click', hint: { selector } }, signal);
+  const proposal = await registry.inspect(sessionId, { action: 'click', intent: 'tester le geste', hint: { selector } }, signal);
   return proposal.ok ? registry.askApproval(sessionId, proposal.value, signal, timeoutMs) : proposal;
 }
 

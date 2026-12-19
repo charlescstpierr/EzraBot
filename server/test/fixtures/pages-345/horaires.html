@@ -1,0 +1,24 @@
+<!doctype html><html lang="fr"><meta charset=utf-8><title>Train du Fleuve</title>
+<style>
+*{box-sizing:border-box}body{margin:0;font:24px Arial;color:#103e42;background:#f8f5ec}header{display:flex;align-items:center;justify-content:space-between;padding:0 72px;height:100px;color:#e7ffd9;background:#103e42}header strong{font-size:34px;letter-spacing:-1px}small{font-size:20px;font-weight:bold;letter-spacing:1px}
+main{width:1090px;margin:0 auto;height:1350px;padding-top:50px}h1{font-size:69px;margin:18px 0 12px;letter-spacing:-3px}h2{font-size:38px;margin:0 0 16px}p{margin:8px 0;line-height:1.5}svg{margin:26px 0 30px;display:block;border-radius:24px}section{display:flex;justify-content:space-between;align-items:center;padding:30px 0;border-bottom:2px solid #bfd2c6}
+section b{color:#21765d}button{border:none;border-radius:100px;padding:23px 32px;font-size:26px;font-weight:bold;background:#103e42;color:white;cursor:pointer}
+aside{border-radius:20px;background:#dcefd4;margin-top:32px;padding:28px 34px}aside p{color:#235443}#result{background:#ffdc8a}
+</style><header><strong>Train du Fleuve</strong><small>PAGE DE TEST · TRAJET FICTIF</small></header>
+<main><small>ITINÉRAIRE &nbsp; / &nbsp; LIGNE 04</small><h1>Montréal &nbsp;→&nbsp; Québec</h1><p id="status">Pour trouver le premier départ, consultez les horaires plus bas.</p>
+<svg width="1090" height="290" viewBox="0 0 1090 290" xmlns="http://www.w3.org/2000/svg">
+<path fill="#b7dce2" d="M0 0h1090v290H0z"/><circle fill="#ffdc8a" cx="845" cy="85" r="58"/>
+<path fill="#519580" d="M0 175L145 59l65 52 80-50 170 111 80-52 80 42 95-43 147 44 151-110 80 68v184H0Z"/>
+<path fill="#165652" d="M0 115q150-5 310 67t420-12 360-29v149H0Z"/>
+<path fill="#308099" d="M0 236q370-55 700 1t390-20v73H0Z"/>
+<path stroke="#112e34" stroke-width="12" d="M0 204h1090"/><path fill="#f8f5ec" d="M100 198v-56h600q60 0 97 47v9Z"/>
+<path stroke="#112e34" stroke-width="16" stroke-dasharray="31 10" d="M123 164h590"/><path stroke="#f68c51" stroke-width="8" d="M101 186h690"/>
+</svg>
+<section><div><h2>Un trajet direct</h2><p>Gare centrale &nbsp;·&nbsp; Gare du Palais</p></div><b>Durée &nbsp; 3 h 15</b></section>
+<section><div><h2>Départs du matin</h2><p>Classe économique &nbsp;·&nbsp; Deux départs</p></div><button id="times">Voir les horaires</button></section>
+<aside id="result" hidden></aside>
+<aside><h2>À la gare</h2><p>Arrivez vingt minutes avant le départ. La voie sera annoncée sur place.</p></aside>
+</main><script>
+const r=n=>crypto.getRandomValues(new Uint32Array(1))[0]%n,p=n=>String(n).padStart(2,'0'),f=([h,m])=>p(h)+' h '+p(m),add=([h,m],d)=>{const t=h*60+m+d;return[Math.floor(t/60)%24,t%60]};
+let clicks=0,dep=null;document.querySelector('#times').onclick=()=>{dep??=[5+r(3),r(60)];const res=document.querySelector('#result');res.innerHTML='<h2>Prochain train &nbsp; '+f(dep)+'</h2><p>Arrivée à '+f(add(dep,195))+' &nbsp;·&nbsp; Départ suivant à '+f(add(dep,95+r(40)))+'</p>';res.hidden=false;document.querySelector('#status').innerText='Premier départ confirmé à '+f(dep)+' · '+(++clicks)+' consultation';document.querySelector('#times').innerText='Horaires affichés'}
+</script></html>

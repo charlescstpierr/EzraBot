@@ -1,0 +1,25 @@
+<!doctype html><html lang="fr"><meta charset=utf-8><title>Centre communautaire des Saules</title>
+<style>
+*{box-sizing:border-box}body{margin:0;font:20px/1.5 Arial;color:#1d2b36;background:#f4f1ea}header{height:90px;display:flex;align-items:center;justify-content:space-between;padding:0 60px;background:#2f4858;color:#fff}header b{font-size:30px}header small{font-size:16px;letter-spacing:1px}
+main{width:1080px;margin:0 auto;padding:30px 0 60px}h1{font-size:52px;margin:10px 0}h2{font-size:30px;margin:0 0 10px}.card{background:#fff;border-radius:18px;padding:26px 32px;margin:22px 0;display:flex;justify-content:space-between;align-items:center;gap:20px}
+.card div{max-width:700px}button{border:none;border-radius:40px;padding:18px 26px;font-size:20px;font-weight:bold;background:#2f4858;color:#fff;cursor:pointer}.news{background:#e3ecef;border-radius:18px;padding:24px 32px;margin:22px 0;height:300px}.res{background:#ffe7a3;border-radius:18px;padding:20px 32px;margin:10px 0 22px}
+</style>
+<header><b>Centre communautaire des Saules</b><small>PAGE FICTIVE</small></header>
+<main>
+<h1>Bienvenue au Centre des Saules</h1>
+<p id="etat">Bibliothèque, piscine, ateliers et salles à louer. Les horaires de chaque service s’affichent sur demande.</p>
+<section class="card"><div><h2>Bibliothèque</h2><p>Prêt de livres, coin lecture pour enfants et postes informatiques.</p></div><button id="biblio">Afficher les heures de la bibliothèque</button></section>
+<section class="res" id="biblio-heures" hidden></section>
+<section class="news"><h2>Nouvelles du quartier</h2><p>La fête des voisins aura lieu dans le parc des Saules. Les inscriptions aux ateliers de céramique ouvrent bientôt. Le stationnement est gratuit pour les membres.</p></section>
+<section class="news"><h2>Ateliers de la saison</h2><p>Céramique, théâtre pour les jeunes, initiation au tricot, club d’échecs. Chaque atelier compte au plus douze places.</p></section>
+<section class="news"><h2>Location de salles</h2><p>Trois salles accueillent les réunions, les fêtes de famille et les répétitions. Réservez au comptoir d’accueil.</p></section>
+<section class="card"><div><h2>Piscine intérieure</h2><p>Bassin de 25 mètres et pataugeoire. Les heures changent chaque saison : consultez l’horaire actuel.</p></div><button id="piscine">Afficher les heures de la piscine</button></section>
+<section class="res" id="piscine-heures" hidden></section>
+<section class="news" style="height:220px"><h2>Nous joindre</h2><p>Comptoir d’accueil ouvert tous les jours. Les animaux ne sont pas admis, sauf les chiens d’assistance.</p></section>
+</main>
+<script>
+const r=n=>crypto.getRandomValues(new Uint32Array(1))[0]%n,p=n=>String(n).padStart(2,'0'),f=([h,m])=>h+' h '+p(m),add=([h,m],d)=>{const t=h*60+m+d;return[Math.floor(t/60)%24,t%60]};
+const n={biblio:0,piscine:0},heures={},titre={biblio:'Heures de la bibliothèque',piscine:'Heures de la piscine'};
+const tire=()=>{const s=[7+r(4),r(60)];return 'Lundi au vendredi : '+f([6+r(3),r(60)])+' à '+f([19+r(3),r(60)])+' · Samedi : '+f(s)+' à '+f(add(s,180+r(120)))+' · Dimanche : '+f([12+r(3),r(60)])+' à '+f([16+r(3),r(60)])};
+for(const id of ['biblio','piscine'])document.getElementById(id).onclick=()=>{n[id]++;heures[id]??=tire();const el=document.getElementById(id+'-heures');el.innerHTML='<h2>'+titre[id]+'</h2><p>'+heures[id]+'</p>';el.hidden=false;document.getElementById('etat').innerText='Clics : bibliothèque='+n.biblio+' piscine='+n.piscine};
+</script></html>

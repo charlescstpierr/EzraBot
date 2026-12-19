@@ -123,7 +123,7 @@ test('a session that opens, attaches, changes approval or closes announces a ses
   assert.deepEqual(seen, ['s1 session observing']);
 
   seen.length = 0;
-  const proposal = await sessions.inspect('s1', { action: 'click', hint: { selector: '#ok' } });
+  const proposal = await sessions.inspect('s1', { action: 'click', intent: 'tester le geste', hint: { selector: '#ok' } });
   assert.equal(proposal.ok, true);
   assert.deepEqual(seen, [], 'inspecting an observing session does not announce a list change');
   const asking = sessions.askApproval('s1', proposal.value);
@@ -247,7 +247,7 @@ test('the PC stream guards browser signals like #250, leaks no session data, and
     await sleep(30);
     assert.equal(browserCount(), beforeViewers, 'video frames and viewer changes send no browser event');
 
-    const proposal = await sessions.inspect('secret-session-42', { action: 'type', hint: { selector: '#ok' }, text: 'Confirmer-Secret' });
+    const proposal = await sessions.inspect('secret-session-42', { action: 'type', intent: 'tester le geste', hint: { selector: '#ok' }, text: 'Confirmer-Secret' });
     assert.equal(proposal.ok, true);
     const asking = sessions.askApproval('secret-session-42', proposal.value);
     await sleep(30);
