@@ -1029,3 +1029,20 @@ test('the scroll report limits visible targets and omits disabled and covered bu
     assert.deepEqual(view.targets.map(t => t.name), Array.from({ length: 20 }, (_, i) => `Choix ${i}`));
   });
 });
+
+test('on a dense page, the scroll report lists first the targets the step just revealed, and the Bot clicks one from its point', { skip }, async () => {
+  const seen = Array.from({ length: 25 }, (_, i) => `<a href="#d${i}" style="display:inline-block;width:240px;height:30px">Dossier ${i}</a>`).join('');
+  await onTarget(page(`<div style="height:620px"></div><div style="height:170px">${seen}</div><div style="height:280px"></div>
+<button style="width:240px;height:50px" onclick="out('suite' + (++window.clicks))">Suite du dossier</button><div style="height:2000px"></div><script>window.clicks = 0</script>`),
+  async ({ registry, d, id }) => {
+    const down = await approveShown(registry, id, d.call('browser_session_scroll', { sessionId: id, direction: 'down' }));
+    const view = scrollView(down.reply);
+    assert.deepEqual([view.from, view.to], [0, 600]);
+    assert.equal(view.truncated, true, 'the 25 links already in view and the new button do not all fit');
+    const suite = view.targets.find(t => t.name === 'Suite du dossier');
+    assert.ok(suite, `the button the step revealed is in the report: ${JSON.stringify(view.targets.map(t => t.name))}`);
+    const click = await approveShown(registry, id, d.call('browser_session_click', { sessionId: id, x: suite.x, y: suite.y }));
+    assert.equal(click.reply.success, true, click.reply.text);
+    assert.match(await pageText(registry, id), /effet=suite1/);
+  });
+});

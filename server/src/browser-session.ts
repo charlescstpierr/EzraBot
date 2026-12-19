@@ -1042,18 +1042,21 @@ const stuck = direction => {
 const pagePrint = () => JSON.stringify([location.href, document.title, position(), step()]);`;
 
 const VISIBLE_TARGETS = String.raw`
-const visible = () => {
-  const targets = [];
+const visible = revealed => {
+  const fresh = [];
+  const seen = [];
   for (const el of document.querySelectorAll(BUTTONS_AND_LINKS)) {
+    if (fresh.length > ${VISIBLE_MAX}) break;
     const box = el.getBoundingClientRect();
     const x = Math.round(box.left + box.width / 2);
     const y = Math.round(box.top + box.height / 2);
-    if (x < 0 || y < 0 || x >= innerWidth || y >= innerHeight || problem(el, 'click', { x, y })) continue;
-    if (targets.length === ${VISIBLE_MAX}) return { targets, truncated: true };
+    const list = revealed(y) ? fresh : seen;
+    if (list.length > ${VISIBLE_MAX} || x < 0 || y < 0 || x >= innerWidth || y >= innerHeight || problem(el, 'click', { x, y })) continue;
     const label = el.getAttribute('aria-label') || (el instanceof HTMLInputElement ? el.value : el.innerText) || el.title || '';
-    targets.push({ role: el.matches('a[href]') ? 'link' : 'button', name: label.replace(/[\s\u0000-\u001f]+/g, ' ').trim().slice(0, ${NAME_MAX}), x, y });
+    list.push({ role: el.matches('a[href]') ? 'link' : 'button', name: label.replace(/[\s\u0000-\u001f]+/g, ' ').trim().slice(0, ${NAME_MAX}), x, y });
   }
-  return { targets, truncated: false };
+  const targets = fresh.concat(seen);
+  return { targets: targets.slice(0, ${VISIBLE_MAX}), truncated: targets.length > ${VISIBLE_MAX} };
 };`;
 
 const PRINT_PAGE = `function (direction) {
@@ -1082,7 +1085,7 @@ const from = position().y;
 scroller().scrollTo({ top: direction === 'down' ? from + step() : Math.max(0, from - step()), behavior: 'instant' });
 const { y: to, max } = position();
 if (to === from) return { sent: false, reason: 'n’a pas bougé' };
-return { sent: true, scrolled: { from, to, max, ...visible() } };
+return { sent: true, scrolled: { from, to, max, ...visible(y => (to > from ? y >= innerHeight - (to - from) : y < from - to)) } };
 }`;
 
 type NodeRef = { request: GestureRequest; backendNodeId: number; contextId: number; print: string; role: string; name: string };
