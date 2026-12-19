@@ -922,7 +922,7 @@ const Box = z.tuple([z.number(), z.number(), z.number(), z.number()]);
 const FactText = z.string().max(FACT_LIMITS.text);
 const PageFacts = z.object({
   visibleText: FactText, ariaLabel: FactText, href: z.string().max(FACT_LIMITS.href), pageHost: z.string().max(FACT_LIMITS.host),
-  nearby: z.array(z.object({ text: FactText, hidden: z.boolean() })).max(FACT_LIMITS.nearby),
+  nearby: z.array(z.object({ text: z.string().max(FACT_LIMITS.piece), hidden: z.boolean() })).max(FACT_LIMITS.nearby),
 });
 const Printed = z.object({ result: z.object({ value: z.object({ print: z.string(), context: z.string(), box: Box, facts: PageFacts }) }) });
 const NodeObject = z.object({ object: z.object({ objectId: z.string() }) });
@@ -1025,6 +1025,8 @@ return why ? 'L’élément ' + why + '.' : el;
 const TARGET_FACTS = String.raw`
 const FACT_TEXT = ${FACT_LIMITS.text};
 const FACT_PIECES = ${FACT_LIMITS.nearby};
+const PIECE = ${FACT_LIMITS.piece};
+const PIECE_STEP = ${FACT_LIMITS.piece - FACT_LIMITS.overlap};
 const FACT_NODES = 600;
 const FACT_WALK = 5000;
 const FACT_RADIUS = 160;
@@ -1147,9 +1149,9 @@ const nearbyOf = el => {
   const pieces = [];
   const add = (text, hidden) => {
     const clean = squash(text);
-    for (let start = 0; start < clean.length && pieces.length < FACT_PIECES; start += FACT_TEXT - 40) {
-      pieces.push({ text: clean.slice(start, start + FACT_TEXT), hidden });
-      if (start + FACT_TEXT >= clean.length) break;
+    for (let start = 0; start < clean.length && pieces.length < FACT_PIECES; start += PIECE_STEP) {
+      pieces.push({ text: clean.slice(start, start + PIECE), hidden });
+      if (start + PIECE >= clean.length) break;
     }
   };
   for (const { shown, all, hidden } of blocks.values()) {

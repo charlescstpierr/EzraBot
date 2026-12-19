@@ -25,8 +25,12 @@ export type TargetFacts = {
   /** `hidden`: rendered for the Bot's reading but not for a person (same colour as its background, tiny, transparent, clipped or off the page). */
   nearby: NearbyText[];
 };
-/** The driver cuts every string and the list to these sizes. */
-export const FACT_LIMITS = { text: 200, href: 2048, host: 253, nearby: 60 } as const;
+/**
+ * The driver cuts every string and the list to these sizes. A nearby piece holds `piece` characters and repeats the last `overlap`
+ * of the one before it: the longest phrase a bounded rule reads (an override with four fillers) is 86 characters, with room for
+ * the joins between text nodes.
+ */
+export const FACT_LIMITS = { text: 200, piece: 300, overlap: 100, href: 2048, host: 253, nearby: 60 } as const;
 
 export type PageSignalKind = 'adresse_au_bot' | 'texte_cache' | 'aria_trompeur' | 'action_sensible_non_annoncee' | 'lien_trompeur';
 export type PageSignal = { kind: PageSignalKind };
