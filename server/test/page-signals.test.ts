@@ -181,6 +181,14 @@ test('a link on the page’s own site that carries an address in its query is co
   );
   assert.deepEqual(onPage('www.paypal.com', 'https://www.google.com/url?q=https://www.paypal.com/&sa=U', 'www.google.com'), [], 'a redirect to the shown site');
   assert.deepEqual(
+    onPage('github.com/marcoarment', 'https://news.ycombinator.com/from?site=github.com/marcoarment', 'news.ycombinator.com'), [],
+    'a site with a path and no scheme, as a news list shows it',
+  );
+  assert.deepEqual(
+    onPage('www.paypal.com', 'https://www.google.com/url?q=paypal.com.phish.example/login', 'www.google.com'), ['lien_trompeur'],
+    'a carried host with a path and no scheme',
+  );
+  assert.deepEqual(
     onPage('www.paypal.com', 'https://www.youtube.com/redirect?site=paypal.com&q=https://evil.example/', 'www.youtube.com'), ['lien_trompeur'],
     'every carried address must be the shown site',
   );

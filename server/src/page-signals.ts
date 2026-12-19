@@ -251,7 +251,8 @@ function shownSites(text: string): string[] {
  * or the site a list is about (`news.ycombinator.com/from?site=wix.com`).
  */
 const CARRIED = ['q', 'url', 'u', 'target', 'redirect', 'dest', 'site'];
-const BARE_HOST = /^(?:[\p{L}\p{N}-]+\.)+\p{L}{2,24}$/u;
+/** A host with no scheme, alone or before a port or a path: `wix.com`, `github.com/someone`. */
+const BARE_HOST = /^(?:[\p{L}\p{N}-]+\.)+\p{L}{2,24}(?:[:/?#]|$)/u;
 /** Shorteners a platform puts on every outside link. On their own platform the real address is unknown, so they lead nowhere known. */
 const PLATFORM_SHORTENERS: Readonly<Record<string, readonly string[]>> = { 't.co': ['x.com', 'twitter.com'], 'lnkd.in': ['linkedin.com'] };
 
