@@ -142,8 +142,6 @@ const chatEngine = (() => {
     throw error;
   }
 })();
-// The Claude engine refuses every service tool: a turn offered a read tool would always fail.
-if ((mcpServers || webSearch || browser) && chatEngine === 'claude') fail('MINO_MCP_SERVERS, MINO_WEB_SEARCH et MINO_BROWSER_IMAGE exigent un moteur de chat qui accepte les outils : codex, openai, anthropic, gemini, local, xai ou compatible.');
 const apiDefault = apiKinds.find(kind => kind === chatEngine);
 if (chatEngine === 'local' && !apiDefault) fail('MINO_CHAT_ENGINE=local exige MINO_LOCAL_BASE_URL. Voir docs/providers.md.');
 if (chatEngine === 'compatible' && !apiDefault) fail('MINO_CHAT_ENGINE=compatible exige MINO_COMPATIBLE_BASE_URL. Voir docs/providers.md.');
@@ -213,7 +211,7 @@ function open(): Store {
     return openStore({ path: databases.mino, mascots: loadMascots(join(root, 'assets/mascots.json')), missionContext: () => buildMissionChatContext(missions),
       missions: () => missionOrigins(missions),
       serviceTools: () => desk.hasProvider(), policy, chatCapacity,
-      engines: { default: chatEngine, configured: () => engine.kinds, tools: () => engine.kinds.filter(kind => kind !== 'claude') }, readTools: () => desk.readTools(), skills: () => skillsForTurn(skills, log), ...(honcho ? { memory: { workspacePrefix: honcho.workspacePrefix } } : {}),
+      engines: { default: chatEngine, configured: () => engine.kinds, tools: () => engine.kinds }, readTools: () => desk.readTools(), skills: () => skillsForTurn(skills, log), ...(honcho ? { memory: { workspacePrefix: honcho.workspacePrefix } } : {}),
       ...(eventConfig ? { events: { transport: eventConfig.transport } } : {}) });
   } catch (error) {
     if (error instanceof StoreLockedError) fail(error.message);
