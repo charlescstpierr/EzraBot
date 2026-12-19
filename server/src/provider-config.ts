@@ -8,7 +8,9 @@ import {
   API_PROVIDER_ENV, ApiProviderConfigError, compatibleProviderConfig, localProviderConfig, XAI_OAUTH_DEFAULTS,
   type ApiProviderConfig, type ApiProviders, type DecisionConfig, type KeyedProviderKind, type LocalFieldNames, type XaiOAuthConfig,
 } from './child-env.js';
-import { createDecisionModel, DECISION_CHECK_REQUEST, type DecisionHost, type DecisionModel, type DecisionSettings } from './decision-model.js';
+import {
+  createDecisionModel, DECISION_CHECK_ANSWER, DECISION_CHECK_REQUEST, type DecisionHost, type DecisionModel, type DecisionSettings,
+} from './decision-model.js';
 import type { Engine } from './engine.js';
 import type { EngineRouter } from './engine-pool.js';
 import { bindKey, KEY_BINDING, matchesKeyBinding, parseXaiOAuthSecret, type ProviderKeyStore, type VaultSlot, type XaiOAuthSecret } from './provider-key.js';
@@ -829,7 +831,8 @@ export function createProviderDesk(options: ProviderDeskOptions): ProviderDesk &
       const outcome = await model.choose(DECISION_CHECK_REQUEST);
       const failure = outcome.kind === 'failed' ? outcome.reason : null;
       log({ event: 'providers', action: 'decision-check', ok: !failure, ms: outcome.ms, ...(failure ? { failure } : {}) });
-      return { status: 200, body: { ok: true, ms: outcome.ms, model: outcome.kind === 'failed' ? null : outcome.model, valid: !failure, failure } };
+      const correct = outcome.kind === 'chosen' && outcome.ref === DECISION_CHECK_ANSWER;
+      return { status: 200, body: { ok: true, ms: outcome.ms, model: outcome.kind === 'failed' ? null : outcome.model, valid: !failure, correct, failure } };
     },
   };
 }

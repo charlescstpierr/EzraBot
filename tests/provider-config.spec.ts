@@ -421,7 +421,7 @@ test("Fournisseurs IA : le modèle de décision se règle à part, se vérifie a
   await expect(decision).toContainText("capture envoyée");
   await decision.getByRole("button", { name: "Vérifier" }).click();
   await expect(decision.getByLabel("Résultat de la vérification")).toContainText(
-    /Réponse conforme au schéma en \d+ ms · modèle qwen2\.5:14b\./,
+    /Bonne cible choisie en \d+ ms · modèle qwen2\.5:14b\./,
   );
   expect(await decisionRequests()).toBe(1);
   await shots(page, "11-decision-verifie");

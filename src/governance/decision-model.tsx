@@ -88,7 +88,7 @@ export function DecisionCard({
     <article className="ez-gov-card" aria-label="Modèle de décision">
       <DecisionIntro entry={entry} />
       {entry.configured && (
-        <DecisionSummary entry={entry} busy={busy} onVerify={verify} />
+        <DecisionSummary entry={entry} busy={busy} check={check} onVerify={verify} />
       )}
       {entry.source === "env" ? (
         <p className="ez-gov-hint">{ENV_LOCK}</p>
@@ -117,7 +117,6 @@ export function DecisionCard({
           })
         }
       />
-      {check && <DecisionCheckLine check={check} />}
       {error && (
         <p className="notice" role="alert">
           {error}
@@ -151,8 +150,8 @@ function DecisionIntro({ entry }: { entry: DecisionView }) {
       <p className="notice" role="note" aria-label="Données envoyées">
         Ce qui quittera le PC quand un outil du navigateur s’en servira : le
         texte visible de la page et la liste des cibles. La capture de la page
-        part seulement si l’option est cochée. Aucun outil, aucun secret et
-        aucun historique ne part.
+        part seulement si l’option est cochée. Le modèle ne reçoit aucun outil,
+        aucun secret ni historique.
       </p>
     </>
   );
@@ -162,10 +161,12 @@ function DecisionIntro({ entry }: { entry: DecisionView }) {
 function DecisionSummary({
   entry,
   busy,
+  check,
   onVerify,
 }: {
   entry: DecisionView;
   busy: boolean;
+  check: DecisionCheck | null;
   onVerify: () => void;
 }) {
   const preset =
@@ -188,6 +189,7 @@ function DecisionSummary({
       >
         <RefreshCw size={14} aria-hidden="true" /> Vérifier
       </button>
+      {check && <DecisionCheckLine check={check} />}
     </>
   );
 }
@@ -332,12 +334,14 @@ function DecisionRemoval({
 }
 
 function DecisionCheckLine({ check }: { check: DecisionCheck }) {
-  const text = check.valid
-    ? `Réponse conforme au schéma en ${check.ms} ms · modèle ${check.model ?? "inconnu"}.`
-    : `${FAILURES[check.failure ?? "schema"]} (${check.ms} ms)`;
+  const model = check.model ?? "inconnu";
+  let text = `${FAILURES[check.failure ?? "schema"]} (${check.ms} ms)`;
+  if (check.correct) text = `Bonne cible choisie en ${check.ms} ms · modèle ${model}.`;
+  else if (check.valid)
+    text = `Réponse conforme, mais pas la bonne cible, en ${check.ms} ms · modèle ${model}. Essayez un autre modèle.`;
   return (
     <p
-      className={check.valid ? "ez-gov-hint" : "notice"}
+      className={check.correct ? "ez-gov-hint" : "notice"}
       role="status"
       aria-label="Résultat de la vérification"
     >

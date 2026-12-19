@@ -18362,6 +18362,9 @@
     "DecisionCheckReplySchema": {
       "additionalProperties": false,
       "properties": {
+        "correct": {
+          "type": "boolean"
+        },
         "failure": {
           "anyOf": [
             {
@@ -18398,6 +18401,7 @@
         }
       },
       "required": [
+        "correct",
         "failure",
         "model",
         "ms",

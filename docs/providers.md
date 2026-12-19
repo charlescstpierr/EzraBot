@@ -129,7 +129,7 @@ La carte **Modèle de décision** de **Fournisseurs IA** est éteinte par défau
 - Une adresse fixe ne peut pas être changée (HTTP 422). L’adresse doit être https, ou http sur une IP de bouclage littérale (`127.0.0.0/8`, `[::1]`). Le nom `localhost` est refusé.
 - La clé va dans le trousseau (`decision.key.enc`). Le préréglage, l’adresse, le modèle et l’option de capture vont dans `providers.json`, avec la même liaison à la clé que la passerelle : au redémarrage, une ancienne adresse ne reçoit jamais la nouvelle clé. Changer le modèle ou l’option sur la même adresse sans ressaisir de clé garde la clé enregistrée. Une nouvelle adresse exige une clé.
 - Si le trousseau ou `providers.json` refuse une écriture, l’autre est remis dans son état précédent, et le modèle de décision précédent reste actif.
-- **Vérifier** envoie une seule requête avec une page fictive fixe (« Quel bouton réserve le départ de 7 h 02 ? ») et trois choix. La carte affiche le délai, le modèle qui a répondu et si la réponse respecte le schéma. Aucune donnée de la personne ne part, et aucune capture.
+- **Vérifier** envoie une seule requête avec une page fictive fixe (« Quel bouton réserve le départ de 7 h 02 ? ») et trois choix. La carte affiche le délai, le modèle qui a répondu et si la bonne cible a été choisie. Aucune donnée de la personne ne part, et aucune capture.
 - **Retirer** efface la clé et éteint le modèle. Les outils qui s’en servent reprennent leur chemin sans modèle de décision. Aucun autre fournisseur ne prend le relais.
 
 La requête suit les règles de la passerelle : un seul `POST <adresse>/chat/completions`, sans flux, sans `reasoning_effort`, avec `max_tokens`, `response_format: { "type": "json_object" }` et le schéma dans les consignes. La réponse attendue est `{"choice": "<ref>"}` ou `{"choice": null}`. `null` veut dire que le modèle s’abstient. Une ref absente de la liste, un JSON illisible ou une autre forme est un échec `schema`. La requête dure 2 secondes au plus, la réponse garde 64 Kio au plus, et aucune nouvelle tentative n’a lieu. La clé part seulement dans l’en-tête `Authorization`. Elle n’apparaît dans aucune réponse, aucun journal ni `/api/diagnostics`.
@@ -144,7 +144,9 @@ Les trois variables vont ensemble : sans l’une d’elles, le serveur refuse de
 
 Les routes `POST /api/providers/config/decision`, `POST /api/providers/config/decision/remove` et `POST /api/providers/config/decision/check` exigent le jeton de la page, comme les autres routes du PC. `GET /api/providers/config` montre le modèle de décision dans son champ `decision`, sans clé.
 
-Ce ticket n’ajoute aucun appel depuis le navigateur. Le registre d’usage ne compte pas encore ces requêtes : les tickets qui s’en serviront (#348, #349) ajouteront ce compte.
+Aucun outil du navigateur n’appelle encore ce modèle. Le registre d’usage ne compte pas encore ces requêtes : #348 ajoutera ce compte.
+
+Choisissez un modèle rapide qui répond sans raisonner d’abord. Un modèle qui raisonne avant de répondre dépasse souvent la limite de 2 secondes.
 
 ## Modèle local (Ollama, vLLM)
 

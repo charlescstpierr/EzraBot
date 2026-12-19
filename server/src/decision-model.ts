@@ -111,7 +111,8 @@ export function createDecisionModel(settings: DecisionSettings, options: { timeo
     async choose(request) {
       const checked = RequestSchema.safeParse({ question: request.question, choices: request.choices });
       if (!checked.success) throw new RangeError('Demande de décision invalide.');
-      if (request.image && request.image.bytes.byteLength > DECISION_LIMITS.imageBytes) throw new RangeError('Capture trop grande pour le modèle de décision.');
+      const image = settings.screenshots ? request.image : undefined;
+      if (image && image.bytes.byteLength > DECISION_LIMITS.imageBytes) throw new RangeError('Capture trop grande pour le modèle de décision.');
       const started = performance.now();
       const ms = () => Math.round(performance.now() - started);
       const failed = (reason: DecisionFailure): DecisionOutcome => ({ kind: 'failed', reason, ms: ms() });
@@ -125,7 +126,7 @@ export function createDecisionModel(settings: DecisionSettings, options: { timeo
           redirect: 'error',
           signal: request.signal ? AbortSignal.any([timeout, request.signal]) : timeout,
           headers: { authorization: `Bearer ${settings.apiKey}`, 'content-type': 'application/json' },
-          body: requestBody(settings.model, text, settings.screenshots ? request.image : undefined),
+          body: requestBody(settings.model, text, image),
         });
         if (!response.ok) {
           await response.body?.cancel().catch(() => {});
@@ -144,7 +145,8 @@ export function createDecisionModel(settings: DecisionSettings, options: { timeo
   };
 }
 
-/** The fixed fictitious page of « Vérifier »: no data of the person leaves the PC. */
+/** The fixed fictitious page of « Vérifier »: no data of the person leaves the PC. The right answer is `DECISION_CHECK_ANSWER`. */
+export const DECISION_CHECK_ANSWER = 'b';
 export const DECISION_CHECK_REQUEST: Omit<DecisionRequest, 'signal'> = {
   question: 'Quel bouton réserve le départ de 7 h 02 ?',
   choices: [

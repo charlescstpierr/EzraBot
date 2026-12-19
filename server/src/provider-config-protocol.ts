@@ -86,12 +86,16 @@ export const DecisionInputSchema = z.strictObject({
 });
 export type DecisionInput = z.infer<typeof DecisionInputSchema>;
 
-/** The answer of « Vérifier »: one request with a fixed fictitious page. `model` is null when no valid answer came back. */
+/**
+ * The answer of « Vérifier »: one request with a fixed fictitious page. `model` is null when no valid answer came back.
+ * `correct`: the model picked the page's right target.
+ */
 export const DecisionCheckReplySchema = z.strictObject({
   ok: z.literal(true),
   ms: z.number().int().nonnegative(),
   model: z.string().nullable(),
   valid: z.boolean(),
+  correct: z.boolean(),
   failure: z.enum(['timeout', 'http', 'schema', 'aborted']).nullable(),
 });
 export type DecisionCheck = Omit<z.infer<typeof DecisionCheckReplySchema>, 'ok'>;

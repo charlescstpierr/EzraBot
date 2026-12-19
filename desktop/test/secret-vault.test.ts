@@ -162,11 +162,11 @@ test('named slots keep one encrypted file each, Composio keeps its historical fi
     composio: KEY, openai: 'sk-test-openai-0123456789', anthropic: 'sk-ant-test-0123456789', gemini: 'AIza-test-gemini-0123456789', local: 'vllm-test-local-0123456789',
     honcho: 'hch-test-honcho-0123456789', telegram: '123456789:AAH-test-telegram_0123456789', 'slack-app': 'xapp-1-A0TEST-0123456789-abcdef',
     'slack-bot': 'xoxb-0123456789-0123456789-test', brave: 'BSAtest-brave-0123456789', tavily: 'tvly-test-tavily-0123456789',
-    xai: 'xai-test-grok-0123456789', compatible: 'sk-or-test-gateway-0123456789',
+    xai: 'xai-test-grok-0123456789', compatible: 'sk-or-test-gateway-0123456789', decision: 'sk-or-test-decision-0123456789',
   };
   for (const slot of VAULT_SLOTS) vault.save(keys[slot], slot);
   assert.deepEqual(readdirSync(dir).sort(), [
-    'anthropic.key.enc', 'brave.key.enc', 'compatible.key.enc', 'composio.key.enc', 'gemini.key.enc', 'honcho.key.enc', 'local.key.enc', 'openai.key.enc',
+    'anthropic.key.enc', 'brave.key.enc', 'compatible.key.enc', 'composio.key.enc', 'decision.key.enc', 'gemini.key.enc', 'honcho.key.enc', 'local.key.enc', 'openai.key.enc',
     'slack-app.key.enc', 'slack-bot.key.enc', 'tavily.key.enc', 'telegram.key.enc', 'xai.key.enc',
   ]);
   assert.equal(vaultPath(dir), join(dir, 'composio.key.enc'), 'no slot still means the Composio file');
