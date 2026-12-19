@@ -147,7 +147,7 @@ function compatibleConfig(env: NodeJS.ProcessEnv): ApiProviderConfig | null {
   return compatibleProviderConfig({ url, ...(key ? { key } : {}), ...(model ? { model } : {}) });
 }
 
-/** The decision model: an OpenAI-compatible service that picks one item in a closed list. Never a chat engine. */
+/** The decision model: a service that speaks OpenRouter's Decisions API and picks one item in a closed list. Never a chat engine. */
 export type DecisionConfig = { baseUrl: string; apiKey: string; model: string };
 const DECISION_ENV_NAMES: LocalFieldNames = { url: 'MINO_DECISION_BASE_URL', key: 'MINO_DECISION_API_KEY', model: 'MINO_DECISION_MODEL' };
 

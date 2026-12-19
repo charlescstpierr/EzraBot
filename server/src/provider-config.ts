@@ -17,9 +17,9 @@ import { bindKey, KEY_BINDING, matchesKeyBinding, parseXaiOAuthSecret, type Prov
 import { xaiTokenSource, type XaiOAuthHost, type XaiTokenSource } from './provider-oauth.js';
 import { API_ENGINE_KINDS, MODEL_ID, type ApiEngineKind } from './protocol.js';
 import {
-  COMPATIBLE_PRESET_IDS, COMPATIBLE_PRESETS, DecisionInputSchema, presetAddress, presetOf,
+  COMPATIBLE_PRESET_IDS, COMPATIBLE_PRESETS, DECISION_DEFAULT_MODEL, DECISION_PRESET_IDS, DecisionInputSchema, presetAddress, presetOf,
   ProviderConfigInputSchema, ProviderRefreshSchema, ProviderRemoveSchema,
-  type BedrockRegion, type CompatiblePresetId, type DecisionCheckReply, type DecisionInput, type DecisionView,
+  type BedrockRegion, type CompatiblePresetId, type DecisionCheckReply, type DecisionInput, type DecisionPresetId, type DecisionView,
   type ProviderConfigInput, type ProviderConfigSource, type ProviderConfigView, type ProviderDesk, type ProviderDeskReply,
   type ProvidersConfigView, type RefreshableProvider,
 } from './provider-config-protocol.js';
@@ -30,8 +30,9 @@ import { PROVIDER_KEY_PATTERN } from './tools-protocol.js';
  * (xAI also by its sign-in), the local Ollama or vLLM server by its loopback address, and an OpenAI-compatible gateway
  * (OpenRouter, TrustedRouter, Privatemode AI, Amazon Bedrock, LiteLLM or another) by its preset or address.
  *
- * The decision model is a slot of its own: an OpenAI-compatible service, its key and its model, that later browser tools
- * ask to pick one item in a closed list. It is never a chat engine and never reaches a router or the admission registry.
+ * The decision model is a slot of its own: a service that speaks OpenRouter's Decisions API, its key and its model, that
+ * later browser tools ask to pick one item in a closed list. It is never a chat engine and never reaches a router or the
+ * admission registry.
  *
  * Keys and the xAI sign-in live only in the encrypted OS keyring of the desktop app (over its private IPC channel) or,
  * without it, in this process's memory for the session. They never reach a file in clear, `process.env`, a child process,
@@ -71,7 +72,7 @@ const SettingsFileSchema = z.strictObject({
   local: z.strictObject(SERVER_ENTRY).refine(bound).optional(),
   compatible: z.strictObject({ ...SERVER_ENTRY, preset: z.enum(COMPATIBLE_PRESET_IDS) }).refine(bound).optional(),
   decision: z.strictObject({
-    ...SERVER_ENTRY, model: z.string().regex(MODEL_ID), preset: z.enum(COMPATIBLE_PRESET_IDS), screenshots: z.boolean(),
+    ...SERVER_ENTRY, model: z.string().regex(MODEL_ID), preset: z.enum(DECISION_PRESET_IDS), screenshots: z.boolean(),
   }).refine(bound).optional(),
 });
 type SettingsFile = z.infer<typeof SettingsFileSchema>;
@@ -85,7 +86,7 @@ type Active = {
   /** The gateway only. */
   preset?: CompatiblePresetId;
 };
-type DecisionActive = { settings: DecisionSettings; source: Exclude<ProviderConfigSource, 'env'>; preset: CompatiblePresetId };
+type DecisionActive = { settings: DecisionSettings; source: Exclude<ProviderConfigSource, 'env'>; preset: DecisionPresetId };
 
 export type ProviderDeskOptions = {
   dataDir: string;
@@ -250,13 +251,12 @@ export function createProviderDesk(options: ProviderDeskOptions): ProviderDesk &
   function decisionView(): DecisionView {
     const settings = decisionEnv ?? decision?.settings;
     if (!settings) return { configured: false, source: null, persistent: false, screenshots: false };
-    const inferred = presetOf(settings.baseUrl);
-    const preset = decision && !decisionEnv ? decision.preset : inferred.preset;
+    const inferred = settings.baseUrl === COMPATIBLE_PRESETS.openrouter.baseUrl ? 'openrouter' : 'custom';
+    const preset = decision && !decisionEnv ? decision.preset : inferred;
     const source = decisionEnv ? 'env' : decision?.source ?? null;
     return {
       configured: true, source, persistent: source !== 'session',
-      preset, ...(preset === 'bedrock' && inferred.region ? { region: inferred.region } : {}),
-      baseUrl: settings.baseUrl, model: settings.model, screenshots: settings.screenshots,
+      preset, baseUrl: settings.baseUrl, model: settings.model, screenshots: settings.screenshots,
     };
   }
 
@@ -554,10 +554,13 @@ export function createProviderDesk(options: ProviderDeskOptions): ProviderDesk &
    * It reaches no router: callers read it through `decision.current()`, which changes once the save is kept.
    */
   async function saveDecision(input: DecisionInput): Promise<void> {
+    if (input.preset === 'custom' && !input.baseUrl?.trim()) {
+      throw new Refused(422, 'Indiquez l’adresse du service, par exemple https://proxy.example/api/v1.');
+    }
     const url = presetUrl(input);
     const typedKey = checkedKey('decision', input.apiKey);
     const model = input.model.trim();
-    if (!model) throw new Refused(422, 'Indiquez le modèle de décision, par exemple anthropic/claude-haiku-5.5.');
+    if (!model) throw new Refused(422, `Indiquez le modèle de décision, par exemple ${DECISION_DEFAULT_MODEL}.`);
     const { baseUrl } = checked('decision', { url, model });
     const kept = !typedKey && decision?.settings.baseUrl === baseUrl ? decision : null;
     const apiKey = typedKey ?? kept?.settings.apiKey;
@@ -832,7 +835,9 @@ export function createProviderDesk(options: ProviderDeskOptions): ProviderDesk &
       const failure = outcome.kind === 'failed' ? outcome.reason : null;
       log({ event: 'providers', action: 'decision-check', ok: !failure, ms: outcome.ms, ...(failure ? { failure } : {}) });
       const correct = outcome.kind === 'chosen' && outcome.ref === DECISION_CHECK_ANSWER;
-      return { status: 200, body: { ok: true, ms: outcome.ms, model: outcome.kind === 'failed' ? null : outcome.model, valid: !failure, correct, failure } };
+      const confidence = outcome.kind === 'chosen' ? outcome.confidence : null;
+      const served = outcome.kind === 'failed' ? null : outcome.model;
+      return { status: 200, body: { ok: true, ms: outcome.ms, model: served, valid: !failure, correct, confidence, failure } };
     },
   };
 }

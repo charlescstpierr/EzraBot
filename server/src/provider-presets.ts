@@ -49,6 +49,15 @@ export const COMPATIBLE_PRESETS: Record<CompatiblePresetId, CompatiblePreset> = 
   custom: { label: 'Serveur compatible OpenAI', baseUrl: '', defaultModel: '', editableUrl: true, regions: false },
 };
 
+/**
+ * The services of the decision model: those that speak OpenRouter's Decisions API. OpenRouter connects to its own
+ * address; `custom` takes the address of a proxy the person gives.
+ */
+export const DECISION_PRESET_IDS = ['openrouter', 'custom'] as const satisfies readonly CompatiblePresetId[];
+export type DecisionPresetId = (typeof DECISION_PRESET_IDS)[number];
+/** The decision model the card starts with: Google's Gemini Decision 2, through OpenRouter. */
+export const DECISION_DEFAULT_MODEL = 'google/gemini-decision-2';
+
 /** The address a locked preset connects to, or null for a preset whose address the person gives. */
 export function presetAddress(preset: CompatiblePresetId, region: BedrockRegion | undefined): string | null {
   const entry = COMPATIBLE_PRESETS[preset];

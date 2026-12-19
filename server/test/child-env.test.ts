@@ -69,10 +69,10 @@ test('the direct API keys and base URLs are read once, checked, and removed from
 });
 
 test('the decision model variables go together, are checked, removed from the server environment and never reach a child', () => {
-  const names = { MINO_DECISION_BASE_URL: 'https://openrouter.ai/api/v1/', MINO_DECISION_API_KEY: ` ${SYNTHETIC_KEY} `, MINO_DECISION_MODEL: 'anthropic/claude-haiku-5.5' };
+  const names = { MINO_DECISION_BASE_URL: 'https://openrouter.ai/api/v1/', MINO_DECISION_API_KEY: ` ${SYNTHETIC_KEY} `, MINO_DECISION_MODEL: 'google/gemini-decision-2' };
   assert.deepEqual(childEnv({ PATH: '/bin', ...names, mino_decision_model: 'x' }), { PATH: '/bin' });
   const env: NodeJS.ProcessEnv = { ...names, PATH: '/bin' };
-  assert.deepEqual(takeDecisionConfig(env), { baseUrl: 'https://openrouter.ai/api/v1', apiKey: SYNTHETIC_KEY, model: 'anthropic/claude-haiku-5.5' });
+  assert.deepEqual(takeDecisionConfig(env), { baseUrl: 'https://openrouter.ai/api/v1', apiKey: SYNTHETIC_KEY, model: 'google/gemini-decision-2' });
   assert.deepEqual(env, { PATH: '/bin' });
   assert.equal(takeDecisionConfig({ PATH: '/bin' }), null);
   for (const given of [

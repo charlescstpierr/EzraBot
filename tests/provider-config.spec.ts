@@ -382,34 +382,35 @@ test("Fournisseurs IA : le modèle de décision se règle à part, se vérifie a
   const address = decision.getByLabel("Adresse du service");
   await expect(address).toHaveValue("https://openrouter.ai/api/v1");
   await expect(address).toHaveAttribute("readonly", "");
+  const model = decision.getByLabel("Modèle (identifiant du service)");
+  await expect(model).toHaveValue("google/gemini-decision-2");
+  await expect(
+    decision.getByLabel("Préréglage").locator("option"),
+  ).toHaveText(["OpenRouter", "Personnalisé"]);
   const capture = decision.getByLabel("Envoyer aussi la capture de la page");
   await expect(capture).not.toBeChecked();
   await expect(decision.getByRole("button", { name: "Vérifier" })).toHaveCount(0);
   await decision.scrollIntoViewIfNeeded();
   await shots(page, "10-decision-eteint");
 
-  // The decision model is not a chat engine: the other cards stay as they are.
+  // The decision model is not a chat engine: the other cards stay as they are. The model field stays untouched.
   const gateway = await card(page, "Passerelle API").innerText();
-  await decision
-    .getByLabel("Modèle (identifiant du service)")
-    .fill("anthropic/claude-haiku-5.5");
   await decision.getByLabel("Clé API du service").fill(OPENROUTER_KEY);
   await decision.getByRole("button", { name: "Activer" }).click();
   await expect(decision.getByRole("status")).toHaveText(
     "Modèle de décision activé.",
   );
   await expect(decision).toContainText("OpenRouter");
-  await expect(decision).toContainText("capture non envoyée");
+  await expect(decision.locator(".ez-gov-figure")).toContainText(
+    "modèle google/gemini-decision-2 · capture non envoyée",
+  );
   expect(await card(page, "Passerelle API").innerText()).toBe(gateway);
   expect(await decisionRequests()).toBe(0);
   await expectNoKey(page, OPENROUTER_KEY);
 
-  // A new address takes a new key: the OpenRouter key never goes to the local service.
-  await decision.getByLabel("Préréglage").selectOption("litellm");
+  // A new address takes a new key: the OpenRouter key never goes to the local proxy.
+  await decision.getByLabel("Préréglage").selectOption("custom");
   await address.fill(OLLAMA);
-  await decision
-    .getByLabel("Modèle (identifiant du service)")
-    .fill("qwen2.5:14b");
   await decision
     .getByLabel("Nouvelle clé API (facultatif)")
     .fill(LOCAL_DECISION_KEY);
@@ -421,7 +422,7 @@ test("Fournisseurs IA : le modèle de décision se règle à part, se vérifie a
   await expect(decision).toContainText("capture envoyée");
   await decision.getByRole("button", { name: "Vérifier" }).click();
   await expect(decision.getByLabel("Résultat de la vérification")).toContainText(
-    /Bonne cible choisie en \d+ ms · modèle qwen2\.5:14b\./,
+    /Bonne cible choisie en \d+ ms · confiance 99 % · modèle google\/gemini-decision-2-20261215\./,
   );
   expect(await decisionRequests()).toBe(1);
   await shots(page, "11-decision-verifie");

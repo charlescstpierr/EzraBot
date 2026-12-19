@@ -36,22 +36,29 @@ process.on("exit", () => {
 });
 
 let ollamaUp = true;
-// A non-streamed Chat Completions request is the decision model's « Vérifier »: it always picks `b`.
+// A Decisions request is the decision model's « Vérifier »: it always picks `b`, as Gemini Decision 2 does.
 let decisionRequests = 0;
 const decisionAnswer = (req, res) => {
-  const chunks = [];
-  req.on("data", (chunk) => chunks.push(chunk));
+  req.resume();
   req.on("end", () => {
-    if (JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}").stream) {
-      res.writeHead(404).end();
-      return;
-    }
     decisionRequests += 1;
     res.writeHead(200, { "content-type": "application/json" });
     res.end(
       JSON.stringify({
-        model: "qwen2.5:14b",
-        choices: [{ index: 0, message: { role: "assistant", content: '{"choice":"b"}' } }],
+        model: "google/gemini-decision-2-20261215",
+        answers: {
+          cible: {
+            type: "choice",
+            choice: "b",
+            probabilities: {
+              a: 0.00091,
+              b: 0.99725,
+              c: 0.00077,
+              aucun: 0.00107,
+            },
+            confidence: 0.99725,
+          },
+        },
       }),
     );
   });
@@ -61,7 +68,8 @@ const ollama = createServer((req, res) => {
     res.writeHead(503).end();
     return;
   }
-  if (req.method === "POST" && req.url === "/v1/chat/completions") return decisionAnswer(req, res);
+  if (req.method === "POST" && req.url === "/v1/decisions")
+    return decisionAnswer(req, res);
   res.writeHead(req.url === "/v1/models" ? 200 : 404, {
     "content-type": "application/json",
   });

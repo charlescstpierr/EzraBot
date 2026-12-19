@@ -729,16 +729,16 @@ const DECISION_KEY = 'sk-or-decision-synthetic-0123456789';
 const OPENROUTER = 'https://openrouter.ai/api/v1';
 const decisionIn = (body: Record<string, unknown>) => viewOf(body).decision;
 
-/** A local OpenAI-compatible service for « Vérifier »: answers each request with `content` and counts them. */
-async function startDecisionService(content: string) {
-  const seen: { authorization: string | undefined; raw: string }[] = [];
+/** A local Decisions API for « Vérifier »: answers each request with `answer` to the question `cible` and keeps them. */
+async function startDecisionService(answer: { type: 'choice'; choice: string; confidence: number }) {
+  const seen: { url: string | undefined; authorization: string | undefined; raw: string }[] = [];
   const server = createServer((req, res) => {
     const chunks: Buffer[] = [];
     req.on('data', chunk => chunks.push(chunk as Buffer));
     req.on('end', () => {
-      seen.push({ authorization: req.headers.authorization, raw: Buffer.concat(chunks).toString('utf8') });
+      seen.push({ url: req.url, authorization: req.headers.authorization, raw: Buffer.concat(chunks).toString('utf8') });
       res.writeHead(200, { 'content-type': 'application/json' });
-      res.end(JSON.stringify({ model: 'service/petit-modele-2026', choices: [{ message: { content } }] }));
+      res.end(JSON.stringify({ model: 'google/gemini-decision-2-20261215', answers: { cible: answer }, id: 'gen-dec-1' }));
     });
   });
   await new Promise<void>(done => server.listen(0, '127.0.0.1', done));
@@ -763,7 +763,8 @@ test('the decision model keeps its preset, address and model in providers.json, 
   const refusals = [
     [{ preset: 'openrouter', baseUrl: 'https://evil.example/v1', model: 'a/b', apiKey: DECISION_KEY, screenshots: false }, /L’adresse de OpenRouter est fixe/],
     [{ preset: 'custom', baseUrl: 'http://decision.example/v1', model: 'a/b', apiKey: DECISION_KEY, screenshots: false }, /https/],
-    [{ preset: 'litellm', baseUrl: 'http://localhost:4000/v1', model: 'a/b', apiKey: DECISION_KEY, screenshots: false }, /localhost est refusé/],
+    [{ preset: 'custom', baseUrl: 'http://localhost:4000/v1', model: 'a/b', apiKey: DECISION_KEY, screenshots: false }, /localhost est refusé/],
+    [{ preset: 'custom', model: 'a/b', apiKey: DECISION_KEY, screenshots: false }, /Indiquez l’adresse du service/],
     [{ preset: 'openrouter', model: 'a/b', screenshots: false }, /Collez la clé/],
     [{ preset: 'openrouter', model: ' ', apiKey: DECISION_KEY, screenshots: false }, /Indiquez le modèle/],
   ] as const;
@@ -773,12 +774,16 @@ test('the decision model keeps its preset, address and model in providers.json, 
     assert.match(String(refused.body.message), message);
   }
   assert.equal((await app.post('/api/providers/config/decision', { preset: 'openrouter', model: 'a/b', screenshots: false, extra: 1 })).status, 422);
+  for (const preset of ['trustedrouter', 'privatemode', 'bedrock', 'litellm']) {
+    const body = { preset, baseUrl: 'https://proxy.example/api/v1', model: 'a/b', apiKey: DECISION_KEY, screenshots: false };
+    assert.equal((await app.post('/api/providers/config/decision', body)).status, 422, `${preset} does not speak the Decisions API`);
+  }
   assert.equal(existsSync(join(dataDir, PROVIDERS_FILE)), false, 'a refusal writes nothing');
   assert.equal(vault.files.has('decision'), false);
 
-  const saved = await app.post('/api/providers/config/decision', { preset: 'openrouter', model: 'anthropic/claude-haiku-5.5', apiKey: DECISION_KEY, screenshots: false });
+  const saved = await app.post('/api/providers/config/decision', { preset: 'openrouter', model: 'google/gemini-decision-2', apiKey: DECISION_KEY, screenshots: false });
   assert.equal(saved.status, 200, JSON.stringify(saved.body));
-  const shown = { configured: true, source: 'vault', persistent: true, preset: 'openrouter', baseUrl: OPENROUTER, model: 'anthropic/claude-haiku-5.5', screenshots: false };
+  const shown = { configured: true, source: 'vault', persistent: true, preset: 'openrouter', baseUrl: OPENROUTER, model: 'google/gemini-decision-2', screenshots: false };
   assert.deepEqual(decisionIn(saved.body), shown);
   const first = app.desk.decision.current();
   assert.ok(first, 'current() follows a save at once');
@@ -794,9 +799,9 @@ test('the decision model keeps its preset, address and model in providers.json, 
   assert.equal(diagnostics.providers.some(provider => String(provider.engine) === 'decision'), false);
 
   // The capture option and the model change on the same address keep the saved key.
-  const updated = await app.post('/api/providers/config/decision', { preset: 'openrouter', model: 'google/gemini-flash', screenshots: true });
+  const updated = await app.post('/api/providers/config/decision', { preset: 'openrouter', model: 'google/gemini-decision-2-20261215', screenshots: true });
   assert.equal(updated.status, 200, JSON.stringify(updated.body));
-  assert.deepEqual(decisionIn(updated.body), { ...shown, model: 'google/gemini-flash', screenshots: true });
+  assert.deepEqual(decisionIn(updated.body), { ...shown, model: 'google/gemini-decision-2-20261215', screenshots: true });
   assert.notEqual(app.desk.decision.current(), first);
   await app.close();
   closed = true;
@@ -804,7 +809,7 @@ test('the decision model keeps its preset, address and model in providers.json, 
   const again = await startApp(dataDir, { keyStore: createIpcKeyStore(vault.channel()), cloudBaseUrl: 'http://127.0.0.1:9/v1' });
   let againClosed = false;
   t.after(() => (againClosed ? undefined : again.close()));
-  assert.deepEqual(decisionIn((await again.get('/api/providers/config')).body), { ...shown, model: 'google/gemini-flash', screenshots: true }, 'back after a restart');
+  assert.deepEqual(decisionIn((await again.get('/api/providers/config')).body), { ...shown, model: 'google/gemini-decision-2-20261215', screenshots: true }, 'back after a restart');
   assert.ok(again.desk.decision.current());
 
   // An old address never gets the new key: the restart refuses an entry whose binding names another address.
@@ -830,11 +835,11 @@ test('the decision model keeps its preset, address and model in providers.json, 
 
 test('Vérifier sends nothing without a key, then exactly one request with the fictitious page; an answer outside the schema shows', async t => {
   const dataDir = mkdtempSync(join(tmpdir(), 'mino-provider-decision-check-'));
-  const good = await startDecisionService('{"choice":"b"}');
+  const good = await startDecisionService({ type: 'choice', choice: 'b', confidence: 0.99725 });
   t.after(() => good.close());
-  const bad = await startDecisionService('{"choice":"z"}');
+  const bad = await startDecisionService({ type: 'choice', choice: 'z', confidence: 0.99 });
   t.after(() => bad.close());
-  const wrong = await startDecisionService('{"choice":"a"}');
+  const wrong = await startDecisionService({ type: 'choice', choice: 'a', confidence: 0.95 });
   t.after(() => wrong.close());
   const app = await startApp(dataDir, { keyStore: createSessionKeyStore(), cloudBaseUrl: 'http://127.0.0.1:9/v1' });
   t.after(() => app.close());
@@ -844,29 +849,32 @@ test('Vérifier sends nothing without a key, then exactly one request with the f
   assert.match(String(none.body.message), /Rien n’a été envoyé/);
   assert.equal(good.seen.length + bad.seen.length, 0, 'without a key, zero request');
 
-  const saved = await app.post('/api/providers/config/decision', { preset: 'custom', baseUrl: good.baseUrl, model: 'service/petit-modele', apiKey: DECISION_KEY, screenshots: true });
+  const saved = await app.post('/api/providers/config/decision', { preset: 'custom', baseUrl: good.baseUrl, model: 'google/gemini-decision-2', apiKey: DECISION_KEY, screenshots: true });
   assert.equal(saved.status, 200, JSON.stringify(saved.body));
   assert.equal(decisionIn(saved.body).source, 'session');
   const checked = await app.post('/api/providers/config/decision/check', {});
   assert.equal(checked.status, 200, JSON.stringify(checked.body));
   assert.equal(checked.body.valid, true);
   assert.equal(checked.body.correct, true, 'the fictitious page has one right target: b');
-  assert.equal(checked.body.model, 'service/petit-modele-2026');
+  assert.equal(checked.body.model, 'google/gemini-decision-2-20261215');
+  assert.equal(checked.body.confidence, 0.99725);
   assert.equal(checked.body.failure, null);
   assert.equal(good.seen.length, 1, 'exactly one request');
+  assert.equal(good.seen[0]?.url, '/v1/decisions');
   assert.equal(good.seen[0]?.authorization, `Bearer ${DECISION_KEY}`);
   assert.match(good.seen[0]?.raw ?? '', /7 h 02/);
   assert.equal(good.seen[0]?.raw.includes('image_url'), false, 'the fictitious page has no capture');
 
-  assert.equal((await app.post('/api/providers/config/decision', { preset: 'custom', baseUrl: bad.baseUrl, model: 'service/petit-modele', apiKey: DECISION_KEY, screenshots: false })).status, 200);
+  assert.equal((await app.post('/api/providers/config/decision', { preset: 'custom', baseUrl: bad.baseUrl, model: 'google/gemini-decision-2', apiKey: DECISION_KEY, screenshots: false })).status, 200);
   const outside = await app.post('/api/providers/config/decision/check', {});
-  assert.deepEqual({ ...outside.body, ms: 0 }, { ok: true, ms: 0, model: null, valid: false, correct: false, failure: 'schema' });
+  assert.deepEqual({ ...outside.body, ms: 0 }, { ok: true, ms: 0, model: null, valid: false, correct: false, confidence: null, failure: 'schema' });
   assert.equal(bad.seen.length, 1);
 
-  assert.equal((await app.post('/api/providers/config/decision', { preset: 'custom', baseUrl: wrong.baseUrl, model: 'service/petit-modele', apiKey: DECISION_KEY, screenshots: false })).status, 200);
+  assert.equal((await app.post('/api/providers/config/decision', { preset: 'custom', baseUrl: wrong.baseUrl, model: 'google/gemini-decision-2', apiKey: DECISION_KEY, screenshots: false })).status, 200);
   const missed = await app.post('/api/providers/config/decision/check', {});
   assert.equal(missed.body.valid, true, 'a ref of the list is a valid answer');
   assert.equal(missed.body.correct, false, 'but not the right target');
+  assert.equal(missed.body.confidence, 0.95);
 
   assert.equal((await app.post('/api/providers/config/decision/remove', {})).status, 200);
   assert.equal((await app.post('/api/providers/config/decision/check', {})).status, 409);
@@ -877,11 +885,11 @@ test('Vérifier sends nothing without a key, then exactly one request with the f
 test('a decision model set by the environment wins: shown as such, the page can neither change nor remove it', async t => {
   const dataDir = mkdtempSync(join(tmpdir(), 'mino-provider-decision-env-'));
   const vault = fakeDesktopVault();
-  const decisionFromEnv: DecisionConfig = { baseUrl: OPENROUTER, apiKey: ENV_KEY, model: 'anthropic/claude-haiku-5.5' };
+  const decisionFromEnv: DecisionConfig = { baseUrl: OPENROUTER, apiKey: ENV_KEY, model: 'google/gemini-decision-2' };
   const app = await startApp(dataDir, { keyStore: createIpcKeyStore(vault.channel()), cloudBaseUrl: 'http://127.0.0.1:9/v1', decisionFromEnv });
   t.after(() => app.close());
   assert.deepEqual(decisionIn((await app.get('/api/providers/config')).body), {
-    configured: true, source: 'env', persistent: true, preset: 'openrouter', baseUrl: OPENROUTER, model: 'anthropic/claude-haiku-5.5', screenshots: false,
+    configured: true, source: 'env', persistent: true, preset: 'openrouter', baseUrl: OPENROUTER, model: 'google/gemini-decision-2', screenshots: false,
   });
   assert.ok(app.desk.decision.current());
   for (const [path, body] of [
@@ -902,16 +910,16 @@ test('after a restart, the environment wins over a saved decision model, which c
   const vault = fakeDesktopVault();
   const keyStore = () => createIpcKeyStore(vault.channel());
   const first = await startApp(dataDir, { keyStore: keyStore(), cloudBaseUrl: 'http://127.0.0.1:9/v1' });
-  const saved = await first.post('/api/providers/config/decision', { preset: 'openrouter', model: 'google/gemini-2.5-flash-lite', apiKey: DECISION_KEY, screenshots: true });
+  const saved = await first.post('/api/providers/config/decision', { preset: 'openrouter', model: 'google/gemini-decision-2-20261215', apiKey: DECISION_KEY, screenshots: true });
   assert.equal(saved.status, 200, JSON.stringify(saved.body));
   await first.close();
   const file = join(dataDir, PROVIDERS_FILE);
   const before = readFileSync(file, 'utf8');
 
-  const decisionFromEnv: DecisionConfig = { baseUrl: OPENROUTER, apiKey: ENV_KEY, model: 'anthropic/claude-haiku-5.5' };
+  const decisionFromEnv: DecisionConfig = { baseUrl: OPENROUTER, apiKey: ENV_KEY, model: 'google/gemini-decision-2' };
   const second = await startApp(dataDir, { keyStore: keyStore(), cloudBaseUrl: 'http://127.0.0.1:9/v1', decisionFromEnv });
   assert.deepEqual(decisionIn((await second.get('/api/providers/config')).body), {
-    configured: true, source: 'env', persistent: true, preset: 'openrouter', baseUrl: OPENROUTER, model: 'anthropic/claude-haiku-5.5', screenshots: false,
+    configured: true, source: 'env', persistent: true, preset: 'openrouter', baseUrl: OPENROUTER, model: 'google/gemini-decision-2', screenshots: false,
   });
   assert.equal((await second.post('/api/providers/config/decision/remove', {})).status, 409);
   await second.close();
@@ -921,7 +929,7 @@ test('after a restart, the environment wins over a saved decision model, which c
   const third = await startApp(dataDir, { keyStore: keyStore(), cloudBaseUrl: 'http://127.0.0.1:9/v1' });
   t.after(() => third.close());
   assert.deepEqual(decisionIn((await third.get('/api/providers/config')).body), {
-    configured: true, source: 'vault', persistent: true, preset: 'openrouter', baseUrl: OPENROUTER, model: 'google/gemini-2.5-flash-lite', screenshots: true,
+    configured: true, source: 'vault', persistent: true, preset: 'openrouter', baseUrl: OPENROUTER, model: 'google/gemini-decision-2-20261215', screenshots: true,
   });
   assert.ok(third.desk.decision.current());
 });
@@ -942,13 +950,13 @@ test('a keyring that refuses the decision key leaves the previous decision model
   };
   await keyStore.load();
   const desk = createProviderDesk({ dataDir, keyStore, fromEnv: {}, apply: async () => {} });
-  const first = { preset: 'openrouter', model: 'anthropic/claude-haiku-5.5', apiKey: DECISION_KEY, screenshots: false };
+  const first = { preset: 'openrouter', model: 'google/gemini-decision-2', apiKey: DECISION_KEY, screenshots: false };
   assert.equal((await desk.save(first)).status, 422, 'the chat route refuses a decision body');
   assert.equal((await desk.saveDecision(first)).status, 200);
   const before = { view: desk.view().decision, file: readFileSync(join(dataDir, PROVIDERS_FILE), 'utf8'), model: desk.decision.current() };
 
   failing.save = true;
-  const refused = await desk.saveDecision({ preset: 'litellm', baseUrl: 'http://127.0.0.1:4000/v1', model: 'proxy/model', apiKey: 'sk-other-decision-key-0123456789', screenshots: true });
+  const refused = await desk.saveDecision({ preset: 'custom', baseUrl: 'http://127.0.0.1:4000/v1', model: 'proxy/model', apiKey: 'sk-other-decision-key-0123456789', screenshots: true });
   assert.equal(refused.status, 503, JSON.stringify(refused.body));
   assert.match(String(refused.body.ok === false && refused.body.message), /trousseau/);
   assert.deepEqual(desk.view().decision, before.view);
@@ -959,4 +967,27 @@ test('a keyring that refuses the decision key leaves the previous decision model
   const again = createProviderDesk({ dataDir, keyStore, fromEnv: {}, apply: async () => {} });
   await again.restore();
   assert.deepEqual(again.view().decision, before.view, 'a restart pairs the old address with its own key');
+});
+
+test('a providers.json whose decision entry names a preset the decision card no longer offers is ignored at start-up, as any invalid file', async t => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'mino-provider-decision-old-preset-'));
+  const vault = fakeDesktopVault();
+  const first = await startApp(dataDir, { keyStore: createIpcKeyStore(vault.channel()), cloudBaseUrl: 'http://127.0.0.1:9/v1' });
+  const body = { preset: 'custom', baseUrl: 'http://127.0.0.1:4000/v1', model: 'google/gemini-decision-2', apiKey: DECISION_KEY, screenshots: false };
+  assert.equal((await first.post('/api/providers/config/decision', body)).status, 200);
+  await first.close();
+  const file = join(dataDir, PROVIDERS_FILE);
+  const old = JSON.parse(readFileSync(file, 'utf8')) as { decision: { preset: string } };
+  old.decision.preset = 'litellm';
+  writeFileSync(file, JSON.stringify(old));
+
+  const again = await startApp(dataDir, { keyStore: createIpcKeyStore(vault.channel()), cloudBaseUrl: 'http://127.0.0.1:9/v1' });
+  t.after(() => again.close());
+  assert.equal(decisionIn((await again.get('/api/providers/config')).body).configured, false);
+  assert.equal(again.desk.decision.current(), null);
+  assert.ok(again.logs.some(line => line.includes('"settings-read"') && line.includes('"ok":false')));
+  const saved = await again.post('/api/providers/config/decision', { ...body, apiKey: undefined });
+  assert.equal(saved.status, 422, 'no saved key is kept for an entry that was ignored');
+  assert.equal((await again.post('/api/providers/config/decision', body)).status, 200, 'a new save writes a valid entry');
+  assert.equal((JSON.parse(readFileSync(file, 'utf8')) as { decision: { preset: string } }).decision.preset, 'custom');
 });

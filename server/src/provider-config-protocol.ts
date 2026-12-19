@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { API_ENGINE_KINDS, type ApiEngineKind } from './protocol.js';
-import { BEDROCK_REGION_CODES, COMPATIBLE_PRESET_IDS } from './provider-presets.js';
+import { BEDROCK_REGION_CODES, COMPATIBLE_PRESET_IDS, DECISION_PRESET_IDS } from './provider-presets.js';
 
 /** The contract of `/api/providers/config*` and `/api/providers/oauth/xai/*`, shared by the server and the PC page. It never carries a key or a token back. */
 
@@ -33,8 +33,7 @@ export const DecisionViewSchema = z.strictObject({
   configured: z.boolean(),
   source: z.enum(PROVIDER_CONFIG_SOURCES).nullable(),
   persistent: z.boolean(),
-  preset: z.enum(COMPATIBLE_PRESET_IDS).optional(),
-  region: z.enum(BEDROCK_REGION_CODES).optional(),
+  preset: z.enum(DECISION_PRESET_IDS).optional(),
   baseUrl: z.string().optional(),
   model: z.string().optional(),
   /** True when the capture of the page may leave the PC with the question. */
@@ -76,10 +75,9 @@ export const ProviderRemoveSchema = z.strictObject({ provider: z.enum(API_ENGINE
 
 /** Saves the decision model. Its key may stay empty only to keep the key saved for the same address. */
 export const DecisionInputSchema = z.strictObject({
-  preset: z.enum(COMPATIBLE_PRESET_IDS),
-  /** Required by an editable preset. A locked preset may repeat its own address, never another. */
+  preset: z.enum(DECISION_PRESET_IDS),
+  /** Required by `custom`. OpenRouter may repeat its own address, never another. */
   baseUrl: z.string().max(2048).optional(),
-  region: z.enum(BEDROCK_REGION_CODES).optional(),
   model: z.string().max(200),
   apiKey: z.string().max(1024).optional(),
   screenshots: z.boolean(),
@@ -88,7 +86,7 @@ export type DecisionInput = z.infer<typeof DecisionInputSchema>;
 
 /**
  * The answer of « Vérifier »: one request with a fixed fictitious page. `model` is null when no valid answer came back.
- * `correct`: the model picked the page's right target.
+ * `correct`: the model picked the page's right target. `confidence`: the probability of its pick, null without a pick.
  */
 export const DecisionCheckReplySchema = z.strictObject({
   ok: z.literal(true),
@@ -96,6 +94,7 @@ export const DecisionCheckReplySchema = z.strictObject({
   model: z.string().nullable(),
   valid: z.boolean(),
   correct: z.boolean(),
+  confidence: z.number().min(0).max(1).nullable(),
   failure: z.enum(['timeout', 'http', 'schema', 'aborted']).nullable(),
 });
 export type DecisionCheck = Omit<z.infer<typeof DecisionCheckReplySchema>, 'ok'>;

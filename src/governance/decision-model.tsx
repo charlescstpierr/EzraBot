@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useState } from "react";
 import { KeyRound, RefreshCw, Trash2 } from "lucide-react";
 import type {
   DecisionCheck,
@@ -7,9 +7,10 @@ import type {
   ProvidersConfigView,
 } from "../../server/src/provider-config-protocol";
 import {
-  BEDROCK_REGIONS,
-  COMPATIBLE_PRESET_IDS,
-  COMPATIBLE_PRESETS,
+  DECISION_DEFAULT_MODEL,
+  DECISION_PRESET_IDS,
+  presetAddress,
+  type DecisionPresetId,
 } from "../../server/src/provider-presets";
 import {
   checkDecisionModel,
@@ -22,20 +23,24 @@ const FAILURES: Record<NonNullable<DecisionCheck["failure"]>, string> = {
   timeout: "Pas de réponse en 2 secondes.",
   http: "Le service a refusé la requête ou ne répond pas. Vérifiez la clé, l’adresse et le modèle.",
   schema:
-    "La réponse ne respecte pas le schéma attendu. Essayez un autre modèle.",
+    "La réponse ne suit pas le format de l’API Decisions. Vérifiez l’adresse et le modèle.",
   aborted: "La vérification a été interrompue.",
 };
 
 type Run = (work: () => Promise<string>) => void;
 
-/** Reads the form: the preset, its Region, its address, the model, the key if typed, and the capture option. */
+const PRESET_LABELS: Record<DecisionPresetId, string> = {
+  openrouter: "OpenRouter",
+  custom: "Personnalisé",
+};
+
+/** Reads the form: the preset, its address, the model, the key if typed, and the capture option. */
 function readForm(form: HTMLFormElement): DecisionInput {
   const field = (name: string) =>
     (form.elements.namedItem(name) as HTMLInputElement | null)?.value.trim() ??
     "";
   const preset =
-    COMPATIBLE_PRESET_IDS.find((id) => id === field("preset")) ?? "custom";
-  const region = BEDROCK_REGIONS.find((r) => r.code === field("region"))?.code;
+    DECISION_PRESET_IDS.find((id) => id === field("preset")) ?? "custom";
   const apiKey = field("apiKey");
   const capture = form.elements.namedItem(
     "screenshots",
@@ -43,7 +48,6 @@ function readForm(form: HTMLFormElement): DecisionInput {
   return {
     preset,
     ...(field("baseUrl") ? { baseUrl: field("baseUrl") } : {}),
-    ...(region ? { region } : {}),
     model: field("model"),
     ...(apiKey ? { apiKey } : {}),
     screenshots: capture?.checked ?? false,
@@ -51,18 +55,16 @@ function readForm(form: HTMLFormElement): DecisionInput {
 }
 
 /**
- * The decision model: an OpenAI-compatible service, its key and its model, apart from the chat engines. Later browser
- * tools ask it to pick one target in a closed list. Off by default. « Vérifier » sends one fictitious page, never the
- * person's data. `fields` draws the preset, address and model fields of the gateway card.
+ * The decision model: a service of OpenRouter's Decisions API, its key and its model, apart from the chat engines. Later
+ * browser tools ask it to pick one target in a closed list. Off by default. « Vérifier » sends one fictitious page,
+ * never the person's data.
  */
 export function DecisionCard({
   entry,
   onView,
-  fields,
 }: {
   entry: DecisionView;
   onView: (view: ProvidersConfigView) => void;
-  fields: (busy: boolean, onDestinationChange: () => void) => ReactNode;
 }) {
   const [busy, setBusy] = useState(false),
     [error, setError] = useState(""),
@@ -96,7 +98,6 @@ export function DecisionCard({
         <DecisionForm
           entry={entry}
           busy={busy}
-          fields={fields}
           onSave={(input) =>
             run(async () => {
               onView(await saveDecisionModel(input));
@@ -143,8 +144,9 @@ function DecisionIntro({ entry }: { entry: DecisionView }) {
         <SourceBadge source={entry.source} />
       </h3>
       <p className="ez-gov-hint">
-        Un petit modèle rapide qui choisit une cible dans une liste fermée pour
-        les outils du navigateur. Il ne sert pas au chat et ne remplace aucun
+        Un modèle qui choisit une cible dans une liste fermée pour les outils du
+        navigateur. Par défaut : Gemini Decision 2 de Google, par l’API
+        Decisions d’OpenRouter. Il ne sert pas au chat et ne remplace aucun
         fournisseur. Facturé par le service choisi.
       </p>
       <p className="notice" role="note" aria-label="Données envoyées">
@@ -169,10 +171,7 @@ function DecisionSummary({
   check: DecisionCheck | null;
   onVerify: () => void;
 }) {
-  const preset =
-    entry.preset && entry.preset !== "custom"
-      ? `${COMPATIBLE_PRESETS[entry.preset].label} · `
-      : "";
+  const preset = entry.preset === "openrouter" ? "OpenRouter · " : "";
   return (
     <>
       <p className="ez-gov-figure">
@@ -198,12 +197,10 @@ function DecisionSummary({
 function DecisionForm({
   entry,
   busy,
-  fields,
   onSave,
 }: {
   entry: DecisionView;
   busy: boolean;
-  fields: (busy: boolean, onDestinationChange: () => void) => ReactNode;
   onSave: (input: DecisionInput) => void;
 }) {
   const [keyGen, setKeyGen] = useState(0);
@@ -222,7 +219,12 @@ function DecisionForm({
         onSave(input);
       }}
     >
-      {fields(busy, () => setKeyGen((n) => n + 1))}
+      <DecisionFields
+        key={entry.preset ?? ""}
+        entry={entry}
+        busy={busy}
+        onDestinationChange={() => setKeyGen((n) => n + 1)}
+      />
       <label className="ez-gov-hint ez-gov-field">
         {entry.configured
           ? "Nouvelle clé API (facultatif)"
@@ -259,6 +261,90 @@ function DecisionForm({
         <KeyRound size={15} aria-hidden="true" />
       </button>
     </form>
+  );
+}
+
+/**
+ * The preset, the address and the model. OpenRouter shows its own address read-only; « Personnalisé » takes the address
+ * of a proxy that speaks the Decisions API. The model starts with Gemini Decision 2. Its parent remounts it when the
+ * saved preset changes.
+ */
+function DecisionFields({
+  entry,
+  busy,
+  onDestinationChange,
+}: {
+  entry: DecisionView;
+  busy: boolean;
+  onDestinationChange: () => void;
+}) {
+  const [preset, setPreset] = useState<DecisionPresetId>(
+    entry.preset ?? "openrouter",
+  );
+  const locked = presetAddress(preset, undefined);
+  return (
+    <>
+      <label className="ez-gov-hint ez-gov-field">
+        Préréglage
+        <select
+          name="preset"
+          value={preset}
+          disabled={busy}
+          onChange={(event) => {
+            setPreset(event.target.value === "openrouter" ? "openrouter" : "custom");
+            onDestinationChange();
+          }}
+        >
+          {DECISION_PRESET_IDS.map((id) => (
+            <option key={id} value={id}>
+              {PRESET_LABELS[id]}
+            </option>
+          ))}
+        </select>
+      </label>
+      <label className="ez-gov-hint ez-gov-field">
+        Adresse du service
+        {locked ? (
+          <input
+            name="baseUrl"
+            type="text"
+            readOnly
+            value={locked}
+            disabled={busy}
+          />
+        ) : (
+          <input
+            key={`${preset}:${entry.baseUrl ?? ""}`}
+            name="baseUrl"
+            type="text"
+            inputMode="url"
+            autoComplete="off"
+            spellCheck={false}
+            required
+            maxLength={2048}
+            placeholder="https://proxy.example/api/v1"
+            defaultValue={entry.preset === preset ? (entry.baseUrl ?? "") : ""}
+            disabled={busy}
+            onInput={onDestinationChange}
+          />
+        )}
+      </label>
+      <label className="ez-gov-hint ez-gov-field">
+        Modèle (identifiant du service)
+        <input
+          key={entry.model ?? ""}
+          name="model"
+          type="text"
+          autoComplete="off"
+          spellCheck={false}
+          maxLength={200}
+          required
+          placeholder={DECISION_DEFAULT_MODEL}
+          defaultValue={entry.model ?? DECISION_DEFAULT_MODEL}
+          disabled={busy}
+        />
+      </label>
+    </>
   );
 }
 
@@ -334,11 +420,19 @@ function DecisionRemoval({
 }
 
 function DecisionCheckLine({ check }: { check: DecisionCheck }) {
-  const model = check.model ?? "inconnu";
+  // Rounded down: a pick at 99.7 % never shows as a certain 100 %.
+  const confidence =
+    check.confidence === null
+      ? ""
+      : ` · confiance ${Math.floor(check.confidence * 100)} %`;
+  const answered = `en ${check.ms} ms${confidence} · modèle ${check.model ?? "inconnu"}.`;
   let text = `${FAILURES[check.failure ?? "schema"]} (${check.ms} ms)`;
-  if (check.correct) text = `Bonne cible choisie en ${check.ms} ms · modèle ${model}.`;
+  if (check.correct) text = `Bonne cible choisie ${answered}`;
   else if (check.valid)
-    text = `Réponse conforme, mais pas la bonne cible, en ${check.ms} ms · modèle ${model}. Essayez un autre modèle.`;
+    text =
+      check.confidence === null
+        ? `Le modèle s’est abstenu ${answered}`
+        : `Réponse conforme, mais pas la bonne cible, ${answered}`;
   return (
     <p
       className={check.correct ? "ez-gov-hint" : "notice"}

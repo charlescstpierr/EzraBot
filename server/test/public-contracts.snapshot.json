@@ -887,6 +887,7 @@
         "DecisionCheck": "export type DecisionCheck = Omit<z.infer<typeof DecisionCheckReplySchema>, \"ok\">;",
         "DecisionCheckReply": "export type DecisionCheckReply = { status: number; body: z.infer<typeof DecisionCheckReplySchema> | { ok: false; message: string; }; };",
         "DecisionInput": "export type DecisionInput = z.infer<typeof DecisionInputSchema>;",
+        "DecisionPresetId": "export type DecisionPresetId = (typeof DECISION_PRESET_IDS)[number];",
         "DecisionView": "export type DecisionView = z.infer<typeof DecisionViewSchema>;",
         "ProviderConfigInput": "export type ProviderConfigInput = z.infer<typeof ProviderConfigInputSchema>;",
         "ProviderConfigSource": "export type ProviderConfigSource = (typeof PROVIDER_CONFIG_SOURCES)[number];",
@@ -1055,6 +1056,11 @@
           "privatemode",
           "bedrock",
           "litellm",
+          "custom"
+        ],
+        "DECISION_DEFAULT_MODEL": "google/gemini-decision-2",
+        "DECISION_PRESET_IDS": [
+          "openrouter",
           "custom"
         ],
         "DecisionCheckReplySchema": "[zod DecisionCheckReplySchema]",
@@ -18362,6 +18368,18 @@
     "DecisionCheckReplySchema": {
       "additionalProperties": false,
       "properties": {
+        "confidence": {
+          "anyOf": [
+            {
+              "maximum": 1,
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "correct": {
           "type": "boolean"
         },
@@ -18401,6 +18419,7 @@
         }
       },
       "required": [
+        "confidence",
         "correct",
         "failure",
         "model",
@@ -18428,35 +18447,7 @@
         "preset": {
           "enum": [
             "openrouter",
-            "trustedrouter",
-            "privatemode",
-            "bedrock",
-            "litellm",
             "custom"
-          ],
-          "type": "string"
-        },
-        "region": {
-          "enum": [
-            "us-east-1",
-            "us-west-2",
-            "ca-central-1",
-            "sa-east-1",
-            "eu-central-1",
-            "eu-central-2",
-            "eu-north-1",
-            "eu-south-1",
-            "eu-south-2",
-            "eu-west-1",
-            "eu-west-2",
-            "eu-west-3",
-            "ap-northeast-1",
-            "ap-northeast-2",
-            "ap-northeast-3",
-            "ap-south-1",
-            "ap-south-2",
-            "ap-southeast-1",
-            "ap-southeast-2"
           ],
           "type": "string"
         },
@@ -18489,35 +18480,7 @@
         "preset": {
           "enum": [
             "openrouter",
-            "trustedrouter",
-            "privatemode",
-            "bedrock",
-            "litellm",
             "custom"
-          ],
-          "type": "string"
-        },
-        "region": {
-          "enum": [
-            "us-east-1",
-            "us-west-2",
-            "ca-central-1",
-            "sa-east-1",
-            "eu-central-1",
-            "eu-central-2",
-            "eu-north-1",
-            "eu-south-1",
-            "eu-south-2",
-            "eu-west-1",
-            "eu-west-2",
-            "eu-west-3",
-            "ap-northeast-1",
-            "ap-northeast-2",
-            "ap-northeast-3",
-            "ap-south-1",
-            "ap-south-2",
-            "ap-southeast-1",
-            "ap-southeast-2"
           ],
           "type": "string"
         },
