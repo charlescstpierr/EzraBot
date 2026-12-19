@@ -18061,6 +18061,10 @@
                 {
                   "const": 15,
                   "type": "number"
+                },
+                {
+                  "const": 16,
+                  "type": "number"
                 }
               ]
             },

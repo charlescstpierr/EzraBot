@@ -441,7 +441,7 @@ const AUTO = /Ajoute spontanément un visuel intégré/;
 
 test('a chat turn learns the visual format, proposes visuals unless the person turned them off, and keeps deliverables apart', () => {
   const auto = composeContext(contextSource());
-  assert.equal(auto.plan.policyVersion, 15);
+  assert.equal(auto.plan.policyVersion, 16);
   assert.deepEqual(ContextPlanSchema.parse(JSON.parse(JSON.stringify(auto.plan))), auto.plan);
   assert.match(auto.turn.baseInstructions, FORMAT);
   assert.match(auto.turn.baseInstructions, AUTO);
