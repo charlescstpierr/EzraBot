@@ -1039,8 +1039,8 @@ test('on a dense page, the scroll report lists first the targets the step just r
     const view = scrollView(down.reply);
     assert.deepEqual([view.from, view.to], [0, 600]);
     assert.equal(view.truncated, true, 'the 25 links already in view and the new button do not all fit');
-    const suite = view.targets.find(t => t.name === 'Suite du dossier');
-    assert.ok(suite, `the button the step revealed is in the report: ${JSON.stringify(view.targets.map(t => t.name))}`);
+    const [suite] = view.targets;
+    assert.equal(suite?.name, 'Suite du dossier', `the button the step revealed comes first: ${JSON.stringify(view.targets.map(t => t.name))}`);
     const click = await approveShown(registry, id, d.call('browser_session_click', { sessionId: id, x: suite.x, y: suite.y }));
     assert.equal(click.reply.success, true, click.reply.text);
     assert.match(await pageText(registry, id), /effet=suite1/);
