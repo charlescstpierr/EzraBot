@@ -3,8 +3,8 @@ import { PassThrough } from 'node:stream';
 import test from 'node:test';
 import type { Lookup } from '../src/browser-sandbox.js';
 import {
-  BROWSER_SESSION_LABEL, createBrowserSessionRegistry, podmanSessionDriver, type BrowserSessionRegistry, type BrowserSessionRegistryOptions, type Frame, type SessionDriver,
-  type SessionPage, type SessionResult,
+  BROWSER_SESSION_LABEL, createBrowserSessionRegistry, podmanSessionDriver, type BrowserSessionRegistry, type BrowserSessionRegistryOptions, type Frame, type GestureRequest,
+  type Gestured, type Scrolled, type SessionDriver, type SessionPage, type SessionResult,
 } from '../src/browser-session.js';
 import type { Podman, PodmanChannel, PodmanResult } from '../src/sandbox.js';
 import { NOT_SENT, approvedGesture, askClick, bindAny, gestureLabel } from './fixtures/fake-session-driver.js';
@@ -581,4 +581,54 @@ test('the final guard runs once, after the last wait: a desk that refuses then, 
   assert.equal(code(await registry.perform('s1', Object.freeze({ approvalId: 'x' }), () => { asked += 1; return true; })), 'stale_target');
   assert.equal(asked, 1, 'a spent token never reaches the guard');
   assert.deepEqual(gestures(fake), []);
+});
+
+test('a scroll checks its direction, shows it to the PC on the bound page, and answers where the page stopped; a page that moved refuses it', async () => {
+  const fake = fakeDriver();
+  const view: Scrolled = { from: 0, to: 600, max: 1600, targets: [{ role: 'button', name: 'Confirmer', x: 640, y: 430 }], truncated: false };
+  let answer: Gestured = { sent: true, scrolled: view };
+  const driver: SessionDriver = {
+    ...fake.driver,
+    async start(input) {
+      const started = await fake.driver.start(input);
+      if (!started.ok) return started;
+      const page: SessionPage = {
+        ...started.value,
+        inspect: async request => ({
+          ok: true,
+          value: { found: true, target: { role: 'document', name: 'Catalogue', context: 'Position 0 px sur 1600 px ; le pas fait 600 px.', box: { x: 0, y: 0, width: 1280, height: 800 }, ref: request } },
+        }),
+        gesture: async (_target, request, go) => {
+          if (!go()) return NOT_SENT;
+          fake.calls.push(`${request.action} ${'direction' in request ? request.direction : ''}`);
+          return { ok: true, value: answer };
+        },
+      };
+      return { ok: true, value: page };
+    },
+  };
+  const registry = createBrowserSessionRegistry({ driver, lookup: PUBLIC });
+  await opened(registry, 's1');
+  const sideways = { action: 'scroll', direction: 'left' } as unknown as GestureRequest;
+  assert.equal(code(await registry.inspect('s1', sideways)), 'bad_input', 'only up or down');
+  const scroll = async (direction: 'up' | 'down') => {
+    const proposal = await registry.inspect('s1', { action: 'scroll', direction });
+    assert.ok(proposal.ok, JSON.stringify(proposal));
+    const asking = registry.askApproval('s1', proposal.value);
+    const shown = registry.info('s1')!.approval!;
+    assert.deepEqual([shown.action, shown.detail, shown.target.role], ['scroll', `Faire défiler la page « Catalogue » vers le ${direction === 'down' ? 'bas' : 'haut'}`, 'document']);
+    registry.decideApproval('s1', shown.id, true);
+    const token = await asking;
+    return token.ok ? registry.perform('s1', token.value, () => true) : token;
+  };
+  const moved = await scroll('down');
+  assert.deepEqual(moved, { ok: true, value: view }, 'the page answers where it stopped, with its visible targets');
+  answer = { sent: false, reason: 'a changé d’adresse ou de position depuis la demande au PC' };
+  const drifted = await scroll('up');
+  assert.equal(code(drifted), 'stale_target');
+  assert.match(drifted.ok ? '' : drifted.message, /^La page a changé d’adresse ou de position depuis la demande au PC\. Rien n’a été fait\.$/);
+  assert.deepEqual(fake.calls.filter(call => call.startsWith('scroll')), ['scroll down', 'scroll up']);
+  answer = { sent: true };
+  const clicked = await approvedClick(registry, 's1');
+  assert.deepEqual(await registry.perform('s1', clicked, () => true), { ok: true, value: null }, 'a click answers no position');
 });

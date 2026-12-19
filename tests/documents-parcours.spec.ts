@@ -1256,7 +1256,7 @@ test("continuité29 garde le travail après rechargement et attribue les coupes 
   ).toBeVisible();
   await page.getByText("Historique et détails", { exact: true }).click();
   await page.getByText("Diagnostic du dernier appel", { exact: true }).click();
-  await expect(page.getByText(/politique (11|12|13|14|15)/)).toBeVisible();
+  await expect(page.getByText(/politique (11|12|13|14|15|16)/)).toBeVisible();
   if (!process.env.CONTINUITY_BASELINE) {
     for (const name of ["Ana", "Bob", "Cyd"])
       await expect(page.locator("dl.ez-doc-facts")).toContainText(name);

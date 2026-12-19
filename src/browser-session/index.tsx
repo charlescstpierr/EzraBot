@@ -461,7 +461,7 @@ function FreeSessionCard({
           type="button"
           className="outline"
           aria-disabled={attaching}
-          title="Le Bot de ce fil pourra lire cette page. Il demandera votre accord avant chaque clic ou saisie."
+          title="Le Bot de ce fil pourra lire cette page. Il demandera votre accord avant chaque défilement, clic ou saisie."
           onClick={() => void attach()}
         >
           Confier à ce fil

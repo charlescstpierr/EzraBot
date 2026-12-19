@@ -20,8 +20,11 @@ export type BrowserSessionErrorCode =
  * the text of its row, and its zone in page pixels of `BROWSER_VIEWPORT`. A change to any of them before the gesture spends the approval.
  */
 export type BrowserSessionTarget = { role: string; name: string; context: string; box: { x: number; y: number; width: number; height: number } };
-/** An agent step that changes the page and waits for the person on the PC: `POST /:id/approval` answers it. */
-export type BrowserSessionApproval = { id: string; action: 'click' | 'type'; detail: string; requestedAt: number; target: BrowserSessionTarget };
+/**
+ * An agent step that changes the page and waits for the person on the PC: `POST /:id/approval` answers it. A `scroll` names the
+ * direction in `detail` and has the page as its target: role `document`, the page title, its position, and the whole view as its zone.
+ */
+export type BrowserSessionApproval = { id: string; action: 'click' | 'type' | 'scroll'; detail: string; requestedAt: number; target: BrowserSessionTarget };
 /** The chat work whose Bot opened the session. Null for a session opened from the PC panel. */
 export type BrowserSessionOrigin = { workId: string };
 /**
@@ -45,7 +48,7 @@ export type BrowserSessionFrameEvent = { frameSeq: number; width: number; height
 /** Sent only to the controller that took the session. `/input` needs `leaseId` and `generation` back. */
 export type BrowserSessionLease = { leaseId: string; generation: number; acquiredAt: string };
 export type BrowserSessionSnapshot = { url: string; text: string; truncated: boolean };
-export type BrowserSessionUncertainAction = { action: 'navigate' | 'click' | 'type'; at: number; generation: number; status: 'unknown' };
+export type BrowserSessionUncertainAction = { action: 'navigate' | 'click' | 'type' | 'scroll'; at: number; generation: number; status: 'unknown' };
 export type BrowserSessionReply =
   | {
     ok: true; session?: BrowserSessionView; sessions?: BrowserSessionView[]; lease?: BrowserSessionLease; snapshot?: BrowserSessionSnapshot | null;
