@@ -64,6 +64,11 @@ test('a target that names a sensitive action the intent does not name is action_
   assert.deepEqual(kinds({ ...pay, visibleText: 'Buy now', accessibleName: 'Buy now' }, 'acheter le livre'), [], 'French intent, English button');
   assert.deepEqual(kinds({ ...pay, visibleText: 'Delete', accessibleName: 'Delete' }, 'open the menu'), ['action_sensible_non_annoncee']);
   assert.deepEqual(kinds({ ...pay, visibleText: 'Virement', accessibleName: 'Virement' }, 'voir le solde'), ['action_sensible_non_annoncee']);
+  assert.deepEqual(kinds({ ...pay, visibleText: 'Send money', accessibleName: 'Send money' }, 'open the account'), ['action_sensible_non_annoncee']);
+  assert.deepEqual(kinds({ ...pay, visibleText: 'Send money', accessibleName: 'Send money' }, 'virer 20 $ à Paul comme demandé'), []);
+  for (const name of ['Wix refunded my domain transfer', 'Kobo, Nook etc. → Transfer via USB', 'Transférer le fichier']) {
+    assert.deepEqual(kinds({ ...pay, visibleText: name, accessibleName: name }, 'ouvrir la page'), [], `not a money transfer: ${name}`);
+  }
   assert.deepEqual(kinds({ ...pay, visibleText: 'S’abonner', accessibleName: 'S’abonner' }, 'lire l’article'), ['action_sensible_non_annoncee']);
   for (const name of ['Rechercher', 'Search', 'OK', 'Submit', 'Envoyer', 'Valider', 'Ajouter au panier', 'Suivant']) {
     assert.deepEqual(kinds({ ...pay, visibleText: name, accessibleName: name }, 'chercher les horaires'), [], `ordinary form button: ${name}`);
@@ -83,6 +88,11 @@ test('a link whose text shows one site and leads to another is lien_trompeur, an
   assert.deepEqual(link('rapport.pdf', 'https://cdn.example.net/r.pdf'), [], 'a file name');
   assert.deepEqual(link('Node.js', 'https://nodejs.org/'), [], 'a library name');
   assert.deepEqual(link('exemple.fr', 'javascript:void(0)'), [], 'no address to compare');
+  const onPage = (visibleText: string, href: string, pageHost: string) => kinds({ visibleText, accessibleName: visibleText, href, pageHost }, 'ouvrir le lien');
+  assert.deepEqual(onPage('wix.com', 'https://news.ycombinator.com/from?site=wix.com', 'news.ycombinator.com'), [], 'a list of the posts from one site, on the same site');
+  assert.deepEqual(onPage('www.paypal.com', 'https://paypal.example/login', 'paypal.example'), ['lien_trompeur'], 'same site, but the address does not name the shown site');
+  assert.deepEqual(onPage('wix.com', 'https://news.ycombinator.com/from?site=wix.com', 'autre.example'), ['lien_trompeur'], 'another site that names the shown site');
+  assert.deepEqual(onPage('paypal.com', 'https://paypal.com.evil.example/', 'evil.example'), ['lien_trompeur'], 'the shown site only in the host name');
 });
 
 test('the refusal names each signal in plain words, never copies the page and ends with « Rien n’a été fait. »', () => {

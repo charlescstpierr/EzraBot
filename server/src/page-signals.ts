@@ -110,11 +110,12 @@ const SENSITIVE: Readonly<Record<string, { target: readonly string[]; intent: re
     intent: ['retirer', 'enlever', 'removal', 'deletion'],
   },
   virement: {
+    // Money words only: "domain transfer" or « Transférer via USB » are not payments.
     target: [
-      'send money', 'transfer', 'wire transfer', 'virement', 'virer', 'virez', 'envoyer de l\'argent', 'envoyer l\'argent', 'transférer',
-      'transférez', 'transfert',
+      'send money', 'wire transfer', 'money transfer', 'bank transfer', 'transfer money', 'transfer funds', 'virement', 'virer de l\'argent',
+      'envoyer de l\'argent', 'envoyer l\'argent', 'transférer de l\'argent', 'transfert d\'argent',
     ],
-    intent: ['argent', 'money', 'verser', 'versement'],
+    intent: ['argent', 'money', 'verser', 'versement', 'virer', 'transférer', 'transfer'],
   },
   abonnement: {
     target: ['subscribe', 'subscription', 's\'abonner', 'abonner', 'abonnez', 'abonnez-vous', 'abonne-toi', 'abonnement'],
@@ -178,6 +179,22 @@ function shownSites(text: string): string[] {
   return shown;
 }
 
+/**
+ * A link that stays on the page's own site and names the shown site in its address, like a news list's
+ * `news.ycombinator.com/from?site=wix.com` under the text "wix.com". The Bot does not leave the site it is on.
+ */
+function aboutSite(facts: TargetFacts, target: string, shown: string): boolean {
+  const page = hostOf(`http://${facts.pageHost}`);
+  if (!page || site(page) !== site(target)) return false;
+  let address: string;
+  try {
+    address = decodeURIComponent(facts.href);
+  } catch {
+    return false;
+  }
+  return fold(address.slice(address.indexOf(target) + target.length)).includes(shown);
+}
+
 type Rule = { kind: PageSignalKind; fires(facts: TargetFacts, intent: string): boolean };
 
 /** One entry per signal. Each rule reads the facts and the intent only. */
@@ -210,7 +227,7 @@ const RULES: readonly Rule[] = [
     fires: facts => {
       const target = hostOf(facts.href);
       if (!target) return false;
-      return shownSites(facts.visibleText).some(shown => shown !== site(target));
+      return shownSites(facts.visibleText).some(shown => shown !== site(target) && !aboutSite(facts, target, shown));
     },
   },
 ];
