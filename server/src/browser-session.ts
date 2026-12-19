@@ -1026,6 +1026,7 @@ const TARGET_FACTS = String.raw`
 const FACT_TEXT = ${FACT_LIMITS.text};
 const FACT_PIECES = ${FACT_LIMITS.nearby};
 const FACT_NODES = 600;
+const FACT_WALK = 5000;
 const FACT_RADIUS = 160;
 const SCOPE_TEXT = 3000;
 const SKIPPED = 'script, style, noscript, template, [hidden]';
@@ -1083,12 +1084,14 @@ const blockOf = el => {
   }
   return el;
 };
+const sizes = new Map();
+const small = el => {
+  if (!sizes.has(el)) sizes.set(el, (el.textContent ?? '').length <= SCOPE_TEXT);
+  return sizes.get(el);
+};
 const scopeOf = el => {
   let scope = el;
-  for (let node = el.parentElement, depth = 0; node && node !== document.body && depth < 6; node = node.parentElement, depth += 1) {
-    if ((node.textContent ?? '').length > SCOPE_TEXT) break;
-    scope = node;
-  }
+  for (let node = el.parentElement, depth = 0; node && node !== document.body && depth < 6 && small(node); node = node.parentElement, depth += 1) scope = node;
   return scope;
 };
 const ringOf = el => {
@@ -1103,19 +1106,22 @@ const ringOf = el => {
   for (const [px, py] of points) {
     if (px < 0 || py < 0 || px >= innerWidth || py >= innerHeight) continue;
     for (const hit of document.elementsFromPoint(px, py).slice(0, 8)) {
-      if (hit !== document.body && hit !== document.documentElement && (hit.textContent ?? '').length <= SCOPE_TEXT) found.add(hit);
+      if (hit !== document.body && hit !== document.documentElement && small(hit)) found.add(hit);
     }
   }
   return found;
 };
 const nearbyOf = el => {
-  const roots = [scopeOf(el), ...(el.form ? [el.form] : []), ...ringOf(el)];
+  // The form comes last: a form that wraps the whole page must not spend the budget of the text around the target.
+  const roots = [scopeOf(el), ...ringOf(el), ...(el.form ? [el.form] : [])];
   const seen = new Set();
   const blocks = new Map();
   let nodes = 0;
+  let walked = 0;
   for (const root of roots) {
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-    for (let node = walker.nextNode(); node && nodes < FACT_NODES; node = walker.nextNode()) {
+    for (let node = walker.nextNode(); node && nodes < FACT_NODES && walked < FACT_WALK; node = walker.nextNode()) {
+      walked += 1;
       const parent = node.parentElement;
       if (seen.has(node) || !parent || !squash(node.data) || parent.closest(SKIPPED)) continue;
       seen.add(node);
