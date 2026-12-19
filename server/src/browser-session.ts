@@ -54,7 +54,7 @@ export type PageInput = Exclude<HumanInput, { kind: 'clipboard' }>;
 export type Lease = { leaseId: string; controllerId: string; generation: number; acquiredAt: string };
 export type LeaseProof = { leaseId: string; generation: number };
 /** An agent action whose effect on the page is not known. Nothing replays it. */
-export type UncertainAction = { action: 'navigate' | 'click' | 'type'; at: number; generation: number; status: 'unknown' };
+export type UncertainAction = { action: 'navigate' | GestureRequest['action']; at: number; generation: number; status: 'unknown' };
 /** `true` once the agent confirms it stopped. `false`, a throw or `'unknown'` refuses control. */
 export type ConfirmAgentPause = (input: { sessionId: string; controllerId: string }) => Promise<boolean | 'unknown'>;
 export type TakeoverRequest = { controllerId: string; confirmAgentPause?: ConfirmAgentPause; pauseTimeoutMs?: number };
@@ -64,15 +64,18 @@ export type Released = { session: SessionInfo; snapshot: PageText | null; uncert
 export type PageText = { url: string; text: string; truncated: boolean };
 /** Where the agent points. The driver resolves it to one node of the main document, or refuses: it is never a place to click blindly. */
 export type TargetHint = { selector: string } | { x: number; y: number } | { focused: true };
-export type GestureRequest = { action: 'click'; hint: TargetHint } | { action: 'type'; hint: TargetHint; text: string };
+export type GestureRequest =
+  | { action: 'click'; hint: TargetHint } | { action: 'type'; hint: TargetHint; text: string } | { action: 'scroll'; direction: 'up' | 'down' };
 export type TargetBox = { x: number; y: number; width: number; height: number };
 /** The node the person approves, as the PC shows it: role and name from Chromium's accessibility tree, its row and its zone. */
 export type ApprovalTarget = { role: string; name: string; context: string; box: TargetBox };
 /** The one node a hint named. `ref` belongs to the driver that bound it and means nothing to anyone else. */
 export type PageTarget = ApprovalTarget & { ref: unknown };
 export type Inspected = { found: true; target: PageTarget } | { found: false; reason: string };
+export type VisibleTarget = { role: 'button' | 'link'; name: string; x: number; y: number };
+export type Scrolled = { from: number; to: number; max: number; targets: VisibleTarget[]; truncated: boolean };
 /** `sent: false`: the gesture stopped before anything reached the page. */
-export type Gestured = { sent: true } | { sent: false; reason: string };
+export type Gestured = { sent: true; scrolled?: Scrolled } | { sent: false; reason: string };
 /** A step bound to one node, made after any wake. The person approves it at most once. */
 export type Proposal = { readonly proposalId: string };
 /** What `decideApproval` gives the waiting step when the person approves. It acts once, and never leaves the server. */
@@ -80,7 +83,7 @@ export type ApprovalToken = { readonly approvalId: string };
 /** Called once, with no wait after it, just before the gesture leaves. `false` stops the gesture. */
 export type FinalGuard = () => boolean;
 /** An agent step that changes the page and waits for the person on the PC. A session holds at most one. */
-export type AgentApproval = { id: string; action: 'click' | 'type'; detail: string; requestedAt: number; target: ApprovalTarget };
+export type AgentApproval = { id: string; action: GestureRequest['action']; detail: string; requestedAt: number; target: ApprovalTarget };
 export type Shot = { png: Buffer; width: number; height: number };
 /** The chat work whose Bot opened the session, set by the server from the turn, never from the model's arguments. */
 export type SessionOrigin = { workId: string };
@@ -104,7 +107,7 @@ export type AgentSession = {
   /** Shows the bound node on the PC and waits for the person. `ok` carries the only token that can act. */
   askApproval(proposal: Proposal, signal?: AbortSignal): Promise<SessionResult<ApprovalToken>>;
   /** Acts once on the approved node, if nothing changed since the proposal and `guard` still agrees. */
-  perform(token: ApprovalToken, guard: FinalGuard, signal?: AbortSignal): Promise<SessionResult>;
+  perform(token: ApprovalToken, guard: FinalGuard, signal?: AbortSignal): Promise<SessionResult<Scrolled | null>>;
 };
 
 type Done<T> = { ok: true; value: T } | { ok: false; code: 'failed' | 'timeout'; message: string };
@@ -198,15 +201,17 @@ const NAME_UNITS = 120;
 const CONTEXT_UNITS = 160;
 const ROLE_WORDS: Readonly<Record<string, string>> = {
   button: 'le bouton', link: 'le lien', checkbox: 'la case', radio: 'le bouton radio', textbox: 'le champ', searchbox: 'le champ de recherche',
-  combobox: 'le champ', switch: 'l’interrupteur', menuitem: 'l’élément de menu', tab: 'l’onglet',
+  combobox: 'le champ', switch: 'l’interrupteur', menuitem: 'l’élément de menu', tab: 'l’onglet', document: 'la page',
 };
 const clip = (text: string, units: number) => (text.length > units ? `${text.slice(0, units - 1)}…` : text);
 const targetWords = (target: ApprovalTarget) => {
   const role = ROLE_WORDS[target.role] ?? `l’élément ${target.role}`;
   return `${role} « ${target.name || 'sans nom'} »`;
 };
-const describe = (request: GestureRequest, target: ApprovalTarget) =>
-  request.action === 'click' ? `Cliquer sur ${targetWords(target)}` : `Saisir « ${request.text} » dans ${targetWords(target)}`;
+const describe = (request: GestureRequest, target: ApprovalTarget) => {
+  if (request.action === 'scroll') return `Faire défiler ${targetWords(target)} vers le ${request.direction === 'down' ? 'bas' : 'haut'}`;
+  return request.action === 'click' ? `Cliquer sur ${targetWords(target)}` : `Saisir « ${request.text} » dans ${targetWords(target)}`;
+};
 
 function inputProblem(input: PageInput): string | null {
   if (input.kind === 'text') return input.text.length > 0 && input.text.length <= TEXT_MAX_UNITS ? null : `Le texte compte de 1 à ${TEXT_MAX_UNITS} caractères.`;
@@ -229,6 +234,7 @@ function hintProblem(hint: TargetHint): string | null {
 }
 
 function requestProblem(request: GestureRequest): string | null {
+  if (request.action === 'scroll') return request.direction === 'up' || request.direction === 'down' ? null : 'Le sens est « up » ou « down ».';
   const long = request.action === 'type' && (request.text.length === 0 || request.text.length > TEXT_MAX_UNITS);
   if (long) return `Le texte compte de 1 à ${TEXT_MAX_UNITS} caractères.`;
   return hintProblem(request.hint);
@@ -429,7 +435,7 @@ export function createBrowserSessionRegistry(options: BrowserSessionRegistryOpti
     return ok(info(session));
   }
 
-  async function perform(session: Session, token: ApprovalToken, guard: FinalGuard, signal?: AbortSignal): Promise<SessionResult> {
+  async function perform(session: Session, token: ApprovalToken, guard: FinalGuard, signal?: AbortSignal): Promise<SessionResult<Scrolled | null>> {
     const bound = tokens.get(token);
     tokens.delete(token);
     if (!bound || bound.session !== session) return SPENT;
@@ -439,7 +445,7 @@ export function createBrowserSessionRegistry(options: BrowserSessionRegistryOpti
     session.inFlightActions += 1;
     session.lastActivityAt = now();
     try {
-      return await serial(session, async (): Promise<SessionResult> => {
+      return await serial(session, async (): Promise<SessionResult<Scrolled | null>> => {
         const late = staleness(bound);
         if (late) return late;
         if (signal?.aborted) return STOPPED;
@@ -456,7 +462,8 @@ export function createBrowserSessionRegistry(options: BrowserSessionRegistryOpti
           if (done.code === 'timeout' && stop.asked && stop.why === null) noteUncertain(session, bound.request.action);
           return done;
         }
-        return done.value.sent ? ok(undefined) : stop.why ?? fail('stale_target', `La cible ${done.value.reason}. Rien n’a été fait.`);
+        if (done.value.sent) return ok(done.value.scrolled ?? null);
+        return stop.why ?? fail('stale_target', `${bound.request.action === 'scroll' ? 'La page' : 'La cible'} ${done.value.reason}. Rien n’a été fait.`);
       });
     } finally {
       session.inFlightActions -= 1;
@@ -901,9 +908,25 @@ const Printed = z.object({ result: z.object({ value: z.object({ print: z.string(
 const NodeObject = z.object({ object: z.object({ objectId: z.string() }) });
 const Sent = z.union([z.object({ sent: z.literal(true) }), z.object({ sent: z.literal(false), reason: z.string() })]);
 const GestureReply = z.object({ result: z.object({ value: Sent }) });
+const VISIBLE_MAX = 20;
+const NAME_MAX = 80;
+const Position = z.number().int().nonnegative();
+const Shown = z.object({ role: z.enum(['button', 'link']), name: z.string().max(NAME_MAX), x: Position, y: Position });
+const ScrollSent = z.union([
+  z.object({
+    sent: z.literal(true),
+    scrolled: z.object({ from: Position, to: Position, max: Position, targets: z.array(Shown).max(VISIBLE_MAX), truncated: z.boolean() }),
+  }),
+  z.object({ sent: z.literal(false), reason: z.string() }),
+]);
+const ScrollReply = z.object({ result: z.object({ value: ScrollSent }) });
+const PagePrinted = z.object({
+  result: z.object({ value: z.union([z.object({ reason: z.string() }), z.object({ print: z.string(), name: z.string(), context: z.string(), box: Box })]) }),
+});
 
 const TARGET_CHECKS = String.raw`
-const CLICKABLE = 'button, a[href], input[type=button], input[type=submit], input[type=reset], input[type=checkbox], input[type=radio], summary';
+const BUTTONS_AND_LINKS = 'button, a[href], input[type=button], input[type=submit], input[type=reset], summary';
+const CLICKABLE = BUTTONS_AND_LINKS + ', input[type=checkbox], input[type=radio]';
 const TEXT_TYPES = new Set(['text', 'search', 'url', 'tel', 'email']);
 const isField = el => el instanceof HTMLTextAreaElement || (el instanceof HTMLInputElement && TEXT_TYPES.has(el.type));
 const problem = (el, action, hint) => {
@@ -918,7 +941,7 @@ const problem = (el, action, hint) => {
   if (box.width < 1 || box.height < 1 || !el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) return 'est masqué';
   const x = box.left + box.width / 2;
   const y = box.top + box.height / 2;
-  if (x < 0 || y < 0 || x >= innerWidth || y >= innerHeight) return 'est hors de la vue : la personne peut faire défiler la page';
+  if (x < 0 || y < 0 || x >= innerWidth || y >= innerHeight) return 'est hors de la vue : faites d’abord défiler la page';
   const hit = document.elementFromPoint(x, y);
   return hit && (hit === el || el.contains(hit)) ? null : 'est couvert par un autre élément';
 };
@@ -952,7 +975,7 @@ const print = el => JSON.stringify([
   labels(el), el.title, el.placeholder, labelText(el), el instanceof HTMLInputElement ? el.checked : null, context(el), zone(el),
 ]);`;
 
-const resolveScript = (action: GestureRequest['action'], hint: TargetHint) => `(() => {
+const resolveScript = (action: 'click' | 'type', hint: TargetHint) => `(() => {
 ${TARGET_CHECKS}
 const action = ${JSON.stringify(action)};
 const hint = ${JSON.stringify(hint)};
@@ -1000,7 +1023,69 @@ if (document.execCommand('insertText', false, text)) return { sent: true };
 return { sent: false, reason: 'refuse la saisie contrôlée : prenez la main pour la faire' };
 }`;
 
-type NodeRef = { action: GestureRequest['action']; backendNodeId: number; contextId: number; print: string; role: string; name: string };
+const PAGE_CHECKS = String.raw`
+const SCROLL_SHARE = 0.75;
+const scroller = () => document.scrollingElement ?? document.documentElement;
+const position = () => ({ y: Math.round(scroller().scrollTop), max: Math.max(0, Math.round(scroller().scrollHeight - scroller().clientHeight)) });
+const step = () => Math.floor(innerHeight * SCROLL_SHARE);
+const stuck = direction => {
+  const { y, max } = position();
+  if (max < 1) return 'ne défile pas';
+  for (const root of [document.documentElement, document.body]) {
+    if (!root) continue;
+    const { overflowY, scrollSnapType } = getComputedStyle(root);
+    if (overflowY === 'hidden' || overflowY === 'clip') return 'bloque le défilement vertical';
+    if (scrollSnapType !== 'none' && !scrollSnapType.startsWith('x')) return 'impose des points d’arrêt qui peuvent modifier le pas';
+  }
+  return direction === 'down' ? (y >= max ? 'est déjà en bas' : null) : (y <= 0 ? 'est déjà en haut' : null);
+};
+const pagePrint = () => JSON.stringify([location.href, document.title, position(), step()]);`;
+
+const VISIBLE_TARGETS = String.raw`
+const visible = () => {
+  const targets = [];
+  for (const el of document.querySelectorAll(BUTTONS_AND_LINKS)) {
+    const box = el.getBoundingClientRect();
+    const x = Math.round(box.left + box.width / 2);
+    const y = Math.round(box.top + box.height / 2);
+    if (x < 0 || y < 0 || x >= innerWidth || y >= innerHeight || problem(el, 'click', { x, y })) continue;
+    if (targets.length === ${VISIBLE_MAX}) return { targets, truncated: true };
+    const label = el.getAttribute('aria-label') || (el instanceof HTMLInputElement ? el.value : el.innerText) || el.title || '';
+    targets.push({ role: el.matches('a[href]') ? 'link' : 'button', name: label.replace(/[\s\u0000-\u001f]+/g, ' ').trim().slice(0, ${NAME_MAX}), x, y });
+  }
+  return { targets, truncated: false };
+};`;
+
+const PRINT_PAGE = `function (direction) {
+${PAGE_CHECKS}
+if (this !== document) return { reason: 'La page n’est pas le document principal.' };
+const why = stuck(direction);
+if (why) return { reason: 'La page ' + why + ' : rien ne défile vers le ' + (direction === 'down' ? 'bas' : 'haut') + '.' };
+const { y, max } = position();
+const moves = direction === 'down' ? Math.min(step(), max - y) : Math.min(step(), y);
+return {
+  print: pagePrint(), name: document.title,
+  context: 'Position ' + y + ' px sur ' + max + ' px ; le pas fait ' + moves + ' px.',
+  box: [0, 0, innerWidth, innerHeight],
+};
+}`;
+
+const SCROLL = `function (expected, direction) {
+${TARGET_CHECKS}
+${PAGE_CHECKS}
+${VISIBLE_TARGETS}
+if (this !== document) return { sent: false, reason: 'n’est plus le document principal' };
+if (pagePrint() !== expected) return { sent: false, reason: 'a changé depuis la demande au PC' };
+const why = stuck(direction);
+if (why) return { sent: false, reason: why };
+const from = position().y;
+scroller().scrollTo({ top: direction === 'down' ? from + step() : Math.max(0, from - step()), behavior: 'instant' });
+const { y: to, max } = position();
+if (to === from) return { sent: false, reason: 'n’a pas bougé' };
+return { sent: true, scrolled: { from, to, max, ...visible() } };
+}`;
+
+type NodeRef = { request: GestureRequest; backendNodeId: number; contextId: number; print: string; role: string; name: string };
 
 type Send = (method: string, params?: Record<string, unknown>) => Promise<unknown>;
 
@@ -1011,8 +1096,26 @@ async function roleAndName(send: Send, backendNodeId: number) {
   return { role: typeof node?.role?.value === 'string' ? node.role.value : '', name };
 }
 
+async function bindPage(
+  send: Send, contextId: number, refs: WeakMap<object, NodeRef>, request: Extract<GestureRequest, { action: 'scroll' }>,
+): Promise<Inspected> {
+  const { result } = expect(Resolved, await send('Runtime.evaluate', { expression: 'document', contextId }));
+  if (result.type === 'string') return { found: false, reason: 'La page n’a pas de document principal.' };
+  const { backendNodeId } = expect(Described, await send('DOM.describeNode', { objectId: result.objectId })).node;
+  const read = expect(PagePrinted, await send('Runtime.callFunctionOn', {
+    objectId: result.objectId, functionDeclaration: PRINT_PAGE, returnByValue: true, arguments: [{ value: request.direction }],
+  })).result.value;
+  if ('reason' in read) return { found: false, reason: read.reason };
+  const { print, context, box: [x, y, width, height] } = read;
+  const name = read.name.replace(/\s+/g, ' ').trim();
+  const ref = {};
+  refs.set(ref, { request, backendNodeId, contextId, print, role: 'document', name });
+  return { found: true, target: { role: 'document', name, context, box: { x, y, width, height }, ref } };
+}
+
 async function bindNode(send: Send, frameId: string, refs: WeakMap<object, NodeRef>, request: GestureRequest): Promise<Inspected> {
   const { executionContextId: contextId } = expect(World, await send('Page.createIsolatedWorld', { frameId, worldName: 'mino-geste' }));
+  if (request.action === 'scroll') return bindPage(send, contextId, refs, request);
   const { result } = expect(Resolved, await send('Runtime.evaluate', { expression: resolveScript(request.action, request.hint), contextId }));
   if (result.type === 'string') return { found: false, reason: result.value };
   const { backendNodeId } = expect(Described, await send('DOM.describeNode', { objectId: result.objectId })).node;
@@ -1026,16 +1129,23 @@ async function bindNode(send: Send, frameId: string, refs: WeakMap<object, NodeR
   const allowed = request.action === 'type' ? ['textbox', 'searchbox', 'combobox'] : ['button', 'link', 'checkbox', 'radio', 'DisclosureTriangle', 'switch'];
   if (!allowed.includes(role)) return { found: false, reason: 'Chromium ne donne pas le rôle de cet élément : il n’est pas pris en charge.' };
   const ref = {};
-  refs.set(ref, { action: request.action, backendNodeId, contextId, print, role, name });
+  refs.set(ref, { request, backendNodeId, contextId, print, role, name });
   return { found: true, target: { role, name, context, box: { x, y, width, height }, ref } };
 }
 
 async function actOnNode(send: Send, refs: WeakMap<object, NodeRef>, target: PageTarget, request: GestureRequest, go: FinalGuard): Promise<Gestured> {
   const ref = typeof target.ref === 'object' && target.ref !== null ? refs.get(target.ref) : undefined;
-  if (!ref || ref.action !== request.action) return { sent: false, reason: 'ne vient pas de cette page' };
+  if (!ref || ref.request !== request) return { sent: false, reason: 'ne correspond plus à la demande' };
   const found = await send('DOM.resolveNode', { backendNodeId: ref.backendNodeId, executionContextId: ref.contextId });
   const node = NodeObject.safeParse(found).data;
   if (!node) return { sent: false, reason: 'n’est plus dans ce document' };
+  if (request.action === 'scroll') {
+    if (!go()) return { sent: false, reason: 'n’est plus autorisée' };
+    const sent = send('Runtime.callFunctionOn', {
+      objectId: node.object.objectId, functionDeclaration: SCROLL, returnByValue: true, arguments: [{ value: ref.print }, { value: request.direction }],
+    });
+    return expect(ScrollReply, await sent).result.value;
+  }
   const seen = await roleAndName(send, ref.backendNodeId);
   if (seen.role !== ref.role || seen.name !== ref.name) return { sent: false, reason: 'a changé de rôle ou de nom depuis la demande au PC' };
   if (!go()) return { sent: false, reason: 'n’est plus autorisée' };

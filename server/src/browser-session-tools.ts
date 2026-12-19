@@ -5,12 +5,12 @@ import { BROWSER_READ_LIMITS, type BuiltinRun } from './builtin-reads.js';
 import { validateBrowserUrl } from './browser-sandbox.js';
 import {
   SESSION_ID, type AgentScope, type AgentSession, type ApprovalToken, type BrowserSessionRegistry, type ConfirmAgentPause, type FinalGuard, type GestureRequest,
-  type SessionResult,
+  type Scrolled, type SessionResult,
 } from './browser-session.js';
 import type { ToolReply, ToolSpec } from './engine.js';
 import { externalData } from './mcp-client.js';
 
-/** The desk's audited `browser.read` around the inspection a click or typing makes before it asks the PC. A refusal reads nothing. */
+/** The desk's audited `browser.read` around the inspection a gesture makes before it asks the PC. A refusal reads nothing. */
 export type Inspection = <T>(read: () => Promise<SessionResult<T>>) => Promise<SessionResult<T>>;
 /** `run` gets the desk's one-use guard, which the gesture calls after its last wait. A read ignores it. */
 export type SessionPrepared =
@@ -54,6 +54,8 @@ const ClickArgs = z.union([
   z.strictObject({ sessionId: Id, x: z.number().finite(), y: z.number().finite() }),
 ]);
 const TypeArgs = z.strictObject({ sessionId: Id, text: z.string().min(1).max(TEXT_MAX), selector: Selector.optional() });
+const ScrollArgs = z.strictObject({ sessionId: Id, direction: z.enum(['up', 'down']) });
+const SCROLL_REPLY_BYTES = 8 * 1024;
 
 const ID_SCHEMA = { type: 'string', pattern: '^[A-Za-z0-9_-]{1,64}$', description: 'Identifiant de la session.' } as const;
 const URL_SCHEMA = { type: 'string', maxLength: 2048, description: 'Adresse http ou https publique.' } as const;
@@ -79,7 +81,7 @@ const spent = (result: Extract<SessionResult, { ok: false }>, what: string): Bui
 
 /**
  * Chat tools over the registry's sessions. Opening, navigating and reading are reads of public pages.
- * A click or typing waits for the person's approval on the PC, and the registry refuses it under a takeover.
+ * A gesture waits for the person's approval on the PC, and the registry refuses it under a takeover.
  * The desk never offers these tools to an event or a mission.
  */
 export function createBrowserSessionTools(options: { registry: BrowserSessionRegistry }): BrowserSessionTools {
@@ -125,6 +127,18 @@ export function createBrowserSessionTools(options: { registry: BrowserSessionReg
     return found.ok ? { ok: true, session: found.value } : { ok: false, refusal: refused(`Refus (${what}) : ${found.message}`) };
   }
 
+  function scrolled(sessionId: string, view: Scrolled, lead: string): BuiltinRun {
+    let edge = '';
+    if (view.to >= view.max) edge = ' Le bas de la page est atteint.';
+    else if (view.to === 0) edge = ' Le haut de la page est atteint.';
+    const hint = view.targets.length
+      ? 'Relevé des boutons et liens visibles : pour en cliquer un, donne ses x et y à browser_session_click, qui le revérifie et attend l’accord du PC.'
+      : 'Aucun bouton ni lien cliquable dans la vue.';
+    const source = `browser-session:${sessionId}`;
+    const framed = externalData(source, JSON.stringify({ sessionId, ...view }), SCROLL_REPLY_BYTES);
+    return answered({ success: true, text: `${lead} Position réelle : ${view.from} → ${view.to} px sur ${view.max}.${edge} ${hint}\n${framed}` });
+  }
+
   async function propose(
     sessionId: string, session: AgentSession, request: GestureRequest, signal: AbortSignal | undefined, inspect: Inspection, what: string, done: string,
   ): Promise<SessionPrepared> {
@@ -138,7 +152,8 @@ export function createBrowserSessionTools(options: { registry: BrowserSessionReg
       ok: true,
       run: (_signal, guard) => track(sessionId, (async () => {
         const acted = await session.perform(token, guard, signal);
-        return acted.ok ? page(sessionId, session, done) : spent(acted, what);
+        if (!acted.ok) return spent(acted, what);
+        return acted.value ? scrolled(sessionId, acted.value, done) : page(sessionId, session, done);
       })()),
     };
   }
@@ -200,9 +215,29 @@ export function createBrowserSessionTools(options: { registry: BrowserSessionReg
         if (!reached.ok) return reached.refusal;
         return { ok: true, run: () => track(sessionId, page(sessionId, reached.session)) };
       }),
+    tool('browser_session_scroll', true,
+      'Fait défiler d’un pas la page principale d’une session ouverte, vers le haut (« up ») ou vers le bas (« down ») : moins d’un écran, '
+        + 'pour que la vue suivante garde une partie de la précédente. La personne approuve le sens sur le PC avant le défilement ; si l’adresse '
+        + 'ou la position change entre-temps, rien n’est fait. Refusé en haut ou en bas de la page, et quand une personne a la main. '
+        + 'Rend la position réelle et un relevé borné des boutons et liens visibles, avec un point x, y pour browser_session_click, qui revérifie '
+        + `toujours la cible. ${SNAPSHOT_NOTE}`,
+      {
+        type: 'object', additionalProperties: false, required: ['sessionId', 'direction'],
+        properties: { sessionId: ID_SCHEMA, direction: { type: 'string', enum: ['up', 'down'], description: 'Sens du défilement.' } },
+      },
+      async (args, scope, signal, inspect) => {
+        const parsed = ScrollArgs.safeParse(args);
+        if (!parsed.success) return refused('Défilement refusé : donnez « sessionId » et « direction » (« up » ou « down »). Rien n’a été fait.');
+        const { sessionId, direction } = parsed.data;
+        const reached = reach(sessionId, scope, 'défilement');
+        if (!reached.ok) return reached.refusal;
+        const done = `Défilement vers le ${direction === 'down' ? 'bas' : 'haut'} approuvé sur le PC et fait dans « ${sessionId} ».`;
+        return propose(sessionId, reached.session, { action: 'scroll', direction }, signal, inspect, 'défilement', done);
+      }),
     tool('browser_session_click', true,
       'Clique dans une session ouverte sur un seul bouton, lien ou case du document principal, désigné par un sélecteur CSS '
-        + 'ou par x, y (pixels de la page). Mino refuse une cible ambiguë, masquée, inactive, couverte ou hors de la vue, sans faire défiler. '
+        + 'ou par x, y (pixels de la page). Mino refuse une cible ambiguë, masquée, inactive, couverte ou hors de la vue, sans faire défiler : '
+        + 'fais d’abord défiler la page avec browser_session_scroll. '
         + 'La personne approuve sur le PC l’élément exact avant que le clic parte ; si la page change entre-temps, rien n’est fait. '
         + 'Refusé quand une personne a la main.',
       {

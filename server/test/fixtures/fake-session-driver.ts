@@ -1,14 +1,14 @@
 import { deflateSync } from 'node:zlib';
 import type { Lookup } from '../../src/browser-sandbox.js';
 import type {
-  ApprovalToken, BrowserSessionRegistry, GestureRequest, PageTarget, SessionDriver, SessionPage, SessionResult,
+  ApprovalToken, BrowserSessionRegistry, GestureRequest, PageTarget, Scrolled, SessionDriver, SessionPage, SessionResult,
 } from '../../src/browser-session.js';
 
 export const bindAny: SessionPage['inspect'] = async request => ({
-  ok: true, value: { found: true, target: { role: 'button', name: 'Valider', context: 'Commande 42', box: { x: 10, y: 20, width: 100, height: 40 }, ref: request.hint } },
+  ok: true, value: { found: true, target: { role: 'button', name: 'Valider', context: 'Commande 42', box: { x: 10, y: 20, width: 100, height: 40 }, ref: request.action === 'scroll' ? request.direction : request.hint } },
 });
 
-export const gestureLabel = (target: PageTarget, request: GestureRequest) => request.action === 'click' ? `click ${JSON.stringify(target.ref)}` : `type ${request.text}`;
+export const gestureLabel = (target: PageTarget, request: GestureRequest) => request.action === 'type' ? `type ${request.text}` : `${request.action} ${JSON.stringify(target.ref)}`;
 
 export const NOT_SENT = { ok: true, value: { sent: false, reason: 'n’est plus autorisée' } } as const;
 
@@ -100,7 +100,7 @@ export function fakeSessionDriver() {
   return { driver, calls, containers };
 }
 
-export async function approvedGesture(registry: BrowserSessionRegistry, id: string, request: GestureRequest, signal?: AbortSignal): Promise<SessionResult> {
+export async function approvedGesture(registry: BrowserSessionRegistry, id: string, request: GestureRequest, signal?: AbortSignal): Promise<SessionResult<Scrolled | null>> {
   const proposal = await registry.inspect(id, request, signal);
   if (!proposal.ok) return proposal;
   const answer = registry.askApproval(id, proposal.value, signal);

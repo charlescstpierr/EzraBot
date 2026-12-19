@@ -26,7 +26,7 @@ import { sessionFetch as fetch } from './fixtures/pc-session.js';
 // The « Navigateur des Bots » belongs to one PC conversation of one Bot. Every refusal here is checked on the driver too:
 // a refused call starts nothing, reads nothing and asks nothing.
 
-const NAMES = ['browser_session_open', 'browser_session_navigate', 'browser_session_snapshot', 'browser_session_click', 'browser_session_type'];
+const NAMES = ['browser_session_open', 'browser_session_navigate', 'browser_session_snapshot', 'browser_session_scroll', 'browser_session_click', 'browser_session_type'];
 const tick = (ms = 5) => new Promise(resolve => setTimeout(resolve, ms));
 
 async function until(check: () => boolean, ms = 5_000) {
@@ -135,6 +135,7 @@ test('two PC conversations of one Bot: only the one that opened a session reache
     for (const [tool, args] of [
       ['browser_session_snapshot', { sessionId: 'chat-a' }], ['browser_session_navigate', { sessionId: 'chat-a', url: 'https://example.com/b' }],
       ['browser_session_click', { sessionId: 'chat-a', selector: '#payer' }], ['browser_session_type', { sessionId: 'chat-a', text: 'x' }],
+      ['browser_session_scroll', { sessionId: 'chat-a', direction: 'down' }],
       ['browser_session_open', { url: 'https://example.com/', sessionId: 'chat-a' }],
     ] as const) {
       const reply = await r.call(second.turn, tool, args);
