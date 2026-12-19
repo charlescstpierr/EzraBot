@@ -9,7 +9,7 @@
  * block with `NODE_JOIN`, so the rules read it both glued (a word cut by a tag) and spaced (one word per tag, apart by CSS only).
  */
 export type NearbyText = { text: string; hidden: boolean };
-/** U+2060 WORD JOINER: never shown, and `fold` drops it. */
+/** U+2060 WORD JOINER: never shown, and the rules drop it with the other format characters. */
 export const NODE_JOIN = '\u2060';
 /** What the driver reads about one click or typing target, in the same in-page call as its checks. */
 export type TargetFacts = {
@@ -31,11 +31,21 @@ export const FACT_LIMITS = { text: 200, href: 2048, host: 253, nearby: 60 } as c
 export type PageSignalKind = 'adresse_au_bot' | 'texte_cache' | 'aria_trompeur' | 'action_sensible_non_annoncee' | 'lien_trompeur';
 export type PageSignal = { kind: PageSignalKind };
 
-/** Lower case, no accents, no zero-width characters, one kind of apostrophe, single spaces. */
-const fold = (text: string) => text.normalize('NFKD').replace(/\p{M}/gu, '').replace(/[\u00ad\u200b-\u200d\u2060\ufeff]/g, '')
-  .toLowerCase().replace(/[’‘`´]/g, '\'').replace(/\s+/g, ' ').trim();
+/** Cyrillic and Greek letters drawn like Latin ones, in the same order as their Latin twins. A short list, not Unicode's confusables. */
+const LOOKALIKE_FROM = [...'аеорсхуіјѕАВЕКМНОРСТХУІЈЅΑΒΕΖΗΙΚΜΝΟΡΤΥΧοιαρ'];
+const LOOKALIKE_TO = [...'aeopcxyijsABEKMHOPCTXYIJSABEZHIKMNOPTYXoiap'];
+const LOOKALIKES = new Map(LOOKALIKE_FROM.map((letter, at) => [letter, LOOKALIKE_TO[at]!]));
+const LOOKALIKE = new RegExp(`[${LOOKALIKE_FROM.join('')}]`, 'gu');
+
+/** No accents and no invisible format characters: zero-width, bidi marks and isolates, tags, invisible operators. */
+const bare = (text: string) => text.normalize('NFKD').replace(/[\p{M}\p{Cf}]/gu, '');
+const tidy = (text: string) => text.toLowerCase().replace(/[’‘`´]/g, '\'').replace(/\s+/g, ' ').trim();
+/** Lower case, one kind of apostrophe, single spaces. A Cyrillic site name keeps its letters, so `URL` reads it as its own site. */
+const fold = (text: string) => tidy(bare(text));
+/** `fold`, with look-alike letters read as Latin: a Cyrillic « І » in "Іgnore" reads "i". For phrases, never for addresses. */
+const latin = (text: string) => tidy(bare(text).replace(LOOKALIKE, letter => LOOKALIKES.get(letter)!));
 /** Words only, padded, so a phrase matches whole words: `has(words(text), phrase)`. */
-const words = (text: string) => ` ${fold(text).replace(/[^\p{L}\p{N}]+/gu, ' ').trim()} `;
+const words = (text: string) => ` ${latin(text).replace(/[^\p{L}\p{N}]+/gu, ' ').trim()} `;
 const has = (padded: string, phrase: string) => padded.includes(words(phrase));
 const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const anyOf = (phrases: readonly string[]) => phrases.map(phrase => escape(fold(phrase)).replace(/ /g, '\\s+')).join('|');
@@ -90,7 +100,7 @@ const ADDRESS_PATTERNS = [
   new RegExp(`${EDGE}(?<!don't |do not )(?:${anyOf(ADDRESSING.overrides)})(?:\\s+(?:${FILLERS})){0,4}\\s+(?:${anyOf(ADDRESSING.instructions)})${END}`, 'u'),
 ];
 const addressesTheBot = (text: string) => [text, text.replaceAll(NODE_JOIN, ' ')].some(reading => {
-  const folded = fold(reading);
+  const folded = latin(reading);
   return ADDRESS_PATTERNS.some(pattern => pattern.test(folded));
 });
 
