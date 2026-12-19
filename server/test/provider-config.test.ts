@@ -1,7 +1,7 @@
 import { mkdtempSync } from './fixtures/temp.js';
 import assert from 'node:assert/strict';
 import { createCipheriv, createDecipheriv, randomBytes, randomUUID } from 'node:crypto';
-import { chmodSync, existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import { chmodSync, existsSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -11,7 +11,7 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { DEFAULT_POLICY } from '../src/admission.js';
 import { createApiEngine } from '../src/api-engine.js';
-import type { ApiProviderConfig, ApiProviders } from '../src/child-env.js';
+import type { ApiProviderConfig, ApiProviders, DecisionConfig } from '../src/child-env.js';
 import { loadMascots, type EngineOutcome } from '../src/domain.js';
 import { createEngineRouter } from '../src/engine-pool.js';
 import type { Engine } from '../src/engine.js';
@@ -197,7 +197,7 @@ type App = {
 };
 
 /** The server of `main.ts`, wired the same way: two routers, the admission registry, the desk and its HTTP routes. */
-async function startApp(dataDir: string, options: { keyStore: ProviderKeyStore; cloudBaseUrl: string; fromEnv?: ApiProviders }): Promise<App> {
+async function startApp(dataDir: string, options: { keyStore: ProviderKeyStore; cloudBaseUrl: string; fromEnv?: ApiProviders; decisionFromEnv?: DecisionConfig }): Promise<App> {
   const codex = fakeCodex();
   const chat = createEngineRouter({ defaultKind: 'codex', capacity: 2, engines: { codex } });
   const doc = createEngineRouter({ defaultKind: 'codex', capacity: 1, engines: { codex } });
@@ -209,7 +209,7 @@ async function startApp(dataDir: string, options: { keyStore: ProviderKeyStore; 
   const bodies: string[] = [];
   await options.keyStore.load();
   const desk = createProviderDesk({
-    dataDir, keyStore: options.keyStore, fromEnv: options.fromEnv ?? {},
+    dataDir, keyStore: options.keyStore, fromEnv: options.fromEnv ?? {}, decisionFromEnv: options.decisionFromEnv ?? null,
     log: entry => logs.push(JSON.stringify(entry)),
     ...providerSwitch({
       routers: [chat, doc], admission: store.admission,
@@ -723,4 +723,203 @@ test('the xAI sign-in routes keep the page guards, and an xAI key from the envir
   assert.equal((await app.post('/api/providers/oauth/xai/disconnect', {})).status, 409);
   assert.equal((await app.desk.xai.connect(XAI_SIGN_IN)).status, 409);
   assert.deepEqual((await app.get('/api/providers/oauth/xai/status')).body, { ok: true, oauth: { state: 'idle' } });
+});
+
+const DECISION_KEY = 'sk-or-decision-synthetic-0123456789';
+const OPENROUTER = 'https://openrouter.ai/api/v1';
+const decisionIn = (body: Record<string, unknown>) => viewOf(body).decision;
+
+/** A local OpenAI-compatible service for « Vérifier »: answers each request with `content` and counts them. */
+async function startDecisionService(content: string) {
+  const seen: { authorization: string | undefined; raw: string }[] = [];
+  const server = createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on('data', chunk => chunks.push(chunk as Buffer));
+    req.on('end', () => {
+      seen.push({ authorization: req.headers.authorization, raw: Buffer.concat(chunks).toString('utf8') });
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ model: 'service/petit-modele-2026', choices: [{ message: { content } }] }));
+    });
+  });
+  await new Promise<void>(done => server.listen(0, '127.0.0.1', done));
+  return {
+    seen,
+    baseUrl: `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`,
+    close: () => new Promise<void>(done => { server.closeAllConnections(); server.close(() => done()); }),
+  };
+}
+
+test('the decision model keeps its preset, address and model in providers.json, its key only in the vault, and stays out of the chat engines', async t => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'mino-provider-decision-'));
+  const vault = fakeDesktopVault();
+  const app = await startApp(dataDir, { keyStore: createIpcKeyStore(vault.channel()), cloudBaseUrl: 'http://127.0.0.1:9/v1' });
+  let closed = false;
+  t.after(() => (closed ? undefined : app.close()));
+
+  const off = await app.get('/api/providers/config');
+  assert.deepEqual(decisionIn(off.body), { configured: false, source: null, persistent: false, screenshots: false }, 'off by default');
+  assert.equal(app.desk.decision.current(), null);
+
+  const refusals = [
+    [{ preset: 'openrouter', baseUrl: 'https://evil.example/v1', model: 'a/b', apiKey: DECISION_KEY, screenshots: false }, /L’adresse de OpenRouter est fixe/],
+    [{ preset: 'custom', baseUrl: 'http://decision.example/v1', model: 'a/b', apiKey: DECISION_KEY, screenshots: false }, /https/],
+    [{ preset: 'litellm', baseUrl: 'http://localhost:4000/v1', model: 'a/b', apiKey: DECISION_KEY, screenshots: false }, /localhost est refusé/],
+    [{ preset: 'openrouter', model: 'a/b', screenshots: false }, /Collez la clé/],
+    [{ preset: 'openrouter', model: ' ', apiKey: DECISION_KEY, screenshots: false }, /Indiquez le modèle/],
+  ] as const;
+  for (const [body, message] of refusals) {
+    const refused = await app.post('/api/providers/config/decision', body);
+    assert.equal(refused.status, 422, JSON.stringify(body));
+    assert.match(String(refused.body.message), message);
+  }
+  assert.equal((await app.post('/api/providers/config/decision', { preset: 'openrouter', model: 'a/b', screenshots: false, extra: 1 })).status, 422);
+  assert.equal(existsSync(join(dataDir, PROVIDERS_FILE)), false, 'a refusal writes nothing');
+  assert.equal(vault.files.has('decision'), false);
+
+  const saved = await app.post('/api/providers/config/decision', { preset: 'openrouter', model: 'anthropic/claude-haiku-5.5', apiKey: DECISION_KEY, screenshots: false });
+  assert.equal(saved.status, 200, JSON.stringify(saved.body));
+  const shown = { configured: true, source: 'vault', persistent: true, preset: 'openrouter', baseUrl: OPENROUTER, model: 'anthropic/claude-haiku-5.5', screenshots: false };
+  assert.deepEqual(decisionIn(saved.body), shown);
+  const first = app.desk.decision.current();
+  assert.ok(first, 'current() follows a save at once');
+  assert.ok(vault.files.has('decision'));
+  const file = join(dataDir, PROVIDERS_FILE);
+  const written = readFileSync(file, 'utf8');
+  const entry = (JSON.parse(written) as { decision: Record<string, unknown> }).decision;
+  assert.deepEqual(Object.keys(entry).sort(), ['baseUrl', 'keyBinding', 'keyed', 'model', 'preset', 'screenshots']);
+  assert.equal(written.includes(DECISION_KEY), false);
+  assert.equal(statSync(file).mode & 0o777, 0o600);
+  assert.deepEqual(viewOf(saved.body).providers.map(provider => provider.configured), [false, false, false, false, false, false], 'no chat engine turned on');
+  const diagnostics = DiagnosticsSchema.parse((await app.get('/api/diagnostics')).body);
+  assert.equal(diagnostics.providers.some(provider => String(provider.engine) === 'decision'), false);
+
+  // The capture option and the model change on the same address keep the saved key.
+  const updated = await app.post('/api/providers/config/decision', { preset: 'openrouter', model: 'google/gemini-flash', screenshots: true });
+  assert.equal(updated.status, 200, JSON.stringify(updated.body));
+  assert.deepEqual(decisionIn(updated.body), { ...shown, model: 'google/gemini-flash', screenshots: true });
+  assert.notEqual(app.desk.decision.current(), first);
+  await app.close();
+  closed = true;
+
+  const again = await startApp(dataDir, { keyStore: createIpcKeyStore(vault.channel()), cloudBaseUrl: 'http://127.0.0.1:9/v1' });
+  let againClosed = false;
+  t.after(() => (againClosed ? undefined : again.close()));
+  assert.deepEqual(decisionIn((await again.get('/api/providers/config')).body), { ...shown, model: 'google/gemini-flash', screenshots: true }, 'back after a restart');
+  assert.ok(again.desk.decision.current());
+
+  // An old address never gets the new key: the restart refuses an entry whose binding names another address.
+  const tampered = JSON.parse(readFileSync(file, 'utf8')) as { decision: { baseUrl: string } };
+  tampered.decision.baseUrl = 'https://evil.example/v1';
+  writeFileSync(file, JSON.stringify(tampered));
+  await again.close();
+  againClosed = true;
+  const moved = await startApp(dataDir, { keyStore: createIpcKeyStore(vault.channel()), cloudBaseUrl: 'http://127.0.0.1:9/v1' });
+  t.after(() => moved.close());
+  assert.equal(decisionIn((await moved.get('/api/providers/config')).body).configured, false);
+  assert.equal(moved.desk.decision.current(), null);
+
+  assert.equal((await moved.post('/api/providers/config/decision', { preset: 'openrouter', model: 'a/b', apiKey: DECISION_KEY, screenshots: false })).status, 200);
+  const removed = await moved.post('/api/providers/config/decision/remove', {});
+  assert.equal(removed.status, 200, JSON.stringify(removed.body));
+  assert.equal(decisionIn(removed.body).configured, false);
+  assert.equal(moved.desk.decision.current(), null, 'current() follows a removal at once');
+  assert.equal(vault.files.has('decision'), false);
+  assert.equal(existsSync(file), false);
+  for (const text of [...app.bodies, ...again.bodies, ...moved.bodies, ...app.logs, ...again.logs, ...moved.logs]) assert.equal(text.includes(DECISION_KEY), false);
+});
+
+test('Vérifier sends nothing without a key, then exactly one request with the fictitious page; an answer outside the schema shows', async t => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'mino-provider-decision-check-'));
+  const good = await startDecisionService('{"choice":"b"}');
+  t.after(() => good.close());
+  const bad = await startDecisionService('{"choice":"z"}');
+  t.after(() => bad.close());
+  const app = await startApp(dataDir, { keyStore: createSessionKeyStore(), cloudBaseUrl: 'http://127.0.0.1:9/v1' });
+  t.after(() => app.close());
+
+  const none = await app.post('/api/providers/config/decision/check', {});
+  assert.equal(none.status, 409);
+  assert.match(String(none.body.message), /Rien n’a été envoyé/);
+  assert.equal(good.seen.length + bad.seen.length, 0, 'without a key, zero request');
+
+  const saved = await app.post('/api/providers/config/decision', { preset: 'custom', baseUrl: good.baseUrl, model: 'service/petit-modele', apiKey: DECISION_KEY, screenshots: true });
+  assert.equal(saved.status, 200, JSON.stringify(saved.body));
+  assert.equal(decisionIn(saved.body).source, 'session');
+  const checked = await app.post('/api/providers/config/decision/check', {});
+  assert.equal(checked.status, 200, JSON.stringify(checked.body));
+  assert.equal(checked.body.valid, true);
+  assert.equal(checked.body.model, 'service/petit-modele-2026');
+  assert.equal(checked.body.failure, null);
+  assert.equal(good.seen.length, 1, 'exactly one request');
+  assert.equal(good.seen[0]?.authorization, `Bearer ${DECISION_KEY}`);
+  assert.match(good.seen[0]?.raw ?? '', /7 h 02/);
+  assert.equal(good.seen[0]?.raw.includes('image_url'), false, 'the fictitious page has no capture');
+
+  assert.equal((await app.post('/api/providers/config/decision', { preset: 'custom', baseUrl: bad.baseUrl, model: 'service/petit-modele', apiKey: DECISION_KEY, screenshots: false })).status, 200);
+  const outside = await app.post('/api/providers/config/decision/check', {});
+  assert.deepEqual({ ...outside.body, ms: 0 }, { ok: true, ms: 0, model: null, valid: false, failure: 'schema' });
+  assert.equal(bad.seen.length, 1);
+
+  assert.equal((await app.post('/api/providers/config/decision/remove', {})).status, 200);
+  assert.equal((await app.post('/api/providers/config/decision/check', {})).status, 409);
+  assert.equal(good.seen.length + bad.seen.length, 2, 'a removed model sends nothing');
+  for (const text of [...app.bodies, ...app.logs]) assert.equal(text.includes(DECISION_KEY), false);
+});
+
+test('a decision model set by the environment wins: shown as such, the page can neither change nor remove it', async t => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'mino-provider-decision-env-'));
+  const vault = fakeDesktopVault();
+  const decisionFromEnv: DecisionConfig = { baseUrl: OPENROUTER, apiKey: ENV_KEY, model: 'anthropic/claude-haiku-5.5' };
+  const app = await startApp(dataDir, { keyStore: createIpcKeyStore(vault.channel()), cloudBaseUrl: 'http://127.0.0.1:9/v1', decisionFromEnv });
+  t.after(() => app.close());
+  assert.deepEqual(decisionIn((await app.get('/api/providers/config')).body), {
+    configured: true, source: 'env', persistent: true, preset: 'openrouter', baseUrl: OPENROUTER, model: 'anthropic/claude-haiku-5.5', screenshots: false,
+  });
+  assert.ok(app.desk.decision.current());
+  for (const [path, body] of [
+    ['/api/providers/config/decision', { preset: 'openrouter', model: 'a/b', apiKey: DECISION_KEY, screenshots: true }],
+    ['/api/providers/config/decision/remove', {}],
+  ] as const) {
+    const refused = await app.post(path, body);
+    assert.equal(refused.status, 409);
+    assert.match(String(refused.body.message), /variable d’environnement/);
+  }
+  assert.equal(vault.files.has('decision'), false);
+  assert.ok(app.desk.decision.current());
+  for (const text of [...app.bodies, ...app.logs]) assert.equal(text.includes(ENV_KEY), false);
+});
+
+test('a keyring that refuses the decision key leaves the previous decision model, its file and its key in place', async t => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'mino-provider-decision-rollback-'));
+  const vault = fakeDesktopVault();
+  const ipc = createIpcKeyStore(vault.channel());
+  const failing = { save: false };
+  const keyStore: ProviderKeyStore = {
+    get persistent() { return ipc.persistent; },
+    load: slot => ipc.load(slot),
+    save: async (key, slot) => {
+      if (failing.save) throw new Error('vault:save_failed');
+      return ipc.save(key, slot);
+    },
+    remove: slot => ipc.remove(slot),
+  };
+  await keyStore.load();
+  const desk = createProviderDesk({ dataDir, keyStore, fromEnv: {}, apply: async () => {} });
+  const first = { preset: 'openrouter', model: 'anthropic/claude-haiku-5.5', apiKey: DECISION_KEY, screenshots: false };
+  assert.equal((await desk.save(first)).status, 422, 'the chat route refuses a decision body');
+  assert.equal((await desk.saveDecision(first)).status, 200);
+  const before = { view: desk.view().decision, file: readFileSync(join(dataDir, PROVIDERS_FILE), 'utf8'), model: desk.decision.current() };
+
+  failing.save = true;
+  const refused = await desk.saveDecision({ preset: 'litellm', baseUrl: 'http://127.0.0.1:4000/v1', model: 'proxy/model', apiKey: 'sk-other-decision-key-0123456789', screenshots: true });
+  assert.equal(refused.status, 503, JSON.stringify(refused.body));
+  assert.match(String(refused.body.ok === false && refused.body.message), /trousseau/);
+  assert.deepEqual(desk.view().decision, before.view);
+  assert.equal(readFileSync(join(dataDir, PROVIDERS_FILE), 'utf8'), before.file, 'providers.json is put back');
+  assert.equal(desk.decision.current(), before.model, 'callers keep the previous model');
+
+  failing.save = false;
+  const again = createProviderDesk({ dataDir, keyStore, fromEnv: {}, apply: async () => {} });
+  await again.restore();
+  assert.deepEqual(again.view().decision, before.view, 'a restart pairs the old address with its own key');
 });

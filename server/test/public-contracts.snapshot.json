@@ -884,10 +884,14 @@
         "BedrockRegion": "export type BedrockRegion = (typeof BEDROCK_REGIONS)[number][\"code\"];",
         "CompatiblePreset": "export type CompatiblePreset = { label: string; baseUrl: string; defaultModel: string; editableUrl: boolean; regions: boolean; };",
         "CompatiblePresetId": "export type CompatiblePresetId = (typeof COMPATIBLE_PRESET_IDS)[number];",
+        "DecisionCheck": "export type DecisionCheck = Omit<z.infer<typeof DecisionCheckReplySchema>, \"ok\">;",
+        "DecisionCheckReply": "export type DecisionCheckReply = { status: number; body: z.infer<typeof DecisionCheckReplySchema> | { ok: false; message: string; }; };",
+        "DecisionInput": "export type DecisionInput = z.infer<typeof DecisionInputSchema>;",
+        "DecisionView": "export type DecisionView = z.infer<typeof DecisionViewSchema>;",
         "ProviderConfigInput": "export type ProviderConfigInput = z.infer<typeof ProviderConfigInputSchema>;",
         "ProviderConfigSource": "export type ProviderConfigSource = (typeof PROVIDER_CONFIG_SOURCES)[number];",
         "ProviderConfigView": "export type ProviderConfigView = z.infer<typeof ProviderConfigViewSchema>;",
-        "ProviderDesk": "export type ProviderDesk = { restore(): Promise<ApiEngineKind[]>; view(): ProvidersConfigView; save(body: unknown): Promise<ProviderDeskReply>; remove(body: unknown): Promise<ProviderDeskReply>; refresh(body?: unknown): Promise<ProviderDeskReply>; };",
+        "ProviderDesk": "export type ProviderDesk = { restore(): Promise<ApiEngineKind[]>; view(): ProvidersConfigView; save(body: unknown): Promise<ProviderDeskReply>; remove(body: unknown): Promise<ProviderDeskReply>; refresh(body?: unknown): Promise<ProviderDeskReply>; saveDecision(body: unknown): Promise<ProviderDeskReply>; removeDecision(): Promise<ProviderDeskReply>; checkDecision(): Promise<DecisionCheckReply>; };",
         "ProviderDeskReply": "export type ProviderDeskReply = { status: number; body: ({ ok: true; } & ProvidersConfigView) | { ok: false; message: string; }; };",
         "ProvidersConfigView": "export type ProvidersConfigView = Omit<z.infer<typeof ProvidersConfigReplySchema>, \"ok\">;",
         "RefreshableProvider": "export type RefreshableProvider = (typeof REFRESHABLE_PROVIDERS)[number];",
@@ -1053,6 +1057,9 @@
           "litellm",
           "custom"
         ],
+        "DecisionCheckReplySchema": "[zod DecisionCheckReplySchema]",
+        "DecisionInputSchema": "[zod DecisionInputSchema]",
+        "DecisionViewSchema": "[zod DecisionViewSchema]",
         "PROVIDER_CONFIG_SOURCES": [
           "env",
           "vault",
@@ -8735,6 +8742,252 @@
         "navigation": "403 « Origine refusée. »",
         "page": "200 ⇒ providers.save",
         "page-localhost": "200 ⇒ providers.save",
+        "page-texte": "415",
+        "sans-jeton": "403 « Session expirée. Rechargez la page. »",
+        "sans-session": "401",
+        "session-inconnue": "401"
+      },
+      "PUT": {
+        "anonyme": "405",
+        "autre-site": "405",
+        "cadre": "405",
+        "cadre-autre-site": "405",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "405",
+        "jeton-sans-origine": "405",
+        "navigation": "405",
+        "page": "405",
+        "page-localhost": "405",
+        "page-texte": "405",
+        "sans-jeton": "405",
+        "sans-session": "401",
+        "session-inconnue": "401"
+      }
+    },
+    "/api/providers/config/decision": {
+      "DELETE": {
+        "anonyme": "405",
+        "autre-site": "405",
+        "cadre": "405",
+        "cadre-autre-site": "405",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "405",
+        "jeton-sans-origine": "405",
+        "navigation": "405",
+        "page": "405",
+        "page-localhost": "405",
+        "page-texte": "405",
+        "sans-jeton": "405",
+        "sans-session": "401",
+        "session-inconnue": "401"
+      },
+      "GET": {
+        "anonyme": "405",
+        "autre-site": "405",
+        "cadre": "405",
+        "cadre-autre-site": "405",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "405",
+        "jeton-sans-origine": "405",
+        "navigation": "405",
+        "page": "405",
+        "page-localhost": "405",
+        "page-texte": "405",
+        "sans-jeton": "405",
+        "sans-session": "401",
+        "session-inconnue": "401"
+      },
+      "PATCH": {
+        "anonyme": "405",
+        "autre-site": "405",
+        "cadre": "405",
+        "cadre-autre-site": "405",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "405",
+        "jeton-sans-origine": "405",
+        "navigation": "405",
+        "page": "405",
+        "page-localhost": "405",
+        "page-texte": "405",
+        "sans-jeton": "405",
+        "sans-session": "401",
+        "session-inconnue": "401"
+      },
+      "POST": {
+        "anonyme": "403 « Origine refusée. »",
+        "autre-site": "403 « Origine refusée. »",
+        "cadre": "403 « Origine refusée. »",
+        "cadre-autre-site": "403 « Origine refusée. »",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "403 « Origine refusée. »",
+        "jeton-sans-origine": "403 « Origine refusée. »",
+        "navigation": "403 « Origine refusée. »",
+        "page": "200 ⇒ providers.saveDecision",
+        "page-localhost": "200 ⇒ providers.saveDecision",
+        "page-texte": "415",
+        "sans-jeton": "403 « Session expirée. Rechargez la page. »",
+        "sans-session": "401",
+        "session-inconnue": "401"
+      },
+      "PUT": {
+        "anonyme": "405",
+        "autre-site": "405",
+        "cadre": "405",
+        "cadre-autre-site": "405",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "405",
+        "jeton-sans-origine": "405",
+        "navigation": "405",
+        "page": "405",
+        "page-localhost": "405",
+        "page-texte": "405",
+        "sans-jeton": "405",
+        "sans-session": "401",
+        "session-inconnue": "401"
+      }
+    },
+    "/api/providers/config/decision/check": {
+      "DELETE": {
+        "anonyme": "405",
+        "autre-site": "405",
+        "cadre": "405",
+        "cadre-autre-site": "405",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "405",
+        "jeton-sans-origine": "405",
+        "navigation": "405",
+        "page": "405",
+        "page-localhost": "405",
+        "page-texte": "405",
+        "sans-jeton": "405",
+        "sans-session": "401",
+        "session-inconnue": "401"
+      },
+      "GET": {
+        "anonyme": "405",
+        "autre-site": "405",
+        "cadre": "405",
+        "cadre-autre-site": "405",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "405",
+        "jeton-sans-origine": "405",
+        "navigation": "405",
+        "page": "405",
+        "page-localhost": "405",
+        "page-texte": "405",
+        "sans-jeton": "405",
+        "sans-session": "401",
+        "session-inconnue": "401"
+      },
+      "PATCH": {
+        "anonyme": "405",
+        "autre-site": "405",
+        "cadre": "405",
+        "cadre-autre-site": "405",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "405",
+        "jeton-sans-origine": "405",
+        "navigation": "405",
+        "page": "405",
+        "page-localhost": "405",
+        "page-texte": "405",
+        "sans-jeton": "405",
+        "sans-session": "401",
+        "session-inconnue": "401"
+      },
+      "POST": {
+        "anonyme": "403 « Origine refusée. »",
+        "autre-site": "403 « Origine refusée. »",
+        "cadre": "403 « Origine refusée. »",
+        "cadre-autre-site": "403 « Origine refusée. »",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "403 « Origine refusée. »",
+        "jeton-sans-origine": "403 « Origine refusée. »",
+        "navigation": "403 « Origine refusée. »",
+        "page": "200 ⇒ providers.checkDecision",
+        "page-localhost": "200 ⇒ providers.checkDecision",
+        "page-texte": "415",
+        "sans-jeton": "403 « Session expirée. Rechargez la page. »",
+        "sans-session": "401",
+        "session-inconnue": "401"
+      },
+      "PUT": {
+        "anonyme": "405",
+        "autre-site": "405",
+        "cadre": "405",
+        "cadre-autre-site": "405",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "405",
+        "jeton-sans-origine": "405",
+        "navigation": "405",
+        "page": "405",
+        "page-localhost": "405",
+        "page-texte": "405",
+        "sans-jeton": "405",
+        "sans-session": "401",
+        "session-inconnue": "401"
+      }
+    },
+    "/api/providers/config/decision/remove": {
+      "DELETE": {
+        "anonyme": "405",
+        "autre-site": "405",
+        "cadre": "405",
+        "cadre-autre-site": "405",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "405",
+        "jeton-sans-origine": "405",
+        "navigation": "405",
+        "page": "405",
+        "page-localhost": "405",
+        "page-texte": "405",
+        "sans-jeton": "405",
+        "sans-session": "401",
+        "session-inconnue": "401"
+      },
+      "GET": {
+        "anonyme": "405",
+        "autre-site": "405",
+        "cadre": "405",
+        "cadre-autre-site": "405",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "405",
+        "jeton-sans-origine": "405",
+        "navigation": "405",
+        "page": "405",
+        "page-localhost": "405",
+        "page-texte": "405",
+        "sans-jeton": "405",
+        "sans-session": "401",
+        "session-inconnue": "401"
+      },
+      "PATCH": {
+        "anonyme": "405",
+        "autre-site": "405",
+        "cadre": "405",
+        "cadre-autre-site": "405",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "405",
+        "jeton-sans-origine": "405",
+        "navigation": "405",
+        "page": "405",
+        "page-localhost": "405",
+        "page-texte": "405",
+        "sans-jeton": "405",
+        "sans-session": "401",
+        "session-inconnue": "401"
+      },
+      "POST": {
+        "anonyme": "403 « Origine refusée. »",
+        "autre-site": "403 « Origine refusée. »",
+        "cadre": "403 « Origine refusée. »",
+        "cadre-autre-site": "403 « Origine refusée. »",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "403 « Origine refusée. »",
+        "jeton-sans-origine": "403 « Origine refusée. »",
+        "navigation": "403 « Origine refusée. »",
+        "page": "200 ⇒ providers.removeDecision",
+        "page-localhost": "200 ⇒ providers.removeDecision",
         "page-texte": "415",
         "sans-jeton": "403 « Session expirée. Rechargez la page. »",
         "sans-session": "401",
@@ -18106,6 +18359,192 @@
         }
       ]
     },
+    "DecisionCheckReplySchema": {
+      "additionalProperties": false,
+      "properties": {
+        "failure": {
+          "anyOf": [
+            {
+              "enum": [
+                "timeout",
+                "http",
+                "schema",
+                "aborted"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "model": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "ms": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "ok": {
+          "const": true,
+          "type": "boolean"
+        },
+        "valid": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "failure",
+        "model",
+        "ms",
+        "ok",
+        "valid"
+      ],
+      "type": "object"
+    },
+    "DecisionInputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "apiKey": {
+          "maxLength": 1024,
+          "type": "string"
+        },
+        "baseUrl": {
+          "maxLength": 2048,
+          "type": "string"
+        },
+        "model": {
+          "maxLength": 200,
+          "type": "string"
+        },
+        "preset": {
+          "enum": [
+            "openrouter",
+            "trustedrouter",
+            "privatemode",
+            "bedrock",
+            "litellm",
+            "custom"
+          ],
+          "type": "string"
+        },
+        "region": {
+          "enum": [
+            "us-east-1",
+            "us-west-2",
+            "ca-central-1",
+            "sa-east-1",
+            "eu-central-1",
+            "eu-central-2",
+            "eu-north-1",
+            "eu-south-1",
+            "eu-south-2",
+            "eu-west-1",
+            "eu-west-2",
+            "eu-west-3",
+            "ap-northeast-1",
+            "ap-northeast-2",
+            "ap-northeast-3",
+            "ap-south-1",
+            "ap-south-2",
+            "ap-southeast-1",
+            "ap-southeast-2"
+          ],
+          "type": "string"
+        },
+        "screenshots": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "model",
+        "preset",
+        "screenshots"
+      ],
+      "type": "object"
+    },
+    "DecisionViewSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "baseUrl": {
+          "type": "string"
+        },
+        "configured": {
+          "type": "boolean"
+        },
+        "model": {
+          "type": "string"
+        },
+        "persistent": {
+          "type": "boolean"
+        },
+        "preset": {
+          "enum": [
+            "openrouter",
+            "trustedrouter",
+            "privatemode",
+            "bedrock",
+            "litellm",
+            "custom"
+          ],
+          "type": "string"
+        },
+        "region": {
+          "enum": [
+            "us-east-1",
+            "us-west-2",
+            "ca-central-1",
+            "sa-east-1",
+            "eu-central-1",
+            "eu-central-2",
+            "eu-north-1",
+            "eu-south-1",
+            "eu-south-2",
+            "eu-west-1",
+            "eu-west-2",
+            "eu-west-3",
+            "ap-northeast-1",
+            "ap-northeast-2",
+            "ap-northeast-3",
+            "ap-south-1",
+            "ap-south-2",
+            "ap-southeast-1",
+            "ap-southeast-2"
+          ],
+          "type": "string"
+        },
+        "screenshots": {
+          "type": "boolean"
+        },
+        "source": {
+          "anyOf": [
+            {
+              "enum": [
+                "env",
+                "vault",
+                "session",
+                "settings"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "configured",
+        "persistent",
+        "screenshots",
+        "source"
+      ],
+      "type": "object"
+    },
     "DeletionCountsSchema": {
       "additionalProperties": false,
       "properties": {
@@ -23051,6 +23490,9 @@
     "ProvidersConfigReplySchema": {
       "additionalProperties": false,
       "properties": {
+        "decision": {
+          "$ref": "DecisionViewSchema"
+        },
         "ok": {
           "const": true,
           "type": "boolean"
@@ -23066,6 +23508,7 @@
         }
       },
       "required": [
+        "decision",
         "ok",
         "providers",
         "vaultPersistent"

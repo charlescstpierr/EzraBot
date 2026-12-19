@@ -79,6 +79,7 @@ const answer = (standIn: string) => async () => reply(standIn);
 export const PROVIDER_DESK = {
   restore: async () => [], view: () => ({ standIn: 'providers.view' }),
   save: answer('providers.save'), remove: answer('providers.remove'), refresh: answer('providers.refresh'),
+  saveDecision: answer('providers.saveDecision'), removeDecision: answer('providers.removeDecision'), checkDecision: answer('providers.checkDecision'),
 } as unknown as ProviderDesk;
 export const INTEGRATIONS_DESK = {
   restore: async () => {}, view: () => ({ standIn: 'integrations.view' }), close: async () => {},

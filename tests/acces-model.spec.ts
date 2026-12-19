@@ -48,6 +48,7 @@ const providers = (
   entries: Partial<Record<EngineKind, Record<string, unknown>>>,
 ): ProvidersConfigView => ({
   vaultPersistent: true,
+  decision: { configured: false, source: null, persistent: false, screenshots: false },
   providers: (
     ["openai", "anthropic", "gemini", "local", "xai", "compatible"] as const
   ).map((provider) => ({

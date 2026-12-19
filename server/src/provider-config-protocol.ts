@@ -28,11 +28,26 @@ export const ProviderConfigViewSchema = z.strictObject({
 });
 export type ProviderConfigView = z.infer<typeof ProviderConfigViewSchema>;
 
+/** The decision model, as the page sees it. Off until a key and a model are saved. Never a key. */
+export const DecisionViewSchema = z.strictObject({
+  configured: z.boolean(),
+  source: z.enum(PROVIDER_CONFIG_SOURCES).nullable(),
+  persistent: z.boolean(),
+  preset: z.enum(COMPATIBLE_PRESET_IDS).optional(),
+  region: z.enum(BEDROCK_REGION_CODES).optional(),
+  baseUrl: z.string().optional(),
+  model: z.string().optional(),
+  /** True when the capture of the page may leave the PC with the question. */
+  screenshots: z.boolean(),
+});
+export type DecisionView = z.infer<typeof DecisionViewSchema>;
+
 export const ProvidersConfigReplySchema = z.strictObject({
   ok: z.literal(true),
   /** True when the encrypted OS keyring keeps keys across restarts; false: session memory only. */
   vaultPersistent: z.boolean(),
   providers: z.array(ProviderConfigViewSchema),
+  decision: DecisionViewSchema,
 });
 export type ProvidersConfigView = Omit<z.infer<typeof ProvidersConfigReplySchema>, 'ok'>;
 
@@ -58,6 +73,29 @@ export const ProviderConfigInputSchema = z.discriminatedUnion('provider', [
 ]);
 export type ProviderConfigInput = z.infer<typeof ProviderConfigInputSchema>;
 export const ProviderRemoveSchema = z.strictObject({ provider: z.enum(API_ENGINE_KINDS) });
+
+/** Saves the decision model. Its key may stay empty only to keep the key saved for the same address. */
+export const DecisionInputSchema = z.strictObject({
+  preset: z.enum(COMPATIBLE_PRESET_IDS),
+  /** Required by an editable preset. A locked preset may repeat its own address, never another. */
+  baseUrl: z.string().max(2048).optional(),
+  region: z.enum(BEDROCK_REGION_CODES).optional(),
+  model: z.string().max(200),
+  apiKey: z.string().max(1024).optional(),
+  screenshots: z.boolean(),
+});
+export type DecisionInput = z.infer<typeof DecisionInputSchema>;
+
+/** The answer of « Vérifier »: one request with a fixed fictitious page. `model` is null when no valid answer came back. */
+export const DecisionCheckReplySchema = z.strictObject({
+  ok: z.literal(true),
+  ms: z.number().int().nonnegative(),
+  model: z.string().nullable(),
+  valid: z.boolean(),
+  failure: z.enum(['timeout', 'http', 'schema', 'aborted']).nullable(),
+});
+export type DecisionCheck = Omit<z.infer<typeof DecisionCheckReplySchema>, 'ok'>;
+export type DecisionCheckReply = { status: number; body: z.infer<typeof DecisionCheckReplySchema> | { ok: false; message: string } };
 
 /** The providers whose models the server asks for again. An empty body means the local server. */
 export const REFRESHABLE_PROVIDERS = ['local', 'xai', 'compatible'] as const;
@@ -106,4 +144,9 @@ export type ProviderDesk = {
   remove(body: unknown): Promise<ProviderDeskReply>;
   /** Asks the local server, xAI or the gateway again for its models, so the page shows a server started after its setting. */
   refresh(body?: unknown): Promise<ProviderDeskReply>;
+  /** Saves or removes the decision model, a slot of its own beside the chat engines. */
+  saveDecision(body: unknown): Promise<ProviderDeskReply>;
+  removeDecision(): Promise<ProviderDeskReply>;
+  /** Sends one request with a fixed fictitious page. Without a decision model it sends nothing. */
+  checkDecision(): Promise<DecisionCheckReply>;
 };

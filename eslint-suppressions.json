@@ -974,9 +974,6 @@
     }
   },
   "server/src/provider-config.ts": {
-    "@typescript-eslint/no-unnecessary-type-assertion": {
-      "count": 1
-    },
     "@typescript-eslint/require-await": {
       "count": 1
     },
@@ -984,7 +981,7 @@
       "count": 2
     },
     "max-len": {
-      "count": 6
+      "count": 5
     },
     "max-lines": {
       "count": 1

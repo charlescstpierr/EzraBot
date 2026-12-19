@@ -14,7 +14,7 @@ import {
   AccessKeyReplySchema, BrowserSessionStatusSchema, MobileReplySchema, MobileSnapshotSchema, PairGrantSchema, PairStatusSchema, PhoneBrowserReplySchema,
 } from '../../src/mobile-protocol.js';
 import { CommandResultSchema, DiagnosticsSchema } from '../../src/protocol.js';
-import { ProvidersConfigReplySchema, XaiOAuthReplySchema } from '../../src/provider-config-protocol.js';
+import { DecisionCheckReplySchema, ProvidersConfigReplySchema, XaiOAuthReplySchema } from '../../src/provider-config-protocol.js';
 import { ToolResultSchema, ToolsReplySchema } from '../../src/tools-protocol.js';
 
 /**
@@ -101,6 +101,8 @@ const READERS: readonly (readonly [RegExp, Reader])[] = [
   [/^GET \/api\/diagnostics$/, all(DiagnosticsSchema)],
   [/^(GET \/api\/channels|POST \/api\/channels\/[a-z]+\/(start|stop|config|release-unknown))$/, all(ChannelsReplySchema)],
   [/^(GET|POST) \/api\/providers\/config$|^POST \/api\/providers\/config\/(remove|refresh)$/, all(ProvidersConfigReplySchema)],
+  [/^POST \/api\/providers\/config\/decision(\/remove)?$/, all(ProvidersConfigReplySchema)],
+  [/^POST \/api\/providers\/config\/decision\/check$/, all(DecisionCheckReplySchema)],
   [/^GET \/api\/providers\/oauth\/xai\/status$|^POST \/api\/providers\/oauth\/xai\/(start|cancel|disconnect)$/, all(XaiOAuthReplySchema)],
   [/^(GET|POST) \/api\/integrations\/config$|^POST \/api\/integrations\/config\/(remove|podman\/check)$/, all(IntegrationsConfigReplySchema)],
   [/^(GET|POST) \/api\/desktop\/settings$/, all(DesktopSettingsReplySchema)],
