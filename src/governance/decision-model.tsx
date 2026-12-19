@@ -150,10 +150,11 @@ function DecisionIntro({ entry }: { entry: DecisionView }) {
         fournisseur. Facturé par le service choisi.
       </p>
       <p className="notice" role="note" aria-label="Données envoyées">
-        Ce qui quittera le PC quand un outil du navigateur s’en servira : le
-        texte visible de la page et la liste des cibles. La capture de la page
-        part seulement si l’option est cochée. Le modèle ne reçoit aucun outil,
-        aucun secret ni historique.
+        Ce qui quittera le PC quand un outil du navigateur s’en servira : la
+        question du Bot et la liste des cibles possibles, avec le nom et un
+        court contexte de chacune. La capture de la page part seulement si
+        l’option est cochée. Le modèle ne reçoit aucun outil, aucun secret ni
+        historique.
       </p>
     </>
   );

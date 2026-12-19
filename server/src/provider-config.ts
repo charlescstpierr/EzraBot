@@ -68,14 +68,21 @@ const SERVER_ENTRY = {
 };
 /** A kept key is always bound to the address it was saved for. */
 const bound = (entry: { keyed: boolean; keyBinding?: string | undefined }) => !entry.keyed || Boolean(entry.keyBinding);
-const SettingsFileSchema = z.strictObject({
-  local: z.strictObject(SERVER_ENTRY).refine(bound).optional(),
-  compatible: z.strictObject({ ...SERVER_ENTRY, preset: z.enum(COMPATIBLE_PRESET_IDS) }).refine(bound).optional(),
+/** Each entry is read on its own: one bad entry (a hand edit, another build) is dropped and the others stay. */
+const SETTINGS_ENTRIES = {
+  local: z.strictObject(SERVER_ENTRY).refine(bound),
+  compatible: z.strictObject({ ...SERVER_ENTRY, preset: z.enum(COMPATIBLE_PRESET_IDS) }).refine(bound),
   decision: z.strictObject({
     ...SERVER_ENTRY, model: z.string().regex(MODEL_ID), preset: z.enum(DECISION_PRESET_IDS), screenshots: z.boolean(),
-  }).refine(bound).optional(),
+  }).refine(bound),
+} as const;
+const SettingsFileSchema = z.strictObject({
+  local: SETTINGS_ENTRIES.local.optional(),
+  compatible: SETTINGS_ENTRIES.compatible.optional(),
+  decision: SETTINGS_ENTRIES.decision.optional(),
 });
 type SettingsFile = z.infer<typeof SettingsFileSchema>;
+const SETTINGS_KINDS = Object.keys(SETTINGS_ENTRIES) as SettingsKind[];
 
 type Active = {
   config: ApiProviderConfig;
@@ -185,9 +192,17 @@ export function createProviderDesk(options: ProviderDeskOptions): ProviderDesk &
       if (!found.isFile() || found.size > MAX_FILE_BYTES) throw new Error('not a small regular file');
       const fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW);
       try {
-        const parsed = SettingsFileSchema.safeParse(JSON.parse(readFileSync(fd, 'utf8')));
-        if (!parsed.success) throw new Error('unexpected content');
-        return parsed.data;
+        const raw: unknown = JSON.parse(readFileSync(fd, 'utf8'));
+        if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) throw new Error('unexpected content');
+        const read: Record<string, unknown> = {};
+        for (const kind of SETTINGS_KINDS) {
+          const value = (raw as Record<string, unknown>)[kind];
+          if (value === undefined) continue;
+          const parsed = SETTINGS_ENTRIES[kind].safeParse(value);
+          if (parsed.success) read[kind] = parsed.data;
+          else log({ event: 'providers', action: 'settings-read', entry: kind, ok: false });
+        }
+        return SettingsFileSchema.parse(read);
       } finally {
         closeSync(fd);
       }
@@ -611,6 +626,11 @@ export function createProviderDesk(options: ProviderDeskOptions): ProviderDesk &
   async function restoreDecision(saved: SettingsFile['decision']): Promise<void> {
     if (decisionEnv || !saved?.keyed) return;
     try {
+      // A preset with a fixed address comes back only with that address: the card never names one host while calls go to another.
+      if (saved.preset !== 'custom' && saved.baseUrl !== presetAddress(saved.preset, undefined)) {
+        log({ event: 'providers', action: 'restore', provider: 'decision', ok: false });
+        return;
+      }
       const apiKey = await keyStore.load('decision');
       if (!apiKey || !matchesKeyBinding(apiKey, saved.baseUrl, saved.keyBinding)) return;
       const { baseUrl } = serverConfig('decision', { url: saved.baseUrl, key: apiKey, model: saved.model });

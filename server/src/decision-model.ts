@@ -17,8 +17,8 @@ export type DecisionRequest = {
 };
 export type DecisionFailure = 'timeout' | 'http' | 'schema' | 'aborted';
 export type DecisionOutcome =
-  | { kind: 'chosen'; ref: string; confidence: number; model: string; ms: number }
-  | { kind: 'abstained'; model: string; ms: number }
+  | { kind: 'chosen'; ref: string; confidence: number; model: string | null; ms: number }
+  | { kind: 'abstained'; model: string | null; ms: number }
   | { kind: 'failed'; reason: DecisionFailure; ms: number };
 /** `choose` never rejects for the service's sake; it rejects with a RangeError only for a request outside `DECISION_LIMITS`. */
 export type DecisionModel = { choose(request: DecisionRequest): Promise<DecisionOutcome> };
@@ -109,9 +109,9 @@ function readAnswer(body: string | null, refs: readonly string[]): { model: stri
 /** Builds the client of one decision model. The timeout changes only in tests. */
 export function createDecisionModel(settings: DecisionSettings, options: { timeoutMs?: number } = {}): DecisionModel {
   const timeoutMs = options.timeoutMs ?? DECISION_TIMEOUT_MS;
-  /** The model that answered, as the service names it. Never a name that holds the key. */
+  /** The model that answered, as the service names it; null when it names none or a name that could hold the key. */
   const served = (name: string | undefined) =>
-    name && name.length <= 200 && /^[\x21-\x7e]+$/.test(name) && !name.includes(settings.apiKey) ? name : settings.model;
+    name && name.length <= 200 && /^[\x21-\x7e]+$/.test(name) && !name.includes(settings.apiKey) ? name : null;
   return {
     async choose(request) {
       const checked = RequestSchema.safeParse({ question: request.question, choices: request.choices });

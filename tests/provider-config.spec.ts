@@ -377,7 +377,7 @@ test("Fournisseurs IA : le modèle de décision se règle à part, se vérifie a
   const decision = page.getByRole("article", { name: "Modèle de décision" });
   await expect(decision).toContainText("Éteint");
   await expect(decision.getByLabel("Données envoyées")).toContainText(
-    "le texte visible de la page et la liste des cibles",
+    "la question du Bot et la liste des cibles possibles",
   );
   const address = decision.getByLabel("Adresse du service");
   await expect(address).toHaveValue("https://openrouter.ai/api/v1");
@@ -408,7 +408,7 @@ test("Fournisseurs IA : le modèle de décision se règle à part, se vérifie a
   expect(await decisionRequests()).toBe(0);
   await expectNoKey(page, OPENROUTER_KEY);
 
-  // A new address takes a new key: the OpenRouter key never goes to the local proxy.
+  // A new address takes the key typed for it. The server tests prove the saved key never goes to another address.
   await decision.getByLabel("Préréglage").selectOption("custom");
   await address.fill(OLLAMA);
   await decision

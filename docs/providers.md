@@ -126,7 +126,7 @@ La carte **Modèle de décision** de **Fournisseurs IA** est éteinte par défau
 
 - Le champ du modèle contient déjà `google/gemini-decision-2`. Sans le toucher, la personne saisit seulement la clé. La clé et le modèle sont obligatoires. Sans clé, aucune requête ne part.
 - La case **Envoyer aussi la capture de la page** est décochée par défaut.
-- La carte dit ce qui quittera le PC quand un outil du navigateur s’en servira : le texte visible de la page, la liste des cibles et, seulement si la case est cochée, la capture de la page. Aucun outil, aucun secret et aucun historique ne part.
+- La carte dit ce qui quittera le PC quand un outil du navigateur s’en servira : la question du Bot, la liste des cibles possibles avec le nom et un court contexte de chacune et, seulement si la case est cochée, la capture de la page. Aucun outil, aucun secret et aucun historique ne part.
 - L’adresse d’OpenRouter ne peut pas être changée (HTTP 422). Une adresse « Personnalisé » doit être https, ou http sur une IP de bouclage littérale (`127.0.0.0/8`, `[::1]`). Le nom `localhost` est refusé.
 - La clé va dans le trousseau (`decision.key.enc`). Le préréglage, l’adresse, le modèle et l’option de capture vont dans `providers.json`, avec la même liaison à la clé que la passerelle : au redémarrage, une ancienne adresse ne reçoit jamais la nouvelle clé. Changer le modèle ou l’option sur la même adresse sans ressaisir de clé garde la clé enregistrée. Une nouvelle adresse exige une clé.
 - Si le trousseau ou `providers.json` refuse une écriture, l’autre est remis dans son état précédent, et le modèle de décision précédent reste actif.

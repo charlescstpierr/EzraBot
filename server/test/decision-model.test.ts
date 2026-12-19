@@ -94,6 +94,20 @@ test('the decision model abstains on the none option, a refusal, or a probabilit
   assert.equal(service.seen.length, 4, 'one request per choice, no retry');
 });
 
+test('the model that answered is the one the service names, or none: never the configured name, never a name holding the key', async t => {
+  const unnamed = (res: ServerResponse) => {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ answers: { cible: { type: 'choice', choice: 'b', probabilities: { b: 0.9 }, confidence: 0.9 } } }));
+  };
+  const service = await startDecisionService([unnamed, picked('b', 0.9), decided({ type: 'choice', choice: 'b', confidence: 0.9 }, `echo-${KEY}`)]);
+  t.after(() => service.close());
+  const model = createDecisionModel(settingsFor(service.baseUrl));
+  const outcomes = [];
+  for (let i = 0; i < 3; i++) outcomes.push(await model.choose(DECISION_CHECK_REQUEST));
+  assert.deepEqual(outcomes.map(outcome => outcome.kind !== 'failed' && outcome.model), [null, SERVED, null]);
+  assert.equal(JSON.stringify(outcomes).includes(KEY), false);
+});
+
 test('an answer outside the schema fails as schema: an option not sent, broken JSON, a chat answer, a body past 64 KiB', async t => {
   const oversized = (res: ServerResponse) => {
     res.writeHead(200, { 'content-type': 'application/json' });
