@@ -195,7 +195,7 @@ test('agent actions check their input, and a paused session wakes for them in tu
   assert.equal(code(await approvedGesture(registry, 's1', { action: 'click', intent: 'tester le geste', hint: { x: Number.NaN, y: 0 } })), 'bad_input');
   assert.equal(code(await approvedGesture(registry, 's1', { action: 'click', intent: 'tester le geste', hint: { selector: '' } })), 'bad_input');
   assert.equal(code(await approvedGesture(registry, 's1', { action: 'type', intent: 'tester le geste', hint: { focused: true }, text: 'x'.repeat(10_001) })), 'bad_input');
-  for (const intent of ['', ' ouvrir', 'é'.repeat(161)]) {
+  for (const intent of ['', ' ouvrir', 'é'.repeat(161), 'ouvrir\nle lien', 'ouvrir \u202ele lien', 'ouvrir le\u200b lien']) {
     assert.equal(code(await approvedGesture(registry, 's1', { action: 'click', intent, hint: { x: 1, y: 1 } })), 'bad_input', `intent ${JSON.stringify(intent)}`);
   }
   assert.equal(code(await registry.snapshot('s1', { maxBytes: 0 })), 'bad_input');

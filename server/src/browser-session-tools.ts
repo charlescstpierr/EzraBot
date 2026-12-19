@@ -49,7 +49,10 @@ const SnapshotArgs = z.strictObject({ sessionId: Id });
 const SELECTOR_MAX = 200;
 const TEXT_MAX = 400;
 const Selector = z.string().min(1).max(SELECTOR_MAX);
-const Intent = z.string().trim().min(1).max(INTENT_MAX_UNITS);
+/** Line breaks and control characters become one space, and invisible format characters (bidi, zero-width) go, before the check and the PC card. */
+const Intent = z.string()
+  .transform(text => text.replace(/[\p{Cc}\u2028\u2029]/gu, ' ').replace(/\p{Cf}/gu, '').replace(/\s+/g, ' ').trim())
+  .pipe(z.string().min(1).max(INTENT_MAX_UNITS));
 const ClickArgs = z.union([
   z.strictObject({ sessionId: Id, intent: Intent, selector: Selector }),
   z.strictObject({ sessionId: Id, intent: Intent, x: z.number().finite(), y: z.number().finite() }),

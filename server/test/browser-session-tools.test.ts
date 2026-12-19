@@ -379,6 +379,7 @@ test('a click or typing too long to show whole on the PC is refused, and the lon
     for (const [tool, args] of [
       ['browser_session_click', { sessionId: 's1', intent: 'é'.repeat(161), selector: '#ok' }],
       ['browser_session_click', { sessionId: 's1', intent: '   ', selector: '#ok' }],
+      ['browser_session_click', { sessionId: 's1', intent: '\u202e\u200b\n', selector: '#ok' }],
       ['browser_session_click', { sessionId: 's1', selector: '#ok' }],
       ['browser_session_type', { sessionId: 's1', text: 'a', selector: '#ok' }],
     ] as const) {
@@ -394,6 +395,12 @@ test('a click or typing too long to show whole on the PC is refused, and the lon
     registry.decideApproval('s1', shown.id, true);
     assert.equal((await typing).success, true);
     assert.deepEqual(fake.acted(), [`type ${text}`], 'what ran is what the person saw');
+    const marked = d.call('browser_session_click', { sessionId: 's1', intent: 'ouvrir\r\nle\u202e 25e\u200b article\u2066\t', selector });
+    await until(() => registry.info('s1')?.approval !== null);
+    const card = registry.info('s1')!.approval!;
+    assert.equal(card.detail, 'Cliquer sur le bouton « Valider ». But du Bot : « ouvrir le 25e article »', 'line breaks, controls and format characters are gone');
+    registry.decideApproval('s1', card.id, false);
+    await marked;
   } finally {
     await d.close();
     await registry.closeAll();

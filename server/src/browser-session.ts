@@ -242,8 +242,8 @@ function hintProblem(hint: TargetHint): string | null {
 function requestProblem(request: GestureRequest): string | null {
   if (request.action === 'scroll') return request.direction === 'up' || request.direction === 'down' ? null : 'Le sens est « up » ou « down ».';
   const intent = request.intent.trim();
-  const badIntent = intent.length === 0 || intent.length > INTENT_MAX_UNITS || intent !== request.intent;
-  if (badIntent) return `L’intention compte de 1 à ${INTENT_MAX_UNITS} caractères, sans espace au bord.`;
+  const badIntent = intent.length === 0 || intent.length > INTENT_MAX_UNITS || intent !== request.intent || /[\p{Cc}\p{Cf}\u2028\u2029]/u.test(intent);
+  if (badIntent) return `L’intention compte de 1 à ${INTENT_MAX_UNITS} caractères, sans espace au bord ni caractère de contrôle.`;
   const long = request.action === 'type' && (request.text.length === 0 || request.text.length > TEXT_MAX_UNITS);
   if (long) return `Le texte compte de 1 à ${TEXT_MAX_UNITS} caractères.`;
   return hintProblem(request.hint);
