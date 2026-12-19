@@ -1033,6 +1033,10 @@ const SCOPE_TEXT = 3000;
 const SKIPPED = 'script, style, noscript, template, [hidden]';
 const NODE_JOIN = '${NODE_JOIN}';
 const squash = text => (text ?? '').replace(/[\s\u0000-\u001f]+/g, ' ').trim();
+/** Text nodes only, without script, style, noscript or template text: the Bot's snapshot leaves them out too. */
+const texts = root => document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, {
+  acceptNode: node => (node.nodeType === Node.TEXT_NODE ? NodeFilter.FILTER_ACCEPT : node.matches(SKIPPED) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_SKIP),
+});
 const cut = (text, max) => squash(text).slice(0, max);
 const rgba = value => {
   const parts = /^rgba?\(([^)]+)\)$/.exec(value)?.[1].split(/[\s,/]+/).filter(Boolean).map(Number);
@@ -1088,7 +1092,7 @@ const blockOf = memo((el, up) => {
 /** True when the element holds at most SCOPE_TEXT characters. It stops counting there, so a large container costs no more than a small one. */
 const small = memo(el => {
   let total = 0;
-  const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+  const walker = texts(el);
   for (let node = walker.nextNode(); node && total <= SCOPE_TEXT; node = walker.nextNode()) total += node.data.length;
   return total <= SCOPE_TEXT;
 }, false);
@@ -1124,11 +1128,11 @@ const nearbyOf = el => {
   let nodes = 0;
   let walked = 0;
   for (const root of roots) {
-    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    const walker = texts(root);
     for (let node = walker.nextNode(); node && nodes < FACT_NODES && walked < FACT_WALK; node = walker.nextNode()) {
       walked += 1;
       const parent = node.parentElement;
-      if (seen.has(node) || !parent || !squash(node.data) || parent.closest(SKIPPED)) continue;
+      if (seen.has(node) || !parent || !squash(node.data)) continue;
       seen.add(node);
       nodes += 1;
       const block = blockOf(parent);
