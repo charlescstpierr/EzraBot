@@ -17,6 +17,7 @@ import { openMissions } from "../server/src/missions";
 import { openStore, type Store } from "../server/src/store";
 import { createWorker } from "../server/src/worker";
 import { contrastRatio } from "../src/theme/contrast";
+import { botTint } from "../src/theme/scheme";
 import {
   fakeSessionDriver,
   PUBLIC_LOOKUP,
@@ -414,7 +415,7 @@ const rgbToHex = (rgb: string) =>
     .join("");
 
 for (const theme of ["light", "dark"] as const) {
-  test(`variante B en thème ${theme} : votre message dans une bulle contrastée, la réponse en texte libre, le réglage replié, le titre du document lisible`, async ({
+  test(`variante B en thème ${theme} : votre message dans une bulle teintée de la couleur du Bot, la réponse en texte libre, le réglage replié, le titre du document lisible`, async ({
     page,
     lab,
   }) => {
@@ -436,6 +437,13 @@ for (const theme of ["light", "dark"] as const) {
         getComputedStyle(node.querySelector(selector)!).color;
       return {
         page: getComputedStyle(node.closest(".ez-chat")!).backgroundColor,
+        bot: getComputedStyle(
+          node
+            .closest(".ez-chat")!
+            .querySelector(".ez-chat-row-assistant .mascot svg")!,
+        )
+          .getPropertyValue("--bot-color")
+          .trim(),
         bubble: getComputedStyle(node.querySelector(".ez-chat-bubble") ?? node)
           .backgroundColor,
         text: color(".markdown p"),
@@ -446,9 +454,8 @@ for (const theme of ["light", "dark"] as const) {
       };
     });
     const bubble = rgbToHex(colors.bubble);
-    expect(contrastRatio(bubble, rgbToHex(colors.page))).toBeGreaterThan(15);
-    const [r, g, b] = colors.bubble.match(/\d+/g)!.map(Number);
-    expect(Math.max(r!, g!, b!) - Math.min(r!, g!, b!)).toBeLessThanOrEqual(8);
+    expect(bubble).toBe(botTint(colors.bot, theme));
+    expect(bubble).not.toBe(rgbToHex(colors.page));
     for (const part of ["text", "link", "author", "time", "file"] as const)
       expect(
         contrastRatio(rgbToHex(colors[part]), bubble),

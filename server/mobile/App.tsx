@@ -28,6 +28,7 @@ import { editDraft, insertMention } from "./src/mentions";
 import { fetchProfilePhoto } from "./src/network";
 import { userMessageAuthor } from "./src/profile";
 import { Button, Code, Field, Mascot, Sheet, s, useMotion } from "./src/ui";
+import { C, botTint } from "./src/theme";
 import { CreateBot, Profile, Work, type Dispatch } from "./src/details";
 import { BotFan } from "./src/BotFan";
 import { ChatIcon, ChatIconButton, ChatComposer, ChatActivity, chatStyles } from './src/chat';
@@ -714,6 +715,8 @@ type MessageProps = {
   profile: MobileSnapshot["profile"];
   related: MobileWork[];
   handoffOrigin: string;
+  /** The thread Bot's tint for the person's bubble. */
+  tint: string | undefined;
   /** The profile photo as a `data:` URL, once loaded. */
   photo: string | null;
   openWork(id: string): void;
@@ -734,6 +737,7 @@ function worksByRequest(works: MobileWork[]) {
 function messageContext(snapshot: MobileSnapshot, relatedWorks: Map<string, MobileWork[]>, item: ChatMessage) {
   return {
     actor: snapshot.bots.find((b) => b.id === item.botId),
+    tint: botTint(snapshot.bots.find((b) => b.id === item.threadBotId)?.color ?? ''),
     profile: snapshot.profile,
     related: item.role === 'user' ? relatedWorks.get(item.id) ?? noWorks : noWorks,
     handoffOrigin: isHandoff(item) ? snapshot.messages.find(m => m.id === snapshot.works.find(w => w.id === item.workId)?.requestMessageId)?.text ?? '' : '',
@@ -749,6 +753,7 @@ const sameMessageProps = (a: MessageProps, b: MessageProps) =>
 const Message = memo(function Message({
   item,
   actor,
+  tint,
   profile,
   related,
   handoffOrigin,
@@ -786,7 +791,7 @@ const Message = memo(function Message({
       {author ? <>
         <Text style={[chatStyles.assistantName, { marginBottom: 6 }]}>{author.label}{author.voice ? ' · Voix' : ''}</Text>
         <View style={{ width: '100%', flexDirection: 'row', justifyContent: 'flex-end', alignItems: 'flex-end', gap: 8 }}>
-          <View style={[chatStyles.userBubble, { flexShrink: 1 }]}><Text selectable style={chatStyles.userText}>{item.text}</Text></View>
+          <View style={[chatStyles.userBubble, { flexShrink: 1 }, tint ? { backgroundColor: tint } : null]}><Text selectable style={chatStyles.userText}>{item.text}</Text></View>
           {author.showPhoto && photo && <Image source={{ uri: photo }} resizeMode="cover" style={{ width: 28, height: 28, borderRadius: 14 }} />}
         </View>
       </> : <>
@@ -794,7 +799,7 @@ const Message = memo(function Message({
           {actor && <Mascot shape={actor.shape} color={actor.color} size={23} />}
           <Text style={chatStyles.assistantName}>{actor?.name ?? 'Bot supprimé'}{item.botId !== item.threadBotId ? ' · invité' : ''}</Text>
         </View>
-        <ChatMarkdown text={item.text} color="#000" visualsAllowed={item.visualsAllowed === true} />
+        <ChatMarkdown text={item.text} color={C.foreground} visualsAllowed={item.visualsAllowed === true} />
         {missions && item.handoff && isHandoff(item) && <HandoffCard handoff={item.handoff}
           origin={{ messageId: item.id, text: handoffOrigin }}
           view={missions.view} error={missions.error} drafts={missions.drafts} client={missionsClient} leads={missions.leads}
@@ -807,10 +812,10 @@ const Message = memo(function Message({
         </Text>
       ))}
       {related.map(w => <View key={w.id} style={{ width: '100%', marginTop: 12 }}>
-        {w.state === 'failed' && <Text accessibilityRole="alert" style={[chatStyles.messageMeta, { color: '#b42318' }]}>{w.attempt?.error ?? 'La réponse a échoué.'}</Text>}
-        <Pressable accessibilityRole="button" accessibilityLabel={`Voir le travail : ${w.title}`} onPress={() => openWork(w.id)} style={{ flexDirection: 'row', alignItems: 'center', gap: 12, borderWidth: 1, borderColor: '#e5e5e5', borderRadius: 16, padding: 14 }}>
+        {w.state === 'failed' && <Text accessibilityRole="alert" style={[chatStyles.messageMeta, { color: C.danger }]}>{w.attempt?.error ?? 'La réponse a échoué.'}</Text>}
+        <Pressable accessibilityRole="button" accessibilityLabel={`Voir le travail : ${w.title}`} onPress={() => openWork(w.id)} style={{ flexDirection: 'row', alignItems: 'center', gap: 12, borderWidth: 1, borderColor: C.border, borderRadius: 20, padding: 14, backgroundColor: C.surface }}>
           <ChatIcon name="document" />
-          <View style={{ flex: 1 }}><Text numberOfLines={2} style={{ fontSize: 15, fontWeight: '600', color: '#000' }}>{w.versions.at(-1)?.title || w.title || 'Travail'}</Text><Text style={chatStyles.messageMeta}>{labels[w.state]}{w.versions.length ? ` · v${w.versions.at(-1)?.n}` : ''}</Text></View>
+          <View style={{ flex: 1 }}><Text numberOfLines={2} style={{ fontSize: 15, fontWeight: '600', color: C.foreground }}>{w.versions.at(-1)?.title || w.title || 'Travail'}</Text><Text style={chatStyles.messageMeta}>{labels[w.state]}{w.versions.length ? ` · v${w.versions.at(-1)?.n}` : ''}</Text></View>
           <ChatIcon name="chevron" size={16} />
         </Pressable>
       </View>)}

@@ -60,16 +60,16 @@
 .ez-chat-composer {
   display: flex;
   align-items: flex-end;
-  border-radius: 18px;
+  border-radius: 24px;
   padding: 10px;
   gap: 4px;
   border: 1px solid var(--ez-border);
-  background: var(--ez-surface);
-  box-shadow: 0 3px 12px #0000000a;
+  background: var(--ez-float);
+  box-shadow: var(--ez-float-shadow);
   transition: border-color 0.15s;
 }
 .ez-chat-composer:focus-within {
-  border-color: var(--ez-accent);
+  border-color: var(--ez-border-strong);
 }
 .ez-chat-composer textarea {
   flex: 1;
@@ -91,7 +91,7 @@
 }
 .ez-chat-composer button {
   border: 0;
-  border-radius: 10px;
+  border-radius: 50%;
   background: transparent;
   color: var(--ez-foreground);
   min-width: 38px;
@@ -650,8 +650,11 @@
   max-width: 100%;
   margin-left: auto;
   padding: 11px 16px;
-  border-radius: 18px 18px 4px 18px;
-  background: var(--ez-background);
+  border-radius: var(--ez-radius-card);
+  /* The active Bot's tint, set on `.ez-chat` from `botTint`. Only `foreground` keeps AA on every tint, so muted text uses it too. */
+  --ez-muted-foreground: var(--ez-foreground);
+  --ez-subtle-foreground: var(--ez-foreground);
+  background: var(--ez-bot-tint, var(--ez-surface-active));
   color: var(--ez-foreground);
 }
 .ez-chat-user .ez-chat-author {

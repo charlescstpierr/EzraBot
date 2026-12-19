@@ -25,7 +25,7 @@ import type { SendBook } from "./send-book";
 import { useDictation, useSpeechPlayback } from "./voice";
 import { InlineVisualMessage, StreamingVisualMessage } from "./inline-visual";
 import { useTheme, type ThemeMode } from "../theme";
-import { THEME_PALETTES } from "../theme/scheme";
+import { botTint } from "../theme/scheme";
 import { ThreadBar } from "./threads";
 import {
   DesktopModeButton,
@@ -198,20 +198,6 @@ export function ChatPage(props: Props) {
     />
   );
 }
-function bubbleColors(mode: ThemeMode): CSSProperties {
-  return {
-    colorScheme: mode,
-    ...Object.fromEntries(
-      Object.entries(THEME_PALETTES[mode]).map(([name, value]) => [
-        `--ez-${name}`,
-        value,
-      ]),
-    ),
-  };
-}
-
-const sentBubble = { light: bubbleColors("dark"), dark: bubbleColors("light") };
-
 type MessageRowProps = {
   m: MessageView;
   authorName: string | undefined;
@@ -376,7 +362,7 @@ const MessageRow = memo(
           className={`ez-chat-message ez-chat-${m.role}${focused ? " ez-chat-focused" : ""}`}
         >
           {m.role === "user" ? (
-            <div className="ez-chat-bubble" style={sentBubble[theme]}>
+            <div className="ez-chat-bubble">
               {content}
             </div>
           ) : (
@@ -813,7 +799,10 @@ function Thread({
       </section>
     );
   return (
-    <section className="ez-chat">
+    <section
+      className="ez-chat"
+      style={{ "--ez-bot-tint": botTint(bot.color, theme) } as CSSProperties}
+    >
       {thread && (
         <ThreadBar
           port={port}

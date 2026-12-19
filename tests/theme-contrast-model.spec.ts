@@ -2,13 +2,23 @@ import { expect, test } from "@playwright/test";
 import { readFileSync } from "node:fs";
 import { contrastRatio } from "../src/theme/contrast";
 import {
+  botTint,
   CONTRAST_PAIRS,
   THEME_PALETTES,
   type ThemeMode,
 } from "../src/theme/scheme";
+import { VISUAL_THEME_ALIASES } from "../server/src/inline-visuals";
+import { VISUAL_THEME_TOKENS } from "../server/src/visual-renderer";
+import {
+  botTint as mobileBotTint,
+  C as MOBILE_TOKENS,
+} from "../server/mobile/src/theme";
 import { resolveTheme } from "../src/theme";
 
 const MODES: ThemeMode[] = ["light", "dark"];
+const mascots = JSON.parse(
+  readFileSync("server/assets/mascots.json", "utf8"),
+) as { shapes: { defaultColor: string }[] };
 
 test("contrastRatio follows the WCAG 2.1 formula", () => {
   expect(contrastRatio("#000000", "#ffffff")).toBeCloseTo(21, 5);
@@ -53,18 +63,46 @@ test("the pairs cover text, focus ring and status marks", () => {
   expect(covered("border-strong", "surface", 3)).toBe(true);
 });
 
-test("the palette stays neutral gray with an indigo accent", () => {
+test("the palette follows Muse: near-white or black canvas, gray surfaces, ink accent", () => {
   const { light, dark } = THEME_PALETTES;
-  expect(light.background).toBe("#ffffff");
-  expect(light.sidebar).toBe("#fafafa");
-  expect(light.foreground).toBe("#18181b");
-  expect(light.primary).toBe("#18181b");
-  expect(light["surface-active"]).toBe("#ececee");
-  expect(light["accent-surface"]).toBe("#ececee");
-  expect(light.ring).toBe("#5e6ad2");
-  expect(dark.background).toBe("#0b0b0c");
-  expect(dark["accent-surface"]).toBe("#26262a");
-  expect(dark.ring).toBe("#8b93f0");
+  expect(light.background).toBe("#fbfbfc");
+  expect(light.foreground).toBe("#111113");
+  expect(light.surface).toBe("#ffffff");
+  expect(light["surface-active"]).toBe("#ececef");
+  expect(light.accent).toBe(light.foreground);
+  expect(light.float).toBe("#ffffff");
+  expect(light["float-shadow"]).toBe("0 4px 22px #00000014");
+  expect(dark.background).toBe("#000000");
+  expect(dark.accent).toBe(dark.foreground);
+  expect(dark.float).toBe("#1c1c1f");
+  expect(dark["float-shadow"]).toBe("none");
+});
+
+test("the person's bubble takes the active Bot's color and keeps its text readable", () => {
+  // Every mascot color, plus the extremes: black and white give the weakest contrast in each mode.
+  const colors = [
+    ...mascots.shapes.map((shape) => shape.defaultColor),
+    "#000000",
+    "#ffffff",
+    "#ff0000",
+    "#00ff00",
+    "#ffff00",
+  ];
+  const failures = MODES.flatMap((mode) =>
+    colors.flatMap((color) => {
+      const tint = botTint(color, mode)!;
+      const ratio = contrastRatio(THEME_PALETTES[mode].foreground, tint);
+      return ratio >= 4.5
+        ? []
+        : [`${mode} ${color} -> ${tint}: ${ratio.toFixed(2)}`];
+    }),
+  );
+  expect(failures).toEqual([]);
+  // 34 % of the Bot's color over the page (light) or the soft bubble gray (dark), as CSS color-mix in sRGB.
+  expect(botTint("#8de343", "light")).toBe("#d6f3bd");
+  expect(botTint("#8de343", "dark")).toBe("#42602b");
+  expect(botTint("#ff2b76", "light")).not.toBe(botTint("#8de343", "light"));
+  expect(botTint("vert", "light")).toBeUndefined();
 });
 
 /** Reads the `--ez-*` declarations of the first CSS block whose selector is exactly `selector`. */
@@ -85,6 +123,25 @@ test("the CSS fallbacks in src/style.css match THEME_PALETTES", () => {
   expect(cssTokens(css, ':root[data-theme="dark"]')).toEqual(
     THEME_PALETTES.dark,
   );
+});
+
+test("inline visuals on the server copy the same tokens", () => {
+  for (const mode of MODES)
+    for (const [visual, token] of Object.entries(VISUAL_THEME_ALIASES))
+      expect(
+        VISUAL_THEME_TOKENS[mode][visual as keyof typeof VISUAL_THEME_ALIASES],
+        `${mode} ${visual}`,
+      ).toBe(THEME_PALETTES[mode][token]);
+});
+
+test("the native app copies the light tokens and the Bot tint", () => {
+  for (const [token, value] of Object.entries(MOBILE_TOKENS))
+    expect(value, token).toBe(
+      THEME_PALETTES.light[token as keyof typeof MOBILE_TOKENS],
+    );
+  for (const { defaultColor } of mascots.shapes)
+    expect(mobileBotTint(defaultColor)).toBe(botTint(defaultColor, "light"));
+  expect(mobileBotTint("vert")).toBeUndefined();
 });
 
 test("resolveTheme follows the choice, or the system for « Système »", () => {

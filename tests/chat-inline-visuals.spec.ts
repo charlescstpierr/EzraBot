@@ -751,7 +751,7 @@ test("le thème Sombre recharge chaque visuel en ?theme=dark avec les jetons som
     });
     expect(tokens).toEqual({
       scheme: "dark",
-      bg: "#0b0b0c",
+      bg: "#000000",
       ink: "#f4f4f5",
       color: "rgb(244, 244, 245)",
     });

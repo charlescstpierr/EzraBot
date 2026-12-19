@@ -47,14 +47,14 @@ function scriptString(value: string): string {
 /** The tokens of `src/theme/scheme.ts`, under the names visuals use: `VISUAL_THEME_ALIASES` maps one to the other. */
 export const VISUAL_THEME_TOKENS: Record<VisualTheme, VisualThemeTokens> = {
   light: {
-    bg: '#ffffff', surface: '#ffffff', 'surface-hover': '#f4f4f5', border: '#e4e4e7', 'border-strong': '#8e8e93',
-    ink: '#18181b', 'ink-soft': '#5c5c63', 'ink-muted': '#68686f', accent: '#5e6ad2', 'accent-surface': '#ececee',
-    'accent-ink': '#3d46a8', ok: '#2f7a3a', warn: '#b26a1f', danger: '#b3261e', 'code-bg': '#f4f4f5',
+    bg: '#fbfbfc', surface: '#ffffff', 'surface-hover': '#f1f1f3', border: '#e8e8ec', 'border-strong': '#88888e',
+    ink: '#111113', 'ink-soft': '#57575e', 'ink-muted': '#636369', accent: '#111113', 'accent-surface': '#ececef',
+    'accent-ink': '#111113', ok: '#2d7638', warn: '#ab661e', danger: '#ad241c', 'code-bg': '#f1f1f3',
   },
   dark: {
-    bg: '#0b0b0c', surface: '#141415', 'surface-hover': '#1c1c1e', border: '#2a2a2e', 'border-strong': '#727279',
-    ink: '#f4f4f5', 'ink-soft': '#a1a1aa', 'ink-muted': '#93939b', accent: '#8b93f0', 'accent-surface': '#26262a',
-    'accent-ink': '#b8bdf8', ok: '#7cc58a', warn: '#e3a45a', danger: '#f28b7d', 'code-bg': '#18181a',
+    bg: '#000000', surface: '#141415', 'surface-hover': '#1c1c1e', border: '#232327', 'border-strong': '#727279',
+    ink: '#f4f4f5', 'ink-soft': '#a1a1aa', 'ink-muted': '#93939b', accent: '#f4f4f5', 'accent-surface': '#26262a',
+    'accent-ink': '#f4f4f5', ok: '#7cc58a', warn: '#e3a45a', danger: '#f28b7d', 'code-bg': '#18181a',
   },
 };
 

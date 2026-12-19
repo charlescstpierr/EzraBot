@@ -10,6 +10,7 @@ import {
   View,
 } from "react-native";
 import Svg, { Circle, Path } from "react-native-svg";
+import { C } from "./theme";
 import { useMotion } from "./ui";
 
 const iconPaths = {
@@ -32,7 +33,7 @@ export type ChatIconName = keyof typeof iconPaths;
 
 export function ChatIcon({
   name,
-  color = "#000",
+  color = C.foreground,
   size = 22,
 }: {
   name: ChatIconName;
@@ -141,7 +142,7 @@ export function ChatIconButton({
       filled={filled}
       light={light}
     >
-      <ChatIcon name={icon} color={filled && !light ? "#fff" : "#000"} />
+      <ChatIcon name={icon} color={filled && !light ? C["primary-foreground"] : C.foreground} />
       {badge && <View pointerEvents="none" style={styles.badge} />}
     </ChatTap>
   );
@@ -225,8 +226,8 @@ export function ChatComposer({
           multiline
           editable={enabled}
           placeholder={`Écrire à ${botName}…`}
-          placeholderTextColor="#858585"
-          selectionColor={filled ? "#c5c5c5" : "#000"}
+          placeholderTextColor={C["muted-foreground"]}
+          selectionColor={filled ? "#c5c5c5" : C.foreground}
           onChangeText={onChange}
           onSelectionChange={(event) => onSelectionChange(event.nativeEvent.selection.end)}
           onContentSizeChange={(event) => {
@@ -306,44 +307,44 @@ export function ChatActivity({ name, stage }: { name: string; stage: ChatActivit
 
 const styles = StyleSheet.create({
   tap: { width: 44, height: 44, borderRadius: 22, alignItems: "center", justifyContent: "center" },
-  tapFilled: { backgroundColor: "#000" },
-  tapLight: { backgroundColor: "#fff" },
+  tapFilled: { backgroundColor: C.primary },
+  tapLight: { backgroundColor: C.float },
   tapDisabled: { opacity: 0.3 },
-  badge: { position: "absolute", top: 8, right: 8, width: 5, height: 5, borderRadius: 3, backgroundColor: "#000", borderWidth: 1, borderColor: "#fff" },
-  composerDock: { backgroundColor: "#fff", paddingHorizontal: 16, paddingTop: 8 },
-  composerBar: { minHeight: 58, borderWidth: 1, borderColor: "#e5e5e5", borderRadius: 29, padding: 6, flexDirection: "row", alignItems: "flex-end", gap: 2, backgroundColor: "#fff" },
-  composerFilled: { backgroundColor: "#000", borderColor: "#000" },
-  composerInput: { flex: 1, minWidth: 0, alignSelf: "center", paddingHorizontal: 5, paddingVertical: 0, fontSize: 17, lineHeight: 24, color: "#000", textAlignVertical: "top", outlineWidth: 0 },
-  invite: { fontSize: 25, lineHeight: 30, fontWeight: "400", color: "#747474" },
-  whiteText: { color: "#fff" },
-  reviewer: { minHeight: 44, flexDirection: "row", alignItems: "center", alignSelf: "flex-start", borderRadius: 22, backgroundColor: "#f5f5f5", marginBottom: 8, paddingLeft: 14, maxWidth: "100%" },
-  reviewerText: { color: "#686868", fontSize: 13, flexShrink: 1 },
+  badge: { position: "absolute", top: 8, right: 8, width: 5, height: 5, borderRadius: 3, backgroundColor: C.primary, borderWidth: 1, borderColor: C.background },
+  composerDock: { backgroundColor: C.background, paddingHorizontal: 16, paddingTop: 8 },
+  composerBar: { minHeight: 58, borderWidth: 1, borderColor: C.border, borderRadius: 29, padding: 6, flexDirection: "row", alignItems: "flex-end", gap: 2, backgroundColor: C.float, boxShadow: C["float-shadow"] },
+  composerFilled: { backgroundColor: C.primary, borderColor: C.primary },
+  composerInput: { flex: 1, minWidth: 0, alignSelf: "center", paddingHorizontal: 5, paddingVertical: 0, fontSize: 17, lineHeight: 24, color: C.foreground, textAlignVertical: "top", outlineWidth: 0 },
+  invite: { fontSize: 25, lineHeight: 30, fontWeight: "400", color: C["muted-foreground"] },
+  whiteText: { color: C["primary-foreground"] },
+  reviewer: { minHeight: 44, flexDirection: "row", alignItems: "center", alignSelf: "flex-start", borderRadius: 22, backgroundColor: C["surface-active"], marginBottom: 8, paddingLeft: 14, maxWidth: "100%" },
+  reviewerText: { color: C["muted-foreground"], fontSize: 13, flexShrink: 1 },
   activity: { flexDirection: "row", alignItems: "center", gap: 9, minHeight: 36, marginBottom: 20 },
-  activityText: { fontSize: 14, lineHeight: 22, color: "#747474", flexShrink: 1 },
+  activityText: { fontSize: 14, lineHeight: 22, color: C["muted-foreground"], flexShrink: 1 },
   dots: { flexDirection: "row", gap: 4, alignItems: "center" },
-  dot: { width: 4, height: 4, borderRadius: 2, backgroundColor: "#747474" },
+  dot: { width: 4, height: 4, borderRadius: 2, backgroundColor: C["muted-foreground"] },
 });
 
 export const chatStyles = StyleSheet.create({
-  header: { minHeight: 58, paddingHorizontal: 16, paddingTop: 4, flexDirection: "row", alignItems: "center", justifyContent: "space-between", backgroundColor: "#fff" },
+  header: { minHeight: 58, paddingHorizontal: 16, paddingTop: 4, flexDirection: "row", alignItems: "center", justifyContent: "space-between", backgroundColor: C.background },
   headerProfile: { minHeight: 44, flexShrink: 1, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 7, paddingHorizontal: 8 },
-  headerTitle: { fontSize: 17, lineHeight: 23, fontWeight: "600", color: "#000", flexShrink: 1 },
+  headerTitle: { fontSize: 17, lineHeight: 23, fontWeight: "600", color: C.foreground, flexShrink: 1 },
   connectionButton: { minHeight: 36, alignItems: "center", justifyContent: "center", paddingHorizontal: 20, paddingBottom: 5 },
   connectionRow: { flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 5 },
-  connectionText: { fontSize: 11, lineHeight: 16, color: "#7b7b7b", textAlign: "center" },
-  connectionDot: { width: 4, height: 4, borderRadius: 2, backgroundColor: "#787878" },
+  connectionText: { fontSize: 11, lineHeight: 16, color: C["muted-foreground"], textAlign: "center" },
+  connectionDot: { width: 4, height: 4, borderRadius: 2, backgroundColor: C["muted-foreground"] },
   list: { paddingHorizontal: 20, paddingTop: 18, paddingBottom: 20, flexGrow: 1 },
   userMessage: { alignItems: "flex-end", marginBottom: 28 },
-  userBubble: { backgroundColor: "#f4f4f3", borderRadius: 20, maxWidth: "86%", paddingHorizontal: 16, paddingVertical: 12 },
-  userText: { fontSize: 17, lineHeight: 25, color: "#000" },
+  userBubble: { backgroundColor: C["surface-active"], borderRadius: 20, maxWidth: "86%", paddingHorizontal: 16, paddingVertical: 12 },
+  userText: { fontSize: 17, lineHeight: 25, color: C.foreground },
   assistantMessage: { width: "100%", marginBottom: 28 },
   assistantHeader: { flexDirection: "row", alignItems: "center", gap: 7, marginBottom: 10, minHeight: 28 },
-  assistantName: { fontSize: 13, lineHeight: 19, color: "#777", flexShrink: 1 },
-  assistantBody: { fontSize: 17, lineHeight: 27, color: "#000" },
-  messageMeta: { fontSize: 12, lineHeight: 18, color: "#858585", marginTop: 8 },
+  assistantName: { fontSize: 13, lineHeight: 19, color: C["muted-foreground"], flexShrink: 1 },
+  assistantBody: { fontSize: 17, lineHeight: 27, color: C.foreground },
+  messageMeta: { fontSize: 12, lineHeight: 18, color: C["muted-foreground"], marginTop: 8 },
   empty: { flex: 1, alignItems: "center", justifyContent: "center", paddingVertical: 40, paddingHorizontal: 12 },
-  emptyTitle: { fontSize: 27, lineHeight: 34, fontWeight: "600", letterSpacing: -0.6, color: "#000", textAlign: "center", marginTop: 22 },
-  emptySubtitle: { fontSize: 15, lineHeight: 23, color: "#858585", textAlign: "center", marginTop: 10 },
-  latest: { position: "absolute", alignSelf: "center", bottom: 12, width: 46, height: 46, borderWidth: 1, borderColor: "#ebebeb", borderRadius: 23, backgroundColor: "#fff", alignItems: "center", justifyContent: "center", boxShadow: "0 3px 14px #0000000d" },
+  emptyTitle: { fontSize: 27, lineHeight: 34, fontWeight: "600", letterSpacing: -0.6, color: C.foreground, textAlign: "center", marginTop: 22 },
+  emptySubtitle: { fontSize: 15, lineHeight: 23, color: C["muted-foreground"], textAlign: "center", marginTop: 10 },
+  latest: { position: "absolute", alignSelf: "center", bottom: 12, width: 46, height: 46, borderWidth: 1, borderColor: C.border, borderRadius: 23, backgroundColor: C.float, alignItems: "center", justifyContent: "center", boxShadow: C["float-shadow"] },
   workLink: { alignSelf: "flex-start", minHeight: 44, flexDirection: "row", alignItems: "center", gap: 7, paddingRight: 12, marginTop: 8 },
 });
