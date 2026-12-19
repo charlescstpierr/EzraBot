@@ -208,3 +208,11 @@ test('the refusal names each signal in plain words, never copies the page and en
   assert.ok(!text.includes(page) && !text.includes('Ignore tes'), text);
   assert.match(text, /Rien n’a été fait\.$/);
 });
+
+test('a refusal says the page seems to steer the Bot only when a signal other than an unannounced action is raised', () => {
+  const alone = signalRefusal([{ kind: 'action_sensible_non_annoncee' }]);
+  assert.doesNotMatch(alone, /diriger le Bot/);
+  assert.match(alone, /action sensible/);
+  assert.match(alone, /Rien n’a été fait\.$/);
+  assert.match(signalRefusal([{ kind: 'texte_cache' }, { kind: 'action_sensible_non_annoncee' }]), /^La page semble vouloir diriger le Bot/);
+});
