@@ -1,4 +1,4 @@
-import { largePng } from "./fixtures/browser-frame";
+import { largePng, readDecodes, watchDecodes } from "./fixtures/browser-frame";
 import { expect, test, type Page } from "@playwright/test";
 import { build } from "esbuild";
 import { readFileSync } from "node:fs";
@@ -19,11 +19,12 @@ const ENTRY = `
 import { createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { BrowserSessionPanel } from "./src/browser-session/panel.tsx";
-import { binaryEvent } from "./tests/fixtures/browser-frame";
-import { BROWSER_STREAM_BINARY } from "./server/src/browser-session-transport";
+import { binaryEvent, patchEvent } from "./tests/fixtures/browser-frame";
+import { BROWSER_STREAM_BINARY, BROWSER_STREAM_PATCH } from "./server/src/browser-session-transport";
 
 const query = new URLSearchParams(location.search);
-const binary = query.has("binary");
+const v2 = query.has("v2");
+const binary = v2 || query.has("binary");
 const calls = [];
 const held = [];
 const auto = {};
@@ -37,7 +38,7 @@ window.fetch = async (url, init = {}) => {
   if (kind === "stream") {
     if (window.__bss.refuseStreams) return json({ ok: false, error: "Flux refusé." }, 403);
     const body = new ReadableStream({ start(controller) { streams[path.split("/").at(-2)] = controller; init.signal?.addEventListener("abort", () => controller.error(new DOMException("aborted", "AbortError"))); } });
-    return new Response(body, { headers: { "content-type": binary ? BROWSER_STREAM_BINARY : "text/event-stream" } });
+    return new Response(body, { headers: { "content-type": v2 ? BROWSER_STREAM_PATCH : binary ? BROWSER_STREAM_BINARY : "text/event-stream" } });
   }
   if (auto[kind]) return json(auto[kind]);
   return new Promise((resolve) => held.push({ kind, answer: (body) => resolve(json(body)) }));
@@ -54,6 +55,7 @@ window.__bss = {
   answer(kind, body) { const at = held.findIndex((call) => call.kind === kind); held.splice(at, 1)[0].answer(body); },
   end(id) { streams[id].close(); },
   push(id, event, data) { streams[id].enqueue(binary ? binaryEvent(event, data) : new TextEncoder().encode("event: " + event + "\\ndata: " + JSON.stringify(data) + "\\n\\n")); },
+  patch(id, frameSeq, from, to) { streams[id].enqueue(patchEvent(frameSeq, from, to)); },
   unmount: () => app.unmount(),
 };
 `;
@@ -246,6 +248,22 @@ const push = (page: Page, id: string, event: string, data: unknown) =>
       ).__bss.push(id, event, data),
     [id, event, data] as const,
   );
+const patch = (page: Page, id: string, frameSeq: number, from: string, to: string) =>
+  page.evaluate(
+    (args) => (window as unknown as { __bss: { patch(...args: unknown[]): void } }).__bss.patch(...args),
+    [id, frameSeq, from, to],
+  );
+async function rgbAt(page: Page, box: { x: number; y: number }, x: number, y: number) {
+  const shot = await page.screenshot({ clip: { x: box.x + x, y: box.y + y, width: 1, height: 1 } });
+  return page.evaluate(async (base64) => {
+    const bytes = Uint8Array.from(atob(base64), (char) => char.charCodeAt(0));
+    const bitmap = await createImageBitmap(new Blob([bytes], { type: "image/png" }));
+    const context = new OffscreenCanvas(1, 1).getContext("2d")!;
+    context.drawImage(bitmap, 0, 0);
+    return [...context.getImageData(0, 0, 1, 1).data.subarray(0, 3)];
+  }, shot.toString("base64"));
+}
+const isRed = ([r, g, b]: number[]) => r! > 200 && g! < 60 && b! < 60;
 const answers = async (page: Page) =>
   (await calls(page))
     .filter((call) => call.path.endsWith("/approval"))
@@ -528,19 +546,8 @@ test("a large frame is painted on a canvas that keeps the approval, the clicks, 
   await expect(page.locator(".ez-bss-screen .ez-bss-target-mark")).toHaveCount(1);
 
   const box = (await screen.boundingBox())!;
-  const shown = async (x: number, y: number) => {
-    const shot = await page.screenshot({ clip: { x: box.x + x, y: box.y + y, width: 1, height: 1 } });
-    return page.evaluate(async (base64) => {
-      const bytes = Uint8Array.from(atob(base64), (char) => char.charCodeAt(0));
-      const bitmap = await createImageBitmap(new Blob([bytes], { type: "image/png" }));
-      const context = new OffscreenCanvas(1, 1).getContext("2d")!;
-      context.drawImage(bitmap, 0, 0);
-      const [r, g, b] = context.getImageData(0, 0, 1, 1).data;
-      return r! > 200 && g! < 60 && b! < 60;
-    }, shot.toString("base64"));
-  };
-  expect(await shown(box.width / 2, box.height / 2)).toBe(true);
-  expect(await shown(box.width / 2, box.height / 16)).toBe(false);
+  expect(isRed(await rgbAt(page, box, box.width / 2, box.height / 2))).toBe(true);
+  expect(isRed(await rgbAt(page, box, box.width / 2, box.height / 16))).toBe(false);
 
   await page.getByRole("button", { name: "Prendre la main" }).click();
   await answer(page, "takeover", { ok: true, lease: LEASE, session: control("s1") });
@@ -576,7 +583,7 @@ test("switching from a small image to a canvas hides approval until the new pixe
     const decode = window.createImageBitmap.bind(window);
     let release!: () => void;
     const wait = new Promise<void>((resolve) => { release = resolve; });
-    Object.assign(window, { async createImageBitmap(blob: Blob) { await wait; return decode(blob); } });
+    Object.assign(window, { async createImageBitmap(source: ImageBitmapSource) { await wait; return decode(source); } });
     return { release };
   });
   const png = await page.evaluate(largePng, "#ff0000");
@@ -608,4 +615,36 @@ test("over the binary stream a large frame is painted on a canvas that keeps the
   const input = (await calls(page)).find((call) => call.path.endsWith("/input"))!.body!;
   expect(Math.abs((input.x as number) - 640)).toBeLessThanOrEqual(2);
   expect(Math.abs((input.y as number) - 400)).toBeLessThanOrEqual(2);
+});
+
+test("over v2 the first frame comes whole, a changed frame as a patch, and an unchanged one still moves the frame number", async ({ page }) => {
+  await page.addInitScript(watchDecodes);
+  await load(page, "?v2");
+  await page.getByRole("button", { name: /^s1/ }).click();
+  await streamOpened(page, "s1");
+  const red = await page.evaluate(largePng, "#ff0000");
+  const green = await page.evaluate(largePng, "#00ff00");
+  await push(page, "s1", "session", { ...LEASE_VIEW, id: "s1", mode: "observing" });
+  await push(page, "s1", "frame", { frameSeq: 1, width: 1280, height: 800, capturedAt: 0, png: red });
+  const screen = (seq: number) => page.getByRole("img", { name: `Écran de la session s1, trame ${seq}` });
+  await expect(screen(1)).toHaveJSProperty("tagName", "CANVAS");
+  const box = (await screen(1).boundingBox())!;
+  const middle = () => rgbAt(page, box, box.width / 2, box.height / 2);
+  await expect.poll(async () => isRed(await middle())).toBe(true);
+
+  await patch(page, "s1", 2, red, green);
+  await expect(screen(2)).toBeVisible();
+  await expect.poll(middle).toEqual([0, 255, 0]);
+  await patch(page, "s1", 3, green, green);
+  await expect(screen(3)).toBeVisible();
+  expect(await middle()).toEqual([0, 255, 0]);
+  expect((await calls(page)).filter((call) => call.path.endsWith("/stream"))).toHaveLength(1);
+  await expect.poll(async () => (await readDecodes(page)).decoders.filter((d) => d.closed).length).toBe(3);
+  const { closedEarly, decoders } = await readDecodes(page);
+  expect(closedEarly).toBe(0);
+  expect(decoders).toHaveLength(3);
+  for (const { bytes, ...decoder } of decoders) {
+    expect(decoder).toEqual({ type: "image/png", preferAnimation: false, transfer: 0, closed: true, images: 1, open: 0 });
+    expect(bytes).toBeGreaterThanOrEqual(768 * 1024);
+  }
 });
