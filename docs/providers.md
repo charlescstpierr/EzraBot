@@ -191,7 +191,9 @@ Le marqueur de fin doit venir après la raison d’arrêt, et rien ne doit le su
 
 Quand Gemini donne un `id` à un appel de fonction, sa réponse (`functionResponse`) porte le même `id`.
 
-Les lectures gouvernées (`web_search`, `browser_read`, lectures MCP, actions Composio) passent par le même bureau que pour Codex : mêmes permis, même journal d’audit, même limite de 5 lectures par tour. Une lecture Composio ne reçoit pas le signal d’arrêt du tour : à la limite de 5 minutes, ou à l’annulation, le tour attend la fin de cette lecture, puis s’arrête. Le moteur fait au plus 5 tours d’outils. La requête suivante n’autorise aucun appel d’outil. Un outil non offert arrête le tour. Le moteur Claude Code ne reçoit jamais d’outil.
+Les lectures gouvernées (`web_search`, `browser_read`, lectures MCP, actions Composio) passent par le même bureau que pour Codex : mêmes permis, même journal d’audit, même limite de 5 lectures par tour. Une lecture Composio ne reçoit pas le signal d’arrêt du tour : à la limite de 5 minutes, ou à l’annulation, le tour attend la fin de cette lecture, puis s’arrête. Le moteur fait au plus 5 tours d’outils. La requête suivante n’autorise aucun appel d’outil. Un outil non offert arrête le tour.
+
+Le moteur Claude Code reçoit les outils de son tour par un serveur MCP propre à ce tour. Ce serveur écoute sur la boucle locale (`127.0.0.1`) et exige un jeton aléatoire du tour. Le CLI reçoit ce jeton par son environnement (`EZRABOT_MCP_TOKEN`), jamais dans ses arguments. Le serveur liste seulement les outils que le tour offre. `--strict-mcp-config` écarte les serveurs MCP personnels de Claude Code, et `--allowedTools mcp__ezrabot` autorise seulement ce serveur. Le message `init` doit annoncer exactement `StructuredOutput`, les outils offerts et ce seul serveur, connecté. Sinon, le tour s’arrête (`unsafe_config`). Un appel à un outil non offert arrête le tour (`tool_blocked`). Chaque appel passe par le même bureau que pour Codex : mêmes permis, même journal d’audit, même limite de 5 lectures par tour. À la fin du tour, le serveur ferme et coupe les appels en cours. Les documents ne reçoivent aucun outil.
 
 ## Budgets
 
