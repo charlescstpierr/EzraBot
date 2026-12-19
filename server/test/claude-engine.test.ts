@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { CLAUDE_FLAGS, createClaudeEngine } from '../src/claude-engine.js';
 import { composeContext } from '../src/context.js';
 import type { EngineOutcome, UsageObservation } from '../src/domain.js';
-import type { AgentText, Engine, RunInput } from '../src/engine.js';
+import type { AgentText, Engine, RunInput, ToolCall, ToolReply, TurnTools } from '../src/engine.js';
 import { decodeReplyProgress } from '../src/partial-json.js';
 import type { RunStage } from '../src/protocol.js';
 
@@ -35,7 +35,7 @@ function engineFor(scenario: string, overrides: { command?: string; turnTimeoutM
 
 type Seen = { texts: AgentText[]; stages: RunStage[]; threads: string[]; turns: string[]; usage: UsageObservation[]; departed: boolean };
 
-async function runOnce(scenario: string, options: { signal?: AbortSignal; command?: string; input?: Partial<RunInput> } = {}): Promise<{ outcome: EngineOutcome; seen: Seen }> {
+async function runOnce(scenario: string, options: { signal?: AbortSignal; command?: string; turnTimeoutMs?: number; input?: Partial<RunInput> } = {}): Promise<{ outcome: EngineOutcome; seen: Seen }> {
   const engine = engineFor(scenario, options);
   const seen: Seen = { texts: [], stages: [], threads: [], turns: [], usage: [], departed: false };
   const off = engine.onUsage(observation => seen.usage.push(observation));
@@ -94,6 +94,7 @@ test('the reply streams from the StructuredOutput deltas, then the saved reply i
   assert.equal(flag('--system-prompt'), turn.baseInstructions);
   assert.deepEqual(JSON.parse(flag('--json-schema') ?? ''), turn.outputSchema);
   assert.equal(sent.stdin, turn.input, 'the request goes through stdin, never through a shell');
+  assert.ok(!sent.args.includes('--mcp-config') && !sent.args.includes('--allowedTools'), 'a turn without tools adds no MCP server');
   const counts = { input: 17, cachedInput: 5, cacheWriteInput: 2, output: 7, reasoningOutput: 3, total: 24 };
   assert.deepEqual(seen.usage, [{ threadId: outcome.threadId, turnId: outcome.turnId, usage: { last: counts, total: counts, modelContextWindow: 200_000 } }], 'usage is reported once, cached input inside input');
 });
@@ -266,10 +267,7 @@ test('a stream without a valid system:init never streams nor succeeds', async ()
   }
 });
 
-test('service tools, an output outside the schema or an exit without result never become a reply', async () => {
-  const tools = await runOnce('reply', { input: { tools: { specs: [{ name: 'x', description: 'x', inputSchema: {} }], call: async () => ({ success: true, text: '' }) } } });
-  assert.equal(failureCode(tools.outcome), 'rpc_refused');
-  assert.equal(tools.seen.departed, false);
+test('an output outside the schema or an exit without result never becomes a reply', async () => {
   assert.equal(failureCode((await runOnce('bad-output')).outcome), 'invalid_output');
   assert.equal(failureCode((await runOnce('exit')).outcome), 'engine_exited');
 });
@@ -286,3 +284,137 @@ test('the catalogue lists Claude models with their efforts, and the default mode
     await engine.close();
   }
 });
+
+const SPECS = [
+  { name: 'web_search', description: 'Cherche sur le web.', inputSchema: { type: 'object', properties: { query: { type: 'string' } } } },
+  { name: 'browser_read', description: 'Lit une page web.', inputSchema: { type: 'object', properties: { url: { type: 'string' } } } },
+];
+/** The arguments the fake CLI sends with its tool call. */
+const TOOL_ARGUMENTS = { query: 'piscine samedi' };
+
+type Probe = { args: string[]; token?: string; toolTimeout?: string };
+
+async function readProbe(file: string): Promise<Probe> {
+  for (let i = 0; i < 200; i += 1, await new Promise(resolve => setTimeout(resolve, 10))) {
+    if (existsSync(file)) return JSON.parse(readFileSync(file, 'utf8')) as Probe;
+  }
+  throw new Error('the fake CLI wrote no probe');
+}
+
+function endpointOf(probe: Probe): { url: string; headers: Record<string, string> } {
+  const config = JSON.parse(probe.args[probe.args.indexOf('--mcp-config') + 1] ?? '') as { mcpServers: Record<string, { url: string; headers: Record<string, string> }> };
+  const server = config.mcpServers.ezrabot;
+  assert.ok(server, 'the only server is ezrabot');
+  return server;
+}
+
+function callTool(url: string, headers: Record<string, string>, method = 'POST'): Promise<Response> {
+  return fetch(url, {
+    method,
+    headers: { ...headers, 'content-type': 'application/json' },
+    ...(method === 'POST' ? { body: JSON.stringify({ jsonrpc: '2.0', id: 9, method: 'tools/call', params: { name: 'web_search', arguments: {} } }) } : {}),
+  });
+}
+
+function toolsWith(call: (call: ToolCall, signal: AbortSignal) => Promise<ToolReply>): { tools: TurnTools; calls: ToolCall[] } {
+  const calls: ToolCall[] = [];
+  return { calls, tools: { specs: SPECS, call: (request, signal) => { calls.push(request); return call(request, signal); } } };
+}
+
+test('offered tools reach the desk with their arguments, and the tool reply becomes the saved reply', async () => {
+  const probe = join(dir, 'mcp.json');
+  const statuses: number[] = [];
+  const { tools, calls } = toolsWith(async () => {
+    const { url } = endpointOf(await readProbe(probe));
+    const { token } = await readProbe(probe);
+    for (const headers of [{}, { authorization: 'Bearer wrong' }, { authorization: `Bearer ${token}x` }, { authorization: `bearer ${token}` }]) {
+      statuses.push((await callTool(url, headers)).status);
+    }
+    statuses.push((await callTool(url, { authorization: `Bearer ${token}` }, 'GET')).status);
+    const huge = await fetch(url, { method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: 'x'.repeat((1 << 20) + 1) });
+    statuses.push(huge.status);
+    return { success: true, text: 'La piscine ouvre à 9 h.' };
+  });
+  const { outcome, seen } = await withProbe('MINO_TEST_CLAUDE_PROBE', probe, () => runOnce('mcp', { input: { tools } }));
+  assert.equal(outcome.kind, 'succeeded');
+  if (outcome.kind !== 'succeeded') return;
+  assert.deepEqual(outcome.reply, { reply: 'La piscine ouvre à 9 h.', deliverable: null });
+  assert.deepEqual(calls.map(call => ({ tool: call.tool, arguments: call.arguments })), [{ tool: 'web_search', arguments: TOOL_ARGUMENTS }]);
+  assert.deepEqual(statuses, [401, 401, 401, 401, 405, 413], 'a request without the exact token, or too large, reaches no tool');
+  assert.ok(seen.texts.length > 0 && seen.texts.every(text => text.itemId === 'msg_2:1'), 'only the StructuredOutput block streams, never the tool input');
+
+  const sent = await readProbe(probe);
+  const { url, headers } = endpointOf(sent);
+  assert.match(url, /^http:\/\/127\.0\.0\.1:\d+\//);
+  assert.deepEqual(headers, { Authorization: 'Bearer ${EZRABOT_MCP_TOKEN}' });
+  assert.ok(sent.token && sent.token.length >= 32, 'the CLI gets the token through its environment');
+  assert.ok(sent.args.every(arg => !arg.includes(sent.token ?? '')), 'the token never appears in argv');
+  assert.equal(sent.args[sent.args.indexOf('--allowedTools') + 1], 'mcp__ezrabot');
+  assert.equal(sent.toolTimeout, '5000', 'a tool call may last as long as the turn');
+  await assert.rejects(callTool(url, { authorization: `Bearer ${sent.token}` }), 'the endpoint is closed once run() returns');
+});
+
+test('a tool call or a tool_use for a tool not offered stops the turn and reaches no tool', async () => {
+  for (const scenario of ['mcp-unoffered', 'mcp-stream-unoffered']) {
+    const { tools, calls } = toolsWith(async () => ({ success: true, text: 'jamais' }));
+    const { outcome, seen } = await runOnce(scenario, { input: { tools } });
+    assert.equal(failureCode(outcome), 'tool_blocked', scenario);
+    assert.equal(calls.length, 0, scenario);
+    assert.equal(seen.texts.length, 0, scenario);
+  }
+});
+
+test('a tool call that comes before system:init reaches no tool', async () => {
+  const { tools, calls } = toolsWith(async () => ({ success: true, text: 'jamais' }));
+  const { outcome } = await runOnce('mcp-early', { input: { tools } });
+  assert.equal(outcome.kind, 'succeeded');
+  if (outcome.kind !== 'succeeded') return;
+  assert.equal(calls.length, 0);
+  assert.match(outcome.reply.reply, /Action refusée/);
+});
+
+/** Listening servers of this process, once closed ones have released their handle: a turn's endpoint must not outlive its turn. */
+async function listening(): Promise<number> {
+  await new Promise(resolve => setTimeout(resolve, 20));
+  return process.getActiveResourcesInfo().filter(name => name === 'TCPServerWrap').length;
+}
+
+test('a refused permit or a CLI that cannot start leaves no turn endpoint listening', async () => {
+  const before = await listening();
+  const refused = toolsWith(async () => ({ success: true, text: 'jamais' }));
+  const { outcome } = await runOnce('mcp', { input: { tools: refused.tools, depart: () => ({ ok: false, reason: 'budget' }) } });
+  assert.deepEqual(outcome, { kind: 'failed', code: 'admission_refused', message: 'budget' });
+  assert.equal(await listening(), before, 'the endpoint closed after the refused permit');
+  const unstartable = toolsWith(async () => ({ success: true, text: 'jamais' }));
+  // A NUL byte in an argument makes spawn throw before any process exists.
+  await assert.rejects(runOnce('mcp', { input: { tools: unstartable.tools, turn: { ...turn, baseInstructions: 'consignes\u0000' } } }));
+  assert.equal(await listening(), before, 'the endpoint closed after spawn threw');
+  assert.equal(refused.calls.length + unstartable.calls.length, 0);
+});
+
+test('an init with another tool, without an offered tool, or without exactly the turn server connected stops the turn', async () => {
+  for (const scenario of ['mcp-extra-tool', 'mcp-missing-tool', 'mcp-no-server', 'mcp-other-server', 'mcp-two-servers', 'mcp-failed-server']) {
+    const { tools, calls } = toolsWith(async () => ({ success: true, text: 'jamais' }));
+    const { outcome, seen } = await runOnce(scenario, { input: { tools } });
+    assert.equal(failureCode(outcome), 'unsafe_config', scenario);
+    assert.equal(calls.length, 0, scenario);
+    assert.equal(seen.texts.length, 0, scenario);
+  }
+});
+
+for (const how of ['cancel', 'timeout'] as const) {
+  test(`a ${how} during a pending tool call aborts the call, and the endpoint is closed once run() returns`, async () => {
+    const probe = join(dir, `mcp-${how}.json`);
+    const controller = new AbortController();
+    let aborted = false;
+    const { tools } = toolsWith((_call, signal) => new Promise(resolve => {
+      signal.addEventListener('abort', () => { aborted = true; resolve({ success: false, text: 'arrêté' }); });
+      if (how === 'cancel') controller.abort();
+    }));
+    const { outcome } = await withProbe('MINO_TEST_CLAUDE_PROBE', probe, () => runOnce('mcp', { signal: controller.signal, turnTimeoutMs: how === 'timeout' ? 500 : 5000, input: { tools } }));
+    assert.deepEqual(outcome.kind === 'failed' ? outcome.code : outcome.kind, how === 'timeout' ? 'timeout' : 'cancelled');
+    assert.ok(aborted, 'the tool call saw its signal abort');
+    const sent = await readProbe(probe);
+    await assert.rejects(callTool(endpointOf(sent).url, { authorization: `Bearer ${sent.token}` }));
+  });
+}

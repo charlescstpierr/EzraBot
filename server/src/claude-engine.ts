@@ -4,6 +4,7 @@ import { createInterface } from 'node:readline';
 import { z } from 'zod';
 import type { CatalogModel, EngineStatus } from './protocol.js';
 import { childEnv } from './child-env.js';
+import { openTurnServer, TOKEN_VARIABLE, TURN_SERVER, type TurnServer } from './claude-mcp.js';
 import {
   ENGINE_ERRORS,
   engineFailure,
@@ -16,8 +17,9 @@ import {
 import type { Engine, RunInput } from './engine.js';
 
 /**
- * Chat turns on the official `claude` CLI, one process per turn. No built-in tool, no MCP server, no settings file,
- * no slash command and no saved session. `--bare` is never used: it ignores the OAuth sign-in.
+ * Chat turns on the official `claude` CLI, one process per turn. No built-in tool, no settings file, no slash command
+ * and no saved session. `--bare` is never used: it ignores the OAuth sign-in. `--strict-mcp-config` drops every MCP server
+ * of the user. A turn offered tools adds only its own server (`--mcp-config`, see `claude-mcp.ts`) and allows only its tools.
  */
 export const CLAUDE_FLAGS = [
   '-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages',
@@ -44,8 +46,8 @@ export type ClaudeEngineOptions = {
 };
 
 const MESSAGES: Partial<Record<EngineErrorCode, string>> = {
-  unsafe_config: 'Claude Code n’a pas confirmé que ses outils et connecteurs sont désactivés. Mino a arrêté l’appel.',
-  tool_blocked: 'Claude a tenté d’utiliser un outil. Mino l’a bloqué et a arrêté l’appel.',
+  unsafe_config: 'Claude Code n’a pas confirmé que seuls les outils de ce tour sont actifs. Mino a arrêté l’appel.',
+  tool_blocked: 'Claude a tenté d’utiliser un outil non offert. Mino l’a bloqué et a arrêté l’appel.',
   invalid_output: 'La réponse de Claude ne respectait pas le format attendu. Aucune réponse n’a été enregistrée.',
   timeout: 'Claude n’a pas répondu à temps. L’appel est arrêté.',
   engine_exited: 'Claude Code s’est arrêté pendant l’appel.',
@@ -57,7 +59,22 @@ const failure = (code: EngineErrorCode, message = MESSAGES[code] ?? ENGINE_ERROR
 
 const AuthStatusSchema = z.object({ loggedIn: z.boolean() });
 
-const InitSchema = z.object({ subtype: z.literal('init'), tools: z.array(z.string()), mcp_servers: z.array(z.unknown()), model: z.string() });
+const InitSchema = z.object({
+  subtype: z.literal('init'),
+  tools: z.array(z.string()),
+  mcp_servers: z.array(z.object({ name: z.string(), status: z.string() })),
+  model: z.string(),
+});
+type Init = z.infer<typeof InitSchema>;
+
+/** The CLI must announce `StructuredOutput` and the offered tools, nothing more, and only the turn's own server, connected. */
+function safeInit(init: Init, server: TurnServer | null): boolean {
+  const allowed = new Set([STRUCTURED_OUTPUT, ...(server?.names ?? [])]);
+  const announced = new Set(init.tools);
+  if (announced.size !== allowed.size || [...announced].some(tool => !allowed.has(tool))) return false;
+  if (!server) return init.mcp_servers.length === 0;
+  return init.mcp_servers.length === 1 && init.mcp_servers[0]?.name === TURN_SERVER && init.mcp_servers[0].status === 'connected';
+}
 const StreamEventSchema = z.object({
   event: z.discriminatedUnion('type', [
     z.object({ type: z.literal('message_start'), message: z.object({ id: z.string() }) }),
@@ -179,7 +196,7 @@ export function createClaudeEngine(options: ClaudeEngineOptions): Engine {
   let closed = false;
   let stopProbe: (() => void) | null = null;
   let running: Promise<EngineOutcome> | null = null;
-  let current: { stop: (outcome: EngineOutcome) => void; done: Promise<EngineOutcome> } | null = null;
+  let current: { stop: (outcome: EngineOutcome) => void; done: Promise<EngineOutcome>; verified: () => boolean } | null = null;
   const usageListeners = new Set<(observation: UsageObservation) => void>();
 
   /** Asks the CLI whether it is signed in. Mino reads only `loggedIn` and never opens a credential file. */
@@ -233,7 +250,6 @@ export function createClaudeEngine(options: ClaudeEngineOptions): Engine {
 
   async function runChild(input: RunInput): Promise<EngineOutcome> {
     const { turn, choice, signal, onThread, depart, tools } = input;
-    if (tools?.specs.length) return failure('rpc_refused', 'Le moteur Claude n’accepte aucun outil de service. Mino n’a pas lancé l’appel.');
     if (closed) return { kind: 'cancelled' };
     const notReady = await ensure();
     if (closed) return { kind: 'cancelled' };
@@ -241,10 +257,25 @@ export function createClaudeEngine(options: ClaudeEngineOptions): Engine {
     if (signal.aborted) return { kind: 'cancelled' };
     const resolution = resolveChoice(CLAUDE_MODELS, choice);
     if (!resolution.ok) return failure('choice_unavailable', resolution.message);
+    let server: TurnServer | null = null;
+    if (tools?.specs.length) {
+      try {
+        server = await openTurnServer(tools, { verified: () => current?.verified() ?? false, onUnoffered: () => current?.stop(failure('tool_blocked')) });
+      } catch {
+        return failure('claude_start_failed', 'Mino n’a pas pu ouvrir les outils de ce tour. Rien n’est parti.');
+      }
+    }
+    if (closed || signal.aborted) {
+      await server?.close();
+      return { kind: 'cancelled' };
+    }
     const threadId = randomUUID();
     onThread(threadId);
     const departure = depart();
-    if (!departure.ok) return failure('admission_refused', departure.reason);
+    if (!departure.ok) {
+      await server?.close();
+      return failure('admission_refused', departure.reason);
+    }
     const args = [
       ...(options.args ?? []),
       ...CLAUDE_FLAGS,
@@ -253,16 +284,25 @@ export function createClaudeEngine(options: ClaudeEngineOptions): Engine {
       '--effort', resolution.choice.effort,
       '--system-prompt', turn.baseInstructions,
       '--json-schema', JSON.stringify(turn.outputSchema),
+      ...(server ? ['--mcp-config', server.config, '--allowedTools', `mcp__${TURN_SERVER}`] : []),
     ];
-    const child = spawn(options.command, args, { cwd: options.workDir, env: childEnv(process.env), stdio: ['pipe', 'pipe', 'pipe'], detached: true });
-    const turnRun = runTurn(child, input, threadId, resolution.choice);
+    const env = server ? { ...childEnv(process.env), [TOKEN_VARIABLE]: server.token, MCP_TOOL_TIMEOUT: String(turnTimeout) } : childEnv(process.env);
+    let child: ChildProcess;
+    try {
+      child = spawn(options.command, args, { cwd: options.workDir, env, stdio: ['pipe', 'pipe', 'pipe'], detached: true });
+    } catch (error) {
+      await server?.close();
+      throw error;
+    }
+    const turnRun = runTurn(child, input, threadId, resolution.choice, server);
     current = turnRun;
     const outcome = await turnRun.done;
     if (outcome.kind === 'failed' && outcome.code === 'unauthorized') status = { state: 'unavailable', message: outcome.message };
     return outcome;
   }
 
-  function runTurn(child: ChildProcess, input: RunInput, threadId: string, used: { model: string; effort: string; speed: string }) {
+  /** `server` is the turn's MCP endpoint, or null when no tool is offered. Its calls abort as soon as the turn stops. */
+  function runTurn(child: ChildProcess, input: RunInput, threadId: string, used: { model: string; effort: string; speed: string }, server: TurnServer | null) {
     const { turn, signal, onStage, onTurn, onText } = input;
     const turnId = randomUUID();
     let stopped: EngineOutcome | null = null;
@@ -276,6 +316,7 @@ export function createClaudeEngine(options: ClaudeEngineOptions): Engine {
     let lastBlock: string | null = null;
     /** StructuredOutput inputs by block index. A text block is never the saved reply: the CLI asks again for the tool. */
     const replies = new Map<number, string>();
+    const offered = server?.names ?? new Set<string>();
     const group = superviseGroup(child, interruptGrace);
     let resolveDone: (outcome: EngineOutcome) => void = () => {};
     const done = new Promise<EngineOutcome>(resolve => { resolveDone = resolve; });
@@ -290,6 +331,7 @@ export function createClaudeEngine(options: ClaudeEngineOptions): Engine {
     const stop = (outcome: EngineOutcome) => {
       if (stopped || settled) return;
       stopped = outcome;
+      void server?.close();
       group.stop();
     };
     const onAbort = () => stop({ kind: 'cancelled' });
@@ -303,6 +345,8 @@ export function createClaudeEngine(options: ClaudeEngineOptions): Engine {
       } else if (type === 'tool_use' && name === STRUCTURED_OUTPUT) {
         onStage('writing');
         replies.set(index, '');
+      } else if (type === 'tool_use' && name !== undefined && offered.has(name)) {
+        replies.delete(index);
       } else {
         stop(failure('tool_blocked'));
       }
@@ -328,7 +372,7 @@ export function createClaudeEngine(options: ClaudeEngineOptions): Engine {
       const subtype = raw !== null && typeof raw === 'object' && 'subtype' in raw ? raw.subtype : undefined;
       if (type === 'system' && subtype === 'init') {
         const init = InitSchema.safeParse(raw);
-        if (!init.success || init.data.mcp_servers.length || init.data.tools.some(tool => tool !== STRUCTURED_OUTPUT)) stop(failure('unsafe_config'));
+        if (!init.success || !safeInit(init.data, server)) stop(failure('unsafe_config'));
         else if (init.data.model !== used.model) stop(failure('rpc_refused', 'Claude a annoncé un autre modèle que celui choisi. Mino a arrêté l’appel.'));
         else initVerified = true;
       } else if (type !== 'system' && !initVerified) {
@@ -347,7 +391,7 @@ export function createClaudeEngine(options: ClaudeEngineOptions): Engine {
         for (const block of parsed.data.message.content) {
           if (block.type !== 'tool_use') continue;
           if (block.name === STRUCTURED_OUTPUT) toolInput = block.input;
-          else stop(failure('tool_blocked'));
+          else if (block.name === undefined || !offered.has(block.name)) stop(failure('tool_blocked'));
         }
       } else if (type === 'result') {
         const parsed = ResultSchema.safeParse(raw);
@@ -381,10 +425,13 @@ export function createClaudeEngine(options: ClaudeEngineOptions): Engine {
       child.stdin?.end(turn.input);
     });
     child.once('error', error => { if (!spawned) spawnError = error; });
-    void group.ended.then(() => finish(stopped ?? (spawnError ? failure(spawnFailure(spawnError)) : outcome())));
+    void group.ended.then(async () => {
+      await server?.close();
+      finish(stopped ?? (spawnError ? failure(spawnFailure(spawnError)) : outcome()));
+    });
     signal.addEventListener('abort', onAbort);
     if (signal.aborted) onAbort();
-    return { stop, done };
+    return { stop, done, verified: () => initVerified };
   }
 
   return {

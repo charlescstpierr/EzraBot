@@ -203,7 +203,7 @@ async function startApp(dataDir: string, options: { keyStore: ProviderKeyStore; 
   const doc = createEngineRouter({ defaultKind: 'codex', capacity: 1, engines: { codex } });
   const store = openStore({
     path: join(dataDir, 'mino.sqlite'), mascots, policy: DEFAULT_POLICY,
-    engines: { default: 'codex', configured: () => chat.kinds, tools: () => chat.kinds.filter(kind => kind !== 'claude') },
+    engines: { default: 'codex', configured: () => chat.kinds, tools: () => chat.kinds },
   });
   const logs: string[] = [];
   const bodies: string[] = [];

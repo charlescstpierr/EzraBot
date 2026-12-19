@@ -3,12 +3,16 @@ import { writeFileSync } from 'node:fs';
 
 // Test-only stand-in for the `claude` CLI, driven by a scenario name.
 // Mino spawns it as `node fake-claude.js <scenario> -p --output-format stream-json …` or `… <scenario> auth status --json`.
+// The `mcp*` scenarios act as the CLI's MCP client: they read `--mcp-config`, expand `${VAR}` in its headers from the
+// environment, list the tools of the turn's server, announce them in `system:init`, then call one.
 const scenario = process.argv[2] ?? 'reply';
 const args = process.argv.slice(3);
 const after = (flag: string) => args[args.indexOf(flag) + 1] ?? '';
 const probe = process.env.MINO_TEST_CLAUDE_PROBE;
 
 const FAKE_REPLY = { reply: 'Bonjour, voici la réponse.', deliverable: null };
+/** The arguments the `mcp*` scenarios send with their tool call. */
+const FAKE_TOOL_ARGUMENTS = { query: 'piscine samedi' };
 
 const emit = (value: unknown) => process.stdout.write(JSON.stringify(value) + '\n');
 const pause = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
@@ -46,9 +50,10 @@ async function main(): Promise<void> {
   const stdin = await readStdin();
   if (probe) {
     const env = Object.keys(process.env).filter(name => /composio|honcho/i.test(name));
-    writeFileSync(probe, JSON.stringify({ args, stdin, env }));
+    writeFileSync(probe, JSON.stringify({ args, stdin, env, token: process.env.EZRABOT_MCP_TOKEN, toolTimeout: process.env.MCP_TOOL_TIMEOUT }));
   }
   const model = after('--model');
+  if (scenario.startsWith('mcp')) return mcpTurn(model);
   if (scenario === 'bad-init') emit({ type: 'system', subtype: 'init', session_id: after('--session-id'), model });
   else if (scenario !== 'no-init') emit({
     type: 'system', subtype: 'init', session_id: after('--session-id'),
@@ -74,10 +79,14 @@ async function main(): Promise<void> {
     delta(0, { type: 'text_delta', text: JSON.stringify({ reply: 'Un brouillon que la CLI va redemander.', deliverable: null }) });
     emit({ type: 'stream_event', event: { type: 'message_start', message: { id: 'msg_2' } } });
   }
+  await answerWith(scenario === 'bad-output' ? { foo: 1 } : FAKE_REPLY, model);
+}
+
+/** Streams `answer` as the StructuredOutput input of the current message, then the result. */
+async function answerWith(answer: unknown, model: string): Promise<void> {
   block('thinking', 0, { thinking: '' });
   delta(0, { type: 'thinking_delta', thinking: 'Je réfléchis.' });
   block('tool_use', 1, { id: 'toolu_1', name: 'StructuredOutput', input: {} });
-  const answer = scenario === 'bad-output' ? { foo: 1 } : FAKE_REPLY;
   const json = JSON.stringify(answer);
   for (let at = 0; at < json.length; at += 8) {
     delta(1, { type: 'input_json_delta', partial_json: json.slice(at, at + 8) });
@@ -89,6 +98,68 @@ async function main(): Promise<void> {
     usage: { input_tokens: 10, cache_read_input_tokens: 5, cache_creation_input_tokens: 2, output_tokens: 7, output_tokens_details: { thinking_tokens: 3 } },
     modelUsage: { [model]: { contextWindow: 200_000 } },
   });
+}
+
+type RpcReply = { result?: { tools?: { name: string }[]; content?: { text: string }[] }; error?: { message: string } };
+
+function mcpClient() {
+  const config = JSON.parse(after('--mcp-config')) as { mcpServers: Record<string, { url: string; headers: Record<string, string> }> };
+  const server = Object.values(config.mcpServers)[0];
+  if (!server) throw new Error('no MCP server in --mcp-config');
+  const headers = Object.fromEntries(Object.entries(server.headers).map(([name, value]) => [name, value.replace(/\$\{(\w+)\}/g, (_, variable: string) => process.env[variable] ?? '')]));
+  let id = 0;
+  const post = (body: Record<string, unknown>) => fetch(server.url, {
+    method: 'POST',
+    headers: { ...headers, 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
+    body: JSON.stringify({ jsonrpc: '2.0', ...body }),
+  });
+  return {
+    async rpc(method: string, params: unknown): Promise<RpcReply> {
+      id += 1;
+      return await (await post({ id, method, params })).json() as RpcReply;
+    },
+    async notify(method: string): Promise<void> {
+      await post({ method });
+    },
+  };
+}
+
+const MCP_SERVERS: Record<string, unknown[]> = {
+  'mcp-no-server': [],
+  'mcp-other-server': [{ name: 'paper', status: 'connected' }],
+  'mcp-two-servers': [{ name: 'ezrabot', status: 'connected' }, { name: 'paper', status: 'connected' }],
+  'mcp-failed-server': [{ name: 'ezrabot', status: 'failed' }],
+};
+
+async function mcpTurn(model: string): Promise<void> {
+  const client = mcpClient();
+  await client.rpc('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'fake-claude', version: '0' } });
+  await client.notify('notifications/initialized');
+  const listed = (await client.rpc('tools/list', {})).result?.tools ?? [];
+  const names = listed.map(tool => `mcp__ezrabot__${tool.name}`);
+  // `mcp-early` calls a tool before its `system:init`, then answers with what the server said.
+  const early = scenario === 'mcp-early' ? await client.rpc('tools/call', { name: listed[0]?.name, arguments: FAKE_TOOL_ARGUMENTS }) : null;
+  const announced = scenario === 'mcp-extra-tool' ? [...names, 'Bash'] : scenario === 'mcp-missing-tool' ? names.slice(1) : names;
+  emit({
+    type: 'system', subtype: 'init', session_id: after('--session-id'), model,
+    tools: ['StructuredOutput', ...announced],
+    mcp_servers: MCP_SERVERS[scenario] ?? [{ name: 'ezrabot', status: 'connected' }],
+  });
+  if (scenario === 'mcp-extra-tool' || scenario === 'mcp-missing-tool' || scenario in MCP_SERVERS) return hold();
+  if (early) return answerWith({ reply: early.result?.content?.[0]?.text ?? '', deliverable: null }, model);
+  emit({ type: 'stream_event', event: { type: 'message_start', message: { id: 'msg_1' } } });
+  const tool = scenario === 'mcp-stream-unoffered' ? 'mcp__ezrabot__not_offered' : names[0];
+  block('tool_use', 1, { id: 'toolu_0', name: tool, input: {} });
+  if (scenario === 'mcp-stream-unoffered') return hold();
+  delta(1, { type: 'input_json_delta', partial_json: JSON.stringify(FAKE_TOOL_ARGUMENTS) });
+  emit({ type: 'assistant', message: { content: [{ type: 'tool_use', name: tool, input: FAKE_TOOL_ARGUMENTS }] } });
+  // The real CLI calls a tool only after a model round trip: let Mino read the stream first.
+  await pause(20);
+  const called = await client.rpc('tools/call', { name: scenario === 'mcp-unoffered' ? 'not_offered' : listed[0]?.name, arguments: FAKE_TOOL_ARGUMENTS })
+    .catch(() => null);
+  if (scenario === 'mcp-unoffered' || !called) return hold();
+  emit({ type: 'stream_event', event: { type: 'message_start', message: { id: 'msg_2' } } });
+  await answerWith({ reply: called.result?.content?.[0]?.text ?? '', deliverable: null }, model);
 }
 
 void main();

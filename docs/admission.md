@@ -99,7 +99,7 @@ MINO_WEB_SEARCH='{"provider":"tavily"}' TAVILY_API_KEY=…
 
 ### Moteur Claude
 
-Le moteur Claude refuse tout outil. Le serveur refuse de démarrer si `MINO_MCP_SERVERS`, `MINO_WEB_SEARCH` ou `MINO_BROWSER_IMAGE` est donné avec `MINO_CHAT_ENGINE=claude`.
+Le moteur Claude reçoit les mêmes outils que Codex, par le même bureau : mêmes permis, même journal d’audit, même limite de 5 lectures par tour. Pour chaque tour avec outils, Mino ouvre un serveur MCP sur la boucle locale, protégé par un jeton aléatoire du tour. Ce serveur liste seulement les outils offerts au tour et ferme à la fin du tour. Si Claude Code annonce un autre outil ou un autre serveur MCP, le tour s’arrête. Un appel à un outil non offert arrête aussi le tour. Un tour Claude prend toujours une seule place `codex.chat`. Voir [providers.md](providers.md).
 
 ## Régler un plafond
 
