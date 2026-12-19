@@ -116,6 +116,36 @@ Pour xAI et la passerelle, le catalogue se lit avec `GET <adresse>/models` :
 - Si la lecture échoue, le catalogue retombe sur les seuls modèles connus (le modèle configuré, et `grok-4.7` pour xAI). Sans modèle connu, le moteur passe à `unavailable`.
 - **Vérifier** et `POST /api/providers/config/refresh` avec `{ "provider": "xai" }` ou `{ "provider": "compatible" }` relisent le catalogue une fois et mettent à jour les moteurs chat et document. Sans corps, la route relit le serveur local, comme avant.
 
+## Modèle de décision
+
+Le modèle de décision est un petit modèle rapide. Plus tard, un outil du navigateur lui demandera de choisir une cible dans une liste fermée. Ce n’est pas un moteur de chat : il n’apparaît pas dans le choix du moteur d’un Bot, ne prend aucune place dans un budget de chat et ne remplace aucun fournisseur. Il ne partage pas la clé de la passerelle.
+
+La carte **Modèle de décision** de **Fournisseurs IA** est éteinte par défaut. Elle reprend les préréglages de la passerelle. OpenRouter est choisi d’abord, avec son adresse fixe.
+
+- La personne saisit la clé et l’identifiant du modèle, par exemple `anthropic/claude-haiku-5.5`. La clé et le modèle sont obligatoires. Sans clé, aucune requête ne part.
+- Le catalogue `GET <adresse>/models` n’est pas lu ici : celui d’OpenRouter dépasse la limite de 1 Mio et de 200 modèles du catalogue des passerelles. Le modèle se saisit à la main.
+- La case **Envoyer aussi la capture de la page** est décochée par défaut.
+- La carte dit ce qui quittera le PC quand un outil du navigateur s’en servira : le texte visible de la page, la liste des cibles et, seulement si la case est cochée, la capture de la page. Aucun outil, aucun secret et aucun historique ne part.
+- Une adresse fixe ne peut pas être changée (HTTP 422). L’adresse doit être https, ou http sur une IP de bouclage littérale (`127.0.0.0/8`, `[::1]`). Le nom `localhost` est refusé.
+- La clé va dans le trousseau (`decision.key.enc`). Le préréglage, l’adresse, le modèle et l’option de capture vont dans `providers.json`, avec la même liaison à la clé que la passerelle : au redémarrage, une ancienne adresse ne reçoit jamais la nouvelle clé. Changer le modèle ou l’option sur la même adresse sans ressaisir de clé garde la clé enregistrée. Une nouvelle adresse exige une clé.
+- Si le trousseau ou `providers.json` refuse une écriture, l’autre est remis dans son état précédent, et le modèle de décision précédent reste actif.
+- **Vérifier** envoie une seule requête avec une page fictive fixe (« Quel bouton réserve le départ de 7 h 02 ? ») et trois choix. La carte affiche le délai, le modèle qui a répondu et si la réponse respecte le schéma. Aucune donnée de la personne ne part, et aucune capture.
+- **Retirer** efface la clé et éteint le modèle. Les outils qui s’en servent reprennent leur chemin sans modèle de décision. Aucun autre fournisseur ne prend le relais.
+
+La requête suit les règles de la passerelle : un seul `POST <adresse>/chat/completions`, sans flux, sans `reasoning_effort`, avec `max_tokens`, `response_format: { "type": "json_object" }` et le schéma dans les consignes. La réponse attendue est `{"choice": "<ref>"}` ou `{"choice": null}`. `null` veut dire que le modèle s’abstient. Une ref absente de la liste, un JSON illisible ou une autre forme est un échec `schema`. La requête dure 2 secondes au plus, la réponse garde 64 Kio au plus, et aucune nouvelle tentative n’a lieu. La clé part seulement dans l’en-tête `Authorization`. Elle n’apparaît dans aucune réponse, aucun journal ni `/api/diagnostics`.
+
+Par variables d’environnement :
+
+```bash
+MINO_DECISION_BASE_URL=https://openrouter.ai/api/v1 MINO_DECISION_API_KEY=… MINO_DECISION_MODEL=anthropic/claude-haiku-5.5 npm start
+```
+
+Les trois variables vont ensemble : sans l’une d’elles, le serveur refuse de démarrer. Elles quittent `process.env` au démarrage. Un modèle de décision réglé par variable s’affiche « Environnement ». La page ne peut ni le changer ni le retirer (HTTP 409). Il n’envoie jamais la capture.
+
+Les routes `POST /api/providers/config/decision`, `POST /api/providers/config/decision/remove` et `POST /api/providers/config/decision/check` exigent le jeton de la page, comme les autres routes du PC. `GET /api/providers/config` montre le modèle de décision dans son champ `decision`, sans clé.
+
+Ce ticket n’ajoute aucun appel depuis le navigateur. Le registre d’usage ne compte pas encore ces requêtes : les tickets qui s’en serviront (#348, #349) ajouteront ce compte.
+
 ## Modèle local (Ollama, vLLM)
 
 ```bash
@@ -255,6 +285,7 @@ Ces champs ne contiennent ni clé ni adresse de fournisseur.
 - OpenAI annonce souvent un nom de modèle daté (par exemple `gpt-5.1-2026-11-13`). Ce nom n’est pas dans la table : ces requêtes ont un coût inconnu.
 - Les trois API sont vérifiées avec des serveurs SSE factices, pas avec les vrais fournisseurs.
 - La connexion xAI et les préréglages de passerelle sont vérifiés avec des serveurs factices. Aucun vrai compte xAI ni aucune vraie passerelle n’a servi aux tests automatiques.
+- Le modèle de décision est vérifié avec un faux service local. Aucune vraie clé OpenRouter n’a servi aux tests automatiques.
 - Le moteur `local` est vérifié avec un faux serveur compatible Ollama (liste des modèles, HTTP 400 sur `reasoning_effort`, appel d’outil en un seul morceau, compteur de jetons tardif ou absent). Aucun vrai Ollama ni vLLM ne tournait sur la machine pendant les tests automatiques.
 - Gemini avec outils reçoit le schéma dans ses consignes, sans contrainte de format : une réponse hors format échoue.
 - Aucun écran n’affiche encore le choix du moteur ni les coûts.
