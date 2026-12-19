@@ -6,6 +6,7 @@ export { DiagnosticsSchema } from "../server/src/protocol";
 export { ToolResultSchema, ToolsReplySchema } from "../server/src/tools-protocol";
 export { MemoryResultSchema, ProvenanceSchema } from "../server/src/memory-protocol";
 export {
+  DecisionCheckReplySchema,
   ProvidersConfigReplySchema,
   XaiOAuthReplySchema,
 } from "../server/src/provider-config-protocol";

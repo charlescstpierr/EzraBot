@@ -29,6 +29,7 @@ import {
 } from "../api";
 import type { Port } from "../port";
 import { SourceBadge, VaultNotice } from "./config-kit";
+import { DecisionCard } from "./decision-model";
 
 const LABELS: Record<ApiEngineKind, string> = {
   openai: "OpenAI",
@@ -57,6 +58,7 @@ const STATES = {
   unavailable: "Indisponible",
 } as const;
 const LOCAL_EXAMPLE = "http://127.0.0.1:11434/v1";
+const DECISION_MODEL_EXAMPLE = "anthropic/claude-haiku-5.5";
 /** The providers whose models « Vérifier » asks for again. */
 const refreshable = (kind: ApiEngineKind): kind is RefreshableProvider =>
   kind === "local" || kind === "xai" || kind === "compatible";
@@ -152,6 +154,18 @@ export function Providers({ port }: { port: Port }) {
               onView={setView}
             />
           ))}
+          <DecisionCard
+            entry={view.decision}
+            onView={setView}
+            fields={(busy, onDestinationChange) => (
+              <CompatibleFields
+                entry={view.decision}
+                busy={busy}
+                decision
+                onDestinationChange={onDestinationChange}
+              />
+            )}
+          />
         </div>
       )}
     </>
@@ -470,16 +484,19 @@ function ProviderCard({
 
 /**
  * The gateway's preset, its AWS Region for Bedrock, its address and its default model. A locked preset shows its own
- * address read-only; LiteLLM and « Personnalisé » take the address the person types.
+ * address read-only; LiteLLM and « Personnalisé » take the address the person types. `decision`: the decision model,
+ * whose model is required and never prefilled with the preset's chat model.
  */
 function CompatibleFields({
   entry,
   busy,
   onDestinationChange,
+  decision = false,
 }: {
-  entry: ProviderConfigView;
+  entry: Pick<ProviderConfigView, "preset" | "region" | "baseUrl" | "model">;
   busy: boolean;
   onDestinationChange(): void;
+  decision?: boolean;
 }) {
   const [preset, setPreset] = useState<CompatiblePresetId>(
       entry.preset ?? "openrouter",
@@ -492,6 +509,11 @@ function CompatibleFields({
   const chosen = COMPATIBLE_PRESETS[preset];
   const locked = presetAddress(preset, region);
   const saved = entry.preset === preset;
+  // The decision model is never prefilled with the preset's chat model.
+  const suggested = decision ? "" : chosen.defaultModel;
+  const optional = chosen.defaultModel ? "" : " (facultatif)";
+  const modelLabel = decision ? "Modèle (identifiant du service)" : `Modèle par défaut${optional}`;
+  const modelExample = decision ? DECISION_MODEL_EXAMPLE : chosen.defaultModel || "nom du modèle";
   return (
     <>
       <label className="ez-gov-hint ez-gov-field">
@@ -539,7 +561,7 @@ function CompatibleFields({
         </label>
       )}
       <label className="ez-gov-hint ez-gov-field">
-        Adresse de la passerelle
+        {decision ? "Adresse du service" : "Adresse de la passerelle"}
         {locked ? (
           <input
             name="baseUrl"
@@ -566,7 +588,7 @@ function CompatibleFields({
         )}
       </label>
       <label className="ez-gov-hint ez-gov-field">
-        Modèle par défaut{chosen.defaultModel ? "" : " (facultatif)"}
+        {modelLabel}
         <input
           key={`${preset}:${entry.model ?? ""}`}
           name="model"
@@ -574,8 +596,9 @@ function CompatibleFields({
           autoComplete="off"
           spellCheck={false}
           maxLength={200}
-          placeholder={chosen.defaultModel || "nom du modèle"}
-          defaultValue={saved ? (entry.model ?? "") : chosen.defaultModel}
+          required={decision}
+          placeholder={modelExample}
+          defaultValue={saved ? (entry.model ?? "") : suggested}
           disabled={busy}
         />
       </label>

@@ -356,3 +356,87 @@ test("Fournisseurs IA : xAI (Grok) par connexion à code, puis la Passerelle API
   }
   await context.close();
 });
+
+test("Fournisseurs IA : le modèle de décision se règle à part, se vérifie avec une page fictive et se retire sans trace", async ({
+  browser,
+}) => {
+  test.setTimeout(90_000);
+  const OPENROUTER_KEY = "sk-or-qa-decision-123456";
+  const LOCAL_DECISION_KEY = "qa-local-decision-key-123456";
+  const decisionRequests = async () =>
+    ((await (await fetch(`${QA}/qa/decision`)).json()) as { requests: number })
+      .requests;
+  const context = await browser.newContext({
+    storageState: await qaStorageWith(4388),
+    viewport: { width: 1280, height: 1600 },
+  });
+  const page = await context.newPage();
+  await page.goto(QA);
+  await openProviders(page);
+
+  const decision = page.getByRole("article", { name: "Modèle de décision" });
+  await expect(decision).toContainText("Éteint");
+  await expect(decision.getByLabel("Données envoyées")).toContainText(
+    "le texte visible de la page et la liste des cibles",
+  );
+  const address = decision.getByLabel("Adresse du service");
+  await expect(address).toHaveValue("https://openrouter.ai/api/v1");
+  await expect(address).toHaveAttribute("readonly", "");
+  const capture = decision.getByLabel("Envoyer aussi la capture de la page");
+  await expect(capture).not.toBeChecked();
+  await expect(decision.getByRole("button", { name: "Vérifier" })).toHaveCount(0);
+  await decision.scrollIntoViewIfNeeded();
+  await shots(page, "10-decision-eteint");
+
+  // The decision model is not a chat engine: the other cards stay as they are.
+  const gateway = await card(page, "Passerelle API").innerText();
+  await decision
+    .getByLabel("Modèle (identifiant du service)")
+    .fill("anthropic/claude-haiku-5.5");
+  await decision.getByLabel("Clé API du service").fill(OPENROUTER_KEY);
+  await decision.getByRole("button", { name: "Activer" }).click();
+  await expect(decision.getByRole("status")).toHaveText(
+    "Modèle de décision activé.",
+  );
+  await expect(decision).toContainText("OpenRouter");
+  await expect(decision).toContainText("capture non envoyée");
+  expect(await card(page, "Passerelle API").innerText()).toBe(gateway);
+  expect(await decisionRequests()).toBe(0);
+  await expectNoKey(page, OPENROUTER_KEY);
+
+  // A new address takes a new key: the OpenRouter key never goes to the local service.
+  await decision.getByLabel("Préréglage").selectOption("litellm");
+  await address.fill(OLLAMA);
+  await decision
+    .getByLabel("Modèle (identifiant du service)")
+    .fill("qwen2.5:14b");
+  await decision
+    .getByLabel("Nouvelle clé API (facultatif)")
+    .fill(LOCAL_DECISION_KEY);
+  await capture.check();
+  await decision.getByRole("button", { name: "Mettre à jour" }).click();
+  await expect(decision.getByRole("status")).toHaveText(
+    "Modèle de décision mis à jour.",
+  );
+  await expect(decision).toContainText("capture envoyée");
+  await decision.getByRole("button", { name: "Vérifier" }).click();
+  await expect(decision.getByLabel("Résultat de la vérification")).toContainText(
+    /Réponse conforme au schéma en \d+ ms · modèle qwen2\.5:14b\./,
+  );
+  expect(await decisionRequests()).toBe(1);
+  await shots(page, "11-decision-verifie");
+  await expectNoKey(page, LOCAL_DECISION_KEY);
+
+  await decision.getByRole("button", { name: "Retirer" }).click();
+  await decision.getByRole("button", { name: "Confirmer le retrait" }).click();
+  await expect(decision.getByRole("status")).toHaveText(
+    "Modèle de décision retiré.",
+  );
+  await expect(decision).toContainText("Éteint");
+  await expect(decision.getByRole("button", { name: "Vérifier" })).toHaveCount(0);
+  expect(await decisionRequests()).toBe(1);
+  await expectNoKey(page, OPENROUTER_KEY);
+  await expectNoKey(page, LOCAL_DECISION_KEY);
+  await shots(page, "12-decision-retire");
+  await context.close();
+});

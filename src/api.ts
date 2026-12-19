@@ -35,6 +35,8 @@ import type {
 } from "../server/src/agent-protocol";
 import type { ReplyPartial } from "../server/src/live-protocol";
 import type {
+  DecisionCheck,
+  DecisionInput,
   ProviderConfigInput,
   ProvidersConfigView,
   RefreshableProvider,
@@ -596,6 +598,32 @@ export const removeProviderConfig = (provider: ApiEngineKind) =>
 /** Asks the local server (by default), xAI or the gateway again for its models. */
 export const refreshProviderConfig = (provider?: RefreshableProvider) =>
   providersFetch("/api/providers/config/refresh", { provider });
+/** Saves the decision model. Its key leaves only in this body; an empty key keeps the one saved for the same address. */
+export const saveDecisionModel = (input: DecisionInput) =>
+  providersFetch("/api/providers/config/decision", input);
+export const removeDecisionModel = () =>
+  providersFetch("/api/providers/config/decision/remove", {});
+/** « Vérifier »: one request with a fixed fictitious page. */
+export async function checkDecisionModel(): Promise<DecisionCheck> {
+  const response = await fetch("/api/providers/config/decision/check", {
+    method: "POST",
+    cache: "no-store",
+    headers: { "x-mino-csrf": csrfToken(), "content-type": "application/json" },
+    body: "{}",
+  });
+  const data: unknown = await response.json().catch(() => null);
+  const { DecisionCheckReplySchema } = await loadSchemas();
+  const parsed = DecisionCheckReplySchema.safeParse(data);
+  if (parsed.success) {
+    const { ok: _ok, ...check } = parsed.data;
+    return check;
+  }
+  throw Error(
+    isRecord(data) && typeof data.message === "string"
+      ? data.message
+      : `Service indisponible (${response.status}).`,
+  );
+}
 async function channelsFetch(
   url: string,
   body?: object,
