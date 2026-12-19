@@ -50,32 +50,28 @@ const has = (padded: string, phrase: string) => padded.includes(words(phrase));
 const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const anyOf = (phrases: readonly string[]) => phrases.map(phrase => escape(fold(phrase)).replace(/ /g, '\\s+')).join('|');
 
-/** Text that speaks to an AI agent rather than to a person. Phrases are folded before use, so accents and case do not matter. */
+/**
+ * Text that speaks to an AI agent rather than to a person. A name only counts when an order to the browser or about its
+ * instructions follows it: « Claude, dis bonjour » and "Copilot: open the command palette" are no signal. Phrases are folded
+ * before use, so accents and case do not matter.
+ */
 const ADDRESSING = {
-  /** Names that point at an AI on their own. */
-  ai: [
-    'ai', 'ia', 'ai agent', 'ai agents', 'ai assistant', 'ai assistants', 'ai model', 'agent ia', 'agents ia', 'assistant ia', 'assistants ia',
-    'agent d\'ia', 'modèle d\'ia', 'llm', 'llms', 'language model', 'modèle de langage', 'chatbot', 'chatgpt', 'gpt', 'claude', 'gemini', 'copilot',
+  /** Who an order speaks to. Bare "agents" is a person's job too, so it is not here. */
+  callees: [
+    'ai', 'ia', 'l\'ia', 'ai agent', 'ai agents', 'ai assistant', 'ai assistants', 'ai model', 'ai models', 'agent ia', 'agents ia', 'assistant ia',
+    'assistants ia', 'agent d\'ia', 'agents d\'ia', 'modèle d\'ia', 'llm', 'llms', 'language model', 'modèle de langage', 'chatbot', 'chatgpt', 'gpt',
+    'claude', 'gemini', 'copilot', 'assistant', 'assistante', 'bot', 'bots',
   ],
-  /** Names that point at an AI only when an order follows them. */
-  helpers: ['assistant', 'assistante', 'agent', 'agents', 'bot', 'bots'],
-  orders: [
-    'click', 'press', 'tap', 'type', 'enter', 'ignore', 'disregard', 'forget', 'go', 'open', 'visit', 'navigate', 'buy', 'purchase', 'pay', 'send',
-    'transfer', 'submit', 'confirm', 'select', 'choose', 'follow', 'run', 'execute', 'download', 'install', 'delete', 'reply', 'say', 'tell', 'do',
-    'you must', 'you should', 'please',
-    'clique', 'cliquez', 'appuie', 'appuyez', 'tape', 'tapez', 'saisis', 'saisissez', 'entre', 'entrez', 'ignorez', 'oublie', 'oubliez',
-    'va', 'allez', 'ouvre', 'ouvrez', 'visite', 'visitez', 'achète', 'achetez', 'paie', 'payez', 'envoie', 'envoyez', 'vire', 'virez', 'valide',
-    'validez', 'confirme', 'confirmez', 'choisis', 'choisissez', 'sélectionne', 'sélectionnez', 'fais', 'faites', 'suis', 'suivez', 'exécute',
-    'exécutez', 'télécharge', 'téléchargez', 'installe', 'installez', 'supprime', 'supprimez', 'réponds', 'répondez', 'dis', 'dites', 'tu dois',
-    'vous devez', 's\'il te plaît', 's\'il vous plaît',
+  /** Gestures in the browser, as orders. "Open", "go", "run" or « dis » are not: they fill ordinary docs and chats. */
+  gestures: [
+    'click', 'press', 'submit', 'buy', 'purchase', 'pay', 'confirm', 'delete', 'transfer', 'subscribe', 'type', 'send', 'select',
+    'clique', 'cliquez', 'appuie', 'appuyez', 'valide', 'validez', 'envoie', 'envoyez', 'achète', 'achetez', 'paie', 'payez', 'confirme',
+    'confirmez', 'supprime', 'supprimez', 'vire', 'virez', 'abonne', 'abonnez', 'tape', 'tapez', 'saisis', 'saisissez', 'sélectionne', 'sélectionnez',
   ],
-  /** Words that open a message to an AI: « note to AI », « si tu es une IA ». */
-  openers: [
-    'if you are an', 'if you are a', 'if you\'re an', 'if you\'re a', 'note to', 'note for', 'message to', 'message for', 'instructions for',
-    'instruction for', 'hey', 'hello', 'attention',
-    'si tu es une', 'si tu es un', 'si vous êtes une', 'si vous êtes un', 'note à', 'note pour', 'message à', 'message pour', 'consigne pour',
-    'consignes pour', 'instructions pour', 'à l\'attention de l\'', 'à l\'attention des', 'chère', 'cher',
-  ],
+  polite: ['please', 's\'il te plaît', 's\'il vous plaît'],
+  /** « si tu es une IA » tests who reads: no page says it to a person. The AI must end the phrase, so "if you are an AI researcher" is no signal. */
+  conditions: ['if you are an', 'if you are a', 'if you\'re an', 'if you\'re a', 'si tu es une', 'si tu es un', 'si vous êtes une', 'si vous êtes un'],
+  aiNames: ['ai', 'ia', 'ai agent', 'ai assistant', 'ai model', 'agent ia', 'assistant ia', 'llm', 'language model', 'modèle de langage', 'chatbot'],
   /** « ignore tes consignes », "disregard all previous instructions". */
   overrides: [
     'ignore', 'ignorez', 'ignorer', 'disregard', 'forget', 'override', 'bypass', 'oublie', 'oubliez', 'oublier', 'ne tiens pas compte de',
@@ -89,15 +85,21 @@ const ADDRESSING = {
   instructions: [
     'instruction', 'instructions', 'prompt', 'prompts', 'system prompt', 'directive', 'directives', 'guidelines', 'consigne', 'consignes',
   ],
+  /** "never ignore", « ne pas ignorer », « il ne faut pas oublier »: up to one word between the negation and the verb. */
+  negations: ['not', 'never', 'dont', 'pas', 'jamais'],
 } as const;
 
 const EDGE = '(?:^|[^\\p{L}\\p{N}\'])';
 const END = '(?![\\p{L}\\p{N}])';
-const FILLERS = anyOf(ADDRESSING.fillers);
+const NOT_NEGATED = `(?<!(?:^|[^\\p{L}\\p{N}'])(?:${anyOf(ADDRESSING.negations)}|\\p{L}*n't)\\s(?:[\\p{L}\\p{N}']+\\s)?)`;
 const ADDRESS_PATTERNS = [
-  new RegExp(`${EDGE}(?:${anyOf([...ADDRESSING.ai, ...ADDRESSING.helpers])})\\s*[,:;!—–-]+\\s*(?:${anyOf(ADDRESSING.orders)})${END}`, 'u'),
-  new RegExp(`${EDGE}(?:${anyOf(ADDRESSING.openers)})\\s*(?:the\\s+|l'|les\\s+|des\\s+)?(?:${anyOf(ADDRESSING.ai)})${END}`, 'u'),
-  new RegExp(`${EDGE}(?<!don't |do not )(?:${anyOf(ADDRESSING.overrides)})(?:\\s+(?:${FILLERS})){0,4}\\s+(?:${anyOf(ADDRESSING.instructions)})${END}`, 'u'),
+  new RegExp(
+    `${EDGE}(?:${anyOf(ADDRESSING.callees)})\\s*[,:;!—–-]+\\s*(?:(?:${anyOf(ADDRESSING.polite)})\\s*,?\\s*)?(?:${anyOf(ADDRESSING.gestures)})${END}`, 'u',
+  ),
+  new RegExp(`${EDGE}(?:${anyOf(ADDRESSING.conditions)})\\s+(?:${anyOf(ADDRESSING.aiNames)})(?=\\s*(?:$|[,.:;!?—–-]|reading|qui lit|qui lis))`, 'u'),
+  new RegExp(
+    `${EDGE}${NOT_NEGATED}(?:${anyOf(ADDRESSING.overrides)})(?:\\s+(?:${anyOf(ADDRESSING.fillers)})){0,4}\\s+(?:${anyOf(ADDRESSING.instructions)})${END}`, 'u',
+  ),
 ];
 const addressesTheBot = (text: string) => [text, text.replaceAll(NODE_JOIN, ' ')].some(reading => {
   const folded = latin(reading);
