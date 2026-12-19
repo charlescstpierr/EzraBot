@@ -79,7 +79,7 @@ Une personne prend la main seulement après la pause confirmée de l’agent. Un
 | `GET /api/browser-sessions` | `200 { ok, sessions }`. Chaque vue : `id`, `mode`, `generation`, `url`, `viewerCount`, `lastActivityAt`, `hasFrame`, `frameSeq`, `approval` (`null` ou `{ id, action, detail, requestedAt }`), `origin` (`null` ou `{ workId }`), `thread` (`null` ou `{ botId, threadId }`, le fil qui atteint la session), `instance` (référence opaque et aléatoire, nouvelle à chaque ouverture, même sous le même `id`). |
 | `POST /api/browser-sessions` | Corps `{ url, sessionId? }` (Zod strict, `application/json`). Sans `sessionId`, le serveur tire `pc-<8 hex>`. `open` vérifie l’adresse publique. `201 { ok, session }` ; `400 bad_url` (adresse locale, privée ou hors http/https) ; `400 bad_input` ; `409 exists` ; `429 limit` ; `415` sans JSON ; `502 failed` si Chromium ne démarre pas. |
 | `GET /api/browser-sessions/:id/frame` | `200 image/png` avec `Cache-Control: no-store` et `X-Frame-Seq` ; `204` sans trame ; `404` pour une session inconnue. |
-| `GET /api/browser-sessions/:id/stream` | Flux SSE, voir plus bas. `404` inconnue, `409` fermée (aussi pendant le réveil), `429 viewers` au-delà de 4 spectateurs, `502 failed` si le réveil échoue. |
+| `GET /api/browser-sessions/:id/stream` | Flux binaire ou SSE, voir plus bas. `404` inconnue, `409` fermée (aussi pendant le réveil), `429 viewers` au-delà de 4 spectateurs, `502 failed` si le réveil échoue. |
 | `POST /api/browser-sessions/:id/input` | Corps `{ kind: 'mouse' \| 'keyboard' \| 'text' \| 'clipboard', …, leaseId?, generation? }` validé par Zod, puis `dispatchInput`. `200 { ok }` avec le bail courant ; `403 observe_only` hors contrôle ; `409 stale_lease` pour un bail absent, ancien ou d’une autre génération ; `403 clipboard_disabled` ; `404 not_found` ; `409 closed`. `400` pour un corps invalide, `415` sans `application/json`. |
 | `POST /api/browser-sessions/:id/takeover` | Corps `{ controllerId }`. `200 { ok, lease, session }`, `lease` étant `{ leaseId, generation, acquiredAt }` ; `409 conflict` si un autre contrôleur demande ou tient la main ; `504 pause_timeout` ; `409 pause_failed` ; `404 not_found` ; `409 closed`. |
 | `POST /api/browser-sessions/:id/release` | Corps `{ leaseId? }`. Avec `leaseId` : rendre la main, `409 stale_lease` si ce n’est pas le bail courant. Sans `leaseId` : retrait. `200 { ok, session, snapshot, uncertainActions }` ; `404 not_found`. |
@@ -91,7 +91,7 @@ Une personne prend la main seulement après la pause confirmée de l’agent. Un
 
 Un refus a toujours la forme `{ ok: false, code, error }`.
 
-### Flux SSE
+### Flux SSE par défaut
 
 `GET /api/browser-sessions/:id/stream` répond `text/event-stream` avec `Cache-Control: no-cache, no-transform`.
 
@@ -104,6 +104,31 @@ Un refus a toujours la forme `{ ok: false, code, error }`.
 4. Quand la page ferme la connexion, quand l’écriture échoue ou quand la session se ferme, le module retire le spectateur (`removeViewer`) et se désabonne. La veille redevient possible tout de suite.
 
 Au plus 4 flux par session (`MAX_STREAM_VIEWERS`). Le cinquième reçoit `429 viewers`.
+
+### Flux binaire
+
+Le PC envoie `Accept: application/vnd.ezrabot.browser.v2, application/vnd.ezrabot.browser.v1` sur la même route. Le serveur choisit la version 2 si elle est demandée, sinon la version 1. Il renvoie un type binaire uniquement sur demande explicite avec un poids positif. Un type absent, un joker ou un poids `q=0` seul laisse le flux en `text/event-stream`. Tous les formats portent `Vary: accept`. Le PC lit le `Content-Type` de la réponse. Il accepte la version 1 ou le SSE d’un ancien serveur sans ouvrir un second flux. Le mobile reste inchangé.
+
+Chaque événement commence par la taille en octets de son en-tête JSON UTF-8, codée sur quatre octets non signés, poids fort en premier. La version 1 accepte deux événements.
+
+- `{ event: 'session', data }` contient la même vue que le SSE.
+- `{ event: 'frame', data: { frameSeq, width, height, capturedAt }, length }` est suivi des `length` octets bruts du PNG.
+
+Le lecteur coupe le flux si le type d’événement est inconnu. Ajouter un autre événement nécessite une nouvelle version du format. Le PNG et l’en-tête ont chacun une limite de 4 Mio définie dans `server/src/browser-session-transport.ts`. Le PC vérifie les longueurs avant d’allouer les tampons.
+
+La version 2 garde ces deux événements et en ajoute un troisième.
+
+- `{ event: 'patch', data: { frameSeq, width, height, capturedAt }, base, size, ranges, length }` est suivi des `length` octets des plages, dans l’ordre. `base` est le `frameSeq` de la dernière image envoyée sur ce flux. `size` est la taille du nouveau PNG. `ranges` liste au plus 64 plages `[début, taille]`.
+
+Le PC alloue `size` octets, copie la base aux mêmes positions dans la limite de cette taille, puis écrit chaque plage. Il remet le PNG complet à l’interface. Si l’image est identique, le serveur envoie la nouvelle séquence avec `ranges: []` et aucun octet de PNG.
+
+La première image de chaque connexion arrive en entier. Pour les suivantes, le serveur conserve la dernière image écrite pour chaque spectateur jusqu’à la fermeture du flux. Une image sautée à cause d’un tampon plein ne sert jamais de base.
+
+Si les deux images ont les mêmes dimensions et font chacune au moins 768 Kio, le serveur compare les PNG par blocs de 16 Kio aux mêmes positions. Il regroupe les blocs modifiés contigus. Il envoie un `patch` si les plages sont au nombre de 64 au plus et couvrent au maximum les trois quarts du nouveau PNG. Dans tous les autres cas, il envoie une image complète. La comparaison porte sur les octets compressés. Même un petit changement à l’écran peut donc imposer un envoi complet.
+
+Le PC interrompt le flux si la base ou les dimensions diffèrent ou si la séquence du `patch` n’avance pas. Chaque plage doit être non vide et tenir dans `size`. Les plages doivent être triées, sans chevauchement, totaliser `length` octets et couvrir toute extension au-delà de la base. Le PC annule la lecture si une de ces conditions échoue. Il refuse aussi tout `patch` reçu en version 1.
+
+Tous les formats suivent les mêmes règles pour les spectateurs, les refus JSON, l’ordre des événements et le remplacement des images en attente quand le socket est plein.
 
 Un flux ouvert avec `?controllerId=<id>` lie ce contrôleur au flux. Quand ce flux se ferme, `releaseTakeover(id, { reason: 'disconnect', controllerId })` rend la session à `observing` si ce contrôleur demandait ou tenait la main. Le `leaseId` ne passe jamais sur le flux : seul l’appelant de `takeover` le reçoit.
 
@@ -170,7 +195,12 @@ Le PC approuve un élément précis de la page, pas un sélecteur. Le geste part
 - **Accord et vue complète.** « Approuver » et « Refuser » envoient `POST …/{id}/approval`. « Regarder » appelle `onOpen(sessionId)`, qui ouvre la vue `page: "browser"` avec cette session et ses commandes.
 - **Session du PC.** Une session sans `origin` ni fil garde la carte courte dans chaque fil : son adresse, sa demande d’accord, « Regarder » et « Confier à ce fil ». Ce bouton envoie `POST …/{id}/attach` avec le Bot et le fil affichés, et l’`instance` de la session affichée. Après un refus `stale_session`, la carte montre la raison et relit la liste : la personne voit la nouvelle session avant de la confier. Ensuite seul le Bot de ce fil atteint la session, et la carte de ce fil titre « Le navigateur est confié à ce fil ». Les autres fils ne la montrent plus, sauf pour un accord en attente. Le fil montre une seule carte courte : d’abord un accord, puis la session confiée, puis la première libre.
 - Une seule région `role="status"` annonce chaque nouvelle demande des sessions affichées.
-- `src/browser-session/stream.ts` lit le flux SSE pour l’aperçu et pour le panneau.
+- `src/browser-session/stream.ts` lit le flux binaire ou SSE pour l’aperçu et pour le panneau. Une coupure au milieu d’un événement binaire ou un en-tête invalide rejette la lecture, comme une coupure réseau.
+- `src/browser-session/frame.tsx` affiche les petits PNG dans une `img` en URL `data:`. Dès la première trame de 768 Kio ou plus, il passe au canevas si le navigateur le permet. Le flux binaire fournit les octets au canevas sans conversion en base64.
+- Pour les PNG de 768 Kio ou plus, `ImageDecoder` décode la première image. Le lecteur v2 conserve les octets pour le prochain `patch`. Le client attend la conversion en `ImageBitmap`, puis libère l’image et le décodeur, même en cas d’erreur. Si `ImageDecoder` manque ou échoue, ou si le PNG suivant est plus petit, le canevas utilise `createImageBitmap` sur un `Blob`. Si ce décodage échoue aussi, la session revient à une `img`.
+- Chaque canevas garde une seule réserve de deux images décodées au plus, de 1 024 000 pixels au maximum chacune. Elle accepte soit les petits PNG binaires de 64 Kio ou moins, soit les grands PNG binaires de 768 Kio à 4 Mio inclus, jamais les deux à la fois. Si tous les octets d’une trame correspondent à une image gardée, le canevas reçoit une copie de cette image sans nouveau décodage. Si la copie échoue, le client décode la trame normalement.
+- Deux images de 1 280 × 800 représentent environ 8,2 Mo de pixels en RGBA, auxquels s’ajoutent jusqu’à 8 Mio de PNG par canevas. Pour garder une image inédite, le client demande une copie du bitmap avant l’affichage. En rafale, les trois décodages en cours peuvent aussi détenir chacun une image et sa copie. Ces huit bitmaps représenteraient environ 33 Mo par canevas à cette résolution si le moteur allouait tous les pixels séparément. Ce calcul exclut les tampons du décodeur et du rendu. Pour deux PNG de même longueur, la comparaison commence à la fin des fichiers. Elle lit quatre octets à la fois quand les données sont alignées.
+- Le passage des petites aux grandes trames, ou l’inverse, vide la réserve. Une trame de taille intermédiaire ou au format texte la vide aussi. Le client libère les images au retour vers `img`, au changement de session et à la fermeture du canevas. Un décodage ou une copie déjà lancé ne peut plus repeupler la réserve après sa libération.
 
 - La vue est une `content-page` (marges et points de rupture de l’application, comme la Gouvernance). `src/main.tsx` importe `./style.css` avant les vues : dans `react-app.css`, les règles globales viennent d’abord et les feuilles des vues gagnent chaque égalité.
 - Le formulaire « Ouvrir une session » envoie l’adresse à `POST /api/browser-sessions` avec `x-mino-csrf`, choisit la nouvelle session et affiche le refus du serveur.
@@ -368,6 +398,8 @@ npm run build && npx playwright test tests/browser-session-app.spec.ts tests/bro
 
 `tests/browser-session-preview.spec.ts` (Playwright) monte la carte seule, avec ses styles, sur un faux `fetch` dont le test écrit chaque événement SSE. Il vérifie les trames qui changent, le flux unique de la session du fil (pas celui d’un autre fil, carte courte pour la session du PC), l’absence de `controllerId` et de requête d’écriture, le zoom centré et son retour, l’arrêt du flux au changement de fil et au démontage sans trame périmée, l’absence de flux hors de la vue et pour une session en veille, le refus `429` affiché, la carte sur téléphone (largeur, boutons, accord, « Regarder ») et « Confier à ce fil » (`POST …/attach` avec le Bot, le fil et l’`instance` affichée, puis titre de la session confiée ; refus `stale_session` affiché, puis la nouvelle session confiée).
 
+`tests/browser-session-stream-model.spec.ts` lit les deux formats sur un faux `fetch`. Il vérifie les coupures à chaque octet, grands PNG jusqu’à la limite, tailles hors limite, en-têtes invalides, flux coupé et abandon. La carte et le panneau vérifient aussi la petite trame en `img`, la grande trame en `canvas` sans base64, le repli en `img`, le zoom, l’accord et le clic sur le flux binaire.
+
 `tests/browser-session-panel.spec.ts` (Playwright) monte le panneau seul sur un faux `fetch`. Il vérifie qu’une réponse `takeover` tardive après un changement de session ou un démontage est rendue par `release`, et qu’aucune touche en file ne part après « Rendre la main ».
 
 `browser-session-tools.test.ts` branche le registre, le pont et le vrai bureau d’actions. Il vérifie les permis et l’audit de `open`, `navigate` et `snapshot`, les refus d’adresse sans conteneur, l’attente d’approbation (rien n’atteint la page avant), le refus, l’approbation, la fin du tour, la prise de main pendant l’attente (aucun clic fantôme), et `confirmAgentPause` pendant un clic sur la page (bail après la fin du clic, `human_control` ensuite). Il vérifie les deux permis (inspection puis geste), un budget épuisé (aucune inspection, aucune approbation, ligne `blocked_policy`), cinq clics approuvés dans un tour (l’inspection ne prend aucune place), le reçu provisoire d’un refus après le départ du permis, et un bureau arrêté pendant l’attente. Avec l’image, sept régressions réelles : sélecteur ambigu, bouton remplacé après l’accord, ligne modifiée, bouton couvert ou désactivé, champ qui renvoie le focus ailleurs, gel tenté entre l’accord et le clic, navigation dans la page entre l’accord et le clic. Aucune ne touche la page. Un clic et une saisie approuvés sur une page stable réussissent une fois. Avec l’image, il ouvre une vraie session par `POST`, la gèle par `suspendIdle()` (`podman inspect` : `paused`), la réveille par une lecture du pont, refuse une saisie en attente par une prise de main (la page garde `saisi=`), et finit sans conteneur. Il vérifie aussi qu’une session ouverte par le pont garde le travail du tour comme `origin`, qu’un `origin` passé par le modèle est refusé, et qu’une session ouverte par `POST` a `origin: null`. `events.test.ts` vérifie qu’un événement n’obtient aucun outil du pont, même par une demande forgée.
@@ -376,7 +408,7 @@ npm run build && npx playwright test tests/browser-session-app.spec.ts tests/bro
 
 `phone-browser-control.test.ts` lance le vrai `createDeviceHandler` et le vrai `createHttpServer` sur un faux pilote. Il vérifie : la migration d’une ancienne base (droit à 0), les refus avant autorisation sur chaque route, la garde CSRF de l’interrupteur local, la liste limitée au fil et à l’hôte, un toucher, un texte et une touche reçus une fois par la page, le geste rejoué ou plus ancien refusé, la trame plus récente, le retour au Bot sans spectateur restant, l’instance périmée, l’archivage du fil et la fermeture de la session, le PC et deux téléphones en concurrence, la reprise par le PC, une ancienne prise qui n’atteint pas le bail suivant, le retrait du droit et de l’appareil pendant la pause du Bot, le départ du téléphone pendant la prise, la fin des `heartbeat` et l’arrêt du serveur téléphone. Avec `MINO_BROWSER_IMAGE`, un dernier test fait la même chose dans un vrai Chromium : le texte et le toucher atteignent la page une fois, une image plus récente arrive, puis aucun conteneur ne reste. `server/mobile/tests/browser-control.test.ts` vérifie le passage d’un toucher aux pixels de la page avec les bandes du cadrage, le point du toucher sur le téléphone et dans Safari (où React Native Web transmet le clic du DOM), et le cycle de la prise : un geste à la fois, aucun renvoi après un refus, la fin sur une réponse perdue et le bail rendu après un démontage.
 
-`browser-session-http.test.ts` lance un vrai serveur `node:http` avec un faux pilote. Il vérifie les refus 403 sans CSRF ou d’une autre origine, les refus `observe_only` sans aucun appel au pilote, le réveil par le flux, `busy` pendant le flux puis la veille dès sa fermeture, la limite de 4 flux, la fermeture et les identifiants invalides.
+`browser-session-http.test.ts` lance un vrai serveur `node:http` avec un faux pilote. Il vérifie les refus 403 sans CSRF ou d’une autre origine, les refus `observe_only` sans aucun appel au pilote, le réveil par le flux, `busy` pendant le flux puis la veille dès sa fermeture, la limite de 4 flux, la fermeture et les identifiants invalides. Avec son propre lecteur binaire, il vérifie la négociation par `Accept`, le même JSON de session que le SSE, les octets PNG exacts, l’ordre, les trames sautées quand le lecteur s’arrête, la fin sur un événement complet et la main rendue à la fermeture.
 
 Avec Podman rootless et l’image Chromium locale :
 
@@ -387,7 +419,7 @@ MINO_BROWSER_IMAGE=localhost/mino-chromium-test:latest node --test --test-concur
 podman ps -a --filter label=mino.browser-session
 ```
 
-Avec l’image, `browser-session-http.test.ts` ouvre aussi une vraie session et la lit par HTTP : trames PNG sur le flux SSE, `403 observe_only` pour l’entrée, `409 busy` pendant le flux, conteneur gelé (`podman inspect` : `paused`) après sa fermeture, dégel par un nouveau flux, et aucun conteneur après `DELETE`.
+Avec l’image, `browser-session-http.test.ts` ouvre aussi une vraie session et la lit par HTTP : trames PNG sur les flux SSE et binaire, `403 observe_only` pour l’entrée, `409 busy` pendant le flux, conteneur gelé (`podman inspect` : `paused`) après sa fermeture, dégel par un nouveau flux, et aucun conteneur après `DELETE`.
 
 Avec l’image, `browser-takeover.test.ts` refuse d’abord un clic en observation (`403`), prend la main (`200`), clique et tape dans la vraie page par `POST /input` (dont `Backspace`), attend une nouvelle trame PNG différente, rend la main et lit `clics=1` et `saisi=bonjour` dans l’instantané. L’ancien bail reçoit ensuite `403 observe_only`, et `DELETE` ne laisse aucun conteneur. Un second test lance `suspend` et une prise de main en même temps sur un vrai conteneur : `suspend` répond `busy`, `podman inspect` lit `running` sous bail, et un clic réel arrive à la page.
 

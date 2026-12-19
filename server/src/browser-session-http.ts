@@ -6,8 +6,14 @@ import {
   BROWSER_SESSIONS_PATH, MAX_STREAM_VIEWERS, type BrowserSessionErrorCode, type BrowserSessionFrameEvent, type BrowserSessionReply, type BrowserSessionStreamState,
   type BrowserSessionView,
 } from './browser-session-protocol.js';
+import {
+  BROWSER_PATCH_MAX_RANGES, BROWSER_STREAM_BINARY, BROWSER_STREAM_HEADER_MAX_BYTES, BROWSER_STREAM_PATCH, type BrowserStreamHeader,
+} from './browser-session-transport.js';
 
 const INPUT_BODY_BYTES = 64 * 1024;
+const PATCH_MIN_BYTES = 768 * 1024;
+const PATCH_BLOCK_BYTES = 16 * 1024;
+const PATCH_MAX_CHANGED_SHARE = 0.75;
 const HEADERS = { 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer', 'cache-control': 'no-store' };
 
 /** A guard from `http.ts`: it returns when the caller is the local page and throws, with an optional `status`, when it is not. */
@@ -55,11 +61,77 @@ const view = (info: SessionInfo): BrowserSessionView => ({
   thread: info.owner && { botId: info.owner.botId, threadId: info.owner.threadId }, instance: info.instance,
 });
 
-const frameEvent = (frame: Frame): BrowserSessionFrameEvent => ({
-  frameSeq: frame.seq, width: frame.width, height: frame.height, capturedAt: frame.at, png: frame.png.toString('base64'),
-});
+const frameMeta = (frame: Frame) => ({ frameSeq: frame.seq, width: frame.width, height: frame.height, capturedAt: frame.at });
+const frameEvent = (frame: Frame): BrowserSessionFrameEvent => ({ ...frameMeta(frame), png: frame.png.toString('base64') });
 
 const sse = (event: 'session' | 'frame', data: BrowserSessionStreamState | BrowserSessionFrameEvent) => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+const binaryEvent = (header: BrowserStreamHeader, body: Buffer[] = []) => {
+  const json = Buffer.from(JSON.stringify(header));
+  if (json.length > BROWSER_STREAM_HEADER_MAX_BYTES) return null;
+  const size = Buffer.alloc(4);
+  size.writeUInt32BE(json.length);
+  return [size, json, ...body];
+};
+
+function changedRanges(base: Frame, next: Frame): [number, number][] | null {
+  if (base.width !== next.width || base.height !== next.height || Math.min(base.png.length, next.png.length) < PATCH_MIN_BYTES) return null;
+  const ranges: [number, number][] = [];
+  let changed = 0;
+  for (let at = 0; at < next.png.length; at += PATCH_BLOCK_BYTES) {
+    const end = Math.min(at + PATCH_BLOCK_BYTES, next.png.length);
+    if (base.png.subarray(at, end).equals(next.png.subarray(at, end))) continue;
+    changed += end - at;
+    const last = ranges.at(-1);
+    if (last && last[0] + last[1] === at) last[1] += end - at;
+    else if (ranges.push([at, end - at]) > BROWSER_PATCH_MAX_RANGES) return null;
+    if (changed > next.png.length * PATCH_MAX_CHANGED_SHARE) return null;
+  }
+  return ranges;
+}
+
+const binaryFrame = (frame: Frame) => binaryEvent({ event: 'frame', data: frameMeta(frame), length: frame.png.length }, [frame.png]);
+const binarySession = (state: BrowserSessionStreamState) => binaryEvent({ event: 'session', data: state });
+function patchOrFrame(frame: Frame, base: Frame | null) {
+  const ranges = base && changedRanges(base, frame);
+  if (!base || !ranges) return binaryFrame(frame);
+  const length = ranges.reduce((sum, [, size]) => sum + size, 0);
+  const header: BrowserStreamHeader = { event: 'patch', data: frameMeta(frame), base: base.seq, size: frame.png.length, ranges, length };
+  return binaryEvent(header, ranges.map(([at, size]) => frame.png.subarray(at, at + size)));
+}
+
+type Chunk = string | Buffer;
+type Encoding = { type: string; session(state: BrowserSessionStreamState): Chunk[] | null; frame(frame: Frame, written: Frame | null): Chunk[] | null };
+const BINARY_ENCODINGS_BY_PREFERENCE: Encoding[] = [
+  { type: BROWSER_STREAM_PATCH, session: binarySession, frame: patchOrFrame },
+  { type: BROWSER_STREAM_BINARY, session: binarySession, frame: binaryFrame },
+];
+const SSE: Encoding = {
+  type: 'text/event-stream; charset=utf-8',
+  session: state => [sse('session', state)],
+  frame: frame => [sse('frame', frameEvent(frame))],
+};
+const accepts = (req: IncomingMessage, type: string) =>
+  (req.headers.accept ?? '').toLowerCase().split(',').some(range => {
+    const [media, ...params] = range.split(';');
+    if (media?.trim() !== type) return false;
+    return params.every(param => {
+      const [name, value] = param.split('=');
+      return name?.trim() !== 'q' || (Number(value) > 0 && Number(value) <= 1);
+    });
+  });
+
+function writeEvent(res: ServerResponse, chunks: Chunk[] | null) {
+  if (!chunks) return false;
+  res.cork();
+  try {
+    for (const chunk of chunks) res.write(chunk);
+    return true;
+  } catch {
+    return false;
+  } finally {
+    res.uncork();
+  }
+}
 
 async function readInput(req: IncomingMessage): Promise<unknown> {
   const chunks: Buffer[] = [];
@@ -213,18 +285,20 @@ export function createBrowserSessionHttpHandler(options: BrowserSessionHttpOptio
     let ended = false;
     let ready = false;
     let pending: Frame | null = null;
+    let written: Frame | null = null;
     let last = '';
+    const encoding = BINARY_ENCODINGS_BY_PREFERENCE.find(({ type }) => accepts(req, type)) ?? SSE;
     let settle: (result: 'gone' | { ok: false; code: SessionCode; message: string }) => void = () => {};
     const interrupted = new Promise<'gone' | { ok: false; code: SessionCode; message: string }>(resolve => { settle = resolve; });
-    const write = (chunk: string) => {
-      if (ended) return;
-      try { res.write(chunk); } catch { end(); }
+    const write = (chunks: Chunk[] | null) => {
+      if (!ended && !writeEvent(res, chunks)) end();
     };
     const flush = () => {
       if (!pending || !ready || res.writableNeedDrain) return;
       const frame = pending;
       pending = null;
-      write(sse('frame', frameEvent(frame)));
+      write(encoding.frame(frame, written));
+      if (!ended && encoding.type === BROWSER_STREAM_PATCH) written = frame;
     };
     const sendSession = () => {
       const info = registry.info(id);
@@ -232,7 +306,7 @@ export function createBrowserSessionHttpHandler(options: BrowserSessionHttpOptio
       const text = JSON.stringify(next);
       if (text !== last) {
         last = text;
-        write(sse('session', next ?? { id, mode: 'closed' }));
+        write(encoding.session(next ?? { id, mode: 'closed' }));
       }
       if (!info || info.mode === 'closed') end();
     };
@@ -246,6 +320,7 @@ export function createBrowserSessionHttpHandler(options: BrowserSessionHttpOptio
     function detach() {
       if (ended) return;
       ended = true;
+      pending = written = null;
       unsubscribe();
       registry.removeViewer(id, viewerId);
       if (controllerId) void registry.releaseTakeover(id, { reason: 'disconnect', controllerId });
@@ -273,7 +348,7 @@ export function createBrowserSessionHttpHandler(options: BrowserSessionHttpOptio
       return added === 'gone' || res.destroyed ? 'gone' : added;
     }
     ready = true;
-    res.writeHead(200, { ...HEADERS, 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-cache, no-transform', 'x-accel-buffering': 'no' });
+    res.writeHead(200, { ...HEADERS, 'content-type': encoding.type, 'cache-control': 'no-cache, no-transform', 'x-accel-buffering': 'no', vary: 'accept' });
     res.flushHeaders();
     sendSession();
     pending ??= registry.frame(id);
