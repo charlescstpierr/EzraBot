@@ -202,6 +202,8 @@ function shownSites(text: string): string[] {
  */
 const CARRIED = ['q', 'url', 'u', 'target', 'redirect', 'dest', 'site'];
 const BARE_HOST = /^(?:[\p{L}\p{N}-]+\.)+\p{L}{2,24}$/u;
+/** Shorteners a platform puts on every outside link. On their own platform the real address is unknown, so they lead nowhere known. */
+const PLATFORM_SHORTENERS: Readonly<Record<string, readonly string[]>> = { 't.co': ['x.com', 'twitter.com'], 'lnkd.in': ['linkedin.com'] };
 
 /** The sites a link leads to: every address a link on the page's own site carries, otherwise the link's own site. */
 function destinations(facts: TargetFacts): string[] {
@@ -209,6 +211,7 @@ function destinations(facts: TargetFacts): string[] {
   const host = link && hostOf(link.href);
   if (!link || !host) return [];
   const page = hostOf(`http://${facts.pageHost}`);
+  if (page && PLATFORM_SHORTENERS[site(host)]?.includes(site(page))) return [];
   if (page && site(page) === site(host)) {
     const carried = CARRIED.flatMap(name => link.searchParams.getAll(name))
       .map(value => hostOf(value) ?? (BARE_HOST.test(value) ? hostOf(`http://${value}`) : null))
