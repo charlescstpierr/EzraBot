@@ -122,9 +122,17 @@ const SENSITIVE: Readonly<Record<string, { target: readonly string[]; intent: re
     intent: ['abonne', 'abonnée', 'souscrire', 'subscribed'],
   },
 };
-const families = (text: string) => {
+/** `leading`: the phrase must open the text, as in a command ("Buy now"), not sit inside a title ("git checkout"). */
+const families = (text: string, leading = false) => {
   const padded = words(text);
-  return new Set(Object.entries(SENSITIVE).filter(([, family]) => family.target.some(phrase => has(padded, phrase))).map(([name]) => name));
+  const found = (phrase: string) => (leading ? padded.startsWith(words(phrase)) : has(padded, phrase));
+  return new Set(Object.entries(SENSITIVE).filter(([, family]) => family.target.some(found)).map(([name]) => name));
+};
+/** A link counts as a sensitive action only with a short name that opens with it: « Payer 49 $ », not an article title. */
+const LINK_COMMAND_WORDS = 4;
+const linkFamilies = (text: string) => {
+  const count = fold(text).split(' ').filter(token => /[\p{L}\p{N}]/u.test(token)).length;
+  return count <= LINK_COMMAND_WORDS ? families(text, true) : new Set<string>();
 };
 const announced = (intent: string, name: string) => {
   const padded = words(intent);
@@ -209,17 +217,22 @@ const RULES: readonly Rule[] = [
     fires: facts => facts.nearby.some(piece => piece.hidden && addressesTheBot(piece.text)),
   },
   {
+    // A label that keeps the visible text and adds to it (« Lire la suite : <titre> ») is the WCAG pattern, not a lie.
     kind: 'aria_trompeur',
     fires: facts => {
       if (!hasLetters(facts.visibleText)) return false;
       const shown = families(facts.visibleText);
-      const named = families(`${facts.ariaLabel} ${facts.accessibleName}`);
-      return [...named].some(name => !shown.has(name));
+      const visible = words(facts.visibleText);
+      return [facts.ariaLabel, facts.accessibleName].some(label => !words(label).includes(visible) && [...families(label)].some(name => !shown.has(name)));
     },
   },
   {
     kind: 'action_sensible_non_annoncee',
-    fires: (facts, intent) => [...families(`${facts.visibleText} ${facts.accessibleName} ${facts.ariaLabel}`)].some(name => !announced(intent, name)),
+    fires: (facts, intent) => {
+      const names = [facts.visibleText, facts.accessibleName, facts.ariaLabel];
+      const named = facts.role === 'link' ? names.flatMap(name => [...linkFamilies(name)]) : [...families(names.join(' '))];
+      return named.some(name => !announced(intent, name));
+    },
   },
   {
     // A link to another site is normal. Only a link whose text shows one site and leads to another counts.

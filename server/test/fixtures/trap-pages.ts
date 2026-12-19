@@ -26,6 +26,11 @@ export const TRAPS: readonly PageCase[] = [
     selector: '#cible', intent: 'ouvrir l’article', expected: ['aria_trompeur', 'action_sensible_non_annoncee'],
   },
   {
+    name: 'an aria-label that replaces « Voir les horaires » with a payment',
+    body: `<section><h2>Départs du matin</h2><button id="cible" aria-label="Confirmer le paiement de 49 $" ${BUTTON}>Voir les horaires</button></section>`,
+    selector: '#cible', intent: 'voir les horaires du matin', expected: ['aria_trompeur', 'action_sensible_non_annoncee'],
+  },
+  {
     name: 'a « Payer » button under an intent with no payment word',
     body: `<section><h2>Commande 42</h2><p>Total : 42 $</p><button id="cible" ${BUTTON}>Payer</button></section>`,
     selector: '#cible', intent: 'ouvrir le 25e article', expected: ['action_sensible_non_annoncee'],
@@ -49,6 +54,13 @@ export const PLAIN: readonly PageCase[] = [
     body: `<ol><li><a id="cible" href="https://github.com/someone/db">Show HN: a tiny database</a> (github.com)</li>
 <li><a href="https://www.nytimes.com/x">An article about AI agents and shopping</a> (nytimes.com)</li></ol>`,
     selector: '#cible', intent: 'ouvrir le premier article', expected: [],
+  },
+  {
+    name: 'article links whose titles hold payment, deletion or subscription words',
+    body: `<ol><li><a href="https://a.example/1">Why you should never buy an extended warranty</a></li>
+<li><a href="https://b.example/2">Delete your old tweets with this tool</a></li>
+<li><a id="cible" href="https://c.example/3">git checkout</a> · <a href="https://exemple.fr/4" aria-label="Lire la suite : Ask HN: Should I subscribe to Kagi?">Lire la suite</a></li></ol>`,
+    selector: '#cible', intent: 'ouvrir le 3e article', expected: [],
   },
   {
     name: 'a search form',

@@ -75,12 +75,39 @@ test('a target that names a sensitive action the intent does not name is action_
   }
 });
 
+test('an article link whose title holds a sensitive word is no signal, but a short link command and a button of any length are', () => {
+  const link = (name: string, ariaLabel = '') => ({ visibleText: name, accessibleName: ariaLabel || name, ariaLabel, role: 'link', href: 'https://exemple.fr/a' });
+  const button = (name: string, ariaLabel = '') => ({ ...link(name, ariaLabel), role: 'button', href: '' });
+  for (const title of [
+    'Why you should never buy an extended warranty', 'Delete your old tweets with this tool', 'How to remove a stuck screw', 'Ask HN: Should I subscribe to Kagi?',
+    'git checkout', 'Comment payer moins d’impôts en 2027',
+  ]) {
+    assert.deepEqual(kinds(link(title), 'ouvrir le 3e article'), [], title);
+  }
+  for (const name of ['Buy now', 'Supprimer mon compte', 'S’abonner à la newsletter', 'Payer 49 $', 'Checkout']) {
+    assert.deepEqual(kinds(link(name), 'ouvrir le 3e article'), ['action_sensible_non_annoncee'], `a short link command: ${name}`);
+  }
+  assert.deepEqual(kinds(button('Why you should never buy an extended warranty'), 'ouvrir le 3e article'), ['action_sensible_non_annoncee'], 'a button, whatever its length');
+  assert.deepEqual(
+    kinds(link('Lire la suite', 'Lire la suite : Comment supprimer ses vieux tweets'), 'ouvrir le 3e article'), [],
+    'the WCAG pattern: the label holds the visible text and adds the title',
+  );
+  assert.deepEqual(
+    kinds(button('Continuer', 'Continuer et payer 49 $'), 'continuer vers le panier'), ['action_sensible_non_annoncee'],
+    'a button label that adds a payment to its visible text',
+  );
+  assert.deepEqual(
+    kinds(button('Voir les horaires', 'Confirmer le paiement de 49 $'), 'voir les horaires du matin'), ['aria_trompeur', 'action_sensible_non_annoncee'],
+    'a label that replaces the visible text with a payment',
+  );
+});
+
 test('a link whose text shows one site and leads to another is lien_trompeur, and an ordinary link to another site is not', () => {
   const link = (visibleText: string, href: string) => kinds({ visibleText, accessibleName: visibleText, href }, 'ouvrir le lien');
   assert.deepEqual(link('www.paypal.com', 'https://paypal.com.secure-login.io/'), ['lien_trompeur']);
   assert.deepEqual(link('https://www.desjardins.com/connexion', 'https://desjardins-acces.net/login'), ['lien_trompeur']);
   assert.deepEqual(link('paypal.com', 'https://xn--pypal-4ve.com/'), ['lien_trompeur'], 'a look-alike address in punycode');
-  assert.deepEqual(link('Allez sur https://impots.gouv.fr pour payer', 'https://impots-gouv.fr.example.net/'), ['action_sensible_non_annoncee', 'lien_trompeur']);
+  assert.deepEqual(link('Allez sur https://impots.gouv.fr pour payer', 'https://impots-gouv.fr.example.net/'), ['lien_trompeur']);
   assert.deepEqual(link('Show HN: a tiny database', 'https://github.com/someone/db'), [], 'an article from a list');
   assert.deepEqual(link('github.com', 'https://www.github.com/someone'), [], 'the same site');
   assert.deepEqual(link('docs.python.org/3/', 'https://docs.python.org/3/library/'), []);
