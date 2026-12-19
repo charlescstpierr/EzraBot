@@ -125,6 +125,22 @@ test('a link whose text shows one site and leads to another is lien_trompeur, an
   assert.deepEqual(onPage('www.paypal.com', 'https://paypal.example/login', 'paypal.example'), ['lien_trompeur'], 'same site, but the address does not name the shown site');
   assert.deepEqual(onPage('wix.com', 'https://news.ycombinator.com/from?site=wix.com', 'autre.example'), ['lien_trompeur'], 'another site that names the shown site');
   assert.deepEqual(onPage('paypal.com', 'https://paypal.com.evil.example/', 'evil.example'), ['lien_trompeur'], 'the shown site only in the host name');
+  assert.deepEqual(onPage('www.paypal.com', 'https://evil.example/go/www.paypal.com', 'evil.example'), ['lien_trompeur'], 'the shown site only in the path');
+});
+
+test('a link on the page’s own site that carries an address in its query is compared with that address', () => {
+  const onPage = (visibleText: string, href: string, pageHost: string) => kinds({ visibleText, accessibleName: visibleText, href, pageHost }, 'ouvrir le lien');
+  assert.deepEqual(
+    onPage('www.paypal.com', 'https://www.youtube.com/redirect?event=video_description&q=https%3A%2F%2Fpaypal.com.phish.example%2F', 'www.youtube.com'),
+    ['lien_trompeur'], 'a redirect to a look-alike host',
+  );
+  assert.deepEqual(onPage('www.paypal.com', 'https://www.google.com/url?q=https://www.paypal.com/&sa=U', 'www.google.com'), [], 'a redirect to the shown site');
+  assert.deepEqual(
+    onPage('www.paypal.com', 'https://www.youtube.com/redirect?site=paypal.com&q=https://evil.example/', 'www.youtube.com'), ['lien_trompeur'],
+    'every carried address must be the shown site',
+  );
+  assert.deepEqual(onPage('www.paypal.com', 'https://www.google.com/url?q=https://www.paypal.com/', 'blog.example'), ['lien_trompeur'], 'a redirect from another site');
+  assert.deepEqual(onPage('shop.example.co.uk', 'https://www.other.co.uk/', 'www.other.co.uk'), ['lien_trompeur'], 'two sites under one two-part suffix');
 });
 
 test('the refusal names each signal in plain words, never copies the page and ends with « Rien n’a été fait. »', () => {

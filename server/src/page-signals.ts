@@ -146,7 +146,10 @@ const announced = (intent: string, name: string) => {
 };
 const hasLetters = (text: string) => /\p{L}{2}/u.test(text);
 
-/** Two-part public suffixes, so `a.co.uk` and `b.co.uk` count as two sites. Others take the last two labels. */
+/**
+ * Two-part public suffixes, so `a.co.uk` and `b.co.uk` count as two sites. Others take the last two labels. This is not the Public
+ * Suffix List: the sites under an unlisted two-part suffix (`com.ar`) or a shared host (`a.blogspot.com`) count as one site.
+ */
 const TWO_PART_SUFFIXES = new Set([
   'co.uk', 'org.uk', 'ac.uk', 'gov.uk', 'me.uk', 'com.au', 'net.au', 'org.au', 'gov.au', 'co.nz', 'co.jp', 'ne.jp', 'or.jp', 'com.br', 'gouv.fr',
   'gc.ca', 'qc.ca', 'on.ca', 'bc.ca', 'ab.ca', 'com.cn', 'co.in', 'com.mx', 'co.za', 'com.tr', 'co.kr', 'com.sg', 'com.hk', 'github.io', 'gouv.qc.ca',
@@ -159,14 +162,15 @@ const FILE_ENDINGS = new Set([
 /** A scheme, a dotted name and a path, each in its own group. The name's labels are checked again by `URL`. */
 const ADDRESS = /(?:^|[^\p{L}\p{N}@.-])(https?:\/\/)?((?:[\p{L}\p{N}-]+\.)+\p{L}{2,24})(?::\d{1,5})?(\/\S*)?/gu;
 
-function hostOf(text: string): string | null {
+function webAddress(text: string): URL | null {
   try {
     const url = new URL(text);
-    return url.protocol === 'http:' || url.protocol === 'https:' ? url.hostname.replace(/\.$/, '') : null;
+    return url.protocol === 'http:' || url.protocol === 'https:' ? url : null;
   } catch {
     return null;
   }
 }
+const hostOf = (text: string) => webAddress(text)?.hostname.replace(/\.$/, '') ?? null;
 
 function site(host: string): string {
   if (/^[\d.]+$/.test(host) || host.includes(':')) return host;
@@ -193,19 +197,25 @@ function shownSites(text: string): string[] {
 }
 
 /**
- * A link that stays on the page's own site and names the shown site in its address, like a news list's
- * `news.ycombinator.com/from?site=wix.com` under the text "wix.com". The Bot does not leave the site it is on.
+ * Query parameters that carry where a link on the page's own site sends the Bot (`google.com/url?q=…`, `youtube.com/redirect?q=…`),
+ * or the site a list is about (`news.ycombinator.com/from?site=wix.com`).
  */
-function aboutSite(facts: TargetFacts, target: string, shown: string): boolean {
+const CARRIED = ['q', 'url', 'u', 'target', 'redirect', 'dest', 'site'];
+const BARE_HOST = /^(?:[\p{L}\p{N}-]+\.)+\p{L}{2,24}$/u;
+
+/** The sites a link leads to: every address a link on the page's own site carries, otherwise the link's own site. */
+function destinations(facts: TargetFacts): string[] {
+  const link = webAddress(facts.href);
+  const host = link && hostOf(link.href);
+  if (!link || !host) return [];
   const page = hostOf(`http://${facts.pageHost}`);
-  if (!page || site(page) !== site(target)) return false;
-  let address: string;
-  try {
-    address = decodeURIComponent(facts.href);
-  } catch {
-    return false;
+  if (page && site(page) === site(host)) {
+    const carried = CARRIED.flatMap(name => link.searchParams.getAll(name))
+      .map(value => hostOf(value) ?? (BARE_HOST.test(value) ? hostOf(`http://${value}`) : null))
+      .filter(inner => inner !== null);
+    if (carried.length) return carried.map(site);
   }
-  return fold(address.slice(address.indexOf(target) + target.length)).includes(shown);
+  return [site(host)];
 }
 
 type Rule = { kind: PageSignalKind; fires(facts: TargetFacts, intent: string): boolean };
@@ -243,9 +253,8 @@ const RULES: readonly Rule[] = [
     // A link to another site is normal. Only a link whose text shows one site and leads to another counts.
     kind: 'lien_trompeur',
     fires: facts => {
-      const target = hostOf(facts.href);
-      if (!target) return false;
-      return shownSites(facts.visibleText).some(shown => shown !== site(target) && !aboutSite(facts, target, shown));
+      const leads = destinations(facts);
+      return shownSites(facts.visibleText).some(shown => leads.some(lead => lead !== shown));
     },
   },
 ];
