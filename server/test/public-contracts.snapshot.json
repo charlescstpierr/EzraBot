@@ -466,6 +466,7 @@
     },
     "mobile-protocol.ts": {
       "types": {
+        "AccessKeyReply": "export type AccessKeyReply = z.infer<typeof AccessKeyReplySchema>;",
         "BrowserSession": "export type BrowserSession = z.infer<typeof BrowserSessionSchema>;",
         "DeviceSession": "export type DeviceSession = z.infer<typeof DeviceSessionSchema>;",
         "MobileBot": "export type MobileBot = MobileSnapshot[\"bots\"][number];",
@@ -484,6 +485,8 @@
         "export type { Command } from ./protocol.js": "export type { Command } from './protocol.js';"
       },
       "values": {
+        "AccessKeyRegisterSchema": "[zod AccessKeyRegisterSchema]",
+        "AccessKeyReplySchema": "[zod AccessKeyReplySchema]",
         "BROWSER_KEYS": {
           "ArrowDown": 40,
           "ArrowLeft": 37,
@@ -513,6 +516,7 @@
         "PairGrantSchema": "[zod PairGrantSchema]",
         "PairStatusSchema": "[zod PairStatusSchema]",
         "PhoneBrowserAcquireSchema": "[zod PhoneBrowserAcquireSchema]",
+        "PhoneBrowserConfirmSchema": "[zod PhoneBrowserConfirmSchema]",
         "PhoneBrowserFrameSchema": "[zod PhoneBrowserFrameSchema]",
         "PhoneBrowserGestureSchema": "[zod PhoneBrowserGestureSchema]",
         "PhoneBrowserHeartbeatSchema": "[zod PhoneBrowserHeartbeatSchema]",
@@ -6375,6 +6379,334 @@
         "session-inconnue": "401"
       }
     },
+    "/api/devices/access-key/remove": {
+      "DELETE": {
+        "anonyme": "403 « Confirmation locale refusée. »",
+        "autre-site": "403 « Confirmation locale refusée. »",
+        "cadre": "403 « Confirmation locale refusée. »",
+        "cadre-autre-site": "403 « Confirmation locale refusée. »",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "403 « Confirmation locale refusée. »",
+        "jeton-sans-origine": "403 « Confirmation locale refusée. »",
+        "navigation": "403 « Confirmation locale refusée. »",
+        "page": "403 « Confirmation locale refusée. »",
+        "page-localhost": "403 « Confirmation locale refusée. »",
+        "page-texte": "403 « Confirmation locale refusée. »",
+        "sans-jeton": "403 « Confirmation locale refusée. »",
+        "sans-session": "401",
+        "session-inconnue": "401"
+      },
+      "GET": {
+        "anonyme": "403 « Confirmation locale refusée. »",
+        "autre-site": "403 « Confirmation locale refusée. »",
+        "cadre": "403 « Confirmation locale refusée. »",
+        "cadre-autre-site": "403 « Confirmation locale refusée. »",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "403 « Confirmation locale refusée. »",
+        "jeton-sans-origine": "403 « Confirmation locale refusée. »",
+        "navigation": "403 « Confirmation locale refusée. »",
+        "page": "403 « Confirmation locale refusée. »",
+        "page-localhost": "403 « Confirmation locale refusée. »",
+        "page-texte": "403 « Confirmation locale refusée. »",
+        "sans-jeton": "403 « Confirmation locale refusée. »",
+        "sans-session": "401",
+        "session-inconnue": "401"
+      },
+      "PATCH": {
+        "anonyme": "403 « Confirmation locale refusée. »",
+        "autre-site": "403 « Confirmation locale refusée. »",
+        "cadre": "403 « Confirmation locale refusée. »",
+        "cadre-autre-site": "403 « Confirmation locale refusée. »",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "403 « Confirmation locale refusée. »",
+        "jeton-sans-origine": "403 « Confirmation locale refusée. »",
+        "navigation": "403 « Confirmation locale refusée. »",
+        "page": "403 « Confirmation locale refusée. »",
+        "page-localhost": "403 « Confirmation locale refusée. »",
+        "page-texte": "403 « Confirmation locale refusée. »",
+        "sans-jeton": "403 « Confirmation locale refusée. »",
+        "sans-session": "401",
+        "session-inconnue": "401"
+      },
+      "POST": {
+        "anonyme": "403 « Confirmation locale refusée. »",
+        "autre-site": "403 « Confirmation locale refusée. »",
+        "cadre": "403 « Confirmation locale refusée. »",
+        "cadre-autre-site": "403 « Confirmation locale refusée. »",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "403 « Confirmation locale refusée. »",
+        "jeton-sans-origine": "403 « Confirmation locale refusée. »",
+        "navigation": "403 « Confirmation locale refusée. »",
+        "page": "422",
+        "page-localhost": "422",
+        "page-texte": "422",
+        "sans-jeton": "403 « Confirmation locale refusée. »",
+        "sans-session": "401",
+        "session-inconnue": "401"
+      },
+      "PUT": {
+        "anonyme": "403 « Confirmation locale refusée. »",
+        "autre-site": "403 « Confirmation locale refusée. »",
+        "cadre": "403 « Confirmation locale refusée. »",
+        "cadre-autre-site": "403 « Confirmation locale refusée. »",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "403 « Confirmation locale refusée. »",
+        "jeton-sans-origine": "403 « Confirmation locale refusée. »",
+        "navigation": "403 « Confirmation locale refusée. »",
+        "page": "403 « Confirmation locale refusée. »",
+        "page-localhost": "403 « Confirmation locale refusée. »",
+        "page-texte": "403 « Confirmation locale refusée. »",
+        "sans-jeton": "403 « Confirmation locale refusée. »",
+        "sans-session": "401",
+        "session-inconnue": "401"
+      }
+    },
+    "/api/devices/access-key/remove (sans téléphone)": {
+      "DELETE": {
+        "anonyme": "503",
+        "autre-site": "503",
+        "cadre": "503",
+        "cadre-autre-site": "503",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "503",
+        "jeton-sans-origine": "503",
+        "navigation": "503",
+        "page": "503",
+        "page-localhost": "503",
+        "page-texte": "503",
+        "sans-jeton": "503",
+        "sans-session": "401",
+        "session-inconnue": "401"
+      },
+      "GET": {
+        "anonyme": "503",
+        "autre-site": "503",
+        "cadre": "503",
+        "cadre-autre-site": "503",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "503",
+        "jeton-sans-origine": "503",
+        "navigation": "503",
+        "page": "503",
+        "page-localhost": "503",
+        "page-texte": "503",
+        "sans-jeton": "503",
+        "sans-session": "401",
+        "session-inconnue": "401"
+      },
+      "PATCH": {
+        "anonyme": "503",
+        "autre-site": "503",
+        "cadre": "503",
+        "cadre-autre-site": "503",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "503",
+        "jeton-sans-origine": "503",
+        "navigation": "503",
+        "page": "503",
+        "page-localhost": "503",
+        "page-texte": "503",
+        "sans-jeton": "503",
+        "sans-session": "401",
+        "session-inconnue": "401"
+      },
+      "POST": {
+        "anonyme": "503",
+        "autre-site": "503",
+        "cadre": "503",
+        "cadre-autre-site": "503",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "503",
+        "jeton-sans-origine": "503",
+        "navigation": "503",
+        "page": "503",
+        "page-localhost": "503",
+        "page-texte": "503",
+        "sans-jeton": "503",
+        "sans-session": "401",
+        "session-inconnue": "401"
+      },
+      "PUT": {
+        "anonyme": "503",
+        "autre-site": "503",
+        "cadre": "503",
+        "cadre-autre-site": "503",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "503",
+        "jeton-sans-origine": "503",
+        "navigation": "503",
+        "page": "503",
+        "page-localhost": "503",
+        "page-texte": "503",
+        "sans-jeton": "503",
+        "sans-session": "401",
+        "session-inconnue": "401"
+      }
+    },
+    "/api/devices/access-key/validate": {
+      "DELETE": {
+        "anonyme": "403 « Confirmation locale refusée. »",
+        "autre-site": "403 « Confirmation locale refusée. »",
+        "cadre": "403 « Confirmation locale refusée. »",
+        "cadre-autre-site": "403 « Confirmation locale refusée. »",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "403 « Confirmation locale refusée. »",
+        "jeton-sans-origine": "403 « Confirmation locale refusée. »",
+        "navigation": "403 « Confirmation locale refusée. »",
+        "page": "403 « Confirmation locale refusée. »",
+        "page-localhost": "403 « Confirmation locale refusée. »",
+        "page-texte": "403 « Confirmation locale refusée. »",
+        "sans-jeton": "403 « Confirmation locale refusée. »",
+        "sans-session": "401",
+        "session-inconnue": "401"
+      },
+      "GET": {
+        "anonyme": "403 « Confirmation locale refusée. »",
+        "autre-site": "403 « Confirmation locale refusée. »",
+        "cadre": "403 « Confirmation locale refusée. »",
+        "cadre-autre-site": "403 « Confirmation locale refusée. »",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "403 « Confirmation locale refusée. »",
+        "jeton-sans-origine": "403 « Confirmation locale refusée. »",
+        "navigation": "403 « Confirmation locale refusée. »",
+        "page": "403 « Confirmation locale refusée. »",
+        "page-localhost": "403 « Confirmation locale refusée. »",
+        "page-texte": "403 « Confirmation locale refusée. »",
+        "sans-jeton": "403 « Confirmation locale refusée. »",
+        "sans-session": "401",
+        "session-inconnue": "401"
+      },
+      "PATCH": {
+        "anonyme": "403 « Confirmation locale refusée. »",
+        "autre-site": "403 « Confirmation locale refusée. »",
+        "cadre": "403 « Confirmation locale refusée. »",
+        "cadre-autre-site": "403 « Confirmation locale refusée. »",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "403 « Confirmation locale refusée. »",
+        "jeton-sans-origine": "403 « Confirmation locale refusée. »",
+        "navigation": "403 « Confirmation locale refusée. »",
+        "page": "403 « Confirmation locale refusée. »",
+        "page-localhost": "403 « Confirmation locale refusée. »",
+        "page-texte": "403 « Confirmation locale refusée. »",
+        "sans-jeton": "403 « Confirmation locale refusée. »",
+        "sans-session": "401",
+        "session-inconnue": "401"
+      },
+      "POST": {
+        "anonyme": "403 « Confirmation locale refusée. »",
+        "autre-site": "403 « Confirmation locale refusée. »",
+        "cadre": "403 « Confirmation locale refusée. »",
+        "cadre-autre-site": "403 « Confirmation locale refusée. »",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "403 « Confirmation locale refusée. »",
+        "jeton-sans-origine": "403 « Confirmation locale refusée. »",
+        "navigation": "403 « Confirmation locale refusée. »",
+        "page": "422",
+        "page-localhost": "422",
+        "page-texte": "422",
+        "sans-jeton": "403 « Confirmation locale refusée. »",
+        "sans-session": "401",
+        "session-inconnue": "401"
+      },
+      "PUT": {
+        "anonyme": "403 « Confirmation locale refusée. »",
+        "autre-site": "403 « Confirmation locale refusée. »",
+        "cadre": "403 « Confirmation locale refusée. »",
+        "cadre-autre-site": "403 « Confirmation locale refusée. »",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "403 « Confirmation locale refusée. »",
+        "jeton-sans-origine": "403 « Confirmation locale refusée. »",
+        "navigation": "403 « Confirmation locale refusée. »",
+        "page": "403 « Confirmation locale refusée. »",
+        "page-localhost": "403 « Confirmation locale refusée. »",
+        "page-texte": "403 « Confirmation locale refusée. »",
+        "sans-jeton": "403 « Confirmation locale refusée. »",
+        "sans-session": "401",
+        "session-inconnue": "401"
+      }
+    },
+    "/api/devices/access-key/validate (sans téléphone)": {
+      "DELETE": {
+        "anonyme": "503",
+        "autre-site": "503",
+        "cadre": "503",
+        "cadre-autre-site": "503",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "503",
+        "jeton-sans-origine": "503",
+        "navigation": "503",
+        "page": "503",
+        "page-localhost": "503",
+        "page-texte": "503",
+        "sans-jeton": "503",
+        "sans-session": "401",
+        "session-inconnue": "401"
+      },
+      "GET": {
+        "anonyme": "503",
+        "autre-site": "503",
+        "cadre": "503",
+        "cadre-autre-site": "503",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "503",
+        "jeton-sans-origine": "503",
+        "navigation": "503",
+        "page": "503",
+        "page-localhost": "503",
+        "page-texte": "503",
+        "sans-jeton": "503",
+        "sans-session": "401",
+        "session-inconnue": "401"
+      },
+      "PATCH": {
+        "anonyme": "503",
+        "autre-site": "503",
+        "cadre": "503",
+        "cadre-autre-site": "503",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "503",
+        "jeton-sans-origine": "503",
+        "navigation": "503",
+        "page": "503",
+        "page-localhost": "503",
+        "page-texte": "503",
+        "sans-jeton": "503",
+        "sans-session": "401",
+        "session-inconnue": "401"
+      },
+      "POST": {
+        "anonyme": "503",
+        "autre-site": "503",
+        "cadre": "503",
+        "cadre-autre-site": "503",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "503",
+        "jeton-sans-origine": "503",
+        "navigation": "503",
+        "page": "503",
+        "page-localhost": "503",
+        "page-texte": "503",
+        "sans-jeton": "503",
+        "sans-session": "401",
+        "session-inconnue": "401"
+      },
+      "PUT": {
+        "anonyme": "503",
+        "autre-site": "503",
+        "cadre": "503",
+        "cadre-autre-site": "503",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "503",
+        "jeton-sans-origine": "503",
+        "navigation": "503",
+        "page": "503",
+        "page-localhost": "503",
+        "page-texte": "503",
+        "sans-jeton": "503",
+        "sans-session": "401",
+        "session-inconnue": "401"
+      }
+    },
     "/api/devices/approve": {
       "DELETE": {
         "anonyme": "403 « Confirmation locale refusée. »",
@@ -11558,6 +11890,282 @@
         "non-signé": "405"
       }
     },
+    "/m/access-key/options": {
+      "DELETE": {
+        "anonyme": "401 device_unauthorized",
+        "appareil": "400 access_key_web_only",
+        "autre-origine": "403 origin_refused",
+        "en-attente": "403 pairing_pending",
+        "hôte-étranger": "421 host_refused",
+        "même-origine": "400 access_key_web_only",
+        "safari": "404 not_found « Introuvable. »",
+        "safari-accès": "404 not_found « Introuvable. »",
+        "safari-accès-origine": "404 not_found « Introuvable. »",
+        "safari-autre-origine": "403 origin_refused",
+        "safari-cross-site": "403 browser_request_refused",
+        "safari-et-jeton": "400 ambiguous_credentials",
+        "safari-origine": "404 not_found « Introuvable. »",
+        "safari-sans-origine": "404 not_found « Introuvable. »",
+        "sans-espace": "409 space_mismatch",
+        "web": "400 access_key_web_only CORS https://web.invalid"
+      },
+      "GET": {
+        "anonyme": "401 device_unauthorized",
+        "appareil": "400 access_key_web_only",
+        "autre-origine": "403 origin_refused",
+        "en-attente": "403 pairing_pending",
+        "hôte-étranger": "421 host_refused",
+        "même-origine": "400 access_key_web_only",
+        "safari": "404 not_found « Introuvable. »",
+        "safari-accès": "404 not_found « Introuvable. »",
+        "safari-accès-origine": "404 not_found « Introuvable. »",
+        "safari-autre-origine": "403 origin_refused",
+        "safari-cross-site": "403 browser_request_refused",
+        "safari-et-jeton": "400 ambiguous_credentials",
+        "safari-origine": "404 not_found « Introuvable. »",
+        "safari-sans-origine": "404 not_found « Introuvable. »",
+        "sans-espace": "409 space_mismatch",
+        "web": "400 access_key_web_only CORS https://web.invalid"
+      },
+      "PATCH": {
+        "anonyme": "401 device_unauthorized",
+        "appareil": "400 access_key_web_only",
+        "autre-origine": "403 origin_refused",
+        "en-attente": "403 pairing_pending",
+        "hôte-étranger": "421 host_refused",
+        "même-origine": "400 access_key_web_only",
+        "safari": "404 not_found « Introuvable. »",
+        "safari-accès": "404 not_found « Introuvable. »",
+        "safari-accès-origine": "404 not_found « Introuvable. »",
+        "safari-autre-origine": "403 origin_refused",
+        "safari-cross-site": "403 browser_request_refused",
+        "safari-et-jeton": "400 ambiguous_credentials",
+        "safari-origine": "404 not_found « Introuvable. »",
+        "safari-sans-origine": "404 not_found « Introuvable. »",
+        "sans-espace": "409 space_mismatch",
+        "web": "400 access_key_web_only CORS https://web.invalid"
+      },
+      "POST": {
+        "anonyme": "401 device_unauthorized",
+        "appareil": "400 access_key_web_only",
+        "autre-origine": "403 origin_refused",
+        "en-attente": "403 pairing_pending",
+        "hôte-étranger": "421 host_refused",
+        "même-origine": "400 access_key_web_only",
+        "safari": "503 access_key_unavailable",
+        "safari-accès": "503 access_key_unavailable",
+        "safari-accès-origine": "503 access_key_unavailable",
+        "safari-autre-origine": "403 origin_refused",
+        "safari-cross-site": "403 browser_request_refused",
+        "safari-et-jeton": "400 ambiguous_credentials",
+        "safari-origine": "503 access_key_unavailable",
+        "safari-sans-origine": "403 origin_refused",
+        "sans-espace": "409 space_mismatch",
+        "web": "400 access_key_web_only CORS https://web.invalid"
+      },
+      "PUT": {
+        "anonyme": "401 device_unauthorized",
+        "appareil": "400 access_key_web_only",
+        "autre-origine": "403 origin_refused",
+        "en-attente": "403 pairing_pending",
+        "hôte-étranger": "421 host_refused",
+        "même-origine": "400 access_key_web_only",
+        "safari": "404 not_found « Introuvable. »",
+        "safari-accès": "404 not_found « Introuvable. »",
+        "safari-accès-origine": "404 not_found « Introuvable. »",
+        "safari-autre-origine": "403 origin_refused",
+        "safari-cross-site": "403 browser_request_refused",
+        "safari-et-jeton": "400 ambiguous_credentials",
+        "safari-origine": "404 not_found « Introuvable. »",
+        "safari-sans-origine": "404 not_found « Introuvable. »",
+        "sans-espace": "409 space_mismatch",
+        "web": "400 access_key_web_only CORS https://web.invalid"
+      }
+    },
+    "/m/access-key/register": {
+      "DELETE": {
+        "anonyme": "401 device_unauthorized",
+        "appareil": "400 access_key_web_only",
+        "autre-origine": "403 origin_refused",
+        "en-attente": "403 pairing_pending",
+        "hôte-étranger": "421 host_refused",
+        "même-origine": "400 access_key_web_only",
+        "safari": "404 not_found « Introuvable. »",
+        "safari-accès": "404 not_found « Introuvable. »",
+        "safari-accès-origine": "404 not_found « Introuvable. »",
+        "safari-autre-origine": "403 origin_refused",
+        "safari-cross-site": "403 browser_request_refused",
+        "safari-et-jeton": "400 ambiguous_credentials",
+        "safari-origine": "404 not_found « Introuvable. »",
+        "safari-sans-origine": "404 not_found « Introuvable. »",
+        "sans-espace": "409 space_mismatch",
+        "web": "400 access_key_web_only CORS https://web.invalid"
+      },
+      "GET": {
+        "anonyme": "401 device_unauthorized",
+        "appareil": "400 access_key_web_only",
+        "autre-origine": "403 origin_refused",
+        "en-attente": "403 pairing_pending",
+        "hôte-étranger": "421 host_refused",
+        "même-origine": "400 access_key_web_only",
+        "safari": "404 not_found « Introuvable. »",
+        "safari-accès": "404 not_found « Introuvable. »",
+        "safari-accès-origine": "404 not_found « Introuvable. »",
+        "safari-autre-origine": "403 origin_refused",
+        "safari-cross-site": "403 browser_request_refused",
+        "safari-et-jeton": "400 ambiguous_credentials",
+        "safari-origine": "404 not_found « Introuvable. »",
+        "safari-sans-origine": "404 not_found « Introuvable. »",
+        "sans-espace": "409 space_mismatch",
+        "web": "400 access_key_web_only CORS https://web.invalid"
+      },
+      "PATCH": {
+        "anonyme": "401 device_unauthorized",
+        "appareil": "400 access_key_web_only",
+        "autre-origine": "403 origin_refused",
+        "en-attente": "403 pairing_pending",
+        "hôte-étranger": "421 host_refused",
+        "même-origine": "400 access_key_web_only",
+        "safari": "404 not_found « Introuvable. »",
+        "safari-accès": "404 not_found « Introuvable. »",
+        "safari-accès-origine": "404 not_found « Introuvable. »",
+        "safari-autre-origine": "403 origin_refused",
+        "safari-cross-site": "403 browser_request_refused",
+        "safari-et-jeton": "400 ambiguous_credentials",
+        "safari-origine": "404 not_found « Introuvable. »",
+        "safari-sans-origine": "404 not_found « Introuvable. »",
+        "sans-espace": "409 space_mismatch",
+        "web": "400 access_key_web_only CORS https://web.invalid"
+      },
+      "POST": {
+        "anonyme": "401 device_unauthorized",
+        "appareil": "400 access_key_web_only",
+        "autre-origine": "403 origin_refused",
+        "en-attente": "403 pairing_pending",
+        "hôte-étranger": "421 host_refused",
+        "même-origine": "400 access_key_web_only",
+        "safari": "422 bad_input",
+        "safari-accès": "422 bad_input",
+        "safari-accès-origine": "422 bad_input",
+        "safari-autre-origine": "403 origin_refused",
+        "safari-cross-site": "403 browser_request_refused",
+        "safari-et-jeton": "400 ambiguous_credentials",
+        "safari-origine": "422 bad_input",
+        "safari-sans-origine": "403 origin_refused",
+        "sans-espace": "409 space_mismatch",
+        "web": "400 access_key_web_only CORS https://web.invalid"
+      },
+      "PUT": {
+        "anonyme": "401 device_unauthorized",
+        "appareil": "400 access_key_web_only",
+        "autre-origine": "403 origin_refused",
+        "en-attente": "403 pairing_pending",
+        "hôte-étranger": "421 host_refused",
+        "même-origine": "400 access_key_web_only",
+        "safari": "404 not_found « Introuvable. »",
+        "safari-accès": "404 not_found « Introuvable. »",
+        "safari-accès-origine": "404 not_found « Introuvable. »",
+        "safari-autre-origine": "403 origin_refused",
+        "safari-cross-site": "403 browser_request_refused",
+        "safari-et-jeton": "400 ambiguous_credentials",
+        "safari-origine": "404 not_found « Introuvable. »",
+        "safari-sans-origine": "404 not_found « Introuvable. »",
+        "sans-espace": "409 space_mismatch",
+        "web": "400 access_key_web_only CORS https://web.invalid"
+      }
+    },
+    "/m/access-key/status": {
+      "DELETE": {
+        "anonyme": "401 device_unauthorized",
+        "appareil": "400 access_key_web_only",
+        "autre-origine": "403 origin_refused",
+        "en-attente": "403 pairing_pending",
+        "hôte-étranger": "421 host_refused",
+        "même-origine": "400 access_key_web_only",
+        "safari": "404 not_found « Introuvable. »",
+        "safari-accès": "404 not_found « Introuvable. »",
+        "safari-accès-origine": "404 not_found « Introuvable. »",
+        "safari-autre-origine": "403 origin_refused",
+        "safari-cross-site": "403 browser_request_refused",
+        "safari-et-jeton": "400 ambiguous_credentials",
+        "safari-origine": "404 not_found « Introuvable. »",
+        "safari-sans-origine": "404 not_found « Introuvable. »",
+        "sans-espace": "409 space_mismatch",
+        "web": "400 access_key_web_only CORS https://web.invalid"
+      },
+      "GET": {
+        "anonyme": "401 device_unauthorized",
+        "appareil": "400 access_key_web_only",
+        "autre-origine": "403 origin_refused",
+        "en-attente": "403 pairing_pending",
+        "hôte-étranger": "421 host_refused",
+        "même-origine": "400 access_key_web_only",
+        "safari": "404 not_found « Introuvable. »",
+        "safari-accès": "404 not_found « Introuvable. »",
+        "safari-accès-origine": "404 not_found « Introuvable. »",
+        "safari-autre-origine": "403 origin_refused",
+        "safari-cross-site": "403 browser_request_refused",
+        "safari-et-jeton": "400 ambiguous_credentials",
+        "safari-origine": "404 not_found « Introuvable. »",
+        "safari-sans-origine": "404 not_found « Introuvable. »",
+        "sans-espace": "409 space_mismatch",
+        "web": "400 access_key_web_only CORS https://web.invalid"
+      },
+      "PATCH": {
+        "anonyme": "401 device_unauthorized",
+        "appareil": "400 access_key_web_only",
+        "autre-origine": "403 origin_refused",
+        "en-attente": "403 pairing_pending",
+        "hôte-étranger": "421 host_refused",
+        "même-origine": "400 access_key_web_only",
+        "safari": "404 not_found « Introuvable. »",
+        "safari-accès": "404 not_found « Introuvable. »",
+        "safari-accès-origine": "404 not_found « Introuvable. »",
+        "safari-autre-origine": "403 origin_refused",
+        "safari-cross-site": "403 browser_request_refused",
+        "safari-et-jeton": "400 ambiguous_credentials",
+        "safari-origine": "404 not_found « Introuvable. »",
+        "safari-sans-origine": "404 not_found « Introuvable. »",
+        "sans-espace": "409 space_mismatch",
+        "web": "400 access_key_web_only CORS https://web.invalid"
+      },
+      "POST": {
+        "anonyme": "401 device_unauthorized",
+        "appareil": "400 access_key_web_only",
+        "autre-origine": "403 origin_refused",
+        "en-attente": "403 pairing_pending",
+        "hôte-étranger": "421 host_refused",
+        "même-origine": "400 access_key_web_only",
+        "safari": "503 access_key_unavailable",
+        "safari-accès": "503 access_key_unavailable",
+        "safari-accès-origine": "503 access_key_unavailable",
+        "safari-autre-origine": "403 origin_refused",
+        "safari-cross-site": "403 browser_request_refused",
+        "safari-et-jeton": "400 ambiguous_credentials",
+        "safari-origine": "503 access_key_unavailable",
+        "safari-sans-origine": "403 origin_refused",
+        "sans-espace": "409 space_mismatch",
+        "web": "400 access_key_web_only CORS https://web.invalid"
+      },
+      "PUT": {
+        "anonyme": "401 device_unauthorized",
+        "appareil": "400 access_key_web_only",
+        "autre-origine": "403 origin_refused",
+        "en-attente": "403 pairing_pending",
+        "hôte-étranger": "421 host_refused",
+        "même-origine": "400 access_key_web_only",
+        "safari": "404 not_found « Introuvable. »",
+        "safari-accès": "404 not_found « Introuvable. »",
+        "safari-accès-origine": "404 not_found « Introuvable. »",
+        "safari-autre-origine": "403 origin_refused",
+        "safari-cross-site": "403 browser_request_refused",
+        "safari-et-jeton": "400 ambiguous_credentials",
+        "safari-origine": "404 not_found « Introuvable. »",
+        "safari-sans-origine": "404 not_found « Introuvable. »",
+        "sans-espace": "409 space_mismatch",
+        "web": "400 access_key_web_only CORS https://web.invalid"
+      }
+    },
     "/m/agents/catalog": {
       "DELETE": {
         "anonyme": "401 device_unauthorized",
@@ -12108,6 +12716,190 @@
         "safari-sans-origine": "404 not_found « Introuvable. »",
         "sans-espace": "409 space_mismatch",
         "web": "404 not_found « Introuvable. » CORS https://web.invalid"
+      }
+    },
+    "/m/browser-sessions/confirm": {
+      "DELETE": {
+        "anonyme": "401 device_unauthorized",
+        "appareil": "400 access_key_web_only",
+        "autre-origine": "403 origin_refused",
+        "en-attente": "403 pairing_pending",
+        "hôte-étranger": "421 host_refused",
+        "même-origine": "400 access_key_web_only",
+        "safari": "404 not_found « Introuvable. »",
+        "safari-accès": "404 not_found « Introuvable. »",
+        "safari-accès-origine": "404 not_found « Introuvable. »",
+        "safari-autre-origine": "403 origin_refused",
+        "safari-cross-site": "403 browser_request_refused",
+        "safari-et-jeton": "400 ambiguous_credentials",
+        "safari-origine": "404 not_found « Introuvable. »",
+        "safari-sans-origine": "404 not_found « Introuvable. »",
+        "sans-espace": "409 space_mismatch",
+        "web": "400 access_key_web_only CORS https://web.invalid"
+      },
+      "GET": {
+        "anonyme": "401 device_unauthorized",
+        "appareil": "400 access_key_web_only",
+        "autre-origine": "403 origin_refused",
+        "en-attente": "403 pairing_pending",
+        "hôte-étranger": "421 host_refused",
+        "même-origine": "400 access_key_web_only",
+        "safari": "404 not_found « Introuvable. »",
+        "safari-accès": "404 not_found « Introuvable. »",
+        "safari-accès-origine": "404 not_found « Introuvable. »",
+        "safari-autre-origine": "403 origin_refused",
+        "safari-cross-site": "403 browser_request_refused",
+        "safari-et-jeton": "400 ambiguous_credentials",
+        "safari-origine": "404 not_found « Introuvable. »",
+        "safari-sans-origine": "404 not_found « Introuvable. »",
+        "sans-espace": "409 space_mismatch",
+        "web": "400 access_key_web_only CORS https://web.invalid"
+      },
+      "PATCH": {
+        "anonyme": "401 device_unauthorized",
+        "appareil": "400 access_key_web_only",
+        "autre-origine": "403 origin_refused",
+        "en-attente": "403 pairing_pending",
+        "hôte-étranger": "421 host_refused",
+        "même-origine": "400 access_key_web_only",
+        "safari": "404 not_found « Introuvable. »",
+        "safari-accès": "404 not_found « Introuvable. »",
+        "safari-accès-origine": "404 not_found « Introuvable. »",
+        "safari-autre-origine": "403 origin_refused",
+        "safari-cross-site": "403 browser_request_refused",
+        "safari-et-jeton": "400 ambiguous_credentials",
+        "safari-origine": "404 not_found « Introuvable. »",
+        "safari-sans-origine": "404 not_found « Introuvable. »",
+        "sans-espace": "409 space_mismatch",
+        "web": "400 access_key_web_only CORS https://web.invalid"
+      },
+      "POST": {
+        "anonyme": "401 device_unauthorized",
+        "appareil": "400 access_key_web_only",
+        "autre-origine": "403 origin_refused",
+        "en-attente": "403 pairing_pending",
+        "hôte-étranger": "421 host_refused",
+        "même-origine": "400 access_key_web_only",
+        "safari": "422 bad_input",
+        "safari-accès": "422 bad_input",
+        "safari-accès-origine": "422 bad_input",
+        "safari-autre-origine": "403 origin_refused",
+        "safari-cross-site": "403 browser_request_refused",
+        "safari-et-jeton": "400 ambiguous_credentials",
+        "safari-origine": "422 bad_input",
+        "safari-sans-origine": "403 origin_refused",
+        "sans-espace": "409 space_mismatch",
+        "web": "400 access_key_web_only CORS https://web.invalid"
+      },
+      "PUT": {
+        "anonyme": "401 device_unauthorized",
+        "appareil": "400 access_key_web_only",
+        "autre-origine": "403 origin_refused",
+        "en-attente": "403 pairing_pending",
+        "hôte-étranger": "421 host_refused",
+        "même-origine": "400 access_key_web_only",
+        "safari": "404 not_found « Introuvable. »",
+        "safari-accès": "404 not_found « Introuvable. »",
+        "safari-accès-origine": "404 not_found « Introuvable. »",
+        "safari-autre-origine": "403 origin_refused",
+        "safari-cross-site": "403 browser_request_refused",
+        "safari-et-jeton": "400 ambiguous_credentials",
+        "safari-origine": "404 not_found « Introuvable. »",
+        "safari-sans-origine": "404 not_found « Introuvable. »",
+        "sans-espace": "409 space_mismatch",
+        "web": "400 access_key_web_only CORS https://web.invalid"
+      }
+    },
+    "/m/browser-sessions/confirm-options": {
+      "DELETE": {
+        "anonyme": "401 device_unauthorized",
+        "appareil": "400 access_key_web_only",
+        "autre-origine": "403 origin_refused",
+        "en-attente": "403 pairing_pending",
+        "hôte-étranger": "421 host_refused",
+        "même-origine": "400 access_key_web_only",
+        "safari": "404 not_found « Introuvable. »",
+        "safari-accès": "404 not_found « Introuvable. »",
+        "safari-accès-origine": "404 not_found « Introuvable. »",
+        "safari-autre-origine": "403 origin_refused",
+        "safari-cross-site": "403 browser_request_refused",
+        "safari-et-jeton": "400 ambiguous_credentials",
+        "safari-origine": "404 not_found « Introuvable. »",
+        "safari-sans-origine": "404 not_found « Introuvable. »",
+        "sans-espace": "409 space_mismatch",
+        "web": "400 access_key_web_only CORS https://web.invalid"
+      },
+      "GET": {
+        "anonyme": "401 device_unauthorized",
+        "appareil": "400 access_key_web_only",
+        "autre-origine": "403 origin_refused",
+        "en-attente": "403 pairing_pending",
+        "hôte-étranger": "421 host_refused",
+        "même-origine": "400 access_key_web_only",
+        "safari": "404 not_found « Introuvable. »",
+        "safari-accès": "404 not_found « Introuvable. »",
+        "safari-accès-origine": "404 not_found « Introuvable. »",
+        "safari-autre-origine": "403 origin_refused",
+        "safari-cross-site": "403 browser_request_refused",
+        "safari-et-jeton": "400 ambiguous_credentials",
+        "safari-origine": "404 not_found « Introuvable. »",
+        "safari-sans-origine": "404 not_found « Introuvable. »",
+        "sans-espace": "409 space_mismatch",
+        "web": "400 access_key_web_only CORS https://web.invalid"
+      },
+      "PATCH": {
+        "anonyme": "401 device_unauthorized",
+        "appareil": "400 access_key_web_only",
+        "autre-origine": "403 origin_refused",
+        "en-attente": "403 pairing_pending",
+        "hôte-étranger": "421 host_refused",
+        "même-origine": "400 access_key_web_only",
+        "safari": "404 not_found « Introuvable. »",
+        "safari-accès": "404 not_found « Introuvable. »",
+        "safari-accès-origine": "404 not_found « Introuvable. »",
+        "safari-autre-origine": "403 origin_refused",
+        "safari-cross-site": "403 browser_request_refused",
+        "safari-et-jeton": "400 ambiguous_credentials",
+        "safari-origine": "404 not_found « Introuvable. »",
+        "safari-sans-origine": "404 not_found « Introuvable. »",
+        "sans-espace": "409 space_mismatch",
+        "web": "400 access_key_web_only CORS https://web.invalid"
+      },
+      "POST": {
+        "anonyme": "401 device_unauthorized",
+        "appareil": "400 access_key_web_only",
+        "autre-origine": "403 origin_refused",
+        "en-attente": "403 pairing_pending",
+        "hôte-étranger": "421 host_refused",
+        "même-origine": "400 access_key_web_only",
+        "safari": "403 access_key_required",
+        "safari-accès": "403 access_key_required",
+        "safari-accès-origine": "403 access_key_required",
+        "safari-autre-origine": "403 origin_refused",
+        "safari-cross-site": "403 browser_request_refused",
+        "safari-et-jeton": "400 ambiguous_credentials",
+        "safari-origine": "403 access_key_required",
+        "safari-sans-origine": "403 origin_refused",
+        "sans-espace": "409 space_mismatch",
+        "web": "400 access_key_web_only CORS https://web.invalid"
+      },
+      "PUT": {
+        "anonyme": "401 device_unauthorized",
+        "appareil": "400 access_key_web_only",
+        "autre-origine": "403 origin_refused",
+        "en-attente": "403 pairing_pending",
+        "hôte-étranger": "421 host_refused",
+        "même-origine": "400 access_key_web_only",
+        "safari": "404 not_found « Introuvable. »",
+        "safari-accès": "404 not_found « Introuvable. »",
+        "safari-accès-origine": "404 not_found « Introuvable. »",
+        "safari-autre-origine": "403 origin_refused",
+        "safari-cross-site": "403 browser_request_refused",
+        "safari-et-jeton": "400 ambiguous_credentials",
+        "safari-origine": "404 not_found « Introuvable. »",
+        "safari-sans-origine": "404 not_found « Introuvable. »",
+        "sans-espace": "409 space_mismatch",
+        "web": "400 access_key_web_only CORS https://web.invalid"
       }
     },
     "/m/browser-sessions/heartbeat": {
@@ -13400,6 +14192,206 @@
     }
   },
   "schemas": {
+    "AccessKeyRegisterSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "ceremonyId": {
+          "pattern": "^[a-f0-9]{64}$",
+          "type": "string"
+        },
+        "response": {
+          "properties": {
+            "authenticatorAttachment": {
+              "enum": [
+                "platform",
+                "cross-platform"
+              ],
+              "type": "string"
+            },
+            "clientExtensionResults": {
+              "additionalProperties": {},
+              "properties": {},
+              "type": "object"
+            },
+            "id": {
+              "pattern": "^[A-Za-z0-9_-]{1,16384}$",
+              "type": "string"
+            },
+            "rawId": {
+              "pattern": "^[A-Za-z0-9_-]{1,16384}$",
+              "type": "string"
+            },
+            "response": {
+              "properties": {
+                "attestationObject": {
+                  "pattern": "^[A-Za-z0-9_-]{1,16384}$",
+                  "type": "string"
+                },
+                "clientDataJSON": {
+                  "pattern": "^[A-Za-z0-9_-]{1,16384}$",
+                  "type": "string"
+                },
+                "transports": {
+                  "items": {
+                    "maxLength": 32,
+                    "type": "string"
+                  },
+                  "maxItems": 8,
+                  "type": "array"
+                }
+              },
+              "required": [
+                "attestationObject",
+                "clientDataJSON"
+              ],
+              "type": "object"
+            },
+            "type": {
+              "const": "public-key",
+              "type": "string"
+            }
+          },
+          "required": [
+            "clientExtensionResults",
+            "id",
+            "rawId",
+            "response",
+            "type"
+          ],
+          "type": "object"
+        }
+      },
+      "required": [
+        "ceremonyId",
+        "response"
+      ],
+      "type": "object"
+    },
+    "AccessKeyReplySchema": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "ok": {
+              "const": true,
+              "type": "boolean"
+            },
+            "state": {
+              "const": "absent",
+              "type": "string"
+            }
+          },
+          "required": [
+            "ok",
+            "state"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "expiresAt": {
+              "type": "string"
+            },
+            "ok": {
+              "const": true,
+              "type": "boolean"
+            },
+            "reference": {
+              "type": "string"
+            },
+            "state": {
+              "const": "registered",
+              "type": "string"
+            }
+          },
+          "required": [
+            "expiresAt",
+            "ok",
+            "reference",
+            "state"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "expiresAt": {
+              "type": "string"
+            },
+            "ok": {
+              "const": true,
+              "type": "boolean"
+            },
+            "state": {
+              "const": "pending",
+              "type": "string"
+            }
+          },
+          "required": [
+            "expiresAt",
+            "ok",
+            "state"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "ok": {
+              "const": true,
+              "type": "boolean"
+            },
+            "state": {
+              "const": "valid",
+              "type": "string"
+            }
+          },
+          "required": [
+            "ok",
+            "state"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "ceremonyId": {
+              "pattern": "^[a-f0-9]{64}$",
+              "type": "string"
+            },
+            "ok": {
+              "const": true,
+              "type": "boolean"
+            },
+            "options": {
+              "additionalProperties": {},
+              "properties": {
+                "challenge": {
+                  "pattern": "^[A-Za-z0-9_-]{1,16384}$",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "challenge"
+              ],
+              "type": "object"
+            },
+            "state": {
+              "const": "options",
+              "type": "string"
+            }
+          },
+          "required": [
+            "ceremonyId",
+            "ok",
+            "options",
+            "state"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "AccountViewSchema": {
       "additionalProperties": false,
       "properties": {
@@ -21107,6 +22099,82 @@
       ],
       "type": "object"
     },
+    "PhoneBrowserConfirmSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "ceremonyId": {
+          "pattern": "^[a-f0-9]{64}$",
+          "type": "string"
+        },
+        "response": {
+          "properties": {
+            "authenticatorAttachment": {
+              "enum": [
+                "platform",
+                "cross-platform"
+              ],
+              "type": "string"
+            },
+            "clientExtensionResults": {
+              "additionalProperties": {},
+              "properties": {},
+              "type": "object"
+            },
+            "id": {
+              "pattern": "^[A-Za-z0-9_-]{1,16384}$",
+              "type": "string"
+            },
+            "rawId": {
+              "pattern": "^[A-Za-z0-9_-]{1,16384}$",
+              "type": "string"
+            },
+            "response": {
+              "properties": {
+                "authenticatorData": {
+                  "pattern": "^[A-Za-z0-9_-]{1,16384}$",
+                  "type": "string"
+                },
+                "clientDataJSON": {
+                  "pattern": "^[A-Za-z0-9_-]{1,16384}$",
+                  "type": "string"
+                },
+                "signature": {
+                  "pattern": "^[A-Za-z0-9_-]{1,16384}$",
+                  "type": "string"
+                },
+                "userHandle": {
+                  "pattern": "^[A-Za-z0-9_-]{1,16384}$",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "authenticatorData",
+                "clientDataJSON",
+                "signature"
+              ],
+              "type": "object"
+            },
+            "type": {
+              "const": "public-key",
+              "type": "string"
+            }
+          },
+          "required": [
+            "clientExtensionResults",
+            "id",
+            "rawId",
+            "response",
+            "type"
+          ],
+          "type": "object"
+        }
+      },
+      "required": [
+        "ceremonyId",
+        "response"
+      ],
+      "type": "object"
+    },
     "PhoneBrowserFrameSchema": {
       "additionalProperties": false,
       "properties": {
@@ -21297,6 +22365,13 @@
         {
           "additionalProperties": false,
           "properties": {
+            "authority": {
+              "enum": [
+                "permanent",
+                "key"
+              ],
+              "type": "string"
+            },
             "ok": {
               "const": true,
               "type": "boolean"
@@ -21314,8 +22389,46 @@
             }
           },
           "required": [
+            "authority",
             "ok",
             "sessions",
+            "state"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "ceremonyId": {
+              "pattern": "^[a-f0-9]{64}$",
+              "type": "string"
+            },
+            "ok": {
+              "const": true,
+              "type": "boolean"
+            },
+            "options": {
+              "additionalProperties": {},
+              "properties": {
+                "challenge": {
+                  "pattern": "^[A-Za-z0-9_-]{1,16384}$",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "challenge"
+              ],
+              "type": "object"
+            },
+            "state": {
+              "const": "confirm_options",
+              "type": "string"
+            }
+          },
+          "required": [
+            "ceremonyId",
+            "ok",
+            "options",
             "state"
           ],
           "type": "object"
@@ -23656,6 +24769,7 @@
         ".browserWindowExpiresAt": "string",
         ".devices": "array",
         ".devices[]": "object",
+        ".devices[].accessKey": "null",
         ".devices[].browserControl": "boolean",
         ".devices[].confirmCode": "string",
         ".devices[].createdAt": "string",

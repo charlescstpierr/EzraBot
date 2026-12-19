@@ -11,7 +11,7 @@ import { ChannelsReplySchema } from '../../src/channel-protocol.js';
 import { DesktopSettingsReplySchema, IntegrationsConfigReplySchema } from '../../src/integrations-config-protocol.js';
 import { MemoryResultSchema, ProvenanceSchema } from '../../src/memory-protocol.js';
 import {
-  BrowserSessionStatusSchema, MobileReplySchema, MobileSnapshotSchema, PairGrantSchema, PairStatusSchema, PhoneBrowserReplySchema,
+  AccessKeyReplySchema, BrowserSessionStatusSchema, MobileReplySchema, MobileSnapshotSchema, PairGrantSchema, PairStatusSchema, PhoneBrowserReplySchema,
 } from '../../src/mobile-protocol.js';
 import { CommandResultSchema, DiagnosticsSchema } from '../../src/protocol.js';
 import { ProvidersConfigReplySchema, XaiOAuthReplySchema } from '../../src/provider-config-protocol.js';
@@ -27,7 +27,8 @@ const DEVICE_LIST_SCHEMA = z.object({
   browserWindowExpiresAt: z.string().nullable(),
   browserControlAvailable: z.boolean(),
   devices: z.array(z.object({
-    id: z.string(), name: z.string(), pairingId: z.string(), confirmCode: z.string(), state: z.string(), browserControl: z.boolean(), expiresAt: z.string(),
+    id: z.string(), name: z.string(), pairingId: z.string(), confirmCode: z.string(), state: z.string(), browserControl: z.boolean(),
+    accessKey: z.object({ state: z.enum(['pending', 'valid', 'expired']), reference: z.string(), expiresAt: z.string() }).nullable(), expiresAt: z.string(),
   })),
 });
 /**
@@ -67,7 +68,7 @@ const BROWSER_STATUS_READ = BrowserSessionStatusSchema
 export const COPIED_SOURCES = [
   {
     copy: 'DEVICE_LIST_SCHEMA', file: 'web/device-admin.ts', start: 'const listSchema = ', end: ';\n',
-    sha256: '152651a5c24a4bb74a603ec80f40ff621fd00dd7834968a9ed2bf0454463f85e',
+    sha256: 'ab14e432eab1bd4412e8f13eba4c604575e28746afdae6d9cbabd60f606f6164',
   },
   {
     copy: 'BROWSER_WINDOW_SCHEMA', file: 'web/device-admin.ts', start: 'const opened = ', end: ';\n',
@@ -110,7 +111,8 @@ const READERS: readonly (readonly [RegExp, Reader])[] = [
   [/^POST \/m\/commands$/, all(MobileReplySchema)],
   [/^(POST \/m\/pair\/claim|GET \/m\/pair\/status)$/, all(PairStatusSchema)],
   [/^(GET \/m\/browser\/session|POST \/m\/browser\/claim)$/, all(BROWSER_STATUS_READ)],
-  [/^POST \/m\/browser-sessions\/(list|acquire|heartbeat|input|release)$/, all(PhoneBrowserReplySchema)],
+  [/^POST \/m\/browser-sessions\/(list|acquire|heartbeat|input|release|confirm-options|confirm)$/, all(PhoneBrowserReplySchema)],
+  [/^POST \/m\/access-key\/(status|options|register)$/, all(AccessKeyReplySchema)],
 ];
 
 /** How a client reads the successful answer of `method url`, or nothing when no client reads it with an importable schema. */

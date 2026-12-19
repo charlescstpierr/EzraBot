@@ -19,6 +19,7 @@
   },
   "dependencies": {
     "@composio/core": "0.29.0",
+    "@simplewebauthn/server": "14.1.0",
     "ajv": "8.20.0",
     "markdown-it": "15.0.3",
     "qrcode": "^1.5.4",

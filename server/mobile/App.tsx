@@ -1,5 +1,5 @@
 import { readableError } from "./src/errors";
-import React, { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import React, { memo, useReducer, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   Animated,
   AppState,
@@ -41,9 +41,12 @@ import type { AgentsView } from './src/generated/agent-protocol';
 import type { MissionDrafts } from './src/missions/client';
 import { createBrowserControlClient } from './src/browser-control';
 import { ThreadBrowser, BrowserPicker } from './src/BrowserControl';
+import { createAccessKeyClient } from './src/access-key';
+import { AccessKeyCard } from './src/AccessKey';
 const controller = new Controller(storage, transport, allowDevWeb, (session, photo, signal) => fetchProfilePhoto(session, photo, { allowDevWeb, signal }));
 const missionsClient = createMissionsClient(storage, transport, () => Crypto.randomUUID());
 const browserClient = createBrowserControlClient(storage, transport);
+const accessKeyClient = createAccessKeyClient(storage, transport);
 type Panel =
   | "fan"
   | "threads"
@@ -72,6 +75,7 @@ function Main() {
   const [connectRequest, setConnectRequest] = useState(0);
   const connectNonce = useRef(0);
   const sendingDraft = useRef<Draft | null>(null);
+  const [keyRevision, refreshSessions] = useReducer((n: number) => n + 1, 0);
   const [panel, setPanel] = useState<Panel>(null);
   const shownPanel = useRef(panel);
   useLayoutEffect(() => { shownPanel.current = panel; }, [panel]);
@@ -542,7 +546,8 @@ function Main() {
                 <Text style={s.muted}>
                   Un délai réseau ne permet pas de savoir si le PC est éteint.
                 </Text>
-                {snapshot && <BrowserPicker online={online} key={snapshot.spaceId} client={browserClient} bots={snapshot.bots} />}
+                {snapshot && <BrowserPicker keyRevision={keyRevision} online={online} key={snapshot.spaceId} client={browserClient} bots={snapshot.bots} />}
+                {snapshot && <AccessKeyCard onValidated={refreshSessions} key={snapshot.spaceId} client={accessKeyClient} />}
                 {!snapshot && (
                   <Pairing
                     changed={() => void controller.refresh()}
