@@ -141,20 +141,21 @@ test('an answer outside the schema fails as schema: an option not sent, broken J
   assert.equal(service.seen.length, 6, 'no retry');
 });
 
-test('an HTTP refusal of the request, or a cut once the answer has started, fails as http at once, never with the key', async t => {
+test('an HTTP refusal, a redirect, or a cut once the answer has started fails as http at once, never with the key', async t => {
   const started = (res: ServerResponse) => {
     res.writeHead(200, { 'content-type': 'application/json' }).write('{"model":');
     setTimeout(() => res.socket?.destroy(), 20);
   };
-  const service = await startDecisionService([refusal(400), refusal(401), refusal(403), refusal(404), started]);
+  const moved = (res: ServerResponse) => res.writeHead(301, { location: 'http://127.0.0.1:9/ailleurs' }).end();
+  const service = await startDecisionService([refusal(400), refusal(401), refusal(403), refusal(404), started, moved]);
   t.after(() => service.close());
   const model = createDecisionModel(settingsFor(service.baseUrl));
-  for (let index = 0; index < 5; index += 1) {
+  for (let index = 0; index < 6; index += 1) {
     const outcome = await model.choose(ASK);
     assert.deepEqual({ ...outcome, ms: 0 }, { kind: 'failed', reason: 'http', ms: 0 });
     assert.equal(JSON.stringify(outcome).includes(KEY), false);
   }
-  assert.equal(service.seen.length, 5, 'no retry');
+  assert.equal(service.seen.length, 6, 'no retry, and a redirect is never followed');
 });
 
 test('a 5xx, a 429 or a network cut before the answer is retried once, and the outcome names why, never with the key', async t => {
@@ -175,7 +176,8 @@ test('a 5xx, a 429 or a network cut before the answer is retried once, and the o
 
 test('a retry that fails too keeps its own failure: two 5xx fail as http, a retry past the time budget as timeout', async t => {
   const hold: ServerResponse[] = [];
-  const service = await startDecisionService([refusal(503), refusal(502), refusal(500), res => hold.push(res)]);
+  const slowRefusal = (res: ServerResponse) => { setTimeout(() => refusal(500)(res), 200); };
+  const service = await startDecisionService([refusal(503), refusal(502), slowRefusal, res => hold.push(res)]);
   t.after(() => {
     for (const res of hold) res.destroy();
     return service.close();
@@ -185,7 +187,7 @@ test('a retry that fails too keeps its own failure: two 5xx fail as http, a retr
   assert.deepEqual({ ...twice, ms: 0 }, { kind: 'failed', reason: 'http', ms: 0, retry: 503 });
   const late = await model.choose(ASK);
   assert.deepEqual({ ...late, ms: 0 }, { kind: 'failed', reason: 'timeout', ms: 0, retry: 500 });
-  assert.ok(late.ms >= 250 && late.ms < 1000, `one budget for both requests: ${late.ms} ms`);
+  assert.ok(late.ms >= 250 && late.ms < 450, `the retry gets only what is left of the one budget: ${late.ms} ms`);
   assert.equal(service.seen.length, 4, 'one retry per call, never a third request');
 });
 

@@ -147,7 +147,7 @@ export function createDecisionModel(settings: DecisionSettings, options: { timeo
         let response: Response;
         try {
           response = await fetch(`${settings.baseUrl}/decisions`, {
-            method: 'POST', redirect: 'error', signal, body: payload,
+            method: 'POST', redirect: 'manual', signal, body: payload,
             headers: { authorization: `Bearer ${settings.apiKey}`, 'content-type': 'application/json' },
           });
         } catch {

@@ -139,11 +139,11 @@ La réponse donne l’option choisie et sa probabilité :
 
 - Une cible avec une probabilité d’au moins 0,6 est choisie.
 - Le modèle s’abstient si l’option `aucun` gagne, s’il refuse de répondre, ou si la probabilité reste sous 0,6. Une abstention n’est pas un échec : l’outil reprend son chemin sans modèle de décision.
-- Une option qui n’a pas été envoyée, un JSON illisible ou une autre forme est un échec `schema`. Un refus HTTP ou une coupure du réseau est un échec `http`.
+- Une option qui n’a pas été envoyée, un JSON illisible ou une autre forme est un échec `schema`. Un refus HTTP, une redirection ou une coupure du réseau est un échec `http`.
 
 Un appel dure 2 secondes au plus, nouvel essai compris, et la réponse garde 64 Kio au plus. La clé part seulement dans l’en-tête `Authorization`. Elle n’apparaît dans aucune réponse, aucun journal ni `/api/diagnostics`.
 
-Une réponse 5xx ou 429, ou une coupure du réseau avant la réponse, donne un seul nouvel essai, avec la même question, dans ce même délai. Les autres cas ne donnent pas de nouvel essai : un autre refus HTTP, un délai dépassé, une réponse hors schéma, une abstention ou un arrêt du tour. Le résultat dit pourquoi le nouvel essai est parti : le code HTTP ou `network`, sans aucune donnée de la page. Si le nouvel essai échoue aussi, l’échec garde sa propre raison, par exemple `timeout` quand le délai finit pendant le nouvel essai. **Vérifier** ne fait jamais de nouvel essai : il montre l’état réel du service.
+Une réponse 5xx ou 429, ou une coupure du réseau avant la réponse, donne un seul nouvel essai, avec la même question, dans ce même délai. Les autres cas ne donnent pas de nouvel essai : un autre refus HTTP, une redirection (jamais suivie), un délai dépassé, une réponse hors schéma, une abstention ou un arrêt du tour. Le résultat dit pourquoi le nouvel essai est parti : le code HTTP ou `network`, sans aucune donnée de la page. Si le nouvel essai échoue aussi, l’échec garde sa propre raison, par exemple `timeout` quand le délai finit pendant le nouvel essai. **Vérifier** ne fait jamais de nouvel essai : il montre l’état réel du service.
 
 Par variables d’environnement :
 
