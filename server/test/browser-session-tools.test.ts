@@ -17,7 +17,9 @@ import {
 import { createBrowserSessionHttpHandler } from '../src/browser-session-http.js';
 import type { BrowserSessionReply } from '../src/browser-session-protocol.js';
 import { createBrowserSessionTools, type BrowserSessionTools, type Inspection } from '../src/browser-session-tools.js';
-import { createDecisionModel, type DecisionHost, type DecisionModel, type DecisionOutcome, type DecisionRequest } from '../src/decision-model.js';
+import {
+  createDecisionModel, type DecisionHost, type DecisionModel, type DecisionOutcome, type DecisionRequest, type JudgeOutcome, type JudgeRequest,
+} from '../src/decision-model.js';
 import type { ToolReply } from '../src/engine.js';
 import { openStore, type Claim } from '../src/store.js';
 import { signalRefusal, type PageSignalKind, type TargetFacts } from '../src/page-signals.js';
@@ -687,12 +689,25 @@ function surveyOf(reply: ToolReply) {
   return { lead: lead!, framed: framed!, survey: JSON.parse(external.content) as { sessionId: string; targets: Record<string, unknown>[]; truncated: boolean } };
 }
 
-/** A decision model behind a host the test can empty, as « Retirer » does. Every request is kept. */
-function fakeDecision(answer: (request: DecisionRequest) => DecisionOutcome | Promise<DecisionOutcome>, screenshots = false) {
+const NO: JudgeOutcome = { kind: 'no', probability: 0.02, model: 'fake', ms: 1 };
+
+/**
+ * A decision model behind a host the test can empty, as « Retirer » does. Every request is kept: `asked` for a choice, `judged` for a
+ * second opinion. `verdict` answers each second opinion, no by default.
+ */
+function fakeDecision(
+  answer: (request: DecisionRequest) => DecisionOutcome | Promise<DecisionOutcome>, screenshots = false,
+  verdict: (request: JudgeRequest) => JudgeOutcome | Promise<JudgeOutcome> = () => NO,
+) {
   const asked: DecisionRequest[] = [];
-  let model: DecisionModel | null = { screenshots, choose: async request => { asked.push(request); return answer(request); } };
+  const judged: JudgeRequest[] = [];
+  let model: DecisionModel | null = {
+    screenshots,
+    choose: async request => { asked.push(request); return answer(request); },
+    judge: async request => { judged.push(request); return verdict(request); },
+  };
   const host: DecisionHost = { current: () => model };
-  return { host, asked, remove: () => { model = null; } };
+  return { host, asked, judged, remove: () => { model = null; } };
 }
 
 /** Picks the first choice whose label holds `text`, or abstains. */

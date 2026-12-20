@@ -23,7 +23,11 @@ export const NOT_SENT = { ok: true, value: { sent: false, reason: 'n’est plus 
 
 /** A decision model that is set, so every bridge tool is on, and that abstains. `onCall` counts each request that would leave. */
 export const abstainingDecision = (onCall: () => void = () => {}): DecisionHost => ({
-  current: () => ({ screenshots: false, choose: async () => { onCall(); return { kind: 'abstained', model: null, ms: 0 }; } }),
+  current: () => ({
+    screenshots: false,
+    choose: async () => { onCall(); return { kind: 'abstained', model: null, ms: 0 }; },
+    judge: async () => { onCall(); return { kind: 'abstained', model: null, ms: 0 }; },
+  }),
 });
 
 /** A page with no button or link. */
