@@ -21,7 +21,7 @@ import {
   type MobileWork,
 } from "./generated/mobile-protocol";
 import { Button, Code, Field, Mascot, catalog, s } from "./ui";
-import { BLANK_DRAFT, createCommand, type BotDraft } from "./bot-cards";
+import { BLANK_DRAFT, createCommand, draftChanged, type BotDraft } from "./bot-cards";
 import { CHARACTER_TEMPLATES, type CharacterTemplate } from "./generated/bot-templates";
 type CommandInput = Command extends infer C
   ? C extends Command
@@ -416,13 +416,70 @@ function Memory({
  * « Nouveau Bot », as on the PC: first « Choisir un modèle », one large tile per template to scroll through, then the
  * form filled from the chosen template, in the same sheet.
  */
-export function CreateBot({ send }: { send: Dispatch }) {
+export function CreateBot({ send, guard, close }: {
+  send: Dispatch;
+  /** Asked by « Fermer » of the sheet: true when it shows the question instead of closing. */
+  guard?: React.MutableRefObject<(() => boolean) | null>;
+  close?(): void;
+}) {
+  // The template as chosen, to tell a changed draft from an untouched one.
+  const [origin, setOrigin] = useState<BotDraft | null>(null);
   const [draft, setDraft] = useState<BotDraft | null>(null);
-  if (!draft) return <TemplateTiles choose={setDraft} />;
+  const [asking, setAsking] = useState<"back" | "close" | null>(null);
+  const changed = !!origin && !!draft && draftChanged(origin, draft);
+  useEffect(() => {
+    if (!guard) return;
+    guard.current = () => {
+      if (!changed) return false;
+      setAsking("close");
+      return true;
+    };
+    return () => {
+      guard.current = null;
+    };
+  }, [guard, changed]);
+  if (!draft)
+    return (
+      <TemplateTiles
+        choose={(chosen) => {
+          setOrigin(chosen);
+          setDraft(chosen);
+        }}
+      />
+    );
+  if (asking)
+    return (
+      <View style={s.card}>
+        <Text accessibilityRole="header" style={s.title}>Jeter ce brouillon ?</Text>
+        <Text style={s.muted}>
+          {asking === "close"
+            ? "Le Bot n’est pas créé. Ce que vous avez écrit sera perdu."
+            : "Un autre modèle remplit le formulaire à nouveau. Ce que vous avez écrit sera perdu."}
+        </Text>
+        <Button title="Continuer la saisie" solid onPress={() => setAsking(null)} />
+        <Button
+          title="Jeter le brouillon"
+          onPress={() => {
+            const how = asking;
+            setAsking(null);
+            if (how === "close") return close?.();
+            setDraft(null);
+            setOrigin(null);
+          }}
+        />
+      </View>
+    );
   const set = (change: Partial<BotDraft>) => setDraft({ ...draft, ...change });
   return (
     <View>
-      <Button title="Changer de modèle" onPress={() => setDraft(null)} />
+      <Button
+        title="Changer de modèle"
+        onPress={() => {
+          if (changed) return setAsking("back");
+          setDraft(null);
+          setOrigin(null);
+        }}
+      />
       <Field label="Nom du bot" value={draft.name} onChange={(name) => set({ name })} />
       <Field label="Son rôle" value={draft.title} onChange={(title) => set({ title })} />
       <View style={s.row}>
@@ -431,7 +488,7 @@ export function CreateBot({ send }: { send: Dispatch }) {
             key={item.id}
             title={item.label}
             solid={draft.shape === item.id}
-            onPress={() => set({ shape: item.id, color: item.defaultColor })}
+            onPress={() => set({ shape: item.id })}
           />
         ))}
       </View>

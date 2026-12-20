@@ -254,6 +254,7 @@ export function CharactersPage({
   showPageError,
   create = false,
   newThread,
+  creatingThread = false,
   talk,
 }: {
   port: Port;
@@ -261,22 +262,31 @@ export function CharactersPage({
   /** Opens with the sheet « Choisir un modèle », for a link that creates a Bot. */
   create?: boolean;
   newThread?: (botId: string) => void;
+  /** A thread is being created: the pencils wait. */
+  creatingThread?: boolean;
   talk?: (botId: string) => void;
 }) {
   const [creating, setCreating] = useState(create);
+  const newBot = useRef<HTMLButtonElement>(null);
   return (
     <div className="ez-bots-head">
       <h1>Mes Bots</h1>
       <BotCards
         port={port}
         onCreate={() => setCreating(true)}
+        newBot={newBot}
         newThread={newThread}
+        creatingThread={creatingThread}
         talk={talk}
       />
       {creating && (
         <CreateSheet
           key={port.view.spaceId}
-          close={() => setCreating(false)}
+          close={() => {
+            setCreating(false);
+            // Opened from a link, the sheet had no opener on this page: the focus goes to « Nouveau Bot ».
+            newBot.current?.focus();
+          }}
           form={(template) => (
             <CharacterCreate
               template={template}

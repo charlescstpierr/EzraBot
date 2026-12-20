@@ -91,6 +91,8 @@ function Main() {
   const openWork = useCallback((id: string) => openPanel({ kind: "work", workId: id }), [openPanel]);
   const openMission = useCallback((id: string) => openPanel({ kind: 'mission', missionId: id }), [openPanel]);
   const closePanel = () => setPanel(panelParents.current.pop() ?? null);
+  /** Set by the form of a new Bot: closing it with a changed draft asks first. */
+  const createGuard = useRef<(() => boolean) | null>(null);
   const goToChat = () => { panelParents.current = []; setPanel(null); };
   const [menuOpen, setMenuOpen] = useState(false);
   const closeMenu = useCallback(() => setMenuOpen(false), []);
@@ -461,7 +463,11 @@ function Main() {
                     connection: "Votre PC",
                   }[panel]
             }
-            close={closePanel}
+            close={() => {
+              // A changed draft of a new Bot asks first.
+              if (panel === "create" && createGuard.current?.()) return;
+              closePanel();
+            }}
           >
             {panel === "guests" &&
               snapshot?.bots
@@ -503,9 +509,9 @@ function Main() {
             )}
             {pageBot && snapshot && typeof panel === "object" && panel?.kind === "bot" && (
               <BotPage key={`${pageBot.id}:${panel.segment}`} bot={pageBot} snapshot={snapshot} send={send} online={online}
-                browser={browserClient} openWork={openWork} initialSegment={panel.segment} />
+                browser={browserClient} openWork={openWork} initialSegment={panel.segment} editable={pageBot.id === "mino"} />
             )}
-            {panel === "create" && <CreateBot send={send} />}
+            {panel === "create" && <CreateBot send={send} guard={createGuard} close={closePanel} />}
             {panel === "activity" && (
               <View>
                 <Button title="Missions des exécutants" onPress={() => openPanel("missions")} />

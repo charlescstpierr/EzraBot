@@ -52,6 +52,8 @@ export type Route =
       messageId?: string;
       /** A saved document version picked in the reader, to prepare a service action from it in this chat. */
       source?: { workId: string; versionId: string };
+      /** Starts the dictation once the thread shows, for « Parler à » on a Bot's card. Any other route drops it. */
+      dictate?: true;
     }
   | { page: "document"; workId: string; versionId?: string }
   | { page: "missions"; missionId?: string }

@@ -295,6 +295,7 @@
   box-shadow: 0 0 0 1px var(--ez-border);
 }
 .ez-create-sheet[open] {
+  position: fixed;
   display: flex;
   flex-direction: column;
   animation: ez-create-sheet-in 0.25s cubic-bezier(0.2, 0.8, 0.2, 1);
@@ -407,13 +408,33 @@
   border: 1.5px dashed var(--ez-border-strong);
   border-radius: 50%;
 }
+.ez-template-nav {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 12px;
+}
+.ez-create-sheet-round:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
 .ez-template-dots {
   display: flex;
   justify-content: center;
-  gap: 6px;
-  margin-top: 14px;
 }
-.ez-template-dots i {
+/* Each dot is a button: 24 px to hit, a 6 px mark to see. */
+.ez-template-dots button {
+  width: 24px;
+  height: 24px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  background: none;
+}
+.ez-template-dots button::before {
+  content: "";
   width: 6px;
   height: 6px;
   border-radius: 3px;
@@ -421,9 +442,49 @@
   opacity: 0.35;
   transition: width 0.2s;
 }
-.ez-template-dots i.on {
+.ez-template-dots button.on::before {
   width: 14px;
   opacity: 1;
+}
+/* The question before a draft is dropped, over the sheet. */
+.ez-create-sheet-ask {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  display: grid;
+  align-items: end;
+  padding: 12px;
+  background: var(--ez-scrim);
+}
+.ez-create-sheet-ask > div {
+  padding: 18px;
+  border-radius: var(--ez-radius-card);
+  background: var(--ez-surface);
+  box-shadow: 0 0 0 1px var(--ez-border);
+}
+.ez-create-sheet-ask h3 {
+  margin: 0 0 6px;
+  font-size: 16px;
+  font-weight: 650;
+}
+.ez-create-sheet-ask p {
+  margin: 0 0 14px;
+  font-size: 14px;
+  line-height: 1.45;
+  color: var(--ez-muted-foreground);
+}
+.ez-create-sheet-ask-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.ez-create-sheet-ask-actions button {
+  flex: 1 1 160px;
+  min-height: 44px;
+  border-radius: var(--ez-radius-pill);
+}
+.ez-create-sheet-ask .danger {
+  color: var(--ez-danger);
 }
 @media (max-width: 700px) {
   .ez-create-sheet {

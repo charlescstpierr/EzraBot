@@ -125,6 +125,145 @@ test("Nouveau Bot ouvre la feuille « Choisir un modèle » et la ferme sans rie
   expect(sent.filter((type) => type !== "bot.select")).toEqual([]);
 });
 
+async function openSheet(page: Page) {
+  await page.getByRole("button", { name: "Bots", exact: true }).click();
+  await botList(page)
+    .getByRole("button", { name: "Nouveau Bot", exact: true })
+    .click();
+  const sheet = page.getByRole("dialog", { name: "Choisir un modèle" });
+  await expect(sheet).toBeVisible();
+  await sheet.evaluate((el) =>
+    Promise.all(el.getAnimations().map((animation) => animation.finished)),
+  );
+  return sheet;
+}
+
+test("à la souris sur PC, les flèches et les points atteignent chaque modèle", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 860 });
+  await page.goto("/");
+  const sheet = await openSheet(page);
+  const previous = sheet.getByRole("button", { name: "Modèle précédent" });
+  const next = sheet.getByRole("button", { name: "Modèle suivant" });
+  const dot = (name: string) =>
+    sheet.getByRole("button", { name: `Voir ${name}`, exact: true });
+  await expect(previous).toBeDisabled();
+  await expect(dot("Bot vierge")).toHaveAttribute("aria-current", "true");
+  const names = ["Veilleuse", "Briefing", "Boussole", "Point fixe", "Clarté"];
+  for (const name of names) {
+    await next.click();
+    await expect(dot(name)).toHaveAttribute("aria-current", "true");
+    await expect(
+      sheet.getByRole("button", { name: `Choisir ${name}`, exact: true }),
+    ).toBeInViewport({ ratio: 1 });
+  }
+  await expect(next).toBeDisabled();
+  await expect(previous).toBeEnabled();
+  // A dot goes straight to its template.
+  await dot("Briefing").click();
+  await expect(dot("Briefing")).toHaveAttribute("aria-current", "true");
+  await expect(
+    sheet.getByRole("button", { name: "Choisir Briefing", exact: true }),
+  ).toBeInViewport({ ratio: 1 });
+  await dot("Clarté").click();
+  await sheet
+    .getByRole("button", { name: "Choisir Clarté", exact: true })
+    .click();
+  const form = page.getByRole("dialog", { name: "Créer un Bot" });
+  await expect(form.getByLabel("Son petit nom", { exact: true })).toHaveValue(
+    "Clarté",
+  );
+  // A form left as the template filled it closes without a question.
+  await form.getByRole("button", { name: "Fermer", exact: true }).click();
+  await expect(form).toHaveCount(0);
+  await expect(page.getByRole("alertdialog")).toHaveCount(0);
+  await expect(
+    botList(page).getByRole("button", { name: "Nouveau Bot", exact: true }),
+  ).toBeFocused();
+});
+
+test("un brouillon changé n’est jamais jeté sans demander", async ({
+  page,
+}) => {
+  const sent: string[] = [];
+  page.on("request", (request) => {
+    if (request.url().endsWith("/api/commands") && request.method() === "POST")
+      sent.push(request.postDataJSON().type);
+  });
+  await page.setViewportSize({ width: 1280, height: 860 });
+  await page.goto("/");
+  const sheet = await openSheet(page);
+  await sheet
+    .getByRole("button", { name: "Choisir Bot vierge", exact: true })
+    .click();
+  const form = page.getByRole("dialog", { name: "Créer un Bot" });
+  const field = form.getByLabel("Son petit nom", { exact: true });
+  await field.fill("Brouillon fictif");
+  const ask = page.getByRole("alertdialog", { name: "Jeter ce brouillon ?" });
+  const keep = ask.getByRole("button", {
+    name: "Continuer la saisie",
+    exact: true,
+  });
+  async function kept() {
+    await expect(keep).toBeFocused();
+    await keep.click();
+    await expect(ask).toHaveCount(0);
+    await expect(field).toHaveValue("Brouillon fictif");
+  }
+
+  // A text selection that starts in the field and ends beside the sheet is not a click beside it.
+  const box = (await field.boundingBox())!;
+  await page.mouse.move(box.x + 8, box.y + box.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(6, 6, { steps: 4 });
+  await page.mouse.up();
+  await expect(form).toBeVisible();
+  await expect(ask).toHaveCount(0);
+
+  // Échap in the field asks first.
+  await field.focus();
+  await page.keyboard.press("Escape");
+  await expect(ask).toBeVisible();
+  await expect(ask).toContainText("Le Bot n’est pas créé.");
+  await kept();
+  await expect(field).toBeFocused();
+  // A click beside the sheet asks first.
+  await page.mouse.click(6, 6);
+  await expect(ask).toBeVisible();
+  await kept();
+  // « Fermer » asks first.
+  await form.getByRole("button", { name: "Fermer", exact: true }).click();
+  await kept();
+  // « Changer de modèle » asks first; dropping the draft comes back to the templates.
+  await form
+    .getByRole("button", { name: "Changer de modèle", exact: true })
+    .click();
+  await expect(ask).toContainText("Un autre modèle");
+  await ask
+    .getByRole("button", { name: "Jeter le brouillon", exact: true })
+    .click();
+  await expect(
+    sheet.getByRole("button", { name: "Choisir Bot vierge", exact: true }),
+  ).toBeFocused();
+  await sheet
+    .getByRole("button", { name: "Choisir Bot vierge", exact: true })
+    .click();
+  await expect(field).toHaveValue("");
+
+  // Dropping the draft from « Fermer » closes the sheet and gives the focus back to « Nouveau Bot ».
+  await field.fill("Brouillon fictif");
+  await form.getByRole("button", { name: "Fermer", exact: true }).click();
+  await ask
+    .getByRole("button", { name: "Jeter le brouillon", exact: true })
+    .click();
+  await expect(form).toHaveCount(0);
+  await expect(
+    botList(page).getByRole("button", { name: "Nouveau Bot", exact: true }),
+  ).toBeFocused();
+  expect(sent.filter((type) => type !== "bot.select")).toEqual([]);
+});
+
 const work = (botId: string, state: "running" | "pending"): WorkView => ({
   next: { kind: "none", reason: "" },
   lastFact: { kind: "none" },
@@ -316,6 +455,49 @@ test("le crayon de la carte crée et ouvre un nouveau fil du bon Bot", async ({
   });
 });
 
+test("un double clic sur le crayon crée un seul fil", async ({ page }) => {
+  const creates: string[] = [];
+  // The server answers late, so the second click lands while the first creation runs.
+  await page.route("**/api/commands", async (route) => {
+    if (route.request().postDataJSON().type === "thread.create") {
+      creates.push(route.request().postDataJSON().requestId);
+      await new Promise((resolve) => setTimeout(resolve, 400));
+    }
+    await route.continue();
+  });
+  await page.goto("/");
+  await page.getByRole("button", { name: "Bots", exact: true }).click();
+  const pencil = botList(page).getByRole("button", {
+    name: "Nouveau fil avec Pixel",
+    exact: true,
+  });
+  const created = page.waitForResponse(
+    (response) =>
+      response.url().endsWith("/api/commands") &&
+      response.request().postDataJSON().type === "thread.create",
+  );
+  await pencil.dblclick();
+  await expect(pencil).toBeDisabled();
+  const { result } = await (await created).json();
+  await expect(page.locator(".ez-chat-head-name")).toHaveText("Pixel");
+  await page.waitForTimeout(600);
+  expect(creates).toHaveLength(1);
+  const archived = await page.request.post(`${QA}/api/commands`, {
+    headers: HEADERS,
+    data: {
+      type: "thread.archive",
+      requestId: crypto.randomUUID(),
+      threadId: result.threadId,
+      archived: true,
+    },
+  });
+  expect(archived.status()).toBe(200);
+  await page.evaluate(() => {
+    for (const key of Object.keys(localStorage))
+      if (key.endsWith(":pixel:thread")) localStorage.removeItem(key);
+  });
+});
+
 test("le micro de la carte ouvre le fil du Bot avec la dictée lancée", async ({
   page,
 }) => {
@@ -363,18 +545,28 @@ test("le micro de la carte ouvre le fil du Bot avec la dictée lancée", async (
   await expect(
     page.getByRole("button", { name: "Dicter", exact: true }),
   ).toBeVisible();
-  // Going back to the thread later does not start the dictation again.
+  // Going back to Pixel's thread later does not start the dictation again.
+  await page.getByRole("button", { name: "Bots", exact: true }).click();
+  await botList(page)
+    .getByRole("button", { name: "Pixel", exact: true })
+    .click();
+  await page.getByRole("button", { name: "Fermer la page du Bot" }).click();
+  await expect(page.locator(".ez-chat-head-name")).toHaveText("Pixel");
+  await expect(
+    page.getByRole("button", { name: "Dicter", exact: true }),
+  ).toBeVisible();
+  expect(
+    await page.evaluate(
+      () => (window as unknown as { __starts: number }).__starts,
+    ),
+  ).toBe(1);
+  // The specs after this one start on Mino, as on a fresh server.
   await page.getByRole("button", { name: "Bots", exact: true }).click();
   await botList(page)
     .getByRole("button", { name: "Mino", exact: true })
     .click();
   await page.getByRole("button", { name: "Fermer la page du Bot" }).click();
   await expect(page.locator(".ez-chat-head-name")).toHaveText("Mino");
-  expect(
-    await page.evaluate(
-      () => (window as unknown as { __starts: number }).__starts,
-    ),
-  ).toBe(1);
 });
 
 async function deleteBot(request: APIRequestContext, name: string) {

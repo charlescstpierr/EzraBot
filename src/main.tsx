@@ -308,8 +308,8 @@ function App() {
     [route, setRoute] = useState<Route>({ page: "chat", botId: "" }),
     /** Counts the threads opened from the menu: each one mounts the chat again on the thread it wrote. */
     [threadPick, setThreadPick] = useState(0),
-    /** The Bot whose thread opens with the dictation started, from « Parler à » on its card. Used once. */
-    [dictateBot, setDictateBot] = useState<string | null>(null),
+    /** A thread being created by `newThread`: its buttons wait, so a double click makes one thread. */
+    [creatingThread, setCreatingThread] = useState(false),
     [chatThread, setChatThread] = useState<{
       botId: string;
       threadId: string;
@@ -907,12 +907,17 @@ function App() {
     setThreadPick((n) => n + 1);
     go({ page: "chat", botId });
   }
+  const threadLock = useRef(false);
   async function newThread(botId: string) {
-    const outcome = await runner.app({
-      type: "thread.create",
-      requestId: uid(),
-      botId,
-    });
+    if (threadLock.current) return;
+    threadLock.current = true;
+    setCreatingThread(true);
+    const outcome = await runner
+      .app({ type: "thread.create", requestId: uid(), botId })
+      .finally(() => {
+        threadLock.current = false;
+        setCreatingThread(false);
+      });
     if (outcome.kind !== "accepted") {
       setError(outcome.message);
       return;
@@ -923,8 +928,7 @@ function App() {
   }
   /** Opens the thread of a Bot with the dictation started, as its microphone in the composer would. */
   function talk(botId: string) {
-    setDictateBot(botId);
-    go({ page: "chat", botId });
+    go({ page: "chat", botId, dictate: true });
   }
   function openPage(id: string) {
     if (id === "chat") openHome();
@@ -1128,7 +1132,7 @@ function App() {
             className="menu-round"
             aria-label="Créer un fil"
             title="Créer un fil"
-            disabled={!menuBot}
+            disabled={!menuBot || creatingThread}
             onClick={() => menuBot && void newThread(menuBot.id)}
           >
             <SquarePen size={20} aria-hidden="true" />
@@ -1254,8 +1258,14 @@ function App() {
               port={port}
               botId={chatRoute.botId}
               focusMessageId={chatRoute.messageId}
-              dictate={dictateBot === chatRoute.botId}
-              onDictate={() => setDictateBot(null)}
+              dictate={chatRoute.dictate === true}
+              onDictate={() =>
+                setRoute((shown) => {
+                  if (shown.page !== "chat" || !shown.dictate) return shown;
+                  const { dictate, ...rest } = shown;
+                  return rest;
+                })
+              }
               overlayOpen={open && dialog !== "attach"}
               source={
                 chatRoute.source &&
@@ -1332,6 +1342,7 @@ function App() {
                   showPageError={setError}
                   create={route.create}
                   newThread={(botId) => void newThread(botId)}
+                  creatingThread={creatingThread}
                   talk={talk}
                 />
               ) : (

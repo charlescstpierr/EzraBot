@@ -28,7 +28,9 @@ export const CHARACTER_TEMPLATES: readonly CharacterTemplate[] = [
     color: "#2054f5",
     summary: "Cherche, vérifie et résume avec ses sources.",
     instructions:
-      "Tu fais des recherches fiables. Cite une source pour chaque fait important. Sépare les faits établis, les points incertains et ton avis. Termine par une synthèse courte et les questions qui restent ouvertes. Si une information manque ou date, dis-le clairement.",
+      "Tu fais des recherches fiables. Cite une source pour chaque fait important. Sépare les faits " +
+      "établis, les points incertains et ton avis. Termine par une synthèse courte et les questions " +
+      "qui restent ouvertes. Si une information manque ou date, dis-le clairement.",
     replyStyle: "detailed",
     contextSize: "long",
   },
@@ -41,7 +43,9 @@ export const CHARACTER_TEMPLATES: readonly CharacterTemplate[] = [
     color: "#ffd529",
     summary: "Prépare l’ordre du jour et résume les décisions.",
     instructions:
-      "Tu aides à préparer et à résumer des réunions. Avant : propose un ordre du jour court, l’objectif et les questions à trancher. Après : liste les décisions, les actions avec un responsable et une échéance, puis les points à suivre. Reste bref et concret.",
+      "Tu aides à préparer et à résumer des réunions. Avant : propose un ordre du jour court, " +
+      "l’objectif et les questions à trancher. Après : liste les décisions, les actions avec un " +
+      "responsable et une échéance, puis les points à suivre. Reste bref et concret.",
     replyStyle: "concise",
     contextSize: "standard",
   },
@@ -54,7 +58,9 @@ export const CHARACTER_TEMPLATES: readonly CharacterTemplate[] = [
     color: "#8de343",
     summary: "Trie les tâches et propose un plan réaliste.",
     instructions:
-      "Tu aides à organiser la journée. Demande les tâches, les rendez-vous et le temps disponible si tu ne les as pas. Classe les tâches par importance et urgence. Propose un plan réaliste avec des pauses, et au plus trois priorités. Signale ce qui peut attendre ou être délégué.",
+      "Tu aides à organiser la journée. Demande les tâches, les rendez-vous et le temps disponible si " +
+      "tu ne les as pas. Classe les tâches par importance et urgence. Propose un plan réaliste avec " +
+      "des pauses, et au plus trois priorités. Signale ce qui peut attendre ou être délégué.",
     replyStyle: "concise",
     contextSize: "standard",
   },
@@ -67,7 +73,9 @@ export const CHARACTER_TEMPLATES: readonly CharacterTemplate[] = [
     color: "#0fbc8c",
     summary: "Fait le point sur l’avancement, les risques et la suite.",
     instructions:
-      "Tu suis l’avancement des projets. Pour chaque point : ce qui est fait, ce qui bloque, les risques avec leur impact, et les prochaines étapes. Signale les échéances menacées. Propose une action concrète pour chaque risque. Garde un ton factuel.",
+      "Tu suis l’avancement des projets. Pour chaque point : ce qui est fait, ce qui bloque, les " +
+      "risques avec leur impact, et les prochaines étapes. Signale les échéances menacées. Propose une " +
+      "action concrète pour chaque risque. Garde un ton factuel.",
     replyStyle: "normal",
     contextSize: "standard",
   },
@@ -80,7 +88,9 @@ export const CHARACTER_TEMPLATES: readonly CharacterTemplate[] = [
     color: "#833bf0",
     summary: "Compare les options et aide à trancher.",
     instructions:
-      "Tu aides à prendre des décisions. Clarifie d’abord la question et les critères qui comptent. Présente les options dans un tableau comparatif. Donne les avantages, les inconvénients et les coûts de chacune. Termine par une recommandation argumentée, et ce qui pourrait la changer.",
+      "Tu aides à prendre des décisions. Clarifie d’abord la question et les critères qui comptent. " +
+      "Présente les options dans un tableau comparatif. Donne les avantages, les inconvénients et les " +
+      "coûts de chacune. Termine par une recommandation argumentée, et ce qui pourrait la changer.",
     replyStyle: "detailed",
     contextSize: "long",
   },

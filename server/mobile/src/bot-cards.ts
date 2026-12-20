@@ -16,12 +16,20 @@ export const BLANK_DRAFT: BotDraft = {
   name: '', title: '', shape: 'sprout', color: '#8de343', instructions: '', replyStyle: DEFAULT_REPLY_STYLE, contextSize: DEFAULT_CONTEXT_SIZE,
 };
 
-/** `bot.create` for a draft, as the PC sends it: the optional fields only when they differ from the defaults. */
+/** True once the person changed what the template filled: leaving the form then asks first. */
+export function draftChanged(origin: BotDraft, draft: BotDraft): boolean {
+  return (Object.keys(BLANK_DRAFT) as (keyof BotDraft)[]).some(key => origin[key] !== draft[key]);
+}
+
+/**
+ * `bot.create` for a draft, exactly as the PC form sends it (src/characters/index.tsx): name and role as typed, and
+ * the optional fields only when they differ from the defaults.
+ */
 export function createCommand(draft: BotDraft): Omit<Extract<Command, { type: 'bot.create' }>, 'requestId'> {
   return {
     type: 'bot.create',
-    name: draft.name.trim(),
-    title: draft.title.trim(),
+    name: draft.name,
+    title: draft.title,
     shape: draft.shape,
     color: draft.color,
     ...(draft.instructions.trim() ? { instructions: draft.instructions } : {}),

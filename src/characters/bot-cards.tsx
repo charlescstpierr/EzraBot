@@ -1,4 +1,4 @@
-import { useId, type CSSProperties } from "react";
+import { useId, type CSSProperties, type RefObject } from "react";
 import { Mic, Pencil, Plus } from "lucide-react";
 import type { BotView } from "../../server/src/protocol";
 import type { Port } from "../port";
@@ -13,13 +13,19 @@ import { ICONS } from "./bot-page-rows";
 export function BotCards({
   port,
   onCreate,
+  newBot,
   newThread,
+  creatingThread = false,
   talk,
 }: {
   port: Port;
   onCreate: () => void;
+  /** The card « Nouveau Bot », which takes the focus back when the sheet closes. */
+  newBot?: RefObject<HTMLButtonElement | null>;
   /** Creates and opens a new thread with this Bot. */
   newThread?: (botId: string) => void;
+  /** A thread is being created: the pencils wait, so a double click makes one thread. */
+  creatingThread?: boolean;
   /** Opens the thread of this Bot with the dictation started. */
   talk?: (botId: string) => void;
 }) {
@@ -31,11 +37,17 @@ export function BotCards({
           port={port}
           bot={bot}
           newThread={newThread}
+          creatingThread={creatingThread}
           talk={talk}
         />
       ))}
       <li>
-        <button type="button" className="ez-bot-card-new" onClick={onCreate}>
+        <button
+          ref={newBot}
+          type="button"
+          className="ez-bot-card-new"
+          onClick={onCreate}
+        >
           <Plus size={20} aria-hidden="true" />
           Nouveau Bot
         </button>
@@ -48,11 +60,13 @@ function BotCard({
   port,
   bot,
   newThread,
+  creatingThread,
   talk,
 }: {
   port: Port;
   bot: BotView;
   newThread?: (botId: string) => void;
+  creatingThread: boolean;
   talk?: (botId: string) => void;
 }) {
   const base = useId();
@@ -83,6 +97,7 @@ function BotCard({
               type="button"
               className="ez-bot-card-round"
               aria-label={`Nouveau fil avec ${bot.name}`}
+              disabled={creatingThread}
               title={`Nouveau fil avec ${bot.name}`}
               onClick={() => newThread(bot.id)}
             >
