@@ -2074,7 +2074,11 @@ for (const [where, body, moved] of [
     await onTarget(page(body), async ({ registry, d, id }) => {
       let shown = '';
       const { reply, asked } = await approveShown(registry, id, d.call('browser_session_click_target', { ...CLICK_TARGET, sessionId: id }), async () => {
-        shown = await pageText(registry, id);
+        // The page writes its position from `scroll` events, which may land just after the card: wait up to 1 s for them.
+        for (const end = Date.now() + 1_000; Date.now() < end; await tick(20)) {
+          shown = await pageText(registry, id);
+          if (/y=[1-9]/.test(shown) && moved.test(shown)) break;
+        }
       });
       assert.equal(asked, true, reply.text);
       assert.match(shown, /y=[1-9]/, `the document scrolled before the PC was asked: ${shown}`);
