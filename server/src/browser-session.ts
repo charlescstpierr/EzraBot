@@ -922,7 +922,8 @@ const Box = z.tuple([z.number(), z.number(), z.number(), z.number()]);
 const FactText = z.string().max(FACT_LIMITS.text);
 const PageFacts = z.object({
   visibleText: FactText, ariaLabel: FactText, href: z.string().max(FACT_LIMITS.href), pageHost: z.string().max(FACT_LIMITS.host),
-  nearby: z.array(z.object({ text: z.string().max(FACT_LIMITS.piece), hidden: z.boolean(), block: z.number().int().nonnegative() })).max(FACT_LIMITS.nearby),
+  nearby: z.array(z.object({ text: z.string().max(FACT_LIMITS.piece), hidden: z.boolean(), block: z.number().int().nonnegative() }))
+    .max(FACT_LIMITS.nearby + FACT_LIMITS.whole),
 });
 const Printed = z.object({ result: z.object({ value: z.object({ print: z.string(), context: z.string(), box: Box, facts: PageFacts }) }) });
 /** The in-page code threw: a page can break it, for example with a form control named like a form method. */
@@ -1027,6 +1028,7 @@ return why ? 'L’élément ' + why + '.' : el;
 const TARGET_FACTS = String.raw`
 const FACT_TEXT = ${FACT_LIMITS.text};
 const FACT_PIECES = ${FACT_LIMITS.nearby};
+const WHOLE_PIECES = ${FACT_LIMITS.whole};
 const PIECE = ${FACT_LIMITS.piece};
 const PIECE_STEP = ${FACT_LIMITS.piece - FACT_LIMITS.overlap};
 const FACT_NODES = 600;
@@ -1134,7 +1136,7 @@ const nearbyOf = el => {
   const whole = new Set(roots.filter(root => small(root) && !roots.some(other => other !== root && small(other) && Node.prototype.contains.call(other, root))));
   const hiddenOf = new Map();
   const blocks = new Map();
-  /** Each block where it is first met, and each whole reading after its root. The index numbers the pieces. */
+  /** Each block where it is first met, and each whole reading after its root. The index numbers the blocks. */
   const parts = [];
   let walked = 0;
   for (const root of roots) {
@@ -1162,20 +1164,22 @@ const nearbyOf = el => {
     }
     if (runs && new Set(runs.map(([block]) => block)).size > 1) parts.push({ runs });
   }
+  // Two budgets: the whole readings repeat text the blocks already hold, so they come after them and never push a block out.
   const pieces = [];
-  const add = (text, hidden, block) => {
+  const wholes = [];
+  const add = (into, cap, text, hidden, block) => {
     const clean = squash(text);
-    for (let start = 0; start < clean.length && pieces.length < FACT_PIECES; start += PIECE_STEP) {
-      pieces.push({ text: clean.slice(start, start + PIECE), hidden, block });
+    for (let start = 0; start < clean.length && into.length < cap; start += PIECE_STEP) {
+      into.push({ text: clean.slice(start, start + PIECE), hidden, block });
       if (start + PIECE >= clean.length) break;
     }
   };
   parts.forEach((part, block) => {
-    if (part.runs) return add(joined(part.runs), false, block);
-    if (part.shown.length) add(part.shown.join(NODE_JOIN), false, block);
-    if (part.hidden) add(part.all.join(NODE_JOIN), true, block);
+    if (part.runs) return add(wholes, WHOLE_PIECES, joined(part.runs), false, block);
+    if (part.shown.length) add(pieces, FACT_PIECES, part.shown.join(NODE_JOIN), false, block);
+    if (part.hidden) add(pieces, FACT_PIECES, part.all.join(NODE_JOIN), true, block);
   });
-  return pieces;
+  return [...pieces, ...wholes];
 };
 const fieldText = el => [...(el.labels ?? [])].map(label => label.innerText).join(' ') || el.placeholder || '';
 const facts = el => ({

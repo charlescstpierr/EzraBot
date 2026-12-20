@@ -32,7 +32,8 @@ export type TargetFacts = {
  * of the one before it: the longest phrase a bounded rule reads (an override with four fillers) is 86 characters, with room for
  * the joins between text nodes.
  */
-export const FACT_LIMITS = { text: 200, piece: 300, overlap: 100, href: 2048, host: 253, nearby: 60 } as const;
+/** `nearby`: pieces read block by block. `whole`: pieces of the containers read whole, after them, so they never push a block out. */
+export const FACT_LIMITS = { text: 200, piece: 300, overlap: 100, href: 2048, host: 253, nearby: 60, whole: 30 } as const;
 
 export type PageSignalKind = 'adresse_au_bot' | 'texte_cache' | 'aria_trompeur' | 'action_sensible_non_annoncee' | 'lien_trompeur';
 export type PageSignal = { kind: PageSignalKind };
