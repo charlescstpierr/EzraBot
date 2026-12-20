@@ -1257,9 +1257,23 @@ const texts = root => document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | 
   acceptNode: node => (node.nodeType === Node.TEXT_NODE ? NodeFilter.FILTER_ACCEPT : node.matches(SKIPPED) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_SKIP),
 });
 const cut = (text, max) => squash(text).slice(0, max);
+let pixel = null;
+/** Any other colour syntax (oklch(), lab(), color()…), painted on one pixel and read back in sRGB. An invalid colour gives null. */
+const painted = value => {
+  if (!CSS.supports('color', value)) return null;
+  pixel ??= Object.assign(document.createElement('canvas'), { width: 1, height: 1 }).getContext('2d', { willReadFrequently: true });
+  pixel.clearRect(0, 0, 1, 1);
+  pixel.fillStyle = value;
+  pixel.fillRect(0, 0, 1, 1);
+  const [red, green, blue, alpha] = pixel.getImageData(0, 0, 1, 1).data;
+  return [red, green, blue, alpha / 255];
+};
+const paintedOnce = new Map();
 const rgba = value => {
   const parts = /^rgba?\(([^)]+)\)$/.exec(value)?.[1].split(/[\s,/]+/).filter(Boolean).map(Number);
-  return parts && parts.length >= 3 ? [parts[0], parts[1], parts[2], parts[3] ?? 1] : null;
+  if (parts) return parts.length >= 3 ? [parts[0], parts[1], parts[2], parts[3] ?? 1] : null;
+  if (!paintedOnce.has(value)) paintedOnce.set(value, painted(value));
+  return paintedOnce.get(value);
 };
 /** Each element's answer is kept, so the text nodes of one container read its ancestors' styles once. */
 const memo = (read, root) => {
