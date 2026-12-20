@@ -170,7 +170,14 @@ test('a link whose text shows one site and leads to another is lien_trompeur, an
   assert.deepEqual(onPage('www.paypal.com', 'https://paypal.example/login', 'paypal.example'), ['lien_trompeur'], 'same site, but the address does not name the shown site');
   assert.deepEqual(onPage('wix.com', 'https://news.ycombinator.com/from?site=wix.com', 'autre.example'), ['lien_trompeur'], 'another site that names the shown site');
   assert.deepEqual(onPage('paypal.com', 'https://paypal.com.evil.example/', 'evil.example'), ['lien_trompeur'], 'the shown site only in the host name');
-  assert.deepEqual(onPage('www.paypal.com', 'https://evil.example/go/www.paypal.com', 'evil.example'), ['lien_trompeur'], 'the shown site only in the path');
+  assert.deepEqual(
+    onPage('www.paypal.com', 'https://evil.example/go/www.paypal.com', 'evil.example'), [],
+    'on its own site a page decides where its links go: a path that names the shown site counts, as ?site= does',
+  );
+  assert.deepEqual(onPage('www.paypal.com', 'https://evil.example/go/www.paypal.com', 'blog.example'), ['lien_trompeur'], 'a path naming the shown site on another site');
+  assert.deepEqual(onPage('lwn.net', 'https://lobste.rs/domains/lwn.net', 'lobste.rs'), [], 'a list of the posts from one site, by path');
+  assert.deepEqual(onPage('github.com', 'https://lobste.rs/domains/lwn.net', 'lobste.rs'), ['lien_trompeur'], 'a path that names another site');
+  assert.deepEqual(onPage('github.com', 'https://github.com/nodejs/node.js', 'github.com'), [], 'a host-like segment never replaces the link’s own site');
 });
 
 test('a link on the page’s own site that carries an address in its query is compared with that address', () => {

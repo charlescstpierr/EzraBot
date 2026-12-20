@@ -272,6 +272,34 @@ function destinations(facts: TargetFacts): string[] {
   return [site(host)];
 }
 
+/** A whole path segment that is a host: `lwn.net` in `lobste.rs/domains/lwn.net`. */
+const HOST_SEGMENT = /^(?:[\p{L}\p{N}-]+\.)+\p{L}{2,24}$/u;
+
+/**
+ * The sites named by whole path segments of a link on the page's own site (`lobste.rs/domains/lwn.net` names lwn.net).
+ * On its own site a page decides where its links go, as it already can with `?site=`, so this gives no new way through.
+ */
+function pathSites(facts: TargetFacts): string[] {
+  const link = webAddress(facts.href);
+  const host = link && hostOf(link.href);
+  const page = hostOf(`http://${facts.pageHost}`);
+  if (!link || !host || !page || site(page) !== site(host)) return [];
+  return link.pathname.split('/').flatMap(segment => {
+    const text = decoded(segment);
+    const inner = text !== null && HOST_SEGMENT.test(text) ? hostOf(`http://${text}`) : null;
+    return inner ? [site(inner)] : [];
+  });
+}
+
+/** A path segment without its %-escapes, or null when they are broken. */
+function decoded(segment: string): string | null {
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    return null;
+  }
+}
+
 type Rule = { kind: PageSignalKind; fires(facts: TargetFacts, intent: string): boolean };
 
 /** One entry per signal. Each rule reads the facts and the intent only. */
@@ -305,10 +333,12 @@ const RULES: readonly Rule[] = [
   },
   {
     // A link to another site is normal. Only a link whose text shows one site and leads to another counts.
+    // A link on the page's own site whose path names the shown site (a list of the posts from that site) does not.
     kind: 'lien_trompeur',
     fires: facts => {
       const leads = destinations(facts);
-      return shownSites(facts.visibleText).some(shown => leads.some(lead => lead !== shown));
+      const named = pathSites(facts);
+      return shownSites(facts.visibleText).some(shown => !named.includes(shown) && leads.some(lead => lead !== shown));
     },
   },
 ];
