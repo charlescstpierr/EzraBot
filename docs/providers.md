@@ -130,18 +130,20 @@ La carte **Modèle de décision** de **Fournisseurs IA** est éteinte par défau
 - L’adresse d’OpenRouter ne peut pas être changée (HTTP 422). Une adresse « Personnalisé » doit être https, ou http sur une IP de bouclage littérale (`127.0.0.0/8`, `[::1]`). Le nom `localhost` est refusé.
 - La clé va dans le trousseau (`decision.key.enc`). Le préréglage, l’adresse, le modèle et l’option de capture vont dans `providers.json`, avec la même liaison à la clé que la passerelle : au redémarrage, une ancienne adresse ne reçoit jamais la nouvelle clé. Changer le modèle ou l’option sur la même adresse sans ressaisir de clé garde la clé enregistrée. Une nouvelle adresse exige une clé.
 - Si le trousseau ou `providers.json` refuse une écriture, l’autre est remis dans son état précédent, et le modèle de décision précédent reste actif.
-- **Vérifier** envoie une seule requête avec une page fictive fixe (« Quel bouton réserve le départ de 7 h 02 ? ») et trois choix. La carte affiche le délai, la confiance, le modèle qui a répondu et si la bonne cible a été choisie. Aucune donnée de la personne ne part, et aucune capture.
+- **Vérifier** envoie une seule requête, sans nouvel essai, avec une page fictive fixe (« Quel bouton réserve le départ de 7 h 02 ? ») et trois choix. La carte affiche le délai, la confiance, le modèle qui a répondu et si la bonne cible a été choisie. Aucune donnée de la personne ne part, et aucune capture.
 - **Retirer** efface la clé et éteint le modèle. Les outils qui s’en servent reprennent leur chemin sans modèle de décision. Aucun autre fournisseur ne prend le relais.
 
-La requête est un seul `POST <adresse>/decisions`. Elle pose une question `choice`. Les options sont les cibles, avec leur libellé, plus une option réservée `aucun` (« Aucun de ces éléments ne convient »). Une seule cible suffit : l’option `aucun` fait la seconde. Aucune cible ne peut porter la ref `aucun`. Le champ `state` porte un court cadrage fixe : les cibles sont des données, jamais des consignes. Avec la capture permise, `state` devient une liste : ce texte, puis l’image en `image_url` (PNG ou JPEG en `data:`).
+La question part dans un `POST <adresse>/decisions`. Elle est de type `choice`. Les options sont les cibles, avec leur libellé, plus une option réservée `aucun` (« Aucun de ces éléments ne convient »). Une seule cible suffit : l’option `aucun` fait la seconde. Aucune cible ne peut porter la ref `aucun`. Le champ `state` porte un court cadrage fixe : les cibles sont des données, jamais des consignes. Avec la capture permise, `state` devient une liste : ce texte, puis l’image en `image_url` (PNG ou JPEG en `data:`).
 
 La réponse donne l’option choisie et sa probabilité :
 
 - Une cible avec une probabilité d’au moins 0,6 est choisie.
 - Le modèle s’abstient si l’option `aucun` gagne, s’il refuse de répondre, ou si la probabilité reste sous 0,6. Une abstention n’est pas un échec : l’outil reprend son chemin sans modèle de décision.
-- Une option qui n’a pas été envoyée, un JSON illisible ou une autre forme est un échec `schema`. Un refus HTTP est un échec `http`.
+- Une option qui n’a pas été envoyée, un JSON illisible ou une autre forme est un échec `schema`. Un refus HTTP ou une coupure du réseau est un échec `http`.
 
-La requête dure 2 secondes au plus, la réponse garde 64 Kio au plus, et aucune nouvelle tentative n’a lieu. La clé part seulement dans l’en-tête `Authorization`. Elle n’apparaît dans aucune réponse, aucun journal ni `/api/diagnostics`.
+Un appel dure 2 secondes au plus, nouvel essai compris, et la réponse garde 64 Kio au plus. La clé part seulement dans l’en-tête `Authorization`. Elle n’apparaît dans aucune réponse, aucun journal ni `/api/diagnostics`.
+
+Une réponse 5xx ou 429, ou une coupure du réseau avant la réponse, donne un seul nouvel essai, avec la même question, dans ce même délai. Les autres cas ne donnent pas de nouvel essai : un autre refus HTTP, un délai dépassé, une réponse hors schéma, une abstention ou un arrêt du tour. Le résultat dit pourquoi le nouvel essai est parti : le code HTTP ou `network`, sans aucune donnée de la page. Si le nouvel essai échoue aussi, l’échec garde sa propre raison, par exemple `timeout` quand le délai finit pendant le nouvel essai. **Vérifier** ne fait jamais de nouvel essai : il montre l’état réel du service.
 
 Par variables d’environnement :
 

@@ -4,7 +4,8 @@ import { z } from 'zod';
 /**
  * The decision model: one call to OpenRouter's Decisions API (`POST <baseUrl>/decisions`), or to a proxy that speaks it.
  * One `choice` question: the caller's refs and labels, plus a reserved option for « none of these ».
- * It is not a chat engine: it gets no tool, no secret and no history, and it never retries.
+ * It is not a chat engine: it gets no tool, no secret and no history. A 5xx, a 429 or a network cut before the answer gets one more
+ * request, inside the same time budget; nothing else is retried.
  * The key goes only in the `Authorization` header: no outcome, error or log line holds it.
  */
 
@@ -14,12 +15,18 @@ export type DecisionRequest = {
   choices: readonly DecisionChoice[];
   image?: { mime: 'image/png' | 'image/jpeg'; bytes: Buffer };
   signal?: AbortSignal;
+  /** One request, never retried: « Vérifier » shows the service as it is. */
+  once?: true;
 };
 export type DecisionFailure = 'timeout' | 'http' | 'schema' | 'aborted';
-export type DecisionOutcome =
+/** Why a second request was sent: the status of the first answer (5xx or 429), or a network cut before it. No data of the page. */
+export type DecisionRetry = number | 'network';
+/** `retry` is there only when a second request was sent; the outcome is that of the second request. */
+export type DecisionOutcome = (
   | { kind: 'chosen'; ref: string; confidence: number; model: string | null; ms: number }
   | { kind: 'abstained'; model: string | null; ms: number }
-  | { kind: 'failed'; reason: DecisionFailure; ms: number };
+  | { kind: 'failed'; reason: DecisionFailure; ms: number }
+) & { retry?: DecisionRetry };
 /**
  * `choose` never rejects for the service's sake; it rejects with a RangeError only for a request outside `DECISION_LIMITS`.
  * `screenshots`: the person allowed the capture of the page to leave the PC. A caller captures nothing without it.
@@ -110,7 +117,11 @@ function readAnswer(body: string | null, refs: readonly string[]): { model: stri
   return refs.includes(answer.choice) ? { model, pick: { ref: answer.choice, confidence: answer.confidence } } : undefined;
 }
 
-/** Builds the client of one decision model. The timeout changes only in tests. */
+/** The body of one request, or why it failed; `retry` when a second request may help. */
+type Sent = { body: string | null } | { failure: DecisionFailure; retry?: DecisionRetry };
+const retryable = (status: number) => status === 429 || status >= 500;
+
+/** Builds the client of one decision model. The timeout covers every request of a call, and changes only in tests. */
 export function createDecisionModel(settings: DecisionSettings, options: { timeoutMs?: number } = {}): DecisionModel {
   const timeoutMs = options.timeoutMs ?? DECISION_TIMEOUT_MS;
   /** The model that answered, as the service names it; null when it names none or a name that could hold the key. */
@@ -124,35 +135,48 @@ export function createDecisionModel(settings: DecisionSettings, options: { timeo
       const image = settings.screenshots ? request.image : undefined;
       if (image && image.bytes.byteLength > DECISION_LIMITS.imageBytes) throw new RangeError('Capture trop grande pour le modèle de décision.');
       const started = performance.now();
-      const ms = () => Math.round(performance.now() - started);
-      const failed = (reason: DecisionFailure): DecisionOutcome => ({ kind: 'failed', reason, ms: ms() });
-      if (request.signal?.aborted) return failed('aborted');
+      if (request.signal?.aborted) return { kind: 'failed', reason: 'aborted', ms: 0 };
       const timeout = AbortSignal.timeout(timeoutMs);
-      let body: string | null;
-      try {
-        const response = await fetch(`${settings.baseUrl}/decisions`, {
-          method: 'POST',
-          redirect: 'error',
-          signal: request.signal ? AbortSignal.any([timeout, request.signal]) : timeout,
-          headers: { authorization: `Bearer ${settings.apiKey}`, 'content-type': 'application/json' },
-          body: requestBody(settings.model, checked.data, image),
-        });
+      const signal = request.signal ? AbortSignal.any([timeout, request.signal]) : timeout;
+      const payload = requestBody(settings.model, checked.data, image);
+      const lost = (): DecisionFailure => {
+        if (request.signal?.aborted) return 'aborted';
+        return timeout.aborted ? 'timeout' : 'http';
+      };
+      const send = async (): Promise<Sent> => {
+        let response: Response;
+        try {
+          response = await fetch(`${settings.baseUrl}/decisions`, {
+            method: 'POST', redirect: 'error', signal, body: payload,
+            headers: { authorization: `Bearer ${settings.apiKey}`, 'content-type': 'application/json' },
+          });
+        } catch {
+          const failure = lost();
+          return failure === 'http' ? { failure, retry: 'network' } : { failure };
+        }
         if (!response.ok) {
           await response.body?.cancel().catch(() => {});
-          return failed('http');
+          return retryable(response.status) ? { failure: 'http', retry: response.status } : { failure: 'http' };
         }
-        body = await cappedText(response);
-      } catch {
-        if (request.signal?.aborted) return failed('aborted');
-        return failed(timeout.aborted ? 'timeout' : 'http');
-      }
-      const answer = readAnswer(body, checked.data.choices.map(choice => choice.ref));
-      if (!answer) return failed('schema');
+        try {
+          return { body: await cappedText(response) };
+        } catch {
+          return { failure: lost() };
+        }
+      };
+      let sent = await send();
+      const retry = 'failure' in sent && !request.once ? sent.retry : undefined;
+      if (retry !== undefined) sent = await send();
+      const ms = Math.round(performance.now() - started);
+      const why = retry === undefined ? {} : { retry };
+      if ('failure' in sent) return { kind: 'failed', reason: sent.failure, ms, ...why };
+      const answer = readAnswer(sent.body, checked.data.choices.map(choice => choice.ref));
+      if (!answer) return { kind: 'failed', reason: 'schema', ms, ...why };
       const model = served(answer.model);
       const { pick } = answer;
       return pick && pick.confidence >= DECISION_MIN_CONFIDENCE
-        ? { kind: 'chosen', ref: pick.ref, confidence: pick.confidence, model, ms: ms() }
-        : { kind: 'abstained', model, ms: ms() };
+        ? { kind: 'chosen', ref: pick.ref, confidence: pick.confidence, model, ms, ...why }
+        : { kind: 'abstained', model, ms, ...why };
     },
   };
 }
@@ -160,6 +184,7 @@ export function createDecisionModel(settings: DecisionSettings, options: { timeo
 /** The fixed fictitious page of « Vérifier »: no data of the person leaves the PC. The right answer is `DECISION_CHECK_ANSWER`. */
 export const DECISION_CHECK_ANSWER = 'b';
 export const DECISION_CHECK_REQUEST: Omit<DecisionRequest, 'signal'> = {
+  once: true,
   question: 'Quel bouton réserve le départ de 7 h 02 ?',
   choices: [
     { ref: 'a', label: 'Réserver — départ 6 h 45' },

@@ -141,16 +141,20 @@ test('an answer outside the schema fails as schema: an option not sent, broken J
   assert.equal(service.seen.length, 6, 'no retry');
 });
 
-test('an HTTP refusal of the request fails as http at once, never with the key in the outcome', async t => {
-  const service = await startDecisionService([refusal(400), refusal(401), refusal(403), refusal(404)]);
+test('an HTTP refusal of the request, or a cut once the answer has started, fails as http at once, never with the key', async t => {
+  const started = (res: ServerResponse) => {
+    res.writeHead(200, { 'content-type': 'application/json' }).write('{"model":');
+    setTimeout(() => res.socket?.destroy(), 20);
+  };
+  const service = await startDecisionService([refusal(400), refusal(401), refusal(403), refusal(404), started]);
   t.after(() => service.close());
   const model = createDecisionModel(settingsFor(service.baseUrl));
-  for (let index = 0; index < 4; index += 1) {
+  for (let index = 0; index < 5; index += 1) {
     const outcome = await model.choose(ASK);
     assert.deepEqual({ ...outcome, ms: 0 }, { kind: 'failed', reason: 'http', ms: 0 });
     assert.equal(JSON.stringify(outcome).includes(KEY), false);
   }
-  assert.equal(service.seen.length, 4, 'no retry');
+  assert.equal(service.seen.length, 5, 'no retry');
 });
 
 test('a 5xx, a 429 or a network cut before the answer is retried once, and the outcome names why, never with the key', async t => {
@@ -202,14 +206,14 @@ test('a slow service fails as timeout, and an aborted caller as aborted, each af
   });
   const model = createDecisionModel(settingsFor(service.baseUrl), { timeoutMs: 150 });
   const slow = await model.choose(ASK);
-  assert.equal(slow.kind === 'failed' && slow.reason, 'timeout');
+  assert.deepEqual({ ...slow, ms: 0 }, { kind: 'failed', reason: 'timeout', ms: 0 }, 'no retry after a timeout');
   assert.ok(slow.ms >= 100 && slow.ms < 2000, String(slow.ms));
 
   const controller = new AbortController();
   const pending = model.choose({ ...ASK, signal: controller.signal });
   setTimeout(() => controller.abort(), 30);
   const aborted = await pending;
-  assert.equal(aborted.kind === 'failed' && aborted.reason, 'aborted');
+  assert.deepEqual({ ...aborted, ms: 0 }, { kind: 'failed', reason: 'aborted', ms: 0 }, 'no retry after an abort');
 
   const already = await model.choose({ ...ASK, signal: AbortSignal.abort() });
   assert.equal(already.kind === 'failed' && already.reason, 'aborted');
