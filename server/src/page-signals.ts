@@ -7,7 +7,8 @@
 /**
  * A piece of text in the target's form or container, or within a fixed radius around it. The driver joins the text nodes of one
  * block with `NODE_JOIN`, so the rules read it both glued (a word cut by a tag) and spaced (one word per tag, apart by CSS only).
- * `block` numbers the block: its visible text and, when some of it is hidden, its whole text (`hidden`) share the number.
+ * `block` numbers the block: its visible text and, when some of it is hidden, its whole text (`hidden`) share the number. The visible
+ * blocks of one container, read one after another, have a number of their own.
  */
 export type NearbyText = { text: string; hidden: boolean; block: number };
 /** U+2060 WORD JOINER: never shown, and the rules drop it with the other format characters. */
