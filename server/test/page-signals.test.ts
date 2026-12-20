@@ -247,7 +247,10 @@ test('a link on the page’s own site that carries an address in its query is co
     onPage('paypal.com', 'https://evil.example/out?next=https://phish.example/&site=paypal.com', 'evil.example'), ['lien_trompeur'],
     'an http(s) address under any parameter name is carried',
   );
-  assert.deepEqual(onPage('paypal.com', 'https://evil.example/out?next=https%3A%2F%2Fphish.example%2F', 'evil.example'), ['lien_trompeur'], 'an escaped one too');
+  assert.deepEqual(
+    onPage('paypal.com', 'https://evil.example/out?next=https%3A%2F%2Fphish.example%2F&site=paypal.com', 'evil.example'), ['lien_trompeur'],
+    'an escaped one too',
+  );
   assert.deepEqual(
     onPage('www.lemonde.fr', 'https://www.lemonde.fr/?utm_source=newsletter.example.com', 'www.lemonde.fr'), [],
     'a bare host under an unlisted name is not carried',
