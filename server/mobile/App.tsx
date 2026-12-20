@@ -28,7 +28,7 @@ import { editDraft, insertMention } from "./src/mentions";
 import { fetchProfilePhoto } from "./src/network";
 import { userMessageAuthor } from "./src/profile";
 import { Button, Code, Field, Mascot, Sheet, s, useMotion } from "./src/ui";
-import { C, botTint } from "./src/theme";
+import { C, T, botTint } from "./src/theme";
 import { CreateBot, Work, type Dispatch } from "./src/details";
 import { BotPage } from "./src/BotPage";
 import { BotFan } from "./src/BotFan";
@@ -850,7 +850,7 @@ const Message = memo(function Message({
         {w.state === 'failed' && <Text accessibilityRole="alert" style={[chatStyles.messageMeta, { color: C.danger }]}>{w.attempt?.error ?? 'La réponse a échoué.'}</Text>}
         <Pressable accessibilityRole="button" accessibilityLabel={`Voir le travail : ${w.title}`} onPress={() => openWork(w.id)} style={{ flexDirection: 'row', alignItems: 'center', gap: 12, borderWidth: 1, borderColor: C.border, borderRadius: 20, padding: 14, backgroundColor: C.surface }}>
           <ChatIcon name="document" />
-          <View style={{ flex: 1 }}><Text numberOfLines={2} style={{ fontSize: 15, fontWeight: '600', color: C.foreground }}>{w.versions.at(-1)?.title || w.title || 'Travail'}</Text><Text style={chatStyles.messageMeta}>{labels[w.state]}{w.versions.length ? ` · v${w.versions.at(-1)?.n}` : ''}</Text></View>
+          <View style={{ flex: 1 }}><Text numberOfLines={2} style={{ fontSize: T.subhead.fontSize, fontWeight: '600', color: C.foreground }}>{w.versions.at(-1)?.title || w.title || 'Travail'}</Text><Text style={chatStyles.messageMeta}>{labels[w.state]}{w.versions.length ? ` · v${w.versions.at(-1)?.n}` : ''}</Text></View>
           <ChatIcon name="chevron" size={16} />
         </Pressable>
       </View>)}

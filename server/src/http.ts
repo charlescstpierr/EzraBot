@@ -82,6 +82,9 @@ const STATIC_FILES: Record<string, { file: string; type: string }> = {
   '/assets/prototype.css': { file: 'assets/prototype.css', type: 'text/css; charset=utf-8' },
   '/assets/symbols.svg': { file: 'assets/symbols.svg', type: 'image/svg+xml; charset=utf-8' },
   '/assets/mascots.json': { file: 'assets/mascots.json', type: 'application/json; charset=utf-8' },
+  // Inter (SIL OFL 1.1, assets/fonts/OFL.txt): the text font off Apple, served by the app with no network call.
+  '/assets/fonts/InterVariable.woff2': { file: 'assets/fonts/InterVariable.woff2', type: 'font/woff2' },
+  '/assets/fonts/InterVariable-Italic.woff2': { file: 'assets/fonts/InterVariable-Italic.woff2', type: 'font/woff2' },
   '/mino.css': { file: 'web/mino.css', type: 'text/css; charset=utf-8' },
   '/app.js': { file: 'dist/web/app.js', type: 'text/javascript; charset=utf-8' },
   '/device-admin.js': { file: 'dist/web/device-admin.js', type: 'text/javascript; charset=utf-8' },

@@ -15,6 +15,7 @@ import {
 import Svg, { Path } from 'react-native-svg';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Mascot, useMotion } from './ui';
+import { T } from './theme';
 
 /** A view that takes the focus: the first entry of the open menu, or ☰ once it closes. */
 export type FocusRef = RefObject<React.ComponentRef<typeof View> | null>;
@@ -239,22 +240,22 @@ const st = StyleSheet.create({
   veil: { position: 'absolute', top: 0, bottom: 0, right: 0 },
   menu: { flex: 1, paddingHorizontal: 14, paddingTop: 10 },
   activeBot: { flexDirection: 'row', alignItems: 'center', gap: 10, minHeight: 52, paddingHorizontal: 8, borderRadius: 14 },
-  activeName: { flexShrink: 1, fontSize: 24, fontWeight: '700', letterSpacing: -0.4, color: '#181818' },
-  label: { marginTop: 14, marginBottom: 6, marginHorizontal: 8, fontSize: 13.5, fontWeight: '600', color: '#6b6b6b' },
+  activeName: { flexShrink: 1, fontSize: T.title2.fontSize, fontWeight: '700', letterSpacing: T.title2.letterSpacing, color: '#181818' },
+  label: { marginTop: 14, marginBottom: 6, marginHorizontal: 8, fontSize: T.footnote.fontSize, fontWeight: '600', color: '#6b6b6b' },
   botRow: { gap: 4 },
   botChip: { width: 64, alignItems: 'center', gap: 2, paddingVertical: 6, borderRadius: 16 },
-  botName: { maxWidth: 60, fontSize: 12, color: '#6b6b6b' },
+  botName: { maxWidth: 60, fontSize: T.caption.fontSize, color: '#6b6b6b' },
   botNameOn: { color: '#181818', fontWeight: '600' },
   item: { flexDirection: 'row', alignItems: 'center', gap: 14, minHeight: 44, paddingHorizontal: 12, borderRadius: 14 },
-  itemText: { flex: 1, fontSize: 17, color: '#181818' },
-  count: { minWidth: 22, paddingHorizontal: 7, borderRadius: 11, overflow: 'hidden', backgroundColor: '#181818', color: '#fff', fontSize: 12, fontWeight: '700', lineHeight: 20, textAlign: 'center' },
+  itemText: { flex: 1, fontSize: T.body.fontSize, color: '#181818' },
+  count: { minWidth: 22, paddingHorizontal: 7, borderRadius: 11, overflow: 'hidden', backgroundColor: '#181818', color: '#fff', fontSize: T.caption.fontSize, fontWeight: '700', lineHeight: 20, textAlign: 'center' },
   soft: { backgroundColor: '#e9e9e9' },
   rule: { height: 1, backgroundColor: '#e2e2e2', marginVertical: 10, marginHorizontal: 4 },
   foot: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingTop: 12, paddingBottom: 10 },
   round: { width: 46, height: 46, borderRadius: 23, alignItems: 'center', justifyContent: 'center', backgroundColor: '#fff', borderWidth: 1, borderColor: '#e5e5e5', boxShadow: '0 4px 18px #00000014' },
   pressed: { backgroundColor: '#ededed' },
   search: { flex: 1, height: 46, borderRadius: 23, flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 16, backgroundColor: '#fff', borderWidth: 1, borderColor: '#e5e5e5', boxShadow: '0 4px 18px #00000014' },
-  searchText: { fontSize: 16, color: '#6b6b6b' },
+  searchText: { fontSize: T.body.fontSize, color: '#6b6b6b' },
   dock: { paddingHorizontal: 16, paddingTop: 6 },
   pill: { flexDirection: 'row', justifyContent: 'space-between', padding: 6, borderRadius: 30, backgroundColor: '#fff', borderWidth: 1, borderColor: '#e5e5e5', boxShadow: '0 4px 18px #00000014' },
   tab: { flexBasis: 62, flexShrink: 1, height: 48, borderRadius: 24, alignItems: 'center', justifyContent: 'center' },

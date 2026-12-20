@@ -1,7 +1,7 @@
 .ez-gov h1 {
-  font-size: 29px;
-  letter-spacing: -1px;
-  font-weight: 550;
+  font-size: var(--ez-text-title-1);
+  letter-spacing: var(--ez-tracking-title);
+  font-weight: var(--ez-weight-semibold);
   margin: 14px 0 6px;
   max-width: 760px;
 }
@@ -9,13 +9,13 @@
   margin: 0 0 20px;
 }
 .ez-gov h2 {
-  font-size: 17px;
-  font-weight: 550;
+  font-size: var(--ez-text-headline);
+  font-weight: var(--ez-weight-semibold);
   margin: 34px 0 6px;
 }
 .ez-gov h3 {
-  font-size: 13px;
-  font-weight: 600;
+  font-size: var(--ez-text-footnote);
+  font-weight: var(--ez-weight-semibold);
   margin: 0 0 10px;
 }
 .ez-gov .sr-only {
@@ -41,13 +41,13 @@
 .ez-gov-lead,
 .ez-gov-hint,
 .ez-gov-count {
-  font-size: 12px;
-  line-height: 1.7;
+  font-size: var(--ez-text-caption);
+  line-height: var(--ez-leading-reading);
   color: var(--ez-muted-foreground);
   max-width: 760px;
 }
 .ez-gov-empty {
-  font-size: 13px;
+  font-size: var(--ez-text-footnote);
   color: var(--ez-subtle-foreground);
   padding: 18px 0;
 }
@@ -66,7 +66,7 @@
   display: flex;
   flex-direction: column;
   gap: 6px;
-  font-size: 11px;
+  font-size: var(--ez-text-caption);
   color: var(--ez-muted-foreground);
   min-width: 170px;
   flex: 1 1 170px;
@@ -78,14 +78,14 @@
   padding: 11px 12px;
   background: var(--ez-surface-subtle);
   color: var(--ez-foreground);
-  font-size: 13px;
+  font-size: var(--ez-text-footnote);
 }
 .ez-gov button:disabled {
   opacity: 0.5;
   cursor: not-allowed;
 }
 .ez-gov .notice {
-  font-size: 12px;
+  font-size: var(--ez-text-caption);
   margin: 12px 0;
 }
 .ez-gov-scroll {
@@ -95,12 +95,12 @@
 .ez-gov-table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 12px;
+  font-size: var(--ez-text-caption);
 }
 .ez-gov-table th {
   text-align: left;
-  font-weight: 550;
-  font-size: 10px;
+  font-weight: var(--ez-weight-semibold);
+  font-size: var(--ez-text-caption);
   letter-spacing: 0.6px;
   color: var(--ez-subtle-foreground);
   text-transform: uppercase;
@@ -113,7 +113,7 @@
   vertical-align: top;
 }
 .ez-gov-table code {
-  font-size: 11px;
+  font-size: var(--ez-text-caption);
 }
 .ez-gov-table .outline {
   min-height: 32px;
@@ -158,12 +158,13 @@
   min-width: 0;
 }
 .ez-gov-figure {
-  font-size: 13px;
+  font-size: var(--ez-text-footnote);
   margin: 0 0 10px;
 }
 .ez-gov-figure strong {
-  font-size: 22px;
-  font-weight: 550;
+  font-size: var(--ez-text-title-2);
+  letter-spacing: var(--ez-tracking-heading);
+  font-weight: var(--ez-weight-semibold);
 }
 .ez-gov-bar {
   height: 8px;
@@ -185,17 +186,17 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
-  font-size: 12px;
+  font-size: var(--ez-text-caption);
   margin: 10px 0 0;
 }
 .ez-gov-total {
-  font-size: 14px;
+  font-size: var(--ez-text-body);
   margin-top: 14px;
 }
 .ez-gov-unknown {
   background: var(--ez-warning-surface);
   color: var(--ez-warning-foreground);
-  font-size: 11px;
+  font-size: var(--ez-text-caption);
 }
 .ez-gov-list {
   list-style: none;
@@ -209,7 +210,7 @@
   gap: 10px;
   padding: 9px 0;
   border-bottom: 1px solid var(--ez-border);
-  font-size: 12px;
+  font-size: var(--ez-text-caption);
 }
 .ez-gov-list li > span:first-child {
   display: flex;
@@ -220,7 +221,7 @@
 }
 .ez-gov-list small {
   flex-basis: 100%;
-  font-size: 10px;
+  font-size: var(--ez-text-caption);
   color: var(--ez-subtle-foreground);
   overflow-wrap: anywhere;
 }
@@ -231,13 +232,13 @@
   margin: 0;
 }
 .ez-gov-dl dt {
-  font-size: 10px;
+  font-size: var(--ez-text-caption);
   color: var(--ez-subtle-foreground);
 }
 .ez-gov-dl dd {
   margin: 2px 0 0;
-  font-size: 14px;
-  font-weight: 550;
+  font-size: var(--ez-text-body);
+  font-weight: var(--ez-weight-semibold);
 }
 @media (max-width: 700px) {
   .ez-gov.content-page {
@@ -248,7 +249,7 @@
   }
   .ez-gov-tabs .outline {
     padding: 8px 12px;
-    font-size: 12px;
+    font-size: var(--ez-text-caption);
   }
 }
 .ez-gov-whatif {
@@ -267,7 +268,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  font-size: 13px;
+  font-size: var(--ez-text-footnote);
   color: var(--ez-foreground);
 }
 .ez-gov-whatif dl {
@@ -277,7 +278,7 @@
   gap: 6px;
 }
 .ez-gov-whatif dt {
-  font-size: 11px;
+  font-size: var(--ez-text-caption);
   color: var(--ez-muted-foreground);
 }
 .ez-gov-whatif dd {
@@ -314,7 +315,7 @@
   flex: none;
   min-width: 0;
   margin: 8px 0;
-  font-size: 12px;
+  font-size: var(--ez-text-caption);
   color: var(--ez-foreground);
 }
 .ez-gov-check input {
@@ -331,16 +332,16 @@
   text-align: left;
 }
 .ez-desktop h3 {
-  font-size: 13px;
-  font-weight: 600;
+  font-size: var(--ez-text-footnote);
+  font-weight: var(--ez-weight-semibold);
   margin: 0 0 4px;
 }
 .ez-desktop code {
-  font-size: 11px;
+  font-size: var(--ez-text-caption);
   overflow-wrap: anywhere;
 }
 .ez-desktop-status {
-  font-size: 12px;
+  font-size: var(--ez-text-caption);
   color: var(--ez-muted-foreground);
 }
 .ez-pref-list {
@@ -358,7 +359,7 @@
   width: 100%;
   padding: 11px 14px;
   text-align: left;
-  line-height: 1.4;
+  line-height: var(--ez-leading-snug);
 }
 .ez-pref-icon {
   display: inline-flex;
@@ -378,8 +379,8 @@
 }
 .ez-pref-sub {
   display: block;
-  font-size: 12px;
-  font-weight: 450;
+  font-size: var(--ez-text-caption);
+  font-weight: var(--ez-weight-regular);
   color: var(--ez-subtle-foreground);
 }
 /* A titled block of settings rows in Préférences. */
@@ -445,8 +446,8 @@
   border-radius: 9px;
   background: var(--ez-surface-subtle);
   color: var(--ez-foreground);
-  font-size: 15px;
-  line-height: 1.55;
+  font-size: var(--ez-text-body);
+  line-height: var(--ez-leading-body);
 }
 .ez-pref-chevron {
   flex: none;

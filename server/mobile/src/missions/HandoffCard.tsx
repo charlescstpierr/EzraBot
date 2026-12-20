@@ -5,6 +5,7 @@ import { Button, s } from '../ui';
 import { MissionThread, NewMission, type LeadChoice, type Origin, type Voice } from './Missions';
 import type { MissionDrafts, MissionsClient } from './client';
 import { linkedMission, STATUS } from './present';
+import { T } from '../theme';
 
 export type HandoffProposal = { goal: string; coordinated: boolean; why: string };
 
@@ -54,5 +55,5 @@ export function HandoffCard({ handoff, origin, view, error, leads, drafts, ...ch
 
 const st = StyleSheet.create({
   card: { borderWidth: 1, borderColor: '#dce9d4', backgroundColor: '#f6f8f3', borderRadius: 20, padding: 16, gap: 7, marginTop: 12, width: '100%' },
-  warning: { fontSize: 14, lineHeight: 21, color: '#80601a' },
+  warning: { fontSize: T.subhead.fontSize, lineHeight: T.subhead.lineHeight, color: '#80601a' },
 });

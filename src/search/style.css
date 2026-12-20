@@ -25,7 +25,7 @@
   min-width: 0;
   width: 100%;
   font: inherit;
-  font-size: 15px;
+  font-size: var(--ez-text-body);
   color: var(--ez-foreground);
 }
 .ez-search-field input::placeholder {
@@ -35,7 +35,7 @@
   display: flex;
   align-items: center;
   gap: 6px;
-  font-size: 13px;
+  font-size: var(--ez-text-footnote);
   color: var(--ez-muted-foreground);
 }
 .ez-search-navigation span {
@@ -63,7 +63,7 @@
   color: inherit;
 }
 .ez-search-results p {
-  font-size: 14px;
+  font-size: var(--ez-text-body);
   padding: 10px 4px;
 }
 .ez-search-results .ez-item-text small {

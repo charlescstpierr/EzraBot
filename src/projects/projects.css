@@ -17,7 +17,7 @@
   margin: 0;
 }
 .projects-page p {
-  line-height: 1.6;
+  line-height: var(--ez-leading-reading);
 }
 .projects-page button {
   min-height: 44px;
@@ -26,7 +26,7 @@
   background: var(--ez-surface);
   color: var(--ez-foreground);
   padding: 8px 13px;
-  font-weight: 550;
+  font-weight: var(--ez-weight-semibold);
   cursor: pointer;
 }
 .projects-page button:focus-visible,
@@ -57,7 +57,7 @@
 .projects-path {
   margin: 2px 0 0;
   font-family: monospace;
-  font-size: 13px;
+  font-size: var(--ez-text-footnote);
   color: var(--ez-muted-foreground);
 }
 .projects-page .projects-facts {
@@ -67,7 +67,7 @@
   margin: 0;
   padding: 0;
   list-style: none;
-  font-size: 13px;
+  font-size: var(--ez-text-footnote);
   color: var(--ez-muted-foreground);
 }
 .projects-facts li {
@@ -76,12 +76,12 @@
   gap: 6px;
 }
 .projects-facts code {
-  font-size: 12.5px;
+  font-size: var(--ez-text-caption);
   color: var(--ez-foreground);
 }
 .projects-hint {
   margin: 0;
-  font-size: 13px;
+  font-size: var(--ez-text-footnote);
   color: var(--ez-muted-foreground);
 }
 .projects-actions {
@@ -100,7 +100,7 @@
 .projects-page label {
   display: grid;
   gap: 7px;
-  font-size: 14px;
+  font-size: var(--ez-text-body);
 }
 .projects-page fieldset {
   border: 0;

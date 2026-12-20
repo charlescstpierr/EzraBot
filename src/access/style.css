@@ -3,7 +3,7 @@
   width: fit-content;
   align-items: center;
   gap: 2px;
-  font-size: 13px;
+  font-size: var(--ez-text-footnote);
   color: var(--ez-muted-foreground);
   margin: -14px 0 14px -6px;
   padding: 4px 6px;
@@ -15,31 +15,31 @@
 }
 .modal .ez-access h1 {
   margin: 0 0 12px;
-  font-size: 27px;
-  line-height: 1.17;
-  letter-spacing: -1px;
-  font-weight: 700;
+  font-size: var(--ez-text-title-1);
+  line-height: var(--ez-leading-title);
+  letter-spacing: var(--ez-tracking-title);
+  font-weight: var(--ez-weight-bold);
 }
 .ez-access > p {
   margin: 0;
-  font-size: 15px;
-  line-height: 1.48;
+  font-size: var(--ez-text-body);
+  line-height: var(--ez-leading-body);
   color: var(--ez-foreground);
 }
 .modal .ez-access-bot {
   margin: 14px 0 0;
-  font-size: 13px;
+  font-size: var(--ez-text-footnote);
 }
 .modal .ez-access-bot select {
   min-height: 44px;
   padding: 0 10px;
   border-radius: 12px;
-  font-size: 15px;
+  font-size: var(--ez-text-body);
 }
 .ez-access section h3 {
   margin: 22px 0 2px;
-  font-size: 11px;
-  font-weight: 700;
+  font-size: var(--ez-text-caption);
+  font-weight: var(--ez-weight-bold);
   letter-spacing: 1.2px;
   text-transform: uppercase;
   color: var(--ez-subtle-foreground);
@@ -55,14 +55,14 @@
   gap: 10px;
 }
 .ez-access-head strong {
-  font-size: 15px;
-  font-weight: 650;
+  font-size: var(--ez-text-body);
+  font-weight: var(--ez-weight-semibold);
   overflow-wrap: anywhere;
 }
 .ez-access-state {
   flex: none;
-  font-size: 12px;
-  font-weight: 600;
+  font-size: var(--ez-text-caption);
+  font-weight: var(--ez-weight-semibold);
   padding: 2px 9px;
   border-radius: 999px;
   background: var(--ez-surface-active);
@@ -79,7 +79,7 @@
 }
 .ez-access-status {
   margin: 2px 0 6px;
-  font-size: 13px;
+  font-size: var(--ez-text-footnote);
   color: var(--ez-muted-foreground);
 }
 .ez-access-row dl {
@@ -87,8 +87,8 @@
   grid-template-columns: max-content 1fr;
   gap: 2px 10px;
   margin: 0;
-  font-size: 13px;
-  line-height: 1.45;
+  font-size: var(--ez-text-footnote);
+  line-height: var(--ez-leading-body);
 }
 .ez-access-row dt {
   color: var(--ez-subtle-foreground);
@@ -98,7 +98,7 @@
   overflow-wrap: anywhere;
 }
 .ez-access-where {
-  font-weight: 550;
+  font-weight: var(--ez-weight-semibold);
 }
 .ez-access-where[data-where="remote"] {
   color: var(--ez-accent-foreground);
@@ -112,15 +112,15 @@
 }
 .ez-access-where[data-where="none"] {
   color: var(--ez-subtle-foreground);
-  font-weight: 400;
+  font-weight: var(--ez-weight-regular);
 }
 .modal .ez-access-control {
   display: inline-flex;
   align-items: center;
   gap: 2px;
   margin-top: 8px;
-  font-size: 13px;
-  font-weight: 600;
+  font-size: var(--ez-text-footnote);
+  font-weight: var(--ez-weight-semibold);
   color: var(--ez-foreground);
   padding: 0;
 }
@@ -129,7 +129,7 @@
 }
 .modal small.ez-access-control {
   color: var(--ez-subtle-foreground);
-  font-weight: 400;
+  font-weight: var(--ez-weight-regular);
 }
 .ez-access section > small {
   margin-top: 8px;
@@ -144,7 +144,7 @@
   }
   .modal .ez-access-back {
     margin-top: -20px;
-    font-size: 13px;
+    font-size: var(--ez-text-footnote);
   }
   .modal button.ez-access-control {
     margin-top: 2px;

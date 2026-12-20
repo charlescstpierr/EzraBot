@@ -13,7 +13,7 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  font-size: 13px;
+  font-size: var(--ez-text-footnote);
   color: var(--ez-muted-foreground);
 }
 .needs-you-page .ez-filter select {

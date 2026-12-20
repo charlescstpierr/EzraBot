@@ -6,6 +6,7 @@ import type { MissionCommand, MissionDrafts, MissionPage, MissionsClient } from 
 import { Coordination } from './Coordination';
 import { useMissionFollowup } from './use-followup';
 import { attemptTitle, backTarget, defaultLead, draftKey, group, latestReview, latestWork, lines, minoSays, plain, STATUS, tokens } from './present';
+import { T } from '../theme';
 
 export type Voice = { name: string; shape: string; color: string };
 /** A bot the person may choose as the lead of a coordinated mission: a real bot of the app, never Mino itself. */
@@ -426,30 +427,30 @@ const BUSY: ReadonlySet<AttemptView['state']> = new Set(['queued', 'running', 'v
 const st = StyleSheet.create({
   content: { paddingRight: 10 },
   mino: { flexDirection: 'row', gap: 12, alignItems: 'flex-start', marginVertical: 16, padding: 16, backgroundColor: '#f6f8f3', borderRadius: 20 },
-  voiceName: { fontSize: 12, lineHeight: 18, fontWeight: '600', color: '#53743b', marginBottom: 4 },
+  voiceName: { fontSize: T.caption.fontSize, lineHeight: T.caption.lineHeight, fontWeight: '600', color: '#53743b', marginBottom: 4 },
   row: { flexDirection: 'row', alignItems: 'center', gap: 12, padding: 16, marginTop: 10, borderWidth: 1, borderRadius: 20, borderColor: '#e5e5e5', backgroundColor: '#fff' },
-  rowTitle: { fontSize: 15, fontWeight: '600', color: '#000', flexShrink: 1 },
-  pill: { fontSize: 11, fontWeight: '500', flexShrink: 0, color: '#626262', borderWidth: 1, borderColor: '#e5e5e5', backgroundColor: '#f7f7f7', borderRadius: 14, paddingHorizontal: 10, paddingVertical: 5, overflow: 'hidden' },
+  rowTitle: { fontSize: T.subhead.fontSize, fontWeight: '600', color: '#000', flexShrink: 1 },
+  pill: { fontSize: T.caption.fontSize, fontWeight: '600', flexShrink: 0, color: '#626262', borderWidth: 1, borderColor: '#e5e5e5', backgroundColor: '#f7f7f7', borderRadius: 14, paddingHorizontal: 10, paddingVertical: 5, overflow: 'hidden' },
   pillStrong: { backgroundColor: '#fff6df', borderColor: '#f0e0b8', color: '#80601a' },
   pillDone: { backgroundColor: '#f0f7ec', borderColor: '#dce9d4', color: '#49653a' },
   head: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 10 },
   back: { minHeight: 40, justifyContent: 'center' },
-  backText: { fontSize: 14, fontWeight: '500', color: '#626262' },
+  backText: { fontSize: T.subhead.fontSize, fontWeight: '600', color: '#626262' },
   goalBox: { borderWidth: 1, borderColor: '#e5e5e5', backgroundColor: '#fafafa', borderRadius: 20, padding: 16, gap: 7, marginTop: 8 },
   goal: { minHeight: 96, textAlignVertical: 'top' },
   live: { borderLeftWidth: 2, borderColor: '#85bd56', backgroundColor: '#f6f8f3', padding: 14, borderRadius: 12, marginTop: 14, gap: 4 },
   card: { borderWidth: 1, borderColor: '#e5e5e5', borderRadius: 20, padding: 16, marginTop: 16, gap: 6 },
   attempt: { borderTopWidth: StyleSheet.hairlineWidth, borderColor: '#e5e5e5', paddingVertical: 14, gap: 8 },
   line: { flexDirection: 'row', gap: 8, alignItems: 'flex-start' },
-  icon: { width: 16, fontSize: 13, lineHeight: 19, color: '#000', textAlign: 'center' },
-  mono: { fontFamily: 'monospace', fontSize: 12, lineHeight: 19, color: '#000' },
+  icon: { width: 16, fontSize: T.footnote.fontSize, lineHeight: T.footnote.lineHeight, color: '#000', textAlign: 'center' },
+  mono: { fontFamily: 'monospace', fontSize: T.caption.fontSize, lineHeight: T.caption.lineHeight, color: '#000' },
   chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginVertical: 8 },
   chip: { borderWidth: 1, borderColor: '#e2e2e2', borderRadius: 22, paddingHorizontal: 15, paddingVertical: 11, minHeight: 44, justifyContent: 'center' },
   chipOn: { backgroundColor: '#202020', borderColor: '#202020' },
   leadChip: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   banner: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 6 },
-  chipText: { fontSize: 14, fontWeight: '600', color: '#000' },
+  chipText: { fontSize: T.subhead.fontSize, fontWeight: '600', color: '#000' },
   composer: { flexDirection: 'row', alignItems: 'flex-end', borderWidth: 1, borderColor: '#e5e5e5', backgroundColor: '#fafafa', borderRadius: 22, paddingLeft: 14, paddingRight: 4, paddingVertical: 2, gap: 6 },
-  noteInput: { flex: 1, minHeight: 44, maxHeight: 120, fontSize: 16, color: '#000', paddingVertical: 12 },
-  warning: { fontSize: 14, lineHeight: 21, color: '#80601a', backgroundColor: '#fff8e8', borderRadius: 12, padding: 12, marginVertical: 8 },
+  noteInput: { flex: 1, minHeight: 44, maxHeight: 120, fontSize: T.body.fontSize, color: '#000', paddingVertical: 12 },
+  warning: { fontSize: T.subhead.fontSize, lineHeight: T.subhead.lineHeight, color: '#80601a', backgroundColor: '#fff8e8', borderRadius: 12, padding: 12, marginVertical: 8 },
 });

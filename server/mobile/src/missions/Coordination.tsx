@@ -6,6 +6,7 @@ import type { MissionCommand } from './client';
 import { budgetLine, coordinationActions, decisionOutcome, decisionTitle, decisionWhy, leadSays, minoCoordinationSays, plain, STATUS } from './present';
 import type { Voice } from './Missions';
 import type { MissionFollowup } from './use-followup';
+import { T } from '../theme';
 
 const checkText = (check: CheckView | null, command: string[] | null) => !command ? 'Aucun contrôle configuré' : !check ? 'Contrôle non lancé'
   : check.error ? check.error : check.exitCode === 0 ? `✓ « ${check.command.join(' ')} » réussit` : `✗ « ${check.command.join(' ')} » échoue (code ${check.exitCode})`;
@@ -149,25 +150,25 @@ export function Coordination({ m, projectName, busy, message, act, open, back, i
 }
 
 const st = StyleSheet.create({
-  error: { color: '#80601a', backgroundColor: '#fff8e8', borderRadius: 12, padding: 12, marginVertical: 8, fontSize: 14, lineHeight: 21 },
+  error: { color: '#80601a', backgroundColor: '#fff8e8', borderRadius: 12, padding: 12, marginVertical: 8, fontSize: T.subhead.fontSize, lineHeight: T.subhead.lineHeight },
   head: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 10 },
   back: { minHeight: 40, justifyContent: 'center' },
-  backText: { fontSize: 14, fontWeight: '500', color: '#626262' },
+  backText: { fontSize: T.subhead.fontSize, fontWeight: '600', color: '#626262' },
   voice: { flexDirection: 'row', gap: 12, alignItems: 'flex-start', marginVertical: 16, padding: 16, backgroundColor: '#f6f8f3', borderRadius: 20 },
-  voiceName: { fontSize: 12, lineHeight: 18, fontWeight: '600', color: '#53743b', marginBottom: 4 },
+  voiceName: { fontSize: T.caption.fontSize, lineHeight: T.caption.lineHeight, fontWeight: '600', color: '#53743b', marginBottom: 4 },
   box: { borderWidth: 1, borderColor: '#e5e5e5', backgroundColor: '#fafafa', borderRadius: 20, padding: 16, gap: 7, marginTop: 8 },
   goal: { minHeight: 96, textAlignVertical: 'top' },
   live: { borderLeftWidth: 2, borderColor: '#85bd56', backgroundColor: '#f6f8f3', padding: 14, borderRadius: 12, marginTop: 14, gap: 4 },
   card: { borderWidth: 1, borderColor: '#e5e5e5', borderRadius: 20, padding: 16, marginTop: 16, gap: 6 },
   proof: { borderTopWidth: StyleSheet.hairlineWidth, borderColor: '#e5e5e5', paddingVertical: 8, gap: 2 },
   row: { flexDirection: 'row', alignItems: 'center', gap: 12, padding: 16, marginTop: 10, borderWidth: 1, borderRadius: 20, borderColor: '#e5e5e5', backgroundColor: '#fff' },
-  rowTitle: { fontSize: 15, fontWeight: '600', color: '#000', flexShrink: 1 },
-  pill: { fontSize: 11, fontWeight: '500', flexShrink: 0, color: '#626262', borderWidth: 1, borderColor: '#e5e5e5', backgroundColor: '#f7f7f7', borderRadius: 14, paddingHorizontal: 10, paddingVertical: 5, overflow: 'hidden' },
+  rowTitle: { fontSize: T.subhead.fontSize, fontWeight: '600', color: '#000', flexShrink: 1 },
+  pill: { fontSize: T.caption.fontSize, fontWeight: '600', flexShrink: 0, color: '#626262', borderWidth: 1, borderColor: '#e5e5e5', backgroundColor: '#f7f7f7', borderRadius: 14, paddingHorizontal: 10, paddingVertical: 5, overflow: 'hidden' },
   pillStrong: { backgroundColor: '#fff6df', borderColor: '#f0e0b8', color: '#80601a' },
   pillDone: { backgroundColor: '#f0f7ec', borderColor: '#dce9d4', color: '#49653a' },
   decision: { borderTopWidth: StyleSheet.hairlineWidth, borderColor: '#e5e5e5', paddingVertical: 12, gap: 4 },
   decisionHead: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   refused: { color: '#80601a' },
   composer: { flexDirection: 'row', alignItems: 'flex-end', borderWidth: 1, borderColor: '#e5e5e5', backgroundColor: '#fafafa', borderRadius: 22, paddingLeft: 14, paddingRight: 4, paddingVertical: 2, gap: 6 },
-  noteInput: { flex: 1, minHeight: 44, maxHeight: 120, fontSize: 16, color: '#000', paddingVertical: 12 },
+  noteInput: { flex: 1, minHeight: 44, maxHeight: 120, fontSize: T.body.fontSize, color: '#000', paddingVertical: 12 },
 });

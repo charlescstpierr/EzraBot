@@ -65,10 +65,53 @@
   --ez-float-shadow: none;
   --ez-scrim: #000000b0;
 }
+/*
+ * Apple draws the text in SF, its system font. Elsewhere the app ships Inter (SIL OFL 1.1, server/assets/fonts/OFL.txt),
+ * the free font closest to SF, served by the app itself: no network call. One variable file holds 400, 600 and 700, and
+ * its optical size draws the titles tighter, as SF Display does.
+ */
+@font-face {
+  font-family: Inter;
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url("/assets/fonts/InterVariable.woff2") format("woff2");
+}
+@font-face {
+  font-family: Inter;
+  font-style: italic;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url("/assets/fonts/InterVariable-Italic.woff2") format("woff2");
+}
 :root {
   /* Muse shapes: soft cards and bubbles, pill fields and bars. */
   --ez-radius-card: 20px;
   --ez-radius-pill: 999px;
+  /*
+   * Muse type: the iOS text styles. The PC body is 15px, not iOS's 17: a screen read at arm's length holds denser lists,
+   * and 15px is the size iOS 17pt has once viewing distance is counted. Mobile (server/mobile/src/theme.ts) keeps 17.
+   */
+  --ez-text-large-title: 34px;
+  --ez-text-title-1: 28px;
+  --ez-text-title-2: 22px;
+  --ez-text-title-3: 20px;
+  --ez-text-headline: 17px;
+  --ez-text-body: 15px;
+  --ez-text-subhead: 15px;
+  --ez-text-footnote: 13px;
+  --ez-text-caption: 12px;
+  /* « Agrandir le texte »: messages, documents and Carnet one step above the body. */
+  --ez-text-body-large: 18px;
+  --ez-weight-regular: 400;
+  --ez-weight-semibold: 600;
+  --ez-weight-bold: 700;
+  --ez-leading-title: 1.2;
+  --ez-leading-snug: 1.35;
+  --ez-leading-body: 1.5;
+  --ez-leading-reading: 1.65;
+  --ez-tracking-title: -0.02em;
+  --ez-tracking-heading: -0.01em;
   font-family:
     -apple-system, BlinkMacSystemFont, "SF Pro Text", Inter, system-ui,
     "Segoe UI", sans-serif;
@@ -76,8 +119,8 @@
   color: var(--ez-foreground);
   background: var(--ez-background);
   font-synthesis: none;
-  font-weight: 400;
-  font-size: 14px;
+  font-weight: var(--ez-weight-regular);
+  font-size: var(--ez-text-body);
 }
 * {
   box-sizing: border-box;
@@ -183,8 +226,8 @@ main > header {
   flex: none;
 }
 .header-left > strong {
-  font-size: 15px;
-  font-weight: 650;
+  font-size: var(--ez-text-body);
+  font-weight: var(--ez-weight-semibold);
 }
 /* Over a thread the floating mascot stands for the Bot: the bar keeps its buttons and loses its line. */
 main > header.on-thread {
@@ -217,16 +260,16 @@ main > header.on-thread {
   text-align: center;
 }
 .eyebrow {
-  font-size: 9px;
+  font-size: var(--ez-text-caption);
   letter-spacing: 2px;
   color: var(--ez-subtle-foreground);
-  font-weight: 600;
+  font-weight: var(--ez-weight-semibold);
   display: flex;
   align-items: center;
   gap: 9px;
 }
 .tiny-spark {
-  font-size: 15px;
+  font-size: var(--ez-text-body);
   color: var(--ez-subtle-foreground);
 }
 .mascot {
@@ -269,14 +312,14 @@ main > header.on-thread {
   }
 }
 .welcome h1 {
-  font-size: 37px;
-  font-weight: 530;
-  letter-spacing: -1.7px;
+  font-size: var(--ez-text-large-title);
+  font-weight: var(--ez-weight-semibold);
+  letter-spacing: var(--ez-tracking-title);
   margin: 9px 0 15px;
 }
 .welcome > p {
-  font-size: 14px;
-  line-height: 1.9;
+  font-size: var(--ez-text-body);
+  line-height: var(--ez-leading-reading);
   color: var(--ez-subtle-foreground);
   margin: 0;
 }
@@ -309,8 +352,8 @@ main > header.on-thread {
   color: var(--ez-subtle-foreground);
 }
 .suggestions span {
-  font-size: 11px;
-  line-height: 1.5;
+  font-size: var(--ez-text-caption);
+  line-height: var(--ez-leading-body);
   flex-basis: calc(100% - 30px);
   padding-top: 1px;
 }
@@ -323,7 +366,7 @@ main > header.on-thread {
 }
 .welcome-note {
   color: var(--ez-subtle-foreground);
-  font-size: 9px;
+  font-size: var(--ez-text-caption);
   margin-top: 29px;
   display: flex;
   gap: 7px;
@@ -361,13 +404,13 @@ main > header.on-thread {
   background: transparent;
   color: inherit;
   padding: 5px 0;
-  font-size: 13px;
+  font-size: var(--ez-text-footnote);
 }
 .composer textarea::placeholder {
   color: var(--ez-subtle-foreground);
 }
 .mention {
-  font-size: 23px;
+  font-size: var(--ez-text-title-2);
   color: var(--ez-subtle-foreground);
   padding: 2px;
 }
@@ -400,7 +443,7 @@ main > header.on-thread {
 .composer-note {
   display: flex;
   justify-content: space-between;
-  font-size: 9px;
+  font-size: var(--ez-text-caption);
   color: var(--ez-subtle-foreground);
   padding: 12px 7px 10px;
 }
@@ -415,7 +458,7 @@ main > header.on-thread {
   background: var(--ez-surface);
   display: flex;
   gap: 7px;
-  font-size: 11px;
+  font-size: var(--ez-text-caption);
   box-shadow: var(--ez-float-shadow);
   white-space: nowrap;
 }
@@ -426,13 +469,13 @@ main > header.on-thread {
 }
 .date-divider {
   text-align: center;
-  font-size: 10px;
+  font-size: var(--ez-text-caption);
   color: var(--ez-subtle-foreground);
   margin: 0 0 35px;
 }
 .message {
-  font-size: 16px;
-  line-height: 1.65;
+  font-size: var(--ez-text-headline);
+  line-height: var(--ez-leading-reading);
   margin-bottom: 30px;
   animation: enter 0.2s ease;
 }
@@ -451,14 +494,14 @@ main > header.on-thread {
   display: flex;
   gap: 8px;
   align-items: center;
-  font-size: 11px;
+  font-size: var(--ez-text-caption);
   margin-bottom: 10px;
 }
 .author strong {
-  font-weight: 550;
+  font-weight: var(--ez-weight-semibold);
 }
 .author time {
-  font-size: 9px;
+  font-size: var(--ez-text-caption);
   color: var(--ez-subtle-foreground);
 }
 .markdown {
@@ -484,7 +527,7 @@ main > header.on-thread {
 pre {
   overflow: auto;
   max-height: 300px;
-  font-size: 12px;
+  font-size: var(--ez-text-caption);
   background: var(--ez-surface-hover);
   padding: 12px;
   border-radius: 8px;
@@ -514,7 +557,7 @@ pre {
   background: var(--ez-surface-subtle);
 }
 .card-label {
-  font-size: 9px;
+  font-size: var(--ez-text-caption);
   color: var(--ez-subtle-foreground);
   letter-spacing: 1.4px;
   display: flex;
@@ -522,12 +565,12 @@ pre {
   gap: 7px;
 }
 .mission-card h3 {
-  font-size: 15px;
-  font-weight: 550;
-  line-height: 1.6;
+  font-size: var(--ez-text-body);
+  font-weight: var(--ez-weight-semibold);
+  line-height: var(--ez-leading-reading);
 }
 .mission-card p {
-  font-size: 12px;
+  font-size: var(--ez-text-caption);
   color: var(--ez-subtle-foreground);
 }
 .black,
@@ -539,8 +582,8 @@ pre {
   border-radius: var(--ez-radius-pill);
   min-height: 42px;
   padding: 11px 16px;
-  font-size: 12px;
-  font-weight: 550;
+  font-size: var(--ez-text-caption);
+  font-weight: var(--ez-weight-semibold);
 }
 .black {
   background: var(--ez-primary);
@@ -569,11 +612,11 @@ pre {
 .document-row strong,
 .document-row small {
   display: block;
-  font-size: 12px;
+  font-size: var(--ez-text-caption);
 }
 .document-row small {
   color: var(--ez-subtle-foreground);
-  font-size: 10px;
+  font-size: var(--ez-text-caption);
   margin-top: 4px;
 }
 .document-row > svg:last-child {
@@ -583,7 +626,7 @@ pre {
   display: flex;
   align-items: center;
   gap: 9px;
-  font-size: 12px;
+  font-size: var(--ez-text-caption);
   color: var(--ez-subtle-foreground);
 }
 .working button {
@@ -591,7 +634,7 @@ pre {
   display: flex;
   align-items: center;
   gap: 6px;
-  font-size: 11px;
+  font-size: var(--ez-text-caption);
 }
 .pulse {
   background: var(--ez-accent);
@@ -609,7 +652,7 @@ pre {
   border: 1px solid
     color-mix(in srgb, var(--ez-warning) 35%, var(--ez-warning-surface));
   border-radius: var(--ez-radius-card);
-  font-size: 14px;
+  font-size: var(--ez-text-body);
   gap: 10px;
   display: flex;
   align-items: center;
@@ -623,15 +666,15 @@ pre {
   flex: 1;
 }
 .app-page :where(h1) {
-  font-size: 27px;
-  line-height: 1.17;
-  letter-spacing: -1px;
-  font-weight: 700;
+  font-size: var(--ez-text-title-1);
+  line-height: var(--ez-leading-title);
+  letter-spacing: var(--ez-tracking-title);
+  font-weight: var(--ez-weight-bold);
 }
 .app-page :where(h2) {
-  font-size: 20px;
-  line-height: 1.25;
-  letter-spacing: -0.5px;
+  font-size: var(--ez-text-title-3);
+  line-height: var(--ez-leading-title);
+  letter-spacing: var(--ez-tracking-heading);
 }
 .page-heading {
   display: flex;
@@ -641,15 +684,15 @@ pre {
   margin-bottom: 35px;
 }
 .page-heading h1 {
-  font-size: 29px;
-  letter-spacing: -1px;
-  font-weight: 550;
+  font-size: var(--ez-text-title-1);
+  letter-spacing: var(--ez-tracking-title);
+  font-weight: var(--ez-weight-semibold);
   margin: 14px 0;
 }
 .page-heading p {
-  font-size: 13px;
+  font-size: var(--ez-text-footnote);
   color: var(--ez-subtle-foreground);
-  line-height: 1.7;
+  line-height: var(--ez-leading-reading);
 }
 .project-grid {
   display: grid;
@@ -670,20 +713,20 @@ pre {
 }
 .project-card h3 {
   margin: 0;
-  font-size: 16px;
-  font-weight: 550;
+  font-size: var(--ez-text-headline);
+  font-weight: var(--ez-weight-semibold);
 }
 .project-card code {
-  font-size: 10px;
+  font-size: var(--ez-text-caption);
   color: var(--ez-subtle-foreground);
   overflow-wrap: anywhere;
 }
 .project-card small {
-  font-size: 10px;
+  font-size: var(--ez-text-caption);
   color: var(--ez-subtle-foreground);
 }
 .project-card button {
-  font-size: 11px;
+  font-size: var(--ez-text-caption);
   border-top: 1px solid var(--ez-border);
   width: 100%;
   padding: 17px 0 0;
@@ -701,13 +744,13 @@ pre {
   text-align: center;
 }
 .empty h3 {
-  font-size: 17px;
-  font-weight: 500;
+  font-size: var(--ez-text-headline);
+  font-weight: var(--ez-weight-semibold);
   color: var(--ez-muted-foreground);
   margin: 23px 0 5px;
 }
 .empty p {
-  font-size: 12px;
+  font-size: var(--ez-text-caption);
   margin-bottom: 25px;
 }
 .list-row {
@@ -729,12 +772,12 @@ pre {
   flex: 1;
 }
 .list-row strong {
-  font-size: 14px;
-  font-weight: 500;
+  font-size: var(--ez-text-body);
+  font-weight: var(--ez-weight-semibold);
   display: block;
 }
 .list-row small {
-  font-size: 10px;
+  font-size: var(--ez-text-caption);
   color: var(--ez-subtle-foreground);
   display: block;
   margin-top: 7px;
@@ -743,7 +786,7 @@ pre {
   padding: 5px 8px;
   background: var(--ez-surface-hover);
   border-radius: var(--ez-radius-pill);
-  font-size: 9px;
+  font-size: var(--ez-text-caption);
   color: var(--ez-subtle-foreground);
   white-space: nowrap;
 }
@@ -772,7 +815,7 @@ pre {
   align-items: center;
   gap: 8px;
   margin: 0 0 14px;
-  font-size: 13px;
+  font-size: var(--ez-text-footnote);
   color: var(--ez-muted-foreground);
 }
 .publication-meta svg {
@@ -792,8 +835,8 @@ pre {
 }
 .publication-body :is(h1, h2, h3, h4) {
   margin: 16px 0 6px;
-  font-size: 18px;
-  font-weight: 600;
+  font-size: var(--ez-text-headline);
+  font-weight: var(--ez-weight-semibold);
 }
 .publication .actions,
 .carnet-empty {
@@ -810,8 +853,8 @@ pre {
   gap: 8px;
   padding: 8px 13px;
   border-radius: 12px;
-  font-size: 14px;
-  font-weight: 600;
+  font-size: var(--ez-text-body);
+  font-weight: var(--ez-weight-semibold);
 }
 .carnet-empty {
   padding: 15px;
@@ -833,8 +876,8 @@ pre {
       .publication-body > .markdown,
       .ez-text-preview
     ) {
-    font-size: 18px;
-    line-height: 1.6;
+    font-size: var(--ez-text-body-large);
+    line-height: var(--ez-leading-reading);
   }
   :root[data-text-size="large"]
     :is(
@@ -844,19 +887,19 @@ pre {
       .publication-body > .markdown
     )
     :is(h1, h2, h3, h4) {
-    line-height: 1.3;
+    line-height: var(--ez-leading-snug);
   }
   :root[data-text-size="large"]
     :is(.ez-chat-message, .ez-chat-bubble)
     > .markdown
     .code-block {
-    font-size: 15px;
+    font-size: var(--ez-text-body);
   }
   :root[data-text-size="large"] .ez-doc-reader > .markdown .code-block {
-    font-size: 13px;
+    font-size: var(--ez-text-footnote);
   }
   :root[data-text-size="large"] .publication-body > .markdown .code-block {
-    font-size: 14px;
+    font-size: var(--ez-text-body);
   }
   :root[data-text-size="large"]
     :is(
@@ -866,7 +909,7 @@ pre {
       .publication-body > .markdown
     )
     pre {
-    font-size: 18px;
+    font-size: var(--ez-text-body-large);
   }
   :root[data-text-size="large"] .ez-doc-reader > .markdown :is(h2, h3, h4),
   :root[data-text-size="large"]
@@ -906,11 +949,11 @@ pre {
   flex-direction: column;
   align-items: center;
   padding: 10px 7px;
-  font-size: 10px;
+  font-size: var(--ez-text-caption);
   gap: 7px;
 }
 .bot-fan small {
-  font-size: 9px;
+  font-size: var(--ez-text-caption);
   color: var(--ez-subtle-foreground);
   padding: 13px 0 5px;
 }
@@ -943,28 +986,28 @@ pre {
   right: 12px;
 }
 .modal h2 {
-  font-size: 25px;
-  letter-spacing: -0.7px;
-  font-weight: 550;
-  line-height: 1.3;
+  font-size: var(--ez-text-title-2);
+  letter-spacing: var(--ez-tracking-heading);
+  font-weight: var(--ez-weight-semibold);
+  line-height: var(--ez-leading-snug);
   margin-top: 20px;
 }
 .modal h3 {
-  font-size: 15px;
-  font-weight: 550;
+  font-size: var(--ez-text-body);
+  font-weight: var(--ez-weight-semibold);
   margin-top: 25px;
 }
 .modal > p,
 .modal form > p {
   color: var(--ez-subtle-foreground);
-  font-size: 12px;
-  line-height: 1.8;
+  font-size: var(--ez-text-caption);
+  line-height: var(--ez-leading-reading);
 }
 .modal small {
-  font-size: 10px;
+  font-size: var(--ez-text-caption);
   color: var(--ez-subtle-foreground);
   display: block;
-  line-height: 1.8;
+  line-height: var(--ez-leading-reading);
   overflow-wrap: anywhere;
   margin-top: 15px;
 }
@@ -975,8 +1018,8 @@ pre {
 }
 .modal label {
   display: block;
-  font-size: 11px;
-  font-weight: 550;
+  font-size: var(--ez-text-caption);
+  font-weight: var(--ez-weight-semibold);
   margin: 20px 0;
   color: var(--ez-muted-foreground);
 }
@@ -990,7 +1033,7 @@ pre {
   margin-top: 8px;
   background: var(--ez-surface-subtle);
   color: var(--ez-foreground);
-  font-weight: 400;
+  font-weight: var(--ez-weight-regular);
 }
 .modal input:focus,
 .modal textarea:focus,
@@ -1001,7 +1044,7 @@ pre {
   min-height: 125px;
   border-radius: var(--ez-radius-card);
   resize: vertical;
-  line-height: 1.7;
+  line-height: var(--ez-leading-reading);
 }
 .modal input[type="color"] {
   height: 45px;
@@ -1023,13 +1066,13 @@ pre {
   display: flex;
   gap: 20px;
   justify-content: space-between;
-  font-size: 11px;
+  font-size: var(--ez-text-caption);
 }
 .info-row span {
   color: var(--ez-subtle-foreground);
 }
 .info-row code {
-  font-size: 10px;
+  font-size: var(--ez-text-caption);
   overflow-wrap: anywhere;
 }
 .memory {
@@ -1038,7 +1081,7 @@ pre {
   align-items: center;
   padding: 8px 0;
   border-bottom: 1px solid var(--ez-border);
-  font-size: 12px;
+  font-size: var(--ez-text-caption);
 }
 .memory span {
   flex: 1;
@@ -1051,7 +1094,7 @@ pre {
 }
 .modal details {
   border-bottom: 1px solid var(--ez-border);
-  font-size: 12px;
+  font-size: var(--ez-text-caption);
   padding: 16px 0;
 }
 .modal summary {
@@ -1085,7 +1128,8 @@ pre {
     padding-bottom: 80px;
   }
   .welcome h1 {
-    font-size: 42px;
+    font-size: var(--ez-text-large-title);
+  letter-spacing: var(--ez-tracking-title);
   }
   .suggestions {
     margin-top: 50px;
@@ -1096,7 +1140,8 @@ pre {
     padding: 35px 25px 20px;
   }
   .welcome h1 {
-    font-size: 30px;
+    font-size: var(--ez-text-title-1);
+  letter-spacing: var(--ez-tracking-title);
   }
   .suggestions {
     gap: 8px;
@@ -1106,7 +1151,7 @@ pre {
     gap: 8px;
   }
   .suggestions span {
-    font-size: 10px;
+    font-size: var(--ez-text-caption);
   }
   .composer-area {
     width: calc(100% - 40px);
@@ -1153,15 +1198,16 @@ pre {
     justify-content: center;
   }
   .eyebrow {
-    font-size: 8px;
+    font-size: var(--ez-text-caption);
     letter-spacing: 1.3px;
   }
   .welcome h1 {
-    font-size: 29px;
+    font-size: var(--ez-text-title-1);
+  letter-spacing: var(--ez-tracking-title);
     margin-top: 10px;
   }
   .welcome > p {
-    font-size: 12px;
+    font-size: var(--ez-text-caption);
   }
   .suggestions {
     flex-direction: column;
@@ -1178,7 +1224,7 @@ pre {
     gap: 13px;
   }
   .suggestions span {
-    font-size: 11px;
+    font-size: var(--ez-text-caption);
     flex-basis: auto;
   }
   .suggestions svg:last-child {
@@ -1187,7 +1233,7 @@ pre {
     transform: rotate(90deg);
   }
   .welcome-note {
-    font-size: 8px;
+    font-size: var(--ez-text-caption);
   }
   .composer-area {
     width: calc(100% - 28px);
@@ -1199,11 +1245,11 @@ pre {
     min-height: 56px;
   }
   .composer textarea {
-    font-size: 13px;
+    font-size: var(--ez-text-footnote);
   }
   .composer-note {
     justify-content: center;
-    font-size: 8px;
+    font-size: var(--ez-text-caption);
     gap: 0;
     padding-bottom: 12px;
   }
@@ -1214,7 +1260,7 @@ pre {
     padding: 25px 20px 10px;
   }
   .message {
-    font-size: 16px;
+    font-size: var(--ez-text-headline);
   }
   .message.user {
     max-width: 90%;
@@ -1223,10 +1269,12 @@ pre {
     padding: 17px 13px;
   }
   .app-page :where(h1) {
-    font-size: 23px;
+    font-size: var(--ez-text-title-2);
+  letter-spacing: var(--ez-tracking-heading);
   }
   .page-heading h1 {
-    font-size: 27px;
+    font-size: var(--ez-text-title-1);
+  letter-spacing: var(--ez-tracking-title);
   }
   .modal-backdrop {
     padding: 12px;
@@ -1236,19 +1284,20 @@ pre {
     border-radius: 20px;
   }
   .modal h2 {
-    font-size: 23px;
+    font-size: var(--ez-text-title-2);
+  letter-spacing: var(--ez-tracking-heading);
   }
   .list-row {
     gap: 10px;
   }
   .list-row strong {
-    font-size: 12px;
+    font-size: var(--ez-text-caption);
   }
   .list-row > svg:last-child {
     display: none;
   }
   .list-row .badge {
-    font-size: 8px;
+    font-size: var(--ez-text-caption);
   }
   .row-symbol {
     padding: 9px;
@@ -1256,7 +1305,7 @@ pre {
   .error {
     width: calc(100% - 26px);
     margin-top: 12px;
-    font-size: 14px;
+    font-size: var(--ez-text-body);
   }
   .composer-area {
     padding-bottom: env(safe-area-inset-bottom);
@@ -1448,8 +1497,8 @@ pre {
 .theme-switch button {
   min-height: 34px;
   border-radius: var(--ez-radius-pill);
-  font-size: 12px;
-  font-weight: 550;
+  font-size: var(--ez-text-caption);
+  font-weight: var(--ez-weight-semibold);
   color: var(--ez-muted-foreground);
 }
 .theme-switch button:hover {
@@ -1512,7 +1561,7 @@ pre {
 }
 .modal .profile-feedback {
   margin-top: 12px;
-  font-size: 12px;
+  font-size: var(--ez-text-caption);
   color: var(--ez-muted-foreground);
 }
 .modal .profile-feedback-error {

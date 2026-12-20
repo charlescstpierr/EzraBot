@@ -10,6 +10,7 @@ import { ACCESS_KEY_FALLBACK, confirmedAcquire, type Prepared } from './access-k
 import { passkeys } from './passkey';
 import type { MobileBot, PhoneBrowserGesture } from './generated/mobile-protocol';
 import { Button, s } from './ui';
+import { T } from './theme';
 
 const LIST_MS = 5_000;
 const SLOW_LIST_MS = 30_000;
@@ -277,12 +278,12 @@ const styles = StyleSheet.create({
   bar: { paddingHorizontal: 16, paddingTop: 6, gap: 6 },
   barRow: { flexDirection: 'row', alignItems: 'center', gap: 12, borderWidth: 1, borderColor: '#e5e5e5', borderRadius: 18, paddingVertical: 8, paddingHorizontal: 12, backgroundColor: '#fafafa' },
   keyRow: { flexDirection: 'column', alignItems: 'stretch' },
-  barTitle: { fontSize: 15, fontWeight: '600', color: '#111' },
+  barTitle: { fontSize: T.subhead.fontSize, fontWeight: '600', color: '#111' },
   page: { flex: 1, backgroundColor: '#fff', paddingHorizontal: 12, width: '100%', maxWidth: 900, alignSelf: 'center' },
   status: { marginVertical: 8 },
   frame: { width: '100%', aspectRatio: 1280 / 800, backgroundColor: '#111', borderRadius: 12, overflow: 'hidden', justifyContent: 'center' },
   keys: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 12 },
   key: { minWidth: 56, minHeight: 44, paddingHorizontal: 12, borderRadius: 12, borderWidth: 1, borderColor: '#d4d4d4', alignItems: 'center', justifyContent: 'center' },
-  keyText: { fontSize: 16, color: '#111' },
-  input: { minHeight: 44, borderWidth: 1, borderColor: '#d4d4d4', borderRadius: 12, paddingHorizontal: 12, fontSize: 16, color: '#111' },
+  keyText: { fontSize: T.body.fontSize, color: '#111' },
+  input: { minHeight: 44, borderWidth: 1, borderColor: '#d4d4d4', borderRadius: 12, paddingHorizontal: 12, fontSize: T.body.fontSize, color: '#111' },
 });

@@ -23,7 +23,7 @@
   border: 1px solid var(--ez-border);
   border-radius: 10px;
   padding: 10px 12px;
-  font-size: 13px;
+  font-size: var(--ez-text-footnote);
   color: var(--ez-muted-foreground);
 }
 .ez-tools-list li strong {
@@ -34,8 +34,8 @@
 }
 .ez-tools small {
   display: block;
-  font-size: 12px;
-  line-height: 1.6;
+  font-size: var(--ez-text-caption);
+  line-height: var(--ez-leading-reading);
   color: var(--ez-subtle-foreground);
 }
 .ez-tools fieldset {
@@ -45,7 +45,7 @@
   min-width: 0;
 }
 .ez-tools legend {
-  font-weight: 550;
+  font-weight: var(--ez-weight-semibold);
   padding: 0;
   margin-bottom: 8px;
 }
@@ -77,7 +77,7 @@
 .ez-tools-card dl div {
   display: flex;
   gap: 10px;
-  font-size: 13px;
+  font-size: var(--ez-text-footnote);
 }
 .ez-tools-card dt {
   width: 72px;
@@ -87,28 +87,28 @@
 .ez-tools-card dd {
   margin: 0;
   color: var(--ez-foreground);
-  font-weight: 550;
+  font-weight: var(--ez-weight-semibold);
 }
 .ez-tools-arguments {
   background: var(--ez-surface-hover);
   border-radius: 9px;
   padding: 10px 12px;
-  font-size: 12px;
-  line-height: 1.55;
+  font-size: var(--ez-text-caption);
+  line-height: var(--ez-leading-body);
   white-space: pre-wrap;
   max-height: 260px;
   overflow: auto;
   margin: 0;
 }
 .ez-tools-outcome {
-  font-size: 13px;
+  font-size: var(--ez-text-footnote);
   margin: 10px 0;
   color: var(--ez-muted-foreground);
 }
 .ez-tools-card small,
 .ez-tools-card details {
   display: block;
-  font-size: 12px;
+  font-size: var(--ez-text-caption);
   color: var(--ez-subtle-foreground);
   margin-top: 8px;
 }
@@ -133,8 +133,8 @@
 }
 .ez-tools-question {
   margin: 2px 0 8px;
-  font-size: 15px;
-  line-height: 1.45;
+  font-size: var(--ez-text-body);
+  line-height: var(--ez-leading-body);
   text-wrap: pretty;
 }
 .ez-tools-facts {
@@ -143,8 +143,8 @@
   margin: 0;
   padding: 2px 0 2px 12px;
   border-left: 2px solid var(--ez-border);
-  font-size: 13px;
-  line-height: 1.55;
+  font-size: var(--ez-text-footnote);
+  line-height: var(--ez-leading-body);
 }
 .ez-tools-facts div {
   display: flex;
@@ -178,8 +178,8 @@
   min-height: 42px;
   padding: 10px 16px;
   border-radius: 999px;
-  font-size: 14px;
-  font-weight: 550;
+  font-size: var(--ez-text-body);
+  font-weight: var(--ez-weight-semibold);
   background: var(--ez-surface-hover);
   box-shadow: inset 0 0 0 1px var(--ez-border);
   color: var(--ez-foreground);
@@ -208,7 +208,7 @@
   gap: 6px;
   min-height: 36px;
   list-style: none;
-  font-size: 13px;
+  font-size: var(--ez-text-footnote);
   color: var(--ez-muted-foreground);
 }
 .ez-tools-receipt > summary::-webkit-details-marker {
@@ -230,7 +230,7 @@
 }
 .ez-tools-technical,
 .ez-tools-receipt-body details {
-  font-size: 12px;
+  font-size: var(--ez-text-caption);
   color: var(--ez-subtle-foreground);
 }
 .ez-tools-technical > summary,
@@ -240,7 +240,7 @@
 }
 .ez-tools-action small {
   display: block;
-  font-size: 12px;
+  font-size: var(--ez-text-caption);
   color: var(--ez-subtle-foreground);
 }
 .ez-tools-action .ez-tools-outcome {
@@ -258,7 +258,7 @@
   display: flex;
   align-items: flex-start;
   gap: 8px;
-  font-size: 12px;
+  font-size: var(--ez-text-caption);
   color: var(--ez-muted-foreground);
   margin: 6px 4px 0;
 }
@@ -270,7 +270,7 @@
 }
 .ez-tools summary {
   cursor: pointer;
-  font-size: 13px;
+  font-size: var(--ez-text-footnote);
   color: var(--ez-muted-foreground);
 }
 .ez-tools select,
@@ -283,7 +283,7 @@
   margin: 4px 6px 4px 0;
 }
 .ez-source-note {
-  font-size: 12px;
+  font-size: var(--ez-text-caption);
   color: var(--ez-muted-foreground);
   margin: 6px 0 0;
 }
@@ -317,7 +317,7 @@
   background: var(--ez-success-surface);
   border-radius: 9px;
   padding: 8px 12px;
-  font-size: 13px;
+  font-size: var(--ez-text-footnote);
 }
 .ez-service-chips {
   display: flex;
@@ -326,7 +326,7 @@
   margin: 8px 0 12px;
 }
 .ez-service-chips button {
-  font-size: 12px;
+  font-size: var(--ez-text-caption);
   padding: 4px 10px;
   min-height: 0;
 }
@@ -348,7 +348,7 @@
 }
 .ez-quick-grant h4 {
   margin: 0 0 8px;
-  font-size: 14px;
+  font-size: var(--ez-text-body);
   color: var(--ez-foreground);
 }
 .ez-quick-grant-fields {

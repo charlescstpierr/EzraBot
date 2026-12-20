@@ -9,19 +9,19 @@
   gap: 4px 9px;
 }
 .ez-decision-who b {
-  font-size: 15px;
-  font-weight: 650;
+  font-size: var(--ez-text-body);
+  font-weight: var(--ez-weight-semibold);
 }
 .ez-decision-who small {
-  font-size: 13px;
+  font-size: var(--ez-text-footnote);
   color: var(--ez-muted-foreground);
 }
 .ez-decision h3 {
   margin: 6px 0 0;
-  font-size: 20px;
-  line-height: 1.25;
-  letter-spacing: -0.5px;
-  font-weight: 700;
+  font-size: var(--ez-text-title-3);
+  line-height: var(--ez-leading-title);
+  letter-spacing: var(--ez-tracking-heading);
+  font-weight: var(--ez-weight-bold);
 }
 .ez-decision dl {
   display: grid;
@@ -34,8 +34,8 @@
   align-items: baseline;
 }
 .ez-decision dt {
-  font-size: 13px;
-  font-weight: 500;
+  font-size: var(--ez-text-footnote);
+  font-weight: var(--ez-weight-semibold);
   opacity: 0.85;
 }
 .ez-decision dd {
@@ -43,7 +43,7 @@
   align-items: center;
   gap: 6px;
   margin: 0;
-  font-weight: 650;
+  font-weight: var(--ez-weight-semibold);
 }
 .ez-decision dl > div[data-unknown] dd {
   color: var(--ez-warning-foreground);

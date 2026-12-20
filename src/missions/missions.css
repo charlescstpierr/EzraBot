@@ -12,19 +12,21 @@
   margin-bottom: 24px;
 }
 .missions-page:not(.content-page) h1 {
-  font-size: 32px;
+  font-size: var(--ez-text-large-title);
+  letter-spacing: var(--ez-tracking-title);
 }
 .missions-page h1 {
   margin: 0;
 }
 .missions-page h2 {
-  font-size: 21px;
+  font-size: var(--ez-text-title-3);
+  letter-spacing: var(--ez-tracking-heading);
 }
 .missions-page h3 {
-  font-size: 17px;
+  font-size: var(--ez-text-headline);
 }
 .missions-page p {
-  line-height: 1.6;
+  line-height: var(--ez-leading-reading);
 }
 .missions-page button,
 .missions-proposal button {
@@ -69,13 +71,13 @@
 .missions-form label {
   display: grid;
   gap: 6px;
-  font-size: 13px;
-  font-weight: 550;
+  font-size: var(--ez-text-footnote);
+  font-weight: var(--ez-weight-semibold);
 }
 .missions-form h3 {
   margin: 0;
-  font-size: 15px;
-  font-weight: 600;
+  font-size: var(--ez-text-body);
+  font-weight: var(--ez-weight-semibold);
 }
 .missions-form h3:focus {
   outline: none;
@@ -95,7 +97,7 @@
   gap: 6px;
   margin: 0;
   padding: 0;
-  font-size: 12px;
+  font-size: var(--ez-text-caption);
   color: var(--ez-muted-foreground);
 }
 .missions-steps li::before {
@@ -111,7 +113,7 @@
 }
 .missions-steps li[aria-current="step"] {
   color: var(--ez-foreground);
-  font-weight: 600;
+  font-weight: var(--ez-weight-semibold);
 }
 .missions-row {
   display: grid;
@@ -120,7 +122,7 @@
 }
 .missions-hint {
   margin: 0;
-  font-size: 13px;
+  font-size: var(--ez-text-footnote);
   color: var(--ez-muted-foreground);
 }
 .missions-form .ez-notice {
@@ -142,15 +144,15 @@
   display: flex;
   align-items: center;
   gap: 6px;
-  font-size: 12px;
-  font-weight: 550;
+  font-size: var(--ez-text-caption);
+  font-weight: var(--ez-weight-semibold);
   color: var(--ez-muted-foreground);
 }
 .missions-review-goal p {
   margin: 6px 0 0;
-  font-size: 16px;
-  font-weight: 550;
-  line-height: 1.45;
+  font-size: var(--ez-text-headline);
+  font-weight: var(--ez-weight-semibold);
+  line-height: var(--ez-leading-body);
   white-space: pre-wrap;
 }
 .missions-review dl {
@@ -164,7 +166,7 @@
   align-items: center;
   padding: 10px 0;
   border-bottom: 1px solid var(--ez-border);
-  font-size: 14px;
+  font-size: var(--ez-text-body);
 }
 .missions-review dl > div:last-child {
   border-bottom: 0;
@@ -176,7 +178,7 @@
   min-width: 0;
 }
 .missions-review code {
-  font-size: 12px;
+  font-size: var(--ez-text-caption);
   color: var(--ez-muted-foreground);
   overflow-wrap: anywhere;
 }
@@ -198,7 +200,7 @@
   justify-content: center;
   gap: 8px;
   min-height: 44px;
-  font-weight: 550;
+  font-weight: var(--ez-weight-semibold);
 }
 .missions-form .missions-primary {
   border-color: var(--ez-primary);
@@ -223,7 +225,7 @@
 .missions-form textarea,
 .missions-form select {
   font: inherit;
-  font-weight: 400;
+  font-weight: var(--ez-weight-regular);
   color: var(--ez-foreground);
   background: var(--ez-surface);
   border: 1px solid var(--ez-border);
@@ -252,7 +254,7 @@
   flex-wrap: wrap;
 }
 .missions-budget {
-  font-size: 13px;
+  font-size: var(--ez-text-footnote);
   border-block: 1px solid var(--ez-border);
 }
 .missions-page pre {
@@ -269,7 +271,7 @@
 }
 .missions-page summary {
   cursor: pointer;
-  line-height: 1.6;
+  line-height: var(--ez-leading-reading);
 }
 .missions-error {
   border-left: 3px solid var(--ez-primary);
@@ -280,11 +282,11 @@
   border-bottom: 1px solid var(--ez-border);
 }
 .missions-eyebrow {
-  font-size: 13px;
+  font-size: var(--ez-text-footnote);
   color: var(--ez-muted-foreground);
 }
 .missions-evidence {
-  font-size: 14px;
+  font-size: var(--ez-text-body);
 }
 .missions-page,
 .missions-proposal {
@@ -320,8 +322,8 @@
 }
 .missions-page .missions-track h2 {
   margin: 0;
-  font-size: 15px;
-  font-weight: 650;
+  font-size: var(--ez-text-body);
+  font-weight: var(--ez-weight-semibold);
   color: var(--ez-muted-foreground);
 }
 .missions-track:has(> .missions-track-head) {
@@ -335,7 +337,7 @@
   gap: 4px 12px;
 }
 .missions-track-head > span {
-  font-size: 13px;
+  font-size: var(--ez-text-footnote);
   color: var(--ez-muted-foreground);
 }
 .missions-marks {
@@ -371,8 +373,8 @@
   color: var(--ez-muted-foreground);
   text-align: left;
   font: inherit;
-  font-size: 14px;
-  line-height: 1.35;
+  font-size: var(--ez-text-body);
+  line-height: var(--ez-leading-snug);
 }
 .missions-page .missions-step button:hover {
   background: var(--ez-surface-hover);
@@ -384,7 +386,7 @@
 .missions-page .missions-step button[aria-current="step"] {
   background: color-mix(in srgb, var(--ez-accent) 12%, var(--ez-surface));
   color: var(--ez-accent-foreground);
-  font-weight: 650;
+  font-weight: var(--ez-weight-semibold);
 }
 .missions-step svg {
   flex: none;
@@ -395,8 +397,8 @@
   min-width: 0;
 }
 .missions-step-state {
-  font-size: 12.5px;
-  font-weight: 400;
+  font-size: var(--ez-text-caption);
+  font-weight: var(--ez-weight-regular);
   color: var(--ez-subtle-foreground);
   white-space: nowrap;
 }
@@ -421,7 +423,7 @@
   }
 }
 .missions-earlier summary {
-  font-size: 14px;
+  font-size: var(--ez-text-body);
   color: var(--ez-muted-foreground);
 }
 .missions-page.is-running {
@@ -431,14 +433,14 @@
   margin: 20px 0 14px;
 }
 .missions-page .missions-run-head h1 {
-  font-size: 27px;
-  line-height: 1.17;
-  letter-spacing: -0.02em;
+  font-size: var(--ez-text-title-1);
+  line-height: var(--ez-leading-title);
+  letter-spacing: var(--ez-tracking-title);
 }
 .missions-page .missions-context {
   margin: 8px 0 0;
-  font-size: 13px;
-  line-height: 1.4;
+  font-size: var(--ez-text-footnote);
+  line-height: var(--ez-leading-snug);
   color: var(--ez-muted-foreground);
 }
 .missions-run {
@@ -449,7 +451,7 @@
   box-shadow: 0 3px 9px rgb(0 0 0 / 3%);
 }
 .missions-run-state {
-  font-weight: 650;
+  font-weight: var(--ez-weight-semibold);
   color: var(--ez-accent-foreground);
 }
 .missions-track-head ~ .missions-actions {
@@ -462,11 +464,11 @@
   flex: auto;
   min-height: 44px;
   border-radius: 12px;
-  font-size: 14px;
-  font-weight: 550;
+  font-size: var(--ez-text-body);
+  font-weight: var(--ez-weight-semibold);
 }
 .missions-more summary {
-  font-size: 14px;
+  font-size: var(--ez-text-body);
   color: var(--ez-muted-foreground);
 }
 @media (max-width: 650px) {
@@ -503,7 +505,8 @@
     padding-inline: 6px;
   }
   .missions-page .missions-run-head h1 {
-    font-size: 23px;
+    font-size: var(--ez-text-title-2);
+  letter-spacing: var(--ez-tracking-heading);
   }
   .missions-run {
     padding: 13px;

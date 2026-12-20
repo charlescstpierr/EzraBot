@@ -196,7 +196,7 @@ test("« Agrandir le texte » agrandit les deux côtés du fil, le document et l
   const again = await openPreferences(page);
   await again.getByRole("switch", { name: "Agrandir le texte" }).click();
   await expect(page.locator("html")).not.toHaveAttribute("data-text-size");
-  expect(await fontSize(page, carnet)).toBe("14px");
+  expect(await fontSize(page, carnet)).toBe("15px");
   expect(
     await page.evaluate((key) => localStorage.getItem(key), STORAGE_KEY),
   ).toBeNull();

@@ -10,7 +10,7 @@ import {
   View,
 } from "react-native";
 import Svg, { Circle, Path } from "react-native-svg";
-import { C } from "./theme";
+import { C, T } from "./theme";
 import { useMotion } from "./ui";
 
 const iconPaths = {
@@ -311,13 +311,13 @@ const styles = StyleSheet.create({
   // Muse: a floating pill with a soft shadow, no frame.
   composerBar: { minHeight: 52, borderRadius: 26, paddingVertical: 4, paddingLeft: 4, paddingRight: 4, flexDirection: "row", alignItems: "flex-end", gap: 2, backgroundColor: C.float, boxShadow: C["float-shadow"] },
   composerFilled: { backgroundColor: C.primary, borderColor: C.primary },
-  composerInput: { flex: 1, minWidth: 0, alignSelf: "center", paddingHorizontal: 5, paddingVertical: 0, fontSize: 17, lineHeight: 24, color: C.foreground, textAlignVertical: "top", outlineWidth: 0 },
-  invite: { fontSize: 25, lineHeight: 30, fontWeight: "400", color: C["muted-foreground"] },
+  composerInput: { flex: 1, minWidth: 0, alignSelf: "center", paddingHorizontal: 5, paddingVertical: 0, fontSize: T.body.fontSize, lineHeight: T.body.lineHeight, color: C.foreground, textAlignVertical: "top", outlineWidth: 0 },
+  invite: { fontSize: T.title1.fontSize, lineHeight: T.title1.lineHeight, fontWeight: "400", color: C["muted-foreground"] },
   whiteText: { color: C["primary-foreground"] },
   reviewer: { minHeight: 44, flexDirection: "row", alignItems: "center", alignSelf: "flex-start", borderRadius: 22, backgroundColor: C["surface-active"], marginBottom: 8, paddingLeft: 14, maxWidth: "100%" },
-  reviewerText: { color: C["muted-foreground"], fontSize: 13, flexShrink: 1 },
+  reviewerText: { color: C["muted-foreground"], fontSize: T.footnote.fontSize, flexShrink: 1 },
   activity: { flexDirection: "row", alignItems: "center", gap: 10, minHeight: 36, marginBottom: 16 },
-  activityText: { fontSize: 13, lineHeight: 19, color: C["muted-foreground"], flexShrink: 1 },
+  activityText: { fontSize: T.footnote.fontSize, lineHeight: T.footnote.lineHeight, color: C["muted-foreground"], flexShrink: 1 },
   // Three dots in a grey bubble while the Bot writes.
   dots: { flexDirection: "row", gap: 5, alignItems: "center", backgroundColor: C["surface-active"], borderRadius: 20, paddingHorizontal: 16, paddingVertical: 14 },
   dot: { width: 8, height: 8, borderRadius: 4, backgroundColor: C["muted-foreground"] },
@@ -327,24 +327,24 @@ export const chatStyles = StyleSheet.create({
   header: { minHeight: 76, paddingHorizontal: 16, paddingTop: 4, flexDirection: "row", alignItems: "center", justifyContent: "space-between", backgroundColor: C.background },
   // Muse: the Bot of the thread on top, its name in a small pill under it.
   headerProfile: { minHeight: 44, flexShrink: 1, flexDirection: "column", alignItems: "center", justifyContent: "center", paddingHorizontal: 8 },
-  headerTitle: { marginTop: -4, paddingHorizontal: 10, paddingVertical: 2, borderRadius: 12, overflow: "hidden", backgroundColor: C.float, boxShadow: C["float-shadow"], fontSize: 13.5, lineHeight: 19, fontWeight: "600", color: C.foreground, flexShrink: 1 },
+  headerTitle: { marginTop: -4, paddingHorizontal: 10, paddingVertical: 2, borderRadius: 12, overflow: "hidden", backgroundColor: C.float, boxShadow: C["float-shadow"], fontSize: T.footnote.fontSize, lineHeight: T.footnote.lineHeight, fontWeight: "600", color: C.foreground, flexShrink: 1 },
   connectionButton: { minHeight: 36, alignItems: "center", justifyContent: "center", paddingHorizontal: 20, paddingBottom: 5 },
   connectionRow: { flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 5 },
-  connectionText: { fontSize: 11, lineHeight: 16, color: C["muted-foreground"], textAlign: "center" },
+  connectionText: { fontSize: T.caption.fontSize, lineHeight: T.caption.lineHeight, color: C["muted-foreground"], textAlign: "center" },
   connectionDot: { width: 4, height: 4, borderRadius: 2, backgroundColor: C["muted-foreground"] },
   list: { paddingHorizontal: 20, paddingTop: 18, paddingBottom: 20, flexGrow: 1 },
   userMessage: { alignItems: "flex-end", marginBottom: 28 },
   userBubble: { backgroundColor: C["surface-active"], borderRadius: 20, maxWidth: "86%", paddingHorizontal: 16, paddingVertical: 12 },
-  userText: { fontSize: 17, lineHeight: 25, color: C.foreground },
+  userText: { fontSize: T.reading.fontSize, lineHeight: T.reading.lineHeight, color: C.foreground },
   // The grey bubble is around the text only (ChatMarkdown): a mission or work card under it keeps the full width.
   assistantMessage: { width: "100%", marginBottom: 28 },
   assistantHeader: { flexDirection: "row", alignItems: "center", gap: 6, marginBottom: 6, minHeight: 24 },
-  assistantName: { fontSize: 12, lineHeight: 17, color: C["muted-foreground"], flexShrink: 1 },
-  assistantBody: { fontSize: 17, lineHeight: 27, color: C.foreground },
-  messageMeta: { fontSize: 12, lineHeight: 18, color: C["muted-foreground"], marginTop: 8 },
+  assistantName: { fontSize: T.caption.fontSize, lineHeight: T.caption.lineHeight, color: C["muted-foreground"], flexShrink: 1 },
+  assistantBody: { fontSize: T.reading.fontSize, lineHeight: T.reading.lineHeight, color: C.foreground },
+  messageMeta: { fontSize: T.caption.fontSize, lineHeight: T.caption.lineHeight, color: C["muted-foreground"], marginTop: 8 },
   empty: { flex: 1, alignItems: "center", justifyContent: "center", paddingVertical: 40, paddingHorizontal: 12 },
-  emptyTitle: { fontSize: 27, lineHeight: 34, fontWeight: "600", letterSpacing: -0.6, color: C.foreground, textAlign: "center", marginTop: 22 },
-  emptySubtitle: { fontSize: 15, lineHeight: 23, color: C["muted-foreground"], textAlign: "center", marginTop: 10 },
+  emptyTitle: { fontSize: T.title1.fontSize, lineHeight: T.title1.lineHeight, fontWeight: "700", letterSpacing: T.title1.letterSpacing, color: C.foreground, textAlign: "center", marginTop: 22 },
+  emptySubtitle: { fontSize: T.subhead.fontSize, lineHeight: T.subhead.lineHeight, color: C["muted-foreground"], textAlign: "center", marginTop: 10 },
   latest: { position: "absolute", alignSelf: "center", bottom: 12, width: 46, height: 46, borderWidth: 1, borderColor: C.border, borderRadius: 23, backgroundColor: C.float, alignItems: "center", justifyContent: "center", boxShadow: C["float-shadow"] },
   workLink: { alignSelf: "flex-start", minHeight: 44, flexDirection: "row", alignItems: "center", gap: 7, paddingRight: 12, marginTop: 8 },
 });

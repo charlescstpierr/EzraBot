@@ -5,7 +5,7 @@
   color: var(--ez-warning-foreground);
   border: 1px solid var(--ez-border);
   border-radius: 8px;
-  font-size: 12px;
+  font-size: var(--ez-text-caption);
   display: grid;
   gap: 10px;
 }
@@ -16,7 +16,7 @@
   justify-items: start;
 }
 .agent-outbox h2 {
-  font-size: 13px;
+  font-size: var(--ez-text-footnote);
   margin: 0;
 }
 .agent-outbox p,
@@ -34,7 +34,7 @@
 }
 .agent-outbox dt {
   flex: none;
-  font-weight: 600;
+  font-weight: var(--ez-weight-semibold);
 }
 .agent-outbox dd {
   max-height: 7.5em;
