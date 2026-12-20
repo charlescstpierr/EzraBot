@@ -153,7 +153,7 @@ Les trois variables vont ensemble : sans l’une d’elles, le serveur refuse de
 
 Les routes `POST /api/providers/config/decision`, `POST /api/providers/config/decision/remove` et `POST /api/providers/config/decision/check` exigent le jeton de la page, comme les autres routes du PC. `GET /api/providers/config` montre le modèle de décision dans son champ `decision`, sans clé.
 
-Pour un clic, ce qui quitte le PC est la description de la cible écrite par le Bot et, pour chaque bouton ou lien de la vue, son rôle, son nom et le texte de sa ligne, sous une référence opaque tirée pour cet appel. La capture de la page part seulement si la case est cochée. L’adresse de la page, son texte complet, l’intention du Bot et l’historique du fil ne partent pas. Le registre d’usage ne compte pas encore ces requêtes.
+Pour un clic, ce qui quitte le PC est la description de la cible écrite par le Bot et le libellé de chaque bouton ou lien de toute la page, 200 au plus, ceux de la vue d’abord : son rôle, son nom, sa zone de la page, le titre qui la précède et le texte de sa ligne, sous une référence opaque tirée pour cet appel. La capture de la page part seulement si la case est cochée. L’adresse de la page, l’adresse des liens, le reste du texte de la page, l’intention du Bot et l’historique du fil ne partent pas. Le registre d’usage ne compte pas encore ces requêtes.
 
 ## Modèle local (Ollama, vLLM)
 

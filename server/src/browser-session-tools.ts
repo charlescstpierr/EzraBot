@@ -101,7 +101,8 @@ const NO_TARGET = `Aucun bouton ni lien cliquable n’est sur la page. Relis-la 
 const FALLBACK = `${NOTHING_ASKED} Pour cliquer, choisis toi-même une cible du relevé. Si elle est dans la vue (« inView »), donne ses x et y `
   + 'à browser_session_click, qui la revérifie et attend l’accord du PC. Sinon, fais d’abord défiler la page avec browser_session_scroll.';
 /** Said after a page read, only while the decision model is set. */
-const CLICK_FIRST = 'Pour cliquer sur un bouton ou un lien de la page, même hors de la vue, utilise d’abord browser_session_click_target.';
+const CLICK_FIRST = 'Pour cliquer sur un bouton ou un lien de la page, même hors de la vue, utilise browser_session_click_target plutôt qu’un clic '
+  + 'par x, y. Pour une adresse déjà connue, browser_session_navigate y va directement.';
 const ROLE_WORDS = { button: 'Bouton', link: 'Lien' } as const;
 const targetWords = ({ role, name }: ChoiceTarget) => (name ? `${ROLE_WORDS[role]} « ${name} »` : `${ROLE_WORDS[role]} sans nom`);
 
@@ -405,10 +406,9 @@ export function createBrowserSessionTools(options: { registry: BrowserSessionReg
       }),
     tool('browser_session_click', true,
       'Clique dans une session ouverte sur un seul bouton, lien ou case du document principal, désigné par un sélecteur CSS '
-        + 'ou par x, y (pixels de la page). Si browser_session_click_target est offert, utilise-le d’abord pour un bouton ou un lien ; '
-        + 'cet outil-ci sert quand le modèle de décision s’abstient, et pour une case. '
-        + 'Mino refuse une cible ambiguë, masquée, inactive, couverte ou hors de la vue, sans faire défiler : '
-        + 'fais d’abord défiler la page avec browser_session_scroll. '
+        + 'ou par x, y (pixels de la page). Si browser_session_click_target est offert, il remplace ce clic par x, y pour un bouton ou un lien ; '
+        + 'cet outil-ci sert alors pour une case, ou avec le point d’une cible du relevé quand le modèle de décision ne choisit pas. '
+        + 'Mino refuse une cible ambiguë, masquée, inactive, couverte ou hors de la vue : fais d’abord défiler avec browser_session_scroll. '
         + 'La personne approuve sur le PC l’élément exact et l’intention avant que le clic parte ; si la page change entre-temps, rien n’est fait. '
         + `Refusé quand une personne a la main. ${PAGE_CHECK_NOTE}`,
       {
@@ -431,13 +431,13 @@ export function createBrowserSessionTools(options: { registry: BrowserSessionReg
     {
       ...tool('browser_session_click_target', true,
         'Clique sur un seul bouton ou lien d’une session ouverte, n’importe où dans la page, décrit en mots dans « target », par exemple '
-          + '« le bouton Réserver du départ de 7 h 02 ». Utilise cet outil d’abord pour cliquer un bouton ou un lien : il trouve la cible même '
-          + 'hors de la vue, sans défilement préalable ni sélecteur. Mino lit les boutons et liens de toute la page, avec le texte de leur ligne, '
-          + 'et le modèle de décision choisit dans cette liste celui qui correspond. Si la cible est hors de la vue, Mino l’amène au centre de la vue, '
-          + 'sans rien cliquer ni saisir. La personne approuve ensuite sur le PC l’élément exact et l’intention avant que le clic parte ; si la page '
-          + `ou l’élément change pendant le choix, rien n’est fait. ${PAGE_CHECK_NOTE} Si le modèle s’abstient ou échoue, rien n’est fait `
-          + 'ni demandé au PC, et la réponse donne le relevé des cibles : clique alors avec browser_session_click et les x, y d’une cible dans la vue, '
-          + 'ou relis la page avec browser_session_snapshot. Refusé quand une personne a la main.',
+          + '« le bouton Réserver du départ de 7 h 02 ». Il remplace le clic par x, y de browser_session_click pour un bouton ou un lien : '
+          + 'il trouve la cible même hors de la vue, sans sélecteur. Pour une adresse déjà connue, browser_session_navigate reste direct. '
+          + 'Mino lit les boutons et liens de toute la page, ceux de la vue d’abord, avec le texte qui les distingue, leur zone et leur titre ; '
+          + 'le modèle de décision choisit dans cette liste. Mino fait défiler la page jusqu’à une cible hors de la vue, sans rien cliquer ni saisir. '
+          + 'La personne approuve ensuite sur le PC l’élément exact et l’intention avant le clic ; si la page ou l’élément change pendant le choix, '
+          + `rien n’est fait. ${PAGE_CHECK_NOTE} Si le modèle s’abstient ou échoue, ou si deux cibles ont la même description, rien n’est fait `
+          + 'ni demandé au PC ; clique alors avec browser_session_click et les x, y d’une cible du relevé dans la vue. Refusé quand une personne a la main.',
         {
           type: 'object', additionalProperties: false, required: ['sessionId', 'intent', 'target'],
           properties: {

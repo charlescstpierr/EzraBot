@@ -736,9 +736,13 @@ test('an open, a navigation and a read tell the Bot to click through the decisio
   const fake = fakeDriver({ targets: LISTED });
   const { registry, bridge } = wired(fake, {}, decision.host);
   const d = desk(registry, bridge);
-  const FIRST = 'Pour cliquer sur un bouton ou un lien de la page, même hors de la vue, utilise d’abord browser_session_click_target.';
+  const FIRST = 'Pour cliquer sur un bouton ou un lien de la page, même hors de la vue, utilise browser_session_click_target plutôt qu’un clic '
+    + 'par x, y. Pour une adresse déjà connue, browser_session_navigate y va directement.';
   const lead = (reply: ToolReply) => reply.text.split('\n')[0];
   try {
+    const described = new Map(d.turn.specs.map(spec => [spec.name, spec.description]));
+    assert.match(described.get('browser_session_click_target') ?? '', /Il remplace le clic par x, y de browser_session_click pour un bouton ou un lien.*browser_session_navigate reste direct/);
+    assert.match(described.get('browser_session_click') ?? '', /browser_session_click_target est offert, il remplace ce clic par x, y pour un bouton ou un lien/);
     assert.equal(lead(await d.call('browser_session_open', { url: 'https://example.com/', sessionId: 's1' })),
       `Session « s1 » ouverte sur https://example.com/. La personne la voit sur le PC. ${FIRST}`);
     assert.equal(lead(await d.call('browser_session_navigate', { sessionId: 's1', url: 'https://example.com/b' })), `Session « s1 » : page ouverte. ${FIRST}`);
