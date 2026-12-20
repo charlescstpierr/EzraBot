@@ -1111,16 +1111,26 @@ const claimedRole = el => (el.getAttribute('role') ?? '').trim().split(/\s+/)[0]
 /** A listed button or link the inspection can bind: no role it would refuse, and not hidden from Chromium's accessibility tree. */
 const choosable = el => listable(el) && (!claimedRole(el) || CLICK_ROLES.has(claimedRole(el))) && !el.closest('[aria-hidden=true i]');
 /**
- * The point a click aims at: the middle of the first box of the element, in the view, where a click reaches it. A link the page cuts
- * on two lines has a box per line, and the middle of its whole box can fall between them, on its container. 'reached' is false when
- * no box in the view is reached; null when none is in the view.
+ * The boxes a click may aim at. A link the page cuts on two lines has a box per line, and the middle of its whole box can fall between
+ * them, on its container. Such an element is aimed at by the boxes of what it holds, its lines of text and its blocks: a box of its own
+ * can be a mere strip of padding or border, and a layer could cover all of the rest.
+ */
+const boxesOf = el => {
+  if (el.getClientRects().length < 2) return [el.getBoundingClientRect()];
+  const range = document.createRange();
+  range.selectNodeContents(el);
+  const held = [...range.getClientRects()].filter(box => box.width >= 1 && box.height >= 1);
+  return held.length ? held : [el.getBoundingClientRect()];
+};
+/**
+ * The point a click aims at: the middle of the first box in the view where a click reaches the element, rounded before the check as
+ * the click and the binding take it. 'reached' is false when no box in the view is reached; null when none is in the view.
  */
 const aim = el => {
-  const lines = [...el.getClientRects()].filter(box => box.width >= 1 && box.height >= 1);
   let shown = null;
-  for (const box of lines.length ? lines : [el.getBoundingClientRect()]) {
-    const x = box.left + box.width / 2;
-    const y = box.top + box.height / 2;
+  for (const box of boxesOf(el)) {
+    const x = Math.round(box.left + box.width / 2);
+    const y = Math.round(box.top + box.height / 2);
     if (x < 0 || y < 0 || x >= innerWidth || y >= innerHeight) continue;
     const hit = document.elementFromPoint(x, y);
     if (hit && el.contains(hit)) return { x, y, reached: true };
@@ -1141,8 +1151,8 @@ const problem = (el, action, hint) => {
   if (!point) return 'est hors de la vue : faites d’abord défiler la page';
   return point.reached ? null : 'est couvert par un autre élément';
 };
-/** The point of aim, rounded as a click takes it; off the view when there is none. */
-const aimed = el => { const point = aim(el); return point ? [Math.round(point.x), Math.round(point.y)] : [-1, -1]; };
+/** The point of aim; off the view when there is none. */
+const aimed = el => { const point = aim(el); return point ? [point.x, point.y] : [-1, -1]; };
 const ROW = 'tr, li, [role=row], [role=listitem], fieldset, dialog, [role=dialog], article, form, section';
 const textOf = node => (node?.innerText ?? '').replace(/\s+/g, ' ').trim();
 const context = el => textOf(el.closest(ROW) ?? el.parentElement);

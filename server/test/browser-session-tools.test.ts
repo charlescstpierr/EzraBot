@@ -2187,6 +2187,40 @@ test('a link cut on two lines whose two lines a fixed layer covers is still refu
   });
 });
 
+/**
+ * A card link: an inline link around blocks. Its own boxes include a strip of its padding or border before the blocks; a click aims
+ * at the blocks it holds, not at that strip.
+ */
+const CARD = (style: string) => `<div style="width:300px"><a id="carte" href="#carte" style="${style}" onclick="out('carte');return false">
+<div style="height:80px">Titre de carte</div><div>Description</div></a></div>`;
+
+test('a card link with a 1 px border is listed in view and clicked when chosen, in view and below it, and leaves navigation free', { skip }, async () => {
+  const card = CARD('border-left:1px solid #000');
+  for (const body of [card, `<div style="height:2000px">Haut de page</div>${card}<div style="height:2000px"></div>`]) {
+    const decision = fakeDecision(byLabel('Titre de carte'));
+    await onTarget(page(body), async ({ registry, d, id }) => {
+      const chosen = d.call('browser_session_click_target', { intent: 'ouvrir la carte', target: 'la carte', sessionId: id });
+      const { reply, asked } = await approveShown(registry, id, chosen);
+      assert.equal(asked, true, reply.text);
+      assert.equal(reply.success, true, reply.text);
+      assert.match(await pageText(registry, id), /effet=carte/);
+      const navigated = await d.call('browser_session_navigate', { sessionId: id, url: 'https://example.com/' });
+      assert.notEqual(navigated.text, BLOCKED_NAVIGATION, 'the approved click leaves the turn free to navigate');
+    }, decision.host);
+  }
+});
+
+test('a card link that a layer covers but for a strip of its padding is refused as covered, before the PC is asked', { skip }, async () => {
+  const layer = '<div style="position:fixed;left:6px;top:0;width:1274px;height:800px;background:#000;color:#fff">Bandeau cookies</div>';
+  await onTarget(page(`${CARD('padding:0 6px')}${layer}`), async ({ registry, d, id }) => {
+    const clicked = d.call('browser_session_click', { sessionId: id, intent: 'ouvrir la carte', selector: '#carte' });
+    const { reply, asked } = await approveShown(registry, id, clicked);
+    assert.equal(asked, false, `the PC is never asked: ${reply.text}`);
+    assert.equal(reply.text, 'Refus (clic) : L’élément est couvert par un autre élément. Rien n’a été demandé au PC.');
+    assert.match(await pageText(registry, id), /effet=aucun/);
+  });
+});
+
 test('a link or button that Chromium does not report as a button or a link is never offered to the decision model', { skip }, async () => {
   const decision = fakeDecision(() => ({ kind: 'abstained', model: 'fake', ms: 1 }));
   const body = `<div role="tablist"><a href="#horaires" role="tab">Onglet Horaires</a></div><div role="menu"><button role="menuitem">Menu Réserver</button></div>
