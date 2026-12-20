@@ -16,14 +16,14 @@ const filters: { id: ThreadFilter; label: string }[] = [
 
 export function ThreadList({ visible, focus, snapshot, online, client, choose, close, activity, connection, createBot, openMissions }: {
   visible: boolean; snapshot: MobileSnapshot; online: boolean; client: MissionsClient;
-  /** The filter to show at each opening, for « À votre tour ». Without it, the list keeps the last filter chosen. */
+  /** The filter to show at each opening, for « À votre tour ». Without it, each opening starts on « Tous ». */
   focus?: ThreadFilter;
   choose(row: ThreadRow): void; close(): void; activity(): void; connection(): void;
   createBot(): void; openMissions(): void;
 }) {
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<ThreadFilter>('all');
-  useEffect(() => { if (visible && focus) setFilter(focus); }, [visible, focus]);
+  useEffect(() => { if (visible) setFilter(focus ?? 'all'); }, [visible, focus]);
   const [view, setView] = useState<AgentsView | null>(null);
   const [error, setError] = useState('');
   const [retry, setRetry] = useState(0);

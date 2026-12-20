@@ -277,7 +277,11 @@ function App() {
     [attachSlot, setAttachSlot] = useState<HTMLElement | null>(null),
     [route, setRoute] = useState<Route>({ page: "chat", botId: "" }),
     /** Counts the threads opened from the menu: each one mounts the chat again on the thread it wrote. */
-    [threadPick, setThreadPick] = useState(0);
+    [threadPick, setThreadPick] = useState(0),
+    [chatThread, setChatThread] = useState<{
+      botId: string;
+      threadId: string;
+    } | null>(null);
   const unavailableBrowsers = useMemo(
     () => (route.page === "chat" ? new Set<string>() : undefined),
     [route.page],
@@ -847,10 +851,19 @@ function App() {
   );
   const threadKey = (botId: string) =>
     view ? `mimobot:${view.spaceId}:${botId}:thread` : null;
-  const shownThread =
-    route.page === "chat"
-      ? (storageRead(threadKey(route.botId) ?? "") ?? route.botId)
-      : null;
+  const chatBotId = route.page === "chat" ? route.botId : null;
+  /** The thread the chat shows: as it last reported, else as stored for its next opening. */
+  function threadShown(botId: string) {
+    if (chatThread?.botId === botId) return chatThread.threadId;
+    return storageRead(threadKey(botId) ?? "") ?? botId;
+  }
+  const shownThread = chatBotId && threadShown(chatBotId);
+  const showThread = useCallback(
+    (threadId: string) => {
+      if (chatBotId) setChatThread({ botId: chatBotId, threadId });
+    },
+    [chatBotId],
+  );
   const sideThreads =
     menuBot?.threads.filter((t) => !t.isDefault && t.archivedAt === null) ?? [];
   /** Shows a thread of a Bot: the chat reads the thread to show from the same key as its own thread picker. */
@@ -1082,8 +1095,8 @@ function App() {
           )}
           <button
             className="menu-round"
-            aria-label="Nouveau fil"
-            title="Nouveau fil"
+            aria-label="Créer un fil"
+            title="Créer un fil"
             disabled={!menuBot}
             onClick={() => void newThread()}
           >
@@ -1229,6 +1242,7 @@ function App() {
           slots && (
             <ChatPage
               key={threadPick}
+              onThread={showThread}
               largeText={largeText.on}
               port={port}
               botId={route.botId}

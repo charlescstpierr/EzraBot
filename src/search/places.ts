@@ -11,12 +11,12 @@ export type Result = {
   passage?: true;
 };
 
+/** « Fil », as in the menu: the last Bot spoken to, else Mino, else the Bots page. */
 function home(view: AppView): Route {
-  if (view.bots.some((bot) => bot.id === "mino"))
-    return { page: "chat", botId: "mino" };
-  return view.activeBotId
-    ? { page: "chat", botId: view.activeBotId }
-    : { page: "characters" };
+  const bot =
+    view.bots.find((b) => b.id === view.activeBotId) ??
+    view.bots.find((b) => b.id === "mino");
+  return bot ? { page: "chat", botId: bot.id } : { page: "characters" };
 }
 
 const PLACES: { label: string; route: (view: AppView) => Route }[] = [

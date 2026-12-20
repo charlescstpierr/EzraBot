@@ -75,6 +75,8 @@ type Props = {
   browser?: (thread: { botId: string; threadId: string }) => ReactNode;
   attach: AttachPage;
   overlayOpen?: boolean;
+  /** Told the thread shown, at the start and after each switch, so the menu marks the same thread. */
+  onThread?: (threadId: string) => void;
 };
 const TRIGGERS: Record<"routine" | "event" | "voice" | "checkin", string> = {
   routine: "Routine",
@@ -440,6 +442,8 @@ function Conversation(props: Props) {
     bot?.threads.find((t) => t.id === threadChoice) ??
     bot?.threads.find((t) => t.isDefault);
   const threadId = thread?.id ?? botId;
+  const { onThread } = props;
+  useEffect(() => onThread?.(threadId), [onThread, threadId]);
   function pickThread(id: string) {
     setThreadChoice(id);
     storageWrite(threadKey, id === botId ? null : id);

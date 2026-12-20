@@ -240,9 +240,8 @@ test("le menu s’ouvre au bouton rond et range le Bot actif, les Bots, les page
     [...TABS, "Projets", "Routines"].map((name) => new RegExp(`^${name}\\d*$`)),
   );
   await expect(sidebar.getByRole("button", { name: "Bots", exact: true })).toBeVisible();
-  // Thread titles may also read « Nouveau fil »: the foot holds the buttons.
   const foot = sidebar.locator(".menu-foot");
-  for (const name of ["Rechercher", "Nouveau fil"])
+  for (const name of ["Rechercher", "Créer un fil"])
     await expect(foot.getByRole("button", { name, exact: true })).toBeVisible();
   await expect(sidebar.getByRole("button", { name: /^Préférences/ })).toBeVisible();
   for (const gone of ["Gouvernance", "Plus"])
@@ -318,7 +317,7 @@ test("le menu change de Bot, crée un fil et revient au fil principal", async ({
   // Other specs share this server: Nova may already have side threads, listed after « Fil principal ».
   const threads = sidebar.getByRole("group", { name: "Fils secondaires" });
   const before = await threads.getByRole("button").count();
-  await sidebar.locator(".menu-foot").getByRole("button", { name: "Nouveau fil" }).click();
+  await sidebar.getByRole("button", { name: "Créer un fil", exact: true }).click();
   await expect(threads.getByRole("button")).toHaveCount(before ? before + 1 : 2);
   const created = threads.getByRole("button").last();
   await expect(created).toHaveAttribute("aria-current", "page");
@@ -333,6 +332,23 @@ test("le menu change de Bot, crée un fil et revient au fil principal", async ({
   );
   await expect(title).toContainText("Nova");
   await expect(page.locator('.ez-thread-tab[aria-pressed="true"]')).not.toHaveText("Nouveau fil");
+
+  // A thread chosen in the chat's own picker moves the menu's mark too.
+  await page.getByRole("button", { name: "Options de la conversation" }).click();
+  await page
+    .getByRole("navigation", { name: "Fils de conversation" })
+    .getByRole("button", { name: "Nouveau fil", exact: true })
+    .last()
+    .click();
+  await expect(page.locator('.ez-thread-tab[aria-pressed="true"]')).toHaveText("Nouveau fil");
+  await expect(created).toHaveAttribute("aria-current", "page");
+  await expect(threads.locator("[aria-current]")).toHaveCount(1);
+
+  // « Fil » in the search leads to the same Bot as « Fil » in the menu.
+  await sidebar.getByRole("button", { name: "Carnet", exact: true }).click();
+  await sidebar.getByRole("button", { name: "Rechercher", exact: true }).click();
+  await page.locator(".ez-search-results > button").filter({ hasText: /^Fil$/ }).click();
+  await expect(title).toContainText("Nova");
 
   await row.getByRole("button", { name: "Mino" }).click();
   await expect(title).toContainText("Mino");
