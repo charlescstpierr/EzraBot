@@ -700,6 +700,26 @@ test('browser_session_click_target is offered only while a decision model is set
   }
 });
 
+test('an open, a navigation and a read tell the Bot to click through the decision model only while one is set', async () => {
+  const decision = fakeDecision(byLabel('7 h 02'));
+  const fake = fakeDriver({ targets: LISTED });
+  const { registry, bridge } = wired(fake, {}, decision.host);
+  const d = desk(registry, bridge);
+  const FIRST = 'Pour cliquer sur un bouton ou un lien de la page, même hors de la vue, utilise d’abord browser_session_click_target.';
+  const lead = (reply: ToolReply) => reply.text.split('\n')[0];
+  try {
+    assert.equal(lead(await d.call('browser_session_open', { url: 'https://example.com/', sessionId: 's1' })),
+      `Session « s1 » ouverte sur https://example.com/. La personne la voit sur le PC. ${FIRST}`);
+    assert.equal(lead(await d.call('browser_session_navigate', { sessionId: 's1', url: 'https://example.com/b' })), `Session « s1 » : page ouverte. ${FIRST}`);
+    assert.equal(lead(await d.call('browser_session_snapshot', { sessionId: 's1' })), `Session « s1 » : ${FIRST}`);
+    decision.remove();
+    assert.equal(lead(await d.call('browser_session_snapshot', { sessionId: 's1' })), 'Session « s1 » :', 'no model, no hint');
+  } finally {
+    await d.close();
+    await registry.closeAll();
+  }
+});
+
 test('the decision model picks one listed target: the click binds its point with the page print and name, waits for the PC, and the reply names the pick', async () => {
   const decision = fakeDecision(byLabel('7 h 02'), true);
   const fake = fakeDriver({ targets: LISTED, frame: true });

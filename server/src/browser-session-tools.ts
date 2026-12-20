@@ -93,6 +93,8 @@ const NOTHING_ASKED = 'Rien n’a été fait et rien n’a été demandé au PC.
 const NO_TARGET = `Aucun bouton ni lien cliquable n’est sur la page. Relis-la avec browser_session_snapshot. ${NOTHING_ASKED}`;
 const FALLBACK = `${NOTHING_ASKED} Pour cliquer, choisis toi-même une cible du relevé. Si elle est dans la vue (« inView »), donne ses x et y `
   + 'à browser_session_click, qui la revérifie et attend l’accord du PC. Sinon, fais d’abord défiler la page avec browser_session_scroll.';
+/** Said after a page read, only while the decision model is set. */
+const CLICK_FIRST = 'Pour cliquer sur un bouton ou un lien de la page, même hors de la vue, utilise d’abord browser_session_click_target.';
 const ROLE_WORDS = { button: 'Bouton', link: 'Lien' } as const;
 const targetWords = ({ role, name }: ChoiceTarget) => (name ? `${ROLE_WORDS[role]} « ${name} »` : `${ROLE_WORDS[role]} sans nom`);
 
@@ -174,8 +176,9 @@ export function createBrowserSessionTools(options: { registry: BrowserSessionReg
   /**
    * The session's address and bounded visible text, framed as external data. After a step that already ran (`lead`),
    * a read the registry refuses keeps the step's success; a read asked for itself fails with it.
+   * `offer`: an open, a navigation or a read tells the Bot to click through the decision model while one is set.
    */
-  async function page(sessionId: string, session: AgentSession, lead?: string): Promise<BuiltinRun> {
+  async function page(sessionId: string, session: AgentSession, lead?: string, offer = false): Promise<BuiltinRun> {
     const read = await session.snapshot({ maxBytes: BROWSER_READ_LIMITS.snapshotBytes });
     if (!read.ok) {
       return lead === undefined || read.code === 'timeout' ? failed(read, 'lecture')
@@ -184,7 +187,8 @@ export function createBrowserSessionTools(options: { registry: BrowserSessionReg
     const { url, text, truncated } = read.value;
     const host = validateBrowserUrl(url);
     const body = JSON.stringify({ sessionId, url, readAt: new Date().toISOString(), truncated, text });
-    return answered({ success: true, text: `${lead ?? `Session « ${sessionId} » :`}\n${externalData(`browser-session:${host.ok ? host.url.host : 'page'}`, body, BROWSER_READ_LIMITS.snapshotBytes + 2048)}` });
+    const hint = offer && decision?.current() ? ` ${CLICK_FIRST}` : '';
+    return answered({ success: true, text: `${lead ?? `Session « ${sessionId} » :`}${hint}\n${externalData(`browser-session:${host.ok ? host.url.host : 'page'}`, body, BROWSER_READ_LIMITS.snapshotBytes + 2048)}` });
   }
 
   const tool = (name: string, mutating: boolean, description: string, inputSchema: ToolSpec['inputSchema'], prepare: SessionTool['prepare']): SessionTool => ({
@@ -291,7 +295,7 @@ export function createBrowserSessionTools(options: { registry: BrowserSessionReg
             if (!opened.ok) return failed(opened, 'ouverture');
             const reached = registry.agent(sessionId, scope);
             const lead = `Session « ${sessionId} » ouverte sur ${opened.value.url}. La personne la voit sur le PC.`;
-            if (reached.ok) return page(sessionId, reached.value, lead);
+            if (reached.ok) return page(sessionId, reached.value, lead, true);
             return answered({ success: true, text: `${lead} La page n’a pas pu être relue : ${reached.message}` });
           },
         };
@@ -312,7 +316,7 @@ export function createBrowserSessionTools(options: { registry: BrowserSessionReg
           ok: true,
           run: () => track(sessionId, (async () => {
             const moved = await session.navigate(checked.url.href);
-            return moved.ok ? page(sessionId, session, `Session « ${sessionId} » : page ouverte.`) : failed(moved, 'navigation');
+            return moved.ok ? page(sessionId, session, `Session « ${sessionId} » : page ouverte.`, true) : failed(moved, 'navigation');
           })()),
         };
       }),
@@ -325,7 +329,7 @@ export function createBrowserSessionTools(options: { registry: BrowserSessionReg
         const { sessionId } = parsed.data;
         const reached = reach(sessionId, scope, 'lecture');
         if (!reached.ok) return reached.refusal;
-        return { ok: true, run: () => track(sessionId, page(sessionId, reached.session)) };
+        return { ok: true, run: () => track(sessionId, page(sessionId, reached.session, undefined, true)) };
       }),
     tool('browser_session_scroll', true,
       'Fait défiler d’un pas la page principale d’une session ouverte, vers le haut (« up ») ou vers le bas (« down ») : moins d’un écran, '
@@ -348,7 +352,9 @@ export function createBrowserSessionTools(options: { registry: BrowserSessionReg
       }),
     tool('browser_session_click', true,
       'Clique dans une session ouverte sur un seul bouton, lien ou case du document principal, désigné par un sélecteur CSS '
-        + 'ou par x, y (pixels de la page). Mino refuse une cible ambiguë, masquée, inactive, couverte ou hors de la vue, sans faire défiler : '
+        + 'ou par x, y (pixels de la page). Si browser_session_click_target est offert, utilise-le d’abord pour un bouton ou un lien ; '
+        + 'cet outil-ci sert quand le modèle de décision s’abstient, et pour une case. '
+        + 'Mino refuse une cible ambiguë, masquée, inactive, couverte ou hors de la vue, sans faire défiler : '
         + 'fais d’abord défiler la page avec browser_session_scroll. '
         + 'La personne approuve sur le PC l’élément exact et l’intention avant que le clic parte ; si la page change entre-temps, rien n’est fait. '
         + `Refusé quand une personne a la main. ${PAGE_CHECK_NOTE}`,
@@ -372,7 +378,8 @@ export function createBrowserSessionTools(options: { registry: BrowserSessionReg
     {
       ...tool('browser_session_click_target', true,
         'Clique sur un seul bouton ou lien d’une session ouverte, n’importe où dans la page, décrit en mots dans « target », par exemple '
-          + '« le bouton Réserver du départ de 7 h 02 ». Mino lit les boutons et liens de toute la page, avec le texte de leur ligne, '
+          + '« le bouton Réserver du départ de 7 h 02 ». Utilise cet outil d’abord pour cliquer un bouton ou un lien : il trouve la cible même '
+          + 'hors de la vue, sans défilement préalable ni sélecteur. Mino lit les boutons et liens de toute la page, avec le texte de leur ligne, '
           + 'et le modèle de décision choisit dans cette liste celui qui correspond. Si la cible est hors de la vue, Mino l’amène au centre de la vue, '
           + 'sans rien cliquer ni saisir. La personne approuve ensuite sur le PC l’élément exact et l’intention avant que le clic parte ; si la page '
           + `ou l’élément change pendant le choix, rien n’est fait. ${PAGE_CHECK_NOTE} Si le modèle s’abstient ou échoue, rien n’est fait `
