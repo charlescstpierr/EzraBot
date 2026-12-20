@@ -1923,7 +1923,7 @@ test('among 40 « Voir le détail » buttons, the one of a row far below the vie
     const labels = decision.asked[0]!.choices.map(choice => choice.label);
     assert.equal(labels.length, 40, 'the whole page is listed, not only the view');
     assert.equal(labels.every((label, at) => label.startsWith(`Bouton « Voir le détail » · Dossiers · Dossier ${at + 1} · client `)), true, JSON.stringify(labels.slice(0, 3)));
-    assert.match(shown.row ?? '', /^Dossier 33 · client \d+ Voir le détail$/, 'the PC card shows the chosen row');
+    assert.match(shown.row ?? '', /^Dossiers · Dossier 33 · client \d+ Voir le détail$/, 'the PC card shows the heading and the chosen row');
     assert.ok(shown.box && shown.box.y >= 0 && shown.box.y + shown.box.height <= 800, `the target is in the live frame: ${JSON.stringify(shown.box)}`);
     assert.doesNotMatch(shown.text ?? '', /pos=0\b/, 'the page was already scrolled when the PC was asked');
     assert.match(await pageText(registry, id), /effet=dossier 33\b/, 'the button of row 33 was clicked');
@@ -2089,6 +2089,37 @@ for (const [where, body, moved] of [
   });
 }
 
+/**
+ * A carousel in a shadow root: a slotted « Réserver » off the view across, inside the zone the shadow tree scrolls. The page is short,
+ * so the document never scrolls. A fixed layer covers the start of the carousel, where the reveal brings the button.
+ */
+const carousel = (mode: 'open' | 'closed') => `<div id="hote"><span>Départ 7 h 02 <button style="width:200px;height:50px" onclick="out('réservé')">Réserver</button></span></div>
+<div style="position:fixed;top:0;left:0;width:100%;height:200px;background:#fff">Offre du jour</div><p id="z" style="margin-top:220px">zone=0</p><script>
+const track = document.createElement('div');
+track.style.cssText = 'width:400px;height:120px;overflow-x:auto;white-space:nowrap';
+track.innerHTML = '<div style="display:inline-block;width:2000px;height:60px"></div><slot></slot>';
+document.getElementById('hote').attachShadow({ mode: '${mode}' }).append(track);
+track.addEventListener('scroll', () => { document.getElementById('z').textContent = 'zone=' + Math.round(track.scrollLeft); });
+</script>`;
+
+for (const mode of ['open', 'closed'] as const) {
+  test(`a target in a zone of a ${mode} shadow root, covered once the zone scrolled, is refused as moved: no card, no click, and no navigation after`, { skip }, async () => {
+    const decision = fakeDecision(byLabel('7 h 02'));
+    await onTarget(page(carousel(mode)), async ({ registry, d, id }) => {
+      const { reply, asked } = await approveShown(registry, id, d.call('browser_session_click_target', { ...CLICK_TARGET, sessionId: id }));
+      assert.equal(asked, false, 'the PC is never asked');
+      assert.equal(reply.text, 'Refus (clic) : L’élément est couvert par un autre élément après la mise en vue. Rien n’a été demandé au PC.');
+      let text = '';
+      for (const end = Date.now() + 1_000; Date.now() < end && !/zone=[1-9]/.test(text); await tick(20)) text = await pageText(registry, id);
+      console.log(`shadow ${mode}: page=${JSON.stringify(text.match(/zone=\d+|effet=\S+/g))}`);
+      assert.match(text, /zone=[1-9]/, `the zone in the shadow root scrolled: ${text}`);
+      assert.match(text, /effet=aucun/, 'nothing was clicked');
+      const navigated = await d.call('browser_session_navigate', { sessionId: id, url: 'https://example.com/' });
+      assert.equal(navigated.text, BLOCKED_NAVIGATION, 'the zone moved before the refusal: the turn may no longer navigate');
+    }, decision.host);
+  });
+}
+
 test('a link or button that Chromium does not report as a button or a link is never offered to the decision model', { skip }, async () => {
   const decision = fakeDecision(() => ({ kind: 'abstained', model: 'fake', ms: 1 }));
   const body = `<div role="tablist"><a href="#horaires" role="tab">Onglet Horaires</a></div><div role="menu"><button role="menuitem">Menu Réserver</button></div>
@@ -2121,7 +2152,7 @@ test('two « Réserver » in boxes with no row tag: each label holds the smalles
     assert.deepEqual(decision.asked[0]?.choices.map(choice => choice.label), [
       'Bouton « Réserver » · Départs · Départ 6 h 45 Places Réserver', 'Bouton « Réserver » · Départs · Départ 7 h 02 Places Réserver',
     ], 'the smallest box that tells the buttons apart');
-    assert.equal(row, 'Départ 7 h 02 Places Réserver', 'the PC card shows the row that told the chosen button apart');
+    assert.equal(row, 'Départs · Départ 7 h 02 Places Réserver', 'the PC card shows the heading and the row that told the chosen button apart');
     assert.equal(reply.success, true, reply.text);
     assert.match(await pageText(registry, id), /effet=7 h 02/);
   }, decision.host);
@@ -2142,7 +2173,7 @@ for (const [wrapper, renamed] of [['div', true], ['section', true], ['div', fals
         for (let tries = 0; renamed && tries < 100 && !/9 h 15/.test(await pageText(registry, id)); tries += 1) await tick(100);
       });
       assert.equal(asked, true, reply.text);
-      assert.equal(row, 'Départ 7 h 02 Places Réserver', 'the PC card shows the departure');
+      assert.equal(row, 'Départs · Départ 7 h 02 Places Réserver', 'the PC card shows the departure');
       const text = await pageText(registry, id);
       if (renamed) {
         assert.match(text, /Départ 9 h 15/);
@@ -2155,6 +2186,44 @@ for (const [wrapper, renamed] of [['div', true], ['section', true], ['div', fals
       }
     }, decision.host);
   });
+}
+
+/** 210 characters: past them, a row holds more than the PC card shows of it. */
+const FILLER = 'trajet direct sans correspondance, '.repeat(6);
+/** One « Réserver » in a long row, with a countdown that changes every 100 ms, at its start (`inside`) or past FILLER. */
+const countdown = (inside: boolean) => `<div>Départ 7 h 02 ${inside ? '<span id="t">reste 999 s</span> ' : ''}${FILLER}${inside ? '' : ' <span id="t">reste 999 s</span>'}
+<button id="go" style="width:200px;height:50px" onclick="out('réservé')">Réserver</button></div>
+<script>let left = 999; setInterval(() => { document.getElementById('t').textContent = 'reste ' + (left -= 1) + ' s'; }, 100);</script>`;
+
+for (const [how, tool, args] of [
+  ['the decision model chooses', 'browser_session_click_target', CLICK_TARGET],
+  ['a selector names', 'browser_session_click', { intent: 'réserver le départ de 7 h 02', selector: '#go' }],
+] as const) {
+  for (const inside of [false, true]) {
+    test(`a button ${how} in a row with a countdown ${inside ? 'the PC card shows refuses the click' : 'past what the PC card shows still gets the click'}`, { skip }, async () => {
+      const decision = fakeDecision(byLabel('7 h 02'));
+      await onTarget(page(countdown(inside)), async ({ registry, d, id }) => {
+        let card = '';
+        const { reply, asked } = await approveShown(registry, id, d.call(tool, { ...args, sessionId: id }), async () => {
+          card = registry.info(id)!.approval!.target.context;
+          await tick(400);
+        });
+        const text = await pageText(registry, id);
+        console.log(`countdown (${how}, ${inside ? 'inside' : 'past'}): card=${JSON.stringify(card)} reply=${JSON.stringify(reply.text.slice(0, 160))} page=${JSON.stringify(text.match(/reste \d+ s|effet=\S+/g))}`);
+        assert.equal(asked, true, reply.text);
+        assert.equal(card.includes('reste'), inside, `the countdown is ${inside ? 'on' : 'off'} the card: ${card}`);
+        assert.doesNotMatch(text, /reste 999 s/, 'the countdown ran while the PC showed the card');
+        if (inside) {
+          assert.equal(reply.success, false, reply.text);
+          assert.match(reply.text, /a changé depuis la demande au PC/);
+          assert.match(text, /effet=aucun/);
+        } else {
+          assert.equal(reply.success, true, reply.text);
+          assert.match(text, /effet=réservé/);
+        }
+      }, decision.host);
+    });
+  }
 }
 
 test('two « Réserver » that nothing on a real page tells apart are refused with the relevé: no card, no click, and no row that holds both', { skip }, async () => {
@@ -2237,5 +2306,34 @@ test('links with one name are told apart by their zone of the page and the headi
     assert.equal(asked, true, reply.text);
     assert.equal(reply.success, true, reply.text);
     assert.match(await pageText(registry, id), /effet=pied/);
+  }, decision.host);
+});
+
+/** The row of both « Tarifs » links below: longer than 160 characters, at most 200. */
+const PRICES = 'de l’électricité pour la maison, le chalet et le petit commerce : prix du kilowattheure, frais fixes par jour, crédits offerts et dates des hausses.';
+const tarifs = (where: string) => `<p>Voir les <a href="#tarifs" onclick="event.preventDefault(); out('${where}')">Tarifs</a> ${PRICES}</p>`;
+/** Two « Tarifs » links in the same row: one in the menu, one in a labelled section. Only their zone and section tell them apart. */
+const TARIFS = `<header><nav aria-label="Principal">${tarifs('menu')}</nav></header>
+<main><section aria-label="Électricité résidentielle">${tarifs('section')}</section></main>`;
+
+test('two « Tarifs » links that only their zone and section tell apart: the PC card shows the zone, the section and the whole row the model read', { skip }, async () => {
+  const decision = fakeDecision(byLabel('Électricité résidentielle'));
+  await onTarget(page(TARIFS), async ({ registry, d, id }) => {
+    let card = '';
+    const { reply, asked } = await approveShown(registry, id, d.call('browser_session_click_target', {
+      sessionId: id, intent: 'voir les tarifs résidentiels', target: 'le lien Tarifs de la section Électricité résidentielle',
+    }), async () => {
+      card = registry.info(id)!.approval!.target.context;
+    });
+    const row = `Voir les Tarifs ${PRICES}`;
+    assert.ok(row.length > 160 && row.length <= 200, `${row.length}`);
+    assert.deepEqual(decision.asked[0]?.choices.map(choice => choice.label), [
+      `Lien « Tarifs » · menu « Principal » · ${row}`, `Lien « Tarifs » · contenu · Électricité résidentielle · ${row}`,
+    ], 'the same row: only the zone and the section tell the links apart');
+    console.log(`tarifs: card=${JSON.stringify(card)}`);
+    assert.equal(asked, true, reply.text);
+    assert.equal(card, `contenu · Électricité résidentielle · ${row}`, 'the PC card shows all the model read past the name');
+    assert.equal(reply.success, true, reply.text);
+    assert.match(await pageText(registry, id), /effet=section/);
   }, decision.host);
 });
