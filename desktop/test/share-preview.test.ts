@@ -43,6 +43,7 @@ test('an image that cannot be decoded, a renderer crash or the person closing th
   assert.deepEqual((await preview('broken')).stops, ['preview-failed']);
   assert.equal((await preview('crash')).stops[0], 'preview-failed');
   assert.deepEqual((await preview('person-closes')).stops, ['preview-closed']);
+  assert.deepEqual((await preview('person-closes-loading')).stops, ['preview-closed'], 'a load cut short by the closing is no failure');
   const closed = await preview('main-closes');
   assert.deepEqual([closed.stops, closed.windows], [[], 0], 'closing from main reports nothing back');
 });
