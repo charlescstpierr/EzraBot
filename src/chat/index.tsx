@@ -9,7 +9,7 @@ import {
   type CSSProperties,
   type ReactNode,
 } from "react";
-import { Info, Square, Volume2 } from "lucide-react";
+import { CalendarClock, Info, Square, Volume2, Zap } from "lucide-react";
 import { LIMITS } from "../../server/src/constants";
 import type { BotView, MessageView, WorkView } from "../../server/src/protocol";
 import type { DraftBook } from "../../server/web/drafts";
@@ -18,6 +18,8 @@ import type { ReplyPartial } from "../../server/src/live-protocol";
 import { stillWriting } from "../../server/web/live-replies";
 import type { Port } from "../port";
 import { Mascot } from "../Mascot";
+import { modelLabel, ThreadHeader, type ThreadActivity } from "./header";
+import { scheduleLabel } from "../routines/schedule";
 import { Markdown } from "../Markdown";
 import { useProposalIds } from "../memory/proposals";
 import { storageRead, storageWrite } from "./pending";
@@ -200,6 +202,56 @@ export function ChatPage(props: Props) {
     />
   );
 }
+/** What the header says while replies are in flight, with the name of the Bot that thinks or writes: the moving one, else the first waiting one. */
+function threadActivity(
+  moving: { reply: string; botId: string } | undefined,
+  waiting: { botId: string } | undefined,
+  nameOf: (botId: string) => string,
+): ThreadActivity | null {
+  if (moving?.reply)
+    return { label: `${nameOf(moving.botId)} écrit…`, live: "writing" };
+  if (moving)
+    return { label: `${nameOf(moving.botId)} réfléchit…`, live: "thinking" };
+  if (waiting)
+    return { label: `${nameOf(waiting.botId)} attend son tour…`, live: undefined };
+  return null;
+}
+
+/** A request that a routine or an event sent, shown as a card in its bubble. The button names the whole fact for screen readers. */
+function TriggerCard({
+  icon,
+  title,
+  said,
+  action,
+  open,
+}: {
+  icon: ReactNode;
+  title: string;
+  said: string;
+  action: string;
+  open: () => void;
+}) {
+  return (
+    <div className="ez-chat-card">
+      <div className="ez-chat-card-head">
+        <span className="ez-chat-card-icon">{icon}</span>
+        <span>
+          <strong>{title}</strong>
+          <small>{said}</small>
+        </span>
+      </div>
+      <button
+        type="button"
+        className="ez-chat-card-open"
+        aria-label={`${action}. ${said}`}
+        onClick={open}
+      >
+        {action}
+      </button>
+    </div>
+  );
+}
+
 type MessageRowProps = {
   m: MessageView;
   authorName: string | undefined;
@@ -208,6 +260,8 @@ type MessageRowProps = {
   profileName: string | null;
   eventSubSlug: string | undefined;
   eventSubAlias: string | undefined;
+  /** When the routine that sent this request runs, while it exists. */
+  routineSlot: string | undefined;
   go: Port["go"];
   slots: Props["slots"];
   hasTask: boolean;
@@ -231,6 +285,7 @@ const MessageRow = memo(
     profileName,
     eventSubSlug,
     eventSubAlias,
+    routineSlot,
     go,
     slots,
     hasTask,
@@ -244,60 +299,76 @@ const MessageRow = memo(
     listening,
     speak,
   }: MessageRowProps) {
+    const guest = m.role === "assistant" && m.botId !== m.threadBotId;
     // A routine, an event or a check-in asked, not the person: their request keeps its system label.
     const automatic =
       m.role === "user" && m.trigger && isAutomaticTrigger(m.trigger)
         ? TRIGGERS[m.trigger.kind]
         : null;
     const person = m.role === "user" && !automatic;
+    // Time, read aloud and model stamp. In a Bot bubble they come last in the page too, so Tab follows what the eye sees.
+    const meta = (
+      <>
+        {m.trigger?.kind === "voice" && (
+          <span className="ez-chat-voice">{TRIGGERS.voice}</span>
+        )}
+        <time dateTime={m.createdAt}>
+          {TIME.format(new Date(m.createdAt))}
+        </time>
+        {m.role === "assistant" && m.text.trim() && (
+          <button
+            type="button"
+            className="ez-chat-speak"
+            data-tts-message={m.id}
+            aria-pressed={speaking}
+            aria-label="Lecture de la réponse"
+            disabled={listening}
+            title={
+              listening
+                ? "Arrêtez la dictée pour écouter la réponse"
+                : speaking
+                  ? "Arrêter la lecture"
+                  : "Écouter la réponse avec la voix du navigateur"
+            }
+            onClick={() => speak(m.id, m.text)}
+          >
+            {speaking ? (
+              <Square size={12} aria-hidden="true" />
+            ) : (
+              <Volume2 size={14} aria-hidden="true" />
+            )}
+          </button>
+        )}
+        {m.stamp && (
+          <details className="ez-chat-stamp">
+            <summary aria-label="Réglage utilisé" title="Réglage utilisé">
+              <Info size={14} aria-hidden="true" />
+            </summary>
+            <small>
+              {m.stamp.model} · {m.stamp.effort} · {m.stamp.speed}
+            </small>
+          </details>
+        )}
+      </>
+    );
     const content = (
       <>
+        {guest && (
+          <p className="ez-chat-guest" aria-hidden="true">
+            {authorShape && authorColor && (
+              <Mascot shape={authorShape} color={authorColor} size={18} />
+            )}
+            {authorName ?? "Bot supprimé"}
+          </p>
+        )}
         <div className="ez-chat-author">
-          <strong>
+          {/* The header names the Bot of the thread: its own replies keep the name for screen readers only. */}
+          <strong className={m.role === "assistant" ? "ez-chat-sr" : undefined}>
             {m.role === "assistant"
               ? (authorName ?? "Bot supprimé")
               : (automatic ?? profileName ?? "Vous")}
           </strong>
-          {m.trigger?.kind === "voice" && (
-            <span className="ez-chat-voice">{TRIGGERS.voice}</span>
-          )}
-          <time dateTime={m.createdAt}>
-            {TIME.format(new Date(m.createdAt))}
-          </time>
-          {m.role === "assistant" && m.text.trim() && (
-            <button
-              type="button"
-              className="ez-chat-speak"
-              data-tts-message={m.id}
-              aria-pressed={speaking}
-              aria-label="Lecture de la réponse"
-              disabled={listening}
-              title={
-                listening
-                  ? "Arrêtez la dictée pour écouter la réponse"
-                  : speaking
-                    ? "Arrêter la lecture"
-                    : "Écouter la réponse avec la voix du navigateur"
-              }
-              onClick={() => speak(m.id, m.text)}
-            >
-              {speaking ? (
-                <Square size={12} aria-hidden="true" />
-              ) : (
-                <Volume2 size={14} aria-hidden="true" />
-              )}
-            </button>
-          )}
-          {m.stamp && (
-            <details className="ez-chat-stamp">
-              <summary aria-label="Réglage utilisé" title="Réglage utilisé">
-                <Info size={14} aria-hidden="true" />
-              </summary>
-              <small>
-                {m.stamp.model} · {m.stamp.effort} · {m.stamp.speed}
-              </small>
-            </details>
-          )}
+          {m.role === "user" && meta}
         </div>
         {m.role === "assistant" ? (
           <InlineVisualMessage
@@ -309,37 +380,35 @@ const MessageRow = memo(
         ) : (
           <Markdown text={m.text} />
         )}
-        {m.trigger?.kind === "routine" && (
-          <button
-            className="ez-chat-trigger"
-            onClick={() =>
-              m.trigger?.kind === "routine" &&
-              go({
-                page: "routines",
-                routineId: m.trigger.routineId,
-              })
-            }
-          >
-            Demande programmée du {m.trigger.date}, que personne n’a tapée. Elle
-            n’accorde aucun droit. Voir la routine
-          </button>
-        )}
+        {m.trigger?.kind === "routine" &&
+          (() => {
+            const { routineId, date } = m.trigger;
+            const said = `Demande programmée du ${date}, que personne n’a tapée. Elle n’accorde aucun droit.`;
+            return (
+              <TriggerCard
+                icon={<CalendarClock size={18} aria-hidden="true" />}
+                title={routineSlot ? `Routine · ${routineSlot}` : "Demande programmée"}
+                said={said}
+                action="Voir la routine"
+                open={() => go({ page: "routines", routineId })}
+              />
+            );
+          })()}
         {m.trigger?.kind === "event" &&
           (() => {
             const subscriptionId = m.trigger.subscriptionId;
+            const source = eventSubSlug ?? "d’un abonnement";
+            const account =
+              eventSubAlias === undefined ? "" : `, compte « ${eventSubAlias} »`;
+            const said = `Demande créée par l’événement ${source}${account}, que personne n’a tapée. Elle n’accorde aucun droit.`;
             return (
-              <button
-                className="ez-chat-trigger"
-                onClick={() => go({ page: "events", subscriptionId })}
-              >
-                Demande créée par l’événement{" "}
-                {eventSubSlug !== undefined ? eventSubSlug : "d’un abonnement"}
-                {eventSubAlias !== undefined
-                  ? `, compte « ${eventSubAlias} »`
-                  : ""}
-                , que personne n’a tapée. Elle n’accorde aucun droit. Voir
-                l’abonnement
-              </button>
+              <TriggerCard
+                icon={<Zap size={18} aria-hidden="true" />}
+                title="Abonnement à un événement"
+                said={said}
+                action="Voir l’abonnement"
+                open={() => go({ page: "events", subscriptionId })}
+              />
             );
           })()}
         {!!m.attachments.length && (
@@ -356,9 +425,6 @@ const MessageRow = memo(
     );
     return (
       <div className={`ez-chat-row ez-chat-row-${m.role}`}>
-        {m.role === "assistant" && authorShape && authorColor && (
-          <Mascot shape={authorShape} color={authorColor} size={36} />
-        )}
         <article
           data-message-id={m.id}
           className={`ez-chat-message ez-chat-${m.role}${focused ? " ez-chat-focused" : ""}`}
@@ -373,6 +439,9 @@ const MessageRow = memo(
           {hasTask && slots.task(m)}
           {hasMission && slots.mission(m)}
           {hasMemory && slots.memory(m)}
+          {m.role === "assistant" && (
+            <div className="ez-chat-author">{meta}</div>
+          )}
         </article>
         {person && photo && (
           <img
@@ -404,6 +473,7 @@ const MessageRow = memo(
       prev.profileName === next.profileName &&
       prev.eventSubSlug === next.eventSubSlug &&
       prev.eventSubAlias === next.eventSubAlias &&
+      prev.routineSlot === next.routineSlot &&
       prev.go === next.go &&
       prev.theme === next.theme &&
       prev.photo === next.photo &&
@@ -623,9 +693,18 @@ function Thread({
     () => new Map(port.view.bots.map((b) => [b.id, b])),
     [port.view.bots],
   );
+  const activity = threadActivity(
+    replies.find((p) => p.workId === animatedReply),
+    replies[0],
+    (id) => botsById.get(id)?.name ?? "Bot supprimé",
+  );
   const subscriptionsById = useMemo(
     () => new Map(port.view.events.subscriptions.map((s) => [s.id, s])),
     [port.view.events.subscriptions],
+  );
+  const routineSlots = useMemo(
+    () => new Map(port.view.routines.map((r) => [r.id, scheduleLabel(r)])),
+    [port.view.routines],
   );
   /** Message ids that actually render a document task/work card, built once per view. */
   const taskMessageIds = useMemo(() => {
@@ -678,6 +757,11 @@ function Thread({
             profileName={m.role === "user" ? profileName : null}
             eventSubSlug={eventSub?.triggerSlug}
             eventSubAlias={eventSub?.account?.alias}
+            routineSlot={
+              m.trigger?.kind === "routine"
+                ? routineSlots.get(m.trigger.routineId)
+                : undefined
+            }
             go={port.go}
             slots={slots}
             hasTask={taskMessageIds.has(m.id)}
@@ -701,6 +785,7 @@ function Thread({
       visibleMessages,
       botsById,
       subscriptionsById,
+      routineSlots,
       profileName,
       port.go,
       port.view.memory.recalls,
@@ -826,9 +911,29 @@ function Thread({
           close={() => setTeaching(false)}
         />
       )}
+      <div className="ez-chat-stage">
+      <ThreadHeader
+        bot={bot}
+        model={modelLabel(port.view, bot)}
+        activity={activity}
+        open={() => port.go({ page: "characters", botId })}
+      />
       <div
         className="ez-chat-scroll"
         ref={scroll}
+        onFocus={(e) => {
+          // A control reached with the keyboard never stays hidden under the floating header.
+          // Focus that follows a tap leaves the thread still, so the next control stays under the finger.
+          const node = scroll.current;
+          if (!node || e.target === node || !e.target.matches(":focus-visible"))
+            return;
+          // The top padding of the scroll is the height the header covers (`.ez-chat-stage > .ez-chat-scroll`).
+          const clearance = parseFloat(getComputedStyle(node).paddingTop) || 0;
+          const top =
+            e.target.getBoundingClientRect().top -
+            node.getBoundingClientRect().top;
+          if (top < clearance) node.scrollTop -= clearance - top;
+        }}
         onScroll={() => {
           const node = scroll.current;
           if (!node) return;
@@ -882,37 +987,46 @@ function Thread({
         {replies.map((p) => {
           const author = botsById.get(p.botId);
           const work = liveWorks.get(p.workId);
+          const guest = p.botId !== botId;
           return (
             <div key={p.workId} className="ez-chat-row ez-chat-row-assistant">
-              {author && (
-                <Mascot
-                  shape={author.shape}
-                  color={author.color}
-                  size={36}
-                  live={
-                    p.workId !== animatedReply
-                      ? undefined
-                      : p.reply
-                        ? "writing"
-                        : "thinking"
-                  }
-                />
-              )}
               <article
                 className="ez-chat-message ez-chat-assistant ez-chat-live"
                 aria-busy={!p.final}
               >
+                {guest && (
+                  <p className="ez-chat-guest" aria-hidden="true">
+                    {author && (
+                      <Mascot
+                        shape={author.shape}
+                        color={author.color}
+                        size={18}
+                      />
+                    )}
+                    {author?.name ?? "Bot supprimé"}
+                  </p>
+                )}
                 <div className="ez-chat-author">
-                  <strong>{author?.name ?? "Bot supprimé"}</strong>
-                  <small>
+                  <strong className="ez-chat-sr">
+                    {author?.name ?? "Bot supprimé"}
+                  </strong>
+                  <small className="ez-chat-sr">
                     {work?.state === "pending" ? "en attente…" : "écrit…"}
                   </small>
-                  {work && answeringInChat(work, port.view.tools.proposals) && (
-                    <NonTaskWorkControls port={port} work={work} />
-                  )}
                 </div>
-                {p.reply && (
+                {p.reply ? (
                   <StreamingVisualMessage text={p.reply} final={p.final} />
+                ) : (
+                  <span className="ez-chat-dots ez-chat-typing" aria-hidden="true">
+                    <i />
+                    <i />
+                    <i />
+                  </span>
+                )}
+                {work && answeringInChat(work, port.view.tools.proposals) && (
+                  <div className="ez-chat-author">
+                    <NonTaskWorkControls port={port} work={work} />
+                  </div>
                 )}
               </article>
             </div>
@@ -923,6 +1037,7 @@ function Thread({
             {browser({ botId, threadId })}
           </div>
         )}
+      </div>
       </div>
       <DesktopModeStatus mode={desktop} />
       <ChatComposer

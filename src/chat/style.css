@@ -299,13 +299,6 @@
   min-height: 32px;
   padding: 4px 10px;
 }
-.ez-chat-live .ez-chat-author small {
-  color: var(--ez-muted-foreground);
-  font-size: 11px;
-}
-.ez-chat-live[aria-busy="true"] .ez-chat-author small {
-  animation: ez-chat-writing 1.2s ease-in-out infinite;
-}
 @keyframes ez-chat-writing {
   50% {
     opacity: 0.35;
@@ -338,7 +331,6 @@
   color: var(--ez-primary-foreground);
 }
 @media (prefers-reduced-motion: reduce) {
-  .ez-chat-live[aria-busy="true"] .ez-chat-author small,
   .ez-chat-listening p:first-child::before {
     animation: none;
   }
@@ -572,46 +564,68 @@
 .ez-chat-message .markdown p:last-child {
   margin-bottom: 0;
 }
-.ez-chat-row-assistant {
-  position: relative;
-}
-.ez-chat-row-assistant > .mascot {
-  position: absolute;
-  top: 0;
-  left: 0;
-}
+/* Bot replies: grey round bubbles, no name above. The header names the Bot of the thread. */
 .ez-chat-assistant {
-  flex: 1 1 auto;
-  padding: 0;
-  border-radius: 0;
-  background: none;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: 0 1 auto;
+  width: fit-content;
+  max-width: 88%;
+  padding: 11px 15px;
+  border-radius: 20px;
+  background: var(--ez-surface-active);
 }
-.ez-chat-assistant .ez-chat-author {
-  min-height: 36px;
-  margin-bottom: 5px;
-  padding-left: 45px;
-  column-gap: 9px;
+.ez-chat-assistant > .ez-chat-author {
+  justify-content: flex-end;
+  margin-top: 4px;
+  margin-bottom: -4px;
+  column-gap: 6px;
   color: var(--ez-muted-foreground);
-  font-size: 13px;
+  font-size: 11px;
 }
-.ez-chat-assistant .ez-chat-author strong {
-  color: var(--ez-foreground);
-  font-size: 15px;
-  font-weight: 650;
-}
-@media (min-width: 701px) {
-  .ez-chat-assistant > .markdown {
-    margin-left: 44px;
-  }
+.ez-chat-assistant > .ez-chat-author:not(:has(> :not(.ez-chat-sr))) {
+  margin: 0;
 }
 .ez-chat-assistant .ez-chat-author time {
   margin-left: 0;
 }
+/* A mission form needs the full row: « Modifier » and « Confier la mission » stay side by side, as on the Missions page. */
+.ez-chat-assistant:has(> .mission-offer) {
+  width: 100%;
+  max-width: 100%;
+}
+@media (max-width: 650px) {
+  /* On a phone the grey bubble is the card: a second frame inside it would push the buttons onto two rows. */
+  .ez-chat-assistant > .mission-offer {
+    border: 0;
+    background: none;
+    box-shadow: none;
+  }
+  .ez-chat-assistant > .mission-offer > .mission-offer-body {
+    padding: 0;
+  }
+}
 .ez-chat-assistant.ez-chat-focused {
-  border-radius: 2px;
   background: var(--ez-surface-active);
-  box-shadow: 0 0 0 8px var(--ez-surface-active);
-  outline-offset: 8px;
+  outline-offset: 3px;
+}
+.ez-chat-guest {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 0 4px;
+  color: var(--ez-muted-foreground);
+  font-size: 12px;
+  font-weight: 600;
+}
+.ez-chat-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 .ez-chat-compose-area .ez-chat-network-offline,
 .ez-chat-compose-area .ez-chat-network-back {
@@ -1168,7 +1182,7 @@
   padding-block: 8px;
   gap: 0 8px;
 }
-.ez-chat:has(.ez-recovery-title) .ez-chat-scroll {
+.ez-chat:has(.ez-recovery-title) .ez-chat-stage {
   display: none;
 }
 .ez-chat-compose-area:has(.ez-recovery-title) {
@@ -1212,4 +1226,275 @@
   .ez-chat .ez-recovery-title {
     font-size: 23px;
   }
+}
+
+/* Muse thread: the Bot floats over the top of the thread, the text fades under it. */
+.ez-chat-stage {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  flex-direction: column;
+}
+/* No scroll-padding here: it moves Chromium's scroll anchor and makes the text jump when a visual grows above it.
+   The padding is the height the header covers: the focus handler of `.ez-chat-scroll` in index.tsx reads it. */
+.ez-chat-stage > .ez-chat-scroll {
+  padding-top: 128px;
+}
+.ez-chat-head {
+  position: absolute;
+  z-index: 2;
+  top: 0;
+  left: 0;
+  right: 12px;
+  height: 120px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding-top: 10px;
+  box-sizing: border-box;
+  background: linear-gradient(
+    var(--ez-background) 62%,
+    color-mix(in srgb, var(--ez-background) 0%, transparent)
+  );
+  pointer-events: none;
+}
+.ez-chat-head-bot {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 20px;
+  background: none;
+  color: var(--ez-foreground);
+  font: inherit;
+  pointer-events: auto;
+}
+.ez-chat-head-ring {
+  display: grid;
+  place-items: center;
+  width: 66px;
+  height: 66px;
+  border-radius: 50%;
+  background: radial-gradient(
+    closest-side,
+    var(--ez-surface) 72%,
+    color-mix(in srgb, var(--ez-surface) 0%, transparent)
+  );
+}
+.ez-chat-head-name {
+  position: relative;
+  margin-top: -10px;
+  max-width: 220px;
+  overflow: hidden;
+  padding: 2px 10px;
+  border-radius: 12px;
+  background: var(--ez-surface);
+  box-shadow: 0 4px 22px rgb(0 0 0 / 8%);
+  font-size: 13.5px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ez-chat-head-name small {
+  display: block;
+  overflow: hidden;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--ez-muted-foreground);
+  text-overflow: ellipsis;
+}
+.ez-chat-head-bot:hover .ez-chat-head-name {
+  background: var(--ez-surface-hover);
+}
+.ez-chat-head-status {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 5px 0 0;
+  padding: 3px 10px;
+  border-radius: 12px;
+  background: var(--ez-surface);
+  box-shadow: 0 4px 22px rgb(0 0 0 / 8%);
+  color: var(--ez-muted-foreground);
+  font-size: 13px;
+}
+/* Empty, the status stays in the tree so that the next state is announced: only its pill goes away. */
+.ez-chat-head-status:empty {
+  margin: 0;
+  padding: 0;
+  background: none;
+  box-shadow: none;
+}
+.ez-chat-dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+.ez-chat-dots > i {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: currentColor;
+  animation: ez-chat-dot 1.2s infinite;
+}
+.ez-chat-dots > i:nth-child(2) {
+  animation-delay: 0.2s;
+}
+.ez-chat-dots > i:nth-child(3) {
+  animation-delay: 0.4s;
+}
+.ez-chat-typing {
+  gap: 5px;
+  padding: 4px 1px;
+  color: var(--ez-muted-foreground);
+}
+.ez-chat-typing > i {
+  width: 8px;
+  height: 8px;
+}
+@keyframes ez-chat-dot {
+  0%,
+  80%,
+  100% {
+    opacity: 0.25;
+  }
+  40% {
+    opacity: 1;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ez-chat-dots > i {
+    animation: none;
+    opacity: 0.6;
+  }
+}
+
+/* A routine or an event card in the bubble, with its « Voir » button. */
+.ez-chat-card {
+  margin-top: 10px;
+}
+.ez-chat-card-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.ez-chat-card-head > span:last-child {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  line-height: 1.3;
+}
+.ez-chat-card-head strong {
+  font-weight: 600;
+}
+.ez-chat-card-head small {
+  color: var(--ez-muted-foreground);
+  font-size: 12.5px;
+}
+.ez-chat-card-icon {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+  border-radius: 9px;
+  background: var(--ez-surface);
+  box-shadow: 0 1px 3px rgb(0 0 0 / 8%);
+  color: var(--ez-foreground);
+}
+.ez-chat-card-open {
+  display: block;
+  width: 100%;
+  min-height: 38px;
+  margin-top: 10px;
+  border: 0;
+  border-radius: 19px;
+  background: color-mix(in srgb, var(--ez-surface) 70%, transparent);
+  color: var(--ez-foreground);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 600;
+}
+.ez-chat-card-open:hover {
+  background: var(--ez-surface);
+}
+
+/* The choices a Bot proposes: dashed while open, solid with a check once chosen. */
+.ez-chat .ez-tools-choices button,
+.ez-chat .ez-tools-choices .ez-tools-allow,
+.ez-chat .ez-tools-choices .ez-tools-allow:hover:not(:disabled) {
+  min-height: 40px;
+  padding: 8px 12px;
+  border: 1px dashed color-mix(in srgb, var(--ez-foreground) 35%, transparent);
+  border-radius: 9px;
+  background: none;
+  box-shadow: none;
+  color: var(--ez-foreground);
+  font-weight: 500;
+  text-align: left;
+}
+.ez-chat .ez-tools-choices button:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--ez-foreground) 5%, transparent);
+}
+.ez-chat .ez-tools-receipt > summary {
+  padding: 6px 10px;
+  border: 1px solid var(--ez-foreground);
+  border-radius: 9px;
+}
+/* The check marks a choice that went through: done or refused. An action still on its way gets none. Screen readers skip it. */
+.ez-chat
+  .ez-tools-action:is([data-state="completed"], [data-state="refused"])
+  .ez-tools-receipt
+  > summary:not([data-warn])::after {
+  content: "✓" / "";
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--ez-foreground);
+  color: var(--ez-background);
+  font-size: 11px;
+  font-weight: 700;
+}
+
+/* The composer is a pill: « + », « Message », the microphone, and « Envoyer » once there is text. */
+.ez-chat .ez-chat-composer {
+  align-items: flex-end;
+  padding: 4px 6px 4px 8px;
+  border-radius: 24px;
+  border-color: transparent;
+  box-shadow: 0 4px 22px rgb(0 0 0 / 8%);
+}
+.ez-chat .ez-chat-composer:focus-within {
+  border-color: var(--ez-border-strong);
+}
+.ez-chat .ez-chat-composer textarea {
+  font-size: 16px;
+}
+.ez-chat .ez-chat-composer button {
+  border-radius: 50%;
+}
+.ez-chat .ez-chat-composer button[type="submit"] {
+  min-width: 38px;
+  padding: 0;
+  border-radius: 19px;
+}
+.ez-chat .ez-chat-composer button[type="submit"].ez-send-label {
+  padding: 0 12px;
+}
+.ez-chat .ez-chat-composer button[hidden] {
+  display: none;
+}
+:root[data-theme="dark"] .ez-chat .ez-chat-composer {
+  border-color: var(--ez-border);
+  box-shadow: none;
+}
+/* « Reprendre mon message » keeps its own framed field. */
+.ez-chat .ez-recovery-title ~ .ez-chat-composer {
+  border-color: var(--ez-border);
+  border-radius: 14px;
+  box-shadow: none;
 }

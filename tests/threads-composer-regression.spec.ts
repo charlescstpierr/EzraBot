@@ -564,9 +564,10 @@ test("un envoi accepté après un aller-retour entre fils ne laisse pas « Un en
   await expect(said(page, text)).toBeVisible();
   await expect(waiting).toHaveCount(0);
   await expect(input(page)).toHaveValue("");
+  // With nothing left to send, « Envoyer » leaves the composer and the microphone stays (#355).
   await expect(
     page.getByRole("button", { name: "Envoyer le message" }),
-  ).toHaveText("↑");
+  ).toBeHidden();
   expect(seen).toBe(1);
   await page.reload();
   await expect(tab(page, title)).toHaveAttribute("aria-pressed", "true");

@@ -242,15 +242,6 @@
   margin: 0;
   font-size: 13px;
 }
-.ez-chat-trigger {
-  font-size: 11px;
-  color: var(--ez-muted-foreground);
-  border: 1px solid var(--ez-border);
-  border-radius: 999px;
-  padding: 3px 10px;
-  background: var(--ez-surface);
-  margin-top: 6px;
-}
 @media (max-width: 640px) {
   .ez-routine-summary > div {
     grid-template-columns: 1fr;

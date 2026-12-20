@@ -66,7 +66,7 @@ for (const viewport of [
     await page.keyboard.press("Tab");
     await expect(open).toBeFocused();
     await page.keyboard.press("Enter");
-    await expect(page.locator(".bot-title")).toHaveText("Pixel");
+    await expect(page.locator(".ez-chat-head-name")).toHaveText("Pixel");
     await expect(page.locator(".ez-chat-scroll > :not(.ez-chat-browser)")).toHaveCount(0);
     expect(sent.filter((type) => type !== "bot.select")).toEqual([]);
     // The specs after this one start on Mino, as on a fresh server.
@@ -76,7 +76,7 @@ for (const viewport of [
       .getByRole("button", { name: "Mino", exact: true })
       .click();
     await page.getByRole("button", { name: "Ouvrir son fil" }).click();
-    await expect(page.locator(".bot-title")).toHaveText("Mino");
+    await expect(page.locator(".ez-chat-head-name")).toHaveText("Mino");
   });
 }
 

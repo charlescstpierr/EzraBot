@@ -17,9 +17,13 @@ test("React assets, original mascot and local navigation work", async ({
   await page.goto("/");
   const message = page.getByRole("textbox", { name: "Message", exact: true });
   // Une conversation vide n’affiche rien : seulement le Bot en haut et la barre d’écriture.
-  await expect(page.locator(".bot-title .mascot")).toBeVisible();
+  await expect(page.locator(".ez-chat-head .mascot")).toBeVisible();
+  // One mascot at the top of the thread: the bar above it keeps its buttons, without a second Bot title.
+  await expect(page.locator("main > header .mascot")).toHaveCount(0);
+  await expect(page.locator("main > header")).not.toContainText("Mino");
   await expect(page.locator(".ez-chat-scroll > :not(.ez-chat-browser)")).toHaveCount(0);
-  await expect(message).toHaveAttribute("placeholder", "Demander à Mino…");
+  await expect(page.locator(".ez-chat-head-name")).toHaveText("Mino");
+  await expect(message).toHaveAttribute("placeholder", "Message");
   const composerGap = await page
     .locator(".ez-chat-composer")
     .evaluate((node) => innerHeight - node.getBoundingClientRect().bottom);

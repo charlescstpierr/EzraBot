@@ -1465,7 +1465,7 @@
       "count": 1
     },
     "sonarjs/no-nested-conditional": {
-      "count": 2
+      "count": 1
     }
   },
   "src/chat/inline-visual.tsx": {

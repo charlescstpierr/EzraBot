@@ -226,40 +226,41 @@ test("avec beaucoup de fils, le menu « ··· » défile à l’intérieur de l
 test("un nom long se coupe sans couvrir le menu ni « ··· », du téléphone au bureau", async ({
   page,
 }) => {
-  const boxes = (selectors: string[]) =>
-    page.evaluate(
-      (list) =>
-        list.map((selector) => {
-          const r = document.querySelector(selector)!.getBoundingClientRect();
-          return { left: r.left, right: r.right };
-        }),
-      selectors,
-    );
+  const box = (selector: string) =>
+    page.locator(selector).evaluate((node) => {
+      const r = node.getBoundingClientRect();
+      return { left: r.left, right: r.right, top: r.top, bottom: r.bottom };
+    });
+  type Box = Awaited<ReturnType<typeof box>>;
+  const apart = (a: Box, b: Box) =>
+    a.right <= b.left || b.right <= a.left || a.bottom <= b.top || b.bottom <= a.top;
+  // The name is the first text of the floating header, before the model.
   const name = (text: string) =>
     page
-      .locator(".bot-title strong")
-      .evaluate((node, value) => (node.textContent = value), text);
+      .locator(".ez-chat-head-name")
+      .evaluate((node, value) => (node.firstChild!.textContent = value), text);
+  const cut = () =>
+    page.locator(".ez-chat-head-name").evaluate((node) => node.scrollWidth > node.clientWidth);
   await page.setViewportSize({ width: 701, height: 700 });
   await page.goto("/");
   await expect(input(page)).toBeEnabled();
-  for (const width of [701, 1024]) {
+  for (const [width, text] of [
+    [701, "\uFDFD".repeat(6)],
+    [1024, "\uFDFD".repeat(6)],
+    [320, "W".repeat(24)],
+  ] as const) {
     await page.setViewportSize({ width, height: 700 });
-    await name("\uFDFD".repeat(6));
-    const [title, more] = await boxes([".bot-title", ".ez-threads-menu > button"]);
-    expect(title.right).toBeLessThanOrEqual(more.left);
-    expect(more.right).toBeLessThanOrEqual(width);
+    await name(text);
+    const title = await box(".ez-chat-head-name");
+    expect(title.left).toBeGreaterThanOrEqual(0);
+    expect(title.right).toBeLessThanOrEqual(width);
+    // The width of « \uFDFD » depends on the fonts of the machine; 24 « W » always pass the 220 px of the name.
+    if (text.startsWith("W")) expect(await cut()).toBe(true);
+    expect(apart(title, await box(".ez-threads-menu > button"))).toBe(true);
     await expect(options(page)).toBeInViewport({ ratio: 1 });
   }
-  // On a phone the long name stays between the menu and « ··· ».
-  await page.setViewportSize({ width: 320, height: 700 });
-  await name("W".repeat(24));
-  const [title, menu, more] = await boxes([
-    ".bot-title",
-    ".menu",
-    ".ez-threads-menu > button",
-  ]);
-  expect(title.left).toBeGreaterThanOrEqual(menu.right);
-  expect(title.right).toBeLessThanOrEqual(more.left);
+  // On a phone the long name leaves the menu button free.
+  expect(apart(await box(".ez-chat-head-name"), await box(".menu"))).toBe(true);
   await page.getByRole("button", { name: "Ouvrir le menu" }).click();
   await expect(page.locator(".sidebar")).toBeInViewport();
 });

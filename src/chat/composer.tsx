@@ -1279,7 +1279,7 @@ export function ChatComposer({
           ref={textarea}
           rows={1}
           aria-label="Message"
-          placeholder={`Demander à ${bot.name}…`}
+          placeholder="Message"
           maxLength={LIMITS.messageChars}
           defaultValue={initial.text}
           onChange={(e) => {
@@ -1349,9 +1349,11 @@ export function ChatComposer({
         >
           {dictation.listening ? STOP_ICON : MIC_ICON}
         </button>
+        {/* « Envoyer » appears once there is something to send. The microphone stays, so a dictation can go on. */}
         <button
           type="submit"
           className={busy || pending ? "ez-send-label" : undefined}
+          hidden={!hasText && !pending && !busy}
           aria-label="Envoyer le message"
           disabled={busy || readingFiles || uploading || (!hasText && !pending)}
         >

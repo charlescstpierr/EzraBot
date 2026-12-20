@@ -111,6 +111,10 @@ test("une routine se crée inactive, montre ses créneaux, s’active, envoie un
     .locator("article.ez-chat-user")
     .filter({ hasText: "Résume mes trois priorités du jour." });
   await expect(request.getByText("Routine", { exact: true })).toBeVisible();
+  // The card names the routine and its slot, not the request a second time.
+  await expect(request.locator(".ez-chat-card strong")).toHaveText(
+    new RegExp(`^Routine · ${time}, `),
+  );
   await expect(
     request.getByRole("button", { name: /que personne n’a tapée/ }),
   ).toBeVisible();
