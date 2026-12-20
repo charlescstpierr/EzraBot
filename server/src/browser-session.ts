@@ -1359,11 +1359,17 @@ const facts = el => ({
 const CHOICE_WORDS = String.raw`
 const ROW_DEPTH = ${ROW_DEPTH};
 const HEADING_TRIES = 20;
+/** How many of the peers each node holds, itself included: one walk up from each peer, so a page with many peers stays linear. */
+const heldCounts = peers => {
+  const held = new Map();
+  for (const peer of peers) for (let node = peer; node; node = node.parentElement) held.set(node, (held.get(node) ?? 0) + 1);
+  return held;
+};
 /** The containers of a target up to ROW_DEPTH, smallest first. None holds another of its peers, or, with no peer, another button or link. */
-const containers = (el, peers) => {
+const containers = (el, peers, held) => {
   const found = [];
   for (let node = el.parentElement; node && node !== document.body && found.length < ROW_DEPTH; node = node.parentElement) {
-    if (peers.length > 1 ? peers.some(peer => peer !== el && node.contains(peer)) : node.querySelectorAll(BUTTONS_AND_LINKS).length > 1) break;
+    if (peers.length > 1 ? held.get(node) > 1 : node.querySelectorAll(BUTTONS_AND_LINKS).length > 1) break;
     found.push(node);
   }
   return found;
@@ -1373,9 +1379,10 @@ const containers = (el, peers) => {
  * else null. With its text, the row keeps its depth: how many steps above the target its container sits.
  */
 const rowsOf = (peers, name) => {
+  const held = heldCounts(peers);
   const chains = peers.map(el => {
     const seen = new Set();
-    return containers(el, peers).map((node, at) => ({ text: textOf(node), depth: at + 1 })).filter(({ text }) => {
+    return containers(el, peers, held).map((node, at) => ({ text: textOf(node), depth: at + 1 })).filter(({ text }) => {
       if (text === name || seen.has(text)) return false;
       seen.add(text);
       return true;
