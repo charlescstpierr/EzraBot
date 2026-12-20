@@ -1122,29 +1122,43 @@ const ringOf = el => {
   }
   return found;
 };
+/** The visible text of a container, block after block in document order: the nodes of one block joined by NODE_JOIN, the blocks by a space. */
+const joined = runs => runs.map(([block, text], at) => (at === 0 ? '' : runs[at - 1][0] === block ? NODE_JOIN : ' ') + text).join('');
 const nearbyOf = el => {
   // The form comes last: a form that wraps the whole page must not spend the budget of the text around the target.
   const roots = [scopeOf(el), ...ringOf(el), ...(el.form ? [el.form] : [])];
-  const seen = new Set();
+  // Each block is read alone. Each outermost small root is also read whole, as the Bot's snapshot reads it: a phrase can run across
+  // flex items, table cells or paragraphs. A control named "contains" shadows form.contains, so the method comes from Node.
+  const whole = new Set(roots.filter(root => small(root) && !roots.some(other => other !== root && small(other) && Node.prototype.contains.call(other, root))));
+  const hiddenOf = new Map();
   const blocks = new Map();
-  let nodes = 0;
+  /** Each block where it is first met, and each whole reading after its root. The index numbers the pieces. */
+  const parts = [];
   let walked = 0;
   for (const root of roots) {
+    const runs = whole.delete(root) ? [] : null;
     const walker = texts(root);
-    for (let node = walker.nextNode(); node && nodes < FACT_NODES && walked < FACT_WALK; node = walker.nextNode()) {
+    for (let node = walker.nextNode(); node && hiddenOf.size < FACT_NODES && walked < FACT_WALK; node = walker.nextNode()) {
       walked += 1;
       const parent = node.parentElement;
-      if (seen.has(node) || !parent || !squash(node.data)) continue;
-      seen.add(node);
-      nodes += 1;
+      if (!parent || !squash(node.data)) continue;
       const block = blockOf(parent);
-      const entry = blocks.get(block) ?? { shown: [], all: [], hidden: false };
-      blocks.set(block, entry);
-      const hidden = hiddenText(node, parent);
-      if (!hidden) entry.shown.push(node.data);
-      entry.all.push(node.data);
-      entry.hidden ||= hidden;
+      if (!hiddenOf.has(node)) {
+        const hidden = hiddenText(node, parent);
+        hiddenOf.set(node, hidden);
+        let entry = blocks.get(block);
+        if (!entry) {
+          entry = { shown: [], all: [], hidden: false };
+          blocks.set(block, entry);
+          parts.push(entry);
+        }
+        if (!hidden) entry.shown.push(node.data);
+        entry.all.push(node.data);
+        entry.hidden ||= hidden;
+      }
+      if (runs && !hiddenOf.get(node)) runs.push([block, node.data]);
     }
+    if (runs && new Set(runs.map(([block]) => block)).size > 1) parts.push({ runs });
   }
   const pieces = [];
   const add = (text, hidden, block) => {
@@ -1154,9 +1168,10 @@ const nearbyOf = el => {
       if (start + PIECE >= clean.length) break;
     }
   };
-  [...blocks.values()].forEach(({ shown, all, hidden }, block) => {
-    if (shown.length) add(shown.join(NODE_JOIN), false, block);
-    if (hidden) add(all.join(NODE_JOIN), true, block);
+  parts.forEach((part, block) => {
+    if (part.runs) return add(joined(part.runs), false, block);
+    if (part.shown.length) add(part.shown.join(NODE_JOIN), false, block);
+    if (part.hidden) add(part.all.join(NODE_JOIN), true, block);
   });
   return pieces;
 };
