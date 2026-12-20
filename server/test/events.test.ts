@@ -14,6 +14,7 @@ import { DEFAULT_POLICY, withReadCapabilities } from '../src/admission.js';
 import { builtinReads } from '../src/builtin-reads.js';
 import { createBrowserSessionRegistry } from '../src/browser-session.js';
 import { createBrowserSessionTools, type SessionTool } from '../src/browser-session-tools.js';
+import { abstainingDecision } from './fixtures/fake-session-driver.js';
 import { childEnv } from '../src/child-env.js';
 import { loadMascots, type EngineOutcome } from '../src/domain.js';
 import { createCodexEngine, type Engine, type RunInput } from '../src/engine.js';
@@ -986,7 +987,8 @@ test('an event opted into every read never gets a « Poste isolé » tool, even 
   const registry = createBrowserSessionRegistry({
     driver: { start: async () => { started += 1; return { ok: false, code: 'failed', message: 'non' }; }, pause: async () => true, unpause: async () => true, sweep: async () => 'dead' },
   });
-  const bridge = createBrowserSessionTools({ registry });
+  // With a decision model set, every bridge tool is on for a request of the person, the choice of a click's target included.
+  const bridge = createBrowserSessionTools({ registry, decision: abstainingDecision(() => { started += 1; }) });
   const names = bridge.tools.map(tool => tool.spec.name);
   const r = readingSpace(bridge.tools);
   try {
@@ -1003,7 +1005,7 @@ test('an event opted into every read never gets a « Poste isolé » tool, even 
       const reply = await forged!.call({ callId: `c_${tool}`, tool, arguments: { url: 'https://exemple.org/', sessionId: 's1', text: 'x', selector: '#a' } }, new AbortController().signal);
       assert.deepEqual([reply.success, /Action refusée : un événement/.test(reply.text)], [false, true], tool);
     }
-    assert.equal(started, 0, 'no session container was started');
+    assert.equal(started, 0, 'no session container was started and no decision was asked');
   } finally {
     await r.desk.close();
     r.store.close();

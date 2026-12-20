@@ -7,7 +7,7 @@ import {
   type Gestured, type Scrolled, type SessionDriver, type SessionPage, type SessionResult,
 } from '../src/browser-session.js';
 import type { Podman, PodmanChannel, PodmanResult } from '../src/sandbox.js';
-import { NOT_SENT, approvedGesture, askClick, bindAny, gestureLabel, plainFacts } from './fixtures/fake-session-driver.js';
+import { NOT_SENT, approvedGesture, askClick, bindAny, gestureLabel, noReveal, noTargets, plainFacts } from './fixtures/fake-session-driver.js';
 
 const PUBLIC: Lookup = async () => [{ address: '93.184.215.14', family: 4 }];
 const png = (width: number, height: number, fill = 0) => {
@@ -53,6 +53,8 @@ function fakeDriver(options: { hold?: Promise<void>; delay?: () => number } = {}
         },
         input: async input => { calls.push(`input ${JSON.stringify(input)}`); return { ok: true, value: undefined }; },
         snapshot: async () => { calls.push('snapshot'); return { ok: true, value: { url: 'https://example.com/', text: 'page', truncated: false } }; },
+        targets: noTargets,
+        reveal: noReveal,
         screenshot: async () => { calls.push('screenshot'); return { ok: true, value: { png: png(1280, 800), width: 1280, height: 800 } }; },
         close: async () => { calls.push(`close ${containerName}`); frozen.delete(containerName); return true; },
       };

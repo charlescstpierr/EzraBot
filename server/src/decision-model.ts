@@ -20,15 +20,19 @@ export type DecisionOutcome =
   | { kind: 'chosen'; ref: string; confidence: number; model: string | null; ms: number }
   | { kind: 'abstained'; model: string | null; ms: number }
   | { kind: 'failed'; reason: DecisionFailure; ms: number };
-/** `choose` never rejects for the service's sake; it rejects with a RangeError only for a request outside `DECISION_LIMITS`. */
-export type DecisionModel = { choose(request: DecisionRequest): Promise<DecisionOutcome> };
+/**
+ * `choose` never rejects for the service's sake; it rejects with a RangeError only for a request outside `DECISION_LIMITS`.
+ * `screenshots`: the person allowed the capture of the page to leave the PC. A caller captures nothing without it.
+ */
+export type DecisionModel = { readonly screenshots: boolean; choose(request: DecisionRequest): Promise<DecisionOutcome> };
 /** What a caller holds: the decision model set now, or null. A removal shows at the next `current()`. */
 export type DecisionHost = { current(): DecisionModel | null };
 
 /** The settings of one decision model. `screenshots`: the capture of the page may leave the PC. */
 export type DecisionSettings = { baseUrl: string; apiKey: string; model: string; screenshots: boolean };
 
-export const DECISION_LIMITS = { minChoices: 2, maxChoices: 200, ref: 64, label: 300, question: 2000, imageBytes: 4 << 20 } as const;
+/** One choice is enough: the reserved « none » option always makes a second. */
+export const DECISION_LIMITS = { minChoices: 1, maxChoices: 200, ref: 64, label: 300, question: 2000, imageBytes: 4 << 20 } as const;
 export const DECISION_TIMEOUT_MS = 2000;
 /** A pick under this probability counts as an abstention. */
 export const DECISION_MIN_CONFIDENCE = 0.6;
@@ -113,6 +117,7 @@ export function createDecisionModel(settings: DecisionSettings, options: { timeo
   const served = (name: string | undefined) =>
     name && name.length <= 200 && /^[\x21-\x7e]+$/.test(name) && !name.includes(settings.apiKey) ? name : null;
   return {
+    screenshots: settings.screenshots,
     async choose(request) {
       const checked = RequestSchema.safeParse({ question: request.question, choices: request.choices });
       if (!checked.success) throw new RangeError('Demande de décision invalide.');

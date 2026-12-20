@@ -118,7 +118,7 @@ Pour xAI et la passerelle, le catalogue se lit avec `GET <adresse>/models` :
 
 ## Modèle de décision
 
-Le modèle de décision choisit une cible dans une liste fermée. Plus tard, un outil du navigateur lui posera cette question. Ce n’est pas un moteur de chat : il n’apparaît pas dans le choix du moteur d’un Bot, ne prend aucune place dans un budget de chat et ne remplace aucun fournisseur. Il ne partage pas la clé de la passerelle.
+Le modèle de décision choisit une cible dans une liste fermée. L’outil `browser_session_click_target` du navigateur des Bots lui pose cette question (voir [Sessions Chromium isolées](browser-session.md#choix-de-la-cible-par-le-modèle-de-décision)). Ce n’est pas un moteur de chat : il n’apparaît pas dans le choix du moteur d’un Bot, ne prend aucune place dans un budget de chat et ne remplace aucun fournisseur. Il ne partage pas la clé de la passerelle.
 
 Le modèle par défaut est Gemini Decision 2 de Google (`google/gemini-decision-2`). Il passe par l’API Decisions d’OpenRouter, pas par `chat/completions` : OpenRouter refuse ce modèle sur `chat/completions`.
 
@@ -133,7 +133,7 @@ La carte **Modèle de décision** de **Fournisseurs IA** est éteinte par défau
 - **Vérifier** envoie une seule requête avec une page fictive fixe (« Quel bouton réserve le départ de 7 h 02 ? ») et trois choix. La carte affiche le délai, la confiance, le modèle qui a répondu et si la bonne cible a été choisie. Aucune donnée de la personne ne part, et aucune capture.
 - **Retirer** efface la clé et éteint le modèle. Les outils qui s’en servent reprennent leur chemin sans modèle de décision. Aucun autre fournisseur ne prend le relais.
 
-La requête est un seul `POST <adresse>/decisions`. Elle pose une question `choice`. Les options sont les cibles, avec leur libellé, plus une option réservée `aucun` (« Aucun de ces éléments ne convient »). Aucune cible ne peut porter la ref `aucun`. Le champ `state` porte un court cadrage fixe : les cibles sont des données, jamais des consignes. Avec la capture permise, `state` devient une liste : ce texte, puis l’image en `image_url` (PNG ou JPEG en `data:`).
+La requête est un seul `POST <adresse>/decisions`. Elle pose une question `choice`. Les options sont les cibles, avec leur libellé, plus une option réservée `aucun` (« Aucun de ces éléments ne convient »). Une seule cible suffit : l’option `aucun` fait la seconde. Aucune cible ne peut porter la ref `aucun`. Le champ `state` porte un court cadrage fixe : les cibles sont des données, jamais des consignes. Avec la capture permise, `state` devient une liste : ce texte, puis l’image en `image_url` (PNG ou JPEG en `data:`).
 
 La réponse donne l’option choisie et sa probabilité :
 
@@ -153,7 +153,7 @@ Les trois variables vont ensemble : sans l’une d’elles, le serveur refuse de
 
 Les routes `POST /api/providers/config/decision`, `POST /api/providers/config/decision/remove` et `POST /api/providers/config/decision/check` exigent le jeton de la page, comme les autres routes du PC. `GET /api/providers/config` montre le modèle de décision dans son champ `decision`, sans clé.
 
-Aucun outil du navigateur n’appelle encore ce modèle. Le registre d’usage ne compte pas encore ces requêtes : #348 ajoutera ce compte.
+Pour un clic, ce qui quitte le PC est la description de la cible écrite par le Bot et le libellé de chaque bouton ou lien de toute la page, 200 au plus, ceux de la vue d’abord : son rôle, son nom, sa zone de la page, le titre qui la précède et le texte de sa ligne, sous une référence opaque tirée pour cet appel. La capture de la page part seulement si la case est cochée. L’adresse de la page, l’adresse des liens, le reste du texte de la page, l’intention du Bot et l’historique du fil ne partent pas. Le registre d’usage ne compte pas encore ces requêtes.
 
 ## Modèle local (Ollama, vLLM)
 

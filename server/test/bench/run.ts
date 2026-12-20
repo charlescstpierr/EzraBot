@@ -5,6 +5,7 @@ import { arch, cpus, loadavg, release, totalmem, type } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { BrowserSessionRegistry, SessionDriver, SessionPage, SessionResult } from '../../src/browser-session.js';
+import { noReveal, noTargets } from '../fixtures/fake-session-driver.js';
 import { Plan, nearestRankPercentile, SCHEMA, type Footer, type Header, type Injection, type Scenario, type Trial } from './trace.js';
 
 type Product = typeof import('../../src/browser-session.js');
@@ -121,6 +122,8 @@ function fakeDriver(snapshotMs = 0): SessionDriver {
           if (snapshotMs > 0) await sleep(snapshotMs);
           return { ok: true, value: { url: 'about:blank', text: `clics=${clicks}`, truncated: false } };
         },
+        targets: noTargets,
+        reveal: noReveal,
         screenshot: async () => ({ ok: false, code: 'failed', message: 'aucune capture dans le banc' }),
         close: async () => true,
       },
