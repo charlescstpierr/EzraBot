@@ -49,17 +49,17 @@
   display: block;
 }
 .ez-work-row-body strong {
-  font-size: 15px;
-  font-weight: 600;
-  line-height: 1.35;
+  font-size: var(--ez-text-body);
+  font-weight: var(--ez-weight-semibold);
+  line-height: var(--ez-leading-snug);
 }
 .ez-work-row-detail {
-  font-size: 14px;
-  line-height: 1.4;
+  font-size: var(--ez-text-body);
+  line-height: var(--ez-leading-snug);
   color: var(--ez-muted-foreground);
 }
 .ez-work-row-body small {
-  font-size: 12.5px;
+  font-size: var(--ez-text-caption);
   color: var(--ez-subtle-foreground);
 }
 .ez-work-row time {
@@ -81,13 +81,13 @@
   border-radius: 999px;
   background: var(--ez-surface-hover);
   color: var(--ez-muted-foreground);
-  font-size: 12px;
-  font-weight: 600;
+  font-size: var(--ez-text-caption);
+  font-weight: var(--ez-weight-semibold);
   white-space: nowrap;
 }
 .ez-work-row-action {
-  font-size: 13.5px;
-  font-weight: 600;
+  font-size: var(--ez-text-footnote);
+  font-weight: var(--ez-weight-semibold);
   color: var(--ez-foreground);
   white-space: nowrap;
 }
@@ -113,7 +113,7 @@
   border-radius: 10px;
   background: var(--ez-warning-surface);
   color: var(--ez-warning-foreground);
-  font-size: 14px;
+  font-size: var(--ez-text-body);
 }
 .ez-empty {
   margin: 0 0 16px;
@@ -131,7 +131,7 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  font-size: 14px;
+  font-size: var(--ez-text-body);
   color: var(--ez-muted-foreground);
 }
 .ez-filter select {
@@ -161,8 +161,8 @@
   align-items: center;
   gap: 8px;
   margin: 24px 0 8px;
-  font-size: 13px;
-  font-weight: 600;
+  font-size: var(--ez-text-footnote);
+  font-weight: var(--ez-weight-semibold);
   letter-spacing: 0.02em;
   color: var(--ez-muted-foreground);
 }
@@ -170,7 +170,7 @@
   padding: 1px 7px;
   border-radius: 999px;
   background: var(--ez-surface-active);
-  font-size: 12px;
+  font-size: var(--ez-text-caption);
 }
 :is(.needs-you-page, .missions-page, .projects-page, .results-page)
   .ez-btn-primary {
@@ -180,7 +180,7 @@
   border-radius: 10px;
   background: var(--ez-primary);
   color: var(--ez-primary-foreground);
-  font-weight: 600;
+  font-weight: var(--ez-weight-semibold);
 }
 :is(.needs-you-page, .missions-page, .projects-page, .results-page)
   .ez-btn-primary:hover:not(:disabled) {

@@ -26,9 +26,9 @@
   padding: 4px 8px;
   border-radius: 14px;
   color: var(--ez-foreground);
-  font-size: 22px;
-  font-weight: 700;
-  letter-spacing: -0.4px;
+  font-size: var(--ez-text-title-2);
+  font-weight: var(--ez-weight-bold);
+  letter-spacing: var(--ez-tracking-heading);
   text-align: left;
 }
 .menu-bot strong {
@@ -57,8 +57,8 @@
   padding: 2px 6px;
   border-radius: 8px;
   color: var(--ez-muted-foreground);
-  font-size: 13px;
-  font-weight: 600;
+  font-size: var(--ez-text-footnote);
+  font-weight: var(--ez-weight-semibold);
   text-align: left;
 }
 .menu-label.selected {
@@ -80,7 +80,7 @@
   padding: 6px 2px;
   border-radius: 16px;
   color: var(--ez-muted-foreground);
-  font-size: 12px;
+  font-size: var(--ez-text-caption);
 }
 .bot-row button span {
   max-width: 100%;
@@ -91,7 +91,7 @@
 .bot-row button.current {
   background: var(--ez-surface-active);
   color: var(--ez-foreground);
-  font-weight: 600;
+  font-weight: var(--ez-weight-semibold);
 }
 .menu-pages {
   margin-top: 10px;
@@ -106,8 +106,8 @@
   padding: 0 12px;
   border-radius: 14px;
   color: var(--ez-foreground);
-  font-size: 15px;
-  font-weight: 500;
+  font-size: var(--ez-text-body);
+  font-weight: var(--ez-weight-semibold);
   text-align: left;
 }
 .nav-item > span {
@@ -118,7 +118,7 @@
 }
 .nav-item.selected {
   background: var(--ez-surface-active);
-  font-weight: 650;
+  font-weight: var(--ez-weight-semibold);
 }
 /* A filled count that never changes the row height: the decisions that wait stand out from the menu. */
 .count {
@@ -128,8 +128,8 @@
   border-radius: 999px;
   background: var(--ez-foreground);
   color: var(--ez-background);
-  font-size: 11px;
-  font-weight: 650;
+  font-size: var(--ez-text-caption);
+  font-weight: var(--ez-weight-semibold);
   line-height: 20px;
   text-align: center;
 }
@@ -176,7 +176,7 @@
   padding: 0 16px;
   border-radius: 23px;
   color: var(--ez-muted-foreground);
-  font-size: 15px;
+  font-size: var(--ez-text-body);
 }
 :is(.menu-round, .menu-search).selected {
   background: var(--ez-surface-active);

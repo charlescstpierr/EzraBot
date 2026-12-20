@@ -73,6 +73,8 @@ const [appBuild] = await Promise.all([
     metafile: true,
     // The app and server/ each install markdown-it. One copy, the same version as the server's, is enough.
     alias: { "markdown-it": "./node_modules/markdown-it" },
+    // The server serves server/assets at `/assets/`: the fonts named in the CSS stay URLs, not bundled files.
+    external: ["/assets/*"],
     plugins: [noZodLocales, noZodJsonSchema],
   }),
   build({

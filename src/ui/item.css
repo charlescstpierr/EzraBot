@@ -12,9 +12,9 @@
   background: none;
   color: var(--ez-foreground);
   font: inherit;
-  font-size: 15px;
-  font-weight: 600;
-  line-height: 1.4;
+  font-size: var(--ez-text-body);
+  font-weight: var(--ez-weight-semibold);
+  line-height: var(--ez-leading-snug);
   text-align: left;
   overflow-wrap: anywhere;
 }
@@ -40,9 +40,9 @@ a.ez-item {
 .ez-item-text small {
   display: block;
   margin-top: 2px;
-  font-size: 13px;
-  font-weight: 400;
-  line-height: 1.4;
+  font-size: var(--ez-text-footnote);
+  font-weight: var(--ez-weight-regular);
+  line-height: var(--ez-leading-snug);
   color: var(--ez-muted-foreground);
 }
 .ez-tint {
@@ -52,8 +52,8 @@ a.ez-item {
   border-radius: 15px;
   background: var(--ez-surface-subtle);
   color: var(--ez-foreground);
-  font-size: 15px;
-  line-height: 1.48;
+  font-size: var(--ez-text-body);
+  line-height: var(--ez-leading-body);
   overflow-wrap: anywhere;
 }
 .ez-tint-warn {
@@ -74,8 +74,8 @@ a.ez-item {
 .ez-tint small {
   display: block;
   margin-top: 8px;
-  font-size: 13px;
-  line-height: 1.45;
+  font-size: var(--ez-text-footnote);
+  line-height: var(--ez-leading-body);
   color: inherit;
   opacity: 0.85;
 }
@@ -90,12 +90,12 @@ a.ez-item {
   min-height: 44px;
   padding: 8px 13px;
   border-radius: 12px;
-  font-size: 14px;
-  font-weight: 650;
+  font-size: var(--ez-text-body);
+  font-weight: var(--ez-weight-semibold);
 }
 .ez-fold {
   margin: 14px 0;
-  font-size: 14px;
+  font-size: var(--ez-text-body);
 }
 .ez-fold > summary {
   min-height: 44px;
@@ -103,7 +103,7 @@ a.ez-item {
   align-items: center;
   gap: 8px;
   padding: 10px 4px;
-  font-weight: 600;
+  font-weight: var(--ez-weight-semibold);
   cursor: pointer;
   color: var(--ez-muted-foreground);
 }
@@ -135,7 +135,7 @@ a.ez-item {
 }
 .modal .ez-item-text small {
   margin-top: 2px;
-  font-size: 13px;
-  line-height: 1.4;
+  font-size: var(--ez-text-footnote);
+  line-height: var(--ez-leading-snug);
   color: var(--ez-muted-foreground);
 }

@@ -1,11 +1,11 @@
 .ez-memory h4 {
-  font-size: 14px;
-  font-weight: 550;
+  font-size: var(--ez-text-body);
+  font-weight: var(--ez-weight-semibold);
   margin: 26px 0 4px;
 }
 .ez-memory-limits {
-  font-size: 13px;
-  line-height: 1.7;
+  font-size: var(--ez-text-footnote);
+  line-height: var(--ez-leading-reading);
   color: var(--ez-muted-foreground);
   padding-left: 18px;
 }
@@ -16,7 +16,7 @@
   display: flex;
   gap: 10px;
   align-items: flex-start;
-  line-height: 1.6;
+  line-height: var(--ez-leading-reading);
 }
 .ez-character .ez-memory-check input {
   width: auto;
@@ -35,7 +35,7 @@
 .ez-memory-item small,
 .ez-memory-trace small {
   color: var(--ez-subtle-foreground);
-  font-size: 12px;
+  font-size: var(--ez-text-caption);
 }
 .ez-memory-danger {
   border-top: 1px solid var(--ez-border);
@@ -48,11 +48,11 @@
 .ez-memory-trace {
   display: block;
   margin-top: 8px;
-  font-size: 12px;
+  font-size: var(--ez-text-caption);
   color: var(--ez-subtle-foreground);
 }
 .ez-memory-trace button {
-  font-size: 12px;
+  font-size: var(--ez-text-caption);
   padding: 5px 10px;
   margin: 4px 6px 0 0;
   min-height: 0;
@@ -76,7 +76,7 @@
 .ez-memory-trace li p {
   margin: 2px 0 4px;
   color: var(--ez-foreground);
-  font-size: 13px;
+  font-size: var(--ez-text-footnote);
 }
 .ez-preference {
   margin-top: 10px;
@@ -84,13 +84,13 @@
   border: 1px solid var(--ez-border);
   border-radius: 9px;
   background: var(--ez-surface);
-  font-size: 13px;
-  line-height: 1.5;
+  font-size: var(--ez-text-footnote);
+  line-height: var(--ez-leading-body);
 }
 .ez-preference h4 {
   margin: 0 0 6px;
-  font-size: 13px;
-  font-weight: 600;
+  font-size: var(--ez-text-footnote);
+  font-weight: var(--ez-weight-semibold);
 }
 .ez-preference blockquote {
   margin: 0 0 8px;
@@ -118,7 +118,7 @@
 }
 .ez-preference-change dt {
   color: var(--ez-muted-foreground);
-  font-weight: 550;
+  font-weight: var(--ez-weight-semibold);
 }
 .ez-preference-change dd {
   margin: 0;
@@ -126,17 +126,17 @@
 .ez-preference-where {
   margin: 8px 0;
   color: var(--ez-muted-foreground);
-  font-size: 12px;
+  font-size: var(--ez-text-caption);
 }
 .ez-preference .actions button {
-  font-size: 12px;
+  font-size: var(--ez-text-caption);
   padding: 5px 10px;
   margin: 4px 6px 0 0;
   min-height: 0;
 }
 .ez-preference-done {
   margin-top: 8px;
-  font-size: 12px;
+  font-size: var(--ez-text-caption);
   color: var(--ez-subtle-foreground);
 }
 .ez-preference-done .ez-memory-quiet {
@@ -146,5 +146,5 @@
   color: inherit;
   text-decoration: underline;
   cursor: pointer;
-  font-size: 12px;
+  font-size: var(--ez-text-caption);
 }

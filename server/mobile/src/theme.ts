@@ -17,6 +17,25 @@ export const C = {
   scrim: "#00000055",
 } as const;
 
+/**
+ * The Muse type scale: the iOS text styles, the same as the `--ez-text-*` tokens of `src/style.css` on the PC, but with a
+ * 17 body as on iOS (the PC reads at arm's length and uses 15). Three weights only: 400, 600 and 700. The system font
+ * draws them: SF on iPhone.
+ */
+export const T = {
+  largeTitle: { fontSize: 34, lineHeight: 41, fontWeight: "700", letterSpacing: -0.7 },
+  title1: { fontSize: 28, lineHeight: 34, fontWeight: "700", letterSpacing: -0.5 },
+  title2: { fontSize: 22, lineHeight: 28, fontWeight: "700", letterSpacing: -0.2 },
+  title3: { fontSize: 20, lineHeight: 25, fontWeight: "600", letterSpacing: -0.2 },
+  headline: { fontSize: 17, lineHeight: 22, fontWeight: "600" },
+  body: { fontSize: 17, lineHeight: 24 },
+  /** Long text read line after line: the messages of the thread. */
+  reading: { fontSize: 17, lineHeight: 26 },
+  subhead: { fontSize: 15, lineHeight: 21 },
+  footnote: { fontSize: 13, lineHeight: 18 },
+  caption: { fontSize: 12, lineHeight: 16 },
+} as const;
+
 const rgb = (hex: string) =>
   /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i
     .exec(hex)

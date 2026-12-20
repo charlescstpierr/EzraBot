@@ -36,8 +36,8 @@ const TEXT_BOX = {
   padding: 12,
   background: "var(--ez-surface-subtle)",
   fontFamily: "ui-monospace, monospace",
-  fontSize: 12,
-  lineHeight: 1.6,
+  fontSize: "var(--ez-text-caption)",
+  lineHeight: "var(--ez-leading-reading)",
   whiteSpace: "pre-wrap",
   overflowWrap: "anywhere",
 } as const;

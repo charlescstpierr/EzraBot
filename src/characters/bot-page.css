@@ -125,13 +125,13 @@
 }
 .ez-botpage-id h2 {
   margin: 12px 0 2px;
-  font-size: 24px;
-  font-weight: 700;
-  letter-spacing: -0.4px;
+  font-size: var(--ez-text-title-2);
+  font-weight: var(--ez-weight-bold);
+  letter-spacing: var(--ez-tracking-heading);
 }
 .ez-botpage-role {
   margin: 0;
-  font-size: 14px;
+  font-size: var(--ez-text-body);
   color: var(--ez-muted-foreground);
 }
 .ez-botpage-state {
@@ -139,8 +139,8 @@
   align-items: center;
   gap: 6px;
   margin: 8px 0 0;
-  font-size: 14px;
-  font-weight: 550;
+  font-size: var(--ez-text-body);
+  font-weight: var(--ez-weight-semibold);
 }
 .ez-botpage-bolt {
   width: 20px;
@@ -215,8 +215,8 @@
 }
 .ez-botpage-list h3 {
   margin: 8px 0 4px;
-  font-size: 17px;
-  font-weight: 650;
+  font-size: var(--ez-text-headline);
+  font-weight: var(--ez-weight-semibold);
 }
 .ez-botpage-list ul {
   list-style: none;
@@ -255,15 +255,15 @@
   display: flex;
   flex-direction: column;
   gap: 1px;
-  line-height: 1.3;
+  line-height: var(--ez-leading-snug);
   overflow-wrap: anywhere;
 }
 .ez-botpage-text b {
-  font-size: 15px;
-  font-weight: 600;
+  font-size: var(--ez-text-body);
+  font-weight: var(--ez-weight-semibold);
 }
 .ez-botpage-text small {
-  font-size: 13px;
+  font-size: var(--ez-text-footnote);
   color: var(--ez-muted-foreground);
 }
 .ez-botpage-badge {
@@ -274,8 +274,8 @@
   gap: 6px;
   padding: 3px 9px;
   border-radius: 8px;
-  font-size: 13px;
-  font-weight: 550;
+  font-size: var(--ez-text-footnote);
+  font-weight: var(--ez-weight-semibold);
   white-space: nowrap;
   background: color-mix(in srgb, var(--ez-badge) 14%, transparent);
   color: var(--ez-badge);
@@ -308,13 +308,13 @@
 }
 .ez-botpage-empty p {
   margin: 0;
-  font-size: 14px;
-  line-height: 1.5;
+  font-size: var(--ez-text-body);
+  line-height: var(--ez-leading-body);
 }
 .ez-botpage-note {
   margin: 0 0 10px;
-  font-size: 14px;
-  line-height: 1.5;
+  font-size: var(--ez-text-body);
+  line-height: var(--ez-leading-body);
   color: var(--ez-muted-foreground);
 }
 .ez-botpage-session + .ez-botpage-session {
@@ -329,7 +329,7 @@
   border: 1px solid var(--ez-border);
   border-radius: 14px;
   background: var(--ez-surface);
-  font-size: 13px;
+  font-size: var(--ez-text-footnote);
   color: var(--ez-muted-foreground);
   overflow-wrap: anywhere;
 }
@@ -346,7 +346,7 @@
   justify-content: space-between;
   gap: 10px;
   margin-top: 10px;
-  font-size: 14px;
+  font-size: var(--ez-text-body);
   color: var(--ez-muted-foreground);
 }
 .ez-botpage-link {
@@ -358,8 +358,8 @@
   border: 0;
   background: none;
   color: var(--ez-accent-foreground);
-  font-size: 15px;
-  font-weight: 600;
+  font-size: var(--ez-text-body);
+  font-weight: var(--ez-weight-semibold);
 }
 .ez-botpage-edit {
   padding: 0 16px 40px;
@@ -421,18 +421,18 @@
 }
 .ez-botpage-sheet h3 {
   margin: 14px 0 6px;
-  font-size: 19px;
-  font-weight: 650;
+  font-size: var(--ez-text-headline);
+  font-weight: var(--ez-weight-semibold);
 }
 .ez-botpage-sheet p {
   margin: 0 0 8px;
-  font-size: 15px;
-  line-height: 1.45;
+  font-size: var(--ez-text-body);
+  line-height: var(--ez-leading-body);
   white-space: pre-line;
 }
 .ez-botpage-sheet small {
   display: block;
-  font-size: 13px;
+  font-size: var(--ez-text-footnote);
   color: var(--ez-muted-foreground);
 }
 .ez-botpage-sheet-actions {

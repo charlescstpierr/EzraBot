@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, rmSync, writeFileSync, utimesSync } from 'node:fs';
+import { mkdirSync, readFileSync, rmSync, writeFileSync, utimesSync } from 'node:fs';
 import { createServer, request, type IncomingHttpHeaders, type Server } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -180,5 +180,36 @@ test('a phone browser script keeps no-store, is compressed when the client accep
     assert.equal(image.body.length, 4096);
   } finally {
     await close(server);
+  }
+});
+
+test('the PC app serves its bundled Inter font from assets/fonts, as font/woff2 beside its OFL license', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'mino-static-font-'));
+  const store = openStore({ path: join(root, 'mino.sqlite'), mascots: loadMascots(join(repo, 'assets/mascots.json')) });
+  const engine: Engine = { status: () => READY, catalog: async () => READY, close: async () => {}, onUsage: () => () => {}, run: () => new Promise(() => {}) };
+  const worker = createWorker({ store, engines: { chat: engine, doc: engine } });
+  try {
+    const probe = createServer();
+    const port = await listen(probe);
+    await close(probe);
+    const server = createHttpServer({ sessions: pcSession(port).sessions, store, worker, engine, port, root: repo, csrfToken: 'c'.repeat(64) });
+    await new Promise<void>(r => server.listen(port, '127.0.0.1', r));
+    try {
+      for (const name of ['InterVariable.woff2', 'InterVariable-Italic.woff2']) {
+        const response = await fetch(`http://127.0.0.1:${port}/assets/fonts/${name}`);
+        assert.equal(response.status, 200, name);
+        assert.equal(response.headers.get('content-type'), 'font/woff2');
+        assert.equal(Buffer.from(await response.arrayBuffer()).subarray(0, 4).toString('latin1'), 'wOF2', name);
+      }
+      // The license file ships with the font but is not a route of the app.
+      assert.match(readFileSync(join(repo, 'assets/fonts/OFL.txt'), 'utf8'), /SIL Open Font License, Version 1\.1/);
+      assert.equal((await fetch(`http://127.0.0.1:${port}/assets/fonts/OFL.txt`)).status, 404);
+    } finally {
+      await close(server);
+    }
+  } finally {
+    await worker.close();
+    store.close();
+    rmSync(root, { recursive: true, force: true });
   }
 });

@@ -10,6 +10,7 @@ import {
   BOT_SEGMENTS, phoneActivityRows, phoneApprovalRows, phoneBotStatus, phoneMemoryRows, phoneRoutineRows, shortDate,
   type BotSegment, type PhoneBotRow, type Tone,
 } from './bot-page';
+import { T } from './theme';
 
 /** Lucide outlines, the same icons as the PC page. */
 const PATHS: Record<BotSegment | 'pencil' | 'close' | 'back' | 'bolt', string> = {
@@ -219,30 +220,30 @@ const styles = StyleSheet.create({
     position: 'absolute', right: -2, bottom: 2, width: 36, height: 36, borderRadius: 18, backgroundColor: '#fff', borderWidth: 1, borderColor: '#e4e4e7',
     alignItems: 'center', justifyContent: 'center', shadowColor: '#000', shadowOpacity: 0.1, shadowRadius: 8, shadowOffset: { width: 0, height: 3 }, elevation: 3,
   },
-  name: { fontSize: 24, fontWeight: '700', color: '#000', marginTop: 12 },
-  role: { fontSize: 14, color: '#5c5c63', marginTop: 2 },
+  name: { fontSize: T.title2.fontSize, fontWeight: '700', color: '#000', marginTop: 12 },
+  role: { fontSize: T.subhead.fontSize, color: '#5c5c63', marginTop: 2 },
   state: { flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 8 },
   bolt: { width: 20, height: 20, borderRadius: 10, alignItems: 'center', justifyContent: 'center' },
-  stateText: { fontSize: 15, fontWeight: '600', color: '#000' },
+  stateText: { fontSize: T.subhead.fontSize, fontWeight: '600', color: '#000' },
   segments: {
     flexDirection: 'row', marginTop: 18, marginBottom: 6, padding: 4, borderRadius: 24, backgroundColor: '#fff', borderWidth: 1, borderColor: '#e4e4e7',
     shadowColor: '#000', shadowOpacity: 0.08, shadowRadius: 12, shadowOffset: { width: 0, height: 4 }, elevation: 2,
   },
   segment: { flex: 1, height: 40, borderRadius: 20, alignItems: 'center', justifyContent: 'center' },
   segmentOn: { backgroundColor: '#ececee' },
-  section: { fontSize: 17, fontWeight: '700', color: '#000', marginTop: 12, marginBottom: 4 },
-  note: { fontSize: 14, lineHeight: 20, color: '#5c5c63', marginVertical: 8 },
+  section: { fontSize: T.headline.fontSize, fontWeight: '700', color: '#000', marginTop: 12, marginBottom: 4 },
+  note: { fontSize: T.subhead.fontSize, lineHeight: T.subhead.lineHeight, color: '#5c5c63', marginVertical: 8 },
   empty: { alignItems: 'center', gap: 10, paddingVertical: 24, paddingHorizontal: 12 },
-  emptyText: { fontSize: 14, lineHeight: 21, color: '#5c5c63', textAlign: 'center' },
+  emptyText: { fontSize: T.subhead.fontSize, lineHeight: T.subhead.lineHeight, color: '#5c5c63', textAlign: 'center' },
   row: { flexDirection: 'row', alignItems: 'flex-start', gap: 12, paddingVertical: 10, minHeight: 44 },
   rowIcon: { width: 36, height: 36, borderRadius: 18, backgroundColor: '#f1f1f2', alignItems: 'center', justifyContent: 'center' },
-  rowTitle: { fontSize: 15.5, fontWeight: '600', color: '#000', lineHeight: 20 },
-  rowMuted: { fontSize: 13.5, color: '#5c5c63', lineHeight: 19 },
+  rowTitle: { fontSize: T.subhead.fontSize, fontWeight: '600', color: '#000', lineHeight: T.subhead.lineHeight },
+  rowMuted: { fontSize: T.footnote.fontSize, color: '#5c5c63', lineHeight: T.footnote.lineHeight },
   badge: { flexDirection: 'row', alignItems: 'center', gap: 6, borderRadius: 8, paddingHorizontal: 9, paddingVertical: 3 },
   badgeDot: { width: 7, height: 7, borderRadius: 4 },
-  badgeText: { fontSize: 13, fontWeight: '600' },
+  badgeText: { fontSize: T.footnote.fontSize, fontWeight: '600' },
   sheet: { margin: 8, backgroundColor: '#fff', borderRadius: 30, paddingHorizontal: 20, paddingTop: 18, paddingBottom: 24 },
   grab: { alignSelf: 'center', width: 40, height: 5, borderRadius: 3, backgroundColor: '#e4e4e7', marginTop: -8, marginBottom: 12 },
   sheetTop: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start' },
-  sheetTitle: { fontSize: 19, fontWeight: '700', color: '#000', marginTop: 14, marginBottom: 6 },
+  sheetTitle: { fontSize: T.title3.fontSize, fontWeight: '700', color: '#000', marginTop: 14, marginBottom: 6 },
 });

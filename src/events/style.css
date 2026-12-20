@@ -1,19 +1,19 @@
 .ez-events h1 {
-  font-size: 29px;
-  letter-spacing: -1px;
-  font-weight: 550;
+  font-size: var(--ez-text-title-1);
+  letter-spacing: var(--ez-tracking-title);
+  font-weight: var(--ez-weight-semibold);
   margin: 14px 0 18px;
 }
 .ez-event-rules {
-  font-size: 12px;
-  line-height: 1.7;
+  font-size: var(--ez-text-caption);
+  line-height: var(--ez-leading-reading);
   color: var(--ez-muted-foreground);
   max-width: 760px;
   margin: 0 0 24px;
   padding-left: 18px;
 }
 .ez-event-note {
-  font-size: 12px;
+  font-size: var(--ez-text-caption);
   color: var(--ez-muted-foreground);
   margin: 14px 0;
 }
@@ -36,10 +36,10 @@
 }
 .ez-event header small {
   color: var(--ez-muted-foreground);
-  font-size: 11px;
+  font-size: var(--ez-text-caption);
 }
 .ez-event-state {
-  font-size: 11px;
+  font-size: var(--ez-text-caption);
   border-radius: 999px;
   padding: 3px 10px;
   border: 1px solid var(--ez-border);
@@ -50,19 +50,19 @@
   border-color: var(--ez-accent);
 }
 .ez-event-text {
-  font-size: 14px;
-  line-height: 1.6;
+  font-size: var(--ez-text-body);
+  line-height: var(--ez-leading-reading);
   white-space: pre-wrap;
   margin: 12px 0 6px;
 }
 .ez-event section h3 {
-  font-size: 12px;
-  font-weight: 600;
+  font-size: var(--ez-text-caption);
+  font-weight: var(--ez-weight-semibold);
   margin: 12px 0 4px;
 }
 .ez-event section ol {
-  font-size: 12px;
-  line-height: 1.7;
+  font-size: var(--ez-text-caption);
+  line-height: var(--ez-leading-reading);
   margin: 0;
   padding-left: 20px;
 }
@@ -85,8 +85,8 @@
 .ez-event-form label {
   display: grid;
   gap: 6px;
-  font-size: 12px;
-  font-weight: 550;
+  font-size: var(--ez-text-caption);
+  font-weight: var(--ez-weight-semibold);
 }
 .ez-event-form input,
 .ez-event-form select,
@@ -95,7 +95,7 @@
   border-radius: 9px;
   padding: 10px 12px;
   font: inherit;
-  font-weight: 400;
+  font-weight: var(--ez-weight-regular);
   background: var(--ez-surface);
 }
 .ez-event-form textarea {
@@ -112,12 +112,12 @@
   }
 }
 .ez-event-source {
-  font-size: 12px;
+  font-size: var(--ez-text-caption);
   color: var(--ez-muted-foreground);
   margin: 6px 0;
 }
 .ez-event-source code {
-  font-size: 11px;
+  font-size: var(--ez-text-caption);
 }
 .ez-event-state.paused {
   background: var(--ez-warning-surface);

@@ -76,8 +76,8 @@ test("en cours, le premier écran suit la hiérarchie du prototype : titre, cont
   page,
 }) => {
   for (const [width, height, title] of [
-    [390, 844, "23px"],
-    [1280, 800, "27px"],
+    [390, 844, "22px"],
+    [1280, 800, "28px"],
   ] as const) {
     await page.setViewportSize({ width, height });
     await serve(page, "cours");
@@ -247,7 +247,7 @@ test("à 320 px la fiche reste dans l’écran", async ({ page }) => {
   await expect(card(page, "Décision attendue")).toBeVisible();
   await expect(page.getByRole("heading", { name: ROOT_TITLE })).toHaveCSS(
     "font-size",
-    "32px",
+    "34px",
   );
   expect(
     await page.evaluate(

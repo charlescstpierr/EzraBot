@@ -3,21 +3,21 @@
 }
 .ez-routines-lead {
   margin: 0 0 12px;
-  font-size: 15px;
+  font-size: var(--ez-text-body);
 }
 .ez-routines > .black {
   min-height: 44px;
   border-radius: 12px;
-  font-size: 14px;
-  font-weight: 650;
+  font-size: var(--ez-text-body);
+  font-weight: var(--ez-weight-semibold);
 }
 .ez-routines-events {
   margin-top: 18px;
   border-top: 1px solid var(--ez-border);
 }
 .ez-routine-rules {
-  font-size: 13px;
-  line-height: 1.7;
+  font-size: var(--ez-text-footnote);
+  line-height: var(--ez-leading-reading);
   color: var(--ez-muted-foreground);
   margin: 0;
   padding-left: 18px;
@@ -28,7 +28,7 @@
   overflow-wrap: anywhere;
 }
 .ez-routine-note {
-  font-size: 12px;
+  font-size: var(--ez-text-caption);
   color: var(--ez-muted-foreground);
   margin: 14px 0;
 }
@@ -51,10 +51,10 @@
 }
 .ez-routine header small {
   color: var(--ez-muted-foreground);
-  font-size: 11px;
+  font-size: var(--ez-text-caption);
 }
 .ez-routine-state {
-  font-size: 11px;
+  font-size: var(--ez-text-caption);
   border-radius: 999px;
   padding: 3px 10px;
   border: 1px solid var(--ez-border);
@@ -70,29 +70,29 @@
   color: var(--ez-warning-foreground);
 }
 .ez-routine-text {
-  font-size: 14px;
-  line-height: 1.6;
+  font-size: var(--ez-text-body);
+  line-height: var(--ez-leading-reading);
   white-space: pre-wrap;
   margin: 12px 0 6px;
 }
 .ez-routine-schedule,
 .ez-routine-last {
-  font-size: 12px;
+  font-size: var(--ez-text-caption);
   color: var(--ez-muted-foreground);
-  line-height: 1.7;
+  line-height: var(--ez-leading-reading);
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 10px;
 }
 .ez-routine section h3 {
-  font-size: 12px;
-  font-weight: 600;
+  font-size: var(--ez-text-caption);
+  font-weight: var(--ez-weight-semibold);
   margin: 12px 0 4px;
 }
 .ez-routine section ol {
-  font-size: 12px;
-  line-height: 1.7;
+  font-size: var(--ez-text-caption);
+  line-height: var(--ez-leading-reading);
   margin: 0;
   padding-left: 20px;
 }
@@ -117,8 +117,8 @@
 .ez-routine-form label {
   display: grid;
   gap: 6px;
-  font-size: 14px;
-  font-weight: 600;
+  font-size: var(--ez-text-body);
+  font-weight: var(--ez-weight-semibold);
 }
 .ez-routine-form input,
 .ez-routine-form select,
@@ -127,7 +127,7 @@
   border-radius: 13px;
   padding: 12px;
   font: inherit;
-  font-weight: 400;
+  font-weight: var(--ez-weight-regular);
   background: var(--ez-surface);
 }
 .ez-routine-form textarea {
@@ -147,20 +147,20 @@
   gap: 12px;
 }
 .ez-routine-days legend {
-  font-size: 12px;
-  font-weight: 550;
+  font-size: var(--ez-text-caption);
+  font-weight: var(--ez-weight-semibold);
 }
 .ez-routine-days label {
   display: flex;
   align-items: center;
   gap: 6px;
-  font-weight: 400;
+  font-weight: var(--ez-weight-regular);
 }
 .ez-routine-form h2 {
-  font-size: 20px;
-  line-height: 1.25;
-  letter-spacing: -0.5px;
-  font-weight: 700;
+  font-size: var(--ez-text-title-3);
+  line-height: var(--ez-leading-title);
+  letter-spacing: var(--ez-tracking-heading);
+  font-weight: var(--ez-weight-bold);
   margin: 4px 0 14px;
 }
 .ez-routine-form h2:focus {
@@ -208,8 +208,8 @@
   flex: auto;
   min-height: 44px;
   border-radius: 12px;
-  font-size: 14px;
-  font-weight: 650;
+  font-size: var(--ez-text-body);
+  font-weight: var(--ez-weight-semibold);
 }
 .ez-routine-summary {
   margin: 0;
@@ -224,14 +224,14 @@
   gap: 4px 16px;
   padding: 10px 0;
   border-bottom: 1px solid var(--ez-border);
-  font-size: 13px;
+  font-size: var(--ez-text-footnote);
 }
 .ez-routine-summary > div:last-child {
   border-bottom: 0;
 }
 .ez-routine-summary dt {
-  font-size: 12px;
-  font-weight: 550;
+  font-size: var(--ez-text-caption);
+  font-weight: var(--ez-weight-semibold);
   color: var(--ez-muted-foreground);
 }
 .ez-routine-summary dd {
@@ -240,7 +240,7 @@
 }
 .ez-routine-summary dd.ez-routine-text {
   margin: 0;
-  font-size: 13px;
+  font-size: var(--ez-text-footnote);
 }
 @media (max-width: 640px) {
   .ez-routine-summary > div {

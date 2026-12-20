@@ -13,7 +13,7 @@ import {
 } from "react-native";
 import { SvgXml } from "react-native-svg";
 import catalog from "./generated/mascots.json";
-import { C } from "./theme";
+import { C, T } from "./theme";
 export { catalog };
 export function useMotion() {
   const [enabled, setEnabled] = useState(false);
@@ -237,11 +237,11 @@ export const s = StyleSheet.create({
     flexWrap: "wrap",
     gap: 8,
   },
-  heading: { fontSize: 24, fontWeight: "600", color: C.foreground, flexShrink: 1 },
-  title: { fontSize: 18, fontWeight: "600", color: C.foreground, marginVertical: 8 },
-  text: { fontSize: 16, lineHeight: 24, color: C.foreground },
-  label: { fontSize: 12, lineHeight: 18, color: C.foreground },
-  muted: { fontSize: 12, lineHeight: 19, color: C["muted-foreground"] },
+  heading: { fontSize: T.title2.fontSize, fontWeight: "700", letterSpacing: T.title2.letterSpacing, color: C.foreground, flexShrink: 1 },
+  title: { fontSize: T.headline.fontSize, fontWeight: "600", color: C.foreground, marginVertical: 8 },
+  text: { fontSize: T.body.fontSize, lineHeight: T.body.lineHeight, color: C.foreground },
+  label: { fontSize: T.caption.fontSize, lineHeight: T.caption.lineHeight, color: C.foreground },
+  muted: { fontSize: T.caption.fontSize, lineHeight: T.caption.lineHeight, color: C["muted-foreground"] },
   button: {
     minHeight: 44,
     paddingHorizontal: 14,
@@ -255,7 +255,7 @@ export const s = StyleSheet.create({
     alignItems: "center",
     marginVertical: 4,
   },
-  buttonText: { fontSize: 13, fontWeight: "600", color: C.foreground },
+  buttonText: { fontSize: T.footnote.fontSize, fontWeight: "600", color: C.foreground },
   solid: { backgroundColor: C.primary, borderColor: C.primary },
   input: {
     borderWidth: 1,
@@ -265,7 +265,7 @@ export const s = StyleSheet.create({
     paddingHorizontal: 18,
     color: C.foreground,
     backgroundColor: C.surface,
-    fontSize: 16,
+    fontSize: T.body.fontSize,
     minHeight: 48,
   },
   card: {
@@ -288,8 +288,8 @@ export const s = StyleSheet.create({
   },
   code: {
     fontFamily: "monospace",
-    fontSize: 12,
-    lineHeight: 19,
+    fontSize: T.caption.fontSize,
+    lineHeight: T.caption.lineHeight,
     color: C.foreground,
     marginVertical: 10,
   },

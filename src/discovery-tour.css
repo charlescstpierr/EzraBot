@@ -13,8 +13,8 @@
   padding: 6px 10px 6px 6px;
   margin: -8px 0 0 -6px;
   border-radius: 9px;
-  font-size: 12px;
-  font-weight: 550;
+  font-size: var(--ez-text-caption);
+  font-weight: var(--ez-weight-semibold);
   color: var(--ez-muted-foreground);
 }
 .ez-tour-back:hover {
@@ -26,7 +26,7 @@
   grid-template-columns: 1fr auto;
   gap: 8px;
   align-items: center;
-  font-size: 12px;
+  font-size: var(--ez-text-caption);
   color: var(--ez-muted-foreground);
 }
 .ez-tour-progress ol {
@@ -50,7 +50,7 @@
   border: 1px dashed var(--ez-border-strong);
   border-radius: 20px;
   padding: 2px 9px;
-  font-size: 11px;
+  font-size: var(--ez-text-caption);
 }
 .ez-tour-screen {
   display: flex;
@@ -61,10 +61,10 @@
 .modal .ez-tour h2 {
   margin: 0;
   outline: none;
-  font-size: 27px;
-  line-height: 1.17;
-  letter-spacing: -1px;
-  font-weight: 700;
+  font-size: var(--ez-text-title-1);
+  line-height: var(--ez-leading-title);
+  letter-spacing: var(--ez-tracking-title);
+  font-weight: var(--ez-weight-bold);
 }
 .modal .ez-tour h3 {
   margin: 4px 0 6px;
@@ -74,12 +74,12 @@
 }
 .ez-tour-lead {
   color: var(--ez-foreground);
-  font-size: 15px;
-  line-height: 1.48;
+  font-size: var(--ez-text-body);
+  line-height: var(--ez-leading-body);
 }
 .ez-tour-lead b {
   color: var(--ez-foreground);
-  font-weight: 600;
+  font-weight: var(--ez-weight-semibold);
 }
 .ez-tour-scene {
   display: block;
@@ -107,8 +107,8 @@
   min-height: 44px;
   padding-inline: 12px;
   border-radius: 12px;
-  font-size: 14px;
-  font-weight: 650;
+  font-size: var(--ez-text-body);
+  font-weight: var(--ez-weight-semibold);
   white-space: nowrap;
 }
 .ez-tour-chat {
@@ -120,8 +120,8 @@
   border-radius: 16px;
   background: var(--ez-surface-subtle);
   border: 1px solid var(--ez-border);
-  font-size: 13px;
-  line-height: 1.55;
+  font-size: var(--ez-text-footnote);
+  line-height: var(--ez-leading-body);
 }
 .ez-tour-mine {
   align-self: flex-end;
@@ -137,7 +137,7 @@
 }
 .ez-tour-bot b {
   display: block;
-  font-size: 12px;
+  font-size: var(--ez-text-caption);
   margin-bottom: 2px;
 }
 .ez-tour-ask {
@@ -147,20 +147,20 @@
   background: var(--ez-warning-surface);
   color: var(--ez-warning-foreground);
   border: 1px solid color-mix(in srgb, var(--ez-warning) 35%, transparent);
-  font-size: 13px;
-  line-height: 1.55;
+  font-size: var(--ez-text-footnote);
+  line-height: var(--ez-leading-body);
 }
 .ez-tour-ask b {
   display: flex;
   gap: 8px;
   align-items: center;
-  font-size: 14px;
+  font-size: var(--ez-text-body);
   margin-bottom: 6px;
 }
 .modal .ez-tour small {
   margin-top: 8px;
-  font-size: 12px;
-  line-height: 1.5;
+  font-size: var(--ez-text-caption);
+  line-height: var(--ez-leading-body);
   color: inherit;
   opacity: 0.85;
 }
@@ -170,8 +170,8 @@
   border-radius: 16px;
   border: 1px solid var(--ez-border);
   background: var(--ez-surface);
-  font-size: 13px;
-  line-height: 1.55;
+  font-size: var(--ez-text-footnote);
+  line-height: var(--ez-leading-body);
 }
 .ez-tour-result .ez-tour-scene {
   border-radius: 0;
@@ -184,8 +184,8 @@
   align-items: flex-start;
 }
 .ez-tour-chip {
-  font-size: 11px;
-  font-weight: 600;
+  font-size: var(--ez-text-caption);
+  font-weight: var(--ez-weight-semibold);
   padding: 3px 9px;
   border-radius: 20px;
   background: var(--ez-surface-active);
@@ -211,8 +211,8 @@
   padding: 11px 14px;
   border: 1px solid var(--ez-border);
   border-radius: 10px;
-  font-size: 13px;
-  font-weight: 550;
+  font-size: var(--ez-text-footnote);
+  font-weight: var(--ez-weight-semibold);
 }
 .ez-tour-recap svg {
   color: var(--ez-muted-foreground);
@@ -221,7 +221,7 @@
 .modal .ez-tour-recap small {
   display: inline;
   margin: 0 0 0 6px;
-  font-weight: 450;
+  font-weight: var(--ez-weight-regular);
   color: var(--ez-subtle-foreground);
   opacity: 1;
 }

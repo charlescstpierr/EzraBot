@@ -17,8 +17,8 @@
 }
 .results-featured-cap {
   margin: 0;
-  font-size: 11px;
-  font-weight: 700;
+  font-size: var(--ez-text-caption);
+  font-weight: var(--ez-weight-bold);
   letter-spacing: 1.2px;
   text-transform: uppercase;
   color: var(--ez-subtle-foreground);
@@ -36,8 +36,8 @@
   background: var(--ez-primary);
   color: var(--ez-primary-foreground);
   font: inherit;
-  font-size: 14px;
-  font-weight: 600;
+  font-size: var(--ez-text-body);
+  font-weight: var(--ez-weight-semibold);
   cursor: pointer;
 }
 .results-featured button:hover {
