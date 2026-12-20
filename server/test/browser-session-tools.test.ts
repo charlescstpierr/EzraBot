@@ -1365,6 +1365,39 @@ test('a turn that ends while the model gives its opinion stops the click before 
   }
 });
 
+test('a new page or a takeover while the model gives its opinion refuses the click before the PC card; a model that throws keeps the normal path', async () => {
+  let during: () => Promise<void> = async () => { throw new RangeError('Demande de décision invalide.'); };
+  let taking: Promise<unknown> = Promise.resolve();
+  const decision = fakeDecision(byLabel('7 h 02'), false, async () => { await during(); return NO; });
+  const fake = fakeDriver({ facts: () => ARTICLE });
+  const { registry, bridge } = wired(fake, {}, decision.host);
+  const CLICK = { intent: 'ouvrir le 25e article', selector: 'a.article' };
+  const d = desk(registry, bridge);
+  const approvals = approvalsOn(registry, 's1');
+  try {
+    const thrown = await oneTurn(registry, bridge, 'browser_session_click', CLICK);
+    assert.deepEqual(thrown.shown, ['Cliquer sur le bouton « Valider ». But du Bot : « ouvrir le 25e article »'], 'a client that throws fails like any other: the PC decides');
+
+    await d.openOnPc('s1');
+    during = async () => { assert.ok((await registry.navigate('s1', 'https://example.com/autre')).ok); };
+    const moved = await d.call('browser_session_click', { sessionId: 's1', ...CLICK });
+    assert.equal(moved.text, 'Refus (clic) : La page, la session ou la cible a changé depuis la demande au PC. Rien n’a été fait.');
+    // Not awaited: the takeover waits for the opinion to end, and it blocks the Bot at once.
+    during = async () => { taking = registry.requestTakeover('s1', { controllerId: 'pc-1' }); };
+    const taken = await d.call('browser_session_click', { sessionId: 's1', ...CLICK });
+    assert.equal(taken.text, 'Refus (clic) : Une personne prend la main : le Bot attend.');
+    const lease = await taking;
+    assert.deepEqual([(lease as { ok: boolean }).ok, registry.info('s1')?.mode], [true, 'control'], 'the person gets the page once the opinion ended');
+    assert.equal(decision.judged.length, 3);
+    assert.deepEqual([...approvals.seen], [], 'the PC is never asked on the page that changed or was taken');
+    assert.deepEqual(fake.acted(), [], 'nothing reaches the page');
+  } finally {
+    approvals.off();
+    await d.close();
+    await registry.closeAll();
+  }
+});
+
 test('a local signal is never asked a second opinion: its refusal stays the same, and the model never removes it', async () => {
   let shown = TRAP_FACTS[0]!.facts;
   const decision = fakeDecision(byLabel('7 h 02'), false, () => NO);

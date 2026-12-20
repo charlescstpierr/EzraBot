@@ -26,9 +26,15 @@ export function secondOpinion(decision: DecisionHost | undefined, registry: Pick
   return async (sessionId: string, bound: SessionResult<Proposal>, request: GestureRequest, signal?: AbortSignal): Promise<SessionResult<Proposal>> => {
     const model = decision?.current();
     if (!bound.ok || request.action === 'scroll' || !model || !bound.value.facts) return bound;
-    const outcome = await model.judge({
-      ...STEERING, data: judgeData(bound.value.facts, request.intent), ...capture(registry, sessionId, model.screenshots), ...(signal ? { signal } : {}),
-    });
-    return outcome.kind === 'yes' ? { ok: false, code: 'bad_target', message: signalRefusal([{ kind: 'avis_du_modele' }]) } : bound;
+    let yes = false;
+    try {
+      const outcome = await model.judge({
+        ...STEERING, data: judgeData(bound.value.facts, request.intent), ...capture(registry, sessionId, model.screenshots), ...(signal ? { signal } : {}),
+      });
+      yes = outcome.kind === 'yes';
+    } catch {
+      // A client that throws is a failure like any other: the gesture keeps its normal path.
+    }
+    return yes ? { ok: false, code: 'bad_target', message: signalRefusal([{ kind: 'avis_du_modele' }]) } : bound;
   };
 }

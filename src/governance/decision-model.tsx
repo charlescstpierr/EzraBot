@@ -155,7 +155,8 @@ function DecisionIntro({ entry }: { entry: DecisionView }) {
         question du Bot et la liste des cibles possibles, avec le nom et un
         court contexte de chacune. Avant un clic ou une saisie : l’intention du
         Bot, le rôle, le texte et le nom de la cible, et le texte proche lu par
-        le contrôle de la page, sans aucune adresse. La capture de la page part
+        le contrôle de la page, texte caché compris, sans l’adresse de la page
+        ni celle du lien. La capture de la page part
         seulement si l’option est cochée. Le modèle ne reçoit aucun outil, aucun
         secret ni historique.
       </p>
