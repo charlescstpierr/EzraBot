@@ -4,16 +4,16 @@
   overflow-wrap: anywhere;
 }
 .ez-character h2 {
-  font-size: 20px;
-  font-weight: 700;
+  font-size: var(--ez-text-title-3);
+  font-weight: var(--ez-weight-bold);
   letter-spacing: -0.5px;
 }
 .ez-character h3 {
-  font-weight: 550;
+  font-weight: var(--ez-weight-semibold);
   margin-top: 30px;
 }
 .ez-character p {
-  font-size: 13px;
+  font-size: var(--ez-text-footnote);
   line-height: 1.8;
   color: var(--ez-subtle-foreground);
 }
@@ -30,7 +30,7 @@
 }
 .ez-character label {
   display: block;
-  font-size: 12px;
+  font-size: var(--ez-text-caption);
   margin: 18px 0;
   color: var(--ez-muted-foreground);
 }
@@ -75,7 +75,7 @@
   justify-content: space-between;
   border-bottom: 1px solid var(--ez-border);
   padding: 8px 0;
-  font-size: 12px;
+  font-size: var(--ez-text-caption);
 }
 .ez-character input:focus,
 .ez-character textarea:focus,
@@ -165,8 +165,8 @@
   border: 0;
   background: none;
   color: var(--ez-foreground);
-  font-size: 15px;
-  font-weight: 650;
+  font-size: var(--ez-text-body);
+  font-weight: var(--ez-weight-semibold);
   text-align: left;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -188,7 +188,7 @@
   display: flex;
   align-items: center;
   gap: 5px;
-  font-size: 12px;
+  font-size: var(--ez-text-caption);
   color: var(--ez-foreground);
 }
 .ez-bot-card-dot {
@@ -204,7 +204,7 @@
   background: var(--ez-warning);
 }
 .ez-bot-card-role {
-  font-size: 11px;
+  font-size: var(--ez-text-caption);
   color: var(--ez-muted-foreground);
 }
 .ez-bot-card-round,
@@ -255,8 +255,8 @@
   border-radius: 8px;
   background: var(--ez-danger);
   color: #fff;
-  font-size: 10px;
-  font-weight: 650;
+  font-size: var(--ez-text-caption);
+  font-weight: var(--ez-weight-semibold);
   line-height: 16px;
   text-align: center;
 }
@@ -272,8 +272,8 @@
   border-radius: var(--ez-radius-card);
   background: none;
   color: var(--ez-foreground);
-  font-size: 15px;
-  font-weight: 650;
+  font-size: var(--ez-text-body);
+  font-weight: var(--ez-weight-semibold);
 }
 .ez-bot-cards .ez-bot-card-new:hover {
   background: var(--ez-surface-hover);
@@ -335,8 +335,8 @@
 }
 .ez-create-sheet-top h2 {
   margin: 0;
-  font-size: 16px;
-  font-weight: 650;
+  font-size: var(--ez-text-headline);
+  font-weight: var(--ez-weight-semibold);
   text-align: center;
 }
 .ez-create-sheet-round {
@@ -383,15 +383,15 @@
 }
 .ez-template-tiles strong {
   margin-top: 4px;
-  font-size: 22px;
-  font-weight: 700;
+  font-size: var(--ez-text-title-2);
+  font-weight: var(--ez-weight-bold);
   letter-spacing: -0.3px;
 }
 .ez-template-tiles p {
   flex: 1;
   margin: 0 0 12px;
   max-width: 260px;
-  font-size: 14px;
+  font-size: var(--ez-text-subhead);
   line-height: 1.45;
   color: var(--ez-muted-foreground);
 }
@@ -464,12 +464,12 @@
 }
 .ez-create-sheet-ask h3 {
   margin: 0 0 6px;
-  font-size: 16px;
-  font-weight: 650;
+  font-size: var(--ez-text-headline);
+  font-weight: var(--ez-weight-semibold);
 }
 .ez-create-sheet-ask p {
   margin: 0 0 14px;
-  font-size: 14px;
+  font-size: var(--ez-text-subhead);
   line-height: 1.45;
   color: var(--ez-muted-foreground);
 }

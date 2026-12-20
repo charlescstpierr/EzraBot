@@ -23,6 +23,7 @@ import {
 import { Button, Code, Field, Mascot, catalog, s } from "./ui";
 import { BLANK_DRAFT, createCommand, draftChanged, type BotDraft } from "./bot-cards";
 import { CHARACTER_TEMPLATES, type CharacterTemplate } from "./generated/bot-templates";
+import { T } from "./theme";
 type CommandInput = Command extends infer C
   ? C extends Command
     ? Omit<C, "requestId">
@@ -531,7 +532,7 @@ function TemplateTiles({ choose }: { choose(draft: BotDraft): void }) {
             style={{ width: tile, alignItems: "center", gap: 6, padding: 18, borderRadius: 20, backgroundColor: "#f6f6f8" }}
           >
             <Mascot shape={template?.shape ?? BLANK_DRAFT.shape} color={template?.color ?? BLANK_DRAFT.color} size={64} />
-            <Text style={{ fontSize: 22, fontWeight: "700" }}>{template?.name ?? "Bot vierge"}</Text>
+            <Text style={T.title2}>{template?.name ?? "Bot vierge"}</Text>
             <Text style={[s.muted, { textAlign: "center", minHeight: 40 }]}>
               {template?.summary ?? "Tout est à définir."}
             </Text>

@@ -4,7 +4,7 @@ import type { MobileBot, MobileSnapshot } from './generated/mobile-protocol';
 import { BOT_SEGMENTS, phoneBotStatus, type BotSegment } from './bot-page';
 import { phonePendingApprovals } from './bot-cards';
 import { SegmentIcon } from './BotPage';
-import { C } from './theme';
+import { C, T } from './theme';
 import { Mascot } from './ui';
 
 const SOFT = '#f1f1f3';
@@ -76,18 +76,18 @@ const styles = StyleSheet.create({
   },
   top: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   mascot: { width: 44, height: 44, borderRadius: 22, backgroundColor: SOFT, alignItems: 'center', justifyContent: 'center' },
-  name: { fontSize: 15, fontWeight: '700', color: C.foreground },
+  name: { ...T.subhead, fontWeight: '600', color: C.foreground },
   state: { flexDirection: 'row', alignItems: 'center', gap: 5 },
   dot: { width: 7, height: 7, borderRadius: 4 },
-  stateText: { fontSize: 12, color: C.foreground, flexShrink: 1 },
-  role: { fontSize: 11, color: C['muted-foreground'] },
+  stateText: { ...T.caption, color: C.foreground, flexShrink: 1 },
+  role: { ...T.caption, color: C['muted-foreground'] },
   links: { flexDirection: 'row', marginTop: 10, padding: 3, borderRadius: 999, backgroundColor: SOFT },
   link: { flex: 1, height: 36, alignItems: 'center', justifyContent: 'center', borderRadius: 999 },
   badge: { position: 'absolute', top: 2, left: '55%', minWidth: 16, paddingHorizontal: 4, borderRadius: 8, backgroundColor: C.danger },
-  badgeText: { color: '#fff', fontSize: 10, fontWeight: '700', lineHeight: 16, textAlign: 'center' },
+  badgeText: { ...T.caption, color: '#fff', fontWeight: '600', textAlign: 'center' },
   create: {
     minHeight: 64, borderRadius: 20, borderWidth: 1.5, borderStyle: 'dashed', borderColor: '#88888e',
     alignItems: 'center', justifyContent: 'center',
   },
-  createText: { fontSize: 15, fontWeight: '700', color: C.foreground },
+  createText: { ...T.subhead, fontWeight: '600', color: C.foreground },
 });
