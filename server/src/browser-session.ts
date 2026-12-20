@@ -244,6 +244,7 @@ const STALE = fail('stale_target', 'La page, la session ou la cible a changé de
 const SPENT = fail('stale_target', 'Cette demande a déjà servi ou ne vient pas de cette session. Rien n’a été fait.');
 const MOVED = fail('denied', 'Le tour, le fil ou l’outil a changé avant le geste. Rien n’a été fait.');
 const NAME_UNITS = 120;
+/** The text around an ordinary target that the PC card shows, cut by the page as `clip` cuts. */
 const CONTEXT_UNITS = 160;
 const ROLE_WORDS: Readonly<Record<string, string>> = {
   button: 'le bouton', link: 'le lien', checkbox: 'la case', radio: 'le bouton radio', textbox: 'le champ', searchbox: 'le champ de recherche',
@@ -437,7 +438,7 @@ export function createBrowserSessionRegistry(options: BrowserSessionRegistryOpti
         if (signals.length) return fail('bad_target', signalRefusal(signals));
       }
       const proposal: Proposal = Object.freeze({ proposalId: randomUUID() });
-      const shown = { ...target, name: clip(target.name, NAME_UNITS), context: clip(target.context, CONTEXT_UNITS) };
+      const shown = { ...target, name: clip(target.name, NAME_UNITS) };
       proposals.set(proposal, { session: live, stamp, request, target: shown });
       return ok(proposal);
     }, undefined, signal);
@@ -1004,10 +1005,6 @@ const PageFacts = z.object({
 });
 /** How far above a target its row may be: the containers a chosen target's row is read from, smallest first. */
 const ROW_DEPTH = 6;
-/** `depth`: how far above the target the row the card shows sits, 0 when the card shows `context`. */
-const Printed = z.object({
-  result: z.object({ value: z.object({ print: z.string(), depth: z.number().int().min(0).max(ROW_DEPTH), context: z.string(), box: Box, facts: PageFacts }) }),
-});
 const FactsRead = z.object({ result: z.object({ value: PageFacts }) });
 /** The roles Chromium gives the elements a click may bind to. */
 const CLICK_ROLES: readonly string[] = ['button', 'link', 'checkbox', 'radio', 'DisclosureTriangle', 'switch'];
@@ -1033,6 +1030,14 @@ const CHOICE_MAX = DECISION_LIMITS.maxChoices;
 const ROW_MAX = 200;
 const ZONE_LABEL_MAX = 40;
 const HEADING_MAX = 80;
+/** The longest card text: a zone with its label, a heading and a row, joined by ' · '. */
+const CARD_UNITS = ZONE_LABEL_MAX + 20 + HEADING_MAX + ROW_MAX + 2 * ' · '.length;
+/** `depth`: how far above a chosen target its row sits, 0 for none. `context`: the text the PC card shows, which the print binds. */
+const Printed = z.object({
+  result: z.object({
+    value: z.object({ print: z.string(), depth: z.number().int().min(0).max(ROW_DEPTH), context: z.string().max(CARD_UNITS), box: Box, facts: PageFacts }),
+  }),
+});
 /** A longer link address is left out: such a link is never taken for another one. */
 const HREF_MAX = 2_048;
 /** The longest page address a choice is bound to. */
@@ -1124,7 +1129,7 @@ const problem = (el, action, hint) => {
 const ROW = 'tr, li, [role=row], [role=listitem], fieldset, dialog, [role=dialog], article, form, section';
 const textOf = node => (node?.innerText ?? '').replace(/\s+/g, ' ').trim();
 const context = el => textOf(el.closest(ROW) ?? el.parentElement);
-/** The text of the container 'depth' steps above the target, where the PC card read a chosen target's row; null for 0. */
+/** The text of the container 'depth' steps above the target, where the decision model read a chosen target's row; null for 0. */
 const rowAbove = (el, depth) => {
   let node = el;
   for (let step = 0; step < depth && node; step += 1) node = node.parentElement;
@@ -1152,10 +1157,11 @@ const labels = el => {
   const named = (el.getAttribute('aria-labelledby') ?? '').split(/\s+/).filter(Boolean).map(id => document.getElementById(id));
   return [...(el.labels ?? []), ...named].map(label => label && [label.innerText, label.textContent, label.getAttribute('aria-label')]);
 };
-const print = (el, depth) => JSON.stringify([
+/** Everything the gesture checks again, with 'card', the text the PC card shows around the target. */
+const print = (el, card) => JSON.stringify([
   location.href, el.tagName, attribute(el, 'type'), el.id, attribute(el, 'name'), attribute(el, 'aria-label'), attribute(el, 'href'),
   el.href, el.target, el.autocomplete, submission(el), attribute(el, 'aria-labelledby'), attribute(el, 'role'),
-  labels(el), el.title, el.placeholder, labelText(el), el instanceof HTMLInputElement ? el.checked : null, context(el), rowAbove(el, depth), zone(el),
+  labels(el), el.title, el.placeholder, labelText(el), el instanceof HTMLInputElement ? el.checked : null, card, zone(el),
 ]);`;
 
 const resolveScript = (action: 'click' | 'type', hint: TargetHint) => `(() => {
@@ -1431,11 +1437,24 @@ const headingOf = (el, landmark, headings) => {
     if (label) return label.slice(0, ${HEADING_MAX});
   }
   return heading ? textOf(heading).slice(0, ${HEADING_MAX}) : '';
+};
+/**
+ * The text the PC card shows around a target. For a chosen one, what the decision model read past its name, as 'choiceLabel' joins
+ * it: zone, heading and the row 'depth' steps above. Otherwise, or with nothing to show, the text of its row cut to ${CONTEXT_UNITS}.
+ */
+const cardText = (el, depth, chosen) => {
+  const around = context(el);
+  const plain = around.length > ${CONTEXT_UNITS} ? around.slice(0, ${CONTEXT_UNITS - 1}) + '…' : around;
+  if (!chosen) return plain;
+  const name = shownName(el);
+  const landmark = landmarkOf(el);
+  const parts = [landmark.words, headingOf(el, landmark.node, [...document.querySelectorAll(HEADINGS)]), (rowAbove(el, depth) ?? '').slice(0, ${ROW_MAX})];
+  return parts.filter(words => words && words !== name).join(' · ') || plain;
 };`;
 
 /**
- * For a chosen target, the PC card shows the row that told it apart from the others of its name. The print keeps the text of
- * that same container, so the gesture refuses the click if it changes, as it does for `context`.
+ * For a chosen target, the PC card shows what the decision model read of it: its zone, heading and the row that told it apart from
+ * the others of its name. The print binds that text and nothing more, so the gesture refuses the click only if what the card showed changes.
  */
 const PRINT_TARGET = `function (action, hint) {
 ${TARGET_CHECKS}
@@ -1449,12 +1468,15 @@ const chosenRow = () => {
 };
 const row = hint.expect ? chosenRow() : null;
 const depth = row?.text ? row.depth : 0;
-return { print: print(this, depth), depth, context: depth ? row.text.slice(0, ${ROW_MAX}) : context(this), box: zone(this), facts: facts(this) };
+const card = cardText(this, depth, Boolean(hint.expect));
+return { print: print(this, card), depth, context: card, box: zone(this), facts: facts(this) };
 }`;
 
 const GESTURE = `function (expected, action, text, hint, depth) {
 ${TARGET_CHECKS}
-const changed = () => problem(this, action, hint) ?? (print(this, depth) === expected ? null : 'a changé depuis la demande au PC');
+${CHOICE_WORDS}
+const changed = () => problem(this, action, hint)
+  ?? (print(this, cardText(this, depth, Boolean(hint.expect))) === expected ? null : 'a changé depuis la demande au PC');
 const why = changed();
 if (why) return { sent: false, reason: why };
 if (action === 'click') {
@@ -1592,9 +1614,12 @@ const hiddenInside = el => {
 };
 const same = location.href === request.url && choosable(this) && shownName(this) === request.name;
 if (!same) return { found: false, reason: 'L’élément a changé pendant le choix de la cible.' };
-/** Where the view and each container of the target stand: a refusal says if any of them moved. */
+/**
+ * Where the view, each container of the target and the target itself stand: a refusal says if any of them moved. The target's box
+ * catches a zone 'parentElement' never reaches, as one in a shadow root that holds a slotted target.
+ */
 const spots = () => {
-  const all = [scrollX, scrollY];
+  const all = [scrollX, scrollY, ...zone(this)];
   for (let node = this.parentElement; node; node = node.parentElement) all.push(node.scrollLeft, node.scrollTop);
   return all.join();
 };
@@ -1616,7 +1641,7 @@ const why = problem(this, 'click', {});
 return why ? refuse('L’élément ' + why + ' après la mise en vue.') : { found: true, x, y };
 }`;
 
-/** `depth`: where the row the PC card showed sits above the node, which the gesture reads again; 0 for none. */
+/** `depth`: where a chosen target's row sits above the node, which the gesture reads again with the rest of the card; 0 for none. */
 type NodeRef = { request: GestureRequest; backendNodeId: number; contextId: number; print: string; depth: number; role: string; name: string };
 
 type Send = (method: string, params?: Record<string, unknown>) => Promise<unknown>;
