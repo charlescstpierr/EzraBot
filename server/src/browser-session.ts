@@ -925,6 +925,8 @@ const PageFacts = z.object({
   nearby: z.array(z.object({ text: z.string().max(FACT_LIMITS.piece), hidden: z.boolean(), block: z.number().int().nonnegative() })).max(FACT_LIMITS.nearby),
 });
 const Printed = z.object({ result: z.object({ value: z.object({ print: z.string(), context: z.string(), box: Box, facts: PageFacts }) }) });
+/** The in-page code threw: a page can break it, for example with a form control named like a form method. */
+const Threw = z.object({ exceptionDetails: z.object({}) });
 const NodeObject = z.object({ object: z.object({ objectId: z.string() }) });
 const Sent = z.union([z.object({ sent: z.literal(true) }), z.object({ sent: z.literal(false), reason: z.string() })]);
 const GestureReply = z.object({ result: z.object({ value: Sent }) });
@@ -1309,10 +1311,12 @@ async function bindNode(send: Send, frameId: string, refs: WeakMap<object, NodeR
   const { result } = expect(Resolved, await send('Runtime.evaluate', { expression: resolveScript(request.action, request.hint), contextId }));
   if (result.type === 'string') return { found: false, reason: result.value };
   const { backendNodeId } = expect(Described, await send('DOM.describeNode', { objectId: result.objectId })).node;
-  const checked = Printed.safeParse(await send('Runtime.callFunctionOn', {
+  const printed = await send('Runtime.callFunctionOn', {
     objectId: result.objectId, functionDeclaration: PRINT_TARGET, returnByValue: true,
     arguments: [{ value: request.action }, { value: request.hint }],
-  }));
+  });
+  if (Threw.safeParse(printed).success) return { found: false, reason: 'La vérification de la page a échoué.' };
+  const checked = Printed.safeParse(printed);
   if (!checked.success) return { found: false, reason: 'La cible a changé pendant la vérification.' };
   const { print, context, box: [x, y, width, height], facts } = checked.data.result.value;
   const { role, name } = await roleAndName(send, backendNodeId);

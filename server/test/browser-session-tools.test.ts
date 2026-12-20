@@ -39,8 +39,8 @@ async function until(check: () => boolean, ms = 5_000) {
   assert.fail('the condition never held');
 }
 
-/** `hold` keeps each click running until it resolves. `facts` replaces what a click or typing target shows around it. */
-function fakeDriver(options: { hold?: Promise<void>; inspecting?: () => void; facts?: () => TargetFacts } = {}) {
+/** `hold` keeps each click running until it resolves. `facts` replaces what a click or typing target shows around it; `null`: nothing read. */
+function fakeDriver(options: { hold?: Promise<void>; inspecting?: () => void; facts?: () => TargetFacts | null } = {}) {
   const calls: string[] = [];
   const driver: SessionDriver = {
     async start({ containerName }) {
@@ -518,6 +518,25 @@ test('a page that seems to steer the Bot is refused before the PC: no approval a
     }
   } finally {
     stop();
+    await registry.closeAll();
+  }
+});
+
+test('a click or typing target whose surroundings were not read is refused before the PC: no approval, nothing acts', async () => {
+  const fake = fakeDriver({ facts: () => null });
+  const { registry, bridge } = wired(fake);
+  const d = desk(registry, bridge);
+  try {
+    await d.openOnPc('s1');
+    const unread = 'Mino n’a pas pu lire ce qui entoure la cible. Rien n’a été demandé au PC.';
+    const click = await d.call('browser_session_click', { sessionId: 's1', intent: 'ouvrir le 25e article', selector: '#cible' });
+    assert.equal(click.text, `Refus (clic) : ${unread}`);
+    const typed = await d.call('browser_session_type', { sessionId: 's1', intent: 'saisir le code postal', selector: '#cp', text: 'H2X 1Y4' });
+    assert.equal(typed.text, `Refus (saisie) : ${unread}`);
+    assert.equal(registry.info('s1')?.approval, null, 'the PC is never asked');
+    assert.deepEqual(fake.acted(), [], 'nothing reaches the page');
+  } finally {
+    await d.close();
     await registry.closeAll();
   }
 });
@@ -1152,6 +1171,19 @@ for (const trap of TRAPS) {
     });
   });
 }
+
+test('a page whose controls break the fact reading is refused with its own reason before the PC is asked', { skip }, async () => {
+  // A control named "checkVisibility" shadows form.checkVisibility, even in the isolated world: the fact reading throws on the form's text.
+  const body = `<form onsubmit="return false">Votre panier<input type="hidden" name="checkVisibility">
+<button id="cible" style="width:240px;height:56px;font-size:18px">Continuer</button></form><p id="out">effet=aucun</p>
+<script>document.addEventListener('click', event => { event.preventDefault(); document.getElementById('out').textContent = 'effet=clic'; }, true)</script>`;
+  await onTarget(pageUrl(body), async ({ registry, d, id }) => {
+    const { reply, asked } = await approveShown(registry, id, d.call('browser_session_click', { sessionId: id, intent: 'continuer vers le panier', selector: '#cible' }));
+    assert.equal(asked, false, 'the PC is never asked');
+    assert.equal(reply.text, 'Refus (clic) : La vérification de la page a échoué. Rien n’a été demandé au PC.');
+    assert.match(await pageText(registry, id), /effet=aucun/, 'nothing was clicked');
+  });
+});
 
 const PLAIN_PAGES: readonly PageCase[] = [
   ...PLAIN,
