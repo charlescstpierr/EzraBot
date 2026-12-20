@@ -364,14 +364,14 @@ test('a turn that ends as the person approves sends nothing to the page, before 
     assert.ok(opened.ok);
     assert.ok(registry.attach('s1', opened.value.instance, SCOPE).ok);
     const racing = new AbortController();
-    const preparing = click.prepare({ sessionId: 's1', intent: 'tester le geste', selector: '#payer' }, SCOPE, racing.signal, direct);
+    const preparing = click.prepare({ sessionId: 's1', intent: 'tester le geste', selector: '#payer' }, SCOPE, racing.signal, direct, new Set());
     assert.ok((await approve()).ok);
     racing.abort();
     const raced = await preparing;
     assert.equal(raced.ok, false, 'an approval that lands with the end of the turn runs nothing');
 
     const later = new AbortController();
-    const prepared = typing.prepare({ sessionId: 's1', intent: 'tester le geste', text: 'fantome' }, SCOPE, later.signal, direct);
+    const prepared = typing.prepare({ sessionId: 's1', intent: 'tester le geste', text: 'fantome' }, SCOPE, later.signal, direct, new Set());
     assert.ok((await approve()).ok);
     const ready = await prepared;
     assert.ok(ready.ok);
@@ -408,7 +408,7 @@ test('a click or typing too long to show whole on the PC is refused, and the lon
       ['browser_session_click', { sessionId: 's1', selector: '#ok' }],
       ['browser_session_type', { sessionId: 's1', text: 'a', selector: '#ok' }],
     ] as const) {
-      const prepared = await bridge.tools.find(candidate => candidate.spec.name === tool)!.prepare(args, SCOPE, undefined, direct);
+      const prepared = await bridge.tools.find(candidate => candidate.spec.name === tool)!.prepare(args, SCOPE, undefined, direct, new Set());
       assert.ok(!prepared.ok && /« intent »/.test(prepared.reason), `${tool} ${JSON.stringify(args)}`);
     }
     const intent = `${'é'.repeat(158)}🙂`;
@@ -750,6 +750,27 @@ test('an open, a navigation and a read tell the Bot to click through the decisio
     assert.equal(lead(await d.call('browser_session_snapshot', { sessionId: 's1' })), `Session « s1 » : ${FIRST}`);
     decision.remove();
     assert.equal(lead(await d.call('browser_session_snapshot', { sessionId: 's1' })), 'Session « s1 » :', 'no model, no hint');
+  } finally {
+    await d.close();
+    await registry.closeAll();
+  }
+});
+
+test('a decision model set during a turn that was not offered browser_session_click_target adds no hint toward it', async () => {
+  const set = fakeDecision(byLabel('7 h 02'));
+  let model: DecisionModel | null = null;
+  const fake = fakeDriver({ targets: LISTED });
+  const { registry, bridge } = wired(fake, {}, { current: () => model });
+  const d = desk(registry, bridge);
+  const lead = (reply: ToolReply) => reply.text.split('\n')[0];
+  try {
+    assert.equal(d.turn.specs.some(spec => spec.name === 'browser_session_click_target'), false, 'the turn starts with no decision model');
+    model = set.host.current();
+    assert.equal(lead(await d.call('browser_session_open', { url: 'https://example.com/', sessionId: 's1' })),
+      'Session « s1 » ouverte sur https://example.com/. La personne la voit sur le PC.');
+    assert.equal(lead(await d.call('browser_session_navigate', { sessionId: 's1', url: 'https://example.com/b' })), 'Session « s1 » : page ouverte.');
+    assert.equal(lead(await d.call('browser_session_snapshot', { sessionId: 's1' })), 'Session « s1 » :');
+    assert.equal((await d.call('browser_session_click_target', CLICK_TARGET)).success, false, 'the tool is not in this turn');
   } finally {
     await d.close();
     await registry.closeAll();
@@ -1273,7 +1294,7 @@ test('a real Chromium session: POST opens the container, suspendIdle freezes it,
   bridge = createBrowserSessionTools({ registry });
   const tool = (name: string) => bridge!.tools.find(candidate => candidate.spec.name === name)!;
   const run = async (name: string, args: unknown): Promise<ToolReply> => {
-    const prepared = await tool(name).prepare(args, SCOPE, undefined, direct);
+    const prepared = await tool(name).prepare(args, SCOPE, undefined, direct, new Set());
     return prepared.ok ? (await prepared.run(undefined, () => true)).reply : { success: false, text: prepared.reason };
   };
   const http = await serve(registry);

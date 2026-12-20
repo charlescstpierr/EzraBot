@@ -676,9 +676,10 @@ export function createActionDesk(options: {
    * A « Navigateur des Bots » step of a PC chat turn, in the conversation of its claim. The store matches the whole claim
    * before the step and again after `prepare`, which may wait minutes for the PC: a claim it does not match reaches nothing.
    */
-  /** `untouched` hears of a refusal that reached neither the page nor the PC. */
+  /** `held`: the session tools of the turn. `untouched` hears of a refusal that reached neither the page nor the PC. */
   async function callSession(
-    source: ReadSource, tool: SessionTool, claim: Claim, call: ToolCall, signal: AbortSignal | undefined, takeRead: () => boolean, untouched?: () => void,
+    source: ReadSource, tool: SessionTool, claim: Claim, call: ToolCall, signal: AbortSignal | undefined, takeRead: () => boolean,
+    held: ReadonlySet<string>, untouched?: () => void,
   ): Promise<ToolReply> {
     const refusal = (): ToolReply | null => {
       if (stopping) return { success: false, text: 'Action refusée : Mino s’arrête. Rien n’a été fait.' };
@@ -699,7 +700,7 @@ export function createActionDesk(options: {
       const changed = refusal();
       return changed ? { ok: false, code: 'denied', message: changed.text } : result;
     };
-    const prepared = await tool.prepare(call.arguments, scope, signal, inspect);
+    const prepared = await tool.prepare(call.arguments, scope, signal, inspect, held);
     const late = refusal();
     if (late) return late;
     if (!prepared.ok) {
@@ -739,6 +740,7 @@ export function createActionDesk(options: {
     const reads = options.mcp && !untrusted ? options.mcp.tools().filter(tool => announced.has(tool.name)) : [];
     const natives = [...builtins.values()].filter(read => announced.has(read.spec.name));
     const sessions = store.browserTurn(claim) ? [...sessionTools.values()].filter(tool => announced.has(tool.spec.name)).filter(offered) : [];
+    const held: ReadonlySet<string> = new Set(sessions.map(tool => tool.spec.name));
     if (!services.size && !reads.length && !natives.length && !sessions.length) return undefined;
     const mcpTools = new Map(reads.map(tool => [tool.name, tool]));
     const takeRead = readSlots();
@@ -758,12 +760,12 @@ export function createActionDesk(options: {
           if (navigation && (navigationBlocked || pendingGestures > 0)) {
             return { success: false, text: 'Navigation refusée après un geste refusé ou encore en attente. Demandez une nouvelle instruction sur le PC.' };
           }
-          if (!session.mutating) return callSession(source, session, claim, call, signal, takeRead);
+          if (!session.mutating) return callSession(source, session, claim, call, signal, takeRead, held);
           pendingGestures++;
           // A gesture that failed or was refused blocks the navigation of the turn, unless it stopped before the page and the PC.
           let blocks = true;
           try {
-            const result = await callSession(source, session, claim, call, signal, takeRead, () => { blocks = false; });
+            const result = await callSession(source, session, claim, call, signal, takeRead, held, () => { blocks = false; });
             if (result.success) blocks = false;
             return result;
           } finally {

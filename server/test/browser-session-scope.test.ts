@@ -349,7 +349,7 @@ test('a session id closed and opened again belongs to its new conversation: an a
     assert.equal((await r.call(first.turn, 'browser_session_open', { url: 'https://example.com/', sessionId: 'shared' })).success, true);
     const click = r.bridge.tools.find(tool => tool.spec.name === 'browser_session_click')!;
     const scope = { spaceId: r.store.spaceId, botId: first.claim.botId, threadId: first.claim.chatThreadId, workId: first.claim.workId, attemptId: first.claim.attemptId };
-    const preparing = click.prepare({ sessionId: 'shared', intent: 'tester le geste', selector: '#payer' }, scope, undefined, read => read());
+    const preparing = click.prepare({ sessionId: 'shared', intent: 'tester le geste', selector: '#payer' }, scope, undefined, read => read(), new Set());
     await until(() => r.registry.info('shared')?.approval !== null);
     assert.ok(r.registry.decideApproval('shared', r.registry.info('shared')!.approval!.id, true).ok);
     const prepared = await preparing;
@@ -368,7 +368,7 @@ test('a session id closed and opened again belongs to its new conversation: an a
     // The same conversation opens the id again: the approval was given for the page the person saw, not for this one.
     const own = { ...scope, workId: again.claim.workId, attemptId: again.claim.attemptId };
     assert.ok((await r.registry.open('mine', 'https://example.com/', own)).ok);
-    const asking = click.prepare({ sessionId: 'mine', intent: 'tester le geste', x: 1, y: 2 }, own, undefined, read => read());
+    const asking = click.prepare({ sessionId: 'mine', intent: 'tester le geste', x: 1, y: 2 }, own, undefined, read => read(), new Set());
     await until(() => r.registry.info('mine')?.approval !== null);
     assert.ok(r.registry.decideApproval('mine', r.registry.info('mine')!.approval!.id, true).ok);
     const approved = await asking;

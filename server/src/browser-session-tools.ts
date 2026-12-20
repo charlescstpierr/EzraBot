@@ -35,8 +35,9 @@ export type SessionTool = {
   /**
    * Checks the arguments and that the session belongs to `scope`'s conversation, then, for a mutating step, inspects the page
    * under `inspect` and waits for the PC. A refusal before `inspect` reads nothing and reserves nothing. `scope` comes from the turn's claim.
+   * `held`: the names of the session tools the turn holds, fixed when its claim starts.
    */
-  prepare(args: unknown, scope: AgentScope, signal: AbortSignal | undefined, inspect: Inspection): Promise<SessionPrepared>;
+  prepare(args: unknown, scope: AgentScope, signal: AbortSignal | undefined, inspect: Inspection, held: ReadonlySet<string>): Promise<SessionPrepared>;
   /** False while a setting the tool needs is missing: no new turn is offered the tool. A turn that has it keeps it, and `prepare` refuses. */
   available?(): boolean;
 };
@@ -100,7 +101,8 @@ const NOTHING_ASKED = 'Rien n’a été fait et rien n’a été demandé au PC.
 const NO_TARGET = `Aucun bouton ni lien cliquable n’est sur la page. Relis-la avec browser_session_snapshot. ${NOTHING_ASKED}`;
 const FALLBACK = `${NOTHING_ASKED} Pour cliquer, choisis toi-même une cible du relevé. Si elle est dans la vue (« inView »), donne ses x et y `
   + 'à browser_session_click, qui la revérifie et attend l’accord du PC. Sinon, fais d’abord défiler la page avec browser_session_scroll.';
-/** Said after a page read, only while the decision model is set. */
+const CLICK_TARGET = 'browser_session_click_target';
+/** Said after a page read, only to a turn that holds browser_session_click_target while the decision model is set. */
 const CLICK_FIRST = 'Pour cliquer sur un bouton ou un lien de la page, même hors de la vue, utilise browser_session_click_target plutôt qu’un clic '
   + 'par x, y. Pour une adresse déjà connue, browser_session_navigate y va directement.';
 const ROLE_WORDS = { button: 'Bouton', link: 'Lien' } as const;
@@ -223,7 +225,7 @@ export function createBrowserSessionTools(options: { registry: BrowserSessionReg
   /**
    * The session's address and bounded visible text, framed as external data. After a step that already ran (`lead`),
    * a read the registry refuses keeps the step's success; a read asked for itself fails with it.
-   * `offer`: an open, a navigation or a read tells the Bot to click through the decision model while one is set.
+   * `offer`: the turn holds browser_session_click_target; an open, a navigation or a read then points to it while a decision model is set.
    */
   async function page(sessionId: string, session: AgentSession, lead?: string, offer = false): Promise<BuiltinRun> {
     const read = await session.snapshot({ maxBytes: BROWSER_READ_LIMITS.snapshotBytes });
@@ -332,7 +334,7 @@ export function createBrowserSessionTools(options: { registry: BrowserSessionReg
     tool('browser_session_open', false,
       `Ouvre une adresse web publique dans une session de navigateur isolée que la personne voit en direct sur le PC (« Navigateur des Bots »), puis rend l’identifiant de la session, son adresse et son texte visible. Une session reste sur l’hôte qu’elle a ouvert. ${SNAPSHOT_NOTE}`,
       { type: 'object', additionalProperties: false, required: ['url'], properties: { url: URL_SCHEMA, sessionId: { ...ID_SCHEMA, description: 'Identifiant voulu ; sans valeur, Mino en choisit un.' } } },
-      async (args, scope) => {
+      async (args, scope, _signal, _inspect, held) => {
         const parsed = OpenArgs.safeParse(args);
         if (!parsed.success) return refused('Ouverture refusée : donnez « url » et, au besoin, « sessionId » (1 à 64 lettres, chiffres, « _ » ou « - »). Rien n’a été ouvert.');
         const checked = validateBrowserUrl(parsed.data.url);
@@ -349,7 +351,7 @@ export function createBrowserSessionTools(options: { registry: BrowserSessionReg
             if (!opened.ok) return failed(opened, 'ouverture');
             const reached = registry.agent(sessionId, scope);
             const lead = `Session « ${sessionId} » ouverte sur ${opened.value.url}. La personne la voit sur le PC.`;
-            if (reached.ok) return page(sessionId, reached.value, lead, true);
+            if (reached.ok) return page(sessionId, reached.value, lead, held.has(CLICK_TARGET));
             return answered({ success: true, text: `${lead} La page n’a pas pu être relue : ${reached.message}` });
           },
         };
@@ -357,7 +359,7 @@ export function createBrowserSessionTools(options: { registry: BrowserSessionReg
     tool('browser_session_navigate', false,
       `Va à une autre adresse publique du même hôte dans une session ouverte, puis rend son texte visible. Refusé quand une personne a la main. ${SNAPSHOT_NOTE}`,
       { type: 'object', additionalProperties: false, required: ['sessionId', 'url'], properties: { sessionId: ID_SCHEMA, url: URL_SCHEMA } },
-      async (args, scope) => {
+      async (args, scope, _signal, _inspect, held) => {
         const parsed = NavigateArgs.safeParse(args);
         if (!parsed.success) return refused('Navigation refusée : donnez « sessionId » et « url ». Rien n’a été fait.');
         const checked = validateBrowserUrl(parsed.data.url);
@@ -370,20 +372,20 @@ export function createBrowserSessionTools(options: { registry: BrowserSessionReg
           ok: true,
           run: () => track(sessionId, (async () => {
             const moved = await session.navigate(checked.url.href);
-            return moved.ok ? page(sessionId, session, `Session « ${sessionId} » : page ouverte.`, true) : failed(moved, 'navigation');
+            return moved.ok ? page(sessionId, session, `Session « ${sessionId} » : page ouverte.`, held.has(CLICK_TARGET)) : failed(moved, 'navigation');
           })()),
         };
       }),
     tool('browser_session_snapshot', false,
       `Relit l’adresse et le texte visible d’une session ouverte, sans rien changer. ${SNAPSHOT_NOTE}`,
       { type: 'object', additionalProperties: false, required: ['sessionId'], properties: { sessionId: ID_SCHEMA } },
-      async (args, scope) => {
+      async (args, scope, _signal, _inspect, held) => {
         const parsed = SnapshotArgs.safeParse(args);
         if (!parsed.success) return refused('Lecture refusée : donnez « sessionId ». Rien n’a été lu.');
         const { sessionId } = parsed.data;
         const reached = reach(sessionId, scope, 'lecture');
         if (!reached.ok) return reached.refusal;
-        return { ok: true, run: () => track(sessionId, page(sessionId, reached.session, undefined, true)) };
+        return { ok: true, run: () => track(sessionId, page(sessionId, reached.session, undefined, held.has(CLICK_TARGET))) };
       }),
     tool('browser_session_scroll', true,
       'Fait défiler d’un pas la page principale d’une session ouverte, vers le haut (« up ») ou vers le bas (« down ») : moins d’un écran, '
@@ -429,7 +431,7 @@ export function createBrowserSessionTools(options: { registry: BrowserSessionReg
         return propose(sessionId, reached.session, { action: 'click', hint, intent }, signal, inspect, 'clic', done);
       }),
     {
-      ...tool('browser_session_click_target', true,
+      ...tool(CLICK_TARGET, true,
         'Clique sur un seul bouton ou lien d’une session ouverte, n’importe où dans la page, décrit en mots dans « target », par exemple '
           + '« le bouton Réserver du départ de 7 h 02 ». Il remplace le clic par x, y de browser_session_click pour un bouton ou un lien : '
           + 'il trouve la cible même hors de la vue, sans sélecteur. Pour une adresse déjà connue, browser_session_navigate reste direct. '
@@ -458,10 +460,7 @@ export function createBrowserSessionTools(options: { registry: BrowserSessionReg
             untouched = !result.ok && result.untouched;
             return result;
           }));
-          if (!picked.ok) {
-            const refusal = refused(`Refus (clic) : ${picked.message}`);
-            return untouched ? { ...refusal, untouched: true } : refusal;
-          }
+          if (!picked.ok) return { ...refused(`Refus (clic) : ${picked.message}`), ...(untouched ? { untouched: true as const } : {}) };
           return approve(sessionId, session, picked.value.proposal, signal, 'clic', picked.value.done);
         }),
       available: () => Boolean(decision?.current()),
