@@ -19,6 +19,7 @@ import type {
   AgentRefusalCode,
   AgentsView,
 } from "../server/src/agent-protocol";
+import type { SegmentId } from "./characters/segments";
 
 export type Outcome<V, R, C extends string> =
   | { kind: "accepted"; view: V; result: R; replayed: boolean }
@@ -60,6 +61,10 @@ export type Route =
       botId?: string;
       /** Opens the settings of the Bot in its page, for a link that leads to its engine, rights or memory. */
       settings?: true;
+      /** Opens the page of the Bot on this segment, for a shortcut of its card. */
+      segment?: SegmentId;
+      /** Opens the sheet « Choisir un modèle » over the list, for a link that creates a Bot. */
+      create?: true;
     }
   | { page: "carnet" }
   | { page: "routines"; routineId?: string }

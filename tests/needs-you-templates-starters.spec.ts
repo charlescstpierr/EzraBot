@@ -43,9 +43,14 @@ const missionsView = {
   })),
 };
 
-async function openNewCharacter(page: Page) {
+/** « Nouveau Bot » opens the sheet « Choisir un modèle »; « Choisir » continues to the form in the same sheet. */
+async function openNewCharacter(page: Page, template = "Bot vierge") {
   await page.getByRole("button", { name: "Bots", exact: true }).click();
   await page.getByRole("button", { name: "Nouveau Bot", exact: true }).click();
+  await page
+    .getByRole("dialog", { name: "Choisir un modèle" })
+    .getByRole("button", { name: `Choisir ${template}`, exact: true })
+    .click();
 }
 
 async function deleteCharacter(page: Page, name: string) {
@@ -156,8 +161,7 @@ test("un modèle préremplit le Bot, enregistre ses consignes et ouvre un fil vi
 }) => {
   const sent = commands(page);
   await page.goto("/");
-  await openNewCharacter(page);
-  await page.getByRole("button", { name: /Veilleuse/ }).click();
+  await openNewCharacter(page, "Veilleuse");
   await expect(page.getByLabel("Son petit nom", { exact: true })).toHaveValue(
     "Veilleuse",
   );
@@ -225,8 +229,7 @@ test("une réponse perdue de bot.create rejoue le même identifiant sans doublon
     await route.abort();
   });
   await page.goto("/");
-  await openNewCharacter(page);
-  await page.getByRole("button", { name: /Briefing/ }).click();
+  await openNewCharacter(page, "Briefing");
   const name = "Briefing QA";
   const secretNote = "Consigne atomique synthétique sans stockage local";
   await page.getByLabel("Son petit nom", { exact: true }).fill(name);

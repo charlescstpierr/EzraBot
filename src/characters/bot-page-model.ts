@@ -4,15 +4,7 @@ import type { PcView, ToolProposalView } from "../../server/src/tools-protocol";
 import type { Route } from "../port";
 import { activity } from "../results/model";
 
-/** The five parts of a Bot page, in the order of its icon bar. */
-export const SEGMENTS = [
-  { id: "activity", label: "Activité" },
-  { id: "approvals", label: "Approbations" },
-  { id: "browser", label: "Navigateur" },
-  { id: "routines", label: "Routines" },
-  { id: "memory", label: "Mémoire" },
-] as const;
-export type SegmentId = (typeof SEGMENTS)[number]["id"];
+export { SEGMENTS, type SegmentId } from "./segments";
 
 export type Tone = "success" | "danger" | "waiting" | "active" | "neutral";
 export type Badge = { label: string; tone: Tone };
@@ -45,21 +37,24 @@ const WORK_BADGES: Record<WorkView["state"], Badge> = {
   cancelled: { label: "Annulé", tone: "neutral" },
 };
 
-/** What the Bot does now, or « Connecté » when it waits for a request. */
+/**
+ * What the Bot does now, or « Connecté » when it waits for a request. `waiting` marks a request that has not started
+ * yet, so a card can tell it apart from work in progress.
+ */
 export function botStatus(
   view: Pick<PcView, "works" | "engine">,
   bot: Pick<BotView, "id" | "engine">,
-): { busy: boolean; text: string } {
+): { busy: boolean; waiting: boolean; text: string } {
   const mine = view.works.filter((work) => work.botId === bot.id);
   const running = mine.find((work) => work.state === "running");
-  if (running) return { busy: true, text: activity(running) };
+  if (running) return { busy: true, waiting: false, text: activity(running) };
   if (mine.some((work) => work.state === "pending"))
-    return { busy: true, text: "Demande en attente" };
+    return { busy: true, waiting: true, text: "Demande en attente" };
   if (!bot.engine && view.engine.state === "unavailable")
-    return { busy: false, text: "Moteur indisponible" };
+    return { busy: false, waiting: false, text: "Moteur indisponible" };
   if (!bot.engine && view.engine.state === "starting")
-    return { busy: false, text: "Démarrage du moteur" };
-  return { busy: false, text: "Connecté" };
+    return { busy: false, waiting: false, text: "Démarrage du moteur" };
+  return { busy: false, waiting: false, text: "Connecté" };
 }
 
 /** The requests this Bot answered or works on, newest first. */
@@ -197,6 +192,20 @@ export function approvalRows(
       });
   }
   return rows.sort(byDate);
+}
+
+/** How many approvals of this Bot wait for a decision: open service actions and open publications to the Carnet. */
+export function pendingApprovals(
+  view: Pick<PcView, "tools" | "works">,
+  botId: string,
+): number {
+  let count = view.tools.proposals.filter(
+    (proposal) => proposal.botId === botId && proposal.state === "open",
+  ).length;
+  for (const work of view.works)
+    if (work.botId === botId)
+      count += work.proposals.filter((p) => p.state === "open").length;
+  return count;
 }
 
 const WEEKDAYS = ["lun.", "mar.", "mer.", "jeu.", "ven.", "sam.", "dim."];

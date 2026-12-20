@@ -36,6 +36,7 @@ export function BotPage({
   botId,
   settings,
   openSettings = false,
+  initialSegment = "activity",
 }: {
   port: Port;
   botId: string;
@@ -43,11 +44,13 @@ export function BotPage({
   settings: ReactNode;
   /** Opens on the editor rather than on the page. */
   openSettings?: boolean;
+  /** The segment shown first, for a shortcut of the Bot's card. */
+  initialSegment?: SegmentId;
 }) {
   const bot = port.view.bots.find((b) => b.id === botId);
   const [editing, setEditing] = useState(openSettings);
   // Kept here, so « Revenir » from the editor comes back to the segment it left.
-  const [segment, setSegment] = useState<SegmentId>("activity");
+  const [segment, setSegment] = useState<SegmentId>(initialSegment);
   const panel = useRef<HTMLElement>(null);
   const pen = useRef<HTMLButtonElement>(null);
   const wasEditing = useRef(false);

@@ -29,6 +29,7 @@ async function openCreate(page: Page, request: APIRequestContext) {
   await page.goto(FAKE_ENGINE_QA);
   await page.getByRole("button", { name: "Bots", exact: true }).click();
   await page.getByRole("button", { name: "Nouveau Bot", exact: true }).click();
+  await page.getByRole("button", { name: "Choisir Bot vierge", exact: true }).click();
 }
 
 const settings = (page: Page) =>

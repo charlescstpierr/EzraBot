@@ -1397,7 +1397,7 @@
       "count": 3
     }
   },
-  "src/characters/templates.ts": {
+  "server/src/bot-templates.ts": {
     "max-len": {
       "count": 5
     }

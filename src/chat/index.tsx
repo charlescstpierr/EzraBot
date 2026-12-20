@@ -2,6 +2,7 @@ import {
   memo,
   useCallback,
   useEffect,
+  useEffectEvent,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -79,6 +80,10 @@ type Props = {
   overlayOpen?: boolean;
   /** Told the thread shown, at the start and after each switch, so the menu marks the same thread. */
   onThread?: (threadId: string) => void;
+  /** Starts the dictation once the thread shows, for « Parler à » on the card of the Bot. */
+  dictate?: boolean;
+  /** Told that the dictation asked by `dictate` has started, so it starts only once. */
+  onDictate?: () => void;
 };
 const TRIGGERS: Record<"routine" | "event" | "voice" | "checkin", string> = {
   routine: "Routine",
@@ -532,6 +537,8 @@ function Thread({
   browser,
   attach,
   overlayOpen = false,
+  dictate = false,
+  onDictate,
   threadId,
   pickThread,
 }: Props & { threadId: string; pickThread(id: string): void }) {
@@ -688,6 +695,15 @@ function Thread({
     (id: string, text: string) => latestSpeak.current(id, text),
     [],
   );
+  // Asked once, by the card that opened this thread: `onDictate` clears the request, so it never starts again.
+  const startAsked = useEffectEvent(() => {
+    onDictate?.();
+    speech.stop();
+    dictation.start();
+  });
+  useEffect(() => {
+    if (dictate) startAsked();
+  }, [dictate]);
   /** Each Bot by id, once per view: the rows find their author without scanning the list. */
   const botsById = useMemo(
     () => new Map(port.view.bots.map((b) => [b.id, b])),
