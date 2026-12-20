@@ -142,7 +142,10 @@ test("Préférences → Fournisseurs IA : OpenAI puis Ollama activés à chaud, 
   await expectNoKey(page, KEY);
   await shots(page, "03-openai-actif");
 
-  await page.getByRole("button", { name: /^Nova / }).click();
+  await page
+    .locator(".sidebar .bot-row")
+    .getByRole("button", { name: "Nova", exact: true })
+    .click();
   await page
     .getByRole("button", { name: /^Ouvrir les réglages (et le modèle )?de / })
     .click();
