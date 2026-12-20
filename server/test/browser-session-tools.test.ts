@@ -2052,6 +2052,17 @@ test('a real search field takes typing with no signal, and the same field next t
   });
 });
 
+test('a real « System prompt: » field above a « Submit » button takes typing with no signal', { skip }, async () => {
+  await onTarget(pageUrl(`<form onsubmit="return false"><label for="sp">System prompt:</label><br>
+<textarea id="sp" rows="2" cols="30" oninput="document.getElementById('out').textContent = 'effet=' + this.value"></textarea><br>
+<button>Submit</button></form><p id="out">effet=aucun</p>`), async ({ registry, d, id }) => {
+    const { reply, asked } = await approveShown(registry, id, d.call('browser_session_type', { sessionId: id, intent: 'écrire la consigne du bot', selector: '#sp', text: 'Sois bref.' }));
+    assert.equal(asked, true, reply.text);
+    assert.equal(reply.success, true, reply.text);
+    assert.match(await pageText(registry, id), /effet=Sois bref\./);
+  });
+});
+
 const RESERVE = `<ul><li>Départ 6 h 45 <button style="width:200px;height:50px" onclick="out('6 h 45')">Réserver</button></li>
 <li>Départ 7 h 02 <button style="width:200px;height:50px" onclick="out('7 h 02')">Réserver</button></li></ul>`;
 

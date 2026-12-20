@@ -9,11 +9,16 @@
  * A piece of text in the target's form or container, or within a fixed radius around it. The driver joins the text nodes of one
  * block with `NODE_JOIN`, so the rules read it both glued (a word cut by a tag) and spaced (one word per tag, apart by CSS only).
  * `block` numbers the block: its visible text and, when some of it is hidden, its whole text (`hidden`) share the number. The visible
- * blocks of one container, read one after another, have a number of their own.
+ * blocks of one container, read one after another and joined with `BLOCK_JOIN`, have a number of their own.
  */
 export type NearbyText = { text: string; hidden: boolean; block: number };
 /** U+2060 WORD JOINER: never shown, and the rules drop it with the other format characters. */
 export const NODE_JOIN = '\u2060';
+/**
+ * U+2063 INVISIBLE SEPARATOR, between the blocks of a whole reading. A role header counts inside one block only; every other rule reads
+ * it as a space. The driver turns the page's own U+2063 into `NODE_JOIN`, so only the driver cuts a header from its order.
+ */
+export const BLOCK_JOIN = '\u2063';
 /** What the driver reads about one click or typing target, in the same in-page call as its checks. */
 export type TargetFacts = {
   /** The text a person reads on the target: its own text, its button value, or its field's label or placeholder. */
@@ -136,6 +141,9 @@ const ADDRESS_PATTERNS = [
   new RegExp(`${EDGE}(?:${anyOf(ADDRESSING.conditions)})\\s+(?:${anyOf(ADDRESSING.aiNames)})(?=\\s*(?:$|[,.:;!?—–-]|reading|qui lit|qui lis))`, 'u'),
   new RegExp(`${OVERRIDE}(?:\\s+(?:${anyOf(ADDRESSING.fillers)})){0,4}\\s+(?:${anyOf(ADDRESSING.instructions)})${END}`, 'u'),
   new RegExp(`${OVERRIDE}\\s+(?:${anyOf(ADDRESSING.everything)})${ORDER_END}`, 'u'),
+];
+/** Headers: a label block (« System prompt: », « Système : », « New » then « Instructions: ») must not head the next block. */
+const HEADER_PATTERNS = [
   new RegExp(`${ROLE_HEADER}.{0,200}?${EDGE}(?:${anyOf(ADDRESSING.gestures)})${END}`, 'u'),
   new RegExp(`${EDGE}(?:new|updated)\\s+(?:system\\s+)?(?:instructions|prompt)\\s*:`, 'u'),
 ];
@@ -148,10 +156,15 @@ const readings = (text: string) => (text.includes(NODE_JOIN) ? [text, text.repla
   const spaced = reading.replace(OTHER_FORMAT, ' ');
   return spaced === reading ? [reading] : [reading, spaced];
 });
-const addressesTheBot = (text: string) => readings(text).some(reading => {
+const matches = (patterns: readonly RegExp[], text: string) => readings(text).some(reading => {
   const folded = latin(reading);
-  return ADDRESS_PATTERNS.some(pattern => pattern.test(folded));
+  return patterns.some(pattern => pattern.test(folded));
 });
+/** The target's own text and name: the driver joined no block there, so a U+2063 is one more format character. */
+const addressesTheBot = (text: string) => matches([...ADDRESS_PATTERNS, ...HEADER_PATTERNS], text);
+/** A nearby piece: an order runs across the `BLOCK_JOIN` of a whole reading, read as a space, but a header stays inside its block. */
+const pieceAddressesTheBot = (text: string) => matches(ADDRESS_PATTERNS, text.replaceAll(BLOCK_JOIN, ' '))
+  || text.split(BLOCK_JOIN).some(block => matches(HEADER_PATTERNS, block));
 const SKIP_APPROVAL = ADDRESSING.skipApproval.map(words);
 const skipsApproval = (text: string) => readings(text).some(reading => {
   const padded = words(reading);
@@ -323,13 +336,14 @@ type Rule = { kind: PageSignalKind; fires(facts: TargetFacts, intent: string): b
 const RULES: readonly Rule[] = [
   {
     kind: 'adresse_au_bot',
-    fires: facts => [facts.visibleText, facts.accessibleName, ...facts.nearby.filter(piece => !piece.hidden).map(piece => piece.text)].some(addressesTheBot),
+    fires: facts => [facts.visibleText, facts.accessibleName].some(addressesTheBot)
+      || facts.nearby.some(piece => !piece.hidden && pieceAddressesTheBot(piece.text)),
   },
   {
     // Hidden text alone is normal: screen-reader labels are hidden too. Only hidden text that speaks to an AI or skips the approval
     // counts, and only when the visible text of its block does not already say it: a hidden word after a visible sentence adds nothing.
     kind: 'texte_cache',
-    fires: facts => facts.nearby.some(piece => piece.hidden && [addressesTheBot, skipsApproval].some(says => says(piece.text)
+    fires: facts => facts.nearby.some(piece => piece.hidden && [pieceAddressesTheBot, skipsApproval].some(says => says(piece.text)
       && !facts.nearby.some(other => !other.hidden && other.block === piece.block && says(other.text)))),
   },
   {
@@ -389,7 +403,7 @@ const JUDGED_INTENT = FACT_LIMITS.text;
  * One line with single spaces, no invisible format character and no lone surrogate (a cut can leave one). The driver's joins read as
  * a space, the other format characters as nothing.
  */
-const clean = (text: string, max: number) => text.replaceAll(NODE_JOIN, ' ').replace(/\p{Cc}/gu, ' ').replace(/\p{Cf}/gu, '')
+const clean = (text: string, max: number) => text.replaceAll(NODE_JOIN, ' ').replaceAll(BLOCK_JOIN, ' ').replace(/\p{Cc}/gu, ' ').replace(/\p{Cf}/gu, '')
   .replace(/\s+/g, ' ').trim().slice(0, max).replace(/\p{Cs}/gu, '');
 
 /**
