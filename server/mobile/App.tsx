@@ -31,7 +31,8 @@ import { Button, Code, Field, Mascot, Sheet, s, useMotion } from "./src/ui";
 import { C, T, botTint } from "./src/theme";
 import { CreateBot, Work, type Dispatch } from "./src/details";
 import { BotPage } from "./src/BotPage";
-import { BotFan } from "./src/BotFan";
+import { BotCards } from "./src/BotCards";
+import type { BotSegment } from "./src/bot-page";
 import { ChatIcon, ChatIconButton, ChatComposer, ChatActivity, chatStyles } from './src/chat';
 import { useChatViewport } from './src/chat-viewport';
 import { ChatMarkdown } from './src/ChatMarkdown';
@@ -66,6 +67,7 @@ type Panel =
   | { kind: "work"; workId: string }
   | { kind: "mission"; missionId: string }
   | { kind: "botThread"; botId: string }
+  | { kind: "bot"; botId: string; segment: BotSegment }
   | null;
 export default function App() {
   return (
@@ -260,6 +262,7 @@ function Main() {
       ? snapshot?.works.find((w) => w.id === panel.workId)
       : undefined;
   const narrator = snapshot?.bots.find(b => b.id === 'mino');
+  const pageBot = typeof panel === 'object' && panel?.kind === 'bot' ? snapshot?.bots.find(b => b.id === panel.botId) : undefined;
   const detailBot = typeof panel === 'object' && panel?.kind === 'botThread' ? snapshot?.bots.find(b => b.id === panel.botId) : undefined;
   const voice = { name: narrator?.name ?? 'Mino', shape: narrator?.shape ?? 'sprout', color: narrator?.color ?? '#8de343' };
   const proposalIds = new Set(snapshot?.messages.filter(m => m.handoff && m.botId === 'mino' && m.threadBotId === 'mino').map(m => m.id));
@@ -437,21 +440,21 @@ function Main() {
           close={closePanel} initialMissionId={typeof panel === 'object' && panel?.kind === 'mission' ? panel.missionId : undefined}
           leads={snapshot.bots.filter(b => b.id !== 'mino')} drafts={drafts}
           voice={voice} />}
-        {panel === "fan" && snapshot && <BotFan bots={snapshot.bots} close={closePanel} choose={id => { if (id === 'mino') goToChat(); else openPanel({ kind: 'botThread', botId: id }); }} />}
         {detailBot && snapshot && <Sheet title={`Conversation avec ${detailBot.name}`} close={closePanel}>
           <Text style={s.muted}>Ce fil est conservé dans les détails. Pour poursuivre une demande, parle à Mino dans le chat principal.</Text>
           <ThreadBrowser online={online} key={snapshot.spaceId + detailBot.id} client={browserClient} bot={detailBot} />
           {snapshot.messages.filter(m => m.threadBotId === detailBot.id).map(item => <Message key={item.id} enter={false} motion={false} item={item} {...messageContext(snapshot, relatedWorks, item)} photo={controller.profilePhoto} openWork={openWork} />)}
         </Sheet>}
-        {panel && panel !== "fan" && panel !== "threads" && panel !== "waiting" && panel !== "missions" && !(typeof panel === "object" && (panel.kind === "mission" || panel.kind === "botThread")) && (
+        {panel && panel !== "threads" && panel !== "waiting" && panel !== "missions" && !(typeof panel === "object" && (panel.kind === "mission" || panel.kind === "botThread")) && (
           <Sheet
             title={
               typeof panel === "object"
-                ? "Résultat"
+                ? panel.kind === "bot" ? "Page du Bot" : "Résultat"
                 : {
+                    fan: "Mes Bots",
                     guests: "Inviter un bot",
                     profile: "Page du Bot",
-                    create: "Nouveau bot",
+                    create: "Nouveau Bot",
                     activity: "Activité",
                     carnet: "Carnet local",
                     outbox: "Envois",
@@ -493,6 +496,14 @@ function Main() {
                 ))}
             {panel === "profile" && bot && snapshot && (
               <BotPage key={bot.id} bot={bot} snapshot={snapshot} send={send} online={online} browser={browserClient} openWork={openWork} />
+            )}
+            {panel === "fan" && snapshot && (
+              <BotCards snapshot={snapshot} online={online} create={() => openPanel("create")}
+                open={(botId, segment) => openPanel({ kind: "bot", botId, segment })} />
+            )}
+            {pageBot && snapshot && typeof panel === "object" && panel?.kind === "bot" && (
+              <BotPage key={`${pageBot.id}:${panel.segment}`} bot={pageBot} snapshot={snapshot} send={send} online={online}
+                browser={browserClient} openWork={openWork} initialSegment={panel.segment} />
             )}
             {panel === "create" && <CreateBot send={send} />}
             {panel === "activity" && (

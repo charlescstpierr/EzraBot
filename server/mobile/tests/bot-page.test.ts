@@ -40,9 +40,9 @@ test('each segment of the phone Bot page lists only this Bot, newest first, with
 });
 
 test('the status says what the Bot does now, « Connecté » at rest, and the PC out of reach first', () => {
-  assert.deepEqual(phoneBotStatus(snapshot, 'mino', true), { busy: true, text: 'Travail en cours' });
-  assert.deepEqual(phoneBotStatus(snapshot, 'pixel', true), { busy: false, text: 'Connecté' });
-  assert.deepEqual(phoneBotStatus(snapshot, 'mino', false), { busy: false, text: 'Ordinateur hors ligne' });
+  assert.deepEqual(phoneBotStatus(snapshot, 'mino', true), { busy: true, waiting: false, text: 'Travail en cours' });
+  assert.deepEqual(phoneBotStatus(snapshot, 'pixel', true), { busy: false, waiting: false, text: 'Connecté' });
+  assert.deepEqual(phoneBotStatus(snapshot, 'mino', false), { busy: false, waiting: false, text: 'Ordinateur hors ligne' });
 });
 
 test('a Bot whose memory moved to Honcho lists no local memory on the phone', () => {

@@ -48,6 +48,11 @@ function BadgeMark({ badge }: { badge: NonNullable<PhoneBotRow['badge']> }) {
   );
 }
 
+/** The icon of a segment, for the shortcuts of a Bot's card. */
+export function SegmentIcon({ name, size }: { name: BotSegment; size?: number }) {
+  return <Icon name={name} size={size} />;
+}
+
 function RoundButton({ icon, label, onPress }: { icon: keyof typeof PATHS; label: string; onPress(): void }) {
   return (
     <Pressable accessibilityRole="button" accessibilityLabel={label} onPress={onPress} style={styles.round} hitSlop={6}>
@@ -67,11 +72,13 @@ const EMPTY: Record<Exclude<BotSegment, 'browser'>, (name: string) => string> = 
  * The page of one Bot, as in Muse: its mascot in a round, what it does now, and five icon segments over the data the
  * PC already sends to the phone. The pencil opens the settings editor that already exists.
  */
-export function BotPage({ bot, snapshot, send, online, browser, openWork }: {
+export function BotPage({ bot, snapshot, send, online, browser, openWork, initialSegment = 'activity' }: {
   bot: MobileBot; snapshot: MobileSnapshot; send: Dispatch; online: boolean; browser: BrowserControlClient; openWork(id: string): void;
+  /** The segment shown first, for a shortcut of the Bot's card. */
+  initialSegment?: BotSegment;
 }) {
   const [editing, setEditing] = useState(false);
-  const [segment, setSegment] = useState<BotSegment>('activity');
+  const [segment, setSegment] = useState<BotSegment>(initialSegment);
   const [openId, setOpenId] = useState<string | null>(null);
   if (editing)
     return (

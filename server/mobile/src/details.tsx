@@ -8,7 +8,7 @@ const HONCHO_STATES: Record<string, string> = {
   reset_pending: "Préparation d’un nouvel espace vide en cours.",
 };
 import React, { useEffect, useState } from "react";
-import { Text, View } from "react-native";
+import { ScrollView, Text, View, useWindowDimensions } from "react-native";
 import {
   phoneRoutineActions,
   phoneSubscriptionActions,
@@ -21,6 +21,8 @@ import {
   type MobileWork,
 } from "./generated/mobile-protocol";
 import { Button, Code, Field, Mascot, catalog, s } from "./ui";
+import { BLANK_DRAFT, createCommand, type BotDraft } from "./bot-cards";
+import { CHARACTER_TEMPLATES, type CharacterTemplate } from "./generated/bot-templates";
 type CommandInput = Command extends infer C
   ? C extends Command
     ? Omit<C, "requestId">
@@ -410,36 +412,80 @@ function Memory({
     </View>
   );
 }
+/**
+ * « Nouveau Bot », as on the PC: first « Choisir un modèle », one large tile per template to scroll through, then the
+ * form filled from the chosen template, in the same sheet.
+ */
 export function CreateBot({ send }: { send: Dispatch }) {
-  const [name, setName] = useState("");
-  const [shape, setShape] = useState(catalog.shapes[0]);
+  const [draft, setDraft] = useState<BotDraft | null>(null);
+  if (!draft) return <TemplateTiles choose={setDraft} />;
+  const set = (change: Partial<BotDraft>) => setDraft({ ...draft, ...change });
   return (
     <View>
-      <Field label="Nom du bot" value={name} onChange={setName} />
+      <Button title="Changer de modèle" onPress={() => setDraft(null)} />
+      <Field label="Nom du bot" value={draft.name} onChange={(name) => set({ name })} />
+      <Field label="Son rôle" value={draft.title} onChange={(title) => set({ title })} />
       <View style={s.row}>
         {catalog.shapes.map((item) => (
           <Button
             key={item.id}
             title={item.label}
-            solid={shape.id === item.id}
-            onPress={() => setShape(item)}
+            solid={draft.shape === item.id}
+            onPress={() => set({ shape: item.id, color: item.defaultColor })}
           />
         ))}
       </View>
-      <Mascot shape={shape.id} color={shape.defaultColor} size={100} />
+      <Mascot shape={draft.shape} color={draft.color} size={100} />
+      <Field
+        label="Consignes personnelles"
+        value={draft.instructions}
+        onChange={(instructions) => set({ instructions })}
+        multiline
+      />
       <Button
         title="Créer le bot"
-        disabled={!name.trim()}
-        onPress={() =>
-          void send({
-            type: "bot.create",
-            name,
-            title: "",
-            shape: shape.id,
-            color: shape.defaultColor,
-          })
-        }
+        solid
+        disabled={!draft.name.trim()}
+        onPress={() => void send(createCommand(draft))}
       />
+    </View>
+  );
+}
+function TemplateTiles({ choose }: { choose(draft: BotDraft): void }) {
+  const { width } = useWindowDimensions();
+  const tile = Math.min(width * 0.78, 340);
+  const tiles: (CharacterTemplate | null)[] = [null, ...CHARACTER_TEMPLATES];
+  return (
+    <View>
+      <Text accessibilityRole="header" style={[s.title, { textAlign: "center" }]}>
+        Choisir un modèle
+      </Text>
+      <ScrollView
+        horizontal
+        accessibilityLabel="Modèles"
+        showsHorizontalScrollIndicator={false}
+        snapToInterval={tile + 12}
+        decelerationRate="fast"
+        contentContainerStyle={{ gap: 12, paddingVertical: 12 }}
+      >
+        {tiles.map((template) => (
+          <View
+            key={template?.id ?? "vierge"}
+            style={{ width: tile, alignItems: "center", gap: 6, padding: 18, borderRadius: 20, backgroundColor: "#f6f6f8" }}
+          >
+            <Mascot shape={template?.shape ?? BLANK_DRAFT.shape} color={template?.color ?? BLANK_DRAFT.color} size={64} />
+            <Text style={{ fontSize: 22, fontWeight: "700" }}>{template?.name ?? "Bot vierge"}</Text>
+            <Text style={[s.muted, { textAlign: "center", minHeight: 40 }]}>
+              {template?.summary ?? "Tout est à définir."}
+            </Text>
+            <Button
+              solid
+              title={`Choisir ${template?.name ?? "Bot vierge"}`}
+              onPress={() => choose(template ?? BLANK_DRAFT)}
+            />
+          </View>
+        ))}
+      </ScrollView>
     </View>
   );
 }
