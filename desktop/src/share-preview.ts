@@ -111,7 +111,8 @@ export function openSharePreview(icon: string, events: PreviewEvents): SharePrev
   let inFlight = false;
   type Update = Buffer | 'chosen';
   let pending: Update | null = null;
-  const live = () => !closing && !window.isDestroyed();
+  // The page dies with its contents before the window: a load it cuts short then is no failure.
+  const live = () => !closing && !window.isDestroyed() && !contents.isDestroyed();
   const fromPreview = (event: IpcMainEvent) => {
     const frame = event.senderFrame;
     return live() && event.sender === contents && frame !== null && frame.parent === null && frame.url.startsWith('data:');
