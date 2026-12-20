@@ -1112,15 +1112,24 @@ const claimedRole = el => (el.getAttribute('role') ?? '').trim().split(/\s+/)[0]
 const choosable = el => listable(el) && (!claimedRole(el) || CLICK_ROLES.has(claimedRole(el))) && !el.closest('[aria-hidden=true i]');
 /**
  * The boxes a click may aim at. A link the page cuts on two lines has a box per line, and the middle of its whole box can fall between
- * them, on its container. Such an element is aimed at by the boxes of what it holds, its lines of text and its blocks: a box of its own
- * can be a mere strip of padding or border, and a layer could cover all of the rest.
+ * them, on its container. Such an element is aimed at by the boxes of what it holds, its lines of text and its blocks, cut to its own
+ * box: a box of its own can be a mere strip of padding or border, and a child placed outside it, as an unseen tooltip, is not the
+ * element a layer covers.
  */
 const boxesOf = el => {
-  if (el.getClientRects().length < 2) return [el.getBoundingClientRect()];
+  const whole = el.getBoundingClientRect();
+  if (el.getClientRects().length < 2) return [whole];
   const range = document.createRange();
   range.selectNodeContents(el);
-  const held = [...range.getClientRects()].filter(box => box.width >= 1 && box.height >= 1);
-  return held.length ? held : [el.getBoundingClientRect()];
+  const held = [];
+  for (const box of range.getClientRects()) {
+    const left = Math.max(box.left, whole.left);
+    const top = Math.max(box.top, whole.top);
+    const width = Math.min(box.right, whole.right) - left;
+    const height = Math.min(box.bottom, whole.bottom) - top;
+    if (width >= 1 && height >= 1) held.push({ left, top, width, height });
+  }
+  return held.length ? held : [whole];
 };
 /**
  * The point a click aims at: the middle of the first box in the view where a click reaches the element, rounded before the check as

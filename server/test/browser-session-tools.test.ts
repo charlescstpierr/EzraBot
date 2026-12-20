@@ -2187,6 +2187,20 @@ test('a link cut on two lines whose two lines a fixed layer covers is still refu
   });
 });
 
+test('a link cut on two lines under a layer is refused as covered, even with an unseen child placed off its lines', { skip }, async () => {
+  const tooltip = '<span style="position:absolute;left:0;top:300px;width:300px;height:40px;opacity:0">infobulle</span>';
+  const link = `<div style="width:330px;line-height:48px"><a id="joindre" href="#joindre" style="position:relative" onclick="out('joindre');return false">
+${WRAPPED_NAME}${tooltip}</a></div>`;
+  const layer = '<div style="position:fixed;top:0;left:0;width:1280px;height:200px;background:#000;color:#fff">Fenêtre</div>';
+  await onTarget(page(`${link}${layer}`), async ({ registry, d, id }) => {
+    const clicked = d.call('browser_session_click', { sessionId: id, intent: JOINDRE.intent, selector: '#joindre' });
+    const { reply, asked } = await approveShown(registry, id, clicked);
+    assert.equal(asked, false, `the PC is never asked: ${reply.text}`);
+    assert.equal(reply.text, 'Refus (clic) : L’élément est couvert par un autre élément. Rien n’a été demandé au PC.');
+    assert.match(await pageText(registry, id), /effet=aucun/);
+  });
+});
+
 /**
  * A card link: an inline link around blocks. Its own boxes include a strip of its padding or border before the blocks; a click aims
  * at the blocks it holds, not at that strip.
