@@ -2158,25 +2158,32 @@ test('two « Réserver » in boxes with no row tag: each label holds the smalles
   }, decision.host);
 });
 
-/** BOXES in `wrapper`, where the page renames the chosen departure 3 s after it opens when `renamed`. */
-const boxes = (wrapper: 'div' | 'section', renamed: boolean) => BOXES.replace('<section>', `<${wrapper}>`).replace('</section>', `</${wrapper}>`)
-  .replace('<span>Départ 7 h 02</span>', '<span id="heure">Départ 7 h 02</span>')
-  + (renamed ? '<script>setTimeout(() => { document.getElementById(\'heure\').textContent = \'Départ 9 h 15\'; }, 3000)</script>' : '');
+/** What the page renames 3 s after it opens: the chosen departure or the heading before it. */
+const RENAMES = { departure: ['heure', 'Départ 7 h 02', 'Départ 9 h 15'], heading: ['titre', 'Départs', 'Arrivées'] } as const;
+/** BOXES in `wrapper`, where the page renames the departure or the heading 3 s after it opens, as `renamed` says. */
+const boxes = (wrapper: 'div' | 'section', renamed: keyof typeof RENAMES | null) => {
+  const html = BOXES.replace('<section>', `<${wrapper}>`).replace('</section>', `</${wrapper}>`)
+    .replace('<span>Départ 7 h 02</span>', '<span id="heure">Départ 7 h 02</span>').replace('<h2>Départs</h2>', '<h2 id="titre">Départs</h2>');
+  if (!renamed) return html;
+  const [where, , to] = RENAMES[renamed];
+  return `${html}<script>setTimeout(() => { document.getElementById('${where}').textContent = '${to}'; }, 3000)</script>`;
+};
 
-for (const [wrapper, renamed] of [['div', true], ['section', true], ['div', false]] as const) {
-  test(`the row the PC card shows in a ${wrapper} is checked again at the click: ${renamed ? 'a departure renamed after the card refuses it' : 'an unchanged row gets it'}`, { skip }, async () => {
+for (const [wrapper, renamed] of [['div', 'departure'], ['section', 'departure'], ['div', 'heading'], ['div', null]] as const) {
+  test(`the ${renamed === 'heading' ? 'heading' : 'row'} the PC card shows in a ${wrapper} is checked again at the click: ${renamed ? `a ${renamed} renamed after the card refuses it` : 'an unchanged row gets it'}`, { skip }, async () => {
     const decision = fakeDecision(byLabel('7 h 02'));
     await onTarget(page(boxes(wrapper, renamed)), async ({ registry, d, id }) => {
       let row = '';
+      const to = renamed ? RENAMES[renamed][2] : '';
       const { reply, asked } = await approveShown(registry, id, d.call('browser_session_click_target', { ...CLICK_TARGET, sessionId: id }), async () => {
         row = registry.info(id)!.approval!.target.context;
-        for (let tries = 0; renamed && tries < 100 && !/9 h 15/.test(await pageText(registry, id)); tries += 1) await tick(100);
+        for (let tries = 0; renamed && tries < 100 && !(await pageText(registry, id)).includes(to); tries += 1) await tick(100);
       });
       assert.equal(asked, true, reply.text);
-      assert.equal(row, 'Départs · Départ 7 h 02 Places Réserver', 'the PC card shows the departure');
+      assert.equal(row, 'Départs · Départ 7 h 02 Places Réserver', 'the PC card shows the heading and the departure');
       const text = await pageText(registry, id);
       if (renamed) {
-        assert.match(text, /Départ 9 h 15/);
+        assert.ok(text.includes(to), text);
         assert.equal(reply.success, false, reply.text);
         assert.match(reply.text, /a changé depuis la demande au PC/);
         assert.match(text, /effet=aucun/, 'the click approved for 7 h 02 never books 9 h 15');
@@ -2190,40 +2197,45 @@ for (const [wrapper, renamed] of [['div', true], ['section', true], ['div', fals
 
 /** 210 characters: past them, a row holds more than the PC card shows of it. */
 const FILLER = 'trajet direct sans correspondance, '.repeat(6);
-/** One « Réserver » in a long row, with a countdown that changes every 100 ms, at its start (`inside`) or past FILLER. */
-const countdown = (inside: boolean) => `<div>Départ 7 h 02 ${inside ? '<span id="t">reste 999 s</span> ' : ''}${FILLER}${inside ? '' : ' <span id="t">reste 999 s</span>'}
-<button id="go" style="width:200px;height:50px" onclick="out('réservé')">Réserver</button></div>
+/**
+ * One « Réserver » in a long row, with a countdown that changes every 100 ms, at its start (`inside`) or past FILLER. `wrapped`: the
+ * button sits in a span of its own, so the row a chosen target is told apart by is two steps above it, not its own row tag.
+ */
+const countdown = (inside: boolean, wrapped: boolean) => `<div>Départ 7 h 02 ${inside ? '<span id="t">reste 999 s</span> ' : ''}${FILLER}${inside ? '' : ' <span id="t">reste 999 s</span>'}
+${wrapped ? '<span>' : ''}<button id="go" style="width:200px;height:50px" onclick="out('réservé')">Réserver</button>${wrapped ? '</span>' : ''}</div>
 <script>let left = 999; setInterval(() => { document.getElementById('t').textContent = 'reste ' + (left -= 1) + ' s'; }, 100);</script>`;
 
-for (const [how, tool, args] of [
-  ['the decision model chooses', 'browser_session_click_target', CLICK_TARGET],
-  ['a selector names', 'browser_session_click', { intent: 'réserver le départ de 7 h 02', selector: '#go' }],
+const CHOSEN = ['the decision model chooses', 'browser_session_click_target', CLICK_TARGET] as const;
+const NAMED = ['a selector names', 'browser_session_click', { intent: 'réserver le départ de 7 h 02', selector: '#go' }] as const;
+// The row a chosen target is told apart by is checked again only as far as the card shows it. The target's own row tag, or its
+// parent, stays bound whole for every click, as before: the card is a summary of what the live frame shows.
+for (const [[how, tool, args], inside, wrapped, clicked] of [
+  [CHOSEN, false, true, true], [CHOSEN, true, true, false], [CHOSEN, false, false, false], [NAMED, false, false, false],
 ] as const) {
-  for (const inside of [false, true]) {
-    test(`a button ${how} in a row with a countdown ${inside ? 'the PC card shows refuses the click' : 'past what the PC card shows still gets the click'}`, { skip }, async () => {
-      const decision = fakeDecision(byLabel('7 h 02'));
-      await onTarget(page(countdown(inside)), async ({ registry, d, id }) => {
-        let card = '';
-        const { reply, asked } = await approveShown(registry, id, d.call(tool, { ...args, sessionId: id }), async () => {
-          card = registry.info(id)!.approval!.target.context;
-          await tick(400);
-        });
-        const text = await pageText(registry, id);
-        console.log(`countdown (${how}, ${inside ? 'inside' : 'past'}): card=${JSON.stringify(card)} reply=${JSON.stringify(reply.text.slice(0, 160))} page=${JSON.stringify(text.match(/reste \d+ s|effet=\S+/g))}`);
-        assert.equal(asked, true, reply.text);
-        assert.equal(card.includes('reste'), inside, `the countdown is ${inside ? 'on' : 'off'} the card: ${card}`);
-        assert.doesNotMatch(text, /reste 999 s/, 'the countdown ran while the PC showed the card');
-        if (inside) {
-          assert.equal(reply.success, false, reply.text);
-          assert.match(reply.text, /a changé depuis la demande au PC/);
-          assert.match(text, /effet=aucun/);
-        } else {
-          assert.equal(reply.success, true, reply.text);
-          assert.match(text, /effet=réservé/);
-        }
-      }, decision.host);
-    });
-  }
+  const where = inside ? 'the PC card shows' : `past what the PC card shows, ${wrapped ? 'above the button\'s own row' : 'in the button\'s own row'}`;
+  test(`a button ${how} in a row with a countdown ${where} ${clicked ? 'still gets the click' : 'refuses the click'}`, { skip }, async () => {
+    const decision = fakeDecision(byLabel('7 h 02'));
+    await onTarget(page(countdown(inside, wrapped)), async ({ registry, d, id }) => {
+      let card = '';
+      const { reply, asked } = await approveShown(registry, id, d.call(tool, { ...args, sessionId: id }), async () => {
+        card = registry.info(id)!.approval!.target.context;
+        await tick(400);
+      });
+      const text = await pageText(registry, id);
+      console.log(`countdown (${how}, ${where}): card=${JSON.stringify(card)} reply=${JSON.stringify(reply.text.slice(0, 160))} page=${JSON.stringify(text.match(/reste \d+ s|effet=\S+/g))}`);
+      assert.equal(asked, true, reply.text);
+      assert.equal(card.includes('reste'), inside, `the countdown is ${inside ? 'on' : 'off'} the card: ${card}`);
+      assert.doesNotMatch(text, /reste 999 s/, 'the countdown ran while the PC showed the card');
+      if (clicked) {
+        assert.equal(reply.success, true, reply.text);
+        assert.match(text, /effet=réservé/);
+      } else {
+        assert.equal(reply.success, false, reply.text);
+        assert.match(reply.text, /a changé depuis la demande au PC/);
+        assert.match(text, /effet=aucun/);
+      }
+    }, decision.host);
+  });
 }
 
 test('two « Réserver » that nothing on a real page tells apart are refused with the relevé: no card, no click, and no row that holds both', { skip }, async () => {
@@ -2335,5 +2347,25 @@ test('two « Tarifs » links that only their zone and section tell apart: the PC
     assert.equal(card, `contenu · Électricité résidentielle · ${row}`, 'the PC card shows all the model read past the name');
     assert.equal(reply.success, true, reply.text);
     assert.match(await pageText(registry, id), /effet=section/);
+  }, decision.host);
+});
+
+test('a chosen link whose row tells nothing apart keeps the text around it on the PC card, after its zone and heading, and gets the click', { skip }, async () => {
+  const decision = fakeDecision(byLabel('Continuer'));
+  const sentence = 'Supprimer définitivement le compte de Marie et toutes ses données :';
+  const body = `<main><h2>Compte</h2><p>${sentence} <a href="#" onclick="event.preventDefault(); out('continuer')">Continuer</a>
+ou <a href="#" onclick="event.preventDefault(); out('annuler')">Annuler</a></p></main>`;
+  await onTarget(page(body), async ({ registry, d, id }) => {
+    let card = '';
+    const { reply, asked } = await approveShown(registry, id, d.call('browser_session_click_target', {
+      sessionId: id, intent: 'continuer la suppression du compte', target: 'le lien Continuer',
+    }), async () => {
+      card = registry.info(id)!.approval!.target.context;
+    });
+    assert.deepEqual(decision.asked[0]?.choices.map(choice => choice.label), ['Lien « Continuer » · contenu · Compte', 'Lien « Annuler » · contenu · Compte']);
+    assert.equal(asked, true, reply.text);
+    assert.equal(card, `contenu · Compte · ${sentence} Continuer ou Annuler`, 'the card shows what the model read, then the sentence around the link');
+    assert.equal(reply.success, true, reply.text);
+    assert.match(await pageText(registry, id), /effet=continuer/);
   }, decision.host);
 });
