@@ -1157,11 +1157,14 @@ const labels = el => {
   const named = (el.getAttribute('aria-labelledby') ?? '').split(/\s+/).filter(Boolean).map(id => document.getElementById(id));
   return [...(el.labels ?? []), ...named].map(label => label && [label.innerText, label.textContent, label.getAttribute('aria-label')]);
 };
-/** Everything the gesture checks again, with 'card', the text the PC card shows around the target. */
+/**
+ * Everything the gesture checks again: the whole text of the target's own row, as for any click, and 'card', the text the PC card
+ * shows around it, which for a chosen target also holds its zone, its heading and the row above that told it apart.
+ */
 const print = (el, card) => JSON.stringify([
   location.href, el.tagName, attribute(el, 'type'), el.id, attribute(el, 'name'), attribute(el, 'aria-label'), attribute(el, 'href'),
   el.href, el.target, el.autocomplete, submission(el), attribute(el, 'aria-labelledby'), attribute(el, 'role'),
-  labels(el), el.title, el.placeholder, labelText(el), el instanceof HTMLInputElement ? el.checked : null, card, zone(el),
+  labels(el), el.title, el.placeholder, labelText(el), el instanceof HTMLInputElement ? el.checked : null, context(el), card, zone(el),
 ]);`;
 
 const resolveScript = (action: 'click' | 'type', hint: TargetHint) => `(() => {
@@ -1439,8 +1442,8 @@ const headingOf = (el, landmark, headings) => {
   return heading ? textOf(heading).slice(0, ${HEADING_MAX}) : '';
 };
 /**
- * The text the PC card shows around a target. For a chosen one, what the decision model read past its name, as 'choiceLabel' joins
- * it: zone, heading and the row 'depth' steps above. Otherwise, or with nothing to show, the text of its row cut to ${CONTEXT_UNITS}.
+ * The text the PC card shows around a target: the text of its row cut to ${CONTEXT_UNITS}. For a chosen one, first what the decision model
+ * read past its name, as 'choiceLabel' joins it: its zone, its heading, then the row 'depth' steps above, or with no such row its own.
  */
 const cardText = (el, depth, chosen) => {
   const around = context(el);
@@ -1448,7 +1451,7 @@ const cardText = (el, depth, chosen) => {
   if (!chosen) return plain;
   const name = shownName(el);
   const landmark = landmarkOf(el);
-  const parts = [landmark.words, headingOf(el, landmark.node, [...document.querySelectorAll(HEADINGS)]), (rowAbove(el, depth) ?? '').slice(0, ${ROW_MAX})];
+  const parts = [landmark.words, headingOf(el, landmark.node, [...document.querySelectorAll(HEADINGS)]), depth ? rowAbove(el, depth).slice(0, ${ROW_MAX}) : plain];
   return parts.filter(words => words && words !== name).join(' · ') || plain;
 };`;
 
