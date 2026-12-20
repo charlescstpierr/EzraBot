@@ -45,6 +45,13 @@ const picked = (choice: string, confidence: number) =>
 
 const settingsFor = (baseUrl: string, screenshots = false): DecisionSettings => ({ baseUrl, apiKey: KEY, model: 'google/gemini-decision-2', screenshots });
 const body = (seen: Seen) => JSON.parse(seen.raw) as Record<string, unknown>;
+/** An error status from the service, with a body that echoes the key, as a careless proxy could. */
+const refusal = (status: number) => (res: ServerResponse) =>
+  res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify({ error: { code: status, message: `bad key ${KEY}` } }));
+/** The connection drops before any answer. */
+const cut = (res: ServerResponse) => { res.socket?.destroy(); };
+/** A question as the browser tools ask it: unlike « Vérifier », it may be retried. */
+const ASK = { question: 'Quel bouton réserve le départ de 7 h 02 ?', choices: DECISION_CHECK_REQUEST.choices };
 
 test('the decision model asks one Decisions question and picks a ref with its confidence; the key reaches only the Authorization header', async t => {
   const service = await startDecisionService([picked('b', 0.99725)]);
@@ -128,22 +135,62 @@ test('an answer outside the schema fails as schema: an option not sent, broken J
   t.after(() => service.close());
   const model = createDecisionModel(settingsFor(service.baseUrl));
   for (let index = 0; index < 6; index += 1) {
-    const outcome = await model.choose(DECISION_CHECK_REQUEST);
-    assert.equal(outcome.kind === 'failed' && outcome.reason, 'schema', `answer ${index}`);
+    const outcome = await model.choose(ASK);
+    assert.deepEqual({ ...outcome, ms: 0 }, { kind: 'failed', reason: 'schema', ms: 0 }, `answer ${index}`);
   }
+  assert.equal(service.seen.length, 6, 'no retry');
 });
 
-test('an HTTP refusal fails as http, never with the key in the outcome', async t => {
-  const refusal = (status: number) => (res: ServerResponse) =>
-    res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify({ error: { code: status, message: `bad key ${KEY}` } }));
-  const service = await startDecisionService([refusal(400), refusal(401), refusal(429), refusal(502)]);
+test('an HTTP refusal of the request fails as http at once, never with the key in the outcome', async t => {
+  const service = await startDecisionService([refusal(400), refusal(401), refusal(403), refusal(404)]);
   t.after(() => service.close());
   const model = createDecisionModel(settingsFor(service.baseUrl));
   for (let index = 0; index < 4; index += 1) {
-    const outcome = await model.choose(DECISION_CHECK_REQUEST);
-    assert.equal(outcome.kind === 'failed' && outcome.reason, 'http');
+    const outcome = await model.choose(ASK);
+    assert.deepEqual({ ...outcome, ms: 0 }, { kind: 'failed', reason: 'http', ms: 0 });
     assert.equal(JSON.stringify(outcome).includes(KEY), false);
   }
+  assert.equal(service.seen.length, 4, 'no retry');
+});
+
+test('a 5xx, a 429 or a network cut before the answer is retried once, and the outcome names why, never with the key', async t => {
+  const service = await startDecisionService([refusal(503), picked('b', 0.9), refusal(429), picked('b', 0.9), cut, picked('aucun', 0.9)]);
+  t.after(() => service.close());
+  const model = createDecisionModel(settingsFor(service.baseUrl));
+  const outcomes = [];
+  for (let index = 0; index < 3; index += 1) outcomes.push(await model.choose(ASK));
+  assert.deepEqual(outcomes.map(outcome => ({ ...outcome, ms: 0 })), [
+    { kind: 'chosen', ref: 'b', confidence: 0.9, model: SERVED, ms: 0, retry: 503 },
+    { kind: 'chosen', ref: 'b', confidence: 0.9, model: SERVED, ms: 0, retry: 429 },
+    { kind: 'abstained', model: SERVED, ms: 0, retry: 'network' },
+  ]);
+  assert.equal(service.seen.length, 6, 'two requests per call');
+  assert.deepEqual(service.seen.map(seen => seen.raw), service.seen.map(() => service.seen[0]?.raw), 'the retry asks the same question');
+  assert.equal(JSON.stringify(outcomes).includes(KEY), false);
+});
+
+test('a retry that fails too keeps its own failure: two 5xx fail as http, a retry past the time budget as timeout', async t => {
+  const hold: ServerResponse[] = [];
+  const service = await startDecisionService([refusal(503), refusal(502), refusal(500), res => hold.push(res)]);
+  t.after(() => {
+    for (const res of hold) res.destroy();
+    return service.close();
+  });
+  const model = createDecisionModel(settingsFor(service.baseUrl), { timeoutMs: 300 });
+  const twice = await model.choose(ASK);
+  assert.deepEqual({ ...twice, ms: 0 }, { kind: 'failed', reason: 'http', ms: 0, retry: 503 });
+  const late = await model.choose(ASK);
+  assert.deepEqual({ ...late, ms: 0 }, { kind: 'failed', reason: 'timeout', ms: 0, retry: 500 });
+  assert.ok(late.ms >= 250 && late.ms < 1000, `one budget for both requests: ${late.ms} ms`);
+  assert.equal(service.seen.length, 4, 'one retry per call, never a third request');
+});
+
+test('the « Vérifier » request is sent once: a 503 fails as http without a retry', async t => {
+  const service = await startDecisionService([refusal(503), picked('b', 0.9)]);
+  t.after(() => service.close());
+  const outcome = await createDecisionModel(settingsFor(service.baseUrl)).choose(DECISION_CHECK_REQUEST);
+  assert.deepEqual({ ...outcome, ms: 0 }, { kind: 'failed', reason: 'http', ms: 0 });
+  assert.equal(service.seen.length, 1);
 });
 
 test('a slow service fails as timeout, and an aborted caller as aborted, each after one request', async t => {
@@ -154,19 +201,19 @@ test('a slow service fails as timeout, and an aborted caller as aborted, each af
     return service.close();
   });
   const model = createDecisionModel(settingsFor(service.baseUrl), { timeoutMs: 150 });
-  const slow = await model.choose(DECISION_CHECK_REQUEST);
+  const slow = await model.choose(ASK);
   assert.equal(slow.kind === 'failed' && slow.reason, 'timeout');
   assert.ok(slow.ms >= 100 && slow.ms < 2000, String(slow.ms));
 
   const controller = new AbortController();
-  const pending = model.choose({ ...DECISION_CHECK_REQUEST, signal: controller.signal });
+  const pending = model.choose({ ...ASK, signal: controller.signal });
   setTimeout(() => controller.abort(), 30);
   const aborted = await pending;
   assert.equal(aborted.kind === 'failed' && aborted.reason, 'aborted');
 
-  const already = await model.choose({ ...DECISION_CHECK_REQUEST, signal: AbortSignal.abort() });
+  const already = await model.choose({ ...ASK, signal: AbortSignal.abort() });
   assert.equal(already.kind === 'failed' && already.reason, 'aborted');
-  assert.equal(service.seen.length, 2, 'an already aborted call sends nothing');
+  assert.equal(service.seen.length, 2, 'no retry, and an already aborted call sends nothing');
 });
 
 test('the capture of the page leaves only when the setting allows it, as the image part of the state list', async t => {
