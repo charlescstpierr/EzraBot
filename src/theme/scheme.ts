@@ -140,8 +140,8 @@ export const CONTRAST_PAIRS: readonly ContrastPair[] = [
     "code-bg",
     "float",
   ),
-  ...text("muted-foreground", ...CANVASES, "surface-hover", "surface-active"),
-  ...text("subtle-foreground", ...CANVASES, "surface-hover", "surface-active"),
+  ...text("muted-foreground", ...CANVASES, "surface-hover", "surface-active", "float"),
+  ...text("subtle-foreground", ...CANVASES, "surface-hover", "surface-active", "float"),
   ...text("primary-foreground", "primary", "accent"),
   ...text("accent-foreground", "accent-surface", "background", "surface"),
   ...text("danger", "background", "surface", "danger-surface"),
@@ -150,7 +150,7 @@ export const CONTRAST_PAIRS: readonly ContrastPair[] = [
   ...text("success-foreground", "success-surface", "surface"),
   ...nonText("primary", "surface-subtle"),
   ...nonText("ring", ...CANVASES, "surface-hover", "surface-active"),
-  ...nonText("border-strong", "background", "surface"),
+  ...nonText("border-strong", "background", "surface", "float"),
   ...nonText("accent", ...CANVASES, "surface-hover", "surface-active"),
   ...nonText("warning", "background", "surface"),
   ...nonText("success", "background", "surface"),
@@ -158,9 +158,9 @@ export const CONTRAST_PAIRS: readonly ContrastPair[] = [
 
 /** How much of the Bot's color tints the person's bubble, as in Muse. */
 const BOT_TINT_SHARE = 0.34;
-/** What the Bot's color is mixed into. Light mode: the page; dark mode: the soft gray of a bubble. */
+/** What the Bot's color is mixed into: the soft gray of a bubble, so a pale Bot color still stands out from the page. */
 const BOT_TINT_BASE: Record<ThemeMode, ThemeToken> = {
-  light: "background",
+  light: "surface-active",
   dark: "surface-hover",
 };
 

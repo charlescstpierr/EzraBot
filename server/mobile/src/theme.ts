@@ -23,16 +23,16 @@ const rgb = (hex: string) =>
     ?.slice(1)
     .map((h) => parseInt(h, 16));
 
-/** The person's bubble: 34 % of the active Bot's color over the page, as `botTint(color, "light")` on the PC. */
+/** The person's bubble: 34 % of the active Bot's color over the soft bubble gray, as `botTint(color, "light")` on the PC. */
 export function botTint(color: string): string | undefined {
   const bot = rgb(color);
-  const base = rgb(C.background)!;
+  const base = rgb(C["surface-active"])!;
   if (!bot) return undefined;
   return (
     "#" +
     bot
       .map((c, i) =>
-        Math.round(c * 0.34 + base[i] * 0.66)
+        Math.round(c * 0.34 + base[i] * (1 - 0.34))
           .toString(16)
           .padStart(2, "0"),
       )

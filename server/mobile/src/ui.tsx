@@ -74,7 +74,7 @@ export function Button({
             useNativeDriver: true,
           }).start()
         }
-        style={[s.button, solid && s.solid, plain && {borderWidth:0,paddingHorizontal:10}]}
+        style={[s.button, solid && s.solid, plain && {borderWidth:0,paddingHorizontal:10,backgroundColor:'transparent',boxShadow:'none'}]}
       >
         <Text style={[s.buttonText, solid && { color: C["primary-foreground"] }]}>{title}</Text>
       </Pressable>

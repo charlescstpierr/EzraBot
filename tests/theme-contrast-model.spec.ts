@@ -18,7 +18,7 @@ import { resolveTheme } from "../src/theme";
 const MODES: ThemeMode[] = ["light", "dark"];
 const mascots = JSON.parse(
   readFileSync("server/assets/mascots.json", "utf8"),
-) as { shapes: { defaultColor: string }[] };
+) as { shapes: { defaultColor: string }[]; colors: string[] };
 
 test("contrastRatio follows the WCAG 2.1 formula", () => {
   expect(contrastRatio("#000000", "#ffffff")).toBeCloseTo(21, 5);
@@ -98,8 +98,23 @@ test("the person's bubble takes the active Bot's color and keeps its text readab
     }),
   );
   expect(failures).toEqual([]);
-  // 34 % of the Bot's color over the page (light) or the soft bubble gray (dark), as CSS color-mix in sRGB.
-  expect(botTint("#8de343", "light")).toBe("#d6f3bd");
+  // The bubble's shape must still show on the page for every color a Bot can have, even a pale one such as cream.
+  const botColors = [
+    ...mascots.shapes.map((shape) => shape.defaultColor),
+    ...mascots.colors,
+  ];
+  const hidden = MODES.flatMap((mode) =>
+    botColors.flatMap((color) => {
+      const tint = botTint(color, mode)!;
+      const ratio = contrastRatio(tint, THEME_PALETTES[mode].background);
+      return ratio >= 1.1
+        ? []
+        : [`${mode} ${color} -> ${tint} on page: ${ratio.toFixed(3)}`];
+    }),
+  );
+  expect(hidden).toEqual([]);
+  // 34 % of the Bot's color over the soft bubble gray, as CSS color-mix in sRGB.
+  expect(botTint("#8de343", "light")).toBe("#cce9b5");
   expect(botTint("#8de343", "dark")).toBe("#42602b");
   expect(botTint("#ff2b76", "light")).not.toBe(botTint("#8de343", "light"));
   expect(botTint("vert", "light")).toBeUndefined();
