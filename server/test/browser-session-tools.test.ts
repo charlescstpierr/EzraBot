@@ -1144,6 +1144,17 @@ test('a card the PC starts to show while the page finds the target refuses the r
   }
 });
 
+test('a turn that stops while the page finds the target refuses the reveal before the view moves', async () => {
+  const stop = new AbortController();
+  const { fake, registry, agent } = await boundBeforeReveal({ vetting: () => stop.abort() });
+  try {
+    assert.deepEqual(await agent.reveal(REVEAL, stop.signal), { ok: false, code: 'denied', message: 'Le tour s’est arrêté. Rien n’a été fait.' });
+    assert.deepEqual(fake.calls.filter(call => /^(reveal|in view) /.test(call)), ['reveal 37'], 'the target was found, and the view never moved');
+  } finally {
+    await registry.closeAll();
+  }
+});
+
 test('a target below the view that the page check refuses is never revealed, and the refusal blocks the navigation of the turn', async () => {
   const decision = fakeDecision(byLabel('7 h 02'));
   const fake = fakeDriver({ targets: BELOW, facts: () => TRAP_FACTS[0]!.facts, reveal: () => ({ found: true, x: 300, y: 360 }) });
@@ -2024,6 +2035,34 @@ test('a target below the view inside a zone that scrolls of its own is revealed 
     assert.match(await pageText(registry, id), /effet=réservé/);
   }, decision.host);
 });
+
+/** Reports where the document and the inner zone stand on each of their scrolls. */
+const SPOTS = `<p id="spots" style="position:fixed;top:0;left:0;margin:0">x=0 y=0 zone=0</p>
+<script>const spot = () => { document.getElementById('spots').textContent = 'x=' + Math.round(scrollX) + ' y=' + Math.round(scrollY)
+  + ' zone=' + Math.round(document.getElementById('zone')?.scrollTop ?? 0); };
+addEventListener('scroll', spot); addEventListener('scroll', spot, true);</script>`;
+for (const [where, body, moved] of [
+  ['hidden below the visible part of a zone that scrolls', `${SPOTS}<div style="height:2000px">Haut de page</div>
+<div id="zone" style="height:300px;overflow:auto"><div style="height:1200px">Départs du matin</div>${GO_ROW}<div style="height:1500px"></div></div>
+<div style="height:2000px"></div>`, /zone=[1-9]/],
+  ['off the view across, below it', `${SPOTS}<div style="height:2000px">Haut de page</div><div style="margin-left:2600px;width:400px">${GO_ROW}</div>
+<div style="height:2000px"></div>`, /x=[1-9]/],
+] as const) {
+  test(`a target ${where} is brought into view with the zone or across, then clicked once approved`, { skip }, async () => {
+    const decision = fakeDecision(byLabel('7 h 02'));
+    await onTarget(page(body), async ({ registry, d, id }) => {
+      let shown = '';
+      const { reply, asked } = await approveShown(registry, id, d.call('browser_session_click_target', { ...CLICK_TARGET, sessionId: id }), async () => {
+        shown = await pageText(registry, id);
+      });
+      assert.equal(asked, true, reply.text);
+      assert.match(shown, /y=[1-9]/, `the document scrolled before the PC was asked: ${shown}`);
+      assert.match(shown, moved, `scrollIntoView moved the zone or the view across: ${shown}`);
+      assert.equal(reply.success, true, reply.text);
+      assert.match(await pageText(registry, id), /effet=réservé/);
+    }, decision.host);
+  });
+}
 
 test('a link or button that Chromium does not report as a button or a link is never offered to the decision model', { skip }, async () => {
   const decision = fakeDecision(() => ({ kind: 'abstained', model: 'fake', ms: 1 }));
