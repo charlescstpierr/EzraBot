@@ -187,13 +187,24 @@ test('a request out of bounds is refused before any call, a ref named like the n
   const service = await startDecisionService([]);
   t.after(() => service.close());
   const model = createDecisionModel(settingsFor(service.baseUrl));
-  const one = [{ ref: 'a', label: 'Seul' }];
+  const none: { ref: string; label: string }[] = [];
   const many = Array.from({ length: 201 }, (_, index) => ({ ref: `r${index}`, label: 'x' }));
   const twice = [{ ref: 'a', label: 'Un' }, { ref: 'a', label: 'Deux' }];
   const long = [{ ref: 'a', label: 'x'.repeat(301) }, { ref: 'b', label: 'y' }];
   const reserved = [{ ref: 'a', label: 'Un' }, { ref: 'aucun', label: 'Aucun' }];
-  for (const choices of [one, many, twice, long, reserved]) {
+  for (const choices of [none, many, twice, long, reserved]) {
     await assert.rejects(model.choose({ question: 'Lequel ?', choices }), RangeError);
   }
   assert.equal(service.seen.length, 0);
+});
+
+test('one target is enough: the none option is the second choice, and the model can still abstain', async t => {
+  const service = await startDecisionService([picked('a', 0.9), picked('aucun', 0.8)]);
+  t.after(() => service.close());
+  const model = createDecisionModel(settingsFor(service.baseUrl));
+  const alone = { question: 'Quel bouton réserve ?', choices: [{ ref: 'a', label: 'Réserver' }] };
+  assert.equal((await model.choose(alone)).kind, 'chosen');
+  assert.equal((await model.choose(alone)).kind, 'abstained');
+  const sent = service.seen.map(seen => (body(seen).questions as { cible: { criteria: unknown } }).cible.criteria);
+  assert.deepEqual(sent, [{ a: 'Réserver', aucun: 'Aucun de ces éléments ne convient' }, { a: 'Réserver', aucun: 'Aucun de ces éléments ne convient' }]);
 });
