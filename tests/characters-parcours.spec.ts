@@ -48,7 +48,9 @@ for (const viewport of [
     ).toBeFocused();
     await expect(panel.getByRole("heading", { level: 2 })).toHaveText("Pixel");
     await expect(page.locator(".ez-chat-head-name")).toHaveText("Pixel");
-    await expect(page.locator(".ez-chat-scroll > :not(.ez-chat-browser)")).toHaveCount(0);
+    await expect(
+      page.locator(".ez-chat-scroll > :not(.ez-chat-browser)"),
+    ).toHaveCount(0);
     expect(
       await page.evaluate(
         () => document.documentElement.scrollWidth <= innerWidth,
@@ -76,7 +78,7 @@ for (const viewport of [
   });
 }
 
-test("Nouveau Bot est choisi dans la liste et ouvre la création sans phrase d’accroche", async ({
+test("Nouveau Bot ouvre la création sous la liste, sans phrase d’accroche", async ({
   page,
 }) => {
   await page.goto("/");
@@ -89,14 +91,15 @@ test("Nouveau Bot est choisi dans la liste et ouvre la création sans phrase d�
   await expect(
     page.getByRole("heading", { name: "Créer un Bot" }),
   ).toBeFocused();
-  await expect(create).toHaveAttribute("aria-current", "true");
   await expect(page.getByRole("heading", { level: 2 })).toHaveText(
     "Créer un Bot",
   );
   await expect(
     page.getByRole("group", { name: "Partir d’un modèle" }),
   ).toBeVisible();
-  await expect(page.getByRole("complementary", { name: /^Page de / })).toHaveCount(0);
+  await expect(
+    page.getByRole("complementary", { name: /^Page de / }),
+  ).toHaveCount(0);
 });
 
 test("les souvenirs concurrents restent distincts et la suppression purge les brouillons", async ({

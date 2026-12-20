@@ -46,10 +46,12 @@ export function BotPage({
 }) {
   const bot = port.view.bots.find((b) => b.id === botId);
   const [editing, setEditing] = useState(openSettings);
+  // Kept here, so « Revenir » from the editor comes back to the segment it left.
+  const [segment, setSegment] = useState<SegmentId>("activity");
   const panel = useRef<HTMLElement>(null);
   const pen = useRef<HTMLButtonElement>(null);
   const wasEditing = useRef(false);
-  const close = () => port.go({ page: "chat", botId });
+  const close = useClose(port, botId);
   useEffect(() => {
     // The page takes the focus when it opens, so a keyboard or a screen reader lands on it.
     panel.current
@@ -70,7 +72,14 @@ export function BotPage({
   else if (editing) body = <div className="ez-botpage-edit">{settings}</div>;
   else
     body = (
-      <Overview port={port} bot={bot} pen={pen} edit={() => setEditing(true)} />
+      <Overview
+        port={port}
+        bot={bot}
+        pen={pen}
+        segment={segment}
+        choose={setSegment}
+        edit={() => setEditing(true)}
+      />
     );
   return (
     <aside
@@ -79,6 +88,7 @@ export function BotPage({
       aria-label={bot ? `Page de ${bot.name}` : "Page du Bot"}
       onKeyDown={(e) => {
         if (e.key !== "Escape" || e.defaultPrevented) return;
+        if (inField(e.target)) return;
         e.preventDefault();
         if (editing) setEditing(false);
         else close();
@@ -93,6 +103,31 @@ export function BotPage({
     </aside>
   );
 }
+
+/** Closes the page on the thread of its Bot. The focus goes back to what opened the page, or to the Bot's name. */
+function useClose(port: Port, botId: string) {
+  // What had the focus when the page opened: a line of the list, or the Bot's name in the header.
+  const [opener] = useState(() => document.activeElement);
+  return () => {
+    port.go({ page: "chat", botId });
+    setTimeout(() => {
+      const back =
+        opener instanceof HTMLElement &&
+        opener !== document.body &&
+        opener.isConnected
+          ? opener
+          : document.querySelector<HTMLElement>(".bot-title");
+      back?.focus({ preventScroll: true });
+    });
+  };
+}
+
+/** Échap in a field of the editor belongs to that field: it never closes the editor over a draft. */
+const inField = (target: EventTarget) =>
+  target instanceof Element &&
+  !!target.closest(
+    "input, textarea, select, [contenteditable]:not([contenteditable='false'])",
+  );
 
 /** The top of the page: back to the page while editing, and close. */
 function Bar({
@@ -151,19 +186,24 @@ function Overview({
   port,
   bot,
   pen,
+  segment,
+  choose,
   edit,
 }: {
   port: Port;
   bot: BotView;
   pen: RefObject<HTMLButtonElement | null>;
+  segment: SegmentId;
+  choose: (id: SegmentId) => void;
   edit: () => void;
 }) {
-  const [segment, setSegment] = useState<SegmentId>("activity");
-  const [open, setOpen] = useState<BotRow | null>(null);
+  const [openId, setOpenId] = useState<string | null>(null);
   const opener = useRef<HTMLElement | null>(null);
   const base = useId();
   const rows = useMemo(() => rowsOf(segment, port, bot), [segment, port, bot]);
   const current = SEGMENTS.find((s) => s.id === segment) ?? SEGMENTS[0];
+  // The sheet reads its line again on each view, so a decision taken elsewhere shows at once.
+  const open = rows.find((row) => row.id === openId) ?? null;
   let content: ReactNode;
   if (segment === "browser") content = <BrowserSegment port={port} bot={bot} />;
   else if (!rows.length)
@@ -175,19 +215,14 @@ function Overview({
         icon={ICONS[segment]}
         open={(row, button) => {
           opener.current = button;
-          setOpen(row);
+          setOpenId(row.id);
         }}
       />
     );
   return (
     <>
       <Identity port={port} bot={bot} pen={pen} edit={edit} />
-      <Segments
-        base={base}
-        name={bot.name}
-        segment={segment}
-        choose={setSegment}
-      />
+      <Segments base={base} name={bot.name} segment={segment} choose={choose} />
       <section
         className="ez-botpage-list"
         role="tabpanel"
@@ -203,7 +238,7 @@ function Overview({
           edit={segment === "memory" ? edit : null}
           go={(to) => port.go(to)}
           close={() => {
-            setOpen(null);
+            setOpenId(null);
             opener.current?.focus();
           }}
         />

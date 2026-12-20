@@ -27,8 +27,8 @@ function Closed({ text }: { text: string }) {
 
 /**
  * The browser of this Bot, as OpenBot shows a Bot's computer on its page: the live screen of each session its tasks
- * opened, with the same approval buttons as the thread card. « Prendre la main » opens the Bots' browser on that
- * session, where taking control keeps its own confirmation.
+ * opened. A step waiting for approval is decided in the thread card, never here, so it has one state. « Prendre la
+ * main » opens the Bots' browser on that session, where taking control keeps its own confirmation.
  */
 export function BrowserSegment({ port, bot }: { port: Port; bot: BotView }) {
   const token = csrfToken();
@@ -53,8 +53,8 @@ export function BrowserSegment({ port, bot }: { port: Port; bot: BotView }) {
     <div className="ez-botpage-browser">
       <p className="ez-botpage-note">
         Le navigateur de {bot.name}. Chaque clic ou texte du Bot attend votre
-        accord. « Prendre la main » ouvre le navigateur des Bots sur la session,
-        où vous confirmez la prise de main.
+        accord dans le fil. « Prendre la main » ouvre le navigateur des Bots sur
+        la session, où vous confirmez la prise de main.
       </p>
       {mine.map((session) => (
         <Session
@@ -66,6 +66,13 @@ export function BrowserSegment({ port, bot }: { port: Port; bot: BotView }) {
           refresh={refresh}
           token={token}
           open={open}
+          decide={(work) =>
+            port.go({
+              page: "chat",
+              botId: work.threadBotId,
+              messageId: work.requestMessageId,
+            })
+          }
         />
       ))}
     </div>
@@ -80,6 +87,7 @@ function Session({
   refresh,
   token,
   open,
+  decide,
 }: {
   session: BrowserSessionView;
   work: WorkView | undefined;
@@ -88,6 +96,7 @@ function Session({
   refresh: () => Promise<void>;
   token: string;
   open: (sessionId: string) => void;
+  decide: (work: WorkView) => void;
 }) {
   return (
     <div className="ez-botpage-session">
@@ -104,6 +113,7 @@ function Session({
           baseUrl=""
           csrfToken={token}
           onOpen={open}
+          onDecide={() => decide(work)}
         />
       ) : (
         <p className="ez-botpage-url">

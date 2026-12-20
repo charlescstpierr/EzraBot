@@ -129,11 +129,12 @@ async function openGovernance(page: Page, tab: string) {
   );
 }
 
-/** The engine chosen in the settings of the open Bot. */
-const chosen = (page: Page) =>
-  page
-    .getByRole("region", { name: "Moteur de réponse" })
-    .getByRole("combobox", { name: "Moteur", exact: true });
+/** The engine the server keeps for a Bot, read until it settles: the proof that a choice was saved. */
+const savedEngine = (request: APIRequestContext, botId: string) =>
+  expect.poll(
+    async () =>
+      (await view(request)).bots.find((bot) => bot.id === botId)?.engine,
+  );
 
 async function openCharacter(page: Page, name: string) {
   await page.goto(QA);
@@ -431,7 +432,7 @@ test("le moteur d’un Bot change, reste après un rechargement, et un conflit s
   request,
 }) => {
   let engine = await openCharacter(page, "Mino");
-  await expect(chosen(page)).toHaveValue("");
+  await savedEngine(request, "mino").toBeNull();
   await engine
     .getByRole("combobox", { name: "Moteur", exact: true })
     .selectOption("openai");
@@ -441,7 +442,7 @@ test("le moteur d’un Bot change, reste après un rechargement, et un conflit s
   await engine
     .getByRole("button", { name: "Enregistrer le choix du moteur" })
     .click();
-  await expect(chosen(page)).toHaveValue("openai");
+  await savedEngine(request, "mino").toBe("openai");
   let mino = (await view(request)).bots.find((bot) => bot.id === "mino");
   expect([mino?.engine, mino?.choice.model]).toEqual(["openai", "gpt-5-mini"]);
 
@@ -463,7 +464,7 @@ test("le moteur d’un Bot change, reste après un rechargement, et un conflit s
   await elsewhere
     .getByRole("button", { name: "Enregistrer le choix du moteur" })
     .click();
-  await expect(chosen(other)).toHaveValue("codex");
+  await savedEngine(request, "mino").toBe("codex");
   await other.close();
 
   const conflict = engine.getByRole("alert");
@@ -541,7 +542,7 @@ test("un moteur secondaire encore froid s’enregistre avec son modèle par déf
     effort: null,
     speed: "standard",
   });
-  await expect(chosen(page)).toHaveValue("claude");
+  await savedEngine(request, "atlas").toBe("claude");
   const atlas = (await view(request)).bots.find((bot) => bot.id === "atlas");
   expect([atlas?.engine, atlas?.choice.model]).toEqual(["claude", null]);
 });

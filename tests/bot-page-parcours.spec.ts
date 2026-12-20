@@ -201,13 +201,28 @@ for (const viewport of [
     await expect(
       panel.getByRole("combobox", { name: "Sa forme", exact: true }),
     ).toHaveValue("sprout");
+    // Échap in a field keeps the editor and its draft.
+    const nickname = panel.getByLabel("Son petit nom", { exact: true });
+    await nickname.fill("Page brouillon");
+    await page.keyboard.press("Escape");
+    await expect(
+      panel.getByRole("heading", { name: `Réglages de ${NAME}` }),
+    ).toBeVisible();
+    await expect(nickname).toHaveValue("Page brouillon");
     await panel
       .getByRole("button", { name: `Revenir à la page de ${NAME}` })
       .click();
     await expect(pencil).toBeFocused();
+    // The page comes back on the segment it left.
+    await expect(panel.getByRole("tab", { name: "Mémoire" })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
 
+    // Closed, the page gives the focus back: its line is gone, so the Bot's name in the header takes it.
     await page.keyboard.press("Escape");
     await expect(panel).toHaveCount(0);
+    await expect(page.locator(".ez-chat-head-name")).toBeFocused();
     await expect(
       page.getByRole("textbox", { name: "Message", exact: true }),
     ).toBeVisible();
@@ -218,3 +233,17 @@ for (const viewport of [
     ).toBe(true);
   });
 }
+
+test("fermée par la croix, la page rend le focus au nom du Bot qui l’a ouverte", async ({
+  page,
+}) => {
+  await page.goto("/");
+  const header = page.locator(".ez-chat-head-name");
+  const name = (await header.getAttribute("title")) ?? "";
+  await header.click();
+  const panel = botPage(page, name);
+  await expect(panel).toBeVisible();
+  await panel.getByRole("button", { name: "Fermer la page du Bot" }).click();
+  await expect(panel).toHaveCount(0);
+  await expect(header).toBeFocused();
+});

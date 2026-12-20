@@ -332,7 +332,7 @@ function BotChoice({ port, onCreate }: { port: Port; onCreate: () => void }) {
           </li>
         ))}
         <li>
-          <button className="ez-item" aria-current="true" onClick={onCreate}>
+          <button className="ez-item" onClick={onCreate}>
             <Plus size={20} aria-hidden="true" />
             <span className="ez-item-text">
               <strong>Nouveau Bot</strong>

@@ -71,7 +71,7 @@ export function BotPage({ bot, snapshot, send, online, browser, openWork }: {
 }) {
   const [editing, setEditing] = useState(false);
   const [segment, setSegment] = useState<BotSegment>('activity');
-  const [open, setOpen] = useState<PhoneBotRow | null>(null);
+  const [openId, setOpenId] = useState<string | null>(null);
   if (editing)
     return (
       <View>
@@ -86,6 +86,9 @@ export function BotPage({ bot, snapshot, send, online, browser, openWork }: {
   else if (segment === 'routines') rows = phoneRoutineRows(snapshot, bot.id);
   else if (segment === 'memory') rows = phoneMemoryRows(bot);
   const current = BOT_SEGMENTS.find(item => item.id === segment) ?? BOT_SEGMENTS[0];
+  // The sheet reads its line again on each snapshot, so a state that changes on the PC shows at once.
+  const open = rows.find(row => row.id === openId) ?? null;
+  const close = () => setOpenId(null);
   return (
     <View>
       <View style={styles.identity}>
@@ -125,16 +128,16 @@ export function BotPage({ bot, snapshot, send, online, browser, openWork }: {
       ) : rows.length === 0 ? (
         <Empty segment={segment} bot={bot} edit={() => setEditing(true)} />
       ) : (
-        rows.map(row => <Row key={row.id} row={row} icon={segment} open={() => setOpen(row)} />)
+        rows.map(row => <Row key={row.id} row={row} icon={segment} open={() => setOpenId(row.id)} />)
       )}
       {segment === 'approvals' && <Text style={styles.note}>Les actions sur vos services s’approuvent sur l’ordinateur.</Text>}
       {segment === 'memory' && bot.memoryScope && (
         <Text style={styles.note}>La mémoire de {bot.name} est gérée par Honcho sur l’ordinateur.</Text>
       )}
       {open && (
-        <DetailSheet row={open} close={() => setOpen(null)} send={send}
-          openWork={open.workId ? () => { const id = open.workId; setOpen(null); if (id) openWork(id); } : null}
-          edit={open.memory ? () => { setOpen(null); setEditing(true); } : null} />
+        <DetailSheet row={open} close={close} send={send}
+          openWork={open.workId ? () => { const id = open.workId; close(); if (id) openWork(id); } : null}
+          edit={open.memory ? () => { close(); setEditing(true); } : null} />
       )}
     </View>
   );
@@ -173,8 +176,10 @@ function DetailSheet({ row, close, send, openWork, edit }: {
   const date = row.date ? shortDate(row.date) : '';
   return (
     <Modal visible transparent animationType={motion ? 'slide' : 'none'} onRequestClose={close}>
-      <Pressable style={s.backdrop} accessibilityLabel="Fermer le détail" onPress={close}>
-        <Pressable style={styles.sheet} accessibilityViewIsModal onPress={() => undefined}>
+      {/* The dim area closes the sheet to a touch; it stays apart from the sheet, so a screen reader reads each line. */}
+      <View style={s.backdrop}>
+        <Pressable style={StyleSheet.absoluteFill} accessible={false} importantForAccessibility="no" onPress={close} />
+        <View style={styles.sheet} accessibilityViewIsModal>
           <View style={styles.grab} />
           <View style={styles.sheetTop}>
             {row.badge ? <BadgeMark badge={row.badge} /> : <View />}
@@ -196,8 +201,8 @@ function DetailSheet({ row, close, send, openWork, edit }: {
               }} />
             ))}
           </View>
-        </Pressable>
-      </Pressable>
+        </View>
+      </View>
     </Modal>
   );
 }
