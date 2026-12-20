@@ -225,6 +225,20 @@ test('a link on the page’s own site that carries an address in its query is co
     'every carried address must be the shown site',
   );
   assert.deepEqual(onPage('www.paypal.com', 'https://www.google.com/url?q=https://www.paypal.com/', 'blog.example'), ['lien_trompeur'], 'a redirect from another site');
+  assert.deepEqual(
+    onPage('www.paypal.com', 'https://forum.example/r/paypal.com?url=https://phish.example/', 'forum.example'), ['lien_trompeur'],
+    'a path that names the shown site does not hide a carried address',
+  );
+  assert.deepEqual(
+    onPage('paypal.com', 'https://evil.example/out?next=https://phish.example/&site=paypal.com', 'evil.example'), ['lien_trompeur'],
+    'an http(s) address under any parameter name is carried',
+  );
+  assert.deepEqual(onPage('paypal.com', 'https://evil.example/out?next=https%3A%2F%2Fphish.example%2F', 'evil.example'), ['lien_trompeur'], 'an escaped one too');
+  assert.deepEqual(
+    onPage('www.lemonde.fr', 'https://www.lemonde.fr/?utm_source=newsletter.example.com', 'www.lemonde.fr'), [],
+    'a bare host under an unlisted name is not carried',
+  );
+  assert.deepEqual(onPage('www.lemonde.fr', 'https://www.lemonde.fr/?ref=https://www.lemonde.fr/une', 'www.lemonde.fr'), [], 'a carried address on the shown site');
   assert.deepEqual(onPage('shop.example.co.uk', 'https://www.other.co.uk/', 'www.other.co.uk'), ['lien_trompeur'], 'two sites under one two-part suffix');
 });
 

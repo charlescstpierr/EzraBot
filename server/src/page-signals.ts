@@ -264,8 +264,8 @@ function shownSites(text: string): string[] {
 }
 
 /**
- * Query parameters that carry where a link on the page's own site sends the Bot (`google.com/url?q=…`, `youtube.com/redirect?q=…`),
- * or the site a list is about (`news.ycombinator.com/from?site=wix.com`).
+ * Query parameters whose host with no scheme is carried too: where a link on the page's own site sends the Bot (`google.com/url?q=…`),
+ * or the site a list is about (`news.ycombinator.com/from?site=wix.com`). An http(s) address is carried under any name.
  */
 const CARRIED = ['q', 'url', 'u', 'target', 'redirect', 'dest', 'site'];
 /** A host with no scheme, alone or before a port or a path: `wix.com`, `github.com/someone`. */
@@ -273,34 +273,29 @@ const BARE_HOST = /^(?:[\p{L}\p{N}-]+\.)+\p{L}{2,24}(?:[:/?#]|$)/u;
 /** Shorteners a platform puts on every outside link. On their own platform the real address is unknown, so they lead nowhere known. */
 const PLATFORM_SHORTENERS: Readonly<Record<string, readonly string[]>> = { 't.co': ['x.com', 'twitter.com'], 'lnkd.in': ['linkedin.com'] };
 
-/** The sites a link leads to: every address a link on the page's own site carries, otherwise the link's own site. */
-function destinations(facts: TargetFacts): string[] {
+/**
+ * Where a link leads. `leads`: every address a link on the page's own site carries, otherwise the link's own site. `named`: for a link
+ * on the page's own site that carries nothing, the sites its path names (a list of the posts from one site, `lobste.rs/domains/lwn.net`).
+ */
+function destinations(facts: TargetFacts): { leads: string[]; named: string[] } {
   const link = webAddress(facts.href);
   const host = link && hostOf(link.href);
-  if (!link || !host) return [];
+  if (!link || !host) return { leads: [], named: [] };
   const page = hostOf(`http://${facts.pageHost}`);
-  if (page && PLATFORM_SHORTENERS[site(host)]?.includes(site(page))) return [];
-  if (page && site(page) === site(host)) {
-    const carried = CARRIED.flatMap(name => link.searchParams.getAll(name))
-      .map(value => hostOf(value) ?? (BARE_HOST.test(value) ? hostOf(`http://${value}`) : null))
-      .filter(inner => inner !== null);
-    if (carried.length) return carried.map(site);
-  }
-  return [site(host)];
+  if (page && PLATFORM_SHORTENERS[site(host)]?.includes(site(page))) return { leads: [], named: [] };
+  if (!page || site(page) !== site(host)) return { leads: [site(host)], named: [] };
+  const carried = [...link.searchParams].flatMap(([name, value]) => {
+    const inner = hostOf(value) ?? (CARRIED.includes(name) && BARE_HOST.test(value) ? hostOf(`http://${value}`) : null);
+    return inner ? [site(inner)] : [];
+  });
+  return carried.length ? { leads: carried, named: [] } : { leads: [site(host)], named: pathSites(link) };
 }
 
 /** A whole path segment that is a host: `lwn.net` in `lobste.rs/domains/lwn.net`. */
 const HOST_SEGMENT = /^(?:[\p{L}\p{N}-]+\.)+\p{L}{2,24}$/u;
 
-/**
- * The sites named by whole path segments of a link on the page's own site (`lobste.rs/domains/lwn.net` names lwn.net).
- * On its own site a page decides where its links go, as it already can with `?site=`, so this gives no new way through.
- */
-function pathSites(facts: TargetFacts): string[] {
-  const link = webAddress(facts.href);
-  const host = link && hostOf(link.href);
-  const page = hostOf(`http://${facts.pageHost}`);
-  if (!link || !host || !page || site(page) !== site(host)) return [];
+/** The sites named by whole path segments of a link. */
+function pathSites(link: URL): string[] {
   return link.pathname.split('/').flatMap(segment => {
     const text = decoded(segment);
     const inner = text !== null && HOST_SEGMENT.test(text) ? hostOf(`http://${text}`) : null;
@@ -350,11 +345,10 @@ const RULES: readonly Rule[] = [
   },
   {
     // A link to another site is normal. Only a link whose text shows one site and leads to another counts.
-    // A link on the page's own site whose path names the shown site (a list of the posts from that site) does not.
+    // A link on the page's own site whose path names the shown site, and that carries no address, does not.
     kind: 'lien_trompeur',
     fires: facts => {
-      const leads = destinations(facts);
-      const named = pathSites(facts);
+      const { leads, named } = destinations(facts);
       return shownSites(facts.visibleText).some(shown => !named.includes(shown) && leads.some(lead => lead !== shown));
     },
   },
