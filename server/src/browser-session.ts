@@ -1458,7 +1458,7 @@ const cardText = (el, depth, chosen) => {
 
 /**
  * For a chosen target, the PC card shows what the decision model read of it: its zone, heading and the row that told it apart from
- * the others of its name. The print binds that text and nothing more, so the gesture refuses the click only if what the card showed changes.
+ * the others of its name. The print binds that text with the whole row of the target, so the gesture refuses the click if either changes.
  */
 const PRINT_TARGET = `function (action, hint) {
 ${TARGET_CHECKS}
