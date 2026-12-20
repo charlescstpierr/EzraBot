@@ -64,11 +64,14 @@ function Blocks({ blocks, color, compact = false }: { blocks: ChatBlock[]; color
 /** `visualsAllowed`: the PC renders this reply's visual blocks. Any other message keeps its fences as code. */
 export function ChatMarkdown({ text, color = '#171717', visualsAllowed = false }: { text: string; color?: string; visualsAllowed?: boolean }) {
   const blocks = useMemo(() => parseChatMarkdown(text, { visualsAllowed }), [text, visualsAllowed]);
-  return <Blocks blocks={blocks} color={color} />;
+  if (!blocks.length) return null;
+  // Muse: the text of a reply sits in a grey round bubble. The cards under it (mission, work) keep the full width.
+  return <View style={s.bubble}><Blocks blocks={blocks} color={color} /></View>;
 }
 
 const codeFont = Platform.OS === 'ios' ? 'Menlo' : 'monospace';
 const s = StyleSheet.create({
+  bubble: { alignSelf: 'flex-start', maxWidth: '88%', paddingHorizontal: 15, paddingVertical: 11, borderRadius: 20, backgroundColor: '#ececef' },
   blocks: { width: '100%', maxWidth: '100%', minWidth: 0, gap: 12 },
   compact: { gap: 7 },
   text: { fontSize: 17, lineHeight: 26 },

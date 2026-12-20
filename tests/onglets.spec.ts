@@ -225,8 +225,8 @@ test("le menu s’ouvre au bouton rond et range le Bot actif, les Bots, les page
   const open = page.getByRole("button", { name: "Ouvrir le menu" });
   const sidebar = page.locator(".sidebar");
 
-  // Other specs share this server: the active Bot is the one the header shows.
-  const active = await page.locator("main header .bot-title strong").innerText();
+  // Other specs share this server: the active Bot is the one the mascot at the top of the thread shows.
+  const active = (await page.locator(".ez-chat-head-bot").getAttribute("title"))!;
   await open.click();
   await expect(sidebar.getByRole("button", { name: "Fermer le menu" })).toBeFocused();
   await expect(sidebar.locator(".menu-bot")).toHaveText(active);
@@ -300,7 +300,7 @@ test("le menu change de Bot, crée un fil et revient au fil principal", async ({
   await expect(page.getByRole("textbox", { name: "Message", exact: true })).toBeEnabled();
   const sidebar = page.locator(".sidebar");
   const row = sidebar.locator(".bot-row");
-  const title = page.locator("main header .bot-title");
+  const title = page.locator(".ez-chat-head-bot");
 
   await row.getByRole("button", { name: "Nova" }).click();
   await expect(title).toContainText("Nova");

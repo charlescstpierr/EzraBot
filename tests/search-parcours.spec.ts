@@ -206,12 +206,12 @@ test("la recherche ouvre un Bot par son nom ou son rôle et garde les messages q
   const box = await page.locator(".ez-search-results").boundingBox();
   expect(box!.x + box!.width).toBeLessThanOrEqual(320);
   await search.press("Enter");
-  await expect(page.locator("main header .bot-title")).toContainText("Pixel");
+  await expect(page.locator(".ez-chat-head-name")).toContainText("Pixel");
   await openSearch(page);
   await search.fill("compagnon idees");
   await expect(results).toHaveCount(1);
   await results.first().click();
-  await expect(page.locator("main header .bot-title")).toContainText("Nova");
+  await expect(page.locator(".ez-chat-head-name")).toContainText("Nova");
 });
 
 test("chaque rubrique du menu se retrouve par la recherche et s’ouvre", async ({

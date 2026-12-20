@@ -354,7 +354,9 @@ test("sans navigateur configuré (503), la carte arrête de relire la liste, mê
       .locator(".threads")
       .getByRole("button", { name: new RegExp(`^${name}`) })
       .click();
-    await expect(input).toHaveAttribute("placeholder", `Demander à ${name}…`);
+    // The thread names its Bot in its header; the field only says « Message » (#355).
+    await expect(page.locator(".ez-chat-head-name")).toHaveText(name);
+    await expect(input).toHaveAttribute("placeholder", "Message");
   }
   await page.clock.runFor(20_000);
   expect(reads).toBe(1);

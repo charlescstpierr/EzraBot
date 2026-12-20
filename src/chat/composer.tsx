@@ -4,7 +4,6 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
-  type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
 import {
@@ -241,7 +240,6 @@ export function ChatComposer({
   attach,
   dictation,
   speech,
-  latest,
   desktopMode,
 }: {
   port: Port;
@@ -256,8 +254,6 @@ export function ChatComposer({
   attach: AttachPage;
   dictation: ReturnType<typeof useDictation>;
   speech: ReturnType<typeof useSpeechPlayback>;
-  /** « ↓ Derniers messages », shown while the person reads above the bottom. */
-  latest: ReactNode;
   /** The desktop mode reference while the mode is on: each message stays with this Bot, as a conversation only. */
   desktopMode: string | null;
 }) {
@@ -1122,7 +1118,6 @@ export function ChatComposer({
         addAny(picked(e.dataTransfer.files));
       }}
     >
-      {!expanded && latest}
       {expanded && <h1 className="ez-recovery-title">Reprendre mon message</h1>}
       {foreign.map((d) => (
         <div className="ez-chat-foreign" key={d.id}>
@@ -1279,7 +1274,7 @@ export function ChatComposer({
           ref={textarea}
           rows={1}
           aria-label="Message"
-          placeholder={`Demander à ${bot.name}…`}
+          placeholder="Message"
           maxLength={LIMITS.messageChars}
           defaultValue={initial.text}
           onChange={(e) => {
@@ -1349,9 +1344,11 @@ export function ChatComposer({
         >
           {dictation.listening ? STOP_ICON : MIC_ICON}
         </button>
+        {/* « Envoyer » appears once there is something to send. The microphone stays, so a dictation can go on. */}
         <button
           type="submit"
           className={busy || pending ? "ez-send-label" : undefined}
+          hidden={!hasText && !pending && !busy}
           aria-label="Envoyer le message"
           disabled={busy || readingFiles || uploading || (!hasText && !pending)}
         >

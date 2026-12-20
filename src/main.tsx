@@ -827,13 +827,8 @@ function App() {
           ? route.botId
           : view.activeBotId),
   );
-  const model = selectedBot?.choice.model;
-  const modelLabel =
-    model &&
-    ((!selectedBot.engine &&
-      view?.engine.state === "ready" &&
-      view.engine.models.find((m) => m.id === model)?.displayName) ||
-      model);
+  // Over a thread the Bot shows once, as the mascot that floats at its top (src/chat/header.tsx).
+  const onThread = !dialog && Boolean(selectedBot) && route.page === "chat";
   const actionable = useMemo(
     () => (view ? buildNeedsYou(view, agents).actionableCount : 0),
     [view, agents],
@@ -1112,7 +1107,7 @@ function App() {
         />
       )}
       <main inert={sidebar || undefined} aria-hidden={sidebar || undefined}>
-        <header>
+        <header className={onThread ? "on-thread" : undefined}>
           <div className="header-left">
             <button
               ref={menuButton}
@@ -1123,31 +1118,7 @@ function App() {
             >
               <Menu size={20} />
             </button>
-            {!dialog && selectedBot && route.page === "chat" ? (
-              <button
-                type="button"
-                className="bot-title"
-                aria-label={
-                  modelLabel
-                    ? `Ouvrir les réglages de ${selectedBot.name} (modèle ${modelLabel})`
-                    : `Ouvrir les réglages et le modèle de ${selectedBot.name}`
-                }
-                title={selectedBot.name}
-                onClick={() =>
-                  go({ page: "characters", botId: selectedBot.id })
-                }
-              >
-                <Mascot
-                  shape={selectedBot.shape}
-                  color={selectedBot.color}
-                  size={30}
-                />
-                <span>
-                  <strong>{selectedBot.name}</strong>
-                  {modelLabel && <small>{modelLabel}</small>}
-                </span>
-              </button>
-            ) : (
+            {onThread ? null : (
               <strong>
                 {panelTitle ??
                   (route.page === "document"

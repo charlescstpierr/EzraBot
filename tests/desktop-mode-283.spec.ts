@@ -404,7 +404,8 @@ test("envoi incertain dans les deux sens : reprise idempotente avec nouveau jeto
   plainFail = false;
   await strip(page).getByRole("button", { name: "Quitter" }).click();
   await submit.click();
-  await expect(submit).toHaveText("↑");
+  // Once the message is sent the field is empty: « Envoyer » leaves the composer (#355).
+  await expect(submit).toBeHidden();
   expect(plainAttempts).toBe(2);
 });
 

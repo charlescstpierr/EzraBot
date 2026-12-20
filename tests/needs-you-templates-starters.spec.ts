@@ -220,9 +220,10 @@ test("un modèle préremplit le Bot, enregistre ses consignes et ouvre un fil vi
   await page
     .getByRole("button", { name: "Ouvrir son fil", exact: true })
     .click();
-  await expect(page.locator(".bot-title")).toHaveText(name);
+  await expect(page.locator(".ez-chat-head-name")).toHaveText(name);
   const message = page.getByRole("textbox", { name: "Message", exact: true });
-  await expect(message).toHaveAttribute("placeholder", `Demander à ${name}…`);
+  await expect(page.locator(".ez-chat-head-name")).toHaveText(name);
+  await expect(message).toHaveAttribute("placeholder", "Message");
   await expect(page.locator(".ez-chat-scroll > :not(.ez-chat-browser)")).toHaveCount(0);
   expect(sent.some((command) => command.type === "message.say")).toBe(false);
 

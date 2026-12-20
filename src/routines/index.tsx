@@ -28,16 +28,8 @@ import { Mascot } from "../Mascot";
 import { useAction } from "../characters";
 import "../ui/item.css";
 import "./style.css";
+import { scheduleLabel, WEEKDAYS } from "./schedule";
 
-const WEEKDAYS = [
-  "lun.",
-  "mar.",
-  "mer.",
-  "jeu.",
-  "ven.",
-  "sam.",
-  "dim.",
-] as const;
 const STATES: Record<RoutineState, string> = {
   inactive: "Inactive",
   active: "Active",
@@ -110,17 +102,6 @@ const browserZone = () => {
 const inDays = (days: number) =>
   new Date(Date.now() + days * 86_400_000).toISOString().slice(0, 10);
 
-function scheduleLabel(draft: Draft): string {
-  const days =
-    draft.weekdays.length === 7
-      ? "tous les jours"
-      : draft.weekdays.map((d) => WEEKDAYS[d - 1]).join(" ");
-  if (draft.repeat?.kind === "interval")
-    return `Toutes les ${draft.repeat.everyMinutes} minutes à partir de ${draft.time}, ${days}`;
-  if (draft.repeat?.kind === "cron")
-    return `Selon l’expression ${draft.repeat.expression}, ${days}`;
-  return `${draft.time}, ${days}`;
-}
 
 function RoutineForm({
   port,
