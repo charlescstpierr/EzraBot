@@ -97,11 +97,9 @@ async function openPage(page: Page, width: number) {
     await route.fulfill({ response, json });
   });
   await page.goto("/");
+  // On a phone « Bots » is in the menu behind ☰ (#362).
   if (width < 701)
-    await page
-      .getByRole("navigation", { name: "Onglets" })
-      .getByRole("button", { name: "Plus, toutes les pages" })
-      .click();
+    await page.getByRole("button", { name: "Ouvrir le menu" }).click();
   await page
     .getByRole("button", { name: "Bots", exact: true })
     .filter({ visible: true })

@@ -1007,12 +1007,7 @@ function App() {
                     : "menu-label"
                 }
                 aria-current={section === "characters" ? "page" : undefined}
-                onClick={() =>
-                  go({
-                    page: "characters",
-                    botId: view.activeBotId || undefined,
-                  })
-                }
+                onClick={() => openPage("characters")}
               >
                 Bots
               </button>
