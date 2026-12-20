@@ -268,12 +268,10 @@ export function createBrowserSessionTools(options: { registry: BrowserSessionReg
     if (outcome.kind !== 'chosen') return unchosen(sessionId, list, outcome.kind === 'failed' ? outcome.reason : 'abstained');
     const chosen = refs.get(outcome.ref);
     if (!chosen) return unchosen(sessionId, list, 'schema');
-    const { index, name, context } = chosen;
-    const point = chosen.inView ? { ok: true as const, value: { x: chosen.x, y: chosen.y, page: list.page } }
-      : await session.reveal({ document: list.document, index, name, context }, signal);
+    const expect = { url: list.url, index: chosen.index, name: chosen.name };
+    const point = chosen.inView ? { ok: true as const, value: { x: chosen.x, y: chosen.y } } : await session.reveal({ ...expect, intent: ask.intent }, signal);
     if (!point.ok) return { ...point, untouched: !REFUSED_REVEAL.has(point.code) };
-    const { x, y, page } = point.value;
-    const hint = { x, y, expect: { page, name } };
+    const hint = { ...point.value, expect };
     const proposal = await session.inspect({ action: 'click', hint, intent: ask.intent }, signal);
     if (!proposal.ok) return { ...proposal, untouched: false };
     const confidence = outcome.confidence.toFixed(2).replace('.', ',');

@@ -27,7 +27,7 @@ export const abstainingDecision = (onCall: () => void = () => {}): DecisionHost 
 });
 
 /** A page with no button or link. */
-export const noTargets: SessionPage['targets'] = async () => ({ ok: true, value: { page: '[]', document: '[]', targets: [], truncated: false } });
+export const noTargets: SessionPage['targets'] = async () => ({ ok: true, value: { url: 'about:blank', targets: [], truncated: false } });
 
 /** A page where no listed target is found again. */
 export const noReveal: SessionPage['reveal'] = async () => ({ ok: true, value: { found: false, reason: 'L’élément a changé pendant le choix de la cible.' } });
