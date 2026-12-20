@@ -115,7 +115,7 @@ test("changer la taille du texte garde le bas du fil ou le message en cours de l
       (el) => el.scrollHeight - el.clientHeight - el.scrollTop,
     );
   const toggle = async () => {
-    await page.locator("button.settings").click();
+    await page.locator(".sidebar").getByRole("button", { name: /^Préférences/ }).click();
     await page.getByRole("switch", { name: "Agrandir le texte" }).click();
     await page.keyboard.press("Escape");
   };

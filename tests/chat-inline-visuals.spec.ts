@@ -459,7 +459,7 @@ async function seedReply(lab: Lab, page: Page) {
 }
 
 async function openPreferences(page: Page) {
-  await page.locator("button.settings").click();
+  await page.locator(".sidebar").getByRole("button", { name: /^Préférences/ }).click();
   const dialog = page.getByRole("dialog", { name: "Préférences et connexion" });
   await expect(dialog).toBeVisible();
   return dialog;

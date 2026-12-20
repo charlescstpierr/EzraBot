@@ -14,13 +14,16 @@ const filters: { id: ThreadFilter; label: string }[] = [
   { id: 'working', label: 'En cours' }, { id: 'done', label: 'Terminés' },
 ];
 
-export function ThreadList({ visible, snapshot, online, client, choose, close, activity, connection, createBot, openMissions }: {
+export function ThreadList({ visible, focus, snapshot, online, client, choose, close, activity, connection, createBot, openMissions }: {
   visible: boolean; snapshot: MobileSnapshot; online: boolean; client: MissionsClient;
+  /** The filter to show at each opening, for « À votre tour ». Without it, the list keeps the last filter chosen. */
+  focus?: ThreadFilter;
   choose(row: ThreadRow): void; close(): void; activity(): void; connection(): void;
   createBot(): void; openMissions(): void;
 }) {
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<ThreadFilter>('all');
+  useEffect(() => { if (visible && focus) setFilter(focus); }, [visible, focus]);
   const [view, setView] = useState<AgentsView | null>(null);
   const [error, setError] = useState('');
   const [retry, setRetry] = useState(0);

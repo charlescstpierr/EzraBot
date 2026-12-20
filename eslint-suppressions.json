@@ -1891,7 +1891,7 @@
       "count": 1
     },
     "sonarjs/no-nested-conditional": {
-      "count": 17
+      "count": 16
     },
     "sonarjs/void-use": {
       "count": 3

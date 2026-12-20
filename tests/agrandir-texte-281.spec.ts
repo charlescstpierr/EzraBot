@@ -106,7 +106,7 @@ async function openThread(page: Page, name: RegExp) {
 }
 
 async function openPreferences(page: Page) {
-  await page.locator("button.settings").click();
+  await page.locator(".sidebar").getByRole("button", { name: /^Préférences/ }).click();
   const dialog = page.getByRole("dialog", { name: "Préférences et connexion" });
   await expect(
     dialog.getByRole("heading", { name: "Apparence" }),
@@ -261,6 +261,10 @@ test("au toucher, le brouillon reste et le choix tient même sans stockage", asy
     const toggle = (await openPreferences(page)).getByRole("switch", {
       name: "Agrandir le texte",
     });
+    // The screen slides back from the open menu before its targets reach full size.
+    await expect
+      .poll(() => page.locator("main").evaluate((el) => getComputedStyle(el).transform))
+      .toBe("none");
     const area = await toggle.boundingBox();
     expect(area!.height).toBeGreaterThanOrEqual(44);
     await toggle.tap();

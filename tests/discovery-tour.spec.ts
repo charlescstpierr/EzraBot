@@ -178,7 +178,7 @@ test("le retour garde le fil secondaire même si un autre onglet change de Bot",
   const other = await context.newPage();
   await other.goto("/");
   const view: PcView = await (await other.request.get("/api/view")).json();
-  const original = await page.locator(".thread.current strong").textContent();
+  const original = await page.locator(".bot-row .current").textContent();
   const target = view.bots.find(
     (bot) => bot.id !== view.activeBotId && bot.name !== original,
   )!;

@@ -174,7 +174,7 @@ testResults(
     ).toBe(true);
     await page.goto(lab.origin);
     await page
-      .getByRole("button", { name: "Tous mes résultats", exact: true })
+      .getByRole("button", { name: "Résultats", exact: true })
       .click();
     const list = page.getByRole("list", { name: "Résultats enregistrés" });
     await expect(list.getByRole("button")).toHaveCount(4);
@@ -203,10 +203,10 @@ testResults(
     await page.emulateMedia({ media: "screen" });
     // A document belongs to the results: the menu keeps that section current.
     await expect(page.locator(".sidebar [aria-current=page]")).toHaveText(
-      "Tous mes résultats",
+      "Résultats",
     );
     await page
-      .getByRole("button", { name: "Tous mes résultats", exact: true })
+      .getByRole("button", { name: "Résultats", exact: true })
       .click();
     await list.getByRole("button", { name: /Publication/ }).click();
     await expect(
@@ -234,7 +234,7 @@ testResults(
       page.getByRole("heading", { name: "Version 2 · actuelle", exact: true }),
     ).toBeVisible();
     await page
-      .getByRole("button", { name: "Tous mes résultats", exact: true })
+      .getByRole("button", { name: "Résultats", exact: true })
       .click();
     await page.getByRole("combobox", { name: /Bot/ }).selectOption(other.id);
     await expect(list.getByRole("button")).toHaveCount(1);
@@ -243,7 +243,7 @@ testResults(
       .getByRole("button", { name: "Ouvrir le menu", exact: true })
       .click();
     await page
-      .getByRole("button", { name: "Tous mes résultats", exact: true })
+      .getByRole("button", { name: "Résultats", exact: true })
       .click();
     await page.getByRole("combobox", { name: /Bot/ }).selectOption("");
     const activity = page.getByText("Activité des travaux", { exact: true });
@@ -271,7 +271,7 @@ testResults(
   async ({ page, lab }, testInfo) => {
     await page.goto(lab.origin);
     await page
-      .getByRole("button", { name: "Tous mes résultats", exact: true })
+      .getByRole("button", { name: "Résultats", exact: true })
       .click();
     await expect(
       page.getByText("Aucun résultat pour le moment.", { exact: true }),
@@ -380,7 +380,7 @@ for (const state of ["cancelled", "failed"] as const) {
       );
       await page.goto(lab.origin);
       await page
-        .getByRole("button", { name: "Tous mes résultats", exact: true })
+        .getByRole("button", { name: "Résultats", exact: true })
         .click();
       await page.getByText("Activité des travaux", { exact: true }).click();
       await page.getByText("Détails de l’activité", { exact: true }).click();
@@ -478,7 +478,7 @@ testResults(
     );
     await page.goto(lab.origin);
     await page
-      .getByRole("button", { name: "Tous mes résultats", exact: true })
+      .getByRole("button", { name: "Résultats", exact: true })
       .click();
     const list = page.getByRole("list", { name: "Résultats enregistrés" });
     await expect(list).toContainText("Nova");
@@ -504,7 +504,7 @@ testResults(
     await page.goto(lab.origin);
     await page
       .getByRole("navigation", { name: "Onglets" })
-      .getByRole("button", { name: "Tous mes résultats" })
+      .getByRole("button", { name: "Résultats" })
       .click();
     const heading = page.getByRole("heading", { name: title, exact: true });
     await expect(heading).toBeVisible();
@@ -532,7 +532,7 @@ testResults(
     await page.setViewportSize({ width: 320, height: 740 });
     await page.goto(lab.origin);
     const tabs = page.getByRole("navigation", { name: "Onglets" });
-    for (const label of ["À votre tour", "Tous mes résultats"]) {
+    for (const label of ["À votre tour", "Résultats"]) {
       await tabs.getByRole("button", { name: label }).click();
       const filter = page.getByRole("combobox", { name: "Bot" });
       await filter.selectOption({ label: name });

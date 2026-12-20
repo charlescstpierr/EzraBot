@@ -193,7 +193,7 @@ test("la recherche ouvre un Bot par son nom ou son rôle et garde les messages q
   await page.getByRole("button", { name: "Ouvrir le menu" }).click();
   await page
     .locator(".sidebar")
-    .getByRole("button", { name: "Recherche", exact: true })
+    .getByRole("button", { name: "Rechercher", exact: true })
     .click();
   await expect(page.locator(".sidebar")).toBeHidden();
   const search = page.getByRole("textbox", { name: "Rechercher", exact: true });
@@ -224,9 +224,9 @@ test("chaque rubrique du menu se retrouve par la recherche et s’ouvre", async 
   await page.route("**/api/view", (route) => route.fulfill({ json: view }));
   await page.goto("/");
   const menu = page.locator(".sidebar nav .nav-item");
-  const labels = (await menu.allInnerTexts())
-    .map((t) => t.replace(/\d+$/, "").trim())
-    .filter((label) => label !== "Recherche");
+  const labels = (await menu.allInnerTexts()).map((t) =>
+    t.replace(/\d+$/, "").trim(),
+  );
   expect(labels.length).toBeGreaterThan(5);
   for (const label of labels) {
     const search = await openSearch(page);
@@ -254,9 +254,9 @@ test("la page Recherche s’ouvre de l’en-tête ou du menu, liste les rubrique
   const opener = header.getByRole("button", { name: "Rechercher" });
   const search = await openSearch(page);
   await expect(header.locator("strong").first()).toHaveText("Recherche");
-  await expect(page.locator('.sidebar nav [aria-current="page"]')).toHaveText(
-    "Recherche",
-  );
+  await expect(
+    page.locator(".sidebar").getByRole("button", { name: "Rechercher", exact: true }),
+  ).toHaveAttribute("aria-current", "page");
   await expect(
     page.getByRole("heading", { name: "Rechercher", level: 1 }),
   ).toBeVisible();
@@ -267,14 +267,14 @@ test("la page Recherche s’ouvre de l’en-tête ou du menu, liste les rubrique
   expect(width).toBeLessThanOrEqual(720);
   const rows = page.locator(".ez-search-results > button");
   await expect(rows).toHaveText([
-    "Conversation",
+    "Fil",
     "À votre tour",
     "Missions",
-    "Projets",
-    "Tous mes résultats",
     "Carnet",
-    "Bots",
+    "Résultats",
+    "Projets",
     "Routines",
+    "Bots",
     "Navigateur des Bots",
   ]);
   await expect(page.locator(".ez-search-navigation")).toHaveCount(0);
@@ -292,13 +292,13 @@ test("la page Recherche s’ouvre de l’en-tête ou du menu, liste les rubrique
 
   await page
     .locator(".sidebar")
-    .getByRole("button", { name: "Recherche", exact: true })
+    .getByRole("button", { name: "Rechercher", exact: true })
     .click();
   await rows.filter({ hasText: "Navigateur des Bots" }).click();
   await expect(header.locator("strong").first()).toHaveText(
     "Navigateur des Bots",
   );
-  await page.getByRole("button", { name: "Conversation", exact: true }).click();
+  await page.getByRole("button", { name: "Fil", exact: true }).click();
   await expect(message).toHaveValue("Brouillon gardé pendant la recherche");
 });
 

@@ -271,7 +271,8 @@ test("sans profil « Vous » et aucune photo ; le nom enregistré dans les Préf
     name: "Préférences, profil de Ana Tremblay",
   });
   await expect(shortcut).toBeVisible();
-  await expect(shortcut).toContainText("Ana Tremblay");
+  // The menu's round Préférences button (Muse) names the profile in its tooltip as well.
+  await expect(shortcut).toHaveAttribute("title", "Préférences, profil de Ana Tremblay");
 
   await openPreferences(page);
   await page.getByRole("textbox", { name: "Nom affiché" }).fill("");
