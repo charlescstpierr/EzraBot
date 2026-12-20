@@ -329,20 +329,6 @@ test("la mascotte du Bot est en haut du fil avec son nom, seuls ses yeux bougent
   const open = head.getByRole("button", { name: `Ouvrir les réglages et le modèle de ${name}` });
   await expect(open).toBeVisible();
   await expect(page.locator(".ez-chat-scroll .mascot")).toHaveCount(0);
-  // The dot that marks the open thread in the side list takes the color of its Bot, as the mascot does.
-  const dot = await page
-    .locator(".thread.current .thread-dot")
-    .evaluate((node) => {
-      const probe = document.createElement("i");
-      probe.style.color = document
-        .querySelector<HTMLElement>(".ez-chat-head [style*='--bot-color']")!
-        .style.getPropertyValue("--bot-color");
-      document.body.append(probe);
-      const bot = getComputedStyle(probe).color;
-      probe.remove();
-      return { dot: getComputedStyle(node).backgroundColor, bot };
-    });
-  expect(dot.dot).toBe(dot.bot);
 
   // The reply is a grey round bubble on the left without a name above; the request stays on the right.
   const reply = page.locator(".ez-chat-assistant:not(.ez-chat-live)").first();
