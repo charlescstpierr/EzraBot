@@ -1110,6 +1110,24 @@ const CLICK_ROLES = new Set(${JSON.stringify(CLICK_ROLES.filter(role => role ===
 const claimedRole = el => (el.getAttribute('role') ?? '').trim().split(/\s+/)[0];
 /** A listed button or link the inspection can bind: no role it would refuse, and not hidden from Chromium's accessibility tree. */
 const choosable = el => listable(el) && (!claimedRole(el) || CLICK_ROLES.has(claimedRole(el))) && !el.closest('[aria-hidden=true i]');
+/**
+ * The point a click aims at: the middle of the first box of the element, in the view, where a click reaches it. A link the page cuts
+ * on two lines has a box per line, and the middle of its whole box can fall between them, on its container. 'reached' is false when
+ * no box in the view is reached; null when none is in the view.
+ */
+const aim = el => {
+  const lines = [...el.getClientRects()].filter(box => box.width >= 1 && box.height >= 1);
+  let shown = null;
+  for (const box of lines.length ? lines : [el.getBoundingClientRect()]) {
+    const x = box.left + box.width / 2;
+    const y = box.top + box.height / 2;
+    if (x < 0 || y < 0 || x >= innerWidth || y >= innerHeight) continue;
+    const hit = document.elementFromPoint(x, y);
+    if (hit && el.contains(hit)) return { x, y, reached: true };
+    shown ??= { x, y, reached: false };
+  }
+  return shown;
+};
 const problem = (el, action, hint) => {
   if (!inMainDocument(el)) return 'n’est pas dans le document principal';
   if (action === 'click' && !el.matches(CLICKABLE)) return 'n’est ni un bouton, ni un lien, ni une case pris en charge';
@@ -1119,13 +1137,12 @@ const problem = (el, action, hint) => {
   if ('focused' in hint && document.activeElement !== el) return 'a perdu le focus';
   if ('x' in hint && !el.contains(document.elementFromPoint(hint.x, hint.y))) return 'n’est plus sous le point indiqué';
   if (masked(el)) return 'est masqué';
-  const box = el.getBoundingClientRect();
-  const x = box.left + box.width / 2;
-  const y = box.top + box.height / 2;
-  if (x < 0 || y < 0 || x >= innerWidth || y >= innerHeight) return 'est hors de la vue : faites d’abord défiler la page';
-  const hit = document.elementFromPoint(x, y);
-  return hit && (hit === el || el.contains(hit)) ? null : 'est couvert par un autre élément';
+  const point = aim(el);
+  if (!point) return 'est hors de la vue : faites d’abord défiler la page';
+  return point.reached ? null : 'est couvert par un autre élément';
 };
+/** The point of aim, rounded as a click takes it; off the view when there is none. */
+const aimed = el => { const point = aim(el); return point ? [Math.round(point.x), Math.round(point.y)] : [-1, -1]; };
 const ROW = 'tr, li, [role=row], [role=listitem], fieldset, dialog, [role=dialog], article, form, section';
 const textOf = node => (node?.innerText ?? '').replace(/\s+/g, ' ').trim();
 const context = el => textOf(el.closest(ROW) ?? el.parentElement);
@@ -1503,9 +1520,7 @@ const visible = revealed => {
   const seen = [];
   for (const el of document.querySelectorAll(BUTTONS_AND_LINKS)) {
     if (fresh.length > ${VISIBLE_MAX}) break;
-    const box = el.getBoundingClientRect();
-    const x = Math.round(box.left + box.width / 2);
-    const y = Math.round(box.top + box.height / 2);
+    const [x, y] = aimed(el);
     const list = revealed(y) ? fresh : seen;
     if (list.length > ${VISIBLE_MAX} || x < 0 || y < 0 || x >= innerWidth || y >= innerHeight || problem(el, 'click', { x, y })) continue;
     list.push({ role: el.matches('a[href]') ? 'link' : 'button', name: shownName(el), x, y });
@@ -1559,9 +1574,7 @@ for (let index = 0; index < all.length; index += 1) {
   const name = shownName(el);
   if (!peers.has(name)) peers.set(name, []);
   peers.get(name).push(el);
-  const box = el.getBoundingClientRect();
-  const x = Math.round(box.left + box.width / 2);
-  const y = Math.round(box.top + box.height / 2);
+  const [x, y] = aimed(el);
   if (x >= 0 && y >= 0 && x < innerWidth && y < innerHeight && !problem(el, 'click', { x, y })) reached.push({ el, name, index, inView: true, x, y });
   else others.push({ el, name, index, inView: false });
 }
@@ -1598,9 +1611,9 @@ return facts(this);
 
 /**
  * Brings the target to the middle of the view. Only the document scrolls, vertically, unless the target sits off the view across,
- * or out of sight inside a zone that scrolls: then `scrollIntoView` moves those too. Refused unless a click at its new middle reaches
- * the target, as `problem` checks it; such a refusal says if the view or a zone moved before it. Nothing else on the page moves:
- * no click, no focus, no typing.
+ * or out of sight inside a zone that scrolls: then `scrollIntoView` moves those too. Refused unless a click at its new point of aim
+ * reaches the target, as `problem` checks it; such a refusal says if the view or a zone moved before it. Nothing else on the page
+ * moves: no click, no focus, no typing.
  */
 const REVEAL = String.raw`function (request) {
 ${TARGET_CHECKS}
@@ -1636,11 +1649,9 @@ if (across >= 0 && across < innerWidth && !hiddenInside(this)) {
 } else {
   this.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
 }
-const box = this.getBoundingClientRect();
-const x = Math.round(box.left + box.width / 2);
-const y = Math.round(box.top + box.height / 2);
+const [x, y] = aimed(this);
 if (x < 0 || y < 0 || x >= innerWidth || y >= innerHeight) return refuse('L’élément reste hors de la vue après le défilement.');
-// As for any click: a click at its middle must reach it, not a bar or a layer over it.
+// As for any click: a click at the point of aim must reach the target, not a bar or a layer over it.
 const why = problem(this, 'click', {});
 return why ? refuse('L’élément ' + why + ' après la mise en vue.') : { found: true, x, y };
 }`;
