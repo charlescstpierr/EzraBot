@@ -26,8 +26,11 @@ export const abstainingDecision = (onCall: () => void = () => {}): DecisionHost 
   current: () => ({ screenshots: false, choose: async () => { onCall(); return { kind: 'abstained', model: null, ms: 0 }; } }),
 });
 
-/** A page with no button or link in view. */
-export const noTargets: SessionPage['targets'] = async () => ({ ok: true, value: { page: '[]', targets: [], truncated: false } });
+/** A page with no button or link. */
+export const noTargets: SessionPage['targets'] = async () => ({ ok: true, value: { page: '[]', document: '[]', targets: [], truncated: false } });
+
+/** A page where no listed target is found again. */
+export const noReveal: SessionPage['reveal'] = async () => ({ ok: true, value: { found: false, reason: 'L’élément a changé pendant le choix de la cible.' } });
 
 export async function askClick(
   registry: BrowserSessionRegistry, sessionId: string, selector = '#ok', signal?: AbortSignal, timeoutMs?: number,
@@ -98,6 +101,7 @@ export function fakeSessionDriver() {
         navigate: async href => { calls.push(`navigate ${href}`); frame(); return { ok: true, value: undefined }; },
         inspect: bindAny,
         targets: noTargets,
+        reveal: noReveal,
         gesture: async (target, request, go) => (go() ? done(request.action).then(() => ({ ok: true as const, value: { sent: true as const } })) : NOT_SENT),
         input: async input => {
           calls.push(`input ${input.kind}`);

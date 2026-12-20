@@ -18,7 +18,7 @@ import type { TurnTools } from '../src/engine.js';
 import { openStore, type Claim, type DispatchContext, type Store } from '../src/store.js';
 import { createActionDesk, type ActionDesk } from '../src/tool-desk.js';
 import { mkdtempSync } from './fixtures/temp.js';
-import { NOT_SENT, PUBLIC_LOOKUP, bindAny, gestureLabel, noTargets } from './fixtures/fake-session-driver.js';
+import { NOT_SENT, PUBLIC_LOOKUP, bindAny, gestureLabel, noReveal, noTargets } from './fixtures/fake-session-driver.js';
 import { UNDO_V29 } from './fixtures/undo-v29.js';
 import { mascots } from './fixtures/tools-app.js';
 import { sessionFetch as fetch } from './fixtures/pc-session.js';
@@ -50,6 +50,7 @@ function fakeDriver() {
         input: async () => ({ ok: true, value: undefined }),
         snapshot: async () => { calls.push('snapshot'); return { ok: true, value: { url: 'https://example.com/', text: 'Texte privé de la page', truncated: false } }; },
         targets: noTargets,
+        reveal: noReveal,
         screenshot: async () => ({ ok: false, code: 'failed', message: 'non' }),
         close: async () => { calls.push(`close ${containerName}`); return true; },
       };

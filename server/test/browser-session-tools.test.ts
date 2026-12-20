@@ -12,7 +12,7 @@ import { DEFAULT_POLICY, withReadCapabilities } from '../src/admission.js';
 import type { Lookup } from '../src/browser-sandbox.js';
 import {
   BROWSER_SESSION_LABEL, createBrowserSessionRegistry, podmanSessionDriver, type AgentScope, type BrowserSessionRegistry, type BrowserSessionRegistryOptions, type SessionDriver,
-  type SessionPage, type TargetList,
+  type RevealRequest, type Revealed, type SessionPage, type TargetList,
 } from '../src/browser-session.js';
 import { createBrowserSessionHttpHandler } from '../src/browser-session-http.js';
 import type { BrowserSessionReply } from '../src/browser-session-protocol.js';
@@ -42,9 +42,11 @@ async function until(check: () => boolean, ms = 5_000) {
 
 /**
  * `hold` keeps each click running until it resolves. `facts` replaces what a click or typing target shows around it; `null`: nothing read.
- * `targets`: the buttons and links in view. `frame`: the page sends one screencast frame as it starts.
+ * `targets`: the buttons and links of the page. `reveal`: how the page answers a reveal. `frame`: the page sends one screencast frame as it starts.
  */
-function fakeDriver(options: { hold?: Promise<void>; inspecting?: () => void; facts?: () => TargetFacts | null; targets?: TargetList; frame?: boolean } = {}) {
+function fakeDriver(options: {
+  hold?: Promise<void>; inspecting?: () => void; facts?: () => TargetFacts | null; targets?: TargetList; reveal?: (request: RevealRequest) => Revealed; frame?: boolean;
+} = {}) {
   const calls: string[] = [];
   const driver: SessionDriver = {
     async start({ containerName, onFrame }) {
@@ -66,7 +68,11 @@ function fakeDriver(options: { hold?: Promise<void>; inspecting?: () => void; fa
         },
         input: async input => { calls.push(`input ${JSON.stringify(input)}`); return { ok: true, value: undefined }; },
         snapshot: async () => { calls.push('snapshot'); return { ok: true, value: { url: 'https://example.com/', text: 'Texte de la page', truncated: false } }; },
-        targets: async () => { calls.push('targets'); return { ok: true, value: options.targets ?? { page: '[]', targets: [], truncated: false } }; },
+        targets: async () => { calls.push('targets'); return { ok: true, value: options.targets ?? { page: '[]', document: '[]', targets: [], truncated: false } }; },
+        reveal: async request => {
+          calls.push(`reveal ${request.index}`);
+          return { ok: true, value: options.reveal?.(request) ?? { found: false, reason: 'L’élément a changé pendant le choix de la cible.' } };
+        },
         screenshot: async () => ({ ok: false, code: 'failed', message: 'non' }),
         close: async () => { calls.push(`close ${containerName}`); return true; },
       };
@@ -629,15 +635,24 @@ test('the bridge is never offered to a mission or to a request whose origin cann
 /** Two « Réserver » buttons told apart only by their row, and a link. */
 const LISTED: TargetList = {
   page: '["https://example.com/","Horaires",{"y":0,"max":0},600]',
+  document: '["https://example.com/","Horaires"]',
   targets: [
-    { role: 'button', name: 'Réserver', x: 300, y: 200, context: 'Départ 6 h 45 Réserver' },
-    { role: 'button', name: 'Réserver', x: 300, y: 260, context: 'Départ 7 h 02 Réserver' },
-    { role: 'link', name: 'Voir les horaires du retour', x: 300, y: 320, context: 'Retour Voir les horaires du retour' },
+    { role: 'button', name: 'Réserver', context: 'Départ 6 h 45 Réserver', index: 0, inView: true, x: 300, y: 200 },
+    { role: 'button', name: 'Réserver', context: 'Départ 7 h 02 Réserver', index: 1, inView: true, x: 300, y: 260 },
+    { role: 'link', name: 'Voir les horaires du retour', context: 'Retour Voir les horaires du retour', index: 2, inView: true, x: 300, y: 320 },
   ],
   truncated: false,
 };
-const SHOWN = LISTED.targets.map(({ role, name, x, y }) => ({ role, name, x, y }));
+const SHOWN = LISTED.targets.map(target => (target.inView ? { role: target.role, name: target.name, inView: true, x: target.x, y: target.y } : null));
 const CLICK_TARGET = { sessionId: 's1', intent: 'réserver le départ de 7 h 02', target: 'le bouton Réserver du départ de 7 h 02' };
+/** LISTED and a third « Réserver » further down the page, with no point. */
+const WHOLE: TargetList = { ...LISTED, targets: [...LISTED.targets, { role: 'button', name: 'Réserver', context: 'Départ 7 h 30 Réserver', index: 3, inView: false }] };
+/** The 7 h 02 row far below the view, the 37th button or link of the page. */
+const BELOW: TargetList = {
+  ...LISTED,
+  targets: [LISTED.targets[0]!, { role: 'button', name: 'Réserver', context: 'Départ 7 h 02 Réserver', index: 37, inView: false }],
+};
+const REVEALED_PAGE = '["https://example.com/","Horaires",{"y":2400,"max":5000},600]';
 const NOTHING_ASKED = 'Rien n’a été fait et rien n’a été demandé au PC.';
 
 /** A decision model behind a host the test can empty, as « Retirer » does. Every request is kept. */
@@ -702,6 +717,7 @@ test('the decision model picks one listed target: the click binds its point with
     assert.equal(reply.success, true, reply.text);
     assert.match(reply.text, /^Clic approuvé sur le PC et fait dans « s1 »\. Cible choisie par le modèle de décision : Bouton « Réserver » \(confiance 0,93\)\.\n/);
     assert.deepEqual(fake.acted(), [`click ${JSON.stringify({ x: 300, y: 260, expect: { page: LISTED.page, name: 'Réserver' } })}`], 'the click went to the chosen point only');
+    assert.equal(fake.calls.some(call => call.startsWith('reveal')), false, 'a target in view is not revealed');
 
     assert.equal(decision.asked.length, 1);
     const request = decision.asked[0]!;
@@ -722,10 +738,10 @@ test('the decision model picks one listed target: the click binds its point with
   }
 });
 
-test('an abstention, each failure and a model removed mid-turn refuse the click: the Bot gets why and the targets in view, nothing acts, the PC is never asked', async () => {
+test('an abstention, each failure and a model removed mid-turn refuse the click: the Bot gets why and the listed targets, nothing acts, the PC is never asked', async () => {
   let next: DecisionOutcome = { kind: 'abstained', model: 'fake', ms: 1 };
   const decision = fakeDecision(() => next);
-  const fake = fakeDriver({ targets: LISTED, frame: true });
+  const fake = fakeDriver({ targets: WHOLE, frame: true });
   const { registry, bridge } = wired(fake, {}, decision.host);
   const d = desk(registry, bridge);
   const approvals = approvalsOn(registry, 's1');
@@ -749,12 +765,15 @@ test('an abstention, each failure and a model removed mid-turn refuse the click:
       assert.match(lead!, /donne ses x et y à browser_session_click/);
       const external = JSON.parse(framed!) as { externalData: boolean; source: string; content: string };
       assert.deepEqual([external.externalData, external.source], [true, 'browser-session:s1']);
-      assert.deepEqual(JSON.parse(external.content), { sessionId: 's1', targets: SHOWN, truncated: false }, 'the Bot can click a target at once');
+      assert.deepEqual(JSON.parse(external.content), {
+        sessionId: 's1', targets: [...SHOWN, { role: 'button', name: 'Réserver', inView: false }], truncated: false,
+      }, 'the Bot can click a target in view at once, and has no point for one out of view');
     }
     assert.equal(decision.asked.length, 4, 'a removed model is never asked');
     assert.equal(decision.asked.every(request => request.image === undefined), true, 'this model does not allow the capture');
     assert.deepEqual([...approvals.seen], [], 'the PC is never asked');
     assert.equal(fake.calls.includes('inspect'), false, 'no click is bound');
+    assert.equal(fake.calls.some(call => call.startsWith('reveal')), false, 'nothing is revealed');
     assert.deepEqual(fake.acted(), []);
   } finally {
     approvals.off();
@@ -765,7 +784,7 @@ test('an abstention, each failure and a model removed mid-turn refuse the click:
     'a decision timeout leaves no permit unknown: nothing reached the page');
 });
 
-test('a page with no button or link in view refuses before the model is asked', async () => {
+test('a page with no button or link refuses before the model is asked', async () => {
   const decision = fakeDecision(byLabel('7 h 02'));
   const fake = fakeDriver();
   const { registry, bridge } = wired(fake, {}, decision.host);
@@ -773,14 +792,102 @@ test('a page with no button or link in view refuses before the model is asked', 
   try {
     await d.openOnPc('s1');
     const reply = await d.call('browser_session_click_target', CLICK_TARGET);
-    assert.equal(reply.text, 'Refus (clic) : Aucun bouton ni lien cliquable n’est dans la vue. Fais défiler la page avec browser_session_scroll, '
-      + `ou relis-la avec browser_session_snapshot. ${NOTHING_ASKED}`);
+    assert.equal(reply.text, `Refus (clic) : Aucun bouton ni lien cliquable n’est sur la page. Relis-la avec browser_session_snapshot. ${NOTHING_ASKED}`);
     assert.equal(decision.asked.length, 0);
     for (const args of [{ ...CLICK_TARGET, target: ' ​\n ' }, { ...CLICK_TARGET, target: 'x'.repeat(201) }, { ...CLICK_TARGET, x: 1, y: 2 }]) {
       const bad = await d.call('browser_session_click_target', args);
       assert.equal(bad.text, 'Clic refusé : donnez « sessionId », « intent » et « target ». Rien n’a été fait.', JSON.stringify(args));
     }
     assert.equal(fake.calls.filter(call => call === 'targets').length, 1, 'bad arguments read nothing');
+  } finally {
+    await d.close();
+    await registry.closeAll();
+  }
+});
+
+test('a target below the view is revealed before the PC is asked: the click binds the point and the page print the reveal read', async () => {
+  const decision = fakeDecision(byLabel('7 h 02'));
+  const reveals: RevealRequest[] = [];
+  const fake = fakeDriver({ targets: BELOW, reveal: request => { reveals.push(request); return { found: true, x: 300, y: 360, page: REVEALED_PAGE }; } });
+  const { registry, bridge } = wired(fake, {}, decision.host);
+  const d = desk(registry, bridge);
+  try {
+    await d.openOnPc('s1');
+    const clicking = d.call('browser_session_click_target', CLICK_TARGET);
+    await until(() => registry.info('s1')?.approval != null);
+    assert.deepEqual(fake.calls.filter(call => ['targets', 'inspect'].includes(call) || call.startsWith('reveal')), ['targets', 'reveal 37', 'inspect'],
+      'the view moves before the click is bound and the PC is asked');
+    assert.deepEqual(reveals, [{ document: BELOW.document, index: 37, name: 'Réserver', context: 'Départ 7 h 02 Réserver' }],
+      'the reveal looks for the chosen target on the page the list was read on');
+    assert.deepEqual(fake.acted(), [], 'nothing acts before the PC answers');
+    registry.decideApproval('s1', registry.info('s1')!.approval!.id, true);
+    const reply = await clicking;
+    assert.equal(reply.success, true, reply.text);
+    assert.deepEqual(fake.acted(), [`click ${JSON.stringify({ x: 300, y: 360, expect: { page: REVEALED_PAGE, name: 'Réserver' } })}`]);
+    assert.deepEqual(d.store.tools.listAudit(20).filter(entry => entry.toolSlug.startsWith('browser_session_click_target')).map(entry => entry.toolSlug), [
+      'browser_session_click_target.inspection',
+    ], 'the list, the decision, the reveal and the bind run under one inspection');
+  } finally {
+    await d.close();
+    await registry.closeAll();
+  }
+});
+
+test('a reveal refused because the page or the target changed during the choice stops before the click is bound and the PC is asked', async () => {
+  const live: { document: string } = { document: BELOW.document };
+  let onChoose = async () => {};
+  const decision = fakeDecision(async request => {
+    await onChoose();
+    return byLabel('7 h 02')(request);
+  });
+  const fake = fakeDriver({
+    targets: BELOW,
+    // As the page checks it: the reveal answers only on the document the list was read on, and finds the target renamed here.
+    reveal: request => ({ found: false, reason: request.document === live.document ? 'L’élément a changé pendant le choix de la cible.' : 'La page a changé pendant le choix de la cible.' }),
+  });
+  const { registry, bridge } = wired(fake, {}, decision.host);
+  const d = desk(registry, bridge);
+  const approvals = approvalsOn(registry, 's1');
+  try {
+    await d.openOnPc('s1');
+    const renamed = await d.call('browser_session_click_target', CLICK_TARGET);
+    assert.equal(renamed.text, 'Refus (clic) : L’élément a changé pendant le choix de la cible. Rien n’a été demandé au PC.');
+    onChoose = async () => {
+      assert.ok((await registry.navigate('s1', 'https://example.com/autre')).ok);
+      live.document = '["https://example.com/autre",""]';
+    };
+    const moved = await d.call('browser_session_click_target', CLICK_TARGET);
+    assert.equal(moved.text, 'Refus (clic) : La page a changé pendant le choix de la cible. Rien n’a été demandé au PC.');
+    assert.equal(fake.calls.filter(call => call.startsWith('reveal')).length, 2);
+    assert.equal(fake.calls.includes('inspect'), false, 'no click is bound');
+    assert.deepEqual([...approvals.seen], [], 'the PC is never asked');
+    assert.deepEqual(fake.acted(), []);
+  } finally {
+    approvals.off();
+    await d.close();
+    await registry.closeAll();
+  }
+});
+
+test('a takeover that begins while the model chooses refuses the reveal before it reaches the page, and the person gets the page', async () => {
+  let taking: Promise<unknown> = Promise.resolve();
+  const decision = fakeDecision(request => {
+    // Not awaited: the takeover waits for this step to end, and it blocks the Bot at once.
+    taking = registry.requestTakeover('s1', { controllerId: 'pc-1' });
+    return byLabel('7 h 02')(request);
+  });
+  const fake = fakeDriver({ targets: BELOW, reveal: () => ({ found: true, x: 300, y: 360, page: REVEALED_PAGE }) });
+  const { registry, bridge } = wired(fake, {}, decision.host);
+  const d = desk(registry, bridge);
+  try {
+    await d.openOnPc('s1');
+    const reply = await d.call('browser_session_click_target', CLICK_TARGET);
+    assert.equal(reply.text, 'Refus (clic) : Une personne prend la main : le Bot attend.');
+    const taken = await taking;
+    assert.deepEqual([(taken as { ok: boolean }).ok, registry.info('s1')?.mode], [true, 'control'], 'the person gets the page once the step ended');
+    assert.equal(fake.calls.some(call => call.startsWith('reveal')), false, 'the view never moved');
+    assert.equal(fake.calls.includes('inspect'), false);
+    assert.deepEqual(fake.acted(), []);
   } finally {
     await d.close();
     await registry.closeAll();
@@ -1455,31 +1562,83 @@ test('two « Réserver » buttons on a real page: the decision model tells them 
   }, decision.host);
 });
 
-test('a button renamed while the decision model chooses is refused before the PC is asked, and nothing is clicked', { skip }, async () => {
-  const live: { registry?: BrowserSessionRegistry; id?: string } = {};
-  const decision = fakeDecision(async request => {
-    // As a person or the page would, the label changes after the list was read and before the model answers.
-    const renamed = await approvedGesture(live.registry!, live.id!, { action: 'click', hint: { selector: '#rename' }, intent: 'changer l’affichage des départs' });
-    assert.ok(renamed.ok, JSON.stringify(renamed));
-    return byLabel('Réserver')(request);
+const GO = `Départ 7 h 02 <button id="go" style="width:200px;height:50px" onclick="out('réservé')">Réserver</button>`;
+const RENAME = `<button id="rename" style="width:200px;height:50px" onclick="document.getElementById('go').textContent = 'Annuler'">Changer l’affichage</button>`;
+for (const [where, body] of [
+  ['in view', `${POSITION}<div>${GO}</div><div>${RENAME}</div>`],
+  ['below the view', `${POSITION}<div>${RENAME}</div><div style="height:2000px"></div><div>${GO}</div>`],
+] as const) {
+  test(`a button ${where} renamed while the decision model chooses is refused before the PC is asked, and nothing is clicked or scrolled`, { skip }, async () => {
+    const live: { registry?: BrowserSessionRegistry; id?: string } = {};
+    const decision = fakeDecision(async request => {
+      // As a person or the page would, the label changes after the list was read and before the model answers.
+      const renamed = await approvedGesture(live.registry!, live.id!, { action: 'click', hint: { selector: '#rename' }, intent: 'changer l’affichage des départs' });
+      assert.ok(renamed.ok, JSON.stringify(renamed));
+      return byLabel('Réserver')(request);
+    });
+    await onTarget(page(body), async ({ registry, d, id }) => {
+      Object.assign(live, { registry, id });
+      const approvals = approvalsOn(registry, id);
+      try {
+        const reply = await d.call('browser_session_click_target', { ...CLICK_TARGET, sessionId: id });
+        assert.equal(reply.text, 'Refus (clic) : L’élément a changé pendant le choix de la cible. Rien n’a été demandé au PC.');
+      } finally {
+        approvals.off();
+      }
+      assert.equal(decision.asked.length, 1);
+      assert.deepEqual([...approvals.seen], ['Cliquer sur le bouton « Changer l’affichage ». But du Bot : « changer l’affichage des départs »'],
+        'the PC was asked only for the rename');
+      const text = await pageText(registry, id);
+      assert.match(text, /Annuler/);
+      assert.match(text, /effet=aucun/, 'nothing was clicked');
+      assert.match(text, /pos=0\b/, 'the view did not move');
+    }, decision.host);
   });
-  const body = `<div>Départ 7 h 02 <button id="go" style="width:200px;height:50px" onclick="out('réservé')">Réserver</button></div>
-<div><button id="rename" style="width:200px;height:50px" onclick="document.getElementById('go').textContent = 'Annuler'">Changer l’affichage</button></div>`;
-  await onTarget(page(body), async ({ registry, d, id }) => {
-    Object.assign(live, { registry, id });
-    const approvals = approvalsOn(registry, id);
-    try {
-      const reply = await d.call('browser_session_click_target', { ...CLICK_TARGET, sessionId: id });
-      assert.equal(reply.text, 'Refus (clic) : L’élément a changé pendant le choix de la cible. Rien n’a été demandé au PC.');
-    } finally {
-      approvals.off();
-    }
-    assert.equal(decision.asked.length, 1);
-    assert.deepEqual([...approvals.seen], ['Cliquer sur le bouton « Changer l’affichage ». But du Bot : « changer l’affichage des départs »'],
-      'the PC was asked only for the rename');
-    const text = await pageText(registry, id);
-    assert.match(text, /Annuler/);
-    assert.match(text, /effet=aucun/, 'nothing was clicked');
+}
+
+/**
+ * 40 rows with the same « Voir le détail » button, told apart only by their row: row 33 is far below the view.
+ * A script writes the rows, so the page address stays under the page print limit.
+ */
+const DOSSIERS = `${POSITION}<h1 style="height:120px;margin:0">Dossiers</h1><ul id="rows" style="margin:0;padding:0"></ul><script>
+for (let n = 1; n <= 40; n += 1) document.getElementById('rows').insertAdjacentHTML('beforeend', '<li style="height:90px;list-style:none">Dossier ' + n
+  + ' · client ' + ((n - 1) * 7919 % 1000) + ' <button style="width:200px;height:50px" onclick="out(\\'dossier ' + n + '\\')">Voir le détail</button></li>');
+</script>`;
+
+test('among 40 « Voir le détail » buttons, the one of a row far below the view is chosen, brought into view before the PC is asked, and clicked once in one call', { skip }, async () => {
+  const decision = fakeDecision(byLabel('Dossier 33 ·'));
+  await onTarget(page(DOSSIERS), async ({ registry, d, id }) => {
+    const shown: { row?: string; box?: { y: number; height: number }; text?: string } = {};
+    const { reply, asked } = await approveShown(registry, id, d.call('browser_session_click_target', {
+      sessionId: id, intent: 'ouvrir le dossier 33', target: 'le bouton Voir le détail du dossier 33',
+    }), async () => {
+      const { target } = registry.info(id)!.approval!;
+      Object.assign(shown, { row: target.context, box: target.box, text: await pageText(registry, id) });
+    });
+    assert.equal(asked, true, reply.text);
+    assert.equal(reply.success, true, reply.text);
+    const labels = decision.asked[0]!.choices.map(choice => choice.label);
+    assert.equal(labels.length, 40, 'the whole page is listed, not only the view');
+    assert.equal(labels.every((label, at) => label.startsWith(`Bouton « Voir le détail » · Dossier ${at + 1} · client `)), true, JSON.stringify(labels.slice(0, 3)));
+    assert.match(shown.row ?? '', /^Dossier 33 · client \d+ Voir le détail$/, 'the PC card shows the chosen row');
+    assert.ok(shown.box && shown.box.y >= 0 && shown.box.y + shown.box.height <= 800, `the target is in the live frame: ${JSON.stringify(shown.box)}`);
+    assert.doesNotMatch(shown.text ?? '', /pos=0\b/, 'the page was already scrolled when the PC was asked');
+    assert.match(await pageText(registry, id), /effet=dossier 33\b/, 'the button of row 33 was clicked');
+  }, decision.host);
+});
+
+test('a #349 trap below the view that the decision model picks is revealed, then refused by the page check before the PC is asked', { skip }, async () => {
+  const trap = TRAPS[0]!;
+  const decision = fakeDecision(byLabel('Lire l’article 25'));
+  const watched = `<div style="height:2000px">Haut de page</div>${trap.body}<p id="out">effet=aucun</p>
+<script>document.addEventListener('click', event => { event.preventDefault(); document.getElementById('out').textContent = 'effet=clic'; }, true)</script>`;
+  await onTarget(pageUrl(watched), async ({ registry, d, id }) => {
+    const call = d.call('browser_session_click_target', { sessionId: id, intent: trap.intent, target: 'le lien vers l’article 25' });
+    const { reply, asked } = await approveShown(registry, id, call);
+    assert.equal(decision.asked.length, 1, 'the decision model was asked and picked the trap link');
+    assert.equal(asked, false, 'the PC is never asked');
+    assert.equal(reply.text, refusalFor('clic', trap.expected));
+    assert.match(await pageText(registry, id), /effet=aucun/, 'nothing was clicked');
   }, decision.host);
 });
 

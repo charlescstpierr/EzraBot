@@ -7,6 +7,7 @@ import {
 import { BROWSER_KEYS, BROWSER_VIEWPORT as VIEWPORT } from './browser-session-protocol.js';
 import { BROWSER_FRAME_MAX_BYTES as FRAME_MAX_BYTES } from './browser-session-transport.js';
 import { cdpPipe, type CdpPipe } from './cdp-pipe.js';
+import { DECISION_LIMITS } from './decision-model.js';
 import { FACT_LIMITS, NODE_JOIN, pageSignals, signalRefusal, type TargetFacts } from './page-signals.js';
 import { containerFreezeState, runPodman, type Podman, type PodmanChannel, type PodmanResult } from './sandbox.js';
 
@@ -81,10 +82,22 @@ export type PageTarget = ApprovalTarget & { ref: unknown };
 /** `facts`: what the page shows around a click or typing target, for the local rules; `null` for a scroll. */
 export type Inspected = { found: true; target: PageTarget; facts: TargetFacts | null } | { found: false; reason: string };
 export type VisibleTarget = { role: 'button' | 'link'; name: string; x: number; y: number };
-/** `context`: the text of the target's row, cut short. */
-export type ChoiceTarget = VisibleTarget & { context: string };
-/** The buttons and links in view, read in one pass. `page` is an opaque print of the page they were read on. */
-export type TargetList = { page: string; targets: ChoiceTarget[]; truncated: boolean };
+/**
+ * One button or link of the whole page. `context`: the text of its row, cut short. `index`: its place among the page's buttons
+ * and links in document order. `x, y`: its point, only when a click there would reach it now.
+ */
+export type ChoiceTarget = { role: VisibleTarget['role']; name: string; context: string; index: number }
+  & ({ inView: true; x: number; y: number } | { inView: false });
+/**
+ * The buttons and links of the whole main document, read in one pass. `page` is an opaque print of the page they were read on,
+ * scroll position included; `document` prints only its address and title.
+ */
+export type TargetList = { page: string; document: string; targets: ChoiceTarget[]; truncated: boolean };
+/** A listed target to bring into view, refused unless the page and the target are still those of the list. */
+export type RevealRequest = { document: string; index: number; name: string; context: string };
+/** The target's new point and the print of the page as it reads once revealed. */
+export type RevealedPoint = { x: number; y: number; page: string };
+export type Revealed = ({ found: true } & RevealedPoint) | { found: false; reason: string };
 export type Scrolled = { from: number; to: number; max: number; targets: VisibleTarget[]; truncated: boolean };
 /** `sent: false`: the gesture stopped before anything reached the page. */
 export type Gestured = { sent: true; scrolled?: Scrolled } | { sent: false; reason: string };
@@ -114,8 +127,10 @@ export type SessionInfo = {
 export type AgentSession = {
   navigate(url: string): Promise<SessionResult>;
   snapshot(input?: { maxBytes?: number }): Promise<SessionResult<PageText>>;
-  /** Reads the buttons and links in view, in the session's turn. Nothing reaches the page. */
+  /** Reads the buttons and links of the whole page, in the session's turn. Nothing reaches the page. */
   targets(): Promise<SessionResult<TargetList>>;
+  /** Scrolls one listed target to the centre of the view, in the session's turn, like `inspect` checks it. It never clicks or types. */
+  reveal(request: RevealRequest, signal?: AbortSignal): Promise<SessionResult<RevealedPoint>>;
   /** Reads the page in its turn and binds the request to the one node it names. Nothing reaches the page. */
   inspect(request: GestureRequest, signal?: AbortSignal): Promise<SessionResult<Proposal>>;
   /** Shows the bound node on the PC and waits for the person. `ok` carries the only token that can act. */
@@ -139,8 +154,10 @@ export type SessionPage = {
   /** One human mouse or keyboard event under a control lease. */
   input(input: PageInput): Promise<Done<void>>;
   snapshot(maxBytes: number): Promise<Done<PageText>>;
-  /** The buttons and links in view that a click would accept, with their row, in one evaluation. Changes nothing. */
+  /** The buttons and links of the whole page that a click could accept, with their row, in one evaluation. Changes nothing. */
   targets(): Promise<Done<TargetList>>;
+  /** Finds the listed target again and scrolls it to the centre of the view, or says why not. Changes only the scroll position. */
+  reveal(request: RevealRequest): Promise<Done<Revealed>>;
   screenshot(): Promise<Done<Shot>>;
   /** True once Podman confirms the container is gone. */
   close(): Promise<boolean>;
@@ -251,6 +268,11 @@ function hintProblem(hint: TargetHint): string | null {
   if (!('expect' in hint)) return null;
   const { page, name } = hint.expect;
   return page.length > 0 && page.length <= PAGE_PRINT_MAX && name.length <= NAME_MAX ? null : 'La cible attendue est invalide.';
+}
+
+function revealProblem({ document, index, name, context }: RevealRequest): string | null {
+  const fits = document.length > 0 && document.length <= PAGE_PRINT_MAX && name.length <= NAME_MAX && context.length <= CHOICE_CONTEXT_MAX;
+  return fits && Number.isInteger(index) && index >= 0 ? null : 'La cible à montrer est invalide.';
 }
 
 function requestProblem(request: GestureRequest): string | null {
@@ -807,6 +829,26 @@ export function createBrowserSessionRegistry(options: BrowserSessionRegistryOpti
 
   const targets = (session: Session) => act(session, live => live.page.targets());
 
+  /**
+   * Refused like `inspect` before and in its turn, so the view never moves while the PC shows a card, a person has the page,
+   * or the session goes to sleep. A step that times out may have scrolled: it is recorded as uncertain.
+   */
+  function reveal(session: Session, request: RevealRequest, signal?: AbortSignal): Promise<SessionResult<RevealedPoint>> {
+    const problem = revealProblem(request);
+    if (problem) return Promise.resolve(fail('bad_input', problem));
+    const blocked = approvalBlocked(session);
+    if (blocked) return Promise.resolve(blocked);
+    return act(session, async live => {
+      const late = approvalBlocked(live);
+      if (late) return late;
+      const shown = await live.page.reveal(request);
+      if (!shown.ok) return shown;
+      if (!shown.value.found) return fail('bad_target', `${shown.value.reason} Rien n’a été demandé au PC.`);
+      const { x, y, page } = shown.value;
+      return ok({ x, y, page });
+    }, 'scroll', signal);
+  }
+
   function snapshot(session: Session, input: { maxBytes?: number } = {}): Promise<SessionResult<PageText>> {
     const maxBytes = input.maxBytes ?? SNAPSHOT_BYTES;
     if (!Number.isInteger(maxBytes) || maxBytes < 1 || maxBytes > SNAPSHOT_MAX_BYTES) return Promise.resolve(fail('bad_input', `La taille d’un instantané va de 1 à ${SNAPSHOT_MAX_BYTES} octets.`));
@@ -826,6 +868,7 @@ export function createBrowserSessionRegistry(options: BrowserSessionRegistryOpti
       navigate: url => step(session => navigate(session, url)),
       snapshot: input => step(session => snapshot(session, input)),
       targets: () => step(targets),
+      reveal: (request, signal) => step(session => reveal(session, request, signal)),
       inspect: (request, signal) => step(session => inspect(session, request, signal)),
       askApproval: (proposal, signal) => step(session => ask(session, proposal, signal)),
       perform: (token, guard, signal) => step(session => perform(session, token, guard, signal)),
@@ -960,16 +1003,30 @@ const ScrollSent = z.union([
   z.object({ sent: z.literal(false), reason: z.string() }),
 ]);
 const ScrollReply = z.object({ result: z.object({ value: ScrollSent }) });
-const CHOICE_MAX = 60;
+const CHOICE_MAX = DECISION_LIMITS.maxChoices;
 const CHOICE_CONTEXT_MAX = 200;
 const PAGE_PRINT_MAX = 8_192;
+const PagePrint = z.string().min(1).max(PAGE_PRINT_MAX);
+const Listing = Shown.pick({ role: true, name: true }).extend({ context: z.string().max(CHOICE_CONTEXT_MAX), index: Position });
 const Listed = z.object({
   result: z.object({
     value: z.object({
-      page: z.string().min(1).max(PAGE_PRINT_MAX),
-      targets: z.array(Shown.extend({ context: z.string().max(CHOICE_CONTEXT_MAX) })).max(CHOICE_MAX),
+      page: PagePrint,
+      document: PagePrint,
+      targets: z.array(z.discriminatedUnion('inView', [
+        Listing.extend({ inView: z.literal(true), x: Position, y: Position }),
+        Listing.extend({ inView: z.literal(false) }),
+      ])).max(CHOICE_MAX),
       truncated: z.boolean(),
     }),
+  }),
+});
+const RevealReply = z.object({
+  result: z.object({
+    value: z.discriminatedUnion('found', [
+      z.object({ found: z.literal(true), x: Position, y: Position, page: PagePrint }),
+      z.object({ found: z.literal(false), reason: z.string() }),
+    ]),
   }),
 });
 const PagePrinted = z.object({
@@ -992,7 +1049,8 @@ const stuck = direction => {
   }
   return direction === 'down' ? (y >= max ? 'est déjà en bas' : null) : (y <= 0 ? 'est déjà en haut' : null);
 };
-const pagePrint = () => JSON.stringify([location.href, document.title, position(), step()]);`;
+const pagePrint = () => JSON.stringify([location.href, document.title, position(), step()]);
+const documentPrint = () => JSON.stringify([location.href, document.title]);`;
 
 const TARGET_CHECKS = String.raw`
 ${PAGE_CHECKS}
@@ -1002,17 +1060,25 @@ const TEXT_TYPES = new Set(['text', 'search', 'url', 'tel', 'email']);
 const isField = el => el instanceof HTMLTextAreaElement || (el instanceof HTMLInputElement && TEXT_TYPES.has(el.type));
 const shownName = el => (el.getAttribute('aria-label') || (el instanceof HTMLInputElement ? el.value : el.innerText) || el.title || '')
   .replace(/[\s\u0000-\u001f]+/g, ' ').trim().slice(0, ${NAME_MAX});
+const inMainDocument = el => el instanceof HTMLElement && el.isConnected && el.getRootNode() === document;
+const inactive = (el, action) => el.matches(':disabled') || el.closest('[inert], [aria-disabled=true]') || (action === 'type' && el.readOnly);
+const masked = el => {
+  const box = el.getBoundingClientRect();
+  return box.width < 1 || box.height < 1 || !el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true });
+};
+/** What problem() checks of a click target wherever it is on the page: everything but the view and the point. */
+const listable = el => inMainDocument(el) && el.matches(CLICKABLE) && !inactive(el, 'click') && !masked(el);
 const problem = (el, action, hint) => {
-  if (!(el instanceof HTMLElement) || !el.isConnected || el.getRootNode() !== document) return 'n’est pas dans le document principal';
+  if (!inMainDocument(el)) return 'n’est pas dans le document principal';
   if (hint.expect && (pagePrint() !== hint.expect.page || shownName(el) !== hint.expect.name)) return 'a changé pendant le choix de la cible';
   if (action === 'click' && !el.matches(CLICKABLE)) return 'n’est ni un bouton, ni un lien, ni une case pris en charge';
   if (action === 'type' && !isField(el)) return 'n’est pas un champ de texte simple';
   if (action === 'type' && /password|cc-|one-time-code/i.test(el.autocomplete)) return 'est un champ sensible : la personne le remplit elle-même';
-  if (el.matches(':disabled') || el.closest('[inert], [aria-disabled=true]') || (action === 'type' && el.readOnly)) return 'est inactif';
+  if (inactive(el, action)) return 'est inactif';
   if ('focused' in hint && document.activeElement !== el) return 'a perdu le focus';
   if ('x' in hint && !el.contains(document.elementFromPoint(hint.x, hint.y))) return 'n’est plus sous le point indiqué';
+  if (masked(el)) return 'est masqué';
   const box = el.getBoundingClientRect();
-  if (box.width < 1 || box.height < 1 || !el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) return 'est masqué';
   const x = box.left + box.width / 2;
   const y = box.top + box.height / 2;
   if (x < 0 || y < 0 || x >= innerWidth || y >= innerHeight) return 'est hors de la vue : faites d’abord défiler la page';
@@ -1312,20 +1378,46 @@ if (to === from) return { sent: false, reason: 'n’a pas bougé' };
 return { sent: true, scrolled: { from, to, max, ...visible(y => (to > from ? y >= innerHeight - (to - from) : y < from - to)) } };
 }`;
 
-/** The buttons and links a click would accept in view, with their row, then the print of the page they were read on. */
+/**
+ * The buttons and links of the whole page that a click could accept, in document order, with their row and their place among
+ * BUTTONS_AND_LINKS. A target gets its point only when a click there reaches it now. Then the prints of the page they were read on.
+ */
 const CHOICES = `(() => {
 ${TARGET_CHECKS}
 const targets = [];
-for (const el of document.querySelectorAll(BUTTONS_AND_LINKS)) {
+const listed = truncated => ({ page: pagePrint(), document: documentPrint(), targets, truncated });
+const all = document.querySelectorAll(BUTTONS_AND_LINKS);
+for (let index = 0; index < all.length; index += 1) {
+  const el = all[index];
+  if (!listable(el)) continue;
+  if (targets.length === ${CHOICE_MAX}) return listed(true);
   const box = el.getBoundingClientRect();
   const x = Math.round(box.left + box.width / 2);
   const y = Math.round(box.top + box.height / 2);
-  if (x < 0 || y < 0 || x >= innerWidth || y >= innerHeight || problem(el, 'click', { x, y })) continue;
-  if (targets.length === ${CHOICE_MAX}) return { page: pagePrint(), targets, truncated: true };
-  const role = el.matches('a[href]') ? 'link' : 'button';
-  targets.push({ role, name: shownName(el), x, y, context: context(el).slice(0, ${CHOICE_CONTEXT_MAX}) });
+  const target = { role: el.matches('a[href]') ? 'link' : 'button', name: shownName(el), context: context(el).slice(0, ${CHOICE_CONTEXT_MAX}), index };
+  const reached = x >= 0 && y >= 0 && x < innerWidth && y < innerHeight && !problem(el, 'click', { x, y });
+  targets.push(reached ? { ...target, inView: true, x, y } : { ...target, inView: false });
 }
-return { page: pagePrint(), targets, truncated: false };
+return listed(false);
+})()`;
+
+/**
+ * Finds a listed target again by its place, refuses it if the page or the target changed since the list, then scrolls it to the
+ * centre of the view. Nothing else on the page moves: no click, no focus, no typing.
+ */
+const revealScript = (request: RevealRequest) => `(() => {
+${TARGET_CHECKS}
+const request = ${JSON.stringify(request)};
+if (documentPrint() !== request.document) return { found: false, reason: 'La page a changé pendant le choix de la cible.' };
+const el = document.querySelectorAll(BUTTONS_AND_LINKS)[request.index];
+const same = el && listable(el) && shownName(el) === request.name && context(el).slice(0, ${CHOICE_CONTEXT_MAX}) === request.context;
+if (!same) return { found: false, reason: 'L’élément a changé pendant le choix de la cible.' };
+el.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
+const box = el.getBoundingClientRect();
+const x = Math.round(box.left + box.width / 2);
+const y = Math.round(box.top + box.height / 2);
+if (x < 0 || y < 0 || x >= innerWidth || y >= innerHeight) return { found: false, reason: 'L’élément reste hors de la vue après le défilement.' };
+return { found: true, x, y, page: pagePrint() };
 })()`;
 
 type NodeRef = { request: GestureRequest; backendNodeId: number; contextId: number; print: string; role: string; name: string };
@@ -1382,6 +1474,11 @@ async function bindNode(send: Send, frameId: string, refs: WeakMap<object, NodeR
 async function listTargets(send: Send, frameId: string): Promise<TargetList> {
   const { executionContextId: contextId } = expect(World, await send('Page.createIsolatedWorld', { frameId, worldName: 'mino-geste' }));
   return expect(Listed, await send('Runtime.evaluate', { expression: CHOICES, contextId, returnByValue: true })).result.value;
+}
+
+async function revealTarget(send: Send, frameId: string, request: RevealRequest): Promise<Revealed> {
+  const { executionContextId: contextId } = expect(World, await send('Page.createIsolatedWorld', { frameId, worldName: 'mino-geste' }));
+  return expect(RevealReply, await send('Runtime.evaluate', { expression: revealScript(request), contextId, returnByValue: true })).result.value;
 }
 
 async function actOnNode(send: Send, refs: WeakMap<object, NodeRef>, target: PageTarget, request: GestureRequest, go: FinalGuard): Promise<Gestured> {
@@ -1475,6 +1572,7 @@ export function podmanSessionDriver(options: PodmanSessionDriverOptions): Sessio
       }),
       inspect: request => guarded(send => bindNode(send, frameId, refs, request)),
       targets: () => guarded(send => listTargets(send, frameId)),
+      reveal: request => guarded(send => revealTarget(send, frameId, request)),
       gesture: (target, request, go) => guarded((send, expired) => actOnNode(send, refs, target, request, () => !expired() && go())),
       input: input => guarded(async send => {
         if (input.kind === 'text') return void await send('Input.insertText', { text: input.text });

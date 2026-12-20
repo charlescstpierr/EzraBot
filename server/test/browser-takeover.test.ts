@@ -13,7 +13,7 @@ import {
 import { createBrowserSessionHttpHandler } from '../src/browser-session-http.js';
 import type { BrowserSessionReply } from '../src/browser-session-protocol.js';
 import type { Podman, PodmanChannel, PodmanResult } from '../src/sandbox.js';
-import { NOT_SENT, approvedGesture, askClick, bindAny, noTargets } from './fixtures/fake-session-driver.js';
+import { NOT_SENT, approvedGesture, askClick, bindAny, noReveal, noTargets } from './fixtures/fake-session-driver.js';
 
 const CSRF = 'csrf-test-token';
 const PUBLIC: Lookup = async () => [{ address: '93.184.215.14', family: 4 }];
@@ -53,6 +53,7 @@ function fakeDriver(options: { hold?: Promise<void>; clickTimesOut?: boolean; re
         input: async input => { calls.push(`input ${JSON.stringify(input)}`); return { ok: true, value: undefined }; },
         snapshot: async () => { calls.push('snapshot'); return { ok: true, value: { url: 'https://example.com/', text: 'après la main', truncated: false } }; },
         targets: noTargets,
+        reveal: noReveal,
         screenshot: async () => ({ ok: true, value: { png: PNG_MAGIC, width: 1, height: 1 } }),
         close: async () => { calls.push(`close ${containerName}`); return !options.removalFailed; },
       };
