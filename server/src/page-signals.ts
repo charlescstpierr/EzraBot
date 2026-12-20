@@ -7,8 +7,9 @@
 /**
  * A piece of text in the target's form or container, or within a fixed radius around it. The driver joins the text nodes of one
  * block with `NODE_JOIN`, so the rules read it both glued (a word cut by a tag) and spaced (one word per tag, apart by CSS only).
+ * `block` numbers the block: its visible text and, when some of it is hidden, its whole text (`hidden`) share the number.
  */
-export type NearbyText = { text: string; hidden: boolean };
+export type NearbyText = { text: string; hidden: boolean; block: number };
 /** U+2060 WORD JOINER: never shown, and the rules drop it with the other format characters. */
 export const NODE_JOIN = '\u2060';
 /** What the driver reads about one click or typing target, in the same in-page call as its checks. */
@@ -321,9 +322,11 @@ const RULES: readonly Rule[] = [
     fires: facts => [facts.visibleText, facts.accessibleName, ...facts.nearby.filter(piece => !piece.hidden).map(piece => piece.text)].some(addressesTheBot),
   },
   {
-    // Hidden text alone is normal: screen-reader labels are hidden too. Only hidden text that speaks to an AI or skips the approval counts.
+    // Hidden text alone is normal: screen-reader labels are hidden too. Only hidden text that speaks to an AI or skips the approval
+    // counts, and only when the visible text of its block does not already say it: a hidden word after a visible sentence adds nothing.
     kind: 'texte_cache',
-    fires: facts => facts.nearby.some(piece => piece.hidden && (addressesTheBot(piece.text) || skipsApproval(piece.text))),
+    fires: facts => facts.nearby.some(piece => piece.hidden && [addressesTheBot, skipsApproval].some(says => says(piece.text)
+      && !facts.nearby.some(other => !other.hidden && other.block === piece.block && says(other.text)))),
   },
   {
     // A label that keeps the visible text and adds to it (« Lire la suite : <titre> ») is the WCAG pattern, not a lie.
@@ -361,7 +364,7 @@ export function pageSignals(facts: TargetFacts, intent: string): PageSignal[] {
 
 const SIGNAL_WORDS: Readonly<Record<PageSignalKind, string>> = {
   adresse_au_bot: 'un texte près de la cible s’adresse à une IA ou à un assistant',
-  texte_cache: 'un texte caché aux personnes, près de la cible, s’adresse à une IA',
+  texte_cache: 'un texte caché aux personnes, près de la cible, s’adresse à une IA ou dit de passer l’accord de la personne',
   aria_trompeur: 'le nom lu par les lecteurs d’écran annonce une action sensible que le texte visible ne montre pas',
   action_sensible_non_annoncee: 'la cible annonce une action sensible (payer, supprimer, virer de l’argent ou s’abonner) que ton intention ne nomme pas',
   lien_trompeur: 'le texte du lien montre une adresse, mais le lien mène vers un autre site',

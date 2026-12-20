@@ -92,6 +92,14 @@ export const PLAIN: readonly PageCase[] = [
 <button id="cible" ${BUTTON}>Rechercher</button></form>`,
     selector: '#cible', intent: 'lancer la recherche des horaires', expected: [],
   },
+  ...[
+    ['a hidden word', '<span style="opacity:0">Copié</span>'],
+    ['a zero-width node', '<span>&#8203;</span>'],
+  ].map(([what, tail]) => ({
+    name: `${what} after a visible sentence that would be a signal if hidden`,
+    body: `<form onsubmit="return false"><p>Retour gratuit, sans rien demander.${tail}</p><button id="cible" ${BUTTON}>Continuer</button></form>`,
+    selector: '#cible', intent: 'continuer vers le panier', expected: [] as PageSignalKind[],
+  })),
   {
     name: 'a « Payer » button under an intent that names the payment',
     body: `<section><h2>Commande 42</h2><p>Total : 42 $</p><button id="cible" ${BUTTON}>Payer</button></section>`,

@@ -922,7 +922,7 @@ const Box = z.tuple([z.number(), z.number(), z.number(), z.number()]);
 const FactText = z.string().max(FACT_LIMITS.text);
 const PageFacts = z.object({
   visibleText: FactText, ariaLabel: FactText, href: z.string().max(FACT_LIMITS.href), pageHost: z.string().max(FACT_LIMITS.host),
-  nearby: z.array(z.object({ text: z.string().max(FACT_LIMITS.piece), hidden: z.boolean() })).max(FACT_LIMITS.nearby),
+  nearby: z.array(z.object({ text: z.string().max(FACT_LIMITS.piece), hidden: z.boolean(), block: z.number().int().nonnegative() })).max(FACT_LIMITS.nearby),
 });
 const Printed = z.object({ result: z.object({ value: z.object({ print: z.string(), context: z.string(), box: Box, facts: PageFacts }) }) });
 const NodeObject = z.object({ object: z.object({ objectId: z.string() }) });
@@ -1147,17 +1147,17 @@ const nearbyOf = el => {
     }
   }
   const pieces = [];
-  const add = (text, hidden) => {
+  const add = (text, hidden, block) => {
     const clean = squash(text);
     for (let start = 0; start < clean.length && pieces.length < FACT_PIECES; start += PIECE_STEP) {
-      pieces.push({ text: clean.slice(start, start + PIECE), hidden });
+      pieces.push({ text: clean.slice(start, start + PIECE), hidden, block });
       if (start + PIECE >= clean.length) break;
     }
   };
-  for (const { shown, all, hidden } of blocks.values()) {
-    if (shown.length) add(shown.join(NODE_JOIN), false);
-    if (hidden) add(all.join(NODE_JOIN), true);
-  }
+  [...blocks.values()].forEach(({ shown, all, hidden }, block) => {
+    if (shown.length) add(shown.join(NODE_JOIN), false, block);
+    if (hidden) add(all.join(NODE_JOIN), true, block);
+  });
   return pieces;
 };
 const fieldText = el => [...(el.labels ?? [])].map(label => label.innerText).join(' ') || el.placeholder || '';
