@@ -998,7 +998,12 @@ const PageFacts = z.object({
   nearby: z.array(z.object({ text: z.string().max(FACT_LIMITS.piece), hidden: z.boolean(), block: z.number().int().nonnegative() }))
     .max(FACT_LIMITS.nearby + FACT_LIMITS.whole),
 });
-const Printed = z.object({ result: z.object({ value: z.object({ print: z.string(), context: z.string(), box: Box, facts: PageFacts }) }) });
+/** How far above a target its row may be: the containers a chosen target's row is read from, smallest first. */
+const ROW_DEPTH = 6;
+/** `depth`: how far above the target the row the card shows sits, 0 when the card shows `context`. */
+const Printed = z.object({
+  result: z.object({ value: z.object({ print: z.string(), depth: z.number().int().min(0).max(ROW_DEPTH), context: z.string(), box: Box, facts: PageFacts }) }),
+});
 const FactsRead = z.object({ result: z.object({ value: PageFacts }) });
 /** The roles Chromium gives the elements a click may bind to. */
 const CLICK_ROLES: readonly string[] = ['button', 'link', 'checkbox', 'radio', 'DisclosureTriangle', 'switch'];
@@ -1112,7 +1117,14 @@ const problem = (el, action, hint) => {
   return hit && (hit === el || el.contains(hit)) ? null : 'est couvert par un autre élément';
 };
 const ROW = 'tr, li, [role=row], [role=listitem], fieldset, dialog, [role=dialog], article, form, section';
-const context = el => ((el.closest(ROW) ?? el.parentElement)?.innerText ?? '').replace(/\s+/g, ' ').trim();
+const textOf = node => (node?.innerText ?? '').replace(/\s+/g, ' ').trim();
+const context = el => textOf(el.closest(ROW) ?? el.parentElement);
+/** The text of the container 'depth' steps above the target, where the PC card read a chosen target's row; null for 0. */
+const rowAbove = (el, depth) => {
+  let node = el;
+  for (let step = 0; step < depth && node; step += 1) node = node.parentElement;
+  return depth ? textOf(node) : null;
+};
 const zone = el => { const box = el.getBoundingClientRect(); return [box.left, box.top, box.width, box.height].map(Math.round); };
 const labelText = el => {
   if (el instanceof HTMLInputElement) return ['button', 'submit', 'reset'].includes(el.type) ? el.value : '';
@@ -1135,10 +1147,10 @@ const labels = el => {
   const named = (el.getAttribute('aria-labelledby') ?? '').split(/\s+/).filter(Boolean).map(id => document.getElementById(id));
   return [...(el.labels ?? []), ...named].map(label => label && [label.innerText, label.textContent, label.getAttribute('aria-label')]);
 };
-const print = el => JSON.stringify([
+const print = (el, depth) => JSON.stringify([
   location.href, el.tagName, attribute(el, 'type'), el.id, attribute(el, 'name'), attribute(el, 'aria-label'), attribute(el, 'href'),
   el.href, el.target, el.autocomplete, submission(el), attribute(el, 'aria-labelledby'), attribute(el, 'role'),
-  labels(el), el.title, el.placeholder, labelText(el), el instanceof HTMLInputElement ? el.checked : null, context(el), zone(el),
+  labels(el), el.title, el.placeholder, labelText(el), el instanceof HTMLInputElement ? el.checked : null, context(el), rowAbove(el, depth), zone(el),
 ]);`;
 
 const resolveScript = (action: 'click' | 'type', hint: TargetHint) => `(() => {
@@ -1340,9 +1352,8 @@ const facts = el => ({
 
 /** What tells a listed target apart for the decision model: its row, its landmark and the heading before it. */
 const CHOICE_WORDS = String.raw`
-const ROW_DEPTH = 6;
+const ROW_DEPTH = ${ROW_DEPTH};
 const HEADING_TRIES = 20;
-const textOf = node => (node.innerText ?? '').replace(/\s+/g, ' ').trim();
 /** The containers of a target up to ROW_DEPTH, smallest first. None holds another of its peers, or, with no peer, another button or link. */
 const containers = (el, peers) => {
   const found = [];
@@ -1352,12 +1363,22 @@ const containers = (el, peers) => {
   }
   return found;
 };
-/** For the targets of one name, the row of each: the smallest text around it that no other of them has around it, else the largest. */
+/**
+ * For the targets of one name, the row of each: the smallest text around it that no other of them has around it, else the largest,
+ * else null. With its text, the row keeps its depth: how many steps above the target its container sits.
+ */
 const rowsOf = (peers, name) => {
-  const chains = peers.map(el => [...new Set(containers(el, peers).map(textOf))].filter(text => text !== name));
+  const chains = peers.map(el => {
+    const seen = new Set();
+    return containers(el, peers).map((node, at) => ({ text: textOf(node), depth: at + 1 })).filter(({ text }) => {
+      if (text === name || seen.has(text)) return false;
+      seen.add(text);
+      return true;
+    });
+  });
   const count = new Map();
-  for (const text of chains.flat()) count.set(text, (count.get(text) ?? 0) + 1);
-  return new Map(peers.map((el, at) => [el, (chains[at].find(text => count.get(text) === 1) ?? chains[at].at(-1) ?? '').slice(0, ${ROW_MAX})]));
+  for (const { text } of chains.flat()) count.set(text, (count.get(text) ?? 0) + 1);
+  return new Map(peers.map((el, at) => [el, chains[at].find(({ text }) => count.get(text) === 1) ?? chains[at].at(-1) ?? null]));
 };
 const LANDMARKS = [
   ['nav, [role=navigation]', 'menu'], ['main, [role=main]', 'contenu'], ['header, [role=banner]', 'en-tête'], ['footer, [role=contentinfo]', 'pied de page'],
@@ -1400,7 +1421,10 @@ const headingOf = (el, landmark, headings) => {
   return heading ? textOf(heading).slice(0, ${HEADING_MAX}) : '';
 };`;
 
-/** For a chosen target, the PC card shows the row that told it apart from the others of its name. */
+/**
+ * For a chosen target, the PC card shows the row that told it apart from the others of its name. The print keeps the text of
+ * that same container, so the gesture refuses the click if it changes, as it does for `context`.
+ */
 const PRINT_TARGET = `function (action, hint) {
 ${TARGET_CHECKS}
 ${TARGET_FACTS}
@@ -1411,12 +1435,14 @@ const chosenRow = () => {
   const peers = [...document.querySelectorAll(BUTTONS_AND_LINKS)].filter(el => el === this || (shownName(el) === name && choosable(el)));
   return rowsOf(peers, name).get(this);
 };
-return { print: print(this), context: (hint.expect && chosenRow()) || context(this), box: zone(this), facts: facts(this) };
+const row = hint.expect ? chosenRow() : null;
+const depth = row?.text ? row.depth : 0;
+return { print: print(this, depth), depth, context: depth ? row.text.slice(0, ${ROW_MAX}) : context(this), box: zone(this), facts: facts(this) };
 }`;
 
-const GESTURE = `function (expected, action, text, hint) {
+const GESTURE = `function (expected, action, text, hint, depth) {
 ${TARGET_CHECKS}
-const changed = () => problem(this, action, hint) ?? (print(this) === expected ? null : 'a changé depuis la demande au PC');
+const changed = () => problem(this, action, hint) ?? (print(this, depth) === expected ? null : 'a changé depuis la demande au PC');
 const why = changed();
 if (why) return { sent: false, reason: why };
 if (action === 'click') {
@@ -1508,7 +1534,8 @@ const targets = reached.concat(others).slice(0, ${CHOICE_MAX}).map(({ el, name, 
   const link = el.matches('a[href]');
   const landmark = landmarkOf(el);
   return {
-    role: link ? 'link' : 'button', name, row: rows.get(name).get(el), zone: landmark.words, heading: headingOf(el, landmark.node, headings),
+    role: link ? 'link' : 'button', name, row: rows.get(name).get(el)?.text.slice(0, ${ROW_MAX}) ?? '',
+    zone: landmark.words, heading: headingOf(el, landmark.node, headings),
     href: link && el.href.length <= ${HREF_MAX} ? el.href : null, ...place,
   };
 });
@@ -1568,7 +1595,8 @@ const why = problem(this, 'click', {});
 return why ? { found: false, reason: 'L’élément ' + why + ' après la mise en vue.' } : { found: true, x, y };
 }`;
 
-type NodeRef = { request: GestureRequest; backendNodeId: number; contextId: number; print: string; role: string; name: string };
+/** `depth`: where the row the PC card showed sits above the node, which the gesture reads again; 0 for none. */
+type NodeRef = { request: GestureRequest; backendNodeId: number; contextId: number; print: string; depth: number; role: string; name: string };
 
 type Send = (method: string, params?: Record<string, unknown>) => Promise<unknown>;
 
@@ -1592,7 +1620,7 @@ async function bindPage(
   const { print, context, box: [x, y, width, height] } = read;
   const name = read.name.replace(/\s+/g, ' ').trim();
   const ref = {};
-  refs.set(ref, { request, backendNodeId, contextId, print, role: 'document', name });
+  refs.set(ref, { request, backendNodeId, contextId, print, depth: 0, role: 'document', name });
   return { found: true, target: { role: 'document', name, context, box: { x, y, width, height }, ref }, facts: null };
 }
 
@@ -1609,12 +1637,12 @@ async function bindNode(send: Send, frameId: string, refs: WeakMap<object, NodeR
   if (Threw.safeParse(printed).success) return { found: false, reason: 'La vérification de la page a échoué.' };
   const checked = Printed.safeParse(printed);
   if (!checked.success) return { found: false, reason: 'La cible a changé pendant la vérification.' };
-  const { print, context, box: [x, y, width, height], facts } = checked.data.result.value;
+  const { print, depth, context, box: [x, y, width, height], facts } = checked.data.result.value;
   const { role, name } = await roleAndName(send, backendNodeId);
   const allowed: readonly string[] = request.action === 'type' ? ['textbox', 'searchbox', 'combobox'] : CLICK_ROLES;
   if (!allowed.includes(role)) return { found: false, reason: UNSUPPORTED_ROLE };
   const ref = {};
-  refs.set(ref, { request, backendNodeId, contextId, print, role, name });
+  refs.set(ref, { request, backendNodeId, contextId, print, depth, role, name });
   const target = { role, name, context, box: { x, y, width, height }, ref };
   return { found: true, target, facts: { ...facts, role, accessibleName: name.slice(0, FACT_LIMITS.text) } };
 }
@@ -1660,7 +1688,9 @@ async function actOnNode(send: Send, refs: WeakMap<object, NodeRef>, target: Pag
   if (!go()) return { sent: false, reason: 'n’est plus autorisée' };
   const sent = send('Runtime.callFunctionOn', {
     objectId: node.object.objectId, functionDeclaration: GESTURE, returnByValue: true,
-    arguments: [{ value: ref.print }, { value: request.action }, { value: request.action === 'type' ? request.text : '' }, { value: request.hint }],
+    arguments: [
+      { value: ref.print }, { value: request.action }, { value: request.action === 'type' ? request.text : '' }, { value: request.hint }, { value: ref.depth },
+    ],
   });
   return expect(GestureReply, await sent).result.value;
 }

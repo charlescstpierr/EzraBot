@@ -2051,6 +2051,36 @@ test('two « Réserver » in boxes with no row tag: each label holds the smalles
   }, decision.host);
 });
 
+/** BOXES in `wrapper`, where the page renames the chosen departure 3 s after it opens when `renamed`. */
+const boxes = (wrapper: 'div' | 'section', renamed: boolean) => BOXES.replace('<section>', `<${wrapper}>`).replace('</section>', `</${wrapper}>`)
+  .replace('<span>Départ 7 h 02</span>', '<span id="heure">Départ 7 h 02</span>')
+  + (renamed ? '<script>setTimeout(() => { document.getElementById(\'heure\').textContent = \'Départ 9 h 15\'; }, 3000)</script>' : '');
+
+for (const [wrapper, renamed] of [['div', true], ['section', true], ['div', false]] as const) {
+  test(`the row the PC card shows in a ${wrapper} is checked again at the click: ${renamed ? 'a departure renamed after the card refuses it' : 'an unchanged row gets it'}`, { skip }, async () => {
+    const decision = fakeDecision(byLabel('7 h 02'));
+    await onTarget(page(boxes(wrapper, renamed)), async ({ registry, d, id }) => {
+      let row = '';
+      const { reply, asked } = await approveShown(registry, id, d.call('browser_session_click_target', { ...CLICK_TARGET, sessionId: id }), async () => {
+        row = registry.info(id)!.approval!.target.context;
+        for (let tries = 0; renamed && tries < 100 && !/9 h 15/.test(await pageText(registry, id)); tries += 1) await tick(100);
+      });
+      assert.equal(asked, true, reply.text);
+      assert.equal(row, 'Départ 7 h 02 Places Réserver', 'the PC card shows the departure');
+      const text = await pageText(registry, id);
+      if (renamed) {
+        assert.match(text, /Départ 9 h 15/);
+        assert.equal(reply.success, false, reply.text);
+        assert.match(reply.text, /a changé depuis la demande au PC/);
+        assert.match(text, /effet=aucun/, 'the click approved for 7 h 02 never books 9 h 15');
+      } else {
+        assert.equal(reply.success, true, reply.text);
+        assert.match(text, /effet=7 h 02/);
+      }
+    }, decision.host);
+  });
+}
+
 test('two « Réserver » that nothing on a real page tells apart are refused with the relevé: no card, no click, and no row that holds both', { skip }, async () => {
   const decision = fakeDecision(byLabel('Réserver'));
   const body = `<main><div><button style="width:200px;height:50px" onclick="out('un')">Réserver</button></div>
