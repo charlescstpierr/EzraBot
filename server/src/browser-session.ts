@@ -101,8 +101,11 @@ export type ChoiceTarget = { role: VisibleTarget['role']; name: string; row: str
 export type TargetList = { url: string | null; targets: ChoiceTarget[]; truncated: boolean };
 /** The target's point once in view. */
 export type RevealedPoint = { x: number; y: number };
-/** `refused`: the page check could not pass, as when the page broke the reading of what surrounds the target. */
-export type Revealed = ({ found: true } & RevealedPoint) | { found: false; reason: string; refused?: true };
+/**
+ * `refused`: the page check could not pass, as when the page broke the reading of what surrounds the target.
+ * `moved`: the view moved before the refusal.
+ */
+export type Revealed = ({ found: true } & RevealedPoint) | { found: false; reason: string; refused?: true; moved?: true };
 /** Called once the target is found and before the view moves, with what surrounds the target. False stops the reveal there. */
 export type RevealVet = (facts: TargetFacts) => boolean;
 export type Scrolled = { from: number; to: number; max: number; targets: VisibleTarget[]; truncated: boolean };
@@ -858,7 +861,8 @@ export function createBrowserSessionRegistry(options: BrowserSessionRegistryOpti
       if (!shown.ok) return shown;
       if (vetted.refusal) return vetted.refusal;
       if (shown.value.found) return ok({ x: shown.value.x, y: shown.value.y });
-      return fail(shown.value.refused ? 'bad_target' : 'stale_target', `${shown.value.reason} Rien n’a été demandé au PC.`);
+      // A refusal after the view moved reached the page: it counts as a refused gesture, as a page check does.
+      return fail(shown.value.refused || shown.value.moved ? 'bad_target' : 'stale_target', `${shown.value.reason} Rien n’a été demandé au PC.`);
     }, 'scroll', signal);
   }
 
@@ -1051,8 +1055,9 @@ const Listed = z.object({
 });
 const RevealReply = z.object({
   result: z.object({
-    value: z.discriminatedUnion('found', [
+    value: z.union([
       z.object({ found: z.literal(true), x: Position, y: Position }),
+      z.object({ found: z.literal(false), reason: z.string(), moved: z.literal(true) }),
       z.object({ found: z.literal(false), reason: z.string() }),
     ]),
   }),
@@ -1561,7 +1566,8 @@ return facts(this);
 /**
  * Brings the target to the middle of the view. Only the document scrolls, vertically, unless the target sits off the view across,
  * or out of sight inside a zone that scrolls: then `scrollIntoView` moves those too. Refused unless a click at its new middle reaches
- * the target, as `problem` checks it. Nothing else on the page moves: no click, no focus, no typing.
+ * the target, as `problem` checks it; such a refusal says if the view or a zone moved before it. Nothing else on the page moves:
+ * no click, no focus, no typing.
  */
 const REVEAL = String.raw`function (request) {
 ${TARGET_CHECKS}
@@ -1579,6 +1585,14 @@ const hiddenInside = el => {
 };
 const same = location.href === request.url && choosable(this) && shownName(this) === request.name;
 if (!same) return { found: false, reason: 'L’élément a changé pendant le choix de la cible.' };
+/** Where the view and each container of the target stand: a refusal says if any of them moved. */
+const spots = () => {
+  const all = [scrollX, scrollY];
+  for (let node = this.parentElement; node; node = node.parentElement) all.push(node.scrollLeft, node.scrollTop);
+  return all.join();
+};
+const start = spots();
+const refuse = reason => (spots() === start ? { found: false, reason } : { found: false, reason, moved: true });
 const before = this.getBoundingClientRect();
 const across = before.left + before.width / 2;
 if (across >= 0 && across < innerWidth && !hiddenInside(this)) {
@@ -1589,10 +1603,10 @@ if (across >= 0 && across < innerWidth && !hiddenInside(this)) {
 const box = this.getBoundingClientRect();
 const x = Math.round(box.left + box.width / 2);
 const y = Math.round(box.top + box.height / 2);
-if (x < 0 || y < 0 || x >= innerWidth || y >= innerHeight) return { found: false, reason: 'L’élément reste hors de la vue après le défilement.' };
+if (x < 0 || y < 0 || x >= innerWidth || y >= innerHeight) return refuse('L’élément reste hors de la vue après le défilement.');
 // As for any click: a click at its middle must reach it, not a bar or a layer over it.
 const why = problem(this, 'click', {});
-return why ? { found: false, reason: 'L’élément ' + why + ' après la mise en vue.' } : { found: true, x, y };
+return why ? refuse('L’élément ' + why + ' après la mise en vue.') : { found: true, x, y };
 }`;
 
 /** `depth`: where the row the PC card showed sits above the node, which the gesture reads again; 0 for none. */

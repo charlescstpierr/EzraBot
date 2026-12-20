@@ -672,6 +672,7 @@ const BELOW: TargetList = {
   targets: [LISTED.targets[0]!, { ...ROW, name: 'Réserver', row: 'Départ 7 h 02 Réserver', index: 37, inView: false }],
 };
 const NOTHING_ASKED = 'Rien n’a été fait et rien n’a été demandé au PC.';
+const BLOCKED_NAVIGATION = 'Navigation refusée après un geste refusé ou encore en attente. Demandez une nouvelle instruction sur le PC.';
 /** The two « Réserver » of LISTED with the same row: the decision model cannot tell them apart. */
 const TWINS: TargetList = { ...LISTED, targets: [{ ...LISTED.targets[0]!, row: LISTED.targets[1]!.row }, ...LISTED.targets.slice(1)] };
 const AMBIGUOUS = 'Plusieurs cibles de la page ont la description que le modèle de décision a choisie : il ne peut pas les distinguer.';
@@ -844,7 +845,7 @@ test('an abstention, each failure and a model removed mid-turn refuse the click:
 test('a click_target that stops before any PC card leaves the turn free to navigate; a click the PC refuses still blocks it', async () => {
   let next: DecisionOutcome = { kind: 'abstained', model: 'fake', ms: 1 };
   const decision = fakeDecision(request => (next.kind === 'chosen' ? byLabel('7 h 02')(request) : next));
-  const page: { targets: TargetList } = { targets: LISTED };
+  const page: { targets: TargetList; reveal?: (request: ExpectedTarget) => Revealed } = { targets: LISTED };
   const fake = fakeDriver(page);
   const { registry, bridge } = wired(fake, {}, decision.host);
   const d = desk(registry, bridge);
@@ -875,6 +876,13 @@ test('a click_target that stops before any PC card leaves the turn free to navig
       assert.equal(await navigates(), true, `${what} asked nothing of the PC: the turn may still navigate`);
     }
     next = { kind: 'chosen', ref: '', confidence: 0.93, model: 'fake', ms: 1 };
+    page.targets = BELOW;
+    page.reveal = () => ({ found: false, reason: 'L’élément est couvert par un autre élément après la mise en vue.', moved: true });
+    const covered = turn();
+    assert.equal((await covered.call('browser_session_click_target', CLICK_TARGET)).text,
+      'Refus (clic) : L’élément est couvert par un autre élément après la mise en vue. Rien n’a été demandé au PC.');
+    assert.equal(await covered.navigates(), false, 'a reveal refused after the view moved blocks the navigation, as a failed reveal does');
+    delete page.reveal;
     page.targets = LISTED;
     const { call, navigates } = turn();
     const clicking = call('browser_session_click_target', CLICK_TARGET);
@@ -1950,7 +1958,11 @@ test('a target that a fixed « Réserver » bar covers once in view is refused b
     const { reply, asked } = await approveShown(registry, id, d.call('browser_session_click_target', { ...CLICK_TARGET, sessionId: id }));
     assert.equal(asked, false, 'the PC is never shown the bar in place of the chosen row');
     assert.equal(reply.text, 'Refus (clic) : L’élément est couvert par un autre élément après la mise en vue. Rien n’a été demandé au PC.');
-    assert.match(await pageText(registry, id), /effet=aucun/);
+    const text = await pageText(registry, id);
+    assert.match(text, /effet=aucun/);
+    assert.match(text, /Départ 7 h 02/);
+    const navigated = await d.call('browser_session_navigate', { sessionId: id, url: 'https://example.com/' });
+    assert.equal(navigated.text, BLOCKED_NAVIGATION, 'the view moved before the refusal: the turn may no longer navigate, as after a failed reveal');
   }, decision.host);
 });
 
