@@ -4,10 +4,7 @@ const botList = (page: Page) =>
   page.getByRole("list", { name: "Bots", exact: true });
 async function openBots(page: Page, width: number) {
   if (width < 701)
-    await page
-      .getByRole("navigation", { name: "Onglets" })
-      .getByRole("button", { name: "Plus, toutes les pages" })
-      .click();
+    await page.getByRole("button", { name: "Ouvrir le menu" }).click();
   await page
     .getByRole("button", { name: "Bots", exact: true })
     .filter({ visible: true })

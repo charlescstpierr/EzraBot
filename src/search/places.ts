@@ -11,21 +11,22 @@ export type Result = {
   passage?: true;
 };
 
+/** « Fil », as in the menu: the last Bot spoken to, else Mino, else the Bots page. */
 function home(view: AppView): Route {
-  if (view.bots.some((bot) => bot.id === "mino"))
-    return { page: "chat", botId: "mino" };
-  return view.activeBotId
-    ? { page: "chat", botId: view.activeBotId }
-    : { page: "characters" };
+  const bot =
+    view.bots.find((b) => b.id === view.activeBotId) ??
+    view.bots.find((b) => b.id === "mino");
+  return bot ? { page: "chat", botId: bot.id } : { page: "characters" };
 }
 
 const PLACES: { label: string; route: (view: AppView) => Route }[] = [
-  { label: "Conversation", route: home },
+  { label: "Fil", route: home },
   { label: "À votre tour", route: () => ({ page: "inbox" }) },
   { label: "Missions", route: () => ({ page: "missions" }) },
-  { label: "Projets", route: () => ({ page: "projects" }) },
-  { label: "Tous mes résultats", route: () => ({ page: "results" }) },
   { label: "Carnet", route: () => ({ page: "carnet" }) },
+  { label: "Résultats", route: () => ({ page: "results" }) },
+  { label: "Projets", route: () => ({ page: "projects" }) },
+  { label: "Routines", route: () => ({ page: "routines" }) },
   {
     label: "Bots",
     route: (view) => ({
@@ -33,7 +34,6 @@ const PLACES: { label: string; route: (view: AppView) => Route }[] = [
       botId: view.activeBotId || undefined,
     }),
   },
-  { label: "Routines", route: () => ({ page: "routines" }) },
   { label: "Navigateur des Bots", route: () => ({ page: "browser" }) },
 ];
 

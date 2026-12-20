@@ -1,14 +1,8 @@
 import { test, expect } from "@playwright/test";
 
-const TABS = [
-  "Fil, Conversation",
-  "À toi, À votre tour",
-  "Missions",
-  "Tous mes résultats",
-  "Plus, toutes les pages",
-];
+const TABS = ["Fil", "À votre tour", "Missions", "Carnet", "Résultats"];
 
-test("la barre d’onglets n’existe que sur téléphone, ouvre chaque page à la souris et au clavier, et s’efface sous le menu ou sur un écran bas", async ({
+test("la pilule d’onglets n’existe que sur téléphone, ouvre chaque page à la souris et au clavier, et s’efface sur un écran bas", async ({
   page,
 }) => {
   // On a computer the left menu is enough.
@@ -26,19 +20,22 @@ test("la barre d’onglets n’existe que sur téléphone, ouvre chaque page à 
     await expect(bar.getByRole("button").nth(index)).toHaveAccessibleName(
       new RegExp(`^${name}(, \\d+ en attente)?$`),
     );
-  // The bar sits under the composer, at the foot of the screen.
+  // The pill floats under the composer, inside the screen's side margins.
   const composer = await page.locator(".ez-chat-composer").boundingBox();
   const tabs = await bar.boundingBox();
   expect(tabs!.y).toBeGreaterThan(composer!.y + composer!.height);
   expect(tabs!.y + tabs!.height).toBeLessThanOrEqual(844);
-  await expect(bar.getByRole("button", { name: "Conversation" })).toHaveAttribute(
+  expect(tabs!.x).toBeGreaterThanOrEqual(16);
+  expect(tabs!.x + tabs!.width).toBeLessThanOrEqual(390 - 16);
+  await expect(bar.getByRole("button", { name: "Fil" })).toHaveAttribute(
     "aria-current",
     "page",
   );
   for (const [name, title] of [
     ["À votre tour", "À votre tour"],
     ["Missions", "Missions"],
-    ["Tous mes résultats", "Tous mes résultats"],
+    ["Carnet", "Carnet"],
+    ["Résultats", "Tous mes résultats"],
   ]) {
     await bar.getByRole("button", { name }).click();
     await expect(page.locator("main > header strong").first()).toHaveText(title);
@@ -48,22 +45,23 @@ test("la barre d’onglets n’existe que sur téléphone, ouvre chaque page à 
     );
     await expect(bar.locator("[aria-current]")).toHaveCount(1);
   }
-  await bar.getByRole("button", { name: "Conversation" }).click();
+  await bar.getByRole("button", { name: "Fil" }).click();
   await expect(message).toBeVisible();
 
   // The tabs work from the keyboard.
-  await bar.getByRole("button", { name: "Conversation" }).focus();
+  await bar.getByRole("button", { name: "Fil" }).focus();
   await page.keyboard.press("Tab");
-  await expect(bar.getByRole("button", { name: "À votre tour" })).toBeFocused();
+  await expect(bar.getByRole("button", { name: /^À votre tour/ })).toBeFocused();
   await page.keyboard.press("Enter");
   await expect(page.locator("main > header strong").first()).toHaveText("À votre tour");
-  await bar.getByRole("button", { name: "Conversation" }).click();
+  await bar.getByRole("button", { name: "Fil" }).click();
   await expect(message).toBeVisible();
 
-  // The open menu hides the tabs.
+  // The open menu pushes the screen aside: its tabs go with it, out of reach.
   await page.getByRole("button", { name: "Ouvrir le menu" }).click();
-  await expect(bar).toBeHidden();
+  await expect(page.locator("main")).toHaveAttribute("inert", "");
   await page.locator(".sidebar").getByRole("button", { name: "Fermer le menu" }).click();
+  await expect(page.locator("main")).not.toHaveAttribute("inert", "");
   await expect(bar).toBeVisible();
   // The smallest Electron window (desktop/src/window.ts: minHeight 520) keeps its tabs; a lower screen drops them.
   await page.setViewportSize({ width: 600, height: 520 });
@@ -72,7 +70,7 @@ test("la barre d’onglets n’existe que sur téléphone, ouvre chaque page à 
   await expect(bar).toBeHidden();
 });
 
-test("sur téléphone, chaque onglet montre son nom entier sous l’icône, et le compteur ne déplace aucun nom", async ({
+test("sur téléphone, chaque onglet est une icône nommée d’au moins 44 px, et la pastille ne déplace aucune icône", async ({
   page,
 }) => {
   await page.goto("/");
@@ -82,48 +80,45 @@ test("sur téléphone, chaque onglet montre son nom entier sous l’icône, et l
     await expect(bar).toBeVisible();
     const tabs = await bar.getByRole("button").evaluateAll((buttons) =>
       buttons.map((button) => {
-        const label = button.querySelector<HTMLElement>(".tab-label")!;
-        const box = label.getBoundingClientRect();
+        const box = button.getBoundingClientRect();
+        const icon = button.querySelector("svg")!.getBoundingClientRect();
         return {
           name: button.getAttribute("aria-label")!,
-          shown: label.innerText,
-          whole: label.scrollWidth <= label.clientWidth,
-          top: Math.round(box.top),
+          title: button.getAttribute("title")!,
+          width: box.width,
+          height: box.height,
+          top: Math.round(icon.top),
+          right: box.right,
         };
       }),
     );
-    expect(tabs.map((t) => t.shown)).toEqual([
-      "Fil",
-      "À toi",
-      "Missions",
-      "Résultats",
-      "Plus",
-    ]);
+    expect(tabs.map((t) => t.title)).toEqual(TABS);
     for (const tab of tabs) {
-      // The word on screen is a part of the name read aloud.
-      expect(tab.name.toLowerCase()).toContain(tab.shown.toLowerCase());
-      expect(tab.whole, tab.shown).toBe(true);
+      // The tooltip is the start of the name read aloud.
+      expect(tab.name.startsWith(tab.title)).toBe(true);
+      expect(tab.width).toBeGreaterThanOrEqual(44);
+      expect(tab.height).toBeGreaterThanOrEqual(44);
       expect(tab.top).toBe(tabs[0]!.top);
+      expect(tab.right).toBeLessThanOrEqual(width);
     }
   }
-  // A count that comes or goes leaves the name of its tab in place.
-  const inbox = bar.getByRole("button", { name: /À votre tour/ });
+  // A dot that comes or goes leaves the icon of its tab in place.
+  const inbox = bar.getByRole("button", { name: /^À votre tour/ });
   const place = () =>
-    inbox.locator(".tab-label").evaluate((el) => {
+    inbox.locator("svg").evaluate((el) => {
       const box = el.getBoundingClientRect();
       return [box.left, box.top, box.width];
     });
-  const withCount = await place();
+  const before = await place();
   await inbox.evaluate((button) => {
-    button.querySelector(".tab-count")?.remove();
-    const count = document.createElement("span");
-    count.className = "tab-count";
-    count.textContent = "12";
-    button.append(count);
+    button.querySelector(".tab-dot")?.remove();
+    const dot = document.createElement("span");
+    dot.className = "tab-dot";
+    button.append(dot);
   });
-  expect(await place()).toEqual(withCount);
-  await inbox.evaluate((button) => button.querySelector(".tab-count")?.remove());
-  expect(await place()).toEqual(withCount);
+  expect(await place()).toEqual(before);
+  await inbox.evaluate((button) => button.querySelector(".tab-dot")?.remove());
+  expect(await place()).toEqual(before);
 });
 
 test("le menu du téléphone prend le focus, garde la conversation hors d’atteinte, se ferme avec Échap et rend le focus à ☰ sans perdre la saisie", async ({
@@ -138,21 +133,34 @@ test("le menu du téléphone prend le focus, garde la conversation hors d’atte
   const sidebar = page.locator(".sidebar");
   const close = sidebar.getByRole("button", { name: "Fermer le menu" });
 
+  await expect(open).toHaveAttribute("aria-expanded", "false");
   await open.click();
+  // Open, the pushed screen and its ☰ leave the accessibility tree.
+  await expect(page.locator("main > header .menu")).toHaveAttribute("aria-expanded", "true");
+  await expect(page.locator("main")).toHaveAttribute("aria-hidden", "true");
   await expect(close).toBeFocused();
   await page.keyboard.press("Tab");
   await expect(sidebar.locator(":focus")).toHaveCount(1);
   // The conversation under the menu cannot take the focus.
-  await message.focus();
-  await expect(message).not.toBeFocused();
+  const hiddenMessage = page.locator('textarea[aria-label="Message"]');
+  await hiddenMessage.focus();
+  await expect(hiddenMessage).not.toBeFocused();
 
   await page.keyboard.press("Escape");
   await expect(sidebar).toBeHidden();
   await expect(open).toBeFocused();
+  await expect(open).toHaveAttribute("aria-expanded", "false");
   await expect(message).toHaveValue("Brouillon à garder");
 
+  // The keyboard alone opens it too.
+  await open.focus();
+  await page.keyboard.press("Enter");
+  await expect(close).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(open).toBeFocused();
+
   await open.click();
-  await sidebar.getByRole("button", { name: "Recherche", exact: true }).click();
+  await sidebar.getByRole("button", { name: "Rechercher", exact: true }).click();
   await expect(sidebar).toBeHidden();
   const search = page.getByRole("textbox", { name: "Rechercher" });
   await expect(search).toBeFocused();
@@ -174,7 +182,12 @@ test("le menu du téléphone prend le focus, garde la conversation hors d’atte
   await sidebar.getByRole("button", { name: "Carnet" }).click();
   await expect(sidebar).toBeHidden();
   await expect(open).toBeFocused();
-  await page.getByRole("navigation", { name: "Onglets" }).getByRole("button", { name: "Conversation" }).click();
+  const bar = page.getByRole("navigation", { name: "Onglets" });
+  await expect(bar.getByRole("button", { name: "Carnet" })).toHaveAttribute(
+    "aria-current",
+    "page",
+  );
+  await bar.getByRole("button", { name: "Fil" }).click();
   await expect(message).toHaveValue("Brouillon à garder");
 });
 
@@ -201,7 +214,7 @@ for (const mode of ["absent", "ancien"]) {
   });
 }
 
-test("« Plus » ouvre le menu de toutes les pages et lui rend le focus ; l’en-tête ouvre la recherche et les préférences", async ({
+test("le menu s’ouvre au bouton rond et range le Bot actif, les Bots, les pages et le pied ; l’en-tête ouvre la recherche et les préférences", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 390, height: 844 });
@@ -209,27 +222,42 @@ test("« Plus » ouvre le menu de toutes les pages et lui rend le focus ; l’en
   const message = page.getByRole("textbox", { name: "Message", exact: true });
   await expect(message).toBeEnabled();
   const bar = page.getByRole("navigation", { name: "Onglets" });
-  const more = bar.getByRole("button", { name: "Plus, toutes les pages" });
+  const open = page.getByRole("button", { name: "Ouvrir le menu" });
   const sidebar = page.locator(".sidebar");
-  await expect(more).toHaveAttribute("aria-expanded", "false");
 
-  await more.click();
+  // Other specs share this server: the active Bot is the one the header shows.
+  const active = await page.locator("main header .bot-title strong").innerText();
+  await open.click();
+  await expect(sidebar.getByRole("button", { name: "Fermer le menu" })).toBeFocused();
+  await expect(sidebar.locator(".menu-bot")).toHaveText(active);
   await expect(
-    sidebar.getByRole("button", { name: "Fermer le menu" }),
-  ).toBeFocused();
-  for (const name of ["Conversation", "Projets", "Carnet", "Bots", "Routines"])
-    await expect(
-      sidebar.getByRole("button", { name, exact: true }),
-    ).toBeVisible();
+    sidebar.locator(".bot-row").getByRole("button", { name: active, exact: true }),
+  ).toHaveAttribute("aria-current", "true");
   await expect(
-    sidebar.getByRole("button", { name: /^Préférences/ }),
-  ).toBeVisible();
+    sidebar.getByRole("navigation", { name: "Pages" }).getByRole("button"),
+  ).toHaveText(
+    // « À votre tour » may carry its count.
+    [...TABS, "Projets", "Routines"].map((name) => new RegExp(`^${name}\\d*$`)),
+  );
+  await expect(sidebar.getByRole("button", { name: "Bots", exact: true })).toBeVisible();
+  const foot = sidebar.locator(".menu-foot");
+  for (const name of ["Rechercher", "Créer un fil"])
+    await expect(foot.getByRole("button", { name, exact: true })).toBeVisible();
+  await expect(sidebar.getByRole("button", { name: /^Préférences/ })).toBeVisible();
+  for (const gone of ["Gouvernance", "Plus"])
+    await expect(sidebar.getByRole("button", { name: gone, exact: true })).toHaveCount(0);
+  // The screen slides right: it stays in view beside the menu, and nothing widens the page.
+  await expect
+    .poll(async () => (await page.locator("main").boundingBox())!.x)
+    .toBeGreaterThan(390 * 0.7);
+  expect(
+    await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
+  ).toBe(true);
   await page.keyboard.press("Escape");
   await expect(sidebar).toBeHidden();
-  await expect(more).toBeFocused();
-  await expect(more).toHaveAttribute("aria-expanded", "false");
+  await expect(open).toBeFocused();
 
-  await more.click();
+  await open.click();
   await sidebar.getByRole("button", { name: "Projets", exact: true }).click();
   await expect(page.locator("main > header strong").first()).toHaveText(
     "Projets",
@@ -260,8 +288,71 @@ test("« Plus » ouvre le menu de toutes les pages et lui rend le focus ; l’en
     page.getByRole("textbox", { name: "Rechercher" }),
   ).toBeFocused();
   await expect(
-    sidebar.getByRole("button", { name: "Recherche", exact: true }),
+    sidebar.getByRole("button", { name: "Rechercher", exact: true }),
   ).toHaveAttribute("aria-current", "page");
+});
+
+test("le menu change de Bot, crée un fil et revient au fil principal", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto("/");
+  await expect(page.getByRole("textbox", { name: "Message", exact: true })).toBeEnabled();
+  const sidebar = page.locator(".sidebar");
+  const row = sidebar.locator(".bot-row");
+  const title = page.locator("main header .bot-title");
+
+  await row.getByRole("button", { name: "Nova" }).click();
+  await expect(title).toContainText("Nova");
+  await expect(title.locator(".mascot")).toBeVisible();
+  await expect(sidebar.locator(".menu-bot")).toContainText("Nova");
+  await expect(row.getByRole("button", { name: "Nova" })).toHaveAttribute("aria-current", "true");
+  await expect(row.locator("[aria-current]")).toHaveCount(1);
+
+  // « Fil » keeps the Bot chosen in the menu.
+  await sidebar.getByRole("button", { name: "Carnet", exact: true }).click();
+  await sidebar.getByRole("button", { name: "Fil", exact: true }).click();
+  await expect(title).toContainText("Nova");
+
+  // Other specs share this server: Nova may already have side threads, listed after « Fil principal ».
+  const threads = sidebar.getByRole("group", { name: "Fils secondaires" });
+  const before = await threads.getByRole("button").count();
+  await sidebar.getByRole("button", { name: "Créer un fil", exact: true }).click();
+  await expect(threads.getByRole("button")).toHaveCount(before ? before + 1 : 2);
+  const created = threads.getByRole("button").last();
+  await expect(created).toHaveAttribute("aria-current", "page");
+  await expect(threads.locator("[aria-current]")).toHaveCount(1);
+  // The chat shows the new thread: its own thread picker marks it.
+  await expect(created).toHaveText("Nouveau fil");
+  await expect(page.locator('.ez-thread-tab[aria-pressed="true"]')).toHaveText("Nouveau fil");
+  await threads.getByRole("button", { name: "Fil principal" }).click();
+  await expect(threads.getByRole("button", { name: "Fil principal" })).toHaveAttribute(
+    "aria-current",
+    "page",
+  );
+  await expect(title).toContainText("Nova");
+  await expect(page.locator('.ez-thread-tab[aria-pressed="true"]')).not.toHaveText("Nouveau fil");
+
+  // A thread chosen in the chat's own picker moves the menu's mark too.
+  await page.getByRole("button", { name: "Options de la conversation" }).click();
+  await page
+    .getByRole("navigation", { name: "Fils de conversation" })
+    .getByRole("button", { name: "Nouveau fil", exact: true })
+    .last()
+    .click();
+  await expect(page.locator('.ez-thread-tab[aria-pressed="true"]')).toHaveText("Nouveau fil");
+  await expect(created).toHaveAttribute("aria-current", "page");
+  await expect(threads.locator("[aria-current]")).toHaveCount(1);
+
+  // « Fil » in the search leads to the same Bot as « Fil » in the menu.
+  await sidebar.getByRole("button", { name: "Carnet", exact: true }).click();
+  await sidebar.getByRole("button", { name: "Rechercher", exact: true }).click();
+  await page.locator(".ez-search-results > button").filter({ hasText: /^Fil$/ }).click();
+  await expect(title).toContainText("Nova");
+
+  await row.getByRole("button", { name: "Mino" }).click();
+  await expect(title).toContainText("Mino");
+  await expect(sidebar.locator(".menu-bot")).toContainText("Mino");
 });
 
 test("les préférences restent fermables pendant le chargement et en cas d’échec", async ({

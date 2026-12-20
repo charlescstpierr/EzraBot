@@ -1,6 +1,5 @@
 import {
   Component,
-  Fragment,
   lazy,
   Suspense,
   useCallback,
@@ -14,6 +13,7 @@ import {
 import { createRoot } from "react-dom/client";
 // Global rules first: each view's own stylesheet comes after them in the bundle, so it wins every tie.
 import "./style.css";
+import "./navigation.css";
 import {
   MessageCircle,
   Folder,
@@ -23,10 +23,10 @@ import {
   Notebook,
   X,
   Sparkles,
-  Users,
   CalendarClock,
   Bell,
   Search,
+  SquarePen,
   type LucideIcon,
 } from "lucide-react";
 import type { CommandOf, MessageView } from "../server/src/protocol";
@@ -59,7 +59,7 @@ import {
 } from "./agent-outbox";
 import { Mascot } from "./Mascot";
 import { ChatPage } from "./chat";
-import { storageWrite } from "./chat/pending";
+import { storageRead, storageWrite } from "./chat/pending";
 import { forgetStaged } from "./chat/staged";
 import { openSendBook } from "./chat/send-book";
 import { SearchPage, type SearchState } from "./search";
@@ -148,26 +148,32 @@ function sectionOf(page: Route["page"]): Section | null {
       return page;
   }
 }
-const PHONE_TABS: readonly {
-  id: Section;
-  label: string;
-  short: string;
-  Icon: LucideIcon;
-}[] = [
-  { id: "chat", label: "Conversation", short: "Fil", Icon: MessageCircle },
-  { id: "inbox", label: "À votre tour", short: "À toi", Icon: Bell },
-  { id: "missions", label: "Missions", short: "Missions", Icon: Sparkles },
-  {
-    id: "results",
-    label: "Tous mes résultats",
-    short: "Résultats",
-    Icon: BookOpen,
-  },
+type MenuPage = { id: Section; label: string; Icon: LucideIcon };
+/** The five tabs, as in Muse: the phone's floating pill, and the first entries of the menu. */
+const TABS: readonly MenuPage[] = [
+  { id: "chat", label: "Fil", Icon: MessageCircle },
+  { id: "inbox", label: "À votre tour", Icon: Bell },
+  { id: "missions", label: "Missions", Icon: Sparkles },
+  { id: "carnet", label: "Carnet", Icon: Notebook },
+  { id: "results", label: "Résultats", Icon: BookOpen },
 ];
-const tabName = (short: string, label: string) =>
-  label.toLowerCase().includes(short.toLowerCase())
-    ? label
-    : `${short}, ${label}`;
+/** The menu's pages after the tabs. */
+const MENU_PAGES: readonly MenuPage[] = [
+  ...TABS,
+  { id: "projects", label: "Projets", Icon: Folder },
+  { id: "routines", label: "Routines", Icon: CalendarClock },
+];
+/** The name of each page in the header. */
+const PAGE_TITLES: Record<Section, string> = {
+  chat: "Conversation",
+  inbox: "À votre tour",
+  missions: "Missions",
+  projects: "Projets",
+  results: "Tous mes résultats",
+  carnet: "Carnet",
+  characters: "Bots",
+  routines: "Routines",
+};
 
 /** Without the live stream, or while something moves without a new revision, the page reads the view this often. */
 const POLL_MS = 1200;
@@ -269,7 +275,13 @@ function App() {
     [touring, setTouring] = useState(false),
     [search, setSearch] = useState<SearchState>({ query: "", position: 0 }),
     [attachSlot, setAttachSlot] = useState<HTMLElement | null>(null),
-    [route, setRoute] = useState<Route>({ page: "chat", botId: "" });
+    [route, setRoute] = useState<Route>({ page: "chat", botId: "" }),
+    /** Counts the threads opened from the menu: each one mounts the chat again on the thread it wrote. */
+    [threadPick, setThreadPick] = useState(0),
+    [chatThread, setChatThread] = useState<{
+      botId: string;
+      threadId: string;
+    } | null>(null);
   const unavailableBrowsers = useMemo(
     () => (route.page === "chat" ? new Set<string>() : undefined),
     [route.page],
@@ -750,9 +762,9 @@ function App() {
       document.removeEventListener("keydown", key);
       const back = opener.current;
       opener.current = null;
-      if (back instanceof HTMLElement && back.getClientRects().length)
-        back.focus();
-      else menu?.focus();
+      // The opener may sit in the closed phone menu, laid out but hidden: then ☰ takes the focus.
+      if (back instanceof HTMLElement) back.focus();
+      if (document.activeElement !== back) menu?.focus();
     };
   }, [open]);
   async function select(command: CommandOf<"bot.select">) {
@@ -826,26 +838,57 @@ function App() {
     () => (view ? buildNeedsYou(view, agents).actionableCount : 0),
     [view, agents],
   );
-  /** The last message text of each Bot's threads, read in one pass over the messages. */
-  const lastText = useMemo(() => {
-    const last = new Map<string, string>();
-    for (const m of view?.messages ?? []) last.set(m.threadBotId, m.text);
-    return last;
-  }, [view?.messages]);
   const section = dialog ? null : sectionOf(route.page);
   const settingsOpen = dialog === "settings" || dialog === "computer";
+  const settingsName = profileName
+    ? `Préférences, profil de ${profileName}`
+    : "Préférences";
   const panelTitle =
     dialog && (touring && dialog === "settings" ? "Bienvenue" : PANEL_TITLES[dialog]);
-  const nav: { id: Section; label: string; Icon: LucideIcon }[] = [
-    { id: "chat", label: "Conversation", Icon: MessageCircle },
-    { id: "inbox", label: "À votre tour", Icon: Bell },
-    { id: "missions", label: "Missions", Icon: Sparkles },
-    { id: "projects", label: "Projets", Icon: Folder },
-    { id: "results", label: "Tous mes résultats", Icon: BookOpen },
-    { id: "carnet", label: "Carnet", Icon: Notebook },
-    { id: "characters", label: "Bots", Icon: Users },
-    { id: "routines", label: "Routines", Icon: CalendarClock },
-  ];
+  /** The Bot of the menu and of « Fil »: the one of the chat shown, else the last one spoken to. */
+  const menuBot = view?.bots.find(
+    (b) => b.id === (route.page === "chat" ? route.botId : view.activeBotId),
+  );
+  const threadKey = (botId: string) =>
+    view ? `mimobot:${view.spaceId}:${botId}:thread` : null;
+  const chatBotId = route.page === "chat" ? route.botId : null;
+  /** The thread the chat shows: as it last reported, else as stored for its next opening. */
+  function threadShown(botId: string) {
+    if (chatThread?.botId === botId) return chatThread.threadId;
+    return storageRead(threadKey(botId) ?? "") ?? botId;
+  }
+  const shownThread = chatBotId && threadShown(chatBotId);
+  const showThread = useCallback(
+    (threadId: string) => {
+      if (chatBotId) setChatThread({ botId: chatBotId, threadId });
+    },
+    [chatBotId],
+  );
+  const sideThreads =
+    menuBot?.threads.filter((t) => !t.isDefault && t.archivedAt === null) ?? [];
+  /** Shows a thread of a Bot: the chat reads the thread to show from the same key as its own thread picker. */
+  function openThread(botId: string, threadId: string) {
+    const key = threadKey(botId);
+    if (!key) return;
+    storageWrite(key, threadId === botId ? null : threadId);
+    setThreadPick((n) => n + 1);
+    go({ page: "chat", botId });
+  }
+  async function newThread() {
+    if (!menuBot) return;
+    const outcome = await runner.app({
+      type: "thread.create",
+      requestId: uid(),
+      botId: menuBot.id,
+    });
+    if (outcome.kind !== "accepted") {
+      setError(outcome.message);
+      return;
+    }
+    setError("");
+    if (outcome.result.kind === "thread")
+      openThread(menuBot.id, outcome.result.threadId);
+  }
   function openPage(id: string) {
     if (id === "chat") openHome();
     else if (id === "inbox") go({ page: "inbox" });
@@ -858,14 +901,8 @@ function App() {
     else go({ page: "carnet" });
   }
   function openHome() {
-    const bot = view?.bots.find((b) => b.id === "mino");
-    go(
-      bot
-        ? { page: "chat", botId: bot.id }
-        : view?.activeBotId
-          ? { page: "chat", botId: view.activeBotId }
-          : { page: "characters" },
-    );
+    const bot = menuBot ?? view?.bots.find((b) => b.id === "mino");
+    go(bot ? { page: "chat", botId: bot.id } : { page: "characters" });
   }
   function panelBody(shown: Panel) {
     if (shown === "search")
@@ -920,13 +957,11 @@ function App() {
   }
   const shell = (
     <div className="app">
-      <aside ref={drawer} className={sidebar ? "sidebar open" : "sidebar"}>
-        <a href="/" className="brand">
-          <span className="brand-icon">
-            e<span>·</span>
-          </span>{" "}
-          ezrabot<span className="local-label">LOCAL</span>
-        </a>
+      <aside
+        ref={drawer}
+        className={sidebar ? "sidebar open" : "sidebar"}
+        aria-label="Menu"
+      >
         <button
           className="mobile-close icon"
           aria-label="Fermer le menu"
@@ -934,77 +969,104 @@ function App() {
         >
           <X size={20} />
         </button>
+        {menuBot && (
+          <button
+            className="menu-bot"
+            aria-label={`Page de ${menuBot.name}`}
+            onClick={() => go({ page: "characters", botId: menuBot.id })}
+          >
+            <Mascot shape={menuBot.shape} color={menuBot.color} size={34} />
+            <strong>{menuBot.name}</strong>
+          </button>
+        )}
         <div className="sidebar-scroll">
-          <nav>
-            {view && (
+          {view && (
+            <>
               <button
                 className={
-                  dialog === "search" ? "nav-item selected" : "nav-item"
+                  section === "characters"
+                    ? "menu-label selected"
+                    : "menu-label"
                 }
-                aria-current={dialog === "search" ? "page" : undefined}
-                onClick={() => show("search")}
+                aria-current={section === "characters" ? "page" : undefined}
+                onClick={() =>
+                  go({
+                    page: "characters",
+                    botId: view.activeBotId || undefined,
+                  })
+                }
               >
-                <Search size={18} />
-                Recherche
+                Bots
               </button>
-            )}
-            {nav.map(({ id, label, Icon }) => {
+              <div className="threads bot-row">
+                {view.bots.map((bot) => {
+                  const current = bot.id === menuBot?.id;
+                  return (
+                    <button
+                      key={bot.id}
+                      className={current ? "current" : undefined}
+                      aria-current={current ? "true" : undefined}
+                      onClick={() => go({ page: "chat", botId: bot.id })}
+                    >
+                      <Mascot shape={bot.shape} color={bot.color} size={34} />
+                      <span>{bot.name}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </>
+          )}
+          <nav className="menu-pages" aria-label="Pages">
+            {MENU_PAGES.map(({ id, label, Icon }) => {
               const selected = section === id;
               return (
-                <Fragment key={id}>
-                  {id === "carnet" && (
-                    <div className="section-label">MON ESPACE</div>
+                <button
+                  key={id}
+                  className={selected ? "nav-item selected" : "nav-item"}
+                  aria-current={selected ? "page" : undefined}
+                  onClick={() => openPage(id)}
+                >
+                  <Icon size={20} aria-hidden="true" />
+                  <span>{label}</span>
+                  {id === "inbox" && actionable > 0 && (
+                    <span className="count">{actionable}</span>
                   )}
-                  <button
-                    className={selected ? "nav-item selected" : "nav-item"}
-                    aria-current={selected ? "page" : undefined}
-                    onClick={() => openPage(id)}
-                  >
-                    <Icon size={18} />
-                    {label}
-                    {id === "inbox" && actionable > 0 && (
-                      <span className="count">{actionable}</span>
-                    )}
-                  </button>
-                </Fragment>
+                </button>
               );
             })}
           </nav>
-          <div className="section-label">
-            CONVERSATIONS<span>{view?.bots.length ?? "—"}</span>
-          </div>
-          <div className="threads">
-            {view?.bots.map((bot) => (
-              <button
-                key={bot.id}
-                className={
-                  route.page === "chat" && route.botId === bot.id
-                    ? "thread current"
-                    : "thread"
-                }
-                onClick={() => go({ page: "chat", botId: bot.id })}
-              >
-                <Mascot shape={bot.shape} color={bot.color} size={34} />
-                <span>
-                  <strong>{bot.name}</strong>
-                  <small>
-                    {lastText.get(bot.id) ?? bot.title}
-                  </small>
-                </span>
-                {route.page === "chat" && route.botId === bot.id && (
-                  <span className="thread-dot" />
+          {menuBot && sideThreads.length > 0 && (
+            <>
+              <div className="menu-rule" />
+              <div className="menu-label" id="menu-threads">
+                Fils secondaires
+              </div>
+              <div role="group" aria-labelledby="menu-threads">
+                {[{ id: menuBot.id, title: "Fil principal" }, ...sideThreads].map(
+                  (thread) => {
+                    const current = !dialog && shownThread === thread.id;
+                    return (
+                      <button
+                        key={thread.id}
+                        className={current ? "nav-item selected" : "nav-item"}
+                        aria-current={current ? "page" : undefined}
+                        onClick={() => openThread(menuBot.id, thread.id)}
+                      >
+                        <span>{thread.title}</span>
+                      </button>
+                    );
+                  },
                 )}
-              </button>
-            ))}
-          </div>
+              </div>
+            </>
+          )}
         </div>
-        <div className="sidebar-bottom">
+        <div className="menu-foot">
           <button
-            className={settingsOpen ? "settings selected" : "settings"}
+            className={settingsOpen ? "menu-round selected" : "menu-round"}
             aria-current={settingsOpen ? "page" : undefined}
-            aria-label={
-              profileName ? `Préférences, profil de ${profileName}` : undefined
-            }
+            aria-label={settingsName}
+            title={settingsName}
             onClick={() => show("settings")}
           >
             {profilePhoto ? (
@@ -1012,20 +1074,33 @@ function App() {
                 className="profile-photo"
                 src={profilePhoto}
                 alt=""
-                width={28}
-                height={28}
+                width={30}
+                height={30}
               />
             ) : (
-              <Settings size={17} />
+              <Settings size={20} aria-hidden="true" />
             )}
-            {profileName ? (
-              <span className="profile-label">
-                <strong>{profileName}</strong>
-                Préférences
-              </span>
-            ) : (
-              "Préférences"
-            )}
+          </button>
+          {view && (
+            <button
+              className={
+                dialog === "search" ? "menu-search selected" : "menu-search"
+              }
+              aria-current={dialog === "search" ? "page" : undefined}
+              onClick={() => show("search")}
+            >
+              <Search size={18} aria-hidden="true" />
+              Rechercher
+            </button>
+          )}
+          <button
+            className="menu-round"
+            aria-label="Créer un fil"
+            title="Créer un fil"
+            disabled={!menuBot}
+            onClick={() => void newThread()}
+          >
+            <SquarePen size={20} aria-hidden="true" />
           </button>
         </div>
       </aside>
@@ -1036,13 +1111,14 @@ function App() {
           onClick={() => setSidebar(false)}
         />
       )}
-      <main inert={sidebar || undefined}>
+      <main inert={sidebar || undefined} aria-hidden={sidebar || undefined}>
         <header>
           <div className="header-left">
             <button
               ref={menuButton}
               className="icon menu"
               aria-label="Ouvrir le menu"
+              aria-expanded={sidebar}
               onClick={() => setSidebar(!sidebar)}
             >
               <Menu size={20} />
@@ -1082,7 +1158,7 @@ function App() {
                       ? "Gouvernance"
                       : route.page === "browser"
                         ? "Navigateur des Bots"
-                        : nav.find((n) => n.id === section)?.label)}
+                        : section && PAGE_TITLES[section])}
               </strong>
             )}
           </div>
@@ -1165,6 +1241,8 @@ function App() {
           book &&
           slots && (
             <ChatPage
+              key={threadPick}
+              onThread={showThread}
               largeText={largeText.on}
               port={port}
               botId={route.botId}
@@ -1282,7 +1360,7 @@ function App() {
         )}
         </div>
         <nav className="tab-bar" aria-label="Onglets">
-          {PHONE_TABS.map(({ id, label, short, Icon }) => {
+          {TABS.map(({ id, label, Icon }) => {
             const selected = section === id;
             const waiting = id === "inbox" ? actionable : 0;
             return (
@@ -1291,38 +1369,15 @@ function App() {
                 type="button"
                 className={selected ? "selected" : undefined}
                 aria-current={selected ? "page" : undefined}
-                aria-label={
-                  waiting
-                    ? `${tabName(short, label)}, ${waiting} en attente`
-                    : tabName(short, label)
-                }
+                aria-label={waiting ? `${label}, ${waiting} en attente` : label}
                 title={label}
                 onClick={() => openPage(id)}
               >
-                <Icon size={18} aria-hidden="true" />
-                <span className="tab-label" aria-hidden="true">
-                  {short}
-                </span>
-                {waiting > 0 && (
-                  <span className="tab-count" aria-hidden="true">
-                    {waiting}
-                  </span>
-                )}
+                <Icon size={22} aria-hidden="true" />
+                {waiting > 0 && <span className="tab-dot" aria-hidden="true" />}
               </button>
             );
           })}
-          <button
-            type="button"
-            aria-label="Plus, toutes les pages"
-            aria-expanded={sidebar}
-            title="Toutes les pages"
-            onClick={() => setSidebar(true)}
-          >
-            <Menu size={18} aria-hidden="true" />
-            <span className="tab-label" aria-hidden="true">
-              Plus
-            </span>
-          </button>
         </nav>
       </main>
     </div>

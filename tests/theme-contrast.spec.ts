@@ -24,7 +24,7 @@ const painted = (page: Page) =>
   page.evaluate(() => {
     const nav = document.querySelector(".nav-item:not(.selected)")!;
     const sidebar = nav.closest(".sidebar")!;
-    const subtitle = document.querySelector(".thread small");
+    const subtitle = document.querySelector(".bot-row button:not(.current) span");
     return {
       theme: document.documentElement.dataset.theme,
       canvas: getComputedStyle(document.documentElement).backgroundColor,

@@ -381,7 +381,7 @@ test("après activation du navigateur, le retour au chat propose de confier la s
   await page.getByRole("button", { name: /^Préférences/ }).click();
   await page.getByRole("button", { name: "Navigateur des Bots" }).click();
   await expect(page.locator("section.ez-bss")).toContainText("poste-qa");
-  await page.getByRole("button", { name: "Conversation", exact: true }).click();
+  await page.getByRole("button", { name: "Fil", exact: true }).click();
   const attach = page.getByRole("button", { name: "Confier à ce fil" });
   await expect(attach).toBeVisible();
   await disable();

@@ -1,0 +1,304 @@
+/* The shell, as in Muse: one menu with the active Bot, the Bots, the pages and the side threads.
+   On a computer it is the fixed left bar. On a phone it lies under the screen, which slides right to show it,
+   and a floating pill of five tabs sits at the foot of the screen. */
+.sidebar {
+  width: 272px;
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  position: relative;
+  padding: 18px 14px 0;
+  background: var(--ez-sidebar);
+  border-right: 1px solid var(--ez-sidebar-border);
+}
+.mobile-close,
+.scrim,
+.tab-bar,
+.menu {
+  display: none;
+}
+.menu-bot {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  min-height: 48px;
+  padding: 4px 8px;
+  border-radius: 14px;
+  color: var(--ez-foreground);
+  font-size: 22px;
+  font-weight: 700;
+  letter-spacing: -0.4px;
+  text-align: left;
+}
+.menu-bot strong {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: inherit;
+}
+.menu-bot:hover,
+.menu-label:hover,
+.bot-row button:not(.current):hover,
+.nav-item:not(.selected):hover {
+  background: var(--ez-surface-hover);
+}
+/* The pages and the threads scroll together on a short screen; the active Bot and the foot stay in place. */
+.sidebar-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-width: none;
+}
+.menu-label {
+  display: block;
+  margin: 14px 4px 4px;
+  padding: 2px 6px;
+  border-radius: 8px;
+  color: var(--ez-muted-foreground);
+  font-size: 13px;
+  font-weight: 600;
+  text-align: left;
+}
+.menu-label.selected {
+  color: var(--ez-foreground);
+  background: var(--ez-surface-active);
+}
+.bot-row {
+  display: flex;
+  gap: 4px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.bot-row button {
+  flex: none;
+  display: grid;
+  justify-items: center;
+  gap: 2px;
+  width: 58px;
+  padding: 6px 2px;
+  border-radius: 16px;
+  color: var(--ez-muted-foreground);
+  font-size: 12px;
+}
+.bot-row button span {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bot-row button.current {
+  background: var(--ez-surface-active);
+  color: var(--ez-foreground);
+  font-weight: 600;
+}
+.menu-pages {
+  margin-top: 10px;
+}
+.nav-item {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  width: 100%;
+  min-height: 44px;
+  margin: 1px 0;
+  padding: 0 12px;
+  border-radius: 14px;
+  color: var(--ez-foreground);
+  font-size: 15px;
+  font-weight: 500;
+  text-align: left;
+}
+.nav-item > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.nav-item.selected {
+  background: var(--ez-surface-active);
+  font-weight: 650;
+}
+/* A filled count that never changes the row height: the decisions that wait stand out from the menu. */
+.count {
+  margin-left: auto;
+  min-width: 20px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--ez-foreground);
+  color: var(--ez-background);
+  font-size: 11px;
+  font-weight: 650;
+  line-height: 20px;
+  text-align: center;
+}
+.menu-rule {
+  height: 1px;
+  margin: 10px 8px 0;
+  background: var(--ez-sidebar-border);
+}
+.menu-foot {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 0 calc(14px + env(safe-area-inset-bottom));
+}
+/* Round and pill buttons that float over the page: a soft shadow in light, a thin ring in dark. */
+.menu-round,
+.menu-search,
+.tab-bar {
+  background: var(--ez-surface);
+  box-shadow:
+    0 4px 18px #00000014,
+    0 0 0 1px var(--ez-border);
+}
+:root[data-theme="dark"] :is(.menu-round, .menu-search, .tab-bar) {
+  box-shadow: 0 0 0 1px var(--ez-border);
+}
+.menu-round {
+  width: 46px;
+  height: 46px;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  color: var(--ez-foreground);
+}
+.menu-search {
+  flex: 1;
+  min-width: 0;
+  height: 46px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 16px;
+  border-radius: 23px;
+  color: var(--ez-muted-foreground);
+  font-size: 15px;
+}
+:is(.menu-round, .menu-search).selected {
+  background: var(--ez-surface-active);
+  color: var(--ez-foreground);
+}
+.menu-round .profile-photo {
+  width: 30px;
+  height: 30px;
+}
+@media (max-width: 850px) {
+  .sidebar {
+    width: 236px;
+    padding: 14px 10px 0;
+  }
+  .nav-item {
+    gap: 10px;
+    padding: 0 10px;
+  }
+}
+@media (max-width: 700px) {
+  /* The screen slides out of view: nothing it leaves behind may widen the page. */
+  .app {
+    overflow: clip;
+    background: var(--ez-sidebar);
+  }
+  .sidebar {
+    position: fixed;
+    inset: 0 auto 0 0;
+    z-index: 0;
+    width: 78vw;
+    padding: calc(14px + env(safe-area-inset-top)) 14px 0;
+    border-right: 0;
+    /* Closed, it leaves the keyboard order once the screen is back over it. */
+    visibility: hidden;
+    transition: visibility 0s linear 0.32s;
+  }
+  .sidebar.open {
+    visibility: visible;
+    transition: none;
+  }
+  .mobile-close {
+    display: flex;
+    position: absolute;
+    top: calc(14px + env(safe-area-inset-top));
+    right: 6px;
+    width: 44px;
+    height: 44px;
+  }
+  .menu-bot {
+    margin-right: 46px;
+  }
+  main {
+    z-index: 1;
+    background: var(--ez-background);
+    transition:
+      transform 0.32s cubic-bezier(0.2, 0.8, 0.2, 1),
+      border-radius 0.32s;
+  }
+  .sidebar.open ~ main {
+    transform: translateX(80%) scale(0.92);
+    border-radius: 32px;
+    overflow: hidden;
+    box-shadow: -10px 0 40px #0000001f;
+  }
+  /* A touch on the pushed screen closes the menu. */
+  .scrim {
+    display: block;
+    position: fixed;
+    inset: 0 0 0 78vw;
+    z-index: 2;
+    background: transparent;
+  }
+  .menu {
+    display: inline-flex;
+  }
+  main > header .menu {
+    width: 44px;
+    height: 44px;
+    background: var(--ez-surface);
+    box-shadow:
+      0 4px 18px #00000014,
+      0 0 0 1px var(--ez-border);
+  }
+  :root[data-theme="dark"] main > header .menu {
+    box-shadow: 0 0 0 1px var(--ez-border);
+  }
+  .tab-bar {
+    display: flex;
+    flex: none;
+    justify-content: space-between;
+    margin: 6px 16px calc(10px + env(safe-area-inset-bottom));
+    padding: 6px;
+    border-radius: 30px;
+  }
+  .tab-bar button {
+    position: relative;
+    flex: 0 1 62px;
+    min-width: 0;
+    height: 48px;
+    display: grid;
+    place-items: center;
+    border-radius: 24px;
+    color: var(--ez-foreground);
+  }
+  .tab-bar button.selected {
+    background: var(--ez-surface-active);
+  }
+  /* A dot pinned on the icon's corner: a request that comes or goes moves nothing. */
+  .tab-dot {
+    position: absolute;
+    top: 9px;
+    left: calc(50% + 7px);
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--ez-danger);
+  }
+}
+/* A short screen, such as a phone on its side, keeps its height for the conversation: the ☰ menu has every page.
+   500 px stays under the smallest Electron window (minHeight 520), which keeps its tabs. */
+@media (max-width: 700px) and (max-height: 500px) {
+  .tab-bar {
+    display: none;
+  }
+}

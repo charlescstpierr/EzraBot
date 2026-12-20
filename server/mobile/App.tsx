@@ -35,6 +35,8 @@ import { ChatIcon, ChatIconButton, ChatComposer, ChatActivity, chatStyles } from
 import { useChatViewport } from './src/chat-viewport';
 import { ChatMarkdown } from './src/ChatMarkdown';
 import { ThreadList } from './src/ThreadList';
+import { MenuButton, MenuContent, PushMenu, TabBar, type FocusRef, type Tab } from './src/navigation';
+import { projectThreads } from './src/threads';
 import { createMissionsClient, missionDrafts } from './src/missions/client';
 import { MissionsSheet, useMissionsView } from './src/missions/Missions';
 import { HandoffCard, MissionChatCard } from './src/missions/HandoffCard';
@@ -51,6 +53,7 @@ const accessKeyClient = createAccessKeyClient(storage, transport);
 type Panel =
   | "fan"
   | "threads"
+  | "waiting"
   | "missions"
   | "guests"
   | "profile"
@@ -86,6 +89,10 @@ function Main() {
   const openMission = useCallback((id: string) => openPanel({ kind: 'mission', missionId: id }), [openPanel]);
   const closePanel = () => setPanel(panelParents.current.pop() ?? null);
   const goToChat = () => { panelParents.current = []; setPanel(null); };
+  const [menuOpen, setMenuOpen] = useState(false);
+  const closeMenu = useCallback(() => setMenuOpen(false), []);
+  const menuButton: FocusRef = useRef(null);
+  const menuFirst: FocusRef = useRef(null);
   const [error, setError] = useState("");
   const [reviewer, setReviewer] = useState<string | undefined>();
   const [expandedMissionId, setExpandedMissionId] = useState<string | null>(null);
@@ -260,6 +267,23 @@ function Main() {
   const activeChat = chatWorks.find(w => w.state === 'running') ?? chatWorks.find(w => w.state === 'pending');
   const activeActor = snapshot?.bots.find(b => b.id === activeChat?.botId);
   const photo = controller.profilePhoto;
+  /** Conversations and missions that wait for the person: the dot of « À votre tour ». */
+  const waiting = useMemo(
+    () => snapshot ? projectThreads(snapshot, missionsView).filter(row => row.status.group === 'attention').length : 0,
+    [snapshot, missionsView],
+  );
+  const tab: Tab = panel === 'waiting' ? 'waiting'
+    : panel === 'missions' || typeof panel === 'object' && panel?.kind === 'mission' ? 'missions'
+    : panel === 'carnet' ? 'carnet'
+    : panel === 'activity' || typeof panel === 'object' && panel?.kind === 'work' ? 'results'
+    : 'chat';
+  /** A tab replaces the page shown: closing it comes back to the Fil. */
+  const goTab = (next: Tab) => {
+    setMenuOpen(false);
+    panelParents.current = [];
+    setPanel(next === 'chat' ? null : next === 'results' ? 'activity' : next);
+  };
+  const chooseBot = (id: string) => { setMenuOpen(false); if (id === 'mino') goToChat(); else openPanel({ kind: 'botThread', botId: id }); };
   const renderMessage = useCallback(({ item }: { item: ChatMessage }) => snapshot && (
     <Message
       enter={controller.newMessageIds.has(item.id)}
@@ -274,12 +298,20 @@ function Main() {
   return (
     <SafeAreaView edges={['top','left','right']} style={[s.page, viewport.kind === 'web' && { position: 'absolute', height: viewport.height, top: viewport.top, left: 0, right: 0 }]}>
       <StatusBar style="dark" />
+      <PushMenu open={menuOpen} close={closeMenu} firstRef={menuFirst} returnRef={menuButton} menu={
+        <MenuContent active={bot} bots={snapshot?.bots ?? []} current={tab} waiting={waiting} firstRef={menuFirst}
+          openBot={() => { setMenuOpen(false); openPanel('profile'); }} chooseBot={chooseBot} go={goTab}
+          threads={() => { setMenuOpen(false); openPanel('threads'); }}
+          settings={() => { setMenuOpen(false); openPanel('connection'); }}
+          search={() => { setMenuOpen(false); openPanel('threads'); }}
+          createBot={() => { setMenuOpen(false); openPanel('create'); }} />
+      }>
       <KeyboardAvoidingView
         style={[s.page, { width: '100%', maxWidth: 760, alignSelf: 'center' }]}
         behavior={Platform.OS === "ios" ? "padding" : undefined}
       >
         <View style={chatStyles.header}>
-          <View style={{ width: 88 }}><ChatIconButton icon="back" label="Conversations" onPress={() => openPanel('threads')} /></View>
+          <View style={{ width: 88 }}><MenuButton open={() => setMenuOpen(true)} expanded={menuOpen} buttonRef={menuButton} /></View>
           <Pressable
             accessibilityRole="button"
             accessibilityLabel="Profil de Mino. Appui long pour voir les autres bots."
@@ -387,10 +419,11 @@ function Main() {
               onSend={() => void say()} onInvite={() => openPanel('guests')}
               stop={online && activeChat ? () => send({ type: 'work.cancel', workId: activeChat.id }) : undefined}
               reviewerName={snapshot.bots.find(b => b.id === reviewer)?.name}
-              onRemoveReviewer={() => setReviewer(undefined)} bottomInset={viewport.keyboardOpen ? 0 : insets.bottom} />
+              onRemoveReviewer={() => setReviewer(undefined)} bottomInset={0} />
+            {!viewport.keyboardOpen && <TabBar current={tab} waiting={waiting} go={goTab} bottomInset={insets.bottom} />}
           </>
         )}
-        {snapshot && <ThreadList key={snapshot.spaceId} visible={panel === 'threads'} snapshot={snapshot} online={online} client={missionsClient}
+        {snapshot && <ThreadList key={snapshot.spaceId} visible={panel === 'threads' || panel === 'waiting'} focus={panel === 'waiting' ? 'attention' : undefined} snapshot={snapshot} online={online} client={missionsClient}
           close={closePanel} activity={() => openPanel('activity')} connection={() => openPanel('connection')}
           createBot={() => openPanel('create')} openMissions={() => openPanel('missions')}
           choose={row => {
@@ -409,7 +442,7 @@ function Main() {
           <ThreadBrowser online={online} key={snapshot.spaceId + detailBot.id} client={browserClient} bot={detailBot} />
           {snapshot.messages.filter(m => m.threadBotId === detailBot.id).map(item => <Message key={item.id} enter={false} motion={false} item={item} {...messageContext(snapshot, relatedWorks, item)} photo={controller.profilePhoto} openWork={openWork} />)}
         </Sheet>}
-        {panel && panel !== "fan" && panel !== "threads" && panel !== "missions" && !(typeof panel === "object" && (panel.kind === "mission" || panel.kind === "botThread")) && (
+        {panel && panel !== "fan" && panel !== "threads" && panel !== "waiting" && panel !== "missions" && !(typeof panel === "object" && (panel.kind === "mission" || panel.kind === "botThread")) && (
           <Sheet
             title={
               typeof panel === "object"
@@ -579,6 +612,7 @@ function Main() {
           </Sheet>
         )}
       </KeyboardAvoidingView>
+      </PushMenu>
     </SafeAreaView>
   );
 }
