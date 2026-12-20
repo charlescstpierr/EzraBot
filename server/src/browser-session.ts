@@ -1104,7 +1104,7 @@ const listable = el => inMainDocument(el) && el.matches(CLICKABLE) && !inactive(
 const CLICK_ROLES = new Set(${JSON.stringify(CLICK_ROLES.filter(role => role === role.toLowerCase()))});
 const claimedRole = el => (el.getAttribute('role') ?? '').trim().split(/\s+/)[0];
 /** A listed button or link the inspection can bind: no role it would refuse, and not hidden from Chromium's accessibility tree. */
-const choosable = el => listable(el) && (!claimedRole(el) || CLICK_ROLES.has(claimedRole(el))) && !el.closest('[aria-hidden=true]');
+const choosable = el => listable(el) && (!claimedRole(el) || CLICK_ROLES.has(claimedRole(el))) && !el.closest('[aria-hidden=true i]');
 const problem = (el, action, hint) => {
   if (!inMainDocument(el)) return 'n’est pas dans le document principal';
   if (action === 'click' && !el.matches(CLICKABLE)) return 'n’est ni un bouton, ni un lien, ni une case pris en charge';

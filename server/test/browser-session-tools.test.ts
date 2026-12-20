@@ -2028,7 +2028,7 @@ test('a target below the view inside a zone that scrolls of its own is revealed 
 test('a link or button that Chromium does not report as a button or a link is never offered to the decision model', { skip }, async () => {
   const decision = fakeDecision(() => ({ kind: 'abstained', model: 'fake', ms: 1 }));
   const body = `<div role="tablist"><a href="#horaires" role="tab">Onglet Horaires</a></div><div role="menu"><button role="menuitem">Menu Réserver</button></div>
-<div aria-hidden="true"><button>Caché Réserver</button></div>${GO_ROW}`;
+<div aria-hidden="true"><button>Caché Réserver</button></div><div aria-hidden="TRUE"><button>Masqué Réserver</button></div>${GO_ROW}`;
   await onTarget(page(body), async ({ d, id }) => {
     const reply = await d.call('browser_session_click_target', { ...CLICK_TARGET, sessionId: id });
     assert.match(reply.text, /^Refus \(clic\) : Le modèle de décision ne reconnaît aucune cible sûre/);
