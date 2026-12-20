@@ -290,7 +290,9 @@ const browserSessions = envBrowserImage && sessionModule
 const offBrowserSessions = browserSessions?.onChange((_, kind) => {
   if (kind !== 'viewers') live.publishBrowser();
 });
-const sessionTools: BrowserSessionTools | undefined = browserSessions && sessionToolsModule ? sessionToolsModule.createBrowserSessionTools({ registry: browserSessions }) : undefined;
+const sessionTools: BrowserSessionTools | undefined = browserSessions && sessionToolsModule
+  ? sessionToolsModule.createBrowserSessionTools({ registry: browserSessions, decision: providerDesk.decision })
+  : undefined;
 // The Composio SDK loads at the provider's first call: a server without a key never pays for it at start.
 const composioProvider = (apiKey: string) => providerOnFirstCall(async () => {
   const { createComposioProvider, createComposioSdk } = await import('./composio.js');

@@ -301,7 +301,7 @@
       "count": 3
     },
     "max-len": {
-      "count": 7
+      "count": 6
     },
     "max-lines-per-function": {
       "count": 1
@@ -813,7 +813,7 @@
   },
   "server/src/main.ts": {
     "max-len": {
-      "count": 16
+      "count": 15
     },
     "sonarjs/no-nested-conditional": {
       "count": 1

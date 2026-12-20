@@ -11,6 +11,7 @@ import { DEFAULT_POLICY, withReadCapabilities } from '../src/admission.js';
 import { builtinReads } from '../src/builtin-reads.js';
 import { createBrowserSessionRegistry } from '../src/browser-session.js';
 import { createBrowserSessionTools } from '../src/browser-session-tools.js';
+import { abstainingDecision } from './fixtures/fake-session-driver.js';
 import {
   createDesktopModeRegistry, DESKTOP_MODE_IDLE_MS, serveDesktopModeIpc, type DesktopModeChannel, type DesktopModeEnd, type DesktopModeIpcEnded,
   type DesktopModeIpcReply, type DesktopModeRegistry, type DesktopModeTicket, type LiveConversation,
@@ -47,7 +48,8 @@ function space() {
   const sessions = createBrowserSessionRegistry({
     driver: { start: async () => { calls += 1; return { ok: false, code: 'failed', message: 'non' }; }, pause: async () => true, unpause: async () => true, sweep: async () => 'dead' },
   });
-  const sessionTools = createBrowserSessionTools({ registry: sessions }).tools;
+  // A decision model is set, so the plain chat holds every bridge tool, the choice of a click's target included.
+  const sessionTools = createBrowserSessionTools({ registry: sessions, decision: abstainingDecision(() => { calls += 1; }) }).tools;
   let desk: ReturnType<typeof createActionDesk> | null = null;
   const store = openStore({
     path, mascots, serviceTools: true, readTools: () => desk?.readTools() ?? [], policy: withReadCapabilities(DEFAULT_POLICY, { webSearch: true, browser: true }),

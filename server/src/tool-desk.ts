@@ -711,8 +711,12 @@ export function createActionDesk(options: {
     return readBuiltin(source, tool, { ok: true, run: runSignal => prepared.run(runSignal, guard) }, signal);
   }
 
+  /** A session tool that needs a setting, such as the decision model, is offered to no new turn while that setting is missing. */
+  const offered = (tool: SessionTool) => tool.available?.() ?? true;
+
   function readTools(): string[] {
-    return [...(options.mcp?.tools().map(tool => tool.name) ?? []), ...builtins.keys(), ...sessionTools.keys()];
+    const sessions = [...sessionTools.values()].filter(offered).map(tool => tool.spec.name);
+    return [...(options.mcp?.tools().map(tool => tool.name) ?? []), ...builtins.keys(), ...sessions];
   }
 
   function turnTools(claim: Claim): TurnTools | undefined {
@@ -730,7 +734,7 @@ export function createActionDesk(options: {
     const source: ReadSource = { kind: origin ?? 'event', id: claim.workId };
     const reads = options.mcp && !untrusted ? options.mcp.tools().filter(tool => announced.has(tool.name)) : [];
     const natives = [...builtins.values()].filter(read => announced.has(read.spec.name));
-    const sessions = store.browserTurn(claim) ? [...sessionTools.values()].filter(tool => announced.has(tool.spec.name)) : [];
+    const sessions = store.browserTurn(claim) ? [...sessionTools.values()].filter(tool => announced.has(tool.spec.name)).filter(offered) : [];
     if (!services.size && !reads.length && !natives.length && !sessions.length) return undefined;
     const mcpTools = new Map(reads.map(tool => [tool.name, tool]));
     const takeRead = readSlots();

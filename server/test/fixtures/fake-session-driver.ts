@@ -3,6 +3,7 @@ import type { Lookup } from '../../src/browser-sandbox.js';
 import type {
   ApprovalToken, BrowserSessionRegistry, GestureRequest, PageTarget, Scrolled, SessionDriver, SessionPage, SessionResult,
 } from '../../src/browser-session.js';
+import type { DecisionHost } from '../../src/decision-model.js';
 import type { TargetFacts } from '../../src/page-signals.js';
 
 /** What a plain button shows: its own name, no label of its own, nothing around it. */
@@ -19,6 +20,11 @@ export const bindAny: SessionPage['inspect'] = async request => ({
 export const gestureLabel = (target: PageTarget, request: GestureRequest) => request.action === 'type' ? `type ${request.text}` : `${request.action} ${JSON.stringify(target.ref)}`;
 
 export const NOT_SENT = { ok: true, value: { sent: false, reason: 'n’est plus autorisée' } } as const;
+
+/** A decision model that is set, so every bridge tool is on, and that abstains. `onCall` counts each request that would leave. */
+export const abstainingDecision = (onCall: () => void = () => {}): DecisionHost => ({
+  current: () => ({ screenshots: false, choose: async () => { onCall(); return { kind: 'abstained', model: null, ms: 0 }; } }),
+});
 
 /** A page with no button or link in view. */
 export const noTargets: SessionPage['targets'] = async () => ({ ok: true, value: { page: '[]', targets: [], truncated: false } });
