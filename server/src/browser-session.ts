@@ -111,8 +111,11 @@ export type RevealVet = (facts: TargetFacts) => boolean;
 export type Scrolled = { from: number; to: number; max: number; targets: VisibleTarget[]; truncated: boolean };
 /** `sent: false`: the gesture stopped before anything reached the page. */
 export type Gestured = { sent: true; scrolled?: Scrolled } | { sent: false; reason: string };
-/** A step bound to one node, made after any wake. The person approves it at most once. */
-export type Proposal = { readonly proposalId: string };
+/**
+ * A step bound to one node, made after any wake. The person approves it at most once. `facts`: what the inspection read around a
+ * click or typing target, which raised no local signal; `null` for a scroll. The bridge asks the decision model's second opinion on them.
+ */
+export type Proposal = { readonly proposalId: string; readonly facts: Readonly<TargetFacts> | null };
 /** What `decideApproval` gives the waiting step when the person approves. It acts once, and never leaves the server. */
 export type ApprovalToken = { readonly approvalId: string };
 /** Called once, with no wait after it, just before the gesture leaves. `false` stops the gesture. */
@@ -437,7 +440,7 @@ export function createBrowserSessionRegistry(options: BrowserSessionRegistryOpti
         const signals = pageSignals(facts, request.intent);
         if (signals.length) return fail('bad_target', signalRefusal(signals));
       }
-      const proposal: Proposal = Object.freeze({ proposalId: randomUUID() });
+      const proposal: Proposal = Object.freeze({ proposalId: randomUUID(), facts: request.action === 'scroll' ? null : facts });
       const shown = { ...target, name: clip(target.name, NAME_UNITS) };
       proposals.set(proposal, { session: live, stamp, request, target: shown });
       return ok(proposal);

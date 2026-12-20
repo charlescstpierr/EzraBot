@@ -387,6 +387,9 @@ test("Fournisseurs IA : le modèle de décision se règle à part, se vérifie a
   await expect(decision.getByLabel("Données envoyées")).toContainText(
     "la question du Bot et la liste des cibles possibles",
   );
+  await expect(decision.getByLabel("Données envoyées")).toContainText(
+    "Avant un clic ou une saisie : l’intention du Bot",
+  );
   const address = decision.getByLabel("Adresse du service");
   await expect(address).toHaveValue("https://openrouter.ai/api/v1");
   await expect(address).toHaveAttribute("readonly", "");
